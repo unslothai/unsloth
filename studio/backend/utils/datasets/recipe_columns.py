@@ -11,7 +11,11 @@ from utils.paths.storage_roots import own_entry, resolve_dataset_path
 _WRITTEN = ("llm-text", "llm-code", "llm-structured")
 _GRADES = ("llm-judge", "validation")
 _JINJA = re.compile(r"\{[{%](.*?)[%}]\}", re.DOTALL)
-_QUESTION = re.compile(r"question|query|prompt|instruction|request|problem|exercise|input", re.I)
+_QUESTION = re.compile(
+    r"question|query|prompt|instruction|request|problem|exercise|input|^(user|text|snippet|task)$",
+    re.I,
+)
+_DRAFT = re.compile(r"draft|reason|thought|thinking|analysis|outline|summary|(^|_)plan(_|$)", re.I)
 _ANSWER = re.compile(r"answer|response|output|solution|completion|reply|result", re.I)
 _LABEL = re.compile(r"(^|_)(id|type|category|label|title|tag)s?$", re.I)
 _PREVIEW_ROWS = 10
@@ -142,6 +146,8 @@ def recipe_mapping(source, dataset) -> Optional[dict[str, str]]:
         first = [name for name in texts if name in before and not behind(name) & set(texts)]
         named = [name for name in texts if name in before and _ANSWER.search(name)]
         if len(first) != 1 or first[0] not in _reads(columns[answer]):
+            return None
+        if _DRAFT.search(first[0]) or _ANSWER.search(first[0]):
             return None
         if named and not _ANSWER.search(answer):
             return None

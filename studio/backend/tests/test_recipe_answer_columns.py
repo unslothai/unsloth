@@ -284,6 +284,22 @@ def _text(
             ],
             None,
         ),
+        (
+            [
+                {"name": "user", "column_type": "sampler"},
+                _text("reasoning", "Think about {{ user }}"),
+                _text("response", "Conclude {{ reasoning }}"),
+            ],
+            {"user": "user", "response": "assistant"},
+        ),
+        (
+            [
+                {"name": "bitte", "column_type": "sampler"},
+                _text("reasoning", "Think about {{ bitte }}"),
+                _text("programm", "Conclude {{ reasoning }}"),
+            ],
+            None,
+        ),
     ],
     ids = [
         "own_names",
@@ -301,6 +317,8 @@ def _text(
         "title_of_the_answer",
         "rewritten_question",
         "rewritten_question_own_names",
+        "drawn_user",
+        "reasoning_is_no_question",
     ],
 )
 def test_a_recipe_of_your_own(columns, mapping):
