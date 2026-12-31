@@ -374,10 +374,26 @@ def validated_repo_cache_path(
 _CACHE_REPO_TYPES = ("model", "dataset", "space")
 
 
+def _links_to_file(path: Path) -> list[Path]:
+    """Every symlink from path to its file, the closest to the file first."""
+    links: list[Path] = []
+    hop = path
+    while len(links) < 40 and hop.name not in ("", ".."):
+        hop = hop.parent.resolve(strict = True) / hop.name
+        if not hop.is_symlink():
+            break
+        links.append(hop)
+        hop = hop.parent / os.readlink(hop)
+    return links[::-1]
+
+
 def cached_repo_ref_for_path(path: Path | str) -> Optional[tuple[str, str]]:
     """None means not the operator's cache (fail-open); candidates walk outward, not deepest-first."""
     try:
-        resolved = Path(path).expanduser().resolve(strict = True)
+        given = Path(path).expanduser()
+        resolved = given.resolve(strict = True)
+        # Hub >= 1.32 keeps files in <cache>/blobs, so only the links to them name the repo.
+        locations = (resolved, *_links_to_file(given))
     except (OSError, RuntimeError, ValueError):
         return None
     scan_errors: list = []
@@ -395,7 +411,7 @@ def cached_repo_ref_for_path(path: Path | str) -> Optional[tuple[str, str]]:
         return resolved_roots
 
     fallback: Optional[tuple[str, str]] = None
-    for candidate in (resolved, *resolved.parents):
+    for candidate in (c for location in locations for c in (location, *location.parents)):
         name = candidate.name
         lowered = name.lower()
         for repo_type in _CACHE_REPO_TYPES:

@@ -531,8 +531,9 @@ def test_qwen_gguf_requested_dimensions(qwen_gguf_proxy, encoding_format, dimens
         np.testing.assert_allclose(result, expected / np.linalg.norm(expected))
 
 
+@pytest.mark.parametrize("shared", [False, True])
 def test_qwen_gguf_loaded_from_cache_supports_shortening(
-    qwen_gguf_proxy, studio_embedder, tmp_path
+    qwen_gguf_proxy, studio_embedder, tmp_path, shared
 ):
     from hub.utils import hf_cache_state
 
@@ -540,7 +541,14 @@ def test_qwen_gguf_loaded_from_cache_supports_shortening(
     repo = tmp_path / "models--Qwen--Qwen3-Embedding-0.6B-GGUF"
     blob = repo / "blobs" / "weights"
     blob.parent.mkdir(parents = True)
-    blob.touch()
+    if shared:
+        # huggingface_hub >= 1.32: the repo blob links on to <cache>/blobs/<xx>/<hash>.
+        stored = tmp_path / "blobs" / "7e" / ("7e" * 32)
+        stored.parent.mkdir(parents = True)
+        stored.touch()
+        blob.symlink_to(stored)
+    else:
+        blob.touch()
     snapshot = repo / "snapshots" / "revision" / "Qwen3-Embedding-0.6B-Q8_0.gguf"
     snapshot.parent.mkdir(parents = True)
     snapshot.symlink_to(blob)

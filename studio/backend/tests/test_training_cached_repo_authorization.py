@@ -33,6 +33,21 @@ def _make_repo(
     return snapshot
 
 
+def _share_blobs(snapshot: Path) -> Path:
+    """The huggingface_hub >= 1.32 layout: snapshot -> repo blob -> <cache>/blobs/<xx>/<hash>."""
+    repo = snapshot.parent.parent
+    for index, blob in enumerate(sorted((repo / "blobs").iterdir())):
+        digest = f"{index:02x}" * 32
+        stored = repo.parent / "blobs" / digest[:2] / digest
+        stored.parent.mkdir(parents = True, exist_ok = True)
+        blob.replace(stored)
+        try:
+            blob.symlink_to(Path("..") / ".." / "blobs" / digest[:2] / digest)
+        except (OSError, NotImplementedError):
+            pytest.skip("this filesystem does not allow symlinks")
+    return snapshot
+
+
 @pytest.fixture(autouse = True)
 def restore_environ():
     """monkeypatch cannot undo the child-side scrub's direct os.environ writes."""
@@ -61,6 +76,80 @@ def test_snapshot_symlink_into_blobs_still_names_its_repo(cache_root):
         "Org/Private-Model",
         "model",
     )
+
+
+@pytest.mark.parametrize("repo_type", ["model", "dataset", "space"])
+def test_a_file_in_the_shared_blob_store_still_names_its_repo(cache_root, tmp_path, repo_type):
+    from hub.utils.hf_cache_state import cached_repo_ref_for_path
+
+    snapshot = _share_blobs(_make_repo(cache_root, f"{repo_type}s--org--private"))
+    file = snapshot / "model.safetensors"
+    assert file.resolve().is_relative_to(cache_root / "blobs")
+    assert cached_repo_ref_for_path(file) == ("org/private", repo_type)
+    assert cached_repo_ref_for_path(snapshot) == ("org/private", repo_type)
+
+    file_link = tmp_path / "looks_harmless.safetensors"
+    file_link.symlink_to(file)
+    folder_link = tmp_path / "looks_harmless"
+    folder_link.symlink_to(snapshot, target_is_directory = True)
+    assert cached_repo_ref_for_path(file_link) == ("org/private", repo_type)
+    assert cached_repo_ref_for_path(folder_link / file.name) == ("org/private", repo_type)
+
+
+def test_a_link_from_a_public_snapshot_names_the_private_repo_it_opens(cache_root):
+    from hub.utils.hf_cache_state import cached_repo_ref_for_path
+
+    private = _share_blobs(_make_repo(cache_root, "models--org--private"))
+    link = _make_repo(cache_root, "models--org--public") / "extra.safetensors"
+    link.symlink_to(private / "model.safetensors")
+    assert cached_repo_ref_for_path(link) == ("org/private", "model")
+
+
+def test_shared_blobs_outside_every_cache_root_are_not_attributed(cache_root, tmp_path):
+    from hub.utils.hf_cache_state import cached_repo_ref_for_path
+    outside = _share_blobs(_make_repo(tmp_path / "elsewhere", "models--org--private"))
+    assert cached_repo_ref_for_path(outside / "model.safetensors") is None
+
+
+def test_dots_that_leave_a_repo_folder_are_not_attributed(cache_root):
+    from hub.utils.hf_cache_state import cached_repo_ref_for_path
+    snapshot = _make_repo(cache_root, "models--org--private")
+    assert cached_repo_ref_for_path(snapshot / ".." / ".." / "..") is None
+
+
+@pytest.mark.parametrize("shared", [False, True])
+@pytest.mark.parametrize("target", ["file", "folder"])
+def test_training_on_a_cached_model_path_requires_caller_authorization(
+    monkeypatch, cache_root, shared, target
+):
+    import routes.training as training_routes
+    from fastapi import HTTPException
+    from models.training import TrainingStartRequest
+
+    snapshot = _make_repo(cache_root, "models--org--private-GGUF")
+    try:
+        (snapshot / "model-Q8_0.gguf").symlink_to(Path("..") / ".." / "blobs" / "blob1")
+    except (OSError, NotImplementedError):
+        pytest.skip("this filesystem does not allow symlinks")
+    if shared:
+        _share_blobs(snapshot)
+    seen = []
+    monkeypatch.setattr(
+        training_routes,
+        "cached_read_refused",
+        lambda token, **kwargs: seen.append(kwargs["repo_id"]) or True,
+    )
+    request = TrainingStartRequest(
+        model_name = str(snapshot / "model-Q8_0.gguf" if target == "file" else snapshot),
+        model_format = "gguf",
+        training_type = "LoRA/QLoRA",
+        format_type = "alpaca",
+        hf_dataset = "org/dataset",
+    )
+    with pytest.raises(HTTPException) as error:
+        training_routes._reject_untrainable_model_request(request, hf_token = False)
+    assert error.value.detail["code"] == "hf_model_access_denied"
+    assert seen == ["org/private-GGUF"]
 
 
 def test_cached_private_dataset_path_is_attributed_to_the_dataset_repo(cache_root):

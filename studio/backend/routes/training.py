@@ -1156,7 +1156,8 @@ def _reject_untrainable_model_request(
     offline_mode = False
     if is_local_path(request.model_name):
         try:
-            path = Path(normalize_path(request.model_name)).expanduser().resolve(strict = True)
+            given_path = Path(normalize_path(request.model_name)).expanduser()
+            path = given_path.resolve(strict = True)
         except (OSError, RuntimeError, ValueError) as error:
             raise _training_start_error(
                 400,
@@ -1173,7 +1174,8 @@ def _reject_untrainable_model_request(
         from hub.utils.hf_cache_state import cached_repo_ref_for_path
 
         # Any repo type counts: dataset or space snapshots can hold config.json plus weights.
-        cached_ref = cached_repo_ref_for_path(path)
+        # Not the resolved path: a file in the cache's shared blobs folder no longer names its repo.
+        cached_ref = cached_repo_ref_for_path(given_path)
         if cached_ref is not None and cached_read_refused(
             hf_token,
             repo_id = cached_ref[0],
