@@ -10015,6 +10015,15 @@ main()
         return $f
     }
 
+    # A mirror works once: a failed attempt must leave it to the old command.
+    function Invoke-PinnedAttempt {
+        param([string]$Label, [ScriptBlock]$Command)
+        $spare = $env:_UNSLOTH_MIRROR_SPARE
+        $code = Invoke-InstallCommand -Label $Label $Command
+        if ($code -ne 0) { $env:_UNSLOTH_MIRROR_SPARE = $spare }
+        return $code
+    }
+
     # Twin of install.sh's _write_studio_pins. The wheel just installed names the releases that studio setup pins; without
     # them uv downloads the newest ones here and setup replaces them. $null: resolve without.
     function New-StudioPinsFile {
@@ -10022,15 +10031,17 @@ main()
         if ($env:UV_CONSTRAINT) { return $null }
         # Windows PowerShell 5.1 turns a warning on stderr into an error otherwise.
         $ErrorActionPreference = "Continue"
-        $fetchExit = Invoke-InstallCommand -Label "download unsloth" { & $script:UvExe pip install --python $PythonExe --no-deps --upgrade-package unsloth --upgrade-package unsloth-zoo -- "$Package" "$_unslothZooInstallSpec" }
+        $fetchExit = Invoke-PinnedAttempt -Label "download unsloth" { & $script:UvExe pip install --python $PythonExe --no-deps --upgrade-package unsloth --upgrade-package unsloth-zoo -- "$Package" "$_unslothZooInstallSpec" }
         if ($fetchExit -ne 0) { return $null }
         $f = $null
         try {
             $f = [System.IO.Path]::GetTempFileName()
+            $script:StudioPinsFile = $f
             & $PythonExe -I -m studio.install_python_stack --write-installer-constraints $f 2>$null | Out-Null
             if ($LASTEXITCODE -eq 0) {
                 $safe = Get-UvSafeRequirementsPath -Path $f
                 if ($safe.Temporary) { Remove-UnslothTempFileQuietly -Path $f }
+                $script:StudioPinsFile = $safe.Path
                 return $safe.Path
             }
         } catch { }
@@ -10524,7 +10535,7 @@ print(*pair)
             if ($_studioPins) {
                 $_pinnedArgs = @("-c", $_studioPins)
                 if ($script:TorchOverridesFile) { $_pinnedArgs += @("--overrides", $script:TorchOverridesFile) }
-                $baseInstallExit = Invoke-InstallCommand -Label "install unsloth (pinned)" { & $script:UvExe pip install --python $VenvPython @_pinnedArgs -- "$_unslothPkg" "$_typerCapSpec" }
+                $baseInstallExit = Invoke-PinnedAttempt -Label "install unsloth (pinned)" { & $script:UvExe pip install --python $VenvPython @_pinnedArgs -- "$_unslothPkg" "$_typerCapSpec" }
                 Remove-UnslothTempFileQuietly -Path $_studioPins
                 if ($baseInstallExit -ne 0) { substep "installing the newest dependencies instead; setup replaces them" "Yellow" }
             }
@@ -11272,6 +11283,7 @@ $script:MirrorEnvSaved = @{}
 $script:InstallTorchMirror = $null
 $script:WoaSessionOverrides = $null
 $script:TorchOverridesFile = $null
+$script:StudioPinsFile = $null
 try {
     Install-UnslothStudio @args
 } finally {
@@ -11298,6 +11310,8 @@ try {
         Remove-UnslothTempFileQuietly -Path $script:TorchOverridesFile
         $script:TorchOverridesFile = $null
     }
+    Remove-UnslothTempFileQuietly -Path $script:StudioPinsFile
+    $script:StudioPinsFile = $null
     if ($script:WoaSessionOverrides) {
         Remove-UnslothTempFileQuietly -Path $script:WoaSessionOverrides
         $script:WoaSessionOverrides = $null

@@ -1284,6 +1284,7 @@ _cleanup_install_temporaries() {
     [ -n "${_UV_INSTALL_NAME_TOOL_SHIM_DIR:-}" ] && rm -rf "$_UV_INSTALL_NAME_TOOL_SHIM_DIR" 2>/dev/null || true
     [ -n "${_UV_VENV_CAPTURE_DIR:-}" ] && rm -rf "$_UV_VENV_CAPTURE_DIR" 2>/dev/null || true
     [ -n "${_UNSLOTH_TORCH_OVERRIDES:-}" ] && rm -f "$_UNSLOTH_TORCH_OVERRIDES" 2>/dev/null || true
+    [ -n "${_STUDIO_PINS:-}" ] && rm -f "$_STUDIO_PINS" 2>/dev/null || true
     # The pinned uv path cleans up only on return; a Ctrl-C would leave staging files on PATH.
     [ -n "${_UIP_WORK:-}" ] && rm -rf "$_UIP_WORK" 2>/dev/null || true
     [ -n "${_UIP_STAGE:-}" ] && rm -f "$_UIP_STAGE" 2>/dev/null || true
@@ -1332,6 +1333,7 @@ _UV_OVERRIDE_TMPDIR=""
 _UV_INSTALL_NAME_TOOL_SHIM_DIR=""
 _UV_VENV_CAPTURE_DIR=""
 _UNSLOTH_TORCH_OVERRIDES=""
+_STUDIO_PINS=""
 _UIP_WORK=""
 _UIP_STAGE=""
 _UIP_STAGE2=""
@@ -8013,13 +8015,25 @@ for _p in ('torch', 'torchvision', 'torchaudio'):
 _write_studio_pins() {
     _STUDIO_PINS=""
     [ "$OS" != "macos" ] && [ -z "${UV_CONSTRAINT:-}" ] || return 0
-    run_install_cmd "download unsloth" uv pip install --python "$_VENV_PY" --no-deps \
+    _pinned_attempt "download unsloth" uv pip install --python "$_VENV_PY" --no-deps \
         --upgrade-package unsloth --upgrade-package unsloth-zoo -- "$1" "$_unsloth_zoo_install_spec" || return 0
     _STUDIO_PINS=$(mktemp) || { _STUDIO_PINS=""; return 0; }
     if ! "$_VENV_PY" -I -m studio.install_python_stack --write-installer-constraints "$_STUDIO_PINS" >/dev/null 2>&1; then
-        rm -f "$_STUDIO_PINS"
-        _STUDIO_PINS=""
+        _drop_studio_pins
     fi
+}
+
+_drop_studio_pins() {
+    rm -f "$_STUDIO_PINS" 2>/dev/null || true
+    _STUDIO_PINS=""
+}
+
+# A mirror works once: a failed attempt must leave it to the old command.
+_pinned_attempt() {
+    _pa_spare=${_UNSLOTH_MIRROR_SPARE:-}
+    run_install_cmd "$@" && return 0
+    _UNSLOTH_MIRROR_SPARE=$_pa_spare
+    return 1
 }
 
 _unsloth_desktop_install_spec=""
@@ -8429,13 +8443,13 @@ elif [ -n "$TORCH_INDEX_URL" ]; then
         fi
         _STUDIO_PINS=""
         [ "$PACKAGE_NAME" != "unsloth" ] || _write_studio_pins "$_unsloth_install_pkg"
-        if [ -n "$_STUDIO_PINS" ] && run_install_cmd "install unsloth (pinned)" uv pip install --python "$_VENV_PY" \
+        if [ -n "$_STUDIO_PINS" ] && _pinned_attempt "install unsloth (pinned)" uv pip install --python "$_VENV_PY" \
             ${_UNSLOTH_TORCH_OVERRIDES:+--overrides "$_UNSLOTH_TORCH_OVERRIDES"} \
             -c "$_STUDIO_PINS" -- "$_unsloth_install_pkg"; then
-            rm -f "$_STUDIO_PINS"
+            _drop_studio_pins
         else
             if [ -n "$_STUDIO_PINS" ]; then
-                rm -f "$_STUDIO_PINS"
+                _drop_studio_pins
                 substep "installing the newest dependencies instead; setup replaces them" "$C_WARN"
             fi
             run_install_cmd_retry "install unsloth" uv pip install --python "$_VENV_PY" \

@@ -175,7 +175,8 @@ def _run_sh(tmp_path, **env):
     branch = source[
         start : source.index('\n    fi\n    [ -n "$_UNSLOTH_TORCH_OVERRIDES" ] && rm', start)
     ]
-    helper = re.search(r"(?ms)^_write_studio_pins\(\) \{\n.*?^\}\n", source)
+    helpers = "_write_studio_pins|_drop_studio_pins|_pinned_attempt"
+    helpers = re.findall(rf"(?ms)^(?:{helpers})\(\) \{{\n.*?^\}}\n", source)
     fake = tmp_path / "fake.py"
     fake.write_text(_FAKE)
     bin_dir = tmp_path / "bin"
@@ -186,8 +187,9 @@ def _run_sh(tmp_path, **env):
     script = tmp_path / "run.sh"
     script.write_text(
         "set -e\nsubstep() { :; }\n"
-        'run_install_cmd() { shift; "$@"; }\nrun_install_cmd_retry() { shift; "$@"; }\n'
-        + (helper[0] if helper else "")
+        'run_install_cmd() { shift; "$@" || { _UNSLOTH_MIRROR_SPARE=; return 1; }; }\n'
+        'run_install_cmd_retry() { shift; [ "${_UNSLOTH_MIRROR_SPARE:-}" = "${WANT_SPARE:-}" ] && "$@"; }\n'
+        + "".join(helpers)
         + f'_VENV_PY="{bin_dir}/python"\n_unsloth_zoo_install_spec="unsloth-zoo>=2026.12.15"\n'
         + '_UNSLOTH_TORCH_OVERRIDES=/overrides\n: "${OS:=linux}" "${PACKAGE_NAME:=unsloth}"\n'
         + branch
@@ -213,13 +215,22 @@ def _run_ps1(tmp_path, **env):
         r"""
 $ErrorActionPreference = 'Stop'
 $ast = [System.Management.Automation.Language.Parser]::ParseInput([IO.File]::ReadAllText($env:INSTALL), [ref]$null, [ref]$null)
-$wanted = 'Remove-UnslothTempFileQuietly', 'Get-UvSafeRequirementsPath', 'New-StudioPinsFile'
+$wanted = 'Remove-UnslothTempFileQuietly', 'Get-UvSafeRequirementsPath', 'New-StudioPinsFile', 'Invoke-PinnedAttempt'
 foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
     if ($f.Name -in $wanted) { . ([scriptblock]::Create($f.Extent.Text)) }
 }
 function substep {}
-function Invoke-InstallCommand { param([ScriptBlock]$Command, [string]$Label) & $Command | Out-Null; [int]$LASTEXITCODE }
-Set-Alias Invoke-InstallCommandRetry Invoke-InstallCommand
+function Invoke-InstallCommand {
+    param([ScriptBlock]$Command, [string]$Label)
+    & $Command | Out-Null
+    if ($LASTEXITCODE) { $env:_UNSLOTH_MIRROR_SPARE = '' }
+    [int]$LASTEXITCODE
+}
+function Invoke-InstallCommandRetry {
+    param([ScriptBlock]$Command, [string]$Label)
+    if ("$env:_UNSLOTH_MIRROR_SPARE" -ne "$env:WANT_SPARE") { return 9 }
+    Invoke-InstallCommand -Label $Label $Command
+}
 function New-UnslothTorchOverridesFile { param($PythonExe) $f = [IO.Path]::GetTempFileName(); $f }
 function fake { & $env:REAL_PYTHON $env:FAKE @args }
 $script:UvExe = 'fake'; $VenvPython = 'fake'
@@ -282,7 +293,9 @@ def test_a_fresh_install_resolves_with_the_pins_of_its_own_wheel(run, tmp_path):
 @pytest.mark.parametrize("run", INSTALLERS)
 @pytest.mark.parametrize("broken, before", [("--no-deps", 1), (WRITE, 2), (" -c ", 3)])
 def test_the_old_command_runs_when_the_pins_do_not_work(run, tmp_path, broken, before):
-    code, calls = run(tmp_path, FAIL = broken)
+    # A failed attempt uses up the mirror, which the old command may need.
+    spare = "pypi|UV_DEFAULT_INDEX=https://mirror"
+    code, calls = run(tmp_path, FAIL = broken, _UNSLOTH_MIRROR_SPARE = spare, WANT_SPARE = spare)
     assert code == 0
     assert len(calls) == before + 1 and _plain(calls) == [calls[-1]]
     assert "--overrides FILE" in calls[-1] and "--upgrade-package unsloth " in calls[-1]
