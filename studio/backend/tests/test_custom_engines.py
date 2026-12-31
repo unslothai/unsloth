@@ -245,6 +245,21 @@ def test_keeping_thoughts_works_beside_the_thinking_switch_and_as_tags(monkeypat
     assert sent["messages"][1] == {"role": "assistant", "content": "<think>\nplan\n</think>\n\na"}
 
 
+def test_a_tool_round_keeps_its_thinking_after_the_earlier_thoughts_are_dropped(monkeypatch):
+    async def use(client):
+        client.earlier_thoughts_left = True
+        asked = client.stream_chat_completion([REPLY], "m", preserve_thinking = True)
+        return [x async for x in asked]
+
+    webui = _Server(monkeypatch, listing(owned_by = "user"), WEBUI)
+    webui.run(use, CONFIG)
+    assert webui.sent["preserve_thinking"] is False
+    assert webui.sent["messages"][0]["content"] == "<think>\nplan\n</think>\n\na"
+    vllm = _Server(monkeypatch, listing(owned_by = "vllm"))
+    vllm.run(use, CONFIG)
+    assert vllm.sent["messages"][0] == {**REPLY, "reasoning": "plan"}
+
+
 def test_a_level_reaches_only_a_model_that_can_think(monkeypatch):
     server = _Server(monkeypatch, listing(*"abcegi", "d:latest", owned_by = "library"), OLLAMA_API)
     sent = {i: server.send(model = i).get("reasoning_effort") for i in "abdegi"}

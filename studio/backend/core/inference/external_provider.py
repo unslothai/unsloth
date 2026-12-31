@@ -2727,6 +2727,7 @@ class ExternalProviderClient:
         for field in provider_info.get("body_omit", ()):
             body.pop(field, None)
 
+        replays_thoughts = preserve_thinking
         if self.earlier_thoughts_left:
             preserve_thinking = False
         if preserve_thinking is not None and (
@@ -2738,7 +2739,8 @@ class ExternalProviderClient:
             engine = await self.custom_engine(model)
             if engine is not None:
                 set_keep(body, engine, preserve_thinking)
-            if preserve_thinking:
+            # Once the earlier thoughts are dropped, this turn's tool rounds still carry theirs.
+            if replays_thoughts:
                 tagged = engine is not None and engine.tagged_thoughts
                 body["messages"] = (_tagged_thoughts if tagged else _vllm_reasoning_turns)(
                     body["messages"]
