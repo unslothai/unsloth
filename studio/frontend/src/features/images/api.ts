@@ -118,6 +118,7 @@ export interface DiffusionStatus {
   textual_inversion?: string | null;
   resolved?: Record<string, DiffusionResolvedControl> | null;
   load_notice?: string | null;
+  weights_notice?: string | null;
   slower_notice?: string | null;
   slower_command?: string | null;
   processor_notice?: string | null;

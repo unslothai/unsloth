@@ -7845,6 +7845,10 @@ class DiffusionStatusResponse(BaseModel):
         None,
         description = "What to tell the user about the last load: a damaged model file it did not use (null when none)",
     )
+    weights_notice: Optional[str] = Field(
+        None,
+        description = "Why a local folder's own weights are used instead of the smaller hosted file (null when there is nothing to tell)",
+    )
     slower_notice: Optional[str] = Field(
         None,
         description = "Why the loaded model runs uncompiled and slower, and what to install (null when it does not)",
@@ -10087,6 +10091,10 @@ class VideoStatusResponse(BaseModel):
     load_notice: Optional[str] = Field(
         None,
         description = "What to tell the user about the last load: a damaged model file it did not use (null when none)",
+    )
+    weights_notice: Optional[str] = Field(
+        None,
+        description = "Why a local folder's own weights are used instead of the smaller hosted file (null when there is nothing to tell)",
     )
     slower_notice: Optional[str] = Field(
         None,
