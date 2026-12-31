@@ -31008,9 +31008,7 @@ async def openai_audio_transcriptions(
 
     With ``provider_id`` set, the request is proxied to that saved connection.
     Otherwise ``model`` maps to a sidecar model id, with ``whisper-1`` or nothing
-    selecting the default. OpenAI's ``gpt-transcribe`` and ``gpt-4o-*transcribe*`` names select the
-    loaded model, else the default. ``stream`` sends OpenAI's events once the text is complete
-    (``whisper-1`` ignores it, as at OpenAI). ``response_format`` supports ``json``, ``text`` and
+    selecting the default. ``whisper-1`` ignores ``stream``, as at OpenAI. ``response_format`` supports ``json``, ``text`` and
     ``verbose_json``; an audio.cpp model also gives segments, words (``timestamp_granularities``)
     and ``diarized_json``. ``prompt`` is a recognition hint (Qwen3-ASR, VibeVoice-ASR); ``options`` is
     a JSON object of audio.cpp request options, e.g. ``{"diarization": true}``, whose words and
@@ -31314,9 +31312,7 @@ _OPENAI_TRANSCRIBE_NAME = _re.compile(
 
 
 def _loaded_stt_model() -> tuple[Optional[str], Optional[str]]:
-    """(model, engine) of the recognizer this caller may see loaded, else (None, None) for the default."""
     from core.inference.stt_registry import STT_ENGINES
-
     for engine in STT_ENGINES:
         model = _stt_resident_model(engine)
         if model and not account_access.resident_hidden(f"stt:{engine}", model):
@@ -31327,7 +31323,6 @@ def _loaded_stt_model() -> tuple[Optional[str], Optional[str]]:
 def _openai_transcribe_hints(
     form, prompt: Optional[str], language: Optional[str]
 ) -> tuple[Optional[str], Optional[str]]:
-    """gpt-transcribe's keywords and languages as prompt and language; what would be missing from the answer is refused."""
     from core.inference.stt_capabilities import vocabulary_words_prompt
 
     def sent(name: str) -> list[str]:
@@ -31351,7 +31346,6 @@ def _openai_transcribe_hints(
 
 
 def _openai_events(events: list[dict]) -> Response:
-    """A finished result as OpenAI's server-sent events."""
     return Response(
         "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events),
         media_type = "text/event-stream",
@@ -65715,9 +65709,7 @@ async def openai_image_generations(
     """OpenAI-compatible text-to-image (POST /v1/images/generations).
 
     Generates ``n`` images from ``prompt`` on the loaded diffusion model and
-    returns them as URLs (default) or base64 PNGs per ``response_format``; OpenAI's GPT Image
-    names default to base64, as at OpenAI. ``stream`` sends OpenAI's events once the images are
-    finished, with no preview before that. Steps
+    returns them as URLs, or base64 for GPT Image names as OpenAI does. Steps
     and guidance have no OpenAI knob: the x-unsloth fields set them (and width, height,
     seed, negative_prompt), else they default per loaded model.
 
