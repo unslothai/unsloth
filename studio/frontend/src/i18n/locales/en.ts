@@ -225,6 +225,7 @@ export const en = {
     noResult: "The model did not return a picture. Try again.",
     loadFailed: "Could not load {model}. Open it once on the Images page, then try again.",
     cannotEdit: "{model} can only draw new pictures. Pick another model to edit this one.",
+    pickGone: "{model} is not available right now. Pick another model for this edit.",
     notExtended: "Could not extend the picture",
     notExtendedHint: "The model left the new edges empty. Nothing was changed.",
     notExtendedPaid: "The model left the new edges empty. The provider still charges for this order. Its picture appears in your gallery in a few minutes, marked “{mark}”.",
@@ -5940,6 +5941,7 @@ export const en = {
         "Dropout probability for LoRA layers to reduce overfitting.",
       visionLayers: "Vision layers",
       languageLayers: "Language layers",
+      audioLayers: "Audio layers",
       attentionModules: "Attention modules",
       mlpModules: "MLP modules",
       targetModules: "Target Modules",
@@ -6099,6 +6101,10 @@ export const en = {
         preferencePromptLength: "The max prompt length must be shorter than the context length.",
         embeddingLearningRateRange:
           "Enter an embedding learning rate greater than 0 and less than 1.",
+        audioLoraTargetRequired:
+          "Nothing to train. Turn on language or audio layers, and attention or MLP modules.",
+        imageLoraTargetRequired:
+          "Nothing to train. Turn on vision or language layers, and attention or MLP modules.",
         cptLoraTargetRequired:
           "Select at least one projection module, such as q_proj. embed_tokens and lm_head train alongside LoRA, not on their own.",
         decisionColumnsMissing:
@@ -10139,6 +10145,10 @@ export const en = {
       localCounting: "Checking which files belong to this model…",
       localFiles: "Files that will be deleted: {count} ({size})",
       localKept: "Not part of this model, stays in the folder: {names}",
+      foreign: "This folder also holds files that did not come from Unsloth: {names}. They are deleted too.",
+      foreignMore: "{names} and {count} more",
+      foreignFolder: "{name} (folder, {count} files)",
+      foreignFolderOne: "{name} (folder, 1 file)",
       namesPair: "{first} and {second}",
       namesMore: "{first}, {second} and {count} more",
       blocked: "These are shared assets that {models} still needs, so they cannot be removed yet. Delete those models first.",
@@ -10150,6 +10160,8 @@ export const en = {
       ownParts: "This includes the files of this model in {assets} ({size}).",
       retained: "{size} of shared assets stay on disk: {assets} is still needed by {models}.",
       freeable: "This also leaves {size} of shared assets ({assets}) that nothing else needs. Remove them with Free up space on the On Device tab.",
+      unread: "Unsloth cannot read {path} now. A model there may need these files.",
+      ownFiles: "{names} lies in one of your own folders. Unsloth also stops counting it once you remove that folder from the model folders.",
     },
     transport: {
       title: "Different transport mode",

@@ -3362,7 +3362,10 @@ export function saveGpuMemoryMode(value: "auto" | "manual"): void {
   );
 }
 
-/** Only non-diffusion GGUF: others report "auto" and must not clobber the preference. */
+/**
+ * Only non-diffusion GGUF: others report "auto" and must not clobber the preference.
+ * Callers skip a model's own saved Manual, or every model without one would load Manual too.
+ */
 export function persistGpuMemoryModeOnLoad(
   resp: { is_gguf?: boolean; is_diffusion?: boolean },
   mode: "auto" | "manual",
@@ -3842,6 +3845,7 @@ type ChatRuntimeStore = {
   loadedDisableVision: boolean | null;
   disableVision: boolean;
   loadedVisionDisabledByUser: boolean | null;
+  loadedVisionNeedsGpu: boolean;
   gpuMemoryMode: "auto" | "manual";
   loadedGpuMemoryMode: "auto" | "manual" | null;
   loadedCpuFallback: boolean;
@@ -5964,6 +5968,7 @@ function unloadedModelState() {
     loadedDisableVision: null,
     disableVision: false,
     loadedVisionDisabledByUser: null,
+    loadedVisionNeedsGpu: false,
     gpuMemoryMode: readPersistedGpuMemoryMode(),
     loadedGpuMemoryMode: null,
     loadedCpuFallback: false,
@@ -6938,6 +6943,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
               activeModelIsLocal: false,
               specFallbackReason: null,
               mmprojFallbackReason: null,
+              loadedVisionNeedsGpu: false,
               loadedPlacement: null,
               specDrafterKind: null,
             }

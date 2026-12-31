@@ -3,6 +3,7 @@
 
 import os
 import random
+import subprocess
 import sys
 
 import pytest
@@ -107,6 +108,34 @@ def test_unset_keeps_everything(monkeypatch):
     kept = list(items)
     shard_split.select(_Config(), kept)
     assert kept == items
+
+
+@pytest.mark.parametrize("workers", [[], ["-n", "2"]], ids = ["one-process", "xdist"])
+def test_a_pytest_that_a_test_starts_runs_all_of_its_tests(workers, tmp_path):
+    if workers:
+        pytest.importorskip("xdist")
+    shared = os.path.dirname(shard_split.__file__)
+    (tmp_path / "conftest.py").write_text(
+        f"import sys\nsys.path.insert(0, {shared!r})\nimport shard_split\n"
+        "def pytest_collection_modifyitems(config, items):\n    shard_split.select(config, items)\n"
+    )
+    inner = "import pytest\n@pytest.mark.parametrize('i', range(4))\ndef test_inner(i): pass\n"
+    (tmp_path / "test_inner.py").write_text(inner)
+    (tmp_path / "test_outer.py").write_text(
+        "import subprocess, sys, pytest\n@pytest.mark.parametrize('i', range(8))\ndef test_outer(i):\n"
+        "    command = [sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider', 'test_inner.py']\n"
+        "    out = subprocess.run(command, capture_output = True, text = True).stdout\n"
+        "    assert '4 passed' in out, out\n"
+    )
+    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *workers]
+    run = subprocess.run(
+        [*command, "test_outer.py"],
+        cwd = tmp_path,
+        env = dict(os.environ, **{shard_split.ENV: "1/4"}),
+        capture_output = True,
+        text = True,
+    )
+    assert "2 passed" in run.stdout, run.stdout + run.stderr
 
 
 def test_measured_seconds_balance_the_parts(monkeypatch):

@@ -63,14 +63,10 @@ def test_with_device_memory_in_use_one_pass_frees_old_garbage(case):
 
 
 def test_a_second_call_collects_nothing(case, results):
-    second = case["second call"]
-    kept = case is results["FastLanguageModel"]
-    assert second == {
-        "error": None if kept else "RuntimeError",
-        "total": 0,
-        "same": True,
-        "frozen": False,
-    }
+    nothing = {"total": 0, "same": True, "frozen": False}
+    refused = "TypeError" if case is results["FastLanguageModel"] else "RuntimeError"
+    assert case["second call"] == {"error": None, **nothing}
+    assert case["another call"] == {"error": refused, **nothing}
 
 
 def test_full_finetuning_collects_nothing(case):
