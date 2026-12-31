@@ -389,6 +389,44 @@ def test_the_router_loss_of_a_joined_batch(masked):
         merge._router_loss_per_micro_batch(fn, group[:2], [])(gate, 8, 2, mask)
 
 
+def test_another_zoo_weighs_the_router_loss_its_own_way(room, tmp_path, monkeypatch, capsys):
+    """Core and Zoo of different ages: a weight that is not read right keeps the micro-batches apart."""
+    share = pytest.importorskip("unsloth_zoo.fused_losses.aux_loss")
+    assert merge._router_loss_scope(_router_model())[1] is None
+    assert merge._router_loss_scope(_router_model(True))[1] is vars(share)
+    right = share.unsloth_ga_scale_aux_loss
+    others = {
+        "no count": lambda aux, *a, **k: aux / 4,
+        "another product": lambda *a, **k: right(*a, **k) ** 2,
+    }
+    for name, other in others.items():
+        with monkeypatch.context() as m:
+            m.setattr(share, "unsloth_ga_scale_aux_loss", other)
+            model = _router_model(True)
+            assert merge._router_loss_scope(model) is None, name
+            _, _, calls, _ = _train(tmp_path, True, monkeypatch, steps = 1, model = model)
+            assert [c[0] for c in calls] == [1] * 4 and "a router loss" in capsys.readouterr().out
+    with monkeypatch.context() as m:
+        m.delattr(share, "_local_count")
+        assert merge._router_loss_scope(_router_model(True)) is None
+
+    # Weighed under a name nobody knows.
+    model = _router_model()
+    owner, plain = model.get_base_model(), type(model.get_base_model()).forward
+
+    def scale_the_aux(x):
+        return x / 4
+
+    def forward(self, *args, **kwargs):
+        out = plain(self, *args, **kwargs)
+        out.loss = out.loss + scale_the_aux(out.aux_loss)
+        return out
+
+    forward.__wrapped__ = plain
+    owner.forward = forward.__get__(owner)
+    assert merge._router_loss_scope(model) is None
+
+
 def test_the_router_metric_keeps_its_mean():
     trainer = type("T", (), {"_metrics": {"train": {"aux_loss": [2.0, 9.0]}}})()
     merge._spread_router_metric(trainer, 3)
@@ -398,7 +436,9 @@ def test_the_router_metric_keeps_its_mean():
 def test_a_router_loss_out_of_reach_keeps_them_apart(room, tmp_path, monkeypatch, capsys):
     w0, t0, _, _ = _train(tmp_path, False, monkeypatch, model = _router_model())
     # The model takes its loss from another place than the one that was found: the step starts again.
-    monkeypatch.setattr(merge, "_router_loss_scope", lambda model: {merge._ROUTER_LOSS: None})
+    monkeypatch.setattr(
+        merge, "_router_loss_scope", lambda model: ({merge._ROUTER_LOSS: None}, None)
+    )
     w1, t1, calls, _ = _train(tmp_path, True, monkeypatch, model = _router_model())
     assert [c[0] for c in calls] == [4] + [1] * 16
     assert "computes elsewhere): this step starts again" in capsys.readouterr().out

@@ -192,37 +192,50 @@ def _router_loss_on(trainer, model, samples):
 
 
 def _router_loss_scope(model):
-    """The globals from which the model's forward takes its router loss, or None."""
+    """(globals from which the model's forward takes its router loss, globals of the Zoo function that then weighs it by
+    tokens or None), or None where either is not what this module knows. Read from the forward, not from versions."""
     try:
-        from ..context_parallel import _forward_globals
+        from ..context_parallel import _forward_functions, _forward_globals
         from .moe_router_aux import _router_loss_owner, _takes_standard_arguments
+        from .pp_native import _forward_aux_scaler
 
         owner = _router_loss_owner(model)
         scope = _forward_globals(owner) if owner is not None else None
-        if (
-            scope is not None
-            and _takes_standard_arguments(scope[_ROUTER_LOSS])
-            and _token_share() is not False
-        ):
-            return scope
+        if scope is None or not _takes_standard_arguments(scope[_ROUTER_LOSS]):
+            return None
+        scaler = _forward_aux_scaler(owner)
+        if scaler is not None:
+            return (scope, scaler.__globals__) if _weighs_by_tokens(scaler) else None
+        # A weight this module cannot read (another Zoo) must not meet a sum it does not expect.
+        for fn in _forward_functions(owner):
+            for name in fn.__code__.co_names + fn.__code__.co_freevars:
+                if "aux" in name and callable(fn.__globals__.get(name)):
+                    return None
+            if any("aux" in name for name in fn.__code__.co_freevars):
+                return None
+        return scope, None
     except Exception:
-        pass
-    return None
-
-
-def _token_share():
-    """Zoo's module that weighs each micro-batch's router loss by its share of the step's tokens; None in a Zoo
-    without it, False in one that counts them in another way."""
-    try:
-        from unsloth_zoo.fused_losses import aux_loss
-    except ImportError:
         return None
-    return aux_loss if hasattr(aux_loss, "_local_count") else False
 
 
-def _tokens_per_micro_batch(count, group, parts):
+def _weighs_by_tokens(scaler):
+    """Whether `scaler` returns loss x _local_count(...) / num_items_in_batch, tried on numbers."""
+    scope = getattr(scaler, "__globals__", None) or {}
+    count = scope.get("_local_count")
+    if not callable(count):
+        return False
+    scope["_local_count"] = lambda *args, **kwargs: torch.tensor(3.0)
+    try:
+        got = scaler(torch.tensor(2.0), torch.ones(1, 4, dtype = torch.long), None, {}, 8)
+        return isinstance(got, torch.Tensor) and float(got) == 0.75
+    except Exception:
+        return False
+    finally:
+        scope["_local_count"] = count
+
+
+def _tokens_per_micro_batch(count, group, parts, calls):
     """The scaler multiplies the summed router loss by one token count: the one that weighs every part by its own."""
-    calls = []
 
     def _local_count(labels, attention_mask, loss_kwargs, model):
         if not parts or calls:
@@ -242,22 +255,22 @@ def _tokens_per_micro_batch(count, group, parts):
 
 
 @contextlib.contextmanager
-def _joined_router_loss(scope, group):
+def _joined_router_loss(found, group):
     """The router loss of the joined batch as its micro-batches would have had it."""
-    parts = []
-    share = _token_share()
+    scope, weights = found
+    parts, weighed = [], []
     original = scope[_ROUTER_LOSS]
     scope[_ROUTER_LOSS] = _router_loss_per_micro_batch(original, group, parts)
-    if share:
-        count = share._local_count
-        share._local_count = _tokens_per_micro_batch(count, group, parts)
+    if weights is not None:
+        count = weights["_local_count"]
+        weights["_local_count"] = _tokens_per_micro_batch(count, group, parts, weighed)
     try:
         yield
     finally:
         scope[_ROUTER_LOSS] = original
-        if share:
-            share._local_count = count
-    if len(parts) != 1:
+        if weights is not None:
+            weights["_local_count"] = count
+    if len(parts) != 1 or len(weighed) != (weights is not None):
         raise NotMergeable("a router loss this model computes elsewhere")
 
 
@@ -578,15 +591,15 @@ def _run_group(trainer, inner, model, group, state, items, args, kwargs):
     from ..kernels import int8_lora
 
     merged = merge_micro_batches(group, state["pad"])
-    scope = _router_loss_scope(model) if _router_loss_on(trainer, model, group) else None
-    router = contextlib.nullcontext() if scope is None else _joined_router_loss(scope, group)
+    found = _router_loss_scope(model) if _router_loss_on(trainer, model, group) else None
+    router = contextlib.nullcontext() if found is None else _joined_router_loss(found, group)
     before, int8_lora.JOINED[0] = int8_lora.JOINED[0], _int8_rows(group)
     try:
         with router:
             loss = inner(trainer, model, merged, items, *args, **kwargs)
     finally:
         int8_lora.JOINED[0] = before
-    if scope is not None:
+    if found is not None:
         _spread_router_metric(trainer, len(group))
     return loss
 
