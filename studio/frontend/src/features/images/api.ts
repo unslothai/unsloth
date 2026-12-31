@@ -426,6 +426,7 @@ export interface GalleryImage {
     init?: ImageSourceRef;
     mask?: ImageSourceRef;
     marks?: ImageSourceRef;
+    viewer_marked?: boolean;
     references?: ImageSourceRef[];
   } | null;
   parent_id?: string | null;

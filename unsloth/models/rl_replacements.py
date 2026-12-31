@@ -5138,9 +5138,7 @@ def _unsloth_extend_rollout_log(self, columns, key, rows):
     """The completion table takes one copy of world-gathered rows; equal answers of one rank all stay."""
     copies = _unsloth_rollout_copies(self)
     world = self.accelerator.num_processes
-    # Context parallel sets the same count; its table keeps TRL's rows.
-    cp = getattr(self, "_context_parallel_manager", None) is not None
-    if copies > 1 and not cp and rows and len(rows) % world == 0:
+    if copies > 1 and rows and len(rows) % world == 0:
         local = len(rows) // world
         rows = [row for i, row in enumerate(rows) if i // local % copies == 0]
         # TRL sizes the window for every rank, so the previous step's rows would stay in it.
