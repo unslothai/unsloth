@@ -20949,9 +20949,10 @@ class DiffusionBackend:
             self.__dict__.setdefault("_fp8_storage_picks", {})[str(single_file_path)] = False
             self.__dict__.setdefault("_fp8_widen_picks", {})[str(single_file_path)] = False
         if repo_fp8_saving_mib > 0 and plan.offload_policy != OFFLOAD_NONE:
-            # Widened to bf16 the denoiser is twice its published size, so widen only if nothing has to leave the card.
-            plan = _plan(model_dense_mib - repo_fp8_saving_mib)
-            plan = replace(plan, estimates = {**plan.estimates, DENOISER_FP8_STORED: 1})
+            # Stored layers are widened again in every step, so store them only where less then leaves the card.
+            stored = _plan(model_dense_mib - repo_fp8_saving_mib)
+            if stored.offload_policy == OFFLOAD_NONE or not plan_keeps_transformer_resident(plan):
+                plan = replace(stored, estimates = {**stored.estimates, DENOISER_FP8_STORED: 1})
         return plan
 
     @staticmethod

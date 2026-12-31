@@ -306,16 +306,18 @@ def _repo_plan(
     [
         (_V46, 80, False, None, False, True),  # everything fits widened
         (_V46, 48, False, None, True, True),
+        (_V46, 32, False, None, False, True),  # fits beside a moved encoder at either size
         (_V46, 24, False, None, True, True),
         (_V46, 12, False, None, True, False),
         (_V46, 24, True, None, False, False),
         (_V46, 24, False, "0", False, False),
         (_V4, 80, False, None, False, True),
-        (_V4, 48, False, None, True, True),
+        (_V4, 64, False, None, True, True),
+        (_V4, 48, False, None, False, True),
         (_V4, 24, False, None, True, False),
     ],
 )
-def test_an_ideogram_fp8_denoiser_is_widened_only_if_nothing_leaves_the_card(
+def test_an_ideogram_fp8_denoiser_is_stored_only_where_less_then_leaves_the_card(
     monkeypatch, repo, card_gib, lora, setting, stored, keeps_denoiser
 ):
     from core.inference import diffusion as mod

@@ -9228,7 +9228,7 @@ export function ImagesPage({
               {workflow === "edit" && (
                 <PanelSwitch
                   label="Keep unchanged areas"
-                  hint="Edit models redraw the whole picture, so colours and small details drift even where you asked for nothing. This puts the source's own pixels back wherever the edit left the picture alone. Turn it off for edits that change everything, such as a new style."
+                  hint="Edit models redraw the whole picture, so colours and small details drift even where you asked for nothing. This puts the source's own pixels back wherever the edit left the picture alone. Turn it off for edits that change everything, such as a new style or other light."
                   checked={snapback}
                   onChange={setSnapback}
                 />

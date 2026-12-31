@@ -12,7 +12,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw
 
 from core.inference import image_gallery, image_snapback, image_sources
 
@@ -348,6 +348,23 @@ def test_marks_are_taken_out_when_the_viewer_shrank_a_very_large_original(
     out, recorded = _snapback_edit(request, result, edited)
     assert recorded == {"snapback": True} and out.size == (4096, 410)
     assert out.getpixel((150, 64)) == out.getpixel((3000, 300)) == (90, 140, 200)
+
+
+@pytest.mark.parametrize("stroke", [3, 8, 40])
+@pytest.mark.parametrize("ring_copied", [True, False])
+def test_an_object_drawn_in_the_color_of_the_mark_is_kept(stroke, ring_copied):
+    source = Image.new("RGB", (512, 512), (90, 140, 200))
+    marked, wanted = source.copy(), source.copy()
+    ring = (60, 60, 380, 380)
+    ImageDraw.Draw(marked).ellipse(ring, outline = (255, 32, 32), width = stroke)
+    gap = stroke + 40 if ring_copied else -4
+    ball = (60 + gap, 60 + gap, 380 - gap, 380 - gap)
+    ImageDraw.Draw(wanted).ellipse(ball, fill = (225, 35, 40))
+    edited = wanted.copy()
+    if ring_copied:
+        ImageDraw.Draw(edited).ellipse(ring, outline = (255, 32, 32), width = stroke)
+    out = image_snapback.without_marks(edited, marked, source)
+    assert ImageChops.difference(out, wanted).getbbox() is None
 
 
 def test_a_marked_edit_without_its_clean_picture_is_kept_as_drawn(monkeypatch):
