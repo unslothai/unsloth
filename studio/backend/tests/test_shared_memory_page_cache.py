@@ -67,6 +67,10 @@ def test_intel_graphics_on_shared_ram_under_linux(monkeypatch, integrated, syste
     assert dm.xpu_mem_get_info() == (free, TOTAL)
     memory = dm.snapshot_device_memory(types.SimpleNamespace(device = "xpu", backend = "xpu"))
     assert (memory.free_mib, memory.total_mib) == (free >> 20, TOTAL >> 20)
+    from core.inference import diffusion_gguf_dense_cache as dense_cache
+
+    monkeypatch.setattr(torch.xpu, "is_available", lambda: True)
+    assert dense_cache.device_memory(torch.device("xpu")) == (free, TOTAL)
 
 
 def test_the_helper_of_the_loaders_counts_it_too(monkeypatch):
