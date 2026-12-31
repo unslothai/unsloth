@@ -202,6 +202,18 @@ def test_smaller_prompt_parts_give_todays_plan_back():
     assert not back.value.on
 
 
+def test_the_projector_never_costs_the_saved_chats(tmp_path):
+    cell = "rocm-win|inkling2_mini_q4kxl|v24|g4|r16|f20400"
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    new, off = H.plan_variants(
+        tmp_path,
+        [([cell], {}, release), ([cell], {"UNSLOTH_MMPROJ_KEEPS_CONTEXT": "0"}, release)],
+        profiles = {"f20400": {**CARD, "free_mib": 20400}},
+    )
+    assert int(H.flag(off[cell][2], "--cache-ram")) > 0
+    assert new[cell][2] == off[cell][2]
+
+
 @pytest.mark.parametrize("refusal", [ValueError, RuntimeError, OSError])
 def test_a_second_plan_that_cannot_start_gives_todays_launch(refusal):
     import threading
@@ -238,3 +250,30 @@ def test_a_second_plan_that_cannot_start_gives_todays_launch(refusal):
 
     with pytest.raises(refusal):
         lc._plan_again_with_projector_in_ram(broken)(backend, None)
+
+
+def test_a_second_plan_whose_server_dies_gives_todays_launch(tmp_path):
+    profiles = {
+        "f24800": {
+            "cuda_card": ("NVIDIA GeForce RTX 5090", "12.0"),
+            "total_mib": 32607,
+            "free_mib": 24800,
+            "ram_mib": 64636,
+            "avail_mib": 51200,
+        }
+    }
+    cell = "cuda-linux|qwen36_35b_a3b_q4kxl|v32|g4|r64|f24800"
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    off, died = H.plan_variants(
+        tmp_path,
+        [
+            ([cell], {"UNSLOTH_MMPROJ_KEEPS_CONTEXT": "0"}, release),
+            ([cell], {}, {**release, "LAUNCH_PLAN_TEXTONLY_RETRY": "1"}),
+        ],
+        profiles = profiles,
+    )
+    today, row = off[cell], died[cell][0]
+    models = str(tmp_path / "models")
+    assert "--no-mmproj-offload" in row["argv"]
+    assert H.normalize(row["retry_argv"], models) == today[2]
+    assert "LLAMA_MMPROJ_VISIT" not in row["retry_env_added"]

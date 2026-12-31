@@ -7147,17 +7147,20 @@ class _ProjectorInRamPlan(Exception):
         today: _one_card.Plan,
         ubatch: int = 0,
         on: bool = True,
+        cache_mib: int = 0,
     ):
         super().__init__(today)
         self.today = today
         self.ubatch = ubatch
         self.on = on
+        self.cache_mib = cache_mib
 
     def settle(
         self,
         plan: _one_card.Plan,
         spilled: bool,
         ubatch: int = 0,
+        cache_mib: int = 0,
     ) -> None:
         if not self.on:
             return
@@ -7167,6 +7170,8 @@ class _ProjectorInRamPlan(Exception):
             or plan.slots < self.today.slots
             or plan.drafter < self.today.drafter
             or ubatch < self.ubatch
+            # The projector took the RAM of the saved chats.
+            or (self.cache_mib and not cache_mib)
         ):
             raise _ProjectorInRamPlan(self.today, on = False)
         logger.info(
@@ -7189,6 +7194,11 @@ def _plan_again_with_projector_in_ram(load: Callable):
         intent: GgufLoadIntent,
         load_cancel_event: Optional[threading.Event] = None,
     ):
+        def _cancelled() -> bool:
+            return self._cancel_event.is_set() or bool(
+                load_cancel_event is not None and load_cancel_event.is_set()
+            )
+
         with self._serial_load_lock:
             _PROJECTOR_IN_RAM_PLAN.plan = None
             try:
@@ -7196,9 +7206,7 @@ def _plan_again_with_projector_in_ram(load: Callable):
                     try:
                         return load(self, intent, load_cancel_event = load_cancel_event)
                     except _ProjectorInRamPlan as again:
-                        if self._cancel_event.is_set() or (
-                            load_cancel_event is not None and load_cancel_event.is_set()
-                        ):
+                        if _cancelled():
                             logger.info("Load cancelled while Auto placed the vision projector")
                             return False
                         _PROJECTOR_IN_RAM_PLAN.plan = again
@@ -7206,7 +7214,7 @@ def _plan_again_with_projector_in_ram(load: Callable):
                         raise
                     except (RuntimeError, ValueError, OSError, MemoryError) as exc:
                         plan = _PROJECTOR_IN_RAM_PLAN.plan
-                        if plan is None or not plan.on or self._cancel_event.is_set():
+                        if plan is None or not plan.on or _cancelled():
                             raise
                         logger.info("No launch with the vision projector in system RAM: %s", exc)
                         _PROJECTOR_IN_RAM_PLAN.plan = _ProjectorInRamPlan(plan.today, on = False)
@@ -66555,7 +66563,10 @@ class LlamaCppBackend:
                         raise _SmallMmprojPlan(_this_plan)
                     if _projector_plan is not None:
                         _projector_plan.settle(
-                            _this_plan, bool(use_fit), int(n_ubatch or _DEFAULT_LLAMA_N_UBATCH)
+                            _this_plan,
+                            bool(use_fit),
+                            int(n_ubatch or _DEFAULT_LLAMA_N_UBATCH),
+                            _cache_mib,
                         )
                     elif (
                         _mm_may_go_to_ram
@@ -66573,7 +66584,9 @@ class LlamaCppBackend:
                         )
                     ):
                         raise _ProjectorInRamPlan(
-                            _this_plan, int(n_ubatch or _DEFAULT_LLAMA_N_UBATCH)
+                            _this_plan,
+                            int(n_ubatch or _DEFAULT_LLAMA_N_UBATCH),
+                            cache_mib = _cache_mib,
                         )
                     if (
                         _moe_resident_share_now is not None
@@ -72532,6 +72545,19 @@ class LlamaCppBackend:
                     "Load cancelled during the llama-server health wait"
                 ):
                     return False
+                if (
+                    not healthy
+                    and _projector_plan is not None
+                    and _projector_plan.on
+                    and not _load_cancelled()
+                ):
+                    # The rungs below would cut the drafter or the pictures from the longer plan.
+                    logger.warning(
+                        "llama-server did not start with the vision projector in system RAM; "
+                        "starting it with the projector in VRAM."
+                    )
+                    self._kill_process()
+                    raise _ProjectorInRamPlan(_projector_plan.today, on = False)
                 # Stalled auto-Vulkan launch (#142): every rung below relaunches the same driver.
                 if not healthy and _vulkan_stall_pending():
                     _stalled_cmd = list(_last_spawn_cmd)
