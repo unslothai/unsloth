@@ -110,6 +110,12 @@ def test_cp_grpo_peers_share_rollouts_and_count_them_once(tmp_path, per_device):
                 failures.append(
                     ("rewards/reward/std", step, peer, got["reward_func_std"], want_std)
                 )
+        for peer, got in (("rank 0", sa), ("rank 1", sb)):
+            # The completion table holds each answer of this step once, with the reward it was given.
+            if got["table"][0] != sa["asked"] or len(got["table"][1]) != per_device:
+                failures.append(("completion table", step, peer, got["table"], sa["asked"]))
+            if got["table_rewards"] != pytest.approx(draw["scores"], rel = 1e-5):
+                failures.append(("table rewards", step, peer, got["table_rewards"], draw["scores"]))
         seen += sum(draw["tokens"])
         for peer, got in (("rank 0", sa), ("rank 1", sb)):
             if got["tokens_seen"] != seen:
