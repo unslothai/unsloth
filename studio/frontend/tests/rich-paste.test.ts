@@ -71,6 +71,17 @@ for (const annotated of [true, false]) {
   });
 }
 
+test("a pasted number needs no heading or bold text to trigger KaTeX conversion", () => {
+  const data = clipboard(
+    'Pay <span class="katex"><span class="katex-mathml"><math><semantics><mrow><mn>10</mn></mrow></semantics></math></span><span class="katex-html">10</span></span> dollars.',
+    "Pay \n10\n10 dollars.",
+  );
+  const body = el("body", "Pay ", katex(el("mn", "10"), "10"), " dollars.");
+  assert.equal(richPasteMarkdown(data, () => body), "Pay 10 dollars.");
+  const partial = clipboard('<span class="katex-mathml">x2</span>', "x²");
+  assert.equal(richPasteMarkdown(partial, () => el("span", { class: "katex-mathml" }, "x2")), null);
+});
+
 test("a KaTeX fraction keeps its operands separate and TeX is cleaned like other text", () => {
   const fraction = el("mfrac", el("mn", "1"), el("mn", "2"));
   assert.equal(htmlNodeToMarkdown(katex(fraction, "12")), "$\\frac{1}{2}$");

@@ -12,6 +12,7 @@ export interface PasteNode {
 type Ctx = {
   space: "collapse" | "line" | "pre"; bold: boolean; italic: boolean;
   buttons: "disclosure" | "all" | "none"; labels: boolean; scoped: boolean;
+  math?: { converted: boolean };
 };
 
 const STRUCTURE =
@@ -340,7 +341,7 @@ function mathText(node: PasteNode, asShown: boolean): string | null {
 }
 
 function katex(node: PasteNode): string | null {
-  if (!attr(node, "class").split(/\s+/).includes("katex")) return null;
+  if (!/(?:^|\s)katex(?:\s|$)/.test(attr(node, "class"))) return null;
   const [accessible, visual, extra] = elements(node);
   if (!accessible || !visual || extra) return null;
   if (attr(accessible, "class") !== "katex-mathml" || attr(visual, "class") !== "katex-html") return null;
@@ -439,7 +440,9 @@ function convert(node: PasteNode, parent: Ctx): string {
     case "TABLE":
       return `\n\n${table(node, ctx)}\n\n`;
     case "SPAN": {
-      let inner = katex(node) ?? children(node, {
+      const formula = katex(node);
+      if (ctx.math && formula !== null) ctx.math.converted = true;
+      let inner = formula ?? children(node, {
         ...ctx,
         bold: ctx.bold || /font-weight:\s*(?:bold|[6-9]00)/.test(style),
         italic: ctx.italic || /font-style:\s*italic/.test(style),
@@ -457,8 +460,11 @@ function convert(node: PasteNode, parent: Ctx): string {
 // Outside fences non-breaking spaces are layout; in code they may be data.
 const FINAL = new RegExp(`${FENCE_OPEN}([\\s\\S]*?)${FENCE_CLOSE}|[${INDENT}\u00a0]|[${FENCE_OPEN}${FENCE_CLOSE}${CODE}${CODE_BLOCK}]`, "g");
 
-export function htmlNodeToMarkdown(root: PasteNode): string {
-  return clean(convert(root, { space: "collapse", bold: false, italic: false, buttons: "disclosure", labels: false, scoped: false })).replace(
+export function htmlNodeToMarkdown(root: PasteNode, requireMath = false): string {
+  const math = requireMath ? { converted: false } : undefined;
+  const result = convert(root, { space: "collapse", bold: false, italic: false, buttons: "disclosure", labels: false, scoped: false, math });
+  if (math && !math.converted) return "";
+  return clean(result).replace(
     FINAL,
     (mark, fenced?: string) =>
       fenced !== undefined ? fenced.replaceAll(INDENT, " ").replaceAll(CODE, "").replaceAll(CODE_BLOCK, "") : mark === INDENT || mark === "\u00a0" ? " " : "",
@@ -474,10 +480,12 @@ export function richPasteMarkdown(
   if (!data) return null;
   if (Array.from(data.types ?? []).includes("vscode-editor-data")) return null;
   const html = data.getData("text/html");
-  if (!html || !STRUCTURE.test(html)) return null;
+  if (!html) return null;
+  const structured = STRUCTURE.test(html);
+  if (!structured && !html.includes("katex-mathml")) return null;
   const root = parse(html);
   if (!root) return null;
-  const markdown = htmlNodeToMarkdown(root).trim();
+  const markdown = htmlNodeToMarkdown(root, !structured).trim();
   const plain = data.getData("text/plain");
   if (!markdown || squash(markdown) === squash(plain)) return null;
   return `${plain.slice(0, plain.length - plain.trimStart().length)}${markdown}${plain.slice(plain.trimEnd().length)}`;
