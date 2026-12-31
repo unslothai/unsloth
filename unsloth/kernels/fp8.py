@@ -3511,6 +3511,8 @@ def _fp8_block_lora_add(self, x):
         or x.dtype is not torch.bfloat16
         or x.dim() != 2
         or _is_per_row_scale(weight, scale)
+        # Layers that became narrow after __init__.
+        or weight.shape[-1] < _FP8_ADD_MIN_WIDTH
         # RTX 5060 Ti: 1 x 512 took 1% longer without compile. No guard on the rows in compiled layers.
         or (not torch.compiler.is_compiling() and x.shape[0] < _FP8_BLOCK_ADD_MIN_ROWS)
         # Hopper multiplies blocks with cuBLASLt or FBGEMM, which cannot add onto a tensor.
@@ -3528,8 +3530,8 @@ def _narrow_layers_skip_lora_add(init):
     @functools.wraps(init)
     def __init__(self, *args, **kwargs):
         init(self, *args, **kwargs)
-        # Decided here once: a width check in _fp8_block_lora_add would run for every layer in every step.
-        if self.in_features < _FP8_ADD_MIN_WIDTH:
+        # Decided once: asking costs time in every step. A width of 0 (models taken from vLLM) is filled in later.
+        if 0 < self.in_features < _FP8_ADD_MIN_WIDTH:
             self._unsloth_lora_add = None
 
     return __init__

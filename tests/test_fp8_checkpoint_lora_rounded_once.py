@@ -147,12 +147,49 @@ def test_narrow_layers_are_not_asked_in_every_step(K, asked, monkeypatch):
     assert len(calls) == 3 * asked
 
 
+def _resized(base, K):
+    """The base of a layer with K inputs, in a layer that was made with another width."""
+    source = _layer("cpu", K = K).base_layer
+    base.in_features, base.out_features = K, source.out_features
+    base.weight, base.weight_scale_inv = source.weight, source.weight_scale_inv
+    base.bias = None
+    return base
+
+
+def test_a_width_set_after_init_decides():
+    def asked(base, K):
+        add = base._unsloth_lora_add
+        return add is not None and add(torch.randn(1000, K, dtype = BF16)) is not None
+
+    def empty():  # as unsloth_zoo makes the layers of a model taken from vLLM
+        return fp8.FP8Linear(0, 0, block_size = (128, 128))
+
+    assert asked(_resized(empty(), 2048), 2048)
+    assert not asked(_resized(empty(), 384), 384)
+    assert not asked(_resized(_layer("cpu").base_layer, 384), 384)
+
+
+@pytest.mark.parametrize("K", [384, 2048])
+def test_a_layer_turned_into_16_bit_forgets_the_decision(K):
+    from unsloth.models.float8_training import _fp8_linear_to_16bit
+    base = _fp8_linear_to_16bit(_layer("cpu", K = K).base_layer, BF16)
+    assert type(base) is torch.nn.Linear and not hasattr(base, "_unsloth_lora_add")
+
+
+@pytest.mark.parametrize("made_empty", [False, True])
 @pytest.mark.parametrize("compiled", [False, True])
-def test_every_layer_of_a_chain_takes_the_new_order(compiled, monkeypatch):
+def test_every_layer_of_a_chain_takes_the_new_order(compiled, made_empty, monkeypatch):
     if compiled and tuple(int(v) for v in torch.__version__.split(".")[:2]) < (2, 10):
         pytest.skip("compiled layers keep PEFT's order before torch 2.10")
     fp8.resolve_fp8_block_quant_linear()
     layers = [_layer("cpu", N = 2048, bias = i % 2 == 1) for i in range(4)]
+    if made_empty:
+        for layer in layers:
+            made = fp8.FP8Linear(0, 0, block_size = (128, 128))
+            made.__dict__.update(
+                {k: v for k, v in layer.base_layer.__dict__.items() if k != "_unsloth_lora_add"}
+            )
+            layer.base_layer = made
     taken = []
     add = fp8._fp8_block_lora_add
 
