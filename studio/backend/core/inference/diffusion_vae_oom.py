@@ -1017,6 +1017,8 @@ def install(
         split = _BatchSplit(vae, stats, logger)
         # (shape and pipeline ref, most MiB free) of a latent that only the strips could decode
         strip_memo: list = [(None, 0.0)]
+        # the latent whose last decode ended in strips after the whole one was tried
+        strip_tried: list = [None]
 
         def _strip_key(z: Any) -> tuple:
             return tuple(z.shape), vae.__dict__.get(_PIPE_ATTR)
@@ -1035,12 +1037,15 @@ def install(
             tiled: bool,
             name: str = "",
             failed_with: Optional[float] = None,
+            known: bool = False,
         ) -> Any:
             if name == _STRIPS:
                 free = split._free_mib(z)
                 # The driver can report memory late that the failed tries gave back.
                 free = max((f for f in (free, failed_with) if f is not None), default = None)
                 out = _strip_decode(vae, z, args, kwargs)
+                if known:
+                    return out  # nothing whole was tried at this free memory
                 key, floor = strip_memo[0]
                 if free is not None and (key != _strip_key(z) or free > floor):
                     strip_memo[0] = (_strip_key(z), free)
@@ -1096,9 +1101,12 @@ def install(
             steps = _ladder_steps(tiled_now, can_tile, one_tile = one_tile)
             recovered = holder.get("recovered")
             known = recovered is None and one_tile and _strips_known(z)
-            free_before = (
-                split._free_mib(z) if one_tile and recovered is None and not known else None
-            )
+            free_before = None
+            if one_tile and recovered is None and not known:
+                # Only from the second failure in a row: another program may have taken the memory during one decode.
+                if strip_tried[0] == _strip_key(z):
+                    free_before = split._free_mib(z)
+                strip_tried[0] = None
             if known:
                 recovered = _STRIPS
             if recovered is not None:
@@ -1106,7 +1114,7 @@ def install(
                 start = names.index(recovered) if recovered in names else 0
                 name, tiled = steps[start][:2]
                 try:
-                    return _attempt(z, args, kwargs, tiled, name)
+                    return _attempt(z, args, kwargs, tiled, name, known = known)
                 except Exception as exc:  # noqa: BLE001
                     if not is_oom(exc):
                         raise
@@ -1166,6 +1174,8 @@ def install(
                 stats["recovered"] += 1
                 stats["recovered_by"] = name
                 holder["recovered"] = name
+                if name == _STRIPS:
+                    strip_tried[0] = _strip_key(z)
                 return out
             holder["exhausted"] = True
             stats["failed"] += 1

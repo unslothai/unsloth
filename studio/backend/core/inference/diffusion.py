@@ -16982,6 +16982,7 @@ class DiffusionBackend:
                     if (
                         (rdna_auto_w8a8 is not None or rdna_explicit_int8 is not None)
                         and transformer_quant_engaged is not None
+                        and not int8_compiles_later
                         and speed_mode is None
                         and effective_speed == SPEED_OFF
                         and compile_eligible(target, is_gguf = False, family = fam, probe = False)
