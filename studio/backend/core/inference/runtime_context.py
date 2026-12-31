@@ -13,7 +13,6 @@ MAX_REQUESTABLE_CONTEXT = 1048576
 
 UNSET_GENERATION_BUDGET = 2048
 
-# A chat the model reads again within this time is not saved: its file, often gigabytes, would only wear the SSD out.
 _SLOT_SAVE_MIN_READ_ENV = "UNSLOTH_SLOT_SAVE_MIN_READ_SECONDS"
 _SLOT_SAVE_MIN_READ_S = 20.0
 

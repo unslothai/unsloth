@@ -9609,7 +9609,6 @@ _CHECKPOINT_LINE_RE = re.compile(
 )
 
 _PROMPT_SPEED_LINE_RE = re.compile(r"\| prompt eval time =\s*([\d.]+) ms /\s*(\d+) tokens")
-# Shorter prompts are read slower per token than a chat is.
 _PROMPT_SPEED_MIN_TOKENS = 512
 
 # ggml-org/llama.cpp#26004: a slot file holds the context checkpoints, which a compact SWA cache rolls back to.
@@ -27905,7 +27904,7 @@ class LlamaCppBackend:
         self._slot_checkpoints_held: Optional[tuple[object, dict[int, float]]] = None
         self._prompt_speed_seen: Optional[tuple[object, int, float]] = None
         self._prompt_speeds: dict[Any, float] = {}
-        # (process, slot -> tokens) restored onto it: /slots does not report them before the next message.
+        # /slots does not report restored tokens until the next message, so they are kept here.
         self._slots_restored: Optional[tuple[object, dict[int, int]]] = None
         # Saves that got no answer: the server may still write them until it exits.
         self._unfinished_slot_files: list[Path] = []
@@ -77917,7 +77916,6 @@ class LlamaCppBackend:
     def _chat_read_speed(self) -> Optional[float]:
         key = (str(self._gguf_path), self._slot_launch_fingerprint())
         seen = self._prompt_speed_seen
-        # This server's own speed wins: the same launch can get fewer layers on the graphics card.
         if seen is not None and seen[0] is self._process:
             self._prompt_speeds[key] = seen[2]
         return self._prompt_speeds.get(key) or self._prompt_tokens_per_s()
