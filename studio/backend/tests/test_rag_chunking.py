@@ -135,12 +135,17 @@ def test_adjacent_headings_and_a_long_section_keep_their_markers():
 
 def test_new_passages_keep_indentation_without_carrying_blank_lines():
     from core.rag import tool
-
     for filename, first, second in (
-        ("cart.py", "class Cart:\n    def total(self):\n        return self.price",
-         "    def reset(self):\n        self.price = 0"),
-        ("ci.yaml", "jobs:\n  lint:\n    name: Check formatting",
-         "  docs:\n    name: Documentation"),
+        (
+            "cart.py",
+            "class Cart:\n    def total(self):\n        return self.price",
+            "    def reset(self):\n        self.price = 0",
+        ),
+        (
+            "ci.yaml",
+            "jobs:\n  lint:\n    name: Check formatting",
+            "  docs:\n    name: Documentation",
+        ),
     ):
         text = first + "\n\n  \r\n" + second + "\n"
         chunks = chunk_pages([_page(text)], count = WORDS, max_tokens = 7, overlap = 1)
