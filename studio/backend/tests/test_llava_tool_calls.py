@@ -84,6 +84,64 @@ def test_a_template_without_tools_gets_plain_turns(takes_tools):
     assert ("tools" in row) == any("tool_calls" in turn for turn in row["messages"]) == takes_tools
 
 
+class _Alternating(_Template):
+    """Refuses tools and any chat that does not alternate, like Gemma 3's template."""
+
+    def __init__(self):
+        super().__init__(False)
+
+    def apply_chat_template(self, turns, **kwargs):
+        roles = [turn["role"] for turn in turns if turn["role"] != "system"]
+        if roles != ["user", "assistant"] * (len(roles) // 2):
+            raise ValueError("Conversation roles must alternate")
+        return super().apply_chat_template(turns, **kwargs)
+
+
+def _texts(turn):
+    return [part.get("text", "<image>") for part in turn["content"]]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("indexed", [True, False])
+def test_a_template_without_a_tool_role_gets_results_from_the_user(indexed, stream):
+    if stream and not indexed:
+        pytest.skip("this format is not streamed")
+    calls = [_CALL, {**_CALL, "id": "call2"}]
+
+    def content(text):
+        return [{"type": "text", "text": text}] if indexed else text
+
+    start = [{"type": "image", "index": 0}, *content("?")] if indexed else "<image>?"
+    messages = [
+        {"role": "user", "content": start},
+        {"role": "assistant", "content": content(""), "tool_calls": calls},
+        {"role": "tool", "content": content("10"), "tool_call_id": "call1"},
+        {"role": "tool", "content": content("15"), "tool_call_id": "call2"},
+        {"role": "assistant", "content": content("Red.")},
+    ]
+    row = {"messages": messages, "images": [Image.new("RGB", (2, 2))], "tools": json.dumps(_TOOLS)}
+    rows = Dataset.from_list([row, row])
+    result = format_and_template_dataset(
+        rows.to_iterable_dataset() if stream else rows,
+        model_name = "vlm",
+        tokenizer = _Alternating(),
+        is_vlm = True,
+    )
+    for row in result["dataset"]:
+        assert "tools" not in row
+        assert [turn["role"] for turn in row["messages"]] == ["user", "assistant"] * 2
+        assert _texts(row["messages"][2]) == ["10\n15"]
+    assert sum("tool calls" in warning for warning in result["warnings"]) == 1
+    assert "tool calls" in result["dropped_rows_warning"]
+
+
+def test_a_template_that_takes_the_calls_gives_no_warning():
+    result = format_and_template_dataset(
+        _rows({"content": []}), model_name = "vlm", tokenizer = _Template(True), is_vlm = True
+    )
+    assert result["dropped_rows_warning"] is None
+
+
 def test_a_chat_without_tools_stays_as_it_was():
     rows = _rows({"content": []}).map(
         lambda row: {"messages": [row["messages"][0], row["messages"][3]], "tools": None}

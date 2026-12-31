@@ -1725,7 +1725,37 @@ def _names_media(row, skip):
     return False
 
 
-def _vision_chat_row(new_messages, sample, system_column, tokenizer):
+_TOOLS_LEFT_OUT = (
+    "The chat template of this model does not take some of the tools or tool calls in this dataset, "
+    "so they are left out of training"
+)
+
+
+def _plain_turns(tokenizer, turns):
+    """Role and content only. Gemma 3 has no tool role: there the results become user turns."""
+    from .chat_templates import accepted_tool_turns
+
+    plain = [{key: turn[key] for key in ("role", "content")} for turn in turns]
+    as_user = []
+    for turn in plain:
+        role, content = turn["role"], turn["content"]
+        if role == "function_call":
+            role = "assistant"
+        elif role not in ("system", "user", "assistant"):
+            role = "user"
+        if role == "user" and as_user and as_user[-1]["role"] == "user":
+            parts = as_user[-1]["content"]
+            if parts and content and parts[-1]["type"] == content[0]["type"] == "text":
+                text = f"{parts[-1]['text']}\n{content[0]['text']}"
+                parts[-1], content = {"type": "text", "text": text}, content[1:]
+            parts += content
+        else:
+            as_user.append({"role": role, "content": list(content)})
+    accepted = accepted_tool_turns(tokenizer, plain) or accepted_tool_turns(tokenizer, as_user)
+    return accepted[0] if accepted else plain
+
+
+def _vision_chat_row(new_messages, sample, system_column, tokenizer, notes):
     from .chat_templates import _row_tools, accepted_tool_turns
 
     messages = _with_system_column(new_messages, sample.get(system_column))
@@ -1737,8 +1767,12 @@ def _vision_chat_row(new_messages, sample, system_column, tokenizer):
             for turn in messages
         )
     ):
-        plain = [{key: turn[key] for key in ("role", "content")} for turn in messages]
-        messages, tools = accepted_tool_turns(tokenizer, messages, tools) or (plain, None)
+        accepted = accepted_tool_turns(tokenizer, messages, tools)
+        called = any(turn.get("tool_calls") for turn in messages)
+        if (tools and not (accepted and accepted[1]) or called and not accepted) and not notes:
+            notes.add(_TOOLS_LEFT_OUT)
+            logger.warning(_TOOLS_LEFT_OUT)
+        messages, tools = accepted or (_plain_turns(tokenizer, messages), None)
     return {"messages": messages, **({"tools": tools} if tools else {})}
 
 
@@ -1825,6 +1859,7 @@ def convert_sharegpt_with_images_to_vlm_format(
     _reader = cell_reader(dataset, image_column, _resolve_image)
     empty_list_is_text = (messages_column, image_column) == ("messages", "images")
     marked = []
+    tool_notes = set()
 
     def _convert_single_sample(index, sample):
         image_data = [] if first_image is None else sample[image_column]
@@ -1898,7 +1933,7 @@ def convert_sharegpt_with_images_to_vlm_format(
                 {"type": "image", "image": image} for image in pil_images
             ]
 
-        row = _vision_chat_row(new_messages, sample, system_column, tokenizer)
+        row = _vision_chat_row(new_messages, sample, system_column, tokenizer, tool_notes)
         if placed and not marker_count:
             row["images"] = pil_images
         return row
@@ -1992,6 +2027,7 @@ def convert_sharegpt_with_images_to_vlm_format(
             notes.append(
                 f"Trained as text chats, as they have no image and no <image> mark: {len(unmarked_texts):,} of {total:,} rows"
             )
+        notes.extend(tool_notes)
         if notes:
             left_out.append(". ".join(notes))
 
@@ -2004,12 +2040,14 @@ def convert_llava_to_vlm_format(
     dataset,
     system_column = None,
     tokenizer = None,
+    left_out = None,
 ):
     """Llava {'type': 'image', 'index': N} blocks plus an images list become inline PIL images."""
     from PIL import Image
     from utils.account_context import current_account
 
     account = current_account()
+    tool_notes = set()
 
     is_iterable = is_streaming_dataset(dataset)
     if is_iterable:
@@ -2084,7 +2122,7 @@ def convert_llava_to_vlm_format(
             new_messages.append({"role": msg["role"], "content": new_content, **fields})
 
         if sample.get("tools") or any(len(turn) > 2 for turn in new_messages):
-            return _vision_chat_row(new_messages, sample, system_column, tokenizer)
+            return _vision_chat_row(new_messages, sample, system_column, tokenizer, tool_notes)
         return {"messages": _with_system_column(new_messages, sample.get(system_column))}
 
     if is_iterable:
@@ -2097,6 +2135,8 @@ def convert_llava_to_vlm_format(
             next(iter(converted_dataset), None)
         except Exception as exc:
             raise ValueError(f"Streaming Llava conversion failed on the first row: {exc}") from exc
+        if left_out is not None:
+            left_out.extend(tool_notes)
         logger.info("✅ Configured streaming Llava conversion")
         return converted_dataset
 
@@ -2116,5 +2156,7 @@ def convert_llava_to_vlm_format(
         keeper,
         lambda row: _decoded_bytes(row[1].get("images"), account),
     )
+    if left_out is not None:
+        left_out.extend(tool_notes)
     logger.info(f"✅ Converted {len(keeper)} samples")
     return keeper.finish()

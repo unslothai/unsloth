@@ -1122,7 +1122,7 @@ def format_and_template_dataset(
         if vlm_structure["format"] == "vlm_messages_llava":
             try:
                 dataset = convert_llava_to_vlm_format(
-                    dataset, system_column = system_col, tokenizer = tokenizer
+                    dataset, system_column = system_col, tokenizer = tokenizer, left_out = left_out
                 )
                 warnings.append(
                     "Converted from Llava format (image indices) to standard VLM format"
