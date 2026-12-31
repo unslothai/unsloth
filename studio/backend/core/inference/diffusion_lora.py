@@ -1464,10 +1464,32 @@ def _is_not_a_flux1_layer(key: str, info: dict) -> bool:
     return bool(_FLUX1_ATTENTION_RE.fullmatch(down[1])) and info["shape"][1] != width
 
 
+# The three FLUX generations share block names and widths. Only layers that one of them does not have count.
+_OTHER_FLUX_LAYER_RE = {
+    "flux.1": re.compile(
+        r"(?:content_|txt_)?mode_blocks\."
+        r"|single_blocks[._]\d+[._](?:attn_out|[qkv]_proj|mlp_in|mlp_out)\."
+        r"|single_transformer_blocks\.\d+\.(?:attn\.to_out|ff)\."
+    ),
+    "flux.2": re.compile(
+        r"double_blocks\.(?:(?:[89]|\d\d)\.|\d\.(?:processor|(?:img|txt)_mod)\.)"
+        r"|single_blocks\.\d+\.(?:modulation|attn_out|[qkv]_proj|mlp_in|mlp_out)\."
+    ),
+    "flux.3": re.compile(
+        r"(?:double_blocks|transformer_blocks)\."
+        r"|single_(?:transformer_)?blocks\.(?:(?:2[89]|[3-9]\d)\."
+        r"|\d+\.(?:linear[12]|modulation|proj_mlp|proj_out|norm\.linear|attn\.to_qkv_mlp_proj)\.)"
+    ),
+}
+
+
 def _is_for_another_model(header: dict, family: Optional[str]) -> bool:
     from .diffusion_lora_files import _strip
 
     fam = _native_lora_family(family)
+    foreign = _OTHER_FLUX_LAYER_RE.get(fam)
+    if foreign and any(foreign.match(_strip(native_lora_key(key, family))) for key in header):
+        return True
     if fam == "flux.1":
         return any(_is_not_a_flux1_layer(key, info) for key, info in header.items())
     width = _NATIVE_LORA_WIDTH.get(fam)
