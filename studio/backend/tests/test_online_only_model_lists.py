@@ -12,12 +12,25 @@ import struct
 
 import pytest
 
-from core.inference import diffusion_compat, diffusion_content, diffusion_lora, video_lora
+from core.inference import (
+    diffusion_compat,
+    diffusion_content,
+    diffusion_lora,
+    media_model_index,
+    video_lora,
+)
 from hub.services.models import catalog_classification, local_inventory
 from utils.models import gguf_metadata
 from utils.scan_memo import scan_memo
 
 DIT_KEYS = ("layers.0.attention.to_q.weight", "cap_embedder.0.weight", "x_embedder.weight")
+FLUX_KEYS = (
+    "transformer_blocks.0.attn.to_q.weight",
+    "single_transformer_blocks.0.attn.to_q.weight",
+    "x_embedder.weight",
+    "context_embedder.weight",
+    "time_text_embed.timestep_embedder.linear_1.weight",
+)
 LORA_KEYS = ("layers.0.attention.to_q.lora_A.weight", "layers.0.attention.to_q.lora_B.weight")
 
 
@@ -123,7 +136,7 @@ def test_a_load_still_reads_an_online_only_file(drive):
     with scan_memo():
         assert not diffusion_compat.speech_pick_refusal(str(folder), "z-image-turbo-Q4_K_M.gguf")
     assert opened == []
-    assert diffusion_content.inspect_checkpoint(str(style)).what != "a file kept only online"
+    assert diffusion_content.inspect_checkpoint(str(style)).what != diffusion_content.ONLINE_ONLY
     diffusion_compat.speech_pick_refusal(str(folder), "z-image-turbo-Q4_K_M.gguf")
     assert opened == ["style.safetensors", "z-image-turbo-Q4_K_M.gguf"]
 
@@ -147,6 +160,31 @@ def test_a_chosen_lora_whose_name_says_nothing_is_still_found(drive, tmp_path):
     assert set(opened) == {"pixelart.safetensors"}
     with pytest.raises(diffusion_lora.LoraSelectionError):
         diffusion_lora.resolve_specs([("pixelart-00000000", 1.0)])
+
+
+def test_a_picture_model_whose_name_says_nothing_is_listed_and_still_found(drive, monkeypatch):
+    folder, online, opened = drive
+    for name in ("mine", "another"):
+        _safetensors(folder / f"{name}.safetensors", FLUX_KEYS)
+        os.truncate(folder / f"{name}.safetensors", 1 << 30)
+        online.add(str(folder / f"{name}.safetensors"))
+    monkeypatch.setattr(
+        "routes.models.collect_local_models",
+        lambda *_args, **_kwargs: local_inventory._scan_models_dir(folder),
+    )
+    with scan_memo():
+        (row,) = [r for r in local_inventory._scan_models_dir(folder) if "mine" in r.path]
+        kind = catalog_classification._local_model_task(row)
+        assert "only online" in catalog_classification.local_media_facts(row, kind)[1]
+    media_model_index.invalidate_index()
+    task = media_model_index.IMAGE_TASK
+    assert "mine" not in media_model_index.available_media_model_ids(task)
+    assert media_model_index.resolve_local_media_model("unknown", task = task) is None
+    assert opened == []
+    found = media_model_index.resolve_local_media_model("Mine", task = task)
+    media_model_index.invalidate_index()
+    assert (found.model_path, found.gguf_filename) == (str(folder), "mine.safetensors")
+    assert set(opened) == {"mine.safetensors"}
 
 
 @pytest.mark.parametrize(

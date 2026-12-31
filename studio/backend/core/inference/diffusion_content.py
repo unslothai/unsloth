@@ -551,6 +551,7 @@ _CACHE_LOCK = threading.Lock()
 _CACHE_MAX = 4096
 
 
+ONLINE_ONLY = "a file kept only online"
 # The group names are ROLE_* values.
 _NAMED_ROLE = re.compile(
     r"(?P<lora>lora|lokr|lycoris)|(?P<controlnet>controlnet)|(?<![a-z])(?P<vae>vae)"
@@ -562,6 +563,13 @@ def _role_by_name(path: str, size: int) -> str:
     name = "/".join(Path(path).parts[-2:]).lower()
     found = name.endswith(".safetensors") and size < 1 << 32 and _NAMED_ROLE.search(name)
     return found.lastgroup if found else ROLE_UNKNOWN
+
+
+def is_unnamed_online_only(path: str, info: CheckpointInfo) -> bool:
+    """1 GiB or more: a smaller file is rarely a whole model."""
+    return (
+        info.what == ONLINE_ONLY and info.role == ROLE_UNKNOWN and os.path.getsize(path) >= 1 << 30
+    )
 
 
 def inspect_checkpoint(path: str) -> CheckpointInfo:
@@ -576,7 +584,7 @@ def inspect_checkpoint(path: str) -> CheckpointInfo:
     if hit is not None:
         return hit
     if left_unread_in_a_list(path):
-        return CheckpointInfo(_role_by_name(path, st.st_size), what = "a file kept only online")
+        return CheckpointInfo(_role_by_name(path, st.st_size), what = ONLINE_ONLY)
     reader: Optional[Callable] = None
     low = str(path).lower()
     if low.endswith(".gguf"):

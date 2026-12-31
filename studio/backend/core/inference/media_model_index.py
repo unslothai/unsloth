@@ -530,8 +530,28 @@ def invalidate_index() -> None:
 def resolve_local_media_model(name: str, *, task: str) -> Optional[MediaModelPick]:
     if not isinstance(name, str) or not name.strip():
         return None
-    pick = _cached_index(task).get(name.strip().lower())
+    name = name.strip().lower()
+    pick = _cached_index(task).get(name) or _unread_pick(name, task)
     return None if pick is _AMBIGUOUS else pick
+
+
+def _unread_pick(name: str, task: str) -> Optional[MediaModelPick]:
+    """A named file that is only online, so no list could tell what it is: reads that one file."""
+    from routes.models import _local_model_task
+    from utils.account_context import current_account_id
+    from utils.paths.path_utils import file_contents_available_locally
+
+    with _index_lock:
+        hit = _scans.get(current_account_id())
+    named = [
+        replace(row, task = _local_model_task(row.info))
+        for row in (hit[2] if hit else ())
+        if row.task not in (IMAGE_TASK, VIDEO_TASK)
+        and name in {key.strip().lower() for key in _name_keys(row.info)}
+        and str(row.info.path).lower().endswith(".safetensors")
+        and not file_contents_available_locally(row.info.path)
+    ]
+    return _task_picks(named, task).get(name)
 
 
 def picks_by_row(task: str) -> list[tuple[Any, list[MediaModelPick]]]:
