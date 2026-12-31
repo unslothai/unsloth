@@ -311,7 +311,7 @@ const LETTERS: Record<string, string> = { bold: "mathbf", "double-struck": "math
 function mathText(node: PasteNode, asShown: boolean): string | null {
   const tag = node.nodeName.toUpperCase();
   const parts = elements(node);
-  if (tag === "MSPACE") return Number.parseFloat(attr(node, "width")) > 0 ? " " : "";
+  if (tag === "MSPACE") return Number.parseFloat(attr(node, "width")) > 0 ? (asShown ? " " : "\\ ") : "";
   if (/^M(?:N|I|O|TEXT)$/.test(tag)) {
     if (parts.length) return null;
     const shown = text(node).replaceAll("\u2212", "-").replaceAll("\u2061", asShown ? " " : "");
@@ -358,7 +358,7 @@ function katex(node: PasteNode): string | null {
     ? text(annotation).trim()
     : "";
   // As when an answer is copied: simple formulas as shown, the rest as TeX.
-  const shown = tex ? !/[\^_\\{]/.test(tex) && tex : mathText(expression, true)?.trim();
+  const shown = tex ? !/[\^_\\{*]/.test(tex) && tex : mathText(expression, true)?.trim();
   if (shown) return shown;
   // Even an escaped dollar would end the formula.
   const value = tex ? tex.replaceAll("\\$", "\\textdollar ") : mathText(expression, false)?.trim();

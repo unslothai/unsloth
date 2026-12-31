@@ -129,12 +129,14 @@ test("KaTeX vectors, number sets and negative gaps keep their meaning without th
     [letter("normal", "\u0393"), "\u0393"],
     [gap("-1pt"), "3.14"],
     [gap("1em"), "3 .14"],
+    [el("mrow", el("msup", el("mi", "x"), el("mn", "2")), el("mspace", { width: "1em" }), el("mi", "y")), "$x^{2}\\ y$"],
   ] as const) assert.equal(htmlNodeToMarkdown(katex(math, "drawn")), shown);
 });
 
 test("KaTeX TeX with a dollar or a display equation still renders after a paste", () => {
   const square = el("msup", el("mi", "x"), el("mn", "2"));
   assert.equal(htmlNodeToMarkdown(katex(square, "drawn", "\\$5x^2")), "$\\textdollar 5x^2$");
+  assert.equal(htmlNodeToMarkdown(katex(square, "drawn", "a*b*c")), "$a*b*c$");
   const equation = katex(square, "drawn", "x^2\\tag{1}", { display: "block" });
   assert.equal(htmlNodeToMarkdown(el("p", "So ", equation, " holds")), "So\n\n$$\nx^2\\tag{1}\n$$\n\nholds");
 });
