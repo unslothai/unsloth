@@ -469,3 +469,77 @@ def test_the_folder_of_a_killed_process_goes_and_one_in_use_stays(tmp_path):
     gc.collect()
     assert not os.path.isdir(folder)
     _fp8_copies._HELD.pop(str(alive)).close()
+
+
+def test_an_unmarked_folder_with_such_a_name_is_the_users(tmp_path):
+    own = tmp_path / "unsloth-offload-mymodel1"
+    own.mkdir()
+    (own / "weight.dat").write_bytes(b"1")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "weights.safetensors").write_bytes(b"1")
+    killed = tmp_path / "unsloth-offload-abcd_123"
+    unfinished = tmp_path / "unsloth-offload-abcd1234.partial-abcd1234"
+    (unfinished / "copy").mkdir(parents = True)
+    killed.mkdir()
+    (killed / _fp8_copies.IN_USE_FILE).touch()
+    if os.name != "nt":
+        (killed / "layer.safetensors").symlink_to(outside / "weights.safetensors")
+        (killed / "folder").symlink_to(outside)
+        (tmp_path / "unsloth-offload-linked12").symlink_to(outside)
+    user = torch.nn.Linear(1, 1)
+    folder = loader_utils._temporary_offload_folder(str(tmp_path), [user])
+    assert not killed.exists() and not unfinished.exists()
+    assert (own / "weight.dat").exists() and (outside / "weights.safetensors").exists()
+    assert [p.name for p in outside.iterdir()] == ["weights.safetensors"]
+    del user
+    gc.collect()
+    assert not os.path.isdir(folder)
+
+
+@pytest.mark.parametrize("kind", ["fp8", "nvfp4"])
+@pytest.mark.parametrize("ranks", ["1", "2"])
+def test_layers_that_fitted_in_ram_load_without_room_on_disk(tmp_path, monkeypatch, kind, ranks):
+    path = _checkpoint(tmp_path, kind)
+    want = _logits(_load(path, torch.bfloat16))
+    model = _load(path, torch.bfloat16)
+    _offload_to_host_memory(model.model.layers[1])
+    monkeypatch.setenv("LOCAL_WORLD_SIZE", ranks)
+    ram = int(_packed_in_memory(model.model.layers[1]) * 1.05)
+    temp = _room(monkeypatch, tmp_path / "temp", ram, disk = 0)
+    assert torch.equal(_logits(model), want)
+    assert not list(temp.iterdir())
+
+
+@pytest.mark.skipif(
+    not _converts_offloading("fp8"), reason = "accelerate's own offloading has no links"
+)
+@pytest.mark.parametrize("kind", ["fp8", "int4"])
+@pytest.mark.parametrize("place", ["disk", "ram"])
+def test_windows_without_the_right_to_make_links(tmp_path, monkeypatch, kind, place):
+    from compressed_tensors.offload.cache import DiskCache
+
+    path = _checkpoint(tmp_path, kind)
+    want = _logits(_load(path, torch.bfloat16))
+    before = (tmp_path / "model.safetensors").read_bytes()
+
+    def refused(*args, **kwargs):
+        error = OSError("A required privilege is not held by the client")
+        error.winerror = 1314
+        raise error
+
+    # The property itself, so that the test leaves the class as it was.
+    monkeypatch.setattr(
+        DiskCache, "create_checkpoint_symlink", DiskCache.__dict__["create_checkpoint_symlink"]
+    )
+    monkeypatch.setattr(os, "symlink", refused)
+    loader_utils._copy_layers_where_links_are_refused()
+    temp = _room(monkeypatch, tmp_path / "temp", ram = 1, disk = GB)
+    if place == "disk":
+        model = _load(path, torch.bfloat16, device_map = ONE_LAYER)
+    else:
+        model = _load(path, torch.bfloat16)
+        _offload_to_host_memory(model.model.layers[1])
+    assert torch.equal(_logits(model), want)
+    assert any(temp.rglob("ct_disk*"))
+    assert (tmp_path / "model.safetensors").read_bytes() == before

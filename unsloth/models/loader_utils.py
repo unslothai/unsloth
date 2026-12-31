@@ -6394,7 +6394,14 @@ def _temporary_offload_folder(parent, users):
                     not hasattr(os, "getuid")
                     or old.stat(follow_symlinks = False).st_uid == os.getuid()
                 )
-                if mine and old.is_dir(follow_symlinks = False):
+                # A folder the user gave such a name has no mark.
+                marked = os.path.isfile(os.path.join(old.path, _fp8_copies.IN_USE_FILE))
+                if (
+                    mine
+                    and old.is_dir(follow_symlinks = False)
+                    and (marked or re.fullmatch(prefix + r"\w{8}\.partial-\w{8}", old.name))
+                    and old.path not in _fp8_copies._HELD
+                ):
                     _fp8_copies.remove(old.path)
     folder = tempfile.mkdtemp(prefix = prefix, dir = parent)
     # False: another load took the still empty folder for an old one.
@@ -6408,7 +6415,11 @@ def _temporary_offload_folder(parent, users):
             lock = _fp8_copies._HELD.pop(folder, None)
             if lock is not None:
                 lock.close()
-            shutil.rmtree(folder, ignore_errors = True)
+            if not _fp8_copies.remove(folder):
+                shutil.rmtree(folder, ignore_errors = True)
+                if os.path.isdir(folder):  # Windows keeps open files: marked for the next load
+                    with contextlib.suppress(OSError):
+                        open(os.path.join(folder, _fp8_copies.IN_USE_FILE), "ab").close()
 
     for user in users:
         weakref.finalize(user, gone)
@@ -6422,7 +6433,8 @@ def _keep_restored_layers_on_disk(model, store):
     parent, room = _offload_disk()
     if 2 * sum(p.numel() for p in model.parameters() if p.device.type == "meta") <= room:
         offloaded = [m for m in model.modules() if _accelerate_offload_hook(m) is not None]
-        store.save_folder = _temporary_offload_folder(parent, [*offloaded, store])
+        with contextlib.suppress(OSError):
+            store.save_folder = _temporary_offload_folder(parent, [*offloaded, store])
 
 
 def _layers_to_unpack_on_disk(model, hooks, converts):
@@ -6455,7 +6467,11 @@ def _layers_to_unpack_on_disk(model, hooks, converts):
     else:
         parent, disk = folder, free_bytes(folder)
         disk = float("inf") if disk is None else disk
-    ram = (_host_available_bytes() or float("inf")) * _DENSE_HOST_SHARE
+    available = _host_available_bytes() or float("inf")
+    # Every process of this host sees the same free RAM.
+    ranks = os.environ.get("LOCAL_WORLD_SIZE", "")
+    ram = available * _DENSE_HOST_SHARE / max(int(ranks) if ranks.isdigit() else 1, 1)
+    reserve = available - ram if available < float("inf") else 0
     free = f"{max(ram, 0) / 1e9:.1f} GB of RAM and {max(disk, 0) / 1e9:.1f} GB of disk in {parent}"
     to_disk = {}
     for was_in_memory, module, store, names, size, growth in sorted(layers, key = lambda x: x[0]):
@@ -6465,7 +6481,7 @@ def _layers_to_unpack_on_disk(model, hooks, converts):
         if id(store) in stores and takes <= disk and not (was_in_memory and fits):
             to_disk[module] = store, names
             disk -= takes
-        elif fits:
+        elif fits or (was_in_memory and growth <= ram + reserve):
             ram -= growth
         else:
             raise RuntimeError(
@@ -6502,6 +6518,33 @@ def _layers_to_unpack_on_disk(model, hooks, converts):
                         "dtype": str(value.dtype).removeprefix("torch."),
                     }
     return to_disk
+
+
+def _copy_layers_where_links_are_refused():
+    """compressed-tensors links each layer on disk to its file; Windows allows links to administrators only."""
+    from compressed_tensors.offload.cache import DiskCache
+    from safetensors import safe_open
+    from safetensors.torch import save_file
+
+    link = getattr(DiskCache, "create_checkpoint_symlink", None)
+    if link is None or hasattr(link, "_unsloth_copies"):
+        return
+
+    @functools.wraps(link.__func__)
+    def link_or_copy(cls, offloaded, weight_info, offload_dir):
+        try:
+            return link.__func__(cls, offloaded, weight_info, offload_dir)
+        except OSError as error:
+            if getattr(error, "winerror", None) != 1314:
+                raise
+        name = weight_info["weight_name"]
+        path = cls._get_ct_file_path(offload_dir, offloaded)
+        with safe_open(weight_info["safetensors_file"], framework = "pt") as file:
+            save_file({name: file.get_tensor(name)}, path)
+        cls.index[offloaded] = {**weight_info, "safetensors_file": path}
+
+    link_or_copy._unsloth_copies = True
+    DiskCache.create_checkpoint_symlink = classmethod(link_or_copy)
 
 
 def _read_packed_layers_in_their_own_dtype(model):
@@ -6587,6 +6630,8 @@ def _unpack_offloaded_compressed_tensors(model):
     converts = _compressed_tensors_converts_offloading(model)
     to_disk = _layers_to_unpack_on_disk(model, hooks, converts)
     if converts:
+        if os.name == "nt":
+            _copy_layers_where_links_are_refused()
         return ()
     compressor = getattr(getattr(model, "hf_quantizer", None), "compressor", None)
     force = getattr(compressor, "force_compression_format", None)
