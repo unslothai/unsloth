@@ -1,0 +1,141 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""NVIDIA: the kernels of the INT8 attention check are built while the model downloads, and only then."""
+
+from __future__ import annotations
+
+import contextlib
+import threading
+import types
+
+import pytest
+
+torch = pytest.importorskip("torch")
+
+from core.inference import diffusion_int8_attention as attn
+from core.inference import diffusion_int8_gemm as gemm
+
+
+@pytest.fixture
+def card(monkeypatch):
+    monkeypatch.delenv(attn.PREBUILD_ENV, raising = False)
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_INT8_ATTENTION_KERNEL", raising = False)
+    monkeypatch.setattr(attn, "_PREBUILDS", {})
+    monkeypatch.setattr(attn, "_is_rocm", lambda: False)
+    monkeypatch.setattr(attn, "implementation", lambda index, head_dim: "cuda")
+    monkeypatch.setattr(
+        attn,
+        "device_config",
+        lambda index, head_dim, impl = None: {"bn": 128, "long_keys": 4608, "long": {"wpc": 8}},
+    )
+    monkeypatch.setattr(torch.cuda, "device", lambda index: contextlib.nullcontext())
+    built = []
+    monkeypatch.setattr(
+        attn,
+        "_functions",
+        lambda index, head_dim, config, sinks = False, fold = None: built.append((config, sinks)),
+    )
+    yield built
+    attn.end_prebuild()
+
+
+def _wait(index = 0):
+    held = attn._PREBUILDS.get(index)
+    if held is not None:
+        held[0].join(10)
+
+
+def test_a_download_builds_every_kernel_the_model_asks_for(card):
+    answers = [None, None, True]
+    assert attn.prebuild_beside_download(
+        0, "ZImageTransformer2DModel", lambda: answers.pop(0) if len(answers) > 1 else answers[0]
+    )
+    _wait()
+    assert [sinks for _, sinks in card] == [False, True, False, True]
+    assert all("long" not in config and "long_keys" not in config for config, _ in card)
+
+
+def test_a_model_without_the_sink_path_does_not_build_it(card):
+    assert "Krea2Transformer2DModel" not in attn.SINK_DITS
+    assert attn.prebuild_beside_download(0, "Krea2Transformer2DModel", lambda: True)
+    _wait()
+    assert [sinks for _, sinks in card] == [False, False]
+
+
+def test_nothing_is_built_without_a_download(card, monkeypatch):
+    assert attn.prebuild_beside_download(0, "ZImageTransformer2DModel", lambda: False)
+    _wait()
+    monkeypatch.setattr(attn, "_PREBUILD_START_S", 0.0)
+    assert attn.prebuild_beside_download(0, "ZImageTransformer2DModel", lambda: None)
+    _wait()
+    assert card == []
+
+
+def test_it_stops_when_the_download_ends(card):
+    answers = [True, True, False]
+    attn.prebuild_beside_download(0, "ZImageTransformer2DModel", lambda: answers.pop(0))
+    _wait()
+    assert len(card) == 1
+
+
+def test_a_load_waits_for_the_running_kernel_only(card, monkeypatch):
+    inside, go = threading.Event(), threading.Event()
+
+    def build(*_args, **_kwargs):
+        card.append(1)
+        inside.set()
+        go.wait(10)
+
+    monkeypatch.setattr(attn, "_functions", build)
+    monkeypatch.setattr(gemm, "_EARLY_PREWARM", {})
+    attn.prebuild_beside_download(0, "ZImageTransformer2DModel", lambda: True)
+    assert inside.wait(10)
+    threading.Timer(0.1, go.set).start()
+    gemm.join_early_probe_prewarm()
+    assert card == [1] and attn._PREBUILDS == {}
+
+
+@pytest.mark.parametrize("off", ["family", "switch", "kernel", "radeon", "other kernel"])
+def test_where_it_starts_no_helper(card, monkeypatch, off):
+    model = "ZImageTransformer2DModel"
+    if off == "family":
+        model = "UNet2DConditionModel"
+    elif off == "switch":
+        monkeypatch.setenv(attn.PREBUILD_ENV, "0")
+    elif off == "kernel":
+        monkeypatch.setenv("UNSLOTH_DIFFUSION_INT8_ATTENTION_KERNEL", "0")
+    elif off == "radeon":
+        monkeypatch.setattr(attn, "_is_rocm", lambda: True)
+    else:
+        monkeypatch.setattr(attn, "implementation", lambda index, head_dim: "triton")
+    assert not attn.prebuild_beside_download(0, model, lambda: True)
+    assert attn._PREBUILDS == {} and card == []
+
+
+def test_the_head_dims_match_the_models(monkeypatch):
+    import inspect
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)  # diffusers asks at import
+    diffusers = pytest.importorskip("diffusers")
+    for name, head_dim in attn.CUDA_PREBUILD_HEAD_DIMS.items():
+        cls = getattr(diffusers, name, None)
+        if cls is None or isinstance(cls, types.ModuleType):
+            continue
+        args = {k: v.default for k, v in inspect.signature(cls.__init__).parameters.items()}
+        heads = args.get("num_attention_heads", args.get("n_heads"))
+        assert (args.get("attention_head_dim") or args["dim"] // heads) == head_dim
+
+
+def test_a_page_download_counts_only_when_it_is_this_model(monkeypatch):
+    from core.inference import diffusion as D
+    from hub.utils import download_registry
+
+    refs = [types.SimpleNamespace(key = "Unsloth/Z-Image-Turbo-FP8::x", metadata = None)]
+    monkeypatch.setattr(
+        download_registry,
+        "get_models_registry",
+        lambda: types.SimpleNamespace(active_job_refs = lambda: refs),
+    )
+    assert D._picture_downloads(("unsloth/z-image-turbo-fp8",))
+    assert not D._picture_downloads(("unsloth/flux-3-image-klein-FP8",))

@@ -407,24 +407,103 @@ def test_one_step_warms_a_model_that_does_not_compile(engine):
     assert all(not m._forward_pre_hooks for m in engine.dit.blocks)
 
 
-@pytest.mark.parametrize("rocm", [False, True])
-@pytest.mark.parametrize("hit", [False, True])
-def test_an_install_decodes_once_after_the_load(engine, compiles, monkeypatch, hit, rocm):
-    """Without stored kernels the decoder compiles too; the picture is neither counted nor kept."""
+@pytest.fixture
+def install(engine, compiles, monkeypatch):
+    """The first load of an installation: compiled blocks, no stored compile, the decoder on the card."""
+    import core.inference.diffusion as d
     from core.inference import rocm_bf16
 
-    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda t: rocm)
-    b, state = engine.b, engine.state
+    monkeypatch.delenv(d.DECODE_AFTER_LOAD_ENV, raising = False)
+    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda t: False)
+    monkeypatch.setattr(d.page_read_ahead, "_busy", lambda: "")
     for block in engine.dit.blocks:
         block.compile(backend = compiles[1], dynamic = False)
+    vae = torch.nn.Module()
+    card = types.SimpleNamespace(device = types.SimpleNamespace(type = "cuda"))
+    vae.parameters = lambda recurse = True: iter([card])
+    state = engine.state
+    state.pipe.vae = vae
     state.after_load = "compile"
-    state.compile_cache_ctx = types.SimpleNamespace(hit = hit)
-    assert b.after_load_pass(state) is True
-    assert [e for e in b.log if e != "layer" and not isinstance(e, dict)] == (
-        [0, 1] if hit or rocm else [0, 1, "decode"]
+    state.compile_cache_ctx = types.SimpleNamespace(hit = False)
+    released = []
+    monkeypatch.setattr(
+        engine.b, "idle_batch_race_release", lambda: released.append(1) or True, raising = False
     )
-    assert state.generation_count == 0
-    assert not idle.racing() and not b._generate_lock.locked()
+    engine.released = released
+    engine.drawn = lambda: [e for e in engine.b.log if e != "layer" and not isinstance(e, dict)]
+    return engine
+
+
+def test_an_install_decodes_once_after_the_load(install):
+    b, state = install.b, install.state
+    assert b.after_load_pass(state) is True
+    assert install.drawn() == [0, 1, "decode"] and install.released == [1]
+    assert state.generation_count == 0  # neither counted nor kept
+    assert not idle.racing() and not idle.decoding() and not b._generate_lock.locked()
+
+
+def _offloaded(engine, _patch, _d):
+    from core.inference import diffusion_vae_fused
+    _patch.setattr(diffusion_vae_fused, "_has_offload_hook", lambda m: True)
+
+
+def _in_ram(engine, _patch, _d):
+    ram = types.SimpleNamespace(device = types.SimpleNamespace(type = "cpu"))
+    engine.state.pipe.vae.parameters = lambda recurse = True: iter([ram])
+
+
+@pytest.mark.parametrize(
+    "without",
+    [
+        lambda e, m, d: setattr(e.state, "compile_cache_ctx", types.SimpleNamespace(hit = True)),
+        lambda e, m, d: setattr(e.state, "compile_cache_ctx", None),
+        lambda e, m, d: m.setattr("core.inference.rocm_bf16.is_rocm_torch", lambda t: True),
+        lambda e, m, d: m.setattr(d.page_read_ahead, "_busy", lambda: "chat needs the PC"),
+        lambda e, m, d: m.setenv(d.DECODE_AFTER_LOAD_ENV, "0"),
+        _offloaded,
+        _in_ram,
+    ],
+    ids = ["stored compile", "no cache", "radeon", "chat", "switch", "offloaded", "in RAM"],
+)
+def test_the_pass_ends_before_the_decode_elsewhere(install, monkeypatch, without):
+    import core.inference.diffusion as d
+
+    without(install, monkeypatch, d)
+    assert install.b.after_load_pass(install.state) is True
+    assert install.drawn() == [0, 1] and install.released == []
+
+
+def test_the_decode_has_the_size_the_page_starts_with(install):
+    import core.inference.diffusion as d
+
+    state = install.state
+    state.family = types.SimpleNamespace(name = "qwen-image-2.1")
+    state.transformer_quant = "int8"
+    install.b.after_load_pass(state)
+    asked = next(e for e in install.b.log if isinstance(e, dict))
+    assert (asked["width"], asked["height"], asked["steps"]) == (512, 512, 2)
+    state.family = types.SimpleNamespace(name = "flux.3-klein")
+    assert d._first_picture_size(state) == 1024
+
+
+def test_a_request_stops_the_decode_between_two_blocks():
+    import core.inference.diffusion as d
+    from core.inference.stop_pacing import StopRequested
+
+    class ResnetBlock2D(torch.nn.Module):
+        def forward(self, x):
+            ran.append(1)
+            if len(ran) == 2:
+                cancel.set()
+            return x
+
+    ran, cancel = [], threading.Event()
+    vae = torch.nn.Module()
+    vae.decoder = torch.nn.Sequential(*(ResnetBlock2D() for _ in range(4)))
+    with pytest.raises(StopRequested), d._decode_stops(vae, cancel):
+        vae.decoder(torch.zeros(1))
+    assert len(ran) == 2
+    assert all(not m._forward_pre_hooks for m in vae.decoder)
 
 
 def test_a_request_stops_the_pass_between_two_blocks(engine):

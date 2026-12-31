@@ -41,9 +41,10 @@ import contextvars
 import math
 import os
 import threading
+import time
 import weakref
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import lru_cache, partial
 from typing import Any, Callable, Optional
 from .diffusion_compiling import is_compiling as _thread_compiling
 
@@ -2068,19 +2069,93 @@ def prebuild_check_kernels(
 ) -> None:
     try:
         import torch
-        impl = implementation(index, head_dim)
-        with torch.cuda.device(index):
-            if impl == "triton":
+        if implementation(index, head_dim) == "triton":
+            with torch.cuda.device(index):
                 _prebuild(torch.device("cuda", index), torch.bfloat16, heads, head_dim, True, stop)
-            elif impl == "cuda":
-                config = device_config(index, head_dim, impl)
-                fold = resid_fold_enabled() and head_dim in RESID_FOLD_HEAD_DIMS
-                for keys in {0, int(config.get("long_keys") or 0)}:
-                    chosen = select_config(config, keys)
-                    _functions(index, head_dim, chosen, sinks = False)
-                    _functions(index, head_dim, chosen, sinks = True, fold = fold)
     except Exception:  # noqa: BLE001 - the check builds them
         pass
+
+
+PREBUILD_ENV = "UNSLOTH_DIFFUSION_ATTENTION_BESIDE_DOWNLOAD"
+# DiT -> head dim of the INT8 attention that Auto checks on an NVIDIA card.
+CUDA_PREBUILD_HEAD_DIMS: dict = {
+    "Flux3Transformer2DModel": 128,
+    "Krea2Transformer2DModel": 128,
+    "MOSSImageTransformer": 128,
+    "QwenImage21Transformer2DModel": 128,
+    "ZImageTransformer2DModel": 128,
+}
+_PREBUILD_START_S = 120.0
+_PREBUILDS: dict = {}  # card -> (thread, stop)
+_PREBUILD_LOCK = threading.Lock()
+
+
+def _cuda_builds(index: int, head_dim: int, sinks: bool) -> list:
+    config = device_config(index, head_dim, "cuda")
+    fold = resid_fold_enabled() and head_dim in RESID_FOLD_HEAD_DIMS
+    builds = []
+    for keys in sorted({0, int(config.get("long_keys") or 0)}):
+        chosen = select_config(config, keys)
+        builds.append(partial(_functions, index, head_dim, chosen, sinks = False))
+        if sinks:
+            builds.append(partial(_functions, index, head_dim, chosen, sinks = True, fold = fold))
+    return builds
+
+
+def prebuild_beside_download(index: int, transformer_class: Any, downloading: Callable) -> bool:
+    """One helper builds an NVIDIA card's attention kernels, one by one, only while ``downloading()`` holds.
+    ``downloading()``: None = it may still begin, False = it ended or something else needs the PC."""
+    head_dim = CUDA_PREBUILD_HEAD_DIMS.get(transformer_class)
+    if head_dim is None or mode() == "off" or _is_rocm():
+        return False
+    if (os.environ.get(PREBUILD_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return False
+    if implementation(index, head_dim) != "cuda":
+        return False
+    stop = threading.Event()
+
+    def run() -> None:
+        import torch
+        try:
+            began = time.monotonic()
+            while (now := downloading()) is None:
+                if stop.wait(0.5) or time.monotonic() - began > _PREBUILD_START_S:
+                    return
+            if not now:
+                return
+            done, t0 = 0, time.perf_counter()
+            with torch.cuda.device(index):
+                for build in _cuda_builds(index, head_dim, transformer_class in SINK_DITS):
+                    if stop.is_set() or not downloading():
+                        break
+                    build()
+                    done += 1
+            logger.info(
+                "diffusion.int8_attention: %d kernel set(s) ready in %.1f s beside the download",
+                done,
+                time.perf_counter() - t0,
+            )
+        except Exception as exc:  # noqa: BLE001 - the check builds what is missing and judges it
+            logger.debug("diffusion.int8_attention: nothing built beside the download: %r", exc)
+
+    end_prebuild(index)
+    with _PREBUILD_LOCK:
+        if index in _PREBUILDS:
+            return False
+        thread = threading.Thread(target = run, name = "unsloth-int8-attention-early", daemon = True)
+        thread.start()
+        _PREBUILDS[index] = (thread, stop)
+    return True
+
+
+def end_prebuild(index: Optional[int] = None) -> None:
+    """The kernel being built is finished, the rest is left to the check."""
+    with _PREBUILD_LOCK:
+        held = [_PREBUILDS.pop(i) for i in list(_PREBUILDS) if index is None or i == index]
+    for _thread, stop in held:
+        stop.set()
+    for thread, _stop in held:
+        thread.join()
 
 
 def _check(

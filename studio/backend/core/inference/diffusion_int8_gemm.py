@@ -5288,20 +5288,7 @@ def _early_prewarm_run(
     producer: bool,
     logger: Any,
     gelu: bool = False,
-    attention: Optional[tuple] = None,
 ) -> None:
-    builds = None
-    if attention is not None:
-        from .diffusion_int8_attention import prebuild_check_kernels
-
-        # NVRTC compiles outside the GIL, so it runs beside the Triton builds.
-        builds = threading.Thread(
-            target = prebuild_check_kernels,
-            args = (index, *attention),
-            name = "unsloth-int8-attention-early",
-            daemon = True,
-        )
-        builds.start()
     try:
         from .diffusion_convrot_quant import (
             gelu_probe_pending,
@@ -5329,10 +5316,6 @@ def _early_prewarm_run(
         _EARLY_DONE[index] = (rotq, prod, len(extra), ran, gel)
     except Exception:  # noqa: BLE001
         pass
-    finally:
-        # joined with this thread, so no timed check runs beside a build
-        if builds is not None:
-            builds.join()
 
 
 def start_early_probe_prewarm(
@@ -5371,7 +5354,7 @@ def start_early_probe_prewarm(
                 return False
             thread = threading.Thread(
                 target = _early_prewarm_run,
-                args = (index, rotated, producer, logger, gelu, attention),
+                args = (index, rotated, producer, logger) + ((True,) if gelu else ()),
                 name = "unsloth-probe-prewarm-early",
                 daemon = True,
             )
@@ -5480,6 +5463,9 @@ def join_early_probe_prewarm(index: Optional[int] = None) -> None:
     native = sys.modules.get(f"{__package__}.diffusion_native_w8a8_cuda")
     if native is not None:
         native.join_prebuild(index)
+    attention = sys.modules.get(f"{__package__}.diffusion_int8_attention")
+    if attention is not None:
+        attention.end_prebuild(index)
     with _EARLY_LOCK:
         if not _EARLY_PREWARM:
             return  # nothing started: no torch import, no CUDA query

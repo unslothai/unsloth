@@ -6518,14 +6518,62 @@ def _after_load_mode(
     return "compile" if early else None
 
 
+DECODE_AFTER_LOAD_ENV = "UNSLOTH_DIFFUSION_DECODE_AFTER_LOAD"
+
+
 def _first_decode_builds(state: Any) -> bool:
-    """No stored compile for this model yet, on NVIDIA. Radeon cards are not measured."""
+    """An install (no stored compile for this model) on NVIDIA, with a decoder that stays on the card. Radeon cards
+    are not measured."""
+    raw = (os.environ.get(DECODE_AFTER_LOAD_ENV) or "").strip().lower()
+    ctx = getattr(state, "compile_cache_ctx", None)
+    if raw in ("0", "false", "no", "off") or ctx is None or getattr(ctx, "hit", True):
+        return False
     import torch
 
+    from .diffusion_vae_fused import _has_offload_hook
     from .rocm_bf16 import is_rocm_torch
 
-    ctx = getattr(state, "compile_cache_ctx", None)
-    return ctx is not None and not getattr(ctx, "hit", True) and not is_rocm_torch(torch)
+    vae = getattr(state.pipe, "vae", None)
+    if is_rocm_torch(torch) or not isinstance(vae, torch.nn.Module) or _has_offload_hook(vae):
+        return False
+    return {p.device.type for p in vae.parameters()} == {"cuda"} and not page_read_ahead._busy()
+
+
+def _first_picture_size(state: Any) -> int:
+    """The side of the square the page starts with (resolutionFor in image-generation-defaults.ts)."""
+    name = str(getattr(getattr(state, "family", None), "name", "") or "")
+    small = name.startswith("qwen-image-2.1") and getattr(state, "transformer_quant", None)
+    return 512 if small else 1024
+
+
+@contextmanager
+def _decode_stops(vae: Any, cancel: Any):
+    """A request met by an idle pass's decode waits for one block of the decoder, not for the whole picture."""
+    from .stop_pacing import stop_before_calls
+
+    def check() -> None:
+        if cancel.is_set():
+            raise StopRequested(DIFFUSION_CANCELLED_MSG)
+
+    blocks = [
+        m
+        for m in getattr(vae, "decoder", vae).modules()
+        if type(m).__name__.startswith(("ResnetBlock", "Upsample"))
+    ]
+    with stop_before_calls(blocks, check):
+        yield
+
+
+def _picture_downloads(repos: Any) -> bool:
+    """A download job of one of ``repos`` is running."""
+    from hub.utils import download_registry
+
+    wanted = {str(repo).lower() for repo in repos}
+    for ref in download_registry.get_models_registry().active_job_refs():
+        repo = getattr(ref.metadata, "repo_id", None) or ref.key.partition("::")[0]
+        if str(repo).lower() in wanted:
+            return True
+    return False
 
 
 def _rdna_w8a8_quantise_planned(fam: Any, kwargs: dict, target_fn: Callable[[], Any]) -> bool:
@@ -6587,20 +6635,18 @@ def _rdna_int8_planned(fam: Any, kwargs: dict, target: Any) -> bool:
 
 
 def _first_start_attention(fam: Any, index: int) -> Optional[tuple]:
-    """(heads, head dim) when this family's denoiser races the INT8 attention kernel on card ``index`` by
+    """(heads, head dim) when this family's denoiser races the INT8 attention kernel on ROCm card ``index`` by
     default, else None: a first start then builds the race's kernels early. Never raises."""
     try:
         import torch
 
         from . import diffusion_int8_attention_dispatch as dispatch
         from .diffusion_int8_attention import mode
-        from .rocm_bf16 import _device_gfx_arch, is_rocm_torch
+        from .rocm_bf16 import _device_gfx_arch
 
         cls = getattr(fam, "transformer_class", None)
         if not dispatch.enabled() or mode() == "off":
             return None
-        if not is_rocm_torch(torch):
-            return dispatch.CUDA_FIRST_START_ATTENTION.get(cls)
         if cls not in dispatch.ROCM_AUTO_DITS.get(
             (_device_gfx_arch(torch, index), sys.platform), ()
         ):
@@ -7458,6 +7504,7 @@ class DiffusionBackend:
         int8: bool,
         speed_mode: Optional[str] = None,
         gpu_ordinal: Optional[int] = None,
+        repos: tuple = (),
     ) -> None:
         _engage_imports(speed_mode)
         try:
@@ -7487,8 +7534,40 @@ class DiffusionBackend:
                     and not self._unload_waiters
                 ):
                     _kick_early_probe_prewarm(fam, target)
+
+            def downloading() -> Optional[bool]:
+                if (
+                    self._state is not None
+                    or self._loading is not None
+                    or self._active_generate_cancel is not None
+                    or page_read_ahead._busy()
+                ):
+                    return False
+                seen.append(_picture_downloads(repos))
+                return True if seen[-1] else False if any(seen) else None
+
+            seen: list = []
+            self._attention_beside_download(fam, target, downloading)
         except Exception as exc:  # noqa: BLE001 - an early start only
             logger.debug("kernels beside the download skipped: %r", exc)
+
+    def _attention_beside_download(self, fam: Any, target: Any, downloading: Callable) -> None:
+        import torch
+
+        from .diffusion_int8_attention import prebuild_beside_download
+        from .diffusion_int8_attention_dispatch import enabled
+        from utils.torch_warmup import _early_media_imports_fit
+
+        if getattr(target, "device", None) != "cuda" or not enabled():
+            return
+        if not _early_media_imports_fit():
+            return
+        ordinal = getattr(target, "ordinal", None)
+        prebuild_beside_download(
+            int(ordinal) if ordinal is not None else torch.cuda.current_device(),
+            getattr(fam, "transformer_class", None),
+            downloading,
+        )
 
     def _stop_load_prefetch(self, join_probes: bool = True) -> None:
         """Kernel timing must run alone; join_probes=False only where a new prefetch starts and no timing follows."""
@@ -10582,6 +10661,35 @@ class DiffusionBackend:
                         lambda: _engage_imports(kwargs.get("speed_mode")),
                         cancel_event = cancel_event,
                     )
+                fetching = [not offline]
+                if (
+                    fetching[0]
+                    and kind == "pipeline"
+                    and kwargs.get("_pipeline_prequant_planned") == "int8"
+                ):
+
+                    def downloading() -> Optional[bool]:
+                        if (
+                            not fetching[0]
+                            or self._state is not None
+                            or self._load_token != token
+                            or (cancel_event is not None and cancel_event.is_set())
+                            or page_read_ahead._busy()
+                        ):
+                            return False
+                        seen = self.load_progress()
+                        # a finished or small download is over before a kernel would be
+                        left = (seen.get("bytes_total") or 0) - (seen.get("bytes_downloaded") or 0)
+                        return True if left >= 256 << 20 else None
+
+                    try:
+                        self._attention_beside_download(
+                            fam,
+                            self._target_for_ordinal(fam, kwargs.get("gpu_ordinal")),
+                            downloading,
+                        )
+                    except Exception as exc:  # noqa: BLE001 - the check builds them as before
+                        logger.debug("attention kernels beside the download skipped: %r", exc)
                 try:
                     staged = self._prefetch_files(
                         kwargs["repo_id"],
@@ -10594,6 +10702,7 @@ class DiffusionBackend:
                         local_files_only = offline,
                     )
                 finally:
+                    fetching[0] = False
                     if hosted_token is not None:
                         _HOSTED_PREFETCH_FILES.reset(hosted_token)
                 wait_for_media_imports("image load", logger)
@@ -24312,7 +24421,9 @@ class DiffusionBackend:
                         # img2img / inpaint / controlnet pipes share the denoiser: predict from this call's scheduler
                         bind_adaln_pipe(pipe)
                         image_stop = te_stop = nullcontext()
-                        if not batch_idle_race.racing():
+                        if batch_idle_race.decoding():
+                            image_stop = _decode_stops(getattr(pipe, "vae", None), cancel)
+                        elif not batch_idle_race.racing():
                             image_stop = image_stop_scope(pipe, cancel)
                             if fam.name == MINIMAX_H3_IMAGE_FAMILY_NAME:
                                 from .diffusion_minimax_h3_image import deferred_te_stop_scope
@@ -25729,7 +25840,8 @@ class DiffusionBackend:
         compiles = state.after_load == "compile"
         # An install builds the decoder's kernels too: seconds that every first picture waited for.
         decodes = compiles and _first_decode_builds(state)
-        left = [3 if decodes else 2 if compiles else 1]
+        left = [3, "decode"] if decodes else [2 if compiles else 1]
+        side = _first_picture_size(state) if decodes else 1024
         complete = False
         t0 = time.perf_counter()
         with batch_idle_race.idle_render(left) as stopped:
@@ -25792,8 +25904,8 @@ class DiffusionBackend:
                 with prompt_cache.fresh_encodes(), bg_compile.quiet_block_errors():
                     self.generate(
                         prompt = RACE_PROMPTS[0],
-                        width = 1024,
-                        height = 1024,
+                        width = side,
+                        height = side,
                         steps = steps,
                         guidance = guidance,
                         seed = 0,
@@ -25814,6 +25926,8 @@ class DiffusionBackend:
                     ) from exc
             finally:
                 restore()
+        if decodes:
+            self.idle_batch_race_release()
         logger.info(
             "diffusion.bg_compile: the first image's %s "
             + (
