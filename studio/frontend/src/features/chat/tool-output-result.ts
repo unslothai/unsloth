@@ -7,6 +7,8 @@ const TRUNCATION_FOOTER_MARKER = "\n\n... (truncated";
 
 // Backend _truncate's middle cut.
 const OMITTED_GAP = "\n... [output omitted] ...\n";
+// Numbered copies of omitted lines stand in that gap, for the model.
+const OMITTED_MATCHES = "Lines of it about the request:\n";
 
 const TIMEOUT_STATUS_TAIL = /\nExecution timed out after \d+ seconds\.$/;
 
@@ -45,13 +47,14 @@ export function preferFullToolOutput(rawFull: string, rawResult: string): string
     const status = result.match(TIMEOUT_STATUS_TAIL)?.[0];
     return status ? `${full.replace(/\s+$/, "")}\n\n${status.trimStart()}` : full;
   }
-  const exitMatch = core.match(
+  const [, exit = "", shown = core] = core.match(
     /^((?:Exit code -?\d+|The [a-z ]+ \(exit code 1\)):\n(?:(?:\[The program was killed|Stopped: this call )[^\n]*\n)*)([\s\S]*)$/,
-  );
-  const [start, ...rest] = exitMatch?.[2].split(OMITTED_GAP) ?? [];
-  if (exitMatch && full.startsWith(start) && rest.every((part) => full.includes(part))) {
-    const hint = result.match(/\nHint:[\s\S]*$/)?.[0] ?? "";
-    return `${exitMatch[1]}${full}${hint}`;
+  ) ?? [];
+  const [start, ...rest] = shown.split(OMITTED_GAP);
+  const parts = rest.filter((part) => !part.startsWith(OMITTED_MATCHES));
+  if (full.startsWith(start) && parts.every((part) => full.includes(part))) {
+    const hint = result.slice(Math.max(marker, 0)).match(/\nHint:[\s\S]*$/)?.[0] ?? "";
+    return `${exit}${full}${hint}`;
   }
   return `${full.replace(/\s+$/, "")}\n\n${result}`;
 }

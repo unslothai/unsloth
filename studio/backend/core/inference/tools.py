@@ -25556,7 +25556,21 @@ _SED_READ = re.compile(
     r"""\s*(sed[ \t]+-n[ \t]+(['"]?))(\d{1,12})(,(?:\d+|\$)p\2[ \t]+[^\s'"|;&<>()$`*?\\\[\]{}#!]+)\s*"""
 )
 
+_OUTPUT_GAP = "\n... [output omitted] ...\n"
 _FAILURE_LINE = re.compile(r"^(?:fail(?:ed|ure)?|error|fatal|panic)\b", re.I | re.M | re.ASCII)
+
+
+def _hidden_matches(hidden: str, first: int, shown: str, chars: int) -> str:
+    request = _REQUEST_TEXT.get()
+    if not request:
+        return ""
+    from . import cut_matches  # noqa: PLC0415
+
+    try:
+        return cut_matches.hidden_lines(hidden, first, shown, request, chars)
+    except Exception:  # noqa: BLE001 -- the output itself is still an answer
+        logger.debug("output matches failed", exc_info = True)
+        return ""
 
 
 def _truncate(
@@ -25573,6 +25587,7 @@ def _truncate(
     task = None,
     failed_command: bool = False,
     file_read: "re.Match | None" = None,
+    show_end: bool = False,
 ) -> str:
     if limit is None:
         limit = _tool_result_char_budget()
@@ -25620,10 +25635,10 @@ def _truncate(
             stub = status.group(0) + stub
         return (stub if len(stub) < len(text) else text) + hint
     head, on_boundary = _head_whole_lines(text, limit)
-    preview = head
+    preview, last = head, ""
     if failed_command and limit >= 128 and not omitted[0]:
         prefix, boundary = _head_whole_lines(text, limit // 3)
-        marker = "\n... [output omitted] ...\n"
+        marker = _OUTPUT_GAP
         tail_chars = limit - len(prefix) - len(marker)
         hidden_end = len(text) - tail_chars
         match = _FAILURE_LINE.search(text, len(prefix), min(hidden_end, 65536))
@@ -25635,6 +25650,20 @@ def _truncate(
         split = prefix + marker + text[-tail_chars:]
         if _dense_char_limit(split, cap, cost) >= len(split):
             head, on_boundary, preview = prefix, boundary, split
+    elif show_end and file_read is None and limit >= 512:
+        end = text[-(limit // 4) :]
+        end = end[end.find("\n", 0, len(end) // 2) + 1 :]
+        room = limit - len(end) - len(_OUTPUT_GAP)
+        prefix, boundary = _head_whole_lines(text, room)
+        gap = _OUTPUT_GAP
+        hidden = text[len(prefix) : len(text) - len(end)]
+        first = prefix.count("\n") + 1
+        if found := _hidden_matches(hidden, first, prefix + end, limit // 8):
+            gap = f"{_OUTPUT_GAP}Lines of it about the request:\n{found}{_OUTPUT_GAP}"
+            prefix, boundary = _head_whole_lines(text, room + len(_OUTPUT_GAP) - len(gap))
+        split = prefix + gap + end
+        if _dense_char_limit(split, cap, cost) >= len(split):
+            head, on_boundary, preview, last = prefix, boundary, split, end
     if spill is None:
         return (
             preview
@@ -25653,7 +25682,8 @@ def _truncate(
         # No +1 when the head ends in a newline, or the hint skips a line.
         shown = 0 if not head else head.count("\n") + (0 if head.endswith("\n") else 1)
         total = text.count("\n") + 1 + omitted[1]
-        resume = f"sed -n '{shown + 1},{shown + max(1, shown)}p' {spill}"
+        page = shown * limit // len(head) if last else shown
+        resume = f"sed -n '{shown + 1},{shown + max(1, page)}p' {spill}"
         where = f"showing lines 1-{shown} of {total}"
         if file_read and shown and _posix_tools_available():
             # Counted in the file, and the saved copy not named: models mix the numbers of one with the other.
@@ -25668,6 +25698,8 @@ def _truncate(
         span = len(chunk.encode("utf-8", "surrogatepass"))
         resume = f"tail -c +{offset + 1} {spill} | head -c {max(1, span)}"
         where = f"showing the first {len(head)} chars of {size}"
+    if last:
+        where += " and the end"
     common = (
         f"\n\n... (truncated to {limit} chars for the model; {where}, {size} chars "
         f"total. {_capitalise(_spill_phrase(spill, complete))}, and any files the code "
@@ -28225,6 +28257,7 @@ def _python_exec(
                 omitted = omitted,
                 task = task,
                 failed_command = proc.returncode != 0,
+                show_end = True,
             )
             if result.strip()
             else "(no output)" + hint
@@ -28607,6 +28640,7 @@ def _bash_exec(
                 task = task,
                 failed_command = proc.returncode != 0 and not answer,
                 file_read = file_read,
+                show_end = True,
             )
             if result.strip()
             else "(no output)" + hint

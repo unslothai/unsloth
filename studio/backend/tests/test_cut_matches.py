@@ -358,3 +358,40 @@ def test_every_tool_loop_hands_over_what_was_asked(monkeypatch, loop):
     ]
     loop(monkeypatch, execute, messages)
     assert asked == [ASK]
+
+
+def test_a_cut_result_shows_the_omitted_lines_the_request_asks_for(monkeypatch):
+    shelves = [f"{n}. Shelf {n} holds {n % 9} boxes, counted last week." for n in range(1, 500)]
+    shelves[211] = "The door code of the Lisbon office is 7967."
+    text = "\n".join(shelves)
+
+    def cut(request, text = text):
+        monkeypatch.setattr(tools, "_loaded_context_tokens", lambda: None)
+        token = tools._REQUEST_TEXT.set(request)
+        try:
+            return tools._truncate(text, 4000, show_end = True)
+        finally:
+            tools._REQUEST_TEXT.reset(token)
+
+    out = cut("Read notes.txt and tell me the door code of the Lisbon office.")
+    assert f"[line 212] {shelves[211]}\n" in out and shelves[-1] in out
+    assert len(out.split("\n\n... (truncated")[0]) <= 4000
+    # What the shown part says too, or nothing says, adds nothing.
+    plain = cut("")
+    assert cut("How many boxes does the shelf hold?") == plain
+    assert cut("Is there a garage?") == plain
+
+
+def test_a_name_whose_parts_are_shown_apart_is_found_with_what_it_holds():
+    names = [f"{color}_{act}" for color in ("red", "blue", "green") for act in ("load", "send")]
+    code = [f"def {n}(item):\n    limit = {k}\n\n    return item\n\n" for k, n in enumerate(names)]
+    hidden = "\n".join(code)
+    shown = "def red_load():\ndef teal_send():\n"
+    found = cut_matches.hidden_lines(hidden, 40, shown, "What does red_send hold?", 500)
+    assert found == "[line 46] def red_send(item):\n    limit = 1\n\n    return item"
+    people = [
+        f"{a} {b}" for a in ("Ada", "Bob", "Cid", "Dan") for b in ("Ash", "Elm", "Oak", "Yew")
+    ]
+    rows = "\n".join(f"{n},{name},third floor on the left,{n * 7}" for n, name in enumerate(people))
+    found = cut_matches.hidden_lines(rows, 9, "Bob Ash\nCid Oak", "Where does Bob Oak sit?", 500)
+    assert found == "[line 15] 6,Bob Oak,third floor on the left,42"
