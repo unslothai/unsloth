@@ -470,7 +470,7 @@ def _event_rows(events: Iterable[ChatGenerationEventInput], after: int) -> list[
 
 
 class LiveRun:
-    """Newest events of a streaming run, shown before the database has them. Lock order: the database's write lock, then ``lock``; publish() never waits."""
+    """Lock order: the database's write lock, then ``lock``; publish() never waits."""
 
     __slots__ = ("run_id", "path", "lock", "rows", "last_seq", "closed")
 
@@ -567,7 +567,7 @@ def _holding_live(conn: sqlite3.Connection, run_id: str) -> Iterator[Optional[Li
 
 
 def _sync_commits(conn: sqlite3.Connection, level: Any = "FULL") -> int:
-    """Returns the level to restore. FULL by default: WAL's NORMAL can lose all since the last checkpoint on power loss."""
+    """FULL by default: WAL's NORMAL can lose all since the last checkpoint on power loss."""
     before = int(conn.execute("PRAGMA synchronous").fetchone()[0])
     conn.execute(f"PRAGMA synchronous={level}")
     return before
@@ -1341,7 +1341,7 @@ def wait_for_events(
             left = deadline - time.monotonic()
             if events or left <= 0:
                 return events
-            # Never read under the lock: the event loop takes it to wake followers.
+            # Never read under this lock: a writer may hold a live run's lock while it wakes followers.
             with _EVENTS_LOCK:
                 if slot.commits == seen:
                     slot.changed.wait(left)
