@@ -401,7 +401,6 @@ def _select_items(
         text = _instruction_text(text, attachment)
         if not text:
             return None
-        # Judge only the bullet: attachments do not reach the block.
         whole = not attachment and isinstance(head.get("content"), str)
         if not whole and not is_substantive({"role": "user", "content": text}, min_chars = min_chars):
             return None
