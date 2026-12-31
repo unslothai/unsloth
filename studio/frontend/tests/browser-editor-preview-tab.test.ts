@@ -8,7 +8,7 @@ import { readSrc } from "./helpers/kit.ts";
 
 test("the editor preview is a browser tab, opened once per chat", () => {
   assert.match(readSrc("features/browser/store.ts"), /export type InternalPage = "history" \| "downloads" \| "bookmarks" \| "editor";/);
-  assert.match(readSrc("features/browser/internal-pages.tsx"), /if \(page === "editor"\) return <EditorPage tabId=\{tabId\} \/>;/);
+  assert.match(readSrc("features/browser/internal-pages.tsx"), /if \(page === "editor"\) return <EditorPage tabId=\{tabId\} active=\{active\} \/>;/);
   assert.match(readSrc("features/browser/tab-session.ts"), /\["history", "downloads", "bookmarks", "editor"\] satisfies InternalPage\[\]/);
   const toggle = readSrc("features/browser/editor-preview-tab.ts");
   assert.match(toggle, /if \(state\.open && front && isEditorPreviewTab\(front\)\) \{\s*state\.closeTab\(front\.id, true\);/);
