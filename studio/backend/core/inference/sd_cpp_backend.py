@@ -4863,7 +4863,7 @@ def _batch_gen(passes: tuple[int, ...], batch_size: Any) -> _SdGen:
 
 def _only_shares_the_ram(state: Any) -> bool:
     """An offload on a PC whose every Vulkan device is a chip with the RAM as its memory: the copy per request stays
-    inside the RAM (Ryzen AI Max: 52.1 s for four single pictures, 52.0 s for one batch). Mapped files may be read
+    inside the RAM (Ryzen AI Max, FLUX.2 klein: 0.9 to 1.9% for four). Mapped files may be read
     from the disk again, so they do not count."""
     flags = tuple(state.offload_flags or ())
     if state.device != "vulkan" or "--offload-to-cpu" not in flags or "--mmap" in flags:
