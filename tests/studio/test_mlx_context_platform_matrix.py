@@ -21,6 +21,8 @@ if str(STUDIO_BACKEND) not in sys.path:
     sys.path.insert(0, str(STUDIO_BACKEND))
 
 pytest.importorskip("torch", reason = "the studio backend imports torch at module scope")
+for _needed in ("unsloth_zoo", "trl"):
+    pytest.importorskip(_needed, reason = "importing the inference backend imports unsloth")
 
 # Import before any fake torch, or the test measures the spoof.
 from core.inference.inference import runtime_context_length  # noqa: E402
@@ -366,20 +368,25 @@ def test_wsl_is_indistinguishable_from_linux_in_the_detector():
         "is_wsl",
     )
     # Only size memory: an RTX Spark, which no row here has, and what other programs hold on a card.
-    known = {"hardware.py": "_integrated_dedicated_gb", "nvidia.py": "wddm_free_bytes"}
+    known = {
+        "hardware.py": {"_integrated_dedicated_gb", "linux_staying_bytes"},
+        "nvidia.py": {"wddm_free_bytes"},
+    }
     sizes = {}
-    for name, function in known.items():
+    for name, functions in known.items():
         source = (HARDWARE_PACKAGE / name).read_text(encoding = "utf-8")
-        (sizes[name],) = (
-            ast.get_source_segment(source, node)
+        found = {
+            node.name: ast.get_source_segment(source, node)
             for node in ast.parse(source).body
-            if getattr(node, "name", None) == function
-        )
-        assert "is_wsl" in sizes[name]
+            if getattr(node, "name", None) in functions
+        }
+        assert found.keys() == functions
+        assert all("is_wsl" in segment for segment in found.values())
+        sizes[name] = list(found.values())
     for path in sorted(HARDWARE_PACKAGE.rglob("*.py")):
         code = _code_without_comments(path)
-        if path.name in sizes:
-            code = code.replace(_without_comments(sizes[path.name]), "")
+        for segment in sizes.get(path.name, ()):
+            code = code.replace(_without_comments(segment), "")
         for marker in markers:
             assert marker not in code, (
                 f"{path.relative_to(REPO_ROOT)} names {marker!r}: WSL is no longer "

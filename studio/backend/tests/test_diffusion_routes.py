@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import base64
+import io
 import itertools
 import types
 
@@ -291,6 +293,42 @@ def test_engine_prediction_runs_off_the_event_loop(client, monkeypatch, post):
     assert on_loop and not any(on_loop)
 
 
+def test_download_plan_reads_as_a_plan_and_prepares_the_load_as_a_load(client, monkeypatch):
+    import core.inference.diffusion_engine_router as engine_router
+    from core.inference.media_plan import _MEDIA_PLAN
+    from utils import torch_warmup
+
+    seen = {}
+
+    def predict(fam, **kwargs):
+        seen["plan"] = _MEDIA_PLAN.get()
+        return "diffusers"
+
+    monkeypatch.setattr(engine_router, "predict_engine", predict)
+    monkeypatch.setattr(
+        torch_warmup,
+        "warm_media_imports_on_page_open",
+        lambda **_kwargs: seen.setdefault("warm", _MEDIA_PLAN.get()),
+    )
+    body = dict(model_path = "unsloth/Z-Image-Turbo-GGUF", gguf_filename = "z-image-turbo-Q4_K_S.gguf")
+    assert _post_download_plan(client, **body).status_code == 200
+    assert seen == {"plan": True, "warm": False}
+
+
+def test_download_plan_names_the_engine_its_files_are_for(client, monkeypatch):
+    import core.inference.diffusion_engine_router as engine_router
+
+    body = dict(model_path = "unsloth/Z-Image-Turbo-GGUF", gguf_filename = "z-image-turbo-Q4_K_S.gguf")
+    assert _post_download_plan(client, **body).json()["engine"] == "diffusers"
+    monkeypatch.setattr(engine_router, "predict_engine", lambda fam, **kw: "mlx")
+    import core.inference.mlx_diffusion_backend as mlx_backend
+
+    monkeypatch.setattr(
+        mlx_backend, "get_mlx_diffusion_backend", diffusion_module.get_diffusion_backend
+    )
+    assert _post_download_plan(client, **body).json()["engine"] == "mlx"
+
+
 def test_load_generate_status_unload_roundtrip(client):
     loaded = _post_load(
         client,
@@ -320,6 +358,53 @@ def test_load_generate_status_unload_roundtrip(client):
     unloaded = client.post("/api/inference/images/unload")
     assert unloaded.status_code == 200 and unloaded.json()["loaded"] is False
     assert client.get("/api/inference/images/status").json()["loaded"] is False
+
+
+def test_a_draft_records_the_settings_it_stands_for(client):
+    _post_load(
+        client,
+        model_path = "unsloth/Z-Image-Turbo-GGUF",
+        gguf_filename = "z-image-turbo-Q4_K_S.gguf",
+        base_repo = "unsloth/Z-Image-base",
+    )
+    full = {"width": 1024, "height": 1024, "steps": 8}
+    _post_generate(client, prompt = "a boat", width = 768, height = 768, draft = full)
+    _post_generate(client, prompt = "a boat")
+    images = client.get("/api/inference/images/gallery").json()["images"]
+    assert sorted((image["width"], image["draft"] == full) for image in images) == [
+        (768, True),
+        (1024, False),
+    ]
+    assert _post_generate(client, prompt = "x", draft = {**full, "steps": 0}).status_code == 422
+
+
+def test_an_edit_is_kept_beside_its_original_under_the_users_words(client):
+    from PIL import Image
+
+    _post_load(
+        client,
+        model_path = "unsloth/Z-Image-Turbo-GGUF",
+        gguf_filename = "z-image-turbo-Q4_K_S.gguf",
+        base_repo = "unsloth/Z-Image-base",
+    )
+    made = client.post(
+        "/api/inference/images/generate",
+        json = {"prompt": "add a hat. The marks are notes.", "saved_prompt": "add a hat"},
+    ).json()["images"][0]
+    assert (made["prompt"], made["enhanced_prompt"]) == (
+        "add a hat",
+        "add a hat. The marks are notes.",
+    )
+
+    out = io.BytesIO()
+    Image.new("RGBA", (24, 16)).save(out, format = "PNG")
+    copy = {"image": base64.b64encode(out.getvalue()).decode(), "workflow": "cutout"}
+    url = "/api/inference/images/gallery"
+    kept = client.post(url, json = {**copy, "source_image_id": made["id"]}).json()
+    assert (kept["width"], kept["height"], kept["workflow"]) == (24, 16, "cutout")
+    assert kept["sources"] == {"init": {"id": made["id"]}}
+    assert client.post(url, json = {**copy, "source_image_id": "x"}).json()["sources"] is None
+    assert client.post(url, json = {**copy, "image": "not a picture"}).status_code == 400
 
 
 def test_gallery_serve_refuses_unowned_id(client):
@@ -838,6 +923,25 @@ def test_generate_native_job_failure_names_an_oom_from_its_log_tail(client, monk
         assert leak not in detail
 
 
+@pytest.mark.parametrize(
+    "code",
+    [
+        "ErrorOutOfDeviceMemory",
+        "VK_ERROR_OUT_OF_DEVICE_MEMORY",
+        "ErrorOutOfHostMemory",
+        "VK_ERROR_OUT_OF_HOST_MEMORY",
+    ],
+)
+def test_vulkan_memory_failure_gets_the_size_advice(code):
+    tail = (
+        "sd-server generation failed: generation_failed: generate_image returned no results\n"
+        f"Last output:\nggml_vulkan: vk::Device::allocateMemory: {code}"
+    )
+    detail = inference_routes._generate_failure_detail(RuntimeError(tail))
+    assert "ran out of memory" in detail and "smaller size" in detail
+    assert code not in detail
+
+
 def test_generate_native_render_short_of_device_memory_names_the_shortfall(client, monkeypatch):
     backend = diffusion_module.get_diffusion_backend()
     backend.loaded = True
@@ -1261,6 +1365,68 @@ def test_load_refused_during_training_does_not_evict_chat(client, monkeypatch):
     assert "training" in resp.json()["detail"].lower()
     assert evicted == []
     assert gpu_arbiter.current_owner() == gpu_arbiter.CHAT
+
+
+def test_a_load_that_may_not_interrupt_keeps_the_chat_model_when_work_starts_late(
+    client, monkeypatch
+):
+    import asyncio
+
+    import core.inference.diffusion_device as devmod
+    from fastapi import HTTPException
+    from models.inference import DiffusionLoadRequest
+
+    monkeypatch.setattr(gpu_arbiter, "_owner", gpu_arbiter.CHAT)
+    evicted, asked = [], []
+    monkeypatch.setitem(gpu_arbiter._EVICTORS, gpu_arbiter.CHAT, lambda: evicted.append(True))
+    target = types.SimpleNamespace(device = "cuda")
+    monkeypatch.setattr(devmod, "resolve_diffusion_device_target", lambda *a, **k: target)
+
+    def refuse_if_busy():
+        asked.append(True)
+        if len(asked) > 1:
+            raise HTTPException(status_code = 409, detail = "a reply started")
+
+    request = DiffusionLoadRequest(model_path = "x/z-image", gguf_filename = "q.gguf")
+    with pytest.raises(HTTPException, match = "a reply started"):
+        asyncio.run(
+            inference_routes.load_diffusion_model_gated(
+                request, "unsloth", user_initiated = True, refuse_if_busy = refuse_if_busy
+            )
+        )
+    assert (len(asked), evicted) == (2, [])
+    assert gpu_arbiter.current_owner() == gpu_arbiter.CHAT
+
+
+def test_a_load_that_may_not_interrupt_keeps_the_drawing_engine(client, monkeypatch):
+    import asyncio
+
+    import core.inference.diffusion_engine_router as router
+    from fastapi import HTTPException
+    from models.inference import DiffusionLoadRequest
+
+    unloaded, asked = [], []
+    old = types.SimpleNamespace(unload = lambda: unloaded.append(True))
+
+    def switch(*args, **kwargs):
+        monkeypatch.setattr(router, "get_active_diffusion_engine", lambda: old)
+        return router._activate(router.ENGINE_MLX, None)
+
+    monkeypatch.setattr(router, "select_and_activate_engine", switch)
+
+    def refuse_if_busy():
+        asked.append(True)
+        if len(asked) > 1:
+            raise HTTPException(status_code = 409, detail = "an image started")
+
+    request = DiffusionLoadRequest(model_path = "x/z-image", gguf_filename = "q.gguf")
+    with pytest.raises(HTTPException, match = "an image started"):
+        asyncio.run(
+            inference_routes.load_diffusion_model_gated(
+                request, "unsloth", user_initiated = True, refuse_if_busy = refuse_if_busy
+            )
+        )
+    assert (len(asked), unloaded) == (2, [])
 
 
 def test_load_progress_route(client, monkeypatch):
@@ -1753,6 +1919,23 @@ def test_images_info_lists_every_family(client):
     est = sample["estimated_resident_gb"]
     assert est["int8"] < est["bf16"]
     assert est["nvfp4"] < est["int8"]
+
+
+def test_model_tools_names_what_each_model_can_run(client):
+    ids = [
+        "unsloth/Qwen-Image-2.1-GGUF",
+        "unsloth/Z-Image-Turbo-GGUF",
+        "unsloth/flux-3-image-klein-GGUF",
+        "someone/SeedVR2-GGUF",
+    ]
+    resp = client.post("/api/inference/images/model-tools", json = {"repo_ids": ids})
+    assert resp.status_code == 200
+    models = resp.json()["models"]
+    redraws = {"img2img", "upscale", "inpaint", "outpaint"}
+    assert set(models[ids[0]]) == {"txt2img", "reference", "edit"}
+    assert set(models[ids[1]]) == {"txt2img"} | redraws
+    assert redraws < set(models[ids[2]])
+    assert ids[3] not in models
 
 
 def test_status_passes_through_resolved(client, monkeypatch):

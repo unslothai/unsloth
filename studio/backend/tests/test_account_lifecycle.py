@@ -133,6 +133,7 @@ def test_desktop_sets_owner_password_before_creating_managed_account(auth_env):
         "deactivate",
         "reactivate",
         "model-access",
+        "permissions",
         "rename",
         "delete",
     ],
@@ -152,6 +153,10 @@ def test_owner_alice_bob_endpoint_matrix(matrix, actor, operation, target):
     elif operation == "model-access":
         response = client.put(
             url + "/model-access", headers = headers(actor), json = {"model_allowlist": ["unsloth/*"]}
+        )
+    elif operation == "permissions":
+        response = client.put(
+            url + "/permissions", headers = headers(actor), json = {"permissions": {"mcp": False}}
         )
     elif operation == "rename":
         response = client.put(url + "/username", headers = headers(actor), json = {"username": "carol"})
@@ -184,6 +189,7 @@ def test_owner_alice_bob_endpoint_matrix(matrix, actor, operation, target):
                 "setup_status",
                 "model_allowlist",
                 "login_alias",
+                "permissions",
                 "display_name",
                 "avatar_url",
             }
@@ -199,6 +205,7 @@ def test_owner_alice_bob_endpoint_matrix(matrix, actor, operation, target):
         ("POST", "/missing/setup-code", None),
         ("PATCH", "/missing", {"is_active": False}),
         ("PUT", "/missing/model-access", {"model_allowlist": None}),
+        ("PUT", "/missing/permissions", {"permissions": {"mcp": False}}),
         ("PUT", "/missing/username", {"username": "carol"}),
         ("DELETE", "/missing", None),
     ],
@@ -1249,6 +1256,25 @@ def test_rename_keeps_data_and_api_keys_and_signs_out_only_that_account(matrix):
     assert rename(client, "alicia", "alicia").json()["username"] == "alicia"
     assert db_rows("auth_user") == before
     assert client.get("/api/auth/api-keys", headers = access).status_code == 200
+
+
+def test_rename_keeps_the_accounts_api_usage(matrix):
+    from storage import api_usage_db
+
+    client, _, _ = matrix
+    account = storage.get_account("alice")
+    receipt = api_usage_db.ApiUsageReceipt("r", "alice", "/v1/x", "m", "completed", 3, 4, 7, 1)
+    assert run_as(account, api_usage_db.record_api_usage, receipt)
+    assert rename(client, "alice", "alicia").status_code == 200
+
+    def subjects():
+        conn = api_usage_db.get_connection()
+        try:
+            return [row[0] for row in conn.execute("SELECT subject FROM api_usage_events")]
+        finally:
+            conn.close()
+
+    assert run_as(account, subjects) == ["alicia"]
 
 
 def test_rename_refuses_taken_or_invalid_names_without_changes(matrix):

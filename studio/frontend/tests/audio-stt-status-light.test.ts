@@ -21,32 +21,56 @@ const STATUS = "/api/inference/audio/stt/status";
 
 const adapter = readSrc("features/chat/adapters/studio-model-dictation-adapter.ts");
 const start = adapter.indexOf("export async function fetchSttStatus(");
-const end = adapter.indexOf("/** Without whisper-server", start);
+const end = adapter.indexOf("export function sttEngineStatusFor", start);
 assert.ok(start >= 0 && end > start);
 const asked: string[] = [];
+const block = (engine: string) => ({ engine });
+const answer = { transformers: block("transformers"), gguf: block("gguf") };
 const { fetchSttStatus, fetchSttStatusLight } = new Function(
   "authFetch",
   "withAbort",
+  "sttEngineStatusFor",
   `${stripTypeScriptTypes(adapter.slice(start, end)).replaceAll("export ", "")}
    return { fetchSttStatus, fetchSttStatusLight };`,
 )(
   async (url: string) => {
     asked.push(url);
-    return Response.json({});
+    return Response.json(answer);
   },
   (request: Promise<Response>) => request,
+  (status: typeof answer, model: string, engine?: "transformers") =>
+    engine || model.includes("/") ? status.transformers : status.gguf,
 ) as {
-  fetchSttStatus: (refresh?: number, model?: string) => Promise<unknown>;
+  fetchSttStatus: (
+    refresh?: number,
+    model?: string,
+    signal?: AbortSignal,
+    engine?: "transformers",
+  ) => Promise<unknown>;
   fetchSttStatusLight: (model?: string) => Promise<unknown>;
 };
 
-test("only the light read tells the server to leave the Transformers check out", async () => {
+test("a model that another engine serves needs no Transformers check", async () => {
+  asked.length = 0;
+  await fetchSttStatus(3, "small");
+  assert.deepEqual(asked, [`${STATUS}?refresh=3&model=small&check_transformers=false`]);
+  asked.length = 0;
+  await fetchSttStatus(undefined, "small", undefined, "transformers");
+  assert.deepEqual(asked, [
+    `${STATUS}?model=small&check_transformers=false`,
+    `${STATUS}?model=small`,
+  ]);
+});
+
+test("a Transformers model and a read without a model get the check", async () => {
+  asked.length = 0;
   await fetchSttStatus();
   await fetchSttStatus(3, "owner/whisper");
   await fetchSttStatusLight();
   await fetchSttStatusLight("owner/whisper");
   assert.deepEqual(asked, [
     STATUS,
+    `${STATUS}?refresh=3&model=owner%2Fwhisper&check_transformers=false`,
     `${STATUS}?refresh=3&model=owner%2Fwhisper`,
     `${STATUS}?check_transformers=false`,
     `${STATUS}?model=owner%2Fwhisper&check_transformers=false`,

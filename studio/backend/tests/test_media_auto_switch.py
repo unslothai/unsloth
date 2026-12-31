@@ -910,6 +910,24 @@ def test_the_exact_resident_shortcut_never_answers_for_a_gguf(
         assert [p.gguf_filename for _o, p in loads] == [f"flux1-dev-{preferred}.gguf"]
 
 
+@pytest.mark.parametrize(
+    "files, want",
+    [
+        (
+            ("minimax_h3_ref2va_pruned-Q6_K", "minimax_h3_fl2va_pruned-Q4_K"),
+            "minimax_h3_fl2va_pruned-Q4_K",
+        ),
+        (("minimax_h3_ref2va_pruned-Q6_K",), "minimax_h3_ref2va_pruned-Q6_K"),
+    ],
+)
+def test_a_bare_h3_name_is_the_text_and_frames_file(catalog, tmp_path, files, want):
+    for stem in files:
+        (tmp_path / f"{stem}.gguf").write_bytes(b"\0")
+    catalog.append(_gguf_info("unsloth/MiniMax-H3-GGUF", tmp_path, task = mas.VIDEO_TASK))
+    pick = mas.resolve_local_media_model("unsloth/MiniMax-H3-GGUF", task = mas.VIDEO_TASK)
+    assert pick.gguf_filename == f"{want}.gguf"
+
+
 def test_a_bare_single_file_directory_is_planned_as_the_load_reads_it(
     catalog, tmp_path, monkeypatch
 ):
@@ -1528,7 +1546,7 @@ def test_a_pre_switch_refusal_evicts_nothing(flux, enabled, backend, loads):
             ("unsloth/MiniMax-H3-GGUF", "ref2va/minimax_h3_ref2va-Q4_K_M.gguf"),
             {"first_frame": "data:image/png;base64,AAAA"},
             400,
-            "Ref2VA partition",
+            "loaded for references",
         ),
     ],
 )
@@ -2758,6 +2776,45 @@ def test_a_retired_flux3_copy_name_reloads_the_mirror_that_replaced_it(
     assert excinfo.value.status_code == 404
 
 
+@pytest.mark.parametrize(
+    "owner,task,upstream,mirror",
+    [
+        (arb.DIFFUSION, mas.IMAGE_TASK, "Tongyi-MAI/Z-Image", "unsloth/Z-Image-GGUF"),
+        (
+            arb.VIDEO,
+            mas.VIDEO_TASK,
+            "Wan-AI/Wan2.2-TI2V-5B-Diffusers",
+            "unsloth/Wan2.2-TI2V-5B-FP8",
+        ),
+    ],
+)
+def test_mirror_switch_loads_the_canonical_repo_once(
+    catalog, tmp_path, enabled, loads, owner, task, upstream, mirror
+):
+    repo, _ = _hf_cache_repo(tmp_path, mirror, files = ["model_index.json"])
+    catalog.append(_info(mirror, repo, task = task, source = "hf_cache"))
+    _switch(upstream.upper(), owner = owner)
+    _switch(upstream, owner = owner)
+    assert loads == [(owner, mas.MediaModelPick(upstream, upstream, None, "pipeline"))]
+
+
+def test_mirror_opt_out_keeps_explicit_picks(catalog, tmp_path, monkeypatch):
+    upstream, mirror = "Tongyi-MAI/Z-Image", "unsloth/Z-Image-GGUF"
+    (tmp_path / "model_index.json").write_text("{}")
+    catalog.append(_info(mirror, tmp_path, task = mas.IMAGE_TASK))
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_NO_MIRROR", "1")
+    assert mas._resolve_pick(arb.DIFFUSION, mirror, mas.IMAGE_TASK).model_id == mirror
+    assert mas._resolve_pick(arb.DIFFUSION, upstream, mas.IMAGE_TASK) is None
+
+
+def test_a_display_name_is_not_proof_of_a_downloaded_mirror(catalog, tmp_path):
+    (tmp_path / "model_index.json").write_text("{}")
+    catalog.append(
+        _info("org/other", tmp_path, task = mas.IMAGE_TASK, display_name = "unsloth/Z-Image-GGUF")
+    )
+    assert mas._resolve_pick(arb.DIFFUSION, "Tongyi-MAI/Z-Image", mas.IMAGE_TASK) is None
+
+
 def _mirrored_names():
     from core.inference import diffusion_families as families
     for owner, task, pairs in (
@@ -2800,6 +2857,52 @@ def test_a_model_downloaded_from_its_mirror_answers_to_the_name_the_page_loads(
     (snapshot / "model-FP8.safetensors").write_bytes(b"")
     index.invalidate_index()
     assert mas._resolve_pick(owner, upstream, task) is None
+
+
+@pytest.mark.parametrize(
+    ("name", "mirror", "filename"),
+    [
+        ("Lightricks/LTX-2.3", "unsloth/LTX-2.3-FP8", "ltx-2.3-22b-distilled.safetensors"),
+        (
+            "Lightricks/LTX-2.5",
+            "unsloth/LTX-2.5-GGUF",
+            "diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors",
+        ),
+    ],
+)
+@pytest.mark.parametrize("from_mirror", [True, False])
+def test_a_video_model_the_page_loads_as_one_file_answers_to_its_makers_name(
+    catalog, tmp_path, monkeypatch, name, mirror, filename, from_mirror
+):
+    from core.inference import diffusion
+
+    monkeypatch.setattr(diffusion, "hub_cache_dir", lambda: str(tmp_path))
+    source = mirror if from_mirror else name
+    sha = "a" * 40
+    root = tmp_path / f"models--{source.replace('/', '--')}"
+    (root / "refs").mkdir(parents = True)
+    (root / "refs" / "main").write_text(sha)
+    other = root / "snapshots" / sha / "other-file.safetensors"
+    other.parent.mkdir(parents = True)
+    other.write_bytes(b"\0")
+    assert mas._resolve_pick(arb.VIDEO, name, mas.VIDEO_TASK) is None
+    file = root / "snapshots" / sha / filename
+    file.parent.mkdir(parents = True, exist_ok = True)
+    file.write_bytes(b"\0")
+
+    pick = mas._resolve_pick(arb.VIDEO, name.lower(), mas.VIDEO_TASK)
+
+    assert pick == mas.MediaModelPick(name, name, filename, "single_file")
+    assert mas._resolve_pick(arb.DIFFUSION, name, mas.IMAGE_TASK) is None
+    page = {
+        "loaded": True,
+        "repo_id": name,
+        "model_kind": "single_file",
+        "gguf_filename": filename,
+    }
+    assert mas.resident_answers_media_request(page, name, owner = arb.VIDEO)
+    other_file = {**page, "gguf_filename": "other-file.safetensors"}
+    assert not index.resident_is_pick(other_file, name, pick)
 
 
 def test_scan_folder_retains_the_native_media_alias(tmp_path, monkeypatch):

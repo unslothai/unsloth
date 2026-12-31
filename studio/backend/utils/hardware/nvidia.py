@@ -475,8 +475,37 @@ NVIDIA_SMI_ABSENT = object()
 _inventory_exit = threading.local()
 
 
+_CM_GETIDLIST_FILTER_PRESENT = 0x100
+_CR_BUFFER_SMALL = 0x1A
+_LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x800
+
+
+def _windows_has_no_nvidia_pci_device() -> bool:
+    # A PCI-only filter misses Hyper-V's PCIP devices. The registry also lists removed cards.
+    try:
+        cfgmgr = ctypes.WinDLL("cfgmgr32.dll", winmode = _LOAD_LIBRARY_SEARCH_SYSTEM32)
+        flags = _CM_GETIDLIST_FILTER_PRESENT
+        for _ in range(3):
+            size = ctypes.c_ulong()
+            if cfgmgr.CM_Get_Device_ID_List_SizeW(ctypes.byref(size), None, flags) != 0:
+                return False
+            buf = ctypes.create_unicode_buffer(size.value)
+            rc = cfgmgr.CM_Get_Device_ID_ListW(None, buf, size.value, flags)
+            if rc == _CR_BUFFER_SMALL:
+                continue
+            if rc != 0:
+                return False
+            ids = buf[:].upper()
+            return r"PCI\VEN_" in ids and "VEN_10DE" not in ids and "VEN_1414&DEV_008E" not in ids
+    except (AttributeError, OSError, ValueError) as e:
+        logger.debug("Device listing failed: %s", e)
+    return False
+
+
 def _query_gpu_inventory(caller: str) -> Any:
     """None means nvidia-smi could not answer, unlike an empty list."""
+    if platform.system() == "Windows" and _windows_has_no_nvidia_pci_device():
+        return NVIDIA_SMI_ABSENT
     try:
         result = run_smi(
             "--query-gpu=index,name,memory.total", "--format=csv,noheader,nounits", timeout = 10
@@ -516,6 +545,19 @@ def _query_gpu_inventory(caller: str) -> Any:
             }
         )
     return rows
+
+
+def linux_has_no_nvidia_pci_device() -> bool:
+    """True only when the PCI bus answers without one; WSL's bus never lists the card."""
+    root = "/sys/bus/pci/devices"
+    vendors = set()
+    try:
+        for device in os.listdir(root):
+            with open(os.path.join(root, device, "vendor"), encoding = "utf-8") as f:
+                vendors.add(f.read().strip().lower())
+    except OSError:
+        return False
+    return bool(vendors) and "0x10de" not in vendors and not os.path.exists("/dev/dxg")
 
 
 def _linux_nvidia_procfs_gpu_count() -> int:
@@ -615,6 +657,31 @@ def get_compute_capabilities() -> dict[int, tuple[int, int]]:
     return capabilities
 
 
+def cards_with_capability(floor: tuple[int, int]) -> list[int]:
+    """Physical ids of the visible cards at or above ``floor``, in mask order; [] when that is all of them, none,
+    or unknown."""
+    from utils.hardware import mig
+
+    caps = get_compute_capabilities()
+    if len(caps) < 2 or mig.visible_devices(listing = True) is not None:
+        return []
+    mask = os.environ.get("CUDA_VISIBLE_DEVICES")
+    if mask is None:
+        visible = sorted(caps)
+    else:
+        tokens = [token.strip() for token in mask.split(",") if token.strip()]
+        if not all(token.isdecimal() for token in tokens):
+            visible = resolve_uuid_mask(mask.strip()) or []
+        elif os.environ.get("CUDA_DEVICE_ORDER") == "PCI_BUS_ID":
+            visible = [int(token) for token in tokens]
+        else:
+            return []
+    if any(i not in caps for i in visible):
+        return []
+    kept = [i for i in visible if caps[i] >= floor]
+    return kept if len(kept) < len(visible) else []
+
+
 def get_card_identities() -> dict[int, tuple[str, ...]]:
     identities: dict[int, tuple[str, ...]] = {}
     for parts in query_rows("index,name,memory.total,compute_cap,clocks.max.sm") or ():
@@ -666,6 +733,8 @@ if rc == 100:  # CUDA_ERROR_NO_DEVICE
 if rc != 0:
     sys.exit(3)
 count = ctypes.c_int(0)
+if lib.cuDriverGetVersion(ctypes.byref(count)) == 0:
+    print("DRIVER", count.value)
 if lib.cuDeviceGetCount(ctypes.byref(count)) != 0:
     sys.exit(4)
 total_mem = lib.cuDeviceTotalMem_v2
@@ -741,12 +810,16 @@ for ordinal in range(count.value):
         continue
     ok = lib.cuCtxSetCurrent(ctx) == 0 and mem_info(ctypes.byref(free), ctypes.byref(total)) == 0
     lib.cuDevicePrimaryCtxRelease(dev)
-    print(*((free.value, total.value) if ok else ("ERR",)))
+    sms = ctypes.c_int(0)
+    lib.cuDeviceGetAttribute(ctypes.byref(sms), 16, dev)  # CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT
+    print(*((free.value, total.value, sms.value) if ok else ("ERR",)))
 """
+_cuda_sm_counts: list[int] = []
 
 
 def get_cuda_memory() -> Optional[list[Optional[tuple[int, int]]]]:
     """(free, total) bytes per ordinal, read in a child; uncached."""
+    global _cuda_sm_counts
     import sys
 
     from utils.child_stdio import utf8_child_env
@@ -767,14 +840,18 @@ def get_cuda_memory() -> Optional[list[Optional[tuple[int, int]]]]:
     if child.returncode != 0:
         return None
     memory: list[Optional[tuple[int, int]]] = []
+    sms: list[int] = []
     for line in child.stdout.strip().splitlines():
         parts = line.split()
         if parts == ["ERR"]:
             memory.append(None)
-        elif len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            sms.append(0)
+        elif len(parts) in (2, 3) and all(p.isdigit() for p in parts):
             memory.append((int(parts[0]), int(parts[1])))
+            sms.append(int(parts[2]) if len(parts) == 3 else 0)
         else:
             return None
+    _cuda_sm_counts = sms
     return memory
 
 
@@ -794,6 +871,11 @@ def get_cuda_free_mib() -> Optional[list[Optional[int]]]:
     if memory is None:
         return None
     return [None if card is None else card[0] // (1024 * 1024) for card in memory]
+
+
+def lone_cuda_sm_count() -> Optional[int]:
+    """SMs of the only visible card, from the last get_cuda_memory()."""
+    return _cuda_sm_counts[0] or None if len(_cuda_sm_counts) == 1 else None
 
 
 _WDDM_COUNTS_OTHERS_ENV = "UNSLOTH_WDDM_CUDA_COUNTS_OTHERS"
@@ -829,9 +911,16 @@ def wddm_free_bytes(uuid: Any, total_bytes: int) -> Optional[int]:
     """Free bytes on the whole card under WDDM (Windows, WSL2), where cuMemGetInfo misses other processes."""
     from utils.paths.path_utils import _is_wsl
 
-    if not uuid or not (sys.platform == "win32" or _is_wsl()):
+    if not (sys.platform == "win32" or _is_wsl()):
         return None
     if os.environ.get(_WDDM_COUNTS_OTHERS_ENV, "").strip().lower() in ("0", "false", "no", "off"):
+        return None
+    return nvml_free_bytes(uuid, total_bytes)
+
+
+def nvml_free_bytes(uuid: Any, total_bytes: int) -> Optional[int]:
+    """Free bytes on the whole card, read without a CUDA context."""
+    if not uuid:
         return None
     try:
         card = nvml_card(f"GPU-{str(uuid).removeprefix('GPU-')}")
@@ -851,6 +940,11 @@ def wddm_free_bytes(uuid: Any, total_bytes: int) -> Optional[int]:
 
 _CUDA_DEVICE_INFO_RETRY_S = 60.0
 _CUDA_DEVICE_INFO_CACHE: dict[tuple, tuple[Optional[float], Any]] = {}
+_cuda_driver_major: Optional[int] = None
+
+
+def cuda_driver_major() -> Optional[int]:
+    return _cuda_driver_major
 
 
 def get_cuda_device_info() -> Optional[list[Optional[tuple[str, bool, int, str]]]]:
@@ -924,8 +1018,12 @@ def _query_cuda_device_info() -> Optional[list[Optional[tuple[str, bool, int, st
         return []
     if child.returncode != 0:
         return None
+    global _cuda_driver_major
     devices: list[Optional[tuple[str, bool, int, str]]] = []
     for line in child.stdout.strip().splitlines():
+        if line.startswith("DRIVER "):
+            _cuda_driver_major = int(line.split()[1]) // 1000
+            continue
         if line.strip() == "ERR":
             devices.append(None)
             continue

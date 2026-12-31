@@ -213,6 +213,7 @@ def test_each_field_updates_only_its_own_column(isolated_providers_db: Path):
         ("shared", "shared", True, 1),
         ("request_usage", "request_usage", False, 0),
         ("remote_tools_only", "remote_tools_only", True, 1),
+        ("hold_mcp_tools", "hold_mcp_tools", True, 1),
     ]
     clearable = [
         ("max_output_tokens", "max_output_tokens", 7, 7),

@@ -12,6 +12,7 @@ from hub.utils.gguf import (
     bare_quant_alias,
     drop_shadowed_appledouble_siblings,
     extract_quant_label,
+    extract_quant_token,
     gguf_shard_set,
     gguf_variant_family,
     gguf_variant_key,
@@ -147,7 +148,7 @@ def is_companion_gguf_path(path: str) -> bool:
 
 
 def is_main_gguf_variant_path(path: str, variant: str) -> bool:
-    """Must key on gguf_variant_key like the listers, or a shown variant can't be downloaded."""
+    """Must key like the listers, or a shown variant can't be downloaded."""
     return (
         is_gguf_filename(path)
         and not is_mmproj_filename(path)
@@ -155,7 +156,7 @@ def is_main_gguf_variant_path(path: str, variant: str) -> bool:
         and not is_imatrix_filename(path)
         # Pass the quant label: a qualified key hides a parent-only quant and drops the file.
         and not is_big_endian_gguf_path(path, extract_quant_label(path))
-        and gguf_variant_key(path).lower() == variant.lower()
+        and variant.lower() in (gguf_variant_key(path).lower(), gguf_variant_family(path).lower())
     )
 
 
@@ -363,7 +364,9 @@ def _audio_cpp_package_plans(siblings: Sequence) -> Optional[dict[str, GgufVaria
     packages = package_variant_files(by_name)
     if not packages:
         return None
-    shared = set.intersection(*(set(files) for files in packages.values()))
+    mixes = [set(files) for files in packages.values()]
+    joined = [m for m in mixes if len(mixes) == 1 or any(m & o for o in mixes if o is not m)]
+    shared = set.intersection(*joined) if joined else set()
     return {
         key.lower(): _audio_cpp_package_plan(
             tuple(
@@ -455,8 +458,25 @@ def _with_audio_cpp_extras(plan: GgufVariantPlan, siblings: Sequence) -> GgufVar
     )
 
 
+def _projectors_for(main: str, projectors: Sequence, model_folders: set[str]) -> list:
+    def serves(projector: str) -> bool:
+        folder = projector.rpartition("/")[0]
+        own = folder in model_folders and not extract_quant_token(folder.rsplit("/", 1)[-1])
+        return not (folder and own) or main.startswith(f"{folder}/")
+
+    return [s for s in projectors if serves(getattr(s, "rfilename"))]
+
+
+def _without_quant(path: str) -> str:
+    stem = path.lower().removesuffix(".gguf")
+    return stem.replace((extract_quant_token(path) or "").lower(), "").rstrip("-_.")
+
+
 def build_gguf_variant_plans(
-    siblings: Sequence, repo_id: Optional[str] = None
+    siblings: Sequence,
+    repo_id: Optional[str] = None,
+    *,
+    only: Optional[str] = None,
 ) -> dict[str, GgufVariantPlan]:
     """repo_id helps the Qwen4 test for MTP/ DFlash sidecars, as in _download_dflash."""
     # AppleDouble "._" files sort first and would win family grouping, leaving no main GGUF.
@@ -466,16 +486,9 @@ def build_gguf_variant_plans(
         return package_plans
     main: dict[str, list] = {}
     all_mmproj = mmproj_siblings(siblings)
-    all_mmproj_filenames = frozenset(
-        getattr(s, "rfilename")
-        for s in all_mmproj
-        if isinstance(getattr(s, "rfilename", None), str)
-    )
-    all_mmproj_hashes = frozenset(h for h in (sibling_sha256(s) for s in all_mmproj) if h)
-    companion = preferred_mmproj_sibling(siblings)
-    companion_expected = expected_file_from_sibling(companion) if companion is not None else None
+    preferred_mmproj = preferred_mmproj_sibling(siblings)
+    model_folders: set[str] = set()
     mtp_expected = mtp_plan_files(siblings)
-    common_companions_expected = (companion_expected,) if companion_expected is not None else ()
     engram_expected = engram_table_files(siblings)
 
     for sibling in siblings:
@@ -489,6 +502,11 @@ def build_gguf_variant_plans(
         # The endian predicate needs a quant token; a qualified key would drop the file.
         if is_big_endian_gguf_path(name, extract_quant_label(name)):
             continue
+        model_folders.add(name.rpartition("/")[0])
+        if only is not None:
+            if gguf_variant_family(name).lower() != only:
+                continue
+            quant = only
         main.setdefault(quant, []).append(sibling)
 
     plans: dict[str, GgufVariantPlan] = {}
@@ -516,9 +534,21 @@ def build_gguf_variant_plans(
             max_bytes = sum(max(0, int(file.size or 0)) for file in kept_main),
             model_names = (repo_id,),
         )
+        mmproj = _projectors_for(
+            min((file.path for file in kept_main), default = ""), all_mmproj, model_folders
+        )
+        if not mmproj and not any("/" in file.path for file in kept_main):
+            kinds = {_without_quant(getattr(s, "rfilename")) for s in all_mmproj}
+            mmproj = all_mmproj if len(kinds) == 1 else []
+        companion = (
+            preferred_mmproj
+            if preferred_mmproj in mmproj or not mmproj
+            else preferred_mmproj_sibling([*target_main_siblings, *mmproj])
+        )
+        companion_expected = expected_file_from_sibling(companion) if companion and mmproj else None
         expected_files = (
             *main_expected,
-            *common_companions_expected,
+            *((companion_expected,) if companion_expected is not None else ()),
             *mtp_expected,
             *dflash_expected,
         )
@@ -527,8 +557,8 @@ def build_gguf_variant_plans(
                 plan_from_expected_files(
                     quant,
                     expected_files,
-                    all_mmproj_filenames = all_mmproj_filenames,
-                    all_mmproj_hashes = all_mmproj_hashes,
+                    all_mmproj_filenames = frozenset(getattr(s, "rfilename") for s in mmproj),
+                    all_mmproj_hashes = frozenset(h for s in mmproj if (h := sibling_sha256(s))),
                 ),
                 siblings,
             ),
@@ -586,7 +616,10 @@ def resolve_variant_plan(
     plan = plan_for_variant(build_gguf_variant_plans(siblings, repo_id), variant)
     if plan is not None:
         return plan
-    return precision_folder_plans(siblings).get((variant or "").strip().lower())
+    wanted = (variant or "").strip().lower()
+    return precision_folder_plans(siblings).get(wanted) or build_gguf_variant_plans(
+        siblings, repo_id, only = wanted
+    ).get(wanted)
 
 
 def _one_shard_family(main_files: Sequence[ExpectedFile]) -> tuple[ExpectedFile, ...]:

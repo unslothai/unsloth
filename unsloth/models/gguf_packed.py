@@ -31,6 +31,7 @@ from ._transformers_minimum import raise_if_transformers_too_old_in_chain
 from ..kernels import gguf_reference as _ref
 from .packed_weight_metadata import weight_metadata
 from .._module_walk import walk_modules
+from ..out_of_memory import out_of_memory_errors
 
 __all__ = [
     "GGUF_PACKED_KWARG",
@@ -235,6 +236,20 @@ def _packed_matmul(
 ):
     ops = ops or gguf_ops()
     if inverse is None:
+        if not torch.compiler.is_compiling():
+            window = _dequant_cache._WINDOW_GGUF
+            if (
+                window is not None
+                and x.dtype == _compute_dtype(x)
+                and (bias is None or x.dim() == 2)
+            ):
+                weight = window.weight(x, packed, ggml_type, shape, ops)
+                if weight is not None:
+                    if transposed:
+                        return x @ weight
+                    return torch.nn.functional.linear(
+                        x, weight, None if bias is None else bias.to(x.dtype)
+                    )
         if transposed:
             return ops.linear_backward_input(x, packed, ggml_type, shape)
         return ops.linear(x, packed, ggml_type, shape, bias)
@@ -249,6 +264,44 @@ IN_RECORDED_STEP = [False]
 
 
 _ON_ROCM = getattr(torch.version, "hip", None) is not None
+
+# Radeon chips where prompts and evaluation of GGUF models were timed.
+_TIMED_RADEON = ("gfx1151", "gfx1200", "gfx1201")
+
+
+@functools.cache
+def _timed_radeon(device):
+    if not _ON_ROCM or device.type != "cuda":
+        return False
+    arch = str(getattr(torch.cuda.get_device_properties(device), "gcnArchName", "") or "")
+    return arch.split(":")[0].strip().lower() in _TIMED_RADEON
+
+
+@functools.cache
+def _nvidia_kernels_launch(device):
+    """Without Triton the zoo unpacks with PyTorch operations of its own: same bits, but slower than _ref and with more memory."""
+    if _ON_ROCM or device.type != "cuda":
+        return False
+    try:
+        from unsloth_zoo.gguf_kernels import gguf_kernels_available
+    except ImportError:
+        return False
+    return gguf_kernels_available(device)
+
+
+def _inference_ops(device):
+    """Before torch 2.14 the kernels cannot be traced, and gguf_ops() is the slower reference: eager code need not follow it."""
+    ops = gguf_ops()
+    if ops.name == "reference" and (_timed_radeon(device) or _nvidia_kernels_launch(device)):
+        return gguf_eager_ops()
+    return ops
+
+
+@functools.cache
+def _eval_joins_lora(device):
+    """Whether outside training the LoRA joins the base product before it is rounded."""
+    switch = os.environ.get("UNSLOTH_GGUF_EVAL_LORA_FIRST", "1").strip().lower()
+    return switch not in ("0", "false", "no", "off") and _timed_radeon(device)
 
 
 def _token_in_one_launch(module, x, bias):
@@ -301,7 +354,16 @@ def _cached_matmul(
     compiling = torch.compiler.is_compiling()
     # Eager inference (generate) skips the cached op.
     if not compiling and torch.is_inference_mode_enabled():
-        return _packed_matmul(x, packed, ggml_type, shape, inverse, bias, transposed)
+        return _packed_matmul(
+            x,
+            packed,
+            ggml_type,
+            shape,
+            inverse,
+            bias,
+            transposed,
+            _inference_ops(packed.device),
+        )
     if bias is not None and bias.dtype != x.dtype:
         bias = bias.to(x.dtype)
     x2 = x.reshape(-1, x.shape[-1])
@@ -315,8 +377,12 @@ def _cached_matmul(
 
 def _cached_weight(packed, ggml_type, shape, dtype, inverse, rows):
     compiling = torch.compiler.is_compiling()
-    if not _gguf_route(packed) or (not compiling and torch.is_inference_mode_enabled()):
+    if not _gguf_route(packed):
         return _effective_weight(packed, ggml_type, shape, dtype, inverse)
+    if not compiling and torch.is_inference_mode_enabled():
+        return _effective_weight(
+            packed, ggml_type, shape, dtype, inverse, _inference_ops(packed.device)
+        )
     args = (packed, int(ggml_type), [int(n) for n in shape], dtype, inverse, rows)
     if compiling:
         return torch.ops.unsloth.gguf_cached_dense(*args)
@@ -842,9 +908,12 @@ class UnslothGGUFLinear(nn.Linear):
         if (
             not self.training
             and x.is_cuda
-            and (_ON_ROCM or not getattr(gguf_ops(), "fused_bias_per_value", True))
+            and (
+                (_ON_ROCM and (_compiling() or not _eval_joins_lora(x.device)))
+                or not getattr(gguf_ops(), "fused_bias_per_value", True)
+            )
         ):
-            return None  # Radeon: not timed. An older zoo unpacks the whole weight for a per-row delta.
+            return None  # An older zoo unpacks the whole weight for a per-row delta.
         if self.weight_packed.device != x.device:
             return None  # blocks in host RAM next to int8 codes
         inverse = self._inverse_permutation()
@@ -1031,7 +1100,7 @@ class UnslothGGUFLinear(nn.Linear):
             # Compiled layers only read prepared codes: requantize the reloaded weight now, in eager code.
             try:
                 self.mxfp4_quant_state()._codes()
-            except torch.cuda.OutOfMemoryError:
+            except out_of_memory_errors():
                 _drop_gguf_int8([self])
                 torch.cuda.empty_cache()
                 print(
@@ -1155,12 +1224,28 @@ class GgufPackedState:
         alpha,
         out = None,
     ):
-        """alpha * XA @ Bt + X @ D(W).t(). Outside training the packed kernels take no `delta`."""
-        if not self.module.training:
+        joins = (
+            not self.module.training
+            and not (torch.is_grad_enabled() or _compiling())
+            and W is not None
+            and not _is_transposed(W)
+            and _eval_joins_lora(X.device)
+        )
+        if not self.module.training and not joins:
             return GgufPackedState.matmul(self, X, W, out = out).addmm_(XA, Bt, alpha = alpha)
         delta = X.new_empty((X.shape[0], Bt.shape[1]))
         _int8_kernels_utils().addmm_(delta, XA, Bt, alpha = alpha, beta = 0)
-        if W is not None and _is_transposed(W):
+        if joins:
+            weight = _cached_weight(
+                self.packed,
+                self.ggml_type,
+                self.shape,
+                X.dtype,
+                self.module._inverse_permutation(),
+                _rows(X),
+            )
+            result = delta.addmm_(X, weight.t())
+        elif W is not None and _is_transposed(W):
             result = self.dgrad_accum(X, W.t(), delta)
         else:
             result = GgufPackedState.matmul(self, X, W, delta = delta)
@@ -1632,7 +1717,7 @@ def drop_gguf_int8_codes(model, force = False):
         try:
             restore_offloaded_gguf_packed(model, keep_host = True)
             return
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             pass
         # No room for the blocks beside the kept codes: free the codes; for_training prepares them again.
     if model is None:
@@ -1660,7 +1745,7 @@ def drop_gguf_int8_codes(model, force = False):
             # Eligibility goes only once the blocks are back: the packed path must never run on a host tensor.
             module.__dict__.pop("_unsloth_gguf_int8_ok", None)
             module.__dict__.pop("_unsloth_gguf_int8_auto_refused", None)
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         # No room for the blocks: the layers left in host RAM are brought back by the next call.
         for root in _gguf_int8_roots(model):
             root.__dict__[_GGUF_INT8_MARKED] = True
@@ -1961,7 +2046,7 @@ def prepare_gguf_int8(model):
     try:
         for base in bases:
             base.mxfp4_quant_state()._codes()
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         _drop_gguf_int8(bases)
         torch.cuda.empty_cache()
         print(
@@ -3445,6 +3530,11 @@ def gguf_packed_config_scope(fn):
             except Exception as error:
                 # Before the recorded GGUF retry: a failure of the retry would hide this error.
                 raise_if_transformers_too_old_in_chain(error, handling)
+                # The Hub's repo of the same name can be someone else's.
+                if os.environ.get("UNSLOTH_USE_MODELSCOPE", "0") == "1" and not os.path.exists(
+                    model_name
+                ):
+                    raise
                 # An adapter trained on a GGUF records the file, as its base may hold only GGUFs.
                 retry = recorded_gguf_retry_kwargs(model_name, kwargs)
                 if retry is not None:
@@ -4753,6 +4843,13 @@ def fuse_hf_lora_gguf_halves(
     arch, names = _gguf_arch_and_tensor_names(gguf, path)
     if (arch in _HF_FUSED_SIBLING_ARCHS) != bool(sibling):
         return 0
+    if sibling and any(
+        name.split(".lora_")[0].split(".", 2)[-1] in _FUSED_ROW_SPLITS for name in names
+    ):
+        print(
+            "Unsloth: this llama.cpp converter joined the LoRAs of attn_qkv / attn_gate or ssm_beta / ssm_alpha, so the "
+            "LoRA GGUF does not load on base GGUFs that store them apart, such as Unsloth's Qwen3.5 GGUFs."
+        )
     dest = fused_lora_gguf_sibling(path) if sibling else path
     if sibling:
         # Drop a sibling from an earlier save; it would pair stale weights with this split LoRA.
@@ -7346,7 +7443,8 @@ def patch_peft_for_gguf_packed_linears():
                 return original_merge(self, *args, **kwargs)
             _densify_in_place(base)
             try:
-                return original_merge(self, *args, **kwargs)
+                # From the outermost patch again: lora_merge's rounding, which keeps a small LoRA, needs a dense base.
+                return LoraLinear.merge(self, *args, **kwargs)
             finally:
                 if not self.merged_adapters:
                     _restore_packed_in_place(base)
@@ -7545,6 +7643,132 @@ def _refuse_densify_offloaded(model):
         )
 
 
+# None: the written base is exact. Else the largest grid step, a share of the RMS, that `keep_lora_for_requant` moves.
+_REQUANT_STEP = contextvars.ContextVar("unsloth_gguf_requant_step", default = None)
+
+
+@contextlib.contextmanager
+def lora_survives_requant(largest_step):
+    token = _REQUANT_STEP.set(largest_step)
+    try:
+        yield
+    finally:
+        _REQUANT_STEP.reset(token)
+
+
+def _adapted_weights(base):
+    found = {}
+    for module in base.modules():
+        if "base_layer" in module._modules and getattr(module, "scaling", None):
+            name = getattr(module, "parameter_name", None) or "weight"
+            found[id(module.get_base_layer()), name] = module
+    return found
+
+
+def _lora_delta_rows(layer, value, stack):
+    active = [a for a in layer.active_adapters if a in getattr(layer, "lora_A", ())]
+    if len(active) != 1 or getattr(layer, "fan_in_fan_out", False):
+        return None
+    adapter = active[0]
+    if adapter in (getattr(layer, "lora_variant", None) or ()) or layer.use_dora.get(adapter):
+        return None
+    if stack is not None:
+        from .gguf_stream_merge import _add_expert_lora_delta, _expert_lora_factors
+
+        experts, rows, cols = stack.packed_dims()
+        factors, _ = _expert_lora_factors(layer, stack, [adapter], experts, rows, cols)
+        if factors is None:
+            return None
+
+        def expert_rows(start, stop):
+            delta = torch.zeros(stop - start, cols, device = value.device)
+            _add_expert_lora_delta(delta, factors, value.device, start, rows, len(delta))
+            return delta
+
+        return expert_rows
+    A, B = (x[adapter].weight.detach() for x in (layer.lora_A, layer.lora_B))
+    if A.dim() != 2 or (B.shape[0], A.shape[1]) != tuple(value.shape):
+        return None
+    A, B = (x.to(value.device, torch.float32) for x in (A, B))
+    scale = float(layer.scaling[adapter])
+    return lambda start, stop: (B[start:stop] @ A).mul_(scale)
+
+
+def _moved_for_requant(value, layer, tensor, name):
+    from .lora_rounding import keep_lora_for_requant
+
+    if value.dim() not in (2, 3) or not value.is_floating_point():
+        return value
+    stack = tensor if hasattr(tensor, "packed_dims") else None
+    transposed = stack is not None and stack.packed_transposed
+    if transposed:
+        value = value.transpose(1, 2)
+    value = keep_lora_for_requant(
+        value, _lora_delta_rows(layer, value, stack), name, _REQUANT_STEP.get()
+    )
+    return value.transpose(1, 2) if transposed else value
+
+
+def _checkpoint_tensors(folder):
+    import glob
+    import json
+
+    kinds = {"BF16": torch.bfloat16, "F16": torch.float16, "F32": torch.float32}
+    found = {}
+    folder = glob.escape(os.fspath(folder))
+    # Only the files the merge wrote: a copy the user keeps beside them stays as it is.
+    for path in (
+        path
+        for name in ("model.safetensors", "model-*.safetensors")
+        for path in glob.glob(os.path.join(folder, name))
+    ):
+        with open(path, "rb") as file:
+            size = int.from_bytes(file.read(8), "little")
+            header = json.loads(file.read(size))
+        for name, info in header.items():
+            start, stop = info.get("data_offsets", (0, 0))
+            if info.get("dtype") in kinds and stop > start:
+                where = path, 8 + size + start, stop - start
+                found[name] = *where, kinds[info["dtype"]], tuple(info["shape"])
+    return found
+
+
+@torch.no_grad()
+def keep_lora_in_merged_files(model, folder):
+    """`lora_survives_requant` for the CPU export, which merges from the live weights: moves the merged ones."""
+    import numpy as np
+
+    from .lora_rounding import _checkpoint_key
+
+    base = model.get_base_model() if hasattr(model, "get_base_model") else model
+    names = {id(module): name.replace(".base_layer", "") for name, module in base.named_modules()}
+    files, missing = _checkpoint_tensors(folder), []
+    for (owner, field), layer in _adapted_weights(base).items():
+        name, module = names[owner], layer.get_base_layer()
+        key = _checkpoint_key(name, files) if field == "weight" else f"{name}.{field}"
+        if isinstance(module, UnslothGGUFLinear):
+            tensor, value = None, module.dequantize_weight(torch.float32)
+        else:
+            tensor = value = module._parameters.get(field)
+            if hasattr(tensor, "packed_dims"):
+                value = tensor.dequantize(dtype = torch.float32)
+        path, offset, size, dtype, shape = files.get(key, (None, 0, 0, None, None))
+        if value is None or shape != tuple(value.shape) or layer.merged_adapters:
+            missing.append(name)
+            continue
+        value = value.detach()
+        moved = _moved_for_requant(value, layer, tensor, name)
+        if moved is value:
+            continue
+        with open(path, "r+b") as file:
+            file.seek(offset)
+            merged = torch.from_numpy(np.fromfile(file, np.uint8, size)).view(dtype).view(shape)
+            merged = merged.float().add_(moved.float()).sub_(value.float()).to(dtype)
+            file.seek(offset)
+            file.write(memoryview(merged.view(-1).view(torch.uint8).numpy()))
+    return missing
+
+
 def _base_state_items(
     model,
     dtype,
@@ -7554,7 +7778,8 @@ def _base_state_items(
     base = model.get_base_model() if hasattr(model, "get_base_model") else model
     resident = _ResidentLayers(base)
     try:
-        yield from _base_state_items_of(base, dtype, resident, stream_to)
+        items = _base_state_items_of(base, dtype, resident)
+        yield from _with_frozen_tables(base, dtype, stream_to, items)
     finally:
         resident.close()
 
@@ -7571,12 +7796,7 @@ def _frozen_tiles(module, dtype, row_bytes, start, stop):
         yield lo, module.frozen_table_store.gather(ids, dtype = dtype).detach().cpu()
 
 
-def _base_state_items_of(
-    base,
-    dtype,
-    resident,
-    stream_to = None,
-):
+def _with_frozen_tables(base, dtype, stream_to, items):
     # Before any dequantizing: a table that cannot fit should fail now, not after the whole base is written.
     tables = _frozen_tables(base, dtype)
     direct, buffered = set(), []
@@ -7594,11 +7814,38 @@ def _base_state_items_of(
                 f"{stream_to[0]}, and {free / 2**30:.1f} GiB are free. Save the LoRA adapter instead, or save to a larger disk."
             )
     _check_disk_room(buffered)
+    seen = set()
+    for name, value in items:
+        if name not in seen:
+            seen.add(name)
+            yield name, value
+        del value
+    # state_dict() omits these tables outside a full save_pretrained, so without their decoded rows the reload is random.
+    for name, module, out_dtype, nbytes in tables:
+        if name in seen:
+            continue
+        seen.add(name)
+        if name in direct:
+            stream_to[1].append((name, module, out_dtype, nbytes))
+            continue
+        _check_host_room(name, out_dtype, nbytes)
+        value = _decoded_table_buffer((module.num_embeddings, *module.row_shape), out_dtype)
+        row_bytes = math.prod(module.row_shape) * value.element_size()
+        for lo, tile in _frozen_tiles(module, out_dtype, row_bytes, 0, module.num_embeddings):
+            value[lo : lo + len(tile)] = tile
+            del tile
+        # A tensor over a mapped file cannot be resized, one in RAM can.
+        value._unsloth_in_file = not value.untyped_storage().resizable()
+        yield name, value
+        del value
+
+
+def _base_state_items_of(base, dtype, resident):
     modules = dict(base.named_modules())
     densified = _merge_densified_bases(base)
     densified_experts = _merge_densified_expert_params(base)
     merged_dense = _merged_dense_bases(base)
-    seen = set()
+    adapted = _adapted_weights(base) if _REQUANT_STEP.get() is not None else {}
     # Disk/compressed swapped weights are stand-ins read per layer: a plain state_dict() would host-copy them all.
     with _deferred_swapped_reads() as resolve:
         state = base.state_dict(keep_vars = True)
@@ -7660,27 +7907,9 @@ def _base_state_items_of(
             elif offloaded and deferred is None:
                 # Possibly a view of the offload slot, which the next layer's fetch overwrites.
                 value = value.clone()
-        if name in seen:
-            continue
-        seen.add(name)
-        yield name, value
-    # GGUF frozen n-gram / engram tables hold no tensor, so state_dict() leaves them out outside a full
-    # save_pretrained: without their decoded rows the saved model reloads a random table.
-    for name, module, out_dtype, nbytes in tables:
-        if name in seen:
-            continue
-        seen.add(name)
-        if name in direct:
-            stream_to[1].append((name, module, out_dtype, nbytes))
-            continue
-        _check_host_room(name, out_dtype, nbytes)
-        value = _decoded_table_buffer((module.num_embeddings, *module.row_shape), out_dtype)
-        row_bytes = math.prod(module.row_shape) * value.element_size()
-        for lo, tile in _frozen_tiles(module, out_dtype, row_bytes, 0, module.num_embeddings):
-            value[lo : lo + len(tile)] = tile
-            del tile
-        # A tensor over a mapped file cannot be resized, one in RAM can.
-        value._unsloth_in_file = not value.untyped_storage().resizable()
+        layer = adapted.get((id(owner), leaf.removesuffix("_packed")))
+        if layer is not None:
+            value = _moved_for_requant(value, layer, tensor, name)
         yield name, value
         del value
 
@@ -7912,8 +8141,12 @@ def _write_gguf_dense_base(
     directory,
     dtype = None,
     max_shard_bytes = 4 << 30,
+    state_items = None,
 ):
     import json
+
+    if _REQUANT_STEP.get() is not None and not is_gguf_packed_model(model):
+        max_shard_bytes = min(max_shard_bytes, 512 << 20)
 
     from safetensors.torch import save_file
 
@@ -7955,6 +8188,7 @@ def _write_gguf_dense_base(
     release_dtypes = dtype != torch.float32 and is_inkling2_config(base.config)
     # Only the shard being filled is held in host memory.
     shards, shard, size, weight_map, total = [], {}, 0, {}, 0
+    storages = set()
     ngram_parts = getattr(base.config.get_text_config(), "split_ngram_parts", None) or 1
     ngram_written = None
     model_type = getattr(base.config, "model_type", None)
@@ -7968,6 +8202,7 @@ def _write_gguf_dense_base(
             for name in shard:
                 weight_map[name] = file
         shard, size = {}, 0
+        storages.clear()
 
     deferred = []
     stream_to = None
@@ -7977,7 +8212,11 @@ def _write_gguf_dense_base(
         and os.environ.get("UNSLOTH_GGUF_STREAM_TABLES", "1") != "0"
     ):
         stream_to = (directory, deferred)
-    for name, value in _base_state_items(model, dtype, stream_to):
+    if state_items is None:
+        state_items = _base_state_items(model, dtype, stream_to)
+    else:
+        state_items = _with_frozen_tables(base, dtype, stream_to, state_items)
+    for name, value in state_items:
         if tied and name == "lm_head.weight":
             continue
         if release_dtypes and value.is_floating_point():
@@ -7991,8 +8230,11 @@ def _write_gguf_dense_base(
             _ngram_table_shards(name, value.contiguous(), ngram_parts), 1
         ):
             nbytes = value.numel() * value.element_size()
-            if size and size + nbytes > max_shard_bytes:
+            # Safetensors cannot store aliases (e.g. T5's shared embeddings) in the same shard.
+            storage = value.untyped_storage().data_ptr()
+            if size and (size + nbytes > max_shard_bytes or storage in storages):
                 flush()
+            storages.add(storage)
             # Together in one shard: a shard holding part of a stack would keep all of it in host memory.
             shard.update(_release_tensors(piece, value, model_type))
             size += nbytes
@@ -8131,9 +8373,12 @@ def gguf_dense_base_for_merge(
     save_directory,
     dtype = None,
 ):
-    """Yields a merge-base resolver for a temporary dequantized copy, or None when the model is not GGUF-loaded."""
+    """Yields a merge-base resolver for a temporary 16-bit copy, or None when the base's checkpoint holds its weights."""
+    from ..save import base_changed_since_load, write_changed_base
+
     dense = not is_gguf_packed_model(model)
-    if dense and not is_gguf_dense_load(model):
+    changed = dense and not is_gguf_dense_load(model)
+    if changed and not base_changed_since_load(model):
         yield None
         return
     import shutil
@@ -8149,11 +8394,13 @@ def gguf_dense_base_for_merge(
         in_use = _hold_merge_base(root)
         os.mkdir(directory)
         print(
-            "Unsloth: writing the GGUF-loaded 16-bit base for the merge..."
+            "Unsloth: the base changed since it was loaded, so its current weights are written for the merge..."
+            if changed
+            else "Unsloth: writing the GGUF-loaded 16-bit base for the merge..."
             if dense
             else "Unsloth: dequantizing the packed GGUF base to 16-bit for the merge..."
         )
-        write_gguf_dense_base(model, directory, dtype = dtype)
+        (write_changed_base if changed else write_gguf_dense_base)(model, directory, dtype = dtype)
 
         def resolver(
             model_name = None,

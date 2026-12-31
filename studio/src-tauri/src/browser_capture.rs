@@ -69,6 +69,10 @@ pub async fn browser_capture<R: Runtime>(
         // A frame for the page to paint where it now sits.
         tokio::time::sleep(SHOW_FOR_CAPTURE_PAINT).await;
     }
+    #[cfg(windows)]
+    if tab.is_none() && crate::window_visibility::picture(&target, true).await {
+        tokio::time::sleep(SHOW_FOR_CAPTURE_PAINT).await;
+    }
     let captured = target
         .with_webview(move |platform| platform_capture(platform, clip, done))
         .map_err(|error| error.to_string());
@@ -76,6 +80,10 @@ pub async fn browser_capture<R: Runtime>(
         Ok(()) => tokio::time::timeout(CAPTURE_TIMEOUT, receiver).await,
         Err(error) => Ok(Ok(Err(error))),
     };
+    #[cfg(windows)]
+    if tab.is_none() {
+        crate::window_visibility::picture(&target, false).await;
+    }
     if let (true, Some(tab)) = (shown_for_shot, tab.as_deref()) {
         end_capture(&views, &target, tab).await;
     }

@@ -221,7 +221,7 @@ def _demote_fixture(monkeypatch, available_mib):
     manager._offload_strategy = None
     pipe = type("P", (), {})()
     pipe._components_manager = manager
-    monkeypatch.setattr(diffusion_memory, "_available_system_memory_mib", lambda: available_mib)
+    monkeypatch.setattr(diffusion_memory, "_allocatable_host_memory_mib", lambda: available_mib)
     monkeypatch.setattr(
         cm,
         "custom_offload_with_hook",

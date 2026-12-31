@@ -140,7 +140,7 @@ def test_a_passage_without_room_is_named_with_where_it_is(monkeypatch):
     assert all(page[int(at) :].startswith(f"## The {thing}\n") for at, thing in places.items())
     assert len(result) // 4 <= 900
     # The notes quote what was shown, not the list of places.
-    found = turn_record._further(_exchange(result)[0])
+    found = turn_record._further(_exchange(result)[0].body)
     assert found and not any("Also on the page" in text for _, _, text in found)
 
 
@@ -277,7 +277,7 @@ def test_the_notes_know_the_passages_of_a_quote_apart(monkeypatch, lead, gap, un
     asked = "How tall is the largest volcano on Mars?"
     asked = asked if under is SECTION else "Heights of volcano 5, volcano 6, volcano 7, volcano 18"
     result = _read(monkeypatch, page, request = asked)
-    found = turn_record._further(_exchange(result)[0])
+    found = turn_record._further(_exchange(result)[0].body)
     assert result.count(lead) < len(under)
     for passage in under:
         at = next(at for at, above, text in found if (above, text) == (lead, passage))

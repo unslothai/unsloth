@@ -19,6 +19,7 @@ import {
   useTemperatureUnit,
 } from "@/lib/temperature-unit";
 import { useChatRuntimeStore } from "@/features/chat";
+import { forgetAlwaysAllowed } from "@/features/chat/utils/always-allow-storage";
 // both are in an import cycle with this file, so their keys would still be in the temporal dead zone.
 import { SIDEBAR_ORGANIZATION_STORAGE_KEY, SIDEBAR_SYNC_BASELINE_KEY } from "@/features/chat/stores/sidebar-organization-keys";
 import {
@@ -77,7 +78,8 @@ import {
   LIBRARY_SETTINGS_STORAGE_KEY,
   LIBRARY_VIEW_STORAGE_KEY,
 } from "@/features/library";
-import { readPending, writePending } from "../lib/client-prefs-pending";
+import { loadClientPreferences } from "../api/device-sync";
+import { readPending, RESET_PREFS, writePending } from "../lib/client-prefs-pending";
 import { DesktopInstallTypeControl } from "../components/full-install-dialog";
 import { ChangePasswordDialog } from "../components/change-password-dialog";
 import { DesktopRepairControl } from "../components/desktop-repair-control";
@@ -103,9 +105,11 @@ import { SettingsSection } from "../components/settings-section";
 import { useDesktopAppVersion } from "../use-desktop-app-version";
 import { StudioVersionSection } from "../components/studio-version-section";
 import { useDesktopBooleanSetting } from "../hooks/use-desktop-boolean-setting";
+import { accountWatch } from "../hooks/use-device-settings-sync";
 import { useServerSetting } from "../hooks/use-server-setting";
 import { KEYBOARD_SHORTCUTS_STORAGE_KEY } from "../stores/keyboard-shortcuts-store";
 import { INTERFACE_SCALE_STORAGE_KEY } from "../stores/interface-scale-store";
+import { MINI_PLAYER_KEY, useMiniPlayerStore } from "../stores/mini-player-store";
 import { SETTINGS_PANEL_PREFS_STORAGE_KEY } from "../stores/settings-panel-prefs-store";
 import { CHAT_PROJECT_ATTACHMENT_TARGET_KEY } from "@/features/chat/utils/project-attachment-target";
 import { UNSLOTH_LLAMA_CPP_NAME } from "@/lib/llama-cpp-name";
@@ -208,6 +212,7 @@ const PREFS_KEYS: string[] = [
   ...NOTIFICATION_PREF_KEYS,
   "unsloth_llama_update_offer_suppression",
   "unsloth_monitor_overlay",
+  MINI_PLAYER_KEY,
   LOADED_MODELS_PREFERENCE_KEYS.show,
   LOADED_MODELS_PREFERENCE_KEYS.collapsed,
   LOADED_MODELS_PREFERENCE_KEYS.position,
@@ -220,13 +225,25 @@ const PREFS_KEYS: string[] = [
 
 // Set by resetAllPrefs so the unmount commit skips writing back the in-memory draft.
 let resetInProgress = false;
+// Bumped to cancel a reset that is still reading preferences.
+let resetRun = 0;
 
-async function resetAllPrefs() {
+async function resetAllPrefs(cancelled: () => boolean) {
+  // A failed read cannot distinguish an unrestored account from a new restore.
+  const prefs = await loadClientPreferences()
+    .catch(() => loadClientPreferences())
+    .catch((error) => {
+      if (!cancelled()) toast.error(error instanceof Error ? error.message : String(error));
+      return null;
+    });
+  if (!prefs || cancelled()) return;
+  const resetRestoreId = prefs.restoreId ?? undefined;
   if (!(await resetChatBackground())) {
     toast.error(translate("chatBackground.storageError", {}, getLocale()));
     return;
   }
   resetInProgress = true;
+  forgetAlwaysAllowed();
   for (const key of PREFS_KEYS) {
     try {
       localStorage.removeItem(key);
@@ -237,12 +254,10 @@ async function resetAllPrefs() {
   // Unsent, so the defaults beat the account's saved copy after the reload.
   writePending({
     ...readPending(),
-    scale: true,
-    chat: true,
-    timeFormat: true,
-    spellcheck: true,
-    material: true,
-    globalSystemPrompt: true,
+    ...RESET_PREFS,
+    promptMigration: false,
+    resetAt: Date.now(),
+    resetRestoreId,
   });
   window.location.reload();
 }
@@ -259,12 +274,27 @@ export function GeneralTab() {
   );
   const hfTokenIsPersisting = useHfTokenStore((s) => s.isPersisting);
   const showLoadedModels = useShowLoadedModels();
+  const miniPlayer = useMiniPlayerStore((state) => state.shown);
+  const setMiniPlayer = useMiniPlayerStore((state) => state.setShown);
   const temperatureUnit = useTemperatureUnit();
   const spellCheck = useSpellCheck();
 
   const [draftToken, setDraftToken] = useState(hfToken ?? "");
   const [showToken, setShowToken] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const closeReset = () => {
+    resetRun++;
+    setResetting(false);
+    setConfirmOpen(false);
+  };
+  const confirmReset = async () => {
+    const run = resetRun;
+    const switched = accountWatch();
+    setResetting(true);
+    await resetAllPrefs(() => run !== resetRun || switched());
+    if (run === resetRun) setResetting(false);
+  };
   const uploadLimit = useServerSetting({
     enabled: isOwner,
     load: loadUploadLimitSettings,
@@ -336,6 +366,7 @@ export function GeneralTab() {
 
   useEffect(() => {
     return () => {
+      resetRun++;
       if (resetInProgress || !tokenEditedRef.current) return;
       const credential = useHfTokenStore.getState();
       if (
@@ -604,6 +635,12 @@ export function GeneralTab() {
             checked={showLoadedModels}
             onCheckedChange={setShowLoadedModels}
           />
+        </SettingsRow>
+        <SettingsRow
+          label={t("settings.general.notifications.showMiniPlayer")}
+          description={t("settings.general.notifications.showMiniPlayerDescription")}
+        >
+          <Switch checked={miniPlayer} onCheckedChange={setMiniPlayer} />
         </SettingsRow>
       </SettingsSection>
 
@@ -901,7 +938,7 @@ export function GeneralTab() {
         <DesktopRepairControl />
       </SettingsSection>
 
-      <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
+      <Dialog open={confirmOpen} onOpenChange={closeReset}>
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle>
@@ -912,11 +949,12 @@ export function GeneralTab() {
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setConfirmOpen(false)}>
+            <Button variant="outline" onClick={closeReset}>
               {t("common.cancel")}
             </Button>
             <Button
-              onClick={resetAllPrefs}
+              onClick={confirmReset}
+              disabled={resetting}
               variant="destructive"
             >
               {t("settings.general.resetPreferences.confirmAction")}

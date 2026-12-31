@@ -28,7 +28,7 @@ export function upsamplerRouteFor(route: string, family: string | null | undefin
   return family ? `${route}?family=${encodeURIComponent(family)}` : route;
 }
 
-export type PromptEnhancement = "applied" | "off" | "unavailable" | "failed";
+export type PromptEnhancement = "applied" | "off" | "unavailable" | "failed" | "token_limit";
 
 export interface PromptUpsamplerDownload {
   downloading: boolean;
@@ -57,7 +57,14 @@ export interface PromptUpsamplerStatus {
   current_missing_bytes: number;
   current_filename: string;
   override: boolean;
+  memory: PromptUpsamplerMemory | null;
   download: PromptUpsamplerDownload;
+}
+
+export interface PromptUpsamplerMemory {
+  fits: boolean;
+  needs_free_bytes: number;
+  free_bytes: number;
 }
 
 export interface PromptUpsamplerPreviewRequest {
@@ -78,6 +85,14 @@ const IDLE_DOWNLOAD: PromptUpsamplerDownload = {
 const num = (v: unknown): number | null =>
   typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null;
 const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
+
+function parseMemory(raw: unknown): PromptUpsamplerMemory | null {
+  const m = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const needs = num(m.needs_free_bytes);
+  const free = num(m.free_bytes);
+  if (typeof m.fits !== "boolean" || needs === null || free === null) return null;
+  return { fits: m.fits, needs_free_bytes: needs, free_bytes: free };
+}
 
 export function parsePromptUpsamplerStatus(raw: unknown): PromptUpsamplerStatus {
   const body = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
@@ -111,8 +126,17 @@ export function parsePromptUpsamplerStatus(raw: unknown): PromptUpsamplerStatus 
     current_missing_bytes: num(body.current_missing_bytes) ?? 0,
     current_filename: str(body.current_filename) ?? "",
     override: body.override === true,
+    memory: parseMemory(body.memory),
     download,
   };
+}
+
+const gb = (bytes: number): string => `${(bytes / 1e9).toFixed(1)} GB`;
+
+export function upsamplerMemoryNote(status: Pick<PromptUpsamplerStatus, "memory">): string | null {
+  const memory = status.memory;
+  if (!memory || memory.fits) return null;
+  return `The prompt upsampler needs about ${gb(memory.needs_free_bytes)} of free GPU memory and ${gb(memory.free_bytes)} is free now, so prompts run as typed.`;
 }
 
 export function upsamplerNeedsDownload(status: PromptUpsamplerStatus): boolean {
@@ -249,7 +273,7 @@ export function enhanceRestoreFor(
   if (applied) return { prompt: image.prompt, enhance: true };
   // unavailable and failed ran as typed despite the user asking: keep enhancing.
   if (image.prompt_enhancement === "off") return { prompt: image.prompt, enhance: false };
-  if (image.prompt_enhancement === "unavailable" || image.prompt_enhancement === "failed") {
+  if (["unavailable", "failed", "token_limit"].includes(image.prompt_enhancement ?? "")) {
     return { prompt: image.prompt, enhance: true };
   }
   return { prompt: image.prompt, enhance: null };
@@ -293,13 +317,29 @@ export function previewSignature(body: PromptUpsamplerPreviewRequest): string {
   return JSON.stringify([body.prompt.trim(), body.variant ?? null, refs]);
 }
 
+/** ``status`` tells why the upsampler was not available; one that is not downloaded has its own notice. */
 export function enhancementNotice(
   outcome: string | null | undefined,
+  status?: Pick<PromptUpsamplerStatus, "supported" | "downloaded" | "memory"> | null,
 ): { title: string; description: string } | null {
+  if (outcome === "unavailable" && status?.supported && status.downloaded && status.memory) {
+    return {
+      title: "Prompt used as typed",
+      description:
+        upsamplerMemoryNote(status) ??
+        "The prompt upsampler could not start beside this model, so the prompt ran unchanged.",
+    };
+  }
   if (outcome === "failed") {
     return {
       title: "Prompt used as typed",
       description: "The prompt upsampler could not rewrite this prompt, so it ran unchanged.",
+    };
+  }
+  if (outcome === "token_limit") {
+    return {
+      title: "Prompt used as typed",
+      description: "Your token limit is reached, so the prompt was not rewritten.",
     };
   }
   return null;

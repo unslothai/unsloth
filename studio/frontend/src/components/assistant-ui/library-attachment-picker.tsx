@@ -46,7 +46,12 @@ import { Button } from "@/components/ui/button";
 import { CardSelectionProvider } from "@/features/library/components/card-selection";
 import { LibraryActionsProvider, type LibraryActions } from "@/features/library/actions-context";
 import { ItemCard, ItemTile } from "@/features/library/components/library-cards";
-import { stopLibraryAudio, stopLibraryAudioUnlessShown } from "@/features/library/audio-playback";
+import {
+  getPlayback,
+  stopLibraryAudio,
+  stopLibraryAudioUnlessShown,
+} from "@/features/library/audio-playback";
+import { searchNames } from "@/features/library/shown-name";
 import { ListScrollbar } from "@/components/assistant-ui/composer-model-picker/list-scrollbar";
 import "./library-attachment-picker.css";
 
@@ -165,7 +170,7 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
     const search = query.trim().toLocaleLowerCase();
     return items
       .filter((item) =>
-        `${item.name} ${item.fileName ?? ""}`
+        `${searchNames(item).join(" ")} ${item.fileName ?? ""}`
           .toLocaleLowerCase()
           .includes(search),
       )
@@ -174,12 +179,14 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
   }, [items, query]);
 
 
-  // Only grid cards have a pause control, so audio must stop when its card is gone.
-  useEffect(() => stopLibraryAudio, []);
+  const [before] = useState(() => getPlayback().track?.id);
+  const startedHere = useCallback(() => getPlayback().track?.id !== before, [before]);
+  useEffect(() => () => void (startedHere() && stopLibraryAudio()), [startedHere]);
   useEffect(() => {
+    if (!startedHere()) return;
     if (view !== "grid") stopLibraryAudio();
     else stopLibraryAudioUnlessShown(new Set(results.map((item) => item.id)));
-  }, [view, results]);
+  }, [view, results, startedHere]);
 
   const [chosen, setChosen] = useState<string[]>([]);
   const chosenSet = useMemo(() => new Set(chosen), [chosen]);
@@ -236,6 +243,7 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
     openFolder: noop,
     chatAbout: noop,
     editImage: noop,
+    makeVideo: noop,
     toggleFavorite: noop,
     download: noop,
     rename: noop,

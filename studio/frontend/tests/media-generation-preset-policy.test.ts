@@ -5,10 +5,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  DEFAULT_PRESET_NAME,
   closestDurationIndex,
   closestResolutionIndex,
   getBuiltinVariantName,
   shouldApplyModelDefaults,
+  storedByUntouchedPage,
 } from "../src/features/generation-presets/preset-policy.ts";
 
 test("saving over Default creates a protected custom variant", () => {
@@ -47,4 +49,15 @@ test("a preset selected while the model loaded outranks that load's defaults", (
   assert.equal(shouldApplyModelDefaults(true, false, true), false);
   assert.equal(shouldApplyModelDefaults(true, true, true), false);
   assert.equal(shouldApplyModelDefaults(true, false, false), true);
+});
+
+test("what an untouched page stored by itself does not count as a stored recipe", () => {
+  const empty = { width: 768, height: 512, steps: 8, guidance: 1, flowShift: null, negativePrompt: "" };
+  const stored = { negativePrompt: "", steps: 8, guidance: 1, flowShift: null, width: 768, height: 512 };
+  const at = (params: object, activePreset = DEFAULT_PRESET_NAME) =>
+    storedByUntouchedPage({ activePreset, currentParams: params as typeof empty }, empty);
+  assert.equal(at(stored), true);
+  assert.equal(at({ ...stored, steps: 12 }), false);
+  assert.equal(at({ ...stored, width: 832, height: 480 }), false);
+  assert.equal(at(stored, "Mine"), false);
 });

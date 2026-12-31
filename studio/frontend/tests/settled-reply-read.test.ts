@@ -46,6 +46,7 @@ function load(
       "../db": { DEXIE_DB_NAME: "test", db: { messages: { get: async () => undefined } } },
       "./chat-thread-tombstones": { isChatThreadDeleted: () => false },
       "../stores/fork-boundary-store": { setForkBoundary: () => {} },
+      "./incognito-threads": { isThreadIncognito: () => false },
       "./thread-record-write-coordinator": { ThreadRecordWriteCoordinator: class {} },
     },
   );

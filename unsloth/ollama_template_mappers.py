@@ -58,7 +58,7 @@ unsloth_ollama = '''
 FROM {__FILE_LOCATION__}
 TEMPLATE """{{ if .System }}{{ .System }}
 {{ end }}{{ if .Prompt }}>>> User: {{ .Prompt }}
-{{ end }}>>> Assistant: {{ .Response }}{__EOS_TOKEN__}
+{{ end }}>>> Assistant:{{ if .Response }} {{ end }}{{ .Response }}{__EOS_TOKEN__}
 """
 PARAMETER stop "{__EOS_TOKEN__}"
 PARAMETER temperature 1.5
@@ -310,7 +310,7 @@ Always prioritize using tools to provide the most accurate and helpful response.
 # https://ollama.com/library/mixtral:latest/blobs/53d74de0d84c
 mixtral_ollama = '''
 FROM {__FILE_LOCATION__}
-TEMPLATE """[INST] {{ if .System }}{{ .System }} {{ end }}{{ .Prompt }} [/INST] {{ .Response }}"""
+TEMPLATE """[INST] {{ if .System }}{{ .System }} {{ end }}{{ .Prompt }} [/INST]{{ if .Response }} {{ end }}{{ .Response }}"""
 PARAMETER stop "[INST]"
 PARAMETER stop "[/INST]"
 '''
@@ -354,7 +354,7 @@ TEMPLATE """
 {{- else }}[INST] {{ if .System }}{{ .System }}
 
 {{ end }}{{ .Prompt }} [/INST]
-{{- end }} {{ .Response }}
+{{- end }}{{ if .Response }} {{ end }}{{ .Response }}
 {{- if .Response }}</s>
 {{- end }}"""
 PARAMETER stop "[INST]"
@@ -533,7 +533,7 @@ OLLAMA_TEMPLATES["llama"] = llama_ollama
 # https://ollama.com/library/vicuna
 vicuna_ollama = '''
 FROM {__FILE_LOCATION__}
-TEMPLATE """{{ if .System }}{{ .System }} {{ end }}{{ if .Prompt }}USER: {{ .Prompt }} {{ end }}ASSISTANT: {{ .Response }} {__EOS_TOKEN__}"""
+TEMPLATE """{{ if .System }}{{ .System }} {{ end }}{{ if .Prompt }}USER: {{ .Prompt }} {{ end }}ASSISTANT:{{ if .Response }} {{ end }}{{ .Response }} {__EOS_TOKEN__}"""
 PARAMETER stop "{__EOS_TOKEN__}"
 PARAMETER temperature 1.5
 PARAMETER min_p 0.1
@@ -546,7 +546,7 @@ vicuna_old_ollama = '''
 FROM {__FILE_LOCATION__}
 TEMPLATE """{{ if .System }}{{ .System }}
 {{ end }}{{ if .Prompt }}### Human: {{ .Prompt }}
-{{ end }}### Assistant: {{ .Response }}{__EOS_TOKEN__}
+{{ end }}### Assistant:{{ if .Response }} {{ end }}{{ .Response }}{__EOS_TOKEN__}
 """
 PARAMETER stop "{__EOS_TOKEN__}"
 PARAMETER temperature 1.5
@@ -1548,7 +1548,7 @@ starling_ollama = '''
 FROM {__FILE_LOCATION__}
 TEMPLATE """{{ if .System }}GPT4 Correct System: {{ .System }}<|end_of_turn|>
 {{ end }}{{ if .Prompt }}GPT4 Correct User: {{ .Prompt }}<|end_of_turn|>
-{{ end }}GPT4 Correct Assistant: {{ .Response }}<|end_of_turn|>"""
+{{ end }}GPT4 Correct Assistant:{{ if .Response }} {{ end }}{{ .Response }}<|end_of_turn|>"""
 PARAMETER stop "<|end_of_turn|>"
 PARAMETER stop "GPT4 Correct User:"
 PARAMETER stop "GPT4 Correct Assistant:"

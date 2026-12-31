@@ -400,7 +400,7 @@ export function DocumentsRagSection(): ReactElement {
         label={t("settings.general.rag.embeddingModel")}
         hint={`${t("settings.general.rag.embeddingModelDescription", {
           defaultModel: embeddingModel?.defaultEmbeddingModel ?? "",
-        })} ${t("settings.general.rag.reindexWarning")}`}
+        })} ${t("settings.general.rag.reindexWarning")} ${t("settings.general.rag.largeCollections")}`}
         description={
           <span className="flex flex-col gap-1">
             <span>{t("settings.general.rag.embeddingModelShort")}</span>

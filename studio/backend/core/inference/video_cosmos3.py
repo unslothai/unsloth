@@ -396,9 +396,9 @@ CONTINUATION_MAX_SECONDS = 15.0
 CONTINUATION_MAX_SIDE = 4096
 
 
-def _upright(image: Any, frame: Any) -> Any:
-    # PyAV's rotation is counterclockwise degrees, the same sense as PIL's rotate.
-    rotation = int(getattr(frame, "rotation", 0) or 0) % 360
+def _upright(image: Any, frame: Any, stream: Any) -> Any:
+    from .video_frames import frame_rotation
+    rotation = frame_rotation(frame, stream)
     return image.rotate(rotation, expand = True) if rotation else image
 
 
@@ -471,6 +471,7 @@ def decode_continuation_clip(blob: bytes, *, keep: str, fps: int, count: int) ->
             _upright(
                 square_pixels(frame.to_image(**tagged_rgb_kwargs(frame)).convert("RGB"), stream),
                 frame,
+                stream,
             )
             for frame in list(picked)[:count]
         ]

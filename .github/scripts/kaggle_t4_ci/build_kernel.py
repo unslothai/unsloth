@@ -628,6 +628,10 @@ ORDER = {order!r}
 # one that drifts silently, since a wheel built from the wrong ref installs
 # perfectly.
 SHARED_WHEEL_SPECS = {shared_wheel_specs!r}
+# The wheel build and every leg inherit this: a stalled git download fails
+# after a minute, so the install's next attempt runs.
+os.environ["GIT_HTTP_LOW_SPEED_LIMIT"] = "1000"
+os.environ["GIT_HTTP_LOW_SPEED_TIME"] = "60"
 
 # Payloads that are NOT in the card queue.
 #

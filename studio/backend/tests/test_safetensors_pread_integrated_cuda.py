@@ -356,6 +356,24 @@ def test_diffusers_wrapper_reroutes_only_the_plain_shard_read(
         assert seen == [] and stock == [str(path)] and got == {"stock": True}
 
 
+@requires_backend
+@pytest.mark.parametrize("rocm", [False, True])
+@pytest.mark.parametrize("header", [None, {"format": "pt", "alpha": "4"}])
+def test_diffusers_pread_keeps_the_file_metadata(monkeypatch, tmp_path, rocm, header):
+    monkeypatch.setenv(sp.PREAD_ENV, "pread")
+    path = str(tmp_path / "model.safetensors")
+    save_file({"w": torch.ones(8)}, path, metadata = header)
+    stock = mlu.load_state_dict(path)
+    seen = _spy_backends(monkeypatch)
+    with sp.pread_safetensors(integrated_cuda = not rocm, integrated_rocm = rocm):
+        state = mlu.load_state_dict(path)
+    assert seen == [("diffusers", "pread")]
+    assert type(state) is type(stock)
+    assert state["w"].equal(stock["w"])
+    if hasattr(stock, "metadata"):
+        assert state.metadata == stock.metadata == (header or {})
+
+
 _FRESH = """
 import os
 import sys
@@ -384,8 +402,13 @@ if outer is not None:
 with sp.pread_safetensors(integrated_cuda = target == "integrated"):
     imported = all(name in sys.modules for name in sp._DIFFUSERS_LOADERS)
     from diffusers.models.model_loading_utils import load_state_dict
-    load_state_dict(sys.argv[3])
-print("RESULT", imported, seen)
+    state = load_state_dict(sys.argv[3])
+    print("RESULT", imported, seen)
+    if target == "integrated" and first == "alone":
+        from diffusers.loaders.single_file_utils import load_single_file_checkpoint
+        checkpoint = load_single_file_checkpoint(sys.argv[3])
+        assert checkpoint["w"].equal(state["w"])
+        assert seen == ["pread", "pread"]
 if outer is not None:
     outer.__exit__(None, None, None)
 from diffusers.models import modeling_utils, model_loading_utils
@@ -489,7 +512,7 @@ def test_every_image_trainer_reads_its_shards_into_memory_on_a_shared_memory_chi
 def test_lora_and_ideogram_files_are_read_into_memory_on_a_shared_memory_chip(
     monkeypatch, tmp_path, integrated
 ):
-    from core.inference import diffusion_ideogram4, diffusion_lora_files
+    from core.inference import diffusion_ideogram4, diffusion_lora_files, diffusion_minimax_h3_image
 
     _stub_cuda(monkeypatch, integrated = (integrated,))
     seen = _spy_backends(monkeypatch)
@@ -502,13 +525,18 @@ def test_lora_and_ideogram_files_are_read_into_memory_on_a_shared_memory_chip(
     with contextlib.ExitStack() as stack:
         diffusion_ideogram4._open_shards(stack, [str(path)], lambda: None)
     assert (seen.pop()[1] or "mmap") == want
+    stem = "blocks.0.attn.o_proj.lora_"
+    lora = {f"{stem}A.weight": torch.ones(2, 4), f"{stem}B.weight": torch.ones(4, 2)}
+    save_file(lora, str(path))
+    seen.clear()
+    deltas = diffusion_minimax_h3_image.read_lora_deltas([(str(path), 1.0)])
+    assert torch.equal(deltas["blocks.0.attn.o_proj"][0][0], torch.ones(2, 4))
+    assert (seen[0][1] or "mmap") == want
 
 
 @requires_backend
 @pytest.mark.parametrize("integrated", [True, False])
-def test_a_lora_loaded_by_path_leaves_its_mapped_file_on_a_shared_memory_chip(
-    monkeypatch, tmp_path, integrated
-):
+def test_a_lora_loaded_by_path_leaves_its_mapped_file(monkeypatch, tmp_path, integrated):
     from core.inference import diffusion_lora_files as lora_files
 
     _stub_cuda(monkeypatch, integrated = (integrated,))
@@ -529,7 +557,7 @@ def test_a_lora_loaded_by_path_leaves_its_mapped_file_on_a_shared_memory_chip(
     assert pipe.metadata == {"r": 2} and "lora_state_dict" not in vars(pipe)
     for key, tensor in pipe.mapped.items():
         assert torch.equal(pipe.state[key], tensor)
-        assert (pipe.state[key].data_ptr() != tensor.data_ptr()) is integrated
+        assert pipe.state[key].data_ptr() != tensor.data_ptr()
 
 
 def test_audio_models_and_assembled_pipelines_use_the_mapped_upload(monkeypatch):

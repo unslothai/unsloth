@@ -17,6 +17,7 @@ from typing import Any, Optional
 from .diffusion_te_embed_host import merge_tied_token_tables
 from .rocm_bf16 import is_rocm_torch
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .diffusion_load_stop import raise_if_load_stopped
 
 SMALL_HOST_ENV = "UNSLOTH_DIFFUSION_SMALL_HOST"
 HOST_RAM_CHECK_ENV = "UNSLOTH_DIFFUSION_HOST_RAM_CHECK"
@@ -728,10 +729,27 @@ def _widened_embed_mib(comp: StoredComponent, compute: str) -> int:
     return comp.embed_mib * _itemsize(compute) // _itemsize(comp.dtype)
 
 
-def _refusal(need: int, reserve: int, available: Optional[int], what: str) -> str:
-    return (
+def _refusal(
+    need: int,
+    reserve: int,
+    available: Optional[int],
+    what: str,
+    total: Optional[int] = None,
+    instead: Optional[str] = None,
+) -> str:
+    """With ``total``, a need above all the RAM says so: closing other applications would not help there."""
+    needs = (
         f"Not enough system RAM to load this model: {what} needs about {(need + reserve) / 1024:.1f} GB "
-        f"of host memory and {((available or 0)) / 1024:.1f} GB is available. Close other applications, "
+        f"of host memory and"
+    )
+    if total and need + reserve > int(total):
+        advice = instead or "Pick a smaller or GGUF model"
+        return (
+            f"{needs} this computer has {int(total) / 1024:.1f} GB. {advice}, or set "
+            f"{HOST_RAM_CHECK_ENV}=0 to try anyway."
+        )
+    return (
+        f"{needs} {((available or 0)) / 1024:.1f} GB is available. Close other applications, "
         f"pick a smaller or GGUF model, or set {HOST_RAM_CHECK_ENV}=0 to try anyway."
     )
 
@@ -1066,6 +1084,7 @@ def cast_resident_(
     keep = _keep_fp32_patterns(module)
     with torch.no_grad():
         for mname, sub in module.named_modules():
+            raise_if_load_stopped()
             want = torch.float32 if keep and any(k in mname for k in keep) else compute_dtype
             for pname, p in list(sub.named_parameters(recurse = False)):
                 dt = want if p.dtype in sources else p.dtype
@@ -1127,6 +1146,25 @@ def _mapped_cast_hook_class() -> Any:
     return MappedCastHook
 
 
+def _map_kept_linear_(layer: Any) -> None:
+    """T5 casts its input to ``wo.weight.dtype``: that read finds float32 while the bf16 weight stays in its file."""
+    import torch
+    from diffusers.hooks import HookRegistry
+
+    class KeptCastHook(_mapped_cast_hook_class()):
+        def new_forward(self, module: Any, x: Any) -> Any:
+            if x.dtype is not self.compute_dtype:
+                raise RuntimeError(f"a float32 layer of the text encoder was handed {x.dtype}")
+            weight = module._parameters["weight"]
+            return torch.nn.functional.linear(x, weight.to(x.dtype))
+
+    HookRegistry.check_if_exists_or_initialize(layer).register_hook(
+        KeptCastHook(layer.weight.dtype, torch.float32, False), "layerwise_casting"
+    )
+    layer.__dict__["weight"] = torch.empty(0, dtype = torch.float32)
+    layer._unsloth_mmap_streamed = True
+
+
 _WEIGHT_DTYPE_READ = re.compile(r"\bself\.([\w.\[\]]+)\.weight\.dtype\b")
 
 
@@ -1155,6 +1193,7 @@ def prepare_streamed_encoder_(
     compute_dtype: Any,
     keep_mapping: bool = True,
     stored_dtype: Any = None,
+    map_kept: bool = False,
 ) -> int:
     """The first float parameter's owner converts now: ``module.dtype`` sets the prompt-embedding dtype."""
     import torch
@@ -1217,6 +1256,18 @@ def prepare_streamed_encoder_(
     with torch.no_grad():
         for mname, sub in module.named_modules():
             want = _want(mname)
+            if (
+                map_kept
+                and keep_mapping
+                and type(sub) is torch.nn.Linear
+                and _kept(mname)
+                and mname != first_owner
+                and sub.bias is None
+                and sub.weight.dtype == torch.bfloat16
+            ):
+                streamed += sub.weight.numel() * sub.weight.element_size()
+                _map_kept_linear_(sub)
+                continue
             # kept-fp32 Linears convert now: T5 casts its input to ``wo.weight.dtype`` before the hook runs
             if (
                 type(sub) in streamable
@@ -1360,8 +1411,10 @@ def encoder_resident_mode() -> Optional[bool]:
     return None
 
 
-def encoder_resident_keep_mib(host_total_mib: Optional[int]) -> int:
-    return host_reserve_mib(host_total_mib) + _ENCODER_RESIDENT_RUNTIME_MIB
+def encoder_resident_keep_mib(
+    host_total_mib: Optional[int], runtime_mib: int = _ENCODER_RESIDENT_RUNTIME_MIB
+) -> int:
+    return host_reserve_mib(host_total_mib) + int(runtime_mib)
 
 
 def encoder_resident_share_mib(
@@ -1371,12 +1424,13 @@ def encoder_resident_share_mib(
     host_available_mib: Optional[int],
     host_commit_mib: Optional[int] = None,
     min_share_mib: int = 0,
+    runtime_mib: int = _ENCODER_RESIDENT_RUNTIME_MIB,
 ) -> tuple[int, str]:
     if streamed_mib <= 0:
         return 0, "no memory-mapped encoder weights"
     if host_available_mib is None:
         return 0, "host RAM unreadable"
-    keep = encoder_resident_keep_mib(host_total_mib)
+    keep = encoder_resident_keep_mib(host_total_mib, runtime_mib)
     room = int(host_available_mib) - keep
     if host_commit_mib is not None:
         room = min(room, int(host_commit_mib) - keep)

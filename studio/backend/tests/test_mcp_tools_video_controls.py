@@ -74,6 +74,14 @@ def test_last_frame_num_frames_and_a_string_seconds_are_forwarded(monkeypatch):
     assert bodies(studio, "/v1/videos") == [{"prompt": "x", "num_frames": 49}]
 
 
+def test_blank_first_and_last_frames_are_left_out(monkeypatch):
+    blank = {"path": "", "data_url": "", "gallery_id": "", "video_id": "", "frame": "first"}
+    args = {"prompt": "x", "first_frame": blank, "last_frame": blank}
+    result, studio = run_tool(monkeypatch, _studio(), "generate_video", args)
+    assert result["isError"] is False, result
+    assert bodies(studio, "/v1/videos") == [{"prompt": "x"}]
+
+
 def test_seed_minus_one_reaches_the_route_which_reads_it_as_random(monkeypatch):
     result, studio = run_tool(monkeypatch, _studio(), "generate_video", {"prompt": "x", "seed": -1})
     assert result["isError"] is False, result

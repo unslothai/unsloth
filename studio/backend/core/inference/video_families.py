@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import Optional, Union
 
 from .diffusion_nvfp4_flag import nvfp4_blocked, without_nvfp4
+from .fast_model_names import FULL_LENGTH_STEPS, fast_name_steps
 from .family_name_match import model_identity, normalize_family_name, token_in_name, token_length
 from .family_profile import AutoPrefer, ConvRotSpec, FamilyProfile, UntiledVae
 
@@ -195,6 +196,8 @@ class VideoFamily:
     # A valid frame count is k*frame_step + frame_offset.
     default_steps: int = 40
     default_guidance: float = 4.0
+    # Used when a guided request names no negative prompt.
+    default_negative_prompt: Optional[str] = None
     default_num_frames: int = 121
     default_fps: int = 24
     fps_range: Optional[tuple[int, int]] = None
@@ -265,6 +268,7 @@ class VideoFamily:
     ui_default_resolution: Optional[tuple[int, int]] = None
     accepts_last_frame: bool = True
     i2v_pipeline_class: Optional[str] = None
+    native_frames: tuple[str, ...] = ()
     # False: the pipeline fits the first frame itself, so Studio passes the source image.
     i2v_fits_first_frame: bool = True
     i2v_pipeline_config: tuple[tuple[str, object], ...] = field(default_factory = tuple)
@@ -342,7 +346,7 @@ _COSMOS3_CONDITIONED_RE = (
 )
 _COSMOS3_CONDITIONED_REFUSAL = (
     "This Cosmos3 checkpoint is a Policy, Sim or Transfer build. Those need action or control inputs (and their own "
-    "Diffusers pipelines) that Studio's Video page does not provide. Load nvidia/Cosmos3-Nano or nvidia/Cosmos3-Edge "
+    "Diffusers pipelines) that Unsloth Studio's Video page does not provide. Load nvidia/Cosmos3-Nano or nvidia/Cosmos3-Edge "
     "(or their -FP8 builds) instead."
 )
 _COSMOS3_UNSUPPORTED = (
@@ -372,9 +376,11 @@ def local_cosmos3_pipeline_family(path: Optional[str]) -> Optional[str]:
     import json
     from pathlib import Path
 
+    from utils.scan_listing import scan_text
+
     def _read(name: str) -> Optional[dict]:
         try:
-            data = json.loads((Path(str(path)).expanduser() / name).read_text(encoding = "utf-8"))
+            data = json.loads(scan_text(Path(str(path)).expanduser() / name))
         except (OSError, ValueError, TypeError):
             return None
         return data if isinstance(data, dict) else None
@@ -429,6 +435,31 @@ _WAN21_VAE_UNTILED = UntiledVae(bytes_per_latent_pixel = 0.6 * 2**20, output_sca
 # The LTX-2 VAE holds every frame; LTX-2.5 is unmeasured and priced as 2.3.
 _LTX2_VAE_UNTILED = UntiledVae(bytes_per_frame_latent_pixel = 0.11 * 2**20, temporal_scale = 8)
 _WAN_UMT5_TE_PREQUANT = (("fp8", "text_encoder", "unsloth/Wan2.2-TI2V-5B-FP8"),)
+
+# Wan's sample_neg_prompt (wan/configs/shared_config.py), which its own code uses when a request names none.
+_WAN_NEGATIVE_PROMPT = (
+    "色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，低质量，"
+    "JPEG压缩残留，丑陋的，残缺的，多余的手指，画得不好的手部，画得不好的脸部，畸形的，毁容的，"
+    "形态畸形的肢体，手指融合，静止不动的画面，杂乱的背景，三条腿，背景人很多，倒着走"
+)
+_WAN_A14B_NEGATIVE_PROMPT = _WAN_NEGATIVE_PROMPT + "，裸露，NSFW"
+
+_LTX2_NEGATIVE_PROMPT = "blurry, low quality, still frame, frames, watermark, overlay, titles, has blurbox, has subtitles"
+# Lightricks' DEFAULT_NEGATIVE_PROMPT (ltx-pipelines utils/constants.py), for LTX-2.3 and later.
+_LTX23_NEGATIVE_PROMPT = (
+    "has_subtitles, has_blurbox, transition from black, transition to black, speech_ending_short, "
+    "blurry, out of focus, overexposed, underexposed, low contrast, washed out colors, excessive noise, "
+    "grainy texture, poor lighting, flickering, motion blur, distorted proportions, unnatural skin tones, "
+    "deformed facial features, asymmetrical face, missing facial features, extra limbs, disfigured hands, "
+    "wrong hand count, artifacts around text, inconsistent perspective, camera shake, incorrect depth of "
+    "field, background too sharp, background clutter, distracting reflections, harsh shadows, inconsistent "
+    "lighting direction, color banding, cartoonish rendering, 3D CGI look, unrealistic materials, uncanny "
+    "valley effect, incorrect ethnicity, wrong gender, exaggerated expressions, wrong gaze direction, "
+    "mismatched lip sync, silent or muted audio, distorted voice, robotic voice, echo, background noise, "
+    "off-sync audio, incorrect dialogue, added dialogue, repetitive speech, jittery movement, awkward "
+    "pauses, incorrect timing, unnatural transitions, inconsistent framing, tilted camera, flat lighting, "
+    "inconsistent tone, cinematic oversaturation, stylized filters, or AI artifacts."
+)
 
 _FAMILIES: tuple[VideoFamily, ...] = (
     VideoFamily(
@@ -537,6 +568,7 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         has_audio = True,
         default_steps = 8,
         default_guidance = 1.0,
+        default_negative_prompt = _LTX23_NEGATIVE_PROMPT,
         default_num_frames = 121,
         default_fps = 24,
         frame_step = 8,
@@ -578,6 +610,7 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         has_audio = True,
         default_steps = 40,
         default_guidance = 4.0,
+        default_negative_prompt = _LTX2_NEGATIVE_PROMPT,
         default_num_frames = 121,
         default_fps = 24,
         frame_step = 8,
@@ -650,11 +683,12 @@ _FAMILIES: tuple[VideoFamily, ...] = (
             "wan-ti2v",
             "wan2.2-ti2v",
             "wan-ti2v-5b",
-            "fastwan2.2-ti2v-5b-fullattn",
+            "fastwan2.2-ti2v-5b",
         ),
         has_audio = False,
         default_steps = 20,
         default_guidance = 5.0,
+        default_negative_prompt = _WAN_NEGATIVE_PROMPT,
         default_num_frames = 121,
         default_fps = 24,
         frame_step = 4,
@@ -712,6 +746,7 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         cfg2_kwarg = "guidance_scale_2",
         default_steps = 20,
         default_guidance = 3.5,
+        default_negative_prompt = _WAN_A14B_NEGATIVE_PROMPT,
         default_num_frames = 81,
         default_fps = 16,
         frame_step = 4,
@@ -741,6 +776,7 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         has_audio = False,
         default_steps = 30,
         default_guidance = 6.0,
+        default_negative_prompt = _WAN_NEGATIVE_PROMPT,
         default_num_frames = 33,
         default_fps = 16,
         frame_step = 4,
@@ -765,6 +801,7 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         has_audio = False,
         default_steps = 20,
         default_guidance = 6.0,
+        default_negative_prompt = _WAN_NEGATIVE_PROMPT,
         default_num_frames = 33,
         default_fps = 16,
         frame_step = 4,
@@ -956,14 +993,18 @@ _UNSUPPORTED_VIDEO_CHECKPOINTS: tuple[tuple[str, str], ...] = (
         _H3_IMAGE_NOT_VIDEO,
     ),
     (
-        # Only the dense-attention DMD students run, and only as Diffusers repos (video_dmd).
+        # Only the dense-attention DMD students run (video_dmd). Every FastWan2.2-TI2V-5B is one: its maker published no
+        # sparse-attention release of that size. It also loads from a GGUF file.
         r"(?:^|[/\\])(?=[^/\\]*(?<![a-z0-9])fastwan(?![a-z]))"
+        r"(?!(?![^/\\]*(?<![a-z0-9])(?:vsa|qad|lora)(?![a-z0-9]))[^/\\]*(?<![a-z0-9])"
+        r"fastwan-?2-2-ti2v-5b(?:(?![a-z0-9])[^/\\]*gguf|[/\\]*$))"
         r"(?!(?![^/\\]*(?:gguf|safetensors))[^/\\]*(?<![a-z0-9])"
         r"fastwan-?2-(?:2-ti2v-5b-fullattn|1-t2v-1-3b)(?![a-z0-9]))[^/\\]*[/\\]*$",
         "This is a FastVideo FastWan checkpoint Unsloth cannot run faithfully: the sparse-attention releases need "
-        "FastVideo's own attention kernels, and the dense-attention DMD students load only as their Diffusers "
-        "repos. Load FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers or FastVideo/FastWan2.1-T2V-1.3B-Diffusers "
-        "(3-step students) or Wan-AI/Wan2.1-T2V-1.3B-Diffusers instead.",
+        "FastVideo's own attention kernels, and of the dense-attention DMD students only the Diffusers repos and the "
+        "FastWan2.2-TI2V-5B GGUF files load. Load FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers, "
+        "Green-Sky/FastWan2.2-TI2V-5B-FullAttn-GGUF or FastVideo/FastWan2.1-T2V-1.3B-Diffusers (3-step students) or "
+        "Wan-AI/Wan2.1-T2V-1.3B-Diffusers instead.",
     ),
     (
         r"(?:^|[/\\])(?=[^/\\]*(?<![a-z0-9])anyflow(?![a-z]))[^/\\]*[/\\]*$",
@@ -994,9 +1035,29 @@ _UNSUPPORTED_VIDEO_CHECKPOINTS: tuple[tuple[str, str], ...] = (
         "pipeline does not provide, so Unsloth cannot run it. Load a plain Wan2.1 text-to-video "
         "checkpoint instead.",
     ),
+    (
+        r"(?:^|[/\\])unsloth[/\\]+hunyuanvideo-1[-.]5-(?:480|720)p-fp8[/\\]*$",
+        "This repo holds only a shrunk copy of the HunyuanVideo-1.5 transformer in a format Unsloth does not read. "
+        "Load hunyuanvideo-community/HunyuanVideo-1.5-Diffusers-480p_t2v or "
+        "hunyuanvideo-community/HunyuanVideo-1.5-Diffusers-720p_t2v instead.",
+    ),
     # Cosmos3 non-generators are listed here, not on the family rows, so detection names no family for them.
     *_COSMOS3_UNSUPPORTED,
 )
+
+
+_VIDEO_FP8_REPOS: dict[str, tuple[str, Optional[str]]] = {
+    "unsloth/minimax-h3-fp8": ("MiniMaxAI/MiniMax-H3", None),
+    "unsloth/ltx-2.3-fp8": ("unsloth/LTX-2.3-FP8", "ltx-2.3-22b-distilled.safetensors"),
+}
+
+
+def fp8_repo_model(repo_id: Optional[str]) -> Optional[tuple[str, Optional[str]]]:
+    key = (repo_id or "").strip()
+    found = _VIDEO_FP8_REPOS.get(key.lower())
+    if found is None or os.path.exists(os.path.expanduser(key)):
+        return None
+    return found
 
 
 def unsupported_video_checkpoint_reason(
@@ -1167,9 +1228,14 @@ def video_family_capabilities(
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     # Idle status must not import torch, so provisional and measured catalogs are cached separately.
     from .diffusion_device import resolve_diffusion_device_target
+    from .torch_free import torch_absent
 
     device = resolve_diffusion_device_target().device if detect_device else None
     available = pipeline_available_video_families(device = device)
+    if torch_absent():
+        from .video_sd_cpp import native_family_names
+        native = (*native_family_names(), "minimax-h3")
+        available = tuple(fam for fam in available if fam.name in native)
     return (
         tuple(fam.name for fam in available),
         tuple(fam.name for fam in available if fam.modular_workflow),
@@ -1179,7 +1245,7 @@ def video_family_capabilities(
 def unloaded_video_status() -> dict:
     from utils.hardware import hardware as hw
     supported, modular = video_family_capabilities(
-        detect_device = hw.DEVICE is not None and hw.DETECTION_COMPLETE.is_set()
+        detect_device = hw.DEVICE is not None and hw.torch_was_asked()
     )
     return {"supported_families": list(supported), "modular_families": list(modular)}
 
@@ -1436,20 +1502,24 @@ def validate_video_request_shape(
 
 def video_family_accepts_first_frame(fam: VideoFamily) -> bool:
     return bool(
-        getattr(fam, "supports_keyframes", False) or getattr(fam, "i2v_pipeline_class", None)
+        getattr(fam, "supports_keyframes", False)
+        or getattr(fam, "i2v_pipeline_class", None)
+        or "first" in (getattr(fam, "native_frames", None) or ())
     )
 
 
 def video_family_accepts_last_frame(fam: VideoFamily) -> bool:
+    if "last" in (getattr(fam, "native_frames", None) or ()):
+        return True
     return bool(getattr(fam, "supports_keyframes", False)) and bool(
         getattr(fam, "accepts_last_frame", True)
     )
 
 
 def video_family_uses_i2v_pipeline(fam: VideoFamily) -> bool:
-    return bool(getattr(fam, "i2v_pipeline_class", None)) and not getattr(
-        fam, "supports_keyframes", False
-    )
+    return bool(
+        getattr(fam, "i2v_pipeline_class", None) or getattr(fam, "native_frames", None)
+    ) and not getattr(fam, "supports_keyframes", False)
 
 
 def _identifier_blob(identifiers: tuple[Optional[str], ...]) -> list[str]:
@@ -1549,9 +1619,8 @@ def validate_video_keyframe_conditioning(
         raise ValueError(f"{fam.name} animates from a first frame only; it takes no last frame.")
     if h3_task == H3_TASK_REFERENCES:
         raise ValueError(
-            "The MiniMax-H3 checkpoint is the Ref2VA partition, which conditions on references "
-            "rather than keyframes. Load a minimax_h3_fl2va checkpoint to generate from a first "
-            "or last frame."
+            "This MiniMax-H3 is loaded for references, so it cannot start or end on a picture. "
+            "Load MiniMax-H3 for first and last frames (fl2va), or send the picture as a reference."
         )
 
 
@@ -1626,18 +1695,17 @@ def validate_video_reference_conditioning(
     if not has_references:
         if h3_task == H3_TASK_REFERENCES:
             raise ValueError(
-                "The MiniMax-H3 checkpoint is the Ref2VA partition, which generates from "
-                "references. Add at least one reference image or video, or load a "
-                "minimax_h3_fl2va checkpoint for text-to-video."
+                "This MiniMax-H3 is loaded for references. Add at least one reference picture or "
+                "video, or load MiniMax-H3 for first and last frames (fl2va) to make a clip from "
+                "text."
             )
         return
     if not fam.supports_references:
         raise ValueError(f"{fam.name} takes no reference images, videos or audio.")
     if h3_task != H3_TASK_REFERENCES:
         raise ValueError(
-            "The MiniMax-H3 checkpoint is the FL2VA partition, which conditions on keyframes "
-            "rather than references. Load a minimax_h3_ref2va checkpoint to generate from "
-            "references."
+            "This MiniMax-H3 is loaded for first and last frames, so it takes no references. "
+            "Load MiniMax-H3 for references (ref2va)."
         )
     policy = (reference_image_size or H3_REF_SIZE_MATCH).strip().lower()
     if policy not in (H3_REF_SIZE_MATCH, H3_REF_SIZE_MAX):
@@ -1655,7 +1723,7 @@ def validate_video_reference_conditioning(
 # (steps, guidance) per variant, matched by substring, most specific first.
 _VIDEO_GENERATION_DEFAULTS: tuple[tuple[str, int, float], ...] = (
     # FastWan DMD students: 3 trained timesteps, no CFG; must precede every Wan key.
-    ("fastwan2.2-ti2v-5b-fullattn", 3, 1.0),
+    ("fastwan2.2-ti2v-5b", 3, 1.0),
     ("fastwan2.1-t2v-1.3b", 3, 1.0),
     ("cosmos3-nano", 35, 6.0),
     ("cosmos3-edge", 20, 6.0),
@@ -1684,6 +1752,7 @@ _NAME_SEGMENT_DEFAULT_KEYS = frozenset(
 _FAMILY_SCOPED_DEFAULT_KEYS = {"pdd": "minimax-h3"}
 
 
+@functools.lru_cache(maxsize = 512)
 def default_video_generation_params(
     *identifiers: Optional[str],
     fallback: tuple[int, float] = (40, 4.0),
@@ -1693,11 +1762,27 @@ def default_video_generation_params(
         return LTX25_DEV_DEFAULTS if ltx25_is_dev(*identifiers) else LTX25_DISTILLED_DEFAULTS
     variant = video_generation_variant(*identifiers, family = family)
     if variant == "ltx" and _ltx_named_version(*identifiers) == "2.3":
-        return LTX23_DEV_DEFAULTS
-    for key, steps, guidance in _VIDEO_GENERATION_DEFAULTS:
-        if key == variant:
-            return steps, guidance
-    return fallback
+        recipe = LTX23_DEV_DEFAULTS
+    else:
+        recipe = next(
+            (row[1:] for row in _VIDEO_GENERATION_DEFAULTS if row[0] == variant), fallback
+        )
+    if variant is not None and recipe[0] < FULL_LENGTH_STEPS:
+        return recipe
+    steps = fast_name_steps("video", identifiers, _names_video_model)
+    return recipe if steps is None else (steps, 1.0)
+
+
+@functools.lru_cache(maxsize = 1)
+def unlisted_video_families() -> tuple[VideoFamily, ...]:
+    return tuple(fam for fam in _FAMILIES if video_generation_variant(fam.name) is None)
+
+
+def _names_video_model(segment: str) -> bool:
+    folded = normalize_family_name(segment)
+    return video_generation_variant(segment) is not None or any(
+        fam.name in folded for fam in unlisted_video_families()
+    )
 
 
 # Lightricks' LTX_2_3_PARAMS (ltx-pipelines utils/constants.py) has 30 steps; its guidance 3 looked worse than 4.
@@ -1716,6 +1801,12 @@ def _ltx_named_version(*identifiers: Optional[str]) -> Optional[str]:
             if version is not None:
                 return version
     return None
+
+
+def default_negative_prompt_for(fam: Any, *identifiers: Optional[str]) -> Optional[str]:
+    if fam.name == "ltx-2" and _ltx_named_version(*identifiers) == "2.3":
+        return _LTX23_NEGATIVE_PROMPT
+    return getattr(fam, "default_negative_prompt", None)
 
 
 def ltx25_is_dev(*identifiers: Optional[str]) -> bool:

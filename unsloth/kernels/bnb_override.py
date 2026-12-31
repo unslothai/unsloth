@@ -65,6 +65,12 @@ class _NF4Linear(torch.autograd.Function):
         return torch.matmul(dY, W.to(dY.dtype)), None, None, None
 
 
+def _decode(weight, quant_state, dtype):
+    W = _U.fast_dequantize(weight, quant_state, dtype = dtype)
+    # Autocast would round this float32 weight to bf16 too.
+    return W if W.dtype is dtype else W.to(dtype)
+
+
 class _NF4LinearAdd(torch.autograd.Function):
     """delta + x @ W.T for x [M, K], rounded once and written into delta: a LoRA term nothing else reads."""
 
@@ -72,7 +78,7 @@ class _NF4LinearAdd(torch.autograd.Function):
     def forward(ctx, delta, x, weight, quant_state):
         ctx.unsloth_nf4 = (weight, quant_state)
         ctx.mark_dirty(delta)
-        return delta.addmm_(x, _U.fast_dequantize(weight, quant_state, dtype = x.dtype).t())
+        return delta.addmm_(x, _decode(weight, quant_state, x.dtype).t())
 
     @staticmethod
     def backward(ctx, dY):
@@ -88,10 +94,20 @@ def _traced_weight(weight, quant_state, dtype):
     """Checkpoint only dequantize: F.linear would redo matmul; avoids AOTAutogradCache bypass."""
 
     def dequantize(weight):
-        return _U.fast_dequantize(weight, quant_state, dtype = dtype)
+        return _decode(
+            weight, quant_state, dtype
+        )  # cast in here, or backward keeps the 16-bit weight
 
     # Looked up at call time: Unsloth's gradient checkpointing replaces this object.
     return torch.utils.checkpoint.checkpoint(dequantize, weight, use_reentrant = False)
+
+
+def _traced_float32_add(delta, x, weight, quant_state):
+    """delta + x @ W.T in float32 (autocast off: it would round x and W), rounded once."""
+    with torch.autocast(x.device.type, enabled = False):
+        W = _traced_weight(weight, quant_state, torch.float32)
+        # Not addmm: it would write delta as float32 first. The backward pass keeps the 16-bit sum.
+        return (x.float() @ W.t() + delta).to(delta.dtype).to(x.dtype)
 
 
 def _traced_linear(x, weight, quant_state, bias):
@@ -104,6 +120,14 @@ def _linear(x, weight, quant_state, bias):
             return _traced_linear(x, weight, quant_state, bias)
         return _apply(_NF4Linear, x, weight, quant_state, bias)
     K = x.shape[-1]
+    if (
+        _U._SHIM_ROWS
+        and quant_state.dtype is not torch.float32
+        and x.numel() <= _U.shim_most_rows(x) * K
+    ):
+        out = _U._shim_one_launch(x.reshape(-1, K), weight, quant_state, bias)
+        if out is not None:
+            return out.reshape(*x.shape[:-1], quant_state.shape[0])
     if x.numel() == K and quant_state.dtype is not torch.float32:
         N = quant_state.shape[0]
         out = _U.fast_gemv(x.reshape(1, 1, K), weight, quant_state)
@@ -175,12 +199,19 @@ def _wanted():
     return _default_on(caps, _bnb_has_fused_gemm(), is_rocm_torch(torch))
 
 
-def _eligible(self, x, weight, quant_state):
+def _eligible(
+    self,
+    x,
+    weight,
+    quant_state,
+    lora_add = False,
+):
+    # On Radeon only the LoRA sum: blocks and DoRA also ask here and keep bitsandbytes.
     if (
         quant_state is None
         or type(quant_state) is list
         or x.device.type != "cuda"
-        or _ROCM
+        or (_ROCM and not lora_add)
         or weight.dtype is not torch.uint8
         or x.numel() == 0
         or not _U._USE_NF4_KERNELS
@@ -210,12 +241,15 @@ def _eligible(self, x, weight, quant_state):
     bias = self.bias
     if bias is not None and bias.requires_grad and torch.is_grad_enabled():
         return False
-    if (
-        torch.is_autocast_enabled(x.device.type)
-        and torch.get_autocast_dtype(x.device.type) is not dtype
-    ):
-        return False
-    return True
+    autocast = torch.is_autocast_enabled(x.device.type)
+    if autocast and torch.get_autocast_dtype(x.device.type) is not dtype:
+        return (
+            lora_add
+            and dtype is torch.float32
+            and (x.dtype is torch.bfloat16 or (x.dtype is dtype and torch.compiler.is_compiling()))
+            and torch.get_autocast_dtype(x.device.type) is torch.bfloat16
+        )
+    return not lora_add or x.dtype is dtype
 
 
 def _bnb_fused_takes(self, x, quant_state):
@@ -298,13 +332,16 @@ def _nf4_lora_add(self, x):
     """Returns add(delta): delta + this layer's output without bias, rounded once; None if ineligible."""
     weight = self.weight
     quant_state = getattr(weight, "quant_state", None)
+    if weight.dtype is not torch.uint8:
+        weight = _float_packed_as_uint8(weight)
     compiling = torch.compiler.is_compiling()
     if (
-        not self.compute_type_is_set
+        _LINEAR == "0"
+        or not self.compute_type_is_set
         or weight.device != x.device
         or (compiling and not (_TRACE and _CACHEABLE))
-        or not _eligible(self, x, weight, quant_state)
-        or quant_state.dtype is not x.dtype
+        or not _eligible(self, x, weight, quant_state, True)
+        or (_ROCM and not _rocm_adds(x.device.index))
         or (
             _BNB_FUSED
             and not compiling  # compiled blocks never run it (_block_compile.py); a limit would add a guard
@@ -316,16 +353,26 @@ def _nf4_lora_add(self, x):
         return None
 
     def add(delta):
+        if compiling and quant_state.dtype is torch.float32:
+            return _traced_float32_add(delta, x, weight, quant_state)
         if compiling:
             return torch.addmm(delta, x, _traced_weight(weight, quant_state, x.dtype).t())
         if torch.is_grad_enabled() and (x.requires_grad or delta.requires_grad):
             return _apply(_NF4LinearAdd, delta, x, weight, quant_state)
-        return delta.addmm_(x, _U.fast_dequantize(weight, quant_state, dtype = x.dtype).t())
+        return delta.addmm_(x, _decode(weight, quant_state, x.dtype).t())
 
     return add
 
 
 def _nf4_forward(self, x: torch.Tensor):
+    if _U._SHIM_AGAIN and not torch.compiler.is_compiling() and x.dtype is self.compute_dtype:
+        parameters = self._parameters
+        weight = parameters.get("weight")
+        out = _U.shim_one_launch_again(
+            x, weight, getattr(weight, "quant_state", None), parameters.get("bias")
+        )
+        if out is not None:
+            return out
     if _BNB_FUSED and not torch.compiler.is_compiling():
         picks = self.__dict__.get(_PICKS)
         if picks is not None and picks.get(x.numel()) is True:
@@ -341,10 +388,30 @@ def _nf4_forward(self, x: torch.Tensor):
 _nf4_forward._unsloth_nf4_override = True
 
 
+# Timed faster on whole LoRA steps; gfx1151 was slower at 512 tokens (UNSLOTH_BNB_NF4_LINEAR=1 forces it).
+_ROCM_LORA_ADD = ("gfx1201",)
+_ROCM_ADDS = {}
+
+
+@torch.compiler.assume_constant_result
+def _rocm_adds(index):
+    """Per card: built-in graphics keep bitsandbytes and do not stop the card beside them."""
+    adds = _ROCM_ADDS.get(index)
+    if adds is None:
+        try:
+            arch = str(getattr(torch.cuda.get_device_properties(index), "gcnArchName", "") or "")
+        except Exception:
+            arch = ""
+        adds = _ROCM_ADDS[index] = _LINEAR == "1" or arch.split(":")[0] in _ROCM_LORA_ADD
+    return adds
+
+
 def _lora_add_wanted():
-    if _LINEAR == "0" or _ROCM:
+    if _LINEAR == "0":
         return False
     n = torch.cuda.device_count()
+    if _ROCM:
+        return any(_rocm_adds(i) for i in range(n))
     return n > 0 and all(torch.cuda.get_device_capability(i) >= (7, 5) for i in range(n))
 
 

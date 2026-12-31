@@ -2,19 +2,21 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import asyncio
-import os
 import base64
 import errno
 import hashlib
 import hmac
 import json
+import os
 import platform
+import shlex
 import shutil
 import sqlite3
 import stat
 import subprocess
 import sys
 import threading
+import types
 import uuid
 import time
 from pathlib import Path
@@ -835,22 +837,138 @@ def _keep_sandbox(env, on = True):
     return chat_history.patch_project("p1", patch, current_subject = "u")
 
 
+def test_the_full_path_of_a_file_in_the_chosen_folder_asks_as_its_relative_path(env, monkeypatch):
+    from auth import policy
+    from core.inference import tool_path_approval
+    from state.tool_policy import needs_tool_confirmation
+
+    _use_repo(env)
+    (env.repo / ".ssh").mkdir()
+    (env.repo.parent / "notes.txt").write_text("private")
+    # With slashes: a POSIX shell reads backslashes differently, so those ask on Windows.
+    repo = env.repo.as_posix()
+    inside, outside = f"{repo}/main.py", (env.repo.parent / "notes.txt").as_posix()
+
+    def asks(
+        kind,
+        text,
+        session = "project-p1",
+    ):
+        return needs_tool_confirmation(
+            confirm_tool_calls = True,
+            bypass_permissions = False,
+            permission_mode = "auto",
+            name = kind,
+            arguments = {"code" if kind == "python" else "command": text},
+            session_id = session,
+        )
+
+    reads = [("terminal", "cat {}"), ("python", "print(open({!r}).read())")]
+    writes = [("terminal", "echo a > {}"), ("python", "open({!r}, 'w').write('a')")]
+    for kind, call in reads + writes:
+        assert not asks(kind, call.format(inside)), call
+        assert asks(kind, call.format(outside)), call
+        assert asks(kind, call.format(f"{repo}/.ssh/id_rsa")), call
+        assert asks(kind, call.format(inside), "project-other"), call
+    assert not asks("terminal", f"cd {repo} && cat main.py")
+    assert asks("terminal", f"rm {inside}") and asks("terminal", "rm main.py")
+    if sys.platform != "win32":
+        (env.repo / "link").symlink_to(outside)
+        assert asks("terminal", f"cat {repo}/link")
+    # As on a drive under /run/media, where only a folder the user named runs unasked.
+    with monkeypatch.context() as drive:
+        mount = (os.path.normcase(str(env.repo.parent)),)
+        drive.setattr(tool_path_approval, "_USER_STORAGE_MOUNTS", mount)
+        drive.setattr(tool_path_approval, "_WRITABLE_RUNTIME_SUBTREES", mount)
+        for kind, call in reads + writes:
+            assert not asks(kind, call.format(inside)), call
+            assert asks(kind, call.format(outside)), call
+    lookups = []
+    find = env.tools._user_folder
+    monkeypatch.setattr(env.tools, "_user_folder", lambda sid: lookups.append(sid) or find(sid))
+    assert not asks("python", f"open({inside!r}).read()\n" * 20)
+    assert lookups == ["project-p1"]
+    assert env.tools.classified_user_folder() is None
+    monkeypatch.setattr(policy, "api_full_access_refused", lambda: True)
+    assert asks("terminal", f"cat {inside}")
+
+
+def test_a_write_to_a_quoted_full_path_in_the_chosen_folder_does_not_ask(env):
+    from core.inference import tool_path_approval
+    from state.tool_policy import needs_tool_confirmation
+
+    _use_repo(env)
+
+    def asks(command):
+        return needs_tool_confirmation(
+            confirm_tool_calls = True,
+            bypass_permissions = False,
+            permission_mode = "auto",
+            name = "terminal",
+            arguments = {"command": command},
+            session_id = "project-p1",
+        )
+
+    for shell in ("echo a > {}", "echo a >> {}", "echo a >{}"):
+        assert not asks(shell.format(f'"{env.repo / "notes.txt"}"')), shell
+        assert asks(shell.format(f'"{env.repo.parent / "notes.txt"}"')), shell
+        assert asks(shell.format(f'"{env.repo / ".ssh" / "id_rsa"}"')), shell
+    for written, opened in (
+        (r'"C:\Users\me\a b.txt"', r"C:\Users\me\a b.txt"),
+        (r'"C:\\Users\\me"', r"C:\Users\me"),
+        (r'"/srv/\$x\"y"', '/srv/$x"y'),
+        (r"/srv/a\ b", "/srv/a b"),
+        (r"'/srv/a\b'", r"/srv/a\b"),
+    ):
+        assert tool_path_approval._raw_redirection_targets(f"echo a > {written}") == [
+            (opened, True)
+        ]
+
+
+@pytest.mark.parametrize("isolated", [True, False, None])
+def test_an_unasked_full_path_is_not_refused_where_nothing_isolates(env, monkeypatch, isolated):
+    from core.inference import os_sandbox
+    from state import tool_policy
+
+    _use_repo(env)
+    monkeypatch.setattr(os_sandbox, "cached_tool_isolation", lambda _tool: isolated)
+
+    def decide(command):
+        call = dict(
+            confirm_tool_calls = True,
+            bypass_permissions = False,
+            permission_mode = "off",
+            name = "terminal",
+            arguments = {"command": command},
+            session_id = "project-p1",
+        )
+        asks = tool_policy.needs_tool_confirmation(**call)
+        return asks, tool_policy.requires_os_isolation(**call, prompted = asks)
+
+    path = env.repo.as_posix()
+    assert decide(f"cat {path}/main.py") == (False, isolated is True)
+    assert decide(f"rm {path}/main.py") == (isolated is not True, isolated is True)
+
+
+def _needs_isolation(kind):
+    from core.inference import os_sandbox
+    capability = os_sandbox.capability_snapshot(
+        execution_kind = kind,
+        selected_executable = sys.executable if kind == "python" else shutil.which("bash"),
+    )
+    if not capability.available:
+        pytest.skip(capability.reason)
+
+
 @pytest.mark.parametrize("kind", ["terminal", "python"])
 @pytest.mark.parametrize("isolated", [False, True], ids = ["default", "os-sandbox"])
 def test_tool_temps_stay_outside_the_chosen_git_repo(env, kind, isolated):
-    from core.inference import os_sandbox
-
     if kind == "terminal" and sys.platform == "win32":
         pytest.skip("the Terminal command uses a POSIX shell")
     if not shutil.which("git"):
         pytest.skip("requires git")
     if isolated:
-        capability = os_sandbox.capability_snapshot(
-            execution_kind = kind,
-            selected_executable = sys.executable if kind == "python" else shutil.which("bash"),
-        )
-        if not capability.available:
-            pytest.skip(capability.reason)
+        _needs_isolation(kind)
 
     def git(*args):
         return subprocess.check_output(["git", "-C", str(env.repo), *args], text = True)
@@ -906,6 +1024,119 @@ def test_bypass_scratch_is_reused_and_preserves_a_legacy_folder(env):
     assert paths[0] != paths[1] and paths[0].parent == paths[1].parent
     assert list(legacy.iterdir()) == [existing]
     assert existing.read_text() == "existing project file"
+
+
+@pytest.fixture
+def git_user(env, tmp_path, monkeypatch):
+    if not shutil.which("git"):
+        pytest.skip("requires git")
+    home = tmp_path / "users-home"
+    home.mkdir()
+    (home / ".gitconfig").write_text(
+        '[user]\n\tname = "Ada \\"A\\" Love\\nlace"\n\temail = ada@example.com\n[credential]\n\thelper = secret\n'
+    )
+    (home / "private").write_text("[credential]\n\thelper = secret\n")
+    if sys.platform != "win32":
+        system, wrapper = tmp_path / "system", tmp_path / "bin" / "git"
+        system.write_text("[include]\n\tpath = ~/private\n[core]\n\tabbrev = 11\n")
+        wrapper.parent.mkdir()
+        wrapper.write_text(
+            f'#!/bin/sh\nexport GIT_CONFIG_SYSTEM="${{GIT_CONFIG_SYSTEM-{system}}}"\n'
+            f'exec {shlex.quote(shutil.which("git"))} "$@"\n'
+        )
+        wrapper.chmod(0o755)
+        monkeypatch.setenv("PATH", str(wrapper.parent), prepend = os.pathsep)
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(home))
+    for name in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "XDG_CONFIG_HOME"):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", str(home / "private"))
+    _use_repo(env)
+    subprocess.run(["git", "init", "-q", str(env.repo)], check = True)
+
+
+def _model_runs(env, kind, full, *commands):
+    source = "; ".join(shlex.join(["git", *command]) for command in commands)
+    if kind == "python":
+        runs = [f"subprocess.run({['git', *command]!r})" for command in commands]
+        source = "\n".join(["import subprocess", *runs])
+    args = {"code" if kind == "python" else "command": source}
+    return env.tools.execute_tool(kind, args, session_id = "project-p1", disable_sandbox = full)
+
+
+@pytest.mark.parametrize("mode", ["default", "full-access", "isolated"])
+@pytest.mark.parametrize("kind", ["terminal", "python"])
+def test_the_models_commits_carry_the_users_name(env, git_user, tmp_path, kind, mode):
+    if kind == "terminal" and sys.platform == "win32":
+        pytest.skip("the Terminal command uses a POSIX shell")
+    full, isolated = mode == "full-access", mode == "isolated"
+    if isolated:
+        _needs_isolation(kind)
+        if sys.platform != "win32":
+            (tmp_path / "bin" / "git").unlink()
+        studio_db.update_chat_project("p1", {"sandboxWorkingFolder": True})
+    listing = ("config", "--system", "--includes", "--list")
+    host_env = {k: v for k, v in os.environ.items() if k != "GIT_CONFIG_SYSTEM"}
+    host = subprocess.run(["git", *listing], env = host_env, capture_output = True, text = True).stdout
+    core = [line for line in host.splitlines() if line.startswith("core.")]
+    assert isolated or sys.platform == "win32" or "core.abbrev=11" in core
+    commit = ("commit", "-q", "--allow-empty", "-m", "x"), ("log", "-1", "--format=by %an <%ae>")
+    out = _model_runs(env, kind, full, *commit, listing, ("config", "credential.helper"))
+    assert 'by Ada "A" Lovelace <ada@example.com>' in out and "secret" not in out
+    assert isolated or all(line in out for line in core)
+    assert not list(env.repo.glob("*gitconfig*"))
+    out = _model_runs(env, kind, full, ("config", "user.name", "Repo"), *commit)
+    assert "by Repo <ada@example.com>" in out
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "creating a link needs a privilege there")
+def test_the_git_name_is_not_written_through_a_link_nor_for_another_account(
+    env, git_user, tmp_path, monkeypatch
+):
+    path = Path(env.tools._git_identity_env("git status", str(env.repo))["GIT_CONFIG_SYSTEM"])
+    path.unlink()
+    (tmp_path / "victim").write_text("mine")
+    path.symlink_to(tmp_path / "victim")
+    assert env.tools._git_identity_env("git status", str(env.repo))
+    assert (tmp_path / "victim").read_text() == "mine" and not path.is_symlink()
+    planted = env.repo / ".venv" / "bin" / "git"
+    planted.parent.mkdir(parents = True)
+    planted.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(tmp_path / 'ran'))}\n")
+    planted.chmod(0o755)
+    with monkeypatch.context() as patch:
+        patch.setenv("PATH", str(planted.parent), prepend = os.pathsep)
+        assert env.tools._git_identity_env("git status", str(env.repo))
+    assert not (tmp_path / "ran").exists()
+    assert os.listdir(path.parent) == [path.name]
+    assert str(path.parent) != env.tools._project_tool_temp_dir(str(env.repo))
+    path.unlink()
+    path.mkdir()
+    assert env.tools._git_identity_env("git status", str(env.repo)) == {}
+    assert os.listdir(path.parent) == [path.name]
+    assert env.tools._git_identity_env("ls", str(env.repo)) == {}
+    monkeypatch.setattr(env.tools, "is_owner_context", lambda: False)
+    assert env.tools._git_identity_env("git status", str(env.repo)) == {}
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_an_isolated_git_gets_the_name_only_with_the_right_to_read_it(env, monkeypatch, refused):
+    sandbox = env.tools.os_sandbox
+    monkeypatch.setattr(sandbox, "overlaps_studio_state", lambda path: refused)
+    monkeypatch.setattr(
+        sandbox,
+        "prepare_tool_launch",
+        lambda plan: types.SimpleNamespace(plan = plan, preexec_fn = None, execution_record = None),
+    )
+    config = str(env.repo.parent / "config")
+    plan = sandbox.ToolLaunchPlan(
+        argv = ("git",),
+        workdir = str(env.repo),
+        env = {"A": "1", "GIT_CONFIG_SYSTEM": config},
+        requested_mode = "required",
+    )
+    plan = env.tools._prepare_tool_launch(plan).plan
+    assert plan.approved_read_paths == (() if refused else (config,))
+    assert plan.env == ({"A": "1"} if refused else {"A": "1", "GIT_CONFIG_SYSTEM": config})
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "AF_UNIX socket paths are POSIX only")
@@ -1348,10 +1579,10 @@ def test_a_call_moved_to_the_background_hides_its_caches_while_it_runs(env):
         {"command": "mkdir -p ~/.npm/_logs; echo x > ~/.npm/_logs/x; sleep 60"},
         timeout = 4,
         session_id = "project-p1",
-        thread_id = "chat-1",
+        thread_id = "own-caches",
         background_tasks = True,
     )
-    (task,) = tool_tasks.thread_tasks("chat-1")
+    (task,) = tool_tasks.thread_tasks("own-caches")
     try:
         assert task.running(), result
         assert _uncommitted(env) == []
@@ -1368,8 +1599,11 @@ def test_the_managed_folder_gets_no_ignore_files(env):
 
 
 def test_a_folder_reached_through_a_new_ancestor_link_is_not_followed(env):
+    # A parent of its own: Windows does not rename a folder that also holds Studio's open database.
+    parent = env.repo.parent / "code"
+    parent.mkdir()
+    env.repo = env.repo.rename(parent / "repo")
     _use_repo(env)
-    parent = env.repo.parent
     moved = parent.with_name(parent.name + "-moved")
     parent.rename(moved)
     try:
@@ -1583,6 +1817,92 @@ def test_a_copy_is_never_deleted_through_a_link(env, tmp_path):
         pytest.skip("symlinks unavailable")
     _delete_file("c1")
     assert copy.exists()
+
+
+def _save_messages(
+    chat,
+    *deleted,
+    stored = (),
+):
+    from routes import chat_history
+
+    kept = [m for m in studio_db.list_chat_messages(chat) if m["id"] not in deleted]
+    payload = chat_history.ChatMessageSyncRequest(
+        messages = kept,
+        pruneMissing = bool(deleted),
+        deletedMessageIds = list(deleted),
+        storedMessageIds = list(stored),
+    )
+    chat_history.replace_thread_messages(chat, payload, True, "u")
+
+
+def _reply(chat, question):
+    message = {"id": f"{chat}-reply", "threadId": chat, "parentId": question, "role": "assistant"}
+    content = [{"type": "text", "text": "940 euros"}]
+    studio_db.upsert_chat_message({**message, "content": content, "createdAt": 5})
+    return message["id"]
+
+
+@pytest.mark.parametrize("place", ["chat", "project", "own folder", "account", "account project"])
+def test_a_deleted_question_leaves_no_copy_of_its_file(env, place):
+    from utils.account_context import AccountContext, run_as
+
+    project = "p1" if place in ("project", "own folder", "account project") else None
+
+    def check():
+        if place == "account project":
+            studio_db.upsert_chat_project(
+                {"id": "p1", "name": "Bob's", "createdAt": 1, "updatedAt": 1}
+            )
+        copy = _attach(env, "c1", project)
+        beside = _attach(env, "c1", project, data = b"plan\n", name = "plan.txt")
+        mine = copy.parents[2] / "lease.txt"
+        mine.write_bytes(copy.read_bytes())
+        _save_messages("c1", "c1-lease.txt", _reply("c1", "c1-lease.txt"))
+        assert not copy.exists()
+        assert beside.exists() and mine.exists()
+
+    if place == "own folder":
+        _use_repo(env)
+    if place.startswith("account"):
+        run_as(AccountContext("b" * 32, "bob", "user"), check)
+    else:
+        check()
+
+
+def test_a_copy_stays_until_the_last_question_with_the_file_is_deleted(env):
+    copy = _attach(env, "c1")
+    question = studio_db.list_chat_messages("c1")[0]
+    studio_db.upsert_chat_message({**question, "id": "edited", "createdAt": 2})
+    studio_db.fork_chat_thread("c1", question["id"], "fork", 3, lambda: "forked")
+    _attach(env, "c2")
+    for chat, message in [("c1", question["id"]), ("c1", "edited"), ("fork", "forked")]:
+        _save_messages(chat, message)
+        assert copy.exists()
+    _save_messages("c2", "c2-lease.txt")
+    assert not copy.exists()
+
+
+def test_a_save_that_deletes_no_question_keeps_every_copy(env):
+    copy = _attach(env, "c1")
+    studio_db.upsert_chat_project({"id": "p2", "name": "Old", "createdAt": 1, "updatedAt": 1})
+    left_behind = _attach(env, "c2", "p2")
+    studio_db.update_chat_thread("c2", {"projectId": None})
+    reply = _reply("c1", "c1-lease.txt")
+    _save_messages("c1")
+    with pytest.raises(HTTPException) as refused:
+        _save_messages("c1", "c1-lease.txt", stored = ["gone"])
+    assert refused.value.status_code == 409
+    _save_messages("c1", reply)
+    _save_messages("c1", reply)
+    assert copy.exists() and left_behind.exists()
+
+
+def test_an_edited_copy_outlives_its_question(env):
+    copy = _attach(env, "c1")
+    copy.write_text("940 euros, paid\n")
+    _save_messages("c1", "c1-lease.txt")
+    assert copy.read_text() == "940 euros, paid\n"
 
 
 def test_windows_cmd_isolated_keeps_cmd_in_auto_for_the_users_folder(env, monkeypatch):
@@ -2433,4 +2753,4 @@ def test_approval_card_lists_grants_for_a_sandboxed_project(env, monkeypatch):
     assert env.tools.approval_sandbox_paths("python", args, session_id = "project-p1") is None
     _keep_sandbox(env, True)
     paths = env.tools.approval_sandbox_paths("python", args, session_id = "project-p1")
-    assert paths is not None and paths["read"]
+    assert paths is not None and paths.card()["read"]

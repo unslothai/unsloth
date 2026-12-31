@@ -10,11 +10,12 @@ import threading
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from auth import policy
 from auth.authentication import get_current_subject
 from loggers import get_logger
+from utils.lazy_model import BaseModel
 from utils.llama_cpp_update import (
     get_backend_status,
     get_update_changelog,

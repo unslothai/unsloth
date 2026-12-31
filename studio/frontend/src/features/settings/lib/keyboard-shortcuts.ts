@@ -73,6 +73,7 @@ export type ShortcutId =
   | "forkChat"
   | "openCommandPalette"
   | "searchChats"
+  | "openAudioTools"
   | "renameChat"
   | "openKeyboardShortcuts";
 
@@ -227,6 +228,7 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
   def("forkChat", null),
   def("openCommandPalette", "Mod+KeyP"),
   def("searchChats", "Mod+KeyK"),
+  def("openAudioTools", "Mod+Shift+KeyK"),
   def("renameChat", "Mod+Alt+KeyR"),
   def("openKeyboardShortcuts", "Mod+Slash"),
 ];
@@ -283,6 +285,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     "toggleSidebar",
     "openCommandPalette",
     "searchChats",
+    "openAudioTools",
     "findInPage",
     "nextChat",
     "previousChat",

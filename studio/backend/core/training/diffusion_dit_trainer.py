@@ -2881,19 +2881,23 @@ def _ltx25_conditioning_key(cfg) -> str:
         LTX25_TE_HOSTED_REPO,
         ltx25_te_prequant_sources,
     )
+    from core._rocm_wide_head_sdpa import linux_host_may_have_gfx11
     from core.inference.video_ltx25_te_worker import _bos_enabled
     from core.training.diffusion_train_extras import source_revision
 
-    bos = "-bos" if _bos_enabled() else ""
+    tail = "-bos" if _bos_enabled() else ""
+    if linux_host_may_have_gfx11():
+        # Some gfx11 wheels computed Gemma 4's 512-wide heads wrongly (#25240), so old captions are not reused.
+        tail += "-g"
     te_quant = _ltx25_te_quant(cfg)
     if te_quant is None:
-        return f"te-bf16-pack{bos}"
+        return f"te-bf16-pack{tail}"
     if ltx25_te_prequant_sources(te_quant, str(cfg.base_model)):
         return (
             f"te-{te_quant}-{LTX25_TE_HOSTED_REPO}-{LTX25_TE_HOSTED_FILE}-{LTX25_TE_HOSTED_FORMAT}-"
-            f"{source_revision(LTX25_TE_HOSTED_REPO)}{bos}"
+            f"{source_revision(LTX25_TE_HOSTED_REPO)}{tail}"
         )
-    return f"te-{te_quant}-at-load-pack{bos}"
+    return f"te-{te_quant}-at-load-pack{tail}"
 
 
 def _ltx25_start_encoder(cfg, device):
@@ -2927,11 +2931,9 @@ def _ltx25_worker_resident(worker_device: str, te_quant) -> bool:
     from core.inference.video_ltx25_te_worker import ENCODE_MARGIN_MIB, WORKER_CONTEXT_MIB
 
     try:
-        if kind == "cuda":
-            from core.inference.diffusion_memory import cuda_mem_get_info
-            free, _total = cuda_mem_get_info(torch.device(worker_device))
-        else:
-            free, _total = torch.xpu.mem_get_info(torch.device(worker_device))
+        from core.inference.diffusion_memory import cuda_mem_get_info, xpu_mem_get_info
+        reading = cuda_mem_get_info if kind == "cuda" else xpu_mem_get_info
+        free, _total = reading(torch.device(worker_device))
     except Exception:  # noqa: BLE001 -- unreadable: let the worker judge each encode
         return False
     weights_mib = int((LTX25_TE_INT8_GB if te_quant else LTX25_TE_BF16_GB) * 1e9) >> 20

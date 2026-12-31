@@ -77,6 +77,26 @@ export function videoLoraStrengthOnly(
   return switchable.length > 0 && JSON.stringify(picked) === JSON.stringify(kept);
 }
 
+export function videoLoraMayStay(
+  selection: readonly LoraSpecInput[],
+  status: VideoStatus | null | undefined,
+): boolean {
+  return Boolean(
+    status?.lora_change_in_place &&
+      videoLoraSpecs(selection) &&
+      videoLoraReloadNeeded(selection, status),
+  );
+}
+
+/** The plan's own answer to the selected LoRAs. Without one, the load may still find them on disk. */
+export function videoLoraRefusal(
+  error: unknown,
+  selection: readonly LoraSpecInput[] | null | undefined,
+): string | null {
+  const refused = error instanceof Error && (error as { status?: number }).status === 400;
+  return refused && videoLoraSpecs(selection) ? error.message : null;
+}
+
 export function videoLoraKind(kind: string | null | undefined): boolean {
   return kind === "pipeline" || kind === "gguf";
 }

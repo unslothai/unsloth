@@ -4616,6 +4616,7 @@ function Install-UnslothStudio {
             [string[]]$Arguments = @()
         )
 
+        $ErrorActionPreference = "Continue"   # PowerShell ISE turns warnings into errors
         # No -I, which implies -E. Matches build_managed_cli_command in the desktop app.
         $pythonArgs = @("-X", "utf8", "-c", $script:UnslothCliTrampoline) + $Arguments
         $script:ManagedUnslothCliExit = $null
@@ -8619,7 +8620,6 @@ main()
     # setup.ps1 Resolve-ShadowingGfxPick, so both scripts install for the same card.
     function Resolve-MixedHostShadowingArch {
         param([AllowNull()][string]$Picked, [AllowNull()][string[]]$Arches)
-        $shadowing = @("gfx90c", "gfx1013", "gfx1033", "gfx1035", "gfx1036", "gfx1103", "gfx1153")
         if ($Picked -and $shadowing -notcontains $Picked) { return $Picked }
         foreach ($mask in @($env:HIP_VISIBLE_DEVICES, $env:ROCR_VISIBLE_DEVICES, $env:CUDA_VISIBLE_DEVICES)) {
             if ($null -ne $mask) { return $Picked }
@@ -9041,6 +9041,7 @@ main()
     $MixedHostRoute = $null
     $MixedHostAmdArch = $null
     if ($ProbeAmdBesideNvidia) {
+        $shadowing = @("gfx90c", "gfx1013", "gfx1033", "gfx1035", "gfx1036", "gfx1103", "gfx1153")
         $_mixedArches = @(@($_hipAllArches) | Where-Object { $_ })
         if ($_mixedArches.Count -eq 0 -and $wmiAmdNames -and $nameArchTable -and -not $env:UNSLOTH_ROCM_GFX_ARCH) {
             # "" marks an unmapped adapter, so indexes line up with the WMI adapters.
@@ -9070,6 +9071,12 @@ main()
         $MixedHostRoute = Get-MixedHostTorchRoute -AmdHasGpuWheels ($AmdHasGpuWheels -and $_amdSeen) `
             -ForceRocm (Test-RocmTorchExplicitlyRequested) -CudaMaskHidesNvidia $nvMaskHidesAll `
             -NoticeArch $(if ($_amdSeen) { Get-MixedHostNoticeArch -Arches (@($ROCmGfxArch) + @($_mixedArches)) })
+        if ($MixedHostRoute -eq "rocm" -and -not $nvMaskHidesAll -and $shadowing -contains $ROCmGfxArch -and
+            -not "$env:HIP_VISIBLE_DEVICES$env:ROCR_VISIBLE_DEVICES$env:UNSLOTH_ROCM_GFX_ARCH".Trim() -and
+            $script:PrevTorchVer -notmatch '\+(rocm|gfx)') {
+            $MixedHostRoute = "cuda"
+            Write-StudioLine "[INFO] Keeping CUDA rather than switching to the integrated GPU $ROCmGfxArch. Set HIP_VISIBLE_DEVICES or UNSLOTH_ROCM_GFX_ARCH=$ROCmGfxArch to select it." -ForegroundColor Cyan
+        }
         if ($MixedHostRoute -eq "rocm") {
             $RocmTorchOverNvidia = $true
             $HasNvidiaSmi = $false
@@ -9378,9 +9385,25 @@ main()
         return $specs + @("torchaudio>=2.6,<2.11.0")
     }
 
+    # importing torch loads numpy too, and Windows may refuse either without a signature.
+    function Use-SignedLibraries {
+        param([string]$PythonExe)
+        if (-not (Test-SmartAppControlOn)) { return }
+        try {
+            $site = Join-Path (Split-Path -Parent (Split-Path -Parent $PythonExe)) "Lib\site-packages"
+            $client = @($site, $RepoRoot) | Where-Object { $_ } |
+                ForEach-Object { Join-Path $_ "unsloth\_windows_signed_files.py" } |
+                Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+            if (-not $client) { return }
+            $said = & $PythonExe -I $client $site 2>$null | Select-Object -Last 1
+            if ($said -and $said -notmatch '^0 ') { substep "Smart App Control: $said" }
+        } catch {}
+    }
+
     function Get-InstalledTorchTag {
         param([string]$PythonExe)
         if (-not $PythonExe -or -not (Test-Path -LiteralPath $PythonExe)) { return $null }
+        Use-SignedLibraries -PythonExe $PythonExe
         $probe = Invoke-BoundedPythonProbe -PythonExe $PythonExe -Code 'import torch; print(torch.__version__)'
         if (-not $probe.Ok) { return $null }
         $torchVer = $probe.Output.Trim()
@@ -9392,6 +9415,7 @@ main()
     function Get-InstalledTorchVersion {
         param([string]$PythonExe)
         if (-not $PythonExe -or -not (Test-Path -LiteralPath $PythonExe)) { return $null }
+        Use-SignedLibraries -PythonExe $PythonExe
         $probe = Invoke-BoundedPythonProbe -PythonExe $PythonExe -Code 'import torch; print(torch.__version__)'
         if (-not $probe.Ok) { return $null }
         $torchVer = $probe.Output.Trim()
@@ -9616,6 +9640,26 @@ main()
         return (Get-PreviousTorchPin -TorchVersion $TorchVersion -Constraint $PreserveSpec -Keep)
     }
 
+    # Unsloth can name one torch range per platform. This route is x64 Python on Windows only.
+    function Get-TorchRequirementHere {
+        param([string[]]$RequiresDist)
+        $here = @{ sys_platform = "win32"; platform_machine = "AMD64" }
+        foreach ($line in @($RequiresDist | Where-Object { $_ -match '^torch\s*[<>=!~(]' -and $_ -notmatch 'extra ==' })) {
+            $body, $marker = $line -split ';', 2
+            $any = -not $marker
+            foreach ($group in @("$marker" -split '\s+or\s+' | Where-Object { $_.Trim() })) {
+                $all = $true
+                foreach ($term in @($group -split '\s+and\s+')) {
+                    # Anything else in a marker stays unknown: the line then counts, as it did before.
+                    if ($term -cnotmatch '^\s*(sys_platform|platform_machine)\s*(==|!=)\s*["'']([^"'']+)["'']\s*$') { continue }
+                    if (($here[$Matches[1]] -eq $Matches[3]) -ne ($Matches[2] -eq '==')) { $all = $false }
+                }
+                if ($all) { $any = $true }
+            }
+            if ($any) { $body.Trim() }
+        }
+    }
+
     function Test-RequiresDistAdmitsTorch {
         param([string[]]$RequiresDist, [Parameter(Mandatory = $true)][string]$Want)
         $toTuple = {
@@ -9632,9 +9676,9 @@ main()
             }
             return 0
         }
-        $specs = @($RequiresDist | Where-Object { $_ -match '^torch\s*[<>=!~(]' -and $_ -notmatch 'extra ==' })
+        $specs = @(Get-TorchRequirementHere -RequiresDist $RequiresDist)
         if ($specs.Count -ne 1) { return $false }
-        $body = ($specs[0] -split ';', 2)[0].Substring("torch".Length).Trim().Trim('(', ')')
+        $body = $specs[0].Substring("torch".Length).Trim().Trim('(', ')')
         $wantTuple = & $toTuple $Want
         foreach ($part in @($body -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
             if ($part -notmatch '^(<=|>=|==|!=|<|>)\s*([0-9][0-9.]*)$') { return $false }
@@ -9693,7 +9737,7 @@ main()
         }
         foreach ($url in $urls) {
             try { $requires = @((Get-UnslothReleaseJson -Url $url).info.requires_dist) } catch { continue }
-            if (@($requires | Where-Object { $_ -match '^torch\s*[<>=!~(]' -and $_ -notmatch 'extra ==' }).Count -ne 1) { continue }
+            if (@(Get-TorchRequirementHere -RequiresDist $requires).Count -ne 1) { continue }
             if (Test-RequiresDistAdmitsTorch -RequiresDist $requires -Want $Want) { return $true }
             $script:TorchRouteClosed = "the newest Unsloth release does not allow it yet"
             return $false
@@ -9971,10 +10015,42 @@ main()
         return $f
     }
 
+    # A mirror works once: a failed attempt must leave it to the old command.
+    function Invoke-PinnedAttempt {
+        param([string]$Label, [ScriptBlock]$Command)
+        $spare = $env:_UNSLOTH_MIRROR_SPARE
+        $code = Invoke-InstallCommand -Label $Label $Command
+        if ($code -ne 0) { $env:_UNSLOTH_MIRROR_SPARE = $spare }
+        return $code
+    }
+
+    function New-StudioPinsFile {
+        param([string]$PythonExe, [string]$Package)
+        if ($env:UV_CONSTRAINT) { return $null }
+        # Windows PowerShell 5.1 turns a warning on stderr into an error otherwise.
+        $ErrorActionPreference = "Continue"
+        $fetchExit = Invoke-PinnedAttempt -Label "download unsloth" { & $script:UvExe pip install --python $PythonExe --no-deps --upgrade-package unsloth --upgrade-package unsloth-zoo -- "$Package" "$_unslothZooInstallSpec" }
+        if ($fetchExit -ne 0) { return $null }
+        $f = $null
+        try {
+            $f = [System.IO.Path]::GetTempFileName()
+            $script:StudioPinsFile = $f
+            & $PythonExe -I -m studio.install_python_stack --write-installer-constraints $f 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) {
+                $safe = Get-UvSafeRequirementsPath -Path $f
+                if ($safe.Temporary) { Remove-UnslothTempFileQuietly -Path $f }
+                $script:StudioPinsFile = $safe.Path
+                return $safe.Path
+            }
+        } catch { }
+        Remove-UnslothTempFileQuietly -Path $f
+        return $null
+    }
+
     $_desktopMinVer = if ($env:UNSLOTH_DESKTOP_BACKEND_VERSION) { $env:UNSLOTH_DESKTOP_BACKEND_VERSION.Trim() } else { "" }
     $_unslothDesktopInstallSpec = if ($_desktopMinVer) { "unsloth>=$_desktopMinVer" } else { $null }
-    $_unslothReleaseInstallSpec = if ($_unslothDesktopInstallSpec) { $_unslothDesktopInstallSpec } else { "unsloth>=2026.12.16" }
-    $_unslothZooInstallSpec = "unsloth-zoo>=2026.12.13"
+    $_unslothReleaseInstallSpec = if ($_unslothDesktopInstallSpec) { $_unslothDesktopInstallSpec } else { "unsloth>=2026.12.18" }
+    $_unslothZooInstallSpec = "unsloth-zoo>=2026.12.15"
     # typer 0.29 imports pydantic, so `unsloth studio setup` would hold pydantic_core's .pyd open while
     # the Studio requirements re-pin pydantic, and Windows refuses to replace a loaded .pyd.
     $_typerCapSpec = "typer<0.29"
@@ -10067,6 +10143,56 @@ print(*pair)
         }
     }
 
+    function Get-NewestUnsloth {
+        if ($PackageName -ne "unsloth" -or $StudioLocalInstall) { return "" }
+        $probeIn = Join-Path $VenvDir ".unsloth-index-probe.in"
+        $probeOut = Join-Path $VenvDir ".unsloth-index-probe.txt"
+        $proc = $null
+        $prevRetries = $env:UV_HTTP_RETRIES
+        try {
+            $env:UV_HTTP_RETRIES = "1"
+            Remove-Item -LiteralPath $probeOut -Force -ErrorAction SilentlyContinue
+            [System.IO.File]::WriteAllText($probeIn, "unsloth`nunsloth-zoo`n")
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = $script:UvExe
+            $psi.Arguments = "pip compile --python `"$VenvPython`" --no-deps --resolution highest --no-header --no-annotate --quiet --output-file `"$probeOut`" --refresh-package unsloth --refresh-package unsloth-zoo `"$probeIn`""
+            $psi.WorkingDirectory = (Get-Location -PSProvider FileSystem).ProviderPath
+            $psi.UseShellExecute = $false
+            $psi.CreateNoWindow = $true
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $proc = [System.Diagnostics.Process]::Start($psi)
+            $null = $proc.StandardOutput.ReadToEndAsync()
+            $null = $proc.StandardError.ReadToEndAsync()
+            if (-not $proc.WaitForExit(8000)) {
+                $proc.Kill()
+                $null = $proc.WaitForExit(2000)
+                return ""
+            }
+            if ($proc.ExitCode -ne 0) { return "" }
+            foreach ($line in [System.IO.File]::ReadAllLines($probeOut)) {
+                if ($line -match '^unsloth==([0-9][0-9A-Za-z.+!-]*)') { return $Matches[1] }
+            }
+        } catch {
+        } finally {
+            $env:UV_HTTP_RETRIES = $prevRetries
+            if ($proc) { try { $proc.Dispose() } catch { } }
+            Remove-Item -LiteralPath $probeIn, $probeOut -Force -ErrorAction SilentlyContinue
+        }
+        return ""
+    }
+    function Write-UnslothStayedBehind {
+        param([string]$Installed, [string]$Newest)
+        if (-not $Newest) { return }
+        try {
+            $have = [version](($Installed -replace '[^0-9.].*$', '').Trim('.'))
+            $want = [version](($Newest -replace '[^0-9.].*$', '').Trim('.'))
+        } catch { return }
+        if ($have -ge $want) { return }
+        substep "[WARN] unsloth $Newest is out, but $Installed stays installed: a package that the newer version needs" "Yellow"
+        substep "is not available for this setup yet. Run `"unsloth studio update`" again later." "Yellow"
+    }
+
     function Resolve-UnslothFloorsForIndex {
         param([string]$ReleaseSpec, [string]$ZooSpec, [string]$DesktopVersion, [string]$Marker, [bool]$NoTorch = $false)
         $result = @{ Release = $ReleaseSpec; Zoo = $ZooSpec; Available = $null }
@@ -10126,6 +10252,7 @@ print(*pair)
         }
         return $result
     }
+    $_newestUnsloth = Get-NewestUnsloth
     $_floors = Resolve-UnslothFloorsForIndex -ReleaseSpec $_unslothReleaseInstallSpec -ZooSpec $_unslothZooInstallSpec `
         -DesktopVersion $_desktopMinVer -Marker (Join-Path $VenvDir "unsloth_feed_ceiling.json") -NoTorch ($SkipTorch -and $PackageName -eq "unsloth")
     $_unslothReleaseInstallSpec = $_floors.Release
@@ -10451,13 +10578,26 @@ print(*pair)
             }
         } else {
             $_unslothPkg = if ($PackageName -eq "unsloth" -and $_unslothDesktopInstallSpec) { $_unslothDesktopInstallSpec } else { $PackageName }
+            $_studioPins = if ($PackageName -eq "unsloth") { New-StudioPinsFile -PythonExe $VenvPython -Package $_unslothPkg } else { $null }
             $script:TorchOverridesFile = New-UnslothTorchOverridesFile -PythonExe $VenvPython
+            $baseInstallExit = 1
+            if ($_studioPins) {
+                $_pinnedArgs = @("-c", $_studioPins)
+                if ($script:TorchOverridesFile) { $_pinnedArgs += @("--overrides", $script:TorchOverridesFile) }
+                $baseInstallExit = Invoke-PinnedAttempt -Label "install unsloth (pinned)" { & $script:UvExe pip install --python $VenvPython @_pinnedArgs -- "$_unslothPkg" "$_typerCapSpec" }
+                Remove-UnslothTempFileQuietly -Path $_studioPins
+                if ($baseInstallExit -ne 0) { substep "installing the newest dependencies instead; setup replaces them" "Yellow" }
+            }
+            if ($baseInstallExit -ne 0) {
+                if ($script:TorchOverridesFile) {
+                    $baseInstallExit = Invoke-InstallCommandRetry -Label "install unsloth" { & $script:UvExe pip install --python $VenvPython --upgrade-package unsloth --overrides $script:TorchOverridesFile -- "$_unslothPkg" "$_typerCapSpec" }
+                } else {
+                    $baseInstallExit = Invoke-InstallCommandRetry -Label "install unsloth" { & $script:UvExe pip install --python $VenvPython --upgrade-package unsloth -- "$_unslothPkg" "$_typerCapSpec" }
+                }
+            }
             if ($script:TorchOverridesFile) {
-                $baseInstallExit = Invoke-InstallCommandRetry -Label "install unsloth" { & $script:UvExe pip install --python $VenvPython --upgrade-package unsloth --overrides $script:TorchOverridesFile -- "$_unslothPkg" "$_typerCapSpec" }
                 Remove-UnslothTempFileQuietly -Path $script:TorchOverridesFile
                 $script:TorchOverridesFile = $null
-            } else {
-                $baseInstallExit = Invoke-InstallCommandRetry -Label "install unsloth" { & $script:UvExe pip install --python $VenvPython --upgrade-package unsloth -- "$_unslothPkg" "$_typerCapSpec" }
             }
         }
         if ($baseInstallExit -ne 0) {
@@ -10547,6 +10687,7 @@ sys.exit(2 if conflict else (0 if installed else 1))
             $_installedPackageChange = " (was $($script:PrevPackageVersion))"
         }
         step $PackageName "$installedPackageVersion installed$_installedPackageChange"
+        Write-UnslothStayedBehind $installedPackageVersion $_newestUnsloth
     } else {
         substep "[WARN] installed $PackageName version could not be determined" "Yellow"
     }
@@ -11190,6 +11331,7 @@ sys.exit(2 if conflict else (0 if installed else 1))
 $script:WoaResolverEnvSaved = $null
 $script:MirrorEnvSaved = @{}
 $script:InstallTorchMirror = $null
+$script:StudioPinsFile = $null
 $script:WoaSessionOverrides = $null
 $script:TorchOverridesFile = $null
 try {
@@ -11218,6 +11360,8 @@ try {
         Remove-UnslothTempFileQuietly -Path $script:TorchOverridesFile
         $script:TorchOverridesFile = $null
     }
+    Remove-UnslothTempFileQuietly -Path $script:StudioPinsFile
+    $script:StudioPinsFile = $null
     if ($script:WoaSessionOverrides) {
         Remove-UnslothTempFileQuietly -Path $script:WoaSessionOverrides
         $script:WoaSessionOverrides = $null

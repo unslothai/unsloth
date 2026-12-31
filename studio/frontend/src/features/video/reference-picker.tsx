@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { TrashIcon } from "@/lib/hugeicons-derived";
-import { FlimSlateIcon, MusicNote01Icon } from "@hugeicons/core-free-icons";
+import { FlimSlateIcon, MusicThreeIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 
 import { Button } from "@/components/ui/button";
@@ -116,7 +116,7 @@ export function ReferenceMediaPicker({
     multiple: false,
   });
 
-  const icon = kind === "video" ? FlimSlateIcon : MusicNote01Icon;
+  const icon = kind === "video" ? FlimSlateIcon : MusicThreeIcon;
 
   if (value) {
     return (

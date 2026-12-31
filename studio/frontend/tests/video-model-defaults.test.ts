@@ -5,38 +5,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { reloadedValue } from "../src/features/generation-presets/preset-policy.ts";
-import { modelPathIdentity } from "../src/lib/model-path-identity.ts";
+import { videoDefaultsFor as defaultsFor } from "../src/features/media-catalog/recipes.ts";
 import { readText } from "./helpers/kit.ts";
+import { seedServerRecipes } from "./helpers/media-recipes.ts";
 
-const VIDEO = readText("../src/features/video/video-page.tsx");
-
-function sliceFrom(start: string, end: string): string {
-  const from = VIDEO.indexOf(start);
-  assert.ok(from >= 0, `${start} must exist`);
-  const to = VIDEO.indexOf(end, from);
-  assert.ok(to > from, `${end} must follow ${start}`);
-  return VIDEO.slice(from, to);
-}
-
-const defaultsFor = (() => {
-  const source = [
-    sliceFrom("const DEFAULT_GEN", "\n"),
-    sliceFrom("const MODEL_DEFAULTS", "];") + "];",
-    sliceFrom("function defaultsFor", "\n}\n") + "\n}",
-  ]
-    .join("\n")
-    .replace(/: Array<\{[^}]*\}>/, "")
-    .replace(/\(repoId: string, family\?: string\): \{[^}]*\}/, "(repoId, family)")
-    .replace(/\((\w+): string\)/g, "($1)");
-  const pick = new Function("modelPathIdentity", `${source}\nreturn defaultsFor;`)(modelPathIdentity) as (
-    repoId: string,
-    family?: string,
-  ) => { steps: number; guidance: number };
-  return (repoId: string, family?: string) => {
-    const { steps, guidance } = pick(repoId, family);
-    return { steps, guidance };
-  };
-})();
+seedServerRecipes();
 
 test("every Wan2.1 14B spelling seeds the 14B recipe, every 1.3B spelling the 1.3B one", () => {
   for (const id of [
@@ -68,6 +41,8 @@ test("the other families keep their recipes", () => {
     ["Lightricks/LTX-2", 40, 4],
     ["Lightricks/LTX-2.3/ltx-2.3-22b-distilled.safetensors", 8, 1],
     ["unsloth/LTX-2.3-GGUF/ltx-2.3-22b-dev-Q4_K_M.gguf", 30, 4],
+    ["someone/LTX-2.3/ltx-2-19b-dev.safetensors", 40, 4],
+    ["someone/LTX-2/ltx-2.3-22b-dev.safetensors", 30, 4],
     ["Lightricks/LTX-2.5-Diffusers", 8, 1],
     ["Lightricks/LTX-2.5/diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors", 8, 1],
     ["Lightricks/LTX-2.5/diffusion_models/ltx-2.5-22b-dev-transformer-bf16.safetensors", 30, 3],
@@ -178,20 +153,4 @@ test("the same model with a few-step LoRA moves only a value still at the former
   assert.equal(reloadedValue(6, 4, 20), 6);
   assert.equal(reloadedValue<number | null>(12, 12, 6), 6);
   assert.equal(reloadedValue<number | null>(null, null, null), null);
-
-  const seed = sliceFrom("const prevLoadedModelRef", "const canPickAudioFlowShift");
-  const reloaded = seed.indexOf(
-    "const reloaded = pickRecipeSuperseded.current == null && former?.model === loadedModelId;",
-  );
-  assert.ok(reloaded >= 0 && reloaded < seed.indexOf("pickRecipeSuperseded.current = null;"));
-  assert.ok(seed.includes("if (!modelChanged && loadedModelKey && formerDefaults.current) formerDefaults.current.model = loadedModelId;"));
-  assert.ok(sliceFrom("const handleReapply", "const beginPick").includes("if (!quantRevert.current) pickRecipeSuperseded.current = null;"));
-  for (const [setter, former, next] of [
-    ["setSteps", "steps", "defaultSteps"],
-    ["setGuidance", "guidance", "defaultGuidance"],
-    ["setFlowShift", "flowShift", "defaultFlowShift"],
-    ["setAudioFlowShift", "audioFlowShift", "defaultAudioFlowShift"],
-  ]) {
-    assert.ok(seed.includes(`${setter}((cur) => reloadedValue(cur, former.${former}, ${next}));`), setter);
-  }
 });

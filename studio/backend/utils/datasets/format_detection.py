@@ -4,7 +4,13 @@
 import re
 from itertools import islice
 
-from .cells import typed_csv_columns, wrapped_messages
+from .cells import (
+    letter_names_option,
+    letter_needs_options,
+    reading_columns,
+    typed_csv_columns,
+    wrapped_messages,
+)
 
 
 def _keyword_in_column(keyword: str, col_name: str) -> bool:
@@ -226,6 +232,56 @@ def detect_dataset_format(dataset):
         "needs_standardization": None,
         "sample_keys": [],
     }
+
+
+_OPTION_COLUMN = re.compile(
+    r"(?i)(?:(choice|option|opt|op|alternative|candidate|ending|answer|ans|solution|sol)s?[ _-]?(\d|[a-z])|([a-z]))"
+)
+_OPTION_ANSWERS = ("label", "answer", "target", "correct", "correct_answer", "answerkey", "gold")
+
+
+def option_columns(columns) -> tuple[str, ...]:
+    groups = {}
+    for column in columns:
+        if match := _OPTION_COLUMN.fullmatch(column):
+            stem, end, letter = match.groups()
+            mark = end or letter
+            index = int(mark) if mark.isdecimal() else ord(mark.lower()) - ord("a")
+            groups.setdefault(((stem or "").lower(), mark.isdecimal()), []).append((index, column))
+    found = []
+    for (_, numbered), group in groups.items():
+        indices = sorted(index for index, _ in group)
+        start = indices[0]
+        if (
+            len(group) > 1
+            and start <= numbered
+            and indices == list(range(start, start + len(group)))
+        ):
+            found.append(tuple(column for _, column in sorted(group)))
+    return found[0] if len(found) == 1 else ()
+
+
+def _answer_names_option(rows, options) -> bool:
+    from core.training.grpo import mostly_solved
+    for column, value in rows[0].items():
+        if column.lower() in _OPTION_ANSWERS and column not in options:
+            known = [row for row in rows if row[column] not in (None, "")]
+            if mostly_solved(([row[o] for o in options], row[column]) for row in known):
+                return False
+            name = str(value).strip().upper()
+            if name.isdecimal():
+                return int(name) <= len(options)
+            return len(name) == 1 and 0 <= ord(name) - ord("A") < len(options)
+    return False
+
+
+def hidden_option_columns(dataset, sample, mapping) -> tuple[str, ...]:
+    options = option_columns(sample)
+    if options and not set(options) <= set(mapping):
+        rows = _sample_dataset_rows(dataset, limit = _PLAIN_TEXT_SAMPLE_ROWS)
+        if _answer_names_option(rows or [sample], options):
+            return options
+    return ()
 
 
 def detect_custom_format_heuristic(dataset):
@@ -594,22 +650,20 @@ def detect_custom_format_heuristic(dataset):
 
     # A letter answer means nothing without its options, so they join the question's user turn.
     if mapping.get("question") == "user" and mapping.get("answer") == "assistant":
-        passages = [c for c in ("article", "passage", "context") if isinstance(sample.get(c), str)]
+        names = reading_columns(sample)
+        needs_options = letter_needs_options if "paragraph" in names else letter_names_option
+        passages = [c for c in names if isinstance(sample.get(c), str)]
         choices = [c for c in ("options", "choices") if isinstance(sample.get(c), list)]
         if len(passages) == len(choices) == 1 and system_col in (passages[0], choices[0]):
-            options, answer = sample[choices[0]], sample["answer"]
-            if (
-                isinstance(sample["question"], str)
-                and isinstance(answer, str)
-                and 2 <= len(options) <= 26
-                and all(isinstance(s, str) and s.strip() for s in options)
-                and len(answer.strip()) == 1
-                and answer.strip() in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[: len(options)]
-            ):
+            if needs_options(sample["question"], sample[choices[0]], sample["answer"]):
                 mapping[passages[0]] = "system"
                 mapping[choices[0]] = "user"
 
-    if has_user and has_assistant:
+    if (
+        has_user
+        and has_assistant
+        and not set(hidden_option_columns(dataset, sample, mapping)) & set(mapping)
+    ):
         return mapping
 
     return None
@@ -1197,13 +1251,61 @@ def _image_column(row, columns):
     return columns[0]
 
 
-def _find_image_chat(dataset):
+def only_empty_image_lists(rows) -> bool:
+    cells = [row.get("images") for row in rows]
+    return any(isinstance(cell, list) for cell in cells) and all(
+        (cell is None or isinstance(cell, list) and not cell)
+        and is_image_chat(row.get("messages"), "images", "messages")
+        for cell, row in zip(cells, rows)
+    )
+
+
+def rows_with_images(dataset, start):
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    # A stream or a transform has no table to look into.
+    if (
+        not hasattr(dataset, "select_columns")
+        or not hasattr(dataset, "__len__")
+        or dataset.format["type"] == "custom"
+    ):
+        return
+    size = 1000
+    view = dataset.select_columns(["images"]).with_format("arrow")
+    for index in range(start, len(dataset), size):
+        cells = view[index : index + size].column("images")
+        if isinstance(cells.type, pa.BaseExtensionType):
+            # Lists of mixed kinds are stored as JSON text.
+            texts = pc.fill_null(pa.chunked_array([c.storage for c in cells.chunks]), "null")
+            found = pc.invert(pc.is_in(texts, pa.array(["[]", "null", '""'], texts.type)))
+        else:
+            found = pc.fill_null(pc.list_value_length(cells), 0)
+        for offset in pc.indices_nonzero(found).to_pylist():
+            yield dataset[index + offset]
+
+
+def _picture_row_after_text_chats(dataset):
+    first = []
+    for row in islice(dataset, 32):
+        if "images" not in row:
+            return None
+        cell = row["images"]
+        if cell is not None and not (isinstance(cell, list) and not cell):
+            return row if only_empty_image_lists(first) else None
+        first.append(row)
+    return (
+        next(rows_with_images(dataset, len(first)), None) if only_empty_image_lists(first) else None
+    )
+
+
+def _find_image_chat(rows):
     def _is_picture(value, named):
         if named and isinstance(value, str) and value.startswith(("http://", "https://")):
             return True
         return _is_image_value(value) and (named or not isinstance(value, dict))
 
-    for row in islice(dataset, 32):
+    for row in rows:
         if not any(col in row for col in CONVERSATION_COLUMNS):
             return None
         chat_col = next(
@@ -1247,6 +1349,10 @@ def detect_vlm_dataset_structure(dataset):
     video_structure = detect_video_structure(video_sample(dataset, sample))
     if video_structure is not None:
         return video_structure
+
+    picture_row = _picture_row_after_text_chats(dataset)
+    if picture_row is not None:
+        sample = picture_row
 
     column_names = set(sample.keys())
     is_text = text_cell_check(dataset)
@@ -1326,7 +1432,10 @@ def detect_vlm_dataset_structure(dataset):
                 "messages_column": chat_col,
             }
 
-    image_chat = _find_image_chat(dataset)
+    image_chat = _find_image_chat(islice(dataset, 32))
+    if not image_chat and picture_row is not None:
+        # Conversion reports the pictures it cannot read.
+        image_chat = ("images", "messages")
     if image_chat:
         return {
             "format": "sharegpt_with_images",

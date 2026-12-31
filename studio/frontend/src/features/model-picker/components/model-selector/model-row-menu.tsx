@@ -15,13 +15,18 @@ import { revealCachedModel } from "@/features/chat";
 import {
   DeleteConfirmDialog,
   DeleteImpactSummary,
+  ForeignFilesNote,
+  LocalDeletePlanSummary,
   UpdateConfirmDialog,
   deleteConfirmGate,
   listedDependents,
+  localKeptLine,
   type CachedCopyInfo,
+  type LocalDeleteResult,
   ggufVariantsMatch,
   subscribeJobListeners,
   useDeleteImpact,
+  useLocalDeletePlan,
 } from "@/features/hub";
 import { useRevealLabel } from "@/features/library";
 import { useT } from "@/i18n";
@@ -83,10 +88,13 @@ interface ModelRowMenuDelete {
   description: ReactNode;
   /** Lets the delete dialog state what it reclaims and what shared assets remain. */
   impact?: { repoId: string; variant?: string | null; cachePath?: string | null };
+  /** A model outside the Hugging Face cache: the dialog says which files go and which stay. */
+  local?: { path: string; id?: string };
+  trainedPath?: string;
   successMessage: string;
   disabled?: boolean;
   /** `together`: the dependents the dialog listed; pass them on to `deleteCachedModel`. */
-  onConfirm: (together: CachedCopyInfo[]) => Promise<void> | void;
+  onConfirm: (together: CachedCopyInfo[]) => Promise<LocalDeleteResult | void> | void;
   onDeleted?: () => void;
 }
 
@@ -135,7 +143,12 @@ export function ModelRowMenu({
     del?.impact?.variant,
     del?.impact?.cachePath,
   );
+  const localPlan = useLocalDeletePlan(deleteOpen, del?.local?.path, del?.local?.id);
   const [updateOpen, setUpdateOpen] = useState(false);
+  const [asked, setAsked] = useState({ del: false, update: false });
+  if ((deleteOpen && !asked.del) || (updateOpen && !asked.update)) {
+    setAsked({ del: asked.del || deleteOpen, update: asked.update || updateOpen });
+  }
 
   const onUpdatedRef = useRef(update?.onUpdated);
   useEffect(() => {
@@ -162,8 +175,10 @@ export function ModelRowMenu({
     if (!onDeleteConfirm) return;
     setDeleting(true);
     try {
-      await onDeleteConfirm(listedDependents(deleteImpact));
-      if (deleteSuccessMessage) toast.success(deleteSuccessMessage);
+      const result = await onDeleteConfirm(listedDependents(deleteImpact));
+      if (deleteSuccessMessage) {
+        toast.success(deleteSuccessMessage, { description: localKeptLine(result ?? {}) });
+      }
       onDeleted?.();
       setDeleteOpen(false);
     } catch (err) {
@@ -386,7 +401,7 @@ export function ModelRowMenu({
         </DropdownMenuContent>
       </DropdownMenu>
 
-      {del && (
+      {del && asked.del && (
         <DeleteConfirmDialog
           open={deleteOpen}
           onOpenChange={(nextOpen) => {
@@ -398,15 +413,18 @@ export function ModelRowMenu({
             <>
               {del.description}
               <DeleteImpactSummary impact={deleteImpact} />
+              <LocalDeletePlanSummary {...localPlan} />
+              <ForeignFilesNote path={deleteOpen ? del.trainedPath : null} />
             </>
           }
           deleting={deleting}
           {...deleteConfirmGate(deleteImpact)}
+          {...(localPlan.blocked ? { blocked: true } : {})}
           onConfirm={() => void handleDeleteConfirm()}
         />
       )}
 
-      {update && (
+      {update && asked.update && (
         <UpdateConfirmDialog
           open={updateOpen}
           onOpenChange={setUpdateOpen}

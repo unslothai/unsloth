@@ -7,7 +7,7 @@ switching between models needing different transformers versions (e.g. GLM-4.7-F
 Qwen needs 4.57.x), the old subprocess is killed and a new one spawned with the correct version.
 Pattern follows core/training/training.py."""
 
-from core.inference.chat_template_helpers import joined_to_partial
+from core.inference.chat_template_helpers import joined_to_partial, partial_joiner
 from core.inference.decode_rate import summed_decode_rate
 from core.inference.tool_budget import DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
 import atexit
@@ -19,6 +19,7 @@ import os
 import signal
 from loggers import get_logger
 from core.inference.inference_gate import holds_inference
+from core.inference.usage_cap import TokenLimitReached, meters_worker_reply
 from core.inference import pc_restart_guard
 from core.inference.engine_specs import is_managed_engine
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
@@ -457,6 +458,7 @@ def _mirrored_model_entry(model_info: dict, model_name: str) -> dict:
     """Parent's view of a worker-held model: a field not copied here can never be reported by the API."""
     return {
         "is_vision": model_info.get("is_vision", False),
+        "vision_needs_gpu": model_info.get("vision_needs_gpu", False),
         "is_lora": model_info.get("is_lora", False),
         "model_type": model_info.get("model_type"),
         "is_mlx": model_info.get("is_mlx", False),
@@ -481,8 +483,10 @@ def _mirrored_model_entry(model_info: dict, model_name: str) -> dict:
         "audio_family": model_info.get("audio_family"),
         "audio_options": model_info.get("audio_options"),
         "gguf_variant": model_info.get("gguf_variant"),
+        "gguf_file": model_info.get("gguf_file"),
         "precision_folder": model_info.get("precision_folder"),
         "audio_workflows": model_info.get("audio_workflows"),
+        "audio_tools": model_info.get("audio_tools"),
         "audio_reference_text": model_info.get("audio_reference_text"),
         "audio_required_inputs": model_info.get("audio_required_inputs"),
         "audio_clone": model_info.get("audio_clone"),
@@ -2435,6 +2439,9 @@ class InferenceOrchestrator:
             if audio_cpp_model:
                 # The worker picks its backend from this: a Hub id alone does not say audio.cpp.
                 sub_config["audio_cpp"] = True
+                sub_config["gguf_variant"] = (
+                    config.audio_cpp.exact_file or sub_config["gguf_variant"]
+                )
                 if audio_load_runs_on_cpu(
                     getattr(config, "audio_type", None), audio_device, config.audio_cpp
                 ):
@@ -3873,6 +3880,34 @@ class InferenceOrchestrator:
         )
         yield from joined_to_partial(stream, messages, continue_final_message)
 
+    async def stream_managed_chat(
+        self,
+        *,
+        frequency_penalty: float = 0.0,
+        **kwargs,
+    ):
+        managed = self._managed_engine
+        if managed is None:
+            yield GenStreamError("Error: Inference subprocess is not running", public = True)
+            return
+        from .engine_transport import EngineHTTPError
+
+        join = partial_joiner(kwargs["messages"], kwargs.get("continue_final_message", False))
+        cumulative = ""
+        try:
+            async with contextlib.aclosing(
+                managed.stream(frequency_penalty = frequency_penalty, **kwargs)
+            ) as deltas:
+                async for delta in deltas:
+                    cumulative += delta
+                    yield join(cumulative) if join else cumulative
+        except (EngineHTTPError, TokenLimitReached):
+            raise
+        except Exception as exc:
+            yield GenStreamError(
+                str(exc), public = True, openai_param = getattr(exc, "openai_param", None)
+            )
+
     def generate_chat_batch(
         self,
         rows: list,
@@ -4080,6 +4115,9 @@ class InferenceOrchestrator:
                     if isinstance(chunk, str):
                         last = chunk
                     yield chunk
+            except TokenLimitReached:
+                turn_stats["stats"] = {"finish_reason": "length"}
+                raise
             finally:
                 if close_stream:
                     close = getattr(stream, "close", None)
@@ -4463,6 +4501,7 @@ class InferenceOrchestrator:
             count_text = _count_text if _counts else None,
         )
 
+    @meters_worker_reply
     def generate_with_adapter_control(
         self,
         use_adapter: Optional[Union[bool, str]] = None,
@@ -4494,6 +4533,7 @@ class InferenceOrchestrator:
             if callable(close):
                 close()
 
+    @meters_worker_reply
     @holds_inference
     def _generate_inner(
         self,
@@ -4977,6 +5017,8 @@ class InferenceOrchestrator:
                             entry = self.models.get(expected_model)
                             if entry is not None:
                                 entry.update(resp["audio_runtime"])
+                                if entry.get("audio_cpu"):
+                                    entry.pop("audio_memory_warning", None)
 
                         if rtype == "audio_done":
                             if cancel_event is not None and cancel_event.is_set():
@@ -5066,6 +5108,7 @@ class InferenceOrchestrator:
             extra_audio_arrays = extra_audio_arrays,
         )
 
+    @functools.partial(meters_worker_reply, in_pieces = True)
     @holds_inference
     def generate_audio_input_response(
         self,

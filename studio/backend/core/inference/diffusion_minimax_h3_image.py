@@ -1507,23 +1507,27 @@ def install_h3_image_forward(transformer: Any) -> bool:
     return True
 
 
-def _close_diffusers_import_window() -> None:
+def _diffusers_import_window() -> Any:
     """The download plan and load preflight import this module before any load closes the window."""
     try:
         from utils.lean_media_imports import install_lean_media_imports
-        from utils.torch_warmup import close_dynamo_import_window
+        from utils.torch_warmup import diffusers_import_window
 
         install_lean_media_imports()
-        close_dynamo_import_window(logger)
+        return diffusers_import_window(logger)
     except Exception:  # noqa: BLE001 - ordering only; the import still runs
-        pass
+        return contextlib.nullcontext()
 
 
 def _scheduler_bases() -> tuple:
-    _close_diffusers_import_window()
     try:
-        from diffusers.configuration_utils import ConfigMixin, register_to_config
-        from diffusers.schedulers.scheduling_utils import SchedulerMixin
+        with _diffusers_import_window():
+            from diffusers.configuration_utils import ConfigMixin, register_to_config
+            from diffusers.schedulers.scheduling_utils import SchedulerMixin
+
+            # The pipeline's base too, or a load could import it between the two windows.
+            with contextlib.suppress(Exception):
+                from diffusers import DiffusionPipeline  # noqa: F401
         return SchedulerMixin, ConfigMixin, register_to_config
     except Exception:  # noqa: BLE001 - diffusers missing: distinct empty bases (object twice is a TypeError)
 
@@ -2403,6 +2407,9 @@ def _pinned_bytes(size: int) -> Any:
     return torch.empty(size, dtype = torch.uint8, pin_memory = True)
 
 
+_STAGED_UPLOAD_BYTES = 128 << 20
+
+
 class StagedUploads:
     def __init__(self, device: Any) -> None:
         self.device = device
@@ -2421,14 +2428,23 @@ class StagedUploads:
             or not host.is_contiguous()
         ):
             return None
+        locked = min(size, _STAGED_UPLOAD_BYTES)
         try:
-            if self._buffer is None or self._buffer.numel() < size:
+            if self._buffer is None or self._buffer.numel() < locked:
                 self._buffer = None
-                self._buffer = _pinned_bytes(size)
+                self._buffer = _pinned_bytes(locked)
         except RuntimeError as exc:
             logger.warning("diffusion.minimax_h3_image: encoder uploads stay direct: %s", exc)
             self.refused = True
             return None
+        if size > locked:
+            out = torch.empty(host.shape, dtype = host.dtype, device = self.device)
+            source, target = (t.view(-1).view(torch.uint8) for t in (host, out))
+            for start in range(0, size, locked):
+                part = self._buffer[: min(locked, size - start)]
+                part.copy_(source[start : start + part.numel()])
+                target[start : start + part.numel()].copy_(part)
+            return out
         staged = self._buffer[:size].view(host.dtype).view(host.shape)
         staged.copy_(host)
         # blocking: the next tensor reuses the buffer
@@ -2826,9 +2842,9 @@ def torch_no_grad(fn: Callable) -> Callable:
 
 
 def _pipeline_base() -> Any:
-    _close_diffusers_import_window()
     try:
-        from diffusers import DiffusionPipeline
+        with _diffusers_import_window():
+            from diffusers import DiffusionPipeline
     except (
         ImportError
     ):  # diffusers missing: the module still imports (planner, family tables); loading raises
@@ -4523,6 +4539,7 @@ class _ShardReader:
     def get(self, key: str) -> Any:
         from safetensors import safe_open
 
+        raise_if_load_stopped()
         path = self.map[key]
         handle = self._open.get(path)
         if handle is None:
@@ -5176,7 +5193,8 @@ def _planning_budgets(
 
     vram, host = device_budgets(dev)
     if not os.environ.get(VRAM_BUDGET_ENV) and dev.type == "cuda" and torch.cuda.is_available():
-        vram = torch.cuda.mem_get_info(dev)[1] / 1e9
+        from .diffusion_device import planned_mem_get_info
+        vram = planned_mem_get_info(torch.cuda.mem_get_info, dev)[1] / 1e9
     if host is not None and not os.environ.get(HOST_BUDGET_ENV):
         host += max(0.0, float(reclaimable_host_gb))
     return vram, host
@@ -5939,15 +5957,14 @@ def other_adapter_kind_refusal(
 
 def read_lora_deltas(loras: Sequence[tuple], into: Optional[dict] = None) -> dict:
     """Maps module path to (A, B, scale * weight) terms; without config or .alpha, alpha = r as in diffusers."""
-    from safetensors.torch import load_file
-
+    from .diffusion_lora_files import read_lora_file
     from .video_lora import _H3_HEAD_DIM, checked_lora_alpha, h3_kohya_module
 
     out = into if into is not None else {}
     for path, weight in loras:
         if not float(weight):
             continue
-        state = load_file(str(path))
+        state = read_lora_file(str(path))
         refuse_other_adapter_kinds(Path(str(path)).name, state)
         meta = _lora_metadata(str(path))
         parts: dict = {}
@@ -6304,6 +6321,7 @@ def load_h3_image_vae(root: Path, *, dtype: Any = None) -> Any:
     for path in files:
         with safe_open(str(path), framework = "pt", device = "cpu") as f:
             for key in f.keys():
+                raise_if_load_stopped()
                 tensor = f.get_tensor(key)
                 pairs = (
                     convert_native_vae_tensor(key, tensor, heads, head_dim)
@@ -6960,8 +6978,12 @@ def demote_dit_blocks(
         getattr(plan, "te_card", None) is not None
         and getattr(pipe, "_unsloth_h3_te_kept", None) is not None
     ):
-        # The encoder's host copies hold the RAM these blocks need; the next prompt reloads it.
-        pipe._drop_text_encoder()
+        # Only the host copies compete with the extra blocks on the first card.
+        fill = getattr(pipe, "_unsloth_h3_te_fill", None)
+        if fill is not None and fill.release_host_copies():
+            gc.collect()  # free group cycles before measuring room for the extra blocks
+        else:
+            pipe._drop_text_encoder()
     refusal = demotion_host_refusal(
         plan, resident - keep, encoder_loaded = getattr(pipe, "text_encoder", None) is not None
     )

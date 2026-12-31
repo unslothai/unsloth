@@ -4,12 +4,14 @@
 "use client";
 
 import { useCharacterReplyText } from "@/features/characters";
-import { openImageViewer } from "@/components/image-viewer";
+import { openSessionImage, useSessionImages } from "@/components/assistant-ui/session-images";
+import type { ViewerImage } from "@/components/image-viewer";
 import { filesOpenInBrowser, openFileInBrowser } from "@/features/browser";
 import { useT } from "@/i18n";
 import {
   ArtifactCard,
   readIncompleteInfo,
+  useChatActive,
   useChatProjectScope,
   useChatRuntimeStore,
 } from "@/features/chat";
@@ -123,7 +125,8 @@ import { mermaid } from "./mermaid-plugin";
 import { CodeHighlightModeContext } from "./code-highlight-context";
 import { rehypeChatSnippets } from "./chat-snippet-target";
 import { CitationRef, CitationsProvider, type MessageCitations, useMessageCitations } from "./citation-chip";
-import { CITATION_REF_TAG, addMissingCitations, hasCitationMarker, rehypeCitationRefs, rememberCitedReply } from "./citation-refs";
+import { CITATION_REF_TAG, addMissingCitations, hasCitationMarker, rehypeCitationRefs } from "./citation-refs";
+import { holdBackSourceMark } from "@/lib/source-marks";
 import { spellLines } from "./reasoning-code-colour";
 import { useThinkingCodeColour } from "./use-thinking-code-colour";
 import { withMathBlockMarker } from "./math-block-marker";
@@ -209,6 +212,8 @@ const { withSmoothContextProvider } = INTERNAL;
 
 const STREAMING_RENDER_DUTY = 3;
 const STREAMING_INPUT_YIELDS = 3;
+// Behind another page nobody reads along, but coming back should not wait for a whole reply.
+const HIDDEN_RENDER_MS = 1000;
 
 type InputPendingNavigator = Navigator & {
   scheduling?: {
@@ -300,8 +305,26 @@ const MarkdownImage = memo(function MarkdownImage(props: ComponentProps<"img">) 
             : "png";
     return `${(alt || tail || "image").replace(/\.[^/.]+$/, "")}.${ext}`;
   };
+  const wrapper = useRef<HTMLSpanElement>(null);
+  const images: ViewerImage[] =
+    failedNow || !resolved
+      ? []
+      : [
+          {
+            key: file ?? resolved,
+            title: alt || "Image",
+            fileName: downloadName,
+            load: () =>
+              file !== null && sandbox.state.status === "loaded"
+                ? Promise.resolve(sandbox.state.blob)
+                : urlToBlob(resolved),
+            fallbackUrl: /^https?:/i.test(resolved) ? resolved : undefined,
+          },
+        ];
+  useSessionImages(wrapper, images);
   return (
     <span
+      ref={wrapper}
       data-streamdown="image-wrapper"
       data-chat-sandbox-path={sandboxPath ?? undefined}
       className="group relative my-4 inline-block"
@@ -323,20 +346,8 @@ const MarkdownImage = memo(function MarkdownImage(props: ComponentProps<"img">) 
         className={`max-w-full cursor-zoom-in rounded-lg ${failedNow && !sized ? "hidden" : ""} ${className ?? ""}`}
         {...dom}
         onClick={(event) => {
-          if (failedNow || !resolved || event.currentTarget.closest("a")) return;
-          const title = alt || "Image";
-          openImageViewer([
-            {
-              key: resolved,
-              title,
-              fileName: downloadName,
-              load: () =>
-                file !== null && sandbox.state.status === "loaded"
-                  ? Promise.resolve(sandbox.state.blob)
-                  : urlToBlob(resolved),
-              fallbackUrl: /^https?:/i.test(resolved) ? resolved : undefined,
-            },
-          ]);
+          if (images.length === 0 || event.currentTarget.closest("a")) return;
+          openSessionImage(event.currentTarget, images);
         }}
       />
       {failedNow && (
@@ -1477,6 +1488,13 @@ function useCoalescedStreamingText(
   const costRef = useRef(0);
   const yieldsRef = useRef(0);
   const activeMessageIdRef = useRef(messageId);
+  const shown = useChatActive();
+  const [wasShown, setWasShown] = useState(shown);
+  if (shown !== wasShown) {
+    setWasShown(shown);
+    // The first frame on the way back holds the newest text.
+    if (shown) setDisplayed({ messageId, text });
+  }
 
   const cancelScheduledRender = useCallback(() => {
     if (rafRef.current !== null) {
@@ -1496,7 +1514,10 @@ function useCoalescedStreamingText(
       return;
     }
 
-    if (rafRef.current !== null) {
+    if (
+      rafRef.current !== null ||
+      (!shown && performance.now() - renderedAtRef.current < HIDDEN_RENDER_MS)
+    ) {
       return;
     }
 
@@ -1533,7 +1554,7 @@ function useCoalescedStreamingText(
       });
     };
     rafRef.current = requestAnimationFrame(render);
-  }, [cancelScheduledRender, messageId, text, isStreaming]);
+  }, [cancelScheduledRender, messageId, text, isStreaming, shown]);
 
   useEffect(() => {
     return cancelScheduledRender;
@@ -1606,7 +1627,7 @@ function MarkdownTextRenderer({
         rehypeAutoDirection,
         rehypeFootnotePosition,
         rehypeChatSnippets,
-        [rehypeCitationRefs, { numbers: citations?.numbers ?? [] }],
+        [rehypeCitationRefs, { numbers: citations?.numbers ?? [], bracketed: citations?.bracketed }],
       ]),
     [sandboxSession, citations],
   );
@@ -1614,15 +1635,11 @@ function MarkdownTextRenderer({
     () => searchImagesKey ? parseSearchImagesSignature(searchImagesKey) : EMPTY_SEARCH_IMAGES,
     [searchImagesKey],
   );
-  const citedText = useMemo(
-    () =>
-      citations && !isStreaming && !hasCitationMarker(text, new Set(citations.numbers))
-        ? addMissingCitations(text, citations.passages)
-        : text,
-    [citations, isStreaming, text],
-  );
-  useEffect(() => {
-    if (citations && !isStreaming && text) rememberCitedReply(text, citations.numbers);
+  const citedText = useMemo(() => {
+    if (isStreaming) return holdBackSourceMark(text);
+    return citations && !hasCitationMarker(text, new Set(citations.numbers), citations.bracketed)
+      ? addMissingCitations(text, citations.passages)
+      : text;
   }, [citations, isStreaming, text]);
   const displayText = useCoalescedStreamingText(citedText, isStreaming, messageId);
   const [settledEscapedMath] = useState<SettledEscapedMath>(() => ({

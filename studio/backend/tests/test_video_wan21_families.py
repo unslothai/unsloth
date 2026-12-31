@@ -14,6 +14,8 @@ import pytest
 from core.inference import diffusion_content as dc
 from core.inference import video_families as vf
 
+from ._whole_model_files import write_whole
+
 _HEADERS = json.loads(
     (Path(__file__).parent / "fixtures" / "wan21_checkpoint_headers.json").read_text(
         encoding = "utf-8"
@@ -238,21 +240,6 @@ def _write_safetensors(path: Path, shapes: dict) -> Path:
     return path
 
 
-def _write_gguf(path: Path, shapes: dict, arch: str) -> Path:
-    def s(text):
-        b = text.encode()
-        return struct.pack("<Q", len(b)) + b
-
-    out = struct.pack("<IIQQ", 0x46554747, 3, len(shapes), 1)
-    out += s("general.architecture") + struct.pack("<I", 8) + s(arch)
-    for name, shape in shapes.items():
-        dims = list(reversed(shape))
-        out += s(name) + struct.pack("<I", len(dims)) + struct.pack(f"<{len(dims)}Q", *dims)
-        out += struct.pack("<IQ", 0, 0)
-    path.write_bytes(out)
-    return path
-
-
 def test_name_picks_wan21_14b_over_the_a14b_header(tmp_path):
     shapes = _row("wan2.1_t2v_14B_fp8_scaled.safetensors")["shapes"]
     _write_safetensors(tmp_path / "wan2.1_t2v_14B_fp8_scaled.safetensors", shapes)
@@ -327,7 +314,7 @@ def test_renamed_wan21_1_3b_gguf_resolves_by_header(tmp_path):
     from core.inference.video import _detect_load_family
 
     shapes = _row("Wan2.1-T2V-1.3B-Q8_0.gguf")["shapes"]
-    _write_gguf(tmp_path / "model-Q8_0.gguf", shapes, "wan")
+    write_whole(tmp_path / "model-Q8_0.gguf", shapes, "wan")
     fam = _detect_load_family(str(tmp_path), "model-Q8_0.gguf", None)
     assert fam is not None and fam.name == "wan2.1-t2v-1.3b"
 
@@ -578,7 +565,7 @@ def test_wan21_context_is_added_only_to_the_picked_file(tmp_path, folder):
     from core.inference.video import VideoBackend
 
     (tmp_path / folder).mkdir()
-    _write_gguf(
+    write_whole(
         tmp_path / folder / "Wan2.1-T2V-1.3B-Q8_0.gguf",
         _row("Wan2.1-T2V-1.3B-Q8_0.gguf")["shapes"],
         "wan",
