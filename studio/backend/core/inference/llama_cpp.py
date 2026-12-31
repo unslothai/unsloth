@@ -19456,6 +19456,23 @@ def _qwen4_windows_desktop_prompts(cmd: Sequence[str], env: Mapping[str, str]) -
     )
 
 
+def _qwen4_windows_24gb_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Timed on an RTX 5090 at 22,400 and 23,564 MiB free."""
+    model = _model_file_name(_last_flag_value(cmd, frozenset({"-m", "--model"})))
+    return (
+        model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        and _extra_args_requests_dflash(cmd, env)
+        and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
+        and (_extra_args_n_parallel(cmd, env) or 1) == 2
+        and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) in ("1536", "2048")
+        and _argv_moe_cache_auto(cmd)
+        and _argv_loads_pinned(cmd, env)
+        and fit_is_effectively_on(cmd, env)
+        and (_single_device_fit_margin(cmd, env) or 0) >= 2048
+        and not _lends_kv(env)
+    )
+
+
 def _qwen4_windows_short_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     row = _PromptFreeFloor(
         _QWEN4_ARCHS,
@@ -23396,6 +23413,25 @@ _PIN_OPT_INS = (
         free_mib = _QWEN4_SHORT_CTX_WINDOWS_FREE_MIB,
         cuda_sms = frozenset({120}),
         min_link_gbps = _PCIE_4_X8_GBPS,
+    ),
+    *(
+        _PinOptIn(
+            name,
+            name.replace("LLAMA_", "UNSLOTH_", 1),
+            _LLAMA_LIB_GLOBS,
+            _QWEN4_ARCHS,
+            requires = requires,
+            when = _qwen4_windows_24gb_prompts,
+            host = _x86_64_windows,
+            free_mib = (21 * 1024, 24 * 1024),
+            cuda_sms = frozenset({120}),
+            min_link_gbps = _PCIE_4_X8_GBPS,
+            markers = (b"LLAMA_MOE_EXPERTS_AT",),
+        )
+        for name, requires in (
+            ("LLAMA_MOE_PROMPT_CHAIN", ()),
+            ("LLAMA_MOE_EXPERTS_AT", ("LLAMA_MOE_PROMPT_CHAIN",)),
+        )
     ),
     _PinOptIn(
         "LLAMA_MOE_PROMPT_CHAIN",
