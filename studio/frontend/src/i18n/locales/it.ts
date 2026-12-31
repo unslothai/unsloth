@@ -6846,6 +6846,7 @@ export const it = {
       descriptionPlaceholder: "{{char}} è un guardiano del faro in pensione che...",
       greetings: "Saluti",
       greetingsHint: "Come si apre una nuova chat.",
+      greetingsOpenWith: "Le nuove chat si aprono con “{greeting}”. Le frecce sotto passano agli altri.",
       mainGreeting: "Principale",
       alternateGreeting: "Alt. {number}",
       addGreeting: "Aggiungi un saluto",

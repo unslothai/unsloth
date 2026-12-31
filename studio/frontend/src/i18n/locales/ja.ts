@@ -6695,6 +6695,7 @@ export const ja = {
       descriptionPlaceholder: "{{char}} は引退した灯台守で...",
       greetings: "挨拶",
       greetingsHint: "新しいチャットの始まり方。",
+      greetingsOpenWith: "新しいチャットは「{greeting}」で始まります。その下の矢印でほかの挨拶に切り替えられます。",
       mainGreeting: "メイン",
       alternateGreeting: "別案 {number}",
       addGreeting: "挨拶を追加",

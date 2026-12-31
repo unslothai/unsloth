@@ -8784,7 +8784,6 @@ class VideoJobCreateRequest(BaseModel):
 
     @field_validator(
         "seed",
-        "negative_prompt",
         "steps",
         "guidance",
         "num_frames",
