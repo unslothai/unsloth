@@ -65237,7 +65237,6 @@ class LlamaCppBackend:
                         _fit_load_mode_kwargs["lazy_read_bytes"] = 0
                         _fit_lazy_bytes = 0
                     _spill_inputs["lazy_read_bytes"] = _fit_lazy_bytes
-                    # "Don't reserve system RAM": the expert cache reads from the mapped file.
                     _keeps_file_mapped = _moe_cache_candidate and _mem_settings[1]
                     _mode_extras, _mode_env = _fit_extras, _fit_env
                     if _mem_settings[1]:
