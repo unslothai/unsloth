@@ -218,16 +218,17 @@ from .diffusion_ideogram4 import (
     ideogram4_host_plan,
     vendor_nf4_host_refusal,
     ideogram4_repo_is_fp8,
+    ideogram4_stored_saving_mib,
     ideogram_cache_root_enabled,
     load_ideogram4_pipeline,
 )
 from .diffusion_ideogram4_6 import (
     IDEOGRAM46_COMPONENT_FOLDERS,
     edit_kwargs as ideogram46_edit_kwargs,
+    enlarge_small_reference as ideogram46_enlarge_small_reference,
     load_ideogram46_pipeline,
     reference_budget_error as ideogram46_reference_budget_error,
     reference_snap_size as ideogram46_reference_snap_size,
-    snapback_available as ideogram46_snapback_available,
 )
 from .diffusion_hidream import (
     HIDREAM_FAMILY_NAME,
@@ -739,6 +740,7 @@ from .diffusion_comfy_quant import (
     comfy_torchao_quantized,
     fp8_storage_wanted,
     fp8_widen_chosen,
+    FP8_STORED_TAKES_LORA_ATTR,
     fp8_stored_layers,
     pipe_fp8_stored_layers,
     load_comfy_quant_transformer,
@@ -811,6 +813,8 @@ from .diffusion_transformer_quant import (
     fp16_card_native_scheme,
     fp16_card_quant_storage_enabled,
     mark_source_precision,
+    stored_text_encoder_precision,
+    stored_transformer_precision,
     nvfp4_gated_base,
     native_int8_act,
     RDNA_AUTO_W8A8_CACHED_BUILD,
@@ -1311,6 +1315,8 @@ def _listing_extra(listing_repo: str, rfilename: str) -> bool:
     )
 
 
+# Set in a plan's estimates when it counts the denoiser at its stored fp8 size, which the load must then keep.
+DENOISER_FP8_STORED = "denoiser_fp8_stored"
 _GB_TO_MIB = (1000.0**3) / (1024.0 * 1024.0)
 # Upstream releases Studio mirrors byte for byte: the family table gives their size.
 _MIRRORED_UPSTREAMS: frozenset[str] = frozenset(
@@ -9046,8 +9052,8 @@ class DiffusionBackend:
         # Ahead of the per-format refusals, which would each advise the other format.
         if kind in ("gguf", "single_file") and fam.pipeline_only:
             raise ValueError(
-                f"'{fam.name}' loads only as a full diffusers pipeline, not from a single-file or GGUF "
-                f"checkpoint; select the pipeline repo ({fam.base_repo})."
+                f"Unsloth cannot run {fam.label or fam.name} from a GGUF or a single file. "
+                f"Pick the full repository instead, for example {fam.base_repo}."
             )
         # Imported here: the router imports this module's siblings.
         from .diffusion_engine_router import (
@@ -15209,6 +15215,7 @@ class DiffusionBackend:
                                     text_encoder_ready = ideogram_te is not None,
                                     lora_active = _has_active_lora(loras),
                                     local_files_only = local_files_only,
+                                    planned_stored = bool(plan.estimates.get(DENOISER_FP8_STORED)),
                                 )
                                 if fam.name == IDEOGRAM4_FAMILY_NAME and not ideogram_fp8_storage:
                                     _host_total, _host_available = host_ram_mib()
@@ -20345,12 +20352,17 @@ class DiffusionBackend:
         text_encoder_ready: bool,
         lora_active: bool,
         local_files_only: bool = False,
+        planned_stored: bool = False,
     ) -> bool:
         """`text_encoder_ready`: the pre-cast encoder is already in the host reading."""
         if not ideogram4_repo_is_fp8(str(source), hf_token, local_files_only = local_files_only):
             return False
         answer = self._ideogram4_fp8_host_plan(
-            fam, dtype, lora_active = lora_active, text_encoder_ready = text_encoder_ready
+            fam,
+            dtype,
+            lora_active = lora_active,
+            text_encoder_ready = text_encoder_ready,
+            planned_stored = planned_stored,
         )
         if answer is None:
             return False
@@ -20367,6 +20379,7 @@ class DiffusionBackend:
         *,
         lora_active: bool,
         text_encoder_ready: bool,
+        planned_stored: bool = False,
         reclaimable_mib: int = 0,
     ) -> Optional[tuple[bool, Optional[str], str]]:
         table = family_bf16_components_gb(fam, fam.base_repo)
@@ -20385,6 +20398,7 @@ class DiffusionBackend:
             host_available_mib = None if available is None else available + reclaimable_mib,
             lora_active = lora_active,
             compute_width = width,
+            planned_stored = planned_stored,
         )
 
     def _ideogram4_planned_refusal(
@@ -20763,6 +20777,7 @@ class DiffusionBackend:
     ):
         """Cache scans must read fetch_base or companions fold to zero; base_local_dir adds to the scan."""
         single_file_fp8_stored_mib: Optional[int] = None
+        repo_fp8_saving_mib = 0
         single_file_resident_at: Any = (
             None  # (fp8_storage, offload) -> MiB, set for a single-file DiT
         )
@@ -20851,9 +20866,11 @@ class DiffusionBackend:
             ):
                 # A local fp8 mirror never matches base_repo by name, so read fp8 from shard headers; nf4 stays packed.
                 is_narrow_base = ideogram4_repo_is_fp8(repo_id)
+            # Every narrow Ideogram 4 base is the fp8 one; the Ideogram 4.6 base is bf16.
+            stores_fp8 = is_narrow_base and fam.name == IDEOGRAM4_FAMILY_NAME
             if not is_narrow_base and fam.name == IDEOGRAM46_FAMILY_NAME and repo_id:
                 # The vendor fp8 repo widens to bf16 at load; nf4 stays packed.
-                is_narrow_base = _release_repo_id(
+                is_narrow_base = stores_fp8 = _release_repo_id(
                     repo_id
                 ).lower() == "ideogram-ai/ideogram-4.6-dev-fp8" or bool(
                     local_repo is not None
@@ -20869,6 +20886,10 @@ class DiffusionBackend:
                     model_dense_mib = (
                         table_mib if model_dense_mib is None else max(model_dense_mib, table_mib)
                     )
+                    if stores_fp8 and not lora:
+                        repo_fp8_saving_mib = ideogram4_stored_saving_mib(
+                            int(table[0] * (1000.0**3) / (1024.0 * 1024.0))
+                        )
             # Group offload tiers fail on a None companion size.
             companion = self._companion_cache_bytes(fetch_base or base, base_local_dir, load_dtype)
             companion_mib = int(companion // (1024 * 1024)) if companion else None
@@ -21136,6 +21157,11 @@ class DiffusionBackend:
         elif kind == "single_file" and single_file_path:
             self.__dict__.setdefault("_fp8_storage_picks", {})[str(single_file_path)] = False
             self.__dict__.setdefault("_fp8_widen_picks", {})[str(single_file_path)] = False
+        if repo_fp8_saving_mib > 0 and plan.offload_policy != OFFLOAD_NONE:
+            # Stored layers are widened again in every step, so store them only where less then leaves the card.
+            stored = _plan(model_dense_mib - repo_fp8_saving_mib)
+            if stored.offload_policy == OFFLOAD_NONE or not plan_keeps_transformer_resident(plan):
+                plan = replace(stored, estimates = {**stored.estimates, DENOISER_FP8_STORED: 1})
         return plan
 
     @staticmethod
@@ -22865,6 +22891,8 @@ class DiffusionBackend:
                     images_in = decode_condition_images(
                         fam, init_image, reference_images, localized_edit
                     )
+                    if fam.name == IDEOGRAM46_FAMILY_NAME:
+                        images_in = [ideogram46_enlarge_small_reference(im) for im in images_in]
                     init_pil, ref_extra = images_in[0], images_in[1:]
                     ref_resolution = effective_reference_resolution(fam, reference_resolution)
                 elif reference_resolution is not None:
@@ -23119,7 +23147,8 @@ class DiffusionBackend:
                             )
                         )
                     if "snapback" in call_params:
-                        kwargs["snapback"] = ideogram46_snapback_available()
+                        # The route restores unchanged areas for every model, without OpenCV.
+                        kwargs["snapback"] = False
                 if shift is not None or base_shift is not None or max_shift is not None:
                     shift_w, shift_h = kwargs.get("width"), kwargs.get("height")
                     if (not shift_w or not shift_h) and init_pil is not None:
@@ -24228,6 +24257,9 @@ class DiffusionBackend:
                         "localized_edit": localized_edit.mode
                         if localized_edit is not None
                         else None,
+                        "restores_unchanged_areas": bool(
+                            getattr(state.family, "restores_unchanged_areas", False)
+                        ),
                         "sampler": sampler
                         if swapped is not None and sampler != DEFAULT_SAMPLER
                         else None,
@@ -26139,6 +26171,8 @@ class DiffusionBackend:
             "bg_compile": state.bg_compile.describe() if state.bg_compile is not None else None,
             "text_encoder_quant": state.text_encoder_quant,
             "transformer_quant": _reported_transformer_quant(state),
+            "transformer_stored_precision": stored_transformer_precision(state.pipe),
+            "text_encoder_stored_precision": stored_text_encoder_precision(state.pipe),
             "fp8_gemm": _fp8_gemm_status(state),
             **_nvfp4_backend_fields(_transformer_quant_backend(state), owner = self),
             "attention_backend": attention_backend,
@@ -26352,7 +26386,8 @@ def _lora_load_block_reason(pipe: Any) -> Optional[str]:
             f"widened per layer (no native runtime on this GPU), which cannot carry adapters. Set {PACKED_BLOCK_ENV}=0, "
             "or name the LoRA in the API load request (Unsloth then dequantizes those layers at load)."
         )
-    if fp8_stored_layers(getattr(pipe, "transformer", None)):
+    denoiser = getattr(pipe, "transformer", None)
+    if fp8_stored_layers(denoiser) and not getattr(denoiser, FP8_STORED_TAKES_LORA_ATTR, False):
         return (
             "LoRA is not available on this load: the file's fp8 layers are stored as fp8 and widened per layer "
             "(this GPU has no fp8 GEMM), which cannot carry adapters. Set UNSLOTH_DIFFUSION_FP8_STORAGE=0, or name "

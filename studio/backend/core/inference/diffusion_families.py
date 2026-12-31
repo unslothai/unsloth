@@ -146,6 +146,8 @@ class DiffusionFamily:
     unified_edit: bool = False
     reference_edit: bool = False
     edit_output_size: bool = False
+    # Trained for edits that put the source's own pixels back wherever nothing changed.
+    restores_unchanged_areas: bool = False
     layer_count: int = 0
     layer_resolution: int = 640
     # Includes the init image; overflow is refused, never sliced.
@@ -1347,6 +1349,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         # With no size given, the output takes the first reference's size.
         reference = True,
         reference_edit = True,
+        restores_unchanged_areas = True,
         max_condition_images = 20,
         # References cost one token per 32 x 32 px, output one per 16 x 16, hence a quarter.
         condition_pixel_weight = 0.25,

@@ -206,7 +206,7 @@ export function ImageDownloadConsentDialog({
     needsOnlyAssets(plan.entries) &&
     !entries.some((e) => e.hostedDenoiser);
   const canConfirm = !blocked && !!selected;
-  const fullInstall = saysPyTorchIsMissing(plan.incompatible_reason) ? upgradeAction() : undefined;
+  const fullInstall = saysPyTorchIsMissing(plan.incompatible_reason) ? upgradeAction(undefined, false) : undefined;
   const license = blocked ? null : licenseNoteFor(repoId, currentMediaCatalog());
 
   async function checkUpgrade() {
