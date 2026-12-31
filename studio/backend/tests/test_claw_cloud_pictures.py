@@ -83,4 +83,6 @@ async def test_a_refused_picture_is_dropped_not_the_reply(
     telegram.inject_document(str(tmp_path / "photo.png"))
     await _sent(telegram, 0, predicate = lambda out: "answered" in _texts(out)[-1])
     assert [has_picture(call["messages"]) for call in script.calls] == sent
+    told = ["cannot see pictures" in str(call["messages"][-1]["content"]) for call in script.calls]
+    assert told == [not picture for picture in sent]
     assert ("view_image" in script.calls[0]["tools"]["enabled_tools"]) is (vision is True)

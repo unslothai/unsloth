@@ -28,6 +28,11 @@ logger = get_logger(__name__)
 
 RETRY_DELAYS_S = (5, 10, 20, 40, 80, 160, 300)
 ACK_AFTER_S = 20.0
+UNSEEN_PICTURES = (
+    "[The model answering now cannot see pictures, so you do not know what the ones sent here show. "
+    "Tell the owner that and suggest a model that can see them, unless reading the file with code "
+    "is enough for what they ask.]"
+)
 _REFUSES_PICTURES = re.compile(r"image|vision|multi-?modal", re.IGNORECASE)
 
 
@@ -425,13 +430,16 @@ class ChatLane:
         if state.get("context"):
             used = context.tool_tokens + fit.tokens(system)
             prompt.quote_long_reply(history, fit.last_reply_tokens(state["context"], used))
-        if state.get("vision", False) is not False:
-            images = [f for item in queued for f in item["files"] if f.get("kind") == "image"]
-            if images:
-                history[-1] = {
-                    "role": "user",
-                    "content": with_images(history[-1]["content"], images, context.workspace),
-                }
+        images = [f for item in queued for f in item["files"] if f.get("kind") == "image"]
+        if images:
+            text = history[-1]["content"]
+            # Said for this turn only: a later one may be answered by a model that sees pictures.
+            content = (
+                with_images(text, images, context.workspace)
+                if state.get("vision", False) is not False
+                else f"{UNSEEN_PICTURES}\n\n{text}"
+            )
+            history[-1] = {"role": "user", "content": content}
         if tool_calls_paused():
             await claw.studio.notice(TOOL_CALLS_PAUSED_MESSAGE, kind = "turn")
         steps = carry.as_messages([*self.before, *self.done])
