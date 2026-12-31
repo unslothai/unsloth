@@ -13272,6 +13272,7 @@ def _narrow_regex_leaf_targets(model, before, peft_config):
 
 
 _NUMBERED_EXPERT = re.compile(r"(.*\bexperts)\.(\d+)\.([^.]+)\.(lora_[AB])\.weight")
+_OLD_ROUTER = re.compile(r"(?:base_model\.model\.)?(.*\.gate)\.lora_A\.weight")
 _PEFT_PREFIX = "base_model.model."
 
 
@@ -13386,16 +13387,21 @@ def _numbered_expert_shapes(peft_config, model):
     in_any_layer = copy.copy(peft_config)
     in_any_layer.layers_to_transform = None
     routers = {n for n in _routers(model) if check_target_module_exists(in_any_layer, n)}
-    of_layer = {_layer_of(name): name for name in routers}
+    linears = {
+        name.replace(".base_layer", "")
+        for name, module in model.named_modules()
+        if _is_lora_linear_target(module)
+    }
     blocks, trained = {}, {}
     for name, shape in _adapter_tensor_shapes(*source).items():
         match = _NUMBERED_EXPERT.fullmatch(name)
         if match:
             blocks.setdefault(match[1], {}).setdefault(int(match[2]), {})[name] = shape
-        elif name.endswith(".gate.lora_A.weight") and _layer_of(name) in of_layer:
-            old = name.removeprefix(_PEFT_PREFIX).removesuffix(".lora_A.weight")
-            trained[of_layer[_layer_of(name)]] = old, shape[0]
-    if blocks or routers:
+            continue
+        router = _OLD_ROUTER.fullmatch(name)
+        if router and router[1] not in linears:
+            trained[router[1]] = shape
+    if blocks or routers or trained:
         _drop_old_targets(peft_config, model, routers)
     return blocks, trained
 
@@ -13435,8 +13441,27 @@ def _numbered_expert_lora(twc, peft_config, model):
         "hold these updates. Use Transformers 4.57.6 for this adapter."
     )
     found = {}
-    for name, (old, rank) in routers.items():
-        found[name, "weight"] = rank, lookup(peft_config.alpha_pattern, old, peft_config.lora_alpha)
+    live = _routers(model) if routers else ()
+    for old, shape in routers.items():
+        name = old
+        if old not in live:
+            (key,) = twc.convert_peft_adapter_state_dict_for_transformers(
+                model = model,
+                peft_config = peft_config,
+                adapter_state_dict = {
+                    f"{_PEFT_PREFIX}{old}.lora_A.weight": torch.empty(shape, device = "meta")
+                },
+            )
+            name = _OLD_ROUTER.fullmatch(key)[1]
+        if name in live:
+            alpha = lookup(peft_config.alpha_pattern, old, peft_config.lora_alpha)
+            found[name, "weight"] = shape[0], alpha
+        elif _layer_of(name) in {_layer_of(stack) for stack in stacks}:
+            raise RuntimeError(
+                f"Unsloth: This LoRA was saved with Transformers 4 and trains the MoE router `{old}`, which PEFT "
+                "cannot place in this model of Transformers 5: it would answer without that update. Use Transformers "
+                "4.57.6 for this adapter."
+            )
     for experts in blocks.values():
         saved = experts[min(experts)]
         scales = ranks_and_scales(saved)

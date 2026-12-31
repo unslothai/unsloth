@@ -303,17 +303,21 @@ def test_scale_and_rank_of_the_saved_adapter(tmp_path, config):
 
 
 @pytest.mark.parametrize("family", ["Qwen2Moe", "Qwen3Moe", "Olmoe", "Mixtral"])
-@pytest.mark.parametrize("trained", ["router", "attention_router", "all", "all_names", "scaled"])
+@pytest.mark.parametrize(
+    "trained", ["router", "attention_router", "all", "all_names", "scaled", "path"]
+)
 def test_a_trained_router_is_used(tmp_path, family, trained):
     leaves = TARGETS["names"][1:4] if family != "Mixtral" else TARGETS["names"][4:]
     names = ["gate"] if trained == "router" else ["q_proj", "gate"]
-    if trained not in ("router", "attention_router"):
+    if trained not in ("router", "attention_router", "path"):
         names += leaves
     block = "block_sparse_moe" if family == "Mixtral" else "mlp"
     saved = _adapter(
         tmp_path / "old",
         family,
-        names
+        ["q_proj", f"{block}.gate"]
+        if trained == "path"
+        else names
         if trained in ("all_names", "scaled") or family == "Mixtral" and trained != "all"
         else _written_by_unsloth(names, block),
         skip = lambda n: n.rpartition(".")[2] not in names,
@@ -343,6 +347,61 @@ def test_a_router_that_was_never_trained_stays_out(tmp_path):
     live = _live_updates(_open(_model("Mixtral"), tmp_path))
     assert sorted(live) == sorted(saved)
     _assert_same(live, saved)
+
+
+def _hand_written(path, targets, shapes):
+    LoraConfig(r = R, lora_alpha = ALPHA, target_modules = targets).save_pretrained(path)
+    torch.manual_seed(1)
+    tensors, updates = {}, {}
+    for name, (out, into) in shapes.items():
+        a, b = torch.randn(R, into), torch.randn(out, R)
+        tensors[f"base_model.model.{name}.lora_A.weight"] = a
+        tensors[f"base_model.model.{name}.lora_B.weight"] = b
+        updates[name] = b @ a * ALPHA / R
+    save_file(tensors, path / "adapter_model.safetensors")
+    return updates
+
+
+@pytest.mark.parametrize("targets", [["q_proj", "gate"], r".*(self_attn\.q_proj|mlp\.gate)"])
+def test_a_router_whose_path_was_renamed_is_used(tmp_path, targets):
+    small = dict(depth = 1, hidden_size = 16, intermediate_size = 16, num_heads = 2, out_hidden_size = 32)
+    rope = dict(rope_type = "default", mrope_section = [2, 1, 1])
+    text = dict(SHAPE, **MOE, num_experts = EXPERTS, head_dim = 8, rope_scaling = rope)
+    audio = dict(d_model = 16, encoder_layers = 1, encoder_attention_heads = 2, encoder_ffn_dim = 16)
+    config = transformers.Qwen3OmniMoeThinkerConfig(
+        text_config = text, vision_config = small, audio_config = dict(audio, output_dim = 32)
+    )
+    model = transformers.Qwen3OmniMoeThinkerForConditionalGeneration(config).float().eval()
+    shapes = {f"model.layers.{i}.self_attn.q_proj": (32, 32) for i in range(2)}
+    shapes.update({f"model.layers.{i}.mlp.gate": (EXPERTS, 32) for i in range(2)})
+    saved = _hand_written(tmp_path, targets, shapes)
+    if _refused_without_conversion(lambda: _open(model, tmp_path)):
+        return
+    live = _live_updates(_open(model, tmp_path))
+    live = {
+        name.replace(".language_model.", "."): update
+        for name, update in live.items()
+        if "audio_tower" not in name
+    }
+    _assert_same(live, saved)
+
+
+@pytest.mark.skipif(not STACKED, reason = "Transformers 4 keeps the router's name")
+def test_a_router_without_a_place_is_refused(tmp_path):
+    config = transformers.PhimoeConfig(**SHAPE, num_local_experts = EXPERTS)
+    model = transformers.PhimoeForCausalLM(config).float().eval()
+    if any(name.endswith(".gate") for name, _ in model.named_modules()):
+        pytest.skip("this transformers names the router gate")
+    _hand_written(
+        tmp_path,
+        ["q_proj", "gate"],
+        {
+            "model.layers.0.self_attn.q_proj": (32, 32),
+            "model.layers.0.block_sparse_moe.gate": (EXPERTS, 32),
+        },
+    )
+    with pytest.raises(RuntimeError, match = "Transformers 4"):
+        _open(model, tmp_path)
 
 
 def test_only_the_trained_layers_get_expert_lora(tmp_path):
