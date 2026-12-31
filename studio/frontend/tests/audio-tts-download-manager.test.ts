@@ -90,8 +90,9 @@ test("a completed load keeps controls disabled until status catches up", () => {
 test("managed completion loads the exact GGUF only when Audio is active and idle", () => {
   assert.match(
     source,
-    /onReady: \(\) => \{[\s\S]*!active \|\|\s*busyRef\.current !== null \|\|\s*useRunQueueStore\.getState\(\)\.waiting\.length > 0\s*\) \{\s*stagedTtsLoadDeferred\.current = true/,
+    /const loadStagedTts = \(\) => \{[\s\S]*!active \|\|\s*busyRef\.current !== null \|\|\s*useRunQueueStore\.getState\(\)\.waiting\.length > 0\s*\) \{\s*stagedTtsLoadDeferred\.current = true/,
   );
+  assert.match(source, /onReady: loadStagedTts,/);
   assert.match(
     source,
     /loadTtsModelRef\.current\([\s\S]*pending\.repoId,[\s\S]*pending\.ggufFilename,[\s\S]*pending\.loadId,[\s\S]*pending\.audioType/,
