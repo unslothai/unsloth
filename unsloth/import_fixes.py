@@ -16980,26 +16980,32 @@ def fix_transformers_adapter_tensor_names():
         load = inspect.getattr_static(PreTrainedModel, "_load_pretrained_model")
         if not isinstance(load, staticmethod):  # 5.0.0, which Unsloth does not support
             return
+        load_signature = inspect.signature(load.__func__)
     except Exception:
         return
     if getattr(original, "_unsloth_adapter_tensor_names", False):
         return
 
     def add_names(model, adapter, mapping):
+        import torch
         from peft.utils.other import AuxiliaryTrainingWrapper
 
         # PEFT saves the magnitudes without the last part of their name.
         names = [(rf"(lora_magnitude_vector\.{re.escape(adapter)})$", r"\1.weight")]
         for name, module in model.named_modules():
             if isinstance(module, AuxiliaryTrainingWrapper):
+                copy = getattr(module, "modules_to_save", {})
+                copy = copy[adapter] if adapter in copy else None
+                # A copy of a quantized layer cannot hold the trained float weights: its forward would fail.
+                if copy and any(type(p) is not torch.nn.Parameter for p in copy.parameters()):
+                    continue
                 copies = module.adapter_state_dict_load_map(adapter)
                 names += [(f"{name}.{saved}", f"{name}.{live}") for saved, live in copies.items()]
         known = {source for entry in mapping for source in getattr(entry, "source_patterns", ())}
         for source, target in names:
             entry = _load_only_renaming(source, target)
-            if not known.intersection(
-                entry.source_patterns
-            ):  # newer versions add the copies themselves
+            # Newer versions add the copies themselves.
+            if not known.intersection(entry.source_patterns):
                 mapping.append(entry)
 
     loading = threading.local()
@@ -17008,9 +17014,12 @@ def fix_transformers_adapter_tensor_names():
     @functools.wraps(load.__func__)
     def _load_pretrained_model(*args, **kwargs):
         adapter = getattr(loading, "adapter", None)
-        mapping = getattr(kwargs.get("load_config"), "weight_mapping", None)
-        if adapter is not None and isinstance(mapping, list):
-            add_names(kwargs["model"] if "model" in kwargs else args[0], adapter, mapping)
+        if adapter is not None:
+            # Bound, since a wrapper around this one may pass load_config by position.
+            given = load_signature.bind(*args, **kwargs).arguments
+            mapping = getattr(given.get("load_config"), "weight_mapping", None)
+            if isinstance(mapping, list):
+                add_names(given["model"], adapter, mapping)
         return load.__func__(*args, **kwargs)
 
     @functools.wraps(original)

@@ -34,8 +34,8 @@ def _trained(base, kind, **more):
     torch.manual_seed(0)
     config = transformers.BertConfig(
         vocab_size = 32,
-        hidden_size = 16,
-        intermediate_size = 32,
+        hidden_size = 64,
+        intermediate_size = 64,
         num_hidden_layers = 2,
         num_attention_heads = 2,
         max_position_embeddings = 32,
@@ -108,3 +108,59 @@ def test_a_later_save_does_not_write_the_added_names(tmp_path):
 
     names = load_file(tmp_path / "again" / "model.safetensors").keys()
     assert not [name for name in names if "magnitude" in name]
+
+
+@pytest.mark.skipif(Version(transformers.__version__).major < 5, reason = "no names are added")
+def test_a_wrapper_that_passes_by_position(tmp_path, monkeypatch):
+    trained = _trained(tmp_path / "base", "dora")
+    trained.save_pretrained(tmp_path / "lora")
+    inner = transformers.PreTrainedModel._load_pretrained_model
+
+    def outer(model, state_dict, checkpoint_files, load_config, *args, **kwargs):
+        return inner(model, state_dict, checkpoint_files, load_config, *args, **kwargs)
+
+    monkeypatch.setattr(transformers.PreTrainedModel, "_load_pretrained_model", staticmethod(outer))
+    loaded = transformers.AutoModelForSequenceClassification.from_pretrained(tmp_path / "lora")
+    torch.testing.assert_close(_logits(loaded), _logits(trained))
+
+
+@pytest.mark.skipif(Version(transformers.__version__).major < 5, reason = "no names are added")
+def test_only_the_adapter_load_gets_the_names(tmp_path, monkeypatch):
+    _trained(tmp_path / "base", "dora").save_pretrained(tmp_path / "lora")
+    from transformers import core_model_loading
+
+    seen = []
+    read = core_model_loading.convert_and_load_state_dict_in_model
+
+    def spy(*args, **kwargs):
+        config = next(v for v in (*args, *kwargs.values()) if hasattr(v, "weight_mapping"))
+        names = [n for entry in config.weight_mapping for n in entry.source_patterns]
+        seen.append(sum("lora_magnitude_vector" in name for name in names))
+        return read(*args, **kwargs)
+
+    for module in (core_model_loading, transformers.modeling_utils):
+        if hasattr(module, "convert_and_load_state_dict_in_model"):
+            monkeypatch.setattr(module, "convert_and_load_state_dict_in_model", spy)
+    auto = transformers.AutoModelForSequenceClassification
+    model = auto.from_pretrained(tmp_path / "lora")
+    with pytest.raises(Exception):
+        model.load_adapter(str(tmp_path / "missing"), adapter_name = "other")
+    auto.from_pretrained(tmp_path / "base")
+    assert seen == [0, 1, 0]
+
+
+@pytest.mark.skipif(
+    not Version("5.2") <= Version(transformers.__version__) < Version("5.16"),
+    reason = "PEFT or Transformers adds the copies itself",
+)
+def test_a_copy_of_a_quantized_layer_still_runs(tmp_path):
+    pytest.importorskip("bitsandbytes")
+    _trained(tmp_path / "base", "trained_layer").save_pretrained(tmp_path / "lora")
+    loaded = transformers.AutoModelForSequenceClassification.from_pretrained(
+        tmp_path / "lora",
+        device_map = "cpu",
+        quantization_config = transformers.BitsAndBytesConfig(
+            load_in_4bit = True, llm_int8_skip_modules = ["classifier"]
+        ),
+    )
+    assert torch.isfinite(_logits(loaded)).all()
