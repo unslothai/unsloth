@@ -3,6 +3,8 @@
 
 """Which layers get LoRA when a model with an audio tower trains on audio and some layer switches are off."""
 
+from __future__ import annotations
+
 import re
 
 _AUDIO = re.compile(r"audio|(?:^|\.)apm(?:\.|$)")
