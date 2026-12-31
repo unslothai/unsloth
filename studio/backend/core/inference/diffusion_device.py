@@ -693,9 +693,8 @@ def _rank_by_free_vram(ordinals: list[int]) -> list[int]:
         try:
             import torch
 
-            with (
-                media_plan_scope()
-            ):  # for a load too, so that it takes the card its plan was made for
+            # For a load too, so that it takes the card its plan was made for.
+            with media_plan_scope():
                 free, total = planned_mem_get_info(torch.cuda.mem_get_info, ordinal)
             free = min(free + outgoing.get(physical_gpu_id_for_ordinal(ordinal), 0), total)
             from .diffusion_memory import _user_budget_reserve_mib
@@ -1112,7 +1111,12 @@ def planned_mem_get_info(
         ordinal = device
         if device is not None and not isinstance(device, int):
             ordinal = torch.device(device).index
-        free, total = preview_memory(torch.cuda.current_device() if ordinal is None else ordinal)
+        try:
+            free, total = preview_memory(
+                torch.cuda.current_device() if ordinal is None else ordinal
+            )
+        except Exception:  # noqa: BLE001 -- no answer either: read the card live
+            free = None
         if free is not None:
             return free, total
     return live() if device is None else live(device)
