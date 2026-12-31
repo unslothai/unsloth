@@ -1973,6 +1973,8 @@ export function ImagesPage({
   const setExternalModelId = useCallback((id: string | null) => setRunOn(id ?? ""), [setRunOn]);
   // A run followed after a reload has no known sequence.
   const connectionRun = useRef<{ sequence?: string } | null>(null);
+  // Unset for a run this page only follows: Stop then ends whatever is drawing.
+  const ownRun = useRef<string | null>(null);
   const leaveOrder = useRef<(() => void) | null>(null);
   const external = useMemo(
     () =>
@@ -6005,7 +6007,7 @@ export function ImagesPage({
     if (trainingCompletions > 0) setLoraRefreshKey((k) => k + 1);
   }, [trainingCompletions]);
 
-  const handleUnload = useCallback((): Promise<boolean> => {
+  const handleUnload = useCallback((expectedLoadId?: string | null): Promise<boolean> => {
     if (pendingUnload.current) return pendingUnload.current;
 
     pendingRecalledGeneration.current = null;
@@ -6015,7 +6017,7 @@ export function ImagesPage({
 
     async function unload(): Promise<boolean> {
       try {
-        setStatusIfNewest(++statusTicket.current, await unloadDiffusionModel());
+        setStatusIfNewest(++statusTicket.current, await unloadDiffusionModel(expectedLoadId));
         setQuant(null);
         // Wait for any in-flight load start to finish, compensating unload included, or the older load
         // keeps running with no toast or cancel control.
@@ -6045,7 +6047,12 @@ export function ImagesPage({
   }, [refreshStatus, dropResidentState, setStatusIfNewest]);
 
   const ejecting = useRef(false);
-  const handleEject = useCallback(() => ejectWithToast(ejecting, handleUnload), [handleUnload]);
+  // Another device may have loaded another model since. While this page loads one, eject stops that load too.
+  const shownLoadId = busy === "loading" ? null : status?.resident_load_id;
+  const handleEject = useCallback(
+    () => ejectWithToast(ejecting, () => handleUnload(shownLoadId)),
+    [handleUnload, shownLoadId],
+  );
 
   const handleCancelLoad = useCallback(async () => {
     const wasLoading = busy === "loading";
@@ -6785,6 +6792,7 @@ export function ImagesPage({
     // Not crypto.randomUUID: a LAN Studio over plain http is not a secure context.
     const sequenceId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
     connectionRun.current = external ? { sequence: sequenceId } : null;
+    ownRun.current = external ? null : sequenceId;
     if (external) storeConnectionRun(sequenceId);
     const endSequence = !external && runTotal > 1 ? endSequenceWithPage(sequenceId) : null;
     let runsLeft = runTotal;
@@ -6941,6 +6949,7 @@ export function ImagesPage({
         modelErrorToast(msg, { action: generationFailureLogsAction(msg) });
     } finally {
       endSequence?.(runsLeft === 0);
+      if (ownRun.current === sequenceId) ownRun.current = null;
       forgetConnectionRun(sequenceId);
       if (genPollTimer.current) clearInterval(genPollTimer.current);
       genPollTimer.current = null;
@@ -6975,7 +6984,7 @@ export function ImagesPage({
         ? { cancelled: (await cancelDiffusionQueueJob(followed)).status !== "done", ordered: 0 }
         : connectionRun.current
           ? await cancelConnectionImageGeneration(abort.signal, connectionRun.current.sequence)
-          : { ...(await cancelDiffusionGeneration(abort.signal)), ordered: 0 };
+          : { ...(await cancelDiffusionGeneration(abort.signal, ownRun.current)), ordered: 0 };
       if (runToken.current !== token) return;
       cancelAcked.current = Boolean(cancelled);
       if (!cancelled) setStopping(false);

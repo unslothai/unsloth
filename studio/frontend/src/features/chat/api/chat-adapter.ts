@@ -6661,10 +6661,15 @@ export function createOpenAIStreamAdapter(
           !imageGenerationEnabledForThisTurn
         ) {
           disabledToolGuard =
-            `You do not have ${webLabel}, code execution, or image generation tools in this conversation. ` +
-            "Answer from your own knowledge. " +
-            "If a request genuinely requires tool use, live data fetch, running code, or image generation, " +
-            "inform the user that you do not have access to these capabilities. " +
+            (deepResearchArmed
+              ? "If deep_research is available, call it for factual questions and research requests " +
+                "as described, even for a single current fact. It can fetch live data for you. " +
+                "If it is unavailable, explain any relevant limitations. " +
+                `Direct ${webLabel}, code execution, and image generation are disabled. `
+              : `You do not have ${webLabel}, code execution, or image generation tools in this conversation. ` +
+                "Answer from your own knowledge. " +
+                "If a request genuinely requires tool use, live data fetch, running code, or image generation, " +
+                "inform the user that you do not have access to these capabilities. ") +
             "Do not return tool-call syntax inside your response.";
         } else if (!anyWebEnabledForThisTurn && !codeExecEnabledForThisTurn) {
           disabledToolGuard =

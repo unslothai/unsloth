@@ -1358,7 +1358,14 @@ async def generate_video(
 def _model_ref(status: dict) -> str:
     """One MiniMax-H3 repo holds a model for start and end pictures and one for references."""
     from core.inference.remote_unsloth_images import model_id
-    return ":".join(filter(None, (model_id(status), status.get("h3_task"))))
+
+    name = ":".join(filter(None, (model_id(status), status.get("h3_task"))))
+    specs = status.get("baked_lora_specs")
+    if not specs:
+        return name
+    # Another device can change only the LoRA or its strength. Hashed: the reference travels in the URL.
+    build = json.dumps((name, specs, status.get("baked_lora_files") or {}), sort_keys = True)
+    return "video-lora:" + _hashlib.sha256(build.encode()).hexdigest()
 
 
 def _require_expected_video_model(expect_model: str) -> Optional[tuple]:
