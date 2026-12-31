@@ -137,10 +137,19 @@ def _whole_packed(param, group, ep, device, keep):
     return new
 
 
-def _whole(param, module, group, ep, device, keep):
+def _whole(
+    param,
+    module,
+    group,
+    ep,
+    device,
+    keep,
+    everyone = False,
+):
+    """`everyone`: each rank keeps the result, not only rank 0."""
     layout = getattr(param, epn._EP)
     if layout[0] != "4bit":
-        full = epn._gather_expert(param, group, dst = 0)
+        full = epn._gather_expert(param, group, dst = None if everyone else 0)
         if not keep:
             return None
         return torch.nn.Parameter(full.to(device), requires_grad = param.requires_grad)

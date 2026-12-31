@@ -549,13 +549,19 @@ def _case_generate(
     zoo_decode = False,
     plain_block = True,
     last_expert = False,
+    whole = False,
 ):
+    """generate under expert parallel: each rank its own prompt and max_new_tokens (rank 1 stops 3 tokens early); every
+    rank's tokens equal one process' greedy decode. `whole`: each rank holds all experts and generates alone, else
+    synced_gpus keeps the finished rank stepping."""
     _zoo_like_gpt_oss_decode(zoo_decode, last_expert = last_expert)
-    """generate under expert parallel: each rank its own prompt and max_new_tokens (rank 1 stops 3 tokens early);
-    synced_gpus keeps the finished rank stepping, and every rank's tokens equal one process' greedy decode."""
     from torch.distributed.device_mesh import init_device_mesh
 
     build, tpn, epn = _modules()
+    from unsloth.models import ep_rollout
+
+    if not whole:
+        ep_rollout._fits = lambda *args: False
     mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("ep",))["ep"]
     ref = _build(build, repo).eval()
     model = _build(build, repo).eval()
@@ -573,7 +579,20 @@ def _case_generate(
             got = model.generate(input_ids = prompt, **kw)
         except RuntimeError as exc:
             return {"want": want, "got": None, "refused": str(exc)}
-    return {"want": want, "got": got}
+        exchanges = []
+        sharded = epn._ep_experts
+        epn._ep_experts = lambda *args: exchanges.append(1) or sharded(*args)
+        again = model.generate(input_ids = prompt, **kw)
+        ids = prompt[:, :3]
+        logits = [m(input_ids = ids).logits for m in (ref, model)]
+    return {
+        "want": want,
+        "got": got,
+        "again": torch.equal(again, got),
+        "exchanged": len(exchanges),
+        "stats": dict(ep_rollout.STATS),
+        "after": torch.allclose(*logits, atol = 1e-5),
+    }
 
 
 def _case_refused(rank, world, tmp, repo):
@@ -954,12 +973,27 @@ def test_ep_refuses_a_block_forward_that_skips_the_experts_call():
         assert r["message"] is not None and "without calling" in r["message"], r["message"]
 
 
-def test_ep_generate_with_uneven_lengths_matches_one_process():
-    results = _spawn("_case_generate", repo = FAMILIES["qwen3_moe"])
+@pytest.mark.parametrize("whole", [True, False], ids = ["all-experts", "split-experts"])
+@pytest.mark.parametrize("family", ["qwen3_moe", "gpt_oss", "olmoe"])
+def test_ep_generate_with_uneven_lengths_matches_one_process(family, whole):
+    results = _spawn("_case_generate", repo = FAMILIES[family], whole = whole)
     assert all(r is not None and "error" not in r for r in results), results
     for r in results:
         assert torch.equal(r["got"], r["want"]), (r["got"], r["want"])
+        assert r["again"] and r["after"]
+        assert r["stats"] == ({"whole": 2, "split": 0} if whole else {"whole": 0, "split": 2})
     assert results[0]["got"].shape[1] != results[1]["got"].shape[1]
+    # Where every rank holds all experts, only the forward after the generations exchanges tokens.
+    layers = results[0]["exchanged"] if whole else 0
+    assert [r["exchanged"] for r in results] == [layers] * 2 or not whole
+    if whole:
+        assert 0 < layers <= 4
+
+
+def test_ep_generate_reads_all_experts_on_a_path_around_the_experts_call():
+    kw = dict(zoo_decode = True, plain_block = False, last_expert = True, whole = True)
+    for r in _spawn("_case_generate", repo = FAMILIES["gpt_oss"], **kw):
+        assert r is not None and "error" not in r and torch.equal(r["got"], r["want"]), r
 
 
 def test_ep_gpt_oss_decode_path_around_the_experts_call():
