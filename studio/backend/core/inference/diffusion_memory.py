@@ -5187,6 +5187,8 @@ _MEASURED_IMAGE_PEAK_MIB: dict[str, int] = {
     "moss-image": 2976,
     "qwen-image-edit": 6046,
     "qwen-image": 6032,
+    # Turbo INT8, streamed, 8 steps: 2566 to 2613 on RTX 3060 / 3080 Ti / 3090, 3063 without Triton
+    "krea-2": 3063,
 }
 MEASURED_ACTIVATION_QWEN_EDIT_ENV = "UNSLOTH_DIFFUSION_MEASURED_ACTIVATION_QWEN_EDIT"
 MEASURED_ACTIVATION_QWEN_IMAGE_ENV = "UNSLOTH_DIFFUSION_MEASURED_ACTIVATION_QWEN_IMAGE"
@@ -11652,6 +11654,24 @@ def _late_image_encoder_pin_enabled(small_host: bool) -> bool:
     )
 
 
+# "0": an encoder that fits is locked whole even where the denoiser, read again in every step, then gets less.
+DENOISER_PINS_FIRST_ENV = "UNSLOTH_DIFFUSION_DENOISER_PINS_FIRST"
+
+
+def _denoiser_pins_first(
+    plan: tuple[bool, bool], dits: Iterable[Any], device: Any, small_host: bool
+) -> bool:
+    """RAM holds the encoder but not the denoiser: the late pins give the denoiser its prefix, then the encoder."""
+    dits = list(dits)
+    return (
+        tuple(plan) == (False, True)
+        and bool(dits)
+        and not _env_off(DENOISER_PINS_FIRST_ENV)
+        and _late_image_encoder_pin_enabled(small_host)
+        and all(_late_denoiser_pin_enabled(m, True, device) for m in dits)
+    )
+
+
 def _late_image_encoder_pin_cap(
     pipe: Any,
     module: Any,
@@ -13453,6 +13473,7 @@ def _apply_group_offload(
         pin_streamed = (True, True)
         dit_pin_mib = 0
         partial_dits = False
+        pins_first = False
         # A torchao denoiser beside resident encoders keeps its up-front pin: its planner checked the host RAM.
         if (
             stream_text_encoders
@@ -13481,6 +13502,18 @@ def _apply_group_offload(
                 if getattr(pipe, _HOST_INT8_ATTR, False)
                 else 0,
             )
+            pins_first = (
+                encoder_prefixes
+                and all(_encoder_defers(m) for m in streamed_encoders.values())
+                and _denoiser_pins_first(
+                    pin_streamed,
+                    streamed.values(),
+                    onload,
+                    bool(getattr(pipe, "_unsloth_small_host", None)),
+                )
+            )
+            if pins_first:
+                pin_streamed = (False, False)
             if partial_dits:
                 # an encoder pinned whole has no cap, so it also needs room for the first picture
                 room = pin_streamed[0] or not _first_render_reserve_mib(pipe)
@@ -13522,7 +13555,7 @@ def _apply_group_offload(
         late_image = False
         if encoder_prefixes and stream_text_encoders and not pin_streamed[1] and not small_host:
             encoder_cap_mib = _streamed_pin_leftover_mib(
-                dit_pin_mib, pin_streamed[0] or partial_dits, onload
+                dit_pin_mib, pin_streamed[0] or partial_dits or pins_first, onload
             )
             late_image = _late_image_encoder_pin_enabled(small_host) and any(
                 _encoder_defers(m) for m in streamed_encoders.values()
@@ -14594,6 +14627,17 @@ def _apply_streaming_offload(
         encoder_left_mib = 0
         small_host = bool(getattr(pipe, "_unsloth_small_host", None))
         late_dits = prefetch and not defer and (not pin_dits or partial_dits)
+        pins_first = (
+            late_dits
+            and encoder_prefixes
+            and not int8_later
+            and all(
+                _encoder_defers(n, m, t) for n, (m, t) in streamed.items() if t != "block_level"
+            )
+            and _denoiser_pins_first((pin_dits, pin_encoders), dits, onload, small_host)
+        )
+        if pins_first:
+            pin_encoders = False
         if partial_dits:
             # an encoder pinned whole has no cap, so it needs room for the first picture
             pin_encoders = pin_encoders and (pin_dits or not _first_render_reserve_mib(pipe))
@@ -14601,7 +14645,7 @@ def _apply_streaming_offload(
         late_image = False
         if encoder_prefixes and not pin_encoders:
             encoder_left_mib = _streamed_pin_leftover_mib(
-                dit_pin_mib, pin_dits or partial_dits, onload
+                dit_pin_mib, pin_dits or partial_dits or pins_first, onload
             )
             late_image = _late_image_encoder_pin_enabled(small_host)
             if late_image and logger is not None:

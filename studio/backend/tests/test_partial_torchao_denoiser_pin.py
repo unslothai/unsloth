@@ -343,3 +343,117 @@ def test_an_encoder_pinned_whole_leaves_the_first_picture_its_ram(
     assert dm._first_render_reserve_mib(pipe) == 2_560
     assert callable(deferred[id(dit)]["byte_cap"])
     assert (deferred[id(te)]["byte_cap"] is None) is whole
+
+
+def _pins(
+    monkeypatch,
+    host,
+    tier,
+    available,
+    dit_mib,
+    encoder_mib,
+    planned = True,
+    dit = None,
+):
+    """MiB a 16 GB PC page-locks for the denoiser and for the encoder, and MiB set aside before the top-level weights."""
+    pytest.importorskip("diffusers")
+    order, caps, aside = [], {}, []
+    dit = _int8_blocks() if dit is None else dit
+    te = torch.nn.Sequential(_NoMove(4, 4))
+    te.to = lambda *_a, **_k: te
+    size = {id(dit): dit_mib, id(te): encoder_mib}
+
+    def defer(
+        pipe,
+        module,
+        *_a,
+        byte_cap = None,
+        **_k,
+    ):
+        order.append(module)
+        pinner = types.SimpleNamespace(
+            module = module,
+            byte_cap = byte_cap,
+            outstanding_bytes = lambda: size[id(module)] << 20 if module not in done else 0,
+        )
+        pipe.__dict__.setdefault(dm._PENDING_PINS_ATTR, []).append(pinner)
+        return True
+
+    done = []
+    for name, value in {
+        "_module_pin_mib": lambda m: size[id(m)],
+        "_module_weight_mib": lambda m: size[id(m)],
+        "_module_registered_mib": lambda m: size[id(m)],
+        "_encoder_background_pin_wanted": lambda *_a: True,
+        "_apply_group_offloading_packed": lambda *_a, **_k: None,
+        "_pin_top_level_group": lambda _m, _log, mib, **_k: aside.append(mib[0]) or True,
+        "install_group_prefetch": lambda *_a, **_k: 0,
+        "install_group_pin_wait": lambda: True,
+        "_keep_groups_resident": lambda *_a, **_k: 0,
+        "_keep_token_table_on_host": lambda *_a, **_k: None,
+        "trim_host_heap_after_load": lambda *_a: None,
+        "_defer_pinning": defer,
+    }.items():
+        monkeypatch.setattr(dm, name, value)
+    import diffusers.hooks
+
+    from core.inference import diffusion_offload_prefetch as prefetch
+
+    real = diffusers.hooks.apply_group_offloading
+    monkeypatch.setattr(prefetch, "install_group_prefetch", lambda *_a, **_k: 0)
+    monkeypatch.setattr(
+        diffusers.hooks, "apply_group_offloading", functools.wraps(real)(lambda *_a, **_k: None)
+    )
+    host.update(available = available, total = RAM_16GB)
+    pipe = types.SimpleNamespace(transformer = dit, text_encoder = te, vae = _NoMove(4, 4))
+    pipe.components = {"transformer": dit, "text_encoder": te, "vae": pipe.vae}
+    setattr(pipe, dm._PARTIAL_PIN_ATTR, planned)
+    if tier == "group":
+        assert dm._apply_group_offload(pipe, "cuda", None, stream_text_encoders = True)
+    else:
+        dm._apply_streaming_offload(pipe, "cuda", None)
+    # each pin starts when the ones before it are done and takes what its cap leaves it
+    for pinner in list(pipe.__dict__.get(dm._PENDING_PINS_ATTR, ())):
+        if pinner.byte_cap is None:  # locked whole, whoever comes first
+            caps[id(pinner.module)] = size[id(pinner.module)]
+            host["available"] -= caps[id(pinner.module)]
+            done.append(pinner.module)
+    for pinner in list(pipe.__dict__.get(dm._PENDING_PINS_ATTR, ())):
+        if pinner.byte_cap is not None:
+            take = min(size[id(pinner.module)], pinner.byte_cap() >> 20)
+            caps[id(pinner.module)] = take
+            host["available"] -= take
+            done.append(pinner.module)
+    return caps.get(id(dit), 0), caps.get(id(te), 0), aside[0]
+
+
+@needs_torchao
+@pytest.mark.parametrize("tier", ["group", "streaming"])
+def test_the_denoiser_every_step_reads_is_locked_before_the_encoder(host, monkeypatch, tier):
+    """RTX 3060 PC with 13.5 GB: 1.6 of 12.4 GiB were locked, 3.3 GiB went to the encoder a prompt reads once."""
+    budget = 10_633 - 4_096
+    assert _pins(monkeypatch, host, tier, 10_633, 12_672, 4_116) == (budget, 0, 0)
+
+
+@needs_torchao
+@pytest.mark.parametrize("tier", ["group", "streaming"])
+def test_the_switch_locks_the_encoder_whole_as_before(host, monkeypatch, tier):
+    monkeypatch.setenv(dm.DENOISER_PINS_FIRST_ENV, "0")
+    dit, encoder, _aside = _pins(monkeypatch, host, tier, 10_633, 12_672, 4_116)
+    assert encoder == 4_116 and dit == 10_633 - 4_096 - 4_116
+
+
+@needs_torchao
+@pytest.mark.parametrize("tier", ["group", "streaming"])
+def test_ram_for_both_locks_both_whole(host, monkeypatch, tier):
+    _dit, encoder, _aside = _pins(monkeypatch, host, tier, 24_000, 12_672, 4_116, planned = False)
+    assert encoder == 4_116
+
+
+@pytest.mark.parametrize("tier", ["group", "streaming"])
+def test_a_16_bit_denoiser_first_still_locks_its_top_level_weights(host, monkeypatch, tier):
+    """The encoder is promised nothing, so nothing is set aside for it."""
+    dit = torch.nn.Module()
+    dit.transformer_blocks = torch.nn.ModuleList(_NoMove(4, 4) for _ in range(2))
+    pins = _pins(monkeypatch, host, tier, 10_633, 12_672, 4_116, planned = False, dit = dit)
+    assert pins == (10_633 - 4_096, 0, 0)
