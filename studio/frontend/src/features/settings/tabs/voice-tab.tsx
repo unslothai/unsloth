@@ -62,6 +62,7 @@ import { isTauri } from "@/lib/api-base";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { MicIcon } from "@/lib/mic-icon";
 import { toast } from "@/lib/toast";
+import { visibleInterval } from "@/lib/visible-interval";
 import {
   Search01Icon,
 } from "@hugeicons/core-free-icons";
@@ -845,6 +846,7 @@ export function VoiceTab() {
       return;
     }
     let cancelled = false;
+    let stopPolling: (() => void) | undefined;
     void (async () => {
       // Only the first poll shows "checking" so polling does not flicker.
       setSttPhase((phase) => (phase === "idle" ? "checking" : phase));
@@ -950,10 +952,8 @@ export function VoiceTab() {
           setSttDevice(engineStatus.device);
           setSttYieldedGpu(engineStatus.yielded_gpu === true);
           setSttPhase("ready");
-          window.setTimeout(
-            () => {
-              if (!cancelled) setStatusNonce((n) => n + 1);
-            },
+          stopPolling = visibleInterval(
+            () => setStatusNonce((n) => n + 1),
             Math.max(
               1000,
               Math.min(engineStatus.keep_alive_seconds * 1000, 15_000),
@@ -970,6 +970,7 @@ export function VoiceTab() {
     })();
     return () => {
       cancelled = true;
+      stopPolling?.();
     };
   }, [
     isLocalEngine,
