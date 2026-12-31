@@ -31,6 +31,8 @@ from models.auth import (
     CreateApiKeyResponse,
     DesktopInitialPasswordRequest,
     DesktopLoginRequest,
+    DesktopPathKeyResponse,
+    ProxyLoginRequest,
     RefreshTokenRequest,
     SessionListResponse,
     SessionResponse,
@@ -39,6 +41,7 @@ from models.auth import (
 )
 from models.users import Token
 from auth import storage, hashing, policy
+from auth.proxy_header import proxy_account
 from loggers import get_logger
 from storage import sqlite_gate
 from utils.account_context import OWNER_ACCOUNT_ID
@@ -441,8 +444,8 @@ async def allowed_model_references(
 
 
 # Mutating routes stay on the event loop to keep their sequences atomic.
-@router.get("/status", response_model = AuthStatusResponse)
-def auth_status() -> AuthStatusResponse:
+@router.get("/status", response_model = AuthStatusResponse, response_model_exclude_unset = True)
+def auth_status(request: Request = None, response: Response = None) -> AuthStatusResponse:
     """Auth initialization state; ``default_username`` is exposed for first-boot UI prefill only."""
     from auth.bootstrap_timeout import bootstrap_deadline_remaining_seconds
 
@@ -453,7 +456,7 @@ def auth_status() -> AuthStatusResponse:
     )
     from auth.policy import installation_has_managed_accounts, login_mode
 
-    return AuthStatusResponse(
+    result = AuthStatusResponse(
         initialized = storage.is_initialized(),
         default_username = storage.DEFAULT_ADMIN_USERNAME,
         login_mode = login_mode(),
@@ -463,6 +466,10 @@ def auth_status() -> AuthStatusResponse:
             bootstrap_deadline_remaining_seconds() if requires_change else None
         ),
     )
+    if request is not None and (account := proxy_account(request)):
+        response.headers["Cache-Control"] = "no-store"
+        result.proxy_username = account["username"]
+    return result
 
 
 def _login_failure_detail() -> str:
@@ -636,15 +643,10 @@ def sign_out_other_devices(
     )
 
 
-@router.post("/desktop-login", response_model = Token)
-def desktop_login(payload: DesktopLoginRequest, request: Request) -> Token | Response:
-    """Exchange a local desktop secret for desktop-marked owner tokens.
-
-    Multi-user installations return ``login_required`` instead of tokens.
-    Failed attempts are rate-limited per IP independently of /login.
-    """
+def _verify_desktop_secret(secret: str, request: Request) -> tuple[str, str]:
+    """Owner username and JWT secret, or 401/429. Failures are rate-limited apart from /login."""
     # Shell ownership probes need 401 for malformed secrets even when throttled.
-    if not storage.desktop_secret_is_well_formed(payload.secret):
+    if not storage.desktop_secret_is_well_formed(secret):
         raise HTTPException(
             status_code = status.HTTP_401_UNAUTHORIZED,
             detail = "Desktop authentication failed",
@@ -659,15 +661,25 @@ def desktop_login(payload: DesktopLoginRequest, request: Request) -> Token | Res
             headers = {"Retry-After": str(blocked_for)},
         )
 
-    verified = storage.validate_desktop_secret_with_credential(payload.secret)
+    verified = storage.validate_desktop_secret_with_credential(secret)
     if verified is None:
         _record_login_failure(key)
         raise HTTPException(
             status_code = status.HTTP_401_UNAUTHORIZED,
             detail = "Desktop authentication failed",
         )
-    username, jwt_secret = verified
     _clear_login_bucket(key)
+    return verified
+
+
+@router.post("/desktop-login", response_model = Token)
+def desktop_login(payload: DesktopLoginRequest, request: Request) -> Token | Response:
+    """Exchange a local desktop secret for desktop-marked owner tokens.
+
+    Multi-user installations return ``login_required`` instead of tokens.
+    Failed attempts are rate-limited per IP independently of /login.
+    """
+    username, jwt_secret = _verify_desktop_secret(payload.secret, request)
     if getattr(request.app.state, "desktop_owned", False):
         request.app.state.bootstrap_password = None
 
@@ -686,6 +698,43 @@ def desktop_login(payload: DesktopLoginRequest, request: Request) -> Token | Res
         token_type = "bearer",
         must_change_password = False,
         account_id = _account_id_of(username),
+    )
+
+
+@router.post("/desktop-path-key", response_model = DesktopPathKeyResponse)
+def desktop_path_key(
+    payload: DesktopLoginRequest, request: Request, response: Response
+) -> DesktopPathKeyResponse:
+    """Give a Desktop app on this computer the key its file and folder grants are checked with.
+
+    For a server the app did not start. Requires the desktop secret and a direct
+    loopback connection.
+    """
+    from utils.client_ip import is_direct_local_request
+    from utils.lan_access_settings import request_is_loopback
+    from utils.native_path_leases import native_path_lease_key
+
+    if not (is_direct_local_request(request) and request_is_loopback(request)):
+        raise HTTPException(
+            status_code = status.HTTP_403_FORBIDDEN,
+            detail = "The desktop app must run on the same computer as this server.",
+        )
+    _verify_desktop_secret(payload.secret, request)
+    response.headers["Cache-Control"] = "no-store"
+    return DesktopPathKeyResponse(key = native_path_lease_key())
+
+
+@router.post("/proxy-login", response_model = Token)
+def proxy_login(payload: ProxyLoginRequest, request: Request) -> Token:
+    """Sign in only if the proxy still names the account shown on the login page."""
+    account = proxy_account(request)
+    if not account or payload.username != account["username"]:
+        raise HTTPException(
+            status_code = status.HTTP_401_UNAUTHORIZED,
+            detail = "Proxy sign-in is unavailable. Reload the page or sign in with a password.",
+        )
+    return _issue_tokens(
+        account["username"], secret = account["jwt_secret"], user_agent = _user_agent(request)
     )
 
 

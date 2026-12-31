@@ -30,6 +30,7 @@ const { TaskDialog } = loadWithStubs<typeof TaskDialogModule>(
   {
     react: React,
     "react/jsx-runtime": jsxRuntime,
+    "@/lib/ime-key": { isImeKey: () => false },
     "@/lib/time-format": { useTimeFormat: () => "24h" },
     "@hugeicons/core-free-icons": {},
     "@/lib/folder-icons": {},
@@ -79,7 +80,7 @@ const { TaskDialog } = loadWithStubs<typeof TaskDialogModule>(
       useChatRuntimeStore: (select: (state: unknown) => unknown) =>
         select({ params: { checkpoint: null }, supportsReasoning: false, reasoningStyle: "", reasoningAlwaysOn: false }),
       useExternalProvidersStore: (select: (state: unknown) => unknown) =>
-        select({ providers: [], connectionsEnabled: false }),
+        select({ providers: [] }),
     },
     "@/features/chat/components/thinking-note": { ThinkingNote: none },
     "@/features/chat/hooks/use-loaded-thinking": { useLoadedThinking: () => null },

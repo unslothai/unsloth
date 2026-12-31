@@ -23,6 +23,7 @@ import {
   isSemanticTargetHandle,
   normalizeRecipeHandleId,
 } from "../handles";
+import { savedSourceName } from "../naming";
 import { readNodeWidth } from "../rf-node-dimensions";
 import {
   buildExpressionColumn,
@@ -49,6 +50,7 @@ import {
   validateUsedProviders,
 } from "./validate";
 import { isLikelyImageValue } from "../image-preview";
+import { unfinishedWork } from "../unfinished";
 
 function pushUniqueJson(
   label: string,
@@ -109,7 +111,6 @@ export function buildRecipePayload(
   const localProviderNames = new Set<string>();
   const modelProviders: Record<string, unknown>[] = [];
   const mcpProviders: Record<string, unknown>[] = [];
-  const modelConfigs: Record<string, unknown>[] = [];
   const toolConfigs: Record<string, unknown>[] = [];
   const modelProviderConfigs: ModelProviderConfig[] = [];
   const modelConfigConfigs: ModelConfig[] = [];
@@ -121,6 +122,7 @@ export function buildRecipePayload(
   const nameToConfig = new Map<string, NodeConfig>();
   const allNameToConfig = new Map<string, NodeConfig>();
   const firstSeed = pickFirstSeedConfig(configs);
+  const errorStarts: [NodeConfig, number][] = [];
 
   for (const config of Object.values(configs)) {
     if (config.kind === "seed") {
@@ -134,14 +136,16 @@ export function buildRecipePayload(
     if (!config) {
       continue;
     }
+    errorStarts.push([config, errors.length]);
     for (const error of getConfigErrors(config)) {
       errors.push(`${config.name}: ${error}`);
     }
     if (config.kind !== "seed") {
-      if (nameSet.has(config.name)) {
-        errors.push(`Duplicate node name: ${config.name}.`);
+      const name = config.name.trim();
+      if (nameSet.has(name)) {
+        errors.push(`Duplicate node name: ${name}.`);
       }
-      nameSet.add(config.name);
+      nameSet.add(name);
     }
 
     if (config.kind === "sampler") {
@@ -244,31 +248,64 @@ export function buildRecipePayload(
       }
       continue;
     }
-    modelConfigs.push(buildModelConfig(config, errors));
     modelConfigConfigs.push(config);
   }
+  const unfinished = new Set(
+    errorStarts
+      .filter(
+        ([, start], i) => (errorStarts[i + 1]?.[1] ?? errors.length) > start,
+      )
+      .map(([config]) => config),
+  );
 
   validateSubcategoryConfigs(configs, nameToConfig, errors);
   validateTimedeltaConfigs(configs, nameToConfig, errors);
   validateValidatorConfigs(configs, nameToConfig, errors);
   validateModelAliasLinks(modelAliases, modelConfigConfigs, errors);
   validateModelAliasKinds(configs, modelConfigConfigs, errors);
+  const defaultProvider = modelProviderConfigs[0]?.name ?? "";
   validateModelConfigProviders(
     modelConfigConfigs,
     modelAliases,
     modelProviderNames,
     localProviderNames,
     errors,
+    defaultProvider,
   );
-  validateUsedProviders(modelProviderConfigs, modelConfigConfigs, errors);
+  validateUsedProviders(
+    modelProviderConfigs,
+    modelConfigConfigs,
+    errors,
+    modelAliases,
+  );
+  const modelConfigs = modelConfigConfigs.map((config) => {
+    const start = errors.length;
+    const built = buildModelConfig(config, errors, {
+      local: localProviderNames.has(config.provider.trim() || defaultProvider),
+      used: modelAliases.has(config.name),
+    });
+    if (errors.length > start) {
+      unfinished.add(config);
+    }
+    return built;
+  });
   for (const toolAlias of llmToolAliasesUsed) {
     if (!toolConfigJsonByAlias.has(toolAlias)) {
       errors.push(`Tool alias ${toolAlias}: missing tool config.`);
     }
   }
 
+  const uiConfigs = firstSeed
+    ? {
+        ...configs,
+        [firstSeed.id]: {
+          ...firstSeed,
+          name: savedSourceName(Object.values(configs)),
+        },
+      }
+    : configs;
   const uiNodes = nodes.flatMap((node) => {
-    const config = configs[node.id];
+    const config = uiConfigs[node.id];
     if (!config) {
       return [];
     }
@@ -324,8 +361,8 @@ export function buildRecipePayload(
   });
 
   const uiEdges = edges.flatMap((edge) => {
-    const source = edge.source ? configs[edge.source] : null;
-    const target = edge.target ? configs[edge.target] : null;
+    const source = edge.source ? uiConfigs[edge.source] : null;
+    const target = edge.target ? uiConfigs[edge.target] : null;
     if (!(source && target)) {
       return [];
     }
@@ -397,15 +434,24 @@ export function buildRecipePayload(
       ];
     },
   );
+  const processorsStart = errors.length;
   const recipeProcessors = buildProcessors(processors, errors);
+  const processorsUnfinished = errors.length > processorsStart;
   const seedConfig = firstSeed ? buildSeedConfig(firstSeed, errors) : undefined;
+  if (firstSeed && !seedConfig) {
+    unfinished.add(firstSeed);
+  }
   const seedDropProcessor = firstSeed
     ? buildSeedDropProcessor(firstSeed, errors)
     : null;
   if (seedDropProcessor) {
     recipeProcessors.push(seedDropProcessor);
   }
-  const uiAdvancedOpenByNode = collectAdvancedOpenByNode(configs);
+  const uiAdvancedOpenByNode = collectAdvancedOpenByNode(uiConfigs);
+  const uiUnfinished = unfinishedWork(
+    [...unfinished],
+    processorsUnfinished ? processors : [],
+  );
 
   return {
     errors,
@@ -438,6 +484,7 @@ export function buildRecipePayload(
         nodes: uiNodes,
         edges: uiEdges,
         layout_direction: layoutDirection,
+        ...(uiUnfinished && { unfinished: uiUnfinished }),
         ...(uiAuxNodes.length > 0 && { aux_nodes: uiAuxNodes }),
         ...(firstSeed && { seed_source_type: firstSeed.seed_source_type }),
         ...(firstSeed && { seed_columns: firstSeed.seed_columns ?? [] }),

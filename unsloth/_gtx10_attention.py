@@ -1,0 +1,244 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""Float32 attention for GTX 10 chips, whose float16 maths is slow; cuBLAS already does matrix products in float32.
+
+Studio loads this file by path, so it imports nothing from the package.
+"""
+
+from __future__ import annotations
+
+import functools
+import logging
+import sys
+from typing import Any
+
+import torch
+import torch.nn.functional as F
+
+try:
+    from .out_of_memory import is_out_of_memory
+except ImportError:  # loaded by its path
+
+    def is_out_of_memory(error):
+        text = str(error)
+        return (
+            isinstance(error, torch.OutOfMemoryError)
+            or "ALLOC_FAILED" in text
+            or "out of memory" in text
+        )
+
+
+# GP102 to GP108. The P100 (6.0) and every card from 7.0 on are quick in float16.
+SLOW_HALF = (6, 1)
+SLICE_BYTES = 64 << 20
+# The backward takes more heads at once: with few of them its kernel leaves most of the chip idle.
+BACKWARD_SLICE_BYTES = 512 << 20
+_ATTR = "_unsloth_gtx10_attention"
+
+logger = logging.getLogger(__name__)
+
+
+@functools.lru_cache(maxsize = None)
+def _slow_half(index: int) -> bool:
+    return (
+        not getattr(torch.version, "hip", None)
+        and tuple(torch.cuda.get_device_capability(index)[:2]) == SLOW_HALF
+    )
+
+
+def _plain_cuda(tensors: tuple) -> bool:
+    return all(
+        isinstance(t, torch.Tensor) and t.device.type == "cuda" and not t.is_nested for t in tensors
+    )
+
+
+def _in_half(query: Any, key: Any, value: Any) -> bool:
+    tensors = (query, key, value)
+    if not _plain_cuda(tensors):
+        return False
+    if torch.is_autocast_enabled("cuda"):
+        if torch.get_autocast_dtype("cuda") != torch.float16:
+            return False
+        half = all(t.dtype in (torch.float16, torch.float32) for t in tensors)
+    else:
+        half = all(t.dtype == torch.float16 for t in tensors)
+    return half and _slow_half(query.device.index)
+
+
+def _parts(heads: int, one_head: int, limit: int) -> list:
+    step = max(1, limit // max(1, one_head))
+    return [slice(start, min(start + step, heads)) for start in range(0, heads, step)]
+
+
+def _one_head(query: Any, key: Any, value: Any, dim: int) -> int:
+    return 4 * (query.numel() + key.numel() + 2 * value.numel()) // max(1, query.shape[dim])
+
+
+class _Float32Attention(torch.autograd.Function):
+    """Keeps Q, K, V as they came and computes each part again in backward, so no float32 copy waits for it."""
+
+    @staticmethod
+    def forward(ctx, attend, parts, dim, query, key, value):
+        ctx.save_for_backward(query, key, value)
+        ctx.attend, ctx.parts, ctx.dim = attend, parts, dim
+        return _forward(attend, parts, dim, query, key, value)
+
+    @staticmethod
+    @torch.autograd.function.once_differentiable
+    def backward(ctx, grad):
+        inputs = ctx.saved_tensors
+        few, many = ctx.parts, ctx.parts
+        if few != [slice(None)]:
+            many = _parts(
+                inputs[0].shape[ctx.dim], _one_head(*inputs, ctx.dim), BACKWARD_SLICE_BYTES
+            )
+        try:
+            return (None, None, None, *_backward(ctx, many, inputs, grad))
+        except RuntimeError as error:
+            if len(many) >= len(few) or not is_out_of_memory(error):
+                raise
+        torch.cuda.empty_cache()
+        return (None, None, None, *_backward(ctx, few, inputs, grad))
+
+
+def _backward(ctx, parts, inputs, grad):
+    dim, needed = ctx.dim, ctx.needs_input_grad[3:]
+    grads = [torch.empty_like(t) if want else None for t, want in zip(inputs, needed)]
+    for part in parts:
+        at = (slice(None),) * dim + (part,)
+        wide = [t[at].detach().float().requires_grad_(w) for t, w in zip(inputs, needed)]
+        with torch.enable_grad(), torch.autocast("cuda", enabled = False):
+            out = ctx.attend(*wide, part)
+        found = torch.autograd.grad(out, [t for t in wide if t.requires_grad], grad[at].float())
+        for whole, piece in zip([g for g in grads if g is not None], found):
+            whole[at] = piece
+    return grads
+
+
+def _forward(attend, parts, dim, query, key, value):
+    out = None
+    with torch.no_grad(), torch.autocast("cuda", enabled = False):
+        for part in parts:
+            at = (slice(None),) * dim + (part,)
+            piece = attend(query[at].float(), key[at].float(), value[at].float(), part)
+            if len(parts) == 1:
+                return piece.to(torch.float16)
+            if out is None:
+                shape = list(piece.shape)
+                shape[dim] = query.shape[dim]
+                out = piece.new_empty(shape, dtype = torch.float16)
+            out[at] = piece
+    return out
+
+
+def in_float32(attend: Any, query: Any, key: Any, value: Any, dim: int, split: bool) -> Any:
+    heads, parts = query.shape[dim], [slice(None)]
+    if split and heads:
+        parts = _parts(heads, _one_head(query, key, value, dim), SLICE_BYTES)
+    if torch.is_grad_enabled() and any(t.requires_grad for t in (query, key, value)):
+        return _Float32Attention.apply(attend, parts, dim, query, key, value)
+    return _forward(attend, parts, dim, query, key, value)
+
+
+def wrap(stock: Any) -> Any:
+    @functools.wraps(stock)
+    def scaled_dot_product_attention(
+        query: Any,
+        key: Any,
+        value: Any,
+        attn_mask: Any = None,
+        dropout_p: float = 0.0,
+        is_causal: bool = False,
+        **kwargs: Any,
+    ) -> Any:
+        # By name: Studio's chunked VAE attention leaves a call with a positional dropout alone.
+        kwargs.update(attn_mask = attn_mask, dropout_p = dropout_p, is_causal = is_causal)
+        if torch.compiler.is_dynamo_compiling() or not _in_half(query, key, value):
+            return stock(query, key, value, **kwargs)
+        grad = torch.is_grad_enabled()
+        if grad and (dropout_p or (attn_mask is not None and attn_mask.requires_grad)):
+            # Computed again, dropout would drop other scores; a trained mask needs its own gradient.
+            if attn_mask is not None and attn_mask.is_floating_point():
+                kwargs["attn_mask"] = attn_mask.float()
+            with torch.autocast("cuda", enabled = False):
+                q, k, v = query.float(), key.float(), value.float()
+                return stock(q, k, v, **kwargs).to(torch.float16)
+        per_head = attn_mask is not None and attn_mask.dim() >= 3 and attn_mask.shape[-3] > 1
+
+        def attend(q, k, v, part):
+            few = attn_mask[..., part, :, :] if per_head else attn_mask
+            if few is not None and few.is_floating_point():
+                few = few.float()  # here, or every layer keeps a float32 copy until its backward
+            return stock(q, k, v, **{**kwargs, "attn_mask": few})
+
+        same = query.dim() == key.dim() == value.dim() == 4
+        split = same and query.shape[:2] == key.shape[:2] == value.shape[:2]
+        return in_float32(attend, query, key, value, 1 if same else 0, split)
+
+    setattr(scaled_dot_product_attention, _ATTR, True)
+    return scaled_dot_product_attention
+
+
+def wrap_xformers(stock: Any) -> Any:
+    @functools.wraps(stock)
+    def memory_efficient_attention(
+        query: Any,
+        key: Any,
+        value: Any,
+        attn_bias: Any = None,
+        p: float = 0.0,
+        *args: Any,
+        **kwargs: Any,
+    ) -> Any:
+        tensors = (query, key, value)
+        if (
+            torch.compiler.is_dynamo_compiling()
+            or p
+            or isinstance(attn_bias, torch.Tensor)
+            or not _plain_cuda(tensors)
+            or any(t.dtype != torch.float16 for t in tensors)
+            or not _slow_half(query.device.index)
+        ):
+            return stock(query, key, value, attn_bias, p, *args, **kwargs)
+
+        def attend(q, k, v, part):
+            return stock(q, k, v, attn_bias, p, *args, **kwargs)
+
+        split = query.dim() >= 4 and query.shape[2] == key.shape[2] == value.shape[2]
+        return in_float32(attend, query, key, value, 2 if split else 0, split)
+
+    setattr(memory_efficient_attention, _ATTR, True)
+    return memory_efficient_attention
+
+
+def _cards() -> list:
+    try:
+        if not torch.cuda.is_available():
+            return []
+        return [i for i in range(torch.cuda.device_count()) if _slow_half(i)]
+    except Exception:  # noqa: BLE001 - only a speed-up
+        logger.debug("the cards could not be read", exc_info = True)
+        return []
+
+
+def runs_in_half(query: Any) -> bool:
+    return query.dtype == torch.float16 and query.is_cuda and _slow_half(query.device.index)
+
+
+def xformers_for_these_cards(stock: Any) -> Any:
+    return wrap_xformers(stock) if stock is not None and _cards() else stock
+
+
+def attend_in_float32_on_gtx10(ordinal: int | None = None, log: Any = None) -> bool:
+    if getattr(F.scaled_dot_product_attention, _ATTR, False):
+        return True
+    cards = _cards()
+    if not cards or (ordinal is not None and int(ordinal) not in cards):
+        return False
+    F.scaled_dot_product_attention = wrap(F.scaled_dot_product_attention)
+    (log or logger).info(
+        "Attention runs in float32 on %s, which is slow at float16 maths",
+        torch.cuda.get_device_name(cards[0] if ordinal is None else int(ordinal)),
+    )
+    return True

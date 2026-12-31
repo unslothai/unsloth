@@ -91,6 +91,17 @@ def test_an_approved_read_of_a_named_file_grants_exactly_that_file(host, monkeyp
     assert record.os_isolation and f"approved_read:{sales}" in record.limitations
 
 
+def test_an_approved_document_grants_exactly_that_file(host, monkeypatch):
+    planned = _jailed(monkeypatch, host["workdir"])
+    report = os.path.join(host["data"], "report.pdf")
+    with open(report, "wb") as f:
+        f.write(b"%PDF-1.4")
+    code = f"import fitz\nprint(fitz.open({report!r})[0].get_text())"
+    assert tools._reaches_host_paths("python", code)
+    tools._python_exec(code, None, 60, _SESSION, host_access_approved = True)
+    assert _grants(planned) == [("auto", (report,), ())]
+
+
 def test_an_approved_write_to_a_new_file_grants_its_folder(host, monkeypatch):
     planned = _jailed(monkeypatch, host["workdir"])
     target = os.path.join(host["data"], "out.csv")
@@ -105,6 +116,26 @@ def test_an_approved_rm_of_a_host_file_grants_a_removable_target(host, monkeypat
     # Linux binds a file grant onto itself, which rm cannot unlink: the vetted folder is granted instead.
     expected = host["data"] if sys.platform.startswith("linux") else target
     assert _grants(planned) == [("auto", (), (expected,))]
+
+
+def test_an_approved_path_grants_exactly_that_file_through_a_function(host, monkeypatch):
+    planned = _jailed(monkeypatch, host["workdir"])
+    sales = os.path.join(host["data"], "sales.csv")
+    code = f"def show(name):\n    print(open(name).read())\nshow({sales!r})"
+    assert tools._reaches_host_paths("python", code)
+    tools._python_exec(code, None, 60, _SESSION, host_access_approved = True)
+    assert _grants(planned) == [("auto", (sales,), ())]
+
+
+def test_an_approved_write_in_a_function_grants_its_folder(host, monkeypatch):
+    planned = _jailed(monkeypatch, host["workdir"])
+    code = (
+        "import os\ndef by_year(folder):\n    for name in os.listdir(folder):\n"
+        "        os.makedirs(os.path.join(folder, '2020'), exist_ok = True)\n"
+        f"by_year({host['data']!r})"
+    )
+    tools._python_exec(code, None, 60, _SESSION, host_access_approved = True)
+    assert _grants(planned) == [("auto", (), (host["data"],))]
 
 
 @pytest.mark.parametrize("exists", [True, False])
@@ -184,7 +215,7 @@ def test_the_card_names_the_grants_only_when_the_os_sandbox_works(host, monkeypa
     sales = os.path.join(host["data"], "sales.csv")
     arguments = {"command": f"cat {sales}"}
     monkeypatch.setattr(os_sandbox, "cached_tool_capability", lambda tool: (True, "bubblewrap", ""))
-    assert sandbox_paths_for_card("terminal", arguments, _SESSION, "high") == {
+    assert sandbox_paths_for_card("terminal", arguments, _SESSION, "high").card() == {
         "read": [sales],
         "write": [],
     }
@@ -200,10 +231,9 @@ def test_the_windows_card_names_the_folder_mxc_grants_for_a_file(host, monkeypat
     sales = os.path.join(host["data"], "sales.csv")
     monkeypatch.setattr(os_sandbox, "cached_tool_capability", lambda tool: (True, "mxc", ""))
     monkeypatch.setattr(tools.sys, "platform", "win32")
-    assert sandbox_paths_for_card("terminal", {"command": f"cat {sales}"}, _SESSION, "high") == {
-        "read": [host["data"]],
-        "write": [],
-    }
+    approval = sandbox_paths_for_card("terminal", {"command": f"cat {sales}"}, _SESSION, "high")
+    assert approval.card() == {"read": [host["data"]], "write": []}
+    assert approval.grants() == ((sales,), (), ())
 
 
 def test_backends_never_receive_a_root_home_or_ancestor_grant(tmp_path, monkeypatch):
@@ -216,3 +246,119 @@ def test_backends_never_receive_a_root_home_or_ancestor_grant(tmp_path, monkeypa
     named = str(home / "Documents")
     kept = os_sandbox._never_broad_grants((os.sep, str(home), str(home.parent), named, "relative"))
     assert kept == (named,)
+
+
+def _card(monkeypatch, kind, text):
+    monkeypatch.setattr(os_sandbox, "cached_tool_capability", lambda tool: (True, "bubblewrap", ""))
+    return tools.approval_sandbox_paths(kind, {"code" if kind == "python" else "command": text})
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat {data}/sales.csv",
+        "  cat {data}/sales.csv\n",
+        "rm {data}/sales.csv",
+        "echo x > {data}/out.csv",
+        "cat {data}/*.csv",
+        "cat {data}/missing.csv",
+        "sort {data}/sales.csv -o {data}/sales.csv",
+    ],
+)
+def test_a_scoped_approval_runs_with_the_grants_a_plain_one_gets(host, monkeypatch, command):
+    planned = _jailed(monkeypatch, host["workdir"])
+    command = command.format(**host)
+    approval = _card(monkeypatch, "terminal", command)
+    tools._bash_exec(command, None, 60, _SESSION, host_access_approved = True)
+    tools._bash_exec(command, None, 60, _SESSION, host_access_approved = approval)
+    plain, scoped = _grants(planned)
+    assert plain == scoped
+
+
+def test_a_skill_script_keeps_its_approved_argument(host, monkeypatch):
+    planned = _jailed(monkeypatch, host["workdir"])
+    skill = os.path.join(host["workspace"], "skill")
+    os.mkdir(skill)
+    script = os.path.join(skill, "run.sh")
+    with open(script, "w") as stream:
+        stream.write("cat $1\n")
+    monkeypatch.setattr(os_sandbox, "trusted_tool_folder_roots", lambda: (skill,))
+    command = f"{script} {host['data']}/sales.csv"
+    assert tools._with_script_runner(command) == f"bash {command}"
+    approval = _card(monkeypatch, "terminal", command)
+    tools._bash_exec(command, None, 60, _SESSION, host_access_approved = approval)
+    assert os.path.join(host["data"], "sales.csv") in planned[0].approved_read_paths
+
+
+def test_a_file_saved_again_after_the_card_is_still_granted(host, monkeypatch):
+    planned = _jailed(monkeypatch, host["workdir"])
+    sales = os.path.join(host["data"], "sales.csv")
+    approval = _card(monkeypatch, "terminal", f"cat {sales}")
+    with open(sales + ".tmp", "w") as stream:
+        stream.write("a,b,c\n")
+    os.replace(sales + ".tmp", sales)
+    tools._bash_exec(f"cat {sales}", None, 60, _SESSION, host_access_approved = approval)
+    assert _grants(planned) == [("auto", (sales,), ())]
+
+
+@pytest.mark.parametrize("swap", ["file", "folder", "link"])
+def test_a_path_redirected_after_the_card_is_not_granted(host, monkeypatch, swap):
+    planned = _jailed(monkeypatch, host["workdir"])
+    private = os.path.join(host["workspace"], "private")
+    os.mkdir(private)
+    with open(os.path.join(private, "sales.csv"), "w") as stream:
+        stream.write("private\n")
+    sales = named = os.path.join(host["data"], "sales.csv")
+    if swap == "link":
+        named = os.path.join(host["data"], "latest.csv")
+        os.symlink(sales, named)
+    approval = _card(monkeypatch, "terminal", f"cat {named}")
+    assert approval.card() == {"read": [sales], "write": []}
+    if swap == "folder":
+        os.rename(host["data"], host["data"] + ".old")
+        os.symlink(private, host["data"])
+    else:
+        os.remove(named)
+        os.symlink(os.path.join(private, "sales.csv"), named)
+    tools._bash_exec(f"cat {named}", None, 60, _SESSION, host_access_approved = approval)
+    assert _grants(planned) == [("auto", (sales,) if swap == "link" else (), ())]
+
+
+def test_a_folder_replaced_by_a_file_after_the_card_is_not_granted(host, monkeypatch):
+    reports = os.path.join(host["data"], "reports")
+    os.mkdir(reports)
+    approval = _card(monkeypatch, "terminal", f"echo x > {reports}/out.csv")
+    assert approval.grants() == ((), (reports,), ())
+    os.rmdir(reports)
+    with open(reports, "w") as stream:
+        stream.write("x")
+    assert approval.grants() == ((), (), (reports,))
+
+
+@pytest.mark.parametrize("scoped", [True, False])
+@pytest.mark.parametrize("raises", [True, False])
+def test_only_a_card_that_promised_the_sandbox_stops_when_it_is_gone(
+    host, monkeypatch, scoped, raises
+):
+    sales = os.path.join(host["data"], "sales.csv")
+    call = ("terminal", f"cat {sales}")
+    approval = _card(monkeypatch, *call) if scoped else True
+    host["workdir"].mkdir()
+
+    def gone(plan):
+        if raises:
+            raise os_sandbox.SandboxUnavailableError("gone")
+        return tools._software_safeguards_launch(plan, "gone")
+
+    monkeypatch.setattr(os_sandbox, "prepare_tool_launch", gone)
+    plan = ToolLaunchPlan(
+        argv = ("true",), workdir = str(host["workdir"]), env = {}, execution_kind = "terminal"
+    )
+    if scoped:
+        with pytest.raises(os_sandbox.SandboxBuildError, match = "Call the tool again"):
+            tools._prepare_tool_launch(plan, host_access_approved = approval, host_paths = call)
+        monkeypatch.undo()
+        assert os_sandbox.cached_tool_isolation("terminal") is False
+    else:
+        prepared = tools._prepare_tool_launch(plan, host_access_approved = True, host_paths = call)
+        assert prepared.backend == "software-safeguards"

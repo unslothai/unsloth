@@ -94,6 +94,7 @@ def test_opt_in_admits_a_cpu_only_host_as_experimental(monkeypatch, store):
         "video_unsupported_message": None,
         "video_cpu_experimental": True,
         "video_cpu_opt_in_applicable": True,
+        "video_native_only": False,
     }
 
 

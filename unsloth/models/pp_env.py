@@ -26,6 +26,8 @@ __all__ = [
     "pp_for_inference",
     "pp_for_training",
     "pp_collective",
+    "pp_copy_saved_adapter",
+    "pp_push_adapter",
     "pp_save_adapter",
     "pp_trainer_refusals",
     "pp_trainer_setup",
@@ -149,7 +151,7 @@ def pipeline_parallel_env_apply(model, layout):
     if layout.dp > 1 and not layout.fsdp2:
         from .tp_env import _broadcast_trainable
 
-        dp_mesh = layout.dp_mesh
+        dp_mesh = layout.data_mesh
         _broadcast_trainable(model, dp_mesh)  # DDP's start: dp rank 0's adapter on every replica
         stage.ddp_mesh = dp_mesh
         from .ep_native import ep_env_apply, ep_env_size
@@ -161,7 +163,43 @@ def pipeline_parallel_env_apply(model, layout):
             split = [None] * dist.get_world_size()
             dist.all_gather_object(split, stage.expert_parallel > 1)
             stage.shared_experts = any(split)
+    if layout.cp > 1:
+        _attach_context_parallel(stage, layout)
     return stage
+
+
+def _attach_context_parallel(stage, layout):
+    import torch.distributed as dist
+
+    from ..context_parallel import (
+        ContextParallelManager,
+        _check_cp_model,
+        resolve_cp_backend,
+    )
+    from ..nccl_env import apply_ulysses_graph_register_env
+    from .tp_env import _broadcast_trainable
+
+    backend = resolve_cp_backend(layout.cp_backend or "auto", layout.cp, stage.model, tp = layout.tp)
+    if backend != "ulysses" or layout.fsdp2:
+        raise NotImplementedError(
+            f"Unsloth: {layout.env_vars}: context parallel inside pipeline stages runs the ulysses backend with "
+            f"replicated data parallel ranks (UNSLOTH_FSDP2=0).{_hint()}"
+        )
+    error = None
+    try:
+        _check_cp_model(stage.model, layout.cp, backend, tp = layout.tp, stage = True)
+    except NotImplementedError as exc:
+        error = str(exc)
+    # One stage may hold a layer the others do not: every rank stops, or none.
+    errors = [None] * dist.get_world_size()
+    dist.all_gather_object(errors, error)
+    for error in filter(None, errors):
+        raise NotImplementedError(error)
+    apply_ulysses_graph_register_env(ulysses = True)
+    manager = ContextParallelManager(layout.cp, backend, layout = layout)
+    manager.attach_attention_hooks(stage.model)
+    _broadcast_trainable(stage.model, layout.cp_mesh)
+    stage.cp, stage.sync_mesh, stage.ctx.shards = manager, layout.dp_mesh, manager.group
 
 
 @functools.lru_cache(maxsize = None)
@@ -632,6 +670,34 @@ def pp_save_adapter(
     return None
 
 
+def pp_push_adapter(model, push, options):
+    """Collective: every rank calls it; agreeing the folder keeps a rank without room from hanging the gather."""
+    import tempfile
+
+    from . import tp_replica
+    from .tp_native import _agree_write
+
+    stage = _stage_of(model)
+    with _agree_write(tempfile.TemporaryDirectory) as directory:
+        pp_save_adapter(model, (directory,), options)
+        stage._saved_adapter = directory
+        try:
+            key = tp_replica._key("pp_save")
+            return tp_replica._on_rank0(key, "push_to_hub", push, model)
+        finally:
+            stage._saved_adapter = None
+
+
+def pp_copy_saved_adapter(model, directory):
+    saved = getattr(_stage_of(model), "_saved_adapter", None)
+    if saved is None:
+        return False
+    import shutil
+
+    shutil.copytree(saved, directory, dirs_exist_ok = True)
+    return True
+
+
 def pp_saves_whole(model):
     stage = _stage_of(model)
     return stage is not None and stage.dp_mesh is None and stage.full_finetuning
@@ -821,9 +887,7 @@ def _driver_blocker(layout, model):
             parts = _find_parts(model)
         except Exception:
             return None  # the split says what it cannot find
-        if parts.adapter is not None or callable(
-            getattr(type(parts.decoder), "pipeline_stage_forward", None)
-        ):
+        if parts.adapter is not None:
             return f"{type(parts.inner).__name__} (its stages run through a forward of their own)"
     return None
 
@@ -896,6 +960,7 @@ def pp_trainer_refusals(
             trainer_cls, args, layout, model, train_dataset, eval_dataset
         )
     _refuse_uncarried_router_aux_at_init(trainer_cls, args, model)
+    _refuse_reentrant_router_aux_at_init(trainer_cls, args, model)
     _refuse_unmatched_lr_groups(args, model, layout)
 
 
@@ -903,7 +968,7 @@ def _refuse_uncarried_router_aux_at_init(trainer_cls, args, model):
     """TRL >= 1.x sets the router aux loss later in __init__, so the stage forward re-checks."""
     if not isinstance(model, nn.Module):
         return
-    from ..parallel_capabilities import _trainer_kind
+    from ..parallel_capabilities import RL_TRAINERS, _trainer_kind
     from .pp_native import (
         _router_aux_coef_of,
         _text_config,
@@ -921,7 +986,7 @@ def _refuse_uncarried_router_aux_at_init(trainer_cls, args, model):
     on = bool(getattr(text, "output_router_logits", False))
     trl = (
         args is not None
-        and _trainer_kind(trainer_cls) in ("sft", "dpo", "grpo", "other_rl")
+        and _trainer_kind(trainer_cls) in ("sft", *RL_TRAINERS)
         and hasattr(args, "router_aux_loss_coef")
         and hasattr(text, "router_aux_loss_coef")
     )
@@ -947,7 +1012,7 @@ def _refuse_uncarried_router_aux_at_init(trainer_cls, args, model):
 
 def _router_aux_coef_at_init(trainer_cls, args, model):
     """TRL rewrites the router aux config in its __init__, after this check, from args.router_aux_loss_coef."""
-    from ..parallel_capabilities import _trainer_kind
+    from ..parallel_capabilities import RL_TRAINERS, _trainer_kind
     from .pp_native import _PP_MOE_AUX_FAMILIES
 
     if not isinstance(model, nn.Module):
@@ -960,7 +1025,7 @@ def _router_aux_coef_at_init(trainer_cls, args, model):
     coef = getattr(owner, "router_aux_loss_coef", getattr(text, "router_aux_loss_coef", 0)) or 0
     on = bool(getattr(text, "output_router_logits", False))
     if (
-        _trainer_kind(trainer_cls) in ("sft", "dpo", "grpo", "other_rl")
+        _trainer_kind(trainer_cls) in ("sft", *RL_TRAINERS)
         and args is not None
         and hasattr(args, "router_aux_loss_coef")
         and hasattr(text, "router_aux_loss_coef")
@@ -1048,6 +1113,21 @@ def _refuse_split_router_aux_at_init(
         )
         if m > 1 and train and not whole:
             raise NotImplementedError(_split_router_aux_message(layout.env_vars, m))
+
+
+def _refuse_reentrant_router_aux_at_init(trainer_cls, args, model):
+    """The Trainer turns checkpointing on in train(), after the split's own check."""
+    options = getattr(args, "gradient_checkpointing_kwargs", None) or {}
+    if (
+        not getattr(args, "gradient_checkpointing", False)
+        or options.get("use_reentrant") is not True
+        or getattr(args, "_unsloth_pinned_reentrant", False)  # undone after init (models/rl.py)
+        or not _router_aux_coef_at_init(trainer_cls, args, model)
+    ):
+        return
+    from .pp_native import _REENTRANT_ROUTER_AUX
+
+    raise ValueError(_REENTRANT_ROUTER_AUX)
 
 
 def _dp_info(stage):
@@ -1218,8 +1298,11 @@ def _first_stage_batch(stage, input_ids, labels, extra, count):
     if getattr(stage, "num_stages", 1) <= 1 or not dist.is_available() or not dist.is_initialized():
         return input_ids, labels, extra, count
     tp_mesh = getattr(stage, "tp_mesh", None)
-    if tp_mesh is not None and tp_mesh.size() > 1:
-        group = tp_mesh.get_group()
+    cp = getattr(stage, "cp", None)
+    for mesh in (tp_mesh, None if cp is None else cp.mesh):
+        if mesh is None or mesh.size() <= 1:
+            continue
+        group = mesh.get_group()
         src = dist.get_process_group_ranks(group)[0]
         input_ids, labels, extra, count = _broadcast_batch(
             stage, src, group, input_ids, labels, extra, count
@@ -1343,22 +1426,25 @@ def _set_router_aux_request(stage, value):
 
 
 def _apply_trainer_aux_coef(trainer, stage):
-    """TRL >= 1.18 does not write the coef into the config; undo with _restore_trainer_aux_coef after the step."""
-    config = getattr(getattr(getattr(stage, "ctx", None), "moe", None), "config", None)
+    """TRL >= 1.18 does not write the coef into the model; Qwen3's CausalLM has its own copy. Undo after the step."""
+    moe = getattr(getattr(stage, "ctx", None), "moe", None)
     coef = getattr(trainer, "router_aux_loss_coef", None)
-    if coef is None or config is None or not hasattr(config, "router_aux_loss_coef"):
+    if coef is None or moe is None:
         return None
-    old = config.router_aux_loss_coef
-    if old == coef:
-        return None
-    config.router_aux_loss_coef = coef
-    return (config, old)
+    places = (getattr(moe, "config", None), getattr(moe, "owner", None))
+    old = [
+        (place, place.router_aux_loss_coef)
+        for place in places
+        if hasattr(place, "router_aux_loss_coef") and place.router_aux_loss_coef != coef
+    ]
+    for place, _ in old:
+        place.router_aux_loss_coef = coef
+    return old
 
 
 def _restore_trainer_aux_coef(applied):
-    if applied is not None:
-        config, old = applied
-        config.router_aux_loss_coef = old
+    for place, old in applied or ():
+        place.router_aux_loss_coef = old
 
 
 _FOLD = "_unsloth_pp_fold"
@@ -1717,7 +1803,8 @@ def _packs_documents(stage):
     cached = stage.__dict__.get("_unsloth_pp_packs")
     if cached is None:
         try:
-            cached = bool(_attention_keeps_documents(stage))
+            # Under cp documents stay rows of their own: the schedule does not carry the lengths to split packed rows.
+            cached = stage.cp is None and bool(_attention_keeps_documents(stage))
         except Exception:
             cached = False
         import torch.distributed as dist
@@ -2495,8 +2582,9 @@ def pp_trainer_setup(trainer):
     accelerator.__dict__["_unsloth_pp_stage"] = stage
     accelerator.__dict__["gather"] = _dp_gather(accelerator, stage)
     accelerator.__dict__["clip_grad_norm_"] = _pp_clip(accelerator, stage)
-    if stage.ddp_mesh is not None and accelerator.__dict__.get(_DP_SYNC) is None:
-        accelerator.__dict__[_DP_SYNC] = {"mesh": stage.ddp_mesh, "synced": False}
+    sync_mesh = stage.ddp_mesh if stage.sync_mesh is None else stage.sync_mesh
+    if sync_mesh is not None and accelerator.__dict__.get(_DP_SYNC) is None:
+        accelerator.__dict__[_DP_SYNC] = {"mesh": sync_mesh, "synced": False}
         if stage.expert_parallel > 1:
             from .ep_native import _reset_keep_state
 
@@ -2524,7 +2612,8 @@ def pp_trainer_setup(trainer):
     from .tp_native import _SCALE_DIVISOR
 
     # Read by _utils._parallel_forced_scaler.
-    accelerator.__dict__[_SCALE_DIVISOR] = dp
+    divisor = dp if stage.sync_mesh is None else stage.sync_mesh.size()
+    accelerator.__dict__[_SCALE_DIVISOR] = divisor
     try:
         scaled = _scaler_for_native(trainer)
     except Exception:
@@ -2534,8 +2623,8 @@ def pp_trainer_setup(trainer):
         user = handler.to_kwargs() if handler is not None and hasattr(handler, "to_kwargs") else {}
         if "init_scale" not in user:
             accelerator.scaler._init_scale = (
-                2.0**16 / dp
-            )  # the loss scale grows with dp, never with pp
+                2.0**16 / divisor
+            )  # the loss scale grows with dp and cp, never with pp
     if stage.parts.tied and not trainer.__dict__.get("_unsloth_pp_tied_hooked"):
         make_optimizer = trainer.create_optimizer
 
@@ -2559,6 +2648,9 @@ def pp_trainer_setup(trainer):
     if sync is not None:
         _add_dp_sync(trainer, sync)
     needs = driver_reason(type(trainer), trainer.args, getattr(trainer, "compute_loss_func", None))
+    if needs is None and getattr(trainer, "model_accepts_loss_kwargs", True) is False:
+        # The model's forward takes no token count; the last stage does, so count accumulated batches by tokens.
+        trainer.model_accepts_loss_kwargs = True
     if needs is not None:
         from .pp_driver import install
         install(trainer, stage)

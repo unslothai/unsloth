@@ -128,7 +128,7 @@ async function savedEdit(wasOn: boolean, useOauth: boolean): Promise<Record<stri
     clientId: "", clientSecret: "", callbackHost: "127.0.0.1",
     updateMcpServer: async (_id: string, edit: Record<string, unknown>) => { sent = edit; },
     changedImageMappings: ignore, onSaved: ignore, setSaving: ignore, setError: ignore,
-    errorText: String,
+    errorText: String, closed: { current: false },
   };
   await new Function(...Object.keys(scope), `${save}\nreturn save(false);`)(...Object.values(scope));
   return sent;
@@ -194,7 +194,7 @@ test("servers added or switched on from a chat join that chat's apps", () => {
   assert.match(MCP_COMPOSER_BUTTON, /openAppsPage\(serverId \? \{ serverId, signIn, chatEpoch \} : \{ add: true, chatEpoch \}\)/);
   assert.match(MCP_COMPOSER_BUTTON, /openAppsPage\(\{ entryId, chatEpoch \}\)/);
   const page = readSrc("features/connectors/connectors-page.tsx");
-  assert.equal(page.match(/void addMcpServersToChat\(\[[a-z_.]+\], chatEpoch\)/g)?.length, 10);
+  assert.equal(page.match(/void addMcpServersToChat\(\[[a-z_.]+\], chatEpoch\)/g)?.length, 9);
   assert.doesNotMatch(readSrc("components/assistant-ui/tool-fallback.tsx"), /chatEpoch/);
 });
 
@@ -629,7 +629,7 @@ test("Unsloth Studio is the first preset, any loopback port, and never a custom 
 
 test("an older Decision API settings response cannot replace a newer one", () => {
   const refresh = MCP_COMPOSER_BUTTON.match(
-    /const refresh = useCallback\(([\s\S]*?)\n    \},\n    \[threadId, projectId\],\n  \);/,
+    /const refresh = useCallback\(([\s\S]*?)\n    \},\n    \[threadId, projectId, projectApps\],\n  \);/,
   )?.[1];
   assert.ok(refresh);
   const settingsRequest = refresh.match(

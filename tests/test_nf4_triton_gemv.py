@@ -356,6 +356,7 @@ def test_empty_decode_batch_keeps_the_matmul_path(monkeypatch):
 
 def test_larger_decode_batches_still_dequantize(monkeypatch):
     utils = _utils_with_kernels()
+    _without_one_launch(utils, monkeypatch)
     proj = _linear4bit(1024, 4096)
     X = torch.randn(utils._GEMV_MAX_ROWS + 1, 1, 4096, dtype = torch.bfloat16, device = "cuda")
     calls = []
@@ -460,6 +461,10 @@ def test_small_and_odd_k_tiles_match_fp32(shape, dtype, rows, kernel):
     assert _rel_err(out.view(rows, n), ref) < TOL[dtype]
 
 
+def _without_one_launch(utils, monkeypatch):
+    monkeypatch.setattr(utils, "_nf4_lora_linear", None)
+
+
 def _bnb_gemm_utils():
     from unsloth.kernels import utils
     if not hasattr(torch.ops.bitsandbytes, "gemm_4bit") or torch.version.hip:
@@ -470,6 +475,7 @@ def _bnb_gemm_utils():
 @pytest.mark.parametrize("bsz", [4, 5, 8, 16])
 def test_decode_rows_above_the_gemv_cap_use_the_bnb_gemm(bsz, monkeypatch):
     utils = _bnb_gemm_utils()
+    _without_one_launch(utils, monkeypatch)
     proj = _linear4bit(1024, 4096, dtype = torch.float16)
     X = torch.randn(bsz, 1, 4096, dtype = torch.float16, device = "cuda")
     ref = (
@@ -512,6 +518,7 @@ def test_decode_rows_above_the_gemv_cap_use_the_bnb_gemm(bsz, monkeypatch):
 )
 def test_the_bnb_gemm_is_skipped_where_it_does_not_apply(case, monkeypatch):
     utils = _bnb_gemm_utils()
+    _without_one_launch(utils, monkeypatch)
     bsz = utils._BNB_GEMM_4BIT_MAX_ROWS + 1 if case == "too_many_rows" else 8
     dtype = torch.bfloat16 if case == "bf16" else torch.float16
     proj = _linear4bit(1024, 4096, dtype = dtype)
@@ -655,7 +662,8 @@ def test_the_bnb_gemm_runs_only_on_listed_archs_unless_forced(env, monkeypatch):
     ],
 )
 def test_eager_gemv_gate_per_platform(monkeypatch, hip, triton_version, env, eager):
-    monkeypatch.setattr(torch.version, "hip", hip)
+    # Patching torch.version.hip alone leaves a ROCm build's version string.
+    monkeypatch.setattr(nf4_gemv, "is_rocm_torch", lambda torch_mod = None: hip is not None)
     monkeypatch.setattr(nf4_gemv, "_TRITON_VERSION", triton_version)
     if env is None:
         monkeypatch.delenv("UNSLOTH_TRITON_GEMV_EAGER", raising = False)

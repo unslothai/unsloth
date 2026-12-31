@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import os
 import functools
@@ -10,7 +11,7 @@ import re as _re
 import threading as _threading
 from dataclasses import dataclass
 from collections.abc import Sequence
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 from .diffusion_load_stop import raise_if_load_stopped
 from .diffusion_nvfp4_flag import nvfp4_blocked
@@ -798,6 +799,18 @@ def with_declared_safetensors_twins(
 
 
 _LOCAL_FILES_ONLY = contextvars.ContextVar("unsloth_prequant_local_files_only", default = False)
+_DOWNLOAD_FOLLOWS = contextvars.ContextVar("unsloth_prequant_download_follows", default = False)
+
+
+@contextlib.contextmanager
+def download_follows() -> Iterator[None]:
+    token = _DOWNLOAD_FOLLOWS.set(True)
+    try:
+        yield
+    finally:
+        _DOWNLOAD_FOLLOWS.reset(token)
+
+
 _LOAD_HF_TOKEN: contextvars.ContextVar = contextvars.ContextVar(
     "unsloth_prequant_hf_token", default = None
 )
@@ -2001,6 +2014,11 @@ def hosted_prequant_refusal(
                 header, exists = read_hub_checkpoint_header(
                     source.location, candidate, token = hf_token
                 )
+                if _DOWNLOAD_FOLLOWS.get() and exists is None:
+                    # Left unknown, the whole file is fetched first and refused after.
+                    header, exists = read_hub_checkpoint_header(
+                        source.location, candidate, token = hf_token, insist = True
+                    )
                 if exists is False:
                     continue
                 answered = exists is not None
@@ -2156,11 +2174,13 @@ def cached_prequant_stands_in(repo_id: str) -> bool:
     local_only = _LOCAL_FILES_ONLY.set(True)
     try:
         from .diffusion_families import detect_family, family_prequant_repo
+        from .diffusion_rocm_hosted_int8 import list_native_read_scope
 
         fam = detect_family(repo_id)
-        if fam is None:
-            return False
         live = next((root for root in _twin_cache_roots(None) if root), None)
+        if fam is None:
+            from .video_denoiser_prequant import cached_denoisers_stand_in
+            return cached_denoisers_stand_in(repo_id, cache_dir = live)
         schemes = dict.fromkeys(
             [scheme for scheme, _repo in getattr(fam, "prequant_repos", ())]
             + [scheme for _base, scheme, _repo in getattr(fam, "prequant_variant_repos", ())]
@@ -2171,23 +2191,88 @@ def cached_prequant_stands_in(repo_id: str) -> bool:
                 family_prequant_repo(fam, scheme, base_repo = repo_id), (live, None)
             ):
                 continue
-            src = usable_prequant_source(
-                fam, scheme, base_repo = repo_id, local_files_only = True, cache_dir = live
-            )
-            # A declared name passes usable_prequant_source uncached, so prove the file is on disk.
-            if (
-                src is not None
-                and src.kind == "repo"
-                and cached_checkpoint_path(
-                    src, cache_dir = live, names = candidate_filenames_of(src), online = False
+            with list_native_read_scope(fam, scheme):
+                src = usable_prequant_source(
+                    fam, scheme, base_repo = repo_id, local_files_only = True, cache_dir = live
                 )
-            ):
-                return True
+                # A declared name passes usable_prequant_source uncached, so prove the file is on disk.
+                if (
+                    src is not None
+                    and src.kind == "repo"
+                    and cached_checkpoint_path(
+                        src, cache_dir = live, names = candidate_filenames_of(src), online = False
+                    )
+                ):
+                    return True
     except Exception:  # noqa: BLE001 - a failed probe keeps the snapshot partial
         return False
     finally:
         _LOCAL_FILES_ONLY.reset(local_only)
     return False
+
+
+def cached_hosted_files_are_the_model(repo_id: str, snapshot: Any) -> bool:
+    """Whether a load by this name finds every weight on disk: the denoiser in its FP8 / INT8 repo, the rest there or
+    in ``snapshot``."""
+    if not cached_prequant_stands_in(repo_id):
+        return False
+    local_only = _LOCAL_FILES_ONLY.set(True)
+    try:
+        return _other_weights_cached(repo_id, snapshot)
+    except Exception:  # noqa: BLE001 - a failed probe keeps the snapshot partial
+        return False
+    finally:
+        _LOCAL_FILES_ONLY.reset(local_only)
+
+
+_DENOISER_COMPONENTS = ("transformer", "transformer_2", "unet")
+
+
+def _other_weights_cached(repo_id: str, snapshot: Any) -> bool:
+    import json
+    from pathlib import Path
+
+    from .diffusion_families import detect_family
+    from .diffusion_hidream import HIDREAM_LLAMA_REPO
+    from .diffusion_hosted_vae import hosted_vae_enabled, hosted_vae_source
+    from .diffusion_te_prequant import (
+        _dense_component_cached,
+        _local_te_path,
+        hosted_text_encoder_cached,
+    )
+    from .media_locality import _component_present
+    from .video_families import detect_video_family
+
+    index = Path(snapshot) / "model_index.json"
+    if not index.is_file():
+        # Modular manifests name components in other repos: only the denoiser is judged.
+        return True
+    fam = detect_family(repo_id) or detect_video_family(repo_id)
+    for name, entry in json.loads(index.read_text(encoding = "utf-8-sig")).items():
+        if not isinstance(entry, list) or len(entry) != 2 or not entry[1]:
+            continue
+        if name in _DENOISER_COMPONENTS or not ("encoder" in name or "vae" in name):
+            continue
+        if _component_present(Path(snapshot) / name):
+            continue
+        if name == "vae":
+            source = hosted_vae_source(fam, repo_id) if hosted_vae_enabled() else None
+            if source is not None and _local_te_path(*source) is not None:
+                continue
+        elif hosted_text_encoder_cached(fam, repo_id, name):
+            continue
+        elif name == "text_encoder" and getattr(fam, "name", None) == "ltx-2.5":
+            from .video_ltx25 import LTX25_TE_HOSTED_FILE, LTX25_TE_HOSTED_REPO
+            if _local_te_path(LTX25_TE_HOSTED_REPO, LTX25_TE_HOSTED_FILE) is not None:
+                continue
+        if name == "text_encoder_4":
+            # HiDream names it but takes it from the Llama repository.
+            if not _dense_component_cached(HIDREAM_LLAMA_REPO, ""):
+                return False
+            continue
+        if not _dense_component_cached(repo_id, name, twins = True):
+            return False
+    return True
 
 
 def cached_checkpoint_path(
@@ -2397,18 +2482,19 @@ def load_prequantized_transformer(
             return None
 
         if source.kind == "repo":
-            refusal = hosted_prequant_refusal(
-                source,
-                scheme,
-                base = base,
-                min_features = min_features,
-                fast_accum = fast_accum,
-                component = component,
-                hf_token = hf_token,
-                cache_dir = cache_dir,
-                local_files_only = local_files_only,
-                logger = logger,
-            )
+            with download_follows():
+                refusal = hosted_prequant_refusal(
+                    source,
+                    scheme,
+                    base = base,
+                    min_features = min_features,
+                    fast_accum = fast_accum,
+                    component = component,
+                    hf_token = hf_token,
+                    cache_dir = cache_dir,
+                    local_files_only = local_files_only,
+                    logger = logger,
+                )
             if refusal is not None:
                 _LAST_FAILURE.text = _ABS_PATH.sub("", f"ValueError: {refusal}")[:300]
                 return None
@@ -2597,8 +2683,24 @@ def load_prequantized_transformer(
             apply_zero_row_guard,
             quantize_runtime_leftovers,
             quantize_streamed_weight_only,
+            modulation_stays_in_file,
+            MODULATION_IN_FILE_ATTR,
         )
 
+        in_file = False
+        try:
+            in_file = modulation_stays_in_file(
+                transformer,
+                scheme,
+                metadata.get("family") or family,
+                metadata.get("exclude_name_tokens"),
+                min_features = int(metadata.get("min_features") or min_features or 512),
+                logger = logger,
+            )
+        except MemoryError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - uncounted: the load goes on as before
+            _warn(logger, f"{scheme}:RAM check", exc)
         # Must run before padding, which reparents Linears.
         try:
             quantize_runtime_leftovers(
@@ -2613,14 +2715,21 @@ def load_prequantized_transformer(
         except Exception as exc:  # noqa: BLE001 - optimisation only
             raise_if_load_stopped()
             _warn(logger, f"{scheme}:runtime leftovers", exc)
-        quantize_streamed_weight_only(
-            transformer,
-            scheme,
-            metadata.get("family") or family,
-            min_features = int(metadata.get("min_features") or min_features or 512),
-            device = device,
-            logger = logger,
-        )
+        if in_file:
+            setattr(transformer, MODULATION_IN_FILE_ATTR, True)
+            if logger is not None:
+                logger.info(
+                    "diffusion.prequant: the modulation layers stay in the file, RAM is short"
+                )
+        else:
+            quantize_streamed_weight_only(
+                transformer,
+                scheme,
+                metadata.get("family") or family,
+                min_features = int(metadata.get("min_features") or min_features or 512),
+                device = device,
+                logger = logger,
+            )
 
         apply_small_m_padding(transformer, scheme, metadata.get("family"), logger = logger)
         apply_zero_row_guard(transformer, scheme, metadata.get("family"), logger = logger)

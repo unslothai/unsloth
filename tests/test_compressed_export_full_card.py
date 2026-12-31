@@ -151,9 +151,12 @@ def test_a_card_that_fills_up_later(tmp_path, monkeypatch, capsys):
     error = _memory_error()
     assert _run(monkeypatch, tmp_path, "--or-cpu", error = error)[1] == child.NO_ROOM_ON_THE_CARD
     assert capsys.readouterr().out.count("\n") == 1
+    told = tmp_path / "error.txt"
+    monkeypatch.setenv("UNSLOTH_EXPORT_ERROR_FILE", str(told))
     for flags, text in (((), "too little free RAM"), (("--needs-calibration",), "nvfp4a16")):
         with pytest.raises(ValueError):
             _run(monkeypatch, tmp_path, *flags, error = error)
+        assert "the card ran out of memory" in told.read_text() and text in told.read_text()
         assert text in capsys.readouterr().out
     with pytest.raises(KeyError):
         _run(monkeypatch, tmp_path, "--or-cpu", error = KeyError("weight"))

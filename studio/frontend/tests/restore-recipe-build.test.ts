@@ -4,7 +4,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { pickRunsRecipe, recipeModelReloadNote, recipeModelToReload } from "../src/lib/recipe-precision.ts";
+import {
+  type RestoredPrecision,
+  pickRunsRecipe,
+  precisionBeforeRestore,
+  precisionForLoad,
+  recipeModelReloadNote,
+  recipeModelToReload,
+  restorePrecision,
+} from "../src/lib/recipe-precision.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 function restoreBody(page: string, end: string): string {
@@ -42,10 +50,9 @@ test("another GGUF file or build kind of the resident repo is still named", () =
 test("Images Restore puts back Precision and Text encoder precision, and names a different model", () => {
   const body = restoreBody("features/images/images-page.tsx", "// Like dropping an image on ComfyUI");
   assert.match(body, /if \(via === "restore" && image\.model_kind !== "connection"\) \{/);
-  assert.match(body, /clipPrecisionSelection\(image\.transformer_quant, image\.model_kind\)/);
-  assert.match(body, /setTransformerQuant\(precision\)/);
-  assert.match(body, /clipTextEncoderPrecisionSelection\(image\.text_encoder_quant, image\.model_kind\)/);
-  assert.match(body, /setTextEncoderQuant\(encoderPrecision\)/);
+  assert.match(body, /showPrecisionOf\(image, \{/);
+  assert.match(body, /transformerQuant: mlx \? null : clipPrecisionSelection\(image\.transformer_quant, image\.model_kind\)/);
+  assert.match(body, /textEncoderQuant: mlx \? null : clipTextEncoderPrecisionSelection\(image\.text_encoder_quant, image\.model_kind\)/);
   assert.match(body, /recipeModelToReload\(image, status, ggufQuantLabel\)/);
   assert.doesNotMatch(body, /handleModelSelect|loadModel\(/);
 });
@@ -83,4 +90,38 @@ test("a pick is matched to the recipe by repo, file and folder", () => {
   assert.ok(pickRunsRecipe({ ...dev, model: "/cache/snap" }, "Lightricks/LTX-2.3/ltx-2.3-22b-dev.safetensors", null, "/cache/snap"));
   // Recorded before builds were.
   assert.ok(pickRunsRecipe({ model: "org/model-GGUF" }, "org/model-GGUF", "model-Q4_K_M.gguf"));
+});
+
+type Restored = RestoredPrecision<string, string>;
+const AUTO = { transformerQuant: "auto", textEncoderQuant: "auto" };
+const OFF = { transformerQuant: "none", textEncoderQuant: "none" };
+const FP8 = { transformerQuant: "fp8", textEncoderQuant: "fp8" };
+const recipe = { model: "org/a-GGUF", model_kind: "gguf", gguf_filename: "a-Q4_K_M.gguf" };
+
+test("a restored precision is used for the recipe's model and no other", () => {
+  const restored: Restored = { recipe, set: OFF, before: AUTO };
+  assert.equal(precisionForLoad(OFF, restored, "org/a-GGUF", "a-Q4_K_M.gguf"), OFF);
+  assert.equal(precisionForLoad(OFF, restored, "/cache/snap", "a-Q4_K_M.gguf", "org/a-GGUF"), OFF);
+  assert.deepEqual(precisionForLoad(OFF, restored, "org/a-GGUF", "a-Q8_0.gguf"), AUTO);
+  assert.deepEqual(precisionForLoad(OFF, restored, "org/b"), AUTO);
+  assert.equal(precisionForLoad(OFF, null, "org/b"), OFF);
+});
+
+test("a precision the user chose before or after the restore is kept", () => {
+  const restored: Restored = { recipe, set: OFF, before: FP8 };
+  assert.deepEqual(precisionForLoad(OFF, restored, "org/b"), FP8);
+  assert.deepEqual(precisionForLoad({ ...OFF, transformerQuant: "int8" }, restored, "org/b"), { transformerQuant: "int8", textEncoderQuant: "fp8" });
+});
+
+test("two restores in a row go back to the choice from before the first one", () => {
+  const none = { transformerQuant: null, textEncoderQuant: null };
+  const first = restorePrecision(recipe, OFF, AUTO, null);
+  assert.deepEqual([first.set, first.before], [OFF, AUTO]);
+  const second = restorePrecision({ model: "org/b" }, FP8, first.set, first);
+  assert.deepEqual([second.set, second.before], [FP8, AUTO]);
+  assert.deepEqual(precisionBeforeRestore(second.set, second), AUTO);
+  const old = restorePrecision({ model: "org/c" }, none, first.set, first);
+  assert.deepEqual([old.set, old.before], [AUTO, AUTO]);
+  const partial = restorePrecision({ model: "org/c" }, { ...none, textEncoderQuant: "none" }, AUTO, null);
+  assert.deepEqual(partial.set, { transformerQuant: "auto", textEncoderQuant: "none" });
 });

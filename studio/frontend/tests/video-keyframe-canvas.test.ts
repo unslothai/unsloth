@@ -11,8 +11,11 @@ import {
   keyframeSelectsMatchSource,
   keyframeSupport,
   matchedCanvas,
+  matchedCanvasAtSize,
   nearestPresetCanvas,
+  pictureShapeRefused,
   requestCanvas,
+  stretchFactor,
 } from "../src/features/video/keyframe-canvas.ts";
 
 const h3: VideoGenerationDefaults = {
@@ -139,6 +142,51 @@ test("snapping never leaves the pixel cap, and matches the backend at its edges"
   }
 });
 
+const h3Page: VideoGenerationDefaults = {
+  ...h3,
+  keyframe_keeps_canvas: true,
+  keyframe_match_source: true,
+  custom_size_min_pixels: 864 * 480,
+  custom_size_max_pixels: 1024 * 1024,
+  custom_size_max_aspect: 4,
+};
+
+test("MiniMax-H3 takes the picture's shape at the pixel count of the chosen size", () => {
+  const at480 = (w: number, h: number) => matchedCanvasAtSize(w, h, h3Page, [864, 480]);
+  assert.deepEqual(at480(3024, 4032), [576, 768]); // phone, 3:4
+  assert.deepEqual(at480(4032, 3024), [768, 576]);
+  assert.deepEqual(at480(1080, 1920), [480, 864]);
+  assert.deepEqual(at480(1000, 1000), [672, 672]);
+  assert.deepEqual(at480(1920, 1080), [864, 480]);
+  // The makers' canvas where the chosen size has room for it.
+  assert.deepEqual(matchedCanvasAtSize(3024, 4032, h3Page, [1344, 768]), [768, 1024]);
+  // Other families keep their rule.
+  assert.deepEqual(matchedCanvasAtSize(1920, 1080, { ...h3, canvas_max_pixels: 1280 * 704 }, [864, 480]), matchedCanvas(1920, 1080, { ...h3, canvas_max_pixels: 1280 * 704 }));
+  assert.equal(matchedCanvasAtSize(400, 2000, h3Page, [864, 480]), null);
+});
+
+test("every shape and preset gives a size the backend takes, close to the shape and the pixel count", () => {
+  for (const chosen of [[864, 480], [480, 864], [960, 544], [1024, 768], [1344, 768], [1024, 1024]] as [number, number][]) {
+    for (let i = 250; i <= 4000; i += 3) {
+      const size = matchedCanvasAtSize(i, 1000, h3Page, chosen);
+      assert.ok(size);
+      const [w, h] = size;
+      const area = w * h;
+      assert.ok(w % 32 === 0 && h % 32 === 0 && area >= 864 * 480 && area <= 1024 * 1024, `${i} ${size}`);
+      assert.ok(Math.max(w, h) / Math.min(w, h) <= 4, `${i} ${size}`);
+      assert.ok(stretchFactor([i, 1000], size) < 1.09, `${i} ${size}`);
+      assert.ok(area <= chosen[0] * chosen[1] * 1.12, `${i} ${size}`);
+      // Adding the picture again to a restored clip changes nothing.
+      if (stretchFactor([i, 1000], size) <= 1.03) assert.deepEqual(matchedCanvasAtSize(i, 1000, h3Page, size), size);
+    }
+  }
+});
+
+test("a picked picture selects Match source where the backend asks for it", () => {
+  assert.equal(keyframeSelectsMatchSource(h3Page), true);
+  assert.equal(keyframeSelectsMatchSource({ ...h3Page, keyframe_match_source: false }), false);
+});
+
 test("a family whose keyframes keep the canvas does not switch to Match source on its own", () => {
   assert.equal(keyframeSelectsMatchSource({ ...h3, keyframe_keeps_canvas: true }), false);
   assert.equal(keyframeSelectsMatchSource({ ...h3, keyframe_keeps_canvas: false }), true);
@@ -194,21 +242,35 @@ test("a family that declares no first size starts at its first preset when the h
   assert.equal(familyFirstRenderResolution({}, [], [768, 512]), null);
 });
 
+test("a picture too tall or too wide for LTX-2.5 sends no size, so the server refuses it instead of making a landscape clip", () => {
+  for (const picture of [[1080, 4800], [2400, 400]] as const) {
+    assert.equal(matchedCanvas(picture[0], picture[1], ltx25), null);
+    assert.equal(pictureShapeRefused(picture, ltx25), true);
+  }
+  assert.deepEqual(requestCanvas(true, null, [768, 512], false), { width: undefined, height: undefined });
+  assert.deepEqual(requestCanvas(false, null, [704, 1280], false), { width: 704, height: 1280 });
+  assert.equal(pictureShapeRefused([1080, 1920], ltx25), false);
+  assert.equal(pictureShapeRefused([1080, 4800], { ...ltx25, canvas_from_presets: true }), false);
+  assert.equal(pictureShapeRefused([1080, 4800], { ...h3, keyframe_keeps_canvas: true }), false);
+  assert.equal(pictureShapeRefused(null, ltx25), false);
+  assert.equal(pictureShapeRefused([1080, 4800], null), false);
+});
+
 test("the page applies the first-render size when the family loads, behind the model-defaults gate", async () => {
   const page = await readFile(new URL("../src/features/video/video-page.tsx", import.meta.url), "utf8");
   const start = page.indexOf("const familyChanged = loadedFamily !== prevFamilyRef.current;");
   assert.ok(start >= 0);
   const effect = page.slice(start, page.indexOf("keptNumFrames(", start));
   const gate = effect.indexOf(
-    "if (familyChanged && loadedFamily && applyFamilyDefault && !resolutionChosen.current) {",
+    "if (newModel && applyFamilyDefault && !resolutionChosen.current) {",
   );
   assert.ok(gate >= 0, "the clip-length gate, and never over a size the user chose");
   const apply = effect.slice(gate);
   assert.match(
     apply,
-    /familyFirstRenderResolution\(\s*status\?\.defaults,\s*resolutionPresets,\s*resolutionIntentRef\.current,\s*\)/,
+    /familyFirstRenderResolution\(\s*status\?\.defaults,\s*resolutionPresets,\s*resolutionIntentRef\.current,?\s*\)/,
   );
-  assert.match(apply, /setResolutionIntent\(firstSize\)/);
+  assert.match(apply, /showResolution\(firstSize\)/);
   // before the clip-length branch, which returns early
   assert.ok(gate < effect.indexOf("familyDefaultFrames && applyFamilyDefault"));
   const applySize = page.slice(page.indexOf("const applySize = ("), page.indexOf("const applySize = (") + 400);

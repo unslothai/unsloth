@@ -20,10 +20,9 @@ test("the seed row is a blank number box, not a slider", () => {
 });
 
 test("Reuse seed shows only for a clip with a numeric seed and fills the field", () => {
-  const workspace = readSrc("features/audio/pages/tts-workspace.tsx");
   assert.match(
-    workspace,
-    /\{onReuseSeed && typeof clip\.settings\?\.seed === "number" \? \([\s\S]{0,400}Reuse seed/,
+    readSrc("features/audio/components/clip-menu-items.tsx"),
+    /const seed = clip\.settings\?\.seed;[\s\S]*\{typeof seed === "number" && \([\s\S]{0,300}Reuse seed/,
   );
   const page = readSrc("features/audio/audio-page.tsx");
   const handler = page.slice(page.indexOf("const handleReuseSeed"));
@@ -31,9 +30,9 @@ test("Reuse seed shows only for a clip with a numeric seed and fills the field",
   assert.match(handler, /toast\.info\("This model doesn't take a seed\."\)/);
   assert.match(
     handler,
-    /handleAudioOptionChange\("seed", seed\);\s*setAdvancedOpen\(true\);\s*toast\.success\(`Seed \$\{seed\} set for the next take\.`\)/,
+    /handleAudioOptionChange\("seed", seed\);\s*setSettingsOpen\(true\);\s*toast\.success\(`Seed \$\{seed\} set for the next take\.`\)/,
   );
-  assert.match(page, /onReuseSeed: handleReuseSeed/);
+  assert.match(page, /onReuseSeed=\{handleReuseSeed\}/);
 });
 
 test("ignored options read as one sentence", () => {

@@ -535,3 +535,81 @@ def test_resolving_the_embedder_does_not_hold_the_write_lock(
 
     assert probes, "embedding_identity was never called"
     assert all(ok for ok, _ in probes), [err for ok, err in probes if not ok]
+
+
+def test_local_embedding_usage_with_limits_off(monkeypatch):
+    from core.inference import usage_cap
+    from storage import api_usage_db
+
+    entries = []
+    monkeypatch.setattr(usage_cap, "enabled", lambda: False)
+    monkeypatch.setattr(api_usage_db, "enqueue_api_usage", entries.append)
+    monkeypatch.setattr(embeddings, "encode", lambda texts, **kwargs: [[1.0]] * len(texts))
+    monkeypatch.setattr(embeddings, "embedding_identity", lambda model: model)
+    texts = ["first paragraph", "second paragraph"]
+    embeddings.encode_with_identity(texts, model_name = MODEL, prompt_tokens = 31)
+    embeddings.encode_with_identity(texts, model_name = MODEL)
+    embeddings.encode_with_identity([], model_name = MODEL)
+    embeddings.encode_with_identity(texts, model_name = "connection:test/model")
+    token = api_usage_db.request_is_counted.set(True)
+    try:
+        embeddings.encode_with_identity(texts, model_name = MODEL)
+    finally:
+        api_usage_db.request_is_counted.reset(token)
+    estimate, _ = usage_cap._estimate_input({"prompt": texts})
+    assert [(e.model, e.endpoint, e.total_tokens) for e in entries] == [
+        (MODEL, "/v1/embeddings", 31),
+        (MODEL, "/v1/embeddings", estimate),
+    ]
+
+
+def test_embeddings_route_records_its_token_count_with_limits_off(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from core.inference import usage_cap
+    from routes import inference
+    from storage import api_usage_db
+
+    entries = []
+    monkeypatch.setattr(usage_cap, "enabled", lambda: False)
+    monkeypatch.setattr(api_usage_db, "enqueue_api_usage", entries.append)
+    monkeypatch.setattr(embeddings, "encode", lambda texts, **kwargs: [[1.0]] * len(texts))
+    monkeypatch.setattr(embeddings, "embedding_identity", lambda model: model)
+    monkeypatch.setattr(embeddings, "max_tokens", lambda model: None)
+    monkeypatch.setattr(embeddings, "token_counter", lambda model: lambda text: 31)
+
+    async def still_here():
+        return False
+
+    request = SimpleNamespace(
+        scope = {"type": "http", "path": "/v1/embeddings"},
+        state = SimpleNamespace(skip_api_monitor = True),
+        is_disconnected = still_here,
+    )
+    body = {"input": ["first paragraph", "second paragraph"]}
+    asyncio.run(inference._studio_embeddings(request, body, "me", MODEL))
+    assert [(e.model, e.total_tokens) for e in entries] == [(MODEL, 62)]
+
+
+def test_local_image_embedding_is_recorded(monkeypatch):
+    from core.inference import usage_cap
+    from storage import api_usage_db
+
+    from .test_rag_media_sources import _fake_backend
+
+    entries = []
+    monkeypatch.setattr(usage_cap, "enabled", lambda: False)
+    monkeypatch.setattr(api_usage_db, "enqueue_api_usage", entries.append)
+    backend, _, _ = _fake_backend(monkeypatch, mmproj = "p.gguf")
+    monkeypatch.setattr(backend, "_watch_projector", lambda: None)
+    monkeypatch.setattr(embeddings, "_get_backend", lambda model: backend)
+    monkeypatch.setattr(embeddings, "_backend_choice", lambda *args: "llama-server")
+    try:
+        embeddings.encode_media_with_identity([b"a", b"b"], model_name = MODEL)
+    finally:
+        backend._shutdown()
+    estimate, _ = usage_cap._estimate_input({"prompt": [b"a", b"b"]})
+    assert [(e.model, e.endpoint, e.total_tokens) for e in entries] == [
+        (MODEL, "/v1/embeddings", estimate)
+    ]

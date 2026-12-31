@@ -20,6 +20,9 @@ export {
   deleteCachedModel,
   deleteEngramTable,
   deleteLocalModel,
+  fetchLocalDeletePlan,
+  type LocalDeletePlan,
+  type LocalDeleteResult,
   deleteUploadedDataset,
   revealLocalModel,
   fetchDeleteImpact,
@@ -38,6 +41,7 @@ export {
   type CachedCopyInfo,
   type CompanionAssetInfo,
   type DeleteImpact,
+  type OrphanCompanions,
   type EngramTableDetail,
   type GgufVariantDetail,
   type GgufVariantsResponse,
@@ -46,6 +50,7 @@ export {
   type LocalModelListResponse,
   type ModelInventoryFormat,
   type ModelInventoryRuntime,
+  type ModelPart,
   type ScanFolderInfo,
 } from "./api";
 export {

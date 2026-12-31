@@ -31,6 +31,19 @@ def _replica_need_stub(mib):
     return stub
 
 
+_DRIVER_MIB = {
+    "NVIDIA GeForce RTX 3060": 379,
+    "NVIDIA GeForce RTX 3090": 451,
+    "NVIDIA GeForce RTX 4080": 535,
+    "NVIDIA GeForce RTX 4090": 439,
+    "NVIDIA GeForce RTX 5060 Ti": 459,
+    "NVIDIA GeForce RTX 5070": 451,
+    "NVIDIA GeForce RTX 5080": 421,
+    "Tesla T4": 451,
+}
+_DRIVER_MIB_UNREAD = 440
+
+
 @dataclasses.dataclass
 class Card:
     index: int  # physical (nvidia-smi) index
@@ -42,6 +55,14 @@ class Card:
     @property
     def free_mib(self) -> int:
         return self.total_mib - self.used_mib
+
+    @property
+    def torch_total_mib(self) -> int:
+        return self.total_mib - _DRIVER_MIB.get(self.name, _DRIVER_MIB_UNREAD)
+
+    @property
+    def torch_free_mib(self) -> int:
+        return max(0, self.torch_total_mib - self.used_mib)
 
 
 T4 = 15360  # MiB nvidia-smi reports for a T4
@@ -92,12 +113,19 @@ class Host:
         def mem_get_info(ordinal, *, module = None):
             self.mem_get_info_calls.append(int(ordinal))
             c = self.card(int(ordinal))
-            return c.free_mib << 20, c.total_mib << 20
+            return c.torch_free_mib << 20, c.torch_total_mib << 20
 
         monkeypatch.setattr(hw_pkg, "trusted_mem_get_info", mem_get_info)
         monkeypatch.setattr(torch.cuda, "device_count", lambda: len(self.visible))
         monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
         monkeypatch.setattr(torch.cuda, "get_device_name", lambda o = 0: self.card(int(o)).name)
+        monkeypatch.setattr(
+            torch.cuda,
+            "get_device_properties",
+            lambda o: types.SimpleNamespace(
+                name = self.card(int(o)).name, total_memory = self.card(int(o)).torch_total_mib << 20
+            ),
+        )
         monkeypatch.setattr(mg, "_capability", lambda o: tuple(self.card(int(o)).cap))
         monkeypatch.setattr(mg, "_rocm_torch", lambda: False)
         monkeypatch.setattr(lsp, "_is_rocm", lambda: False)
@@ -230,8 +258,8 @@ def decide(
         backend = "cuda",
         device = "cuda",
         memory_kind = "discrete_vram",
-        free_mib = card.free_mib,
-        total_mib = card.total_mib,
+        free_mib = card.torch_free_mib,
+        total_mib = card.torch_total_mib,
     )
     dits = sum(m for m, r in sizes.values() if r == "dit")
     companions = sum(m for m, r in sizes.values() if r != "dit")
@@ -649,7 +677,7 @@ def test_a_split_priced_with_the_measured_row_is_a_calibrated_placement(monkeypa
 _WAN5B_T4 = dict(dit = 9582, te = 10836, vae = 1631)
 _WAN5B_BLOCKS = {"transformer": lsp.DenoiserLayout(192, (313,) * 30)}
 _WAN5B_HEADROOM = 7839  # estimate_video_runtime_mib at the family default 1280x704, 121 frames
-_WAN5B_USED = (554, 732)  # nvidia-smi used on each card once torch holds its context
+_WAN5B_USED = (103, 281)
 
 
 def _wan5b_forced_split(monkeypatch):

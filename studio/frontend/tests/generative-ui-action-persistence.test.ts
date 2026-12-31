@@ -10,6 +10,7 @@ import ts from "@typescript/typescript6";
 import type { ThreadMessage } from "@assistant-ui/react";
 
 import type { MessageRecord } from "../src/features/chat/types.ts";
+import { copyJson } from "../src/features/chat/utils/json-values.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 function load<T>(
@@ -57,7 +58,7 @@ const countingMessage = load<(record: MessageRecord) => ThreadMessage>(
   "function storedMessageToRunMessage(",
   "function foldHash(",
   "storedMessageToRunMessage",
-  { structuredClone, Date },
+  { copyJson, Date },
 );
 
 type Wire = { role: string; content: string };
@@ -91,7 +92,9 @@ const saveAndReopen = (message: unknown) =>
 const occurrences = (text: string, needle: string) => text.split(needle).length - 1;
 
 test("action context and form values survive repeated save and reopen cycles", () => {
+  const submission = { text: "Show details", sites: ["iana.org"] };
   const live = userTurn({
+    submission,
     generativeUiAction: {
       context: { orderId: 42 },
       formState: { prefs: { notes: { value: "Synthetic note" } } },
@@ -101,6 +104,7 @@ test("action context and form values survive repeated save and reopen cycles", (
   let message: unknown = live;
   for (let cycle = 0; cycle < 3; cycle++) {
     message = saveAndReopen(message);
+    assert.deepEqual((message as ThreadMessage).metadata?.custom?.submission, submission);
     const [wire, ...extra] = toWire(message);
     assert.equal(extra.length, 0);
     assert.equal(wire.content, expected.content);

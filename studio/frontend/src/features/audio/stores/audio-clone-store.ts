@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { readLastPrompt, saveLastPrompt } from "@/lib/last-prompt";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import {
@@ -33,6 +34,24 @@ interface AudioCloneState {
 
 const MAX_TOOL_VALUES = 200;
 
+export const withoutCopiedVoices = (values: Record<string, unknown>) =>
+  Object.fromEntries(
+    Object.entries(values).filter(
+      ([key, value]) =>
+        !(
+          key.endsWith(":speak-voice") &&
+          (value as { source?: unknown } | null)?.source === "saved"
+        ),
+    ),
+  );
+
+const withoutOldPage = (stored: unknown): Partial<AudioCloneState> => {
+  const kept = (stored ?? {}) as Partial<AudioCloneState>;
+  if (!kept.text?.trim() || readLastPrompt("audio").trim()) return kept;
+  saveLastPrompt("audio", kept.text);
+  return { ...kept, text: "" };
+};
+
 export const useAudioCloneStore = create<AudioCloneState>()(
   persist(
     (set) => ({
@@ -42,18 +61,18 @@ export const useAudioCloneStore = create<AudioCloneState>()(
       language: "",
       toolValues: {},
       setReference: (reference) => set({ reference }),
-      // Typed text survives a new pick; the old clip's text does not.
       adoptReference: (next) =>
-        set((state) => {
-          const typed =
-            state.referenceText.trim() !== "" &&
-            state.referenceText !== (state.reference?.transcript ?? "");
-          return {
-            reference: next,
-            referenceText: typed ? state.referenceText : referenceTranscript(next),
-            language: (!state.language && next?.language) || state.language,
-          };
-        }),
+        set((state) => ({
+          reference: next,
+          referenceText:
+            next && next.id === state.reference?.id
+              ? state.referenceText
+              : referenceTranscript(next),
+          language:
+            !state.language || state.language === state.reference?.language
+              ? (next?.language ?? "")
+              : state.language,
+        })),
       setReferenceText: (referenceText) => set({ referenceText }),
       applyTranscript: (source, text) =>
         set((state) =>
@@ -81,7 +100,8 @@ export const useAudioCloneStore = create<AudioCloneState>()(
     }),
     {
       name: AUDIO_CLONE_STORAGE_KEY,
-      version: 1,
+      version: 2,
+      migrate: withoutOldPage,
       partialize: (state) => ({
         reference: state.reference,
         referenceText: state.referenceText,
@@ -89,6 +109,14 @@ export const useAudioCloneStore = create<AudioCloneState>()(
         language: state.language,
         toolValues: state.toolValues,
       }),
+      merge: (stored, state) => {
+        const kept = (stored ?? {}) as Partial<AudioCloneState>;
+        return {
+          ...state,
+          ...kept,
+          toolValues: withoutCopiedVoices(kept.toolValues ?? {}),
+        };
+      },
     },
   ),
 );

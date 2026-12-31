@@ -14,7 +14,7 @@ torch = pytest.importorskip("torch")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import test_video_backend as tvb  # noqa: E402
-from _sparse_file import extend_sparse  # noqa: E402
+from _whole_model_files import write_whole  # noqa: E402
 from test_video_backend import fake_runtime  # noqa: E402,F401
 
 # distilled/ltx-2.5-22b-distilled-UD-Q4_K_XL.gguf
@@ -104,8 +104,7 @@ def _load_gguf(
         video_mod, "_start_int8_check_builds", lambda *_a, **_k: None, raising = False
     )
     gguf = tmp_path / "ltx-2.5-22b-distilled-UD-Q4_K_XL.gguf"
-    with open(gguf, "wb") as fh:
-        extend_sparse(fh, gguf_bytes)
+    write_whole(gguf, size = gguf_bytes)
     backend = tvb.VideoBackend()
     status = backend.load_pipeline(
         str(tmp_path),

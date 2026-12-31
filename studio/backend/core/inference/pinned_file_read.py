@@ -25,7 +25,7 @@ _GAIN = 1.1
 _MEASURE_AGAIN = 3
 
 
-def pin_file_read_enabled() -> bool:
+def pin_file_read_enabled(rocm: bool = False) -> bool:
     raw = (os.environ.get(PIN_FILE_READ_ENV) or "").strip().lower()
     if raw in ("0", "off", "false", "no") or not sys.platform.startswith("linux"):
         return False
@@ -33,7 +33,7 @@ def pin_file_read_enabled() -> bool:
 
     from .rocm_bf16 import is_rocm_torch
 
-    return not is_rocm_torch(torch)
+    return rocm or not is_rocm_torch(torch)
 
 
 class _Pace:
@@ -340,9 +340,12 @@ class PinnedFileReader:
 
 
 def pinned_file_reader(
-    sources: Iterable[Any], pace: Optional[_Pace] = None
+    sources: Iterable[Any],
+    pace: Optional[_Pace] = None,
+    rocm: bool = False,
 ) -> Optional[PinnedFileReader]:
-    if not pin_file_read_enabled():
+    """``rocm``: also on ROCm, for callers that were measured there."""
+    if not pin_file_read_enabled(rocm):
         return None
     reader = None
     try:

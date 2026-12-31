@@ -65,6 +65,7 @@ def _append_mcp_images_owned(
     )
 
 
+from core.inference.usage_cap import TokenLimitReached
 from core.inference.tool_facts import ASK_USER_TOOL_NAME
 from core.inference.tool_loop_controller import (
     OPENUI_SKIPPED_RESULT,
@@ -208,6 +209,8 @@ _USAGE_DETAIL_FIELDS = (
 _STEP_DONE = object()
 
 _WEB_FETCH_CONCURRENCY = 4
+_WEB_SEARCH_CONCURRENCY = 2
+_SEARCH_ENGINES = "search engines"
 
 
 def _truncate_for_model(
@@ -650,6 +653,7 @@ class _Turn:
     hosted_results: dict[str, dict[str, Any]] = field(default_factory = dict)
     provider_compaction: dict[str, Any] | None = None
     usage: dict[str, Any] | None = None
+    repeated: bool = False
 
     def note_reasoning_extra(self, extra: Any) -> None:
         if not isinstance(extra, dict):
@@ -1150,6 +1154,42 @@ def _split_turn_end(
     return now, _sse(held_payload)
 
 
+async def _without_repeat(lines: AsyncIterator[str], shown: str, turn: _Turn) -> AsyncIterator[str]:
+    """Blanks a nudged reply's text while it only says `shown` again, and gives it back if it
+    turns out to say anything else. Chunks are never held, so usage and finishes stay in order."""
+    held = ""
+    released = False
+    async for line in lines:
+        payload = {} if released else _chunk_payload(line) or {}
+        choices = payload.get("choices")
+        choice = choices[0] if isinstance(choices, list) and choices else None
+        if not isinstance(choice, dict):
+            yield line
+            continue
+        delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
+        text = _delta_text(delta.get("content"))
+        said = (held + text).strip()
+        released = bool(
+            not shown.startswith(said)
+            # Blanking a list would drop the thinking parts beside its text.
+            or (text and not isinstance(delta["content"], str))
+            or (choice.get("finish_reason") and said != shown)
+            or payload.get("_toolEvent")
+            or delta.get("tool_calls")
+        )
+        if released and held:
+            yield _sse({"choices": [{"index": 0, "delta": {"content": held}}]})
+        elif text and not released:
+            held += text
+            choice["delta"] = {**delta, "content": ""}
+            line = _sse(payload)
+        yield line
+    if held and not released:
+        turn.repeated = held.strip() == shown
+        if not turn.repeated:
+            yield _sse({"choices": [{"index": 0, "delta": {"content": held}}]})
+
+
 def _unrun_provenance(tool_name: str, round_id: int) -> dict[str, Any]:
     provenance: dict[str, Any] = {"source": "local", "round_id": round_id}
     mcp = mcp_display_parts(tool_name)
@@ -1221,8 +1261,17 @@ def _status_sse(text: str) -> str:
 def _merge_usage(totals: dict[str, Any], usage: Any) -> None:
     if not isinstance(usage, dict):
         return
+    if usage.get("speed") == "fast":
+        totals["speed"] = "fast"
+    # Long prompts cost more, and the sum of several short ones is not a long one.
+    prompts = [
+        _usage_int(each, "largest_prompt_tokens") or _usage_int(each, "prompt_tokens")
+        for each in (totals, usage)
+    ]
+    if all(prompts):
+        totals["largest_prompt_tokens"] = max(prompts)
     for field, value in usage.items():
-        if isinstance(value, bool) or field == "context_tokens":
+        if isinstance(value, bool) or field in ("context_tokens", "largest_prompt_tokens"):
             continue
         if isinstance(value, int):
             totals[field] = totals.get(field, 0) + value
@@ -1242,6 +1291,8 @@ def _update_usage_snapshot(snapshot: dict[str, Any], usage: dict[str, Any]) -> N
         if isinstance(value, bool):
             continue
         if isinstance(value, int):
+            snapshot[field] = value
+        elif field == "speed":
             snapshot[field] = value
         elif field in _USAGE_DETAIL_FIELDS and isinstance(value, dict):
             bucket = snapshot.setdefault(field, {})
@@ -1342,8 +1393,8 @@ def _append_user_turn(conversation: list[dict[str, Any]], content: str) -> None:
     conversation.append(LoopNotice(role = "user", content = content))
 
 
-async def _on_loop(call: Callable[..., Any], **kwargs: Any) -> Any:
-    return call(**kwargs)
+async def _on_loop(call: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    return call(*args, **kwargs)
 
 
 def _advance_tool_stream(generator: Any, outcome: dict[str, Any]) -> Any:
@@ -1359,7 +1410,11 @@ def _web_fetch_host(tool_name: str, arguments: Any) -> str | None:
         return None
     if UNPARSED_ARGUMENTS_KEY in arguments:
         return None
-    url = arguments.get("url")
+    if "url" not in arguments:
+        return _SEARCH_ENGINES if arguments else None
+    if tools_module.network_firewall.confines_code():
+        return None
+    url = arguments["url"]
     if not isinstance(url, str) or not url.strip():
         return None
     try:
@@ -1369,11 +1424,29 @@ def _web_fetch_host(tool_name: str, arguments: Any) -> str | None:
     return host or None
 
 
+def _web_host_is_free(host: str | None, in_flight: list[str]) -> bool:
+    limit = _WEB_SEARCH_CONCURRENCY if host == _SEARCH_ENGINES else 1
+    return host is not None and in_flight.count(host) < limit
+
+
 class _StartedToolStream:
-    def __init__(self, stream: Any, decision: Any, cancel_event: threading.Event) -> None:
+    def __init__(
+        self,
+        scoped_tool_stream: Callable,
+        invoke: Callable,
+        decision: Any,
+        cancel_event: threading.Event,
+    ) -> None:
         self.decision = decision
+        self.begun = threading.Event()
+        self._room_ready = threading.Event()
         self.host = _web_fetch_host(decision.tool_name, decision.arguments)
-        self._stream = stream
+        self._stream = scoped_tool_stream(
+            partial(invoke, begun = self.begun, room_ready = self._room_ready),
+            tool_name = decision.tool_name,
+            tool_call_id = decision.card_id,
+            cancel_event = cancel_event,
+        )
         self._cancel_event = cancel_event
         self._events: queue.Queue = queue.Queue()
         self._stop = threading.Event()
@@ -1405,6 +1478,8 @@ class _StartedToolStream:
         except BaseException as exc:  # noqa: BLE001 - re-raised to the reader in order
             self._pumped.set()
             self._events.put((None, exc))
+        finally:
+            self.begun.set()
 
     def __iter__(self) -> "_StartedToolStream":
         return self
@@ -1412,6 +1487,7 @@ class _StartedToolStream:
     def __next__(self) -> Any:
         if self._finished:
             raise StopIteration
+        self._room_ready.set()
         done, value = self._events.get()
         if done is False:
             return value
@@ -1430,9 +1506,11 @@ class _StartedToolStream:
         )
 
     def wait(self) -> None:
+        self._room_ready.set()
         self._thread.join()
 
     def close(self) -> None:
+        self._room_ready.set()
         if self._finished or self._pumped.is_set():
             return
         if self._thread.is_alive():
@@ -1544,6 +1622,7 @@ async def _stream_with_studio_tools(
     allowed_tool_names = _tool_names(tools)
     tool_call_timeout = policy.timeout
     from state.tool_policy import (
+        OS_SANDBOXED_TOOLS,
         account_tool_stream,
         can_ask_the_user,
         needs_tool_confirmation,
@@ -1651,8 +1730,11 @@ async def _stream_with_studio_tools(
         transport.before_send = controller.messages_to_send
     tool_hint = ", ".join(sorted(allowed_tool_names))
     reprompts = 0
+    claude_nudges = []
     max_reprompts = MAX_ACT_REPROMPTS
     last_reprompt_text = ""
+    # The reply a nudge followed, until a tool runs.
+    nudged_reply = ""
     thought_nudged = False
     reply_before_tools = ""
     provider_turns = 0
@@ -1716,8 +1798,10 @@ async def _stream_with_studio_tools(
             tool_choice = turn_tool_choice,
             cancel_event = cancel_event,
         )
+        lines = _without_repeat(generator, nudged_reply, turn) if nudged_reply else generator
+        limit_reached: TokenLimitReached | None = None
         try:
-            async for line in generator:
+            async for line in lines:
                 if _is_done_sentinel(line):
                     continue
                 # Provider copies of our card vocabulary would paint cards for tools that never ran.
@@ -1791,6 +1875,17 @@ async def _stream_with_studio_tools(
                 raw_calls = delta.get("tool_calls")
                 extra = delta.get("extra_content")
                 turn.note_reasoning_extra(extra)
+                if claude_nudges and isinstance(extra, dict):
+                    native = extra.get("anthropic")
+                    if isinstance(native, dict) and any(
+                        block.get("type") == "tool_use" for block in native.get("content", [])
+                    ):
+                        delta["extra_content"] = {
+                            **extra,
+                            "anthropic": {**native, "nudges": claude_nudges},
+                        }
+                        line = _sse(payload)
+                        claude_nudges = []
                 turn.note_hosted_tool_event(payload.get("_toolEvent"))
                 compaction = _openai_compaction_item(payload.get("_toolEvent"))
                 if compaction:
@@ -1896,6 +1991,10 @@ async def _stream_with_studio_tools(
                     yield held_final
                     held_final = None
 
+        except TokenLimitReached as reached:
+            if provider_turns == 1:
+                raise
+            limit_reached = reached
         finally:
             # Release the upstream now; async-generator finalisation runs after the route closed.
             aclose = getattr(generator, "aclose", None)
@@ -1904,6 +2003,12 @@ async def _stream_with_studio_tools(
                     await aclose()
                 except (RuntimeError, GeneratorExit):
                     pass
+
+        if limit_reached is not None:
+            notice = {"index": 0, "delta": {"content": limit_reached.event()["text"]}}
+            yield _sse({"choices": [notice], "token_limit": True})
+            yield _sse({"choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]})
+            break
 
         anchor = getattr(transport, "prompt_usage", None)
         if anchor is not None:
@@ -2012,6 +2117,8 @@ async def _stream_with_studio_tools(
                     provenance = _unrun_provenance(name, round_id + 1),
                 ):
                     yield card_line
+        if turn.hosted_results:
+            nudged_reply = ""
         calls = [] if unrun_reason is not None else turn.calls(used_call_ids, painted_card_ids)
         calls, in_words = controller.take_answer_sign(calls)
         if in_words:
@@ -2029,6 +2136,8 @@ async def _stream_with_studio_tools(
             if provider_error_line is not None:
                 yield provider_error_line
                 break
+            if turn.repeated:
+                break
             visible_answer = "".join(turn.text)
             # A turn that only thought leaves a blank reply (#23890).
             thought_only = not visible_answer.strip() and bool("".join(turn.thought).strip())
@@ -2044,13 +2153,16 @@ async def _stream_with_studio_tools(
                     not thought_nudged
                     and not answered_before_tools(conversation, reply_before_tools)
                     if thought_only
-                    else is_short_intent_without_action(visible_answer)
+                    # Asked once and still no call: the reply was the answer (#28572).
+                    else not nudged_reply and is_short_intent_without_action(visible_answer)
                 )
                 and not is_reprompt_repeat(intent_text, last_reprompt_text)
             ):
                 reprompts += 1
                 thought_nudged = thought_nudged or thought_only
                 last_reprompt_text = intent_text
+                nudged_reply = nudged_reply or visible_answer.strip()
+                prompt = reprompt_to_act_message(tool_hint)
                 stalled_hosted = turn.hosted_replay_text()
                 if stalled_hosted or visible_answer.strip():
                     # Without its own reply in the prompt the model answers the same message again.
@@ -2068,7 +2180,23 @@ async def _stream_with_studio_tools(
                         # Merge resumed partials: appending would split the turn mid-sentence.
                         continue_final_message = resumes_partial,
                     )
-                _append_user_turn(conversation, reprompt_to_act_message(tool_hint))
+                    native = (turn.reasoning_extra or {}).get("anthropic")
+                    if isinstance(native, dict) and isinstance(native.get("content"), list):
+                        claude_nudges.append(
+                            {"blocks": native["content"], "text": visible_answer, "prompt": prompt}
+                        )
+                _append_user_turn(conversation, prompt)
+                continue
+            if (
+                tools_available
+                and held
+                and exchange.get("may_drop_calls")
+                and decoding_tools != active_tools
+                and not truncated
+                and not visible_answer.strip()
+                and not controller.force_final_answer
+            ):
+                controller.release_mcp_listing = True
                 continue
             break
 
@@ -2195,8 +2323,9 @@ async def _stream_with_studio_tools(
                 permission_mode, bypass_permissions
             )
             python_analyses = PythonCallAnalyses() if name == "python" else None
-            # Computer use looks at the desktop here (window names can take a process to read): off the event loop.
-            off_loop = asyncio.to_thread if name == COMPUTER_TOOL_NAME else _on_loop
+            # These checks can start a process or walk folders: off the event loop.
+            slow_to_check = name == COMPUTER_TOOL_NAME or name in OS_SANDBOXED_TOOLS
+            off_loop = asyncio.to_thread if slow_to_check else _on_loop
             needs_confirmation = await off_loop(
                 needs_tool_confirmation,
                 confirm_tool_calls = confirm_tool_calls,
@@ -2216,7 +2345,8 @@ async def _stream_with_studio_tools(
             needs_confirmation = (
                 needs_confirmation or image_share is not None or paid is not None or quoted
             )
-            strict_isolation = requires_os_isolation(
+            strict_isolation = await off_loop(
+                requires_os_isolation,
                 confirm_tool_calls = confirm_tool_calls,
                 bypass_permissions = bypass_permissions,
                 permission_mode = permission_mode,
@@ -2225,39 +2355,44 @@ async def _stream_with_studio_tools(
                 prompted = needs_confirmation,
                 is_high_risk = is_high_risk_tool_call,
                 sandbox_level = sandbox_level,
+                session_id = session_id,
                 python_analyses = python_analyses,
             )
             approval_id = new_approval_id() if needs_confirmation else ""
             decision_slot = (
                 begin_tool_decision(session_id, approval_id) if needs_confirmation else None
             )
-            bind_permission_upgrade(
-                decision_slot,
-                live_permissions,
-                eligible = image_share is None and paid is None and not quoted,
-            )
-            if needs_confirmation:
-                note_host_access(approval_id, name, arguments)
-
-            connection = bind_mcp_approval(decision_slot, decision.tool_name)
-            start_event = await off_loop(decision.tool_start_event)
-            start_event["approval_id"] = approval_id
-            start_event["awaiting_confirmation"] = needs_confirmation
-            if connection:
-                start_event["mcp_connection"] = connection_token(connection)
-            if quoted and needs_confirmation:
-                start_event["quoted_call"] = True
-            if image_share is not None:
-                start_event["image_disclosure"] = image_share["disclosure"]
-            if paid is not None:
-                paid.asked(decision_slot)
-                start_event["paid_picture"] = await asyncio.to_thread(paid.card)
-            if needs_confirmation:
-                sandbox_paths = sandbox_paths_for_card(name, arguments, session_id, sandbox_level)
-                if sandbox_paths is not None:
-                    start_event["sandbox_paths"] = sandbox_paths
             denied = False
+            # Cancelling a check must drop the slot too.
             try:
+                bind_permission_upgrade(
+                    decision_slot,
+                    live_permissions,
+                    eligible = image_share is None and paid is None and not quoted,
+                )
+                if needs_confirmation:
+                    await off_loop(note_host_access, approval_id, name, arguments)
+
+                connection = bind_mcp_approval(decision_slot, decision.tool_name)
+                start_event = await off_loop(decision.tool_start_event)
+                start_event["approval_id"] = approval_id
+                start_event["awaiting_confirmation"] = needs_confirmation
+                if connection:
+                    start_event["mcp_connection"] = connection_token(connection)
+                if quoted and needs_confirmation:
+                    start_event["quoted_call"] = True
+                if image_share is not None:
+                    start_event["image_disclosure"] = image_share["disclosure"]
+                if paid is not None:
+                    paid.asked(decision_slot)
+                    start_event["paid_picture"] = await asyncio.to_thread(paid.card)
+                sandbox_paths = None
+                if needs_confirmation:
+                    sandbox_paths = await off_loop(
+                        sandbox_paths_for_card, name, arguments, session_id, sandbox_level
+                    )
+                    if sandbox_paths is not None:
+                        start_event["sandbox_paths"] = sandbox_paths.card()
                 yield _status_sse(
                     awaiting_approval_status(name) if needs_confirmation else decision.status_text
                 )
@@ -2320,7 +2455,8 @@ async def _stream_with_studio_tools(
                 continue
 
             # Only a call the user answered: the executor lets it reach the host paths it names.
-            host_access_approved = verdict not in (None, "deny")
+            host_access_approved = verdict not in (None, "deny") and (sandbox_paths or True)
+            call_begun = threading.Event()
 
             def _invoke(
                 output_callback: Any,
@@ -2332,7 +2468,14 @@ async def _stream_with_studio_tools(
                 index = call_index,
                 sent_tools = active_tools,
                 analyses = python_analyses,
+                previous = None,
+                begun = call_begun,
+                room_ready = None,
             ) -> str:
+                if previous is not None:
+                    previous.wait()
+                    if cancel_event.is_set():
+                        return _TOOL_CANCELLED
                 controller.before_tool(call)
                 kwargs: dict[str, Any] = {
                     "cancel_event": cancel_event,
@@ -2355,7 +2498,7 @@ async def _stream_with_studio_tools(
                 if accepts_kwarg(execute_tool, "conversation_branch"):
                     kwargs["conversation_branch"] = extend_live_branch()
                 if approved and accepts_kwarg(execute_tool, "host_access_approved"):
-                    kwargs["host_access_approved"] = True
+                    kwargs["host_access_approved"] = approved
                 # 0, not the served window: tools would count with a local GGUF loaded at that window.
                 if accepts_kwarg(execute_tool, "context_tokens"):
                     kwargs["context_tokens"] = 0
@@ -2364,16 +2507,27 @@ async def _stream_with_studio_tools(
                 if window and accepts_kwarg(execute_tool, "result_budget_tokens"):
                     if accepts_kwarg(execute_tool, "result_reader"):
                         kwargs["result_reader"] = result_reader_for(allowed_tool_names)
-                    kwargs["result_budget_tokens"] = _result_budget_tokens(
-                        window,
-                        run.max_tokens,
-                        getattr(transport, "sent_messages", None) or conversation,
-                        controller.active_tools(include_deferred = not held),
-                        turn,
-                        calls,
-                        tool_messages,
-                        index,
-                        sent_tools,
+
+                    def result_room():
+                        # Fetch now, but price the result after earlier calls have replayed.
+                        if room_ready is not None:
+                            room_ready.wait()
+                        return _result_budget_tokens(
+                            window,
+                            run.max_tokens,
+                            getattr(transport, "sent_messages", None) or conversation,
+                            controller.active_tools(include_deferred = not held),
+                            turn,
+                            calls,
+                            tool_messages,
+                            index,
+                            sent_tools,
+                        )
+
+                    kwargs["result_budget_tokens"] = (
+                        tools_module.LaterRoom(0, result_room)
+                        if room_ready is not None
+                        else result_room()
                     )
                 if accepts_kwarg(execute_tool, "conversation_budget_tokens"):
                     try:
@@ -2396,6 +2550,7 @@ async def _stream_with_studio_tools(
                     execute_tool, "background_tasks"
                 ):
                     kwargs["background_tasks"] = True
+                begun.set()
                 return call.run(execute_tool, **kwargs)
 
             tool_stream: Any = started_fetches.pop(call_index, None)
@@ -2416,10 +2571,12 @@ async def _stream_with_studio_tools(
                 )
             current_host = _web_fetch_host(name, arguments)
             if current_host is not None and not cancel_event.is_set():
-                in_flight_hosts = {current_host}
+                in_flight_hosts = [current_host]
                 in_flight_keys = {decision.key}
+                last_begun = getattr(tool_stream, "begun", call_begun)
                 for started in started_fetches.values():
-                    in_flight_hosts.add(started.host)
+                    last_begun = started.begun
+                    in_flight_hosts.append(started.host)
                     in_flight_keys.add(started.decision.key)
                 next_index = max(started_fetches, default = call_index) + 1
                 while (
@@ -2437,8 +2594,7 @@ async def _stream_with_studio_tools(
                     host = _web_fetch_host(spec.tool_name, spec.arguments)
                     if (
                         not spec.should_execute
-                        or host is None
-                        or host in in_flight_hosts
+                        or not _web_host_is_free(host, in_flight_hosts)
                         or spec.key in in_flight_keys
                     ):
                         break
@@ -2468,23 +2624,22 @@ async def _stream_with_studio_tools(
                     ):
                         break
                     started_fetches[next_index] = _StartedToolStream(
-                        scoped_tool_stream(
-                            partial(
-                                _invoke,
-                                call = spec,
-                                approved = False,
-                                strict = False,
-                                share = None,
-                                analyses = None,
-                            ),
-                            tool_name = spec.tool_name,
-                            tool_call_id = spec.card_id,
-                            cancel_event = cancel_event,
+                        scoped_tool_stream,
+                        partial(
+                            _invoke,
+                            call = spec,
+                            approved = False,
+                            strict = False,
+                            share = None,
+                            analyses = None,
+                            previous = last_begun,
+                            index = next_index,
                         ),
                         spec,
                         cancel_event,
                     )
-                    in_flight_hosts.add(host)
+                    last_begun = started_fetches[next_index].begun
+                    in_flight_hosts.append(host)
                     in_flight_keys.add(spec.key)
                     next_index += 1
             outcome: dict[str, Any] = {}
@@ -2519,6 +2674,7 @@ async def _stream_with_studio_tools(
             except Exception as exc:  # noqa: BLE001 - reported back to the model
                 result = f"Error: tool raised an exception: {exc}"
             finally:
+                call_begun.set()
                 await _drain_step_task(step_task, cancel_event)
                 tool_stream.close()
 
@@ -2529,7 +2685,7 @@ async def _stream_with_studio_tools(
                 remaining -= 1
             turn_executed_real_tool = True
             executed_any = True
-            last_reprompt_text = ""
+            last_reprompt_text = nudged_reply = ""
             yield _sse(completion.tool_end_event())
             tool_messages.append(completion.tool_message())
             _completion_images = (

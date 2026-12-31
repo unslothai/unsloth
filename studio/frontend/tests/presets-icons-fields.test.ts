@@ -49,6 +49,6 @@ test("component file fields are the selects' 36px", () => {
   );
   assert.match(
     page,
-    /onChange=\{\(e\) => onValueChange\(e\.target\.value\)\}\s*className="h-9 font-mono text-xs"/,
+    /onChange=\{\(e\) => setVaeFile\(e\.target\.value\)\}\s*className="h-9 font-mono text-xs"/,
   );
 });

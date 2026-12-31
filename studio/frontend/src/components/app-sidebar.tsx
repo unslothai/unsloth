@@ -72,7 +72,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -91,20 +90,21 @@ import {
   useImageWorkflowStore,
 } from "@/features/images/stores/image-workflow-store";
 import { WORKFLOW_TABS, type WorkflowId } from "@/features/images/workflows";
-import { useAudioWorkspaceStore } from "@/features/audio/stores/audio-workspace-store";
-import {
-  AUDIO_WORKFLOWS,
-  type AudioWorkflowId,
-} from "@/features/audio/workflows";
 /* eslint-enable no-restricted-imports */
 import { SIDEBAR_SURFACE } from "@/lib/surface-registry";
+import { useCreateView, useOnlyFavorites } from "@/features/create/create-store";
 import { cn } from "@/lib/utils";
 import { createNavigationNonce } from "@/lib/navigation-nonce";
 import { copyToClipboardFrom } from "@/lib/copy-to-clipboard";
 import { isTauri } from "@/lib/api-base";
 import { useTauriRepairController } from "@/hooks/tauri-repair-context";
-import { useFullInstallUpgrade } from "@/hooks/use-full-install-upgrade";
+import { useFullInstallBringsVideo, useFullInstallOffered, useFullInstallUpgrade } from "@/hooks/use-full-install-upgrade";
+import { closeFullInstall, openFullInstall, useFullInstallPrompt } from "@/lib/full-install-prompt";
 import { SidebarUpdateButton } from "@/components/sidebar-update-button";
+import {
+  SidebarUsage,
+  useSidebarUsageShown,
+} from "@/features/token-limit/sidebar-usage";
 import { useTauriUpdateController } from "@/hooks/tauri-update-context";
 import { useWebUpdateOffer } from "@/hooks/use-web-update-check";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
@@ -187,6 +187,7 @@ import {
   archiveChatItem,
   type ChatSleepTarget,
   deleteChatItem,
+  eachChat,
   renameChatItem,
   type SidebarItem,
   sleepChatItems,
@@ -336,7 +337,6 @@ import { useEffectiveProfile, UserAvatar } from "@/features/profile";
 import { placeNavRows, resolveNavRowState } from "@/components/nav-row-state";
 import { createNavigationCoalescer } from "@/components/sidebar-navigation";
 import { fetchDeviceType, usePlatformStore } from "@/config/env";
-import { videoNavHint } from "@/config/hardware-verdict";
 import {
   AUTH_SESSION_ENDING_EVENT,
   clearAuthTokens,
@@ -368,9 +368,12 @@ import { useExportRuntimeStore } from "@/features/export";
 import {
   Fragment,
   Suspense,
+  createContext,
   lazy,
   useCallback,
+  useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -379,6 +382,7 @@ import {
   type ComponentType,
   type ReactElement,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { toast } from "@/lib/toast";
 import { newChatAsDefaultAssistant } from "@/lib/default-assistant";
@@ -452,8 +456,6 @@ type NavRowDef = {
   pending?: boolean;
   pendingTooltip?: string;
   description?: string;
-  // Greyed out but still clickable.
-  dimmed?: boolean;
   tooltipAction?: { label: string; onClick: () => void };
   badge?: string;
   dot?: boolean;
@@ -623,6 +625,38 @@ const CONTEXT_ROW_MENU: RowMenuParts = {
   Label: ContextMenuLabel,
 };
 
+interface RowMenus {
+  renderChatContextMenu: (item: SidebarItem) => ReactNode;
+  renderChatRowMenuItems: (item: SidebarItem, P: RowMenuParts) => ReactNode;
+  renderProjectContextMenu: (project: ProjectRecord) => ReactNode;
+  renderProjectRowMenuItems: (project: ProjectRecord, P: RowMenuParts) => ReactNode;
+}
+const RowMenusContext = createContext<RowMenus | null>(null);
+
+/** An open row menu redraws with the sidebar, also while its row does not. */
+function RowMenu({ children }: { children: (menus: RowMenus) => ReactNode }) {
+  const menus = useContext(RowMenusContext);
+  return menus && children(menus);
+}
+
+/**
+ * A row drawn again only when a value in `shows` differs. Its handlers outlive the draw, so they read
+ * the list from the ref they are handed, and the sidebar's own functions from `latest`.
+ */
+function KeptRow<L>({
+  shows,
+  list,
+  children,
+}: { shows: readonly unknown[]; list: L; children: (list: RefObject<L>) => ReactNode }) {
+  const latestList = useRef(list);
+  useLayoutEffect(() => {
+    latestList.current = list;
+  });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `shows` names all that `children` draws
+  // eslint-disable-next-line react-hooks/exhaustive-deps, react-hooks/use-memo
+  return useMemo(() => children(latestList), shows);
+}
+
 // Use :has(~), since group-has-* makes WebKit recheck the whole document per keystroke.
 const REVEAL_WITH_OPEN_MENU_PROJECT_CHAT =
   "[&:has(~.sidebar-row-action[data-state=open])]:opacity-100 [&:has(~.sidebar-row-action[data-state=open])]:pointer-events-auto";
@@ -716,7 +750,6 @@ function NavItem({
   onIntent,
   badge,
   trailing,
-  overlay,
   flyout,
   testId,
 }: {
@@ -737,7 +770,6 @@ function NavItem({
   alwaysTooltip?: boolean;
   badge?: string;
   trailing?: ReactNode;
-  overlay?: ReactNode;
   flyout?: (row: ReactNode) => ReactNode;
 }) {
   const rowTooltip =
@@ -798,7 +830,6 @@ function NavItem({
           <Spinner className="pointer-events-none absolute right-1 top-1 hidden size-2.5 text-muted-foreground group-data-[collapsible=icon]:block" />
         )
       )}
-      {overlay}
     </div>
   );
   return (
@@ -852,189 +883,6 @@ const INVENTORY_SENSITIVE_REASONS = new Set([
   "detection_failed",
 ]);
 
-function WorkflowChoice({
-  tab,
-  active,
-  enabled,
-  onSelect,
-}: {
-  tab: { icon: IconSvgElement; label: string };
-  active: boolean;
-  enabled: boolean;
-  onSelect: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      disabled={!enabled}
-      title={enabled ? undefined : WORKFLOW_UNAVAILABLE}
-      onClick={onSelect}
-      className={cn(
-        "flex h-[calc(29px*var(--ui-space-scale,1))] w-full items-center gap-2 rounded-full pl-3 pr-2.5 text-left font-medium text-nav-fg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-        active ? "bg-sidebar-accent" : "hover:bg-sidebar-accent/60",
-        !enabled && "opacity-40 hover:bg-transparent",
-      )}
-    >
-      <HugeiconsIcon
-        icon={tab.icon}
-        strokeWidth={1.75}
-        className="size-4 shrink-0"
-      />
-      <span className="min-w-0 flex-1 truncate text-ui-13 tracking-nav">
-        {tab.label}
-      </span>
-    </button>
-  );
-}
-
-// Spelled out per media so Tailwind sees each group name.
-const IMAGES_DISCLOSURE_REVEAL =
-  "group-hover/images-item:opacity-100 group-hover/images-item:pointer-events-auto";
-const AUDIO_DISCLOSURE_REVEAL =
-  "group-hover/audio-item:opacity-100 group-hover/audio-item:pointer-events-auto";
-
-function MediaNavDisclosure({
-  expanded,
-  setExpanded,
-  revealClassName,
-}: {
-  expanded: boolean;
-  setExpanded: (expanded: boolean) => void;
-  revealClassName: string;
-}) {
-  return (
-    <button
-      type="button"
-      aria-label={expanded ? "Hide workflows" : "Show workflows"}
-      aria-expanded={expanded}
-      onClick={(e) => {
-        e.stopPropagation();
-        setExpanded(!expanded);
-      }}
-      className={cn(
-        "sidebar-row-action",
-        revealClassName,
-        "focus-visible:opacity-100 focus-visible:pointer-events-auto",
-        expanded && "is-disclosure-open",
-      )}
-    >
-      <span className="sidebar-row-action-glyph">
-        <HugeiconsIcon
-          icon={ChevronDownStandardIcon}
-          className={cn(
-            "size-3.5 transition-transform duration-200",
-            !expanded && "-rotate-90",
-          )}
-        />
-      </span>
-    </button>
-  );
-}
-
-function MediaWorkflowList<Id extends string>({
-  tabs,
-  current,
-  enabled,
-  listed,
-  onPick,
-}: {
-  tabs: ReadonlyArray<{ id: Id; icon: IconSvgElement; label: string }>;
-  current: Id | null;
-  enabled: (id: Id) => boolean;
-  listed: boolean;
-  onPick: (id: Id) => void;
-}) {
-  if (!listed) return null;
-  return (
-    <div className="mt-0.5 flex flex-col gap-px pl-5">
-      {tabs.map((tab) => (
-        <WorkflowChoice
-          key={tab.id}
-          tab={tab}
-          active={current === tab.id}
-          enabled={enabled(tab.id)}
-          onSelect={() => onPick(tab.id)}
-        />
-      ))}
-    </div>
-  );
-}
-
-function ImagesNavDisclosure() {
-  const expanded = useImageWorkflowStore((s) => s.navExpanded);
-  const setExpanded = useImageWorkflowStore((s) => s.setNavExpanded);
-  return (
-    <MediaNavDisclosure
-      expanded={expanded}
-      setExpanded={setExpanded}
-      revealClassName={IMAGES_DISCLOSURE_REVEAL}
-    />
-  );
-}
-
-function ImagesWorkflowList({
-  active,
-  collapsed,
-  onPick,
-}: {
-  active: boolean;
-  collapsed: boolean;
-  onPick: (id: WorkflowId) => void;
-}) {
-  const workflow = useImageWorkflowStore((s) => s.workflow);
-  const supported = useImageWorkflowStore((s) => s.supported);
-  const pageMode = useImageWorkflowStore((s) => s.pageMode);
-  const expanded = useImageWorkflowStore((s) => s.navExpanded);
-  const current = active && pageMode === "create" ? workflow : null;
-  return (
-    <MediaWorkflowList
-      tabs={WORKFLOW_TABS}
-      current={current}
-      enabled={(id) => isWorkflowEnabled(id, supported)}
-      listed={!collapsed && (active ? pageMode !== "train" : expanded)}
-      onPick={onPick}
-    />
-  );
-}
-
-function AudioNavDisclosure() {
-  const expanded = useAudioWorkspaceStore((s) => s.navExpanded);
-  const setExpanded = useAudioWorkspaceStore((s) => s.setNavExpanded);
-  return (
-    <MediaNavDisclosure
-      expanded={expanded}
-      setExpanded={setExpanded}
-      revealClassName={AUDIO_DISCLOSURE_REVEAL}
-    />
-  );
-}
-
-const audioWorkflowAlwaysEnabled = () => true;
-
-function AudioWorkflowList({
-  active,
-  collapsed,
-  onPick,
-}: {
-  active: boolean;
-  collapsed: boolean;
-  onPick: (id: AudioWorkflowId) => void;
-}) {
-  const workflow = useAudioWorkspaceStore((s) => s.workflow);
-  const requested = useAudioWorkspaceStore((s) => s.requestedWorkflow);
-  const expanded = useAudioWorkspaceStore((s) => s.navExpanded);
-  const current = active ? (requested ?? workflow) : null;
-  return (
-    <MediaWorkflowList
-      tabs={AUDIO_WORKFLOWS}
-      current={current}
-      enabled={audioWorkflowAlwaysEnabled}
-      listed={!collapsed && (active || expanded)}
-      onPick={onPick}
-    />
-  );
-}
-
 // Hugeicons' three dots, spread 1.5 units and centred vertically (its own sit half a unit low).
 const MORE_DOTS_ICON: IconSvgElement = [
   ["circle", { cx: "4.5", cy: "12", r: "1", stroke: "currentColor", strokeWidth: "1.5", key: "0" }],
@@ -1070,7 +918,6 @@ function MoreMenuItem({
   label,
   active,
   disabled,
-  dimmed,
   tooltip,
   description,
   badge,
@@ -1083,7 +930,6 @@ function MoreMenuItem({
   label: string;
   active: boolean;
   disabled?: boolean;
-  dimmed?: boolean;
   tooltip?: string;
   description?: string;
   badge?: string;
@@ -1100,7 +946,7 @@ function MoreMenuItem({
       onSelect={onSelect}
       onPointerEnter={disabled ? undefined : onIntent}
       onFocus={disabled ? undefined : onIntent}
-      className={cn("group/more-item", active && "bg-accent/60", dimmed && "opacity-50")}
+      className={cn("group/more-item", active && "bg-accent/60")}
     >
       <HugeiconsIcon icon={icon} strokeWidth={1.75} />
       <span className={cn("min-w-0 truncate", !badge && "flex-1")}>{label}</span>
@@ -1218,20 +1064,6 @@ function ImagesMoreSubmenu(props: MediaMoreSubmenuProps<WorkflowId>) {
       tabs={WORKFLOW_TABS}
       current={current}
       enabled={(id) => isWorkflowEnabled(id, supported)}
-    />
-  );
-}
-
-function AudioMoreSubmenu(props: MediaMoreSubmenuProps<AudioWorkflowId>) {
-  const workflow = useAudioWorkspaceStore((s) => s.workflow);
-  const requested = useAudioWorkspaceStore((s) => s.requestedWorkflow);
-  const current = props.active ? (requested ?? workflow) : null;
-  return (
-    <MediaMoreSubmenu
-      {...props}
-      tabs={AUDIO_WORKFLOWS}
-      current={current}
-      enabled={audioWorkflowAlwaysEnabled}
     />
   );
 }
@@ -1368,25 +1200,133 @@ function ImagesRailFlyout(props: RailFlyoutProps<WorkflowId>) {
   );
 }
 
-function AudioRailFlyout(props: RailFlyoutProps<AudioWorkflowId>) {
-  const workflow = useAudioWorkspaceStore((s) => s.workflow);
-  const requested = useAudioWorkspaceStore((s) => s.requestedWorkflow);
-  const current = props.active ? (requested ?? workflow) : null;
-  return (
-    <MediaRailFlyout
-      {...props}
-      tabs={AUDIO_WORKFLOWS}
-      current={current}
-      enabled={audioWorkflowAlwaysEnabled}
-    />
-  );
-}
-
 const HolidayDialog = lazy(() =>
   import("@/features/holiday/holiday-dialog").then((m) => ({
     default: m.HolidayDialog,
   })),
 );
+
+type RenameTarget =
+  | { kind: "chat"; item: SidebarItem; current: string }
+  | { kind: "run"; run: TrainingRunSummary; current: string };
+
+/** Holds its own text, so a key typed in it leaves the sidebar alone. */
+function RenameDialog({
+  target,
+  generating,
+  onClose,
+  onSave,
+  onRegenerate,
+}: {
+  target: RenameTarget | null;
+  generating: boolean;
+  onClose: () => void;
+  onSave: (target: RenameTarget, name: string) => void;
+  onRegenerate: (item: SidebarItem) => void;
+}) {
+  const t = useT();
+  const [draft, setDraft] = useState("");
+  const [openedFor, setOpenedFor] = useState<RenameTarget | null>(null);
+  if (target !== openedFor) {
+    setOpenedFor(target);
+    if (target) setDraft(target.current);
+  }
+  const renameImeRef = useRef(newInputImeState());
+  const renameTrimmed = draft.trim();
+  const renameDirty =
+    target !== null &&
+    (target.kind === "chat"
+      ? renameTrimmed.length > 0 && renameTrimmed !== target.current
+      : renameTrimmed.length > 0
+        ? renameTrimmed !== target.current
+        : target.run.display_name != null);
+  const commitRename = () => {
+    if (target && renameDirty) onSave(target, renameTrimmed);
+  };
+  return (
+    <Dialog
+      open={target !== null}
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <DialogContent
+        className="corner-squircle dialog-soft-surface sm:max-w-md"
+        // Radix handles Escape before the input; don't close on IME dismissal.
+        onEscapeKeyDown={(event) => {
+          if (event.isComposing || event.keyCode === 229) event.preventDefault();
+        }}
+      >
+        <DialogHeader>
+          <DialogTitle>
+            {target?.kind === "run"
+              ? t("shell.dialog.renameRun.title")
+              : t("shell.dialog.renameChat.title")}
+          </DialogTitle>
+        </DialogHeader>
+        <Input
+          value={draft}
+          onChange={(event) => setDraft(event.target.value)}
+          {...inputImeHandlers(renameImeRef.current)}
+          // Focus also resets any lost IME composition (#5546).
+          onFocus={(event) => {
+            resetInputIme(renameImeRef.current);
+            event.currentTarget.select();
+          }}
+          onKeyDown={(event) => {
+            if (imeOwnsInputKeydown(event, renameImeRef.current)) return;
+            if (event.key === "Enter") {
+              event.preventDefault();
+              commitRename();
+            }
+          }}
+          autoFocus
+          maxLength={120}
+          placeholder={
+            target?.kind === "run"
+              ? t("shell.dialog.renameRun.placeholder")
+              : t("shell.dialog.renameChat.placeholder")
+          }
+          aria-label={
+            target?.kind === "run"
+              ? t("shell.dialog.renameRun.placeholder")
+              : t("shell.dialog.renameChat.placeholder")
+          }
+          className="focus-visible:border-input focus-visible:ring-0"
+        />
+        <DialogFooter className="flex-wrap gap-2 sm:justify-end">
+          {target?.kind === "chat" && (
+            <Button
+              type="button"
+              variant="outline"
+              className="sm:mr-auto"
+              onClick={() => onRegenerate(target.item)}
+              disabled={generating}
+            >
+              <HugeiconsIcon icon={Refresh01Icon} strokeWidth={1.75} className="size-icon" />
+              {t("library.menu.regenerateTitle")}
+            </Button>
+          )}
+          <Button
+            type="button"
+            variant="ghost"
+            onClick={onClose}
+          >
+            {t("common.cancel")}
+          </Button>
+          <Button
+            type="button"
+            variant="dark"
+            onClick={() => commitRename()}
+            disabled={!renameDirty}
+          >
+            {t("common.save")}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
 
 export function AppSidebar() {
   const t = useT();
@@ -1420,6 +1360,7 @@ export function AppSidebar() {
     structuralSharing: true,
   });
   // A page can gate its tour, so the route alone is not enough.
+  const onlyFavorites = useOnlyFavorites();
   const routeTourId = getTourId(pathname);
   const scheduledNotice =
     useUnseenScheduledRuns((state) => state.page) && pathname !== "/tasks";
@@ -1456,7 +1397,6 @@ export function AppSidebar() {
       router.subscribe("onResolved", () => rowNavigation.resolved()),
     [router, rowNavigation],
   );
-  const imagesPageMode = useImageWorkflowStore((s) => s.pageMode);
 
   const webUpdate = useWebUpdateOffer((s) => s.offer);
   const desktopUpdate = useTauriUpdateController();
@@ -1465,6 +1405,7 @@ export function AppSidebar() {
     if (isMobile) setOpenMobile(false);
   };
   const updateVersion = webUpdate?.latestVersion ?? desktopUpdate?.info?.version;
+  const usageShown = useSidebarUsageShown();
   const updateButton = desktopUpdate?.updating
     ? { label: t("desktopUpdate.installing"), updating: true, onClick: () => undefined }
     : updateVersion
@@ -1491,8 +1432,6 @@ export function AppSidebar() {
   const chatOnly = usePlatformStore((s) => s.isChatOnly());
   const trainUnavailable = usePlatformStore((s) => s.isTrainUnavailable());
   const chatOnlyReason = usePlatformStore((s) => s.chatOnlyReason);
-  const videoCpuOptIn = usePlatformStore((s) => s.videoCpuOptIn);
-  const cpuTraining = usePlatformStore((s) => s.cpuTraining);
   const chatOnlyDetail = usePlatformStore((s) => s.chatOnlyDetail);
   const chatOnlyHint = usePlatformStore((s) => s.chatOnlyHint);
   const detectionDeferred = usePlatformStore((s) => s.detectionDeferred);
@@ -1500,9 +1439,25 @@ export function AppSidebar() {
   const repair = useTauriRepairController();
   const canRepair = repair !== null && !repair.isExternalServer;
   const fullInstall = useFullInstallUpgrade();
-  const [fullInstallOpen, setFullInstallOpen] = useState(false);
   // chatOnly is a platform guess until /api/health answers; gate rows on a measured verdict.
   const capabilitiesUnknown = usePlatformStore((s) => s.capabilitiesUnknown());
+  const fullInstallOffered = useFullInstallOffered();
+  const { open: fullInstallOpen, openAfter: openAfterFullInstall, model: pyTorchModel, forTraining } = useFullInstallPrompt();
+  // A Mac whose training is blocked still gets PyTorch for a picked image or video model, and for Restyle.
+  const videoInstall = useFullInstallBringsVideo();
+  const askedInstall = fullInstall ?? (forTraining ? null : videoInstall);
+  // Never where the question would close at once; before the verdict, the click measures first.
+  const offerable = fullInstall !== null || (fullInstallOffered && capabilitiesUnknown);
+  const offerableForMedia = offerable || videoInstall !== null;
+  useEffect(() => {
+    useFullInstallPrompt.setState({ offerable, offerableForMedia });
+  }, [offerable, offerableForMedia]);
+  // Asked for before the hardware was looked at: find out first, then ask or drop it.
+  useEffect(() => {
+    if (!fullInstallOpen || askedInstall) return;
+    if (capabilitiesUnknown) void fetchDeviceType({ detectHardware: true }).catch(() => undefined);
+    else closeFullInstall();
+  }, [fullInstallOpen, askedInstall, capabilitiesUnknown]);
   const chatOnlyMeasured = chatOnly && !capabilitiesUnknown;
   const trainBlocked = trainUnavailable && !capabilitiesUnknown;
   const trainDisabledHint: string | undefined = !trainBlocked
@@ -1517,7 +1472,7 @@ export function AppSidebar() {
           chatOnlyHint
           ? chatOnlyHint
           : canRepair
-            ? "Training was left out of this install (Chat only). Use Upgrade to full install in Settings to add it."
+            ? "Training was left out of this install. Use Upgrade to full install in Settings to add it."
             : "Training was left out of this install (--no-torch). Reinstall without --no-torch to enable Train."
         : chatOnlyReason === "rosetta"
         ? "Unsloth is running under Rosetta (x86_64 Python). Re-run the installer from a native arm64 terminal to enable training."
@@ -1536,8 +1491,6 @@ export function AppSidebar() {
             ?
               "Training needs PyTorch, which is not installed. Reinstall without --no-torch to enable Train."
             : undefined;
-  const videoDisabledHint = videoNavHint(chatOnlyMeasured, chatOnlyReason, videoCpuOptIn, cpuTraining);
-  const videoDisabled = videoDisabledHint !== undefined;
 
   useEffect(() => {
     if (detectionDeferred) return;
@@ -3021,28 +2974,24 @@ export function AppSidebar() {
   }
 
   async function archiveChatItems(items: SidebarItem[]) {
-    // Sequential: concurrent archives would race resetting the active thread.
-    let archived = 0;
-    let failure: unknown;
-    for (const item of items) {
-      try {
-        await archiveChatItem(item, activeThreadId, (view) => {
+    // One at a time: concurrent archives would race resetting the active thread.
+    const { done, error } = await eachChat(
+      items,
+      (item) =>
+        archiveChatItem(item, activeThreadId, (view) => {
           navigate({
             to: "/chat",
             search: item.projectId
               ? { project: item.projectId }
               : { new: view.newThreadNonce },
           });
-        });
-        archived += 1;
-      } catch (err) {
-        failure = err;
-      }
-    }
-    if (archived > 0) showArchivedChatsToast();
-    if (archived < items.length) {
+        }),
+      1,
+    );
+    if (done.length > 0) showArchivedChatsToast();
+    if (error) {
       toast.error(translate("settings.data.failedToArchiveChats"), {
-        description: failure instanceof Error ? failure.message : undefined,
+        description: error.message,
       });
     }
   }
@@ -3055,13 +3004,7 @@ export function AppSidebar() {
       return;
     }
     clearSelection();
-    void (async () => {
-      for (const item of items) {
-        await deleteChatWithCleanup(item, {
-          deleteFiles: alwaysDeleteChatFiles,
-        });
-      }
-    })();
+    void deleteChatsWithCleanup(items, { deleteFiles: alwaysDeleteChatFiles });
   }
 
   const dropContext = useCallback(
@@ -3230,6 +3173,24 @@ export function AppSidebar() {
     moves.set(item.id, { generation, chain });
   }
 
+  const rowActions = {
+    handleSelectionClick,
+    selectForContextMenu,
+    handleProjectSelectionClick,
+    selectProjectForContextMenu,
+    openChatItem,
+    openRenameChat,
+    reorderRowBy,
+    isFolderEmpty,
+    openProject,
+    openNewChat,
+    toggleProjectCollapsed,
+  };
+  const latest = useRef(rowActions);
+  useLayoutEffect(() => {
+    latest.current = rowActions;
+  });
+
   /** The insertion line for a row, on the landing edge. */
   function dropCueClass(scope: string, rowId: string): string | undefined {
     const cue = dnd.lineAt(scope, rowId);
@@ -3261,12 +3222,11 @@ export function AppSidebar() {
     }
   }
 
-  function rowDragProps(config: {
-    item: SidebarDragItem;
-    orderedIds: string[];
-    sort?: RowSort;
-  }) {
-    const { item, orderedIds, sort } = config;
+  function rowDragProps(
+    item: SidebarDragItem,
+    // Read when a key is pressed: the row may be older than the list.
+    order: () => { orderedIds: string[]; sort?: RowSort },
+  ) {
     return {
       ...dnd.dragHandleProps(item),
       onKeyDown: (event: React.KeyboardEvent) => {
@@ -3277,7 +3237,8 @@ export function AppSidebar() {
           return;
         }
         event.preventDefault();
-        reorderRowBy(item, orderedIds, sort, event.key === "ArrowDown" ? 1 : -1);
+        const { orderedIds, sort } = order();
+        latest.current.reorderRowBy(item, orderedIds, sort, event.key === "ArrowDown" ? 1 : -1);
       },
     };
   }
@@ -3443,6 +3404,9 @@ export function AppSidebar() {
     ? "sidebar-sticky-label-desktop"
     : null;
 
+  const allFavorites = onlyFavorites && /^\/(images|video|audio)(\/|$)/.test(pathname);
+  const onPage = (id: "images" | "video" | "audio") =>
+    pathname === `/${id}` || pathname.startsWith(`/${id}/`);
   const navRows: Record<SidebarNavItemId, NavRowDef> = {
     projects: {
       icon: ProjectIcon,
@@ -3488,7 +3452,7 @@ export function AppSidebar() {
     library: {
       icon: LibrariesIcon,
       label: t("shell.navigation.library"),
-      active: pathname === "/library",
+      active: pathname === "/library" || allFavorites,
       onClick: () => {
         navigateFromRow({ to: "/library" });
         closeMobileIfOpen();
@@ -3512,9 +3476,11 @@ export function AppSidebar() {
     images: {
       icon: ImageIcon,
       label: t("shell.navigation.images"),
+      badge: t("shell.navigation.newBadge"),
       description: t("shell.navigation.imagesDescription"),
-      active: pathname === "/images" || pathname.startsWith("/images/"),
+      active: onPage("images") && !allFavorites,
       onClick: () => {
+        useCreateView.getState().setFavorites(false);
         navigateFromRow({ to: "/images" });
         closeMobileIfOpen();
       },
@@ -3527,12 +3493,11 @@ export function AppSidebar() {
       label: t("shell.navigation.train"),
       active: pathname === "/studio" || pathname.startsWith("/studio/"),
       disabled: trainBlocked && !fullInstall,
-      dimmed: trainBlocked && fullInstall !== null,
       tooltip: fullInstall
         ? "Training is not installed. It needs at least 5 GB of disk space."
         : trainDisabledHint,
       tooltipAction: fullInstall
-        ? { label: "Install Training", onClick: () => setFullInstallOpen(true) }
+        ? { label: "Install Training", onClick: () => openFullInstall("/studio") }
         : undefined,
       spinner: trainingInProgress,
       pending: capabilitiesUnknown && !detectionDeferred,
@@ -3540,7 +3505,7 @@ export function AppSidebar() {
       onClick: () => {
         if (trainBlocked) {
           if (fullInstall) {
-            setFullInstallOpen(true);
+            openFullInstall("/studio");
             closeMobileIfOpen();
           }
           return;
@@ -3556,13 +3521,11 @@ export function AppSidebar() {
     video: {
       icon: FlimSlateIcon,
       label: t("shell.navigation.video"),
+      badge: t("shell.navigation.newBadge"),
       description: t("shell.navigation.videoDescription"),
-      active: pathname === "/video" || pathname.startsWith("/video/"),
-      disabled: videoDisabled,
-      tooltip: videoDisabledHint,
-      pending: capabilitiesUnknown && !detectionDeferred,
-      pendingTooltip: t("shell.navigation.videoChecking"),
+      active: onPage("video") && !allFavorites,
       onClick: () => {
+        useCreateView.getState().setFavorites(false);
         navigateFromRow({ to: "/video" });
         closeMobileIfOpen();
       },
@@ -3573,9 +3536,11 @@ export function AppSidebar() {
     audio: {
       icon: AiSpeechIcon,
       label: t("shell.navigation.audio"),
+      badge: t("shell.navigation.newBadge"),
       description: t("shell.navigation.audioDescription"),
-      active: pathname === "/audio" || pathname.startsWith("/audio/"),
+      active: onPage("audio") && !allFavorites,
       onClick: () => {
+        useCreateView.getState().setFavorites(false);
         navigateFromRow({ to: "/audio" });
         closeMobileIfOpen();
       },
@@ -3770,25 +3735,15 @@ export function AppSidebar() {
   };
   const navRowPinned = (item: SidebarNavItemPref) =>
     sidebarNavRowPinned(item, sidebarNavAuto, { projectsSectionShowing });
-  // audio and images are temporarily pinned while active without saving the preference.
   const { inline: inlineNavIds, overflow: overflowNavIds } = placeNavRows(
     sidebarNav.map((item) => ({ id: item.id, pinned: navRowPinned(item) })),
-    navRows.audio.active ? "audio" : navRows.images.active ? "images" : null,
+    (["audio", "images", "video"] as const).find(onPage) ?? null,
   );
   const sidebarRowsLabelled = isMobile || sidebarState !== "collapsed";
-  // Mirrors ImagesWorkflowList's own test: it decides which row owns the highlight.
-  const imagesWorkflowsListed =
-    sidebarRowsLabelled &&
-    !(navRows.images.active && imagesPageMode === "train");
-  const audioWorkflowsListed = sidebarRowsLabelled;
   const pickImagesWorkflow = (workflowId: WorkflowId) => {
+    useCreateView.getState().setFavorites(false);
     useImageWorkflowStore.getState().setWorkflow(workflowId);
     navigate({ to: "/images" });
-    closeMobileIfOpen();
-  };
-  const pickAudioWorkflow = (workflowId: AudioWorkflowId) => {
-    useAudioWorkspaceStore.getState().requestWorkflow(workflowId);
-    navigate({ to: "/audio" });
     closeMobileIfOpen();
   };
 
@@ -3869,19 +3824,29 @@ export function AppSidebar() {
     );
   }
 
-  async function deleteChatWithCleanup(
-    item: SidebarItem,
+  async function deleteChatsWithCleanup(
+    items: SidebarItem[],
     args: { deleteFiles?: boolean } = {},
   ) {
-    try {
-      await handleDeleteThread(item, args);
-      unpinChat(item.id);
-    } catch (err) {
+    const { error } = await eachChat(
+      items,
+      async (item) => {
+        await handleDeleteThread(item, args);
+        unpinChat(item.id);
+      },
+      1,
+    );
+    if (error) {
       toast.error(translate("shell.toast.failedToDeleteChat"), {
-        description: err instanceof Error ? err.message : undefined,
+        description: error.message,
       });
     }
   }
+
+  const deleteChatWithCleanup = (
+    item: SidebarItem,
+    args: { deleteFiles?: boolean } = {},
+  ) => deleteChatsWithCleanup([item], args);
 
   function showArchivedChatsToast() {
     const toastId = toast(
@@ -4113,14 +4078,9 @@ export function AppSidebar() {
     }
   }
 
-  type RenameTarget =
-    | { kind: "chat"; item: SidebarItem; current: string }
-    | { kind: "run"; run: TrainingRunSummary; current: string };
   const [renamingTarget, setRenamingTarget] = useState<RenameTarget | null>(
     null,
   );
-  const [renameDraft, setRenameDraft] = useState("");
-  const renameImeRef = useRef(newInputImeState());
   const [pendingRename, setPendingRename] = useState<{
     id: string;
     title: string;
@@ -4145,33 +4105,19 @@ export function AppSidebar() {
   >(null);
   const [projectCreateMoveTarget, setProjectCreateMoveTarget] =
     useState<SidebarItem | null>(null);
-  const renameTrimmed = renameDraft.trim();
-  const nextRunDisplayName = renameTrimmed.length > 0 ? renameTrimmed : null;
-  const renameDirty =
-    renamingTarget !== null &&
-    (renamingTarget.kind === "chat"
-      ? renameTrimmed.length > 0 && renameTrimmed !== renamingTarget.current
-      : renameTrimmed.length > 0
-        ? renameTrimmed !== renamingTarget.current
-        : renamingTarget.run.display_name != null);
 
   function openRenameChat(item: SidebarItem) {
-    setRenameDraft(item.title);
     setRenamingTarget({ kind: "chat", item, current: item.title });
   }
   function openRenameRun(run: TrainingRunSummary) {
-    const current = getTrainingRunDisplayTitle(run);
-    setRenameDraft(current);
-    setRenamingTarget({ kind: "run", run, current });
+    setRenamingTarget({ kind: "run", run, current: getTrainingRunDisplayTitle(run) });
   }
   // Closes first: the handler writes the title itself, which would leave the draft stale.
   function regenerateRenamingChatTitle(item: SidebarItem) {
     setRenamingTarget(null);
     void regenerateChatTitleWithToast(item);
   }
-  async function commitRename() {
-    const target = renamingTarget;
-    if (!target || !renameDirty) return;
+  async function saveRename(target: RenameTarget, renameTrimmed: string) {
     setRenamingTarget(null);
     if (target.kind === "chat") {
       setPendingRename({ id: target.item.id, title: renameTrimmed });
@@ -4186,7 +4132,7 @@ export function AppSidebar() {
       return;
     }
     try {
-      const updated = await renameTrainingRun(target.run.id, nextRunDisplayName);
+      const updated = await renameTrainingRun(target.run.id, renameTrimmed || null);
       emitTrainingRunUpdated(updated);
     } catch (err) {
       toast.error(translate("shell.toast.failedToRenameRun"), {
@@ -4262,11 +4208,9 @@ export function AppSidebar() {
     }
     if (target.kind === "chats") {
       clearSelection();
-      for (const item of target.items) {
-        await deleteChatWithCleanup(item, {
-          deleteFiles: shouldDeleteChatFiles,
-        });
-      }
+      await deleteChatsWithCleanup(target.items, {
+        deleteFiles: shouldDeleteChatFiles,
+      });
       return;
     }
     if (target.kind === "projects") {
@@ -5807,11 +5751,10 @@ export function AppSidebar() {
           dropCueClass(list.scope, page.id),
         )}
         rowProps={{
-          ...rowDragProps({
-            item: { kind: "page", id: page.id, section: list.section, scope: list.scope, projectId: null },
-            orderedIds: list.orderedIds,
-            sort: list.sort,
-          }),
+          ...rowDragProps(
+            { kind: "page", id: page.id, section: list.section, scope: list.scope, projectId: null },
+            () => list,
+          ),
           ...dnd.dropZoneProps({
             section: list.section,
             row: { id: page.id, kind: "page", scope: list.scope },
@@ -5828,10 +5771,6 @@ export function AppSidebar() {
   ) {
     const threadIds = getSidebarItemThreadIds(item);
     const isPinned = pinnedIdSet.has(item.id);
-    const sandboxSessionId =
-      item.type === "single" || item.projectId
-        ? sandboxSessionIdFor(threadIds[0] ?? item.id, item.projectId)
-        : undefined;
     // A compare row's id is the pair id, but runningByThreadId is keyed per pane thread.
     const isGenerating =
       item.type === "compare"
@@ -5904,35 +5843,72 @@ export function AppSidebar() {
         : "[&:has(~.sidebar-row-action:focus-visible)]:pr-16",
     );
 
+    const isActive = activeThreadId === item.id;
+    const isSelected = selectedChatIds.has(item.id);
+    const isDragged = draggingRow?.id === item.id;
+    const dropCue = dropCueClass(list.scope, item.id);
+    const title = pendingRename?.id === item.id ? pendingRename.title : item.title;
+    const block = list.folderId
+      ? { index: list.ids.indexOf(item.id), count: list.ids.length }
+      : undefined;
+
     return (
-      <RowContextMenu key={item.id} menu={() => renderChatContextMenu(item)}>
+      <KeptRow
+        key={item.id}
+        list={list}
+        shows={[
+          item,
+          variant,
+          title,
+          t,
+          isPinned,
+          isGenerating,
+          showWorkSpinner,
+          awaitingApproval,
+          hasUnreadActivity,
+          showPausedMark,
+          isActive,
+          isSelected,
+          isDragged,
+          dropCue,
+          list.scope,
+          list.section,
+          list.folderId,
+          list.blockEnd?.scope,
+          list.blockEnd?.id,
+          block?.index,
+          block?.count,
+        ]}
+      >
+      {(rowList) => (
+      <RowContextMenu menu={() => <RowMenu>{(menus) => menus.renderChatContextMenu(item)}</RowMenu>}>
         <ContextMenuTrigger asChild>
           <SidebarMenuItem
             className={cn(
               itemClass,
-              draggingRow?.id === item.id && "opacity-40",
-              dropCueClass(list.scope, item.id),
+              isDragged && "opacity-40",
+              dropCue,
             )}
-            onContextMenu={() => list && selectForContextMenu(item, list)}
-            {...rowDragProps({
-              item: {
+            onContextMenu={() => latest.current.selectForContextMenu(item, rowList.current)}
+            {...rowDragProps(
+              {
                 kind: "chat",
                 id: item.id,
                 section: list.section,
                 scope: list.scope,
                 projectId: item.projectId ?? null,
               },
-              orderedIds: list.orderIds ?? list.ids,
-              sort: list.sort,
-            })}
+              () => ({
+                orderedIds: rowList.current.orderIds ?? rowList.current.ids,
+                sort: rowList.current.sort,
+              }),
+            )}
             {...dnd.dropZoneProps({
               section: list.section,
               row: { id: item.id, kind: "chat", scope: list.scope },
               folderId: list.folderId,
               blockEnd: list.blockEnd,
-              block: list.folderId
-                ? { index: list.ids.indexOf(item.id), count: list.ids.length }
-                : undefined,
+              block,
             })}
           >
             <SidebarMenuButton
@@ -5942,17 +5918,17 @@ export function AppSidebar() {
               data-generating={isGenerating ? "true" : undefined}
               // Waiting on the user is not busy.
               aria-busy={(isGenerating && !awaitingApproval) || undefined}
-              isActive={activeThreadId === item.id}
-              data-selected={selectedChatIds.has(item.id) ? "true" : undefined}
+              isActive={isActive}
+              data-selected={isSelected ? "true" : undefined}
               className={buttonClass}
               onClick={(event) => {
-                if (list && handleSelectionClick(event, item, list)) return;
-                openChatItem(item);
+                if (latest.current.handleSelectionClick(event, item, rowList.current)) return;
+                latest.current.openChatItem(item);
               }}
               onDoubleClick={(event) => {
                 event.preventDefault();
                 event.stopPropagation();
-                openRenameChat(item);
+                latest.current.openRenameChat(item);
               }}
             >
               {isPinned && variant !== "project" && (
@@ -5965,9 +5941,7 @@ export function AppSidebar() {
                   </Suspense>
                 </LazyImportBoundary>
               ) : null}
-              <span className="truncate">
-                {pendingRename?.id === item.id ? pendingRename.title : item.title}
-              </span>
+              <span className="truncate">{title}</span>
               {item.type === "single" ? <ChatRecordingBadge chatId={item.id} /> : null}
               {/* The mark and the dot sit outside the button, so its name carries them. */}
               {awaitingApproval ? (
@@ -6104,11 +6078,13 @@ export function AppSidebar() {
                 </button>
               )}
             >
-              {() => renderChatRowMenuItems(item, DROPDOWN_ROW_MENU)}
+              {() => <RowMenu>{(menus) => menus.renderChatRowMenuItems(item, DROPDOWN_ROW_MENU)}</RowMenu>}
             </NonModalDropdownMenu>
           </SidebarMenuItem>
         </ContextMenuTrigger>
       </RowContextMenu>
+      )}
+      </KeptRow>
     );
   }
 
@@ -6196,32 +6172,55 @@ export function AppSidebar() {
             id: visibleChats[visibleChats.length - 1].id,
           }
         : { scope: order.scope, id: project.id };
+    const isActive = activeProjectId === project.id && !activeThreadId;
+    const isSelected = selectedProjectIds.has(project.id);
+    const isDragged = draggingRow?.id === project.id;
+    const dropCue = dropCueClass(order.scope, project.id);
+    const isRingLit = dnd.ringLit(folderRingKey(project.id));
     return (
     <Fragment key={project.id}>
-    <RowContextMenu menu={() => renderProjectContextMenu(project)}>
+    <KeptRow
+      list={order}
+      shows={[
+        project,
+        t,
+        listsChats,
+        expanded,
+        isActive,
+        isSelected,
+        isDragged,
+        dropCue,
+        isRingLit,
+        order.scope,
+        order.section,
+        blockEnd.scope,
+        blockEnd.id,
+      ]}
+    >
+    {(rowList) => (
+    <RowContextMenu menu={() => <RowMenu>{(menus) => menus.renderProjectContextMenu(project)}</RowMenu>}>
       <ContextMenuTrigger asChild>
         <SidebarMenuItem
           className={cn(
             "group/recent-item relative",
             DROP_ROW_HIT,
-            draggingRow?.id === project.id && "opacity-40",
-            dropCueClass(order.scope, project.id),
-            dnd.ringLit(folderRingKey(project.id)) && DROP_INTO_ROW_CUE,
+            isDragged && "opacity-40",
+            dropCue,
+            isRingLit && DROP_INTO_ROW_CUE,
           )}
           onContextMenu={() =>
-            selectProjectForContextMenu(project.id)
+            latest.current.selectProjectForContextMenu(project.id)
           }
-          {...rowDragProps({
-            item: {
+          {...rowDragProps(
+            {
               kind: "project",
               id: project.id,
               section: order.section,
               scope: order.scope,
               projectId: null,
             },
-            orderedIds: order.orderedIds,
-            sort: order.sort,
-          })}
+            () => rowList.current,
+          )}
           {...dnd.dropZoneProps(
             {
               section: order.section,
@@ -6233,29 +6232,25 @@ export function AppSidebar() {
           )}
         >
           <SidebarMenuButton
-            isActive={activeProjectId === project.id && !activeThreadId}
-            data-selected={
-            selectedProjectIds.has(project.id)
-              ? "true"
-              : undefined
-          }
+            isActive={isActive}
+            data-selected={isSelected ? "true" : undefined}
           onClick={(event) => {
             if (
-              handleProjectSelectionClick(
+              latest.current.handleProjectSelectionClick(
                 event,
                 project.id,
-                order.selectionIds ?? order.orderedIds,
+                rowList.current.selectionIds ?? rowList.current.orderedIds,
               )
             )
               return;
             clearSelection();
             setHomeIfEmptyId(null);
-            const atHome = activeProjectId === project.id && !activeThreadId;
-            if (!listsChats || (expanded && !atHome && isFolderEmpty(project.id))) {
-              openProject(project.id);
+            const atHome = isActive;
+            if (!listsChats || (expanded && !atHome && latest.current.isFolderEmpty(project.id))) {
+              latest.current.openProject(project.id);
               return;
             }
-            toggleProjectCollapsed(project.id);
+            latest.current.toggleProjectCollapsed(project.id);
             if (!expanded && !atHome) setHomeIfEmptyId(project.id);
           }}
             className="sidebar-nav-btn h-[calc(33px*var(--ui-space-scale,1))] rounded-full gap-[calc(8.5px*var(--ui-space-scale,1))] pl-3 pr-2.5 font-medium group-hover/recent-item:pr-16 [&:has(~.sidebar-row-action[data-state=open])]:pr-16 [@media(pointer:coarse)]:pr-16"
@@ -6272,7 +6267,7 @@ export function AppSidebar() {
             aria-label="New chat"
             onClick={(e) => {
               e.stopPropagation();
-              openNewChat(project.id);
+              latest.current.openNewChat(project.id);
             }}
             className={cn(
               "sidebar-row-action sidebar-touch-reveal is-unpin-action group-hover/recent-item:opacity-100 group-hover/recent-item:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto",
@@ -6302,11 +6297,13 @@ export function AppSidebar() {
               </button>
             )}
           >
-            {() => renderProjectRowMenuItems(project, DROPDOWN_ROW_MENU)}
+            {() => <RowMenu>{(menus) => menus.renderProjectRowMenuItems(project, DROPDOWN_ROW_MENU)}</RowMenu>}
           </NonModalDropdownMenu>
         </SidebarMenuItem>
       </ContextMenuTrigger>
     </RowContextMenu>
+    )}
+    </KeptRow>
     <MountedFolder id={project.id} onChange={setFolderMounted} />
     {expanded && (
       <ProgressiveRows
@@ -6363,7 +6360,14 @@ export function AppSidebar() {
   }
 
   return (
-    <>
+    <RowMenusContext.Provider
+      value={{
+        renderChatContextMenu,
+        renderChatRowMenuItems,
+        renderProjectContextMenu,
+        renderProjectRowMenuItems,
+      }}
+    >
       {slotShortcuts}
     <TooltipProvider {...NAV_TOOLTIP_INTENT}>
     <Sidebar
@@ -6622,12 +6626,7 @@ export function AppSidebar() {
                     icon={row.icon}
                     label={row.label}
                     badge={row.badge}
-                    active={
-                      (id === "images" && imagesWorkflowsListed) ||
-                      (id === "audio" && audioWorkflowsListed)
-                        ? false
-                        : row.active
-                    }
+                    active={row.active}
                     disabled={rowState.disabled}
                     tooltip={
                       rowState.tooltip ??
@@ -6636,19 +6635,14 @@ export function AppSidebar() {
                     tooltipAction={rowState.pending ? undefined : row.tooltipAction}
                     alwaysTooltip={
                       rowState.pending ||
-                      Boolean(row.dimmed) ||
+                      Boolean(row.tooltipAction) ||
                       (sidebarRowsLabelled && Boolean(row.description))
                     }
                     spinner={rowState.spinner}
                     testId={`nav-row-${id}`}
                     onClick={row.onClick}
                     onIntent={row.onIntent}
-                    className={cn(
-                      row.className,
-                      row.dimmed && "opacity-50",
-                      id === "images" && "group/images-item",
-                      id === "audio" && "group/audio-item",
-                    )}
+                    className={row.className}
                     flyout={
                       sidebarRowsLabelled ||
                       rowState.disabled ||
@@ -6664,45 +6658,10 @@ export function AppSidebar() {
                                 {navRow}
                               </ImagesRailFlyout>
                             )
-                          : id === "audio"
-                            ? (navRow) => (
-                                <AudioRailFlyout
-                                  label={row.label}
-                                  active={row.active}
-                                  onPick={pickAudioWorkflow}
-                                >
-                                  {navRow}
-                                </AudioRailFlyout>
-                              )
-                            : undefined
-                    }
-                    overlay={
-                      id === "images" &&
-                      !row.active &&
-                      sidebarRowsLabelled ? (
-                        <ImagesNavDisclosure />
-                      ) : id === "audio" &&
-                        !row.active &&
-                        sidebarRowsLabelled ? (
-                        <AudioNavDisclosure />
-                      ) : undefined
+                          : undefined
                     }
                   >
-                    {id === "images" ? (
-                      <ImagesWorkflowList
-                        active={row.active}
-                        collapsed={!sidebarRowsLabelled}
-                        onPick={pickImagesWorkflow}
-                      />
-                    ) : id === "audio" ? (
-                      <AudioWorkflowList
-                        active={row.active}
-                        collapsed={!sidebarRowsLabelled}
-                        onPick={pickAudioWorkflow}
-                      />
-                    ) : (
-                      row.children
-                    )}
+                    {row.children}
                   </NavItem>
                 );
               })}
@@ -6824,7 +6783,7 @@ export function AppSidebar() {
                       {overflowNavIds.map((id) => {
                         const row = navRows[id];
                         const rowState = resolveNavRowState(row);
-                        if (id === "images" || id === "audio") {
+                        if (id === "images") {
                           const submenu = {
                             icon: row.icon,
                             label: row.label,
@@ -6845,17 +6804,11 @@ export function AppSidebar() {
                               ...moreHover.content,
                             },
                           };
-                          return id === "images" ? (
+                          return (
                             <ImagesMoreSubmenu
                               key={id}
                               {...submenu}
                               onPick={pickImagesWorkflow}
-                            />
-                          ) : (
-                            <AudioMoreSubmenu
-                              key={id}
-                              {...submenu}
-                              onPick={pickAudioWorkflow}
                             />
                           );
                         }
@@ -6867,7 +6820,6 @@ export function AppSidebar() {
                             badge={row.badge}
                             active={row.active}
                             disabled={rowState.disabled}
-                            dimmed={row.dimmed}
                             tooltip={
                               row.tooltipAction && !rowState.pending
                                 ? `${rowState.tooltip} Click to install it.`
@@ -7256,6 +7208,7 @@ export function AppSidebar() {
             }}
           />
           <SidebarMenuItem>
+            <SidebarUsage />
             <NonModalDropdownMenu
               side="top"
               align="center"
@@ -7271,6 +7224,10 @@ export function AppSidebar() {
                     updateButton
                       ? "pr-[calc(85px*var(--ui-space-scale,1))]"
                       : "pr-[calc(45px*var(--ui-space-scale,1))]",
+                    usageShown &&
+                      (updateButton
+                        ? "pr-[calc(119px*var(--ui-space-scale,1))]"
+                        : "pr-[calc(79px*var(--ui-space-scale,1))]"),
                   )}
                 >
                   <div className="flex shrink-0 items-center">
@@ -7429,7 +7386,10 @@ export function AppSidebar() {
             {updateButton && (
               <SidebarUpdateButton
                 {...updateButton}
-                className="absolute right-[calc(8px+42px*var(--ui-space-scale,1))] top-1/2 -translate-y-1/2 group-data-[collapsible=icon]:hidden"
+                className={cn(
+                  "absolute right-[calc(8px+42px*var(--ui-space-scale,1))] top-1/2 -translate-y-1/2 group-data-[collapsible=icon]:hidden",
+                  usageShown && "right-[calc(8px+72px*var(--ui-space-scale,1))]",
+                )}
               />
             )}
             {/* settings cog; sibling of the trigger, because buttons cannot nest. */}
@@ -7451,11 +7411,14 @@ export function AppSidebar() {
     </Sidebar>
     </TooltipProvider>
     <ChatSearchDialog />
-    {fullInstall && (
+    {askedInstall && (
       <FullInstallDialog
         open={fullInstallOpen}
-        onOpenChange={setFullInstallOpen}
-        onConfirm={() => void fullInstall.repairInstall()}
+        model={pyTorchModel}
+        onOpenChange={(open) => {
+          if (!open) closeFullInstall();
+        }}
+        onConfirm={() => void askedInstall.upgradeToFull(openAfterFullInstall)}
       />
     )}
     {!isTauri && (
@@ -7567,89 +7530,16 @@ export function AppSidebar() {
         </DialogFooter>
       </DialogContent>
     </Dialog>
-    <Dialog
-      open={renamingTarget !== null}
-      onOpenChange={(open) => {
-        if (!open) setRenamingTarget(null);
-      }}
-    >
-      <DialogContent
-        className="corner-squircle dialog-soft-surface sm:max-w-md"
-        // Radix handles Escape before the input; don't close on IME dismissal.
-        onEscapeKeyDown={(event) => {
-          if (event.isComposing || event.keyCode === 229) event.preventDefault();
-        }}
-      >
-        <DialogHeader>
-          <DialogTitle>
-            {renamingTarget?.kind === "run"
-              ? t("shell.dialog.renameRun.title")
-              : t("shell.dialog.renameChat.title")}
-          </DialogTitle>
-        </DialogHeader>
-        <Input
-          value={renameDraft}
-          onChange={(event) => setRenameDraft(event.target.value)}
-          {...inputImeHandlers(renameImeRef.current)}
-          // Focus also resets any lost IME composition (#5546).
-          onFocus={(event) => {
-            resetInputIme(renameImeRef.current);
-            event.currentTarget.select();
-          }}
-          onKeyDown={(event) => {
-            if (imeOwnsInputKeydown(event, renameImeRef.current)) return;
-            if (event.key === "Enter") {
-              event.preventDefault();
-              void commitRename();
-            }
-          }}
-          autoFocus
-          maxLength={120}
-          placeholder={
-            renamingTarget?.kind === "run"
-              ? t("shell.dialog.renameRun.placeholder")
-              : t("shell.dialog.renameChat.placeholder")
-          }
-          aria-label={
-            renamingTarget?.kind === "run"
-              ? t("shell.dialog.renameRun.placeholder")
-              : t("shell.dialog.renameChat.placeholder")
-          }
-          className="focus-visible:border-input focus-visible:ring-0"
-        />
-        <DialogFooter className="flex-wrap gap-2 sm:justify-end">
-          {renamingTarget?.kind === "chat" && (
-            <Button
-              type="button"
-              variant="outline"
-              className="sm:mr-auto"
-              onClick={() => regenerateRenamingChatTitle(renamingTarget.item)}
-              disabled={getSidebarItemThreadIds(renamingTarget.item).some((id) =>
-                Boolean(runningByThreadId[id]),
-              )}
-            >
-              <HugeiconsIcon icon={Refresh01Icon} strokeWidth={1.75} className="size-icon" />
-              {t("library.menu.regenerateTitle")}
-            </Button>
-          )}
-          <Button
-            type="button"
-            variant="ghost"
-            onClick={() => setRenamingTarget(null)}
-          >
-            {t("common.cancel")}
-          </Button>
-          <Button
-            type="button"
-            variant="dark"
-            onClick={() => void commitRename()}
-            disabled={!renameDirty}
-          >
-            {t("common.save")}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+    <RenameDialog
+      target={renamingTarget}
+      generating={
+        renamingTarget?.kind === "chat" &&
+        getSidebarItemThreadIds(renamingTarget.item).some((id) => Boolean(runningByThreadId[id]))
+      }
+      onClose={() => setRenamingTarget(null)}
+      onSave={(target, name) => void saveRename(target, name)}
+      onRegenerate={regenerateRenamingChatTitle}
+    />
     <NewProjectDialog
       open={creatingProject}
       onOpenChange={(open) => {
@@ -7696,6 +7586,6 @@ export function AppSidebar() {
       }}
     />
     <ProjectSettingsDialog onDelete={(project) => openDeleteDialog({ kind: "project", project })} />
-    </>
+    </RowMenusContext.Provider>
   );
 }

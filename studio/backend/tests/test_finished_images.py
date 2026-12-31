@@ -202,6 +202,75 @@ def test_an_early_save_that_fails_is_saved_with_the_last_image(client, monkeypat
     assert sorted(run.saves) == [0, 1, 2]
 
 
+def _fail_first_save(monkeypatch):
+    save, failed = gallery_module.save, []
+
+    def _full_disk_once(image, meta):
+        if not failed:
+            failed.append(True)
+            raise OSError("no space left on device")
+        return save(image, meta)
+
+    monkeypatch.setattr(gallery_module, "save", _full_disk_once)
+    return failed
+
+
+@pytest.mark.parametrize("done", [1, 2])
+def test_a_stop_keeps_an_image_whose_first_save_failed(done, client, monkeypatch):  # noqa: F811
+    run = _Run(client, monkeypatch, count = 4)
+    failed = _fail_first_save(monkeypatch)
+    run.start()
+    run.finish_image()
+    deadline = time.monotonic() + 20
+    while not failed and time.monotonic() < deadline:
+        time.sleep(0.01)
+    if done == 2:
+        run.finish_image()
+        run.finished(2)
+    run.stopped = True
+    run.finish_image()
+    assert run.join().status_code == 409
+    assert sorted(image["seed"] for image in run.gallery().values()) == [7, 8][:done]
+
+
+def test_a_repeated_save_keeps_the_order_of_the_batch():
+    saved, failed = [], []
+
+    def save(_result, indices, _seconds):
+        for index in indices:
+            if index == 0 and not failed:
+                failed.append(True)
+                raise OSError("no space left on device")
+            saved.append(index)
+            yield {"id": str(index)}
+
+    finished = fi.FinishedImages(save, None)
+    finished.offer(["a"], lambda: {})
+    finished.offer(["a", "b"], lambda: {})
+    finished.wait()
+    assert saved == [0, 1] and sorted(finished.records) == [0, 1]
+
+
+def test_a_disk_that_stays_full_costs_two_tries_per_image_and_one_last_round():
+    tries, full = [], [True]
+
+    def save(_result, indices, _seconds):
+        for index in indices:
+            tries.append(index)
+            if full[0]:
+                raise OSError("no space left on device")
+            yield {"id": str(index)}
+
+    finished = fi.FinishedImages(save, None)
+    for count in range(1, 9):
+        finished.offer(["x"] * count, lambda: {})
+    finished.wait()
+    assert len(tries) == 1 + 2 * 7 + 8 and finished.records == {}
+    full[0], tries[:] = False, []
+    finished.wait()
+    assert tries == list(range(8)) and sorted(finished.records) == tries
+
+
 def test_an_image_deleted_during_the_run_stays_deleted(client, monkeypatch):  # noqa: F811
     run = _Run(client, monkeypatch, count = 3).start()
     run.finish_image()
@@ -356,6 +425,51 @@ def test_the_engine_offers_what_is_done_while_more_is_left(
     assert result["seeds"] == [1, 2, 3, 4]
 
 
+def test_a_stop_keeps_an_image_drawn_before_an_earlier_prompt(
+    fake_runtime,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+):
+    backend = _load_zimage_backend(tmp_path)
+
+    class _StopInTheSecondCall(_CountingPipe):
+        calls = 0
+
+        def __call__(self, **kwargs):
+            type(self).calls += 1
+            if self.calls == 2:
+                backend.cancel_generate()
+            return super().__call__(**kwargs)
+
+    object.__setattr__(backend._state, "pipe", _StopInTheSecondCall(max_images = 2))
+
+    def reordered(
+        _family,
+        jobs,
+        _batch_size,
+        *,
+        row_order = None,
+        **_kwargs,
+    ):
+        row_order.extend([0, 2, 1])
+        return [[jobs[0], jobs[2]], [jobs[1]]]
+
+    monkeypatch.setattr(diffusion_module, "_generation_chunks", reordered)
+    for name in ("_flux3_rows_alone", "_flux3_rows_pairs"):
+        monkeypatch.setattr(backend, name, lambda *_a: True)
+    offers = []
+
+    def save(result, indices, _seconds):
+        offers.extend((index, result["seeds"][index]) for index in indices)
+        return [{"id": str(index)} for index in indices]
+
+    finished = fi.FinishedImages(save, None)
+    with fi.collecting(finished), pytest.raises(RuntimeError, match = DIFFUSION_CANCELLED_MSG):
+        backend.generate(prompt = "p", seeds = [41, 42, 43])
+    finished.wait()
+    assert offers == [(0, 41), (2, 43)]
+
+
 def test_the_mlx_engine_offers_every_image_but_the_last(env):  # noqa: F811
     backend, _runtime, _calls = env
     _load(backend)
@@ -497,6 +611,74 @@ def test_a_card_or_mac_that_keeps_the_weights_gets_one_request_per_image(monkeyp
     server.weights_on_device = True
     _generate_native(backend, fi.FinishedImages(_saver([]), None), batch_size = 3)
     assert [p["batch_count"] for p in server.payloads] == [1, 1, 1]
+
+
+TILES = ("--diffusion-fa", "--vae-tiling", "--vae-tile-size", "1024")
+ENCODER_IN_RAM = ("--params-backend", "te=cpu")
+
+
+@pytest.mark.parametrize(
+    ("device", "flags", "placed", "requests"),
+    [
+        ("vulkan", ("--clip-on-cpu", *ENCODER_IN_RAM, *TILES), None, [1, 1, 1, 1]),
+        ("vulkan", (*ENCODER_IN_RAM, *TILES), None, [1, 1, 1, 1]),
+        ("vulkan", ("--clip-on-cpu", *ENCODER_IN_RAM, "--mmap", *TILES), None, [1, 1, 1, 1]),
+        ("vulkan", ("--clip-on-cpu", *ENCODER_IN_RAM, *TILES, "--vae-on-cpu"), None, [1, 1, 1, 1]),
+        ("cuda", ("--clip-on-cpu", *ENCODER_IN_RAM, *TILES), None, [1, 1, 1, 1]),
+        ("cuda", TILES, True, [1, 1, 1, 1]),
+        ("cuda", TILES, False, [4]),
+        ("cuda", TILES, None, [4]),
+        ("vulkan", ("--offload-to-cpu", "--clip-on-cpu", *TILES), None, [4]),
+        ("cuda", ("--offload-to-cpu", *TILES), None, [4]),
+    ],
+)
+def test_a_card_that_holds_the_picture_model_shows_each_image_and_keeps_it_on_stop(
+    monkeypatch, device, flags, placed, requests
+):
+    import dataclasses
+
+    backend, server = _native_backend(monkeypatch)
+    backend._state = dataclasses.replace(backend._state, device = device, offload_flags = flags)
+    server.weights_on_device = placed
+    saved, render = [], server.img_gen
+
+    def img_gen(payload, **kwargs):
+        images = render(payload, **kwargs)
+        if payload["seed"] + payload["batch_count"] == 11:  # Stop while the fourth image renders
+            backend.cancel_generate()
+            raise SdCppCancelled("sd-server generation was cancelled.")
+        return images
+
+    server.img_gen = img_gen
+    finished = fi.FinishedImages(_saver(saved), None)
+    with pytest.raises(RuntimeError, match = DIFFUSION_CANCELLED_MSG):
+        _generate_native(backend, finished, batch_size = 4)
+    finished.wait()
+    assert [p["batch_count"] for p in server.payloads] == requests
+    assert [seed for _, seed, _ in saved] == ([7, 8, 9] if len(requests) == 4 else [])
+
+
+def test_a_model_moved_back_to_ram_gets_the_rest_as_one_request(monkeypatch):
+    import dataclasses
+
+    backend, server = _native_backend(monkeypatch)
+    held = ("--clip-on-cpu", *ENCODER_IN_RAM, *TILES)
+    backend._state = dataclasses.replace(backend._state, device = "vulkan", offload_flags = held)
+    render, refused = server.img_gen, []
+
+    def img_gen(payload, **kwargs):
+        if len(server.payloads) == 1 and not refused:
+            refused.append(payload["seed"])
+            raise RuntimeError("ErrorOutOfDeviceMemory")
+        return render(payload, **kwargs)
+
+    server.img_gen = img_gen
+    in_ram = ("--offload-to-cpu", "--clip-on-cpu", *TILES)
+    monkeypatch.setattr(backend, "_restart_server_off_card", lambda *_args: (server, in_ram))
+    monkeypatch.setattr(backend, "_hand_over_replacement", lambda *_args, **_kwargs: None)
+    result = _generate_native(backend, fi.FinishedImages(_saver([]), None), batch_size = 4)
+    assert [(p["seed"], p["batch_count"]) for p in server.payloads] == [(7, 1), (8, 1), (9, 2)]
+    assert result["seeds"] == [7, 8, 9, 10]
 
 
 def test_a_batch_with_a_lora_hands_over_each_image_and_stages_the_file_once(monkeypatch, tmp_path):

@@ -52,9 +52,9 @@ export function localCreateImageSwapAllowed(): boolean {
 export function connectedGeneratorForTurn(): string | null {
   const { generator } = useCreateImageStore.getState();
   if (!isConnectedGenerator(generator) || !isAccountOwner()) return null;
-  const { providers, connectionsEnabled } = useExternalProvidersStore.getState();
+  const { providers } = useExternalProvidersStore.getState();
   const providerId = parseExternalModelId(generator)?.providerId;
-  return connectionsEnabled && providers.some((p) => p.id === providerId) ? generator : null;
+  return providers.some((p) => p.id === providerId) ? generator : null;
 }
 
 export async function createImageGeneratorForTurn(): Promise<string | null> {
@@ -62,7 +62,6 @@ export async function createImageGeneratorForTurn(): Promise<string | null> {
   const kept = useCreateImageStore.getState().generator;
   const stored = isConnectedGenerator(kept) ? null : kept;
   const status = await getDiffusionStatus().catch(() => null);
-  // An Eject during the read wins: this turn must not load the model back.
   if (ejects !== ejectsAtStart || !useCreateImageStore.getState().enabled) return null;
   if (!status?.loaded) {
     if (stored) return stored;
@@ -119,7 +118,7 @@ export async function ejectCreateImage(): Promise<void> {
   const name = status?.loaded
     ? (status.display_repo_id ?? status.repo_id ?? null)
     : null;
-  const loading = !status?.loaded && (Boolean(status?.load_id) || preparing > 0);
+  const loading = Boolean(status?.load_id) || (!status?.loaded && preparing > 0);
   if (!name && loading) {
     try {
       await unloadDiffusionModel();

@@ -130,9 +130,11 @@ def _load(config: dict) -> tuple[Any, Any]:
     import torch
     import transformers
 
+    from utils.large_file_maps import install as _open_files_larger_than_ram
     from utils.torch_native_fallback import install as _keep_torch_bmm_working
 
     _keep_torch_bmm_working()
+    _open_files_larger_than_ram()
     if str(config.get("device") or "").startswith("cuda"):
         from utils.rocm_blas_env import protect_torch_matmuls
         protect_torch_matmuls(torch)
@@ -161,6 +163,8 @@ def _load(config: dict) -> tuple[Any, Any]:
     }
     if config.get("single_file"):
         import shutil
+
+        _wait_for_server(config)
         folder = _single_file_folder(config)
         try:
             tokenizer = transformers.AutoTokenizer.from_pretrained(folder)
@@ -178,6 +182,7 @@ def _load(config: dict) -> tuple[Any, Any]:
             tokenizer = transformers.AutoTokenizer.from_pretrained(
                 repo, subfolder = "tokenizer", **common
             )
+        _wait_for_server(config)
         model = None
         if config.get("te_quant") == TE_QUANT_INT8_CONVROT and config.get("te_prequant"):
             try:
@@ -215,14 +220,55 @@ def _load(config: dict) -> tuple[Any, Any]:
     elif config.get("te_quant"):
         raise RuntimeError(f"unsupported text encoder precision '{config.get('te_quant')}'")
     if config.get("resident"):
+        import contextlib
+
         from core.inference.diffusion_fast_load import mapped_upload
-        with mapped_upload([model], config["device"], logger = _StderrLog()):
+        from core.inference.mapped_file_read import read_only_file_views
+
+        views = config.get("read_only_views")
+        # A plain .to() reads mapped weights on one thread on a Radeon that shares the PC's memory.
+        with (
+            read_only_file_views([model]) if views else contextlib.nullcontext(),
+            mapped_upload(
+                [model],
+                config["device"],
+                logger = _StderrLog(),
+                shared_radeon = _room_beside_the_server(config, model),
+            ) as staged,
+        ):
             model.to(config["device"])
+        config["_staged_tensors"] = staged
     else:
         # ROCm: each onload from the checkpoint's private mapping would leave an anonymous copy of the encoder.
         from core.inference.rocm_shared_mapping import share_mapped_weights
         share_mapped_weights([model], _StderrLog(), "video.ltx25_te")
     return tokenizer, model
+
+
+def _wait_for_server(config: dict) -> None:
+    commands = config.pop("_wait_on", None)
+    if commands is None:
+        return
+    if (commands.get() or {}).get("type") != "load":
+        raise RuntimeError("stopped before its weights were read")
+    from core.inference.windows_free_pages import _memory_status_mib
+
+    config.update(windows_free_mib = _memory_status_mib()[1], server_takes_mib = 0)
+
+
+def _room_beside_the_server(config: dict, model: Any) -> bool:
+    """The server still takes memory while this process copies, so a reading of now is too high: subtract its share."""
+    try:
+        free = int(config["windows_free_mib"]) - int(config["server_takes_mib"])
+        weights = sum(t.numel() * t.element_size() for t in (*model.parameters(), *model.buffers()))
+    except (KeyError, TypeError, ValueError):
+        return False
+    from core.inference.video_ltx25 import _WORKER_START_MIB
+    from core.inference.windows_free_pages import _RESERVE_MIB
+
+    # Read-only views release the file's promise before the copy: one weight's worth, not two.
+    times = 1 if config.get("read_only_views") else 2
+    return free - times * (weights >> 20) - _WORKER_START_MIB >= _RESERVE_MIB
 
 
 class _StderrLog:
@@ -660,10 +706,9 @@ def _encode_room_mib(config: dict, server_reserved_mib: Optional[int] = None) ->
     kind = device.split(":", 1)[0]
     room: Optional[int] = None
     try:
-        if kind == "cuda":
-            from core.inference.diffusion_memory import cuda_mem_get_info as reading
-        else:
-            reading = torch.xpu.mem_get_info
+        from core.inference.diffusion_memory import cuda_mem_get_info, xpu_mem_get_info
+
+        reading = cuda_mem_get_info if kind == "cuda" else xpu_mem_get_info
         free, total = reading(torch.device(device))
         share = float(config.get("vram_reserve_share") or 0.0)
         room = (int(free) - int(int(total) * share)) >> 20
@@ -785,7 +830,8 @@ FIT_HOST_TABLE_ENV = "UNSLOTH_LTX25_TE_FIT_HOST_TABLE"
 
 def _hold_embedding_on_host(config: dict, model: Any, device: str) -> None:
     """Runs before the plan prices the streamed need; a table that is not a file view may stay on the host too."""
-    if "_embed_host_bytes" in config or not _discrete_card(device) or not _onloads_whole(model):
+    # A 0 is no answer: an earlier prompt with more room asked for a file view only, which Windows never has.
+    if config.get("_embed_host_bytes") or not _discrete_card(device) or not _onloads_whole(model):
         return
     from core.inference.diffusion_te_embed_host import keep_on_host
 
@@ -1100,8 +1146,19 @@ def _pin_host_copy(model: Any, config: dict) -> int:
             list(host.values()) + list(buffers.values()), _widened_table_bytes(model)
         ):
             return 0
+        from core.inference.pin_pace import PinStop
+
+        stop = PinStop(sum(t.nbytes for t in (*host.values(), *buffers.values())))
         return int(
-            _pin_host_weights(model, host, None, buffer_host = buffers, exact = True, device = device)
+            _pin_host_weights(
+                model,
+                host,
+                None,
+                buffer_host = buffers,
+                exact = True,
+                device = device,
+                stop = stop,
+            )
             or 0
         )
     except Exception as exc:
@@ -2110,7 +2167,10 @@ def _empty_accelerator_cache(device: Any) -> None:
             return
         from core.inference.diffusion_device import mps_synchronize
 
-        mps_synchronize()
+        try:
+            mps_synchronize()
+        except Exception:  # noqa: BLE001 - the sync allocates and can OOM too: still empty the cache
+            pass
         torch.mps.empty_cache()
         return
     accel = getattr(torch, kind, None) if kind in ("cuda", "xpu") else None
@@ -2514,6 +2574,11 @@ def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) ->
         from core._rocm_wide_head_sdpa import install_rocm_wide_head_sdpa_guard
 
         install_rocm_wide_head_sdpa_guard()
+        from core._gtx10_attention import attend_in_float32_on_gtx10
+
+        attend_in_float32_on_gtx10()
+        if config.get("wait_for_server"):
+            config["_wait_on"] = cmd_queue
         tokenizer, model = _load(config)
         import transformers
 
@@ -2530,6 +2595,7 @@ def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) ->
                 # "hosted" (the unsloth file), "quantized_at_load" (built from the dense encoder) or None (bf16).
                 "te_source": config.get("_te_source"),
                 "weights_mib": _weights_mib_or_none(model),
+                "staged_tensors": config.get("_staged_tensors", 0),
                 # video_ltx25.lend_resident_dit_for_encode lends resident denoiser blocks up to this.
                 "stream_need_mib": _stream_need_mib_or_none(config, model),
                 "stream_fit_need_mib": _stream_fit_need_mib_or_none(config, model),
@@ -2609,6 +2675,7 @@ def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) ->
                     "owned_host": bool(config.get("_owned_host")),
                     "owned_host_mib": int(config.get("_owned_host_bytes") or 0) >> 20,
                     "embed_host_mib": int(config.get("_embed_host_bytes") or 0) >> 20,
+                    "stream_fit_need_mib": _stream_fit_need_mib_or_none(config, model),
                     "bounced_mib": int(_BOUNCED["bytes"]) >> 20,
                     **{f"plan_{k}": v for k, v in (config.get("_plan") or {}).items()},
                     **_memory_stats(config.get("device") or ""),

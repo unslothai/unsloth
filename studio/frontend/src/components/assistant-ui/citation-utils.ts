@@ -20,9 +20,11 @@ function asNumber(value: unknown): number | null {
 
 function parseSentinelSources(result: unknown): Citation[] | null {
   if (typeof result !== "string") return null;
-  const idx = result.indexOf(RAG_SOURCES_SENTINEL);
+  const marker = `\n${RAG_SOURCES_SENTINEL}`;
+  // A passage may quote the marker, as an older saved reply does.
+  const idx = result.lastIndexOf(marker);
   if (idx < 0) return null;
-  const payload = result.slice(idx + RAG_SOURCES_SENTINEL.length).trim();
+  const payload = result.slice(idx + marker.length).trim();
   let rows: unknown;
   try {
     rows = JSON.parse(payload);
@@ -127,10 +129,12 @@ export function parseCitations(result: unknown): Citation[] {
 
 export function topCitationPerDocument(
   citations: readonly Citation[],
+  showPages = false,
 ): Citation[] {
   const byDoc = new Map<string, Citation>();
   for (const c of citations) {
-    const key = c.documentId ?? c.filename;
+    const document = c.documentId ?? c.filename;
+    const key = showPages ? JSON.stringify([document, c.page]) : document;
     const prev = byDoc.get(key);
     if (
       !prev ||

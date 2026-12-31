@@ -910,6 +910,24 @@ def test_the_exact_resident_shortcut_never_answers_for_a_gguf(
         assert [p.gguf_filename for _o, p in loads] == [f"flux1-dev-{preferred}.gguf"]
 
 
+@pytest.mark.parametrize(
+    "files, want",
+    [
+        (
+            ("minimax_h3_ref2va_pruned-Q6_K", "minimax_h3_fl2va_pruned-Q4_K"),
+            "minimax_h3_fl2va_pruned-Q4_K",
+        ),
+        (("minimax_h3_ref2va_pruned-Q6_K",), "minimax_h3_ref2va_pruned-Q6_K"),
+    ],
+)
+def test_a_bare_h3_name_is_the_text_and_frames_file(catalog, tmp_path, files, want):
+    for stem in files:
+        (tmp_path / f"{stem}.gguf").write_bytes(b"\0")
+    catalog.append(_gguf_info("unsloth/MiniMax-H3-GGUF", tmp_path, task = mas.VIDEO_TASK))
+    pick = mas.resolve_local_media_model("unsloth/MiniMax-H3-GGUF", task = mas.VIDEO_TASK)
+    assert pick.gguf_filename == f"{want}.gguf"
+
+
 def test_a_bare_single_file_directory_is_planned_as_the_load_reads_it(
     catalog, tmp_path, monkeypatch
 ):
@@ -1528,7 +1546,7 @@ def test_a_pre_switch_refusal_evicts_nothing(flux, enabled, backend, loads):
             ("unsloth/MiniMax-H3-GGUF", "ref2va/minimax_h3_ref2va-Q4_K_M.gguf"),
             {"first_frame": "data:image/png;base64,AAAA"},
             400,
-            "Ref2VA partition",
+            "loaded for references",
         ),
     ],
 )
@@ -2756,6 +2774,45 @@ def test_a_retired_flux3_copy_name_reloads_the_mirror_that_replaced_it(
     with pytest.raises(HTTPException) as excinfo:
         _switch("unsloth/not-a-model")
     assert excinfo.value.status_code == 404
+
+
+@pytest.mark.parametrize(
+    "owner,task,upstream,mirror",
+    [
+        (arb.DIFFUSION, mas.IMAGE_TASK, "Tongyi-MAI/Z-Image", "unsloth/Z-Image-GGUF"),
+        (
+            arb.VIDEO,
+            mas.VIDEO_TASK,
+            "Wan-AI/Wan2.2-TI2V-5B-Diffusers",
+            "unsloth/Wan2.2-TI2V-5B-FP8",
+        ),
+    ],
+)
+def test_mirror_switch_loads_the_canonical_repo_once(
+    catalog, tmp_path, enabled, loads, owner, task, upstream, mirror
+):
+    repo, _ = _hf_cache_repo(tmp_path, mirror, files = ["model_index.json"])
+    catalog.append(_info(mirror, repo, task = task, source = "hf_cache"))
+    _switch(upstream.upper(), owner = owner)
+    _switch(upstream, owner = owner)
+    assert loads == [(owner, mas.MediaModelPick(upstream, upstream, None, "pipeline"))]
+
+
+def test_mirror_opt_out_keeps_explicit_picks(catalog, tmp_path, monkeypatch):
+    upstream, mirror = "Tongyi-MAI/Z-Image", "unsloth/Z-Image-GGUF"
+    (tmp_path / "model_index.json").write_text("{}")
+    catalog.append(_info(mirror, tmp_path, task = mas.IMAGE_TASK))
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_NO_MIRROR", "1")
+    assert mas._resolve_pick(arb.DIFFUSION, mirror, mas.IMAGE_TASK).model_id == mirror
+    assert mas._resolve_pick(arb.DIFFUSION, upstream, mas.IMAGE_TASK) is None
+
+
+def test_a_display_name_is_not_proof_of_a_downloaded_mirror(catalog, tmp_path):
+    (tmp_path / "model_index.json").write_text("{}")
+    catalog.append(
+        _info("org/other", tmp_path, task = mas.IMAGE_TASK, display_name = "unsloth/Z-Image-GGUF")
+    )
+    assert mas._resolve_pick(arb.DIFFUSION, "Tongyi-MAI/Z-Image", mas.IMAGE_TASK) is None
 
 
 def _mirrored_names():

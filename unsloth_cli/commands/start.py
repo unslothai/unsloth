@@ -407,8 +407,8 @@ _GPU_MEMORY_MODE_OPTION = typer.Option(
     help = (
         "GPU memory strategy for GGUF models loaded by this command. Auto lets "
         "Unsloth manage placement. Manual with default layers and context delegates "
-        "placement and sizing to llama.cpp --fit. Omit when attaching to preserve "
-        "the running model's mode."
+        "placement and sizing to llama.cpp --fit, which uses every GPU; one GPU is "
+        "planned as auto. Omit when attaching to preserve the running model's mode."
     ),
 )
 
@@ -522,7 +522,8 @@ _REASONING_OPTION = typer.Option(
     rich_help_panel = _PANEL_SERVER,
     help = (
         "Reasoning mode for this agent session. Defaults to auto so the model's chat "
-        "template decides; use 'on' or 'off' to override it."
+        "template decides; use 'on' or 'off' to override it. Pi uses its own thinking level "
+        "unless you pass this."
     ),
 )
 _REASONING_EFFORT_OPTION = typer.Option(
@@ -532,7 +533,7 @@ _REASONING_EFFORT_OPTION = typer.Option(
     help = (
         "Reasoning effort for this agent session, e.g. 'medium'. The "
         "levels are the model's own, so pass one its chat template accepts. Default: "
-        "unset, which keeps the template's level."
+        "unset, which keeps the template's level (Pi uses its own thinking level)."
     ),
 )
 # Sampling rides in the agent's config; what an agent cannot send pins the auto-started server.
@@ -695,7 +696,7 @@ _CODEX_APP_OPTION = typer.Option(
     "--app",
     rich_help_panel = _PANEL_SESSION,
     help = (
-        "Switch the Codex desktop app to Unsloth instead of starting the CLI, open it, and "
+        "Switch Codex in the ChatGPT desktop app to Unsloth instead of starting the CLI, open it, and "
         "switch it back when this command exits or Unsloth stops (the app only offers one "
         "provider's models at a time)."
     ),
@@ -2664,8 +2665,11 @@ def _fields_extras_override(extras, carried: dict) -> set:
     return overridden
 
 
-def _without_spec_flags(extras: list, payload: dict) -> list:
-    if not ({"speculative_type", "spec_draft_n_max"} & set(payload)):
+def _without_replaced_flags(extras: list, payload: dict, cards: Optional[int]) -> list:
+    spec = bool({"speculative_type", "spec_draft_n_max"} & set(payload))
+    # As the server does with inherited extras on one GPU.
+    offload = cards == 1 and payload.get("gpu_memory_mode") == "manual"
+    if not (spec or offload):
         return extras
     try:
         ensure_studio_backend_path(seed_cache_env = False)
@@ -2675,7 +2679,7 @@ def _without_spec_flags(extras: list, payload: dict) -> list:
     off = dict.fromkeys(
         (group for groups in _EXTRAS_SHADOW_GROUPS.values() for group in groups), False
     )
-    return strip_shadowing_flags(extras, **{**off, "strip_spec": True})
+    return strip_shadowing_flags(extras, **{**off, "strip_spec": spec, "strip_offload": offload})
 
 
 def _selects_device(extras) -> bool:
@@ -2776,6 +2780,18 @@ def _names_another_quant(status: dict, load: LoadOptions) -> bool:
     )
 
 
+def _server_decides_manual(status: dict, load: LoadOptions) -> bool:
+    """Without a GPU count only the server knows whether manual runs as the auto it reports.
+
+    Forced, a PC without a counted GPU would reload the same model on every start."""
+    return (
+        load.gpu_memory_mode == "manual"
+        and status.get("gpu_memory_mode") == "auto"
+        and "gpu_card_count" in status
+        and status["gpu_card_count"] is None
+    )
+
+
 def _load_settings_differ(status: dict, load: LoadOptions, overrides: frozenset) -> bool:
     """Unproven equality counts as a difference: a silent restart is worse than a spurious warning."""
     if not status:
@@ -2823,6 +2839,17 @@ def _load_settings_differ(status: dict, load: LoadOptions, overrides: frozenset)
                 continue
             # Paravirtual hosts and CPU fallbacks pin placement, so the raw mode cannot tell two requests apart.
             if status.get("gpu_placement_paravirtual") or status.get("cpu_fallback_reason"):
+                continue
+            # On one GPU, manual without a layer count runs, and is reported, as auto.
+            if (
+                load.gpu_memory_mode == "manual"
+                and status.get("gpu_memory_mode") == "auto"
+                and status.get("gpu_card_count") == 1
+                # The load drops the offload flags the model runs with.
+                and not _fields_extras_override(
+                    status.get("requested_llama_extra_args"), {"gpu_memory_mode": "manual"}
+                )
+            ):
                 continue
             if status.get("gpu_memory_mode") != load.gpu_memory_mode:
                 return True
@@ -2932,6 +2959,13 @@ def _pin_served_quant(
     return _pin_loaded_quant(entry, models, served, gguf)
 
 
+def _loaded_chat_model(models: list) -> Optional[dict]:
+    return next(
+        (m for m in models if m.get("loaded") is not False and m.get("task") is None),
+        None,
+    )
+
+
 def _resolve_model(
     base: str,
     key: str,
@@ -2960,6 +2994,8 @@ def _resolve_model(
         requested, attach_public_id = _resident_load_target(models, status_snapshot, allow_casefold)
         inferred_differs = _load_settings_differ(status_snapshot, load, overrides)
         original = overrides - frozenset(_RUN_LOAD_PARAMS)
+        if _server_decides_manual(status_snapshot, load):
+            original -= {"gpu_memory_mode"}
         inferred_forces = (
             bool(original) and _load_settings_differ(status_snapshot, load, original)
         ) or _dedupe_keeps_old_gpus(status_snapshot, load, overrides)
@@ -3208,8 +3244,8 @@ def _resolve_model(
                 )
                 # Sent extras are not shadow-stripped, so a carried --spec-type would override the mode.
                 if carried.get("llama_extra_args"):
-                    carried["llama_extra_args"] = _without_spec_flags(
-                        carried["llama_extra_args"], payload
+                    carried["llama_extra_args"] = _without_replaced_flags(
+                        carried["llama_extra_args"], payload, status_snapshot.get("gpu_card_count")
                     )
             payload.update(carried)
             if "parallel" in overrides and payload.get("n_parallel") == default_slots:
@@ -3274,13 +3310,12 @@ def _resolve_model(
             f"Unsloth didn't report '{requested}' as loaded. Double-check the model "
             "id, or load it from the model dropdown in the UI."
         )
-    loaded = [m for m in models if m.get("loaded") is not False]
-    # A speech or separation model is listed like any resident but carries a task: it cannot chat.
-    resident = next((m for m in loaded if m.get("task") is None), None)
+    resident = _loaded_chat_model(models)
     if resident is None:
-        if loaded:
+        loaded = next((m for m in models if m.get("loaded") is not False), None)
+        if loaded is not None:
             _fail(
-                f"Unsloth is serving only {loaded[0].get('id')}, a {loaded[0].get('task')} model "
+                f"Unsloth is serving only {loaded.get('id')}, a {loaded.get('task')} model "
                 "that cannot serve chat. Load a chat model from the model dropdown in the UI, or "
                 "pass --model <hf-id-or-path> to load one from here."
             )
@@ -4141,6 +4176,7 @@ _CODEX_AGENTS_ENABLED_MIN_VERSION = (0, 173, 0)
 # Older Codex sends no reasoning for a model without reasoning summaries; older Pi has no samplingParams.
 _CODEX_REASONING_REQUEST_MIN_VERSION = (0, 145, 0)
 _PI_SAMPLING_PARAMS_MIN_VERSION = (0, 84, 0)
+_PI_MAX_LEVEL_MIN_VERSION = (0, 80, 6)
 
 
 @_remember_version
@@ -8127,6 +8163,50 @@ def _pi_compaction(agent_dir: Path, model: dict) -> None:
             manifest.unlink(missing_ok = True)
 
 
+def _pi_thinking_level(options: ServerOptions) -> Optional[str]:
+    if options.reasoning == "off":
+        return "off"
+    effort = options.reasoning_effort
+    if effort == "none" and options.reasoning != "on":
+        return "off"
+    if effort not in (None, "none"):
+        return effort if effort in _STUDIO_REASONING_EFFORTS else None
+    return "high" if options.reasoning == "on" else None
+
+
+def _pi_reasoning(status: dict, options: ServerOptions) -> tuple:
+    supported = status.get("supports_reasoning")
+    if supported is False or status.get("reasoning_always_on"):
+        return {}, None
+    level = _pi_thinking_level(options)
+    # auto and custom efforts live on the server, where any level Pi sends would override them.
+    if level is None and (options.reasoning or options.reasoning_effort or not supported):
+        return {}, None
+    offered = status.get("reasoning_effort_levels") or ()
+    effort_only = status.get("reasoning_style") == "reasoning_effort"
+    if effort_only and not offered:
+        offered = ("low", "medium", "high")
+    # The server lists no "off" or "no_think" level (Hy3), but turns none into it.
+    can_stop = (
+        not effort_only
+        or "none" in offered
+        or re.search(r"""(['"])(?:off|no_think)\1""", status.get("chat_template") or "")
+    )
+    levels = {"off": "none" if can_stop else None}
+    if offered:
+        # Pi raises a hidden level to the next one shown; the server would lower medium to low.
+        hidden = {"minimal", "low", "medium", "high"} - {*offered, level}
+        levels.update(dict.fromkeys(sorted(hidden)))
+    levels.update((name, name) for name in ("xhigh", "max") if name in (*offered, level))
+    if "max" in levels and not _agent_version_at_least("pi", _PI_MAX_LEVEL_MIN_VERSION):
+        # Older Pi rejects --thinking max, so its xhigh sends max instead.
+        del levels["max"]
+        if level == "max" or "xhigh" not in levels:
+            levels["xhigh"] = "max"
+        level = "xhigh" if level == "max" else level
+    return {"reasoning": True, "thinkingLevelMap": levels}, level
+
+
 def write_pi_config(
     base: str,
     key: str,
@@ -8136,6 +8216,7 @@ def write_pi_config(
     max_tokens: Optional[int] = None,
     request_body: Optional[dict] = None,
     vision: bool = False,
+    reasoning: Optional[dict] = None,
 ) -> None:
     config = _read_json_object(path)
     if config is None:
@@ -8146,7 +8227,7 @@ def write_pi_config(
         )
         return
     before = json.dumps(config, sort_keys = True)
-    provider_model = {"id": model["id"]}
+    provider_model = {"id": model["id"], **(reasoning or {})}
     if vision:
         provider_model["input"] = ["text", "image"]
     window = _model_window(model)
@@ -8524,6 +8605,8 @@ def write_pi_subagent_config(
     max_tokens: Optional[int] = None,
     request_body: Optional[dict] = None,
     vision: bool = False,
+    reasoning: Optional[dict] = None,
+    thinking_level: Optional[str] = None,
 ) -> None:
     window = _model_window(model)
     window = int(window) if window else 32768
@@ -8546,6 +8629,8 @@ def write_pi_subagent_config(
             "approve": approve,
             **({"samplingParams": request_body} if request_body else {}),
             **({"vision": True} if vision else {}),
+            **(reasoning or {}),
+            **({"thinkingLevel": thinking_level} if thinking_level else {}),
         },
     )
 
@@ -9208,7 +9293,7 @@ def _recover_codex_app() -> Optional[dict]:
         return state
     notes = _switch_codex_app_back(state_path, state)
     typer.echo(
-        "Switched the Codex app back from an earlier `unsloth start codex --app` that did not "
+        "Switched Codex back from an earlier `unsloth start codex --app` that did not "
         "exit cleanly."
     )
     for note in notes:
@@ -9216,15 +9301,27 @@ def _recover_codex_app() -> Optional[dict]:
     return None
 
 
+# The ChatGPT app has kept the Codex app's ids since July 2026.
+_OPEN_CODEX_APP_WINDOWS = """
+$app = Get-StartApps | Where-Object { $_.AppID -like 'OpenAI.Codex_*!*' } | Select-Object -First 1
+if (-not $app) { exit 1 }
+Start-Process ('shell:AppsFolder\\' + $app.AppID) -ErrorAction Stop
+"""
+
+
 def _open_codex_app() -> None:
+    command = None
     if sys.platform == "darwin":
-        with contextlib.suppress(OSError):
-            if (
-                subprocess.run(["open", "-b", "com.openai.codex"], capture_output = True).returncode
-                == 0
-            ):
+        command = ["open", "-b", "com.openai.codex"]
+    elif os.name == "nt":
+        command = ["powershell", "-NoProfile", "-NonInteractive", "-Command"]
+        command.append(_OPEN_CODEX_APP_WINDOWS)
+    if command:
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            opened = subprocess.run(command, capture_output = True, timeout = 30)
+            if opened.returncode == 0:
                 return
-    typer.echo("Open the Codex app now.")
+    typer.echo("Open the ChatGPT app now. Codex is part of it.")
 
 
 def _hold_codex_app(base: str) -> None:
@@ -9277,7 +9374,7 @@ def _codex_app_session(base: str, explicit_key: Optional[str], entry: dict) -> N
     try:
         _open_codex_app()
         typer.echo(
-            f"The Codex app is on {entry['id']} from Unsloth at {base} until this command exits "
+            f"Codex in the ChatGPT app is on {entry['id']} from Unsloth at {base} until this command exits "
             "(Ctrl+C). If the app was already open, quit and reopen it: it reads the model list "
             "only at startup. If this command is killed instead, the next `unsloth start codex` "
             "switches the app back."
@@ -9291,7 +9388,7 @@ def _codex_app_session(base: str, explicit_key: Optional[str], entry: dict) -> N
             _shutdown_auto_served()
             # After SIGHUP the terminal may be gone; the switch back has already happened.
             with contextlib.suppress(OSError):
-                typer.echo("Switched the Codex app back; restart it if a window is still open.")
+                typer.echo("Switched Codex back; restart the ChatGPT app if it is still open.")
                 for note in notes:
                     typer.echo(note)
         finally:
@@ -9752,6 +9849,16 @@ def _vscode_models_text(
     return json.dumps(updated, indent = 2, ensure_ascii = False) + "\n"
 
 
+def _resident_status(base: str, key: str, entry: dict) -> dict:
+    # An older server ignores the query and answers for the primary model.
+    try:
+        query = urlencode({"model": entry["id"]})
+        status = _http_json("GET", f"{base}/api/inference/status?{query}", key)
+    except Exception:
+        return {}
+    return status if _status_is_for(entry["id"], status, is_loopback_url(base)) else {}
+
+
 def _vscode_capabilities(
     base: str,
     key: str,
@@ -9759,14 +9866,8 @@ def _vscode_capabilities(
     *,
     allow_diffusion_tools: bool = False,
 ) -> tuple:
-    # Scoped to the slot serving this model; an older server ignores the query and answers for the primary.
-    try:
-        query = urlencode({"model": entry["id"]})
-        status = _http_json("GET", f"{base}/api/inference/status?{query}", key)
-    except Exception:
-        status = {}
-    resident = _status_is_for(entry["id"], status, is_loopback_url(base))
-    if not resident:
+    status = _resident_status(base, key, entry)
+    if not status:
         # Only a status about this model can vouch for it; an older server reports nothing.
         return True, False, False
     return (
@@ -10232,7 +10333,7 @@ def codex(
     running = _recover_codex_app()
     if app and running is not None:
         _fail(
-            "The Codex app is already on Unsloth for another `unsloth start codex --app` "
+            "Codex is already on Unsloth for another `unsloth start codex --app` "
             f"(PID {running['owner']['pid']}). Stop that one first."
         )
     install_hint = _npm_install_hint("@openai/codex")
@@ -10282,7 +10383,7 @@ def codex(
         _shutdown_auto_served()
         raise
     if app and entry.get("connection"):
-        _fail("The Codex app can't use a Connection model yet. Drop --app to run it in Codex.")
+        _fail("The ChatGPT app can't use a Connection model yet. Drop --app to run it in Codex.")
     if app:
         return _codex_app_session(base, api_key, entry)
     if as_subagent:
@@ -10906,7 +11007,9 @@ def pi(
     if server_options.request_body() and not _agent_version_at_least(
         "pi", _PI_SAMPLING_PARAMS_MIN_VERSION
     ):
-        server_options = server_options._replace(carried = frozenset())
+        server_options = server_options._replace(
+            carried = _REASONING_FIELDS if _pi_thinking_level(server_options) else frozenset()
+        )
     base, key, entry = _connect(
         api_key,
         model,
@@ -10914,6 +11017,19 @@ def pi(
         serve = serve,
         launch = launch,
         server_options = server_options,
+    )
+    status = _resident_status(base, key, entry)
+    reasoning_fields, thinking_level = _pi_reasoning(status, server_options)
+    request_body = server_options.request_body()
+    if thinking_level:
+        # samplingParams would override a level picked later with /thinking.
+        request_body.pop("enable_thinking", None)
+        request_body.pop("reasoning_effort", None)
+    model_options = dict(
+        max_tokens = max_tokens,
+        request_body = request_body,
+        vision = status.get("is_vision") is True,
+        reasoning = reasoning_fields,
     )
     if as_subagent:
         subagent_model = _subagent_entry(base, key, entry, model, gguf_variant)
@@ -10926,9 +11042,8 @@ def pi(
                 subagent_model,
                 config_path,
                 approve = yolo,
-                max_tokens = max_tokens,
-                request_body = server_options.request_body(),
-                vision = _accepts_images(base, key, entry),
+                thinking_level = thinking_level,
+                **model_options,
             )
             command = [
                 "pi",
@@ -10960,19 +11075,12 @@ def pi(
         entry["id"],
         *_yolo_command_flags("pi", yolo),
         *(["--tools", tools] if tools else []),
+        *(["--thinking", thinking_level] if thinking_level else []),
         *ctx.args,
     ]
     with _session_config("pi", launch, persist = persist) as home:
         pi_agent_dir = home / ".pi" / "agent"
-        write_pi_config(
-            base,
-            key,
-            entry,
-            pi_agent_dir / "models.json",
-            max_tokens = max_tokens,
-            request_body = server_options.request_body(),
-            vision = _accepts_images(base, key, entry),
-        )
+        write_pi_config(base, key, entry, pi_agent_dir / "models.json", **model_options)
         write_pi_user_resources(pi_agent_dir)
         write_pi_user_providers(pi_agent_dir, share_providers)
         env = {"PI_CODING_AGENT_DIR": str(pi_agent_dir)}

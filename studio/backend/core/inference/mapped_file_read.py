@@ -5,11 +5,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
 import threading
 from bisect import bisect_right
-from typing import Any, Iterable, NamedTuple, Optional
+from typing import Any, Iterable, Iterator, NamedTuple, Optional
 
 MAPPED_FILE_READ_ENV = "UNSLOTH_DIFFUSION_MAPPED_FILE_READ"
 _PAGE = 4096
@@ -165,6 +166,136 @@ class MappedFileReader:
             self._maps = []
         for handle in files:
             handle.close()
+
+
+def _host_slots(modules: Iterable[Any]) -> Iterable[tuple[dict, str, Any]]:
+    import torch
+    for module in modules:
+        if not isinstance(module, torch.nn.Module):
+            continue
+        for sub in module.modules():
+            for table in (sub._parameters, sub._buffers):
+                for name, tensor in list(table.items()):
+                    if (
+                        type(tensor) in (torch.Tensor, torch.nn.Parameter)
+                        and tensor.device.type == "cpu"
+                        and tensor.layout == torch.strided
+                    ):
+                        yield table, name, tensor
+
+
+def _file_bytes(path: str, writable: bool = False) -> Any:
+    """Whole file as uint8 tensor. Windows promises memory only for a writable (private) view."""
+    import mmap
+    import warnings
+
+    import torch
+
+    with open(path, "rb") as handle:
+        view = mmap.mmap(
+            handle.fileno(), 0, access = mmap.ACCESS_COPY if writable else mmap.ACCESS_READ
+        )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return torch.frombuffer(view, dtype = torch.uint8)
+
+
+def _like(whole: Any, offset: int, tensor: Any) -> Any:
+    size = tensor.numel() * tensor.element_size()
+    return whole[offset : offset + size].view(tensor.dtype).view(tensor.shape)
+
+
+@contextlib.contextmanager
+def read_only_file_views(modules: Iterable[Any]) -> Iterator[int]:
+    modules = list(modules)
+    places = _to_read_only(modules)
+    try:
+        yield len(places)
+    finally:
+        _to_writable(modules, places)
+
+
+def _put(table: dict, name: str, tensor: Any, view: Any) -> None:
+    import torch
+    if isinstance(tensor, torch.nn.Parameter):
+        tensor.data = view
+    else:
+        table[name] = view
+
+
+def _to_read_only(modules: list) -> dict[int, tuple[str, int]]:
+    """{address of each new view: (path, offset)}. Never return tensors: a local that outlives this frame would hold a mapping."""
+    import torch
+
+    maps: list[Mapping] = []
+    files: dict[str, Any] = {}
+    made: dict[tuple, Any] = {}
+    places: dict[int, tuple[str, int]] = {}
+    with torch.no_grad():
+        for table, name, tensor in _host_slots(modules):
+            try:
+                key = (int(tensor.data_ptr()), tensor.dtype, tuple(tensor.shape))
+                if key[0] in places:
+                    continue
+                if key not in made:
+                    found = _read_only_view(tensor, maps, files)
+                    if found is None:
+                        continue
+                    made[key] = found[0]
+                    places[int(found[0].data_ptr())] = found[1:]
+                _put(table, name, tensor, made[key])
+            except Exception:  # noqa: BLE001
+                continue
+    return places
+
+
+def _to_writable(modules: list, places: dict[int, tuple[str, int]]) -> None:
+    import torch
+
+    files: dict[str, Any] = {}
+    made: dict[tuple, Any] = {}
+    with torch.no_grad():
+        for table, name, tensor in _host_slots(modules):
+            address = int(tensor.data_ptr())
+            if address not in places:
+                continue
+            path, offset = places[address]
+            if path not in files:
+                files[path] = _file_bytes(path, writable = True)
+            key = (address, tensor.dtype, tuple(tensor.shape))
+            if key not in made:
+                made[key] = _like(files[path], offset, tensor)
+            _put(table, name, tensor, made[key])
+
+
+def _read_only_view(tensor: Any, maps: list, files: dict) -> Optional[tuple[Any, str, int]]:
+    import torch
+
+    size = tensor.numel() * tensor.element_size()
+    if not size or not tensor.is_contiguous():
+        return None
+    address = int(tensor.data_ptr())
+    found = next((m for m in maps if m.base <= address < m.base + m.size), None)
+    if found is None:
+        found = _windows_mapping(address)
+        if found is None:
+            return None
+        maps.append(found)
+    offset = address - found.base
+    if any(start < address + size and address < end for start, end in found.written):
+        return None
+    if found.path not in files:
+        files[found.path] = _file_bytes(found.path)
+    whole = files[found.path]
+    if -(-whole.numel() // _PAGE) * _PAGE != found.size or offset % tensor.element_size():
+        return None
+    view = _like(whole, offset, tensor)
+    old = tensor.detach().reshape(-1).view(torch.uint8)
+    new = view.reshape(-1).view(torch.uint8)
+    edge = min(_SAMPLE_BYTES, size)
+    if not (torch.equal(old[:edge], new[:edge]) and torch.equal(old[-edge:], new[-edge:])):
+        return None  # the path leads to another file by now
+    return view, found.path, offset
 
 
 class _LinuxFileMappings:

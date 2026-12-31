@@ -13,6 +13,7 @@ from typing import Any, Optional
 from loggers import get_logger
 from utils.audio_resampler import AudioResampler
 from utils.code_integrity import smart_app_control_is_on
+from utils.media_tracks import UNREADABLE_SOUND, readable, sound_track
 
 logger = get_logger(__name__)
 
@@ -75,9 +76,7 @@ def _decode_with_av(source: Any, stream_index: Optional[int] = None) -> "tuple[A
         # stream_index is absolute in the container, as in torchcodec.
         try:
             if stream_index is None:
-                # PyAV < 13 lacks best().
-                best = getattr(container.streams, "best", None)
-                stream = best("audio") if best is not None else container.streams.audio[0]
+                stream = sound_track(container)
             else:
                 stream = container.streams[stream_index]
         except IndexError:
@@ -86,6 +85,8 @@ def _decode_with_av(source: Any, stream_index: Optional[int] = None) -> "tuple[A
             ) from None
         if stream.type != "audio":
             raise ValueError(f"stream {stream_index} is not an audio stream")
+        if not readable(stream):
+            raise ValueError(UNREADABLE_SOUND)
         for frame in container.decode(stream):
             if resampler is None:
                 rate = int(frame.sample_rate or 0)
@@ -120,6 +121,9 @@ def _read_mono(source: Any, stream_index: Optional[int] = None) -> "tuple[Any, i
         try:
             return _decode_with_av(source, stream_index)
         except Exception as av_error:  # noqa: BLE001
+            if str(av_error) == UNREADABLE_SOUND:
+                name = f"{os.path.basename(source)}: " if isinstance(source, str) else ""
+                raise ValueError(name + UNREADABLE_SOUND) from av_error
             raise RuntimeError(
                 f"audio could not be decoded by soundfile ({sf_error}) or PyAV ({av_error})"
             ) from av_error

@@ -377,13 +377,14 @@ export function pastedTextContentBody(content: string): string {
 
 export function attachmentsPastedText(
   attachments: readonly AttachmentLike[] | undefined,
+  otherText?: (text: string) => string,
 ): string {
   const bodies: string[] = [];
   for (const attachment of attachments ?? []) {
     for (const part of attachment.content ?? []) {
       if (part.type !== "text" || part.text === undefined) continue;
-      const body = pastedTextContentBody(part.text);
-      if (body.length > 0) bodies.push(body);
+      const body = pastedTextContentBody(part.text) || otherText?.(part.text);
+      if (body) bodies.push(body);
     }
   }
   return bodies.join("\n\n");
@@ -428,4 +429,18 @@ export function pasteLongTextAsFile(
     onError?.();
   }
   return true;
+}
+
+/** Same 4-word limit as request_turns in language.py; keep them in step. */
+export function requestHoldsPaste(userTexts: readonly string[], latest?: DraftPart[]): boolean {
+  let words = 0;
+  for (let i = userTexts.length - 1; i >= 0; i--) {
+    const text = userTexts[i];
+    const parts = i === userTexts.length - 1 && latest ? latest : splitInlinePastes(text);
+    if (parts.some((part) => part.pasted) && parts.some(isTypedPart)) return true;
+    if ((i === userTexts.length - 1 && text.includes("?")) || /[^\x00-\x7f]/.test(text)) return false;
+    words += text.match(/\p{L}+/gu)?.length ?? 0;
+    if (words >= 4) return false;
+  }
+  return false;
 }

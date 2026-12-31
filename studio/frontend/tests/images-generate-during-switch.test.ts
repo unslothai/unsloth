@@ -45,6 +45,14 @@ test("a pick that is planning or downloading turns Generate off and says why", (
   assert.equal(generateGate({ ...idle, switching: true, external: true }).disabled, false);
 });
 
+test("a first pick turns Generate off without a line about switching", () => {
+  for (const canRecallModel of [false, true]) {
+    const gate = generateGate({ ...idle, loaded: false, canRecallModel, canQueue: false, switching: true });
+    assert.equal(gate.disabled, true);
+    assert.equal(gate.notice, null);
+  }
+});
+
 test("a load, unload or run in flight keeps it off", () => {
   for (const busy of ["loading", "unloading", "generating"]) {
     const gate = generateGate({ ...idle, busy });
@@ -53,6 +61,14 @@ test("a load, unload or run in flight keeps it off", () => {
   }
   assert.equal(generateGate({ ...idle, loaded: false, canRecallModel: false }).disabled, true);
   assert.equal(generateGate({ ...idle, presetsHydrated: false }).disabled, true);
+});
+
+test("a form that lacks something keeps it off, with a line only where one is needed", () => {
+  const picture = generateGate({ ...idle, missing: "Pick a picture first." });
+  assert.deepEqual([picture.disabled, picture.notice], [true, "Pick a picture first."]);
+  const prompt = generateGate({ ...idle, missing: "" });
+  assert.deepEqual([prompt.disabled, prompt.notice], [true, null]);
+  assert.equal(generateGate({ ...idle, missing: null }).disabled, false);
 });
 
 test("the Images page tracks every pick and gates the button on it", () => {
@@ -66,7 +82,7 @@ test("the Images page tracks every pick and gates the button on it", () => {
     .filter(([, next]) => !next.includes("setPickInFlight(quantRevert.current !== null)"));
   assert.deepEqual(unpaired, []);
   assert.match(page, /switching: pickInFlight,/);
-  assert.match(page, /disabled=\{generateButton\.disabled\}/);
+  assert.match(page, /disabled=\{\(pictureComing \? !canPress : generateButton\.disabled\) \|\| ideas\.writing\}/);
   // Compare, Vary and Queue reach handleGenerate directly.
   assert.match(page, /if \(!external && quantRevert\.current\) \{/);
 });

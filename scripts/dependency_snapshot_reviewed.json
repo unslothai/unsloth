@@ -109,6 +109,16 @@
     },
     {
       "file": "install.ps1",
+      "code": "$Package",
+      "reason": "The unsloth spec of the install right after it, which is read."
+    },
+    {
+      "file": "install.sh",
+      "code": "$1",
+      "reason": "The unsloth spec of the install right after it, which is read."
+    },
+    {
+      "file": "install.ps1",
       "code": "$_keptTorch",
       "reason": "Reinstalls the torch release the user already has."
     },
@@ -237,6 +247,21 @@
     },
     {
       "file": "studio/install_python_stack.py",
+      "code": "wanted",
+      "reason": "The unsloth and unsloth-zoo specs of the core update right after it, which is read. A dry run."
+    },
+    {
+      "file": "studio/install_python_stack.py",
+      "code": "f'{name}=={_dist_version(name)}'",
+      "reason": "Keeps the installed torch, torchvision and torchaudio during the core update."
+    },
+    {
+      "file": "studio/install_python_stack.py",
+      "code": "f\"{name}=={version.partition('+')[0]}\"",
+      "reason": "Puts back the CPU torch, torchvision and torchaudio that were installed; their specs are read at the installs."
+    },
+    {
+      "file": "studio/install_python_stack.py",
       "code": "buf.value",
       "reason": "The path of a constraints file."
     },
@@ -354,6 +379,14 @@
     },
     {
       "file": "studio/install_python_stack.py",
+      "code": "next((row.partition(';')[0].strip() for row in rows if re.match('triton\\\\b', row)), 'triton')",
+      "reason": "The triton that the installed torch asks for, after a move away from ROCm or XPU torch.",
+      "packages": [
+        "triton"
+      ]
+    },
+    {
+      "file": "studio/install_python_stack.py",
       "code": "_arch_index_pkgs",
       "reason": "Set from the same torch ranges as the lines around it."
     },
@@ -365,6 +398,15 @@
         "hf-transfer",
         "xformers",
         "sqlite-vec"
+      ]
+    },
+    {
+      "file": "studio/install_python_stack.py",
+      "code": "re.search('^sqlite-vec==[^\\\\s;]+', text, re.MULTILINE)",
+      "reason": "The pin of studio.txt, for an x64 Python on Windows ARM64, where its marker skips it.",
+      "versions_from": "studio/backend/requirements/studio.txt",
+      "packages": [
+        "sqlite-vec==0.1.9"
       ]
     },
     {
@@ -477,6 +519,24 @@
       ]
     },
     {
+      "file": "studio/backend/core/_triton_guard.py",
+      "code": "f'triton-windows>={floor},<{x64.group(2)}'",
+      "reason": "A command for the user; _triton_windows_spec, one range per torch release.",
+      "versions_from": "studio/backend/core/_msvc_env.py",
+      "packages": [
+        "triton-windows<3.7",
+        "triton-windows>=3.7,<3.8",
+        "triton-windows>=3.8,<3.9",
+        "triton-windows>=3.9,<3.10",
+        "triton-windows>=3.8.0.post28"
+      ]
+    },
+    {
+      "file": "studio/backend/core/_triton_guard.py",
+      "code": "line.split(';')",
+      "reason": "A command for the user, with the triton the installed torch pins, for ROCm from AMD's or PyTorch's index."
+    },
+    {
       "file": "studio/backend/core/inference/cosmos_guardrail_install.py",
       "code": "shutil.which('uv')",
       "reason": "Where uv is; the packages are read in install_command."
@@ -585,6 +645,22 @@
         "torch>=2.11.0,<2.12.0",
         "torchvision>=0.26.0,<0.27.0",
         "torchaudio>=2.11.0,<2.12.0"
+      ]
+    },
+    {
+      "file": "studio/install_python_stack.py",
+      "code": "f'torch[device-{gfx}]=={_ROCM_MULTIARCH_TORCH_VERSION}+{_ROCM_MULTIARCH_TAG}'",
+      "reason": "AMD's kernel packs for the other AMD cards of a Windows PC, from its multi-arch index.",
+      "packages": [
+        "torch==2.11.0"
+      ]
+    },
+    {
+      "file": "studio/install_python_stack.py",
+      "code": "f'torchvision[device-{gfx}]=={_ROCM_MULTIARCH_TORCHVISION_VERSION}+{_ROCM_MULTIARCH_TAG}'",
+      "reason": "AMD's kernel packs for the other AMD cards of a Windows PC, from its multi-arch index.",
+      "packages": [
+        "torchvision==0.26.0"
       ]
     },
     {

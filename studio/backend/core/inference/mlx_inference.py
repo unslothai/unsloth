@@ -34,6 +34,7 @@ from core.inference.native_tool_tokens import (
     reasoning_control_tokens,
     stop_token_text,
 )
+from core.inference.prompt_count import PromptCounter
 from core.inference.runtime_context import (
     MAX_REQUESTABLE_CONTEXT,
     UNSET_GENERATION_BUDGET,
@@ -42,6 +43,7 @@ from core.inference.runtime_context import (
 )
 from core.inference.chat_template_helpers import (
     _ATEM_CLOSE,
+    _ATEM_GENERATED_REPLY_OPENER,
     _ATEM_GENERATED_THOUGHT_OPENER,
     _ATEM_REASONING_RECIPIENT,
     alternating_turns,
@@ -1955,20 +1957,33 @@ def mlx_resolve_offload(
 MLX_AUTO_DRAFTER_ROOM = 0.04
 
 
-def mlx_resolve_drafter_offload(model_dir, knobs, drafter, *, auto: bool, **priced) -> tuple:
+def mlx_resolve_drafter_offload(
+    model_dir,
+    knobs,
+    drafter,
+    *,
+    auto: bool,
+    fast_verify = None,
+    **priced,
+) -> tuple:
     """Returns (plan, baseline); for an auto drafter, baseline is the target-only plan its costless check compares against."""
     if not drafter:
         return mlx_resolve_offload(model_dir, knobs, **priced), None
     from types import SimpleNamespace
+
+    source = SimpleNamespace(path = drafter[0], builtin = drafter[1])
+    fast_verify = mlx_expected_fast_verify(model_dir, fast_verify)
+    drafter = mlx_priced_drafter(source, fast_verify)
 
     def fits(plan, **kwargs):
         return mlx_drafter_fit(
             model_dir,
             mlx_checkpoint_window(model_dir),
             priced["pinned"],
-            SimpleNamespace(path = drafter[0], builtin = drafter[1]),
+            source,
             load_in_4bit = priced["load_in_4bit"],
             kv_bits = priced.get("kv_bits"),
+            fast_verify = fast_verify,
             **kwargs,
             **mlx_offload_route(plan),
         )[0]
@@ -2166,6 +2181,13 @@ def mlx_fast_verify_checkpoint_status(model_dir) -> tuple[bool, str]:
     return bool(verdict.available), verdict.reason
 
 
+def mlx_expected_fast_verify(model_dir, requested):
+    """Only a missing lane kernel surely turns it off; the load may find projections the headers do not show."""
+    if requested and mlx_fast_verify_checkpoint_status(model_dir)[1] == "no_lane_kernel":
+        return False
+    return requested
+
+
 def _vlm_generation_context():
     import mlx.core as mx
     from mlx_vlm.generate import generation_stream
@@ -2183,6 +2205,9 @@ def _iter_vlm_responses(responses):
                 except StopIteration:
                     return
             yield response
+            if getattr(response, "finish_reason", None):
+                # mlx-vlm clears its cache next, holding the GIL: let the queue's feeder send the last text first.
+                time.sleep(0.001)
     finally:
         close = getattr(iterator, "close", None)
         if close is not None:
@@ -2881,7 +2906,13 @@ def _mlx_reply_thought(
 
 
 def _mlx_guided_thought(constraint, *reply):
-    return None if constraint and not constraint.allows_reasoning else _mlx_reply_thought(*reply)
+    if constraint and not constraint.allows_reasoning:
+        return None
+    thought = _mlx_reply_thought(*reply)
+    if constraint and thought[0] == _ATEM_GENERATED_THOUGHT_OPENER:
+        # Stops must not match the reply's own header either.
+        return thought[0], _ATEM_GENERATED_REPLY_OPENER, True
+    return thought
 
 
 def _mlx_answer_start(text: str, stops) -> Optional[int]:
@@ -4210,6 +4241,11 @@ def _fit_rank(outcome, context) -> tuple:
     return {"no_fit": 0, "fitted": 1, "fits": 2}.get(outcome, 3), context or 0
 
 
+def mlx_priced_drafter(source, fast_verify) -> tuple:
+    settled = fast_verify is not None and _fast_verify_zoo() is not None
+    return (source.path, source.builtin, *((fast_verify,) if settled else ()))
+
+
 def mlx_drafter_fit(
     model_dir,
     ceiling,
@@ -4223,6 +4259,7 @@ def mlx_drafter_fit(
     baseline = None,
     reserve = True,
     kv_bits = None,
+    fast_verify = None,
 ):
     """Returns (attaches, fitted context or None); attaches is None when the fit could not be priced."""
     budget = mlx_memory_budget(retains_history = reserve and mlx_vlm_snapshot_store_available())
@@ -4246,7 +4283,7 @@ def mlx_drafter_fit(
                 prefill_chunk = prefill_chunk,
                 kv_bits = kv_bits,
             )
-            outcome, fitted = fit(drafter = (source.path, source.builtin))
+            outcome, fitted = fit(drafter = mlx_priced_drafter(source, fast_verify))
             if outcome == "unsizable":
                 return None, fitted
             if costless and _fit_rank(outcome, fitted) < _fit_rank(*fit(**(baseline or {}))):
@@ -4266,6 +4303,7 @@ def mlx_prompt_cache_room(
     offload = None,
     prefill_chunk = None,
     kv_bits = None,
+    fast_verify = None,
 ):
     """Bytes MLX's own cap leaves the prompt cache beside source's drafter at n_ctx; None where unsized."""
     budget = mlx_memory_budget(retains_history = False)
@@ -4280,7 +4318,7 @@ def mlx_prompt_cache_room(
                 n_ctx = int(n_ctx),
                 load_in_4bit = load_in_4bit,
                 vision = True,
-                drafter = (source.path, source.builtin),
+                drafter = mlx_priced_drafter(source, fast_verify),
                 offload = offload,
                 prefill_chunk = prefill_chunk,
                 kv_bits = kv_bits,
@@ -7804,13 +7842,25 @@ class MLXInferenceBackend:
     ):
         """Prompt length as generation tokenizes it; vision models follow mlx_vlm's marker rule."""
         if not self._reads_vision_input() and not (audio or videos):
-            return len(self._encode_prompt(prompt))
+            return self._count_text(prompt, lambda text: len(self._encode_prompt(text)))
         expanded = self._count_media_prompt_tokens(prompt, images, audio, videos)
         if expanded is not None:
             return expanded
         model_type = getattr(getattr(self._model, "config", None), "model_type", None)
         add_special = _vlm_add_special_tokens(model_type, self._processor)
-        return len(self._tokenizer.encode(prompt, add_special_tokens = add_special))
+        return self._count_text(
+            prompt, lambda text: len(self._tokenizer.encode(text, add_special_tokens = add_special))
+        )
+
+    def _count_text(self, prompt, whole):
+        # mlx-lm wraps the tokenizer; for mlx-vlm, _tokenizer would be the Rust one.
+        tokenizer = self._tokenizer
+        if not callable(tokenizer):
+            tokenizer = getattr(tokenizer, "_tokenizer", tokenizer)
+        counter = getattr(self, "_prompt_counter", None)
+        if counter is None or counter.tokenizer is not tokenizer:
+            counter = self._prompt_counter = PromptCounter(tokenizer)
+        return counter.count(prompt, whole)
 
     def _configure_memory_limits(self):
         """Caps are recorded so unload can lower wired_limit and release pinned RAM."""
@@ -8124,7 +8174,12 @@ class MLXInferenceBackend:
                     allowed = spec_drafters_allowed,
                 )
                 chosen, alone = mlx_resolve_drafter_offload(
-                    model_dir, wanted, drafter or None, auto = spec_mode == "auto", **priced
+                    model_dir,
+                    wanted,
+                    drafter or None,
+                    auto = spec_mode == "auto",
+                    fast_verify = fast_verify,
+                    **priced,
                 )
                 # A repeat call sees the fractions and plans no step: keep the first baseline.
                 if "auto" in wanted:
@@ -8317,6 +8372,7 @@ class MLXInferenceBackend:
                     baseline = offload_baseline["route"],
                     reserve = reserve,
                     kv_bits = _drafter_bits,
+                    fast_verify = self._fast_verify_decision(),
                     **_offloaded,
                 )
 
@@ -8396,6 +8452,7 @@ class MLXInferenceBackend:
                 _stretched[-1],
                 load_in_4bit = load_in_4bit,
                 kv_bits = _drafter_bits,
+                fast_verify = self._fast_verify_decision(),
                 **_offloaded,
             )
             if self._prompt_cache_room is not None:
@@ -9492,6 +9549,7 @@ class MLXInferenceBackend:
                     prompt, reasoning_channel_markers, _resumed_partial
                 ),
                 continued = _resumed_partial,
+                guided = constraint is not None,
             )
             if preserve_native_channels
             else None
@@ -9838,6 +9896,7 @@ class MLXInferenceBackend:
                     prompt, reasoning_channel_markers, _resumed_partial
                 ),
                 continued = _resumed_partial,
+                guided = constraint is not None,
             )
             if preserve_native_channels
             else None
@@ -10293,6 +10352,7 @@ class MLXInferenceBackend:
                 markers,
                 in_reasoning = prompt_opens_reasoning_channel(prompt, markers, _continued),
                 continued = _continued,
+                guided = constraint is not None,
             )
             # The normalizer would rewrite marker text inside the document.
             if markers is not None and (constraint is None or constraint.allows_reasoning)
@@ -10543,8 +10603,8 @@ class MLXInferenceBackend:
             # The grammar lets a kept </think> close the block: re-emit the opener or it all reads as content.
             prefill = detect_think_prefill(prompt, preserves_think_close = True)
         if not document_only:
-            sequences.thought = _mlx_reply_thought(
-                prefill, vlm_reasoning_markers, prompt, vlm_continued
+            sequences.thought = _mlx_guided_thought(
+                constraint, prefill, vlm_reasoning_markers, prompt, vlm_continued
             )
         if constraint is not None and _vlm_generation_is_diffusion(self._model):
             from core.inference.grammar_constraint import ResponseFormatError
@@ -10917,6 +10977,7 @@ class MLXInferenceBackend:
                 continued = vlm_continued,
                 ended = lambda: stopped,
                 prefix = prefill,
+                guided = constraint is not None,
             )
         if stopped:
             self._mark_stopped(stopped_on)

@@ -43,6 +43,14 @@ class _Clock:
         self.now += seconds
 
 
+class _Function:
+    def __init__(self, run):
+        self.run = run
+
+    def __call__(self, *args):
+        return self.run(*args)
+
+
 def _load():
     spec = importlib.util.spec_from_file_location("_refused_libraries_under_test", MODULE)
     module = importlib.util.module_from_spec(spec)
@@ -83,7 +91,9 @@ def windows(monkeypatch):
     monkeypatch.setattr(
         ctypes, "FormatError", lambda code: GERMAN if code == 4551 else "?", raising = False
     )
-    monkeypatch.setattr(sys, "meta_path", list(sys.meta_path))
+    # On Windows `import unsloth` has installed the real one already.
+    others = [finder for finder in sys.meta_path if type(finder).__name__ != "_Finder"]
+    monkeypatch.setattr(sys, "meta_path", others)
     monkeypatch.setitem(sys.modules, "huggingface_hub.utils._runtime", None)
     del sys.modules["huggingface_hub.utils._runtime"]
     monkeypatch.delitem(sys.modules, "triton.runtime.build", raising = False)
@@ -239,8 +249,101 @@ def test_torch_dll_refusal(windows, monkeypatch, tmp_path, times, one_start):
         with pytest.raises(OSError, match = "Smart App Control blocked .*c10.dll") as caught:
             importlib.import_module("torch")
         assert caught.value.winerror == 4551 and "torch" not in sys.modules
-        with pytest.raises(OSError, match = "Smart App Control blocked .*c10.dll"):
-            importlib.import_module("torch")
+        starts = left[0]
+        for _ in range(3):
+            with pytest.raises(OSError, match = "Smart App Control blocked .*c10.dll"):
+                importlib.import_module("torch")
+        assert left[0] == starts
+        left[0] = 0
+        windows.module.time.now += 60
+        assert importlib.import_module("torch").ready
+    sys.modules.pop("torch", None)
+
+
+def test_each_large_torch_dll_gets_its_signed_copy_in_one_start(windows, monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "_torch_import_started", False, raising = False)
+    package = tmp_path / "torch"
+    package.mkdir()
+    package.joinpath("__init__.py").write_text(
+        f"{_ONE_START}import plan_of_torch\nplan_of_torch.load()\nready = True\n", encoding = "utf-8"
+    )
+    unsigned = ["torch_cpu.dll", "torch_cuda.dll"]
+
+    def load():
+        if unsigned:
+            error = OSError(22, f'{GERMAN} Error loading "C:\\torch\\lib\\{unsigned[0]}".')
+            error.winerror = 4551
+            raise error
+
+    def sign(file, refused = False):
+        name = file.rpartition("\\")[2]
+        if not refused or name not in unsigned:
+            return False
+        unsigned.remove(name)
+        return True
+
+    monkeypatch.setattr(windows.module, "_signed_copy", sign)
+    monkeypatch.setattr(windows.module, "_try_again", lambda *a: pytest.fail("waited"))
+    for name in [name for name in sys.modules if name.partition(".")[0] == "torch"]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setitem(sys.modules, "plan_of_torch", SimpleNamespace(load = load))
+    monkeypatch.syspath_prepend(str(tmp_path))
+    assert importlib.import_module("torch").ready and not unsigned
+    sys.modules.pop("torch", None)
+
+
+def test_a_refused_dll_that_the_named_one_imports_gets_its_signed_copy(
+    windows, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(sys, "_torch_import_started", False, raising = False)
+    lib = tmp_path / "torch" / "lib"
+    lib.mkdir(parents = True)
+    names = ["cublas64_12.dll", "cublasLt64_12.dll", "cufft64_11.dll", "shm.dll", "torch_cuda.dll"]
+    for name in names:
+        (lib / name).touch()
+    lib.parent.joinpath("__init__.py").write_text(
+        f"{_ONE_START}import plan_of_torch\nplan_of_torch.load()\nready = True\n", encoding = "utf-8"
+    )
+    unsigned = {"cublasLt64_12.dll", "cufft64_11.dll", "torch_cuda.dll"}
+    refused = {"cublasLt64_12.dll": "cublas64_12.dll", "torch_cuda.dll": "shm.dll"}
+    signed, freed = [], []
+
+    def load():
+        for name, asked in refused.items():
+            if name in unsigned:
+                error = OSError(
+                    22, f'{GERMAN} Error loading "{lib / asked}" or one of its dependencies.'
+                )
+                error.winerror = 4551
+                raise error
+
+    def sign(file, refused = False):
+        name = os.path.basename(file)
+        if not refused or name not in unsigned:
+            return False
+        unsigned.remove(name)
+        signed.append(name)
+        return True
+
+    def map_alone(file, _, flags):
+        assert flags == 1
+        return None if os.path.basename(file) in refused else 7
+
+    kernel32 = SimpleNamespace(
+        LoadLibraryExW = _Function(map_alone), FreeLibrary = _Function(freed.append)
+    )
+    monkeypatch.setattr(ctypes, "WinDLL", lambda name, use_last_error: kernel32, raising = False)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: 4551, raising = False)
+    is_unsigned = lambda file: os.path.basename(file) in unsigned  # noqa: E731
+    monkeypatch.setattr(windows.module, "_signed_files", SimpleNamespace(is_unsigned = is_unsigned))
+    monkeypatch.setattr(windows.module, "_signed_copy", sign)
+    monkeypatch.setattr(windows.module, "_try_again", lambda *a: pytest.fail("waited"))
+    for name in [name for name in sys.modules if name.partition(".")[0] == "torch"]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setitem(sys.modules, "plan_of_torch", SimpleNamespace(load = load))
+    monkeypatch.syspath_prepend(str(tmp_path))
+    assert importlib.import_module("torch").ready
+    assert signed == ["cublasLt64_12.dll", "torch_cuda.dll"] and freed == [7]
     sys.modules.pop("torch", None)
 
 
@@ -282,6 +385,7 @@ def test_a_second_start_of_torch_stays_forbidden(windows, monkeypatch, tmp_path,
     for message in (first, "once per process"):
         with pytest.raises(ImportError, match = message):
             importlib.import_module("torch")
+        windows.module.time.now += 60  # a refusal is repeated until then
     sys.modules.pop("torch._C", None)
 
 

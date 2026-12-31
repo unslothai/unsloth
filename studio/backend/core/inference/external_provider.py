@@ -17,6 +17,7 @@ import time
 import uuid
 import weakref
 import wave
+from collections import OrderedDict
 from typing import Any, AsyncGenerator, Callable, Literal, NamedTuple, Optional, Sequence, Union
 from email.utils import parsedate_to_datetime
 from urllib.parse import quote, urlparse, urlsplit, urlunsplit
@@ -45,11 +46,19 @@ from core.inference.cloud_compaction import (
     names_compacted_block,
     stream_with_overflow_retry,
 )
+from core.inference.custom_engines import (
+    CustomEngine,
+    CustomEngineReader,
+    set_keep,
+    set_path,
+)
 from core.inference.http_stream import aiter_sse_lines
 from core.inference.provider_model_capabilities import provider_model_capabilities
-from core.inference.providers import is_server_builtin_call
+from core.inference.providers import is_deepseek_api, is_server_builtin_call
+from core.inference import usage_cap
 from utils.current_date_prompt_settings import date_as_own_turns, leading_date_turn
 from core.inference.steady_http import SteadyAsyncClient, transport_error_text
+from utils.reasoning_levels import closest_effort
 from utils.first_token_timeout import (
     finish_first_token_wait,
     socket_timeout,
@@ -61,6 +70,7 @@ from core.inference.openai_realtime_speech import (
     uses_openai_realtime_speech,
 )
 from models.providers import (
+    custom_effort_levels,
     normalize_provider_extra_headers,
     normalize_provider_reasoning_config,
     render_provider_extra_headers,
@@ -146,6 +156,9 @@ _thought_pauses: dict[tuple[str, str, str], tuple[float, float]] = {}
 _THOUGHT_WORDS = 250
 _served_engines: dict[
     tuple[str, str, str], tuple[float, Optional[str], Optional[str], Optional[str]]
+] = {}
+_custom_controls: dict[
+    tuple[str, str, str], tuple[float, Optional[CustomEngine], Optional[dict[str, Any]]]
 ] = {}
 _served_versions: dict[tuple[str, str], tuple[float, bool]] = {}
 _served_vision: dict[tuple[str, str, str, str], tuple[float, Optional[bool]]] = {}
@@ -810,8 +823,38 @@ def openai_compacts_on_demand(base_url: Optional[str]) -> bool:
     )
 
 
-def _refuses_thinking(line: str) -> bool:
-    return "bound to a different conversation" in line and '"error"' in line
+_THINKING_REFUSAL = re.compile(
+    r"bound to a different conversation|Invalid `\w+` in `(redacted_)?thinking`"
+)
+_refused_thinking: OrderedDict[int, None] = OrderedDict()
+_REFUSED_THINKING_MAX = 4096
+
+
+class _ThinkingReplay:
+    def __init__(self, scope: int, refused: Optional[OrderedDict[int, None]]):
+        self.scope = scope
+        self.refused = refused if refused is not None else OrderedDict()
+        self.sent: list[dict[str, Any]] = []
+
+    def key(self, block: dict[str, Any]) -> Optional[int]:
+        if block.get("type") not in ("thinking", "redacted_thinking"):
+            return None
+        return hash((self.scope, block.get("signature") or block.get("data")))
+
+    def remember(self, refusal: str = "") -> bool:
+        named = re.search(r"messages\.(\d+)\.content\.(\d+)", refusal)
+        start = (int(named[1]), int(named[2])) if named else (0, 0)
+        rejected = [
+            key
+            for i, message in enumerate(self.sent)
+            if isinstance(message["content"], list)
+            for j, block in enumerate(message["content"])
+            if (i, j) >= start and (key := self.key(block)) is not None
+        ]
+        self.refused.update(dict.fromkeys(rejected))
+        while len(self.refused) > _REFUSED_THINKING_MAX:
+            self.refused.popitem(last = False)
+        return bool(rejected)
 
 
 def _anthropic_supports_fast_mode(model: str) -> bool:
@@ -976,6 +1019,13 @@ def _served_reasoning_flags(served_template: str, model: str) -> dict[str, Any]:
     return flags
 
 
+@functools.lru_cache(maxsize = 16)
+def _template_effort_levels(served_template: Optional[str], model: str) -> tuple[str, ...]:
+    if not served_template:
+        return ()
+    return tuple(_served_reasoning_flags(served_template, model)["reasoning_effort_levels"])
+
+
 def _served_off_effort(served_template: str, flags: dict[str, Any]) -> Optional[str]:
     from core.inference.llama_cpp import _template_off_alias
 
@@ -1033,13 +1083,30 @@ def _served_reasoning(served_template: str, model: str) -> Optional[dict[str, An
     }
 
 
+def _with_listed_efforts(
+    reasoning: Optional[dict[str, Any]], listed: dict[str, Any]
+) -> dict[str, Any]:
+    reasoning = reasoning or {}
+    mandatory = listed["mandatory"] or bool(reasoning.get("mandatory"))
+    offered = [*([] if mandatory else ["none"]), *listed["supported_efforts"]]
+    defaults = (listed["default_effort"], reasoning.get("default_effort"))
+    return {
+        **reasoning,
+        "supported_efforts": listed["supported_efforts"],
+        "mandatory": mandatory,
+        "default_effort": next((level for level in defaults if level in offered), None),
+    }
+
+
 def _resident_model_ids(models: list[dict[str, Any]]) -> list[str]:
     # A llama-server router loads any model /props names, so only the ones already up are asked.
     ids = []
     for model in models:
         status = model.get("status")
         value = status.get("value") if isinstance(status, dict) else None
-        if model.get("id") and (value == "loaded" or (value is None and len(models) == 1)):
+        if model.get("id") and (
+            value in ("loaded", "sleeping") or (value is None and len(models) == 1)
+        ):
             ids.append(model["id"])
     return ids
 
@@ -1048,15 +1115,16 @@ def llama_server_effort(
     effort: str,
     served_template: Optional[str],
     model: str = "",
+    published: Sequence[str] = (),
 ) -> str:
-    """llama-server's effort is clamped to the served template's levels, as in a Studio load, else low | medium | high."""
     if effort not in _REASONING_EFFORT_LEVELS:
         return effort
-    if served_template:
+    levels = _template_effort_levels(served_template, model) if served_template else ()
+    if not levels and effort in _LOCAL_SERVER_EFFORT_ALIASES:
+        levels = published
+    if levels:
         from core.inference.llama_cpp import _clamp_reasoning_effort_to_levels
-        levels = _served_reasoning_flags(served_template, model)["reasoning_effort_levels"]
-        if levels:
-            return _clamp_reasoning_effort_to_levels(effort, levels) or effort
+        return _clamp_reasoning_effort_to_levels(effort, levels) or effort
     return _LOCAL_SERVER_EFFORT_ALIASES.get(effort, effort)
 
 
@@ -1066,20 +1134,25 @@ def llama_cpp_template_controls(
     preserve_thinking: Optional[bool],
     served_template: Optional[str] = None,
     model: str = "",
+    published: Sequence[str] = (),
 ) -> tuple:
     """The template variables stream_chat_completion sends llama-server for these controls."""
     effort = (reasoning_effort or "").strip().lower()
-    controls = _llama_cpp_controls(enable_thinking, effort, served_template, model)
+    controls = _llama_cpp_controls(enable_thinking, effort, served_template, model, published)
     if preserve_thinking is not None:
         controls["preserve_thinking"] = preserve_thinking
     return tuple(sorted(controls.items()))
 
 
 def _llama_cpp_controls(
-    enable_thinking: Optional[bool], effort: str, served_template: Optional[str], model: str
+    enable_thinking: Optional[bool],
+    effort: str,
+    served_template: Optional[str],
+    model: str,
+    published: Sequence[str] = (),
 ) -> dict[str, Any]:
     controls = _local_template_controls(
-        enable_thinking, llama_server_effort(effort, served_template, model)
+        enable_thinking, llama_server_effort(effort, served_template, model, published)
     )
     if served_template and effort == "none":
         off = _served_off_effort(served_template, _served_reasoning_flags(served_template, model))
@@ -1098,6 +1171,17 @@ def _local_template_controls(enable_thinking: Optional[bool], effort: str) -> di
     return controls
 
 
+async def efforts_beyond_template(
+    client, reasoning_effort: Optional[str], served_template: Optional[str], model: str
+) -> list[str]:
+    effort = (reasoning_effort or "").strip().lower()
+    if effort not in _LOCAL_SERVER_EFFORT_ALIASES or _template_effort_levels(
+        served_template, model
+    ):
+        return []
+    return await client.published_efforts(model)
+
+
 async def self_hosted_template_controls(
     client,
     provider_type: str,
@@ -1110,12 +1194,17 @@ async def self_hosted_template_controls(
         template = None
         if effort == "none" or effort in _REASONING_EFFORT_LEVELS:
             template = await client.served_chat_template(model)
-        return _llama_cpp_controls(enable_thinking, effort, template, model)
+        if not template and effort not in _LOCAL_SERVER_EFFORT_ALIASES:
+            return _local_template_controls(enable_thinking, effort)
+        published = await efforts_beyond_template(client, effort, template, model)
+        return _llama_cpp_controls(enable_thinking, effort, template, model, published)
     if effort in _LOCAL_SERVER_EFFORT_ALIASES:
         if provider_type != "vllm":
             effort = _LOCAL_SERVER_EFFORT_ALIASES[effort]
         elif not await client.served_vllm_takes_full_effort():
-            effort = ""
+            from core.inference.llama_cpp import _clamp_reasoning_effort_to_levels
+            published = await client.published_efforts(model)
+            effort = _clamp_reasoning_effort_to_levels(effort, published) or ""
     return _local_template_controls(enable_thinking, effort)
 
 
@@ -1143,6 +1232,30 @@ def _vllm_reasoning_turns(messages: list[dict[str, Any]]) -> list[dict[str, Any]
             message = {**message, "reasoning": thought}
         out.append(message)
     return out
+
+
+def _tagged_thoughts(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    out = []
+    for message in messages:
+        thought = message.get("reasoning_content")
+        text = message.get("content") or ""
+        if message.get("role") == "assistant" and thought and isinstance(text, str):
+            message = {k: v for k, v in message.items() if k != "reasoning_content"}
+            message["content"] = f"<think>\n{thought}\n</think>\n\n{text}"
+        out.append(message)
+    return out
+
+
+def _deepseek_tool_turns(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """DeepSeek 400s on a replayed tool call with no reasoning_content; an empty string is accepted."""
+    return [
+        {**message, "reasoning_content": ""}
+        if message.get("role") == "assistant"
+        and message.get("tool_calls")
+        and not message.get("reasoning_content")
+        else message
+        for message in messages
+    ]
 
 
 def _apply_deepseek_reasoning_controls(
@@ -1891,14 +2004,21 @@ def custom_reasoning_fields(
     if not config or not config["enabled"]:
         return {}
     off = enable_thinking is False or reasoning_effort == "none"
+    own = custom_effort_levels(config)
     # Explicit off must still reach the server when a previous model left a wider effort level.
     if (
         not off
+        and not own
         and reasoning_effort is not None
         and reasoning_effort not in {"low", "medium", "high", *published_efforts}
     ):
         return {}
     effort = "none" if off else (reasoning_effort or "medium")
+    if own and not off:
+        effort = own[closest_effort(effort, own)]
+    elif published_efforts and not off:
+        # llama.cpp answers 400 to a level its template refuses, so snap to one it lists.
+        effort = closest_effort(effort, published_efforts)
     style = config["style"]
     if style == "reasoning_effort":
         return {"reasoning_effort": effort}
@@ -2119,6 +2239,26 @@ class _StreamBounds:
             await lines.aclose()
 
 
+def _kimi_search(enabled_tools, tool_choice):
+    disabled = isinstance(tool_choice, str) and tool_choice.strip().lower() == "none"
+    forced = (
+        isinstance(tool_choice, dict)
+        and tool_choice.get("type") == "function"
+        and isinstance(tool_choice.get("function"), dict)
+        and bool(tool_choice["function"].get("name"))
+    )
+    return not disabled and not forced and "web_search" in (enabled_tools or ())
+
+
+def _chat_source(client, params):
+    if client.provider_type == "claude_agent" or (
+        client.provider_type == "kimi"
+        and _kimi_search(params.get("enabled_tools"), params.get("tool_choice"))
+    ):
+        return None
+    return client.token_source()
+
+
 def _b64_images(payload: dict[str, Any]) -> list[str]:
     return [str(item.get("b64_json") or "") for item in payload["data"]]
 
@@ -2151,8 +2291,9 @@ class ExternalProviderClient:
         self.extra_headers = normalize_provider_extra_headers(extra_headers)
         self._header_vars: dict[str, str] = {}
         validate_provider_reasoning_contract(provider_type, self.api_type, self.reasoning_config)
-        from core.inference.providers import validate_provider_base_url
+        from core.inference.providers import provider_base_url_for_key, validate_provider_base_url
 
+        base_url = provider_base_url_for_key(provider_type, base_url, api_key)
         self.base_url = (
             base_url.rstrip("/")
             if managed_loopback or provider_type == "claude_agent"
@@ -2160,7 +2301,6 @@ class ExternalProviderClient:
         )
         self._managed_loopback = managed_loopback
         self.earlier_thoughts_left = False
-        self.signed_thinking_left = False
         self._first_token_minutes = first_token_timeout_minutes
         # Strip legacy `/openai` suffix from Google bases so pre-switch configs route; custom proxies keep it.
         if self.provider_type == "gemini":
@@ -2174,8 +2314,11 @@ class ExternalProviderClient:
         self.api_key = api_key
         self._engine = None
         self._served_as: Optional[str] = None
+        self._listed_efforts: dict[str, list[str]] = {}
         self._asking_ahead = False
         self._sent_ahead: dict[str, asyncio.Task] = {}
+        self._listed_models: Optional[list[dict[str, Any]]] = None
+        self._read_props: tuple[str, Any] = ("", None)
         self._answers_ahead: list[asyncio.Future] = []
         self._refused_ahead: set[str] = set()
         self._timeout = httpx.Timeout(timeout, connect = 10.0)
@@ -2301,6 +2444,11 @@ class ExternalProviderClient:
             return True
         return not self._is_openai_compatible() and self.provider_type != "gemini"
 
+    def token_source(self) -> str:
+        managed = getattr(self, "_managed_loopback", False)
+        return usage_cap.source_of(self.base_url, managed = managed)
+
+    @usage_cap.meters_chat_lines(_chat_source)
     async def stream_chat_completion(
         self,
         messages: list[dict[str, Any]],
@@ -2332,6 +2480,7 @@ class ExternalProviderClient:
         prompt_progress: bool = False,
         grammar_tools: Optional[list[dict[str, Any]]] = None,
         compact: bool = False,
+        refused_thinking: Optional[OrderedDict[int, None]] = None,
     ) -> AsyncGenerator[str, None]:
         """tool_choice none disables all tools, so they cannot bill or leak."""
         self.set_header_context(thread_id, model)
@@ -2402,7 +2551,13 @@ class ExternalProviderClient:
                     yield line
                 return
 
+            replay = _ThinkingReplay(
+                hash((self.api_key, model, thread_id)),
+                _refused_thinking if thread_id else refused_thinking,
+            )
+
             def _ask_claude() -> AsyncGenerator[str, None]:
+                replay.sent.clear()
                 return self._stream_anthropic(
                     messages,
                     model,
@@ -2422,16 +2577,28 @@ class ExternalProviderClient:
                     response_format = response_format,
                     read_timeout = read_timeout,
                     compact = compact,
+                    thinking_replay = replay,
                 )
 
-            async def _without_signed_thinking():
-                if self.signed_thinking_left:
-                    return None
-                self.signed_thinking_left = True
-                return _ask_claude
+            refusal = ""
+
+            def _refuses_thinking(line: str) -> bool:
+                nonlocal refusal
+                refusal = line
+                return '"thinking_refused": true' in line
+
+            async def _without_refused_thinking():
+                return _ask_claude if replay.remember(refusal) else None
+
+            async def _without_thinking():
+                return _ask_claude if replay.remember() else None
 
             async for line in stream_with_overflow_retry(
-                _ask_claude, _without_signed_thinking, _refuses_thinking
+                lambda: stream_with_overflow_retry(
+                    _ask_claude, _without_refused_thinking, _refuses_thinking
+                ),
+                _without_thinking,
+                _refuses_thinking,
             ):
                 yield line
             return
@@ -2462,19 +2629,7 @@ class ExternalProviderClient:
             return
 
         # Kimi $web_search: 2-call round-trip with thinking off; forced-function tool_choice suppresses it.
-        _kimi_tool_choice_forced_function = (
-            isinstance(tool_choice, dict)
-            and tool_choice.get("type") == "function"
-            and isinstance(tool_choice.get("function"), dict)
-            and bool(tool_choice["function"].get("name"))
-        )
-        if (
-            self.provider_type == "kimi"
-            and not tool_choice_disabled
-            and not _kimi_tool_choice_forced_function
-            and enabled_tools
-            and "web_search" in enabled_tools
-        ):
+        if self.provider_type == "kimi" and _kimi_search(enabled_tools, tool_choice):
             async for line in self._stream_kimi_web_search(
                 messages,
                 model,
@@ -2514,13 +2669,17 @@ class ExternalProviderClient:
             and (self.provider_type in CONTINUATION_FLAG_PROVIDERS or self._served_as)
             else {}
         )
+        if served_kind == "vllm":
+            messages = _vllm_reasoning_turns(messages)
+        elif is_deepseek_api(self.provider_type, self.base_url):
+            messages = _deepseek_tool_turns(messages)
         provider_info = self._info()
         max_temperature = provider_info.get("max_temperature")
         if max_temperature is not None and temperature is not None:
             temperature = min(temperature, max_temperature)
         body: dict[str, Any] = {
             "model": model,
-            "messages": _vllm_reasoning_turns(messages) if served_kind == "vllm" else messages,
+            "messages": messages,
             "stream": stream,
             "presence_penalty": presence_penalty,
             **_continue_body,
@@ -2567,6 +2726,7 @@ class ExternalProviderClient:
         for field in provider_info.get("body_omit", ()):
             body.pop(field, None)
 
+        replays_thoughts = preserve_thinking
         if self.earlier_thoughts_left:
             preserve_thinking = False
         if preserve_thinking is not None and (
@@ -2574,6 +2734,16 @@ class ExternalProviderClient:
             or ((self._engine is not None or self._served_as) and self.reasoning_config is None)
         ):
             body["chat_template_kwargs"] = {"preserve_thinking": preserve_thinking}
+        elif preserve_thinking is not None and self.provider_type == "custom":
+            engine = await self.custom_engine(model)
+            if engine is not None:
+                set_keep(body, engine, preserve_thinking)
+            # Once the earlier thoughts are dropped, this turn's tool rounds still carry theirs.
+            if replays_thoughts:
+                tagged = engine is not None and engine.tagged_thoughts
+                body["messages"] = (_tagged_thoughts if tagged else _vllm_reasoning_turns)(
+                    body["messages"]
+                )
 
         # Kimi thinking is a top-level body field; `keep: all` preserves every chunk for the UI panel.
         if _is_kimi_k3(self.provider_type, model):
@@ -2620,14 +2790,32 @@ class ExternalProviderClient:
         elif self.provider_type == "lemonade":
             _apply_fastflowlm_reasoning_controls(body, enable_thinking, reasoning_effort)
         elif self.provider_type == "custom":
-            body.update(
-                custom_reasoning_fields(
-                    self.reasoning_config,
-                    enable_thinking,
-                    reasoning_effort,
-                    await self._published_wider_efforts(model, enable_thinking, reasoning_effort),
+            offered = await self._efforts_to_send(model, enable_thinking, reasoning_effort)
+            # Ollama answers 400 to a level for a model without thinking.
+            fields = (
+                {}
+                if offered is None
+                else custom_reasoning_fields(
+                    self.reasoning_config, enable_thinking, reasoning_effort, offered
                 )
             )
+            controls = fields.pop("chat_template_kwargs", None)
+            body.update(fields)
+            if controls:
+                body.setdefault("chat_template_kwargs", {}).update(controls)
+            if fields.get("reasoning_effort"):
+                off = fields["reasoning_effort"] == "none"
+                engine, reasoning = await self._custom_model_controls(model)
+                only_switch = bool(reasoning) and not reasoning.get("supported_efforts")
+                on_anyway = only_switch and reasoning.get("default_effort") != "none"
+                if engine is not None and engine.id == "ollama" and on_anyway and not off:
+                    # Releases before 0.17 refuse a level for these models.
+                    del body["reasoning_effort"]
+                if engine is not None and engine.switch:
+                    set_path(body, engine.switch, not off)
+                    takes_none = only_switch or (reasoning or {}).get("off_is_effort")
+                    if off and engine.misreads_none and not takes_none:
+                        del body["reasoning_effort"]
 
         # Models in _OPENROUTER_MANDATORY_REASONING_MODELS return 400 on an explicit off.
         if self.provider_type == "openrouter":
@@ -2949,6 +3137,20 @@ class ExternalProviderClient:
                 self.provider_type,
             )
 
+    @contextlib.asynccontextmanager
+    async def _kimi_post(self, bounds, url, body):
+        async with (
+            usage_cap.ModelCall(self.token_source(), body) as call,
+            bounds.opened(
+                _client().stream(
+                    "POST", url, json = body, headers = self._auth_headers(), timeout = bounds.timeout
+                )
+            ) as response,
+        ):
+            if response.status_code != 200:
+                call.read({"error": True})
+            yield response, call
+
     async def _stream_kimi_web_search(
         self,
         messages: list[dict[str, Any]],
@@ -2991,15 +3193,7 @@ class ExternalProviderClient:
         reasoning_parts: list[str] = []
         try:
             bounds = self._stream_bounds()
-            async with bounds.opened(
-                _client().stream(
-                    "POST",
-                    url,
-                    json = body,
-                    headers = self._auth_headers(),
-                    timeout = bounds.timeout,
-                )
-            ) as response:
+            async with self._kimi_post(bounds, url, body) as (response, call):
                 if response.status_code != 200:
                     error_body = await response.aread()
                     error_text = error_body.decode("utf-8", errors = "replace")
@@ -3032,6 +3226,7 @@ class ExternalProviderClient:
                             parsed = _json.loads(data_str)
                         except Exception:
                             continue
+                        call.read(parsed)
                         for choice in parsed.get("choices") or []:
                             if not isinstance(choice, dict):
                                 continue
@@ -3088,15 +3283,7 @@ class ExternalProviderClient:
             fallback_body["stream_options"] = {"include_usage": True}
             try:
                 bounds = self._stream_bounds()
-                async with bounds.opened(
-                    _client().stream(
-                        "POST",
-                        url,
-                        json = fallback_body,
-                        headers = self._auth_headers(),
-                        timeout = bounds.timeout,
-                    )
-                ) as response:
+                async with self._kimi_post(bounds, url, fallback_body) as (response, call):
                     if response.status_code != 200:
                         error_body = await response.aread()
                         error_text = error_body.decode("utf-8", errors = "replace")
@@ -3121,6 +3308,7 @@ class ExternalProviderClient:
                             except StopAsyncIteration:
                                 break
                             if line.strip():
+                                call.read_line(line)
                                 # Never let the endpoint emit Unsloth's control vocabulary.
                                 relayed = sanitize_provider_sse_line(line)
                                 if relayed is not None:
@@ -3194,15 +3382,7 @@ class ExternalProviderClient:
         # Keep the tool on the second call so the model can search again mid-turn.
         try:
             bounds = self._stream_bounds()
-            async with bounds.opened(
-                _client().stream(
-                    "POST",
-                    url,
-                    json = followup_body,
-                    headers = self._auth_headers(),
-                    timeout = bounds.timeout,
-                )
-            ) as response:
+            async with self._kimi_post(bounds, url, followup_body) as (response, call):
                 if response.status_code != 200:
                     error_body = await response.aread()
                     error_text = error_body.decode("utf-8", errors = "replace")
@@ -3238,6 +3418,7 @@ class ExternalProviderClient:
                                 except Exception:
                                     parsed = None
                                 if isinstance(parsed, dict):
+                                    call.read(parsed)
                                     usage = parsed.get("usage")
                                     if isinstance(usage, dict):
                                         last_usage = usage
@@ -3331,11 +3512,12 @@ class ExternalProviderClient:
         response_format: Optional[dict[str, Any]] = None,
         read_timeout: Optional[float] = None,
         compact: bool = False,
+        thinking_replay: Optional[_ThinkingReplay] = None,
     ) -> AsyncGenerator[str, None]:
         import json as _json
 
         system_parts: list[str] = []
-        filtered: list[dict[str, Any]] = []
+        filtered = thinking_replay.sent if thinking_replay is not None else []
         compaction_replayed = False
         signed_block = False
         for msg in messages:
@@ -3420,9 +3602,9 @@ class ExternalProviderClient:
                             block.get("type") != "compaction"
                             or _anthropic_supports_compaction(model)
                         )
-                        and not (
-                            self.signed_thinking_left
-                            and block.get("type") in ("thinking", "redacted_thinking")
+                        and (
+                            thinking_replay is None
+                            or thinking_replay.key(block) not in thinking_replay.refused
                         )
                     ]
                     if msg.get("role") == "assistant" and isinstance(native_content, list)
@@ -3810,6 +3992,9 @@ class ExternalProviderClient:
                     body.pop("thinking")
 
         client_tool_names = {tool["name"] for tool in body.get("tools", [])}
+        if _anthropic_tool_choice_disabled and client_tool_names:
+            # tool_choice bars them; undeclaring them would change the prompt from its first token.
+            _anthropic_hosted_builtins_allowed = True
 
         if "web_search" in pending_hosted_tools or (
             _anthropic_hosted_builtins_allowed
@@ -8146,7 +8331,13 @@ class ExternalProviderClient:
         # served_context_window bounds every read below, so the second ones set no limit of their own.
         if self.provider_type == "ollama":
             return await self._read_ollama_loaded_window(model)
-        _, entries = await self._models_payload(_SERVED_WINDOW_TIMEOUT_S)
+        try:
+            _, entries = await self._models_payload(_SERVED_WINDOW_TIMEOUT_S)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code < 500:
+                self._listed_models = []
+            raise
+        self._listed_models = entries
         if self.provider_type == "unsloth_studio":
             return remote_unsloth_running_window(entries, model)
         by_id = {e["id"]: e for e in entries if isinstance(e.get("id"), str)}
@@ -8449,18 +8640,30 @@ class ExternalProviderClient:
             cached = _served_owners.get(key)
         return cached[1] if cached is not None and cached[0] > time.monotonic() else None
 
-    async def _published_wider_efforts(
+    async def _efforts_to_send(
         self, model: str, enable_thinking: Optional[bool], reasoning_effort: Optional[str]
-    ) -> list[str]:
+    ) -> Optional[list[str]]:
+        """Levels to fit the request to; empty when it needs none, None if the model cannot think."""
         config = self.reasoning_config
         if (
             not config
             or not config["enabled"]
             or config["style"] not in ("reasoning_effort", "reasoning")
+            or config.get("effort_levels")
             or enable_thinking is False
-            or reasoning_effort not in ("minimal", "xhigh", "max")
+            or reasoning_effort == "none"
         ):
             return []
+        _, reasoning = await self._custom_model_controls(model)
+        return None if reasoning is None else reasoning.get("supported_efforts") or []
+
+    async def published_efforts(self, model: str) -> list[str]:
+        # One answer per client, even a failed read: the dated system prompt states the effort the body sends.
+        if model not in self._listed_efforts:
+            self._listed_efforts[model] = await self._read_published_efforts(model)
+        return self._listed_efforts[model]
+
+    async def _read_published_efforts(self, model: str) -> list[str]:
         now = time.monotonic()
         key = (self.provider_type, self.base_url, self._credential_digest(), model)
         cached = _published_efforts.get(key)
@@ -8478,6 +8681,45 @@ class ExternalProviderClient:
             del _published_efforts[stale]
         _published_efforts[key] = (now + _SERVED_WINDOW_TTL_S, efforts)
         return efforts
+
+    async def _custom_model_controls(
+        self, model: str
+    ) -> tuple[Optional[CustomEngine], Optional[dict[str, Any]]]:
+        now = time.monotonic()
+        key = (self.base_url, self._credential_digest(), model)
+        cached = _custom_controls.get(key)
+        if cached is not None and cached[0] > now:
+            return cached[1:]
+
+        reader = CustomEngineReader(self)
+
+        async def read():
+            entries, self._listed_models = self._listed_models, None
+            if entries is None:
+                _, entries = await self._models_payload(_SERVED_WINDOW_TIMEOUT_S)
+            return await reader.capabilities(entries, model)
+
+        try:
+            engine, records = await asyncio.wait_for(read(), _SERVED_WINDOW_TIMEOUT_S)
+        except (httpx.HTTPError, ValueError, TypeError, asyncio.TimeoutError) as exc:
+            logger.info("No controls from a Custom connection: %s", type(exc).__name__)
+            starting = isinstance(exc, httpx.NetworkError) or (
+                isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code >= 500
+            )
+            if starting:
+                return None, {}
+            # Kept like an answer, or every turn would ask again.
+            engine, records = reader.recognised, reader.listed
+        reasoning = records[0]["reasoning"] if records else {}
+        if reader.unready:
+            return engine, reasoning
+        for stale in [k for k, (expiry, *_) in _custom_controls.items() if expiry <= now]:
+            del _custom_controls[stale]
+        _custom_controls[key] = (now + _SERVED_WINDOW_TTL_S, engine, reasoning)
+        return engine, reasoning
+
+    async def custom_engine(self, model: str) -> Optional[CustomEngine]:
+        return (await self._custom_model_controls(model))[0]
 
     @property
     def supports_mcp_match_exchange(self) -> bool:
@@ -8540,6 +8782,7 @@ class ExternalProviderClient:
             lambda path: bodies.get(path) if isinstance(bodies.get(path), dict) else None
         )
         props = bodies.get("/props")
+        self._read_props = (model, props)
         template = props.get("chat_template") if isinstance(props, dict) else None
         template = template if isinstance(template, str) and template.strip() else None
         served_as = None if engine is not None else _served_as_kind(props, owner)
@@ -8693,10 +8936,16 @@ class ExternalProviderClient:
         if self.provider_type != "llama_cpp":
             return await self._thought_capabilities()
         capabilities = []
-        for model in _resident_model_ids(await self.list_models()):
+        models = await self.list_models()
+        listed = {e["id"]: e["reasoning"] for e in provider_model_capabilities("custom", models)}
+        for model in _resident_model_ids(models):
             template = await self.served_chat_template(model, autoload = False)
-            if template:
-                capabilities.append({"id": model, "reasoning": _served_reasoning(template, model)})
+            reasoning = _served_reasoning(template, model) if template else None
+            # Basalt's /props has a placeholder for a model without a Jinja template.
+            if model in listed and not _template_effort_levels(template, model):
+                reasoning = _with_listed_efforts(reasoning, listed[model])
+            if template or reasoning:
+                capabilities.append({"id": model, "reasoning": reasoning})
         return capabilities
 
     async def serves_ollama(self) -> bool:
@@ -9459,6 +9708,8 @@ def _error_sse_line(
         error["retry_after"] = retry_after
     if sent_block and names_compacted_block(status_code, message):
         error["compaction_refused"] = True
+    if provider_type == "anthropic" and status_code == 400 and _THINKING_REFUSAL.search(message):
+        error["thinking_refused"] = True
     error.update(_stated_overflow_fields(message))
     return f"data: {json.dumps({'error': error})}"
 

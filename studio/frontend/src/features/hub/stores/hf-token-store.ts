@@ -3,6 +3,8 @@
 
 import { AUTH_SESSION_CLEARED_EVENT } from "../../auth/session-events.ts";
 import { reconcileLegacyHfToken } from "../../credentials/reconciliation.ts";
+import { isCustomHfEndpoint } from "../../../lib/hf-endpoint.ts";
+import { hfTokenError } from "../../../lib/hf-token-shape.ts";
 
 import { create } from "zustand";
 type HfTokenApi = typeof import("../api/hf-token-api");
@@ -105,6 +107,7 @@ function persistenceErrorMessage(error: unknown): string {
 
 function persistTokenToBackend(token: string): void {
   const revision = ++persistenceRevision;
+  forgetUnavailableRetry();
   const sessionRevision = authSessionRevision;
   useHfTokenStore.setState({ isPersisting: true, persistenceError: null });
   persistenceChain = persistenceChain
@@ -223,6 +226,27 @@ export function stageLegacyHfTokenForMigration(value: string): void {
 
 
 
+const UNAVAILABLE_RETRY_MS = 60_000;
+const UNAVAILABLE_RETRIES = 15;
+let unavailableRetry: ReturnType<typeof setTimeout> | null = null;
+let unavailableRetriesLeft = UNAVAILABLE_RETRIES;
+
+function forgetUnavailableRetry(): void {
+  if (unavailableRetry !== null) clearTimeout(unavailableRetry);
+  unavailableRetry = null;
+  unavailableRetriesLeft = UNAVAILABLE_RETRIES;
+}
+
+function readAgainLater(error: unknown): void {
+  if ((error as { status?: number } | null)?.status !== 503) return;
+  if (unavailableRetry !== null || unavailableRetriesLeft <= 0) return;
+  unavailableRetriesLeft -= 1;
+  unavailableRetry = setTimeout(() => {
+    unavailableRetry = null;
+    void hydrateHfTokenFromBackend().catch(() => undefined);
+  }, UNAVAILABLE_RETRY_MS);
+}
+
 let hydrationPromise: Promise<void> | null = null;
 let hydrationReplayRequested = false;
 
@@ -272,9 +296,15 @@ export function hydrateHfTokenFromBackend(): Promise<void> {
         removeLegacyToken(expectedToken);
       },
     });
-  })().finally(() => {
-    if (sessionRevision === authSessionRevision) hydrationPromise = null;
-  });
+    if (sessionRevision === authSessionRevision) forgetUnavailableRetry();
+  })()
+    .catch((error: unknown) => {
+      if (sessionRevision === authSessionRevision && canApplyHydratedToken()) readAgainLater(error);
+      throw error;
+    })
+    .finally(() => {
+      if (sessionRevision === authSessionRevision) hydrationPromise = null;
+    });
   return hydrationPromise;
 }
 
@@ -297,6 +327,7 @@ export async function refreshHfTokenFromBackend(): Promise<void> {
 function resetHfCredentialSession(): void {
   authSessionRevision += 1;
   persistenceRevision += 1;
+  forgetUnavailableRetry();
   hydrationPromise = null;
   hydrationReplayRequested = false;
   serverCredentialHydrated = false;
@@ -335,10 +366,9 @@ export function mirrorHfTokenInto<T extends { hfToken: string }>(store: {
   });
 }
 
-// HF's JS client throws on a non-empty token without the `hf_` prefix.
 export function hfApiToken(
   token: string | undefined | null,
 ): string | undefined {
   const normalized = token ? normalizeHfToken(token) : "";
-  return normalized.startsWith("hf_") ? normalized : undefined;
+  return normalized && !hfTokenError(normalized, isCustomHfEndpoint()) ? normalized : undefined;
 }

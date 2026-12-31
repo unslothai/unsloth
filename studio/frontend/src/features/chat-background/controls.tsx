@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Slider } from "@/components/ui/slider";
+import { useSliderDraft } from "@/hooks/use-slider-draft";
 import { useT, type TranslationKey } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { MenuTickIcon } from "@/lib/tick-icon";
@@ -252,6 +253,43 @@ const SLIDERS: {
 	{ key: "conversation", label: "chatBackground.conversationVisibility", min: 0, max: 100, unit: "%" },
 	{ key: "blur", label: "chatBackground.blur", min: 0, max: 20, unit: "px" },
 ];
+function WallpaperSlider({
+	label,
+	min,
+	max,
+	unit,
+	value,
+	disabled,
+	onCommit,
+}: {
+	label: string;
+	min: number;
+	max: number;
+	unit: string;
+	value: number;
+	disabled: boolean;
+	onCommit: (value: number) => void;
+}) {
+	const { draft, sliderProps } = useSliderDraft(value, onCommit, undefined, {
+		preview: true,
+	});
+	return (
+		<div className="flex w-52 items-center gap-3">
+			<Slider
+				{...sliderProps}
+				disabled={disabled}
+				aria-label={label}
+				min={min}
+				max={max}
+				step={1}
+			/>
+			<span className="w-12 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
+				{draft ?? value}
+				{unit}
+			</span>
+		</div>
+	);
+}
 const errors = {
 	storage: "chatBackground.storageError",
 	file: "chatBackground.fileError",
@@ -477,21 +515,15 @@ export function ChatBackgroundControls() {
 								: slider;
 						return (
 							<SettingsRow key={slider} className="items-start" label={t(label)}>
-							<div className="flex w-52 items-center gap-3">
-								<Slider
+								<WallpaperSlider
 									disabled={!value || busy}
-									aria-label={t(label)}
+									label={t(label)}
 									min={min}
 									max={max}
-									step={1}
-									value={[adjustments[key]]}
-									onValueChange={([v]) => patchBackground({ [key]: v })}
+									unit={unit}
+									value={adjustments[key]}
+									onCommit={(v) => patchBackground({ [key]: v })}
 								/>
-								<span className="w-12 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
-									{adjustments[key]}
-									{unit}
-								</span>
-							</div>
 							</SettingsRow>
 						);
 					})}

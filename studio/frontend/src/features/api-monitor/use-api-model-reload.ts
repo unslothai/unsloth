@@ -10,6 +10,7 @@ import { isPrecisionFolderName } from "@/features/hub/lib/dataset-size";
 import {
   isNativeFileLabel,
   isStandaloneGgufPath,
+  withoutNamedQuant,
 } from "@/features/hub/lib/model-identity";
 import { isNpuModelId } from "@/features/npu";
 import {
@@ -71,7 +72,10 @@ function servedTarget(model: ReloadableModel): LastLoadRecord {
   }
   const { id, ggufVariant } = monitorSelection(model.name);
   const variant = model.quant ?? ggufVariant;
-  const target = model.checkpoint === model.name ? id : model.checkpoint;
+  const target = withoutNamedQuant(
+    model.checkpoint === model.name ? id : model.checkpoint,
+    variant,
+  );
   // MLX reports its precision folder as quant but loads as a model.
   const mlxFolder =
     model.isMlx ||

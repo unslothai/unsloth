@@ -123,6 +123,18 @@ test("a failure ends the plan once and leaves the other bytes for the next try",
   assert.deepEqual(refused.log.slice(3), ["stopped busy"]);
 });
 
+test("stopping a viewer download cancels all unfinished jobs, including late starts", async () => {
+  const plan = stage(PLAN);
+  plan.complete(MODEL);
+  plan.run.cancel();
+  assert.deepEqual(plan.listening(), []);
+  const cancelled = () => plan.log.filter((line) => line.startsWith("cancel "));
+  const rest = [DECODER, ENCODER].map(({ repoId }) => `cancel ${repoId}`);
+  assert.deepEqual(cancelled(), rest);
+  await plan.preflightDone();
+  assert.deepEqual(cancelled().slice(2), rest);
+});
+
 test("a replaced plan hears nothing more", async () => {
   const plan = stage(PLAN);
   await plan.preflightDone();

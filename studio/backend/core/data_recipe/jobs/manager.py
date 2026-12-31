@@ -676,6 +676,7 @@ class JobManager:
             if et == EVENT_JOB_COMPLETED:
                 self._job.status = "completed"
                 self._job.finished_at = time.time()
+                self._job.error = event.get("error")
                 self._job.analysis = event.get("analysis")
                 self._job.artifact_path = event.get("artifact_path")
                 self._job.execution_type = event.get("execution_type")

@@ -7,6 +7,12 @@ import { loadWithStubs, stubJsxRuntime, type StubElement } from "./helpers/modul
 import { hasChatFullAccess, withChatFullAccess, type ChatFullAccessGrant } from "../src/features/chat/utils/chat-full-access.ts";
 import { alwaysAllowableApp } from "../src/features/computer-use/summary.ts";
 import { formatBytes } from "../src/features/hub/lib/format.ts";
+import { installLocalStorageFake } from "./helpers/kit.ts";
+
+const approvals = loadWithStubs<typeof import("../src/features/chat/utils/always-allow-storage.ts")>(
+  new URL("../src/features/chat/utils/always-allow-storage.ts", import.meta.url),
+  {}, { relativePassthrough: true },
+);
 
 type Node = StubElement;
 function descendants(node: unknown): Node[] {
@@ -76,6 +82,7 @@ function harness({ owner = true, disclosure = false, quoted = false, paid = fals
       "@/features/hub": { formatBytes },
       "@/features/chat/permission-mode-select": { FullAccessConfirmContent: "FullAccessWarning" },
       "@/features/chat/utils/chat-full-access": { hasChatFullAccess, withChatFullAccess },
+      "@/features/chat/utils/always-allow-storage": approvals,
       "@/features/chat/api/chat-api": {
         resolveToolConfirmation: async (...args: unknown[]) => { requests.push(args); return answer(); },
         ToolApprovalGoneError: class Gone extends Error {},
@@ -277,6 +284,21 @@ test("a permission level picked while Always allow is being sent wins over it", 
     await settle();
     assert.equal(remembered.length, picked ? 0 : 1);
   }
+});
+
+test("Ask in another window wins even before the first Always allow finishes", async () => {
+  installLocalStorageFake();
+  const h = harness();
+  const remembered: unknown[][] = [];
+  h.state.allowToolAlways = (...args: unknown[]) => { remembered.push(args); };
+  let finish!: (ok: boolean) => void;
+  h.setAnswer(() => new Promise((resolve) => { finish = resolve; }));
+  click(h.get(h.render(), "Button", "Always allow"));
+  approvals.forgetAlwaysAllowed(new Map(), ["chat-a"]);
+  finish(true);
+  await settle();
+  assert.equal(h.requests.length, 1);
+  assert.deepEqual(remembered, []);
 });
 
 test("an app new to the chat can be always allowed from its card, a risky call cannot", async () => {
