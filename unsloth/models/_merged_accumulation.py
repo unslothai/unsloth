@@ -21,6 +21,7 @@ __all__ = ["patch_merged_accumulation", "merge_micro_batches"]
 
 _ENV = "UNSLOTH_OFFLOAD_MERGE_MICRO_BATCHES"
 _STATE = "_unsloth_merged_accumulation"
+_PROMOTION_KEEP = "_unsloth_host_promotion_keep"
 # Room kept free beside the estimated step: the card may also show the desktop.
 _FIT_MARGIN = 1024**3
 _FIT_MARGIN_SHARE = 16
@@ -514,8 +515,31 @@ def _start(trainer, samples, items):
     if isinstance(plan, dict) and isinstance(plan.get("tokens"), int) and not plan.get("done"):
         plan["tokens"] *= size
         state["planned"] = (plan, size)
+    _keep_room_at_first_step(trainer, state)
     state["timing"] = {"on": True, "merged": [], "apart": [], "controls": 0}
     return state
+
+
+def _keep_room_at_first_step(trainer, state):
+    """The first training step fills spare card memory with layers from RAM and leaves room for the user's own batch: here
+    for the larger one, else it no longer fits."""
+    keep = state["swapper"].__dict__.get(_PROMOTION_KEEP)
+    if keep is not None:
+        model = trainer.model
+        extra = _step_bytes(trainer, model, state["size"]) - _step_bytes(trainer, model, 1)
+        state["keep"] = keep
+        state["swapper"].__dict__[_PROMOTION_KEEP] = keep + max(0, extra)
+
+
+def _own_room_again(state):
+    keep = state.pop("keep", None)
+    if keep is not None and _PROMOTION_KEEP in state["swapper"].__dict__:
+        state["swapper"].__dict__[_PROMOTION_KEEP] = keep
+
+
+def _forget(trainer):
+    """The next train() run decides for itself, from the same room as this one."""
+    _own_room_again(trainer.__dict__.pop(_STATE, None) or {})
 
 
 def _calls_per_step(trainer):
@@ -578,6 +602,8 @@ def _plan_step(trainer, samples, items):
     if state is None:
         state = _start(trainer, samples, items)
     state["step"] = None
+    if not state["size"]:
+        _own_room_again(state)  # an evaluation moves layers to the card anew
     if not state["size"] and "planned" in state:
         _layers_back_for_apart(trainer, state)
     if not state["size"] or len(samples) < 2:
@@ -926,11 +952,11 @@ def patch_merged_accumulation(Trainer):
 
     @functools.wraps(train)
     def _train(self, *args, **kwargs):
-        self.__dict__.pop(_STATE, None)
+        _forget(self)
         try:
             return train(self, *args, **kwargs)
         finally:
-            self.__dict__.pop(_STATE, None)
+            _forget(self)
 
     @functools.wraps(get_batch_samples)
     def _get_batch_samples(self, *args, **kwargs):

@@ -503,6 +503,51 @@ def test_only_with_layers_in_ram(room, tmp_path, monkeypatch, capsys):
     assert [c[0] for c in calls] == [1] * 4 and "offload_layers" not in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("on,left", [(True, 13), (False, 10)])
+def test_layers_that_move_to_the_card_leave_room_for_the_batch(
+    room, tmp_path, monkeypatch, on, left
+):
+    """The first step moves layers from RAM to the card down to 10 GiB of free memory, which counts one micro-batch: four
+    of 1 GiB each as one batch need 3 GiB more."""
+    from unsloth.models import _utils
+
+    cpu, budgets = torch.device("cpu"), []
+    monkeypatch.setattr(_utils, "_offload_free_bytes", lambda model, devices: {cpu: 100 * GIB})
+
+    class Swap(_Swap):
+        _unsloth_host_promoted_now = False
+
+        def promote_host_to_vram(self, free):
+            budgets.append(free[cpu] // GIB)
+            return 0, 0
+
+    swap, model = Swap(), _model()
+    swap._unsloth_host_promotion_keep = 10 * GIB
+    model._unsloth_block_swap = swap
+    for _ in range(2):  # a second run starts from the same room
+        _, _, calls, _ = _train(tmp_path, on, monkeypatch, model = model, swap = swap, steps = 2)
+        assert calls[0][0] == (4 if on else 1)
+        assert swap._unsloth_host_promotion_keep == 10 * GIB
+    assert budgets == [100 - left] * 2
+
+
+def test_a_run_that_goes_back_leaves_the_room_of_one_micro_batch(room, tmp_path, monkeypatch):
+    swap, seen = _Swap(), []
+    swap._unsloth_host_promotion_keep = 10 * GIB
+
+    def run_group(*args):
+        seen.append(swap._unsloth_host_promotion_keep // GIB)
+        raise torch.OutOfMemoryError("CUDA out of memory")
+
+    class Look(transformers.TrainerCallback):
+        def on_step_begin(self, args, state, control, **kwargs):
+            seen.append(swap._unsloth_host_promotion_keep // GIB)
+
+    monkeypatch.setattr(merge, "_run_group", run_group)
+    _train(tmp_path, True, monkeypatch, swap = swap, steps = 3, trainer_kwargs = dict(callbacks = [Look()]))
+    assert seen == [13, 13, 10, 10]
+
+
 def test_16_bit_layers_are_left_to_the_windows(room, tmp_path, monkeypatch, capsys):
     _, _, calls, _ = _train(tmp_path, True, monkeypatch, steps = 1, packed = False)
     assert [c[0] for c in calls] == [1] * 4 and "offload_layers" not in capsys.readouterr().out
@@ -818,7 +863,7 @@ def test_rows_of_very_different_lengths_are_not_timed(room, tmp_path, monkeypatc
 @pytest.mark.parametrize("call", [1, 2])
 @pytest.mark.parametrize(
     "name",
-    """_start _check _blocker _fitting_size _groups _control_step _counters _announce _time_begin _time_end _peaks
+    """_start _keep_room_at_first_step _check _blocker _fitting_size _groups _control_step _counters _announce _time_begin _time_end _peaks
     _look_at_room _run_group merge_micro_batches _int8_rows _router_loss_on _router_loss_scope _joined_router_loss
     _router_loss_per_micro_batch _spread_router_metric _clean _sync _compile_epoch _copy_ms
     _substep_callback _apart_again_part""".split(),
@@ -844,7 +889,7 @@ def test_no_error_of_merging_reaches_the_training(room, tmp_path, monkeypatch, c
     monkeypatch.setattr(merge, name, broken)
     w1, t1, _, _ = _train(tmp_path, True, monkeypatch, model = model, steps = 5, swap = swap)
     out = capsys.readouterr().out
-    if call == 2 and name in ("_start", "_blocker", "_fitting_size"):
+    if call == 2 and name in ("_start", "_blocker", "_fitting_size", "_keep_room_at_first_step"):
         assert len(seen) == 1  # once per run
     else:
         assert len(seen) >= call and "ZeroDivisionError" in out, out
