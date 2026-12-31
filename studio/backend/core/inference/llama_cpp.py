@@ -57545,12 +57545,15 @@ class LlamaCppBackend:
                         return gpu + max(0, host - max(0, room))
 
                     _draft_host_bytes = self._nemochonk_draft_host_bytes(_mtp_draft_for_budget)
+                    # Off while Auto decides on the drafter, its slots, the projector and the n-gram chain: only the context grows.
+                    _draft_graph_gate = {"on": False}
 
                     def _draft_graph_measured_here(weights: int) -> bool:
                         """One card of a measured size that holds the model and its drafter whole."""
                         low, high = _DRAFT_GRAPH_FREE_MIB
                         return (
-                            len(gpus) == 1
+                            _draft_graph_gate["on"]
+                            and len(gpus) == 1
                             and low < float(gpus[0][1]) <= high
                             and (model_size + weights) / (1024 * 1024) + 2048 <= float(gpus[0][1])
                             and _moe_switch(_DRAFT_GRAPH_SWITCH) != "off"
@@ -59050,6 +59053,7 @@ class LlamaCppBackend:
                             _spill_edge_hits.append(True)
                         return True
 
+                    _draft_graph_gate["on"] = True
                     # Except under tensor split, Auto drops the drafter rather than trade context or --fit offload for it.
                     if (
                         _mtp_will_engage
@@ -59067,6 +59071,7 @@ class LlamaCppBackend:
                         and effective_ctx > 0
                         and self._can_estimate_kv()
                     ):
+                        _draft_graph_gate["on"] = False
 
                         def _probe_frac(drafter: bool) -> float:
                             return _vram_frac - (
@@ -59646,6 +59651,7 @@ class LlamaCppBackend:
                             both_fit = _both_fit_somewhere,
                             may_shrink_ctx = bool(_qwen4_ctx_shrink),
                         )
+                        _draft_graph_gate["on"] = _drafter_fit is not DrafterFit.DROP
                         if _drafter_fit is DrafterFit.SHRINK_CTX:
                             logger.info(
                                 "Auto: context reduced from %d to %d so the %s fits "
