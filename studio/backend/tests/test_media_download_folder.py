@@ -16,14 +16,12 @@ from core.inference import media_folder, media_model_index, model_cache_search
 from hub.services.models import account_access
 from utils import hf_cache_settings as settings
 
-pytestmark = pytest.mark.usefixtures("tmp_cache_home_allowed")
-
 MODEL, BASE = "unsloth/Tiny-Image-GGUF", "unsloth/Tiny-Image"
 SIZES = {MODEL: 100, BASE: 40}
 
 
 @pytest.fixture(autouse = True)
-def folders(monkeypatch, tmp_path):
+def folders(tmp_cache_home_allowed, monkeypatch, tmp_path):
     store = {}
     monkeypatch.setattr(settings, "_EXPLICIT_CACHE_ENV", {})
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
