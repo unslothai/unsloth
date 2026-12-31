@@ -352,13 +352,13 @@ def sources(
             path = workspace / name
             if name == PRONUNCIATIONS and not include_media and not path.exists():
                 # Legacy dictionaries live with the voice samples, even on a moved drive.
-                folders = [workspace / "audio"]
-                if account_id is None and (moved_to := run_as(OWNER, relocations.chosen, "audio")):
-                    # An unfinished move can still have them in the old folder.
-                    old = run_as(OWNER, relocations.moving_from, "audio")
-                    folders = [old, moved_to] if old else [moved_to]
-                paths = [folder / "voices" / PRONUNCIATIONS for folder in folders]
-                path = next((p for p in paths if p.is_file()), paths[-1])
+                audio = workspace / "audio"
+                if account_id is None and run_as(OWNER, relocations.chosen, "audio"):
+                    try:
+                        audio = run_as(OWNER, relocations.location_dir, "audio", audio)
+                    except relocations.LocationUnavailable:
+                        continue
+                path = audio / "voices" / PRONUNCIATIONS
             if account_id is None:
                 path = moved.get(name, path)
             elif not is_path_within(path, workspace):

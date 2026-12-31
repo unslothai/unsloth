@@ -1956,14 +1956,22 @@ def test_pronunciation_settings_survive_repeated_and_legacy_restores(root, monke
     assert audio_pronounce.load() == original
 
 
-def test_pronunciations_are_saved_while_a_move_waits_for_its_drive(root, tmp_path, monkeypatch):
+@pytest.mark.parametrize("arrived", [False, True])
+def test_the_pronunciations_in_use_are_saved_during_an_unfinished_move(
+    root, tmp_path, monkeypatch, arrived
+):
     from core.inference import audio_gallery, audio_pronounce
     from utils.paths import studio_root
 
     monkeypatch.setattr(audio_gallery, "studio_root", studio_root)
     _setting("before")
     words = audio_pronounce.save([{"word": "SQL", "say": "sequel"}])
-    relocations.set_chosen("audio", tmp_path / "unplugged", moving_from = root / "audio")
+    target = tmp_path / "drive"
+    if arrived:
+        target.mkdir()
+    relocations.set_chosen("audio", target, moving_from = root / "audio")
+    if arrived:
+        words = audio_pronounce.save([{"word": "API", "say": "ay pee eye"}])
     assert audio_pronounce.load() == words
     backup = _back_up(root)
     _use_home(tmp_path / "destination", monkeypatch)
