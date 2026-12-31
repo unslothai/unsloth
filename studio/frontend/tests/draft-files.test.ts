@@ -227,7 +227,7 @@ test("a remounted chat drops only the copies already sent from another shared co
   finish();
   await new Promise(setImmediate);
   assert.equal(waiting, false);
-  assert.deepEqual(first, [], "the next question has no attachment");
+  assert.equal(first.length, 0, "the next question has no attachment");
   assert.deepEqual(await draftFiles(key), []);
 
   first.push({ id: "again", file: report });
