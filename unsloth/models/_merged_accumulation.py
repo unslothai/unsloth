@@ -652,7 +652,7 @@ def _guarded(state, what, fn, *args):
         return False
 
 
-def _apart_again(trainer, state, step, model, full):
+def _apart_again(trainer, state, step, model):
     for p in model.parameters():
         if p.requires_grad:
             p.grad = None
@@ -666,7 +666,7 @@ def _apart_again(trainer, state, step, model, full):
     clean_up = (
         getattr(state["swapper"], "reset", None),
         kept_outputs,
-        _checkpoint_buffers_again if full else None,
+        _checkpoint_buffers_again if step.get("full") else None,
         _empty_cache,
     )
     for clean in clean_up:
@@ -752,18 +752,18 @@ def _step(trainer, inner, model, inputs, items, args, kwargs):
                     None,
                 )
             except Exception as error:
-                full = isinstance(error, out_of_memory_errors())
+                step["full"] = isinstance(error, out_of_memory_errors())
                 # The user's own error comes again below, from the user's own micro-batch.
                 why = (
                     f"offload_layers ran out of GPU memory with {len(group)} micro-batches as one batch"
-                    if full
+                    if step["full"]
                     else f"offload_layers cannot run these micro-batches as one batch ({type(error).__name__}: {error})"
                 )
                 # The frames hold the failed batch's tensors.
                 traceback.clear_frames(error.__traceback__)
             if why is not None:
                 return _start_again(
-                    trainer, inner, model, step, state, at, inputs, items, args, kwargs, why, full
+                    trainer, inner, model, step, state, at, inputs, items, args, kwargs, why
                 )
             _guarded(state, "free memory", _look_at_room, state, peaks)
         step["loss"] = loss
@@ -773,22 +773,9 @@ def _step(trainer, inner, model, inputs, items, args, kwargs):
     return loss
 
 
-def _start_again(
-    trainer,
-    inner,
-    model,
-    step,
-    state,
-    at,
-    inputs,
-    items,
-    args,
-    kwargs,
-    why,
-    full = False,
-):
+def _start_again(trainer, inner, model, step, state, at, inputs, items, args, kwargs, why):
     state["step"], state["size"] = None, 0
-    _apart_again(trainer, state, step, model, full)
+    _apart_again(trainer, state, step, model)
     _say(
         f"{why}: this step starts again with your own batch size and accumulation, which stay for the rest of the run."
     )
