@@ -461,11 +461,15 @@ def test_the_tokenizer_can_change_before_training(monkeypatch, tmp_path, what):
         _loaded.clear()
 
 
+LONG_MARKER = "### Question that the answer below has to complete in a few words:\n"
+NO_ANSWER = {"empty answer": 160, "long marker": 160, "cut marker": 47}
+
+
 def _odd_text(kind, i):
     question, answer = PARTS["instruction_part"], PARTS["response_part"]
     if kind == "quoted":
         return f"{question}why x{answer}\n\n\n is there" + " word" * 90 + f"{answer}it is {i}"
-    if kind == "empty answer":
+    if kind in NO_ANSWER:
         return f"{question}what is {i}?{answer}{question}" + "word " * 90
     letters = "\u0e01\u0e02\u0e04\u0e07" if kind == "thai" else "QXZJKVWqxzjkvw"
     draw = random.Random(i)
@@ -473,12 +477,20 @@ def _odd_text(kind, i):
     return f"{question}{long}{answer}it is {i}"
 
 
-@pytest.mark.parametrize("kind", ["quoted", "empty answer", "letters", "thai", "normalizer"])
+@pytest.mark.parametrize(
+    "kind",
+    ["quoted", "empty answer", "long marker", "cut marker", "letters", "thai", "normalizer"],
+)
 def test_rows_that_only_masking_can_judge(monkeypatch, tmp_path, kind):
     from datasets import Dataset
     from tokenizers import normalizers
 
-    texts = [_text(i) for i in range(ROWS)]
+    question = PARTS["instruction_part"]
+    if kind in NO_ANSWER:
+        # Without the newlines the masker does not see a marker that follows an empty answer.
+        question = "\n\n" + (question if kind == "empty answer" else LONG_MARKER)
+        monkeypatch.setitem(PARTS, "instruction_part", question)
+    texts = [_text(i).replace("### Question:\n", question) for i in range(ROWS)]
     for i in range(200, ROWS, 40):
         texts[i] = _odd_text(kind, i)
     try:
@@ -489,11 +501,16 @@ def test_rows_that_only_masking_can_judge(monkeypatch, tmp_path, kind):
             parts += [backend.normalizer] if backend.normalizer else []
             backend.normalizer = normalizers.Sequence(parts)
         ours, theirs = _both(
-            monkeypatch, tmp_path, dataset = Dataset.from_dict({"text": texts}), max_length = 64
+            monkeypatch,
+            tmp_path,
+            dataset = Dataset.from_dict({"text": texts}),
+            max_length = NO_ANSWER.get(kind, 64),
         )
         assert _kind(ours) == "RowsOnRequest"
         kept = ours.train_dataset._preparation.rows_to_train_on()
         assert len(kept) == len(theirs.train_dataset)
+        if kind in NO_ANSWER:
+            assert (len(kept) < ROWS) == (kind != "cut marker")
         assert _same(_batches(ours, 40), _batches(theirs, 40))
     finally:
         _loaded.clear()

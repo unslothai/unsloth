@@ -266,7 +266,7 @@ class _Preparation:
         self.args = copy.copy(args)
         self.source = copy.copy(dataset)
         self.tokenizer = _own_tokenizer(tokenizer)
-        self.masker = self.mask_all = self.columns = self.answer = self.short = None
+        self.masker = self.mask_all = self.columns = self.answer = self.short = self.room = None
         self.run = self.kept = self.lengths = None
         self.lock = threading.RLock()
 
@@ -282,6 +282,8 @@ class _Preparation:
         own.masker, own.mask_all, own.answer, own.columns = masker, mask_all, answer, columns
         # One letter could also be the start of the next question.
         own.short = not question[:1].isalnum()
+        # After an empty answer all of the next question's marker has to be seen.
+        own.room = _LETTERS_AROUND + len(question)
         own.run = own.kept = own.lengths = None
         return own
 
@@ -393,7 +395,7 @@ class _Preparation:
 
     def _around_the_answer(self, text, start):
         end = start + len(self.answer)
-        after = text[end : end + _LETTERS_AROUND]
+        after = text[end : end + self.room]
         before = text[max(start - _LETTERS_AROUND, 0) : start]
         if before.isspace():
             return text[:end] + after
