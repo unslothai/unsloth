@@ -338,11 +338,9 @@ def test_the_attention_shapes_match_the_models(monkeypatch):
         cls = getattr(diffusers, name, None)
         if cls is None or isinstance(cls, types.ModuleType):
             continue
-        args = inspect.signature(cls.__init__).parameters
-        assert (args["num_attention_heads"].default, args["attention_head_dim"].default) == (
-            heads,
-            head_dim,
-        )
+        args = {k: v.default for k, v in inspect.signature(cls.__init__).parameters.items()}
+        own = args.get("num_attention_heads", args.get("n_heads"))
+        assert (own, args.get("attention_head_dim") or args["dim"] // own) == (heads, head_dim)
 
 
 def test_a_card_with_saved_verdicts_compiles_nothing_early(monkeypatch):
