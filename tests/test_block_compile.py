@@ -9,10 +9,11 @@ import threading
 import types
 
 import pytest
-from kernel_copy import load_kernel_copy
 from real_accelerator import has_real_cuda
 
 torch = pytest.importorskip("torch")
+
+from kernel_copy import load_kernel_copy  # noqa: E402
 
 _DIR = os.path.join(os.path.dirname(__file__), "..", "unsloth", "models")
 

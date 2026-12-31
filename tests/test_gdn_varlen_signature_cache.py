@@ -4,9 +4,10 @@
 import os
 
 import pytest
-from kernel_copy import load_kernel_copy
 
 torch = pytest.importorskip("torch")
+
+from kernel_copy import load_kernel_copy  # noqa: E402
 
 _PATH = os.path.join(os.path.dirname(__file__), os.pardir, "unsloth", "models", "_gdn_op.py")
 
