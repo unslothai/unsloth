@@ -95,11 +95,9 @@ def _texts(turn):
     return [part.get("text", "<image>") for part in turn["content"]]
 
 
-@pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("indexed", [True, False])
-def test_a_template_without_a_tool_role_gets_results_from_the_user(indexed, stream):
-    if stream and not indexed:
-        pytest.skip("this format is not streamed")
+@pytest.mark.parametrize("names", [("user", "assistant"), ("human", "gpt")])
+@pytest.mark.parametrize("indexed, stream", [(True, False), (True, True), (False, False)])
+def test_a_template_without_a_tool_role_gets_results_from_the_user(indexed, stream, names):
     calls = [_CALL, {**_CALL, "id": "call2"}]
 
     def content(text):
@@ -107,11 +105,11 @@ def test_a_template_without_a_tool_role_gets_results_from_the_user(indexed, stre
 
     start = [{"type": "image", "index": 0}, *content("?")] if indexed else "<image>?"
     messages = [
-        {"role": "user", "content": start},
-        {"role": "assistant", "content": content(""), "tool_calls": calls},
+        {"role": names[0], "content": start},
+        {"role": names[1], "content": content(""), "tool_calls": calls},
         {"role": "tool", "content": content("10"), "tool_call_id": "call1"},
         {"role": "tool", "content": content("15"), "tool_call_id": "call2"},
-        {"role": "assistant", "content": content("Red.")},
+        {"role": names[1], "content": content("Red.")},
     ]
     row = {"messages": messages, "images": [Image.new("RGB", (2, 2))], "tools": json.dumps(_TOOLS)}
     rows = Dataset.from_list([row, row])

@@ -2121,9 +2121,8 @@ def convert_llava_to_vlm_format(
 
             new_messages.append({"role": msg["role"], "content": new_content, **fields})
 
-        if sample.get("tools") or any(len(turn) > 2 for turn in new_messages):
-            return _vision_chat_row(new_messages, sample, system_column, tokenizer, tool_notes)
-        return {"messages": _with_system_column(new_messages, sample.get(system_column))}
+        named = _rename_turns(new_messages)
+        return _vision_chat_row(named, sample, system_column, tokenizer, tool_notes)
 
     if is_iterable:
         remove_columns = dataset.column_names or list(next(iter(dataset), {}))
