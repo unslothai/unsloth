@@ -1,8 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """What a drafter's own context is charged on one card that holds the model whole."""
 
+import sys
+from pathlib import Path
+
 import pytest
 from core.inference import llama_cpp as lc
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _launch_plan_harness as H  # noqa: E402
 
 MIB = 1024 * 1024
 FLAT = lc.LlamaCppBackend._MTP_DRAFT_COMPUTE_BYTES
@@ -68,3 +74,39 @@ def test_the_flat_part_stays_with_the_callers(monkeypatch):
 def test_no_change_where_it_was_not_measured(monkeypatch, arch, backend, ub):
     b = _backend(monkeypatch, arch, 2304, 4, 500 * MIB)
     assert _spare(b, 200000, ub, backend) == 0
+
+
+# Too little is free there, or no log of a full card shows the need: a W6800 (475 MiB free), an RTX Spark, a Mac's
+# Vulkan sibling, a card that holds a part of the model, two cards.
+UNCHANGED = {
+    "w6800": (
+        "rocm-linux|inkling2_mini_q4kxl_dspark|v32",
+        {"rocm_torch": "gfx1030", "total_mib": 32752, "free_mib": 32600},
+    ),
+    "r9700_ink": (
+        "rocm-linux|inkling2_mini_q4kxl_dspark|v32",
+        {"rocm_torch": "gfx1201", "total_mib": 32624, "free_mib": 32554},
+    ),
+    "vk_ink": ("vulkan-linux|inkling2_mini_q4kxl_dspark|v32", {"free_mib": 32554}),
+    "spark_ink": ("cuda-win|inkling2_mini_q4kxl_dspark|v110", {}),
+    "spark_nemo": ("cuda-win|nemochonk_95b_a7b_q4kxl|v96", {}),
+    "small": ("cuda-linux|inkling2_mini_q4kxl_dspark|v16", {}),
+}
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_other_cards_keep_their_launch(tmp_path):
+    ids = {n: f"{cell}|g4|r64|{n}" for n, (cell, _) in UNCHANGED.items()}
+    ids["larger"] = "cuda-linux|inkling2_mini_q4kxl_dspark|v24|g4|r64|larger"
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    new, old = H.plan_variants(
+        tmp_path,
+        [(list(ids.values()), env, release) for env in ({}, {lc._DRAFT_GRAPH_SWITCH: "0"})],
+        profiles = {
+            **{n: {"width": 16, **p} for n, (_, p) in UNCHANGED.items()},
+            "larger": {"width": 16},
+        },
+    )
+    for name, cid in ids.items():
+        same = [Path(x).name for x in new[cid][2]] == [Path(x).name for x in old[cid][2]]
+        assert same == (name != "larger"), name
