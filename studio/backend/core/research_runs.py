@@ -137,7 +137,7 @@ from utils.host_policy import (
 logger = get_logger(__name__)
 _served_context_lengths: dict[tuple[Any, Any], int] = {}
 _URL_BLOCK = re.compile(
-    r"Title:\s*(?P<title>[^\n]*)\nURL:\s*(?P<url>https?://[^\s]+)\nSnippet:\s*(?P<snippet>.*?)(?=\n\n---|\Z)",
+    r"Title:\s*(?P<title>[^\n]*)\nURL:\s*(?P<url>https?://[^\s]+)\nSnippet:[ \t]*(?P<snippet>.*?)(?=\n\n---|\Z)",
     re.DOTALL,
 )
 _ATTACHMENT_WRAPPER_LINE = re.compile(
@@ -157,6 +157,10 @@ _EDIT_RECEIPT = re.compile(r"Edited \./([^\r\n]+) \([1-9]\d* replacements?\)(?:\
 # RFC 3986 bars unencoded []{}|\^; typographic quotes and CJK punctuation end a URL in prose.
 _QUESTION_URL = re.compile(
     r"https?://[^\s<>\"`\x00\[\]{}|\\^\u00ab\u00bb\u2018-\u201f\u3000-\u303f\uff00-\uffef]+",
+    re.IGNORECASE,
+)
+_LINK_MARKUP = re.compile(
+    r"^\s*\d+[.)]\s|\[(?:\\.|[^\[\]\\])*\]\(https?://\S+(?:\s+(?:\"[^\"]*\"|'[^']*'))?\)",
     re.IGNORECASE,
 )
 _QUESTION_URL_PAIRS = {('"', '"'), ("`", "`"), ("<", ">")}
@@ -395,6 +399,25 @@ def _safe_error(exc: BaseException) -> str:
 
 def _extract_text(message: dict) -> str:
     return message_text_with_pastes(message).strip()
+
+
+def _linked_pages(*texts: str) -> list[str]:
+    return list(
+        dict.fromkeys(
+            _question_url(text, match)
+            for text in dict.fromkeys(texts)
+            for match in _QUESTION_URL.finditer(text)
+        )
+    )
+
+
+def _is_link_entry(line: str) -> bool:
+    beside = _QUESTION_URL.sub("", _LINK_MARKUP.sub("", line))
+    return len(_linked_pages(line)) == 1 and not re.search(r"[^\W_]", beside)
+
+
+def _is_link_list(text: str) -> bool:
+    return all(_is_link_entry(line) for line in text.splitlines() if line.strip())
 
 
 def _typed_text(message: dict) -> str:
@@ -3573,13 +3596,25 @@ class ResearchSupervisor:
         )
         question_urls = [
             url
-            for url in dict.fromkeys(
-                _question_url(text, match)
-                for text in dict.fromkeys((user_text, question))
-                for match in _QUESTION_URL.finditer(text)
-            )
+            for url in _linked_pages(user_text, question)
             if check_url_access(url, website_policy)[0]
         ]
+        explicit = set(question_urls)
+        if question_urls:
+            message = await asyncio.to_thread(
+                get_chat_message, run["threadId"], run["userMessageId"]
+            )
+            typed = _typed_text(message or {})
+            for paste in run["config"].get("inlinePastes") or ():
+                if not _is_link_list(paste):
+                    typed = typed.replace(paste, " ")
+            if typed.strip() and typed != user_text:
+                for _, attachment in _message_attachments(message):
+                    body = pasted_text_body(content_to_text(attachment.get("content")))
+                    if body and _is_link_list(body):
+                        typed += "\n" + body
+                explicit = set(_linked_pages(typed, question if question != user_text else ""))
+                question_urls.sort(key = lambda url: url not in explicit)
         reset = db.prepare_execution_resume if resuming else db.reset_execution_steps
         written = await asyncio.to_thread(reset, run["id"], self.worker_id)
         await self._check_worker_write(run["id"], written)
@@ -3693,15 +3728,16 @@ class ResearchSupervisor:
         )
         for position in range(start_position, max_steps):
             await self._check_active(run["id"])
+            pending = _unused_seed_actions(run["plan"], used_queries)
+            reserved = min(len(pending), max(1, max_steps // 3))
             linked_url = (
-                next(
-                    (url for url in question_urls if (url, 0) not in fetched),
-                    None,
-                )
+                next((url for url in question_urls if (url, 0) not in fetched), None)
                 if len(sources) < max_sources
                 else None
             )
-            if linked_url is not None:
+            if linked_url and linked_url not in explicit and max_steps - position <= reserved:
+                action = pending[0]
+            elif linked_url is not None:
                 action = {"action": "fetch", "title": "Reading the linked page", "url": linked_url}
             else:
                 read_on_marks = {
@@ -3843,9 +3879,8 @@ class ResearchSupervisor:
             # Never past the unread part: a skipped gap would lead back to a start already fetched.
             start = min(start, read_to)
             # A repeated fetch reads on only while every planned search still has a step.
-            planned = len(_unused_seed_actions(run["plan"], used_queries))
             seen = action["action"] == "fetch" and (start < read_to or (argument, start) in fetched)
-            if seen and max_steps - position > planned:
+            if seen and max_steps - position > len(pending):
                 start = read_to
                 seen = (argument, start) in fetched
             if seen or (action["action"] == "search" and argument in used_queries):

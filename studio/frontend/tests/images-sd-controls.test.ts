@@ -412,7 +412,7 @@ test("Create with an SDXL ControlNet engaged sends no CFG rescale, and the contr
   const src = readSrc("features/images/images-page.tsx");
   assert.match(
     src,
-    /controlnetCapable && Boolean\(form\.controlnetId && form\.controlImage\) && form\.workflow === "create" && form\.controlStrength > 0,/,
+    /controlnetCapable && controlnetOffered\(form\.controlnetId\) && Boolean\(form\.controlImage\) && form\.workflow === "create" && form\.controlStrength > 0,/,
   );
   assert.match(
     src,
@@ -473,7 +473,7 @@ test("a gallery restore names the SD controls the current load drops or clamps",
   assert.deepEqual(sdControlsNotRestored(recipe, narrow), ["CLIP skip 3 (clamped to 2)", "CFG rescale 0.7 (clamped to 0.5)"]);
   const src = readSrc("features/images/images-page.tsx");
   assert.match(src, /via === "restore" && status\?\.loaded \? sdControlsNotRestored\(image, sdCaps\) : \[\]/);
-  assert.match(src, /description: `Not applied: \$\{notApplied\.join\(", "\)\}\./);
+  assert.match(src, /description: notAppliedNote\(notApplied\),/);
 });
 
 test("an imported CFG rescale outside the accepted range is named with its clamp", async () => {

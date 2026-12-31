@@ -2104,7 +2104,6 @@ def _fp8_linear_to_16bit(module, dtype):
         block = getattr(module, "block_size", None)
         if _is_float8_tensor(module.weight):
             dense = module.weight.dequantize().to(dtype)
-            module.__dict__.pop("_unsloth_lora_add", None)
             forward = module.__dict__.get("forward")
             if getattr(forward, "__func__", None) is _float8_tensor_linear_forward:
                 del module.__dict__["forward"]
@@ -2122,6 +2121,7 @@ def _fp8_linear_to_16bit(module, dtype):
             module._buffers.pop(name, None)
             module.__dict__.pop(name, None)
         module.weight = torch.nn.Parameter(dense.contiguous(), requires_grad = False)
+    module.__dict__.pop("_unsloth_lora_add", None)
     module.__class__ = torch.nn.Linear
     module._unsloth_int8_from_fp8 = True
     return module
@@ -3530,6 +3530,8 @@ def _enable_tp_fp8_lora(model, recipe, kernels, is_hp, allow_cpu):
             continue
         attach = kernels.attach_int8_lora_base if int8 else kernels.attach_fp8_lora_base
         attach(local, offload = False)
+        if int8:
+            local._unsloth_lora_add = types.MethodType(kernels.int8_lora_add, local)
         bases.append(local)
         converted.append(name)
     owner.__dict__["_unsloth_fp8_lora_bases"] = tuple(bases)

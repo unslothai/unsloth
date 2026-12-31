@@ -55,9 +55,12 @@ test("a full set of mirrored settings survives the round trip", () => {
     },
     researchModelTimeoutSeconds: 0,
     speculativeType: "ngram",
-    gpuMemoryMode: "manual",
     fitOnDeviceOnly: true,
   });
+});
+
+test("a Manual mode stored for all models by an older version is dropped", () => {
+  assert.deepEqual(sanitized({ gpuMemoryMode: "manual" }), {});
 });
 
 test("a thread RAG source keeps its shape", () => {

@@ -150,7 +150,7 @@ import {
 import {
   CONVERSATION_MARKDOWN_FORMAT,
   CONVERSATION_MARKDOWN_LABEL,
-} from "./utils/conversation-markdown";
+} from "./utils/conversation-markdown-format";
 import {
   CONVERSATION_HTML_FORMAT,
   CONVERSATION_HTML_LABEL,
@@ -3117,7 +3117,7 @@ function connectionPreserveThinking(
   provider: ExternalProviderConfig | null | undefined,
   modelId: string | null | undefined,
 ) {
-  const supported = providerSupportsPreserveThinking(provider?.providerType);
+  const supported = providerSupportsPreserveThinking(provider?.providerType, modelId, provider);
   return {
     supportsPreserveThinking: supported,
     preserveThinking: resolvePreserveThinkingOnLoad({

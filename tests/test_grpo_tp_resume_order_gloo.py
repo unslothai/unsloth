@@ -242,3 +242,27 @@ def test_length_grouped_resume_ignores_the_stale_skip_loader_epoch():
         loader.iteration = 0
         got = [[int(x) for x in batch] for batch in loader]
         assert got == epoch_1[rank::dp][1:], (rank, got, epoch_1)
+
+
+@pytest.mark.parametrize("enabled, saved", [(True, True), (True, False), (False, True)])
+def test_tp_optimizer_resume_restores_grpo_entropy_control(tmp_path, monkeypatch, enabled, saved):
+    from types import SimpleNamespace
+
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from test_tp_native_oracle import tpn
+
+    monkeypatch.setattr(tpn, "_release_inference_replica", lambda model: None)
+    monkeypatch.setattr(tpn, "_tp_resume_payload", lambda trainer, path: {})
+    trainer = SimpleNamespace(
+        model = None,
+        use_adaptive_entropy = enabled,
+        entropy_coef = 0.01,
+        _last_world_entropy = float("inf"),
+    )
+    if saved:
+        (tmp_path / "entropy_ctrl_state.json").write_text(
+            '{"entropy_coef": 0.015, "last_world_entropy": 3.25}', encoding = "utf-8"
+        )
+    tpn._tp_load_optimizer_and_scheduler(trainer, tmp_path)
+    expected = (0.015, 3.25) if enabled and saved else (0.01, float("inf"))
+    assert (trainer.entropy_coef, trainer._last_world_entropy) == expected

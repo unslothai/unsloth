@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import atexit
+import contextlib
 import importlib.metadata
 import importlib.util
 import logging
@@ -32,6 +33,8 @@ _STILL_WORKS = (
 
 # torch's inductor refuses older cards (GTX 900 / 10): GPUTooOldForTriton.
 TRITON_MIN_CAPABILITY = (7, 0)
+
+_RADEON_REPAIR = "_studio_triton_dual_issue"
 
 _LOCK = threading.Lock()
 _CHECKED = False
@@ -296,7 +299,9 @@ def _rocm_index(spec: str) -> list[str]:
     rocm = re.search(r"\+rocm(\d+\.\d+)(\.[1-9]\d*)?", importlib.metadata.version("torch"))
     if rocm is None:
         return []
-    if "+rocm" in spec:
+    if re.search(r"\+.*rocm", spec):
+        if tuple(map(int, rocm[1].split("."))) >= (7, 13):
+            return ["--index-url", "https://repo.amd.com/rocm/whl-multi-arch/"]
         release = rocm[1] + (rocm[2] or "")
         return ["--find-links", f"https://repo.radeon.com/rocm/manylinux/rocm-rel-{release}/"]
     return ["--index-url", f"https://download.pytorch.org/whl/rocm{rocm[1]}"]
@@ -312,9 +317,8 @@ def _shell_line(parts: list[str]) -> str:
 
 def _uv() -> str | None:
     try:
-        from utils.mlx_repair import _uv_executable  # noqa: PLC0415
-        found = _uv_executable()
-        return "uv" if found and shutil.which("uv") == found else found
+        from utils.mlx_repair import _uv_executable, uv_for_a_users_shell  # noqa: PLC0415
+        return uv_for_a_users_shell(_uv_executable())
     except Exception:  # noqa: BLE001 - a hint must never raise
         logger.debug("uv could not be looked up", exc_info = True)
         return None
@@ -388,6 +392,9 @@ def _switch_off(reason: str) -> None:
             space["triton"] = None
         if "_HAVE_TRITON" in space:
             space["_HAVE_TRITON"] = False
+        # Transformers 4 keeps the answer in a variable; in core.* the name is a function.
+        if space.get("_triton_available") is True:
+            space["_triton_available"] = False
         for key, value in list(space.items()):
             clear = getattr(value, "cache_clear", None)
             if callable(clear) and (
@@ -452,6 +459,41 @@ def _give_up(
     log.debug("Triton could not start", exc_info = exc)
 
 
+def repair_radeon_kernels(log: logging.Logger | None = None) -> bool:
+    """Triton's kernels can crash or return wrong numbers on gfx110x / gfx115x cards: see unsloth/_triton_dual_issue.py."""
+    try:
+        import torch  # noqa: PLC0415
+
+        if torch.version.hip is None:
+            return False
+        try:
+            import triton  # noqa: F401, PLC0415
+        except ImportError:  # PyTorch for Radeon on Windows comes without it: nothing to repair
+            return False
+        archs = []
+        for index in range(torch.cuda.device_count()):
+            with contextlib.suppress(Exception):  # an unreadable card must not hide the others
+                archs.append(getattr(torch.cuda.get_device_properties(index), "gcnArchName", ""))
+        module = sys.modules.get("unsloth._triton_dual_issue") or sys.modules.get(_RADEON_REPAIR)
+        if module is None:
+            # By its path: `import unsloth` would change PyTorch for pictures and videos.
+            root = importlib.util.find_spec("unsloth").submodule_search_locations[0]
+            path = os.path.join(root, "_triton_dual_issue.py")
+            spec = importlib.util.spec_from_file_location(_RADEON_REPAIR, path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            sys.modules[_RADEON_REPAIR] = module
+        if not any(map(module.affected_arch, archs)) or not module.install():
+            return False
+        module.install_in_torch_compile(archs)
+        return True
+    except Exception as exc:  # noqa: BLE001 - the kernels then run as Triton makes them
+        if _is_out_of_memory(exc):
+            raise
+        (log or logger).warning("Radeon: Triton's kernels run without Unsloth's repair (%r).", exc)
+        return False
+
+
 def ensure_triton_builds(
     log: logging.Logger | None = None,
     ordinal: int | None = None,
@@ -463,6 +505,7 @@ def ensure_triton_builds(
     if _OFF_REASON is not None:
         return False
     if not _enabled():
+        repair_radeon_kernels(log)
         return True
     with _LOCK:
         if _OFF_REASON is not None:
@@ -512,6 +555,7 @@ def ensure_triton_builds(
             _CHECKED = True
             return True
         _load_triton_compiler()
+        repair_radeon_kernels(log)
         from utils.torch_native_fallback import triton_without_compiler  # noqa: PLC0415
 
         triton_without_compiler()  # first: it would drop a compiler that is still to be downloaded

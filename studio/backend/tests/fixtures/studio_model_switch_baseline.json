@@ -2,6 +2,9 @@
  "core/export/decision.py": [
   "modernbert"
  ],
+ "core/export/embedding.py": [
+  "SentenceTransformer"
+ ],
  "core/export/q4nx.py": [
   "qwen35",
   "qwen3_5",

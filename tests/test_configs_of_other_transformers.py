@@ -49,6 +49,7 @@ def fixed(monkeypatch):
     base = base or configuration_utils.PretrainedConfig
     if not getattr(base, "_unsloth_reads_other_configs", False):
         monkeypatch.setattr(base, "get_config_dict", base.__dict__["get_config_dict"])
+        monkeypatch.setattr(base, "to_diff_dict", base.to_diff_dict)
         monkeypatch.setattr(base, "_unsloth_reads_other_configs", False, raising = False)
     spec = importlib.util.spec_from_file_location("_config_versions", FILE)
     module = importlib.util.module_from_spec(spec)
@@ -283,3 +284,100 @@ def test_gguf_staging_keeps_the_rope_of_the_file(tmp_path, fixed):
     staged = json.loads((tmp_path / "config.json").read_text())
     assert staged["rope_parameters"]["factor"] == 2.0
     assert staged.get("rope_theta", staged["rope_parameters"].get("rope_theta")) == 500000.0
+
+
+V5_16 = tuple(int(part) for part in transformers.__version__.split(".")[:2]) >= (5, 16)
+FALSE_AT_THE_TOP = ["qwen3_vl", "smolvlm", "idefics3", "llama4", "llava_next"]
+
+
+def _tie_only_in_the_text_part(config):
+    config = config.to_dict() if hasattr(config, "to_dict") else dict(config)
+    config.pop("tie_word_embeddings", None)
+    config["text_config"]["tie_word_embeddings"] = True
+    return config
+
+
+@pytest.mark.skipif(V4, reason = "transformers 4 reads the text part")
+def test_a_tie_that_only_the_text_part_names_is_read(tmp_path, fixed):
+    for model_type in fixed._TIED_BY_THE_TEXT_PART:
+        if model_type not in transformers.CONFIG_MAPPING:
+            continue
+        config = _tie_only_in_the_text_part(transformers.CONFIG_MAPPING[model_type]())
+        assert _read(tmp_path / model_type, config).tie_word_embeddings, model_type
+        mine = AutoConfig.from_pretrained(tmp_path / model_type, tie_word_embeddings = False)
+        assert not mine.tie_word_embeddings, model_type
+        assert not fixed._tie_of_the_text_part({**config, "tie_word_embeddings": False}, None)
+        config["text_config"]["tie_word_embeddings"] = False
+        assert not fixed._tie_of_the_text_part(config, None)
+
+
+@pytest.mark.parametrize("model_type", FALSE_AT_THE_TOP + (["qwen2_5_vl"] if V4 or V5_16 else []))
+def test_other_configs_with_a_tied_text_part_are_read_as_before(tmp_path, fixed, model_type):
+    if model_type not in transformers.CONFIG_MAPPING:
+        pytest.skip(reason = f"this transformers has no {model_type}")
+    config = _tie_only_in_the_text_part(transformers.CONFIG_MAPPING[model_type]())
+    _read(tmp_path, config)
+    base = configuration_utils.PretrainedConfig
+    assert "tie_word_embeddings" not in base.get_config_dict(tmp_path)[0]
+
+
+@pytest.mark.parametrize("own_lm_head", [False, True])
+def test_a_merged_qwen2_5_vl_saved_by_transformers_4_keeps_its_lm_head(
+    tmp_path, fixed, own_lm_head
+):
+    text = {**SMALL, "tie_word_embeddings": not own_lm_head, "model_type": "qwen2_5_vl_text"}
+    del text["head_dim"]
+    rope = {"type": "default", "mrope_section": [2, 3, 3], "rope_type": "default"}
+    text["rope_scaling" if V4 else "rope_parameters"] = rope if V4 else {**rope, "rope_theta": 1e4}
+    vision = {"depth": 1, "hidden_size": 32, "intermediate_size": 32, "num_heads": 2}
+    vision.update(out_hidden_size = 64, fullatt_block_indexes = [0])
+    if own_lm_head and V4:
+        pytest.skip(reason = "transformers 4 ties it whatever the file holds")
+    cls = transformers.Qwen2_5_VLForConditionalGeneration
+    config = transformers.Qwen2_5_VLConfig(
+        text_config = text, vision_config = vision, tie_word_embeddings = not own_lm_head
+    )
+    model = cls(config).eval()
+    model.save_pretrained(tmp_path)
+    config = _tie_only_in_the_text_part(json.loads((tmp_path / "config.json").read_text()))
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    ids = torch.arange(5, 15)[None]
+    for path in (tmp_path, tmp_path / "again"):
+        again = cls.from_pretrained(path).eval()
+        tied = torch.equal(again.lm_head.weight, again.get_input_embeddings().weight)
+        assert tied is not own_lm_head
+        with torch.no_grad():
+            assert torch.equal(again(input_ids = ids).logits, model(input_ids = ids).logits)
+        again.save_pretrained(tmp_path / "again")
+
+
+@pytest.mark.parametrize("tied", [True, False])
+@pytest.mark.parametrize("model_type", ["qwen2_vl", "qwen2_5_vl", "glm4v", "aria", "gemma3"])
+def test_a_saved_config_names_the_tie_at_the_top(tmp_path, fixed, model_type, tied):
+    if model_type not in transformers.CONFIG_MAPPING:
+        pytest.skip(reason = f"this transformers has no {model_type}")
+    config = transformers.CONFIG_MAPPING[model_type]()
+    config.tie_word_embeddings = config.text_config.tie_word_embeddings = tied
+    config.save_pretrained(tmp_path)
+    file = json.loads((tmp_path / "config.json").read_text())
+    if V4 and tied:
+        assert file.get("tie_word_embeddings", False) is (model_type != "gemma3")
+    again = AutoConfig.from_pretrained(tmp_path)
+    assert again.get_text_config().tie_word_embeddings is tied
+    assert again.tie_word_embeddings is tied
+
+
+@only_4
+def test_a_text_part_that_is_not_tied_adds_nothing_at_the_top(tmp_path, fixed):
+    config = transformers.CONFIG_MAPPING["aria"]()
+    assert config.tie_word_embeddings and not config.text_config.tie_word_embeddings
+    config.save_pretrained(tmp_path)
+    assert "tie_word_embeddings" not in json.loads((tmp_path / "config.json").read_text())
+
+
+@only_4
+@pytest.mark.parametrize("model_type", ["whisper", "t5", "bart", "detr", "clip", "siglip", "llama"])
+def test_other_saved_configs_stay_as_transformers_writes_them(fixed, model_type):
+    config = transformers.CONFIG_MAPPING[model_type](tie_word_embeddings = True)
+    to_diff_dict = configuration_utils.PretrainedConfig.to_diff_dict
+    assert to_diff_dict(config) == to_diff_dict.__wrapped__(config)

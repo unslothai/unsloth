@@ -225,6 +225,7 @@ export const en = {
     noResult: "The model did not return a picture. Try again.",
     loadFailed: "Could not load {model}. Open it once on the Images page, then try again.",
     cannotEdit: "{model} can only draw new pictures. Pick another model to edit this one.",
+    pickGone: "{model} is not available right now. Pick another model for this edit.",
     notExtended: "Could not extend the picture",
     notExtendedHint: "The model left the new edges empty. Nothing was changed.",
     notExtendedPaid: "The model left the new edges empty. The provider still charges for this order. Its picture appears in your gallery in a few minutes, marked “{mark}”.",
@@ -3097,7 +3098,7 @@ export const en = {
           "Fetch a GGUF named in an API request that is not downloaded yet. Anyone with an API key can then use disk and bandwidth.",
         idleUnload: "Idle auto-unload",
         idleUnloadDescription:
-          "Free VRAM after this many idle seconds. 0 keeps it loaded, minimum 60.",
+          "Free VRAM after this many idle seconds. The next message loads the model again. 0 keeps it loaded, minimum 60.",
         idleSecondsAriaLabel: "Idle auto-unload seconds",
         mediaEnable: "Switch image and video model by request",
         mediaEnableDescription:
@@ -3107,8 +3108,6 @@ export const en = {
           "Free VRAM by unloading the image and video models after this many idle seconds. Separate from the chat model switch. 0 keeps them loaded, minimum 60.",
         mediaIdleSecondsAriaLabel: "Image and video idle auto-unload seconds",
         mediaIdlePaused: "Paused while Keep model in GPU memory is on.",
-        idleNeedsEnable: "Turn on Switch model by request first.",
-        idleActiveViaEnv: "Active via UNSLOTH_MODEL_IDLE_TTL.",
         loadError: "Failed to load model auto-switch settings.",
         saveError: "Failed to save model auto-switch settings.",
         idleError: "Enter 0 to keep the model loaded, or at least 60 seconds.",
@@ -3437,19 +3436,20 @@ export const en = {
         descriptionCpu:
           "Light install (GGUF). No supported GPU was found, so the full install adds training on the CPU.",
         action: "Upgrade to full install",
+        enableFast: "Enable Fast Generation",
         confirmTitle: "PyTorch needs to be installed",
         confirmDescription:
-          "Training, exporting, video and fast image generation need PyTorch, which needs 5 GB of disk space.",
+          "4x faster video and image generation, training and exporting need PyTorch, which takes 5 GB of disk space.",
         confirmDescriptionCpu:
           "Training on this computer's CPU needs PyTorch, which needs 5 GB of disk space. It is much slower than on a graphics card.",
         runCommand: "Quit Unsloth, then run this on the computer it is installed on:",
         modelTitle: "This model needs PyTorch",
         modelDescription:
-          "PyTorch takes 5 GB of disk space. The GGUF version works without it.",
+          "4x faster video and image generation, training and exporting need PyTorch, which takes 5 GB of disk space. The GGUF version works without it.",
         modelDescriptionNoGguf:
-          "PyTorch takes 5 GB of disk space. This model has no GGUF version.",
+          "4x faster video and image generation, training and exporting need PyTorch, which takes 5 GB of disk space. This model has no GGUF version.",
         useGguf: "Use GGUF",
-        installPyTorch: "Install PyTorch",
+        install: "Install",
         keywords:
           "full install upgrade install type light install chat only gguf add training train training fine-tune pytorch torch export video image generation safetensors",
       },
@@ -4064,7 +4064,7 @@ export const en = {
         title: "Model loading",
         keepResident: "Keep model in GPU memory",
         keepResidentDescription: "Stay in VRAM between prompts.",
-        keepResidentHint: "Don't hand the weights back to system RAM while the model stays loaded. Turns off idle auto-unload, and when the weights do sit in host RAM (unified memory, or a partial GPU offload) it also passes --mlock so the OS can't page them out and re-upload them on your next prompt.",
+        keepResidentHint: "Don't hand the weights back to system RAM while the model stays loaded. Turns off idle auto-unload, and when the weights do sit in host RAM (unified memory, or a partial GPU offload) it also passes --mlock so the OS can't page them out and re-upload them on your next prompt. Windows can still move the model to RAM when the PC sleeps.",
         noRamReserve: "Don't reserve system RAM for the model",
         noRamReserveDescription: "Reduce host RAM held for model weights.",
         noRamReserveHint: "Skips memory-mapped loading on supported Windows builds when the model is fully offloaded to the GPU, so its pages are not held resident. Otherwise keeps memory-mapped loading. Required CPU buffers can still use RAM. Drops --no-mmap and --mlock.",
@@ -5940,6 +5940,7 @@ export const en = {
         "Dropout probability for LoRA layers to reduce overfitting.",
       visionLayers: "Vision layers",
       languageLayers: "Language layers",
+      audioLayers: "Audio layers",
       attentionModules: "Attention modules",
       mlpModules: "MLP modules",
       targetModules: "Target Modules",
@@ -6099,6 +6100,10 @@ export const en = {
         preferencePromptLength: "The max prompt length must be shorter than the context length.",
         embeddingLearningRateRange:
           "Enter an embedding learning rate greater than 0 and less than 1.",
+        audioLoraTargetRequired:
+          "Nothing to train. Turn on language or audio layers, and attention or MLP modules.",
+        imageLoraTargetRequired:
+          "Nothing to train. Turn on vision or language layers, and attention or MLP modules.",
         cptLoraTargetRequired:
           "Select at least one projection module, such as q_proj. embed_tokens and lm_head train alongside LoRA, not on their own.",
         decisionColumnsMissing:
@@ -6797,6 +6802,7 @@ export const en = {
       descriptionPlaceholder: "{{char}} is a retired lighthouse keeper who...",
       greetings: "Greetings",
       greetingsHint: "How a new chat opens.",
+      greetingsOpenWith: "New chats open with “{greeting}”. The arrows under it switch to the others.",
       mainGreeting: "Main",
       alternateGreeting: "Alt {number}",
       addGreeting: "Add a greeting",
@@ -7642,6 +7648,7 @@ export const en = {
       chatFilesWaiting: "{count} will be attached once a model that reads them is loaded.",
       openFilesFailed: "Could not open the files",
       editImageFailed: "Could not open the image for editing",
+      notChatModel: "{name} is not a chat model",
       speechModel: "{name} is a speech model",
       speechModelDescription: "Pick it from the model menu on the Audio page.",
       noMediaLink: "The server returned no link to play this file.",
@@ -10154,6 +10161,8 @@ export const en = {
       ownParts: "This includes the files of this model in {assets} ({size}).",
       retained: "{size} of shared assets stay on disk: {assets} is still needed by {models}.",
       freeable: "This also leaves {size} of shared assets ({assets}) that nothing else needs. Remove them with Free up space on the On Device tab.",
+      unread: "Unsloth cannot read {path} now. A model there may need these files.",
+      ownFiles: "{names} lies in one of your own folders. Unsloth also stops counting it once you remove that folder from the model folders.",
     },
     transport: {
       title: "Different transport mode",

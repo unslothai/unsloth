@@ -553,7 +553,8 @@ def _lora_survives_requant(model, quantization_method):
 
 
 def _is_gguf_of(path, method):
-    return os.path.basename(path).endswith(f".{method.upper()}.gguf")
+    name = os.path.basename(path)
+    return name.endswith(f".{method.upper()}.gguf") and not name.startswith("mmproj-")
 
 
 @contextlib.contextmanager
@@ -974,7 +975,7 @@ def _cpu_requested_float32(args, kwargs):
 
 
 def _cpu_model_config(name, adapter_base, where):
-    """config.json of the model, or of its adapter's base, as a dict; empty when it cannot be read."""
+    """config.json of the model, or of its adapter's base, as a dict (empty when it cannot be read), and its name."""
     from transformers import PretrainedConfig
 
     where = {k: v for k, v in where.items() if v is not None}
@@ -990,10 +991,21 @@ def _cpu_model_config(name, adapter_base, where):
             where.pop("subfolder", None)
             where["revision"] = adapter_base[1]
             if _is_network_share(str(name)):
-                return {}
-        return PretrainedConfig.get_config_dict(name, **where)[0]
+                return {}, name
+        return PretrainedConfig.get_config_dict(name, **where)[0], name
     except Exception:
-        return {}  # the load itself reports it
+        return {}, name  # the load itself reports it
+
+
+def _refuse_cpu_nemochonk_full_finetuning(config, name, adapter_base, where):
+    """As the GPU loaders: a converted or merged copy may have any name."""
+    configuration = _import_without_triton("models.nemochonk.configuration").NemoChonkConfig
+    hub = {k: where.get(k) for k in ("token", "cache_dir", "local_files_only", "revision")}
+    if adapter_base is not None:
+        hub["revision"] = adapter_base[1]
+    _import_without_triton("models.nemochonk.convert").refuse_full_finetuning(
+        name, configuration.from_dict(config), **{k: v for k, v in hub.items() if v is not None}
+    )
 
 
 def _register_cpu_text_only_class(config):
@@ -1088,11 +1100,17 @@ def _cpu_from_pretrained(
                 "_rope_scaling", "models", "_rope_scaling.py"
             )._fold_rope_parameters(kwargs.get("rope_scaling"), kwargs)
     config = {}
+    checks = _load_by_file("_cpu_missing_weights", "models", "_missing_weights.py")
     if not kwargs.get("gguf_file"):
-        config = _cpu_model_config(
+        config, config_name = _cpu_model_config(
             kwargs.get("model_name", args[0] if args else None), adapter_base, where
         )
+        if kwargs.get("full_finetuning") and config.get("model_type") == "nemochonk":
+            _refuse_cpu_nemochonk_full_finetuning(config, config_name, adapter_base, where)
         _register_cpu_text_only_class(config)
+        checks.stop_for_mlx_checkpoint(
+            config.get("quantization_config"), config_name, where["token"]
+        )
         _load_by_file("_model_repairs", "models", "_model_repairs.py").repair_model_type(
             config.get("model_type")
         )
@@ -1113,6 +1131,7 @@ def _cpu_from_pretrained(
         tokenizer_overrides,
         tokenizer_hub,
         pissa_init,
+        checks.adapter_must_fit(kwargs.get("model_name", args[0] if args else None)),
     ):
         model, tokenizer = FastCPUModel.from_pretrained(*args, **kwargs)
     if _cpu_requested_float32(args, kwargs):
@@ -1484,7 +1503,11 @@ def _install_cpu_label_smoothing_shift(trainer_cls):
 
 try:
     from transformers import Trainer as _HFTrainer
+
     _install_cpu_label_smoothing_shift(_HFTrainer)
+    _load_by_file(
+        "_cpu_ddp_defaults", "models", "_ddp_defaults.py"
+    ).patch_trainer_evaluation_before_train(_HFTrainer)
     del _HFTrainer
 except ImportError:
     pass
@@ -1835,6 +1858,10 @@ def _refuse_cpu_cp(trainer_cls, size):
 def _cpu_cp_requested(args, kwargs) -> bool:
     from .parallel_env import env_cp_size
 
+    if env_cp_size() > 1:
+        from .context_parallel import _pipeline_owns_cp
+        if _pipeline_owns_cp():
+            return False
     config = _cpu_cp_config(args, kwargs)
     size = getattr(config, "context_parallel_size", None)
     if "context_parallel_size" in kwargs:
@@ -1928,6 +1955,14 @@ for _kind in ("GRPO", "RLOO"):
     _install_cpu_repeat_sampler_resume(getattr(_module, f"{_kind}Trainer", None))
     _install_cpu_single_bos_prompts(getattr(_module, f"{_kind}Trainer", None))
 del _kind, _module
+try:
+    # The defaults above import it only with TRL >= 1.18; TRL < 1.10 has none.
+    from trl.trainer.distillation_trainer import DistillationTrainer as _distillation_trainer
+except Exception:
+    pass
+else:
+    _install_cpu_repeat_sampler_resume(_distillation_trainer)
+    del _distillation_trainer
 
 
 from ._kto_row_order import shuffle_rows_of_trl_kto

@@ -417,8 +417,10 @@ def test_gemma4_moe_under_cp_follows_its_gloo_evidence(mode, expert_lora):
         query = caps.Query(**{**kw, **extra})
         status, cell = caps.cell_status(query)
         # LoRA on two ranks: the rows of FastModel's defaults come first.
-        own = mode == "full" or extra in ({"cp": 4}, {"dp": 2})
+        own = mode == "full" or extra == {"cp": 4}
         ran = "test_gemma4_cp_matches_fp64_reference" if own else "vision_language_and_moe_models"
+        if extra == {"dp": 2} and not own:
+            ran = "test_context_parallel_with_replicas_or_expert_parallel"
         assert status == "supported" and ran in cell.parity, (extra, cell)
         caps.check(query)
     refused = [({"fsdp2": True}, "fsdp2_cp"), ({"router_aux_loss": True}, "router auxiliary loss")]
@@ -748,7 +750,7 @@ _PP2 = dict(pp = 2, pp_schedule = "1f1b")
         (dict(_PP2, family = "qwen3_moe"), dict(mode = "full")),
         (dict(_CP2, family = "qwen3_moe"), dict(cp = 4)),
         (dict(_PP2, family = "qwen3_moe"), dict(pp = 4)),
-        (dict(_PP2, family = "gemma4"), dict(family = "deepseek_v41")),
+        (dict(_PP2, family = "deepseek_v41"), dict(family = "glm4_moe")),
         (dict(_CP2, family = "qwen4_moe"), dict(compile = "block")),
         (dict(_CP2, family = "qwen4_exp", router_aux_loss = True), dict(compile = "block")),
     ],
@@ -758,6 +760,62 @@ def test_moe_dpo_in_4bit_outside_the_measured_cells_stays_refused(runs, refused)
     caps.check(query)
     with pytest.raises(NotImplementedError, match = "does not run on this model"):
         caps.check(dataclasses.replace(query, **refused))
+
+
+@pytest.mark.parametrize("mode", ["lora", "qlora"])
+def test_deepseek_v41_rl_over_stages_runs_dpo_and_grpo_on_two_stages_alone(mode):
+    query = caps.Query(
+        **_PP2,
+        family = "deepseek_v41",
+        moe = True,
+        mode = mode,
+        attention = "eager",
+        torch = (2, 14),
+    )
+    for trainer in ("dpo", "grpo"):
+        asked = dataclasses.replace(query, trainer = trainer)
+        caps.check(asked)
+        for layout in (dict(dp = 2), dict(ep = 2), dict(dp = 2, ep = 2), dict(tp = 2), dict(pp = 4)):
+            with pytest.raises(NotImplementedError):
+                caps.check(dataclasses.replace(asked, **layout))
+    for trainer in ("kto", "orpo", "other_rl"):
+        with pytest.raises(NotImplementedError):
+            caps.check(dataclasses.replace(query, trainer = trainer))
+
+
+@pytest.mark.parametrize("layout", [dict(dp = 2), dict(ep = 2), dict(dp = 2, ep = 2)])
+@pytest.mark.parametrize("trainer", ["sft", "dpo", "grpo"])
+def test_moe_cp_with_replicas_or_expert_parallel_follows_its_runs(trainer, layout):
+    query = caps.Query(
+        **_CP2, trainer = trainer, family = "nemochonk", moe = True, mode = "qlora", torch = (2, 14)
+    )
+    asked = dataclasses.replace(query, **layout)
+    status, cell = caps.cell_status(asked)
+    assert status == "supported", cell
+    assert "test_context_parallel_with_replicas_or_expert_parallel" in cell.parity
+    caps.check(asked)
+    with pytest.raises(NotImplementedError, match = "does not run on this model"):
+        caps.check(dataclasses.replace(asked, family = "glm4_moe"))
+
+
+@pytest.mark.parametrize(
+    "asked, words",
+    [
+        (dict(dp = 4), "SFT with context parallel (dp 4 x cp 2) .* runs with the layout dp 2 x cp 2"),
+        (dict(cp = 4), "SFT with context parallel (cp 4) .* runs with the layout cp 2"),
+        (dict(dp = 2, fsdp2 = True), "(dp 2 x cp 2, FSDP2) .* runs with the layout dp 2 x cp 2[.]"),
+        (dict(dp = 2, trainer = "other_rl"), "this trainer with .* runs with SFTTrainer[.]"),
+        (
+            dict(cp = 4, mode = "full"),
+            "runs with .*, or with the layout|run it without context parallel",
+        ),
+    ],
+)
+def test_a_refused_moe_layout_names_the_layout_that_runs(asked, words):
+    kw = dict(_CP2, trainer = "sft", family = "nemochonk", moe = True, mode = "qlora", torch = (2, 14))
+    words = words.replace("(", "[(]").replace(")", "[)]")
+    with pytest.raises(NotImplementedError, match = words):
+        caps.check(caps.Query(**{**kw, **asked}))
 
 
 def test_native_port_attention_is_not_the_fast_kernels():
@@ -823,7 +881,7 @@ def test_legacy_layout_cell_cites_real_test_ids(layout):
         {"moe": True},
         {"packing": True},
         {"compile": "block"},
-        {"cp": 2, "cp_backend": "ulysses"},
+        {"cp": 4, "cp_backend": "ulysses"},
         {"trainer": "sft"},
         {"family": "qwen3"},
         {"attention": "sdpa"},

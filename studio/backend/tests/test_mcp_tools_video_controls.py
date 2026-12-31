@@ -82,6 +82,13 @@ def test_blank_first_and_last_frames_are_left_out(monkeypatch):
     assert bodies(studio, "/v1/videos") == [{"prompt": "x"}]
 
 
+def test_an_empty_negative_prompt_reaches_the_route(monkeypatch):
+    args = {"prompt": "x", "negative_prompt": ""}
+    result, studio = run_tool(monkeypatch, _studio(), "generate_video", args)
+    assert result["isError"] is False, result
+    assert bodies(studio, "/v1/videos") == [args]
+
+
 def test_seed_minus_one_reaches_the_route_which_reads_it_as_random(monkeypatch):
     result, studio = run_tool(monkeypatch, _studio(), "generate_video", {"prompt": "x", "seed": -1})
     assert result["isError"] is False, result

@@ -113,7 +113,7 @@ def test_ep_with_another_model_axis_is_refused(axis):
 def test_ep_with_ulysses_cp_has_a_supported_cell_and_ring_is_refused():
     ulysses = _ep_query(dp = 1, cp = 2, cp_backend = "ulysses", expert_lora = True, mode = "lora")
     status, cell = caps.cell_status(ulysses)
-    assert status == "supported" and "x ep_cp" in cell.name, (status, cell)
+    assert status == "supported" and cell.name.endswith("with ep"), (status, cell)
     message = _refusal(_ep_query(dp = 1, cp = 2, cp_backend = "ring", expert_lora = True, mode = "lora"))
     assert "no supported cell covers it" in message, message
 

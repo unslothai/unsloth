@@ -1511,11 +1511,19 @@ _DOCS_ASSETS_DIR = Path(__file__).parent / "assets" / "docs_ui"
 
 import importlib.util as _importlib_util
 
-_IS_COLAB = os.path.isdir("/content") and (
-    bool(os.environ.get("COLAB_BACKEND_URL"))
-    or bool(os.environ.get("COLAB_JUPYTER_IP"))
-    or _importlib_util.find_spec("google.colab") is not None
-)
+
+def _runs_in_colab() -> bool:
+    if not os.path.isdir("/content"):
+        return False
+    if os.environ.get("COLAB_BACKEND_URL") or os.environ.get("COLAB_JUPYTER_IP"):
+        return True
+    try:
+        return _importlib_util.find_spec("google.colab") is not None
+    except ImportError:  # find_spec raises when there is no google package at all
+        return False
+
+
+_IS_COLAB = _runs_in_colab()
 
 
 def _reportable_hf_endpoints(request) -> dict:
@@ -2724,6 +2732,7 @@ async def health_check(
         "supports_desktop_backend_ownership": True,
         "studio_root_id": _studio_root_id(),
         "native_path_leases_supported": native_path_leases_supported(),
+        "desktop_path_key_supported": True,
         "project_folder_paths_supported": True,
         # Unauthenticated: an endpoint URL is no host fingerprint.
         **_reportable_hf_endpoints(request),
@@ -2781,6 +2790,8 @@ async def health_check(
         "tool_calls_paused": await asyncio.to_thread(tool_calls_paused),
         # A 16 kHz mono WAV recording is read without PyAV, whose native files Windows may refuse.
         "wav_dictation": smart_app_control_is_on(),
+        # Known before the hardware check, so a page with PyTorch need not wait for it.
+        "light_install": _light_install(),
     }
     if confirming_torch:
         authed["torch_unconfirmed"] = True
@@ -3812,6 +3823,8 @@ def get_system_info(
         # The probes below it wait for torch and torchao, which never load here.
         _refresh_image_gguf_vulkan()
 
+    from core.inference.llama_server_args import plans_manual_auto_layers
+
     return {
         "memory_refreshed": refresh_memory,
         "platform": platform.platform(),
@@ -3842,6 +3855,7 @@ def get_system_info(
         "models_disk": models_disk,
         "gpu": gpu_info,
         "inference_gpu": inference_gpu_info,
+        "plans_manual_auto_layers": plans_manual_auto_layers(),
         "native_media_gpu": _refresh_native_media_gpu(),
         "npu_load_percent": npu_load_percent(),
         "ml_packages": ml_packages,
@@ -4002,6 +4016,7 @@ def get_hardware_info(
         get_gpu_summary,
         get_package_versions,
         export_capability,
+        restyle_capability,
         video_capability,
     )
     from utils.hardware.hardware import _backend_label
@@ -4034,6 +4049,7 @@ def get_hardware_info(
         "versions": get_package_versions(),
         **export_capability(),
         **video_capability(),
+        **restyle_capability(),
     }
     if include_details:
         from utils.audio_cpp_update import get_installed_audio_cpp_version

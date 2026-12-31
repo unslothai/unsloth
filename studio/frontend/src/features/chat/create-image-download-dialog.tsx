@@ -25,7 +25,14 @@ import {
   readEngineChoices,
   withEngineChoice,
 } from "../images/lib/engine-choice";
-import { type DownloadOffer, type DownloadOffersRequest, useDownloadOffers } from "@/features/media-catalog";
+import {
+  type DownloadOffer,
+  type DownloadOffersRequest,
+  type OfferPlan,
+  offersInstead,
+  refusalOf,
+  useDownloadOffers,
+} from "@/features/media-catalog";
 import {
   canChooseImageEncoder,
   diffusionStagingEntries,
@@ -61,7 +68,13 @@ import {
 
 type PlanState =
   | { status: "loading" }
-  | { status: "ready"; plan: DiffusionDownloadPlan; offers: DownloadOffersRequest | null }
+  | {
+      status: "ready";
+      plan: DiffusionDownloadPlan;
+      offers: DownloadOffersRequest | null;
+      /** The build of another kind that the window opens with, where this PC refuses the picked one. */
+      instead?: OfferPlan;
+    }
   | { status: "error"; message: string };
 
 const LOADING_PLAN: PlanState = { status: "loading" };
@@ -93,7 +106,7 @@ function pickOfOffer(pick: CreateImagePick, offer: DownloadOffer, engine?: Picke
     filename: offer.filename,
     quant: offer.quant,
     replacingImage: pick.replacingImage,
-    fullModel: offer.kind === "full",
+    fullModel: offer.precision === "none",
     engine,
   };
 }
@@ -261,11 +274,17 @@ export function CreateImageDownloads() {
   useEffect(() => {
     if (!pending) return;
     let live = true;
+    let thrown: unknown;
     if (!staged.current) preparing.current = pickToast.show(pending.name);
     Promise.all([
       getDiffusionDownloadPlan({
         ...loadRequest(pending),
         hf_token: hfApiToken(getHfToken()),
+      }).catch((error: unknown) => {
+        const refusal = refusalOf(error);
+        if (!refusal) throw error;
+        thrown = error;
+        return refusal.plan;
       }),
       offersOf(pending, async (build, engine) => {
         const next = await getDiffusionDownloadPlan({
@@ -274,10 +293,16 @@ export function CreateImageDownloads() {
         });
         return { plan: next, entries: diffusionStagingEntries(next.entries, build.repoId, build) };
       }),
-    ]).then(
-      ([next, offers]) =>
-        live &&
-        setPlanned({ pick: pending, plan: { status: "ready", plan: next, offers } }),
+    ]).then(async ([next, offers]): Promise<PlanState> => {
+      const listed = !pending.displayRepoId && !looksLikeLocalPath(pending.repoId);
+      const instead = next.incompatible_reason && listed && live
+        ? await offersInstead({ plan: next, entries: diffusionStagingEntries(next.entries, pending.repoId, pending) }, offers)
+        : null;
+      if (instead) return { status: "ready", plan: instead.known.plan, offers: instead.offers, instead: instead.known };
+      if (thrown) throw thrown;
+      return { status: "ready", plan: next, offers };
+    }).then(
+      (plan) => live && setPlanned({ pick: pending, plan }),
       (error: unknown) =>
         live &&
         setPlanned({
@@ -293,8 +318,10 @@ export function CreateImageDownloads() {
     };
   }, [pending, pickToast, offersOf]);
 
-  const entries =
-    pending && plan.status === "ready"
+  const instead = plan.status === "ready" ? plan.instead : undefined;
+  const entries = instead
+    ? instead.entries
+    : pending && plan.status === "ready"
       ? diffusionStagingEntries(plan.plan.entries, pending.repoId, {
           filename: pending.filename,
           displayRepoId: pending.displayRepoId,
@@ -303,10 +330,11 @@ export function CreateImageDownloads() {
   const refusal =
     plan.status === "ready" ? (plan.plan.incompatible_reason ?? null) : null;
   const unverified = plan.status === "ready" && plan.plan.plan_failed === true;
-  const offer = plan.status === "ready" && canChooseImageEncoder(plan.plan);
+  const offer = !instead && plan.status === "ready" && canChooseImageEncoder(plan.plan);
   const loadsNow =
     pending !== null &&
     plan.status === "ready" &&
+    !instead &&
     !refusal &&
     !unverified &&
     !offer &&
@@ -324,7 +352,8 @@ export function CreateImageDownloads() {
   if (!pending || plan.status === "loading" || loadsNow) return null;
 
   const companionsOnly = needsOnlyAssets(entries) && !entries.some((e) => e.hostedDenoiser);
-  const offers = plan.status !== "ready" || offer || companionsOnly || !entries.length || pending.displayRepoId || looksLikeLocalPath(pending.repoId)
+  const offers = plan.status !== "ready" || (!instead &&
+    (offer || companionsOnly || !entries.length || pending.displayRepoId || looksLikeLocalPath(pending.repoId)))
     ? null
     : plan.offers;
 
@@ -334,7 +363,7 @@ export function CreateImageDownloads() {
     if (!choice || plan.status !== "ready" || refusal || unverified) return;
     const { entries, upgrade } = choice;
     const encoder = upgrade ? "int8" : offer ? "fp8" : undefined;
-    const taken = offers && choice.offer && (choice.engine || choice.offer.kind !== offers.picked)
+    const taken = offers && choice.offer && (instead || choice.engine || choice.offer.kind !== offers.picked)
       ? pickOfOffer(pending, choice.offer, choice.engine)
       : pending;
     if (taken !== pending) useCreateImageConfirmStore.setState({ latest: taken });
@@ -366,7 +395,7 @@ export function CreateImageDownloads() {
       }}
       entries={entries}
       offers={offers}
-      getUpgrade={async () => {
+      getUpgrade={instead ? undefined : async () => {
         const next = await getDiffusionDownloadPlan({
           ...loadRequest(pending),
           hf_token: hfApiToken(getHfToken()),

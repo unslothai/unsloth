@@ -228,6 +228,7 @@ export const ptBR = {
     noResult: "O modelo não retornou uma imagem. Tente de novo.",
     loadFailed: "Não foi possível carregar {model}. Abra-o uma vez na página Imagens e tente de novo.",
     cannotEdit: "{model} só pode criar imagens novas. Escolha outro modelo para editar esta.",
+    pickGone: "{model} não está disponível no momento. Escolha outro modelo para esta edição.",
     notExtended: "Não foi possível estender a imagem",
     notExtendedHint: "O modelo deixou as novas bordas vazias. Nada foi alterado.",
     notExtendedPaid: "O modelo deixou as novas bordas vazias. O provedor cobra este pedido mesmo assim. A imagem aparecerá na sua galeria em alguns minutos, marcada como “{mark}”.",
@@ -3083,7 +3084,7 @@ export const ptBR = {
           "Carrega, antes de responder, um modelo baixado indicado em uma requisição da API. Desativado por padrão.",
         idleUnload: "Descarregamento automático por inatividade",
         idleUnloadDescription:
-          "Libera a VRAM após esta quantidade de segundos de inatividade. 0 mantém o modelo carregado; o mínimo é 60.",
+          "Libera a VRAM após esta quantidade de segundos de inatividade. A próxima mensagem carrega o modelo de novo. 0 mantém o modelo carregado; o mínimo é 60.",
         idleSecondsAriaLabel:
           "Segundos até o descarregamento automático por inatividade",
         mediaEnable: "Trocar de modelo de imagem e vídeo por requisição",
@@ -3097,8 +3098,6 @@ export const ptBR = {
           "Segundos até o descarregamento automático por inatividade de imagem e vídeo",
         mediaIdlePaused:
           "Pausado enquanto “Manter o modelo na memória da GPU” estiver ativado.",
-        idleNeedsEnable: "Primeiro, ative Trocar de modelo por requisição.",
-        idleActiveViaEnv: "Ativo por meio de UNSLOTH_MODEL_IDLE_TTL.",
         loadError: "Falha ao carregar as configurações de troca automática de modelo.",
         saveError: "Falha ao salvar as configurações de troca automática de modelo.",
         idleError: "Insira 0 para manter o modelo carregado, ou pelo menos 60 segundos.",
@@ -3419,19 +3418,20 @@ export const ptBR = {
         descriptionCpu:
           "Instalação leve (GGUF). Nenhuma GPU compatível foi encontrada, então a instalação completa adiciona treinamento na CPU.",
         action: "Atualizar para a instalação completa",
+        enableFast: "Ativar geração rápida",
         confirmTitle: "É preciso instalar o PyTorch",
         confirmDescription:
-          "Treinamento, exportação, vídeo e geração rápida de imagens precisam do PyTorch, que ocupa 5 GB de espaço em disco.",
+          "Geração de vídeo e imagens 4x mais rápida, treinamento e exportação precisam do PyTorch, que ocupa 5 GB de espaço em disco.",
         confirmDescriptionCpu:
           "O treinamento na CPU deste computador precisa do PyTorch, que ocupa 5 GB de espaço em disco. É muito mais lento do que em uma placa de vídeo.",
         runCommand: "Feche o Unsloth e execute isto no computador em que ele está instalado:",
         modelTitle: "Este modelo precisa do PyTorch",
         modelDescription:
-          "O PyTorch ocupa 5 GB de espaço em disco. A versão GGUF funciona sem ele.",
+          "Geração de vídeo e imagens 4x mais rápida, treinamento e exportação precisam do PyTorch, que ocupa 5 GB de espaço em disco. A versão GGUF funciona sem ele.",
         modelDescriptionNoGguf:
-          "O PyTorch ocupa 5 GB de espaço em disco. Este modelo não tem versão GGUF.",
+          "Geração de vídeo e imagens 4x mais rápida, treinamento e exportação precisam do PyTorch, que ocupa 5 GB de espaço em disco. Este modelo não tem versão GGUF.",
         useGguf: "Usar GGUF",
-        installPyTorch: "Instalar o PyTorch",
+        install: "Instalar",
         keywords:
           "full install upgrade tipo de instalação instalação completa atualizar somente chat chat only gguf add training treinamento treinar train fine-tune pytorch torch exportação vídeo geração de imagens safetensors",
       },
@@ -4063,7 +4063,7 @@ export const ptBR = {
         title: "Carregamento do modelo",
         keepResident: "Manter o modelo na memória da GPU",
         keepResidentDescription: "Permanece na VRAM entre os prompts.",
-        keepResidentHint: "Não devolve os pesos à RAM do sistema enquanto o modelo continuar carregado. Desativa a descarga automática por inatividade e, quando os pesos de fato ficam na RAM do host (memória unificada ou offload parcial para a GPU), também passa --mlock, para que o sistema operacional não os pagine e os reenvie no próximo prompt.",
+        keepResidentHint: "Não devolve os pesos à RAM do sistema enquanto o modelo continuar carregado. Desativa a descarga automática por inatividade e, quando os pesos de fato ficam na RAM do host (memória unificada ou offload parcial para a GPU), também passa --mlock, para que o sistema operacional não os pagine e os reenvie no próximo prompt. Mesmo assim, o Windows pode mover o modelo para a RAM quando o PC entra em suspensão.",
         noRamReserve: "Não reservar RAM do sistema para o modelo",
         noRamReserveDescription: "Reduz a RAM ocupada pelos pesos do modelo.",
         noRamReserveHint: "Ignora o carregamento mapeado em memória nas versões compatíveis do Windows quando o modelo está totalmente descarregado na GPU, para que suas páginas não fiquem residentes. Caso contrário, mantém o carregamento mapeado em memória. Buffers de CPU necessários ainda podem usar RAM. Remove --no-mmap e --mlock.",
@@ -5946,6 +5946,7 @@ export const ptBR = {
         "Probabilidade de dropout para as camadas LoRA para reduzir o overfitting.",
       visionLayers: "Camadas de visão",
       languageLayers: "Camadas de linguagem",
+      audioLayers: "Camadas de áudio",
       attentionModules: "Módulos de atenção",
       mlpModules: "Módulos MLP",
       targetModules: "Módulos de Destino",
@@ -6123,6 +6124,10 @@ export const ptBR = {
         preferencePromptLength: "O comprimento máximo do prompt deve ser menor que o comprimento de contexto.",
         embeddingLearningRateRange:
           "Insira uma taxa de aprendizado do embedding maior que 0 e menor que 1.",
+        audioLoraTargetRequired:
+          "Nada para treinar. Ative as camadas de linguagem ou de áudio e os módulos de atenção ou MLP.",
+        imageLoraTargetRequired:
+          "Nada para treinar. Ative as camadas de visão ou de linguagem e os módulos de atenção ou MLP.",
         cptLoraTargetRequired:
           "Selecione pelo menos um módulo de projeção, como q_proj. embed_tokens e lm_head treinam junto com o LoRA, não sozinhos.",
         decisionColumnsMissing:
@@ -6799,6 +6804,7 @@ export const ptBR = {
       descriptionPlaceholder: "{{char}} é um faroleiro aposentado que...",
       greetings: "Saudações",
       greetingsHint: "Como um novo chat começa.",
+      greetingsOpenWith: "Novos chats começam com “{greeting}”. As setas abaixo alternam para as outras.",
       mainGreeting: "Principal",
       alternateGreeting: "Alt. {number}",
       addGreeting: "Adicionar saudação",
@@ -7619,6 +7625,7 @@ export const ptBR = {
       chatFilesWaiting: "{count} serão anexados assim que um modelo capaz de lê-los for carregado.",
       openFilesFailed: "Não foi possível abrir os arquivos",
       editImageFailed: "Não foi possível abrir a imagem para edição",
+      notChatModel: "{name} não é um modelo de chat",
       speechModel: "{name} é um modelo de fala",
       speechModelDescription: "Escolha-o no menu de modelos da página Áudio.",
       noMediaLink: "O servidor não retornou nenhum link para reproduzir este arquivo.",
@@ -9709,6 +9716,8 @@ export const ptBR = {
       ownParts: "Isso inclui os arquivos deste modelo em {assets} ({size}).",
       retained: "{size} de recursos compartilhados continuam no disco: {assets} ainda é necessário para {models}.",
       freeable: "Isso também deixa {size} de recursos compartilhados ({assets}) de que nada mais precisa. Remova-os com Liberar espaço na aba No dispositivo.",
+      unread: "O Unsloth não consegue ler {path} agora. Um modelo que esteja lá pode precisar destes arquivos.",
+      ownFiles: "{names} está em uma das suas próprias pastas. O Unsloth também deixa de contá-lo se você remover essa pasta das pastas de modelos.",
     },
     transport: {
       title: "Modo de transferência diferente",
