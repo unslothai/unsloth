@@ -1111,9 +1111,7 @@ class AudioCppSttSidecar:
                     raise
                 required = _LANGUAGE_REQUIRED.search(exc.detail or "")
                 if required:
-                    choices = [
-                        c.strip() for c in required.group(1).split(",") if c.strip()
-                    ]
+                    choices = [c.strip() for c in required.group(1).split(",") if c.strip()]
                     wanted = (lang or "").split("-", 1)[0].lower()
                     pick = next(
                         (c for c in choices if c.lower() == wanted),
