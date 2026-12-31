@@ -1142,8 +1142,9 @@ def test_unsloth_sync_retries_a_citation_after_a_failed_lookup(other, monkeypatc
     assert [_cited_uploads(reply) for reply in rows[-3:]] == [[here]] * 3
 
 
+@pytest.mark.parametrize("missing", [False, True])
 def test_unsloth_sync_repairs_a_retried_document_in_unchanged_chats(
-    other, monkeypatch, stub_embeddings
+    other, monkeypatch, stub_embeddings, missing
 ):
     from core.rag import parsers, store
 
@@ -1151,7 +1152,8 @@ def test_unsloth_sync_repairs_a_retried_document_in_unchanged_chats(
         m.setenv("UNSLOTH_STUDIO_HOME", str(other))
         chat = {**studio_db.get_chat_thread("t1"), "id": "t3", "title": "Chat t3"}
         studio_db.upsert_chat_thread(chat)
-        _add_source_documents(other, [("retry.txt", "Retry.", {"project_id": "p1"})])
+        text = None if missing else "Retry."
+        _add_source_documents(other, [("retry.txt", text, {"project_id": "p1"})])
     for tid in ("t1", "t3"):
         _cite_uploads(other, monkeypatch, tid, 3, 0)
 
@@ -1160,9 +1162,13 @@ def test_unsloth_sync_repairs_a_retried_document_in_unchanged_chats(
 
     with monkeypatch.context() as m:
         m.setattr(parsers, "parse", fail)
-        run_import(unsloth.SOURCE, home = other)
+        summary = run_import(unsloth.SOURCE, home = other)
+        assert summary.missing_documents == (["retry.txt"] if missing else [])
         project = store.project_scope(_thread(unsloth.SOURCE, "t1")["projectId"])
-        assert _indexed_documents(project)["retry.txt"]["status"] == "failed"
+        assert [d["status"] for d in _indexed_documents(project).values()] == (
+            [] if missing else ["failed"]
+        )
+    (other / "rag" / "uploads" / "0.txt").write_text("Retry.", encoding = "utf-8")
     _cite_uploads(other, monkeypatch, "t1", 4, 0)
     run_import(unsloth.SOURCE, home = other)
     here = _indexed_documents(project)["retry.txt"]["id"]

@@ -458,7 +458,7 @@ def copy_documents(
             if "rag.db" not in summary.missing_documents:
                 summary.missing_documents.append("rag.db")
             return
-    copies, retried = {}, {}
+    copies, recovered = {}, {}
     marks, updated = studio_db.get_external_import_states("unsloth:documents")[1], []
     for old_scope, scope, thread_id, project_id, is_new in scopes:
         # Keep a revision per destination scope, even when the first import had no uploads.
@@ -518,8 +518,8 @@ def copy_documents(
                 known[old] = copies[old]
                 if previous:  # Repair references to a failed indexing attempt too.
                     copies[previous] = copies[old]
-                    if project_id:
-                        retried[previous] = copies[old]
+                if project_id and not is_new:
+                    recovered.update({old: copies[old], previous or old: copies[old]})
         revision = json.dumps(known)
         if not mark or mark[1] != revision:
             updated.append(
@@ -528,12 +528,10 @@ def copy_documents(
     with studio_db.connection() as conn:
         for mark in updated:
             studio_db._record_external_import_mark(conn, mark)
-    for thread_id in threads.values():
-        studio_db.remap_chat_thread_document_ids(thread_id, copies)
-    if retried:
-        for path in project.sessions:
-            if path not in chats:
-                studio_db.remap_chat_thread_document_ids(thread_id_for(SOURCE, path.name), retried)
+    for path in project.sessions:
+        studio_db.remap_chat_thread_document_ids(
+            thread_id_for(SOURCE, path.name), copies if path in chats else recovered
+        )
 
 
 def _relative_routes(text, session, folder):
