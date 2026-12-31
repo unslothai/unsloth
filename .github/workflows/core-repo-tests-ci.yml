@@ -311,6 +311,7 @@ jobs:
               --deselect tests/test_cpu_backend_init.py
               --deselect tests/test_managed_tools_master_root.py
               --deselect tests/test_moe_pp_composed_trainers_gloo.py
+              --deselect tests/test_moe_pp_trainers_gloo.py
           # Gloo files d/i/m/s/u run here, rest in distributed-cpu-ci.yml; slow first so light fill other workers.
           - shard: rest-2
             selection: >-
@@ -363,7 +364,6 @@ jobs:
               tests/test_gra*.py
               tests/test_w*.py
               tests/test_y*.py
-              tests/test_moe_pp_composed_trainers_gloo.py
               --deselect tests/test_torch_config_guard.py
               --deselect tests/test_windows_no_sentencepiece.py
     steps: &shard_steps
