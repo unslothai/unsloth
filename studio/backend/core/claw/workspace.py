@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import re
+import shutil
 import stat
 import threading
 import uuid
@@ -684,11 +686,9 @@ def show_job_file(slug: str, name: str, data: Optional[bytes]) -> str:
 def write_job_state(slug: str, state: str) -> None:
     directory = job_dir(slug)
     current = directory / "STATE.md"
-    if current.exists():
-        try:
-            os.replace(current, directory / "STATE.prev.md")
-        except OSError:
-            pass
+    # A copy: until the new state is written whole, the next run needs the one that is there.
+    with contextlib.suppress(OSError):
+        shutil.copyfile(current, directory / "STATE.prev.md")
     _write_private(current, (state or "").strip() + "\n")
 
 

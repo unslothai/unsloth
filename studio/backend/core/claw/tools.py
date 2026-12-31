@@ -772,7 +772,11 @@ def _job_done(context: ClawContext, args: dict) -> str:
     context.job_done = {"notify": notify, "message": message, "state": state}
     if state is not None and context.job_slug:
         from core.claw import jobs
-        jobs.save_state({"slug": context.job_slug, "id": context.job_id}, str(state))
+        try:
+            jobs.save_state({"slug": context.job_slug, "id": context.job_id}, str(state))
+        except OSError:
+            logger.exception("claw: could not save the state of %s", context.job_slug)
+            return "Recorded, but the state could not be saved: the next run sees the earlier one."
     return "Recorded. The run is complete; do not call more tools."
 
 

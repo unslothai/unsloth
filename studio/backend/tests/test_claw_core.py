@@ -664,3 +664,21 @@ def test_an_update_that_is_refused_leaves_the_goal():
     assert workspace.read_job_goal("news")[0] == "Old." == store.get_job("news")["title"]
     jobs.manage(change, "UTC")
     assert workspace.read_job_goal("news")[0] == "New." == store.get_job("news")["title"]
+
+
+def test_a_state_that_cannot_be_saved_leaves_the_one_that_is_there(ws, monkeypatch):
+    jobs.manage({"action": "add", "name": "news", "schedule": "daily 09:00", "goal": "x"}, "UTC")
+    workspace.write_job_state("news", "first")
+    context = tools.ClawContext("job", str(ws), False, "UTC", job_slug = "news")
+
+    def full(path, data):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(workspace, "_write_private", full)
+    token = tools.activate(context)
+    try:
+        done = {"notify": True, "message": "Done.", "state": "second"}
+        assert "could not be saved" in tools.execute("job_done", done)
+    finally:
+        tools.deactivate(token)
+    assert workspace.read_job_state("news") == "first" and context.job_done["message"] == "Done."
