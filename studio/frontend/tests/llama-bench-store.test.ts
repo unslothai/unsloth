@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { create } from "zustand";
+import * as transition from "../src/lib/account-transition.ts";
 
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -157,7 +158,7 @@ test("llama-bench scopes storage, dispatch and retries to the original account",
   let switchBeforeRetry = false;
   const data = new Map<string, string>();
   const localStorage = {
-    getItem: (key: string) => data.get(key) ?? null,
+    getItem: (key: string) => key === transition.BROWSER_ACCOUNT_KEY ? account : data.get(key) ?? null,
     setItem: (key: string, value: string) => data.set(key, value),
     removeItem: (key: string) => data.delete(key),
   };
@@ -179,12 +180,7 @@ test("llama-bench scopes storage, dispatch and retries to the original account",
   function open() {
     const policy = loadWithStubs(new URL("lib/benchmark-account.ts", modules), {
       "@/features/auth": { authFetch, hasAuthToken: () => true },
-      "@/lib/account-transition": {
-        browserAccountKey: () => account,
-        accountTransitionPending: () => false,
-        BROWSER_ACCOUNT_FENCE_KEY: "fence",
-        sameBrowserAccount: () => false,
-      },
+      "@/lib/account-transition": transition,
     });
     const api = loadWithStubs<typeof import("../src/features/benchmarks/llama-bench/llama-bench-api.ts")>(
       new URL("llama-bench/llama-bench-api.ts", modules),

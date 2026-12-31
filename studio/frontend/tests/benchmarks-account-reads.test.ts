@@ -87,3 +87,46 @@ for (const via of ["401", "Desktop"]) {
     assert.equal(calls, 1);
   });
 }
+
+test("benchmark persistence and sends follow a one-way account ID upgrade", async (t) => {
+  const { store, authFetch } = page();
+  const policy = loadWithStubs<typeof import("../src/features/benchmarks/lib/benchmark-account.ts")>(
+    new URL("../src/features/benchmarks/lib/benchmark-account.ts", import.meta.url),
+    {
+      "@/features/auth": { authFetch, hasAuthToken: () => store.has("access") },
+      "@/lib/account-transition": transition,
+    },
+  );
+  let sent = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    sent++;
+    return Response.json({});
+  });
+  const setup = "unsloth_benchmark_setup";
+  assert.equal(policy.benchmarkAccountActive(), true);
+  store.set(marker, "account:a1:alice");
+  await policy.benchmarkFetch(validate);
+  policy.benchmarkStorage.setItem(setup, "new settings");
+  assert.equal(store.get(setup + ":a1"), "new settings");
+  assert.equal(store.has(setup + ":alice"), false);
+  for (const next of ["alice", null, "account:a2:alice", "account:b1:bob"]) {
+    if (next === null) store.delete(marker);
+    else store.set(marker, next);
+    await assert.rejects(policy.benchmarkFetch(validate), /benchmark account changed/);
+    await assert.rejects(authFetch(validate), /switching accounts/);
+    policy.benchmarkStorage.setItem(setup, "late settings");
+    assert.equal(policy.benchmarkStorage.getItem(setup), null);
+  }
+  assert.deepEqual([...store].filter(([key]) => key.startsWith(setup)), [[setup + ":a1", "new settings"]]);
+  assert.equal(sent, 1);
+});
+
+test("a peer upgrade pins the ID before the first queued lookup", () => {
+  const { store, fireWindowEvent } = installLocalStorageFake();
+  store.set(marker, "alice");
+  transition.installAccountTransitionListener();
+  store.set(marker, "account:a1:alice");
+  fireWindowEvent("storage", { key: marker, oldValue: "alice", newValue: store.get(marker) });
+  store.set(marker, "account:a2:alice");
+  assert.equal(transition.accountTransitionPending(true), true);
+});

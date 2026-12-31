@@ -5,39 +5,38 @@ import { authFetch, hasAuthToken } from "@/features/auth";
 import {
   accountTransitionPending,
   browserAccountKey,
-  BROWSER_ACCOUNT_FENCE_KEY,
+  continuesBrowserAccount,
   BROWSER_ACCOUNT_KEY,
-  sameBrowserAccount,
+  BROWSER_ACCOUNT_FENCE_KEY,
 } from "@/lib/account-transition";
 
 // A peer can still deliver progress or pagehide after another tab starts signing in.
 // Pin the owner for this page, including callbacks that outlive the Benchmarks route.
-function currentOwner() {
+function marker(): string | null | undefined {
   try {
-    const marker = window.localStorage.getItem(BROWSER_ACCOUNT_KEY);
-    const snapshot = { getItem: () => marker };
-    return { key: browserAccountKey(snapshot), snapshot, marker };
+    return window.localStorage.getItem(BROWSER_ACCOUNT_KEY);
+  } catch {
+    return undefined;
+  }
+}
+let owner = marker();
+
+function activeOwner(): string | null {
+  try {
+    if (owner === undefined || accountTransitionPending(true) || !hasAuthToken() ||
+      window.localStorage.getItem(BROWSER_ACCOUNT_FENCE_KEY)) return null;
+    const current = marker();
+    if (current === undefined || !continuesBrowserAccount(owner, current)) return null;
+    // Pin the upgraded ID and use that same read for storage, even if a peer is signing in.
+    owner = current;
+    return browserAccountKey({ getItem: () => current });
   } catch {
     return null;
   }
 }
-let owner = currentOwner();
 
 export function benchmarkAccountActive(): boolean {
-  try {
-    const current = currentOwner();
-    if (!owner || !current || !hasAuthToken() || accountTransitionPending(true) ||
-      window.localStorage.getItem(BROWSER_ACCOUNT_FENCE_KEY)) return false;
-    if (current.key === owner.key) return true;
-    // A legacy username may acquire its immutable ID without a page reload.
-    // Bind to that ID, so a later account with the same name stays separate.
-    if (owner.marker !== owner.key || !sameBrowserAccount(owner.marker, current.snapshot))
-      return false;
-    owner = current;
-    return true;
-  } catch {
-    return false;
-  }
+  return activeOwner() !== null;
 }
 
 export function requireBenchmarkAccount(): void {
@@ -47,13 +46,17 @@ export function requireBenchmarkAccount(): void {
 // Never hydrate the old unscoped key. During the purge before the fence, the old
 // marker can still be visible, so a late write must only ever target the old key.
 export const benchmarkStorage = {
-  getItem: (key: string) =>
-    benchmarkAccountActive() ? window.localStorage.getItem(key + ":" + owner!.key) : null,
+  getItem(key: string) {
+    const id = activeOwner();
+    return id === null ? null : window.localStorage.getItem(key + ":" + id);
+  },
   setItem(key: string, value: string) {
-    if (benchmarkAccountActive()) window.localStorage.setItem(key + ":" + owner!.key, value);
+    const id = activeOwner();
+    if (id !== null) window.localStorage.setItem(key + ":" + id, value);
   },
   removeItem(key: string) {
-    if (benchmarkAccountActive()) window.localStorage.removeItem(key + ":" + owner!.key);
+    const id = activeOwner();
+    if (id !== null) window.localStorage.removeItem(key + ":" + id);
   },
 };
 

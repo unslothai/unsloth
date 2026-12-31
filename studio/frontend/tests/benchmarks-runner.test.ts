@@ -7,6 +7,7 @@ import type * as Runner from "../src/features/benchmarks/api/bench-runner.ts";
 import type * as ChatBase from "../src/features/benchmarks/api/chat-base.ts";
 import * as math from "../src/features/benchmarks/lib/bench-math.ts";
 import * as hold from "../src/features/benchmarks/lib/chat-hold.ts";
+import * as transition from "../src/lib/account-transition.ts";
 import * as managedEngine from "../src/lib/managed-engine.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -151,12 +152,14 @@ let flags: Body | null = null;
 /** Settings chat saved for a model, by the name it is loaded under. */
 let saved: Record<string, Body> = {};
 let account = "alice";
-Object.assign(page, { localStorage: { getItem: () => null } });
+Object.assign(page, {
+  localStorage: { getItem: (key: string) => key === transition.BROWSER_ACCOUNT_KEY ? account : null },
+});
 const benchmarkAccount = loadWithStubs<typeof import("../src/features/benchmarks/lib/benchmark-account.ts")>(
   new URL("../src/features/benchmarks/lib/benchmark-account.ts", import.meta.url),
   {
     "@/features/auth": { authFetch, hasAuthToken: () => true },
-    "@/lib/account-transition": { browserAccountKey: () => account, accountTransitionPending: () => false, sameBrowserAccount: () => false },
+    "@/lib/account-transition": transition,
   },
 );
 const chatBase = loadWithStubs<typeof ChatBase>(api("chat-base"), {

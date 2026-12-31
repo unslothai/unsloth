@@ -191,6 +191,34 @@ def test_native_pick_shows_only_its_label_and_stays_loaded(bench, monkeypatch, t
     assert client.get(f"{url}/run").json()["job"] is None
 
 
+def test_a_pending_native_load_is_neither_advertised_nor_benchmarked(bench, monkeypatch):
+    from core.inference.llama_cpp import chat_load_in_flight
+
+    client, _, unloads = bench
+    url = "/api/benchmarks/llama-bench"
+
+    def check_pending():
+        status = client.get(f"{url}/status").json()
+        assert status["model"] is None and status["ggufVariant"] is None
+        assert client.post(f"{url}/run", json = {}).status_code == 409
+        assert benchmarks_routes._lease is None
+        assert not unloads and not client.tracked
+
+    with chat_load_in_flight():
+        check_pending()
+
+    class PublishingBackend(_Backend):
+        _native_grant_backed = False
+
+        @property
+        def hf_variant(self):
+            self._native_grant_backed = True
+            return "Q4_K_M"
+
+    monkeypatch.setattr(inference_routes, "get_llama_cpp_backend", PublishingBackend)
+    check_pending()
+
+
 def test_a_run_and_a_config_sweep_lock_each_other_out(bench):
     client, slow, unloads = bench
     sweep = {"holder": "sweep-test-1234", "kind": "sweep"}

@@ -477,11 +477,13 @@ def _take_gpu() -> None:
 def _target(backend, request: LlamaBenchRequest) -> tuple[str, str, Optional[str]]:
     """The GGUF to measure, with the model and quant it is shown as. A pick is resolved among the
     downloaded models, so a client can't name any other file."""
-    from core.inference.llama_cpp import _extra_args_set_any_flag
+    from core.inference.llama_cpp import _extra_args_set_any_flag, chat_load_active
     from core.inference.local_model_resolver import resolve_local_gguf_for_switch
     from hub.services.models.ollama import is_ollama_manifest_ref
     from routes.inference import _resolve_target_gguf_file
 
+    if chat_load_active():
+        raise _conflict("Wait for Chat to finish loading its model.")
     loaded = backend.is_loaded and backend.gguf_path
     chats = request.model in (None, backend.model_identifier) and (
         request.variant in (None, backend.hf_variant)
@@ -498,7 +500,10 @@ def _target(backend, request: LlamaBenchRequest) -> tuple[str, str, Optional[str
                 "llama-bench measures a single GGUF, and this model also uses a LoRA adapter or a "
                 "separate Engram table."
             )
-        return backend.gguf_path, backend.model_identifier, backend.hf_variant
+        target = backend.gguf_path, backend.model_identifier, backend.hf_variant
+        if chat_load_active() or getattr(backend, "_native_grant_backed", False):
+            raise _conflict("Chat's model changed. Pick a downloaded GGUF to benchmark.")
+        return target
     if request.model is None:
         raise _conflict("Load a GGUF model first")
     name = f"{request.model}:{request.variant}" if request.variant else request.model
@@ -535,22 +540,28 @@ def status(
             "job": None,
         }
 
+    from core.inference.llama_cpp import chat_load_active
     from routes.inference import _llama_status_model_ids, get_llama_cpp_backend
     from utils.llama_cpp_update import _capture_reload_snapshot
 
     backend = get_llama_cpp_backend()
-    loaded = backend.is_loaded and bool(backend.gguf_path)
     job = _job.snapshot() if _job else None
+    loaded = not chat_load_active() and backend.is_loaded and bool(backend.gguf_path)
+    native = loaded and getattr(backend, "_native_grant_backed", False)
     model = backend.model_identifier if loaded else None
-    if loaded and getattr(backend, "_native_grant_backed", False):
+    variant = backend.hf_variant if loaded else None
+    if native:
         model, _ = _llama_status_model_ids(backend)
+    # A load publishes its grant marker last. Discard a snapshot taken across that change.
+    if loaded and (chat_load_active() or native != getattr(backend, "_native_grant_backed", False)):
+        loaded, model, variant = False, None, None
     loaded_model = _public({"model": model}, via_api_key)
     return {
         "available": find_llama_bench() is not None,
         # False: chat's model stays unloaded after a run, and the tab says so before it starts.
         "restores": not loaded or _capture_reload_snapshot(backend) is not None,
         "model": loaded_model["model"] if loaded_model else None,
-        "ggufVariant": backend.hf_variant if loaded and loaded_model else None,
+        "ggufVariant": variant if loaded_model else None,
         "job": _public(job, via_api_key),
     }
 
