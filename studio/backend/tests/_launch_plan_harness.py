@@ -2432,6 +2432,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         ]
         _cuda_free = PROFILES[cell["profile"]].get("cuda_free_mib", free)
         NV.get_cuda_free_mib = lambda *x, **k: [_cuda_free]
+        NV.lone_cuda_sm_count = lambda: PROFILES[cell["profile"]].get("cuda_sm_count")
         if "cuda_free_mib" in PROFILES[cell["profile"]]:
             NV.get_mig_gpu_indices_or_none = lambda *x, **k: set()
         if PROFILES[cell["profile"]].get("wsl"):
