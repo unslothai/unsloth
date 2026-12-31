@@ -189,6 +189,13 @@ def test_selection_order_and_reserves():
     assert choose(budget = 13000, host = 25000) == (32768, 4, False, 2, 8192, False)
     assert choose(budget = 12300, host = 25000).slots == 2
     assert choose(budget = 12200, host = 25000).slots == 1
+    # One chat would keep the whole 8192 MiB of saved ones: two live chats come first.
+    two = choose(budget = 12300, host = 20600)
+    assert (two.ctx, two.slots, two.q8, two.cache) == (32768, 2, False, 7952)
+    assert choose(budget = 12200, host = 20600).slots == 1
+    # The precision still comes before the number of chats.
+    one = choose(budget = 12200, host = 13000)
+    assert (one.ctx, one.slots, one.q8) == (32768, 1, False)
     plan = choose()
     assert (plan.ctx, plan.slots, plan.q8) == (32768, 4, True)
     assert plan.cache >= 256 and plan.checkpoints < 2

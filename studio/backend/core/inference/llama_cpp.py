@@ -9614,19 +9614,7 @@ def _metal_short_context(
     if fewer:
         counts.extend(_reasoning_floor_slot_steps(slots))
 
-    # Keep as many chats as possible at a given precision. Only after trying
-    # the allowed shapes, spend less on saved prompts (not on live chats).
-    best = None
-    layouts = []
-    for quant in [False, True] if q8 else [False]:
-        for n in counts:
-            price, copies, size = layout(n, quant)
-            need = price(goal)
-            if need <= 0:
-                continue
-            if need <= budget and need + copies * n * size + _LLAMA_CACHE_RAM_DEFAULT_MIB <= host:
-                return _MetalContext(goal, n, quant, copies, _LLAMA_CACHE_RAM_DEFAULT_MIB)
-            layouts.append((n, quant, price, copies, n * size))
+    limit = min(budget, host - _CACHE_RAM_MIN_USEFUL_MIB)
 
     def saved(
         ctx,
@@ -9645,9 +9633,25 @@ def _metal_short_context(
         cache = min(_LLAMA_CACHE_RAM_DEFAULT_MIB, left - math.ceil(copies * per))
         return _MetalContext(ctx, n, quant, copies, cache, spilling)
 
+    # Keep as many chats as possible at a given precision, before saved prompts.
+    best = None
+    layouts = []
+    for quant in [False, True] if q8 else [False]:
+        for n in counts:
+            price, copies, size = layout(n, quant)
+            need = price(goal)
+            if need <= 0:
+                continue
+            if need <= budget and need + copies * n * size + _LLAMA_CACHE_RAM_DEFAULT_MIB <= host:
+                return _MetalContext(goal, n, quant, copies, _LLAMA_CACHE_RAM_DEFAULT_MIB)
+            if n > 1 and need <= limit and not any(p(goal) <= limit for _, _, p, _, _ in layouts):
+                # A second live chat is worth more than the last few hundred MiB of saved ones.
+                # Not q8_0 when one chat still fits without it.
+                return saved(goal, n, quant, copies, n * size, need)
+            layouts.append((n, quant, price, copies, n * size))
+
     # Look for the longest safe improvement, not just the first shape
     # that can launch. Ties keep the earlier, less disruptive layout.
-    limit = min(budget, host - _CACHE_RAM_MIN_USEFUL_MIB)
     for n, quant, price, copies, per in layouts:
         lo = max(floor, (best.ctx if best else current) + 1)
         if lo > goal:
