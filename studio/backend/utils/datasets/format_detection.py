@@ -327,17 +327,23 @@ def hidden_option_columns(dataset, sample, mapping) -> tuple[str, ...]:
 
 _MARKS = {"score", "rating", "grade"}
 _REASONS = {"reasoning", "reason", "rationale", "explanation", "feedback", "comment"}
+_REPORT = re.compile(
+    r"is_valid|errors?|error_(count|messages?)|warning_count|severity|python_linter_\w+"
+)
 
 
 def _is_grade(value) -> bool:
-    """Judge marks and reasons, or ``is_valid``: {"team": ..., "score": ...} is an answer."""
+    """Only the marks of a judge or the report of a validator: {"team": ..., "score": ...} is an answer."""
     if not isinstance(value, dict) or not value:
         return False
 
     def is_mark(part):
         return isinstance(part, dict) and part.keys() & _MARKS and part.keys() <= _MARKS | _REASONS
 
-    return "is_valid" in value or bool(is_mark(value)) or all(map(is_mark, value.values()))
+    if "is_valid" in value:
+        # Only the JavaScript validator writes "codeframe", beside a "code" and "labels" of its own.
+        return "codeframe" in value or all(k in _REASONS or _REPORT.fullmatch(k) for k in value)
+    return bool(is_mark(value)) or all(map(is_mark, value.values()))
 
 
 def detect_custom_format_heuristic(dataset, skip = ()):

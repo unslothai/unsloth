@@ -294,7 +294,17 @@ def test_a_grade_that_was_not_suggested_changes_nothing():
     assert check_dataset_format(Dataset.from_list([row]))["suggested_mapping"] is None
 
 
-@pytest.mark.parametrize("grade", [_GRADE, {"score": 2}, {"is_valid": False, "error": "x"}])
+@pytest.mark.parametrize(
+    "grade",
+    [
+        _GRADE,
+        {"score": 2},
+        {"is_valid": False, "error": "x"},
+        {"is_valid": True, "error_messages": ""},
+        {"is_valid": True, "python_linter_score": 9.5, "python_linter_messages": []},
+        {"is_valid": True, "error_count": 0, "code": None, "labels": [], "codeframe": None},
+    ],
+)
 def test_a_grade_is_never_the_answer(grade):
     def mapping(**row):
         return check_dataset_format(Dataset.from_list([row]))["suggested_mapping"]
@@ -313,7 +323,12 @@ def test_a_grade_is_never_the_answer(grade):
 
 @pytest.mark.parametrize(
     "answer",
-    [{"team": "A", "score": 3}, {"first": {"name": "x", "rating": 1}, "second": {"name": "y"}}],
+    [
+        {"team": "A", "score": 3},
+        {"first": {"name": "x", "rating": 1}, "second": {"name": "y"}},
+        {"is_valid": True, "normalized_document": {"name": "Alice"}, "errors": []},
+        {"is_valid": True, "code": "print(1)"},
+    ],
 )
 def test_an_answer_with_a_score_in_it_stays_the_answer(answer):
     rows = [{"question": "Who won?", "answer": answer}] * 3
