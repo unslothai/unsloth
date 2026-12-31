@@ -821,7 +821,12 @@ def _forget_forward_without_backward(model):
     """A forward stopped before its backward looks like two forwards for one backward (chunked losses): the plan that
     keeps layers would then stay at the stopped batch's count for good."""
     planner = getattr(model, "_unsloth_auto_skip", None)
-    if isinstance(planner, _AutoCheckpointSkip) and not _inside_training_step():
+    if not isinstance(planner, _AutoCheckpointSkip) or _inside_training_step():
+        return
+    if (
+        planner.sizing is not None
+    ):  # else nothing is planned yet, and its first chunked loss must still be noticed
+        planner.cut_short = not planner.backward_seen
         planner.backward_seen = True
 
 
@@ -14535,6 +14540,7 @@ class _AutoCheckpointSkip:
         self.dynamic = True
         self.planned = 0
         self.backward_seen = False
+        self.cut_short = False
         self.foreign = None
         self.forwards_seen = -1
         self.forward_count = None
@@ -15483,6 +15489,7 @@ class _AutoCheckpointSkip:
     def _fit_to_peak(self):
         """Peaks are never reset, so a peak seen before says nothing new about the last step."""
         s = self.sizing
+        cut_short, self.cut_short = self.cut_short, False
         device = getattr(self, "device", None)
         seen = getattr(self, "peak_seen", None)
         if s is None or device is None or seen is None:
@@ -15501,6 +15508,8 @@ class _AutoCheckpointSkip:
             return
         limit = min(int(total) - other, self._fraction_limit(device, int(total)))
         shortfall = s["margin"] - (limit - peak)
+        if cut_short and shortfall <= 0:
+            return  # a stopped step had not reached its peak: the room it left is not free
         if self._use_peak(-shortfall, new) or not new:
             return
         if shortfall <= 0:

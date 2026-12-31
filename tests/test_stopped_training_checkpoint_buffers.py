@@ -17,6 +17,7 @@ import weakref
 
 import pytest
 import torch
+from torch.utils.checkpoint import checkpoint
 
 import unsloth  # noqa: F401
 from unsloth.models import _utils, rl
@@ -267,21 +268,96 @@ class _Root(torch.autograd.Function):
         return grad, None
 
 
-def test_a_stop_while_torch_compiles_a_layer_frees_the_graph_before_it():
-    def backend(graph, inputs):
-        raise KeyboardInterrupt
+def _stopped_with_graph(run, kept = None):
+    """The error of `run`, and whether the graph before its tensor went. `kept` holds that tensor, like code of the user."""
+    seen = []
 
-    layer, seen = torch.compile(lambda hidden: hidden.sin() * 2, backend = backend), []
-
-    def run():
-        layer(_Root.apply(torch.ones(4, requires_grad = True), seen))
+    def step():
+        hidden = _Root.apply(torch.ones(4, requires_grad = True), seen)
+        if kept is not None:
+            kept.append(hidden)
+        run(hidden)
 
     with pytest.raises(KeyboardInterrupt) as caught:
-        run()
+        step()
     assert seen[0]() is not None
     _release_traceback_locals(caught.value)
     gc.collect()
-    assert seen[0]() is None
+    return seen[0]() is None
+
+
+class _Block(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.linear = torch.nn.Linear(4, 4)
+
+    def forward(self, hidden):
+        return hidden + self.linear(hidden)
+
+
+@pytest.mark.parametrize("held", [False, True])
+@pytest.mark.parametrize("stage", ["trace", "backend", "guards"])
+def test_a_stop_while_torch_compiles_a_layer_frees_the_graph_before_it(monkeypatch, stage, held):
+    from torch._dynamo import guards, output_graph
+
+    torch._dynamo.reset()  # every case compiles the same code
+    stopped = []
+
+    def stop():
+        stopped.append(1)
+        raise KeyboardInterrupt
+
+    def backend(graph, inputs):
+        return graph if stopped or stage != "backend" else stop()
+
+    def stops_at(owner, name, call):
+        real, calls = getattr(owner, name), []
+
+        def counted(*args, **kwargs):
+            calls.append(1)
+            return stop() if len(calls) == call else real(*args, **kwargs)
+
+        monkeypatch.setattr(owner, name, counted)
+
+    if stage == "trace":
+        stops_at(output_graph.SubgraphTracer, "create_graph_input", 1)
+    elif stage == "guards":
+        stops_at(guards.GuardBuilder, "get_guard_manager", 12)
+    block, kept = _Block(), [] if held else None
+    layer = torch.compile(block.forward, backend = backend)
+    assert _stopped_with_graph(layer, kept) is not held
+    assert not held or kept[0].grad_fn is not None
+    # The same layer compiles when it is called again.
+    assert stopped and torch.equal(layer(torch.ones(4)), block(torch.ones(4)))
+
+
+@pytest.mark.parametrize("held", [False, True])
+@pytest.mark.parametrize("reentrant", [False, True])
+@pytest.mark.parametrize(
+    "stop_at", [1, 2, 3]
+)  # in the forward, or while a segment is computed again
+def test_a_stop_in_a_checkpointed_layer_frees_the_graph_before_it(stop_at, reentrant, held):
+    calls = []
+
+    class Layer(torch.nn.Module):
+        def forward(self, hidden):
+            hidden = hidden.sin()
+            calls.append(1)
+            if len(calls) == stop_at:
+                raise KeyboardInterrupt
+            return hidden.exp()
+
+    layer = Layer()
+    layer.register_forward_pre_hook(lambda module, args: None)
+
+    def run(hidden):
+        for _ in range(2):
+            hidden = checkpoint(layer, hidden, use_reentrant = reentrant)
+        hidden.sum().backward()
+
+    kept = [] if held else None
+    assert _stopped_with_graph(run, kept) is not held
+    assert not held or kept[0].grad_fn is not None
 
 
 def test_tensors_in_frames_of_the_user_keep_their_graph():
@@ -294,6 +370,17 @@ def test_tensors_in_frames_of_the_user_keep_their_graph():
         step(dict(hidden = kept))
     _release_traceback_locals(caught.value)
     assert kept.grad_fn is not None
+
+
+def test_an_input_of_a_failed_torch_call_stays_trainable(monkeypatch):
+    """`hidden = embed(x); layer(hidden)` fails on a shape in one cell, and the next cell trains."""
+    monkeypatch.setattr(sys, "last_exc", None, raising = False)
+    kept = torch.ones(4, requires_grad = True) * 2
+    with pytest.raises(RuntimeError) as caught:
+        torch.nn.Linear(3, 3)(kept)
+    monkeypatch.setattr(sys, "last_value", caught.value, raising = False)
+    _utils._unsloth_reset_stray_compile_cache(types.SimpleNamespace(model = types.SimpleNamespace()))
+    assert kept.requires_grad and kept.grad_fn is not None
 
 
 def _keeping_layers():
