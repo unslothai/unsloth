@@ -273,20 +273,25 @@ impl<R: tauri::Runtime> DesktopPaths for tauri::path::PathResolver<R> {
 }
 
 /// The page's storage holds paths too, such as the chosen download folder. The server moves those in the
-/// data folder (`_follow_move` in portable.py), and cannot reach these.
+/// data folder (`_follow_move` in portable.py), and cannot reach these. A path starts an entry, the end of
+/// its name or a JSON string, whose nesting decides how often a backslash is doubled.
 const FOLLOW_MOVE_SCRIPT: &str = r#"
 window.__UNSLOTH_PORTABLE__ = true;
 try {
   const key = "unsloth_portable_root", root = ROOT, was = localStorage.getItem(key);
   if (was && was !== root) {
-    const json = (text) => JSON.stringify(text).slice(1, -1);
-    const plain = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const whole = new RegExp(`^${plain(was)}(?=$|[\\\\/])`);
-    const inside = new RegExp(`"${plain(json(was))}(?=["\\\\/])`, "g");
+    const parts = (path) => path.replace(/[\\/]+$/, "").split(/[\\/]/);
+    const old = parts(was).map((part) => part.replace(/[.*+?^${}()|[\]]/g, "\\$&")).join("[\\\\/]+");
+    const start = new RegExp(`(^|"|::)${old}(?=([\\\\/]+)|"|$)`, was.includes("\\") ? "gi" : "g");
+    const move = (text) => text.replace(start, (found, before, after) =>
+      before + parts(root).join(after ?? found.match(/[\\/]+/)?.[0] ?? "/"));
     for (const name of Object.keys(localStorage)) {
-      const value = localStorage.getItem(name);
-      const moved = value.replace(whole, () => root).replace(inside, () => `"${json(root)}`);
-      if (moved !== value) localStorage.setItem(name, moved);
+      // What the user wrote stays as it is.
+      if (name.startsWith("chat-draft")) continue;
+      const value = localStorage.getItem(name), to = [move(name), move(value)];
+      if (to[0] === name && to[1] === value) continue;
+      localStorage.removeItem(name);
+      localStorage.setItem(...to);
     }
   }
   localStorage.setItem(key, root);

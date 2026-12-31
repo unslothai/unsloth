@@ -15,6 +15,7 @@ function open(stored: Record<string, string>, root: string) {
   const methods = {
     getItem: (key: string) => stored[key] ?? null,
     setItem: (key: string, value: string) => void (stored[key] = value),
+    removeItem: (key: string) => void delete stored[key],
   };
   const localStorage = new Proxy(stored, {
     get: (_, key) => methods[key as keyof typeof methods],
@@ -25,15 +26,22 @@ function open(stored: Record<string, string>, root: string) {
 for (const [was, root, sep] of [
   ["/media/a (1)/unsloth", "/media/b $&/unsloth", "/"],
   ["E:\\unsloth", "F:\\tools\\unsloth", "\\"],
+  ["E:\\", "F:\\tools", "\\"],
 ]) {
   test(`saved paths follow ${was}`, () => {
-    const at = (folder: string) => ({
-      "unsloth.studio.downloadDir": `${folder}${sep}models`,
-      unsloth_pinned_models: JSON.stringify([`${folder}${sep}m.gguf::Q4_K_M`, "unsloth/Qwen3"]),
-      keyed: JSON.stringify({ [`${folder}${sep}m.gguf`]: { ctx: 1 }, exact: folder }),
-    });
+    const at = (folder: string) => {
+      const model = `${folder.replace(/\\$/, "")}${sep}m.gguf`;
+      return {
+        "unsloth.studio.downloadDir": model,
+        unsloth_pinned_models: JSON.stringify([`${model}::Q4_K_M`, "unsloth/Qwen3"]),
+        unsloth_model_configs: JSON.stringify({ [`v2:${JSON.stringify([model, "q4"])}`]: { ctx: 1 } }),
+        [`unsloth_model_reasoning_enabled::${model}`]: "false",
+        slashes: model.replaceAll("\\", "/"),
+      };
+    };
     const other = {
-      longer: `${was}-old${sep}models`,
+      "chat-draft:latest": `${was}${sep}report.txt`,
+      longer: `${was.replace(/\\$/, "")}-old${sep}models`,
       text: JSON.stringify(`see ${was}${sep}models`),
       theme: "dark",
     };
