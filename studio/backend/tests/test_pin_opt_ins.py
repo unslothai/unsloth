@@ -6481,25 +6481,30 @@ def test_other_launches_behind_a_fast_link_stay(tmp_path, linux, monkeypatch, ca
     assert "LLAMA_KV_LEND_KEEP" not in env and argv is None
 
 
-@pytest.mark.parametrize("link", [PCIE_4_X8, 63.0])
 @pytest.mark.parametrize(
-    "kv,ram_mib,grows",
+    "kv,more,grows",
     [
-        ((), 24000, True),
-        ((), 23500, False),
-        (Q8, 21800, True),
-        (Q8, 21300, False),
-        ([x.replace("q8_0", "q5_1") for x in Q8], 64000, False),
+        ((), {}, True),
+        (Q8, {"parked": 2100}, True),
+        ((), {"parked": 3700}, False),
+        (Q8, {"parked": 2000}, False),
+        ((), {"parked": 0, "chats": "1"}, True),
+        ((), {"ram": 56000}, False),
+        ((), {"free": 15300}, False),
+        ((), {"link": PCIE_4_X8}, False),
+        ([x.replace("q8_0", "q5_1") for x in Q8], {}, False),
     ],
 )
-def test_the_longer_context_needs_ram_for_a_saved_chat(
-    tmp_path, linux, monkeypatch, link, kv, ram_mib, grows
+def test_the_longer_context_needs_ram_for_a_waiting_chat(
+    tmp_path, linux, monkeypatch, kv, more, grows
 ):
+    now = {"parked": 5584, "chats": "2", "ram": 56400, "free": 15850, "link": 63.0, **more}
     args = [*_from_ram("1024"), *LEND_16, *kv]
-    env, _ = _lend_16(tmp_path, monkeypatch, args, link_gbps = link)
-    cmd, env = ["llama-server", "-m", "m.gguf", *args], {**ROOM_16, **env}
+    env, _ = _lend_16(tmp_path, monkeypatch, args, link_gbps = now["link"])
+    chats = ["--parallel", now["chats"], "--preempt-ram", str(now["parked"])]
+    cmd, env = ["llama-server", "-m", "m.gguf", *args, *chats], {**ROOM_16, **env}
     fits = functools.partial(
-        lc._qwen4_16gb_may_grow, available_mib = ram_mib, host_peak_bytes = 16000 << 20
+        lc._qwen4_16gb_may_grow, free_mib = (now["free"],), available_mib = now["ram"]
     )
     assert fits(cmd, env) is grows
     assert not fits([*cmd, "-c", "131072"], env) and not fits(cmd, ROOM_16)

@@ -1522,12 +1522,7 @@ def test_8_and_5_bit_kv_keep_the_launch_that_lends_chat_memory(typed_kv, name):
     assert kv == (("q5_1", "q5_1") if name == "q5" else ("q8_0", "q8_0"))
     assert auto[0]["env_added"]["LLAMA_KV_LEND"] == "8192" and "--cpu-moe" in auto[2]
     assert own[0]["env_added"] == auto[0]["env_added"]
-    # Auto has 131,072 tokens there: a context set by hand stays, and q5_1 has no known size.
-    ctx = 65536 if name in ("q8_saved", "q5") else 131072
-    assert int(H.flag(own[2], "-c")) == ctx and H.flag(auto[2], "-c") == "131072"
-    assert sorted(_without_kv(own[2])) == sorted(
-        str(ctx) if arg == "131072" else arg for arg in _without_kv(auto[2])
-    )
+    assert sorted(_without_kv(own[2])) == sorted(_without_kv(auto[2]))
 
 
 @pytest.mark.parametrize("name", ["q8", "q8_saved", "q5"])
@@ -1586,12 +1581,14 @@ def _without_slots(argv):
 def test_one_chat_lends_its_memory_like_two(typed_kv, name):
     (two, _), (one, off) = typed_kv["x16"], typed_kv[name]
     assert H.flag(one[2], "--parallel") == H.flag(off[2], "--parallel") == "1"
-    assert H.flag(one[2], "-c") == H.flag(off[2], "-c") == "65536"
+    ctx = "65536" if name == "one_chat_less_free" else "131072"
+    assert (H.flag(one[2], "-c"), H.flag(off[2], "-c")) == (ctx, "65536")
     assert H.flag(one[2], "--ubatch-size") == "1024" and H.flag(one[2], "--batch-size") is None
     share = "LLAMA_SERVER_PROMPT_SHARE"
     env = {k: v for k, v in two[0]["env_added"].items() if k != share}
     assert one[0]["env_added"] == env and env["LLAMA_KV_LEND"] == "8192"
-    assert _without_slots(one[2]) == _without_slots(two[2])
+    if ctx == "131072":
+        assert _without_slots(one[2]) == _without_slots(two[2])
     assert "LLAMA_KV_LEND" not in off[0]["env_added"]
 
 

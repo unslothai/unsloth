@@ -20924,6 +20924,8 @@ _QWEN4_16GB_LEND_SETS = (
 )
 _QWEN4_16GB_LEND_MIN_CORES = 6
 _QWEN4_16GB_LONG_CTX = 131072
+# The experts, saved prompts and one waiting chat of this length together.
+_QWEN4_16GB_LONG_CTX_RAM_MIB = 55 * 1024
 # Only PCIe 4 x8: on PCIe 5 x8 uploads beat CPU misses (writing 0.90x with them).
 _QWEN4_16GB_LEND_LINK_GBPS = (_PCIE_4_X8_GBPS, 16.0)
 _QWEN4_16GB_LEND_ROOM = (
@@ -21033,23 +21035,27 @@ def _qwen4_16gb_may_grow(
     cmd: Sequence[str],
     env: Mapping[str, str],
     *,
+    free_mib: Optional[Sequence[int]],
     available_mib: int,
-    host_peak_bytes: Optional[int],
 ) -> bool:
     """Whether a launch that lends its K/V cache may have the longer context: unused cells cost no experts."""
     kv = _effective_main_cache_types(cmd, env)[0]
     fixed, per_1024 = _QWEN4_LEND_KV_MIB
     if (
-        _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) != "65536"
+        len(free_mib or ()) != 1
+        or not _KV_LEND_FREE_MIB_16[0] < free_mib[0] <= _KV_LEND_FREE_MIB_16[1]
+        or available_mib < _QWEN4_16GB_LONG_CTX_RAM_MIB
+        or _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) != "65536"
         or _moe_switch(_QWEN4_LONG_CTX_ENV) == "off"
         or kv not in per_1024
-        or not host_peak_bytes
+        or _LLAMA_MOE_CPU_MISS_ENV in env
         or not _qwen4_16gb_lends(cmd, env)
     ):
         return False
-    size = fixed + per_1024[kv] * _QWEN4_16GB_LONG_CTX / 1024
-    # A saved chat of this length took 1.5 times its K/V cache in RAM.
-    return 1.5 * size <= available_mib - host_peak_bytes / 1024**2 - _QWEN4_LEND_RAM_LEFT_MIB
+    # Two chats answer together only where one of them can wait in RAM with this whole context.
+    parked = 1.15 * (fixed + per_1024[kv] * _QWEN4_16GB_LONG_CTX / 1024)
+    room = _int_or_zero(_last_flag_value(cmd, frozenset({"--preempt-ram"})))
+    return _extra_args_n_parallel(cmd, env) == 1 or room >= parked
 
 
 def _qwen4_16gb_lend_argv(
@@ -23364,7 +23370,7 @@ _PIN_OPT_INS = (
             value = str(_KV_LEND_KEEP_CELLS),
             free_mib = free_mib,
             drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
-            sets = (*_QWEN4_16GB_LEND_SETS, *_QWEN4_16GB_LEND_ROOM),
+            sets = (*_QWEN4_16GB_LEND_SETS, *room),
             cuda_sms = frozenset({120}),
             min_link_gbps = _QWEN4_16GB_LEND_LINK_GBPS[0],
             max_link_gbps = _QWEN4_16GB_LEND_LINK_GBPS[1],
@@ -23377,9 +23383,13 @@ _PIN_OPT_INS = (
                 b"LLAMA_MOE_CPU_LIMIT",
             ),
         )
-        for free_mib, when in (
-            (_KV_LEND_FREE_MIB_16, _qwen4_16gb_can_lend),
-            (_FREE_MIB_16_HELD, _qwen4_16gb_can_lend_f16),
+        for free_mib, when, room in (
+            (_KV_LEND_FREE_MIB_16, _qwen4_16gb_can_lend, ()),
+            (
+                _FREE_MIB_16_HELD,
+                _qwen4_16gb_can_lend_f16,
+                _QWEN4_16GB_LEND_ROOM,
+            ),
         )
     ),
     # Timed on an RTX 5070 Ti behind PCIe 5 x16 with f16 (writing 1.12x, prompts 1.10x).
@@ -71692,7 +71702,10 @@ class LlamaCppBackend:
                         + _CTX_HALVE_MAX
                         + bool(_cuda_fit_raise_mib or self._amd_others_fit_mib)
                         + int(
-                            _plain_window or bool(_long_ctx) or _may_lend_one_chat or _may_grow_card16
+                            _plain_window
+                            or bool(_long_ctx)
+                            or _may_lend_one_chat
+                            or _may_grow_card16
                         )
                     ):
                         if _as_auto_trial and (label or _spawn_attempt):
@@ -72925,8 +72938,8 @@ class LlamaCppBackend:
                             and _qwen4_16gb_may_grow(
                                 _spawn_argv,
                                 _pin_oi_env,
+                                free_mib = self._card_class_free_mib(),
                                 available_mib = self._host_ram_budget_mib() or 0,
-                                host_peak_bytes = self._host_peak_estimate_bytes,
                             )
                         ):
                             if not _grow_plain:
