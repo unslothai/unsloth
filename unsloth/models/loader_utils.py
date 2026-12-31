@@ -8512,9 +8512,52 @@ def _release_traceback_locals(error):
     seen = set()
     while error is not None and id(error) not in seen:
         seen.add(id(error))
-        # The frame we are running in cannot be cleared; clear_frames skips it for us.
-        _traceback.clear_frames(error.__traceback__)
+        for frame, _ in _traceback.walk_tb(error.__traceback__):
+            cells, copy = _compiler_leftovers(frame)
+            try:
+                frame.clear()
+            except RuntimeError:
+                continue
+            _empty_cells(cells)
+            copy.clear()
+            _release_what_clear_leaves(frame)
         error = error.__cause__ or error.__context__
+
+
+def _compiler_leftovers(frame):
+    """The closure cells and `locals` copy that a stopped torch.compile leaves holding the layer's input; the tensor itself stays."""
+    if not str(frame.f_globals.get("__name__", "")).startswith("torch._dynamo."):
+        return [], {}
+    held, code = frame.f_locals, frame.f_code
+    values = {id(value) for value in held.values()}
+    cells = [
+        c for c in gc.get_referents(frame) if type(c) is types.CellType and id(c) not in values
+    ]
+    copy = held.get("locals") if code.co_name == "_compile" else None
+    # The enclosing functions' cells come last, and torch may call those again.
+    return cells[: len(code.co_cellvars)], copy if type(copy) is dict else {}
+
+
+def _empty_cells(cells):
+    for cell in cells:
+        try:
+            del cell.cell_contents
+        except ValueError:
+            pass
+
+
+def _release_what_clear_leaves(frame):
+    """frame.clear() keeps closures, where torch's hooked modules and checkpoint segments hold the graph; up to Python 3.12 also the locals copy."""
+    frame.f_locals  # reading it again replaces that copy
+    for function in gc.get_referents(frame):
+        if not isinstance(function, types.FunctionType):
+            continue
+        # Only torch's per-call closures: a closure of the user may be called again.
+        name = function.__qualname__
+        if name == "Module._call_impl.<locals>.inner" or (
+            "<locals>" in name and function.__module__ == "torch.utils.checkpoint"
+        ):
+            _empty_cells(function.__closure__ or ())
 
 
 def _note_offline_retry(error, retry_error):
