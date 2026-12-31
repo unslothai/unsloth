@@ -608,10 +608,15 @@ def test_viewer_edits_keep_the_model_input_separately_only_outside_temporary_cha
     assert not (tmp_path / image_sources.SOURCES_DIR).exists()
     kept = routes._record_image_sources(request)
     assert kept["viewer_marked"]
-    assert image_sources.path_for(tmp_path, kept["marks"]["key"]).read_bytes() == b"\x89PNG\r\n\x1a\np"
+    assert (
+        image_sources.path_for(tmp_path, kept["marks"]["key"]).read_bytes() == b"\x89PNG\r\n\x1a\np"
+    )
     if gallery_id:
         assert kept["init"] == {"id": gallery_id}
     else:
-        assert image_sources.path_for(tmp_path, kept["init"]["key"]).read_bytes() == b"\x89PNG\r\n\x1a\n"
+        assert (
+            image_sources.path_for(tmp_path, kept["init"]["key"]).read_bytes()
+            == b"\x89PNG\r\n\x1a\n"
+        )
     image_sources.release(tmp_path, image_sources.keys_of(kept), [])
     assert not list((tmp_path / image_sources.SOURCES_DIR).iterdir())
