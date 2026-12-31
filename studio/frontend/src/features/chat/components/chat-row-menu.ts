@@ -7,7 +7,7 @@ import { toast } from "@/lib/toast";
 import {
   CONVERSATION_MARKDOWN_FORMAT,
   CONVERSATION_MARKDOWN_LABEL,
-} from "../utils/conversation-markdown";
+} from "../utils/conversation-markdown-format";
 import {
   CONVERSATION_HTML_FORMAT,
   CONVERSATION_HTML_LABEL,

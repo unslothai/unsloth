@@ -348,7 +348,11 @@ Q4 = "/models/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
 FIXED = b"LLAMA_KV_LEND\0%s: KV lend: a MoE cache of %.2f MiB leaves only\0"
 
 
-def test_iq3_keeps_its_expert_cache_while_the_kv_cache_grows(tmp_path):
+@pytest.mark.parametrize("system", ["linux", "win32"])
+def test_iq3_keeps_its_expert_cache_while_the_kv_cache_grows(tmp_path, monkeypatch, system):
+    monkeypatch.setattr(sys, "platform", system)
+    monkeypatch.delenv("UNSLOTH_QWEN4_LONG_CONTEXT_Q8", raising = False)
+
     def keep(
         ctx = 131072,
         spec = MTP,
@@ -362,19 +366,24 @@ def test_iq3_keeps_its_expert_cache_while_the_kv_cache_grows(tmp_path):
         cmd = _cmd(ctx, *spec, *more, "-m", f"/m/Qwen4-35B-A3B-{quant}-00001-of-00002.gguf")
         return lc._qwen4_keep_env(cmd, env, tmp_path)
 
-    assert keep() == {
+    kept = {
         "LLAMA_SHARE_COMPUTE_BUFFERS": "0",
         "LLAMA_KV_LEND_KEEP": "2",
         "LLAMA_KV_LEND_SHRINK": "1",
         "LLAMA_KV_LEND_SHRINK_FIRST": "1",
         "LLAMA_KV_LEND_STEP": "8192",
     }
+    assert keep() == kept
     assert not keep(body = b"MoE cache kept (LLAMA_KV_LEND_KEEP)")
     assert not keep(quant = "UD-Q4_K_XL") and not keep(ctx = 98304) and not keep(body = b"")
     assert not keep(spec = ("--spec-type", "none")) and not keep(more = ("--ubatch-size", "1024"))
-    assert not keep(more = ("--ubatch-size", "1536", "--cache-type-k", "q8_0"))
     assert not keep(env = {"LLAMA_KV_LEND_KEEP": "0"})
     assert not keep(env = {"LLAMA_KV_LEND_STEP": "4096"})
+    # Windows also keeps it with a chosen q8_0 cache (#28448).
+    q8 = ("--ubatch-size", "1536", "--cache-type-k", "q8_0")
+    assert keep(more = q8) == (kept if system == "win32" else {})
+    monkeypatch.setenv("UNSLOTH_QWEN4_LONG_CONTEXT_Q8", "0")
+    assert keep(more = q8) == {}
 
 
 def test_q4_leaves_room_beside_its_prompt_groups(tmp_path, monkeypatch):
@@ -555,8 +564,8 @@ def test_windows_grows_only_the_launches_timed_on_a_12gb_card(tmp_path):
         "w30_least": {**W12_30, "free_mib": 10600},
     }
     keep = {
-        "full": {**W12, "free_mib": 10599},
-        "w40_full": {**W12_40, "free_mib": 10599},
+        "full": {**W12, "free_mib": 10499},
+        "w40_full": {**W12_40, "free_mib": 10499},
         "x4": {**W12, "width": 4},
         "picked": {**W12, "ctx": 65536},
         "slots": {**W12, "n_parallel": 2},
@@ -641,7 +650,7 @@ def test_a_chosen_8_bit_cache_keeps_autos_context_on_windows(tmp_path):
         for card, have in (("w30", {**W12_30, "free_mib": 10600}), ("w50", W12))
         for how, asked in q8.items()
     }
-    profiles["least"] = {**W12_30, "free_mib": 10599, "kv": "q8_0"}
+    profiles["least"] = {**W12_30, "free_mib": 10499, "kv": "q8_0"}
     cells = [cell + name for name in profiles]
     release = {"LAUNCH_PLAN_RELEASE": "1"}
     on, off = H.plan_variants(
@@ -699,6 +708,11 @@ def test_a_32gb_windows_pc_gets_the_prompt_switches_without_the_longer_context(t
     for cell in on:
         argv, was = on[cell][2], off[cell][2]
         new = dict(on[cell][0]["env_added"].items() - off[cell][0]["env_added"].items())
+        if cell in (q4 + "own", q4 + "target"):
+            # The model file stays mapped here, and an RTX 50 reads long prompts faster from it too.
+            chain = {"LLAMA_MOE_PROMPT_CHAIN": "1", "LLAMA_MOE_PROMPT_CHAIN_MAPPED": "1"}
+            assert (argv, new) == (was, chain), cell
+            continue
         if cell not in (iq3 + "w50", iq3 + "own", iq3 + "own_batch"):
             assert (argv, new) == (was, {}), cell
             if cell == iq3 + "saved_batch":

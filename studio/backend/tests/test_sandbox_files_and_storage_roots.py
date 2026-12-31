@@ -1669,6 +1669,7 @@ def test_a_user_file_named_like_scratch_is_kept(tmp_path, monkeypatch):
     assert (workdir / "studio_exec_ab12cd.py").is_file()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason = "Windows has no POSIX permissions")
 def test_an_existing_sandbox_override_keeps_its_permissions(tmp_path, monkeypatch):
     """UNSLOTH_STUDIO_SANDBOX_HOME can name a shared directory, which 0o700 would cut off from others."""
     shared = tmp_path / "shared"
@@ -1684,6 +1685,7 @@ def test_an_existing_sandbox_override_keeps_its_permissions(tmp_path, monkeypatc
     assert (workdir.stat().st_mode & 0o777) == 0o700
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason = "Windows has no POSIX permissions")
 def test_a_sandbox_root_studio_creates_is_still_locked_down(tmp_path, monkeypatch):
     monkeypatch.setenv("UNSLOTH_STUDIO_SANDBOX_HOME", str(tmp_path / "fresh"))
 
@@ -5741,6 +5743,7 @@ def test_a_project_recreated_under_the_same_id_keeps_its_workspace(tmp_path, mon
     assert tools.list_orphaned_projects() == [], "a live project was recorded as orphaned"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason = "Windows does not remove an open file")
 def test_a_download_serves_the_file_it_checked(tmp_path, monkeypatch):
     asyncio, inference = _shared_setup_15(monkeypatch, tmp_path)
 
@@ -5923,7 +5926,7 @@ def test_the_download_route_still_answers_legacy_head_requests(tmp_path, monkeyp
 
     sandbox = tmp_path / "sandbox"
     sandbox.mkdir()
-    (sandbox / "report.csv").write_text("a,b\n", encoding = "utf-8")
+    (sandbox / "report.csv").write_bytes(b"a,b\n")
     _shared_setup_12(inference, monkeypatch, sandbox)
 
     class _Head:
@@ -6667,6 +6670,7 @@ def test_only_the_installation_owner_opens_or_reveals_files_on_the_host(tmp_path
     assert launched == []
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason = "Windows does not remove an open file")
 def test_a_file_swapped_for_a_link_after_the_check_opens_what_was_checked(tmp_path, monkeypatch):
     from utils.paths import path_utils
 

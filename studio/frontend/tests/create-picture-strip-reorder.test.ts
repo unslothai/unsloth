@@ -73,6 +73,6 @@ test("a move in the strip keeps the picture on the stage, not the new first one"
   assert.ok(!page.includes("setOlderVersion(selected)"));
   assert.match(
     page,
-    /onReorder=\{\(\) => \{[\s\S]{0,200}if \(selected && selected\.id !== selectedId\) \{\s*galleryCache\.selectedId = selected\.id;\s*setSelectedId\(selected\.id\);/,
+    /onReorder=\{\(\) => \{[\s\S]{0,200}if \(!stageUpload && selected && selected\.id !== selectedId\) \{\s*galleryCache\.selectedId = selected\.id;\s*setSelectedId\(selected\.id\);/,
   );
 });

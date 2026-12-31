@@ -1884,8 +1884,10 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           // That run sent no list, so its switches chose the layers.
           const switchesPickLayers =
             hyperparameters.targetModules === undefined &&
-            typeof config.finetune_audio_layers === "boolean" &&
-            selections.trainingMethod !== "cpt";
+            (typeof config.finetune_audio_layers === "boolean" ||
+              config.is_dataset_image === true) &&
+            (selections.trainingMethod === "lora" ||
+              selections.trainingMethod === "qlora");
           setUserEdit({
             ...hyperparameters,
             ...(switchesPickLayers ? { targetModules: ["all-linear"] } : {}),

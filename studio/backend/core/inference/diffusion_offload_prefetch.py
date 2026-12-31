@@ -667,6 +667,34 @@ def _pin_or_pageable(src: Any) -> Any:
         return src
 
 
+def _staged_leaves(src: Any) -> tuple[list, int]:
+    """(leaves that cross the staging slots, bytes of the others that get a page-locked copy of their own)."""
+    from .diffusion_memory import _gguf_parameter
+    from .diffusion_staging_slots import takes
+
+    leaves = [x.as_tensor() if _gguf_parameter(x) else x for x in _plain_leaves(src)]
+    through = [x for x in leaves if takes(x)]
+    rest = sum(x.numel() * x.element_size() for x in leaves if not takes(x) and not x.is_pinned())
+    return through, rest
+
+
+def _staged_to_device(src: Any, device: Any, upload: Any) -> Any:
+    """``_to_device`` for a source in ordinary RAM; ``upload`` copies the plain leaves the slots take."""
+    from .diffusion_memory import _gguf_parameter
+    from .diffusion_staging_slots import takes
+
+    if _inner(src):
+        names, ctx = src.__tensor_flatten__()
+        inner = {n: _staged_to_device(getattr(src, n), device, upload) for n in names}
+        made = type(src).__tensor_unflatten__(inner, ctx, src.size(), src.stride())
+        return _to_device(made, device)
+    if _gguf_parameter(src) and takes(src.as_tensor()):
+        return type(src)(upload(src.as_tensor()), quant_type = src.quant_type)
+    if takes(src):
+        return upload(src)
+    return _to_device(_pin_or_pageable(src), device)
+
+
 def _group_nbytes(group: Any) -> int:
     from .diffusion_memory import _storage_nbytes
 
@@ -793,9 +821,18 @@ class GroupPrefetcher:
         tensors = _group_tensors(group)
         pinned = [cpu[t].is_pinned() for t in tensors]
         staged = 0
+        slots = None
+        through = [False] * len(tensors)
         if not all(pinned) and not getattr(self, "capturing", False):
             from .diffusion_memory import _storage_nbytes
-            staged = sum(sum(_storage_nbytes(cpu[t])) for t, p in zip(tensors, pinned) if not p)
+
+            slots = self._staging_slots() if where is None else None
+            for i, t in enumerate(tensors):
+                if pinned[i]:
+                    continue
+                leaves, rest = _staged_leaves(cpu[t]) if slots is not None else ([], 0)
+                through[i] = bool(leaves)
+                staged += rest if through[i] else sum(_storage_nbytes(cpu[t]))
             self._bound_staging(staged)
         # compiled blocks guard on dispatch keys: inference-mode copies would recompile every block (FLUX.1)
         touched = 0
@@ -805,6 +842,16 @@ class GroupPrefetcher:
                 buffers = self._views_for(group, where) if where is not None else None
                 for i, t in enumerate(tensors):
                     src = cpu[t]
+                    if through[i]:
+                        buf = _staged_to_device(
+                            src,
+                            self.device,
+                            lambda leaf: slots.upload(leaf, self.device, stream, self.window),
+                        )
+                        touched = i + 1
+                        _point_at(t, buf, is_torchao(t), swap)
+                        del buf
+                        continue
                     if not pinned[i]:
                         if getattr(self, "capturing", False):
                             raise RuntimeError("a streamed group's host copy is not pinned")
@@ -844,6 +891,15 @@ class GroupPrefetcher:
             self.peak_staged_bytes = max(getattr(self, "peak_staged_bytes", 0), self.staged_bytes)
         self.stats["copies"] += 1
         return True
+
+    def _staging_slots(self) -> Any:
+        from .diffusion_staging_slots import shared_slots, staging_slots_enabled
+
+        if not staging_slots_enabled():
+            return None
+        if self.__dict__.get("slots") is None:
+            self.slots = shared_slots()
+        return self.slots
 
     def _staging(self) -> deque:
         if "staged" not in self.__dict__:
