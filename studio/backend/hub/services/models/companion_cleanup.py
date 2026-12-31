@@ -64,7 +64,6 @@ def _account_scans() -> list:
 
 
 def _running_downloads() -> list:
-    """The models that are being downloaded, as the scan will show them."""
     repos = []
     for ref in download_registry.get_models_registry().active_job_refs():
         meta = ref.metadata
@@ -86,11 +85,9 @@ def _running_downloads() -> list:
 
 
 def _stopped_downloads(scans) -> list:
-    """Models with an unfinished file, which a user can resume."""
     from hub.utils.hf_cache_state import repo_cache_dir_has_incomplete_blobs
 
     known = companion_assets.known_companion_base_ids()
-    # The name of an unfinished file is not on disk, so it counts as both formats.
     names = ("model.gguf", "transformer/model.safetensors")
     files = [SimpleNamespace(file_name = name, file_path = name) for name in names]
     return [
@@ -192,7 +189,6 @@ def _remaining_main_gguf_variants(
         for snap, _blob, name in _repo_file_matches(repo_info, lambda name: name in package_files)
         if name not in protected
     }
-    # The text encoder of MiniMax-H3 is a GGUF too.
     parts = companion_assets.hosted_supporting_names(str(repo_info.repo_id))
     # deletion keys keep sibling builds with the same quant distinct
     return {

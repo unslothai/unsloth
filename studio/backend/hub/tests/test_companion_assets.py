@@ -1318,7 +1318,6 @@ _LTX23_PARTS = [
     "vae/ltx-2.3-22b-dev_video_vae.safetensors",
     "vae/ltx-2.3-22b-distilled_audio_vae.safetensors",
 ]
-# Repository, its parts, a model file that reads them.
 NATIVE_PARTS = {
     "h3": (H3_GGUF, [H3_QWEN, H3_VAE[0], H3_AUDIO[0]], "minimax_h3_fl2va_pruned-UD-Q3_K_XL.gguf"),
     "h3-q2": (H3_GGUF, [H3_QWEN.replace("Q4", "Q2")], "minimax_h3_ref2va_pruned-Q2_K.gguf"),
@@ -1356,7 +1355,6 @@ def test_parts_of_a_deleted_video_gguf_are_offered(monkeypatch, case):
     left, model = _parts(case)
     _install(monkeypatch, left)
     assert _offered() == {left.repo_id: 100 * len(NATIVE_PARTS[case][1])}
-    # The model itself, or a file nobody knows, in any revision.
     for name in (model, "unknown.gguf", "other/file.pt"):
         left.revisions[1:] = _repo(left.repo_id, [(name, 9)]).revisions
         assert _offered() == {}, name

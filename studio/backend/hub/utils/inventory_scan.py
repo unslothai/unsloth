@@ -1498,7 +1498,6 @@ def snapshot_is_encoder_companion(
         hosted = hosted_supporting_names(repo_id)
         if not hosted or snapshot_has_pipeline_index(snapshot):
             return False
-        # Its row names the file that is missing.
         if holds_one_file_model(repo_id):
             return False
         if _repo_has_a_dangling_ref(repo_cache_dir):

@@ -198,10 +198,8 @@ _HOSTED_PIPELINE_ENCODER = "pipeline_encoder"
 # Read by a GGUF, and by the others while the released VAE is not on disk.
 _HOSTED_SPARE_VAE = "spare_vae"
 _HOSTED_GGUF_VAE = "gguf_vae"
-# Parts that lie in the repository of a GGUF, or in one that only GGUFs of the family read.
 _NATIVE_PART = "native_part"
 _LTX23_PART = "ltx23_part"
-# One family with LTX-2.0, which brings its own parts.
 _LTX23 = ("video", "ltx-2.3")
 
 
@@ -372,7 +370,6 @@ def _native_video_parts(fam) -> set[tuple[str, str]]:
         for pick in ("dev-Q8_0", "distilled-Q8_0", "dev-Q2_K")
         for item in native_files(fam, own, f"high_noise-{pick}.gguf")
         if not item.role.endswith("diffusion_model")
-        # The encoder of LTX-2.3 is a chat model.
         and (item.role != "llm" or item.repo == own)
         and not Path(item.repo).is_absolute()
     }
@@ -501,7 +498,6 @@ def repo_holds_denoiser(repo, *, folders: bool = True) -> bool:
     for name in names:
         if "/" in name or not name.lower().endswith(_WEIGHT_SUFFIXES):
             continue
-        # A pre-cast text encoder or a VAE at the repo root is a companion, not a checkpoint.
         if name.lower() in encoder_casts or name.lower() in vaes:
             continue
         if _detect_family(repo_id, name) is not None:
@@ -510,7 +506,6 @@ def repo_holds_denoiser(repo, *, folders: bool = True) -> bool:
 
 
 def leftover_is_needed(repo, copies: Iterable) -> bool:
-    """Whether a copy without a model still serves its own repository."""
     from hub.utils.hf_cache_state import repo_cache_dir_has_incomplete_blobs
 
     copies = list(copies)
@@ -523,7 +518,6 @@ def leftover_is_needed(repo, copies: Iterable) -> bool:
     own = parts(repo)
     if not own:
         return False
-    # The unfinished file is the model itself.
     if _normalise(repo_id) in _video_gguf_repos() and any(
         repo_cache_dir_has_incomplete_blobs(Path(copy.repo_path)) for copy in copies
     ):
