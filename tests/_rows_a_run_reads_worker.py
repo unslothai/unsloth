@@ -1,0 +1,503 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""Builds each SFTTrainer twice, with every row prepared and with those of the run, and compares what they give."""
+
+import copy
+import multiprocessing
+import pickle
+import sys
+from pathlib import Path
+
+import pytest
+import torch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _zoo_aggressive_cuda_spoof as _spoof  # noqa: E402
+
+# The generated trainers are what a card uses.
+_spoof.apply()
+import unsloth  # noqa: E402, F401, I001 -- before trl, which it patches
+
+ROWS, STEPS, BATCH, ACCUMULATION = 3000, 3, 2, 2
+PARTS = dict(instruction_part = "### Question:\n", response_part = "\n\n### Answer:\n")
+_loaded = {}
+
+
+def _model():
+    from peft import LoraConfig, get_peft_model
+    from transformers import AutoTokenizer, LlamaConfig, LlamaForCausalLM
+
+    if not _loaded:
+        _loaded["tokenizer"] = AutoTokenizer.from_pretrained(
+            "hf-internal-testing/tiny-random-LlamaForCausalLM"
+        )
+    torch.manual_seed(1)
+    sizes = dict(hidden_size = 16, intermediate_size = 16, num_hidden_layers = 1, num_attention_heads = 2)
+    model = LlamaForCausalLM(
+        LlamaConfig(vocab_size = len(_loaded["tokenizer"]), num_key_value_heads = 2, **sizes)
+    )
+    model.max_seq_length = 80
+    return get_peft_model(model, LoraConfig(r = 2, target_modules = ["q_proj"])), _loaded["tokenizer"]
+
+
+def _text(i, answered = True):
+    return (
+        f"### Question:\nwhat is {i} plus {i % 7}?"
+        + f"\n\n### Answer:\nit is {i + i % 7}, which is all there is to say about these numbers for as long as they stay the same."
+        * answered
+    )
+
+
+def _dataset(unanswered = (), rows = ROWS):
+    from datasets import Dataset
+    return Dataset.from_dict(
+        {
+            "text": [_text(i, i not in unanswered) for i in range(rows)],
+            "source": ["made up"] * rows,
+        }
+    )
+
+
+def _trainer(
+    monkeypatch,
+    path,
+    every_row,
+    dataset = None,
+    mask = True,
+    eval_dataset = None,
+    trainer = {},
+    **options,
+):
+    from trl import SFTConfig, SFTTrainer
+
+    from unsloth.chat_templates import train_on_responses_only
+
+    monkeypatch.setenv("UNSLOTH_PREPARE_ALL_ROWS", "1" if every_row else "0")
+    model, tokenizer = _model()
+    options = {"max_steps": STEPS, "dataset_text_field": "text", "save_strategy": "no", **options}
+    options = dict(
+        output_dir = str(path),
+        per_device_train_batch_size = BATCH,
+        gradient_accumulation_steps = ACCUMULATION,
+        logging_steps = 1,
+        report_to = "none",
+        optim = "sgd",
+        learning_rate = 0.1,
+        use_cpu = True,
+        bf16 = False,
+        fp16 = False,
+        **options,
+    )
+    made = SFTTrainer(
+        model = model,
+        processing_class = tokenizer,
+        train_dataset = _dataset() if dataset is None else dataset,
+        eval_dataset = eval_dataset,
+        args = SFTConfig(**options),
+        **trainer,
+    )
+    return train_on_responses_only(made, **PARTS) if mask else made
+
+
+def _both(monkeypatch, tmp_path, **options):
+    return [
+        _trainer(monkeypatch, tmp_path / str(every_row), every_row, **options)
+        for every_row in (False, True)
+    ]
+
+
+def _kind(trainer):
+    return type(trainer.train_dataset).__name__
+
+
+def _batches(trainer, count = STEPS * ACCUMULATION):
+    batches = iter(trainer.get_train_dataloader())
+    return [next(batches) for _ in range(count)]
+
+
+def _same(ours, theirs):
+    assert len(ours) == len(theirs)
+    for a, b in zip(ours, theirs):
+        assert a.keys() == b.keys()
+        for name in a:
+            assert (
+                torch.equal(a[name], b[name]) if torch.is_tensor(a[name]) else a[name] == b[name]
+            ), name
+    return True
+
+
+def _losses(trainer):
+    return [entry["loss"] for entry in trainer.state.log_history if "loss" in entry]
+
+
+@pytest.mark.parametrize("mask", [True, False])
+@pytest.mark.parametrize(
+    "options", [{}, {"dataloader_num_workers": 2}, {"max_length": 40}], ids = str
+)
+def test_same_rows_and_losses(monkeypatch, tmp_path, capsys, mask, options):
+    if "dataloader_num_workers" in options and multiprocessing.get_start_method() != "fork":
+        pytest.skip(
+            "the padding-free collator cannot be sent to a spawned worker, with or without this"
+        )
+    ours, theirs = _both(monkeypatch, tmp_path, mask = mask, **options)
+    assert (_kind(ours), _kind(theirs)) == ("RowsOnRequest", "Dataset")
+    assert ours.train_dataset[5] == theirs.train_dataset[5]
+    assert ours.train_dataset.column_names == theirs.train_dataset.column_names
+    assert ours.train_dataset.features == theirs.train_dataset.features
+    if mask:
+        assert set(ours.train_dataset[5]["labels"]) > {-100}
+    capsys.readouterr()
+    assert _same(_batches(ours), _batches(theirs))
+    said = capsys.readouterr().out
+    assert said.count("Unsloth: Prepared ") == 1 and "of the 3,000 rows" in said
+    for _ in range(2):
+        ours.train()
+        theirs.train()
+        assert _losses(ours) == _losses(theirs) != []
+        assert _kind(ours) == "RowsOnRequest"
+
+
+def test_the_rest_of_a_dataset(monkeypatch, tmp_path):
+    lost = {700, 2999}
+    ours, theirs = _both(monkeypatch, tmp_path, dataset = _dataset(lost))
+    whole = theirs.train_dataset
+    assert len(whole) == ROWS - len(lost)
+    uses = [
+        lambda d: len(d),
+        lambda d: d.num_rows,
+        lambda d: d.shape,
+        lambda d: repr(d),
+        lambda d: d[-1],
+        lambda d: d[699:702]["labels"],
+        lambda d: d[[3, 1, 2]],
+        lambda d: d[1500],
+        lambda d: list(d["input_ids"]),
+        lambda d: list(d),
+        lambda d: d.format,
+        lambda d: d.select(range(3))[:],
+        lambda d: d.filter(lambda row: len(row["input_ids"]) % 2)[:],
+        lambda d: d.map(lambda row: {"size": len(row["input_ids"])})[:],
+        lambda d: d.remove_columns("labels")[:],
+        lambda d: d.with_format("torch")[0]["labels"].tolist(),
+        lambda d: d.train_test_split(10, seed = 1)["test"][:],
+        lambda d: pickle.loads(pickle.dumps(d))[:],
+        lambda d: copy.deepcopy(d)[:],
+        lambda d: d.to_list(),
+    ]
+    first = ours.train_dataset
+    for use in uses:
+        ours.train_dataset = type(first)(first._preparation, first._first)
+        assert use(ours.train_dataset) == use(whole)
+    ours.train_dataset.set_format("torch")
+    assert ours.train_dataset[2]["labels"].tolist() == whole[2]["labels"]
+
+
+def test_iterating_reads_the_first_rows_only(monkeypatch, tmp_path):
+    ours, theirs = _both(monkeypatch, tmp_path)
+    for i, (a, b) in enumerate(zip(ours.train_dataset, theirs.train_dataset)):
+        assert a == b
+        if i == 1000:
+            assert _kind(ours) == "RowsOnRequest"
+            break
+    assert _kind(ours) == "RowsOnRequest"
+
+
+def _with_long_questions(rows):
+    from datasets import Dataset
+
+    texts = [_text(i) for i in range(ROWS)]
+    for i in rows:
+        texts[i] = texts[i].replace("what", "please " * 90 + "what")
+    # A few long ones that still fit.
+    for i in range(150, ROWS, 90):
+        texts[i] = texts[i].replace("what", "unbelievably " * 6 + "what")
+    return Dataset.from_dict({"text": texts})
+
+
+@pytest.mark.parametrize("kind", ["no answer", "cut before the answer", "picked rows"])
+def test_the_text_tells_which_rows_are_dropped(monkeypatch, tmp_path, capsys, kind):
+    lost = range(200, ROWS, 9)
+    rows = _dataset(lost) if kind == "no answer" else _with_long_questions(lost)
+    if kind == "picked rows":
+        rows = rows.select([*range(150), *range(ROWS - 1, 149, -1)])
+    ours, theirs = _both(monkeypatch, tmp_path, dataset = rows)
+    capsys.readouterr()
+    assert _same(_batches(ours, 40), _batches(theirs, 40))
+    assert f"Left out {len(lost)} without an answer" in capsys.readouterr().out
+    assert _kind(ours) == "RowsOnRequest"
+    ours.train()
+    theirs.train()
+    assert _losses(ours) == _losses(theirs) != []
+    assert len(ours.train_dataset) == len(theirs.train_dataset) == ROWS - len(lost)
+
+
+@pytest.mark.parametrize("kind", ["many", "the text does not tell"])
+def test_all_rows_are_prepared_if_that_is_needed(monkeypatch, tmp_path, kind):
+    if kind == "many":
+        rows = _dataset(range(200, ROWS, 3))
+    else:
+        rows = _dataset().map(
+            lambda row, i: {
+                "text": row["text"].replace("\n\n### Answer:\n", " ### Answer:")
+                if i > 200 and i % 3 == 0
+                else row["text"]
+            },
+            with_indices = True,
+        )
+    ours, theirs = _both(monkeypatch, tmp_path, dataset = rows)
+    assert _kind(ours) == "RowsOnRequest"
+    assert _same(_batches(ours), _batches(theirs))
+    assert _kind(ours) == "Dataset" and len(ours.train_dataset) < ROWS - 900
+
+
+def test_masking_after_the_loader_was_used(monkeypatch, tmp_path):
+    from unsloth.chat_templates import train_on_responses_only
+
+    ours, theirs = _both(monkeypatch, tmp_path, dataset = _dataset(range(200, ROWS, 9)), mask = False)
+    assert _same(_batches(ours), _batches(theirs))
+    monkeypatch.setenv("UNSLOTH_PREPARE_ALL_ROWS", "0")
+    ours, theirs = (train_on_responses_only(trainer, **PARTS) for trainer in (ours, theirs))
+    assert _kind(ours) == "RowsOnRequest"
+    assert _same(_batches(ours), _batches(theirs))
+
+
+def test_a_dropped_row_at_the_start_prepares_all_of_them(monkeypatch, tmp_path):
+    ours, theirs = _both(monkeypatch, tmp_path, dataset = _dataset([7]))
+    assert _kind(ours) == "Dataset"
+    assert ours.train_dataset[:] == theirs.train_dataset[:]
+
+
+def test_eval_rows_are_masked_too(monkeypatch, tmp_path):
+    for eval_dataset in (_dataset(rows = 20), {"train": _dataset(rows = 20), "b": _dataset(rows = 5)}):
+        ours, theirs = _both(monkeypatch, tmp_path, eval_dataset = eval_dataset)
+        assert _kind(ours) == "RowsOnRequest"
+        a, b = ours.eval_dataset, theirs.eval_dataset
+        if isinstance(eval_dataset, dict):
+            assert all(a[name][:] == b[name][:] for name in eval_dataset)
+        else:
+            assert a[:] == b[:] and "labels" in a.column_names
+
+
+def test_max_steps_changed_after_construction(monkeypatch, tmp_path):
+    ours, theirs = _both(monkeypatch, tmp_path)
+    for steps, kind in ((5, "RowsOnRequest"), (200, "Dataset")):
+        ours.args.max_steps = theirs.args.max_steps = steps
+        assert _same(_batches(ours, steps * ACCUMULATION), _batches(theirs, steps * ACCUMULATION))
+        assert _kind(ours) == kind
+
+
+def test_reading_past_the_run(monkeypatch, tmp_path):
+    ours, theirs = _both(monkeypatch, tmp_path)
+    assert _same(_batches(ours, 200), _batches(theirs, 200))
+    assert _kind(ours) == "RowsOnRequest"
+
+
+def test_a_spawned_worker_gets_the_rows_only(monkeypatch, tmp_path):
+    ours, theirs = _both(monkeypatch, tmp_path)
+    rows = ours.get_train_dataloader().dataset
+    order = ours.train_dataset._preparation.run.order[:8].tolist()
+    sent = pickle.loads(pickle.dumps(rows))
+    assert len(sent) == len(rows) == ROWS
+    assert (
+        sent.__getitems__(order)
+        == rows.__getitems__(order)
+        == [theirs.train_dataset[i] for i in order]
+    )
+    assert type(ours.train_dataset).__name__ == "RowsOnRequest"
+    with pytest.raises(IndexError, match = "UNSLOTH_PREPARE_ALL_ROWS"):
+        sent[int(ours.train_dataset._preparation.run.order[-1])]
+
+
+def test_resume_reads_the_same_rows(monkeypatch, tmp_path):
+    import peft
+    from transformers import Trainer
+
+    # The pretended card holds no weights and has no random state to save.
+    monkeypatch.setattr(peft.peft_model, "infer_device", lambda: "cpu")
+    monkeypatch.setattr(peft.utils.save_and_load, "infer_device", lambda: "cpu")
+    monkeypatch.setattr(Trainer, "_save_rng_state", lambda *_: None)
+    monkeypatch.setattr(Trainer, "_load_rng_state", lambda *_: None)
+    seen = []
+    for every_row in (False, True):
+        for resume in (None, True):
+            trainer = _trainer(
+                monkeypatch,
+                tmp_path / str(every_row),
+                every_row,
+                save_strategy = "steps",
+                save_steps = 2,
+                max_steps = 4,
+            )
+            collate, read = trainer.data_collator, []
+            trainer.data_collator = lambda rows, collate = collate, read = read: (
+                read.append([row["input_ids"] for row in rows]),
+                collate(rows),
+            )[1]
+            trainer.train(
+                resume_from_checkpoint = resume and str(tmp_path / str(every_row) / "checkpoint-2")
+            )
+            assert (_kind(trainer) == "Dataset") is every_row
+            seen.append((read, _losses(trainer)))
+    assert seen[0] == seen[2] and seen[1] == seen[3]
+    assert seen[1][0][:4] == seen[0][0][4:8]
+
+
+def test_the_tokenizer_can_change_before_training(monkeypatch, tmp_path):
+    ours, theirs = _both(monkeypatch, tmp_path, mask = False)
+    tokenizer = _loaded["tokenizer"]
+    template, eos = tokenizer.chat_template, tokenizer.eos_token
+    try:
+        tokenizer.chat_template, tokenizer.eos_token = "{{ bos_token }}", "a"
+        assert _same(_batches(ours), _batches(theirs))
+        assert ours.train_dataset[:] == theirs.train_dataset[:]
+    finally:
+        tokenizer.chat_template, tokenizer.eos_token = template, eos
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"seed": 7},
+        {"seed": 7, "data_seed": 11},
+        {"accelerator_config": {"dispatch_batches": True}},
+        {"accelerator_config": {"split_batches": True}},
+        {"accelerator_config": {"use_seedable_sampler": False}},
+        {"dataloader_drop_last": True},
+    ],
+    ids = str,
+)
+def test_other_orders_and_loaders(monkeypatch, tmp_path, options):
+    ours, theirs = _both(monkeypatch, tmp_path, dataset = _dataset(range(200, ROWS, 9)), **options)
+    assert _kind(ours) == "RowsOnRequest"
+    for trainer in (ours, theirs):
+        # An unseeded sampler takes its order from here.
+        torch.manual_seed(3)
+        trainer.train()
+    assert _losses(ours) == _losses(theirs) != []
+
+
+def test_a_sampler_given_after_construction(monkeypatch, tmp_path):
+    from torch.utils.data import WeightedRandomSampler
+
+    ours, theirs = _both(monkeypatch, tmp_path)
+    for trainer in (ours, theirs):
+        trainer._get_train_sampler = lambda *_: WeightedRandomSampler(
+            [1.0] * ROWS, ROWS, generator = torch.Generator().manual_seed(5)
+        )
+    assert _same(_batches(ours), _batches(theirs))
+    assert _kind(ours) == "Dataset"
+
+
+def test_special_tokens_added_to_some_rows_only(monkeypatch, tmp_path):
+    bos = _model()[1].bos_token
+    rows = _dataset().map(
+        lambda row, i: {"text": bos * (i % 3 == 1) + row["text"]}, with_indices = True
+    )
+    ours, theirs = _both(monkeypatch, tmp_path, dataset = rows)
+    assert _kind(ours) == "RowsOnRequest"
+    assert _same(_batches(ours), _batches(theirs))
+
+
+def test_the_dataset_can_change_after_construction(monkeypatch, tmp_path):
+    rows = _dataset()
+    ours, theirs = _both(monkeypatch, tmp_path, dataset = rows)
+    rows.set_transform(lambda batch: {"text": ["changed"] * len(batch["text"])})
+    assert _same(_batches(ours), _batches(theirs))
+    ours.train_dataset = theirs.train_dataset = theirs.train_dataset.select(range(50, 90))
+    assert _same(_batches(ours), _batches(theirs))
+
+
+class _OwnLoader:
+    def get_train_dataloader(self):
+        return super().get_train_dataloader()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "epochs",
+        "many steps",
+        "few rows",
+        "packing",
+        "formatting_func",
+        "prompt",
+        "messages",
+        "format",
+        "missing text",
+        "images",
+        "by length",
+        "sampler",
+        "own loader",
+    ],
+)
+def test_every_row_is_prepared_as_before(monkeypatch, tmp_path, case):
+    from datasets import Dataset
+    from trl import SFTTrainer
+
+    rows, options = _dataset(), dict(mask = False)
+    if case == "epochs":
+        options["max_steps"] = -1
+    elif case == "many steps":
+        options["max_steps"] = 200
+    elif case == "few rows":
+        rows = rows.select(range(1500))
+    elif case == "packing":
+        options["packing"] = True
+    elif case == "formatting_func":
+        options["trainer"] = dict(formatting_func = lambda row: row["source"])
+    elif case == "prompt":
+        rows = Dataset.from_dict({"prompt": ["Hello"] * ROWS, "completion": [" there"] * ROWS})
+    elif case == "messages":
+        chat = [{"role": "user", "content": "Hello"}, {"role": "assistant", "content": "there"}]
+        rows = Dataset.from_dict({"messages": [chat] * ROWS})
+        _model()[1].chat_template = "{% for m in messages %}{{ m['content'] }}{% endfor %}"
+    elif case == "format":
+        rows = rows.with_format(None, columns = ["text"])
+    elif case == "missing text":
+        rows = Dataset.from_dict({"text": [_text(1)] * (ROWS - 1) + [None]})
+        with pytest.raises(Exception):
+            _trainer(monkeypatch, tmp_path, True, dataset = rows, **options)
+        with pytest.raises(Exception):
+            _trainer(monkeypatch, tmp_path, False, dataset = rows, **options)
+        return
+    elif case == "images":
+        # TRL prepares no row of these: a vision collator does.
+        for every_row in (True, False):
+            with pytest.raises(ValueError, match = "vision"):
+                _trainer(
+                    monkeypatch,
+                    tmp_path,
+                    every_row,
+                    dataset = rows.add_column("images", [[]] * ROWS),
+                    **options,
+                )
+        return
+    elif case == "by length":
+        from trl import SFTConfig
+        by_name = "train_sampling_strategy" in SFTConfig.__dataclass_fields__
+        options.update(train_sampling_strategy = "group_by_length") if by_name else options.update(
+            group_by_length = True
+        )
+    elif case == "sampler":
+        monkeypatch.setattr(SFTTrainer, "_get_train_sampler", lambda self, *_: None, raising = False)
+    elif case == "own loader":
+        monkeypatch.setattr("trl.SFTTrainer", type("Mine", (_OwnLoader, SFTTrainer), {}))
+    trainer = _trainer(monkeypatch, tmp_path, False, dataset = rows, **options)
+    assert _kind(trainer) == "Dataset"
+
+
+def test_reasoning_left_out_of_other_answers(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from unsloth.models._rows_a_run_reads import _no_reasoning_to_leave_out
+
+    preparation = _trainer(monkeypatch, tmp_path, False, mask = False).train_dataset._preparation
+    for masker, plain in (
+        (SimpleNamespace(), True),
+        (SimpleNamespace(finds_lost_reasoning = False), True),
+        (SimpleNamespace(finds_lost_reasoning = True), False),
+        (SimpleNamespace(finds_lost_reasoning = True, reasoning_opener = "<think>"), True),
+        (SimpleNamespace(finds_lost_reasoning = True, reasoning_opener = "what is 2999 plus"), False),
+    ):
+        assert _no_reasoning_to_leave_out(masker, preparation) is plain

@@ -3204,6 +3204,8 @@ _SFT_PREPARE_DATASET_REPLACEMENT = (
     r"\1    self._prepare_dataset = _unsloth_rank_zero_first_prepare(self._prepare_dataset)\n"
     r"\1except ImportError:\n"
     r"\1    pass\n"
+    r"\1from unsloth.models._rows_a_run_reads import prepare_rows_on_request as _unsloth_prepare_rows_on_request\n"
+    r"\1self._prepare_dataset = _unsloth_prepare_rows_on_request(self, self._prepare_dataset)\n"
     r"\1train_dataset = self._prepare_dataset("
 )
 
