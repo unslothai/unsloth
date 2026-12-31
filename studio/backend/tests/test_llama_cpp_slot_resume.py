@@ -42,6 +42,11 @@ def _slots_endpoint_unreachable(monkeypatch):
 
 
 @pytest.fixture(autouse = True)
+def _saves_chats_that_are_read_again_quickly(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_SLOT_SAVE_MIN_READ_SECONDS", "0")
+
+
+@pytest.fixture(autouse = True)
 def _fixed_cap(monkeypatch):
     monkeypatch.setattr(llama_cpp, "_SLOT_SAVE_ROOMY_MAX_BYTES", 0, raising = False)
 
@@ -1370,3 +1375,89 @@ def test_a_failed_restore_is_logged_at_info(monkeypatch, tmp_path):
     monkeypatch.setattr(llama_cpp.httpx, "post", fake_post, raising = False)
     backend.restore_slots_for_resume(_manifest_from(backend, n_saved = 5))
     assert messages == ["slot restore failed: timed out"]
+
+
+_SPEED = "print_timing: id  0 | task 7 | prompt eval time = {ms:10.2f} ms / {n:5d} tokens ( 1.00 ms per token)"
+
+
+def _measured_backend(
+    monkeypatch,
+    tmp_path,
+    slots,
+    *reads,
+    n_slots = 1,
+):
+    monkeypatch.delenv("UNSLOTH_SLOT_SAVE_MIN_READ_SECONDS", raising = False)
+    backend = _resume_backend(tmp_path, n_slots = n_slots)
+    backend._estimate_kv_cache_bytes = lambda *a, **k: 100 << 20
+    _fake_slots(
+        monkeypatch,
+        [{"id": i, "id_task": 7, "n_prompt_tokens": n} for i, n in enumerate(slots)],
+    )
+    for tokens, seconds in reads:
+        backend._note_prompt_speed(backend._process, _SPEED.format(ms = seconds * 1000, n = tokens))
+    return backend
+
+
+@pytest.mark.parametrize(
+    ("tokens", "speed", "setting", "saves"),
+    [
+        (30000, 3000, None, False),
+        (59000, 3000, None, False),
+        (61000, 3000, None, True),
+        (8000, 200, None, True),
+        (8000, 3000, "0", True),
+        (30000, 3000, "5", True),
+        (30000, 3000, "nonsense", False),
+        (30000, None, None, True),
+    ],
+)
+def test_a_chat_that_is_read_again_in_under_20_seconds_is_not_saved(
+    monkeypatch, tmp_path, tokens, speed, setting, saves
+):
+    _fake_disk(monkeypatch)
+    reads = [(4096, 4096 / speed)] if speed else []
+    backend = _measured_backend(monkeypatch, tmp_path, [tokens], *reads)
+    if setting is not None:
+        monkeypatch.setenv("UNSLOTH_SLOT_SAVE_MIN_READ_SECONDS", setting)
+    posts = _record_posts(monkeypatch)
+    assert (backend.save_slots_for_resume() is not None) is saves
+    assert len(posts) == saves
+
+
+def test_only_the_long_chat_of_two_is_saved(monkeypatch, tmp_path):
+    _fake_disk(monkeypatch)
+    backend = _measured_backend(monkeypatch, tmp_path, [2000, 90000], (4096, 2), n_slots = 2)
+    posts = _record_posts(monkeypatch)
+    manifest = backend.save_slots_for_resume()
+    assert posts == [f"{backend.base_url}/slots/1"]
+    assert [entry["id"] for entry in manifest["slots"]] == [1]
+
+
+def test_the_reading_speed_is_that_of_the_longest_prompt_of_this_server(monkeypatch, tmp_path):
+    backend = _measured_backend(monkeypatch, tmp_path, [30000], (20, 1), (8000, 4), (600, 6))
+    assert backend._chat_read_speed() == 2000
+    backend._note_prompt_speed(object(), _SPEED.format(ms = 1000, n = 90000))
+    assert backend._chat_read_speed() == 2000
+    backend._process = SimpleNamespace(poll = lambda: None)
+    assert backend._chat_read_speed() == 2000
+    backend._note_prompt_speed(backend._process, _SPEED.format(ms = 6000, n = 600))
+    assert backend._chat_read_speed() == 100
+    backend._note_prompt_speed(backend._process, _SPEED.format(ms = 8000, n = 8000))
+    assert backend._chat_read_speed() == 1000
+    backend._process = SimpleNamespace(poll = lambda: None)
+    backend._requested_n_ctx = 123
+    assert backend._chat_read_speed() is None
+
+
+def test_a_chat_restored_and_not_continued_follows_the_same_rule(monkeypatch, tmp_path):
+    _fake_disk(monkeypatch)
+    for n_saved, saves in ((30000, 0), (90000, 1)):
+        backend = _measured_backend(monkeypatch, tmp_path, [], (4096, 2))
+        posts = _record_posts(monkeypatch, n_saved = n_saved)
+        backend.restore_slots_for_resume(
+            {"dir": str(tmp_path), "slots": [{"id": 0, "filename": "a.bin", "n_saved": n_saved}]}
+        )
+        assert len(posts) == 1
+        backend.save_slots_for_resume()
+        assert len(posts) == 1 + saves

@@ -23,6 +23,8 @@ NAMES = (
     "_gc_keep_layers_env",
     "_gc_keep_max_bytes",
     "_AutoCheckpointSkip",
+    "_forget_forward_without_backward",
+    "_inside_training_step",
     "attention_used_in_training",
     "usable_cuda_bytes",
     "_memory_fraction",
@@ -3085,4 +3087,39 @@ def test_auto_first_planned_forward_owns_its_measured_room(monkeypatch):
     longer = planner.count_for(1, 20)
     s.pop("loop_room"), s.pop("loop_slack")
     assert longer == planner.count_for(1, 20)
+    monkeypatch.undo()
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_a_stopped_step_does_not_count_the_room_it_never_reached(monkeypatch, stopped):
+    ns, _ = _load()
+    gib, peak = 1 << 30, [0]
+    model, planner = _hybrid_planned(monkeypatch, ns, 7, 20, peak, 1)
+    peak[0] = 8 * gib
+    assert _next_forward(model, planner) == 8
+    before = _next_forward(model, planner, rows = 48)
+    peak[0] = 19 * gib // 2 if stopped else 16 * gib
+    if stopped:
+        for _ in range(2):  # both train() wrappers call it
+            ns["_forget_forward_without_backward"](model)
+        model(torch.zeros(1, 48, 4))
+        assert planner.sizing is not None and len(planner.kept) == before
+    peak[0] = 16 * gib
+    assert _next_forward(model, planner, rows = 48) == before + 1
+    monkeypatch.undo()
+
+
+def test_starting_a_run_does_not_hide_its_first_chunked_loss(monkeypatch):
+    ns, _ = _load()
+    gib = 1 << 30
+    memory = _fake_cuda(monkeypatch, ns, usable = 4 * gib + (1 << 20))
+    model = _FakeModel([gib // 16] * 8, memory, trainable = True)
+    ns["skip_checkpointing"](model, "auto")
+    planner = model._unsloth_auto_skip
+    ns["_forget_forward_without_backward"](model)
+    _fake_step(model, rows = 16)
+    model(torch.zeros(1, 16, 4))
+    assert planner.sizing is not None
+    model(torch.zeros(1, 16, 4))
+    assert planner.sizing is None
     monkeypatch.undo()
