@@ -18930,6 +18930,7 @@ class _PromptFreeFloor(NamedTuple):
     small_ubatch: bool = False
     sets: tuple = ()
     low_rest: bool = False
+    min_fit_target: int = 0
 
 
 # Without this wait the ROCm driver still counts freed memory for a few ms and the card fills up.
@@ -19031,6 +19032,8 @@ def _prompt_free_floor_launch(
     if row.kv and _effective_main_cache_types(cmd, env) != (row.kv, row.kv):
         return False
     if row.small_ubatch and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) not in (None, "512"):
+        return False
+    if row.min_fit_target and (_single_device_fit_margin(cmd, env) or 0) < row.min_fit_target:
         return False
     if row.low_rest and not _prompt_rest_too_low(cmd, env, row.floor_mib, row.graph_reserve_mib):
         return False
@@ -20512,6 +20515,17 @@ _qwen4_12gb_mapped_prompts = functools.partial(
 )
 
 
+def _qwen4_16gb_radeon_mapped_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """16 GB cards in PCs with about 32 GB of RAM."""
+    model = _model_file_name(_last_flag_value(cmd, frozenset({"-m", "--model"})))
+    return (
+        model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        and env.get("LLAMA_MOE_LAYER_MAJOR_POOL_MIB") == "544"
+        and env.get(_CUDA_GRAPH_RESERVE_ENV) == "384"
+        and _mapped_experts_locked_for_card(cmd, env)
+    )
+
+
 _MOE_CACHE_PLACED_MARKER = (
     b"the addresses of the MoE cache and of the compute buffer are too far apart"
 )
@@ -21359,6 +21373,16 @@ _PROMPT_FREE_FLOORS = (
             ((11648, 15 * 1024), 256),  # measured at 11,916 and 15,053
             (_KV_LEND_FREE_MIB_16, 320),
         )
+    ),
+    # 24 GB: a prompt near the end of the context left 151 MiB. With --fit-target 256 this halved the writing speed.
+    _PromptFreeFloor(
+        frozenset({_QWEN35_MOE_ARCH}),
+        "qwen3.6-35b-a3b-ud-q4_k_xl",
+        (_KV_LEND_FREE_MIB_16[1], 24 * 1024),
+        320,
+        320,
+        no_drafter = True,
+        min_fit_target = 736,
     ),
     _PromptFreeFloor(
         _QWEN4_ARCHS,
@@ -22875,12 +22899,21 @@ _PIN_OPT_INS = (
             _QWEN4_ARCHS,
             backends = frozenset({"rocm"}),
             requires = requires,
-            when = _qwen4_16gb_radeon_prompts,
+            when = when,
             host = _x86_64_linux,
             free_mib = _KV_LEND_FREE_MIB_16,
-            sets = sets,
-            markers = (b"LLAMA_MOE_PROMPT_IDS_ONCE", b"LLAMA_MOE_PROMPT_CHAIN_LAYER"),
+            sets = (*sets, *mapped) if sets else (),
+            markers = (
+                b"LLAMA_MOE_PROMPT_IDS_ONCE",
+                b"LLAMA_MOE_PROMPT_CHAIN_LAYER",
+                *(env.encode() for env, _value in mapped),
+            ),
             hip_archs = frozenset({"gfx1201"}),
+        )
+        # Model file left mapped: R9700 held to 15,940 MiB free, 2026-12-30: 32K prompts 1.09x, writing 1.00x.
+        for when, mapped in (
+            (_qwen4_16gb_radeon_prompts, ()),
+            (_qwen4_16gb_radeon_mapped_prompts, ((_PROMPT_CHAIN_MAPPED_ENV, "1"),)),
         )
         for name, requires, sets in (
             ("LLAMA_MOE_PROMPT_CHAIN", (), (("LLAMA_MOE_PROMPT_IDS_ONCE", "1"),)),

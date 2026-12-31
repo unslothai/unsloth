@@ -976,6 +976,18 @@ def _no_token_count_outlives_its_test(monkeypatch):
 
 
 @pytest.fixture(autouse = True)
+def _no_idle_gc_outlives_its_test():
+    """A media load collects garbage a moment later, which would stop a later test for a second."""
+    yield
+    settle = sys.modules.get("core.inference.diffusion_gc_settle")
+    if settle is not None and settle._STATE[0]:
+        with settle._LOCK:
+            settle._STATE[0] = False
+            if settle._HOLD[0] == 0:
+                settle._give_threshold_back_locked()
+
+
+@pytest.fixture(autouse = True)
 def _no_crash_watchdog_outlives_its_test(monkeypatch):
     llama = sys.modules.get("core.inference.llama_cpp")
     backend = getattr(llama, "LlamaCppBackend", None)
