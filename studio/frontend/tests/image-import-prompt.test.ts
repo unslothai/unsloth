@@ -96,6 +96,8 @@ test("a prompt written in several places comes over joined, and the note says so
   const text = { string_a: ["10", 0], string_b: "at dusk", delimiter: ", " };
   const joined = sampled(["9", 0], ["7", 0], { "9": ["CLIPTextEncode", { text: ["11", 0], clip: ["38", 0] }], "11": ["StringConcatenate", text], "10": ["PrimitiveString", { value: "a boat" }] });
   assert.equal(joined.prompt, "a boat, at dusk");
+  const shown = sampled(["9", 0], ["7", 0], { "9": ["CLIPTextEncode", { text: ["11", 0], clip: ["38", 0] }], "11": ["ShowText|pysssss", { text: ["10", 0], text_0: "an older text" }], "10": ["PrimitiveString", { value: "a boat" }] });
+  assert.equal(shown.prompt, "a boat");
 });
 
 test("a prompt that is not certain is not set, and never the negative one in its place", () => {
@@ -105,6 +107,7 @@ test("a prompt that is not certain is not set, and never the negative one in its
     sampled(["9", 0], ["7", 0], { ...encoder(["10", 0]), "10": ["StringReplace", { string: "a boat", find: "boat", replace: "ship" }] }),
     sampled(["9", 0], ["7", 0], { ...encoder(["10", 0]), "10": ["StringSubstring", { string: "a boat", start: 0, end: 1 }] }),
     sampled(["9", 0], ["7", 0], { "9": ["SomeConditioning", { strength: 1 }] }),
+    sampled(["9", 0], ["7", 0], { "9": ["SomeConditioning", "damaged" as never] }),
     sampled(["9", 2], ["7", 0], { "9": ["InpaintModelConditioning", { positive: ["6", 0], negative: ["7", 0] }] }),
     sampled(["9", 0], ["7", 0], { "9": ["ReferenceLatent", { conditioning: ["9", 0] }] }),
     sampled(["9", 0], ["7", 0], { "9": ["ConditioningZeroOut", { conditioning: ["6", 0] }] }),
@@ -142,6 +145,17 @@ test("the pictures of an imported edit open the tool that takes them", () => {
   assert.deepEqual(seen(["reference", "edit"]), ["reference", 1, []]);
   assert.deepEqual(seen(["edit"]), ["edit", 1, []]);
   assert.deepEqual(seen([]), [undefined, 1, ["2 reference pictures"]]);
+});
+
+test("a picture that two combined texts share is asked for once", () => {
+  const r = sampled(["9", 0], ["7", 0], {
+    "9": ["ConditioningCombine", { conditioning_1: ["10", 0], conditioning_2: ["11", 0] }],
+    "10": ["ConditioningSetTimestepRange", { conditioning: ["12", 0], start: 0, end: 0.5 }],
+    "11": ["ConditioningSetTimestepRange", { conditioning: ["12", 0], start: 0.5, end: 1 }],
+    "12": ["ReferenceLatent", { conditioning: ["6", 0], latent: ["13", 0] }],
+    "13": ["VAEEncode", {}],
+  });
+  assert.deepEqual([r.prompt, r.reference_image_count], ["make the sails blue", 0]);
 });
 
 test("the file of a draft brings the size and steps it is to be finished at", () => {

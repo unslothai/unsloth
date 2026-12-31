@@ -1586,29 +1586,33 @@ export function parseComfyPrompt(text: string, family?: string | null): Imported
         ? undefined
         : first + between + second;
     }
-    const carried = Object.entries(n.inputs).filter(([, item]) => typeof item !== "boolean");
+    // ShowText saves what it last displayed beside the text it passes on.
+    const shown = n.class_type === "ShowText|pysssss" ? /^text_\d+$/ : null;
+    const carried = Object.entries(n.inputs).filter(([key, item]) => typeof item !== "boolean" && !shown?.test(key));
     return carried.length === 1 && COMFY_TEXT_CARRIERS.has(carried[0][0])
       ? textAt(carried[0][1], depth + 1)
       : undefined;
   };
   let fluxGuidance: unknown;
   let control: unknown;
-  let pictures = 0;
+  const pictures = new Set<string>();
   let hopsLeft = 0;
   // The texts behind a conditioning, in order; undefined when the way to them is not certain.
   const textsOf = (start: unknown, positive: boolean): string[] | undefined => {
     let link = source(start);
     for (;;) {
       const given = node(link)?.inputs;
-      if (!given || !Array.isArray(link) || --hopsLeft < 0) return undefined;
+      if (!given || typeof given !== "object" || !Array.isArray(link) || --hopsLeft < 0) return undefined;
       const kind = node(link)?.class_type;
       if (kind === "ConditioningZeroOut") return [];
       if (positive) {
         if (kind === "FluxGuidance" || kind === "CLIPTextEncodeFlux")
           fluxGuidance ??= value(given.guidance, ["guidance", "value"]);
         if (given.control_net) control ??= value(given.control_net, ["control_net_name", "control_net"]);
-        else if (kind === "ReferenceLatent") pictures += node(given.latent) ? 1 : 0;
-        else pictures += Object.entries(given).filter(([key, item]) => /^image/.test(key) && node(item)).length;
+        else
+          for (const [key, item] of Object.entries(given))
+            if ((kind === "ReferenceLatent" ? key === "latent" : key.startsWith("image")) && node(item))
+              pictures.add(`${String(link[0])} ${key}`);
       }
       const pair = [
         [given.conditioning_1, given.conditioning_2],
@@ -1683,7 +1687,7 @@ export function parseComfyPrompt(text: string, family?: string | null): Imported
   if (typeof denoise === "number" && denoise > 0 && denoise < 1) {
     out.strength = denoise;
     out.workflow = "img2img";
-  } else if (pictures > 0) out.reference_image_count = pictures - 1;
+  } else if (pictures.size > 0) out.reference_image_count = pictures.size - 1;
   const samplerName = value(inputs.sampler_name, ["sampler_name", "value"]);
   const scheduler = value(inputs.scheduler, ["scheduler", "value"]);
   // ComfyUI normal / simple have no exact Studio schedule, so stay automatic.
