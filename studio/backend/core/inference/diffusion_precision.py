@@ -230,7 +230,10 @@ def torchao_quantize_importable() -> bool:
 
 
 _TE_QUANT_REQUIREMENTS = {
-    TE_QUANT_FP8: "an NVIDIA or AMD GPU that runs bf16 (NVIDIA Ampere sm_80 or newer)",
+    TE_QUANT_FP8: (
+        "PyTorch with float8_e4m3fn storage and either an NVIDIA GPU running bf16 (Ampere sm_80 or newer) "
+        "or an AMD GPU running fp16 or bf16 on ROCm"
+    ),
     TE_QUANT_FP8_DYNAMIC: "an NVIDIA GPU with fp8 tensor cores (Ada sm_89 or newer)",
     TE_QUANT_INT8: "an NVIDIA GPU that runs bf16 (Ampere sm_80 or newer)",
     TE_QUANT_NVFP4: (
@@ -268,6 +271,18 @@ def _torchao_missing(needed: Any, probe: bool) -> bool:
     return importlib.util.find_spec("torchao") is None
 
 
+def rocm_fp16_target(target: Any) -> bool:
+    if getattr(target, "device", None) != "cuda":
+        return False
+    backend = getattr(target, "backend", None)
+    is_rocm = backend == "rocm" if backend is not None else torch_is_rocm()
+    if not is_rocm:
+        return False
+    import torch
+
+    return getattr(target, "dtype", None) is torch.float16
+
+
 def te_quant_supported(
     target: Any,
     mode: str,
@@ -284,10 +299,14 @@ def te_quant_supported(
     try:
         import torch
 
-        if getattr(target, "dtype", None) is not torch.bfloat16:
-            return False
+        dtype = getattr(target, "dtype", None)
         if mode == TE_QUANT_FP8:
-            return hasattr(torch, "float8_e4m3fn")
+            # Only storage is fp8. The layerwise hook widens weights before the matmul.
+            return hasattr(torch, "float8_e4m3fn") and (
+                dtype is torch.bfloat16 or rocm_fp16_target(target)
+            )
+        if dtype is not torch.bfloat16:
+            return False
         if not probe and _torchao_missing(torchao_quantize_importable, probe):
             return False
         if mode == TE_QUANT_FP8_DYNAMIC:

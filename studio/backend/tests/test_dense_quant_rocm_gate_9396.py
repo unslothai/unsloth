@@ -107,9 +107,14 @@ def test_torchao_text_encoder_modes_unsupported_on_rocm(monkeypatch, mode):
     assert dp.te_quant_supported(_target(), mode) is False
 
 
-def test_layerwise_fp8_text_encoder_still_supported_on_rocm(monkeypatch):
-    _stub_torch(monkeypatch, hip = "7.1.25424", version_str = "2.10.0+rocm7.1")
-    assert dp.te_quant_supported(_target(), dp.TE_QUANT_FP8) is True
+@pytest.mark.parametrize("dtype", ["float16", "bfloat16"])
+def test_layerwise_fp8_text_encoder_on_rocm(monkeypatch, dtype):
+    torch = _stub_torch(monkeypatch, hip = "7.1.25424", version_str = "2.10.0+rocm7.1")
+    target = _target(dtype = dtype)
+    assert dp.te_quant_supported(target, dp.TE_QUANT_FP8)
+    assert not dp.te_quant_supported(_target(dtype = "float32"), dp.TE_QUANT_FP8)
+    del torch.float8_e4m3fn
+    assert not dp.te_quant_supported(target, dp.TE_QUANT_FP8)
 
 
 @pytest.mark.parametrize("mode", [dp.TE_QUANT_INT8, dp.TE_QUANT_FP8_DYNAMIC, dp.TE_QUANT_NVFP4])

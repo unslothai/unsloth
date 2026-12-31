@@ -39,6 +39,7 @@ CARDS = {
     "rtx30": ("cuda", torch.bfloat16, (8, 6), False, True),
     "rtx20": ("cuda", torch.float16, (7, 5), False, True),
     "no-torchao": ("cuda", torch.bfloat16, (12, 0), False, False),
+    "rdna2": ("cuda", torch.float16, (10, 3), True, False),
     "amd": ("cuda", torch.bfloat16, (11, 0), True, True),
     "mac": ("mps", torch.bfloat16, (0, 0), False, True),
 }
@@ -159,6 +160,57 @@ def test_the_list_never_hides_what_a_load_of_another_copy_accepts(card, name):
         for mode in TE_MODES:
             if listed[mode] and "runs FP8 (storage) instead" not in listed[mode]:
                 assert _ask(fam, mode, base = "someone/fine-tune"), (fam.name, mode, listed[mode])
+
+
+def test_rocm_fp16_offers_and_loads_qwen_turbo_fp8_storage(card):
+    target = card("rdna2")
+    fam = IMAGE["qwen-image-2.1"]
+    base = "Qwen/Qwen-Image-2.1-Turbo"
+    listed = offers.text_encoder_options(fam, model_kind = "pipeline", base = base, target = target)
+    assert listed["fp8"] is None and _ask(fam, "fp8", base) is None
+    assert listed["fp8_dynamic"] and listed["nvfp4"]
+    sources = te_prequant.te_prequant_sources_for_base(
+        fam, base, te_quant_mode = "fp8", target = target
+    )
+    assert sources["text_encoder"].filename == "Qwen-Image-2.1-text_encoder-FP8.safetensors"
+
+
+def test_rocm_fp16_storage_does_not_change_automatic_encoder_choices(card, monkeypatch):
+    target = card("rdna2")
+    fam = IMAGE["qwen-image-2.1"]
+    monkeypatch.delenv(te_prequant.TE_INT8_FP16_ENV, raising = False)
+    with te_prequant.fp16_te_pick_scope(False):
+        assert not te_prequant.te_prequant_sources(
+            fam, te_quant_mode = precision.AutoTeQuant("int8"), target = target
+        )
+
+
+def test_wan_5b_fp8_storage_is_opt_in_on_fp16_rocm(card):
+    target = card("rdna2")
+    wan = VIDEO["wan2.2-ti2v-5b"]
+    listed = offers.text_encoder_options(wan, model_kind = "pipeline", target = target)
+    assert listed["fp8"] is None and _ask(wan, "fp8") is None
+    for request in (None, "fp8"):
+        mode, auto, dropped = video_mod.settle_video_te_quant(
+            wan, request, base = wan.base_repo, speed_mode = None, target = target
+        )
+        sources = te_prequant.te_prequant_sources_for_base(
+            wan, wan.base_repo, te_quant_mode = mode, target = target
+        )
+        if request is None:
+            assert auto and dropped and not sources
+        else:
+            assert not auto and not dropped
+            assert sources["text_encoder"].location == "unsloth/Wan2.2-TI2V-5B-FP8"
+            assert sources["text_encoder"].filename == "Wan2.2-TI2V-5B-text_encoder-FP8.safetensors"
+
+
+def test_rocm_fp16_card_keeps_fp32_video_families_out_of_fp8_storage(card):
+    target = card("rdna2")
+    fam = VIDEO["ltx-2"]
+    listed = offers.text_encoder_options(fam, model_kind = "pipeline", target = target)
+    assert "fp32" in listed["fp8"] and "fp32" in _ask(fam, "fp8")
+    assert not te_prequant.te_prequant_sources(fam, te_quant_mode = "fp8", target = target)
 
 
 def test_a_wan_fine_tune_on_a_mac_is_refused_before_its_download(card):

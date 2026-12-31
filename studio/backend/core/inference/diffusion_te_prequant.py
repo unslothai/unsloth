@@ -1222,6 +1222,11 @@ def te_prequant_sources(
         fp8_runs = te_quant_supported(target, TE_QUANT_FP8) or (
             mode == TE_QUANT_FP8 and fp8_te_runs_without_bf16(fam, target)
         )
+        # FP8 storage on fp16 ROCm is opt-in. Keep hosted int8 on its own
+        # family and host-memory checks, even when the card can run fp8.
+        if fp8_runs and precision.rocm_fp16_target(target):
+            from .diffusion_fp16_guard import fp16_promotes_to_fp32
+            fp8_runs = mode == TE_QUANT_FP8 and not auto and not fp16_promotes_to_fp32(fam)
         if not fp8_runs and not (
             mode == "int8"
             and (
@@ -1328,8 +1333,14 @@ def _prefer_cached_fp8(
     fam: Any, base: str, target: Any, preferred: TePrequantSource
 ) -> TePrequantSource:
     """INT8 renders Qwen-Image-2.1 lettering better: keep it on a cold cache and when both are present."""
+    from .diffusion_precision import AutoTeQuant
+
     fp8 = te_prequant_sources(
-        fam, te_quant_mode = "fp8", target = target, components = ("text_encoder",), base = base
+        fam,
+        te_quant_mode = AutoTeQuant("fp8"),
+        target = target,
+        components = ("text_encoder",),
+        base = base,
     ).get("text_encoder")
     if (
         fp8 is None
@@ -1656,6 +1667,8 @@ def load_prequant_text_encoder(
         if dtype in (torch.float16, torch.float32) and _keeps_bf16_weights_mapped():
             from .diffusion_small_host import prepare_streamed_encoder_
             prepare_streamed_encoder_(encoder, dtype)
+            # The mapped layers already have upcast hooks. A second registration would fail.
+            encoder._unsloth_te_cast_complete = True
         else:
 
             class _Target:

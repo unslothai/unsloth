@@ -8020,7 +8020,9 @@ class DiffusionBackend:
                     )
                 )
         # Before the card check, so a missing encoder file is reported before a card reason.
-        refusal = te_family_refusal(fam, te_mode, model_kind = model_kind, base = base_repo)
+        refusal = te_family_refusal(
+            fam, te_mode, model_kind = model_kind, base = base_repo, target = target
+        )
         if refusal is not None:
             raise RuntimeError(
                 precision_refusal_message(

@@ -13,6 +13,7 @@ from .diffusion_precision import (
     TE_QUANT_MODES,
     TE_QUANT_NVFP4,
     effective_te_quant,
+    rocm_fp16_target,
     te_quant_supported,
     te_quant_unsupported_reason,
 )
@@ -54,6 +55,7 @@ def te_family_refusal(
     *,
     model_kind: Optional[str],
     base: Optional[str] = None,
+    target: Any = None,
 ) -> Optional[Refusal]:
     if fam is None or mode is None:
         return None
@@ -90,6 +92,14 @@ def te_family_refusal(
             "precisions",
             "choose FP8 (storage) or INT8, or leave it unset (Default)",
         )
+    # The options and video preflight can see the card dtype before the loader promotes it.
+    if effective_te_quant(mode, name) == TE_QUANT_FP8 and rocm_fp16_target(target):
+        from .diffusion_fp16_guard import fp16_promotes_to_fp32
+        if fp16_promotes_to_fp32(fam):
+            return Refusal(
+                f"{_label(fam)} uses fp32 on this GPU, so FP8 text encoder storage is unavailable",
+                "leave it unset (Default)",
+            )
     return None
 
 
@@ -132,7 +142,9 @@ def text_encoder_options(
     own_encoder = _name(fam) in (H3_VIDEO, H3_IMAGE) and model_kind == "gguf"
     for mode in TE_QUANT_MODES:
         try:
-            refusal = te_family_refusal(fam, mode, model_kind = model_kind, base = base)
+            refusal = te_family_refusal(
+                fam, mode, model_kind = model_kind, base = base, target = target
+            )
             if refusal is not None:
                 options[mode] = refusal.reason
             elif te_loads_its_own_file(fam, model_kind) or nvfp4_blocked(mode):
