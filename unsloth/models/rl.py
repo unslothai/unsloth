@@ -3148,10 +3148,12 @@ def _densify_packed_head_check(trainer_file, trainer_name, trainer_parameters):
 
 
 def _patch_trl_rl_trainers(trainer_file = "grpo_trainer"):
-    from .._same_trainer import trainer_class_of, watch_trainer_class
+    from .._same_trainer import several_ranks, trainer_class_of, watch_trainer_class
     import trl.trainer
 
     def found():
+        if not several_ranks():
+            return None
         try:
             return trainer_class_of(getattr(trl.trainer, trainer_file), trainer_file)
         except Exception:

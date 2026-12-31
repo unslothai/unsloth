@@ -11,12 +11,12 @@ from datetime import timedelta
 
 import torch.distributed as dist
 
-__all__ = ["trainer_class_of", "watch_trainer_class"]
+__all__ = ["several_ranks", "trainer_class_of", "watch_trainer_class"]
 
 _WAIT = timedelta(minutes = 10)
 
 
-def _several_ranks():
+def several_ranks():
     try:
         if int(os.environ.get("WORLD_SIZE", "1") or 1) > 1:
             return True
@@ -44,7 +44,7 @@ def watch_trainer_class(
     error = None,
 ):
     """error: why this rank could not build Unsloth's trainer from this class."""
-    if not isinstance(trainer_class, type) or not _several_ranks():
+    if not isinstance(trainer_class, type) or not several_ranks():
         return
     if "_unsloth_same_trainer" in vars(trainer_class):
         return

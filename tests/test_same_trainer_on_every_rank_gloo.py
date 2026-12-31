@@ -123,9 +123,15 @@ def _run(
     return out
 
 
-def test_a_trainer_that_one_rank_cannot_import_changes_no_other(tmp_path):
+def _needs_a_zoo_that_builds_on_each_rank_alone():
     if not hasattr(pytest.importorskip("unsloth_zoo.utils"), "rank_alone"):
-        pytest.skip("an older unsloth_zoo builds each trainer on all ranks together")
+        pytest.skip(
+            reason = "an older unsloth_zoo builds each trainer on all ranks together, so the import itself hangs"
+        )
+
+
+def test_a_trainer_that_one_rank_cannot_import_changes_no_other(tmp_path):
+    _needs_a_zoo_that_builds_on_each_rank_alone()
     for r in _run(tmp_path, "1", "import"):
         assert r["calls"] == 0, "a rank waits for the other one while it imports unsloth"
         assert [r["sft"], r["grpo"], r["reward"]] == [
@@ -140,6 +146,8 @@ def test_a_trainer_that_one_rank_cannot_import_changes_no_other(tmp_path):
     "rank, later", [(1, False), (0, False), (1, True)], ids = ["rank1", "rank0", "torchrun"]
 )
 def test_a_rank_with_trl_own_trainer_stops_the_run(tmp_path, rank, later):
+    if not later:
+        _needs_a_zoo_that_builds_on_each_rank_alone()
     r = _run(tmp_path, str(rank), "build", later)[rank]
     assert r is not None and r["sft"] == "SFTTrainer" and r["grpo"] == "UnslothGRPOTrainer"
     assert f"rank {rank} could not build Unsloth's SFTTrainer" in r["error"]
@@ -149,3 +157,27 @@ def test_a_rank_with_trl_own_trainer_stops_the_run(tmp_path, rank, later):
 def test_no_rank_stops_when_all_keep_trl_own_trainer(tmp_path):
     for r in _run(tmp_path, "0,1", "build"):
         assert r["sft"] == "SFTTrainer" and "could not build" not in r["error"]
+
+
+@pytest.mark.parametrize("world, looks", [(None, 0), ("1", 0), ("2", 2)])
+def test_one_process_does_not_look_for_the_trainer(monkeypatch, world, looks):
+    import trl
+    import trl.trainer
+
+    import unsloth  # noqa: F401
+    from unsloth.models import rl
+
+    seen = []
+
+    class Package:
+        def __getattr__(self, name):
+            seen.append(name)
+            raise ImportError(name)
+
+    monkeypatch.setattr(trl, "trainer", Package())
+    monkeypatch.setattr(rl, "_patch_trl_rl_trainers_impl", lambda trainer_file: None)
+    monkeypatch.delenv("WORLD_SIZE", raising = False)
+    if world is not None:
+        monkeypatch.setenv("WORLD_SIZE", world)
+    rl._patch_trl_rl_trainers("sft_trainer")
+    assert seen == ["sft_trainer"] * looks
