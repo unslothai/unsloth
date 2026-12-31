@@ -178,16 +178,27 @@ def keep_outside_mask(
     image = _match_colours(image, _opaque(source), weight)
     if extending:
         source = _follow_tone(source, image, weight)
-    return overlay_with_mask(image, source, weight)
+    return overlay_with_mask(image, source, weight, mask)
 
 
 def mask_is_empty(mask: Any) -> bool:
     return mask.convert("L").getbbox() is None
 
 
-def overlay_with_mask(image: Any, source: Any, mask: Any) -> Any:
-    """A redraw decodes the whole picture, so the source is put back where the mask is black."""
-    from PIL import Image
+# How much of a soft edge beyond the mark a pixel takes, by its alpha: all when opaque, none below 224.
+_SOLID = [min(255, max(0, (alpha - 223) * 8)) for alpha in range(256)]
+
+
+def overlay_with_mask(
+    image: Any,
+    source: Any,
+    mask: Any,
+    marked: Any = None,
+) -> Any:
+    """A redraw decodes the whole picture, so the source is put back where the mask is black.
+
+    ``marked``: the mask as it was drawn, when ``mask`` has a soft edge that goes beyond it."""
+    from PIL import Image, ImageChops
 
     if not isinstance(image, Image.Image):
         return image
@@ -198,6 +209,11 @@ def overlay_with_mask(image: Any, source: Any, mask: Any) -> Any:
         mask = mask.resize(size, Image.BILINEAR)
     mode, mask = image.mode, mask.convert("L")
     if source.mode == "RGBA":
+        if marked is not None:
+            # Beside a cut-out the model saw a backdrop: only what was marked there is drawn.
+            marked = marked.convert("L").resize(size, Image.NEAREST)
+            solid = source.getchannel("A").point(_SOLID)
+            mask = Image.composite(mask, ImageChops.darker(mask, marked), solid)
         # What was transparent stays so; what the model drew is opaque. Premultiplied, so no edge gets a halo.
         drawn = image.convert("RGB").convert("RGBA").convert("RGBa")
         out = Image.composite(drawn, source.convert("RGBa"), mask).convert("RGBA")
@@ -280,7 +296,12 @@ def fix_crop_overlay_scale(pipe: Any) -> bool:
     return True
 
 
-def overlay_blended(image: Any, source: Any, mask: Any) -> Any:
+def overlay_blended(
+    image: Any,
+    source: Any,
+    mask: Any,
+    marked: Any = None,
+) -> Any:
     """``overlay_with_mask`` for a picture ``padding_mask_crop`` has blended through ``mask`` already."""
     from PIL import Image
 
@@ -296,7 +317,7 @@ def overlay_blended(image: Any, source: Any, mask: Any) -> Any:
     weight = np.asarray(mask, np.float32)[..., None] / 255
     drawn = np.asarray(image) - (1 - weight) * np.asarray(_opaque(source), np.float32)
     drawn = np.rint(drawn / np.maximum(weight, 1 / 255)).clip(0, 255).astype(np.uint8)
-    return overlay_with_mask(Image.fromarray(drawn), source, mask)
+    return overlay_with_mask(Image.fromarray(drawn), source, mask, marked)
 
 
 def resolve_padding(only_masked: Optional[bool], padding: Optional[int]) -> Optional[int]:

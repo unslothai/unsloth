@@ -23156,7 +23156,7 @@ class DiffusionBackend:
                     if mask_blur:
                         # The pipeline binarizes the mask, so an overlay carries the blur.
                         if kept_pil is not None:
-                            soft_overlay = (kept_pil, mask_pil)
+                            soft_overlay = (kept_pil, mask_pil, kept_mask)
                             put_back = (
                                 overlay_with_mask
                                 if inpaint_padding_applied is None
