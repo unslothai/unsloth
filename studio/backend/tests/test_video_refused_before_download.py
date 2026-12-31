@@ -10,6 +10,7 @@ import json
 import struct
 import threading
 import types
+from pathlib import Path
 
 import pytest
 
@@ -23,6 +24,7 @@ import core.inference.diffusion_memory as memory_module  # noqa: E402
 import core.inference.diffusion_prequant_cache as quant_cache  # noqa: E402
 import core.inference.gpu_arbiter as gpu_arbiter  # noqa: E402
 import core.inference.video as V  # noqa: E402
+import core.inference.video_families as video_families  # noqa: E402
 from test_video_routes import _FakeBackend, client as video_client  # noqa: E402, F401
 
 A14B, WAN21 = "Wan-AI/Wan2.2-T2V-A14B-Diffusers", "Wan-AI/Wan2.1-T2V-14B-Diffusers"
@@ -167,6 +169,15 @@ def hub(pc, monkeypatch):
 def _plan(repo = A14B, **settings):
     settings = {"transformer_quant": "none", "text_encoder_quant": "none", **settings}
     return V.VideoBackend().download_plan(repo, model_kind = "pipeline", **settings)
+
+
+def _plan_again(**settings):
+    """These small configs have no stored floor: the first plan starts to measure them, the next one knows."""
+    assert CARD_REFUSAL not in _plan(**settings).get("incompatible_reason", "")
+    for thread in threading.enumerate():
+        if thread.name == "video-card-floor":
+            thread.join()
+    return _plan(**settings)
 
 
 @pytest.fixture
@@ -365,7 +376,8 @@ CARD_REFUSAL = "GiB of VRAM on any setting that keeps part of it in RAM"
 def test_a_card_without_room_for_one_step_is_refused(hub, pc, ram):
     pc.card = pc.card_free = 4
     pc.ram = pc.ram_free = ram
-    reason = _plan()["incompatible_reason"]
+    V._LEAST_CARD_MIB.clear()
+    reason = _plan_again()["incompatible_reason"]
     assert CARD_REFUSAL in reason and "this graphics card has 4.0 GiB" in reason
     assert reason == _before_unload(lambda: _plan())
 
@@ -405,7 +417,7 @@ def test_auto_is_named_only_where_auto_fits(hub, pc, monkeypatch):
     monkeypatch.setattr(V, "_LEAST_CARD_MIB", {})
     pc.ram = pc.ram_free = 64
     pc.card = pc.card_free = 8
-    reason = _plan()["incompatible_reason"]
+    reason = _plan_again()["incompatible_reason"]
     assert CARD_REFUSAL in reason
     assert reason.endswith("Set Precision (Advanced settings) to Auto, or pick a smaller model.")
     reason = _plan(transformer_quant = None, speed_mode = "off")["incompatible_reason"]
@@ -420,7 +432,9 @@ def test_auto_is_named_only_where_auto_fits(hub, pc, monkeypatch):
     monkeypatch.setattr(V, "native_quant_scheme", lambda *a, **k: None)
     monkeypatch.setattr(V, "_video_fp16_card_hosted_int8", lambda *a, **k: False)
     monkeypatch.setattr(V, "_video_rocm_hosted_scheme", lambda *a, **k: None)
-    assert _plan(transformer_quant = None)["incompatible_reason"].endswith("Pick a smaller model.")
+    assert _plan_again(transformer_quant = None)["incompatible_reason"].endswith(
+        "Pick a smaller model."
+    )
 
 
 def test_no_listed_name_leaves_the_folder(tmp_path, monkeypatch):
@@ -486,8 +500,8 @@ def test_a_card_with_room_is_not_kept_waiting(hub, pc, monkeypatch, card, dtype,
     pc.card = pc.card_free = card
     pc.dtype = getattr(torch, dtype)
     pc.ram = pc.ram_free = 192
-    _plan(transformer_quant = None)
-    assert len(builds) == asked
+    _plan_again(transformer_quant = None)
+    assert bool(builds) == bool(asked)
 
 
 def test_the_least_never_exceeds_what_the_load_counts(tmp_path):
@@ -522,6 +536,80 @@ def test_the_least_never_exceeds_what_the_load_counts(tmp_path):
     assert held(dense.transformer) == held(loaded)
     assert held(gguf.transformer) < held(eight_bit.transformer) < held(loaded) // 2
     assert V._video_offload_vram_floor_mib(dense, plan, without_weights = True) is not None
+
+
+CONFIGS = json.loads(
+    (Path(__file__).parent / "fixtures" / "video_pipeline_configs.json").read_text(encoding = "utf-8")
+)
+
+
+def _config_folder(root, family):
+    for name, text in CONFIGS[family].items():
+        (root / name).parent.mkdir(exist_ok = True)
+        (root / name).write_bytes(text.encode())
+    return root
+
+
+@pytest.mark.parametrize("family", sorted(CONFIGS))
+def test_the_stored_floors_are_the_measured_ones(tmp_path, family):
+    from core.inference.planned_card_floor import configs_digest
+    from core.inference.video_card_floors import stored_floor_mib
+
+    folder = _config_folder(tmp_path, family)
+    fam = next(f for f in video_families._FAMILIES if f.name == family)
+    memory = memory_module.DeviceMemory("cuda", "cuda", "discrete_vram", 8192, 8192)
+    for kind, dense in (("pipeline", True), ("pipeline", False), ("gguf", False)):
+        asked = dict(kind = kind, dtype = torch.bfloat16, dense = dense)
+        stored = stored_floor_mib(configs_digest(folder), **asked)
+        # Another diffusers can hold a part a little differently.
+        assert stored == pytest.approx(
+            V._measured_floor_mib(fam, folder, memory = memory, **asked), rel = 0.01
+        )
+
+
+def test_every_class_of_a_released_model_reads_the_same_from_its_source():
+    from core.inference.diffusion_cast_cache import _LIBRARIES, _load_class
+    from core.inference.planned_classes import class_from_source
+
+    read = 0
+    for files in CONFIGS.values():
+        for name, spec in json.loads(files["model_index.json"]).items():
+            if (
+                not isinstance(spec, list)
+                or spec[0] not in _LIBRARIES
+                or f"{name}/config.json" not in files
+            ):
+                continue
+            real = _load_class(*spec)
+            if real is not None:
+                keep = class_from_source(*spec)._keep_in_fp32_modules
+                assert (keep or None) == (real._keep_in_fp32_modules or None), spec
+                read += 1
+    assert read > 20
+
+
+@pytest.mark.parametrize("card, ram, refusal", [(12, 24, RAM_REFUSAL), (4, 64, CARD_REFUSAL)])
+def test_the_first_plan_of_a_released_model_imports_no_pipeline_library(
+    hub, pc, monkeypatch, card, ram, refusal
+):
+    from core.inference import diffusion_cast_cache
+
+    monkeypatch.setattr(diffusion_cast_cache, "_load_class", lambda *a: pytest.fail("imported"))
+    monkeypatch.setattr(V, "_LEAST_CARD_MIB", {})
+    for name, text in CONFIGS["wan2.2-t2v-a14b"].items():
+        hub[A14B][name] = text.encode()
+    pc.card = pc.card_free = card
+    pc.ram = pc.ram_free = ram
+    assert refusal in _plan()["incompatible_reason"]
+    assert V._LEAST_CARD_MIB == {}
+
+
+def test_a_class_its_source_does_not_tell_leaves_it_to_the_load(hub, monkeypatch):
+    from core.inference import planned_classes
+
+    planned_classes.class_from_source.cache_clear()
+    monkeypatch.setattr(planned_classes, "_sources", lambda *a: iter(()))
+    assert "incompatible_reason" not in _plan()
 
 
 def test_nothing_is_built_with_real_weights(tmp_path, monkeypatch):
@@ -620,3 +708,21 @@ def test_a_gguf_is_asked_with_the_parts_of_its_base(hub, pc, tmp_path):
     assert _before_unload(never, **gguf) is None
     pc.card = pc.card_free = 2
     assert CARD_REFUSAL in _before_unload(never, **gguf)
+
+
+@pytest.mark.parametrize("length, reads", [(100, 1), (32760, 1), (32761, 2), (200_000, 2)])
+def test_a_header_is_one_request_unless_it_is_long(monkeypatch, length, reads):
+    import core.inference.prequant_header_probe as probe
+
+    header = struct.pack("<Q", length) + b"h" * length
+    stored = header + b"weights" * 9
+    asked = []
+
+    def reader(*a):
+        return lambda first, last: asked.append(last) or stored[first : last + 1]
+
+    monkeypatch.setattr(probe, "_hub_range_reader", reader)
+    ask = lambda size: sizes.hub_header_bytes("org/m", "a.safetensors", COMMIT, None, size, 0.0)  # noqa: E731
+    assert ask(len(stored)) == header and len(asked) == reads
+    assert max(asked) < len(stored)
+    assert ask(len(header) - 1) is None  # longer than the file

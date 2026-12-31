@@ -438,6 +438,10 @@ def hub_disabled() -> bool:
     return hf_env_offline()
 
 
+# Holds the whole header of most shards, so a header is one request.
+_FIRST_READ_BYTES = 32768
+
+
 def hub_header_bytes(
     repo_id: str, filename: str, revision: str, token: Any, size: int, deadline: float
 ) -> Optional[bytes]:
@@ -453,11 +457,11 @@ def hub_header_bytes(
             dict(build_hf_headers(token = token)),
             deadline,
         )
-        start = reader(0, 7)
-        (length,) = struct.unpack("<Q", start)
-        if not 0 < length <= MAX_SAFETENSORS_HEADER_BYTES or 8 + length > size:
+        start = reader(0, min(size, _FIRST_READ_BYTES) - 1)
+        end = 8 + struct.unpack_from("<Q", start)[0]
+        if not 8 < end <= min(size, 8 + MAX_SAFETENSORS_HEADER_BYTES):
             return None
-        return start + reader(8, 8 + length - 1)
+        return start[:end] if end <= len(start) else start + reader(len(start), end - 1)
     except Exception:  # noqa: BLE001
         return None
 

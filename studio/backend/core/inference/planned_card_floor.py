@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import tempfile
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
@@ -99,8 +100,24 @@ def least_pipeline(
     return type("PipelineWithoutWeights", (), {"components": components, **components})()
 
 
+def _configs(folder: Path) -> list[Path]:
+    return sorted([folder / "model_index.json", *folder.glob("*/config.json")], key = Path.as_posix)
+
+
+def copied_configs(folder: Path) -> tempfile.TemporaryDirectory:
+    """For a thread that outlives ``folder``."""
+    copy = tempfile.TemporaryDirectory(prefix = "unsloth-configs-")
+    for path in _configs(folder):
+        to = Path(copy.name) / path.relative_to(folder)
+        to.parent.mkdir(exist_ok = True)
+        to.write_bytes(path.read_bytes())
+    return copy
+
+
 def configs_digest(folder: Path) -> str:
     digest = hashlib.sha256()
-    for path in sorted([folder / "model_index.json", *folder.glob("*/config.json")]):
-        digest.update(str(path.relative_to(folder)).encode() + b"\0" + path.read_bytes() + b"\0")
+    for path in _configs(folder):
+        digest.update(
+            path.relative_to(folder).as_posix().encode() + b"\0" + path.read_bytes() + b"\0"
+        )
     return digest.hexdigest()

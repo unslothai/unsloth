@@ -19,7 +19,7 @@ from typing import Any, Iterable, Iterator, NamedTuple, Optional
 from . import diffusion_component_sizes as sizes, diffusion_prequant_cache as quant_cache
 
 READ_SECONDS = 20.0
-_WORKERS = 6
+_WORKERS = 32
 _KEPT = 256
 _LOCK = threading.Lock()
 _READ: OrderedDict[tuple, bytes] = OrderedDict()

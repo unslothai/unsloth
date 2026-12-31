@@ -6804,6 +6804,7 @@ def _host_ram_never_holds(
     skip: tuple = (),
 ) -> Optional[str]:
     """The load's refusal of a full pipeline whose 16-bit casts do not fit this computer even with all its RAM free."""
+    from .planned_classes import class_from_source
     from .video_small_host import refusal_with_all_ram
 
     if not loras_active and not _dense_denoiser_asked(transformer_quant, speed_mode):
@@ -6830,6 +6831,7 @@ def _host_ram_never_holds(
             skip = tuple(skip),
             base = base,
             fit = True,
+            load_class = class_from_source,
         )
         return refusal_with_all_ram(
             request.cands,
@@ -6850,10 +6852,49 @@ def _host_ram_never_holds(
 
 # The least card memory by configs, dtype and precision; the answer for one set never changes.
 _LEAST_CARD_MIB: dict[tuple, Optional[int]] = {}
+_LEAST_CARD_LOCK = threading.Lock()
 
-# Cards with more hold one step of every released model, with and without bf16. Asking them too would import
-# diffusers, which takes seconds, for a first plan.
+# Cards with more hold one step of every released model, with and without bf16.
 _ROOMY_CARD_MIB = {True: 10 * 1024, False: 15 * 1024}
+
+
+def _card_unused_parts(fam: Any) -> tuple:
+    from .video_cosmos3 import NONE_COMPONENTS as COSMOS3_NONE_COMPONENTS
+    from .video_ltx25 import LTX25_NONE_COMPONENTS
+
+    if fam.name in COSMOS3_FAMILIES:
+        return tuple(COSMOS3_NONE_COMPONENTS)
+    return tuple(LTX25_NONE_COMPONENTS) if fam.name == "ltx-2.5" else ()
+
+
+def _measured_floor_mib(
+    fam: Any, folder: Path, *, kind: str, dtype: Any, dense: bool, memory: Any
+) -> Optional[int]:
+    from .diffusion_memory import STREAM_COMPANIONS_UNPINNED_KEY
+    from .planned_card_floor import least_pipeline
+
+    pipe = least_pipeline(
+        folder,
+        kind = kind,
+        torch_dtype = _pipe_torch_dtype(fam, dtype),
+        dense_denoiser = dense,
+        unused = _card_unused_parts(fam),
+    )
+    floors = [
+        _video_offload_vram_floor_mib(
+            pipe,
+            types.SimpleNamespace(
+                offload_policy = policy,
+                device_memory = memory,
+                stream_transformer = True,
+                stream_text_encoders = True,
+                estimates = {STREAM_COMPANIONS_UNPINNED_KEY: 1},
+            ),
+            without_weights = True,
+        )
+        for policy in (OFFLOAD_MODEL, OFFLOAD_GROUP, OFFLOAD_STREAMING)
+    ]
+    return None if None in floors else min(floors)
 
 
 def _card_never_holds(
@@ -6868,12 +6909,12 @@ def _card_never_holds(
     memory_mode: Optional[str],
     loras_active: bool,
     gpu_ordinal: Optional[int],
+    wait: bool = True,
 ) -> Optional[str]:
-    """The load's refusal for a card on which not even the most frugal placement leaves room for a step."""
-    from .diffusion_memory import STREAM_COMPANIONS_UNPINNED_KEY
-    from .planned_card_floor import configs_digest, least_pipeline
-    from .video_cosmos3 import NONE_COMPONENTS as COSMOS3_NONE_COMPONENTS
-    from .video_ltx25 import LTX25_NONE_COMPONENTS
+    """The load's refusal for a card on which not even the most frugal placement leaves room for a step.
+    Not ``wait``: a model without a stored floor is measured beside the answer, for the next one."""
+    from .planned_card_floor import configs_digest, copied_configs
+    from .video_card_floors import stored_floor_mib
 
     import torch
 
@@ -6912,38 +6953,39 @@ def _card_never_holds(
             dtype = torch.float32
         if memory.total_mib > _ROOMY_CARD_MIB[dtype is torch.bfloat16]:
             return None
-        unused = {"ltx-2.5": LTX25_NONE_COMPONENTS}.get(fam.name, ())
-        if fam.name in COSMOS3_FAMILIES:
-            unused = COSMOS3_NONE_COMPONENTS
 
         configs = configs_digest(folder)
+        measured = functools.partial(
+            _measured_floor_mib, fam, kind = kind, dtype = dtype, memory = memory
+        )
+
+        def build_beside(key: tuple, copy: Any, dense: bool) -> None:
+            try:
+                with copy as folder:
+                    _LEAST_CARD_MIB[key] = measured(Path(folder), dense = dense)
+            except Exception as exc:  # noqa: BLE001 -- unpriced: the load decides
+                logger.debug("video.card_floor: not measured: %r", exc)
 
         def least_mib(dense: bool) -> Optional[int]:
-            key = (configs, kind, str(dtype), dense, tuple(unused))
-            if key not in _LEAST_CARD_MIB:
-                pipe = least_pipeline(
-                    folder,
-                    kind = kind,
-                    torch_dtype = _pipe_torch_dtype(fam, dtype),
-                    dense_denoiser = dense,
-                    unused = unused,
-                )
-                floors = [
-                    _video_offload_vram_floor_mib(
-                        pipe,
-                        types.SimpleNamespace(
-                            offload_policy = policy,
-                            device_memory = memory,
-                            stream_transformer = True,
-                            stream_text_encoders = True,
-                            estimates = {STREAM_COMPANIONS_UNPINNED_KEY: 1},
-                        ),
-                        without_weights = True,
-                    )
-                    for policy in (OFFLOAD_MODEL, OFFLOAD_GROUP, OFFLOAD_STREAMING)
-                ]
-                _LEAST_CARD_MIB[key] = None if None in floors else min(floors)
-            return _LEAST_CARD_MIB[key]
+            stored = stored_floor_mib(configs, kind = kind, dtype = dtype, dense = dense)
+            if stored is not None:
+                return stored
+            key = (configs, fam.name, kind, str(dtype), dense)
+            with _LEAST_CARD_LOCK:
+                if key in _LEAST_CARD_MIB:
+                    return _LEAST_CARD_MIB[key]
+                if not wait:
+                    _LEAST_CARD_MIB[key] = None
+            if wait:
+                _LEAST_CARD_MIB[key] = measured(folder, dense = dense)
+                return _LEAST_CARD_MIB[key]
+            threading.Thread(
+                target = build_beside,
+                args = (key, copied_configs(folder), dense),
+                name = "video-card-floor",
+                daemon = True,
+            ).start()
+            return None
 
         # Auto too runs in full size on a card without 8-bit kernels.
         quantises = (
@@ -6955,6 +6997,8 @@ def _card_never_holds(
         dense = kind == "pipeline" and (
             not quantises or _dense_denoiser_asked(transformer_quant, speed_mode)
         )
+        if dense and not wait:
+            least_mib(False)
         floor = least_mib(dense)
         if floor is None or room is None:
             return None
@@ -7004,6 +7048,7 @@ def _cast_request(
     skip: tuple,
     base: Optional[str],
     fit: bool,
+    load_class: Optional[Callable[[str, str], Any]] = None,
 ) -> _CastRequest:
     from .diffusion_cast_cache import cached_components, candidates, fit_beside
     from .video_small_host import converted_others_mib, fit_enabled, loaded_mib
@@ -7017,6 +7062,7 @@ def _cast_request(
         skip = skip,
         base_repo = base,
         logger = logger,
+        load_class = load_class,
     )
     cands = candidates(source, **cand_kwargs)
     if not fit:
@@ -14745,7 +14791,6 @@ class VideoBackend:
         if getattr(fam, "modular_workflow", None):
             return None  # MiniMax-H3 is asked in assert_video_precision_available
         from .diffusion_small_host import host_ram_mib, host_reserve_mib
-        from .planned_card_floor import part_classes
         from .planned_weights import PlannedFile, header_folder
 
         try:
@@ -14778,10 +14823,10 @@ class VideoBackend:
                     base = base,
                     text_encoder_quant = text_encoder_quant,
                     memory_mode = memory_mode,
+                    wait = False,
                     **asked,
                 )
                 if refusal is None and ask_ram:
-                    part_classes(Path(folder))
                     refusal = _host_ram_never_holds(
                         fam, folder, base = base, revision = None, cache_dir = None, **asked
                     )
@@ -14818,7 +14863,6 @@ class VideoBackend:
             return None
         from .diffusion_cast_cache import _shards_of
         from .diffusion_prequant_cache import _local_file
-        from .planned_card_floor import part_classes
 
         base = repo_id if kind == "pipeline" else resolve_video_base_repo(fam, base_repo, repo_id)
         source = _video_fetch_repo(base, hf_token) or base
@@ -14857,7 +14901,6 @@ class VideoBackend:
             fam, text_encoder_quant, base = base, speed_mode = speed_mode
         )
         hosted = self._te_prequant_sources(fam, te_planned, gpu_ordinal, base = base)
-        part_classes(Path(index).parent)
         return _host_ram_never_holds(
             fam,
             source,
