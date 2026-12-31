@@ -120,6 +120,7 @@ def test_nemochonk_on_16gb_keeps_more_free(monkeypatch):
         {"cmd": [*_cmd("1536"), *ctx]},
         {"cmd": [*_cmd(), *ctx, "--spec-draft-n-ubatch", "512"]},
         {"cmd": [*_cmd(), *ctx, "-c", "32768"]},
+        {"cmd": [*_cmd(), *ctx, "--ubatch-size", "1024"]},
         {"cmd": [*_cmd(), *ctx, "-m", "NemoChonk-UD-Q4_K_XL.gguf"]},
         {"cmd": [*_cmd(spec = ()), *ctx]},
         {"cmd": [*_cmd(cache = ()), *ctx]},

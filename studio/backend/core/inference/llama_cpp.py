@@ -20258,6 +20258,11 @@ def _nemochonk_lends_16gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
         and _x86_64_linux()
         and not _is_wsl()
         and _kv_lend_launch(cmd, env)
+        # 1024 was not timed with lent memory: larger cards with about 17,100 MiB free plan it for two chats.
+        and str(
+            _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) or env.get("LLAMA_ARG_UBATCH") or 512
+        )
+        == "512"
         and "draft-mtp" in _accumulated_spec_types(cmd, env)
     )
 

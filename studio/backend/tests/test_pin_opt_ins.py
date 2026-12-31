@@ -1941,7 +1941,6 @@ def test_nemochonk_lends_and_drafts_with_the_short_head_on_16gb(tmp_path, monkey
     for extra in (
         ["--spec-draft-n-max", "4"],
         ["--spec-type", "ngram-mod"],
-        ["--ubatch-size", "1024"],
     ):
         assert run(extra) == (True, False), extra
     for extra in (
@@ -1949,8 +1948,15 @@ def test_nemochonk_lends_and_drafts_with_the_short_head_on_16gb(tmp_path, monkey
         ["--model-draft", drafter.replace("Q8_0", "BF16")],
         ["-c", "32768"],
         ["--moe-cache-mib", "0"],
+        ["--ubatch-size", "1024"],
+        ["-ub", "256"],
     ):
         assert run(extra) == (False, False), extra
+    # Two chats on a 24 GB card with other programs on it: as before, without lent memory.
+    assert run(["--ubatch-size", "1024"], gpu_free_mib = (17200,)) == (False, False)
+    assert run(["--ubatch-size", "512"], gpu_free_mib = (17200,)) == (True, True)
+    assert lc._nemochonk_lends_16gb(plan, {})
+    assert not lc._nemochonk_lends_16gb(plan, {"LLAMA_ARG_UBATCH": "1024"})
     assert not lc._nemochonk_lends_16gb([x for x in plan if x not in MTP], {})
     for change in ({"gpu_free_mib": (13000,)}, {"gpu_free_mib": (15700, 15700)}, {"n_gpus": 2}):
         assert run(**change) == (False, False), change
