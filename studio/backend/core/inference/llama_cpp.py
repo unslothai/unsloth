@@ -55958,6 +55958,8 @@ class LlamaCppBackend:
                 _gemma_pair = False
                 _gemma_resident_draft_ub = None
                 _gemma_ctx_before = 0
+                _gemma26_16gb_shared = False
+                _draft_graph_gate = {"on": False, "spare": 0}
                 _gemma_mtp_dropped_for_cache = False
                 _gemma_mtp_dropped_win_cuda = False
                 _win_all_moe_mtp_dropped = False
@@ -57548,7 +57550,7 @@ class LlamaCppBackend:
 
                     _draft_host_bytes = self._nemochonk_draft_host_bytes(_mtp_draft_for_budget)
                     # Off while Auto decides on the drafter, its slots, the projector and the n-gram chain: only the context grows.
-                    _draft_graph_gate = {"on": False}
+                    _draft_graph_gate = {"on": False, "spare": 0}
 
                     def _draft_graph_measured_here(weights: int) -> bool:
                         """One card of a measured size that holds the model and its drafter whole."""
@@ -57673,23 +57675,27 @@ class LlamaCppBackend:
                                 )
                                 if v is not None and _draft_graph_measured_here(_w):
                                     # The embedding only once the graph is priced as measured.
-                                    v -= _draft_host_bytes + self._draft_graph_spare_bytes(
-                                        ctx,
-                                        backend = self._mtp_draft_gpu_backend(binary),
-                                        drafter_path = _dp,
-                                        n_ubatch = _n_ubatch,
-                                        n_batch = _layer_input_batch(
-                                            extra_args,
-                                            os.environ,
+                                    _draft_graph_gate["spare"] = (
+                                        _draft_host_bytes
+                                        + self._draft_graph_spare_bytes(
                                             ctx,
-                                            _emitted_n_batch(n_batch, _np),
-                                        ),
-                                        n_parallel = _np,
-                                        spec_draft_n_max = _n,
-                                        nextn_only = _mtp,
-                                        flash_attn = planned_flash_attn,
-                                        rows_gpu_ids = _planned_card_ids(),
+                                            backend = self._mtp_draft_gpu_backend(binary),
+                                            drafter_path = _dp,
+                                            n_ubatch = _n_ubatch,
+                                            n_batch = _layer_input_batch(
+                                                extra_args,
+                                                os.environ,
+                                                ctx,
+                                                _emitted_n_batch(n_batch, _np),
+                                            ),
+                                            n_parallel = _np,
+                                            spec_draft_n_max = _n,
+                                            nextn_only = _mtp,
+                                            flash_attn = planned_flash_attn,
+                                            rows_gpu_ids = _planned_card_ids(),
+                                        )
                                     )
+                                    v -= _draft_graph_gate["spare"]
                                 return (
                                     (v if v is not None else 0)
                                     + _scratch
@@ -69544,9 +69550,20 @@ class LlamaCppBackend:
                         raise _SmallMmprojPlan(
                             _this_plan, in_ram = getattr(self, "_dflash_mmproj_in_ram", False)
                         )
+                    # Whether the projector leaves the card is decided as before the measured reserve: both contexts without its gain.
+                    _projector_ctx = _this_plan.ctx
+                    if _gemma26_16gb_shared and _gemma_ctx_before:
+                        _projector_ctx = min(_projector_ctx, _gemma_ctx_before)
+                    elif _draft_graph_gate["spare"] > 0 and _projector_ctx > 0:
+                        _projector_ctx -= int(
+                            _draft_graph_gate["spare"]
+                            * _projector_ctx
+                            / max(1, _kv_bytes(_projector_ctx))
+                        )
+                    _projector_today = _this_plan._replace(ctx = max(0, _projector_ctx))
                     if _projector_plan is not None:
                         _projector_plan.settle(
-                            _this_plan,
+                            _projector_today,
                             bool(use_fit),
                             int(n_ubatch or _DEFAULT_LLAMA_N_UBATCH),
                             _cache_mib,
@@ -69557,9 +69574,9 @@ class LlamaCppBackend:
                         and _this_plan.gpu_projector
                         and not use_fit
                         and gpu_memory_mode != "manual"
-                        and 0 < _this_plan.ctx < _KV_STEP_AUTO_TARGET_CTX
-                        and _kv_bytes(int(_this_plan.ctx / _MMPROJ_KEEPS_CTX_SHARE))
-                        - _kv_bytes(_this_plan.ctx)
+                        and 0 < _projector_today.ctx < _KV_STEP_AUTO_TARGET_CTX
+                        and _kv_bytes(int(_projector_today.ctx / _MMPROJ_KEEPS_CTX_SHARE))
+                        - _kv_bytes(_projector_today.ctx)
                         <= mmproj_size * self._MMPROJ_VRAM_SAFETY
                         and (self._available_system_memory_mib() or 0) - mmproj_size // 1024**2
                         >= 2 * _HOST_RAM_HEADROOM_MIB
@@ -69568,7 +69585,7 @@ class LlamaCppBackend:
                         )
                     ):
                         raise _ProjectorInRamPlan(
-                            _this_plan,
+                            _projector_today,
                             int(n_ubatch or _DEFAULT_LLAMA_N_UBATCH),
                             cache_mib = _cache_mib,
                         )
