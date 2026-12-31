@@ -388,6 +388,13 @@ def _blocker(trainer, model, samples, items):
 
 
 def _backward_hooks(model):
+    from torch.nn.modules import module as nn_module
+
+    if nn_module._global_backward_hooks or nn_module._global_backward_pre_hooks:
+        return "global module backward hooks"
+    for name, module in model.named_modules():
+        if module._backward_hooks or module._backward_pre_hooks:
+            return f"a backward hook on {name or 'the model'}"
     for name, p in model.named_parameters():
         if p.requires_grad and (
             getattr(p, "_backward_hooks", None) or getattr(p, "_post_accumulate_grad_hooks", None)

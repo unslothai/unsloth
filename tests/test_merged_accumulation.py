@@ -298,6 +298,13 @@ def _with_z_loss():
     return model
 
 
+def _with_a_backward_hook():
+    model = _model()
+    layer = model.get_base_model().model.layers[1]
+    layer.register_full_backward_hook(lambda module, inputs, outputs: None)
+    return model
+
+
 class _OwnLoss(transformers.Trainer):
     def compute_loss(self, *args, **kwargs):
         return super().compute_loss(*args, **kwargs)
@@ -317,6 +324,7 @@ class _OwnLoss(transformers.Trainer):
             "images",
         ),
         (lambda: dict(model = _with_z_loss()), "z_loss_coefficient"),
+        (lambda: dict(model = _with_a_backward_hook()), "a backward hook on"),
     ],
 )
 def test_what_keeps_them_apart(room, tmp_path, monkeypatch, capsys, kw, reason):
