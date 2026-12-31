@@ -444,9 +444,8 @@ def test_the_host_ram_switch_still_lets_the_download_start(monkeypatch):
 
 def test_a_lora_beside_the_stored_layers_renders_as_beside_the_widened_ones(tmp_path, monkeypatch):
     pytest.importorskip("peft")
+    diffusers = pytest.importorskip("diffusers")
     import types
-
-    import diffusers
 
     import test_diffusion_lora_ideogram4 as adapters
     from core.inference import diffusion as mod
