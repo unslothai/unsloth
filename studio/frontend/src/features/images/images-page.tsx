@@ -2057,6 +2057,7 @@ export function ImagesPage({
   const pageSize = useRef<PageSize | null>({ ...DEFAULT_RESOLUTION, fromLoad: false });
   const quantRevert = useRef<PickRevert | null>(null);
   const [sizeChange, setSizeChange] = useState<SizeChange | null>(null);
+  const [fittedLimits, setFittedLimits] = useState<string | null>(null);
   const formSize = useRef({ width, height, aspect, portrait, change: sizeChange });
   useLayoutEffect(() => {
     formSize.current = { width, height, aspect, portrait, change: sizeChange };
@@ -2731,6 +2732,7 @@ export function ImagesPage({
     );
     setWidth(params.width);
     setHeight(params.height);
+    setFittedLimits(null);
     const matched = matchAspect(params.width, params.height);
     setAspect(matched.key);
     setPortrait(matched.portrait);
@@ -4442,8 +4444,10 @@ export function ImagesPage({
       residentSeeded.current = true;
       if (imagePresets.storedRecipe) {
         const { width, height } = loadStartSize ?? localDefaultRecipe;
-        if (!sameSize(formSize.current, { width, height })) chooseSize();
-        else setPageSize({ width, height, fromLoad: loadStartSize !== null && !ownStartSize });
+        if (!sameSize(formSize.current, { width, height })) {
+          pageSize.current = null;
+          sizeChosen.current = true;
+        } else setPageSize({ width, height, fromLoad: loadStartSize !== null && !ownStartSize });
         if (!storedRecipeIsChosen(formSettings.current)) {
           setSteps(localDefaultRecipe.steps);
           setGuidance(localDefaultRecipe.guidance);
@@ -4484,7 +4488,6 @@ export function ImagesPage({
     status?.component_files,
     loadStartSize,
     ownStartSize,
-    chooseSize,
     setPageSize,
   ]);
 
@@ -6238,13 +6241,13 @@ export function ImagesPage({
 
   const limitsKey =
     external || status?.loaded ? `${sizeLimits.multiple}|${sizeLimits.maxSide}|${sizeLimits.maxPixels}` : null;
-  const [fittedLimits, setFittedLimits] = useState(limitsKey);
   const refit = limitsKey !== null && limitsKey !== fittedLimits;
   if (refit) setFittedLimits(limitsKey);
   // Every tool shares Width and Height: what Reference or a model's limits changed goes back on leaving them.
   const openModel = external ? `connected:${externalModelId}` : buildKey;
   const resized = sizeForModel({ width, height, aspect, portrait }, sizeChange, {
-    key: workflow === "reference" ? openModel : null,
+    // Reference stays as it is while no model is loaded.
+    key: workflow === "reference" ? (openModel ?? sizeChange?.key ?? null) : null,
     refit,
     editOutputResolution: conditioning?.edit_output_resolution,
     limits: sizeLimits,
