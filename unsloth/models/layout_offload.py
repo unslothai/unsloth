@@ -297,7 +297,6 @@ def swap_tensor_parallel_shards(model, layers, indices):
 
 
 def bring_back(model, group, what):
-    """Collective over `group`: every rank must call it."""
     if not installed(model):
         return
     import torch.distributed as dist
@@ -312,7 +311,7 @@ def bring_back(model, group, what):
     dist.all_reduce(short, op = dist.ReduceOp.MAX, group = group)
     if short.item() > 0:
         raise RuntimeError(
-            f"Unsloth: `{what}` on a tensor parallel model needs every layer on the GPUs, and the layers offload_layers "
+            f"Unsloth: `{what}` on a split model needs every layer on the GPUs, and the layers offload_layers "
             f"keeps in host RAM are {short.item() / 2**30:.1f} GiB too large for the free memory. Save the adapter "
             f"(model.save_pretrained, on every rank) and run `{what}` in one process with offload_layers."
         )
