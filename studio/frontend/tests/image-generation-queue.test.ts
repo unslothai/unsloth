@@ -14,6 +14,7 @@ import {
   queueJobSummary,
   runningJob,
   runningJobs,
+  shownQueue,
 } from "../src/features/images/lib/generation-queue.ts";
 import { readSrc } from "./helpers/kit.ts";
 
@@ -105,4 +106,19 @@ test("an image picked during a run keeps the stage until the page knows nothing 
   assert.equal(pickReleased({ ...idle, queueBusy: queueBusy([job("next", "running")]) }), false);
   assert.equal(pickReleased({ ...idle, queueBusy: queueBusy([job("done", "done"), job("next", "queued")]) }), false);
   assert.equal(pickReleased({ ...idle, queueBusy: queueBusy([job("done", "done")]) }), true);
+});
+
+test("a queue at rest keeps its list, so the page does not redraw at every poll", () => {
+  const shown = [job("a", "done"), job("b", "failed", { error: "no memory" })];
+  assert.equal(shownQueue(shown, structuredClone(shown)), shown);
+  assert.equal(shownQueue([], []).length, 0);
+  const dropped = [shown[1]];
+  assert.equal(shownQueue(shown, dropped), dropped);
+  const renamed = [shown[0], { ...shown[1], error: "stopped" }];
+  assert.equal(shownQueue(shown, renamed), renamed);
+  const cleared: ImageQueueJob[] = [];
+  assert.equal(shownQueue(shown, cleared), cleared);
+  const running = [job("c", "running")];
+  const again = structuredClone(running);
+  assert.equal(shownQueue(running, again), again);
 });

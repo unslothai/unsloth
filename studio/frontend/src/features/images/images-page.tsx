@@ -7897,6 +7897,23 @@ export function ImagesPage({
   const latestHoldsUpload = useRef(holdsUpload);
   latestHoldsUpload.current = holdsUpload;
   const pickShowsOnly = stripPickShowsOnly(workflow, holdsUpload);
+  // The strip rests while the page redraws: a new element would redraw every tile.
+  const runTile = useMemo(
+    () =>
+      livePreviewShown && (
+        <RunStripTile
+          progress={genProgress}
+          current={stagePreviewShown}
+          onPick={() => {
+            if (pickShowsOnly) previewRequest.current += 1;
+            else editRequest.current += 1;
+            setPickedDuringRun(false);
+            setStageView("result");
+          }}
+        />
+      ),
+    [genProgress, livePreviewShown, stagePreviewShown, pickShowsOnly],
+  );
   const takePicture = (picture: StagePicture) =>
     void readSource(picture.read, (dataUrl) => handleInitChange(dataUrl, picture.id));
   const startOnStage = (picture: StagePicture, tool: WorkflowId) =>
@@ -8636,20 +8653,7 @@ export function ImagesPage({
                       ? null
                       : `image:${selected.id}`
                 }
-                lead={
-                  livePreviewShown && (
-                    <RunStripTile
-                      progress={genProgress}
-                      current={stagePreviewShown}
-                      onPick={() => {
-                        if (pickShowsOnly) previewRequest.current += 1;
-                        else editRequest.current += 1;
-                        setPickedDuringRun(false);
-                        setStageView("result");
-                      }}
-                    />
-                  )
-                }
+                lead={runTile}
                 examples={IMAGE_EXAMPLES}
                 onExample={(example) => workOnExample(example)}
                 onFile={(file) => void readSource(file, workOn)}
