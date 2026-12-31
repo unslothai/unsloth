@@ -763,7 +763,9 @@ def _unsloth_reset_stray_compile_cache(self):
             "reset the torch.compile graph cache it poisoned so training starts clean. "
             "To avoid this, run any pre-train probe under `with torch.no_grad():`."
         )
+    _release_last_error_frames()
     _restart_unfinished_checkpoint_count()
+    _forget_forward_without_backward(model)
     for _m in markers:
         hook = _m.pop("hook", None)
         if hook is not None:
@@ -787,6 +789,20 @@ def _inside_training_step():
     return False
 
 
+def _release_last_error_frames():
+    """A notebook keeps its last error, whose finished frames can pin a stopped step on the GPU; the error and traceback stay."""
+    import sys
+
+    error = getattr(sys, "last_exc", None) or getattr(sys, "last_value", None)
+    if not isinstance(error, BaseException):
+        return
+    try:
+        from .loader_utils import _release_traceback_locals
+        _release_traceback_locals(error)
+    except Exception:
+        pass
+
+
 def _restart_unfinished_checkpoint_count():
     """A partial layer count, left by a forward without backward, keeps the wrong layer on the GPU."""
     import sys
@@ -798,6 +814,17 @@ def _restart_unfinished_checkpoint_count():
         zoo_gc.reset_unsloth_gradient_checkpointing_buffers()
     except Exception:
         pass
+
+
+def _forget_forward_without_backward(model):
+    """Without its backward, a stopped forward looks like a chunked loss and would pin the plan at the stopped batch's count."""
+    planner = getattr(model, "_unsloth_auto_skip", None)
+    if not isinstance(planner, _AutoCheckpointSkip) or _inside_training_step():
+        return
+    if planner.sizing is not None:  # before that, a real chunked loss must still be noticed
+        # One train() can come here more than once: the later calls find backward_seen already set.
+        planner.cut_short = planner.cut_short or not planner.backward_seen
+        planner.backward_seen = True
 
 
 def _smart_gradient_checkpointing_patched():
@@ -5267,7 +5294,7 @@ patch_unified_memory_safetensors_load()
 patch_shared_memory_device_maps()
 
 
-def _all_missing_keys_are_position_ids(record_str):
+def _only_missing(record_str, expected):
     """All missing keys share one record, so a substring test would hide a real missing weight."""
     import ast
     import re
@@ -5279,13 +5306,24 @@ def _all_missing_keys_are_position_ids(record_str):
         keys = ast.literal_eval(match.group(1))
     except Exception:
         return False
-    return bool(keys) and all("position_ids" in str(key) for key in keys)
+    return bool(keys) and all(expected(str(key)) for key in keys)
+
+
+def _all_missing_keys_are_position_ids(record_str):
+    return _only_missing(record_str, lambda key: "position_ids" in key)
 
 
 class _RaiseUninitialized(logging.Handler):
-    def __init__(self, unused = True):
+    def __init__(
+        self,
+        unused = True,
+        headless = False,
+    ):
+        from ._missing_weights import is_output_head
+
         super().__init__()
         self.unused = unused
+        self.is_allowed_head = is_output_head if headless else None
 
     def emit(self, record):
         record_str = str(record)
@@ -5298,6 +5336,7 @@ class _RaiseUninitialized(logging.Handler):
             and ("cls.predictions" not in record_lower)
             and ("predictions.decoder" not in record_lower)
             and not _all_missing_keys_are_position_ids(record_str)
+            and not (self.is_allowed_head and _only_missing(record_str, self.is_allowed_head))
             and (os.environ.get("UNSLOTH_WARN_UNINITIALIZED", "1") == "1")
         ):
             raise Exception(
@@ -5309,16 +5348,19 @@ class _RaiseUninitialized(logging.Handler):
 
 
 class RaiseUninitialized:
-    def __init__(self, unused = True):
-        """`unused = False`: on Transformers 4, tensors that the model does not use are no reason to stop."""
+    def __init__(
+        self,
+        unused = True,
+        headless = False,
+    ):
         import sys
 
         from ._missing_weights import missing_weight_check
 
-        self.error_handler = _RaiseUninitialized(unused)
+        self.error_handler = _RaiseUninitialized(unused, headless)
         transformers_logger.addHandler(self.error_handler)
         # transformers 5 no longer logs that text: its loading report is read instead.
-        self.report_check = missing_weight_check().start(sys._getframe(1))
+        self.report_check = missing_weight_check(headless).start(sys._getframe(1))
 
     def remove(self):
         transformers_logger.removeHandler(self.error_handler)
@@ -9311,7 +9353,9 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
         override = _trainer_init_value(trainer, init, args, kwargs, "optimizer_cls_and_kwargs")
         if isinstance(override, (tuple, list)) and override and isinstance(override[0], type):
             optimizer_cls = override[0]
-    settle_pipeline_moe_defaults(layout, type(trainer), model, training_args)
+    settle_pipeline_moe_defaults(
+        layout, type(trainer), model, training_args, trainer, cp_backend = backend
+    )
     check_layout(
         layout, type(trainer), model, training_args, cp_backend = backend, optimizer = optimizer_cls
     )
@@ -14510,6 +14554,7 @@ class _AutoCheckpointSkip:
         self.dynamic = True
         self.planned = 0
         self.backward_seen = False
+        self.cut_short = False
         self.foreign = None
         self.forwards_seen = -1
         self.forward_count = None
@@ -15062,14 +15107,14 @@ class _AutoCheckpointSkip:
         self._size_whole_forward()
         single = self._single_process()
         layout = None if single else self._distributed_layout()
-        # Every DDP / TP / FSDP2 rank must vote, or the others hang in the agreement collective.
+        # Every rank must vote, or the others hang in the agreement collective.
         vote_only = False
         if self.quiet and (
             not _default_checkpoint_skip_allowed(distributed_ok = not single)
             or getattr(self.model, "_unsloth_block_swap", None) is not None
             or (not single and not self._default_layout(layout))
         ):
-            if single or not self._default_layout(layout) or layout == "pp":
+            if single or not self._default_layout(layout):
                 self.kept = []
                 return self.kept
             vote_only = True
@@ -15095,7 +15140,8 @@ class _AutoCheckpointSkip:
         # A short first batch must still reserve activations for the trainer's maximum batch/length.
         rows = max(1, self.layer_rows)
         longest = self.target_seq or getattr(self.model, "max_seq_length", None) or rows
-        if layout == "cp":
+        shared = not single and self._cp_size() > 1
+        if shared:
             longest = -(-longest // self._cp_size())
         max_seq = max(rows, longest)
         target = self.target_batch or 0
@@ -15103,7 +15149,7 @@ class _AutoCheckpointSkip:
             target = -(-target // max(1, microbatches))
         batch = max(target, self.layer_batch)
         # Longer than any one row: the batch is packed into one, which `rows` counts already.
-        packed = layout in ("cp", "tp") and self.layer_batch == 1 and rows > longest
+        packed = (layout in ("cp", "tp") or shared) and self.layer_batch == 1 and rows > longest
         full_batch = batch * (longest if packed else max_seq)
         tokens = max(1.0, full_batch / (self.layer_batch * rows))
         # Eager attention keeps a seq x seq matrix per layer: one more length factor (over-estimates the rest).
@@ -15160,6 +15206,8 @@ class _AutoCheckpointSkip:
                 budget,
                 self.layer_bytes * scale,
             )
+            if vote_only:
+                counts = [0] * len(counts)
             counts = self._agree_within_stage(counts, device)
             self.kept = self._mark_stage_layers(multi, counts)
             self.pp_multi = (multi, counts)
@@ -15458,6 +15506,7 @@ class _AutoCheckpointSkip:
     def _fit_to_peak(self):
         """Peaks are never reset, so a peak seen before says nothing new about the last step."""
         s = self.sizing
+        cut_short, self.cut_short = self.cut_short, False
         device = getattr(self, "device", None)
         seen = getattr(self, "peak_seen", None)
         if s is None or device is None or seen is None:
@@ -15476,6 +15525,8 @@ class _AutoCheckpointSkip:
             return
         limit = min(int(total) - other, self._fraction_limit(device, int(total)))
         shortfall = s["margin"] - (limit - peak)
+        if cut_short and shortfall <= 0:
+            return  # a stopped step had not reached its peak: the room it left is not free
         if self._use_peak(-shortfall, new) or not new:
             return
         if shortfall <= 0:
@@ -15820,17 +15871,24 @@ class _AutoCheckpointSkip:
             return None
         if not bool(getattr(stage, "composed", False)):
             return values
-        groups = []
+        groups, seen = [], []
         for mesh in (
             getattr(stage, "tp_mesh", None),
+            getattr(getattr(stage, "cp", None), "mesh", None),
             getattr(stage, "dp_mesh", None) or getattr(stage, "ddp_mesh", None),
+            self._ep_mesh(),
         ):
             if mesh is None:
                 continue
             try:
-                groups.append(mesh.get_group())
+                group = mesh.get_group()
+                ranks = set(dist.get_process_group_ranks(group))
             except Exception:
                 return None
+            if any(ranks <= other for other in seen):
+                continue  # expert ranks are data parallel ranks too
+            groups.append(group)
+            seen.append(ranks)
         covered = 1
         for group in groups:
             covered *= dist.get_world_size(group)
@@ -15853,10 +15911,9 @@ class _AutoCheckpointSkip:
             env = None
         if self._cp_size() > 1 or (env is not None and env.get("cp", 1) != 1):
             # The exchanges of a recompute are collectives: every rank keeps the same layers (MIN agreement).
-            alone = env is not None and all(env.get(key, 1) == 1 for key in ("pp", "ep"))
-            return (
-                "cp" if alone and self._cp_size() > 1 and not _fsdp2_sharded(self.model) else None
-            )
+            if self._cp_size() == 1:
+                return None
+            return self._staged() if env is not None and env.get("pp", 1) != 1 else "cp"
         try:
             from .ep_native import is_expert_parallel
             expert_parallel = is_expert_parallel(self.model)
@@ -15864,19 +15921,11 @@ class _AutoCheckpointSkip:
             expert_parallel = False
         if expert_parallel or (env is not None and env.get("ep", 1) != 1):
             # EP dispatch / combine are per-layer collectives: every rank keeps the same layers (MIN agreement).
-            if not expert_parallel or (
-                env is not None and any(env.get(key, 1) != 1 for key in ("tp", "pp"))
-            ):
-                return None
-            if _fsdp2_sharded(self.model):
-                return None
-            return "ep"
-        try:
-            from .pp_native import is_pipeline_parallel
-            if is_pipeline_parallel(self.model):
-                return "pp"
-        except Exception:
-            pass
+            if env is not None and env.get("pp", 1) != 1:
+                return self._staged()
+            return "ep" if expert_parallel else None
+        if self._staged() == "pp":
+            return "pp"
         try:
             from .tp_native import is_tensor_parallel
             if is_tensor_parallel(self.model):
@@ -15890,6 +15939,20 @@ class _AutoCheckpointSkip:
         if self._plain_ddp():
             return "ddp"
         return None
+
+    def _staged(self):
+        try:
+            from .pp_native import is_pipeline_parallel
+            return "pp" if is_pipeline_parallel(self.model) else None
+        except Exception:
+            return None
+
+    def _ep_mesh(self):
+        try:
+            from .ep_native import _mesh, is_expert_parallel
+            return _mesh(self.model) if is_expert_parallel(self.model) else None
+        except Exception:
+            return None
 
     @staticmethod
     def _cp_size():

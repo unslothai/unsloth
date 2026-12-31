@@ -543,7 +543,7 @@ def test_a_transparent_picture_stays_transparent_outside_the_mask(
     pipeline = _PilCropInpaintPipeline if only_masked else _PilInpaintPipeline
     monkeypatch.setattr(diffusers, "ZImageInpaintPipeline", pipeline, raising = False)
     backend = _loaded_backend(tmp_path)
-    job, picture, mask, far = _picture_job((275, 250), (90, 90, 150, 150))
+    job, picture, mask, _far = _picture_job((275, 250), (90, 90, 150, 150))
     picture = np.dstack([picture, np.zeros(mask.shape, np.uint8)])
     picture[:, :120, 3] = 180
     buf = io.BytesIO()
@@ -555,7 +555,7 @@ def test_a_transparent_picture_stays_transparent_outside_the_mask(
     assert _FakeInpaintPipe.last_kwargs["image"].mode == "RGB"
     out = np.asarray(image)
     assert image.mode == "RGBA" and tuple(out[120, 110]) == (0, 200, 0, 255)
-    assert np.array_equal(out[far], picture[far])
+    assert np.array_equal(out[mask == 0], picture[mask == 0])
     opaque = _picture_job((64, 64), (0, 0, 32, 32))[0]
     assert backend.generate(**opaque)["images"][0].mode == "RGB"
 
@@ -579,6 +579,79 @@ def test_a_see_through_edge_gets_no_halo(alpha, extending):
         # One colour on both sides stays that colour: only the transparency fades.
         assert np.abs(out[..., :3] - colour).max() <= 4
         assert out[128, 10, 3] == alpha and out[128, 250, 3] == 255
+
+
+def _cut_out(rim = 128, solid = 255):
+    from PIL import Image, ImageDraw
+
+    alpha = Image.new("L", (256, 256), 0)
+    ImageDraw.Draw(alpha).ellipse((40, 40, 216, 216), fill = rim)
+    ImageDraw.Draw(alpha).ellipse((41, 41, 215, 215), fill = solid)
+    source = Image.new("RGBA", alpha.size, (20, 50, 80, 0))
+    source.putalpha(alpha)
+    drawn = Image.new("RGB", alpha.size, "white")
+    drawn.paste((180, 10, 30), mask = alpha)
+    return source, drawn
+
+
+def _native_finish(image, source, mask, blur):
+    from core.inference import sd_cpp_backend
+
+    redraw = object.__new__(sd_cpp_backend._NativeRedraw)
+    for name, value in dict(kept = source, kept_mask = mask, mask_blur = blur).items():
+        object.__setattr__(redraw, name, value)
+    return redraw.finish(image)
+
+
+@pytest.mark.parametrize("left", [48, 41, 38])
+@pytest.mark.parametrize("way", ["strip", "blur", "only masked", "native"])
+def test_a_mark_near_the_edge_of_a_cut_out_shows_no_backdrop_beside_it(way, left):
+    import numpy as np
+    from core.inference.mcp_images import flattened_rgb
+    from PIL import Image
+
+    source, drawn = _cut_out()
+    mask = Image.new("L", source.size, 0)
+    mask.paste(255, (left, 104, 256 - left, 152))
+    soft = diffusion_mask.blur_mask(mask, 8)
+
+    def edit(source):
+        if way == "strip":
+            return diffusion_mask.keep_outside_mask(drawn, source, mask)
+        if way == "blur":
+            return diffusion_mask.overlay_with_mask(drawn, source, soft, mask)
+        if way == "native":
+            return _native_finish(drawn, source, mask, 8)
+        blended = Image.composite(drawn, flattened_rgb(source), soft)
+        return diffusion_mask.overlay_blended(blended, source, soft, mask)
+
+    was, marked = np.asarray(source), np.asarray(mask) > 0
+    clear = (was[..., 3] < 255) & ~marked
+    out = source
+    for _ in range(3):
+        out = edit(out)
+        assert np.array_equal(np.asarray(out)[clear], was[clear])
+    row = np.asarray(out)[:, 128]
+    assert tuple(row[128]) == (180, 10, 30, 255)
+    assert 20 < row[156, 0] < 180 and tuple(row[190]) == tuple(was[190, 128])
+    if left < 40 and way == "strip":
+        assert np.asarray(out)[128, 38, 3] == 255
+
+
+def test_a_subject_that_is_almost_opaque_keeps_its_soft_edge():
+    import numpy as np
+    from PIL import Image
+
+    mask = Image.new("L", (256, 256), 0)
+    mask.paste(255, (90, 104, 166, 152))
+    rows = []
+    for solid in (255, 253, 250):
+        source, drawn = _cut_out(solid = solid)
+        rows.append(
+            np.asarray(diffusion_mask.keep_outside_mask(drawn, source, mask))[:, 128].astype(int)
+        )
+    assert np.abs(rows[1] - rows[0])[60:196].max() <= 10
+    assert np.abs(rows[2] - rows[0])[60:196].max() <= 26
 
 
 @pytest.mark.parametrize("alpha", [0, 128, 255])

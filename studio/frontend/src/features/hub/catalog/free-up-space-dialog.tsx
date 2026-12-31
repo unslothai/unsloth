@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
 import { formatBytes } from "@/features/hub/lib/format";
+import { freedBytes } from "../lib/freed-bytes";
 import {
   type CachedCopyInfo,
   type OrphanCompanions,
@@ -40,7 +41,7 @@ export const FreeUpSpaceDialog = memo(function FreeUpSpaceDialog({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [companions, setCompanions] = useState<CachedCopyInfo[]>([]);
-  const [unread, setUnread] = useState<Pick<OrphanCompanions, "unread_folders" | "withheld">>({});
+  const [unread, setUnread] = useState<Partial<Omit<OrphanCompanions, "companions">>>({});
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [deleting, setDeleting] = useState(false);
   const hfToken = useHfTokenStore((s) => s.token);
@@ -57,6 +58,7 @@ export const FreeUpSpaceDialog = memo(function FreeUpSpaceDialog({
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       setCompanions([]);
+      setUnread({});
     } finally {
       setLoading(false);
     }
@@ -67,15 +69,15 @@ export const FreeUpSpaceDialog = memo(function FreeUpSpaceDialog({
   }, [open, refresh]);
 
   const selectedCompanions = companions.filter((c) => selected.has(companionIdentity(c)));
-  const selectedBytes = selectedCompanions.reduce(
-    (sum, c) => sum + c.size_bytes,
-    0,
+  const shared = unread.shared_files;
+  const selectedBytes = freedBytes(companions, shared, (at) =>
+    selected.has(companionIdentity(companions[at])),
   );
+  const sharedBytes = freedBytes([], shared, () => true);
 
   const runDelete = useCallback(async () => {
     setDeleting(true);
-    let removed = 0;
-    let freed = 0;
+    const removed = new Set<CachedCopyInfo>();
     try {
       for (const companion of selectedCompanions) {
         try {
@@ -86,8 +88,7 @@ export const FreeUpSpaceDialog = memo(function FreeUpSpaceDialog({
             companion.cache_path ?? undefined,
             true,
           );
-          removed += 1;
-          freed += companion.size_bytes;
+          removed.add(companion);
         } catch (e) {
           toast.error(`Could not remove ${companion.repo_id}`, {
             description: e instanceof Error ? e.message : String(e),
@@ -97,14 +98,15 @@ export const FreeUpSpaceDialog = memo(function FreeUpSpaceDialog({
     } finally {
       setDeleting(false);
     }
-    if (removed > 0) {
+    if (removed.size > 0) {
+      const freed = freedBytes(companions, shared, (at) => removed.has(companions[at]));
       toast.success(
-        `Removed ${removed} unused asset${removed === 1 ? "" : "s"}, freeing ${formatBytes(freed)}`,
+        `Removed ${removed.size} unused asset${removed.size === 1 ? "" : "s"}, freeing ${formatBytes(freed)}`,
       );
       onChange?.();
     }
     onOpenChange(false);
-  }, [hfToken, onChange, onOpenChange, selectedCompanions]);
+  }, [companions, hfToken, onChange, onOpenChange, selectedCompanions, shared]);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -166,6 +168,12 @@ export const FreeUpSpaceDialog = memo(function FreeUpSpaceDialog({
             ))}
           </ul>
         )}
+        {!loading && !error && sharedBytes > 0 ? (
+          <p className="text-ui-12p5 text-muted-foreground" data-testid="free-up-space-shared">
+            Some of these share files on the disk ({formatBytes(sharedBytes)}). A shared file is
+            freed when you remove every asset that uses it.
+          </p>
+        ) : null}
         {!loading && !error && !unread.withheld && unread.unread_folders?.length ? (
           <p className="text-ui-12p5 text-muted-foreground [overflow-wrap:anywhere]" data-testid="free-up-space-unread">
             Not checked, because Unsloth cannot read it: {unread.unread_folders.join(", ")}

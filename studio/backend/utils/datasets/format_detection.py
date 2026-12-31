@@ -325,7 +325,28 @@ def hidden_option_columns(dataset, sample, mapping) -> tuple[str, ...]:
     return ()
 
 
-def detect_custom_format_heuristic(dataset):
+_MARKS = {"score", "rating", "grade"}
+_REASONS = {"reasoning", "reason", "rationale", "explanation", "feedback", "comment"}
+_REPORT = re.compile(
+    r"is_valid|errors?|error_(count|messages?)|warning_count|severity|python_linter_\w+"
+)
+
+
+def _is_grade(value) -> bool:
+    """Only the marks of a judge or the report of a validator: {"team": ..., "score": ...} is an answer."""
+    if not isinstance(value, dict) or not value:
+        return False
+
+    def is_mark(part):
+        return isinstance(part, dict) and part.keys() & _MARKS and part.keys() <= _MARKS | _REASONS
+
+    if "is_valid" in value:
+        # Only the JavaScript validator writes "codeframe", beside a "code" and "labels" of its own.
+        return "codeframe" in value or all(k in _REASONS or _REPORT.fullmatch(k) for k in value)
+    return bool(is_mark(value)) or all(map(is_mark, value.values()))
+
+
+def detect_custom_format_heuristic(dataset, skip = ()):
     """Assistant first, then strong user words, then system (including "task"); "task" as user is last."""
     try:
         sample = next(iter(dataset))
@@ -340,7 +361,7 @@ def detect_custom_format_heuristic(dataset):
         and _is_question_column(rows, column)
         and _column_roles(rows, column) - {"system", "developer"}
     ]
-    all_columns = list(sample.keys())
+    all_columns = [column for column in sample if column not in skip]
 
     mapping = {}
 
@@ -735,6 +756,9 @@ def detect_custom_format_heuristic(dataset):
         and has_assistant
         and not set(hidden_option_columns(dataset, sample, mapping)) & set(mapping)
     ):
+        grades = [column for column in sample if _is_grade(sample[column])]
+        if not skip and any(mapping.get(column) == "assistant" for column in grades):
+            return detect_custom_format_heuristic(dataset, grades)
         return mapping
 
     return None
@@ -1402,7 +1426,17 @@ def _find_image_chat(rows):
     return None
 
 
-def detect_vlm_dataset_structure(dataset):
+def _is_own_picture(name, pictures):
+    try:
+        own = pictures.open(name) if pictures is not None else None
+    except (OSError, ValueError):
+        return False
+    if own is not None:
+        own.close()
+    return own is not None
+
+
+def detect_vlm_dataset_structure(dataset, pictures = None):
     # Imported here: this module is also loaded on its own by file path.
     from .cells import text_cell_check
 
@@ -1605,7 +1639,7 @@ def detect_vlm_dataset_structure(dataset):
         if not sample_value.startswith(("http://", "https://")):
             if is_network_share(sample_value) and not private_sources_allowed():
                 return False
-            return os.path.exists(sample_value)
+            return _is_own_picture(sample_value, pictures) or os.path.exists(sample_value)
         if private_sources_allowed():
             # Still probe, so a broken column loses to a working one.
             try:

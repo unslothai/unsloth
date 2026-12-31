@@ -89,6 +89,8 @@ export interface ImageCheckpointFile {
   bytes: number | null;
 }
 
+const ONE_STEP_FILE = /(?<![0-9])1[-_ ]?steps?(?![a-z])/i;
+
 export function imageCheckpointSelection(
   repoId: string,
   files: readonly ImageCheckpointFile[] | undefined,
@@ -102,6 +104,7 @@ export function imageCheckpointSelection(
   const selected = active ??
     files?.find((file) => file.filename === picked) ??
     files?.find((file) => file.filename.toLowerCase() === repoFilename) ??
+    files?.find((file) => !ONE_STEP_FILE.test(file.filename)) ??
     files?.[0];
   return { active, selected };
 }
