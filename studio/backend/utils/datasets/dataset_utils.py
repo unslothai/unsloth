@@ -125,6 +125,9 @@ def _apply_user_mapping(
             for chatml_role in _CHATML_ROLE_ORDER:
                 for col in role_groups[chatml_role]:
                     if col in examples:
+                        if chatml_role == "system" and not cell_text(examples[col][i]).strip():
+                            # An empty context is no instruction: templates would open a system turn for it.
+                            continue
                         convo.extend(
                             cell_turns(
                                 examples[col][i],
@@ -201,7 +204,9 @@ def _apply_template_mapping(
                 if col in examples
             ]
             system_text = "\n\n".join(
-                part for part in (system_prompt, "\n".join(p for p in system_parts if p)) if part
+                part
+                for part in (system_prompt, "\n".join(p for p in system_parts if p.strip()))
+                if part
             )
             if system_text:
                 convo.append({"role": "system", "content": system_text})
@@ -545,9 +550,12 @@ def _format_dataset(
                                     boundary = len(convo)
                                 for col_name, role in custom_mapping.items():
                                     if role == target_role and col_name in examples:
+                                        cell = examples[col_name][i]
+                                        if role == "system" and not cell_text(cell).strip():
+                                            continue
                                         convo.extend(
                                             cell_turns(
-                                                examples[col_name][i],
+                                                cell,
                                                 role,
                                                 empty_is_messages = col_name in message_columns,
                                             )
