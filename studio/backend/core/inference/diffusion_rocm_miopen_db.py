@@ -309,11 +309,11 @@ WARM_THREAD = "unsloth-miopen-warm"
 _WARM: dict = {"started": False, "thread": None}
 # Caps the warm-up's wait on the one-time signed download, so a slow one cannot hold up the first image.
 SIGN_WAIT_S = 30.0
-_SIGNING: dict = {}
+_SIGNING: dict = {}  # by arch: the page warms GPU 0, the load may pick another card
 
 
 def _sign_conv_library(device: Any = None) -> Optional[threading.Thread]:
-    """MIOpen loads MIOpenCKGroupedConv at the first conv, where our import hook cannot swap a refused file; unsigned, half-precision convs run 2.5 to 6 times slower."""
+    """MIOpen itself loads MIOpenCKGroupedConv, so our import hook cannot swap a refused one; without it half-precision convs are 2.5 to 6 times slower."""
     if sys.platform != "win32":
         return None
     try:
