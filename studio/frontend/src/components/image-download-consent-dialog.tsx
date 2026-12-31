@@ -300,7 +300,7 @@ export function ImageDownloadConsentDialog({
                     ...selected,
                     upgrade,
                     offer: builds.offer ?? undefined,
-                    engine: builds.otherEngine ? (selected.plan.engine as PickedEngine) : undefined,
+                    engine: builds.engine,
                   });
                 }
               }}
