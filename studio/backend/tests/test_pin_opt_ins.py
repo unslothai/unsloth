@@ -75,6 +75,7 @@ ALL = (
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_MOE_LAYER_MAJOR_STRIDE",
+    "LLAMA_PROMPT_ONE_PASS_MIN",
     "LLAMA_MOE_LAYER_MAJOR_STRIDE",
     "LLAMA_GRAPH_SMALL_CACHE_MOE",
     "LLAMA_KV_LEND_DRAFT",
@@ -1892,6 +1893,75 @@ def test_nemochonk_prompt_groups_where_the_ubatch_does_not_divide_the_batch(tmp_
     assert _run(binary, pinned, **card) == ([STRIDE], on)
     monkeypatch.setattr(lc, "_x86_64_linux_or_windows", lambda: False)
     assert _run(binary, pinned, **card) == ([], {})
+
+
+def test_nemochonk_reads_long_prompts_in_one_pass_on_the_measured_launch_only(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    name, member = "LLAMA_PROMPT_ONE_PASS_MIN", "LLAMA_MOE_PROMPT_BY_MEMBER"
+    reads = (name, member, "LLAMA_BATCH_CUTS_BALANCE")
+    binary = _build(tmp_path, {"libllama.so.1.1.1": reads})
+    model = "NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf"
+    plan = ["-m", model, "--ubatch-size", "1024", "--fit", "on", *CACHE, *MTP]
+    plan += ["--fit-target", "1815", "--load-mode", "none"]
+    lent = {"LLAMA_KV_LEND": "20480"}
+    card = {"arch": "nemochonk", "gpu_free_mib": (24092,), "cuda_sm": 86}
+    on = {
+        **lent,
+        name: "12000",
+        "LLAMA_SERVER_CKPT_INCALL": "1",
+        "LLAMA_MOE_PROMPT_LEND": "1",
+        member: "1",
+        LM_BATCH: "8192",
+        "LLAMA_BATCH_CUTS_BALANCE": "0",
+        "LLAMA_MOE_PROMPT_LEND_FLOOR_MIB": "576",
+    }
+    for args in (plan, [*plan, "-b", "2048"]):
+        assert _run(binary, args, env = dict(lent), **card) == ([name], on), args
+    for args in (
+        [*plan, "-ub", "2048"],
+        [*plan, "-b", "4096"],
+        [*plan, "--fit", "off"],
+        [*plan, "--moe-cache-mib", "8704"],
+        [*plan, "--fit-target", "1024"],
+        [a for a in plan if a not in ("--fit-target", "1815")],
+        [*plan, "-m", model.replace("Q4_K_XL", "IQ3_XXS")],
+        plan[:-2],  # 64 GB of RAM: the experts stay mapped from the file
+        [a for a in plan if a not in MTP],
+    ):
+        assert _run(binary, args, env = dict(lent), **card) == ([], lent), args
+    for other in (
+        {"arch": "qwen4exp"},
+        {"backend": "rocm"},
+        {"n_gpus": 2},
+        {"gpu_free_mib": (15900,)},
+        {"gpu_free_mib": (30991,)},
+        {"gpu_free_mib": None},
+        {"cuda_sm": 89},
+        {"cuda_sm": None},
+    ):
+        assert _run(binary, plan, env = dict(lent), **{**card, **other}) == ([], lent), other
+    for typed in ({name: "0"}, {member: "0"}, {LM_BATCH: "4096"}, {"LLAMA_ARG_BATCH": "2048"}):
+        assert _run(binary, plan, env = {**lent, **typed}, **card) == ([], {**lent, **typed})
+    bare = [a for a in plan if a not in ("--fit-target", "1815")]
+    small = {**lent, "LLAMA_ARG_FIT_TARGET": "512"}
+    assert _run(binary, bare, env = dict(small), **card) == ([], small)
+    assert _run(binary, plan, **card) == ([], {})
+    for switch in ("UNSLOTH_MOE_PROMPT_ONE_PASS", "UNSLOTH_MOE_GROUPS"):
+        monkeypatch.setenv(switch, "0")
+        assert _run(binary, plan, env = dict(lent), **card) == ([], lent), switch
+        monkeypatch.delenv(switch)
+    for i, lost in enumerate(reads):
+        (folder := tmp_path / str(i)).mkdir()
+        old = _build(folder, {"libllama.so.1.1.1": [r for r in reads if r != lost]})
+        assert _run(old, plan, env = dict(lent), **card) == ([], lent), lost
+    monkeypatch.setattr(lc, "_is_wsl", lambda: True)
+    assert _run(binary, plan, env = dict(lent), **card) == ([], lent)
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: False)
+    assert _run(binary, plan, env = dict(lent), **card) == ([], lent)
 
 
 def test_gemma4_12gb_prompt_groups_on_the_lending_launch_only(tmp_path, monkeypatch):
