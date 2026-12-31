@@ -177,9 +177,8 @@ def write_streams(x, residual, post, comb):
     return _guarded(_run, _write, x, residual, post, comb)
 
 
-# Not in modeling.py: unsloth_zoo compiles the functions of that file as whole graphs, which cannot call hc.
+# Not in modeling.py: unsloth_zoo compiles that file's functions as whole graphs; before PyTorch 2.13 those cannot call hc.
 def mixing(hc, x, one_token, fuse):
-    """What hc makes of x, and the functions that read and write the streams with it."""
     from . import modeling
 
     if one_token:
