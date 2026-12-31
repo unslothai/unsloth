@@ -62249,16 +62249,25 @@ class LlamaCppBackend:
                                     # One chat keeps the cache with less, or with lent chat memory.
                                     and not (
                                         n_parallel == 1
-                                        and self._moe_cache_less_share_admits(model_path, after)
-                                        and (self._planned_gpus_host_link(_detected_gpus) or 0.0)
-                                        >= _MOE_CACHE_LESS_MIN_LINK_GBPS
-                                    )
-                                    and not _gemma_small_card_lends(
-                                        getattr(self, "_architecture", None),
-                                        binary,
-                                        [free for _, free in _detected_gpus or ()],
-                                        effective_ctx,
-                                        lambda: self._planned_gpus_host_link(_detected_gpus),
+                                        and (
+                                            (
+                                                self._moe_cache_less_share_admits(model_path, after)
+                                                and (
+                                                    self._planned_gpus_host_link(_detected_gpus)
+                                                    or 0.0
+                                                )
+                                                >= _MOE_CACHE_LESS_MIN_LINK_GBPS
+                                            )
+                                            or _gemma_small_card_lends(
+                                                getattr(self, "_architecture", None),
+                                                binary,
+                                                [free for _, free in _detected_gpus or ()],
+                                                effective_ctx,
+                                                lambda: self._planned_gpus_host_link(
+                                                    _detected_gpus
+                                                ),
+                                            )
+                                        )
                                     )
                                 )
                                 and not (

@@ -114,8 +114,15 @@ def test_a_larger_micro_batch_does_not_cost_the_cache_the_drafter_was_given_up_f
         "two": {**card, "free_mib": 9_200, "n_parallel": 2},
         "two_roomy": {**card, "free_mib": 9_500, "n_parallel": 2},
         "one": {**card, "free_mib": 9_200},
+        "two_8gb": {
+            "cuda_card": ("NVIDIA GeForce RTX 3070", "8.6"),
+            "total_mib": 8_192,
+            "free_mib": 7_000,
+            "n_parallel": 2,
+        },
     }
     cells = {k: f"cuda-linux|gemma4_26b_a4b_q4kxl|v10|g4|r64|{k}" for k in profiles}
+    cells["two_8gb"] = "cuda-linux|gemma4_26b_a4b_iq3xxs|v08|g4|r64|two_8gb"
     (rows,) = H.plan_variants(
         tmp_path, [([*cells.values()], {}, {"LAUNCH_PLAN_RELEASE": "1"})], profiles
     )
