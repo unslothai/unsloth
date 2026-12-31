@@ -1490,7 +1490,6 @@ class UnslothTrainer:
         keep = CheckpointKeepStatus()
 
         class _ProgressCallback(TrainerCallback):
-            # on_save edits only adapter_config.json, which UNSLOTH_ASYNC_CHECKPOINT never defers.
             _unsloth_inert_on_save = True
             # Throttled republish: without HF's tqdm bar a long eval looks stalled after the last step log.
             _eval_seen = 0
@@ -1671,7 +1670,6 @@ class UnslothTrainer:
         return _ProgressCallback()
 
     def _record_training_in_checkpoint(self, output_dir: str, step: int) -> None:
-        """checkpoint-N says how it was trained and on which GGUF: a cancelled run leaves nothing else."""
         folder = os.path.join(output_dir, f"checkpoint-{step}")
         if os.path.isfile(os.path.join(folder, "adapter_config.json")):
             self._patch_adapter_config(folder)

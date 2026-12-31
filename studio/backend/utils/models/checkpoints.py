@@ -538,7 +538,6 @@ TRAINING_PRECISION_KEYS = ("unsloth_training_method", "unsloth_load_in_4bit")
 
 
 def with_run_precision(folder: str | Path, config: dict) -> dict:
-    """Older runs recorded how they were trained only in the run folder, not in its checkpoint-N folders."""
     folder = Path(folder)
     base = config.get("base_model_name_or_path")
     if (
