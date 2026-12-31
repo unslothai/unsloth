@@ -102,6 +102,9 @@ import {
   IdeasButton,
   IdeasLine,
   useModelSettings,
+  useTrainNeedsPyTorch,
+  useTrainUnchecked,
+  useVideoTrainBlocked,
   CREATE_PANEL_BODY,
   ComposerPrompt,
   ComposerSlot,
@@ -164,7 +167,7 @@ import {
   requestToSend,
   sendClip,
 } from "./clip-order";
-import { isSecondClick } from "@/lib/second-click";
+import { isSecondClick, submitsOnEnter } from "@/lib/second-click";
 import { LoadedModelDetails } from "./loaded-model-details";
 import { JoinBeforeMenuItem } from "./join-clips-menu-item";
 import { useConnectedVideoModels } from "./use-connected-video-models";
@@ -187,7 +190,10 @@ import {
   type StarterEntry,
   type StarterOption,
   type DownloadOffer,
+  type OfferPlan,
   offerPickMeta,
+  offersInstead,
+  refusalOf,
   useDownloadOffers,
   useVideoCatalog,
 } from "@/features/media-catalog";
@@ -244,6 +250,15 @@ import {
 } from "@/components/ui/tooltip";
 import { InfoHint } from "@/components/ui/info-hint";
 import { NegativePromptField } from "@/components/negative-prompt-field";
+import {
+  editedNegative,
+  type NegativeChoice,
+  negativeFromRecord,
+  negativeFromStored,
+  requestedNegative,
+  shownNegative,
+  storedNegative,
+} from "@/lib/negative-prompt-choice";
 import {
   ASPECT_RATIOS,
   DimensionSelect,
@@ -305,7 +320,7 @@ import {
   recipeModelToReload,
   restoredModelLanded,
 } from "@/lib/recipe-precision";
-import { ggufQuantLabel } from "@/features/model-picker";
+import { ggufQuantLabel, h3TaskOfFile } from "@/features/model-picker";
 import { MULTI_GPU_BATCH_NOTE, multiGpuPlacementRow } from "@/lib/multi-gpu-placement";
 import { loraFuseLabel } from "@/features/images/lib/lora-fuse";
 import { reseedAction } from "@/lib/failed-load-reseed";
@@ -377,6 +392,7 @@ import {
   type Int8AttentionChoice,
 } from "@/lib/int8-attention";
 import {
+  askedModelName,
   diffusionPipelineLoadTarget,
   diffusionStagingEntries,
   needsOnlyAssets,
@@ -1103,7 +1119,7 @@ type Busy = "loading" | "unloading" | null;
 type FollowedClip = { provider: string | null };
 type ClipForm = {
   prompt: string;
-  negativePrompt: string;
+  negativeChoice: NegativeChoice;
   seed: string;
   runs: number;
   steps: number;
@@ -1161,6 +1177,9 @@ type PickRevert = {
   familySeeded?: boolean;
   size?: { former: [number, number]; applied: [number, number]; showFormer: () => void };
 };
+// Compared by identity, so each load releases only its own.
+type LoadHold = { notice: string };
+const SWITCHING_MODELS = "Switching models";
 type VideoLoadAdvanced = Pick<
   VideoLoadRequest,
   | "memory_mode"
@@ -1277,6 +1296,8 @@ export function VideoPage({
       localRefusal={refused ? refusal : null}
       cpuExperimental={hardware.videoCpuExperimental}
       nativeOnly={hardware.videoNativeOnly}
+      restyleNeedsPyTorch={hardware.videoRestyleNeedsPyTorch}
+      restyleRefusal={hardware.videoRestyleRefusal}
     />
   );
 }
@@ -1304,6 +1325,8 @@ function VideoGenerator({
   onInitialReady,
   cpuExperimental = false,
   nativeOnly = false,
+  restyleNeedsPyTorch = false,
+  restyleRefusal = null,
   connectedModels,
   localRefusal,
 }: {
@@ -1312,6 +1335,8 @@ function VideoGenerator({
   onInitialReady?: () => void;
   cpuExperimental?: boolean;
   nativeOnly?: boolean;
+  restyleNeedsPyTorch?: boolean;
+  restyleRefusal?: string | null;
   connectedModels: ConnectedVideoModel[];
   localRefusal: string | null;
 }) {
@@ -1320,7 +1345,7 @@ function VideoGenerator({
   const nvfp4DiffusionKnown = useNvfp4DiffusionKnown();
   const [quant, setQuant] = useState<string | null>(galleryCache.quant);
   const [prompt, setPrompt] = useState(() => readLastPrompt("video"));
-  const [negativePrompt, setNegativePrompt] = useState("");
+  const [negativeChoice, setNegativeChoice] = useState<NegativeChoice>(null);
   const [negativeOpen, setNegativeOpen] = useState(false);
   const [steps, setSteps] = useState(VIDEO_DEFAULT_GEN.steps);
   const [guidance, setGuidance] = useState(VIDEO_DEFAULT_GEN.guidance);
@@ -1330,6 +1355,14 @@ function VideoGenerator({
   const pickRecipeSuperseded = useRef<(() => boolean) | null>(null);
   const restoredClip = useRef<RestoredRecipe<VideoFileSettings & Pick<Partial<GalleryVideo>, "generator">> | null>(null);
   const [pickOnTrial, setPickOnTrial] = useState(false);
+  // A local load before `busy`: looked up, planned or downloaded. pickOnTrial misses Reapply and Load anyway.
+  const [pendingLoad, setPendingLoad] = useState<LoadHold | null>(null);
+  const holdForLoad = useCallback((notice: string): LoadHold => {
+    const hold = { notice };
+    setPendingLoad(hold);
+    return hold;
+  }, []);
+  const releaseLoad = useCallback((hold: LoadHold | undefined) => setPendingLoad((cur) => (cur === hold ? null : cur)), []);
   const revertPick = useCallback((r: PickRevert) => {
     setQuant(r.prev);
     setPickOnTrial(false);
@@ -1544,6 +1577,9 @@ function VideoGenerator({
   const [trainBaseChoice, setTrainBaseChoice] = useState("");
   const navigateToImages = useNavigate();
   const canTrain = !nativeOnly && localRefusal === null;
+  const trainBlocked = useVideoTrainBlocked(localRefusal);
+  const trainNeedsPyTorch = useTrainNeedsPyTorch("video");
+  const trainUnchecked = useTrainUnchecked("video");
   const tourSteps = useMemo(
     () => buildVideoTourSteps({ pageMode: pageMode === "train" ? "train" : "create", canTrain }),
     [pageMode, canTrain],
@@ -1605,6 +1641,7 @@ function VideoGenerator({
     // Cancel, not release, or a resolving pick reloads what was just ejected.
     pickGuard.cancel();
     pickToast.dismissAll();
+    setPendingLoad(null);
     cancelSeq.current += 1;
     if (pollTimer.current) clearTimeout(pollTimer.current);
     pollTimer.current = null;
@@ -1710,9 +1747,12 @@ function VideoGenerator({
     setPageMode("create");
     showComposer();
     setStartFrom(from);
+    dropArriving("start");
     setHeldStart(start);
+    // In the same drawing: a clip removed after it would count as a removed input and forget the press.
+    if (supportsFirstFrame) dropContinuationClip("a start frame replaces it");
     if (start.prompt) setPrompt((current) => (current.trim() ? current : (start.prompt ?? "")));
-  }, []);
+  }, [dropArriving, dropContinuationClip, supportsFirstFrame]);
   useEffect(() => {
     if (!active || !offeredStart) return;
     const start = useVideoStartHandoffStore.getState().take();
@@ -1736,30 +1776,6 @@ function VideoGenerator({
     setLastFrame(null);
     toast.info("Removed the end frame: this model cannot end on a picture");
   }, [lastFrame, modelKnown, setLastFrame, supportsLastFrame]);
-  const continueRequest = useRef(0);
-  const continueClip = useCallback(
-    async (video: GalleryVideo) => {
-      const claimed = ++continueRequest.current;
-      try {
-        const dataUrl = await galleryVideoFrame(video.id, "last");
-        if (claimed !== continueRequest.current || !isMounted.current) return;
-        holdStart(
-          { dataUrl, prompt: video.joined_from ? undefined : video.prompt, clipId: video.id },
-          "continue",
-        );
-        toast.success("The clip's last frame is the start of the next one", {
-          description: "Describe what happens next, then generate.",
-        });
-      } catch (error) {
-        if (claimed !== continueRequest.current) return;
-        toast.error("Could not read the clip's last frame", {
-          description: error instanceof Error ? error.message : undefined,
-        });
-      }
-    },
-    [holdStart],
-  );
-
   const canvasClip = canvasKeyframe ? null : supportsContinuation ? (continuationClip?.dataUrl ?? null) : null;
   const canvasSource = canvasKeyframe ?? canvasClip;
   useEffect(() => {
@@ -1805,7 +1821,10 @@ function VideoGenerator({
   const keepsCanvas = status?.defaults?.keyframe_keeps_canvas === true;
   const shownSize = (sourceSized && matchedResolution) || videoSize;
 
+  const familyNegative = status?.defaults?.negative_prompt ?? "";
+  const modelNegative = !hosted && usesNegativePrompt(guidance) ? familyNegative : "";
   const videoPresetParams = useMemo<VideoGenerationPresetParams>(() => {
+    const { negativePrompt, negativeCleared } = storedNegative(negativeChoice);
     // The picture's size goes with the picture: the next clip or visit starts from the form's own.
     return {
       negativePrompt,
@@ -1817,8 +1836,9 @@ function VideoGenerator({
       flowShift,
       audioFlowShift,
       fps: pendingPresetFps ? pendingPresetFps.fps : status?.defaults != null && fpsOptions ? fps : null,
+      negativeCleared,
     };
-  }, [audioFlowShift, durationIntentSeconds, flowShift, fps, fpsOptions, guidance, pendingPresetFps, status?.defaults, negativePrompt, videoSize, steps]);
+  }, [audioFlowShift, durationIntentSeconds, flowShift, fps, fpsOptions, guidance, pendingPresetFps, status?.defaults, negativeChoice, videoSize, steps]);
   const defaultSteps = status?.defaults?.steps;
   const defaultGuidance = status?.defaults?.guidance;
   const fixedNote = fixedRecipeNote(status?.defaults, steps, guidance);
@@ -1891,6 +1911,7 @@ function VideoGenerator({
       flowShift: defaultFlowShift,
       audioFlowShift: defaultAudioFlowShift,
       fps: presetFps(null),
+      negativeCleared: null,
     };
   }, [presetFps, presetDurationOptions, familyFps, fpsOptions, defaultAudioFlowShift, defaultFlowShift, durationOptions, familyDefaultFrames, fps, resolutionPresets, startGuidance, startHeight, startSteps, startWidth, status?.defaults, status?.loaded]);
   const applyVideoPresetParams = useCallback(
@@ -1914,7 +1935,7 @@ function VideoGenerator({
       setMatchSource((on) => on && keepsCanvas);
       if (params === videoDefaultRecipe) durationChosen.current = false;
       setDurationIntentSeconds(params.durationSeconds);
-      setNegativePrompt(params.negativePrompt);
+      setNegativeChoice(negativeFromStored(params));
       if (params.negativePrompt) setNegativeOpen(true);
       setNumFrames(durationFrames);
       setSteps(params.steps);
@@ -1938,9 +1959,11 @@ function VideoGenerator({
         height: resolution[1],
         durationSeconds: duration,
         fps: rate,
+        // Without a text of the model's own, a cleared field is an untouched one.
+        negativeCleared: (familyNegative && params.negativeCleared) || null,
       };
     },
-    [presetDurationOptions, presetFps, sizeLimits],
+    [familyNegative, presetDurationOptions, presetFps, sizeLimits],
   );
   // Until the load starts, the form's recipe is only on trial: a closed page comes back with the one before it.
   const deferRecipeSave = useCallback(
@@ -2322,8 +2345,8 @@ function VideoGenerator({
       restoredClip.current = null;
       if (pickRecipeSuperseded.current) pickRecipeSuperseded.current = () => true;
       if (video.prompt) setPrompt(video.prompt);
-      const restoredNegative = video.negative_prompt ?? "";
-      setNegativePrompt(restoredNegative);
+      const restoredNegative = negativeFromRecord(video.negative_prompt, usesNegativePrompt(video.guidance ?? 0));
+      setNegativeChoice(restoredNegative);
       if (restoredNegative) setNegativeOpen(true);
       if (video.seed != null) setSeed(String(video.seed));
       const connection = connectedVideoForRestore(connectedModels, video, generator);
@@ -3192,6 +3215,7 @@ function VideoGenerator({
     advanced: VideoLoadAdvanced;
     token: number;
     toastId?: string;
+    hold: LoadHold;
   } | null>(null);
   const handleLoadRef = useRef(handleLoad);
   useEffect(() => {
@@ -3203,6 +3227,8 @@ function VideoGenerator({
   const runStagedLoad = useCallback(
     (pending: NonNullable<typeof pendingStagedLoad.current>) => {
       if (pendingStagedLoad.current === pending) pendingStagedLoad.current = null;
+      // From here `busy` holds Generate, or a newer pick has replaced this one.
+      releaseLoad(pending.hold);
       if (!pickGuard.isLatest(pending.token)) {
         pickToast.dismiss(pending.toastId);
         return;
@@ -3217,7 +3243,7 @@ function VideoGenerator({
         if (stagedQuantRevert.current === owned) stagedQuantRevert.current = null;
       });
     },
-    [pickGuard, revertPick, pickToast],
+    [pickGuard, releaseLoad, revertPick, pickToast],
   );
   const { stage } = useStagedDownload({
     scopeId: "diffusion",
@@ -3232,6 +3258,7 @@ function VideoGenerator({
     },
     onCancelled: () => {
       pickToast.dismiss(pendingStagedLoad.current?.toastId);
+      releaseLoad(pendingStagedLoad.current?.hold);
       pendingStagedLoad.current = null;
       stagedLoadDeferred.current = false;
       setPlannedPrecisionOptions(null);
@@ -3240,6 +3267,14 @@ function VideoGenerator({
         quantRevert.current = null;
       }
       stagedQuantRevert.current = null;
+    },
+    // Signing in again in another tab forgets the downloads.
+    onReset: () => {
+      const staged = pendingStagedLoad.current;
+      if (!staged || !pickGuard.isLatest(staged.token)) return;
+      beginPick();
+      abandonPick();
+      setPlannedPrecisionOptions(null);
     },
   });
 
@@ -3250,13 +3285,14 @@ function VideoGenerator({
     if (pending) runStagedLoad(pending);
   }, [active, runStagedLoad]);
 
-  const loadOrStage = useCallback(
+  const planLoad = useCallback(
     async (
+      hold: LoadHold,
       repoId: string,
       opts: VideoLoadOptions,
-      source: ModelSelectorChangeMeta["source"] = "hub",
-      token?: number,
-      familyOverrideRequired = false,
+      source: ModelSelectorChangeMeta["source"],
+      token: number,
+      familyOverrideRequired: boolean,
     ): Promise<boolean> => {
       // Bumped before the non-hub return so a local pick invalidates one in flight.
       const pick = ++pickSeq.current;
@@ -3267,11 +3303,13 @@ function VideoGenerator({
       stagedQuantRevert.current = null;
       pickToast.dismissAll();
       pendingConsent.current?.abort();
-      const owns = () => token === undefined || pickGuard.holds(token);
-      if (!owns()) return true;
+      const owns = () => pickGuard.holds(token);
+      if (!owns()) return false;
       let advanced = currentLoadAdvanced(repoId, opts, familyOverrideRequired);
-      if (source !== "hub") return handleLoadRef.current(repoId, opts, advanced);
-      const showPickToast = () => pickToast.show(downloadRepoIdFor(opts.displayRepoId ?? repoId, currentMediaCatalog().video));
+      if (source !== "hub" && (source !== "local" || opts.kind === "pipeline")) {
+        return handleLoadRef.current(repoId, opts, advanced);
+      }
+      const showPickToast = () => pickToast.show(downloadRepoIdFor(askedModelName(repoId, opts, source), currentMediaCatalog().video));
       let pickToastId = showPickToast();
       // Read before the await: a newer pick replaces quantRevert.
       const ownRevert = quantRevert.current;
@@ -3305,13 +3343,66 @@ function VideoGenerator({
           // A LoRA bakes into the dense denoiser: the plan must not stage a hosted quantized one.
           ...(videoLoraKind(opts.kind) && videoLoraSpecs(opts.loras, true) ? { loras: videoLoraSpecs(opts.loras, true) } : {}),
         });
-        const plan = await planFor(opts.displayRepoId ?? repoId, opts, advanced);
+        const h3Task = opts.h3Task ?? h3TaskOfFile(opts.filename);
+        const buildsOf = () =>
+          offersOf(
+            { repoId, kind: opts.kind, filename: opts.filename, precision: advanced.transformer_quant },
+            async (offer) => {
+              const target = { kind: offer.loadKind, filename: offer.filename, h3Task };
+              const { precision } = offer;
+              const found = await planFor(offer.repoId, target, {
+                ...currentLoadAdvanced(offer.repoId, target, familyOverrideRequired),
+                ...(offer.kind !== "gguf" && { transformer_quant: precision, text_encoder_quant: precision }),
+              });
+              return { plan: found, entries: diffusionStagingEntries(found.entries, offer.repoId, target) };
+            },
+            h3Task,
+          );
+        const take = (choice: OfferPlan & { offer: DownloadOffer }) => {
+          agreedOffer.current = JSON.stringify(choice.entries);
+          takeOfferRef.current(choice.offer);
+          // Still ours: the offer was refused, as while a clip runs.
+          return !owns();
+        };
+        const listed = !opts.displayRepoId && !opts.baseRepo && source === "hub";
+        let thrown: unknown;
+        const plan = await planFor(opts.displayRepoId ?? repoId, opts, advanced).catch((error: unknown) => {
+          const refusal = refusalOf(error);
+          if (!refusal) throw error;
+          thrown = error;
+          return refusal.plan;
+        });
         // Report started so this superseded pick's `.then` spares the newer label.
         if (pick !== pickSeq.current || !owns()) {
           pickToast.dismiss(pickToastId);
           revertIfPageLeft();
           return true;
         }
+        // A reload keeps the message: it is about the setting that was changed, not about the build.
+        if (plan.incompatible_reason && listed && !opts.loras?.length && hold.notice === SWITCHING_MODELS) {
+          const consent = new AbortController();
+          pendingConsent.current = consent;
+          const instead = await offersInstead({ plan, entries: diffusionStagingEntries(plan.entries, repoId, opts) }, await buildsOf());
+          const gone = () => consent.signal.aborted || pick !== pickSeq.current || !owns();
+          if (instead && !gone()) {
+            pickToast.dismiss(pickToastId);
+            const choice = await requestConsent({
+              model: askedModelName(repoId, opts, source),
+              plan: instead.known.plan,
+              entries: instead.known.entries,
+              offers: instead.offers,
+              noun: "videos",
+              signal: consent.signal,
+            });
+            if (!gone()) return choice?.offer ? take({ ...choice, offer: choice.offer }) : false;
+          }
+          if (gone()) {
+            pickToast.dismiss(pickToastId);
+            revertIfPageLeft();
+            return true;
+          }
+        }
+        if (thrown) throw thrown;
         setPlannedPrecisionOptions({
           gpu: gpuSelectionKey(advanced.gpu_ids),
           options: plan.precision_options ?? null,
@@ -3337,22 +3428,9 @@ function VideoGenerator({
           const agreed = agreedOffer.current;
           agreedOffer.current = null;
           const companionsOnly = needsOnlyAssets(plan.entries) && !entries.some((e) => e.hostedDenoiser);
-          const offers = opts.displayRepoId || opts.baseRepo || companionsOnly
-            ? null
-            : await offersOf(
-                { repoId, kind: opts.kind, filename: opts.filename, precision: advanced.transformer_quant },
-                async (offer) => {
-                  const target = { kind: offer.loadKind, filename: offer.filename };
-                  const precision = offer.kind === "full" ? "none" : undefined;
-                  const found = await planFor(offer.repoId, target, {
-                    ...currentLoadAdvanced(offer.repoId, target, familyOverrideRequired),
-                    ...(offer.kind !== "gguf" && { transformer_quant: precision, text_encoder_quant: precision }),
-                  });
-                  return { plan: found, entries: diffusionStagingEntries(found.entries, offer.repoId, target) };
-                },
-              );
+          const offers = listed && !companionsOnly ? await buildsOf() : null;
           const choice = agreed === JSON.stringify(entries) ? { plan, entries, upgrade: false } : await requestConsent({
-            model: opts.displayRepoId ?? repoId,
+            model: askedModelName(repoId, opts, source),
             plan,
             entries,
             offers,
@@ -3367,18 +3445,16 @@ function VideoGenerator({
             setPlannedPrecisionOptions(null);
             return false;
           }
-          if ("offer" in choice && choice.offer && offers && choice.offer.kind !== offers.picked) {
-            agreedOffer.current = JSON.stringify(choice.entries);
-            takeOfferRef.current(choice.offer);
-            return true;
-          }
+          if ("offer" in choice && choice.offer && offers && choice.offer.kind !== offers.picked)
+            return take({ ...choice, offer: choice.offer });
           pickToastId = showPickToast();
           pendingStagedLoad.current = {
             repoId,
             opts,
             advanced,
-            token: token ?? pickGuard.claim(),
+            token,
             toastId: pickToastId,
+            hold,
           };
           stagedQuantRevert.current = ownRevert;
           stage(entries);
@@ -3405,7 +3481,7 @@ function VideoGenerator({
           offerLoadAnyway(incompatible, retryWhileCurrent(() => pick === pickSeq.current, () => {
             oversizedLoadOnce.current = true;
             try {
-              void loadOrStageRef.current(repoId, opts, source, undefined, familyOverrideRequired);
+              void loadOrStageRef.current(repoId, opts, source, undefined, familyOverrideRequired, hold.notice);
             } finally {
               oversizedLoadOnce.current = false;
             }
@@ -3418,6 +3494,26 @@ function VideoGenerator({
       return handleLoadRef.current(repoId, opts, advanced, pickToastId);
     },
     [stage, pickGuard, currentLoadAdvanced, pickToast, offerLoadAnyway, dismissLoadAnyway, requestConsent, revertPick, offersOf],
+  );
+  const loadOrStage = useCallback(
+    async (
+      repoId: string,
+      opts: VideoLoadOptions,
+      source: ModelSelectorChangeMeta["source"] = "hub",
+      // Reapply and Load anyway bring none: they claim the page too, so an eject or a newer pick ends them.
+      token = pickGuard.claim(),
+      familyOverrideRequired = false,
+      notice = SWITCHING_MODELS,
+    ): Promise<boolean> => {
+      const hold = holdForLoad(notice);
+      try {
+        return await planLoad(hold, repoId, opts, source, token, familyOverrideRequired);
+      } finally {
+        // A staged download keeps the hold until its load starts or it is cancelled.
+        if (pendingStagedLoad.current?.hold !== hold) releaseLoad(hold);
+      }
+    },
+    [holdForLoad, pickGuard, planLoad, releaseLoad],
   );
   const loadOrStageRef = useRef(loadOrStage);
   useEffect(() => {
@@ -3435,9 +3531,16 @@ function VideoGenerator({
       effectiveFamilyOverride = familyOverride,
     ): Promise<boolean> => {
       const token = pickGuard.claim();
+      const hold = holdForLoad(SWITCHING_MODELS);
       const isCurrent = () => isMounted.current && pickGuard.holds(token);
       const revert: PickRevert = quantRevert.current ?? { prev: quant, steps, guidance };
-      return runGgufRepoPick({
+      const giveBack = () => {
+        if (quantRevert.current === revert) {
+          revertPick(revert);
+          quantRevert.current = null;
+        }
+      };
+      const started = await runGgufRepoPick({
         isCurrent,
         resolve: () =>
           resolveDiffusionGgufFilename(repoId, {
@@ -3453,36 +3556,46 @@ function VideoGenerator({
           // The LTX variant is in the checkpoint name, not the repo id.
           applyVideoModelDefaults(`${repoId}/${filename}`, effectiveFamilyOverride);
         },
-        onNotStarted: () => {
-          if (quantRevert.current === revert) {
-            revertPick(revert);
-            quantRevert.current = null;
-          }
-        },
+        onNotStarted: giveBack,
         load: (filename) =>
           loadOrStage(repoId, { kind: "gguf", filename }, source, token),
-      });
+      }).finally(() => releaseLoad(hold));
+      // Leaving the page ends isCurrent, not the pick: an unstarted one still has to be taken back.
+      if (!started && pickGuard.isLatest(token)) giveBack();
+      return started;
     },
-    [applyVideoModelDefaults, loadOrStage, pickGuard, quant, revertPick],
+    [applyVideoModelDefaults, guidance, holdForLoad, loadOrStage, pickGuard, quant, releaseLoad, revertPick, steps],
   );
 
   const abandonPick = useCallback(() => {
+    setPendingLoad(null);
     if (quantRevert.current) {
       revertPick(quantRevert.current);
       quantRevert.current = null;
     }
   }, [revertPick]);
 
+  const releaseHiddenPick = useCallback(() => {
+    pickGuard.release();
+    // A download not replaced since goes on without the page; a lookup or a plan cannot.
+    const staged = pendingStagedLoad.current;
+    if (staged && pickGuard.isLatest(staged.token)) return;
+    pickToast.dismissAll();
+    // pendingStart: a load that began since the last render. It keeps what its failure restores.
+    if (busy !== null || pendingStart.current !== null) setPendingLoad(null);
+    else abandonPick();
+  }, [abandonPick, busy, pickGuard, pickToast]);
+
   // A hidden page owns nothing: both stay mounted, so a resolution started here must not load after the user switched.
   useEffect(() => {
     if (!active) {
-      pickGuard.release();
+      releaseHiddenPick();
       setPendingH3Load((pending) => {
         if (pending) abandonPick();
         return null;
       });
     }
-  }, [abandonPick, active, pickGuard]);
+  }, [abandonPick, active, releaseHiddenPick]);
 
   // A diffusion model picked from the chat picker arrives as ?model= on this route. This route's
   // own match, never `strict: false`: that resolves to the ROOT match, whose search is
@@ -3550,7 +3663,7 @@ function VideoGenerator({
       return;
     }
     void loadOrStage(pick.repoId, pick.opts, "hub", token).then((started) => {
-      if (!started && pickGuard.holds(token) && quantRevert.current === revert) {
+      if (!started && pickGuard.isLatest(token) && quantRevert.current === revert) {
         revertPick(revert);
         quantRevert.current = null;
       }
@@ -3600,7 +3713,7 @@ function VideoGenerator({
         pending.token,
         pending.familyOverrideRequired,
       ).then((started) => {
-        if (!started && revert && quantRevert.current === revert && pickGuard.holds(pending.token)) {
+        if (!started && revert && quantRevert.current === revert && pickGuard.isLatest(pending.token)) {
           revertPick(revert);
           quantRevert.current = null;
         }
@@ -3620,7 +3733,9 @@ function VideoGenerator({
   const handleReapply = useCallback(() => {
     const l = videoReapplyTarget(status);
     if (l) {
-      if (!quantRevert.current) pickRecipeSuperseded.current = null;
+      // The reload replaces a pick still being looked up or downloaded.
+      abandonPick();
+      pickRecipeSuperseded.current = null;
       void loadOrStage(l.repoId, {
         kind: l.kind,
         filename: l.filename,
@@ -3632,9 +3747,9 @@ function VideoGenerator({
           videoLoraKind(l.kind)
             ? videoLoraSpecs(loraSelection, videoLoraStrengthOnly(loraSelection, status))
             : undefined,
-      }, looksLikeLocalPath(l.repoId) ? "local" : "hub", undefined, true);
+      }, looksLikeLocalPath(l.repoId) ? "local" : "hub", undefined, true, "Reloading the model");
     }
-  }, [loadOrStage, loraSelection, status]);
+  }, [abandonPick, loadOrStage, loraSelection, status]);
 
   // Another model's restored precision is not a pending change.
   const reloadPending = usePendingReload({
@@ -3660,6 +3775,7 @@ function VideoGenerator({
 
   const beginPick = useCallback(() => {
     pickSeq.current += 1;
+    setPendingLoad(null);
     pendingStagedLoad.current = null;
     stagedLoadDeferred.current = false;
     stagedQuantRevert.current = null;
@@ -3719,7 +3835,7 @@ function VideoGenerator({
           pipelineTarget.source,
           token,
         ).then((started) => {
-            if (!started && pickGuard.holds(token)) {
+            if (!started && pickGuard.isLatest(token)) {
               revertPick(revert);
               quantRevert.current = null;
             }
@@ -3737,7 +3853,7 @@ function VideoGenerator({
           meta.source,
           token,
         ).then((started) => {
-          if (!started && pickGuard.holds(token)) {
+          if (!started && pickGuard.isLatest(token)) {
             revertPick(revert);
             quantRevert.current = null;
           }
@@ -3764,8 +3880,8 @@ function VideoGenerator({
         setQuant(filename);
         applyVideoModelDefaults(id, nextFamilyOverride);
         const opts = { kind: "gguf", filename } as const;
-        void handleLoad(dir, opts, currentLoadAdvanced(dir, opts, false)).then((started) => {
-          if (!started) {
+        void loadOrStage(dir, opts, meta.source, token).then((started) => {
+          if (!started && pickGuard.isLatest(token)) {
             revertPick(revert);
             quantRevert.current = null;
           }
@@ -3783,8 +3899,8 @@ function VideoGenerator({
         setQuant(filename);
         applyVideoModelDefaults(id, nextFamilyOverride);
         const opts = { kind: "single_file", filename } as const;
-        void handleLoad(dir, opts, currentLoadAdvanced(dir, opts, false)).then((started) => {
-          if (!started) {
+        void loadOrStage(dir, opts, meta.source, token).then((started) => {
+          if (!started && pickGuard.isLatest(token)) {
             revertPick(revert);
             quantRevert.current = null;
           }
@@ -3821,7 +3937,7 @@ function VideoGenerator({
         return;
       }
       void loadOrStage(pipelineTarget.repoId, { kind: "pipeline", displayRepoId }, pipelineTarget.source, token, familyOverrideRequired).then((started) => {
-        if (!started && pickGuard.holds(token)) {
+        if (!started && pickGuard.isLatest(token)) {
           revertPick(revert);
           quantRevert.current = null;
         }
@@ -3833,21 +3949,21 @@ function VideoGenerator({
       beginPick,
       busy,
       clipHere,
-      currentLoadAdvanced,
-      handleLoad,
+      guidance,
       familyOverride,
       loadGgufRepoPick,
       loadOrStage,
       pickGuard,
       quant,
       revertPick,
+      steps,
     ],
   );
 
   useEffect(() => {
     takeOfferRef.current = (offer) => {
       if (offer.kind !== "gguf") {
-        const precision = offer.kind === "full" ? "none" : "auto";
+        const precision = offer.precision ?? "auto";
         const set = precisionFor(offer.repoId);
         if (set.transformerQuant !== precision || set.textEncoderQuant !== precision) {
           showPrecisionOf(
@@ -3927,7 +4043,7 @@ function VideoGenerator({
         return;
       }
       void loadOrStage(args.baseRepo, opts, "hub", token).then((started) => {
-        if (!started && pickGuard.holds(token)) {
+        if (!started && pickGuard.isLatest(token)) {
           setLoraSelection(bakedLoraSpecs);
           revertPick(revert);
           quantRevert.current = null;
@@ -3957,14 +4073,14 @@ function VideoGenerator({
   }, [active, deployRequest, handleDeployVideoAdapter]);
 
   const [stoppingLoad, setStoppingLoad] = useState(false);
-  const handleUnload = useCallback((): Promise<boolean> => {
+  const handleUnload = useCallback((expectedLoadId?: string | null): Promise<boolean> => {
     if (pendingUnload.current) return pendingUnload.current;
     dropResidentState();
     loadTrackingRestored.current = false;
     setBusy("unloading");
     const unload = async (): Promise<boolean> => {
       try {
-        setStatusIfNewest(++statusTicket.current, await unloadVideoModel());
+        setStatusIfNewest(++statusTicket.current, await unloadVideoModel(expectedLoadId));
         setQuant(null);
         // Wait for an in-flight load start, or the older handler skips its compensating unload and
         // leaves a large load running with no cancel.
@@ -3994,7 +4110,12 @@ function VideoGenerator({
   }, [refreshStatus, dropResidentState, setStatusIfNewest]);
 
   const ejecting = useRef(false);
-  const handleEject = useCallback(() => ejectWithToast(ejecting, handleUnload), [handleUnload]);
+  // Another device may have loaded another model since. While this page loads one, eject stops that load too.
+  const shownLoadId = busy === "loading" ? null : status?.resident_load_id;
+  const handleEject = useCallback(
+    () => ejectWithToast(ejecting, () => handleUnload(shownLoadId)),
+    [handleUnload, shownLoadId],
+  );
 
   const handleCancelLoad = useCallback(async () => {
     const wasLoading = busy === "loading";
@@ -4098,17 +4219,17 @@ function VideoGenerator({
 
   const clipForm = useMemo(
     () => ({
-      prompt, negativePrompt, seed, runs, steps, guidance, numFrames, fps, flowShift, audioFlowShift,
+      prompt, negativeChoice, seed, runs, steps, guidance, numFrames, fps, flowShift, audioFlowShift,
       referenceImageSize, continuationKeep, connectedSettings, livePreview,
     }),
     [
-      prompt, negativePrompt, seed, runs, steps, guidance, numFrames, fps, flowShift, audioFlowShift,
+      prompt, negativeChoice, seed, runs, steps, guidance, numFrames, fps, flowShift, audioFlowShift,
       referenceImageSize, continuationKeep, connectedSettings, livePreview,
     ],
   );
   const handleGenerate = useCallback(async (confirmed = false, submitted?: ClipForm) => {
     const {
-      prompt, negativePrompt, seed, runs, steps, guidance, numFrames, fps, flowShift, audioFlowShift,
+      prompt, negativeChoice, seed, runs, steps, guidance, numFrames, fps, flowShift, audioFlowShift,
       referenceImageSize, continuationKeep, connectedSettings, livePreview,
     } = submitted ?? clipForm;
     if (admitting.current || isSecondClick(submittedAt.current, performance.now())) return;
@@ -4172,12 +4293,12 @@ function VideoGenerator({
 
     // Omitting both dimensions delegates "match source" to the backend.
     const request: VideoGenerateRequest = hosted
-      ? connectedVideoRequest(hosted, connectedSettings, { prompt: prompt.trim(), negativePrompt, firstFrame, lastFrame })
+      ? connectedVideoRequest(hosted, connectedSettings, { prompt: prompt.trim(), negativePrompt: negativeChoice ?? "", firstFrame, lastFrame })
       : {
           prompt: prompt.trim(),
           negative_prompt:
             status?.supports_cfg !== false && usesNegativePrompt(guidance)
-              ? negativePrompt.trim() || undefined
+              ? requestedNegative(negativeChoice)
               : undefined,
           ...generateCanvas,
           num_frames: numFrames,
@@ -4217,14 +4338,14 @@ function VideoGenerator({
           ...continuationRequest(supportsContinuation, stagedClip?.dataUrl, continuationKeep),
           live_preview: livePreview,
         };
+    // Read once: a clip picked while the first run uploads belongs to the next request.
+    const continuedFrom =
+      request.first_frame && continued.current?.dataUrl === request.first_frame ? continued.current.clipId : undefined;
     const seeds = runSeeds(resolvedSeed, runs);
     const send = async (runSeed: number) => {
       const named = {
         ...request,
-        continued_from:
-          request.first_frame && continued.current?.dataUrl === request.first_frame
-            ? continued.current.clipId
-            : undefined,
+        continued_from: continuedFrom,
         seed: hosted && !hosted.supports_seed ? undefined : runSeed,
         request_id: newRequestId(),
       };
@@ -4404,7 +4525,10 @@ function VideoGenerator({
     );
   const readyToGenerate =
     hosted !== null || (status?.loaded === true && statusKnown && pendingPresetFps == null);
-  const runHeld = recoveringVideo || addingRuns || (!hosted && busy !== null) || !readyToGenerate;
+  // A pick changes steps and guidance before its load, and any load would stop a clip of the old model.
+  const switchingModel = !hosted && (pickOnTrial || pendingLoad !== null);
+  const runHeld =
+    recoveringVideo || addingRuns || switchingModel || (!hosted && busy !== null) || !readyToGenerate;
   const canRun = !runHeld && pressed === null && Boolean(prompt.trim());
   const pressModel = hosted ? generator : `${status?.model_ref}|${status?.h3_task}`;
   const runOrRemember = () => {
@@ -4412,7 +4536,9 @@ function VideoGenerator({
     if (admitting.current || isSecondClick(submittedAt.current, performance.now())) return;
     press({ form: clipForm, model: pressModel, drawn: false });
   };
-  const measuringPicture = canvasSource !== null && measuredSource !== canvasSource;
+  // A held start becomes the first frame in the next drawing, and is measured after that.
+  const measuringPicture =
+    (heldStart !== null && supportsFirstFrame) || (canvasSource !== null && measuredSource !== canvasSource);
   const inputCount =
     [firstFrame ?? heldStart, lastFrame, continuationClip].filter(Boolean).length +
     referenceImages.length + referenceVideos.length + referenceAudios.length;
@@ -4681,13 +4807,16 @@ function VideoGenerator({
   const hasStart = Boolean(heldStart || (supportsFirstFrame && firstFrame) || (supportsLastFrame && lastFrame));
   const tools = {
     label: "Tools",
+    page: "/video" as const,
     apart: {
       ...TRAIN_TOOL,
-      blocked: canTrain ? undefined : "Training a video model needs the full install.",
-      needsPyTorch: nativeOnly,
+      blocked: canTrain ? undefined : trainBlocked,
+      needsPyTorch: trainNeedsPyTorch,
+      unchecked: !canTrain && trainUnchecked,
       onOpen: () => setPageMode("train"),
     },
     value: picking ?? (continuationClip ? "continue" : hasStart ? startFrom : "create"),
+    making: generating,
     onPick: (id: string) => {
       if (id === "restyle") setPageMode(id);
       else if (id === "animate" || id === "continue") setPicking(id);
@@ -4708,12 +4837,11 @@ function VideoGenerator({
         label: "Restyle",
         icon: MagicWand01Icon,
         hint: "Redraw a clip in another style",
-        needsPyTorch: nativeOnly,
-        blocked: nativeOnly
-          ? "Restyling a video needs the full install."
-          : localRefusal !== null
-            ? "Restyling a video is not available here."
-            : undefined,
+        needsPyTorch: restyleNeedsPyTorch,
+        unchecked: restyleNeedsPyTorch && trainUnchecked,
+        blocked: restyleNeedsPyTorch
+          ? "Restyling a video needs PyTorch."
+          : (restyleRefusal ?? (localRefusal === null ? undefined : "Restyling a video is not available here.")),
       },
     ],
   };
@@ -4724,6 +4852,24 @@ function VideoGenerator({
       .catch((error) =>
         toast.error("Could not open the video", { description: error instanceof Error ? error.message : undefined }),
       );
+  const continueClip = (item: LibraryItem) => {
+    let clip: Omit<VideoStart, "dataUrl"> = {};
+    // The start slot is claimed at the click: a picture chosen later replaces this one, and Generate waits for it.
+    void arriving.pick(
+      "start",
+      async () => {
+        const video = await videoRecord(item.id.slice("video:".length));
+        clip = { prompt: video.joined_from ? undefined : video.prompt, clipId: video.id };
+        return galleryVideoFrame(video.id, "last");
+      },
+      (dataUrl) => {
+        holdStart({ ...clip, dataUrl }, "continue");
+        toast.success("The clip's last frame is the start of the next one", {
+          description: "Describe what happens next, then generate.",
+        });
+      },
+    );
+  };
   const startOn = (source: PictureSource | (() => Promise<string>)) =>
     void arriving.pick("start", source, (dataUrl) => {
       if (!supportsFirstFrame) return holdStart({ dataUrl });
@@ -4800,7 +4946,7 @@ function VideoGenerator({
       id: "clip",
       label: "Clip to continue",
       icon: FlimSlateIcon,
-      grid: { title: "Pick a clip to continue", kind: "video", onItem: (item) => withVideo(item, continueClip) },
+      grid: { title: "Pick a clip to continue", kind: "video", onItem: continueClip },
     },
     {
       id: "sound",
@@ -5154,12 +5300,10 @@ function VideoGenerator({
               tools={(item) => (
                 <>
                   <DropdownMenuItem
-                    onClick={() =>
-                      withVideo(item, (video) => {
-                        setViewing(null);
-                        return continueClip(video);
-                      })
-                    }
+                    onClick={() => {
+                      setViewing(null);
+                      continueClip(item);
+                    }}
                   >
                     <HugeiconsIcon icon={ArrowRight02Icon} strokeWidth={1.75} className="size-icon" />
                     Continue this clip
@@ -5191,13 +5335,13 @@ function VideoGenerator({
               onExample={takeExample}
               action={(item) =>
                 wallMedia(item.id) === "video"
-                  ? { label: "Continue", icon: ArrowRight02Icon, run: () => withVideo(item, continueClip) }
+                  ? { label: "Continue", icon: ArrowRight02Icon, run: () => continueClip(item) }
                   : null
               }
               menuItems={(item) =>
                 wallMedia(item.id) === "video" ? (
                   <>
-                    <DropdownMenuItem onClick={() => withVideo(item, continueClip)}>
+                    <DropdownMenuItem onClick={() => continueClip(item)}>
                       <HugeiconsIcon icon={ArrowRight02Icon} strokeWidth={1.75} className="size-icon" />
                       Continue this clip
                     </DropdownMenuItem>
@@ -5263,8 +5407,7 @@ function VideoGenerator({
                     onValueChange={setPrompt}
                     onKeyDown={(e) => {
                       if (recallPrompt(e)) return;
-                      if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
-                      e.preventDefault();
+                      if (!submitsOnEnter(e)) return;
                       const typed = e.currentTarget.value;
                       flushSync(() => setPrompt(typed));
                       setSubmitAsk((n) => n + 1);
@@ -5329,6 +5472,9 @@ function VideoGenerator({
                   <ArrivingNote note={arriving.note} onCancel={() => arriving.drop()} />
                   {heldStart && !supportsFirstFrame && modelKnown && (
                     <p className={COMPOSER_NOTE}>This model cannot start from a picture.</p>
+                  )}
+                  {switchingModel && busy === null && !needsModel && (
+                    <p role="status" data-testid="video-generate-notice" className={COMPOSER_NOTE}>{pendingLoad?.notice ?? SWITCHING_MODELS}</p>
                   )}
                   {modelPicker}
                   <div className={cn(COMPOSER_RUN, opening ? NARROW_HIDDEN : needsModel && !generating && RUN_AWAY)}>
@@ -5933,8 +6079,8 @@ function VideoGenerator({
               <PanelGroup title="Prompt">
                 {supportsNegative && (
                   <NegativePromptField
-                    value={negativePrompt}
-                    onChange={setNegativePrompt}
+                    value={shownNegative(negativeChoice, modelNegative)}
+                    onChange={(value) => setNegativeChoice(editedNegative(value, modelNegative, familyNegative))}
                     open={negativeOpen}
                     onOpenChange={setNegativeOpen}
                     hint={

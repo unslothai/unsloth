@@ -47,6 +47,7 @@ import { blobToDataUrl } from "@/lib/image-fit";
 import { PaintbrushIcon } from "@/lib/paintbrush-icon";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
+import { submitsOnEnter } from "@/lib/second-click";
 import { useEdgeFades } from "@/hooks/use-edge-fades";
 import type { GalleryImage } from "../api";
 import { ANNOTATION_COLORS } from "../edit-conditioning";
@@ -391,7 +392,7 @@ export default function ImageEditBar({
   const session = useEditSession();
   const { mode, marks, erased, pins, color, shape, extend, set, clear, leaveTool } = session;
   const job = useEditJob((state) => state.job);
-  const { models, model, known, pick } = useEditModels(job !== null);
+  const { models, model, known, gone, pick } = useEditModels(job !== null);
   const [text, setText] = useState("");
   useImperativeHandle(promptRef, () => text, [text]);
   const [references, setReferences] = useState<{ id: number; url: string }[]>([]);
@@ -423,6 +424,7 @@ export default function ImageEditBar({
       run(model);
       return;
     }
+    if (gone) toast.info(t("imageEdit.pickGone", { model: gone }));
     setWaiting({ needs, run });
     setModelsOpen(true);
   };
@@ -530,6 +532,7 @@ export default function ImageEditBar({
             height: picture.height,
             references: references.map((reference) => reference.url),
             from: marked ? from : { ...from, original: undefined },
+            marked,
           }),
       });
       if (!done) return;
@@ -906,9 +909,7 @@ export default function ImageEditBar({
                 void addReferences(pasted);
               }}
               onKeyDown={(event) => {
-                if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
-                event.preventDefault();
-                describe();
+                if (submitsOnEnter(event)) describe();
               }}
               className="field-sizing-content max-h-40 min-h-9 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-2 text-sm leading-5 outline-none placeholder:text-muted-foreground"
             />

@@ -21,6 +21,7 @@ function page(kind: "loaded" | "connected") {
   };
   const jobs = loadWithStubs<Jobs>(new URL("../src/features/images/edit-bar/edit-job.ts", import.meta.url), {
     zustand: { create },
+    "@/features/media-catalog/saved-model-settings": { loadSavedModelSettings: async () => {} },
     "@/components/image-viewer": { placeEdit: async () => {}, retainPhoto: () => {} },
     "@/features/auth": {
       AUTH_SESSION_CLEARED_EVENT: "x",
@@ -39,6 +40,7 @@ function page(kind: "loaded" | "connected") {
     "../connection-cancel": {},
     "../connection-run": { followOrder: (result: unknown) => ({ result }) },
     "./edit-download": { useEditDownload: create(() => ({ now: null })), patchEditDownload: () => undefined },
+    "@/lib/diffusion-pipeline-load-target": {},
     "./edit-unfinished": { unfinishedKey: () => "key", rememberEdit: () => undefined, forgetEdit: () => undefined },
     "./edit-models": {},
   });

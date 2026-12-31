@@ -38,6 +38,7 @@ from hub.storage.scan_folders import (
 )
 from hub.utils import download_manifest, gguf, inventory_scan as hf_cache_scan
 from hub.utils import partial_verdict_cache
+from hub.utils.companion_assets import forget_local_folders
 from hub.utils.host_paths import scrub_paths, short_path_for_log
 from hub.utils.paths import (
     hermes_model_dirs,
@@ -2346,9 +2347,13 @@ async def list_local_models_response(
         # The to_thread await lets a mutation land after the check above.
         if hf_cache_scan.hf_cache_scans_epoch() != expected_epoch:
             raise _LocalCacheChanged(response)
+        if models_dir == "./models":
+            from hub.services.models import own_model_files
+            own_model_files.remember(classified.models, custom_folders, started)
         return classified
 
     superseded: Optional[LocalModelListResponse] = None
+    started = time.monotonic()
     deadline = time.monotonic() + _CUSTOM_FOLDER_SCAN_TIMEOUT_MAX_S
     for _attempt in range(_LOCAL_INVENTORY_MAX_ATTEMPTS):
         deadline_token = _listing_deadline.set(deadline)
@@ -2501,8 +2506,11 @@ def register_launch_scan_folders(raw: Optional[str] = None) -> list[str]:
 
 
 def remove_scan_folder_response(folder_id: int) -> dict:
+    path = next((f["path"] for f in list_scan_folders() if f["id"] == folder_id), None)
     removed = remove_scan_folder(folder_id)
     if removed:
+        if path:
+            forget_local_folders(path)
         logger.info("Scan folder removed: id=%s", folder_id)
         from core.inference.local_model_resolver import invalidate_index, warm_index_soon
 

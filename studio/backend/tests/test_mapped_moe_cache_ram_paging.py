@@ -25,6 +25,7 @@ from test_spilled_moe_auto_context import (  # noqa: E402
 )
 
 import core.inference.llama_cpp as lc  # noqa: E402
+from core.inference import load_planner  # noqa: E402
 from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 
 MIB = 1024**2
@@ -402,6 +403,16 @@ def test_default_does_not_price_every_expert_in_the_shortfall_warning(tmp_path, 
     assert backend._launch_host_shortfall_message(cmd, [(0, 15_800)], avail_mib = 13 * 1024) is None
 
 
+def _fixed_mib(expert_bytes, short, holds):
+    return load_planner.fixed_cache_mib(
+        expert_bytes,
+        short,
+        holds,
+        floor_mib = lc._MOE_CACHE_LOWRAM_FIXED_MIB,
+        step_mib = lc._MOE_CACHE_LOWRAM_STEP_MIB,
+    )
+
+
 def _fits_below(limit_bytes):
     return lambda host_bytes: host_bytes <= limit_bytes
 
@@ -422,12 +433,12 @@ def _fits_below(limit_bytes):
 )
 def test_lowram_fixed_mib_takes_the_largest_cache_ram_holds(short_gib, ram_gib, expected):
     short = None if short_gib is None else short_gib * GIB
-    got = lc._moe_cache_lowram_fixed_mib(int(20 * GIB), short, _fits_below(int(ram_gib * GIB)))
+    got = _fixed_mib(int(20 * GIB), short, _fits_below(int(ram_gib * GIB)))
     assert got == expected
 
 
 def test_lowram_fixed_mib_without_experts_is_the_floor():
-    assert lc._moe_cache_lowram_fixed_mib(0, 1.0, lambda _b: True) == 2048
+    assert _fixed_mib(0, 1.0, lambda _b: True) == 2048
 
 
 _QWEN4_Q4 = dict(_QWEN4_IQ3, size_gib = 34, expert_gib = 20.4)
@@ -450,7 +461,7 @@ def _sweep_launch(
 ):
     monkeypatch.delenv(lc._MOE_CACHE_LOWRAM_FIXED_ENV, raising = False)
     calls = []
-    real = getattr(lc._moe_cache_lowram_fixed_mib, "__wrapped__", lc._moe_cache_lowram_fixed_mib)
+    real = getattr(load_planner.fixed_cache_mib, "__wrapped__", load_planner.fixed_cache_mib)
 
     def spy(expert_bytes, short, holds, **kw):
         got = real(expert_bytes, short, holds, **kw)
@@ -458,7 +469,7 @@ def _sweep_launch(
         return got
 
     spy.__wrapped__ = real
-    monkeypatch.setattr(lc, "_moe_cache_lowram_fixed_mib", spy)
+    monkeypatch.setattr(load_planner, "fixed_cache_mib", spy)
     vram_mib, vram_total_mib = _CARDS[card_gb]
     lines = []
     real_logger = lc.logger

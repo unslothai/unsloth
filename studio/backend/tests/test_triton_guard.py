@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import shutil
@@ -70,6 +71,8 @@ healthy = types.SimpleNamespace(utils = types.SimpleNamespace(launch = 1))
 
 
 def _run(body: str, env: dict | None = None) -> dict:
+    if importlib.util.find_spec("torch") is None:
+        pytest.skip("the guard works on PyTorch, which is not installed")
     code = _PRELUDE.format(backend = str(_BACKEND)) + textwrap.dedent(body)
     done = subprocess.run(
         [sys.executable, "-c", code],
@@ -334,6 +337,7 @@ import functools
 holder = types.ModuleType("core.inference.holder")
 holder.triton = stub
 holder._HAVE_TRITON = True
+holder._triton_available = lambda: "asked"
 def _kernels():
     try:
         import triton
@@ -369,6 +373,7 @@ thread = threading.Thread(target = on_render_thread)
 thread.start()
 thread.join()
 out(before = before, verdicts = verdicts, retried = len(builds) - tries, held = holder.triton is None, flag = holder._HAVE_TRITON,
+    asked = holder._triton_available(),
     kernels = holder._kernels(), imports = [imports("triton"), imports("triton.runtime")],
     eager = f(torch.zeros(1)).item(), render = render, native_off = native_off, warnings = records, platform = sys.platform)
 """
@@ -376,6 +381,7 @@ out(before = before, verdicts = verdicts, retried = len(builds) - tries, held = 
     assert got["before"] == "kernels"
     assert got["verdicts"] == [False, False] and got["retried"] == 0
     assert got["held"] and got["flag"] is False and got["kernels"] is None
+    assert got["asked"] == "asked", "the function of a core module was overwritten"
     assert got["imports"] == [False, False]
     assert got["eager"] == 1.0
     assert got["render"] == [2.0], "a compile on the render thread would still build Triton kernels"
@@ -619,6 +625,11 @@ def test_no_hint_without_a_card():
             ["--index-url", "https://download.pytorch.org/whl/rocm7.2", "triton-rocm~=3.8.0"],
         ),
         (
+            "2.15.0+rocm7.14",
+            "triton-rocm~=3.9.0",
+            ["--index-url", "https://download.pytorch.org/whl/rocm7.14", "triton-rocm~=3.9.0"],
+        ),
+        (
             "2.9.1+rocm6.4",
             "pytorch-triton-rocm==3.5.1",
             [
@@ -635,6 +646,13 @@ def test_no_hint_without_a_card():
                 "https://repo.radeon.com/rocm/manylinux/rocm-rel-7.2/",
                 "triton==3.5.1+rocm7.2.0.gita272dfa8",
             ],
+        ),
+        *(
+            (torch, triton, ["--index-url", "https://repo.amd.com/rocm/whl-multi-arch/", triton])
+            for torch, triton in (
+                ("2.11.0+rocm7.13.0", "triton==3.6.0+rocm7.13.0"),
+                ("2.11.0+rocm7.14.0", "triton==3.7.1+git0263a6a6.rocm7.14.0"),
+            )
         ),
     ],
 )
@@ -702,6 +720,20 @@ def test_the_command_runs_in_a_shell_with_studios_own_python(monkeypatch, tmp_pa
         if uv
         else f"python -m pip install --force-reinstall {spec}"
     ), line
+
+
+@pytest.mark.parametrize("studios_own", [True, False])
+def test_the_command_names_studios_own_uv_by_its_path(monkeypatch, tmp_path, studios_own):
+    from core import _triton_guard as guard
+    from core.inference import cosmos_guardrail_install as guardrail
+    from utils import mlx_repair, paths
+
+    uv = tmp_path / ("uv" if studios_own else "bin") / mlx_repair._UV_NAME
+    monkeypatch.setattr(paths, "studio_root", lambda: tmp_path)
+    monkeypatch.setattr(mlx_repair.shutil, "which", lambda name: str(uv) if name == "uv" else None)
+    monkeypatch.setattr(guard, "_package_specs", lambda: ["triton"])
+    for line in (guard._install_command(), guardrail.manual_install_command()):
+        assert (str(uv) in line) is studios_own, line
 
 
 def test_a_healthy_machine_keeps_triton_and_runs_no_compiler():

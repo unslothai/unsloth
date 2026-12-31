@@ -45,18 +45,13 @@ import {
   GeneratedImageOverlayProvider,
   useGeneratedImageOverlay,
 } from "@/components/assistant-ui/generated-image-overlay-context";
-import { withoutSourceMarks } from "@/components/assistant-ui/citation-refs";
-import {
-  type MessageParts,
-  citationsByNumber,
-  numberedCitations,
-} from "@/components/assistant-ui/citation-utils";
+import { numberedSourceMarks, withoutSourceMarks } from "@/components/assistant-ui/citation-refs";
 import { AutoReadAloud } from "@/components/assistant-ui/auto-read-aloud";
 import { VoiceShortcuts } from "@/components/assistant-ui/voice-shortcuts";
 import { SelectionQuoteLayer } from "@/components/assistant-ui/selection-quote-layer";
 import { ComposerQuoteChips } from "@/components/assistant-ui/composer-quote-chips";
 import { copyableAnnotationsText, createAnnotationsFile } from "@/features/chat/utils/document-annotations";
-import { useSelectionQuotes } from "@/features/chat/quotes/selection-quotes-store";
+import { bindQuoteDraft, useSelectionQuotes } from "@/features/chat/quotes/selection-quotes-store";
 import { CompactionDivider } from "@/components/assistant-ui/compaction-divider";
 import { ModelSwitchCaption } from "@/components/assistant-ui/model-switch-caption";
 import {
@@ -6164,6 +6159,12 @@ const Composer: FC<{
     formRef.current?.requestSubmit();
   }, [isDictating, aui, composerIdentity, dictationBlocked, composerText]);
 
+  useLayoutEffect(() => {
+    if (threadListItemRemoteId && composerIdentity && !incognito && !inSideChat) {
+      return bindQuoteDraft(threadListItemRemoteId, composerIdentity);
+    }
+  }, [threadListItemRemoteId, composerIdentity, incognito, inSideChat]);
+
   const stagingQuotesRef = useRef(false);
   const stageSelectionQuotes = useCallback((intent: ComposerSubmitIntent): boolean => {
     if (stagingQuotesRef.current) return true;
@@ -9730,13 +9731,7 @@ const RewindMessageButton: FC = () => {
 function replyText(
   message: ReturnType<ReturnType<typeof useAui>["message"]>,
 ): string {
-  const cited = citationsByNumber(
-    numberedCitations(message.getState().parts as MessageParts),
-  );
-  return withoutSourceMarks(
-    stripSearchImageTokens(message.getCopyText()),
-    [...cited].map(([number, { text }]) => ({ number, text })),
-  );
+  return withoutSourceMarks(stripSearchImageTokens(message.getCopyText()));
 }
 
 const CopyButton: FC = () => {
@@ -9904,7 +9899,7 @@ const EditAssistantMessageMenuItem: FC = () => {
 async function exportMessageMarkdown(content: string): Promise<void> {
   try {
     await downloadFile(
-      stripSearchImageTokens(content),
+      numberedSourceMarks(stripSearchImageTokens(content)),
       `message-${Date.now()}.md`,
       "text/markdown",
     );

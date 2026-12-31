@@ -868,11 +868,12 @@ function recipeJson(text: string | undefined): ImportedRecipe | null {
 
 export function importedRecipe(
   embedded: EmbeddedRecipe,
+  family?: string | null,
 ): ImportedRecipe | null {
   return (
     recipeJson(embedded.recipe) ??
     (embedded.parameters ? parseA1111Parameters(embedded.parameters) : null) ??
-    (embedded.comfyPrompt ? parseComfyPrompt(embedded.comfyPrompt) : null)
+    (embedded.comfyPrompt ? parseComfyPrompt(embedded.comfyPrompt, family) : null)
   );
 }
 
@@ -1382,6 +1383,10 @@ export function matchLoraTags(
       unmatched.push(name);
       continue;
     }
+    if (loras.some((l) => l.slice(0, l.lastIndexOf(":")) === hit.id)) {
+      notes.push(`LoRA ${name} (named twice, weight ${weight} left out)`);
+      continue;
+    }
     const w = Math.min(2, Math.max(0, weight));
     loras.push(`${hit.id}:${w}`);
     if (w !== weight)
@@ -1455,7 +1460,21 @@ const COMFY_SCHEDULE_IDS: Record<string, string> = {
   exponential: "exponential",
 };
 
-export function parseComfyPrompt(text: string): ImportedRecipe | null {
+const STOCK_LORA_LOADERS = new Set(["LoraLoader", "LoraLoaderModelOnly"]);
+// These LoRAs reach only the transformer; elsewhere Studio's one weight would also set the text encoder.
+const TRANSFORMER_LORA_FAMILIES = new Set([
+  "flux.2-dev",
+  "flux.2-klein",
+  "flux.3-klein",
+  "flux.3-klein-base",
+  "krea-2",
+  "qwen-image",
+  "qwen-image-2.1",
+  "qwen-image-edit",
+  "z-image",
+]);
+
+export function parseComfyPrompt(text: string, family?: string | null): ImportedRecipe | null {
   let graph: ComfyGraph;
   try {
     const parsed: unknown = JSON.parse(text);
@@ -1507,10 +1526,11 @@ export function parseComfyPrompt(text: string): ImportedRecipe | null {
     const v = value(n?.inputs?.text, ["text", "value", "string"]);
     return typeof v === "string" ? v : undefined;
   };
-  const sampler = Object.values(graph).find(
+  const samplers = Object.values(graph).filter(
     (n) =>
       typeof n?.class_type === "string" && COMFY_SAMPLERS.has(n.class_type),
   );
+  const sampler = samplers[0];
   if (!sampler?.inputs) {
     return null;
   }
@@ -1569,17 +1589,77 @@ export function parseComfyPrompt(text: string): ImportedRecipe | null {
     out.width = width;
     out.height = height;
   }
-  let link: unknown = inputs.model;
-  for (let hop = 0; hop < 8; hop++) {
-    const n = node(link);
-    const name = COMFY_MODEL_INPUTS.map((k) => n?.inputs?.[k]).find(
-      (v) => typeof v === "string",
-    );
-    if (typeof name === "string") {
-      out.model = name;
-      break;
+  const listed = new Set<unknown>();
+  const namedLoras = (v: unknown, key = ""): string[] => {
+    if (typeof v === "string")
+      return /lora/i.test(key) && LORA_EXTENSIONS.test(v)
+        ? [v]
+        : extractExtraNetworks(v).loras.map((tag) => tag.name);
+    if (!v || typeof v !== "object") return [];
+    const linked = node(v);
+    if (linked) {
+      if (listed.has(linked) || !/lora/i.test(key)) return [];
+      listed.add(linked);
+      return namedLoras(linked.inputs, key);
     }
-    link = n?.inputs?.model;
+    const given = v as Record<string, unknown>;
+    if (given.on === false || given.active === false) return [];
+    return Object.entries(given).flatMap(([k, item]) => {
+      const nr = /_(\d+)$/.exec(k)?.[1];
+      const off = nr && (given[`switch_${nr}`] === "Off" || Number(nr) > Number(given.lora_count ?? nr));
+      return off ? [] : namedLoras(item, `${key} ${k}`);
+    });
+  };
+  // Walks back from the sampler; unshift puts the tags in the order they were applied.
+  const modelPath = (n: ComfyGraph[string] | undefined) => {
+    const tags: LoraTag[] = [];
+    const missed: string[] = [];
+    const seen = new Set<unknown>();
+    let model: string | undefined;
+    n = node(n?.inputs?.model ?? node(n?.inputs?.guider)?.inputs?.model);
+    while (n && !seen.has(n) && model === undefined) {
+      seen.add(n);
+      const given = n.inputs ?? {};
+      if (!STOCK_LORA_LOADERS.has(String(n.class_type))) missed.push(...namedLoras(given));
+      else {
+        const name = value(given.lora_name, ["value"]);
+        const weight = value(given.strength_model, ["value"]);
+        if (typeof name === "string" && typeof weight === "number" && weight >= 0) {
+          if (weight > 0) tags.unshift({ name, weight });
+          else if (!oneWeight && value(given.strength_clip, ["value"])) missed.push(name);
+        } else missed.push(typeof name === "string" ? name : "of a loader that could not be read");
+      }
+      const file = COMFY_MODEL_INPUTS.map((k) => given[k]).find((v) => typeof v === "string");
+      if (typeof file === "string") model = file;
+      const on = value(given.switch, ["value"]);
+      const branch =
+        n.class_type === "ComfySwitchNode" && typeof on === "boolean"
+          ? given[on ? "on_true" : "on_false"]
+          : undefined;
+      n = node(given.model ?? branch);
+    }
+    return { model, tags, missed };
+  };
+  const oneWeight = TRANSFORMER_LORA_FAMILIES.has(family ?? "");
+  const { model, tags, missed } = modelPath(sampler);
+  if (model !== undefined) out.model = model;
+  else missed.push(...Object.values(graph).flatMap((n) => namedLoras(n?.inputs)));
+  const twice = new Set<string>();
+  for (const other of samplers.slice(1).map(modelPath)) {
+    missed.push(...other.missed);
+    for (const { name, weight } of other.tags) {
+      const set = tags.filter((t) => t.name === name);
+      if (set.length === 0) missed.push(name);
+      else if (!set.some((t) => t.weight === weight))
+        twice.add(`LoRA ${name} (strength ${weight} for another sampler left out)`);
+    }
   }
+  const why = family ? "add it by hand" : "load its model first";
+  const notes = oneWeight ? [] : tags.map((t) => `LoRA ${t.name} (strength ${t.weight}, ${why})`);
+  for (const name of new Set(missed))
+    if (!tags.some((t) => t.name === name)) notes.push(`LoRA ${name} (${why})`);
+  notes.push(...twice);
+  if (oneWeight && tags.length > 0) out.lora_tags = tags;
+  if (notes.length > 0) out.parameters_not_applied = notes;
   return out;
 }

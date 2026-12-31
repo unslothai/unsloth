@@ -47,6 +47,7 @@ from auth.authentication import (
     request_admitted_without_credential,
 )
 from core.inference import hub_replay
+from core.inference.media_plan import media_plan_route, media_plan_scope
 from core.inference.model_ids import model_changed_msg, public_model_id
 from hub.dependencies import get_hf_token
 from hub.services.models import account_access
@@ -189,8 +190,40 @@ def _loras_active(loras: Any) -> bool:
     return video_lora.has_active(loras)
 
 
+def _plan_video_files(
+    request: VideoLoadRequest,
+    backend: Any,
+    kind: str,
+    gpu_ordinal: Optional[int],
+    allow_device_probe: bool = True,
+) -> dict:
+    from core.inference.diffusion_memory import unified_oversize_scoped
+    plan = unified_oversize_scoped(request.allow_oversized_load, backend.download_plan)
+    return plan(
+        request.model_path,
+        gpu_ordinal = gpu_ordinal,
+        gguf_filename = request.gguf_filename,
+        base_repo = request.base_repo,
+        family_override = request.family_override,
+        display_repo_id = request.display_repo_id,
+        **({"pinned_path": request.pinned_path} if request.pinned_path else {}),
+        model_kind = kind,
+        hf_token = request.hf_token,
+        text_encoder_quant = request.text_encoder_quant,
+        transformer_quant = request.transformer_quant,
+        h3_task = request.h3_task,
+        # An fp8 LTX-2.3 pick under balanced / low_vram loads bf16 and must not stage the FP8 DiT.
+        memory_mode = request.memory_mode,
+        speed_mode = request.speed_mode,
+        allow_device_probe = allow_device_probe,
+        # A LoRA load bakes into the dense denoiser, so no hosted quantized one may be staged.
+        loras = request.loras,
+    )
+
+
 @router.post("/video/download-plan", response_model = DiffusionDownloadPlanResponse)
 @hub_replay.replays_plan("video")
+@media_plan_route
 async def video_download_plan(
     request: VideoLoadRequest, current_subject: str = Depends(get_current_subject)
 ):
@@ -307,36 +340,21 @@ async def video_download_plan(
                 request.hf_token,
                 False,
             )
-        from core.inference.diffusion_memory import unified_oversize_scoped
-
         plan = await asyncio.to_thread(
-            # "Load anyway" keeps the bf16 DiT, so the plan must know it, as the load does.
-            unified_oversize_scoped(request.allow_oversized_load, backend.download_plan),
-            request.model_path,
-            gpu_ordinal = gpu_ordinal,
-            gguf_filename = request.gguf_filename,
-            base_repo = request.base_repo,
-            family_override = request.family_override,
-            display_repo_id = request.display_repo_id,
-            **({"pinned_path": request.pinned_path} if request.pinned_path else {}),
-            model_kind = kind,
-            hf_token = request.hf_token,
-            text_encoder_quant = request.text_encoder_quant,
-            transformer_quant = request.transformer_quant,
-            h3_task = request.h3_task,
-            # An fp8 LTX-2.3 pick under balanced / low_vram loads bf16 and must not stage the FP8 DiT.
-            memory_mode = request.memory_mode,
-            speed_mode = request.speed_mode,
+            _plan_video_files,
+            request,
+            backend,
+            kind,
+            gpu_ordinal,
             allow_device_probe = not training,
-            # A LoRA load bakes into the dense denoiser, so no hosted quantized one may be staged.
-            loras = request.loras,
         )
         if fam is not None:
             from core.inference.video_minimax_h3 import is_h3_native
             from utils.torch_warmup import warm_media_imports_on_page_open
 
             if not training and not is_h3_native(fam, kind):  # the native engine needs no diffusers
-                warm_media_imports_on_page_open(to_download = plan["total_bytes"])
+                with media_plan_scope(False):  # as in routes.inference
+                    warm_media_imports_on_page_open(to_download = plan["total_bytes"])
             from core.inference.diffusion_precision_offers import (
                 text_encoder_options_on_card,
                 transformer_refusal,
@@ -502,7 +520,7 @@ async def load_video_model_gated(
     from core.inference.video_minimax_h3 import is_h3_native
     from utils.native_path_leases import redact_native_paths
 
-    from core.inference import media_load_ids
+    from core.inference import files_not_here, hub_reachability, media_load_ids
 
     backend = get_video_backend()
     try:
@@ -599,6 +617,60 @@ async def load_video_model_gated(
             request.hf_token,
             not user_initiated,
         )
+        may_download = (
+            user_initiated and not request.local_files_only and not hub_reachability.offline_mode()
+        )
+        await asyncio.to_thread(
+            files_not_here.refuse_too_large,
+            lambda: backend.memory_refusal_before_unload(
+                fam,
+                request.model_path,
+                kind = kind,
+                base_repo = request.base_repo,
+                gguf_filename = request.gguf_filename,
+                transformer_quant = request.transformer_quant,
+                text_encoder_quant = request.text_encoder_quant,
+                speed_mode = request.speed_mode,
+                memory_mode = request.memory_mode,
+                loras = request.loras,
+                gpu_ordinal = gpu_ordinal,
+                hf_token = request.hf_token,
+                plan = lambda: _plan_video_files(request, backend, kind, gpu_ordinal)
+                if may_download
+                else {},
+            ),
+        )
+        from core.inference.same_media_load import load_key, same_load
+
+        def _lacks_files() -> bool:
+            if not backend.lacks_denoiser_files(
+                fam,
+                request.model_path,
+                kind = kind,
+                transformer_quant = request.transformer_quant,
+                text_encoder_quant = request.text_encoder_quant,
+                speed_mode = request.speed_mode,
+                memory_mode = request.memory_mode,
+                loras = request.loras,
+                gpu_ordinal = gpu_ordinal,
+                hf_token = request.hf_token,
+            ):
+                return False
+            key = load_key(asked, gpu_ordinal, backend, fam) if user_initiated else None
+            return key is None or not media_load_ids.keeps_loaded(
+                "video", backend, lambda then, state: same_load(then, key, state)
+            )
+
+        await asyncio.to_thread(
+            files_not_here.refuse,
+            "video",
+            request.display_repo_id or request.model_path,
+            _lacks_files,
+            lambda: _plan_video_files(request, backend, kind, gpu_ordinal),
+            ask = files_not_here.hub_question(request.model_path, request.hf_token)
+            if may_download
+            else None,
+        )
         # CPU loads take no GPU from chat; they only release stale VIDEO ownership, owner-guarded.
         device = await asyncio.to_thread(
             lambda: video_sd_cpp.host_device()
@@ -612,8 +684,6 @@ async def load_video_model_gated(
             from core.inference.diffusion_engine_router import native_engine_on_gpu_beside_cpu_torch
             if await asyncio.to_thread(native_engine_on_gpu_beside_cpu_torch):
                 device = "gpu"
-
-        from core.inference.same_media_load import load_key, same_load
 
         same_key = (
             await asyncio.to_thread(load_key, asked, gpu_ordinal, backend, fam)
@@ -814,6 +884,8 @@ async def load_video_model_gated(
         raise HTTPException(status_code = 400, detail = redact_native_paths(str(exc)))
     except account_access.GpuBusyForAnotherAccountError as exc:
         raise account_access.gpu_busy_error() from exc
+    except files_not_here.FilesNotHereError as exc:
+        raise exc.as_http_exception() from exc
     except MultiModelAlwaysRefusal as exc:
         raise exc.as_http_exception() from exc
     except RuntimeError as exc:
@@ -1286,7 +1358,14 @@ async def generate_video(
 def _model_ref(status: dict) -> str:
     """One MiniMax-H3 repo holds a model for start and end pictures and one for references."""
     from core.inference.remote_unsloth_images import model_id
-    return ":".join(filter(None, (model_id(status), status.get("h3_task"))))
+
+    name = ":".join(filter(None, (model_id(status), status.get("h3_task"))))
+    specs = status.get("baked_lora_specs")
+    if not specs:
+        return name
+    # Another device can change only the LoRA or its strength. Hashed: the reference travels in the URL.
+    build = json.dumps((name, specs, status.get("baked_lora_files") or {}), sort_keys = True)
+    return "video-lora:" + _hashlib.sha256(build.encode()).hexdigest()
 
 
 def _require_expected_video_model(expect_model: str) -> Optional[tuple]:
@@ -1371,10 +1450,51 @@ async def _queue_page_video(
     )
 
 
-_QUEUED_MODEL_CHANGED_MSG = (
-    "The video model changed while this clip was queued, so it was not rendered on the new one. "
-    "Generate it again."
-)
+def _queued_model_change(pinned_model: Optional[tuple], status: dict, state) -> Optional[str]:
+    """Why a clip queued for pinned_model may not run now; None when it may, or when nothing is loaded."""
+    if pinned_model is None or state is None:
+        return None
+    loaded = _resident_identity(status, state)
+    if loaded == pinned_model:
+        return None
+    was, now = _build_labels(pinned_model, loaded)
+    hidden = account_access.managed_account() and account_access.resident_hidden(
+        "video", status.get("repo_id")
+    )
+    named = (
+        f" It was queued for {was}, and {now} is loaded now." if was != now and not hidden else ""
+    )
+    return (
+        "The video model changed while this clip was queued, so it was not rendered on the new one."
+        f"{named} Generate it again."
+    )
+
+
+def _build_labels(first: tuple, second: tuple) -> tuple[str, str]:
+    """Names two builds from _resident_identity; two builds of one model by what differs."""
+    from core.inference.video_minimax_h3 import H3_TASK_REFERENCES
+
+    names = [public_model_id(build[0]) or "another model" for build in (first, second)]
+    if names[0] != names[1]:
+        return names[0], names[1]
+
+    def details(build: tuple) -> dict:
+        _repo, _kind, _variant, h3_task, _family, adapters, file, _base, *precisions = build
+        return {
+            "file": public_model_id(file and os.path.basename(file)),
+            "mode": h3_task
+            and (
+                "reference to video" if h3_task == H3_TASK_REFERENCES else "text / frames to video"
+            ),
+            "adapters": " + ".join(f"LoRA {public_model_id(i)} at {w:g}" for i, w in adapters)
+            or "no LoRA",
+            "precision": " / ".join(p for p in precisions if p) or "standard precision",
+        }
+
+    seen = [details(build) for build in (first, second)]
+    differs = [key for key in seen[0] if seen[0][key] != seen[1][key]]
+    labels = [", ".join([names[0], *(row[key] for key in differs if row[key])]) for row in seen]
+    return labels[0], labels[1]
 
 
 def _resident_identity(status: dict, state) -> tuple:
@@ -1511,12 +1631,9 @@ async def _start_page_video(
         if account_access.managed_account() or pinned_model is not None:
             status, expected_state = await asyncio.to_thread(backend.generation_snapshot)
             # Nothing resident is the not-loaded refusal below, not a changed model.
-            if (
-                pinned_model is not None
-                and expected_state is not None
-                and _resident_identity(status, expected_state) != pinned_model
-            ):
-                raise HTTPException(status_code = 409, detail = _QUEUED_MODEL_CHANGED_MSG)
+            changed = _queued_model_change(pinned_model, status, expected_state)
+            if changed:
+                raise HTTPException(status_code = 409, detail = changed)
         if account_access.managed_account():
             await asyncio.to_thread(account_access.require_media_generation_access, status, "video")
         try:
@@ -3294,6 +3411,7 @@ async def _start_openai_video(
     seed: int,
     created_at: Optional[int] = None,
     queued_account: Optional[AccountContext] = None,
+    pinned_model: Optional[tuple] = None,
     batch: Optional[str] = None,
 ):
     from core.inference.gpu_arbiter import VIDEO
@@ -3354,12 +3472,21 @@ async def _start_openai_video(
         decoded_audios[0] = await asyncio.to_thread(_refuse_unreadable_audio, reference_audios)
 
     backend = get_video_backend()
-    # Pin to the resident state for requested-model, managed-account or explicit-fps (family-checked) requests.
-    pin_state = pin_requested_model or account_access.managed_account() or body.fps is not None
+    # Pin to the resident state for queued, requested-model, managed-account or explicit-fps (family-checked) requests.
+    pin_state = (
+        pinned_model is not None
+        or pin_requested_model
+        or account_access.managed_account()
+        or body.fps is not None
+    )
     for attempt in range(2):
         expected_state = None
         if pin_state:
             status, expected_state = await asyncio.to_thread(backend.generation_snapshot)
+            changed = _queued_model_change(pinned_model, status, expected_state)
+            if changed:
+                # Its own code: "model_changed" keeps a clip waiting for a switch still under way.
+                raise _openai_video_error(409, changed, code = "queued_model_changed", param = "model")
             if pin_requested_model and not await asyncio.to_thread(
                 resident_answers_media_request, status, body.model, owner = VIDEO
             ):
@@ -3527,7 +3654,7 @@ class _QueuedVideo:
     shown: Optional[tuple] = _dc_field(default = None, compare = False, repr = False)
     # Request arrival order, kept even when a later request is admitted first.
     arrival: int = 0
-    # Page clip's resident model at admission; its start refuses another.
+    # The resident model a clip was checked for at admission; its start refuses another.
     pinned_model: Optional[tuple] = None
     # API or chat clip's resident or switch checkpoint at admission.
     batch_target: Optional[tuple] = None
@@ -4118,19 +4245,23 @@ def _queued_job_display(
     backend = get_video_backend()
     status = backend.status()
     named = isinstance(body.model, str) and bool(body.model.strip())
-    resident_renders = (
-        not named
-        or not get_media_auto_switch_enabled()
-        or resident_answers_media_request(status, body.model, owner = VIDEO)
+    # Such a clip runs on the model it names, loaded again for it when needed.
+    switches = named and get_media_auto_switch_enabled()
+    resident_renders = not switches or resident_answers_media_request(
+        status, body.model, owner = VIDEO
     )
     if resident_renders and account_access.managed_account():
         account_access.require_media_generation_access(status, "video")
-    target = None
+    target = pinned = None
     if resident_renders:
         snapshot, state = backend.generation_snapshot()
         fam, h3_task = getattr(state, "family", None), getattr(state, "h3_task", None)
         if state is not None:
             target = _resident_identity(snapshot, state)
+            loading = getattr(backend, "loading_repo_ids", None)
+            # While another model loads, the clip waits for that one.
+            if not switches and not (callable(loading) and loading()):
+                pinned = target
     else:
         pick = _resolve_pick(VIDEO, body.model.strip(), VIDEO_TASK)
         fam = pick and _detect_load_family(pick.model_path, pick.gguf_filename, None)
@@ -4193,6 +4324,7 @@ def _queued_job_display(
         key_fps,
         target,
         _queued_batch_shifts(fam, None, None, None, defaults),
+        pinned,
     )
     return model, size, seconds, clip
 
@@ -4271,6 +4403,7 @@ async def _queue_openai_video(
         batch_fps = clip[3],
         batch_target = clip[4] if len(clip) > 4 else None,
         batch_shifts = clip[5] if len(clip) > 5 else None,
+        pinned_model = clip[6] if len(clip) > 6 else None,
         arrival = arrival,
         payload_bytes = _payload_bytes(
             [body.model_dump(), reference, list(inputs.reference_audios or [])]
@@ -4406,6 +4539,7 @@ async def _start_queued_video(entry: _QueuedVideo, batch: Optional[str] = None) 
                     seed = entry.seed,
                     created_at = entry.created_at,
                     queued_account = entry.account,
+                    pinned_model = entry.pinned_model,
                     **({"batch": batch} if batch else {}),
                 )
             await arun_as(entry.account, start)

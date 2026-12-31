@@ -4562,8 +4562,14 @@ def _cuda_resident(state: Any) -> bool:
     return getattr(state, "device", None) == "cuda" and flags[:3] == _CUDA_RESIDENT_START
 
 
+def _picture_model_resident(state: Any) -> bool:
+    return _cuda_resident(state) or _weights_on_card(getattr(state, "offload_flags", ()))
+
+
 def _reports_offload(state: Any) -> bool:
-    return not _cuda_resident(state) and bool(without_device_backend_flags(state.offload_flags))
+    if _picture_model_resident(state) and "--vae-on-cpu" not in state.offload_flags:
+        return False
+    return bool(without_device_backend_flags(state.offload_flags))
 
 
 def _cuda_resident_flags(
@@ -4864,12 +4870,17 @@ def _batch_one_by_one(state: Any) -> bool:
         "off",
     ):
         return False
-    if state.vram_budget is not None or without_device_backend_flags(state.offload_flags):
+    if state.vram_budget is not None:
+        return False
+    if without_device_backend_flags(state.offload_flags) and not _picture_model_resident(state):
         return False
     # Short of memory, the engine rereads what it dropped or could not place for every request.
     if getattr(state.server, "model_dropped", False):
         return False
-    return state.device == "cpu" or getattr(state.server, "weights_on_device", None) is True
+    if state.device == "cpu" or _weights_on_card(state.offload_flags):
+        # With the encoder in RAM the engine names no placement; it keeps the encoded prompt for the next request.
+        return True
+    return getattr(state.server, "weights_on_device", None) is True
 
 
 def _estimate_eta(total_steps: int, step: int, first_step_at: float, now: float) -> Optional[float]:
@@ -6993,6 +7004,12 @@ class SdCppDiffusionBackend:
                 cfg_scale, flux_guidance = _map_guidance(state.family, guidance)
                 if cfg_scale <= 1.0:
                     negative_prompt = None
+                elif negative_prompt is None:
+                    from core.inference.diffusion import _default_negative_prompt
+                    ran = workflow if conditioned else redraw.workflow if redraw else "txt2img"
+                    negative_prompt = _default_negative_prompt(
+                        state, workflow = "hires" if hires_plan is not None else ran
+                    )
                 lora_resolved: list = []
                 active_loras = [(i, w) for (i, w) in (loras or []) if w != 0]
                 if active_loras:
@@ -8441,7 +8458,7 @@ class SdCppDiffusionBackend:
                 "For transparent output on the native engine, raise Guidance above 1 (upstream uses 6)."
             )
         conditioning["notes"] = notes
-        from core.inference.diffusion import _generation_defaults_for
+        from core.inference.diffusion import _default_negative_prompt, _generation_defaults_for
 
         lora_reason = diffusion_lora.lora_unavailable_reason(
             engine = "sd_cpp", family = state.family.name, model_kind = "gguf", transformer_quant = None
@@ -8485,6 +8502,10 @@ class SdCppDiffusionBackend:
             "supports_controlnet": False,
             "supports_negative_prompt": state.family.name not in _EMBEDDED_GUIDANCE_FAMILIES,
             "negative_prompt_min_guidance": _negative_prompt_guidance_threshold(state.family),
+            "default_negative_prompt": _default_negative_prompt(state),
+            "default_negative_prompt_workflows": list(
+                state.family.default_negative_prompt_workflows
+            ),
             "supports_guidance": True,
             "supports_live_preview": bool(
                 state.server is not None

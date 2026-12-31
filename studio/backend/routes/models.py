@@ -591,10 +591,15 @@ async def remove_scan_folder_endpoint(
     folder_id: int, current_subject: str = Depends(get_current_subject)
 ):
     """Remove a registered custom scan folder."""
-    from storage.studio_db import remove_scan_folder
+    from hub.utils.companion_assets import forget_local_folders
+    from storage.studio_db import list_scan_folders, remove_scan_folder
 
+    folders = await asyncio.to_thread(list_scan_folders)
     removed = await asyncio.to_thread(remove_scan_folder, folder_id)
     if removed:
+        for folder in folders:
+            if folder["id"] == folder_id:
+                await asyncio.to_thread(forget_local_folders, folder["path"])
         logger.info("Scan folder removed: id=%s", folder_id)
         from core.inference.local_model_resolver import invalidate_index, warm_index_soon
 
@@ -2494,6 +2499,7 @@ def _adapter_gguf_beside(folder: str) -> Optional[str]:
 def _scan_loras_sync(
     resolved_outputs_dir: str, resolved_exports_dir: str, hf_token: Optional[str]
 ) -> List[LoRAInfo]:
+    from core.export.embedding import is_embedding_folder
     from utils.models.checkpoints import parse_adapter_features
 
     lora_list: List[LoRAInfo] = []
@@ -2515,6 +2521,7 @@ def _scan_loras_sync(
                 audio_type = _audio_type_of_checkpoint(model_path, base_model, hf_token),
                 adapter_features = parse_adapter_features(model_path),
                 is_decision = _is_decision_folder(model_path),
+                is_embedding = is_embedding_folder(model_path),
             )
         )
 
@@ -2537,6 +2544,7 @@ def _scan_loras_sync(
                 size_bytes = _disk_bytes(model_path, export_type),
                 audio_type = _audio_type_of_checkpoint(model_path, base_model, hf_token),
                 adapter_features = parse_adapter_features(model_path),
+                is_embedding = is_embedding_folder(model_path),
             )
         )
 

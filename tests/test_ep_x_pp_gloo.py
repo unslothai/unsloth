@@ -92,6 +92,7 @@ stage = trainer.__dict__.get("_unsloth_pipeline_parallel")
     layers = sorted({n.split(".layers.")[1].split(".")[0] for n in seen}),
 )))
 if torch.distributed.is_initialized():
+    torch.distributed.barrier()  # rank 0 hosts the store the other ranks still read after a save
     torch.distributed.destroy_process_group()
 sys.stdout.flush()
 sys.stderr.flush()
@@ -379,7 +380,10 @@ def test_multimodal_families_match_one_process(work, family, mode, layout):
     )
     for r in ranks:
         assert r["loss"] == pytest.approx(one["loss"], abs = 1e-4)
-        assert r["norm"] == pytest.approx(one["norm"], rel = 3e-3)
+        # One process against itself with its weights moved by 1e-7: up to 15% in Gemma 4's last two norms.
+        late = 2e-2 if family == "gemma4" else 3e-3
+        assert r["norm"][:2] == pytest.approx(one["norm"][:2], rel = 3e-3)
+        assert r["norm"][2:] == pytest.approx(one["norm"][2:], rel = late)
     # Halving one lora_A gradient can move the norms by only 0.005%, but the adapter by 7e-5 (5e-6 without it).
     _same_adapter(work, reference, f"{family}-{layout}-{mode}", 5e-5)
 
