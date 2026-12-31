@@ -611,6 +611,19 @@ for (const off of [false, true]) {
   });
 }
 
+test("words typed while sharing shows Memory off stay private after the copy", async () => {
+  const tab = await openTab({ coldFiles: true });
+  await tab.write({ text: "New text" });
+  tab.drafts.keepDraftMemoryOff("chat-draft:latest", true);
+  const finish = holdFiles();
+  await tab.setShare(true);
+  assert.equal(tab.isOff(), true);
+  await tab.type("New text with private details");
+  await finish();
+  await tab.settle();
+  assert.equal(tab.isOff(), true);
+});
+
 test("New chat pressed again while the files are read does not switch Memory back on", async () => {
   const tab = await openTab();
   await tab.switchMemory(true);

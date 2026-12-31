@@ -4614,7 +4614,8 @@ const Composer: FC<{
   useDraftMemoryOff(
     incognito || threadListItemRemoteId ? null : draftThreadId,
     shareDraft,
-    composerText + composerAttachmentSignature,
+    composerText,
+    composerAttachmentSignature,
   );
   useSentDraftMemoryOff(
     incognito || !threadListItemRemoteId ? null : draftKey,

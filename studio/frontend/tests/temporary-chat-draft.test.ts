@@ -1067,6 +1067,16 @@ test("Send waits for files moving into a shared draft that was read before", asy
   assert.equal(files.draftFilesRead(shared), true);
   assert.equal(drafts.adoptCurrentDraft(), true);
   assert.equal(files.draftFilesRead(shared), false);
+  const first = files.draftFiles(shared);
+  const next = drafts.composerDraftKey("next");
+  let resume = () => {};
+  files.returnDraftFiles(next, new Promise<File[]>((resolve) => (resume = () => resolve([file("next.pdf")]))));
+  drafts.stageComposerDraft(next, "Second draft");
+  assert.equal(drafts.adoptCurrentDraft(), true);
+  await first;
+  await new Promise(setImmediate);
+  assert.equal(files.draftFilesRead(shared), false);
+  resume();
   await files.draftFiles(shared);
   await new Promise(setImmediate);
   assert.equal(files.draftFilesRead(shared), true);

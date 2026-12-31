@@ -34,7 +34,7 @@ let writes = Promise.resolve();
 const revisions = new Map<string, string | number | undefined>();
 const revisionOf = (row?: SavedFiles) => row?.revision ?? row?.savedAt;
 const moves = new Map<string, Promise<unknown>>();
-const adopting = new Set<string>();
+const adopting = new Map<string, Promise<void>>();
 
 export function draftFilesRead(key: string): boolean {
   return kept.has(key) && !adopting.has(key);
@@ -183,7 +183,6 @@ export function takeDraftFiles(from: string, to: string): Promise<readonly File[
 // Return only pre-existing files so their Memory choice survives adoption.
 export async function adoptDraftFiles(from: string, to: string): Promise<readonly File[]> {
   if (from === to || UNSAVED_KEY.test(from)) return [];
-  adopting.add(to);
   const incoming = Promise.all([draftFiles(from), draftFiles(to)]).then(([files]) => files);
   const copied = returnDraftFiles(to, incoming, async (saved) => {
     const files = kept.get(from);
@@ -204,8 +203,9 @@ export async function adoptDraftFiles(from: string, to: string): Promise<readonl
     });
   });
   moves.set(from, copied);
+  adopting.set(to, copied);
   await copied;
-  adopting.delete(to);
+  if (adopting.get(to) === copied) adopting.delete(to);
   const moved = new Set((await incoming).map(latestFile));
   return (kept.get(to) ?? []).filter((file) => !moved.has(file));
 }
