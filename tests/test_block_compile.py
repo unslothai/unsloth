@@ -1120,8 +1120,7 @@ def test_recompile_limit_reached_mid_step_keeps_the_recompute_on_the_forward_gra
     assert len(graphs) == 2
 
 
-def test_the_pieces_of_a_split_block_compile_once_for_all_sizes(monkeypatch):
-    M = _load()
+def _recorded_graphs(monkeypatch):
     real_compile, graphs = torch.compile, []
 
     def backend(gm, inputs):
@@ -1133,6 +1132,14 @@ def test_the_pieces_of_a_split_block_compile_once_for_all_sizes(monkeypatch):
         return real_compile(fn, backend = backend, **kept)
 
     monkeypatch.setattr(torch, "compile", compile)
+    torch._dynamo.reset()
+    return graphs
+
+
+@needs_compiled_blocks
+def test_the_pieces_of_a_split_block_compile_once_for_all_sizes(monkeypatch):
+    M = _load()
+    graphs = _recorded_graphs(monkeypatch)
 
     @torch.compiler.disable
     def mixer(x):
@@ -1150,7 +1157,6 @@ def test_the_pieces_of_a_split_block_compile_once_for_all_sizes(monkeypatch):
             return hidden_states + self.down(mixer(mixed.flatten(0, 1)).view_as(mixed))
 
     original = SplitDecoderLayer.forward
-    torch._dynamo.reset()
     M._wrap(SplitDecoderLayer, {})
     layer = SplitDecoderLayer().train()
     try:
@@ -1160,6 +1166,126 @@ def test_the_pieces_of_a_split_block_compile_once_for_all_sizes(monkeypatch):
             torch.testing.assert_close(layer(x), original(layer, x))
             built.append(len(graphs))
         assert built[0] >= 3 and built == built[:1] * 3
+    finally:
+        torch._dynamo.reset()
+
+
+@needs_compiled_blocks
+@pytest.mark.parametrize("use_reentrant", (False, True))
+def test_a_weight_as_wide_as_the_row_is_long_keeps_no_mark(monkeypatch, use_reentrant):
+    # A mark left on the weight made the recompute build a graph its forward did not run.
+    from torch.utils.checkpoint import checkpoint
+
+    M = _load()
+    graphs = _recorded_graphs(monkeypatch)
+
+    @torch.compiler.disable
+    def eager(x):
+        return x.clone()
+
+    def project(x, weight):
+        return torch.tanh(eager(x @ weight)) @ weight.t()
+
+    class TiedDecoderLayer(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.weight = torch.nn.Parameter(torch.randn(8, 8))
+
+        def forward(self, hidden_states):
+            return hidden_states + project(torch.sin(hidden_states @ self.weight), self.weight)
+
+    M._wrap(TiedDecoderLayer, {})
+    layer = TiedDecoderLayer().train()
+    built = {}
+    try:
+        for length in (7, 8):  # 8: as long as the weight is wide
+            torch._dynamo.reset()
+            graphs.clear()
+            for _ in range(2):
+                x = torch.randn(1, length, 8, requires_grad = True)
+                checkpoint(layer, x, use_reentrant = use_reentrant).sum().backward()
+            built[length] = len(graphs)
+        assert built[7] == built[8] >= 3
+        assert not hasattr(layer.weight, "_dynamo_weak_dynamic_indices")
+        assert not hasattr(layer.weight, "_has_dynamo_dim_marking")
+    finally:
+        torch._dynamo.reset()
+
+
+@needs_compiled_blocks
+def test_a_block_in_one_piece_gets_no_marks_of_a_piece(monkeypatch):
+    M = _load()
+    graphs = _recorded_graphs(monkeypatch)
+
+    class WholeDecoderLayer(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.up = torch.nn.Linear(8, 8)
+
+        def forward(
+            self,
+            hidden_states,
+            table = None,
+            position_ids = None,
+        ):
+            return hidden_states + self.up(hidden_states) * table[position_ids]
+
+    M._wrap(WholeDecoderLayer, {})
+    table = torch.randn(16, 8)  # as many rows as the batch is long
+    try:
+        WholeDecoderLayer().train()(
+            torch.randn(1, 16, 8), table = table, position_ids = torch.arange(16)[None]
+        )
+        sizes = [
+            tuple(node.meta["example_value"].shape)
+            for node in graphs[0].graph.nodes
+            if node.op == "placeholder" and "table" in node.name
+        ]
+        assert len(graphs) == 1
+        assert [[type(size) for size in shape] for shape in sizes] == [[int, int]]
+    finally:
+        torch._dynamo.reset()
+
+
+@needs_compiled_blocks
+def test_the_running_size_follows_nested_blocks_and_errors(monkeypatch):
+    M = _load()
+    _recorded_graphs(monkeypatch)
+    seen = []
+
+    @torch.compiler.disable
+    def look(x, fail = False):
+        seen.append(M._RUNNING_SIZE[0])
+        if fail:
+            raise ValueError("inside the block")
+        return x.clone()
+
+    class InnerDecoderLayer(torch.nn.Module):
+        def forward(self, hidden_states):
+            return look(hidden_states, fail = hidden_states.shape[1] == 5)
+
+    @torch.compiler.disable
+    def nested(inner, x):
+        x = x + inner(x[:, :1]).sum()
+        with pytest.raises(ValueError, match = "inside the block"):
+            inner(x[:, :5])
+        return x
+
+    class OuterDecoderLayer(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.inner = InnerDecoderLayer()
+
+        def forward(self, hidden_states):
+            return look(nested(self.inner, look(hidden_states)))
+
+    M._wrap(InnerDecoderLayer, {})
+    M._wrap(OuterDecoderLayer, {})
+    try:
+        OuterDecoderLayer().train()(torch.randn(2, 7, 8))
+        assert seen[0] == seen[-1] == (2, 7)
+        assert (2, 5) in seen and None in seen  # None: one token, nothing to mark
+        assert M._RUNNING_SIZE[0] is None
     finally:
         torch._dynamo.reset()
 

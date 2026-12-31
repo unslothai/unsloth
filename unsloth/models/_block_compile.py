@@ -327,27 +327,66 @@ def _forward_ran_compiled(piece):
     return False
 
 
-def _mark_piece_dynamic(frame):
-    """A graph break splits a block, and Dynamo compiles each later piece for the first size, then for all.
+def _marks_of(obj, found):
+    if isinstance(obj, torch.Tensor):
+        marks = getattr(obj, "_dynamo_weak_dynamic_indices", None)
+        flag = getattr(obj, "_has_dynamo_dim_marking", None)
+        found.append((obj, None if marks is None else set(marks), flag))
+        if hasattr(obj, "__tensor_flatten__"):
+            for name in obj.__tensor_flatten__()[0]:
+                _marks_of(getattr(obj, name), found)
+    elif isinstance(obj, (tuple, list)):
+        for o in obj:
+            _marks_of(o, found)
+    elif isinstance(obj, (dict, UserDict)):
+        for o in obj.values():
+            _marks_of(o, found)
 
-    Its inputs come out of graphs or eager calls without the marks of the block's own inputs. Runs only when a piece
-    is about to compile."""
-    if _RUNNING_SIZE[0] is None:
-        return
+
+def _is_block_frame(frame):
+    """Has its marks already. Modules inside the block can share its code (a common decorator)."""
+    names = _BLOCK_CODES.get(frame.f_code)
+    if not names:
+        return False
+    values = frame.f_locals
+    args = values.get("args")
+    module = values.get("self", args[0] if isinstance(args, tuple) and args else None)
+    return type(module).__name__ in names
+
+
+@contextlib.contextmanager
+def _piece_marked_dynamic(frame):
+    """Behind a graph break inputs lack the block's marks, so a piece compiled for the first size, then for all.
+
+    The marks go after the compile: newer torch guards on them, and one left on a weight changes the recompute's graph."""
+    found = []
+    if _RUNNING_SIZE[0] is not None and not _is_block_frame(frame):
+        try:
+            batch, seq_len = _RUNNING_SIZE[0]
+            named = dict(frame.f_locals)
+            inputs = list(named.values())
+            _marks_of(inputs, found)
+            _mark_seq_dynamic(seq_len, inputs, batch)
+            if _DYNAMIC_BATCH and batch > 1:
+                _mark_batch_dynamic(batch, inputs)
+            # Experts and MLPs work on [batch * length, width].
+            _mark_batch_dynamic(batch * seq_len, inputs)
+            for kwargs in (named, *(v for v in inputs if type(v) is dict)):
+                _mark_packed_dynamic(kwargs, seq_len)
+        except Exception:
+            pass  # the piece compiles as before
     try:
-        batch, seq_len = _RUNNING_SIZE[0]
-        named = dict(frame.f_locals)
-        inputs = list(named.values())
-        _mark_seq_dynamic(seq_len, inputs, batch)
-        if _DYNAMIC_BATCH and batch > 1:
-            _mark_batch_dynamic(batch, inputs)
-        _mark_batch_dynamic(
-            batch * seq_len, inputs
-        )  # experts and MLPs work on [batch * length, width]
-        for kwargs in (named, *(v for v in inputs if type(v) is dict)):
-            _mark_packed_dynamic(kwargs, seq_len)
-    except Exception:
-        pass  # the piece compiles as before
+        yield
+    finally:
+        for tensor, marks, flag in found:
+            for name, value in (
+                ("_dynamo_weak_dynamic_indices", marks),
+                ("_has_dynamo_dim_marking", flag),
+            ):
+                if value is not None:
+                    setattr(tensor, name, value)
+                elif hasattr(tensor, name):
+                    delattr(tensor, name)
 
 
 def _refuse_at_limit():
@@ -379,8 +418,8 @@ def _refuse_at_limit():
 
             def at_limit(frame, *args, **kwargs):
                 if not refused(frame):
-                    _mark_piece_dynamic(frame)
-                    result = callback(frame, *args, **kwargs)
+                    with _piece_marked_dynamic(frame):
+                        result = callback(frame, *args, **kwargs)
                     # Compiled, or a frame Dynamo runs stock for a reason of its own, or the first one at the limit.
                     if result.guarded_code is not None or not refused(frame):
                         return result
