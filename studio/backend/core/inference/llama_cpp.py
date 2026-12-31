@@ -19069,7 +19069,6 @@ class _PromptFreeFloor(NamedTuple):
     sets: tuple = ()
     low_rest: bool = False
     min_fit_target: int = 0
-    # (free MiB, tokens per MiB above it): only for a context so long that no expert cache fits
     cacheless_ctx: Optional[tuple] = None
 
 
@@ -21646,9 +21645,7 @@ _PROMPT_FREE_FLOORS = (
         )
     ),
     # Rows match in order, so these come last. No staging copies: they added 386 MiB to a first 30K prompt.
-    # No expert cache fits here: whole layers go to the CPU, and 912 took 5 of them (writing 0.77x).
-    # With a cache it would leave too little: smaller files and shorter contexts take the 896 below. The measured
-    # launch (5,000 MiB, 59,392 tokens) missed the smallest cache by 26 MiB; each token takes 0.0132 MiB from it.
+    # At 5,000 MiB and 59,392 tokens no expert cache fits, and 912 moved 5 whole layers to the CPU (0.77x).
     _PromptFreeFloor(
         _QWEN4_ARCHS,
         _QWEN4_LONG_CTX_QUANTS[0],
@@ -21689,7 +21686,6 @@ _PROMPT_FREE_FLOORS = (
             ((0, 13 * 1024), "f16", False, False, 1024, 384, ()),
             # Four micro-batches of a prompt in one graph need up to 113 MiB, two 32 to 49: with 32 most ran alone.
             ((0, 7 * 1024), None, False, True, 896, 240, ((_LM_GROW_ENV, "112"),)),
-            # At 9,124 MiB prompts gained 1.12x, but a chat that grew to 32K tokens lost 13%.
             ((7 * 1024, 8 * 1024), None, False, True, 912, 240, ((_LM_GROW_ENV, "112"),)),
             ((0, 1 << 20), None, False, False, 912, 240, ((_LM_GROW_ENV, "32"),)),
         )

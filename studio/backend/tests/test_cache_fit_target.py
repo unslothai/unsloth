@@ -1080,7 +1080,6 @@ def test_a_radeon_card_keeps_room_whatever_is_free_on_it(tmp_path):
         if "gemma4" in cid:
             assert target >= 880 and grow in env, (cid, target)
         else:
-            # Up to 5,056 MiB no expert cache of UD-Q4_K_XL fits: more room only moves layers to the CPU.
             lowest = 760 if int(cid.rsplit("|f", 1)[1]) <= 5056 else 832
             assert target >= lowest and (pool in env or target >= 1093), (cid, target)
             bare = env.get("LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX") == "0"
@@ -1113,10 +1112,8 @@ def test_qwen4_with_a_typed_context_keeps_more_room_on_a_free_16gb_radeon_card(t
         for n in ("864", "2048")
         for arm in arms
     }
-    # A shorter context leaves room for an expert cache at 5,000 MiB, a longer one does not.
     arms |= {f"small{ctx}": {**arms["small"], "ctx": ctx} for ctx in (40960, 65536)}
     arms |= {f"small_edge{ctx}": {**arms["small"], "ctx": ctx} for ctx in (59136, 59392)}
-    # K/V in RAM leaves room for one at any context.
     q8 = ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
     arms["small_kv_arg"] = {**arms["small65536"], "extra_args": [*q8, "--no-kv-offload"]}
     arms["small_kv_env"] = {
