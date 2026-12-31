@@ -3125,7 +3125,7 @@ export const zhTW = {
           "下載 API 請求中指定、但尚未下載的 GGUF。如此一來，任何擁有 API 金鑰的人都能使用磁碟空間與頻寬。",
         idleUnload: "閒置時自動卸載",
         idleUnloadDescription:
-          "閒置達指定秒數後釋放 VRAM。0 表示保持載入，最小值為 60。",
+          "閒置達指定秒數後釋放 VRAM。下一則訊息會重新載入模型。0 表示保持載入，最小值為 60。",
         idleSecondsAriaLabel: "閒置自動卸載秒數",
         mediaEnable: "依請求切換圖片與影片模型",
         mediaEnableDescription:
@@ -3135,8 +3135,6 @@ export const zhTW = {
           "閒置達指定秒數後卸載圖片與影片模型以釋放 VRAM。與聊天模型切換分開設定。0 表示保持載入，最小值為 60。",
         mediaIdleSecondsAriaLabel: "圖片與影片閒置自動卸載秒數",
         mediaIdlePaused: "「將模型保留在 GPU 記憶體中」開啟時暫停。",
-        idleNeedsEnable: "請先開啟「依請求切換模型」。",
-        idleActiveViaEnv: "已透過 UNSLOTH_MODEL_IDLE_TTL 啟用。",
         loadError: "無法載入模型自動切換設定。",
         saveError: "無法儲存模型自動切換設定。",
         idleError: "輸入 0 以保持模型載入，或輸入至少 60 秒。",
@@ -4096,7 +4094,7 @@ export const zhTW = {
         keepResident: "將模型保留在 GPU 記憶體中",
         keepResidentDescription: "在提示詞之間持續保留在 VRAM 中。",
         keepResidentHint:
-          "模型保持載入期間，不會將權重交還給系統 RAM。這會關閉閒置自動卸載；若權重確實位於主機 RAM 中（統一記憶體或部分 GPU 卸載），還會傳入 --mlock，讓作業系統無法將其分頁置換出去，並在您下次送出提示詞時重新上傳。",
+          "模型保持載入期間，不會將權重交還給系統 RAM。這會關閉閒置自動卸載；若權重確實位於主機 RAM 中（統一記憶體或部分 GPU 卸載），還會傳入 --mlock，讓作業系統無法將其分頁置換出去，並在您下次送出提示詞時重新上傳。但電腦進入睡眠時，Windows 仍可能將模型移到 RAM。",
         noRamReserve: "不為模型保留系統 RAM",
         noRamReserveDescription: "減少為模型權重保留的主機 RAM。",
         noRamReserveHint:

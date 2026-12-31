@@ -26,7 +26,6 @@ ProviderApiType = Literal["chat_completions", "responses", "systemone"]
 ProviderCompactionMode = Literal["summary", "provider", "rolling", "checkpoint"]
 
 ReasoningLevel = Literal["minimal", "low", "medium", "high", "xhigh", "max"]
-# One line of printable text with no space at either end.
 ReasoningLevelValue = Annotated[
     str,
     StringConstraints(
@@ -45,7 +44,6 @@ class ProviderReasoningConfig(BaseModel):
     style: Literal[
         "reasoning_effort", "reasoning", "thinking", "chat_template_kwargs.enable_thinking"
     ]
-    # Level to the value sent for it, on the two styles that send one; unset keeps the server's list.
     effort_levels: Optional[dict[ReasoningLevel, ReasoningLevelValue]] = Field(None, min_length = 1)
 
     @model_serializer(mode = "wrap")
@@ -68,7 +66,6 @@ def normalize_provider_reasoning_config(value) -> Optional[dict]:
 
 
 def custom_effort_levels(config: Optional[dict]) -> dict[str, str]:
-    """The levels set on a Custom connection, each with the value to send; empty when not in use."""
     if (
         not config
         or not config["enabled"]
@@ -547,6 +544,9 @@ class ProviderModelReasoningInfo(BaseModel):
     default_effort: Optional[str] = None
     default_enabled: Optional[bool] = None
     preserve_thinking_default: Optional[bool] = None
+    supports_preserve_thinking: Optional[bool] = Field(
+        None, description = "Custom connections: whether a request can keep earlier thoughts"
+    )
 
 
 class ProviderSpeechModelInfo(BaseModel):
@@ -583,6 +583,12 @@ class ProviderModelCapabilityInfo(BaseModel):
     reasoning: Optional[ProviderModelReasoningInfo] = None
     max_output_tokens: Optional[int] = None
     supported_parameters: Optional[list[str]] = None
+
+
+class CustomEngineInfo(BaseModel):
+    engine: Optional[str] = Field(None, description = "Null when the server was not recognised")
+    style: Optional[str] = Field(None, description = "The reasoning style this engine reads")
+    reasoning: bool = Field(False, description = "It says at least one of its models can think")
 
 
 class ModelCatalogResponse(BaseModel):

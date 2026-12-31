@@ -60,7 +60,8 @@ class GgufVariantDetail(BaseModel):
     download_size_bytes: int = Field(0, description = "Total bytes needed to download this variant")
     estimated_resident_gb: Optional[float] = Field(
         None,
-        description = "audio.cpp only: GiB of GPU memory the load check requires for this variant",
+        description = "audio.cpp only: GiB of GPU memory the load check requires for this variant; "
+        "0: it runs on a card PyTorch does not use, so there is no check",
     )
     audio_tools: Optional[List[str]] = Field(
         None, description = "audio.cpp only: the Audio page tools this variant serves"
