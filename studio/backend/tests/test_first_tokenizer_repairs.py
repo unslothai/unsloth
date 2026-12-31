@@ -48,26 +48,8 @@ def _saved_tokenizer(folder):
     return str(folder)
 
 
-@pytest.mark.parametrize("row", [_ALPACA, _CHAT], ids = ["alpaca", "chat"])
-def test_training_rows_and_preview_use_the_repaired_template(tmp_path, monkeypatch, row):
-    pytest.importorskip("unsloth.tokenizer_utils")
-    import core.training.trainer as trainer_mod
+def _preview_text(monkeypatch, source, row):
     from core.training import token_preview_worker
-
-    source = _saved_tokenizer(tmp_path / "Qwen3-4B-Instruct-2507")
-    monkeypatch.setattr(trainer_mod, "detect_audio_type_checked", lambda *a, **kw: (None, True))
-    monkeypatch.setattr(trainer_mod, "is_vision_model", lambda *a, **kw: False)
-    trainer = trainer_mod.UnslothTrainer()
-    trainer.pre_detect_and_load_tokenizer(source)
-    result = format_and_template_dataset(
-        Dataset.from_list([row]),
-        model_name = source,
-        tokenizer = trainer.tokenizer,
-        prefer_native_alpaca = True,
-        num_proc = 1,
-    )
-
-    assert result["dataset"]["text"] == [_TEXT]
 
     # The worker normally owns its process; here its process-wide guards stay off.
     for guard in (
@@ -90,7 +72,30 @@ def test_training_rows_and_preview_use_the_repaired_template(tmp_path, monkeypat
     reply = replies.get(timeout = 1)
 
     assert reply["ok"], reply.get("error")
-    assert reply["result"]["samples"][0]["text"] == _TEXT
+    return reply["result"]["samples"][0]["text"]
+
+
+@pytest.mark.parametrize("row", [_ALPACA, _CHAT], ids = ["alpaca", "chat"])
+def test_training_rows_and_preview_use_the_repaired_template(tmp_path, monkeypatch, row):
+    pytest.importorskip("unsloth.tokenizer_utils")
+    import core.training.trainer as trainer_mod
+
+    source = _saved_tokenizer(tmp_path / "Qwen3-4B-Instruct-2507")
+    monkeypatch.setattr(trainer_mod, "detect_audio_type_checked", lambda *a, **kw: (None, True))
+    monkeypatch.setattr(trainer_mod, "is_vision_model", lambda *a, **kw: False)
+    trainer = trainer_mod.UnslothTrainer()
+    trainer.pre_detect_and_load_tokenizer(source)
+    result = format_and_template_dataset(
+        Dataset.from_list([row]),
+        model_name = source,
+        tokenizer = trainer.tokenizer,
+        prefer_native_alpaca = True,
+        num_proc = 1,
+    )
+
+    assert result["dataset"]["text"] == [_TEXT]
+
+    assert _preview_text(monkeypatch, source, row) == _TEXT
 
 
 def test_a_mac_repairs_the_template_without_trl(monkeypatch):
@@ -110,3 +115,14 @@ def test_a_mac_repairs_the_template_without_trl(monkeypatch):
     assert chat_templates.with_loader_repairs(tokenizer) is tokenizer
     assert "loop.last" not in tokenizer.chat_template
     assert inner.chat_template == tokenizer.chat_template
+
+
+def test_the_preview_on_a_mac_without_torch_uses_the_repaired_template(tmp_path, monkeypatch):
+    from utils.datasets import chat_templates
+
+    monkeypatch.setattr(chat_templates, "_is_mlx_runtime", lambda: True)
+    for name in ("unsloth.tokenizer_utils", "unsloth.chat_templates", "unsloth_zoo.dataset_utils"):
+        monkeypatch.setitem(sys.modules, name, None)
+    source = _saved_tokenizer(tmp_path / "Qwen3-4B-Instruct-2507")
+
+    assert _preview_text(monkeypatch, source, _CHAT) == _TEXT
