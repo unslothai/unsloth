@@ -12,11 +12,15 @@ torch = pytest.importorskip("torch")
 _PATH = os.path.join(os.path.dirname(__file__), os.pardir, "unsloth", "models", "_gdn_op.py")
 
 
+_COPIES = []  # a copy that is garbage collected takes torch.ops.unsloth.* of the package with it
+
+
 def _load():
     spec = importlib.util.spec_from_file_location("_ugdn_sigcache._gdn_op", _PATH)
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod
     spec.loader.exec_module(mod)
+    _COPIES.append(mod)
     return mod
 
 

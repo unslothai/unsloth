@@ -331,4 +331,11 @@ def test_offloaded_layers_share_the_graphs_of_those_on_the_card(monkeypatch, mod
         for got, want in zip(_run(lambda x: compiled(proj, x), x, dy), _run(proj, x, dy)):
             assert torch.equal(got, want)
     assert counter.frame_count == 1
+    # Layers may change places between the card and host RAM during a run.
+    layers.__dict__["_unsloth_block_swap"].indices = [0, 2]
+    gp.mark_gguf_fused_lora(model)
+    assert gp._marked_gguf_bases(model) == {id(projs[1].base_layer)}
+    for proj in projs:
+        _run(lambda x: compiled(proj, x), x, dy)
+    assert counter.frame_count == 1
     assert FL.PACKED_GGUF_LORA_STATS["fused"] == 0

@@ -38,12 +38,17 @@ needs_compiled_blocks = pytest.mark.skipif(
 )
 
 
+_COPIES = []  # a copy that is garbage collected takes torch.ops.unsloth.* of the package with it
+
+
 def _load(name = "_block_compile"):
     # By file path: importing the unsloth package needs an accelerator.
     spec = importlib.util.spec_from_file_location(f"_u{name}", os.path.join(_DIR, f"{name}.py"))
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod
     spec.loader.exec_module(mod)
+    if name == "_gdn_op":
+        _COPIES.append(mod)
     return mod
 
 
