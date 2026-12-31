@@ -22903,6 +22903,13 @@ def _idle_chats_stay_on_the_card(cmd: Sequence[str], env: Mapping[str, str]) -> 
     )
 
 
+def _idle_f16_chats_stay_on_the_card(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return _idle_chats_stay_on_the_card(cmd, env) and _effective_main_cache_types(cmd, env) == (
+        "f16",
+        "f16",
+    )
+
+
 _IDLE_SAVE_REPAIR_MARKER = b"idle save: whole buffers count against --cache-ram"
 
 _QWEN4_VULKAN_ROOM_PINS = tuple(
@@ -24857,6 +24864,19 @@ _PIN_OPT_INS = (
         # Timed at 27,000 and about 31,600 MiB free, not at the edges.
         free_mib = (25 * 1024, 33 * 1024),
         cuda_sms = frozenset({120}),
+    ),
+    # 24 GB cards. Not with LLAMA_INKLING_BANDED_CAUSAL_SEQS: at micro-batch 512 it reads 60K prompts 11% slower.
+    _PinOptIn(
+        "LLAMA_KV_RANGE",
+        "UNSLOTH_INKLING_KV_RANGE",
+        _LLAMA_LIB_GLOBS,
+        _INKLING2_ARCHS,
+        when = _idle_f16_chats_stay_on_the_card,
+        host = _x86_64_windows,
+        gpu_only = True,
+        # Timed at about 22,600 MiB free on an RTX 5090 held to 24 GB, and on an RTX 3090.
+        free_mib = (22 * 1024, 25 * 1024),
+        cuda_sms = frozenset({86, 120}),
     ),
     # RTX Spark: beside an idle 32K chat a step takes 0.82 of the time.
     _PinOptIn(
