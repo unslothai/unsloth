@@ -34,7 +34,7 @@ __all__ = [
 
 @dataclasses.dataclass(frozen = True)
 class Query:
-    trainer: str = "trainer"  # trainer, sft, dpo, grpo, other_rl, other
+    trainer: str = "trainer"  # trainer, sft, dpo, grpo, kto, orpo, other_rl, other
     family: str = ""  # config.model_type
     hybrid: bool = False  # linear attention / state space layers beside attention
     multimodal: bool = False
@@ -94,8 +94,19 @@ class Rule:
     alternative: str
 
 
+RL_TRAINERS = ("dpo", "grpo", "kto", "orpo", "other_rl")
+
+
 def _rl(q):
-    return q.trainer in ("dpo", "grpo", "other_rl")
+    return q.trainer in RL_TRAINERS
+
+
+def _meets(query: Query, field: str, values) -> bool:
+    """A cell for "other_rl" covers KTO and ORPO too."""
+    value = getattr(query, field)
+    return value in values or (
+        field == "trainer" and value in ("kto", "orpo") and "other_rl" in values
+    )
 
 
 def _vllm_tp_shared(q):
@@ -740,7 +751,7 @@ class Cell:
     def covers(self, query: Query) -> bool:
         if self.min_torch is not None and tuple(query.torch) < self.min_torch:
             return False
-        return all(getattr(query, k) in v for k, v in self.match.items())
+        return all(_meets(query, k, v) for k, v in self.match.items())
 
     def missing(self) -> list:
         return [k for k in ("parity", "engagement", "compile") if not getattr(self, k)]
@@ -2439,6 +2450,51 @@ _PP_MOE_CELLS = tuple(
         ("qlora", ("dpo",), _CP_MOE_ROUTER_LOSS, True, "*-dpo-qlora-router_loss"),
     )
 )
+# KTO and ORPO on two stages, and two stages with replicas (dp) or expert parallel over them.
+_PP_MOE_LAYOUTS = (
+    "tests/test_pp_moe_layouts_*_gloo.py::test_two_stages_with_replicas_or_expert_parallel"
+)
+_PP_MOE_LAYOUT_CELLS = tuple(
+    Cell(
+        f"MoE x pp, two stages{words}, {mode}, {'/'.join(trainers)}{', router loss' if aux else ''}",
+        {
+            **_MOE_COMMON,
+            **_MOE_MODES["pp"],
+            "trainer": trainers,
+            "family": families,
+            "multimodal": (False, True),
+            "mode": (mode,),
+            "expert_lora": (False, True),
+            "router_aux_loss": (aux,),
+            "memory": (*_WITH_UNSLOTH_GC, "unsloth_gc"),
+            "loss": ("standard", "fused_rl"),
+            "block_swap": (False,),
+            "compile": ("eager",),
+            "pp": (2,),
+            "dp": dp,
+            "ep": ep,
+        },
+        parity = f"{_PP_MOE_LAYOUTS}[*-{layout}-{mode}]",
+        engagement = f"{_PP_MOE_LAYOUTS}[*-{layout}-{mode}] (each stage trains its own layers)",
+        compile = "eager: no compiled region",
+    )
+    for layout, words, dp, ep in (
+        ("pp2", "", _ONE, _ONE),
+        ("dp2_pp2", " with dp", (2,), _ONE),
+        ("ep2_pp2", " with ep", (2,), (2,)),
+    )
+    for mode in ("lora", "qlora")
+    for trainers, families, aux in (
+        (("sft",), ("qwen3_5_moe", "nemochonk"), False),
+        (("sft",), ("qwen3_5_moe",), True),
+        (("sft",), ("deepseek_v41",), False),
+        (("dpo", "grpo"), _PP_MOE_RL_FAMILIES, False),
+        (("dpo",), _CP_MOE_ROUTER_LOSS, True),
+        (("kto", "orpo"), _PP_MOE_RL_FAMILIES, False),
+        (("kto",), _CP_MOE_ROUTER_LOSS, True),
+    )
+    if (layout != "pp2" or "kto" in trainers) and (families != ("deepseek_v41",) or mode == "qlora")
+)
 _PP_MOE_SHARED = "tests/test_moe_pp_composed_trainers_gloo.py::test_pp2_shared_with_tp_or_fsdp2_matches_one_process"
 _PP_MOE_SHARED_CELLS = tuple(
     Cell(
@@ -2490,6 +2546,7 @@ CELLS = (
     CELLS
     + _CP_MOE_CELLS
     + _CP_MOE_LAYOUT_CELLS
+    + _PP_MOE_LAYOUT_CELLS
     + _PP_MOE_CELLS
     + _PP_MOE_SHARED_CELLS
     + _moe_cells()
@@ -2658,9 +2715,7 @@ def cell_status(query: Query) -> tuple:
         return ("single", None)
     uncompiled = dataclasses.replace(query, compile = "eager")
     for cell in CELLS:
-        if cell.min_torch is not None and all(
-            getattr(query, k) in v for k, v in cell.match.items()
-        ):
+        if cell.min_torch is not None and all(_meets(query, k, v) for k, v in cell.match.items()):
             have, need = ".".join(map(str, query.torch)), ".".join(map(str, cell.min_torch))
             eager = (
                 "; UNSLOTH_BLOCK_COMPILE_LEGACY=0 at load runs it eager"
@@ -2677,7 +2732,7 @@ def cell_status(query: Query) -> tuple:
     for cell in CELLS:
         if cell.missing():
             continue
-        off = {k: v for k, v in cell.match.items() if getattr(query, k) not in v}
+        off = {k: v for k, v in cell.match.items() if not _meets(query, k, v)}
         if cell.min_torch is not None and tuple(query.torch) < cell.min_torch:
             off["torch"] = (".".join(map(str, cell.min_torch)) + "+",)
         rank = ("moe" in off, sum(k in layout for k in off), "family" in off, len(off))
@@ -2861,13 +2916,13 @@ def _trainer_kind(trainer_cls) -> str:
     for kind, markers in (
         ("grpo", ("GRPOTrainer",)),
         ("dpo", ("DPOTrainer",)),
+        ("kto", ("KTOTrainer",)),
+        ("orpo", ("ORPOTrainer",)),
         ("sft", ("SFTTrainer",)),
     ):
         if any(n in markers or n == "Unsloth" + markers[0] for n in names):
             return kind
     rl = (
-        "ORPOTrainer",
-        "KTOTrainer",
         "PPOTrainer",
         "RLOOTrainer",
         "CPOTrainer",
@@ -3213,7 +3268,7 @@ def _aux_loss_on(model, args, trainer_kind) -> bool:
     config = getattr(model, "config", None)
     text = getattr(config, "text_config", None) or config
     trl_args = (
-        trainer_kind in ("sft", "dpo", "grpo", "other_rl")
+        trainer_kind in ("sft", *RL_TRAINERS)
         and args is not None
         and hasattr(args, "router_aux_loss_coef")
     )

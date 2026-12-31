@@ -778,6 +778,38 @@ def test_moe_cp_with_replicas_or_expert_parallel_follows_its_runs(trainer, layou
 
 
 @pytest.mark.parametrize(
+    "layout", [{}, dict(dp = 2), dict(dp = 2, ep = 2)], ids = ["pp2", "dp2_pp2", "ep2_pp2"]
+)
+@pytest.mark.parametrize("trainer", ["sft", "dpo", "grpo", "kto", "orpo"])
+@pytest.mark.parametrize("mode", ["lora", "qlora"])
+def test_moe_pp_with_replicas_or_expert_parallel_follows_its_runs(mode, trainer, layout):
+    query = caps.Query(
+        **_PP2, trainer = trainer, family = "nemochonk", moe = True, mode = mode, torch = (2, 14), **layout
+    )
+    status, cell = caps.cell_status(query)
+    assert status == "supported", cell
+    caps.check(query)
+    for refused in (dict(family = "glm4_moe"), dict(mode = "full"), dict(trainer = "other_rl")):
+        with pytest.raises(NotImplementedError, match = "does not run on this model"):
+            caps.check(dataclasses.replace(query, **refused))
+
+
+def test_kto_and_orpo_have_their_own_name_and_keep_the_cells_of_the_other_trainers():
+    kinds = {}
+    for name in ("KTOTrainer", "ORPOTrainer", "CPOTrainer", "DPOTrainer"):
+        kinds[name] = caps._trainer_kind(type("Unsloth" + name, (type(name, (), {}),), {}))
+    assert list(kinds.values()) == ["kto", "orpo", "other_rl", "dpo"]
+    for cell in caps.CELLS:
+        if "other_rl" in cell.match.get("trainer", ()):
+            values = {k: v[0] for k, v in cell.match.items()}
+            fits = [
+                cell.covers(caps.Query(**{**values, "trainer": t, "torch": (2, 14)}))
+                for t in ("kto", "orpo", "other_rl")
+            ]
+            assert fits == [True] * 3, cell.name
+
+
+@pytest.mark.parametrize(
     "asked, words",
     [
         (dict(dp = 4), "SFT with context parallel (dp 4 x cp 2) .* runs with the layout dp 2 x cp 2"),
