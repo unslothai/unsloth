@@ -3260,7 +3260,8 @@ function VideoGenerator({
     },
     // Signing in again in another tab forgets the downloads.
     onReset: () => {
-      if (!pendingStagedLoad.current) return;
+      const staged = pendingStagedLoad.current;
+      if (!staged || !pickGuard.isLatest(staged.token)) return;
       beginPick();
       abandonPick();
       setPlannedPrecisionOptions(null);

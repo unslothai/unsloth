@@ -320,6 +320,17 @@ test("a download forgotten by a new sign-in takes its pick back", async () => {
   const { current } = newer.state.pickSeq;
   newer.run(reset);
   assert.deepEqual([newer.held(), newer.state.pickSeq.current], [true, current]);
+
+  // Nor is one whose file is looked up while the older download still runs.
+  let found: (filename: string) => void = () => {};
+  const looking = openDownloads({ resolveDiffusionGgufFilename: () => new Promise((resolve) => (found = resolve)) });
+  await looking.call("loadOrStage", "org/wan", { kind: "pipeline" });
+  const picked = looking.call("loadGgufRepoPick", "org/ltx-GGUF", null);
+  looking.run(reset);
+  assert.equal(looking.held(), true);
+  found("ltx-Q4_K_M.gguf");
+  assert.equal(await picked, true);
+  assert.deepEqual([looking.held(), looking.state.pendingStagedLoad.current.repoId], [true, "org/ltx-GGUF"]);
 });
 
 test("a finished load, a cancelled download, and a new or abandoned pick each end the hold", () => {
