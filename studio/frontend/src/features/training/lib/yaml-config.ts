@@ -7,7 +7,7 @@ import type { TrainingConfigState } from "../types/config";
 import { drafterRequestFrom } from "./drafter-config";
 import { grpoRequestFrom } from "./grpo-config";
 import { preferenceRequestFrom } from "./preference-config";
-import { loraTargetModules } from "./training-methods";
+import { loraTargetModules, showsAudioLoraSwitch } from "./training-methods";
 
 const EXPECTED_TOP_KEYS = new Set(["training", "lora", "logging", "inference"]);
 
@@ -72,11 +72,15 @@ export function serializeConfigToYaml(
     loraplus_lr_ratio: state.loraPlusRatio,
   };
 
-  if (includeVisionFields) {
+  const includeAudioField = showsAudioLoraSwitch(state, onMac);
+  if (includeVisionFields || includeAudioField) {
     lora.finetune_vision_layers = state.finetuneVisionLayers;
     lora.finetune_language_layers = state.finetuneLanguageLayers;
     lora.finetune_attention_modules = state.finetuneAttentionModules;
     lora.finetune_mlp_modules = state.finetuneMLPModules;
+  }
+  if (includeAudioField) {
+    lora.finetune_audio_layers = state.finetuneAudioLayers;
   }
 
   const training: Record<string, unknown> = {

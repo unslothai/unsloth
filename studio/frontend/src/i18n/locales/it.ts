@@ -5983,6 +5983,7 @@ export const it = {
         "Probabilità di dropout dei livelli LoRA, per ridurre l'overfitting.",
       visionLayers: "Livelli visivi",
       languageLayers: "Livelli linguistici",
+      audioLayers: "Livelli audio",
       attentionModules: "Moduli di attenzione",
       mlpModules: "Moduli MLP",
       targetModules: "Moduli target",
@@ -6135,6 +6136,8 @@ export const it = {
         preferencePromptLength: "La lunghezza massima del prompt deve essere inferiore alla lunghezza del contesto.",
         embeddingLearningRateRange:
           "Inserisci un tasso di apprendimento degli embedding maggiore di 0 e minore di 1.",
+        audioLoraTargetRequired:
+          "Nulla da addestrare. Attiva i livelli linguistici o audio e i moduli di attenzione o MLP.",
         imageLoraTargetRequired:
           "Nulla da addestrare. Attiva i livelli visivi o linguistici e i moduli di attenzione o MLP.",
         cptLoraTargetRequired:

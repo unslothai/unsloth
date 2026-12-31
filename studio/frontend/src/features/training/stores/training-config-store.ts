@@ -444,6 +444,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                 isVisionModel: modelDetails.is_vision,
                 isEmbeddingModel: !!modelDetails.is_embedding,
                 isAudioModel: !!modelDetails.is_audio,
+                isAudioInputModel: modelDetails.audio_type === "audio_vlm",
                 audioCapabilityUnknown: modelDetails.audio_type_known === false,
                 isLoadingModelDefaults: false,
                 isCheckingVision: false,
@@ -741,6 +742,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               isVisionModel: modelDetails.is_vision,
               isEmbeddingModel: isEmbedding,
               isAudioModel: isAudio,
+              isAudioInputModel: modelDetails.audio_type === "audio_vlm",
               audioCapabilityUnknown: modelDetails.audio_type_known === false,
               isLoadingModelDefaults: autoSelectionPromise !== null,
               isCheckingVision: false,
@@ -1196,6 +1198,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           approvedRemoteCodeFingerprint?: string | null;
           isVisionModel?: boolean;
           isAudioModel?: boolean;
+          isAudioInputModel?: boolean;
           audioCapabilityUnknown?: boolean;
           isEmbeddingModel?: boolean;
           modelDefaultsAppliedFor?: string | null;
@@ -1227,6 +1230,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           patch.audioCapabilityUnknown = false;
           patch.isAudioModel =
             options?.isAudio ?? effectiveModelType === "audio";
+          patch.isAudioInputModel = false;
           patch.isEmbeddingModel =
             options?.isEmbedding ?? effectiveModelType === "embeddings";
           patch.modelDefaultsAppliedFor = null;
@@ -1255,6 +1259,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             isVisionModel: false,
             isEmbeddingModel: false,
             isAudioModel: false,
+            isAudioInputModel: false,
             audioCapabilityUnknown: false,
             isDatasetAudio: false,
             isLoadingModelDefaults: false,
@@ -1845,6 +1850,8 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           setUserEdit({ finetuneAttentionModules, targetModulesTyped: false }),
         setFinetuneMLPModules: (finetuneMLPModules) =>
           setUserEdit({ finetuneMLPModules, targetModulesTyped: false }),
+        setFinetuneAudioLayers: (finetuneAudioLayers) =>
+          setUserEdit({ finetuneAudioLayers, targetModulesTyped: false }),
         setTargetModules: (targetModules) => {
           _targetModulesEditGeneration += 1;
           setUserEdit((state) => ({
@@ -1866,8 +1873,14 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           _trainingMethodEditGeneration += 1;
           _trainOnCompletionsManuallySet = true;
           _trainOnCompletionsExplicitModel = selections.selectedModel;
+          // That run sent no list, so its switches chose the layers.
+          const switchesPickLayers =
+            hyperparameters.targetModules === undefined &&
+            typeof config.finetune_audio_layers === "boolean" &&
+            selections.trainingMethod !== "cpt";
           setUserEdit({
             ...hyperparameters,
+            ...(switchesPickLayers ? { targetModules: ["all-linear"] } : {}),
             targetModulesTyped:
               hyperparameters.targetModules !== undefined &&
               selections.trainingMethod !== "cpt",
@@ -1929,6 +1942,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               patch.finetuneLanguageLayers,
               patch.finetuneAttentionModules,
               patch.finetuneMLPModules,
+              patch.finetuneAudioLayers,
             ].includes(false);
           if (patch.targetModules !== undefined || switchesPickLayers) {
             _targetModulesEditGeneration += 1;

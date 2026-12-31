@@ -26,6 +26,7 @@ export {
   isTrainingLoraVariantSupportedOnDevice,
   isTrainingModelTypeSupportedOnDevice,
   parseBackendTrainingMethod,
+  showsAudioLoraSwitch,
   showsImageLoraSwitches,
   trainingTakesContextLength,
 } from "./lib/training-methods";

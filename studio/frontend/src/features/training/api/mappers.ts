@@ -4,6 +4,7 @@
 import {
   isRawTextDatasetFormat,
   loraTargetModules,
+  showsAudioLoraSwitch,
   toBackendTrainingType,
   trainingTakesContextLength,
 } from "../lib/training-methods";
@@ -523,6 +524,9 @@ export function buildTrainingStartPayload(
     finetune_language_layers: config.finetuneLanguageLayers,
     finetune_attention_modules: config.finetuneAttentionModules,
     finetune_mlp_modules: config.finetuneMLPModules,
+    finetune_audio_layers: showsAudioLoraSwitch(config, onMac)
+      ? config.finetuneAudioLayers
+      : null,
     is_dataset_image: isEmbedding ? false : !!config.isDatasetImage,
     is_dataset_audio: isEmbedding || isDecision ? false : config.isDatasetAudio,
     is_embedding: isEmbedding && !isDecision,

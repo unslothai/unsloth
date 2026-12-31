@@ -6228,6 +6228,7 @@ export const vi = {
       dropoutTooltip: "Xác suất dropout cho các lớp LoRA để giảm quá khớp.",
       visionLayers: "Lớp thị giác",
       languageLayers: "Lớp ngôn ngữ",
+      audioLayers: "Lớp âm thanh",
       attentionModules: "Mô-đun attention",
       mlpModules: "Mô-đun MLP",
       targetModules: "Mô-đun đích",
@@ -6393,6 +6394,8 @@ export const vi = {
         preferencePromptLength: "Độ dài prompt tối đa phải ngắn hơn độ dài ngữ cảnh.",
         embeddingLearningRateRange:
           "Hãy nhập tốc độ học embedding lớn hơn 0 và nhỏ hơn 1.",
+        audioLoraTargetRequired:
+          "Không có gì để huấn luyện. Bật lớp ngôn ngữ hoặc lớp âm thanh, và mô-đun attention hoặc MLP.",
         imageLoraTargetRequired:
           "Không có gì để huấn luyện. Bật lớp thị giác hoặc lớp ngôn ngữ, và mô-đun attention hoặc MLP.",
         cptLoraTargetRequired:

@@ -454,6 +454,7 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "finetune_language_layers": values.get("finetune_language_layers", True),
         "finetune_attention_modules": values.get("finetune_attention_modules", True),
         "finetune_mlp_modules": values.get("finetune_mlp_modules", True),
+        "finetune_audio_layers": values.get("finetune_audio_layers"),
         "enable_wandb": values.get("enable_wandb", False),
         "wandb_token": values.get("wandb_token"),
         "wandb_project": values.get("wandb_project", "unsloth-training"),
