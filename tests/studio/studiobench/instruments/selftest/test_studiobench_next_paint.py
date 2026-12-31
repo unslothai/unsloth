@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.studio.studiobench.scene.actions import paint_floor_ms
+
 FRAMES_JS = Path(__file__).resolve().parents[1] / "frames.js"
 
 HARNESS = """
@@ -59,3 +61,18 @@ def test_a_browser_that_stops_drawing_is_reported(tmp_path):
     assert "drew no frame" in got["error"] and "visibility hidden" in got["error"]
     # Well inside the 9 minutes of the workflow step, and far above any frame of a slow runner.
     assert 30_000 <= got["ms"] <= 120_000
+
+
+class _Page:
+    def __init__(self, message):
+        self.message = message
+
+    def evaluate(self, *_args):
+        raise RuntimeError(self.message)
+
+
+def test_the_paint_floor_passes_the_report_on(tmp_path):
+    message = _paint(tmp_path, "still")["error"]
+    with pytest.raises(RuntimeError, match = "drew no frame"):
+        paint_floor_ms(_Page(message))
+    assert paint_floor_ms(_Page("window.__sbNextPaint is not a function")) is None
