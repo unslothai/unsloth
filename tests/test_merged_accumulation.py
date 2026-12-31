@@ -933,7 +933,7 @@ def test_any_run_trains_the_same(room, tmp_path, monkeypatch, seed):
         else:
             made = _model()
             if case["kind"] == "packed":
-                made.config._attn_implementation = "eager"
+                made.config._attn_implementation = "sdpa"  # eager rounds its softmax to float32
                 made.get_base_model().model.register_forward_pre_hook(
                     _documents_apart, with_kwargs = True
                 )
@@ -951,6 +951,7 @@ def test_any_run_trains_the_same(room, tmp_path, monkeypatch, seed):
             save_strategy = "steps" if case["saving"] else "no", save_steps = case["saving"] or 500,
             eval_strategy = "steps" if case["evaluating"] else "no", eval_steps = case["evaluating"] or None,
             logging = case["logging"], per_device_eval_batch_size = 2, optim = "adamw_torch",
+            adam_epsilon = 1e-4,  # the default turns the last digits of a gradient near zero into whole steps
             trainer_kwargs = dict(eval_dataset = evaluate if case["evaluating"] else None),
         )  # fmt: skip
 

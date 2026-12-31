@@ -248,14 +248,15 @@ def _tokens_per_micro_batch(count, group, parts, calls):
             raise NotMergeable("a second loss term weighed by tokens")
         calls.append(1)
         total = sum(parts[0])
+        dtype = torch.promote_types(total.dtype, torch.float32)
         own = [
             count(s["labels"], s.get("attention_mask"), dict(s), model).to(
-                device = total.device, dtype = torch.float32
+                device = total.device, dtype = dtype
             )
             for s in group
         ]
-        weighed = sum(part.float() * n for part, n in zip(parts[0], own))
-        return torch.where(total == 0, sum(own), weighed / total.float())
+        weighed = sum(part.to(dtype) * n for part, n in zip(parts[0], own))
+        return torch.where(total == 0, sum(own), weighed / total.to(dtype))
 
     return _local_count
 
