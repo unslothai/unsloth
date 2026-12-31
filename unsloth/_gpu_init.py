@@ -545,6 +545,8 @@ from .import_fixes import (
     fix_peft_transformers_tensor_parallel_import_compat,
     fix_peft_transformers_weight_conversion_import,
     patch_peft_numbered_expert_adapters,
+    patch_peft_adapter_updates_must_fit,
+    fix_transformers_load_adapter_of_renamed_models,
     patch_peft_weight_converter_compatibility,
     patch_peft_float8_adapter_upcast,
     patch_peft_shared_active_adapter,
@@ -672,6 +674,8 @@ fix_peft_transformers_tensor_parallel_import_compat()
 fix_peft_transformers_weight_conversion_import()
 patch_peft_weight_converter_compatibility()
 patch_peft_numbered_expert_adapters()
+patch_peft_adapter_updates_must_fit()
+fix_transformers_load_adapter_of_renamed_models()
 patch_peft_float8_adapter_upcast()
 patch_peft_shared_active_adapter()
 patch_peft_lora_only_bias()
@@ -758,6 +762,7 @@ del fix_accelerate_compiled_region_walks
 del fix_peft_transformers_tensor_parallel_import_compat
 del fix_peft_transformers_weight_conversion_import
 del patch_peft_weight_converter_compatibility, patch_peft_numbered_expert_adapters
+del patch_peft_adapter_updates_must_fit, fix_transformers_load_adapter_of_renamed_models
 del patch_peft_float8_adapter_upcast
 del patch_peft_shared_active_adapter
 del patch_peft_lora_only_bias
