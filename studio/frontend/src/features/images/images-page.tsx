@@ -7535,7 +7535,8 @@ export function ImagesPage({
   const showWall = () => setWorkflow("create");
   // It also comes back when the picture shown in its place is archived or deleted.
   const stageUpload = uploadOnStage || (initSourceId === null && selected?.id !== selectedId) ? initImage : null;
-  const sourceOnStage = stageUpload !== null || (initSourceId !== null && initSourceId === selected?.id);
+  const sourceOnStage =
+    !stagePreviewShown && (stageUpload !== null || (initSourceId !== null && initSourceId === selected?.id));
   const withImage = (item: LibraryItem, use: (image: GalleryImage) => unknown) =>
     void imageRecord(item.id.slice("image:".length)).then(use).catch((error) =>
       toast.error("Could not open the image", { description: error instanceof Error ? error.message : undefined }),

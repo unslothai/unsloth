@@ -72,6 +72,8 @@ test("an uploaded picture that left the stage can be shown again, and returns wh
     page,
     /const stageUpload = uploadOnStage \|\| \(initSourceId === null && selected\?\.id !== selectedId\) \? initImage : null;/,
   );
+  // The live preview covers the source, so its thumbnail stays.
+  assert.match(page, /const sourceOnStage =\s*!stagePreviewShown && \(stageUpload !== null \|\|/);
   assert.match(page, /onShow: at === 0 && !sourceOnStage \? showSourceAgain : undefined,/);
   assert.match(readSrc("features/create/composer-pictures.tsx"), /type="button"[\s\S]*?onClick=\{onShow\}/);
 });
