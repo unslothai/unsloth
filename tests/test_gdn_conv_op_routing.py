@@ -7,6 +7,7 @@ import sys
 import types
 
 import pytest
+from kernel_copy import load_kernel_copy
 
 torch = pytest.importorskip("torch")
 
@@ -120,15 +121,8 @@ def test_conv_behind_kernels_function_module_is_routed(monkeypatch, op_ready):
     assert modeling.causal_conv1d_fn is before
 
 
-_COPIES = []  # a copy that is garbage collected takes torch.ops.unsloth.* of the package with it
-
-
 def _load_op(name):
-    spec = importlib.util.spec_from_file_location(name, os.path.join(_DIR, "_gdn_op.py"))
-    G = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(G)
-    _COPIES.append(G)
-    return G
+    return load_kernel_copy(os.path.join(_DIR, "_gdn_op.py"), name)
 
 
 def test_conv_op_declines_unsupported_calls(monkeypatch):

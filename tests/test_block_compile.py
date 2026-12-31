@@ -9,6 +9,7 @@ import threading
 import types
 
 import pytest
+from kernel_copy import load_kernel_copy
 from real_accelerator import has_real_cuda
 
 torch = pytest.importorskip("torch")
@@ -38,17 +39,17 @@ needs_compiled_blocks = pytest.mark.skipif(
 )
 
 
-_COPIES = []  # a copy that is garbage collected takes torch.ops.unsloth.* of the package with it
-
-
 def _load(name = "_block_compile"):
     # By file path: importing the unsloth package needs an accelerator.
+    if name == "_gdn_op":
+        mod = sys.modules[f"_u{name}"] = load_kernel_copy(
+            os.path.join(_DIR, f"{name}.py"), f"_u{name}"
+        )
+        return mod
     spec = importlib.util.spec_from_file_location(f"_u{name}", os.path.join(_DIR, f"{name}.py"))
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod
     spec.loader.exec_module(mod)
-    if name == "_gdn_op":
-        _COPIES.append(mod)
     return mod
 
 
@@ -3571,10 +3572,11 @@ def test_gdn_op_name_pins_its_fake_meta():
     g = torch.empty(2, 64, 16, device = "meta")
     A = [tuple(shape) for shape, _ in M._chunk_meta(q, q, v, g)][-1]
     published = {
-        "unsloth::qwen3_5_gdn_chunk": (2, 64, 4, 64),
-        "unsloth::qwen3_5_gdn_chunk_v2": (2, 64, 16, 64),
+        "qwen3_5_gdn_chunk": (2, 64, 4, 64),
+        "qwen3_5_gdn_chunk_v2": (2, 64, 16, 64),
     }
-    assert published[M._gdn_chunk._qualname] == A, (M._gdn_chunk._qualname, A)
+    name = M._gdn_chunk._qualname.split("::")[1]  # the copy has a namespace of its own
+    assert published[name] == A, (name, A)
 
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "fla kernels need a GPU")
