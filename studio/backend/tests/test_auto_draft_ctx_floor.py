@@ -133,6 +133,7 @@ def test_plans_before_spawning(switch, monkeypatch, kind, ctx, plain, ngram, slo
         (1400, False, ("ngram", 67328), 5),
         (850, False, ("ngram", 32768), 8),  # one saved chat of 32K still fits
         (700, False, "keep", 7),  # not even that: the drafted start with all its saved chats
+        (1630, False, ("off", 119808), 3),  # n-grams would take the last 35 MiB of them
         (700, True, ("ngram", 160000), 2),  # a small prompt cache set by hand is no reason
     ],
 )
@@ -163,6 +164,8 @@ def test_a_longer_context_leaves_room_for_saved_chats(
             return "keep"
         now = state.plan.now
         facts = launch(min(160000, now.ctx_cap or 160000))
+        if now.floor_spec == "ngram" and not by_hand:
+            facts = facts._replace(prompt_cache_mib = facts.prompt_cache_mib - 35)
         if state.silent:
             seen.append(now.ctx_cap)
             raise lc._AsAutoFacts(facts)

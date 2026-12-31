@@ -8291,9 +8291,7 @@ def _plan_again_as_auto(load: Callable):
                         wins = plan.starts(facts, 0, _requested_kv_type(intent.cache_type_kv))
                         # The longer context must not take the RAM in which other chats wait.
                         least = max(plan.now.floor_min, _DRAFTER_TRIM_CTX_FLOOR)
-                        saved = _DRAFT_CTX_FLOOR_SAVED_CHATS_MIB[
-                            plain is None and facts.ctx > least
-                        ]
+                        saved = _DRAFT_CTX_FLOOR_SAVED_CHATS_MIB[facts.ctx > least]
                         crowded = facts.prompt_cache_mib < min(plan.own.prompt_cache_mib, saved)
                         if plain is not None:
                             return plan if wins and not crowded else plain
