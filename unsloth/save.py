@@ -11277,7 +11277,7 @@ def _torchao_hf_quantizer_attached(model):
 
 
 def _plain_vocab_weight(module):
-    """The weight a vocab module computes with (embedding LoRA merged in), or None when a linear LoRA or DoRA covers it."""
+    """The weight a vocab module computes with (its LoRA merged in), or None when DoRA covers it."""
     if hasattr(module, "modules_to_save"):
         if not getattr(module, "disable_adapters", False):
             for adapter in getattr(module, "active_adapters", None) or []:
@@ -11288,10 +11288,9 @@ def _plain_vocab_weight(module):
                 module = module.original_module
         else:
             module = module.original_module
-    if len(getattr(module, "lora_A", None) or {}):
-        return None
-    # An embedding LoRA keeps its factors in lora_embedding_A / _B: use the merged weight.
-    lora = module if len(getattr(module, "lora_embedding_A", None) or {}) else None
+    # An embedding LoRA keeps its factors in lora_embedding_A / _B, one on lm_head in lora_A / _B: use the merged weight.
+    factors = getattr(module, "lora_embedding_A", None) or getattr(module, "lora_A", None) or {}
+    lora = module if len(factors) else None
     while hasattr(module, "base_layer"):
         module = module.base_layer
     weight = getattr(module, "weight", None)
@@ -11302,9 +11301,7 @@ def _plain_vocab_weight(module):
         and not getattr(lora, "merged", False)
         and not getattr(lora, "disable_adapters", False)
     ):
-        active = [
-            a for a in (getattr(lora, "active_adapters", None) or []) if a in lora.lora_embedding_A
-        ]
+        active = [a for a in (getattr(lora, "active_adapters", None) or []) if a in factors]
         if any((getattr(lora, "use_dora", None) or {}).get(a) for a in active):
             return None
         try:
@@ -11332,7 +11329,7 @@ def _untied_trained_vocab(model):
         return None
     if embed is None or lm_head is None or embed is lm_head:
         return None
-    if not any(hasattr(m, "modules_to_save") for m in (embed, lm_head)):
+    if not any(hasattr(m, "modules_to_save") or hasattr(m, "lora_A") for m in (embed, lm_head)):
         return None
     w_embed, w_head = _plain_vocab_weight(embed), _plain_vocab_weight(lm_head)
     if w_embed is None or w_head is None or w_embed.shape != w_head.shape:
@@ -11342,6 +11339,8 @@ def _untied_trained_vocab(model):
     with torch.no_grad():
         if torch.equal(w_embed, w_head.to(device = w_embed.device, dtype = w_embed.dtype)):
             return None
+    if getattr(embed, "lora_embedding_A", None):
+        w_embed = None  # the merge already put this LoRA into the file, at the file's precision
     names = {id(m): _peft_merged_module_name(n) for n, m in model.named_modules()}
     embed_name, head_name = names.get(id(embed)), names.get(id(lm_head))
     if not embed_name or not head_name:
@@ -11355,7 +11354,7 @@ def _untie_merged_checkpoint(
     lm_head_weight,
     embed = None,
 ):
-    """Give a tied merged 16-bit checkpoint its own lm_head; `embed` is the model's own embedding (key, weight)."""
+    """Give a tied merged 16-bit checkpoint its own lm_head; `embed` is the model's own embedding (key, weight or None to keep the file's)."""
     from safetensors.torch import load_file, save_file
 
     config_path = os.path.join(save_directory, "config.json")
@@ -11478,9 +11477,8 @@ def _write_untied_head_beside_embedding(
     dtype = tensors[embed_key].dtype
     added = 0 if lm_head_key in tensors else weight.numel() * dtype.itemsize
     tensors[lm_head_key] = weight.to(dtype).contiguous()
-    embed_weight = embed_weight.detach().to(device = "cpu", dtype = dtype)
-    if not torch.equal(tensors[embed_key], embed_weight):
-        tensors[embed_key] = embed_weight.contiguous()
+    if embed_weight is not None:
+        tensors[embed_key] = embed_weight.detach().to(device = "cpu", dtype = dtype).contiguous()
     tmp = path + ".unsloth_untie"
     save_file(tensors, tmp, metadata = {"format": "pt"})
     del tensors

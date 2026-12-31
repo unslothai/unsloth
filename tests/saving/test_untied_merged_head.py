@@ -142,3 +142,43 @@ def test_embedding_lora_survives_the_untied_head(tmp_path, shard):
     assert config.get("tie_word_embeddings", True) is False
     assert "lm_head.weight" in keys
     torch.testing.assert_close(logits, reference, atol = 1e-4, rtol = 1e-4)
+
+
+@pytest.mark.parametrize("shard", [False, True])
+@pytest.mark.parametrize("vocab", [("lm_head",), ("embed_tokens",), ("embed_tokens", "lm_head")])
+def test_a_lora_on_one_side_of_a_tied_model_stays_there(tmp_path, vocab, shard):
+    reference, logits, config, keys, _ = _train_and_merge(
+        tmp_path, (), False, shard, target_modules = ("q_proj", "v_proj", *vocab)
+    )
+    assert config.get("tie_word_embeddings", True) is False
+    assert "lm_head.weight" in keys
+    torch.testing.assert_close(logits, reference, atol = 1e-4, rtol = 1e-4)
+
+
+@pytest.mark.parametrize("vocab", [(), ("embed_tokens",), ("lm_head",)])
+def test_a_shared_or_absent_vocab_lora_keeps_the_model_tied(tmp_path, vocab):
+    reference, logits, config, keys, _ = _train_and_merge(
+        tmp_path, (), True, target_modules = ("q_proj", "v_proj", *vocab)
+    )
+    assert config["tie_word_embeddings"] is True
+    assert "lm_head.weight" not in keys
+    torch.testing.assert_close(logits, reference, atol = 1e-4, rtol = 1e-4)
+
+
+def test_an_embedding_lora_keeps_the_precision_of_the_file(tmp_path):
+    """The model runs in bfloat16, the checkpoint and the export are float32."""
+    path = _base(tmp_path, False)
+    base = AutoModelForCausalLM.from_pretrained(path, dtype = torch.bfloat16)
+    model = get_peft_model(base, LoraConfig(r = 4, target_modules = ["q_proj", "embed_tokens"]))
+    embed = model.get_input_embeddings()
+    torch.nn.init.normal_(embed.lora_embedding_A["default"].data)
+    delta = embed.get_delta_weight("default").float()
+    saved = str(tmp_path / "merged")
+    unsloth_generic_save(
+        model, None, save_directory = saved, save_method = "merged_16bit", dtype = torch.float32
+    )
+    tables = []
+    for folder in (path, saved):
+        with safe_open(os.path.join(folder, "model.safetensors"), "pt") as f:
+            tables.append(f.get_tensor("model.embed_tokens.weight"))
+    torch.testing.assert_close(tables[1], tables[0] + delta, atol = 1e-6, rtol = 1e-6)
