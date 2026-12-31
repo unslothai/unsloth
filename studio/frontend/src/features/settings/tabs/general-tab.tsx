@@ -107,6 +107,7 @@ import { StudioVersionSection } from "../components/studio-version-section";
 import { useDesktopBooleanSetting } from "../hooks/use-desktop-boolean-setting";
 import { accountWatch } from "../hooks/use-device-settings-sync";
 import { useServerSetting } from "../hooks/use-server-setting";
+import { resetVoicePreferences } from "../stores/voice-settings-store";
 import { KEYBOARD_SHORTCUTS_STORAGE_KEY } from "../stores/keyboard-shortcuts-store";
 import { INTERFACE_SCALE_STORAGE_KEY } from "../stores/interface-scale-store";
 import { MINI_PLAYER_KEY, useMiniPlayerStore } from "../stores/mini-player-store";
@@ -251,6 +252,11 @@ async function resetAllPrefs(cancelled: () => boolean) {
     } catch {
       // ignore
     }
+  }
+  try {
+    resetVoicePreferences();
+  } catch {
+    // Leave the original history intact if storage is unavailable.
   }
   // Unsent, so the defaults beat the account's saved copy after the reload.
   writePending({

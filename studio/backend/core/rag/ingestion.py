@@ -724,6 +724,7 @@ def _run(
     conn = None
     slot = _StageSlot(stage_slots)
     expected = _ExpectedEmbed(model_name)
+    held_model = captioner.hold_vision_model()
     try:
         slot.acquire()
         conn = rag_db.get_connection()
@@ -871,6 +872,7 @@ def _run(
             embedded_progress = max(embedded_progress, 0.65 + 0.25 * done / total)
             _progress(conn, job_id, "embedding", embedded_progress)
 
+        held_model.close()
         # Below a full batch, give the slot up so other documents can parse and join the batch.
         if len(chunks) < _EMBED_BATCH and embeddings.batches_across_documents(model_name):
             slot.release()
@@ -915,6 +917,7 @@ def _run(
             logger.exception("failed to record ingestion failure for job %s", job_id)
         _emit(job_id, {"type": "error", "stage": "error", "error": str(exc)})
     finally:
+        held_model.close()
         expected.arrive()
         slot.release()
         if conn is not None:

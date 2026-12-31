@@ -15,6 +15,15 @@ export type TablePreview = {
   rows: string[][];
 };
 
+export function pythonOutputForCopy(text: string, table: TablePreview | undefined, asText: boolean): string {
+  if (!table?.rows.length || asText) return text;
+  // Pandas' text summary can contain different rows than the rendered preview.
+  const cell = (value: string) => /["\t\r\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
+  return [[...table.index, ...table.columns], ...table.rows]
+    .map((row) => row.map(cell).join("\t"))
+    .join("\n");
+}
+
 const TABLE_LINE = /\n__TABLE__:([^\n]*)(?=\n__|$)/;
 const FILES_MARKER = "\n__FILES__:";
 const FOLDER_MARKER = /\n__FOLDER__:(\d+)(?=\n__FILES__:|\n__IMAGES__:|$)/;

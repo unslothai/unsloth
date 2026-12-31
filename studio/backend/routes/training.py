@@ -482,6 +482,11 @@ def _has_trainable_local_weights(path: Path, model_name: Optional[str] = None) -
         return False
 
 
+def _reranker_error() -> HTTPException:
+    from utils.models.rerankers import REFUSAL
+    return _training_start_error(400, "training_reranker_unsupported", REFUSAL)
+
+
 def _has_adapter_metadata(path: Path) -> bool:
     return path.is_dir() and (path / "adapter_config.json").is_file()
 
@@ -658,6 +663,10 @@ def _remote_untrainable_model_format(
     has_trainable_weights = any(name in root_files for name, _ in _MODEL_WEIGHT_CANDIDATES)
     if has_gguf and not has_trainable_weights:
         return "gguf"
+    if is_embedding:
+        from utils.models.rerankers import is_reranker_repo
+        if is_reranker_repo(info):
+            return "reranker"
     return None
 
 
@@ -1328,6 +1337,11 @@ def _reject_untrainable_model_request(
             path = Path(snapshot)
             cached_model_pin = (snapshot_repo, snapshot)
         else:
+            if remote_format == "reranker":
+                # A run that an older release started may still finish.
+                if not request.resume_from_checkpoint:
+                    raise _reranker_error()
+                remote_format = None
             if remote_format is None:
                 if _is_decision_checkpoint(request) and not is_decision_model(
                     request.model_name, hf_token, subfolder = request.model_subfolder
@@ -1390,6 +1404,10 @@ def _reject_untrainable_model_request(
         path, request.model_name
     )
     if has_trainable_weights:
+        if request.is_embedding and not request.resume_from_checkpoint:
+            from utils.models.rerankers import is_reranker_folder
+            if is_reranker_folder(path):
+                raise _reranker_error()
         if managed_account() and _has_adapter_metadata(path):
             # The loader still follows adapter_config.json to its base, so check and pin it.
             adapter_base = _authorize_adapter_base(str(path), hf_token)

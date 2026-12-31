@@ -9,6 +9,7 @@ import {
 } from "@/components/ui/tooltip";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
+import { useHfEndpoint } from "@/lib/hf-endpoint";
 import { AiSecurity03Icon } from "@/lib/hugeicons-derived";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { hfApiToken, useHfTokenStore } from "../stores/hf-token-store";
@@ -29,6 +30,7 @@ export function HfTokenIndicator({
 }: HfTokenIndicatorProps) {
   const t = useT();
   const hfToken = useHfTokenStore((s) => s.token);
+  useHfEndpoint(); // hfApiToken depends on it
   const hasToken = hfApiToken(hfToken) !== undefined;
 
   const ariaLabel = hasToken

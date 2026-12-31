@@ -553,7 +553,8 @@ def _lora_survives_requant(model, quantization_method):
 
 
 def _is_gguf_of(path, method):
-    return os.path.basename(path).endswith(f".{method.upper()}.gguf")
+    name = os.path.basename(path)
+    return name.endswith(f".{method.upper()}.gguf") and not name.startswith("mmproj-")
 
 
 @contextlib.contextmanager
@@ -1489,7 +1490,11 @@ def _install_cpu_label_smoothing_shift(trainer_cls):
 
 try:
     from transformers import Trainer as _HFTrainer
+
     _install_cpu_label_smoothing_shift(_HFTrainer)
+    _load_by_file(
+        "_cpu_ddp_defaults", "models", "_ddp_defaults.py"
+    ).patch_trainer_evaluation_before_train(_HFTrainer)
     del _HFTrainer
 except ImportError:
     pass
@@ -1840,6 +1845,10 @@ def _refuse_cpu_cp(trainer_cls, size):
 def _cpu_cp_requested(args, kwargs) -> bool:
     from .parallel_env import env_cp_size
 
+    if env_cp_size() > 1:
+        from .context_parallel import _pipeline_owns_cp
+        if _pipeline_owns_cp():
+            return False
     config = _cpu_cp_config(args, kwargs)
     size = getattr(config, "context_parallel_size", None)
     if "context_parallel_size" in kwargs:

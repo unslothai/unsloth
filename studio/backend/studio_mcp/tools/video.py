@@ -90,7 +90,10 @@ async def generate_video(
         SKIP_BLANK_AUDIOS,
     ] = None,
     negative_prompt: Annotated[
-        Optional[str], Field(description = "What the video should avoid.")
+        Optional[str],
+        Field(
+            description = "What the video should avoid; left out, the text the model's makers recommend, empty for none."
+        ),
     ] = None,
     seed: Annotated[
         Optional[int],
@@ -122,7 +125,7 @@ async def generate_video(
     ] = None,
 ) -> VideoJobRef:
     """Start a video with the loaded video model (<<load_model: load_model(kind="video") first | the user loads one on the Video page, or name one in ``model``>>); follow it with get_job(kind="video", id=..., wait_s=50).
-    Videos are queued: start every shot at once. ``size``: "WIDTHxHEIGHT" from studio_status video.size_presets; video.prompt_hint says how to write prompts.
+    Videos are queued: start every shot at once. ``size``: "WIDTHxHEIGHT" from studio_status video.size_presets, or before a load list_models(source="catalog"); video.prompt_hint says how to write prompts.
     ``first_frame`` and ``last_frame``: the images it starts and ends on. ``reference_images`` and ``reference_audios``: for a references model. The same ``seed`` and settings repeat a take."""
     caller = current_caller()
     if isinstance(seconds, str) and seconds.strip().lower() in ("", "auto"):

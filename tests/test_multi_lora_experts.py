@@ -32,7 +32,11 @@ TOL = 1e-4 if DEVICE == "cuda" else 1e-5
 @pytest.fixture(scope = "module")
 def base():
     from huggingface_hub import snapshot_download
+
     path = snapshot_download(REPO)
+    # Transformers 5.5 finds no expert weights in this checkpoint and draws them: with a tie in the router,
+    # rounding then sends one token of the batch to another expert than in the lone run.
+    torch.manual_seed(0)
     return Qwen3_5Moe.from_pretrained(path, torch_dtype = torch.float32).eval().to(DEVICE)
 
 

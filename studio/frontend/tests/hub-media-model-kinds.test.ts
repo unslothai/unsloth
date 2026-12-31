@@ -24,7 +24,7 @@ test("a gguf tag on a full diffusers model does not make it a GGUF repo", () => 
 test("the memory line for chat models stays off picture, video and speech models", () => {
   assert.match(
     readSrc("features/hub/catalog/model-inspector.tsx"),
-    /vramInfo=\{runsOnMediaRuntime \? null : vramInfo\}/,
+    /vramInfo=\{runsOnMediaRuntime \|\| cpuRunsHere \? null : vramInfo\}/,
   );
 });
 
@@ -96,6 +96,14 @@ test("a model Studio has no pipeline for says so, and Download takes its files",
     assert.deepEqual([seen.whole, seen.toasts], [1, []]);
     assert.deepEqual(seen.plan, { entries: [], total_bytes: 0, required_bytes: 0 });
   }
+});
+
+test("a file of a family that loads only as a full repository names that repository before Download", async () => {
+  const reason =
+    "Unsloth cannot run Ideogram 4.6 from a GGUF or a single file. Pick the full repository instead, for example ideogram-ai/Ideogram-4.6-dev.";
+  const seen = await askFor(reason);
+  assert.equal(seen.hostNote, reason);
+  assert.deepEqual([seen.whole, seen.toasts], [0, ["This file cannot run in Unsloth"]]);
 });
 
 test("any other refusal is still shown and downloads nothing", async () => {

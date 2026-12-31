@@ -8,6 +8,7 @@ import test from "node:test";
 
 import { DEFAULT_VRAM_FRACTION } from "../src/hooks/gpu-vram.ts";
 
+import { DEFAULT_GPU_PLACEMENT } from "../src/features/chat/lib/gpu-placement.ts";
 import { reconcileTensorSplit } from "../src/hooks/gpu-tensor-split.ts";
 import { readSrc, readText } from "./helpers/kit.ts";
 
@@ -19,61 +20,41 @@ const ADAPTER = readSrc("features/chat/api/chat-adapter.ts");
 const COMPOSER = readSrc("features/chat/shared-composer.tsx");
 const BUDGET_SETTINGS = readText("../../backend/utils/vram_budget_settings.py");
 
-test("only Manual is persisted per model, so an absent mode is not Auto", () => {
+test("only Manual is stored for a model", () => {
   assert.match(NORMALIZE_CONFIG, /if \(partial\.gpuMemoryMode === "manual"\)/);
 });
 
-test("the load path resolves an absent mode from the standing preference", () => {
+test("the load path resolves an absent mode to Default", () => {
   assert.match(
     APPLY_CONFIG,
-    /gpuMemoryMode:[\s\S]{0,200}config\.gpuMemoryMode \?\? readPersistedGpuMemoryMode\(\)/,
+    /gpuMemoryMode: options\.isDiffusion \? "auto" : \(config\.gpuMemoryMode \?\? "auto"\),/,
   );
 });
 
-test("the GPU Memory select shows the standing mode when the model has none", () => {
-  assert.match(CONFIG_PAGE, /const \[standingMode\] = useState\(readPersistedGpuMemoryMode\);/);
-  assert.match(
-    CONFIG_PAGE,
-    /const mode = config\.gpuMemoryMode \?\? \(isDiffusion \? "auto" : standingMode\);/,
-  );
+test("the GPU Memory select shows the mode the load will use", () => {
+  assert.match(CONFIG_PAGE, /const mode = config\.gpuMemoryMode \?\? "auto";/);
 });
 
-test("a model's own Manual is never saved as the standing preference", () => {
-  for (const [source, mode] of [
-    [RUNTIME, "loadGpuMemoryMode"],
-    [ADAPTER, "config\\.gpuMemoryMode"],
-    [COMPOSER, "ownConfig\\.gpuMemoryMode"],
-  ]) {
-    const saves = source.match(/^\s*persistGpuMemoryModeOnLoad\(/gm) ?? [];
-    const guarded = new RegExp(
-      `if \\(${mode} !== "manual"\\) \\{\\s*persistGpuMemoryModeOnLoad\\(`,
-    );
-    assert.equal(saves.length, 1);
-    assert.match(source, guarded);
+test("no GPU memory mode is stored for all models, and an old stored Manual is not read", () => {
+  for (const source of [RUNTIME, ADAPTER, COMPOSER, CONFIG_PAGE, APPLY_CONFIG]) {
+    assert.doesNotMatch(source, /[pP]ersist\w*GpuMemoryMode|gpu_memory_mode["']/);
   }
 });
 
 test("a compare pane without its own settings never inherits the loaded model's Manual", () => {
-  const start = COMPOSER.indexOf("const standingGpuMemoryMode =");
+  const start = COMPOSER.indexOf("const compareLoadKnobs =");
   const block = COMPOSER.slice(start, COMPOSER.indexOf("};", start) + 2);
   const knobs = new Function(
     "store",
-    "readPersistedGpuMemoryMode",
-    "GPU_LAYERS_AUTO",
+    "DEFAULT_GPU_PLACEMENT",
     `${block}\nreturn compareLoadKnobs;`,
   );
   const store = { gpuMemoryMode: "manual", gpuLayers: 12, nCpuMoe: 7, splitRatio: [3, 1] };
-  const placement = (standing: string) => {
-    const { gpuMemoryMode, gpuLayers, nCpuMoe, splitRatio } = knobs(store, () => standing, -1);
-    return { gpuMemoryMode, gpuLayers, nCpuMoe, splitRatio };
-  };
-  assert.deepEqual(placement("auto"), {
-    gpuMemoryMode: "auto",
-    gpuLayers: -1,
-    nCpuMoe: 0,
-    splitRatio: null,
-  });
-  assert.deepEqual(placement("manual"), store);
+  const { gpuMemoryMode, gpuLayers, nCpuMoe, splitRatio } = knobs(store, DEFAULT_GPU_PLACEMENT);
+  assert.deepEqual(
+    { gpuMemoryMode, gpuLayers, nCpuMoe, splitRatio },
+    { gpuMemoryMode: "auto", gpuLayers: -1, nCpuMoe: 0, splitRatio: null },
+  );
 });
 
 test("a compare pane sends its own saved split, not the loaded model's", () => {
@@ -97,11 +78,7 @@ test("a compare pane sends its own saved split, not the loaded model's", () => {
 test("the panel resolves the same absence the same way", () => {
   assert.match(
     CONFIG_PAGE,
-    /const runtimeGpuMemoryMode =\s*\n?\s*runtimeConfig\.gpuMemoryMode \?\? gpuMemoryModeFallback;/,
-  );
-  assert.match(
-    CONFIG_PAGE,
-    /const \[gpuMemoryModeFallback\] = useState\(readPersistedGpuMemoryMode\);/,
+    /const runtimeGpuMemoryMode = runtimeConfig\.gpuMemoryMode \?\? "auto";/,
   );
 });
 
@@ -115,7 +92,6 @@ test("the estimate request sends the resolved mode, not the raw record", () => {
 
 test("the verdict drawn from the mode reads the resolved one too", () => {
   assert.match(CONFIG_PAGE, /runtimeGpuMemoryMode !== "manual" \|\|/);
-  assert.doesNotMatch(CONFIG_PAGE, /\(runtimeConfig\.gpuMemoryMode \?\? "auto"\)/);
 });
 
 test("the budget fraction starts at the loader's default, not a full card", () => {

@@ -12,6 +12,7 @@ import math
 import os
 import sys
 import threading
+import weakref
 from collections import OrderedDict
 from collections.abc import Mapping
 from functools import lru_cache, wraps
@@ -322,12 +323,29 @@ def _scope_flash_attention_impl(
         logging.getLogger(__name__).info(f"Unsloth: flash attention impl not scoped ({exc})")
 
 
-def _mask_padding_free_boundary_labels(batch) -> None:
+def _serve_labels_of(collator, trainer) -> None:
+    try:
+        collator._unsloth_label_trainer = weakref.ref(trainer)
+    except TypeError:
+        collator._unsloth_label_trainer = None
+
+
+def _mask_padding_free_boundary_labels(batch, collator = None) -> None:
     """TRL < 0.23.1 targets document starts; the zoo count excludes them; single row only."""
     labels = batch.get("labels") if isinstance(batch, Mapping) else None
     if not isinstance(labels, torch.Tensor) or labels.dim() != 2 or labels.shape[0] != 1:
         return
-    batch["labels"] = mask_packed_boundary_labels(labels, batch["packed_seq_lengths"])
+    ignore_index = None
+    trainer = getattr(collator, "_unsloth_label_trainer", None)
+    trainer = None if trainer is None else trainer()
+    if trainer is not None:
+        from ..models.fused_label_smoothing import ignore_index_in_force
+        ignore_index = ignore_index_in_force(trainer, labels)
+    if ignore_index is None:
+        ignore_index = -100
+    batch["labels"] = mask_packed_boundary_labels(
+        labels, batch["packed_seq_lengths"], ignore_index = ignore_index
+    )
 
 
 def _host_lengths(batch):
@@ -406,6 +424,7 @@ def enable_sample_packing(
     _install_packed_router_aux_mask(model)
     _install_packed_mask_position_ids(model)
     _install_packed_forward_no_cache(model)
+    _serve_labels_of(collator, trainer)
     if getattr(collator, "_unsloth_packing_wrapped", False):
         return
 
@@ -431,7 +450,7 @@ def enable_sample_packing(
                         seq_lengths.append(len(ids))
             if seq_lengths:
                 batch["packed_seq_lengths"] = torch.tensor(seq_lengths, dtype = torch.int32)
-                _mask_padding_free_boundary_labels(batch)
+                _mask_padding_free_boundary_labels(batch, collator)
                 if "attention_mask" in batch:
                     batch.pop("attention_mask")
         return batch
@@ -450,6 +469,7 @@ def enable_padding_free_metadata(model, trainer):
     _install_packed_router_aux_mask(model)
     _install_packed_mask_position_ids(model)
     _install_packed_forward_no_cache(model)
+    _serve_labels_of(collator, trainer)
     if getattr(collator, "_unsloth_padding_free_lengths_wrapped", False):
         return
 
@@ -485,7 +505,7 @@ def enable_padding_free_metadata(model, trainer):
                 seq_lengths,
                 dtype = torch.int32,
             )
-            _mask_padding_free_boundary_labels(batch)
+            _mask_padding_free_boundary_labels(batch, collator)
         return batch
 
     _install_host_lengths_carry()

@@ -191,7 +191,7 @@ function deployPage() {
     busy: null, toast: {}, pickGuard: { cancel: noOp }, pickToast: { dismissAll: noOp }, quantRevert: ref(), restoredRecipe: ref(),
     pendingRecalledGeneration: ref(), pendingStagedLoad: ref(), pendingLoadEntries: ref(), stagedLoadDeferred: ref(), stagedQuantRevert: ref(),
     pickSeq: { current: 0 }, quant: null, steps: 1, guidance: 1,
-    setExternalModelId: noOp, setPrompt: noOp, setPageMode: noOp, setPickInFlight: noOp, setQuant: noOp, dismissLoadAnyway: noOp,
+    leaveCloud: noOp, replacePrompt: noOp, setPrompt: noOp, setPageMode: noOp, setPickInFlight: noOp, setQuant: noOp, dismissLoadAnyway: noOp,
     applyImageModelDefaults: noOp, revertPick: noOp, currentLoadAdvanced: () => ({}),
     loadOrStage: () => {
       scope.dropDeploy();

@@ -14,12 +14,12 @@ registerBundlerResolver();
 
 const KEY = "unsloth_audio_edit_v1";
 const SAVED = {
-  source: { kind: "input", id: "in1", name: "take.wav", durationS: 4.7 },
+  source: { kind: "input" as const, id: "in1", name: "take.wav", durationS: 4.7 },
   transcript: "wasn't a human voice.",
   transcriptFor: "in1",
   edited: "wasn't a robot voice.",
   editedTouched: true,
-  mode: "delivery",
+  mode: "delivery" as const,
   delivery: { speed: 1.5, pitchSteps: 2 },
 };
 store.set(KEY, JSON.stringify({ state: SAVED, version: 1 }));
@@ -28,7 +28,7 @@ store.set(
   JSON.stringify({ state: { text: "Clone draft." }, version: 2 }),
 );
 
-const { AUDIO_EDIT_STORAGE_KEY, useAudioEditStore } = await import(
+const { AUDIO_EDIT_STORAGE_KEY, replaceEditDraft, useAudioEditStore } = await import(
   "../src/features/audio/stores/audio-edit-store.ts"
 );
 const { useAudioCloneStore } = await import(
@@ -73,4 +73,54 @@ test("editing never touches Clone's draft", () => {
   state().setEdited("Something else.");
   state().setSource(null);
   assert.equal(useAudioCloneStore.getState().text, "Clone draft.");
+});
+
+test("Undo restores the whole persisted draft even after automatic transcription", () => {
+  useAudioEditStore.setState(SAVED);
+  replaceEditDraft(() => {
+    state().setSource({ kind: "clip", id: "next", name: "Other", durationS: 3 });
+    useAudioEditStore.setState({ editedTouched: false });
+    state().setTranscript("", null);
+    state().setMode("words");
+    state().setDelivery({ speed: 1 });
+  });
+  const undo = state().undo;
+  assert.ok(undo);
+  state().setTranscript("Arrived later", "next", true);
+  assert.equal(state().edited, "Arrived later");
+  undo();
+  const persisted = JSON.parse(store.get(KEY) ?? "{}").state;
+  for (const [key, value] of Object.entries(SAVED)) {
+    assert.deepEqual(persisted[key], value, key);
+  }
+  assert.equal(state().undo, null);
+  assert.ok(!("undo" in persisted));
+});
+
+test("new user input invalidates Undo even if the new words are reverted", () => {
+  for (const change of [
+    () => { state().setEdited("Later"); state().setEdited("Replacement"); },
+    () => state().setMode("delivery"),
+    () => state().setDelivery({ pitchSteps: 3 }),
+    () => state().setTranscript("A correction", "next"),
+    () => state().setSource(null),
+  ]) {
+    state().setEdited("Draft");
+    replaceEditDraft(() => state().setEdited("Replacement"));
+    const undo = state().undo;
+    assert.ok(undo);
+    change();
+    assert.equal(state().undo, null);
+    undo();
+    assert.equal(state().edited, "Replacement");
+  }
+});
+
+test("unchanged or blank text does not need Undo", () => {
+  state().setTranscript("Original", "next");
+  for (const text of ["Original", "   "]) {
+    state().setEdited(text);
+    replaceEditDraft(() => state().setEdited("Replacement"));
+    assert.equal(state().undo, null);
+  }
 });

@@ -138,6 +138,62 @@ test("a run started again keeps the list it was started with", () => {
   assert.deepEqual(start(), ["all-linear"]);
 });
 
+test("an image run whose switches chose the layers starts again with those switches", () => {
+  const again = (config: Record<string, unknown>) => {
+    store().restoreRunConfig({
+      model_name: "unsloth/gemma-3-4b-it",
+      training_type: "LoRA/QLoRA",
+      is_dataset_image: true,
+      target_modules: [],
+      ...config,
+    });
+    useTrainingConfigStore.setState({ isVisionModel: true, isDatasetImage: true });
+    return start();
+  };
+  assert.deepEqual(again({ finetune_vision_layers: false }), []);
+  store().setFinetuneVisionLayers(true);
+  assert.deepEqual(start(), ["all-linear"]);
+  assert.deepEqual(again({ target_modules: ["q_proj"], finetune_vision_layers: false }), ["q_proj"]);
+  assert.notDeepEqual(again({ is_dataset_image: false }), ["all-linear"]);
+  again({ training_type: "Full Finetuning" });
+  assert.notDeepEqual(store().targetModules, ["all-linear"]);
+});
+
+test("a draft from before typed lists were marked keeps an imported all-linear", async () => {
+  const { mergeTrainingConfig, partializeTrainingConfig } = await import(
+    "../src/features/training/stores/training-config-persistence.ts"
+  );
+  // As v0.1.944-beta saved it: no targetModulesTyped, no finetuneAudioLayers.
+  const { targetModulesTyped: _typed, finetuneAudioLayers: _audio, ...saved } = partializeTrainingConfig({
+    ...store(),
+    ...configFor({
+      modelDefaultsAppliedFor: "unsloth/gemma-3-4b-it",
+      advancedSettingsBaseline: { targetModules: ["q_proj", "k_proj"] },
+      finetuneAttentionModules: false,
+      finetuneMLPModules: false,
+    }),
+  }) as Partial<TrainingConfigState>;
+  const reopen = (patch: Partial<TrainingConfigState>) => {
+    const draft = JSON.parse(JSON.stringify({ ...saved, ...patch }));
+    useTrainingConfigStore.setState(mergeTrainingConfig(draft, store()));
+    useTrainingConfigStore.setState({ isVisionModel: true, isDatasetImage: true });
+    return validateTrainingConfig(store(), "cuda", true).errorKey ?? start();
+  };
+  useTrainingConfigStore.setState(configFor({}));
+  for (const trainingMethod of ["lora", "qlora"] as const) {
+    assert.deepEqual(reopen({ trainingMethod }), ["all-linear"]);
+  }
+  store().setFinetuneVisionLayers(false);
+  assert.equal(validateTrainingConfig(store(), "cuda", true).errorKey, REFUSED);
+  // The list of the preset, before or after continued pretraining: the switches decide.
+  const on = { finetuneAttentionModules: true };
+  for (const targetModules of [["all-linear"], ["all-linear", "embed_tokens", "lm_head"]]) {
+    assert.deepEqual(reopen({ ...on, advancedSettingsBaseline: { targetModules } }), []);
+  }
+  assert.deepEqual(reopen({ ...on, advancedSettingsBaseline: null }), []);
+  assert.deepEqual(reopen({ ...on, targetModulesTyped: false }), []);
+});
+
 test("a list picked for continued pretraining does not count as picked for LoRA", () => {
   useTrainingConfigStore.setState(
     configFor({ trainingMethod: "cpt", finetuneVisionLayers: false, targetModulesTyped: false }),

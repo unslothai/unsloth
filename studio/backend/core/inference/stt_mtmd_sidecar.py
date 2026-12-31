@@ -29,7 +29,7 @@ from utils.process_lifetime import (
 )
 from utils.windows_power import full_speed_without_window
 
-from core.inference.stt_ggml_sidecar import _pcm_to_wav_bytes
+from core.inference.stt_ggml_sidecar import _pcm_to_wav_bytes, _transcribe_timeout
 from core.inference.stt_sidecar import (
     STT_KEEP_ALIVE_SECONDS,
     SttContextSizeError,
@@ -232,7 +232,6 @@ def _cold_start_context(model_id: str, audio_seconds: Optional[float]) -> int:
 
 
 _SERVER_START_TIMEOUT_SECONDS = 180.0
-_TRANSCRIBE_TIMEOUT_SECONDS = 600.0
 
 
 def resolve_mtmd_model_id(model: Optional[str]) -> str:
@@ -832,7 +831,8 @@ class MtmdSttSidecar:
         *,
         context_length: Optional[int] = None,
         auto_start_context: Optional[int] = None,
-    ) -> None:
+    ) -> tuple[Optional[str], Optional[str]]:
+        """Report the resident before and after loading without an intervening Auto resize."""
         _validate_context_length(context_length)
         if request_cancel_event is not None and request_cancel_event.is_set():
             raise SttTranscriptionCancelledError("Transcription cancelled.")
@@ -847,6 +847,7 @@ class MtmdSttSidecar:
             if request_cancel_event is not None and request_cancel_event.is_set():
                 raise SttTranscriptionCancelledError("Transcription cancelled.")
             self._raise_if_update_in_progress()
+            before = self.loaded_model
             self._load_locked(
                 model_id,
                 binary,
@@ -856,6 +857,7 @@ class MtmdSttSidecar:
                 context_length = context_length,
                 auto_start_context = auto_start_context,
             )
+            return before, self.loaded_model
 
     def _load_locked(
         self,
@@ -1119,6 +1121,7 @@ class MtmdSttSidecar:
         context_length: Optional[int] = None,
         prompt: Optional[str] = None,
         decoded_audio = None,
+        preloaded: bool = False,
     ) -> dict:
         """``fast`` has no effect: decoding is greedy."""
         ensure_engine_available()
@@ -1158,12 +1161,13 @@ class MtmdSttSidecar:
             raise SttTranscriptionCancelledError("Transcription cancelled.")
         first_window_seconds = windows[0][1] if windows else total_audio_seconds
         start_context = 0 if context_length else _cold_start_context(model_id, first_window_seconds)
-        self.load(
-            model_id,
-            request_cancel_event = cancel_event,
-            **({"context_length": context_length} if context_length is not None else {}),
-            **({"auto_start_context": start_context} if start_context > _AUTO_CONTEXT_MIN else {}),
-        )
+        if not preloaded:
+            self.load(
+                model_id,
+                request_cancel_event = cancel_event,
+                **({"context_length": context_length} if context_length is not None else {}),
+                **({"auto_start_context": start_context} if start_context > _AUTO_CONTEXT_MIN else {}),
+            )
         parts: list[dict] = []
         for wav_bytes, audio_seconds in windows:
             # A single request reports its own text; a window reports on top of the
@@ -1202,7 +1206,10 @@ class MtmdSttSidecar:
         prompt: Optional[str],
     ) -> dict:
         """Transcribe one window of WAV bytes on the loaded server."""
-        with self._lock:
+        # A concurrent Auto resize can restart the server while we decode the WAV.
+        with self._start_lock, self._lock:
+            if cancel_event is not None and cancel_event.is_set():
+                raise SttTranscriptionCancelledError("Transcription cancelled.")
             port = self._port
             api_key = self._api_key
             if port is None or not self._process_alive():
@@ -1499,7 +1506,7 @@ class MtmdSttSidecar:
         if on_progress is not None:
             payload["stream"] = True
         connection = http.client.HTTPConnection(
-            "127.0.0.1", port, timeout = _TRANSCRIBE_TIMEOUT_SECONDS
+            "127.0.0.1", port, timeout = _transcribe_timeout(audio_seconds)
         )
         gpu_stop.begin_work(f"port {port}")
         cancel_done = threading.Event()

@@ -268,3 +268,25 @@ def test_whisper_cpp_is_asked_to_translate_only_for_a_translation(monkeypatch):
             sidecar._post_inference(b"wav", None, False, **kwargs)
     field = b'name="translate"\r\n\r\ntrue\r\n'
     assert [field in body for body in sent] == [False, True]
+
+
+def test_whisper_cpp_waits_longer_for_a_longer_file(monkeypatch):
+    waits = []
+
+    class _Connection:
+        def __init__(self, *args, timeout, **kwargs):
+            waits.append(timeout)
+
+        def request(self, *args, **kwargs):
+            raise ConnectionError
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(stt_ggml_sidecar.http.client, "HTTPConnection", _Connection)
+    monkeypatch.setattr(stt_ggml_sidecar, "note_runtime_inference_failure", lambda reason: None)
+    sidecar = stt_ggml_sidecar.GgmlSttSidecar()
+    for duration in (None, 30.0, 20 * 60.0):
+        with pytest.raises(stt_ggml_sidecar.SttEngineUnavailableError):
+            sidecar._post_inference(b"wav", None, False, duration = duration)
+    assert waits == [600.0, 600.0, 7200.0]

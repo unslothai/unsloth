@@ -5181,7 +5181,14 @@ def test_metadata_event_context_tokens_count_earlier_passes_once(monkeypatch):
     streams = [
         [
             _tool_call_sse("web_search", {"query": "cats"}, "call_1"),
-            _usage_done({"prompt_tokens": 100, "completion_tokens": 30}, "tool_calls"),
+            _usage_done(
+                {
+                    "prompt_tokens": 100,
+                    "completion_tokens": 30,
+                    "prompt_tokens_details": {"cached_tokens": 50},
+                },
+                "tool_calls",
+            ),
             _done(),
         ],
         [
@@ -5205,6 +5212,72 @@ def test_metadata_event_context_tokens_count_earlier_passes_once(monkeypatch):
     assert usage["completion_tokens"] == 40
     assert usage["total_tokens"] == 180
     assert usage["context_tokens"] == 150
+    metadata = [e for e in events if e.get("type") == "metadata"][-1]
+    assert metadata["prior_tool_prompts"] == {"input": 100, "cached": 50}
+
+
+@pytest.mark.parametrize("searched_first", [False, True])
+def test_a_question_that_ends_the_turn_is_not_an_earlier_prompt(monkeypatch, searched_first):
+    from core.inference import tools
+
+    question = {"question": "Which framework?", "options": ["React", "Vue"]}
+    asking = [
+        _tool_call_sse("ask_user", question, "call_ask"),
+        _usage_done(
+            {
+                "prompt_tokens": 1000,
+                "completion_tokens": 600,
+                "prompt_tokens_details": {"cached_tokens": 40},
+            },
+            "tool_calls",
+        ),
+        _done(),
+    ]
+    search = [
+        _tool_call_sse("web_search", {"query": "cats"}, "call_1"),
+        _usage_done({"prompt_tokens": 100, "completion_tokens": 30}, "tool_calls"),
+        _done(),
+    ]
+    backend, _ = _backend_and_payloads(
+        monkeypatch, [search, asking] if searched_first else [asking]
+    )
+    monkeypatch.setattr(
+        tools,
+        "execute_tool",
+        lambda name, arguments, **_: (
+            tools._ask_user_result(arguments) if name == "ask_user" else "result"
+        ),
+    )
+    events = _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "hi"}],
+        [_web_search_tool(), tools.ASK_USER_TOOL],
+        max_tool_iterations = 5,
+    )
+    metadata = events[-1]
+    assert metadata["usage"]["prompt_tokens"] == 1000
+    assert metadata.get("prior_tool_prompts") == (
+        {"input": 100, "cached": 0} if searched_first else None
+    )
+
+
+def test_a_nudged_pass_counts_as_an_earlier_prompt(monkeypatch):
+    nudged, searched, answered = _nudge_then_search_streams()
+    for stream, prompt in ((nudged, 100), (searched, 120), (answered, 150)):
+        stream.insert(-1, _usage_done({"prompt_tokens": prompt, "completion_tokens": 10}))
+    backend, payloads = _backend_and_payloads(monkeypatch, [nudged, searched, answered])
+    _record_tool_calls(monkeypatch, "result")
+    events = _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "What colour is the square?"}],
+        [_web_search_tool()],
+        max_tool_iterations = 2,
+        nudge_tool_calls = True,
+    )
+    assert len(payloads) == 3
+    metadata = [e for e in events if e.get("type") == "metadata"][-1]
+    assert metadata["usage"]["prompt_tokens"] == 150
+    assert metadata["prior_tool_prompts"] == {"input": 220, "cached": 0}
 
 
 def test_context_usage_frame_precedes_each_tool_run(monkeypatch):

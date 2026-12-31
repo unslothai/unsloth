@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import threading
-from typing import Any, Optional, Sequence
+from typing import Any, Callable, Optional, Sequence
 
 from core.inference.inference_gate import holds_inference
 from loggers import get_logger
@@ -16,6 +16,8 @@ STT_ENGINES = ("transformers", "gguf", "mtmd", "audiocpp")
 
 # Serialises load-then-release so two loads on different engines cannot leave both resident.
 _load_lock = threading.Lock()
+# Only models started for temporary requests have owners. A regular load takes over.
+_temporary_users: dict[str, set[object]] = {}
 
 
 def sidecar_for(engine: str) -> Any:
@@ -42,23 +44,71 @@ def load(
     device: Optional[str] = None,
     *,
     context_length: Optional[int] = None,
+    temporary: bool = False,
     **options,
-) -> None:
+) -> Optional[Callable[[], None]]:
+    """Return a release callback only for callers sharing a temporary model."""
     if engine == "mtmd" and context_length is not None:
         options["context_length"] = context_length
     others = [name for name in STT_ENGINES if name != engine]
     with _load_lock:
+        sidecar = sidecar_for(engine)
         # Unload others once the checkpoint is on disk: no OOM; a 409 keeps the current engine.
-        if _model_is_downloaded(engine, model):
+        downloaded = _model_is_downloaded(engine, model)
+        if downloaded:
             unload(others, wait = False)
-            sidecar_for(engine).load(
-                model, request_cancel_event = request_cancel_event, device = device, **options
-            )
+        if temporary and engine != "mtmd":
+            temporary = not sidecar.is_loading()
+            before = sidecar.loaded_model
+        transition = sidecar.load(
+            model, request_cancel_event = request_cancel_event, device = device, **options
+        )
+        if not downloaded:
+            unload(others, wait = False)
+        if not temporary:
+            _temporary_users.pop(engine, None)
+            return None
+
+        if engine == "mtmd":
+            before, loaded = transition
         else:
-            sidecar_for(engine).load(
-                model, request_cancel_event = request_cancel_event, device = device, **options
-            )
-            unload(others, wait = False)
+            loaded = sidecar.loaded_model
+        if not loaded:
+            return None
+        if before is None or not _same_model(engine, before, loaded):
+            _temporary_users[engine] = set()
+        users = _temporary_users.get(engine)
+        if users is None:
+            return None  # Borrowed a model already in use outside this workflow.
+        token = object()
+        users.add(token)
+
+    def release(wait: bool = False) -> None:
+        if not _load_lock.acquire(blocking = wait):
+            # A finished transcript must not wait for another model to start.
+            threading.Thread(target = release, args = (True,), daemon = True).start()
+            return
+        try:
+            if _temporary_users.get(engine) is not users or token not in users:
+                return
+            users.remove(token)
+            if not users:
+                del _temporary_users[engine]
+                unload([engine], wait = False, expected_model = loaded)
+        finally:
+            _load_lock.release()
+
+    return release
+
+
+def _same_model(engine: str, before: str, loaded: str) -> bool:
+    if engine == "audiocpp":
+        # A legacy key and a catalog row can refer to the same live server.
+        from core.inference.stt_audiocpp_sidecar import acm_row_id
+        before, loaded = acm_row_id(before), acm_row_id(loaded)
+        if not before or not loaded:
+            return True  # Keep the resident if its identity is uncertain.
+    return before.casefold() == loaded.casefold()
 
 
 def _model_is_downloaded(engine: str, model: str) -> bool:

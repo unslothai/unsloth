@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import re
-import sys
 from contextlib import nullcontext
 from functools import lru_cache
 from typing import Any, NamedTuple, Optional
@@ -34,6 +33,15 @@ _SAME_DENOISER = {"flux.1-kontext": "flux.1", "qwen-image-layered": "qwen-image"
 _HOSTED_GB = {"qwen-image": 34.1, "flux.1": 15.2, "minimax-h3-image": 20.3}
 # 16-bit GB of the modulation layers that diffusion_adaln_precompute runs once per picture: no step reads them.
 _ONCE_PER_PICTURE_GB = {"qwen-image": 13.6, "flux.1": 6.5}
+# Our GGUF repositories that no list of models shows.
+_UNLISTED_GGUFS = (
+    "unsloth/FLUX.2-dev-GGUF",
+    "unsloth/FLUX.2-klein-base-9B-GGUF",
+    "unsloth/FLUX.2-klein-base-4B-GGUF",
+    "unsloth/Qwen-Image-Edit-GGUF",
+    "unsloth/Qwen-Image-Edit-2509-GGUF",
+    "unsloth/LTX-2-GGUF",
+)
 # Their 16-bit pipelines cannot be placed without a card.
 _FULL_NEEDS_A_CARD = frozenset({"minimax-h3", "minimax-h3-image"})
 
@@ -70,13 +78,14 @@ def _models() -> tuple[_Model, ...]:
         names = tuple(dict.fromkeys(x.lower() for x in (base, *ids, gguf) if x))
         found[base.lower()] = _Model(family, video, base, gguf, names)
 
-    ggufs = {_leaf(repo): repo for repo in _IMAGE_GGUFS}
+    unlisted = {_leaf(repo): repo for repo in _UNLISTED_GGUFS}
+    ggufs = unlisted | {_leaf(repo): repo for repo in _IMAGE_GGUFS}
     for vendor, mirror in images._MIRROR_PAIRS:
         add(images.detect_family(vendor), False, vendor, ggufs, mirror)
     for fam in images._FAMILIES:
         if images.family_selectable(fam):
             add(fam, False, fam.base_repo, ggufs)
-    ggufs = {_leaf(fam.gguf_repo): fam.gguf_repo for fam in videos._FAMILIES if fam.gguf_repo}
+    ggufs = unlisted | {_leaf(f.gguf_repo): f.gguf_repo for f in videos._FAMILIES if f.gguf_repo}
     for vendor, mirror in images._VIDEO_MIRROR_PAIRS:
         add(videos.detect_video_family(vendor), True, vendor, ggufs, mirror)
     for fam in videos._FAMILIES:
@@ -202,7 +211,12 @@ def _auto_build(model: _Model, target: Any) -> Optional[str]:
 
 def _native_gguf(model: _Model) -> bool:
     if model.video:
+        from .video_families import ltx_pick_version
         from .video_sd_cpp import native_family_names
+
+        # As refuse_without_torch: the native engine reads LTX-2.3 and LTX-2.5, not LTX-2.
+        if (ltx_pick_version(model.base) or ("",))[0] == "2.0":
+            return False
         return model.family.name in (*native_family_names(), "minimax-h3")
     from .diffusion_families import family_sd_cpp_supported
     return family_sd_cpp_supported(model.family)
@@ -215,6 +229,16 @@ def _full_refused_on_cpu(model: _Model) -> bool:
     from .video import CPU_GGUF_ONLY_VIDEO_REPOS
 
     return (model.gguf or "").lower() in CPU_GGUF_ONLY_VIDEO_REPOS
+
+
+def _full_is_refused(model: _Model) -> bool:
+    """As the loads do: a full pipeline comes from us or from a repository that a family names."""
+    if model.video:
+        from .video import _is_trusted_video_repo
+        return not _is_trusted_video_repo(model.base)
+    from .diffusion import _is_trusted_diffusion_repo
+
+    return not _is_trusted_diffusion_repo(model.base)
 
 
 def _full_cannot_load(model: _Model, target: Any) -> bool:
@@ -374,16 +398,6 @@ def _disk_mib_per_step(
     return streamed if streamed > total - _RAM_IN_USE_MIB - held - locked else 0
 
 
-def _linux_refuses_to_map(name: Optional[str], auto: Optional[str]) -> bool:
-    """The load maps its 8-bit file private and writable; Linux refuses that for a file larger than RAM and swap."""
-    if auto != FAST_FP8 or name != "qwen-image" or not sys.platform.startswith("linux"):
-        return False
-    import psutil
-
-    room = psutil.virtual_memory().total + psutil.swap_memory().total
-    return _HOSTED_GB[name] * 1e9 > room
-
-
 def _gguf_suits_the_ram(model: _Model, target: Any, auto: Optional[str]) -> bool:
     """The first offer cannot be loaded, or is read from the disk in every step and the GGUF hardly or not."""
     from . import diffusion_memory as memory
@@ -396,8 +410,6 @@ def _gguf_suits_the_ram(model: _Model, target: Any, auto: Optional[str]) -> bool
         return h3_host_total_bytes() / 1e9 + 0.5 < H3_RELEASED_LOAD_HOST_GB
     if not memory._host_ram_capacity_mib() or _empty_card(target).is_unified:
         return False
-    if _linux_refuses_to_map(name, auto):
-        return True
     first = _first_denoiser_mib(model, target, auto)
     if not first:
         return False
@@ -445,6 +457,12 @@ def _order(
 
 def media_offers(target: Any, *, native_gpu: bool = False) -> list[dict]:
     """Models with the same offers share a row. ``target`` is None without PyTorch, where ``native_gpu`` tells whether the native engine has a card."""
+    from .media_plan import media_plan_scope
+    with media_plan_scope():
+        return _offer_rows(target, native_gpu)
+
+
+def _offer_rows(target: Any, native_gpu: bool) -> list[dict]:
     no_card = not native_gpu if target is None else getattr(target, "backend", None) == "cpu"
     rows: dict[tuple, dict] = {}
     for model in _models():
@@ -454,6 +472,8 @@ def media_offers(target: Any, *, native_gpu: bool = False) -> list[dict]:
                 auto = _auto_build(model, target) if on_a_card else None
                 short_of_ram = on_a_card and _gguf_suits_the_ram(model, target, auto)
                 offers = _order(model, target, auto, short_of_ram)
+                if FULL in offers and _full_is_refused(model):
+                    offers, auto = [kind for kind in offers if kind == GGUF], None
         except Exception:  # noqa: BLE001 -- a model without an answer keeps the list's own order
             continue
         # Without the RAM for the converted weights an image load keeps 16 bits.

@@ -140,6 +140,8 @@ def _far(out, a, b):
     [
         ("fp8", "pp=2", 2, "dense", 1),
         ("int8", "ep=2", 2, "moe", 2),
+        ("int8", "cp=2", 2, "moe", 1),
+        ("fp8_lora", "cp=2", 2, "moe", 1),
         ("loaded-gguf", "ep=2,tp=2", 4, "moe_gguf", 2),
         ("fp8", "ep=2,pp=2", 4, "moe", 2),
         ("loaded-gguf", "ep=2,pp=2", 4, "moe_gguf", 2),
@@ -148,6 +150,8 @@ def _far(out, a, b):
     ids = [
         "load_in_fp8-pp2",
         "int8-ep2",
+        "int8-cp2",
+        "fp8_lora-cp2",
         "gguf-ep2_tp2",
         "load_in_fp8-ep2_pp2",
         "gguf-ep2_pp2",
@@ -157,16 +161,16 @@ def _far(out, a, b):
 def test_matches_one_process_and_resumes(work, mode, layout, world, family, accumulate):
     if mode == "fp8":
         pytest.importorskip("torchao")
-    if "gguf" in mode:
+    if "gguf" in mode or layout == "cp=2":
         _needs_fused_experts()
+    if "gguf" in mode:
         from unsloth.models import gguf_packed
-
         if gguf_packed.gguf_packed_supported() is not None:
             pytest.skip("packed GGUF loading needs a newer transformers")
         if not (work / family).exists():
             _write_gguf(work / "moe", work / family)
     kwargs = dict(mode = f"{mode}-noaux", family = family)
-    one = _run(work, f"{family}-{mode}-one", 1, accumulate = accumulate, **kwargs)[0]
+    one = _run(work, f"{family}-{mode}-one{accumulate}", 1, accumulate = accumulate, **kwargs)[0]
     ranks = _run(work, f"{family}-{mode}-{layout}", world, layout, **kwargs)
     saved = work / f"{family}-{mode}-{layout}" / "checkpoint-2"
     resumed = _run(work, f"{family}-{mode}-{layout}-again", world, layout, resume = saved, **kwargs)
@@ -184,5 +188,7 @@ def test_matches_one_process_and_resumes(work, mode, layout, world, family, accu
     for r, before in zip(resumed, ranks):
         norm = pytest.approx(before["norm"][-2:], rel = 1e-6) if cut else before["norm"][-2:]
         assert r["loss"][-2:] == before["loss"][-2:] and r["norm"][-2:] == norm
-    assert _far(work, f"{family}-{mode}-one", name) < (0.15 if cut else 0.1)
+    # bf16 rounding alone put 12 random FP8 models 0.03 to 0.13 apart over ep=2,pp=2.
+    loose = cut or (mode, layout) == ("fp8", "ep=2,pp=2")
+    assert _far(work, f"{family}-{mode}-one{accumulate}", name) < (0.15 if loose else 0.1)
     assert _far(work, name, f"{name}-again") <= (1e-7 if cut else 0.0)

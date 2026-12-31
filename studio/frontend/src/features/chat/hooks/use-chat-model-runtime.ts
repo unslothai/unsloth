@@ -165,10 +165,8 @@ import {
   noteLoadedModelForNewChat,
   noteLoadedModelReasoningMode,
   openChatTokens,
-  persistGpuMemoryModeOnLoad,
   pinHoldsLiveEffort,
   readLoadedStatus,
-  readPersistedGpuMemoryMode,
   readPersistedSpeculativeType,
   reconcilePersistedGpuIds,
   resolveToolsEnabledOnLoad,
@@ -753,7 +751,7 @@ export async function syncInferenceStatusToStore(options?: {
               if (!signal?.aborted && !loraSuperseded()) {
                 setLoras(
                   lorasRes.loras
-                    .filter((lora) => !lora.is_decision)
+                    .filter((lora) => !lora.is_decision && !lora.is_embedding)
                     .map(toLoraSummary),
                 );
               }
@@ -1649,7 +1647,6 @@ export function useChatModelRuntime() {
             ? {
                 ...DEFAULT_PER_MODEL_CONFIG,
                 tensorParallel: live.tensorParallel ?? false,
-                gpuMemoryMode: readPersistedGpuMemoryMode(),
               }
             : currentRuntimePerModelConfig());
         const managedFlags = residentStatus && (!adoptOnly || pickedGpuIds !== undefined)
@@ -1666,7 +1663,7 @@ export function useChatModelRuntime() {
           ) &&
           residentRuntimeMatchesConfig(status, comparedConfig, {
             speculativeType: readPersistedSpeculativeType(),
-            gpuMemoryMode: readPersistedGpuMemoryMode(),
+            gpuMemoryMode: "auto",
             gpuLayers: GPU_LAYERS_AUTO,
             nCpuMoe: 0,
             resolveContextLength: (customContextLength) => {
@@ -2233,12 +2230,12 @@ export function useChatModelRuntime() {
                 ? DEFAULT_PER_MODEL_CONFIG.disableVision
                 : stateBeforeUnload.disableVision));
           const loadActiveGgufVariant = stateBeforeUnload.activeGgufVariant;
-          // A switch to a model without its own mode follows the standing preference, not the last model's.
-          const loadGpuMemoryMode =
-            pendingLoadConfig?.gpuMemoryMode ??
-            (loadSwitchesModelOrVariant
-              ? readPersistedGpuMemoryMode()
-              : stateBeforeUnload.gpuMemoryMode);
+          // Another model's Manual must not reach this one.
+          const loadGpuMemoryMode = pendingLoadConfig
+            ? (pendingLoadConfig.gpuMemoryMode ?? "auto")
+            : loadSwitchesModelOrVariant
+              ? "auto"
+              : stateBeforeUnload.gpuMemoryMode;
           let loadGpuLayers =
             pendingLoadConfig?.gpuLayers ?? stateBeforeUnload.gpuLayers;
           let loadNCpuMoe =
@@ -2749,9 +2746,6 @@ export function useChatModelRuntime() {
             // Save the requested spec mode, not the echo, and never from per-model config or MLX.
             if (!(keepSpeculative || targetIsMlx)) {
               saveSpeculativeType(loadSpeculativeType);
-            }
-            if (loadGpuMemoryMode !== "manual") {
-              persistGpuMemoryModeOnLoad(loadResponse, loadGpuMemoryMode);
             }
 
             const currentParams = useChatRuntimeStore.getState().params;

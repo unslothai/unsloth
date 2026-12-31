@@ -206,6 +206,181 @@ test("Images: a reference that cannot be read does not let a later one pass an e
 
 const VIDEO = "features/video/video-page.tsx";
 
+test("Video: Continue waits for its frame like a Start picture, and the newest choice wins", async () => {
+  const pages = (action: string) => {
+    const { view, pick, got, answer, toasts } = arriving();
+    const held: { clipId?: string }[] = [];
+    const frames = new Map<string, (url: string) => void>();
+    const run = handler<(item: { id: string }) => void>(VIDEO, "continueClip", {
+      get arriving() {
+        return view();
+      },
+      videoRecord: async (id: string) => {
+        if (id === "gone") throw new Error("This video is no longer in the gallery");
+        return { id, prompt: "kite", joined_from: action === "joined" ? ["a", "b"] : null };
+      },
+      galleryVideoFrame: (id: string) => new Promise<string>((resolve) => frames.set(id, resolve)),
+      holdStart: (start: { clipId?: string }) => held.push(start),
+      toast: { success: () => {} },
+    });
+    return { view, pick, got, answer, toasts, held, frames, choose: (id: string) => run({ id: `video:${id}` }) };
+  };
+  for (const action of ["continue", "joined"]) {
+    const { view, held, frames, choose } = pages(action);
+    choose("one");
+    assert.deepEqual([view().slots, view().busy], [["start"], true], "claimed before the clip is looked up");
+    await settled();
+    frames.get("one")?.("last");
+    await settled();
+    assert.deepEqual(held, [{ dataUrl: "last", prompt: action === "joined" ? undefined : "kite", clipId: "one" }]);
+    assert.equal(view().busy, false);
+  }
+  const replaced = pages("replace");
+  replaced.choose("one");
+  void replaced.pick("start", file("new"));
+  await replaced.answer("new");
+  replaced.frames.get("one")?.("late");
+  await settled();
+  assert.deepEqual([replaced.got, replaced.held], [["start:new"], []], "a Start picture chosen later stays");
+
+  const twice = pages("twice");
+  twice.choose("one");
+  twice.choose("two");
+  await settled();
+  twice.frames.get("two")?.("second");
+  twice.frames.get("one")?.("first");
+  await settled();
+  assert.deepEqual(twice.held.map(({ clipId }) => clipId), ["two"]);
+
+  const stopped = pages("cancel");
+  stopped.choose("one");
+  stopped.view().drop();
+  await settled();
+  stopped.frames.get("one")?.("late");
+  await settled();
+  assert.deepEqual([stopped.held, stopped.view().busy], [[], false]);
+
+  const gone = pages("gone");
+  gone.choose("gone");
+  await settled();
+  assert.deepEqual([gone.held.length, gone.toasts.length, gone.view().busy], [0, 1, false]);
+});
+
+test("Video: a remembered press waits until the last frame is the first frame and is measured", () => {
+  const waits = (heldStart: object | null, supportsFirstFrame: boolean, canvasSource: string | null, measuredSource: string | null) =>
+    handler<boolean>(VIDEO, "measuringPicture", { heldStart, supportsFirstFrame, canvasSource, measuredSource });
+  assert.equal(waits({}, true, "before", "before"), true);
+  assert.equal(waits(null, true, "last", "before"), true);
+  assert.equal(waits(null, true, "last", "last"), false);
+  assert.equal(waits({}, false, null, null), false, "a model without a start picture says so instead of waiting");
+});
+
+test("Video: a start handed over from another page replaces one that still arrives", () => {
+  const dropped: string[] = [];
+  const held: unknown[] = [];
+  const hold = handler<(start: object) => void>(VIDEO, "holdStart", {
+    dropArriving: (slot: string) => dropped.push(slot),
+    setHeldStart: (start: unknown) => held.push(start),
+  });
+  hold({ dataUrl: "animate" });
+  assert.deepEqual([dropped, held], [["start"], [{ dataUrl: "animate" }]]);
+});
+
+test("Video: a start that replaces an uploaded clip to continue keeps the remembered press", () => {
+  for (const supportsFirstFrame of [true, false]) {
+    const page: Record<string, unknown> = {
+      supportsFirstFrame,
+      heldStart: null,
+      firstFrame: null,
+      lastFrame: null,
+      continuationClip: { dataUrl: "uploaded" },
+      referenceImages: [],
+      referenceVideos: [],
+      referenceAudios: [],
+      continued: { current: null },
+      setHeldStart: (start: unknown) => (page.heldStart = start),
+      setFirstFrame: (url: unknown) => (page.firstFrame = url),
+      dropContinuationClip: () => (page.continuationClip = null),
+    };
+    const count = () => handler<number>(VIDEO, "inputCount", page);
+    handler<(start: object) => void>(VIDEO, "holdStart", page)({ dataUrl: "last" });
+    const drawn = count();
+    effect(VIDEO, "continued.current = heldStart", page)();
+    assert.equal(count(), drawn, "a lower count would forget the press");
+    assert.equal(page.continuationClip === null, supportsFirstFrame);
+  }
+});
+
+test("Video: every clip of one press keeps the clip it continues, also when another is chosen meanwhile", async () => {
+  for (const generating of [true, false]) {
+    const sent: [string | undefined, string | undefined, number][] = [];
+    const continued = { current: { dataUrl: "dock", clipId: "dock-id" } };
+    const generate = handler<(confirmed?: boolean) => Promise<void>>(VIDEO, "handleGenerate", {
+      clipForm: { prompt: "waves", negativePrompt: "", seed: "7", runs: 3, steps: 8, guidance: 1, numFrames: 121, fps: 24 },
+      admitting: { current: false },
+      isSecondClick: () => false,
+      submittedAt: { current: 0 },
+      heldStart: null,
+      hosted: null,
+      supportsReferences: false,
+      referenceVideos: [],
+      supportsContinuation: false,
+      continuationClip: null,
+      continuationRequest: () => ({}),
+      supportsFirstFrame: true,
+      firstFrame: "dock",
+      supportsLastFrame: false,
+      lastFrame: null,
+      generateCanvas: {},
+      continued,
+      generating,
+      fixedNote: null,
+      runSeeds: (first: number, runs: number) => Array.from({ length: runs }, (_, i) => first + i),
+      newRequestId: () => "id",
+      unanswered: { current: null },
+      requestToSend: (request: unknown) => request,
+      sendClip: (request: unknown, post: (request: unknown) => unknown) => post(request),
+      generateVideo: async ({ first_frame, continued_from, seed }: { first_frame?: string; continued_from?: string; seed: number }) => {
+        sent.push([first_frame, continued_from, seed]);
+        continued.current = { dataUrl: "tower", clipId: "tower-id" };
+        return { status: "queued", video_id: `clip-${seed}` };
+      },
+      runsStopped: { current: false },
+      allStopped: { current: 0 },
+      cancelOnAdmit: { current: false },
+      runsQueued: { current: null },
+      isMounted: { current: true },
+    });
+    await generate();
+    for (let i = 0; i < 5; i++) await settled();
+    assert.deepEqual(sent, [7, 8, 9].map((seed) => ["dock", "dock-id", seed]), `generating: ${generating}`);
+  }
+});
+
+test("Images: a picture chosen while Enhance or Vary looks its image up is the newer choice", async () => {
+  const PATH = "features/images/images-page.tsx";
+  const editRequest = { current: 0 };
+  const found: ((image: unknown) => void)[] = [];
+  const used: string[] = [];
+  const scope: Record<string, unknown> = {
+    editRequest,
+    imageRecord: () => new Promise((resolve) => found.push(resolve)),
+  };
+  scope.withImage = handler(PATH, "withImage", scope);
+  const run = handler<(item: { id: string }, use: (image: string) => void) => void>(PATH, "runFrom", scope);
+  run({ id: "image:a" }, (image) => used.push(image));
+  editRequest.current += 1;
+  found[0]("a");
+  await settled();
+  assert.equal(used.length, 0);
+  run({ id: "image:b" }, (image) => used.push(image));
+  run({ id: "image:c" }, (image) => used.push(image));
+  found[2]("c");
+  found[1]("b");
+  await settled();
+  assert.deepEqual(used, ["c"]);
+});
+
 test("Video: references are numbered in the order picked, also when one between them cannot be read", async () => {
   for (const broken of [false, true]) {
     const { view, answer } = arriving();
@@ -425,10 +600,22 @@ test("a slot emptied while its picture is read forgets the press, one that got i
 
 const IMAGES = "features/images/images-page.tsx";
 
+test("opening a restored edit in a fresh viewer starts with the clean picture", () => {
+  const loaded: string[] = [];
+  handler<() => void>(IMAGES, "openStagePicture", {
+    stageUpload: "marked",
+    input: { image: "original", viewerEdit: { marked: "marked" } },
+    onExample: false,
+    openImageViewer: ([item]: { load: () => string }[]) => loaded.push(item.load()),
+    urlToBlob: (url: string) => url,
+  })();
+  assert.deepEqual(loaded, ["original"]);
+});
+
 function imagesPress(toQueue: boolean) {
   const runs: unknown[] = [];
   const page: Record<string, unknown> = {
-    pressed: { form: { prompt: "a red kite", steps: 4, workflow: "create", initImage: null, referenceImages: [] }, toQueue },
+    pressed: { form: { prompt: "a red kite", steps: 4, workflow: "create", input: null, referenceImages: [] }, toQueue },
     prompt: "the next one",
     pictureComing: true,
     busy: null,
@@ -436,8 +623,7 @@ function imagesPress(toQueue: boolean) {
     queueWaiting: false,
     compareRun: null,
     workflow: "reference",
-    initImage: "photo",
-    initSourceId: "id",
+    input: { image: "clean", galleryId: "id", viewerEdit: { marked: "photo", instruction: "a red kite", title: "red kite" } },
     maskImage: null,
     localizedLayer: null,
     referenceImages: ["second"],
@@ -461,8 +647,7 @@ const pressedImage = {
   prompt: "a red kite",
   steps: 4,
   workflow: "reference",
-  initImage: "photo",
-  initSourceId: "id",
+  input: { image: "clean", galleryId: "id", viewerEdit: { marked: "photo", instruction: "a red kite", title: "red kite" } },
   maskImage: null,
   localizedLayer: null,
   referenceImages: ["second"],
@@ -644,7 +829,12 @@ function imagesPanel(refs: string[]) {
     usesExtras: true,
     takesMoreImages: true,
     workflow: "reference",
-    setReferenceImages: (next: (prev: string[]) => string[]) => void (page.refs = next(page.refs)),
+    latestPrompts: { current: { reference: "" } },
+    latestReferences: { get current() { return page.refs; } },
+    isWorkflowEnabled: () => true,
+    dropArriving: view().drop,
+    setReferenceImages: (next: string[] | ((prev: string[]) => string[])) =>
+      void (page.refs = typeof next === "function" ? next(page.refs) : next),
     setControlImage: (url: string) => void (page.control = url),
     handleInitChange: (url: string | null) => void (page.source = url),
   };
@@ -661,6 +851,8 @@ function imagesPanel(refs: string[]) {
     answer,
     land,
     lost: () => lost,
+    handoff: (pictures: string[]) =>
+      handler<(...args: unknown[]) => void>(IMAGES, "applyEditSource", scope)("new", undefined, "reference", "", pictures),
     put: (place: number, name: string) => handler<(place: number, read: unknown) => void>(IMAGES, "readReference", scope)(place, read(name)),
     remove: scope.removeReference as (place: number) => void,
     removeAtPrompt: handler<(index: number) => void>(IMAGES, "removePicture", scope),
@@ -669,6 +861,17 @@ function imagesPanel(refs: string[]) {
     control: (name: string) => handler<(read: unknown) => void>(IMAGES, "controlOn", scope)(read(name)),
   };
 }
+
+test("Images: an older read cannot append a picture to a viewer draft", async () => {
+  const { page, put, control, handoff, land } = imagesPanel([""]);
+  put(0, "late");
+  control("guide");
+  handoff(["blue"]);
+  await land("late");
+  await land("guide");
+  assert.deepEqual(page.refs, ["blue"]);
+  assert.equal(page.control, "guide");
+});
 
 test("Images: a second picture put into the settings panel is one the page waits for, in its own place", async () => {
   const { page, view, put, land } = imagesPanel(["", ""]);
