@@ -523,6 +523,8 @@ class LiveRun:
 
 _LIVE: dict[str, dict[Path, LiveRun]] = {}
 _LIVE_LOCK = threading.Lock()
+# Another server may share the database, but only the one running a reply numbers its events.
+_RUNNING_HERE: set[tuple[Path, str]] = set()
 
 
 def _live_run(conn: sqlite3.Connection, run_id: str) -> Optional[LiveRun]:
@@ -1103,6 +1105,7 @@ def mark_running(run_id: str, worker_token: str) -> bool:
         _sync_assistant_status_locked(conn, run_id, "running")
         _append_events_locked(conn, run_id, [("run.started", {"status": "running"})])
         _touch_progress_locked(conn, run_id, 0)
+        _RUNNING_HERE.add((_database_path(conn), run_id))
         _commit(conn, notify = True, run_id = run_id)
         return True
     except Exception:
@@ -1161,7 +1164,10 @@ def request_cancel(run_id: str, owner_subject: str | None = None) -> dict[str, A
                 (updated, run_id),
             )
             with _holding_live(conn, run_id) as live:
-                _append_events_locked(conn, run_id, [("run.cancelling", {"status": "cancelling"})])
+                if (_database_path(conn), run_id) in _RUNNING_HERE:
+                    _append_events_locked(
+                        conn, run_id, [("run.cancelling", {"status": "cancelling"})]
+                    )
                 _sync_assistant_status_locked(conn, run_id, "cancelling")
                 updated_row = conn.execute(f"{_SELECT_RUN} WHERE id=?", (run_id,)).fetchone()
                 _commit(conn, notify = True, run_id = run_id, live = live)
@@ -1243,6 +1249,7 @@ def finish_run(
     finally:
         if sync is not None:
             _sync_commits(conn, sync)
+        _RUNNING_HERE.discard((_database_path(conn), run_id))
         conn.close()
 
 
@@ -1401,6 +1408,8 @@ def reconcile_runs(
             _commit(conn, notify = bool(settled))
         for live in filter(None, live_runs):
             live.close()
+        path = _database_path(conn)
+        _RUNNING_HERE.difference_update((path, run_id) for run_id in settled)
         return settled
     except Exception:
         conn.rollback()

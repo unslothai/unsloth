@@ -4,6 +4,8 @@
 import asyncio
 import json
 import sqlite3
+import subprocess
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -381,3 +383,21 @@ def test_a_stop_while_the_stream_opens_shares_no_number_with_the_text(run, monke
     runs_db.flush_events("run-1")
     assert [kind for _seq, kind in _stored()][-2:] == ["run.cancelling", "chunk"]
     assert _texts(runs_db.list_events("run-1")) == ["a"]
+
+
+def test_a_stop_from_another_server_on_the_same_home_drops_no_text(live, run):
+    live.publish([("chunk", _chunk("a"))])
+    runs_db.flush_events("run-1")
+    live.publish([("chunk", _chunk("b"))])
+    code = "from storage import chat_generation_runs_db as d; print(d.request_cancel('run-1')['status'])"
+    other = subprocess.run(
+        [sys.executable, "-c", code], capture_output = True, text = True, timeout = 120
+    )
+    assert other.stdout.split()[-1:] == ["cancelling"], other.stderr
+    live.publish([("chunk", _chunk("c"))])
+    runs_db.flush_events("run-1")
+    done = runs_db.finish_run("run-1", worker_token = run, status = "completed")
+    assert done["status"] == "cancelled"
+    assert _texts(runs_db.list_events("run-1")) == ["a", "b", "c"]
+    assert [seq for seq, _kind in _stored()] == list(range(1, done["lastEventSeq"] + 1))
+    assert (live.path, "run-1") not in runs_db._RUNNING_HERE
