@@ -98,7 +98,8 @@ def _fresh_buffers(fresh, ep):
         return None
     n = sum(-(-ep_export._local_bytes(param) // 16) * 16 for param in fresh)
     device = fresh[0].device
-    return tuple(torch.empty(size, dtype = torch.uint8, device = device) for size in (n, n * ep))
+    with torch.inference_mode(False):  # _refill writes into them outside of it
+        return tuple(torch.empty(size, dtype = torch.uint8, device = device) for size in (n, n * ep))
 
 
 def _refill(fresh, kept, buffers, group, ep):
@@ -317,9 +318,8 @@ def _alone(model, blocks, prior, args, kwargs):
         out = out if code == _OK else None
         error = None  # its traceback keeps the failed call's memory
         if code == _OK:
-            with contextlib.suppress(
-                Exception
-            ):  # the other ranks have voted and go on: keep nothing
+            # The other ranks have voted and go on: a rank that fails here keeps nothing.
+            with contextlib.suppress(Exception):
                 prints = _keeps(blocks[0], items, fresh, swaps, out, device)
     finally:
         _put_back(model, blocks, swaps, device, displaced, prints)

@@ -307,7 +307,8 @@ def _case_kept_experts(rank, world, event):
                 s.rollout.drop_kept(s.model)
         want = s.generate(s.ref)
         try:
-            same.append(torch.equal(s.generate(), want))
+            with torch.inference_mode(event == "inference"):
+                same.append(torch.equal(s.generate(), want))
         except Exception as exc:
             errors.append(f"{type(exc).__name__}: {exc}")
         if event == "raises" and rank == 1 and step == 3:
@@ -439,12 +440,14 @@ def test_each_generation_reads_the_experts_of_the_moment(inference):
 
 
 @pytest.mark.parametrize("world", [2, 4])
-@pytest.mark.parametrize("event", [None, "lost", "written", "export", "raises", "checksum"])
+@pytest.mark.parametrize(
+    "event", [None, "inference", "lost", "written", "export", "raises", "checksum"]
+)
 def test_the_next_rollout_uses_the_experts_of_the_last_one(event, world):
     for r in _spawn("_case_kept_experts", world = world, event = event):
         assert r["tables"] > 0 and r["trains"], r
         assert len(r["equal"]) >= 4 and all(r["equal"]), r
-        if event is None:
+        if event in (None, "inference"):
             assert r["same"] == [True] * 5 and not r["errors"], r
             assert r["stats"] == {"whole": 5, "split": 0, "kept": 3}, r
             assert r["places"][1:] == [True] * 3, r
