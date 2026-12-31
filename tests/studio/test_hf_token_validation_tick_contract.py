@@ -53,8 +53,9 @@ def test_validation_result_must_belong_to_the_current_normalized_token():
 
     assert "const normalizedToken = token.trim()" in source
     assert "useDebouncedValue(normalizedToken, 500)" in source
-    assert 'normalizedToken && !normalizedToken.startsWith("hf_")' in source
-    assert 'error: "Token must start with hf_."' in source
+    assert "const customEndpoint = useIsCustomHfEndpoint()" in source
+    assert "normalizedToken ? hfTokenError(normalizedToken, customEndpoint) : null" in source
+    assert "if (formatError) return { isValid: false, error: formatError" in source
     assert "if (!isCompleteHfTokenShape(normalizedToken)) return INITIAL" in source
     shape = re.search(
         r"const COMPLETE_HF_TOKEN = /(.+)/;", HF_TOKEN_SHAPE.read_text(encoding = "utf-8")

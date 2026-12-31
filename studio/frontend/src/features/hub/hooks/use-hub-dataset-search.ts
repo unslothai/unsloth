@@ -3,7 +3,7 @@
 
 import { getHfEndpoint, useHfEndpoint } from "@/lib/hf-endpoint";
 import type { HubModelType } from "../types";
-import { listDatasets } from "@huggingface/hub";
+import { listDatasets } from "@/lib/hf-hub-client";
 import { datasetModalities, datasetSizeBucket } from "../lib/dataset-filters";
 import { useCallback, useMemo } from "react";
 

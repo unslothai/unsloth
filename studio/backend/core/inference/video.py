@@ -421,7 +421,7 @@ from .video_families import (
     validate_video_reference_conditioning,
     validate_video_fps,
     validate_video_request_shape,
-    video_custom_size_bounds,
+    video_family_limits,
     video_family_prequant_available,
     video_family_prequant_repo,
     video_family_prequant_resident_gb,
@@ -18212,6 +18212,9 @@ class VideoBackend:
         from .video_wan_time_rows import install_for_pipe as install_wan_time_rows
 
         wan_frame_rows = install_wan_time_rows(pipe, logger)
+        if kind == "pipeline" and fam.name == "ltx-2":
+            from .video_ltx2 import ltx23_pipeline_identifier
+            variant_id = ltx23_pipeline_identifier(pipe, display_repo_id, repo_id)
         cache_request = normalize_transformer_cache(transformer_cache)
         cache_auto = transformer_cache is None or cache_request == TC_AUTO
         cache_auto_live = cache_auto and auto_step_cache_allowed(effective_speed)
@@ -25556,18 +25559,7 @@ class VideoBackend:
                 "negative_prompt": _default_negative_prompt(state),
                 "fixed_recipe": state_dmd_timesteps(state) is not None,
                 "from_lora": _defaults_from_lora(fam, getattr(state, "pipe", None)),
-                "num_frames": fam.default_num_frames,
-                "fps": fam.default_fps,
-                "fps_range": list(fam.fps_range) if fam.fps_range else None,
-                "fps_choices": list(fam.fps_choices),
-                "min_num_frames": max(int(fam.frame_offset), int(fam.min_num_frames)),
-                "max_num_frames": fam.max_num_frames,
-                "frame_step": fam.frame_step,
-                "frame_offset": fam.frame_offset,
-                "duration_presets": list(fam.duration_presets),
-                "resolution_multiple": fam.resolution_multiple,
-                "resolution_presets": [list(p) for p in fam.resolution_presets],
-                **_custom_size_defaults(fam),
+                **video_family_limits(fam),
                 "canvas_short_edge": _keyframe_canvas(fam)[0],
                 "canvas_max_pixels": _keyframe_canvas(fam)[1],
                 "canvas_from_presets": video_family_uses_i2v_pipeline(fam),
@@ -25607,17 +25599,6 @@ def refuse_without_guardrail_access(
     refusal = guardrail_access_preflight(str(repo_id), hf_token, local_files_only = local_files_only)
     if refusal:
         raise ValueError(refusal)
-
-
-def _custom_size_defaults(fam: Any) -> dict[str, Any]:
-    bounds = video_custom_size_bounds(fam)
-    if bounds is None:
-        return {}
-    return {
-        "custom_size_min_pixels": bounds[0],
-        "custom_size_max_pixels": bounds[1],
-        "custom_size_max_aspect": bounds[2],
-    }
 
 
 def _ui_default_resolution(fam: Any) -> Optional[list[int]]:

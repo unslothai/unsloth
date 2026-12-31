@@ -763,6 +763,7 @@ def _unsloth_reset_stray_compile_cache(self):
             "reset the torch.compile graph cache it poisoned so training starts clean. "
             "To avoid this, run any pre-train probe under `with torch.no_grad():`."
         )
+    _restart_unfinished_checkpoint_count()
     for _m in markers:
         hook = _m.pop("hook", None)
         if hook is not None:
@@ -771,6 +772,32 @@ def _unsloth_reset_stray_compile_cache(self):
             except Exception:
                 pass
         _m["seen"] = False
+
+
+def _inside_training_step():
+    """An outer run's step is on the stack: its backward may still read the checkpoint buffers."""
+    import sys
+
+    frame = sys._getframe(1)
+    while frame is not None:
+        # Unsloth's own copy is called _unsloth_training_step.
+        if "training_step" in frame.f_code.co_name:
+            return True
+        frame = frame.f_back
+    return False
+
+
+def _restart_unfinished_checkpoint_count():
+    """A partial layer count, left by a forward without backward, keeps the wrong layer on the GPU."""
+    import sys
+
+    zoo_gc = sys.modules.get("unsloth_zoo.gradient_checkpointing")
+    if not getattr(zoo_gc, "CURRENT_GC_INDEX", 0) or _inside_training_step():
+        return
+    try:
+        zoo_gc.reset_unsloth_gradient_checkpointing_buffers()
+    except Exception:
+        pass
 
 
 def _smart_gradient_checkpointing_patched():
@@ -8661,6 +8688,13 @@ def patch_gradient_accumulation_fix(Trainer):
         Trainer.training_step = _unsloth_training_step_promoting_host_layers
         Trainer._unsloth_host_promotion_wrapped = True
 
+    # Outside all of the above: they see each larger batch as one micro-batch.
+    try:
+        from ._merged_accumulation import patch_merged_accumulation
+        patch_merged_accumulation(Trainer)
+    except Exception as e:
+        logger.warning_once(f"Unsloth: merged gradient accumulation not installed ({e})")
+
 
 def _patch_dataloaders_table_read_ahead(Trainer):
     """Hint frozen n-gram table rows from collate, one batch ahead of training, so they read in the background."""
@@ -8793,7 +8827,10 @@ def _kept_outputs_step(trainer, inputs):
         if hasattr(kept, "MICRO_BATCHES"):
             # The trial compares whole updates: each step spans gradient_accumulation_steps micro-batches.
             args = None if _KEPT_OUTPUTS_KIND["windows"] else getattr(trainer, "args", None)
-            kept.MICRO_BATCHES[0] = max(
+            from ._merged_accumulation import _calls_per_step
+
+            merged = None if args is None else _calls_per_step(trainer)
+            kept.MICRO_BATCHES[0] = merged or max(
                 int(getattr(args, "gradient_accumulation_steps", 1) or 1), 1
             )
         state = kept._STATE

@@ -150,6 +150,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.resources.gpu.title",
     "settings.resources.modelMemory.title",
     "settings.resources.modelMemory.keepResident",
+    "settings.general.modelAutoSwitch.idleUnload",
     "settings.resources.modelMemory.noRamReserve",
     "settings.resources.modelMemory.multiModel",
     "settings.general.modelAutoSwitch.mediaIdleUnload",
@@ -613,6 +614,8 @@ export const SETTINGS_SEARCH_KEYWORDS: Partial<
     "settings.resources.modelMemory.modelMemoryKeywords",
   "settings.resources.modelMemory.multiModel":
     "settings.resources.modelMemory.multiModelKeywords",
+  "settings.general.modelAutoSwitch.idleUnload":
+    "settings.resources.modelMemory.modelMemoryKeywords",
   "settings.general.modelAutoSwitch.mediaIdleUnload":
     "settings.resources.modelMemory.mediaIdleUnloadKeywords",
   "settings.general.modelAutoSwitch.keepKv":
