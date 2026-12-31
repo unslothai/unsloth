@@ -2034,6 +2034,7 @@ export function ImagesPage({
         action: {
           label: "Undo",
           onClick: () => {
+            if (latestPrompts.current[id] !== next) return;
             setPromptFor(id, (now) => (now === next ? before : now));
             alsoUndo?.();
           },
@@ -3557,8 +3558,11 @@ export function ImagesPage({
     showComposer();
     setWorkflow(reopened);
     const enhanceRestore = enhanceRestoreFor(image, exactCaption);
-    setPromptFor(reopened, enhanceRestore.prompt);
-    usedPrompts.current = { ...usedPrompts.current, [reopened]: enhanceRestore.prompt };
+    // Imports apply their prompt after the settings notices so Undo stays on top.
+    if (via !== "import") {
+      setPromptFor(reopened, enhanceRestore.prompt);
+      usedPrompts.current = { ...usedPrompts.current, [reopened]: enhanceRestore.prompt };
+    }
     if (enhanceRestore.enhance !== null) setEnhanceOverride(enhanceRestore.enhance);
     dropArriving();
     sourceLanding.current = Promise.resolve();
@@ -3819,9 +3823,21 @@ export function ImagesPage({
           description: notAppliedNote(notApplied, newerRecipeSchema(recipe)),
         });
       }
+      const tool = recipeWorkflowTab(settings.workflow);
+      const used = usedPrompts.current[tool];
+      const next = settings.prompt;
+      if (latestPrompts.current[tool].trim() !== used.trim()) {
+        replacePrompt(tool, next, () => {
+          usedPrompts.current = { ...usedPrompts.current, [tool]: used };
+        });
+      } else {
+        setPromptFor(tool, next);
+      }
+      // When no prompt could be read, completeImport kept the user's unsent text.
+      if (next === recipe.prompt) usedPrompts.current = { ...usedPrompts.current, [tool]: next };
       return true;
     },
-    [restoreSettings, width, height, supported, steps, guidance, status, samplerOptions, availableLoras, loraCapable, loraCatalogFamily, sdCaps, embeddingsEnabled, shiftControl, cfgIntervalSupported, detailerReady],
+    [restoreSettings, width, height, supported, steps, replacePrompt, setPromptFor, guidance, status, samplerOptions, availableLoras, loraCapable, loraCatalogFamily, sdCaps, embeddingsEnabled, shiftControl, cfgIntervalSupported, detailerReady],
   );
   const importSettingsFromFile = useCallback(
     async (file: File | Uint8Array) => {

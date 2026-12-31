@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import ts from "./helpers/typescript.mjs";
 import { readSrc } from "./helpers/kit.ts";
+import { handler } from "./helpers/page-code.ts";
+import * as metadata from "../src/features/images/lib/image-metadata.ts";
 import { enhanceRestoreFor } from "../src/features/images/lib/prompt-enhance.ts";
 import { restoredInpaintMaskOptions } from "../src/features/images/lib/inpaint-options.ts";
 import { detailerNotApplied, restoredDetailer } from "../src/features/images/lib/detailer.ts";
@@ -101,7 +103,7 @@ function restoreSettingsWith(negativeCapable: boolean, supported: string[] | nul
   const restore = new Function("scope", `with (scope) { ${outputText} }`)(
     scope,
   );
-  return { restore, state };
+  return { restore, state, known };
 }
 
 test("restoring an image keeps its negative prompt while a model that ignores one is loaded", () => {
@@ -221,4 +223,105 @@ test("a restored draft takes the full size back, a variation keeps the size it w
   const varied = restoreSettingsWith(true);
   varied.restore(draft, true, "vary");
   assert.deepEqual([varied.state.setWidth, varied.state.setSteps, "setDraftFirst" in varied.state], [768, 14, false]);
+});
+
+function importForm() {
+  const { restore, state, known } = restoreSettingsWith(true);
+  const words: Record<string, string> = { create: "my sketch", edit: "add a hat" };
+  const used = { current: { create: "old sketch", edit: "remove a hat" } };
+  const actions: (() => void)[] = [];
+  const notices: string[] = [];
+  const block = "a lighthouse\nNegative prompt: blur\nSteps: 20, Seed: 381, Size: 768x512, Model: Example";
+  const record = (title: string, options?: { action?: { onClick: () => void } }) => {
+    notices.push(title);
+    if (options?.action) actions.push(options.action.onClick);
+  };
+  Object.assign(known, metadata, {
+    restoreSettings: restore,
+    latestPrompts: { current: words },
+    usedPrompts: used,
+    useImageWorkflowStore: { getState: () => ({ workflow: "create" }) },
+    setPromptFor: (id: string, next: string | ((now: string) => string)) => {
+      words[id] = typeof next === "function" ? next(words[id]) : next;
+    },
+    toast: Object.assign(record, { success: record, warning: record }),
+    importSeq: { current: 0 },
+    statusRef: { current: undefined },
+    loadedModelKey: () => null,
+    isCloudRun: () => false,
+    shiftNotApplied: () => [],
+    hiresNotApplied: () => [],
+    readEmbeddedRecipe: () => ({ recipe: JSON.stringify({ prompt: "a fox", workflow: "edit", schema_version: 1 }) }),
+  });
+  const page = "features/images/images-page.tsx";
+  known.replacePrompt = handler(page, "replacePrompt", known);
+  known.applyImportedRecipe = handler(page, "applyImportedRecipe", known);
+  const paste = handler<(text: string) => Promise<boolean>>(page, "importSettingsFromText", known);
+  const file = handler<(bytes: Uint8Array) => Promise<void>>(page, "importSettingsFromFile", known);
+
+  return { words, used, actions, notices, state, known, paste, file, block };
+}
+
+test("pasting parameters offers Undo after the model notice and keeps the size and seed", async () => {
+  const { words, used, actions, notices, state, known, paste, block } = importForm();
+  const pending = paste(block);
+  words.create = "my sketch with clouds";
+  assert.equal(await pending, true);
+  assert.equal(words.create, "a lighthouse");
+  assert.equal(used.current.create, words.create);
+  assert.ok(notices.includes("Made with Example"));
+  assert.equal(notices.at(-1), "Your text was replaced");
+  actions.pop()!();
+  assert.equal(words.create, "my sketch with clouds");
+  assert.equal(used.current.create, "old sketch");
+  assert.deepEqual([state.setWidth, state.setHeight, state.setSeed], [768, 512, "381"]);
+
+  let workflow = "create";
+  const addPicture = handler<(open: () => void) => void>("features/images/images-page.tsx", "withTypedWords", {
+    ...known,
+    latestIdeas: { current: {} },
+    useImageWorkflowStore: { getState: () => ({ workflow }) },
+    setPrompts: (update: (prev: typeof words) => typeof words) => Object.assign(words, update(words)),
+  });
+  addPicture(() => { workflow = "edit"; });
+  assert.equal(words.edit, "my sketch with clouds");
+});
+
+test("a file import recovers only the reopened tool's draft", async () => {
+  const { words, used, actions, file } = importForm();
+  await file(new Uint8Array());
+  assert.equal(words.edit, "a fox");
+  actions.pop()!();
+  assert.deepEqual(words, { create: "my sketch", edit: "add a hat" });
+  assert.equal(used.current.edit, "remove a hat");
+});
+
+test("Undo for a previous import leaves later typing and subsequent imports alone", async () => {
+  const { words, used, actions, paste, block } = importForm();
+  await paste(block);
+  words.create = "later typing";
+  actions.pop()!();
+  assert.equal(words.create, "later typing");
+  assert.equal(used.current.create, "a lighthouse");
+
+  await paste(block.replace("a lighthouse", "a ship"));
+  await paste(block.replace("a lighthouse", "a boat"));
+  assert.equal(actions.length, 1);
+  actions.pop()!();
+  assert.deepEqual([words.create, used.current.create], ["a boat", "a boat"]);
+});
+
+test("empty, identical, already used and unreadable text do not offer Undo", async () => {
+  const { words, used, actions, paste, block } = importForm();
+  for (const before of ["  ", "a lighthouse", "a boat "]) {
+    words.create = before;
+    used.current.create = "a boat";
+    await paste(block);
+    assert.equal(words.create, "a lighthouse");
+    assert.equal(actions.length, 0);
+  }
+  words.create = "keep these words";
+  assert.equal(await paste("Steps: 20, Seed: 7, Size: 768x512"), true);
+  assert.deepEqual([words.create, used.current.create], ["keep these words", "a lighthouse"]);
+  assert.equal(actions.length, 0);
 });
