@@ -16285,8 +16285,23 @@ def _give_back_after_oom(trainer, planner, marks):
     return "less" if again else "kept" if kept else "cached"
 
 
+_GRAPHS_FIRST = False
+
+
+def _graphs_stay(planner):
+    """Recomputing costs time for one long batch, a run without CUDA graphs for every batch: they go the second time."""
+    import sys
+
+    if _GRAPHS_FIRST:
+        return False
+    if planner is not None and planner.can_give_back:
+        return not planner.oom_seen
+    cache = sys.modules.get("unsloth.kernels.dequant_cache")
+    return cache is not None and cache.cached_count() > 0
+
+
 def _graphs_after_oom(trainer, planner, marks):
-    """The CUDA graphs keep their memory between steps, so they go first."""
+    """The CUDA graphs keep their memory between steps."""
     import sys
 
     graphs = sys.modules.get("unsloth.models._block_compile")
@@ -16297,11 +16312,11 @@ def _graphs_after_oom(trainer, planner, marks):
         or _step_runs_once(trainer)
         or not _drop_partial_grads(trainer.model, marks)
     ):
-        return False
+        return None
     _checkpoint_calls_start_over(recount = True)
     if planner is not None:
         planner.step_aborted()
-    return True
+    return "graphs"
 
 
 def _gguf_int8_can_leave(trainer):
@@ -16487,13 +16502,13 @@ def _retry_step_on_oom(training_step):
                         marks = varlen_pack.restore_held_grads(self, marks)
                     if freed == "rows":
                         raise
-                    if graphs and _graphs_after_oom(self, planner, marks):
-                        gives, freed = "graphs", None  # what else can be given back still can
-                    else:
-                        freed = None if freed else _give_back_after_oom(self, planner, marks)
-                        freed = freed or _gguf_int8_after_oom(self, marks)
-                        gives = freed = freed or _rows_alone_after_oom(self, marks, state)
-                    graphs = False
+                    gives = None
+                    if graphs and (freed or not _graphs_stay(planner)):
+                        gives, graphs = _graphs_after_oom(self, planner, marks), False
+                    if gives is None and not freed:
+                        gives = _give_back_after_oom(self, planner, marks)
+                        gives = gives or _gguf_int8_after_oom(self, marks)
+                        gives = freed = gives or _rows_alone_after_oom(self, marks, state)
                     if gives is None:
                         raise
                 # Outside the handler: the traceback, and with it the aborted graph, is gone.

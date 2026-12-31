@@ -39,6 +39,8 @@ NAMES = (
     "_retry_step_on_oom",
     "_give_back_after_oom",
     "_graphs_after_oom",
+    "_graphs_stay",
+    "_GRAPHS_FIRST",
     "graph_pool_room",
     "_gguf_int8_after_oom",
     "_gguf_int8_can_leave",
@@ -1211,28 +1213,41 @@ def _graphs(
 
 
 @pytest.mark.parametrize("where", ["forward", "backward"])
-@pytest.mark.parametrize("fails", [1, 2])
-def test_oom_gives_back_the_graph_pool_before_kept_layers(monkeypatch, where, fails):
-    """The pool stays allocated between steps: without this the second attempt failed like the first."""
+def test_oom_gives_back_kept_layers_once_and_then_the_graph_pool(monkeypatch, where):
+    """The pool stays allocated between steps: without this a run that recomputes everything still failed."""
     ns, found = _load()
-    graphs = _graphs(monkeypatch, 5 << 30)
+    pool = 5 << 30
+    graphs = _graphs(monkeypatch, pool)
     ids = torch.randint(0, 128, (2, 16), generator = torch.Generator().manual_seed(1))
-    model, planner, trainer, step = _oom_case(ns, where)
-    full, left = trainer._full, [fails]
 
-    def _full(*args):
-        if left[0]:
-            left[0] -= 1
-            raise torch.cuda.OutOfMemoryError("CUDA out of memory.")
+    def case(fails):
+        graphs.held[0] = pool
+        model, planner, trainer, step = _oom_case(ns, where)
+        full, left = trainer._full, [fails]
 
-    trainer._full = _full
-    loss = step(ids)
-    assert trainer.steps == 1 + fails and graphs.held == [0]
-    # The kept layers go only when the memory of the graphs was not enough.
-    assert _checkpointed(model) == [fails == 2] * 6
-    _assert_same_step(
-        (loss, {n: p.grad for n, p in model.named_parameters()}), _reference_grads(ids)
-    )
+        def _full(*args):
+            if left[0]:
+                left[0] -= 1
+                raise torch.cuda.OutOfMemoryError("CUDA out of memory.")
+
+        trainer._full = _full
+        loss = step(ids)
+        assert trainer.steps == 1 + fails
+        grads = {n: p.grad for n, p in model.named_parameters()}
+        _assert_same_step((loss, grads), _reference_grads(ids))
+        return model, planner, left, step
+
+    model, planner, left, step = case(1)
+    assert _checkpointed(model) == [True] * 6 and graphs.held == [pool]
+    # The next failure of the run takes the graphs and leaves the plan of kept layers alone.
+    planner.oom_seen, left[0] = True, 1
+    planner._apply(6)
+    model.zero_grad()
+    step(ids)
+    assert graphs.held == [0] and _checkpointed(model) == [False] * 6
+    # Recomputing was not enough for this batch.
+    model = case(2)[0]
+    assert _checkpointed(model) == [True] * 6 and graphs.held == [0]
 
 
 def test_layers_kept_beside_the_graph_pool_are_counted_without_its_memory(monkeypatch):

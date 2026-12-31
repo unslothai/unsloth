@@ -384,3 +384,30 @@ def test_idle_memory_leaves_out_the_pool(monkeypatch):
     assert bc.graph_pool_bytes(0) == 5 * gib  # read again only after another recording
     bc._GRAPH_COSTS["graphs"] += 1
     assert bc.graph_pool_bytes(0) == 0
+
+
+def test_a_batch_too_long_for_the_pool_runs_plain_and_the_graphs_stay(monkeypatch):
+    """One long row turned all graphs off, although a recomputed one needs a single layer's activations."""
+    layers, calls = _harness(monkeypatch)
+    for layer in layers:
+        layer.gradient_checkpointing = True
+    for _ in range(6):
+        _pass(layers, calls, 16)
+    gib, state, plan = 1 << 30, bc._CUDAGRAPH_STATE, bc._CUDAGRAPH_STATE["plan"]
+    assert state["shapes"]
+    monkeypatch.setattr(bc, "_shape_cap", lambda shape: 9)
+    plan["saved_per_token"] = gib / 32
+    plan["kept_layers"].update(layers)
+    asked = []
+    monkeypatch.setattr(
+        bc, "_graph_memory_ok", lambda device, growth = 0: asked.append(growth) or growth < 5 * gib
+    )
+    monkeypatch.setattr(bc, "graph_pool_bytes", lambda device = None: gib)
+    assert _pass(layers, calls, 32) == {"graphs"}  # 2 x 32 tokens, one layer at a time
+    assert asked[1] == pytest.approx(1.25 * 2 * gib - gib, rel = 0.01)
+    for layer in layers:
+        _keep(layer)
+    assert _pass(layers, calls, 48) == {"plain"} and state["off"] is None
+    assert _pass(layers, calls, 16) == {"graphs"}
+    monkeypatch.setattr(bc, "_graph_memory_ok", lambda device, growth = 0: False)
+    assert _pass(layers, calls, 48) == {"plain"} and state["off"] == "memory"

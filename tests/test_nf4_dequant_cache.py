@@ -492,6 +492,19 @@ def test_freed_cache_is_not_counted_as_activation_memory(monkeypatch):
     assert dc._TRANSIENT[None] == 6 * GiB and None not in dc._SHRINK_PEAK
 
 
+def test_oom_retry_does_not_refill_from_the_old_transient(monkeypatch):
+    fake = _fake_allocator(monkeypatch)
+    dc.clear_dequant_cache(oom = True)
+    fake["allocated"] = 3 * GiB
+    dc._on_optimizer_step(None, (), {})
+    # The failed attempt peaked at 6 GiB. A retry below it measured no new peak.
+    assert dc._BUDGET[None] == 3 * GiB and dc.STATS["stale_peak_bound"] == 1
+    assert dc._TRANSIENT[None] == GiB and not dc._DISABLED
+    fake["peak"] = 7 * GiB
+    dc._on_optimizer_step(None, (), {})
+    assert dc._TRANSIENT[None] == 4 * GiB and None not in dc._SHRINK_UNSAFE
+
+
 def test_stale_peak_after_a_size_drop_stays_conservative(monkeypatch):
     fake = _fake_allocator(monkeypatch)
     fake["allocated"] = 3 * GiB

@@ -241,7 +241,7 @@ def clear_dequant_cache(oom = False, release = False):
             STATS["oom_clears"] += 1
         STATS["bytes"] = 0
     for index in shrunk:
-        _note_shrink(index, "clear")
+        _note_shrink(index, "pressure" if oom else "clear")
     if release and held:
         try:
             torch.cuda.empty_cache()

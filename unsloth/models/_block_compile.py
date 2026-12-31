@@ -2855,16 +2855,29 @@ def _measure_saved(layer, hidden_states, call):
             plan["kept_layers"].add(layer)
 
 
-def _graph_pool_bytes(shapes):
-    """Estimated graph pool for these batch shapes (0: no block call was measured)."""
+def _graph_pool_bytes(shapes, most_kept = math.inf):
+    """Estimated graph pool for these batch shapes (0: no block call was measured).
+
+    most_kept: a longer batch (in tokens) keeps nothing in the pool: it recomputes its layers or runs plain."""
     plan = _CUDAGRAPH_STATE["plan"]
     if not shapes or plan["saved_per_token"] <= 0:
         return 0
-    tokens, hidden = max((shape[0] * shape[1], shape[2]) for shape in shapes)
-    outputs = 4 * hidden * len(plan["layers"])
-    saved = plan["saved_per_token"] * max(1, len(plan["kept_layers"]))
+    outputs, kept = 4 * len(plan["layers"]), max(1, len(plan["kept_layers"]))
+    held = max(
+        tokens * (plan["saved_per_token"] * (kept if tokens <= most_kept else 1) + outputs * hidden)
+        for tokens, hidden in ((shape[0] * shape[1], shape[2]) for shape in shapes)
+    )
     decoded = max(map(_decoded_expert_bytes, plan["layers"]), default = 0)
-    return _POOL_MARGIN * (tokens * (saved + outputs) + decoded)
+    return _POOL_MARGIN * (held + decoded)
+
+
+def _pool_growth(layer, shape, device):
+    """What the first graphs of this batch shape may add to the pool: all shapes share it, so only the rest counts."""
+    recomputed = _gc_kind(layer) == "recompute" or _checkpoint_keep_mixed(layer)
+    return max(
+        0,
+        _graph_pool_bytes({shape}, 0 if recomputed else math.inf) - graph_pool_bytes(device),
+    )
 
 
 def _decoded_expert_bytes(layer):
@@ -2922,6 +2935,11 @@ def kept_layers_replay(tokens, room = None):
     return tokens <= (limit if room is None else min(limit, room))
 
 
+def _planned_room(layer):
+    room = getattr(sys.modules.get("unsloth.models._utils"), "graph_pool_room", None)
+    return None if room is None or layer is None else room(layer)
+
+
 def _kept_batch_stays_plain(layer, hidden_states):
     """A kept layer of a batch whose activations are too much for the pool, or whose replay saves no time."""
     if (
@@ -2931,9 +2949,9 @@ def _kept_batch_stays_plain(layer, hidden_states):
         or hidden_states.dim() != 3
     ):
         return False
-    utils = sys.modules.get("unsloth.models._utils")
-    room = None if utils is None else utils.graph_pool_room(layer)
-    return not kept_layers_replay(hidden_states.shape[0] * hidden_states.shape[1], room)
+    return not kept_layers_replay(
+        hidden_states.shape[0] * hidden_states.shape[1], _planned_room(layer)
+    )
 
 
 def drop_graphs_after_oom():
@@ -4195,7 +4213,7 @@ def _auto_decide(auto, device):
     host, gpu = statistics.median(auto["host"]), statistics.median(auto["gpu"])
     auto["saving"] = _SAVING_PER_LAUNCH * max(0.0, host - gpu)
     auto["launch"] = host
-    if _AUTO_RATIO is None:
+    if _AUTO_RATIO is None and auto.get("tokens"):
         # GPU time grows with the tokens, launches do not: past this a replay saves nothing.
         auto["worth"] = _WORTH_MARGIN * statistics.median(auto["tokens"]) * host / max(gpu, 1e-9)
         auto["worth"] /= _auto_ratio(device)
@@ -4233,7 +4251,8 @@ def _auto_settle(auto):
         "seen"
     ] < _SHORT_RUN_PASSES:
         return  # watching is free here; the shapes to come price the recording
-    pool = _graph_pool_bytes(plan["uses"])
+    room = _planned_room(auto["first"] and auto["first"]())
+    pool = _graph_pool_bytes(plan["uses"], math.inf if room is None else room)
     if not pool and any(map(_moe_layer, plan["layers"])):
         # The margin alone only covers a dense model's pool.
         _auto_off(auto, "the graph pool of these MoE blocks could not be estimated")
@@ -7629,13 +7648,15 @@ def _wrap(
                     elif shape not in graph_shapes:
                         if len(graph_shapes) - shapes_run[2] >= _shape_cap(shape):
                             _graphs_off("shapes", _SHAPES_NOTE.format(_CUDAGRAPH_MAX_SHAPES))
-                        elif graph_shapes and not _graph_memory_ok(
-                            hidden_states.device,
-                            _graph_pool_bytes({*graph_shapes, shape})
-                            - _graph_pool_bytes(graph_shapes),
-                        ):
+                        elif graph_shapes and not _graph_memory_ok(hidden_states.device):
                             # Each new shape records more graphs into the pool: never let it run the card short.
                             _graphs_off("memory", _MEMORY_NOTE)
+                        elif graph_shapes and not _graph_memory_ok(
+                            hidden_states.device, _pool_growth(self, shape, hidden_states.device)
+                        ):
+                            # Too long for the pool: this batch runs plain, the shapes recorded so far go on.
+                            region = fast(self, kwargs) if plain is compiled else plain
+                            return region(self, hidden_states, *args, **kwargs)
                         else:
                             graph_shapes.add(shape)
                             _CUDAGRAPH_STATE["shapes"].add(shape)
