@@ -2217,7 +2217,6 @@ def _save_ollama_format(tokenizer):
 
 
 def _saved_ollama_format(tokenizer):
-    """The Modelfile and system message of _save_ollama_format, unless the chat template is another one now."""
     saved = (getattr(tokenizer, "init_kwargs", None) or {}).get("unsloth_ollama")
     if not isinstance(saved, dict) or saved.get("chat_template_sha256") != _sha256(tokenizer.chat_template):
         return None, None
