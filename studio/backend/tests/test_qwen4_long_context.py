@@ -699,6 +699,11 @@ def test_a_32gb_windows_pc_gets_the_prompt_switches_without_the_longer_context(t
     for cell in on:
         argv, was = on[cell][2], off[cell][2]
         new = dict(on[cell][0]["env_added"].items() - off[cell][0]["env_added"].items())
+        if cell in (q4 + "own", q4 + "target"):
+            # The model file stays mapped here, and an RTX 50 reads long prompts faster from it too.
+            chain = {"LLAMA_MOE_PROMPT_CHAIN": "1", "LLAMA_MOE_PROMPT_CHAIN_MAPPED": "1"}
+            assert (argv, new) == (was, chain), cell
+            continue
         if cell not in (iq3 + "w50", iq3 + "own", iq3 + "own_batch"):
             assert (argv, new) == (was, {}), cell
             if cell == iq3 + "saved_batch":
