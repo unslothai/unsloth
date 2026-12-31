@@ -6804,6 +6804,7 @@ export const en = {
       descriptionPlaceholder: "{{char}} is a retired lighthouse keeper who...",
       greetings: "Greetings",
       greetingsHint: "How a new chat opens.",
+      greetingsOpenWith: "New chats open with “{greeting}”. The arrows under it switch to the others.",
       mainGreeting: "Main",
       alternateGreeting: "Alt {number}",
       addGreeting: "Add a greeting",

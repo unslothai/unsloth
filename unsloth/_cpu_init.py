@@ -553,7 +553,8 @@ def _lora_survives_requant(model, quantization_method):
 
 
 def _is_gguf_of(path, method):
-    return os.path.basename(path).endswith(f".{method.upper()}.gguf")
+    name = os.path.basename(path)
+    return name.endswith(f".{method.upper()}.gguf") and not name.startswith("mmproj-")
 
 
 @contextlib.contextmanager

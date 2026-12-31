@@ -6874,6 +6874,7 @@ export const th = {
       descriptionPlaceholder: "{{char}} เป็นอดีตผู้ดูแลประภาคารที่...",
       greetings: "คำทักทาย",
       greetingsHint: "วิธีเปิดแชทใหม่",
+      greetingsOpenWith: "แชทใหม่จะเปิดด้วย “{greeting}” ใช้ลูกศรด้านล่างเพื่อสลับไปคำทักทายอื่น",
       mainGreeting: "หลัก",
       alternateGreeting: "ตัวเลือก {number}",
       addGreeting: "เพิ่มคำทักทาย",

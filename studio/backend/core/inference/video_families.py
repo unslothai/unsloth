@@ -1400,6 +1400,28 @@ def video_custom_size_bounds(fam: VideoFamily) -> Optional[tuple[int, int, float
     return min(min(areas), max(areas) // 2), max(areas), max_aspect
 
 
+def video_family_limits(fam: VideoFamily) -> dict:
+    """What validate_video_request_shape takes, as the status and the model lists show it."""
+    limits = {
+        "num_frames": fam.default_num_frames,
+        "fps": fam.default_fps,
+        "fps_range": list(fam.fps_range) if fam.fps_range else None,
+        "fps_choices": list(fam.fps_choices),
+        "min_num_frames": max(int(fam.frame_offset), int(fam.min_num_frames)),
+        "max_num_frames": fam.max_num_frames,
+        "frame_step": fam.frame_step,
+        "frame_offset": fam.frame_offset,
+        "duration_presets": list(fam.duration_presets),
+        "resolution_multiple": fam.resolution_multiple,
+        "resolution_presets": [list(p) for p in fam.resolution_presets],
+    }
+    bounds = video_custom_size_bounds(fam)
+    if bounds is not None:
+        for name, bound in zip(("min_pixels", "max_pixels", "max_aspect"), bounds):
+            limits[f"custom_size_{name}"] = bound
+    return limits
+
+
 class VideoShapeError(ValueError):
     """The generate route answers 422 for this; existing callers catch ValueError."""
 

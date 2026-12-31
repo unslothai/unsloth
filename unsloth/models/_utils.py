@@ -763,6 +763,7 @@ def _unsloth_reset_stray_compile_cache(self):
             "reset the torch.compile graph cache it poisoned so training starts clean. "
             "To avoid this, run any pre-train probe under `with torch.no_grad():`."
         )
+    _restart_unfinished_checkpoint_count()
     for _m in markers:
         hook = _m.pop("hook", None)
         if hook is not None:
@@ -771,6 +772,32 @@ def _unsloth_reset_stray_compile_cache(self):
             except Exception:
                 pass
         _m["seen"] = False
+
+
+def _inside_training_step():
+    """An outer run's step is on the stack: its backward may still read the checkpoint buffers."""
+    import sys
+
+    frame = sys._getframe(1)
+    while frame is not None:
+        # Unsloth's own copy is called _unsloth_training_step.
+        if "training_step" in frame.f_code.co_name:
+            return True
+        frame = frame.f_back
+    return False
+
+
+def _restart_unfinished_checkpoint_count():
+    """A partial layer count, left by a forward without backward, keeps the wrong layer on the GPU."""
+    import sys
+
+    zoo_gc = sys.modules.get("unsloth_zoo.gradient_checkpointing")
+    if not getattr(zoo_gc, "CURRENT_GC_INDEX", 0) or _inside_training_step():
+        return
+    try:
+        zoo_gc.reset_unsloth_gradient_checkpointing_buffers()
+    except Exception:
+        pass
 
 
 def _smart_gradient_checkpointing_patched():

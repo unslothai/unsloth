@@ -6867,6 +6867,7 @@ export const fr = {
       descriptionPlaceholder: "{{char}} est un gardien de phare à la retraite qui...",
       greetings: "Messages d'accueil",
       greetingsHint: "La façon dont une nouvelle discussion commence.",
+      greetingsOpenWith: "Les nouvelles discussions commencent par « {greeting} ». Les flèches en dessous permettent de passer aux autres.",
       mainGreeting: "Principal",
       alternateGreeting: "Variante {number}",
       addGreeting: "Ajouter un message d'accueil",

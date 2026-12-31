@@ -294,6 +294,23 @@ def test_daemon_spawn_does_not_inherit_forced_debug(tmp_path, monkeypatch):
         server._start_once(5)
 
 
+def test_the_users_own_lemonade_admin_key_does_not_lock_studio_out(tmp_path, monkeypatch):
+    from core.inference import lemonade_server as ls
+
+    server = _server(tmp_path)
+    monkeypatch.setenv("LEMONADE_ADMIN_API_KEY", "the-users-own-server")
+    monkeypatch.setattr(ls, "spawn_on_lifetime_thread", lambda spawn: spawn())
+
+    def capture(command, **kwargs):
+        env = kwargs["env"]
+        assert env["LEMONADE_ADMIN_API_KEY"] == env["LEMONADE_API_KEY"] != "the-users-own-server"
+        raise OSError("test stopped before spawn")
+
+    monkeypatch.setattr(ls.subprocess, "Popen", capture)
+    with pytest.raises(OSError, match = "test stopped before spawn"):
+        server._start_once(5)
+
+
 def test_silent_load_failure_points_to_the_existing_log(tmp_path, monkeypatch, log):
     server = _server(tmp_path)
     server.log_dir = tmp_path / "logs"
