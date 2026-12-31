@@ -268,6 +268,22 @@ def _text(
             ],
             {"frage": "user", "final_answer": "assistant"},
         ),
+        (
+            [
+                _text("original_question", "Ask something."),
+                _text("generated_question", "Change the numbers of {{ original_question }}"),
+                _text("answer", "Answer {{ generated_question }}"),
+            ],
+            {"generated_question": "user", "answer": "assistant"},
+        ),
+        (
+            [
+                _text("frage", "Ask something."),
+                _text("neue_frage", "Make {{ frage }} harder."),
+                _text("antwort", "Answer {{ neue_frage }}"),
+            ],
+            None,
+        ),
     ],
     ids = [
         "own_names",
@@ -283,6 +299,8 @@ def _text(
         "seed_question_own_names",
         "draft",
         "title_of_the_answer",
+        "rewritten_question",
+        "rewritten_question_own_names",
     ],
 )
 def test_a_recipe_of_your_own(columns, mapping):

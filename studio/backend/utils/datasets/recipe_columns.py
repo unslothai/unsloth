@@ -121,13 +121,23 @@ def recipe_mapping(source, dataset) -> Optional[dict[str, str]]:
     ]
     if len(texts) > 1 or (texts and given):
         mapping = by_name([*system, *given, *texts]) or {}
+        shown = {
+            other
+            for name, role in mapping.items()
+            if role == "assistant" and name in columns
+            for other in _reads(columns[name])
+        }
         drafts = [
             name
             for name, role in mapping.items()
             if role == "user"
-            and any(asks(other) or not asks(name) for other in behind(name) & set(texts))
+            and any(
+                other in shown if asks(name) and asks(other) else not asks(name)
+                for other in behind(name) & set(texts)
+            )
         ]
-        # A draft of the answer comes after the question, so there the prompts decide.
+        # A draft of the answer comes after the question, so there the prompts decide. A question that was
+        # rewritten from another one is no draft: the answer was shown the new one only.
         if mapping and not drafts:
             return with_context(mapping)
     answer = next((name for name in reversed(texts) if behind(name) & set(texts)), None)
@@ -136,7 +146,9 @@ def recipe_mapping(source, dataset) -> Optional[dict[str, str]]:
         # The question is the one text that all others start from; whatever is unclear, the page asks.
         first = [name for name in texts if name in before and not behind(name) & set(texts)]
         named = [name for name in texts if name in before and _ANSWER.search(name)]
-        if len(first) != 1 or (named and not _ANSWER.search(answer)):
+        if len(first) != 1 or first[0] not in _reads(columns[answer]):
+            return None
+        if named and not _ANSWER.search(answer):
             return None
         both = _reads(columns[answer]) & _reads(columns[first[0]])
         seeds = [
