@@ -2266,6 +2266,27 @@ def _allocatable_host_memory_mib(keep_mib: int = 0) -> Optional[int]:
     return max(int(free), _pin_available_mib(int(free)) - int(keep_mib))
 
 
+def linux_host_room_mib(*, total: bool = False) -> Optional[tuple[int, int]]:
+    """(RAM, swap) MiB that new process memory can take now, or with every program closed (``total``).
+
+    None: unreadable, or not Linux, which alone ends the whole server when both run out; elsewhere the allocation fails
+    and the load reports it."""
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        import psutil
+        from utils.host_memory import cgroup_swap_allowance_bytes
+
+        ram = _host_ram_capacity_mib() if total else _allocatable_host_memory_mib()
+        swap = psutil.swap_memory()
+        room = cgroup_swap_allowance_bytes(
+            swap.total if total else swap.free, ram_budget = int(ram) << 20
+        )
+        return int(ram), room >> 20
+    except Exception:  # noqa: BLE001 - no answer never refuses a load
+        return None
+
+
 def _host_memory_after_writing_mib(written_mib: int) -> Optional[int]:
     """Free system memory once ``written_mib`` of private file mappings are written: each page becomes process memory.
 

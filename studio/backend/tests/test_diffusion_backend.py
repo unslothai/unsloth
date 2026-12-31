@@ -6473,9 +6473,10 @@ def test_dense_quant_prefetch_needed_gates(fake_runtime, monkeypatch):
         is True
     )
     assert backend._dense_quant_prefetch_needed(fam, {"transformer_quant": "none"}) is False
-    assert (
-        backend._dense_quant_prefetch_needed(fam, {"transformer_quant": "fp8", "speed_mode": "off"})
-        is False
+    # Speed Off turns Auto off; the load still builds a named precision.
+    assert backend._dense_quant_prefetch_needed(fam, {"speed_mode": "off"}) is False
+    assert backend._dense_quant_prefetch_needed(
+        fam, {"transformer_quant": "fp8", "speed_mode": "off"}
     )
     monkeypatch.setattr(
         dmod, "resolve_dense_quant_candidate", lambda **kw: types.SimpleNamespace(prequant = True)
@@ -11540,6 +11541,8 @@ def test_download_plan_drops_a_repo_the_fallback_root_holds_whole(monkeypatch, t
         size = 7 * GB,
     )
 
+    # Not this machine's: a Mac with 7 GB refuses the model.
+    monkeypatch.setattr("core.inference.diffusion.snapshot_device_memory", _unified_snapshot(64))
     plan = _flux_download_plan()
 
     assert plan["entries"] == []

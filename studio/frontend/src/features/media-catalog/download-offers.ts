@@ -17,8 +17,11 @@ import {
 } from "../model-picker/components/model-selector/model-catalog.ts";
 import type { SlowMediaRows } from "../../lib/slow-media-rows.ts";
 
+/** "own": the FP8 or 4-bit files of the Hub page itself, which the server does not name as a build. */
+export type DownloadKind = OfferKind | "own";
+
 export interface DownloadOffer {
-  kind: OfferKind;
+  kind: DownloadKind;
   repoId: string;
   loadKind: ModelArtifact["loadKind"];
   /** A single-file checkpoint, or the GGUF that was picked; a GGUF without one takes the file that leads its list. */
@@ -29,6 +32,8 @@ export interface DownloadOffer {
   note: string;
   best: boolean;
   needsCard: boolean;
+  /** Studio cannot run it on this PC: never marked, but it can still be downloaded. */
+  cannotLoad?: boolean;
   precision?: "none";
   weighEngines?: boolean;
 }
@@ -46,7 +51,8 @@ export function bestOffer(
   offers: readonly DownloadOffer[],
   refused: (offer: DownloadOffer) => boolean,
 ): DownloadOffer | undefined {
-  const next = offers[0]?.best ? offers.find((o) => !refused(o)) : undefined;
+  const builds = offers.filter((o) => o.kind !== "own");
+  const next = builds[0]?.best ? builds.find((o) => !refused(o)) : undefined;
   return next?.best || next?.kind === "gguf" ? next : undefined;
 }
 
@@ -59,7 +65,7 @@ export function modelFiles(entries: readonly { repo_id: string; files: readonly 
 export function offerRows(
   offers: readonly DownloadOffer[],
   filesOf: (offer: DownloadOffer) => string | null,
-  picked: OfferKind | null,
+  picked: DownloadKind | null,
 ): DownloadOffer[] {
   const files = (kind: OfferKind) => {
     const offer = offers.find((o) => o.kind === kind);
@@ -78,6 +84,7 @@ export function noteForSize(note: string, smaller: boolean): string {
   return smaller ? note : note.replace(/^Smaller files/, "Larger files");
 }
 
+const NEEDS_CARD = "Needs a graphics card. On this PC one clip takes several hours.";
 const FULL_NOTE = "The original weights. Needs the most memory.";
 
 const TITLES: Record<OfferKind, string> = {
@@ -108,7 +115,7 @@ function noteOf(
   { needsCard, fullIn8Bits, offers }: ModelOffers,
   first: boolean,
 ): string {
-  if (needsCard) return "Needs a graphics card. On this PC one clip takes several hours.";
+  if (needsCard) return NEEDS_CARD;
   if (kind === "fast_fp8") return `The full model in 8 bits.${first ? " The quickest on this card." : ""}`;
   if (kind === "gguf") {
     return !first && slowRowSuffix(artifact, hostClass, !alone, slowRows)
@@ -198,6 +205,40 @@ export function downloadOffersFor(
   }));
 }
 
+const OWN_FILES = /-(?:(fp8|int8)|nvfp4|nf4|(nf4-diffusers|bnb-4bit))$/i;
+
+/** The row for a page whose own files are 8 or 4 bits. They need PyTorch, so not where the server offers only a GGUF. */
+function ownFilesOf(
+  id: string,
+  catalog: CatalogGroup[],
+  { hostClass, mediaOffers }: DownloadOffersHost,
+  builds: readonly DownloadOffer[],
+): DownloadOffer | null {
+  const listed = artifactForRepoId(id, catalog)?.artifact;
+  // A repository no list names that has builds only stores the Fast FP8 files of a listed model.
+  if (listed ? listed.format !== "fp8" && listed.format !== "bnb-4bit" : builds.length > 0) return null;
+  const model = offersOf(mediaOffers, id);
+  const files = OWN_FILES.exec(id.trim());
+  const run = builds.some((o) => o.kind !== "gguf") || model?.offers.some((kind) => kind !== "gguf");
+  if (!files || !run) return null;
+  const bits = files[1] ? 8 : 4;
+  const needsCard = model?.needsCard ?? builds.some((o) => o.needsCard);
+  // Diffusers refuses bitsandbytes files on a processor; Studio reads Ideogram's own NF4 files itself.
+  const cannotLoad = hostClass === "cpu-only" && files[2] !== undefined;
+  const own = `The files of this page, already in ${bits} bits.`;
+  const slow = hostClass === "cpu-only" ? `${own} They run on the processor, which is slow.` : own;
+  return {
+    kind: "own",
+    repoId: listed?.repoId ?? id.trim(),
+    loadKind: "pipeline",
+    title: `${bits}-bit files`,
+    note: cannotLoad ? "Needs a graphics card. Studio cannot run these files on this PC." : needsCard ? NEEDS_CARD : slow,
+    best: false,
+    needsCard,
+    cannotLoad,
+  };
+}
+
 export interface OfferPick {
   repoId: string;
   kind?: string;
@@ -215,9 +256,11 @@ export function offersOfPick(
   pick: OfferPick,
   catalog: CatalogGroup[],
   host: DownloadOffersHost,
-): { offers: DownloadOffer[]; picked: OfferKind } | null {
+): { offers: DownloadOffer[]; picked: DownloadKind } | null {
   if (pick.kind === undefined) {
-    const offers = downloadOffersFor(pick.repoId, catalog, host, groupOfPage(pick.repoId, catalog, host));
+    const builds = downloadOffersFor(pick.repoId, catalog, host, groupOfPage(pick.repoId, catalog, host));
+    const own = ownFilesOf(pick.repoId, catalog, host, builds);
+    const offers = !own ? builds : own.cannotLoad ? [...builds, own] : [own, ...builds];
     return offers.length ? { offers, picked: offers[0].kind } : null;
   }
   const offers = downloadOffersFor(pick.repoId, catalog, host);
