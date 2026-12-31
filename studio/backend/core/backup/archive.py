@@ -31,7 +31,7 @@ from storage import sqlite_gate, usage_cap_db
 logger = get_logger(__name__)
 
 FORMAT = "unsloth-backup"
-FORMAT_VERSION = 3
+FORMAT_VERSION = 4
 MANIFEST = "manifest.json"
 WORK_FOLDER = ".backup-work"
 # Restoring an older token limit or its counter would undo a cap already reached.
@@ -342,9 +342,9 @@ def create(
                     try:
                         handle_in = open(path, "rb")
                     except OSError as exc:
-                        if contents.is_skill(source.name):
+                        if contents.may_change(source.name):
                             logger.warning(
-                                "backup.skill_skipped", name = repr(source.name), error = str(exc)
+                                "backup.file_skipped", name = repr(source.name), error = str(exc)
                             )
                             continue
                         if isinstance(exc, FileNotFoundError):
@@ -354,7 +354,9 @@ def create(
                         size, digest = transfer.copy(handle_in, out)
                     missing.discard(source.name)
                     if source.name in dictionaries:
-                        version = 3
+                        version = max(version, 3)
+                    elif contents.is_agent_job(source.name):
+                        version = 4
                     entries.append(
                         {
                             "path": source.name,
@@ -367,9 +369,9 @@ def create(
                         path.unlink()
                 if missing:
                     raise BackupError("The file history changed during backup. Try again.")
-                before = (s for s in sources if not s.database and not contents.is_skill(s.name))
+                before = (s for s in sources if not s.database and not contents.may_change(s.name))
                 current = contents.sources(root, account_ids, include_media, include_skills = False)
-                after = (s for s in current if not s.database)
+                after = (s for s in current if not s.database and not contents.may_change(s.name))
                 if any(a != b for a, b in zip_longest(before, after)):
                     raise BackupError(_CHANGED)
                 end, count = archive.start_dir, len(entries)

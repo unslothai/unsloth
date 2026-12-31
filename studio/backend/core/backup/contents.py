@@ -22,6 +22,7 @@ logger = get_logger(__name__)
 PRONUNCIATIONS = "pronunciations.json"
 VOICE_DICTIONARY = "audio/voices/" + PRONUNCIATIONS
 FILES = ("studio.db", "AGENTS.md", "skill-overrides.json", PRONUNCIATIONS)
+AGENT_JOBS = "claw/jobs"
 FOLDERS = (
     "rag",
     "library",
@@ -33,6 +34,7 @@ FOLDERS = (
     "appearance",
     "skills",
     "assets/datasets",
+    AGENT_JOBS,
 )
 MEDIA_FOLDERS = ("images", "videos", "audio")
 # A restore adds files here and never swaps the folder.
@@ -73,6 +75,15 @@ class Source:
 
 def is_skill(name: str) -> bool:
     return split_account(name)[1].startswith("skills/")
+
+
+def is_agent_job(name: str) -> bool:
+    return split_account(name)[1].startswith(f"{AGENT_JOBS}/")
+
+
+def may_change(name: str) -> bool:
+    """Files that a backup takes as it finds them: a job of the agent can end at any time and write its own."""
+    return is_skill(name) or is_agent_job(name)
 
 
 def is_executable(inner: str, mode: int) -> bool:
@@ -226,6 +237,9 @@ def _walk(
         return
     for entry in entries:
         child = f"{name}/{entry.name}"
+        # Deleted jobs, and files that are being written.
+        if entry.name.startswith(".") and is_agent_job(child):
+            continue
         try:
             info = entry.stat(follow_symlinks = False)
         except FileNotFoundError:

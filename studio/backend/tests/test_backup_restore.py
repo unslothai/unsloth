@@ -2135,3 +2135,64 @@ def test_the_pronunciations_in_use_are_saved_during_an_unfinished_move(
     restore.stage(backup)
     assert _restart()["ok"]
     assert pronunciations.load() == words
+
+
+def _agent_job(root, goal, state):
+    _write(root / "claw" / "jobs" / "news" / "JOB.md", goal)
+    _write(root / "claw" / "jobs" / "news" / "STATE.md", state)
+
+
+def _agent_files(root):
+    folder = root / "claw" / "jobs"
+    return {
+        p.relative_to(folder).as_posix(): p.read_bytes() for p in folder.rglob("*") if p.is_file()
+    }
+
+
+def test_the_agents_jobs_come_back_with_their_goals_on_another_computer(
+    root, tmp_path, monkeypatch
+):
+    _setting("saved")
+    _agent_job(root, b"goal", b"state")
+    _write(root / "claw" / "jobs" / ".trash" / "old-1" / "JOB.md", b"deleted")
+    _write(root / "claw" / "jobs" / "news" / ".STATE.md.x1", b"half")
+    _write(root / "claw" / "secrets.json", b"bot token")
+    made = _back_up(root)
+    with zipfile.ZipFile(made) as z:
+        assert not [name for name in z.namelist() if "secrets" in name]
+    other = tmp_path / "other"
+    _use_home(other, monkeypatch)
+    _setting("new here")
+    restore.stage(made)
+    assert _restart()["ok"]
+    assert _agent_files(other) == {"news/JOB.md": b"goal", "news/STATE.md": b"state"}
+
+
+def test_a_backup_without_the_agents_goals_leaves_the_ones_here(root, monkeypatch):
+    _setting("saved")
+    old = _back_up(root)
+    _agent_job(root, b"goal", b"state")
+    new = _back_up(root)
+    restore.stage(old)
+    assert _restart()["ok"]
+    assert _agent_files(root) == {"news/JOB.md": b"goal", "news/STATE.md": b"state"}
+    monkeypatch.setattr(archive, "FORMAT_VERSION", 3)
+    assert archive.inspect(old)
+    with pytest.raises(BackupError, match = "Update Unsloth"):
+        archive.inspect(new)
+
+
+@pytest.mark.parametrize("removed", [False, True])
+def test_a_job_that_ends_during_a_backup_does_not_stop_it(root, removed):
+    _setting("saved")
+    _agent_job(root, b"goal", b"state")
+    folder = root / "claw" / "jobs"
+
+    def end(_progress):
+        if removed:
+            shutil.rmtree(folder / "news", ignore_errors = True)
+        else:
+            _write(folder / "news" / "STATE.md", b"a longer state")
+            _write(folder / "news" / "runs.log", b"done")
+
+    assert archive.inspect(_back_up(root, progress = end))

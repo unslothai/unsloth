@@ -600,6 +600,9 @@ class _Swap:
                 logger.warning("restore.history_not_moved", error = str(exc))
             self._plan_pronunciations(prefix, names, media, locations)
             self._plan_skills(prefix, names)
+            # Older backups hold the jobs but not their goals: the ones that are here are the best there is.
+            if not (self.staged / prefix / contents.AGENT_JOBS).is_dir():
+                names.remove(prefix + contents.AGENT_JOBS)
         stamp = time.strftime("%Y%m%d-%H%M%S")
         kept, copy = f"{KEPT_PREFIX}{stamp}", 1
         while os.path.lexists(self.root / kept):
