@@ -57,7 +57,7 @@ def load(
         downloaded = _model_is_downloaded(engine, model)
         if downloaded:
             unload(others, wait = False)
-        temporary = temporary and not sidecar.is_loading()
+        loading = temporary and sidecar.is_loading()
         before = sidecar.loaded_model if temporary else None
         sidecar.load(model, request_cancel_event = request_cancel_event, device = device, **options)
         if not downloaded:
@@ -69,7 +69,9 @@ def load(
         loaded = sidecar.loaded_model
         if not loaded:
             return None
-        if before is None or not _same_model(engine, before, loaded):
+        # MTMD can briefly have no resident while resizing an active transcription.
+        # Join its existing owners during startup, but never claim an unrelated load.
+        if not loading and (before is None or not _same_model(engine, before, loaded)):
             _temporary_users[engine] = set()
         users = _temporary_users.get(engine)
         if users is None:

@@ -1391,3 +1391,50 @@ def test_only_a_no_speech_answer_skips_the_transcription(spawned, monkeypatch, a
     assert result["text"] == expected
     # Any other turns would miss the prompt cache.
     assert [m["role"] for m in asked[0]["messages"]] == ["system", "user"]
+
+
+def test_edit_during_auto_resize_shares_the_temporary_server(spawned, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from core.inference import stt_registry
+
+    made, _, _ = spawned
+    side = MtmdSttSidecar(keep_alive_seconds = 0)
+    model = "qwen3-asr-0.6b"
+    monkeypatch.setattr(stt_registry, "STT_ENGINES", ("mtmd",))
+    monkeypatch.setattr(stt_registry, "sidecar_for", lambda _: side)
+    monkeypatch.setattr(stt_registry, "_model_is_downloaded", lambda *_: True)
+    _shared_setup_2(monkeypatch)
+    # Without a token counter, Auto restarts with the full context.
+    monkeypatch.setattr(side, "_count_prompt_tokens", lambda *a, **k: None)
+    monkeypatch.setattr(side, "_post_transcribe", lambda *a, **k: "hello")
+    monkeypatch.setattr(side, "_hears_speech", lambda *a, **k: True)
+    contexts = iter([4096, 65536])
+    monkeypatch.setattr(side, "_read_server_context", lambda *a, **k: next(contexts))
+    resizing, joining = threading.Event(), threading.Event()
+
+    def ready(*args):
+        if len(made) == 2:
+            resizing.set()
+            assert joining.wait(5)
+        return True
+
+    monkeypatch.setattr(side, "_wait_for_server", ready)
+    first = stt_registry.load(model, "mtmd", temporary = True)
+    load = side.load
+
+    def join(*args, **kwargs):
+        joining.set()
+        return load(*args, **kwargs)
+
+    monkeypatch.setattr(side, "load", join)
+    with ThreadPoolExecutor(max_workers = 1) as pool:
+        worker = pool.submit(side.transcribe, b"audio", model, preloaded = True)
+        assert resizing.wait(5)
+        second = stt_registry.load(model, "mtmd", temporary = True)
+        assert worker.result(timeout = 5)["text"] == "hello"
+    first()
+    assert side.loaded_model == model
+    assert side.transcribe(b"audio", model, preloaded = True)["text"] == "hello"
+    if second is not None:
+        second()
+    assert side.loaded_model is None
