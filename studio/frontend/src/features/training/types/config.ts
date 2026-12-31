@@ -193,6 +193,8 @@ export interface TrainingConfigState {
   finetuneAttentionModules: boolean;
   finetuneMLPModules: boolean;
   targetModules: string[];
+  // Picked or imported by the user, not a preset's.
+  targetModulesTyped: boolean;
   maxPositionEmbeddings: number | null;
   trainingGguf: { model: string; file: string; quant: string | null } | null;
   // Repos Unsloth loads in place of the picked one; null = the picked one.

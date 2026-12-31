@@ -3155,13 +3155,15 @@ def test_prepare_grpo_dataset_keeps_qa_context():
         g.build_prompt_dataset(held.remove_columns("context"), g.build_prompt_dataset(train)[1])
 
 
-def test_prepare_grpo_dataset_keeps_boolq_and_race_reading_material():
+def test_prepare_grpo_dataset_keeps_boolq_race_and_multirc_reading_material():
     dataset = pytest.importorskip("datasets").Dataset.from_list
     g = _grpo_module()
     rewards = [{"type": "exact_match"}]
     for source, extra, suffix in (
         ("passage", {}, ""),
         ("article", {"options": ["yes", "no"]}, "\n\nA. yes\nB. no"),
+        ("paragraph", {}, ""),
+        ("paragraph", {"options": ["yes", "no"]}, "\n\nA. yes\nB. no"),
     ):
         rows = dataset(
             [
@@ -3185,6 +3187,14 @@ def test_prepare_grpo_dataset_keeps_boolq_and_race_reading_material():
         ({"passage": "Read.", "context": "Original."}, "Original.\n\nWho?"),
         ({"passage": ["metadata"]}, "Who?"),
         ({"passage": "Read.", "article": "Other."}, "Who?"),
+        ({"paragraph": "Other.", "passage": "Read."}, "Read.\n\nWho?"),
+        ({"paragraph": "Other.", "article": "Read."}, "Read.\n\nWho?"),
+        ({"paragraph": "Other.", "context": "Read."}, "Read.\n\nWho?"),
+        ({"paragraph": "Other.", "passage": ["metadata"]}, "Who?"),
+        (
+            {"paragraph": "Other.", "premise": "Read.", "choice1": "Ann", "choice2": "Bob"},
+            "Read.\n\nWho?\n\nA. Ann\nB. Bob",
+        ),
         ({"article": "Read.", "question": "Read. Who?"}, "Read. Who?"),
     ):
         source = dataset([{"question": "Who?", "answer": "B", **row}])

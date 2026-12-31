@@ -74,7 +74,8 @@ def env(tmp_path, monkeypatch):
             "PATH", str(tmp_path / "cuda" / "bin") + os.pathsep + os.environ.get("PATH", "")
         )
         if bundled is None:
-            monkeypatch.setitem(sys.modules, "triton", None)
+            for name in {"triton", *(m for m in sys.modules if m.startswith("triton."))}:
+                monkeypatch.setitem(sys.modules, name, None)
         else:
             bundled_path = _fake_ptxas(tmp_path / "triton_bin", bundled)
             compiler = types.ModuleType("triton.backends.nvidia.compiler")

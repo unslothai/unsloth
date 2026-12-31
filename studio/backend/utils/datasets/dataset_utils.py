@@ -46,6 +46,7 @@ from .cells import (
     cell_text,
     cell_turns,
     join_question_options,
+    paragraph_needs_options,
     message_list_columns,
     system_column,
     unwrap_message_column,
@@ -113,8 +114,10 @@ def _apply_user_mapping(
             role_groups[canonical].append(col_name)
     message_columns = _mapped_message_columns(dataset, column_roles)
 
+    paragraph = paragraph_needs_options(dataset, column_roles)
+
     def _convert(examples):
-        examples = join_question_options(examples, column_roles)
+        examples = join_question_options(examples, column_roles, paragraph)
         num = len(next(iter(examples.values())))
         conversations = []
         for i in range(num):
@@ -182,8 +185,10 @@ def _apply_template_mapping(
         f"label_map={list(label_mapping.keys())}"
     )
 
+    paragraph = paragraph_needs_options(dataset, column_roles)
+
     def _convert(examples):
-        examples = join_question_options(examples, column_roles)
+        examples = join_question_options(examples, column_roles, paragraph)
         num = len(next(iter(examples.values())))
         conversations = []
         for i in range(num):
@@ -251,8 +256,10 @@ def _apply_user_mapping_alpaca(
         if alpaca_field:
             cols_for[alpaca_field].append(col_name)
 
+    paragraph = paragraph_needs_options(dataset, column_roles)
+
     def _convert(examples):
-        examples = join_question_options(examples, column_roles)
+        examples = join_question_options(examples, column_roles, paragraph)
         num = len(next(iter(examples.values())))
         instructions, inputs, outputs = [], [], []
         for i in range(num):
@@ -508,9 +515,10 @@ def _format_dataset(
                 if custom_mapping:
                     warnings.append(f"Auto-detected column mapping: {custom_mapping}")
                     message_columns = _mapped_message_columns(dataset, custom_mapping)
+                    paragraph = paragraph_needs_options(dataset, custom_mapping)
 
                     def _apply_auto_mapping(examples):
-                        examples = join_question_options(examples, custom_mapping)
+                        examples = join_question_options(examples, custom_mapping, paragraph)
                         conversations = []
                         # SFTTrainer reads these columns first; keep both sides as chat messages.
                         pair = {}

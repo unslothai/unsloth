@@ -1602,6 +1602,7 @@ _DENOISER_WEIGHT_SUFFIXES = (".safetensors", ".bin")
 _DEFAULT_DENOISER_WEIGHTS = frozenset(
     f"diffusion_pytorch_model{suffix}" for suffix in _DENOISER_WEIGHT_SUFFIXES
 )
+_FP16_DENOISER = "diffusion_pytorch_model.fp16.safetensors"
 # A default load (no variant or use_safetensors set) resolves only this sharded index name.
 _SELECTED_DENOISER_INDEX = "diffusion_pytorch_model.safetensors.index.json"
 
@@ -1672,7 +1673,21 @@ def _component_weights_complete(component: Path) -> bool:
             name.lower().endswith(_DENOISER_WEIGHT_SUFFIXES) for name in shards
         )
     # Without an index the loader opens only these default names, never a numbered shard.
-    return any((component / name).is_file() for name in _DEFAULT_DENOISER_WEIGHTS)
+    return any(
+        (component / name).is_file() for name in _DEFAULT_DENOISER_WEIGHTS
+    ) or _loads_from_fp16_files(component)
+
+
+def _loads_from_fp16_files(unet: Path) -> bool:
+    if unet.name != "unet" or not (unet / _FP16_DENOISER).is_file():
+        return False
+    for part in unet.parent.iterdir():
+        if not part.is_dir():
+            continue
+        weights = {f.name for f in part.iterdir() if f.name.endswith(_DENOISER_WEIGHT_SUFFIXES)}
+        if weights and not weights & {_FP16_DENOISER, "model.fp16.safetensors"}:
+            return False
+    return True
 
 
 def snapshot_pipeline_missing_denoiser(snapshot: Optional[Path]) -> bool:
