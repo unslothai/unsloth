@@ -4,6 +4,7 @@
 """Which weight files of a folder that holds several saves a model was loaded from."""
 
 import json
+import math
 import os
 import re
 import shutil
@@ -13,6 +14,7 @@ __all__ = [
     "loaded_weights",
     "names_other_weights",
     "older_zoo_mixes_saves",
+    "trained_since_load",
     "write_plain_index",
 ]
 
@@ -109,6 +111,129 @@ def older_zoo_mixes_saves(model):
     except Exception:
         return False
     return "model.safetensors" in files and any("safetensors" in n for n in others)
+
+
+def _saved_names(model, params):
+    """{name in the checkpoint: live tensor}, as save_pretrained names them."""
+    from unsloth.import_fixes import _revert_weight_conversion_fn
+
+    revert = _revert_weight_conversion_fn()
+    if revert is not None:
+        return revert(model, dict(params))
+    named = {}
+    renames = getattr(model, "_checkpoint_conversion_mapping", None) or {}
+    for name, param in params.items():
+        for new, old in ((v, k) for k, v in renames.items()):
+            name, found = re.subn(new, re.sub(r"\(.*\)", "", old.lstrip("^")), name)
+            if found:
+                break
+        named[name] = param
+    return named
+
+
+class _SavedWeights:
+    def __init__(self, folder, files):
+        self.folder, self.of, self.open = folder, {}, {}
+        for file in files:
+            path = os.path.join(folder, file)
+            if file.endswith(".safetensors"):
+                from safetensors import safe_open
+                self.open[file] = safe_open(path, framework = "pt")
+                names = self.open[file].keys()
+            else:
+                import torch
+                self.open[file] = names = torch.load(
+                    path, map_location = "cpu", weights_only = True, mmap = True
+                )
+            self.of.update(dict.fromkeys(names, file))
+
+    def get(self, name):
+        source = self.open[self.of[name]]
+        return source[name] if isinstance(source, dict) else source.get_slice(name)
+
+
+def _rows_to_compare(shape, whole):
+    """(start, stop) of rows. A large weight is sampled: an optimizer step changes all of a matrix."""
+    rows, width = shape[0], math.prod(shape[1:])
+    if whole or rows * width <= 1 << 21:
+        step = max(1, (1 << 24) // width)
+        return [(at, min(at + step, rows)) for at in range(0, rows, step)]
+    take, parts = max(1, (1 << 15) // width), min(rows, 16)
+    return [(at, min(at + take, rows)) for at in (i * (rows - 1) // parts for i in range(parts))]
+
+
+def _differs(live, name, saved, table):
+    import torch
+
+    if name not in saved.of:
+        return True
+    stored = saved.get(name)
+    shape = tuple(stored.shape if isinstance(stored, torch.Tensor) else stored.get_shape())
+    if shape != tuple(live.shape):
+        return True
+    if not shape:
+        shape, live, stored = (
+            (1,),
+            live[None],
+            [stored[...]] if not isinstance(stored, torch.Tensor) else stored[None],
+        )
+    scale = saved.get(f"{name}_scale")[:] if f"{name}_scale" in saved.of else None
+    for start, stop in _rows_to_compare(shape, table):
+        now, then = live[start:stop], stored[start:stop].to(live.device)
+        if not then.is_floating_point():
+            return True
+        if then.dtype in (torch.float8_e4m3fn, torch.float8_e5m2) and then.dtype != now.dtype:
+            if scale is None or scale.numel() not in (1, shape[0]):
+                return True
+            rows = scale.reshape(-1, 1).to(live.device)
+            then = then.to(now.dtype) * (rows if len(rows) == 1 else rows[start:stop]).to(now.dtype)
+        then = then.to(now.dtype)
+        if torch.equal(now, then):
+            continue
+        # Loading a table clears the row of the padding token.
+        if not table or not ((now == then).all(-1) | (now == 0).all(-1)).all():
+            return True
+    return False
+
+
+def trained_since_load(
+    model,
+    folder,
+    only = None,
+):
+    """True when a trainable weight (of the names `only`) is not the one `folder` holds, or cannot be found there."""
+    import torch
+
+    params = {
+        name: param.detach()
+        for name, param in model.named_parameters()
+        if param.requires_grad
+        and param.is_floating_point()
+        and param.device.type != "meta"
+        and (only is None or name in only)
+    }
+    if not params:
+        return False
+    picked = loaded_weights(model, folder)
+    files = [n for n in (picked[0] if picked else os.listdir(folder)) if _A_SAVE.fullmatch(n)]
+    if not picked and any(n.endswith(".safetensors") for n in files):
+        files = [n for n in files if n.endswith(".safetensors")]
+    if not files:
+        return False
+    try:
+        table = model.get_input_embeddings().weight
+    except Exception:
+        table = None
+    try:
+        with torch.no_grad():
+            saved = _SavedWeights(folder, files)
+            named = _saved_names(model, params)
+            tables = {k for k, v in named.items() if table is not None and v.shape == table.shape}
+            # The small ones first: they are read whole, and training changes them too.
+            order = sorted(named, key = lambda name: named[name].numel())
+            return any(_differs(named[name], name, saved, name in tables) for name in order)
+    except Exception:
+        return True
 
 
 def write_plain_index(folder, index, files, target):

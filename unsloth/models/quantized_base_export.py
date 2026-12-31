@@ -271,7 +271,16 @@ def _unchanged_checkpoint_folder(model, token = None):
                 return None
     except Exception:
         return None
-    return None if _vocab_resized_since_load(model, folder) else folder
+    if _vocab_resized_since_load(model, folder):
+        return None
+    from unsloth._loaded_weights import trained_since_load
+
+    try:  # unsloth_zoo writes the trained layers from the model: only the other weights can be lost
+        from unsloth_zoo.saving_utils import trained_base_weights
+        only = trained_base_weights(model)[2]
+    except ImportError:
+        only = None
+    return None if trained_since_load(model, folder, only) else folder
 
 
 def _zoo_decodes(folder):
