@@ -204,6 +204,8 @@ def trained_since_load(
     """True when a trainable weight (of the names `only`) is not the one `folder` holds, or cannot be found there."""
     import torch
 
+    if not isinstance(model, torch.nn.Module) or not os.path.isdir(folder):
+        return False
     params = {
         name: param.detach()
         for name, param in model.named_parameters()
@@ -225,8 +227,11 @@ def trained_since_load(
     except Exception:
         table = None
     try:
+        saved = _SavedWeights(folder, files)
+    except Exception:
+        return False  # not readable, which the converter reports
+    try:
         with torch.no_grad():
-            saved = _SavedWeights(folder, files)
             named = _saved_names(model, params)
             tables = {k for k, v in named.items() if table is not None and v.shape == table.shape}
             # The small ones first: they are read whole, and training changes them too.
