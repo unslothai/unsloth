@@ -1593,7 +1593,7 @@ class TurnRecord:
         count_tokens: Callable[[list[dict]], int],
         fit: Callable,
         over: bool = True,
-    ) -> Optional[tuple[list[dict], dict]]:
+    ) -> Optional[tuple[list[dict], Optional[dict]]]:
         """Cuts the last long run as a compaction inside it would have, but leaves less of it: the server reads that again."""
         source = source or messages
         asked = _followup_index(messages, source)
@@ -1612,8 +1612,10 @@ class TurnRecord:
         else:
             return None
         request = next((i for i, m in enumerate(source) if m is source_of(messages[at])), None)
-        if request is None or not over and count_tokens(list(messages)) <= prompt_target:
+        if request is None:
             return None
+        if not over and count_tokens(list(messages)) <= prompt_target:
+            return messages, None
         after = messages[last + 1 :]
         system = takewhile(lambda m: m.get("role") in ("system", "developer"), messages)
         answer = next((text for m in messages[last + 1 : end] if (text := _text_of(m)).strip()), "")

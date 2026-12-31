@@ -498,6 +498,17 @@ def test_a_finished_run_leaves_little_to_read_in_a_large_window(chat, monkeypatc
     assert 0 < report["prompt_tokens_after"] - 18000 // 3 - turn_record._RUN_TOKENS < 4096
 
 
+def test_a_run_that_still_fits_is_counted_once(chat, monkeypatch):
+    chat = chat(saved = False)
+    chat.say("Read all files.", calls = 15)
+    counted = []
+    monkeypatch.setattr(
+        chat.backend, "count_chat_tokens", lambda *a, **k: counted.append(1) or _tokens(*a)
+    )
+    _, report = chat.say("Thanks.")
+    assert not report and len(counted) == 1
+
+
 @pytest.mark.parametrize("saved", [True, False])
 def test_a_run_too_large_to_keep_is_not_brought_back(chat, saved):
     chat = chat(saved = saved)
