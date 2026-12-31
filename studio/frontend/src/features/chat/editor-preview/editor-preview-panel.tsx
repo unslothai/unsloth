@@ -245,7 +245,6 @@ export function EditorPreviewPanel({ onClose, threadId, shown = true }: { onClos
       drawing = true;
       try {
         while (latest && !controller.signal.aborted) {
-          // A hidden tab draws one frame a second, and the newest one as soon as it is shown.
           if (!ended && hidden.current && drawn && performance.now() - drawn < 1000) {
             noted = true;
             noteFrame();
@@ -350,7 +349,6 @@ export function EditorPreviewPanel({ onClose, threadId, shown = true }: { onClos
       }
     }).finally(async () => {
       if (controller.signal.aborted) return;
-      // Nothing newer will come: leave the last frame for when the tab is shown.
       if (hidden.current && drawn) {
         ended = true;
         await paint();

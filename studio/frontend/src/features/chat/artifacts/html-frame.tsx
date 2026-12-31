@@ -119,7 +119,7 @@ export function buildArtifactSrcDoc(code: string): string {
 
 let lastEntryId = 0;
 
-/** Keeps the n-th row where a reader scrolled to while rows leave above it. Native anchoring would follow the row that moves. */
+/** Keeps the reader's row in place as rows leave above it; native anchoring would follow the row that moves. */
 class ConsoleList extends Component<{ capped: boolean; children: ReactNode }> {
   private list = createRef<HTMLOListElement>();
   private anchor = { row: 0, scrollTop: 0 };

@@ -52,7 +52,6 @@ function retentionCutoff(): number {
   return days > 0 ? Date.now() - days * DAY_MS : 0;
 }
 
-/** Writes JSON at most once per delay: a page that keeps changing its title sets the whole history each time. */
 function deferredLocalStorage<S>(): PersistStorage<S> & { flush: () => void } {
   const pending = new Map<string, StorageValue<S>>();
   let timer: ReturnType<typeof setTimeout> | null = null;
