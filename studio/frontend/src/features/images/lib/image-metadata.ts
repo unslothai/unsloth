@@ -1644,17 +1644,21 @@ export function parseComfyPrompt(text: string, family?: string | null): Imported
   const { model, tags, missed } = modelPath(sampler);
   if (model !== undefined) out.model = model;
   else missed.push(...Object.values(graph).flatMap((n) => namedLoras(n?.inputs)));
-  for (const other of samplers.slice(1).map(modelPath))
-    missed.push(
-      ...other.missed,
-      ...other.tags
-        .filter((tag) => !tags.some((t) => t.name === tag.name && t.weight === tag.weight))
-        .map((tag) => tag.name),
-    );
+  const twice = new Set<string>();
+  for (const other of samplers.slice(1).map(modelPath)) {
+    missed.push(...other.missed);
+    for (const { name, weight } of other.tags) {
+      const set = tags.filter((t) => t.name === name);
+      if (set.length === 0) missed.push(name);
+      else if (!set.some((t) => t.weight === weight))
+        twice.add(`LoRA ${name} (strength ${weight} for another sampler left out)`);
+    }
+  }
   const why = family ? "add it by hand" : "load its model first";
   const notes = oneWeight ? [] : tags.map((t) => `LoRA ${t.name} (strength ${t.weight}, ${why})`);
   for (const name of new Set(missed))
     if (!tags.some((t) => t.name === name)) notes.push(`LoRA ${name} (${why})`);
+  notes.push(...twice);
   if (oneWeight && tags.length > 0) out.lora_tags = tags;
   if (notes.length > 0) out.parameters_not_applied = notes;
   return out;

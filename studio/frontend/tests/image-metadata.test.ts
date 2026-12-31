@@ -686,6 +686,9 @@ test("a second sampler's other LoRAs, and all of them when the way to the model 
   graph["60"].inputs.model = ["61", 0];
   assert.deepEqual(importLoras(graph).tags, [{ name: "ink.safetensors", weight: 0.65 }]);
   assert.deepEqual(importLoras(graph).notes, ["LoRA detail.safetensors (add it by hand)"]);
+  graph["61"].inputs = { model: ["4", 0], ...INK, strength_model: 1.2 };
+  assert.deepEqual(importLoras(graph).tags, [{ name: "ink.safetensors", weight: 0.65 }]);
+  assert.deepEqual(importLoras(graph).notes, ["LoRA ink.safetensors (strength 1.2 for another sampler left out)"]);
   const merged = withLoras([INK, WASH]);
   merged["21"] = { class_type: "ModelMergeSimple", inputs: { model1: ["4", 0], model2: ["20", 0], ratio: 0.5 } };
   assert.deepEqual(importLoras(merged), {
