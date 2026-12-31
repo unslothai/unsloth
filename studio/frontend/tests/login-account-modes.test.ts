@@ -564,11 +564,26 @@ test("creating an account restricts the legacy full-access hint in peer tabs", (
   assert.equal(handlers.size, 0);
 });
 
+test("a status check forgets Full access for another account, never for the owner", async (t) => {
+  environment(t);
+  const saved = "unsloth_chat_full_access_saved";
+  const api = client();
+  for (const [mode, only] of [["multi", false], ["single", false], ["single", true]] as const) {
+    window.localStorage.setItem(saved, "true");
+    globalThis.fetch = async () =>
+      Response.json({ initialized: true, requires_password_change: false, login_mode: mode, full_access: only });
+    await api.fetchAuthStatus();
+    assert.equal(window.localStorage.getItem(saved), "true", `${mode} ${only}`);
+  }
+  window.localStorage.setItem("unsloth.browser-account.v1", "account:a1:alice");
+  await api.fetchAuthStatus();
+  assert.equal(window.localStorage.getItem(saved), null);
+});
+
 test("a deactivated account keeps the legacy hint restricted in single mode", async (t) => {
   environment(t);
-  window.localStorage.setItem("unsloth_chat_permission_mode", "full");
   const api = client();
-  assert.equal(api.getFullAccessAllowed(), true);
+  assert.equal(api.isOnlyAccount(), true);
   globalThis.fetch = async () =>
     Response.json({
       initialized: true,
@@ -578,17 +593,13 @@ test("a deactivated account keeps the legacy hint restricted in single mode", as
     });
   await api.fetchAuthStatus();
   assert.equal(api.getLoginMode(), "single");
-  assert.equal(api.getFullAccessAllowed(), false);
-  assert.equal(
-    window.localStorage.getItem("unsloth_chat_permission_mode"),
-    "auto",
-  );
+  assert.equal(api.isOnlyAccount(), false);
   assert.equal(window.localStorage.getItem(api.LOGIN_MODE_HINT_KEY), "restricted");
   const reloaded = client();
   assert.equal(reloaded.getLoginMode(), "single");
-  assert.equal(reloaded.getFullAccessAllowed(), false);
+  assert.equal(reloaded.isOnlyAccount(), false);
   api.setLoginMode("single");
-  assert.equal(api.getFullAccessAllowed(), false);
+  assert.equal(api.isOnlyAccount(), false);
   globalThis.fetch = async () =>
     Response.json({
       initialized: true,
@@ -598,12 +609,12 @@ test("a deactivated account keeps the legacy hint restricted in single mode", as
     });
   reloaded.ensureLoginMode();
   await tick();
-  assert.equal(reloaded.getFullAccessAllowed(), true);
+  assert.equal(reloaded.isOnlyAccount(), true);
   await api.fetchAuthStatus();
-  assert.equal(api.getFullAccessAllowed(), true);
+  assert.equal(api.isOnlyAccount(), true);
   assert.equal(window.localStorage.getItem(api.LOGIN_MODE_HINT_KEY), null);
   api.setLoginMode("multi");
-  assert.equal(api.getFullAccessAllowed(), false);
+  assert.equal(api.isOnlyAccount(), false);
 });
 
 test("a deactivated account restricts the legacy hint in peer tabs without changing the login form", (t) => {
@@ -633,7 +644,7 @@ test("a deactivated account restricts the legacy hint in peer tabs without chang
       newValue: "restricted",
     });
   assert.equal(api.getLoginMode(), "single");
-  assert.equal(api.getFullAccessAllowed(), false);
+  assert.equal(api.isOnlyAccount(), false);
   assert.equal(notified, 1);
   unsubscribe();
   assert.equal(handlers.size, 0);

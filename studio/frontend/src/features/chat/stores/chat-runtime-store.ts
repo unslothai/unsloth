@@ -8,8 +8,8 @@ import {
   type InferenceEngineId,
   isManagedEngineId,
 } from "../../../lib/managed-engine.ts";
-import { getFullAccessAllowed } from "@/features/auth/login-client";
 import { AUTH_SESSION_CLEARED_EVENT, AUTH_SESSION_STORED_EVENT } from "@/features/auth/session-events";
+import { isOwnerBrowser } from "@/lib/account-transition";
 import {
   hasChatFullAccess,
   revokeChatFullAccess,
@@ -2002,7 +2002,7 @@ function saveChatFullAccess(threadId: string, on: boolean, explicit = false): vo
 }
 
 function saveGrantedChats(grants: ChatFullAccessGrants): void {
-  if (!getFullAccessAllowed()) return;
+  if (!isOwnerBrowser()) return;
   for (const [runId, grant] of Object.entries(grants)) {
     if (grant.threadId && !runId.startsWith(SAVED_GRANT_PREFIX)) saveChatFullAccess(grant.threadId, true);
   }
@@ -2069,8 +2069,8 @@ function restoreSavedChatFullAccess(threadId: string, saved: unknown, fromRemote
     dropChatGrants(threadId);
     return;
   }
-  // Other accounts or a restricted install: Full access is not available, so the saved copy goes.
-  if (!getFullAccessAllowed()) {
+  // Not the owner: Full access is not available, so the saved copy goes.
+  if (!isOwnerBrowser()) {
     saveChatFullAccess(threadId, false);
     return;
   }
@@ -3076,14 +3076,8 @@ function rememberFullAccess(on: boolean): void {
   }
 }
 
-/** Duplicates LOGIN_MODE_HINT_KEY: login-client must not be read while this module loads. */
-export const FULL_ACCESS_LOGIN_HINT_KEY = "unsloth.auth-login-mode.v1";
-
 export function loadSavedFullAccess(): boolean {
-  return (
-    readStorageValue(CHAT_FULL_ACCESS_SAVED_KEY) === "true" &&
-    readStorageValue(FULL_ACCESS_LOGIN_HINT_KEY) === null
-  );
+  return readStorageValue(CHAT_FULL_ACCESS_SAVED_KEY) === "true" && isOwnerBrowser();
 }
 
 export function loadDefaultPermissionMode(): PermissionMode {

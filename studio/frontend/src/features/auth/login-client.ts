@@ -4,8 +4,9 @@
 import { apiUrl } from "@/lib/api-base";
 import { formatApiErrorBody } from "@/lib/format-fastapi-error";
 import {
+  isOwnerBrowser,
   normalizeAccountUsername,
-  resetFullAccessForMultiUser,
+  resetFullAccess,
 } from "@/lib/account-transition";
 
 export type LoginMode = "single" | "multi";
@@ -15,6 +16,7 @@ export type AuthStatusResponse = {
   requires_password_change: boolean;
   bootstrap_deadline_seconds?: number | null;
   login_mode?: LoginMode;
+  /** Really "no other account exists": the owner has Full access either way. */
   full_access?: boolean;
 };
 export type TokenResponse = {
@@ -66,17 +68,15 @@ function onLoginModeStorage(event: StorageEvent): void {
   if (event.newValue === "multi") setLoginMode("multi");
   else if (event.newValue === "restricted") setLoginMode(loginMode, false);
 }
-let fullAccessAllowed: boolean = authHint() === null;
-export const getFullAccessAllowed = (): boolean => fullAccessAllowed;
-export function setLoginMode(mode: LoginMode, fullAccess?: boolean): void {
+let onlyAccount: boolean = authHint() === null;
+export const isOnlyAccount = (): boolean => onlyAccount;
+export function setLoginMode(mode: LoginMode, only?: boolean): void {
   const firstAnswer = !statusKnown;
   statusKnown = true;
-  const allowed = fullAccess ?? (mode === "multi" ? false : fullAccessAllowed);
+  const alone = only ?? (mode === "multi" ? false : onlyAccount);
   if (typeof window !== "undefined") {
-    if (mode === "multi" || !allowed) {
-      resetFullAccessForMultiUser(window.localStorage);
-    }
-    const hint = mode === "multi" ? "multi" : allowed ? null : "restricted";
+    if (!isOwnerBrowser(window.localStorage)) resetFullAccess(window.localStorage);
+    const hint = mode === "multi" ? "multi" : alone ? null : "restricted";
     const stored = window.localStorage.getItem(LOGIN_MODE_HINT_KEY);
     if (hint === null) {
       if (stored !== null) window.localStorage.removeItem(LOGIN_MODE_HINT_KEY);
@@ -85,9 +85,9 @@ export function setLoginMode(mode: LoginMode, fullAccess?: boolean): void {
     }
   }
   const changed =
-    firstAnswer || loginMode !== mode || fullAccessAllowed !== allowed;
+    firstAnswer || loginMode !== mode || onlyAccount !== alone;
   loginMode = mode;
-  fullAccessAllowed = allowed;
+  onlyAccount = alone;
   if (changed) listeners.forEach((listener) => listener());
 }
 export async function fetchAuthStatus(): Promise<AuthStatusResponse> {
@@ -106,7 +106,7 @@ export async function fetchAuthStatus(): Promise<AuthStatusResponse> {
   }
 }
 export function ensureLoginMode(): void {
-  if (!statusKnown && (loginMode === "multi" || !fullAccessAllowed))
+  if (!statusKnown && (loginMode === "multi" || !onlyAccount))
     void fetchAuthStatus().catch(() => undefined);
 }
 

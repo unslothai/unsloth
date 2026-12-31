@@ -159,12 +159,12 @@ test("leaving Full access, by a pick or by Deep Research, starts the next launch
   );
 });
 
-test("an install that turns multi-user forgets the saved Full access", async () => {
-  const { resetFullAccessForMultiUser } = await import(
+test("resetting Full access forgets the saved one", async () => {
+  const { resetFullAccess } = await import(
     "../src/lib/account-transition.ts"
   );
   browser.store.set(FULL_KEY, "true");
-  resetFullAccessForMultiUser(globalThis.localStorage);
+  resetFullAccess(globalThis.localStorage);
   assert.equal(browser.store.get(FULL_KEY), undefined);
 });
 
@@ -188,22 +188,14 @@ test("a Settings pick while a chat's settings are still loading is the default o
   assert.equal(state().permissionMode, "ask", "and so does a new chat");
 });
 
-test("the store's copy of the login hint key matches login-client's", async () => {
-  const { LOGIN_MODE_HINT_KEY } = await import(
-    "../src/features/auth/login-client.ts"
-  );
-  const { FULL_ACCESS_LOGIN_HINT_KEY } = (await load("hint-key")).module;
-  assert.equal(FULL_ACCESS_LOGIN_HINT_KEY, LOGIN_MODE_HINT_KEY);
-});
-
-test("a restricted or multi-user hint keeps a saved Full access from being restored", async () => {
+test("a restart restores a saved Full access for the owner alone, however many accounts there are", async () => {
   browser.store.set(MODE_KEY, "ask");
   browser.store.set(FULL_KEY, "true");
-  browser.store.set("unsloth.auth-login-mode.v1", "restricted");
-  const state = await load("restricted-restart");
-  assert.equal(state().permissionMode, "ask");
-  browser.store.delete("unsloth.auth-login-mode.v1");
-  browser.store.delete(FULL_KEY);
+  browser.store.set("unsloth.auth-login-mode.v1", "multi");
+  assert.equal((await load("owner-restart"))().permissionMode, "full");
+  browser.store.set("unsloth.browser-account.v1", "account:a1:alice");
+  assert.equal((await load("managed-restart"))().permissionMode, "ask");
+  for (const key of ["unsloth.auth-login-mode.v1", "unsloth.browser-account.v1", FULL_KEY]) browser.store.delete(key);
 });
 
 test("Reset preferences forgets a saved Full access and its banner choice", async () => {

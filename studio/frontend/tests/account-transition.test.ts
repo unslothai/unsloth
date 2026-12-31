@@ -16,7 +16,7 @@ import {
   browserAccountMarker,
   installAccountTransitionListener,
   normalizeAccountUsername,
-  resetFullAccessForMultiUser,
+  resetFullAccess,
   transitionBrowserAccount,
 } from "../src/lib/account-transition.ts";
 import { RUNTIME_REPAIR_KEY } from "../src/hooks/runtime-repair-history.ts";
@@ -477,13 +477,13 @@ test("a marker carries the account id and the normalized name", () => {
   );
 });
 
-test("multi-user policy resets full while preserving other permission modes", () => {
+test("resetting Full access preserves the other permission modes", () => {
   const b = browserWith({ unsloth_chat_permission_mode: "full" });
-  resetFullAccessForMultiUser(b.browser.localStorage);
+  resetFullAccess(b.browser.localStorage);
   assert.equal(b.data.get("unsloth_chat_permission_mode"), "auto");
   for (const mode of ["ask", "auto", "off"]) {
     b.data.set("unsloth_chat_permission_mode", mode);
-    resetFullAccessForMultiUser(b.browser.localStorage);
+    resetFullAccess(b.browser.localStorage);
     assert.equal(b.data.get("unsloth_chat_permission_mode"), mode);
   }
 });
