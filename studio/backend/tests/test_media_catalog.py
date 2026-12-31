@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import sys
+import types
 
 import pytest
 from fastapi import FastAPI
@@ -294,6 +295,11 @@ def test_every_listed_model_passes_the_check_of_its_load(selectable, monkeypatch
     monkeypatch.setattr(diffusion_families, "family_pipeline_available", lambda _fam: True)
     monkeypatch.setattr(diffusion, "assert_pipeline_class_available", lambda *_a, **_k: None)
     monkeypatch.setattr(video, "_assert_diffusers_has", lambda _fam: None)
+    monkeypatch.setattr(
+        video,
+        "resolve_diffusion_device_target",
+        lambda **_k: types.SimpleNamespace(device = "cuda"),
+    )
     monkeypatch.setattr(torch_free, "_torch_spec", lambda: object() if torch_installed else None)
     if not torch_installed:
         monkeypatch.setitem(sys.modules, "torch", None)
