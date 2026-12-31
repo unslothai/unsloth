@@ -88,8 +88,11 @@ class _Kept:
         return len(items) == len(self.whole) and self.prints == tp_replica._prints(frozen, device)
 
 
-def drop_kept(model):
+def drop_kept(model, forget = False):
     from ._decode_graphs import release
+    if forget:  # also the sizes training was seen to have room for
+        for block in _blocks(model):
+            block.__dict__.pop(tp_replica._SEEN, None)
     if [block for block in _blocks(model) if block.__dict__.pop(_KEPT, None) is not None]:
         release(model)  # its graphs read the tables that go with them
 
@@ -321,7 +324,10 @@ def _alone(model, blocks, prior, args, kwargs):
         out = out if code == _OK else None
         error = None  # its traceback keeps the failed call's memory
         if code == _OK:
-            prints = _keeps(blocks[0], items, fresh, swaps, out, device)
+            with contextlib.suppress(
+                Exception
+            ):  # the other ranks have voted and go on: keep nothing
+                prints = _keeps(blocks[0], items, fresh, swaps, out, device)
     finally:
         _put_back(model, blocks, swaps, device, displaced, prints)
     if code == _OK:

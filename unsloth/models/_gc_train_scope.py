@@ -122,6 +122,9 @@ def drop_whole_weights(trainer):
     replica, model = sys.modules.get("unsloth.models.tp_replica"), getattr(trainer, "model", None)
     if replica is not None and model is not None:
         replica.drop_kept(model)
+    rollout = sys.modules.get("unsloth.models.ep_rollout")
+    if rollout is not None and model is not None:
+        rollout.drop_kept(model, forget = True)
 
 
 def patch_trainer_train_gc_scope(trainer_class):

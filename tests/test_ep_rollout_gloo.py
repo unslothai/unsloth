@@ -255,7 +255,7 @@ def _case_state_of_the_moment(rank, world, inference):
 
 
 def _case_kept_experts(rank, world, event):
-    s = _Setup(rank, world)
+    s = _Setup(rank, world, ep = 2 if world > 2 else None)
     from unsloth.models import _decode_graphs
 
     s.replica._keeps_whole = lambda *a: True  # the memory rule needs a card
@@ -303,6 +303,8 @@ def _case_kept_experts(rank, world, event):
                         whole[names[id(p)]].mul_(0.5)
             elif event == "raises" and rank == 1:
                 s.epn._join_shards, join = None, s.epn._join_shards
+            elif event == "checksum" and rank == 1:
+                prints, s.replica._prints = s.replica._prints, None
             elif event == "export":
                 s.rollout.drop_kept(s.model)
         want = s.generate(s.ref)
@@ -312,6 +314,8 @@ def _case_kept_experts(rank, world, event):
             errors.append(f"{type(exc).__name__}: {exc}")
         if event == "raises" and rank == 1 and step == 3:
             s.epn._join_shards = join
+        if event == "checksum" and rank == 1 and step == 3:
+            s.replica._prints = prints
         with torch.no_grad():
             s.model(input_ids = s.prompt[:, :3])
             trains.append(tables())
@@ -331,6 +335,33 @@ def _case_kept_experts(rank, world, event):
         released = released,
         equal = equal,
     )
+
+
+def _case_training_ends(rank, world):
+    s = _Setup(rank, world)
+    import types
+
+    from unsloth.models import _decode_graphs, _gc_train_scope
+
+    s.replica._keeps_whole = lambda *a: True
+    first, left = s.blocks[0].__dict__, []
+
+    class Trainer:
+        model = s.model
+
+        def train(self):
+            with _decode_graphs.rl_generation():
+                for _ in range(2):
+                    s.generate()
+            left.append(s.rollout._KEPT in first)
+
+    _gc_train_scope.patch_trainer_train_gc_scope(Trainer)
+    Trainer().train()
+    left.append(s.rollout._KEPT in first or s.replica._SEEN in first)
+    Trainer.train.__wrapped__(Trainer())
+    _gc_train_scope.drop_whole_weights(types.SimpleNamespace(model = s.model))  # an evaluation step
+    left.append(s.rollout._KEPT in first or s.replica._SEEN in first)
+    return s.report(left = left, same = torch.equal(s.generate(), s.generate(s.ref)))
 
 
 def _worker(rank, world, tmp, case, kwargs):
@@ -409,9 +440,10 @@ def test_each_generation_reads_the_experts_of_the_moment(inference):
         assert len(r["equal"]) >= 3 and all(r["equal"]), r
 
 
-@pytest.mark.parametrize("event", [None, "lost", "written", "export", "raises"])
-def test_the_next_rollout_uses_the_experts_of_the_last_one(event):
-    for r in _spawn("_case_kept_experts", event = event):
+@pytest.mark.parametrize("world", [2, 4])
+@pytest.mark.parametrize("event", [None, "lost", "written", "export", "raises", "checksum"])
+def test_the_next_rollout_uses_the_experts_of_the_last_one(event, world):
+    for r in _spawn("_case_kept_experts", world = world, event = event):
         assert r["tables"] > 0 and r["trains"], r
         assert len(r["equal"]) >= 4 and all(r["equal"]), r
         if event is None:
@@ -427,7 +459,12 @@ def test_the_next_rollout_uses_the_experts_of_the_last_one(event):
             assert r["stats"]["whole"] == 4, r
         else:
             assert r["same"] == [True] * 5 and not r["errors"], r
-            assert r["stats"] == {"whole": 5, "split": 0, "kept": 2}, r
+            # A rank whose checksum fails has nothing to use again in the next rollout either.
+            assert r["stats"] == {
+                "whole": 5,
+                "split": 0,
+                "kept": 1 if event == "checksum" else 2,
+            }, r
             assert 3 in r["released"], r  # graphs that read the old tables are gone
 
 
@@ -449,3 +486,22 @@ def test_the_experts_are_counted_by_their_whole_size(monkeypatch):
     assert ep_rollout._keeps(block, items, [], swaps, out, device) is None and not found
     monkeypatch.setattr(_decode_graphs, "rl_generating", lambda: True)
     assert ep_rollout._keeps(block, items, [], swaps, out, device) is None and found == [64]
+
+
+def test_an_evaluation_and_the_end_of_training_free_the_kept_experts():
+    for r in _spawn("_case_training_ends"):
+        assert r["left"] == [True, False, True, False] and r["same"], r
+
+
+def test_trained_4bit_experts_are_never_used_again():
+    import types
+
+    from unsloth.models import ep_native, ep_rollout, tp_replica
+
+    param = torch.nn.Parameter(torch.zeros(8))
+    owner = types.SimpleNamespace(_parameters = {"weight": torch.nn.Parameter(torch.zeros(16))})
+    items, device = [(param, [(owner, "weight")])], torch.device("cpu")
+    for layout, usable in (((0, 1, 1, 2, 2, 2), True), (("4bit", 2, 2), False)):
+        setattr(param, ep_native._EP, layout)
+        kept = ep_rollout._Kept([(owner, "weight", param)], tp_replica._prints([], device), [])
+        assert kept.holds(items, [param], device) is usable
