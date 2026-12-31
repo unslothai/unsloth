@@ -433,7 +433,8 @@ def test_a_plain_fp8_file_that_outgrows_the_ram_is_refused_with_both_numbers(
 @pytest.mark.parametrize("name", ["ideogram-4.6-dev-fp8.safetensors", "ideogram-4.6-dev-Q4_K.gguf"])
 def test_ideogram_4_6_files_name_the_repo_to_pick_and_not_each_other(name):
     with pytest.raises(
-        ValueError, match = "select the pipeline repo .ideogram-ai/Ideogram-4.6-dev"
+        ValueError,
+        match = "Pick the full repository instead, for example ideogram-ai/Ideogram-4.6-dev",
     ) as exc:
         d.DiffusionBackend().validate_load_request("someone/Ideogram-4.6-files", gguf_filename = name)
     assert "or a GGUF" not in str(exc.value) and "load its .safetensors" not in str(exc.value)

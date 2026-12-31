@@ -62027,21 +62027,69 @@ def _record_image_sources(request: DiffusionGenerateRequest) -> Optional[dict]:
     )
 
 
-def _snapback_edit(
-    request: DiffusionGenerateRequest, result: dict, image: Any
-) -> tuple[Any, dict[str, bool]]:
-    if not request.snapback or result.get("workflow") != "edit" or not request.init_image:
-        return image, {}
-    from core.inference import image_snapback
+def _picture_before_marks(request: DiffusionGenerateRequest, size: tuple[int, int]) -> Any:
+    """`size`: the marked picture's, which the image viewer makes smaller than a very large original."""
+    import base64
+
+    from PIL import Image
+
+    from core.inference import image_gallery, image_snapback
     from core.inference.diffusion import decode_b64_image
     from core.inference.image_color import condition_srgb
 
+    path = (
+        image_gallery.owned_image_path(request.source_image_id) if request.source_image_id else None
+    )
+    data = base64.b64encode(path.read_bytes()).decode() if path else request.source_image
+    if not data:
+        return None
+    clean = decode_b64_image(data, mode = "RGBA", max_side = 65_535, max_pixels = 120_000_000)
+    if clean.width > size[0] and image_snapback.same_shape(clean.size, size):
+        clean = clean.resize(size, Image.LANCZOS)
+    return condition_srgb(clean, in_place = True)
+
+
+def _snapback_edit(
+    request: DiffusionGenerateRequest, result: dict, image: Any
+) -> tuple[Any, dict[str, bool]]:
+    clean = None
+    if request.init_has_marks and request.init_image:
+        from core.inference import image_snapback
+        from core.inference.diffusion import decode_b64_image
+        try:
+            marked = decode_b64_image(request.init_image, mode = "RGB")
+            clean = _picture_before_marks(request, marked.size)
+            if clean is not None:
+                image = image_snapback.without_marks(image, marked, clean)
+                clean = image_snapback.on_white(clean)
+        except Exception as exc:  # noqa: BLE001 -- the finished edit is worth more than the clean-up
+            logger.warning("images.marks: left as drawn (%s)", exc)
+            clean = None
+    by_default = request.snapback is None and result.get("restores_unchanged_areas")
+    if not (request.snapback or by_default):
+        return image, {}
+    if result.get("workflow") != "edit" or not request.init_image:
+        return image, {}
+    from core.inference import image_snapback
+    from core.inference.diffusion import decode_b64_image
+    from core.inference.diffusion_ideogram4_6 import enlarge_small_reference
+    from core.inference.image_color import condition_srgb
+
     try:
-        source = condition_srgb(decode_b64_image(request.init_image, mode = "RGB"), in_place = True)
+        source = clean or condition_srgb(
+            decode_b64_image(request.init_image, mode = "RGB"), in_place = True
+        )
+        if by_default and source.size != image.size:
+            source = enlarge_small_reference(source)
+            # Any other size was asked for its redrawn detail, which an enlarged source lacks.
+            if source.size != image.size:
+                return image, {}
         restored = image_snapback.apply(image, source)
     except Exception as exc:  # noqa: BLE001 -- the finished edit is worth more than the clean-up
         logger.warning("images.snapback: skipped (%s)", exc)
-        return image, {"snapback": False}
+        return image, {} if by_default else {"snapback": False}
+    if by_default and restored is image:
+        return image, {}
     return restored, {"snapback": restored is not image}
 
 
@@ -62156,6 +62204,8 @@ async def _generate_diffusion_image_run(
         items = []
         for index in indices:
             image, snapped = _snapback_edit(request, result, result["images"][index])
+            if captured is not None:
+                captured.append(image)
             seed = (
                 per_image_seeds[index]
                 if per_image_seeds and index < len(per_image_seeds)
@@ -62544,9 +62594,6 @@ async def _generate_diffusion_image_run(
             raise
 
     generation_seconds = time.perf_counter() - generation_started
-    # After the Detailer, so an X/Y cell matches what the gallery keeps.
-    if captured is not None:
-        captured.extend(result["images"])
     saved = {} if early is None else early.records
     left = [index for index in range(len(result["images"])) if index not in saved]
     if saved:

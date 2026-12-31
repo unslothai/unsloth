@@ -1232,6 +1232,31 @@ def mark_source_precision(module: Any, precision: str) -> Any:
     return module
 
 
+def _bnb_precision(module: Any) -> Optional[str]:
+    for flag, label in (("is_loaded_in_4bit", "bnb-4bit"), ("is_loaded_in_8bit", "bnb-8bit")):
+        if getattr(module, flag, False) is True:
+            return label
+    return None
+
+
+def stored_text_encoder_precision(pipe: Any) -> Optional[str]:
+    """As stored_transformer_precision, for the largest text encoder that is pre-quantized."""
+    names = ("text_encoder_3", "text_encoder_2", "text_encoder")
+    found = (_bnb_precision(getattr(pipe, name, None)) for name in names)
+    return next((label for label in found if label), None)
+
+
+def stored_transformer_precision(pipe: Any) -> Optional[str]:
+    """The precision a pre-quantized checkpoint was published in; its compute dtype does not say."""
+    for _, module in denoiser_modules(pipe):
+        if label := _bnb_precision(module):
+            return label
+        marked = getattr(module, SOURCE_PRECISION_ATTR, None)
+        if isinstance(marked, str):
+            return marked
+    return None
+
+
 _NARROW_STORED_DTYPES: dict[str, str] = {
     "F8_E4M3": "fp8",
     "F8_E5M2": "fp8",
