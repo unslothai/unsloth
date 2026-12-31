@@ -1029,14 +1029,14 @@ def test_bad_run_params_are_a_422(monkeypatch, bad):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
-    from auth.authentication import get_current_subject
+    from auth.authentication import get_current_credential
 
     def no_backend():
         raise AssertionError("validation must refuse before the route runs")
 
     monkeypatch.setattr(benchmark_routes, "get_benchmark_backend", no_backend)
     app = FastAPI()
-    app.dependency_overrides[get_current_subject] = lambda: "unsloth"
+    app.dependency_overrides[get_current_credential] = lambda: ("unsloth", "generation")
     app.include_router(benchmark_routes.router, prefix = "/api/benchmark")
     res = TestClient(app).post(
         "/api/benchmark/run", json = {"checkpoint_path": "m.gguf", "task": "arc_easy", **bad}
