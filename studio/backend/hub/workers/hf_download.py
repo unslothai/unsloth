@@ -853,11 +853,31 @@ def _verify_completed_download(
     sys.exit(1)
 
 
+def _link_stored_files(
+    repo_type: str, repo_id: str, files: list, commit: str | None, hf_token: str | None, root: Path
+) -> list[Path]:
+    from huggingface_hub import get_hf_file_metadata, hf_hub_url
+    from hub.utils.common_store import link_stored_files
+    return link_stored_files(
+        repo_type,
+        repo_id,
+        files,
+        root,
+        head = lambda name: _metadata_read(
+            get_hf_file_metadata,
+            hf_token,
+            hf_hub_url(repo_id, name, repo_type = repo_type, revision = commit),
+        ),
+        protected = _protected_blob_hashes(),
+    )
+
+
 def _preflight_disk_space(
     repo_type: str,
     repo_id: str,
     expected_files: list,
     commit_hash: str | None = None,
+    hf_token: str | None = None,
 ) -> None:
     """Fail-open: if size or free space cannot be determined, never block the download."""
     from hub.utils import download_reservations
@@ -876,6 +896,9 @@ def _preflight_disk_space(
         root = hf_cache_root(create = True)
         if root is None:
             return
+        linked = _link_stored_files(
+            repo_type, repo_id, expected_files, commit_hash, hf_token, Path(root)
+        )
 
         def still_needed() -> int:
             sizes, unhashed_bytes, have = download_reservations.pending_bytes(
@@ -908,6 +931,9 @@ def _preflight_disk_space(
             if reserved
             else ""
         )
+        if linked:
+            from hub.utils.common_store import unlink_stored_files
+            unlink_stored_files(linked, Path(root))
         print(
             f"Not enough disk space to download {repo_id}: need about "
             f"{remaining / 1e9:.1f} GB free in {root}, but only "
@@ -1162,7 +1188,7 @@ def _download_snapshot(
     to_download = _reuse_unchanged_files(
         "model", repo_id, getattr(info, "sha", None), expected_files, hf_token
     )
-    _preflight_disk_space("model", repo_id, to_download, commit)
+    _preflight_disk_space("model", repo_id, to_download, commit, hf_token)
 
     def verify(snapshot_path: str) -> None:
         if info is None:
@@ -1439,7 +1465,7 @@ def _download_gguf_variant(
         if metadata_unavailable
         else _reuse_unchanged_files("model", repo_id, commit, expected_files, hf_token)
     )
-    _preflight_disk_space("model", repo_id, to_download, commit)
+    _preflight_disk_space("model", repo_id, to_download, commit, hf_token)
     from hub.utils.mlx_variants import is_precision_folder
 
     snapshot_path = _pinned_snapshot_download(
@@ -1545,7 +1571,7 @@ def _download_scoped_snapshot(
     to_download = _reuse_unchanged_files(
         "model", repo_id, getattr(info, "sha", None), expected_files, hf_token
     )
-    _preflight_disk_space("model", repo_id, to_download, commit)
+    _preflight_disk_space("model", repo_id, to_download, commit, hf_token)
 
     def verify(snapshot_path: str) -> None:
         if info is None:
@@ -1625,7 +1651,7 @@ def _download_dataset(
             file = sys.stderr,
         )
     to_download = _reuse_unchanged_files("dataset", repo_id, commit_hash, expected_files, hf_token)
-    _preflight_disk_space("dataset", repo_id, to_download, commit_hash)
+    _preflight_disk_space("dataset", repo_id, to_download, commit_hash, hf_token)
     download_kwargs = {
         "repo_id": repo_id,
         "token": _hf_token_arg(hf_token),
