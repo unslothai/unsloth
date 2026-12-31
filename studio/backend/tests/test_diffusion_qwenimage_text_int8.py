@@ -324,30 +324,38 @@ def test_local_prequant_cache_key_follows_the_switch(monkeypatch):
 def _ram_check(model, monkeypatch, free_mib):
     import core.inference.diffusion_memory as dm
 
-    monkeypatch.setattr(dm, "host_ram_short_of_mib", lambda need: free_mib if need > free_mib else None)
+    monkeypatch.setattr(
+        dm, "host_ram_short_of_mib", lambda need: free_mib if need > free_mib else None
+    )
     baked = list(exclude_tokens_for_scheme(TQ_INT8, "qwen-image", baked = True))
-    tq.raise_if_no_ram_for_runtime_quant(model, TQ_INT8, "qwen-image", baked)
+    return tq.modulation_stays_in_file(model, TQ_INT8, "qwen-image", baked)
 
 
-def test_no_8_bit_copies_without_the_ram_for_them(monkeypatch):
+def test_short_ram_keeps_the_modulation_in_the_file_and_then_ends_the_load(monkeypatch):
     torch = pytest.importorskip("torch")
     pytest.importorskip("torchao")
     monkeypatch.setattr(tq, "_RUNTIME_QUANT_RESERVE_MIB", 100)
     model = _tiny_qwen_like(torch)
+    was = {n: module.weight for n, module in model.named_modules() if hasattr(module, "weight")}
     baked = list(exclude_tokens_for_scheme(TQ_INT8, "qwen-image", baked = True))
-    was = {name: module.weight for name, module in model.named_modules() if hasattr(module, "weight")}
-    copies = [m.weight for _n, m in tq._runtime_leftovers(model, TQ_INT8, "qwen-image", baked, 512)[1]]
-    need = sum(w.numel() for w in copies) >> 20  # one byte per weight
-    assert need >= 3
+    text, modulation = tq._runtime_quant_copies_mib(model, TQ_INT8, "qwen-image", baked)
+    assert text >= 3 and modulation >= 3
+    assert _ram_check(model, monkeypatch, 100 + text + modulation) is False
+    assert _ram_check(model, monkeypatch, 100 + text + modulation - 1) is True
+    assert _ram_check(model, monkeypatch, 100 + text) is True
     with pytest.raises(MemoryError, match = "GB of free system memory and .* GGUF"):
-        _ram_check(model, monkeypatch, 100 + need - 1)
+        _ram_check(model, monkeypatch, 100 + text - 1)
+    # Without the table of modulation rows these layers would be read in every step.
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_ADALN_PRECOMPUTE", "0")
+    with pytest.raises(MemoryError):
+        _ram_check(model, monkeypatch, 100 + text)
     assert all(model.get_submodule(name).weight is weight for name, weight in was.items())
-    _ram_check(model, monkeypatch, 4096)
 
 
 def test_the_ram_check_counts_what_stays_in_ram_only(monkeypatch):
     torch = pytest.importorskip("torch")
     pytest.importorskip("torchao")
-    _ram_check(_tiny_qwen_like(torch).to("meta"), monkeypatch, 1)  # stands for layers on the card
+    on_card = _tiny_qwen_like(torch).to("meta")  # stands for layers on the card
+    assert _ram_check(on_card, monkeypatch, 1) is False
     with tq.int8_text_stream_scope(False):
-        _ram_check(_tiny_qwen_like(torch), monkeypatch, 1)  # the layers stay 16 bit, in their file
+        assert _ram_check(_tiny_qwen_like(torch), monkeypatch, 1) is False  # stay 16 bit, in the file

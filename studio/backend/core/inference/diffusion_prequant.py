@@ -2664,11 +2664,13 @@ def load_prequantized_transformer(
             apply_zero_row_guard,
             quantize_runtime_leftovers,
             quantize_streamed_weight_only,
-            raise_if_no_ram_for_runtime_quant,
+            modulation_stays_in_file,
+            MODULATION_IN_FILE_ATTR,
         )
 
+        in_file = False
         try:
-            raise_if_no_ram_for_runtime_quant(
+            in_file = modulation_stays_in_file(
                 transformer,
                 scheme,
                 metadata.get("family") or family,
@@ -2693,14 +2695,21 @@ def load_prequantized_transformer(
         except Exception as exc:  # noqa: BLE001 - optimisation only
             raise_if_load_stopped()
             _warn(logger, f"{scheme}:runtime leftovers", exc)
-        quantize_streamed_weight_only(
-            transformer,
-            scheme,
-            metadata.get("family") or family,
-            min_features = int(metadata.get("min_features") or min_features or 512),
-            device = device,
-            logger = logger,
-        )
+        if in_file:
+            setattr(transformer, MODULATION_IN_FILE_ATTR, True)
+            if logger is not None:
+                logger.info(
+                    "diffusion.prequant: the modulation layers stay in the file, RAM is short"
+                )
+        else:
+            quantize_streamed_weight_only(
+                transformer,
+                scheme,
+                metadata.get("family") or family,
+                min_features = int(metadata.get("min_features") or min_features or 512),
+                device = device,
+                logger = logger,
+            )
 
         apply_small_m_padding(transformer, scheme, metadata.get("family"), logger = logger)
         apply_zero_row_guard(transformer, scheme, metadata.get("family"), logger = logger)

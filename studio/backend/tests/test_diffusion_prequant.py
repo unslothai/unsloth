@@ -2854,7 +2854,7 @@ def test_too_little_ram_for_the_top_up_ends_the_load_and_not_the_server(monkeypa
     def boom(*a, **k):
         raise AssertionError("made the 8-bit copies")
 
-    monkeypatch.setattr(tq, "raise_if_no_ram_for_runtime_quant", short)
+    monkeypatch.setattr(tq, "modulation_stays_in_file", short)
     monkeypatch.setattr(tq, "quantize_runtime_leftovers", boom)
     assert _load(monkeypatch, tmp_path, _qwen_int8_ckpt(), scheme = "int8") is None
     assert "14.2 GB are free" in pq.last_prequant_failure()

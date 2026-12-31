@@ -3104,7 +3104,7 @@ _RUNTIME_QUANT_RESERVE_MIB = 4096
 
 def runtime_quant_ram_mib(family: Optional[str]) -> int:
     """Free RAM a load of the family's hosted INT8 file needs when the card does not hold the denoiser, 0 if unknown."""
-    if not int8_text_stream_enabled() or int8_modulation_mode() == "off":
+    if not int8_text_stream_enabled():
         return 0
     copies = _profile_table("int8_ram_copies_mib").get(str(family or "").strip().lower(), 0)
     return copies + _RUNTIME_QUANT_RESERVE_MIB if copies else 0
@@ -3117,40 +3117,58 @@ def _runtime_quant_copies_mib(
     baked_excludes: Any,
     min_features: int = DEFAULT_MIN_LINEAR_FEATURES,
     device: str = "cpu",
-) -> int:
+) -> tuple[int, int]:
+    """MiB of the 8-bit copies of (the layers used in every step, the modulation layers)."""
+
+    def _mib(names: Any) -> int:
+        weights = [transformer.get_submodule(name).weight for name in names]
+        return sum(w.numel() for w in weights if w.device.type == device) >> 20
+
     leftovers = _runtime_leftovers(transformer, scheme, family, baked_excludes, min_features)[1]
-    names = {name for name, _module in leftovers}
     layout = streamed_weight_only_layout(scheme, family)
-    if layout:
-        streamed = tuple(layout["weight_only_name_tokens"])
-        names.update(_modulation_fqns(transformer, streamed, min_features, quantized = False))
-    weights = [transformer.get_submodule(name).weight for name in names]
-    return sum(w.numel() for w in weights if w.device.type == device) >> 20
+    modulation = (
+        _modulation_fqns(
+            transformer, tuple(layout["weight_only_name_tokens"]), min_features, quantized = False
+        )
+        if layout
+        else ()
+    )
+    return _mib(name for name, _module in leftovers), _mib(modulation)
 
 
-def raise_if_no_ram_for_runtime_quant(
+# Set on a denoiser whose modulation layers stay 16 bit in the file: read once per picture, never copied to RAM.
+MODULATION_IN_FILE_ATTR = "_unsloth_modulation_in_file"
+
+
+def modulation_stays_in_file(
     transformer: Any,
     scheme: str,
     family: Optional[str],
     baked_excludes: Any,
     *,
     min_features: int = DEFAULT_MIN_LINEAR_FEATURES,
-) -> None:
-    """MemoryError before the layers a file keeps in 16 bit become 8-bit copies in RAM.
+) -> bool:
+    """Whether the free RAM holds the 8-bit copies of the other layers only. MemoryError when it holds not even those.
 
-    Until then they are clean pages of the file, which cost nothing."""
+    Until they are converted, all of them are clean pages of the file, which cost nothing."""
+    from .diffusion_adaln_precompute import MODE_OFF, mode
     from .diffusion_memory import host_ram_short_of_mib
 
-    need = _runtime_quant_copies_mib(transformer, scheme, family, baked_excludes, min_features)
-    if not need:
-        return
-    need += _RUNTIME_QUANT_RESERVE_MIB
-    free = host_ram_short_of_mib(need)
-    if free is not None:
-        raise MemoryError(
-            f"it needs {need / 1024:.1f} GB of free system memory and {free / 1024:.1f} GB are free; a GGUF build of "
-            "the model needs less"
-        )
+    copies, modulation = _runtime_quant_copies_mib(
+        transformer, scheme, family, baked_excludes, min_features
+    )
+    need = copies + modulation
+    if not need or host_ram_short_of_mib(need + _RUNTIME_QUANT_RESERVE_MIB) is None:
+        return False
+    if modulation and mode() != MODE_OFF:
+        need = copies
+    free = host_ram_short_of_mib(need + _RUNTIME_QUANT_RESERVE_MIB)
+    if free is None:
+        return True
+    raise MemoryError(
+        f"it needs {(need + _RUNTIME_QUANT_RESERVE_MIB) / 1024:.1f} GB of free system memory and {free / 1024:.1f} GB "
+        "are free; a GGUF build of the model needs less"
+    )
 
 
 def quantize_runtime_leftovers(
