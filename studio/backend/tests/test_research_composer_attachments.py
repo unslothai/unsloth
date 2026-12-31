@@ -111,6 +111,7 @@ def _run(
     finish: str = "stop",
     inline_pastes: list[str] | None = None,
     max_steps: int = 2,
+    decision: str = "not json",
 ):
     from core import research_runs as worker
 
@@ -153,6 +154,8 @@ def _run(
             refuse(phase, messages)
         if phase == "planning":
             return json.dumps(PLAN), "", "stop", None
+        if phase == "decision":
+            return decision, "", "stop", None
         if phase == "synthesis":
             return report, "First <!-- UNSLOTH_FINAL_REPORT -->, then the text.", finish, None
         if phase == "synthesis_recovery":
@@ -891,8 +894,14 @@ def test_pasted_links_are_read_even_when_the_plan_fills_every_step(research_home
     monkeypatch.setitem(PLAN, "steps", steps)
     listed = "Sources:\n" + "\n".join(f"- https://docs.test/{n}" for n in range(6))
     message = _message("user-1", "user", "Read every page.", None, [_paste(listed)])
-    _, calls = _run(monkeypatch, [message], question = "", max_steps = 6)
-    assert [next(iter(call)) for call in calls] == ["url"] * 4 + ["query"] * 2
+    _, calls = _run(
+        monkeypatch, [message], question = "", max_steps = 6, decision = '{"action":"finish"}'
+    )
+    assert calls == [
+        *({"url": f"https://docs.test/{n}"} for n in range(4)),
+        {"query": "yields 0"},
+        {"query": "yields 1"},
+    ]
 
 
 def test_links_in_a_fully_pasted_request_are_read(research_home, monkeypatch):

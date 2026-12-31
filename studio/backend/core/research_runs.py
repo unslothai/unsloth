@@ -3608,11 +3608,8 @@ class ResearchSupervisor:
             for paste in run["config"].get("inlinePastes") or ():
                 if not _is_link_list(paste):
                     typed = typed.replace(paste, " ")
-            # With nothing typed, the paste is the request itself.
-            if typed.strip():
-                for attachment in message.get("attachments") or ():
-                    if not isinstance(attachment, dict):
-                        continue
+            if typed.strip() and typed != user_text:
+                for _, attachment in _message_attachments(message):
                     body = pasted_text_body(content_to_text(attachment.get("content")))
                     if body and _is_link_list(body):
                         typed += "\n" + body
@@ -3731,22 +3728,16 @@ class ResearchSupervisor:
         )
         for position in range(start_position, max_steps):
             await self._check_active(run["id"])
-            # References in a pasted article leave the last third of the steps to planned searches.
-            waiting = len(_unused_seed_actions(run["plan"], used_queries))
-            spare = max_steps - position > min(waiting, max(1, max_steps // 3))
+            pending = _unused_seed_actions(run["plan"], used_queries)
+            reserved = min(len(pending), max(1, max_steps // 3))
             linked_url = (
-                next(
-                    (
-                        url
-                        for url in question_urls
-                        if (url, 0) not in fetched and (spare or url in explicit)
-                    ),
-                    None,
-                )
+                next((url for url in question_urls if (url, 0) not in fetched), None)
                 if len(sources) < max_sources
                 else None
             )
-            if linked_url is not None:
+            if linked_url and linked_url not in explicit and max_steps - position <= reserved:
+                action = pending[0]
+            elif linked_url is not None:
                 action = {"action": "fetch", "title": "Reading the linked page", "url": linked_url}
             else:
                 read_on_marks = {
@@ -3888,9 +3879,8 @@ class ResearchSupervisor:
             # Never past the unread part: a skipped gap would lead back to a start already fetched.
             start = min(start, read_to)
             # A repeated fetch reads on only while every planned search still has a step.
-            planned = len(_unused_seed_actions(run["plan"], used_queries))
             seen = action["action"] == "fetch" and (start < read_to or (argument, start) in fetched)
-            if seen and max_steps - position > planned:
+            if seen and max_steps - position > len(pending):
                 start = read_to
                 seen = (argument, start) in fetched
             if seen or (action["action"] == "search" and argument in used_queries):
