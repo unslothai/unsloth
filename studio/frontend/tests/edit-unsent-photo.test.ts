@@ -131,6 +131,7 @@ function page(t: TestContext, overrides: Record<string, unknown> = {}, captureCu
     "../connection-cancel": {},
     "../connection-run": { followOrder: (result: unknown) => ({ result }) },
     "./edit-download": {},
+    "@/lib/diffusion-pipeline-load-target": {},
     "./edit-unfinished": {},
     "./edit-models": { sourceFields: () => ({}) },
   });

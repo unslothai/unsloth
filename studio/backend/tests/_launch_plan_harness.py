@@ -583,6 +583,7 @@ PROFILES["i24171_off"] = {
     **PROFILES["i24171"],
     "env": {"UNSLOTH_INKLING2_VULKAN_CHUNKED_FIT": "off"},
 }
+PROFILES.update({f"vk_kv_{k.split('_')[0]}": {"kv": k} for k in ("f16", "q8_0", "q4_0")})
 PROFILES["gfx1151_vk"] = {
     "igpu": True,
     "card": "AMD Radeon(TM) 8060S Graphics",
@@ -714,6 +715,8 @@ _RTX3090 = {
     "total_mib": 24576,
 }
 PROFILES["muse_3090"] = _RTX3090
+PROFILES["rtx3090"] = {**_RTX3090, "free_mib": 24092}
+PROFILES["rtx3090_np1"] = {**PROFILES["rtx3090"], "n_parallel": 1}
 PROFILES["muse_3090_text"] = {**_RTX3090, "extra_args": ("--no-mmproj-auto",)}
 PROFILES["muse_3090_off"] = {**_RTX3090, "env": {"UNSLOTH_MUSE_DFLASH_TREE": "off"}}
 
@@ -1100,6 +1103,8 @@ def cells(full = None):
     add("cuda-linux", "muse_glimmer_q4kxl", 12, 4, 64, "rtx3080ti_few_cores")
     add("cuda-linux", "muse_glimmer_q4kxl", 8, 4, 64, "rtx3070_few_cores")
     add("cuda-linux", "gemma4_26b_a4b_q4kxl", 24, 4, 64, "mtp_q8proj")
+    for gen, profile in ((4, "rtx3090"), (4, "rtx3090_np1"), (3, "rtx3090")):
+        add("cuda-linux", "qwen4_35b_a3b_q4kxl_v35", 24, gen, 64, profile)
     for vram in (12, 16, 24, 32, 48):
         for profile in ("px_lib", "px_lib_off", "px_lib_user", "px_lib_txt"):
             add("cuda-linux", "muse_glimmer_q4kxl", vram, 4, 64, profile)
@@ -1120,6 +1125,16 @@ def cells(full = None):
         add("cuda-linux", "gemma4_26b_a4b_q4kxl", 23, 4, 64, profile)
     for profile in ("i24171", "i24171_off"):
         add("vulkan-linux", "inkling2_mini_q4kxl", 32, 4, 64, profile)
+    for model, vram in (
+        ("qwen4_35b_a3b_q4kxl", 8),
+        ("qwen4_35b_a3b_q4kxl", 24),
+        ("inkling2_mini_q4kxl", 24),
+        ("inkling2_mini_q4kxl", 32),
+        ("gemma4_26b_a4b_q4kxl", 12),
+        ("qwen36_35b_a3b_q4kxl", 8),
+    ):
+        for profile in ("vk_kv_f16", "vk_kv_q8", "vk_kv_q4"):
+            add("vulkan-linux", model, vram, 4, 64, profile)
     for group in ("cuda-linux", "cuda-win"):
         for vram in (16, 24):
             add(group, "qwen4_35b_a3b_q4kxl", vram, 4, 24)
@@ -2398,6 +2413,10 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         # (available, limit) MiB of Windows commit.
         HM.windows_commit_mib = lambda *x, **k: tuple(commit)
         L._windows_host_commit_headroom_mib = lambda *x, **k: commit[0]
+        if PROFILES[cell["profile"]].get("commit_unread_in_cut"):
+            L._windows_host_commit_headroom_mib = lambda *x, **k: (
+                None if getattr(L._commit_cut(), "mib", 0) else commit[0]
+            )
     if "commit_over_mib" in PROFILES[cell["profile"]]:
         L._WINDOWS_COMMIT_CLEARLY_OVER_MIB = PROFILES[cell["profile"]]["commit_over_mib"]
     NV._nvidia_smi_executable = lambda: "nvidia-smi"
@@ -2413,6 +2432,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         ]
         _cuda_free = PROFILES[cell["profile"]].get("cuda_free_mib", free)
         NV.get_cuda_free_mib = lambda *x, **k: [_cuda_free]
+        NV.lone_cuda_sm_count = lambda: PROFILES[cell["profile"]].get("cuda_sm_count")
         if "cuda_free_mib" in PROFILES[cell["profile"]]:
             NV.get_mig_gpu_indices_or_none = lambda *x, **k: set()
         if PROFILES[cell["profile"]].get("wsl"):
@@ -2895,6 +2915,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                 "GGML_HIP_PROMPT_GFX11",
                 "GGML_HIP_HC_UPMIX",
                 L._HIP_FA_256_GROUP_ENV,
+                *(("GGML_HIP_FA_256_Q8",) if prof.get("q8_group_lib") else ()),
                 "GGML_HIP_FA_512_GROUP",
                 "LLAMA_SWA_KV_MAX",
                 L._QSA_BIT_MASK_ENV,

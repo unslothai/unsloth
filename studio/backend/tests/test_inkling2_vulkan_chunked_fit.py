@@ -149,8 +149,8 @@ def test_other_backends_and_unknown_builds_are_unchanged(monkeypatch, support):
     assert on == off
 
 
-@pytest.mark.parametrize("kv,fa", [("q8_0", True), ("q4_0", True), ("f16", False)])
-def test_vulkan_quantized_cache_or_no_flash_attention_keeps_the_unchunked_bound(kv, fa):
+@pytest.mark.parametrize("kv,fa", [("q8_0", False), ("q4_0", False), ("f16", False)])
+def test_vulkan_without_flash_attention_keeps_the_unchunked_bound(kv, fa):
     b = _inkling2_mini(VULKAN_B13171)
     dense = UB * (8 * 24 + 4)
     assert b._compute_buffer_ctx_bytes(CTX, UB, kv, flash_attn = fa, n_parallel = SLOTS) >= dense * CTX

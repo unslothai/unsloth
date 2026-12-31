@@ -194,6 +194,15 @@ def test_a_shared_fold_memo_gives_every_node_its_own_fold():
                 ), ast.unparse(node)
 
 
+@pytest.fixture(autouse = True)
+def usual_stack():
+    """Other tests in the process import libraries that raise the limit."""
+    limit = sys.getrecursionlimit()
+    sys.setrecursionlimit(1000)
+    yield
+    sys.setrecursionlimit(limit)
+
+
 # Deep enough that the screen itself runs out of stack.
 _TOO_DEEP = {
     "add-chain": ("python", {"code": "x = 1" + " + 1" * 1000}),
