@@ -2592,14 +2592,14 @@ def _settled_cp_backend(
     )
 
 
-def settle_moe_compile_defaults(
+def settle_pipeline_moe_defaults(
     layout,
     trainer_cls = None,
     model = None,
     args = None,
     cp_backend = None,
 ) -> bool:
-    """Never turns gradient checkpointing off: a model that needs two cards would run out of memory."""
+    """Context parallel too. Never turns gradient checkpointing off: a model that needs two cards would run out of memory."""
     import os
 
     pipeline, cp = getattr(layout, "pp", 1) > 1, getattr(layout, "cp", 1)
@@ -2661,7 +2661,7 @@ def pipeline_packs_rows(
         return False
     if not asked and supported(packing = False):
         return False
-    return supported(packing = True, compile = "eager")  # settle_moe_compile_defaults
+    return supported(packing = True, compile = "eager")  # settle_pipeline_moe_defaults
 
 
 def _strict() -> bool:
