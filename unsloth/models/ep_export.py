@@ -85,13 +85,20 @@ def _any_failed(error, group):
     return bool(flag.item())
 
 
+def _gather_buffers(param, ep):
+    size, layout = _local_bytes(param), getattr(param, epn._EP)
+    if layout[0] == 0 and layout[1] == 1:  # _gather_expert receives straight into the result
+        return [size * ep]
+    return [size] * ep + [size * ep]
+
+
 def _reserve(param, ep, keep):
     """Takes and frees the buffers of the next gather: out of memory must show before it, not inside it."""
-    if keep or getattr(param, epn._EP)[0] == "4bit":
-        size = _local_bytes(param)
+    if keep or getattr(param, epn._EP)[0] == "4bit":  # 4-bit stacks go through an all_gather
+        # All at once, each its own block: the gather then takes these from the allocator's cache.
         held = [
             torch.empty(n, dtype = torch.uint8, device = param.device)
-            for n in [size] * ep + [size * ep]
+            for n in _gather_buffers(param, ep)
         ]
         del held
 

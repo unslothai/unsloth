@@ -1106,6 +1106,16 @@ def _case_export_fails(rank, world, tmp, repo):
         return name, broken
 
     first = step()
+    wanted, received = [], []  # bytes per expert stack
+    for param, owners in ex._expert_items(model):
+        wanted.append(sum(ex._gather_buffers(param, 2)))
+        whole_stack = epn._gather_expert(param, epn._mesh(model).get_group())
+        pieces = getattr(param, epn._EP)[:2] != (0, 1)
+        received.append(whole_stack.numel() * whole_stack.element_size() * (1 + pieces))
+    assert (
+        wanted == received
+        and len(set(getattr(p, epn._EP)[:2] for p, _ in ex._expert_items(model))) > 1
+    )
     before, seen = state(), {}
     for case, (name, broken) in {
         "first process, before a gather": out_of_memory("_reserve", 0, False),
