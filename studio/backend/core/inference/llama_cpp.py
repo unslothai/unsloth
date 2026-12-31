@@ -153,6 +153,7 @@ from core.inference.lookup_tables import (
     lazy_read_bytes as _lookup_lazy_read_bytes,
 )
 from core.inference.port_owner import listener_is_ours
+from core.inference.runtime_context import slot_save_min_read_s
 from core.inference.stream_errors import (
     DEGENERATE_OUTPUT_MESSAGE,
     DEGENERATE_OUTPUT_MESSAGE_NO_RESET,
@@ -9606,6 +9607,10 @@ def _llama_lib_has_nemochonk_rollback(binary: Optional[str]) -> bool:
 _CHECKPOINT_LINE_RE = re.compile(
     r"\bid\s+(\d+) \| task -?\d+ \| created context checkpoint (\d+) of \d+ \(.*size = ([\d.]+) MiB\)$"
 )
+
+_PROMPT_SPEED_LINE_RE = re.compile(r"\| prompt eval time =\s*([\d.]+) ms /\s*(\d+) tokens")
+# Shorter prompts are read slower per token than a chat is.
+_PROMPT_SPEED_MIN_TOKENS = 512
 
 # ggml-org/llama.cpp#26004: a slot file holds the context checkpoints, which a compact SWA cache rolls back to.
 _SLOT_FILE_CHECKPOINTS_BUILD = 11506
@@ -27898,6 +27903,12 @@ class LlamaCppBackend:
         self._slot_loaded_identity: Optional[tuple] = None
         self._slot_ctx_checkpoints: int = 0
         self._slot_checkpoints_held: Optional[tuple[object, dict[int, float]]] = None
+        # (process, tokens, tokens per second) of the longest prompt it read
+        self._prompt_speed_seen: Optional[tuple[object, int, float]] = None
+        # The same per launch, for a server that has only read short prompts since its reload.
+        self._prompt_speeds: dict[Any, tuple[int, float]] = {}
+        # (process, slot -> tokens) restored onto it: /slots does not report them before the next message.
+        self._slots_restored: Optional[tuple[object, dict[int, int]]] = None
         # Saves that got no answer: the server may still write them until it exits.
         self._unfinished_slot_files: list[Path] = []
         self._prompt_cache_disabled: bool = False
@@ -45545,6 +45556,8 @@ class LlamaCppBackend:
                             self._served_process = proc
                     if "created context checkpoint" in line:
                         self._note_slot_checkpoint(proc, line)
+                    elif "prompt eval time" in line:
+                        self._note_prompt_speed(proc, line)
                     if startup_len is None and "devices" in line:
                         found = _GPU_DEVICE_COUNT_RE.search(line)
                         if found:
@@ -77893,6 +77906,25 @@ class LlamaCppBackend:
                 held = self._slot_checkpoints_held = (proc, {})
             held[1][int(found[1])] = int(found[2]) * float(found[3]) * (1 << 20)
 
+    def _note_prompt_speed(self, proc, line: str) -> None:
+        found = _PROMPT_SPEED_LINE_RE.search(line)
+        if not found:
+            return
+        ms, tokens = float(found[1]), int(found[2])
+        seen = self._prompt_speed_seen
+        longest = seen[1] if seen is not None and seen[0] is proc else _PROMPT_SPEED_MIN_TOKENS
+        if ms > 0 and tokens >= longest:
+            self._prompt_speed_seen = (proc, tokens, tokens * 1000.0 / ms)
+
+    def _chat_read_speed(self) -> Optional[float]:
+        """Tokens per second at which this model, launched like this on this computer, read its longest prompt."""
+        key = (str(self._gguf_path), self._slot_launch_fingerprint())
+        known = self._prompt_speeds.get(key)
+        seen = self._prompt_speed_seen
+        if seen is not None and seen[0] is self._process and (known is None or seen[1] >= known[0]):
+            known = self._prompt_speeds[key] = seen[1:]
+        return known[1] if known is not None else self._prompt_tokens_per_s()
+
     def _slot_checkpoint_bytes(self) -> Optional[dict[int, float]]:
         held = self._slot_checkpoints_held
         return dict(held[1]) if held is not None and held[0] is self._process else None
@@ -77962,16 +77994,32 @@ class LlamaCppBackend:
             logger.debug("Skipping slot save: model files changed on disk since load")
             return None
         slot_tokens = self._slot_tokens()
+        restored = self._slots_restored
+        if slot_tokens is not None and restored is not None and restored[0] is self._process:
+            slot_tokens = {**restored[1], **slot_tokens}
         skip: set[int] = set()
         rate = None
+        least = slot_save_min_read_s()
+        read_speed = self._chat_read_speed() if slot_tokens and (least > 0 or compact_swa) else None
+        if read_speed:
+            skip = {slot for slot, tokens in slot_tokens.items() if tokens / read_speed < least}
+            if skip:
+                logger.info(
+                    "Not saving slots %s: the model reads them again in under %g s",
+                    sorted(skip),
+                    least,
+                )
+            if skip.issuperset(range(self.effective_parallel_slots)):
+                return None
         held = self._slot_checkpoint_bytes() if slot_tokens else None
         if held and not compact_swa and not self._slot_file_keeps_checkpoints():
             held = None
         if compact_swa and slot_tokens:
-            rate = self._prompt_tokens_per_s()
-            skip = self._slots_quicker_to_read_again(slot_tokens, rate)
-            if skip:
-                logger.info("Not saving slots %s: reading them again is quicker", sorted(skip))
+            rate = read_speed
+            quicker = self._slots_quicker_to_read_again(slot_tokens, rate) - skip
+            if quicker:
+                logger.info("Not saving slots %s: reading them again is quicker", sorted(quicker))
+            skip |= quicker
         cached = (
             None
             if slot_tokens is None
@@ -78023,7 +78071,7 @@ class LlamaCppBackend:
                 logger.info("Skipping slot save: the last one was too slow for this disk")
                 return None
             if estimate > _SLOT_SAVE_MAX_BYTES:
-                speed = rate or (self._prompt_tokens_per_s() if cached else None)
+                speed = read_speed or (self._chat_read_speed() if cached else None)
                 if speed and 2 * estimate / _SLOT_FILE_BYTES_PER_S > cached / speed:
                     logger.info("Skipping slot save: reading the chat again is quicker")
                     return None
@@ -78112,6 +78160,7 @@ class LlamaCppBackend:
     def restore_slots_for_resume(self, manifest: dict) -> None:
         if not self.is_loaded or not self._slot_save_dir:
             return
+        self._slots_restored = (self._process, {})
         for entry in manifest.get("slots") or []:
             try:
                 resp = httpx.post(
@@ -78130,6 +78179,8 @@ class LlamaCppBackend:
                 break
             if resp.status_code != 200:
                 logger.info(f"slot {entry.get('id')} restore returned HTTP {resp.status_code}")
+                continue
+            self._slots_restored[1][int(entry["id"])] = int(entry.get("n_saved") or 0)
 
     def _maybe_recover_from_mtp_crash(
         self,
