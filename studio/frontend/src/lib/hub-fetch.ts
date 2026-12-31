@@ -75,6 +75,23 @@ function withoutHfToken(input: Parameters<typeof fetch>[0], init: RequestInit): 
   return { ...init, headers };
 }
 
+const HUGGING_FACE_HOST = /(?:^|\.)(?:huggingface\.co|hf\.co)$/;
+
+function withoutForeignToken(
+  input: Parameters<typeof fetch>[0],
+  init: RequestInit,
+): RequestInit {
+  const url = requestUrl(input);
+  const token = sentHfToken(input, init, url);
+  if (!token || token.startsWith("hf_")) return init;
+  try {
+    const { hostname } = new URL(url, globalThis.location?.href);
+    return HUGGING_FACE_HOST.test(hostname) ? withoutHfToken(input, init) : init;
+  } catch {
+    return init;
+  }
+}
+
 function isRetryableRead(input: Parameters<typeof fetch>[0], init: RequestInit): boolean {
   const method = (
     init.method ?? (typeof input === "object" && "method" in input ? input.method : "GET")
@@ -209,8 +226,9 @@ export function resetHubRateLimits(): void {
 
 export async function fetchHub(
   input: Parameters<typeof fetch>[0],
-  init: RequestInit = {},
+  request: RequestInit = {},
 ): Promise<Response> {
+  const init = withoutForeignToken(input, request);
   const bucket = rateLimitBucket(input, init, requestUrl(input));
   const until = bucket === null ? undefined : rateLimitedUntil.get(bucket);
   if (until !== undefined) {

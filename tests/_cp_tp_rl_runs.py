@@ -375,6 +375,73 @@ def check_unless_refused(reference, kind, arch, world, layout, dp, needs, **run)
     check(reference, kind, arch, world, layout, 2, 1, dp, **run)
 
 
+def check_pp_run(reference, arch, kind, axes, world, replicas, **run):
+    run = dict(run, gc = "unsloth", save = True)
+    # The router loss is a mean per replica: one process takes each replica's rows as a micro-batch.
+    alone, rows = run, 4
+    if replicas > 1 and kind == "grpo":
+        rows = 4 * replicas
+    elif replicas > 1:
+        alone = dict(run, args = dict(run["args"], gradient_accumulation_steps = replicas))
+    tmp, one = reference(kind, arch, rows, **alone)
+    ranks = run_worker(tmp, kind, 4, arch, world, axes, **run)
+    whole, owned = dict(ranks[-1], grads = {}, state = {}), {0: set(), 1: set()}
+    for res in ranks:
+        stage = int("stage 1" in res["stage"])
+        assert f"stage {stage}" in res["stage"] and res["is_ep"] == ("ep=" in axes), res["stage"]
+        assert res["ran"] == one["ran"] and res["ran"]["expert_lora"], (res["ran"], one["ran"])
+        owned[stage] |= set(res["grads"])
+        for name, grad in res["grads"].items():
+            if name in whole["grads"]:
+                torch.testing.assert_close(grad, whole["grads"][name], rtol = 1e-4, atol = 1e-7)
+            whole["grads"][name], whole["state"][name] = grad, res["state"][name]
+        assert res["losses"] == pytest.approx(whole["losses"], rel = 1e-6, abs = 1e-7)
+        assert res["norms"][0] == pytest.approx(one["norms"][0], rel = 1e-3), res["stage"]
+    assert owned[0] and owned[1] and not owned[0] & owned[1], "both stages train their own layers"
+    close(whole, one, (axes, arch, kind), near_zero = arch == "deepseek_v41")
+    same_adapter(tmp, world, near_zero = arch == "deepseek_v41")
+
+
+PP_LAYOUTS = {
+    "pp2": ("pp=2", 2, 1),
+    "dp2_pp2": ("dp=2,pp=2", 4, 2),
+    "ep2_pp2": ("ep=2,pp=2", 4, 2),
+}
+PP_RUNS = tuple((layout, mode) for layout in PP_LAYOUTS for mode in ("lora", "qlora"))
+PP_WITH_ROUTER_LOSS = (("pp2", "qlora"), ("dp2_pp2", "qlora"), ("ep2_pp2", "lora"))
+
+
+def pp_layout_runs(arch, *kinds):
+    """SFT, DPO and GRPO with two stages alone are in test_moe_pp_trainers_gloo.py."""
+    runs = [
+        (arch, kind, layout, mode)
+        for kind in kinds
+        for layout, mode in PP_RUNS
+        if (layout != "pp2" or kind in ("kto", "orpo"))
+        and (arch != "deepseek_v41" or mode == "qlora")
+    ]
+    return pytest.mark.parametrize("arch, kind, layout, mode", runs, ids = map("-".join, runs))
+
+
+def check_pp_layout_run(reference, arch, kind, layout, mode):
+    needs_transformers(arch)
+    trl = pytest.importorskip("trl")
+    if mode == "qlora":
+        pytest.importorskip("bitsandbytes")
+    if kind == "grpo" and not hasattr(trl.GRPOTrainer, "_generate_single_turn"):
+        pytest.skip(reason = "the worker records the rollouts of a newer TRL")
+    config = getattr(trl, f"{kind.upper()}Config", None)
+    takes_it = "router_aux_loss_coef" in getattr(config, "__dataclass_fields__", ())
+    if kind == "dpo" or kind == "sft" and not _trl_below_1():
+        takes_it = True
+    router_loss = takes_it and kind != "grpo" and arch in _ROUTER_LOSS
+    args = {}
+    if router_loss and (layout, mode) in PP_WITH_ROUTER_LOSS:
+        args["router_aux_loss_coef"] = 0.5
+    axes, world, replicas = PP_LAYOUTS[layout]
+    check_pp_run(reference, arch, kind, axes, world, replicas, four = mode == "qlora", args = args)
+
+
 LAYOUTS = {
     "dp2_cp2": ("dp=2,cp=2", 4, 2),
     "dp2_ep2_cp2": ("ep=2,cp=2", 4, 2),

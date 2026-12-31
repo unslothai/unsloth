@@ -37,7 +37,7 @@ from unsloth.models import tp_env
 if "loaded" in mode:  # the GPU loaders' wrappers: experts are cut while they load, the rest at get_peft_model
     FastModel.from_pretrained = tp_env.tensor_parallel_env_load(FastModel.from_pretrained)
     FastModel.get_peft_model = tp_env.tensor_parallel_env_peft(FastModel.get_peft_model)
-asked, low = {}, "fp8" if "fp8" in mode else "int8" if "int8" in mode else None
+asked, low = {}, next((kind for kind in ("fp8_lora", "fp8", "int8") if kind in mode), None)
 if low:
     sys.path.insert(0, os.path.join(root, "tests"))
     import _low_precision_on_cpu
@@ -186,6 +186,10 @@ def _wrapper_fixture(
     wide = False,
 ):
     """wide: half of each projection stays whole 4-bit blocks for two-rank TP; four ranks get two experts each."""
+    transformers = pytest.importorskip("transformers")
+    name = {"qwen4_moe": "Qwen4MoeConfig", "qwen4_exp": "Qwen4ExpConfig"}.get(family)
+    if name is not None and not hasattr(transformers, name):
+        pytest.skip(f"this transformers has no {name}")
     _needs_fused_experts()
     if (out / family / "config.json").exists():
         return

@@ -1626,6 +1626,17 @@ def test_dense_qwen3_under_cp_matches_one_process():
         _close(res, ref, what = ("qwen3", rank))
 
 
+def _needs_expert_lora(ref):
+    """target_modules = "all-linear" reaches fused experts from PEFT 0.20 on: these tests compare their gradients."""
+    from packaging.version import Version
+
+    if any(".experts." in k and "lora_" in k for k in ref["grads"]):
+        return
+    peft = importlib.metadata.version("peft")
+    assert Version(peft) < Version("0.20"), sorted(ref["grads"])
+    pytest.skip(f"PEFT {peft} puts no LoRA on fused experts here")
+
+
 # transformers 4.x per-expert MoE modules are refused under cp.
 _TRANSFORMERS_MAJOR = int(importlib.metadata.version("transformers").split(".")[0])
 _cp_moe_needs_fused_experts = pytest.mark.skipif(
@@ -1649,6 +1660,8 @@ _cp_moe_needs_fused_experts = pytest.mark.skipif(
 def test_moe_under_data_and_context_parallel_matches_one_process(mode, world, env, cp):
     ref = _ref(2 * world // cp, arch = "qwen3_moe", mode = mode)
     assert not ref["output_router_logits"]
+    if mode == "lora" and _TRANSFORMERS_MAJOR >= 5:
+        _needs_expert_lora(ref)
     results = _spawn("train", world, env, bs = 2, cp = cp, arch = "qwen3_moe", mode = mode)
     _same_rows(results, ref, what = (mode, world, env, cp))
     for rank, res in enumerate(results):
@@ -1851,6 +1864,8 @@ def test_cp_with_native_fsdp2_and_unsloth_checkpointing_matches_one_process(env,
 )
 def test_moe_under_cp_with_unsloth_checkpointing_matches_one_process(mode, world, env, gc):
     ref = _ref(2 * world // 2, arch = "qwen3_moe", mode = mode)
+    if mode == "lora":
+        _needs_expert_lora(ref)
     results = _spawn("train", world, env, bs = 2, cp = 2, arch = "qwen3_moe", mode = mode, gc = gc)
     _same_rows(results, ref, what = (mode, world, env, gc))
     for rank, res in enumerate(results):
