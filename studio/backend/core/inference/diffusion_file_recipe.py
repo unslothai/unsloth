@@ -168,7 +168,7 @@ def apply_file_recipe(
 
 
 class LoadedModel(NamedTuple):
-    """The published model a folder's configs describe. ``sure``: they outrank a name that states only the family."""
+    """``sure``: the configs outrank a name that states only the family."""
 
     repo: str
     sure: bool = False
@@ -185,7 +185,7 @@ def loaded_model(
     name: Optional[str],
     is_distilled: Any = None,
 ) -> Optional[LoadedModel]:
-    """``is_distilled``: model_index.json's flag. Missing reads as False, yet klein base and some distilled copies lack it."""
+    """``is_distilled`` from model_index.json. Absent (None) proves nothing: klein base and some distilled copies omit it."""
     base = getattr(fam, "base_repo", None)
     if not base:
         return None

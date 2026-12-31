@@ -3126,7 +3126,7 @@ def recipe_family(
     filename: Optional[str] = None,
     repo_id: Optional[str] = None,
 ) -> Optional[str]:
-    """The loaded family, outranking the name. None for a Hub file naming another family: nothing read its header."""
+    """The family, or None for a Hub file whose name says another family: nothing read its header."""
     name = getattr(family, "name", None)
     if name and filename and not _is_local_path(repo_id or ""):
         named = detect_family(filename.replace("\\", "/").rsplit("/", 1)[-1])
