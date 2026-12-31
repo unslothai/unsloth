@@ -202,12 +202,33 @@ def test_smaller_prompt_parts_give_todays_plan_back():
     assert not back.value.on
 
 
+@pytest.mark.parametrize("group", ["rocm-linux", "rocm-win"])
+def test_a_radeon_card_moves_the_projector_only_when_asked(tmp_path, group):
+    cell = f"{group}|qwen38_27b_q4kxl|v24|g4|r64|f20800"
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    auto, off, on = H.plan_variants(
+        tmp_path,
+        [
+            ([cell], env, release)
+            for env in (
+                {},
+                {"UNSLOTH_MMPROJ_KEEPS_CONTEXT": "0"},
+                {"UNSLOTH_MMPROJ_KEEPS_CONTEXT": "1"},
+            )
+        ],
+        profiles = {"f20800": {**CARD, "free_mib": 20800}},
+    )
+    assert auto[cell][2] == off[cell][2] and not _plan(auto[cell])["cpu"]
+    assert auto[cell][0]["env_added"]["GGML_CUDA_POOL_CROSS_FLUSH"] == "1"
+    assert _plan(on[cell])["cpu"] and _plan(on[cell])["ctx"] > _plan(auto[cell])["ctx"]
+
+
 def test_the_projector_never_costs_the_saved_chats(tmp_path):
     cell = "rocm-win|inkling2_mini_q4kxl|v24|g4|r16|f20400"
     release = {"LAUNCH_PLAN_RELEASE": "1"}
     new, off = H.plan_variants(
         tmp_path,
-        [([cell], {}, release), ([cell], {"UNSLOTH_MMPROJ_KEEPS_CONTEXT": "0"}, release)],
+        [([cell], {"UNSLOTH_MMPROJ_KEEPS_CONTEXT": v}, release) for v in ("1", "0")],
         profiles = {"f20400": {**CARD, "free_mib": 20400}},
     )
     assert int(H.flag(off[cell][2], "--cache-ram")) > 0

@@ -11952,7 +11952,8 @@ _MMPROJ_DRAFTER_FLOOR_ENV = "UNSLOTH_MMPROJ_DRAFTER_FLOOR"
 _MMPROJ_MIN_CTX = 65536
 # Projectors above this stay on the GPU: encoding a picture on the CPU is too slow.
 _MMPROJ_CTX_CPU_MAX_BYTES = 2_000_000_000
-# Auto moves the projector to RAM past a quarter of the context; LLAMA_MMPROJ_VISIT keeps pictures on the GPU. "0" turns the move off.
+# Auto moves the projector to RAM past a quarter of the context; LLAMA_MMPROJ_VISIT keeps pictures on the GPU.
+# "0" turns the move off, "1" also allows it on Radeon.
 _MMPROJ_KEEPS_CTX_ENV = "UNSLOTH_MMPROJ_KEEPS_CONTEXT"
 _MMPROJ_KEEPS_CTX_SHARE = 0.75
 _MMPROJ_QUANT_TAG_RE = re.compile(r"[-_.](bf16|f16|f32|q8_0)$", re.IGNORECASE)
@@ -51220,12 +51221,16 @@ class LlamaCppBackend:
         extra_args: Optional[Iterable[str]],
         gpu_ids: Sequence[int],
     ) -> bool:
-        if _moe_switch(_MMPROJ_KEEPS_CTX_ENV) == "off" or len(gpu_ids) != 1 or not mmproj_path:
+        switch = _moe_switch(_MMPROJ_KEEPS_CTX_ENV)
+        if switch == "off" or len(gpu_ids) != 1 or not mmproj_path:
             return False
         rows = tuple(r for r in _PIN_OPT_INS if r.env == "LLAMA_MMPROJ_VISIT")
         cmd = [str(binary), *(str(a) for a in extra_args or ())]
         cmd += ["--mmproj", str(mmproj_path), "--no-mmproj-offload"]
         try:
+            # On a full Radeon a long prompt's work buffers can leave a picture no room (#25479): unmeasured, so opt-in.
+            if switch != "on" and self._mtp_draft_gpu_backend(str(binary)) != "cuda":
+                return False
             env = self._pin_opt_in_spawn_env(cmd, os.environ, tuple(gpu_ids), rows = rows)
         except Exception as exc:  # noqa: BLE001 -- unknown build or card: today's plan
             logger.debug("Projector probe failed: %s", exc)
