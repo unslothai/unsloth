@@ -3603,9 +3603,9 @@ def unlisted_config(index: int, settled: bool = True) -> Optional[tuple]:
                                 _UNLISTED_TIMING[index] = {
                                     k: round(v, 1) for k, v in timing.items()
                                 }
-                                ok = timing["fused"] <= timing["stock"]
+                                ok = _latency_won(timing)
                                 lost = _lost_check(ok, timing)
-                                if _latency_clear(timing):
+                                if _latency_sane(timing):
                                     _store_latency(index, slot, ok, _UNLISTED_TIMING[index])
                             except Exception:  # noqa: BLE001
                                 ok = False
@@ -3940,17 +3940,17 @@ def _stored_latency(index: int, slot: str) -> Optional[tuple]:
     return None
 
 
-# Stored verdicts stick until the key changes: only a clear race is stored, a close one is re-measured.
-_LATENCY_STORE_MARGIN = 0.05
+# The two sides round differently, so a seed draws another picture on each: a near tie always goes to cuBLAS.
+_LATENCY_LEAD = 0.05
 
 
-def _latency_clear(timing: dict) -> bool:
+def _latency_sane(timing: dict) -> bool:
     import math
+    return all(math.isfinite(v) and v > 0 for v in (float(timing["fused"]), float(timing["stock"])))
 
-    fused, stock = float(timing["fused"]), float(timing["stock"])
-    if not (math.isfinite(fused) and math.isfinite(stock) and fused > 0 and stock > 0):
-        return False  # a broken timer is no verdict
-    return abs(fused - stock) >= _LATENCY_STORE_MARGIN * max(fused, stock)
+
+def _latency_won(timing: dict) -> bool:
+    return _latency_sane(timing) and timing["fused"] <= (1.0 - _LATENCY_LEAD) * timing["stock"]
 
 
 def _store_latency(index: int, slot: str, ok: bool, timing: dict) -> None:
@@ -5592,10 +5592,12 @@ def _swap_on(
     if not gemm and logger is not None and _UNLISTED_TIMING.get(index):
         t = _UNLISTED_TIMING[index]
         logger.info(
-            "diffusion.int8_gemm: fused-dequant GEMM kept off on cuda:%d (latency check: %.0f vs %.0f us cuBLAS)",
+            "diffusion.int8_gemm: fused-dequant GEMM kept off on cuda:%d (latency check: %.0f vs %.0f us cuBLAS, "
+            "it needs a lead of %.0f %%)",
             index,
             t["fused"],
             t["stock"],
+            _LATENCY_LEAD * 100,
         )
     if any(r[0] == "v1" for _, r in recs) and not _v1_act_quant_matches(index):
         recs = [(m, r) for m, r in recs if r[0] != "v1"]

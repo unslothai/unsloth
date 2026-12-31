@@ -172,19 +172,50 @@ def test_unlisted_failed_latency_run_is_not_stored(monkeypatch, card):
     assert _load(monkeypatch, card)[3] == 1
 
 
-@pytest.mark.parametrize("fused", [11.9, 12.1])
-def test_unlisted_close_latency_race_is_not_stored(monkeypatch, card, fused):
-    card["cap"] = (12, 1)
-    monkeypatch.setenv("UNSLOTH_DIFFUSION_INT8_GEMM_RACE", "0")
+# (Triton, cuBLAS) us of eleven starts of one RTX 3060
+_ONE_CARD = (
+    (5978, 6106),
+    (6232, 6136),
+    (6247, 6127),
+    (6244, 6100),
+    (6241, 6091),
+    (6251, 6160),
+    (6238, 6109),
+    (6251, 6104),
+    (6153, 6117),
+    (6122, 6020),
+    (6078, 6099),
+)
 
-    def close(index, cfg):
+
+@pytest.mark.parametrize("cap", [(8, 6), (12, 1)])
+@pytest.mark.parametrize("first", range(len(_ONE_CARD)))
+def test_a_near_tie_gives_every_start_the_same_side(monkeypatch, card, cap, first):
+    card["cap"] = cap
+    timings = iter(_ONE_CARD[first:] + _ONE_CARD[:first])
+
+    def near_tie(index, cfg):
         card["latency"] += 1
-        return {"fused": fused, "stock": 12.0}
+        fused, stock = next(timings)
+        return {"fused": float(fused), "stock": float(stock)}
 
-    monkeypatch.setattr(g8, "_unlisted_latency", close)
-    cfg = _load(monkeypatch, card)[0]
-    assert (cfg == g8._FALLBACK_CONFIG) == (fused <= 12.0)
-    assert _load(monkeypatch, card)[3] == 1
+    monkeypatch.setattr(g8, "_unlisted_latency", near_tie)
+    starts = [_load(monkeypatch, card) for _ in range(10)]
+    assert [cfg for cfg, *_ in starts] == [None] * 10
+    assert [timed for *_, timed in starts] == [1] + [0] * 9
+
+
+@pytest.mark.parametrize("fused, wins", [(11.0, True), (13.0, False)])
+def test_the_first_measured_side_stays(monkeypatch, card, fused, wins):
+    card["cap"] = (12, 1)
+    now = [fused]
+    monkeypatch.setattr(
+        g8, "_unlisted_latency", lambda index, cfg: {"fused": now[0], "stock": 12.0}
+    )
+    first = _load(monkeypatch, card)[0]
+    assert (first is not None) == wins
+    now[0] = 24.0 - fused
+    assert [_load(monkeypatch, card)[0] for _ in range(9)] == [first] * 9
 
 
 @pytest.mark.parametrize("fused", [0.0, float("inf"), float("nan")])
