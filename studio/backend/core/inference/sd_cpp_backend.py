@@ -129,6 +129,7 @@ from loggers import get_logger
 from utils import binary_scan
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 from utils.account_context import account_thread, current_account_id
+from utils.hf_cache_settings import carry_media_hub_cache
 from utils.card_names import (
     normalized_card_name as _normalized_card_name,
     without_driver_tag as _without_driver_tag,
@@ -5503,7 +5504,7 @@ class SdCppDiffusionBackend:
             )
 
         account_thread(
-            target = carry_load_budget(hub_replay.carry(self._run_load)),
+            target = carry_media_hub_cache(carry_load_budget(hub_replay.carry(self._run_load))),
             kwargs = dict(
                 repo_id = repo_id,
                 display_repo_id = display_repo_id,
@@ -5802,6 +5803,22 @@ class SdCppDiffusionBackend:
             split_memo: dict[tuple, Any] = {}
             replica_memo: dict[tuple, Any] = {}
 
+            def _same_cards_without_torch() -> Any:
+                if gpu_explicit or not automatic_memory or "--offload-to-cpu" not in offload:
+                    return None
+
+                def same_plan(card: int) -> bool:
+                    own = _offload_vae_flags(
+                        OFFLOAD_MODEL, files, _running()[1], device, card, family = fam.name
+                    )
+                    return sd_cpp_replicas.plan_covers(own, offload)
+
+                try:
+                    return sd_cpp_replicas.torchless_selection(_ordinal(), same_plan)
+                except Exception as exc:  # noqa: BLE001 -- unreadable cards keep one server
+                    logger.debug("sd_cpp.replicas: cards unreadable without PyTorch: %s", exc)
+                    return None
+
             def _replica_plan() -> Any:
                 key = (mode, device, _ordinal(), tuple(offload), _running()[1])
                 if key not in replica_memo:
@@ -5814,6 +5831,7 @@ class SdCppDiffusionBackend:
                         device = device,
                         off_torch = off_torch,
                         server_mode = mode == "server",
+                        without_torch = _same_cards_without_torch(),
                     )
                 return replica_memo[key]
 

@@ -4131,16 +4131,20 @@ def _run_mlx_training(
         eval_dataset = eval_dataset,
         args = MLXTrainingConfig(**mlx_config_kwargs),
     )
-    max_steps, eval_steps_val = _configure_mlx_training_schedule(
-        trainer,
-        requested_max_steps,
-        None if dataset_streaming else len(dataset),
-        batch_size,
-        grad_accum,
-        num_epochs,
-        warmup_ratio = warmup_ratio if warmup_uses_ratio else None,
-        eval_steps_ratio = eval_steps_ratio,
-    )
+
+    def _set_schedule(rows):
+        return _configure_mlx_training_schedule(
+            trainer,
+            requested_max_steps,
+            rows,
+            batch_size,
+            grad_accum,
+            num_epochs,
+            warmup_ratio = warmup_ratio if warmup_uses_ratio else None,
+            eval_steps_ratio = eval_steps_ratio,
+        )
+
+    max_steps, eval_steps_val = _set_schedule(None if dataset_streaming else len(dataset))
     # A step-0 stop may remove only a folder this run created, never one that already existed.
     owns_output_dir = not os.path.exists(output_dir)
     _prepare_mlx_output_dir(trainer, output_dir, ensure_dir, event_queue)
@@ -4202,6 +4206,10 @@ def _run_mlx_training(
             ),
             dataset_template = dataset_template,
         )
+        if masking_applied and not (is_vlm or dataset_streaming):
+            # Chats whose answer was cut away are gone now: an epoch is a pass over the rest.
+            if len(trainer.train_dataset) < len(dataset):
+                max_steps, eval_steps_val = _set_schedule(len(trainer.train_dataset))
         if not masking_applied:
             _send(
                 "warning",
@@ -5479,6 +5487,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                 eval_split = config.get("eval_split"),
                 dataset_streaming = config.get("dataset_streaming", False),
                 eval_steps = eval_steps,
+                audio_holdout = config.get("audio_holdout", True),
                 dataset_slice_start = config.get("dataset_slice_start"),
                 dataset_slice_end = config.get("dataset_slice_end"),
                 is_cpt = is_cpt_for_dataset,

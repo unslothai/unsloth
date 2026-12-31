@@ -49,6 +49,7 @@ import {
 import { useLibraryFavoritesStore } from "@/features/library/favorites-store";
 import { useLibraryStore } from "@/features/library/store";
 import { prefersReducedMotion } from "@/features/settings";
+import { isImeKey } from "@/lib/ime-key";
 import { TrashIcon } from "@/lib/hugeicons-derived";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -232,7 +233,7 @@ export function ClipDetails({
               maxLength={200}
               onFocus={(event) => event.target.select()}
               onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.nativeEvent.isComposing)
+                if (event.key === "Enter" && !isImeKey(event.nativeEvent))
                   event.currentTarget.blur();
                 if (event.key !== "Escape") return;
                 event.preventDefault();
