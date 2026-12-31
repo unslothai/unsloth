@@ -110,6 +110,7 @@ export const initialTrainingConfigState: TrainingConfigState = {
   advancedSettingsBaseline: null,
   trainOnCompletionsDefaultPendingFor: null,
   trainingToggleChoices: {},
+  warmupStepsEdited: false,
   isCheckingDataset: false,
   isDatasetImage: null,
   datasetTotalRows: null,

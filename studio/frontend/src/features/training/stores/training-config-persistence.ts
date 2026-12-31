@@ -477,6 +477,12 @@ export function mergeTrainingConfig(
     wandbToken: current.wandbToken,
     trainOnCompletions,
     trainingToggleChoices,
+    // Saved before edits were recorded: a value unlike the preset's is the user's.
+    warmupStepsEdited:
+      persistedState.warmupStepsEdited ??
+      (advancedSettingsBaseline?.warmupSteps !== undefined &&
+        persistedState.warmupSteps !== undefined &&
+        persistedState.warmupSteps !== advancedSettingsBaseline.warmupSteps),
     modelDefaultsAppliedFor,
     advancedSettingsBaseline,
     trainOnCompletionsDefaultPendingFor,

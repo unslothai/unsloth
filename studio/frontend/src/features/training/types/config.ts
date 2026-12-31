@@ -128,6 +128,8 @@ export interface TrainingConfigState {
   gradientAccumulation: number;
   weightDecay: number;
   warmupSteps: number;
+  /** Picked or imported by the user, not a preset's. */
+  warmupStepsEdited: boolean;
   maxSteps: number;
   saveSteps: number;
   saveTotalLimit: number;

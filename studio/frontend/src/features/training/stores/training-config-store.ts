@@ -686,6 +686,9 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               ...patch,
               ...cptOverrides,
               ...cptTargetOverrides,
+              ...(patch.warmupSteps !== undefined
+                ? { warmupStepsEdited: false }
+                : {}),
               ...(modelDefaultsPatch.targetModules !== undefined &&
               (shouldApplyTrainingDefaults || shouldApplyCptTargetDefaults)
                 ? { targetModulesTyped: false }
@@ -1720,7 +1723,8 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
         setGradientAccumulation: (gradientAccumulation) =>
           setUserEdit({ gradientAccumulation }),
         setWeightDecay: (weightDecay) => setUserEdit({ weightDecay }),
-        setWarmupSteps: (warmupSteps) => setUserEdit({ warmupSteps }),
+        setWarmupSteps: (warmupSteps) =>
+          setUserEdit({ warmupSteps, warmupStepsEdited: true }),
         setMaxSteps: (maxSteps) => {
           const state = get();
           const streamingPatch = streamingCompatiblePatch({
@@ -1955,6 +1959,9 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               patch.trainOnCompletions !== undefined;
             return {
               ...patch,
+              ...(patch.warmupSteps !== undefined
+                ? { warmupStepsEdited: true }
+                : {}),
               ...(state.trainingMethod === "cpt"
                 ? {}
                 : patch.targetModules !== undefined
