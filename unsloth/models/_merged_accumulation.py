@@ -57,6 +57,16 @@ def _document_lengths(sample):
     return [b - a for a, b in zip(bounds, bounds[1:]) if b > a]
 
 
+def _restarts(sample):
+    """TRL 0.22 flattens rows beside an attention_mask of ones: flash attention finds their starts in position_ids, but
+    only in a batch of one row."""
+    if sample["input_ids"].shape[0] != 1:
+        return False
+    seen = sample["attention_mask"] != 0 if "attention_mask" in sample else None
+    starts = sample["position_ids"][:, 1:] == 0
+    return bool((starts if seen is None else starts & seen[:, 1:] & seen[:, :-1]).any())
+
+
 def _check(samples):
     """Raises NotMergeable unless every micro-batch holds only tensors this module knows how to join."""
     first = samples[0]
@@ -91,6 +101,8 @@ def _check(samples):
         raise NotMergeable("packed rows without document lengths")
     elif "attention_mask" not in keys and len({s["input_ids"].shape[1] for s in samples}) > 1:
         raise NotMergeable("rows of different lengths without an attention_mask")
+    elif "position_ids" in keys and any(_restarts(s) for s in samples):
+        raise NotMergeable("packed rows without document lengths")
     return flat
 
 
@@ -363,7 +375,8 @@ def _blocker(trainer, model, samples, items):
     config = ga._text_config(model)
     if _router_loss_on(trainer, model, samples) and _router_loss_scope(model) is None:
         return "a router loss"
-    for key in ("router_jitter_noise", "jitter_noise"):
+    # The z-loss is a mean over the batch, not a sum over its tokens.
+    for key in ("router_jitter_noise", "jitter_noise", "z_loss_coefficient", "z_loss_coef"):
         if getattr(config, key, 0):
             return f"{key} = {getattr(config, key)}"
     if any(ga._has_visual_inputs(s) for s in samples):

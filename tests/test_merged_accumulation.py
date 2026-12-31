@@ -292,6 +292,12 @@ class _Substep(transformers.TrainerCallback):
         pass
 
 
+def _with_z_loss():
+    model = _model()
+    model.config.z_loss_coefficient = 0.01
+    return model
+
+
 class _OwnLoss(transformers.Trainer):
     def compute_loss(self, *args, **kwargs):
         return super().compute_loss(*args, **kwargs)
@@ -310,6 +316,7 @@ class _OwnLoss(transformers.Trainer):
             ),
             "images",
         ),
+        (lambda: dict(model = _with_z_loss()), "z_loss_coefficient"),
     ],
 )
 def test_what_keeps_them_apart(room, tmp_path, monkeypatch, capsys, kw, reason):
@@ -674,9 +681,11 @@ def test_joined_batches_are_what_the_collator_builds(padding_free, per):
         rows.append({"input_ids": ids, "labels": [-100] * 2 + ids[2:]})
     parts = [collator(rows[i : i + per]) for i in range(0, len(rows), per)]
     if padding_free and "cu_seq_lens_q" not in parts[0]:
-        with pytest.raises(merge.NotMergeable):
-            merge.merge_micro_batches(parts)
-        return
+        if per > 1 or "attention_mask" not in parts[0]:
+            with pytest.raises(merge.NotMergeable):
+                merge.merge_micro_batches(parts)
+            return
+        collator = _trl_collator(padding_free = False)  # one whole row each: they join as padded rows
     joined, whole = merge.merge_micro_batches(parts), collator(rows)
     assert joined.keys() == whole.keys()
     for key, value in whole.items():
@@ -684,6 +693,22 @@ def test_joined_batches_are_what_the_collator_builds(padding_free, per):
             assert torch.equal(joined[key], value) and joined[key].dtype == value.dtype, key
         else:
             assert joined[key] == value, key
+
+
+def test_flattened_rows_beside_a_mask_stay_apart():
+    def row(*lengths, left = 0):
+        n = left + sum(lengths)
+        positions = [torch.zeros(left, dtype = torch.long)] + [torch.arange(k) for k in lengths]
+        ids, mask = torch.ones(1, n, dtype = torch.long), torch.ones(1, n, dtype = torch.long)
+        mask[0, :left] = 0
+        return dict(
+            input_ids = ids, labels = ids, attention_mask = mask, position_ids = torch.cat(positions)[None]
+        )  # fmt: skip
+
+    with pytest.raises(merge.NotMergeable, match = "document lengths"):
+        merge.merge_micro_batches([row(6), row(4, 3)])
+    joined = merge.merge_micro_batches([row(6), row(4, left = 3)])
+    assert joined["position_ids"].tolist() == [[0, 1, 2, 3, 4, 5, 0], [0, 0, 0, 0, 1, 2, 3]]
 
 
 def test_unsloth_document_lengths_are_joined():
