@@ -180,3 +180,33 @@ test("a run started again keeps its audio switch", () => {
   assert.deepEqual(again({ target_modules: null, finetune_audio_layers: false }), [[], false]);
   assert.deepEqual(again({ target_modules: ["all-linear"] }), [["all-linear"], true]);
 });
+
+test("an imported all-linear wins until the audio switch is used", () => {
+  useTrainingConfigStore.setState(configFor({}));
+  store().applyConfigPatch(
+    parseYamlConfig("lora:\n  target_modules: [all-linear]\n  finetune_audio_layers: false\n"),
+  );
+  assert.equal(store().finetuneAudioLayers, false);
+  assert.deepEqual(start().target_modules, ["all-linear"]);
+  store().setFinetuneAudioLayers(true);
+  store().setFinetuneAudioLayers(false);
+  assert.deepEqual(start().target_modules, []);
+  assert.equal(start().finetune_audio_layers, false);
+});
+
+test("a recipe with only the audio switch off replaces a list picked earlier", () => {
+  useTrainingConfigStore.setState(configFor({ finetuneAudioLayers: false }));
+  const save = (onMac = false) => serializeConfigToYaml(store(), true, true, onMac);
+  const yaml = save();
+  assert.match(yaml, /target_modules: \[\]/);
+  assert.match(save(true), /all-linear/);
+  for (const targetModules of [["all-linear"], ["q_proj"]]) {
+    useTrainingConfigStore.setState(configFor({ targetModules, targetModulesTyped: true }));
+    store().applyConfigPatch(parseYamlConfig(yaml));
+    assert.deepEqual(start().target_modules, []);
+    assert.equal(start().finetune_audio_layers, false);
+  }
+  store().setFinetuneAudioLayers(true);
+  assert.deepEqual(start().target_modules, ["all-linear"]);
+  assert.match(save(), /all-linear/);
+});
