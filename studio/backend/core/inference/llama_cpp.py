@@ -30566,8 +30566,9 @@ class LlamaCppBackend:
         return build
 
     def _nemochonk_drafter_slows_an_m5(self) -> bool:
-        """M5 Max: checking two drafted tokens takes twice as long as writing one. Without the drafter: 1.08x."""
-        return "ud-iq2_xxs" in _model_file_name(getattr(self, "_gguf_path", None)) and _apple_m5()
+        """Measured on an M5 Max, where the drafter is slower than no speculation."""
+        name = _model_file_name(getattr(self, "_gguf_path", None))
+        return name.startswith("nemochonk-nano-95b") and "ud-iq2_xxs" in name and _apple_m5()
 
     def _auto_mtp_slower_than_ngram(self, binary: Optional[str] = None) -> bool:
         if getattr(self, "_architecture", None) not in _SLOW_AUTO_MTP_ARCHS:
@@ -76373,7 +76374,9 @@ class LlamaCppBackend:
             logger.info(
                 "Auto: NemoChonk MTP is slower than no speculation on %s; using %s instead. Choose MTP in the "
                 "Speculative Decoding dropdown or set UNSLOTH_NEMOCHONK_AUTO_MTP=1 to force it.",
-                "an Apple M5" if _apple_m5() else "this llama.cpp (no recurrent-state rollback)",
+                "an Apple M5"
+                if self._nemochonk_drafter_slows_an_m5()
+                else "this llama.cpp (no recurrent-state rollback)",
                 "ngram-mod" if caps.get("supports_ngram_mod") else "no speculative decoding",
             )
             if caps.get("supports_ngram_mod"):

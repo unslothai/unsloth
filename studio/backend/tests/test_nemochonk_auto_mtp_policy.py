@@ -155,6 +155,7 @@ def test_auto_leaves_the_drafter_out_on_an_m5(monkeypatch, chip):
         ("Apple M5 Max", {"platform": "linux"}),
         ("Apple M5 Max", {"arch": "qwen4exp"}),
         ("Apple M5 Max", {"file": _FILE.replace("UD-IQ2_XXS", "UD-Q4_K_XL")}),
+        ("Apple M5 Max", {"file": _FILE.replace("Nano-95B-A7B", "Flash-422B-A24B")}),
         ("Apple M5 Max", {"file": None}),
     ],
 )
@@ -162,3 +163,23 @@ def test_other_chips_models_and_files_keep_the_drafter(monkeypatch, chip, kw):
     monkeypatch.delenv("UNSLOTH_NEMOCHONK_AUTO_MTP", raising = False)
     backend = _on(monkeypatch, chip, **kw)
     assert backend._auto_mtp_slower_than_ngram("/fake/llama-server") is False
+
+
+@pytest.mark.parametrize(
+    ("file", "reason"),
+    [
+        (_FILE, "Apple M5"),
+        (_FILE.replace("UD-IQ2_XXS", "UD-Q4_K_XL"), "no recurrent-state rollback"),
+    ],
+)
+def test_the_log_names_what_made_auto_leave_the_drafter_out(monkeypatch, file, reason):
+    monkeypatch.delenv("UNSLOTH_NEMOCHONK_AUTO_MTP", raising = False)
+    _install(monkeypatch, _FIXED, fixed_lib = True)
+    backend = _on(monkeypatch, "Apple M5 Max", file = file)
+    monkeypatch.setattr(lc, "_llama_lib_has_nemochonk_rollback", lambda _binary: False)
+    lines = []
+    monkeypatch.setattr(
+        lc.logger, "info", lambda msg, *a, **_k: lines.append(msg % a if a else msg)
+    )
+    assert _spec(backend) == "ngram-mod"
+    assert any(reason in line for line in lines if "slower than no speculation" in line)
