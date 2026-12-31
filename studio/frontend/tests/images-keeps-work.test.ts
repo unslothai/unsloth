@@ -11,6 +11,7 @@ import { fullRecipeOf } from "../src/features/images/lib/draft-recipe.ts";
 import { draftEnhancement, draftSettings } from "../src/features/images/lib/quality-tiers.ts";
 import { lorasFromRecipe } from "../src/features/images/lib/recipe-loras.ts";
 import { DEFAULT_SIZE_LIMITS } from "../src/features/images/image-size.ts";
+import { runGgufRepoPick } from "../src/lib/diffusion-gguf-pick.ts";
 import { readSrc } from "./helpers/kit.ts";
 import { effect, handler } from "./helpers/page-code.ts";
 
@@ -208,12 +209,30 @@ test("a pick taken back before its load gives the connected model back", () => {
     assert.equal(picked, null);
     if (started) cloudBeforePick.current = null;
     handler<(revert: object) => void>(PAGE, "revertPick", {
-      cloudBeforePick,
-      setExternalModelId,
+      returnToCloud: handler(PAGE, "returnToCloud", {
+        cloudBeforePick,
+        setExternalModelId,
+      }),
       restoredRecipe: { current: null },
       pickRecipeSuperseded: { current: () => true },
     })({ prev: null });
     assert.equal(picked, started ? null : "cloud:gpt-image");
   }
   assert.match(readSrc(PAGE), /cloudBeforePick\.current = null;\s*setExternalModelId\(null\);/);
+});
+
+test("a file name that cannot be found gives the connected model back", async () => {
+  for (const newer of [false, true]) {
+    let returned = 0;
+    await handler<(repo: string, quant: null) => Promise<boolean>>(PAGE, "loadGgufRepoPick", {
+      pickGuard: { claim: () => 1, holds: () => !newer, isLatest: () => !newer },
+      isMounted: { current: true },
+      quantRevert: { current: null },
+      modelSelectionAction: "load",
+      runGgufRepoPick,
+      resolveDiffusionGgufFilename: async () => null,
+      returnToCloud: () => (returned += 1),
+    })("org/new-GGUF", null);
+    assert.equal(returned > 0, !newer);
+  }
 });

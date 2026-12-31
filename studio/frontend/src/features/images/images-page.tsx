@@ -2057,9 +2057,12 @@ export function ImagesPage({
     cloudBeforePick.current = externalModelId ?? (quantRevert.current ? cloudBeforePick.current : null);
     setExternalModelId(null);
   }, [externalModelId, setExternalModelId]);
-  const revertPick = useCallback((r: PickRevert) => {
+  const returnToCloud = useCallback(() => {
     if (cloudBeforePick.current) setExternalModelId(cloudBeforePick.current);
     cloudBeforePick.current = null;
+  }, [setExternalModelId]);
+  const revertPick = useCallback((r: PickRevert) => {
+    returnToCloud();
     setQuant(r.prev);
     if (restoredRecipe.current) restoredRecipe.current.step = "waiting";
     setPendingModelDefaults(null);
@@ -2083,7 +2086,7 @@ export function ImagesPage({
     dismissModelSettings("image");
     r.releaseRecipeClaim?.();
     r.releaseRecipeClaim = undefined;
-  }, [setExternalModelId]);
+  }, [returnToCloud]);
   const [pendingModelDefaults, setPendingModelDefaults] = useState<{
     steps: number;
     guidance: number;
@@ -5354,7 +5357,7 @@ export function ImagesPage({
       const isCurrent = () => isMounted.current &&
         (downloadOnly || pickGuard.holds(token));
       const revert: PickRevert = quantRevert.current ?? { prev: quant, steps, guidance };
-      return runGgufRepoPick({
+      const started = await runGgufRepoPick({
         isCurrent,
         resolve: () =>
           resolveDiffusionGgufFilename(repoId, {
@@ -5390,8 +5393,10 @@ export function ImagesPage({
             downloadOnly ? currentLoadAdvanced(repoId, false, false, { filename }) : undefined,
           ),
       });
+      if (!started && !downloadOnly && pickGuard.isLatest(token) && quantRevert.current === null) returnToCloud();
+      return started;
     },
-    [applyImageModelDefaults, currentLoadAdvanced, loadOrStage, modelSelectionAction, pickGuard, quant, revertPick],
+    [applyImageModelDefaults, currentLoadAdvanced, loadOrStage, modelSelectionAction, pickGuard, quant, returnToCloud, revertPick],
   );
 
   // Both pages stay mounted, so a hidden page must not load.
