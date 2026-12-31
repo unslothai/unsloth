@@ -10,6 +10,16 @@ pytestmark = pytest.mark.xdist_group("windows_busy_rtx50_switches")
 
 QWEN4 = "qwen4_35b_a3b_q4kxl_v35"
 CHAIN = {"LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT"}
+WRITING = {
+    "GGML_CUDA_Q8_1_ONCE",
+    "GGML_CUDA_HC_PRE_FINE",
+    "GGML_CUDA_MOE_STEP_TAIL",
+    "GGML_CUDA_QSA_INDEX_STEP",
+    "GGML_CUDA_QSA_STEP_SELECT",
+    "GGML_CUDA_MIXER_STREAM_PAD",
+    "LLAMA_RS_PENDING_FIRST",
+    "GGML_CUDA_GET_ROWS_JOIN",
+}
 RTX_5090 = ("NVIDIA GeForce RTX 5090", "12.0", 32_607)
 LAPTOP = ("NVIDIA GeForce RTX 5090 Laptop GPU", "12.0", 24_463)
 RTX_4090 = ("NVIDIA GeForce RTX 4090", "8.9", 24_564)
@@ -25,6 +35,12 @@ CASES = {
     "one_chat": ("win", QWEN4, RTX_5090, 23_000, {"n_parallel": 1}, set()),
     "whole": ("win", QWEN4, RTX_5090, 26_500, {}, set()),
     "slow_link": ("win", QWEN4, RTX_5090, 23_000, {"width": 4}, set()),
+    # The whole model on the card, timed at 28,000 MiB: 1.05x to 1.12x in writing.
+    "writing_timed": ("win", QWEN4, RTX_5090, 28_000, {}, WRITING),
+    "writing_edge": ("win", QWEN4, RTX_5090, 28_672, {}, WRITING),
+    "writing_free": ("win", QWEN4, RTX_5090, 29_000, {}, WRITING),
+    "writing_no_drafter": ("win", QWEN4, RTX_5090, 27_500, {}, set()),
+    "writing_f16": ("win", QWEN4, RTX_5090, 28_400, {"kv": "f16", "ctx": 32_768}, set()),
 }
 
 
@@ -43,5 +59,5 @@ def test_a_busy_rtx_50_under_windows(tmp_path):
     (rows,) = H.plan_variants(
         tmp_path, [([*cells.values()], {}, {"LAUNCH_PLAN_RELEASE": "1"})], profiles
     )
-    got = {k: CHAIN & {*rows[cell][0]["env_added"]} for k, cell in cells.items()}
+    got = {k: (CHAIN | WRITING) & {*rows[cell][0]["env_added"]} for k, cell in cells.items()}
     assert got == {k: case[-1] for k, case in CASES.items()}
