@@ -217,6 +217,16 @@ def test_h3_leads_with_the_gguf_where_its_int8_load_refuses_the_ram(pc):
     assert pc(12, 32)["minimaxai/minimax-h3"][0] == FAST
 
 
+@pytest.mark.parametrize("locks_part", [True, False])
+def test_h3_image_leads_with_the_gguf_where_no_layout_of_its_load_fits_the_ram(pc, locks_part):
+    model = "minimaxai/minimax-h3-image"
+    for gib in (8, 12):
+        assert pc(gib, 16, locks_part)[model] == [GGUF, FAST, FULL]
+        assert pc(gib, 32, locks_part)[model] == [FAST, GGUF, FULL]
+    # The parked layout fits, though the first one does not.
+    assert pc(16, 16, False)[model] == [FAST, GGUF, FULL]
+
+
 def test_the_order_stays_where_the_ram_or_the_card_holds_the_first_build(pc):
     plenty = pc(12, 512)
     assert plenty["qwen/qwen-image-edit-2511"] == [FULL, GGUF]
