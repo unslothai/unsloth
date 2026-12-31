@@ -83,14 +83,15 @@ fn existing(app: &AppHandle) -> Option<WebviewWindow> {
         .visible(false);
     // WebView2 rejects a second webview whose environment options differ from the main window's (0x8007139F).
     #[cfg(target_os = "windows")]
-    let builder = builder.additional_browser_args(
-        app.config()
-            .app
-            .windows
-            .first()
-            .and_then(|window| window.additional_browser_args.clone())
-            .unwrap_or_default(),
-    );
+    let main_args = app
+        .config()
+        .app
+        .windows
+        .first()
+        .and_then(|window| window.additional_browser_args.as_deref())
+        .unwrap_or_default();
+    #[cfg(target_os = "windows")]
+    let builder = builder.additional_browser_args(main_args);
     let built = builder.build();
     match built {
         Ok(window) => {
