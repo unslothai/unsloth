@@ -166,3 +166,27 @@ def test_a_trained_head_over_a_quantized_base(tmp_path, bits):
     got = loaded.classifier.modules_to_save["default"].state_dict()
     torch.testing.assert_close(got, want)
     assert torch.isfinite(_logits(loaded)).all()
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+@pytest.mark.parametrize("way", ["PeftModel", "AutoModel"])
+def test_a_trained_layer_over_a_quantized_base(tmp_path, bits, way):
+    pytest.importorskip("bitsandbytes")
+    trained = _trained(tmp_path / "base", "trained_layer")
+    trained.save_pretrained(tmp_path / "lora")
+    config = transformers.BitsAndBytesConfig(load_in_4bit = bits == 4, load_in_8bit = bits == 8)
+    auto = transformers.AutoModelForSequenceClassification
+
+    def load(folder):
+        return auto.from_pretrained(folder, device_map = "cpu", quantization_config = config)
+
+    if way == "PeftModel":
+        loaded = peft.PeftModel.from_pretrained(load(tmp_path / "base"), tmp_path / "lora")
+        copies = loaded.base_model.model.bert.pooler.modules_to_save
+    else:
+        loaded = load(tmp_path / "lora")
+        copies = loaded.bert.pooler.modules_to_save
+
+    want = trained.base_model.model.bert.pooler.modules_to_save["default"].state_dict()
+    torch.testing.assert_close(copies["default"].state_dict(), want, check_dtype = False)
+    assert torch.isfinite(_logits(loaded)).all()

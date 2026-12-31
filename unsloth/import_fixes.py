@@ -13497,6 +13497,20 @@ def _patch_peft_refuse_numbered_experts():
     BaseTuner.inject_adapter = inject_adapter
 
 
+def _replace_set_peft_model_state_dict(original, replacement):
+    import peft
+    from peft.utils import save_and_load
+    for module in (
+        save_and_load,
+        peft.utils,
+        peft.peft_model,
+        peft,
+        getattr(peft, "functional", None),
+    ):
+        if getattr(module, "set_peft_model_state_dict", None) is original:
+            module.set_peft_model_state_dict = replacement
+
+
 def _patch_peft_expert_updates_must_fit():
     try:
         import peft
@@ -13548,15 +13562,7 @@ def _patch_peft_expert_updates_must_fit():
         return result
 
     set_peft_model_state_dict._unsloth_expert_updates_must_fit = True
-    for module in (
-        save_and_load,
-        peft.utils,
-        peft.peft_model,
-        peft,
-        getattr(peft, "functional", None),
-    ):
-        if getattr(module, "set_peft_model_state_dict", None) is original:
-            module.set_peft_model_state_dict = set_peft_model_state_dict
+    _replace_set_peft_model_state_dict(original, set_peft_model_state_dict)
 
 
 def patch_peft_numbered_expert_adapters():
@@ -16965,6 +16971,64 @@ def fix_transformers_lora_of_a_bare_encoder():
     setattr(integration, name, build_peft_weight_mapping)
 
 
+def _hold_float_weights(model, copies, adapter):
+    """The copy of a bitsandbytes layer reads its weights as quantized, but the saved ones are float."""
+    import torch
+
+    bnb = sys.modules.get("bitsandbytes")
+    if bnb is None or adapter not in copies:
+        return
+    for path, layer in list(copies[adapter].named_modules(prefix = adapter)):
+        if not isinstance(layer, (bnb.nn.Linear4bit, bnb.nn.Linear8bitLt)):
+            continue
+        plain = torch.nn.Linear(
+            layer.in_features,
+            layer.out_features,
+            bias = layer.bias is not None,
+            device = layer.weight.device,
+            dtype = model.dtype,
+        )
+        if hasattr(layer, "_hf_hook"):
+            from accelerate.hooks import add_hook_to_module
+            add_hook_to_module(plain, layer._hf_hook)
+        parent, _, name = path.rpartition(".")
+        copies.get_submodule(parent)._modules[name] = plain
+
+
+def patch_peft_trained_layers_over_quantized_base():
+    """PEFT stops with a KeyError when a bitsandbytes layer was trained as a whole (modules_to_save) in 16-bit."""
+    if importlib.util.find_spec("peft") is None:
+        return
+    try:
+        from peft.utils import save_and_load
+        from peft.utils.other import ModulesToSaveWrapper
+    except (ImportError, AttributeError):
+        return
+    original = save_and_load.set_peft_model_state_dict
+    if getattr(original, "_unsloth_float_trained_layers", False):
+        return
+
+    @functools.wraps(original)
+    def set_peft_model_state_dict(
+        model,
+        peft_model_state_dict,
+        adapter_name = "default",
+        *args,
+        **kwargs,
+    ):
+        for name, module in list(model.named_modules()):
+            if not isinstance(module, ModulesToSaveWrapper):
+                continue
+            path = name.replace("_orig_mod.", "") + "."
+            saved = [key for key in peft_model_state_dict if key.startswith(path)]
+            if saved and not any(key.endswith((".absmax", ".SCB")) for key in saved):
+                _hold_float_weights(model, module.modules_to_save, adapter_name)
+        return original(model, peft_model_state_dict, adapter_name, *args, **kwargs)
+
+    set_peft_model_state_dict._unsloth_float_trained_layers = True
+    _replace_set_peft_model_state_dict(original, set_peft_model_state_dict)
+
+
 def fix_transformers_adapter_tensor_names():
     """AutoModel on a LoRA folder skips DoRA magnitudes, and some versions also modules_to_save and token rows."""
     if importlib.util.find_spec("peft") is None:
@@ -16986,29 +17050,6 @@ def fix_transformers_adapter_tensor_names():
     if getattr(original, "_unsloth_adapter_tensor_names", False):
         return
 
-    def hold_float_weights(model, copies, adapter):
-        """The copy of a bitsandbytes layer reads its weights as quantized, but the saved ones are float."""
-        import torch
-
-        bnb = sys.modules.get("bitsandbytes")
-        if bnb is None or adapter not in copies:
-            return
-        for path, layer in list(copies[adapter].named_modules(prefix = adapter)):
-            if not isinstance(layer, (bnb.nn.Linear4bit, bnb.nn.Linear8bitLt)):
-                continue
-            plain = torch.nn.Linear(
-                layer.in_features,
-                layer.out_features,
-                bias = layer.bias is not None,
-                device = layer.weight.device,
-                dtype = model.dtype,
-            )
-            if hasattr(layer, "_hf_hook"):
-                from accelerate.hooks import add_hook_to_module
-                add_hook_to_module(plain, layer._hf_hook)
-            parent, _, name = path.rpartition(".")
-            copies.get_submodule(parent)._modules[name] = plain
-
     def add_names(model, adapter, mapping):
         from peft.utils.other import AuxiliaryTrainingWrapper
 
@@ -17016,7 +17057,7 @@ def fix_transformers_adapter_tensor_names():
         names = [(rf"(lora_magnitude_vector\.{re.escape(adapter)})$", r"\1.weight")]
         for name, module in model.named_modules():
             if isinstance(module, AuxiliaryTrainingWrapper):
-                hold_float_weights(model, getattr(module, "modules_to_save", {}), adapter)
+                _hold_float_weights(model, getattr(module, "modules_to_save", {}), adapter)
                 copies = module.adapter_state_dict_load_map(adapter)
                 names += [(f"{name}.{saved}", f"{name}.{live}") for saved, live in copies.items()]
         known = {source for entry in mapping for source in getattr(entry, "source_patterns", ())}
