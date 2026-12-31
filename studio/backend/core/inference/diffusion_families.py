@@ -2456,6 +2456,10 @@ def family_prequant_repo(
             return None
         base = named.lower()
     if base:
+        from .diffusion_own_weights import keeps_own_weights
+
+        if keeps_own_weights(base_repo, named or fam.base_repo):
+            return None
         for entry_base, entry_scheme, repo_id in fam.prequant_variant_repos:
             if entry_base == base and entry_scheme == scheme:
                 return repo_id

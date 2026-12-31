@@ -1820,8 +1820,11 @@ _DAMAGED_FILE = _threading.local()
 
 def take_damaged_file_notice() -> Optional[str]:
     path, _DAMAGED_FILE.path = getattr(_DAMAGED_FILE, "path", None), None
+    from .diffusion_own_weights import take_own_weights_notice
+
+    own = take_own_weights_notice()
     if path is None:
-        return None
+        return own
     *folders, name = os.path.normpath(path).split(os.sep)
     text = f"{name} is damaged, so the model was loaded without it."
     cached = [f[len("models--") :] for f in folders if f.startswith("models--")]
