@@ -357,14 +357,20 @@ _NVIDIA_DEVICE_NAME = re.compile(r"\b(?:nvidia|geforce|quadro|tesla|titan|rtx)\b
 
 
 _vulkan_rows_cache: dict[tuple, list[tuple[int, str, str]]] = {}
+# A broken driver can take the full timeout, and the picker asks once per task.
+_FAILED_LIST_SECONDS = 60.0
+_vulkan_failed_lists: dict[tuple, tuple[float, list[tuple[int, str, str]]]] = {}
 
 
-def _vulkan_device_rows(binary: str) -> list[tuple[int, str, str]]:
+def _vulkan_device_rows(binary: str, retry: bool = True) -> list[tuple[int, str, str]]:
     key = binary_scan.file_identity(binary)
     if key is None:
         return []
     if key in _vulkan_rows_cache:
         return _vulkan_rows_cache[key]
+    failed = _vulkan_failed_lists.get(key)
+    if not retry and failed and time.monotonic() - failed[0] < _FAILED_LIST_SECONDS:
+        return failed[1]
     try:
         proc = subprocess.run(
             [binary, "--list-devices"],
@@ -377,6 +383,7 @@ def _vulkan_device_rows(binary: str) -> list[tuple[int, str, str]]:
             check = False,
         )
     except (OSError, subprocess.SubprocessError):
+        _vulkan_failed_lists[key] = (time.monotonic(), [])
         return []
     rows = [
         (int(i), name, kind.upper())
@@ -384,10 +391,12 @@ def _vulkan_device_rows(binary: str) -> list[tuple[int, str, str]]:
     ]
     if proc.returncode == 0:
         _vulkan_rows_cache[key] = rows
+    else:
+        _vulkan_failed_lists[key] = (time.monotonic(), rows)
     return rows
 
 
-def vulkan_amd_device(binary: str, warn: bool = True) -> Optional[int]:
+def vulkan_amd_device(binary: str, launch: bool = True) -> Optional[int]:
     """Keeps a Vulkan build off the NVIDIA card on a mixed NVIDIA + AMD host; None means device 0."""
     if (os.environ.get("GGML_VK_VISIBLE_DEVICES") or "").strip():
         return None
@@ -402,12 +411,12 @@ def vulkan_amd_device(binary: str, warn: bool = True) -> Optional[int]:
         vendors = None
     if vendors is not None and not {"nvidia", "amd"} <= vendors:
         return None
-    rows = _vulkan_device_rows(binary)
+    rows = _vulkan_device_rows(binary, retry = launch)
     # Discrete only: a Ryzen iGPU beside an NVIDIA card must not take voice.
     amd = [i for i, name, kind in rows if kind == "GPU" and _AMD_DEVICE_NAME.search(name)]
     nvidia = [i for i, name, kind in rows if _NVIDIA_DEVICE_NAME.search(name)]
     if not amd or not nvidia:
-        if warn and vendors is not None and nvidia:
+        if launch and vendors is not None and nvidia:
             logger.warning(
                 "audio.cpp Vulkan lists no discrete AMD GPU on this NVIDIA + AMD host; using device 0"
             )
@@ -420,10 +429,10 @@ _BACKEND_VENDORS = {"cuda": "nvidia", "hip": "amd", "rocm": "amd", "sycl": "inte
 
 
 def _vulkan_vendor(binary: str) -> Optional[str]:
-    rows = _vulkan_device_rows(binary)
+    rows = _vulkan_device_rows(binary, retry = False)
     if not rows:
         return None
-    if vulkan_amd_device(binary, warn = False) is not None:
+    if vulkan_amd_device(binary, launch = False) is not None:
         return "amd"
     name = rows[0][1]
     for vendor, pattern in (
@@ -462,8 +471,8 @@ def runtime_runs_on_cpu() -> bool:
     backend = select_backend(binary, False)
     if backend != "vulkan" or (os.environ.get("UNSLOTH_AUDIO_CPP_BACKEND") or "").strip():
         return backend == "cpu"
-    # A failed listing is not cached and proves nothing.
-    return not _vulkan_device_rows(binary) and (
+    # A failed listing proves nothing.
+    return not _vulkan_device_rows(binary, retry = False) and (
         binary_scan.file_identity(binary) in _vulkan_rows_cache
     )
 

@@ -29,6 +29,7 @@ def host(tmp_path, monkeypatch):
     binary.write_bytes(b"")
     state = types.SimpleNamespace(rows = MIXED, vendors = {"nvidia", "amd"})
     srv._vulkan_rows_cache.clear()
+    srv._vulkan_failed_lists.clear()
     monkeypatch.delenv("GGML_VK_VISIBLE_DEVICES", raising = False)
     monkeypatch.delenv("UNSLOTH_AUDIO_DEVICE", raising = False)
     monkeypatch.setenv("UNSLOTH_AUDIO_CPP_BACKEND", "vulkan")
@@ -79,6 +80,13 @@ def test_the_nvidia_card_does_not_refuse_a_load_for_the_amd_card(host, gpu_ids):
     placement = _preflight(gpu_ids)
     assert placement.resolved_gpu_ids is None
     assert placement.native_required_gb is None
+
+
+def test_a_load_for_the_amd_card_unloads_nothing_from_the_nvidia_card(host):
+    config = _config()
+    assert ri._chat_fit_kwargs(config, _preflight(), "fit") == {"policy": "fit"}
+    unmeasured = ri._LoadPlacement(None, None, False, False)
+    assert ri._chat_fit_kwargs(config, unmeasured, "fit")["evict_first"] is True
 
 
 def test_vulkan_on_the_nvidia_card_is_still_refused(host):
