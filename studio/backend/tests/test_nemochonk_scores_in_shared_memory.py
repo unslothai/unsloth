@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""NemoChonk on a GPU that works in the computer's RAM: Auto counts its indexer's scores and pays with context only."""
-
 from __future__ import annotations
 
 import sys
@@ -27,10 +25,10 @@ MIB = 1024 * 1024
 @pytest.mark.parametrize(
     "ctx, ub, measured",
     [
-        (1048576, 512, (3111, 1054)),  # RTX Spark, and Strix Halo with ROCm
-        (655360, 512, (1959, 670)),  # RTX Spark
+        (1048576, 512, (3111, 1054)),
+        (655360, 512, (1959, 670)),
         (655360, 2048, (7872, 2680)),
-        (157440, 512, (507, 184)),  # Radeon AI PRO R9700, Vulkan
+        (157440, 512, (507, 184)),
     ],
 )
 def test_the_price_covers_what_llama_cpp_reserved(monkeypatch, ctx, ub, measured):
@@ -39,7 +37,6 @@ def test_the_price_covers_what_llama_cpp_reserved(monkeypatch, ctx, ub, measured
     backend._architecture, backend._embedding_length = "nemochonk", 2048
     scores, host = backend._score_table_bytes(ctx, ub)
     gpu = backend._compute_buffer_ctx_bytes(ctx, ub, n_parallel = 4) + scores
-    # What is left does not grow with the context: activations and the graph's other inputs.
     assert gpu <= measured[0] * MIB <= gpu + (128 + ub // 4) * MIB
     assert host <= measured[1] * MIB <= host + (64 + ub // 16) * MIB
 
@@ -49,7 +46,6 @@ def _search(
     plan_for,
     typed = False,
 ):
-    """Plays the loads: ``plan_for(cap)`` is what Auto plans with the scores counted."""
     again = lc._ScoreTablePlan(today, typed)
     for loads in range(1, 20):
         plan = plan_for(again.cap) if again.counted else today

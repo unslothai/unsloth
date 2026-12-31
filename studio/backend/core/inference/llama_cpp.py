@@ -7373,8 +7373,7 @@ def _plan_again_with_least_ctx(load: Callable):
 
 
 class _ScoreTablePlan(Exception):
-    """Plan again with NemoChonk's scores counted. ``today``: the plan without them. ``cap``: a shorter context that may
-    keep its chats and its drafter; ``fits``: the longest one that did. ``counted=False`` starts ``today``."""
+    """Plan again with the scores counted; ``cap``: context to try, ``fits``: longest that kept chats and drafter."""
 
     def __init__(
         self,
@@ -7392,7 +7391,6 @@ class _ScoreTablePlan(Exception):
         self.over, self.tries, self.final, self.counted = over, tries, final, counted
 
     def settle(self, plan: _one_card.Plan) -> None:
-        """Returns when ``plan`` is to be started."""
         if self.final:
             return
         start = functools.partial(_ScoreTablePlan, self.today, self.typed, final = True)
@@ -7407,7 +7405,7 @@ class _ScoreTablePlan(Exception):
             raise _ScoreTablePlan(self.today, False, cap = _SCORE_TABLE_MIN_CTX, over = self.today.ctx)
         keeps = keeps and plan.ctx >= _SCORE_TABLE_MIN_CTX
         if keeps and plan.ctx < self.cap:
-            return  # The longest one: a higher cap changes nothing.
+            return
         fits, over = (self.cap, self.over) if keeps else (self.fits, self.cap)
         if not fits:
             raise start()
@@ -13845,11 +13843,10 @@ _UNIFIED_FIT_MARGIN_SMALL_POOL_FRAC = 0.10
 _UNIFIED_FIT_MARGIN_LARGE_POOL_MIB = 48 * 1024
 _UNIFIED_FIT_MARGIN_SMALL_MIN_MIB = 1024.0
 _DSV41_STREAM_COMPUTE_ENV = "UNSLOTH_DSV41_STREAM_COMPUTE"
-# NemoChonk's indexer keeps a float32 score for each token and cell. Where the GPU works in the computer's own RAM,
-# Auto counts them and the mask's copy in host memory: 1,048,576 tokens on an RTX Spark took 8 GiB more than planned.
+# Left unpriced, NemoChonk's indexer scores took 8 GiB more than planned at 1,048,576 tokens on an RTX Spark.
 _SCORE_TABLE_ARCHS = frozenset({"nemochonk"})
 _SCORE_TABLE_ENV = "UNSLOTH_SHARED_MEMORY_MASKS"
-# As long as this much stays, only the context pays for them, never a chat or the drafter.
+# Down to this much context, the scores are paid by context alone, never a chat or the drafter.
 _SCORE_TABLE_MIN_CTX = 131072
 _SCORE_TABLE_TRIES = 5
 
@@ -45097,7 +45094,6 @@ class LlamaCppBackend:
         n_ubatch: Optional[int],
         flash_attn: bool = True,
     ) -> tuple[int, int]:
-        """(GPU, host) bytes one context holds beside the mask in its compute price: the scores, and the mask's host copy."""
         ub = max(1, min(int(self._DEFAULT_N_UBATCH if n_ubatch is None else n_ubatch), int(n_ctx)))
         cells = _pad_kv_cells(n_ctx)
         return 4 * ub * cells, (2 if flash_attn else 4) * ub * cells
@@ -56058,7 +56054,6 @@ class LlamaCppBackend:
                     _count_scores = _score_table_plan is not None and _score_table_plan.counted
 
                     def _shared_host_room() -> Optional[int]:
-                        """RAM bytes the plan leaves to host memory beside a GPU that works in the same RAM; None elsewhere, and on Macs."""
                         ids = _planned_card_ids()
                         if not ids or not set(ids) <= _unified_margin_ids:
                             return None
@@ -56067,7 +56062,6 @@ class LlamaCppBackend:
                         _pool, _ram_cap, _ = next(
                             _gpu_free_usable(g, _vram_frac) for g in gpus if g[0] == ids[0]
                         )
-                        # A GPU limit below the free RAM leaves the difference to host memory.
                         return int(max(0.0, (_ram_cap or 0.0) - _pool) * 1024 * 1024)
 
                     def _score_bytes(
@@ -56075,7 +56069,6 @@ class LlamaCppBackend:
                         ubatch: Optional[int],
                         drafter: bool = False,
                     ) -> int:
-                        """The scores and the host copies of one context, the model's or its drafter's."""
                         room = _shared_host_room() if _count_scores and ctx > 0 else None
                         if room is None:
                             return 0
@@ -56227,7 +56220,6 @@ class LlamaCppBackend:
                         )
 
                     def _mtp_score_bytes(ctx: int) -> int:
-                        """The part of _mtp_bytes that _score_bytes adds."""
                         nonlocal _count_scores
                         if not _count_scores or not _mtp_will_engage:
                             return 0
@@ -67500,9 +67492,7 @@ class LlamaCppBackend:
                         )
                     if _score_table_plan is not None:
                         _score_table_plan.settle(_this_plan)
-                        _score_table_plan.started = (
-                            True  # What fails from here on is no failed plan.
-                        )
+                        _score_table_plan.started = True  # Failures from here on are not failed plans: the wrapper does not retry them.
                     elif (
                         self._architecture in _SCORE_TABLE_ARCHS
                         and not _placement_unpriced
