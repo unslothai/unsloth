@@ -98,8 +98,38 @@ export function pickReplySelection(
   return text ? { text, range: range.cloneRange() } : null;
 }
 
+// Use the browser's rendered selection for offsets. Range.toString() also
+// includes hidden text and misses line breaks between paragraphs.
+function withLinkTargets(selection: Selection, text: string): string {
+  const range = selection.getRangeAt(0);
+  const links = new Set<Element>();
+  for (const node of selectedTextNodes(range)) {
+    const link = node.parentElement?.closest("a[href]");
+    if (link && !node.parentElement?.closest(EDITABLE_SELECTOR)) {
+      links.add(link);
+    }
+  }
+
+  // Insert from the end so earlier offsets still refer to the original text.
+  for (const link of [...links].reverse()) {
+    const href = link.getAttribute("href")?.trim();
+    if (!href || !/^https?:\/\/\S+$/i.test(href)) continue;
+    const part = range.cloneRange();
+    if (!link.contains(part.endContainer)) part.setEndAfter(link);
+    selection.removeAllRanges();
+    selection.addRange(part);
+    const prefix = normalizeQuoteText(selection.toString());
+    if (!link.contains(part.startContainer)) part.setStartBefore(link);
+    const label = normalizeQuoteText(selection.toString());
+    if (label && label !== href && prefix.endsWith(label) && text.startsWith(prefix)) {
+      text = `${prefix} (${href})${text.slice(prefix.length)}`;
+    }
+  }
+  return text;
+}
+
 // Only when a button is pressed: swapping formulas moves the selection for a moment.
-function quoteText({ text, range }: Picked): string {
+function quoteText({ text, range }: Picked, purpose: "chat" | "speech"): string {
   const selection = document.getSelection();
   if (!selection || range.collapsed) {
     return text;
@@ -110,12 +140,13 @@ function quoteText({ text, range }: Picked): string {
     selection.addRange(range.cloneRange());
   }
   const putFormulasBack = swapFormulas(selection);
-  if (!putFormulasBack) {
-    return text;
+  try {
+    const once = putFormulasBack ? normalizeQuoteText(selection.toString()) : text;
+    if (!once) return text;
+    return purpose === "chat" ? withLinkTargets(selection, once) : once;
+  } finally {
+    putFormulasBack?.();
   }
-  const once = normalizeQuoteText(selection.toString());
-  putFormulasBack();
-  return once || text;
 }
 
 function isVisibleIn(rect: DOMRect, bounds: DOMRect): boolean {
@@ -446,7 +477,7 @@ export const SelectionQuoteLayer: FC<{
     if (!id) {
       return;
     }
-    readSelectionNext(quoteText(picked));
+    readSelectionNext(quoteText(picked, "speech"));
     try {
       aui.thread().message({ id }).speak();
     } catch {
@@ -460,7 +491,7 @@ export const SelectionQuoteLayer: FC<{
     if (!picked) {
       return;
     }
-    askInSideChat(quoteText(picked));
+    askInSideChat(quoteText(picked, "chat"));
     document.getSelection()?.removeAllRanges();
     setPicked(null);
   }, [picked]);
@@ -470,7 +501,7 @@ export const SelectionQuoteLayer: FC<{
       return;
     }
     const store = useSelectionQuotes.getState();
-    const id = store.add(threadKey, quoteText(picked), picked.range);
+    const id = store.add(threadKey, quoteText(picked, "chat"), picked.range);
     store.openEditor({ threadKey, id });
     document.getSelection()?.removeAllRanges();
     setPicked(null);

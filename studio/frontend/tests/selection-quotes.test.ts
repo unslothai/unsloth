@@ -120,37 +120,78 @@ test("a whole-paragraph selection is read from its text, not from the next block
   );
 });
 
-test("the toolbar's buttons take a formula once, and put the page back", () => {
+type QuoteNode = { data: string; href?: string; hidden?: boolean; editable?: boolean };
+
+// Each piece represents one text node, possibly nested inside a link.
+function pressQuoteButtons(pieces: QuoteNode[], endOffset?: number, formula = false) {
   let swapped = false;
-  const passage = { getAttribute: () => "message", closest: () => passage };
+  const nodes = pieces.map(({ data, href, editable }, index) => {
+    const link = href && {
+      getAttribute: () => href,
+      contains: (node: { index: number }) => node.index === index,
+      index,
+    };
+    const passage = {
+      getAttribute: () => "message",
+      closest: (selector: string) => {
+        if (selector === "[data-message-id]") return passage;
+        if (selector === "a[href]") return link;
+        return editable ? passage : null;
+      },
+    };
+    return { data, length: data.length, nodeType: 3, parentElement: passage, index };
+  });
   const range = {
-    startContainer: { parentElement: passage },
+    commonAncestorContainer: nodes.length === 1 ? nodes[0] : { nodeType: 1 },
+    startContainer: nodes[0],
+    startOffset: 0,
+    endContainer: nodes.at(-1)!,
+    endOffset: endOffset ?? nodes.at(-1)!.length,
+    intersectsNode: () => true,
+    setEndAfter(link: { index: number }) {
+      this.endContainer = nodes[link.index];
+      this.endOffset = this.endContainer.length;
+    },
+    setStartBefore(link: { index: number }) {
+      this.startContainer = nodes[link.index];
+    },
     compareBoundaryPoints: (_how: number, other: unknown) => (other === range ? 0 : 1),
-    cloneRange: () => range,
+    cloneRange() { return { ...this }; },
+    toString() {
+      return pieces.map(({ data, hidden }, i) => {
+        if (hidden || i < this.startContainer.index || i > this.endContainer.index) return "";
+        return i === this.endContainer.index ? data.slice(0, this.endOffset) : data;
+      }).join("");
+    },
   };
-  let selected: unknown = "moved on by a key";
-  let picked: unknown = { text: "Take 1010 mg", range };
+  const moved = { ...range, toString: () => "another" };
+  let selected: typeof range | null = moved;
+  let picked: unknown = { text: normalizeQuoteText(range.toString()), range };
   const taken: string[] = [];
   const store = {
     byThread: {},
     editing: null,
-    add: (_thread: string, text: string) => taken.push(text),
+    add: (_thread: string, text: string, mark: Range) => {
+      assert.equal(mark, range);
+      taken.push(text);
+    },
     openEditor: () => {},
   };
   Object.assign(globalThis, {
-    Node: { ELEMENT_NODE: 1 },
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+    NodeFilter: { SHOW_TEXT: 4 },
     Range: { START_TO_START: 0, END_TO_END: 2 },
     document: {
+      createTreeWalker: () => {
+        const it = nodes.values();
+        return { nextNode: () => it.next().value };
+      },
       getSelection: () => ({
-        rangeCount: 1,
+        rangeCount: selected ? 1 : 0,
         getRangeAt: () => selected,
-        removeAllRanges() {
-          selected = "moved on by a key";
-        },
-        addRange(added: unknown) {
-          selected = added;
-        },
-        toString: () => (selected !== range ? "another" : swapped ? "Take 10 mg" : "Take 1010 mg"),
+        removeAllRanges() { selected = null; },
+        addRange(added: typeof range) { selected = added; },
+        toString: () => selected !== moved && swapped ? "Take 10 mg" : selected?.toString(),
       }),
     },
   });
@@ -195,6 +236,7 @@ test("the toolbar's buttons take a formula once, and put the page back", () => {
       "@/lib/utils": { cn: () => "" },
       "./thread-fast-copy": {
         swapFormulas: () => {
+          if (!formula) return null;
           swapped = true;
           return () => {
             swapped = false;
@@ -216,8 +258,41 @@ test("the toolbar's buttons take a formula once, and put the page back", () => {
 
   press(layer);
 
-  assert.deepEqual(taken, ["Take 10 mg", "Take 10 mg", "Take 10 mg"]);
   assert.equal(swapped, false);
+  return taken;
+}
+
+test("the toolbar's buttons take a formula once, and put the page back", () => {
+  const taken = pressQuoteButtons([{ data: "Take 1010 mg" }], undefined, true);
+  assert.deepEqual(taken, ["Take 10 mg", "Take 10 mg", "Take 10 mg"]);
+});
+
+test("both chat actions identify the chosen link while speech keeps just the label", () => {
+  const guide = { data: "Download", href: "https://example.test/guide" };
+  const sheet = { data: "Download", href: "http://example.test/sheet" };
+  for (const link of [sheet, guide]) {
+    const quote = `Download (${link.href})`;
+    assert.deepEqual(pressQuoteButtons([link]), [quote, quote, "Download"]);
+  }
+  const both = `Download (${guide.href}) or Download (${sheet.href})`;
+  assert.deepEqual(pressQuoteButtons([guide, { data: " or " }, sheet]), [
+    both, both, "Download or Download",
+  ]);
+});
+
+test("quotes skip adjacent, invisible, editable, literal and non-web links", () => {
+  const href = "https://example.test";
+  const plain = { data: "Plain" };
+  const adjacent = pressQuoteButtons([plain, { data: "next", href }], 0);
+  assert.deepEqual(adjacent, ["Plain", "Plain", "Plain"]);
+  const controls = pressQuoteButtons([
+    { data: href, href },
+    { data: " hidden", href, hidden: true },
+    { data: " edit", href, editable: true },
+    { data: " mail", href: "mailto:hello@example.test" },
+    { data: " local", href: "/file" },
+  ]);
+  assert.deepEqual(controls, Array(3).fill(`${href} edit mail local`));
 });
 
 test("selection drafts survive reload and clear when removed, staged or deleted", async () => {
