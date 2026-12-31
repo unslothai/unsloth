@@ -5656,7 +5656,6 @@ def _overwritten_captions(folder: Path, staged: list[tuple[Path, Path]]) -> list
     held: dict[str, Path] = {}
     for p in folder.iterdir():
         if p.suffix.lower() in _DIFFUSION_DATASET_TEXT_EXTS and p.is_file():
-            # The canonical spelling is the one that is read.
             if key(p.name) not in held or p.name == canonical_caption_file_name(p.name):
                 held[key(p.name)] = p
     out = []

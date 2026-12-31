@@ -235,7 +235,6 @@ export async function replacedCaptions(files: File[], held: HeldDataset, foldCas
   return replaced;
 }
 
-/** `files` without `left`. A picture that only a left-out metadata file captions gets its caption as a .txt. */
 export async function keepingCaptions(
   files: File[],
   left: File[],
