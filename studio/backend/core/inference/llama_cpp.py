@@ -16320,6 +16320,8 @@ _ROCM_REGISTERED_MIN_CACHE_RAM_MIB = 2240
 _ROCM_CACHE_PIN_FALLBACK_ENV = "UNSLOTH_ROCM_CACHE_PIN_FALLBACK"
 # The same on CUDA builds that copy the mapped experts.
 _CUDA_CACHE_PIN_FALLBACK_ENV = "UNSLOTH_CUDA_CACHE_PIN_FALLBACK"
+# Prompt cache beside that mapped file: half of llama.cpp's default, as saved chats must not push experts out of RAM.
+_CUDA_MAPPED_CACHE_RAM_MIB = 4096
 _ROCM_PIN_KEEPS_CHATS_ENV = "UNSLOTH_ROCM_PIN_KEEPS_CHATS"
 _ROCM_PIN_MIN_PROMPT_CACHE_MIB = 2048
 # "on" prices the rollback copies for a dense / hybrid in-file MTP head.
@@ -55616,7 +55618,7 @@ class LlamaCppBackend:
                 _moe_expert_bytes = 0
                 _moe_cache_on_mmap_rocm = False
                 _rocm_pin_spare_bytes = 0
-                _moe_cache_copy_cuda = _cuda_uncopied_plan = False
+                _moe_cache_copy_cuda = _cuda_uncopied_plan = _cuda_plain_pin = False
                 _moe_copied_bytes = 0
                 _commit_cut_cram_mib = 0
                 _ram_keeps_lock: Optional[Callable[[int], bool]] = None
@@ -66630,6 +66632,11 @@ class LlamaCppBackend:
                         _cuda_uncopied_plan = (
                             _follow_main_short and not _copy_has_room and _cuda_pin_falls_back
                         )
+                        _cuda_plain_pin = (
+                            _cuda_uncopied_plan
+                            and _fit_load_mode == self._FIT_LOAD_MODE
+                            and not _pin_refused
+                        )
                         if _copy_has_room or _cuda_uncopied_plan:
                             # Pinning every expert does not fit, so price the all-MoE plan.
                             self._moe_cache_follow_main = False
@@ -66743,12 +66750,17 @@ class LlamaCppBackend:
                                 or (_moe_table_bytes > 0 and _rocm_cached_pin_keeps(True))
                             )
                         )
+                        # A pin that leaves saved chats less room than the mapped plan loses to it.
                         _cuda_try_mapped = bool(
-                            _cuda_uncopied_plan
-                            and not _moe_cache_ram_ok
+                            _cuda_plain_pin
                             and _moe_pin_for_cache
-                            and _fit_load_mode == self._FIT_LOAD_MODE
-                            and not _pin_refused
+                            and not (
+                                _moe_cache_ram_ok
+                                and not _pin_refused
+                                and _rocm_cached_pin_keeps(
+                                    _moe_cache_lazy_table, _CUDA_MAPPED_CACHE_RAM_MIB * 1024**2
+                                )
+                            )
                         )
                         _rocm_try_mapped = bool(
                             _moe_on_rocm
@@ -66794,7 +66806,7 @@ class LlamaCppBackend:
 
                         def _may_pin_for_cache() -> bool:
                             # ROCm pins for the cache only where torch has answered the APU question (#21766).
-                            return bool(
+                            return not _cuda_try_mapped and bool(
                                 _moe_pin_for_cache
                                 or (
                                     _moe_map_for_cache
@@ -67115,7 +67127,13 @@ class LlamaCppBackend:
                                 "MoE cache: the load stays memory-mapped and the cache needs a "
                                 "pinned load; launching without --moe-cache-mib."
                             )
-                        if _cuda_try_mapped and _moe_cache_ram_ok:
+                        # A cache of a fixed size leaves saved chats no RAM.
+                        if (
+                            _cuda_try_mapped
+                            and _moe_cache_ram_ok
+                            and _moe_cache_on_mmap
+                            and _moe_cache_fixed_mib is None
+                        ):
                             pass
                         elif _rocm_try_mapped and _moe_cache_on_mmap:
                             _rocm_pin_for_cache_only = False
@@ -67123,6 +67141,13 @@ class LlamaCppBackend:
                             _fit_load_mode, _pin_refused = self._FIT_LOAD_MODE, False
                             _moe_cache_ram_ok, _moe_cache_lazy_table = _rocm_pin_plan
                             if _cuda_try_mapped:
+                                # Neither holds the cache beside a useful prompt cache: the plain pinned launch.
+                                _moe_cache_ram_ok = _moe_cache_lazy_table = False
+                                _moe_cache_on_mmap = _moe_cache_copy_cuda = False
+                                _pin_cache_ram_cap = False
+                                _moe_cache_fixed_mib, _moe_cache_fixed_host_bytes = None, 0
+                                self._moe_cache_follow_main = True
+                                _cuda_uncopied_plan = False
                                 _pin_ram_notice = None
                     if _rocm_pin_for_cache_only and _moe_cache_candidate and _moe_cache_ram_ok:
                         if not _rocm_cached_pin_keeps(_moe_cache_lazy_table):
@@ -67454,7 +67479,7 @@ class LlamaCppBackend:
                                 _LLAMA_CACHE_RAM_DEFAULT_MIB
                                 if _planned_cache_ram is None
                                 else _planned_cache_ram,
-                                int(_LLAMA_CACHE_RAM_DEFAULT_MIB * _CACHE_RAM_LOWERED_SHARE),
+                                _CUDA_MAPPED_CACHE_RAM_MIB,
                             )
                         if _pin_cache_ram_cap and _moe_cache_on_mmap:
                             _lo, _hi = (
@@ -70928,6 +70953,7 @@ class LlamaCppBackend:
                         if (
                             not _copy_allowed
                             and not _cram_grows
+                            and not _cuda_uncopied_plan
                             and _copy_budget is not None
                             and (_moe_cache_copy_cuda or _rocm_copies_mapped_experts())
                             and _rocm_cache_fit is not None

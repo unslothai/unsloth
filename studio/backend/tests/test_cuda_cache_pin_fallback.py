@@ -43,6 +43,8 @@ def plans(tmp_path_factory):
             for name, typed in TYPED.items():
                 arms[f"on{name}{gb}"] = {**arms[f"on{gb}"], **typed}
                 arms[f"off{name}{gb}"] = {**arms[f"off{gb}"], **typed}
+    edge = {**CARD, "avail_mib": 47500, "ctx": 65536}
+    arms |= {"onedge": edge, "offedge": {**edge, **OFF}}
     cells = [f"cuda-linux|{NEMO}|v32|g5|r128|{arm}" for arm in arms]
     got = H.plan_variants(tmp_path_factory.mktemp("cuda_pin_fallback"), [(cells, {})], arms)[0]
     return {cid.rsplit("|", 1)[1]: plan for cid, plan in got.items()}
@@ -71,12 +73,17 @@ def test_other_amounts_of_free_ram_keep_their_launch(plans, gb):
 def test_the_launch_with_the_cache_keeps_context_chats_and_drafter(plans, gb):
     on, off = plans[f"on{gb}"], plans[f"off{gb}"]
     assert _flag(off, "--load-mode") == "none"
-    # From 56 GB on the pin holds the experts too, with a smaller prompt cache.
-    assert _flag(on, "--load-mode") == (None if gb == 50 else "none")
+    assert _flag(on, "--load-mode") is None
     for name in ("-c", "--parallel", "--spec-type", "--spec-draft-n-max"):
         assert _flag(on, name) == _flag(off, name), name
-    # RAM holds every expert here, so saved chats get no more than half of the default.
-    assert int(_flag(on, "--cache-ram")) <= 4096
+    # Half of the default: saved chats keep a useful room and push no expert out of RAM.
+    assert _flag(on, "--cache-ram") == "4096"
+
+
+def test_the_plain_pinned_launch_stays_where_saved_chats_would_get_no_ram(plans):
+    on, off = plans["onedge"][2], plans["offedge"][2]
+    assert on == off
+    assert H.flag(on, "--moe-cache-mib") is None and H.flag(on, "--load-mode") == "none"
 
 
 @pytest.mark.parametrize("typed", TYPED)
