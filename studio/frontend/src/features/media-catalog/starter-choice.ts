@@ -39,6 +39,8 @@ export interface StarterHost {
     mediaGgufMaxGb?: Readonly<Record<string, number>>;
     /** Set where only Vulkan reaches the card; 0 when its size is unread. */
     vulkanCardGb?: number;
+    /** False for a chip that shares the RAM. */
+    vulkanCardHasOwnMemory?: boolean;
   };
   isMac: boolean;
   mediaOffers?: MediaOffers | null;
@@ -132,7 +134,8 @@ function ggufPick(
   const companions = torchFree ?? file?.companionBytes ?? 0;
   if (fitOf(companions) === "oom") return null;
   // One memory pool holds the model and its companions together; with a card they load in turn.
-  const pooled = host.isMac || Boolean(hostPooledMemory) || gpuGb <= 0;
+  const onVulkanCard = scope === "image" && host.budget.vulkanCardHasOwnMemory === true;
+  const pooled = host.isMac || Boolean(hostPooledMemory) || (gpuGb <= 0 && !onVulkanCard);
   const largestGb = host.budget.mediaGgufMaxGb?.[repoId.toLowerCase()] ?? Number.POSITIVE_INFINITY;
   const listed = file?.variants ?? [];
   const sized = (variants: readonly StarterVariant[], downloaded: boolean) =>

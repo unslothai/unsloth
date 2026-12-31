@@ -152,16 +152,16 @@ test("each computer is offered the versions it can load, with their real downloa
 const REPOS: Record<string, { default: string; files: [quant: string, filename: string, mib: number][] }> = JSON.parse(
   readFileSync(new URL("./fixtures/media-gguf-files.json", import.meta.url), "utf8"),
 );
-const vulkan = (cardGb: number, ram: number): StarterHost => {
+const vulkan = (cardGb: number, ram: number, own = cardGb > 0): StarterHost => {
   const on = cpu(ram);
-  return { ...on, budget: { ...on.budget, vulkanCardGb: cardGb } };
+  return { ...on, budget: { ...on.budget, vulkanCardGb: cardGb, vulkanCardHasOwnMemory: own } };
 };
 
 // Between these sizes the card may name another quant: it knows the size of the text encoder, the list estimates it.
 test("a starter card orders the file that the model list recommends on the same computer", () => {
   const seen = new Set<string>();
   const computers: [string, StarterHost][] = [
-    ...[0, 4, 6, 8, 10, 12, 16].flatMap((gb) => [32, 64].map((ram) => [`${gb} GB with Vulkan, ${ram} GB of RAM`, vulkan(gb, ram)] as [string, StarterHost])),
+    ...[0, 4, 6, 8, 10, 12, 16].flatMap((gb) => [10, 20, 32, 64].map((ram) => [`${gb} GB with Vulkan, ${ram} GB of RAM`, vulkan(gb, ram)] as [string, StarterHost])),
     ...[6, 8, 12, 16, 24].flatMap((gb) => [16, 32, 64].map((ram) => [`${gb} GB card, ${ram} GB of RAM`, torchFree(nvidia(gb, ram))] as [string, StarterHost])),
     ...[32, 128].map((gb) => [`Mac with ${gb} GB`, mac(gb)] as [string, StarterHost]),
   ];
@@ -188,6 +188,9 @@ test("where only Vulkan reaches the card, a starter looks at that card", () => {
     assert.equal(best(vulkan(gb, 32))?.meta.ggufVariant, quant, `${gb} GB`);
   }
   assert.equal(best(vulkan(8, 32))?.downloadBytes, 4199565024 + 6983238480);
+  // 16 GB of RAM: the card holds the picture model, so the cards stay, but not where the chip shares the RAM.
+  const ids = (on: StarterHost) => cardsOf("image", on).map((c) => c.entry.id);
+  assert.deepEqual([ids(cpu(10)), ids(vulkan(12, 10, false)), ids(vulkan(12, 10))], [[], [], ["image-edit", "image-best"]]);
   assert.match(readSrc("features/media-catalog/use-starter-cards.ts"), /const vulkanCardGb = useVulkanMediaCardGb\(\);/);
 });
 
