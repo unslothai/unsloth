@@ -14,12 +14,13 @@ from typing import Annotated, Literal, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import ConfigDict, Field
 
 from auth.authentication import authenticated_via_api_key, get_current_subject
 
 from core.claw.settings import ReasoningEffort
 from core.claw.workspace import TEMPLATES as MEMORY_FILES
+from utils.lazy_model import BaseModel
 
 router = APIRouter()
 

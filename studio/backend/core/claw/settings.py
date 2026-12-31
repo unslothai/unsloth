@@ -5,9 +5,10 @@ from __future__ import annotations
 
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import ConfigDict, Field, field_validator
 
 from core.claw.config import _merge
+from utils.lazy_model import BaseModel
 
 
 ReasoningEffort = Literal[
