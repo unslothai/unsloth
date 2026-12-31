@@ -12,6 +12,10 @@ import weakref
 from collections import deque
 from typing import Any, Optional
 
+from loggers import get_logger
+
+logger = get_logger(__name__)
+
 # "0": each such weight gets a page-locked copy of its own, which torch rounds up to a power of two and keeps.
 STAGING_SLOTS_ENV = "UNSLOTH_DIFFUSION_STAGING_SLOTS"
 SLOT_BYTES = 32 << 20
@@ -108,6 +112,10 @@ def shared_slots() -> StagingSlots:
     if slots is None:
         slots = StagingSlots()
         _SHARED[0] = weakref.ref(slots)
+        logger.info(
+            "diffusion.memory: streamed weights in ordinary RAM reach the card through page-locked slots of %d MiB",
+            SLOT_BYTES >> 20,
+        )
     return slots
 
 
