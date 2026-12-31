@@ -1123,7 +1123,9 @@ def _select_lazily(ordinal: int) -> None:
     torch.cuda._maybe_exchange_device(ordinal)
     if torch.cuda.current_device() != ordinal:
         # The thread is on this card, but PyTorch still remembers another one to change to: this only drops that.
-        torch.cuda.set_device(ordinal)
+        # torch.cuda.set_device would open the card (since 2.8 it always calls cudaSetDevice).
+        accelerator = getattr(torch, "accelerator", None)
+        (accelerator.set_device_index if accelerator else torch.cuda.set_device)(ordinal)
 
 
 @contextmanager

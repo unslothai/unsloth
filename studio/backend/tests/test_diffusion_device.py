@@ -1347,6 +1347,10 @@ def test_a_plan_selects_a_card_without_opening_it(monkeypatch, opened):
 
     def set_device(ordinal):
         state.target = -1
+        cuda_set(ordinal)
+
+    def set_device_index(ordinal):
+        state.target = -1
         if ordinal != state.card:
             cuda_set(ordinal)
 
@@ -1355,6 +1359,7 @@ def test_a_plan_selects_a_card_without_opening_it(monkeypatch, opened):
     monkeypatch.setattr(torch.cuda, "current_device", current)
     monkeypatch.setattr(torch.cuda, "_maybe_exchange_device", exchange)
     monkeypatch.setattr(torch.cuda, "set_device", set_device)
+    monkeypatch.setattr(torch.accelerator, "set_device_index", set_device_index)
     with media_plan_scope():
         with dd.diffusion_device_scope(1):
             assert current() == 1
