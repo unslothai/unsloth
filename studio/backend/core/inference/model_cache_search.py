@@ -269,7 +269,6 @@ def find_in_hub_caches(repo: str, lookup: Callable[[Path], Optional[_T]]) -> Opt
 
 
 def _main_snapshots(hub_cache: Path, repo: str) -> Iterator[Path]:
-    """Exact spelling first: repo ids ignore case, cache folders on Linux do not."""
     exact = f"models--{repo.replace('/', '--')}"
     names = {e.name for e in _list_entries(hub_cache, None) if e.name.lower() == exact.lower()}
     for name in sorted(names, key = lambda name: (name != exact, name)):
@@ -287,7 +286,6 @@ def _main_snapshots(hub_cache: Path, repo: str) -> Iterator[Path]:
 
 
 def find_in_snapshots(repo: str, lookup: Callable[[Path], Optional[_T]]) -> Optional[_T]:
-    """The first answer from a refs/main snapshot: active cache, then previous and custom folders."""
     from utils.hf_cache_settings import active_hf_hub_cache
 
     def in_cache(hub_cache: Path) -> Optional[_T]:

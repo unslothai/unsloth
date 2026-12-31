@@ -21,7 +21,6 @@ pytestmark = pytest.mark.usefixtures("torch_stand_in_where_missing")
 
 @pytest.fixture(autouse = True)
 def _only_the_test_cache(monkeypatch):
-    """The machine's own Hub caches must not answer for the test's."""
     from core.inference import model_cache_search
     monkeypatch.setattr(model_cache_search, "search_other_locations", lambda *_: None)
 

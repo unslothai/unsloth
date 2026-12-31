@@ -485,7 +485,6 @@ class LlamaServerBackend:
 
     @staticmethod
     def _snapshot_holding(repo_id: str, files: list[str]) -> Path | None:
-        """The first cached snapshot with every named file."""
         from pathlib import PurePosixPath
         from core.inference.model_cache_search import find_in_snapshots
 

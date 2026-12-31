@@ -661,7 +661,6 @@ def test_gguf_embedder_outside_the_models_folder_is_found(
         caches["known"].append(hub)
     else:
         _register(caches, folder)
-    # The Models folder holds the same repo with another quant only.
     _hub_tree(caches["active"], _EMBED_REPO, {"embed-Q8_0.gguf": b"GGUF"})
     path = str(_hub_tree(hub, _EMBED_REPO, {_EMBED_FILE: b"GGUF"}) / _EMBED_FILE)
 
@@ -691,7 +690,6 @@ def test_embedder_is_found_right_after_the_models_folder_changed(
     old, new = caches["active"], tmp_path / "new"
     new.mkdir()
     snapshot = _hub_tree(old, _EMBED_REPO, {_EMBED_FILE: b"GGUF"})
-    # A lookup that memoises the other locations while the old folder is selected.
     assert embedder._resolve_cached_gguf("org/missing") is None
     monkeypatch.setattr(hf_cache_settings, "active_hf_hub_cache", lambda: str(new))
     monkeypatch.setattr(stt_sidecar, "_active_hf_hub_cache", lambda: new)
@@ -768,5 +766,4 @@ def test_safetensors_embedder_in_a_previous_folder_is_found(
 
     assert backend_utils.cached_st_source(repo) == (repo, snapshot)
     assert settings._safetensors_plan(repo, None) == (repo, ["model.safetensors"])
-    # Loaders and security gates that open a repo by id still see the Models folder only.
     assert backend_utils.hf_cache_snapshot_dir_for_repo(repo) != snapshot
