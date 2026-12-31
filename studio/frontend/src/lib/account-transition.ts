@@ -28,10 +28,7 @@ export function accountTransitionPending(checkPage = false): boolean {
     return true;
   }
   if (current === initial) return false;
-  if (!isSameAccount(
-    parseAccountMarker(initial ?? OWNER_BROWSER_ACCOUNT),
-    parseAccountMarker(current ?? OWNER_BROWSER_ACCOUNT),
-  )) return true;
+  if (!continuesBrowserAccount(initial, current)) return true;
   // A legacy username can acquire its immutable ID without reloading.
   watchedBrowsers.set(window, current);
   return false;
@@ -186,6 +183,14 @@ function isSameAccount(previous: MarkedAccount, next: MarkedAccount): boolean {
   if (previous.accountId && next.accountId)
     return previous.accountId === next.accountId;
   return previous.username === next.username;
+}
+
+/** A page may learn its immutable ID, but must never fall back to a reusable username. */
+export function continuesBrowserAccount(initial: string | null, current: string | null): boolean {
+  if (current === null) return initial === null;
+  const previous = parseAccountMarker(initial ?? OWNER_BROWSER_ACCOUNT);
+  const next = parseAccountMarker(current);
+  return !(previous.accountId && !next.accountId) && isSameAccount(previous, next);
 }
 
 export function sameBrowserAccount(
@@ -363,7 +368,13 @@ export function installAccountTransitionListener(
     const previous = parseAccountMarker(
       event.oldValue ?? OWNER_BROWSER_ACCOUNT,
     );
-    if (isSameAccount(previous, parseAccountMarker(event.newValue))) return;
+    if (isSameAccount(previous, parseAccountMarker(event.newValue))) {
+      // Remember an upgrade even if this tab has not sent a request since sign-in.
+      const initial = watchedBrowsers.get(browser);
+      if (initial !== undefined && continuesBrowserAccount(initial, event.newValue))
+        watchedBrowsers.set(browser, event.newValue);
+      return;
+    }
     reload();
   });
 }
