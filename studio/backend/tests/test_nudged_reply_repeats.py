@@ -108,16 +108,19 @@ def test_replay_metadata_does_not_bring_a_repeat_back(executed):  # noqa: F811
     assert _visible_text(lines) == ANSWER
 
 
-def test_a_step_after_a_hosted_tool_is_nudged_again(executed):  # noqa: F811
+@pytest.mark.parametrize("skipped_call", [False, True])
+def test_a_step_after_a_hosted_tool_is_nudged_again(executed, skipped_call):  # noqa: F811
     events = [
         {"type": "tool_start", "tool_name": "web_search", "tool_call_id": "h1", "arguments": {}},
         {"type": "tool_end", "tool_call_id": "h1", "result": "Flights: 3"},
     ]
     hosted = [_sse({}, _toolEvent = event) for event in events]
+    stall = _reply("Next I'll check the hotel prices.")
+    unknown = {"index": 0, "id": "u1", "function": {"name": "unknown", "arguments": "{}"}}
+    skipped = [*hosted, _sse({"tool_calls": [unknown]}), _sse(finish = "tool_calls"), _DONE]
+    steps = [skipped, stall] if skipped_call else [[*hosted, *stall]]
     lines, _ = _nudged(
-        _reply("I'll search for flights."),
-        [*hosted, *_reply("Next I'll check the hotel prices.")],
-        _reply("The hotel is 90 a night."),
+        _reply("I'll search for flights."), *steps, _reply("The hotel is 90 a night.")
     )
 
     assert _visible_text(lines).endswith("The hotel is 90 a night.")

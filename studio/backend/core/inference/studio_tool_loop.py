@@ -2112,6 +2112,8 @@ async def _stream_with_studio_tools(
                     provenance = _unrun_provenance(name, round_id + 1),
                 ):
                     yield card_line
+        if turn.hosted_results:
+            nudged_reply = ""
         calls = [] if unrun_reason is not None else turn.calls(used_call_ids, painted_card_ids)
         calls, in_words = controller.take_answer_sign(calls)
         if in_words:
@@ -2131,8 +2133,6 @@ async def _stream_with_studio_tools(
                 break
             if turn.repeated:
                 break
-            if turn.hosted_results:
-                nudged_reply = ""
             visible_answer = "".join(turn.text)
             # A turn that only thought leaves a blank reply (#23890).
             thought_only = not visible_answer.strip() and bool("".join(turn.thought).strip())
