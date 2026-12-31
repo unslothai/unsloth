@@ -6,8 +6,10 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import threading
 import time
 import uuid
+from pathlib import Path
 from typing import Any, Callable
 
 import httpx
@@ -1128,3 +1130,51 @@ async def test_a_small_window_reads_its_memory_anew(claw, monkeypatch):
     await _send_in_window(service, "Hello again")
     messages = script.calls[-1]["messages"]
     assert "Kanaalweg" in messages[0]["content"] and "Kanaalweg" not in messages[-1]["content"]
+
+
+async def test_a_new_job_keeps_its_folder_when_the_deleted_one_of_its_name_ends(claw):
+    service, script, _ = claw
+    old = _add_job("digest", goal = "Old goal.")
+    going, go_on = threading.Event(), threading.Event()
+
+    def reply(messages, context, thread):
+        tools.execute("job_done", {"notify": False, "message": "", "state": "old state"})
+        return "done"
+
+    async def slow(app, **kwargs):
+        going.set()
+        await asyncio.to_thread(go_on.wait, 10)
+        return await run_turn(app, **kwargs)
+
+    run_turn, script.reply = engine.run_turn, reply
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(engine, "run_turn", slow)
+        # The stop that a deletion brings would end the run before it writes.
+        patch.setattr(service.runner, "cancel_run", lambda job_id: True)
+        _run_job(service, "digest")
+        assert await _until(going.is_set)
+        jobs.manage({"action": "delete", "name": "digest"}, "UTC")
+        new = _add_job("digest", goal = "New goal.")
+        workspace.write_job_state("digest", "new state")
+        go_on.set()
+        assert await _until(lambda: old["id"] not in service.runner.tasks)
+    assert store.get_job("digest")["id"] == new["id"] != old["id"]
+    assert workspace.read_job_goal("digest")[0] == "New goal."
+    assert workspace.read_job_state("digest") == "new state"
+    assert not (workspace.job_dir("digest") / "runs.log").exists()
+
+
+@pytest.mark.parametrize("window, lines", [(4096, 300), (131072, 900), (131072, 20)])
+async def test_a_run_can_read_the_state_that_was_cut_in_its_brief(claw, window, lines):
+    job = _add_job("disks")
+    state = "\n".join(f"- machine {n} was fine" for n in range(lines))
+    workspace.write_job_state("disks", state)
+    copy = Path(workspace.workspace_dir()) / "jobs" / "disks" / "STATE.md"
+    copy.parent.mkdir(parents = True, exist_ok = True)
+    copy.write_text("from an earlier run")
+    shown = jobs.run_user_message(job, store.now_ms(), None, None, window)
+    if lines == 20:
+        assert state in shown and "for the rest" not in shown and not copy.exists()
+    else:
+        assert state not in shown and "Read jobs/disks/STATE.md for the rest." in shown
+        assert copy.read_text().strip() == state

@@ -254,7 +254,7 @@ class JobRunner:
                 thread_id = thread_id,
             )
             context = claw.context(kind, job["slug"])
-            context.thread_id = thread_id
+            context.thread_id, context.job_id = thread_id, job["id"]
             orders = tasks if kind == "heartbeat" else workspace.read_job_goal(job["slug"])
             context.orders = "\n".join(orders)
             window = None
@@ -660,10 +660,10 @@ class JobRunner:
             f"{time.strftime('%Y-%m-%d %H:%M')} {status} {result} "
             f"delivered={int(delivered)} {said}"
         )
-        await asyncio.to_thread(workspace.log_job_run, job["slug"], line)
+        await asyncio.to_thread(jobs.log_run, job, line)
         if await asyncio.to_thread(store.get_job_by_id, job["id"]) is None:
             # Deleted while it ran: the run wrote the folder again, and its own chat is still there.
-            await asyncio.to_thread(workspace.remove_job_files, job["slug"])
+            await asyncio.to_thread(jobs.remove_files, job)
             thread_id, _ = self.live.get(job["id"]) or (None, None)
             if thread_id:
                 await asyncio.to_thread(store.delete_run_threads, [thread_id])

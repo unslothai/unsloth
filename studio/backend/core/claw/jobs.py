@@ -6,6 +6,7 @@ from __future__ import annotations
 import difflib
 import math
 import re
+import threading
 import unicodedata
 from typing import Any, Callable, Optional
 
@@ -276,6 +277,34 @@ def _goal(value: Any) -> str:
     return text
 
 
+# From looking at whose a job's folder is until it is written or removed.
+_folders = threading.RLock()
+
+
+def _owns_folder(job: dict) -> bool:
+    """A deleted job's run can still be going when a new job of the same name has the folder."""
+    now = store.get_job(job["slug"])
+    return now is None or job["id"] in (None, now["id"])
+
+
+def save_state(job: dict, state: str) -> None:
+    with _folders:
+        if _owns_folder(job):
+            workspace.write_job_state(job["slug"], state)
+
+
+def log_run(job: dict, line: str) -> None:
+    with _folders:
+        if _owns_folder(job):
+            workspace.log_job_run(job["slug"], line)
+
+
+def remove_files(job: dict) -> None:
+    with _folders:
+        if _owns_folder(job):
+            workspace.remove_job_files(job["slug"])
+
+
 def create(
     name: Any,
     schedule_text: Any,
@@ -300,19 +329,21 @@ def create(
         raise JobError(f"There are already {MAX_JOBS} jobs. Delete one first.")
     schedule = _schedule(schedule_text, tz)
     next_run = _first_run(schedule, tz, schedule_text)
-    workspace.write_job_goal(slug, goal_text, focus)
     title = goal_text.splitlines()[0][:80]
-    return store.create_job(
-        slug,
-        title,
-        schedule,
-        tz,
-        normalize_deliver(deliver),
-        next_run,
-        timeout_s = _bounded(int(timeout_s)),
-        model = model,
-        reasoning_effort = reasoning_effort,
-    )
+    deliver, limit = normalize_deliver(deliver), _bounded(int(timeout_s))
+    with _folders:
+        workspace.write_job_goal(slug, goal_text, focus)
+        return store.create_job(
+            slug,
+            title,
+            schedule,
+            tz,
+            deliver,
+            next_run,
+            timeout_s = limit,
+            model = model,
+            reasoning_effort = reasoning_effort,
+        )
 
 
 def _model(value: Any, find: Optional[Callable[[str], Optional[str]]]) -> Optional[str]:
@@ -451,7 +482,7 @@ def manage(
             return confirmation(job, "resumed")
         if action == "delete":
             store.delete_job(job["id"])
-            workspace.remove_job_files(job["slug"])
+            remove_files(job)
             if wake:
                 wake()
             return f"Job '{job['slug']}' deleted."
@@ -543,7 +574,7 @@ def prune_finished() -> int:
         ):
             continue
         store.delete_job(job["id"])
-        workspace.remove_job_files(job["slug"])
+        remove_files(job)
         removed += 1
     return removed
 
@@ -619,9 +650,11 @@ def run_user_message(
 
 def _state_shown(slug: str, window: Optional[int]) -> str:
     """A state written with a larger window must not leave a smaller one without room for the run."""
-    state = workspace.read_job_state(slug).encode("utf-8")
-    where = f" Read jobs/{slug}/STATE.md for the rest."
+    state = workspace.job_state_bytes(slug)
     cap = fit.job_bytes(window, workspace.JOB_STATE_CAP)
+    # The state itself is outside the folder that a run can read.
+    path = workspace.show_job_state(slug, state if len(state) > cap else None)
+    where = f" Read {path} for the rest." if path else ""
     return workspace._capped("The state", state, cap, where)
 
 

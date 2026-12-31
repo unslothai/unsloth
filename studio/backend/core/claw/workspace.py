@@ -657,6 +657,30 @@ def read_job_state(slug: str) -> str:
     return read_capped(job_dir(slug) / "STATE.md", JOB_STATE_CAP)
 
 
+def job_state_bytes(slug: str) -> bytes:
+    try:
+        return (job_dir(slug) / "STATE.md").read_bytes()
+    except OSError:
+        return b""
+
+
+def show_job_state(slug: str, state: Optional[bytes]) -> str:
+    """Copies the state into the job's working folder and returns its path there; None removes the copy."""
+    from core.inference import file_history
+
+    root, path = workspace_dir(), f"jobs/{slug}/STATE.md"
+    if not root:
+        return ""
+    try:
+        if state is None:
+            file_history._safe_unlink(os.path.realpath(root), path)
+            return ""
+        file_history._safe_write(os.path.realpath(root), path, state, None)
+    except OSError:
+        return ""
+    return path
+
+
 def write_job_state(slug: str, state: str) -> None:
     directory = job_dir(slug)
     current = directory / "STATE.md"

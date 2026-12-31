@@ -44,6 +44,7 @@ class ClawContext:
     timezone: str
     files: list[dict] = field(default_factory = list)
     job_slug: Optional[str] = None
+    job_id: Optional[str] = None
     job_done: Optional[dict] = None
     refused_images: set = field(default_factory = set)
     default_timeout_s: int = 0
@@ -770,8 +771,8 @@ def _job_done(context: ClawContext, args: dict) -> str:
         return "job_done was already called for this run. Stop now."
     context.job_done = {"notify": notify, "message": message, "state": state}
     if state is not None and context.job_slug:
-        from core.claw import workspace
-        workspace.write_job_state(context.job_slug, str(state))
+        from core.claw import jobs
+        jobs.save_state({"slug": context.job_slug, "id": context.job_id}, str(state))
     return "Recorded. The run is complete; do not call more tools."
 
 
