@@ -324,6 +324,7 @@ class CustomEngineReader:
         params: Any = None,
         post: Any = None,
     ) -> Any:
+        """Paths under /models are below the /v1 base."""
         from core.inference import external_provider as ep
 
         join = ep._append_provider_path if path.startswith("/models/") else ep._native_server_path
