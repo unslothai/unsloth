@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import json
 import os
 import signal
 import subprocess
@@ -31,10 +32,11 @@ def start(tmp_path):
         imports = ("json",),
         warm = None,
         port = "1",
+        per_run = (),
         **env,
     ):
         if warm is None:
-            warm = WarmScripts(tmp_path, imports)
+            warm = WarmScripts(tmp_path, imports, per_run = per_run)
             made.append(warm)
         env = dict(os.environ, MASTER_PORT = port, **env)
         run = warm.start(tmp_path / "script.py", [what], env, tmp_path, tmp_path / f"{port}.log")
@@ -63,6 +65,15 @@ def test_exit_code_and_output_of_each_run(start):
     assert other.wait(60) == 0 and _log(other).split()[3] != parents[0]
 
 
+def test_runs_that_overlap_share_the_process(start):
+    warm, first = start("sleep", per_run = ("RANK",), RANK = "0")
+    _, second = start("3", warm = warm, port = "2", RANK = "1")
+    assert second.wait(60) == 3 and first.poll() is None
+    first.kill()
+    assert first.poll() == -signal.SIGKILL and len(warm.servers) == 1
+    assert _log(first).split()[3] == _log(second).split()[3]
+
+
 def test_a_killed_run_leaves_the_process_usable(start):
     warm, run = start("sleep")
     with pytest.raises(subprocess.TimeoutExpired):
@@ -89,3 +100,14 @@ def test_a_failed_import_ends_the_run_with_its_traceback(start):
     assert run.wait(60) != 0
     assert "No module named 'no_such_module_here'" in _log(run)
     run.kill()
+
+
+def test_at_most_that_many_processes_stay(start, tmp_path):
+    warm, first = start("0", warm = None)
+    warm.most = 2
+    assert first.wait(60) == 0
+    for rank in ("1", "2", "1", "3"):
+        assert start("0", warm = warm, port = rank, RANK = rank)[1].wait(60) == 0
+    assert len(warm.servers) == 2 and first.server.process.poll() == 0
+    ranks = [dict(json.loads(key))["RANK"] for key in warm.servers]
+    assert ranks == ["1", "3"]  # 2 was used longest ago

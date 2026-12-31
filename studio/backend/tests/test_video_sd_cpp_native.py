@@ -616,6 +616,18 @@ def test_a_fastwan_file_renders_with_its_three_trained_steps(engine, pick):
         assert "--negative-prompt" not in sent and ("--init-img" in sent) is bool(asked)
 
 
+def test_the_engine_gets_the_models_negative_prompt_unless_a_request_names_one(engine):
+    default = engine.load(WAN5B)["defaults"]["negative_prompt"]
+    assert default
+    size = dict(prompt = "x", width = 64, height = 64, num_frames = 5, steps = 2)
+    clip = engine.backend.generate(**size)
+    assert clip["negative_prompt"] == default
+    assert _opts(engine.argv()[-1], "--negative-prompt") == [default]
+    for asked in (dict(negative_prompt = ""), dict(guidance = 1.0)):
+        clip = engine.backend.generate(**size, **asked)
+        assert not clip["negative_prompt"] and "--negative-prompt" not in engine.argv()[-1]
+
+
 def test_a_renamed_fastwan_file_is_known_by_its_weights(engine, monkeypatch):
     from core.inference import video_dmd
 

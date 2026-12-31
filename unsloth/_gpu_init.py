@@ -628,6 +628,9 @@ fix_rocm_windows_fused_sdpa()
 # Windows ROCm, and gfx11 cards on Linux: fused SDPA miscomputes heads wider than 256.
 fix_rocm_wide_head_sdpa()
 fix_rocm_flash_backward_layout()
+from ._gtx10_attention import attend_in_float32_on_gtx10
+
+attend_in_float32_on_gtx10()
 raise_open_file_limit()
 fix_triton_compiled_kernel_missing_attrs()
 from .out_of_memory import load_triton_kernels_on_a_full_card
@@ -847,6 +850,11 @@ except Exception as _triton_import_exception:
 else:
     TRITON_IMPORT_ERROR = None
     _TRITON_MISSING = False
+    if DEVICE_TYPE == "hip":
+        # Must run before the first kernel compiles.
+        from . import _triton_dual_issue
+        if _triton_dual_issue.install():
+            _triton_dual_issue.install_in_torch_compile(hip_visible_archs())
 
 if TRITON_IMPORT_ERROR is not None and not _TRITON_OFF:
     if DEVICE_TYPE in ("cuda", "hip") and torch.cuda.is_available():

@@ -133,6 +133,6 @@ test("the card of a whole one-file model says so without a download plan", async
   assert.deepEqual(state(view), [false, true]);
   assert.match(
     readSrc("features/hub/catalog/model-inspector.tsx"),
-    /onRun=\{runAction \?\? \(model\.oneFileReady \? plannedRunAction : undefined\)\}/,
+    /onRun=\{runAction \?\? \(model\.oneFileReady && plannedRunAction \? \(\) => plannedRunAction\(\) : undefined\)\}/,
   );
 });

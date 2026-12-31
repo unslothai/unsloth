@@ -173,6 +173,7 @@ export function DatasetPreviewDialog({
     datasetSystemPrompt,
     selectedModel,
     modelType,
+    isEmbeddingModel,
     trainingMethod,
     grpoPromptColumn,
     grpoAnswerColumn,
@@ -186,6 +187,7 @@ export function DatasetPreviewDialog({
       datasetSystemPrompt: s.datasetSystemPrompt,
       selectedModel: s.selectedModel,
       modelType: s.modelType,
+      isEmbeddingModel: s.isEmbeddingModel,
       trainingMethod: s.trainingMethod,
       grpoPromptColumn: s.grpo.promptColumn,
       grpoAnswerColumn: s.grpo.answerColumn,
@@ -199,10 +201,12 @@ export function DatasetPreviewDialog({
 
   const isRawFormat = isRawTextDatasetFormat(datasetFormat);
   const ignoresRoles =
-    modelType === "decision" || readsOwnColumns(trainingMethod);
+    modelType === "decision" ||
+    readsOwnColumns({ trainingMethod, modelType, isEmbeddingModel });
   const previewWarning = data
     ? datasetCheckWarning(data, {
         modelType,
+        isEmbeddingModel,
         trainingMethod,
         grpoPromptColumn,
         grpoAnswerColumn,

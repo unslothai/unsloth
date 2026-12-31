@@ -187,6 +187,7 @@ import {
   archiveChatItem,
   type ChatSleepTarget,
   deleteChatItem,
+  eachChat,
   renameChatItem,
   type SidebarItem,
   sleepChatItems,
@@ -2970,28 +2971,24 @@ export function AppSidebar() {
   }
 
   async function archiveChatItems(items: SidebarItem[]) {
-    // Sequential: concurrent archives would race resetting the active thread.
-    let archived = 0;
-    let failure: unknown;
-    for (const item of items) {
-      try {
-        await archiveChatItem(item, activeThreadId, (view) => {
+    // One at a time: concurrent archives would race resetting the active thread.
+    const { done, error } = await eachChat(
+      items,
+      (item) =>
+        archiveChatItem(item, activeThreadId, (view) => {
           navigate({
             to: "/chat",
             search: item.projectId
               ? { project: item.projectId }
               : { new: view.newThreadNonce },
           });
-        });
-        archived += 1;
-      } catch (err) {
-        failure = err;
-      }
-    }
-    if (archived > 0) showArchivedChatsToast();
-    if (archived < items.length) {
+        }),
+      1,
+    );
+    if (done.length > 0) showArchivedChatsToast();
+    if (error) {
       toast.error(translate("settings.data.failedToArchiveChats"), {
-        description: failure instanceof Error ? failure.message : undefined,
+        description: error.message,
       });
     }
   }
@@ -3004,13 +3001,7 @@ export function AppSidebar() {
       return;
     }
     clearSelection();
-    void (async () => {
-      for (const item of items) {
-        await deleteChatWithCleanup(item, {
-          deleteFiles: alwaysDeleteChatFiles,
-        });
-      }
-    })();
+    void deleteChatsWithCleanup(items, { deleteFiles: alwaysDeleteChatFiles });
   }
 
   const dropContext = useCallback(
@@ -3830,19 +3821,29 @@ export function AppSidebar() {
     );
   }
 
-  async function deleteChatWithCleanup(
-    item: SidebarItem,
+  async function deleteChatsWithCleanup(
+    items: SidebarItem[],
     args: { deleteFiles?: boolean } = {},
   ) {
-    try {
-      await handleDeleteThread(item, args);
-      unpinChat(item.id);
-    } catch (err) {
+    const { error } = await eachChat(
+      items,
+      async (item) => {
+        await handleDeleteThread(item, args);
+        unpinChat(item.id);
+      },
+      1,
+    );
+    if (error) {
       toast.error(translate("shell.toast.failedToDeleteChat"), {
-        description: err instanceof Error ? err.message : undefined,
+        description: error.message,
       });
     }
   }
+
+  const deleteChatWithCleanup = (
+    item: SidebarItem,
+    args: { deleteFiles?: boolean } = {},
+  ) => deleteChatsWithCleanup([item], args);
 
   function showArchivedChatsToast() {
     const toastId = toast(
@@ -4204,11 +4205,9 @@ export function AppSidebar() {
     }
     if (target.kind === "chats") {
       clearSelection();
-      for (const item of target.items) {
-        await deleteChatWithCleanup(item, {
-          deleteFiles: shouldDeleteChatFiles,
-        });
-      }
+      await deleteChatsWithCleanup(target.items, {
+        deleteFiles: shouldDeleteChatFiles,
+      });
       return;
     }
     if (target.kind === "projects") {

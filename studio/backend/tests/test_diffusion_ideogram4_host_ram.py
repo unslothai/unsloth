@@ -248,3 +248,100 @@ def test_backend_plans_storage_from_the_host_reading(monkeypatch):
         backend._ideogram4_fp8_storage(
             fam, "x", torch.bfloat16, hf_token = None, text_encoder_ready = False, lora_active = False
         )
+
+
+_FP8, _FP8_46 = "ideogram-ai/ideogram-4-fp8", "ideogram-ai/Ideogram-4.6-dev-fp8"
+
+
+def _pick(monkeypatch, repo, total_gib, available_gib):
+    import types
+
+    from core.inference import diffusion as mod
+
+    siblings = [
+        types.SimpleNamespace(rfilename = name, size = size)
+        for name, size in (
+            ("model_index.json", 500),
+            ("transformer/diffusion_pytorch_model.safetensors", 9_290_000_000),
+            ("unconditional_transformer/diffusion_pytorch_model.safetensors", 9_290_000_000),
+            ("text_encoder/model.safetensors", 8_780_000_000),
+            ("vae/diffusion_pytorch_model.safetensors", 168_000_000),
+        )
+    ]
+    api = types.SimpleNamespace(
+        model_info = lambda *a, **k: types.SimpleNamespace(siblings = siblings, sha = "4" * 40)
+    )
+    monkeypatch.setattr("huggingface_hub.HfApi", lambda *a, **k: api)
+    monkeypatch.setattr(mod, "prefer_ungated_mirror", lambda base, *a, **k: base)
+    monkeypatch.setattr(mod, "_assert_base_repo_accessible", lambda *a, **k: None)
+    monkeypatch.setattr(mod, "speech_pick_refusal", lambda *a, **k: None)
+    monkeypatch.setattr(mod, "ideogram4_repo_is_fp8", lambda *a, **k: True)
+    monkeypatch.setattr(
+        mod, "host_ram_mib", lambda: (int(total_gib * 1024), int(available_gib * 1024))
+    )
+    for name in ("_te_prequant_plan_files", "_hosted_vae_plan_files"):
+        monkeypatch.setattr(mod.DiffusionBackend, name, lambda *a, **k: {})
+    for name in ("_pipeline_planned_denoiser_scheme", "declared_footprint_shortfall"):
+        monkeypatch.setattr(mod.DiffusionBackend, name, lambda *a, **k: None)
+    monkeypatch.setattr(mod.DiffusionBackend, "_outgoing_host_mib", lambda self: 0)
+    backend = mod.DiffusionBackend()
+    target = types.SimpleNamespace(
+        device = "cuda",
+        backend = "cuda",
+        dtype = torch.bfloat16,
+        ordinal = None,
+        is_cuda_torch_device = True,
+    )
+    monkeypatch.setattr(backend, "_target_for_ordinal", lambda *a, **k: target)
+    return backend, lambda: backend.download_plan(repo, model_kind = "pipeline", memory_verdict = False)
+
+
+@pytest.mark.parametrize("repo", [_FP8, "unsloth/ideogram-4-fp8", _FP8_46])
+def test_a_pc_too_small_for_the_fp8_release_is_told_before_the_download(monkeypatch, repo):
+    from core.inference.diffusion_families import detect_family
+
+    backend, plan = _pick(monkeypatch, repo, 32, 24)
+    reason = plan()["incompatible_reason"]
+    assert reason and reason.startswith("Not enough system RAM to load this model")
+    with pytest.raises(RuntimeError) as late:
+        backend._ideogram4_fp8_storage(
+            detect_family(repo),
+            repo,
+            torch.bfloat16,
+            hf_token = None,
+            text_encoder_ready = False,
+            lora_active = False,
+        )
+    assert str(late.value) == reason
+
+
+@pytest.mark.parametrize(
+    "repo, total_gib, available_gib",
+    [(_FP8, 64, 57), (_FP8_46, 64, 57), ("ideogram-ai/ideogram-4-nf4-diffusers", 16, 11)],
+)
+def test_a_pc_that_loads_it_plans_as_before(monkeypatch, repo, total_gib, available_gib):
+    plan = _pick(monkeypatch, repo, total_gib, available_gib)[1]()
+    assert plan["incompatible_reason"] is None and plan["entries"]
+
+
+def test_a_hosted_encoder_is_not_counted_before_the_load_can_see_it(monkeypatch):
+    from core.inference import diffusion as mod
+
+    _backend, plan = _pick(monkeypatch, _FP8, 32, 27)
+    assert plan()["incompatible_reason"]
+    hosted = {"text_encoder": ("unsloth/ideogram-4-fp8", [("encoder.safetensors", 8_800_000_000)])}
+    monkeypatch.setattr(
+        mod.DiffusionBackend, "_te_prequant_plan_files", lambda *a, **k: dict(hosted)
+    )
+    assert plan()["incompatible_reason"] is None
+
+
+def test_the_model_being_replaced_counts_as_free(monkeypatch):
+    backend, plan = _pick(monkeypatch, _FP8, 64, 20)
+    monkeypatch.setattr(type(backend), "_outgoing_host_mib", lambda self: 36 * 1024)
+    assert plan()["incompatible_reason"] is None
+
+
+def test_the_host_ram_switch_still_lets_the_download_start(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_HOST_RAM_CHECK", "0")
+    assert _pick(monkeypatch, _FP8, 16, 11)[1]()["incompatible_reason"] is None

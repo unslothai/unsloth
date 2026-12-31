@@ -127,9 +127,7 @@ export {
   CHAT_RAG_OCR_KEY,
   normalizeSpeculativeType,
   readPersistedSpeculativeType,
-  CHAT_GPU_MEMORY_MODE_KEY,
   CHAT_SPECULATIVE_TYPE_KEY,
-  readPersistedGpuMemoryMode,
   reconcilePersistedGpuIds,
   reconcilePersistedGpuSelection,
   GPU_LAYERS_AUTO,
@@ -137,6 +135,7 @@ export {
 export {
   gpuLayersPatch,
   moeCpuOffloadApplies,
+  plannedGpuMemoryMode,
   resolveStagedDiffusionClassification,
 } from "./lib/gpu-placement";
 export { describePlacement, offloadCountsFrom, offloadWarning } from "./lib/partial-offload";
@@ -701,6 +700,8 @@ export {
   renameChatItem,
   unarchiveChatItem,
   useChatSidebarItems,
+  eachChat,
+  writeEachChat,
   type SidebarItem,
 } from "./hooks/use-chat-sidebar-items";
 export {

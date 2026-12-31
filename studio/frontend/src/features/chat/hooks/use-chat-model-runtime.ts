@@ -165,10 +165,8 @@ import {
   noteLoadedModelForNewChat,
   noteLoadedModelReasoningMode,
   openChatTokens,
-  persistGpuMemoryModeOnLoad,
   pinHoldsLiveEffort,
   readLoadedStatus,
-  readPersistedGpuMemoryMode,
   readPersistedSpeculativeType,
   reconcilePersistedGpuIds,
   resolveToolsEnabledOnLoad,
@@ -885,6 +883,7 @@ export async function syncInferenceStatusToStore(options?: {
         modelRequiresTrustRemoteCode: false,
         loadedIsMultimodal: false,
         loadedVisionDisabledByUser: null,
+        loadedVisionNeedsGpu: false,
         loadedIsDiffusion: false,
       });
       if (
@@ -1648,7 +1647,6 @@ export function useChatModelRuntime() {
             ? {
                 ...DEFAULT_PER_MODEL_CONFIG,
                 tensorParallel: live.tensorParallel ?? false,
-                gpuMemoryMode: live.gpuMemoryMode,
               }
             : currentRuntimePerModelConfig());
         const managedFlags = residentStatus && (!adoptOnly || pickedGpuIds !== undefined)
@@ -1665,7 +1663,7 @@ export function useChatModelRuntime() {
           ) &&
           residentRuntimeMatchesConfig(status, comparedConfig, {
             speculativeType: readPersistedSpeculativeType(),
-            gpuMemoryMode: readPersistedGpuMemoryMode(),
+            gpuMemoryMode: "auto",
             gpuLayers: GPU_LAYERS_AUTO,
             nCpuMoe: 0,
             resolveContextLength: (customContextLength) => {
@@ -2232,8 +2230,12 @@ export function useChatModelRuntime() {
                 ? DEFAULT_PER_MODEL_CONFIG.disableVision
                 : stateBeforeUnload.disableVision));
           const loadActiveGgufVariant = stateBeforeUnload.activeGgufVariant;
-          const loadGpuMemoryMode =
-            pendingLoadConfig?.gpuMemoryMode ?? stateBeforeUnload.gpuMemoryMode;
+          // Another model's Manual must not reach this one.
+          const loadGpuMemoryMode = pendingLoadConfig
+            ? (pendingLoadConfig.gpuMemoryMode ?? "auto")
+            : loadSwitchesModelOrVariant
+              ? "auto"
+              : stateBeforeUnload.gpuMemoryMode;
           let loadGpuLayers =
             pendingLoadConfig?.gpuLayers ?? stateBeforeUnload.gpuLayers;
           let loadNCpuMoe =
@@ -2745,7 +2747,6 @@ export function useChatModelRuntime() {
             if (!(keepSpeculative || targetIsMlx)) {
               saveSpeculativeType(loadSpeculativeType);
             }
-            persistGpuMemoryModeOnLoad(loadResponse, loadGpuMemoryMode);
 
             const currentParams = useChatRuntimeStore.getState().params;
             const loadedFields = loadedContextFields(loadResponse);
@@ -3135,6 +3136,7 @@ export function useChatModelRuntime() {
                   disableVision: rollbackState.loadedDisableVision ?? false,
                   loadedVisionDisabledByUser:
                     rollbackResponse.vision_disabled_by_user ?? false,
+                  loadedVisionNeedsGpu: rollbackResponse.vision_needs_gpu ?? false,
                   customContextLength:
                     rollbackState.loadedCustomContextLength,
                   loadedCustomContextLength:
@@ -3470,6 +3472,7 @@ export function useChatModelRuntime() {
         };
 
         let shownPrelaunchWarning: string | null = null;
+        let shownCheck = false;
         const pollLoad = async () => {
           if (abortCtrl.signal.aborted || !loadingModelRef.current) {
             if (progressInterval) clearInterval(progressInterval);
@@ -3512,8 +3515,13 @@ export function useChatModelRuntime() {
             const loadedGb = prog.bytes_loaded / 1e9;
             const totalGb = prog.bytes_total / 1e9;
             const pct = Math.min(99, Math.round(prog.fraction * 100));
+            const checking = prog.phase === "check";
+            if (checking !== shownCheck) {
+              shownCheck = checking;
+              mmapSamples.length = 0;
+            }
             const est = estimate(mmapSamples, prog.bytes_loaded, prog.bytes_total);
-            const base = `${loadedGb.toFixed(1)} of ${totalGb.toFixed(1)} GB loaded`;
+            const base = `${loadedGb.toFixed(1)} of ${totalGb.toFixed(1)} GB ${checking ? "checked" : "loaded"}`;
             const label = est.stable
               ? `${base} • ${formatRate(est.rate)}${
                   formatEta(est.eta) !== "--" ? ` • ${formatEta(est.eta)} left` : ""
@@ -3531,8 +3539,10 @@ export function useChatModelRuntime() {
               id: toastId,
               ...modelLoadToastOptions(
                 renderLoadDescription(
-                  "Starting model…",
-                  "Loading model weights.",
+                  checking ? "Checking the model file…" : "Starting model…",
+                  checking
+                    ? "Checking the model file for damage. This happens once per file."
+                    : "Loading model weights.",
                   pct,
                   label,
                 ),

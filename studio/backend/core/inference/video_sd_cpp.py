@@ -127,11 +127,16 @@ def _native_accelerator() -> str:
     return image_build_accelerator("cpu")
 
 
-def host_device() -> str:
+def _accelerator_for(card: Optional[str]) -> str:
+    from .diffusion_engine_router import image_build_accelerator
+    return image_build_accelerator("cpu", card) if card else _native_accelerator()
+
+
+def host_device(card: Optional[str] = None) -> str:
     if sys.platform == "darwin":
         from .sd_cpp_args import apple_silicon_machine, metal_is_paravirtual
         return "mps" if apple_silicon_machine() and not metal_is_paravirtual() else "cpu"
-    accelerator = _native_accelerator()
+    accelerator = _accelerator_for(card)
     return accelerator if accelerator in ("cuda", "vulkan", "rocm") else "cpu"
 
 
@@ -141,15 +146,15 @@ def processor_notice(binary: str, card: Optional[str] = None) -> Optional[str]:
     return notice(image_install_accelerator("cpu"), binary, card, what = "clips")
 
 
-def engine_build(binary: str) -> Optional[dict]:
+def engine_build(binary: str, card: Optional[str] = None) -> Optional[dict]:
     from .diffusion_engine_router import image_install_accelerator
     from .sd_cpp_backend import engine_build_info
-    return engine_build_info(image_install_accelerator("cpu"), binary)
+    return engine_build_info(image_install_accelerator("cpu"), binary, card)
 
 
 def failed_card_notice(binary: str, card: Optional[str] = None) -> Optional[str]:
     """MiniMax-H3 leaves some working cards on purpose: only a recorded failure is worth a word."""
-    return processor_notice(binary, card) if _native_accelerator() == "cpu" else None
+    return processor_notice(binary, card) if _accelerator_for(card) == "cpu" else None
 
 
 def h3_target(target: Any) -> Any:
@@ -164,7 +169,13 @@ def nvidia_card_bytes() -> list[int]:
 
 
 def takes_gpu_pick() -> bool:
-    return torch_absent() and host_device() in ("cuda", "rocm")
+    if not torch_absent():
+        return False
+    device = host_device()
+    # Of the Vulkan devices only NVIDIA cards have a number on the page.
+    from .diffusion_device import torchless_cuda_cards
+
+    return device in ("cuda", "rocm") or (device == "vulkan" and bool(torchless_cuda_cards()))
 
 
 def _pinned_device(binary: str, ordinal: Optional[int]) -> Optional[str]:
@@ -174,11 +185,14 @@ def _pinned_device(binary: str, ordinal: Optional[int]) -> Optional[str]:
         physical_card_name,
         sd_cpp_device_name_for_ordinal,
         sd_cpp_device_named,
+        vulkan_twin_on_bus,
     )
 
     name, position = physical_card_name(ordinal)
-    return sd_cpp_device_name_for_ordinal(binary, ordinal) or sd_cpp_device_named(
-        binary, name, position = position
+    return (
+        sd_cpp_device_name_for_ordinal(binary, ordinal)
+        or vulkan_twin_on_bus(binary, ordinal)
+        or sd_cpp_device_named(binary, name, position = position)
     )
 
 
@@ -418,7 +432,7 @@ def _find_binary(fam: Any, *, allow_install: bool, card: Optional[str]) -> str:
     )
     from .sd_cpp_engine import SdCppEngine
 
-    accelerator = _native_accelerator()
+    accelerator = _accelerator_for(card)
     binary = usable_or_recorded_failure(
         ensure_sd_cpp_binary(allow_install = allow_install, accelerator = accelerator),
         accelerator,
@@ -500,8 +514,8 @@ def run_load(
         if backend._load_token == token and backend._loading is not None:
             backend._loading.asset_repos = companion_repos(fam, repo_id, gguf_filename)
     stop_if_cancelled()
-    device = host_device()
     card = selected_card_identity(gpu_ordinal)
+    device = host_device(card) if card else host_device()
     with install_stops_when(cancel_event.is_set):
         binary = _find_binary(
             fam, allow_install = _install_allowed() and not local_files_only, card = card
@@ -604,7 +618,7 @@ def run_load(
                         }
                     ),
                     processor_notice = processor_notice(binary, card),
-                    engine_build = engine_build(binary),
+                    engine_build = engine_build(binary, card),
                 )
                 host.commit_load_budget_fraction("video")
             finally:

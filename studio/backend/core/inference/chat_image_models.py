@@ -71,17 +71,23 @@ def chat_image_models(workflows: frozenset[str] = DRAWS) -> list[ChatImageModel]
     from core.inference.media_auto_switch import _prequant_base_as_repo
     from core.inference.media_locality import normalized_pick
 
-    models: dict[tuple[str, Optional[str]], ChatImageModel] = {}
+    found, of_fp8_repos = [], []
     for info, picks in picks_by_row(IMAGE_TASK):
         repo_id = info.model_id if info.source == "hf_cache" else None
         for pick in map(normalized_pick, picks):
-            if repo_id:
-                pick = _prequant_base_as_repo(pick)
-            key = (identity_key(repo_id or pick.model_path), pick.gguf_filename)
-            if key in models or not _loads_for_chat(pick, workflows):
-                continue
-            model_id = repo_id or pick.model_path
-            models[key] = ChatImageModel(pick.model_id, replace(pick, model_id = model_id), repo_id)
+            named = _prequant_base_as_repo(pick) if repo_id else pick
+            if named.model_id != pick.model_id:
+                of_fp8_repos.append((named.model_id, named))
+            else:
+                found.append((repo_id, named))
+    models: dict[tuple[str, Optional[str]], ChatImageModel] = {}
+    # FP8 repositories last: a model's own files win.
+    for repo_id, pick in found + of_fp8_repos:
+        model_id = repo_id or pick.model_path
+        key = (identity_key(model_id), pick.gguf_filename)
+        if key in models or not _loads_for_chat(pick, workflows):
+            continue
+        models[key] = ChatImageModel(pick.model_id, replace(pick, model_id = model_id), repo_id)
     return sorted(models.values(), key = lambda m: (m.name.lower(), m.pick.gguf_filename or ""))
 
 
