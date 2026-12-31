@@ -2161,7 +2161,6 @@ class TestEstimateMemoryRoute:
         def flagged(**kw):
             return _estimate(model_path = moe, n_ctx = 8192, **kw).moe_offload_unmodelled
 
-        # On one GPU, Manual without a layer count is priced as auto.
         monkeypatch.setattr(ri, "_gpu_card_count", lambda *_a, **_k: 2)
         assert flagged(gpu_memory_mode = "auto", llama_extra_args = ["--n-cpu-moe", "8"]) is True
         assert flagged(gpu_memory_mode = "auto", llama_extra_args = ["-cmoe"]) is True
@@ -3530,7 +3529,6 @@ class TestAnAutoContextIsMarkedShrinkable:
 
         # Pins the 8192 layer-split floor; on a Mac runner the Metal path would reprice down to 256.
         monkeypatch.setattr(hardware, "is_apple_silicon", lambda: False)
-        # On one GPU, Manual without a layer count is priced as auto.
         monkeypatch.setattr(ri, "_gpu_card_count", lambda *_a, **_k: 2)
         gguf = _write_gguf(tmp_path, "qwen3", {**_GQA_FIELDS, "context_length": 262144})
         config = SimpleNamespace(

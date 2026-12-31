@@ -2,7 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 // GPU memory mode and VRAM budget are usually absent and must resolve as the launch does.
-// A model without its own mode is in Default: Manual of another model must not reach it.
 
 import assert from "node:assert/strict";
 import test from "node:test";

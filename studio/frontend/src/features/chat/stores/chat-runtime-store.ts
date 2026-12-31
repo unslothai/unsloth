@@ -5875,7 +5875,6 @@ function unloadedModelState() {
     supportsBuiltinImageGeneration: false,
     supportsBuiltinWebFetch: false,
     kvCacheDtype: null,
-    // Belongs to the model that was loaded: the next one starts in Default.
     gpuMemoryMode: "auto" as const,
     mlxKvQuant: null,
     loadedMlxKvQuantRequested: null,

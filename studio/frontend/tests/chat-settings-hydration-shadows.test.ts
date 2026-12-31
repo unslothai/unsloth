@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// speculativeType hydrates only when no loaded* shadow holds the running value.
-// gpuMemoryMode belongs to a model: a value stored for all of them is not read.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 

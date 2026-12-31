@@ -250,7 +250,6 @@ class TestValidateTranslatesManualNgl(unittest.TestCase):
 @pytest.mark.parametrize("mode", ["auto", "manual"])
 def test_validate_preserves_gpu_layer_keyword_intent(flag, value, layers, mode):
     route = _load_route_module("inf_route_ngl_keywords")
-    # On one GPU, Manual with "auto" layers is planned as auto and leaves the typed flag alone.
     route._gpu_card_count = lambda *_a, **_k: 2
     args = [flag, value]
     seen = TestValidateTranslatesManualNgl()._validate(

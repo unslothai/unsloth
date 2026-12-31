@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Manual GPU memory without a layer count is Default on one GPU, and all GPUs on several (#28774)."""
-
 import asyncio
 import types
 
@@ -22,7 +20,6 @@ INTEGRATED = {"index": 1, "shared_memory": True}
 
 @pytest.fixture(autouse = True)
 def _one_probed_card(monkeypatch):
-    """No page asked for the hardware yet, and the loader's own probe finds one GPU."""
     monkeypatch.delenv(MANUAL_AUTO_LAYERS_ENV, raising = False)
     monkeypatch.setitem(route.sys.modules, "main", types.SimpleNamespace(_system_gpu_cache = None))
     _probe(monkeypatch, [(0, 11000, 12288)])
@@ -63,13 +60,11 @@ def _planned(request):
         ("manual", -1, ["--threads", "8"], "auto"),
         ("manual", -1, ["-ngl", "auto"], "auto"),
         ("manual", 20, ["-ngl", "-1"], "auto"),
-        # A layer count, in the field or typed, is the user's own.
         ("manual", 0, None, "manual"),
         ("manual", 20, None, "manual"),
         ("manual", -1, ["-ngl", "20"], "manual"),
         ("manual", -1, ["--gpu-layers=0"], "manual"),
         ("manual", -1, ["--n-gpu-layers", "all"], "manual"),
-        # Refused by name at the load.
         ("manual", -1, ["-ngl", "many"], "manual"),
         ("auto", -1, None, "auto"),
         ("auto", 20, None, "auto"),
@@ -117,7 +112,6 @@ def test_one_gpu_gets_the_request_default_would_send(request_type, beside):
     ],
 )
 def test_several_gpus_keep_all_of_them(monkeypatch, request_type, devices, picked, planned):
-    """Default takes the fewest GPUs that hold the model; Manual is how a user gets every one."""
     _inventory(monkeypatch, devices)
     request = _request(request_type, picked, gpu_memory_mode = "manual")
     assert _planned(request).gpu_memory_mode == planned
@@ -131,7 +125,6 @@ def test_several_gpus_keep_all_of_them(monkeypatch, request_type, devices, picke
     [
         ([(0, 11000, 12288)], "auto"),
         ([(0, 11000, 12288), (1, 11000, 12288)], "manual"),
-        # An integrated GPU has no total of its own.
         ([(0, 11000, 12288), (1, 9000, 0)], "auto"),
         ([], "auto"),
     ],
@@ -209,7 +202,6 @@ def test_every_route_applies_it(monkeypatch, path, cards, mode):
 
 @pytest.mark.parametrize("info", [{"needed_gb": 14.0, "usable_gb": 3.0}, {"reason": "x"}])
 def test_a_refusal_beside_training_reads_as_in_default(monkeypatch, info):
-    """One GPU: Manual used to skip this check, so a refusal is new there and has to say what to do."""
     training = types.SimpleNamespace(is_training_active = lambda: True)
     monkeypatch.setattr("core.training.get_training_backend", lambda: training)
     monkeypatch.setattr(
@@ -239,7 +231,6 @@ def test_a_refusal_beside_training_reads_as_in_default(monkeypatch, info):
 
 
 def test_the_status_count_is_the_rules_and_never_probes(monkeypatch):
-    """A command line that attaches compares with this count; a poll must not start a probe."""
     assert route._gpu_card_count(None) is None
     assert route._gpu_card_count([1]) == 1
     assert _planned(_request(LoadRequest, gpu_memory_mode = "manual")).gpu_memory_mode == "auto"

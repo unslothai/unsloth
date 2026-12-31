@@ -7,7 +7,6 @@ import { GPU_LAYERS_AUTO, plannedGpuMemoryMode } from "../../chat/lib/gpu-placem
 import { parseGpuLayersOverride } from "../../chat/lib/llama-extra-args-normalize.ts";
 import type { PerModelConfig } from "./per-model-config";
 
-/** On one GPU, Manual without a layer count loads, and is reported, as Default. */
 function plannedMode(config: PerModelConfig): "auto" | "manual" {
   const mode = config.gpuMemoryMode ?? "auto";
   const typed = parseGpuLayersOverride(config.llamaExtraArgs);

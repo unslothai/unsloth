@@ -1313,7 +1313,6 @@ class TestValidateRefusesDuringTraining(unittest.TestCase):
                 lambda config, request, **kw: captured.update(request = request, **kw),
             ),
         ):
-            # On one GPU, Manual without a layer count is planned, and so checked, as auto.
             self.assertEqual(forwarded(1), "auto")
             self.assertEqual(forwarded(2), "manual")
 

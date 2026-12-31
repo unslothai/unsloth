@@ -17714,7 +17714,6 @@ def _count_gpu_cards(integrated: list[bool]) -> Optional[int]:
 
 
 def _gpu_card_count(gpu_ids: Optional[list[int]], *, probe: bool = False) -> Optional[int]:
-    """GPUs a load could be placed on: the picked ones, else all. None when nobody knows."""
     global _probed_gpu_card_count
     if gpu_ids:
         return len(set(gpu_ids))
@@ -17726,7 +17725,7 @@ def _gpu_card_count(gpu_ids: Optional[list[int]], *, probe: bool = False) -> Opt
             [bool(d.get("shared_memory") or d.get("unified_memory")) for d in devices]
         )
     if probe:
-        # The loader's own question; an integrated GPU has no total of its own.
+        # An integrated GPU has no total of its own.
         rows = LlamaCppBackend._get_gpu_memory(for_llama_server = True)
         _probed_gpu_card_count = _count_gpu_cards([total <= 0 for _idx, _free, total in rows])
     return _probed_gpu_card_count

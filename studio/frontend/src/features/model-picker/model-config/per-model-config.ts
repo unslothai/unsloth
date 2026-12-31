@@ -611,7 +611,6 @@ function normalizeGpuFields(partial: RawConfig): {
     selectedGpuIds?: number[] | null;
     selectedGpuIndexKind?: GpuIndexKind | null;
   } = {};
-  // Absent means Default ("auto").
   if (partial.gpuMemoryMode === "manual") {
     out.gpuMemoryMode = "manual";
   }

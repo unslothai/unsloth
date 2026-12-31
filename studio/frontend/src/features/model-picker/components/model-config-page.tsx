@@ -819,7 +819,6 @@ function GpuMemorySettings({
   const mode = config.gpuMemoryMode ?? "auto";
   const isManual = mode === "manual";
   const gpuLayers = config.gpuLayers ?? GPU_LAYERS_AUTO;
-  // At Auto, Studio or llama.cpp --fit owns the layout, so MoE-offload does not apply.
   const autoLayers = isManual && gpuLayers < 0;
   // llama.cpp counts the output layer as offloadable, hence +1.
   const gpuLayersMax = layerCount != null ? layerCount + 1 : 256;

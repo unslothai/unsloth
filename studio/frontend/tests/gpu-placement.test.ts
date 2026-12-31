@@ -51,7 +51,6 @@ test("on several GPUs Manual with Auto layers stays Manual, which uses all of th
   // An answer without GPUs is a failed probe, not one card.
   noteGpuCards([]);
   assert.equal(planned(), "manual");
-  // llama.cpp leaves an integrated GPU out beside a discrete one.
   noteGpuCards([card, { shared_memory: true }]);
   assert.equal(planned(), "auto");
   assert.match(
@@ -65,7 +64,6 @@ test("with the server's planning switched off, Manual stays Manual on one GPU to
   t.after(() => noteGpuCards([card]));
   noteGpuCards([card], false);
   assert.equal(plannedGpuMemoryMode("manual", GPU_LAYERS_AUTO), "manual");
-  // An older server does not send the field.
   noteGpuCards([card], undefined);
   assert.equal(plannedGpuMemoryMode("manual", GPU_LAYERS_AUTO), "auto");
 });

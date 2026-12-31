@@ -214,7 +214,7 @@ const requestedGpuMemoryMode = (
   standing: StandingConfigDefaults,
 ): "auto" | "manual" => {
   const mode = config.gpuMemoryMode ?? standing.gpuMemoryMode;
-  // Layers that cannot be read are refused by the load, so they stay Manual here.
+  // The load refuses unreadable layers, so the mode is taken as given.
   if (parseGpuLayersOverride(config.llamaExtraArgs).kind === "invalid") return mode;
   const layers = manualGpuLayers(config, standing);
   if (mode !== "manual" || layers >= 0) return mode;
@@ -419,7 +419,7 @@ const SETTING_CHECKS: SettingCheck[] = [
     chatOnly: true,
     pinned: (c) => c.llamaExtraArgs !== undefined,
     agrees: (c, s, standing) =>
-      // A load that ran as Manual lost its offload flags; one planned as Default kept them.
+      // A Manual load drops its offload flags; one planned as Default keeps them.
       sameList(
         (c.gpuMemoryMode ?? standing.gpuMemoryMode) === "manual" &&
           (s.gpu_memory_mode ?? "manual") === "manual"
@@ -518,7 +518,6 @@ const SETTING_CHECKS: SettingCheck[] = [
   },
 ];
 
-/** A typed -ngl wins over the slider in Manual. */
 function manualGpuLayers(
   config: PerModelConfig,
   standing: StandingConfigDefaults,

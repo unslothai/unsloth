@@ -1283,7 +1283,6 @@ def parse_gpu_layers_override(args: Optional[Iterable[str]]) -> Optional[int]:
     return value
 
 
-# "0" hands Manual with GPU Layers on Auto to llama.cpp's --fit alone, on one GPU too.
 MANUAL_AUTO_LAYERS_ENV = "UNSLOTH_PLAN_MANUAL_AUTO_LAYERS"
 
 
@@ -1299,10 +1298,7 @@ def planned_gpu_memory_mode(
     *,
     card_count: Optional[int] = None,
 ) -> Optional[str]:
-    """Manual without a layer count sets nothing by hand, so one GPU is planned as "auto".
-
-    On several GPUs it stays manual: that is how a user gets all of them, where "auto" takes
-    the fewest that hold the model."""
+    """Manual without a layer count is "auto" on one GPU, and stays Manual on several to use them all."""
     if gpu_memory_mode != "manual" or (card_count or 0) > 1:
         return gpu_memory_mode
     if not plans_manual_auto_layers():

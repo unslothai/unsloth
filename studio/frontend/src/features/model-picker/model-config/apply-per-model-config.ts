@@ -116,7 +116,6 @@ export function applyPerModelConfigToRuntime(
       ? null
       : normalizeEngramPrecision(config.engramPrecision),
     chatTemplateOverride: cleanTemplate(config.chatTemplateOverride),
-    // Manual belongs to the model it was set for: a model without its own mode is in Default.
     gpuMemoryMode: options.isDiffusion ? "auto" : (config.gpuMemoryMode ?? "auto"),
     gpuLayers: config.gpuLayers ?? GPU_LAYERS_AUTO,
     nCpuMoe: config.nCpuMoe ?? 0,

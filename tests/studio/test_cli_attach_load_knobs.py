@@ -1073,7 +1073,6 @@ def test_manual_without_a_layer_count_is_what_one_gpu_runs(monkeypatch, capsys, 
         start_cli.LoadOptions(gpu_memory_mode = "manual", supplied = frozenset({"gpu_memory_mode"})),
     )
 
-    # On one GPU the server plans it as auto, so the model stays loaded; several get all GPUs.
     assert server.loads[0].get("force_reload", False) is reloads
     assert ("unloads the current model" in capsys.readouterr().out) is reloads
 

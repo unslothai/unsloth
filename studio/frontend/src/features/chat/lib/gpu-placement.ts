@@ -25,11 +25,6 @@ export function noteGpuCards(
   cardCount = discrete.length || devices.length;
 }
 
-/**
- * On one GPU the server plans Manual with GPU Layers on Auto as Default, and says so in its
- * status, unless UNSLOTH_PLAN_MANUAL_AUTO_LAYERS=0. On several it stays Manual, which uses all
- * of them where Default takes the fewest.
- */
 export function plannedGpuMemoryMode(
   mode: "auto" | "manual",
   gpuLayers: number,
