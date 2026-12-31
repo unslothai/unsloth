@@ -3,8 +3,12 @@
 
 """`AutoModel` on a LoRA folder must apply the LoRA, also when the base model has no head."""
 
+import pickle
+
 import pytest
 import torch
+from packaging.version import Version
+from safetensors.torch import load_file
 
 transformers = pytest.importorskip("transformers")
 peft = pytest.importorskip("peft")
@@ -55,3 +59,22 @@ def test_auto_model_applies_the_lora_of_its_folder(tmp_path, kind, targets):
         plain = auto.from_pretrained(base).eval()(input_ids = ids)[0]
     assert not torch.allclose(wanted, plain, atol = 1e-3)
     torch.testing.assert_close(given, wanted)
+
+
+@pytest.mark.skipif(
+    not Version("5.0") <= Version(transformers.__version__) < Version("5.6"),
+    reason = "only these versions get the added name",
+)
+def test_a_save_after_deleting_the_lora_does_not_add_the_prefix(tmp_path):
+    base, folder, again = tmp_path / "base", tmp_path / "lora", tmp_path / "again"
+    _model("llama").save_pretrained(base)
+    config = peft.LoraConfig(r = 2, target_modules = ["q_proj"], init_lora_weights = False)
+    peft.get_peft_model(transformers.AutoModel.from_pretrained(base), config).save_pretrained(
+        folder
+    )
+
+    model = pickle.loads(pickle.dumps(transformers.AutoModel.from_pretrained(folder)))
+    model.delete_adapter("default")
+    model.save_pretrained(again)
+
+    assert load_file(again / "model.safetensors").keys() == model.state_dict().keys()
