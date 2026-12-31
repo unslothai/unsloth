@@ -810,12 +810,16 @@ for ordinal in range(count.value):
         continue
     ok = lib.cuCtxSetCurrent(ctx) == 0 and mem_info(ctypes.byref(free), ctypes.byref(total)) == 0
     lib.cuDevicePrimaryCtxRelease(dev)
-    print(*((free.value, total.value) if ok else ("ERR",)))
+    sms = ctypes.c_int(0)
+    lib.cuDeviceGetAttribute(ctypes.byref(sms), 16, dev)  # CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT
+    print(*((free.value, total.value, sms.value) if ok else ("ERR",)))
 """
+_cuda_sm_counts: list[int] = []
 
 
 def get_cuda_memory() -> Optional[list[Optional[tuple[int, int]]]]:
     """(free, total) bytes per ordinal, read in a child; uncached."""
+    global _cuda_sm_counts
     import sys
 
     from utils.child_stdio import utf8_child_env
@@ -836,14 +840,18 @@ def get_cuda_memory() -> Optional[list[Optional[tuple[int, int]]]]:
     if child.returncode != 0:
         return None
     memory: list[Optional[tuple[int, int]]] = []
+    sms: list[int] = []
     for line in child.stdout.strip().splitlines():
         parts = line.split()
         if parts == ["ERR"]:
             memory.append(None)
-        elif len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            sms.append(0)
+        elif len(parts) in (2, 3) and all(p.isdigit() for p in parts):
             memory.append((int(parts[0]), int(parts[1])))
+            sms.append(int(parts[2]) if len(parts) == 3 else 0)
         else:
             return None
+    _cuda_sm_counts = sms
     return memory
 
 
@@ -863,6 +871,11 @@ def get_cuda_free_mib() -> Optional[list[Optional[int]]]:
     if memory is None:
         return None
     return [None if card is None else card[0] // (1024 * 1024) for card in memory]
+
+
+def lone_cuda_sm_count() -> Optional[int]:
+    """SMs of the only visible card, from the last get_cuda_memory()."""
+    return _cuda_sm_counts[0] or None if len(_cuda_sm_counts) == 1 else None
 
 
 _WDDM_COUNTS_OTHERS_ENV = "UNSLOTH_WDDM_CUDA_COUNTS_OTHERS"
