@@ -19442,6 +19442,8 @@ class _PromptFreeFloor(NamedTuple):
     min_fit_target: int = 0
     # (free MiB, tokens per MiB above it): from this context on no expert cache fits
     cacheless_ctx: Optional[tuple] = None
+    # 0: any number of chats
+    max_chats: int = 0
 
 
 # Without this wait the ROCm driver still counts freed memory for a few ms and the card fills up.
@@ -19559,6 +19561,8 @@ def _prompt_free_floor_launch(
     if row.min_fit_target and (_single_device_fit_margin(cmd, env) or 0) < row.min_fit_target:
         return False
     if row.low_rest and not _prompt_rest_too_low(cmd, env, row.floor_mib, row.graph_reserve_mib):
+        return False
+    if row.max_chats and not 0 < (_extra_args_n_parallel(cmd, env) or 0) <= row.max_chats:
         return False
     if row.launch is not None:
         ctx, ubatch, kv, spec = row.launch
@@ -20960,8 +20964,11 @@ def _qwen4_16gb_lend_launch(
             for name, value in sets
             if name != _SHARE_COMPUTE_BUFFERS_ENV
         )
-        and _last_flag_value(cmd, frozenset({"-c", "--ctx-size"}))
-        in ("65536", str(_QWEN4_16GB_LONG_CTX))
+        and (
+            (ctx := _last_flag_value(cmd, frozenset({"-c", "--ctx-size"}))) == "65536"
+            or ctx == str(_QWEN4_16GB_LONG_CTX)
+            and _extra_args_n_parallel(cmd, env) in (1, 2)
+        )
         and (
             _effective_main_cache_types(cmd, env) == ("f16", "f16")
             or _effective_main_cache_types(cmd, env) in (("q8_0", "q8_0"), ("q5_1", "q5_1"))
@@ -21029,6 +21036,17 @@ def _qwen4_16gb_one_chat_argv(cmd: Sequence[str]) -> Optional[list[str]]:
     lent = _without_subsequence(list(cmd), ["--batch-size", batch] if batch else [])
     lent = _with_flag_value(lent, "--ubatch-size", str(_QWEN4_SEVERAL_CHATS_UBATCH))
     return _with_flag_value(lent, "--fit-target", "512")
+
+
+def _names_less_room(extra_args: Sequence[str]) -> bool:
+    """Whether they name a shorter context or a lower fit target than the launch with the longer context has."""
+    return any(
+        (value := _last_flag_value(extra_args, frozenset(flags))) and _int_or_zero(value) < least
+        for flags, least in (
+            (("-c", "--ctx-size"), _QWEN4_16GB_LONG_CTX),
+            (("--fit-target", "-fitt"), _QWEN4_16GB_LONG_FIT_TARGET_MIB),
+        )
+    )
 
 
 def _qwen4_16gb_may_grow(
@@ -22005,16 +22023,6 @@ _PROMPT_FREE_FLOORS = (
         )
     ),
     # The higher floor without the higher --fit-target made long prompts 12% slower.
-    _PromptFreeFloor(
-        _QWEN4_ARCHS,
-        _QWEN4_LONG_CTX_QUANTS[0],
-        _KV_LEND_FREE_MIB_16,
-        288,
-        224,
-        launch = ((65536, _QWEN4_16GB_LONG_CTX), 1024, "f16", "draft-mtp"),
-        pinned = True,
-        fit_target = 608,
-    ),
     *(
         _PromptFreeFloor(
             _QWEN4_ARCHS,
@@ -22022,14 +22030,20 @@ _PROMPT_FREE_FLOORS = (
             _KV_LEND_FREE_MIB_16,
             288,
             224,
-            launch = ((65536, _QWEN4_16GB_LONG_CTX), 1024, kv, "draft-mtp"),
+            launch = (ctx, 1024, kv, "draft-mtp"),
             pinned = True,
             fit_target = 608,
             cuda_sms = sms,
-            switch = _QWEN4_16GB_LEND_SWITCH,
+            switch = switch,
+            max_chats = chats,
         )
+        for ctx, chats in ((65536, 0), (_QWEN4_16GB_LONG_CTX, 2))
         # q4_0 read a 16K prompt at 0.94x on an RTX 5060 Ti (2026-12-27).
-        for kv, sms in (("q8_0", frozenset({89, 120})), ("q5_1", frozenset({120})))
+        for kv, sms, switch in (
+            ("f16", frozenset(), None),
+            ("q8_0", frozenset({89, 120}), _QWEN4_16GB_LEND_SWITCH),
+            ("q5_1", frozenset({120}), _QWEN4_16GB_LEND_SWITCH),
+        )
     ),
     _PromptFreeFloor(
         _QWEN4_ARCHS,
@@ -71688,8 +71702,9 @@ class LlamaCppBackend:
                         not label
                         and not explicit_ctx
                         and not _long_ctx
-                        # A context set by hand is compared with Auto's launch: that one must keep it.
+                        # Values set by hand are compared with Auto's launch: that one must keep them.
                         and not 0 < int(intent.n_ctx or 0) < _QWEN4_16GB_LONG_CTX
+                        and not (_as_auto_trial and _names_less_room(_as_auto_try.extra_args))
                         and not 0 < _as_auto_cap < _QWEN4_16GB_LONG_CTX
                         and not args_that_plan(extra_args)
                         and not _user_named_batch

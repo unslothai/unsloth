@@ -1483,6 +1483,12 @@ TYPED_KV = {
     "one_chat_2048": {"width": 16, "n_parallel": 1, "n_ubatch": 2048},
     "one_chat_less_free": {"width": 16, "n_parallel": 1, "free_mib": 14800},
     "one_chat_x8": {"n_parallel": 1},
+    "three_chats": {"width": 16, "n_parallel": 3},
+    "four_chats": {"width": 16, "n_parallel": 4},
+    "four_chats_x8": {"n_parallel": 4},
+    "x16_ctx": {"width": 16, "extra_args": ["-c", "65536"]},
+    "x16_fit": {"width": 16, "extra_args": ["--fit-target", "736"]},
+    "x16_long": {"width": 16, "ctx": 131072},
 }
 RTX4060TI = {"cuda_card": ("NVIDIA GeForce RTX 4060 Ti", "8.9"), "total_mib": 16380}
 RTX40 = {"rtx40": RTX4060TI, "rtx40_q8": {**RTX4060TI, "kv": "q8_0"}}
@@ -1590,6 +1596,27 @@ def test_one_chat_lends_its_memory_like_two(typed_kv, name):
     if ctx == "131072":
         assert _without_slots(one[2]) == _without_slots(two[2])
     assert "LLAMA_KV_LEND" not in off[0]["env_added"]
+
+
+@pytest.mark.parametrize("name", ["three_chats", "four_chats", "four_chats_x8"])
+def test_three_or_four_chats_that_share_a_long_context_keep_their_launch(typed_kv, name):
+    on, off = typed_kv[name]
+    assert int(H.flag(on[2], "-c")) > 65536 and H.flag(on[2], "--fit-target") == "512"
+    assert on[2] == off[2] and on[0]["env_added"] == off[0]["env_added"]
+    assert "LLAMA_KV_LEND" not in on[0]["env_added"]
+
+
+@pytest.mark.parametrize("name", ["x16_ctx", "x16_fit"])
+def test_typing_a_value_of_the_shorter_launch_keeps_it_lending(typed_kv, name):
+    (auto, _), (own, _) = typed_kv["x16"], typed_kv[name]
+    assert H.flag(own[2], "-c") == "65536" and H.flag(own[2], "--fit-target") == "736"
+    assert own[0]["env_added"] == auto[0]["env_added"]
+
+
+def test_typing_the_longer_context_is_autos_launch(typed_kv):
+    (auto, _), (own, _) = typed_kv["x16"], typed_kv["x16_long"]
+    assert H.flag(own[2], "-c") == H.flag(auto[2], "-c") == "131072"
+    assert own[2] == auto[2] and own[0]["env_added"] == auto[0]["env_added"]
 
 
 def test_one_chat_needs_a_fast_link_and_no_larger_micro_batch_of_the_user(typed_kv):
