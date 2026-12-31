@@ -425,11 +425,11 @@ function messageToText(msg: { content: unknown; attachments?: unknown }): string
 }
 
 function messageToMarkdown(
-  msg: { content: unknown; attachments?: unknown },
+  msg: { role?: unknown; content: unknown; attachments?: unknown },
   format: "markdown" | "html" | "pdf" = "markdown",
 ): string {
   const normalizeToolResult = toolResultModelText;
-  const blocks = contentBlocksToMarkdownBlocks(msg.content, normalizeToolResult);
+  const blocks = contentBlocksToMarkdownBlocks(msg.content, normalizeToolResult, msg.role);
   if (Array.isArray(msg.attachments)) {
     for (const attachment of msg.attachments as Array<{ content?: unknown }>) {
       if (!attachment?.content) continue;
@@ -664,7 +664,7 @@ async function loadConversationForHtml(
         content: stripSearchImageTokens(
           msg.role === "user" || msg.role === "system"
             ? messageToText(rest)
-            : messageToMarkdown(rest, format),
+            : messageToMarkdown({ ...rest, role: msg.role }, format),
         ),
         images,
         model: model?.name,

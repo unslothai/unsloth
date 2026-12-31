@@ -135,13 +135,14 @@ def case(cls, folder):
             )
 
     before = weights(model)
-    looked_at_all.clear()
-    out["second call"] = dict(
-        error = error_of(lambda: added(cls, model, in_use = True, random_state = 3407)),
-        total = len(looked_at_all),
-        same = weights(model) == before,
-        frozen = scope._heap_frozen(),
-    )
+    for name, rank in (("second call", {}), ("another call", {"r": 2})):
+        looked_at_all.clear()
+        out[name] = dict(
+            error = error_of(lambda: added(cls, model, in_use = True, random_state = 3407, **rank)),
+            total = len(looked_at_all),
+            same = weights(model) == before,
+            frozen = scope._heap_frozen(),
+        )
 
     model = load()
     # The cycle is in an old generation, so only a collection of the whole heap finds it.

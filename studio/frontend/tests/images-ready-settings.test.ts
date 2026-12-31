@@ -104,29 +104,27 @@ test("restored pins go out again only with the words that explain them", () => {
   const pins = ["Make this blue", "Make this red"].map((text, i) => ({ id: i + 1, at: { x: 0.5, y: 0.5 }, text }));
   for (const marks of [{ drawn: false, pins }, { drawn: true, pins: [] }]) {
     const edit = { instruction: describePrompt("Keep it sunny", marks) };
-    assert.equal(explainedEdit(edit, edit.instruction), edit);
-    assert.equal(explainedEdit(edit, edit.instruction.replace("sunny", "dark")), edit);
-    const longer = { instruction: `${edit.instruction}\n\nAdd a tree` };
-    assert.equal(explainedEdit(longer, longer.instruction.replace("a tree", "two trees")), longer);
-    assert.equal(explainedEdit(edit, "Put a tree behind the cars"), null);
+    for (const tool of ["edit", "reference"]) {
+      assert.equal(explainedEdit(edit, edit.instruction, tool), edit);
+      assert.equal(explainedEdit(edit, edit.instruction.replace("sunny", "dark"), tool), edit);
+      assert.equal(explainedEdit(edit, "Put a tree behind the cars", tool), null);
+    }
+    for (const tool of ["create", "transform", "inpaint", "extend", "upscale"]) {
+      assert.equal(explainedEdit(edit, edit.instruction, tool), null);
+    }
   }
   const rewritten = { instruction: "The car at pin 1 is blue." };
-  assert.equal(explainedEdit(rewritten, rewritten.instruction), rewritten);
-  assert.equal(explainedEdit(null, "a red kite"), null);
-  assert.match(readSrc("features/images/images-page.tsx"), /const readsPins = workflow === "edit" \|\| workflow === "reference";\s*const viewerEdit = readsPins \? explainedEdit\(restoredEdit, prompt\) : null;/);
+  assert.equal(explainedEdit(rewritten, rewritten.instruction, "edit"), rewritten);
+  assert.equal(explainedEdit(undefined, "a red kite", "edit"), null);
 });
 
 test("restored pins are not combined with a localized layer", () => {
   const page = readSrc("features/images/images-page.tsx");
-  assert.match(page, /const hasPins = explainedEdit\(viewerEdit, prompt\) !== null;\s*const localizedMode = hasPins \? null : /);
-  assert.match(page, /const localizedMode = viewerEdit \? null : localizedModeFor\(pickedLocalizedMode\);/);
-  assert.match(page, /value=\{localizedMode \?\? "off"\}\s*disabled=\{hasPins\}/);
+  assert.equal(page.match(/const localizedMode = viewerEdit \? null : localizedModeFor\(pickedLocalizedMode\);/g)?.length, 2);
+  assert.match(page, /value=\{localizedMode \?\? "off"\}\s*disabled=\{!!viewerEdit\}/);
 });
 
 test("a restored marked picture cannot be cropped away from its clean original", () => {
   const page = readSrc("features/images/images-page.tsx");
-  assert.match(page, /const cropName = \(name: string\) => \(viewerEdit \? undefined : name\);/);
-  const sources = page.match(/<SourceDropzone[^]*?\/>/g)!.filter((one) => one.includes("value={initImage}"));
-  assert.equal(sources.length, 6);
-  for (const one of sources) assert.match(one, /cropSubject=\{cropName\(/);
+  assert.equal(page.match(/cropSubject=\{viewerEdit \? undefined :/g)?.length, 3);
 });

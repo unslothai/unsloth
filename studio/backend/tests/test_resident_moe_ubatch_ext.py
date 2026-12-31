@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import sys
 from pathlib import Path
 
@@ -88,7 +87,6 @@ def _run_harness_cells(
 ) -> dict:
     H.needs_fork()
     models_dir = tmp_path / "models"
-    H.materialize(str(models_dir), cells)
     cdir = tmp_path / f"run_{group}_{len(list(tmp_path.iterdir()))}"
     cdir.mkdir(parents = True, exist_ok = True)
     spec = cdir / "cells.json"
@@ -96,8 +94,6 @@ def _run_harness_cells(
     env = dict(os.environ)
     env["LAUNCH_PLAN_ENV"] = json.dumps(extra_env)
     cmd = [
-        sys.executable,
-        str(_TESTS_DIR / "_launch_plan_harness.py"),
         "--group",
         group,
         "--cells",
@@ -109,8 +105,7 @@ def _run_harness_cells(
         "-j",
         "1",
     ]
-    res = subprocess.run(cmd, capture_output = True, text = True, env = env, timeout = 300)
-    assert res.returncode == 0, res.stdout[-2000:] + res.stderr[-2000:]
+    H.run(cmd, env = env)
     loaded = json.loads((cdir / "results.json").read_text(encoding = "utf-8"))
     return {cid: (row, H.summary(row, str(models_dir))) for cid, row in loaded.items()}
 
@@ -461,7 +456,7 @@ def test_spark_win_gemma4_raise_log_names_the_ext_switch(tmp_path, monkeypatch):
         profile = "spark_win",
     )
     _run_harness_cells(tmp_path, "cuda-win", [cell], {})
-    (log_path,) = tmp_path.glob("run_*/studio.log")
+    (log_path,) = tmp_path.glob("run_*/*/studio.log")
     log = log_path.read_text(encoding = "utf-8")
     assert f"admitted by default on this integrated GPU ({SWITCH}=0 turns it off)" in log, log[
         -2000:

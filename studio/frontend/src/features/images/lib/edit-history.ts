@@ -24,7 +24,7 @@ export function restorableSlots(image: Sourced): RestoreSlots | null {
   };
 }
 
-// Pins are part of the picture, so without the sentence about them the model draws them too.
-export function explainedEdit<T extends { instruction: string }>(edit: T | null, prompt: string): T | null {
-  return edit && (prompt.includes(MARKS_NOTE) || prompt.trim() === edit.instruction.trim()) ? edit : null;
+export function explainedEdit<T extends { instruction: string }>(edit: T | undefined, prompt: string, workflow: string): T | null {
+  if (!edit || (workflow !== "edit" && workflow !== "reference")) return null;
+  return prompt.includes(MARKS_NOTE) || prompt.trim() === edit.instruction.trim() ? edit : null;
 }

@@ -77,6 +77,7 @@ export function LiveTrainingView(): ReactElement {
       projectName: state.projectName,
       trainingMethod: state.trainingMethod,
       modelType: state.modelType,
+      isEmbeddingModel: state.isEmbeddingModel,
     })),
   );
 
@@ -159,6 +160,9 @@ export function LiveTrainingView(): ReactElement {
       runConfigOverride?.trainingMethod ?? config.trainingMethod ?? "",
     isDecision:
       runConfigOverride?.isDecision ?? config.modelType === "decision",
+    isEmbedding:
+      runConfigOverride?.isEmbedding ??
+      (config.isEmbeddingModel || config.modelType === "embeddings"),
     lossHistory: runtime.lossHistory,
     lrHistory: runtime.lrHistory,
     gradNormHistory: runtime.gradNormHistory,

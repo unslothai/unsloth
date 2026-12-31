@@ -1697,6 +1697,19 @@ def test_an_offline_uncompilable_pick_keeps_a_cached_seed_without_released_shard
     assert _settle(backend, local_files_only = True) is None
 
 
+def test_released_transformer_cached_knows_the_flux3_manifest(tmp_path, monkeypatch):
+    snapshot = tmp_path / "models--unsloth--flux-3-image-klein" / "snapshots" / ("a" * 40)
+    (snapshot / "transformer").mkdir(parents = True)
+    (snapshot / "transformer" / "diffusion_pytorch_model.safetensors").write_bytes(b"x")
+    monkeypatch.setattr(
+        DiffusionBackend, "_hub_cache_repo_dirs", staticmethod(lambda _r: [tmp_path])
+    )
+    monkeypatch.setattr(DiffusionBackend, "_live_snapshot_dir", staticmethod(lambda _d: snapshot))
+    assert not DiffusionBackend._released_transformer_cached("unsloth/flux-3-image-klein")
+    (snapshot / "modular_model_index.json").write_text("{}")
+    assert DiffusionBackend._released_transformer_cached("unsloth/flux-3-image-klein")
+
+
 def test_released_transformer_cached_reads_the_transformer_folder(tmp_path):
     (tmp_path / "vae").mkdir()
     (tmp_path / "vae" / "diffusion_pytorch_model.safetensors").write_bytes(b"x")

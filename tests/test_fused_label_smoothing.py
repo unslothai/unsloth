@@ -6,6 +6,7 @@ import inspect
 import os
 import pathlib
 import re
+import types
 
 import pytest
 import torch
@@ -175,6 +176,54 @@ def _repaired(
     batch = _batch() if batch is None else batch
     call = lambda: Trainer.compute_loss(trainer, model, dict(batch), False, num_items)
     return fls.shift_missed_label_smoothing(trainer, model, call, num_items)
+
+
+@pytest.mark.skipif(fls._TRAINER_PASSES_COUNT, reason = "this Trainer hands its own count over")
+@pytest.mark.parametrize("ignore", [VOCAB - 1, -1])
+def test_another_ignore_index_keeps_the_mean_of_each_micro_batch(ignore, tmp_path):
+    model = LlamaForCausalLM()
+    trainer = _trainer(Trainer, model, 0.1, tmp_path, average_tokens_across_devices = True)
+    trainer.model_accepts_loss_kwargs = True
+    trainer.label_smoother = LabelSmoother(epsilon = 0.1, ignore_index = ignore)
+    batch = _batch()
+    labels = batch["labels"].clamp(max = VOCAB - 2)
+    batch["labels"] = labels.masked_fill(_batch()["labels"] == -100, ignore)
+    shifted = batch["labels"][:, 1:].reshape(-1)
+    logits = model(batch["input_ids"], batch["attention_mask"])["logits"][:, :-1]
+    mean = torch.nn.functional.cross_entropy(
+        logits.reshape(-1, logits.shape[-1]), shifted, ignore_index = ignore, label_smoothing = 0.1
+    )
+    count = (batch["labels"] != -100).sum()
+    torch.testing.assert_close(_repaired(trainer, model, count, batch), mean)
+    trainer.args.gradient_accumulation_steps = 4
+    torch.testing.assert_close(_repaired(trainer, model, 4 * count, batch), mean / 4)
+    with torch.no_grad():
+        torch.testing.assert_close(_repaired(trainer, model, count, batch), mean)
+    batch["labels"].fill_(ignore)
+    assert _repaired(trainer, model, count, batch).item() == 0
+
+
+@pytest.mark.skipif(fls._TRAINER_PASSES_COUNT, reason = "this Trainer hands its own count over")
+@pytest.mark.parametrize("tp_size", [None, 1, 2])
+@pytest.mark.parametrize("n_gpu", [1, 2])
+def test_another_ignore_index_undoes_the_factor_of_the_trainer(n_gpu, tp_size, tmp_path):
+    model = LlamaForCausalLM()
+    trainer = _trainer(Trainer, model, 0.1, tmp_path, average_tokens_across_devices = True)
+    trainer.model_accepts_loss_kwargs = True
+    batch = _batch()
+    batch["labels"] = batch["labels"].masked_fill(batch["labels"] == -100, -1)
+    trainer.label_smoother = LabelSmoother(epsilon = 0.1, ignore_index = -1)
+    mean = _repaired(trainer, model, torch.tensor(27), batch)
+    layout = tp_size and types.SimpleNamespace(
+        tp_size = tp_size, cp_size = 1, sp_size = 1, sp_backend = None, sp_enabled = False
+    )
+    trainer.args._n_gpu = n_gpu
+    trainer.accelerator = types.SimpleNamespace(
+        num_processes = 4, parallelism_config = layout, unwrap_model = lambda model, **kwargs: model
+    )
+    torch.testing.assert_close(_repaired(trainer, model, torch.tensor(27), batch), mean)
+    with torch.no_grad():
+        torch.testing.assert_close(_repaired(trainer, model, torch.tensor(27), batch), mean)
 
 
 def test_a_smoother_subclass_runs_on_every_transformers(tmp_path):

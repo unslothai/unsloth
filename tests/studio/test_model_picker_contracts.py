@@ -539,16 +539,16 @@ def test_diffusion_load_paths_disable_tensor_parallel():
     assert autoload.count("tensor_parallel: effectiveTensorParallel") == 1
 
 
-def test_diffusion_load_keeps_the_standing_gpu_memory_mode():
+def test_diffusion_load_stays_in_the_default_gpu_memory_mode():
     apply = " ".join(_read("features/model-picker/model-config/apply-per-model-config.ts").split())
     assert (
-        "gpuMemoryMode: options.isDiffusion ? readPersistedGpuMemoryMode() : "
-        "(config.gpuMemoryMode ?? readPersistedGpuMemoryMode())," in apply
+        'gpuMemoryMode: options.isDiffusion ? "auto" : (config.gpuMemoryMode ?? "auto"),' in apply
     )
-    assert "gpuMemoryMode: config.gpuMemoryMode ?? readPersistedGpuMemoryMode()," not in apply
 
-    store = " ".join(_read("features/chat/stores/chat-runtime-store.ts").split())
-    assert "if (resp.is_gguf && !resp.is_diffusion) saveGpuMemoryMode(mode);" in store
+    # Nothing may store one model's mode for all models again (#28774).
+    store = _read("features/chat/stores/chat-runtime-store.ts")
+    assert "saveGpuMemoryMode" not in store
+    assert "readPersistedGpuMemoryMode" not in store
 
     page = " ".join(_read("features/model-picker/components/model-config-page.tsx").split())
     assert "withoutUnsupportedDiffusionSettings(committedConfig, gpuIndexKind)" in page
@@ -929,7 +929,7 @@ def test_fixed_layer_gguf_pins_displayed_context():
     src = _read("features/model-picker/components/model-config-page.tsx")
     assert re.search(
         r"const fixedLayerPin = fixedLayerContextPin\(\{[^}]*"
-        r"gpuMemoryMode: loadableConfig\.gpuMemoryMode \?\? gpuMemoryModeFallback,[^}]*"
+        r"gpuMemoryMode: loadableConfig\.gpuMemoryMode \?\? \"auto\",[^}]*"
         r"gpuLayers: loadableConfig\.gpuLayers,",
         src,
     )
@@ -940,7 +940,7 @@ def test_fixed_layer_pin_recomputed_after_committing_gpu_layers():
     src = _read("features/model-picker/components/model-config-page.tsx")
     assert re.search(
         r"const effectiveFixedLayerPin = fixedLayerContextPin\(\{[^}]*"
-        r"gpuMemoryMode: effectiveConfig\.gpuMemoryMode \?\? gpuMemoryModeFallback,[^}]*"
+        r"gpuMemoryMode: effectiveConfig\.gpuMemoryMode \?\? \"auto\",[^}]*"
         r"gpuLayers: effectiveConfig\.gpuLayers,",
         src,
     )
@@ -1486,7 +1486,7 @@ def test_diffusion_pages_stage_downloads_through_the_manager():
         src = _read(rel)
         assert "useStagedDownload" in src, f"{rel}: not wired to the download manager"
         assert "DownloadPlan(" in src, f"{rel}: does not fetch a download plan"
-        stage_fn = re.search(r"const loadOrStage = useCallback\(.*?\n  \);", src, re.S)
+        stage_fn = re.search(r"const (?:planLoad|loadOrStage) = useCallback\(.*?\n  \);", src, re.S)
         assert stage_fn, f"{rel}: loadOrStage not found"
         body = stage_fn.group(0)
         # Planners filter the cache so only missing encoders/VAEs stage, never whole models.
@@ -1589,7 +1589,7 @@ def test_a_plan_that_lands_after_a_newer_pick_is_dropped():
     """A stale plan reports started, not failed, so rollback spares the newer pick's label."""
     for rel in ("features/images/images-page.tsx", "features/video/video-page.tsx"):
         src = _read(rel)
-        body = re.search(r"const loadOrStage = useCallback\(\n(.*?)\n  \);", src, re.S)
+        body = re.search(r"const (?:planLoad|loadOrStage) = useCallback\(\n(.*?)\n  \);", src, re.S)
         assert body, f"{rel}: loadOrStage not found"
         text = body.group(1)
         sequence = re.search(
@@ -1719,7 +1719,7 @@ def test_a_rejected_pick_hands_the_resident_state_back():
 def test_a_new_pick_drops_the_previous_staged_intent():
     for rel in ("features/images/images-page.tsx", "features/video/video-page.tsx"):
         src = _read(rel)
-        body = re.search(r"const loadOrStage = useCallback\(\n(.*?)\n  \);", src, re.S)
+        body = re.search(r"const (?:planLoad|loadOrStage) = useCallback\(\n(.*?)\n  \);", src, re.S)
         assert body, f"{rel}: loadOrStage not found"
         text = body.group(1)
         cleared = text.index("pendingStagedLoad.current = null;")
@@ -1907,7 +1907,7 @@ def test_a_staged_download_that_never_starts_clears_the_queue():
         "FAILURE_TOASTS[reason]?.();",
         "queueRef.current = null;",
         "setQueue(null);",
-        "onCancelledRef.current?.();",
+        "onCancelledRef.current?.(reason);",
     ):
         assert step in stopped.group(1), step
 

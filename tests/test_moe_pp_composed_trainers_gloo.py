@@ -8,12 +8,12 @@ import pytest
 import torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_moe_pp_trainers_gloo as _pp2  # noqa: E402
 from _cp_tp_rl_runs import close as _close  # noqa: E402
-from _cp_tp_rl_runs import reference  # noqa: E402,F401
 from _cp_tp_rl_runs import run_worker as _run  # noqa: E402
-from test_moe_pp_trainers_gloo import CLASSES  # noqa: E402
 
-pytestmark = pytest.mark.timeout(900)
+pytestmark = _pp2.pytestmark
+CLASSES, launch = _pp2.CLASSES, _pp2.launch
 LAYOUTS = {"tp2_pp2": ("tp=2,pp=2", 1), "fsdp2_pp2": ("dp=2,pp=2,fsdp=1", 2)}
 RUNS = {
     "lora-router_loss": dict(four = False, args = dict(router_aux_loss_coef = 0.5)),
@@ -23,19 +23,20 @@ RUNS = {
 }
 
 
-@pytest.mark.parametrize("run", list(RUNS))
+def _cases():
+    """One worker per precision: warm processes on all four would need more than a runner's 16 GB."""
+    for layout in LAYOUTS:
+        for name, run in RUNS.items():
+            group = pytest.mark.xdist_group(f"moe_pp_composed_{run['four']}")
+            yield pytest.param(layout, name, marks = group)
+
+
 @pytest.mark.parametrize("kind", ["sft", "dpo", "grpo"])
 @pytest.mark.parametrize(
     "arch", ["Qwen3Moe", "mm:qwen3_5_moe", "mm:qwen4_moe", "mm:qwen4_exp", "mm:gemma4_moe"]
 )
-@pytest.mark.parametrize("layout", list(LAYOUTS))
-def test_pp2_shared_with_tp_or_fsdp2_matches_one_process(
-    reference,  # noqa: F811
-    layout,
-    arch,
-    kind,
-    run,
-):
+@pytest.mark.parametrize("layout,run", list(_cases()))
+def test_pp2_shared_with_tp_or_fsdp2_matches_one_process(launch, tmp_path, layout, arch, kind, run):
     pytest.importorskip("torch.distributed.pipelining")
     transformers = pytest.importorskip("transformers")
     if not hasattr(transformers, CLASSES[arch]):
@@ -47,14 +48,25 @@ def test_pp2_shared_with_tp_or_fsdp2_matches_one_process(
         pytest.skip(reason = "GRPO trains without a router loss, and Gemma 4 has none")
     if run == "lora" and arch != "mm:gemma4_moe":
         pytest.skip(reason = "without the router loss these are checked in 4-bit only")
+    trl = pytest.importorskip("trl")
+    if kind == "grpo" and not hasattr(trl.GRPOTrainer, "_generate_single_turn"):
+        pytest.skip(reason = "the worker records the rollouts of a newer TRL")
+    if (
+        router_loss
+        and arch == "mm:qwen3_5_moe"
+        and not hasattr(trl.SFTConfig, "router_aux_loss_coef")
+    ):
+        pytest.skip(reason = "TRL 0.23 stops: Transformers 5.5 returns no router loss for this model")
     if RUNS[run]["four"]:
         pytest.importorskip("bitsandbytes")
     axes, replicas = LAYOUTS[layout]
     run = dict(RUNS[run], gc = "unsloth")
-    # The router loss is not linear in the rows: one process takes each replica's rows as a micro-batch.
-    alone = dict(run, args = dict(run["args"], gradient_accumulation_steps = replicas))
-    tmp, one = reference(kind, arch, 4, **alone)
-    ranks = _run(tmp, kind, 4, arch, 4, axes, **run)
+    # The router loss is not linear in the rows: the reference takes each replica's rows as a micro-batch. Without it,
+    # one batch: a forward's own mean weighs accumulated micro-batches equally, not by their tokens.
+    parts = replicas if router_loss else 1
+    alone = dict(run, args = dict(run["args"], gradient_accumulation_steps = parts))
+    (one,) = _run(tmp_path, kind, 4 * replicas // parts, arch, 1, None, launch, **alone)
+    ranks = _run(tmp_path, kind, 4, arch, 4, axes, launch, **run)
     whole = dict(ranks[-1], grads = {}, state = {})
     owned = {0: set(), 1: set()}
     for res in ranks:
