@@ -84,10 +84,9 @@ def price_replica(
     vae_mib: int,
     host_room_mib: Optional[int],
     weights_in_ram: bool = False,
-    cache_room_mib: Optional[int] = None,
 ) -> ReplicaPrice:
-    """Pinned if the host holds the spill, else ``--mmap``, else refused. ``weights_in_ram`` (--offload-to-cpu): each
-    picture reads the whole model from there, so it is mapped only if ``cache_room_mib`` keeps the file in RAM."""
+    """Pinned if the host holds the spill, else ``--mmap``, else refused. ``weights_in_ram`` (--offload-to-cpu): the
+    whole model waits there for each picture, so it is never mapped."""
     card = f"cuda:{ordinal}"
     if limit_mib is None:
         return ReplicaPrice(ordinal, False, reason = f"free memory of {card} is unknown")
@@ -112,8 +111,8 @@ def price_replica(
             reason = f"{card}: {spill} MiB on the host, {pinned} of {host_room_mib} MiB host RAM",
         )
     mapped = replica_host_mib(spill, True)
-    may_map = not weights_in_ram or pinned <= (cache_room_mib or 0)
-    if spill and may_map and mapped <= host_room_mib:
+    may_map = spill and not weights_in_ram
+    if may_map and mapped <= host_room_mib:
         return ReplicaPrice(
             ordinal,
             True,
@@ -129,7 +128,7 @@ def price_replica(
         ordinal,
         False,
         spill_mib = spill,
-        reason = f"host RAM: {card} needs {mapped if spill and may_map else pinned} MiB, {host_room_mib} MiB free",
+        reason = f"host RAM: {card} needs {mapped if may_map else pinned} MiB, {host_room_mib} MiB free",
     )
 
 
@@ -858,15 +857,7 @@ class ReplicaPool:
 
     def _price_lane(self, lane: _Lane, host_room: Optional[int]) -> ReplicaPrice:
         from .sd_cpp_multigpu import card_limit_mib
-
         diffusion, encoders, vae = model_sizes(self.state.files)
-        flags = tuple(getattr(self.state, "offload_flags", None) or ())
-        weights_in_ram, cache_room = "--offload-to-cpu" in flags, None
-        if weights_in_ram and host_room is not None:
-            from .diffusion_small_host import host_ram_mib, host_reserve_mib
-            from .sd_cpp_args import gpu_offload_maps_weights
-            if gpu_offload_maps_weights(getattr(self.state.server, "binary", None), flags):
-                cache_room = host_room + host_reserve_mib(host_ram_mib()[0])
         return price_replica(
             ordinal = lane.ordinal,
             # The load's own budget, as in its server's --max-vram: the slider may have moved since.
@@ -877,8 +868,7 @@ class ReplicaPool:
             text_encoder_mib = encoders,
             vae_mib = vae,
             host_room_mib = host_room,
-            weights_in_ram = weights_in_ram,
-            cache_room_mib = cache_room,
+            weights_in_ram = "--offload-to-cpu" in (getattr(self.state, "offload_flags", None) or ()),
         )
 
     def publish_server(self, lane: _Lane, server: Any) -> bool:

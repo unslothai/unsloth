@@ -43,7 +43,6 @@ def load(pc, monkeypatch, tmp_path):  # noqa: F811
     monkeypatch.setattr(bk, "_server_binary_runnable", lambda *_a, **_k: True)
     monkeypatch.setattr(bk, "SdCppServer", rig.factory)
     monkeypatch.setattr(sd_cpp_replicas, "accelerator_ok", lambda _binary: True)
-    monkeypatch.setattr(args_mod, "gpu_offload_maps_weights", lambda *_a, **_k: True)
 
     def run(
         *rows,
@@ -123,12 +122,6 @@ def test_four_pictures_are_drawn_on_both_cards_with_the_same_seeds(load):
     assert first == second and first[0] == "--offload-to-cpu"
 
 
-def test_with_less_ram_the_second_server_shares_the_file_in_the_page_cache(load):
-    backend, rig = load(*PAIR, free_ram = 11_000)
-    _pictures(backend, rig)
-    assert [server.started["extra_args"] for server in rig.servers] == [[], ["--mmap"]]
-
-
 def test_one_picture_starts_no_second_server(load):
     backend, rig = load(*PAIR)
     rig.gate.release(1)
@@ -151,7 +144,7 @@ def test_a_card_picked_by_studio_shares_with_its_twin_too(load):
         (((RTX_3060, 0.6), (RTX_3060_TI, 0.1)), {}),  # another model of card
         (((RTX_4060_TI, 0.6), (RTX_3060, 0.1)), {}),
         (((RTX_3060, 0.6), (RTX_3060, 8.0)), {}),  # a game holds the second card
-        (PAIR, {"free_ram": 9_000}),  # the file would be read from the disk for each picture
+        (PAIR, {"free_ram": 11_000}),  # no room for a second copy of the model
         (PAIR, {"gpu_ordinal": 0, "gpu_explicit": True}),
         (PAIR, {"memory_mode": "low_vram"}),
         (PAIR, {"cpu_offload": True}),
@@ -188,8 +181,6 @@ def test_a_second_copy_of_the_weights_is_paid_from_ram():
 
     assert price(whole, weights_in_ram = True) == (True, False)
     assert price(whole - 1, weights_in_ram = True) == (False, False)
-    assert price(whole - 1, weights_in_ram = True, cache_room_mib = whole) == (True, True)
-    assert price(whole - 1, weights_in_ram = True, cache_room_mib = whole - 1) == (False, False)
     assert price(2_000) == (True, False)  # with PyTorch the weights are on the card
 
 
