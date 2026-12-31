@@ -1437,6 +1437,45 @@ def _sup(text):
     return f'<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:t xml:space="preserve">{text}</w:t></w:r>'
 
 
+def test_docx_preserves_cancelled_events_in_chat_and_index(tmp_path):
+    document, _, parsers = _shared_setup_1()
+    event = document.add_paragraph("10:00 ")
+    event.add_run("Opening ").font.strike = True
+    event.add_run("talk").font.strike = True
+    event.add_run(" Workshop").font.strike = False
+    document.add_table(rows = 1, cols = 1).cell(0, 0).paragraphs[0].add_run(
+        "Panel"
+    ).font.double_strike = True
+    path = tmp_path / "agenda.docx"
+    document.save(str(path))
+    for reader in (parsers.parse_for_chat, parsers.parse):
+        text = "\n".join(page.text for page in reader(str(path)))
+        assert "10:00 ~~Opening talk~~ Workshop" in text
+        assert "~~Panel~~" in text
+
+
+def test_docx_strike_respects_hidden_runs_and_line_breaks(tmp_path):
+    text = _docx_from_xml(
+        tmp_path,
+        "<w:p>"
+        + _r("Choose ")
+        + '<w:r><w:rPr><w:strike/></w:rPr><w:t>bus</w:t><w:br/><w:t>tram </w:t></w:r>'
+        + '<w:r><w:rPr><w:strike/><w:vanish/></w:rPr><w:t>hidden</w:t></w:r>'
+        + '<w:r><w:rPr><w:dstrike w:val="off"/></w:rPr><w:t>rail</w:t></w:r>'
+        + _r(" over 2 km") + _sup("2") + "</w:p>",
+    )
+    assert text == "Choose ~~bus~~\n~~tram~~ rail over 2 km^2"
+
+
+def test_docx_striking_only_the_exponent_preserves_the_base(tmp_path):
+    text = _docx_from_xml(
+        tmp_path,
+        f'<w:p>{_r("Area in km")}<w:r><w:rPr><w:strike/><w:vertAlign w:val="superscript"/></w:rPr>'
+        '<w:t>2</w:t></w:r></w:p>',
+    )
+    assert text == "Area in km~~^2~~"
+
+
 def test_docx_keeps_superscript_exponents(tmp_path):
     text = _docx_from_xml(
         tmp_path,
