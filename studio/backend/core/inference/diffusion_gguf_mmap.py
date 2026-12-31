@@ -143,15 +143,8 @@ def _open_mapped(reader_cls: Any, path: Any) -> tuple[Any, Any]:
 _CAST_RESERVE_MIB = 4096
 
 
-def refuse_cast_without_ram(path: Any, dtype: Any) -> None:
-    """diffusers converts unquantized tensors of another type than ``dtype`` while it opens a model.
-
-    Those of an F16 file then leave the file for RAM; Linux ends the whole server when they do not fit."""
-    from .diffusion_memory import host_ram_short_of_mib
-
-    size = (os.path.getsize(path) >> 20) + _CAST_RESERVE_MIB
-    if not gguf_mmap_enabled() or host_ram_short_of_mib(size) is None:
-        return
+def _cast_mib(path: Any, dtype: Any) -> int:
+    """RAM that diffusers' conversion of unquantized tensors of another type than ``dtype`` takes."""
     import gguf
     import torch
 
@@ -163,13 +156,26 @@ def refuse_cast_without_ram(path: Any, dtype: Any) -> None:
     count = sum(
         int(t.n_elements) for t in reader.tensors if held.get(t.tensor_type, dtype) != dtype
     )
-    need = (count * torch.empty(0, dtype = dtype).element_size() >> 20) + _CAST_RESERVE_MIB
-    free = host_ram_short_of_mib(need)
+    return count * dtype.itemsize >> 20
+
+
+def refuse_cast_without_ram(path: Any, dtype: Any) -> None:
+    """The weights of an F16 file leave the file for RAM; Linux ends the whole server when they do not fit."""
+    from .diffusion_memory import host_ram_short_of_mib
+
+    try:
+        size = (os.path.getsize(path) >> 20) + _CAST_RESERVE_MIB
+        if not gguf_mmap_enabled() or host_ram_short_of_mib(size) is None:
+            return
+        need = _cast_mib(path, dtype) + _CAST_RESERVE_MIB
+        free = host_ram_short_of_mib(need)
+        better = "The BF16 file of the same model" if "bfloat16" in str(dtype) else "A Q8_0 file"
+    except Exception:  # noqa: BLE001 - uncounted: the load goes on and reports what is wrong
+        return
     if free is None:
         return
     from .diffusion_batched import HostMemoryLoadError
 
-    better = "The BF16 file of the same model" if dtype == torch.bfloat16 else "A Q8_0 file"
     raise HostMemoryLoadError(
         f"{os.path.basename(str(path))} needs {need / 1024:.1f} GB of free system memory, because its weights are "
         f"converted while it loads, and {free / 1024:.1f} GB are free. {better} is not converted and needs less."
