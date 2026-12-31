@@ -808,27 +808,31 @@ def test_embedder_is_found_in_a_cache_that_cannot_be_listed(caches, embedder, mo
     assert embedder._resolve_cached_gguf(_EMBED_REPO) == str(snapshot / _EMBED_FILE)
 
 
-def test_hung_folders_share_one_budget_in_an_embedder_lookup(
+def test_an_embedder_lookup_stops_at_its_budget_and_later_ones_get_past_hung_folders(
     caches, embedder, monkeypatch, tmp_path
 ):
     from hub.services.models import local_inventory
 
     monkeypatch.setattr(model_cache_search, "_SNAPSHOT_SEARCH_BUDGET_S", 0.3)
-    monkeypatch.setattr(local_inventory, "_CUSTOM_FOLDER_SCAN_FLOOR_S", 0.1)
-    hung = [tmp_path / name for name in ("one", "two", "three")]
-    for folder in hung:
-        folder.mkdir()
+    monkeypatch.setattr(local_inventory, "_CUSTOM_FOLDER_SCAN_FLOOR_S", 0.3)
+    hung = [tmp_path / name for name in ("one", "two")]
+    good = tmp_path / "good"
+    snapshot = _hub_tree(good / "hub", _EMBED_REPO, {_EMBED_FILE: b"GGUF"})
+    for folder in (*hung, good):
+        folder.mkdir(exist_ok = True)
         _register(caches, folder)
     release = threading.Event()
+    real = model_cache_search._build_custom_folder_listing
     monkeypatch.setattr(
         model_cache_search,
         "_build_custom_folder_listing",
-        lambda *_a: release.wait(_HANG_S) and None,
+        lambda path, *a: release.wait(_HANG_S) if path in hung else real(path, *a),
     )
     try:
-        started = time.monotonic()
         assert embedder._resolve_cached_gguf(_EMBED_REPO) is None
-        assert time.monotonic() - started < 2
+        assert str(hung[1]) not in local_inventory._custom_folder_scans
+        later = (embedder._resolve_cached_gguf(_EMBED_REPO) for _ in range(20))
+        assert next(filter(None, later), None) == str(snapshot / _EMBED_FILE)
     finally:
         release.set()
         for folder in hung:

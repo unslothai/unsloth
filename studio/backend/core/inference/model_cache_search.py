@@ -239,6 +239,9 @@ def search_other_locations(
         listing = _memo_get(_location_listings_memo, (scope, kind, raw))
         if listing is not None and not any(True for _ in candidates(listing)):
             continue
+        # The next lookup skips folders that hung in this one.
+        if deadline is not None and time.monotonic() >= deadline:
+            break
 
         def search(
             raw = raw,
