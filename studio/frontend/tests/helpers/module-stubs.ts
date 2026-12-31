@@ -41,7 +41,7 @@ function transpileCommonJs(path: string, source: string): string {
   return outputText;
 }
 
-// A module needs these while it loads, before a test can call anything; hooks stay the test's to stub.
+// Read while a module loads; hooks stay the test's to stub.
 const REACT_BASES: Record<PropertyKey, unknown> = { Component, PureComponent, createRef, memo };
 const withReactBases = (stub: object) =>
   new Proxy(stub, { get: (react, name) => Reflect.get(react, name) ?? REACT_BASES[name] });
