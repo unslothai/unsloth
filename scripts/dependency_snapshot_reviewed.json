@@ -369,6 +369,14 @@
     },
     {
       "file": "studio/install_python_stack.py",
+      "code": "next((row.partition(';')[0].strip() for row in rows if re.match('triton\\\\b', row)), 'triton')",
+      "reason": "The triton that the installed torch asks for, after a move away from ROCm or XPU torch.",
+      "packages": [
+        "triton"
+      ]
+    },
+    {
+      "file": "studio/install_python_stack.py",
       "code": "_arch_index_pkgs",
       "reason": "Set from the same torch ranges as the lines around it."
     },
