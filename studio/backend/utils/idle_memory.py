@@ -1,0 +1,74 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Hands memory that an idle server does not touch back to the system: PyTorch, loaded for one answer of a page,
+holds 500 to 700 MB until Unsloth is closed."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+import time
+from typing import Callable, Optional
+
+from loggers import get_logger
+
+logger = get_logger(__name__)
+
+ENV_VAR = "UNSLOTH_STUDIO_RETURN_IDLE_MEMORY"
+CHECK_SECONDS = 15.0
+QUIET_CHECKS = 2
+# Open pages keep polling: an idle server uses 1 to 2 percent of a core.
+QUIET_CPU_SHARE = 0.05
+GROWN_BYTES = 128 << 20
+# More than this is a model that waits in memory for its next use.
+MODEL_BYTES = 1536 << 20
+
+
+def _resident_bytes() -> int:
+    import psutil
+    return psutil.Process().memory_info().rss
+
+
+def _give_back() -> Optional[Callable[[], None]]:
+    if os.environ.get(ENV_VAR) == "0":
+        return None
+    try:
+        import ctypes
+
+        _resident_bytes()
+        if sys.platform == "win32":
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error = True)
+            kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+            kernel32.K32EmptyWorkingSet.argtypes = [ctypes.c_void_p]
+            # Pages in use come straight back; Windows may give the others to any program.
+            return lambda: kernel32.K32EmptyWorkingSet(kernel32.GetCurrentProcess())
+        if sys.platform.startswith("linux"):
+            trim = ctypes.CDLL(None).malloc_trim
+            return lambda: trim(0)
+    except Exception as exc:  # noqa: BLE001 - no psutil, or a libc without malloc_trim
+        logger.debug("idle memory stays with the server: %s", exc)
+    return None
+
+
+async def return_idle_memory() -> None:
+    give_back = _give_back()
+    if give_back is None:
+        return
+    kept = 0
+    quiet = 0
+    used = time.process_time()
+    while True:
+        await asyncio.sleep(CHECK_SECONDS)
+        try:
+            before, used = used, time.process_time()
+            quiet = quiet + 1 if used - before < QUIET_CPU_SHARE * CHECK_SECONDS else 0
+            if quiet < QUIET_CHECKS or not kept + GROWN_BYTES < _resident_bytes() < MODEL_BYTES:
+                continue
+            held = _resident_bytes()
+            await asyncio.to_thread(give_back)
+            kept = _resident_bytes()
+            logger.info("idle server: %d MB in memory, was %d MB", kept >> 20, held >> 20)
+        except Exception as exc:  # noqa: BLE001 - housekeeping never stops the server
+            logger.debug("could not return idle memory: %s", exc)
