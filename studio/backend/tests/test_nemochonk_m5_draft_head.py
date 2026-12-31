@@ -93,7 +93,7 @@ def test_auto_takes_both_on_an_m5(launch, chip):
         {"chip": "Apple M50"},
         {"chip": None},
         {"file": FILE.replace("UD-IQ2_XXS", "UD-Q4_K_XL")},
-        {"file": FILE.replace("Nano-95B-A7B", "Flash-400B-A20B")},
+        {"file": FILE.replace("Nano-95B-A7B", "Flash-422B-A24B")},
         {"draft": DRAFT.replace("Q8_0", "BF16")},
         {"keys": (HEAD,)},
         {"keys": ()},

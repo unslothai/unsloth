@@ -20109,7 +20109,7 @@ _NEMOCHONK_DRAFT_HEAD_EXTRA_MARKER = b"LLAMA_MTP_DRAFT_HEAD_EXTRA"
 def _nemochonk_m5_draft_head(
     model: Optional[str], draft: Optional[str], binary: Optional[str]
 ) -> bool:
-    """The launch timed on an M5 Max: UD-IQ2_XXS with the Q8_0 drafter wrote 1.08x with both."""
+    """Only the pair timed on an M5 Max: UD-IQ2_XXS with the Q8_0 drafter."""
     name = _model_file_name(model)
     if (
         not name.startswith("nemochonk-nano-95b")
@@ -25258,7 +25258,6 @@ _PIN_OPT_INS = (
         )
         for kernel, switch in _METAL_PROMPT_KERNELS
     ),
-    # M5 Max: writing 1.08x with drafts that are at least 80 % sure (1.08x to 1.12x by kind of text).
     _PinOptIn(
         "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
         "UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD",
