@@ -49,7 +49,6 @@ export function MenuRow({
 
 type LinkAction = { icon: IconSvgElement; label: string; onSelect: () => void };
 
-/** What a link's menus offer, one array per separated group. */
 export function useLinkActions(url: string, tabId?: string): LinkAction[][] {
   const t = useT();
   const { navigate, openUrl } = useBrowserStore.getState();
