@@ -13,18 +13,22 @@ const owned = new WeakSet<Event>();
 /** Only one field has the focus, so one state serves the page. Capture: it has to see a key before the field does. */
 export function watchImeKeys(page: EventTarget): void {
   const ime = newInputImeState();
-  const { onFocus, onCompositionStart, onCompositionEnd } = inputImeHandlers(ime);
+  const { onFocus, onCompositionStart, onCompositionEnd, onKeyUp } = inputImeHandlers(ime);
   page.addEventListener("focusin", onFocus, true);
   page.addEventListener("focusout", onFocus, true);
   page.addEventListener("compositionstart", onCompositionStart, true);
   page.addEventListener("compositionend", onCompositionEnd, true);
+  page.addEventListener("keyup", (event) => onKeyUp(event as KeyboardEvent), true);
   page.addEventListener(
     "keydown",
     (pressed) => {
       const event = pressed as KeyboardEvent;
       const { key, metaKey, ctrlKey, shiftKey, altKey, repeat, keyCode, timeStamp } = event;
       const press = { key, metaKey, ctrlKey, shiftKey, altKey, repeat, keyCode, timeStamp, nativeEvent: event };
-      if (imeOwnsInputKeydown(press, ime, { modifiedEnterSubmits: true }) && !repeat) owned.add(event);
+      // An idle input method can mark every key 229: Escape and the arrows still belong to the field then.
+      const nearWord = event.isComposing || ime.open || timeStamp - ime.endedAt < 500;
+      const mine = imeOwnsInputKeydown(press, ime, { modifiedEnterSubmits: true });
+      if (mine && !repeat && (nearWord || key === "Enter")) owned.add(event);
     },
     true,
   );

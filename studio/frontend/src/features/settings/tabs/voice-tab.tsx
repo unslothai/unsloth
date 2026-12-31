@@ -120,6 +120,7 @@ import {
   type TtsEngine,
   useVoiceSettingsStore,
 } from "../stores/voice-settings-store";
+import { isImeKey } from "@/lib/ime-key";
 
 const STT_RUNTIME_NAMES = new Set(["whisper.cpp", "llama.cpp"]);
 /** Whisper medium and up: 5 s of speech took large-v3-turbo 25 s on four cores. */
@@ -342,7 +343,7 @@ function SttModelPicker({
             className="h-8 pl-8 text-sm"
             autoFocus={true}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && items.length > 0) {
+              if (event.key === "Enter" && items.length > 0 && !isImeKey(event.nativeEvent)) {
                 event.preventDefault();
                 void selectModel(items[0]);
               }

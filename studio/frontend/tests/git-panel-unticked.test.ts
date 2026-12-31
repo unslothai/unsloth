@@ -96,6 +96,7 @@ function openStudio(folders: Record<string, Folder>) {
       "@/lib/copy-to-clipboard": named,
       "@/lib/expand-icons": named,
       "@/lib/hugeicons-derived": named,
+      "@/lib/ime-key": { isImeKey: () => false },
       "@/lib/tick-icon": named,
       "@/lib/title-when-cut": named,
       "@/lib/toast": { toast: { success: (_: string, { action }: Toast) => (undo = action.onClick) } },

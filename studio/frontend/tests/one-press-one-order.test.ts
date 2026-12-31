@@ -69,7 +69,7 @@ function happens(type: string, timeStamp: number, more: Record<string, unknown> 
   const event = new Event(type);
   for (const [name, value] of Object.entries({ isComposing: false, ...more, timeStamp })) Object.defineProperty(event, name, { value });
   page.dispatchEvent(event);
-  return event;
+  return event as KeyboardEvent;
 }
 
 for (const [name, file, marker, scope] of boxes) {
@@ -163,6 +163,42 @@ test("How many for the next request does not renumber the running one", () => {
   assert.deepEqual(show(1, 1), ["Run 2/4", "Stop (1/4)"]);
   assert.deepEqual(show(2, 3, { title: () => "Cell D" }, true), ["Cell D", "Stopping…"]);
   assert.deepEqual(begin(1, stopButtonLabel)(4, 0), [undefined, "Stop"]);
+});
+
+// Key orders recorded with the input methods of macOS. K = keydown, U = keyup, S / E = the word starts / ends, * = composing.
+const recorded: [string, string, number][] = [
+  ["Safari, Pinyin, letters", "S E K229 U K13 U", 1],
+  ["Safari, Japanese, one confirming Return", "S U E K229 U K13 U", 1],
+  ["Safari, Japanese, two confirming Returns", "S K*229 U K*229 U E K229 K13 U", 1],
+  ["Safari, Japanese, two confirming Returns, then a Return marked 229", "S K*229 U E K229 U K229 U", 1],
+  ["Safari, Korean, last syllable open", "K13 U K13 U", 2],
+];
+for (const [name, order, orders] of recorded)
+  test(`${name}: only a normal Return orders`, () => {
+    let ran = 0;
+    const [, file, marker, scope] = boxes[0];
+    const handler = keyHandler(file, marker, scope(() => (ran += 1)));
+    happens("focusin", 0);
+    order.split(" ").forEach((step, at) => {
+      const timeStamp = 1000 + at * 40;
+      if (step === "S") happens("compositionstart", timeStamp);
+      else if (step === "E") happens("compositionend", timeStamp);
+      else if (step === "U") happens("keyup", timeStamp, { key: "Enter" });
+      else {
+        const keyCode = Number(step.replace(/\D/g, ""));
+        press(handler, { keyCode, nativeEvent: happens("keydown", timeStamp, { key: "Enter", keyCode, isComposing: step[1] === "*" }) });
+      }
+    });
+    assert.equal(ran, orders);
+  });
+
+test("Escape and the arrows stay with the field while an input method only stands by", () => {
+  happens("focusin", 0);
+  for (const key of ["Escape", "ArrowDown", "Backspace"])
+    assert.equal(isImeKey(happens("keydown", 5000, { key, keyCode: 229 })), false, key);
+  happens("compositionstart", 6000);
+  happens("compositionend", 6100);
+  assert.equal(isImeKey(happens("keydown", 6095, { key: "Escape", keyCode: 229 })), true, "the Escape that drops a word");
 });
 
 test("a name is not saved by the Return that confirms a word", () => {
