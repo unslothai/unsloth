@@ -918,7 +918,6 @@ function AddressBar({
   const listId = useId();
   const [pendingLanUrl, setPendingLanUrl] = useState<string | null>(null);
   const pendingLanRule = pendingLanUrl ? localSiteRule(pendingLanUrl, useBrowserAgentStore.getState().permissions) : null;
-  // Typing a local address lets it open; a link or a redirect never does.
   function openTypedUrl(url: string) {
     if (!tab) return;
     const open = () => useBrowserStore.getState().navigate(tab.id, { url });

@@ -88,7 +88,6 @@ function hostRule(url: string, permissions: AgentPermissions, rule: (current: Si
   return { site, rule: { ...rule(ruleFor(url, permissions).rule, false), hostOnly: true } };
 }
 
-/** "Always allow" on a script prompt saves a rule for the page's host. */
 export function scriptSiteRule(url: string, permissions: AgentPermissions): { site: string; rule: SiteRule } | null {
   return hostRule(url, permissions, (rule, saved) => ({
     ...rule,
@@ -102,7 +101,7 @@ export function localSiteRule(url: string, permissions: AgentPermissions): { sit
   return hostRule(url, permissions, (rule) => ({ ...rule, browsing: "allow" }));
 }
 
-/** Never the default: "allow all sites" was chosen with public sites in mind. */
+/** Never the default, which was chosen with public sites in mind. */
 export function siteAlwaysAllowed(url: string, permissions: AgentPermissions): boolean {
   const { rule, site } = ruleFor(url, permissions);
   return site !== null && rule.browsing === "allow";

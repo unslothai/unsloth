@@ -792,7 +792,6 @@ def normalize_navigation_url(
     reason, hostname = _search_url_access(url, website_policy, blocked_sites)
     if reason:
         raise ValueError(reason.removeprefix("Blocked: "))
-    # The desktop panel decides which local origins the user allows.
     host = urlsplit(url).hostname or ""
     if _is_loopback(host) or (not redirect and _is_lan_host(host)):
         problem = _studio_port_problem(url)

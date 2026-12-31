@@ -952,7 +952,6 @@ async fn serve_with_local(mut client: TcpStream, proxies: Proxies, local: Option
             let remote = match host {
                 Host::Ipv4(ip) => remote_ip(IpAddr::V4(*ip)),
                 Host::Ipv6(ip) => remote_ip(IpAddr::V6(*ip)),
-                // Checked against its addresses in `lan_addresses`.
                 Host::Domain(_) => true,
             };
             if request.port != *port || request.host != host.to_string() || !remote {
@@ -1954,7 +1953,6 @@ mod tests {
             other_lan_devices(answers.iter().map(|answer| answer.parse().unwrap())),
             ["192.168.213.97:80".parse().unwrap()]
         );
-        // Resolves, but to this computer.
         assert_eq!(lan_addresses("localhost", 80).await, Err(Refusal::Private));
 
         let origin = Url::parse("http://ha.local:8123/").unwrap().origin();

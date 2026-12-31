@@ -2407,7 +2407,6 @@ pub async fn browser_view_navigate<R: Runtime>(
     page.navigate(url).map_err(|error| error.to_string())
 }
 
-/// For the address bar, a site the user always allows, or a Full access run.
 #[tauri::command]
 pub async fn browser_view_grant<R: Runtime>(
     webview: Webview<R>,

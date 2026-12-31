@@ -68,8 +68,7 @@ export function localSiteAllowed(url: string): boolean {
   return isPrivateLanUrl(url) && siteAlwaysAllowed(url, useBrowserAgentStore.getState().permissions);
 }
 
-/** Its page must not open before its local address is allowed. Pages can't send a tab to the
- *  private network (`navigation_allowed`), so an address here was opened by the user or their agent. */
+/** Safe to grant here: pages can't send a tab to the private network (`navigation_allowed`). */
 export async function localAccessReady(tabId: string, url: string): Promise<void> {
   await granting.get(tabId);
   if (!localOriginGranted(tabId, url) && localSiteAllowed(url)) await grantLocalOrigin(tabId, url);

@@ -153,7 +153,6 @@ test("a private site the user always allows is granted as its tab opens, and no 
     store.closeTab(tab, true);
     return ok;
   };
-  // Allowing every site by default says nothing about the private network.
   agent.setDefaultRule({ browsing: "allow" });
   assert.equal(await open("http://ha.local:8123/"), false);
   agent.setSiteRule("ha.local", { ...DEFAULT_RULE, browsing: "allow", hostOnly: true });
