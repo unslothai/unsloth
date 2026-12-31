@@ -250,3 +250,129 @@ test("deleting a hidden branch leaves the shown message shown", async () => {
   assert.deepEqual(idsOf(t.result()), ["u1", "a1a", "u2", "a2"]);
   assert.equal(headOf(t.result()), "a2");
 });
+
+function toolStep(id: string) {
+  return {
+    ...message(id, "assistant"),
+    content: [
+      {
+        type: "tool-call" as const,
+        toolCallId: id,
+        toolName: "search",
+        args: {},
+        argsText: "{}",
+        result: "found",
+      },
+    ],
+  };
+}
+
+test("deleting an imported question takes all search replies and preserves edits and later turns", async () => {
+  const t = threadOver({
+    headId: "a3",
+    messages: [
+      ...linear(1).messages,
+      { parentId: "a1", message: message("u2", "user") },
+      { parentId: "u2", message: toolStep("search1") },
+      { parentId: "search1", message: toolStep("search2") },
+      { parentId: "search2", message: message("a2", "assistant") },
+      { parentId: "a2", message: message("u3", "user") },
+      { parentId: "u3", message: message("a3", "assistant") },
+      { parentId: "u2", message: toolStep("retry") },
+      { parentId: "retry", message: message("alternate", "assistant") },
+      { parentId: "u2", message: message("plain", "assistant") },
+      { parentId: "a1", message: message("edit", "user") },
+    ],
+  } as ExportedMessageRepository);
+  await deleteThreadMessage({
+    thread: t.thread,
+    messageId: "u2",
+    remoteId: undefined,
+  });
+  assert.deepEqual(idsOf(t.result()).sort(), ["a1", "a3", "edit", "u1", "u3"]);
+  assert.equal(parentOf(t.result(), "u3"), "a1");
+  assert.equal(parentOf(t.result(), "edit"), "a1");
+  assert.equal(headOf(t.result()), "a3");
+});
+
+test("a tool reply stops at a completed answer, user or system message", async () => {
+  const step = toolStep("mixed");
+  const mixed = {
+    ...step,
+    content: [...step.content, ...message("answer", "assistant").content],
+  };
+  for (const boundary of [
+    message("answer", "assistant"),
+    mixed,
+    message("next", "user"),
+    { ...message("system", "assistant"), role: "system" },
+  ]) {
+    const t = threadOver({
+      headId: "other",
+      messages: [
+        { parentId: null, message: message("u1", "user") },
+        { parentId: "u1", message: toolStep("search") },
+        { parentId: "search", message: boundary },
+        { parentId: boundary.id, message: message("other", "assistant") },
+      ],
+    } as ExportedMessageRepository);
+    await deleteThreadMessage({
+      thread: t.thread,
+      messageId: "u1",
+      remoteId: undefined,
+    });
+    const kept =
+      boundary.role === "assistant" ? ["other"] : [boundary.id, "other"];
+    assert.deepEqual(idsOf(t.result()), kept);
+    assert.equal(parentOf(t.result(), kept[0]), null);
+    assert.equal(headOf(t.result()), "other");
+  }
+});
+
+function lastSearch(): ExportedMessageRepository {
+  return {
+    headId: "a2",
+    messages: [
+      ...linear(1).messages,
+      { parentId: "a1", message: message("u2", "user") },
+      { parentId: "u2", message: toolStep("search") },
+      { parentId: "search", message: message("a2", "assistant") },
+    ],
+  } as ExportedMessageRepository;
+}
+
+test("deleting a single assistant step preserves the rest of the reply", async () => {
+  for (const messageId of ["search", "a2"]) {
+    const t = threadOver(lastSearch());
+    await deleteThreadMessage({
+      thread: t.thread,
+      messageId,
+      remoteId: undefined,
+    });
+    const kept = messageId === "search" ? "a2" : "search";
+    assert.deepEqual(idsOf(t.result()), ["u1", "a1", "u2", kept]);
+    assert.equal(parentOf(t.result(), kept), "u2");
+    assert.equal(headOf(t.result()), kept);
+  }
+});
+
+test("deleting the last question stops playback only for removed messages", async () => {
+  for (const speaking of ["a2", "search", "a1"]) {
+    const t = threadOver(lastSearch());
+    let stops = 0;
+    await deleteThreadMessage({
+      thread: t.thread,
+      messageId: "u2",
+      remoteId: undefined,
+      speech: {
+        messageId: speaking,
+        stop: () => {
+          stops++;
+        },
+      },
+    });
+    assert.equal(stops, speaking === "a1" ? 0 : 1);
+    assert.deepEqual(idsOf(t.result()), ["u1", "a1"]);
+    assert.equal(headOf(t.result()), "a1");
+  }
+});

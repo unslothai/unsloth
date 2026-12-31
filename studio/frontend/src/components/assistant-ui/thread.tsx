@@ -9580,28 +9580,7 @@ function useDeleteMessage() {
 
   const handleDelete = async () => {
     const thread = aui.thread();
-    // Deleting unmounts the only Stop reading control, so stop read-aloud first.
     const speakingId = thread.getState().speech?.messageId;
-    if (speakingId) {
-      const { messages } = thread.export();
-      const target = messages.find(({ message }) => message.id === messageId);
-      const removed = new Set<string>([messageId]);
-      if (target?.message.role === "user") {
-        for (const { parentId, message } of messages) {
-          if (parentId === messageId && message.role === "assistant") {
-            removed.add(message.id);
-          }
-        }
-      }
-      if (removed.has(speakingId)) {
-        try {
-          thread.stopSpeaking();
-        } catch {
-          // Playback already ended.
-        }
-      }
-    }
-
     const remoteId = aui.threadListItem().getState().remoteId;
     try {
       await deleteThreadMessage({
@@ -9612,6 +9591,9 @@ function useDeleteMessage() {
               ? clearSideChatMessages(sideChatTabId, () => thread.import(data))
               : thread.import(data),
         },
+        speech: speakingId
+          ? { messageId: speakingId, stop: () => thread.stopSpeaking() }
+          : undefined,
         messageId,
         remoteId,
       });

@@ -204,32 +204,56 @@ type ThreadImportExport = {
   import: (data: ExportedMessageRepository) => void;
 };
 
+function messageIdsToDelete(
+  messages: ExportedMessageRepository["messages"],
+  messageId: string,
+): string[] {
+  const ids = [messageId];
+  const target = messages.find(({ message }) => message.id === messageId);
+  if (target?.message.role !== "user") return ids;
+
+  const replies = new Map<string, ThreadMessage[]>();
+  for (const { parentId, message } of messages) {
+    if (parentId === null || message.role !== "assistant") continue;
+    const siblings = replies.get(parentId);
+    if (siblings) siblings.push(message);
+    else replies.set(parentId, [message]);
+  }
+
+  // Imports can split a reply into tool steps and a final answer. Follow
+  // each branch only while its last part is a call awaiting a continuation.
+  const pending = [messageId];
+  while (pending.length) {
+    const parentId = pending.pop()!;
+    for (const reply of replies.get(parentId) ?? []) {
+      ids.push(reply.id);
+      if (reply.content.at(-1)?.type === "tool-call") pending.push(reply.id);
+    }
+  }
+  return ids;
+}
+
 export async function deleteThreadMessage(args: {
   thread: ThreadImportExport;
   messageId: string;
   remoteId: string | undefined;
+  speech?: { messageId: string; stop: () => void };
 }): Promise<void> {
-  const { thread, messageId, remoteId } = args;
+  const { thread, messageId, remoteId, speech } = args;
   const exported = thread.export();
   const repo = new MessageRepository();
   repo.import(exported);
 
-  const target = exported.messages.find(
-    ({ message }) => message.id === messageId,
-  );
-  const assistantReplyIds =
-    target?.message.role === "user"
-      ? exported.messages
-          .filter(
-            ({ parentId, message }) =>
-              parentId === messageId && message.role === "assistant",
-          )
-          .map(({ message }) => message.id)
-      : [];
+  const deletedMessageIds = messageIdsToDelete(exported.messages, messageId);
+  for (const id of deletedMessageIds) repo.deleteMessage(id);
 
-  repo.deleteMessage(messageId);
-  for (const replyId of assistantReplyIds) {
-    repo.deleteMessage(replyId);
+  // Deleting unmounts the only Stop reading control.
+  if (speech && deletedMessageIds.includes(speech.messageId)) {
+    try {
+      speech.stop();
+    } catch {
+      // Playback already ended.
+    }
   }
 
   const next = repo.export();
@@ -249,7 +273,7 @@ export async function deleteThreadMessage(args: {
   if (remoteId) {
     await syncExportedRepositoryToBackend(remoteId, next, {
       pruneMissing: true,
-      deletedMessageIds: [messageId, ...assistantReplyIds],
+      deletedMessageIds,
     });
   }
   thread.import(next);

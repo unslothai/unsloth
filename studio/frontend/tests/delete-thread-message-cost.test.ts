@@ -31,7 +31,7 @@ type Module = {
 type Harness = {
   module: Module;
   calls: string[];
-  synced: { records: Record<string, unknown>[]; pruneMissing?: boolean; storedMessageIds?: string[] }[];
+  synced: { records: Record<string, unknown>[]; pruneMissing?: boolean; deletedMessageIds?: string[]; storedMessageIds?: string[] }[];
   stored: Record<string, unknown>[];
 };
 
@@ -61,7 +61,7 @@ function harness(longChat = false): Harness {
         syncStoredChatMessages: async (
           _threadId: string,
           records: Record<string, unknown>[],
-          options: { pruneMissing?: boolean; storedMessageIds?: string[] },
+          options: { pruneMissing?: boolean; deletedMessageIds?: string[]; storedMessageIds?: string[] },
         ) => {
           calls.push("syncStoredChatMessages");
           synced.push({ records, ...options });
@@ -270,4 +270,27 @@ test("a delete in a long chat sends only the messages it moved", async () => {
   };
   assert.deepEqual(await sent(true), [["u2<u1"], ["u0", "a0", "u1", "a2"]]);
   assert.deepEqual(await sent(false), [["u0<null", "a0<u0", "u1<a0", "u2<u1", "a2<u2"], []]);
+});
+
+test("long chat sync names the whole deleted tool reply and writes only the reparented turn", async () => {
+  const h = harness(true);
+  const exported = linear(3);
+  exported.messages[3].parentId = "search";
+  exported.messages.splice(3, 0, {
+    parentId: "u1",
+    message: message("search", "assistant", {
+      content: [
+        { type: "tool-call", toolCallId: "call", toolName: "search", args: {} },
+      ],
+    }),
+  });
+  h.module.noteMessagesStored("remote-1", exported.messages);
+  await deleteFrom(h, exported, "u1");
+  const [{ records, deletedMessageIds, storedMessageIds }] = h.synced;
+  assert.deepEqual(deletedMessageIds, ["u1", "search", "a1"]);
+  assert.deepEqual(
+    records.map(({ id, parentId }) => [id, parentId]),
+    [["u2", "a0"]],
+  );
+  assert.deepEqual(storedMessageIds, ["u0", "a0", "a2"]);
 });
