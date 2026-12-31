@@ -1788,8 +1788,13 @@ class FastSentenceTransformer(FastModel):
                     return tokenizer
                 return original_tokenizer_from_pretrained(*args, **kwargs)
 
+            trained_length = None
+
             def return_existing_processor(*args, **kwargs):
+                nonlocal trained_length
                 if is_requested_model_name(args, kwargs):
+                    # Sentence Transformers 6 hands the saved length to the tokenizer instead of keeping it.
+                    trained_length = kwargs.get("model_max_length")
                     return tokenizer
                 return original_processor_from_pretrained(*args, **kwargs)
 
@@ -1904,6 +1909,12 @@ class FastSentenceTransformer(FastModel):
                 max_seq_length = tokenizer.model_max_length
             else:
                 max_seq_length = 512
+
+            # A sentence model keeps the length it was trained with, which the decoder's context may exceed by far.
+            if has_modules_json:
+                length = trained_length or getattr(transformer_module, "max_seq_length", None)
+                if type(length) is int and length > 0:
+                    max_seq_length = min(length, max_seq_length or length)
 
         transformer_module.max_seq_length = max_seq_length
         config_keys = list(getattr(transformer_module, "config_keys", []) or [])
