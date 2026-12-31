@@ -1880,6 +1880,7 @@ def _link_llama_ggml(llama_bin: Path, dest: Path, required: Sequence[str]) -> li
 
 
 def _studio_env(binary: Path) -> dict:
+    """What Studio starts the program with, so the install check finds the same CUDA runtime."""
     backend = os.path.join(os.path.dirname(os.path.abspath(__file__)), "backend")
     if backend not in sys.path:
         sys.path.append(backend)
@@ -1898,6 +1899,7 @@ def _check_slim_runs(cli: Path, server: Path) -> None:
     for proc in (started, listed):
         why = loader_refusal(proc.returncode, (proc.stdout or "") + (proc.stderr or ""))
         code = proc.returncode
+        # As Studio's own check, else each start would install it again.
         if not why and (code < 0 or code in (126, 127) or code >= 0xC0000000):
             why = f"exit code {code}"
         if why:
@@ -1934,10 +1936,11 @@ def _keep_other_files(old: Path, tree: Path) -> None:
 
 
 def _set_shared_files_aside(base: Path, paths: Sequence[Path]) -> None:
-    # Hard-linked to llama.cpp: move aside, never write in place. Windows can't delete a loaded DLL.
+    """Hard links to llama.cpp's files: move them aside rather than write in place."""
     shared = [p for p in dict.fromkeys(paths) if p.is_file() and p.stat().st_nlink > 1]
     if not shared:
         return
+    # Windows refuses to delete a DLL that a running llama.cpp has loaded, but not to move it.
     aside = Path(tempfile.mkdtemp(prefix = ".sd-cpp-verify-", dir = base.parent))
     for i, path in enumerate(shared):
         os.replace(path, aside / f"{i}-{path.name}")
