@@ -38,7 +38,6 @@ _admitted_inference = 0
 _preview_swap_generation = 0
 # Catches requests captured after the generation bump but before the swap ends.
 _preview_swap_inflight = 0
-# Work that uses the chat model without an HTTP request, e.g. picture captions during indexing.
 _background_use = 0
 _last_active = time.monotonic()
 # Just below the clock, so a use in the same tick still changes the stamp.
@@ -231,7 +230,6 @@ def _is_idle(ttl_seconds: float) -> bool:
 
 @contextlib.contextmanager
 def background_model_use():
-    """Holds off idle unload only: a model swap or a training start need not wait for it."""
     global _background_use, _last_active
     with _lock:
         _background_use += 1

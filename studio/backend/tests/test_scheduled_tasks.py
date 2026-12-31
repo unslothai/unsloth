@@ -2866,7 +2866,6 @@ def test_a_chosen_model_that_idle_unload_freed_still_answers(monkeypatch):
     producer = FakeProducer(completion("Dawn light."))
     generate(monkeypatch, producer, make_task(model = model))
     assert producer.payload.model == model
-    # It replaces no other model, so it needs no permission to load.
     assert not inference_routes._model_switch_allowed_for_request(producer.request)
 
 

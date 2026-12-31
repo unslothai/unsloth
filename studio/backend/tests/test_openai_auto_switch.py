@@ -3101,7 +3101,6 @@ def test_a_saved_idle_ttl_works_with_auto_switch_off(monkeypatch):
 
 
 def test_idle_unload_leaves_the_switch_off_for_a_loaded_model(monkeypatch):
-    # Naming another local model is refused, not answered by the loaded one.
     backend, rec = _wired(
         monkeypatch,
         _FakeBackend("unsloth/A-GGUF"),
@@ -3127,7 +3126,6 @@ def test_work_without_a_request_holds_off_idle_unload(monkeypatch):
     assert kw._is_idle(60)
     with inference_route._direct_llama_request():
         assert not kw._is_idle(60)
-        # A swap or a training start is not kept waiting by it.
         assert not kw.inference_in_flight()
     assert not kw._is_idle(60)
     assert kw._is_idle(0)
@@ -5652,7 +5650,6 @@ def test_a_model_idle_unload_freed_comes_back_under_its_own_name(monkeypatch, na
     )
     _run_hook(inference_route._RELOAD_ONLY_MODEL)
     assert [call.model_path for call in rec.calls] == [path]
-    # A local file has no other name, so its path must not become one.
     assert backend._openai_advertised_id == name
 
 

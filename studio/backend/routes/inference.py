@@ -13382,7 +13382,6 @@ def _names_freed_model(requested: str, freed: tuple) -> bool:
 
 
 def _idle_unload_will_restore(requested: str) -> bool:
-    """The model was only unloaded for being idle, so a request brings it back without replacing one."""
     from core.inference.llama_keepwarm import get_last_unloaded_model
     from utils.openai_auto_switch_settings import idle_unload_is_configured
 

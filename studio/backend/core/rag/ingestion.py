@@ -872,7 +872,6 @@ def _run(
             embedded_progress = max(embedded_progress, 0.65 + 0.25 * done / total)
             _progress(conn, job_id, "embedding", embedded_progress)
 
-        # The text is final: embedding a long document needs no chat model.
         held_model.close()
         # Below a full batch, give the slot up so other documents can parse and join the batch.
         if len(chunks) < _EMBED_BATCH and embeddings.batches_across_documents(model_name):

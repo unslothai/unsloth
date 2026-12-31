@@ -143,7 +143,7 @@ def _env_media_idle_seconds() -> Optional[int]:
 
 
 def _idle_seconds_need_auto_switch() -> bool:
-    """A TTL saved before the two settings were separate keeps its old rule until it is saved again."""
+    """A TTL saved before the two settings were split keeps the old rule until re-saved."""
     return not _coerce_bool(_cached_setting(AUTO_UNLOAD_STANDALONE_SETTING_KEY, None))
 
 
