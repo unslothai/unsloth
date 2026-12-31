@@ -7609,7 +7609,6 @@ class _LaunchFacts(NamedTuple):
     flash_attn_auto_is_on: bool = False
     # What Auto's launch had before it took a longer context, 0 for every other launch.
     short_ubatch: int = 0
-    # The context before lent K/V memory made it longer, 0 for every other launch.
     short_ctx: int = 0
 
     @classmethod
@@ -19442,7 +19441,6 @@ class _PromptFreeFloor(NamedTuple):
     min_fit_target: int = 0
     # (free MiB, tokens per MiB above it): from this context on no expert cache fits
     cacheless_ctx: Optional[tuple] = None
-    # 0: any number of chats
     max_chats: int = 0
 
 
@@ -20928,7 +20926,6 @@ _QWEN4_16GB_LEND_SETS = (
 )
 _QWEN4_16GB_LEND_MIN_CORES = 6
 _QWEN4_16GB_LONG_CTX = 131072
-# The experts, saved prompts and one waiting chat of this length together.
 _QWEN4_16GB_LONG_CTX_RAM_MIB = 55 * 1024
 # Only PCIe 4 x8: on PCIe 5 x8 uploads beat CPU misses (writing 0.90x with them).
 _QWEN4_16GB_LEND_LINK_GBPS = (_PCIE_4_X8_GBPS, 16.0)
@@ -21006,7 +21003,6 @@ def _qwen4_16gb_can_lend_fast(cmd: Sequence[str], env: Mapping[str, str]) -> boo
 
 
 def _qwen4_16gb_can_lend_fast_f16(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    # The longer context was measured with more than 15 GB free only.
     return (
         _qwen4_16gb_short_ctx(cmd)
         and _effective_main_cache_types(cmd, env) == ("f16", "f16")
@@ -21044,7 +21040,6 @@ def _qwen4_16gb_one_chat_argv(cmd: Sequence[str]) -> Optional[list[str]]:
 
 
 def _names_less_room(extra_args: Sequence[str]) -> bool:
-    """Whether they name a shorter context or a lower fit target than the launch with the longer context has."""
     return any(
         (value := _last_flag_value(extra_args, frozenset(flags))) and _int_or_zero(value) < least
         for flags, least in (
@@ -21061,7 +21056,6 @@ def _qwen4_16gb_may_grow(
     free_mib: Optional[Sequence[int]],
     available_mib: int,
 ) -> bool:
-    """Whether a launch that lends its K/V cache may have the longer context: unused cells cost no experts."""
     kv = _effective_main_cache_types(cmd, env)[0]
     fixed, per_1024 = _QWEN4_LEND_KV_MIB
     if (
@@ -21075,7 +21069,6 @@ def _qwen4_16gb_may_grow(
         or not _qwen4_16gb_lends(cmd, env)
     ):
         return False
-    # Two chats answer together only where one of them can wait in RAM with this whole context.
     parked = 1.15 * (fixed + per_1024[kv] * _QWEN4_16GB_LONG_CTX / 1024)
     room = _int_or_zero(_last_flag_value(cmd, frozenset({"--preempt-ram"})))
     return _extra_args_n_parallel(cmd, env) == 1 or room >= parked
