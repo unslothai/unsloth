@@ -9551,6 +9551,138 @@ _CUDA_SPARSE_QUANT_KV_REPO = "unslothai/llama.cpp"
 _CUDA_SPARSE_QUANT_KV_MIN_SM = 75
 
 
+# Auto only. The fitter can move weights to CPU, but it cannot lengthen a fixed -c.
+_METAL_CONTEXT = os.environ.get("UNSLOTH_METAL_CONTEXT", "1").strip().lower() not in (
+    "0",
+    "off",
+    "false",
+    "no",
+)
+_METAL_CONTEXT_SPLIT = os.environ.get("UNSLOTH_METAL_CONTEXT_SPLIT") == "1"
+# Only starts under this many tokens are planned again. 32768 would also cover those from 8,192 up, which can
+# lose their drafter or chats for it: that trade is not timed on a Mac yet.
+_METAL_CONTEXT_EDGE = 8192
+
+
+def _metal_q8_shape(key: Optional[int], value: Optional[int]) -> bool:
+    # Metal FLASH_ATTN_EXT: a multiple of the Q8 block size alone isn't enough.
+    return (key == value and key in (32, 64, 96, 128, 192, 256, 320, 512, 576)) or (
+        (key, value) in ((96, 64), (128, 96), (192, 128), (320, 256), (576, 512))
+    )
+
+
+class _MetalContext(NamedTuple):
+    ctx: int
+    slots: int
+    q8: bool
+    checkpoints: int
+    cache: int
+    split: bool = False
+
+
+def _metal_short_context(
+    current: int,
+    ceiling: int,
+    slots: int,
+    *,
+    budget: int,
+    host: int,
+    pressure: Optional[int],
+    fewer: bool,
+    q8: bool,
+    layout: Callable,
+    split: Optional[Callable[[], int]] = None,
+) -> Optional[_MetalContext]:
+    """Try without an Auto drafter before sacrificing context. All prices in MiB.
+
+    budget is the smaller of the placement budget and remaining wired room.
+    host is the same physical pool after host-only weights and headroom.
+    A layout returns a price function, snapshot count and size per slot.
+    """
+    goal = min(_REASONING_SLOT_CTX_FLOOR, ceiling)
+    if not 0 < current < min(_METAL_CONTEXT_EDGE, goal):
+        return None
+    floor = min(_FIT_MIN_CTX, goal)
+    if pressure != 1 or min(budget, slots) <= 0:
+        # Nothing may be planned on top of a busy Mac, but less memory already starts with this floor.
+        return _MetalContext(floor, slots, False, -1, -1) if current < floor else None
+    if host <= _CACHE_RAM_MIN_USEFUL_MIB:
+        # A host-only lookup table can exceed available RAM. Do not
+        # count it twice as a reason to pin a tiny --fit off plan.
+        return _MetalContext(floor, slots, False, -1, -1) if current < floor else None
+    counts = [slots]
+    if fewer:
+        counts.extend(_reasoning_floor_slot_steps(slots))
+
+    # Keep as many chats as possible at a given precision. Only after trying
+    # the allowed shapes, spend less on saved prompts (not on live chats).
+    best = None
+    layouts = []
+    for quant in [False, True] if q8 else [False]:
+        for n in counts:
+            price, copies, size = layout(n, quant)
+            need = price(goal)
+            if need <= 0:
+                continue
+            if need <= budget and need + copies * n * size + _LLAMA_CACHE_RAM_DEFAULT_MIB <= host:
+                return _MetalContext(goal, n, quant, copies, _LLAMA_CACHE_RAM_DEFAULT_MIB)
+            layouts.append((n, quant, price, copies, n * size))
+
+    def saved(
+        ctx,
+        n,
+        quant,
+        copies,
+        per,
+        cost,
+        spilling = False,
+    ):
+        left = host - math.ceil(cost)
+        if left < _CACHE_RAM_MIN_USEFUL_MIB:
+            return None
+        if per > 0:
+            copies = min(copies, int((left - _CACHE_RAM_MIN_USEFUL_MIB) // per))
+        cache = min(_LLAMA_CACHE_RAM_DEFAULT_MIB, left - math.ceil(copies * per))
+        return _MetalContext(ctx, n, quant, copies, cache, spilling)
+
+    # Look for the longest safe improvement, not just the first shape
+    # that can launch. Ties keep the earlier, less disruptive layout.
+    limit = min(budget, host - _CACHE_RAM_MIN_USEFUL_MIB)
+    for n, quant, price, copies, per in layouts:
+        lo = max(floor, (best.ctx if best else current) + 1)
+        if lo > goal:
+            continue
+        if price(goal) <= limit:
+            return saved(goal, n, quant, copies, per, price(goal))
+        lo, hi = (lo + 255) // 256, goal // 256
+        if lo > hi or price(lo * 256) > limit:
+            continue
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if price(mid * 256) <= limit:
+                lo = mid
+            else:
+                hi = mid - 1
+        best = saved(lo * 256, n, quant, copies, per, price(lo * 256))
+
+    # Only the optional trial may ask the fitter to spill experts. Count
+    # the entire model against system RAM even when only part is wired.
+    if split and layouts:
+        ctx = split()
+        if ctx > (best.ctx if best else max(current, floor)):
+            n, quant, price, copies, per = layouts[0]
+            other = saved(ctx, n, quant, copies, per, price(ctx), True)
+            if other:
+                return other
+    if best:
+        return best
+    # Before the first measurable 256-token fit, Auto already starts at
+    # this floor. Keep its --fit on fallback, not a new full-offload pin.
+    if current < floor:
+        return _MetalContext(floor, slots, False, -1, -1)
+    return None
+
+
 def _apple_auto_ctx_cap(qwen4_measured: bool) -> int:
     if qwen4_measured and _moe_switch(_QWEN4_CTX_POLICY_ENV) != "off":
         return _QWEN4_KV_STEP_AUTO_TARGET_CTX
@@ -54987,6 +55119,7 @@ class LlamaCppBackend:
                 # Raised after this block so the except below cannot swallow it.
                 _metal_ctx_refusal: Optional[str] = None
                 _metal_ctx_warning: Optional[str] = None
+                _metal_plan = None
                 # A discounted Metal ceiling must launch the measured full-offload placement.
                 _metal_full_offload_pinned = False
                 _apple_fit_spills_moe = False
@@ -60919,6 +61052,223 @@ class LlamaCppBackend:
                             _metal_fit_target_floor_mib = self._metal_fit_target_floor_mib()
                             if _metal_fit_target_floor_mib > 0:
                                 _metal_fit_target_floor_mib += _metal_media_wired_mib
+                        # Reconsider only a short Auto start. An explicit request
+                        # still uses the measured (possibly sub-8192) ceiling above.
+                        if (
+                            _METAL_CONTEXT
+                            and 0 < effective_ctx < _METAL_CONTEXT_EDGE
+                            and not explicit_ctx
+                            and intent.n_ctx == 0
+                            and ctx_override is None
+                            and not intent.refuse_partial_gpu_fit
+                            and not self.is_embedding_gguf
+                            and self._can_estimate_kv()
+                            and not (
+                                _apple_ctx_unmeasured
+                                or _paravirtual_cpu_forced
+                                or _arch_gate_forced_cpu
+                            )
+                            and use_fit
+                            and gpu_memory_mode == "auto"
+                            and not tensor_parallel
+                            and not extra_args
+                            and not intent.gguf_lora_path
+                            and not any(k.startswith("LLAMA_ARG_") for k in os.environ)
+                            and self._metal_placement_unset(
+                                extra_args, os.environ, layers_fixed = _caller_owns_budget
+                            )
+                            and fit_is_effectively_on(extra_args, os.environ)
+                            and _apple_wired
+                            and _auto_ckpt_count()
+                            and cache_ram is None
+                            and server_caps.get("supports_cache_ram")
+                            and server_caps.get("supports_fit_target")
+                            and not _flat_mtp_reserve
+                            and not _draft_share_unknown
+                            and not _cpu_draft_path
+                            and (
+                                not _mtp_will_engage
+                                or (
+                                    _auto_studio_mtp
+                                    and _mtp_reserves_gpu
+                                    and _spec_canon_requested == "auto"
+                                    and intent.speculative_type in (None, "auto")
+                                    and intent.spec_draft_n_max is None
+                                    and not intent.spec_draft_cache_type
+                                )
+                            )
+                        ):
+
+                            def _metal_replan():
+                                nonlocal _mtp_will_engage, mtp_overhead_fn
+                                from utils.hardware.hardware import (
+                                    _metal_recommended_working_set_bytes,
+                                )
+
+                                mib = 1024**2
+                                limit = min(
+                                    native_ctx_for_cap,
+                                    _pooled_auto_cap or native_ctx_for_cap,
+                                    _as_auto_cap or native_ctx_for_cap,
+                                    _score_table_cap or native_ctx_for_cap,
+                                    _apple_auto_ctx_cap(self._moe_cache_on_any_spill(model_path)),
+                                )
+                                budget = min(
+                                    _apple_fit_budget_mib,
+                                    _apple_wired_left_mib(_apple_wired),
+                                    (_metal_recommended_working_set_bytes() or 0) // mib
+                                    - math.ceil(max(1024, _metal_fit_target_floor_mib)),
+                                )
+                                total = self._host_memory_capacity_mib() or 0
+                                host = (
+                                    (self._host_ram_budget_mib() or 0)
+                                    - math.ceil(
+                                        (_apple_host_embd + _apple_idle_models_bytes()) / mib
+                                    )
+                                    - _metal_media_unallocated_mib
+                                    - max(_LLAMA_SERVER_HOST_MIB, total // 32)
+                                )
+                                # No discount for unloaded next-N layers. Remove only
+                                # the reserve that was added for this exact draft.
+                                base = _apple_model_size_fit - (
+                                    self._MTP_DRAFT_COMPUTE_BYTES if _mtp_reserves_gpu else 0
+                                )
+
+                                def layout(n, quant):
+                                    kv = "q8_0" if quant else cache_type_kv
+                                    ub = _ubatch_for_slots(n)
+                                    fixed = (
+                                        base - _compute_buffer_pipeline + _layer_compute_buffer(n)
+                                    )
+
+                                    @functools.lru_cache(maxsize = 16)
+                                    def price(c):
+                                        state = self._estimate_kv_cache_bytes(
+                                            c,
+                                            kv,
+                                            n_parallel = n,
+                                            swa_full = swa_full,
+                                            kv_unified = planned_kv_unified and n > 1,
+                                            n_ubatch = ub,
+                                            flash_attn = planned_flash_attn,
+                                        )
+                                        return (
+                                            fixed + state + _cc_bytes(c, slots = n, cache_type = kv)
+                                        ) / mib
+
+                                    per = self._ctx_checkpoint_bytes(
+                                        kv, swa_full = swa_full, flash_attn = planned_flash_attn
+                                    )
+                                    count = effective_ctx_checkpoints_for_caps(
+                                        server_caps,
+                                        extra_args,
+                                        None,
+                                        per_checkpoint_bytes = per,
+                                        n_parallel = n,
+                                        total_host_bytes = total * mib or None,
+                                    )
+                                    return price, count, per / mib
+
+                                def split():
+                                    # Probe just below the transition to all weights fitting.
+                                    price, _, _ = layout(n_parallel, False)
+                                    need = lambda c: price(c) * mib - base
+                                    return self._apple_spilled_moe_ctx(
+                                        model_path,
+                                        floor = _FIT_MIN_CTX,
+                                        ceiling = limit,
+                                        charged_bytes = base,
+                                        budget_mib = min(budget, math.ceil(base / mib) - 1),
+                                        need_bytes = need,
+                                        grow_bytes = need,
+                                    )
+
+                                # The drafter changes the verify rows in _cc_bytes.
+                                held = (
+                                    _mtp_will_engage,
+                                    mtp_overhead_fn,
+                                    self._inkling2_dspark_priced,
+                                )
+                                try:
+                                    _mtp_will_engage, mtp_overhead_fn = False, None
+                                    swa_k = getattr(self, "_kv_key_length_swa", None)
+                                    swa_v = getattr(self, "_kv_value_length_swa", None)
+                                    return _metal_short_context(
+                                        effective_ctx,
+                                        limit,
+                                        n_parallel,
+                                        budget = budget,
+                                        host = host,
+                                        pressure = _apple_sysctl(
+                                            "kern.memorystatus_vm_pressure_level"
+                                        ),
+                                        fewer = _slots_from_default
+                                        and intent.n_parallel_from_default,
+                                        q8 = (
+                                            cache_type_kv is None
+                                            and _kv_can_step()
+                                            and _metal_q8_shape(
+                                                getattr(self, "_kv_key_length", None),
+                                                getattr(self, "_kv_value_length", None),
+                                            )
+                                            and (
+                                                not (swa_k or swa_v)
+                                                or _metal_q8_shape(swa_k, swa_v)
+                                            )
+                                        ),
+                                        layout = layout,
+                                        split = split if _METAL_CONTEXT_SPLIT else None,
+                                    )
+                                finally:
+                                    (
+                                        _mtp_will_engage,
+                                        mtp_overhead_fn,
+                                        self._inkling2_dspark_priced,
+                                    ) = held
+
+                            try:
+                                _metal_plan = _metal_replan()
+                            except Exception:
+                                logger.debug("Keeping the original Metal context", exc_info = True)
+                            if _metal_plan:
+                                _vram_fit_ctx = _apple_measured_ceiling = None
+                                _metal_full_offload_pinned = False
+                                if _metal_plan.cache >= 0:
+                                    if _mtp_will_engage:
+                                        _spec_dropped_no_vram = True
+                                        _mtp_will_engage = _mtp_reserves_gpu = (
+                                            _mtp_gpu_bytes_remain
+                                        ) = False
+                                        _mtp_kv_unsized = _flat_mtp_engages = False
+                                        mtp_overhead_fn = None
+                                        _soft_overhead -= self._MTP_DRAFT_COMPUTE_BYTES
+                                        model_size_fit -= self._MTP_DRAFT_COMPUTE_BYTES
+                                    if _metal_plan.q8:
+                                        cache_type_kv = _scratch_cache_type_kv = _kv_step_chosen = (
+                                            "q8_0"
+                                        )
+                                    if n_parallel != _metal_plan.slots:
+                                        n_parallel = (
+                                            _metal_plan.slots
+                                        )  # allow-slot-clamp: Auto context floor
+                                        _effective_ubatch = _ubatch_for_slots(n_parallel)
+                                        model_size_fit -= _compute_buffer_pipeline
+                                        _compute_buffer_pipeline = _layer_compute_buffer(n_parallel)
+                                        model_size_fit += _compute_buffer_pipeline
+                                        planned_kv_unified = planned_kv_unified and n_parallel > 1
+                                    _apple_model_size_fit = model_size_fit - _apple_host_embd
+                                    if not _metal_plan.split:
+                                        _vram_fit_ctx = _apple_measured_ceiling = _metal_plan.ctx
+                                        _metal_full_offload_pinned = bool(_apple_host_embd)
+                                logger.info(
+                                    "Metal Auto: context %d -> %d, %d slots, %s KV, split trial: %s",
+                                    effective_ctx,
+                                    _metal_plan.ctx,
+                                    n_parallel,
+                                    cache_type_kv or "f16",
+                                    _metal_plan.split,
+                                )
+                                effective_ctx = max_available_ctx = _metal_plan.ctx
                         if not _paravirtual_cpu_forced and self._can_estimate_kv():
                             _metal_need_mib = _apple_footprint_mib(
                                 effective_ctx, _fit_ctx_checkpoints
@@ -66447,6 +66797,13 @@ class LlamaCppBackend:
                                     else _planned_cache_ram,
                                 )
                                 _planned_cache_ram = _chats_mib
+                    if _metal_plan and _metal_plan.cache >= 0:
+                        _planned_cache_ram = min(
+                            _metal_plan.cache,
+                            _LLAMA_CACHE_RAM_DEFAULT_MIB
+                            if _planned_cache_ram is None
+                            else _planned_cache_ram,
+                        )
                     if _cache_fit is not None:
                         _peak_growth = self._llama_server_growth_bytes(
                             _prompt_cache_host_bytes(
@@ -66492,6 +66849,7 @@ class LlamaCppBackend:
                     gpu_indices, use_fit = None, True
                     # The spawn reads this, and the throw may precede device pricing.
                     _fit_devices = max(1, len(_detected_gpus or ()))
+                    _metal_plan = None
                     _metal_full_offload_pinned = False
                     _apple_fit_spills_moe = False
                     # This arm priced nothing; a previous load's flag must not survive.
@@ -68952,6 +69310,12 @@ class LlamaCppBackend:
                         if ctx_checkpoints is None
                         else None
                     )
+                    if _metal_plan and _metal_plan.checkpoints >= 0:
+                        cap = (
+                            min(cap, _metal_plan.checkpoints)
+                            if cap is not None
+                            else _metal_plan.checkpoints
+                        )
                     if cap is not None and _hybrid_keep_checkpoints is not None:
                         cap = min(cap, _hybrid_keep_checkpoints)
                     return cap
