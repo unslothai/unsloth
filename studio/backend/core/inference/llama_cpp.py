@@ -19580,6 +19580,9 @@ _HIP_QWEN4_CACHED_PROMPT_KERNELS = (
 _QSA_BIT_MASK_ENV = "LLAMA_QSA_BIT_MASK"
 _QSA_BIT_MASK_SWITCH = "UNSLOTH_QSA_BIT_MASK"
 _HIP_FA_256_GROUP_ENV = "GGML_HIP_FA_256_GROUP"
+_HIP_FA_256_GROUP_SWITCH = "UNSLOTH_HIP_FA_256_GROUP"
+_HIP_FA_256_Q8_ENV = "GGML_HIP_FA_256_Q8"
+_HIP_FA_256_Q8_ARCHS = frozenset({"gfx1200", "gfx1201"})
 # Not in _HIP_PROMPT_KERNELS_ARCHS: gfx1151 was measured without the R9700's mask and 2048 ubatch.
 _HIP_PROMPT_GFX11_ENV = "GGML_HIP_PROMPT_GFX11"
 _HIP_PROMPT_GFX11_ARCHS = frozenset({"gfx1151"})
@@ -19802,6 +19805,21 @@ def _hip_bit_mask_argv_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 def _hip_qsa_bit_mask_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _hip_bit_mask_argv_ok(cmd, env) and _hip_libs_have_bit_mask(_llama_lib_dir(cmd[0]))
+
+
+def _hip_q8_grouped_prompts_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        _hip_prompt_kernels_on()
+        and _moe_switch(_QSA_BIT_MASK_SWITCH) != "off"
+        and _moe_switch(_HIP_FA_256_GROUP_SWITCH) != "off"
+        and env.get(_HIP_FA_256_GROUP_ENV, "1") == "1"
+        and _flash_attn_enabled_from_args(cmd, default = True, env = env)
+        and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
+        and (_argv_moe_cache_auto(cmd) or _argv_fully_gpu_resident(cmd, env))
+        and (_extra_args_n_parallel(cmd, env) == 1 or _kv_unified_from_args(cmd, env = env))
+        and _hip_bit_mask_env_free(env)
+        and _hip_libs_have_bit_mask(_llama_lib_dir(cmd[0]))
+    )
 
 
 # llama.cpp's verdict on LLAMA_KV_LEND at context creation.
@@ -23353,7 +23371,7 @@ _PIN_OPT_INS = (
     ),
     _PinOptIn(
         _HIP_FA_256_GROUP_ENV,
-        "UNSLOTH_HIP_FA_256_GROUP",
+        _HIP_FA_256_GROUP_SWITCH,
         _GGML_GPU_LIB_GLOBS["hip"],
         _QWEN4_ARCHS,
         backends = frozenset({"rocm"}),
@@ -23361,6 +23379,21 @@ _PIN_OPT_INS = (
         when = _hip_prompt_kernels_resident,
         gpu_only = True,
         hip_archs = _HIP_PROMPT_KERNELS_ARCHS,
+    ),
+    _PinOptIn(
+        _HIP_FA_256_Q8_ENV,
+        "UNSLOTH_HIP_FA_256_Q8",
+        _GGML_GPU_LIB_GLOBS["hip"],
+        _QWEN4_ARCHS,
+        backends = frozenset({"rocm"}),
+        when = _hip_q8_grouped_prompts_ok,
+        gpu_only = True,
+        sets = (
+            (_HIP_FA_256_GROUP_ENV, "1"),
+            (_QSA_COMPACT_INDEXER_ENV, "1"),
+            (_QSA_BIT_MASK_ENV, "1"),
+        ),
+        hip_archs = _HIP_FA_256_Q8_ARCHS,
     ),
     # After the gfx1200 / gfx1201 rows: switches apply in first-seen order, and those need the mask first.
     *(
