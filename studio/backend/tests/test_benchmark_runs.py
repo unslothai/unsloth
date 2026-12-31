@@ -969,6 +969,7 @@ def test_capabilities_report_whether_the_build_takes_a_draft_cache_type(monkeypa
 
 
 def test_capabilities_say_which_drafters_can_run_before_any_load(monkeypatch):
+    import pytest
     from types import SimpleNamespace
 
     from core.inference import llama_cpp as lc
@@ -1008,6 +1009,17 @@ def test_capabilities_say_which_drafters_can_run_before_any_load(monkeypatch):
     monkeypatch.setattr(lc, "_companion_repo_files", offline)
     assert drafters()["dspark"] == {"available": None, "reason": None}
     assert "drafters" not in client.get("/api/benchmarks/capabilities").json()
+
+    # A file selected through Desktop need not grant access to the enclosing snapshot.
+    backend._native_grant_backed = True
+    backend._gguf_path = "snapshots/rev/picked/model.gguf"
+
+    def unexpected_probe(*args):
+        pytest.fail("A desktop file grant cannot authorize a drafter probe")
+
+    monkeypatch.setattr(lc, "_snapshot_dir_of", unexpected_probe)
+    monkeypatch.setattr(lc, "_companion_repo_files", unexpected_probe)
+    assert drafters()["dspark"] == {"available": None, "reason": None}
 
 
 def test_capabilities_answer_for_the_model_asked_about(monkeypatch):
@@ -1052,17 +1064,122 @@ def test_capabilities_answer_for_the_model_asked_about(monkeypatch):
     assert dflash(model = "unsloth/A-GGUF") is False
 
 
-def test_a_dflash_sidecar_under_mtp_counts_only_for_qwen4(monkeypatch, tmp_path):
+def test_drafter_listing_uses_only_the_signed_in_owners_hub_credentials(monkeypatch):
+    from dataclasses import replace
     from types import SimpleNamespace
 
+    from core.inference import llama_cpp as lc, model_slots
+    from hub.services.models import account_access
+    import routes.inference as inference_routes
+
+    owner = replace(OWNER, credential_gen = "session")
+    user = AccountContext("member", "member", credential_gen = "session")
+    backend = SimpleNamespace(is_loaded = True, _hf_repo = "org/shared", _gguf_path = None)
+    calls = []
+
+    def listing(repo, token):
+        calls.append((repo, token))
+        # A concurrent load must not change the second probe's target.
+        backend._hf_repo = "org/replacement"
+        return ["dflash-B-Q8_0.gguf"]
+
+    monkeypatch.setattr(
+        lc.LlamaCppBackend, "probe_server_capabilities", classmethod(lambda cls: {})
+    )
+    monkeypatch.setattr(lc, "_companion_repo_files", listing)
+    monkeypatch.setattr(inference_routes, "get_llama_cpp_backend", lambda: backend)
+    monkeypatch.setattr(inference_routes, "_loaded_slot_ident", lambda: "org/shared")
+    monkeypatch.setattr(model_slots, "slots", [])
+    monkeypatch.setattr(account_access, "_resident_sharers", {"chat": {user.account_id}})
+    monkeypatch.setattr(account_access, "model_allowlist", lambda: None)
+    client = _client()
+    for account, expected in (
+        (owner, None),
+        (replace(owner, via_api_key = True), False),
+        (OWNER, False),
+        (user, False),
+        (replace(user, via_api_key = True), False),
+    ):
+        calls.clear()
+        backend._hf_repo = "org/shared"
+        binding = bind_account(account)
+        try:
+            result = client.get("/api/benchmarks/capabilities?drafters=true").json()
+        finally:
+            reset_account(binding)
+        assert result["drafters"]["dflash"]["available"] is True
+        assert calls == [("org/shared", expected)] * 2
+
+
+def test_drafter_probe_excludes_hidden_primary_but_keeps_visible_slots(monkeypatch):
+    from types import SimpleNamespace
+
+    from core.inference import llama_cpp as lc, model_slots
+    from core.inference.orchestrator import routed_slot
+    from hub.services.models import account_access
+    import routes.inference as inference_routes
+
+    user = AccountContext("member", "member")
+    primary = SimpleNamespace(is_loaded = True, _hf_repo = "org/private", _gguf_path = "private")
+    kept = SimpleNamespace(is_loaded = True, _hf_repo = "org/kept", _gguf_path = "kept")
+    slot = SimpleNamespace(account = user.account_id, llama = kept, last_used = 1.0)
+    other = SimpleNamespace(account = "other", llama = primary, last_used = 2.0)
+    inspected = []
+
+    def current():
+        return routed_slot.get().llama if routed_slot.get() else primary
+
+    def matches(name):
+        assert current() is kept
+        return name == kept._hf_repo
+
+    monkeypatch.setattr(model_slots, "slots", [slot, other])
+    monkeypatch.setattr(inference_routes, "get_llama_cpp_backend", current)
+    monkeypatch.setattr(inference_routes, "_loaded_satisfies", matches)
+    monkeypatch.setattr(inference_routes, "_loaded_slot_ident", lambda: primary._hf_repo)
+    monkeypatch.setattr(
+        lc.LlamaCppBackend,
+        "probe_server_capabilities",
+        classmethod(lambda cls: {"found": True, "supports_dspark": True}),
+    )
+    monkeypatch.setattr(lc, "_snapshot_dir_of", lambda path: inspected.append(path))
+    monkeypatch.setattr(
+        lc, "_companion_repo_files", lambda repo, token: inspected.append((repo, token)) or []
+    )
+    client = _client()
+    binding = bind_account(user)
+    try:
+        for hidden_at in (None, primary._hf_repo):
+            def hidden(modality, reference = None):
+                assert modality == "chat"
+                return reference == hidden_at
+
+            monkeypatch.setattr(account_access, "resident_hidden", hidden)
+            inspected.clear()
+            for params in ({}, {"model": "org/private"}, {"model": "missing"}):
+                answer = client.get(
+                    "/api/benchmarks/capabilities", params = {"drafters": "true", **params}
+                )
+                assert answer.json()["drafters"] == {
+                    "dspark": {"available": None, "reason": None},
+                    "dflash": {"available": False, "reason": "binary"},
+                }
+            assert not inspected
+            answer = client.get("/api/benchmarks/capabilities?drafters=true&model=org/kept")
+            assert answer.json()["drafters"]["dspark"]["available"] is False
+            assert inspected == ["kept", ("org/kept", False)]
+    finally:
+        reset_account(binding)
+
+
+def test_a_dflash_sidecar_under_mtp_counts_only_for_qwen4(monkeypatch, tmp_path):
     from core.inference import llama_cpp as lc
 
     listing = []
     monkeypatch.setattr(lc, "_companion_repo_files", lambda repo, token: listing)
 
     def offered(repo, path = None):
-        backend = SimpleNamespace(_gguf_path = path, _hf_repo = repo)
-        return benchmarks_routes._drafter_offered(backend, "dflash")
+        return benchmarks_routes._drafter_offered(path, repo, "dflash")
 
     listing[:] = ["MTP/dflash-Qwen4-35B-A3B-Q8_0.gguf"]
     assert offered("unsloth/Qwen4-35B-A3B-GGUF") is True

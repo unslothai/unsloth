@@ -280,13 +280,47 @@ def release_lease(
             _lease = None
 
 
-def _drafter_offered(backend, kind: str) -> Optional[bool]:
+def _drafter_source(model: Optional[str]):
+    """Resolve one visible snapshot for both probes, even if a load lands during a Hub read."""
+    from core.inference import model_slots
+    from core.inference.orchestrator import routed_slot
+    from hub.services.models import account_access
+    from routes.inference import _loaded_satisfies, _loaded_slot_ident, get_llama_cpp_backend
+
+    def visible():
+        # Kept slots come from visible(). The primary has separate sharing and allowlist rules.
+        if routed_slot.get() is not None or not account_access.managed_account():
+            return True
+        return not account_access.resident_hidden("chat") and not account_access.resident_hidden(
+            "chat", _loaded_slot_ident()
+        )
+
+    def source():
+        if not visible():
+            return None
+        backend = get_llama_cpp_backend()
+        # A desktop file grant does not authorize walking the enclosing snapshot.
+        if not backend.is_loaded or getattr(backend, "_native_grant_backed", False):
+            return None
+        path = getattr(backend, "_gguf_path", None)
+        repo = getattr(backend, "_hf_repo", None)
+        return (path, repo) if visible() else None
+
+    slot = None
+    if model and (kept := model_slots.visible()):
+        # serving_slot also considers the primary, and None doubles as its no-match result.
+        slot = model_slots.serving_slot(
+            model, kept, lambda name: visible() and _loaded_satisfies(name)
+        )
+    return model_slots.in_slot(slot, source)
+
+
+def _drafter_offered(path: Optional[str], repo: Optional[str], kind: str) -> Optional[bool]:
     """Whether the loaded model has a DSpark or DFlash sidecar, from its snapshot or the Hub listing,
     without fetching it. None when that can't be told (a loose local file, an unanswered listing)."""
     from core.inference import llama_cpp as lc
+    from utils.account_context import current_account
 
-    path = getattr(backend, "_gguf_path", None)
-    repo = getattr(backend, "_hf_repo", None)
     # Qwen4 ships its DFlash file under MTP/, where any other model's is a weight.
     qwen4 = lc._is_qwen4_family([repo, path])
 
@@ -302,7 +336,9 @@ def _drafter_offered(backend, kind: str) -> Optional[bool]:
     if not repo:
         return None
     try:
-        return any(pick(n) for n in lc._companion_repo_files(repo, None))
+        # None permits implicit Hub authentication. API keys and managed accounts read anonymously.
+        token = None if current_account().is_signed_in_owner else False
+        return any(pick(n) for n in lc._companion_repo_files(repo, token))
     except Exception:
         return None
 
@@ -334,19 +370,13 @@ def capabilities(
         "ngram_mod_flavor": caps.get("ngram_mod_flavor"),
     }
     if drafters:
-        from core.inference import model_slots
-        from routes.inference import _loaded_satisfies, get_llama_cpp_backend
-
-        slot = None
-        if model and (kept := model_slots.visible()):
-            slot = model_slots.serving_slot(model, kept, _loaded_satisfies)
-        backend = model_slots.in_slot(slot, get_llama_cpp_backend)
+        source = _drafter_source(model)
         offered: dict[str, Any] = {}
         for kind in ("dspark", "dflash"):
             if caps.get("found") and not caps.get(f"supports_{kind}"):
                 offered[kind] = {"available": False, "reason": "binary"}
                 continue
-            has = _drafter_offered(backend, kind) if backend.is_loaded else None
+            has = _drafter_offered(*source, kind) if source is not None else None
             offered[kind] = {"available": has, "reason": "sidecar" if has is False else None}
         out["drafters"] = offered
     return out
