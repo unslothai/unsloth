@@ -371,4 +371,6 @@ def test_the_ram_check_counts_what_stays_in_ram_only(monkeypatch):
     on_card = _tiny_qwen_like(torch).to("meta")  # stands for layers on the card
     assert _ram_check(on_card, monkeypatch, 1) is False
     with tq.int8_text_stream_scope(False):
-        assert _ram_check(_tiny_qwen_like(torch), monkeypatch, 1) is False  # stay 16 bit, in the file
+        assert (
+            _ram_check(_tiny_qwen_like(torch), monkeypatch, 1) is False
+        )  # stay 16 bit, in the file

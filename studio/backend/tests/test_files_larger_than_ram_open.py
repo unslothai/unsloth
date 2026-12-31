@@ -14,6 +14,8 @@ from pathlib import Path
 
 import pytest
 
+from ._sparse_file import extend_sparse
+
 torch = pytest.importorskip("torch")
 pytest.importorskip("safetensors")
 
@@ -42,7 +44,8 @@ def refused(tmp_path):
 
     def grow(path) -> int:
         size = os.path.getsize(path) + _too_large()
-        os.truncate(path, size)
+        with open(path, "r+b") as handle:
+            extend_sparse(handle, size)
         with open(path, "rb") as handle, pytest.raises(OSError) as error:
             mmap.mmap(handle.fileno(), size, access = mmap.ACCESS_COPY)
         assert error.value.errno == errno.ENOMEM
@@ -121,7 +124,8 @@ def test_a_gguf_opens(refused, tmp_path):
     writer.write_ti_data_to_file()
     writer.close()
     refused(path)
-    os.truncate(path, os.path.getsize(path) + (1 << 20))
+    with open(path, "r+b") as handle:
+        extend_sparse(handle, os.path.getsize(path) + (1 << 20))
     start = gguf.GGUFReader(str(path)).tensors[0].data_offset
     with open(path, "r+b") as handle:
         handle.seek(int(start))

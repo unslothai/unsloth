@@ -8404,7 +8404,10 @@ class DiffusionBackend:
     def _pipeline_int8_ram_refusal(self, fam: Any, kwargs: dict) -> Optional[str]:
         """The refusal of a pipeline load, asked before the unload and the download."""
         try:
-            if kwargs.get("transformer_prequant_path") or (refusal := self._int8_ram_refusal(fam)) is None:
+            if (
+                kwargs.get("transformer_prequant_path")
+                or (refusal := self._int8_ram_refusal(fam)) is None
+            ):
                 return None
             base, ordinal = kwargs.get("base_repo") or kwargs["repo_id"], kwargs.get("gpu_ordinal")
             asked = {

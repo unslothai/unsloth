@@ -356,8 +356,13 @@ def test_a_file_whose_weights_are_converted_needs_ram_for_them(tmp_path, monkeyp
 
     free = {"room": (5, 6)}
     monkeypatch.setattr(dm, "linux_host_room_mib", lambda: free["room"])
-    f16, bf16 = _sixteen_bit(tmp_path / "m-F16.gguf", T.F16), _sixteen_bit(tmp_path / "m-BF16.gguf", T.BF16)
-    with pytest.raises(HostMemoryLoadError, match = "m-F16.gguf needs .* BF16 file of the same model"):
+    f16, bf16 = (
+        _sixteen_bit(tmp_path / "m-F16.gguf", T.F16),
+        _sixteen_bit(tmp_path / "m-BF16.gguf", T.BF16),
+    )
+    with pytest.raises(
+        HostMemoryLoadError, match = "m-F16.gguf needs .* BF16 file of the same model"
+    ):
         gm.refuse_cast_without_ram(f16, torch.bfloat16)
     with pytest.raises(HostMemoryLoadError, match = "m-BF16.gguf needs .* Q8_0"):
         gm.refuse_cast_without_ram(bf16, torch.float16)  # a card without bfloat16

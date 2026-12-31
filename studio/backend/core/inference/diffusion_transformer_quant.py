@@ -3067,11 +3067,7 @@ def _hop_loop(modules: list, fn: Callable[[Any], None], _up: Callable[[Any], Any
 
 
 def _runtime_leftovers(
-    transformer: Any,
-    scheme: str,
-    family: Optional[str],
-    baked_excludes: Any,
-    min_features: int,
+    transformer: Any, scheme: str, family: Optional[str], baked_excludes: Any, min_features: int
 ) -> tuple[tuple, list]:
     runtime = runtime_quant_tokens_for_scheme(scheme, family)
     if not runtime or not isinstance(baked_excludes, (list, tuple)):
