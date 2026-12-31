@@ -522,7 +522,7 @@ export function AudioPage({
   const isMac = usePlatformStore((s) => s.deviceType) === "mac";
   const trainBlocked = useTrainBlocked("audio");
   const trainNeedsPyTorch = useTrainNeedsPyTorch("audio");
-  const trainUnchecked = useTrainUnchecked();
+  const trainUnchecked = useTrainUnchecked("audio");
   const audioCatalog = useAudioCatalog(active);
   const pagePrefs = useMemo<PageModelPrefs>(
     () => ({ isMac, catalog: audioCatalog.byId }),
@@ -2529,6 +2529,7 @@ export function AudioPage({
     },
     value: wallOpen ? "" : tabOf(activeIntent),
     workflow: activeIntent,
+    making: busy === "generating",
     onPick: (id: string) => {
       const pillar = id as AudioPillarId;
       if (!voicesOpen && storyOpen === null) keepSide(toolKey);

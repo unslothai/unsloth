@@ -1965,7 +1965,7 @@ export function ImagesPage({
   const [quant, setQuant] = useState<string | null>(galleryCache.quant);
   const trainBlocked = useTrainBlocked("images");
   const needsPyTorch = useTrainNeedsPyTorch("images");
-  const trainUnchecked = useTrainUnchecked();
+  const trainUnchecked = useTrainUnchecked("images");
   const [prompts, setPrompts] = useState<Record<WorkflowId, string>>(() =>
     Object.fromEntries(
       WORKFLOW_TABS.map(({ id }) => [id, readLastPrompt(`images:${id}`)]),
@@ -7552,6 +7552,7 @@ export function ImagesPage({
     page: "/images" as const,
     tools: toolList,
     value: workflow,
+    making: busy === "generating" || compareRun !== null,
     onPick: pickTool,
     fix: { label: "Select model", onClick: () => setSelectorOpen(true) },
     apart: { ...TRAIN_TOOL, blocked: trainBlocked, needsPyTorch, unchecked: trainUnchecked, onOpen: () => setPageMode("train") },

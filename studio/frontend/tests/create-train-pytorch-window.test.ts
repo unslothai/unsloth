@@ -21,6 +21,7 @@ const LIGHT = {
   cpuTraining: false,
   detectionDeferred: false,
   restarted: false,
+  lightInstall: null as boolean | null,
   trainable: false,
   isTrainUnavailable: () => !host.trainable,
   capabilitiesUnknown: () => host.detectionDeferred || host.restarted,
@@ -32,6 +33,7 @@ const toasts: Toast[] = [];
 const say = (text: string, options: Omit<Toast, "text">) => toasts.push({ text, ...options });
 let pathname = "/video";
 let workflow: string | undefined;
+let making = false;
 let checks = 0;
 let started = false;
 let answer = () => {};
@@ -73,16 +75,18 @@ function rail(train: () => object, onOpen: () => void = () => assert.fail("a blo
   started = false;
   pathname = "/video";
   workflow = undefined;
+  making = false;
   prompt.useFullInstallPrompt.setState({ offerable: true, open: false, openAfter: undefined });
   const page = open(ToolBar as (props: object) => unknown, () => ({
     label: "Tools",
     page: "/video",
     value: "create",
     workflow,
+    making,
     onPick: () => {},
     fix: { label: "Select model", onClick: () => {} },
     tools: [
-      { id: "restyle", label: "Restyle", blocked: "Restyling a video needs PyTorch.", needsPyTorch: true, unchecked: tools.useTrainUnchecked() },
+      { id: "restyle", label: "Restyle", blocked: "Restyling a video needs PyTorch.", needsPyTorch: true, unchecked: tools.useTrainUnchecked("video") },
       { id: "edit", label: "Edit", blocked: "This model cannot edit." },
       { id: "create", label: "Create" },
     ],
@@ -109,7 +113,7 @@ function rail(train: () => object, onOpen: () => void = () => assert.fail("a blo
 const audio = () => ({
   blocked: tools.useTrainBlocked("audio"),
   needsPyTorch: tools.useTrainNeedsPyTorch("audio"),
-  unchecked: tools.useTrainUnchecked(),
+  unchecked: tools.useTrainUnchecked("audio"),
 });
 const NOTHING = { asked: false, openAfter: undefined, toasts: [] };
 
@@ -171,6 +175,36 @@ test("where PyTorch works, the click opens Train once the check is done", async 
   await page.settle();
   await page.settle();
   assert.equal(opened, 1);
+});
+
+test("with PyTorch installed, Train opens at once, also before the hardware check", async () => {
+  for (const media of ["images", "audio"] as const) {
+    on({ detectionDeferred: true, chatOnlyReason: null, lightInstall: false });
+    assert.equal(tools.useTrainUnchecked(media), false);
+    let opened = 0;
+    const page = rail(audio, () => void (opened += 1));
+    await page.press("train");
+    assert.equal(opened, 1);
+    assert.equal(checks, 0);
+    assert.deepEqual(page.seen(), NOTHING);
+  }
+  on({ detectionDeferred: true, lightInstall: true });
+  assert.equal(tools.useTrainUnchecked("images"), true);
+});
+
+test("starting a picture drops the click that waits, one already being made does not", async () => {
+  for (const before of [false, true]) {
+    on({ detectionDeferred: true, chatOnlyReason: null });
+    const page = rail(audio);
+    making = before;
+    await page.press("train");
+    making = true;
+    await page.settle();
+    on();
+    answer();
+    await page.settle();
+    assert.equal(page.seen().asked, before);
+  }
 });
 
 test("a check that ends after the page or the workflow changed opens nothing and reports nothing", async () => {
@@ -346,7 +380,7 @@ test("Restyle says why, with no install button, where the window cannot open", a
 test("the pages and the sidebar feed the window the right answer", () => {
   assert.match(
     readSrc("components/app-sidebar.tsx"),
-    /const offerable = fullInstall !== null \|\| \(fullInstallOffered && capabilitiesUnknown\);/,
+    /const offerable = fullInstall !== null \|\| \(fullInstallOffered && capabilitiesUnknown\);\s*const offerableForMedia = offerable \|\| videoInstall !== null;/,
   );
   assert.match(
     readSrc("features/video/video-page.tsx"),
@@ -365,6 +399,12 @@ test("the pages and the sidebar feed the window the right answer", () => {
   );
   // One of its tools holds several workflows.
   assert.match(readSrc("features/audio/audio-page.tsx"), /value: wallOpen \? "" : tabOf\(activeIntent\),\s*workflow: activeIntent,/);
+});
+
+test("each page says when it starts to make something", () => {
+  assert.match(readSrc("features/images/images-page.tsx"), /making: busy === "generating" \|\| compareRun !== null,/);
+  assert.match(readSrc("features/video/video-page.tsx"), /making: generating,/);
+  assert.match(readSrc("features/audio/audio-page.tsx"), /making: busy === "generating",/);
 });
 
 test("Restyle asks for PyTorch on a server too old to say whether that is all it lacks", async () => {

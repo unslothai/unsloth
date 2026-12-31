@@ -1447,9 +1447,10 @@ export function AppSidebar() {
   const askedInstall = fullInstall ?? (forTraining ? null : videoInstall);
   // Never where the question would close at once; before the verdict, the click measures first.
   const offerable = fullInstall !== null || (fullInstallOffered && capabilitiesUnknown);
+  const offerableForMedia = offerable || videoInstall !== null;
   useEffect(() => {
-    useFullInstallPrompt.setState({ offerable });
-  }, [offerable]);
+    useFullInstallPrompt.setState({ offerable, offerableForMedia });
+  }, [offerable, offerableForMedia]);
   // Asked for before the hardware was looked at: find out first, then ask or drop it.
   useEffect(() => {
     if (!fullInstallOpen || askedInstall) return;

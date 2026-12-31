@@ -72,6 +72,16 @@ test("idle health keeps capabilities unknown and preserves the first real detect
   assert.equal(state.isTrainUnavailable(), false);
 });
 
+test("the server says before any check whether PyTorch is installed, and an older one says nothing", async () => {
+  for (const [sent, kept] of [[{ light_install: false }, false], [{ light_install: true }, true], [{}, null]] as const) {
+    reset();
+    replies = [{ ...DEFERRED, ...sent }];
+    await fetchDeviceType();
+    assert.equal(usePlatformStore.getState().capabilitiesUnknown(), true);
+    assert.equal(usePlatformStore.getState().lightInstall, kept);
+  }
+});
+
 test("a hardware check counts as started only once this server took the request", async (t) => {
   reset();
   t.mock.method(globalThis, "fetch", async () => {

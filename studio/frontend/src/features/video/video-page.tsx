@@ -1553,7 +1553,7 @@ function VideoGenerator({
   const canTrain = !nativeOnly && localRefusal === null;
   const trainBlocked = useVideoTrainBlocked(localRefusal);
   const trainNeedsPyTorch = useTrainNeedsPyTorch("video");
-  const trainUnchecked = useTrainUnchecked();
+  const trainUnchecked = useTrainUnchecked("video");
   const tourSteps = useMemo(
     () => buildVideoTourSteps({ pageMode: pageMode === "train" ? "train" : "create", canTrain }),
     [pageMode, canTrain],
@@ -4641,6 +4641,7 @@ function VideoGenerator({
       onOpen: () => setPageMode("train"),
     },
     value: picking ?? (continuationClip ? "continue" : hasStart ? startFrom : "create"),
+    making: generating,
     onPick: (id: string) => {
       if (id === "restyle") setPageMode(id);
       else if (id === "animate" || id === "continue") setPicking(id);

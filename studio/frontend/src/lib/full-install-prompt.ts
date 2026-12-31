@@ -10,6 +10,8 @@ export interface PyTorchModelPick {
 
 interface FullInstallPrompt {
   offerable: boolean;
+  /** Also true where only training is blocked. */
+  offerableForMedia: boolean;
   open: boolean;
   openAfter: string | undefined;
   model: PyTorchModelPick | undefined;
@@ -19,6 +21,7 @@ interface FullInstallPrompt {
 
 export const useFullInstallPrompt = create<FullInstallPrompt>()(() => ({
   offerable: false,
+  offerableForMedia: false,
   open: false,
   openAfter: undefined,
   model: undefined,
@@ -42,8 +45,10 @@ export function saysPyTorchIsMissing(text: unknown): boolean {
 
 export function upgradeAction(
   openAfter?: string,
+  forTraining = true,
 ): { label: string; onClick: () => void } | undefined {
-  return useFullInstallPrompt.getState().offerable
-    ? { label: "Install PyTorch", onClick: () => openFullInstall(openAfter) }
+  const { offerable, offerableForMedia } = useFullInstallPrompt.getState();
+  return (forTraining ? offerable : offerableForMedia)
+    ? { label: "Install PyTorch", onClick: () => openFullInstall(openAfter, undefined, forTraining) }
     : undefined;
 }

@@ -76,8 +76,9 @@ export function useTrainNeedsPyTorch(media: TrainedMedia): boolean {
   );
 }
 
-export function useTrainUnchecked(): boolean {
-  return usePlatformStore((s) => s.capabilitiesUnknown());
+/** With PyTorch installed, Images and Audio open Train without waiting; Video asks only where local video is refused. */
+export function useTrainUnchecked(media: TrainedMedia): boolean {
+  return usePlatformStore((s) => s.capabilitiesUnknown() && (media === "video" || s.lightInstall !== false));
 }
 
 export interface ToolList {
@@ -89,6 +90,8 @@ export interface ToolList {
   value: string | null;
   /** The open workflow, where one tool holds several. */
   workflow?: string;
+  /** Something is being made: starting that drops a click that still waits. */
+  making?: boolean;
   onPick: (id: string) => void;
   fix?: { label: string; onClick: () => void };
   apart?: CreateTool & { onOpen: () => void };
@@ -116,6 +119,7 @@ function ToolButtons({
   tools,
   value,
   workflow = value ?? "",
+  making = false,
   onPick,
   fix,
   apart,
@@ -160,6 +164,10 @@ function ToolButtons({
   // The click belongs to the page and workflow it was made on. The page stays mounted when it is left.
   // biome-ignore lint/correctness/useExhaustiveDependencies: leaving any of them drops the click
   useEffect(() => endCheck, [onPage, workflow, favorites]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only the start of it drops the click
+  useEffect(() => {
+    if (making) endCheck();
+  }, [making]);
   const waiting = checking === null ? undefined : [...tools, ...(apart ? [apart] : [])].find(({ id }) => id === checking);
   const checked = waiting !== undefined && !waiting.unchecked;
   const finishCheck = useEffectEvent(() => {
