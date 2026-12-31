@@ -18,8 +18,7 @@ from storage import studio_db
 logger = get_logger(__name__)
 
 SETTINGS_KEY = "external_import"
-# {source: {"lastImportedAt": ms, "excluded": [project keys], "path": folder (another Unsloth),
-#   "documentsCutoff": ms of the last import that kept no document marks}}
+# Source states carry "documentsCutoff": ms of the last import that kept no document marks.
 SOURCES_KEY = "external_import_sources"
 SYNC_INTERVAL_SECONDS = 15 * 60
 _FIRST_SYNC_DELAY_SECONDS = 60

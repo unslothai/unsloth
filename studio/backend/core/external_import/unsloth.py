@@ -393,7 +393,6 @@ def _added_since_legacy_import(document):
 
 
 def _document_here(scope, document, previous):
-    """Return a live copy and whether the previous attempt failed and can be retried."""
     from core.rag import ingestion, store
     with closing(ingestion.rag_db.get_connection()) as conn:
         local = store.get_document(conn, previous) if previous else None
@@ -461,12 +460,11 @@ def copy_documents(
     copies, recovered = {}, {}
     marks, updated = studio_db.get_external_import_states("unsloth:documents")[1], []
     for old_scope, scope, thread_id, project_id, is_new in scopes:
-        # Keep a revision per destination scope, even when the first import had no uploads.
-        # A missing local copy of a known ID was removed here and must stay removed.
+        # A known ID whose local copy is missing stays removed; do not revive it.
         mark = marks.get(scope)
         known = json.loads(mark[1]) if mark and not is_new else {}
         if not is_new and not mark and old_scope not in documents:
-            continue  # Cannot baseline a legacy scope without its source database.
+            continue
         for document in documents.get(old_scope, []):
             if document.get("linked_folder_id") or document.get("status") == "failed":
                 continue
@@ -488,14 +486,13 @@ def copy_documents(
                     copies[old] = known[old] = match
                     continue
                 if not mark and not _added_since_legacy_import(document):
-                    # An older importer left no IDs. Baseline unmatched uploads as removed.
                     known[old] = None
                     continue
                 if old not in summary.cited_documents or (old in known and not failed):
                     continue
             stored = None
             try:
-                # The path is the other install's, maybe a Windows one; only the name still holds.
+                # Another install's path may be Windows-style; use only the name.
                 name = PureWindowsPath(document["stored_path"] or "").name
                 stored = ingestion._copy_upload(str(rag / "uploads" / name))
                 if stored:
@@ -516,7 +513,7 @@ def copy_documents(
                 summary.missing_documents.append(document["filename"])
             else:
                 known[old] = copies[old]
-                if previous:  # Repair references to a failed indexing attempt too.
+                if previous:
                     copies[previous] = copies[old]
                 if project_id and not is_new:
                     recovered.update({old: copies[old], previous or old: copies[old]})

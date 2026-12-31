@@ -1180,7 +1180,7 @@ def test_unsloth_sync_repairs_a_retried_document_in_unchanged_chats(
 def test_unsloth_sync_retries_missing_and_failed_citations(other, monkeypatch, stub_embeddings):
     from core.rag import parsers, store
 
-    run_import(unsloth.SOURCE, home = other)  # No document database yet.
+    run_import(unsloth.SOURCE, home = other)
     project = store.project_scope(_thread(unsloth.SOURCE, "t1")["projectId"])
     with monkeypatch.context() as m:
         m.setenv("UNSLOTH_STUDIO_HOME", str(other))
