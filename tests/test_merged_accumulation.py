@@ -504,29 +504,27 @@ def test_too_little_room_left_makes_the_batches_smaller(room, tmp_path, monkeypa
     _close(w0, w1)
 
 
-@pytest.mark.parametrize("copies,stays", [(4.0, True), (0.7, True), (0.6, False), (None, False)])
-def test_a_short_run_decides_from_its_copies(tmp_path, monkeypatch, capsys, room, copies, stays):
-    """`copies`: seconds the layers of all micro-batches take, for a step of 1 s as one batch."""
+def test_a_short_run_stays_as_one_batch(tmp_path, monkeypatch, capsys, room):
+    """Going back would compile the model again; even a slow batch is not compared with fewer than 50 steps left."""
     monkeypatch.undo()
     monkeypatch.setenv("UNSLOTH_OFFLOAD_LAYER_MAJOR", "0")
     monkeypatch.setattr(ga, "_instance_overrides", lambda trainer: None)
     monkeypatch.setattr(merge, "_usable", lambda model, layers: {torch.device("cpu"): 100 * GIB})
     monkeypatch.setattr(merge, "_step_bytes", lambda trainer, model, count: count * GIB)
     monkeypatch.setattr(merge, "_compile_epoch", lambda: 0)
-    clock, done = [0.0], [0.0]
+    clock = [0.0]
     monkeypatch.setattr(merge, "time", types.SimpleNamespace(perf_counter = lambda: clock[0]))
-    monkeypatch.setattr(merge, "_copy_ms", lambda state: None if copies is None else done[0])
+    monkeypatch.setattr(merge, "_copy_ms", lambda state: 0.0)
     real = merge._run_group
 
     def run_group(*args):
-        clock[0] += 1.0
-        done[0] += 1000 * (copies or 0) / 4
+        clock[0] += 9.0
         return real(*args)
 
     monkeypatch.setattr(merge, "_run_group", run_group)
     _, _, calls, _ = _train(tmp_path, True, monkeypatch, steps = 5)
-    assert [c[0] for c in calls] == ([4] * 5 if stays else [4, 4] + [1] * 12)
-    assert ("too little for a sure gain" in capsys.readouterr().out) != stays
+    assert [c[0] for c in calls] == [4] * 5
+    assert "apart from here on" not in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("merged,stays", [(1.0, True), (3.96, False), (9.0, False)])
@@ -567,7 +565,7 @@ def test_one_batch_that_is_not_faster_is_given_up(
 
 def test_the_link_alone_can_settle_the_timing(monkeypatch):
     state = {
-        "timing": {"on": True, "merged": [], "apart": [], "copies": [], "controls": 0},
+        "timing": {"on": True, "merged": [], "apart": [], "controls": 0},
         "n": 4,
         "devices": [],
     }
@@ -751,7 +749,7 @@ def test_rows_of_very_different_lengths_are_not_timed(room, tmp_path, monkeypatc
     "name",
     """_start _check _blocker _fitting_size _groups _control_step _counters _announce _time_begin _time_end _peaks
     _look_at_room _run_group merge_micro_batches _int8_rows _router_loss_on _router_loss_scope _joined_router_loss
-    _router_loss_per_micro_batch _spread_router_metric _clean _sync _decide_from_copies _compile_epoch _copy_ms
+    _router_loss_per_micro_batch _spread_router_metric _clean _sync _compile_epoch _copy_ms
     _substep_callback _apart_again_part""".split(),
 )
 def test_no_error_of_merging_reaches_the_training(room, tmp_path, monkeypatch, capsys, name, call):
@@ -775,7 +773,7 @@ def test_no_error_of_merging_reaches_the_training(room, tmp_path, monkeypatch, c
     monkeypatch.setattr(merge, name, broken)
     w1, t1, _, _ = _train(tmp_path, True, monkeypatch, model = model, steps = 5, swap = swap)
     out = capsys.readouterr().out
-    if call == 2 and name in ("_start", "_blocker", "_fitting_size", "_decide_from_copies"):
+    if call == 2 and name in ("_start", "_blocker", "_fitting_size"):
         assert len(seen) == 1  # once per run
     else:
         assert len(seen) >= call and "ZeroDivisionError" in out, out
