@@ -676,6 +676,7 @@ from .diffusion_mask import (
     extend_fade,
     fix_crop_overlay_scale,
     inpaint_class_accepts_padding_mask_crop,
+    keep_outside_mask,
     klein_crop_inputs,
     mask_is_empty,
     overlay_with_mask,
@@ -24700,7 +24701,8 @@ class DiffusionBackend:
                             per_image_seeds.extend(s for _, s in chunk)
                         else:
                             if soft_overlay is not None:
-                                out = [overlay_with_mask(o, *soft_overlay) for o in out]
+                                put_back = overlay_with_mask if mask_blur else keep_outside_mask
+                                out = [put_back(o, *soft_overlay) for o in out]
                             if row_order:
                                 _append_flux3_rows(
                                     images, per_image_seeds, row_order, ready_rows, chunk, out

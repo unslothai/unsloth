@@ -22,30 +22,71 @@ def blur_mask(mask: Any, radius: Optional[int]) -> Any:
 
 def extend_fade(mask: Any) -> Any:
     """Fades a join inside the mask only: the strip Extend redraws is as wide, and still holds the picture."""
-    import numpy as np
-    from PIL import Image, ImageOps
+    from PIL import ImageChops, ImageFilter, ImageOps
 
     box = ImageOps.invert(mask).getbbox()
     reach = round(min(box[2] - box[0], box[3] - box[1]) * 0.02) // 2 if box else 0
     if reach < 1:
         return mask
+    spread = ImageFilter.BoxBlur(reach)
+    near = mask.point(lambda v: 0 if v else 255).filter(spread).point(lambda v: 255 if v else 0)
+    return ImageChops.darker(mask, ImageOps.invert(near.filter(spread)))
 
-    def window(values: Any, axis: int) -> Any:
-        ends = [(0, 0), (0, 0)]
+
+def match_join(image: Any, source: Any, mask: Any) -> Any:
+    """Decoding shifts colours by a few levels: takes that off the new area beside the join, or a smooth sky shows it."""
+    import numpy as np
+    from PIL import Image
+
+    cell, reach, limit = 8, 4, 16
+    box = mask.getbbox()
+    if box is None:
+        return image
+    # The colours are read up to two windows away from the new area.
+    edge = 2 * (reach + 1) * cell
+    box = (max(0, box[0] - edge), max(0, box[1] - edge), box[2] + edge, box[3] + edge)
+    box = (*box[:2], min(image.width, box[2]), min(image.height, box[3]))
+    width, height = box[2] - box[0], box[3] - box[1]
+    small = (-(-width // cell), -(-height // cell))
+    new = np.asarray(mask.crop(box)) > 0
+    known, render, shift = ~new, [], []
+    for drawn, own in zip(image.crop(box).split(), source.crop(box).split()):
+        render.append(np.asarray(drawn).astype(np.int16))
+        shift.append(np.asarray(own) - render[-1])
+        # A larger difference is another picture, not the decoder.
+        known &= np.abs(shift[-1]) <= limit
+
+    def resized(plane: Any, size: tuple[int, int], how: Any) -> Any:
+        return np.asarray(Image.fromarray(plane.astype(np.float32)).resize(size, how))
+
+    planes = [*(plane * known for plane in shift), known]
+    sums = np.stack([resized(plane, small, Image.BOX) for plane in planes])
+    for axis in (1, 2, 1, 2):
+        ends = [(0, 0)] * 3
         ends[axis] = (reach, reach)
-        total = np.cumsum(np.pad(values, ends, mode = "edge"), axis = axis, dtype = np.float64)
-        ends[axis] = (1, 0)
-        total = np.pad(total, ends)
-        size = values.shape[axis]
-        return np.take(total, range(2 * reach + 1, 2 * reach + 1 + size), axis) - np.take(
-            total, range(size), axis
+        windows = np.lib.stride_tricks.sliding_window_view(
+            np.pad(sums, ends, mode = "edge"), 2 * reach + 1, axis
         )
+        sums = windows.mean(-1)
+    near = sums[:3] / np.maximum(sums[3], 1e-6) * np.clip(sums[3] * 4, 0, 1)
+    bands = []
+    for drawn, plane in zip(render, near):
+        drawn += np.rint(resized(plane, (width, height), Image.BILINEAR)).astype(np.int16) * new
+        bands.append(Image.fromarray(drawn.clip(0, 255).astype(np.uint8)))
+    out = image.copy()
+    out.paste(Image.merge("RGB", bands), box[:2])
+    return out
 
-    weight = np.asarray(mask)
-    near = window(window(weight == 0, 0) > 0, 1) > 0
-    kept = window(window(near, 0), 1) / (2 * reach + 1) ** 2
-    fade = np.rint((1.0 - kept) * 255).clip(0, 255).astype(np.uint8)
-    return Image.fromarray(np.minimum(weight, fade))
+
+def keep_outside_mask(image: Any, source: Any, mask: Any) -> Any:
+    """The redraw where the mask is white, the source itself everywhere else."""
+    from PIL import Image
+
+    if not isinstance(image, Image.Image):
+        return image
+    if image.size != source.size:
+        image = image.resize(source.size, Image.LANCZOS)
+    return overlay_with_mask(match_join(image.convert("RGB"), source, mask), source, mask)
 
 
 def mask_is_empty(mask: Any) -> bool:

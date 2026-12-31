@@ -500,6 +500,28 @@ def test_extend_fade_leaves_the_kept_picture_alone():
     assert diffusion_mask.extend_fade(small) is small
 
 
+def test_a_colour_shift_of_the_decoder_leaves_no_edge_at_the_mask():
+    import numpy as np
+    from PIL import Image
+
+    source = np.full((384, 384, 3), (90, 120, 160), dtype = np.uint8)
+    drawn = source + np.array((3, -3, 2), dtype = np.int8).astype(np.uint8)
+    drawn[184:200, 184:200] = (250, 20, 20)
+    mask = Image.new("L", (384, 384), 0)
+    mask.paste(255, (64, 64, 320, 320))
+    out = diffusion_mask.keep_outside_mask(Image.fromarray(drawn), Image.fromarray(source), mask)
+    out = np.asarray(out).astype(int)
+    assert np.array_equal(out[np.asarray(mask) == 0], source[np.asarray(mask) == 0])
+    row = np.abs(np.diff(out[150, 40:344], axis = 0))
+    assert row.max() == 1
+    # Neither the new object nor the middle of the area is recoloured.
+    assert tuple(out[192, 192]) == (250, 20, 20) and tuple(out[210, 192]) == tuple(drawn[210, 192])
+    # Another picture next to the mask is no colour shift.
+    other = Image.new("RGB", (384, 384), (200, 40, 40))
+    kept = np.asarray(diffusion_mask.keep_outside_mask(other, Image.fromarray(source), mask))
+    assert (kept[64:320, 64:320] == (200, 40, 40)).all()
+
+
 def test_only_masked_with_blur_is_not_overlaid_twice(fake_runtime, tmp_path, monkeypatch):
     import diffusers
 

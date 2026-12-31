@@ -3210,10 +3210,11 @@ class _NativeRedraw:
     def finish(self, image: Any) -> Any:
         if self.kept is None:
             return image
-        from core.inference.diffusion_mask import blur_mask, overlay_with_mask
+        from core.inference.diffusion_mask import blur_mask, keep_outside_mask, overlay_with_mask
 
-        mask = blur_mask(self.mask, self.mask_blur) if self.mask_blur else self.kept_mask
-        return overlay_with_mask(image, self.kept, mask)
+        if self.mask_blur:
+            return overlay_with_mask(image, self.kept, blur_mask(self.mask, self.mask_blur))
+        return keep_outside_mask(image, self.kept, self.kept_mask)
 
 
 _REDRAW_STRENGTH = {"img2img": 0.75, "inpaint": 1.0, "upscale": 0.35}
