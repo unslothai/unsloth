@@ -15841,7 +15841,7 @@ def _chat_fit_kwargs(
     elif mlx_need_mib is not None:
         from core.inference.gpu_residency import ChatNeed
         kwargs["need_mib"] = ChatNeed({0: int(mlx_need_mib)}, credit_mib = mlx_credit_mib)
-    elif not (config.is_gguf and _primary_can_retry_fit.get()) and (
+    elif not (placement.off_torch_gpu or (config.is_gguf and _primary_can_retry_fit.get())) and (
         (policy == "fit" and not restoring_chat_swap)
         or (not config.is_gguf and _unified_metal_host())
     ):
@@ -20073,6 +20073,7 @@ class _LoadPlacement(NamedTuple):
     diffusion_kind: Optional[bool]
     native_required_gb: Optional[float] = None
     native_post_handoff_free_gb: Optional[dict[int, float]] = None
+    off_torch_gpu: bool = False
 
 
 class _NativeAudioAvailability(NamedTuple):
@@ -20490,6 +20491,12 @@ def _native_audio_cpu_load(config, request) -> bool:
     )
 
 
+def _native_audio_off_torch_gpu(config) -> bool:
+    from core.inference.audio_cpp_models import AUDIO_CPP_AUDIO_TYPES
+    from core.inference.audio_cpp_server import runs_off_torch_gpu
+    return getattr(config, "audio_type", None) in AUDIO_CPP_AUDIO_TYPES and runs_off_torch_gpu()
+
+
 def _resident_audio_placement_matches(backend, request) -> bool:
     """Entries without a placement key are read as GPU, as those loads were."""
     from core.inference.audio_device import audio_load_runs_on_cpu
@@ -20584,6 +20591,8 @@ async def _preflight_native_audio_placement(
                 ),
             )
         return placement
+    if await asyncio.to_thread(_native_audio_off_torch_gpu, config):
+        return placement._replace(resolved_gpu_ids = None, off_torch_gpu = True)
 
     automatic = not placement.requested_gpu_ids
     availability = (
@@ -20888,8 +20897,8 @@ def _guard_chat_load_against_training(
     from core.training import get_training_backend
     from routes.training_vram import can_load_chat_during_training
 
-    # Ahead of the diffusion branch, which would 409 a load that takes no VRAM.
-    if _native_audio_cpu_load(config, request):
+    # Ahead of the diffusion branch, which would 409 a load that takes no VRAM from training.
+    if _native_audio_cpu_load(config, request) or _native_audio_off_torch_gpu(config):
         return
 
     requested_gpu_ids = placement.requested_gpu_ids
@@ -63495,11 +63504,13 @@ async def audio_catalog(current_subject: str = Depends(get_current_subject)):
 def _estimate_audio_rows(rows: list[dict]) -> None:
     from core.inference.audio_cpp_failures import gpu_estimate_applies
     from core.inference.audio_cpp_models import audio_type_for_task
+    from core.inference.audio_cpp_server import runs_off_torch_gpu
 
     applies = {
         task: gpu_estimate_applies(audio_type_for_task(task))
         for task in {row.get("task") for row in rows}
     }
+    other_card = any(applies.values()) and runs_off_torch_gpu()
     for row in rows:
         if not applies[row.get("task")]:
             continue
@@ -63508,7 +63519,9 @@ def _estimate_audio_rows(rows: list[dict]) -> None:
             ("smallest_size_bytes", "smallest_estimated_resident_gb"),
         ):
             if row.get(size_key):
-                row[estimate_key] = audio_cpp_resident_gb(row[size_key], row.get("family"))
+                row[estimate_key] = (
+                    0.0 if other_card else audio_cpp_resident_gb(row[size_key], row.get("family"))
+                )
 
 
 @studio_router.get("/audio/search", response_model = AudioSearchResponse)
