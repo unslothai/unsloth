@@ -11,14 +11,6 @@
   ],
   "entries": [
     {
-      "file": "scripts/prequant_probe.py",
-      "rule": "unsafe-deserialize",
-      "sink": "torch.load",
-      "digest": "a9e1e9849ae6234f",
-      "count": 1,
-      "reason": "Maintainer probe script, not shipped; CKPT is a constant path to a locally built checkpoint."
-    },
-    {
       "file": "studio/backend/core/_chat_template_repairs.py",
       "rule": "dynamic-import",
       "sink": "spec_from_file_location",

@@ -41,6 +41,17 @@ function shouldUseLiveSync(state: TrainingRuntimeStore): boolean {
   return state.isTrainingRunning || state.phase === "training";
 }
 
+/** Where the stream goes on: /status already brought the older steps, the last one again for its clock. */
+function streamResumeStep({
+  lastEventId,
+  historyPolledTo,
+}: TrainingRuntimeStore): number | null {
+  if (lastEventId === null || historyPolledTo === null) {
+    return lastEventId;
+  }
+  return Math.max(lastEventId, historyPolledTo - 1);
+}
+
 function getTrainingErrorBody(state: TrainingRuntimeStore): string {
   return sanitizeNotificationBody(
     state.error ?? state.message,
@@ -241,7 +252,7 @@ export function useTrainingRuntimeLifecycle(): void {
         await streamTrainingProgress({
           signal: controller.signal,
           expectedJobId: scope.jobId,
-          lastEventId: state.lastEventId,
+          lastEventId: streamResumeStep(state),
           onOpen: () => {
             if (!isCurrentStream()) {
               controller.abort();
@@ -358,9 +369,7 @@ export function useTrainingRuntimeLifecycle(): void {
 
     let lastMetricsPollAt = 0;
     const pollMetricsIfActive = () => {
-      if (isIdle()) return;
-      const s = runtimeStore.getState();
-      if (shouldUseLiveSync(s) || s.currentStep > 0) {
+      if (shouldUseLiveSync(runtimeStore.getState())) {
         lastMetricsPollAt = Date.now();
         void pollMetrics();
       }

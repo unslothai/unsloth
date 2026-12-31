@@ -230,11 +230,9 @@ def main() -> None:
             context.route("**/*", route_request)
             page = context.new_page()
             page.on("pageerror", lambda exc: page_errors.append(str(exc)))
-            page.goto(
-                f"{base_url}/?side={SIDE}",
-                wait_until = "networkidle",
-            )
-            page.wait_for_function("window.__mtpDownloadSmoke !== undefined")
+            # Vite builds the page on its first load; "networkidle" also passes while it still bundles.
+            page.goto(f"{base_url}/?side={SIDE}", wait_until = "commit")
+            page.wait_for_function("window.__mtpDownloadSmoke !== undefined", timeout = 120_000)
             result = page.evaluate("window.__mtpDownloadSmoke.reproduce()")
 
             if SIDE == "BEFORE":
