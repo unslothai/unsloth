@@ -33,7 +33,10 @@ const FENCE_CLOSE = "\u0003";
 const CODE = "\u0004";
 const CODE_BLOCK = "\u0005";
 const STRIKE = "\u0006";
-const PRIVATE = new RegExp(`[${INDENT}${FENCE_OPEN}${FENCE_CLOSE}${CODE}${CODE_BLOCK}${STRIKE}]`, "g");
+const BOLD = "\u0007";
+const ITALIC = "\u000e";
+const PAIRED: Record<string, string> = { [STRIKE]: "~~", [BOLD]: "**", [ITALIC]: "*" };
+const PRIVATE = new RegExp(`[${INDENT}${FENCE_OPEN}${FENCE_CLOSE}${CODE}${CODE_BLOCK}${STRIKE}${BOLD}${ITALIC}]`, "g");
 const text = (node: PasteNode) => (node.textContent ?? "").replace(PRIVATE, "");
 
 function attr(node: PasteNode, name: string): string {
@@ -359,11 +362,11 @@ function convert(node: PasteNode, parent: Ctx): string {
     case "B":
       // Google Docs wraps every copy in <b style="font-weight:normal">.
       if (ctx.bold || /font-weight:\s*(?:normal|[1-4]00)/.test(style)) return children(node, ctx);
-      return wrap("**", children(node, { ...ctx, bold: true }));
+      return wrap(BOLD, children(node, { ...ctx, bold: true }));
     case "EM":
     case "I":
       if (ctx.italic) return children(node, ctx);
-      return wrap("*", children(node, { ...ctx, italic: true }));
+      return wrap(ITALIC, children(node, { ...ctx, italic: true }));
     case "DEL":
     case "S":
     case "STRIKE":
@@ -398,8 +401,8 @@ function convert(node: PasteNode, parent: Ctx): string {
         bold: ctx.bold || /font-weight:\s*(?:bold|[6-9]00)/.test(style),
         italic: ctx.italic || /font-style:\s*italic/.test(style),
       });
-      if (!ctx.italic && /font-style:\s*italic/.test(style)) inner = wrap("*", inner);
-      if (!ctx.bold && /font-weight:\s*(?:bold|[6-9]00)/.test(style)) inner = wrap("**", inner);
+      if (!ctx.italic && /font-style:\s*italic/.test(style)) inner = wrap(ITALIC, inner);
+      if (!ctx.bold && /font-weight:\s*(?:bold|[6-9]00)/.test(style)) inner = wrap(BOLD, inner);
       return strike ? wrap(STRIKE, inner) : inner;
     }
     default:
@@ -408,15 +411,21 @@ function convert(node: PasteNode, parent: Ctx): string {
   }
 }
 
+const TOUCHING = new RegExp(`([${STRIKE}${BOLD}${ITALIC}])\\1`, "g");
 // Outside fences non-breaking spaces are layout; in code they may be data.
-const FINAL = new RegExp(`${FENCE_OPEN}([\\s\\S]*?)${FENCE_CLOSE}|${STRIKE}{1,2}|[${INDENT}\u00a0]|[${FENCE_OPEN}${FENCE_CLOSE}${CODE}${CODE_BLOCK}]`, "g");
+const FINAL = new RegExp(`${FENCE_OPEN}([\\s\\S]*?)${FENCE_CLOSE}|[${STRIKE}${BOLD}${ITALIC}]|[${INDENT}\u00a0]|[${FENCE_OPEN}${FENCE_CLOSE}${CODE}${CODE_BLOCK}]`, "g");
+
+// Runs that touch share one pair of marks: Markdown does not read ~~a~~~~b~~.
+function joined(marked: string): string {
+  const next = marked.replace(TOUCHING, "");
+  return next === marked ? marked : joined(next);
+}
 
 export function htmlNodeToMarkdown(root: PasteNode): string {
-  return clean(convert(root, { space: "collapse", bold: false, italic: false, buttons: "disclosure", labels: false, scoped: false })).replace(
+  return joined(clean(convert(root, { space: "collapse", bold: false, italic: false, buttons: "disclosure", labels: false, scoped: false }))).replace(
     FINAL,
     (mark, fenced?: string) =>
-      // Strikes that touch become one, since GFM does not read ~~a~~~~b~~.
-      mark[0] === STRIKE ? (mark.length === 1 ? "~~" : "") : fenced !== undefined ? fenced.replaceAll(INDENT, " ").replaceAll(CODE, "").replaceAll(CODE_BLOCK, "") : mark === INDENT || mark === "\u00a0" ? " " : "",
+      PAIRED[mark] ?? (fenced !== undefined ? fenced.replaceAll(INDENT, " ").replaceAll(CODE, "").replaceAll(CODE_BLOCK, "") : mark === INDENT || mark === "\u00a0" ? " " : ""),
   );
 }
 
