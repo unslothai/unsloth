@@ -13621,7 +13621,7 @@ def _patch_peft_expert_updates_must_fit():
         unexpected = getattr(result, "unexpected_keys", None) or ()
         unplaced = [k for k in unexpected if ".experts." in k]
         lost = lost_experts(model, given, unplaced) if numbered and unplaced else []
-        # PEFT 0.19 does not rename modules: the router's LoRA exists, but under its new path.
+        # PEFT 0.19 does not rename the router's LoRA to its new path.
         if any(".gate.lora_B." in k for k in unexpected) and any(
             ".gate.lora_B." in k for k in result.missing_keys
         ):
