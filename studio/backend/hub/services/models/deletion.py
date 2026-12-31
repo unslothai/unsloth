@@ -1044,7 +1044,10 @@ def _loaded_repo_variant_blocks_delete(
     wanted = delete_variant.replace("\\", "/").lower()
     if loaded_file and in_tagged_quant_folder(wanted):
         # A saved Q4_K_M can have loaded the Q4_K_M-Paired file.
-        in_snapshot = loaded_file.replace("\\", "/").rpartition("/snapshots/")[2]
+        # The folder may be a link to the snapshot; the file is a link to its blob.
+        folder, name = os.path.split(loaded_file)
+        path = os.path.join(os.path.realpath(folder), name).replace("\\", "/")
+        in_snapshot = path.rpartition("/snapshots/")[2]
         if gguf_variant_key(in_snapshot.partition("/")[2]).lower() == wanted:
             return True
     return loaded_variant.lower() == wanted

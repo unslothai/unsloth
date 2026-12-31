@@ -1085,7 +1085,7 @@ def test_an_empty_tagged_folder_is_not_the_bare_quant(tmp_path):
     assert list_empty_gguf_variant_dirs("huihui-ai/Model-GGUF", root = tmp_path) == {"Q8_0"}
 
 
-def test_a_tagged_build_loaded_by_its_bare_name_is_not_deleted():
+def test_a_tagged_build_loaded_by_its_bare_name_is_not_deleted(tmp_path):
     from hub.services.models.deletion import _loaded_repo_variant_blocks_delete
 
     def blocks(loaded_folder):
@@ -1097,3 +1097,14 @@ def test_a_tagged_build_loaded_by_its_bare_name_is_not_deleted():
     assert blocks("Q4_K_M-Paired")
     assert not blocks("Q4_K_M")
     assert not blocks("distilled/Q4_K_M-Paired")
+
+    paired = "Q4_K_M-Paired/m-Q4_K_M-Paired"
+    repo, snapshot = _cache_repo(tmp_path, [f"{paired}.gguf"])
+    alias = tmp_path / "current"
+    try:
+        alias.symlink_to(snapshot, target_is_directory = True)
+    except OSError:
+        return
+    assert _loaded_repo_variant_blocks_delete(
+        repo.repo_id, repo.repo_id, paired, "Q4_K_M", str(alias / f"{paired}.gguf")
+    )
