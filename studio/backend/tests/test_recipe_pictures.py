@@ -6,13 +6,11 @@
 import ast
 import base64
 import importlib
-import inspect
 import io
 import json
 import os
 import shutil
 import sys
-import textwrap
 import types
 import zipfile
 from unittest.mock import MagicMock
@@ -180,25 +178,25 @@ def test_the_unpacked_download_trains_its_own_pictures(run, tmp_path, monkeypatc
     assert _trained(download) == _trained(file) == _COLORS
 
 
-def test_the_mac_worker_formats_both_sets_with_the_pictures_beside_them(run):
-    tree = ast.parse(textwrap.dedent(inspect.getsource(worker._run_mlx_training)))
-    lifted = next(n for n in ast.walk(tree) if getattr(n, "name", "") == "_pictures_beside")
-    scope = {**vars(worker), "hf_dataset": ""}
-    exec(compile(ast.Module(body = [lifted], type_ignores = []), "<beside>", "exec"), scope)
-    with scope["_pictures_beside"]([str(run)]).open("images/photo/mug.png") as opened:
-        assert Image.open(opened).getpixel((0, 0)) == _COLORS["mug"]
-    assert scope["_pictures_beside"](None) is None
-    passed = [
-        ast.unparse(keyword.value)
-        for call in ast.walk(tree)
-        if isinstance(call, ast.Call)
-        for keyword in call.keywords
-        if keyword.arg == "pictures"
-    ]
-    assert passed == [
-        "_pictures_beside(config.get('local_datasets'))",
-        "_pictures_beside(config.get('local_eval_datasets'), EVAL_SPLITS)",
-    ]
+def test_the_mac_worker_formats_both_sets_with_the_pictures_beside_them(run, tmp_path):
+    from .test_mlx_dataset_format_failure import _format_block
+
+    other = tmp_path / "recipe_other"
+    _paint(other / "images" / "photo" / "mug.png", _GREEN)
+    file = _write(other, [{"subject": "mug", "photo": ["images/photo/mug.png"]}])
+    scope = dict(vars(worker), hf_dataset = "", model_name = "vlm", model = None, tokenizer = None)
+    scope.update(custom_format_mapping = _MAPPING, mlx_max_train_rows_seed = 1)
+    scope.update(vision_image_size = None, _fmt_progress = None, _send = lambda *a, **k: None)
+    scope.update(_adapt_for_mlx_vlm = lambda rows, **options: rows)
+    scope.update(format_and_template_dataset = format_and_template_dataset)
+    scope["config"] = {"local_datasets": [str(run)], "local_eval_datasets": [str(other)]}
+    scope["dataset"] = Dataset.from_parquet(str(run / "parquet-files" / "batch_00000.parquet"))
+    scope["eval_dataset"] = Dataset.from_parquet(str(file))
+    body = ast.Module(body = _format_block("is_vlm").body, type_ignores = [])
+    exec(compile(body, "<mlx>", "exec"), scope)
+    assert _colors(scope["dataset"]) == _COLORS and _colors(scope["eval_dataset"]) == {
+        "mug": _GREEN
+    }
 
 
 @pytest.mark.parametrize("name", ["images/photo/mug.png", "images\\photo\\mug.png"])
