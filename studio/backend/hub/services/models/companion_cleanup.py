@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import os
 from dataclasses import replace
 from pathlib import Path
 from typing import Optional
@@ -23,9 +25,16 @@ from hub.utils.paths import is_valid_repo_id as _is_valid_repo_id
 logger = get_logger(__name__)
 
 
-def _repo_blob_bytes(repo_info, *, only = None) -> int:
-    """Filtered blobs count only if every snapshot reference matches."""
+def _repo_blob_bytes(
+    repo_info,
+    *,
+    only = None,
+    freed: bool = False,
+) -> int:
+    """A blob counts only if all its references match; with freed, not if another hard link keeps it on disk."""
     unique: dict[str, int] = {}
+    names: dict[str, int] = {}
+    links: dict[str, int] = {}
     retained: set[str] = set()
     for revision in getattr(repo_info, "revisions", ()) or ():
         rev_id = getattr(revision, "commit_hash", None) or str(id(revision))
@@ -45,6 +54,11 @@ def _repo_blob_bytes(repo_info, *, only = None) -> int:
                 retained.add(key)
                 continue
             unique[key] = int(getattr(f, "size_on_disk", 0) or 0)
+            if freed and path and not os.path.islink(path):
+                with contextlib.suppress(OSError):
+                    links[key] = os.stat(path).st_nlink
+                    names[key] = names.get(key, 0) + 1
+    retained |= {key for key, count in links.items() if count > names[key]}
     return sum(size for key, size in unique.items() if key not in retained)
 
 
@@ -112,7 +126,7 @@ def _variant_bytes(
             )
         )
 
-    return _repo_blob_bytes(repo_info, only = _matches)
+    return _repo_blob_bytes(repo_info, only = _matches, freed = True)
 
 
 def _remaining_main_gguf_variants(
@@ -268,7 +282,7 @@ def _delete_impact_blocking(
         reclaimed += (
             _variant_bytes(repo_info, variant, preferred_path)
             if variant
-            else _repo_blob_bytes(repo_info)
+            else _repo_blob_bytes(repo_info, freed = True)
         )
 
     # Companions are reclaimable only when no runnable checkpoint survives.

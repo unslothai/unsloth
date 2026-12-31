@@ -506,7 +506,7 @@ if arch == "deepseek_v41":
     own_replay._non_reentrant_checkpoint = lambda layer = None: recomputes_counted(pick(layer))
 else:
     trainer.compute_loss = compute_loss
-if compiled:
+if compiled and "cp=" in os.environ.get("UNSLOTH_PARALLEL", ""):
     from torch.profiler import ProfilerActivity, profile
     with profile(activities = [ProfilerActivity.CPU]) as prof:
         trainer.train()
