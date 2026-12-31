@@ -319,11 +319,13 @@ function mathText(node: PasteNode, asShown: boolean): string | null {
       const letters = LETTERS[variant];
       return letters && !asShown && /^[A-Za-z0-9]+$/.test(shown) ? `\\${letters}{${shown}}` : null;
     }
-    if (asShown || !shown.trim()) return shown;
+    const operator = tag !== "MTEXT" && /^\p{L}{2}/u.test(shown);
+    if (asShown) return operator ? null : shown;
+    if (!shown.trim()) return shown;
     if (/[\\^~]/.test(shown)) return null;
     const tex = shown.replace(/[%#&_{}]/g, "\\$&").replaceAll("$", "\\textdollar ").replaceAll("|", tag === "MTEXT" ? "\\textbar{}" : "\\vert{}");
     if (tag === "MTEXT") return `\\text{${tex}}`;
-    return /^\p{L}{2}/u.test(shown) ? `\\operatorname{${tex}}` : tex;
+    return operator ? `\\operatorname{${tex}}` : tex;
   }
   const inner = parts.map((part) => mathText(part, asShown));
   if (inner.includes(null)) return null;

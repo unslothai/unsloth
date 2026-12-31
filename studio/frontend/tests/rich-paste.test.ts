@@ -125,6 +125,7 @@ test("KaTeX words, set braces, dollars and binomials keep their meaning without 
     ["{1,2}", row(mo("{"), el("mn", "1"), mo(","), el("mn", "2"), mo("}"))],
     ["$x^{2}∈\\{1\\}$", row(square(mi("x")), mo("∈"), mo("{"), el("mn", "1"), mo("}"))],
     ["$\\operatorname{sin}x^{2}$", row(mi("sin"), mo("\u2061"), square(mi("x")))],
+    ["$n\\operatorname{log}n$", row(mi("n"), mi("log"), mo("\u2061"), mi("n"))],
     ["$\\text{my\\_var is }x^{2}$", row(el("mtext", "my_var is "), square(mi("x")))],
     ["$\\textdollar 5x^{2}$", row(mi("$"), el("mn", "5"), square(mi("x")))],
     ["$a\\operatorname{mod}x^{2}$", row(mi("a"), mo("mod"), square(mi("x")))],
