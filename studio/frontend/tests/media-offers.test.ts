@@ -307,3 +307,26 @@ test("a model without a build for this PC stays listed as the host decides", () 
   const none = ["hunyuanvideo-community/hunyuanimage-2.1-diffusers", "unsloth/hidream-i1-full"];
   assert.deepEqual(ids(normalizeMediaOffers([row([], none)])), ids(null));
 });
+
+test("the Hub page of a model that no list names offers its builds as well", () => {
+  const on = host(
+    "dense-quant",
+    in8Bits(["full", "gguf"], ["black-forest-labs/flux.2-klein-9b", "unsloth/flux.2-klein-9b", "unsloth/flux.2-klein-9b-gguf"]),
+    row(["fast_fp8", "full"], ["black-forest-labs/flux.2-dev", "unsloth/flux.2-dev"]),
+    row(["gguf", "full"], ["lightricks/ltx-2.3", "unsloth/ltx-2.3-fp8", "unsloth/ltx-2.3-gguf"]),
+    row(["full"], ["ideogram-ai/ideogram-4-nf4"]),
+  );
+  const page = (repoId: string, catalog = IMAGE_CATALOG) =>
+    offersOfPick({ repoId }, catalog, on)?.offers.map((o) => [o.kind, o.repoId, o.loadKind]);
+  for (const id of ["black-forest-labs/FLUX.2-klein-9B", "unsloth/FLUX.2-klein-9B"])
+    assert.deepEqual(page(id), [["full", id, "pipeline"], ["gguf", "unsloth/FLUX.2-klein-9B-GGUF", "gguf"]]);
+  for (const id of ["black-forest-labs/FLUX.2-dev", "unsloth/FLUX.2-dev"])
+    assert.deepEqual(page(id), [["fast_fp8", id, "pipeline"], ["full", id, "pipeline"]]);
+  // The repository the files of a listed model are fetched from.
+  assert.deepEqual(page("unsloth/LTX-2.3-FP8", VIDEO_CATALOG), page("Lightricks/LTX-2.3", VIDEO_CATALOG));
+  // Files that are not 16 bits are not offered as such, and what the server does not offer has no window.
+  assert.equal(page("ideogram-ai/ideogram-4-nf4"), undefined);
+  assert.equal(page("someone/unknown"), undefined);
+  // A pick on the Create pages names its file or its kind: nothing changes there.
+  assert.equal(offersOfPick({ repoId: "black-forest-labs/FLUX.2-dev", kind: "pipeline" }, IMAGE_CATALOG, on), null);
+});

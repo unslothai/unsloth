@@ -95,16 +95,20 @@ class WarmScripts:
         self,
         folder,
         imports = ("unsloth",),
+        most = None,
     ):
-        self.folder, self.imports, self.servers = str(folder), imports, {}
+        self.folder, self.imports, self.most, self.servers = str(folder), imports, most, {}
 
     def start(self, script, args, env, cwd, log):
         key = json.dumps(sorted((k, v) for k, v in env.items() if k not in PER_RUN))
         if key in self.servers and self.servers[key].process.poll() is not None:
             self.servers.pop(key).close()
-        if key not in self.servers:
-            self.servers[key] = _Server(self.imports, env, self.folder)
-        server = self.servers[key]
+        server = self.servers.pop(key, None)
+        if server is None:
+            while self.most and len(self.servers) >= self.most:
+                self.servers.pop(next(iter(self.servers))).close()  # the one used longest ago
+            server = _Server(self.imports, env, self.folder)
+        self.servers[key] = server
         own = {k: env[k] for k in PER_RUN if k in env}
         run = dict(script = str(script), args = list(args), env = own, cwd = str(cwd), log = str(log))
         server.send(**run)
@@ -127,6 +131,9 @@ def _run(run):
     os.chdir(run["cwd"])
     # The import may have changed the rest: unsloth turns UNSLOTH_PARALLEL into its other variables.
     os.environ.update(run["env"])
+    if "torch" in sys.modules:
+        # torch replaces its thread pool at the first use after a fork: two loader threads at once would abort.
+        sys.modules["torch"].set_num_threads(sys.modules["torch"].get_num_threads())
     script = run["script"]
     sys.argv, sys.path[0] = [script, *run["args"]], os.path.dirname(script)
     code = 0

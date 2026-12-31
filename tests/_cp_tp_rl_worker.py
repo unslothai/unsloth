@@ -150,7 +150,8 @@ forwards = [
     os.path.basename(fn.__code__.co_filename) for fn in pp_native._forward_candidates(model)
 ]
 if config_aux is not None:
-    model.config.output_router_logits = True
+    for config in (model.config, model.config.get_text_config()):
+        config.output_router_logits = True
     model.config.router_aux_loss_coef = model.router_aux_loss_coef = config_aux
 if vlm:
     assert type(model).__name__.endswith("ForConditionalGeneration"), type(model)
@@ -161,6 +162,10 @@ if not full:
     where = {} if own_layers else dict(target_modules = targets)
     if vlm:
         where = dict(finetune_vision_layers = False)
+    if run.get("attention_only"):
+        where = where | (
+            dict(finetune_mlp_modules = False) if own_layers else dict(target_modules = targets[:4])
+        )
     model = Loader.get_peft_model(
         model,
         r = 8,
@@ -169,6 +174,9 @@ if not full:
         use_gradient_checkpointing = gc,
         random_state = 0,
     )
+if run.get("save"):  # as the GPU loaders do, before the layout wraps save_pretrained
+    from unsloth.save import patch_saving_functions
+    patch_saving_functions(model)
 if compiled:  # aot_eager stands in for inductor, which needs a GPU
     from unsloth.models import _block_compile
 
@@ -189,7 +197,7 @@ if compiled:  # aot_eager stands in for inductor, which needs a GPU
     finally:
         _block_compile.torch.cuda.is_available = available
         _block_compile.torch.compile = real_compile
-from unsloth.models import tp_native  # noqa: E402
+from unsloth.models import ep_native, tp_native  # noqa: E402
 
 if own_layers:
     tok = transformers.PreTrainedTokenizerFast.from_pretrained(fixture)
@@ -262,7 +270,7 @@ if kind == "sft":
                     "prompt": " ".join(f"w{100 + 7 * k + j}" for j in range(3 + k % 4)),
                     "completion": " " + " ".join(f"w{200 + 5 * k + j}" for j in range(4 + k % 5)),
                 }
-                for k in range(16)
+                for k in [*range(16)] * run.get("repeat", 1)
             ]
         ),
         processing_class = tok,
@@ -420,6 +428,8 @@ class Grab(transformers.TrainerCallback):
                 g = p.grad
                 if hasattr(g, "full_tensor"):  # a shard of a fused layer holds parts of both halves
                     g = tp_native._full(g, p, layouts.get(id(p)))
+                elif hasattr(p, ep_native._EP):
+                    g = ep_native._gather_expert(p, ep_native._mesh(model).get_group(), g)
                 grads[name.replace("module.", "").replace("_orig_mod.", "")] = g.detach().clone()
 
 
@@ -475,9 +485,6 @@ else:
     trainer.train()
 compile_used = compile_counters.since(before)
 if run.get("save"):
-    from unsloth.save import patch_saving_functions
-
-    patch_saving_functions(trainer.model)
     trainer.model.save_pretrained(os.path.join(out, f"adapter_{world}"))
     if dist.is_initialized():
         dist.barrier()
@@ -531,6 +538,8 @@ if run.get("generate_after"):
 is_tp = tp_native.is_tensor_parallel(trainer.model)
 if is_tp:
     state = tp_native.tp_full_state_dict(trainer.model, adapters_only = not full)
+elif ep_native.is_expert_parallel(trainer.model):
+    state = ep_native.ep_full_adapter_state_dict(trainer.model)
 else:
     state = trainer.model.state_dict()
 state = {
@@ -549,9 +558,11 @@ manager = getattr(trainer, "_context_parallel_manager", None)
 torch.save(
     dict(
         losses = [h["loss"] for h in trainer.state.log_history if "loss" in h],
+        norms = [h["grad_norm"] for h in trainer.state.log_history if "grad_norm" in h],
         grads = grads,
         state = state,
         is_tp = is_tp,
+        is_ep = ep_native.is_expert_parallel(trainer.model),
         stage = str(getattr(trainer, "_unsloth_pipeline_parallel", None)),
         four_bit = sum(type(m).__name__ == "Linear4bit" for m in trainer.model.modules()),
         four_bit_experts = sum(

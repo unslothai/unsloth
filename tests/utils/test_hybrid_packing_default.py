@@ -116,7 +116,9 @@ class FakeGatedDeltaNet(torch.nn.Module):
 class FakeHybrid(torch.nn.Module):
     def __init__(self, mixer):
         super().__init__()
-        self.config = SimpleNamespace(layer_types = ["linear_attention", "full_attention"])
+        layers = ["linear_attention", "full_attention"]
+        # PEFT 0.18 reads a config through to_dict.
+        self.config = SimpleNamespace(layer_types = layers, to_dict = lambda: {"layer_types": layers})
         torch.manual_seed(0)
         self.embed = torch.nn.Embedding(32, 8)
         self.linear_attn = mixer

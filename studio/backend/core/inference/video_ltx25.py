@@ -1326,7 +1326,12 @@ def _parkable_components(pipe: Any, device: Any) -> list:
     return out
 
 
-def _park_host_copy(module: Any, tensors: list, pipe: Any) -> Optional[list]:
+def _park_host_copy(
+    module: Any,
+    tensors: list,
+    pipe: Any,
+    name: str = "a companion",
+) -> Optional[list]:
     """Pinned where the host-RAM reserve allows, else pageable; None if it cannot fit."""
     import torch
 
@@ -1355,6 +1360,14 @@ def _park_host_copy(module: Any, tensors: list, pipe: Any) -> Optional[list]:
         available = min(int(available), int(commit))
     reserve = max(_PIN_RESERVE_MIN_BYTES, int((int(total) << 20) * _PIN_RESERVE_FRACTION))
     if (int(available) << 20) - need < reserve:
+        logger.info(
+            "video.ltx25_te: %s (%d MiB) stays on the card for the prompt encode: a copy in RAM must leave %d MiB "
+            "free, and %d MiB are free now",
+            name,
+            need >> 20,
+            reserve >> 20,
+            int(available),
+        )
         return None
     slab = registered_pinned_empty(need)
     views = []
@@ -1468,7 +1481,7 @@ def _park_for_encode(pipe: Any, device: Any, need_mib: int) -> Optional[Callable
             if left <= 0:
                 break
             tensors = _module_tensors(module)
-            hosts = _park_host_copy(module, tensors, pipe)
+            hosts = _park_host_copy(module, tensors, pipe, name)
             if hosts is None:
                 continue
             for (_table, _key, tensor), host in zip(tensors, hosts):

@@ -480,12 +480,6 @@ _warn_bnb_no_rocm_binary() {
 _install_bnb_rocm() {
     _label="$1"
     _venv_py="$2"
-    if ! "$_venv_py" -m pip --version >/dev/null 2>&1; then
-        if ! run_maybe_quiet "$_venv_py" -m ensurepip --upgrade; then
-            run_maybe_quiet uv pip install --python "$_venv_py" pip || \
-                substep "[WARN] could not bootstrap pip; bitsandbytes install will likely fail" "$C_WARN"
-        fi
-    fi
     # A migrated venv keeps a bnb that meets the floor, except bnb's continuous-release_main (rebuilt per commit).
     _bnb_force=""
     if "$_venv_py" -I -c "
@@ -493,11 +487,11 @@ import sys
 from importlib.metadata import distribution
 sys.exit('/releases/download/continuous-release' not in (distribution('bitsandbytes').read_text('direct_url.json') or ''))
 " >/dev/null 2>&1; then
-        _bnb_force="--force-reinstall"
+        _bnb_force="--reinstall-package=bitsandbytes"
     fi
     substep "installing bitsandbytes for AMD ROCm ($_BNB_ROCM_PYPI_FALLBACK)..."
-    run_install_cmd "$_label" "$_venv_py" -m pip install \
-        $_bnb_force --no-cache-dir --no-deps "$_BNB_ROCM_PYPI_FALLBACK"
+    run_install_cmd "$_label" uv pip install --python "$_venv_py" \
+        $_bnb_force --no-deps "$_BNB_ROCM_PYPI_FALLBACK"
     _bnb_pypi_rc=$?
     _warn_bnb_no_rocm_binary
     return $_bnb_pypi_rc
@@ -6304,6 +6298,16 @@ _torch_spec_with_extra() {
 }
 
 _install_torch_default_index() {
+    # ROCm 7 torch has no metadata file on PyTorch's index, and the server often sends uv all 6 GB when it asks for a part:
+    # downloaded twice. --no-deps needs no metadata; the install below keeps this torch, or does it all if this failed.
+    if [ $# -eq 0 ]; then
+        case "${_torch_index_leaf:-}" in
+            rocm*)
+                _pinned_attempt "install PyTorch" uv pip install --python "$_VENV_PY" --no-deps \
+                    "$(_torch_spec_with_extra "$TORCH_CONSTRAINT")" --default-index "$TORCH_INDEX_URL" || true
+                ;;
+        esac
+    fi
     if [ -n "$_PREV_TORCH_PIN" ]; then
         _itdi_base="${_PREV_TORCH_PIN#torch==}"
         _itdi_minor="${_itdi_base#*.}"
@@ -7963,6 +7967,17 @@ for _p in ('torch', 'torchvision', 'torchaudio'):
         print(_p + '==' + version(_p))
     except PackageNotFoundError:
         pass
+# torch for ROCm and XPU brings triton under a name of its own; PyPI's would land over it and setup would swap it back.
+try:
+    import re
+    from importlib.metadata import requires
+    for _r in requires('torch') or ():
+        _n = re.match('[A-Za-z0-9._-]*', _r).group().lower()
+        if 'triton' in _n and _n != 'triton' and version(_n):
+            print('triton; sys_platform == \'never\'')
+            break
+except Exception:
+    pass
 " 2>/dev/null) || _torch_trio_pins=""
     _warn_torch_shadowed "$(printf '%s\n' "$_torch_trio_pins" | sed -n 's/^torch==//p' | head -n 1)"
     case "$_torch_trio_pins" in

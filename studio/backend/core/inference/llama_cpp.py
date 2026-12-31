@@ -10813,10 +10813,13 @@ def _lib_dir_matches(lib_dir: Path, globs: Iterable[str], marker: "re.Pattern[by
     return False
 
 
+@functools.lru_cache(maxsize = 1024)
+def _env_name_mark(name: str) -> "re.Pattern[bytes]":
+    return re.compile(re.escape(name.encode()) + b"\0")
+
+
 def _lib_reads_env(lib_dir: Optional[Path], globs: Iterable[str], name: str) -> bool:
-    return lib_dir is not None and _lib_dir_matches(
-        lib_dir, globs, re.compile(re.escape(name.encode()) + b"\0")
-    )
+    return lib_dir is not None and _lib_dir_matches(lib_dir, globs, _env_name_mark(name))
 
 
 # nvcc stamps every fatbin it builds with this line.
@@ -12179,6 +12182,21 @@ def _auto_dflash_spill_predicted(device_bytes: int, free_mib: Iterable[int]) -> 
         device_bytes * _AUTO_DFLASH_SPILL_MARGIN > free
         and device_bytes <= free * _AUTO_DFLASH_MAX_SPILL_RATIO
     )
+
+
+def _nextn_bytes_in_file(path: str, first: int, experts_only: bool) -> int:
+    from core.inference.offload_layout import _BLOCK_RE, _MOE_EXPERT_RE
+
+    def in_head(name: str) -> bool:
+        match = _BLOCK_RE.match(name)
+        return (
+            bool(match)
+            and int(match.group(1)) >= first
+            and (not experts_only or bool(_MOE_EXPERT_RE.match(match.group(2))))
+        )
+
+    sizes = LlamaCppBackend._gguf_scan_tensor_bytes(path, also = in_head)[1]
+    return sum(size for name, size in sizes.items() if in_head(name))
 
 
 def _dflash_block_size(path: Optional[str]) -> Optional[int]:
@@ -19482,6 +19500,38 @@ def _nemochonk_prompt_groups(cmd: Sequence[str], env: Mapping[str, str]) -> bool
     return _nemochonk_measured_host(cmd, env) and _uneven_prompt_batch(cmd, env)
 
 
+# Pieces of 8192 tokens: the experts outside the cache are uploaded once per piece, today once per 4096.
+_NEMOCHONK_ONE_PASS_SETS = (
+    ("LLAMA_SERVER_CKPT_INCALL", "1"),
+    ("LLAMA_MOE_PROMPT_LEND", "1"),
+    ("LLAMA_MOE_PROMPT_BY_MEMBER", "1"),
+    (_LM_BATCH_ENV, "8192"),
+    ("LLAMA_BATCH_CUTS_BALANCE", "0"),
+    ("LLAMA_MOE_PROMPT_LEND_FLOOR_MIB", "576"),
+)
+
+
+def _nemochonk_one_pass_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """The measured 24 GB launch: MTP, micro-batches of 1024, experts loaded into RAM."""
+    model = _model_file_name(_last_flag_value(cmd, frozenset({"-m", "--model"})))
+    return (
+        "ud-q4_k_xl" in model
+        and _argv_loads_pinned(cmd, env)
+        and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == "1024"
+        and _last_flag_value(cmd, frozenset(_BATCH_FLAGS)) in (None, "2048")
+        and fit_is_effectively_on(cmd, env)
+        # Only this reserve was measured with the larger groups; a typed target can be smaller.
+        and (fit_target_margin_in(cmd, env) or 0) >= _NEMOCHONK_CARD24_FIT_TARGET_MIB
+        and _lends_kv(env)
+        and _argv_moe_cache_auto(cmd)
+        and _extra_args_requests_mtp(cmd, env)
+        and _moe_switch(_MOE_GROUPS_ENV) != "off"
+        and not any(
+            k in env for k in ("LLAMA_ARG_BATCH", *(k for k, _ in _NEMOCHONK_ONE_PASS_SETS))
+        )
+    )
+
+
 def _nemochonk_draft_head_plan(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return (
         _nemochonk_measured_host(cmd, env)
@@ -22624,6 +22674,20 @@ _PIN_OPT_INS = (
         when = _nemochonk_prompt_groups,
         free_mib = _NEMOCHONK_PROMPT_GROUPS_FREE_MIB,
         sets = ((_LM_BATCH_ENV, "8192"),),
+    ),
+    # llama.cpp#896; shorter prompts keep today's path.
+    _PinOptIn(
+        "LLAMA_PROMPT_ONE_PASS_MIN",
+        "UNSLOTH_MOE_PROMPT_ONE_PASS",
+        _LLAMA_LIB_GLOBS,
+        _NEMOCHONK_ARCHS,
+        when = _nemochonk_one_pass_prompts,
+        host = lambda: _x86_64_linux() and not _is_wsl(),
+        value = "12000",
+        free_mib = _KV_LEND_FREE_MIB_24,
+        sets = _NEMOCHONK_ONE_PASS_SETS,
+        markers = (b"LLAMA_MOE_PROMPT_BY_MEMBER", b"LLAMA_BATCH_CUTS_BALANCE"),
+        cuda_sms = frozenset({86}),
     ),
     # Behind the lending rows: without lending and its reserve, a context-filling prompt left 134 MiB free.
     _PinOptIn(
@@ -31446,7 +31510,7 @@ class LlamaCppBackend:
         experts_only: bool = False,
     ) -> int:
         """Embedded NextN/MTP bytes llama.cpp skips without --spec-type draft-mtp; 0 when unknown."""
-        from core.inference.offload_layout import _BLOCK_RE, _MOE_EXPERT_RE
+        from utils.models.gguf_metadata import _cached
 
         nextn = int(getattr(self, "_nextn_predict_layers", None) or 0)
         n_blocks = int(getattr(self, "_n_layers", None) or 0)
@@ -31465,22 +31529,10 @@ class LlamaCppBackend:
                 build = None
             if build is not None and build < min_build:
                 return 0
-        first = n_blocks - nextn
-
-        def in_head(name: str) -> bool:
-            match = _BLOCK_RE.match(name)
-            return (
-                bool(match)
-                and int(match.group(1)) >= first
-                and (not experts_only or bool(_MOE_EXPERT_RE.match(match.group(2))))
-            )
-
         try:
             return sum(
-                size
+                _cached(_nextn_bytes_in_file, p, n_blocks - nextn, experts_only)
                 for p in self._gguf_files_read(model_path)
-                for name, size in self._gguf_scan_tensor_bytes(p, also = in_head)[1].items()
-                if in_head(name)
             )
         except Exception as e:
             logger.debug("NextN block scan failed for %s (%s)", model_path, e)
@@ -51075,6 +51127,18 @@ class LlamaCppBackend:
         )
         if nemochonk:
             floor = _NEMOCHONK_CARD24_GROW_FLOOR_MIB
+            if margin is None and not self._typed_fit_target_stays(cmd, _env):
+                # Asked again with the target this launch gets: the larger groups need that reserve.
+                _pin_opt_in_env(
+                    nemochonk,
+                    _env,
+                    rows = tuple(r for r in rows if r.when is _nemochonk_one_pass_prompts),
+                    architecture = _arch,
+                    backend = _pin_backend,
+                    n_gpus = None if child_gpu_physical_ids is None else len(child_gpu_physical_ids),
+                    gpu_free_mib = self._card_class_free_mib(),
+                    cuda_sm = _pin_cuda_sm,
+                )
         small_card = not floor and _qwen4_small_card_room(
             cmd, _env, _arch, getattr(self, "_detected_gpu_total_mib", None)
         )
