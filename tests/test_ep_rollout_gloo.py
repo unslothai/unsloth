@@ -417,10 +417,10 @@ def test_the_experts_are_counted_by_their_whole_size(monkeypatch):
     monkeypatch.setattr(
         tp_replica,
         "_keep",
-        lambda first, rollout: found.append(sum(p.numel() for p, _ in rollout.whole.values())),
+        lambda first, rollout: found.append(rollout.held),
     )
     block, out, device = torch.nn.Module(), torch.zeros(2, 5), torch.device("cpu")
     monkeypatch.setattr(_decode_graphs, "rl_generating", lambda: False)
     assert ep_rollout._keeps(block, items, [], swaps, out, device) is None and not found
     monkeypatch.setattr(_decode_graphs, "rl_generating", lambda: True)
-    assert ep_rollout._keeps(block, items, [], swaps, out, device) is None and found == [16]
+    assert ep_rollout._keeps(block, items, [], swaps, out, device) is None and found == [64]

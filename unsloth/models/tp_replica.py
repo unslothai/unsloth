@@ -368,6 +368,7 @@ class _Replica:
         self.streamed = None
         self.split_over_dp = None  # native FSDP2: what splits the shards over dp again
         self.rollout = False  # generates for an RL trainer
+        self.held = None  # bytes of `whole` where the sharded parameters do not tell them
         self.size = None  # (rows, tokens) of the largest batch it generated
         self.whole = {}  # id: (sharded parameter, the whole one)
         self.frozen = []  # those a later rollout may take as they are
@@ -450,7 +451,9 @@ def _keeps_whole(replica, growth):
         return False
     total = torch.cuda.mem_get_info(device)[1]
     room = usable_cuda_bytes(device) + torch.cuda.memory_allocated(device)
-    held = sum(_bytes(param) for param, _ in replica.whole.values())
+    held = replica.held
+    if held is None:
+        held = sum(_bytes(param) for param, _ in replica.whole.values())
     peak = growth * torch.cuda.max_memory_allocated(device)
     return room - peak >= held + max(2 << 30, total // 10)
 

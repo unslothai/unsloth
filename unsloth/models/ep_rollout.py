@@ -149,7 +149,8 @@ def _keeps(first, items, fresh, swaps, out, device):
         device = device,
         size = tuple(rows.shape[:2]),
         frozen = [param for param, _ in items if id(param) not in ids],
-        whole = {key: (new, new) for key, new in news.items()},  # counted by their whole size
+        whole = news,
+        held = sum(ep_export._local_bytes(new) for new in news.values()),
     )
     if len(news) != len(items) or not tp_replica._keep(first, rollout):
         return None
