@@ -342,7 +342,9 @@ def test_a_saved_tokenizer_keeps_the_modelfile_of_its_session(tmp_path, train, l
     session = create_ollama_modelfile(getattr(tokenizer, "tokenizer", tokenizer), name, "x.gguf")
     tokenizer.save_pretrained(tmp_path)
     loaded = type(tokenizer).from_pretrained(tmp_path)
-    loaded = getattr(loaded, "tokenizer", loaded)
+    if vision:
+        assert create_ollama_modelfile(loaded, name, "x.gguf") == session
+        loaded = loaded.tokenizer
 
     assert line in session
     assert create_ollama_modelfile(loaded, name, "x.gguf") == session
@@ -355,7 +357,9 @@ def test_a_saved_tokenizer_keeps_the_modelfile_of_its_session(tmp_path, train, l
 def test_a_template_picked_after_a_reload_replaces_the_saved_one(tmp_path):
     name = "unsloth/llama-3-8b-Instruct"
     _custom(_tokenizer(name)).save_pretrained(tmp_path)
-    tokenizer = get_chat_template(AutoTokenizer.from_pretrained(tmp_path), chat_template = "vicuna")
+    tokenizer = AutoTokenizer.from_pretrained(tmp_path)
+    assert "### Instruction:" in create_ollama_modelfile(tokenizer, name, "x.gguf")
+    tokenizer = get_chat_template(tokenizer, chat_template = "vicuna")
     assert "unsloth_ollama" not in tokenizer.init_kwargs
     tokenizer.save_pretrained(tmp_path)
 
@@ -364,16 +368,34 @@ def test_a_template_picked_after_a_reload_replaces_the_saved_one(tmp_path):
     assert "USER: {{ .Prompt }}" in modelfile
 
 
+def test_custom_format_keeps_inline_quotes_after_reload(tmp_path):
+    name = "unsloth/llama-3-8b-Instruct"
+    tokenizer = _tokenizer(name)
+    apply_chat_template(
+        CONVERSATIONS,
+        tokenizer = tokenizer,
+        chat_template = "{SYSTEM}\n" + ALPACA,
+        default_system_message = 'Use """ for strings.',
+    )
+    session = create_ollama_modelfile(tokenizer, name, "x.gguf")
+    assert 'SYSTEM """Use """ for strings."""' in session
+    tokenizer.save_pretrained(tmp_path)
+    assert (
+        create_ollama_modelfile(AutoTokenizer.from_pretrained(tmp_path), name, "x.gguf") == session
+    )
+
+
 @pytest.mark.parametrize(
     "added",
     ["\nADAPTER /tmp/other", "\nfrom /tmp/other", '\nPARAMETER stop """\nADAPTER /x\n"""', 7],
 )
-def test_a_saved_modelfile_cannot_name_other_weights(added):
+def test_a_saved_modelfile_cannot_name_other_weights(tmp_path, added):
     name = "unsloth/llama-3-8b-Instruct"
-    tokenizer = _custom(_tokenizer(name))
+    _custom(_tokenizer(name)).save_pretrained(tmp_path)
+    tokenizer = AutoTokenizer.from_pretrained(tmp_path)
+    assert "### Instruction:" in create_ollama_modelfile(tokenizer, name, "x.gguf")
     kept = tokenizer.init_kwargs["unsloth_ollama"]
     kept["modelfile"] = added if added == 7 else kept["modelfile"] + added
-    del tokenizer._ollama_modelfile
 
     modelfile = create_ollama_modelfile(tokenizer, name, "x.gguf")
 

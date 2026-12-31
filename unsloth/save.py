@@ -4516,9 +4516,10 @@ def create_ollama_modelfile(tokenizer, base_model_name, model_location):
         if isinstance(getattr(tokenizer, "chat_template", None), str):
             from .chat_templates import _choose_ollama_modelfile, _saved_ollama_format
 
-            saved, saved_message = _saved_ollama_format(tokenizer)
+            saved = None
+            if not ollama_modelfile and system_message is None:
+                saved, system_message = _saved_ollama_format(tokenizer)
             mapped = saved or _choose_ollama_modelfile(tokenizer, mapped)
-            system_message = system_message if saved_message is None else saved_message
         ollama_modelfile = mapped or ollama_modelfile
     if not ollama_modelfile:
         print(
@@ -4545,6 +4546,8 @@ def create_ollama_modelfile(tokenizer, base_model_name, model_location):
     )
 
     if "__EOS_TOKEN__" in modelfile:
+        if not hasattr(tokenizer, "eos_token"):
+            tokenizer = tokenizer.tokenizer
         modelfile = modelfile.format(
             __FILE_LOCATION__ = model_location,
             __EOS_TOKEN__ = tokenizer.eos_token,

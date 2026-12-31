@@ -2192,17 +2192,21 @@ def _sha256(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-# The file of a downloaded tokenizer may not name other weights or adapters.
+# Only restore the directives construct_chat_template emits. Ollama closes quotes at line end.
+_OLLAMA_QUOTED = r'"""(?:(?!"""\s*[\r\n]).)*"""'
 _OLLAMA_FORMAT_RE = re.compile(
-    r'FROM \{__FILE_LOCATION__\}\s+'
-    r'(?:(?:TEMPLATE|SYSTEM) """(?:(?!""").)*"""\s*|PARAMETER (?:(?!""")[^\n])*(?:\n\s*|\Z))*',
+    r'FROM \{__FILE_LOCATION__\}\n\nTEMPLATE ' + _OLLAMA_QUOTED +
+    r'\n\n(?:PARAMETER stop "(?!")[^\r\n]*"\n)*'
+    r'PARAMETER temperature 1\.5\nPARAMETER min_p 0\.1'
+    r'(?:\nSYSTEM ' + _OLLAMA_QUOTED + r')?',
     flags = re.DOTALL,
 )
 
 
 def _save_ollama_format(tokenizer):
-    """Let tokenizer_config.json carry what a reload cannot tell from the chat template."""
-    init_kwargs = getattr(getattr(tokenizer, "tokenizer", tokenizer), "init_kwargs", None)
+    if isinstance(tokenizer, ProcessorMixin):
+        tokenizer = tokenizer.tokenizer
+    init_kwargs = getattr(tokenizer, "init_kwargs", None)
     if not isinstance(init_kwargs, dict):
         return
     init_kwargs.pop("unsloth_ollama", None)
@@ -2217,13 +2221,18 @@ def _save_ollama_format(tokenizer):
 
 
 def _saved_ollama_format(tokenizer):
-    saved = (getattr(tokenizer, "init_kwargs", None) or {}).get("unsloth_ollama")
+    inner = tokenizer.tokenizer if isinstance(tokenizer, ProcessorMixin) else tokenizer
+    saved = (getattr(inner, "init_kwargs", None) or {}).get("unsloth_ollama")
     if not isinstance(saved, dict) or saved.get("chat_template_sha256") != _sha256(tokenizer.chat_template):
         return None, None
     modelfile, system_message = saved.get("modelfile"), saved.get("system_message")
-    if not isinstance(modelfile, str) or not _OLLAMA_FORMAT_RE.fullmatch(modelfile.strip()):
-        modelfile = None
-    return modelfile, (system_message if isinstance(system_message, str) else None)
+    if modelfile is not None:
+        if modelfile == gemma4_empty_thought_ollama or (
+            isinstance(modelfile, str) and _OLLAMA_FORMAT_RE.fullmatch(modelfile)
+        ):
+            return modelfile, None
+        return None, None
+    return None, system_message if isinstance(system_message, str) else None
 
 
 def _escape_jinja_literal(text):
