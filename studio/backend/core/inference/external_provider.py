@@ -52,6 +52,7 @@ from core.inference.providers import is_server_builtin_call
 from core.inference import usage_cap
 from utils.current_date_prompt_settings import date_as_own_turns, leading_date_turn
 from core.inference.steady_http import SteadyAsyncClient, transport_error_text
+from utils.reasoning_levels import closest_effort
 from utils.first_token_timeout import (
     finish_first_token_wait,
     socket_timeout,
@@ -63,6 +64,7 @@ from core.inference.openai_realtime_speech import (
     uses_openai_realtime_speech,
 )
 from models.providers import (
+    custom_effort_levels,
     normalize_provider_extra_headers,
     normalize_provider_reasoning_config,
     render_provider_extra_headers,
@@ -1967,14 +1969,18 @@ def custom_reasoning_fields(
     if not config or not config["enabled"]:
         return {}
     off = enable_thinking is False or reasoning_effort == "none"
+    own = custom_effort_levels(config)
     # Explicit off must still reach the server when a previous model left a wider effort level.
     if (
         not off
+        and not own
         and reasoning_effort is not None
         and reasoning_effort not in {"low", "medium", "high", *published_efforts}
     ):
         return {}
     effort = "none" if off else (reasoning_effort or "medium")
+    if own and not off:
+        effort = own[closest_effort(effort, own)]
     style = config["style"]
     if style == "reasoning_effort":
         return {"reasoning_effort": effort}
@@ -8563,6 +8569,7 @@ class ExternalProviderClient:
             not config
             or not config["enabled"]
             or config["style"] not in ("reasoning_effort", "reasoning")
+            or config.get("effort_levels")
             or enable_thinking is False
             or reasoning_effort not in ("minimal", "xhigh", "max")
         ):
