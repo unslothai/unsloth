@@ -48,6 +48,17 @@ def _own_image_path(path, account):
     return path
 
 
+@contextlib.contextmanager
+def _picture_source(name, account, pictures):
+    """What to open for a picture's name; ``pictures`` are those beside the dataset, or None."""
+    own = pictures.open(name) if pictures is not None else None
+    if own is None:
+        yield _own_image_path(name, account)
+        return
+    with own:
+        yield own
+
+
 def _normalize_role_alias(role) -> str:
     if role is None:
         return ""
@@ -678,7 +689,11 @@ def _decode_threads():
     return min(8, _usable_cpus(), _cpu_quota_cpus() or 8)
 
 
-def _decoded_bytes(cell, account):
+def _decoded_bytes(
+    cell,
+    account,
+    pictures = None,
+):
     """From the headers alone; 0 if one cannot be read, so that the usual path reports it."""
     from io import BytesIO
     from PIL import Image
@@ -688,15 +703,25 @@ def _decoded_bytes(cell, account):
         if isinstance(value, dict):
             value = value.get("bytes") or value.get("path")
         try:
-            source = _own_image_path(value, account) if isinstance(value, str) else BytesIO(value)
-            with Image.open(source) as image:
+            source = (
+                _picture_source(value, account, pictures)
+                if isinstance(value, str)
+                else contextlib.nullcontext(BytesIO(value))
+            )
+            with source as opened, Image.open(opened) as image:
                 total += image.width * image.height * 4
         except Exception:  # noqa: BLE001
             return 0
     return total
 
 
-def _read_ahead(dataset, first_image, keeper, account):
+def _read_ahead(
+    dataset,
+    first_image,
+    keeper,
+    account,
+    pictures = None,
+):
     """The same rows and errors as iterating, but embedded pictures are decoded on several threads."""
     from datasets import Dataset
     from datasets import Image as ImageFeature
@@ -716,12 +741,12 @@ def _read_ahead(dataset, first_image, keeper, account):
         feature = feature[0] if isinstance(feature, list) else getattr(feature, "feature", feature)
         return isinstance(feature, ImageFeature)
 
-    pictures = [name for name, feature in dataset.features.items() if _is_picture(feature)]
-    stored = dataset.select_columns(pictures).with_format("arrow")
+    columns = [name for name, feature in dataset.features.items() if _is_picture(feature)]
+    stored = dataset.select_columns(columns).with_format("arrow")
 
     def _size(index):
         cells = [column[0].as_py() for column in stored[index].columns]
-        return sum(_decoded_bytes(cell, account) for cell in cells)
+        return sum(_decoded_bytes(cell, account, pictures) for cell in cells)
 
     def _rows():
         task = lambda index: functools.partial(dataset.__getitem__, index)
@@ -849,6 +874,7 @@ def convert_to_vlm_format(
     dataset_revision = None,
     seed = 3407,
     system_column = None,
+    pictures = None,
 ):
     """Returns a list, not a Dataset, so PIL Images are preserved."""
     from utils.account_context import current_account
@@ -907,7 +933,8 @@ def convert_to_vlm_format(
                 return _fetch_row_image(image_data)
             if _image_lookup is not None and image_data in _image_lookup:
                 return _fetch_repo_image(image_data)
-            return open_training_picture(_own_image_path(image_data, account))
+            with _picture_source(image_data, account, pictures) as source:
+                return open_training_picture(source)
         if image_data is None:
             raise ValueError("Row has no image")
         return image_data
@@ -998,7 +1025,12 @@ def convert_to_vlm_format(
         raise ValueError(f"Column '{text_column}' holds lists of records, not text")
 
     _image_lookup = _repo_image_lookup(
-        dataset, image_column, first_image, dataset_name, dataset_revision, _notify
+        dataset,
+        image_column,
+        first_image,
+        dataset_name if pictures is None else None,
+        dataset_revision,
+        _notify,
     )
 
     PROBE_SIZE = 200
@@ -1141,7 +1173,7 @@ def convert_to_vlm_format(
             _notify(progress_msg)
     else:
         pbar = tqdm(
-            _read_ahead(dataset, first_image, converted_list, account),
+            _read_ahead(dataset, first_image, converted_list, account, pictures),
             total = total,
             desc = "Converting VLM samples",
             unit = "sample",
@@ -1183,7 +1215,7 @@ def convert_to_vlm_format(
                 _record,
                 num_workers,
                 keeper,
-                lambda row: _decoded_bytes(row[1][image_column], account),
+                lambda row: _decoded_bytes(row[1][image_column], account, pictures),
             )
         finally:
             pbar.close()
@@ -1692,6 +1724,7 @@ def convert_sharegpt_with_images_to_vlm_format(
     dataset_revision = None,
     system_column = None,
     tokenizer = None,
+    pictures = None,
 ):
     from tqdm import tqdm
     from utils.account_context import current_account
@@ -1725,7 +1758,12 @@ def convert_sharegpt_with_images_to_vlm_format(
             break
 
     _image_lookup = _repo_image_lookup(
-        dataset, image_column, first_image, dataset_name, dataset_revision, _notify
+        dataset,
+        image_column,
+        first_image,
+        dataset_name if pictures is None else None,
+        dataset_revision,
+        _notify,
     )
 
     _repo_files = {}  # name -> downloaded file, so that reading a picture again asks no server
@@ -1752,13 +1790,15 @@ def convert_sharegpt_with_images_to_vlm_format(
                 _repo_files[image_data] = local_path
                 return open_training_picture(local_path)
             else:
-                return open_training_picture(_own_image_path(image_data, account))
+                with _picture_source(image_data, account, pictures) as source:
+                    return open_training_picture(source)
         if isinstance(image_data, dict) and ("bytes" in image_data or "path" in image_data):
             if image_data.get("bytes"):
                 from io import BytesIO
                 return open_training_picture(BytesIO(image_data["bytes"]))
             if image_data.get("path"):
-                return open_training_picture(_own_image_path(image_data["path"], account))
+                with _picture_source(image_data["path"], account, pictures) as source:
+                    return open_training_picture(source)
         raise ValueError(f"Cannot resolve image: {type(image_data)}")
 
     _reader = cell_reader(dataset, image_column, _resolve_image)
@@ -1866,7 +1906,7 @@ def convert_sharegpt_with_images_to_vlm_format(
         num_workers, keeper = _decode_threads(), converted_list
 
     pbar = tqdm(
-        _read_ahead(dataset, first_image, converted_list, account),
+        _read_ahead(dataset, first_image, converted_list, account, pictures),
         total = total,
         desc = "Converting ShareGPT+image",
         unit = "sample",
@@ -1879,7 +1919,7 @@ def convert_sharegpt_with_images_to_vlm_format(
             _record,
             num_workers,
             keeper,
-            lambda row: _decoded_bytes(row[1][image_column], account),
+            lambda row: _decoded_bytes(row[1][image_column], account, pictures),
         )
     finally:
         pbar.close()
@@ -1907,7 +1947,11 @@ def convert_sharegpt_with_images_to_vlm_format(
     return converted_list.finish()
 
 
-def convert_llava_to_vlm_format(dataset, system_column = None):
+def convert_llava_to_vlm_format(
+    dataset,
+    system_column = None,
+    pictures = None,
+):
     """Llava {'type': 'image', 'index': N} blocks plus an images list become inline PIL images."""
     from PIL import Image
     from utils.account_context import current_account
@@ -1924,7 +1968,8 @@ def convert_llava_to_vlm_format(dataset, system_column = None):
 
     def _own_picture(image):
         if isinstance(image, str):
-            return open_training_picture(_own_image_path(image, account))
+            with _picture_source(image, account, pictures) as source:
+                return open_training_picture(source)
         return image
 
     def _convert_single_sample(sample, index = None):
@@ -2011,14 +2056,14 @@ def convert_llava_to_vlm_format(dataset, system_column = None):
         (image for row in dataset for image in row.get("images") or () if image is not None), None
     )
     _settle_in_order(
-        enumerate(_read_ahead(dataset, first_image, keeper, account)),
+        enumerate(_read_ahead(dataset, first_image, keeper, account, pictures)),
         lambda row: functools.partial(_convert_single_sample, row[1], row[0]),
         lambda row, future: keeper.add(
             _convert_single_sample(row[1], row[0]) if future is None else future.result()
         ),
         _decode_threads() if isinstance(first_image, str) else 1,
         keeper,
-        lambda row: _decoded_bytes(row[1].get("images"), account),
+        lambda row: _decoded_bytes(row[1].get("images"), account, pictures),
     )
     logger.info(f"✅ Converted {len(keeper)} samples")
     return keeper.finish()

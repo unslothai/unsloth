@@ -1,77 +1,81 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pictures that lie beside their rows, as in a Data Recipes run and its download: images/photo/one.png."""
+"""Pictures that lie beside their rows, as in a Data Recipes run and its download: images/photo/one.png.
 
+The rows keep these names, so no folder of this computer gets into the training text or an export."""
+
+import os
+import stat
 from pathlib import Path
 
 _FOLDER = "images"
 
 
-def _holds_text(feature) -> bool:
-    if isinstance(feature, list):
-        feature = feature[0]
-    feature = getattr(feature, "feature", feature)
-    return getattr(feature, "dtype", None) in ("string", "large_string")
+class OwnPictures:
+    def __init__(self, folder: Path, is_run: bool):
+        from utils.account_context import current_account
+        self.root, self.is_run, self.account = os.path.realpath(folder), is_run, current_account()
+
+    def open(self, name):
+        """The opened picture, or None for a name that is opened as in any other dataset."""
+        parts = name.replace("\\", "/").split("/") if isinstance(name, str) else []
+        if parts[:1] != [_FOLDER]:
+            return None
+        target = os.path.realpath(os.path.join(self.root, os.sep.join(parts)))
+        try:
+            if ".." in parts or not Path(target).is_relative_to(Path(self.root, _FOLDER)):
+                raise PermissionError(f"The picture '{name}' is outside the folder of its dataset.")
+            return self._open_inside(target, name)
+        except OSError:
+            # Rows that no recipe wrote may name a picture in the folder Studio was started from.
+            if not self.is_run and os.path.exists(name):
+                return None
+            raise
+
+    def _open_inside(self, target: str, name: str):
+        from utils.account_context import run_as
+        from utils.security.dataset_media import require_readable_media
+
+        run_as(self.account, require_readable_media, target)
+        try:
+            file = os.fdopen(_open_unlinked(self.root, target), "rb")
+        except OSError as exc:
+            # Without the full path: this text can reach the browser and the logs.
+            raise type(exc)(exc.errno, os.strerror(exc.errno or 0), name) from None
+        now, there = os.fstat(file.fileno()), os.path.realpath(target)
+        if there != target or not stat.S_ISREG(now.st_mode):
+            file.close()
+            raise PermissionError(
+                f"The picture '{name}' is not a file in the folder of its dataset."
+            )
+        return file
 
 
-def _is_own_name(name) -> bool:
-    return isinstance(name, str) and name.replace("\\", "/").startswith(f"{_FOLDER}/")
+def _open_unlinked(root: str, target: str) -> int:
+    """No step may be a link: ``target`` is resolved, so one that is there now was put there since."""
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    if os.open not in os.supports_dir_fd:
+        return os.open(target, flags)
+    folder = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        *folders, file = os.path.relpath(target, root).split(os.sep)
+        for step in folders:
+            inner = os.open(step, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd = folder)
+            os.close(folder)
+            folder = inner
+        return os.open(file, flags | os.O_NOFOLLOW, dir_fd = folder)
+    finally:
+        os.close(folder)
 
 
-def _run_folder(files):
-    """The folder that holds images/ for these data files, None without one."""
-    folders = {Path(file).absolute().parent for file in files}
+def own_pictures(files):
+    """The pictures beside ``files``, the data files of one dataset; None without an images folder there."""
+    folders = {Path(file).absolute().parent for file in files or ()}
     if len(folders) != 1:
         return None
     folder = folders.pop()
-    if folder.name == "parquet-files":
+    is_run = folder.name == "parquet-files"
+    if is_run:
         folder = folder.parent
-    return folder.resolve() if (folder / _FOLDER).is_dir() else None
-
-
-def _picture_columns(texts) -> list:
-    """Every row counts: the first ones may have no picture."""
-    import pyarrow as pa
-    import pyarrow.compute as pc
-
-    found = set()
-    for table in texts.with_format("arrow").iter(batch_size = 10_000):
-        for column in set(table.column_names) - found:
-            names = table[column]
-            if not (pa.types.is_string(names.type) or pa.types.is_large_string(names.type)):
-                names = pc.list_flatten(names)
-            if pc.any(pc.match_substring_regex(names, rf"^{_FOLDER}[/\\\\]")).as_py():
-                found.add(column)
-    return [column for column in texts.column_names if column in found]
-
-
-def with_own_pictures(dataset, files):
-    """``dataset`` with full paths for the pictures beside ``files``, its data files; never outside that folder."""
-    run = _run_folder(files) if files else None
-    if run is None:
-        return dataset
-    texts = [name for name, feature in dataset.features.items() if _holds_text(feature)]
-    columns = _picture_columns(dataset.select_columns(texts)) if texts else []
-    if not columns:
-        return dataset
-    pictures = (run / _FOLDER).resolve()
-
-    def full(name):
-        if not _is_own_name(name):
-            return name
-        path = (run / name.replace("\\", "/")).resolve()
-        if not (pictures.is_relative_to(run) and path.is_relative_to(pictures)):
-            raise ValueError(f"The picture '{name}' is outside the folder of its dataset.")
-        return str(path)
-
-    def rows(batch):
-        return {
-            column: [
-                [full(name) for name in cell] if isinstance(cell, list) else full(cell)
-                for cell in batch[column]
-            ]
-            for column in columns
-        }
-
-    return dataset.map(rows, batched = True, features = dataset.features)
+    return OwnPictures(folder, is_run) if (folder / _FOLDER).is_dir() else None

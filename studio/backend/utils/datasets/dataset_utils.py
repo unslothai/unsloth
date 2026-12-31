@@ -892,6 +892,7 @@ def format_and_template_dataset(
     vlm_fallback_instruction = None,
     prefer_native_alpaca = False,
     seed = 3407,
+    pictures = None,
 ):
     """Non-None custom_prompt_template is rejected: Studio cannot persist a matching inference template."""
     from .tokenizer_fingerprint import install_tokenizer_fingerprint
@@ -1055,6 +1056,7 @@ def format_and_template_dataset(
                         dataset_revision = dataset_revision,
                         seed = seed,
                         system_column = system_col,
+                        pictures = pictures,
                     )
                     require_own_message_images(dataset)
                     warnings.append(
@@ -1112,12 +1114,14 @@ def format_and_template_dataset(
                     "errors": errors,
                 }
 
-        vlm_structure = vlm_structure or detect_vlm_dataset_structure(dataset)
+        vlm_structure = vlm_structure or detect_vlm_dataset_structure(dataset, pictures)
         instruction = None
 
         if vlm_structure["format"] == "vlm_messages_llava":
             try:
-                dataset = convert_llava_to_vlm_format(dataset, system_column = system_col)
+                dataset = convert_llava_to_vlm_format(
+                    dataset, system_column = system_col, pictures = pictures
+                )
                 warnings.append(
                     "Converted from Llava format (image indices) to standard VLM format"
                 )
@@ -1149,6 +1153,7 @@ def format_and_template_dataset(
                     dataset_revision = dataset_revision,
                     system_column = system_col,
                     tokenizer = tokenizer,
+                    pictures = pictures,
                 )
                 warnings.append("Converted from ShareGPT+image format to standard VLM format")
             except Exception as e:
@@ -1305,6 +1310,7 @@ def format_and_template_dataset(
                     dataset_revision = dataset_revision,
                     seed = seed,
                     system_column = system_col,
+                    pictures = pictures,
                 )
 
                 if vlm_instruction:

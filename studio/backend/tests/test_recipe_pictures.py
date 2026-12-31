@@ -4,136 +4,321 @@
 """A Data Recipes run names its pictures relative to its own folder: images/photo/one.png."""
 
 import ast
+import base64
 import inspect
+import io
 import json
+import os
 import shutil
 import textwrap
+import zipfile
 
 import pytest
-from datasets import Dataset, load_dataset
+from datasets import Dataset
 from PIL import Image
 
-from utils.datasets.own_pictures import with_own_pictures
+from utils.datasets import own_pictures as own_module
+from utils.datasets.dataset_utils import format_and_template_dataset
+from utils.datasets.own_pictures import own_pictures
 
 _COLORS = {"lamp": (255, 0, 0), "mug": (0, 0, 255)}
+_GREEN = (0, 255, 0)
+_MAPPING = {"photo": "image", "subject": "text"}
+
+
+def _paint(path, color):
+    path.parent.mkdir(parents = True, exist_ok = True)
+    Image.new("RGB", (32, 32), color).save(path)
+    return path
+
+
+def _link(path, target):
+    try:
+        path.symlink_to(target, target_is_directory = target.is_dir())
+    except OSError as exc:
+        pytest.skip(f"this account may not create links: {exc}")
+
+
+@pytest.fixture(autouse = True)
+def _no_helper_model(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_HELPER_MODEL_DISABLE", "1")
 
 
 @pytest.fixture
-def run(tmp_path):
+def run(tmp_path, monkeypatch):
+    start = tmp_path / "started_here"
+    start.mkdir()
+    monkeypatch.chdir(start)
     folder = tmp_path / "recipe_photos"
-    (folder / "images" / "photo").mkdir(parents = True)
-    (folder / "parquet-files").mkdir()
     for name, color in _COLORS.items():
-        Image.new("RGB", (32, 32), color).save(folder / "images" / "photo" / f"{name}.png")
-    rows = [{"subject": name, "photo": [f"images/photo/{name}.png"]} for name in _COLORS]
-    Dataset.from_list(rows).to_parquet(str(folder / "parquet-files" / "batch_00000.parquet"))
+        _paint(folder / "images" / "photo" / f"{name}.png", color)
+    _write(folder, [{"subject": n, "photo": [f"images/photo/{n}.png"]} for n in _COLORS])
     return folder
 
 
-def _trained(folder):
-    """{answer: color of its picture} as the trainer formats them, or its error."""
-    trainer_module = pytest.importorskip("core.training.trainer")
-    trainer = trainer_module.UnslothTrainer()
-    trainer.is_vlm, trainer.model_name = True, "unsloth/Qwen2.5-VL-7B-Instruct"
-    loaded = trainer.load_and_format_dataset(
-        None,
-        format_type = "auto",
-        local_datasets = [str(folder)],
-        custom_format_mapping = {"photo": "image", "subject": "text"},
-    )
-    if not loaded:
-        return trainer.training_progress.error
+def _write(run, rows):
+    file = run / "parquet-files" / "batch_00000.parquet"
+    file.parent.mkdir(exist_ok = True)
+    Dataset.from_list(rows).to_parquet(str(file))
+    return file
+
+
+def _colors(rows):
     found = {}
-    for row in loaded[0]["dataset"]:
+    for row in rows:
         user, assistant = row["messages"]
         picture = next(part["image"] for part in user["content"] if part["type"] == "image")
         found[assistant["content"][0]["text"]] = picture.convert("RGB").getpixel((0, 0))
     return found
 
 
+def _trained(folder, **options):
+    """{answer: color of its picture} as the trainer formats them, or its error."""
+    trainer_module = pytest.importorskip("core.training.trainer")
+    trainer = trainer_module.UnslothTrainer()
+    trainer.is_vlm, trainer.model_name = True, "unsloth/Qwen2.5-VL-7B-Instruct"
+    options = {"custom_format_mapping": _MAPPING, **options}
+    loaded = trainer.load_and_format_dataset(None, local_datasets = [str(folder)], **options)
+    if not loaded:
+        return trainer.training_progress.error
+    info, evaluated = loaded
+    return _colors(info["dataset"]) if evaluated is None else _colors(evaluated)
+
+
+def _formatted(
+    rows,
+    file,
+    mapping = _MAPPING,
+):
+    info = format_and_template_dataset(
+        Dataset.from_list(rows),
+        model_name = "unsloth/Qwen2.5-VL-7B-Instruct",
+        tokenizer = None,
+        is_vlm = True,
+        vlm_instruction = "What is it?",
+        custom_format_mapping = mapping,
+        pictures = own_pictures([str(file)]),
+    )
+    return _colors(info["dataset"]) if info["success"] else "; ".join(info["errors"])
+
+
 def test_a_run_trains_its_own_pictures(run):
     assert _trained(run / "parquet-files") == _COLORS
+    assert _trained(run) == _COLORS
 
 
-def test_the_mac_worker_finds_the_pictures_of_a_run(run):
-    worker = pytest.importorskip("core.training.worker")
-    tree = ast.parse(textwrap.dedent(inspect.getsource(worker._run_mlx_training)))
-    lifted = next(node for node in ast.walk(tree) if getattr(node, "name", "") == "_load_local")
-    scope = {**vars(worker), "load_dataset": load_dataset}
-    exec(compile(ast.Module(body = [lifted], type_ignores = []), "<load>", "exec"), scope)
-    photos = scope["_load_local"]([str(run / "parquet-files")])["photo"]
-    assert [Image.open(row[0]).getpixel((0, 0)) for row in photos] == list(_COLORS.values())
+def test_a_run_of_several_files_trains_its_own_pictures(run):
+    _paint(run / "images" / "photo" / "cup.png", _GREEN)
+    row = {"subject": "cup", "photo": ["images/photo/cup.png"]}
+    Dataset.from_list([row]).to_parquet(str(run / "parquet-files" / "batch_00001.parquet"))
+    assert _trained(run) == {**_COLORS, "cup": _GREEN}
+
+
+def test_an_evaluation_run_uses_its_own_pictures_not_those_of_the_training_run(run, tmp_path):
+    other = tmp_path / "recipe_other"
+    _paint(other / "images" / "photo" / "mug.png", _GREEN)
+    _write(other, [{"subject": "mug", "photo": ["images/photo/mug.png"]}])
+    found = _trained(run, local_eval_datasets = [str(other)], eval_steps = 1)
+    assert found == {"mug": _GREEN}
 
 
 def test_a_renamed_run_trains_its_own_pictures(run):
-    assert _trained(run / "parquet-files") == _COLORS
-    Image.new("RGB", (32, 32), (0, 255, 0)).save(run / "images" / "photo" / "mug.png")
-    renamed = run.rename(run.with_name("recipe_other"))
-    assert _trained(renamed / "parquet-files") == {**_COLORS, "mug": (0, 255, 0)}
+    assert _trained(run) == _COLORS
+    _paint(run / "images" / "photo" / "mug.png", _GREEN)
+    assert _trained(run.rename(run.with_name("recipe_new"))) == {**_COLORS, "mug": _GREEN}
 
 
-@pytest.mark.parametrize("name", ["photos.jsonl", "batch_00000.parquet"])
-def test_an_unpacked_download_trains_its_own_pictures(run, tmp_path, name):
+@pytest.mark.parametrize("export_format", ["parquet", "jsonl"])
+def test_the_unpacked_download_trains_its_own_pictures(run, tmp_path, monkeypatch, export_format):
+    export = pytest.importorskip("core.data_recipe.export")
+    monkeypatch.setattr(export, "_resolve_recipe_artifact_path", lambda path: run)
+    archive, _, _ = export.build_dataset_download(
+        artifact_path = "x", export_format = export_format, filename_stem = "photos"
+    )
     download = tmp_path / "download"
-    shutil.copytree(run / "images", download / "images")
-    rows = Dataset.from_parquet(str(run / "parquet-files" / "batch_00000.parquet"))
-    if name.endswith(".jsonl"):
-        (download / name).write_text("".join(json.dumps(row) + "\n" for row in rows))
-    else:
-        rows.to_parquet(str(download / name))
-    assert _trained(download / name) == _COLORS
+    with zipfile.ZipFile(archive) as opened:
+        opened.extractall(download)
+    archive.unlink()
+    file = next(path for path in download.iterdir() if path.is_file())
+    assert _trained(download) == _trained(file) == _COLORS
 
 
-@pytest.mark.parametrize("picture", ["images/photo/mug.png", ["images\\photo\\mug.png"]])
-def test_the_first_rows_may_have_no_picture(run, picture):
-    file = run / "rows.jsonl"
-    rows = [{"photo": None, "n": n} for n in range(300)] + [{"photo": picture, "n": 300}]
-    file.write_text("".join(json.dumps(row) + "\n" for row in rows))
-    dataset = Dataset.from_json(str(file))
-    found = with_own_pictures(dataset, [str(file)])
-    full = str((run / "images" / "photo" / "mug.png").resolve())
-    assert found[300]["photo"] == (full if isinstance(picture, str) else [full])
-    assert found.features == dataset.features and found[299]["photo"] == dataset[299]["photo"]
+def test_the_mac_worker_formats_both_sets_with_the_pictures_beside_them(run):
+    worker = pytest.importorskip("core.training.worker")
+    tree = ast.parse(textwrap.dedent(inspect.getsource(worker._run_mlx_training)))
+    lifted = next(n for n in ast.walk(tree) if getattr(n, "name", "") == "_pictures_beside")
+    scope = {**vars(worker), "hf_dataset": ""}
+    exec(compile(ast.Module(body = [lifted], type_ignores = []), "<beside>", "exec"), scope)
+    with scope["_pictures_beside"]([str(run)]).open("images/photo/mug.png") as opened:
+        assert Image.open(opened).getpixel((0, 0)) == _COLORS["mug"]
+    assert scope["_pictures_beside"](None) is None
+    passed = [
+        ast.unparse(keyword.value)
+        for call in ast.walk(tree)
+        if isinstance(call, ast.Call)
+        for keyword in call.keywords
+        if keyword.arg == "pictures"
+    ]
+    assert passed == [
+        "_pictures_beside(config.get('local_datasets'))",
+        "_pictures_beside(config.get('local_eval_datasets'), EVAL_SPLITS)",
+    ]
+
+
+@pytest.mark.parametrize("name", ["images/photo/mug.png", "images\\photo\\mug.png"])
+def test_a_single_name_is_found_without_a_mapping(run, name):
+    row = {"image": name, "text": "mug"}
+    assert _formatted([row], run / "parquet-files" / "x", mapping = None) == {"mug": (0, 0, 255)}
+
+
+@pytest.mark.parametrize("marker", ["<image>What is it?", "What is it?"])
+def test_a_chat_finds_its_pictures(run, marker):
+    chat = [{"role": "user", "content": marker}, {"role": "assistant", "content": "mug"}]
+    rows = [{"messages": chat, "images": ["images/photo/mug.png"]}]
+    found = _formatted(rows, run / "parquet-files" / "x", mapping = None)
+    assert found == {"mug": _COLORS["mug"]}
+
+
+def test_only_the_picture_column_is_opened_and_no_text_changes(run):
+    text = "images/photo/mug.png"
+    rows = [{"photo": "images/photo/lamp.png", "subject": text}]
+    assert _formatted(rows, run / "parquet-files" / "x") == {text: _COLORS["lamp"]}
+
+
+def test_a_text_model_trains_on_the_names_as_written(run):
+    rows = [
+        {"instruction": "images/photo/mug.png", "input": "", "output": "images/ holds pictures"}
+    ]
+    _write(run, rows)
+    trainer_module = pytest.importorskip("core.training.trainer")
+    trainer = trainer_module.UnslothTrainer()
+    trainer.is_vlm, trainer.model_name = False, "unsloth/tiny"
+    info, _ = trainer.load_and_format_dataset(None, local_datasets = [str(run)])
+    seen = json.dumps(info["dataset"].to_list())
+    assert "images/photo/mug.png" in seen and "images/ holds pictures" in seen
+    assert str(run) not in seen
 
 
 @pytest.mark.parametrize("name", ["images/../../secret.png", "images/photo/link.png"])
 def test_a_picture_outside_the_folder_is_refused(run, name):
-    secret = run.parent / "secret.png"
-    Image.new("RGB", (32, 32)).save(secret)
+    secret = _paint(run.parent / "secret.png", _GREEN)
     if name.endswith("link.png"):
-        try:
-            (run / name).symlink_to(secret)
-        except OSError:
-            pytest.skip("no links here")
-    file = run / "parquet-files" / "batch_00000.parquet"
-    Dataset.from_list([{"subject": "lamp", "photo": [name]}]).to_parquet(str(file))
-    assert "outside the folder of its dataset" in _trained(file.parent)
+        _link(run / name, secret)
+    _write(run, [{"subject": "lamp", "photo": [name]}])
+    error = _trained(run)
+    assert "outside the folder of its dataset" in error and str(run) not in error
 
 
-def test_a_missing_picture_is_not_looked_for_elsewhere(run, tmp_path, monkeypatch):
-    (tmp_path / "images" / "photo").mkdir(parents = True)
-    shutil.move(run / "images" / "photo" / "mug.png", tmp_path / "images" / "photo" / "mug.png")
-    monkeypatch.chdir(tmp_path)
-    file = str(run / "parquet-files" / "batch_00000.parquet")
-    photos = with_own_pictures(Dataset.from_parquet(file), [file])["photo"]
-    assert [row[0] for row in photos] == [
-        str((run / "images" / "photo" / f"{name}.png").resolve()) for name in _COLORS
-    ]
+def test_a_linked_images_folder_is_refused(run, tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    shutil.move(run / "images", elsewhere)
+    _link(run / "images", elsewhere)
+    assert "outside the folder of its dataset" in _trained(run)
+
+
+@pytest.mark.parametrize("swapped", ["images/photo/mug.png", "images/photo", "images"])
+def test_a_link_put_there_after_the_check_is_not_followed(run, tmp_path, monkeypatch, swapped):
+    outside = tmp_path / "outside"
+    _paint(outside / "images" / "photo" / "mug.png", _GREEN)
+    probe = tmp_path / "probe"
+    _link(probe, outside)
+    check = own_module._open_unlinked
+
+    def swap_then_open(root, target):
+        (run / swapped).rename(tmp_path / "taken")
+        (run / swapped).symlink_to(outside / swapped, (outside / swapped).is_dir())
+        return check(root, target)
+
+    monkeypatch.setattr(own_module, "_open_unlinked", swap_then_open)
+    with pytest.raises(OSError) as raised:
+        own_pictures([str(run / "parquet-files" / "x")]).open("images/photo/mug.png")
+    assert str(run) not in str(raised.value)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason = "Windows has no named pipes in folders")
+def test_a_pipe_is_refused_without_waiting_for_it(run):
+    os.mkfifo(run / "images" / "pipe.png")
+    with pytest.raises(PermissionError, match = "not a file"):
+        own_pictures([str(run / "parquet-files" / "x")]).open("images/pipe.png")
+
+
+def test_a_missing_picture_of_a_run_is_not_looked_for_elsewhere(run):
+    (run / "images" / "photo" / "mug.png").unlink()
+    _paint(run.parent / "started_here" / "images" / "photo" / "mug.png", _GREEN)
+    assert _trained(run) == {"lamp": _COLORS["lamp"]}
+
+
+def _embedded(path):
+    with Image.open(path) as image:
+        return image.copy()
 
 
 @pytest.mark.parametrize(
-    "rows",
+    "written",
     [
-        [{"image": "https://example.com/images/a.png"}, {"image": None}],
-        [{"text": "images are fun", "n": 1}],
-        [{"image": "/data/images/a.png", "tags": ["images"]}],
+        str,
+        lambda path: "images/a.png",
+        lambda path: os.path.join("images", "sub", "..", "a.png"),
+        _embedded,
+        lambda path: [str(path), "images/a.png"],
     ],
 )
-def test_other_rows_stay_the_same_dataset(run, rows):
-    dataset = Dataset.from_list(rows)
-    assert with_own_pictures(dataset, [str(run / "rows.jsonl")]) is dataset
+def test_names_that_worked_before_still_do_beside_an_images_folder(tmp_path, monkeypatch, written):
+    start, data = tmp_path / "start", tmp_path / "data"
+    (data / "images").mkdir(parents = True)
+    (start / "images" / "sub").mkdir(parents = True)
+    monkeypatch.chdir(start)
+    cell = written(_paint(start / "images" / "a.png", _GREEN))
+    assert _formatted([{"photo": cell, "subject": "a"}], data / "rows.jsonl") == {"a": _GREEN}
 
 
-def test_rows_without_an_images_folder_stay_the_same_dataset(tmp_path):
-    dataset = Dataset.from_list([{"image": "images/a.png"}])
-    assert with_own_pictures(dataset, [str(tmp_path / "rows.jsonl")]) is dataset
+@pytest.mark.parametrize(
+    "name",
+    [
+        "https://example.com/images/a.png",
+        base64.b64encode(b"images/").decode(),
+        "C:\\images\\a.png",
+        "\\\\server\\images\\a.png",
+        "//server/images/a.png",
+        "/images/photo/mug.png",
+        "photo/mug.png",
+        "imagesphoto/mug.png",
+        None,
+        {"path": "images/photo/mug.png"},
+    ],
+)
+def test_other_names_are_left_to_the_usual_reader(run, name):
+    assert own_pictures([str(run / "parquet-files" / "x")]).open(name) is None
+
+
+def test_no_images_folder_or_several_folders_mean_no_own_pictures(run, tmp_path):
+    assert own_pictures([]) is None and own_pictures([str(tmp_path / "rows.jsonl")]) is None
+    assert own_pictures([str(run / "a.jsonl"), str(tmp_path / "b.jsonl")]) is None
+
+
+def _preview(folder, is_vlm = True):
+    formatting = pytest.importorskip("hub.services.datasets.formatting")
+    from hub.schemas.datasets import CheckFormatRequest
+
+    request = CheckFormatRequest(dataset_name = str(folder), is_vlm = is_vlm)
+    return formatting.check_format_response(request).preview_samples
+
+
+def test_the_preview_shows_the_pictures_that_training_uses(run, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(run.parent / "studio"))
+    from utils.paths import recipe_datasets_root
+
+    home = recipe_datasets_root() / "recipe_photos"
+    home.parent.mkdir(parents = True, exist_ok = True)
+    shutil.copytree(run, home)
+    shown = {}
+    for row in _preview(home):
+        picture = Image.open(io.BytesIO(base64.b64decode(row["photo"][0]["data"])))
+        shown[row["subject"]] = tuple(round(c / 255) * 255 for c in picture.getpixel((0, 0)))
+    assert shown == _trained(home) == _COLORS
+    assert [row["photo"] for row in _preview(home, is_vlm = False)] == [
+        ["images/photo/lamp.png"],
+        ["images/photo/mug.png"],
+    ]
+    _write(home, [{"subject": "x", "photo": ["images/../../secret.png", "images/photo/no.png"]}])
+    assert _preview(home)[0]["photo"] == ["images/../../secret.png", "images/photo/no.png"]

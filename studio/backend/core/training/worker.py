@@ -3484,16 +3484,20 @@ def _run_mlx_training(
         if not all_files:
             raise ValueError("No local dataset files found")
         from utils.datasets.cells import csv_as_text_kwargs
-        from utils.datasets.own_pictures import with_own_pictures
 
         loader = _mlx_local_dataset_loader_for_files(all_files)
-        rows = load_dataset(
+        return load_dataset(
             loader,
             data_files = all_files,
             split = "train",
             **csv_as_text_kwargs(all_files),
         )
-        return with_own_pictures(rows, all_files)
+
+    def _pictures_beside(file_paths, splits = ("train",)):
+        from utils.datasets.own_pictures import own_pictures
+        if hf_dataset or not file_paths:
+            return None
+        return own_pictures(_resolve_mlx_local_dataset_files(file_paths, splits))
 
     eval_dataset = None
     if hf_dataset:
@@ -3842,6 +3846,7 @@ def _run_mlx_training(
                 custom_format_mapping = custom_format_mapping,
                 progress_callback = _fmt_progress,
                 seed = mlx_max_train_rows_seed,
+                pictures = _pictures_beside(config.get("local_datasets")),
             )
             if vlm_info.get("success"):
                 vision_image_layout = (
@@ -3861,6 +3866,7 @@ def _run_mlx_training(
                 errors = vlm_info.get("errors", [])
                 raise ValueError(f"VLM dataset format conversion failed: {'; '.join(errors)}")
             if eval_dataset is not None:
+                from utils.paths import EVAL_SPLITS
                 ev_info = format_and_template_dataset(
                     eval_dataset,
                     model_name = model_name,
@@ -3871,6 +3877,7 @@ def _run_mlx_training(
                     dataset_revision = config.get("dataset_revision"),
                     custom_format_mapping = custom_format_mapping,
                     seed = mlx_max_train_rows_seed,
+                    pictures = _pictures_beside(config.get("local_eval_datasets"), EVAL_SPLITS),
                 )
                 if ev_info.get("success"):
                     vision_image_layout = (
