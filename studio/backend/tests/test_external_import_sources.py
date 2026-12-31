@@ -2192,6 +2192,9 @@ def test_unsloth_keeps_the_managed_instructions_file_and_local_edits(other, monk
     source = other / "Projects" / "Old-name-p1" / "sandbox" / relative
     source.parent.mkdir(parents = True)
     source.write_bytes(b"\xef\xbb\xbfUse euros for {{$project_name}}.\r\n")
+    stale = other / "documents" / "Unsloth Studio" / source.relative_to(other)
+    stale.parent.mkdir(parents = True)
+    stale.write_bytes(b"Old Docker copy.")
     summary = run_import(unsloth.SOURCE, home = other)
     assert not summary.warnings
     pid = _thread(unsloth.SOURCE, "t1")["projectId"]
@@ -2201,7 +2204,7 @@ def test_unsloth_keeps_the_managed_instructions_file_and_local_edits(other, monk
     assert local.read_bytes() == source.read_bytes()
     renamed = studio_db.update_chat_project(pid, {"name": "Budget"})
     assert resolve_instructions(renamed) == ("Use euros for Budget.", True, None)
-    local.write_text("Edited here.")
+    local.write_text("Edited here.", encoding = "utf-8")
     studio_db.update_chat_project(pid, {"instructions": "New fallback."})
     _add_source_reply(other, monkeypatch, "t1-m2", _text("again"))
     assert run_import(unsloth.SOURCE, home = other).messages == 1
@@ -2210,7 +2213,7 @@ def test_unsloth_keeps_the_managed_instructions_file_and_local_edits(other, monk
     assert resolve_instructions(saved) == ("Edited here.", True, None)
 
 
-@pytest.mark.parametrize("case", ["missing", "linked", "collision"])
+@pytest.mark.parametrize("case", ["missing", "linked", "collision", "empty", "hardlink"])
 def test_unsloth_warns_when_the_instructions_file_cannot_be_imported(other, case):
     from core.project_instructions import resolve_instructions
 
@@ -2222,19 +2225,21 @@ def test_unsloth_warns_when_the_instructions_file_cannot_be_imported(other, case
     source = other / "Projects" / "Research-p1" / "sandbox" / "rules.md"
     if case != "missing":
         source.parent.mkdir(parents = True)
-        source.write_text("Managed rules.")
+        source.write_bytes(b" \n" if case == "empty" else b"Managed rules.")
+        if case == "hardlink":
+            (source.parent / "second.md").hardlink_to(source)
     if case == "collision":
         pid = project_id_for(unsloth.SOURCE, "p1")
         root = studio_db._create_default_project_workspace({"id": pid, "name": "Research"})
         existing = Path(root) / "sandbox" / "rules.md"
-        existing.write_text("Existing rules.")
+        existing.write_bytes(b"Existing rules.")
     summary = run_import(unsloth.SOURCE, home = other)
     assert (summary.warnings, summary.missing_documents) == ([], ["Research: rules.md"])
     saved = studio_db.get_chat_project(_thread(unsloth.SOURCE, "t1")["projectId"])
     assert saved["instructionsFile"] is None
     assert resolve_instructions(saved) == ("Be brief", False, None)
     if case == "collision":
-        assert existing.read_text() == "Existing rules."
+        assert existing.read_bytes() == b"Existing rules."
     else:
         assert not (Path(saved["sandboxPath"]) / "rules.md").exists()
 
@@ -2264,7 +2269,8 @@ def test_unsloth_keeps_the_instructions_file_of_a_docker_volume(other):
             (f"/opt/unsloth-studio/{root}",),
         )
     (folder := other / root / "sandbox").mkdir(parents = True)
-    (folder / "rules.md").write_text("Use euros.")
+    (folder / "rules.md").write_bytes(b"Use euros.")
+    (other / "Projects" / "Research-p1" / "sandbox").mkdir(parents = True)
     assert run_import(unsloth.SOURCE, home = other).missing_documents == []
     saved = studio_db.get_chat_project(_thread(unsloth.SOURCE, "t1")["projectId"])
     assert resolve_instructions(saved) == ("Use euros.", True, None)

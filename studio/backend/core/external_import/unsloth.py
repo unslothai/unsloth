@@ -378,53 +378,55 @@ def _document_here(scope: str, document: dict) -> Optional[str]:
         return None
 
 
-def _copy_memory(db: Path, slug: str, project_id: str, summary: ImportSummary) -> None:
+def _copy_project_data(db: Path, slug: str, project_id: str, summary: ImportSummary) -> None:
     from core import chat_memory
+
+    old = {}
     try:
         with read_only_db(db) as conn:
-            if "learned_memory" not in table_names(conn):
-                return
-            row = conn.execute(
-                "SELECT entries FROM learned_memory WHERE scope=? AND project_id=?",
-                ("project:" + slug, slug),
-            ).fetchone()
-        if row:
+            row = conn.execute("SELECT * FROM chat_projects WHERE id=?", (slug,)).fetchone()
+            old = dict(row) if row else {}
+            memory = None
+            if "learned_memory" in table_names(conn):
+                memory = conn.execute(
+                    "SELECT entries FROM learned_memory WHERE scope=? AND project_id=?",
+                    ("project:" + slug, slug),
+                ).fetchone()
+        if memory:
             chat_memory.import_project(
-                project_id, json.loads(row["entries"]), lambda old: thread_id_for(SOURCE, old)
+                project_id, json.loads(memory["entries"]), lambda tid: thread_id_for(SOURCE, tid)
             )
     except (OSError, ValueError, TypeError, RecursionError):
         summary.warnings.append("Could not import the saved memories of a project.")
+    if old.get("instructions_file"):
+        _copy_instructions(db.parent, old, project_id, summary)
 
 
 def _managed_sandbox(home: Path, root: object) -> Optional[Path]:
     from core.backup.contents import is_plain_name
 
-    # Only the folder name travels with an install. Its old absolute path may be on another computer.
-    leaf = PureWindowsPath(root).name if isinstance(root, str) else ""
-    if not is_plain_name(leaf):
+    # Only the leaf travels; never follow the recorded absolute path.
+    path = PureWindowsPath(root) if isinstance(root, str) else PureWindowsPath()
+    if not is_plain_name(path.name):
         return None
-    # The Docker image keeps Documents inside the Studio folder.
-    docker = home / "documents" / "Unsloth Studio" / "Projects" / leaf / "sandbox"
-    return docker if docker.is_dir() else home / "Projects" / leaf / "sandbox"
+    legacy = home / "Projects" / path.name / "sandbox"
+    docker = home / "documents" / "Unsloth Studio" / "Projects" / path.name / "sandbox"
+    in_docker = path.parent.match("documents/Unsloth Studio/Projects")
+    folders = (docker, legacy) if in_docker else (legacy, docker)
+    return next((folder for folder in folders if folder.is_dir()), None)
 
 
-def _copy_instructions(db: Path, slug: str, project_id: str, summary: ImportSummary) -> None:
+def _copy_instructions(home: Path, old: dict, project_id: str, summary: ImportSummary) -> None:
     from core import project_files, project_instructions
 
     project = studio_db.get_chat_project(project_id)
     if not project:
         return
-    old = {}
     try:
-        with read_only_db(db) as conn:
-            row = conn.execute("SELECT * FROM chat_projects WHERE id = ?", (slug,)).fetchone()
-        old = dict(row) if row else {}
-        if not old.get("instructions_file"):
-            return
         if not isinstance(old["instructions_file"], str):
             raise ValueError("Invalid instructions file")
         relative = project_instructions.normalize_instructions_file(old["instructions_file"])
-        folder = _managed_sandbox(db.parent.resolve(), old.get("root_path"))
+        folder = _managed_sandbox(home.resolve(), old.get("root_path"))
         if not relative or not folder or old.get("working_folder") or project.get("workingFolder"):
             raise ValueError("No managed instructions file")
         target = Path(project["sandboxPath"]) / relative
@@ -435,7 +437,6 @@ def _copy_instructions(db: Path, slug: str, project_id: str, summary: ImportSumm
         with os.fdopen(fd, "rb") as handle:
             if os.fstat(fd).st_nlink > 1:
                 raise ValueError("Linked instructions file")
-            # Preserve the original bytes, including placeholders and text beyond the prompt limit.
             head = handle.read(project_instructions.MAX_INSTRUCTIONS_FILE_BYTES)
             if not head.decode("utf-8-sig", errors = "ignore").strip():
                 raise ValueError("Empty instructions")
@@ -448,14 +449,11 @@ def _copy_instructions(db: Path, slug: str, project_id: str, summary: ImportSumm
                 studio_db.update_chat_project(
                     project_id, {"instructionsFile": relative, "instructionsFileFor": None}
                 )
-            except (OSError, studio_db.ProjectWorkingFolderConflictError):
+            except (OSError, sqlite3.Error, studio_db.ProjectWorkingFolderConflictError):
                 target.unlink(missing_ok = True)
                 raise
     except (OSError, RuntimeError, TypeError, ValueError):
-        # The chats did arrive, so this is a missing file and not a failed conversation.
-        summary.missing_documents.append(
-            f"{project['name']}: {old.get('instructions_file') or 'instructions file'}"
-        )
+        summary.missing_documents.append(f"{project['name']}: {old['instructions_file']}")
 
 
 def copy_documents(
@@ -469,9 +467,7 @@ def copy_documents(
 
     db = project.studio_db or next(iter(chats)).parent
     if new_project and project.slug is not None:
-        project_id = project_id_for(SOURCE, project.slug)
-        _copy_memory(db, project.slug, project_id, summary)
-        _copy_instructions(db, project.slug, project_id, summary)
+        _copy_project_data(db, project.slug, project_id_for(SOURCE, project.slug), summary)
     rag = db.parent / "rag"
     if not (rag / "rag.db").is_file():
         return
@@ -912,9 +908,7 @@ def _download_folder(db: Path, session_id: str, project: Optional[dict]) -> tupl
     owner, workspace = studio_db.split_import_session(session_id)
     folder = home / contents.CHAT_FILES / tools._sandbox_name(owner) / workspace
     if project:
-        managed = _managed_sandbox(home, project["rootPath"])
-        if managed and managed.is_dir():
-            folder = managed
+        folder = _managed_sandbox(home, project["rootPath"]) or folder
     if folder.resolve() != folder:
         raise OSError("Linked chat directory")
     return home, folder
