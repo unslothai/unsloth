@@ -988,3 +988,78 @@ def test_an_unreadable_language_model_keeps_the_clef_head(tmp_path, monkeypatch)
     from core.training import decision_trainer
     monkeypatch.setattr(decision_trainer, "_is_mlx", lambda: True)
     assert decision_trainer._lm_decision_head(str(tmp_path), None) == "clef"
+
+
+@pytest.fixture
+def picture_files(tmp_path):
+    import io
+
+    from datasets import Dataset, Image
+    from PIL import Image as Picture
+
+    buffer = io.BytesIO()
+    Picture.new("RGB", (4, 4)).save(buffer, "PNG")
+    folder = tmp_path / "pictures"
+    folder.mkdir()
+    for file in (0, 3):
+        rows = {
+            "state": [f"case {row}" for row in range(file, file + 3)],
+            "images": [
+                buffer.getvalue() if row in (1, 4) else b"broken" for row in range(file, file + 3)
+            ],
+        }
+        data = Dataset.from_dict(rows).cast_column("images", Image())
+        data.to_parquet(str(folder / f"part-{file}.parquet"))
+    return folder
+
+
+@pytest.mark.parametrize("single", [True, False])
+def test_only_the_pictures_of_the_chosen_rows_are_opened(picture_files, single):
+    path, row = (picture_files / "part-0.parquet", 1) if single else (picture_files, 4)
+    config = {"local_datasets": [str(path)], "dataset_slice_start": row, "dataset_slice_end": row}
+    (found,), _, _ = _load(**config)
+    assert found["state"] == f"case {row}" and found["images"].size == (4, 4)
+    assert _load(**{**config, "dataset_slice_start": 6, "dataset_slice_end": None})[0] == []
+
+
+def test_only_the_pictures_of_the_evaluated_rows_are_opened(picture_files, tmp_path, monkeypatch):
+    from core.training import decision_trainer
+
+    monkeypatch.setattr(decision_trainer, "_eval_picks", lambda total, seed: [1, 4])
+    _, found, _ = _load(
+        local_datasets = [_dataset(tmp_path, [_row(0)])],
+        local_eval_datasets = [str(picture_files)],
+        eval_steps = 1,
+    )
+    assert [row["state"] for row in found] == ["case 1", "case 4"]
+
+
+@pytest.mark.parametrize(
+    "start, end", [(None, None), (2, 7), (4, None), (None, 3), (9, 20), (5, 4)]
+)
+def test_a_slice_counts_the_rows_of_all_files_together(tmp_path, start, end):
+    from datasets import Dataset
+
+    rows = [{"state": f"case {i}"} for i in range(9)]
+    folder = tmp_path / "mixed"
+    folder.mkdir()
+    Dataset.from_list(rows[:3]).to_parquet(str(folder / "a.parquet"))
+    Dataset.from_list(rows[3:5]).to_parquet(str(folder / "b.parquet"))
+    (tmp_path / "c.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows[5:]))
+    found, _, _ = _load(
+        local_datasets = [str(folder), str(tmp_path / "c.jsonl")],
+        dataset_slice_start = start,
+        dataset_slice_end = end,
+    )
+    assert found == rows[start or 0 : None if end is None else end + 1]
+
+
+@pytest.mark.parametrize(
+    "start, end, states", [(1, 2, [1, 2]), (2, 9, [2]), (3, 9, []), (9, None, [])]
+)
+def test_a_slice_of_a_hub_dataset_may_lie_past_its_last_row(tmp_path, start, end, states):
+    hub = tmp_path / "decisions"
+    hub.mkdir()
+    (hub / "train.jsonl").write_text("".join(json.dumps({"state": i}) + "\n" for i in range(3)))
+    found, _, _ = _load(hf_dataset = str(hub), dataset_slice_start = start, dataset_slice_end = end)
+    assert [row["state"] for row in found] == states
