@@ -7687,6 +7687,7 @@ export const fr = {
       chatFilesWaiting: "{count} seront joints dès qu'un modèle capable de les lire sera chargé.",
       openFilesFailed: "Impossible d'ouvrir les fichiers",
       editImageFailed: "Impossible d'ouvrir l'image pour la modifier",
+      notChatModel: "{name} n’est pas un modèle de chat",
       speechModel: "{name} est un modèle vocal",
       speechModelDescription: "Sélectionnez-le dans le menu des modèles de la page Audio.",
       noMediaLink: "Le serveur n'a renvoyé aucun lien pour lire ce fichier.",

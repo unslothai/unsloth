@@ -7706,6 +7706,7 @@ export const th = {
       chatFilesWaiting: "{count} ไฟล์จะถูกแนบเมื่อโหลดโมเดลที่อ่านไฟล์เหล่านี้ได้",
       openFilesFailed: "ไม่สามารถเปิดไฟล์ได้",
       editImageFailed: "ไม่สามารถเปิดรูปภาพเพื่อแก้ไขได้",
+      notChatModel: "{name} ไม่ใช่โมเดลแชท",
       speechModel: "{name} เป็นโมเดลเสียงพูด",
       speechModelDescription: "เลือกโมเดลนี้จากเมนูโมเดลในหน้าเสียง",
       noMediaLink: "เซิร์ฟเวอร์ไม่ได้ส่งลิงก์สำหรับเล่นไฟล์นี้กลับมา",

@@ -2931,11 +2931,9 @@ def _ltx25_worker_resident(worker_device: str, te_quant) -> bool:
     from core.inference.video_ltx25_te_worker import ENCODE_MARGIN_MIB, WORKER_CONTEXT_MIB
 
     try:
-        if kind == "cuda":
-            from core.inference.diffusion_memory import cuda_mem_get_info
-            free, _total = cuda_mem_get_info(torch.device(worker_device))
-        else:
-            free, _total = torch.xpu.mem_get_info(torch.device(worker_device))
+        from core.inference.diffusion_memory import cuda_mem_get_info, xpu_mem_get_info
+        reading = cuda_mem_get_info if kind == "cuda" else xpu_mem_get_info
+        free, _total = reading(torch.device(worker_device))
     except Exception:  # noqa: BLE001 -- unreadable: let the worker judge each encode
         return False
     weights_mib = int((LTX25_TE_INT8_GB if te_quant else LTX25_TE_BF16_GB) * 1e9) >> 20

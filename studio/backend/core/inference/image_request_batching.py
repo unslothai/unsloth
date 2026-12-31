@@ -94,7 +94,7 @@ class _Member:
     check: Optional[Callable[[], None]] = None
     # Until True, the member counts as holding the slot its call runs under.
     stopped: Optional[Callable[[], bool]] = None
-    # A queued job's Stop is not shared with its account's other requests.
+    # The Stop of a queued job, or of a run its page named, is not shared with its account's other requests.
     own_stop: bool = False
 
 

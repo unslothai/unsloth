@@ -1142,6 +1142,18 @@ export function importNotApplied(
   return out;
 }
 
+// The endings with which an entry says itself why it was left out.
+const OWN_REASON =
+  / \((?:not installed|not available|add it by hand|load its model first|strength [^,()]+, (?:add|load)|named twice|ambiguous|clamped to|out of range|over the|model changed|the (?:installed|native|latent)|this engine needs|load-time)[^]*\)$|(?: is passed as plain text| are passed with their backslashes)$/;
+
+/** The text of the note. The model or build is only blamed when an entry gives no reason of its own. */
+export function notAppliedNote(items: readonly string[], newer = false): string {
+  const named = items.length > 0 ? [`Not applied: ${items.join(", ")}.`] : [];
+  if (newer) named.push("It was made with a newer Unsloth; update to use every setting.");
+  else if (!items.every((item) => OWN_REASON.test(item))) named.push("This model or build does not support them.");
+  return named.join(" ");
+}
+
 export function literalPromptNotApplied(
   r: ImportedRecipe | { prompt_weighting?: boolean | null },
   parsesEmphasis: boolean,
