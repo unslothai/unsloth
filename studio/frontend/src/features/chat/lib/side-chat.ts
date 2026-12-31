@@ -41,7 +41,7 @@ function textOf(content: unknown): string[] {
   });
 }
 
-function toolText(part: unknown): string {
+function toolText(part: unknown, outputChars = MAX_TOOL_OUTPUT_CHARS): string {
   const detail = toolDetail(part);
   if (!detail) return "";
   const { toolName } = part as { toolName: string };
@@ -49,7 +49,7 @@ function toolText(part: unknown): string {
     ? ` ${cutMiddle(detail.input.text, MAX_TOOL_INPUT_CHARS)}`
     : "";
   const output = detail.output
-    ? `\nOutput: ${cutMiddle(detail.output, MAX_TOOL_OUTPUT_CHARS)}`
+    ? `\nOutput: ${cutMiddle(detail.output, outputChars)}`
     : "";
   return `(Used ${toolName}:${input}${output})`;
 }
@@ -87,8 +87,8 @@ const joined = (texts: string[]) => texts.filter(Boolean).join("\n\n");
 const filesText = ({ attachments = [] }: MessageLike, fileChars = MAX_ATTACHMENT_CHARS) =>
   joined(attachments.filter((file) => !picturesIn(file).length).map((file) => attachmentText(file, fileChars)));
 
-const typedText = ({ content }: MessageLike) =>
-  joined(content.map((part) => textOf([part])[0] ?? toolText(part))).trimEnd();
+const typedText = ({ content }: MessageLike, outputChars?: number) =>
+  joined(content.map((part) => textOf([part])[0] ?? toolText(part, outputChars))).trimEnd();
 
 const messageText = (message: MessageLike) =>
   joined([filesText(message), typedText(message)]).trim();
@@ -149,17 +149,26 @@ export function withLongerFiles(
 ): SideChatMessage[] {
   if (tokens <= 0) return context;
   let best = context;
-  let low = 0;
-  const longest = Math.max(low, ...messages.flatMap(({ attachments = [] }) => attachments.map((file) => fileText(file).length)));
-  if (!longest) return context;
-  let high = Math.floor(Math.min(longest, tokens * 8));
-  let chars = high;
-  do {
-    const history = sideChatHistory(messages, undefined, chars);
-    if (sentTokens(sideChatTurns(history, seesPictures)) <= tokens) [best, low] = [history, chars];
-    else high = chars;
-    chars = Math.floor((low + high) / 2);
-  } while (high - low > 200);
+  const expand = (low: number, longest: number, candidate: (chars: number) => SideChatMessage[]) => {
+    let high = Math.floor(Math.min(longest, tokens * 8));
+    if (high <= low) return low;
+    let chars = high;
+    do {
+      const history = candidate(chars);
+      if (sentTokens(sideChatTurns(history, seesPictures)) <= tokens) [best, low] = [history, chars];
+      else high = chars;
+      chars = Math.floor((low + high) / 2);
+    } while (high - low > 200);
+    return low;
+  };
+  const longest = Math.max(0, ...messages.flatMap(({ attachments = [] }) => attachments.map((file) => fileText(file).length)));
+  const fileChars = expand(0, longest, (chars) => sideChatHistory(messages, undefined, chars));
+  // Files have first claim on spare room. Keep their chosen lengths as we try more tool output.
+  if (best.some((turn) => turn.role === "assistant" && turn.content.includes(CUT))) {
+    expand(MAX_TOOL_OUTPUT_CHARS, SIDE_CHAT_HISTORY_CHARS, (chars) =>
+      sideChatHistory(messages, undefined, fileChars, chars),
+    );
+  }
   return best;
 }
 
@@ -167,6 +176,7 @@ export function sideChatHistory(
   messages: readonly MessageLike[],
   budget = SIDE_CHAT_HISTORY_CHARS,
   fileChars?: number,
+  outputChars?: number,
 ): SideChatMessage[] {
   const kept: SideChatMessage[] = [];
   const lengthened = (message: MessageLike, usual: string) =>
@@ -187,7 +197,10 @@ export function sideChatHistory(
     if (!fits && left < MIN_PIECE_CHARS) break;
     const usual = cutMiddle(whole, Math.max(left - names, 0));
     left -= usual.length + names;
-    const text = lengthened(message, usual);
+    // Only expand a complete retained turn. Never push out prose, files or earlier turns.
+    const expandOutput = outputChars && message.role === "assistant" && !message.attachments?.length &&
+      usual.includes(CUT) && usual.length < most && usual === whole;
+    const text = expandOutput ? typedText(message, outputChars).trim() : lengthened(message, usual);
     const turn = sideMessage(message, text);
     const next = kept[0];
     // Strict chat templates want user and assistant to alternate.

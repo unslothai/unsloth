@@ -32,7 +32,7 @@ test("a long message is shortened, and keeps the question before it", () => {
   }
 });
 
-const { tokensAtMost, withLongerFiles } = await import("../src/features/chat/lib/side-chat.ts");
+const { sentTokens, tokensAtMost, withLongerFiles } = await import("../src/features/chat/lib/side-chat.ts");
 
 test("only a file that was cut gets longer, nothing else changes, and the room is never exceeded", () => {
   let seed = 1;
@@ -318,4 +318,24 @@ test("the chat beside a side chat is known by the id its files are stored under"
   followMainThread("single:saved", "item-3", "saved");
   followMainThread("single:new", "item-4", null);
   assert.deepEqual(known(), [null, "second", "saved", "other"]);
+});
+
+test("longer results use only the room left by retained turns and pictures", () => {
+  const output = "1, 23, 45, 67, 89\n".repeat(220);
+  const tool = { type: "tool-call", toolName: "python", result: { text: output } };
+  const messages = [
+    say("user", "Check my figures", { attachments: [{ name: "chart.jpg", content: [{ type: "image", image: "data:image/jpeg;base64,A" }] }] }),
+    { role: "assistant", content: [tool, tool, { type: "text", text: "Amounts in euros." }] },
+    say("user", "And last year?"),
+  ];
+  const usual = sideChatHistory(messages);
+  const cost = (history: typeof usual) => sentTokens(sideChatTurns(history, true));
+  for (const limit of [0, cost(usual)]) assert.deepEqual(withLongerFiles(usual, messages, limit, true), usual);
+  const room = cost(usual) + 1500;
+  const more = withLongerFiles(usual, messages, room, true);
+  assert.ok(cost(more) > cost(usual) && cost(more) <= room);
+  assert.deepEqual(more[0], usual[0]);
+  assert.deepEqual(more[2], usual[2]);
+  assert.ok(more[1].content.endsWith("Amounts in euros."));
+  assert.equal(withLongerFiles(usual, messages, 32000, true)[1].content.split(output.trim()).length, 3);
 });
