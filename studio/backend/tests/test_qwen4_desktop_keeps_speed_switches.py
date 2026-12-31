@@ -94,7 +94,7 @@ def test_a_desktop_on_the_card_takes_no_speed_switch(plans, name):
 
 
 def test_launches_without_the_proven_room_keep_the_old_edge(tmp_path_factory):
-    # Studio did not check that the whole model leaves its 3% free, or the typed context may use part of it.
+    # Studio did not check that the whole model leaves its 3% free, or a typed context or memory limit may use part of it.
     H.needs_fork()
     gpu, sm, total = CARDS["5090"]
     typed = {
@@ -103,6 +103,9 @@ def test_launches_without_the_proven_room_keep_the_old_edge(tmp_path_factory):
         "ctx": ("iq3xxs", 25_000, {"ctx": 262_144}),
         "ctx_free": ("iq3xxs", 28_700, {"ctx": 262_144}),
         "ctx_q4": ("q4kxl", 28_000, {"ctx": 131_072}),
+        "limit": ("q4kxl", 28_000, {"env": {"UNSLOTH_VRAM_FRACTION": "1.0"}}),
+        "limit_free": ("q4kxl", 28_700, {"env": {"UNSLOTH_VRAM_FRACTION": "1.0"}}),
+        "wsl": ("q4kxl", 28_000, {"wsl": True}),
         "windows": ("q4kxl", 28_000, {"kv": "q8_0"}),
         "windows_free": ("q4kxl", 28_700, {"kv": "q8_0"}),
     }
@@ -114,9 +117,13 @@ def test_launches_without_the_proven_room_keep_the_old_edge(tmp_path_factory):
         k: f"cuda-{'win' if k.startswith('windows') else 'linux'}|qwen4_35b_a3b_{file}_v35|v32|g4|r64|typed_{k}"
         for k, (file, _, _) in typed.items()
     }
-    (rows,) = H.plan_variants(
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    rows, retried = H.plan_variants(
         tmp_path_factory.mktemp("typed"),
-        [([*cells.values()], {}, {"LAUNCH_PLAN_RELEASE": "1"})],
+        [
+            ([*cells.values()], {}, release),
+            ([cells["ctx"], cells["ctx_free"]], {}, {**release, "LAUNCH_PLAN_TEXTONLY_RETRY": "1"}),
+        ],
         profiles,
     )
     got = {k: {*WHOLE} & {*rows[cell][0]["env_added"]} for k, cell in cells.items()}
@@ -126,6 +133,30 @@ def test_launches_without_the_proven_room_keep_the_old_edge(tmp_path_factory):
         "ctx": set(),
         "ctx_free": {*WHOLE[:-1]},
         "ctx_q4": {"LLAMA_ROWS_AHEAD"},
+        "limit": {"LLAMA_ROWS_AHEAD"},
+        "limit_free": {*WHOLE},
+        "wsl": set(),
         "windows": set(),
         "windows_free": {*WHOLE} - {"LLAMA_ROWS_AHEAD"},
     }
+    # The text-only start after a failed projector follows the same rule.
+    retry = {k: {*WHOLE} & {*retried[cells[k]][0]["retry_env_added"]} for k in ("ctx", "ctx_free")}
+    assert retry == {"ctx": set(), "ctx_free": {*WHOLE[:-1]}}
+
+
+@pytest.mark.parametrize(
+    "card, file, free", [("r9700", "q4kxl", 28_600), ("4080", "iq3xxs", 14_700)]
+)
+def test_wsl2_keeps_the_old_edge(tmp_path, card, file, free):
+    H.needs_fork()
+    gpu, sm, total = CARDS[card]
+    kind = {"card": gpu, "rocm_torch": sm} if card == "r9700" else {"cuda_card": (gpu, sm)}
+    group = "rocm-linux" if card == "r9700" else "cuda-linux"
+    profiles = {
+        f"wsl_{side}": {**kind, "total_mib": total, "free_mib": free, "wsl": side == "wsl"}
+        for side in ("wsl", "linux")
+    }
+    cells = [f"{group}|qwen4_35b_a3b_{file}_v35|v32|g4|r64|{p}" for p in profiles]
+    (rows,) = H.plan_variants(tmp_path, [(cells, {}, {"LAUNCH_PLAN_RELEASE": "1"})], profiles)
+    wsl, linux = ("LLAMA_RS_PENDING_FIRST" in rows[c][0]["env_added"] for c in cells)
+    assert (wsl, linux) == (False, True)

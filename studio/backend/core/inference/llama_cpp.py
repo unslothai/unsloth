@@ -51277,7 +51277,7 @@ class LlamaCppBackend:
         no_gpu: Optional[bool] = None,
         user_args: Optional[Sequence[str]] = None,
         rows: Sequence[_PinOptIn] = _PIN_OPT_INS,
-        typed_ctx: bool = False,
+        room_used: bool = False,
     ) -> Optional[dict]:
         """``no_gpu`` None: the last load's GPU count, else whether the binary ships no GPU backend."""
         _arch = getattr(self, "_architecture", None)
@@ -51433,16 +51433,23 @@ class LlamaCppBackend:
                 r for r in rows if r.env not in whole or r.free_mib != _QWEN4_STEP_RTX50_FREE_MIB
             )
         free = self._card_class_free_mib() or (0,)
+        if _is_wsl() and free[0] <= _FREE_MIB_16_DESKTOP[0]:
+            rows = tuple(r for r in rows if r.free_mib != _FREE_MIB_16_DESKTOP_RTX40)
         if free[0] <= 28 * 1024:
             # The 3% are free only where Studio placed the whole model itself, and for the kernels, which take up to
-            # 234 MiB, where it also picked the context. On Windows the driver leaves less beside other programs.
-            whole = sys.platform != "win32" and _last_flag_value(cmd, _GPU_LAYER_FLAGS) == "-1"
+            # 234 MiB, where no typed context or higher memory limit uses them (room_used). On Windows and WSL2 the
+            # driver leaves less beside other programs.
+            whole = (
+                sys.platform != "win32"
+                and not _is_wsl()
+                and _last_flag_value(cmd, _GPU_LAYER_FLAGS) == "-1"
+            )
             rows = tuple(
                 r
                 for r in rows
                 if r.free_mib != _WHOLE_ON_32GB_FREE_MIB
                 or whole
-                and not (typed_ctx and r.env != "LLAMA_ROWS_AHEAD")
+                and not (room_used and r.env != "LLAMA_ROWS_AHEAD")
             )
         # Typed-target clause is CUDA-only: on ROCm the drafter would stay without its room.
         if margin is not None or (
@@ -52008,6 +52015,7 @@ class LlamaCppBackend:
         child_gpu_physical_ids: Optional[tuple[int, ...]],
         user_args: Optional[Sequence[str]] = None,
         detected_gpus: Optional[Sequence] = None,
+        room_used: bool = False,
     ) -> bool:
         """Returns False without spawning once teardown has started."""
         # Drop an orphan Popen a concurrent load may have stored past Phase 1.
@@ -52053,7 +52061,9 @@ class LlamaCppBackend:
                 backend = _nc_backend,
                 n_gpus = _nemochonk_prefetch_n_gpus(child_gpu_physical_ids, detected_gpus),
             )
-        _pin_env = self._pin_opt_in_spawn_env(cmd, env, child_gpu_physical_ids, user_args = user_args)
+        _pin_env = self._pin_opt_in_spawn_env(
+            cmd, env, child_gpu_physical_ids, user_args = user_args, room_used = room_used
+        )
         if _pin_env is not None:
             env = _pin_env
         cmd = _dflash_copy_drafts_argv(cmd, env)
@@ -71894,7 +71904,7 @@ class LlamaCppBackend:
                             cpu_only = _spawn_cpu_only,
                             no_gpu = not _detected_gpus or _child_has_no_gpu,
                             user_args = extra_args,
-                            typed_ctx = requested_ctx > 0,
+                            room_used = requested_ctx > 0 or _vram_frac > _CTX_FIT_VRAM_FRACTION,
                         )
                         if _pin_oi_env is not None:
                             _attempt_env = _pin_oi_env
@@ -74185,6 +74195,7 @@ class LlamaCppBackend:
                                 child_gpu_physical_ids = _child_gpu_physical_ids,
                                 user_args = extra_args,
                                 detected_gpus = _detected_gpus,
+                                room_used = requested_ctx > 0 or _vram_frac > _CTX_FIT_VRAM_FRACTION,
                             ):
                                 _cleanup_cancelled_load("App shut down during the text-only retry")
                                 return False
