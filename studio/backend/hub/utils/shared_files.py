@@ -8,6 +8,7 @@ of a family brought its own copy of the same text encoder."""
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import stat
@@ -185,6 +186,13 @@ def _can_link(path: Path, folder: Path) -> bool:
         return False
 
 
+def _keep(path: Path, keys: Iterable[str], digest: str) -> None:
+    """Flushed first: a load trusts a kept checksum, also after a power cut."""
+    with contextlib.suppress(OSError):
+        snapshot_reuse._flush(path)
+        snapshot_reuse._remember_digests(dict.fromkeys(keys, digest))
+
+
 def _proven(
     path: Path, digest: str, speed: Optional[float], on_read: Callable[[int], None]
 ) -> Optional[os.stat_result]:
@@ -207,7 +215,7 @@ def _proven(
         known = snapshot_reuse.file_digest(path, "sha256", slower_than_the_download, progress)
         if snapshot_reuse._digest_cache_key(path, "sha256", os.stat(path)) != key:
             return None
-        snapshot_reuse._remember_digests({key: known})
+        _keep(path, [key], known)
     return before if known == digest else None
 
 
@@ -228,7 +236,7 @@ def _link(path: Path, target: Path, digest: str, proven: os.stat_result) -> bool
         return False
     # Under its new name too, and on Linux a link also changes the ctime in the key.
     keys = (snapshot_reuse._digest_cache_key(p, "sha256", now) for p in (path, target))
-    snapshot_reuse._remember_digests(dict.fromkeys(keys, digest))
+    _keep(target, keys, digest)
     return True
 
 

@@ -222,8 +222,9 @@ def _terminate_orphaned_self(heartbeat: str | None = None) -> None:
         pass
     # The parent owns heartbeat cleanup and is gone, so remove it here.
     try:
-        from hub.utils.download_heartbeat import remove
+        from hub.utils.download_heartbeat import checked_path, remove
         remove(heartbeat)
+        remove(checked_path(os.getpid()))
     except Exception:
         pass
     os._exit(130)

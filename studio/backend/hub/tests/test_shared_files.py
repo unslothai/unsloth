@@ -223,7 +223,7 @@ def test_with_symlinks_nothing_changes(tmp_path, hub):
     try:
         (tmp_path / "probe").symlink_to(tmp_path)
     except OSError:
-        pytest.skip("symlinks unavailable")
+        pytest.skip(reason = "this account cannot make symlinks")
     _download(tmp_path, hub, A, symlinks = "yes")
     said = _download(tmp_path, hub, B, symlinks = "yes")
     assert "the same file as in" not in said
@@ -320,6 +320,15 @@ def test_the_checksum_is_read_from_the_file_and_not_twice(cache, monkeypatch):
     cache.target.unlink()
     # Elsewhere the new link itself changes a time that the kept checksum is tied to.
     assert _share(cache) and len(read) == (1 if os.name == "nt" else 2)
+
+
+def test_a_checksum_is_kept_only_for_bytes_that_reached_the_disk(cache, monkeypatch):
+    def refused(_path):
+        raise OSError("no flush")
+
+    monkeypatch.setattr(snapshot_reuse, "_flush", refused)
+    assert _share(cache)
+    assert not [key for key in snapshot_reuse._load_digest_cache() if key.startswith("sha256|")]
 
 
 def test_a_damaged_file_is_not_taken_whatever_the_hub_says(cache):
