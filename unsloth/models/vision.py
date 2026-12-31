@@ -204,7 +204,12 @@ from ._cache_kwarg import get_cache_kwarg
 from ..utils.per_layer_config import kv_heads_and_head_dim
 from .nf4_embedding import quantize_frozen_embeddings_nf4, is_nf4_embedding
 from ._lora_scale_warning import warn_low_rank_lora_alpha
-from ._same_lora_call import lora_call_signature, remember_lora_call, same_lora_call
+from ._same_lora_call import (
+    lora_call_signature,
+    remember_lora_call,
+    remember_renamed_lora,
+    same_lora_call,
+)
 from ._utils import (
     __version__,
     importlib_version,
@@ -8619,7 +8624,7 @@ try:
         wrap_loader_for_grouped_moe(FastBaseModel.from_pretrained)
     )
     FastBaseModel.get_peft_model = staticmethod(
-        wrap_loader_for_grouped_moe(FastBaseModel.get_peft_model)
+        remember_renamed_lora(wrap_loader_for_grouped_moe(FastBaseModel.get_peft_model))
     )
 except Exception:
     pass

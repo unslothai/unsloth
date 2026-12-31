@@ -191,6 +191,8 @@ def _fit(
 
 def test_context_search_finds_a_fit_past_a_chunk_step(monkeypatch):
     # Price drops at chunk steps defeat plain bisection.
+    # Windows with a CUDA build keeps more of the card free, which moves both numbers.
+    monkeypatch.setattr(LlamaCppBackend, "_sysmem_fallback_risk", staticmethod(lambda *a: False))
     b = _inkling2_mini(VULKAN_B13171)
     assert _fit(b, 9000, requested = 300032)[0] == 185344
     monkeypatch.setattr(b, "_ctx_price_drops", lambda *a, **k: ())

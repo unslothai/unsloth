@@ -472,9 +472,19 @@ export function mergeTrainingConfig(
       trainingToggleChoices[key] = persistedState[key];
     }
   }
+  const { targetModules } = persistedState;
+  const presetTargets = advancedSettingsBaseline?.targetModules;
   const merged: TrainingConfigStore = {
     ...current,
     ...persistedState,
+    // Saved before this mark was: all-linear that the preset does not set is the user's.
+    targetModulesTyped:
+      persistedState.targetModulesTyped ??
+      (persistedState.trainingMethod !== "cpt" &&
+        targetModules?.length === 1 &&
+        targetModules[0] === "all-linear" &&
+        Array.isArray(presetTargets) &&
+        !presetTargets.includes("all-linear")),
     wandbToken: current.wandbToken,
     trainOnCompletions,
     trainingToggleChoices,

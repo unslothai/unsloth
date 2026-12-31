@@ -3820,6 +3820,8 @@ def get_system_info(
         # The probes below it wait for torch and torchao, which never load here.
         _refresh_image_gguf_vulkan()
 
+    from core.inference.llama_server_args import plans_manual_auto_layers
+
     return {
         "memory_refreshed": refresh_memory,
         "platform": platform.platform(),
@@ -3850,6 +3852,7 @@ def get_system_info(
         "models_disk": models_disk,
         "gpu": gpu_info,
         "inference_gpu": inference_gpu_info,
+        "plans_manual_auto_layers": plans_manual_auto_layers(),
         "native_media_gpu": _refresh_native_media_gpu(),
         "npu_load_percent": npu_load_percent(),
         "ml_packages": ml_packages,

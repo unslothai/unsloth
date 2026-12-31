@@ -39,6 +39,14 @@ interface CardPlan {
   offer?: DownloadOffer;
 }
 
+/** A plan that says why this PC cannot run the model is an answer: the window shows it on its row. */
+function assertRunsHere(plan: DiffusionDownloadPlan): void {
+  if (plan.incompatible_reason)
+    throw plan.incompatible_code === "no-engine-package"
+      ? new NoEnginePackageError(plan.incompatible_reason)
+      : new Error(plan.incompatible_reason);
+}
+
 const DENSE = { transformer_quant: "none", text_encoder_quant: "none" } as const;
 // What the two plan routes answer for a family Studio has no pipeline for (ERNIE-Image, Wan 2.2 I2V A14B).
 const UNKNOWN_FAMILY = /is not a supported (?:diffusion image|text-to-video) model/;
@@ -49,6 +57,7 @@ async function firstPlan(offers: DownloadOffersRequest): Promise<CardPlan> {
   for (const next of offers.offers) {
     try {
       const { plan, offer } = await offers.planOf(next);
+      assertRunsHere(plan);
       return { plan, offers: { ...offers, picked: next.kind }, offer };
     } catch (e) {
       if (e instanceof IncompletePlanError) throw e;
@@ -110,10 +119,6 @@ export function useRequiredAssetsDownload({
       throw new IncompletePlanError(
         "Required file information is incomplete. Please try again.",
       );
-    if (plan.incompatible_reason)
-      throw plan.incompatible_code === "no-engine-package"
-        ? new NoEnginePackageError(plan.incompatible_reason)
-        : new Error(plan.incompatible_reason);
     return plan;
   }, [repoId, token, runtime]);
   const mediaRuntime = runtime === "images" || runtime === "video";
@@ -146,11 +151,14 @@ export function useRequiredAssetsDownload({
       // A GGUF is no better build for who has the model of this page here with all it needs.
       best.catch(() => undefined);
       const plan = await readPlan(inventory, own).catch(() => null);
-      return plan?.required_bytes && !plan.total_bytes ? { plan, offers: null } : best;
+      return plan?.required_bytes && !plan.total_bytes && !plan.incompatible_reason ? { plan, offers: null } : best;
     }
     const weighed = offers?.picked === "gguf" && offers.offers.find((o) => o.weighEngines);
-    if (offers && weighed) return { plan: (await offers.planOf(weighed)).plan, offers };
-    return { plan: await readPlan(inventory, own), offers };
+    const plan = offers && weighed
+      ? (await offers.planOf(weighed)).plan
+      : await readPlan(inventory, own);
+    assertRunsHere(plan);
+    return { plan, offers };
   }, [repoId, filename, loadedFile, runtime, mediaRuntime, offersFor, readPlan]);
   const cached = useRef<{
     fetch: typeof fetchPlan;

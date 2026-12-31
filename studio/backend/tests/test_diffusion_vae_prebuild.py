@@ -321,6 +321,40 @@ _SCRIPT = textwrap.dedent(
 )
 
 
+def test_the_child_builds_its_vae_on_the_card_and_not_in_ram():
+    """LTX-2.5's VAE in float32 took 2.5 GB of RAM while the first prompt was read."""
+    diffusers = pytest.importorskip("diffusers")
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    made = []
+
+    class Watch(TorchDispatchMode):
+        def __torch_dispatch__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            out = func(*args, **(kwargs or {}))
+            if isinstance(out, torch.Tensor) and out.is_floating_point():
+                made.append((out.device.type, out.dtype, out.numel()))
+            return out
+
+    config = {
+        "block_out_channels": [32, 32],
+        "down_block_types": ["DownEncoderBlock2D"] * 2,
+        "up_block_types": ["UpDecoderBlock2D"] * 2,
+        "latent_channels": 4,
+    }
+    default = torch.get_default_dtype()
+    with Watch():
+        vae = prebuild._untrained(diffusers.AutoencoderKL, config, "meta", torch.bfloat16)
+    assert torch.get_default_dtype() == default
+    assert {(p.device.type, p.dtype) for p in vae.parameters()} == {("meta", torch.bfloat16)}
+    assert [m for m in made if m[2] > 64 and m[:2] != ("meta", torch.bfloat16)] == []
+
+
 def _run(tmp_path: Path, mode: str) -> dict:
     import json
 

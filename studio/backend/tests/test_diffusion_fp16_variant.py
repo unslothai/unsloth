@@ -430,7 +430,7 @@ def test_resident_estimate_ignores_a_twin_beside_its_default():
 
 def test_prefetch_reads_the_twins_the_load_reads(tmp_path):
     snap = _snapshot(tmp_path, [*SDXL_CONFIGS, *SDXL_DEFAULTS, *SDXL_TWINS])
-    rel = lambda paths: sorted(p[len(str(snap)) + 1 :] for p in paths)  # noqa: E731
+    rel = lambda paths: sorted(Path(p).relative_to(snap).as_posix() for p in paths)  # noqa: E731
     assert rel(fl.pipeline_component_files(str(snap), skip_denoiser = False)) == sorted(SDXL_DEFAULTS)
     assert rel(
         fl.pipeline_component_files(str(snap), skip_denoiser = False, variant = "fp16")

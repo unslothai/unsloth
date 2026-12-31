@@ -65,6 +65,85 @@ def test_a_resumed_loader_goes_on_in_its_epoch(processes, late_zero):
     assert sorted(sum(second_epoch, [])) == list(range(32))
 
 
+@pytest.mark.parametrize("processes", [1, 2])
+@pytest.mark.parametrize("late_zero", [False, True], ids = ["", "accelerate_before_1.15"])
+def test_a_resumed_tensor_parallel_loader_goes_on_in_its_epoch(processes, late_zero):
+    from types import SimpleNamespace
+
+    from unsloth.models import tp_native
+
+    args = SimpleNamespace(train_batch_size = 2, seed = 321, data_seed = None)
+    for rank in range(processes):
+
+        def prepared():
+            sampler = LengthGroupedSampler(2, lengths = _LENGTHS)
+            sampler = tp_native._tp_fix_train_sampler(sampler, args, processes, rank)
+            loader = torch.utils.data.DataLoader(range(32), batch_size = 2, sampler = sampler)
+            loader = prepare_data_loader(
+                loader, num_processes = processes, process_index = rank, put_on_device = False
+            )
+            tp_native._tp_forward_set_epoch(loader)
+            return loader
+
+        loader = prepared()
+        loader.set_epoch(1)
+        second = _batches(loader)
+        resumed = prepared()
+        if late_zero:
+            resumed.set_epoch(1)
+        resumed = skip_first_batches(resumed, 3)
+        resumed.set_epoch(0 if late_zero else 1)  # Transformers 5.0 to 5.16 tell only this loader
+        assert _batches(resumed) == second[3:]
+
+
+@pytest.mark.parametrize("processes", [1, 2])
+def test_skipping_batches_keeps_the_epoch_with_an_older_accelerate(monkeypatch, processes):
+    from transformers import trainer
+
+    from unsloth.utils import token_budget
+
+    def before_1_15(dataloader, num_batches = 0):
+        shortened = skip_first_batches(dataloader, num_batches)
+        shortened.iteration = 0
+        return shortened
+
+    monkeypatch.setattr(trainer, "skip_first_batches", before_1_15)
+    token_budget._keep_the_epoch_when_batches_are_skipped()
+
+    def prepared():
+        torch.manual_seed(321)
+        loader = torch.utils.data.DataLoader(range(32), batch_size = 2, shuffle = True)
+        return prepare_data_loader(
+            loader,
+            num_processes = processes,
+            process_index = 0,
+            put_on_device = False,
+            use_seedable_sampler = True,
+        )
+
+    loader = prepared()
+    loader.set_epoch(1)
+    second = _batches(loader)
+    resumed = prepared()
+    resumed.set_epoch(1)
+    torch.rand(5)
+    assert _batches(trainer.skip_first_batches(resumed, 3)) == second[3:]
+    assert _batches(before_1_15(prepared(), 3)) != second[3:]
+
+
+def test_the_second_epoch_runs_after_a_negative_torch_seed():
+    with torch.random.fork_rng(devices = []):
+        torch.manual_seed(-1)
+        loader = torch.utils.data.DataLoader(
+            _Rows(range(32)), batch_size = 2, sampler = LengthGroupedSampler(2, lengths = _LENGTHS)
+        )
+        loader = prepare_data_loader(loader, num_processes = 1, process_index = 0, put_on_device = False)
+        first = sum(_batches(loader), [])
+        loader.set_epoch(1)
+        second = sum(_batches(loader), [])
+    assert sorted(first) == sorted(second) == list(range(32)) and first != second
+
+
 def test_the_first_epoch_and_a_given_generator_are_as_before():
     torch.manual_seed(321)
     want = get_length_grouped_indices(_LENGTHS, 2)

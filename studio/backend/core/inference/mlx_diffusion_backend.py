@@ -2101,6 +2101,9 @@ class MlxDiffusionBackend:
                 runtime = self._rt()
                 self._apply_loras(runtime, state, specs, cancel)
                 cfg = float(guidance or 0.0) if runtime.supports_guidance(state.model) else None
+                if negative_prompt is None and cfg and cfg > 1.0:
+                    from core.inference.diffusion import _default_negative_prompt
+                    negative_prompt = _default_negative_prompt(state)
                 images = []
                 seeds_out = []
                 per_image: list[dict[str, float]] = []
@@ -2384,6 +2387,8 @@ class MlxDiffusionBackend:
         conditioning = conditioning_capabilities(state.family, ["txt2img"])
         conditioning["reference_resolutions"] = []
         conditioning["notes"] = []
+        from core.inference.diffusion import _default_negative_prompt
+
         try:
             guided = bool(self._rt().supports_guidance(state.model))
         except Exception:  # noqa: BLE001
@@ -2431,6 +2436,10 @@ class MlxDiffusionBackend:
             "supports_negative_prompt": guided,
             # CFG, and with it the negative prompt, engages only above guidance 1.
             "negative_prompt_min_guidance": 1.0 if guided else None,
+            "default_negative_prompt": _default_negative_prompt(state) if guided else None,
+            "default_negative_prompt_workflows": list(
+                state.family.default_negative_prompt_workflows
+            ),
             "supports_guidance": guided,
             "supports_live_preview": False,
             "prompt_hint": state.family.prompt_hint,

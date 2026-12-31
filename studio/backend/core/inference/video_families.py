@@ -196,6 +196,8 @@ class VideoFamily:
     # A valid frame count is k*frame_step + frame_offset.
     default_steps: int = 40
     default_guidance: float = 4.0
+    # Used when a guided request names no negative prompt.
+    default_negative_prompt: Optional[str] = None
     default_num_frames: int = 121
     default_fps: int = 24
     fps_range: Optional[tuple[int, int]] = None
@@ -434,6 +436,31 @@ _WAN21_VAE_UNTILED = UntiledVae(bytes_per_latent_pixel = 0.6 * 2**20, output_sca
 _LTX2_VAE_UNTILED = UntiledVae(bytes_per_frame_latent_pixel = 0.11 * 2**20, temporal_scale = 8)
 _WAN_UMT5_TE_PREQUANT = (("fp8", "text_encoder", "unsloth/Wan2.2-TI2V-5B-FP8"),)
 
+# Wan's sample_neg_prompt (wan/configs/shared_config.py), which its own code uses when a request names none.
+_WAN_NEGATIVE_PROMPT = (
+    "色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，低质量，"
+    "JPEG压缩残留，丑陋的，残缺的，多余的手指，画得不好的手部，画得不好的脸部，畸形的，毁容的，"
+    "形态畸形的肢体，手指融合，静止不动的画面，杂乱的背景，三条腿，背景人很多，倒着走"
+)
+_WAN_A14B_NEGATIVE_PROMPT = _WAN_NEGATIVE_PROMPT + "，裸露，NSFW"
+
+_LTX2_NEGATIVE_PROMPT = "blurry, low quality, still frame, frames, watermark, overlay, titles, has blurbox, has subtitles"
+# Lightricks' DEFAULT_NEGATIVE_PROMPT (ltx-pipelines utils/constants.py), for LTX-2.3 and later.
+_LTX23_NEGATIVE_PROMPT = (
+    "has_subtitles, has_blurbox, transition from black, transition to black, speech_ending_short, "
+    "blurry, out of focus, overexposed, underexposed, low contrast, washed out colors, excessive noise, "
+    "grainy texture, poor lighting, flickering, motion blur, distorted proportions, unnatural skin tones, "
+    "deformed facial features, asymmetrical face, missing facial features, extra limbs, disfigured hands, "
+    "wrong hand count, artifacts around text, inconsistent perspective, camera shake, incorrect depth of "
+    "field, background too sharp, background clutter, distracting reflections, harsh shadows, inconsistent "
+    "lighting direction, color banding, cartoonish rendering, 3D CGI look, unrealistic materials, uncanny "
+    "valley effect, incorrect ethnicity, wrong gender, exaggerated expressions, wrong gaze direction, "
+    "mismatched lip sync, silent or muted audio, distorted voice, robotic voice, echo, background noise, "
+    "off-sync audio, incorrect dialogue, added dialogue, repetitive speech, jittery movement, awkward "
+    "pauses, incorrect timing, unnatural transitions, inconsistent framing, tilted camera, flat lighting, "
+    "inconsistent tone, cinematic oversaturation, stylized filters, or AI artifacts."
+)
+
 _FAMILIES: tuple[VideoFamily, ...] = (
     VideoFamily(
         name = "minimax-h3",
@@ -541,6 +568,7 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         has_audio = True,
         default_steps = 8,
         default_guidance = 1.0,
+        default_negative_prompt = _LTX23_NEGATIVE_PROMPT,
         default_num_frames = 121,
         default_fps = 24,
         frame_step = 8,
@@ -582,6 +610,7 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         has_audio = True,
         default_steps = 40,
         default_guidance = 4.0,
+        default_negative_prompt = _LTX2_NEGATIVE_PROMPT,
         default_num_frames = 121,
         default_fps = 24,
         frame_step = 8,
@@ -659,6 +688,7 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         has_audio = False,
         default_steps = 20,
         default_guidance = 5.0,
+        default_negative_prompt = _WAN_NEGATIVE_PROMPT,
         default_num_frames = 121,
         default_fps = 24,
         frame_step = 4,
@@ -716,6 +746,7 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         cfg2_kwarg = "guidance_scale_2",
         default_steps = 20,
         default_guidance = 3.5,
+        default_negative_prompt = _WAN_A14B_NEGATIVE_PROMPT,
         default_num_frames = 81,
         default_fps = 16,
         frame_step = 4,
@@ -745,6 +776,7 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         has_audio = False,
         default_steps = 30,
         default_guidance = 6.0,
+        default_negative_prompt = _WAN_NEGATIVE_PROMPT,
         default_num_frames = 33,
         default_fps = 16,
         frame_step = 4,
@@ -769,6 +801,7 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         has_audio = False,
         default_steps = 20,
         default_guidance = 6.0,
+        default_negative_prompt = _WAN_NEGATIVE_PROMPT,
         default_num_frames = 33,
         default_fps = 16,
         frame_step = 4,
@@ -1768,6 +1801,12 @@ def _ltx_named_version(*identifiers: Optional[str]) -> Optional[str]:
             if version is not None:
                 return version
     return None
+
+
+def default_negative_prompt_for(fam: Any, *identifiers: Optional[str]) -> Optional[str]:
+    if fam.name == "ltx-2" and _ltx_named_version(*identifiers) == "2.3":
+        return _LTX23_NEGATIVE_PROMPT
+    return getattr(fam, "default_negative_prompt", None)
 
 
 def ltx25_is_dev(*identifiers: Optional[str]) -> bool:

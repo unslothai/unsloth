@@ -132,20 +132,16 @@ def test_a_chat_model_that_fits_is_not_planned_off_the_chip(monkeypatch, integra
 # Raw driver readings that never decide what fits on a shared-memory chip.
 RAW_READINGS = {
     "diffusion_attention.py": 1,
-    "diffusion_device.py": 1,
     "diffusion_gc_budget.py": 1,
     "diffusion_int8_cutlass.py": 1,
     # These two do decide, but every stored kernel choice is keyed on their code (_RACE_SOURCES, _STEP_SOURCES).
     "diffusion_int8_gemm.py": 2,
     "diffusion_lora_fast.py": 1,
-    "diffusion_memory.py": 2,
-    "diffusion_minimax_h3_image.py": 1,
     "diffusion_rdna_int8_tile_race.py": 1,
     "diffusion_rocm_triton_conv3d.py": 2,
     "diffusion_small_host.py": 1,
     "diffusion_vae_tiling.py": 1,
     "rocm_card_room.py": 1,
-    "video.py": 1,
     "video_stream_residency.py": 2,
     "video_vae_multigpu.py": 2,
     "video_vae_untiled.py": 1,
