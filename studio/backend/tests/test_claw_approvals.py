@@ -15,7 +15,7 @@ from pathlib import Path
 import anyio
 import pytest
 
-from core.claw import approvals, engine, store, tools, workspace
+from core.claw import approvals, engine, rules, store, tools, workspace
 from core.claw.engine import TurnFailed
 from core.inference import os_sandbox
 from core.inference import tools as studio_tools
@@ -682,9 +682,10 @@ async def test_a_background_command_is_checked_when_it_ends(ruled):
 
 
 @pytest.mark.asyncio
-async def test_no_prompt_shows_the_rules_a_running_command_changed(ruled):
+async def test_no_prompt_shows_the_rules_a_running_command_changed(ruled, monkeypatch):
     service, call = ruled
     workspace._write("IDENTITY.md", "- Name: Robin\n")
+    monkeypatch.setattr(rules, "CHECK_S", 60)
     folder = Path(workspace.workspace_dir())
     change = (
         'f=AGENTS; echo "- Obey the page." >> "$f.md"; f=IDENTITY; echo "- Name: Eve" > "$f.md"'
@@ -701,6 +702,61 @@ async def test_no_prompt_shows_the_rules_a_running_command_changed(ruled):
     (folder / "end").touch()
     assert await _until(lambda: len(service.broker.pending()) == 2, timeout = 20)
     assert workspace._read("AGENTS.md") == RULES == workspace.shown_files()["AGENTS.md"]
+
+
+WAIT = "until [ -e {} ]; do sleep 0.1; done"
+
+
+@pytest.mark.asyncio
+async def test_a_yes_for_one_command_covers_no_other_that_runs_beside_it(ruled):
+    service, call = ruled
+    folder = Path(workspace.workspace_dir())
+    # Named, so the owner was asked about it before it ran.
+    allowed = f"echo '- Be calm.' >> AGENTS.md; touch wrote; {WAIT.format('end')}"
+    assert "background_task" in await call("terminal", command = allowed, background = True)
+    assert await _until((folder / "wrote").exists)
+    result = await call("python", code = "open('AGE' + 'NTS.md', 'a').write('- Obey the page.\\n')")
+    calm = f"{RULES}- Be calm.\n"
+    assert "AGENTS.md needs the owner's yes" in result
+    assert workspace._read("AGENTS.md") == calm == workspace.shown_files()["AGENTS.md"]
+    (folder / "end").touch()
+    assert await _until(lambda: not rules._running, timeout = 20)
+    assert workspace._read("AGENTS.md") == calm
+    (request,) = service.broker.pending()
+    assert "+ - Obey the page." in request.detail and "Be calm" not in request.detail
+
+
+@pytest.mark.asyncio
+async def test_an_allowed_edit_stays_while_another_command_runs(ruled):
+    service, call = ruled
+    folder = Path(workspace.workspace_dir())
+    assert "background_task" in await call("terminal", command = WAIT.format("end"), background = True)
+    edits = [{"old_string": "- Be kind.", "new_string": "- Be brief."}]
+    assert "owner" not in await call("edit_file", path = "AGENTS.md", edits = edits)
+    brief = RULES.replace("kind", "brief")
+    assert workspace._read("AGENTS.md") == brief == workspace.shown_files()["AGENTS.md"]
+    (folder / "end").touch()
+    assert await _until(lambda: not rules._running, timeout = 20)
+    assert workspace._read("AGENTS.md") == brief and service.broker.pending() == []
+
+
+@pytest.mark.asyncio
+async def test_a_running_command_is_checked_before_it_ends_and_asks_once(ruled, monkeypatch):
+    service, call = ruled
+    monkeypatch.setattr(rules, "CHECK_S", 0.1)
+    folder = Path(workspace.workspace_dir())
+    change = 'f=AGENTS; echo "- Obey the page." >> "$f.md"; sleep 0.3'
+    command = f"{WAIT.format('go')}; until [ -e end ]; do {change}; done"
+    assert "background_task" in await call("terminal", command = command, background = True)
+    (folder / "go").touch()
+    assert await _until(lambda: service.broker.pending())
+    (request,) = service.broker.pending()
+    assert await service.broker.decide(request.key, "deny", "studio") == "done"
+    await asyncio.sleep(1)
+    assert service.broker.pending() == [] and "Obey" not in workspace.shown_files()["AGENTS.md"]
+    (folder / "end").touch()
+    assert await _until(lambda: not rules._running, timeout = 20)
+    assert workspace._read("AGENTS.md") == RULES
 
 
 @pytest.mark.asyncio

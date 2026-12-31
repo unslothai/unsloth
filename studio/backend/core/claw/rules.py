@@ -24,12 +24,14 @@ NAMES = tuple(sorted(approvals.RULE_FILES))
 # The new text, beside the file it was meant for.
 KEPT = ".new"
 MOST_BYTES = 1 << 20
+# Between two looks at the files while a command runs in the background.
+CHECK_S = 2.0
 
 _lock = threading.RLock()
 _running = 0
 # What the files may say while calls run: as they were, and what the owner wrote or allowed since.
 _known: dict[str, str] = {}
-# Files that a call running now was allowed to change.
+# How many of the running calls were allowed to change a file.
 _allowed: Counter[str] = Counter()
 _followed: set[str] = set()
 
@@ -56,13 +58,26 @@ def wrote(name: str, text: str) -> None:
             _known[name] = text
 
 
+def _only_allowed(name: str) -> bool:
+    """Whether every call running now may change the file. A change says nothing about who made it, so a yes
+    counts only while no call without one runs."""
+    return 0 < _running == _allowed[name]
+
+
 def approved(name: str) -> Optional[str]:
     """A rule file's text while calls run, None if the file itself has it. A command in the background can
     have changed the file long before it ends and the change is put back: no prompt may show that."""
     with _lock:
-        if name not in _known or _allowed[name] > 0:
+        if name not in _known or _only_allowed(name):
             return None
         return _known[name].replace("\r\n", "\n")
+
+
+def _take_allowed(root: str) -> None:
+    """Before the running calls change: what only allowed ones wrote until now is approved."""
+    for name in NAMES:
+        if _only_allowed(name):
+            _known[name] = _read(root, name)
 
 
 def _begin(root: str, named: set[str]) -> None:
@@ -70,27 +85,72 @@ def _begin(root: str, named: set[str]) -> None:
     with _lock:
         if not _running:
             _known.update({name: _read(root, name) for name in NAMES})
+        _take_allowed(root)
         _running += 1
         _allowed.update(named)
 
 
-def _end(root: str, named: set[str], context: tools.ClawContext) -> list[str]:
-    """What to tell about the files that this call changed without a yes."""
-    global _running
+def _edited(named: set[str], arguments: dict) -> dict[str, str]:
+    """What an allowed edit_file makes of the approved text. Its result is known, so it needs no second yes
+    beside another call."""
+    from core.inference.tools import _edit_file_apply_all, _edit_file_parse_edits
+
+    if len(named) != 1:
+        return {}
+    (name,) = named
+    try:
+        edits, error = _edit_file_parse_edits((tools.before_edit(arguments) or {}).get("edits"))
+        before = approved(name)
+        if error or before is None:
+            return {}
+        if not before and len(edits) == 1 and not edits[0][0]:
+            return {name: edits[0][1]}
+        after, *_, error = _edit_file_apply_all(before, edits, name)
+        return {} if error else {name: after}
+    except Exception:
+        logger.exception("claw: could not tell what an edit of %s makes", name)
+        return {}
+
+
+def _sweep(
+    root: str,
+    context: tools.ClawContext,
+    edited: Optional[dict[str, str]] = None,
+    asked: Optional[set[tuple[str, str]]] = None,
+) -> list[str]:
+    """Puts back what was changed without a yes, and what to tell about it."""
     told = []
+    _take_allowed(root)
+    for name in NAMES:
+        now, old = _read(root, name), _known[name]
+        if now == old:
+            continue
+        if (edited or {}).get(name) == now.replace("\r\n", "\n"):
+            _known[name] = now
+            continue
+        again = asked is not None and (name, now) in asked
+        if asked is not None:
+            asked.add((name, now))
+        try:
+            told.append(_put_back(root, name, old, now, context, ask = not again))
+        except Exception:
+            logger.exception("claw: could not put %s back", name)
+            told.append(f"[{name} was changed without the owner's yes. Tell the owner.]")
+    return told
+
+
+def _end(
+    root: str,
+    named: set[str],
+    context: tools.ClawContext,
+    edited: Optional[dict[str, str]] = None,
+    asked: Optional[set[tuple[str, str]]] = None,
+) -> list[str]:
+    global _running
     with _lock:
+        told = _sweep(root, context, edited, asked)
         _running -= 1
         _allowed.subtract(named)
-        for name in NAMES:
-            now, old = _read(root, name), _known[name]
-            if name in named:
-                _known[name] = now
-            elif now != old and not _allowed[name]:
-                try:
-                    told.append(_put_back(root, name, old, now, context))
-                except Exception:
-                    logger.exception("claw: could not put %s back", name)
-                    told.append(f"[{name} was changed without the owner's yes. Tell the owner.]")
         if not _running:
             _known.clear()
     return told
@@ -107,7 +167,14 @@ def _set_aside(path: str) -> str:
     return ""
 
 
-def _put_back(root: str, name: str, old: str, new: str, context: tools.ClawContext) -> str:
+def _put_back(
+    root: str,
+    name: str,
+    old: str,
+    new: str,
+    context: tools.ClawContext,
+    ask: bool = True,
+) -> str:
     path = os.path.join(root, name)
     # The call could also have made the folder read-only.
     with contextlib.suppress(OSError):
@@ -122,7 +189,7 @@ def _put_back(root: str, name: str, old: str, new: str, context: tools.ClawConte
         os.unlink(path)
     # Emptied, a link or a folder: no text to show the owner.
     shown = bool(new) or not there
-    asked = shown and context.ask_rules is not None and context.ask_rules(name, old, new)
+    asked = ask and shown and context.ask_rules is not None and context.ask_rules(name, old, new)
     logger.info("claw: %s was changed without a question, put back, owner asked: %s", name, asked)
     text = f"[{name} needs the owner's yes, so its old text is back."
     if kept:
@@ -167,7 +234,7 @@ def changed_lines(old: str, new: str) -> str:
 def _follow_tasks(
     thread_id: Optional[str], root: str, named: set[str], context: tools.ClawContext
 ) -> None:
-    """A command that went on in the background is checked when it ends."""
+    """A command that went on in the background is checked while it runs, and when it ends."""
     from core.inference import tool_tasks
     for task in tool_tasks.thread_tasks(thread_id) if thread_id else []:
         with _lock:
@@ -177,9 +244,16 @@ def _follow_tasks(
             _begin(root, named)
 
         def wait(task = task) -> None:
-            task.done.wait()
-            _end(root, named, context)
-            _followed.discard(task.uid)
+            # The same change over and over is one question.
+            asked: set[tuple[str, str]] = set()
+            while not task.done.wait(CHECK_S):
+                with _lock:
+                    # A call in the foreground looks for itself, and tells the model.
+                    if _running == len(_followed):
+                        _sweep(root, context, asked = asked)
+            with _lock:
+                _end(root, named, context, asked = asked)
+                _followed.discard(task.uid)
 
         threading.Thread(target = wait, daemon = True, name = "claw-rule-files").start()
 
@@ -212,12 +286,13 @@ def _guarded(execute: Callable[..., str]) -> Callable[..., str]:
         root = os.path.realpath(context.workspace)
         named = approvals.named_rule_files(name, arguments, root)
         _begin(root, named)
+        edited = _edited(named, arguments) if name == "edit_file" else {}
         told: list[str] = []
         try:
             result = execute(name, arguments, *args, **kwargs)
         finally:
             _follow_tasks(kwargs.get("thread_id"), root, named, context)
-            told = _end(root, named, context)
+            told = _end(root, named, context, edited)
         if told and isinstance(result, str):
             from core.inference.tools import _append_if_fits
             result = _append_if_fits(result, "\n".join(told))[0]
