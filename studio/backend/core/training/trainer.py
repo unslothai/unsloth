@@ -55,6 +55,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Callable, Union
 from datasets import Dataset
+from core.training.audio_lora import audio_lora_kwargs
 from core.training.eval_dataset import STREAMING_EVAL_MAX_SAMPLES, evaluation_enabled
 from core.training import parallel_launch as _parallel_launch
 from core.training.offload_default import default_offload_layers
@@ -2596,6 +2597,7 @@ class UnslothTrainer:
         random_state: int = 3407,
         use_pissa: bool = False,
         auto_vision_targets: bool | None = None,
+        finetune_audio_layers: bool | None = None,
     ) -> bool:
         try:
             if self.model is None:
@@ -2678,6 +2680,22 @@ class UnslothTrainer:
 
             if auto_vision_targets is None:
                 auto_vision_targets = not target_modules
+            # None = a request from before this switch: the target modules decide, as they did.
+            audio_switches = None
+            if finetune_audio_layers is not None and target_modules not in (
+                "all-linear",
+                ["all-linear"],
+            ):
+                audio_switches = dict(
+                    vision = finetune_vision_layers,
+                    language = finetune_language_layers,
+                    audio = finetune_audio_layers,
+                    attention = finetune_attention_modules,
+                    mlp = finetune_mlp_modules,
+                )
+                if target_modules and all(audio_switches.values()):
+                    audio_switches = None
+            switches_choose = not target_modules
             if isinstance(target_modules, list) and "all-linear" in target_modules:
                 if len(target_modules) == 1:
                     target_modules = "all-linear"
@@ -2727,6 +2745,8 @@ class UnslothTrainer:
                     logger.info(f"  - Finetune language layers: {finetune_language_layers}")
                     logger.info(f"  - Finetune attention modules: {finetune_attention_modules}")
                     logger.info(f"  - Finetune MLP modules: {finetune_mlp_modules}")
+                    if finetune_audio_layers is not None:
+                        logger.info(f"  - Finetune audio layers: {finetune_audio_layers}")
 
                 peft_kwargs = dict(
                     r = lora_r,
@@ -2742,7 +2762,15 @@ class UnslothTrainer:
                     **_loftq_peft_kwargs(use_loftq, use_pissa),
                     **self._offload_peft_kwargs(),
                 )
-                if self.is_audio_vlm:
+                if self.is_audio_vlm and audio_switches:
+                    peft_kwargs.update(
+                        audio_lora_kwargs(
+                            self.model,
+                            None if switches_choose else target_modules,
+                            **audio_switches,
+                        )
+                    )
+                elif self.is_audio_vlm:
                     peft_kwargs.update(
                         finetune_vision_layers = finetune_vision_layers,
                         finetune_language_layers = finetune_language_layers,

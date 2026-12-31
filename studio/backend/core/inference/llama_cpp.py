@@ -5677,11 +5677,14 @@ def _cached_gguf_snapshots(repo_id: str):
 
     seen = set()
     for snapshots in (_iter_hf_cache_snapshots(repo_id), gguf_cache_snapshots(repo_id)):
-        for snapshot in snapshots:
-            key = str(snapshot.resolve())
-            if key not in seen:
-                seen.add(key)
-                yield snapshot
+        try:
+            for snapshot in snapshots:
+                key = str(snapshot.resolve())
+                if key not in seen:
+                    seen.add(key)
+                    yield snapshot
+        except Exception as e:  # An unreadable cache folder must not hide the others.
+            logger.debug("Cached snapshots of %s not read: %s", repo_id, e)
 
 
 def _cached_colocated_split_main(
@@ -7500,11 +7503,11 @@ class _AsAutoPlan(Exception):
             and (now.blank_ubatch or auto.ubatch == own.ubatch)
         ):
             kept["batch"] = "2048"
-        # One chat ended at the shortest context, for a larger expert cache, although two would share a longer one.
+        # One chat got a shorter context, for a larger expert cache, although two would share a longer one.
         if (
             now.auto_slots
             and ctx <= 0
-            and own.ctx == _REASONING_SLOT_CTX_FLOOR * own.slots < auto.ctx
+            and own.ctx < min(auto.ctx, _REASONING_SLOT_CTX_FLOOR * auto.slots)
             and own.slots < auto.slots
             and not own.resident
         ):
@@ -8533,6 +8536,9 @@ _CUDA_FIT_COUNTS_OTHERS_ENV = "UNSLOTH_CUDA_FIT_COUNTS_OTHERS"
 _CUDA_FIT_OTHERS_MIN_GAP_MIB = 512
 # Reserve a new CUDA context (431 MiB) that nvidia-smi misses, or the model loaded first runs at half speed.
 _CUDA_FIT_OWN_CONTEXT_MIB = 512
+_CUDA_CONTEXT_MIB = 32
+_CUDA_CONTEXT_MIB_PER_SM = 2.8
+_CUDA_CONTEXT_SPARE_MIB = 128
 # WSL2 needs a larger reserve at a full context.
 _CUDA_FIT_OWN_CONTEXT_WSL_MIB = 704
 
@@ -8541,9 +8547,22 @@ def _cuda_fit_counts_others() -> bool:
     return not _env_switch_off(_CUDA_FIT_COUNTS_OTHERS_ENV)
 
 
-def _cuda_own_context_room_mib(device_free_mib: int, pending_mib: float) -> int:
+def _cuda_own_context_mib_of(sms: Optional[int]) -> int:
+    if _is_wsl():
+        return _CUDA_FIT_OWN_CONTEXT_WSL_MIB
+    if not sms or sms < 0:
+        return _CUDA_FIT_OWN_CONTEXT_MIB
+    own = _CUDA_CONTEXT_MIB + _CUDA_CONTEXT_MIB_PER_SM * sms + _CUDA_CONTEXT_SPARE_MIB
+    return min(_CUDA_FIT_OWN_CONTEXT_MIB, math.ceil(own))
+
+
+def _cuda_own_context_room_mib(
+    device_free_mib: int,
+    pending_mib: float,
+    sms: Optional[int] = None,
+) -> int:
     room = device_free_mib - _LLAMA_FIT_TARGET_DEFAULT_MIB - pending_mib
-    own = _CUDA_FIT_OWN_CONTEXT_WSL_MIB if _is_wsl() else _CUDA_FIT_OWN_CONTEXT_MIB
+    own = _cuda_own_context_mib_of(sms)
     return int(min(own, max(0, room - _VRAM_FLOOR_RESERVE_MIB)))
 
 
@@ -10794,10 +10813,13 @@ def _lib_dir_matches(lib_dir: Path, globs: Iterable[str], marker: "re.Pattern[by
     return False
 
 
+@functools.lru_cache(maxsize = 1024)
+def _env_name_mark(name: str) -> "re.Pattern[bytes]":
+    return re.compile(re.escape(name.encode()) + b"\0")
+
+
 def _lib_reads_env(lib_dir: Optional[Path], globs: Iterable[str], name: str) -> bool:
-    return lib_dir is not None and _lib_dir_matches(
-        lib_dir, globs, re.compile(re.escape(name.encode()) + b"\0")
-    )
+    return lib_dir is not None and _lib_dir_matches(lib_dir, globs, _env_name_mark(name))
 
 
 # nvcc stamps every fatbin it builds with this line.
@@ -12160,6 +12182,21 @@ def _auto_dflash_spill_predicted(device_bytes: int, free_mib: Iterable[int]) -> 
         device_bytes * _AUTO_DFLASH_SPILL_MARGIN > free
         and device_bytes <= free * _AUTO_DFLASH_MAX_SPILL_RATIO
     )
+
+
+def _nextn_bytes_in_file(path: str, first: int, experts_only: bool) -> int:
+    from core.inference.offload_layout import _BLOCK_RE, _MOE_EXPERT_RE
+
+    def in_head(name: str) -> bool:
+        match = _BLOCK_RE.match(name)
+        return (
+            bool(match)
+            and int(match.group(1)) >= first
+            and (not experts_only or bool(_MOE_EXPERT_RE.match(match.group(2))))
+        )
+
+    sizes = LlamaCppBackend._gguf_scan_tensor_bytes(path, also = in_head)[1]
+    return sum(size for name, size in sizes.items() if in_head(name))
 
 
 def _dflash_block_size(path: Optional[str]) -> Optional[int]:
@@ -19463,6 +19500,38 @@ def _nemochonk_prompt_groups(cmd: Sequence[str], env: Mapping[str, str]) -> bool
     return _nemochonk_measured_host(cmd, env) and _uneven_prompt_batch(cmd, env)
 
 
+# Pieces of 8192 tokens: the experts outside the cache are uploaded once per piece, today once per 4096.
+_NEMOCHONK_ONE_PASS_SETS = (
+    ("LLAMA_SERVER_CKPT_INCALL", "1"),
+    ("LLAMA_MOE_PROMPT_LEND", "1"),
+    ("LLAMA_MOE_PROMPT_BY_MEMBER", "1"),
+    (_LM_BATCH_ENV, "8192"),
+    ("LLAMA_BATCH_CUTS_BALANCE", "0"),
+    ("LLAMA_MOE_PROMPT_LEND_FLOOR_MIB", "576"),
+)
+
+
+def _nemochonk_one_pass_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """The measured 24 GB launch: MTP, micro-batches of 1024, experts loaded into RAM."""
+    model = _model_file_name(_last_flag_value(cmd, frozenset({"-m", "--model"})))
+    return (
+        "ud-q4_k_xl" in model
+        and _argv_loads_pinned(cmd, env)
+        and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == "1024"
+        and _last_flag_value(cmd, frozenset(_BATCH_FLAGS)) in (None, "2048")
+        and fit_is_effectively_on(cmd, env)
+        # Only this reserve was measured with the larger groups; a typed target can be smaller.
+        and (fit_target_margin_in(cmd, env) or 0) >= _NEMOCHONK_CARD24_FIT_TARGET_MIB
+        and _lends_kv(env)
+        and _argv_moe_cache_auto(cmd)
+        and _extra_args_requests_mtp(cmd, env)
+        and _moe_switch(_MOE_GROUPS_ENV) != "off"
+        and not any(
+            k in env for k in ("LLAMA_ARG_BATCH", *(k for k, _ in _NEMOCHONK_ONE_PASS_SETS))
+        )
+    )
+
+
 def _nemochonk_draft_head_plan(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return (
         _nemochonk_measured_host(cmd, env)
@@ -19564,6 +19633,9 @@ _HIP_QWEN4_CACHED_PROMPT_KERNELS = (
 _QSA_BIT_MASK_ENV = "LLAMA_QSA_BIT_MASK"
 _QSA_BIT_MASK_SWITCH = "UNSLOTH_QSA_BIT_MASK"
 _HIP_FA_256_GROUP_ENV = "GGML_HIP_FA_256_GROUP"
+_HIP_FA_256_GROUP_SWITCH = "UNSLOTH_HIP_FA_256_GROUP"
+_HIP_FA_256_Q8_ENV = "GGML_HIP_FA_256_Q8"
+_HIP_FA_256_Q8_ARCHS = frozenset({"gfx1200", "gfx1201"})
 # Not in _HIP_PROMPT_KERNELS_ARCHS: gfx1151 was measured without the R9700's mask and 2048 ubatch.
 _HIP_PROMPT_GFX11_ENV = "GGML_HIP_PROMPT_GFX11"
 _HIP_PROMPT_GFX11_ARCHS = frozenset({"gfx1151"})
@@ -19786,6 +19858,21 @@ def _hip_bit_mask_argv_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 def _hip_qsa_bit_mask_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _hip_bit_mask_argv_ok(cmd, env) and _hip_libs_have_bit_mask(_llama_lib_dir(cmd[0]))
+
+
+def _hip_q8_grouped_prompts_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        _hip_prompt_kernels_on()
+        and _moe_switch(_QSA_BIT_MASK_SWITCH) != "off"
+        and _moe_switch(_HIP_FA_256_GROUP_SWITCH) != "off"
+        and env.get(_HIP_FA_256_GROUP_ENV, "1") == "1"
+        and _flash_attn_enabled_from_args(cmd, default = True, env = env)
+        and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
+        and (_argv_moe_cache_auto(cmd) or _argv_fully_gpu_resident(cmd, env))
+        and (_extra_args_n_parallel(cmd, env) == 1 or _kv_unified_from_args(cmd, env = env))
+        and _hip_bit_mask_env_free(env)
+        and _hip_libs_have_bit_mask(_llama_lib_dir(cmd[0]))
+    )
 
 
 # llama.cpp's verdict on LLAMA_KV_LEND at context creation.
@@ -22588,6 +22675,20 @@ _PIN_OPT_INS = (
         free_mib = _NEMOCHONK_PROMPT_GROUPS_FREE_MIB,
         sets = ((_LM_BATCH_ENV, "8192"),),
     ),
+    # llama.cpp#896; shorter prompts keep today's path.
+    _PinOptIn(
+        "LLAMA_PROMPT_ONE_PASS_MIN",
+        "UNSLOTH_MOE_PROMPT_ONE_PASS",
+        _LLAMA_LIB_GLOBS,
+        _NEMOCHONK_ARCHS,
+        when = _nemochonk_one_pass_prompts,
+        host = lambda: _x86_64_linux() and not _is_wsl(),
+        value = "12000",
+        free_mib = _KV_LEND_FREE_MIB_24,
+        sets = _NEMOCHONK_ONE_PASS_SETS,
+        markers = (b"LLAMA_MOE_PROMPT_BY_MEMBER", b"LLAMA_BATCH_CUTS_BALANCE"),
+        cuda_sms = frozenset({86}),
+    ),
     # Behind the lending rows: without lending and its reserve, a context-filling prompt left 134 MiB free.
     _PinOptIn(
         "LLAMA_MOE_LAYER_MAJOR_STRIDE",
@@ -23337,7 +23438,7 @@ _PIN_OPT_INS = (
     ),
     _PinOptIn(
         _HIP_FA_256_GROUP_ENV,
-        "UNSLOTH_HIP_FA_256_GROUP",
+        _HIP_FA_256_GROUP_SWITCH,
         _GGML_GPU_LIB_GLOBS["hip"],
         _QWEN4_ARCHS,
         backends = frozenset({"rocm"}),
@@ -23345,6 +23446,21 @@ _PIN_OPT_INS = (
         when = _hip_prompt_kernels_resident,
         gpu_only = True,
         hip_archs = _HIP_PROMPT_KERNELS_ARCHS,
+    ),
+    _PinOptIn(
+        _HIP_FA_256_Q8_ENV,
+        "UNSLOTH_HIP_FA_256_Q8",
+        _GGML_GPU_LIB_GLOBS["hip"],
+        _QWEN4_ARCHS,
+        backends = frozenset({"rocm"}),
+        when = _hip_q8_grouped_prompts_ok,
+        gpu_only = True,
+        sets = (
+            (_HIP_FA_256_GROUP_ENV, "1"),
+            (_QSA_COMPACT_INDEXER_ENV, "1"),
+            (_QSA_BIT_MASK_ENV, "1"),
+        ),
+        hip_archs = _HIP_FA_256_Q8_ARCHS,
     ),
     # After the gfx1200 / gfx1201 rows: switches apply in first-seen order, and those need the mask first.
     *(
@@ -31394,7 +31510,7 @@ class LlamaCppBackend:
         experts_only: bool = False,
     ) -> int:
         """Embedded NextN/MTP bytes llama.cpp skips without --spec-type draft-mtp; 0 when unknown."""
-        from core.inference.offload_layout import _BLOCK_RE, _MOE_EXPERT_RE
+        from utils.models.gguf_metadata import _cached
 
         nextn = int(getattr(self, "_nextn_predict_layers", None) or 0)
         n_blocks = int(getattr(self, "_n_layers", None) or 0)
@@ -31413,22 +31529,10 @@ class LlamaCppBackend:
                 build = None
             if build is not None and build < min_build:
                 return 0
-        first = n_blocks - nextn
-
-        def in_head(name: str) -> bool:
-            match = _BLOCK_RE.match(name)
-            return (
-                bool(match)
-                and int(match.group(1)) >= first
-                and (not experts_only or bool(_MOE_EXPERT_RE.match(match.group(2))))
-            )
-
         try:
             return sum(
-                size
+                _cached(_nextn_bytes_in_file, p, n_blocks - nextn, experts_only)
                 for p in self._gguf_files_read(model_path)
-                for name, size in self._gguf_scan_tensor_bytes(p, also = in_head)[1].items()
-                if in_head(name)
             )
         except Exception as e:
             logger.debug("NextN block scan failed for %s (%s)", model_path, e)
@@ -46797,8 +46901,10 @@ class LlamaCppBackend:
             ):
                 logger.warning("mmproj download failed; using the cached %s", cached_f16)
                 return cached_f16
+            if skip_fetch is not None or cancel_event.is_set():
+                return None
             # The fetch dropped: retry on next Apply rather than launch a hand-added file.
-            return None
+            return self._mmproj_from_any_snapshot(hf_repo, pick, f16_unsafe)
         if not near_path or cancel_event.is_set():
             return None
         from utils.models.model_config import _hf_cached_local_mmproj
@@ -46806,7 +46912,26 @@ class LlamaCppBackend:
         cached = _hf_cached_local_mmproj(near_path)
         if cached is not None:
             logger.info("Reusing hand-added mmproj from the HF cache: %s", cached)
+        elif skip_fetch is None and outcome.get("listed_live") is None:
+            cached = self._mmproj_from_any_snapshot(hf_repo, pick, f16_unsafe)
         return cached
+
+    @staticmethod
+    def _mmproj_from_any_snapshot(
+        hf_repo: str, pick: Callable[[list[str]], Optional[str]], f16_unsafe: bool
+    ) -> Optional[str]:
+        """The repo's projector from another commit or cache folder, for a Hub that does not deliver it."""
+        from utils.models.model_config import mmproj_precision
+
+        for snapshot in _cached_gguf_snapshots(hf_repo):
+            name = pick(_gguf_snapshot_files(snapshot))
+            if not name or (f16_unsafe and mmproj_precision(name) == "f16"):
+                continue
+            with contextlib.suppress(OSError):
+                if (snapshot / name).stat().st_size > 0:
+                    logger.info("Reusing the mmproj of another download: %s", snapshot / name)
+                    return str(snapshot / name)
+        return None
 
     def _cached_repo_mtp_drafter(
         self,
@@ -51002,6 +51127,18 @@ class LlamaCppBackend:
         )
         if nemochonk:
             floor = _NEMOCHONK_CARD24_GROW_FLOOR_MIB
+            if margin is None and not self._typed_fit_target_stays(cmd, _env):
+                # Asked again with the target this launch gets: the larger groups need that reserve.
+                _pin_opt_in_env(
+                    nemochonk,
+                    _env,
+                    rows = tuple(r for r in rows if r.when is _nemochonk_one_pass_prompts),
+                    architecture = _arch,
+                    backend = _pin_backend,
+                    n_gpus = None if child_gpu_physical_ids is None else len(child_gpu_physical_ids),
+                    gpu_free_mib = self._card_class_free_mib(),
+                    cuda_sm = _pin_cuda_sm,
+                )
         small_card = not floor and _qwen4_small_card_room(
             cmd, _env, _arch, getattr(self, "_detected_gpu_total_mib", None)
         )
@@ -65908,8 +66045,9 @@ class LlamaCppBackend:
                         _fit_target_delta_mib += _extra_mib
                         if _cuda_fit_counts_others():
                             _cuda_fit_raise_mib = _extra_mib
+                            from utils.hardware.nvidia import lone_cuda_sm_count
                             _cuda_own_context_mib = _cuda_own_context_room_mib(
-                                _windows_fit_probe[1], _pending_mib
+                                _windows_fit_probe[1], _pending_mib, lone_cuda_sm_count()
                             )
                         if _fit_target_delta_by_idx:
                             _fit_target_delta_by_idx[0] += _extra_mib

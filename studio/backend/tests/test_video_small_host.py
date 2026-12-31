@@ -760,3 +760,149 @@ def test_cached_encoder_leaves_the_other_conversions_priced(bf16_te_dir, monkeyp
     _wire(monkeypatch, **W6800_WARM)
     assert "text_encoder" in _read(V, bf16_te_dir)
     assert seen == [expert]
+
+
+def _real_encoder_sizes(monkeypatch, **encoders):
+    from core.inference import diffusion_small_host as SH
+
+    # Wan 2.2 5B / A14B as stored: UMT5-XXL in bf16, 1920 MiB of it kept in float32 once loaded.
+    encoders = encoders or {"text_encoder": (10835, 1920)}
+    stored = {
+        name: SH.StoredComponent(name, mib, "bfloat16", kept, "transformers")
+        for name, (mib, kept) in encoders.items()
+    }
+    stored["transformer"] = SH.StoredComponent("transformer", 9558, "bfloat16", 0, "diffusers")
+    monkeypatch.setattr(SH, "stored_components", lambda snapshot: stored)
+    monkeypatch.setattr(SH, "host_commit_mib", lambda: None)
+
+
+def _decide(
+    source,
+    dtype = torch.float16,
+    **kwargs,
+):
+    return VS.mapped_encoder_decision(
+        str(source), dtype, label = "Wan 2.2 5B", **{"device": "cuda", **kwargs}
+    )
+
+
+@pytest.mark.parametrize(
+    "available, kept_in_file",
+    [(4000, True), (10859, True), (13500, True), (15400, True), (20000, False)],
+)
+def test_a_gguf_keeps_the_encoder_in_its_file_until_the_copy_and_the_reserve_fit(
+    bf16_te_dir, monkeypatch, available, kept_in_file
+):
+    _real_encoder_sizes(monkeypatch)
+    _wire(monkeypatch, available = available, total = 16000)
+    decision = _decide(bf16_te_dir)
+    assert (decision is not None) is kept_in_file
+    if kept_in_file:
+        # The denoiser comes from the GGUF: the dense one beside it is never priced or loaded.
+        assert decision.storage_dtypes == {"text_encoder": "bfloat16"}
+
+
+def test_a_gguf_on_a_pc_too_small_even_so_ends_with_a_sentence(bf16_te_dir, monkeypatch):
+    from core.inference import diffusion_small_host as SH
+
+    _real_encoder_sizes(monkeypatch)
+    _wire(monkeypatch, available = 1, total = 16000)
+    with pytest.raises(VS.HostRamRefusal, match = "Not enough system RAM to load Wan 2.2 5B"):
+        _decide(bf16_te_dir)
+    monkeypatch.setenv(SH.HOST_RAM_CHECK_ENV, "0")
+    assert _decide(bf16_te_dir) is not None
+
+
+def test_a_gguf_load_changes_nothing_elsewhere(bf16_te_dir, monkeypatch):
+    _real_encoder_sizes(monkeypatch)
+    _wire(monkeypatch, available = 1, total = 16000)
+    assert _decide(bf16_te_dir, dtype = torch.bfloat16) is None
+    assert _decide(bf16_te_dir, dtype = torch.float32) is None
+    assert _decide(bf16_te_dir, device = "rocm") is None
+    assert _decide(bf16_te_dir, device = "cpu") is None
+    assert _decide(bf16_te_dir, skip = ("text_encoder",)) is None
+    assert _decide(bf16_te_dir / "text_encoder") is None  # no model_index.json
+    for env in (VS.SMALL_HOST_ENV, VS.FIT_ENV):
+        with monkeypatch.context() as m:
+            m.setenv(env, "0")
+            assert _decide(bf16_te_dir) is None
+
+
+def _encoded(model, **kwargs):
+    ids = torch.randint(1, 60, (2, 11), generator = torch.Generator().manual_seed(3))
+    mask = torch.ones_like(ids)
+    mask[1, 6:] = 0
+    with torch.no_grad():
+        return model(input_ids = ids, attention_mask = mask, **kwargs)[0]
+
+
+@pytest.mark.parametrize("offloaded", [False, True])
+def test_an_encoder_cast_layer_by_layer_gives_the_bits_of_the_copy(
+    bf16_te_dir, monkeypatch, offloaded
+):
+    from types import SimpleNamespace
+
+    from core.inference import diffusion_small_host as SH
+
+    monkeypatch.setattr(SH, "_STREAM_MIN_MIB", 0)
+    _wire(monkeypatch, available = 7000, total = 16000)
+    monkeypatch.setenv(SH.SMALL_HOST_ENV, "1")  # the tiny files fit any PC
+    decision = _decide(bf16_te_dir)
+    te = transformers.UMT5EncoderModel.from_pretrained(
+        str(bf16_te_dir / "text_encoder"), torch_dtype = torch.bfloat16, low_cpu_mem_usage = True
+    ).eval()
+    VS.cast_mapped_encoders_(SimpleNamespace(text_encoder = te), decision, torch.float16)
+    block = te.encoder.block[1].layer[1].DenseReluDense
+    assert te.dtype == torch.float16 and block.wi_0.weight.dtype == torch.bfloat16
+    # the layer that must run in float32 stays bf16 in its file too, T5's own code reads float32
+    kept = block.wo._parameters["weight"]
+    assert kept.dtype == torch.bfloat16 and block.wo.weight.dtype == torch.float32
+    assert all(p.dtype != torch.float32 for p in te.parameters())
+    if offloaded:
+        from diffusers.hooks import apply_group_offloading
+        apply_group_offloading(
+            te,
+            onload_device = torch.device("cpu"),
+            offload_device = torch.device("cpu"),
+            offload_type = "leaf_level",
+        )
+    want = _encoded(_dense_te(bf16_te_dir).eval())
+    got = _encoded(te)
+    assert got.dtype == want.dtype == torch.float16 and torch.equal(got, want)
+
+
+def test_hunyuanvideos_encoder_gives_the_bits_of_the_copy_too(tmp_path):
+    from types import SimpleNamespace
+
+    config = transformers.Qwen2_5_VLTextConfig(
+        vocab_size = 64,
+        hidden_size = 32,
+        intermediate_size = 64,
+        num_hidden_layers = 3,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        rope_parameters = {"rope_type": "default", "mrope_section": [1, 1, 2], "rope_theta": 1e6},
+    )
+    torch.manual_seed(2)
+    cls = transformers.Qwen2_5_VLTextModel
+    cls(config).to(torch.bfloat16).save_pretrained(tmp_path)
+    dense, te = (
+        cls.from_pretrained(tmp_path, torch_dtype = dtype).eval()
+        for dtype in (torch.float16, torch.bfloat16)
+    )
+    decision = SimpleNamespace(storage_dtypes = {"text_encoder": "bfloat16"})
+    VS.cast_mapped_encoders_(SimpleNamespace(text_encoder = te), decision, torch.float16)
+    assert te.layers[2].mlp.up_proj.weight.dtype == torch.bfloat16
+    assert torch.equal(_encoded(te), _encoded(dense))
+
+
+def test_a_resident_plan_casts_on_the_card(bf16_te_dir):
+    from types import SimpleNamespace
+
+    te = transformers.UMT5EncoderModel.from_pretrained(
+        str(bf16_te_dir / "text_encoder"), torch_dtype = torch.bfloat16
+    ).eval()
+    decision = SimpleNamespace(storage_dtypes = {"text_encoder": "bfloat16"})
+    pipe = SimpleNamespace(text_encoder = te)
+    VS.cast_mapped_encoders_(pipe, decision, torch.float16, resident_device = "cpu")
+    _identical(te, _dense_te(bf16_te_dir))
