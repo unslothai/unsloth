@@ -13,9 +13,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.claw import engine, lane
+from core.claw import engine, lane, store
 from core.claw.channels.studio import recent_notices
+from core.claw.conversation import USAGE_PREFIX, Conversation
 from core.claw.engine import TurnFailed
+from core.claw.models import ModelKeeper
 from core.inference import openai_codex_client, studio_tool_loop
 from state import tool_approvals
 from storage import providers_db
@@ -274,3 +276,30 @@ async def test_a_dead_connection_is_named_at_once_and_at_the_end(claw, provider,
     assert "did not answer" in notices("retry")[0] and "Trying again" in notices("retry")[0]
     assert await _until(lambda: notices("turn") and not notices("retry"))
     assert len(script.calls) == 3 and "did not answer" in notices("turn")[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("window, of", [(None, ""), (32768, " of 32.8k")])
+async def test_the_context_of_a_connection_is_what_its_last_reply_used(
+    claw,  # noqa: F811
+    monkeypatch,
+    window,
+    of,
+):
+    service, _, fake = claw
+    cloud = {"ready": True, "loading": False, "model": f"external::conn-1::{MODEL}"}
+
+    async def state(keeper, model = None):
+        return {**cloud, "context": window, "vision": False}
+
+    async def count(self, body, context):
+        return 400, "No GGUF model loaded. Load a GGUF model first."
+
+    monkeypatch.setattr(ModelKeeper, "model_state", state)
+    monkeypatch.setattr(Conversation, "count_tokens", count)
+    assert (await service.conversation.context_report()).startswith("No reply in this conversation")
+    thread = service.conversation.ensure_thread()
+    store.set_state(USAGE_PREFIX + thread, {"tokens": 1900, "at": store.now_ms()})
+    said = await service.conversation.context_report()
+    assert said.startswith(f"Context after the last reply: 1.9k{of} tokens")
+    assert "?" not in said and "GGUF" not in said

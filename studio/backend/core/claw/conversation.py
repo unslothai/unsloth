@@ -229,6 +229,8 @@ class Conversation:
             return result.status_code, None
 
     async def context_report(self) -> str:
+        from core.claw.models import is_connection
+
         claw = self.claw
         state = await claw.models.model_state()
         window = state.get("context")
@@ -259,7 +261,9 @@ class Conversation:
             body.pop(key, None)
         counted, code = None, None
         turn_active = claw.lane.turn_active
-        if state.get("ready") and not turn_active:
+        # Only the provider can count for a connection, and no local model may be loaded to ask.
+        connected = is_connection(state.get("model") or "")
+        if state.get("ready") and not turn_active and not connected:
             code, counted = await self.count_tokens(body, context)
         turns = sum(
             1
@@ -289,6 +293,11 @@ class Conversation:
             return "\n".join(lines)
         last = await asyncio.to_thread(store.get_state, USAGE_PREFIX + thread_id)
         if isinstance(last, dict) and last.get("tokens"):
+            said = f"Context after the last reply: {_k(last['tokens'])}"
+            if connected:
+                of = f" of {_k(window)}" if window else ""
+                share = _share(last["tokens"], window)
+                return f"{said}{of} tokens{share}. {turns} messages since /new."
             refusal = str(counted).rstrip(".") if isinstance(counted, str) else ""
             why = (
                 "a reply is in progress"
@@ -298,10 +307,11 @@ class Conversation:
                 else "it could not be counted right now"
             )
             return (
-                f"Context after the last reply: {_k(last['tokens'])} of {_k(window)} tokens"
+                f"{said} of {_k(window)} tokens"
                 f"{_share(last['tokens'], window)} ({why}). {turns} messages since /new."
             )
-        return f"No reply in this conversation yet. Model window: {_k(window)} tokens."
+        size = f" Model window: {_k(window)} tokens." if window else ""
+        return f"No reply in this conversation yet.{size}"
 
 
 def _drop_written(ids: list) -> None:
