@@ -10015,6 +10015,38 @@ main()
         return $f
     }
 
+    # A mirror works once: a failed attempt must leave it to the old command.
+    function Invoke-PinnedAttempt {
+        param([string]$Label, [ScriptBlock]$Command)
+        $spare = $env:_UNSLOTH_MIRROR_SPARE
+        $code = Invoke-InstallCommand -Label $Label $Command
+        if ($code -ne 0) { $env:_UNSLOTH_MIRROR_SPARE = $spare }
+        return $code
+    }
+
+    function New-StudioPinsFile {
+        param([string]$PythonExe, [string]$Package)
+        if ($env:UV_CONSTRAINT) { return $null }
+        # Windows PowerShell 5.1 turns a warning on stderr into an error otherwise.
+        $ErrorActionPreference = "Continue"
+        $fetchExit = Invoke-PinnedAttempt -Label "download unsloth" { & $script:UvExe pip install --python $PythonExe --no-deps --upgrade-package unsloth --upgrade-package unsloth-zoo -- "$Package" "$_unslothZooInstallSpec" }
+        if ($fetchExit -ne 0) { return $null }
+        $f = $null
+        try {
+            $f = [System.IO.Path]::GetTempFileName()
+            $script:StudioPinsFile = $f
+            & $PythonExe -I -m studio.install_python_stack --write-installer-constraints $f 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) {
+                $safe = Get-UvSafeRequirementsPath -Path $f
+                if ($safe.Temporary) { Remove-UnslothTempFileQuietly -Path $f }
+                $script:StudioPinsFile = $safe.Path
+                return $safe.Path
+            }
+        } catch { }
+        Remove-UnslothTempFileQuietly -Path $f
+        return $null
+    }
+
     $_desktopMinVer = if ($env:UNSLOTH_DESKTOP_BACKEND_VERSION) { $env:UNSLOTH_DESKTOP_BACKEND_VERSION.Trim() } else { "" }
     $_unslothDesktopInstallSpec = if ($_desktopMinVer) { "unsloth>=$_desktopMinVer" } else { $null }
     $_unslothReleaseInstallSpec = if ($_unslothDesktopInstallSpec) { $_unslothDesktopInstallSpec } else { "unsloth>=2026.12.18" }
@@ -10111,6 +10143,56 @@ print(*pair)
         }
     }
 
+    function Get-NewestUnsloth {
+        if ($PackageName -ne "unsloth" -or $StudioLocalInstall) { return "" }
+        $probeIn = Join-Path $VenvDir ".unsloth-index-probe.in"
+        $probeOut = Join-Path $VenvDir ".unsloth-index-probe.txt"
+        $proc = $null
+        $prevRetries = $env:UV_HTTP_RETRIES
+        try {
+            $env:UV_HTTP_RETRIES = "1"
+            Remove-Item -LiteralPath $probeOut -Force -ErrorAction SilentlyContinue
+            [System.IO.File]::WriteAllText($probeIn, "unsloth`nunsloth-zoo`n")
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = $script:UvExe
+            $psi.Arguments = "pip compile --python `"$VenvPython`" --no-deps --resolution highest --no-header --no-annotate --quiet --output-file `"$probeOut`" --refresh-package unsloth --refresh-package unsloth-zoo `"$probeIn`""
+            $psi.WorkingDirectory = (Get-Location -PSProvider FileSystem).ProviderPath
+            $psi.UseShellExecute = $false
+            $psi.CreateNoWindow = $true
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $proc = [System.Diagnostics.Process]::Start($psi)
+            $null = $proc.StandardOutput.ReadToEndAsync()
+            $null = $proc.StandardError.ReadToEndAsync()
+            if (-not $proc.WaitForExit(8000)) {
+                $proc.Kill()
+                $null = $proc.WaitForExit(2000)
+                return ""
+            }
+            if ($proc.ExitCode -ne 0) { return "" }
+            foreach ($line in [System.IO.File]::ReadAllLines($probeOut)) {
+                if ($line -match '^unsloth==([0-9][0-9A-Za-z.+!-]*)') { return $Matches[1] }
+            }
+        } catch {
+        } finally {
+            $env:UV_HTTP_RETRIES = $prevRetries
+            if ($proc) { try { $proc.Dispose() } catch { } }
+            Remove-Item -LiteralPath $probeIn, $probeOut -Force -ErrorAction SilentlyContinue
+        }
+        return ""
+    }
+    function Write-UnslothStayedBehind {
+        param([string]$Installed, [string]$Newest)
+        if (-not $Newest) { return }
+        try {
+            $have = [version](($Installed -replace '[^0-9.].*$', '').Trim('.'))
+            $want = [version](($Newest -replace '[^0-9.].*$', '').Trim('.'))
+        } catch { return }
+        if ($have -ge $want) { return }
+        substep "[WARN] unsloth $Newest is out, but $Installed stays installed: a package that the newer version needs" "Yellow"
+        substep "is not available for this setup yet. Run `"unsloth studio update`" again later." "Yellow"
+    }
+
     function Resolve-UnslothFloorsForIndex {
         param([string]$ReleaseSpec, [string]$ZooSpec, [string]$DesktopVersion, [string]$Marker, [bool]$NoTorch = $false)
         $result = @{ Release = $ReleaseSpec; Zoo = $ZooSpec; Available = $null }
@@ -10170,6 +10252,7 @@ print(*pair)
         }
         return $result
     }
+    $_newestUnsloth = Get-NewestUnsloth
     $_floors = Resolve-UnslothFloorsForIndex -ReleaseSpec $_unslothReleaseInstallSpec -ZooSpec $_unslothZooInstallSpec `
         -DesktopVersion $_desktopMinVer -Marker (Join-Path $VenvDir "unsloth_feed_ceiling.json") -NoTorch ($SkipTorch -and $PackageName -eq "unsloth")
     $_unslothReleaseInstallSpec = $_floors.Release
@@ -10495,13 +10578,26 @@ print(*pair)
             }
         } else {
             $_unslothPkg = if ($PackageName -eq "unsloth" -and $_unslothDesktopInstallSpec) { $_unslothDesktopInstallSpec } else { $PackageName }
+            $_studioPins = if ($PackageName -eq "unsloth") { New-StudioPinsFile -PythonExe $VenvPython -Package $_unslothPkg } else { $null }
             $script:TorchOverridesFile = New-UnslothTorchOverridesFile -PythonExe $VenvPython
+            $baseInstallExit = 1
+            if ($_studioPins) {
+                $_pinnedArgs = @("-c", $_studioPins)
+                if ($script:TorchOverridesFile) { $_pinnedArgs += @("--overrides", $script:TorchOverridesFile) }
+                $baseInstallExit = Invoke-PinnedAttempt -Label "install unsloth (pinned)" { & $script:UvExe pip install --python $VenvPython @_pinnedArgs -- "$_unslothPkg" "$_typerCapSpec" }
+                Remove-UnslothTempFileQuietly -Path $_studioPins
+                if ($baseInstallExit -ne 0) { substep "installing the newest dependencies instead; setup replaces them" "Yellow" }
+            }
+            if ($baseInstallExit -ne 0) {
+                if ($script:TorchOverridesFile) {
+                    $baseInstallExit = Invoke-InstallCommandRetry -Label "install unsloth" { & $script:UvExe pip install --python $VenvPython --upgrade-package unsloth --overrides $script:TorchOverridesFile -- "$_unslothPkg" "$_typerCapSpec" }
+                } else {
+                    $baseInstallExit = Invoke-InstallCommandRetry -Label "install unsloth" { & $script:UvExe pip install --python $VenvPython --upgrade-package unsloth -- "$_unslothPkg" "$_typerCapSpec" }
+                }
+            }
             if ($script:TorchOverridesFile) {
-                $baseInstallExit = Invoke-InstallCommandRetry -Label "install unsloth" { & $script:UvExe pip install --python $VenvPython --upgrade-package unsloth --overrides $script:TorchOverridesFile -- "$_unslothPkg" "$_typerCapSpec" }
                 Remove-UnslothTempFileQuietly -Path $script:TorchOverridesFile
                 $script:TorchOverridesFile = $null
-            } else {
-                $baseInstallExit = Invoke-InstallCommandRetry -Label "install unsloth" { & $script:UvExe pip install --python $VenvPython --upgrade-package unsloth -- "$_unslothPkg" "$_typerCapSpec" }
             }
         }
         if ($baseInstallExit -ne 0) {
@@ -10591,6 +10687,7 @@ sys.exit(2 if conflict else (0 if installed else 1))
             $_installedPackageChange = " (was $($script:PrevPackageVersion))"
         }
         step $PackageName "$installedPackageVersion installed$_installedPackageChange"
+        Write-UnslothStayedBehind $installedPackageVersion $_newestUnsloth
     } else {
         substep "[WARN] installed $PackageName version could not be determined" "Yellow"
     }
@@ -11234,6 +11331,7 @@ sys.exit(2 if conflict else (0 if installed else 1))
 $script:WoaResolverEnvSaved = $null
 $script:MirrorEnvSaved = @{}
 $script:InstallTorchMirror = $null
+$script:StudioPinsFile = $null
 $script:WoaSessionOverrides = $null
 $script:TorchOverridesFile = $null
 try {
@@ -11262,6 +11360,8 @@ try {
         Remove-UnslothTempFileQuietly -Path $script:TorchOverridesFile
         $script:TorchOverridesFile = $null
     }
+    Remove-UnslothTempFileQuietly -Path $script:StudioPinsFile
+    $script:StudioPinsFile = $null
     if ($script:WoaSessionOverrides) {
         Remove-UnslothTempFileQuietly -Path $script:WoaSessionOverrides
         $script:WoaSessionOverrides = $null

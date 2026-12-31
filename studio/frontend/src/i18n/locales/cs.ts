@@ -228,6 +228,7 @@ export const cs = {
     noResult: "Model nevrátil žádný obrázek. Zkuste to znovu.",
     loadFailed: "{model} se nepodařilo načíst. Otevřete ho jednou na stránce Obrázky a zkuste to znovu.",
     cannotEdit: "{model} umí jen vytvářet nové obrázky. K úpravě tohoto vyberte jiný model.",
+    pickGone: "{model} teď není k dispozici. Vyberte pro tuto úpravu jiný model.",
     notExtended: "Obrázek se nepodařilo rozšířit",
     notExtendedHint: "Model nechal nové okraje prázdné. Nic se nezměnilo.",
     notExtendedPaid: "Model nechal nové okraje prázdné. Poskytovatel tuto objednávku přesto účtuje. Obrázek se za několik minut objeví v galerii s označením „{mark}“.",
@@ -6412,6 +6413,8 @@ export const cs = {
         preferencePromptLength: "Maximální délka promptu musí být kratší než délka kontextu.",
         embeddingLearningRateRange:
           "Zadejte rychlost učení embeddingů větší než 0 a menší než 1.",
+        imageLoraTargetRequired:
+          "Není co trénovat. Zapněte obrazové nebo jazykové vrstvy a moduly attention nebo MLP.",
         cptLoraTargetRequired:
           "Vyberte alespoň jeden projekční modul, například q_proj. embed_tokens a lm_head se trénují spolu s LoRA, ne samostatně.",
         decisionColumnsMissing:
@@ -10070,6 +10073,10 @@ export const cs = {
       localCounting: "Zjišťuje se, které soubory patří k tomuto modelu…",
       localFiles: "Soubory ke smazání: {count} ({size})",
       localKept: "Nepatří k tomuto modelu, zůstane ve složce: {names}",
+      foreign: "Tato složka obsahuje i soubory, které nepocházejí z Unsloth: {names}. Smažou se také.",
+      foreignMore: "{names} a další ({count})",
+      foreignFolder: "{name} (složka, počet souborů: {count})",
+      foreignFolderOne: "{name} (složka, 1 soubor)",
       namesPair: "{first} a {second}",
       namesMore: "{first}, {second} a další ({count})",
       blocked: "Jde o sdílené prostředky, které stále potřebuje {models}, takže je zatím nelze odstranit. Nejprve smažte tyto modely.",
@@ -10078,8 +10085,11 @@ export const cs = {
       deleteAll: "Smazat vše ({count})",
       folder: "Složka: {path}",
       reclaimed: "Uvolní {size} místa na disku.",
+      ownParts: "Zahrnuje to soubory tohoto modelu v {assets} ({size}).",
       retained: "{size} sdílených prostředků zůstane na disku: {assets} stále potřebuje {models}.",
       freeable: "Tím také zůstane {size} sdílených prostředků ({assets}), které nic jiného nepotřebuje. Odstraníte je pomocí Uvolnit místo na kartě V zařízení.",
+      unread: "Unsloth teď nemůže přečíst {path}. Model v tomto umístění může tyto soubory potřebovat.",
+      ownFiles: "{names} leží v jedné z vašich vlastních složek. Unsloth ho přestane počítat i tehdy, když tuto složku odeberete ze složek modelů.",
     },
     transport: {
       title: "Jiný režim přenosu",

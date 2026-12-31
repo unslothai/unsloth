@@ -2156,6 +2156,7 @@ def cached_prequant_stands_in(repo_id: str) -> bool:
     local_only = _LOCAL_FILES_ONLY.set(True)
     try:
         from .diffusion_families import detect_family, family_prequant_repo
+        from .diffusion_rocm_hosted_int8 import list_native_read_scope
 
         fam = detect_family(repo_id)
         live = next((root for root in _twin_cache_roots(None) if root), None)
@@ -2172,18 +2173,19 @@ def cached_prequant_stands_in(repo_id: str) -> bool:
                 family_prequant_repo(fam, scheme, base_repo = repo_id), (live, None)
             ):
                 continue
-            src = usable_prequant_source(
-                fam, scheme, base_repo = repo_id, local_files_only = True, cache_dir = live
-            )
-            # A declared name passes usable_prequant_source uncached, so prove the file is on disk.
-            if (
-                src is not None
-                and src.kind == "repo"
-                and cached_checkpoint_path(
-                    src, cache_dir = live, names = candidate_filenames_of(src), online = False
+            with list_native_read_scope(fam, scheme):
+                src = usable_prequant_source(
+                    fam, scheme, base_repo = repo_id, local_files_only = True, cache_dir = live
                 )
-            ):
-                return True
+                # A declared name passes usable_prequant_source uncached, so prove the file is on disk.
+                if (
+                    src is not None
+                    and src.kind == "repo"
+                    and cached_checkpoint_path(
+                        src, cache_dir = live, names = candidate_filenames_of(src), online = False
+                    )
+                ):
+                    return True
     except Exception:  # noqa: BLE001 - a failed probe keeps the snapshot partial
         return False
     finally:
@@ -2241,6 +2243,10 @@ def _other_weights_cached(repo_id: str, snapshot: Any) -> bool:
                 continue
         elif hosted_text_encoder_cached(fam, repo_id, name):
             continue
+        elif name == "text_encoder" and getattr(fam, "name", None) == "ltx-2.5":
+            from .video_ltx25 import LTX25_TE_HOSTED_FILE, LTX25_TE_HOSTED_REPO
+            if _local_te_path(LTX25_TE_HOSTED_REPO, LTX25_TE_HOSTED_FILE) is not None:
+                continue
         if name == "text_encoder_4":
             # HiDream names it but takes it from the Llama repository.
             if not _dense_component_cached(HIDREAM_LLAMA_REPO, ""):

@@ -1638,8 +1638,9 @@ class MlxDiffusionBackend:
         gpu_ids: Optional[list[int]] = None,
         gpu_ordinal: Optional[int] = None,
         allow_oversized_load: bool = False,
-        # Accepted and ignored: MLX has no Studio INT8 attention kernel.
+        # Accepted and ignored: MLX has no Studio INT8 attention kernel and merges no LoRA for speed.
         int8_attention: Optional[str] = None,
+        lora_fuse: Optional[str] = None,
         on_load_ready: Optional[Callable[[DiffusionFamily], None]] = None,
         **_ignored: Any,
     ) -> dict[str, Any]:

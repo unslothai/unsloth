@@ -19,7 +19,7 @@ pytest.importorskip("peft")
 _ROOT = Path(__file__).resolve().parents[1]
 
 _PROBE = r"""
-import json, sys
+import json, os, sys
 import torch
 import torch.nn.functional as F
 import unsloth
@@ -28,6 +28,7 @@ from datasets import Dataset
 from unsloth import FastModel
 
 path = sys.argv[1]
+world = int(os.environ.get("WORLD_SIZE", 1))
 rows = [dict(input_ids = [3] + [(7 * i + 5 * j * (i % 3 + 1)) % 120 + 5 for j in range(11)]) for i in range(8)]
 
 
@@ -37,14 +38,15 @@ def smooth(logits, labels, e = 0.1):
 
 
 out = {"device_type": unsloth.DEVICE_TYPE}
-for kind in ("sft", "trainer"):
+for kind in ("sft", "trainer", "sft_accumulated", "trainer_accumulated"):
+    steps = 2 if kind.endswith("accumulated") else 1
     model, tok = FastModel.from_pretrained(path, max_seq_length = 64, dtype = torch.float32, load_in_4bit = False)
     model = FastModel.get_peft_model(model, r = 4, random_state = 0, target_modules = ["q_proj", "v_proj"])
     args = dict(
         output_dir = path + "/out", use_cpu = True, bf16 = False, fp16 = False, max_steps = 1,
-        per_device_train_batch_size = 4, optim = "adamw_torch", logging_steps = 1, report_to = "none",
+        per_device_train_batch_size = 4 // steps // world, gradient_accumulation_steps = steps, optim = "adamw_torch", logging_steps = 1, report_to = "none",
         save_strategy = "no", seed = 1, label_smoothing_factor = 0.1)
-    if kind == "sft":
+    if kind.startswith("sft"):
         trainer = trl.SFTTrainer(
             model = model, processing_class = tok, train_dataset = Dataset.from_list(rows),
             args = trl.SFTConfig(max_length = 64, dataset_num_proc = 1, **args))
@@ -60,7 +62,8 @@ for kind in ("sft", "trainer"):
     trainer.train()
     loss = next(h["loss"] for h in trainer.state.log_history if "loss" in h)
     out[kind] = [float(loss), smooth(logits[:, :-1], ids[:, 1:]), smooth(logits, ids)]
-print("PROBE " + json.dumps(out))
+if int(os.environ.get("RANK", 0)) == 0:
+    print("PROBE " + json.dumps(out))
 """
 
 _TEXT = dict(
@@ -111,8 +114,12 @@ def _qwen3():
     return transformers.Qwen3ForCausalLM(transformers.Qwen3Config(**_TEXT))
 
 
-@pytest.mark.parametrize("build", [_qwen3_vl, _qwen3], ids = ["qwen3_vl", "qwen3"])
-def test_the_smoothed_loss_scores_the_next_token(tmp_path, build):
+@pytest.mark.parametrize(
+    "build, processes",
+    [(_qwen3_vl, 1), (_qwen3, 1), (_qwen3, 2)],
+    ids = ["qwen3_vl", "qwen3", "qwen3_two_processes"],
+)
+def test_the_smoothed_loss_scores_the_next_token(tmp_path, build, processes):
     torch.manual_seed(0)
     path = str(tmp_path / "model")
     model = build()
@@ -145,8 +152,14 @@ def test_the_smoothed_loss_scores_the_next_token(tmp_path, build):
         HF_HUB_OFFLINE = "1",
     )
     env["PYTHONPATH"] = os.pathsep.join([str(_ROOT), env.get("PYTHONPATH", "")])
+    script = tmp_path / "probe.py"
+    script.write_text(_PROBE)
+    launch = [sys.executable]
+    if processes > 1:
+        launch += ["-m", "torch.distributed.run", f"--nproc_per_node={processes}"]
+        launch += ["--rdzv_backend=c10d", "--rdzv_endpoint=localhost:0"]
     done = subprocess.run(
-        [sys.executable, "-c", _PROBE, path],
+        [*launch, str(script), path],
         capture_output = True,
         text = True,
         env = env,
@@ -156,7 +169,7 @@ def test_the_smoothed_loss_scores_the_next_token(tmp_path, build):
     assert line is not None, done.stdout[-2000:] + done.stderr[-3000:]
     out = json.loads(line.split("PROBE ", 1)[1])
     assert out["device_type"] == "cpu", out
-    for kind in ("sft", "trainer"):
+    for kind in ("sft", "trainer", "sft_accumulated", "trainer_accumulated"):
         loss, right, unshifted = out[kind]
         assert abs(right - unshifted) > 0.05, out  # else the check cannot fail
         assert abs(loss - right) < 1e-3, (kind, out)

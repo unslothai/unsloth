@@ -5,8 +5,10 @@ import * as yaml from "js-yaml";
 import type { BackendModelConfig } from "../api/models-api";
 import type { TrainingConfigState } from "../types/config";
 import { drafterRequestFrom } from "./drafter-config";
+import { exportedWarmup } from "./embedding-warmup";
 import { grpoRequestFrom } from "./grpo-config";
 import { preferenceRequestFrom } from "./preference-config";
+import { loraTargetModules } from "./training-methods";
 
 const EXPECTED_TOP_KEYS = new Set(["training", "lora", "logging", "inference"]);
 
@@ -53,12 +55,17 @@ export function serializeConfigToYaml(
   state: TrainingConfigState,
   includeVisionFields: boolean,
   includeVisionImageSize: boolean = includeVisionFields,
+  onMac = false,
 ): string {
   const lora: Record<string, unknown> = {
     lora_r: state.loraRank,
     lora_alpha: state.loraAlpha,
     lora_dropout: state.loraDropout,
-    target_modules: state.targetModules,
+    // As Start sends it: an imported all-linear wins over the switches.
+    target_modules: loraTargetModules(
+      { ...state, isDatasetImage: includeVisionFields },
+      onMac,
+    ),
     use_rslora: state.loraVariant === "rslora",
     use_loftq: state.loraVariant === "loftq",
     use_dora: state.loraVariant === "dora",
@@ -80,7 +87,7 @@ export function serializeConfigToYaml(
     embedding_learning_rate: state.embeddingLearningRate,
     batch_size: state.batchSize,
     gradient_accumulation_steps: state.gradientAccumulation,
-    warmup_steps: state.warmupSteps,
+    ...exportedWarmup(state),
     max_steps: state.maxSteps,
     save_steps: state.saveSteps,
     save_total_limit: state.saveTotalLimit,
