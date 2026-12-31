@@ -39,7 +39,7 @@ let started = false;
 let answer = () => {};
 // As useFullInstallUpgrade: no upgrade before the verdict, or where something else blocks training.
 const upgradable = () => host.chatOnlyReason === "no_torch" && !host.chatOnlyHint && !host.detectionDeferred;
-const { load, view } = createShell({
+const { load, view, stubs } = createShell({
   react: { ...react, Fragment: "Fragment" },
   "@/config/env": {
     usePlatformStore: Object.assign((select: (state: typeof host) => unknown) => select(host), { getState: () => host }),
@@ -424,6 +424,7 @@ test("Restyle asks for PyTorch on a server too old to say whether that is all it
   assert.equal(await read({ video_native_only: false, video_restyle_needs_pytorch: true }), true);
 });
 
+stubs["./create-tools"] = tools;
 const { CreateHeader } = load<typeof import("../src/features/create/create-layout.tsx")>("create-layout.tsx");
 const fastButton = async (kind: string) => {
   prompt.useFullInstallPrompt.setState({ open: false, openAfter: undefined, model: undefined });
@@ -456,6 +457,61 @@ test("the fast generation button is not there with PyTorch, not even before the 
   // Where PyTorch cannot be added, or would not make anything faster, there is nothing to offer.
   on({ chatOnlyHint: AMD_HINT, lightInstall: true });
   assert.equal(await fastButton("images"), undefined);
+});
+
+test("a click on fast generation before the hardware check waits, and is dropped like one on Train", async () => {
+  const ways = {
+    stay: () => {},
+    leave: () => void (pathname = "/chat"),
+    generate: () => void (making = true),
+  };
+  for (const [way, act] of Object.entries(ways)) {
+    toasts.length = 0;
+    checks = 0;
+    started = false;
+    pathname = "/images";
+    making = false;
+    on({ detectionDeferred: true, lightInstall: true });
+    prompt.useFullInstallPrompt.setState({ open: false, openAfter: undefined, model: undefined });
+    const header = open(CreateHeader as (props: object) => unknown, () => ({
+      kind: "images",
+      search: false,
+      tools: { tools: [], value: "create", making },
+    }));
+    const press = async () => {
+      await header.settle();
+      const button = header.find("button").find(({ props }) => props["data-fast-generation"] !== undefined);
+      (button?.props.onClick as () => void)();
+      await header.settle();
+    };
+    await press();
+    assert.equal(checks, 1);
+    assert.equal(prompt.useFullInstallPrompt.getState().open, false, way);
+    act();
+    await header.settle();
+    on({ lightInstall: true });
+    answer();
+    await header.settle();
+    assert.equal(prompt.useFullInstallPrompt.getState().open, way === "stay", way);
+    prompt.closeFullInstall();
+  }
+  // A check that fails says so, and one that finds a missing permission names it.
+  pathname = "/images";
+  making = false;
+  for (const [after, said] of [[{ detectionDeferred: true, lightInstall: true }, "Could not check"], [{ chatOnlyHint: AMD_HINT, lightInstall: true }, "render group"]] as const) {
+    toasts.length = 0;
+    on({ detectionDeferred: true, lightInstall: true });
+    const header = open(CreateHeader as (props: object) => unknown, () => ({ kind: "images", search: false, tools: { tools: [], value: "create" } }));
+    await header.settle();
+    const button = header.find("button").find(({ props }) => props["data-fast-generation"] !== undefined);
+    (button?.props.onClick as () => void)();
+    await header.settle();
+    on(after);
+    answer();
+    await header.settle();
+    assert.equal(prompt.useFullInstallPrompt.getState().open, false);
+    assert.match(toasts[0]?.text ?? "", new RegExp(said));
+  }
 });
 
 test("the window offers Cancel and Install, and both of its texts name what PyTorch brings", async () => {

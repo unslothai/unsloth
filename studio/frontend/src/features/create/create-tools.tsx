@@ -114,6 +114,38 @@ export function useToolRailPane(over = false): string {
   return over ? TOOL_RAIL_OVER : TOOL_RAIL_PANE;
 }
 
+/** A click that waits for the hardware check. It belongs to the page and workflow it was made on, which stay mounted when left. */
+export function useHardwareCheck(page: ToolList["page"], workflow: string, making = false) {
+  const onPage = useRouterState({ select: (s) => s.location.pathname.startsWith(page) });
+  const favorites = useOnlyFavorites();
+  const [checking, setChecking] = useState<string | null>(null);
+  const pending = useRef<object | null>(null);
+  const endCheck = () => {
+    pending.current = null;
+    setChecking(null);
+  };
+  const startCheck = (id: string) => {
+    const request = {};
+    pending.current = request;
+    setChecking(id);
+    void fetchDeviceType({ detectHardware: true })
+      .catch(() => undefined)
+      .then(() => {
+        // A check that started is polled to its end by the sidebar; one that did not will never answer.
+        if (pending.current !== request || !usePlatformStore.getState().capabilitiesUnknown() || hardwareCheckStarted()) return;
+        endCheck();
+        toast.error("Could not check this computer's hardware. Try again.", { id: "create-tool" });
+      });
+  };
+  // biome-ignore lint/correctness/useExhaustiveDependencies: leaving any of them drops the click
+  useEffect(() => endCheck, [onPage, workflow, favorites]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only the start of it drops the click
+  useEffect(() => {
+    if (making) endCheck();
+  }, [making]);
+  return { checking, pending, startCheck, endCheck };
+}
+
 function ToolButtons({
   page,
   tools,
@@ -134,40 +166,15 @@ function ToolButtons({
   const canInstallForVideo = useFullInstallBringsVideo() !== null;
   const asksForPyTorch = (tool: CreateTool) =>
     Boolean(tool.blocked && tool.needsPyTorch && (tool === apart ? canInstallForTraining : canInstallForVideo));
-  const onPage = useRouterState({ select: (s) => s.location.pathname.startsWith(page) });
-  const favorites = useOnlyFavorites();
-  const [checking, setChecking] = useState<string | null>(null);
-  const pending = useRef<object | null>(null);
-  const endCheck = () => {
-    pending.current = null;
-    setChecking(null);
-  };
+  const { checking, pending, startCheck, endCheck } = useHardwareCheck(page, workflow, making);
   const press = (tool: CreateTool) => {
     endCheck();
-    if (tool.unchecked) {
-      const request = {};
-      pending.current = request;
-      setChecking(tool.id);
-      void fetchDeviceType({ detectHardware: true })
-        .catch(() => undefined)
-        .then(() => {
-          // A check that started is polled to its end by the sidebar; one that did not will never answer.
-          if (pending.current !== request || !usePlatformStore.getState().capabilitiesUnknown() || hardwareCheckStarted()) return;
-          endCheck();
-          toast.error("Could not check this computer's hardware. Try again.", { id: "create-tool" });
-        });
-    } else if (asksForPyTorch(tool)) openFullInstall(page, undefined, tool === apart);
+    if (tool.unchecked) startCheck(tool.id);
+    else if (asksForPyTorch(tool)) openFullInstall(page, undefined, tool === apart);
     else if (tool.blocked) toast.info(tool.blocked, { id: "create-tool", action: tool === apart ? undefined : fix });
     else if (tool === apart) apart.onOpen();
     else onPick(tool.id);
   };
-  // The click belongs to the page and workflow it was made on. The page stays mounted when it is left.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: leaving any of them drops the click
-  useEffect(() => endCheck, [onPage, workflow, favorites]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: only the start of it drops the click
-  useEffect(() => {
-    if (making) endCheck();
-  }, [making]);
   const waiting = checking === null ? undefined : [...tools, ...(apart ? [apart] : [])].find(({ id }) => id === checking);
   const checked = waiting !== undefined && !waiting.unchecked;
   const finishCheck = useEffectEvent(() => {
