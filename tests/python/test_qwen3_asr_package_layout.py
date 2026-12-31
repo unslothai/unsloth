@@ -191,7 +191,7 @@ def test_the_transcript_is_in_the_training_text(parts):
         },
     ]
     processor = SimpleNamespace(chat_template = _PACKAGE_TEMPLATE)
-    assert render([chat], chat_template = _PACKAGE_TEMPLATE)[0][0] == prompt  # the defect
+    assert render([chat], chat_template = _PACKAGE_TEMPLATE)[0][0] == prompt
     repair, _ = _helpers("_add_qwen3_asr_assistant_turns", "_QWEN3_ASR_ASSISTANT_TURNS")
     repair(processor)
     fixed = processor.chat_template

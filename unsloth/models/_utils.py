@@ -3468,7 +3468,6 @@ _QWEN3_ASR_ASSISTANT_TURNS = (
 
 
 def _add_qwen3_asr_assistant_turns(processor):
-    # Only the package template goes straight from the audio turn to the generation prompt.
     user = r"{{- '<|im_start|>user\n' + ns2.audio_tokens + '<|im_end|>\n' -}}"
     for owner in (processor, getattr(processor, "tokenizer", None)):
         template = getattr(owner, "chat_template", None)
