@@ -92,6 +92,7 @@ stage = trainer.__dict__.get("_unsloth_pipeline_parallel")
     layers = sorted({n.split(".layers.")[1].split(".")[0] for n in seen}),
 )))
 if torch.distributed.is_initialized():
+    torch.distributed.barrier()  # rank 0 hosts the store the other ranks still read after a save
     torch.distributed.destroy_process_group()
 sys.stdout.flush()
 sys.stderr.flush()

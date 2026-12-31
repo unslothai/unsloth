@@ -10275,18 +10275,21 @@ def _note_replay_launch(
     budget_only: bool = False,
 ) -> None:
     from utils.openai_auto_switch_settings import (
+        get_model_override,
         model_override_load_kwargs,
         resolve_override_for_load,
     )
 
     # Saved settings are re-read on reload, so a reset one must not come back from here.
-    _, override = resolve_override_for_load(
-        request.model_path,
-        request._override_alias_id
-        or request._advertised_id
-        or _snapshot_repo_or_self(request.model_path, require_cache = True),
-        request.gguf_variant,
-    )
+    override = get_model_override(request._settings_key) if request._settings_key else {}
+    if not override:
+        _, override = resolve_override_for_load(
+            request.model_path,
+            request._override_alias_id
+            or request._advertised_id
+            or _snapshot_repo_or_self(request.model_path, require_cache = True),
+            request.gguf_variant,
+        )
     owned = model_override_load_kwargs(override, is_gguf = True)
     fields = (request.model_fields_set & _REPLAY_LOAD_FIELDS) - owned.keys()
     if budget_only:
@@ -10298,6 +10301,7 @@ def _note_replay_launch(
         llama_backend.replay_launch = launch
     else:
         llama_backend.replay_launch = request.model_dump(include = fields)
+        llama_backend.replay_settings_key = request._settings_key
 
 
 def _replay_load_kwargs(launch, override_kwargs) -> dict[str, Any]:
@@ -10323,6 +10327,34 @@ def _replay_load_kwargs(launch, override_kwargs) -> dict[str, Any]:
             strip_load_mode_aliases = "load_mode" in override_kwargs,
         )
     return kwargs
+
+
+def _cached_file_quant_override(load_path: str, repo: str) -> tuple[Optional[str], dict]:
+    """The picker already chose the weights. Only infer keys for this exact snapshot."""
+    from hub.utils.gguf import gguf_shard_set, gguf_variant_key
+    from utils.models.model_config import (
+        _hf_cache_snapshot,
+        _main_gguf_rel_files,
+        split_set_is_loadable,
+    )
+    from utils.openai_auto_switch_settings import resolve_override_for_load
+
+    snapshot = _hf_cache_snapshot(load_path)
+    if snapshot is None or not split_set_is_loadable(Path(load_path)):
+        return None, {}
+    selected = Path(load_path).relative_to(snapshot).as_posix()
+    quant = gguf_variant_key(selected)
+    try:
+        files = _main_gguf_rel_files(snapshot)
+    except OSError:
+        return None, {}
+    family = gguf_shard_set(selected)
+    if selected not in files or any(
+        gguf_variant_key(name).casefold() == quant.casefold() and gguf_shard_set(name) != family
+        for name in files
+    ):
+        return None, {}
+    return resolve_override_for_load(f"{snapshot}:{quant}", f"{repo}:{quant}")
 
 
 async def _with_saved_settings(request: LoadRequest) -> LoadRequest:
@@ -10357,6 +10389,18 @@ async def _with_saved_settings(request: LoadRequest) -> LoadRequest:
         load_path = local[0]
         alias = local[2] or alias
     key, override = await asyncio.to_thread(resolve_override_for_load, load_path, alias, variant)
+    if (
+        not variant
+        and not request._override_alias_id
+        and not local
+        and load_path.lower().endswith(".gguf")
+        and alias != load_path
+        and (key is None or key.casefold() == alias.casefold())
+        and is_owner_context()
+    ):
+        quant_key, saved = await asyncio.to_thread(_cached_file_quant_override, load_path, alias)
+        if saved:
+            key, override = quant_key, saved
     if not override:
         return request
     is_gguf = await asyncio.to_thread(local_target_is_gguf, load_path, alias)
@@ -10411,6 +10455,8 @@ async def _with_saved_settings(request: LoadRequest) -> LoadRequest:
     filled.__pydantic_private__ = dict(request.__pydantic_private__ or {})
     # Replay and the managed path check re-read by this alias; a repo id misses snapshot-keyed rows.
     filled._override_alias_id = key or alias
+    if request.model_path.lower().endswith(".gguf"):
+        filled._settings_key = key
     return filled
 
 
@@ -15300,13 +15346,20 @@ async def _maybe_auto_switch_model(
                         _check_switch_precondition(fastapi_request)
                         # Order: variant-qualified keys before bare ids, load path before advertised id.
                         from utils.openai_auto_switch_settings import (
+                            get_model_override,
                             resolve_override_for_load,
                             stored_gpu_index_kind,
                         )
 
-                        _override_key, override = await asyncio.to_thread(
-                            resolve_override_for_load, target_id, override_id, variant
-                        )
+                        settings_key, override = None, {}
+                        if target_id.lower().endswith(".gguf"):
+                            settings_key = (stashed_intent or {}).get("settings_key")
+                        if settings_key:
+                            override = await asyncio.to_thread(get_model_override, settings_key)
+                        if not override:
+                            _override_key, override = await asyncio.to_thread(
+                                resolve_override_for_load, target_id, override_id, variant
+                            )
                         alias = _request_alias(fastapi_request)
                         alias_settings = None
                         if alias is not None and resolved is not None and target_is_gguf:
@@ -15462,6 +15515,7 @@ async def _maybe_auto_switch_model(
                                 load_request._gguf_companion_roots = gguf_companion_roots
                                 load_request._gguf_companion_roots_set = True
                                 load_request._override_alias_id = override_id
+                                load_request._settings_key = settings_key
                                 await _switch_load(load_request)
                             except HTTPException as exc:
                                 # Stale gpu_ids pins must never block a request; retry without.
@@ -15483,6 +15537,7 @@ async def _maybe_auto_switch_model(
                                 load_request._gguf_companion_roots = gguf_companion_roots
                                 load_request._gguf_companion_roots_set = True
                                 load_request._override_alias_id = override_id
+                                load_request._settings_key = settings_key
                                 await _switch_load(load_request)
                             _switch_loaded_ok = True
                             # publish the completed load before a late cancellation is observed.
@@ -19243,6 +19298,7 @@ def _mlx_estimate_offload(
         ),
         drafter or None,
         auto = mlx_speculative.mlx_spec_mode(request.speculative_type) == "auto",
+        fast_verify = getattr(request, "mlx_fast_verify", None),
         pinned = request.max_seq_length or None,
         load_in_4bit = load_in_4bit,
         # As in the load, any mlx-vlm route keeps no history without the snapshot store.
@@ -19310,10 +19366,16 @@ def _mlx_estimate_drafter(
 ):
     """Returns (drafter, fitted context, speculates, fits only by spending the prompt cache share)."""
     from core.inference import mlx_speculative
-    from core.inference.mlx_inference import mlx_drafter_fit
+    from core.inference.mlx_inference import (
+        mlx_drafter_fit,
+        mlx_expected_fast_verify,
+        mlx_priced_drafter,
+    )
 
     if not _mlx_estimate_speculates(request, model_dir):
         return None, None, False, False
+    # Only a load request carries it; an estimate without it prices zoo's own default.
+    fast_verify = mlx_expected_fast_verify(model_dir, getattr(request, "mlx_fast_verify", None))
     mode = mlx_speculative.mlx_spec_mode(request.speculative_type)
     resolution = mlx_speculative.resolve_speculation(
         request.speculative_type,
@@ -19333,6 +19395,7 @@ def _mlx_estimate_drafter(
             costless = mode == "auto",
             baseline = baseline,
             kv_bits = kv_bits,
+            fast_verify = fast_verify,
             **kwargs,
             **(offload_route or {}),
         )
@@ -19340,12 +19403,12 @@ def _mlx_estimate_drafter(
     for source in resolution.sources:
         attaches, fitted = fit(source)
         if attaches:
-            return (source.path, source.builtin), fitted, True, False
+            return mlx_priced_drafter(source, fast_verify), fitted, True, False
     # Like the load: a chosen mode with none that fits attaches the first MLX's own cap admits.
     for source in resolution.sources if mode != "auto" else ():
         attaches, fitted = fit(source, reserve = False)
         if attaches is not False:
-            return (source.path, source.builtin), fitted, True, True
+            return mlx_priced_drafter(source, fast_verify), fitted, True, True
     return None, None, True, False
 
 
@@ -19437,6 +19500,7 @@ def _priced_mlx_load_estimate(
             SimpleNamespace(path = drafter[0], builtin = drafter[1]),
             load_in_4bit = load_in_4bit,
             kv_bits = kv_bits,
+            fast_verify = next(iter(drafter[2:]), None),
             **offload,
         )
     if breakdown is None:
@@ -35121,8 +35185,9 @@ def _external_token_counter(
         estimate_messages, image_parts = _openai_llama_admission_messages_for_estimate(fitted)
         media_tokens = _openai_llama_admission_media_tokens(
             payload,
-            message_image_parts = image_parts,
-            message_video_clips = _conversation_video_clips(fitted),
+            # A clip counts like a picture: by file size, any real one would fill the window.
+            message_image_parts = image_parts + len(_conversation_video_clips(fitted)),
+            message_video_clips = [],
         )
         return (
             estimate_messages_tokens_conservative(
@@ -36225,6 +36290,18 @@ async def _proxy_to_external_provider(
         apply_to_request(payload, payload.context_window)
         size_memory = False
     if _request_has_video(payload):
+        if (
+            saved_provider_snapshot is not None
+            and "provider_base_url" in payload.model_fields_set
+            and (
+                (payload.provider_base_url or "").strip() != (base_url or "").strip()
+                or payload.provider_api_type != api_type
+            )
+        ):
+            raise HTTPException(
+                status_code = 409,
+                detail = "The video connection changed. Refresh and check the destination before retrying.",
+            )
         if provider_type not in _VIDEO_URL_PROVIDER_TYPES or (
             provider_type == "custom" and api_type == "responses"
         ):
@@ -62073,15 +62150,27 @@ def _record_image_sources(request: DiffusionGenerateRequest) -> Optional[dict]:
     if temporary_media.temporary_chat.get() is not None:
         # A temporary chat leaves nothing the user sent on the disk.
         return {"init": {"id": source_id}} if source_id else None
-    return image_sources.record(
+    viewer_marked = (
+        request.init_has_marks
+        and request.workflow in ("edit", "reference")
+        and request.localized_edit is None
+        and request.mask_image is None
+    )
+    if viewer_marked and not (source_id or request.source_image):
+        return None
+    marks = request.localized_edit.image if request.localized_edit is not None else None
+    sources = image_sources.record(
         image_gallery.gallery_dir(),
         init_image = request.source_image or request.init_image,
         init_id = source_id,
         mask_image = request.mask_image,
-        marks = request.localized_edit.image if request.localized_edit is not None else None,
+        marks = request.init_image if viewer_marked else marks,
         reference_images = request.reference_images or (),
         init_is_built = request.workflow == "outpaint",
     )
+    if viewer_marked and sources and "marks" in sources:
+        sources["viewer_marked"] = True
+    return sources
 
 
 def _picture_before_marks(request: DiffusionGenerateRequest, size: tuple[int, int]) -> Any:
