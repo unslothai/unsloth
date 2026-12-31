@@ -3437,19 +3437,20 @@ export const de = {
         descriptionCpu:
           "Schlanke Installation (GGUF). Es wurde keine unterstützte GPU gefunden, daher ergänzt die vollständige Installation Training auf der CPU.",
         action: "Auf vollständige Installation upgraden",
+        enableFast: "Schnelle Erzeugung aktivieren",
         confirmTitle: "PyTorch muss installiert werden",
         confirmDescription:
-          "Training, Export, Video und schnelle Bilderzeugung brauchen PyTorch, das 5 GB Speicherplatz belegt.",
+          "4x schnellere Video- und Bilderzeugung, Training und Export brauchen PyTorch, das 5 GB Speicherplatz belegt.",
         confirmDescriptionCpu:
           "Training auf der CPU dieses Computers braucht PyTorch, das 5 GB Speicherplatz belegt. Es ist viel langsamer als auf einer Grafikkarte.",
         runCommand: "Beenden Sie Unsloth und führen Sie dann auf dem Computer, auf dem es installiert ist, diesen Befehl aus:",
         modelTitle: "Dieses Modell braucht PyTorch",
         modelDescription:
-          "PyTorch belegt 5 GB Speicherplatz. Die GGUF-Version läuft ohne PyTorch.",
+          "4x schnellere Video- und Bilderzeugung, Training und Export brauchen PyTorch, das 5 GB Speicherplatz belegt. Die GGUF-Version läuft ohne PyTorch.",
         modelDescriptionNoGguf:
-          "PyTorch belegt 5 GB Speicherplatz. Von diesem Modell gibt es keine GGUF-Version.",
+          "4x schnellere Video- und Bilderzeugung, Training und Export brauchen PyTorch, das 5 GB Speicherplatz belegt. Von diesem Modell gibt es keine GGUF-Version.",
         useGguf: "GGUF verwenden",
-        installPyTorch: "PyTorch installieren",
+        install: "Installieren",
         keywords:
           "full install upgrade installationstyp vollständige installation nur chat chat only gguf add training training trainieren train fine-tune pytorch torch export video bildgenerierung safetensors",
       },
@@ -5987,6 +5988,7 @@ export const de = {
         "Dropout-Wahrscheinlichkeit für LoRA-Schichten, um Overfitting zu reduzieren.",
       visionLayers: "Vision-Schichten",
       languageLayers: "Sprach-Schichten",
+      audioLayers: "Audio-Schichten",
       attentionModules: "Attention-Module",
       mlpModules: "MLP-Module",
       targetModules: "Ziel-Module",
@@ -6167,6 +6169,8 @@ export const de = {
         preferencePromptLength: "Die maximale Prompt-Länge muss kürzer als die Kontextlänge sein.",
         embeddingLearningRateRange:
           "Geben Sie eine Embedding-Lernrate größer als 0 und kleiner als 1 ein.",
+        audioLoraTargetRequired:
+          "Nichts zu trainieren. Aktivieren Sie Sprach- oder Audio-Schichten und Attention- oder MLP-Module.",
         imageLoraTargetRequired:
           "Nichts zu trainieren. Aktivieren Sie Vision- oder Sprach-Schichten und Attention- oder MLP-Module.",
         cptLoraTargetRequired:

@@ -1075,6 +1075,12 @@ class TrainingStartRequest(BaseModel):
     finetune_language_layers: bool = Field(True, description = "Finetune language layers")
     finetune_attention_modules: bool = Field(True, description = "Finetune attention modules")
     finetune_mlp_modules: bool = Field(True, description = "Finetune MLP modules")
+    finetune_audio_layers: Optional[bool] = Field(
+        None,
+        description = "Finetune the audio tower of a model that trains on audio. Set it to let the finetune_* "
+        "switches choose the layers there; unset, target_modules alone chooses them, as before. "
+        "target_modules all-linear still trains every part",
+    )
     is_dataset_image: bool = Field(False, description = "Whether the dataset contains image data")
     is_dataset_audio: bool = Field(False, description = "Whether the dataset contains audio data")
     is_embedding: bool = Field(

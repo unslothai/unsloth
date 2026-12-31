@@ -393,9 +393,10 @@ def test_layout_rules_run_when_the_layout_is_read(clean_env):
     clean_env.setenv("WORLD_SIZE", "8")
     clean_env.setenv("UNSLOTH_PP_SIZE", "2")
     clean_env.setenv("UNSLOTH_CP_SIZE", "2")
+    clean_env.setenv("UNSLOTH_FSDP2", "1")
     tp_env._reset_env_layout()
     try:
-        with pytest.raises(NotImplementedError, match = r"cp x pp: .* Instead: drop cp, or drop pp"):
+        with pytest.raises(NotImplementedError, match = r"cp x pp: .* Instead: .* or drop cp or pp"):
             tp_env.env_layout()
     finally:
         tp_env._reset_env_layout()
@@ -559,8 +560,12 @@ def test_tensor_parallel_alone_keeps_what_tp_native_supports():
 @pytest.mark.parametrize(
     "query, axis, instead",
     [
-        (dict(pp = 2, cp = 2), "cp x pp", "drop cp, or drop pp"),
-        (dict(pp = 2, tp = 2, cp = 2), "cp x pp", "drop cp, or drop pp"),
+        (dict(pp = 2, cp = 2, dp = 2, fsdp2 = True), "cp x pp", "SFT, DPO or GRPO with UNSLOTH_FSDP2=0"),
+        (
+            dict(pp = 2, cp = 2, cp_backend = "ring"),
+            "cp x pp",
+            "SFT, DPO or GRPO with UNSLOTH_FSDP2=0, cp_backend=ulysses and a cp size that divides the attention heads",
+        ),
         (dict(tp = 2, cp = 2, cp_backend = "ring"), "cp x tp", "cp_backend=ulysses"),
         (dict(tp = 2, cp = 2, cp_backend = "ulysses", hybrid = True), "cp x tp", "drop tp"),
         (dict(cp = 2, cp_backend = "ring", packing = True), "cp backend", "cp_backend=ulysses"),
@@ -759,8 +764,8 @@ def test_every_contract_axis_has_declared_features():
     "query, match",
     [
         (
-            dict(pp = 2, cp = 2, cp_backend = "ulysses"),
-            r"pp x cp.ulysses: both run trainer.training_step",
+            dict(pp = 2, cp = 2, cp_backend = "ring"),
+            r"pp x cp.ring: both run trainer.training_step",
         ),
         (dict(attention = "flash_varlen"), r"flash_varlen consumes cu_seqlens"),
     ],
@@ -1127,7 +1132,7 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
         two = _q(cp = 2, cp_backend = "ulysses", **{**moe_q, **extra})
         assert caps.cell_status(two)[0] == "supported", (extra, caps.cell_status(two))
         caps.check(two)
-        for more in (dict(cp = 4), dict(dp = 2), dict(cp_backend = "ring")):
+        for more in (dict(cp = 4), dict(dp = 4), dict(cp_backend = "ring")):
             wider = dataclasses.replace(two, **more)
             assert caps.cell_status(wider)[0] != "supported", (extra, more)
     caps.check(_q(dp = 2, cp = 2, fsdp2 = True, cp_backend = "ulysses", **moe_q))

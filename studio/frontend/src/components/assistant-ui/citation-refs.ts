@@ -473,7 +473,14 @@ function untouchable(markdown: string) {
   return { codeLines, spans };
 }
 
-export function withoutSourceMarks(markdown: string): string {
+export const numberedSourceMarks = (markdown: string): string =>
+  rewriteSourceMarks(markdown, true);
+
+export const withoutSourceMarks = (markdown: string): string =>
+  rewriteSourceMarks(markdown, false);
+
+/** Code and links keep their text: `values[source:3]` can be a slice. */
+function rewriteSourceMarks(markdown: string, asNumbers: boolean): string {
   if (markdown.search(SOURCE_REF) < 0) return markdown;
   const escapes: TextEdit[] = [];
   const passes = [escapes];
@@ -554,6 +561,11 @@ export function withoutSourceMarks(markdown: string): string {
   for (const [index, [from, to]] of spans.entries()) {
     const marks = markdown.slice(from, to);
     if (marks !== shown.slice(...found[index])) continue;
+    if (asNumbers) {
+      kept += markdown.slice(at, from) + readableSourceMarks(marks);
+      at = to;
+      continue;
+    }
     const line = markdown.lastIndexOf("\n", from - 1) + 1;
     const before = markdown.slice(line, from);
     const after = markdown.slice(to);

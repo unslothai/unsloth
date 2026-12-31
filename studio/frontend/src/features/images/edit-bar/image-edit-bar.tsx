@@ -531,6 +531,7 @@ export default function ImageEditBar({
             height: picture.height,
             references: references.map((reference) => reference.url),
             from: marked ? from : { ...from, original: undefined },
+            marked,
           }),
       });
       if (!done) return;

@@ -850,6 +850,11 @@ except Exception as _triton_import_exception:
 else:
     TRITON_IMPORT_ERROR = None
     _TRITON_MISSING = False
+    if DEVICE_TYPE == "hip":
+        # Must run before the first kernel compiles.
+        from . import _triton_dual_issue
+        if _triton_dual_issue.install():
+            _triton_dual_issue.install_in_torch_compile(hip_visible_archs())
 
 if TRITON_IMPORT_ERROR is not None and not _TRITON_OFF:
     if DEVICE_TYPE in ("cuda", "hip") and torch.cuda.is_available():

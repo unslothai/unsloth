@@ -407,8 +407,8 @@ _GPU_MEMORY_MODE_OPTION = typer.Option(
     help = (
         "GPU memory strategy for GGUF models loaded by this command. Auto lets "
         "Unsloth manage placement. Manual with default layers and context delegates "
-        "placement and sizing to llama.cpp --fit. Omit when attaching to preserve "
-        "the running model's mode."
+        "placement and sizing to llama.cpp --fit, which uses every GPU; one GPU is "
+        "planned as auto. Omit when attaching to preserve the running model's mode."
     ),
 )
 
@@ -2665,8 +2665,11 @@ def _fields_extras_override(extras, carried: dict) -> set:
     return overridden
 
 
-def _without_spec_flags(extras: list, payload: dict) -> list:
-    if not ({"speculative_type", "spec_draft_n_max"} & set(payload)):
+def _without_replaced_flags(extras: list, payload: dict, cards: Optional[int]) -> list:
+    spec = bool({"speculative_type", "spec_draft_n_max"} & set(payload))
+    # As the server does with inherited extras on one GPU.
+    offload = cards == 1 and payload.get("gpu_memory_mode") == "manual"
+    if not (spec or offload):
         return extras
     try:
         ensure_studio_backend_path(seed_cache_env = False)
@@ -2676,7 +2679,7 @@ def _without_spec_flags(extras: list, payload: dict) -> list:
     off = dict.fromkeys(
         (group for groups in _EXTRAS_SHADOW_GROUPS.values() for group in groups), False
     )
-    return strip_shadowing_flags(extras, **{**off, "strip_spec": True})
+    return strip_shadowing_flags(extras, **{**off, "strip_spec": spec, "strip_offload": offload})
 
 
 def _selects_device(extras) -> bool:
@@ -2777,6 +2780,18 @@ def _names_another_quant(status: dict, load: LoadOptions) -> bool:
     )
 
 
+def _server_decides_manual(status: dict, load: LoadOptions) -> bool:
+    """Without a GPU count only the server knows whether manual runs as the auto it reports.
+
+    Forced, a PC without a counted GPU would reload the same model on every start."""
+    return (
+        load.gpu_memory_mode == "manual"
+        and status.get("gpu_memory_mode") == "auto"
+        and "gpu_card_count" in status
+        and status["gpu_card_count"] is None
+    )
+
+
 def _load_settings_differ(status: dict, load: LoadOptions, overrides: frozenset) -> bool:
     """Unproven equality counts as a difference: a silent restart is worse than a spurious warning."""
     if not status:
@@ -2824,6 +2839,17 @@ def _load_settings_differ(status: dict, load: LoadOptions, overrides: frozenset)
                 continue
             # Paravirtual hosts and CPU fallbacks pin placement, so the raw mode cannot tell two requests apart.
             if status.get("gpu_placement_paravirtual") or status.get("cpu_fallback_reason"):
+                continue
+            # On one GPU, manual without a layer count runs, and is reported, as auto.
+            if (
+                load.gpu_memory_mode == "manual"
+                and status.get("gpu_memory_mode") == "auto"
+                and status.get("gpu_card_count") == 1
+                # The load drops the offload flags the model runs with.
+                and not _fields_extras_override(
+                    status.get("requested_llama_extra_args"), {"gpu_memory_mode": "manual"}
+                )
+            ):
                 continue
             if status.get("gpu_memory_mode") != load.gpu_memory_mode:
                 return True
@@ -2961,6 +2987,8 @@ def _resolve_model(
         requested, attach_public_id = _resident_load_target(models, status_snapshot, allow_casefold)
         inferred_differs = _load_settings_differ(status_snapshot, load, overrides)
         original = overrides - frozenset(_RUN_LOAD_PARAMS)
+        if _server_decides_manual(status_snapshot, load):
+            original -= {"gpu_memory_mode"}
         inferred_forces = (
             bool(original) and _load_settings_differ(status_snapshot, load, original)
         ) or _dedupe_keeps_old_gpus(status_snapshot, load, overrides)
@@ -3209,8 +3237,8 @@ def _resolve_model(
                 )
                 # Sent extras are not shadow-stripped, so a carried --spec-type would override the mode.
                 if carried.get("llama_extra_args"):
-                    carried["llama_extra_args"] = _without_spec_flags(
-                        carried["llama_extra_args"], payload
+                    carried["llama_extra_args"] = _without_replaced_flags(
+                        carried["llama_extra_args"], payload, status_snapshot.get("gpu_card_count")
                     )
             payload.update(carried)
             if "parallel" in overrides and payload.get("n_parallel") == default_slots:
