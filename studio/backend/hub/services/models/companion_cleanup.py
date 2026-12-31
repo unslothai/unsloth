@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Optional
 
 from fastapi import HTTPException
@@ -60,6 +61,33 @@ def _account_scans() -> list:
         replace(scan, repos = frozenset(access.filter_model_rows(list(scan.repos or ()))))
         for scan in scans
     ]
+
+
+def _running_downloads() -> list:
+    """The models that are being downloaded, as the scan will show them."""
+    repos = []
+    for ref in download_registry.get_models_registry().active_job_refs():
+        meta = ref.metadata
+        repo_id, _, variant = ref.key.partition("::")
+        names = list(getattr(meta, "scoped_files", ()) or ())
+        if not names:
+            variant = (meta and meta.variant) or variant
+            names = [f"{variant}.gguf" if variant else "transformer/model.safetensors"]
+        files = [SimpleNamespace(file_name = name, file_path = name) for name in names]
+        repos.append(
+            SimpleNamespace(
+                repo_id = (meta and meta.repo_id) or repo_id,
+                repo_type = "model",
+                repo_path = "",
+                revisions = [SimpleNamespace(files = files)],
+            )
+        )
+    return repos
+
+
+def _required(scans, running, **kwargs) -> dict[str, set[str]]:
+    scans = [*scans, _SingleRepoScan(running)] if running else scans
+    return companion_assets.required_companion_bases(scans, **kwargs)
 
 
 def _repos_by_id(cache_scans) -> dict[str, list]:
@@ -154,10 +182,14 @@ def companion_dependents(
     scans = cache_scans if cache_scans is not None else cache_inventory.all_hf_cache_scans()
     if own_files is None:
         own_files = own_model_files(scans, fresh = True).files
-    required = companion_assets.required_companion_bases(
-        scans, ignore_repo_ids = ignore_repo_ids, own_files = own_files
-    )
-    return sorted(required.get((base_repo_id or "").strip().lower(), set()))
+    key = (base_repo_id or "").strip().lower()
+    running = _running_downloads()
+    required = _required(scans, running, ignore_repo_ids = ignore_repo_ids, own_files = own_files)
+    holders = set(required.get(key, ()))
+    # Weights on their way from an FP8 repository make the base itself the model.
+    if not holders and running and not _required(scans, ()).get(key):
+        holders = {repo.repo_id for repo in running if _required(scans, [repo]).get(key)}
+    return sorted(holders)
 
 
 def _variant_is_a_required_companion_asset(repo_id: str, variant: str, own_files) -> bool:
@@ -289,8 +321,8 @@ def _delete_impact_blocking(
     )
     is_base = companion_assets.is_companion_base(repo_id)
     own = own_model_files(scans) if is_base or own_bases else OwnFiles()
-    required_after = companion_assets.required_companion_bases(
-        scans, ignore_repo_ids = ignore, own_files = own.files
+    required_after = _required(
+        scans, _running_downloads(), ignore_repo_ids = ignore, own_files = own.files
     )
     retained: list[dict] = []
     freeable: list[dict] = []
@@ -473,19 +505,27 @@ def _orphan_companions_blocking() -> dict:
     unread = [*own.unread, *own.unread_parts]
     if own.unread:
         return {"companions": [], "total_bytes": 0, "unread_folders": unread, "withheld": True}
-    required = companion_assets.required_companion_bases(scans, own_files = own.files)
+    # A model that this account cannot see needs its files too.
+    running = _running_downloads()
+    required = _required(cache_inventory.all_hf_cache_scans(), running, own_files = own.files)
+    downloading = {repo.repo_id.lower() for repo in running}
     known = companion_assets.known_companion_base_ids()
     # A mirror with a GGUF in ANY root is installed; its copies elsewhere feed that GGUF.
     artifact_ggufs = cache_inventory._artifact_gguf_repo_ids(scans)
 
     orphans: list[dict] = []
     for base_key in sorted(known & set(by_id)):
-        if required.get(base_key) or base_key in artifact_ggufs:
+        if required.get(base_key) or base_key in artifact_ggufs or base_key in downloading:
             continue
         repos = by_id[base_key]
         # Mirrors are judged by root checkpoints only; transformer/ shards there are not installs.
         folders = not cache_inventory._hosts_artifacts(base_key)
-        repos = [r for r in repos if not _repo_holds_denoiser(r, folders = folders)]
+        repos = [
+            r
+            for r in repos
+            if not _repo_holds_denoiser(r, folders = folders)
+            and not companion_assets.leftover_is_needed(r, repos)
+        ]
         if not repos:
             continue
         # One row per cache root: a delete is scoped to a single cache.
