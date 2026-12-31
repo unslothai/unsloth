@@ -423,7 +423,9 @@ def _keeps_whole(replica):
 
 def _kept_weights(root, items, group, device):
     """Collective: what the last rollout left when its frozen weights still hold on every rank, else nothing on any."""
-    kept = root.__dict__.pop(_KEPT, None) or {}
+    dist, kept = _dist(), root.__dict__.pop(_KEPT, None) or {}
+    if dist is None:
+        return {}
     frozen = [param for param, _ in items if not param.requires_grad]
 
     def holds(param):
@@ -439,7 +441,7 @@ def _kept_weights(root, items, group, device):
     fits = fits or need <= _free_bytes(device)[0]
     same = bool(frozen) and fits and all(holds(param) for param in frozen)
     vote = torch.tensor([int(same)], device = _comm_device(group, device))
-    _dist().all_reduce(vote, op = _dist().ReduceOp.MIN, group = group)
+    dist.all_reduce(vote, op = dist.ReduceOp.MIN, group = group)
     return {key: new for key, (_, _, new) in kept.items()} if bool(vote.item()) else {}
 
 
