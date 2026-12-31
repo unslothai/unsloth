@@ -50,6 +50,15 @@ _DATA_METHODS = (
     "_remove_unused_columns",
     "get_batch_samples",
 )
+# What preparing and masking read of a trainer, besides its plain values and its model.
+_SETTINGS = (
+    "args",
+    "processing_class",
+    "_tokenizer",
+    "data_collator",
+    "label_names",
+    "chat_template",
+)
 
 
 def _switched_off():
@@ -167,12 +176,55 @@ def _own_tokenizer(tokenizer):
     return own
 
 
+def _like(thing):
+    """Nothing but the name and the module of its class."""
+    return type(type(thing).__name__, (), {"__module__": type(thing).__module__})()
+
+
+def _facts_of(model):
+    """What preparing and masking rows ask of the model, as it is now and without its weights."""
+    from unsloth_zoo.dataset_utils import _model_forward_parameter_names
+
+    if model is None:
+        return None
+
+    def forward():
+        pass
+
+    names = sorted(_model_forward_parameter_names(model))
+    forward.__signature__ = inspect.Signature(
+        [inspect.Parameter(name, inspect.Parameter.KEYWORD_ONLY) for name in names]
+    )
+    facts = _like(model)
+    facts.forward = forward
+    facts.model = _like(getattr(model, "model", None))
+    facts.generation_config = copy.deepcopy(getattr(model, "generation_config", None))
+    return facts
+
+
 def _as_it_is_now(trainer):
+    """Its settings only: rows that the user keeps must not keep the model on the GPU."""
     own = object.__new__(type(trainer))
-    own.__dict__.update(vars(trainer))
+    for name, value in vars(trainer).items():
+        if name in _SETTINGS or isinstance(value, (bool, int, float, str)):
+            own.__dict__[name] = value
     if "args" in own.__dict__:
         own.args = copy.copy(own.args)
+    model = getattr(trainer, "model", None)
+    own._unsloth_model_ref = own.model = _facts_of(
+        getattr(trainer, "_unsloth_model_ref", None) if model is None else model
+    )
+    if isinstance(getattr(own.__dict__.get("data_collator"), "model", None), torch.nn.Module):
+        own.data_collator = copy.copy(own.data_collator)
+        own.data_collator.model = own.model
     return own
+
+
+def _copy_of(own):
+    again = copy.copy(own)
+    if "args" in again.__dict__:
+        again.args = copy.copy(again.args)
+    return again
 
 
 def _most_tokens(text):
@@ -229,7 +281,7 @@ class _Preparation:
         for name, value in changes.items():
             setattr(args, name, value)
         return self.prepare(
-            _as_it_is_now(self.trainer), dataset, self.tokenizer, args, False, None, "train"
+            _copy_of(self.trainer), dataset, self.tokenizer, args, False, None, "train"
         )
 
     def some(self, indices):
@@ -751,7 +803,7 @@ def mask_rows_on_request(mask, trainer, arguments):
     own.eval_dataset = None
 
     def mask_all(rows):
-        once = _as_it_is_now(own)
+        once = _copy_of(own)
         once.train_dataset = rows
         mask(once, **later)
         return once.train_dataset

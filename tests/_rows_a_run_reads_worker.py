@@ -4,9 +4,11 @@
 """Builds each SFTTrainer twice, with every row prepared and with those of the run, and compares what they give."""
 
 import copy
+import gc
 import multiprocessing
 import pickle
 import sys
+import weakref
 from pathlib import Path
 
 import pytest
@@ -293,6 +295,33 @@ def test_reading_past_the_run(monkeypatch, tmp_path):
     assert _kind(ours) == "RowsOnRequest"
 
 
+@pytest.mark.parametrize("mask", [True, False])
+@pytest.mark.parametrize("train", [True, False])
+def test_kept_rows_do_not_keep_the_model(monkeypatch, tmp_path, mask, train):
+    from transformers import DataCollatorForSeq2Seq
+
+    ours, theirs = [
+        _trainer(
+            monkeypatch,
+            tmp_path / str(every_row),
+            every_row,
+            mask = mask,
+            trainer = dict(data_collator = DataCollatorForSeq2Seq(_model()[1], model = _model()[0])),
+        )
+        for every_row in (False, True)
+    ]
+    assert _kind(ours) == "RowsOnRequest"
+    if train:
+        ours.train()
+    held = weakref.ref(ours), weakref.ref(ours.model), weakref.ref(ours.data_collator)
+    rows, expected = ours.train_dataset, theirs.train_dataset
+    del ours, theirs
+    gc.collect()
+    assert [thing() for thing in held] == [None, None, None]
+    assert rows[ROWS - 1] == expected[ROWS - 1]
+    assert rows.column_names == expected.column_names and rows[:] == expected[:]
+
+
 def test_a_spawned_worker_gets_the_rows_only(monkeypatch, tmp_path):
     ours, theirs = _both(monkeypatch, tmp_path)
     rows = ours.get_train_dataloader().dataset
@@ -462,16 +491,15 @@ def test_every_row_is_prepared_as_before(monkeypatch, tmp_path, case):
             _trainer(monkeypatch, tmp_path, False, dataset = rows, **options)
         return
     elif case == "images":
-        # TRL prepares no row of these: a vision collator does.
+        # Most TRL versions refuse these without a vision model, others read the text.
+        rows, seen = rows.add_column("images", [[]] * ROWS), []
         for every_row in (True, False):
-            with pytest.raises(ValueError, match = "vision"):
-                _trainer(
-                    monkeypatch,
-                    tmp_path,
-                    every_row,
-                    dataset = rows.add_column("images", [[]] * ROWS),
-                    **options,
-                )
+            try:
+                trainer = _trainer(monkeypatch, tmp_path, every_row, dataset = rows, **options)
+                seen.append(trainer.train_dataset[:])
+            except ValueError as error:
+                seen.append(str(error))
+        assert seen[0] == seen[1] and (type(seen[0]) is dict or "vision" in seen[0])
         return
     elif case == "by length":
         from trl import SFTConfig
