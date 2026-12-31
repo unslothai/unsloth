@@ -10,6 +10,7 @@ import torch
 
 transformers = pytest.importorskip("transformers")
 peft = pytest.importorskip("peft")
+pytest.importorskip("unsloth_zoo")
 unsloth = pytest.importorskip("unsloth")
 
 from unsloth.models import _layer_major_ga as ga
