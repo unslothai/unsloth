@@ -14050,6 +14050,9 @@ class VideoBackend:
                 continue
             if cosmos3_unused and name.startswith(cosmos3_unused):
                 continue
+            # LTX-2's pipeline has no upsampler; only LTX-2.5's two-stage recipe opens one.
+            if not ltx25_pack and name.startswith("latent_upsampler/"):
+                continue
             if ltx23 and "/" in name and not name.startswith(VideoBackend._LTX23_BASE_PREFIXES):
                 continue
             if skip_te_components and is_prequant_covered_weight(name, skip_te_components):
