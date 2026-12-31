@@ -2339,6 +2339,7 @@ class InferenceOrchestrator:
         load_cancel_event: Optional[threading.Event] = None,
         post_handoff_expected_free_gb: Optional[dict[int, float]] = None,
         audio_device: Optional[str] = None,
+        audio_cpu_expert_layers: Optional[int] = None,
         on_prior_worker_released: Optional[Callable[[], None]] = None,
         before_prior_teardown: Optional[Callable[[Callable[[], bool]], None]] = None,
         cache_environment: Optional[Mapping[str, str]] = None,
@@ -2439,6 +2440,8 @@ class InferenceOrchestrator:
             if audio_cpp_model:
                 # The worker picks its backend from this: a Hub id alone does not say audio.cpp.
                 sub_config["audio_cpp"] = True
+                if audio_cpu_expert_layers is not None:
+                    sub_config["audio_cpu_expert_layers"] = int(audio_cpu_expert_layers)
                 sub_config["gguf_variant"] = (
                     config.audio_cpp.exact_file or sub_config["gguf_variant"]
                 )

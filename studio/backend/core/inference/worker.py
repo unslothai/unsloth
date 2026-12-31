@@ -848,6 +848,8 @@ def _handle_load(backend, config: dict, resp_queue: Any) -> None:
                 load_kwargs["lora_base_precision"] = config["lora_base_precision"]
             if config.get("audio_codec_path") is not None:
                 load_kwargs["audio_codec_path"] = config["audio_codec_path"]
+            if config.get("audio_cpu_expert_layers") is not None:
+                load_kwargs["cpu_expert_layers"] = config["audio_cpu_expert_layers"]
             if getattr(backend, "device", None) == "mlx":
                 if (
                     config.get("preserve_mlx_dtype")

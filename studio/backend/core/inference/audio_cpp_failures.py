@@ -83,6 +83,9 @@ _MESSAGES = {
     "clips, so try shorter ones, or close other apps to free RAM.",
     "placement": "No single GPU has enough free memory for {name}.{need} Free GPU memory, choose a "
     "smaller variant, or set the audio device to CPU.",
+    "placement_moe": "No single GPU has enough free memory for {name}, even with all of its expert "
+    "layers in CPU RAM.{need} Free GPU memory, choose a smaller variant, or set the audio device "
+    "to CPU.",
 }
 
 
@@ -223,7 +226,21 @@ def gpu_estimate_applies(audio_type: Optional[str]) -> bool:
     )
 
 
-def estimate_resident_gb(size_bytes: int, family: Optional[str] = None) -> float:
+def estimate_resident_gb(
+    size_bytes: int,
+    family: Optional[str] = None,
+    *,
+    gguf_path: Optional[str] = None,
+    cpu_expert_layers: Optional[int] = None,
+) -> float:
+    """cpu_expert_layers: routed expert layers a MoE family keeps in CPU RAM; None is the runtime default."""
+    from core.inference import audio_cpp_moe
+
+    split = audio_cpp_moe.expert_split(family, size_bytes, gguf_path)
+    if split is not None:
+        if cpu_expert_layers is None:
+            cpu_expert_layers = audio_cpp_moe.default_cpu_layers(family)
+        return audio_cpp_moe.resident_gb(split, family, cpu_expert_layers)
     weights_gb = size_bytes / (1024**3)
     backend = _runtime_backend()
 
@@ -306,6 +323,7 @@ def smaller_variants(
     *,
     free_gb: Optional[float] = None,
     limit: int = 3,
+    cpu_expert_layers: Optional[int] = None,
 ) -> list[dict]:
     """Lower-estimate variants fitting free_gb, largest estimate first; byte size misorders (ACE-Step)."""
     if model is None:
@@ -320,10 +338,14 @@ def smaller_variants(
             found = None
         extra += found.size_bytes if found is not None else 0
     family = getattr(model, "family", None)
-    current = estimate_resident_gb(model.size_bytes + extra, family)
+    current = estimate_resident_gb(
+        model.size_bytes + extra, family, cpu_expert_layers = cpu_expert_layers
+    )
     rows = []
     for variant in sorted(model.variants, key = lambda v: v.size_bytes, reverse = True):
-        estimate = estimate_resident_gb(variant.size_bytes + extra, family)
+        estimate = estimate_resident_gb(
+            variant.size_bytes + extra, family, cpu_expert_layers = cpu_expert_layers
+        )
         if (
             not 0 < variant.size_bytes < model.size_bytes
             or estimate >= current
@@ -365,7 +387,9 @@ def classify_audio_cpp_failure(
     free_gb: Optional[float] = None,
     required_gb: Optional[float] = None,
     serving: bool = False,
+    cpu_expert_layers: Optional[int] = None,
 ) -> Optional[AudioCppFailure]:
+    """cpu_expert_layers: the expert layers a refused MoE placement already sized in CPU RAM."""
     raw = str(text or "")
     lowered = raw.lower()
     for code, pattern in _PATTERNS:
@@ -380,7 +404,19 @@ def classify_audio_cpp_failure(
         )
         placement = "no single gpu" in lowered
         on_cpu = code == "out_of_memory" and backend == "cpu"
-        key = "placement" if placement else "capacity" if capacity else code
+        from core.inference.audio_cpp_moe import MOE_FAMILIES
+
+        # Placement already sized every expert layer in CPU RAM, so offload cannot help.
+        policy = MOE_FAMILIES.get(getattr(model, "family", None) or "")
+        moe = policy is not None and cpu_expert_layers is not None
+        moe = moe and cpu_expert_layers >= policy.layers
+        key = (
+            ("placement_moe" if moe else "placement")
+            if placement
+            else "capacity"
+            if capacity
+            else code
+        )
         if key in ("capacity", "out_of_memory"):
             if (serving or runtime_status is not None) and grows_with_script(model):
                 key = "long_script"
@@ -401,13 +437,15 @@ def classify_audio_cpp_failure(
         # "device": already on CPU, so suggesting the CPU can't help.
         extras: dict = {"device": "cpu"} if on_cpu else {}
         if code == "out_of_memory" and not capacity:
-            if variants := smaller_variants(model, free_gb = free_gb):
+            # A refused MoE placement already counted every expert layer on the CPU.
+            all_cpu = policy.layers if placement and moe else None
+            if variants := smaller_variants(model, free_gb = free_gb, cpu_expert_layers = all_cpu):
                 extras["smaller_variants"] = variants
                 listed = ", ".join(
                     f"{row['label']} (~{row['estimate_gb']:.1f} GB)" for row in variants
                 )
                 message += f" Smaller variants: {listed}."
-            if offload := offload_options(model):
+            if not (placement and moe) and (offload := offload_options(model)):
                 extras["offload_options"] = offload
                 message += f" This model can offload experts: set {' or '.join(offload[:2])}."
         if code not in _STUDIO_CODES and not placement:

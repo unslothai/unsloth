@@ -450,6 +450,7 @@ class AudioCppBackend:
         hf_token: Optional[str] = None,
         trust_remote_code: bool = False,
         gpu_ids: Optional[list[int]] = None,
+        cpu_expert_layers: Optional[int] = None,
         **_ignored,
     ) -> bool:
         del max_seq_length, dtype, load_in_4bit, trust_remote_code
@@ -467,11 +468,13 @@ class AudioCppBackend:
             raise RuntimeError(
                 "Audio GGUF models run on a single GPU; multi-GPU sharding is not supported."
             )
+        overrides = _moe_overrides(model, cpu_expert_layers)
         if (
             model_name in self.models
             and self._model == audio_cpp_files.with_voices_here(model)
             and self._server is not None
             and self._server.alive()
+            and all(self._served_session.get(k) == v for k, v in overrides.items())
         ):
             self.active_model_name = model_name
             return True
@@ -486,7 +489,7 @@ class AudioCppBackend:
             if self._ensure_downloaded(model, hf_token):
                 model = _reread_after_download(model, hf_token)
             model = audio_cpp_files.with_voices_here(model)
-            self._session_overrides = {}
+            self._session_overrides = overrides
             self._status_patch = None
             from core.inference.audio_device import audio_device_forces_cpu
 
@@ -1440,6 +1443,15 @@ def _request_defaults(model: AudioCppModel) -> Any:
 
 _MAX_BATCH_OPTION = "stable_audio.max_batch"
 _MANIFEST = "outputs.json"
+
+
+def _moe_overrides(model: AudioCppModel, cpu_expert_layers: Optional[int]) -> dict[str, str]:
+    """The expert layers the route sized in CPU RAM; the runtime default when it sized none."""
+    from core.inference.audio_cpp_moe import CPU_EXPERT_LAYERS_OPTION, is_moe_family
+
+    if cpu_expert_layers is None or not is_moe_family(model.family):
+        return {}
+    return {CPU_EXPERT_LAYERS_OPTION: str(int(cpu_expert_layers))}
 
 
 def _with_session_overrides(model: AudioCppModel, overrides: dict[str, str]) -> AudioCppModel:
