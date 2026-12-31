@@ -355,14 +355,24 @@ def test_a_network_path_is_refused_before_windows_signs_in_to_it(folders, monkey
     assert refused.value.headers == media_folder.UNKNOWN_FOLDER_HEADERS
 
 
-def test_a_blank_folder_is_not_answered_with_the_models_folder(folders):
+def test_adding_a_folder_answers_no_path_and_refuses_a_blank_one(folders, monkeypatch):
     import asyncio
     from hub.routes.inventory import register_download_folder
     from hub.schemas.downloads import DownloadFolderRequest
 
+    def add(folder: str) -> dict:
+        return asyncio.run(
+            register_download_folder(DownloadFolderRequest(download_dir = folder), "u")
+        )
+
     with pytest.raises(HTTPException) as refused:
-        asyncio.run(register_download_folder(DownloadFolderRequest(download_dir = " "), "u"))
+        add(" ")
     assert refused.value.status_code == 400
+    monkeypatch.setattr(
+        "hub.services.models.local_inventory.add_scan_folder_response", lambda _path: {}
+    )
+    assert add(str(folders.usb)) == {"status": "added"}
+    assert _reads(folders.usb) == folders.usb / "hub"
 
 
 def test_a_copy_on_a_second_card_reads_the_folder_of_the_load(folders, monkeypatch):

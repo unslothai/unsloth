@@ -294,8 +294,8 @@ async def register_download_folder(
 ) -> dict:
     if not body.download_dir.strip():
         raise HTTPException(status_code = 400, detail = "Choose a folder.")
-    paths = await asyncio.to_thread(downloads._download_cache_paths, body.download_dir)
-    return {"download_dir": str(paths.cache_home)}
+    await asyncio.to_thread(downloads._download_cache_paths, body.download_dir)
+    return {"status": "added"}
 
 
 @router.post("/download/cancel", response_model = CancelDownloadResponse, status_code = 202)
