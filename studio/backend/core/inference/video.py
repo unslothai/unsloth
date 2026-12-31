@@ -2572,7 +2572,7 @@ def h3_gguf_host_fit(
             # No room there is refused before this check.
             return _h3_processor_fit(refuse = False)
         if not torchless and (
-            target.device not in ("cuda", "mps") or forces_cpu_backend(target.device)
+            target.device not in ("cuda", "mps", "xpu") or forces_cpu_backend(target.device)
         ):
             return None
         card = selected_card_identity(gpu_ordinal)
@@ -2632,7 +2632,7 @@ def h3_gguf_host_fit(
             mappable = target.backend == "cuda" and gpu_offload_maps_weights(
                 binary, offload, to_install = True
             )
-        amd = target.backend not in ("cuda", "mps")
+        amd = target.backend not in ("cuda", "mps", "xpu")
         shares_ram = False
 
         def judge(te_bytes: int, ram_bytes: int) -> Any:
@@ -2685,6 +2685,11 @@ def h3_gguf_host_fit(
         # Without a usable GPU build the loader renders on the CPU; on a Mac the loader never checks for one.
         if not h3_gpu_build_expected(None if target.device == "mps" else binary, accelerator):
             return None
+        if target.backend == "xpu":
+            # Beside an Arc card, Vulkan may render on a Radeon, which can read the weights from the disk.
+            card = _h3_vulkan_card()
+            if card is None or card.amd:
+                return None
         if amd:
             card = target.device if gpu_ordinal is None else gpu_ordinal
             integrated = h3.h3_mapping_radeon_shares_ram(card)
@@ -11100,6 +11105,7 @@ class VideoBackend:
             logger.debug("dynamo import gate skipped: %r", exc)
         try:
             from .._gtx10_attention import attend_in_float32_on_gtx10
+            from .diffusion_slow_half import float32_where_half_is_slow
             from .._triton_guard import ensure_triton_builds
 
             if getattr(self._loading, "engine", None) != "sd_cpp":
@@ -11107,6 +11113,7 @@ class VideoBackend:
                     logger, kwargs.get("gpu_ordinal"), "video", replaces = self._state is not None
                 )
                 attend_in_float32_on_gtx10(kwargs.get("gpu_ordinal"), logger)
+                float32_where_half_is_slow(kwargs.get("gpu_ordinal"), logger)
             fam = _detect_load_family(
                 kwargs["repo_id"],
                 kwargs.get("gguf_filename"),
@@ -14050,6 +14057,8 @@ class VideoBackend:
             if name.startswith("text_encoder/diffusion_pytorch_model"):
                 continue
             if cosmos3_unused and name.startswith(cosmos3_unused):
+                continue
+            if not ltx25_pack and name.startswith("latent_upsampler/"):
                 continue
             if ltx23 and "/" in name and not name.startswith(VideoBackend._LTX23_BASE_PREFIXES):
                 continue
