@@ -97,3 +97,16 @@ export function hydratedParams<Params>(
   }
   return active.name === DEFAULT_PRESET_NAME ? null : active.params;
 }
+
+/** Sends a recipe only when it differs from the last one stored by this page: an untouched window that closes must not undo what another window stored since. */
+export async function storeChangedRecipe(
+  stored: { current: string | null },
+  recipe: object,
+  send: () => Promise<{ saved: boolean } | void>,
+): Promise<void> {
+  const key = configKey(recipe);
+  if (stored.current === key) return;
+  // An answer that got lost may still have been stored.
+  stored.current = null;
+  if ((await send())?.saved) stored.current = key;
+}
