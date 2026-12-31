@@ -8,7 +8,6 @@ export function replaceText(
     before: string;
     text: string;
     put: (text: string) => void;
-    current?: () => string;
     onUndo?: () => void;
   }[]
 ): void {
@@ -21,8 +20,7 @@ export function replaceText(
     action: {
       label: "Undo",
       onClick: () => {
-        for (const { before, text, put, current, onUndo } of fields) {
-          if (current && current() !== text) continue;
+        for (const { before, put, onUndo } of fields) {
           put(before);
           onUndo?.();
         }

@@ -2425,7 +2425,6 @@ export function AudioPage({
           before: prompt,
           text: clip.prompt,
           put: (words) => setPrompt(words, "speak"),
-          current: () => readLastPrompt(ttsDraftKey("prompt", "speak")),
           onUndo: () => {
             // Voice belongs to this model. A subsequent pick replaces the stored object.
             const key = toolValueKey(clip.model, "speak", "speak-voice");
@@ -2438,7 +2437,6 @@ export function AudioPage({
           before: audioInstructions,
           text: recipe.instructions,
           put: (words) => setAudioInstructions(words, "speak"),
-          current: () => readLastPrompt(ttsDraftKey("instructions", "speak")),
         },
       );
     } else setAudioInstructions(recipe.instructions, "speak");

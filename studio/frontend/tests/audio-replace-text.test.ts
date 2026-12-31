@@ -127,7 +127,7 @@ for (const sameScript of [false, true]) {
   });
 }
 
-test("Speech Undo restores the replaced voice and keeps later writing", async () => {
+test("Speech Undo brings back the script and voice, also after more typing", async () => {
   const id = model("Supertonic-3");
   const page = await audioPage({ here: [id], opened: id });
   await page.type("Original script.");
@@ -149,5 +149,5 @@ test("Speech Undo restores the replaced voice and keeps later writing", async ()
   await page.type("Newer words.");
   await page.act(() => page.clones.getState().setToolValue(key, prior));
   await page.act(() => page.world.actions.pop()?.onClick());
-  assert.deepEqual([readLastPrompt("audio"), voice()], ["Newer words.", prior]);
+  assert.deepEqual([readLastPrompt("audio"), voice()], ["Original script.", prior]);
 });
