@@ -89,6 +89,7 @@ export function chatLocalModelOptions(
       ...(model.is_strata_ple && { isStrataPle: true }),
       isDirectGguf: isDirectGguf ? true : undefined,
       localSource: model.source,
+      snapshotPath: isCacheSnapshot(model) ? model.path : undefined,
       modelId: model.model_id ?? undefined,
       modelFormat: model.model_format ?? undefined,
       formatVariant: model.format_variant ?? undefined,

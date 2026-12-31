@@ -2,7 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
 import test from "node:test";
 
@@ -29,7 +28,6 @@ import {
   nameLooksGguf,
   normalizePathId,
   orderBySection,
-  pathMatchesCacheRepo,
   pickerAlignOffset,
   pickerDropOffset,
   pickerMinHeight,
@@ -2579,671 +2577,178 @@ test("a pick reaches the page once, a media pick opens its page instead, and a p
   assert.deepEqual(pick(), []);
 });
 
-test("custom-folder HF cache models flow through chatLocalModelOptions -> CUSTOM FOLDERS with format-, variant-, and partial-aware dedupe", async () => {
+test("custom-folder cache snapshots are listed unless the Models folder holds the same download", async () => {
   const { registerBundlerResolver } = await import("./helpers/kit.ts");
   registerBundlerResolver();
   const { chatLocalModelOptions } = await import(
     "../src/features/chat/local-model-options.ts"
   );
-  const pickerModel = await import(
-    "../src/components/assistant-ui/composer-model-picker/picker-model.ts"
-  );
-  const { isShadowedByActiveCacheRow, normalizePathId } = pickerModel as Record<
-    string,
-    unknown
-  >;
-  assert.equal(
-    typeof isShadowedByActiveCacheRow,
-    "function",
-    "picker-model.ts must export isShadowedByActiveCacheRow",
-  );
-  assert.equal(
-    typeof normalizePathId,
-    "function",
-    "picker-model.ts must export normalizePathId",
-  );
-
-  const isShadowed = isShadowedByActiveCacheRow as (
-    lora: {
-      id?: string;
-      localSource?: string;
-      modelId?: string;
-      modelFormat?: string;
-      formatVariant?: string;
-      requiresVariant?: boolean;
-      isGguf?: boolean;
-      isDirectGguf?: boolean;
-    },
-    cachedGguf: readonly {
-      repo_id: string;
-      load_id?: string | null;
-      cache_path?: string | null;
-      partial?: boolean;
-      format_variant?: string | null;
-    }[],
-    cachedModels: readonly {
-      repo_id: string;
-      load_id?: string | null;
-      cache_path?: string | null;
-      partial?: boolean;
-      model_format?: string | null;
-      format_variant?: string | null;
-      capabilities?: { requires_variant?: boolean } | null;
-    }[],
-  ) => boolean;
-  const normPath = normalizePathId as (value: string | null | undefined) => string;
-
-  const repoDir = (folder: string, repo: string) =>
-    `${folder}\\models--${repo.replace("/", "--")}`;
-  const snap = (folder: string, repo: string, hash: string) =>
-    `${repoDir(folder, repo)}\\snapshots\\${hash}`;
-
-  const rawLocalRows = [
+  const snapshot = (id: string, model_id: string, model_format: string) => ({
+    id,
+    path: id,
+    display_name: model_id.split("/")[1],
+    source: "hf_cache",
+    active_cache: false,
+    model_id,
+    model_format,
+  });
+  const options = chatLocalModelOptions([
+    snapshot(String.raw`D:\a\models--org--Foo-GGUF\snapshots\1`, "org/Foo-GGUF", "gguf"),
+    snapshot("e:/HUB/models--org--Foo-GGUF/snapshots/2", "Org/foo-gguf", "gguf"),
+    snapshot(String.raw`D:\a\models--org--Bar\snapshots\3`, "org/Bar", "safetensors"),
+  ] as never);
+  const cached = [
     {
-      id: snap("E:\\D\\unsloth studio desktop models\\hub", "unsloth/gemma-4-26B-A4B-it-qat-GGUF", "a1"),
-      load_id: snap("E:\\D\\unsloth studio desktop models\\hub", "unsloth/gemma-4-26B-A4B-it-qat-GGUF", "a1"),
-      path: snap("E:\\D\\unsloth studio desktop models\\hub", "unsloth/gemma-4-26B-A4B-it-qat-GGUF", "a1"),
-      display_name: "gemma-4-26B-A4B-it-qat-GGUF",
-      source: "hf_cache" as const,
-      active_cache: false,
-      model_id: "unsloth/gemma-4-26B-A4B-it-qat-GGUF",
-      model_format: "gguf",
-      format_variant: null,
-      capabilities: { can_chat: true },
-    },
-    {
-      id: "e:/OLD/hub/models--unsloth--Qwen3.8-27B-GGUF/snapshots/b2",
-      load_id: "e:/OLD/hub/models--unsloth--Qwen3.8-27B-GGUF/snapshots/b2",
-      path: "e:/OLD/hub/models--unsloth--Qwen3.8-27B-GGUF/snapshots/b2",
-      display_name: "Qwen3.8-27B-GGUF",
-      source: "hf_cache" as const,
-      active_cache: false,
-      model_id: "Unsloth/qwen3.8-27b-gguf",
-      model_format: "gguf",
-      format_variant: null,
-      capabilities: { can_chat: true },
-    },
-    {
-      id: snap("D:\\folder-a\\hub", "unsloth/Qwen3.8-27B-GGUF", "q4snap"),
-      load_id: snap("D:\\folder-a\\hub", "unsloth/Qwen3.8-27B-GGUF", "q4snap"),
-      path: snap("D:\\folder-a\\hub", "unsloth/Qwen3.8-27B-GGUF", "q4snap"),
-      display_name: "Qwen3.8-27B-GGUF",
-      source: "hf_cache" as const,
-      active_cache: false,
-      model_id: "unsloth/Qwen3.8-27B-GGUF",
-      model_format: "gguf",
-      format_variant: null,
-      capabilities: { can_chat: true },
-    },
-    {
-      id: snap("E:\\old\\hub", "unsloth/Qwen3.5-4B-MTP-GGUF", "c3"),
-      load_id: snap("E:\\old\\hub", "unsloth/Qwen3.5-4B-MTP-GGUF", "c3"),
-      path: snap("E:\\old\\hub", "unsloth/Qwen3.5-4B-MTP-GGUF", "c3"),
-      display_name: "Qwen3.5-4B-MTP-GGUF",
-      source: "hf_cache" as const,
-      active_cache: false,
-      model_id: "unsloth/Qwen3.5-4B-MTP-GGUF",
-      model_format: "gguf",
-      format_variant: null,
-      capabilities: { can_chat: true },
-    },
-    // A cache entry without `partial` must not count as complete.
-    {
-      id: snap("E:\\old\\hub", "unsloth/Unknown-Partial-GGUF", "u4"),
-      load_id: snap("E:\\old\\hub", "unsloth/Unknown-Partial-GGUF", "u4"),
-      path: snap("E:\\old\\hub", "unsloth/Unknown-Partial-GGUF", "u4"),
-      display_name: "Unknown-Partial-GGUF",
-      source: "hf_cache" as const,
-      active_cache: false,
-      model_id: "unsloth/Unknown-Partial-GGUF",
-      model_format: "gguf",
-      format_variant: null,
-      capabilities: { can_chat: true },
-    },
-    {
-      id: snap("E:\\old\\hub", "unsloth/Qwen3.8-27B-GGUF", "d4"),
-      load_id: snap("E:\\old\\hub", "unsloth/Qwen3.8-27B-GGUF", "d4"),
-      path: snap("E:\\old\\hub", "unsloth/Qwen3.8-27B-GGUF", "d4"),
-      display_name: "Qwen3.8-27B-GGUF",
-      source: "hf_cache" as const,
-      active_cache: false,
-      model_id: "unsloth/Qwen3.8-27B-GGUF",
-      model_format: "safetensors",
-      format_variant: null,
-      capabilities: { can_chat: true },
-    },
-    {
-      id: snap("E:\\old\\hub", "mlx-community/Qwen3-8B", "e5"),
-      load_id: snap("E:\\old\\hub", "mlx-community/Qwen3-8B", "e5"),
-      path: snap("E:\\old\\hub", "mlx-community/Qwen3-8B", "e5"),
-      display_name: "Qwen3-8B",
-      source: "hf_cache" as const,
-      active_cache: false,
-      model_id: "mlx-community/Qwen3-8B",
-      model_format: "mlx",
-      format_variant: null,
-      capabilities: { can_chat: true },
-    },
-    {
-      id: `${snap("D:\\folder-a\\hub", "mlx-community/Qwen3-8B", "p1")}\\4bit`,
-      load_id: `${snap("D:\\folder-a\\hub", "mlx-community/Qwen3-8B", "p1")}\\4bit`,
-      path: `${snap("D:\\folder-a\\hub", "mlx-community/Qwen3-8B", "p1")}\\4bit`,
-      display_name: "Qwen3-8B-4bit",
-      source: "hf_cache" as const,
-      active_cache: false,
-      model_id: "mlx-community/Qwen3-8B",
-      model_format: "safetensors",
-      format_variant: null,
-      capabilities: { can_chat: true, requires_variant: true },
-    },
-    {
-      id: `${snap("E:\\old\\hub", "mlx-community/Qwen3-8B", "p2")}\\4bit`,
-      load_id: `${snap("E:\\old\\hub", "mlx-community/Qwen3-8B", "p2")}\\4bit`,
-      path: `${snap("E:\\old\\hub", "mlx-community/Qwen3-8B", "p2")}\\4bit`,
-      display_name: "Qwen3-8B-same-folder",
-      source: "hf_cache" as const,
-      active_cache: false,
-      model_id: "mlx-community/Qwen3-8B",
-      model_format: "safetensors",
-      format_variant: null,
-      capabilities: { can_chat: true, requires_variant: true },
-    },
-    {
-      id: snap("E:\\old\\hub", "unsloth/Qwen3.8-27B-GGUF", "f6") + "\\model-Q4_K_M.gguf",
-      load_id: snap("E:\\old\\hub", "unsloth/Qwen3.8-27B-GGUF", "f6") + "\\model-Q4_K_M.gguf",
-      path: snap("E:\\old\\hub", "unsloth/Qwen3.8-27B-GGUF", "f6") + "\\model-Q4_K_M.gguf",
-      display_name: "Qwen3.8-27B-GGUF-Q4_K_M",
-      source: "hf_cache" as const,
-      active_cache: false,
-      model_id: "unsloth/Qwen3.8-27B-GGUF",
-      model_format: "gguf",
-      format_variant: "Q4_K_M",
-      capabilities: { can_chat: true },
-    },
-    {
-      id: snap("E:\\old\\hub", "BAAI/bge-large-en", "g7"),
-      load_id: snap("E:\\old\\hub", "BAAI/bge-large-en", "g7"),
-      path: snap("E:\\old\\hub", "BAAI/bge-large-en", "g7"),
-      display_name: "bge-large-en",
-      source: "hf_cache" as const,
-      active_cache: false,
-      model_id: "BAAI/bge-large-en",
-      model_format: "safetensors",
-      capabilities: { can_chat: false },
-    },
-  ];
-
-  const cachedGguf = [
-    {
-      repo_id: "unsloth/Qwen3.8-27B-GGUF",
-      load_id: "unsloth/Qwen3.8-27B-GGUF",
-      cache_path: repoDir("E:\\old\\hub", "unsloth/Qwen3.8-27B-GGUF"),
+      repo_id: "org/Foo-GGUF",
+      cache_path: String.raw`E:\hub\models--org--Foo-GGUF`,
       partial: false,
-      format_variant: null,
-    },
-    {
-      repo_id: "unsloth/Qwen3.5-4B-MTP-GGUF",
-      load_id: "unsloth/Qwen3.5-4B-MTP-GGUF",
-      cache_path: repoDir("E:\\old\\hub", "unsloth/Qwen3.5-4B-MTP-GGUF"),
-      partial: true,
-      format_variant: null,
-    },
-    {
-      repo_id: "unsloth/Unknown-Partial-GGUF",
-      load_id: "unsloth/Unknown-Partial-GGUF",
-      cache_path: repoDir("E:\\old\\hub", "unsloth/Unknown-Partial-GGUF"),
-      format_variant: null,
     },
   ];
-  const cachedModels = [
-    {
-      repo_id: "mlx-community/Qwen3-8B",
-      load_id: "mlx-community/Qwen3-8B",
-      cache_path: repoDir("E:\\old\\hub", "mlx-community/Qwen3-8B"),
-      partial: false,
-      model_format: "safetensors",
-      format_variant: null,
-    },
-  ];
-
-  const options = chatLocalModelOptions(rawLocalRows as never);
-  const visible = options.filter((o) => !isShadowed(o, cachedGguf, cachedModels));
-
-  // Mirrors how ComposerModelPicker builds loraModels rows:
-  const pickerRows = dedupeRows(
-    orderBySection(
-      visible.map((lora) => ({
-        key: `local:${lora.id}`,
-        id: lora.id,
-        label: lora.name,
-        tab: DEVICE_TAB,
-        kind: (!lora.isDirectGguf && !lora.ggufBase && lora.isGguf === true
-          ? "localGguf"
-          : "local") as PickerRow["kind"],
-        section: localSection(lora.source, lora.baseModel),
-      })),
-    ),
-  );
-
   assert.deepEqual(
-    pickerRows.map((r) => [r.label, r.section, r.kind]),
+    options
+      .filter((option) => !isShadowedByActiveCacheRow(option, cached, []))
+      .map((o) => [o.name, localSection(o.source, o.baseModel), o.isGguf]),
     [
-      ["gemma-4-26B-A4B-it-qat-GGUF", "custom", "localGguf"],
-      ["Qwen3.8-27B-GGUF", "custom", "localGguf"],
-      ["Qwen3.5-4B-MTP-GGUF", "custom", "localGguf"],
-      ["Unknown-Partial-GGUF", "custom", "localGguf"],
-      ["Qwen3.8-27B-GGUF", "custom", "local"],
-      ["Qwen3-8B", "custom", "local"],
-      ["Qwen3-8B-4bit", "custom", "local"],
-      ["Qwen3.8-27B-GGUF-Q4_K_M", "custom", "local"],
+      ["Foo-GGUF", "custom", true],
+      ["Bar", "custom", undefined],
     ],
   );
+});
 
-  const winId = String.raw`E:\Models\Qwen`;
-  const slashId = "e:/models/qwen/";
-  assert.equal(normPath(winId), normPath(slashId));
-  assert.equal(
-    dedupeRows([
-      row({ key: "a", id: winId, kind: "localGguf", section: "custom" }),
-      row({ key: "b", id: slashId, kind: "localGguf", section: "custom" }),
-    ]).length,
-    1,
-  );
-  assert.equal(
-    findChosenRow(
-      [row({ key: "a", id: winId, kind: "localGguf", section: "custom" })],
-      slashId,
-    )?.key,
-    "a",
-  );
+test("a custom-folder snapshot is hidden only by the same download in the Models folder", () => {
+  const repo = String.raw`C:\hub\models--org--repo`;
+  const elsewhere = String.raw`E:\custom\models--org--repo\snapshots\a`;
+  const shadowed = (
+    lora: Record<string, unknown>,
+    held: Record<string, unknown> = {},
+  ) => {
+    const cached = { repo_id: "org/repo", cache_path: repo, partial: false, ...held };
+    const option = {
+      id: elsewhere,
+      localSource: "hf_cache",
+      modelId: "Org/Repo",
+      modelFormat: "gguf",
+      ...lora,
+    };
+    return isShadowedByActiveCacheRow(
+      option,
+      cached.model_format ? [] : [cached],
+      cached.model_format ? [cached] : [],
+    );
+  };
+  const weights = { model_format: "safetensors" };
+  const posix = { cache_path: "/hub/models--org--repo" };
+  const cases: [string, boolean, Parameters<typeof shadowed>][] = [
+    ["GGUF in another folder", false, [{}]],
+    ["same folder", true, [{ id: `${repo}\\snapshots\\a` }]],
+    ["same folder, other spelling", true, [{ id: "c:/HUB/models--org--repo/snapshots/a/" }]],
+    ["the repo folder itself", true, [{ id: repo }]],
+    ["repo-2 is not repo", false, [{ id: `${repo}-2\\snapshots\\a` }]],
+    ["same POSIX folder", true, [{ id: "/hub/models--org--repo/snapshots/a" }, posix]],
+    ["POSIX paths keep their case", false, [{ id: "/hub/models--org--Repo/snapshots/a" }, posix]],
+    ["other source", false, [{ id: repo, localSource: "custom" }]],
+    ["no repo id", false, [{ id: repo, modelId: undefined }]],
+    ["other repo", false, [{ id: repo, modelId: "org/other" }]],
+    ["partial download", false, [{ id: repo }, { partial: true }]],
+    ["unknown completeness", false, [{ id: repo }, { partial: undefined }]],
+    ["other quant", false, [{ id: repo, formatVariant: "Q4_K_M" }]],
+    ["other format", false, [{ id: repo, modelFormat: "safetensors" }]],
+    ["GGUF of unknown format", true, [{ id: repo, modelFormat: undefined, isGguf: true }]],
+    ["no cache path, same load id", true, [{ id: "ref:1" }, { cache_path: "", load_id: "ref:1" }]],
+    ["no cache path, other load id", false, [{ id: "ref:2" }, { cache_path: "", load_id: "ref:1" }]],
+    ["whole checkpoint in another folder", true, [{ modelFormat: "checkpoint" }, weights]],
+    ["GGUF beside a checkpoint", false, [{}, weights]],
+    ["other checkpoint", false, [{ modelFormat: "checkpoint", modelId: "org/other" }, weights]],
+    ["checkpoint of unknown format", true, [{ modelFormat: "unknown" }, weights]],
+    ["checkpoint of unknown completeness", false, [{ modelFormat: "checkpoint" }, { ...weights, partial: undefined }]],
+    ["MLX beside a checkpoint", false, [{ modelFormat: "mlx" }, weights]],
+    ["partial checkpoint", false, [{ modelFormat: "safetensors" }, { ...weights, partial: true }]],
+    ["other precision", false, [{ modelFormat: "safetensors", formatVariant: "bf16" }, weights]],
+    ["precision folder elsewhere", false, [{ modelFormat: "safetensors", requiresVariant: true }, weights]],
+    [
+      "precision folder in the same repo",
+      true,
+      [{ id: `${repo}\\snapshots\\a\\4bit`, modelFormat: "safetensors", requiresVariant: true }, weights],
+    ],
+    [
+      "cached repo made of precision folders",
+      false,
+      [{ modelFormat: "safetensors" }, { ...weights, capabilities: { requires_variant: true } }],
+    ],
+  ];
+  for (const [name, expected, args] of cases) {
+    assert.equal(shadowed(...args), expected, name);
+  }
+});
 
-  const posixUpper = "/mnt/Models/Qwen";
-  const posixLower = "/mnt/models/Qwen";
-  assert.equal(normPath(`${posixUpper}/`), posixUpper);
-  assert.notEqual(normPath(posixUpper), normPath(posixLower));
-  assert.equal(
-    dedupeRows([
-      row({ key: "u", id: posixUpper, kind: "local", section: "custom" }),
-      row({ key: "l", id: posixLower, kind: "local", section: "custom" }),
-    ]).length,
-    2,
-  );
-  assert.equal(
-    findChosenRow(
-      [
-        row({ key: "u", id: posixUpper, kind: "local", section: "custom" }),
-        row({ key: "l", id: posixLower, kind: "local", section: "custom" }),
-      ],
-      posixLower,
-    )?.key,
-    "l",
-  );
-
-  const pickerSrc = readSrc(
+test("every listed custom-folder snapshot can be revealed", () => {
+  const picker = readSrc(
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
   );
+  const start = picker.indexOf("const revealFor = (");
+  const end = picker.indexOf("\n  };", start) + 5;
+  const revealed: string[][] = [];
+  const revealFor = new Function(
+    "fineTunedSource",
+    "revealLocalModel",
+    "localInfo",
+    `${stripTypeScriptTypes(picker.slice(start, end))}\nreturn revealFor;`,
+  )(
+    () => null,
+    (path: string, id: string) => revealed.push([path, id]),
+    new Map([["/models/a", { id: "/models/a", path: "/models/a/x.gguf" }]]),
+  );
+  revealFor({ id: "/hub/s/1", lora: { source: "local", snapshotPath: "/hub/s/1" } })();
+  revealFor({ id: "/models/a", lora: { source: "local" } })();
+  assert.equal(revealFor({ id: "/models/b", lora: { source: "local" } }), undefined);
+  assert.deepEqual(revealed, [
+    ["/hub/s/1", "/hub/s/1"],
+    ["/models/a/x.gguf", "/models/a"],
+  ]);
+});
+
+test("path ids ignore case and slashes on Windows only, everywhere rows are matched", () => {
+  const backslash = String.raw`/mnt/models/Foo\Bar`;
+  const cases: [string, string][] = [
+    [String.raw`C:\Models\Qwen`, "c:/models/qwen"],
+    ["c:/models/qwen/", "c:/models/qwen"],
+    ["C:\\", "c:/"],
+    [String.raw`\\server\share\Model`, "//server/share/model"],
+    ["//SERVER/share/model", "//server/share/model"],
+    ["/mnt/Models/Qwen/", "/mnt/Models/Qwen"],
+    [`${backslash}/`, backslash],
+    // Three slashes, or slashes alone, are not a network share.
+    [`//${backslash}/`, `//${backslash}`],
+    ["/", "/"],
+    ["//", "//"],
+    ["///", "///"],
+    ["Org/Repo", "org/repo"],
+  ];
+  for (const [id, expected] of cases) {
+    assert.equal(normalizePathId(id), expected, id);
+  }
+
+  const local = (id: string) => row({ key: id, id, kind: "local", section: "custom" });
+  const upper = local("/models/Foo");
+  const lower = local("/models/foo");
+  const windows = local(String.raw`C:\models\Foo`);
+  const rows = [upper, lower, local("/models/foo/"), windows, local("c:/models/foo/")];
+  assert.deepEqual(dedupeRows(rows), [upper, lower, windows]);
+  assert.deepEqual(filterRows(rows, FAVORITES_TAB, "", () => true), [upper, lower, windows]);
+  assert.equal(findChosenRow(rows, "/models/foo/"), lower);
+  assert.equal(findChosenRow(rows, "C:/Models/foo"), windows);
+  assert.equal(rowMatchesCheckpoint(upper, "/models/foo"), false);
+  assert.equal(rowMatchesCheckpoint({ id: "x", aliases: [windows.id] }, "c:/models/foo"), true);
+
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(picker, /loaded\.set\(normalizePathId\(servedAs\(m\)\), m\)/);
+  assert.match(picker, /loaded\.get\(normalizePathId\(row\.id\)\)/);
   assert.match(
-    pickerSrc,
+    picker,
     /isShadowedByActiveCacheRow\(\s*lora,\s*inventory\.cachedGguf,\s*inventory\.cachedModels/,
   );
-  assert.match(pickerSrc, /normalizePathId\(/);
-});
-
-test("normalizePathId preserves literal backslashes and case in POSIX paths while keeping Windows and root-slash behavior", () => {
-  const posixBackslash = String.raw`/mnt/models/Foo\Bar`;
-  const posixSlash = "/mnt/models/foo/bar";
-
-  assert.equal(normalizePathId(posixBackslash), posixBackslash);
-  assert.equal(normalizePathId(`${posixBackslash}/`), posixBackslash);
-  assert.notEqual(normalizePathId(posixBackslash), normalizePathId(posixSlash));
-
-  const rows = [
-    row({ key: "bs", id: posixBackslash, kind: "local", section: "custom" }),
-    row({ key: "sl", id: posixSlash, kind: "local", section: "custom" }),
-  ];
-
-  assert.deepEqual(
-    dedupeRows(rows).map((r) => r.key),
-    ["bs", "sl"],
-  );
-
-  assert.equal(rowMatchesCheckpoint(rows[0], posixBackslash), true);
-  assert.equal(rowMatchesCheckpoint(rows[0], posixSlash), false);
-  assert.equal(rowMatchesCheckpoint(rows[1], posixBackslash), false);
-  assert.equal(rowMatchesCheckpoint(rows[1], posixSlash), true);
-  assert.equal(findChosenRow(rows, posixBackslash)?.key, "bs");
-  assert.equal(findChosenRow(rows, posixSlash)?.key, "sl");
-
-  assert.equal(
-    normalizePathId("C:\\Models\\Qwen"),
-    normalizePathId("c:/models/qwen/"),
-  );
-  assert.equal(normalizePathId("C:\\"), normalizePathId("c:/"));
-  assert.equal(
-    normalizePathId("\\\\server\\share\\Model"),
-    normalizePathId("\\\\SERVER\\Share\\model\\"),
-  );
-  assert.equal(
-    normalizePathId("\\\\server\\share\\Model"),
-    "//server/share/model",
-  );
-
-  const uncSlash = "//SERVER/share/model";
-  const uncBackslash = "\\\\server\\share\\model";
-  assert.equal(normalizePathId(uncSlash), normalizePathId(uncBackslash));
-  assert.equal(normalizePathId(uncSlash), "//server/share/model");
-
-  const uncRows = [
-    row({ key: "unc-slash", id: uncSlash, kind: "local", section: "custom" }),
-    row({ key: "unc-bs", id: uncBackslash, kind: "local", section: "custom" }),
-  ];
-  assert.deepEqual(
-    dedupeRows(uncRows).map((r) => r.key),
-    ["unc-slash"],
-  );
-  assert.equal(rowMatchesCheckpoint(uncRows[0], uncBackslash), true);
-  assert.equal(rowMatchesCheckpoint(uncRows[1], uncSlash), true);
-  assert.equal(findChosenRow([uncRows[0]], uncBackslash)?.key, "unc-slash");
-  assert.equal(findChosenRow([uncRows[1]], uncSlash)?.key, "unc-bs");
-
-  // Triple-slash and all-slash paths must not be read as UNC shares.
-  const posixTripleSlash = String.raw`///mnt/models/Foo\Bar`;
-  assert.equal(normalizePathId(posixTripleSlash), posixTripleSlash);
-  assert.equal(normalizePathId(`${posixTripleSlash}/`), posixTripleSlash);
-  assert.equal(normalizePathId("/"), "/");
-  assert.equal(normalizePathId("//"), "//");
-  assert.equal(normalizePathId("///"), "///");
-});
-
-test("pathMatchesCacheRepo and isShadowedByActiveCacheRow keep uncached custom-folder quants visible while suppressing same-folder duplicates", () => {
-  const folderBRepo =
-    String.raw`C:\Users\alice\.cache\huggingface\hub\models--unsloth--Qwen3-8B-GGUF`;
-  const folderBSnapWin = `${folderBRepo}\\snapshots\\hashB`;
-  const folderBSnapAlt =
-    "c:/users/ALICE/.cache/huggingface/hub/models--unsloth--qwen3-8b-gguf/snapshots/hashB/";
-  const folderASnap =
-    String.raw`E:\custom_models\hub\models--unsloth--Qwen3-8B-GGUF\snapshots\hashA`;
-
-  const activeGgufQ8 = [
-    {
-      repo_id: "unsloth/Qwen3-8B-GGUF",
-      load_id: "unsloth/Qwen3-8B-GGUF",
-      cache_path: folderBRepo,
-      partial: false,
-      format_variant: null,
-    },
-  ];
-
-  assert.equal(
-    pathMatchesCacheRepo(folderASnap, "unsloth/Qwen3-8B-GGUF", folderBRepo),
-    false,
-  );
-  assert.equal(
-    isShadowedByActiveCacheRow(
-      {
-        id: folderASnap,
-        localSource: "hf_cache",
-        modelId: "unsloth/Qwen3-8B-GGUF",
-        modelFormat: "gguf",
-        formatVariant: undefined,
-        isGguf: true,
-      },
-      activeGgufQ8,
-      [],
-    ),
-    false,
-  );
-
-  assert.equal(
-    pathMatchesCacheRepo(folderBSnapWin, "unsloth/Qwen3-8B-GGUF", folderBRepo),
-    true,
-  );
-  assert.equal(
-    pathMatchesCacheRepo(folderBSnapAlt, "unsloth/Qwen3-8B-GGUF", folderBRepo),
-    true,
-  );
-  for (const sameFolderId of [folderBSnapWin, folderBSnapAlt, folderBRepo]) {
-    assert.equal(
-      isShadowedByActiveCacheRow(
-        {
-          id: sameFolderId,
-          localSource: "hf_cache",
-          modelId: "unsloth/Qwen3-8B-GGUF",
-          modelFormat: "gguf",
-          formatVariant: undefined,
-          isGguf: true,
-        },
-        activeGgufQ8,
-        [],
-      ),
-      true,
-    );
-  }
-
-  // Prefix match must respect the repo boundary: repo-2 is not repo.
-  const winRepoPrefix = String.raw`C:\hub\models--org--repo`;
-  const winRepoSiblingSnap = String.raw`C:\hub\models--org--repo-2\snapshots\abc`;
-  const posixRepoPrefix = "/mnt/hub/models--org--repo";
-  const posixRepoSiblingSnap = "/mnt/hub/models--org--repo-2/snapshots/abc";
-  assert.equal(
-    pathMatchesCacheRepo(winRepoSiblingSnap, "org/repo", winRepoPrefix),
-    false,
-  );
-  assert.equal(
-    pathMatchesCacheRepo(posixRepoSiblingSnap, "org/repo", posixRepoPrefix),
-    false,
-  );
-  assert.equal(
-    pathMatchesCacheRepo(
-      "/mnt/hub/models--org--repo/snapshots/abc",
-      "org/repo",
-      posixRepoPrefix,
-    ),
-    true,
-  );
-  assert.equal(
-    pathMatchesCacheRepo(
-      "/mnt/hub/models--org--Repo/snapshots/abc",
-      "org/repo",
-      posixRepoPrefix,
-    ),
-    false,
-  );
-  assert.equal(
-    isShadowedByActiveCacheRow(
-      {
-        id: winRepoSiblingSnap,
-        localSource: "hf_cache",
-        modelId: "org/repo",
-        modelFormat: "gguf",
-        isGguf: true,
-      },
-      [
-        {
-          repo_id: "org/repo",
-          load_id: "org/repo",
-          cache_path: winRepoPrefix,
-          partial: false,
-          format_variant: null,
-        },
-      ],
-      [],
-    ),
-    false,
-  );
-
-  // Empty cache_path: only an exact load_id match suppresses; others stay visible.
-  const redactedMatch = [
-    {
-      repo_id: "unsloth/Qwen3-8B-GGUF",
-      load_id: "ref:snap-123",
-      cache_path: "",
-      partial: false,
-      format_variant: null,
-    },
-  ];
-  const redactedBareLoadId = [
-    {
-      repo_id: "unsloth/Qwen3-8B-GGUF",
-      load_id: "unsloth/Qwen3-8B-GGUF",
-      cache_path: "",
-      partial: false,
-      format_variant: null,
-    },
-  ];
-  assert.equal(
-    isShadowedByActiveCacheRow(
-      {
-        id: "ref:snap-123",
-        localSource: "hf_cache",
-        modelId: "unsloth/Qwen3-8B-GGUF",
-        modelFormat: "gguf",
-        isGguf: true,
-      },
-      redactedMatch,
-      [],
-    ),
-    true,
-  );
-  assert.equal(
-    isShadowedByActiveCacheRow(
-      {
-        id: "ref:snap-other",
-        localSource: "hf_cache",
-        modelId: "unsloth/Qwen3-8B-GGUF",
-        modelFormat: "gguf",
-        isGguf: true,
-      },
-      redactedMatch,
-      [],
-    ),
-    false,
-  );
-  assert.equal(
-    isShadowedByActiveCacheRow(
-      {
-        id: folderASnap,
-        localSource: "hf_cache",
-        modelId: "unsloth/Qwen3-8B-GGUF",
-        modelFormat: "gguf",
-        isGguf: true,
-      },
-      redactedBareLoadId,
-      [],
-    ),
-    false,
-  );
-
-  const mlxRepoB = String.raw`C:\hub\models--mlx-community--Qwen3-8B-MLX`;
-  const mlxSnapB = `${mlxRepoB}\\snapshots\\rev1\\8bit`;
-  const mlxSnapA = String.raw`E:\custom\hub\models--mlx-community--Qwen3-8B-MLX\snapshots\rev1\4bit`;
-  const variantCachedModel = [
-    {
-      repo_id: "mlx-community/Qwen3-8B-MLX",
-      load_id: "mlx-community/Qwen3-8B-MLX",
-      cache_path: mlxRepoB,
-      partial: false,
-      model_format: "safetensors",
-      format_variant: null,
-      capabilities: { requires_variant: true },
-    },
-  ];
-  assert.equal(
-    isShadowedByActiveCacheRow(
-      {
-        id: mlxSnapA,
-        localSource: "hf_cache",
-        modelId: "mlx-community/Qwen3-8B-MLX",
-        modelFormat: "safetensors",
-      },
-      [],
-      variantCachedModel,
-    ),
-    false,
-  );
-  assert.equal(
-    isShadowedByActiveCacheRow(
-      {
-        id: mlxSnapB,
-        localSource: "hf_cache",
-        modelId: "mlx-community/Qwen3-8B-MLX",
-        modelFormat: "safetensors",
-      },
-      [],
-      variantCachedModel,
-    ),
-    true,
-  );
-
-  const wholeRepoB = String.raw`C:\hub\models--org--Whole-Checkpoint`;
-  const wholeCachedModel = [
-    {
-      repo_id: "org/Whole-Checkpoint",
-      load_id: "org/Whole-Checkpoint",
-      cache_path: wholeRepoB,
-      partial: false,
-      model_format: "safetensors",
-      format_variant: null,
-      capabilities: { requires_variant: false },
-    },
-  ];
-  assert.equal(
-    isShadowedByActiveCacheRow(
-      {
-        id: String.raw`E:\custom\hub\models--org--Whole-Checkpoint\snapshots\abc`,
-        localSource: "hf_cache",
-        modelId: "org/Whole-Checkpoint",
-        modelFormat: "safetensors",
-      },
-      [],
-      wholeCachedModel,
-    ),
-    true,
-  );
-
-  const customPrecisionSnap =
-    String.raw`E:\custom\hub\models--org--Whole-Checkpoint\snapshots\rev1\4bit`;
-  const sameFolderPrecisionSnap = `${wholeRepoB}\\snapshots\\rev1\\4bit`;
-  const wholeCachedModelNoCaps = [
-    {
-      repo_id: "org/Whole-Checkpoint",
-      load_id: "org/Whole-Checkpoint",
-      cache_path: wholeRepoB,
-      partial: false,
-      model_format: "safetensors",
-      format_variant: null,
-    },
-  ];
-  for (const activeRows of [wholeCachedModel, wholeCachedModelNoCaps]) {
-    assert.equal(
-      isShadowedByActiveCacheRow(
-        {
-          id: customPrecisionSnap,
-          localSource: "hf_cache",
-          modelId: "org/Whole-Checkpoint",
-          modelFormat: "safetensors",
-          requiresVariant: true,
-        },
-        [],
-        activeRows,
-      ),
-      false,
-    );
-    assert.equal(
-      isShadowedByActiveCacheRow(
-        {
-          id: sameFolderPrecisionSnap,
-          localSource: "hf_cache",
-          modelId: "org/Whole-Checkpoint",
-          modelFormat: "safetensors",
-          requiresVariant: true,
-        },
-        [],
-        activeRows,
-      ),
-      true,
-    );
-  }
 });
 
 test("a cache snapshot under a folder named gguf is not taken for a GGUF", () => {
@@ -3251,31 +2756,4 @@ test("a cache snapshot under a folder named gguf is not taken for a GGUF", () =>
   assert.equal(nameLooksGguf(id, "hf_cache"), false);
   assert.equal(nameLooksGguf(id, "custom"), true);
   assert.equal(nameLooksGguf("/models/Foo-GGUF", undefined), true);
-});
-
-test("paths that differ only by case are separate favorites and loaded rows", () => {
-  const row = (id: string): PickerRow => ({
-    key: id,
-    id,
-    label: id,
-    tab: DEVICE_TAB,
-    kind: "local",
-  });
-  const rows = [row("/models/Foo"), row("/models/foo"), row("/models/foo/")];
-  assert.deepEqual(
-    filterRows(rows, FAVORITES_TAB, "", () => true).map((r) => r.id),
-    ["/models/Foo", "/models/foo"],
-  );
-});
-
-test("the picker matches loaded models by path identity", async () => {
-  const src = await readFile(
-    new URL(
-      "../src/components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
-      import.meta.url,
-    ),
-    "utf8",
-  );
-  assert.match(src, /loaded\.set\(normalizePathId\(servedAs\(m\)\), m\)/);
-  assert.match(src, /loaded\.get\(normalizePathId\(row\.id\)\)/);
 });

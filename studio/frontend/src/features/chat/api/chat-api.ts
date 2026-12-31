@@ -889,7 +889,6 @@ export interface LocalModelInfo {
   id: string;
   /** Tells the rows of a folder with two formats apart; they share path and id. */
   inventory_id?: string | null;
-  load_id?: string | null;
   display_name: string;
   path: string;
   source: "models_dir" | "hf_cache" | "lmstudio" | "omlx" | "ollama" | "hermes" | "custom";
@@ -902,7 +901,6 @@ export interface LocalModelInfo {
   audio_type?: string | null;
   audio_workflows?: string[] | null;
   audio_tools?: string[] | null;
-  capabilities?: CachedRepoCapabilities | null;
 }
 
 interface LocalModelListResponse {

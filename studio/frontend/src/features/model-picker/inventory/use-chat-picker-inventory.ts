@@ -89,7 +89,6 @@ function toCachedModelRepo(row: CachedInventoryRow, opaqueKind?: FamilyOverrideA
 function toLocalModelInfo(row: LocalInventoryRow, opaqueKind?: FamilyOverrideArtifactKind): LocalModelInfo {
   return {
     id: row.loadId,
-    load_id: row.loadId,
     display_name: row.displayName ?? row.title,
     path: row.path,
     source: row.source as LocalModelInfo["source"],

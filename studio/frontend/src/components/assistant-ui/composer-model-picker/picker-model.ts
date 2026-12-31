@@ -413,7 +413,7 @@ function normalizeDedupFormat(
   return raw;
 }
 
-export function pathMatchesCacheRepo(
+function pathMatchesCacheRepo(
   localId: string | null | undefined,
   repoLoadId: string | null | undefined,
   repoCachePath: string | null | undefined,
