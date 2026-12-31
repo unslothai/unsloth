@@ -18847,6 +18847,8 @@ def _gguf_memory_breakdown(
                 mtp_keeps_target_ctx = keeps_target_ctx,
                 target_rollback = target_rollback,
                 rows_gpu_ids = resident.cards if resident else None,
+                # DFlash2 keeps the target's extracted layers for a whole logical batch.
+                n_batch = n_batch if resident else None,
                 **layout,
             )
             or 0

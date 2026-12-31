@@ -566,6 +566,27 @@ class TestMemoryBreakdown:
             assert priced() == {mode}
             assert priced(n_ctx = 16384) == {"auto"}
 
+    def test_a_loaded_dflash2_is_priced_at_the_running_logical_batch(self, tmp_path, monkeypatch):
+        fields = {**_GQA_FIELDS, "embedding_length": 6656}
+        path = _write_gguf(tmp_path, "muse-glimmer", fields)
+        layers = [1, 2, 3, 4, 5]
+        shape = {**_GQA_FIELDS, "block_size": 16, "selector_rank": 8, "target_layers": layers}
+        drafter = _write_gguf(tmp_path, "dflash", shape, name = "dflash.gguf")
+        config = SimpleNamespace(identifier = "local/muse", gguf_file = path, is_gguf = True)
+        live = self._loaded(monkeypatch, path, ctx = 16384, spec = "draft-dflash")
+        live._launched_argv = ["llama-server", "-b", "8192", "--spec-draft-n-ubatch", "512"]
+        monkeypatch.setattr(ri, "_charged_drafter_path", lambda *a, **kw: (drafter, "dflash"))
+        monkeypatch.setattr(ri, "_gguf_resident_file_gb", lambda *a, **kw: 1.0)
+
+        def drafter_bytes(n_batch):
+            live._launched_batch_sizes = (n_batch, 2048)
+            return ri._gguf_memory_breakdown(
+                config, path, n_ctx = 16384, n_batch = n_batch, n_ubatch = 2048, speculative_type = "auto"
+            ).drafter_runtime_bytes
+
+        grown = drafter_bytes(8192) - drafter_bytes(2048)
+        assert grown == (8192 - 2048) * len(layers) * 6656 * 4
+
     def test_weights_do_not_move_with_context(self, config, gqa_gguf):
         small = ri._gguf_memory_breakdown(config, gqa_gguf, n_ctx = 2048)
         large = ri._gguf_memory_breakdown(config, gqa_gguf, n_ctx = 32768)
