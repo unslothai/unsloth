@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""AutoModel on a LoRA folder reads every saved tensor: DoRA magnitudes, trained copies and token rows too."""
-
 import pickle
 
 import pytest
@@ -30,7 +28,6 @@ CONFIGS = {
 
 
 def _trained(base, kind, **more):
-    """A classifier whose adapter tensors all differ from what a fresh adapter has."""
     torch.manual_seed(0)
     config = transformers.BertConfig(
         vocab_size = 32,

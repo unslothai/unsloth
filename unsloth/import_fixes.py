@@ -16966,7 +16966,6 @@ def fix_transformers_lora_of_a_bare_encoder():
 
 
 def fix_transformers_adapter_tensor_names():
-    """AutoModel on a LoRA folder skips DoRA magnitudes, and some versions also modules_to_save and token rows."""
     if importlib.util.find_spec("peft") is None:
         return
     try:
