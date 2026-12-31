@@ -7,8 +7,9 @@ use crate::native_path_policy::{
     classify_artifact_path, classify_native_attachment_path, classify_native_dataset_path,
     classify_native_document_folder, classify_native_model_path, has_transport_stream_extension,
     is_audio_only_3gp, is_binary_office_template, is_binary_property_list, is_binary_tracker_mod,
-    is_binary_vobsub, is_compiled_fortran_mod, is_mpeg_transport_stream, is_text_attachment_name,
-    office_template_mime_type, reveal_target, ClassifiedPath, NativeArtifactKind,
+    is_binary_vobsub, is_compiled_fortran_mod, is_mpeg_transport_stream, is_network_path,
+    is_text_attachment_name, office_template_mime_type, reveal_target, ClassifiedPath,
+    NativeArtifactKind,
 };
 use serde::Serialize;
 use std::collections::HashMap;
@@ -145,17 +146,19 @@ impl NativeIntakeState {
         inner.recent_drops.retain(|_, expires| *expires > now);
         let expires_at = now + DROP_GRACE.as_millis() as u64;
         for path in paths {
+            // Raw too: matches a share without contacting its server.
+            inner.recent_drops.insert(path.clone(), expires_at);
             if let Ok(canonical) = path.canonicalize() {
                 inner.recent_drops.insert(canonical, expires_at);
             }
         }
     }
 
-    fn was_recently_dropped(&self, canonical: &Path) -> Result<bool, String> {
+    fn was_recently_dropped(&self, path: &Path) -> Result<bool, String> {
         let mut inner = self.inner.lock().map_err(|e| e.to_string())?;
         let now = now_ms();
         inner.recent_drops.retain(|_, expires| *expires > now);
-        Ok(inner.recent_drops.contains_key(canonical))
+        Ok(inner.recent_drops.contains_key(path))
     }
 
     fn register_attachment_path(
@@ -163,7 +166,8 @@ impl NativeIntakeState {
         path: impl AsRef<Path>,
         source_kind: NativePathSourceKind,
     ) -> Result<NativeIntent, String> {
-        let classified = classify_native_attachment_path(path.as_ref())?;
+        let path = path.as_ref();
+        let classified = classify_native_attachment_path(path, self.was_recently_dropped(path)?)?;
         // A webview script could name any readable path; only user-dropped paths may register.
         if !self.was_recently_dropped(&classified.canonical_path)? {
             return Err("Attachments must come from a file dropped on the window.".to_string());
@@ -335,7 +339,8 @@ fn validate_entry_path(
         NativePathValidationPolicy::Model => classify_native_model_path(&entry.canonical_path)?,
         NativePathValidationPolicy::Dataset => classify_native_dataset_path(&entry.canonical_path)?,
         NativePathValidationPolicy::Attachment => {
-            classify_native_attachment_path(&entry.canonical_path)?
+            let path = &entry.canonical_path;
+            classify_native_attachment_path(path, is_network_path(path))?
         }
         NativePathValidationPolicy::Artifact(kind) => {
             classify_artifact_path(kind, &entry.canonical_path)?
