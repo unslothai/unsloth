@@ -17,7 +17,7 @@ const sourceFrontend = path.resolve(
 export default defineConfig({
   root: __dirname,
   publicDir: path.resolve(frontendRoot, "public"),
-  // Without previewRuntime the dependency scan fails, and Vite bundles them piece by piece during the first load.
+  // Without previewRuntime the dependency scan fails, and Vite bundles packages during the first load, then reloads.
   plugins: [react(), tailwindcss(), previewRuntime()],
   css: { postcss: { plugins: [] } },
   server: {
