@@ -2575,7 +2575,10 @@ def _export(level, what, prior):
     @functools.wraps(prior)
     def export(*args, **kwargs):
         from .ep_export import ep_collective
-        return ep_collective(level, what, lambda: prior(*args, **kwargs))
+
+        save = sys.modules.get("unsloth.save")  # loaded wherever its exports are bound
+        in_place = save and save._is_in_place_merge(prior, args, kwargs)
+        return ep_collective(level, what, lambda: prior(*args, **kwargs), in_place)
 
     export._unsloth_ep_export = True
     return export

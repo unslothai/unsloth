@@ -14,6 +14,7 @@ if multiprocessing.parent_process() is not None or getattr(
 import sys  # noqa: E402
 import tempfile  # noqa: E402
 import time  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
 
 import pytest  # noqa: E402
 import torch  # noqa: E402
@@ -1041,6 +1042,137 @@ def _exports_whole(results):
 
 def test_ep_exports_see_the_whole_model_without_a_trainer():
     _exports_whole(_saved())
+
+
+def _case_export_fails(rank, world, tmp, repo):
+    """Each way an export can fail, then one that works and a training step."""
+    import torch.distributed as dist
+    from torch.distributed.device_mesh import init_device_mesh
+
+    build, tpn, epn = _modules()
+    model = _fused_only(tpn, _build(build, repo))
+    whole = {k: p.detach().clone() for k, p in model.named_parameters()}
+    fail = []
+
+    def export(*args, **kwargs):
+        if fail:
+            raise OSError("disk full")
+        return all(torch.equal(p, whole[k]) for k, p in model.named_parameters())
+
+    for level in tpn._tp_chain(model):
+        level.save_pretrained_merged = export
+    if world == 2:
+        mesh = init_device_mesh("cpu", (2,), mesh_dim_names = ("ep",))["ep"]
+    else:
+        mesh = init_device_mesh("cpu", (world // 2, 2), mesh_dim_names = ("ep_rep", "ep"))
+    epn.apply_expert_parallel(model, mesh)
+    ex = importlib.import_module(f"{epn.__package__}.ep_export")
+    in_place = lambda fn, args, kwargs: kwargs.get("save_method") in ("merged_4bit_forced",) or None  # noqa: E731
+    sys.modules["unsloth.save"] = SimpleNamespace(_is_in_place_merge = in_place)
+    ids, labels = _rows(model.config.get_text_config().vocab_size, 0)
+
+    def state():
+        marks = [
+            (n, key, id(value))
+            for n, m in model.named_modules()
+            for key, value in m.__dict__.items()
+            if key in (epn._EP, epn._EP_REP, epn._EP_PRIOR, "_unsloth_tp_expert_shard")
+            or key
+            in ("save_pretrained", "push_to_hub", "num_experts", "out_features", "in_features")
+        ]
+        # sorted: marks that were taken off and put back come last in their module
+        return [(n, id(p), p.detach().clone()) for n, p in model.named_parameters()], sorted(marks)
+
+    def same(a, b):
+        return a[1] == b[1] and all(
+            x[:2] == y[:2] and torch.equal(x[2], y[2]) for x, y in zip(a[0], b[0], strict = True)
+        )
+
+    def step():
+        model.zero_grad(set_to_none = True)
+        loss = _sum_loss(model, ids, labels)
+        loss.backward()
+        epn.ep_sync_expert_grads(model)
+        return {"loss": loss.detach()} | {
+            n: p.grad.detach().clone() for n, p in model.named_parameters() if p.grad is not None
+        }
+
+    def out_of_memory(name, on, after):
+        real, calls = getattr(ex, name), [0]
+
+        def broken(*args, **kwargs):
+            result = real(*args, **kwargs) if after else None
+            calls[0] += 1
+            if rank == on and calls[0] == 2:
+                raise torch.OutOfMemoryError("injected")
+            return result if after else real(*args, **kwargs)
+
+        return name, broken
+
+    first = step()  # the first forward moves the expert stacks to the end of their module
+    before, seen = state(), {}
+    for case, (name, broken) in {
+        "first process, before a gather": out_of_memory("_reserve", 0, False),
+        "first process, after a gather": out_of_memory("_whole", 0, True),
+        "its peer": out_of_memory("_whole", 1, True),
+        "no room": ("_pick_device", None),
+        "marks": ("_without_layout", None),
+        "export": (None, None),
+        "in place": (None, None),
+    }.items():
+        kwargs, real = {}, getattr(ex, name) if name else None
+        if case == "no room":
+            broken = lambda *args: dist.barrier()  # noqa: E731
+        elif case == "marks":
+            broken = lambda model: 1 / 0  # noqa: E731
+        elif case == "export":
+            fail.append(True)
+        elif case == "in place":
+            kwargs = dict(save_method = "merged_4bit_forced")
+        if name:
+            setattr(ex, name, broken)
+        try:
+            model.save_pretrained_merged("unused", **kwargs)
+            seen[case] = None
+        except Exception as exc:
+            seen[case] = f"{type(exc).__name__}: {exc}"
+        finally:
+            fail.clear()
+            if name:
+                setattr(ex, name, real)
+        seen[case] = (seen[case], same(before, state()))
+    for module in model.modules() if rank else ():
+        module._parameters = dict(reversed(module._parameters.items()))
+    works = model.save_pretrained_merged("unused", save_method = "merged_16bit")
+    again = step()
+    return dict(
+        seen = seen,
+        works = works,
+        after = {x[:2] for x in before[0]} == {x[:2] for x in state()[0]},
+        trains = first.keys() == again.keys() and all(torch.equal(first[k], again[k]) for k in first),
+        grads = len(first),
+    )
+
+
+@pytest.mark.parametrize("world", (2, 4))
+def test_a_failed_export_ends_on_every_process_and_training_goes_on(world):
+    """world 4: the second group holds copies of the same experts and takes no part in the gather."""
+    results = _spawn("_case_export_fails", world, repo = FAMILIES["gpt_oss"])
+    for rank, r in enumerate(results):
+        assert r is not None and "error" not in r, results
+        for case, (message, same) in r["seen"].items():
+            assert message is not None and same, (rank, case, message, same)
+        assert r["works"] is True and r["after"] and r["trains"] and r["grads"] > 1, r
+        seen = {case: message for case, (message, _) in r["seen"].items()}
+        assert "neither its GPU nor its host RAM" in seen["no room"]
+        assert "merges in place" in seen["in place"]
+        assert "disk full" in seen["export"] and "ZeroDivisionError" in seen["marks"]
+        for case, on in (
+            ("first process, before a gather", 0),
+            ("first process, after a gather", 0),
+            ("its peer", 1),
+        ):
+            assert ("injected" if rank == on else "failed on another process") in seen[case], seen
 
 
 @pytest.mark.parametrize("layout", ("rank_major", "grouped_by_expert"))

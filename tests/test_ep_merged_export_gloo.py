@@ -23,12 +23,13 @@ def _tensors(folder):
     return found
 
 
-@pytest.mark.parametrize("world, layout", [(2, "ep=2"), (4, "dp=4,ep=2")])
+@pytest.mark.parametrize("world, layout", [(2, "ep=2"), (4, "dp=4,ep=2"), (4, "ep=2,cp=2")])
 def test_merged_model_is_that_of_one_process(nemochonk, world, layout):  # noqa: F811
     """Packed experts, trained expert LoRA; dp=4,ep=2: two processes hold each expert and only one group sends."""
     work, mode = nemochonk, "experts-merged-noaux"
-    one, name = f"merged_one{world}", f"merged_{world}"
-    _run(work, one, 1, accumulate = world, mode = mode, family = "nemochonk")
+    batches = 2 if "cp" in layout else world
+    one, name = f"merged_one{batches}", f"merged_{layout}"
+    _run(work, one, 1, accumulate = batches, mode = mode, family = "nemochonk")
     _run(work, name, world, layout, mode = mode, family = "nemochonk")
     a, b = _tensors(work / f"{one}_merged"), _tensors(work / f"{name}_merged")
     assert a.keys() == b.keys() and any("experts" in key for key in a)

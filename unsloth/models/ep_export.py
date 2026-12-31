@@ -22,16 +22,20 @@ _ONE_PROCESS = (
 
 
 def _expert_items(model):
-    """(parameter, [(module, name)]) of this rank's expert shards, in the same order on every rank."""
+    """(parameter, [(module, name)]) of this rank's expert shards, by name: a forward reorders a module's parameters."""
     found = {}
-    for module in model.modules():
+    for path, module in model.named_modules():
         for name, param in module._parameters.items():
             if param is not None and getattr(param, epn._EP, None) is not None:
-                found.setdefault(id(param), (param, []))[1].append((module, name))
-    return list(found.values())
+                found.setdefault(id(param), (f"{path}.{name}", param, []))[2].append((module, name))
+    return [item[1:] for item in sorted(found.values(), key = lambda item: item[0])]
 
 
-def export_problem(model, what):
+def export_problem(
+    model,
+    what,
+    in_place = None,
+):
     """Why this export cannot run here, or None. The same answer on every rank."""
     why = None
     if tpn.is_tensor_parallel(model):
@@ -40,6 +44,8 @@ def export_problem(model, what):
         why = "with FSDP2 the other weights are split too"
     elif epn._lists().list_blocks(model):
         why = "this model keeps one module per expert, and a rank holds only its own ones"
+    elif in_place is not None:
+        why = f'save_method = "{in_place}" merges in place, which only the first process would do'
     if why is None:
         return None
     return f"Unsloth: {what} is not supported under expert parallel here: {why}. " + (
@@ -47,9 +53,52 @@ def export_problem(model, what):
     )
 
 
+def _local_bytes(param):
+    return param.data.numel() * param.data.element_size()
+
+
+def _companion_bytes(param):
+    state = getattr(param, "quant_state", None)
+    if state is not None:
+        return state.absmax.numel() * 4  # gathered as float32
+    values = param._init_kwargs().values() if hasattr(param, "_init_kwargs") else ()
+    return sum(v.numel() * v.element_size() for v in values if isinstance(v, torch.Tensor))
+
+
 def _whole_bytes(items, ep):
-    sizes = [param.numel() * param.element_size() * ep for param, _ in items]
+    sizes = [(_local_bytes(param) + _companion_bytes(param)) * ep for param, _ in items]
     return sum(sizes) + 2 * max(sizes, default = 0)
+
+
+def _agree(error, what):
+    """Collective over the world: raises on every rank when one of them failed."""
+    if not _any_failed(error, None):
+        return
+    if error is not None:
+        raise error
+    raise RuntimeError(
+        f"Unsloth: {what} under expert parallel failed on another process; its error says why."
+    )
+
+
+def _any_failed(error, group):
+    import torch.distributed as dist
+
+    flag = torch.tensor([error is not None], dtype = torch.int32, device = tpn._flag_device(group))
+    dist.all_reduce(flag, op = dist.ReduceOp.MAX, group = group)
+    return bool(flag.item())
+
+
+def _reserve(param, ep, keep):
+    """Takes and frees the buffers of the next gather: out of memory must show before it, not inside it."""
+    if keep or getattr(param, epn._EP)[0] == "4bit":  # 4-bit stacks go through an all_gather
+        size = _local_bytes(param)
+        # All at once, each its own block: the gather then takes these from the allocator's cache.
+        held = [
+            torch.empty(n, dtype = torch.uint8, device = param.device)
+            for n in [size] * ep + [size * ep]
+        ]
+        del held
 
 
 def _pick_device(model, items, ep, keep):
@@ -104,20 +153,51 @@ def _whole(param, module, group, ep, device, keep):
     return new
 
 
-def _hide_layout(model):
-    """What marks the model as split: exports refuse on it, and a copy of the model that an export merges could
+def _swap_in(items, group, ep, device, keep, swaps):
+    """This rank's error, or None. Every gather is agreed on first, so no rank waits in one that another left."""
+    error = None
+    for param, owners in items:
+        if error is None:
+            try:
+                _reserve(param, ep, keep)
+            except Exception as exc:
+                error = exc
+        if _any_failed(error, group):
+            break
+        try:
+            new = _whole(param, owners[0][0], group, ep, device, keep)
+        except Exception as exc:
+            error = exc
+            continue
+        for owner, name in owners if keep else ():
+            swaps.append((owner, name, param))
+            owner._parameters[name] = new
+    return error
+
+
+@contextlib.contextmanager
+def _without_layout(model):
+    """Off: what marks the model as split. Exports refuse on it, and a copy of the model that an export merges could
     neither copy the process groups nor save itself (these methods save the model they were made for)."""
     hidden = []
-    for level in epn._levels(model):
-        for key, prior in (level.__dict__.get(epn._EP_PRIOR) or {}).items():
-            hidden.append((level, key, level.__dict__.pop(key)))
-            if prior is not None:
-                level.__dict__[key] = prior
-    for owner in (*epn._levels(model), *model.modules()):
-        for key in (epn._EP, epn._EP_REP, "_unsloth_tp_expert_shard"):
-            if key in owner.__dict__:
-                hidden.append((owner, key, owner.__dict__.pop(key)))
-    return hidden
+
+    def hide(owner, key):
+        if key in owner.__dict__:
+            hidden.append((owner, key, owner.__dict__.pop(key)))
+
+    try:
+        for level in epn._levels(model):
+            for key, prior in (level.__dict__.get(epn._EP_PRIOR) or {}).items():
+                hide(level, key)
+                if prior is not None:
+                    level.__dict__[key] = prior
+        for owner in (*epn._levels(model), *model.modules()):
+            for key in (epn._EP, epn._EP_REP, "_unsloth_tp_expert_shard"):
+                hide(owner, key)
+        yield
+    finally:
+        for owner, key, value in hidden:
+            owner.__dict__[key] = value
 
 
 @contextlib.contextmanager
@@ -127,7 +207,7 @@ def _whole_experts(model, what):
 
     mesh = epn._mesh(model)
     group, ep, keep = mesh.get_group(), mesh.size(), dist.get_rank() == 0
-    items, swaps = _expert_items(model), []
+    items, swaps, error = _expert_items(model), [], None
     device = _pick_device(model, items, ep, keep)
     if device is None:
         raise RuntimeError(
@@ -137,48 +217,53 @@ def _whole_experts(model, what):
     try:
         if 0 in dist.get_process_group_ranks(group):  # other replicas hold the same experts
             with torch.no_grad():
-                for param, owners in items:
-                    new = _whole(param, owners[0][0], group, ep, device, keep)
-                    if not keep:
-                        continue
-                    for owner, name in owners:
-                        swaps.append((owner, name, param))
-                        owner._parameters[name] = new
-        with epn._whole_expert_counts(model) if keep else contextlib.nullcontext():
-            hidden = _hide_layout(model) if keep else []
-            try:
-                yield
-            finally:
-                for owner, key, value in hidden:
-                    owner.__dict__[key] = value
+                error = _swap_in(items, group, ep, device, keep, swaps)
+        _agree(error, what)
+        yield
     finally:
         for owner, name, param in swaps:
             owner._parameters[name] = param
 
 
-def ep_collective(model, what, call):
+def _as_one_process(model, call):
+    epn._SAVING.append(True)
+    try:
+        with epn._whole_expert_counts(model), _without_layout(model):
+            return call()
+    finally:
+        epn._SAVING.pop()
+
+
+def ep_collective(
+    model,
+    what,
+    call,
+    in_place = None,
+):
     """Every rank must call it; only rank 0 runs `call`, the others wait and return its result."""
     if tp_replica._ACTIVE:
         return call()
-    problem = export_problem(model, what)
+    problem = export_problem(model, what, in_place)
     if problem is not None:
         raise NotImplementedError(problem)
     from ._decode_promote import whole_layers_for_export
     from .layout_offload import bring_back, put_back
 
-    whole_layers_for_export(model)
-    root = next(iter(epn._levels(model)), model)
+    root, error = next(iter(epn._levels(model)), model), None
     if tp_replica._rank() == 0:
         print(
             f"Unsloth: {what}: gathering the experts of all processes to the first one, which saves."
         )
-    bring_back(root, epn._mesh(model).get_group(), what)
     try:
+        try:
+            whole_layers_for_export(model)
+            bring_back(root, None, what)
+        except Exception as exc:
+            error = exc
+        _agree(error, what)
         with _whole_experts(model, what):
-            epn._SAVING.append(True)
-            try:
-                return tp_replica._on_rank0(tp_replica._key("save"), what, call, root)
-            finally:
-                epn._SAVING.pop()
+            return tp_replica._on_rank0(
+                tp_replica._key("save"), what, lambda: _as_one_process(model, call), root
+            )
     finally:
         put_back(root)
