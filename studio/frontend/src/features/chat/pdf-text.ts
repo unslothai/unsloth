@@ -128,9 +128,12 @@ function* withMatrix(
       ctm = compose(ctm, args?.[0]);
     } else if (fn === OPS.beginAnnotation) {
       ctm = compose(compose([1, 0, 0, 1, 0, 0], args?.[2]), args?.[3]);
-    } else yield [fn, args, ctm];
+    }
+    yield [fn, args, ctm];
   }
 }
+
+type PdfLabel = { sideways: boolean; low: number; high: number };
 
 // As on server, a page with text is a scan only if an image covers half.
 function paintsPageImage(
@@ -139,8 +142,12 @@ function paintsPageImage(
   argsArray: unknown[][],
   [left, bottom, right, top]: number[],
   share: number,
+  label: PdfLabel | undefined,
+  placementOnly: boolean,
 ): boolean {
-  const images = new Set([OPS.paintImageXObject, OPS.paintInlineImageXObject, OPS.paintImageMaskXObject]);
+  const images = placementOnly
+    ? new Set([OPS.transform, OPS.paintFormXObjectBegin, OPS.beginAnnotation])
+    : new Set([OPS.paintImageXObject, OPS.paintInlineImageXObject, OPS.paintImageMaskXObject]);
   for (const [fn, , ctm] of withMatrix(OPS, fnArray, argsArray)) {
     if (!images.has(fn)) continue;
     if (share === 0) return true;
@@ -148,7 +155,11 @@ function paintsPageImage(
     const ys = [ctm[5], ctm[1] + ctm[5], ctm[3] + ctm[5], ctm[1] + ctm[3] + ctm[5]];
     const width = Math.min(right, Math.max(...xs)) - Math.max(left, Math.min(...xs));
     const height = Math.min(top, Math.max(...ys)) - Math.max(bottom, Math.min(...ys));
-    if (width > 0 && height > 0 && width * height >= (right - left) * (top - bottom) * share) return true;
+    if (width > 0 && height > 0 && width * height >= (right - left) * (top - bottom) * share) {
+      if (!label) return true;
+      const axis = label.sideways ? xs : ys;
+      if (Math.max(...axis) < label.low || Math.min(...axis) > label.high) return true;
+    }
   }
   return false;
 }
@@ -760,34 +771,55 @@ export async function readPdfText(file: Blob, password?: string): Promise<PdfTex
         const sideways = rotate % 180 === 90;
         const [low, high] = sideways ? [view[0]!, view[2]!] : [view[1]!, view[3]!];
         const margin = (high - low) * 0.1;
-        const hasBody = page.some(
-          (item) =>
-            (sideways ? item.x : item.y) > low + margin &&
-            (sideways ? item.x : item.y) < high - margin &&
-            item.str.trim(),
+        const baseline = (item: PdfTextItem) => (sideways ? item.x : item.y);
+        const body = page.find(
+          (item) => baseline(item) > low + margin && baseline(item) < high - margin && item.str.trim(),
         );
-        return text[index]!.trim().length < SCANNED_PAGE_MAX_CHARS || !hasBody ? [index] : [];
+        if (text[index]!.trim().length < SCANNED_PAGE_MAX_CHARS || !body) return [{ index, label: undefined }];
+
+        // A single line just inside the margin may label an inset scan.
+        // Skip landscape slides and ordinary text pages before decoding any pictures.
+        const width = sideways ? view[3]! - view[1]! : view[2]! - view[0]!;
+        const at = baseline(body);
+        if (width >= high - low || (at > low + 2 * margin && at < high - 2 * margin)) return [];
+        let em = 0;
+        for (const item of page) {
+          if (!item.str.trim()) continue;
+          if (baseline(item) !== at) return [];
+          em = Math.max(em, item.height);
+        }
+        // Keep titles on a background image local, allowing for descenders.
+        const reversed = rotate === 90 || rotate === 180;
+        const label = { sideways, low: at - (reversed ? em : em / 4), high: at + (reversed ? em / 4 : em) };
+        return [{ index, label }];
       }),
     ).then((indexes) => indexes.flat());
     if (candidates.length) {
       const { OPS } = await getResolvedPDFJS();
-      const pictured = await open();
-      try {
-        for (const index of candidates) {
-          const page = await pictured.getPage(index + 1);
-          hasScannedPage = await page
-            .getOperatorList()
-            .then(
-              ({ fnArray, argsArray }) =>
-                paintsPageImage(OPS, fnArray, argsArray, page.view, text[index]!.trim() ? 0.5 : 0),
-              () => false,
-            );
+      const check = async (doc: typeof pdf, index: number, label?: PdfLabel) => {
+        const page = await doc.getPage(index + 1);
+        try {
+          const { fnArray, argsArray } = await page.getOperatorList();
+          return paintsPageImage(OPS, fnArray, argsArray, page.view, text[index]!.trim() ? 0.5 : 0, label, doc === pdf);
+        } catch {
+          return false;
+        } finally {
           // Else decoded images stay until document close.
           page.cleanup();
+        }
+      };
+      let pictured: typeof pdf | undefined;
+      try {
+        for (const { index, label } of candidates) {
+          // Even without pictures pdf.js keeps their transforms. Only decode
+          // pictures if a placement could fit a scan outside the label.
+          if (label && !(await check(pdf, index, label))) continue;
+          pictured ??= await open();
+          hasScannedPage = await check(pictured, index, label);
           if (hasScannedPage) break;
         }
       } finally {
-        await pictured.destroy();
+        await pictured?.destroy();
       }
     }
     if (!hasScannedPage) {

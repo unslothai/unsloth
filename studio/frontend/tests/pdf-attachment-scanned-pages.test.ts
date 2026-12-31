@@ -12,14 +12,14 @@ const { extractPdfAttachmentText } = await import("../src/features/chat/attachme
 const { setAuthFetchHandler } = await import("./helpers/store-stubs/auth.ts");
 const { recordedToasts } = await import("./helpers/store-stubs/toast.ts");
 
-function pdf(pages: { content: string; resources: string; annots?: string; rotate?: number }[], extra: string[]): Uint8Array<ArrayBuffer> {
+function pdf(pages: { content: string; resources: string; annots?: string; rotate?: number }[], extra: string[], size = "200 200"): Uint8Array<ArrayBuffer> {
   const first = 3 + pages.length;
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
     `<< /Type /Pages /Kids [${pages.map((_, i) => `${3 + i} 0 R`).join(" ")}] /Count ${pages.length} >>`,
     ...pages.map(
       ({ resources, annots, rotate }, i) =>
-        `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources ${resources} /Contents ${first + i} 0 R${annots ? ` /Annots ${annots}` : ""}${rotate ? ` /Rotate ${rotate}` : ""} >>`,
+        `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${size}] /Resources ${resources} /Contents ${first + i} 0 R${annots ? ` /Annots ${annots}` : ""}${rotate ? ` /Rotate ${rotate}` : ""} >>`,
     ),
     ...pages.map(({ content }) => `<< /Length ${content.length} >>\nstream\n${content}\nendstream`),
     ...extra,
@@ -150,6 +150,60 @@ for (const [edge, y] of [["footer", 5], ["header", 190]] as const) {
     assert.equal(requests.length, 1);
   });
 }
+
+// A Letter page printed with one-inch margins. The heading is below the
+// top tenth of the page, but above the image, which covers 54% of the page.
+function expensePdf(y: number) {
+  const page = {
+    content: `q 468 0 0 563.25 72 126 cm /Im1 Do Q BT /F1 18 Tf 72 ${y} Td (August expense receipts) Tj ET`,
+    resources: "<< /XObject << /Im1 6 0 R >> /Font << /F1 5 0 R >> >>",
+  };
+  return new File([pdf([page], [FONT, IMAGE], "612 792")], "expense.pdf", { type: "application/pdf" });
+}
+
+for (const [label, y] of [["heading", 703.5], ["footer", 88.5]] as const) {
+  test(`an inset scan with a separate typed ${label} is read by the server`, async () => {
+    const text = "## Page 1\n\nAugust expense receipts\nAmount due $223.00";
+    const requests = serve({ text, truncated: false });
+    assert.equal(await extractPdfAttachmentText(expensePdf(y)), text);
+    assert.equal(requests.length, 1);
+    assert.deepEqual(recordedToasts, []);
+  });
+}
+
+test("headings over full-page backgrounds stay local without decoding the pictures", async (t) => {
+  const requests = serve({ text: "unused", truncated: false });
+  const slide = {
+    content: "q 612 0 0 792 0 0 cm /Im1 Do Q BT /F1 18 Tf 72 703.5 Td (August expense receipts) Tj ET",
+    resources: "<< /XObject << /Im1 10 0 R >> /Font << /F1 9 0 R >> >>",
+  };
+  const bytes = pdf([slide, slide, slide], [FONT, IMAGE], "612 792");
+  const file = new File([bytes], "deck.pdf", { type: "application/pdf" });
+  const reads = t.mock.method(file, "arrayBuffer");
+  assert.match(await extractPdfAttachmentText(file), /## Page 3\n\nAugust expense receipts$/);
+  assert.equal(reads.mock.callCount(), 1);
+  assert.deepEqual(requests, []);
+  assert.deepEqual(recordedToasts, []);
+});
+
+test("a large transform alone is not a scan under a heading", async () => {
+  const requests = serve({ text: "unused", truncated: false });
+  const page = {
+    content: "q 468 0 0 563.25 72 126 cm Q BT /F1 18 Tf 72 703.5 Td (August expense receipts) Tj ET",
+    resources: "<< /Font << /F1 5 0 R >> >>",
+  };
+  const file = new File([pdf([page], [FONT], "612 792")], "heading.pdf", { type: "application/pdf" });
+  assert.equal(await extractPdfAttachmentText(file), "## Page 1\n\nAugust expense receipts");
+  assert.deepEqual(requests, []);
+});
+
+test("a failed scan below a heading keeps the heading and marks the missing text", async () => {
+  serve({ detail: "No OCR" }, 422);
+  assert.equal(
+    await extractPdfAttachmentText(expensePdf(703.5)),
+    "## Page 1\n\nAugust expense receipts\n\n[Some scanned pages could not be read, so their text is missing here.]",
+  );
+});
 
 test("a landscape scan's footer along the rotated page edge is still read by the server", async () => {
   const requests = serve({ filename: "landscape.pdf", text: "Invoice total", truncated: false });
