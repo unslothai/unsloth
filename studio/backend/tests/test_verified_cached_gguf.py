@@ -445,6 +445,18 @@ def test_a_file_the_load_and_the_hubs_answer_take_at_once_is_read_once(hub, monk
     assert unread == [path]
 
 
+def test_a_second_taker_does_not_hide_a_change_of_the_file(hub):
+    path = hub.root / SHARDS[0]
+    checksum = hashlib.sha256(path.read_bytes()).hexdigest()
+    check = lc._FileCheck(lambda: False)
+    check._expect({path: checksum}, dict)
+    path.write_bytes(path.read_bytes() + b"more")
+    check._expect({path: checksum}, dict)
+    check._found[path] = checksum
+    with pytest.raises(lc.DamagedModelFile, match = "was changed while it was loading"):
+        check._refuse_damaged()
+
+
 def test_without_a_record_the_hub_is_asked_once_for_good(hub, backend, monkeypatch, hashed):
     path = str(hub.root / SHARDS[0])
     check = lc._FileCheck(lambda: False)
