@@ -34,7 +34,12 @@ _ALL_EXTS = (".safetensors", ".gguf")
 # Sidecar kind marking the weight beside it as an image LoRA, not model weights.
 LORA_SIDECAR_KIND = "diffusion-lora"
 _MAX_SCAN_FOLDER_SUBDIRS = 200
+_MAX_RECURSIVE_DEPTH = 8
+_MAX_RECURSIVE_DIRS = 500
+_MAX_RECURSIVE_ENTRIES = 20000
 _HUB_REPO_PREFIXES = ("models--", "datasets--", "spaces--")
+_RECURSIVE_SKIP_NAMES = frozenset({"ollama_links", "node_modules", "__pycache__", "blobs"})
+_IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003
 _EXPORT_LOCK = threading.Lock()
 # <stem>.json with these stems marks a model or pipeline folder to the model scanners.
 _MODEL_SENTINEL_STEMS = frozenset(
@@ -270,6 +275,61 @@ def _is_dir(p: Path) -> bool:
         return False
 
 
+def _is_plain_dir_entry(entry: os.DirEntry) -> bool:
+    if not entry.is_dir(follow_symlinks = False):
+        return False
+    # Pre-3.12 junctions look like dirs; OneDrive placeholders are real folders and stay walkable.
+    tag = getattr(entry.stat(follow_symlinks = False), "st_reparse_tag", 0)
+    return tag != _IO_REPARSE_TAG_MOUNT_POINT
+
+
+def _is_pipeline_dir(path: Path) -> bool:
+    try:
+        return (path / "model_index.json").exists() or (path / "modular_model_index.json").exists()
+    except OSError:
+        return False
+
+
+def _recursive_subdirs(folder_path: Path) -> list[Path]:
+    """Walk nested subdirectories for LoRA discovery, skipping hidden/HF-cache/pipeline dirs and symlinks."""
+    roots: list[Path] = []
+    visited = 0
+    stack: list[tuple[Path, int]] = [(folder_path, 0)]
+    while stack and len(roots) < _MAX_RECURSIVE_DIRS:
+        current, depth = stack.pop()
+        if depth >= _MAX_RECURSIVE_DEPTH:
+            continue
+        children: list[Path] = []
+        try:
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    visited += 1
+                    if visited > _MAX_RECURSIVE_ENTRIES:
+                        break
+                    name = entry.name
+                    if (
+                        name.startswith((".", *_HUB_REPO_PREFIXES))
+                        or name in _RECURSIVE_SKIP_NAMES
+                    ):
+                        continue
+                    try:
+                        if not _is_plain_dir_entry(entry):
+                            continue
+                    except OSError:
+                        continue
+                    child = Path(entry.path)
+                    if not _is_pipeline_dir(child):
+                        children.append(child)
+        except OSError:
+            continue
+        children.sort()
+        roots.extend(children[: _MAX_RECURSIVE_DIRS - len(roots)])
+        stack.extend((child, depth + 1) for child in reversed(children))
+        if visited > _MAX_RECURSIVE_ENTRIES:
+            break
+    return roots
+
+
 def _scan_folder_roots() -> list[Path]:
     from hub.utils.comfy_models import comfy_lora_scan_roots
     from utils.hf_cache_settings import get_hf_cache_paths
@@ -281,11 +341,13 @@ def _scan_folder_roots() -> list[Path]:
     except Exception:  # noqa: BLE001 -- discovery never fails on the scan-folder table
         folders = []
     roots: list[Path] = []
-    for path in (
-        cache.hub_cache,
-        cache.cache_home,
-        *(folder.get("path") or "" for folder in folders),
+    for path, recursive in (
+        (cache.hub_cache, False),
+        (cache.cache_home, False),
+        *((folder.get("path") or "", bool(folder.get("recursive"))) for folder in folders),
     ):
+        if not path:
+            continue
         root = Path(path)
         if not _is_dir(root):
             continue
@@ -298,6 +360,9 @@ def _scan_folder_roots() -> list[Path]:
         )
         roots.append(root)
         roots.extend(subdirs[:_MAX_SCAN_FOLDER_SUBDIRS])
+        if recursive:
+            seen_roots = set(roots)
+            roots.extend(p for p in _recursive_subdirs(root) if p not in seen_roots)
         roots.extend(comfy_lora_scan_roots(root))
     return roots
 
