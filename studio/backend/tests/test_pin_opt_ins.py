@@ -47,7 +47,7 @@ ALL = (
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
-    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 37,
+    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 38,
     "GGML_CPU_Q4K_ROUTE4",
     "GGML_ALLOC_NEMO_PAIR",
     "LLAMA_NEMOCHONK_LM_MIX",
@@ -935,6 +935,7 @@ Q8_ALONE = (*Q8, "--spec-type", "none")
 Q4_8 = ("Q4_K_XL", 7300, "32768", "1024", "512", (*Q8_ALONE, *LOCKED))
 IQ3_8 = ("IQ3_XXS", 6900, *Q4_8[2:])
 PARTIAL = {"LLAMA_MOE_LAYER_MAJOR_RESERVE_MIB": "224"}
+LOW_REST = ("288", "224")
 
 
 def _qwen4(quant, _free, ctx, ubatch, target, more):
@@ -977,6 +978,9 @@ def _but(launch, **changed):
         (_but(Q4_16, quant = "Q5_K_XL"), ("192", None), None),
         (_but(Q4_16, target = "768"), ("192", None), None),
         (_but(Q4_16, free = 24100), (None, None), None),
+        (_but(Q4_16, free = 14500), LOW_REST, "608"),
+        (_but(Q4_16, free = 13312), (None, None), None),
+        (_but(Q4_16, free = 14500, target = "768"), (None, None), None),
         (_but(IQ3_16, more = tuple(DFLASH)), ("192", None), None),
         (_but(IQ3_16, ctx = "131328"), ("192", None), None),
         (_but(IQ3_16, ctx = "32768"), ("192", None), None),
@@ -988,6 +992,7 @@ def test_qwen4_keeps_256_mib_beside_its_long_prompts(tmp_path, monkeypatch, laun
     (tmp_path / "old").mkdir()
     old = _build(tmp_path / "old", FLOOR_LIBS)
     args, free = _qwen4(*launch), launch[1]
+    low = want == LOW_REST and free < 15360
 
     def env_of(
         binary = binary,
@@ -995,7 +1000,8 @@ def test_qwen4_keeps_256_mib_beside_its_long_prompts(tmp_path, monkeypatch, laun
         args = args,
         **kw,
     ):
-        kw = {"arch": "qwen4exp", "gpu_free_mib": [free], **kw}
+        card = {"cuda_sm": 89} if low else {}
+        kw = {"arch": "qwen4exp", "gpu_free_mib": [free], **card, **kw}
         return _run(binary, args, env = {**PARTIAL, **(env or {})}, **kw)[1]
 
     def values(*a, **kw):
@@ -1021,6 +1027,9 @@ def test_qwen4_keeps_256_mib_beside_its_long_prompts(tmp_path, monkeypatch, laun
         monkeypatch.setattr(lc, "_x86_64_linux", lambda: False)
         assert values() == generic
         monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    if low:
+        assert values(cuda_sm = 86) == generic
+        assert values(env = {GRAPHS: "100"}) == (generic[0], "100")
     assert values(env = {FLOOR: "300"}) == ("300", None)
     assert values(backend = "rocm") == (None, None)
     assert values(gpu_free_mib = [free, free], n_gpus = 2) == (None, None)
@@ -3749,6 +3758,7 @@ def test_launches_get_the_room_for_the_prompt_switches_on_rtx_40(
         kw["env"] = {**PARTIAL, **kw.get("env", {})}
         return _run(binary, _qwen4(*launch), **kw)[1]
 
+    low = lc._prompt_rest_too_low(_qwen4(*launch), PARTIAL, int(room[POOL]), int(room[GRAPHS]))
     want = {**room, CHAIN: "1", EXPERTS_AT: "1"}
     on_rtx_50 = launch[1:3] == (11700, "131072")
     assert {k: v for k, v in env_of(launch).items() if k in want} == want
@@ -3763,7 +3773,8 @@ def test_launches_get_the_room_for_the_prompt_switches_on_rtx_40(
         env_of(launch, backend = "rocm"),
         env_of(launch, old),
     ):
-        assert got.get(POOL) != room[POOL] and not {CHAIN, EXPERTS_AT} & set(got), got
+        assert low or got.get(POOL) != room[POOL], got
+        assert not {CHAIN, EXPERTS_AT} & set(got), got
     limits = lambda env: (env.get(POOL), env.get(GRAPHS))
     off = env_of(launch, env = {CHAIN: "0"})
     assert limits(off) == limits(env_of(launch, old)) and EXPERTS_AT not in off
@@ -4083,7 +4094,14 @@ def test_a_16_gb_card_with_a_desktop_keeps_the_room_too(tmp_path, linux):
     binary = _build(
         tmp_path, {"libllama.so.1.1.1": (FLOOR, CHAIN), "libggml-cuda.so.1.2.0": (GRAPHS,)}
     )
-    for free, on in ((14848, False), (14849, True), (15360, True), (15361, True)):
+    for free, on in (
+        (13312, False),
+        (13313, True),
+        (14848, True),
+        (14849, True),
+        (15360, True),
+        (15361, True),
+    ):
         args = _qwen4(*_but(launch, free = free))
         kw = {"arch": "qwen4exp", "gpu_free_mib": [free], "cuda_sm": 89, "env": dict(PARTIAL)}
         env = _run(binary, args, **kw)[1]
@@ -6543,9 +6561,10 @@ def test_experts_partly_iq4_xs_get_the_prompt_chain_on_a_16_gb_rtx_50(tmp_path, 
         base = dict(PARTIAL, **case.get("env", {}))
         env = b._pin_opt_in_spawn_env(cmd, base, (0,), user_args = user) or base
         out = b._cache_fit_target_spawn_argv(cmd, env, (0,), user)
-        want = {**ROOM_16, CHAIN: "1", EXPERTS_AT: "1"} if on else {}
+        room = not {"typed", "user", "off"} & set(case)
+        want = {**(ROOM_16 if room else {}), **({CHAIN: "1", EXPERTS_AT: "1"} if on else {})}
         assert {k: v for k, v in env.items() if k not in base} == want, case
-        assert out[out.index("--fit-target") + 1] == ("608" if on else "512"), case
+        assert out[out.index("--fit-target") + 1] == ("608" if room else "512"), case
 
     check(True)
     check(True, free = 14849)
@@ -6583,9 +6602,9 @@ def test_experts_partly_iq4_xs_get_the_prompt_chain_on_a_16_gb_rtx_50(tmp_path, 
     ):
         with monkeypatch.context() as m:
             m.setenv(switch, "off")
-            check(False)
+            check(False, **({"off": 1} if switch == lc._PROMPT_FREE_FLOOR_SWITCH else {}))
     monkeypatch.setattr(lc, "_is_wsl", lambda: True)
-    check(False)
+    check(False, off = 1)
 
 
 SPARSE = "GGML_METAL_FA_SPARSE_TENSOR"
