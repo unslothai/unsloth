@@ -56,8 +56,21 @@ test("a Wikipedia formula keeps its TeX, and other pictures stay out", () => {
   const says = (...kids: Child[]) => htmlNodeToMarkdown(el("body", el("p", "So ", ...kids, ".")));
   assert.equal(says(tex("\\textstyle ax^2 + bx + c = 0"), " and ", tex("x^2")), "So $ax^2 + bx + c = 0$ and $x^2$.");
   assert.equal(says(picture("{\\displaystyle \\pi r^{2}}"), " and ", picture("x")), "So $\\pi r^{2}$ and $x$.");
-  assert.equal(says(math(""), " or ", math("{}"), " or ", el("math", shown)), "So x2 or x2 or x2.");
-  assert.equal(says("round", el("img", { alt: "A circle" })), "So round.");
+  assert.equal(says(tex("{\\displaystyle x}+{y}")), "So ${\\displaystyle x}+{y}$.");
+  assert.equal(says(math("bad"), " or ", math("{}"), " or ", el("math", shown)), "So x2 or x2 or x2.");
+  assert.equal(says("round", el("img", { class: "not-mwe-math", alt: "A circle" })), "So round.");
+});
+
+test("pasting just a Wikipedia formula keeps one copy, including on older wikis", () => {
+  const attrs = { class: "mwe-math-element" };
+  const data = JSON.stringify({ body: { extsrc: "\\frac{40}{8}" } });
+  const math = el("math", { ...attrs, "data-mw": data }, "408");
+  const image = el("img", { class: "mwe-math-fallback-image-inline", alt: "x^2" });
+  const legacy = el("span", attrs, el("span", el("math", "x2")), image);
+  const paste = (html: string, node: PasteNode) => richPasteMarkdown(clipboard(html, "plain"), () => el("body", node));
+  assert.equal(paste(`<math class="mwe-math-element" data-mw='${data}'>408</math>`, math), "$\\frac{40}{8}$");
+  assert.equal(paste('<img class="mwe-math-fallback-image-inline" alt="x^2">', image), "$x^2$");
+  assert.equal(paste('<span class="mwe-math-element"><math>x2</math><img class="mwe-math-fallback-image-inline" alt="x^2"></span>', legacy), "$x^2$");
 });
 
 test("unsafe or relative links paste as their text only", () => {

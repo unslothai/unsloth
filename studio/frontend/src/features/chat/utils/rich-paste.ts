@@ -38,17 +38,30 @@ function attr(node: PasteNode, name: string): string {
   return node.getAttribute?.(name) ?? "";
 }
 
-// Wikipedia keeps a formula's TeX beside its MathML, older wikis in a picture's alt text.
-function wikiMath(node: PasteNode): string {
-  let source: unknown = attr(node, "alt");
-  try {
-    source ||= JSON.parse(attr(node, "data-mw")).body.extsrc;
-  } catch {
-    return "";
+const WIKI_FORMULA = /<(?:math|span|img)\s[^<>]*[\s"'=]mwe-math-(?:element|fallback-image)\b/i;
+
+function wikiImage(node: PasteNode): boolean {
+  return node.nodeName.toUpperCase() === "IMG" &&
+    /(?:^|\s)mwe-math-fallback-image(?:-inline|-display|-block)?(?:\s|$)/.test(attr(node, "class"));
+}
+
+function wikiMath(node: PasteNode, tag: string): string {
+  if (tag !== "IMG" && !/(?:^|\s)mwe-math-element(?:\s|$)/.test(attr(node, "class"))) return "";
+  const data = tag !== "IMG" && attr(node, "data-mw");
+  let source: unknown;
+  if (data) {
+    try {
+      source = JSON.parse(data)?.body?.extsrc;
+    } catch {
+      return "";
+    }
+  } else {
+    const image = tag === "SPAN" ? elements(node).find(wikiImage) : node;
+    if (!image || !wikiImage(image)) return "";
+    source = attr(image, "alt").trim().replace(/^\{\\(?:display|text)style\b((?:[^{}]|\{[^{}]*\})*)\}$/, "$1");
   }
   if (typeof source !== "string") return "";
-  const style = /^\\(?:display|text)style\b\s*/;
-  const tex = source.trim().replace(/^\{(\\(?:display|text)style\b[\s\S]*)\}$/, "$1").replace(style, "").trim();
+  const tex = source.replace(PRIVATE, "").trim().replace(/^\\(?:display|text)style\b\s*/, "");
   return tex && `$${tex}$`;
 }
 
@@ -330,8 +343,10 @@ function convert(node: PasteNode, parent: Ctx): string {
   }
   if (node.nodeType !== 1) return "";
   const tag = node.nodeName.toUpperCase();
-  const formula = (tag === "MATH" || tag === "IMG") && attr(node, "class").includes("mwe-math") && wikiMath(node);
-  if (formula) return formula;
+  if (tag === "MATH" || tag === "IMG" || tag === "SPAN") {
+    const formula = wikiMath(node, tag);
+    if (formula) return formula;
+  }
   if (SKIP.has(tag)) return "";
   const style = attr(node, "style").toLowerCase();
   const ctx = resolve(node, parent);
@@ -433,7 +448,7 @@ export function richPasteMarkdown(
   if (!data) return null;
   if (Array.from(data.types ?? []).includes("vscode-editor-data")) return null;
   const html = data.getData("text/html");
-  if (!html || !STRUCTURE.test(html)) return null;
+  if (!html || (!STRUCTURE.test(html) && !WIKI_FORMULA.test(html))) return null;
   const root = parse(html);
   if (!root) return null;
   const markdown = htmlNodeToMarkdown(root).trim();
