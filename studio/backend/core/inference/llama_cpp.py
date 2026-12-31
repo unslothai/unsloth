@@ -19069,6 +19069,8 @@ class _PromptFreeFloor(NamedTuple):
     sets: tuple = ()
     low_rest: bool = False
     min_fit_target: int = 0
+    # (free MiB, tokens per MiB above it): only for a context so long that no expert cache fits
+    cacheless_ctx: Optional[tuple] = None
 
 
 # Without this wait the ROCm driver still counts freed memory for a few ms and the card fills up.
@@ -19095,6 +19097,14 @@ def _model_in_row(path: Optional[str], row: _PromptFreeFloor) -> bool:
         for name in names
         if name
     )
+
+
+def _no_expert_cache_fits(cmd: Sequence[str], row: _PromptFreeFloor, free_mib: int) -> bool:
+    if row.cacheless_ctx is None:
+        return True
+    base, per_mib = row.cacheless_ctx
+    have = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or ""
+    return have.isdigit() and int(have) >= (free_mib - base) * per_mib
 
 
 def _launch_in_row(launch: tuple, row: _PromptFreeFloor) -> bool:
@@ -21632,6 +21642,26 @@ _PROMPT_FREE_FLOORS = (
         )
     ),
     # Rows match in order, so these come last. No staging copies: they added 386 MiB to a first 30K prompt.
+    # No expert cache fits here: whole layers go to the CPU, and 912 took 5 of them (writing 0.77x).
+    # With a cache it would leave too little: smaller files and shorter contexts take the 896 below. The measured
+    # launch (5,000 MiB, 59,392 tokens) missed the smallest cache by 26 MiB; each token takes 0.0132 MiB from it.
+    _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[0],
+        (0, 5056),
+        240,
+        416,
+        fit_target = 760,
+        hip_archs = _QWEN4_SMALL_RADEON_ARCHS,
+        kv = "q8_0",
+        no_drafter = True,
+        sets = (
+            (_LM_WHOLE_MAX_ENV, "0"),
+            (_MOE_CACHE_DEVICE_ENV, "1"),
+            (_LM_GROW_ENV, "112"),
+        ),
+        cacheless_ctx = (4220, 76),
+    ),
     *(
         _PromptFreeFloor(
             _QWEN4_ARCHS,
@@ -21653,8 +21683,10 @@ _PROMPT_FREE_FLOORS = (
             ((0, 13 * 1024), "f16", True, True, 864, 320, ()),
             ((0, 13 * 1024), "f16", True, False, 960, 320, ()),
             ((0, 13 * 1024), "f16", False, False, 1024, 384, ()),
-            # At 7,795 MiB 912 reads prompts faster; here it takes too much from the expert cache.
-            ((5632, 7 * 1024), None, False, True, 848, 240, ((_LM_GROW_ENV, "32"),)),
+            # Four micro-batches of a prompt in one graph need up to 113 MiB, two 32 to 49: with 32 most ran alone.
+            ((0, 7 * 1024), None, False, True, 896, 240, ((_LM_GROW_ENV, "112"),)),
+            # At 9,124 MiB prompts gained 1.12x, but a chat that grew to 32K tokens lost 13%.
+            ((7 * 1024, 8 * 1024), None, False, True, 912, 240, ((_LM_GROW_ENV, "112"),)),
             ((0, 1 << 20), None, False, False, 912, 240, ((_LM_GROW_ENV, "32"),)),
         )
     ),
@@ -21764,6 +21796,7 @@ def _prompt_free_floor_argv(
             and (switch == "on" or row.free_mib[0] < free_mib[0] <= row.free_mib[1])
             and env.get("LLAMA_MOE_LAYER_MAJOR_POOL_MIB") == str(row.floor_mib)
             and (not row.low_rest or env.get(_CUDA_GRAPH_RESERVE_ENV) == str(row.graph_reserve_mib))
+            and _no_expert_cache_fits(cmd, row, free_mib[0])
             and _prompt_free_floor_launch(cmd, env, row = row)
         ):
             out = list(cmd)
