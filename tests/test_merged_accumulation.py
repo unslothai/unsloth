@@ -324,6 +324,7 @@ def test_what_keeps_them_apart(room, tmp_path, monkeypatch, capsys, kw, reason):
 
 
 def _router_model(token_share = False):
+    """`token_share`: Zoo weighs the router loss by tokens (True), nobody does (False), as installed (None)."""
     model = _model(moe = True)
     model.config.output_router_logits = True
     model.get_base_model().router_aux_loss_coef = 300.0
@@ -334,7 +335,7 @@ def _router_model(token_share = False):
     # On older Transformers Zoo has already put its weighing forward on the class.
     weighed = merge._router_loss_scope(model)[1] is not None
     assert weighed or not token_share
-    if weighed and not token_share:
+    if weighed and token_share is False:
         pytest.skip("Zoo weighs the router loss of this class already")
     return model
 
@@ -753,8 +754,8 @@ def test_rows_of_very_different_lengths_are_not_timed(room, tmp_path, monkeypatc
     _substep_callback _apart_again_part""".split(),
 )
 def test_no_error_of_merging_reaches_the_training(room, tmp_path, monkeypatch, capsys, name, call):
-    w0, t0, _, _ = _train(tmp_path, False, monkeypatch, model = _router_model(), steps = 5)
-    model, seen = _router_model(), []
+    w0, t0, _, _ = _train(tmp_path, False, monkeypatch, model = _router_model(None), steps = 5)
+    model, seen = _router_model(None), []
     monkeypatch.setattr(merge, "_time_begin", _TIME_BEGIN)
     if name == "_apart_again_part":  # a failed batch, and then its cleaning up fails too
         swap = _Swap()
@@ -927,7 +928,7 @@ def test_any_run_trains_the_same(room, tmp_path, monkeypatch, seed):
 
     def model():
         if case["kind"].startswith("router"):
-            made = _router_model("weighed" in case["kind"])
+            made = _router_model("weighed" in case["kind"] or None)
         else:
             made = _model()
             if case["kind"] == "packed":
