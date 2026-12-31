@@ -33,6 +33,12 @@ export UNSLOTH_STUDIO_STOP_WAIT_S=$(( 10#$UNSLOTH_STUDIO_SHUTDOWN_STOP_TIMEOUT_S
 export UNSLOTH_STUDIO_HOME="${UNSLOTH_STUDIO_HOME:-/opt/unsloth-studio}"
 export UNSLOTH_JUPYTER_CLOUDFLARE="${UNSLOTH_JUPYTER_CLOUDFLARE:-0}"
 
+# Keep Lab preferences (including autosave) with the notebooks on replacement.
+# Leave an existing settings mount and the server's own config alone.
+if [[ ! -d /root/.jupyter/lab/user-settings ]]; then
+    export JUPYTERLAB_SETTINGS_DIR="${JUPYTERLAB_SETTINGS_DIR:-/workspace/.jupyterlab-settings}"
+fi
+
 # Login shells lack docker run -e vars; no secrets; quote values: shells source it.
 python - > /etc/profile.d/unsloth_env.sh <<'PY' || true
 import os, re, shlex
