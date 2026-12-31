@@ -1810,8 +1810,7 @@ def mlx_memory_breakdown(
     drafter: Optional[tuple] = None,
     offload: Optional[tuple] = None,
 ) -> Optional[MlxMemoryBreakdown]:
-    """None when unsizable; vision overrides the config's route, drafter is (path, builtin) or, with Fast Verify settled,
-    (path, builtin, fast verify)."""
+    """None when unsizable; vision overrides the config's route, drafter is (path, builtin[, fast verify])."""
     sizing = _size_load(model_dir, kv_bits, prefill_chunk, load_in_4bit, vision, drafter, offload)
     return None if sizing is None else _priced_at(sizing, n_ctx)
 

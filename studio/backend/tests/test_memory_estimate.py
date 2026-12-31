@@ -1578,7 +1578,6 @@ class TestEstimateMemoryRoute:
             assert drafter(mlx_fast_verify = False) == ("/d", False, False)
             assert drafter() == ("/d", False)
         assert asked == [True, False, None, True, True, False, False, None, None]
-        # Only a Mac without the kernel is sure to turn it off; the load may find projections the check missed.
         for reason in ("no_lane_kernel", "no_eligible_projections", "probe_failed"):
             on = reason != "no_lane_kernel"
             assert drafter(mlx_fast_verify = True) == ("/d", False, on) and asked[-1] is on
