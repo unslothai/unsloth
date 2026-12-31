@@ -287,7 +287,7 @@ def test_the_h3_partition_task_matches_the_reference_workflow_name():
 
 @pytest.fixture
 def _not_a_mac(monkeypatch):
-    """A Mac refuses MiniMax-H3 pipelines before it looks at the precision."""
+    """A Mac refuses MiniMax-H3 pipelines, and models larger than its memory, before these checks."""
     monkeypatch.setattr(
         "core.inference.video.resolve_diffusion_device_target", _forced_target("cpu")
     )
@@ -1446,6 +1446,7 @@ def test_a_seed_the_plan_declined_is_pinned_into_the_load(monkeypatch):
     assert loaded and loaded[0]["_video_auto_denoiser_planned"] == vid.DENOISER_SEED_DECLINED
 
 
+@pytest.mark.usefixtures("_not_a_mac")
 def test_the_seeded_denoiser_repo_is_claimed_against_a_concurrent_delete(monkeypatch):
     from core.inference import video as vid
     from core.inference.video_families import detect_video_family
@@ -1488,6 +1489,7 @@ def test_both_experts_of_an_moe_resolve_to_one_claimed_repo():
     assert VideoBackend._denoiser_prequant_repo_ids(a14b, "auto", a14b.base_repo) == ()
 
 
+@pytest.mark.usefixtures("_not_a_mac")
 def test_the_seeded_denoiser_artifact_is_fetched_under_the_load_cancel_event(monkeypatch):
     import threading
 
