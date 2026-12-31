@@ -746,12 +746,13 @@ def resolve_tasks(
             if not path.exists():
                 raise FileNotFoundError(f"Dataset file not found: {entry}")
             # An include-path task overrides a registered one of the same name, so avoid names requested alongside (gsm8k,./gsm8k.jsonl).
+            # Distinct task names can share a YAML path on case-insensitive filesystems.
+            gen_dir = (tmp_dir / "generated").resolve()
             name, counter = path.stem, 2
-            while name in names or name in reserved:
+            while name in names or name in reserved or (gen_dir / f"{name}.yaml").exists():
                 name, counter = f"{path.stem}_{counter}", counter + 1
             if name != path.stem:
                 typer.echo(f"Note: running dataset '{path.name}' as task '{name}'.")
-            gen_dir = (tmp_dir / "generated").resolve()
             make_dataset_task(path, input_key, target_key, gen_dir, name)
             add(name, gen_dir)
         else:

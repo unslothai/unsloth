@@ -352,6 +352,33 @@ def test_dataset_task_stays_clear_of_names_requested_alongside(tmp_path):
     assert names == ["gsm8k", "gsm8k_2", "gsm8k_3"]
 
 
+def test_dataset_tasks_keep_both_specs_when_stems_differ_only_by_case(tmp_path):
+    data = [tmp_path / "qa.jsonl", tmp_path / "QA.csv"]
+    data[0].write_text("{}\n")
+    data[1].write_text("q,a\n")
+    names, _ = evalmod.resolve_tasks(",".join(map(str, data)), "q", "a", tmp_path / "tmp")
+    generated = tmp_path / "tmp" / "generated"
+    specs = [_read_dataset_task(path) for path in generated.glob("*.yaml")]
+    assert len(specs) == len(names) == 2
+    assert {s["task"]: s["dataset_kwargs"]["data_files"] for s in specs} == {
+        name: str(path.resolve()) for name, path in zip(names, data)
+    }
+
+
+def test_dataset_task_skips_occupied_spec_and_reserved_suffix(tmp_path):
+    # Exercise an occupied path even on a case-sensitive filesystem.
+    generated = tmp_path / "generated"
+    generated.mkdir()
+    existing = generated / "qa.yaml"
+    existing.write_text("task: earlier\n")
+    data = tmp_path / "qa.jsonl"
+    data.write_text("{}\n")
+    names, _ = evalmod.resolve_tasks(f"{data},qa_2", "q", "a", tmp_path)
+    assert names == ["qa_3", "qa_2"]
+    assert _indexed_task_name(existing) == "earlier"
+    assert _indexed_task_name(generated / "qa_3.yaml") == "qa_3"
+
+
 @pytest.mark.parametrize("suffix", [".yaml", ".yml"])
 @pytest.mark.parametrize("dataset_first", [True, False])
 def test_dataset_task_avoids_explicit_yaml_name(tmp_path, suffix, dataset_first):
