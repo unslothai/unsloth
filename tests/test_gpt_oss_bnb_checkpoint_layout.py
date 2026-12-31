@@ -720,7 +720,7 @@ def _asked_4bit(
     bitsandbytes = True,
     **asked,
 ):
-    """The load_in_4bit that reaches the model load."""
+    """If the 4-bit expert classes are chosen. Any later stop installs them for all following tests."""
     from transformers import AutoConfig
 
     from unsloth import FastLanguageModel
@@ -730,7 +730,7 @@ def _asked_4bit(
         pass
 
     def stop(*args, **kwargs):
-        raise Loading(kwargs["load_in_4bit"])
+        raise Loading(os.environ["UNSLOTH_MODEL_NAME"])
 
     config = AutoConfig.from_pretrained("trl-internal-testing/tiny-GptOssForCausalLM")
     if quantization_config is not None:
@@ -741,12 +741,14 @@ def _asked_4bit(
     monkeypatch.setattr(loader, "ALLOW_BITSANDBYTES", bitsandbytes)
     monkeypatch.setattr(loader, "is_bfloat16_supported", lambda *args, **kwargs: True)
     monkeypatch.setattr(loader, "resolve_fp8_lora", lambda recipe, **kwargs: recipe)
-    monkeypatch.setattr(loader.FastBaseModel, "from_pretrained", stop)
+    monkeypatch.setattr(loader, "patch_loss_functions", stop)
     with pytest.raises(Loading) as loading:
         FastLanguageModel.from_pretrained(
             path, max_seq_length = 64, load_in_4bit = load_in_4bit, **asked
         )
-    return loading.value.args[0]
+    name = loading.value.args[0]
+    assert "gpt_oss" in name
+    return "_load_in_4bit_" in name
 
 
 ROUTER_ONLY = [f"{P}.router.weight"]
