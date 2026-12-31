@@ -1145,8 +1145,19 @@ def _pin_host_copy(model: Any, config: dict) -> int:
             list(host.values()) + list(buffers.values()), _widened_table_bytes(model)
         ):
             return 0
+        from core.inference.pin_pace import PinStop
+
+        stop = PinStop(sum(t.nbytes for t in (*host.values(), *buffers.values())))
         return int(
-            _pin_host_weights(model, host, None, buffer_host = buffers, exact = True, device = device)
+            _pin_host_weights(
+                model,
+                host,
+                None,
+                buffer_host = buffers,
+                exact = True,
+                device = device,
+                stop = stop,
+            )
             or 0
         )
     except Exception as exc:
@@ -2562,6 +2573,9 @@ def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) ->
         from core._rocm_wide_head_sdpa import install_rocm_wide_head_sdpa_guard
 
         install_rocm_wide_head_sdpa_guard()
+        from core._gtx10_attention import attend_in_float32_on_gtx10
+
+        attend_in_float32_on_gtx10()
         if config.get("wait_for_server"):
             config["_wait_on"] = cmd_queue
         tokenizer, model = _load(config)

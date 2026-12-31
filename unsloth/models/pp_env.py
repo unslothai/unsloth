@@ -926,6 +926,7 @@ def pp_trainer_refusals(
             trainer_cls, args, layout, model, train_dataset, eval_dataset
         )
     _refuse_uncarried_router_aux_at_init(trainer_cls, args, model)
+    _refuse_reentrant_router_aux_at_init(trainer_cls, args, model)
     _refuse_unmatched_lr_groups(args, model, layout)
 
 
@@ -1078,6 +1079,21 @@ def _refuse_split_router_aux_at_init(
         )
         if m > 1 and train and not whole:
             raise NotImplementedError(_split_router_aux_message(layout.env_vars, m))
+
+
+def _refuse_reentrant_router_aux_at_init(trainer_cls, args, model):
+    """The Trainer turns checkpointing on in train(), after the split's own check."""
+    options = getattr(args, "gradient_checkpointing_kwargs", None) or {}
+    if (
+        not getattr(args, "gradient_checkpointing", False)
+        or options.get("use_reentrant") is not True
+        or getattr(args, "_unsloth_pinned_reentrant", False)  # undone after init (models/rl.py)
+        or not _router_aux_coef_at_init(trainer_cls, args, model)
+    ):
+        return
+    from .pp_native import _REENTRANT_ROUTER_AUX
+
+    raise ValueError(_REENTRANT_ROUTER_AUX)
 
 
 def _dp_info(stage):
@@ -1373,22 +1389,25 @@ def _set_router_aux_request(stage, value):
 
 
 def _apply_trainer_aux_coef(trainer, stage):
-    """TRL >= 1.18 does not write the coef into the config; undo with _restore_trainer_aux_coef after the step."""
-    config = getattr(getattr(getattr(stage, "ctx", None), "moe", None), "config", None)
+    """TRL >= 1.18 does not write the coef into the model; Qwen3's CausalLM has its own copy. Undo after the step."""
+    moe = getattr(getattr(stage, "ctx", None), "moe", None)
     coef = getattr(trainer, "router_aux_loss_coef", None)
-    if coef is None or config is None or not hasattr(config, "router_aux_loss_coef"):
+    if coef is None or moe is None:
         return None
-    old = config.router_aux_loss_coef
-    if old == coef:
-        return None
-    config.router_aux_loss_coef = coef
-    return (config, old)
+    places = (getattr(moe, "config", None), getattr(moe, "owner", None))
+    old = [
+        (place, place.router_aux_loss_coef)
+        for place in places
+        if hasattr(place, "router_aux_loss_coef") and place.router_aux_loss_coef != coef
+    ]
+    for place, _ in old:
+        place.router_aux_loss_coef = coef
+    return old
 
 
 def _restore_trainer_aux_coef(applied):
-    if applied is not None:
-        config, old = applied
-        config.router_aux_loss_coef = old
+    for place, old in applied or ():
+        place.router_aux_loss_coef = old
 
 
 _FOLD = "_unsloth_pp_fold"
@@ -2589,6 +2608,9 @@ def pp_trainer_setup(trainer):
     if sync is not None:
         _add_dp_sync(trainer, sync)
     needs = driver_reason(type(trainer), trainer.args, getattr(trainer, "compute_loss_func", None))
+    if needs is None and getattr(trainer, "model_accepts_loss_kwargs", True) is False:
+        # The model's forward takes no token count; the last stage does, so count accumulated batches by tokens.
+        trainer.model_accepts_loss_kwargs = True
     if needs is not None:
         from .pp_driver import install
         install(trainer, stage)

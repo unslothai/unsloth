@@ -60,14 +60,14 @@ test("a filled slot drags its image and an empty slot copies it in", () => {
   assert.match(IMAGE_DROPZONE, /<img\s+src=\{value\}\s+draggable=\{false\}/);
   assert.match(
     IMAGE_DROPZONE,
-    /onDrop=\{\(e\) => \{[\s\S]*?isSlotDrag\(e\) \? draggedImageSlot\(\) : null;[\s\S]*?onChange\(slotImage\)/,
+    /onDrop=\{\(e\) => \{[\s\S]*?isSlotDrag\(e\) \? draggedImageSlot\(\) : null;[\s\S]*?take\(async \(\) => slotImage\)/,
   );
 });
 
 test("a native drop with no path or an in-app URL takes the dragged slot image", () => {
   assert.match(
     IMAGE_DROPZONE,
-    /const kind = classifyNativeImageDrop\(path\);\s*const slotImage =\s*kind === "none" \|\| kind === "in-app" \? draggedImageSlot\(\) : null;[\s\S]*?onChange\(slotImage\);\s*return;\s*\}\s*if \(!path\) return;/,
+    /const kind = classifyNativeImageDrop\(path\);\s*const slotImage =\s*kind === "none" \|\| kind === "in-app" \? draggedImageSlot\(\) : null;[\s\S]*?take\(async \(\) => slotImage\);\s*if \(!path\) return;/,
   );
 });
 

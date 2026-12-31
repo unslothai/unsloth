@@ -228,6 +228,7 @@ export const fa = {
     noResult: "مدل تصویری برنگرداند. دوباره امتحان کنید.",
     loadFailed: "بارگذاری {model} ممکن نشد. یک بار آن را در صفحهٔ تصاویر باز کنید و دوباره امتحان کنید.",
     cannotEdit: "{model} فقط می‌تواند تصویر جدید بسازد. برای ویرایش این تصویر مدل دیگری انتخاب کنید.",
+    pickGone: "{model} اکنون در دسترس نیست. برای این ویرایش مدل دیگری انتخاب کنید.",
     notExtended: "گسترش تصویر ممکن نشد",
     notExtendedHint: "مدل لبه‌های جدید را خالی گذاشت. چیزی تغییر نکرد.",
     notExtendedPaid: "مدل لبه‌های جدید را خالی گذاشت. ارائه‌دهنده همچنان هزینهٔ این سفارش را دریافت می‌کند. تصویر آن تا چند دقیقهٔ دیگر با نشان «{mark}» در گالری شما ظاهر می‌شود.",
@@ -1236,6 +1237,10 @@ export const fa = {
     title: "مدل کند شده است",
     description:
       "برنامهٔ دیگری از حافظهٔ کارت گرافیک استفاده می‌کند. آن را ببندید تا سرعت کامل برگردد.",
+    ownDescription:
+      "یک مدل دیگر Unsloth، مثلاً مدل صوتی، از حافظهٔ کارت گرافیک استفاده می‌کند. آن را از حافظه خارج کنید یا روی CPU اجرا کنید، سپس مدل گفت‌وگو را دوباره بارگذاری کنید.",
+    reloadDescription:
+      "حافظهٔ کارت گرافیک دوباره آزاد است، اما بخشی از مدل هنوز در حافظهٔ سیستم مانده است. برای بازگشت به سرعت کامل، مدل را دوباره بارگذاری کنید.",
   },
   chatMenu: {
     more: "گزینه‌های گفتگو",
@@ -4121,6 +4126,8 @@ export const fa = {
         title: "دستگاه‌های GPU",
         memory: "حافظهٔ GPU",
         sharedWithSystemRam: "مشترک با RAM سیستم",
+        noGgufKernels:
+          "مدل‌های GGUF از این کارت استفاده نمی‌کنند: موتور llama.cpp نصب‌شده کدی برای آن ندارد.",
         estimatedAvailable: "تخمین فضای در دسترس: {value}",
         alsoSystemRam: "می‌تواند تا {value} از RAM سیستم را نیز قرض بگیرد",
         llamaCppBuild: "نسخهٔ {backend} از Unsloth optimized llama.cpp",
@@ -6201,6 +6208,7 @@ export const fa = {
       dropoutTooltip: "احتمال دراپ‌اوت برای لایه‌های LoRA جهت کاهش بیش‌برازش.",
       visionLayers: "لایه‌های بینایی",
       languageLayers: "لایه‌های زبانی",
+      audioLayers: "لایه‌های صوتی",
       attentionModules: "ماژول‌های توجه",
       mlpModules: "ماژول‌های MLP",
       targetModules: "ماژول‌های هدف",
@@ -6367,6 +6375,10 @@ export const fa = {
         preferencePromptLength: "حداکثر طول پرامپت باید از طول زمینه کوتاه‌تر باشد.",
         embeddingLearningRateRange:
           "نرخ یادگیری embedding را بزرگ‌تر از 0 و کوچک‌تر از 1 وارد کنید.",
+        audioLoraTargetRequired:
+          "چیزی برای آموزش نیست. لایه‌های زبانی یا صوتی، و ماژول‌های توجه یا MLP را روشن کنید.",
+        imageLoraTargetRequired:
+          "چیزی برای آموزش نیست. لایه‌های بینایی یا زبانی، و ماژول‌های توجه یا MLP را روشن کنید.",
         cptLoraTargetRequired:
           "دست‌کم یک ماژول projection، مانند q_proj، را انتخاب کنید. embed_tokens و lm_head همراه با LoRA آموزش می‌بینند، نه به‌تنهایی.",
         decisionColumnsMissing:
@@ -10013,6 +10025,10 @@ export const fa = {
       localCounting: "در حال بررسی فایل‌های متعلق به این مدل…",
       localFiles: "فایل‌هایی که حذف می‌شوند: {count} ({size})",
       localKept: "جزو این مدل نیست و در پوشه می‌ماند: {names}",
+      foreign: "این پوشه فایل‌هایی هم دارد که از Unsloth نیستند: {names}. آن‌ها هم حذف می‌شوند.",
+      foreignMore: "{names} و {count} مورد دیگر",
+      foreignFolder: "{name} (پوشه، {count} فایل)",
+      foreignFolderOne: "{name} (پوشه، ۱ فایل)",
       namesPair: "{first} و {second}",
       namesMore: "{first}، {second} و {count} مورد دیگر",
       blocked: "این‌ها دارایی‌های مشترکی هستند که {models} هنوز به آن‌ها نیاز دارد، بنابراین فعلاً حذف نمی‌شوند. ابتدا آن مدل‌ها را حذف کنید.",
@@ -10021,8 +10037,11 @@ export const fa = {
       deleteAll: "حذف همهٔ {count} مورد",
       folder: "پوشه: {path}",
       reclaimed: "{size} از فضای دیسک آزاد می‌شود.",
+      ownParts: "این شامل فایل‌های این مدل در {assets} ({size}) هم می‌شود.",
       retained: "{size} از دارایی‌های مشترک روی دیسک می‌ماند: {models} هنوز به {assets} نیاز دارد.",
       freeable: "این کار همچنین {size} از دارایی‌های مشترک ({assets}) را باقی می‌گذارد که چیز دیگری به آن‌ها نیاز ندارد. آن‌ها را با «آزادسازی فضا» در زبانهٔ «روی دستگاه» حذف کنید.",
+      unread: "Unsloth اکنون نمی‌تواند {path} را بخواند. ممکن است مدلی در آنجا به این فایل‌ها نیاز داشته باشد.",
+      ownFiles: "{names} در یکی از پوشه‌های خودتان است. اگر آن پوشه را از پوشه‌های مدل حذف کنید، Unsloth دیگر آن را در نظر نمی‌گیرد.",
     },
     transport: {
       title: "حالت انتقال متفاوت",

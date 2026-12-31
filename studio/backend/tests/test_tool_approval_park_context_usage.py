@@ -8,7 +8,6 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from auth.authentication import get_current_subject
-from core.inference import llama_admission
 from core.inference.llama_admission import LlamaAdmissionLease
 import routes.inference as inference_route
 from .llama_backend_double import FakeLlamaCppBackend
@@ -34,8 +33,6 @@ def lease_log(monkeypatch):
         log.append("unpark")
         return real_unpark(self)
 
-    # Pin the park budget so the test does not depend on CPU count.
-    monkeypatch.setattr(llama_admission, "_max_parked", lambda capacity: 4)
     monkeypatch.setattr(LlamaAdmissionLease, "park", park)
     monkeypatch.setattr(LlamaAdmissionLease, "unpark_async", unpark_async)
     monkeypatch.setattr(LlamaAdmissionLease, "unpark", unpark)

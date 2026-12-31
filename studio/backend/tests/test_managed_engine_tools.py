@@ -203,7 +203,8 @@ def run(payload):
         if payload.stream:
             return [
                 json.loads(line[5:])
-                async for line in response.body_iterator
+                async for chunk in response.body_iterator
+                for line in chunk.splitlines()
                 if line.startswith("data:") and line[5:].strip() != "[DONE]"
             ]
         return json.loads(response.body)

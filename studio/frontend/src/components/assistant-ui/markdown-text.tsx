@@ -125,7 +125,8 @@ import { mermaid } from "./mermaid-plugin";
 import { CodeHighlightModeContext } from "./code-highlight-context";
 import { rehypeChatSnippets } from "./chat-snippet-target";
 import { CitationRef, CitationsProvider, type MessageCitations, useMessageCitations } from "./citation-chip";
-import { CITATION_REF_TAG, addMissingCitations, hasCitationMarker, rehypeCitationRefs, rememberCitedReply } from "./citation-refs";
+import { CITATION_REF_TAG, addMissingCitations, hasCitationMarker, rehypeCitationRefs } from "./citation-refs";
+import { holdBackSourceMark } from "@/lib/source-marks";
 import { spellLines } from "./reasoning-code-colour";
 import { useThinkingCodeColour } from "./use-thinking-code-colour";
 import { withMathBlockMarker } from "./math-block-marker";
@@ -1626,7 +1627,7 @@ function MarkdownTextRenderer({
         rehypeAutoDirection,
         rehypeFootnotePosition,
         rehypeChatSnippets,
-        [rehypeCitationRefs, { numbers: citations?.numbers ?? [] }],
+        [rehypeCitationRefs, { numbers: citations?.numbers ?? [], bracketed: citations?.bracketed }],
       ]),
     [sandboxSession, citations],
   );
@@ -1634,15 +1635,11 @@ function MarkdownTextRenderer({
     () => searchImagesKey ? parseSearchImagesSignature(searchImagesKey) : EMPTY_SEARCH_IMAGES,
     [searchImagesKey],
   );
-  const citedText = useMemo(
-    () =>
-      citations && !isStreaming && !hasCitationMarker(text, new Set(citations.numbers))
-        ? addMissingCitations(text, citations.passages)
-        : text,
-    [citations, isStreaming, text],
-  );
-  useEffect(() => {
-    if (citations && !isStreaming && text) rememberCitedReply(text, citations.numbers);
+  const citedText = useMemo(() => {
+    if (isStreaming) return holdBackSourceMark(text);
+    return citations && !hasCitationMarker(text, new Set(citations.numbers), citations.bracketed)
+      ? addMissingCitations(text, citations.passages)
+      : text;
   }, [citations, isStreaming, text]);
   const displayText = useCoalescedStreamingText(citedText, isStreaming, messageId);
   const [settledEscapedMath] = useState<SettledEscapedMath>(() => ({

@@ -189,6 +189,30 @@ def test_exact_direct_snapshots_produce_complete_resumable_provenance(tmp_path):
     assert resource_provenance_allows_resume(persisted) is True
 
 
+def test_an_embedding_run_started_as_qlora_can_be_resumed(tmp_path):
+    """Its worker loads no model in 4-bit, so a recorded 4-bit load contradicted what it attested."""
+    from core.training.training import _build_training_worker_config
+
+    model = _model_snapshot(tmp_path, "org/encoder", "model-commit")
+    values = {
+        "model_name": "org/encoder",
+        "model_snapshot_path": str(model),
+        "actual_model_repo_id": "org/encoder",
+        "is_embedding": True,
+        "load_in_4bit": True,
+    }
+    config = _build_training_worker_config(values)
+    event = build_worker_provenance_event(
+        config,
+        SimpleNamespace(),
+        model_load_target = str(model),
+        model_load_in_4bit = False,
+        dataset_loaded_from_exact_snapshot = False,
+    )
+    persisted = {**config, **normalize_worker_provenance_event(event, config)}
+    assert resource_provenance_allows_resume(persisted) is True
+
+
 def test_a_4bit_run_declares_that_the_latest_sidecar_would_strand_it(tmp_path):
     """The upgrade gate must decide from stored config, since a sidecar install cannot be undone."""
     config, event, model, _dataset = _complete_event(tmp_path, load_in_4bit = True)

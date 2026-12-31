@@ -549,7 +549,7 @@ def _sms_from_env() -> Optional[tuple[list[str], list[str]]]:
     return sms, sms
 
 
-_HOST_SMS_CACHE: list[tuple[list[str], list[str]]] = []
+_HOST_CACHE: list[Any] = []
 
 
 def _llama_installer() -> Any:
@@ -560,21 +560,34 @@ def _llama_installer() -> Any:
     return llama
 
 
+def _detected_host() -> Any:
+    if not _HOST_CACHE:
+        try:
+            _HOST_CACHE.append(_llama_installer().detect_host())
+        except Exception as exc:  # noqa: BLE001
+            print(f"sd-cli: NVIDIA card and driver detection failed ({exc})", flush = True)
+            _HOST_CACHE.append(None)
+    return _HOST_CACHE[0]
+
+
 def host_cuda_sms() -> tuple[list[str], list[str]]:
     """Returns (all physical GPUs' SMs, visible GPUs' SMs); ([], []) when unknown."""
     override = _sms_from_env()
     if override is not None:
         return override
-    if not _HOST_SMS_CACHE:
-        try:
-            host = _llama_installer().detect_host()
-            visible = _core.normalize_compute_caps(host.compute_caps)
-            physical = _core.normalize_compute_caps(list(host.physical_compute_caps) + visible)
-            _HOST_SMS_CACHE.append((physical, visible))
-        except Exception as exc:  # noqa: BLE001 -- unknown capability -> the portable bundle
-            print(f"sd-cli: compute capability detection failed ({exc})", flush = True)
-            _HOST_SMS_CACHE.append(([], []))
-    return _HOST_SMS_CACHE[0]
+    host = _detected_host()
+    if host is None:
+        return [], []
+    visible = _core.normalize_compute_caps(host.compute_caps)
+    return _core.normalize_compute_caps(list(host.physical_compute_caps) + visible), visible
+
+
+def pinned_cuda_needs_newer_driver() -> bool:
+    """Pinned CUDA builds fail below CUDA 12.4 with "device kernel image is invalid"; an unknown driver is False."""
+    if _repo() != DEFAULT_REPO or _pinned_tag() != DEFAULT_TAG:
+        return False
+    host = _detected_host()
+    return host is not None and _core.driver_below_cuda_prebuilt_floor(host)
 
 
 def pinned_cuda_lacks_host(cuda_major: Optional[str] = None) -> bool:
@@ -1158,7 +1171,71 @@ def _safe_extractall(zf: zipfile.ZipFile, target: Path) -> None:
             zf.extract(member, target)
 
 
-def _maybe_fetch_windows_cudart(release: dict, chosen: str, target: Path) -> None:
+KEPT_ARCHIVES = "kept-archives"
+
+
+def _unlink_if_possible(*paths: Path) -> None:
+    for path in paths:
+        try:
+            path.unlink(missing_ok = True)
+        except OSError:
+            pass
+
+
+def _link_or_copy(source: Path, dest: Path) -> None:
+    dest.unlink(missing_ok = True)
+    try:
+        os.link(source, dest)
+    except OSError:
+        shutil.copyfile(source, dest)
+
+
+def _take_kept_archive(kept: Optional[Path], dest: Path, digest: Optional[str]) -> bool:
+    source = kept / dest.name if kept is not None and digest else None
+    if source is None or not source.is_file():
+        return False
+    try:
+        _link_or_copy(source, dest)
+        _verify_sha256(dest, digest)
+    except (OSError, RuntimeError) as exc:
+        print(f"sd-cli: the kept {dest.name} cannot be used ({exc})", flush = True)
+        _unlink_if_possible(source, dest)
+        return False
+    print(f"sd-cli: using the kept {dest.name}", flush = True)
+    return True
+
+
+def _keep_archive(kept: Optional[Path], archive: Path, digest: Optional[str]) -> None:
+    if kept is None or not digest or (kept / archive.name).is_file():
+        return
+    part = kept / (archive.name + ".part")
+    try:
+        kept.mkdir(exist_ok = True)
+        _link_or_copy(archive, part)
+        os.replace(part, kept / archive.name)
+    except OSError as exc:
+        print(f"sd-cli: could not keep {archive.name} ({exc})", flush = True)
+        _unlink_if_possible(part)
+
+
+def _drop_kept_archives(kept: Path, release: Optional[dict]) -> None:
+    names = {asset["name"] for asset in (release or {}).get("assets", [])}
+    try:
+        for path in kept.iterdir() if kept.is_dir() and not kept.is_symlink() else ():
+            if path.name not in names:
+                path.unlink(missing_ok = True)
+        if not names and kept.is_dir():
+            kept.rmdir()
+    except OSError:
+        pass
+
+
+def _maybe_fetch_windows_cudart(
+    release: dict,
+    chosen: str,
+    target: Path,
+    kept: Optional[Path] = None,
+) -> None:
     if platform.system().lower() != "windows" or "cuda" not in chosen.lower():
         return
     cudart = next(
@@ -1174,9 +1251,11 @@ def _maybe_fetch_windows_cudart(release: dict, chosen: str, target: Path) -> Non
     dest = target / cudart["name"]
     print(f"downloading CUDA runtime {cudart['name']} ...", flush = True)
     try:
-        _download(cudart["browser_download_url"], dest)
+        if not _take_kept_archive(kept, dest, cudart.get("digest")):
+            _download(cudart["browser_download_url"], dest)
         # Verify before extracting: these DLLs load into sd-cli.exe.
         _verify_sha256(dest, cudart.get("digest"))
+        _keep_archive(kept, dest, cudart.get("digest"))
         with zipfile.ZipFile(dest) as zf:
             _safe_extractall(zf, target)
     finally:
@@ -1568,6 +1647,7 @@ def install(
     token: Optional[str] = None,
     cuda_major: Optional[str] = None,
     check_cancelled: Optional[Callable[[], None]] = None,
+    keep_archives: bool = False,
 ) -> Path:
     target = install_dir or default_install_dir()
     # Own target only if created, empty or marked, else uninstall could wipe user files.
@@ -1607,13 +1687,17 @@ def install(
             pass
     if _may_own:
         _remove_stale_leftovers(target)
+    kept = target / KEPT_ARCHIVES if keep_archives and _may_own else None
+    if _may_own:
+        _drop_kept_archives(target / KEPT_ARCHIVES, release if keep_archives else None)
     archive = target / chosen
     repacked = target / (chosen + ".zip") if chosen.endswith(".tar.gz") else None
     replacing = False
     print(f"downloading {chosen} -> {archive}", flush = True)
     try:
         try:
-            _download(url, archive, check_cancelled = check_cancelled)
+            if not _take_kept_archive(kept, archive, asset.get("digest")):
+                _download(url, archive, check_cancelled = check_cancelled)
         except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
             if check_cancelled is not None:
                 check_cancelled()
@@ -1642,6 +1726,7 @@ def install(
             print(f"downloading {chosen} -> {archive}", flush = True)
             _download(url, archive, check_cancelled = check_cancelled)
         _verify_sha256(archive, asset.get("digest"))
+        _keep_archive(kept, archive, asset.get("digest"))
         if repacked is not None:
             _tar_gz_to_zip(archive, repacked)
             archive = repacked
@@ -1669,7 +1754,7 @@ def install(
         cli_name = _binary_names()[0]
         if not any(p.name == cli_name for p in supplied):
             raise RuntimeError(f"archive {chosen} contained no sd-cli binary")
-        _maybe_fetch_windows_cudart(release, chosen, target)
+        _maybe_fetch_windows_cudart(release, chosen, target, kept)
         if _may_own:
             replacing = True
             _discard_superseded_binaries(target, supplied)

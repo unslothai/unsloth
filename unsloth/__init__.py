@@ -15,10 +15,20 @@ from ._import_metadata_cache import install as _install_metadata_cache
 _metadata_cache_token = _install_metadata_cache(sys.modules.get(__name__))
 del _install_metadata_cache
 
+from ._import_stats import install as _install_import_stats
+
+_import_stats_token = _install_import_stats(sys.modules.get(__name__))
+del _install_import_stats
+
 from ._import_transformers_index import install as _install_transformers_index
 
 _install_transformers_index()
 del _install_transformers_index
+
+from ._triton_key import install as _install_triton_key
+
+_install_triton_key()
+del _install_triton_key
 
 _trl_modules_loaded_before = frozenset(x for x in sys.modules if x.startswith("trl."))
 _import_runs = True  # until all is imported; read by models._lazy_trainers
@@ -363,6 +373,14 @@ if _IS_MLX:
         from .import_fixes import fix_transformers_config_commit_hash as _fix_commit_hash
         _fix_commit_hash()
         del _fix_commit_hash
+    except Exception:
+        pass
+    try:
+        from ._config_versions import (
+            fix_transformers_configs_of_other_versions as _fix_config_versions,
+        )
+        _fix_config_versions()
+        del _fix_config_versions
     except Exception:
         pass
     try:
@@ -2677,6 +2695,13 @@ try:
 except Exception:
     pass
 
+try:
+    from .import_fixes import fix_transformers_sentencepiece_protobuf as _fix_sentencepiece_protobuf
+    _fix_sentencepiece_protobuf()
+    del _fix_sentencepiece_protobuf
+except Exception:
+    pass
+
 # GPU backend only: the CPU backend (and MLX) never loads unsloth.kernels, and sets no compile cache tag.
 if not globals().get("_IS_CPU_BACKEND", True):
     try:
@@ -2701,6 +2726,11 @@ if not globals().get("_IS_CPU_BACKEND", True):
         del _require_marker
     except Exception:
         pass
+
+from ._import_stats import uninstall as _uninstall_import_stats
+
+_uninstall_import_stats(_import_stats_token)
+del _uninstall_import_stats, _import_stats_token
 
 from ._import_metadata_cache import uninstall as _uninstall_metadata_cache
 
