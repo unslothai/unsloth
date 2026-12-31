@@ -1478,6 +1478,11 @@ TYPED_KV = {
     "bf16": {"kv": "bf16"},
     "x16": {"width": 16},
     "x16_q8": {"width": 16, "kv": "q8_0"},
+    "one_chat": {"width": 16, "n_parallel": 1},
+    "one_chat_1024": {"width": 16, "n_parallel": 1, "n_ubatch": 1024},
+    "one_chat_2048": {"width": 16, "n_parallel": 1, "n_ubatch": 2048},
+    "one_chat_less_free": {"width": 16, "n_parallel": 1, "free_mib": 14800},
+    "one_chat_x8": {"n_parallel": 1},
 }
 RTX4060TI = {"cuda_card": ("NVIDIA GeForce RTX 4060 Ti", "8.9"), "total_mib": 16380}
 RTX40 = {"rtx40": RTX4060TI, "rtx40_q8": {**RTX4060TI, "kv": "q8_0"}}
@@ -1561,6 +1566,35 @@ def test_8_bit_kv_keeps_autos_launch_behind_a_fast_link(typed_kv):
     assert auto[0]["env_added"]["LLAMA_KV_LEND"] == "8192"
     assert own[0]["env_added"] == auto[0]["env_added"]
     assert sorted(_without_kv(own[2])) == sorted(_without_kv(auto[2]))
+
+
+def _without_slots(argv):
+    argv, several = _without_kv(argv), ("--parallel", "--ctx-checkpoints")
+    return [
+        a
+        for i, a in enumerate(argv)
+        if a not in (*several, "--kv-unified") and argv[i - 1] not in several
+    ]
+
+
+@pytest.mark.parametrize("name", ["one_chat", "one_chat_1024", "one_chat_less_free"])
+def test_one_chat_lends_its_memory_like_two(typed_kv, name):
+    (two, _), (one, off) = typed_kv["x16"], typed_kv[name]
+    assert H.flag(one[2], "--parallel") == H.flag(off[2], "--parallel") == "1"
+    assert H.flag(one[2], "-c") == H.flag(off[2], "-c") == "65536"
+    assert H.flag(one[2], "--ubatch-size") == "1024" and H.flag(one[2], "--batch-size") is None
+    share = "LLAMA_SERVER_PROMPT_SHARE"
+    env = {k: v for k, v in two[0]["env_added"].items() if k != share}
+    assert one[0]["env_added"] == env and env["LLAMA_KV_LEND"] == "8192"
+    assert _without_slots(one[2]) == _without_slots(two[2])
+    assert "LLAMA_KV_LEND" not in off[0]["env_added"]
+
+
+def test_one_chat_needs_a_fast_link_and_no_larger_micro_batch_of_the_user(typed_kv):
+    for name in ("one_chat_x8", "one_chat_2048"):
+        on, off = typed_kv[name]
+        assert on[2] == off[2] and on[0]["env_added"] == off[0]["env_added"], name
+        assert H.flag(on[2], "--ubatch-size") == "2048", name
 
 
 def test_8_bit_kv_keeps_autos_launch_on_a_16_gb_rtx_40(typed_kv):

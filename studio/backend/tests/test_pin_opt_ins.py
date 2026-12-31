@@ -6414,6 +6414,7 @@ def test_behind_a_fast_link_the_card_keeps_all_experts(tmp_path, linux, monkeypa
         {"n_gpus": 2},
         {"env": {**ROOM_16, "LLAMA_KV_LEND": "0"}},
         {"env": {**ROOM_16, MISS: "0"}},
+        {"env": {**ROOM_16, POOL: "192"}},
         {"marks": ["LLAMA_KV_LEND_REPLY_ROOM"]},
         {"args": [*_from_ram("1024", IQ3_GGUF), *LEND_16]},
         {"args": [*_from_ram("2048"), *LEND_16]},
