@@ -3926,6 +3926,8 @@ def _tp_lora_first(self, base, W, x, bias, rows):
         shard.weight = W
         shard.compute_dtype = getattr(base, "compute_dtype", None)
         shard.compute_type_is_set = getattr(base, "compute_type_is_set", False)
+        if compiling and x.dtype is torch.float32 is shard.compute_dtype:
+            x2 = x.reshape(-1, x.shape[-1])  # multiplied in float32, as on one GPU
         add = _nf4_lora_add(shard, x2)
     elif (
         _is_float8_linear(base)

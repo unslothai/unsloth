@@ -130,7 +130,7 @@ import {
   readChatImageDataURL,
 } from "./image-normalize";
 import { modelIdsMatch } from "@/features/hub/lib/model-identity";
-import { CONVERSATION_MARKDOWN_LABEL } from "./utils/conversation-markdown";
+import { CONVERSATION_MARKDOWN_LABEL } from "./utils/conversation-markdown-format";
 import {
   CONVERSATION_HTML_LABEL,
   CONVERSATION_PDF_LABEL,

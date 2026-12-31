@@ -73,7 +73,7 @@ export interface OfferableGroup {
 /** Which of a model's offers a listed repository is; null for a build outside them, like bnb-4bit. */
 export function offerKindOf(
   artifact: { format: string; loadKind?: string },
-  offers: readonly OfferKind[],
+  offers: readonly string[],
 ): OfferKind | null {
   if (artifact.format === "gguf") return "gguf";
   if (artifact.format !== "bf16") return null;

@@ -130,9 +130,11 @@ def _load(config: dict) -> tuple[Any, Any]:
     import torch
     import transformers
 
+    from utils.large_file_maps import install as _open_files_larger_than_ram
     from utils.torch_native_fallback import install as _keep_torch_bmm_working
 
     _keep_torch_bmm_working()
+    _open_files_larger_than_ram()
     if str(config.get("device") or "").startswith("cuda"):
         from utils.rocm_blas_env import protect_torch_matmuls
         protect_torch_matmuls(torch)
