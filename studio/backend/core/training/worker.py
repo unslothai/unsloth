@@ -6437,15 +6437,30 @@ def _csv_number(cell):
     return None if text in _NA_CELLS else float(text)
 
 
+_EMBEDDING_SCORE_COLUMNS = ("score", "scores", "label", "labels")
+
+
 def _embedding_score_column(dataset) -> tuple[str | None, str | None]:
-    """The column that says how similar a text pair is, or a warning when a label cannot say it."""
+    """The column that says how similar a text pair is, or a warning when it cannot say it."""
     names = list(dataset.column_names)
-    column = next((c for c in ("label", "labels", "score", "scores") if c in names), None)
+    column = next((c for c in _EMBEDDING_SCORE_COLUMNS if c in names), None)
     if column is None or len(names) != 3:
         return None, None
     values = dataset.unique(column)
+    for value in values:
+        if not isinstance(value, (bool, int, float)) or value != value:
+            raise ValueError(
+                f"The '{column}' column must hold a number in every row, but one row has "
+                f"{'no value' if value is None else repr(value)}. Correct or remove such rows, "
+                "or remove the column if all pairs are matches."
+            )
     # One value for all pairs tells none apart: the pairs are matches, as without the column.
-    if len(values) < 2 or not all(isinstance(value, (bool, int, float)) for value in values):
+    if len(values) < 2:
+        if values and values[0] <= 0:
+            return None, (
+                f"The '{column}' column is {values[0]} in every row, which tells no pair from "
+                "another, so every pair is trained as a match."
+            )
         return None, None
     if column in ("label", "labels"):
         classes = getattr(dataset.features[column], "names", None)
@@ -6461,6 +6476,36 @@ def _embedding_score_column(dataset) -> tuple[str | None, str | None]:
                 "if a higher number means more similar texts."
             )
     return column, None
+
+
+def _embedding_scores(dataset, eval_dataset):
+    """Both datasets as the loss for scores needs them, the score column and what to tell the user."""
+    warnings = []
+    names = list(dataset.column_names)
+    column = next((c for c in _EMBEDDING_SCORE_COLUMNS if c in names), None)
+    if column and len(names) > 3 and {"sentence1", "sentence2"}.issubset(names):
+        # The trainer would read an id or a genre as one more text.
+        keep = ["sentence1", "sentence2", column]
+        unused = ", ".join(name for name in names if name not in keep)
+        warnings.append(f"Training uses the columns {', '.join(keep)}. Not used: {unused}.")
+        dataset = dataset.select_columns(keep)
+        if eval_dataset is not None:
+            eval_dataset = eval_dataset.select_columns(
+                [name for name in eval_dataset.column_names if name in keep]
+            )
+    column, warning = _embedding_score_column(dataset)
+    if warning:
+        warnings.append(warning)
+    if eval_dataset is not None:
+        eval_column, _ = _embedding_score_column(eval_dataset)
+        # An evaluation split whose scores are all equal still has a target for each pair.
+        if column not in eval_dataset.column_names if column else eval_column:
+            eval_dataset = None
+            warnings.append(
+                f"Only the {'training' if column else 'evaluation'} data has scores in a "
+                f"'{column or eval_column}' column. Training will continue without evaluation."
+            )
+    return dataset, eval_dataset, column, warnings
 
 
 def _embedding_score_loss(model, scores):
@@ -6890,20 +6935,22 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         return
 
     # The default loss ignores a score and pulls every pair together, also those marked as different.
-    score_column, score_warning = _embedding_score_column(dataset)
-    if score_column and eval_dataset is not None and score_column not in eval_dataset.column_names:
-        eval_dataset = None
-        score_warning = (
-            f"The evaluation data has no '{score_column}' column like the training data. "
-            "Training will continue without evaluation."
+    try:
+        dataset, eval_dataset, score_column, score_warnings = _embedding_scores(
+            dataset, eval_dataset
         )
-    if score_warning:
-        event_queue.put({"type": "warning", "message": score_warning, "ts": time.time()})
+    except ValueError as e:
+        event_queue.put({"type": "error", "error": str(e), "stack": "", "ts": time.time()})
+        return
+    for message in score_warnings:
+        event_queue.put({"type": "warning", "message": message, "ts": time.time()})
     if score_column:
         loss = _embedding_score_loss(model, dataset.unique(score_column))
-        _send_status(event_queue, f"Training on the scores in the '{score_column}' column...")
+        score_note = f" (on the scores in the '{score_column}' column)"
+        logger.info("Embedding training%s", score_note)
     else:
         loss = MultipleNegativesRankingLoss(model)
+        score_note = ""
 
     _send_status(event_queue, "Configuring training...")
     try:
@@ -6989,7 +7036,7 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         should_stop = lambda: _should_stop,
     )
 
-    _send_status(event_queue, "Starting embedding training...")
+    _send_status(event_queue, f"Starting embedding training{score_note}...")
     early_stopping = None
     try:
         # Before the trainer is built: it sets an unset WANDB_PROJECT to its own name.
@@ -7068,7 +7115,10 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
             "type": "complete",
             "output_dir": output_dir,
             "status_message": " ".join(
-                ["Embedding training completed", early_stopping_summary(early_stopping)]
+                [
+                    f"Embedding training completed{score_note}",
+                    early_stopping_summary(early_stopping),
+                ]
             ).strip(),
             "ts": time.time(),
         }

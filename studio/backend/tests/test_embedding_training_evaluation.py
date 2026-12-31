@@ -491,6 +491,8 @@ def _save(
         ({"label": [0, 1, 0]}, {"label": ClassLabel(names = ["different", "same"])}, "scores", False),
         # Every pair is a match, as in a dataset without the column.
         ({"label": [1, 1, 1]}, None, "matches", False),
+        # No row says "match", and none is told from another.
+        ({"score": [0.0, 0.0, 0.0]}, None, "matches", True),
         ({}, None, "matches", False),
         # Class numbers: 2 is not "more similar" than 0.
         ({"label": [0, 1, 2]}, None, "matches", True),
@@ -517,19 +519,55 @@ def test_embedding_pairs_with_a_score_are_not_all_matches(
     assert any(e["type"] == "warning" for e in events) is warned
 
 
-@pytest.mark.parametrize("scored", [True, False])
-def test_scored_embedding_run_evaluates_only_on_scored_rows(run_embedding, tmp_path, scored):
-    eval_columns = {"score": [0.2, 0.8]} if scored else {"b": ["p", "q"]}
+@pytest.mark.parametrize("train_scored", [True, False])
+@pytest.mark.parametrize("eval_scored", [True, False])
+def test_evaluation_needs_scores_exactly_when_the_training_has_them(
+    run_embedding, tmp_path, train_scored, eval_scored
+):
+    scores = {True: {"score": [0.1, 0.9, 0.5]}, False: {"b": ["p", "q", "r"]}}
     trainer, args, events = run_embedding(
-        local_datasets = [_save(tmp_path, "train", score = [0.1, 0.9, 0.5])],
-        local_eval_datasets = [_save(tmp_path, "eval", **eval_columns)],
+        local_datasets = [_save(tmp_path, "train", **scores[train_scored])],
+        local_eval_datasets = [_save(tmp_path, "eval", **scores[eval_scored])],
         eval_steps = 0.5,
     )
 
+    evaluated = train_scored is eval_scored
+    assert (trainer["loss"] != "matches") is train_scored
+    assert (trainer["eval_dataset"] is not None) is evaluated
+    assert ("eval_strategy" in args) is evaluated
+    only = f"Only the {'training' if train_scored else 'evaluation'} data has scores"
+    assert any(only in e.get("message", "") for e in events) is not evaluated
+
+
+def test_other_columns_of_a_scored_file_are_not_read_as_texts(run_embedding, tmp_path):
+    rows = [
+        {"split": "x", "sid": i, "score": i / 40, "sentence1": f"q{i}", "sentence2": f"a{i}"}
+        for i in range(40)
+    ]
+    path = tmp_path / "sts.jsonl"
+    path.write_text("\n".join(json.dumps(row) for row in rows))
+    trainer, _, events = run_embedding(local_datasets = [str(path)], eval_steps = 0.5)
+
     assert trainer["loss"] != "matches"
-    assert (trainer["eval_dataset"] is not None) is scored
-    assert ("eval_strategy" in args) is scored
-    assert any("no 'score' column" in e.get("message", "") for e in events) is not scored
+    for dataset in (trainer["train_dataset"], trainer["eval_dataset"]):
+        assert sorted(dataset.column_names) == ["score", "sentence1", "sentence2"]
+    assert any("Not used: split, sid" in e.get("message", "") for e in events)
+
+
+@pytest.mark.parametrize("scores", [[0.1, None, 0.5], [0.1, math.nan, 0.5], ["low", "high", "low"]])
+def test_a_score_that_is_no_number_stops_the_run_with_the_reason(run_embedding, tmp_path, scores):
+    with pytest.raises(AssertionError, match = "must hold a number in every row"):
+        run_embedding(local_datasets = [_save(tmp_path, "train", score = scores)])
+
+
+@pytest.mark.parametrize("scored", [True, False])
+def test_the_run_says_that_it_trained_on_scores(run_embedding, tmp_path, scored):
+    columns = {"score": [0.1, 0.9, 0.5]} if scored else {"b": ["p", "q", "r"]}
+    _, _, events = run_embedding(local_datasets = [_save(tmp_path, "train", **columns)])
+
+    note = " (on the scores in the 'score' column)" if scored else ""
+    assert f"Starting embedding training{note}..." in [e.get("message") for e in events]
+    assert events[-1]["status_message"] == f"Embedding training completed{note}"
 
 
 @pytest.mark.parametrize(
