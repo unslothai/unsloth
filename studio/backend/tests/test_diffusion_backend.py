@@ -2814,6 +2814,40 @@ def test_generate_ideogram_custom_guidance_nulls_schedule(fake_runtime, tmp_path
     assert "guidance_schedule" in call and call["guidance_schedule"] is None
 
 
+def test_generate_hunyuanimage_guidance_reaches_its_guiders(fake_runtime, tmp_path, monkeypatch):
+    diffusers = sys.modules["diffusers"]
+    monkeypatch.setattr(diffusers, "__version__", "0.42.1", raising = False)
+    monkeypatch.setattr(diffusers, "HunyuanImagePipeline", _FakePipeline, raising = False)
+    monkeypatch.setattr(
+        diffusers, "HunyuanImageTransformer2DModel", _FakeTransformer, raising = False
+    )
+    _write_pipeline(tmp_path, "HunyuanImagePipeline")
+    backend = DiffusionBackend()
+    backend.load_pipeline(str(tmp_path), family_override = "hunyuanimage-2.1")
+    pipe = backend._state.pipe
+    # The values of the published guider files; the second one steers a prompt with quoted text.
+    pipe.guider = types.SimpleNamespace(guidance_scale = 3.5)
+    pipe.ocr_guider = types.SimpleNamespace(guidance_scale = 3.5)
+
+    def used(**request):
+        backend.generate(prompt = "a sloth", steps = 50, negative_prompt = "blur", **request)
+        scales = {pipe.guider.guidance_scale, pipe.ocr_guider.guidance_scale}
+        return scales, pipe.last_kwargs["negative_prompt"]
+
+    default = backend.status()["generation_defaults"]["guidance"]
+    assert used(guidance = default) == ({3.5}, "blur")
+    assert used(guidance = 6.0) == ({6.0}, "blur")
+    # As in the makers' code: no negative branch, also below 1.
+    assert used(guidance = 1.0) == ({1.0}, None)
+    assert used(guidance = 0.0) == ({1.0}, None)
+    assert used(guidance = default)[0] == {3.5}
+
+    # The distilled build has no guiders and reads the call's value.
+    pipe.guider = pipe.ocr_guider = None
+    backend.generate(prompt = "a sloth", steps = 8, guidance = 3.25)
+    assert pipe.last_kwargs["distilled_guidance_scale"] == 3.25
+
+
 def _load_lumina(backend, tmp_path):
     _write_pipeline(tmp_path, "Lumina2Pipeline")
     backend.load_pipeline(str(tmp_path), family_override = "lumina-2")
