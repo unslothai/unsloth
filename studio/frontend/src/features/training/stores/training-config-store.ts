@@ -44,9 +44,13 @@ import {
 } from "../lib/model-defaults";
 import {
   MODEL_DEFAULT_STATE_KEYS,
+  type ModelDefaultFieldEdits,
   type ModelDefaultsPatch,
+  countModelDefaultFieldEdits,
+  modelDefaultsEditedSince,
   replacedModelDefaultEdits,
   trainingConfigPatchTouchesModelDefaults,
+  withoutEditedModelDefaults,
 } from "../lib/model-defaults-edit-policy";
 import {
   inferTrainingModelTypeFromFlags,
@@ -140,7 +144,10 @@ let _trainOnCompletionsManuallySet = false;
 let _trainOnCompletionsExplicitModel: string | null = null;
 
 let _trainingMethodEditGeneration = 0;
+// Edits that replace the whole recipe, such as an import: a pending answer must not touch it at all.
 let _modelDefaultsEditGeneration = 0;
+// Edits of one setting: a pending answer keeps that setting and fills in the others.
+let _modelDefaultFieldEdits: ModelDefaultFieldEdits = {};
 let _targetModulesEditGeneration = 0;
 const LORA_PARAM_KEYS = ["loraRank", "loraAlpha", "loraVariant"] as const;
 type LoraParamKey = (typeof LORA_PARAM_KEYS)[number];
@@ -162,6 +169,8 @@ const MODEL_DEFAULT_NOTICE_LABELS = {
 let _modelDefaultsEditBaseline: {
   modelName: string;
   editGeneration: number;
+  fieldEdits: ModelDefaultFieldEdits;
+  trainingMethodEditGeneration: number;
   loraParamEditGenerations: Record<LoraParamKey, number>;
 } | null = null;
 
@@ -257,6 +266,8 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
         update:
           | Partial<TrainingConfigState>
           | ((state: TrainingConfigStore) => Partial<TrainingConfigState>),
+        // "recipe" replaces all settings; "method" only derives them, so a pending answer may set them.
+        scope: "fields" | "recipe" | "method" = "fields",
       ) => {
         set((state) => {
           const patch = typeof update === "function" ? update(state) : update;
@@ -265,8 +276,16 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             datasetStreaming: patch.datasetStreaming ?? state.datasetStreaming,
           });
           const normalizedPatch = { ...patch, ...invariantPatch };
-          if (trainingConfigPatchTouchesModelDefaults(normalizedPatch)) {
+          if (
+            scope === "recipe" &&
+            trainingConfigPatchTouchesModelDefaults(normalizedPatch)
+          ) {
             _modelDefaultsEditGeneration += 1;
+          } else if (scope === "fields") {
+            _modelDefaultFieldEdits = countModelDefaultFieldEdits(
+              _modelDefaultFieldEdits,
+              normalizedPatch,
+            );
           }
           return {
             ...normalizedPatch,
@@ -281,6 +300,8 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           applyTrainingDefaults?: boolean;
           keepModelSubfolder?: boolean;
           fillMethodProvenance?: boolean;
+          // The same pick asks again: settings edited since that pick stay as they are.
+          samePick?: boolean;
           // The model picked before this one: its defaults tell edited values from untouched ones.
           previousDefaults?: Partial<TrainingConfigState> | null;
         },
@@ -289,20 +310,28 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
         _modelConfigController?.abort();
         _appliedModelDefaultsKey = null;
         const controller = new AbortController();
-        const trainingMethodEditGeneration = _trainingMethodEditGeneration;
         const requestState = get();
         const requestKey = modelDefaultsRequestKey(requestState, modelName);
-        const requestedModelDefaultsEditGeneration =
-          _modelDefaultsEditGeneration;
         const requestedTargetModulesEditGeneration =
           _targetModulesEditGeneration;
-        if (applyTrainingDefaults) {
+        if (
+          applyTrainingDefaults &&
+          !(options?.samePick && canReapplyModelDefaults(modelName))
+        ) {
           _modelDefaultsEditBaseline = {
             modelName,
-            editGeneration: requestedModelDefaultsEditGeneration,
+            editGeneration: _modelDefaultsEditGeneration,
+            fieldEdits: _modelDefaultFieldEdits,
+            trainingMethodEditGeneration: _trainingMethodEditGeneration,
             loraParamEditGenerations: { ..._loraParamEditGenerations },
           };
         }
+        const editBaseline = applyTrainingDefaults
+          ? _modelDefaultsEditBaseline
+          : null;
+        const trainingMethodEditGeneration =
+          editBaseline?.trainingMethodEditGeneration ??
+          _trainingMethodEditGeneration;
         // A cache restart measures against the original selection's snapshot; false after a reload.
         const requestedSelectionOwnsLoraSnapshot =
           _modelDefaultsEditBaseline?.modelName === modelName;
@@ -316,8 +345,8 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           asDecision: requestedAsDecision,
         } = requestKey;
         const canApplyTrainingDefaults = () =>
-          applyTrainingDefaults &&
-          _modelDefaultsEditGeneration === requestedModelDefaultsEditGeneration;
+          editBaseline !== null &&
+          _modelDefaultsEditGeneration === editBaseline.editGeneration;
         const preferLocalCache =
           requestedKnownCached && Boolean(requestedLocalPath?.trim());
         const requestMatchesSelection = () => {
@@ -366,6 +395,17 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               : settingsBeforeDecision !== null;
             const shouldApplyTrainingDefaults =
               recipeChanged || canApplyTrainingDefaults();
+            const editedDuringLoad = new Set(
+              recipeChanged || editBaseline === null
+                ? []
+                : modelDefaultsEditedSince(
+                    editBaseline.fieldEdits,
+                    _modelDefaultFieldEdits,
+                  ),
+            );
+            const completionsChosen =
+              !recipeChanged &&
+              get().trainingToggleChoices?.trainOnCompletions !== undefined;
             if (isDecision) {
               const method = get().trainingMethod;
               const methodWasEdited =
@@ -416,7 +456,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               get().trainingMethod === "cpt" &&
               _targetModulesEditGeneration ===
                 requestedTargetModulesEditGeneration;
-            if (shouldApplyTrainingDefaults) {
+            if (shouldApplyTrainingDefaults && !completionsChosen) {
               _trainOnCompletionsManuallySet = false;
               _trainOnCompletionsExplicitModel = null;
             }
@@ -524,7 +564,9 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               get().trainingMethod !== "cpt"
                 ? selectTrainingMethodForHardware(
                     modelSizeBytes,
-                    patch.contextLength ?? get().contextLength,
+                    (editedDuringLoad.has("contextLength")
+                      ? undefined
+                      : patch.contextLength) ?? get().contextLength,
                     controller.signal,
                     modelDetails.bnb_4bit === true,
                   )
@@ -538,6 +580,11 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               shouldApplyTrainingDefaults && get().trainingMethod === "cpt"
                 ? cptDefaultsPatch
                 : {};
+            const recipeDefaults = { ...patch, ...cptOverrides };
+            const appliedDefaults = withoutEditedModelDefaults(
+              recipeDefaults,
+              editedDuringLoad,
+            );
             const cptTargetOverrides = shouldApplyCptTargetDefaults
               ? { targetModules: cptDefaultsPatch.targetModules }
               : {};
@@ -575,7 +622,9 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             const inCpt = get().trainingMethod === "cpt";
             // Gated separately, or a target edit strands the LoRA slots.
             const cptTargetProvenanceRefresh =
-              inCpt && modelDefaultsPatch.targetModules !== undefined
+              inCpt &&
+              !editedDuringLoad.has("targetModules") &&
+              modelDefaultsPatch.targetModules !== undefined
                 ? {
                     targetModulesBeforeCpt: [
                       ...modelDefaultsPatch.targetModules,
@@ -599,7 +648,9 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                 }
               : {};
             const cptCompletionProvenanceRefresh =
-              inCpt && modelDefaultsPatch.trainOnCompletions !== undefined
+              inCpt &&
+              !completionsChosen &&
+              modelDefaultsPatch.trainOnCompletions !== undefined
                 ? {
                     trainOnCompletionsBeforeCpt:
                       modelDefaultsPatch.trainOnCompletions,
@@ -653,8 +704,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
 
             const nextStreamingState = {
               ...get(),
-              ...patch,
-              ...cptOverrides,
+              ...appliedDefaults,
               ...deferredCompletionDefault,
               datasetStreaming: true,
             };
@@ -664,7 +714,6 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               nextStreamingState.datasetSource === "huggingface" &&
               nextStreamingState.maxSteps > 0;
 
-            const appliedDefaults = { ...patch, ...cptOverrides };
             const replacedEdits = shouldApplyTrainingDefaults
               ? replacedModelDefaultEdits(
                   options?.previousDefaults ?? null,
@@ -673,7 +722,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                 )
               : [];
             if (shouldApplyTrainingDefaults) {
-              _lastAppliedModelDefaults = appliedDefaults;
+              _lastAppliedModelDefaults = recipeDefaults;
             }
             if (replacedEdits.length > 0) {
               toast.info(
@@ -688,13 +737,13 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             }
 
             set({
-              ...patch,
-              ...cptOverrides,
+              ...appliedDefaults,
               ...cptTargetOverrides,
-              ...(patch.warmupSteps !== undefined
+              ...(appliedDefaults.warmupSteps !== undefined
                 ? { warmupRatio: EMBEDDING_WARMUP_RATIO }
                 : {}),
               ...(modelDefaultsPatch.targetModules !== undefined &&
+              !editedDuringLoad.has("targetModules") &&
               (shouldApplyTrainingDefaults || shouldApplyCptTargetDefaults)
                 ? { targetModulesTyped: false }
                 : {}),
@@ -715,7 +764,9 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                 ? {
                     trainingMethodProvenance: {
                       ...get().trainingMethodProvenance,
-                      learningRateManuallySet: false,
+                      learningRateManuallySet:
+                        editedDuringLoad.has("learningRate") &&
+                        get().trainingMethodProvenance.learningRateManuallySet,
                       modelAdapterLearningRate,
                       ...cptProvenanceRefresh,
                     },
@@ -827,7 +878,9 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                 error instanceof Error
                   ? error.message
                   : "Failed to load model defaults",
-              ...(canApplyTrainingDefaults()
+              ...(canApplyTrainingDefaults() &&
+              editBaseline?.fieldEdits.visionImageSize ===
+                _modelDefaultFieldEdits.visionImageSize
                 ? { visionImageSize: DEFAULT_HYPERPARAMS.visionImageSize }
                 : {}),
               ...(settingsBeforeDecision && get().modelType !== "decision"
@@ -1310,6 +1363,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           if (cacheReferenceChanged) {
             void loadAndApplyModelDefaults(model, {
               applyTrainingDefaults: canReapplyModelDefaults(model),
+              samePick: true,
             });
           }
         },
@@ -1333,6 +1387,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           });
           void loadAndApplyModelDefaults(model, {
             applyTrainingDefaults: canReapplyModelDefaults(model),
+            samePick: true,
           });
         },
         clearSelectedDatasetCacheReference: (dataset, localPath) => {
@@ -1408,6 +1463,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             applyTrainingDefaults:
               !defaultsAlreadyApplied ||
               canReapplyModelDefaults(state.selectedModel),
+            samePick: true,
           });
         },
         setModelSubfolder: (modelSubfolder) => setUserEdit({ modelSubfolder }),
@@ -1438,7 +1494,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             ...(patch.trainOnCompletions !== undefined
               ? { trainOnCompletionsDefaultPendingFor: null }
               : {}),
-          });
+          }, "method");
         },
         selectHfDataset: selectHfDatasetInternal,
         selectLocalDataset: selectLocalDatasetInternal,
@@ -1902,7 +1958,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               config.early_stopping_patience,
             ),
             ...drafterStateFrom(config.drafter),
-          });
+          }, "recipe");
           // Fetch capabilities without replacing the saved recipe.
           loadAndApplyModelDefaults(selections.selectedModel, {
             applyTrainingDefaults: false,
@@ -1920,7 +1976,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           }
           _modelDefaultsEditBaseline = null;
           _appliedModelDefaultsKey = null;
-          setUserEdit(initialTrainingConfigState);
+          setUserEdit(initialTrainingConfigState, "recipe");
         },
         resetToModelDefaults: () => {
           const state = get();
@@ -2036,7 +2092,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                   }
                 : {}),
             };
-          });
+          }, "recipe");
         },
       };
     },

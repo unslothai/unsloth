@@ -64,6 +64,44 @@ export function trainingConfigPatchTouchesModelDefaults(
   return MODEL_DEFAULT_STATE_KEYS.some((key) => Object.hasOwn(patch, key));
 }
 
+type ModelDefaultKey = (typeof MODEL_DEFAULT_STATE_KEYS)[number];
+export type ModelDefaultFieldEdits = Partial<Record<ModelDefaultKey, number>>;
+
+export function countModelDefaultFieldEdits(
+  edits: ModelDefaultFieldEdits,
+  patch: Partial<TrainingConfigState>,
+): ModelDefaultFieldEdits {
+  const next = { ...edits };
+  for (const key of MODEL_DEFAULT_STATE_KEYS) {
+    if (Object.hasOwn(patch, key)) next[key] = (next[key] ?? 0) + 1;
+  }
+  return next;
+}
+
+export function modelDefaultsEditedSince(
+  baseline: ModelDefaultFieldEdits,
+  edits: ModelDefaultFieldEdits,
+): ModelDefaultKey[] {
+  return MODEL_DEFAULT_STATE_KEYS.filter((key) => edits[key] !== baseline[key]);
+}
+
+export function withoutEditedModelDefaults(
+  defaults: ModelDefaultsPatch,
+  edited: ReadonlySet<ModelDefaultKey>,
+): ModelDefaultsPatch {
+  const kept = { ...defaults };
+  for (const key of edited) {
+    // Both follow from the choices the user made and the model, so the new model still counts.
+    if (key !== "packing" && key !== "trainOnCompletions") delete kept[key];
+  }
+  // Max Steps above 0 switches Epochs off, so the two only make sense together.
+  if (edited.has("epochs") || edited.has("maxSteps")) {
+    delete kept.epochs;
+    delete kept.maxSteps;
+  }
+  return kept;
+}
+
 // Named in the notice so a reset is never silent.
 export const MODEL_DEFAULT_NOTICE_KEYS = [
   "maxSteps",
