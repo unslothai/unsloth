@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import contextlib
 import functools
 import inspect
 import os
@@ -574,9 +575,29 @@ def _after_out_of_memory(swapper):
     return "leaves them there from here on."
 
 
-def _eager_redos():
+@contextlib.contextmanager
+def _more_room_later(on):
+    """An out-of-memory error inside reaches `promoting`, not the decode graphs' own eager run, which keeps the experts."""
     from . import _decode_graphs as G
-    return G.EAGER_REDOS
+
+    before, G.MORE_ROOM[0] = G.MORE_ROOM[0], on
+    try:
+        yield
+    finally:
+        G.MORE_ROOM[0] = before
+
+
+def _drop_graphs(model):
+    from . import _decode_graphs as G, _generic_decode_graphs as generic
+
+    G.release_for_training(model, force = True)
+    generic.release(model)
+    model.__dict__.pop("_unsloth_generic_call_cache", None)
+
+
+def _eager_redos():
+    from . import _decode_graphs as G, _generic_decode_graphs as generic
+    return G.EAGER_REDOS + generic.EAGER_REDOS
 
 
 def _demote_on_train(model):
@@ -745,8 +766,17 @@ def generate_with_decode_promote(generate, for_training = None):
         hook = self.register_forward_hook(record)
         out_of_memory = False
         redos = _eager_redos()
+        # The first plan of the cache cannot know what recording and compiling take: it may fail once.
+        again = (
+            experts is not None
+            and _demotable(swapper)
+            and _floor_bytes(swapper) < _FLOOR_BYTES
+            and "_unsloth_decode_floor" not in swapper.__dict__
+            and _replayable(kwargs)
+        )
         try:
-            output = generate(self, *args, **kwargs)
+            with _more_room_later(again):
+                output = generate(self, *args, **kwargs)
         except RuntimeError as error:
             # The model runs its experts past their module, so the retry needs whole layers.
             whole_layers = getattr(error, "_unsloth_needs_whole_layers", False)
@@ -768,6 +798,8 @@ def generate_with_decode_promote(generate, for_training = None):
                     experts.rest()
         if out_of_memory:
             # Outside the handler: its traceback keeps the failed call's frames alive.
+            if again and not whole_layers:
+                _drop_graphs(self)
             demote_for_training(self)
             torch.cuda.empty_cache()
             later = None if whole_layers else _after_out_of_memory(swapper)
@@ -781,6 +813,16 @@ def generate_with_decode_promote(generate, for_training = None):
                     "Unsloth: this model cannot read single experts from offload_layers layers: the generate runs again "
                     "with whole layers."
                 )
+            elif again:
+                # Whole layers would cross PCIe for every token: once more with a smaller cache of experts.
+                print(
+                    "Unsloth: generate ran out of memory beside the experts it kept in spare GPU memory: it runs again "
+                    "and keeps fewer of them."
+                )
+                if rng is not None:
+                    _set_rng_state(rng)
+                experts = None
+                return promoting(self, *args, **kwargs)
             else:
                 print(
                     "Unsloth: generate ran out of memory beside offload_layers layers moved into GPU memory: they are back "

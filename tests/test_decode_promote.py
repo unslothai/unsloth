@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-import importlib.util, os, types
+import contextlib, importlib.util, os, types
 
 import pytest
 import torch
@@ -28,6 +28,8 @@ def mod(monkeypatch):
     # Stubbed: only the models of the Llama decode loop have cache rows.
     monkeypatch.setattr(m, "_cache_rows", lambda *args: None, raising = False)
     monkeypatch.setattr(m, "_eager_redos", lambda: 0, raising = False)
+    monkeypatch.setattr(m, "_more_room_later", contextlib.nullcontext, raising = False)
+    monkeypatch.setattr(m, "_drop_graphs", lambda model: None, raising = False)
     cuda = types.SimpleNamespace(free = 4 * GIB, allocated = 10 * GIB, calls = [])
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: cuda.calls.append("empty_cache"))
@@ -1165,20 +1167,62 @@ def test_a_return_that_fails_is_not_tried_at_every_generate(alternating):
     assert alternating.sw._experts is second
 
 
-def test_a_generate_that_runs_out_of_memory_beside_the_experts_runs_again_without_them(mod):
+@pytest.mark.parametrize("failures", [1, 2])
+def test_a_generate_that_runs_out_of_memory_beside_the_experts_keeps_fewer_of_them(
+    mod, monkeypatch, failures
+):
     sw = _ExpertSwapper(layers = 12)
-    model, seen = _Model(sw), []
+    model, seen, asked, dropped = _Model(sw), [], [], []
+    monkeypatch.setattr(
+        mod, "_more_room_later", lambda on: asked.append(on) or contextlib.nullcontext()
+    )
+    monkeypatch.setattr(mod, "_drop_graphs", dropped.append)
+    monkeypatch.setattr(mod, "_rng_state", lambda device: "start")
+    states = []
+    monkeypatch.setattr(mod, "_set_rng_state", states.append)
 
     def generate(self, *args, **kwargs):
-        seen.append(sw._experts is not None)
-        if seen[-1]:
+        seen.append(None if sw._experts is None else sw._experts.spare("cuda"))
+        if len(seen) <= failures:
             raise torch.OutOfMemoryError("card full")
         return "tokens"
 
     gen = mod.generate_with_decode_promote(generate)
     ids = torch.zeros(1, 10, dtype = torch.long)
     assert gen(model, input_ids = ids, max_new_tokens = 32) == "tokens"
-    assert seen == [True, False] and sw._experts is None
+    # First with the small reserve, then with the large one, at last with whole layers.
+    assert seen[1] < seen[0] and (seen[2:] == [None]) is (failures == 2)
+    assert asked == [True, False] and dropped == [model]
+    assert states == ["start"] * failures and mod._DISABLED[0] is (failures == 2)
+
+
+def test_the_redo_of_the_generic_decode_graphs_counts_too(monkeypatch):
+    from unsloth.models import _decode_graphs, _decode_promote, _generic_decode_graphs
+
+    before = _decode_promote._eager_redos()
+    monkeypatch.setattr(
+        _generic_decode_graphs, "EAGER_REDOS", _generic_decode_graphs.EAGER_REDOS + 1
+    )
+    monkeypatch.setattr(_decode_graphs, "EAGER_REDOS", _decode_graphs.EAGER_REDOS + 1)
+    assert _decode_promote._eager_redos() == before + 2
+
+
+def test_an_error_the_caller_retries_with_more_room_is_not_redone_eagerly():
+    from unsloth.models import _decode_graphs, _decode_promote, _generic_decode_graphs as generic
+
+    model, calls = torch.nn.Linear(2, 2), []
+
+    def generate(*args, **kwargs):
+        calls.append(1)
+        raise torch.OutOfMemoryError("card full")
+
+    assert generic.redoable(model, {}, graphed = True)
+    with _decode_promote._more_room_later(True):
+        assert not generic.redoable(model, {}, graphed = True)
+        with pytest.raises(torch.OutOfMemoryError):
+            _decode_graphs.generate_with_fallback(model, generate, True, (), {})
+    assert calls == [1] and _decode_graphs.MORE_ROOM == [False]
+    _decode_promote._drop_graphs(model)  # nothing recorded: nothing to do
 
 
 def test_a_model_that_runs_its_experts_past_their_module_generates_again_with_whole_layers(
