@@ -871,7 +871,6 @@ else:
 
 
 def test_a_loaded_model_takes_its_own_state_dict(checkpoint):
-    """TRL loads the checkpoint again as the reference model, and the policy's weights are then copied into it."""
     policy, copy = load(checkpoint[1], torch.float32), load(checkpoint[1], torch.float32)
     own = {name: value.clone() for name, value in policy.state_dict().items()}
     assert any(name.endswith("experts.down_scales") for name in own)
