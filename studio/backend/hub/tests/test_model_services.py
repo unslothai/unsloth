@@ -783,6 +783,43 @@ def test_local_inventory_compares_all_non_active_cache_copies(tmp_path):
     ]
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a_cached_copy_with_another_quant_is_listed_too(tmp_path, reverse):
+    def copy(
+        name: str,
+        *files: str,
+        active: bool = False,
+        partial: bool = False,
+    ):
+        snapshot = tmp_path / name / "snapshots" / "abc"
+        for file in files:
+            (snapshot / file).parent.mkdir(parents = True, exist_ok = True)
+            (snapshot / file).write_bytes(b"GGUF")
+        return model_common._local_model_info(
+            scan_path = snapshot,
+            load_path = snapshot,
+            source = "hf_cache",
+            model_format = "gguf",
+            model_id = "Org/Model-GGUF",
+            partial = partial,
+            active_cache = active,
+        )
+
+    active = copy("active", "model-Q8_0.gguf", active = True)
+    other = copy("other", "Q4_K_M/model-Q4_K_M.gguf", "model-Q8_0.gguf")
+    rows = [
+        active,
+        copy("same", "model-Q8_0.gguf", "mmproj-F16.gguf"),
+        copy("torn", "model-Q2_K.gguf", partial = True),
+        other,
+    ]
+    if reverse:
+        rows.reverse()
+    assert local_inventory._dedupe_local_models(rows) == [active]
+    listed = local_inventory._filter_and_dedupe_local_models(rows)
+    assert {row.path for row in listed} == {active.path, other.path}
+
+
 def test_local_inventory_prefers_active_cache_when_copies_are_equally_complete(tmp_path):
     previous = _cached_model_row(
         tmp_path,

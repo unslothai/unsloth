@@ -110,6 +110,7 @@ _capabilities_for_format = model_common._capabilities_for_format
 _apply_format_aware_partial = model_common._apply_format_aware_partial
 _classify_local_path = model_common._classify_local_path
 _is_main_gguf_filename = model_common._is_main_gguf_filename
+_iter_gguf_paths = model_common._iter_gguf_paths
 _is_transformers_bin_weight_file = model_common._is_transformers_bin_weight_file
 _prefer_complete_larger = model_common._prefer_complete_larger
 _gguf_variant_state_summary = model_common._gguf_variant_state_summary
@@ -2042,8 +2043,38 @@ def _merge_custom_rows_listed_natively(
     return [m for m in native_models if id(m) not in replaced], kept_custom
 
 
-def _dedupe_local_models(local_models: List[LocalModelInfo]) -> list[LocalModelInfo]:
+_QUANT_COMPARE_BUDGET_S = 2.0
+
+
+def _copies_with_other_quants(
+    kept: LocalModelInfo, copies: list[LocalModelInfo]
+) -> list[LocalModelInfo]:
+    """A repo split over several caches: each copy holding a quant no earlier one has."""
+    deadline = time.monotonic() + _QUANT_COMPARE_BUDGET_S
+
+    def quants(row: LocalModelInfo) -> set[str]:
+        return {
+            path.name.lower()
+            for path in _iter_gguf_paths(Path(row.path), deadline)
+            if _is_main_gguf_filename(path.name)
+        }
+
+    held = quants(kept)
+    found = []
+    for row in copies:
+        if row is kept or row.partial or not (names := quants(row)) - held:
+            continue
+        held |= names
+        found.append(row)
+    return found
+
+
+def _dedupe_local_models(
+    local_models: List[LocalModelInfo], *, keep_other_quants: bool = False
+) -> list[LocalModelInfo]:
+    """``keep_other_quants`` is for pickers: the API index would let such a copy answer for the repo id."""
     deduped: dict[str, LocalModelInfo] = {}
+    cached_ggufs: dict[str, list[LocalModelInfo]] = {}
     custom_models: list[LocalModelInfo] = []
     for model in local_models:
         if model.source == "custom":
@@ -2058,6 +2089,8 @@ def _dedupe_local_models(local_models: List[LocalModelInfo]) -> list[LocalModelI
                     model.format_variant or "",
                 )
             )
+            if keep_other_quants and model.model_format == "gguf":
+                cached_ggufs.setdefault(key, []).append(model)
         else:
             row_key = model.inventory_id or model.id
             key = row_key
@@ -2078,8 +2111,14 @@ def _dedupe_local_models(local_models: List[LocalModelInfo]) -> list[LocalModelI
         if prefer_candidate:
             deduped[key] = model
 
+    other_quants = [
+        row
+        for key, copies in cached_ggufs.items()
+        if len(copies) > 1
+        for row in _copies_with_other_quants(deduped[key], copies)
+    ]
     native_values, custom_values = _merge_custom_rows_listed_natively(
-        _dedupe_custom_local_models(custom_models), list(deduped.values())
+        _dedupe_custom_local_models(custom_models), [*deduped.values(), *other_quants]
     )
     return sorted(
         native_values + gguf.suppress_grouped_gguf_file_rows(custom_values),
@@ -2102,7 +2141,7 @@ def _filter_hidden_models(local_models: List[LocalModelInfo]) -> list[LocalModel
 
 
 def _filter_and_dedupe_local_models(local_models: List[LocalModelInfo]) -> list[LocalModelInfo]:
-    return _dedupe_local_models(_filter_hidden_models(local_models))
+    return _dedupe_local_models(_filter_hidden_models(local_models), keep_other_quants = True)
 
 
 async def _scan_local_models_response(
