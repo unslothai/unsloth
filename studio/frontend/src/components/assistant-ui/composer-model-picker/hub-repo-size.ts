@@ -4,7 +4,7 @@
 import { useHfTokenStore } from "@/features/hub";
 import { getHfEndpoint } from "@/lib/hf-endpoint";
 import { hubFetch } from "@/lib/hub-fetch";
-import { listFiles } from "@huggingface/hub";
+import { listFiles } from "@/lib/hf-hub-client";
 import { useEffect, useMemo, useState } from "react";
 import {
   type ListedHubRepo,

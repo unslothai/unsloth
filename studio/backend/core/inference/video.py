@@ -311,6 +311,8 @@ from .diffusion_transformer_quant import (
     normalize_transformer_quant,
     quantize_transformer,
     mark_source_precision,
+    stored_text_encoder_precision,
+    stored_transformer_precision,
     explicit_scheme_cached_ok,
     select_transformer_quant_scheme,
     stored_denoiser_precision,
@@ -390,6 +392,7 @@ from .diffusion_precision_offers import (
 )
 from .family_name_match import model_identity
 from .video_families import (
+    default_negative_prompt_for,
     VIDEO_CANCELLED_MSG,
     VIDEO_GENERATION_BUSY_MSG,
     VIDEO_MODEL_CHANGED_MSG,
@@ -418,7 +421,7 @@ from .video_families import (
     validate_video_reference_conditioning,
     validate_video_fps,
     validate_video_request_shape,
-    video_custom_size_bounds,
+    video_family_limits,
     video_family_prequant_available,
     video_family_prequant_repo,
     video_family_prequant_resident_gb,
@@ -1246,7 +1249,9 @@ def _default_negative_prompt(state: Any) -> Optional[str]:
     fam = state.family
     if not fam.supports_cfg or state_dmd_timesteps(state) is not None:
         return None
-    return getattr(fam, "default_negative_prompt", None)
+    return default_negative_prompt_for(
+        fam, state.gguf_filename, state.display_repo_id, state.repo_id, state.base_repo
+    )
 
 
 def _h3_turbo_recipe(fam: Any, pipe: Any) -> Any:
@@ -17338,11 +17343,16 @@ class VideoBackend:
             if kind == "gguf":
                 from .diffusion_gguf_exact import install_exact_dequant
                 from .diffusion_gguf_lowbit import install_lowbit_iq
-                from .diffusion_gguf_mmap import install_gguf_mmap
+                from .diffusion_gguf_mmap import install_gguf_mmap, refuse_cast_without_ram
 
                 install_lowbit_iq(logger)
                 install_exact_dequant(logger)
                 install_gguf_mmap(logger)
+                from .video_ltx25_lowram import gguf_dit_dtype
+
+                refuse_cast_without_ram(
+                    checkpoint_path, gguf_dit_dtype(kind, dtype, lowram_target is not None)
+                )
                 sf_kwargs["quantization_config"] = diffusers.GGUFQuantizationConfig(
                     compute_dtype = dtype
                 )
@@ -18202,6 +18212,9 @@ class VideoBackend:
         from .video_wan_time_rows import install_for_pipe as install_wan_time_rows
 
         wan_frame_rows = install_wan_time_rows(pipe, logger)
+        if kind == "pipeline" and fam.name == "ltx-2":
+            from .video_ltx2 import ltx23_pipeline_identifier
+            variant_id = ltx23_pipeline_identifier(pipe, display_repo_id, repo_id)
         cache_request = normalize_transformer_cache(transformer_cache)
         cache_auto = transformer_cache is None or cache_request == TC_AUTO
         cache_auto_live = cache_auto and auto_step_cache_allowed(effective_speed)
@@ -25476,6 +25489,8 @@ class VideoBackend:
                 else None
             ),
             "transformer_quant": state.transformer_quant,
+            "transformer_stored_precision": stored_transformer_precision(state.pipe),
+            "text_encoder_stored_precision": stored_text_encoder_precision(state.pipe),
             "precision_options": precision_options(
                 fam.name,
                 state.base_repo,
@@ -25544,18 +25559,7 @@ class VideoBackend:
                 "negative_prompt": _default_negative_prompt(state),
                 "fixed_recipe": state_dmd_timesteps(state) is not None,
                 "from_lora": _defaults_from_lora(fam, getattr(state, "pipe", None)),
-                "num_frames": fam.default_num_frames,
-                "fps": fam.default_fps,
-                "fps_range": list(fam.fps_range) if fam.fps_range else None,
-                "fps_choices": list(fam.fps_choices),
-                "min_num_frames": max(int(fam.frame_offset), int(fam.min_num_frames)),
-                "max_num_frames": fam.max_num_frames,
-                "frame_step": fam.frame_step,
-                "frame_offset": fam.frame_offset,
-                "duration_presets": list(fam.duration_presets),
-                "resolution_multiple": fam.resolution_multiple,
-                "resolution_presets": [list(p) for p in fam.resolution_presets],
-                **_custom_size_defaults(fam),
+                **video_family_limits(fam),
                 "canvas_short_edge": _keyframe_canvas(fam)[0],
                 "canvas_max_pixels": _keyframe_canvas(fam)[1],
                 "canvas_from_presets": video_family_uses_i2v_pipeline(fam),
@@ -25595,17 +25599,6 @@ def refuse_without_guardrail_access(
     refusal = guardrail_access_preflight(str(repo_id), hf_token, local_files_only = local_files_only)
     if refusal:
         raise ValueError(refusal)
-
-
-def _custom_size_defaults(fam: Any) -> dict[str, Any]:
-    bounds = video_custom_size_bounds(fam)
-    if bounds is None:
-        return {}
-    return {
-        "custom_size_min_pixels": bounds[0],
-        "custom_size_max_pixels": bounds[1],
-        "custom_size_max_aspect": bounds[2],
-    }
 
 
 def _ui_default_resolution(fam: Any) -> Optional[list[int]]:

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import inspect
 import os
 
 import torch
@@ -1462,10 +1463,13 @@ def saved_muon_groups(model, inner, state):
 
 
 def _with_saved_muon_groups(load):
+    signature = inspect.signature(load)
+
     @functools.wraps(load)
-    def wrapped(model, optimizer, state, *args, **kwargs):
+    def wrapped(*args, **kwargs):
+        model, optimizer, state = signature.bind(*args, **kwargs).args[:3]
         with saved_muon_groups(model, _inner(optimizer), state):
-            return load(model, optimizer, state, *args, **kwargs)
+            return load(*args, **kwargs)
 
     return wrapped
 

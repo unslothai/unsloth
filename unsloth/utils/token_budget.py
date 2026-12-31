@@ -611,7 +611,14 @@ def _repeat_length_groups_after_a_resume(sampler):
     if sampler is None or hasattr(sampler, "set_epoch") or hasattr(sampler, "_unsloth_epoch"):
         return
     try:
-        from accelerate.data_loader import DataLoaderDispatcher, DataLoaderShard
+        from accelerate import __version__ as accelerate_version
+        from accelerate.data_loader import (
+            BatchSamplerShard,
+            DataLoaderDispatcher,
+            DataLoaderShard,
+            SkipBatchSampler,
+        )
+        from packaging.version import Version
         from transformers import Trainer
     except Exception:  # transformers may raise a RuntimeError here
         return
@@ -627,7 +634,9 @@ def _repeat_length_groups_after_a_resume(sampler):
     def __iter__(self):
         if self.generator is not None or self._unsloth_seed is None or not self._unsloth_epoch:
             return order(self)
-        self.generator = torch.Generator().manual_seed(self._unsloth_seed + self._unsloth_epoch)
+        # initial_seed() is unsigned: after manual_seed(-1) the sum would not fit in 64 bits.
+        seed = (self._unsloth_seed + self._unsloth_epoch) % 2**64
+        self.generator = torch.Generator().manual_seed(seed)
         try:
             return order(self)
         finally:
@@ -640,12 +649,21 @@ def _repeat_length_groups_after_a_resume(sampler):
             built._unsloth_seed = None
         return built
 
-    def forwarding(set_epoch):
+    def forwarding(set_epoch, forwards_batch):
         # No set_epoch on the sampler: accelerate would then stop telling the dataset.
         @functools.wraps(set_epoch)
         def wrapper(self, epoch):
             set_epoch(self, epoch)
-            found = getattr(self, "batch_sampler", None)
+            batch = found = getattr(self, "batch_sampler", None)
+            while type(found) in (BatchSamplerShard, SkipBatchSampler):
+                found = found.batch_sampler
+            # Accelerate < 1.15 can send a late zero through the skip wrapper.
+            if (
+                (found is not batch or not forwards_batch)
+                and (epoch or type(batch) is not SkipBatchSampler)
+                and callable(getattr(found, "set_epoch", None))
+            ):
+                found.set_epoch(epoch)
             while hasattr(found, "batch_sampler"):
                 found = found.batch_sampler
             found = getattr(found, "sampler", None)
@@ -656,8 +674,10 @@ def _repeat_length_groups_after_a_resume(sampler):
 
     sampler.__init__, sampler.__iter__ = __init__, __iter__
     Trainer._get_eval_sampler = _get_eval_sampler
-    for loader in (DataLoaderShard, DataLoaderDispatcher):
-        loader.set_epoch = forwarding(loader.set_epoch)
+    DataLoaderShard.set_epoch = forwarding(
+        DataLoaderShard.set_epoch, Version(accelerate_version) >= Version("1.2")
+    )
+    DataLoaderDispatcher.set_epoch = forwarding(DataLoaderDispatcher.set_epoch, False)
 
 
 def _keep_the_epoch_when_batches_are_skipped():
@@ -1142,6 +1162,8 @@ def _loss_uses_step_count(trainer):
     if not getattr(trainer, "model_accepts_loss_kwargs", False):
         return False
     smoother = getattr(trainer, "label_smoother", None)
+    if getattr(smoother, "ignore_index", -100) != -100:
+        return False  # fused_label_smoothing._over_the_step: each micro-batch keeps its own mean
     # transformers < 5 LabelSmoother returns a per-call mean.
     return smoother is None or _accepts_num_items(smoother.__call__)
 

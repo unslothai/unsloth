@@ -442,6 +442,24 @@ _WAN_NEGATIVE_PROMPT = (
     "JPEG压缩残留，丑陋的，残缺的，多余的手指，画得不好的手部，画得不好的脸部，畸形的，毁容的，"
     "形态畸形的肢体，手指融合，静止不动的画面，杂乱的背景，三条腿，背景人很多，倒着走"
 )
+_WAN_A14B_NEGATIVE_PROMPT = _WAN_NEGATIVE_PROMPT + "，裸露，NSFW"
+
+_LTX2_NEGATIVE_PROMPT = "blurry, low quality, still frame, frames, watermark, overlay, titles, has blurbox, has subtitles"
+# Lightricks' DEFAULT_NEGATIVE_PROMPT (ltx-pipelines utils/constants.py), for LTX-2.3 and later.
+_LTX23_NEGATIVE_PROMPT = (
+    "has_subtitles, has_blurbox, transition from black, transition to black, speech_ending_short, "
+    "blurry, out of focus, overexposed, underexposed, low contrast, washed out colors, excessive noise, "
+    "grainy texture, poor lighting, flickering, motion blur, distorted proportions, unnatural skin tones, "
+    "deformed facial features, asymmetrical face, missing facial features, extra limbs, disfigured hands, "
+    "wrong hand count, artifacts around text, inconsistent perspective, camera shake, incorrect depth of "
+    "field, background too sharp, background clutter, distracting reflections, harsh shadows, inconsistent "
+    "lighting direction, color banding, cartoonish rendering, 3D CGI look, unrealistic materials, uncanny "
+    "valley effect, incorrect ethnicity, wrong gender, exaggerated expressions, wrong gaze direction, "
+    "mismatched lip sync, silent or muted audio, distorted voice, robotic voice, echo, background noise, "
+    "off-sync audio, incorrect dialogue, added dialogue, repetitive speech, jittery movement, awkward "
+    "pauses, incorrect timing, unnatural transitions, inconsistent framing, tilted camera, flat lighting, "
+    "inconsistent tone, cinematic oversaturation, stylized filters, or AI artifacts."
+)
 
 _FAMILIES: tuple[VideoFamily, ...] = (
     VideoFamily(
@@ -550,6 +568,7 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         has_audio = True,
         default_steps = 8,
         default_guidance = 1.0,
+        default_negative_prompt = _LTX23_NEGATIVE_PROMPT,
         default_num_frames = 121,
         default_fps = 24,
         frame_step = 8,
@@ -591,6 +610,7 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         has_audio = True,
         default_steps = 40,
         default_guidance = 4.0,
+        default_negative_prompt = _LTX2_NEGATIVE_PROMPT,
         default_num_frames = 121,
         default_fps = 24,
         frame_step = 8,
@@ -726,6 +746,7 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         cfg2_kwarg = "guidance_scale_2",
         default_steps = 20,
         default_guidance = 3.5,
+        default_negative_prompt = _WAN_A14B_NEGATIVE_PROMPT,
         default_num_frames = 81,
         default_fps = 16,
         frame_step = 4,
@@ -755,6 +776,7 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         has_audio = False,
         default_steps = 30,
         default_guidance = 6.0,
+        default_negative_prompt = _WAN_NEGATIVE_PROMPT,
         default_num_frames = 33,
         default_fps = 16,
         frame_step = 4,
@@ -779,6 +801,7 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         has_audio = False,
         default_steps = 20,
         default_guidance = 6.0,
+        default_negative_prompt = _WAN_NEGATIVE_PROMPT,
         default_num_frames = 33,
         default_fps = 16,
         frame_step = 4,
@@ -1377,6 +1400,28 @@ def video_custom_size_bounds(fam: VideoFamily) -> Optional[tuple[int, int, float
     return min(min(areas), max(areas) // 2), max(areas), max_aspect
 
 
+def video_family_limits(fam: VideoFamily) -> dict:
+    """What validate_video_request_shape takes, as the status and the model lists show it."""
+    limits = {
+        "num_frames": fam.default_num_frames,
+        "fps": fam.default_fps,
+        "fps_range": list(fam.fps_range) if fam.fps_range else None,
+        "fps_choices": list(fam.fps_choices),
+        "min_num_frames": max(int(fam.frame_offset), int(fam.min_num_frames)),
+        "max_num_frames": fam.max_num_frames,
+        "frame_step": fam.frame_step,
+        "frame_offset": fam.frame_offset,
+        "duration_presets": list(fam.duration_presets),
+        "resolution_multiple": fam.resolution_multiple,
+        "resolution_presets": [list(p) for p in fam.resolution_presets],
+    }
+    bounds = video_custom_size_bounds(fam)
+    if bounds is not None:
+        for name, bound in zip(("min_pixels", "max_pixels", "max_aspect"), bounds):
+            limits[f"custom_size_{name}"] = bound
+    return limits
+
+
 class VideoShapeError(ValueError):
     """The generate route answers 422 for this; existing callers catch ValueError."""
 
@@ -1710,6 +1755,7 @@ _VIDEO_GENERATION_DEFAULTS: tuple[tuple[str, int, float], ...] = (
     ("ltx", 40, 4.0),
     ("a14b", 20, 3.5),
     ("wan2.2-14b", 20, 3.5),
+    ("wan2.2-t2v", 20, 3.5),
     ("wan2.1-t2v-14b", 20, 6.0),
     ("wan2.1-14b", 20, 6.0),
     ("wan21-t2v-14b", 20, 6.0),
@@ -1729,6 +1775,12 @@ _NAME_SEGMENT_DEFAULT_KEYS = frozenset(
 _FAMILY_SCOPED_DEFAULT_KEYS = {"pdd": "minimax-h3"}
 
 
+def _family_recipe(family: Optional[str]) -> Optional[tuple[int, float]]:
+    return next(
+        ((fam.default_steps, fam.default_guidance) for fam in _FAMILIES if fam.name == family), None
+    )
+
+
 @functools.lru_cache(maxsize = 512)
 def default_video_generation_params(
     *identifiers: Optional[str],
@@ -1738,12 +1790,14 @@ def default_video_generation_params(
     if family == LTX25_FAMILY:
         return LTX25_DEV_DEFAULTS if ltx25_is_dev(*identifiers) else LTX25_DISTILLED_DEFAULTS
     variant = video_generation_variant(*identifiers, family = family)
-    if variant == "ltx" and _ltx_named_version(*identifiers) == "2.3":
+    if variant == "ltx" and ltx_named_version(*identifiers) == "2.3":
         recipe = LTX23_DEV_DEFAULTS
     else:
         recipe = next(
             (row[1:] for row in _VIDEO_GENERATION_DEFAULTS if row[0] == variant), fallback
         )
+        if variant is not None and recipe[0] >= FULL_LENGTH_STEPS:
+            recipe = _family_recipe(family) or recipe
     if variant is not None and recipe[0] < FULL_LENGTH_STEPS:
         return recipe
     steps = fast_name_steps("video", identifiers, _names_video_model)
@@ -1770,7 +1824,7 @@ _LTX25_DEV = re.compile(r"(?<![a-z0-9])(?:dev|full|sft)(?![a-z0-9])|transformer_
 _LTX25_DISTILLED = re.compile(r"(?<![a-z0-9])distill")
 
 
-def _ltx_named_version(*identifiers: Optional[str]) -> Optional[str]:
+def ltx_named_version(*identifiers: Optional[str]) -> Optional[str]:
     """The pick comes before its base repo, and a file name before the folders it lies in."""
     for identifier in identifiers:
         for segment in reversed(re.split(r"[\\/]", model_identity(identifier))):
@@ -1778,6 +1832,12 @@ def _ltx_named_version(*identifiers: Optional[str]) -> Optional[str]:
             if version is not None:
                 return version
     return None
+
+
+def default_negative_prompt_for(fam: Any, *identifiers: Optional[str]) -> Optional[str]:
+    if fam.name == "ltx-2" and ltx_named_version(*identifiers) == "2.3":
+        return _LTX23_NEGATIVE_PROMPT
+    return getattr(fam, "default_negative_prompt", None)
 
 
 def ltx25_is_dev(*identifiers: Optional[str]) -> bool:

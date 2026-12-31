@@ -111,8 +111,9 @@ def test_every_setting_saves_under_its_key_in_one_write(store, monkeypatch):
     sent = {name: value for name, _key, value, _saved in _KEYS_AS_RETURNED}
     saved = {key: value for _name, key, _value, value in _KEYS_AS_RETURNED}
     assert settings.set_openai_auto_switch(**sent) == tuple(saved.values())
-    assert writes == [saved]
-    assert sorted(dropped) == sorted(saved)
+    written = {**saved, settings.AUTO_UNLOAD_STANDALONE_SETTING_KEY: True}
+    assert writes == [written]
+    assert sorted(dropped) == sorted(written)
 
 
 @pytest.mark.parametrize("position", range(len(_KEYS_AS_RETURNED)))
@@ -125,7 +126,10 @@ def test_one_setting_alone_leaves_the_others(store, monkeypatch, position):
     name, key, value, saved = _KEYS_AS_RETURNED[position]
     after = settings.set_openai_auto_switch(**{"enabled": None, "idle_seconds": None, name: value})
     assert after == before[:position] + (saved,) + before[position + 1 :]
-    assert writes == [{}, {key: saved}] and dropped == [key]
+    written = {key: saved}
+    if name == "idle_seconds":
+        written[settings.AUTO_UNLOAD_STANDALONE_SETTING_KEY] = True
+    assert writes == [{}, written] and dropped == list(written)
 
 
 @pytest.mark.parametrize(

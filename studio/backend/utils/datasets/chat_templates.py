@@ -15,6 +15,7 @@ from .cells import (
 from .format_detection import detect_dataset_format, detect_multimodal_dataset, detect_custom_format_heuristic
 from .iterable import is_streaming_dataset
 from .model_mappings import MODEL_TO_TEMPLATE_MAPPER
+from .tool_text import tool_text_forms, writes_tools_as_text
 from loggers import get_logger
 logger = get_logger(__name__)
 
@@ -196,6 +197,26 @@ def allow_null_thinking(tokenizer):
         _set_chat_template(
             tokenizer, template.replace('"thinking" in message', "message.thinking is string")
         )
+
+
+def with_loader_repairs(tokenizer):
+    """Rows are rendered before the model loads, so this first tokenizer needs what Unsloth's loaders repair later."""
+    try:
+        if _is_mlx_runtime():
+            # tokenizer_utils needs TRL and PEFT, which a Mac does not have.
+            from core._chat_template_repairs import repaired_model_template
+            template = getattr(tokenizer, "chat_template", None)
+            if isinstance(template, str):
+                _set_chat_template(
+                    tokenizer,
+                    repaired_model_template(template, getattr(tokenizer, "name_or_path", None)),
+                )
+            return tokenizer
+        from unsloth.tokenizer_utils import _apply_post_load_template_fixes
+        return _apply_post_load_template_fixes(tokenizer)
+    except Exception as e:
+        logger.warning(f"Could not repair the tokenizer before formatting: {e}")
+        return tokenizer
 
 
 def _drop_none_values(value):
@@ -529,6 +550,27 @@ def _render_messages(tokenizer, conversation, tools = None, fallback_without_too
     raise first_error
 
 
+def _render_tool_text(tokenizer, turns, tools, results_as_user = True):
+    """The text of a row that writes its tools as text, or None where the row is right as it is."""
+    if not writes_tools_as_text(turns):
+        return None
+    forms = tool_text_forms(tokenizer, _render_messages, turns, tools, results_as_user)
+    while True:
+        try:
+            form, schemas = next(forms)
+        except Exception:
+            return None
+        try:
+            return _render_messages(
+                tokenizer,
+                _system_in_last_user_turn(tokenizer, form),
+                schemas,
+                fallback_without_tools = False,
+            )
+        except Exception:
+            continue
+
+
 def _call_probe(conversation):
     # Mark names only on assistant calls: a name may also appear in user text or the tools catalog.
     if not isinstance(conversation, list):
@@ -552,6 +594,11 @@ def _call_probe(conversation):
 
 
 def _template_render_stats(tokenizer, rows):
+    def render(conversation, tools = None):
+        # Results as user text fit any template, so they must not speak for one.
+        text = _render_tool_text(tokenizer, conversation, tools, results_as_user = False)
+        return _render_conversation(tokenizer, conversation, tools) if text is None else text
+
     rendered = 0
     preserved = 0
     required = 0
@@ -559,17 +606,17 @@ def _template_render_stats(tokenizer, rows):
         probe, markers = _call_probe(conversation)
         required += bool(tools) + bool(markers)
         try:
-            text = _render_conversation(tokenizer, conversation, tools)
+            text = render(conversation, tools)
             rendered += 1
             if tools:
                 try:
-                    without_tools = _render_conversation(tokenizer, conversation)
+                    without_tools = render(conversation)
                 except Exception:
                     preserved += 1
                 else:
                     preserved += text != without_tools
             if markers:
-                marked = _render_conversation(tokenizer, probe, tools)
+                marked = render(probe, tools)
                 preserved += all(marker in marked for marker in markers)
         except Exception:
             pass
@@ -1171,12 +1218,14 @@ def apply_chat_template_to_dataset(
                     with_system = _training_turns(convo, system)
                     tools = _row_tools(tools)
                     try:
-                        text = _render_conversation(
-                            tokenizer,
-                            with_system,
-                            tools,
-                            fallback_without_tools = with_system is convo,
-                        )
+                        text = _render_tool_text(tokenizer, _with_system_turn(convo, system), tools)
+                        if text is None:
+                            text = _render_conversation(
+                                tokenizer,
+                                with_system,
+                                tools,
+                                fallback_without_tools = with_system is convo,
+                            )
                     except Exception:
                         # unsupported system turns are omitted so the original conversation renders.
                         if with_system is convo:

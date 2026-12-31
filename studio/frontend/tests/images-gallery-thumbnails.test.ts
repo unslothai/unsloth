@@ -76,7 +76,7 @@ test("an image picked during a run takes the stage from the live preview until t
   assert.match(page, /if \(visibleImages\[0\] && !pickedDuringRunRef\.current\) \{\s*setSelectedId\(visibleImages\[0\]\.id\);/);
   assert.ok(page.includes('if (finished.some((job) => job.status === "done")) showFinished();'));
   assert.match(page, /setGenStep\(null\);\s*refreshLoadedGallery\(\);\s*void refreshStatus\(\);/);
-  const refresh = between(page, "const refreshLoadedGallery = useCallback((select?: string) => {", "}, [loadGallery, resyncWindow]);");
+  const refresh = between(page, "const refreshLoadedGallery = useCallback((select?: string) => {", "}, [loadGallery, resyncWindow, sources]);");
   assert.match(
     refresh,
     /attempt < PAGE_MAX_ATTEMPTS && refreshSeq\.current === ticket;[\s\S]*?if \(await resyncWindow\(galleryCache\.images\.length, fresh\)\) \{[\s\S]*?return;/,
@@ -90,7 +90,8 @@ test("the run in progress stays in the picture strip, and a click there opens th
   const tile = between(page, "function RunStripTile({", "function GenerateProgressStatus({");
   assert.ok(tile.includes("useRunProgress(progress, stepPreview)"));
   assert.ok(tile.includes("aria-pressed={current}") && tile.includes("onClick={onPick}"));
-  const lead = between(page, "lead={", "examples={IMAGE_EXAMPLES}");
+  assert.match(page, /lead=\{runTile\}\s*examples=\{IMAGE_EXAMPLES\}/);
+  const lead = between(page, "const runTile = useMemo(", "const takePicture");
   assert.ok(lead.includes("livePreviewShown && ("));
   assert.ok(lead.includes("current={stagePreviewShown}"));
   assert.match(
@@ -98,6 +99,7 @@ test("the run in progress stays in the picture strip, and a click there opens th
     /onPick=\{\(\) => \{\s*if \(pickShowsOnly\) previewRequest\.current \+= 1;\s*else editRequest\.current \+= 1;/,
   );
   assert.ok(lead.includes("setPickedDuringRun(false);"));
+  assert.ok(lead.includes("[genProgress, livePreviewShown, stagePreviewShown, pickShowsOnly]"));
   assert.ok(page.includes("onExample && !stagePreviewShown"));
   assert.ok(strip.includes("if (!lead && stacks.length === 0"));
   assert.ok(page.includes(": stagePreviewShown || stageUpload || !selected"));

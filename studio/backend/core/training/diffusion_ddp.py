@@ -471,9 +471,11 @@ def worker_main() -> None:
     _CURRENT = DistContext(rank, world, store)
     from core.training.diffusion_dit_trainer import run_dit_lora_training
     from core.training.diffusion_train_common import _config_from_dict
+    from utils.large_file_maps import install as _open_files_larger_than_ram
     from utils.torch_native_fallback import install as _keep_torch_bmm_working
 
     _keep_torch_bmm_working()
+    _open_files_larger_than_ram()
     from core._gtx10_attention import attend_in_float32_on_gtx10
     from core._triton_guard import ensure_triton_builds
 

@@ -3279,7 +3279,7 @@ export const pl = {
           "Pobieraj wskazany w żądaniu API plik GGUF, który nie został jeszcze pobrany. Każdy, kto ma klucz API, może wtedy zużywać miejsce na dysku i przepustowość.",
         idleUnload: "Automatyczne zwalnianie przy bezczynności",
         idleUnloadDescription:
-          "Zwalniaj VRAM po podanej liczbie sekund bezczynności. 0 utrzymuje model wczytany, minimum 60.",
+          "Zwalniaj VRAM po podanej liczbie sekund bezczynności. Następna wiadomość ponownie wczytuje model. 0 utrzymuje model wczytany, minimum 60.",
         idleSecondsAriaLabel:
           "Sekundy do automatycznego zwolnienia przy bezczynności",
         mediaEnable: "Przełączaj model obrazów i wideo według żądania",
@@ -3293,9 +3293,6 @@ export const pl = {
           "Sekundy do automatycznego zwolnienia modeli obrazów i wideo",
         mediaIdlePaused:
           "Wstrzymane, gdy włączona jest opcja Utrzymuj model w pamięci GPU.",
-        idleNeedsEnable:
-          "Najpierw włącz opcję Przełączaj model według żądania.",
-        idleActiveViaEnv: "Aktywne przez UNSLOTH_MODEL_IDLE_TTL.",
         loadError:
           "Nie udało się wczytać ustawień automatycznego przełączania modelu.",
         saveError:
@@ -3643,19 +3640,20 @@ export const pl = {
         descriptionCpu:
           "Lekka instalacja (GGUF). Nie znaleziono obsługiwanego GPU, więc pełna instalacja dodaje trenowanie na CPU.",
         action: "Uaktualnij do pełnej instalacji",
+        enableFast: "Włącz szybkie generowanie",
         confirmTitle: "Trzeba zainstalować PyTorch",
         confirmDescription:
-          "Trenowanie, eksport, wideo i szybkie generowanie obrazów wymagają PyTorch, który zajmuje 5 GB miejsca na dysku.",
+          "4x szybsze generowanie wideo i obrazów, trenowanie i eksport wymagają PyTorch, który zajmuje 5 GB miejsca na dysku.",
         confirmDescriptionCpu:
           "Trenowanie na procesorze tego komputera wymaga PyTorch, który zajmuje 5 GB miejsca na dysku. Jest znacznie wolniejsze niż na karcie graficznej.",
         runCommand: "Zamknij Unsloth, a następnie uruchom to polecenie na komputerze, na którym jest zainstalowany:",
         modelTitle: "Ten model wymaga PyTorch",
         modelDescription:
-          "PyTorch zajmuje 5 GB miejsca na dysku. Wersja GGUF działa bez niego.",
+          "4x szybsze generowanie wideo i obrazów, trenowanie i eksport wymagają PyTorch, który zajmuje 5 GB miejsca na dysku. Wersja GGUF działa bez niego.",
         modelDescriptionNoGguf:
-          "PyTorch zajmuje 5 GB miejsca na dysku. Ten model nie ma wersji GGUF.",
+          "4x szybsze generowanie wideo i obrazów, trenowanie i eksport wymagają PyTorch, który zajmuje 5 GB miejsca na dysku. Ten model nie ma wersji GGUF.",
         useGguf: "Użyj GGUF",
-        installPyTorch: "Zainstaluj PyTorch",
+        install: "Zainstaluj",
         keywords:
           "full install upgrade install type chat only gguf add training train training fine-tune pytorch torch export video image generation safetensors pełna instalacja uaktualnij tylko czat trenowanie dostrajanie eksport wideo generowanie obrazów",
       },
@@ -4297,7 +4295,7 @@ export const pl = {
         keepResident: "Utrzymuj model w pamięci GPU",
         keepResidentDescription: "Pozostaje w VRAM między promptami.",
         keepResidentHint:
-          "Nie oddawaj wag do systemowej pamięci RAM, dopóki model jest wczytany. Wyłącza automatyczne zwalnianie przy bezczynności, a gdy wagi znajdują się w pamięci RAM hosta (pamięć zunifikowana lub częściowe odciążenie na GPU), przekazuje też --mlock, aby system nie mógł ich wymieść i ponownie przesłać przy następnym prompcie.",
+          "Nie oddawaj wag do systemowej pamięci RAM, dopóki model jest wczytany. Wyłącza automatyczne zwalnianie przy bezczynności, a gdy wagi znajdują się w pamięci RAM hosta (pamięć zunifikowana lub częściowe odciążenie na GPU), przekazuje też --mlock, aby system nie mógł ich wymieść i ponownie przesłać przy następnym prompcie. Windows nadal może przenieść model do pamięci RAM, gdy komputer przechodzi w stan uśpienia.",
         noRamReserve: "Nie rezerwuj systemowej pamięci RAM dla modelu",
         noRamReserveDescription:
           "Zmniejsz ilość pamięci RAM hosta zajmowanej przez wagi modelu.",
@@ -7156,6 +7154,7 @@ export const pl = {
       descriptionPlaceholder: "{{char}} to emerytowany latarnik, który...",
       greetings: "Powitania",
       greetingsHint: "Jak zaczyna się nowy czat.",
+      greetingsOpenWith: "Nowe czaty zaczynają się od „{greeting}”. Strzałki pod spodem przełączają na pozostałe.",
       mainGreeting: "Główne",
       alternateGreeting: "Alt. {number}",
       addGreeting: "Dodaj powitanie",
@@ -8022,6 +8021,7 @@ export const pl = {
         "Zostaną załączone po wczytaniu modelu, który je odczytuje: {count}.",
       openFilesFailed: "Nie udało się otworzyć plików",
       editImageFailed: "Nie udało się otworzyć obrazu do edycji",
+      notChatModel: "{name} nie jest modelem czatu",
       speechModel: "{name} to model mowy",
       speechModelDescription: "Wybierz go z menu modeli na stronie Audio.",
       noMediaLink: "Serwer nie zwrócił linku do odtworzenia tego pliku.",

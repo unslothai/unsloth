@@ -3125,7 +3125,7 @@ export const zhTW = {
           "下載 API 請求中指定、但尚未下載的 GGUF。如此一來，任何擁有 API 金鑰的人都能使用磁碟空間與頻寬。",
         idleUnload: "閒置時自動卸載",
         idleUnloadDescription:
-          "閒置達指定秒數後釋放 VRAM。0 表示保持載入，最小值為 60。",
+          "閒置達指定秒數後釋放 VRAM。下一則訊息會重新載入模型。0 表示保持載入，最小值為 60。",
         idleSecondsAriaLabel: "閒置自動卸載秒數",
         mediaEnable: "依請求切換圖片與影片模型",
         mediaEnableDescription:
@@ -3135,8 +3135,6 @@ export const zhTW = {
           "閒置達指定秒數後卸載圖片與影片模型以釋放 VRAM。與聊天模型切換分開設定。0 表示保持載入，最小值為 60。",
         mediaIdleSecondsAriaLabel: "圖片與影片閒置自動卸載秒數",
         mediaIdlePaused: "「將模型保留在 GPU 記憶體中」開啟時暫停。",
-        idleNeedsEnable: "請先開啟「依請求切換模型」。",
-        idleActiveViaEnv: "已透過 UNSLOTH_MODEL_IDLE_TTL 啟用。",
         loadError: "無法載入模型自動切換設定。",
         saveError: "無法儲存模型自動切換設定。",
         idleError: "輸入 0 以保持模型載入，或輸入至少 60 秒。",
@@ -3468,15 +3466,16 @@ export const zhTW = {
         descriptionCpu:
           "輕量安裝（GGUF）。找不到支援的 GPU，因此完整安裝會加入 CPU 訓練。",
         action: "升級為完整安裝",
+        enableFast: "啟用快速生成",
         confirmTitle: "需要安裝 PyTorch",
-        confirmDescription: "訓練、匯出、影片和快速圖像生成需要 PyTorch，它需要 5 GB 磁碟空間。",
+        confirmDescription: "4 倍速的影片和圖像生成、訓練和匯出需要 PyTorch，它需要 5 GB 磁碟空間。",
         confirmDescriptionCpu: "在這台電腦的 CPU 上訓練需要 PyTorch，它需要 5 GB 磁碟空間。速度比顯示卡慢得多。",
         runCommand: "結束 Unsloth，然後在安裝它的電腦上執行：",
         modelTitle: "此模型需要 PyTorch",
-        modelDescription: "PyTorch 占用 5 GB 磁碟空間。GGUF 版本不需要 PyTorch 就能執行。",
-        modelDescriptionNoGguf: "PyTorch 占用 5 GB 磁碟空間。此模型沒有 GGUF 版本。",
+        modelDescription: "4 倍速的影片和圖像生成、訓練和匯出需要 PyTorch，它需要 5 GB 磁碟空間。GGUF 版本不需要 PyTorch 就能執行。",
+        modelDescriptionNoGguf: "4 倍速的影片和圖像生成、訓練和匯出需要 PyTorch，它需要 5 GB 磁碟空間。此模型沒有 GGUF 版本。",
         useGguf: "使用 GGUF",
-        installPyTorch: "安裝 PyTorch",
+        install: "安裝",
         keywords:
           "完整安裝 升級 安裝類型 僅聊天 gguf 加入訓練 訓練 微調 pytorch torch 匯出 影片 圖片生成 safetensors full install upgrade chat only training fine-tune export video image generation",
       },
@@ -4095,7 +4094,7 @@ export const zhTW = {
         keepResident: "將模型保留在 GPU 記憶體中",
         keepResidentDescription: "在提示詞之間持續保留在 VRAM 中。",
         keepResidentHint:
-          "模型保持載入期間，不會將權重交還給系統 RAM。這會關閉閒置自動卸載；若權重確實位於主機 RAM 中（統一記憶體或部分 GPU 卸載），還會傳入 --mlock，讓作業系統無法將其分頁置換出去，並在您下次送出提示詞時重新上傳。",
+          "模型保持載入期間，不會將權重交還給系統 RAM。這會關閉閒置自動卸載；若權重確實位於主機 RAM 中（統一記憶體或部分 GPU 卸載），還會傳入 --mlock，讓作業系統無法將其分頁置換出去，並在您下次送出提示詞時重新上傳。但電腦進入睡眠時，Windows 仍可能將模型移到 RAM。",
         noRamReserve: "不為模型保留系統 RAM",
         noRamReserveDescription: "減少為模型權重保留的主機 RAM。",
         noRamReserveHint:
@@ -6803,6 +6802,7 @@ export const zhTW = {
       descriptionPlaceholder: "{{char}} 是一位退休的燈塔看守人，他...",
       greetings: "開場白",
       greetingsHint: "新聊天的開場方式。",
+      greetingsOpenWith: "新聊天會以「{greeting}」開場。使用其下方的箭頭可切換到其他開場白。",
       mainGreeting: "主要",
       alternateGreeting: "替代 {number}",
       addGreeting: "新增開場白",
@@ -7634,6 +7634,7 @@ export const zhTW = {
       chatFilesWaiting: "載入可讀取這些檔案的模型後，將附加 {count} 個檔案。",
       openFilesFailed: "無法開啟這些檔案",
       editImageFailed: "無法開啟圖片進行編輯",
+      notChatModel: "{name} 不是聊天模型",
       speechModel: "{name} 是語音模型",
       speechModelDescription: "請從「音訊」頁面的模型選單中選擇它。",
       noMediaLink: "伺服器未傳回可播放此檔案的連結。",

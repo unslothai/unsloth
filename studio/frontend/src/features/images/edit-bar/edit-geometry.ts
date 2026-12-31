@@ -153,6 +153,14 @@ export function cutFlat(data: Uint8ClampedArray, width: number, height: number):
   return true;
 }
 
+/** The rule of the server's _ink_background, so the same logo gets the same backdrop everywhere. */
+export function lightInk(data: Uint8ClampedArray): boolean {
+  let sum = 0;
+  for (let i = 0; i < data.length; i += 4)
+    sum += (0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2] - 128) * data[i + 3];
+  return sum > 0;
+}
+
 export function linesUp(edited: Uint8ClampedArray, original: Uint8ClampedArray): boolean {
   let total = 0;
   let count = 0;
@@ -342,6 +350,7 @@ export function keepClear(patched: Uint8ClampedArray, source: Uint8ClampedArray,
   }
 }
 
+export const MARKS_NOTE = "They are notes, not part of the picture: leave them out.";
 const KEEP = "Keep everything else in the picture exactly the same.";
 
 export function describePrompt(text: string, marks: { drawn: boolean; pins: readonly Pin[] }): string {
@@ -355,7 +364,7 @@ export function describePrompt(text: string, marks: { drawn: boolean; pins: read
     marks.drawn && "The hand-drawn marks show where to make the change.",
     notes.length > 0 && "Each numbered pin points at the spot its note is about.",
   ].filter(Boolean);
-  return `${asked.join("\n")}\n\n${shown.join(" ")} They are notes, not part of the picture: leave them out. ${KEEP}`;
+  return `${asked.join("\n")}\n\n${shown.join(" ")} ${MARKS_NOTE} ${KEEP}`;
 }
 
 export const ERASE_COLOR = "#ff2020";

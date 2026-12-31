@@ -89,6 +89,13 @@ pub fn encode_secret_env(secret: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(secret)
 }
 
+pub fn decode_secret(encoded: &str) -> Option<Vec<u8>> {
+    URL_SAFE_NO_PAD
+        .decode(encoded)
+        .ok()
+        .filter(|secret| secret.len() >= MIN_LEASE_SECRET_BYTES)
+}
+
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

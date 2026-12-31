@@ -15,7 +15,7 @@ type Scope = Record<string, any>;
 const PATH = "features/video/video-page.tsx";
 const PAGE = readSrc(PATH);
 const WANTED = [
-  "holdForLoad", "releaseLoad", "revertPick", "dropResidentState", "abandonPick", "releaseHiddenPick", "beginPick", "runStagedLoad", "planLoad", "loadOrStage",
+  "holdForLoad", "releaseLoad", "returnToCloud", "revertPick", "dropResidentState", "abandonPick", "releaseHiddenPick", "beginPick", "runStagedLoad", "planLoad", "loadOrStage",
   "loadGgufRepoPick", "handleReapply", "switchingModel", "runHeld",
 ];
 
@@ -36,7 +36,7 @@ function openPage(over: Scope = {}) {
   const state: Scope = {
     steps: 20, guidance: 5, quant: null, familyOverride: "auto", pickOnTrial: false, pendingLoad: null, busy: null, hosted: null,
     recoveringVideo: false, addingRuns: false, readyToGenerate: true, status: { loaded: true }, loraSelection: [],
-    quantRevert: { current: null }, stagedQuantRevert: { current: null }, pendingStagedLoad: { current: null },
+    cloudBeforePick: { current: "" }, quantRevert: { current: null }, stagedQuantRevert: { current: null }, pendingStagedLoad: { current: null },
     stagedLoadDeferred: { current: false }, pendingConsent: { current: null }, pendingStart: { current: null }, pickSeq: { current: 0 },
     pickRecipeSuperseded: { current: null }, restoredClip: { current: null }, resolutionIntentRef: { current: [832, 480] },
     modelSeeded: { current: true }, familySeeded: { current: true }, isMounted: { current: true },
@@ -138,7 +138,7 @@ function openDownloads(over: Scope = {}) {
     SWITCHING_MODELS: "Switching models", gpuSelectionKey: () => "auto", videoLoraRefusal: () => null, pinnedPipelinePath() {},
     diffusionStagingEntries: (entries: unknown[]) => entries, stagedDownloadRepoId: () => "repo", stage() {},
     getVideoDownloadPlan: async () => PLAN, requestConsent: async () => ({}), readAllowOversizedLoad: () => false,
-    needsOnlyAssets: () => true, h3TaskOfFile() {}, agreedOffer: { current: null }, askedModelName: (repoId: string) => repoId,
+    needsOnlyAssets: () => true, h3TaskOfFile() {}, refusalOf: () => null, offersInstead: async () => null, offersOf: async () => null, agreedOffer: { current: null }, askedModelName: (repoId: string) => repoId,
     ...over,
   });
   page.state.handleLoadRef = { current: async (repoId: string) => {

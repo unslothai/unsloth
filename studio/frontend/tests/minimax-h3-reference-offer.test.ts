@@ -77,7 +77,7 @@ test("a repository without a file for the task offers none", async () => {
 test("the Video page asks for the offers of the chosen mode, or of the mode of the chosen file", () => {
   const page = readSrc("features/video/video-page.tsx");
   assert.match(page, /const h3Task = opts\.h3Task \?\? h3TaskOfFile\(opts\.filename\);/);
-  const asked = page.slice(page.indexOf("await offersOf("), page.indexOf("await requestConsent({"));
+  const asked = page.slice(page.indexOf("const buildsOf = "), page.indexOf("await requestConsent({"));
   assert.match(asked, /const target = \{ kind: offer\.loadKind, filename: offer\.filename, h3Task \};/);
   assert.match(asked, /\},\s+h3Task,\s+\);/);
   assert.equal(presentation.h3TaskOfFile("x/minimax_h3_ref2va_pruned-Q4_K.gguf"), "ref2va");

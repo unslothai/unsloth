@@ -46,12 +46,19 @@ from core.inference.cloud_compaction import (
     names_compacted_block,
     stream_with_overflow_retry,
 )
+from core.inference.custom_engines import (
+    CustomEngine,
+    CustomEngineReader,
+    set_keep,
+    set_path,
+)
 from core.inference.http_stream import aiter_sse_lines
 from core.inference.provider_model_capabilities import provider_model_capabilities
-from core.inference.providers import is_server_builtin_call
+from core.inference.providers import is_deepseek_api, is_server_builtin_call
 from core.inference import usage_cap
 from utils.current_date_prompt_settings import date_as_own_turns, leading_date_turn
 from core.inference.steady_http import SteadyAsyncClient, transport_error_text
+from utils.reasoning_levels import closest_effort
 from utils.first_token_timeout import (
     finish_first_token_wait,
     socket_timeout,
@@ -63,6 +70,7 @@ from core.inference.openai_realtime_speech import (
     uses_openai_realtime_speech,
 )
 from models.providers import (
+    custom_effort_levels,
     normalize_provider_extra_headers,
     normalize_provider_reasoning_config,
     render_provider_extra_headers,
@@ -148,6 +156,9 @@ _thought_pauses: dict[tuple[str, str, str], tuple[float, float]] = {}
 _THOUGHT_WORDS = 250
 _served_engines: dict[
     tuple[str, str, str], tuple[float, Optional[str], Optional[str], Optional[str]]
+] = {}
+_custom_controls: dict[
+    tuple[str, str, str], tuple[float, Optional[CustomEngine], Optional[dict[str, Any]]]
 ] = {}
 _served_versions: dict[tuple[str, str], tuple[float, bool]] = {}
 _served_vision: dict[tuple[str, str, str, str], tuple[float, Optional[bool]]] = {}
@@ -1093,7 +1104,9 @@ def _resident_model_ids(models: list[dict[str, Any]]) -> list[str]:
     for model in models:
         status = model.get("status")
         value = status.get("value") if isinstance(status, dict) else None
-        if model.get("id") and (value == "loaded" or (value is None and len(models) == 1)):
+        if model.get("id") and (
+            value in ("loaded", "sleeping") or (value is None and len(models) == 1)
+        ):
             ids.append(model["id"])
     return ids
 
@@ -1219,6 +1232,30 @@ def _vllm_reasoning_turns(messages: list[dict[str, Any]]) -> list[dict[str, Any]
             message = {**message, "reasoning": thought}
         out.append(message)
     return out
+
+
+def _tagged_thoughts(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    out = []
+    for message in messages:
+        thought = message.get("reasoning_content")
+        text = message.get("content") or ""
+        if message.get("role") == "assistant" and thought and isinstance(text, str):
+            message = {k: v for k, v in message.items() if k != "reasoning_content"}
+            message["content"] = f"<think>\n{thought}\n</think>\n\n{text}"
+        out.append(message)
+    return out
+
+
+def _deepseek_tool_turns(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """DeepSeek 400s on a replayed tool call with no reasoning_content; an empty string is accepted."""
+    return [
+        {**message, "reasoning_content": ""}
+        if message.get("role") == "assistant"
+        and message.get("tool_calls")
+        and not message.get("reasoning_content")
+        else message
+        for message in messages
+    ]
 
 
 def _apply_deepseek_reasoning_controls(
@@ -1967,14 +2004,21 @@ def custom_reasoning_fields(
     if not config or not config["enabled"]:
         return {}
     off = enable_thinking is False or reasoning_effort == "none"
+    own = custom_effort_levels(config)
     # Explicit off must still reach the server when a previous model left a wider effort level.
     if (
         not off
+        and not own
         and reasoning_effort is not None
         and reasoning_effort not in {"low", "medium", "high", *published_efforts}
     ):
         return {}
     effort = "none" if off else (reasoning_effort or "medium")
+    if own and not off:
+        effort = own[closest_effort(effort, own)]
+    elif published_efforts and not off:
+        # llama.cpp answers 400 to a level its template refuses, so snap to one it lists.
+        effort = closest_effort(effort, published_efforts)
     style = config["style"]
     if style == "reasoning_effort":
         return {"reasoning_effort": effort}
@@ -2273,6 +2317,8 @@ class ExternalProviderClient:
         self._listed_efforts: dict[str, list[str]] = {}
         self._asking_ahead = False
         self._sent_ahead: dict[str, asyncio.Task] = {}
+        self._listed_models: Optional[list[dict[str, Any]]] = None
+        self._read_props: tuple[str, Any] = ("", None)
         self._answers_ahead: list[asyncio.Future] = []
         self._refused_ahead: set[str] = set()
         self._timeout = httpx.Timeout(timeout, connect = 10.0)
@@ -2623,13 +2669,17 @@ class ExternalProviderClient:
             and (self.provider_type in CONTINUATION_FLAG_PROVIDERS or self._served_as)
             else {}
         )
+        if served_kind == "vllm":
+            messages = _vllm_reasoning_turns(messages)
+        elif is_deepseek_api(self.provider_type, self.base_url):
+            messages = _deepseek_tool_turns(messages)
         provider_info = self._info()
         max_temperature = provider_info.get("max_temperature")
         if max_temperature is not None and temperature is not None:
             temperature = min(temperature, max_temperature)
         body: dict[str, Any] = {
             "model": model,
-            "messages": _vllm_reasoning_turns(messages) if served_kind == "vllm" else messages,
+            "messages": messages,
             "stream": stream,
             "presence_penalty": presence_penalty,
             **_continue_body,
@@ -2676,6 +2726,7 @@ class ExternalProviderClient:
         for field in provider_info.get("body_omit", ()):
             body.pop(field, None)
 
+        replays_thoughts = preserve_thinking
         if self.earlier_thoughts_left:
             preserve_thinking = False
         if preserve_thinking is not None and (
@@ -2683,6 +2734,16 @@ class ExternalProviderClient:
             or ((self._engine is not None or self._served_as) and self.reasoning_config is None)
         ):
             body["chat_template_kwargs"] = {"preserve_thinking": preserve_thinking}
+        elif preserve_thinking is not None and self.provider_type == "custom":
+            engine = await self.custom_engine(model)
+            if engine is not None:
+                set_keep(body, engine, preserve_thinking)
+            # Once the earlier thoughts are dropped, this turn's tool rounds still carry theirs.
+            if replays_thoughts:
+                tagged = engine is not None and engine.tagged_thoughts
+                body["messages"] = (_tagged_thoughts if tagged else _vllm_reasoning_turns)(
+                    body["messages"]
+                )
 
         # Kimi thinking is a top-level body field; `keep: all` preserves every chunk for the UI panel.
         if _is_kimi_k3(self.provider_type, model):
@@ -2729,14 +2790,32 @@ class ExternalProviderClient:
         elif self.provider_type == "lemonade":
             _apply_fastflowlm_reasoning_controls(body, enable_thinking, reasoning_effort)
         elif self.provider_type == "custom":
-            body.update(
-                custom_reasoning_fields(
-                    self.reasoning_config,
-                    enable_thinking,
-                    reasoning_effort,
-                    await self._published_wider_efforts(model, enable_thinking, reasoning_effort),
+            offered = await self._efforts_to_send(model, enable_thinking, reasoning_effort)
+            # Ollama answers 400 to a level for a model without thinking.
+            fields = (
+                {}
+                if offered is None
+                else custom_reasoning_fields(
+                    self.reasoning_config, enable_thinking, reasoning_effort, offered
                 )
             )
+            controls = fields.pop("chat_template_kwargs", None)
+            body.update(fields)
+            if controls:
+                body.setdefault("chat_template_kwargs", {}).update(controls)
+            if fields.get("reasoning_effort"):
+                off = fields["reasoning_effort"] == "none"
+                engine, reasoning = await self._custom_model_controls(model)
+                only_switch = bool(reasoning) and not reasoning.get("supported_efforts")
+                on_anyway = only_switch and reasoning.get("default_effort") != "none"
+                if engine is not None and engine.id == "ollama" and on_anyway and not off:
+                    # Releases before 0.17 refuse a level for these models.
+                    del body["reasoning_effort"]
+                if engine is not None and engine.switch:
+                    set_path(body, engine.switch, not off)
+                    takes_none = only_switch or (reasoning or {}).get("off_is_effort")
+                    if off and engine.misreads_none and not takes_none:
+                        del body["reasoning_effort"]
 
         # Models in _OPENROUTER_MANDATORY_REASONING_MODELS return 400 on an explicit off.
         if self.provider_type == "openrouter":
@@ -8252,7 +8331,13 @@ class ExternalProviderClient:
         # served_context_window bounds every read below, so the second ones set no limit of their own.
         if self.provider_type == "ollama":
             return await self._read_ollama_loaded_window(model)
-        _, entries = await self._models_payload(_SERVED_WINDOW_TIMEOUT_S)
+        try:
+            _, entries = await self._models_payload(_SERVED_WINDOW_TIMEOUT_S)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code < 500:
+                self._listed_models = []
+            raise
+        self._listed_models = entries
         if self.provider_type == "unsloth_studio":
             return remote_unsloth_running_window(entries, model)
         by_id = {e["id"]: e for e in entries if isinstance(e.get("id"), str)}
@@ -8555,19 +8640,22 @@ class ExternalProviderClient:
             cached = _served_owners.get(key)
         return cached[1] if cached is not None and cached[0] > time.monotonic() else None
 
-    async def _published_wider_efforts(
+    async def _efforts_to_send(
         self, model: str, enable_thinking: Optional[bool], reasoning_effort: Optional[str]
-    ) -> list[str]:
+    ) -> Optional[list[str]]:
+        """Levels to fit the request to; empty when it needs none, None if the model cannot think."""
         config = self.reasoning_config
         if (
             not config
             or not config["enabled"]
             or config["style"] not in ("reasoning_effort", "reasoning")
+            or config.get("effort_levels")
             or enable_thinking is False
-            or reasoning_effort not in ("minimal", "xhigh", "max")
+            or reasoning_effort == "none"
         ):
             return []
-        return await self.published_efforts(model)
+        _, reasoning = await self._custom_model_controls(model)
+        return None if reasoning is None else reasoning.get("supported_efforts") or []
 
     async def published_efforts(self, model: str) -> list[str]:
         # One answer per client, even a failed read: the dated system prompt states the effort the body sends.
@@ -8593,6 +8681,45 @@ class ExternalProviderClient:
             del _published_efforts[stale]
         _published_efforts[key] = (now + _SERVED_WINDOW_TTL_S, efforts)
         return efforts
+
+    async def _custom_model_controls(
+        self, model: str
+    ) -> tuple[Optional[CustomEngine], Optional[dict[str, Any]]]:
+        now = time.monotonic()
+        key = (self.base_url, self._credential_digest(), model)
+        cached = _custom_controls.get(key)
+        if cached is not None and cached[0] > now:
+            return cached[1:]
+
+        reader = CustomEngineReader(self)
+
+        async def read():
+            entries, self._listed_models = self._listed_models, None
+            if entries is None:
+                _, entries = await self._models_payload(_SERVED_WINDOW_TIMEOUT_S)
+            return await reader.capabilities(entries, model)
+
+        try:
+            engine, records = await asyncio.wait_for(read(), _SERVED_WINDOW_TIMEOUT_S)
+        except (httpx.HTTPError, ValueError, TypeError, asyncio.TimeoutError) as exc:
+            logger.info("No controls from a Custom connection: %s", type(exc).__name__)
+            starting = isinstance(exc, httpx.NetworkError) or (
+                isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code >= 500
+            )
+            if starting:
+                return None, {}
+            # Kept like an answer, or every turn would ask again.
+            engine, records = reader.recognised, reader.listed
+        reasoning = records[0]["reasoning"] if records else {}
+        if reader.unready:
+            return engine, reasoning
+        for stale in [k for k, (expiry, *_) in _custom_controls.items() if expiry <= now]:
+            del _custom_controls[stale]
+        _custom_controls[key] = (now + _SERVED_WINDOW_TTL_S, engine, reasoning)
+        return engine, reasoning
+
+    async def custom_engine(self, model: str) -> Optional[CustomEngine]:
+        return (await self._custom_model_controls(model))[0]
 
     @property
     def supports_mcp_match_exchange(self) -> bool:
@@ -8655,6 +8782,7 @@ class ExternalProviderClient:
             lambda path: bodies.get(path) if isinstance(bodies.get(path), dict) else None
         )
         props = bodies.get("/props")
+        self._read_props = (model, props)
         template = props.get("chat_template") if isinstance(props, dict) else None
         template = template if isinstance(template, str) and template.strip() else None
         served_as = None if engine is not None else _served_as_kind(props, owner)

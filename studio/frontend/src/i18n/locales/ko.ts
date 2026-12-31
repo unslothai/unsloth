@@ -3064,9 +3064,6 @@ export const ko = {
           "이미지와 동영상의 유휴 시 자동 해제까지의 시간(초)",
         mediaIdlePaused:
           "‘모델을 GPU 메모리에 유지’가 켜져 있는 동안 일시 중지됩니다.",
-        idleNeedsEnable: "먼저 ‘요청에 따라 모델 전환’을 켜세요.",
-        idleActiveViaEnv:
-          "유휴 시 자동 해제가 UNSLOTH_MODEL_IDLE_TTL 환경 변수를 통해 활성화되어 있습니다.",
         loadError: "모델 자동 전환 설정을 불러오지 못했습니다.",
         saveError: "모델 자동 전환 설정을 저장하지 못했습니다.",
         idleError: "모델을 로드 상태로 유지하려면 0을, 그렇지 않으면 60초 이상을 입력하세요.",
@@ -3372,17 +3369,17 @@ export const ko = {
         descriptionCpu:
           "가벼운 설치(GGUF). 지원되는 GPU가 없어 전체 설치에는 CPU 학습이 추가됩니다.",
         action: "전체 설치로 업그레이드",
+        enableFast: "빠른 생성 켜기",
         confirmTitle: "PyTorch를 설치해야 합니다",
-        confirmDescription:
-          "학습, 내보내기, 동영상, 빠른 이미지 생성에는 PyTorch가 필요하며, PyTorch에는 디스크 공간 5 GB가 필요합니다.",
+        confirmDescription: "4배 빠른 동영상 및 이미지 생성, 학습, 내보내기에는 PyTorch가 필요하며, PyTorch에는 디스크 공간 5 GB가 필요합니다.",
         confirmDescriptionCpu:
           "이 컴퓨터의 CPU로 학습하려면 PyTorch가 필요하며, PyTorch에는 디스크 공간 5 GB가 필요합니다. 그래픽 카드보다 훨씬 느립니다.",
         runCommand: "Unsloth를 종료한 다음 설치된 컴퓨터에서 다음 명령을 실행하세요:",
         modelTitle: "이 모델에는 PyTorch가 필요합니다",
-        modelDescription: "PyTorch는 디스크 공간 5 GB를 사용합니다. GGUF 버전은 PyTorch 없이 작동합니다.",
-        modelDescriptionNoGguf: "PyTorch는 디스크 공간 5 GB를 사용합니다. 이 모델에는 GGUF 버전이 없습니다.",
+        modelDescription: "4배 빠른 동영상 및 이미지 생성, 학습, 내보내기에는 PyTorch가 필요하며, PyTorch에는 디스크 공간 5 GB가 필요합니다. GGUF 버전은 PyTorch 없이 작동합니다.",
+        modelDescriptionNoGguf: "4배 빠른 동영상 및 이미지 생성, 학습, 내보내기에는 PyTorch가 필요하며, PyTorch에는 디스크 공간 5 GB가 필요합니다. 이 모델에는 GGUF 버전이 없습니다.",
         useGguf: "GGUF 사용",
-        installPyTorch: "PyTorch 설치",
+        install: "설치",
         keywords:
           "full install upgrade 설치 유형 전체 설치 업그레이드 채팅 전용 chat only gguf add training 학습 훈련 train fine-tune pytorch torch 내보내기 동영상 이미지 생성 safetensors",
       },
@@ -4014,7 +4011,7 @@ export const ko = {
         title: "모델 로딩",
         keepResident: "모델을 GPU 메모리에 유지",
         keepResidentDescription: "프롬프트 사이에도 VRAM에 상주합니다.",
-        keepResidentHint: "모델이 로드되어 있는 동안 가중치를 시스템 RAM으로 되돌리지 않습니다. 유휴 시 자동 언로드를 끄고, 가중치가 실제로 호스트 RAM에 있는 경우(통합 메모리 또는 부분 GPU 오프로드)에는 --mlock도 전달하여 운영체제가 가중치를 페이지 아웃했다가 다음 프롬프트에서 다시 업로드하지 않도록 합니다.",
+        keepResidentHint: "모델이 로드되어 있는 동안 가중치를 시스템 RAM으로 되돌리지 않습니다. 유휴 시 자동 언로드를 끄고, 가중치가 실제로 호스트 RAM에 있는 경우(통합 메모리 또는 부분 GPU 오프로드)에는 --mlock도 전달하여 운영체제가 가중치를 페이지 아웃했다가 다음 프롬프트에서 다시 업로드하지 않도록 합니다. 단, PC가 절전 모드로 들어가면 Windows가 모델을 RAM으로 옮길 수 있습니다.",
         noRamReserve: "모델을 위해 시스템 RAM을 예약하지 않음",
         noRamReserveDescription: "모델 가중치가 차지하는 RAM을 줄입니다.",
         noRamReserveHint: "모델이 GPU에 완전히 오프로드된 경우 지원되는 Windows 빌드에서 메모리 매핑 로딩을 건너뛰어 파일 페이지가 상주하지 않도록 합니다. 그렇지 않으면 메모리 매핑 로딩을 유지합니다. 필요한 CPU 버퍼는 여전히 RAM을 사용할 수 있습니다. --no-mmap과 --mlock을 제거합니다.",
@@ -6732,6 +6729,7 @@ export const ko = {
       descriptionPlaceholder: "{{char}}은(는) 은퇴한 등대지기로...",
       greetings: "인사말",
       greetingsHint: "새 채팅이 시작되는 방식입니다.",
+      greetingsOpenWith: "새 채팅은 ‘{greeting}’ 인사말로 시작됩니다. 아래 화살표로 다른 인사말로 바꿀 수 있습니다.",
       mainGreeting: "기본",
       alternateGreeting: "대안 {number}",
       addGreeting: "인사말 추가",
@@ -7552,6 +7550,7 @@ export const ko = {
       chatFilesWaiting: "{count}개는 이를 읽을 수 있는 모델이 로드되면 첨부됩니다.",
       openFilesFailed: "파일을 열지 못했습니다",
       editImageFailed: "편집할 이미지를 열 수 없습니다",
+      notChatModel: "{name}은(는) 채팅 모델이 아닙니다",
       speechModel: "{name}은(는) 음성 모델입니다",
       speechModelDescription: "오디오 페이지의 모델 메뉴에서 선택하세요.",
       noMediaLink: "서버가 이 파일을 재생할 링크를 반환하지 않았습니다.",

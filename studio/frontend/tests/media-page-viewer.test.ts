@@ -42,5 +42,5 @@ test("the Images preview is a button named for its prompt", () => {
 test("each uploaded picture opens under its own key, so another one's edits are not listed with it", () => {
   const page = readSrc("features/images/images-page.tsx");
   assert.match(page, /key: `images-stage:\$\{paintRound\}`/);
-  assert.ok(slice(page, "const handleInitChange = useCallback(", "\n  }, []);").includes("setPaintRound((n) => n + 1)"));
+  assert.ok(slice(page, "const showInit = useCallback(", "\n  }, []);").includes("setPaintRound((n) => n + 1)"));
 });

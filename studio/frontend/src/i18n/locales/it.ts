@@ -2844,7 +2844,7 @@ export const it = {
           "Scarica un GGUF indicato in una richiesta API se non è ancora presente. Chiunque abbia una chiave API potrà così consumare spazio su disco e banda.",
         idleUnload: "Scaricamento automatico dalla memoria per inattività",
         idleUnloadDescription:
-          "Libera la VRAM dopo il numero indicato di secondi di inattività. 0 mantiene il modello in memoria; il minimo è 60.",
+          "Libera la VRAM dopo il numero indicato di secondi di inattività. Il messaggio successivo ricarica il modello. 0 mantiene il modello in memoria; il minimo è 60.",
         idleSecondsAriaLabel:
           "Secondi di inattività prima dello scaricamento automatico",
         mediaEnable: "Cambia modello di immagini e video in base alla richiesta",
@@ -2858,9 +2858,6 @@ export const it = {
           "Secondi di inattività prima dello scaricamento automatico di immagini e video",
         mediaIdlePaused:
           "In pausa finché «Mantieni il modello nella memoria della GPU» è attivo.",
-        idleNeedsEnable:
-          "Attiva prima «Cambia modello in base alla richiesta».",
-        idleActiveViaEnv: "Attivo tramite UNSLOTH_MODEL_IDLE_TTL.",
         loadError:
           "Caricamento delle impostazioni di cambio automatico del modello non riuscito.",
         saveError:
@@ -3202,19 +3199,20 @@ export const it = {
         descriptionCpu:
           "Installazione leggera (GGUF). Non è stata trovata una GPU supportata, quindi l'installazione completa aggiunge l'addestramento sulla CPU.",
         action: "Passa all'installazione completa",
+        enableFast: "Attiva generazione rapida",
         confirmTitle: "PyTorch deve essere installato",
         confirmDescription:
-          "Addestramento, esportazione, video e generazione rapida di immagini richiedono PyTorch, che occupa 5 GB di spazio su disco.",
+          "Generazione di video e immagini 4 volte più veloce, addestramento ed esportazione richiedono PyTorch, che occupa 5 GB di spazio su disco.",
         confirmDescriptionCpu:
           "L’addestramento sulla CPU di questo computer richiede PyTorch, che occupa 5 GB di spazio su disco. È molto più lento che su una scheda grafica.",
         runCommand: "Chiudi Unsloth, poi esegui questo comando sul computer in cui è installato:",
         modelTitle: "Questo modello richiede PyTorch",
         modelDescription:
-          "PyTorch occupa 5 GB di spazio su disco. La versione GGUF funziona senza.",
+          "Generazione di video e immagini 4 volte più veloce, addestramento ed esportazione richiedono PyTorch, che occupa 5 GB di spazio su disco. La versione GGUF funziona senza.",
         modelDescriptionNoGguf:
-          "PyTorch occupa 5 GB di spazio su disco. Questo modello non ha una versione GGUF.",
+          "Generazione di video e immagini 4 volte più veloce, addestramento ed esportazione richiedono PyTorch, che occupa 5 GB di spazio su disco. Questo modello non ha una versione GGUF.",
         useGguf: "Usa GGUF",
-        installPyTorch: "Installa PyTorch",
+        install: "Installa",
         keywords:
           "full install upgrade tipo di installazione installazione completa aggiorna solo chat chat only gguf add training addestramento addestrare train fine-tune pytorch torch esportazione video generazione di immagini safetensors",
       },
@@ -3834,7 +3832,7 @@ export const it = {
         title: "Caricamento del modello",
         keepResident: "Mantieni il modello nella memoria della GPU",
         keepResidentDescription: "Resta nella VRAM tra un prompt e l'altro.",
-        keepResidentHint: "Non restituisce i pesi alla RAM di sistema finché il modello resta caricato. Disattiva lo scaricamento automatico in inattività e, quando i pesi risiedono davvero nella RAM host (memoria unificata o offload parziale sulla GPU), passa anche --mlock, così il sistema operativo non li pagina per ricaricarli al prompt successivo.",
+        keepResidentHint: "Non restituisce i pesi alla RAM di sistema finché il modello resta caricato. Disattiva lo scaricamento automatico in inattività e, quando i pesi risiedono davvero nella RAM host (memoria unificata o offload parziale sulla GPU), passa anche --mlock, così il sistema operativo non li pagina per ricaricarli al prompt successivo. Windows può comunque spostare il modello nella RAM quando il PC entra in sospensione.",
         noRamReserve: "Non riservare RAM di sistema per il modello",
         noRamReserveDescription: "Riduce la RAM occupata dai pesi del modello.",
         noRamReserveHint: "Salta il caricamento mappato in memoria sulle build Windows supportate quando il modello è interamente scaricato sulla GPU, così le sue pagine non restano residenti. Altrimenti mantiene il caricamento mappato in memoria. I buffer CPU necessari possono comunque occupare RAM. Rimuove --no-mmap e --mlock.",
@@ -6845,6 +6843,7 @@ export const it = {
       descriptionPlaceholder: "{{char}} è un guardiano del faro in pensione che...",
       greetings: "Saluti",
       greetingsHint: "Come si apre una nuova chat.",
+      greetingsOpenWith: "Le nuove chat si aprono con “{greeting}”. Le frecce sotto passano agli altri.",
       mainGreeting: "Principale",
       alternateGreeting: "Alt. {number}",
       addGreeting: "Aggiungi un saluto",
@@ -7665,6 +7664,7 @@ export const it = {
       chatFilesWaiting: "{count} verranno allegati appena sarà caricato un modello in grado di leggerli.",
       openFilesFailed: "Impossibile aprire i file",
       editImageFailed: "Impossibile aprire l'immagine per la modifica",
+      notChatModel: "{name} non è un modello di chat",
       speechModel: "{name} è un modello vocale",
       speechModelDescription: "Sceglilo dal menu dei modelli nella pagina Audio.",
       noMediaLink: "Il server non ha restituito alcun link per riprodurre questo file.",

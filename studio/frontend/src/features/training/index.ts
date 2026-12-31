@@ -50,6 +50,7 @@ export { useMaxStepsEpochsToggle } from "./hooks/use-max-steps-epochs-toggle";
 export { useDrafterCapability } from "./hooks/use-drafter-capability";
 export { drafterEligible } from "./lib/drafter-config";
 export { shownWarmupSteps } from "./lib/embedding-warmup";
+export { evalStepsForField, evalStepsFromField } from "./lib/eval-steps-field";
 export { HfDatasetSubsetSplitSelectors } from "./components/hf-dataset-subset-split-selectors";
 export { useDatasetPreviewDialogStore } from "./stores/dataset-preview-dialog-store";
 export {
@@ -96,6 +97,7 @@ export type {
   TrainingRunDeleteResponse,
 } from "./types/history";
 export {
+  listNewestTrainingRuns,
   listTrainingRuns,
   getTrainingRun,
   deleteTrainingRun,
