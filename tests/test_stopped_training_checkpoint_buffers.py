@@ -10,6 +10,7 @@ import functools
 import os
 import re
 import sys
+import traceback
 import types
 import weakref
 
@@ -160,10 +161,7 @@ def _stopped_step(
 
 
 def _depth(error):
-    traceback, depth = error.__traceback__, 0
-    while traceback is not None:
-        traceback, depth = traceback.tb_next, depth + 1
-    return depth
+    return len(list(traceback.walk_tb(error.__traceback__)))
 
 
 @pytest.mark.parametrize(
@@ -208,3 +206,47 @@ def test_the_next_run_frees_what_the_last_error_holds(monkeypatch, name):
     assert all(ref() is not None for ref in seen)
     _utils._unsloth_reset_stray_compile_cache(types.SimpleNamespace(model = types.SimpleNamespace()))
     assert all(ref() is None for ref in seen) and getattr(sys, name) is error and _depth(error) == 3
+
+
+class _Stops(torch.nn.Module):
+    def forward(self, hidden):
+        raise KeyboardInterrupt
+
+
+@pytest.mark.parametrize("hooked", [False, True])
+@pytest.mark.parametrize("shown", [False, True])
+def test_the_graph_before_the_stopped_module_goes(hooked, shown):
+    """A hook puts the module's inputs in a closure, and a notebook reads every frame's variables to show the error."""
+    module, seen = _Stops(), []
+    if hooked:
+        module.register_forward_pre_hook(lambda module, args: None)
+
+    def run():
+        hidden = torch.ones(4, requires_grad = True) * 2
+        seen.append(weakref.ref(hidden))
+        module(hidden)
+
+    with pytest.raises(KeyboardInterrupt) as caught:
+        run()
+    error = caught.value
+    if shown:
+        for frame, _ in traceback.walk_tb(error.__traceback__):
+            frame.f_locals
+    assert seen[0]() is not None
+    _release_traceback_locals(error)
+    assert seen[0]() is None
+
+
+def test_a_closure_of_the_user_still_works():
+    kept = torch.ones(4, requires_grad = True) * 2
+
+    def reward():
+        if kept.sum() > 0:
+            raise KeyboardInterrupt
+        return kept
+
+    with pytest.raises(KeyboardInterrupt) as caught:
+        reward()
+    _release_traceback_locals(caught.value)
+    with pytest.raises(KeyboardInterrupt):
+        reward()

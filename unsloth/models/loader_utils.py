@@ -8506,9 +8506,28 @@ def _release_traceback_locals(error):
     seen = set()
     while error is not None and id(error) not in seen:
         seen.add(id(error))
-        # The frame we are running in cannot be cleared; clear_frames skips it for us.
-        _traceback.clear_frames(error.__traceback__)
+        for frame, _ in _traceback.walk_tb(error.__traceback__):
+            try:
+                frame.clear()
+            except RuntimeError:
+                continue  # still running, like the frame we are in
+            _release_what_clear_leaves(frame)
         error = error.__cause__ or error.__context__
+
+
+def _release_what_clear_leaves(frame):
+    """frame.clear() keeps closure variables, and torch runs a module with hooks in a closure over its inputs, which hold
+    the whole graph before them. Up to Python 3.12 it also keeps the copy a notebook's error display made of the locals."""
+    frame.f_locals  # reading it again replaces that copy
+    for function in gc.get_referents(frame):
+        # Only this one: torch makes it anew for every call. A closure of the user may be called again.
+        if getattr(function, "__qualname__", None) != "Module._call_impl.<locals>.inner":
+            continue
+        for cell in function.__closure__ or ():
+            try:
+                del cell.cell_contents
+            except ValueError:
+                pass  # empty
 
 
 def _note_offline_retry(error, retry_error):
