@@ -345,11 +345,12 @@ test("pptx: reading a long deck or a crowded slide lets the page run in between"
 });
 
 test("pptx: closing a file stops its read", async () => {
+  // Loaded first: the read would go on, and could end, while the test waits for this.
+  const { extractOfficeAttachmentText } = await import("../src/features/chat/attachment-content.ts");
   await withSlowClock(async () => {
     const closed = new AbortController();
     const deck = deckOf(40, 1);
     const read = readPptx(deck, { signal: closed.signal });
-    const { extractOfficeAttachmentText } = await import("../src/features/chat/attachment-content.ts");
     const text = extractOfficeAttachmentText(new File([deck as Uint8Array<ArrayBuffer>], "deck.pptx"), "PPTX", closed.signal);
     closed.abort();
     await assert.rejects(async () => read, { name: "AbortError" });

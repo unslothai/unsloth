@@ -42,6 +42,7 @@ __all__ = [
     "ep_sync_expert_grads",
 ]
 
+_EP_WHOLE = "_unsloth_ep_all_experts"
 _EP = "_unsloth_ep"  # on each expert parameter: its gather layout; on the model: the mesh
 _EP_ENV = "UNSLOTH_EP_SIZE"
 _EP_REP = "_unsloth_ep_replicas"  # on the model: the replica mesh (ep < world), or None
@@ -1085,6 +1086,9 @@ def _ep_experts_forward(shard, prior):
     tpn = _tpn()
 
     def forward(*args, **kwargs):
+        if shard.block.__dict__.get(_EP_WHOLE):
+            shard.calls += 1
+            return prior(*args, **kwargs)
         call = tpn._expert_call_args(args, kwargs)
         if call is None:
             raise RuntimeError(
@@ -1655,7 +1659,11 @@ def _replicas(model):
 def _gpt_oss_block_forward(block):
     """Always router -> experts: zoo's 1-token eval decode reads the stacks, which hold only this rank's experts."""
 
+    whole = block.forward
+
     def forward(hidden_states):
+        if block.__dict__.get(_EP_WHOLE):
+            return whole(hidden_states)
         batch_size, sequence_length, hidden_dim = hidden_states.shape
         flat = hidden_states.reshape(-1, hidden_dim)
         router_out = block.router(flat)
@@ -1689,7 +1697,9 @@ def _guard_bypass(block, shard):
         module.__dict__["_unsloth_ep_calls"] = shard.calls
 
     def post(module, args, output):
-        if shard.calls == module.__dict__.get("_unsloth_ep_calls"):
+        if not module.__dict__.get(_EP_WHOLE) and shard.calls == module.__dict__.get(
+            "_unsloth_ep_calls"
+        ):
             raise RuntimeError(_bypass_message(module, shard))
 
     inner = block.forward
@@ -1710,13 +1720,13 @@ def _guard_bypass(block, shard):
 
 
 def _sync_generate(level):
-    """Every experts call is collective, so finished ranks must keep running forwards until all are done."""
+    """With split experts every experts call is collective: finished ranks keep running forwards until all are done."""
     prior = level.generate
 
     @functools.wraps(prior)
     def generate(*args, **kwargs):
-        kwargs.setdefault("synced_gpus", True)
-        return prior(*args, **kwargs)
+        from . import ep_rollout
+        return ep_rollout.generate(level, prior, args, kwargs)
 
     generate._unsloth_ep_generate = True
     level.generate = generate

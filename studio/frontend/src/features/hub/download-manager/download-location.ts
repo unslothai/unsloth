@@ -2,22 +2,12 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { isAccountOwner } from "@/features/auth";
+import { DOWNLOAD_DIR_STORAGE_KEY, getDownloadDir } from "@/lib/download-folder";
 import { useEffect, useState } from "react";
 
-export const DOWNLOAD_DIR_STORAGE_KEY = "unsloth.studio.downloadDir";
-const CHANGE_EVENT = "unsloth:download-dir-change";
+export { DOWNLOAD_DIR_STORAGE_KEY, getDownloadDir };
 
-export function getDownloadDir(): string | null {
-  if (typeof window === "undefined") {
-    return null;
-  }
-  try {
-    const raw = window.localStorage.getItem(DOWNLOAD_DIR_STORAGE_KEY);
-    return raw?.trim() ? raw : null;
-  } catch {
-    return null;
-  }
-}
+const CHANGE_EVENT = "unsloth:download-dir-change";
 
 /** This browser may still hold an owner's folder under another account. */
 export function downloadDirForRequest(

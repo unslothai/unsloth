@@ -105,7 +105,7 @@ import {
 import { InfoHint } from "@/components/ui/info-hint";
 // eslint-disable-next-line no-restricted-imports -- leaf import; the UI barrels would cycle.
 import { VramBudgetControl } from "@/features/settings/components/vram-budget-control";
-import { NATIVE_GPU_HINT, takesVramBudget, useDiffusionGpuChoices, useGpuDevices } from "@/hooks/use-gpu-info";
+import { NATIVE_IMAGE_GPU_HINT, takesVramBudget, useDiffusionGpuChoices, useGpuDevices } from "@/hooks/use-gpu-info";
 import { useMediaLoadCards } from "@/hooks/use-media-load-cards";
 import { usePersistedChoice } from "@/hooks/use-persisted-choice";
 import { ModelSelector } from "@/features/model-picker/components/model-selector";
@@ -1910,6 +1910,7 @@ type LoadAdvanced = Pick<
   | "require_cached_text_encoder"
   | "planned_te_bf16_auto"
   | "local_files_only"
+  | "download_dir"
   | "attention_backend"
   | "int8_attention"
   | "lora_fuse"
@@ -4757,6 +4758,8 @@ export function ImagesPage({
           require_cached_text_encoder: advanced.require_cached_text_encoder,
           planned_te_bf16_auto: advanced.planned_te_bf16_auto,
           local_files_only: advanced.local_files_only,
+          download_dir: advanced.download_dir,
+          same_folder: advanced.download_dir === undefined || undefined,
           attention_backend: advanced.attention_backend,
           int8_attention: advanced.int8_attention,
           lora_fuse: advanced.lora_fuse,
@@ -5331,6 +5334,7 @@ export function ImagesPage({
           dropReleasedPick(ownRevert);
           return true;
         }
+        advanced = { ...advanced, download_dir: plan.download_dir ?? "" };
         if (!downloadOnly) {
           setPlannedPrecisionOptions({
             gpu: gpuSelectionKey(advanced.gpu_ids),
@@ -6048,8 +6052,8 @@ export function ImagesPage({
       pickGuard.cancel();
       pickToast.dismissAll();
       leaveCloud();
-      if (args.trigger.trim()) replacePrompt(useImageWorkflowStore.getState().workflow, args.trigger.trim());
-      setPageMode("create");
+      if (args.trigger.trim()) replacePrompt("create", args.trigger.trim());
+      setWorkflow("create");
       const revert: PickRevert = quantRevert.current ?? { prev: quant, steps, guidance };
       quantRevert.current = revert;
       setPickInFlight(quantRevert.current !== null);
@@ -6098,7 +6102,7 @@ export function ImagesPage({
       quant,
       replacePrompt,
       revertPick,
-      setPageMode,
+      setWorkflow,
     ],
   );
   const deployFromVideo = useImageWorkflowStore((s) => s.pendingDeploy);
@@ -7437,6 +7441,9 @@ export function ImagesPage({
   useEffect(() => {
     if (supported === null || pageMode !== "create") return;
     if (supported.includes(workflow)) return;
+    // A deploy opened Create: the tools of the model it replaces, in use or just gone, do not count.
+    const replaced = (pickInFlight && pendingDeploy.current) || supported !== useImageWorkflowStore.getState().supported;
+    if (workflow === "create" && replaced) return;
     const tool = toolForModel(workflow, supported, { hasPicture: Boolean(initImage), autoPicked });
     if (!tool) return;
     if (initImage && toolForPicture(workflow, supported)) {
@@ -7444,7 +7451,7 @@ export function ImagesPage({
       setPrompts((now) => (now[workflow].trim() ? { ...now, [workflow]: "", [tool]: now[workflow] } : now));
     }
     autoPickWorkflow(tool);
-  }, [supported, workflow, autoPicked, autoPickWorkflow, pageMode, initImage, sources]);
+  }, [supported, workflow, autoPicked, autoPickWorkflow, pageMode, initImage, sources, pickInFlight]);
 
   const activeWorkflowTab =
     WORKFLOW_TABS.find((t) => t.id === workflow) ?? WORKFLOW_TABS[0];
@@ -7590,7 +7597,7 @@ export function ImagesPage({
       {gpuChoices.length > 0 && (
         <PanelSelect
           label="GPU"
-          hint={gpuChoices.some((d) => d.nativeOnly) ? NATIVE_GPU_HINT : `Which card this model loads on. Auto takes the card with the most free memory, or a clearly faster one that holds the model, and on a computer with several GPUs may put the text encoder, or a copy of the model for the guidance pass, on a second card. Picking a card keeps the whole model on that card. Multi-GPU means the cards inside this one computer: using two machines (for example two DGX Sparks) for one image is not part of this release. ${MULTI_GPU_BATCH_NOTE}`}
+          hint={gpuChoices.some((d) => d.nativeOnly) ? NATIVE_IMAGE_GPU_HINT : `Which card this model loads on. Auto takes the card with the most free memory, or a clearly faster one that holds the model, and on a computer with several GPUs may put the text encoder, or a copy of the model for the guidance pass, on a second card. Picking a card keeps the whole model on that card. Multi-GPU means the cards inside this one computer: using two machines (for example two DGX Sparks) for one image is not part of this release. ${MULTI_GPU_BATCH_NOTE}`}
           value={selectedGpu}
           onChange={setSelectedGpu}
           options={[
@@ -8368,7 +8375,7 @@ export function ImagesPage({
     startRun("image");
     setWorkflow("create");
     const ownLoras = lorasFromRecipe(image.loras);
-    const sameModel = !image.model || image.model === (status?.display_repo_id ?? status?.repo_id);
+    const sameModel = image.model_kind !== "connection" && recipeModelToReload(image, status, ggufQuantLabel) === null;
     setEnhanceQueued({
       workflow: "upscale",
       prompt: image.prompt,

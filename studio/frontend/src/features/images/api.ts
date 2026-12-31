@@ -5,6 +5,7 @@ import { statusAfterUnload, unloadRequest, withBackgroundLoadNotice } from "@/li
 // eslint-disable-next-line no-restricted-imports -- leaf import; the UI barrels would cycle.
 import { dropVramBudgetRetry, loadVramBudgetSettings, settleVramBudgetSave, setVramBudgetLocked } from "@/features/settings/api/vram-budget";
 import { authFetch } from "@/features/auth";
+import { requestPlan } from "@/lib/download-folder";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 import { parseLoadJson } from "@/lib/multi-model-refusal";
 import { PADDED_REPLY_HEADER, readPaddedReply } from "@/lib/padded-reply";
@@ -202,6 +203,8 @@ export interface DiffusionLoadRequest {
   text_encoder_file?: string | string[];
   vae_file?: string;
   local_files_only?: boolean;
+  download_dir?: string;
+  same_folder?: boolean;
   require_cached_text_encoder?: "fp8" | "int8" | null;
   planned_te_bf16_auto?: boolean;
   speed_mode?: "off" | "eager" | "default" | "max";
@@ -584,7 +587,10 @@ export interface DiffusionDownloadPlan {
     gguf_filename: string | null;
     checkpoint?: boolean;
     hosted_denoiser?: boolean;
+    download_dir?: string | null;
   }[];
+  download_dir?: string | null;
+  folder_notice?: string | null;
   total_bytes: number;
   required_bytes?: number;
   checkpoint_bytes?: number;
@@ -600,11 +606,7 @@ export async function getDiffusionDownloadPlan(
   body: DiffusionLoadRequest,
 ): Promise<DiffusionDownloadPlan> {
   return parseLoadJson(
-    await authFetch("/api/inference/images/download-plan", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(withAllowOversizedLoad(body)),
-    }),
+    await requestPlan(authFetch, "/api/inference/images/download-plan", withAllowOversizedLoad(body)),
   );
 }
 
@@ -1129,10 +1131,12 @@ export async function uploadDiffusionDataset(
   name: string,
   files: File[],
   createOnly = false,
+  replaceCaptions = false,
 ): Promise<DiffusionDatasetUploadResult> {
   const form = new FormData();
   form.append("name", name);
   form.append("create_only", createOnly ? "true" : "false");
+  form.append("replace_captions", replaceCaptions ? "true" : "false");
   for (const f of files) form.append("files", f);
   return parseJson(
     await authFetch("/api/train/diffusion/dataset", { method: "POST", body: form }),
@@ -1160,6 +1164,8 @@ export interface DiffusionDatasetImages {
   name: string;
   path: string;
   images: DiffusionDatasetImageRecord[];
+  caption_files?: string[];
+  metadata_names?: string[];
 }
 
 export async function listDiffusionDatasetImages(

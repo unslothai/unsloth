@@ -2764,6 +2764,44 @@ def test_native_extend_fades_into_the_kept_picture():
     assert (hard.getpixel((127, 192))[0], hard.getpixel((128, 192))[0]) == (0, 255)
 
 
+def test_native_inpaint_keeps_the_size_and_the_pixels_of_the_picture():
+    picture = Image.effect_noise((500, 375), 80).convert("RGB")
+    mask = Image.new("L", picture.size, 0)
+    mask.paste(255, (0, 0, 200, 375))
+    b, server = _redraw_backend()
+    job = dict(prompt = "x", steps = 4, seed = 1, mask_image = _data_url(mask))
+    out = b.generate(**job, init_image = _data_url(picture))["images"][0]
+    assert (server.payloads[-1]["width"], server.payloads[-1]["height"]) == (496, 368)
+    rest = (200, 0, 500, 375)
+    assert out.size == picture.size
+    assert out.crop(rest).tobytes() == picture.crop(rest).tobytes()
+
+
+def test_native_inpaint_keeps_the_transparency_of_the_picture():
+    picture = Image.effect_noise((500, 375), 80).convert("RGBA")
+    picture.putalpha(Image.linear_gradient("L").resize(picture.size))
+    mask = Image.new("L", picture.size, 0)
+    mask.paste(255, (0, 0, 200, 375))
+    b, _server = _redraw_backend()
+    job = dict(prompt = "x", steps = 4, seed = 1, mask_image = _data_url(mask))
+    out = b.generate(**job, init_image = _data_url(picture))["images"][0]
+    rest = (200, 0, 500, 375)
+    assert out.mode == "RGBA" and out.crop(rest).tobytes() == picture.crop(rest).tobytes()
+    assert out.getpixel((100, 5)) == (0, 0, 255, 255)
+
+
+def test_the_detailer_gets_its_native_crop_as_drawn():
+    from core.inference import diffusion_bg_compile
+
+    mask = Image.new("L", (512, 384), 0)
+    mask.paste(255, (0, 0, 200, 384))
+    b, _server = _redraw_backend()
+    job = dict(prompt = "x", steps = 4, seed = 1, init_image = _RED, mask_image = _data_url(mask))
+    assert b.generate(**job)["images"][0].getpixel((300, 100)) == (255, 0, 0)
+    with diffusion_bg_compile.auxiliary_pass():
+        assert b.generate(**job)["images"][0].getpixel((300, 100)) == (0, 0, 255)
+
+
 def test_native_live_preview_reaches_progress_and_can_be_turned_off():
     b, server = _redraw_backend()
     size = dict(width = 256, height = 256)
