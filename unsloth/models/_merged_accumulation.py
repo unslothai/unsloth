@@ -489,6 +489,7 @@ def _start(trainer, samples, items):
     plan = swapper.__dict__.get("_unsloth_measured_promotion")
     if isinstance(plan, dict) and isinstance(plan.get("tokens"), int) and not plan.get("done"):
         plan["tokens"] *= size
+        state["planned"] = (plan, size)
     state["timing"] = {"on": True, "merged": [], "apart": [], "copies": [], "controls": 0}
     return state
 
@@ -514,11 +515,46 @@ def _counters(trainer):
     }
 
 
+def _layers_back_for_apart(trainer, state):
+    """The room of the larger batch is free again: it takes the layers that the user's own setting would have on the
+    card. The measured need of the larger batch less what the estimate says it was larger."""
+    plan, size = state.pop("planned", (None, 1))
+    if plan is None:
+        return
+    if not plan.get("done"):
+        plan["tokens"] //= size
+        return
+    try:
+        from . import _utils as u
+
+        model, swapper = trainer.model, state["swapper"]
+        less = _step_bytes(trainer, model, size) - _step_bytes(trainer, model, 1)
+        budgets = {}
+        for device, left in _usable(model, state["layers"]).items():
+            held = torch.cuda.memory_allocated(device)
+            need = max(
+                torch.cuda.max_memory_allocated(device) - held - less,
+                _step_bytes(trainer, model, 1),
+            )
+            margin = max(
+                u._MEASURED_PROMOTION_MARGIN, (held + left) // u._MEASURED_PROMOTION_MARGIN_SHARE
+            )
+            if left - need - margin > 0:
+                budgets[device] = left - need - margin
+        if budgets and swapper.promote_host_to_vram(budgets)[0]:
+            swapper.__dict__["_unsloth_host_promoted_now"] = True
+            u._demote_host_layers_before_eval(trainer)
+    except Exception as error:
+        _say(f"offload_layers kept its host RAM layers in host RAM ({error}).")
+
+
 def _plan_step(trainer, samples, items):
     state = trainer.__dict__.get(_STATE)
     if state is None:
         state = _start(trainer, samples, items)
     state["step"] = None
+    if not state["size"] and "planned" in state:
+        _layers_back_for_apart(trainer, state)
     if not state["size"] or len(samples) < 2:
         return
     control = getattr(trainer, "control", None)

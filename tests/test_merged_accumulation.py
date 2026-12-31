@@ -656,6 +656,25 @@ def test_unsloth_document_lengths_are_joined():
         merge.merge_micro_batches(parts)
 
 
+def test_going_back_gives_the_room_to_the_layers_again(monkeypatch):
+    card, got = torch.device("cuda:0"), []
+    swapper = type("S", (), {"promote_host_to_vram": lambda self, b: got.append(b) or (0, 0)})()
+    trainer = type("T", (), {"model": None})()
+    monkeypatch.setattr(merge, "_usable", lambda model, layers: {card: 14 * GIB})
+    monkeypatch.setattr(merge, "_step_bytes", lambda trainer, model, count: count * GIB)
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device: 2 * GIB)
+    monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda device: 10 * GIB)
+    plan = {"tokens": 400, "done": False}
+    state = {"swapper": swapper, "layers": None, "planned": (plan, 4)}
+    merge._layers_back_for_apart(trainer, state)
+    assert (
+        plan["tokens"] == 100 and not got
+    )  # not measured yet: measured for the user's own setting
+    merge._layers_back_for_apart(trainer, {**state, "planned": ({"done": True}, 4)})
+    # 8 GiB above what is held, 3 of them for the larger batch; 1.5 GiB stay free.
+    assert got == [{card: int(7.5 * GIB)}]
+
+
 def test_unknown_fields_are_refused():
     rows = [
         {"input_ids": torch.ones(1, 4), "labels": torch.ones(1, 4), "weights": torch.ones(1)}
