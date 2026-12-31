@@ -41,6 +41,7 @@ def _managed() -> bool:
 
 
 def known_folder(download_dir: str) -> Optional[ModelFolder]:
+    """Unsloth's own entry for the folder (None: the Models folder); the request's path is only compared, never used."""
     known = known_hf_hub_cache_candidates()
 
     def match() -> ModelFolder | bool:
