@@ -644,6 +644,17 @@ def test_a_first_load_asks_for_one_listing(hub):
     assert hub.probed == []
 
 
+def test_a_listing_that_may_be_cut_proves_no_file_absent(hub, monkeypatch):
+    _text_model(hub)
+    monkeypatch.setattr(model_config, "_MAX_COMPLETE_LISTING", len(hub.files) - 1)
+    assert _pick(hub)[0] == [MAIN]
+    assert f"GET /api/models/{REPO}/tree/main" in hub.asked
+    (record,) = (hub.cache.parent / "records").glob("*.json")
+    assert not hub_replay._nothing_missing(json.loads(record.read_text()), REPO)
+    monkeypatch.setattr(model_config, "_MAX_COMPLETE_LISTING", len(hub.files))
+    assert hub_replay._nothing_missing(json.loads(record.read_text()), REPO)
+
+
 @pytest.mark.parametrize("status,headers", [(429, {"ratelimit": '"api";r=0;t=200'}), (503, {})])
 def test_after_a_refusal_only_a_vision_file_that_may_be_missing_is_asked_for(hub, status, headers):
     who = hub_replay._who(None)

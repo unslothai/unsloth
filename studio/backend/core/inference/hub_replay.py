@@ -346,6 +346,8 @@ def _tree_from_listing(session: _ChatSession, key: str) -> Optional[dict]:
     method, url = _split_key(key)
     tree, who = _TREE.match(_hub_path(url)), key.split(" ")[2:]
     query = parse_qs(urlsplit(url).query)
+    from utils.models.model_config import _MAX_COMPLETE_LISTING
+
     if method != "GET" or tree is None or query != {"recursive": ["true"], "expand": ["false"]}:
         return None
     with session.lock:
@@ -360,7 +362,9 @@ def _tree_from_listing(session: _ChatSession, key: str) -> Optional[dict]:
         commit, files = body.get("sha"), body.get("siblings") or ()
         if tree.group(2) not in (listing.group(2) or "main", commit):
             continue
-        if not files or any(file.get("size") is None or not file.get("blobId") for file in files):
+        if not 0 < len(files) <= _MAX_COMPLETE_LISTING:
+            continue
+        if any(file.get("size") is None or not file.get("blobId") for file in files):
             continue
         found = [
             {
@@ -801,6 +805,8 @@ def _open_chat(
 
 def _nothing_missing(record: dict, repo: str) -> bool:
     """Answers another version of Studio kept: the commit on disk has no vision file to miss."""
+    from utils.models.model_config import _MAX_COMPLETE_LISTING
+
     from .llama_cpp import _pick_mmproj
 
     for key, answer in record["answers"].items():
@@ -809,7 +815,9 @@ def _nothing_missing(record: dict, repo: str) -> bool:
             continue
         body = json.loads(base64.b64decode(answer["body"]))
         names = [file["rfilename"] for file in body.get("siblings") or ()]
-        if names and any(state["ref"] == body.get("sha") for state in record["repos"][repo]):
+        if not 0 < len(names) <= _MAX_COMPLETE_LISTING:
+            continue
+        if any(state["ref"] == body.get("sha") for state in record["repos"][repo]):
             return _pick_mmproj(names) is None
     return False
 
