@@ -731,6 +731,14 @@ def test_embedder_repo_folder_spelled_in_another_case_is_found(caches, embedder,
     assert embedder._resolve_cached_gguf(_EMBED_REPO) == str(snapshot / _EMBED_FILE)
 
 
+def test_a_repo_folder_the_pickle_scan_would_not_recognise_is_skipped(caches, embedder, tmp_path):
+    snapshot = _hub_tree(tmp_path / "custom", _EMBED_REPO, {_EMBED_FILE: b"GGUF"})
+    repo_dir = snapshot.parent.parent
+    repo_dir.rename(repo_dir.with_name(repo_dir.name.replace("models--", "MODELS--")))
+    _register(caches, tmp_path / "custom")
+    assert embedder._resolve_cached_gguf(_EMBED_REPO) is None
+
+
 @pytest.mark.parametrize("ref", ["../outside", "a\\b", "..", "C:outside", "abc\x00def", ""])
 def test_embedder_ref_cannot_leave_its_repo_folder(caches, embedder, tmp_path, ref):
     snapshot = _hub_tree(tmp_path / "custom", _EMBED_REPO, {_EMBED_FILE: b"GGUF"})
