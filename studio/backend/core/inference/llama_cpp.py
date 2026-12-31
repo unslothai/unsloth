@@ -7609,6 +7609,7 @@ class _LaunchFacts(NamedTuple):
     flash_attn_auto_is_on: bool = False
     # What Auto's launch had before it took a longer context, 0 for every other launch.
     short_ubatch: int = 0
+    short_ctx: int = 0
 
     @classmethod
     def read(
@@ -7620,6 +7621,7 @@ class _LaunchFacts(NamedTuple):
         drafter_declined: bool = False,
         flash_attn_auto_is_on: bool = False,
         short_ubatch: int = 0,
+        short_ctx: int = 0,
     ) -> "_LaunchFacts":
         cache = _last_flag_value(argv, frozenset({"--moe-cache-mib"}))
         types = _effective_main_cache_types(argv, env)
@@ -7655,6 +7657,7 @@ class _LaunchFacts(NamedTuple):
             ),
             flash_attn_auto_is_on = flash_attn_auto_is_on,
             short_ubatch = short_ubatch,
+            short_ctx = short_ctx,
         )
 
     def switches(self) -> dict[str, str]:
@@ -7851,7 +7854,7 @@ class _AsAutoPlan(Exception):
                 # RTX 3060, Qwen4 at 131,072: the 2048 that Studio picks for q8_0 takes 200 MiB more than Auto's 1536.
                 ubatch_cap = auto.ubatch if "kv" in kept else now.ubatch_cap,
                 keep_slots = int(kept.get("slots", 0)),
-                floor_ctx = auto.ctx if "slots" in kept else 0,
+                floor_ctx = (auto.short_ctx or auto.ctx) if "slots" in kept else 0,
                 floor_experts = auto.experts if "slots" in kept else 0.0,
             )
             if kept
@@ -19438,6 +19441,7 @@ class _PromptFreeFloor(NamedTuple):
     min_fit_target: int = 0
     # (free MiB, tokens per MiB above it): from this context on no expert cache fits
     cacheless_ctx: Optional[tuple] = None
+    max_chats: int = 0
 
 
 # Without this wait the ROCm driver still counts freed memory for a few ms and the card fills up.
@@ -19555,6 +19559,8 @@ def _prompt_free_floor_launch(
     if row.min_fit_target and (_single_device_fit_margin(cmd, env) or 0) < row.min_fit_target:
         return False
     if row.low_rest and not _prompt_rest_too_low(cmd, env, row.floor_mib, row.graph_reserve_mib):
+        return False
+    if row.max_chats and not 0 < (_extra_args_n_parallel(cmd, env) or 0) <= row.max_chats:
         return False
     if row.launch is not None:
         ctx, ubatch, kv, spec = row.launch
@@ -20919,6 +20925,8 @@ _QWEN4_16GB_LEND_SETS = (
     ("LLAMA_MOE_CPU_LIMIT", "0"),
 )
 _QWEN4_16GB_LEND_MIN_CORES = 6
+_QWEN4_16GB_LONG_CTX = 131072
+_QWEN4_16GB_LONG_CTX_RAM_MIB = 55 * 1024
 # Only PCIe 4 x8: on PCIe 5 x8 uploads beat CPU misses (writing 0.90x with them).
 _QWEN4_16GB_LEND_LINK_GBPS = (_PCIE_4_X8_GBPS, 16.0)
 _QWEN4_16GB_LEND_ROOM = (
@@ -20927,6 +20935,8 @@ _QWEN4_16GB_LEND_ROOM = (
 )
 _QWEN4_16GB_LEND_PROMPTS = ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT")
 _QWEN4_16GB_LEND_FIT_TARGET_MIB = 736
+# RTX 5070 Ti, 129,641 tokens filled: 287 MiB stayed free.
+_QWEN4_16GB_LONG_FIT_TARGET_MIB = 992
 # Not "auto": the drafter's experts need a size, which --fit shrinks to what is free.
 _QWEN4_16GB_LEND_CACHE = "16384"
 _QWEN4_DRAFTER_EXPERTS_ON_GPU = (
@@ -20940,6 +20950,10 @@ def _qwen4_16gb_lend_host() -> bool:
     return _x86_64_linux() and not _is_wsl()
 
 
+def _qwen4_16gb_short_ctx(cmd: Sequence[str]) -> bool:
+    return _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) == "65536"
+
+
 def _qwen4_16gb_lend_launch(
     cmd: Sequence[str], env: Mapping[str, str], sets: Sequence[tuple[str, str]]
 ) -> bool:
@@ -20951,7 +20965,6 @@ def _qwen4_16gb_lend_launch(
             for name, value in sets
             if name != _SHARE_COMPUTE_BUFFERS_ENV
         )
-        and _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) == "65536"
         and (
             _effective_main_cache_types(cmd, env) == ("f16", "f16")
             or _effective_main_cache_types(cmd, env) in (("q8_0", "q8_0"), ("q5_1", "q5_1"))
@@ -20967,6 +20980,7 @@ def _qwen4_16gb_lend_launch(
 def _qwen4_16gb_can_lend(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return (
         _qwen4_cpu_misses(cmd, env)
+        and _qwen4_16gb_short_ctx(cmd)
         and _moe_switch(_MOE_CPU_MISS_SWITCH_ENV) != "off"
         and _qwen4_16gb_lend_launch(cmd, env, _QWEN4_16GB_LEND_SETS)
     )
@@ -20975,6 +20989,8 @@ def _qwen4_16gb_can_lend(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 def _qwen4_16gb_can_lend_fast(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return (
         _LLAMA_MOE_CPU_MISS_ENV not in env
+        and _last_flag_value(cmd, frozenset({"-c", "--ctx-size"}))
+        in ("65536", str(_QWEN4_16GB_LONG_CTX))
         and _extra_args_n_parallel(cmd, env) in (1, 2)
         and all(env.get(name, value) == value for name, value in _QWEN4_16GB_LEND_ROOM)
         and all(
@@ -20987,8 +21003,10 @@ def _qwen4_16gb_can_lend_fast(cmd: Sequence[str], env: Mapping[str, str]) -> boo
 
 
 def _qwen4_16gb_can_lend_fast_f16(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    return _effective_main_cache_types(cmd, env) == ("f16", "f16") and _qwen4_16gb_can_lend_fast(
-        cmd, env
+    return (
+        _qwen4_16gb_short_ctx(cmd)
+        and _effective_main_cache_types(cmd, env) == ("f16", "f16")
+        and _qwen4_16gb_can_lend_fast(cmd, env)
     )
 
 
@@ -21021,15 +21039,52 @@ def _qwen4_16gb_one_chat_argv(cmd: Sequence[str]) -> Optional[list[str]]:
     return _with_flag_value(lent, "--fit-target", "512")
 
 
+def _names_less_room(extra_args: Sequence[str]) -> bool:
+    return any(
+        (value := _last_flag_value(extra_args, frozenset(flags))) and _int_or_zero(value) < least
+        for flags, least in (
+            (("-c", "--ctx-size"), _QWEN4_16GB_LONG_CTX),
+            (("--fit-target", "-fitt"), _QWEN4_16GB_LONG_FIT_TARGET_MIB),
+        )
+    )
+
+
+def _qwen4_16gb_may_grow(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    *,
+    free_mib: Optional[Sequence[int]],
+    available_mib: int,
+) -> bool:
+    kv = _effective_main_cache_types(cmd, env)[0]
+    fixed, per_1024 = _QWEN4_LEND_KV_MIB
+    if (
+        len(free_mib or ()) != 1
+        or not _KV_LEND_FREE_MIB_16[0] < free_mib[0] <= _KV_LEND_FREE_MIB_16[1]
+        or available_mib < _QWEN4_16GB_LONG_CTX_RAM_MIB
+        or not _qwen4_16gb_short_ctx(cmd)
+        or _moe_switch(_QWEN4_LONG_CTX_ENV) == "off"
+        or kv not in per_1024
+        or _LLAMA_MOE_CPU_MISS_ENV in env
+        or not _qwen4_16gb_lends(cmd, env)
+    ):
+        return False
+    parked = 1.15 * (fixed + per_1024[kv] * _QWEN4_16GB_LONG_CTX / 1024)
+    room = _int_or_zero(_last_flag_value(cmd, frozenset({"--preempt-ram"})))
+    return _extra_args_n_parallel(cmd, env) == 1 or room >= parked
+
+
 def _qwen4_16gb_lend_argv(
     cmd: Sequence[str], env: Mapping[str, str], arch: Optional[str]
 ) -> Optional[list[str]]:
     if arch not in _QWEN4_ARCHS or not _qwen4_16gb_lends(cmd, env):
         return None
     out = list(cmd)
+    long = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) == str(_QWEN4_16GB_LONG_CTX)
+    room = _QWEN4_16GB_LONG_FIT_TARGET_MIB if long else _QWEN4_16GB_LEND_FIT_TARGET_MIB
     for flags, value in (
         (("--moe-cache-mib",), _QWEN4_16GB_LEND_CACHE),
-        (("--fit-target", "-fitt"), str(_QWEN4_16GB_LEND_FIT_TARGET_MIB)),
+        (("--fit-target", "-fitt"), str(room)),
     ):
         out[max(i for i in range(len(out) - 1) if out[i] in flags) + 1] = value
     return [*out, *_QWEN4_DRAFTER_EXPERTS_ON_GPU]
@@ -21966,16 +22021,6 @@ _PROMPT_FREE_FLOORS = (
         )
     ),
     # The higher floor without the higher --fit-target made long prompts 12% slower.
-    _PromptFreeFloor(
-        _QWEN4_ARCHS,
-        _QWEN4_LONG_CTX_QUANTS[0],
-        _KV_LEND_FREE_MIB_16,
-        288,
-        224,
-        launch = (65536, 1024, "f16", "draft-mtp"),
-        pinned = True,
-        fit_target = 608,
-    ),
     *(
         _PromptFreeFloor(
             _QWEN4_ARCHS,
@@ -21983,14 +22028,20 @@ _PROMPT_FREE_FLOORS = (
             _KV_LEND_FREE_MIB_16,
             288,
             224,
-            launch = (65536, 1024, kv, "draft-mtp"),
+            launch = (ctx, 1024, kv, "draft-mtp"),
             pinned = True,
             fit_target = 608,
             cuda_sms = sms,
-            switch = _QWEN4_16GB_LEND_SWITCH,
+            switch = switch,
+            max_chats = chats,
         )
+        for ctx, chats in ((65536, 0), (_QWEN4_16GB_LONG_CTX, 2))
         # q4_0 read a 16K prompt at 0.94x on an RTX 5060 Ti (2026-12-27).
-        for kv, sms in (("q8_0", frozenset({89, 120})), ("q5_1", frozenset({120})))
+        for kv, sms, switch in (
+            ("f16", frozenset(), None),
+            ("q8_0", frozenset({89, 120}), _QWEN4_16GB_LEND_SWITCH),
+            ("q5_1", frozenset({120}), _QWEN4_16GB_LEND_SWITCH),
+        )
     ),
     _PromptFreeFloor(
         _QWEN4_ARCHS,
@@ -71645,11 +71696,30 @@ class LlamaCppBackend:
                         and not _b_named
                         and (not _ub_named or _ub_asked == _QWEN4_SEVERAL_CHATS_UBATCH)
                     )
+                    _may_grow_card16 = (
+                        not label
+                        and not explicit_ctx
+                        and not _long_ctx
+                        # Values set by hand are compared with Auto's launch: that one must keep them.
+                        and not 0 < int(intent.n_ctx or 0) < _QWEN4_16GB_LONG_CTX
+                        and not (_as_auto_trial and _names_less_room(_as_auto_try.extra_args))
+                        and not 0 < _as_auto_cap < _QWEN4_16GB_LONG_CTX
+                        and not args_that_plan(extra_args)
+                        and not _user_named_batch
+                        and _placed_by_fitter
+                        and self._is_qwen4_model(model_path)
+                        and len(_detected_gpus or ()) == 1
+                    )
                     for _spawn_attempt in range(
                         5
                         + _CTX_HALVE_MAX
                         + bool(_cuda_fit_raise_mib or self._amd_others_fit_mib)
-                        + int(_plain_window or bool(_long_ctx) or _may_lend_one_chat)
+                        + int(
+                            _plain_window
+                            or bool(_long_ctx)
+                            or _may_lend_one_chat
+                            or _may_grow_card16
+                        )
                     ):
                         if _as_auto_trial and (label or _spawn_attempt):
                             # Retries of an Auto launch may change the context, which here is the user's.
@@ -72850,13 +72920,14 @@ class LlamaCppBackend:
                             user_args = extra_args,
                             room_used = requested_ctx > 0 or _vram_frac > _CTX_FIT_VRAM_FRACTION,
                         )
-                        _pin_oi_env = _pin_opt_ins(_spawn_argv, _attempt_env)
+                        _pin_base = _attempt_env
+                        _pin_oi_env = _pin_opt_ins(_spawn_argv, _pin_base)
                         if (
                             _may_lend_one_chat
                             and _prompt_groups_env
                             and (_lend_argv := _qwen4_16gb_one_chat_argv(_spawn_argv))
-                            and (_lend_env := _prompt_groups_env(_attempt_env, _lend_argv))
-                            and (_lend_env := _pin_opt_ins(_lend_argv, _lend_env))
+                            and (_lend_base := _prompt_groups_env(_attempt_env, _lend_argv))
+                            and (_lend_env := _pin_opt_ins(_lend_argv, _lend_base))
                             and _LLAMA_MOE_CPU_MISS_ENV not in _lend_env
                             and _qwen4_16gb_lends(_lend_argv, _lend_env)
                         ):
@@ -72871,7 +72942,33 @@ class LlamaCppBackend:
                                 _QWEN4_16GB_LEND_SWITCH,
                             )
                             run_cmd = _qwen4_16gb_one_chat_argv(run_cmd)
-                            _spawn_argv, _pin_oi_env = _lend_argv, _lend_env
+                            _spawn_argv, _pin_oi_env, _pin_base = _lend_argv, _lend_env, _lend_base
+                        if (
+                            _may_grow_card16
+                            and _pin_oi_env
+                            and not _spawn_attempt
+                            and not _spawn_cpu_only
+                            and _qwen4_16gb_may_grow(
+                                _spawn_argv,
+                                _pin_oi_env,
+                                free_mib = self._card_class_free_mib(),
+                                available_mib = self._host_ram_budget_mib() or 0,
+                            )
+                        ):
+                            if not _grow_plain:
+                                _plain_base = run_cmd
+                            _grow_plain, _grow_ctx = True, _QWEN4_16GB_LONG_CTX
+                            logger.info(
+                                "Growing the Qwen4 context from %s to %d tokens. The KV cache starts small and "
+                                "takes the rest from the expert cache when a chat needs it (set %s=0 to keep the "
+                                "shorter context).",
+                                run_cmd[run_cmd.index("-c") + 1],
+                                _grow_ctx,
+                                _QWEN4_LONG_CTX_ENV,
+                            )
+                            run_cmd = _with_flag_value(run_cmd, "-c", str(_grow_ctx))
+                            _spawn_argv = _with_flag_value(_spawn_argv, "-c", str(_grow_ctx))
+                            _pin_oi_env = _pin_opt_ins(_spawn_argv, _pin_base)
                         if _pin_oi_env is not None:
                             _attempt_env = _pin_oi_env
                         _spawn_argv = _dflash_copy_drafts_argv(_spawn_argv, _attempt_env)
@@ -72926,6 +73023,7 @@ class LlamaCppBackend:
                                 and self._mtp_draft_gpu_backend(binary) == "cuda"
                                 and not _architecture_forces_flash_attn_off(self._architecture),
                                 _longer_ctx_plan.ubatch if _longer_ctx_plan and _longer_ctx else 0,
+                                effective_ctx if _grow_ctx == _QWEN4_16GB_LONG_CTX else 0,
                             )
                             if _as_auto_silent:
                                 raise _AsAutoFacts(_facts)
