@@ -70,6 +70,15 @@ export function pinnedPipelinePath(
   return opts.kind === "pipeline" && opts.displayRepoId && opts.displayRepoId !== repoId ? repoId : undefined;
 }
 
+export function askedModelName(
+  repoId: string,
+  opts: { filename?: string; displayRepoId?: string },
+  source: string,
+): string {
+  if (opts.displayRepoId || source !== "local") return opts.displayRepoId ?? repoId;
+  return (opts.filename ?? repoId).split(/[\\/]/).filter(Boolean).pop() ?? repoId;
+}
+
 /** A pinned snapshot is already on disk, so only companions and a hosted denoiser download. */
 export function diffusionStagingEntries(
   entries: readonly {

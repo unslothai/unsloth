@@ -49,6 +49,7 @@ def fixed(monkeypatch):
     base = base or configuration_utils.PretrainedConfig
     if not getattr(base, "_unsloth_reads_other_configs", False):
         monkeypatch.setattr(base, "get_config_dict", base.__dict__["get_config_dict"])
+        monkeypatch.setattr(base, "to_diff_dict", base.to_diff_dict)
         monkeypatch.setattr(base, "_unsloth_reads_other_configs", False, raising = False)
     spec = importlib.util.spec_from_file_location("_config_versions", FILE)
     module = importlib.util.module_from_spec(spec)
@@ -348,3 +349,35 @@ def test_a_merged_qwen2_5_vl_saved_by_transformers_4_keeps_its_lm_head(
         with torch.no_grad():
             assert torch.equal(again(input_ids = ids).logits, model(input_ids = ids).logits)
         again.save_pretrained(tmp_path / "again")
+
+
+@pytest.mark.parametrize("tied", [True, False])
+@pytest.mark.parametrize("model_type", ["qwen2_vl", "qwen2_5_vl", "glm4v", "aria", "gemma3"])
+def test_a_saved_config_names_the_tie_at_the_top(tmp_path, fixed, model_type, tied):
+    if model_type not in transformers.CONFIG_MAPPING:
+        pytest.skip(reason = f"this transformers has no {model_type}")
+    config = transformers.CONFIG_MAPPING[model_type]()
+    config.tie_word_embeddings = config.text_config.tie_word_embeddings = tied
+    config.save_pretrained(tmp_path)
+    file = json.loads((tmp_path / "config.json").read_text())
+    if V4 and tied:
+        assert file.get("tie_word_embeddings", False) is (model_type != "gemma3")
+    again = AutoConfig.from_pretrained(tmp_path)
+    assert again.get_text_config().tie_word_embeddings is tied
+    assert again.tie_word_embeddings is tied
+
+
+@only_4
+def test_a_text_part_that_is_not_tied_adds_nothing_at_the_top(tmp_path, fixed):
+    config = transformers.CONFIG_MAPPING["aria"]()
+    assert config.tie_word_embeddings and not config.text_config.tie_word_embeddings
+    config.save_pretrained(tmp_path)
+    assert "tie_word_embeddings" not in json.loads((tmp_path / "config.json").read_text())
+
+
+@only_4
+@pytest.mark.parametrize("model_type", ["whisper", "t5", "bart", "detr", "clip", "siglip", "llama"])
+def test_other_saved_configs_stay_as_transformers_writes_them(fixed, model_type):
+    config = transformers.CONFIG_MAPPING[model_type](tie_word_embeddings = True)
+    to_diff_dict = configuration_utils.PretrainedConfig.to_diff_dict
+    assert to_diff_dict(config) == to_diff_dict.__wrapped__(config)

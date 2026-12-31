@@ -686,6 +686,10 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               ...patch,
               ...cptOverrides,
               ...cptTargetOverrides,
+              ...(modelDefaultsPatch.targetModules !== undefined &&
+              (shouldApplyTrainingDefaults || shouldApplyCptTargetDefaults)
+                ? { targetModulesTyped: false }
+                : {}),
               ...deferredCompletionDefault,
               ...lateAdapterLearningRate,
               ...(isDecision ? { datasetStreaming: false } : {}),
@@ -1834,16 +1838,20 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
         setTensorboardDir: (tensorboardDir) => setUserEdit({ tensorboardDir }),
         setLogFrequency: (logFrequency) => setUserEdit({ logFrequency }),
         setFinetuneVisionLayers: (finetuneVisionLayers) =>
-          setUserEdit({ finetuneVisionLayers }),
+          setUserEdit({ finetuneVisionLayers, targetModulesTyped: false }),
         setFinetuneLanguageLayers: (finetuneLanguageLayers) =>
-          setUserEdit({ finetuneLanguageLayers }),
+          setUserEdit({ finetuneLanguageLayers, targetModulesTyped: false }),
         setFinetuneAttentionModules: (finetuneAttentionModules) =>
-          setUserEdit({ finetuneAttentionModules }),
+          setUserEdit({ finetuneAttentionModules, targetModulesTyped: false }),
         setFinetuneMLPModules: (finetuneMLPModules) =>
-          setUserEdit({ finetuneMLPModules }),
+          setUserEdit({ finetuneMLPModules, targetModulesTyped: false }),
         setTargetModules: (targetModules) => {
           _targetModulesEditGeneration += 1;
-          setUserEdit({ targetModules });
+          setUserEdit((state) => ({
+            targetModules,
+            targetModulesTyped:
+              state.trainingMethod !== "cpt" || state.targetModulesTyped,
+          }));
         },
         setS3Config: (s3Config) => setUserEdit({ s3Config }),
         restoreRunConfig: (config) => {
@@ -1860,6 +1868,9 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           _trainOnCompletionsExplicitModel = selections.selectedModel;
           setUserEdit({
             ...hyperparameters,
+            targetModulesTyped:
+              hyperparameters.targetModules !== undefined &&
+              selections.trainingMethod !== "cpt",
             trainingToggleChoices: {
               ...(typeof config.packing === "boolean" ? { packing: config.packing } : {}),
               ...(typeof config.train_on_completions === "boolean" ? { trainOnCompletions: config.train_on_completions } : {}),
@@ -1910,7 +1921,16 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
         },
         applyConfigPatch: (config: BackendModelConfig) => {
           const patch = mapBackendModelConfigToTrainingPatch(config);
-          if (patch.targetModules !== undefined) {
+          // A save writes an empty list for a preset's all-linear with a switch off.
+          const switchesPickLayers =
+            config.lora?.target_modules?.length === 0 &&
+            [
+              patch.finetuneVisionLayers,
+              patch.finetuneLanguageLayers,
+              patch.finetuneAttentionModules,
+              patch.finetuneMLPModules,
+            ].includes(false);
+          if (patch.targetModules !== undefined || switchesPickLayers) {
             _targetModulesEditGeneration += 1;
           }
           for (const key of LORA_PARAM_KEYS) {
@@ -1935,6 +1955,13 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               patch.trainOnCompletions !== undefined;
             return {
               ...patch,
+              ...(state.trainingMethod === "cpt"
+                ? {}
+                : patch.targetModules !== undefined
+                  ? { targetModulesTyped: true }
+                  : switchesPickLayers
+                    ? { targetModules: ["all-linear"], targetModulesTyped: false }
+                    : {}),
               ...(patch.packing !== undefined || patch.trainOnCompletions !== undefined
                 ? {
                     trainingToggleChoices: {

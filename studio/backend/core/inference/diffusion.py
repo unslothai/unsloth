@@ -649,8 +649,8 @@ from .diffusion_hosted_vae import (
 )
 from .diffusion_fp16_variant import (
     fp16_variant_enabled,
-    is_fp16_dtype,
     is_fp16_twin,
+    load_takes_twins,
     local_fp16_variant,
     plan_fp16_twins,
     twin_of,
@@ -3234,6 +3234,7 @@ def _install_gguf_dim_restore(logger: Any) -> None:
         if getattr(original, "_unsloth_dim_restore", False):
             return
 
+        @functools.wraps(original)  # the load progress reads the signature
         def _restoring_loader(model, state_dict, *args: Any, **kwargs: Any):
             try:
                 state_dict = _restore_gguf_trimmed_dims(model, state_dict)
@@ -7999,7 +8000,8 @@ class DiffusionBackend:
         if not fp16_variant_enabled():
             return False
         try:
-            return is_fp16_dtype(getattr(self._target_for_ordinal(fam, ordinal), "dtype", None))
+            dtype = getattr(self._target_for_ordinal(fam, ordinal), "dtype", None)
+            return load_takes_twins(getattr(fam, "name", None), dtype)
         except Exception:  # noqa: BLE001 - no target: the defaults always load
             return False
 
@@ -26400,13 +26402,23 @@ def _swap_in_fp16_twins(repo_id: str, info: Any, picked: list[Any], hf_token: An
         ):
             return picked
 
+        from hub.utils.snapshot_reuse import repo_cache_dir
+
+        blobs = repo_cache_dir("model", repo_id, hub_cache_dir()) / "blobs"
+
         def _cached(name: str) -> bool:
             hit = try_to_load_from_cache(
                 repo_id, name, cache_dir = hub_cache_dir(), revision = revision
             )
-            return isinstance(hit, str)
+            key = _sibling_blob_key(siblings[name])
+            return isinstance(hit, str) or bool(key and (blobs / key).is_file())
 
-        if all(_cached(n) for n in defaults) and not all(_cached(t) for t in plan.values()):
+        # An older commit's files count only where the download reuses them: by blob, or by verified copy.
+        missing = [n for n in (*sorted(defaults), *plan.values()) if not _cached(n)]
+        gone = set(missing) - DiffusionBackend._reusable_from_older_snapshot(
+            repo_id, missing, revision, {n: int(siblings[n].size or 0) for n in missing}, hf_token
+        )
+        if not gone & defaults and gone & set(plan.values()):
             return picked
         twins = [siblings[t] for t in plan.values()]
         return [s for s in picked if s.rfilename not in defaults] + twins
