@@ -207,7 +207,6 @@ export function ImageDownloadConsentDialog({
     !entries.some((e) => e.hostedDenoiser);
   const canConfirm = !blocked && !!selected;
   const fullInstall = saysPyTorchIsMissing(plan.incompatible_reason) ? upgradeAction(undefined, false) : undefined;
-  // Only named when it is not the Models folder.
   const folder = canConfirm && selected.entries.length > 0 ? selected.plan.download_dir : null;
   const license = blocked ? null : licenseNoteFor(repoId, currentMediaCatalog());
 

@@ -202,9 +202,7 @@ export interface DiffusionLoadRequest {
   text_encoder_file?: string | string[];
   vae_file?: string;
   local_files_only?: boolean;
-  /** The plan's download_dir; "" is the Models folder. */
   download_dir?: string;
-  /** Reload from the folder this model was last loaded from. */
   same_folder?: boolean;
   require_cached_text_encoder?: "fp8" | "int8" | null;
   planned_te_bf16_auto?: boolean;
@@ -588,9 +586,7 @@ export interface DiffusionDownloadPlan {
     hosted_denoiser?: boolean;
     download_dir?: string | null;
   }[];
-  /** Where the entries go and the load reads; null is the Models folder. */
   download_dir?: string | null;
-  /** Where the model was, when that folder cannot be read now. */
   folder_notice?: string | null;
   total_bytes: number;
   required_bytes?: number;

@@ -292,7 +292,6 @@ async def download_model(
 async def register_download_folder(
     body: DownloadFolderRequest, current_subject: str = Depends(get_current_subject)
 ) -> dict:
-    """The checks and the registration of a download into the folder, without a download."""
     if not body.download_dir.strip():
         raise HTTPException(status_code = 400, detail = "Choose a folder.")
     paths = await asyncio.to_thread(downloads._download_cache_paths, body.download_dir)

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Which model folder a picture or video load reads: the Models folder, or another one Unsloth downloads to.
-
-Only for a request that names a folder: every other one keeps to the Models folder."""
-
 from __future__ import annotations
 
 import contextlib
@@ -45,7 +41,6 @@ def _managed() -> bool:
 
 
 def known_folder(download_dir: str) -> Optional[ModelFolder]:
-    """Unsloth's own entry for the folder, compared by resolved path; None for the Models folder. Never a free path."""
     known = known_hf_hub_cache_candidates()
 
     def match() -> ModelFolder | bool:
@@ -84,7 +79,7 @@ def _remembered() -> dict[str, str]:
 
     try:
         folders = run_as(OWNER, get_app_setting, _REMEMBERED_KEY, {})
-    except Exception:  # noqa: BLE001 - only a hint where the files were
+    except Exception:  # noqa: BLE001
         return {}
     if not isinstance(folders, dict):
         return {}
@@ -125,9 +120,6 @@ def plan_in_best_folder(
     request: Any,
     via_api_key: bool = False,
 ) -> dict[str, Any]:
-    """The plan for the folder that lacks the least, which it names in "download_dir" (None: the Models folder).
-
-    The request's folder is where downloads go: it wins a tie, so a fresh download lands there."""
     if request.download_dir is None or via_api_key or _managed():
         return plan()
     chosen = known_folder(request.download_dir) if request.download_dir.strip() else None
@@ -168,7 +160,6 @@ def _was_in(home: Path | str) -> str:
 
 
 def load_folder(request: Any, via_api_key: bool = False) -> contextlib.AbstractContextManager[None]:
-    """The folder a load names, or with same_folder the one this model was last loaded from."""
     named = request.download_dir
     if named is None and request.same_folder and not via_api_key and not _managed():
         named = _last_folder(request)

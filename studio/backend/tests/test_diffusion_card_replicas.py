@@ -680,7 +680,6 @@ def test_replica_process_protocol_end_to_end(monkeypatch):
     folder = Path(tempfile.gettempdir()) / "other drive" / "hub"
     with cr.media_hub_cache(folder):
         info = server.start(cr.child_load_kwargs({**KLEIN, "gpu_ordinal": 0}), lambda: False)
-    # The environment keeps the Models folder, which holds what the folder lacks.
     assert child.read_from == str(folder) != seen_env["HF_HUB_CACHE"]
     assert prepared == ["refused", "4-bit", "backend"]
     assert info["repo_id"] == KLEIN["repo_id"] and child.loaded_with["local_files_only"] is True

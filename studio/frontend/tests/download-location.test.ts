@@ -272,7 +272,6 @@ test("a plan is asked with the chosen folder, which is added when it is new", as
   assert.deepEqual(sent, [["/plan", "/mnt/usb"], ["/api/hub/download-folder", "/mnt/usb"], ["/plan", "/mnt/usb"]]);
   await ask(send);
   assert.deepEqual(sent, [["/plan", "/mnt/usb"]]);
-  // The folder cannot be used: a model that is complete still loads, a download does not go elsewhere.
   assert.equal(await ask(server(400)), 200);
   assert.equal(await ask(server(400, [{}])), 400);
   storage.removeItem(DOWNLOAD_DIR_STORAGE_KEY);
@@ -287,7 +286,6 @@ test("the files of a plan go to the folder it names", async () => {
       {},
     )[0];
   assert.equal(staged({ download_dir: "/mnt/usb" }).downloadDir, "/mnt/usb");
-  // The Models folder lacks less: null pins it, whatever is chosen when the download starts.
   assert.equal(staged({ download_dir: null }).downloadDir, null);
   // An older backend does not say: the choice at the start of the download counts, as before.
   assert.equal("downloadDir" in staged({}), false);

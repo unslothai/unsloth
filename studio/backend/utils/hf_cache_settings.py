@@ -212,7 +212,6 @@ def _scan_memoized(name: str, compute):
     return memoized(key, compute)
 
 
-# The Hub cache one picture or video load reads in place of the Models folder.
 _media_hub_cache: ContextVar[Optional[Path]] = ContextVar("media_hub_cache", default = None)
 
 

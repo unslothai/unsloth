@@ -269,12 +269,10 @@ def find_in_hub_caches(repo: str, lookup: Callable[[Path], Optional[_T]]) -> Opt
 
 
 def folder_answers(folder: Path) -> bool:
-    """False for a folder that is gone or whose drive does not answer in time."""
     return bool(_bounded(str(folder), folder.is_dir))
 
 
 def known_caches_holding(repos: Iterable[str]) -> list[Path]:
-    """The folders Unsloth downloads to that have any of these repos, the Models folder left out."""
     from utils.hf_cache_settings import known_hf_hub_cache_candidates
 
     names = list(dict.fromkeys(repos))

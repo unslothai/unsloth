@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A picture or video model in a folder other than the Models folder is planned and loaded from there."""
-
 from __future__ import annotations
 
 import os
@@ -51,7 +49,6 @@ def _has(home: Path, *repos: str) -> None:
 
 
 def _plan() -> dict:
-    """As the engines do: files are looked for in the active cache, then in the default one."""
     hub = Path(settings.active_hf_hub_cache())
     missing = [r for r in SIZES if not (hub / f"models--{r.replace('/', '--')}").is_dir()]
     return {
@@ -179,7 +176,6 @@ def test_a_symlink_counts_as_the_folder_it_leads_to(folders, tmp_path):
         _reads(link)
     link.unlink()
     link.symlink_to(folders.usb, target_is_directory = True)
-    # Read by the path on Unsloth's own list, not by the link.
     assert _reads(link) == folders.usb / "hub"
 
 
@@ -222,7 +218,6 @@ def test_a_reload_finds_the_folder_of_the_last_load(folders):
     _reads(folders.usb)
     assert _reads(same_folder = True) == folders.usb / "hub"
     assert _reads(same_folder = True, gguf_filename = "b.gguf") == folders.models / "hub"
-    # "" is the Models folder, and ends it.
     _reads("")
     assert _reads(same_folder = True) == folders.models / "hub"
 

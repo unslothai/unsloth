@@ -454,7 +454,6 @@ def test_qwen21_hosted_decoder_loads_offline_after_a_cache_change(
 def test_qwen21_hosted_decoder_loads_from_the_folder_of_the_request(
     two_roots, monkeypatch, tmp_path, base_in
 ):
-    """Nothing in the current Models folder; the FP8 repository lies in a third one."""
     from core.inference import diffusion_hosted_vae as hv
     from core.inference.diffusion_te_prequant import TE_PREQUANT_MIRROR_ENV
 
@@ -482,7 +481,6 @@ def test_a_hosted_denoiser_is_found_in_the_folder_of_the_request(
     from core.inference import diffusion as d
     from core.inference import diffusion_prequant as pq
 
-    # Not about the installed torchao.
     monkeypatch.setattr(pq, "restricted_prequant_load_supported", lambda *_: True)
 
     source = pq.PrequantSource(kind = "repo", location = "unsloth/Z-Image-Turbo-FP8", filename = name)

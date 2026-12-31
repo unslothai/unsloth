@@ -33,7 +33,6 @@ class MediaModelPick:
     gguf_filename: Optional[str] = None
     model_kind: Optional[str] = None
     ambiguous: bool = False
-    # Of a file outside the Models folder.
     hub_cache: Optional[Path] = None
 
     @property
@@ -81,7 +80,6 @@ def _name_keys(info) -> tuple[str, ...]:
 
 
 def _other_hub_cache(info) -> Optional[Path]:
-    """The cache of a row outside the Models folder, which another account may not use."""
     from hub.services.models.account_access import managed_account
 
     if (

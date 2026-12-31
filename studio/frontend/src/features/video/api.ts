@@ -198,9 +198,7 @@ export interface VideoLoadRequest {
   // Omit for family default; "none" is bf16; unrunnable schemes 409.
   text_encoder_quant?: "none" | "fp8" | "fp8_dynamic" | "int8" | "nvfp4";
   local_files_only?: boolean;
-  /** The plan's download_dir; "" is the Models folder. */
   download_dir?: string;
-  /** Reload from the folder this model was last loaded from. */
   same_folder?: boolean;
   allow_oversized_load?: boolean;
   loras?: LoraSpecInput[];

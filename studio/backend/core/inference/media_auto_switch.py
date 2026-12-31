@@ -163,7 +163,6 @@ def _prequant_base_as_repo(pick: MediaModelPick) -> MediaModelPick:
         hosted = model != pick.model_id
         if hosted and os.environ.get("UNSLOTH_DIFFUSION_NO_MIRROR", "").strip():
             hosted, model = False, pick.model_id
-        # The Models folder first, then the folder of the pick.
         for hub_cache in dict.fromkeys((None, pick.hub_cache)):
             with media_hub_cache(hub_cache):
                 if (
