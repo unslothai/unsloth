@@ -7102,7 +7102,7 @@ def _plan_again_whole_on_card(load: Callable):
 
 
 class _SmallMmprojPlan(Exception):
-    """Plan with a drafter beside the small projector; ``in_ram``: projector in RAM, so the drafter costs no context."""
+    """Plan with a drafter beside the small projector; ``in_ram``: the projector waits in RAM, still on the card."""
 
     def __init__(
         self,
@@ -51809,6 +51809,7 @@ class LlamaCppBackend:
         gpu_ids: Sequence[int],
         architecture: Optional[str] = None,
     ) -> bool:
+        """``architecture``: asked on CUDA before the model's header was read."""
         switch = _moe_switch(_MMPROJ_KEEPS_CTX_ENV)
         if switch == "off" or len(gpu_ids) != 1 or not mmproj_path:
             return False
