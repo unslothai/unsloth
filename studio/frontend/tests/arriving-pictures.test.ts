@@ -600,10 +600,22 @@ test("a slot emptied while its picture is read forgets the press, one that got i
 
 const IMAGES = "features/images/images-page.tsx";
 
+test("opening a restored edit in a fresh viewer starts with the clean picture", () => {
+  const loaded: string[] = [];
+  handler<() => void>(IMAGES, "openStagePicture", {
+    stageUpload: "marked",
+    input: { image: "original", viewerEdit: { marked: "marked" } },
+    onExample: false,
+    openImageViewer: ([item]: { load: () => string }[]) => loaded.push(item.load()),
+    urlToBlob: (url: string) => url,
+  })();
+  assert.deepEqual(loaded, ["original"]);
+});
+
 function imagesPress(toQueue: boolean) {
   const runs: unknown[] = [];
   const page: Record<string, unknown> = {
-    pressed: { form: { prompt: "a red kite", steps: 4, workflow: "create", initImage: null, referenceImages: [] }, toQueue },
+    pressed: { form: { prompt: "a red kite", steps: 4, workflow: "create", input: null, referenceImages: [] }, toQueue },
     prompt: "the next one",
     pictureComing: true,
     busy: null,
@@ -611,8 +623,7 @@ function imagesPress(toQueue: boolean) {
     queueWaiting: false,
     compareRun: null,
     workflow: "reference",
-    initImage: "photo",
-    initSourceId: "id",
+    input: { image: "clean", galleryId: "id", viewerEdit: { marked: "photo", instruction: "a red kite", title: "red kite" } },
     maskImage: null,
     localizedLayer: null,
     referenceImages: ["second"],
@@ -636,8 +647,7 @@ const pressedImage = {
   prompt: "a red kite",
   steps: 4,
   workflow: "reference",
-  initImage: "photo",
-  initSourceId: "id",
+  input: { image: "clean", galleryId: "id", viewerEdit: { marked: "photo", instruction: "a red kite", title: "red kite" } },
   maskImage: null,
   localizedLayer: null,
   referenceImages: ["second"],
