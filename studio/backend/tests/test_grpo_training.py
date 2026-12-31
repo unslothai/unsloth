@@ -3779,7 +3779,10 @@ def test_grpo_does_not_show_reference_solutions_or_warn_about_plain_answers():
 @pytest.mark.parametrize("cast", [int, str])
 @pytest.mark.parametrize("first", [0, 1])
 @pytest.mark.parametrize("parsed", [1.0, 0.7])
-@pytest.mark.parametrize("end", ["\\boxed{%d}", "it is %d."])
+@pytest.mark.parametrize(
+    "end",
+    ["\\boxed{%d}", "it is %d.", "\\boxed{%d.0}", "it is %d.00.", "it is %d because 4 is even."],
+)
 def test_grpo_never_shows_worked_solutions_of_small_numeric_answers(cast, first, parsed, end):
     g = _grpo_module()
     rows = []
@@ -3799,6 +3802,66 @@ def test_grpo_never_shows_worked_solutions_of_small_numeric_answers(cast, first,
     assert (selector, answer_col) == ("problem", "answer")
     assert [p[-1]["content"] for p in mapped["prompt"]] == rows["problem"][:]
     assert g.unseen_options(rows, selector, answer_col) is None
+
+
+def _solved(
+    answers,
+    ends,
+    columns = ("solution1", "solution2"),
+):
+    return _dataset(
+        [
+            {
+                "problem": f"Puzzle {i}?",
+                **{c: "It rained, so " + e.replace("@", str(a)) for c, e in zip(columns, ends)},
+                "answer": a,
+            }
+            for i, a in enumerate(answers)
+        ]
+    )
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        _solved("ABBA", ["the answer is @.", "the answer is (@)"]),
+        _solved([0, 1, 1, 0], ["it is @.0", "see above."]),
+        _solved([0, 1, 1, 0], ["\\boxed{@}", "\\boxed{@}"], ("candidate1", "candidate2")),
+        _solved([7, 8, 9], ["\\boxed{@}", "\\boxed{5}"], ("candidate1", "candidate2")),
+    ],
+    ids = ["letters", "one ending", "candidates", "one right candidate"],
+)
+def test_grpo_never_shows_worked_solutions_of_other_answers(rows):
+    host = _prepare_harness()
+    info, held = host._prepare_grpo_dataset(rows, _grpo(), eval_dataset = rows.select([1]))
+    assert [p[-1]["content"] for p in info["dataset"]["prompt"]] == rows["problem"][:]
+    assert held[0]["prompt"][-1]["content"] == "Puzzle 1?"
+
+
+@pytest.mark.parametrize(
+    "options, answers, prompt",
+    [
+        ({"answer1": "P = 0.0", "answer2": "P = 1.0"}, [0, 1], "0. P = 0.0\n1. P = 1.0"),
+        ({"option1": "0.0", "option2": "1.0"}, [0, 1], "0. 0.0\n1. 1.0"),
+        ({"option1": "5 apples", "option2": "many"}, ["5 apples", "many"], "- 5 apples\n- many"),
+        ({"option1": "5", "option2": "None of these"}, ["5", "5"], "- 5\n- None of these"),
+        (
+            {"option0": "0 to 1", "option1": "1 to 2", "option2": "2 to 3"},
+            [0, 1, 2],
+            "0. 0 to 1\n1. 1 to 2\n2. 2 to 3",
+        ),
+        ({"A": "A cat", "B": "Vitamin B"}, ["A", "B"], "A. A cat\nB. Vitamin B"),
+        (
+            {"option1": "\\boxed{3}", "option2": "\\boxed{4}"},
+            [1, 2],
+            "1. \\boxed{3}\n2. \\boxed{4}",
+        ),
+    ],
+)
+def test_grpo_still_lists_options_that_hold_numbers(options, answers, prompt):
+    rows = _dataset([{"question": "Which?", **options, "label": answer} for answer in answers])
+    mapped, _, _ = _grpo_module().build_prompt_dataset(rows, answer_column = "label")
+    assert mapped[0]["prompt"][-1]["content"] == f"Which?\n\n{prompt}"
 
 
 def test_grpo_preview_warns_only_about_what_ten_rows_can_show():

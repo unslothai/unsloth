@@ -281,6 +281,19 @@ def test_one_answer_option_is_not_the_question_or_the_answer(heuristic, row):
     assert heuristic([row]) is None
 
 
+@pytest.mark.parametrize("heuristic", _HEURISTICS)
+@pytest.mark.parametrize("answer", [0, 1, 2])
+@pytest.mark.parametrize("end", ["%d", "\\boxed{%d}", "%d because the rest is even"])
+def test_reference_solutions_of_a_small_answer_are_not_options(heuristic, answer, end):
+    row = {
+        "problem": "What is the remainder of the number?",
+        "solution1": "We look at the number and divide it by three, which leaves " + end % answer,
+        "solution2": "Long division step by step gives " + end % answer,
+        "answer": answer,
+    }
+    assert heuristic([row]) == {"problem": "user", "solution1": "assistant"}
+
+
 def test_options_in_their_own_columns_are_reported_when_the_answer_names_one():
     row = {"question": "Which?", "A": "x", "B": "y", "C": "z", "answer": "B"}
     result = dataset_format.check_dataset_format([row])

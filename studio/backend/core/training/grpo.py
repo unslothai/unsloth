@@ -1796,21 +1796,45 @@ def _choice_labels(
     return kinds[0]
 
 
+def solve_answer(texts: Iterable[Any], answer: Any) -> bool:
+    """Whether these columns of one row work out its answer, instead of being the options it names."""
+    texts = [text for cell in texts if (text := _answer_text(cell).strip())]
+    # "... so \\boxed{0}" is a solution; a lone "\\boxed{0}" can be an option.
+    if any(" " in text and extract_answer(text) != text for text in texts):
+        return True
+    name = _normalize_text(extract_answer(_answer_text(answer)), False)
+    if name.isdecimal():
+        said = _re.compile(rf"(?<![\w.,-]){name}(?:\.0+)?(?!\w|[.,]\d)")
+        if texts and all(" " in text and said.search(text) for text in texts):
+            return True
+        wanted, ends = float(name), [parse_number(text) for text in texts]
+    elif len(name) == 1:
+        last = (_re.search(r"(?<!\w)[A-Z](?=\W*$)", text) for text in texts)
+        wanted, ends = name, [match and match[0].casefold() for match in last]
+    else:
+        return False
+    # Options "P = 0.0" and "P = 1.0" end in different numbers, two solutions in the same one.
+    same = sum(end == wanted and " " in text for end, text in zip(ends, texts))
+    return same > sum(end not in (None, wanted) for end in ends)
+
+
 def _are_references(dataset, columns: tuple[str, ...], answer_col: str) -> bool:
     """Whether solution1, solution2, ... mostly work out the answer, so the prompt must not show them."""
 
-    if not _re.match("(?i)ans|sol", columns[0]):
-        return False
+    named = _re.match("(?i)ans|sol", columns[0])
 
     def key(value, mode = "auto"):
         return _normalize_text(extract_answer(_answer_text(value), mode), False)
 
+    def hit(name, row):
+        cells = [row[c] for c in columns]
+        if named and any(name in (key(cell), key(cell, "last_number")) for cell in cells):
+            return True
+        return solve_answer(cells, row[answer_col])
+
     fields = dataset.select_columns([answer_col, *columns])
     known = ((name, row) for row in fields if (name := key(row[answer_col])))
-    hits = [
-        any(name in (key(row[c]), key(row[c], "last_number")) for c in columns)
-        for name, row in islice(known, 1000)
-    ]
+    hits = [hit(name, row) for name, row in islice(known, 1000)]
     return sum(hits) * 2 > len(hits)
 
 

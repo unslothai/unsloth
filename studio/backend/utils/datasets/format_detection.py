@@ -262,8 +262,11 @@ def option_columns(columns) -> tuple[str, ...]:
 
 
 def _answer_names_option(row, options) -> bool:
+    from core.training.grpo import solve_answer
     for column, value in row.items():
         if column.lower() in _OPTION_ANSWERS and column not in options:
+            if solve_answer([row[option] for option in options], value):
+                return False
             name = str(value).strip().upper()
             if name.isdecimal():
                 return int(name) <= len(options)
