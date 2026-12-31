@@ -1725,11 +1725,8 @@ def _sync_generate(level):
 
     @functools.wraps(prior)
     def generate(*args, **kwargs):
-        from .ep_rollout import whole_experts
-        with whole_experts(level) as whole:
-            if not whole:
-                kwargs.setdefault("synced_gpus", True)
-            return prior(*args, **kwargs)
+        from . import ep_rollout
+        return ep_rollout.generate(level, prior, args, kwargs)
 
     generate._unsloth_ep_generate = True
     level.generate = generate

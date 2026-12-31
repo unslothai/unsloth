@@ -563,7 +563,7 @@ def _case_generate(
     if not whole:
         ep_rollout._fits = lambda *args: False
     mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("ep",))["ep"]
-    ref = _build(build, repo).eval()
+    ref = _fused_only(tpn, _build(build, repo).eval())
     model = _build(build, repo).eval()
     if not plain_block:
         epn._BLOCK_FORWARDS.clear()

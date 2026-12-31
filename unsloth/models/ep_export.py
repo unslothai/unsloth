@@ -162,7 +162,15 @@ def _whole(
     return new
 
 
-def _swap_in(items, group, ep, device, keep, swaps):
+def _swap_in(
+    items,
+    group,
+    ep,
+    device,
+    keep,
+    swaps,
+    everyone = False,
+):
     """This rank's error, or None. Every gather is agreed on first, so no rank waits in one that another left."""
     error = None
     for param, owners in items:
@@ -174,7 +182,7 @@ def _swap_in(items, group, ep, device, keep, swaps):
         if _any_failed(error, group):
             break
         try:
-            new = _whole(param, owners[0][0], group, ep, device, keep)
+            new = _whole(param, owners[0][0], group, ep, device, keep, everyone)
         except Exception as exc:
             error = exc
             continue
