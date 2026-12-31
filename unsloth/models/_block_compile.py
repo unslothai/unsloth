@@ -986,7 +986,7 @@ def packed_row_bucket():
     """Bucket of the rows DPO / KTO pack inside the model; no padding in auto mode on several ranks."""
     if not (_PACKED_GRAPHS and graph_buckets_wanted() and _packed_rows_graphable_here()):
         return int
-    if _CUDAGRAPH_MODE == "auto" and _auto_world() > 1:
+    if _CUDAGRAPH_MODE == "auto" and _auto_world() > 1 and _pipeline_session() is None:
         return int
     return graph_bucket_length
 
@@ -1434,8 +1434,8 @@ def install_bucket_collator(trainer):
             or getattr(collator, "_unsloth_bucket_collator", False)
             or (getattr(collator, "padding_free", False) and not _PACKED_GRAPHS)
             or int(getattr(args, "dataloader_num_workers", 0) or 0) > 0
-            # A pipeline takes a batch apart: it pads the rows that it makes (pipeline_row_length).
-            or getattr(trainer, "_unsloth_pipeline_parallel", None) is not None
+            # These stages take a batch apart: they pad the rows that they make (pipeline_row_length).
+            or getattr(trainer, "_unsloth_stages_make_rows", False)
         ):
             return False
         trainer.data_collator = _BucketCollator(collator, trainer)
@@ -3489,12 +3489,9 @@ def _dist_packed_refusal():
     if not session:
         return "distributed, not DDP"
     kind = session.get("kind", "DDP")
-    if (
-        not _AUTO_DIST_PACKED
-        or auto["moe"]
-        or kind not in ("DDP", "FSDP2", "PP")
-        or not _sft_rows()
-    ):
+    # The last stage of a pipeline packs for all stages: the rows of DPO have a bucket length there, as in one process.
+    chosen = kind == "PP" or kind in ("DDP", "FSDP2") and _sft_rows()
+    if not _AUTO_DIST_PACKED or auto["moe"] or not chosen:
         return f"packed / padding-free rows under {kind}"
     return session["why"]
 

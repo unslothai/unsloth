@@ -2681,6 +2681,7 @@ def pp_trainer_setup(trainer):
         install(trainer, stage)
         how = f"{needs}: the last stage runs the trainer's step over all stages"
     else:
+        trainer.__dict__["_unsloth_stages_make_rows"] = True
         how = "every step runs through the pipeline schedule"
     _print_rank0(f"Unsloth: Trainer under {_env_vars(stage)}: {stage}; {how}.")
     note = _one_card_note(stage, trainer.args)

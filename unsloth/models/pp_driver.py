@@ -16,6 +16,7 @@ import weakref
 import torch
 
 from . import _decode_graphs
+from ._block_compile import pipeline_schedule_step, pipeline_step_begins
 
 _DRIVER = "_unsloth_pp_driver"
 # Trainer attributes a step fills in and a later log() / step on another rank reads.
@@ -943,7 +944,10 @@ class PipelineDriver:
         forward = self.decoder_forward if self.is_driver else decoder
         shard, at = _to(message["shard"], device), 0
         record, sent, outputs, logits = [], [], [], []
+        # A block that runs again before its backward would overwrite what its graphs keep.
+        alone = cache is None and len(parts) == 1 and not (grad and self.records)
         with (
+            pipeline_schedule_step(self.stage, 1 if alone else 2),
             torch.inference_mode(message["inference"]),
             torch.set_grad_enabled(grad),
             torch.autocast(kind, dtype = dtype, enabled = enabled),
@@ -1524,6 +1528,7 @@ def _driver_training_step(
     from .pp_env import _note_trained
 
     settle(self, stage, inputs)
+    pipeline_step_begins(stage)
     _note_trained(stage)
     if not driver.is_driver:  # the driver's own training step sets its modes
         model.train()
