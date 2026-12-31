@@ -50,7 +50,6 @@ def _own_image_path(path, account):
 
 @contextlib.contextmanager
 def _picture_source(name, account, pictures):
-    """What to open for a picture's name; ``pictures`` are those beside the dataset, or None."""
     own = pictures.open(name) if pictures is not None else None
     if own is None:
         yield _own_image_path(name, account)

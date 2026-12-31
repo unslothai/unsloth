@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pictures that lie beside their rows, as in a Data Recipes run and its download: images/photo/one.png.
-
-The rows keep these names, so no folder of this computer gets into the training text or an export."""
+"""Pictures beside their rows; names stay relative so no local folder reaches training text or exports."""
 
 import errno
 import os
@@ -20,7 +18,6 @@ class OwnPictures:
         self.inside = Path(self.root, _FOLDER)
 
     def open(self, name):
-        """The opened picture, or None for a name that is opened as in any other dataset."""
         parts = name.replace("\\", "/").split("/") if isinstance(name, str) else []
         if parts[:1] != [_FOLDER]:
             return None
@@ -43,7 +40,7 @@ class OwnPictures:
         try:
             file = os.fdopen(_open_unlinked(self.root, target), "rb")
         except OSError as exc:
-            # Without the full path: this text can reach the browser and the logs.
+            # No full path: this text can reach the browser and the logs.
             raise type(exc)(exc.errno, os.strerror(exc.errno or 0), name) from None
         if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
             file.close()
@@ -75,7 +72,6 @@ def _open_unlinked(root: str, target: str) -> int:
 
 
 def own_pictures(files):
-    """The pictures beside ``files``, the data files of one dataset; None without an images folder there."""
     folders = {Path(file).absolute().parent for file in files or ()}
     if len(folders) != 1:
         return None

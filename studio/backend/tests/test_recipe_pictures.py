@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A Data Recipes run names its pictures relative to its own folder: images/photo/one.png."""
-
 import ast
 import base64
 import importlib
@@ -27,7 +25,7 @@ _STUBBED: list[str] = []
 
 
 def _stub_if_missing(name, attrs):
-    """Stub unsloth and trl, absent from the backend job; __spec__ None keeps the shadow guard inert."""
+    """__spec__ None keeps core.import_guards from treating a stub as a shadow."""
     if name in sys.modules:
         return
     try:
@@ -108,7 +106,6 @@ def _colors(rows):
 
 
 def _trained(folder, **options):
-    """{answer: color of its picture} as the trainer formats them, or its error."""
     trainer = trainer_module.UnslothTrainer()
     trainer.is_vlm, trainer.model_name = True, "unsloth/Qwen2.5-VL-7B-Instruct"
     options = {"custom_format_mapping": _MAPPING, **options}
