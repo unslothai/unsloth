@@ -104,7 +104,7 @@ async function fetchWithNetworkRetry(
       signal?.throwIfAborted();
       await wait(delays[attempt]);
       signal?.throwIfAborted();
-      if (!isTauri && accountTransitionPending()) throw error;
+      if (accountTransitionPending(true)) throw error;
       beforeRetry?.();
     }
   }
@@ -261,6 +261,11 @@ async function asTransportFailure(err: unknown): Promise<unknown> {
   });
 }
 
+function requireCurrentAccount(): void {
+  if (accountTransitionPending(true))
+    throw new Error("Another tab is switching accounts; this tab will reload.");
+}
+
 async function retryWithCurrentToken(
   input: RequestInfo | URL,
   init?: RequestInit,
@@ -271,6 +276,7 @@ async function retryWithCurrentToken(
   const retryHeaders = new Headers(init?.headers);
   addBrowserTimezoneHeaders(retryHeaders);
   const token = getAuthToken();
+  requireCurrentAccount();
   if (token) retryHeaders.set("Authorization", `Bearer ${token}`);
   // Tag retry errors too; untagged TypeError reads as rejection.
   try {
@@ -470,13 +476,11 @@ export async function authFetch(
   init?: RequestInit,
   options?: AuthFetchOptions,
 ): Promise<Response> {
-  // Mid-switch, requests would mix one account's content and another's token.
-  if (accountTransitionPending())
-    throw new Error("Another tab is switching accounts; this tab will reload.");
   const resolvedInput = typeof input === "string" ? apiUrl(input) : input;
   const headers = new Headers(init?.headers);
   addBrowserTimezoneHeaders(headers);
   const accessToken = getAuthToken();
+  requireCurrentAccount();
   if (accessToken) {
     headers.set("Authorization", `Bearer ${accessToken}`);
   }
@@ -497,6 +501,7 @@ export async function authFetch(
   }
 
   if (await isPasswordChangeRequiredResponse(response)) {
+    requireCurrentAccount();
     if (isTauri) {
       return (
         (await retryWithTauriAutoAuth(
@@ -512,8 +517,10 @@ export async function authFetch(
   }
   if (response.status !== 401) return response;
 
+  requireCurrentAccount();
   const refreshToken = getRefreshToken();
   const outcome = await refreshSessionOutcome();
+  requireCurrentAccount();
   if (outcome === "unavailable") return response;
   if (outcome === "rejected") {
     if (isTauri) {

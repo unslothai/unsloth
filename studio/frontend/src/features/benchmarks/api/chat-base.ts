@@ -14,6 +14,7 @@ import {
   resolveInferenceCheckpointId,
   useChatRuntimeStore,
 } from "@/features/chat";
+import { benchmarkFetch, requireBenchmarkAccount } from "../lib/benchmark-account";
 import { servedCheckpoint } from "@/features/hub";
 import {
   currentRuntimePerModelConfig,
@@ -261,6 +262,7 @@ export function getChatModelStatus(signal?: AbortSignal): Promise<InferenceStatu
     selected && !isExternalModelId(selected)
       ? servedCheckpoint(loadedModels, selected, activeGgufVariant)
       : undefined,
+    benchmarkFetch,
   );
 }
 
@@ -276,6 +278,7 @@ export function loadedModelKey(path: string, variant: string | null | undefined)
 export async function adoptLoadedModel(status: InferenceStatusResponse): Promise<void> {
   // Saved settings first, or hydrating them later would overwrite the model's.
   await useChatRuntimeStore.getState().hydratePersistedSettings();
+  requireBenchmarkAccount();
   const s = useChatRuntimeStore.getState();
   const checkpoint = s.params.checkpoint;
   const id = resolveInferenceCheckpointId(status);

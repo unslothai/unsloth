@@ -142,11 +142,12 @@ async function threadWriteFetch(
   init: RequestInit,
   affected: readonly string[] | null,
   caller?: AbortSignal,
+  request = authFetch,
 ): Promise<Response> {
   const timeout = disposableTimeoutSignal(THREAD_WRITE_TIMEOUT_MS);
   if (caller === undefined) {
     try {
-      const response = await authFetch(input, {
+      const response = await request(input, {
         ...init,
         signal: timeout.signal,
       });
@@ -164,7 +165,7 @@ async function threadWriteFetch(
   caller.addEventListener("abort", abort);
   timeout.signal.addEventListener("abort", abort);
   try {
-    const response = await authFetch(input, {
+    const response = await request(input, {
       ...init,
       signal: controller.signal,
     });
@@ -458,9 +459,10 @@ export async function listLoras(
 export async function getInferenceStatus(
   signal?: AbortSignal,
   model?: string,
+  request = authFetch,
 ): Promise<InferenceStatusResponse> {
   const query = model ? `?${new URLSearchParams({ model }).toString()}` : "";
-  const response = await authFetch(`/api/inference/status${query}`, { signal });
+  const response = await request(`/api/inference/status${query}`, { signal });
   return parseJsonOrThrow<InferenceStatusResponse>(response);
 }
 
@@ -541,6 +543,8 @@ export async function loadModel(
     beforeRequest?: () => Promise<void>;
     /** Chat ignores its own loads on reconcile, so name the slot's new runtime. */
     runtime?: ModelRuntime;
+    /** Recheck the initiating account at dispatch, including after a confirmation. */
+    request?: typeof authFetch;
     /** Extra request headers, e.g. the benchmark lease a sweep's own loads carry. */
     headers?: Record<string, string>;
   },
@@ -565,7 +569,7 @@ export async function loadModel(
       void checkDiskSpace();
       try {
         const load = async () => {
-          const response = await authFetch("/api/inference/load", {
+          const response = await (options?.request ?? authFetch)("/api/inference/load", {
             method: "POST",
             headers: { "Content-Type": "application/json", ...options?.headers },
             body: JSON.stringify(wireLoadRequest(payload, preparedToken.token)),
@@ -712,8 +716,9 @@ export async function fetchGgufStagedMetadata(payload: {
 export async function unloadModel(
   payload: UnloadModelRequest,
   headers?: Record<string, string>,
+  request = authFetch,
 ): Promise<void> {
-  const response = await authFetch("/api/inference/unload", {
+  const response = await request("/api/inference/unload", {
     method: "POST",
     headers: { "Content-Type": "application/json", ...headers },
     body: JSON.stringify(payload),
@@ -1503,6 +1508,7 @@ export async function getThreadForkCounts(
 export async function deleteChatThreads(
   threadIds: string[],
   args: { deleteFiles?: boolean; archivedOnly?: boolean } = {},
+  request = authFetch,
 ): Promise<string[]> {
   if (threadIds.length === 0) return [];
   const response = await threadWriteFetch(
@@ -1517,6 +1523,8 @@ export async function deleteChatThreads(
       }),
     },
     threadIds,
+    undefined,
+    request,
   );
   const data = await parseJsonOrThrow<{ sandboxes_kept?: string[] }>(response);
   for (const threadId of threadIds) heldByThread.delete(threadId);

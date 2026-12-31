@@ -320,7 +320,7 @@ function LlamaBenchRunning(): ReactElement {
         running && !restoring
           ? () => {
               setStopping(true);
-              void cancel();
+              void cancel(running.id);
             }
           : undefined
       }

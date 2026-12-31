@@ -14,7 +14,13 @@ type Job = Omit<typeof RUNNING, "error" | "notice"> & {
   notice: string | null;
 };
 
-function world(server: { job: Job | null; reads?: "fail"; lists?: "fail"; start?: () => Promise<Job> }) {
+function world(server: {
+  job: Job | null;
+  reads?: "fail";
+  lists?: "fail";
+  start?: () => Promise<Job>;
+  active?: () => boolean;
+}) {
   const calls = { starts: [] as unknown[][], lists: 0 };
   const { useLlamaBenchStore } = loadWithStubs<{
     useLlamaBenchStore: {
@@ -30,7 +36,8 @@ function world(server: { job: Job | null; reads?: "fail"; lists?: "fail"; start?
     new URL("../src/features/benchmarks/llama-bench/llama-bench-store.ts", import.meta.url),
     {
       zustand: { create },
-      "zustand/middleware": { persist: (init: unknown) => init },
+      "zustand/middleware": { persist: (init: unknown) => init, createJSONStorage: () => undefined },
+      "../lib/benchmark-account": { benchmarkAccountActive: server.active ?? (() => true) },
       "./llama-bench-api": {
         startLlamaBench: async (...args: unknown[]) => {
           calls.starts.push(args);
@@ -118,4 +125,105 @@ test("a start whose answer was lost follows the run; a refused one says why", as
   await idle.state().start(null);
   assert.equal(idle.state().error, "Failed to fetch");
   assert.equal(idle.state().starting, false);
+});
+
+test("a late start response or status cannot adopt a job after the account changes", async () => {
+  let active = true;
+  const { state, calls } = world({
+    job: { ...RUNNING, status: "done" },
+    active: () => active,
+    start: async () => {
+      active = false;
+      return RUNNING;
+    },
+  });
+  await state().start(null);
+  assert.equal(state().job, null);
+  assert.equal(state().starting, false);
+  await state().refresh();
+  assert.equal(state().job, null);
+  assert.equal(calls.lists, 0);
+  await state().start(null);
+  assert.equal(calls.starts.length, 1);
+});
+
+test("llama-bench scopes storage, dispatch and retries to the original account", async (t) => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, "window", previous);
+    else Reflect.deleteProperty(globalThis, "window");
+  });
+  let account = "a";
+  let switchBeforeRetry = false;
+  const data = new Map<string, string>();
+  const localStorage = {
+    getItem: (key: string) => data.get(key) ?? null,
+    setItem: (key: string, value: string) => data.set(key, value),
+    removeItem: (key: string) => data.delete(key),
+  };
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { localStorage } });
+  const requests: string[] = [];
+  const authFetch = async (
+    url: string,
+    init: RequestInit,
+    options: { beforeRetry: () => void; retryNetworkErrors?: boolean },
+  ) => {
+    requests.push(url);
+    if (init.method === "POST") assert.equal(options.retryNetworkErrors, false);
+    if (switchBeforeRetry) account = "b";
+    options.beforeRetry();
+    return Response.json({ runs: [] });
+  };
+  const modules = new URL("../src/features/benchmarks/", import.meta.url);
+  const middleware = await import("zustand/middleware");
+  function open() {
+    const policy = loadWithStubs(new URL("lib/benchmark-account.ts", modules), {
+      "@/features/auth": { authFetch, hasAuthToken: () => true },
+      "@/lib/account-transition": {
+        browserAccountKey: () => account,
+        accountTransitionPending: () => false,
+        BROWSER_ACCOUNT_FENCE_KEY: "fence",
+        sameBrowserAccount: () => false,
+      },
+    });
+    const api = loadWithStubs<typeof import("../src/features/benchmarks/llama-bench/llama-bench-api.ts")>(
+      new URL("llama-bench/llama-bench-api.ts", modules),
+      { "../lib/benchmark-account": policy },
+    );
+    const store = loadWithStubs<typeof import("../src/features/benchmarks/llama-bench/llama-bench-store.ts")>(
+      new URL("llama-bench/llama-bench-store.ts", modules),
+      {
+        zustand: { create },
+        "zustand/middleware": middleware,
+        "../lib/benchmark-account": policy,
+        "./llama-bench-api": api,
+      },
+    );
+    return { api, state: store.useLlamaBenchStore.getState() };
+  }
+  const { api, state } = open();
+  state.setConfig({ repetitions: 9 });
+  assert.equal(open().state.config.repetitions, 9);
+  const actions = [
+    () => api.getLlamaBenchStatus(),
+    () => api.startLlamaBench(state.config, { model: "org/model", variant: "Q8_0" }),
+    () => api.cancelLlamaBench("job/a"),
+    () => api.listLlamaBenchRuns(),
+    () => api.deleteLlamaBenchRun("job/a"),
+  ];
+  for (const send of actions) await send();
+  assert.match(requests[2]!, /run\?expected_id=job%2Fa$/);
+  switchBeforeRetry = true;
+  for (const send of actions) {
+    account = "a";
+    await assert.rejects(send(), /account changed/);
+    const count = requests.length;
+    await assert.rejects(send(), /account changed/);
+    assert.equal(requests.length, count);
+  }
+  const other = open().state;
+  assert.equal(other.config.repetitions, 5);
+  other.setConfig({ repetitions: 3 });
+  state.setConfig({ repetitions: 8 });
+  assert.equal(open().state.config.repetitions, 3);
 });

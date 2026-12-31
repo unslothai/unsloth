@@ -4,7 +4,7 @@
 // llama-bench runs server-side under /api/benchmarks/llama-bench; finished runs are saved
 // with the config sweeps as kind "llama-bench".
 
-import { authFetch } from "@/features/auth";
+import { benchmarkFetch } from "../lib/benchmark-account";
 
 export interface LlamaBenchConfig {
   prompt_tokens: number[];
@@ -100,7 +100,7 @@ export async function getLlamaBenchStatus(signal?: AbortSignal): Promise<{
   ggufVariant: string | null;
   job: LlamaBenchJob | null;
 }> {
-  return parse(await authFetch(`${BASE}/status`, { signal }), "Reading llama-bench");
+  return parse(await benchmarkFetch(`${BASE}/status`, { signal }), "Reading llama-bench");
 }
 
 export async function startLlamaBench(
@@ -108,22 +108,29 @@ export async function startLlamaBench(
   /** A downloaded model to measure instead of chat's. */
   pick: { model: string; variant: string | null } | null,
 ): Promise<LlamaBenchJob> {
-  const res = await authFetch(`${BASE}/run`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ...config, ...pick }),
-  });
+  // A lost response may still mean a job started. Reconcile via status instead of replaying it.
+  const res = await benchmarkFetch(
+    `${BASE}/run`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...config, ...pick }),
+    },
+    { retryNetworkErrors: false },
+  );
   return parse(res, "Starting llama-bench");
 }
 
-export async function cancelLlamaBench(): Promise<void> {
-  await authFetch(`${BASE}/run`, { method: "DELETE" });
+export async function cancelLlamaBench(id: string): Promise<void> {
+  await benchmarkFetch(`${BASE}/run?expected_id=${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
 }
 
 export async function listLlamaBenchRuns(
   signal?: AbortSignal,
 ): Promise<SavedLlamaBenchRun[]> {
-  const res = await authFetch("/api/benchmarks/runs?kind=llama-bench", {
+  const res = await benchmarkFetch("/api/benchmarks/runs?kind=llama-bench", {
     signal,
   });
   return (await parse<{ runs: SavedLlamaBenchRun[] }>(res, "Listing runs"))
@@ -131,7 +138,7 @@ export async function listLlamaBenchRuns(
 }
 
 export async function deleteLlamaBenchRun(id: string): Promise<void> {
-  const res = await authFetch(
+  const res = await benchmarkFetch(
     `/api/benchmarks/runs/${encodeURIComponent(id)}`,
     { method: "DELETE" },
   );

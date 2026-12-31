@@ -5,7 +5,8 @@
 // view of it, so closing the tab changes nothing.
 
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage, persist } from "zustand/middleware";
+import { benchmarkAccountActive, benchmarkStorage } from "../lib/benchmark-account";
 import {
   type LlamaBenchConfig,
   type LlamaBenchJob,
@@ -45,7 +46,7 @@ interface LlamaBenchState {
   /** Resolves to whether the list could be read. */
   loadRuns: () => Promise<boolean>;
   start: (pick: { model: string; variant: string | null } | null) => Promise<void>;
-  cancel: () => Promise<void>;
+  cancel: (id: string) => Promise<void>;
   show: (id: string | null) => void;
   remove: (id: string) => Promise<void>;
 }
@@ -70,7 +71,7 @@ export const useLlamaBenchStore = create<LlamaBenchState>()(
       refresh: async () => {
         const status = await getLlamaBenchStatus().catch(() => null);
         // A failed read says nothing about the run, so the last known state stays.
-        if (!status) return;
+        if (!status || !benchmarkAccountActive()) return;
         const job = status.job;
         set({
           available: status.available,
@@ -85,33 +86,37 @@ export const useLlamaBenchStore = create<LlamaBenchState>()(
           job.status === "error" ? (job.error ?? "llama-bench failed") : null;
         set({ error: [failed, job.notice].filter(Boolean).join(" ") || null });
         // Its rows show from the saved list from now on, so a failed read is retried next time.
-        if (await get().loadRuns()) set({ reportedId: job.id });
+        if ((await get().loadRuns()) && benchmarkAccountActive()) set({ reportedId: job.id });
       },
       loadRuns: async () => {
         const runs = await listLlamaBenchRuns().catch(() => null);
-        if (runs) set({ runs });
-        return runs !== null;
+        if (!runs || !benchmarkAccountActive()) return false;
+        set({ runs });
+        return true;
       },
       start: async (pick) => {
-        if (isRunning(get())) return;
+        if (!benchmarkAccountActive() || isRunning(get())) return;
         set({ starting: true, error: null, shownId: null });
         try {
-          set({ job: await startLlamaBench(get().config, pick) });
+          const job = await startLlamaBench(get().config, pick);
+          if (benchmarkAccountActive()) set({ job });
         } catch (err) {
+          if (!benchmarkAccountActive()) return;
           // The answer can be lost after the server took the run, so look before reporting.
           await get().refresh();
-          if (get().job?.status !== "running")
+          if (benchmarkAccountActive() && get().job?.status !== "running")
             set({ error: err instanceof Error ? err.message : String(err) });
         } finally {
           set({ starting: false });
         }
       },
-      cancel: async () => {
-        await cancelLlamaBench().catch(() => undefined);
+      cancel: async (id) => {
+        await cancelLlamaBench(id).catch(() => undefined);
       },
       show: (id) => set({ shownId: id }),
       remove: async (id) => {
         await deleteLlamaBenchRun(id);
+        if (!benchmarkAccountActive()) return;
         set({
           runs: get().runs.filter((r) => r.id !== id),
           shownId: get().shownId === id ? null : get().shownId,
@@ -120,6 +125,7 @@ export const useLlamaBenchStore = create<LlamaBenchState>()(
     }),
     {
       name: "unsloth_llama_bench",
+      storage: createJSONStorage(() => benchmarkStorage),
       partialize: (s) => ({ config: s.config, reportedId: s.reportedId }),
     },
   ),

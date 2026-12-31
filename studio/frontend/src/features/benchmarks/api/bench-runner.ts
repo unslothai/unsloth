@@ -6,7 +6,7 @@
 // timings. Everything goes through the public load / status / chat routes.
 
 import type { ThreadMessage } from "@assistant-ui/react";
-import { authFetch } from "@/features/auth";
+import { benchmarkAccountActive, benchmarkFetch, requireBenchmarkAccount } from "../lib/benchmark-account";
 import {
   type InferenceStatusResponse,
   deleteChatThreads,
@@ -114,13 +114,14 @@ async function benchLoad(
   try {
     return await loadModel(
       { ...payload, load_request_id: requestId },
-      { signal, runtime: "chat", headers },
+      { signal, runtime: "chat", headers, request: benchmarkFetch },
     );
   } catch (err) {
-    if (signal.aborted)
+    if (signal.aborted && benchmarkAccountActive())
       await unloadModel(
         { model_path: payload.model_path, cancel_load_request_id: requestId },
         headers,
+        benchmarkFetch,
       ).catch(() => undefined);
     throw err;
   }
@@ -156,7 +157,7 @@ async function getJson(
   signal: AbortSignal,
 ): Promise<Record<string, unknown> | null> {
   try {
-    const res = await authFetch(path, { signal });
+    const res = await benchmarkFetch(path, { signal });
     return res.ok ? ((await res.json()) as Record<string, unknown>) : null;
   } catch {
     return null;
@@ -254,7 +255,7 @@ const MIN_GEN_LIMIT_MS = 90_000;
 
 async function readVramUsedGb(signal: AbortSignal): Promise<number | null> {
   try {
-    const res = await authFetch("/api/system?refresh_memory=true", { signal });
+    const res = await benchmarkFetch("/api/system?refresh_memory=true", { signal });
     if (!res.ok) return null;
     const sys = (await res.json()) as SystemInfoResponse;
     const gpu = sys.inference_gpu?.available ? sys.inference_gpu : sys.gpu;
@@ -328,7 +329,7 @@ async function streamOnce(
       throw new Error("Chat permissions changed before the benchmark could retry. Run the sweep again.");
     }
   };
-  const res = await authFetch("/v1/chat/completions", {
+  const res = await benchmarkFetch("/v1/chat/completions", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -502,8 +503,9 @@ export async function runBenchmark(
   const relativeFloor = config.sweep !== "offload";
   const contextSweep = config.sweep === "context";
   // Chat adopts every load it sees, and a mid-reload status switches its tool pills off.
-  const chatHold = holdChatSettings(useChatRuntimeStore);
+  const chatHold = holdChatSettings(useChatRuntimeStore, benchmarkAccountActive);
   const mayRestore = () =>
+    benchmarkAccountActive() &&
     config.restoreAfter &&
     Boolean(original.active_model) &&
     (run !== null || swapped) &&
@@ -541,7 +543,7 @@ export async function runBenchmark(
         signal,
         events.leaseHolder,
       );
-      status = await getInferenceStatus(signal, loadedModelKey(config.tuneModel, config.tuneVariant));
+      status = await getInferenceStatus(signal, loadedModelKey(config.tuneModel, config.tuneVariant), benchmarkFetch);
     }
     if (!status.active_model)
       throw new BenchSetupError(
@@ -655,8 +657,9 @@ export async function runBenchmark(
         });
         continue;
       }
+      requireBenchmarkAccount();
       const loadMs = performance.now() - loadStarted;
-      const served = await getInferenceStatus(signal, benched);
+      const served = await getInferenceStatus(signal, benched, benchmarkFetch);
       // Checked against the pinned row: a held KV or slot count the server couldn't keep skips it.
       const mismatch =
         servedMismatch(withPin(variant, pin), {
@@ -737,6 +740,7 @@ export async function runBenchmark(
           if (chatTurn.fields.enable_tools === true) sandboxes.push(sandboxId);
           for (let t = 0; t < Math.min(SESSION_TURNS, thread.length); t++) {
             history.push(userMessage(`bench-u${k}-${t}`, thread[t]));
+            requireBenchmarkAccount();
             const fields = await sessionTurnFields(chatTurn, history, sandboxId);
             const c = await limit("A session turn", (s) =>
               streamOnce(modelId, null, config, sampling, s, events.leaseHolder, fields),
@@ -868,13 +872,16 @@ export async function runBenchmark(
       await loadModel(originalLoad, {
         runtime: "chat",
         headers: leaseHeaders(events.leaseHolder),
+        request: benchmarkFetch,
       }).catch((err) =>
         events.onRestoreError?.(
           err instanceof Error ? err.message : String(err),
         ),
       );
     }
-    void deleteChatThreads(sandboxes, { deleteFiles: true }).catch(() => undefined);
+    if (benchmarkAccountActive()) {
+      void deleteChatThreads(sandboxes, { deleteFiles: true }, benchmarkFetch).catch(() => undefined);
+    }
     // Chat's status poll can still adopt the restore a few seconds later.
     window.setTimeout(chatHold.release, HOLD_AFTER_RESTORE_MS);
   }
@@ -898,7 +905,7 @@ function restorePayload(before: InferenceStatusResponse, base: LoadPayload): Loa
 /** The restore for a closing tab: keepalive outlives the page, and the server finishes the load. */
 function restoreOnClose(payload: LoadPayload, holder?: string): void {
   const body = JSON.stringify(payload);
-  void authFetch("/api/inference/load", {
+  void benchmarkFetch("/api/inference/load", {
     method: "POST",
     headers: { "Content-Type": "application/json", ...leaseHeaders(holder) },
     body,
