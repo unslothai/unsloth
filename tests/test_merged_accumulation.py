@@ -457,18 +457,19 @@ def test_the_router_metric_keeps_its_mean():
 
 
 def test_a_router_loss_out_of_reach_keeps_them_apart(room, tmp_path, monkeypatch, capsys):
-    w0, t0, _, _ = _train(tmp_path, False, monkeypatch, model = _router_model())
+    models = [_router_model() for _ in range(3)]  # built before the look-up is replaced
+    w0, t0, _, _ = _train(tmp_path, False, monkeypatch, model = models.pop())
     # The model takes its loss from another place than the one that was found: the step starts again.
     monkeypatch.setattr(
         merge, "_router_loss_scope", lambda model: ({merge._ROUTER_LOSS: None}, None)
     )
-    w1, t1, calls, _ = _train(tmp_path, True, monkeypatch, model = _router_model())
+    w1, t1, calls, _ = _train(tmp_path, True, monkeypatch, model = models.pop())
     assert [c[0] for c in calls] == [4] + [1] * 16
     assert "computes elsewhere): this step starts again" in capsys.readouterr().out
     _close(w0, w1, rtol = 0)
     _same_logs(t0, t1)
     monkeypatch.setattr(merge, "_router_loss_scope", lambda model: None)
-    _, _, calls, _ = _train(tmp_path, True, monkeypatch, steps = 1, model = _router_model())
+    _, _, calls, _ = _train(tmp_path, True, monkeypatch, steps = 1, model = models.pop())
     assert [c[0] for c in calls] == [1] * 4 and "a router loss" in capsys.readouterr().out
 
 
@@ -559,7 +560,7 @@ def test_one_batch_that_is_not_faster_is_given_up(
 
 def test_the_link_alone_can_settle_the_timing(monkeypatch):
     state = {
-        "timing": {"on": True, "merged": [], "apart": [], "controls": 0},
+        "timing": {"on": True, "merged": [], "apart": [], "copies": [], "controls": 0},
         "n": 4,
         "devices": [],
     }
