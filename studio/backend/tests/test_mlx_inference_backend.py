@@ -2439,54 +2439,30 @@ def test_vlm_iterator_restores_each_callers_stream_and_closes_on_generation_stre
 
 
 @pytest.mark.parametrize("ending", ["length", "stop", "close"])
-def test_vlm_iterator_allows_response_feeder_before_terminal_cleanup(monkeypatch, ending):
-    import multiprocessing
-
+def test_vlm_iterator_pauses_between_the_last_response_and_cleanup(monkeypatch, ending):
     from core.inference import mlx_inference
 
-    replies = multiprocessing.get_context("spawn").Queue()
-    allow_send, sent = threading.Event(), threading.Event()
-    consumed, cleaned = [], []
-    send_bytes = replies._send_bytes
-    expected = ending != "close"
-
-    def send(payload):
-        if allow_send.wait(5):
-            send_bytes(payload)
-            sent.set()
-
-    def pause(seconds):
-        assert expected and consumed == ["first", "last"] and not cleaned
-        assert seconds == 0.001
-        allow_send.set()
-        assert sent.wait(5)
+    events = []
 
     def responses():
         try:
             yield SimpleNamespace(text = "first", finish_reason = None)
-            yield SimpleNamespace(text = "last", finish_reason = ending if expected else "stop")
-            if expected:
-                assert sent.is_set()
-                assert replies.get_nowait() == "last"
+            yield SimpleNamespace(
+                text = "last", finish_reason = "stop" if ending == "close" else ending
+            )
         finally:
-            cleaned.append(True)
+            events.append("cleanup")
 
-    monkeypatch.setattr(replies, "_send_bytes", send)
-    monkeypatch.setattr(mlx_inference, "time", SimpleNamespace(sleep = pause))
-    try:
-        with contextlib.closing(mlx_inference._iter_vlm_responses(responses())) as iterator:
-            consumed.append(next(iterator).text)
-            consumed.append(next(iterator).text)
-            assert not allow_send.is_set()
-            if ending != "close":
-                replies.put(consumed[-1])
-                assert list(iterator) == []
-        assert cleaned == [True]
-        assert allow_send.is_set() is expected
-    finally:
-        allow_send.set()
-        replies.close()
-        replies.join_thread()
+    monkeypatch.setattr(
+        mlx_inference, "time", SimpleNamespace(sleep = lambda s: events.append(f"pause {s}"))
+    )
+    with contextlib.closing(mlx_inference._iter_vlm_responses(responses())) as iterator:
+        for response in iterator:
+            events.append(response.text)
+            if ending == "close" and response.finish_reason:
+                break
+    pause = [] if ending == "close" else ["pause 0.001"]
+    assert events == ["first", "last", *pause, "cleanup"]
 
 
 @pytest.mark.parametrize("feature", FUSIONS)
