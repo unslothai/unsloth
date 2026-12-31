@@ -62243,8 +62243,27 @@ class LlamaCppBackend:
                         def _raise_keeps_cache(after: Optional[float]) -> bool:
                             if (
                                 after is None
-                                or n_parallel != 1
-                                or not getattr(self, "_inkling2_one_slot", False)
+                                # A drafter given up for the cache is lost for nothing if the raise then costs the cache.
+                                or not (
+                                    _gemma_mtp_dropped_for_cache
+                                    # One chat keeps the cache with less, or with lent chat memory.
+                                    and not (
+                                        n_parallel == 1
+                                        and self._moe_cache_less_share_admits(model_path, after)
+                                        and (self._planned_gpus_host_link(_detected_gpus) or 0.0)
+                                        >= _MOE_CACHE_LESS_MIN_LINK_GBPS
+                                    )
+                                    and not _gemma_small_card_lends(
+                                        getattr(self, "_architecture", None),
+                                        binary,
+                                        [free for _, free in _detected_gpus or ()],
+                                        effective_ctx,
+                                        lambda: self._planned_gpus_host_link(_detected_gpus),
+                                    )
+                                )
+                                and not (
+                                    n_parallel == 1 and getattr(self, "_inkling2_one_slot", False)
+                                )
                             ):
                                 return True
                             _admits = functools.partial(
