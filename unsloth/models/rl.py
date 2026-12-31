@@ -7683,6 +7683,8 @@ def _unsloth_patch_tree_gdn(original):
             return False
         if not plan:
             return stock
+        from ..utils.prefix_grouper_hf import use_fla_autotuner
+
         # TRL >= 1.18 trl.kernels; TRL 1.17 next to its packing module.
         errors = []
         for name in (
@@ -7690,7 +7692,7 @@ def _unsloth_patch_tree_gdn(original):
             original.__module__.rsplit(".", 1)[0] + ".tree_gated_delta_rule",
         ):
             try:
-                kernels = importlib.import_module(name)
+                kernels = use_fla_autotuner(importlib.import_module(name))
                 tree_conv = kernels.tree_causal_conv1d
                 tree_chunk = kernels.tree_chunk_gated_delta_rule
                 break
@@ -7772,15 +7774,18 @@ def _unsloth_patch_tree_recurrent(original):
             return False
         if not plan:
             return stock
+        from ..utils.prefix_grouper_hf import use_fla_autotuner
+
         package = original.__module__.rsplit(".", 1)[0]
         errors, tree_ops = [], {}
         for name in dict.fromkeys(name for _, family in plan for name in family):
             module_name, attr = _TREE_RECURRENT_OPS[name]
             for prefix in ("trl.kernels", package):
                 try:
-                    tree_ops[name] = getattr(
-                        importlib.import_module(f"{prefix}.{module_name}"), attr
-                    )
+                    kernels = importlib.import_module(f"{prefix}.{module_name}")
+                    if module_name == "tree_gated_delta_rule":
+                        use_fla_autotuner(kernels)
+                    tree_ops[name] = getattr(kernels, attr)
                     break
                 except Exception as error:
                     errors.append(f"{prefix}.{module_name}.{attr}: {error}")

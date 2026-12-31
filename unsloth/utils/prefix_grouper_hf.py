@@ -488,21 +488,38 @@ def torch_tree_chunk_gated_delta_rule(
     return torch.cat(outs, dim = 1), None
 
 
+def use_fla_autotuner(kernels):
+    """TRL's gated delta kernels are fla's: under fla's autotuner they take its measured configs, not compile all."""
+    try:
+        from fla.ops.utils.cache import CachedAutotuner
+        plain = CachedAutotuner.__base__
+        for tuner in vars(kernels).values():
+            if type(tuner) is plain and hasattr(tuner, "keys"):
+                tuner.kernel_name = tuner.fn.fn.__name__
+                tuner.__class__ = CachedAutotuner
+    except Exception:
+        pass  # TRL's own autotune
+    return kernels
+
+
 @functools.lru_cache(maxsize = None)
 def _trl_tree_ops():
     try:
         import inspect
 
+        from trl.kernels import tree_gated_delta_rule
         from trl.kernels.tree_gated_delta_rule import (
             tree_causal_conv1d,
             tree_chunk_gated_delta_rule,
         )
+
         first = [
             next(iter(inspect.signature(f).parameters))
             for f in (tree_causal_conv1d, tree_chunk_gated_delta_rule)
         ]
     except Exception:
         return None
+    use_fla_autotuner(tree_gated_delta_rule)
     # TRL < 1.19 takes (hidden_states, ..., tree, conv), not the stock op first: use the torch tree there.
     if first != ["conv", "chunk"]:
         return None

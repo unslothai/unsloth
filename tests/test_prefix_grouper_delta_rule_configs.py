@@ -1,0 +1,87 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+import importlib.util
+import os
+import pathlib
+import sys
+import types
+
+import pytest
+import torch
+
+os.environ.setdefault("UNSLOTH_IS_PRESENT", "1")
+
+triton = pytest.importorskip("triton")
+import unsloth  # noqa: E402, F401
+from unsloth.utils.prefix_grouper_hf import use_fla_autotuner  # noqa: E402
+
+
+def _kernel_module():
+    module = types.ModuleType("tree_gated_delta_rule")
+    source = """
+import triton
+import triton.language as tl
+
+@triton.autotune(
+    configs = [triton.Config({}, num_warps = w, num_stages = s) for w in (2, 4, 8) for s in (2, 3, 4)],
+    key = ["K", "V"],
+)
+@triton.jit
+def recompute_w_u_fwd_kernel(x, K: tl.constexpr, V: tl.constexpr):
+    pass
+
+@triton.jit
+def not_tuned(x):
+    pass
+"""
+    # Triton reads a kernel's source from its file.
+    return module, source
+
+
+@pytest.fixture
+def kernels(tmp_path):
+    module, source = _kernel_module()
+    path = tmp_path / "tree_gated_delta_rule.py"
+    path.write_text(source)
+    exec(compile(source, str(path), "exec"), module.__dict__)
+    return module
+
+
+@pytest.fixture
+def fla_cache(monkeypatch):
+    import unsloth_zoo
+
+    path = pathlib.Path(unsloth_zoo.__file__).parent / "_vendored/fla/ops/utils/cache.py"
+    spec = importlib.util.spec_from_file_location("fla.ops.utils.cache", path)
+    cache = importlib.util.module_from_spec(spec)
+    for name in ("fla", "fla.ops", "fla.ops.utils"):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    monkeypatch.setitem(sys.modules, "fla.ops.utils.cache", cache)
+    spec.loader.exec_module(cache)
+    return cache
+
+
+@pytest.mark.skipif(torch.version.hip is not None, reason = "the measured configs are NVIDIA's")
+def test_trl_delta_rule_kernels_compile_the_measured_config(kernels, fla_cache, monkeypatch):
+    monkeypatch.delenv("UNSLOTH_FLA_AUTOTUNE_PRUNE", raising = False)
+    monkeypatch.delenv("UNSLOTH_FLA_FULL_AUTOTUNE", raising = False)
+    if not hasattr(fla_cache, "_measured_pick"):
+        pytest.skip("this unsloth_zoo has no measured configs")
+    monkeypatch.setattr(fla_cache, "_operand_device", lambda *a: torch.device("cuda", 0))
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: (8, 6))
+    tuner, plain = kernels.recompute_w_u_fwd_kernel, kernels.not_tuned
+    assert use_fla_autotuner(use_fla_autotuner(kernels)) is kernels
+    assert type(tuner) is fla_cache.CachedAutotuner and kernels.not_tuned is plain
+    tuner.nargs = {}
+    for width, configs in ((128, 1), (64, 9)):
+        kept = tuner.prune_configs({"K": width, "V": width})
+        assert len(kept) == configs
+    assert (tuner.prune_configs({"K": 128, "V": 128})[0].num_warps, len(tuner.configs)) == (4, 9)
+
+
+def test_without_fla_trl_tunes_as_before(kernels, monkeypatch):
+    monkeypatch.setitem(sys.modules, "fla", None)
+    kind = type(kernels.recompute_w_u_fwd_kernel)
+    assert use_fla_autotuner(kernels) is kernels
+    assert type(kernels.recompute_w_u_fwd_kernel) is kind
