@@ -1,0 +1,214 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
+
+import types
+
+import pytest
+
+torch = pytest.importorskip("torch")
+
+from unsloth import _gtx10_attention as G  # noqa: E402
+from unsloth import _slow_half as S  # noqa: E402
+
+HALF, FULL, BRAIN = torch.float16, torch.float32, torch.bfloat16
+
+
+def _cards(
+    monkeypatch,
+    *cards,
+    hip = None,
+):
+    """cards: (capability, processors, float16 seconds over float32 seconds)."""
+    monkeypatch.delenv(S.ENV, raising = False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: len(cards))
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = 0: cards[index][0])
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda index = 0: f"Card {index}")
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda index = 0: types.SimpleNamespace(multi_processor_count = cards[index][1]),
+    )
+    monkeypatch.setattr(torch.version, "hip", hip, raising = False)
+    timed, registered = [], []
+    monkeypatch.setattr(S, "_timed", lambda index: timed.append(index) or cards[index][2])
+    monkeypatch.setattr(S, "register", lambda: registered.append(True))
+    monkeypatch.setattr(S, "SLOW", set())
+    monkeypatch.setattr(G, "TIMED_SLOW", set())
+    return timed, registered
+
+
+GTX_1660_TI = ((7, 5), 24, 4.7)
+
+
+@pytest.mark.parametrize(
+    "card",
+    [
+        ((7, 5), 40, 4.7),  # T4
+        ((7, 5), 30, 4.7),  # RTX 2060
+        ((6, 1), 20, 4.7),
+        ((7, 0), 80, 4.7),
+        ((8, 6), 16, 4.7),
+        ((12, 0), 24, 4.7),
+    ],
+)
+def test_every_other_card_is_neither_timed_nor_changed(monkeypatch, card):
+    timed, registered = _cards(monkeypatch, card)
+    assert S.float32_products_on_gtx16() is False
+    assert (timed, registered, S.SLOW, G.TIMED_SLOW) == ([], [], set(), set())
+
+
+def test_a_gtx16_is_timed_and_changed_beside_another_card(monkeypatch):
+    timed, registered = _cards(monkeypatch, ((8, 6), 28, 0.3), GTX_1660_TI)
+    assert S.float32_products_on_gtx16() is True
+    assert (timed, registered, S.SLOW, G.TIMED_SLOW) == ([1], [True], {1}, {1})
+    assert not G._slow_card(0) and G._slow_card(1)
+
+
+def test_a_gtx16_that_is_quick_in_float16_keeps_it(monkeypatch):
+    timed, registered = _cards(monkeypatch, ((7, 5), 16, 1.1))
+    assert S.float32_products_on_gtx16() is False
+    assert (timed, registered, G.TIMED_SLOW) == ([0], [], set())
+
+
+def test_switches_rocm_and_a_failed_timing(monkeypatch):
+    _, registered = _cards(monkeypatch, GTX_1660_TI)
+    monkeypatch.setenv(S.ENV, "0")
+    assert S.float32_products_on_gtx16() is False
+    monkeypatch.delenv(S.ENV)
+    monkeypatch.setattr(torch.version, "hip", "7.0", raising = False)
+    assert S.float32_products_on_gtx16() is False
+    monkeypatch.setattr(torch.version, "hip", None, raising = False)
+
+    def fails(index):
+        raise RuntimeError("CUDA error")
+
+    monkeypatch.setattr(S, "_timed", fails)
+    assert S.float32_products_on_gtx16() is False
+    assert registered == [] and S.SLOW == set()
+    monkeypatch.setenv(S.ENV, "1")
+    assert S.float32_products_on_gtx16() is True
+
+
+def _stock(start, a, b, beta, alpha, out):
+    # On the CPU baddbmm calls addmm_ itself, so the product is made without either.
+    np = pytest.importorskip("numpy")
+    left, right = a.double().numpy(), b.double().numpy()
+    result = float(alpha) * np.einsum("bmk,bkn->bmn", left, right)
+    if beta != 0:
+        result = result + float(beta) * start.double().numpy()
+    return out.copy_(torch.from_numpy(result))
+
+
+@pytest.fixture
+def on_the_cpu(monkeypatch):
+    """The kernels registered for CPU tensors, which stand in for those of a slow card."""
+    monkeypatch.setattr(S, "_multiply", _stock)
+    monkeypatch.setattr(S, "SLOW", {torch.empty(1).device.index})
+    monkeypatch.setattr(S, "_LIBRARY", [])
+    monkeypatch.setattr(S, "CALLS", dict.fromkeys(S.CALLS, 0))
+    yield lambda: S.register("CPU")
+    for library in S._LIBRARY:
+        library._destroy()
+
+
+def _results(dtype):
+    generator = torch.Generator().manual_seed(0)
+
+    def random(*size):
+        return torch.randn(*size, generator = generator).to(dtype)
+
+    a, b, whole = random(300, 200), random(200, 500), random(300, 500)
+    yield a @ b
+    yield b.t() @ a.t()
+    yield torch.mm(a, b, out = torch.empty(0, dtype = dtype))
+    yield torch.addmm(whole, a, b, beta = 0.5, alpha = 2.0)
+    yield torch.addmm(random(500), a, b)
+    yield torch.addmm(torch.full((1,), float("nan"), dtype = dtype), a, b, beta = 0, alpha = 0.5)
+    yield whole.clone().addmm_(a, b, alpha = 0.5)
+    yield torch.zeros(500, 300, dtype = dtype).t().addmm_(a, b, beta = 0)
+    yield torch.bmm(random(5, 40, 60), random(5, 60, 30))
+    yield a[:3] @ b
+    yield a[:0] @ b
+    yield a[:, :0] @ b[:0]
+    x, w, c = (random(*s).requires_grad_() for s in ((2, 40, 200), (70, 200), (70,)))
+    y = torch.nn.functional.linear(x, w, c)
+    y.float().square().mean().backward()
+    yield from (y.detach(), x.grad, w.grad, c.grad)
+
+
+@pytest.mark.parametrize("part_bytes", [64 << 20, 40_000])
+@pytest.mark.parametrize("dtype, close", [(HALF, 2e-3), (FULL, 1e-5), (BRAIN, 5e-2)])
+def test_products_and_their_backward_agree_with_stock(
+    monkeypatch, on_the_cpu, dtype, close, part_bytes
+):
+    expected = [t.clone() for t in _results(dtype)]
+    monkeypatch.setattr(S, "PART_BYTES", part_bytes)
+    on_the_cpu()
+    found = list(_results(dtype))
+    assert len(found) == len(expected)
+    for ours, theirs in zip(found, expected):
+        assert (ours.shape, ours.dtype) == (theirs.shape, theirs.dtype)
+        if theirs.numel():
+            assert (ours.float() - theirs.float()).abs().max() <= close * theirs.float().abs().max()
+    assert (S.CALLS["float32"] > 8) == (dtype == HALF) and S.CALLS["stock"] > 0
+
+
+def test_autograd_keeps_float16_tensors_only(on_the_cpu):
+    on_the_cpu()
+    saved = []
+    x, w = (torch.randn(*s, dtype = HALF, requires_grad = True) for s in ((40, 64), (32, 64)))
+    with torch.autograd.graph.saved_tensors_hooks(
+        lambda t: saved.append(t.dtype) or t, lambda t: t
+    ):
+        torch.nn.functional.linear(x, w)
+    assert set(saved) == {HALF} and S.CALLS["float32"] == 1
+
+
+def test_no_float32_copy_is_larger_than_the_limit(monkeypatch, on_the_cpu):
+    on_the_cpu()
+    limit, seen = 1 << 20, []
+    monkeypatch.setattr(S, "PART_BYTES", limit)
+
+    def stock(start, a, b, beta, alpha, out):
+        seen.extend(4 * t.numel() for t in (a, b, out) if t.dtype == FULL)
+        return _stock(start, a, b, beta, alpha, out)
+
+    monkeypatch.setattr(S, "_multiply", stock)
+    for m, k, n in ((64, 32, 20_000), (64, 20_000, 32), (20_000, 32, 64), (900, 900, 900)):
+        a, b = torch.randn(m, k).to(HALF) / 8, torch.randn(k, n).to(HALF) / 8
+        expected = torch.from_numpy(a.double().numpy() @ b.double().numpy())
+        assert torch.allclose((a @ b).double(), expected, atol = 2e-2, rtol = 2e-3)
+    assert 0 < max(seen) <= limit
+
+
+@pytest.mark.parametrize("beta", [0, 1])
+def test_a_part_without_memory_is_made_in_float16(monkeypatch, on_the_cpu, beta):
+    on_the_cpu()
+    monkeypatch.setattr(S, "PART_BYTES", 60_000)
+    calls = []
+
+    def stock(start, a, b, beta, alpha, out):
+        calls.append(out.dtype)
+        if out.dtype == FULL and len(calls) % 3 == 0:
+            raise torch.OutOfMemoryError("CUDA out of memory")
+        return _stock(start, a, b, beta, alpha, out)
+
+    monkeypatch.setattr(S, "_multiply", stock)
+    a, b, whole = (torch.randn(*s).to(HALF) for s in ((200, 100), (100, 300), (200, 300)))
+    expected = beta * whole.float() + a.float() @ b.float()
+    whole.addmm_(a, b, beta = beta)
+    assert (whole.float() - expected).abs().max() < 0.1
+    assert S.CALLS["no_memory"] > 0 and HALF in calls
+
+
+def test_mistakes_still_raise(on_the_cpu):
+    on_the_cpu()
+    for a, b in (
+        (torch.ones(20, 4), torch.ones(3, 4)),
+        (torch.ones(20, 4).half(), torch.ones(4, 4)),
+    ):
+        with pytest.raises(RuntimeError, match = "shapes|dtype"):
+            a @ b
+    with pytest.raises(RuntimeError):
+        torch.zeros(3, 3).addmm_(torch.ones(20, 4), torch.ones(4, 4))

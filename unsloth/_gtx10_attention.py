@@ -35,6 +35,8 @@ SLICE_BYTES = 64 << 20
 # The backward takes more heads at once: with few of them its kernel leaves most of the chip idle.
 BACKWARD_SLICE_BYTES = 512 << 20
 _ATTR = "_unsloth_gtx10_attention"
+# Cards of other chips that a caller has timed and found slow in float16.
+TIMED_SLOW: set = set()
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +47,10 @@ def _slow_half(index: int) -> bool:
         not getattr(torch.version, "hip", None)
         and tuple(torch.cuda.get_device_capability(index)[:2]) == SLOW_HALF
     )
+
+
+def _slow_card(index: int) -> bool:
+    return index in TIMED_SLOW or _slow_half(index)
 
 
 def _plain_cuda(tensors: tuple) -> bool:
@@ -63,7 +69,7 @@ def _in_half(query: Any, key: Any, value: Any) -> bool:
         half = all(t.dtype in (torch.float16, torch.float32) for t in tensors)
     else:
         half = all(t.dtype == torch.float16 for t in tensors)
-    return half and _slow_half(query.device.index)
+    return half and _slow_card(query.device.index)
 
 
 def _parts(heads: int, one_head: int, limit: int) -> list:
@@ -154,7 +160,15 @@ def wrap(stock: Any) -> Any:
     ) -> Any:
         # By name: Studio's chunked VAE attention leaves a call with a positional dropout alone.
         kwargs.update(attn_mask = attn_mask, dropout_p = dropout_p, is_causal = is_causal)
-        if torch.compiler.is_dynamo_compiling() or not _in_half(query, key, value):
+        if torch.compiler.is_dynamo_compiling():
+            if not TIMED_SLOW or not _in_half(query, key, value):
+                return stock(query, key, value, **kwargs)
+            if attn_mask is not None and attn_mask.is_floating_point():
+                kwargs["attn_mask"] = attn_mask.float()
+            with torch.autocast("cuda", enabled = False):
+                q, k, v = query.float(), key.float(), value.float()
+                return stock(q, k, v, **kwargs).to(torch.float16)
+        if not _in_half(query, key, value):
             return stock(query, key, value, **kwargs)
         grad = torch.is_grad_enabled()
         if grad and (dropout_p or (attn_mask is not None and attn_mask.requires_grad)):
@@ -198,7 +212,7 @@ def wrap_xformers(stock: Any) -> Any:
             or isinstance(attn_bias, torch.Tensor)
             or not _plain_cuda(tensors)
             or any(t.dtype != torch.float16 for t in tensors)
-            or not _slow_half(query.device.index)
+            or not _slow_card(query.device.index)
         ):
             return stock(query, key, value, attn_bias, p, *args, **kwargs)
 
@@ -216,14 +230,14 @@ def _cards() -> list:
     try:
         if not torch.cuda.is_available():
             return []
-        return [i for i in range(torch.cuda.device_count()) if _slow_half(i)]
+        return [i for i in range(torch.cuda.device_count()) if _slow_card(i)]
     except Exception:  # noqa: BLE001 - only a speed-up
         logger.debug("the cards could not be read", exc_info = True)
         return []
 
 
 def runs_in_half(query: Any) -> bool:
-    return query.dtype == torch.float16 and query.is_cuda and _slow_half(query.device.index)
+    return query.dtype == torch.float16 and query.is_cuda and _slow_card(query.device.index)
 
 
 def xformers_for_these_cards(stock: Any) -> Any:
