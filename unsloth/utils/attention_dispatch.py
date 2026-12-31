@@ -23,6 +23,7 @@ from ..device_type import DEVICE_TYPE, distributed_launch
 from ..import_fixes import _unmask_rows_attending_to_nothing
 from ..models._utils import *
 from ..models._utils import _BF16_BY_DEVICE, _BF16_LACKING_DEVICES
+from .._gtx10_attention import runs_in_half
 from ..context_parallel import get_cp_manager
 from .ulysses import ulysses_attention
 from .rocm_sdpa_check import rocm_sdpa_verdict  # noqa: F401  (re-exported)
@@ -2209,7 +2210,9 @@ if (
             scale: float,
             compute_lse: bool,
         ) -> tuple[torch.Tensor, torch.Tensor]:
-            groups = query.shape[2] // key.shape[2]
+            groups, dtype = query.shape[2] // key.shape[2], query.dtype
+            if runs_in_half(query):
+                query, key, value = query.float(), key.float(), value.float()
             out, lse = torch.ops.aten._efficient_attention_forward(
                 query,
                 _expand_kv(key, groups),
@@ -2224,7 +2227,7 @@ if (
                 compute_lse,
                 scale = scale,
             )[:2]
-            return out.contiguous(), lse.contiguous()
+            return out.to(dtype).contiguous(), lse.contiguous()
 
         @_packed_efficient_fwd.register_fake
         def _packed_efficient_fwd_fake(
@@ -2253,7 +2256,9 @@ if (
         ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
             # No dropout: the philox seed / offset are never read.
             seed = torch.zeros((), dtype = torch.int64)
-            groups = query.shape[2] // key.shape[2]
+            groups, dtype = query.shape[2] // key.shape[2], query.dtype
+            if runs_in_half(query):
+                grad, query, key, value, out = (t.float() for t in (grad, query, key, value, out))
             grads = torch.ops.aten._efficient_attention_backward(
                 grad.contiguous(),
                 query,
@@ -2277,8 +2282,8 @@ if (
             if groups > 1:
                 # fp32 sum over each kv head's query group, as autograd reduces an expand.
                 shape = (*key.shape[:3], groups, key.shape[3])
-                dk, dv = (g.view(shape).sum(3, dtype = torch.float32).to(key.dtype) for g in (dk, dv))
-            return dq.contiguous(), dk.contiguous(), dv.contiguous()
+                dk, dv = (g.view(shape).sum(3, dtype = torch.float32) for g in (dk, dv))
+            return tuple(g.to(dtype).contiguous() for g in (dq, dk, dv))
 
         @_packed_efficient_bwd.register_fake
         def _packed_efficient_bwd_fake(
