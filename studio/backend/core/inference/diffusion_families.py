@@ -2362,7 +2362,8 @@ def family_prequant_repo(
         for entry_base, entry_scheme, repo_id in fam.prequant_variant_repos:
             if entry_base == base and entry_scheme == scheme:
                 return repo_id
-        if base in (getattr(fam, "prequant_excluded_bases", ()) or ()):
+        # A named variant has weights of its own: the family's file is never right for it.
+        if named or base in (getattr(fam, "prequant_excluded_bases", ()) or ()):
             return None
     for entry_scheme, repo_id in fam.prequant_repos:
         if entry_scheme == scheme:
