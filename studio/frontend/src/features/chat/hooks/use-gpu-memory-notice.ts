@@ -14,6 +14,24 @@ const DESCRIPTIONS = {
   left_over: "gpuMemoryNotice.reloadDescription",
 } as const satisfies Record<SqueezeCause, string>;
 
+let reloadModel: (() => void) | null = null;
+
+/** The chat page owns the reload; the notice shows on every page. */
+export function provideModelReload(reload: () => void): () => void {
+  reloadModel = reload;
+  return () => {
+    if (reloadModel === reload) reloadModel = null;
+  };
+}
+
+// With several models loaded the slow one is not known, so only the text names the reload.
+function canReload(): boolean {
+  return (
+    reloadModel !== null &&
+    useChatRuntimeStore.getState().loadedModels.length <= 1
+  );
+}
+
 export function useGpuMemoryNotice(): void {
   const t = useT();
 
@@ -28,6 +46,13 @@ export function useGpuMemoryNotice(): void {
             description: t(DESCRIPTIONS[cause]),
             duration: 20_000,
             closeButton: true,
+            action:
+              cause === "left_over" && canReload()
+                ? {
+                    label: t("modelConfigPage.actions.reloadModel"),
+                    onClick: () => reloadModel?.(),
+                  }
+                : undefined,
           }),
       ),
     [t],
