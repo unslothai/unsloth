@@ -57,6 +57,7 @@ from loggers import get_logger
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 from utils.native_parts import is_installed
 
+from .._triton_guard import slower_status
 from .diffusion_int8_attention import annotate_resolved as int8_annotate_resolved
 from .diffusion_int8_cutlass_preraced import video_load_scope as preraced_video_load_scope
 from .diffusion_int8_attention import resolve_policy as int8_attention_policy
@@ -147,7 +148,6 @@ from .diffusion_device import (
     pin_cuda_ordinal,
     placed_cuda_ordinal,
     auto_cuda_ordinal_for_load,
-    refuse_card_older_than_engine,
     refuse_card_without_torch_kernels,
     resolve_diffusion_device_target,
     resolve_selected_cuda_ordinal,
@@ -985,7 +985,8 @@ def assert_video_precision_available(
         # H3 GGUFs run on sd.cpp, which brings its own kernels.
         refuse_card_without_torch_kernels(gpu_ordinal)
     else:
-        refuse_card_older_than_engine(gpu_ordinal)
+        from .sd_cpp_backend import refuse_card_without_a_build
+        refuse_card_without_a_build(gpu_ordinal)
     from .diffusion_nvfp4_flag import refuse_disabled_nvfp4
 
     refuse_disabled_nvfp4(
@@ -10411,8 +10412,9 @@ class VideoBackend:
                 or video_sd_cpp.takes_gpu_pick()
                 else None
             )
-            if video_sd_cpp.takes_gpu_pick():
-                refuse_card_older_than_engine(gpu_ordinal)
+        if gpu_ids and video_sd_cpp.takes_gpu_pick():
+            from .sd_cpp_backend import refuse_card_without_a_build
+            refuse_card_without_a_build(gpu_ordinal)
         gpu_ordinals = (
             resolve_selected_cuda_ordinals(gpu_ids)
             if gpu_ids
@@ -11138,13 +11140,21 @@ class VideoBackend:
 
             # Fetched here because the injection that would fetch it has no cancel event.
             def _fetch_hosted_denoiser(event: threading.Event) -> None:
-                self._fetch_denoiser_prequant(
-                    denoiser_sources,
-                    kwargs.get("hf_token"),
-                    cancel_event = event,
-                    local_files_only = local_files_only,
-                    scheme = planned_denoiser,
-                    on_fallback = _follow_denoiser_fallback,
+                from .files_not_here import fetch_denoiser_or_stop
+                from .video_minimax_h3 import h3_denoiser_component
+                fetch_denoiser_or_stop(
+                    lambda: self._fetch_denoiser_prequant(
+                        denoiser_sources,
+                        kwargs.get("hf_token"),
+                        cancel_event = event,
+                        local_files_only = local_files_only,
+                        scheme = planned_denoiser,
+                        on_fallback = _follow_denoiser_fallback,
+                    ),
+                    lambda: self._state is not None,
+                    _video_repo_aliases(base),
+                    skip_transformer_components
+                    or (h3_denoiser_component(kwargs.get("h3_task") or fam.modular_workflow),),
                 )
 
             # Only a listed or cached file may replace the released VAE shards in the base pull below.
@@ -11643,7 +11653,7 @@ class VideoBackend:
         )
         accelerator = preferred_accelerator(requested_accelerator, selected_card)
         if accelerator != requested_accelerator and not cuda_build_lacks_card(
-            requested_accelerator
+            requested_accelerator, selected_card
         ):
             logger.warning(
                 "video.sd_cpp_accelerator_recorded_fallback: using the %s stable-diffusion.cpp build, "
@@ -11770,6 +11780,12 @@ class VideoBackend:
         # The class too: two builds can both enumerate a GPU, so the boolean re-vet cannot tell them apart.
         if decided_accelerator is _UNREAD_ACCELERATOR:
             decided_accelerator = _installed_accelerator_of(binary)
+        if (
+            card_notice is None
+            and native_device != "cpu"
+            and cuda_build_lacks_card(decided_accelerator, selected_card)
+        ):
+            card_notice = processor_notice("cuda", binary, selected_card, what = "clips")
         if cancel_event.is_set():
             raise RuntimeError(VIDEO_CANCELLED_MSG)
 
@@ -11831,6 +11847,7 @@ class VideoBackend:
             sd_cpp_accelerator_device_verdict,
             sd_cpp_binary_vets_for_h3,
             sd_cpp_device_named,
+            vulkan_twin_on_bus,
         )
         from .sd_cpp_engine import is_managed_binary
 
@@ -11882,6 +11899,8 @@ class VideoBackend:
                 if native_device == "cpu"
                 else sd_cpp_device_name_for_ordinal(binary, native_ordinal)
             )
+            if native_device_name is None:
+                native_device_name = vulkan_twin_on_bus(binary, native_ordinal)
             if native_device_name is None and native_ordinal is not None:
                 # `Vulkan0` is not a physical index; pin by card name instead.
                 selected_name, selected_position = _physical_card_name(native_ordinal)
@@ -12261,9 +12280,9 @@ class VideoBackend:
                         speed_mode = SPEED_MAX if h3_sage else SPEED_OFF,
                         processor_notice = card_notice,
                         engine_build = (
-                            video_sd_cpp.engine_build(binary)
+                            video_sd_cpp.engine_build(binary, selected_card)
                             if native_device == "vulkan"
-                            else engine_build_info(requested_accelerator, binary)
+                            else engine_build_info(requested_accelerator, binary, selected_card)
                         ),
                         resolved = build_resolved_record(
                             {
@@ -12784,6 +12803,72 @@ class VideoBackend:
         except Exception:  # noqa: BLE001 -- unanswerable: the bf16 load and its guard, as before
             return False
 
+    def lacks_denoiser_files(
+        self,
+        fam: Any,
+        repo_id: str,
+        *,
+        kind: str,
+        transformer_quant: Optional[str] = None,
+        text_encoder_quant: Optional[str] = None,
+        speed_mode: Optional[str] = None,
+        memory_mode: Optional[str] = None,
+        loras: Any = None,
+        gpu_ordinal: Optional[int] = None,
+        hf_token: Optional[str] = None,
+    ) -> bool:
+        """Whether a cache-only load of these settings would find no denoiser. Any doubt is False."""
+        from .diffusion_families import _is_local_path, mirror_repo
+        from .diffusion_transformer_quant import TQ_SCHEMES
+        from .files_not_here import weights_missing
+
+        components = _planned_denoiser_components(fam, kind)
+        if (
+            not components
+            or _is_local_path(repo_id)
+            or not weights_missing((repo_id, mirror_repo(repo_id)), components)
+        ):
+            return False
+
+        def cached(scheme: Optional[str], native: bool = False) -> bool:
+            return self._denoiser_prequant_verified(
+                fam,
+                scheme,
+                repo_id,
+                None,
+                hf_token,
+                local_files_only = True,
+                kind = kind,
+                native_hosted = native,
+                gpu_ordinal = gpu_ordinal,
+            )
+
+        if not any(cached(scheme, native) for scheme in TQ_SCHEMES for native in (False, True)):
+            return True
+        if video_lora.has_active(loras):
+            return True
+        te_quant, _ = video_te_quant_request(
+            fam, text_encoder_quant, base = repo_id, speed_mode = speed_mode
+        )
+        native_hosted: list = []
+        planned = self._video_planned_auto_denoiser_scheme(
+            fam,
+            base = repo_id,
+            kind = kind,
+            transformer_quant = transformer_quant,
+            speed_mode = speed_mode,
+            memory_mode = memory_mode,
+            text_encoder_quant = te_quant,
+            gpu_ordinal = gpu_ordinal,
+            hf_token = hf_token,
+            native_hosted = native_hosted,
+            local_files_only = True,
+            before_eviction = True,
+        )
+        if planned not in (None, DENOISER_SEED_DECLINED):
+            return not cached(planned)
+        return not (native_hosted and cached(native_hosted[0], True))
+
     def _video_planned_auto_denoiser_scheme(
         self,
         fam: Any,
@@ -13136,7 +13221,8 @@ class VideoBackend:
         local_files_only: bool = False,
         scheme: Optional[str] = None,
         on_fallback: Optional[Callable[[Any, str], None]] = None,
-    ) -> None:
+    ) -> Optional[Exception]:
+        failed: Optional[Exception] = None
         cancel = cancel_event if cancel_event is not None else self._cancel_event
         from core.inference.diffusion_prequant import (
             candidate_filenames_of,
@@ -13145,9 +13231,12 @@ class VideoBackend:
         )
         from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
 
+        from .files_not_here import refused
+
         for source in sources:
             if getattr(source, "kind", None) != "repo":
                 continue
+            error: Optional[Exception] = None
             names = list(dict.fromkeys(candidate_filenames_of(source)))
             # the resolver's filter: readable names, unless that leaves none
             names = [n for n in names if restricted_prequant_load_supported(scheme, n)] or names
@@ -13177,6 +13266,8 @@ class VideoBackend:
                 except Exception as exc:  # noqa: BLE001 -- the injection re-resolves and falls back
                     if cancel.is_set():
                         raise
+                    if error is None or refused(error):
+                        error = exc
                     if index == len(names) - 1:
                         logger.warning(
                             "video.denoiser_prequant_fetch_failed: %s/%s: %s",
@@ -13184,6 +13275,8 @@ class VideoBackend:
                             name,
                             exc,
                         )
+                        failed = error
+        return failed
 
     @staticmethod
     def _denoiser_prequant_covered(
@@ -14741,11 +14834,12 @@ class VideoBackend:
     ) -> Optional[str]:
         """None makes the caller keep the hub id for from_pretrained."""
         cancel = cancel_event if cancel_event is not None else self._cancel_event
+        asked_base, listed = base, False
+        own_denoiser = kind != "pipeline" or skip_transformer_weights
         if local_files_only or hub_reachability.hub_unreachable():
             from .diffusion_families import mirror_repo
             from .diffusion_offline_source import offline_base_snapshot
 
-            own_denoiser = kind != "pipeline" or skip_transformer_weights
             cached = offline_base_snapshot(
                 # A pinned commit belongs to one repo.
                 (fetch_repo,)
@@ -14800,6 +14894,7 @@ class VideoBackend:
             )
             if not single_file_base and not any(name == "model_index.json" for name, _ in files):
                 return None
+            listed = True
             from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
 
             if is_ltx25_pack(name for name, _ in files) or is_ltx25_pack(
@@ -14857,9 +14952,17 @@ class VideoBackend:
                     reuse_other_cache_root = True,
                 )
 
+            def _fetch_or_try_again(name: str, event: threading.Event) -> str:
+                try:
+                    return _fetch(name, event)
+                except Exception:  # noqa: BLE001
+                    if event.is_set() or cancel.is_set() or self._state is None:
+                        raise
+                    return _fetch(name, event)
+
             # A cached file returns without consulting the event: run_downloads checks the cancel before each file.
             fetched = run_downloads(
-                [functools.partial(_fetch, name) for name, _ in files],
+                [functools.partial(_fetch_or_try_again, name) for name, _ in files],
                 cancel = cancel,
                 cancelled = lambda: RuntimeError(VIDEO_CANCELLED_MSG),
                 workers = download_workers(len(files)),
@@ -14881,6 +14984,29 @@ class VideoBackend:
         except Exception as exc:  # noqa: BLE001 -- fall back to from_pretrained's own pull
             if cancel.is_set():
                 raise
+            # That pull starts after the loaded model is gone.
+            if self._state is not None and (listed or hub_reachability.hub_unanswered(exc)):
+                from .files_not_here import copy_is_whole
+                from .video_minimax_h3 import H3_TASK_REFERENCES
+
+                h3_references = (h3_task or "").strip().lower() == H3_TASK_REFERENCES
+                whole = copy_is_whole(
+                    # A pinned commit belongs to one repo.
+                    (fetch_repo,)
+                    if revision and fetch_repo
+                    else (*_video_repo_aliases(asked_base), fetch_repo),
+                    revision = revision,
+                    skip = (
+                        *skip_te_components,
+                        *skip_transformer_components,
+                        "transformer" if h3_references else "transformer_ref",
+                        *(("transformer", "transformer_2") if own_denoiser else ()),
+                        *(("vae", "audio_vae", "vocoder", "connectors") if ltx23 else ()),
+                    ),
+                )
+                # Without an index a copy cannot be judged: only a file that failed proves it incomplete.
+                if whole is False or (listed and not whole):
+                    raise
             logger.warning("video.predownload_fallback: %s", exc)
             return None
 
@@ -24792,6 +24918,7 @@ class VideoBackend:
             "request_prefetch": request_prefetch_status(getattr(state, "pipe", None)),
             "resolved": resolved,
             "load_notice": getattr(state, "load_notice", None),
+            **({} if getattr(state, "engine", None) == "sd_cpp" else slower_status()),
             "processor_notice": getattr(state, "processor_notice", None),
             "engine_build": getattr(state, "engine_build", None),
         }

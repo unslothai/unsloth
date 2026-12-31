@@ -22,7 +22,7 @@ import * as liveThreadHead from "../src/features/chat/utils/live-thread-head.ts"
 import { orderByParentChain } from "../src/features/chat/utils/message-order.ts";
 import { runWithConcurrency } from "../src/features/chat/utils/run-with-concurrency.ts";
 import { parseConversationMarkdownDocument } from "../src/features/chat/utils/conversation-markdown-import.ts";
-import { canMergeConversationExport } from "../src/features/chat/utils/ndjson.ts";
+import { canMergeConversationExport, exportFormatIncludesSiblings } from "../src/features/chat/utils/ndjson.ts";
 import { planChatItemSources } from "../src/features/chat/utils/project-source-plan.ts";
 import type { ThreadRecord } from "../src/features/chat/types.ts";
 import { readSrc } from "./helpers/kit.ts";
@@ -94,7 +94,7 @@ function loadExporters(
         "export async function saveChatItemAsProjectSource(",
       ),
       sliceSource(
-        "export async function exportBulkConversationsMerged(",
+        "async function buildThreadContent(",
         "export async function exportBulkConversationsSeparate(",
       ),
       "globalThis.__exporters = { buildConversationMarkdownForThread, exportConversationMarkdown, saveConversationAsProjectSource, exportConversationCsv, exportBulkConversationsMerged };",
@@ -118,6 +118,7 @@ function loadExporters(
     buildNamedConversationsMarkdown,
     CONVERSATION_MARKDOWN_MIME_TYPE,
     canMergeConversationExport,
+    exportFormatIncludesSiblings,
     planChatItemSources,
     runWithConcurrency,
     ...liveThreadHead,

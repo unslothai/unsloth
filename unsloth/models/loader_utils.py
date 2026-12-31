@@ -4288,6 +4288,11 @@ def _torchao_lora_add(self, x):
     return lambda delta: _TorchaoLinearAdd.apply(delta, x, weight.data)
 
 
+# Pickle looks these up by name: a loaded layer gets the class's forward and nn.Module's None as LoRA add.
+_float8_tensor_linear_forward.__name__ = "forward"
+_float8_tensor_lora_add.__name__ = _torchao_lora_add.__name__ = "_compiled_call_impl"
+
+
 def _enable_float8_tensor_backward(model: torch.nn.Module):
     from ..kernels.utils import Float8Tensor
     from ._mamba_lora import (
@@ -4305,6 +4310,11 @@ def _enable_float8_tensor_backward(model: torch.nn.Module):
     for module in model.modules():
         if _is_torchao(module._parameters.get("weight")):
             module._apply = types.MethodType(_torchao_apply, module)
+            shown = getattr(module.__dict__.get("extra_repr"), "__func__", None)
+            if isinstance(shown, functools.partial):
+                shown.__name__ = (
+                    "extra_repr"  # quantize_ leaves it unnamed, and pickle refuses that
+                )
         if not runs_as_plain_linear(module):
             continue
         weight = getattr(module, "weight", None)
@@ -7045,34 +7055,6 @@ def warn_if_bitsandbytes_quantized_nothing(
     return True
 
 
-def stop_for_mlx_checkpoint(
-    model_config,
-    model_name,
-    token = None,
-):
-    """MLX writes its bits and group size as a quantization_config without a method, which nothing here can read."""
-    quant = getattr(model_config, "quantization_config", None)
-    if not isinstance(quant, dict) or quant.get("quant_method"):
-        return
-    if "bits" not in quant or "group_size" not in quant:
-        return
-    original = None
-    if not os.path.exists(str(model_name)):
-        try:
-            from huggingface_hub import HfApi
-
-            card = HfApi().model_info(model_name, token = token, timeout = 5).card_data
-            original = getattr(card, "base_model", None)
-            original = original[0] if isinstance(original, list) and original else original
-        except Exception:
-            pass
-    instead = f'"{original}"' if isinstance(original, str) else "the original model"
-    raise ValueError(
-        f"Unsloth: `{model_name}` is quantized for MLX, which only runs on a Mac with Apple Silicon. "
-        f"Load {instead} instead, with `load_in_4bit = True` if memory is short."
-    )
-
-
 def check_and_disable_bitsandbytes_loading(
     model_config,
     load_in_4bit = True,
@@ -7131,7 +7113,10 @@ def check_and_disable_bitsandbytes_loading(
             quant_method = get_quant_type(model_config)
 
     if quant_method is None:
-        stop_for_mlx_checkpoint(model_config, model_name, token)
+        from ._missing_weights import stop_for_mlx_checkpoint
+        stop_for_mlx_checkpoint(
+            getattr(model_config, "quantization_config", None), model_name, token
+        )
     if quant_method is None or quant_method == "bitsandbytes":
         return load_in_4bit, load_in_8bit, quant_method
 

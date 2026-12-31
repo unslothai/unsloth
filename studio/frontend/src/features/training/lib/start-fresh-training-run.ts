@@ -559,6 +559,7 @@ async function submitFreshTrainingRun(
     hfToken,
     getCachedSystemInfo(),
     usePlatformStore.getState().isCpuTrainingHost(),
+    usePlatformStore.getState().deviceType === "mac",
   );
   const parallelFields = currentParallelRequestFields();
   const offloadLayers = offloadForLayout(

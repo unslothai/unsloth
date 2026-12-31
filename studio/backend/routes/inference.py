@@ -7165,8 +7165,8 @@ _RAG_GROUNDING_NUDGE = (
     "The user has attached documents to this conversation. Relevant "
     "passages are retrieved and provided to you automatically when there "
     "are any; base your answer on them. Right after each sentence that "
-    "uses a passage, write that passage's chunk id in square brackets, "
-    "like [3]. You can also call search_knowledge_base to look for more. "
+    "uses a passage, write the source marker with that passage's chunk id, "
+    "like 【source:3】. You can also call search_knowledge_base to look for more. "
     "Do not answer from memory when the attached documents are relevant."
 )
 
@@ -10586,6 +10586,7 @@ def _unsloth_serving_fields(model_info: dict) -> dict:
         "spec_fallback_reason": model_info.get("spec_fallback_reason"),
         "disable_vision": bool(model_info.get("disable_vision")),
         "vision_disabled_by_user": bool(model_info.get("vision_disabled_by_user")),
+        "vision_needs_gpu": bool(model_info.get("vision_needs_gpu")),
         **{
             f"{prefix}{name}": model_info.get(name, default)
             for name, default in (("reasoning_budget", -1), ("reasoning_budget_message", ""))
@@ -10617,6 +10618,7 @@ def _llama_runtime_fields(llama_backend: LlamaCppBackend) -> dict:
         npu_power_mode = None,
         npu_prefill_chunk_len = None,
         npu_img_pre_resize = None,
+        vision_needs_gpu = False,
         speaks = False,
         chat_audio = False,
         mlx_kv_quant = None,
@@ -16515,8 +16517,11 @@ def _gguf_runtime_bytes(
     try:
         from core.inference.llama_cpp import (
             _ASSUMED_MAX_VOCAB,
+            _CACHE_TYPE_K_FLAGS,
+            _CACHE_TYPE_V_FLAGS,
             _batch_ubatch_for_mmproj,
             _embedding_batch_ubatch,
+            _extra_args_set_any_flag,
             _pooled_auto_ctx_cap,
         )
         from core.inference.llama_cpp import effective_ctx_checkpoints_for_caps
@@ -16527,6 +16532,9 @@ def _gguf_runtime_bytes(
 
         probe = _probe_backend()
         probe._model_identifier = model_identifier
+        probe._kv_type_picked = bool((cache_type_kv or "").strip()) or _extra_args_set_any_flag(
+            llama_extra_args, _CACHE_TYPE_K_FLAGS | _CACHE_TYPE_V_FLAGS
+        )
         probe._read_gguf_metadata(gguf_path)
         # getattr because stand-ins may lack the build probe.
         try:
@@ -27485,7 +27493,7 @@ async def generate_stream(
             if not model_info.get("is_vision"):
                 raise HTTPException(
                     status_code = 400,
-                    detail = "Image provided but current model is text-only. Load a vision model.",
+                    detail = _no_images_detail(model_info),
                 )
 
             image = await asyncio.to_thread(
@@ -34155,6 +34163,15 @@ def _conversation_with_image_markers(messages) -> tuple[list[dict], list[str]]:
     return rebuilt, payloads
 
 
+def _no_images_detail(model_info: dict) -> str:
+    if model_info.get("vision_needs_gpu"):
+        return (
+            "This model reads images only on a GPU, and Unsloth found none here, so it answers text only. "
+            "Its GGUF version can read images without a GPU."
+        )
+    return "Image provided but current model is text-only. Load a vision model."
+
+
 def _serves_several_images(backend) -> bool:
     entry = (getattr(backend, "models", None) or {}).get(
         getattr(backend, "active_model_name", None), {}
@@ -39681,6 +39698,7 @@ async def produce_openai_chat_completions(
         last_made_picture,
         made_in_this_reply,
         paid_question,
+        request_image_build,
         request_image_model,
     )
     from core.inference.temporary_media import temporary_chat
@@ -39703,6 +39721,7 @@ async def produce_openai_chat_completions(
     await _set_project_skill_scope(payload)
     set_requested_zone(request)
     request_image_model.set(payload.image_generator)
+    request_image_build.set(payload.image_generator_build if payload.image_generator else None)
     attached_pictures.set(_attached_pictures(payload))
     last_made_picture.set(_last_made_picture(payload))
     made_in_this_reply.set([])
@@ -40963,9 +40982,7 @@ async def produce_openai_chat_completions(
         m for m in payload.messages if m.role not in ("system", "developer")
     ):
         if not model_info.get("is_vision"):
-            raise _reject(
-                400, "Image provided but current model is text-only. Load a vision model."
-            )
+            raise _reject(400, _no_images_detail(model_info))
         try:
             await asyncio.to_thread(
                 _inline_served_remote_images, payload, _serves_several_images(backend)
@@ -43055,9 +43072,7 @@ async def produce_openai_chat_completions(
             and any(part.get("type") == "image_url" for part in message["content"])
             for message in chat_messages
         ) and not backend.models.get(backend.active_model_name, {}).get("is_vision"):
-            raise _reject(
-                400, "Image provided but current model is text-only. Load a vision model."
-            )
+            raise _reject(400, _no_images_detail(backend.models.get(backend.active_model_name, {})))
         _managed_image_count = sum(
             part.get("type") == "image_url"
             for message in chat_messages
@@ -43078,7 +43093,7 @@ async def produce_openai_chat_completions(
                 # _reject, not a bare raise: the open monitor row must be closed.
                 raise _reject(
                     400,
-                    "Image provided but current model is text-only. Load a vision model.",
+                    _no_images_detail(model_info),
                 )
 
             _legacy_is_distinct = _legacy_image_is_distinct(payload)
@@ -54651,10 +54666,10 @@ async def _anthropic_in_process_messages(
     image_location = not entry.get("is_vision") and _anthropic_top_level_image_location(payload)
     if image_location:
         # Same error as llama-server, so a client can drop the image and continue.
-        raise HTTPException(
-            status_code = 400,
-            detail = f"{image_location}: Image provided but current model does not support vision.",
-        )
+        detail = f"{image_location}: Image provided but current model does not support vision."
+        if entry.get("vision_needs_gpu"):
+            detail = f"{detail} {_no_images_detail(entry)}"
+        raise HTTPException(status_code = 400, detail = detail)
     fields = _anthropic_chat_fields(
         payload, reads_images = bool(entry.get("is_vision")), server_tools = server_tools
     )
@@ -59626,6 +59641,40 @@ async def media_load_cards(
     return await asyncio.to_thread(_cards)
 
 
+def _plan_image_files(
+    request: DiffusionLoadRequest,
+    planner: Any,
+    kind: str,
+    gpu_ordinal: Optional[int],
+    memory_verdict: bool = True,
+) -> dict:
+    from core.inference.diffusion_memory import unified_oversize_scoped
+    plan = unified_oversize_scoped(request.allow_oversized_load, planner.download_plan)
+    return plan(
+        request.model_path,
+        gpu_ordinal = gpu_ordinal,
+        gguf_filename = request.gguf_filename,
+        base_repo = request.base_repo,
+        family_override = request.family_override,
+        model_kind = kind,
+        hf_token = request.hf_token,
+        transformer_quant = request.transformer_quant,
+        text_encoder_quant = request.text_encoder_quant,
+        speed_mode = request.speed_mode,
+        memory_mode = request.memory_mode,
+        cpu_offload = request.cpu_offload,
+        transformer_prequant_path = request.transformer_prequant_path,
+        display_repo_id = request.display_repo_id,
+        # Forced accumulate the checkpoint cannot bake declines the seed, else the plan stages a refused file
+        transformer_quant_fast_accum = request.transformer_quant_fast_accum,
+        loras = request.loras,
+        **({"pinned_path": request.pinned_path} if request.pinned_path else {}),
+        **_component_file_kwargs(request),
+        # The probe only reads capability, never allocates; without it a GGUF pick's plan reports 21 GB short.
+        memory_verdict = memory_verdict,
+    )
+
+
 @studio_router.post("/images/download-plan", response_model = DiffusionDownloadPlanResponse)
 @hub_replay.replays_plan("image")
 async def diffusion_download_plan(
@@ -59773,33 +59822,8 @@ async def diffusion_download_plan(
                     display_repo_id = request.display_repo_id,
                     transformer_prequant_path = request.transformer_prequant_path,
                 )
-        from core.inference.diffusion_memory import unified_oversize_scoped
-
         plan = await asyncio.to_thread(
-            unified_oversize_scoped(request.allow_oversized_load, planner.download_plan),
-            request.model_path,
-            gpu_ordinal = gpu_ordinal,
-            gguf_filename = request.gguf_filename,
-            base_repo = request.base_repo,
-            family_override = request.family_override,
-            model_kind = kind,
-            hf_token = request.hf_token,
-            transformer_quant = request.transformer_quant,
-            # An fp8 encoder request must stage the hosted pre-cast checkpoint, not dense encoder shards.
-            text_encoder_quant = request.text_encoder_quant,
-            speed_mode = request.speed_mode,
-            # The plan must see the same dense-quant inputs as the load.
-            memory_mode = request.memory_mode,
-            cpu_offload = request.cpu_offload,
-            transformer_prequant_path = request.transformer_prequant_path,
-            display_repo_id = request.display_repo_id,
-            # Forced accumulate the checkpoint cannot bake declines the seed, else the plan stages a refused file
-            transformer_quant_fast_accum = request.transformer_quant_fast_accum,
-            loras = request.loras,
-            **({"pinned_path": request.pinned_path} if request.pinned_path else {}),
-            **_component_file_kwargs(request),
-            # The probe only reads capability, never allocates; without it a GGUF pick's plan reports 21 GB short.
-            memory_verdict = not training,
+            _plan_image_files, request, planner, kind, gpu_ordinal, memory_verdict = not training
         )
         if fam is not None and planner is backend:
             from utils.torch_warmup import warm_media_imports_on_page_open
@@ -59863,7 +59887,7 @@ async def diffusion_download_plan(
                     target = plan_target,
                 ),
             }
-        return DiffusionDownloadPlanResponse(**plan)
+        return DiffusionDownloadPlanResponse(**{**plan, "engine": predicted})
     except TorchRequiredError as exc:
         return DiffusionDownloadPlanResponse(**incompatible_plan(exc))
     except NativePackageMissing as exc:
@@ -60105,7 +60129,7 @@ async def load_diffusion_model_gated(
     from core.inference.diffusion_hub_evidence import prefetch_for_pick
     from utils.native_path_leases import redact_native_paths
 
-    from core.inference import media_load_ids
+    from core.inference import files_not_here, hub_reachability, media_load_ids
 
     backend = get_diffusion_backend()
     try:
@@ -60297,6 +60321,66 @@ async def load_diffusion_model_gated(
         if pending_name is not None and (needs_gpu or pending_name != active_engine_name()):
             preflighted = engine_for(pending_name)
             await asyncio.to_thread(_preflight, preflighted)
+
+        if pending_name == ENGINE_DIFFUSERS:
+            await asyncio.to_thread(
+                files_not_here.refuse_too_large,
+                lambda: backend.precision_refusal_before_unload(
+                    fam,
+                    request.model_path,
+                    kind = kind,
+                    base_repo = request.base_repo,
+                    gguf_filename = request.gguf_filename,
+                    hf_token = request.hf_token,
+                    display_repo_id = request.display_repo_id,
+                    transformer_quant = request.transformer_quant,
+                    transformer_prequant_path = request.transformer_prequant_path,
+                    text_encoder_quant = request.text_encoder_quant,
+                    text_encoder_files = request.supplied_text_encoder_files(),
+                    speed_mode = request.speed_mode,
+                    memory_mode = request.memory_mode,
+                    cpu_offload = bool(request.cpu_offload),
+                    loras = request.loras,
+                    gpu_ordinal = gpu_ordinal,
+                    local_files_only = not allow_network,
+                ),
+            )
+
+            def _lacks_files() -> bool:
+                from core.inference.same_media_load import load_key, same_load
+
+                if not backend.lacks_denoiser_files(
+                    fam,
+                    request.model_path,
+                    kind = kind,
+                    transformer_quant = request.transformer_quant,
+                    speed_mode = request.speed_mode,
+                    memory_mode = request.memory_mode,
+                    cpu_offload = bool(request.cpu_offload),
+                    loras = request.loras,
+                    transformer_prequant_path = request.transformer_prequant_path,
+                    fast_accum = request.transformer_quant_fast_accum,
+                    gpu_ordinal = gpu_ordinal,
+                    hf_token = request.hf_token,
+                    base_repo = request.base_repo,
+                    gguf_filename = request.gguf_filename,
+                ):
+                    return False
+                key = load_key(asked, gpu_ordinal, backend) if user_initiated else None
+                return key is None or not media_load_ids.keeps_loaded(
+                    "diffusion", backend, lambda then, state: same_load(then, key, state)
+                )
+
+            await asyncio.to_thread(
+                files_not_here.refuse,
+                "image",
+                request.display_repo_id or request.model_path,
+                _lacks_files,
+                lambda: _plan_image_files(request, backend, kind, gpu_ordinal),
+                ask = files_not_here.hub_question(request.model_path, request.hf_token)
+                if allow_network and not hub_reachability.offline_mode()
+                else None,
+            )
 
         from utils.multi_model_settings import get_multi_model_mode
 
@@ -60636,6 +60720,8 @@ async def load_diffusion_model_gated(
     except account_access.GpuBusyForAnotherAccountError as exc:
         raise account_access.gpu_busy_error() from exc
     except MultiModelAlwaysRefusal as exc:
+        raise exc.as_http_exception() from exc
+    except files_not_here.FilesNotHereError as exc:
         raise exc.as_http_exception() from exc
     except RuntimeError as exc:
         raise HTTPException(status_code = 409, detail = str(exc))
