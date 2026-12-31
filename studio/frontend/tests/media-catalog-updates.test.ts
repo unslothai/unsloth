@@ -188,7 +188,7 @@ test("where only Vulkan reaches the card, a starter looks at that card", () => {
     assert.equal(best(vulkan(gb, 32))?.meta.ggufVariant, quant, `${gb} GB`);
   }
   assert.equal(best(vulkan(8, 32))?.downloadBytes, 4199565024 + 6983238480);
-  assert.match(readSrc("features/media-catalog/use-starter-cards.ts"), /const vulkanCardGb = vulkanMediaCardGb\(gpuInfo, vulkanGpu, isMac\);/);
+  assert.match(readSrc("features/media-catalog/use-starter-cards.ts"), /const vulkanCardGb = useVulkanMediaCardGb\(\);/);
 });
 
 test("a card that does not fit, or a computer not yet known, offers nothing", () => {
