@@ -49,6 +49,8 @@ CTX_CHECKPOINT_HOST_BUDGET_FRACTION = 0.05
 CTX_CHECKPOINT_HOST_BUDGET_FLOOR_BYTES = 1024**3
 # Zero forces a full prompt re-ingest after divergence.
 CTX_CHECKPOINTS_MIN_USEFUL = 2
+# With fewer, llama-server b13729 reads the whole chat again after an edit of the last message, with 2 at every new message.
+CTX_CHECKPOINTS_FOR_EDITS = 5
 
 _PARALLEL_FLAGS: frozenset[str] = frozenset({"-np", "--parallel", "--n-parallel"})
 
@@ -1089,6 +1091,7 @@ def ctx_checkpoints_within_host_budget(
     total_host_bytes: Optional[int],
     *,
     upstream_default: Optional[int] = None,
+    at_least: int = CTX_CHECKPOINTS_MIN_USEFUL,
 ) -> int:
     default = (
         LLAMA_CTX_CHECKPOINTS_DEFAULT if upstream_default is None else max(0, int(upstream_default))
@@ -1103,7 +1106,7 @@ def ctx_checkpoints_within_host_budget(
     affordable = budget // per_round
     if affordable >= default:
         return default
-    return min(default, max(CTX_CHECKPOINTS_MIN_USEFUL, int(affordable)))
+    return min(default, max(at_least, int(affordable)))
 
 
 def effective_ctx_checkpoints(
@@ -1116,6 +1119,7 @@ def effective_ctx_checkpoints(
     total_host_bytes: Optional[int] = None,
     upstream_default: Optional[int] = None,
     inherited: Optional[int] = None,
+    at_least: int = CTX_CHECKPOINTS_MIN_USEFUL,
 ) -> int:
     if not supports_flag:
         return 0
@@ -1127,7 +1131,11 @@ def effective_ctx_checkpoints(
     if inherited is not None:
         return inherited
     return ctx_checkpoints_within_host_budget(
-        per_checkpoint_bytes, n_parallel, total_host_bytes, upstream_default = upstream_default
+        per_checkpoint_bytes,
+        n_parallel,
+        total_host_bytes,
+        upstream_default = upstream_default,
+        at_least = at_least,
     )
 
 

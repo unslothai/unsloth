@@ -420,7 +420,8 @@ class TestCheckpointsNeverReachAVramFigure:
         assert f"per_checkpoint_bytes={sized}" in compact
         assert (
             "self._bounded_ctx_checkpoints(n_parallel,server_caps,extra_args,"
-            "cache_type_kv=cache_type_kv,swa_full=swa_full,flash_attn=planned_flash_attn,)"
+            "cache_type_kv=cache_type_kv,swa_full=swa_full,flash_attn=planned_flash_attn,"
+            "at_least=_ckpts_at_least,)"
         ) in compact
         assert "per_checkpoint_bytes=self._rollback_state_bytes" not in compact
         assert source.count("self._bounded_ctx_checkpoints(") == 1

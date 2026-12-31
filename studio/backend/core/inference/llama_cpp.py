@@ -202,6 +202,7 @@ from core.inference.llama_server_args import (
     _flag_name,
     _last_flag_value,
     _tensor_parallel_matches_loaded,
+    CTX_CHECKPOINTS_FOR_EDITS,
     CTX_CHECKPOINTS_MIN_USEFUL,
     LLAMA_CTX_CHECKPOINTS_DEFAULT,
     apply_load_mode_policy,
@@ -13196,6 +13197,7 @@ def effective_ctx_checkpoints_for_caps(
     n_parallel: int = 1,
     total_host_bytes: Optional[int] = None,
     env: Optional[Mapping[str, str]] = None,
+    at_least: int = CTX_CHECKPOINTS_MIN_USEFUL,
 ) -> int:
     """Without a confirmed alias only pass-through extras can override."""
     if not ctx_checkpoints_allocated(server_caps):
@@ -13211,6 +13213,7 @@ def effective_ctx_checkpoints_for_caps(
         total_host_bytes = total_host_bytes if emittable else None,
         upstream_default = ctx_checkpoints_default_for_caps(server_caps),
         inherited = _env_ctx_checkpoints_override(env),
+        at_least = at_least,
     )
 
 
@@ -13850,6 +13853,18 @@ _SCORE_TABLE_ARCHS = frozenset({"nemochonk"})
 _SCORE_TABLE_ENV = "UNSLOTH_SHARED_MEMORY_MASKS"
 _SCORE_TABLE_MIN_CTX = 131072
 _SCORE_TABLE_TRIES = 5
+# Without a GPU Auto gives up to this share of the context for the saved states that an edit of the last message needs.
+_CPU_STATES_ENV = "UNSLOTH_CPU_STATES_FOR_EDITS"
+_CPU_STATES_CTX_KEPT = 0.7
+# Where the GPU works in the computer's own RAM, Windows charges each saved state of a chat to the same commit as the
+# model. Auto saves fewer of them, so that Windows can still give this much to all programs.
+_SHARED_MEMORY_STATES_ENV = "UNSLOTH_SHARED_MEMORY_STATES"
+# What llama-server took beside the planned buffers on an RTX Spark: 3.7 GB with Qwen4, 1.8 GB with NemoChonk.
+_SHARED_MEMORY_SERVER_MIB = 3840
+_NEMOCHONK_SHARED_MEMORY_SERVER_MIB = 2304
+_SHARED_MEMORY_COMMIT_KEEP_MIB = 4096
+# With fewer states an edit of the last message reads more of the chat again than with llama-server's 32.
+_SHARED_MEMORY_STATES_MIN = 15
 
 
 def _unified_fit_margin_mib(pool_mib: float, env: Optional[Mapping[str, str]] = None) -> float:
@@ -39824,6 +39839,22 @@ class LlamaCppBackend:
             rest = min(rest, sum(max(0, int(row[1])) for row in load.get("gpus") or ()) * 1024**2)
         return (host + rest) // 1024**2
 
+    def _states_past_commit_bytes(self, load: Mapping[str, Any], states_bytes: int) -> int:
+        """Bytes of the chats' saved states that Windows could not give beside this load on a GPU that uses the RAM."""
+        # Without what the page file could still grow by: that comes late, and not at all on a full drive.
+        room = _windows_host_commit_headroom_mib()
+        if room is None:
+            return 0
+        room -= self._other_sized_cache_mib()
+        need = self._igpu_load_commit_mib({**load, "soft_overhead": 0}, use_fit = False)
+        beside = (
+            _NEMOCHONK_SHARED_MEMORY_SERVER_MIB
+            if self._architecture in _NEMOCHONK_ARCHS
+            else _SHARED_MEMORY_SERVER_MIB
+        )
+        over = need + beside + _SHARED_MEMORY_COMMIT_KEEP_MIB - room
+        return min(states_bytes, max(0, over) * 1024**2)
+
     def _saved_chats_in_commit_mib(
         self, load: Mapping[str, Any], room_mib: int, planned_mib: Optional[int], use_fit: bool
     ) -> Optional[int]:
@@ -42795,6 +42826,7 @@ class LlamaCppBackend:
         cache_type_kv: Optional[str] = None,
         swa_full: bool = False,
         flash_attn: bool = True,
+        at_least: int = CTX_CHECKPOINTS_MIN_USEFUL,
     ) -> Optional[int]:
         flag = server_caps.get("ctx_checkpoints_flag")
         if not flag:
@@ -42817,6 +42849,7 @@ class LlamaCppBackend:
             n_parallel,
             (total_ram_mib * 1024 * 1024) if total_ram_mib else None,
             upstream_default = upstream_default,
+            at_least = at_least,
         )
         if bounded >= upstream_default:
             return None
@@ -54401,6 +54434,8 @@ class LlamaCppBackend:
                 _effective_ubatch = _ubatch_for_slots(n_parallel)
 
                 # The fit may cut n_parallel, so compute this after it settles.
+                _ckpts_at_least = CTX_CHECKPOINTS_MIN_USEFUL
+
                 def _ctx_checkpoints_for_final_slots() -> int:
                     return effective_ctx_checkpoints_for_caps(
                         server_caps,
@@ -54412,6 +54447,7 @@ class LlamaCppBackend:
                         n_parallel = n_parallel,
                         total_host_bytes = ((self._host_memory_capacity_mib() or 0) * 1024 * 1024)
                         or None,
+                        at_least = _ckpts_at_least,
                     )
 
                 def _auto_ckpt_count() -> bool:
@@ -61881,9 +61917,7 @@ class LlamaCppBackend:
                             nonlocal _fit_ctx_checkpoints
                             _fit_ctx_checkpoints = _ctx_checkpoints_for_final_slots()
                             if _auto_ckpt_count():
-                                _fit_ctx_checkpoints = min(
-                                    _fit_ctx_checkpoints, CTX_CHECKPOINTS_MIN_USEFUL
-                                )
+                                _fit_ctx_checkpoints = min(_fit_ctx_checkpoints, _ckpts_at_least)
                             return _fit_host(effective_ctx, _cpu_fit_budget_mib, min_ctx = 256)
 
                         _cpu_ctx = _cpu_ctx_with_checkpoints()
@@ -61919,6 +61953,21 @@ class LlamaCppBackend:
                                     max(_cpu_ctx, min(effective_ctx, _FIT_MIN_CTX)),
                                     _host_ram_slots_asked,
                                 )
+                        if (
+                            _cpu_ram_only
+                            and _auto_ckpt_count()
+                            and _ctx_checkpoints_for_final_slots() > 0
+                            and _moe_switch(_CPU_STATES_ENV) != "off"
+                        ):
+                            _ckpts_at_least = CTX_CHECKPOINTS_FOR_EDITS
+                            _cpu_ctx_edits = _cpu_ctx_with_checkpoints()
+                            if _cpu_ctx_edits >= max(
+                                _FIT_MIN_CTX, min(_cpu_ctx, effective_ctx) * _CPU_STATES_CTX_KEPT
+                            ):
+                                _cpu_ctx = _cpu_ctx_edits
+                            else:
+                                _ckpts_at_least = CTX_CHECKPOINTS_MIN_USEFUL
+                                _cpu_ctx_with_checkpoints()
                         _cpu_ctx_floor = (
                             _FIT_MIN_CTX if _auto_ckpt_count() else _CPU_CHOSEN_CKPT_MIN_CTX
                         )
@@ -65087,6 +65136,7 @@ class LlamaCppBackend:
                             1, _fit_load_mode_kwargs["model_size"] - _resident_inputs
                         )
                         _fit_load_mode_kwargs["host_only_bytes"] += _resident_inputs
+                    _ckpt_over, _ckpt_min = 0, CTX_CHECKPOINTS_MIN_USEFUL
                     if (
                         _cpu_ram_only
                         and _effective_ctx_checkpoints > CTX_CHECKPOINTS_MIN_USEFUL
@@ -65110,23 +65160,37 @@ class LlamaCppBackend:
                                 * 1024
                                 * 1024
                             )
-                            _ckpt_step = _ckpt_host_bytes / _effective_ctx_checkpoints
-                            if _ckpt_over > 0 and _ckpt_step > 0:
-                                _ckpts_kept = max(
-                                    CTX_CHECKPOINTS_MIN_USEFUL,
-                                    _effective_ctx_checkpoints - math.ceil(_ckpt_over / _ckpt_step),
-                                )
-                                logger.info(
-                                    "Auto: %d -> %d context checkpoints per slot; the rest would not "
-                                    "fit in the free RAM.",
-                                    _effective_ctx_checkpoints,
-                                    _ckpts_kept,
-                                )
-                                ctx_checkpoints = _effective_ctx_checkpoints = _ckpts_kept
-                                _ckpt_freed = _ckpt_host_bytes - int(_ckpt_step * _ckpts_kept)
-                                _ckpt_host_bytes -= _ckpt_freed
-                                _fit_load_mode_kwargs["host_only_bytes"] -= _ckpt_freed
-                                _private_host_bytes -= _ckpt_freed
+                    elif (
+                        _ckpt_host_bytes > 0
+                        and _effective_ctx_checkpoints > _SHARED_MEMORY_STATES_MIN
+                        and _auto_ckpt_count()
+                        and gpu_memory_mode != "manual"
+                        and not use_fit
+                        and _moe_switch(_SHARED_MEMORY_STATES_ENV) != "off"
+                    ):
+                        _ckpt_ids = set(_planned_card_ids())
+                        if _ckpt_ids and _ckpt_ids <= _unified_margin_ids:
+                            _ckpt_min = _SHARED_MEMORY_STATES_MIN
+                            _ckpt_over = self._states_past_commit_bytes(
+                                _fit_load_mode_kwargs, _ckpt_host_bytes
+                            )
+                    _ckpt_step = _ckpt_host_bytes / max(1, _effective_ctx_checkpoints)
+                    if _ckpt_over > 0 and _ckpt_step > 0:
+                        _ckpts_kept = max(
+                            _ckpt_min,
+                            _effective_ctx_checkpoints - math.ceil(_ckpt_over / _ckpt_step),
+                        )
+                        logger.info(
+                            "Auto: %d -> %d context checkpoints per slot; the rest would not "
+                            "fit in the free RAM.",
+                            _effective_ctx_checkpoints,
+                            _ckpts_kept,
+                        )
+                        ctx_checkpoints = _effective_ctx_checkpoints = _ckpts_kept
+                        _ckpt_freed = _ckpt_host_bytes - int(_ckpt_step * _ckpts_kept)
+                        _ckpt_host_bytes -= _ckpt_freed
+                        _fit_load_mode_kwargs["host_only_bytes"] -= _ckpt_freed
+                        _private_host_bytes -= _ckpt_freed
                     if _managed_lazy_flags is None:
                         _lazy_prompt_cache = _prompt_cache_host_bytes(
                             cache_ram,
@@ -68948,6 +69012,7 @@ class LlamaCppBackend:
                             cache_type_kv = cache_type_kv,
                             swa_full = swa_full,
                             flash_attn = planned_flash_attn,
+                            at_least = _ckpts_at_least,
                         )
                         if ctx_checkpoints is None
                         else None
