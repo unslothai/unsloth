@@ -311,3 +311,34 @@ def test_a_16bit_save_takes_the_16bit_source_not_the_rounded_copy(
             assert (got.float() - want).norm() < 0.005 * want.norm(), name
         else:
             assert torch.equal(got, want), name
+
+
+@pytest.mark.parametrize("kind", ["backbone", "tied", "untied"])
+def test_the_fp8_copy_of_a_checkpoint_without_lm_head_loads_as_a_classifier(on_cpu, tmp_path, kind):
+    import transformers
+    from unsloth.models._utils import RaiseUninitialized
+
+    config = transformers.Qwen3Config(**TEXT, tie_word_embeddings = kind == "tied")
+    name = "Qwen3Model" if kind == "backbone" else "Qwen3ForCausalLM"
+    source = tmp_path / "source"
+    model = getattr(transformers, name)(config).to(torch.bfloat16)
+    model.save_pretrained(source)
+    copy = loader_utils._offline_quantize_to_fp8(str(source), "row")
+    loaded, info = transformers.AutoModelForSequenceClassification.from_pretrained(
+        copy, num_labels = 3, output_loading_info = True
+    )
+    assert set(info["missing_keys"]) == {"score.weight"}
+    want = model.get_submodule("layers" if kind == "backbone" else "model.layers")
+    for got, layer in zip(loaded.model.layers, want, strict = True):
+        got, layer = got.mlp.down_proj.weight, layer.mlp.down_proj.weight.detach().float()
+        assert (got.dequantize().float() - layer).norm() < 0.04 * layer.norm()
+    # Loaded to write text, the copy says what the checkpoint itself would: its head is missing.
+    _, info = transformers.AutoModelForCausalLM.from_pretrained(copy, output_loading_info = True)
+    assert kind == "tied" or ("lm_head.weight" in info["missing_keys"]) == (kind == "backbone")
+    if kind == "backbone" and transformers.__version__.startswith("4."):
+        check = RaiseUninitialized()
+        try:
+            with pytest.raises(Exception, match = "lm_head.weight"):
+                transformers.AutoModelForCausalLM.from_pretrained(copy)
+        finally:
+            check.remove()

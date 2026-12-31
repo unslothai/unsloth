@@ -5267,7 +5267,7 @@ patch_unified_memory_safetensors_load()
 patch_shared_memory_device_maps()
 
 
-def _all_missing_keys_are_position_ids(record_str):
+def _only_missing(record_str, name):
     """All missing keys share one record, so a substring test would hide a real missing weight."""
     import ast
     import re
@@ -5279,13 +5279,22 @@ def _all_missing_keys_are_position_ids(record_str):
         keys = ast.literal_eval(match.group(1))
     except Exception:
         return False
-    return bool(keys) and all("position_ids" in str(key) for key in keys)
+    return bool(keys) and all(name in str(key) for key in keys)
+
+
+def _all_missing_keys_are_position_ids(record_str):
+    return _only_missing(record_str, "position_ids")
 
 
 class _RaiseUninitialized(logging.Handler):
-    def __init__(self, unused = True):
+    def __init__(
+        self,
+        unused = True,
+        headless = False,
+    ):
         super().__init__()
         self.unused = unused
+        self.headless = headless
 
     def emit(self, record):
         record_str = str(record)
@@ -5298,6 +5307,7 @@ class _RaiseUninitialized(logging.Handler):
             and ("cls.predictions" not in record_lower)
             and ("predictions.decoder" not in record_lower)
             and not _all_missing_keys_are_position_ids(record_str)
+            and not (self.headless and _only_missing(record_str, "lm_head.weight"))
             and (os.environ.get("UNSLOTH_WARN_UNINITIALIZED", "1") == "1")
         ):
             raise Exception(
@@ -5309,13 +5319,17 @@ class _RaiseUninitialized(logging.Handler):
 
 
 class RaiseUninitialized:
-    def __init__(self, unused = True):
-        """`unused = False`: on Transformers 4, tensors that the model does not use are no reason to stop."""
+    def __init__(
+        self,
+        unused = True,
+        headless = False,
+    ):
+        """Transformers 4: `unused = False` accepts tensors that the model does not use, `headless` a missing lm_head."""
         import sys
 
         from ._missing_weights import missing_weight_check
 
-        self.error_handler = _RaiseUninitialized(unused)
+        self.error_handler = _RaiseUninitialized(unused, headless)
         transformers_logger.addHandler(self.error_handler)
         # transformers 5 no longer logs that text: its loading report is read instead.
         self.report_check = missing_weight_check().start(sys._getframe(1))

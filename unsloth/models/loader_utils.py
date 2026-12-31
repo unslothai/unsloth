@@ -3694,13 +3694,14 @@ def _offline_quantize_to_fp8(
             no_expert_packing(),
             split_experts,
         ):
-            check = RaiseUninitialized(unused = False)
+            check = RaiseUninitialized(unused = False, headless = True)
             try:
-                model = auto_model.from_pretrained(
+                model, loading_info = auto_model.from_pretrained(
                     model_name,
                     config = config,
                     revision = revision,
                     token = token,
+                    output_loading_info = True,
                     **load_kwargs,
                 )
             finally:
@@ -3736,6 +3737,10 @@ def _offline_quantize_to_fp8(
                 # Else Transformers 5 writes on rank 0 alone under expert / tensor parallel.
                 model.should_save_on_this_rank = lambda is_main_process: is_main_process
             _experts_split_in_host_ram(model)
+            if "lm_head.weight" in loading_info["missing_keys"]:
+                # A classifier needs none. Without it in the copy, a load that needs it treats copy and source alike.
+                ignored = getattr(model, "_keys_to_ignore_on_save", None) or ()
+                model._keys_to_ignore_on_save = [*ignored, "lm_head.weight"]
             model.save_pretrained(partial, safe_serialization = False, **names)
             del model
             for _ in range(2):
