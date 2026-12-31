@@ -844,6 +844,7 @@ def test_links_in_pasted_notes_leave_a_step_for_the_planned_search(
         "[{0}]({0})",
         '- [Yields]({0} "First report")',
         "- _[Yields]({0})_",
+        r"- [Yields \[2026\]]({0})",
     ],
 )
 def test_pasted_link_list_is_read_in_full(research_home, monkeypatch, line, inline):

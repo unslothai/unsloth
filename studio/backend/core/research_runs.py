@@ -160,7 +160,7 @@ _QUESTION_URL = re.compile(
     re.IGNORECASE,
 )
 _LINK_MARKUP = re.compile(
-    r"^\s*\d+[.)]\s|\[[^\[\]]*\]\(https?://\S+(?:\s+(?:\"[^\"]*\"|'[^']*'))?\)", re.IGNORECASE
+    r"^\s*\d+[.)]\s|\[(?:\\.|[^\[\]\\])*\]\(https?://\S+(?:\s+(?:\"[^\"]*\"|'[^']*'))?\)", re.IGNORECASE
 )
 _QUESTION_URL_PAIRS = {('"', '"'), ("`", "`"), ("<", ">")}
 _WALL_CLOCK_TIMEOUT_CANCEL_MESSAGE = "research-wall-clock-timeout"
