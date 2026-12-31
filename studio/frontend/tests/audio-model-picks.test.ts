@@ -451,6 +451,18 @@ test("another model waits for the line a story is reading, and the story keeps i
   assert.deepEqual(page.world.made.map(({ text }) => text), ["One."]);
 });
 
+test("the covered Speak box gives up dictation until the script closes", async () => {
+  const page = await audioPage();
+  const canDictate = () => page.find("Box")[0].props.dictate;
+  for (const way of ["story", "podcast"]) {
+    assert.equal(canDictate(), true);
+    await page.act(() => page.world.openStory(way));
+    assert.equal(canDictate(), false);
+    await page.act(() => page.find("StoryStage")[0].props.onClose());
+  }
+  assert.equal(canDictate(), true);
+});
+
 test("the box under an open story takes its text when the story closes", async () => {
   const page = await audioPage({ here: [POCKET], opened: POCKET });
   const box = () => page.find("SpeechBox")[0].props.text;

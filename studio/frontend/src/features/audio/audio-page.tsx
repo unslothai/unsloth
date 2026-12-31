@@ -3179,13 +3179,15 @@ export function AudioPage({
         )
       }
       dictate={
-        ttsWorkflow === "edit"
-          ? editing && edit.mode === "words"
-          : ttsWorkflow === "clone"
-            ? clone.reference !== null
-            : changingSong
-              ? musicDraftEdit.source !== null
-              : SPOKEN.has(ttsWorkflow)
+        active && storyOpen === null && (
+          ttsWorkflow === "edit"
+            ? editing && edit.mode === "words"
+            : ttsWorkflow === "clone"
+              ? clone.reference !== null
+              : changingSong
+                ? musicDraftEdit.source !== null
+                : SPOKEN.has(ttsWorkflow)
+        )
       }
     >
       {toolKey === "speak" && <SpeechHintBanner hint={speechHint} />}

@@ -27,6 +27,7 @@ import { languageOf } from "../text-language";
 import { useAudioVoicesStore } from "../stores/audio-voices-store";
 import type { GettingReady } from "../records/getting-ready";
 import { RunArrow, useCreateView } from "@/features/create";
+import { usePromptDictation } from "@/features/create/dictate-button";
 import { Getting } from "../simple/box";
 import {
   LIFTED,
@@ -623,6 +624,7 @@ export function StoryStage({
               >
                 {writing ? (
                   <Writing
+                    key={way}
                     onRead={() => {
                       if (!useCreateView.getState().dictating) readButton.current?.click();
                     }}
@@ -781,6 +783,7 @@ function Writing({
   onText: (text: string, pasted: boolean) => void;
 }) {
   const box = useRef<HTMLTextAreaElement>(null);
+  usePromptDictation(() => box.current);
   useEffect(() => {
     if (autoFocus) box.current?.focus({ preventScroll: true });
   }, [autoFocus]);

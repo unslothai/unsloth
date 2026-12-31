@@ -14,6 +14,7 @@ import * as storyVoices from "../src/features/audio/story/story-voices.ts";
 import * as storyWords from "../src/features/audio/story/story-words.ts";
 import { languageOf } from "../src/features/audio/text-language.ts";
 import { isImeKey } from "../src/lib/ime-key.ts";
+import { withSpoken } from "../src/features/create/spoken-text.ts";
 import { jsxRuntime, open, react } from "./helpers/component-view.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 import { settleEach } from "../src/lib/settle-each.ts";
@@ -80,6 +81,26 @@ let went: string[] = [];
 
 let readStories: string[] = [];
 const looks = new Proxy({}, { get: (_all, name) => String(name) });
+const listeners = new Set<(line: string) => void>();
+const dictation = loadWithStubs(
+  new URL("../src/features/create/dictate-button.tsx", import.meta.url),
+  {
+    react, "react/jsx-runtime": jsxRuntime, "@hugeicons/react": {},
+    "@/components/assistant-ui/tooltip-icon-button": {},
+    "@/features/settings/hooks/use-shortcut": { useShortcut: () => {} },
+    "@/features/translate/use-translate-voice": {
+      useDictation: (deliver: (line: string) => void) => {
+        react.useEffect(() => {
+          listeners.add(deliver);
+          return () => listeners.delete(deliver);
+        }, []);
+        return { dictating: false };
+      },
+    },
+    "@/i18n": {}, "@/lib/media-control-icons": {}, "@/lib/mic-icon": {}, "@/lib/utils": {},
+    "./composer": {}, "./create-store": { useCreateView: () => () => {} }, "./spoken-text": { withSpoken },
+  },
+);
 const { StoryStage } = loadWithStubs<{ StoryStage: (props: any) => unknown }>(
   new URL("../src/features/audio/story/story-stage.tsx", import.meta.url),
   {
@@ -113,6 +134,7 @@ const { StoryStage } = loadWithStubs<{ StoryStage: (props: any) => unknown }>(
       }),
     },
     "@/features/create": { RunArrow: "RunArrow", useCreateView: { getState: () => ({ dictating: false }) } },
+    "@/features/create/dictate-button": dictation,
     "../simple/box": { Getting: "Getting" },
     "../simple/look": { ...looks, colourAt: () => "", SmallButton: "SmallButton" },
     "./story-add": storyAdd,
@@ -154,10 +176,10 @@ async function page(text: string) {
     },
     requestAnimationFrame: () => 0,
   });
-  const shown = { text };
+  const shown = { text, way: "podcast" };
   const view = open(StoryStage, () => ({
     host: { model: "kokoro", voiceOption: "voice", clones: false, ready, busy: false, onGetVoices: () => undefined, picker: null, getting: null, get: "" },
-    way: "podcast",
+    way: shown.way,
     text: shown.text,
     onText: (next: string) => {
       shown.text = next;
@@ -245,6 +267,7 @@ test("adding a speaker does not also submit the draft line", async () => {
 });
 
 beforeEach(() => {
+  listeners.clear();
   run.startOver();
   run.useStoryDesk.setState({ text: "", choices: {}, picks: {}, skipped: [], added: [], voices: {} });
   failing = () => null;
@@ -360,6 +383,44 @@ const pen = async (view: ReturnType<typeof open>, label: "Edit text" | "Done edi
   view.find("button", { "aria-label": label })[0].props.onClick();
   await view.settle();
 };
+
+test("dictation appends each final to the current script only while writing", async (t) => {
+  const { shown, view } = await page("We took a walk.");
+  assert.equal(listeners.size, 0);
+  await pen(view, "Edit text");
+  assert.equal(listeners.size, 1);
+  const [podcast] = listeners;
+  await write(view, "We took a walk. The tide was low.");
+  class Textarea {
+    #value = shown.text;
+    get value() { return this.#value; }
+    set value(next: string) { this.#value = next; }
+    dispatchEvent(nativeEvent: Event) {
+      assert.equal(nativeEvent.type, "input");
+      field(view).props.onChange({ target: this, nativeEvent });
+    }
+    focus() {}
+  }
+  Object.assign(globalThis, { HTMLTextAreaElement: Textarea });
+  t.after(() => Reflect.deleteProperty(globalThis, "HTMLTextAreaElement"));
+  field(view).props.ref.current = new Textarea();
+  podcast("Then we went home.");
+  podcast("It was late.");
+  await view.settle();
+  assert.equal(shown.text, "We took a walk. The tide was low. Then we went home. It was late.");
+  shown.way = "story";
+  await view.settle();
+  assert.equal(listeners.size, 1);
+  assert.ok(!listeners.has(podcast));
+  field(view).props.ref.current = new Textarea();
+  const [story] = listeners;
+  story("Good night.");
+  await view.settle();
+  assert.equal(shown.text, "We took a walk. The tide was low. Then we went home. It was late. Good night.");
+  await pen(view, "Done editing");
+  assert.equal(listeners.size, 0);
+  view.close();
+});
 
 test("a long story is read again at a pause in the typing, not at every letter", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
