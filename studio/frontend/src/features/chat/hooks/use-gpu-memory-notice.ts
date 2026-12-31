@@ -21,7 +21,6 @@ const DESCRIPTIONS = {
 
 let reloadModel: (() => void) | null = null;
 
-/** The chat page owns the reload; the notice shows on every page. */
 export function provideModelReload(reload: () => void): () => void {
   reloadModel = reload;
   return () => {
