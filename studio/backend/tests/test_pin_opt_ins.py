@@ -137,6 +137,10 @@ ALL = (
     "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
     "LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX",
+    "LLAMA_MOE_PROMPT_CHAIN",
+    "LLAMA_MOE_EXPERTS_AT",
+    "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+    "LLAMA_MOE_PROMPT_JOIN",
     "LLAMA_MOE_PROMPT_JOIN",
     "LLAMA_KV_LEND_KEEP",
     "LLAMA_KV_LEND_KEEP",
@@ -4926,6 +4930,93 @@ def test_no_groups_of_6144_tokens_where_untimed(tmp_path, linux, case):
 @pytest.mark.parametrize("name", [*WIDE_GROUPS][1:])
 def test_a_user_value_keeps_today_s_groups(tmp_path, linux, name):
     assert _wide_groups(tmp_path, env = {name: "7"}) == {name: "7"}
+
+
+PLAIN_CHAT = [
+    *_from_ram("1536"),
+    *("--batch-size", "3072", "-c", "32768", "--parallel", "1"),
+    *("--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--spec-type", "none"),
+    *("--fit-target", "1120"),
+]
+
+
+@pytest.fixture
+def windows(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(lc, "_x86_64_linux_or_windows", lambda: True)
+
+
+WINDOWS_GROUPS = {
+    JOIN: "2",
+    "LLAMA_MOE_LAYER_MAJOR_BATCH": "6144",
+    "LLAMA_MOE_PROMPT_LEND": "0",
+    "LLAMA_BATCH_CUTS_BALANCE": "0",
+    "LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB": "512",
+}
+
+
+def _plain_windows_groups(
+    tmp_path,
+    args = PLAIN_CHAT,
+    **kw,
+):
+    (at := tmp_path / str(len([*tmp_path.iterdir()]))).mkdir()
+    kw = {
+        "arch": "qwen4exp",
+        "cuda_sm": 120,
+        "gpu_free_mib": (11181,),
+        "link_gbps": 63.0,
+        "table_in_ram": True,
+        **kw,
+    }
+    names = (CHAIN, EXPERTS_AT, LAYER, *WINDOWS_GROUPS)
+    libs = {"libllama.so.1.1.1": names, "llama.dll": names}
+    env = _run(_build(at, libs), args, **kw)[1]
+    return {k: v for k, v in env.items() if k in names}
+
+
+def test_windows_without_a_drafter_reads_in_groups_of_6144_tokens(tmp_path, windows, monkeypatch):
+    whole = {CHAIN: "1", EXPERTS_AT: "1", LAYER: "1", **WINDOWS_GROUPS}
+    assert _plain_windows_groups(tmp_path) == whole
+    for off in ("CHAIN", "CHAIN_LAYER", "JOIN"):
+        with monkeypatch.context() as m:
+            m.setenv(f"UNSLOTH_MOE_PROMPT_{off}", "off")
+            assert _plain_windows_groups(tmp_path) == {}, off
+    monkeypatch.setenv("UNSLOTH_MOE_GROUPS", "off")
+    assert _plain_windows_groups(tmp_path) == {}
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"cuda_sm": 86},
+        {"cuda_sm": 89},
+        {"link_gbps": 15.76},
+        {"link_gbps": None},
+        {"gpu_free_mib": (15000,)},
+        {"table_in_ram": False},
+        {"args": [*PLAIN_CHAT, "--parallel", "2"]},
+        {"args": [*PLAIN_CHAT, "--batch-size", "2048"]},
+        {"args": [*PLAIN_CHAT, "--fit-target", "1024"]},
+        {"args": PLAIN_CHAT[:-2]},
+        {"args": [*PLAIN_CHAT, "--cache-type-k", "f16", "--cache-type-v", "f16"]},
+        {"args": [*PLAIN_CHAT, *MTP]},
+        {"env": LENDS},
+        {"env": {"LLAMA_MOE_PROMPT_LEND": "1"}},
+    ],
+)
+def test_windows_keeps_its_groups_where_untimed(tmp_path, windows, case):
+    assert not {JOIN, "LLAMA_MOE_LAYER_MAJOR_BATCH"} & {*_plain_windows_groups(tmp_path, **case)}
+
+
+def test_windows_never_keeps_the_batch_of_3072_without_the_groups(windows, monkeypatch):
+    whole = {JOIN: "2"}
+    assert lc._qwen4_windows_batch_alone(["llama-server", *PLAIN_CHAT], {})
+    assert not lc._qwen4_windows_batch_alone(["llama-server", *PLAIN_CHAT], whole)
+    # The launch with a drafter was measured with 3,072.
+    assert not lc._qwen4_windows_batch_alone(["llama-server", *PLAIN_CHAT, *MTP], {})
+    monkeypatch.setenv("UNSLOTH_MOE_PROMPT_GROUP_BATCH", "1")
+    assert not lc._qwen4_windows_batch_alone(["llama-server", *PLAIN_CHAT], {})
 
 
 MAPPED = "LLAMA_MOE_PROMPT_CHAIN_MAPPED"
