@@ -1280,7 +1280,8 @@ def _tma_ready(kind, probe, *tensors) -> bool:
     for t in tensors:
         # Codes or 16-bit rows with a unit column stride.
         rows, cols = t.shape
-        if (t.data_ptr() | t.stride(0) * t.element_size()) & 15 or rows < 1 or cols < 1:
+        pitch, step = t.stride()
+        if (t.data_ptr() | pitch * t.element_size()) & 15 or step != 1 or rows < 1 or cols < 1:
             return False
     if state is None:
         if torch.cuda.is_current_stream_capturing():

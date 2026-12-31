@@ -56,3 +56,88 @@ def test_descriptors_by_dtype_and_block():
         ]
         assert len(set(keys)) == 4
         assert _key(desc(torch.int8, (32, 32))) == keys[0]
+
+
+class _Compiled:
+    packed_metadata, function = b"", 0
+
+    def __init__(self, seen, tag):
+        self.run = lambda *a: seen.append((tag, a[9:]))
+
+
+class _Kernel:
+    """Stands for a triton.jit function: every compile gives a new binary."""
+
+    constexprs = ()
+
+    def __init__(self, seen):
+        self.seen, self.built = seen, 0
+        self.arg_names = ["x", "stride", "BLOCK"]
+
+    def __getitem__(self, grid):
+        def build(*args, BLOCK, **options):
+            self.built += 1
+            compiled = _Compiled(self.seen, self.built)
+            compiled.run(*[None] * 9, *args, BLOCK)
+            return compiled
+
+        return build
+
+
+@pytest.fixture
+def launched(monkeypatch):
+    monkeypatch.setattr(TL, "_ENABLED", True)
+    monkeypatch.setattr(TL, "_CACHE", {})
+    monkeypatch.setattr(TL, "_KERNELS", {})
+    monkeypatch.setattr(TL, "_hooks_set", lambda: False)
+    monkeypatch.setattr(TL, "_raw_stream", lambda index: 0)
+    return []
+
+
+def test_every_difference_that_triton_compiles_apart_gets_its_own_binary(launched):
+    kernel, x = _Kernel(launched), torch.zeros((32, 32))
+
+    def run(
+        x = x,
+        card = 0,
+        block = 64,
+        **options,
+    ):
+        TL.launch(kernel, (1,), (x, x.stride(1)), 1, dict(BLOCK = block), card, **options)
+
+    kinds = [
+        {},
+        dict(x = x.half()),
+        dict(x = x.t()),  # not contiguous
+        dict(card = 1),
+        dict(block = 32),
+        dict(num_warps = 4),
+        dict(num_warps = 8),
+        dict(num_stages = 4),
+        dict(enable_fp_fusion = True),
+        dict(num_warps = 4, enable_fp_fusion = True),
+    ]
+    for _ in range(3):
+        for kind in kinds:
+            run(**kind)
+    assert kernel.built == len(kinds)
+
+
+def test_a_cached_launch_takes_the_arguments_of_this_call(launched):
+    kernel = _Kernel(launched)
+    for _ in range(3):
+        x = torch.zeros((32, 32))
+        TL.launch(kernel, (1,), (x, 32), 1, dict(BLOCK = 64), 0)
+        assert launched[-1][1][0] is x
+    assert kernel.built == 1
+
+
+def test_a_reloaded_kernel_and_a_cleared_cache_compile_again(launched):
+    x = torch.zeros((32, 32))
+    kernels = [_Kernel(launched) for _ in range(3)]  # a reloaded module makes new kernel objects
+    for kernel in kernels * 2:
+        TL.launch(kernel, (1,), (x, 1), 1, dict(BLOCK = 64), 0)
+    assert [k.built for k in kernels] == [1, 1, 1]
+    TL._CACHE.clear()
+    TL.launch(kernels[0], (1,), (x, 1), 1, dict(BLOCK = 64), 0)
+    assert kernels[0].built == 2

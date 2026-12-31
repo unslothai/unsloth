@@ -169,7 +169,7 @@ def launch(kernel, grid, args, n_tensors, constexprs, device_index, **options):
             id(kernel),
             device_index,
             tuple(constexprs.values()),
-            tuple(options.values()),
+            tuple(options.items()),
             tuple([args[i] for i in known[1]]) if known[1] else (),
             _args_key(args, n_tensors),
         )
