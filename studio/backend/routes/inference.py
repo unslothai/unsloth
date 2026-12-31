@@ -30797,7 +30797,7 @@ async def openai_audio_transcriptions(
         # The prepared copy skips the sidecar's size check.
         if len(raw) > _MAX_AUDIO_RAW_BYTES:
             raise HTTPException(status_code = 413, detail = "Audio is too large.")
-    elif fmt == "verbose_json" and not has_language:
+    elif fmt == "verbose_json" and not has_language and serving_engine != "npu":
         raise HTTPException(
             status_code = 501,
             detail = (
@@ -31003,10 +31003,13 @@ def _stt_engine_for_model(model: Optional[str]) -> Optional[str]:
         return None
     from core.inference.audio_cpp_models import looks_like_audio_cpp, resolve_for_stt
     from core.inference.stt_mtmd_sidecar import is_mtmd_model
+    from core.inference.stt_npu_sidecar import is_npu_stt_model
 
-    # Force only mtmd and audio.cpp ids; Whisper ids also work on Transformers.
+    # Force only mtmd, NPU and audio.cpp ids; Whisper ids also work on Transformers.
     if is_mtmd_model(model.strip()):
         return "mtmd"
+    if is_npu_stt_model(model):
+        return "npu"
     if looks_like_audio_cpp(model.strip()):
         return "audiocpp"
     try:
@@ -31059,10 +31062,18 @@ def _resolve_stt_engine(engine: Optional[str]) -> str:
         return "mtmd"
     if normalized in ("audiocpp", "audio_cpp", "audio.cpp"):
         return "audiocpp"
+    if normalized == "npu":
+        if account_access.managed_account():
+            raise HTTPException(
+                status_code = 403,
+                detail = "The AMD NPU runtime is available to this installation's owner only.",
+            )
+        return "npu"
     raise HTTPException(
         status_code = 422,
         detail = (
-            f"Unknown STT engine '{engine}'. Use 'transformers', 'gguf', 'mtmd', or 'audiocpp'."
+            f"Unknown STT engine '{engine}'. Use 'transformers', 'gguf', 'mtmd', 'audiocpp' or "
+            "'npu'."
         ),
     )
 
@@ -31153,6 +31164,9 @@ def _stt_download_module(engine: str):
     if engine == "audiocpp":
         from core.inference import stt_audiocpp_sidecar
         return stt_audiocpp_sidecar
+    if engine == "npu":
+        from core.inference import stt_npu_sidecar
+        return stt_npu_sidecar
     from core.inference import stt_sidecar
 
     return stt_sidecar
@@ -31318,6 +31332,9 @@ def _stt_repo_reference(model, engine):
     if selected == "audiocpp":
         from core.inference.audio_cpp_models import DEFAULT_AUDIO_CPP_STT_MODEL, repo_of
         return repo_of(model or DEFAULT_AUDIO_CPP_STT_MODEL) or model
+    if selected == "npu":
+        from core.inference.stt_npu_sidecar import NPU_STT_MODEL
+        return NPU_STT_MODEL
     return stt_sidecar.resolve_model_repo(model)
 
 
@@ -31331,9 +31348,34 @@ def _stt_resolved_model_id(model, engine):
         if engine == "audiocpp":
             from core.inference import stt_audiocpp_sidecar
             return stt_audiocpp_sidecar.resolve_audio_cpp_stt_model_id(model)
+        if engine == "npu":
+            from core.inference import stt_npu_sidecar
+            return stt_npu_sidecar.resolve_npu_model_id(model)
         return stt_sidecar.resolve_model_id(model)
     except Exception:  # noqa: BLE001 - an id the loader would refuse is not what it loaded
         return None
+
+
+def _npu_stt_status() -> dict:
+    from core.inference import stt_npu_sidecar
+
+    # The NPU is the installation owner's, as in /api/npu/status.
+    managed = account_access.managed_account()
+    sidecar = stt_npu_sidecar.get_npu_stt_sidecar()
+    reason = None if managed else stt_npu_sidecar.unavailable_reason()
+    available = not managed and reason is None
+    return {
+        "available": available,
+        "unavailable_reason": reason,
+        "loaded_model": sidecar.loaded_model if available else None,
+        "loading": available and sidecar.is_loading(),
+        "device": sidecar.device if available else None,
+        "keep_alive_seconds": sidecar.keep_alive_seconds,
+        "default_model": None,
+        "models": list(stt_npu_sidecar.NPU_STT_MODELS) if available else [],
+        "downloaded_models": stt_npu_sidecar.downloaded_model_ids() if available else [],
+        "download": stt_npu_sidecar.download_status() if available else {"downloading": False},
+    }
 
 
 def _account_stt_status(status):
@@ -31486,6 +31528,7 @@ async def stt_status(
     transformers_downloaded, mtmd_downloaded, gguf_downloaded = await asyncio.to_thread(
         downloaded_ids
     )
+    npu_status = await asyncio.to_thread(_npu_stt_status)
     # Offloaded: the first of these checks imports PyAV.
     whisper_cpp_problem, mtmd_available, audiocpp_available = await asyncio.to_thread(
         lambda: (
@@ -31559,6 +31602,7 @@ async def stt_status(
                 "downloaded_models": audiocpp_downloaded,
                 "download": stt_audiocpp_sidecar.download_status(),
             },
+            "npu": npu_status,
             "audio_cpp_runtime": audio_cpp_runtime,
         }
     )
@@ -31882,6 +31926,8 @@ async def _transcribe_audio_result(
     )
     if serving_engine == "mtmd":
         transcribe = functools.partial(transcribe, context_length = context_length, prompt = prompt)
+    elif serving_engine == "npu":
+        transcribe = functools.partial(transcribe, prompt = prompt)
     elif serving_engine == "gguf" and timestamps:
         transcribe = functools.partial(transcribe, timestamps = True)
     asked = {k: v for k, v in (("prompt", prompt), ("options", options)) if v}
@@ -46348,6 +46394,7 @@ def _stt_model_objects(created: int, catalog_at: Optional[float] = None) -> list
             stt_audiocpp_sidecar,
             stt_ggml_sidecar,
             stt_mtmd_sidecar,
+            stt_npu_sidecar,
             stt_sidecar,
         )
         from core.inference.stt_mlx import mlx_stt_available
@@ -46411,6 +46458,10 @@ def _stt_model_objects(created: int, catalog_at: Optional[float] = None) -> list
                 for model_id in stt_mtmd_sidecar.MTMD_STT_MODELS
                 if stt_mtmd_sidecar.is_model_downloaded(model_id)
             )
+        if not account_access.managed_account() and stt_npu_sidecar.is_available():
+            loaded.add(stt_npu_sidecar.get_npu_stt_sidecar().loaded_model)
+            loaded -= {None}
+            ids.extend(stt_npu_sidecar.downloaded_model_ids())
         audiocpp_ids: set[str] = set()
         if audiocpp_ready:
             audiocpp_ids = set(stt_audiocpp_sidecar.downloaded_model_ids())

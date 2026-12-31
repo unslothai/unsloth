@@ -115,7 +115,7 @@ export function audioGenerationPresentation(
 
 export type AudioPickTask = "tts" | "stt" | null;
 export type AudioCreateMode = "speak" | "transcribe";
-export type SttEngine = "transformers" | "gguf" | "mtmd" | "audiocpp";
+export type SttEngine = "transformers" | "gguf" | "mtmd" | "audiocpp" | "npu";
 
 const TTS_AUDIO_TYPES = new Set([
   "snac",
@@ -279,6 +279,7 @@ type SttDownloadedStatus = {
   gguf?: { downloaded_models?: readonly string[] };
   mtmd?: { downloaded_models?: readonly string[] };
   audiocpp?: { downloaded_models?: readonly string[] };
+  npu?: { downloaded_models?: readonly string[] };
 };
 
 export interface SttDownloadedArtifact {
@@ -300,6 +301,7 @@ export function sttDownloadedArtifacts(
     ["gguf", status.gguf],
     ["mtmd", status.mtmd],
     ["audiocpp", status.audiocpp],
+    ["npu", status.npu],
   ];
   for (const [engine, block] of blocks) {
     for (const sidecarKey of block?.downloaded_models ?? []) {
@@ -580,6 +582,7 @@ type SttResidencyStatus = SttEngineResidency & {
   gguf?: SttEngineResidency;
   mtmd?: SttEngineResidency;
   audiocpp?: SttEngineResidency;
+  npu?: SttEngineResidency;
 };
 
 export interface SttResidency {
@@ -618,6 +621,9 @@ export function resolveSttResidency(
   }
   if (status.audiocpp?.loaded_model) {
     return { model: status.audiocpp.loaded_model, engine: "audiocpp" };
+  }
+  if (status.npu?.loaded_model) {
+    return { model: status.npu.loaded_model, engine: "npu" };
   }
   return null;
 }

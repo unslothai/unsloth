@@ -9,10 +9,12 @@ import {
   audioCppNameForFileStem,
   isAudioCppFolderId,
 } from "./audio-cpp-catalog";
+import { isNpuSttModel, NPU_STT_MODEL_NAME } from "./npu-speech";
 import { lettersToSay } from "./text-language";
 
 export function audioModelLabel(id: string): string {
   if (isAudioCppFolderId(id)) return audioCppDisplayName(id);
+  if (isNpuSttModel(id)) return NPU_STT_MODEL_NAME;
   if (!/^(?:[a-zA-Z]:[\\/]|[\\/]|~)/.test(id)) {
     return audioCppNameForFileStem(id) ?? (id.split("/").pop() || id);
   }

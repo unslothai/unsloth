@@ -57,6 +57,7 @@ import { useSettingsDialogStore, useVoiceSettingsStore } from "@/features/settin
 import { requestSttDownload } from "@/features/settings/stores/stt-download-prompt-store";
 import {
   sttModelBytes,
+  sttModelName,
   sttModelSize,
 } from "@/features/settings/stores/stt-model-catalog";
 import { usePersistedChoice } from "@/hooks/use-persisted-choice";
@@ -534,6 +535,7 @@ export function AudioPage({
     sttLoadedModel,
     sttLoadedEngine,
     downloadedSttArtifacts,
+    npuModels,
     selectedSttRepoRef,
     sttStatusRefreshGeneration,
     audioCppRuntime,
@@ -2048,7 +2050,18 @@ export function AudioPage({
     (row: PageModelRow) => rowOnPage(toolKey, row, pagePrefs),
     [toolKey, pagePrefs],
   );
-  const selectorModels = pageModels(toolKey, MODELS, pagePrefs);
+  const catalogModels = pageModels(toolKey, MODELS, pagePrefs);
+  const selectorModels =
+    mode === "transcribe" && npuModels.length > 0
+      ? [
+          ...npuModels.map((id) => ({
+            id,
+            name: sttModelName(id),
+            description: "Speech-to-text",
+          })),
+          ...catalogModels,
+        ]
+      : catalogModels;
   const [pickerQuery, setPickerQuery] = useState<string | null>(null);
   const audioSearch = useAudioSearch(active && selectorOpen ? pickerQuery : null);
   const selectorMoreModels = useMemo(() => {
@@ -2118,10 +2131,13 @@ export function AudioPage({
     return {
       ...(catalogModel ?? {
         id: artifact.repoId,
-        name: artifact.repoId.split("/").pop() || artifact.repoId,
+        name:
+          artifact.engine === "npu"
+            ? sttModelName(artifact.repoId)
+            : artifact.repoId.split("/").pop() || artifact.repoId,
         description: "Speech-to-text",
       }),
-      isGguf: artifact.engine !== "transformers",
+      isGguf: artifact.engine !== "transformers" && artifact.engine !== "npu",
       deviceQuant:
         artifact.engine === "mtmd"
           ? "Q8_0"

@@ -162,9 +162,12 @@ def _largest_fitting(budget: int, cost: Callable[[int], int], ceiling: int) -> i
 
 
 def plan_context(
-    model: NpuModel, files: Optional[FlmModelFiles], requested: Optional[int]
+    model: NpuModel,
+    files: Optional[FlmModelFiles],
+    requested: Optional[int],
+    speech_gb: float = 0.0,
 ) -> ContextPlan:
-    """Call after releasing the previous model: this samples free RAM."""
+    """Call after releasing the previous model: this samples free RAM. ``speech_gb`` loads beside it."""
     limit = model.max_context_length
     requested = requested if requested and requested > 0 else None
     floor = min(DEFAULT_CONTEXT_LENGTH, limit or DEFAULT_CONTEXT_LENGTH)
@@ -172,6 +175,7 @@ def plan_context(
     kv = _kv_layout(files.folder / "config.json" if files is not None else None)
     weights = max(files.total if files is not None else 0, int((model.size_gb or 0) * _GIB))
     available = _available_mib() if kv and weights else None
+    weights += int(speech_gb * _GIB)
     if available is not None:
         budget = (available - HOST_RAM_HEADROOM_MIB) * _MIB - weights
         ceiling = limit or max(AUTO_CONTEXT_CEILING, requested or 0)
