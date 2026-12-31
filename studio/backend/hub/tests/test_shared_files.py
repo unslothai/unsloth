@@ -309,17 +309,18 @@ def _share(cache, **kwargs):
     return shared_files.link_files_of_other_models(B, REV[B], wanted, **kwargs)
 
 
-def test_the_checksum_is_read_from_the_file_and_not_twice(cache, monkeypatch):
-    read, real = [], snapshot_reuse.file_digest
-    monkeypatch.setattr(
-        snapshot_reuse, "file_digest", lambda path, *a: read.append(path) or real(path, *a)
-    )
+def test_a_changed_file_is_read_again_though_its_times_are_the_same(cache, monkeypatch):
+    key = snapshot_reuse._digest_cache_key
+    # As on Windows, where the key has no change time.
+    monkeypatch.setattr(snapshot_reuse, "_digest_cache_key", lambda *a: key(*a).rpartition("|")[0])
     assert _share(cache) == [("te.safetensors", A, len(ENCODER))]
     assert cache.target.samefile(cache.source)
-    assert read == [cache.source]
     cache.target.unlink()
-    # Elsewhere the new link itself changes a time that the kept checksum is tied to.
-    assert _share(cache) and len(read) == (1 if os.name == "nt" else 2)
+    before = os.stat(cache.source)
+    with open(cache.source, "r+b") as f:
+        f.write(b"damage")
+    os.utime(cache.source, ns = (before.st_atime_ns, before.st_mtime_ns))
+    assert _share(cache) == []
 
 
 def test_a_checksum_is_kept_only_for_bytes_that_reached_the_disk(cache, monkeypatch):

@@ -186,37 +186,27 @@ def _can_link(path: Path, folder: Path) -> bool:
         return False
 
 
-def _keep(path: Path, keys: Iterable[str], digest: str) -> None:
-    """Flushed first: a load trusts a kept checksum, also after a power cut."""
-    with contextlib.suppress(OSError):
-        snapshot_reuse._flush(path)
-        snapshot_reuse._remember_digests(dict.fromkeys(keys, digest))
-
-
 def _proven(
     path: Path, digest: str, speed: Optional[float], on_read: Callable[[int], None]
 ) -> Optional[os.stat_result]:
-    """The stat of a file whose own bytes have this checksum. Read once: the result is kept for this file."""
+    """The stat of a file whose own bytes have this checksum. A kept checksum does not prove today's bytes."""
     before = os.stat(path)
-    key = snapshot_reuse._digest_cache_key(path, "sha256", before)
-    known = snapshot_reuse._load_digest_cache().get(key)
-    if known is None:
-        began, seen = time.monotonic(), 0
+    began, seen = time.monotonic(), 0
 
-        def progress(done: int, _total: int) -> None:
-            nonlocal seen
-            on_read(done - seen)
-            seen = done
+    def progress(done: int, _total: int) -> None:
+        nonlocal seen
+        on_read(done - seen)
+        seen = done
 
-        def slower_than_the_download() -> bool:
-            took = time.monotonic() - began
-            return bool(speed) and took > _SPEED_AFTER_SECONDS and 0 < seen < took * speed
+    def slower_than_the_download() -> bool:
+        took = time.monotonic() - began
+        return bool(speed) and took > _SPEED_AFTER_SECONDS and 0 < seen < took * speed
 
-        known = snapshot_reuse.file_digest(path, "sha256", slower_than_the_download, progress)
-        if snapshot_reuse._digest_cache_key(path, "sha256", os.stat(path)) != key:
-            return None
-        _keep(path, [key], known)
-    return before if known == digest else None
+    found = snapshot_reuse.file_digest(path, "sha256", slower_than_the_download, progress)
+    key = snapshot_reuse._digest_cache_key
+    if found != digest or key(path, "sha256", os.stat(path)) != key(path, "sha256", before):
+        return None
+    return before
 
 
 def _link(path: Path, target: Path, digest: str, proven: os.stat_result) -> bool:
@@ -234,9 +224,11 @@ def _link(path: Path, target: Path, digest: str, proven: os.stat_result) -> bool
     ):
         target.unlink()
         return False
-    # Under its new name too, and on Linux a link also changes the ctime in the key.
-    keys = (snapshot_reuse._digest_cache_key(p, "sha256", now) for p in (path, target))
-    _keep(target, keys, digest)
+    # Flushed first: a load trusts a kept checksum, also after a power cut.
+    with contextlib.suppress(OSError):
+        snapshot_reuse._flush(target)
+        keys = (snapshot_reuse._digest_cache_key(p, "sha256", now) for p in (path, target))
+        snapshot_reuse._remember_digests(dict.fromkeys(keys, digest))
     return True
 
 
