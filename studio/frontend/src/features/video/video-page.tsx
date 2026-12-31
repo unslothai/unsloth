@@ -1723,9 +1723,12 @@ function VideoGenerator({
     setPageMode("create");
     showComposer();
     setStartFrom(from);
+    dropArriving("start");
     setHeldStart(start);
+    // In the same drawing: a clip removed after it would count as a removed input and forget the press.
+    if (supportsFirstFrame) dropContinuationClip("a start frame replaces it");
     if (start.prompt) setPrompt((current) => (current.trim() ? current : (start.prompt ?? "")));
-  }, []);
+  }, [dropArriving, dropContinuationClip, supportsFirstFrame]);
   useEffect(() => {
     if (!active || !offeredStart) return;
     const start = useVideoStartHandoffStore.getState().take();
@@ -1749,30 +1752,6 @@ function VideoGenerator({
     setLastFrame(null);
     toast.info("Removed the end frame: this model cannot end on a picture");
   }, [lastFrame, modelKnown, setLastFrame, supportsLastFrame]);
-  const continueRequest = useRef(0);
-  const continueClip = useCallback(
-    async (video: GalleryVideo) => {
-      const claimed = ++continueRequest.current;
-      try {
-        const dataUrl = await galleryVideoFrame(video.id, "last");
-        if (claimed !== continueRequest.current || !isMounted.current) return;
-        holdStart(
-          { dataUrl, prompt: video.joined_from ? undefined : video.prompt, clipId: video.id },
-          "continue",
-        );
-        toast.success("The clip's last frame is the start of the next one", {
-          description: "Describe what happens next, then generate.",
-        });
-      } catch (error) {
-        if (claimed !== continueRequest.current) return;
-        toast.error("Could not read the clip's last frame", {
-          description: error instanceof Error ? error.message : undefined,
-        });
-      }
-    },
-    [holdStart],
-  );
-
   const canvasClip = canvasKeyframe ? null : supportsContinuation ? (continuationClip?.dataUrl ?? null) : null;
   const canvasSource = canvasKeyframe ?? canvasClip;
   useEffect(() => {
@@ -4289,14 +4268,14 @@ function VideoGenerator({
           ...continuationRequest(supportsContinuation, stagedClip?.dataUrl, continuationKeep),
           live_preview: livePreview,
         };
+    // Read once: a clip picked while the first run uploads belongs to the next request.
+    const continuedFrom =
+      request.first_frame && continued.current?.dataUrl === request.first_frame ? continued.current.clipId : undefined;
     const seeds = runSeeds(resolvedSeed, runs);
     const send = async (runSeed: number) => {
       const named = {
         ...request,
-        continued_from:
-          request.first_frame && continued.current?.dataUrl === request.first_frame
-            ? continued.current.clipId
-            : undefined,
+        continued_from: continuedFrom,
         seed: hosted && !hosted.supports_seed ? undefined : runSeed,
         request_id: newRequestId(),
       };
@@ -4487,7 +4466,9 @@ function VideoGenerator({
     if (admitting.current || isSecondClick(submittedAt.current, performance.now())) return;
     press({ form: clipForm, model: pressModel, drawn: false });
   };
-  const measuringPicture = canvasSource !== null && measuredSource !== canvasSource;
+  // A held start becomes the first frame in the next drawing, and is measured after that.
+  const measuringPicture =
+    (heldStart !== null && supportsFirstFrame) || (canvasSource !== null && measuredSource !== canvasSource);
   const inputCount =
     [firstFrame ?? heldStart, lastFrame, continuationClip].filter(Boolean).length +
     referenceImages.length + referenceVideos.length + referenceAudios.length;
@@ -4799,6 +4780,24 @@ function VideoGenerator({
       .catch((error) =>
         toast.error("Could not open the video", { description: error instanceof Error ? error.message : undefined }),
       );
+  const continueClip = (item: LibraryItem) => {
+    let clip: Omit<VideoStart, "dataUrl"> = {};
+    // The start slot is claimed at the click: a picture chosen later replaces this one, and Generate waits for it.
+    void arriving.pick(
+      "start",
+      async () => {
+        const video = await videoRecord(item.id.slice("video:".length));
+        clip = { prompt: video.joined_from ? undefined : video.prompt, clipId: video.id };
+        return galleryVideoFrame(video.id, "last");
+      },
+      (dataUrl) => {
+        holdStart({ ...clip, dataUrl }, "continue");
+        toast.success("The clip's last frame is the start of the next one", {
+          description: "Describe what happens next, then generate.",
+        });
+      },
+    );
+  };
   const startOn = (source: PictureSource | (() => Promise<string>)) =>
     void arriving.pick("start", source, (dataUrl) => {
       if (!supportsFirstFrame) return holdStart({ dataUrl });
@@ -4875,7 +4874,7 @@ function VideoGenerator({
       id: "clip",
       label: "Clip to continue",
       icon: FlimSlateIcon,
-      grid: { title: "Pick a clip to continue", kind: "video", onItem: (item) => withVideo(item, continueClip) },
+      grid: { title: "Pick a clip to continue", kind: "video", onItem: continueClip },
     },
     {
       id: "sound",
@@ -5229,12 +5228,10 @@ function VideoGenerator({
               tools={(item) => (
                 <>
                   <DropdownMenuItem
-                    onClick={() =>
-                      withVideo(item, (video) => {
-                        setViewing(null);
-                        return continueClip(video);
-                      })
-                    }
+                    onClick={() => {
+                      setViewing(null);
+                      continueClip(item);
+                    }}
                   >
                     <HugeiconsIcon icon={ArrowRight02Icon} strokeWidth={1.75} className="size-icon" />
                     Continue this clip
@@ -5266,13 +5263,13 @@ function VideoGenerator({
               onExample={takeExample}
               action={(item) =>
                 wallMedia(item.id) === "video"
-                  ? { label: "Continue", icon: ArrowRight02Icon, run: () => withVideo(item, continueClip) }
+                  ? { label: "Continue", icon: ArrowRight02Icon, run: () => continueClip(item) }
                   : null
               }
               menuItems={(item) =>
                 wallMedia(item.id) === "video" ? (
                   <>
-                    <DropdownMenuItem onClick={() => withVideo(item, continueClip)}>
+                    <DropdownMenuItem onClick={() => continueClip(item)}>
                       <HugeiconsIcon icon={ArrowRight02Icon} strokeWidth={1.75} className="size-icon" />
                       Continue this clip
                     </DropdownMenuItem>
