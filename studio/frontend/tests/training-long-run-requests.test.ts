@@ -142,3 +142,29 @@ for (const [name, lastEventId, historyPolledTo, from] of [
     assert.deepEqual(calls.streamedFrom, [from]);
   });
 }
+
+for (const phase of ["completed", "stopped", "error"]) {
+  test(`a run that is ${phase} is no longer asked for metrics, only for its status`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
+    stubPage();
+    const { calls, close } = lifecycle({ phase, isTrainingRunning: false });
+    await settle();
+    const { status, metrics } = calls;
+    t.mock.timers.tick(30_000);
+    await settle();
+    close();
+    assert.equal(calls.metrics, metrics);
+    assert.equal(calls.status, status + 10, "a run started elsewhere shows as soon as before");
+  });
+}
+
+test("a stream error during a run that goes on does not stop the metrics", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
+  stubPage();
+  const { calls, close } = lifecycle({ phase: "error", isTrainingRunning: true });
+  await settle();
+  const { metrics } = calls;
+  t.mock.timers.tick(10_000);
+  close();
+  assert.equal(calls.metrics, metrics + 2);
+});
