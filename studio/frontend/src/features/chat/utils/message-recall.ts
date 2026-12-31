@@ -51,7 +51,7 @@ function recallCards(message: SentMessage) {
         // The pictures do not come back, so the card must not say they are attached.
         const items = notes.items.map((item) => (item.picture ? { ...item, picture: undefined } : item));
         cards.push({
-          body: part.text,
+          body: JSON.stringify([part.text, attachment.projectPlace?.file]),
           file: () => withProjectPlace(createAnnotationsFile({ ...notes, items }), attachment.projectPlace),
         });
       }

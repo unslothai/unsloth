@@ -88,11 +88,14 @@ test("a recalled annotation card still belongs to its project file", () => {
   const place = { sessionId: "project-1", file: "letters/offer.md" };
   const sent = user("", annotationsContentText(notes));
   const turns = JSON.parse(JSON.stringify([
+    { ...sent, attachments: [{ ...sent.attachments[0], projectPlace: { ...place, file: "archive/offer.md" } }] },
     { ...sent, attachments: [{ ...sent.attachments[0], projectPlace: place }] },
   ]));
-  const card = recallMessage("ArrowUp", "", null, turns)?.files[0];
-  assert.deepEqual(annotationsOfFile(card), notes);
-  assert.deepEqual(projectPlaceOf(card), place);
+  const newest = recallMessage("ArrowUp", "", null, turns);
+  assert.deepEqual(annotationsOfFile(newest?.files[0]), notes);
+  assert.deepEqual(projectPlaceOf(newest?.files[0]), place);
+  const older = recallMessage("ArrowUp", "", newest, turns, newest?.files);
+  assert.equal(projectPlaceOf(older?.files[0])?.file, "archive/offer.md");
 });
 
 test("a recalled web page comment does not claim its picture is attached", async () => {
