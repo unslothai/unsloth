@@ -18,6 +18,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useEffect, useState } from "react";
 import { ChartsSection } from "./sections/charts-section";
 import { ProgressSection } from "./sections/progress-section";
+import { historicalSessionStartStep } from "./sections/progress-section-lib";
 import { mapRunConfigToOverride } from "./sections/run-config-override";
 import { PlayIcon } from "@/lib/play-icon";
 
@@ -84,6 +85,9 @@ function mapToViewData(
         ? (run.final_step / run.total_steps) * 100
         : 0,
     elapsedSeconds: run.duration_seconds,
+    sessionStartStep: historicalSessionStartStep(
+      detail.config?.resume_from_checkpoint,
+    ),
     etaSeconds: null,
     evalEnabled: evalLossHistory.length > 0,
     message:

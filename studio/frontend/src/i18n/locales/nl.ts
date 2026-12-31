@@ -228,6 +228,7 @@ export const nl = {
     noResult: "Het model gaf geen afbeelding terug. Probeer het opnieuw.",
     loadFailed: "Kan {model} niet laden. Open het één keer op de pagina Afbeeldingen en probeer het opnieuw.",
     cannotEdit: "{model} kan alleen nieuwe afbeeldingen maken. Kies een ander model om deze te bewerken.",
+    pickGone: "{model} is nu niet beschikbaar. Kies een ander model voor deze bewerking.",
     notExtended: "Afbeelding kon niet worden uitgebreid",
     notExtendedHint: "Het model liet de nieuwe randen leeg. Er is niets gewijzigd.",
     notExtendedPaid: "Het model liet de nieuwe randen leeg. De aanbieder rekent deze bestelling toch. De afbeelding verschijnt over een paar minuten in je galerij, gemarkeerd als ‘{mark}’.",
@@ -10139,6 +10140,8 @@ export const nl = {
       ownParts: "Dit is inclusief de bestanden van dit model in {assets} ({size}).",
       retained: "{size} aan gedeelde onderdelen blijft op schijf: {assets} is nog nodig voor {models}.",
       freeable: "Hierdoor blijft ook {size} aan gedeelde onderdelen ({assets}) achter die nergens anders voor nodig zijn. Verwijder ze met Ruimte vrijmaken op het tabblad Op apparaat.",
+      unread: "Unsloth kan {path} nu niet lezen. Een model daar heeft deze bestanden misschien nodig.",
+      ownFiles: "{names} staat in een van je eigen mappen. Unsloth telt het ook niet meer mee als je die map uit de modelmappen verwijdert.",
     },
     transport: {
       title: "Andere overdrachtsmodus",
