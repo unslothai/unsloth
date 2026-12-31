@@ -859,6 +859,7 @@ class _AsAutoState(threading.local):
     """Per load, for _plan_again_as_auto."""
 
     plan = None  # the _AsAutoPlan that is worked out or started now
+    floor_only = False  # no settings to compare; only check a short drafted launch
     compare = None  # open until the user's own plan was compared
     held = None  # log lines of a plan that may still be replaced
     silent = False  # a trial: nothing is started, written, fetched or said
@@ -7753,6 +7754,9 @@ class _AsAutoTry(NamedTuple):
     only_load: bool = False
     studio_slots: bool = False
     fewer_chats: bool = False
+    # Speculation mode and required context when replacing Auto's short drafted launch.
+    floor_spec: str = ""
+    floor_min: int = 0
     keep_batch: int = 0
     keep_depth: int = 0
     keep_kv_type: str = ""
@@ -7887,6 +7891,13 @@ class _AsAutoPlan(Exception):
 
     def starts(self, auto: _LaunchFacts, ctx: int, kv_type: Optional[str]) -> bool:
         """Whether the plan that won, made once more for its start, still has the user's values and costs nothing."""
+        if self.now.floor_spec:
+            return (
+                not auto.drafter
+                and auto.ctx >= self.now.floor_min
+                and auto.slots >= self.own.slots
+                and (not kv_type or auto.kv_types == (kv_type, kv_type))
+            )
         return (
             (ctx <= 0 or auto.ctx == ctx)
             and (not kv_type or auto.kv_types == (kv_type, kv_type))
@@ -8188,6 +8199,47 @@ def _trial_backend(backend):
         _AS_AUTO_PLAN.silent = False
 
 
+# Prompt cache in MiB that stays where Auto's drafted launch has as much: at the shortest context that still pays one
+# saved chat of 32K tokens with its rewind points (NemoChonk), with a longer one more.
+_DRAFT_CTX_FLOOR_SAVED_CHATS_MIB = (640, 1024)
+
+
+@functools.lru_cache(maxsize = 1)
+def _draft_ctx_floor_enabled() -> bool:
+    return _env_switch(os.environ, "UNSLOTH_AUTO_DRAFT_CTX_FLOOR", True)
+
+
+def _draft_ctx_is_auto(intent: GgufLoadIntent, env: Mapping[str, str]) -> bool:
+    # Studio resolves local sidecars into the intent even on Auto. The mode,
+    # depth and llama-server overrides tell us whether the user chose one.
+    args = intent.extra_args
+    return bool(
+        not intent.n_ctx
+        and intent.gpu_memory_mode == "auto"
+        and intent.n_parallel_from_default
+        and (_canonicalize_spec_mode(intent.speculative_type) or "auto") == "auto"
+        and intent.spec_draft_n_max is None
+        and not intent.spec_draft_cache_type
+        and not _extra_args_set_spec_type(args)
+        and not _extra_args_mtp_draft_source(args, env)[0]
+        and not _extra_args_draft_device(args)
+        and not any(_extra_args_draft_cache_types(args, env))
+        and _extra_args_n_parallel(args, env) is None
+        and not _extra_args_set_any_flag(
+            args,
+            _CTX_OVERRIDE_FLAGS
+            | _SPEC_DRAFT_LENGTH_FLAGS
+            | _DRAFT_GPU_LAYER_FLAGS
+            | _DRAFT_CPU_MOE_FLAGS
+            | _DRAFT_N_CPU_MOE_FLAGS
+            | _DRAFT_OVERRIDE_TENSOR_FLAGS,
+        )
+        and not any(env.get(k) for k in _CTX_OVERRIDE_ENVS)
+        and not any(k.startswith("LLAMA_ARG_") and ("DRAFT" in k or "SPEC" in k) for k in env)
+        and not any(a.startswith("--spec-draft-") for a in args or ())
+    )
+
+
 def _plan_again_as_auto(load: Callable):
     """A setting equal to Auto's own must not start a worse launch than Auto's.
 
@@ -8201,7 +8253,9 @@ def _plan_again_as_auto(load: Callable):
         load_cancel_event: Optional[threading.Event] = None,
     ):
         # After a stalled start every plan asks the driver again, which can take long.
-        if not _own_values_as_auto(intent) or self._cpu_fallback_reason:
+        compare_settings = _own_values_as_auto(intent)
+        draft_floor = _draft_ctx_floor_enabled() and _draft_ctx_is_auto(intent, os.environ)
+        if not (compare_settings or draft_floor) or self._cpu_fallback_reason:
             return load(self, intent, load_cancel_event = load_cancel_event)
 
         def _cancelled() -> bool:
@@ -8212,18 +8266,51 @@ def _plan_again_as_auto(load: Callable):
         def _winner(plan: _AsAutoPlan) -> Optional[_AsAutoPlan]:
             """The plan to start in place of the user's own, None to go on with that one."""
             _AS_AUTO_PLAN.compare = None
+            _AS_AUTO_PLAN.floor_only = False
+            # Price the whole launch, not just the file: slots, KV and the fitter all change.
+            # Try ngram-mod only if its verification rows also fit the context we just won.
+            plain = None
+            if draft_floor and plan.own.drafter and 0 < plan.own.ctx < _DRAFTER_TRIM_CTX_FLOOR:
+                # Under half as much again, the drafter's speed is worth more than the context.
+                least = plan.own.ctx + (plan.own.ctx + 1) // 2
+                first = _AsAutoTry(own_settings = True, floor_spec = "off", floor_min = least)
+                plan = plan.again(tries = (first, *plan.tries))
             try:
                 while plan.now is not None and not _cancelled():
                     _AS_AUTO_PLAN.plan = plan
                     try:
                         with _trial_backend(self) as twin:
                             load(twin, intent, load_cancel_event = load_cancel_event)
-                        return None
+                        return plain
                     except _AsAutoFacts as trial:
                         facts = trial.facts
                     except Exception as exc:  # noqa: BLE001 - then Auto has no launch for this model
                         logger.debug("Auto's launch for these values could not be planned: %s", exc)
-                        return None
+                        return plain
+                    if draft_floor and plan.now.floor_spec:
+                        wins = plan.starts(facts, 0, _requested_kv_type(intent.cache_type_kv))
+                        # The longer context must not take the RAM in which other chats wait.
+                        least = max(plan.now.floor_min, _DRAFTER_TRIM_CTX_FLOOR)
+                        saved = _DRAFT_CTX_FLOOR_SAVED_CHATS_MIB[
+                            plain is None and facts.ctx > least
+                        ]
+                        crowded = facts.prompt_cache_mib < min(plan.own.prompt_cache_mib, saved)
+                        if plain is not None:
+                            return plan if wins and not crowded else plain
+                        if wins and crowded and facts.ctx > least:
+                            shorter = max(facts.ctx * 3 // 4 // 256 * 256, least)
+                            now = plan.now._replace(ctx_cap = shorter)
+                            plan = plan.again(tries = (now, *plan.tries[1:]))
+                            continue
+                        wins = wins and not crowded
+                        if wins:
+                            floor = min(facts.ctx, _DRAFTER_TRIM_CTX_FLOOR)
+                            plain = plan.again(tries = (plan.now._replace(floor_min = floor),))
+                            ngram = plain.now._replace(floor_spec = "ngram")
+                            plan = plan.again(tries = (ngram,))
+                        else:
+                            plan = plan.again(tries = plan.tries[1:])
+                        continue
                     try:
                         plan.settle(
                             facts, int(intent.n_ctx or 0), _requested_kv_type(intent.cache_type_kv)
@@ -8237,6 +8324,7 @@ def _plan_again_as_auto(load: Callable):
 
         with self._serial_load_lock:
             _AS_AUTO_PLAN.compare = _winner
+            _AS_AUTO_PLAN.floor_only = not compare_settings
             _AS_AUTO_PLAN.cards = {}
             try:
                 _AS_AUTO_PLAN.threads = _former_auto_threads(intent.extra_args)
@@ -8264,6 +8352,7 @@ def _plan_again_as_auto(load: Callable):
                 _say_held_lines()
                 _AS_AUTO_PLAN.compare = _AS_AUTO_PLAN.plan = _AS_AUTO_PLAN.cards = None
                 _AS_AUTO_PLAN.threads = None
+                _AS_AUTO_PLAN.floor_only = False
 
     return wrapped
 
@@ -52936,6 +53025,7 @@ class LlamaCppBackend:
         _as_auto_try = None if _as_auto is None else _as_auto.now
         _as_auto_trial = _as_auto_try is not None
         _as_auto_open = _as_auto is None and _AS_AUTO_PLAN.compare is not None
+        _floor_only = _AS_AUTO_PLAN.floor_only
         # Only worked out: nothing is started, written or fetched.
         _as_auto_silent = _as_auto_trial and _AS_AUTO_PLAN.silent
         _as_auto_cap = _as_auto_try.ctx_cap if _as_auto_trial else 0
@@ -52973,7 +53063,8 @@ class LlamaCppBackend:
         _typed_kv = bool(_requested_kv_type(intent.cache_type_kv)) or _extra_args_set_any_flag(
             intent.extra_args, _CACHE_TYPE_K_FLAGS | _CACHE_TYPE_V_FLAGS
         )
-        speculative_type = intent.speculative_type
+        _floor_spec = _as_auto_try.floor_spec if _as_auto_trial else ""
+        speculative_type = _floor_spec or intent.speculative_type
         spec_draft_n_max = intent.spec_draft_n_max
         # Auto's trial plans without the user's draft count, but must not launch or compare another one.
         self._draft_count_set = (
@@ -53914,7 +54005,8 @@ class LlamaCppBackend:
                         },
                     )
                     # Auto's plan may still take the place of this one, and then only that one speaks.
-                    _AS_AUTO_PLAN.held = _AS_AUTO_PLAN.held or []
+                    if not _floor_only:
+                        _AS_AUTO_PLAN.held = _AS_AUTO_PLAN.held or []
             finally:
                 _load_sidecar_flags = (
                     self._dspark_sidecar_absent,
@@ -67844,7 +67936,7 @@ class LlamaCppBackend:
                     if (
                         _moe_resident_share_now is not None
                         and use_fit
-                        and (_as_auto_trial or _as_auto_open)
+                        and (_as_auto_trial or (_as_auto_open and not _floor_only))
                     ):
                         _experts_on_gpu = _moe_resident_share_now()
                     if (
@@ -68216,6 +68308,18 @@ class LlamaCppBackend:
                 # Restore the requested spec view, or the spec-mode compare never matches.
                 if _extra_args_set_spec_type(_pv_suppressed_spec_extra_args):
                     self._requested_spec_mode = None
+                elif _floor_spec:
+                    # Repeat Apply must match the Auto request and the sidecar we chose not to run.
+                    self._requested_spec_mode = "auto"
+                    kind = _as_auto.own.draft_kind.split("draft-")[-1].split(",")[0]
+                    self._spec_drafter_kind = kind
+                    self._spec_fallback_reason = "drafter_no_vram"
+                    self._spec_mtp_dropped_for_cache = True
+                    _suppressed_draft_path = {
+                        "dspark": intent.dspark_draft_path,
+                        "dflash": intent.dflash_draft_path,
+                    }.get(kind, intent.mtp_draft_path)
+                    launch_mtp_draft_path = None
                 elif _gemma_mtp_dropped_for_cache:
                     # The "off" above is Auto's choice: keep the ask, or every Auto /load relaunches.
                     self._requested_spec_mode = "auto"
@@ -72914,7 +73018,17 @@ class LlamaCppBackend:
                         _spawn_argv, _attempt_env = self._with_known_load_mode(
                             _spawn_argv, _attempt_env, server_caps
                         )
-                        if (_as_auto_trial or _as_auto_open) and not label and not _spawn_attempt:
+                        if (
+                            (_as_auto_trial or _as_auto_open)
+                            and not label
+                            and not _spawn_attempt
+                            and (
+                                not _floor_only
+                                or 0
+                                < (parse_ctx_override(_spawn_argv) or 0)
+                                < _DRAFTER_TRIM_CTX_FLOOR
+                            )
+                        ):
                             _facts = _LaunchFacts.read(
                                 *_before_drive_step(_spawn_argv, _attempt_env, _drive_step),
                                 not use_fit,
@@ -72934,7 +73048,7 @@ class LlamaCppBackend:
                                 _winner = _AS_AUTO_PLAN.compare(
                                     _AsAutoPlan(
                                         _facts,
-                                        _as_auto_tries(intent),
+                                        () if _floor_only else _as_auto_tries(intent),
                                         lacks = bool(
                                             use_fit
                                             or self._spec_fallback_reason
@@ -72963,7 +73077,15 @@ class LlamaCppBackend:
                                     if _path is not None:
                                         with contextlib.suppress(OSError):
                                             os.unlink(_path)
-                                if _as_auto_open:
+                                if _as_auto_open and _winner.now.floor_spec:
+                                    _say_held_lines(drop = True)
+                                    logger.info(
+                                        "Auto: the drafter leaves only %d tokens. Planning without "
+                                        "it for at least %d. Choose the drafter to keep it.",
+                                        _facts.ctx,
+                                        _winner.now.floor_min,
+                                    )
+                                elif _as_auto_open:
                                     _say_held_lines(drop = True)
                                     logger.info(
                                         "The values you set are what Auto plans here: using Auto's "
