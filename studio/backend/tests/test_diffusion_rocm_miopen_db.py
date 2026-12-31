@@ -359,7 +359,6 @@ def test_a_card_without_a_measured_db_gets_the_signed_conv_library_too(env, sign
 
 
 def test_the_card_the_load_picks_is_signed_too(env, signing, monkeypatch):
-    """The page warms GPU 0, on many PCs the processor's own graphics."""
     archs = {None: "gfx1036", "cuda:1": "gfx1101"}
     monkeypatch.setattr(md, "_arch", lambda device = None: archs[device])
     for device in (None, "cuda:1", "cuda:1"):

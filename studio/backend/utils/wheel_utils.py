@@ -787,7 +787,7 @@ def package_installs_offline_env() -> bool:
 
 
 def use_signed_copies(python_executable: str, wheel_url: str) -> None:
-    """Before the caller uses the package (a wheel address or its name): Smart App Control can refuse its unsigned library."""
+    """Gets signed copies of the package's libraries, as Smart App Control refuses unsigned ones; wheel_url may also be a bare package name."""
     if not smart_app_control_is_on():
         return
     client = Path(__file__).resolve().parents[3] / "unsloth" / "_windows_signed_files.py"

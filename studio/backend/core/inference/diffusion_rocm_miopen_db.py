@@ -307,14 +307,13 @@ def is_active() -> bool:
 WARM_ENV = "UNSLOTH_DIFFUSION_ROCM_MIOPEN_WARM"
 WARM_THREAD = "unsloth-miopen-warm"
 _WARM: dict = {"started": False, "thread": None}
-# The signed copy is a 75 to 115 MB download, once. A slow one must not hold up the first image.
+# Caps the warm-up's wait on the one-time signed download, so a slow one cannot hold up the first image.
 SIGN_WAIT_S = 30.0
-_SIGNING: dict = {}  # by arch: the page warms GPU 0, the load may pick another card
+_SIGNING: dict = {}
 
 
 def _sign_conv_library(device: Any = None) -> Optional[threading.Thread]:
-    """MIOpen itself loads MIOpenCKGroupedConv at the first conv, where our import hook cannot swap a refused file.
-    Without it Windows shows a notice and half-precision convs are 2.5 to 6 times slower."""
+    """MIOpen loads MIOpenCKGroupedConv at the first conv, where our import hook cannot swap a refused file; unsigned, half-precision convs run 2.5 to 6 times slower."""
     if sys.platform != "win32":
         return None
     try:
@@ -338,7 +337,7 @@ def _sign_conv_library(device: Any = None) -> Optional[threading.Thread]:
                 thread.start()
                 _SIGNING[arch] = thread
             return _SIGNING[arch]
-    except Exception:  # noqa: BLE001 - MIOpen then works without the library
+    except Exception:  # noqa: BLE001
         return None
 
 
