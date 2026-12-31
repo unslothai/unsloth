@@ -30,6 +30,7 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type RefObject,
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -112,6 +113,47 @@ export function buildArtifactSrcDoc(code: string): string {
   const resizeScript = `<script>(()=>{const post=()=>parent.postMessage({chatArtifactHeight:document.documentElement.scrollHeight},"*");new ResizeObserver(post).observe(document.documentElement);window.addEventListener("load",post);post();})();</script>`;
   return `${code}\n${resizeScript}`;
 }
+
+let lastEntryId = 0;
+
+/** Scroll anchoring made room for this note above a reader's place; the list has it off for the rows that leave. */
+function keepPlaceBelow(note: HTMLLIElement | null) {
+  const list = note?.parentElement;
+  if (note && list?.scrollTop && CSS.supports("overflow-anchor", "auto")) {
+    list.scrollTop += note.offsetHeight;
+  }
+}
+
+const ConsoleRow = memo(function ConsoleRow({
+  entry,
+  location,
+}: { entry: CanvasConsoleEntry; location: string }) {
+  const stack = canvasStack(entry);
+  return (
+    <li
+      className={cn(
+        "border-b border-border/40 px-2.5 py-2 leading-relaxed",
+        entry.level === "error" && "text-destructive",
+        entry.level === "warn" && "text-amber-600 dark:text-amber-400",
+      )}
+    >
+      <p className="whitespace-pre-wrap break-words">
+        {entry.kind === "console" && entry.level !== "log" ? (
+          <span className="mr-1.5 uppercase text-muted-foreground">
+            {entry.level}
+          </span>
+        ) : null}
+        {entry.text}
+        {location ? ` (${location})` : ""}
+      </p>
+      {stack ? (
+        <pre className="mt-2 overflow-x-auto border-l border-border pl-2.5 leading-relaxed text-muted-foreground">
+          {stack}
+        </pre>
+      ) : null}
+    </li>
+  );
+});
 
 // No allow-downloads: downloads go through Unsloth's controls outside the sandbox.
 export function ArtifactHtmlFrame({
@@ -311,7 +353,7 @@ export function ArtifactHtmlFrame({
         if (event.data.v !== loadVersion) return;
         const entry = parseCanvasReport(event.data);
         if (!entry) return;
-        queueEntry(entry);
+        queueEntry({ ...entry, id: ++lastEntryId });
         return;
       }
       if (typeof event.data?.chatArtifactHeight !== "number") return;
@@ -569,9 +611,12 @@ export function ArtifactHtmlFrame({
               </TooltipContent>
             </Tooltip>
           </div>
-          <ol className="min-h-0 flex-1 overflow-auto pb-2 font-mono">
+          <ol className="min-h-0 flex-1 overflow-auto pb-2 font-mono [overflow-anchor:none]">
             {outputForCanvas.capped ? (
-              <li className="border-b border-border/40 px-2.5 py-2 text-muted-foreground">
+              <li
+                ref={keepPlaceBelow}
+                className="border-b border-border/40 px-2.5 py-2 text-muted-foreground"
+              >
                 {t("settings.chat.artifacts.consoleCapped", {
                   count: CANVAS_CONSOLE_ENTRIES_TRACKED,
                 })}
@@ -582,31 +627,12 @@ export function ArtifactHtmlFrame({
                 {t("settings.chat.artifacts.consoleEmpty")}
               </li>
             ) : (
-              outputForCanvas.entries.map((entry, index) => (
-                <li
-                  key={index}
-                  className={cn(
-                    "border-b border-border/40 px-2.5 py-2 leading-relaxed",
-                    entry.level === "error" && "text-destructive",
-                    entry.level === "warn" &&
-                      "text-amber-600 dark:text-amber-400",
-                  )}
-                >
-                  <p className="whitespace-pre-wrap break-words">
-                    {entry.kind === "console" && entry.level !== "log" ? (
-                      <span className="mr-1.5 uppercase text-muted-foreground">
-                        {entry.level}
-                      </span>
-                    ) : null}
-                    {entry.text}
-                    {locationLabel(entry) ? ` (${locationLabel(entry)})` : ""}
-                  </p>
-                  {canvasStack(entry) ? (
-                    <pre className="mt-2 overflow-x-auto border-l border-border pl-2.5 leading-relaxed text-muted-foreground">
-                      {canvasStack(entry)}
-                    </pre>
-                  ) : null}
-                </li>
+              outputForCanvas.entries.map((entry) => (
+                <ConsoleRow
+                  key={entry.id}
+                  entry={entry}
+                  location={locationLabel(entry)}
+                />
               ))
             )}
           </ol>
