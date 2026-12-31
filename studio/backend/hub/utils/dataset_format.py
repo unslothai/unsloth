@@ -15,6 +15,7 @@ from utils.datasets.format_detection import (
     is_plain_text_dataset,
     only_empty_image_lists,
 )
+from utils.datasets.recipe_columns import recipe_mapping
 from utils.datasets.pretokenized import PRETOKENIZED_FORMAT, is_pretokenized_dataset
 
 
@@ -37,7 +38,9 @@ def check_dataset_format(
     dataset,
     is_vlm: bool = False,
     more_rows: bool = False,
+    source: Optional[str] = None,
 ) -> dict:
+    """``source`` is the path of a local dataset: a Data Recipes run names its own columns there."""
     sample = _first_row(dataset)
     columns = _column_names(dataset, sample)
     multimodal_info = detect_multimodal_dataset(dataset)
@@ -116,7 +119,9 @@ def check_dataset_format(
 
     detected = detect_dataset_format(dataset)
     if detected["format"] == "unknown":
-        heuristic_mapping = detect_custom_format_heuristic(dataset)
+        heuristic_mapping = recipe_mapping(source, dataset) or detect_custom_format_heuristic(
+            dataset
+        )
         if heuristic_mapping:
             hidden = hidden_option_columns(dataset, sample, heuristic_mapping)
             return {

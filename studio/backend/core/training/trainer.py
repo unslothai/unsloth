@@ -113,7 +113,7 @@ from utils.models.diffusion_lm import (
 from utils.models.model_identity import restore_hf_cache_repo_identity
 from utils.models.unsloth_mirror import unsloth_public_mirror
 from utils.utils import hf_env_offline
-from utils.datasets import format_and_template_dataset
+from utils.datasets import detect_dataset_format, format_and_template_dataset
 from utils.datasets.cells import cell_text, csv_as_text_kwargs
 from utils.datasets.chat_templates import (
     allow_null_thinking,
@@ -127,6 +127,7 @@ from utils.datasets.completion_masking import (
 )
 from utils.datasets.iterable import is_streaming_dataset as detect_streaming_dataset
 from utils.datasets.iterable import take_rows
+from utils.datasets.recipe_columns import recipe_mapping
 from utils.datasets.pretokenized import (
     PRETOKENIZED_FORMAT,
     has_custom_labels,
@@ -4368,6 +4369,17 @@ class UnslothTrainer:
 
             # ========== FORMAT FIRST ==========
             logger.info(f"Formatting dataset with format_type='{format_type}'...\n")
+
+            if (
+                format_type == "auto"
+                and not custom_format_mapping
+                and not self.is_vlm
+                and local_datasets
+                and len(local_datasets) == 1
+                and detect_dataset_format(dataset)["format"] == "unknown"
+            ):
+                # The page sends the same columns; this is for a run that is started through the API.
+                custom_format_mapping = recipe_mapping(local_datasets[0], dataset)
 
             dataset_info = format_and_template_dataset(
                 dataset,

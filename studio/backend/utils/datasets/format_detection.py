@@ -325,6 +325,16 @@ def hidden_option_columns(dataset, sample, mapping) -> tuple[str, ...]:
     return ()
 
 
+def _is_grade(value) -> bool:
+    """The report of a judge or a validator: {"Correctness": {"score": ..., "reasoning": ...}}."""
+    if not isinstance(value, dict) or not value:
+        return False
+    marks = {"score", "rating", "grade", "is_valid"}
+    return bool(marks & value.keys()) or all(
+        isinstance(part, dict) and marks & part.keys() for part in value.values()
+    )
+
+
 def detect_custom_format_heuristic(dataset):
     """Assistant first, then strong user words, then system (including "task"); "task" as user is last."""
     try:
@@ -340,7 +350,7 @@ def detect_custom_format_heuristic(dataset):
         and _is_question_column(rows, column)
         and _column_roles(rows, column) - {"system", "developer"}
     ]
-    all_columns = list(sample.keys())
+    all_columns = [column for column in sample if not _is_grade(sample[column])]
 
     mapping = {}
 
