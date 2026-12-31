@@ -29,7 +29,10 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
+  Component,
+  type ReactNode,
   type RefObject,
+  createRef,
   memo,
   useCallback,
   useEffect,
@@ -116,11 +119,44 @@ export function buildArtifactSrcDoc(code: string): string {
 
 let lastEntryId = 0;
 
-/** Scroll anchoring made room for this note above a reader's place; the list has it off for the rows that leave. */
-function keepPlaceBelow(note: HTMLLIElement | null) {
-  const list = note?.parentElement;
-  if (note && list?.scrollTop && CSS.supports("overflow-anchor", "auto")) {
-    list.scrollTop += note.offsetHeight;
+/** Keeps the n-th row where a reader scrolled to while rows leave above it. Native anchoring would follow the row that moves. */
+class ConsoleList extends Component<{ capped: boolean; children: ReactNode }> {
+  private list = createRef<HTMLOListElement>();
+  private anchor = { row: 0, scrollTop: 0 };
+
+  private row(index: number, capped: boolean) {
+    return this.list.current?.children[index + (capped ? 1 : 0)] as HTMLElement | undefined;
+  }
+
+  getSnapshotBeforeUpdate({ capped }: { capped: boolean }): number | null {
+    const list = this.list.current;
+    if (!list?.scrollTop || !CSS.supports("overflow-anchor", "auto")) return null;
+    if (list.scrollTop !== this.anchor.scrollTop) {
+      const top = list.offsetTop + list.scrollTop;
+      let row = 0;
+      for (let next = this.row(0, capped); next && next.offsetTop + next.offsetHeight <= top; next = this.row(row, capped)) row++;
+      this.anchor.row = row;
+    }
+    const before = this.row(this.anchor.row, capped)?.offsetTop ?? null;
+    if (before !== null) list.style.overflowAnchor = "none";
+    return before;
+  }
+
+  componentDidUpdate(_: unknown, __: unknown, before: number | null) {
+    const list = this.list.current;
+    if (!list || before === null) return;
+    const moved = (this.row(this.anchor.row, this.props.capped)?.offsetTop ?? before) - before;
+    if (moved) list.scrollTop += moved;
+    this.anchor.scrollTop = list.scrollTop;
+    list.style.overflowAnchor = "";
+  }
+
+  render() {
+    return (
+      <ol ref={this.list} className="min-h-0 flex-1 overflow-auto pb-2 font-mono">
+        {this.props.children}
+      </ol>
+    );
   }
 }
 
@@ -611,12 +647,9 @@ export function ArtifactHtmlFrame({
               </TooltipContent>
             </Tooltip>
           </div>
-          <ol className="min-h-0 flex-1 overflow-auto pb-2 font-mono [overflow-anchor:none]">
+          <ConsoleList capped={outputForCanvas.capped}>
             {outputForCanvas.capped ? (
-              <li
-                ref={keepPlaceBelow}
-                className="border-b border-border/40 px-2.5 py-2 text-muted-foreground"
-              >
+              <li className="border-b border-border/40 px-2.5 py-2 text-muted-foreground">
                 {t("settings.chat.artifacts.consoleCapped", {
                   count: CANVAS_CONSOLE_ENTRIES_TRACKED,
                 })}
@@ -635,7 +668,7 @@ export function ArtifactHtmlFrame({
                 />
               ))
             )}
-          </ol>
+          </ConsoleList>
         </section>
       ) : null}
     </div>
