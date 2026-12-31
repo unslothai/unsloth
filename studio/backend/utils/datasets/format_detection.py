@@ -4,7 +4,13 @@
 import re
 from itertools import islice
 
-from .cells import typed_csv_columns, wrapped_messages
+from .cells import (
+    letter_names_option,
+    letter_needs_options,
+    reading_columns,
+    typed_csv_columns,
+    wrapped_messages,
+)
 
 
 def _keyword_in_column(keyword: str, col_name: str) -> bool:
@@ -98,6 +104,29 @@ def _inspect_conversation_column(
     return None
 
 
+# Turns that never hold an answer; an unknown role may be one.
+_ASKING_ROLES = frozenset({"user", "human", "input", "system", "developer"})
+
+
+def _column_roles(rows, column_name) -> set[str]:
+    """Roles over all rows; empty if a row holds something other than a chat."""
+    roles = set()
+    for row in rows:
+        turns = wrapped_messages(row.get(column_name)) if isinstance(row, dict) else None
+        if turns is None:
+            continue
+        if not isinstance(turns, list) or not all(isinstance(turn, dict) for turn in turns):
+            return set()
+        roles.update(str(turn.get("role") or turn.get("from")).strip().lower() for turn in turns)
+    return roles
+
+
+def _is_question_column(rows, column_name) -> bool:
+    """Chats without an answer: the question side of a row, not a chat to train on."""
+    roles = _column_roles(rows, column_name)
+    return bool(roles) and roles <= _ASKING_ROLES
+
+
 def _has_message_prompt_completion(
     rows: list[dict],
     column_names: list[str],
@@ -129,12 +158,16 @@ def _detect_conversation_column(
         return None
 
     unknown_exact = None
+    questions = []
     for column_name in CONVERSATION_COLUMNS:
         if column_name not in column_name_set:
             continue
         inspected = _inspect_conversation_column(rows, column_name, unwrap)
         if inspected and inspected["format"] in {"sharegpt", "chatml"}:
-            return inspected
+            if not _is_question_column(rows, column_name):
+                return inspected
+            questions.append(inspected)
+            continue
         if inspected and unknown_exact is None:
             unknown_exact = inspected
 
@@ -144,7 +177,8 @@ def _detect_conversation_column(
             continue
         inspected = _inspect_conversation_column(rows, column_name, unwrap)
         if inspected and inspected["format"] in {"sharegpt", "chatml"}:
-            structural_candidates.append(inspected)
+            asks = _is_question_column(rows, column_name)
+            (questions if asks else structural_candidates).append(inspected)
 
     trace_candidates = [
         candidate
@@ -155,8 +189,17 @@ def _detect_conversation_column(
         return trace_candidates[0]
     if len(trace_candidates) > 1:
         return unknown_exact
-    if len(structural_candidates) == 1:
+    if not questions and len(structural_candidates) == 1:
         return structural_candidates[0]
+    if questions:
+        exact = [q for q in questions if q["chat_column"] in CONVERSATION_COLUMNS]
+        found = exact[:1] or (questions if not structural_candidates else [])
+        if len(structural_candidates) == 1:
+            # A reply without its question is the other half of the row, not the chat.
+            if _column_roles(rows, structural_candidates[0]["chat_column"]) & _ASKING_ROLES:
+                found = structural_candidates
+        if len(found) == 1:
+            return {**found[0], "columns_first": True}
     if unknown_exact is not None:
         return unknown_exact
     return None
@@ -218,6 +261,10 @@ def detect_dataset_format(dataset):
         if wrapped and wrapped["format"] != "unknown":
             conversation = wrapped
     if conversation:
+        # Every label of a chat without an answer is masked, so another column with the answer goes first.
+        if conversation.pop("columns_first", False) and detect_custom_format_heuristic(dataset):
+            conversation = None
+    if conversation:
         return conversation
 
     return {
@@ -228,12 +275,71 @@ def detect_dataset_format(dataset):
     }
 
 
+_OPTION_COLUMN = re.compile(
+    r"(?i)(?:(choice|option|opt|op|alternative|candidate|ending|answer|ans|solution|sol)s?[ _-]?(\d|[a-z])|([a-z]))"
+)
+_OPTION_ANSWERS = ("label", "answer", "target", "correct", "correct_answer", "answerkey", "gold")
+
+
+def option_columns(columns) -> tuple[str, ...]:
+    groups = {}
+    for column in columns:
+        if match := _OPTION_COLUMN.fullmatch(column):
+            stem, end, letter = match.groups()
+            mark = end or letter
+            index = int(mark) if mark.isdecimal() else ord(mark.lower()) - ord("a")
+            groups.setdefault(((stem or "").lower(), mark.isdecimal()), []).append((index, column))
+    found = []
+    for (_, numbered), group in groups.items():
+        indices = sorted(index for index, _ in group)
+        start = indices[0]
+        if (
+            len(group) > 1
+            and start <= numbered
+            and indices == list(range(start, start + len(group)))
+        ):
+            found.append(tuple(column for _, column in sorted(group)))
+    return found[0] if len(found) == 1 else ()
+
+
+def _answer_names_option(rows, options) -> bool:
+    from core.training.grpo import mostly_solved
+    for column, value in rows[0].items():
+        if column.lower() in _OPTION_ANSWERS and column not in options:
+            known = [row for row in rows if row[column] not in (None, "")]
+            if mostly_solved(([row[o] for o in options], row[column]) for row in known):
+                return False
+            name = str(value).strip().upper()
+            if name.isdecimal():
+                return int(name) <= len(options)
+            return len(name) == 1 and 0 <= ord(name) - ord("A") < len(options)
+    return False
+
+
+def hidden_option_columns(dataset, sample, mapping) -> tuple[str, ...]:
+    options = option_columns(sample)
+    if options and not set(options) <= set(mapping):
+        rows = _sample_dataset_rows(dataset, limit = _PLAIN_TEXT_SAMPLE_ROWS)
+        if _answer_names_option(rows or [sample], options):
+            return options
+    return ()
+
+
 def detect_custom_format_heuristic(dataset):
     """Assistant first, then strong user words, then system (including "task"); "task" as user is last."""
     try:
         sample = next(iter(dataset))
     except StopIteration:
         return None
+    rows = _sample_dataset_rows(dataset)
+    message_pair = bool(rows) and _has_message_prompt_completion(rows, list(sample), unwrap = True)
+    question_chats = [
+        column
+        for column in sample
+        if not message_pair
+        and _is_question_column(rows, column)
+        and _column_roles(rows, column) - {"system", "developer"}
+    ]
     all_columns = list(sample.keys())
 
     mapping = {}
@@ -468,7 +574,11 @@ def detect_custom_format_heuristic(dataset):
         and not has_keyword(col, assistant_words)
     ]
 
-    assistant_potential = [col for col in content_columns if has_keyword(col, assistant_words)]
+    assistant_potential = [
+        col
+        for col in content_columns
+        if col not in question_chats and has_keyword(col, assistant_words)
+    ]
     user_potential = [
         col
         for col in content_columns
@@ -488,6 +598,23 @@ def detect_custom_format_heuristic(dataset):
         assistant_col = None
 
     user_candidates = []
+    named_chats = [col for col in question_chats if col in user_potential]
+    if question_chats and not (named_chats and _column_roles(rows, assistant_col)):
+        # A text question goes before its chat; a passage beside the chat is only context.
+        texts = [
+            col
+            for col in user_potential
+            if col.lower() in user_words_high_priority
+            and isinstance(sample[col], str)
+            and not is_context_column(col)
+        ]
+        user_potential = texts or (named_chats or question_chats)[:1]
+        if not texts:
+            user_candidates.append((user_potential[0], 0))
+        content_columns = [
+            col for col in content_columns if col not in question_chats or col in user_potential
+        ]
+
     for col in user_potential:
         if col == assistant_col:
             continue
@@ -583,7 +710,7 @@ def detect_custom_format_heuristic(dataset):
                 mapping[col] = "system"
                 break
 
-    if has_message_prompt_completion(dataset):
+    if message_pair:
         mapping = {
             col: role
             for col, role in mapping.items()
@@ -594,22 +721,20 @@ def detect_custom_format_heuristic(dataset):
 
     # A letter answer means nothing without its options, so they join the question's user turn.
     if mapping.get("question") == "user" and mapping.get("answer") == "assistant":
-        passages = [c for c in ("article", "passage", "context") if isinstance(sample.get(c), str)]
+        names = reading_columns(sample)
+        needs_options = letter_needs_options if "paragraph" in names else letter_names_option
+        passages = [c for c in names if isinstance(sample.get(c), str)]
         choices = [c for c in ("options", "choices") if isinstance(sample.get(c), list)]
         if len(passages) == len(choices) == 1 and system_col in (passages[0], choices[0]):
-            options, answer = sample[choices[0]], sample["answer"]
-            if (
-                isinstance(sample["question"], str)
-                and isinstance(answer, str)
-                and 2 <= len(options) <= 26
-                and all(isinstance(s, str) and s.strip() for s in options)
-                and len(answer.strip()) == 1
-                and answer.strip() in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[: len(options)]
-            ):
+            if needs_options(sample["question"], sample[choices[0]], sample["answer"]):
                 mapping[passages[0]] = "system"
                 mapping[choices[0]] = "user"
 
-    if has_user and has_assistant:
+    if (
+        has_user
+        and has_assistant
+        and not set(hidden_option_columns(dataset, sample, mapping)) & set(mapping)
+    ):
         return mapping
 
     return None
@@ -1197,13 +1322,61 @@ def _image_column(row, columns):
     return columns[0]
 
 
-def _find_image_chat(dataset):
+def only_empty_image_lists(rows) -> bool:
+    cells = [row.get("images") for row in rows]
+    return any(isinstance(cell, list) for cell in cells) and all(
+        (cell is None or isinstance(cell, list) and not cell)
+        and is_image_chat(row.get("messages"), "images", "messages")
+        for cell, row in zip(cells, rows)
+    )
+
+
+def rows_with_images(dataset, start):
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    # A stream or a transform has no table to look into.
+    if (
+        not hasattr(dataset, "select_columns")
+        or not hasattr(dataset, "__len__")
+        or dataset.format["type"] == "custom"
+    ):
+        return
+    size = 1000
+    view = dataset.select_columns(["images"]).with_format("arrow")
+    for index in range(start, len(dataset), size):
+        cells = view[index : index + size].column("images")
+        if isinstance(cells.type, pa.BaseExtensionType):
+            # Lists of mixed kinds are stored as JSON text.
+            texts = pc.fill_null(pa.chunked_array([c.storage for c in cells.chunks]), "null")
+            found = pc.invert(pc.is_in(texts, pa.array(["[]", "null", '""'], texts.type)))
+        else:
+            found = pc.fill_null(pc.list_value_length(cells), 0)
+        for offset in pc.indices_nonzero(found).to_pylist():
+            yield dataset[index + offset]
+
+
+def _picture_row_after_text_chats(dataset):
+    first = []
+    for row in islice(dataset, 32):
+        if "images" not in row:
+            return None
+        cell = row["images"]
+        if cell is not None and not (isinstance(cell, list) and not cell):
+            return row if only_empty_image_lists(first) else None
+        first.append(row)
+    return (
+        next(rows_with_images(dataset, len(first)), None) if only_empty_image_lists(first) else None
+    )
+
+
+def _find_image_chat(rows):
     def _is_picture(value, named):
         if named and isinstance(value, str) and value.startswith(("http://", "https://")):
             return True
         return _is_image_value(value) and (named or not isinstance(value, dict))
 
-    for row in islice(dataset, 32):
+    for row in rows:
         if not any(col in row for col in CONVERSATION_COLUMNS):
             return None
         chat_col = next(
@@ -1247,6 +1420,10 @@ def detect_vlm_dataset_structure(dataset):
     video_structure = detect_video_structure(video_sample(dataset, sample))
     if video_structure is not None:
         return video_structure
+
+    picture_row = _picture_row_after_text_chats(dataset)
+    if picture_row is not None:
+        sample = picture_row
 
     column_names = set(sample.keys())
     is_text = text_cell_check(dataset)
@@ -1326,7 +1503,10 @@ def detect_vlm_dataset_structure(dataset):
                 "messages_column": chat_col,
             }
 
-    image_chat = _find_image_chat(dataset)
+    image_chat = _find_image_chat(islice(dataset, 32))
+    if not image_chat and picture_row is not None:
+        # Conversion reports the pictures it cannot read.
+        image_chat = ("images", "messages")
     if image_chat:
         return {
             "format": "sharegpt_with_images",
@@ -1514,6 +1694,16 @@ def detect_vlm_dataset_structure(dataset):
         if candidates:
             candidates.sort(key = lambda x: x[1], reverse = True)
             return candidates[0][0]
+
+        # `multiple_choice_answer` of VQAv2: a keyword match stops at an underscore.
+        for col, value in sample.items():
+            if (
+                col.lower().endswith("_answer")
+                and isinstance(value, str)
+                and value
+                and is_text(col, value)
+            ):
+                return col
 
         return None
 

@@ -367,9 +367,11 @@ def _ignore_forged_markers(train_fn, processor, inner, get_probe):
                     fixed = fixed.tolist() if hasattr(fixed, "tolist") else list(fixed)
                     # The masker already dropped rows it left empty; one emptied here would give a NaN loss.
                     if any(label != -100 for label in fixed[1:]):
-                        labels = [
-                            t if label != -100 else -100 for t, label in zip(input_ids, fixed)
-                        ]
+                        # Only the forged ids were swapped: a label may differ from its input (gpt-oss <|return|>).
+                        for i in forged:
+                            if fixed[i] != -100:
+                                fixed[i] = input_ids[i]
+                        labels = fixed
                 all_labels.append(labels)
             return {"labels": all_labels}
 

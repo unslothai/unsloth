@@ -227,6 +227,21 @@ def test_two_waiting_requests_render_on_both_cards_at_once(monkeypatch, tmp_path
     assert [c["dispatched"] for c in status["cards"]] == [1, 1]
 
 
+def test_two_servers_on_equal_cards_never_share_one_card(monkeypatch, tmp_path):
+    b, rig = _auto_load(monkeypatch, tmp_path, cards = {0: (T4[0] - 210, T4[1]), 1: T4})
+    first = _start(b, "a")
+    rig.wait(lambda: len(rig.entered) == 1)
+    second = _start(b, "b")
+    rig.wait(lambda: len(rig.entered) == 2)
+    primary, replica = rig.servers
+    assert [s.env["CUDA_VISIBLE_DEVICES"] for s in (primary, replica)] == ["0", "1"]
+    assert primary.started["offload"] == replica.started["offload"] == []
+    assert b._state.physical_gpu_id == 0 and b._state.placed_ordinal == 0
+    rig.gate.release(2)
+    first.join(5), second.join(5)
+    assert first.error is None and second.error is None
+
+
 def test_waiting_requests_start_in_arrival_order(monkeypatch, tmp_path):
     b, rig = _auto_load(monkeypatch, tmp_path)
     calls = [_start(b, "r0")]
@@ -268,7 +283,8 @@ def test_a_single_request_keeps_main_path_and_argv(monkeypatch, tmp_path):
         return {k: v for k, v in server.started.items() if k != "files"}
 
     assert _argv(rig.servers[0]) == _argv(ref_rig.servers[0])
-    assert rig.servers[0].env == ref_rig.servers[0].env
+    assert (ref_rig.servers[0].env or {}).get("CUDA_VISIBLE_DEVICES") is None
+    assert rig.servers[0].env == {**(ref_rig.servers[0].env or {}), "CUDA_VISIBLE_DEVICES": "0"}
     assert rig.servers[0].payloads == ref_rig.servers[0].payloads
     replicas = b.status()["replicas"]
     assert replicas["servers"] == 1 and replicas["cards"][1]["status"] == "planned"
@@ -533,6 +549,37 @@ def test_the_status_route_model_carries_the_replicas_block(monkeypatch, tmp_path
     from models.inference import DiffusionStatusResponse
     b, _rig = _auto_load(monkeypatch, tmp_path)
     assert DiffusionStatusResponse(**b.status()).replicas["cards"][1]["card"] == "cuda:1"
+
+
+def test_a_new_load_is_worth_it_once_a_lost_second_server_could_start(monkeypatch, tmp_path):
+    room = [100_000]
+    b, rig = _auto_load(monkeypatch, tmp_path, host_room = lambda: room[0])
+    pool = b._replicas
+    assert pool.lost_a_server() is False
+    room[0] = 1_000
+    _two_renders_on_one_card(b, rig)
+    assert b.status()["replicas"]["cards"][1]["status"] == "refused"
+    assert pool.lost_a_server() is False
+    room[0] = 100_000
+    assert pool.lost_a_server() is True
+    pool.lanes[0].status = "ready"
+    pool.lanes[0].server = types.SimpleNamespace(is_alive = lambda: True)
+    assert pool.lost_a_server() is False
+    pool.lanes[0].server = types.SimpleNamespace(is_alive = lambda: False)
+    assert pool.lost_a_server() is True
+    pool.lanes[0].server = None
+    b.unload()
+    assert pool.lost_a_server() is False
+
+
+def _two_renders_on_one_card(b, rig):
+    first = _start(b, "a")
+    rig.wait(lambda: len(rig.entered) == 1)
+    second = _start(b, "b")
+    rig.wait(lambda: b.status()["replicas"]["cards"][1]["status"] != "spawning")
+    rig.gate.release(2)
+    first.join(5), second.join(5)
+    assert first.error is None and second.error is None
 
 
 def _two_renders(b, rig):

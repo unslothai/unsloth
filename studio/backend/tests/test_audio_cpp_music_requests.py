@@ -277,14 +277,14 @@ def test_status_reports_the_music_studio_rules():
         "description": "required",
         "instrumental": "toggle",
         "section_case": "lower",
-        "duration": {"min": 5.0, "max": 240.0, "default": 30.0, "approximate": False},
+        "duration": {"min": 5.0, "max": 600.0, "default": 30.0, "approximate": False},
         "variations": None,
     }
     assert edit == {
         "id": "edit",
         "actions": ["repaint", "extend", "cover"],
         "max_ranges": 1,
-        "max_source_s": 240.0,
+        "max_source_s": 600.0,
     }
     # Upstream ACE-Step 1.5 offers "complete" and 1-200 steps on base only; turbo keeps 1-8.
     base = _ace_base()
@@ -307,8 +307,8 @@ def test_status_reports_the_music_studio_rules():
     assert stable["modes"][1]["duration"]["default"] == 8.0
     assert stable["modes"][2]["actions"] == ["inpaint", "restyle"]
     assert stable["modes"][2]["max_ranges"] == 8
-    assert stable["modes"][0]["duration"]["max"] == 240.0
-    assert stable["modes"][2]["max_source_s"] == 240.0
+    assert stable["modes"][0]["duration"]["max"] == 380.0
+    assert stable["modes"][2]["max_source_s"] == 380.0
     small = cm.music_rules(_model("stable_audio", "Stable-Audio-3-Small-Music-GGUF", strict = False))
     assert small["modes"][0]["duration"]["max"] == 120.0
     assert small["modes"][1]["max_source_s"] == 120.0
@@ -318,8 +318,10 @@ def test_status_reports_the_music_studio_rules():
         "loaded": 4,
     }
     minimax = cm.music_rules(_model("minimax_music3"))["modes"][0]
+    assert minimax["duration"]["max"] == 360.0
     assert minimax["duration"]["approximate"] and minimax["lyrics"] == "required"
     yue = cm.music_rules(_model("yue2"))["modes"][0]
+    assert yue["duration"]["self_ending_s"] == 360.0
     assert (yue["section_case"], yue["instrumental"]) == ("title", "toggle")
     assert cm.music_rules(_model("heartmula"))["modes"][0]["instrumental"] == "never"
     speech = replace(_model("ace_step"), task = "tts", music = None)
@@ -430,6 +432,24 @@ def test_durations_clamp_to_the_mode():
     b = _backend(_model("stable_audio", strict = False))
     _run(b, text = "house", duration_s = 500)
     assert _request(b)["duration_seconds"] == 120.0
+    for name, family, longest in (
+        ("Stable-Audio-3-Medium-GGUF", "stable_audio", 380.0),
+        ("ACE-Step1.5-GGUF", "ace_step", 600.0),
+    ):
+        b = _backend(_model(family, name, strict = False))
+        _run(b, text = "house", duration_s = 100_000)
+        assert _request(b)["duration_seconds"] == longest
+
+
+def test_any_length_may_be_asked_for():
+    from pydantic import ValidationError
+    from models.inference import AudioRunRequest
+
+    asked = {"workflow": "music", "mode": "song", "text": "house"}
+    assert AudioRunRequest(**asked, duration_s = 100_000).duration_s == 100_000
+    for wrong in (0, float("inf"), float("nan")):
+        with pytest.raises(ValidationError):
+            AudioRunRequest(**asked, duration_s = wrong)
 
 
 def test_stable_audio_batches_variations_as_a_string(starts, tmp_path):

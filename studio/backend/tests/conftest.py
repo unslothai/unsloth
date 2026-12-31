@@ -28,8 +28,10 @@ import functools
 import itertools
 import os
 import shutil
+import socketserver
 import sys
 import tempfile
+import threading
 import types
 from pathlib import Path
 
@@ -99,6 +101,9 @@ from mkl_first_call import install as _settle_mkl_vector_math  # noqa: E402
 
 _settle_mkl_vector_math()
 
+# serve_forever polls for shutdown every 0.5 s by default; tests stopping one waited that long.
+socketserver.BaseServer.serve_forever.__defaults__ = (0.02,)
+
 if os.environ.get("UNSLOTH_BACKEND_READS"):
     pytest_plugins = ("backend_reads",)
 
@@ -108,12 +113,17 @@ os.environ.setdefault("UNSLOTH_ALLOW_CPU", "1")
 os.environ.setdefault("UNSLOTH_IS_PRESENT", "1")
 # Load-time check would disable Triton on fake CUDA cards.
 os.environ.setdefault("UNSLOTH_TRITON_GUARD", "0")
+# `import unsloth` under a faked GPU would leak its bitsandbytes stand-in into later PEFT tests.
+if sys.platform != "win32":
+    os.environ.setdefault("UNSLOTH_BNB_SHIM", "0")
 # Avoid real pip installs for attention backends.
 os.environ.setdefault("UNSLOTH_DIFFUSION_ATTENTION_INSTALL", "0")
 os.environ.setdefault("UNSLOTH_STUDIO_DISABLE_DEVICE_PROBE", "1")
 os.environ.setdefault("UNSLOTH_NVIDIA_LIBRARY_PROBE", "0")
 os.environ.setdefault("UNSLOTH_VULKAN_DEVICE_PROBE", "0")
 os.environ.setdefault("UNSLOTH_SETTLE_DELAY_S", "0")
+# Placement tests plan for made-up cards; a Windows test machine has its own page file.
+os.environ.setdefault("UNSLOTH_DIFFUSION_WINDOWS_COMMIT_BLOCKS", "0")
 
 
 @pytest.fixture(scope = "session")
@@ -131,6 +141,23 @@ def _skills_home_root(tmp_path_factory):
 
 
 _skills_home_counter = itertools.count()
+
+
+@pytest.fixture(params = [True])
+def readable_pagemap(request):
+    """tools.py clears PR_SET_DUMPABLE process-wide, which makes /proc/self/pagemap unreadable."""
+    if not sys.platform.startswith("linux"):
+        yield request.param
+        return
+    import ctypes
+
+    prctl = ctypes.CDLL(None, use_errno = True).prctl
+    before = prctl(3, 0, 0, 0, 0)  # PR_GET_DUMPABLE
+    prctl(4, int(request.param), 0, 0, 0)  # PR_SET_DUMPABLE
+    try:
+        yield request.param
+    finally:
+        prctl(4, before, 0, 0, 0)
 
 
 @pytest.fixture
@@ -214,6 +241,11 @@ def _unsloth_zoo_installed() -> bool:
     return True
 
 
+def pytest_make_parametrize_id(val, argname):
+    """pytest puts the test id into PYTEST_CURRENT_TEST, where Windows allows 32,767 characters."""
+    return argname if isinstance(val, (str, bytes)) and len(val) > 1000 else None
+
+
 @pytest.hookimpl(wrapper = True)
 def pytest_make_collect_report(collector):
     report = yield
@@ -239,12 +271,33 @@ def _muon_stand_in_without_unsloth():
         yield
 
 
-if "torch" not in sys.modules and _ilu.find_spec("torch") is None:
+_TORCH_MISSING = "torch" not in sys.modules and _ilu.find_spec("torch") is None
+
+if _TORCH_MISSING:
 
     @pytest.fixture(autouse = True)
     def _torch_counts_as_installed(monkeypatch):
         from core.inference import torch_free
         monkeypatch.setattr(torch_free, "_torch_spec", object)
+
+
+@pytest.fixture
+def torch_stand_in_where_missing(monkeypatch):
+    """The embedding model loader stops without torch (#28091); its tests replace what would use it."""
+    if _TORCH_MISSING:
+        monkeypatch.setitem(sys.modules, "torch", types.ModuleType("torch"))
+
+
+@pytest.fixture(autouse = True)
+def _a_worker_run_in_a_test_keeps_its_backend_choice_there():
+    # Studio's workers choose the CPU backend for their whole process; a test that runs one shares its own.
+    before = {name: os.environ.get(name) for name in ("UNSLOTH_FORCE_CPU", "UNSLOTH_ALLOW_CPU")}
+    yield
+    for name, value in before.items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
 
 
 @pytest.fixture(autouse = True)
@@ -255,12 +308,28 @@ def _no_real_windows_commit_reading(monkeypatch):
 
 
 @pytest.fixture(autouse = True)
+def _windows_gpu_listing(monkeypatch, _no_real_cuda_device_query):
+    module = sys.modules.get("utils.hardware.nvidia")
+    if module is not None:
+        monkeypatch.setattr(
+            module, "_windows_has_no_nvidia_pci_device", lambda: False, raising = False
+        )
+
+
+@pytest.fixture(autouse = True)
 def _no_real_data_recipes_install(monkeypatch):
     try:
         from core.data_recipe import packages
     except ImportError:
         return
     monkeypatch.setattr(packages, "_ready", True)
+
+
+@pytest.fixture(autouse = True)
+def _no_model_list_left_by_another_test():
+    module = sys.modules.get("routes.inference")
+    if module is not None and hasattr(module, "_CATALOG_CACHE"):
+        module._CATALOG_CACHE.pop("listed", None)
 
 
 @pytest.fixture(autouse = True)
@@ -663,12 +732,23 @@ def _forget_queued_media_requests():
     _forget()
 
 
+def _loaded_modules(*parts):
+    names = "\n" + "\n".join(sys.modules) + "\n"
+    found = []
+    for part in parts:
+        at = names.find(part)
+        while at >= 0:
+            end = names.index("\n", at + 1)
+            found.append(sys.modules.get(names[names.rfind("\n", 0, at + 1) + 1 : end]))
+            at = names.find(part, end)
+    return found
+
+
 @pytest.fixture(autouse = True)
 def _forget_load_budget_snapshots():
     def _forget():
-        for name, module in list(sys.modules.items()):
-            if name.endswith("core.inference.diffusion_memory"):
-                getattr(module, "_LOAD_BUDGET_FRACTIONS", {}).clear()
+        for module in _loaded_modules("core.inference.diffusion_memory\n"):
+            getattr(module, "_LOAD_BUDGET_FRACTIONS", {}).clear()
 
     _forget()
     yield
@@ -678,12 +758,11 @@ def _forget_load_budget_snapshots():
 @pytest.fixture(autouse = True)
 def _forget_wsl2_pin_switches():
     def _forget():
-        for name, module in list(sys.modules.items()):
-            if name.endswith("core.inference.diffusion_memory"):
-                for switch in ("_WSL2_PIN_REFUSED", "_WSL2_VIDEO_LOAD"):
-                    event = getattr(module, switch, None)
-                    if event is not None:
-                        event.clear()
+        for module in _loaded_modules("core.inference.diffusion_memory\n"):
+            for switch in ("_WSL2_PIN_REFUSED", "_WSL2_VIDEO_LOAD"):
+                event = getattr(module, switch, None)
+                if event is not None:
+                    event.clear()
 
     _forget()
     yield
@@ -814,6 +893,10 @@ def _reset_gpu_query_cache():
         if amd is not None and hasattr(amd, "_hip_id_map_lock"):
             with amd._hip_id_map_lock:
                 amd._hip_id_map_cache = None
+        # An /api/system call on a host without a GPU leaves "no GPU" here; memory estimates read it.
+        main = sys.modules.get("main")
+        if getattr(main, "_system_gpu_cache", None) is not None:
+            main._system_gpu_cache = None
         llama = sys.modules.get("core.inference.llama_cpp")
         backend = getattr(llama, "LlamaCppBackend", None)
         if backend is not None and "_NVML_ROWS" in vars(backend):
@@ -838,6 +921,15 @@ def _restore_fp32_matmul_precision():
 
 
 @pytest.fixture(autouse = True)
+def _one_torch_thread_count():
+    yield
+    # A CPU render's count reaches later threads but not this one, and AMD CPUs then round differently.
+    torch = sys.modules.get("torch")
+    if hasattr(torch, "get_num_threads") and hasattr(torch, "set_num_threads"):
+        torch.set_num_threads(torch.get_num_threads())
+
+
+@pytest.fixture(autouse = True)
 def _reset_media_import_window(monkeypatch):
     warm = sys.modules.get("utils.torch_warmup")
     if warm is not None and hasattr(warm, "_media_import_claimed"):
@@ -850,8 +942,8 @@ def _isolate_studio_home(_studio_home_root, monkeypatch):
     home = _studio_home_root / f"home-{next(_studio_home_counter)}"
     home.mkdir()
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(home))
-    for name, module in tuple(sys.modules.items()):
-        if name.startswith(("storage.", "hub.storage.")) and hasattr(module, "_schema_ready"):
+    for module in _loaded_modules("\nstorage.", "\nhub.storage."):
+        if hasattr(module, "_schema_ready"):
             monkeypatch.setattr(module, "_schema_ready", set())
 
 
@@ -870,6 +962,47 @@ def _no_sandbox_mover_outlives_its_test(monkeypatch):
     _drain_sandbox_movers()
     yield
     _drain_sandbox_movers()
+
+
+_REAL_WAITS = tuple((cls, cls.wait) for cls in (threading.Condition, threading.Event))
+
+
+@pytest.fixture(autouse = True)
+def _no_token_count_outlives_its_test(monkeypatch):
+    yield
+    ledger = getattr(sys.modules.get("core.inference.usage_cap"), "_ledger", None)
+    if ledger is None or not ledger._threads:
+        return
+    with pytest.MonkeyPatch.context() as real:
+        # Some tests make every wait raise, and their patches are still in place here.
+        for cls, wait in _REAL_WAITS:
+            real.setattr(cls, "wait", wait)
+        # Twice: a call cancelled while it opens books its refund from the ledger thread.
+        for _ in range(2):
+            ledger.submit(lambda: None).result(timeout = 30)
+
+
+@pytest.fixture(autouse = True)
+def _no_encoder_kernel_check_outlives_its_test(monkeypatch):
+    """Its thread looks the check up when it starts, so a late one calls the stand-in of the next test."""
+    yield
+    if "core.inference.diffusion_te_fused" in sys.modules:
+        from .thread_drain import join_when_started
+        for thread in threading.enumerate():
+            if thread.name == "unsloth-te-kernels" and not join_when_started(thread, timeout = 60):
+                raise RuntimeError("a text encoder kernel check did not finish within 60s")
+
+
+@pytest.fixture(autouse = True)
+def _no_idle_gc_outlives_its_test():
+    """A media load collects garbage a moment later, which would stop a later test for a second."""
+    yield
+    settle = sys.modules.get("core.inference.diffusion_gc_settle")
+    if settle is not None and settle._STATE[0]:
+        with settle._LOCK:
+            settle._STATE[0] = False
+            if settle._HOLD[0] == 0:
+                settle._give_threshold_back_locked()
 
 
 @pytest.fixture(autouse = True)
@@ -1056,10 +1189,25 @@ def _isolate_auth_wal_keeper():
         auth_storage.close_auth_readers()
 
 
+@pytest.fixture(scope = "session")
+def _audio_home_root(tmp_path_factory):
+    return tmp_path_factory.mktemp("audio_homes")
+
+
+_audio_home_counter = itertools.count()
+
+
 @pytest.fixture(autouse = True)
-def _isolate_audio_gallery(monkeypatch, tmp_path):
+def _isolate_audio_gallery(monkeypatch, request, _audio_home_root):
     from core.inference import audio_gallery
-    monkeypatch.setattr(audio_gallery, "studio_root", lambda: tmp_path)
+
+    if "tmp_path" in request.fixturenames:
+        home = request.getfixturevalue("tmp_path")
+    else:
+        # Not tmp_path: pytest lists all earlier ones for each new one.
+        home = _audio_home_root / f"h{next(_audio_home_counter)}"
+        home.mkdir()
+    monkeypatch.setattr(audio_gallery, "studio_root", lambda: home)
     yield
 
 
@@ -1537,6 +1685,16 @@ def linkable_tmp_path(linkable_temp_base):
 
 
 @pytest.fixture
+def folder_studio_allows(tmp_path, request):
+    """tmp_path, unless Studio refuses it as a model folder: on macOS it is under /private/var."""
+    from storage import studio_db
+
+    if studio_db.is_denied_system_path(os.path.realpath(tmp_path)):
+        return request.getfixturevalue("linkable_tmp_path")
+    return tmp_path
+
+
+@pytest.fixture
 def rag_home(tmp_path, monkeypatch, linkable_temp_base):
     from hub.storage.scan_folders import is_denied_system_path
     from storage import rag_db
@@ -1576,6 +1734,7 @@ def stub_embeddings(monkeypatch):
 
     from core.rag import config, embeddings
 
+    monkeypatch.setattr(embeddings, "backend_is_loaded", lambda model_name = None: True)
     monkeypatch.setattr(config, "EMBED_BACKEND", "sentence-transformers")
     dim = 32
 
@@ -1805,13 +1964,27 @@ def _nvfp4_diffusion_enabled_for_nvfp4_tests(request, monkeypatch):
     yield
 
 
+_installers_among = ({}, [])
+
+
+def _loaded_installers():
+    global _installers_among
+    loaded = {id(module): module for module in list(sys.modules.values())}
+    before, installers = _installers_among
+    installers = [module for module in installers if id(module) in loaded]
+    for key in loaded.keys() - before.keys():
+        # __dict__: hasattr would trip a lazy __getattr__.
+        if "_rocm_torch_preferred" in (getattr(loaded[key], "__dict__", None) or {}):
+            installers.append(loaded[key])
+    _installers_among = loaded, installers
+    return installers
+
+
 @pytest.fixture(autouse = True)
 def pin_installer_torch_vendor(monkeypatch):
     monkeypatch.delenv("UNSLOTH_FORCE_ROCM_TORCH", raising = False)
-    for module in list(sys.modules.values()):
-        # __dict__: hasattr would trip a lazy __getattr__.
-        if "_rocm_torch_preferred" in (getattr(module, "__dict__", None) or {}):
-            monkeypatch.setattr(module, "_installed_torch_is_rocm", lambda: None)
+    for module in _loaded_installers():
+        monkeypatch.setattr(module, "_installed_torch_is_rocm", lambda: None)
 
 
 @pytest.fixture(autouse = True)

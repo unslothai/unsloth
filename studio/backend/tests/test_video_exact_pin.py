@@ -160,6 +160,25 @@ def test_a_refused_later_chunk_keeps_the_pinned_ones(fake):
     _check_values(module, ref)
 
 
+def test_a_pin_stopped_inside_a_chunk_keeps_the_finished_ones(fake):
+    module = _module()
+    ref = _payload(module)
+    asked = []
+    need = dm._pin_host_weights(
+        module,
+        _host(module),
+        None,
+        buffer_host = {},
+        layout = [],
+        exact = True,
+        stop = lambda: asked.append(1) or len(asked) > 8,
+    )
+    assert not fake
+    assert need == _FakeRegistered.made[0].size
+    assert [h.registered for h in _FakeRegistered.made] == [True, False]
+    _check_values(module, ref)
+
+
 def test_only_a_video_pipe_asks_for_exact_chunks(monkeypatch):
     hooks = pytest.importorskip("accelerate.hooks")
     monkeypatch.delenv(dm.OFFLOAD_KEEP_CPU_ENV, raising = False)

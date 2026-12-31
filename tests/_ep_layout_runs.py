@@ -37,7 +37,7 @@ from unsloth.models import tp_env
 if "loaded" in mode:  # the GPU loaders' wrappers: experts are cut while they load, the rest at get_peft_model
     FastModel.from_pretrained = tp_env.tensor_parallel_env_load(FastModel.from_pretrained)
     FastModel.get_peft_model = tp_env.tensor_parallel_env_peft(FastModel.get_peft_model)
-asked, low = {}, "fp8" if "fp8" in mode else "int8" if "int8" in mode else None
+asked, low = {}, next((kind for kind in ("fp8_lora", "fp8", "int8") if kind in mode), None)
 if low:
     sys.path.insert(0, os.path.join(root, "tests"))
     import _low_precision_on_cpu
@@ -55,6 +55,7 @@ model = FastModel.get_peft_model(
     model, r = 4, lora_alpha = 8, lora_dropout = 0.1 if "dropout" in mode else 0, random_state = 0, use_gradient_checkpointing = "gc" in mode,
     target_modules = ["q_proj", "v_proj"] + ([] if "attention" in mode else ["gate_proj", "up_proj", "down_proj"]),
     **(dict(lora_dtype = "bfloat16") if "bf16" in mode else {}),
+    **(dict(target_parameters = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"]) if "experts" in mode else {}),
 )
 from unsloth.models.ep_native import is_expert_parallel
 from unsloth.models.tp_native import is_tensor_parallel
@@ -102,6 +103,7 @@ trainer = trl.SFTTrainer(
         per_device_train_batch_size = 2, gradient_accumulation_steps = accumulate, max_length = 64,
         dataset_num_proc = 1, learning_rate = 1e-2 if fixture == "qwen3_moe" and "qlora" not in mode else 1e-3, report_to = "none", logging_steps = 1, disable_tqdm = True,
         max_grad_norm = 0.0 if "noclip" in mode else 1.0,
+        adam_epsilon = 1e-4 if "fp32" in mode or "fp8" in mode else 1e-8,  # 1e-8 blows rounding of near-zero gradients up to full steps
         save_strategy = "no" if resume != "-" else "steps", save_steps = 2, seed = 425,
         **(dict(router_aux_loss_coef = None if fixture == "gemma4" or "noaux" in mode else 0.05) if hasattr(trl.SFTConfig, "router_aux_loss_coef") else {}),
     ),
@@ -122,6 +124,9 @@ trainer.train(resume_from_checkpoint = None if resume == "-" else resume)
 trainer.save_model(str(out / f"{name}_adapter"))
 if "vocab" in mode:
     model.save_pretrained(str(out / f"{name}_embeddings"), save_embedding_layers = True)
+if "merged" in mode:
+    model.save_pretrained_merged(str(out / f"{name}_merged"), tok, save_method = "merged_16bit")
+    trainer.save_model(str(out / f"{name}_after_adapter"))  # every process holds its own experts again
 logits = []
 if "logits" in mode:  # the trained model's, and in one process also those of the adapters named in TEST_ADAPTERS
     ids = torch.tensor([[1] + [(5 * i + (2 + i % 7) * j) % 120 + 4 for j in range(15)] for i in range(4)])
@@ -184,6 +189,10 @@ def _wrapper_fixture(
     wide = False,
 ):
     """wide: half of each projection stays whole 4-bit blocks for two-rank TP; four ranks get two experts each."""
+    transformers = pytest.importorskip("transformers")
+    name = {"qwen4_moe": "Qwen4MoeConfig", "qwen4_exp": "Qwen4ExpConfig"}.get(family)
+    if name is not None and not hasattr(transformers, name):
+        pytest.skip(f"this transformers has no {name}")
     _needs_fused_experts()
     if (out / family / "config.json").exists():
         return
@@ -306,8 +315,11 @@ def _launch(out, name, world, layout, args):
     )
     if "keep" in args[3]:
         env["UNSLOTH_EP_KEEP_ROWS"] = "1"
-    if "bf16" in args[3]:
+    # A CPU without bfloat16 loads float32 otherwise; Unsloth reads this once, while it is imported.
+    if any(name in args[3] for name in ("bf16", "fp8", "int8")):
         env["UNSLOTH_CPU_BF16"] = "1"
+    if "fp32" in args[3]:  # 4-bit experts compute in bfloat16 otherwise
+        env["UNSLOTH_CPU_BF16"] = "0"
     if "vocab" in args[3]:
         env["UNSLOTH_TP_VOCAB_PARALLEL"] = "1"
     if layout:

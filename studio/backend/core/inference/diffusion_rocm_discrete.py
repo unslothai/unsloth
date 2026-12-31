@@ -12,8 +12,15 @@ ROCM_DISCRETE_AUTO_INT8_ENV = "UNSLOTH_ROCM_DISCRETE_AUTO_INT8"
 
 # Measured on RX 9060 XT.
 ROCM_DISCRETE_MEASURED_FAMILIES = frozenset({"flux.3-klein", "flux.3-klein-base", "z-image"})
-# Measured on one chip only (Krea-2: R9700).
-ROCM_DISCRETE_ARCH_FAMILIES: dict[str, frozenset[str]] = {"krea-2": frozenset({"gfx1201"})}
+ROCM_DISCRETE_ARCH_FAMILIES: dict[str, frozenset[str]] = {
+    "krea-2": frozenset({"gfx1200", "gfx1201"})
+}
+ROCM_DISCRETE_STREAMED_INT8_ENV = "UNSLOTH_ROCM_DISCRETE_STREAMED_INT8"
+ROCM_DISCRETE_STREAMED_INT8_FAMILIES = frozenset({"krea-2"})
+# Ready file only: built at the load, INT8 made the first picture come later than 16 bits.
+ROCM_DISCRETE_STREAMED_INT8_FILE_FAMILIES = frozenset({"flux.3-klein"})
+# Krea-2's 25 GB of 16-bit weights cannot be page-locked in a 32 GB PC; measured on a 16 GB card, also held down to 8 GB.
+ROCM_DISCRETE_STREAMED_INT8_MIN_MIB = 7 * 1024
 # Z-Image-Turbo's int8 pictures were further from bf16 with a LoRA than without.
 ROCM_DISCRETE_LORA_KEEPS_BF16 = frozenset({"z-image"})
 # qwen-image-2.1's 1024^2 peak fits the table's untiled-decode column.
@@ -43,6 +50,57 @@ def rocm_discrete_int8_family(family: Any, target: Any) -> bool:
         return _device_gfx_arch(torch, getattr(target, "ordinal", None)) in archs
     except Exception:  # noqa: BLE001 - an unreadable card keeps bf16
         return False
+
+
+def rocm_discrete_streams_int8(
+    family: Any,
+    target: Any,
+    int8_plan: Any,
+    *,
+    loaded: bool = True,
+    ready_file: bool = False,
+) -> bool:
+    """Before the weights are ``loaded``, whole-module offload may still become streaming."""
+    raw = (os.environ.get(ROCM_DISCRETE_STREAMED_INT8_ENV) or "").strip().lower()
+    if raw in ("0", "off", "false", "no") or not rocm_discrete_enabled():
+        return False
+    name = _family_name(family)
+    return (
+        name
+        in (
+            ROCM_DISCRETE_STREAMED_INT8_FILE_FAMILIES
+            if ready_file
+            else ROCM_DISCRETE_STREAMED_INT8_FAMILIES
+        )
+        and not (ready_file and _nothing_page_locked())
+        and _rocm_target(target)
+        and _plan_discrete(int8_plan)
+        and (int8_plan.device_memory.total_mib or 0) >= ROCM_DISCRETE_STREAMED_INT8_MIN_MIB
+        and getattr(int8_plan, "offload_policy", None)
+        in (("group", "streaming") if loaded else ("group", "streaming", "model"))
+        and rocm_discrete_int8_family(family, target)
+        and _card_discrete(target)
+    )
+
+
+def _nothing_page_locked() -> bool:
+    """ROCm on Windows and WSL2: there klein was only measured whole on the card."""
+    from .diffusion_memory import _pinned_memory_capped
+    return _pinned_memory_capped()
+
+
+def rocm_hosted_int8_placement(family: Any, target: Any, plan: Any) -> Any:
+    """None: the ready file is not read. The download plan and the load must both ask here."""
+    if plan is None:
+        return None
+    from .diffusion_memory import plan_keeps_transformer_resident, torchao_streaming_plan
+
+    if plan_keeps_transformer_resident(plan):
+        return plan
+    if not rocm_discrete_streams_int8(family, target, plan, loaded = False, ready_file = True):
+        return None
+    # Whole-module moves leave no room beside the text encoder: stream instead.
+    return torchao_streaming_plan(plan) if plan.offload_policy == "model" else plan
 
 
 def _rocm_target(target: Any) -> bool:
@@ -106,10 +164,16 @@ def rocm_discrete_auto_int8_reason(
             return None
         if plan_keeps_transformer_resident(bf16_plan):
             return None
-        if not plan_keeps_transformer_resident(int8_plan):
+        streams = not plan_keeps_transformer_resident(int8_plan)
+        if streams and not rocm_discrete_streams_int8(family, target, int8_plan, loaded = False):
             return None
         if not _card_discrete(target):
             return None
+        if streams:
+            return (
+                "the denoiser streams on this discrete ROCm card in either precision, "
+                "and int8 moves about half the bytes in every step"
+            )
         return (
             f"the bf16 denoiser would stream through '{getattr(bf16_plan, 'offload_policy', None)}' offload on this "
             "discrete ROCm card while the int8 build stays resident"

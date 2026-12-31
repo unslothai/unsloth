@@ -76,6 +76,7 @@ import {
   moveSection,
   threadSources,
 } from "../lib/chat-summary";
+import { stillChanged } from "../lib/chat-edits";
 import { setSummaryOrder, useSummaryOrder } from "../stores/summary-order-store";
 import { useChatProjects } from "../hooks/use-chat-projects";
 import { useChatActive } from "../runtime-provider";
@@ -86,7 +87,7 @@ import { usePullRequests, useUncommittedCounts } from "../hooks/use-branch-chang
 import { useStudioDevice } from "../hooks/use-studio-device";
 import type { GitState, PullRequest } from "../api/project-git-api";
 import { canCreatePull, githubRepository, pullRequestUrl } from "../lib/git-actions";
-import { PULL_KINDS, dismissPull, setPullKind, usePullStore } from "../stores/pull-request-store";
+import { PULL_KINDS, dismissPull, lastGit, setPullKind, usePullStore } from "../stores/pull-request-store";
 import { PULL_KIND_LABEL } from "./create-pull-dialog";
 import { terminalResearchStatuses, useResearchRunStore } from "../stores/research-run-store";
 import { useInstructionsRequest } from "../stores/run-settings-dock";
@@ -599,8 +600,6 @@ type ProjectGit = {
   state: GitState | null;
 };
 
-const lastGit = new Map<string, GitState>();
-
 function useProjectGit(): ProjectGit {
   const projectId = useFilesProjectId();
   const refresh = String(useFilesProjectTurns());
@@ -791,7 +790,7 @@ function PullRequestRow({ pull, branch, onShow }: { pull: PullRequest; branch?: 
 function ChangesSection({ git, onClose }: { git: ProjectGit; onClose: () => void }) {
   const t = useT();
   const { projectId, refresh, state } = git;
-  const edits = useChatEdits();
+  const edits = stillChanged(useChatEdits());
   const pulls = usePullRequests(projectId, state, refresh);
   const counts = useUncommittedCounts(projectId, state, refresh);
   const dismissed = usePullStore((store) => store.dismissed);

@@ -13,6 +13,8 @@ import weakref
 import torch
 
 from .flash_impl import active_flash_impl
+from .._gtx10_attention import in_float32, runs_in_half
+from ..out_of_memory import is_out_of_memory, out_of_memory_errors
 
 __all__ = ["enable_hf_packed_attention", "HF_PACKED_ATTENTION_STATS"]
 
@@ -325,7 +327,7 @@ def _efficient_varlen_matches(device, dtype, head_dim, n_heads, n_kv_heads, wind
                 bool((got.float() - want).abs().max() <= 0.02 * want.abs().max() + 1e-3)
                 for got, want in zip(gots, wants)
             )
-        except torch.OutOfMemoryError:
+        except out_of_memory_errors():
             return False  # Not cached: no verdict on the kernel.
         except RuntimeError as exc:
             if _ACCELERATOR_ERROR is not None and isinstance(exc, _ACCELERATOR_ERROR):
@@ -560,16 +562,28 @@ def _efficient_varlen(
         # The kernel needs a unit stride on the head dim; a refusal would turn the route off for good.
         return x if x.stride(-1) == 1 else x.contiguous()
 
-    return _EfficientVarlenAttention.apply(
-        heads_last(query),
-        heads_last(key),
-        heads_last(value),
-        cu_seqlens.to(torch.int32),
-        int(max_seqlen),
-        float(scale),
-        window,
-        causal,
-    )
+    def attend(
+        query,
+        key,
+        value,
+        part = None,
+    ):
+        return _EfficientVarlenAttention.apply(
+            query,
+            key,
+            value,
+            cu_seqlens.to(torch.int32),
+            int(max_seqlen),
+            float(scale),
+            window,
+            causal,
+        )
+
+    query, key, value = heads_last(query), heads_last(key), heads_last(value)
+    if runs_in_half(query):
+        split = query.shape[2] == key.shape[2]
+        return in_float32(attend, query, key, value, 2 if split else 0, split)
+    return attend(query, key, value)
 
 
 _SDPA_MATH = []
@@ -923,7 +937,7 @@ def _sdpa_packed_varlen(
     if efficient:
         try:
             out = _efficient_varlen(query, key, value, cu_seqlens, max_seqlen, scale, window)
-        except torch.OutOfMemoryError:
+        except out_of_memory_errors():
             raise
         except RuntimeError as exc:
             # A CUDA fault is not a refusal: let it surface.
@@ -964,7 +978,7 @@ def _sdpa_packed_varlen(
                     seq_info,
                     groups,
                 )
-        except torch.OutOfMemoryError:
+        except out_of_memory_errors():
             raise
         except RuntimeError as exc:
             if _ACCELERATOR_ERROR is not None and isinstance(exc, _ACCELERATOR_ERROR):
@@ -1106,7 +1120,14 @@ def _varlen_in_graph_eager(
     # impl is the FA4 / FA3 behind torch's flash op when probed; each needs its own cached answer.
     key = (device_index, dtype, head_dim, n_heads, n_kv_heads, window, impl)
     if key not in _VARLEN_IN_GRAPH:
-        _VARLEN_IN_GRAPH[key] = _varlen_in_graph_probe(*key[:-1])
+        from .attention_dispatch import _wait_for_memory, _waits_for_memory
+
+        if _waits_for_memory("graph", key):
+            return False
+        ok = _varlen_in_graph_probe(*key[:-1])
+        if ok is None:
+            return _wait_for_memory("graph", key)
+        _VARLEN_IN_GRAPH[key] = ok
     return _VARLEN_IN_GRAPH[key]
 
 
@@ -1150,8 +1171,8 @@ def _varlen_in_graph_probe(device_index, dtype, head_dim, n_heads, n_kv_heads, w
             out = _flash_varlen(query, key, key, cu_seqlens, 9, 1.0, window)
             out.float().sum().backward()
             return _flash_meta_matches(query, key, cu_seqlens, 9, window)
-        except Exception:
-            return False
+        except Exception as error:
+            return None if is_out_of_memory(error) else False
 
 
 def _flash_meta_matches(
@@ -1283,7 +1304,11 @@ def _block_varlen_prepare(
     window = _sliding_window(attention, kwargs)
     if window is _NO_WINDOW:
         return None
-    from .attention_dispatch import _VARLEN_INT32_GUARD_DISABLED, _varlen_backward_overflows_int32
+    from .attention_dispatch import (
+        _VARLEN_INT32_GUARD_DISABLED,
+        _varlen_backward_overflows_int32,
+        _waits_for_memory,
+    )
     from .packing import get_packed_info_from_kwargs
 
     total = hidden_states.shape[1]
@@ -1341,22 +1366,18 @@ def _block_varlen_prepare(
             return None
     elif not _mask_is_block_causal(kwargs.get("attention_mask"), seq_info[1], total, window):
         return None
+    shape = (
+        hidden_states.device.index, dtype, head_dim, n_heads, n_kv_heads, window, active_flash_impl(),
+    )  # fmt: skip
     if (
-        torch.version.hip is not None
-        and not tiled
+        not tiled
         and dtype in (torch.float16, torch.bfloat16)
         and head_dim <= 256
-        and not _varlen_in_graph(
-            hidden_states.device.index,
-            dtype,
-            head_dim,
-            n_heads,
-            n_kv_heads,
-            window,
-            active_flash_impl(),
-        )
+        and not _varlen_in_graph(*shape)
+        and (torch.version.hip is not None or _waits_for_memory("graph", shape))
     ):
         # ROCm builds whose flash varlen mismatches its fake kernel cannot trace it, so the eager wrapper runs it.
+        # So too on out of memory: tracing now would keep the slow path in the compiled block.
         return None if _eager_varlen_rejects(attention, kwargs, head_dim) else _LEAVE_BLOCK
     _, cu_seqlens, max_seqlen = seq_info
     static = _static_row_ok(

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { normalizeDenseQuantSchemes } from "@/lib/dense-quant-schemes";
 import type { MediaCard } from "@/lib/media-load-cards";
+import { type MediaOffers, mediaAnswerOfPc, normalizeMediaOffers } from "@/lib/media-offers";
 import {
   type ReportedOffloadFitTier,
   normalizeReportedOffloadFitTiers,
@@ -52,6 +53,7 @@ export interface GpuInfo {
   denseQuantSupported: boolean;
   denseQuantSchemes: readonly string[];
   slowMediaRows?: Readonly<Record<string, boolean>>;
+  mediaOffers?: MediaOffers | null;
   mediaGgufMaxGb?: Readonly<Record<string, number>>;
   mediaCards?: readonly MediaCard[];
   imageGgufVulkan?: boolean;
@@ -217,21 +219,37 @@ function mediaCardsOf(
         denseQuantSupported: runs.dense_quant_supported === true,
         denseQuantSchemes: normalizeDenseQuantSchemes(runs.dense_quant_schemes),
         slowMediaRows: runs.slow_media_rows,
+        mediaOffers: normalizeMediaOffers(runs.media_offers),
       },
     };
   });
+}
+
+/** A chip that shares the computer's memory has no memory of its own: the free RAM stays its budget. */
+function mediaInventory(data: SystemInfoResponse | null) {
+  if (!data?.native_media_gpu || data.gpu?.available) return data?.gpu;
+  const inventory = data.inference_gpu;
+  const cards = (inventory?.devices ?? []).filter((device) => !sharesHostMemoryDevice(device));
+  return inventory && cards.length > 0 ? { ...inventory, devices: cards } : data.gpu;
+}
+
+function mediaPcOf(data: SystemInfoResponse): string {
+  const cards = data.gpu?.devices?.length ? data.gpu.devices : (data.inference_gpu?.devices ?? []);
+  return JSON.stringify([data.platform, ...cards.map((card) => card.name)]);
 }
 
 function toGpuInfo(
   data: SystemInfoResponse | null,
   source: "gpu" | "inference_gpu" = "gpu",
 ): GpuInfo {
+  const media = data && mediaAnswerOfPc(data.media_offers, data.slow_media_rows, mediaPcOf(data));
   const base = {
     backend: data?.device_backend ?? "",
     imageGgufVulkan: data?.image_gguf_vulkan === true,
     denseQuantSupported: data?.dense_quant_supported === true,
     denseQuantSchemes: normalizeDenseQuantSchemes(data?.dense_quant_schemes),
-    slowMediaRows: data?.slow_media_rows,
+    slowMediaRows: media?.slowRows,
+    mediaOffers: media?.offers,
     mediaGgufMaxGb: data?.media_gguf_max_gb,
     nvfp4Diffusion: data?.nvfp4_diffusion === true,
     checkpointQuantFormats: normalizeDenseQuantSchemes(
@@ -256,7 +274,7 @@ function toGpuInfo(
     systemRamTotalGb: data?.memory?.total_gb ?? 0,
   };
   const gpuData =
-    source === "inference_gpu" ? (data?.inference_gpu ?? data?.gpu) : data?.gpu;
+    source === "inference_gpu" ? (data?.inference_gpu ?? data?.gpu) : mediaInventory(data);
   const devices = gpuData?.devices ?? [];
   if (!gpuData?.available || !devices.length) {
     return { ...DEFAULT_GPU, ...base, budgetKnown: data !== null };
@@ -371,9 +389,15 @@ function toGpuDevices(
       }));
   }
   const pinnableBackend = data?.gpu?.gguf_gpu_ids_supported !== false;
+  const inventory = forDiffusion ? mediaInventory(data) : data?.gpu;
+  const nativeOnly = inventory !== data?.gpu;
   const diffusionBackend =
-    data?.device_backend === "cuda" || data?.device_backend === "rocm";
-  return (data?.gpu?.devices ?? [])
+    data?.device_backend === "cuda" ||
+    data?.device_backend === "rocm" ||
+    (nativeOnly &&
+      inventory?.backend === "cuda" &&
+      inventory.gguf_gpu_ids_supported === true);
+  return (inventory?.devices ?? [])
     .filter((d) => typeof d.index === "number")
     .map((d) => ({
       index: d.index as number,
@@ -402,6 +426,7 @@ function toGpuDevices(
       diffusionPinnable:
         diffusionBackend &&
         (d.index_kind === "physical" || d.index_kind === "cuda_device"),
+      ...(nativeOnly ? { nativeOnly } : {}),
     }));
 }
 
@@ -507,8 +532,17 @@ export function useInferenceGpuInfo(enabled = true): GpuInfo {
 }
 
 export function isEngineGpuDevice(device: SystemGpuDevice): boolean {
-  return device.diffusionPinnable;
+  return device.diffusionPinnable && !device.nativeOnly;
 }
+
+export function takesVramBudget(device: SystemGpuDevice): boolean {
+  return !device.nativeOnly || device.diffusionPinnable;
+}
+
+export const NATIVE_GPU_HINT =
+  "Which card this model loads on. Auto takes the first card. Picking a card keeps the model on that card.";
+export const NATIVE_IMAGE_GPU_HINT =
+  "Which card this model loads on. Auto takes the first card, and for several pictures at once may also use a second equal NVIDIA card. Picking a card keeps the model on that card.";
 
 export function defaultEngineGpuIds(): number[] {
   const first = toGpuDevices(getCachedSystemInfo(), true).find(
@@ -546,13 +580,27 @@ export function useGpuDevices(forDiffusion = false): SystemGpuDevice[] {
   return devices;
 }
 
+const cardOf = ({ index, indexKind, name, memoryTotalGb }: SystemGpuDevice) =>
+  [index, indexKind, name, memoryTotalGb].join("|");
+
+export function steadyGpuChoices(
+  held: SystemGpuDevice[],
+  devices: SystemGpuDevice[],
+): SystemGpuDevice[] {
+  const context = pinnableGpuContext(devices, true);
+  const now = (context.ids?.length ?? 0) > 1 ? (context.devices ?? []) : [];
+  return now.length === held.length &&
+    now.every((device, at) => cardOf(device) === cardOf(held[at]))
+    ? held
+    : now;
+}
+
 export function useDiffusionGpuChoices(): SystemGpuDevice[] {
   const devices = useGpuDevices(true);
-  // Memoized: fresh arrays re-POST GGUF download plans every poll.
-  return useMemo(() => {
-    const context = pinnableGpuContext(devices, true);
-    return (context.ids?.length ?? 0) > 1 ? (context.devices ?? []) : [];
-  }, [devices]);
+  const [held, setHeld] = useState<SystemGpuDevice[]>([]);
+  const choices = steadyGpuChoices(held, devices);
+  if (choices !== held) setHeld(choices);
+  return choices;
 }
 
 export function gpuDeviceCacheReady(): boolean {

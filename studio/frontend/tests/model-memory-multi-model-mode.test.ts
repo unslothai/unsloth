@@ -141,7 +141,7 @@ test("the row is a three-item Select and the idle row closes the section", () =>
     collect(last);
   }
   const lastTag = lastTags[0] ?? null;
-  assert.equal(lastTag?.tagName.getText(), "MediaIdleUnloadSetting");
+  assert.equal(lastTag?.tagName.getText(), "IdleUnloadSetting");
   assert.match(
     lastTag ? (attr(lastTag, "residencyKey") ?? "") : "",
     /keepResident/,

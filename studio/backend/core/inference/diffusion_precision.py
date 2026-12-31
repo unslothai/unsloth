@@ -155,6 +155,10 @@ def effective_te_quant(mode: Optional[str], family: Optional[str]) -> Optional[s
     return normalized
 
 
+def int8_te_becomes_fp8(family: Optional[str]) -> bool:
+    return _TE_INT8_SKIP.get((family or "").lower()) is None and not _family_hosts_te_int8(family)
+
+
 def preflight_te_quant(
     mode: Optional[str],
     fam: Any,
@@ -217,6 +221,8 @@ def te_quant_needs_resident_weights(mode: Optional[str]) -> bool:
 def torchao_quantize_importable() -> bool:
     """Rejects the Windows ROCm stub, whose quantize_ is a no-op."""
     try:
+        from utils.torch_warmup import gate_torchao_import
+        gate_torchao_import()
         from torchao.quantization import quantize_  # noqa: F401
     except Exception:  # noqa: BLE001 -- absent, broken build, missing native symbol
         return False
@@ -241,15 +247,33 @@ def te_quant_unsupported_reason(mode: str) -> str:
 @lru_cache(maxsize = 1)
 def nvfp4_weight_only_importable() -> bool:
     try:
+        from utils.torch_warmup import gate_torchao_import
+
+        gate_torchao_import()
         from torchao.prototype.mx_formats import NVFP4WeightOnlyConfig
         from .diffusion_transformer_quant import _quiet_config
+
         _quiet_config(NVFP4WeightOnlyConfig)
     except Exception:  # noqa: BLE001
         return False
     return True
 
 
-def te_quant_supported(target: Any, mode: str) -> bool:
+def _torchao_missing(needed: Any, probe: bool) -> bool:
+    """Without ``probe`` nothing is imported: an install found broken earlier, or none at all, counts as missing."""
+    if probe or getattr(needed, "cache_info", lambda: (1,))()[-1]:
+        return not needed()
+    import importlib.util
+
+    return importlib.util.find_spec("torchao") is None
+
+
+def te_quant_supported(
+    target: Any,
+    mode: str,
+    *,
+    probe: bool = True,
+) -> bool:
     if getattr(target, "device", None) != "cuda":
         return False
     if nvfp4_blocked(mode):
@@ -264,6 +288,8 @@ def te_quant_supported(target: Any, mode: str) -> bool:
             return False
         if mode == TE_QUANT_FP8:
             return hasattr(torch, "float8_e4m3fn")
+        if not probe and _torchao_missing(torchao_quantize_importable, probe):
+            return False
         if mode == TE_QUANT_FP8_DYNAMIC:
             # fp8 GEMM needs Ada sm_89+.
             return hasattr(torch, "float8_e4m3fn") and torch.cuda.get_device_capability() >= (8, 9)
@@ -271,7 +297,9 @@ def te_quant_supported(target: Any, mode: str) -> bool:
             return torch.cuda.get_device_capability()[0] >= 8  # int8 cores: Ampere sm_80+
         if mode == TE_QUANT_NVFP4:
             # Weight-only: dequantised to bf16 for a plain gemm, so no FP4 cores are needed.
-            return hasattr(torch, "float8_e4m3fn") and nvfp4_weight_only_importable()
+            return hasattr(torch, "float8_e4m3fn") and not _torchao_missing(
+                nvfp4_weight_only_importable, probe
+            )
     except Exception:
         return False
     return False

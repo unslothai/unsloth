@@ -375,7 +375,6 @@ test("every attachment opens in the Library's viewer, from the composer and from
     "components/assistant-ui/attachment-document-dialog.tsx",
   );
   for (const dialog of [
-    "ImageGalleryDialog",
     "AttachmentTextDialog",
     "AttachmentAudioDialog",
     "AttachmentVideoDialog",

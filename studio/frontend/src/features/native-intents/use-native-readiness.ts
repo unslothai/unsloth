@@ -1,10 +1,12 @@
-import { apiUrl, isTauri } from "@/lib/api-base";
+import { apiUrl, getApiPort, isTauri } from "@/lib/api-base";
 import { useEffect, useState } from "react";
 
 const MAX_READINESS_POLLS = 720;
 
-export function useNativePathLeasesSupported(): boolean {
+/** `byPath`: this app cannot sign grants for the backend, which takes a plain folder path. */
+export function useNativePathLeases(): { supported: boolean; byPath: boolean } {
   const [supported, setSupported] = useState(false);
+  const [byPath, setByPath] = useState(false);
 
   useEffect(() => {
     if (!isTauri) return;
@@ -22,16 +24,24 @@ export function useNativePathLeasesSupported(): boolean {
           .then((response) => response.json())
           .then(async (health) => {
             if (disposed) return;
-            if (health?.native_path_leases_supported !== true) {
+            const takesPath = health?.project_folder_paths_supported === true;
+            if (
+              health?.native_path_leases_supported !== true &&
+              health?.desktop_path_key_supported !== true
+            ) {
+              setByPath(takesPath);
               check(5000);
               return;
             }
-            // A backend key may not be ours: an adopted survivor has its own.
+            // Ask the app: a backend it did not start has a key of its own.
             const { invoke } = await import("@tauri-apps/api/core");
-            const usable = await invoke<boolean>("native_path_leases_usable");
+            const usable = await invoke<boolean>("native_path_leases_usable", {
+              port: getApiPort(),
+            });
             if (disposed) return;
             if (usable) setSupported(true);
             else check(5000);
+            setByPath(!usable && takesPath);
           })
           .catch(() => {
             if (!disposed) check(5000);
@@ -47,5 +57,9 @@ export function useNativePathLeasesSupported(): boolean {
     };
   }, []);
 
-  return supported;
+  return { supported, byPath };
+}
+
+export function useNativePathLeasesSupported(): boolean {
+  return useNativePathLeases().supported;
 }

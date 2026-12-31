@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import sys
@@ -325,6 +326,69 @@ def test_the_hosted_file_gives_the_released_vae(release, tmp_path, dtype):
     assert (a - b).norm() / b.norm() < 0.02
 
 
+@pytest.mark.parametrize(
+    "case", ["pinned", "refused", "larger_pc", "nvidia", "other_radeon", "no_budget", "off"]
+)
+def test_a_small_pc_with_a_radeon_reads_the_vae_straight_into_pinned_ram(
+    release, tmp_path, monkeypatch, case
+):
+    """Converted into private RAM first, 5 GB went to swap before the end of the load pinned them."""
+    import torch
+
+    from core.inference import video_minimax_h3 as h3
+    from core.inference import video_minimax_h3_residency as residency
+    from core.inference import video_minimax_h3_te as te
+    from core.inference import video_minimax_h3_vae_hosted as hosted
+
+    monkeypatch.setattr(residency, "_on_rocm", lambda: case != "nvidia")
+    monkeypatch.setattr(h3, "h3_small_host", lambda: case != "larger_pc")
+    monkeypatch.setattr(h3, "h3_radeon_16gb", lambda: case != "other_radeon")
+    monkeypatch.setattr(te, "h3_te_pin_allowed", lambda *_a, **_k: case != "no_budget")
+    monkeypatch.setenv("UNSLOTH_H3_VAE_PINNED_SWAP", "0" if case == "off" else "1")
+    monkeypatch.setattr(hosted._PinnedRoom, "_ARENA", 1 << 16)
+    stock, arenas = torch.empty, []
+
+    def empty(
+        *args,
+        pin_memory = False,
+        **kwargs,
+    ):
+        if not pin_memory:
+            return stock(*args, **kwargs)
+        if case == "refused" and arenas:
+            raise RuntimeError("HIP out of memory")
+        arenas.append(stock(*args, **kwargs))
+        return arenas[-1]
+
+    monkeypatch.setattr(torch, "empty", empty)
+    config = json.loads((release / "vae" / "config.json").read_text())
+    path = str(_write_hosted(release, tmp_path / "v.safetensors"))
+    dropped = []
+
+    def fadvise(fd, *span):
+        dropped.append((os.path.sameopenfile(fd, vae_file.fileno()), *span))
+
+    vae_file = open(path, "rb")
+    monkeypatch.setattr(os, "posix_fadvise", fadvise, raising = False)
+    monkeypatch.setattr(os, "POSIX_FADV_DONTNEED", 4, raising = False)
+    logged = []
+    logger = types.SimpleNamespace(
+        info = lambda m, *a: logged.append(m % a), warning = lambda m, *a: logged.append(m % a)
+    )
+    got = hosted.load_h3_hosted_vae(path, config, torch.bfloat16, logger = logger)
+    spans = [(a.data_ptr(), a.data_ptr() + a.numel()) for a in arenas]
+    inside = [any(lo <= t.data_ptr() < hi for lo, hi in spans) for t in got.state_dict().values()]
+    assert all(inside) if case == "pinned" else not any(inside)
+    assert ("straight into pinned RAM" in logged[-1]) == (case == "pinned")
+    assert bool(arenas) == (case in ("pinned", "refused"))
+    vae_file.close()
+    assert dropped == ([(True, 0, 0, 4)] if case == "pinned" else [])
+    monkeypatch.setattr(hosted, "_pin_while_reading", lambda: False)
+    want = hosted.load_h3_hosted_vae(path, config, torch.bfloat16).state_dict()
+    for name, tensor in got.state_dict().items():
+        assert tensor.dtype == want[name].dtype and torch.equal(tensor, want[name]), name
+
+
 @pytest.mark.parametrize("integrated", [True, False])
 def test_the_hosted_file_is_read_like_the_released_shards(
     monkeypatch, release, tmp_path, integrated
@@ -357,7 +421,14 @@ def test_the_hosted_file_is_read_like_the_released_shards(
     assert all(torch.equal(got[n], t) for n, t in want.items())
 
 
-def _run_load(monkeypatch, release: Path, tmp_path: Path, hosted_file: Path) -> tuple:
+def _run_load(
+    monkeypatch,
+    release: Path,
+    tmp_path: Path,
+    hosted_file: Path,
+    *,
+    backend = None,
+) -> tuple:
     """``_run_load`` through the real plan, fetch and modular load, with the Hub replaced by local files."""
     _hub(monkeypatch)
     fetched: list = []
@@ -378,7 +449,8 @@ def _run_load(monkeypatch, release: Path, tmp_path: Path, hosted_file: Path) -> 
         (staged / "modular_model_index.json").write_text(index.replace(str(release), str(staged)))
         return str(staged)
 
-    backend = VideoBackend()
+    if backend is None:
+        backend = VideoBackend()
     monkeypatch.setattr(backend, "_predownload_base", predownload)
     monkeypatch.setattr(video_mod, "_h3_preload_host_shortfall", lambda *a, **k: None)
     backend._load_token = 7
@@ -392,6 +464,54 @@ def _run_load(monkeypatch, release: Path, tmp_path: Path, hosted_file: Path) -> 
         _load_token = 7,
     )
     return backend, fetched, staged
+
+
+@pytest.mark.parametrize("pinned, enabled", [(False, True), (True, True), (False, False)])
+def test_cancel_during_hosted_vae_read(monkeypatch, release, tmp_path, pinned, enabled):
+    from core.inference import video_minimax_h3_vae_hosted as hosted
+
+    path = _write_hosted(release, tmp_path / "hosted" / "v.safetensors")
+    _expect(monkeypatch, path)
+    backend = VideoBackend()
+    if enabled:
+        monkeypatch.delenv("UNSLOTH_DIFFUSION_LOAD_STOP", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_DIFFUSION_LOAD_STOP", "0")
+    monkeypatch.setattr(hosted, "_pin_while_reading", lambda: pinned)
+    if pinned:
+        import torch
+        monkeypatch.setattr(
+            hosted._PinnedRoom, "empty", lambda self, shape, dtype: torch.empty(shape, dtype = dtype)
+        )
+    join = hosted._join
+    copies, waiting, warnings = [], [], []
+    warn = video_mod.logger.warning
+
+    def record(message, *args, **kwargs):
+        if str(message).startswith("video.h3_hosted_vae:"):
+            warnings.append(message)
+        return warn(message, *args, **kwargs)
+
+    monkeypatch.setattr(video_mod.logger, "warning", record)
+
+    def copy(*args):
+        tensor = join(*args)
+        copies.append(tensor.numel())
+        if len(copies) == 1:
+            backend.unload()
+            waiting.append(backend.stopped_load_running())
+        return tensor
+
+    monkeypatch.setattr(hosted, "_join", copy)
+    _run_load(monkeypatch, release, tmp_path, path, backend = backend)
+    assert backend._state is None and backend._loading is None
+    assert not backend.stopped_load_running()
+    assert waiting == [True]
+    assert not warnings
+    if enabled:
+        assert len(copies) == 1
+    else:
+        assert len(copies) > 1
 
 
 def test_a_failure_inside_the_load_reads_the_released_vae_from_the_hub(

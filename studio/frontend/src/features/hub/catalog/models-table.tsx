@@ -448,7 +448,7 @@ export const ResultCard = memo(function ResultCard({
               {part.node}
             </span>
           ))}
-          <span className="hub-meta-tag">
+          <span className="hub-meta-tag" hidden={row.result.statsUnknown || !row.result.downloads}>
             <HugeiconsIcon
               icon={Download01Icon}
               strokeWidth={1.75}
@@ -456,7 +456,7 @@ export const ResultCard = memo(function ResultCard({
             />
             {formatCompact(row.result.downloads)}
           </span>
-          <span className="hub-meta-tag">
+          <span className="hub-meta-tag" hidden={row.result.statsUnknown}>
             <HugeiconsIcon
               icon={FavouriteIcon}
               strokeWidth={1.75}
@@ -551,7 +551,7 @@ export const ResultSplitRow = memo(function ResultSplitRow({
         </span>
       </div>
       <div className="flex shrink-0 flex-col items-end gap-0.5 text-ui-10p5 tabular-nums text-muted-foreground/70">
-        <div className="flex items-center gap-2">
+        <div className={cn("flex items-center gap-2", row.result.statsUnknown && "invisible")}>
           <span className="inline-flex items-center gap-1">
             <HugeiconsIcon
               icon={FavouriteIcon}
@@ -560,7 +560,7 @@ export const ResultSplitRow = memo(function ResultSplitRow({
             />
             {formatCompact(row.result.likes)}
           </span>
-          <span className="inline-flex items-center gap-1">
+          <span className="inline-flex items-center gap-1" hidden={!row.result.downloads}>
             <HugeiconsIcon
               icon={Download01Icon}
               strokeWidth={1.75}

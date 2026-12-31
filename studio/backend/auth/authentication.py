@@ -8,10 +8,10 @@ from typing import Any, Optional, Tuple
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.security.utils import get_authorization_scheme_param
-import jwt
 from starlette.concurrency import run_in_threadpool
 
 from utils.account_context import OWNER, AccountContext, as_api_caller, bind_account
+from utils.encryption_support import import_jwt
 
 from .storage import (
     get_account,
@@ -29,6 +29,8 @@ from .storage import (
     validate_api_key_account,
     validate_api_key_with_credential,
 )
+
+jwt = import_jwt()
 
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60
@@ -54,6 +56,9 @@ INFERENCE_ONLY_KEY_DETAIL = (
     "load, unload or download models or change settings. Use a full access key from "
     "Settings > API for this."
 )
+
+# "token" alone reads as model tokens on an inference server
+INVALID_BEARER_DETAIL = "Invalid Bearer token in Authorization header"
 
 
 def _inference_key_may_call(credentials: HTTPAuthorizationCredentials) -> bool:
@@ -502,7 +507,7 @@ async def _get_current_credential(
     if not isinstance(subject, str):
         raise HTTPException(
             status_code = status.HTTP_401_UNAUTHORIZED,
-            detail = "Invalid token payload",
+            detail = INVALID_BEARER_DETAIL,
         )
 
     record = await run_in_threadpool(get_user_record, subject, _session_claim(claims))
@@ -524,7 +529,7 @@ async def _get_current_credential(
     if payload.get("sub") != subject:
         raise HTTPException(
             status_code = status.HTTP_401_UNAUTHORIZED,
-            detail = "Invalid token payload",
+            detail = INVALID_BEARER_DETAIL,
         )
     bind_account(
         AccountContext(

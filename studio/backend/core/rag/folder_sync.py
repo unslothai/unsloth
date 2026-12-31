@@ -35,6 +35,10 @@ from utils.paths import ensure_dir, rag_uploads_root
 
 from . import captioner, config, embeddings, gitignore, ingestion, job_leases, pdf_ocr, store
 from utils.paths.path_utils import is_appledouble_metadata
+from utils.paths.project_folder_identity import (
+    project_working_folder_stable_identity,
+    same_working_folder,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -431,6 +435,44 @@ def _load_identity(device_id: int | str, file_id: int | str) -> tuple[int, int]:
     return load(device_id), load(file_id)
 
 
+def _stable_identity(path: str, identity: tuple[int, int]) -> str | None:
+    stable = project_working_folder_stable_identity(path, identity)
+    return f"{identity[0]}:{identity[1]}|{stable}" if stable else None
+
+
+def _current_root_identity(folder: dict) -> tuple[int, int]:
+    saved = _load_identity(folder["root_device"], folder["root_inode"])
+    identity = _root_identity(folder["path"])
+    stable = _stable_identity(folder["path"], identity)
+    same = identity == saved
+    previous = folder["root_stable_identity"]
+    if same and stable == previous:
+        return identity
+    anchor, _, known = (previous or "").partition("|")
+    if stable and known and anchor == f"{saved[0]}:{saved[1]}":
+        current = stable.partition("|")[2]
+        # Network and container filesystems (major 0) can change IDs in place.
+        other_disk = os.major(identity[0]) and known.split(":")[:2] != current.split(":")[:2]
+        same = (same and not other_disk) or same_working_folder(known, current)
+    if not same:
+        raise RuntimeError("Linked folder root identity changed")
+    if stable:
+        with closing(rag_db.get_connection()) as conn:
+            conn.execute(
+                "UPDATE linked_folders SET root_device=?, root_inode=?, root_stable_identity=? "
+                "WHERE id=? AND root_device=? AND root_inode=?",
+                (
+                    *_store_identity(identity),
+                    stable,
+                    folder["id"],
+                    folder["root_device"],
+                    folder["root_inode"],
+                ),
+            )
+            conn.commit()
+    return identity
+
+
 def _mount_points() -> frozenset[str]:
     """Return known mount boundaries without assuming directory identities are unique."""
     if os.name != "posix" or not os.path.exists("/proc/self/mountinfo"):
@@ -508,8 +550,8 @@ def create_folder(
                 raise ValueError("Linked folder changed after it was selected")
             conn.execute(
                 "INSERT INTO linked_folders(id, scope_type, scope_id, scope, path, name, "
-                "root_device, root_inode, auto_sync, status, created_at, updated_at) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                "root_device, root_inode, root_stable_identity, auto_sync, status, created_at, "
+                "updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     folder_id,
                     scope_type,
@@ -518,6 +560,7 @@ def create_folder(
                     normalized,
                     (name or Path(normalized).name or normalized).strip(),
                     *_store_identity((root_device, root_inode)),
+                    _stable_identity(normalized, current_identity),
                     int(auto_sync),
                     "pending",
                     now,
@@ -554,8 +597,9 @@ def _reauthorize_folder(
             if expected_identity is not None and identity != expected_identity:
                 raise ValueError("Linked folder changed after it was selected")
             conn.execute(
-                "UPDATE linked_folders SET root_device=?, root_inode=?, updated_at=? WHERE id=?",
-                (*_store_identity(identity), _now(), folder_id),
+                "UPDATE linked_folders SET root_device=?, root_inode=?, root_stable_identity=?, "
+                "updated_at=? WHERE id=?",
+                (*_store_identity(identity), _stable_identity(path, identity), _now(), folder_id),
             )
             conn.commit()
             return dict(
@@ -1813,7 +1857,7 @@ def _reconcile_folder(job_id: str) -> None:
         conn.commit()
     try:
         _check_running()
-        expected_identity = _load_identity(folder["root_device"], folder["root_inode"])
+        expected_identity = _current_root_identity(folder)
         skipped: dict[str, int] = {}
         excluded: set[str] = set()
         current, scanned_identity = _scan(folder["path"], expected_identity, skipped, excluded)

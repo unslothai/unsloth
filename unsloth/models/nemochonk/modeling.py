@@ -18,6 +18,7 @@ from transformers.modeling_layers import GradientCheckpointingLayer
 
 from ..deepseek_v41.indexer_score import indexer_row_ranges, indexer_score, lowest_index_topk
 from ..deepseek_v41.modeling import fp32_linear, sequence_segments
+from ..deepseek_v41.packed_experts import packed_experts_load_pre_hook, stack_put_on_disk
 from .._cache_kwarg import output_cache, pop_cache_kwarg
 from .._host_inputs import _inputs_to_model_card
 from .configuration import NemoChonkConfig
@@ -164,6 +165,8 @@ class NemoChonkMLP(nn.Module):
 
 class NemoChonkCache:
     is_compileable = False
+    is_linear = (False,)
+    is_croppable = False
     visible = None
 
     def __init__(self, num_layers):
@@ -525,25 +528,31 @@ class NemoChonkExperts(nn.Module):
                 self.register_parameter(f"{name}_{kind}", raw)
         if packed:
             self._register_state_dict_hook(_packed_state_dict_hook)
+            self._register_load_state_dict_pre_hook(packed_experts_load_pre_hook, with_module = True)
 
     def finalize_packed(self):
         if not any(f"{name}_blocks" in self._parameters for name in ("gate_up", "down")):
             return self
         from unsloth_zoo.mxfp4_dequant import Mxfp4ExpertParam
 
+        stacks = []
         for name in ("gate_up", "down"):
             raw = [self._parameters.get(f"{name}_{kind}") for kind in ("blocks", "scales")]
             if any(p is None or p.is_meta for p in raw):
                 continue
-            blocks, scales = raw
+            stacks.append((name, raw[0], *stack_put_on_disk(*raw)))
+        # Nothing above changed the module, so a failed disk read leaves it whole.
+        for name, blocks, disk_ref, scales in stacks:
             for kind in ("blocks", "scales"):
                 del self._parameters[f"{name}_{kind}"]
             param = Mxfp4ExpertParam(
                 blocks.data,
-                mxfp4_scales = scales.data,
+                mxfp4_scales = scales,
                 mxfp4_transposed = False,
                 mxfp4_dtype = torch.bfloat16,
             )
+            if disk_ref is not None:
+                param._unsloth_disk = disk_ref
             if hasattr(blocks, "_is_hf_initialized"):
                 param._is_hf_initialized = blocks._is_hf_initialized
             if getattr(blocks, "_unsloth_pp_placeholder", False):
@@ -810,7 +819,11 @@ class NemoChonkPreTrainedModel(PreTrainedModel):
 
         names = ("cache_dir", "token", "revision", "local_files_only")
         hub = {k: kwargs[k] for k in names if k in kwargs}
-        path = ensure_converted(pretrained_model_name_or_path, **hub)
+        path = pretrained_model_name_or_path
+        if kwargs.get("subfolder"):  # a merged copy: the released files are in no subfolder
+            hub["subfolder"] = kwargs["subfolder"]
+        else:
+            path = ensure_converted(path, **hub)
         if path != pretrained_model_name_or_path:
             kwargs.pop("revision", None)
         elif path is not None:
@@ -825,8 +838,9 @@ class NemoChonkPreTrainedModel(PreTrainedModel):
         for module in target.modules():
             if callable(getattr(module, "finalize_packed", None)):
                 module.finalize_packed()
-        # Popped: a merged save must not name the untrained release as the base of its adapters.
         source = target.config.__dict__.pop("unsloth_source", None)
+        commit = target.config.__dict__.pop("unsloth_source_commit", None)
+        target.__dict__["_unsloth_converted_base"] = (str(path), commit)
         if source:
             target.name_or_path = target.config._name_or_path = source
         return model
@@ -1041,10 +1055,13 @@ class NemoChonkModel(NemoChonkPreTrainedModel):
                 output_hidden_states = output_hidden_states,
             )
             where.append(index[valid])
-            parts.append([x[valid] for x in (out.last_hidden_state, *(out.hidden_states or ()))])
-        where = (torch.cat(where),)
+            # A device map can leave a hidden state on another GPU than the embeddings.
+            parts.append(
+                [x[valid.to(x.device)] for x in (out.last_hidden_state, *(out.hidden_states or ()))]
+            )
+        where = torch.cat(where)
         full = [
-            x.new_zeros(b * t, d).index_put(where, x).view(b, t, d)
+            x.new_zeros(b * t, d).index_put((where.to(x.device),), x).view(b, t, d)
             for x in map(torch.cat, zip(*parts))
         ]
         return BaseModelOutputWithPast(

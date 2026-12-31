@@ -18,8 +18,10 @@ from loggers import get_logger
 
 logger = get_logger(__name__)
 
-# The slim package's refusal of a weight type or operation.
-_REFUSED = re.compile(r"shared (?:llama\.cpp )?runtime", re.IGNORECASE)
+# audio.cpp's own words: weights or an operation only the full package has, or one llama.cpp's GPU backend refuses.
+_REFUSED = re.compile(
+    r"shared (?:llama\.cpp )?runtime|contains unsupported backend op", re.IGNORECASE
+)
 # SIGILL, SIGABRT, SIGBUS, SIGFPE, SIGSEGV; Windows: abort(), illegal instruction, access violation, fast fail.
 _CRASHES = frozenset((-4, -6, -7, -8, -10, -11, 3, 0xC000001D, 0xC0000005, 0xC0000409))
 _STOPPED = frozenset((-9, -15))

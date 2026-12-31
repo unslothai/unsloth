@@ -3,11 +3,14 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { pasteLongTextAsFile, pastedTextOf } from "../src/features/chat/utils/pasted-text.ts";
 import {
   htmlNodeToMarkdown,
+  insertAtCaret,
   type PasteNode,
   richPasteMarkdown,
 } from "../src/features/chat/utils/rich-paste.ts";
+import { cpuNow } from "./helpers/cpu-clock.ts";
 
 type Child = PasteNode | string;
 function el(tag: string, attrs: Record<string, string> | Child = {}, ...kids: Child[]): PasteNode {
@@ -38,6 +41,140 @@ function clipboard(html: string, plain: string, types: string[] = ["text/html", 
   };
 }
 
+function katex(expression: PasteNode, visible: string, tex?: string, attrs: Record<string, string> = {}) {
+  const annotation = tex ? [el("annotation", { encoding: "application/x-tex" }, tex)] : [];
+  const math = el("math", attrs, el("semantics", el("mrow", expression), ...annotation));
+  return el(
+    "span", { class: "katex" },
+    el("span", { class: "katex-mathml" }, math),
+    el("span", { class: "katex-html", "aria-hidden": "true" }, visible),
+  );
+}
+
+for (const annotated of [true, false]) {
+  test(`KaTeX ${annotated ? "with TeX" : "with only MathML"} pastes once inline and in a long file`, () => {
+    const cost = katex(el("mn", "10"), "10", annotated ? "10" : undefined);
+    const area = katex(el("msup", el("mi", "x"), el("mn", "2")), "x2", annotated ? "x^2" : undefined);
+    const title = el("h2", "Area and cost");
+    const line = el("p", "Pay ", cost, " dollars each. Find the area ", area, ".");
+    const expected = `## Area and cost\n\nPay 10 dollars each. Find the area ${annotated ? "$x^2$" : "$x^{2}$"}.`;
+    const data = clipboard("<h2>Area and cost</h2>", "Pay 10 dollars each.");
+    assert.equal(richPasteMarkdown(data, () => el("body", title, line)), expected);
+
+    const intro = "Example. ".repeat(500).trim();
+    const plain = intro + "\nPay 10 dollars each.";
+    const clipboardData = { ...clipboard("<h2>Area and cost</h2>", plain), files: [], items: [] } as unknown as DataTransfer;
+    const event = { clipboardData, defaultPrevented: false, preventDefault() {} };
+    const convert = () => richPasteMarkdown(clipboardData, () => el("body", el("p", intro), title, line));
+    const files: File[] = [];
+    pasteLongTextAsFile(event, (file) => void files.push(file), undefined, undefined, convert);
+    pasteLongTextAsFile(event, (file) => void files.push(file));
+    assert.deepEqual(files.map((file) => pastedTextOf(file)), [intro + "\n\n" + expected, plain]);
+  });
+}
+
+test("a pasted number needs no heading or bold text to trigger KaTeX conversion", () => {
+  const data = clipboard(
+    'Pay <span class="katex"><span class="katex-mathml"><math><semantics><mrow><mn>10</mn></mrow></semantics></math></span><span class="katex-html">10</span></span> dollars.',
+    "Pay \n10\n10 dollars.",
+  );
+  const body = el("body", "Pay ", katex(el("mn", "10"), "10"), " dollars.");
+  assert.equal(richPasteMarkdown(data, () => body), "Pay 10 dollars.");
+  const partial = clipboard('<span class="katex-mathml">x2</span>', "x²");
+  assert.equal(richPasteMarkdown(partial, () => el("span", { class: "katex-mathml" }, "x2")), null);
+});
+
+test("a KaTeX fraction keeps its operands separate and TeX is cleaned like other text", () => {
+  const fraction = el("mfrac", el("mn", "1"), el("mn", "2"));
+  assert.equal(htmlNodeToMarkdown(katex(fraction, "12")), "$\\frac{1}{2}$");
+  assert.equal(htmlNodeToMarkdown(katex(fraction, "12", "\u0001\\tfrac12")), "$\\tfrac12$");
+});
+
+test("everyday KaTeX formulas paste once when Chromium drops the TeX", () => {
+  const mi = (value: string) => el("mi", value);
+  const mn = (value: string) => el("mn", value);
+  const mo = (value: string) => el("mo", value);
+  const row = (...parts: PasteNode[]) => el("mrow", ...parts);
+  const square = (value: string) => el("msup", mi(value), mn("2"));
+  for (const [shown, ...parts] of [
+    ["x+1=5", mi("x"), mo("+"), mn("1"), mo("="), mn("5")],
+    ["-5", mo("\u2212"), mn("5")],
+    ["10.5", mn("10.5")],
+    ["50%", mn("50"), mi("%")],
+    ["10 kg", mn("10"), el("mtext", " kg")],
+    ["$E=mc^{2}$", mi("E"), mo("="), mi("m"), square("c")],
+    ["$x_{i}$", el("msub", mi("x"), mi("i"))],
+    ["$x_{1}^{2}$", el("msubsup", mi("x"), mn("1"), mn("2"))],
+    ["$\\sqrt{x+1}$", el("msqrt", row(mi("x"), mo("+"), mn("1")))],
+    ["$\\frac{x^{2}}{50\\%}$", el("mfrac", square("x"), row(mn("50"), mi("%")))],
+  ] as [string, ...PasteNode[]][]) {
+    assert.equal(htmlNodeToMarkdown(katex(row(...parts), "drawn")), shown);
+  }
+  assert.equal(htmlNodeToMarkdown(katex(mn("10.5"), "10.5", "10.5")), "10.5");
+  const spaced = row(mn("10"), el("mspace", { width: "1em" }), mn("20"));
+  assert.equal(htmlNodeToMarkdown(katex(spaced, "1020")), "10 20");
+  const matrix = el("mtable", el("mtr", el("mtd", mn("1"))));
+  assert.equal(htmlNodeToMarkdown(katex(matrix, "1")), "11");
+});
+
+test("KaTeX words, set braces, dollars and binomials keep their meaning without the TeX", () => {
+  const mi = (value: string) => el("mi", value);
+  const mo = (value: string) => el("mo", value);
+  const row = (...parts: PasteNode[]) => el("mrow", ...parts);
+  const square = (base: PasteNode) => el("msup", base, el("mn", "2"));
+  const choose = el("mfrac", { linethickness: "0px" }, mi("n"), mi("k"));
+  for (const [shown, math] of [
+    ["{1,2}", row(mo("{"), el("mn", "1"), mo(","), el("mn", "2"), mo("}"))],
+    ["$x^{2}∈\\{1\\}$", row(square(mi("x")), mo("∈"), mo("{"), el("mn", "1"), mo("}"))],
+    ["$\\operatorname{sin}x^{2}$", row(mi("sin"), mo("\u2061"), square(mi("x")))],
+    ["$n\\operatorname{log}n$", row(mi("n"), mi("log"), mo("\u2061"), mi("n"))],
+    ["$\\text{my\\_var is }x^{2}$", row(el("mtext", "my_var is "), square(mi("x")))],
+    ["$\\textdollar 5x^{2}$", row(mi("$"), el("mn", "5"), square(mi("x")))],
+    ["$a\\operatorname{mod}x^{2}$", row(mi("a"), mo("mod"), square(mi("x")))],
+    ["$\\vert{}A\\vert{}x^{2}$", row(mo("|"), mi("A"), mo("|"), square(mi("x")))],
+    ["$\\text{a\\textbar{}b}x^{2}$", row(el("mtext", "a|b"), square(mi("x")))],
+    ["$({n \\atop k})$", row(mo("("), choose, mo(")"))],
+  ] as const) assert.equal(htmlNodeToMarkdown(katex(math, "drawn")), shown);
+});
+
+test("KaTeX vectors, number sets and negative gaps keep their meaning without the TeX", () => {
+  const letter = (mathvariant: string, value: string) => el("mi", { mathvariant }, value);
+  const gap = (width: string) => el("mrow", el("mn", "3"), el("mspace", { width }), el("mn", ".14"));
+  for (const [math, shown] of [
+    [el("msup", letter("bold", "v"), el("mn", "2")), "${\\mathbf{v}}^{2}$"],
+    [letter("double-struck", "R"), "$\\mathbb{R}$"],
+    [letter("normal", "\u0393"), "\u0393"],
+    [gap("-1pt"), "3.14"],
+    [gap("1em"), "3 .14"],
+    [el("mrow", el("msup", el("mi", "x"), el("mn", "2")), el("mspace", { width: "1em" }), el("mi", "y")), "$x^{2}\\;y$"],
+    [el("mrow", el("msup", el("mi", "x"), el("mn", "2")), el("mspace", { width: "1em" })), "$x^{2}\\;$"],
+  ] as const) assert.equal(htmlNodeToMarkdown(katex(math, "drawn")), shown);
+});
+
+test("KaTeX TeX with a dollar or a display equation still renders after a paste", () => {
+  const square = el("msup", el("mi", "x"), el("mn", "2"));
+  assert.equal(htmlNodeToMarkdown(katex(square, "drawn", "\\$5x^2")), "$\\textdollar 5x^2$");
+  assert.equal(htmlNodeToMarkdown(katex(square, "drawn", "a*b*c")), "$a*b*c$");
+  const equation = katex(square, "drawn", "x^2\\tag{1}", { display: "block" });
+  assert.equal(htmlNodeToMarkdown(el("p", "So ", equation, " holds")), "So\n\n$$\nx^2\\tag{1}\n$$\n\nholds");
+});
+
+test("simple display math stays separate from prose, and TeX ties paste as spaces", () => {
+  const equation = el("mrow", el("mi", "x"), el("mo", "="), el("mn", "1"));
+  const mass = el("mrow", el("mn", "10"), el("mtext", "\u00a0"), el("mi", "k"), el("mi", "g"));
+  for (const annotated of [true, false]) {
+    const block = katex(equation, "x=1", annotated ? "x=1" : undefined, { display: "block" });
+    assert.equal(htmlNodeToMarkdown(el("p", "Before", block, "After")), "Before\n\n$$\nx=1\n$$\n\nAfter");
+    assert.equal(htmlNodeToMarkdown(katex(mass, "10 kg", annotated ? "10~kg" : undefined)), "10 kg");
+  }
+});
+
+test("partial KaTeX and unrelated spans still use normal rich paste", () => {
+  const visible = el("span", { class: "katex-html", "aria-hidden": "true" }, el("strong", "10"));
+  assert.equal(htmlNodeToMarkdown(el("span", { class: "katex" }, visible)), "**10**");
+  assert.equal(htmlNodeToMarkdown(el("span", { class: "label" }, "Pay ", visible)), "Pay **10**");
+});
+
 test("links keep their target, and bare URLs stay bare", () => {
   const body = el("body", el("p", "See ", el("a", { href: "https://unsloth.ai/docs" }, "the docs"), " or ", el("a", { href: "https://x.com/a b" }, "https://x.com/a b"), "."));
   assert.equal(htmlNodeToMarkdown(body), "See [the docs](https://unsloth.ai/docs) or https://x.com/a%20b.");
@@ -46,6 +183,92 @@ test("links keep their target, and bare URLs stay bare", () => {
 test("spaces inside a link's tag still separate it from its neighbours", () => {
   const body = el("body", el("p", "Read", el("a", { href: "https://unsloth.ai/docs" }, " the docs "), "now"));
   assert.equal(htmlNodeToMarkdown(body), "Read [the docs](https://unsloth.ai/docs) now");
+});
+
+test("a Wikipedia formula keeps its TeX, and other pictures stay out", () => {
+  const shown = el("msup", el("mi", "x"), el("mn", "2"));
+  const math = (data: string) => el("math", { class: "mwe-math-element mwe-math-element-inline", "data-mw": data }, shown);
+  const tex = (extsrc: string) => math(JSON.stringify({ name: "math", attrs: {}, body: { extsrc } }));
+  const picture = (alt: string) => el("img", { class: "mwe-math-fallback-image-inline mw-invert", alt });
+  const says = (...kids: Child[]) => htmlNodeToMarkdown(el("body", el("p", "So ", ...kids, ".")));
+  assert.equal(says(tex("\\textstyle ax^2 + bx + c = 0"), " and ", tex("x^2")), "So $ax^2 + bx + c = 0$ and $x^2$.");
+  assert.equal(says(picture("{\\displaystyle \\pi r^{2}}"), " and ", picture("x")), "So $\\pi r^{2}$ and $x$.");
+  assert.equal(says(tex("{\\displaystyle x}+{y}")), "So ${\\displaystyle x}+{y}$.");
+  assert.equal(says(math("bad"), " or ", math("{}"), " or ", el("math", shown)), "So x2 or x2 or x2.");
+  assert.equal(says("round", el("img", { class: "not-mwe-math", alt: "A circle" })), "So round.");
+});
+
+test("pasting just a Wikipedia formula keeps one copy, including on older wikis", () => {
+  const attrs = { class: "mwe-math-element" };
+  const data = JSON.stringify({ body: { extsrc: "\\frac{40}{8}" } });
+  const math = el("math", { ...attrs, "data-mw": data }, "408");
+  const image = el("img", { class: "mwe-math-fallback-image-inline", alt: "x^2" });
+  const legacy = el("span", attrs, el("span", el("math", "x2")), image);
+  const paste = (html: string, node: PasteNode) => richPasteMarkdown(clipboard(html, "plain"), () => el("body", node));
+  assert.equal(paste(`<math class="mwe-math-element" data-mw='${data}'>408</math>`, math), "$\\frac{40}{8}$");
+  assert.equal(paste('<img class="mwe-math-fallback-image-inline" alt="x^2">', image), "$x^2$");
+  assert.equal(paste('<span class="mwe-math-element"><math>x2</math><img class="mwe-math-fallback-image-inline" alt="x^2"></span>', legacy), "$x^2$");
+});
+
+test("Markdown escaping in links and tables preserves the meaning of TeX", () => {
+  const math = (alt: string) => el("img", { class: "mwe-math-fallback-image-inline", alt });
+  const link = el("a", { href: "https://example.org" }, "[range] ", math("\\left[0,1\\right]"));
+  assert.equal(htmlNodeToMarkdown(link), "[\\[range\\] $\\left[0,1\\right]$](https://example.org)");
+  const cell = el("td", "a|b ", math("|x|"), " ", math("\\|v\\|"));
+  assert.equal(htmlNodeToMarkdown(el("table", el("tr", cell))), "a|b $|x|$ $\\|v\\|$");
+  assert.equal(htmlNodeToMarkdown(el("table", el("tr", el("td", math("x"))))), "| $x$ |\n| --- |");
+  const code = el("tr", el("td", el("pre", "print(x)")), el("td", math("|x|")));
+  assert.equal(htmlNodeToMarkdown(el("table", code)), "```\nprint(x)\n```\n\n$|x|$");
+});
+
+test("Wikipedia display equations keep their own block and line breaks", () => {
+  const tex = "\\begin{align}\n  x &= 1\n\\end{align}";
+  const math = el("math", { class: "mwe-math-element", display: "block", "data-mw": JSON.stringify({ body: { extsrc: tex } }) });
+  const image = el("img", { class: "mwe-math-fallback-image-display", alt: tex });
+  const wrapper = el("span", { class: "mwe-math-element", "data-mw": JSON.stringify({ attrs: { display: "block" }, body: { extsrc: tex } }) }, image);
+  for (const node of [math, image, wrapper]) {
+    assert.equal(htmlNodeToMarkdown(el("p", "See ", node, " next")), `See\n\n$$\n${tex}\n$$\n\nnext`);
+  }
+  const row = el("tr", el("td", "A"), el("td", math), el("td", "B"));
+  const table = el("table", row);
+  const nested = el("table", el("tr", el("td", table)));
+  for (const node of [table, nested]) {
+    assert.equal(htmlNodeToMarkdown(node), `A\n\n$$\n${tex}\n$$\n\nB`);
+  }
+  const captioned = el("table", el("caption", math), el("tr", el("td", "A")));
+  assert.equal(htmlNodeToMarkdown(captioned), `$$\n${tex}\n$$\n\n| A |\n| --- |`);
+});
+
+test("display fences stay on separate lines when replacing a selection", () => {
+  const input = { value: "Explain OLD please", selectionStart: 8, selectionEnd: 11, focus() {} } as HTMLTextAreaElement;
+  const globals = globalThis as Record<string, unknown>;
+  const saved = globals.document;
+  let next = "";
+  try {
+    globals.document = {};
+    insertAtCaret(input, "$$\nx=1\n$$", (text) => { next = text; });
+  } finally {
+    if (saved === undefined) delete globals.document;
+    else globals.document = saved;
+  }
+  assert.equal(next, "Explain \n\n$$\nx=1\n$$\n\n please");
+});
+
+test("tables preserve TeX separators and literal text bars", () => {
+  for (const alt of ["\\begin{array}{c|c}a&b\\end{array}", "\\begin{matrix}a\\\\|b|\\end{matrix}", "\\text{a|b}"]) {
+    const array = el("img", { class: "mwe-math-fallback-image-inline", alt });
+    const row = el("tr", el("td", "A"), el("td", array));
+    assert.equal(htmlNodeToMarkdown(el("table", row)), `A\t$${alt}$`);
+  }
+});
+
+test("adjacent formulas and literal dollars have unambiguous delimiters", () => {
+  const math = (alt: string) => el("img", { class: "mwe-math-fallback-image-inline", alt });
+  assert.equal(htmlNodeToMarkdown(math("x +\n- y")), "$x + - y$");
+  assert.equal(htmlNodeToMarkdown(math("x + % note\n- y")).trim(), "$$\nx + % note\n- y\n$$");
+  assert.equal(htmlNodeToMarkdown(el("p", math("x"), el("span", math("y")))), "$x$ $y$");
+  assert.equal(htmlNodeToMarkdown(math("\\text{cost}=\\$5")), "$$\\text{cost}=\\$5$$");
+  assert.equal(htmlNodeToMarkdown(math("5\\$")), "$$ 5\\$ $$");
 });
 
 test("unsafe or relative links paste as their text only", () => {
@@ -270,6 +493,72 @@ test("a copy holding only a code block or styled spans still converts", () => {
   );
 });
 
+const withStrike = (...args: Parameters<typeof el>) => ({
+  ...el(...args),
+  style: { textDecorationLine: "line-through" },
+});
+const struck = (child: Child, style = "") => withStrike("span", { style }, child);
+
+test("a styled strike reaches Markdown once, including a paste with no other formatting", () => {
+  for (const property of ["text-decoration", "text-decoration-line"]) {
+    const css = property + ": underline line-through";
+    const data = clipboard('<span style="' + css + '">deposit</span>', "deposit");
+    const span = struck("deposit", css);
+    span.style.textDecorationLine = "underline line-through";
+    assert.equal(richPasteMarkdown(data, () => span), "~~deposit~~");
+  }
+  assert.equal(htmlNodeToMarkdown(struck("9 AM", "font-weight:bold")), "~~**9 AM**~~");
+  assert.equal(htmlNodeToMarkdown(el("s", struck("9 AM"))), "~~9 AM~~");
+  assert.equal(htmlNodeToMarkdown(struck(el("del", "9 AM"))), "~~9 AM~~");
+  assert.equal(htmlNodeToMarkdown(struck(katex(el("mn", "10"), "10"))), "~~10~~");
+  assert.equal(htmlNodeToMarkdown(el("ul", el("li", struck("done")), el("li", "next"))), "- ~~done~~\n- next");
+});
+
+test("a strike on a list item, cell, paragraph, link or <strike> tag is kept", () => {
+  assert.equal(htmlNodeToMarkdown(el("ul", withStrike("li", "done"), el("li", "next"))), "- ~~done~~\n- next");
+  assert.equal(
+    htmlNodeToMarkdown(el("table", el("tr", withStrike("td", "done"), el("td", "9 AM")))),
+    "| ~~done~~ | 9 AM |\n| --- | --- |",
+  );
+  assert.equal(htmlNodeToMarkdown(el("div", withStrike("p", "done"), el("p", "next"))), "~~done~~\n\nnext");
+  assert.equal(htmlNodeToMarkdown(withStrike("a", { href: "https://a.b" }, "old")), "[~~old~~](https://a.b)");
+  assert.equal(htmlNodeToMarkdown(withStrike("p", el("s", "done"))), "~~done~~");
+  assert.equal(htmlNodeToMarkdown(withStrike("div", el("ul", el("li", "kept")))), "- kept");
+  const data = clipboard("<div><strike>done</strike></div><div>next</div>", "done\nnext");
+  assert.equal(richPasteMarkdown(data, () => el("body", el("div", el("strike", "done")), el("div", "next"))), "~~done~~\n\nnext");
+});
+
+test("touching struck runs share one pair of marks", () => {
+  const pre = "white-space:pre-wrap;";
+  assert.equal(htmlNodeToMarkdown(el("p", struck("old", pre), struck("price", pre + "font-weight:700"))), "~~old**price**~~");
+  assert.equal(htmlNodeToMarkdown(el("p", el("s", "a"), el("del", "b"), struck("c"))), "~~abc~~");
+  const bold = "font-weight:700";
+  assert.equal(htmlNodeToMarkdown(el("p", struck("old", bold), struck("price", bold))), "~~**oldprice**~~");
+  assert.equal(htmlNodeToMarkdown(el("p", el("s", el("b", el("i", "a"))), el("s", el("b", "b")))), "~~***a*b**~~");
+  assert.equal(htmlNodeToMarkdown(el("p", struck("old "), struck("price"), " now")), "~~old~~ ~~price~~ now");
+  assert.equal(htmlNodeToMarkdown(el("p", "~~~~", el("code", "~~~~"), struck("a"))), "~~~~`~~~~`~~a~~");
+});
+
+test("joining styles keeps adjacent code spans separate", () => {
+  for (const [tag, mark] of [["s", "~~"], ["b", "**"], ["i", "*"]]) {
+    const code = (text: string) => el(tag, el("code", text));
+    assert.equal(htmlNodeToMarkdown(el("p", code("a"), code("b"), code("c`d"))), mark + "`a` `b` ``c`d``" + mark);
+  }
+});
+
+test("a decoration hint stops at the next property", () => {
+  const plain = "text-decoration: underline, example: line-through";
+  const data = clipboard(`<p>${plain}</p>`, plain);
+  assert.equal(richPasteMarkdown(data, () => assert.fail("plain text should not be parsed")), null);
+});
+
+test("use the browser's resolved decoration when a later declaration cancels a strike", () => {
+  for (const line of ["underline", "none"]) {
+    const span = el("span", { style: "text-decoration:line-through;text-decoration:" + line }, "deposit");
+    assert.equal(htmlNodeToMarkdown({ ...span, style: { textDecorationLine: line } }), "deposit");
+  }
+});
+
 test("a table caption and line breaks inside code survive", () => {
   assert.equal(
     htmlNodeToMarkdown(el("table", el("caption", "Use these limits"), el("tr", el("th", "A")), el("tr", el("td", "1")))),
@@ -361,11 +650,11 @@ test("long whitespace runs convert in linear time", () => {
     el("body", el("table", el("tr", el("td", { style: "white-space:pre-wrap" }, run(" ")), el("td", run("\u00a0"))))),
     el("body", el("div", { style: "white-space:pre-wrap" }, el("b", "a\n\n".repeat(20_000)))),
   ];
-  const start = performance.now();
+  const start = cpuNow();
   for (const body of bodies) htmlNodeToMarkdown(body);
   const plain = run(" ");
   richPasteMarkdown({ types: ["text/html"], getData: (type: string) => (type === "text/html" ? "<b>x</b>" : plain) }, () => el("body", el("b", "q")));
-  assert.ok(performance.now() - start < 1000);
+  assert.ok(cpuNow() - start < 1000);
 });
 
 test("layout non-breaking spaces in preformatted spans become spaces", () => {

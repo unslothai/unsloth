@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import atexit
 import contextlib
 import functools
 import importlib.util
@@ -77,6 +78,46 @@ def _is_managed_cmd_shim(path: Path) -> bool:
     except OSError:
         return False
     return all(marker in body for marker in _CMD_SHIM_MARKERS)
+
+
+# Gives up quietly: the next start or update tries again.
+_DELETE_ONCE_FREE = """import os, sys, time
+for _ in range(20):
+    try:
+        os.unlink(sys.argv[1])
+    except FileNotFoundError:
+        break
+    except OSError:
+        time.sleep(0.5)"""
+
+
+def _delete_after_exit(path: Path) -> None:
+    # The base interpreter: a python.exe of the venv would look like a running Studio to an update.
+    python = getattr(sys, "_base_executable", None) or sys.executable
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    quiet = subprocess.DEVNULL
+    with contextlib.suppress(OSError):
+        subprocess.Popen(
+            [python, "-I", "-c", _DELETE_ONCE_FREE, str(path)],
+            stdin = quiet,
+            stdout = quiet,
+            stderr = quiet,
+            creationflags = flags,
+        )
+
+
+def _drop_refused_shim() -> bool:
+    """With Smart App Control on, drop unsloth.exe so "unsloth" finds our unsloth.cmd. False if it is in use."""
+    shim = STUDIO_HOME / "bin" / "unsloth.exe"
+    if not shim.is_file() or not smart_app_control_is_on():
+        return True
+    if not _is_managed_cmd_shim(shim.with_name("unsloth.cmd")):
+        return True
+    try:
+        shim.unlink(missing_ok = True)
+    except OSError:
+        return False
+    return True
 
 
 def _resolve_studio_home() -> tuple[Path, bool]:
@@ -303,9 +344,22 @@ def _studio_runtime_launch_guard(*, inherited: bool = False, wait: bool = False)
         typer.echo(f"Error: could not coordinate the Unsloth launch: {exc}", err = True)
         raise typer.Exit(1)
 
+    global _held_launch_guard
+    _held_launch_guard = guard
     try:
         yield acquired
     finally:
+        _release_studio_runtime_launch_guard()
+
+
+_held_launch_guard = None
+
+
+def _release_studio_runtime_launch_guard() -> None:
+    """Call only from the thread that took the guard: a Windows mutex has an owner."""
+    global _held_launch_guard
+    guard, _held_launch_guard = _held_launch_guard, None
+    if guard is not None:
         guard.__exit__(None, None, None)
 
 
@@ -1732,6 +1786,10 @@ def _load_model_via_http(
         return require_completed_padded_body(url, raise_for_deferred_error(url, body))
     except urllib.error.HTTPError as exc:
         body = exc.read().decode(errors = "replace")
+        try:
+            body = json.loads(body)["detail"]["message"]
+        except (ValueError, KeyError, TypeError):
+            pass
         raise RuntimeError(f"Model load failed (HTTP {exc.code}): {body}") from exc
 
 
@@ -2210,6 +2268,8 @@ def studio_default(
             run_kwargs["ssl_keyfile"] = str(ssl_keyfile) if ssl_keyfile else None
         if resolved_frontend is not None:
             run_kwargs["frontend_path"] = resolved_frontend
+        _drop_refused_shim()
+        run_mod._on_secure_link_wait = _release_studio_runtime_launch_guard
         run_server(**run_kwargs)
 
     _graceful_shutdown_on_sigterm()
@@ -2378,7 +2438,8 @@ def run(
         help = (
             "GPU memory strategy for GGUF models. Auto lets Unsloth select GPUs "
             "and cap context to fit VRAM. Manual with default layers and context "
-            "delegates placement and sizing to llama.cpp --fit."
+            "delegates placement and sizing to llama.cpp --fit, which uses every GPU; "
+            "one GPU is planned as auto."
         ),
     ),
     speculative_type: Optional[SpeculativeType] = typer.Option(
@@ -2982,6 +3043,8 @@ def run(
     if resolved_frontend is not None:
         run_kwargs["frontend_path"] = resolved_frontend
     with _studio_runtime_launch_guard(inherited = runtime_gate_handoff):
+        _drop_refused_shim()
+        run_mod._on_secure_link_wait = _release_studio_runtime_launch_guard
         app = run_server(**run_kwargs)
     actual_port = getattr(app.state, "server_port", port) or port
 
@@ -4135,6 +4198,8 @@ def _fetch_installer(installer_name: str, *, verbose: bool = False) -> Optional[
     if not _is_allowed_installer_url(url):
         typer.echo(f"  refresh-launcher  refusing to fetch {installer_name} from {url}")
         return None
+    with contextlib.suppress(Exception):
+        import studio.prebuilt_core  # noqa: F401  its import lets Windows and macOS check certificates
     try:
         opener = _build_installer_opener()
         request = urllib.request.Request(url, headers = {"User-Agent": "unsloth-studio-update"})
@@ -4931,11 +4996,10 @@ class _WindowsLauncherUpdateTransaction:
         # Keep the copies until the launcher is back: they are the only recovery material.
         if not self._is_valid_pe(self.launcher):
             return
-        orphans = [self.stale, self.backup, self.legacy_backup]
-        # As install.ps1 leaves it: beside an .exe, typing "unsloth" would start the refused .exe.
-        if smart_app_control_is_on() and _is_managed_cmd_shim(STUDIO_HOME / "bin" / "unsloth.cmd"):
-            orphans.append(self.shim)
-        for orphan in orphans:
+        # Not at a server's start: the server's job object would end the helper with it.
+        if not _drop_refused_shim():
+            atexit.register(_delete_after_exit, self.shim)
+        for orphan in (self.stale, self.backup, self.legacy_backup):
             if orphan is None:
                 continue
             try:
@@ -5033,7 +5097,7 @@ def _managed_llama_dir_ignoring_the_override() -> Path:
     """The desktop scrubs the studio home variables, so restore the inferred root or the legacy tree is graded."""
     from studio.install_llama_prebuilt import default_managed_llama_dir
 
-    # Master root first: runtimes sit beside studio/, which default_managed_llama_dir does not see.
+    # Master root first: runtimes sit beside studio/.
     master_dir = _master_root_llama_dir()
     if master_dir is not None:
         return master_dir
@@ -5212,4 +5276,38 @@ def reset_password(
     typer.echo(
         "Sessions and API keys revoked. A running Unsloth takes it on the next request, "
         "though repeated failed logins can hold the rate limit shut for up to a minute."
+    )
+
+
+@studio_app.command("reset-token-limit-password")
+def reset_token_limit_password(
+    username: Optional[str] = typer.Option(
+        None, "--username", help = "Account to reset; required with multiple active accounts."
+    ),
+):
+    """Remove a forgotten token limit password. The limit itself and what was used stay as they are."""
+    try:
+        with contextlib.closing(_connect_auth_db()) as auth_db:
+            target = _reset_password_username(auth_db, username)
+            home = STUDIO_HOME
+            if target != DEFAULT_ADMIN_USERNAME:
+                (account_id,) = auth_db.execute(
+                    "SELECT account_id FROM auth_user WHERE username = ?", (target,)
+                ).fetchone()
+                home = home / "accounts" / account_id
+        removed = 0
+        if (home / "studio.db").is_file():
+            with contextlib.closing(sqlite3.connect(home / "studio.db", timeout = 30)) as conn, conn:
+                if conn.execute("PRAGMA table_info(usage_cap)").fetchone():
+                    removed = conn.execute(
+                        "UPDATE usage_cap SET lock_salt = NULL, lock_hash = NULL"
+                        " WHERE lock_hash IS NOT NULL"
+                    ).rowcount
+    except (OSError, sqlite3.Error) as exc:
+        typer.echo(f"Error: could not remove the token limit password ({exc}).", err = True)
+        raise typer.Exit(1)
+    typer.echo(
+        f"Removed the token limit password for '{target}'."
+        if removed
+        else f"'{target}' has no token limit password."
     )

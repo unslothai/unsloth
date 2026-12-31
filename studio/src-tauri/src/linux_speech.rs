@@ -31,7 +31,10 @@ async fn connect() -> io::Result<Connection> {
         return Ok(BufReader::new(stream));
     }
     // libspeechd's client can activate the per-user daemon on first use.
-    tokio::process::Command::new("spd-say")
+    let mut client = tokio::process::Command::new("spd-say");
+    // The daemon it starts outlives the AppImage mount.
+    crate::process::scrub_appimage_python_env_tokio(&mut client);
+    client
         .arg("--list-output-modules")
         .stdin(Stdio::null())
         .stdout(Stdio::null())

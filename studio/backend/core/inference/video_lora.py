@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Iterable, Optional
 
 from loggers import get_logger
+from utils.account_context import current_account_id
 
 from .diffusion_load_stop import raise_if_load_stopped
 
@@ -24,6 +25,7 @@ logger = get_logger(__name__)
 LORAS_ATTR = "_unsloth_loras"
 LORAS_BAKED_ATTR = "_unsloth_loras_baked"
 BAKED_SPECS_ATTR = "_unsloth_baked_lora_specs"
+ACCOUNTS_ATTR = "_unsloth_lora_accounts"
 
 _PREFIXES = ("transformer.", "base_model.model.", "diffusion_model.", "model.diffusion_model.")
 _A_SUFFIXES = (".lora_A.weight", ".lora_A.default.weight", ".lora_down.weight")
@@ -371,8 +373,10 @@ def load_refusal(
     if fam is None:
         return None
     label = getattr(fam, "label", None) or getattr(fam, "name", None) or "this model"
-    from . import video_gguf_lora
+    from . import video_gguf_lora, video_sd_cpp
 
+    if kind != "pipeline" and video_sd_cpp.torch_absent():
+        return video_sd_cpp.torch_required_for(f"A LoRA on {label}")
     if kind != "pipeline" and not video_gguf_lora.supported(fam, kind):
         what = "GGUF" if kind == "gguf" else "single-file"
         return (
@@ -659,6 +663,7 @@ def planned_side_branch_quant(
     cancel_event: Optional[threading.Event] = None,
     task: Optional[str] = None,
     headers: Optional[tuple] = None,
+    on_unread: Any = None,
 ) -> Optional[str]:
     """``local_files_only`` None is a download plan: it fetches no adapter and reads Hub headers, unless given."""
     if not (side_branch_enabled(fam) and getattr(fam, "modular_workflow", None)):
@@ -703,6 +708,8 @@ def planned_side_branch_quant(
         refusal = None if hub_error is None else lora_refusal(hub_error)
         if refusal is not None:
             raise refusal from hub_error
+        if on_unread is not None:
+            on_unread()
         return "none" if _precision_unset(transformer_quant) else transformer_quant
     return side_branch_transformer_quant(fam, transformer_quant, resolved)
 
@@ -718,6 +725,8 @@ def check_families(specs: Iterable[tuple[str, float]], family: Optional[str]) ->
     catalog = diffusion_lora._catalog_by_id()
     for lora_id, _weight in specs:
         entry = catalog.get(lora_id)
+        if entry is None and "/" not in lora_id:
+            entry = diffusion_lora.unlisted_local_lora(lora_id)
         if entry is None:
             if "/" not in lora_id:
                 raise diffusion_lora.LoraSelectionError(
@@ -749,6 +758,7 @@ def resolve(
     """With ``expert_pair`` every spec must be a catalog pair, whose ``path_2`` adapts ``transformer_2``."""
     from core.inference import diffusion_lora
     from core.inference.lora_repo_files import made_for_another
+    from core.inference.peft_names import adapter_names
 
     resolved = diffusion_lora.resolve_specs(
         [(i, w) for (i, w) in specs if w != 0],
@@ -764,15 +774,9 @@ def resolve(
             f"GGUF LoRA adapters cannot be baked into a video model ({', '.join(bad)}); use a .safetensors adapter."
         )
     out: list[tuple[str, str, float]] = []
-    seen: set[str] = set()
-    for r in resolved:
+    for name, r in zip(adapter_names(r.alias for r in resolved), resolved):
         if bool(r.path_2) != expert_pair:
             raise diffusion_lora.LoraSelectionError(_pair_mismatch(r.id, expert_pair))
-        name, n = r.alias, 1
-        while name in seen:
-            n += 1
-            name = f"{r.alias}_{n}"
-        seen.add(name)
         for path in filter(None, (r.path, r.path_2)):
             _fetch_hub_adapter_config(path, hf_token, local_files_only)
             if family == "minimax-h3" and Path(path).name == "adapter.safetensors":
@@ -1282,6 +1286,19 @@ def _stacked_b(terms: Iterable[tuple]) -> Any:
     return torch.cat([b.float() * float(scale) for _a, b, scale in terms], dim = 1)
 
 
+def _layer_factors(module: Any, deltas: dict, family: Optional[str], component: str) -> Iterable:
+    import torch
+
+    from .video_minimax_h3_adaln import fold_modulation_lora, h3_curve_table, h3_time_basis
+
+    table = h3_curve_table(module) if family == _H3_FAMILY else None
+    folded = {m for m in deltas if table is not None and _H3_CURVE_FOLDED.match(m)}
+    basis = h3_time_basis(table, component) if folded else None
+    for m, terms in deltas.items():
+        a = torch.cat([t[0].float() for t in terms], dim = 0)
+        yield m, fold_modulation_lora(a, basis) if m in folded else a, _stacked_b(terms)
+
+
 def _side_branch_factors(
     module: Any,
     files: Iterable[tuple[str, float]],
@@ -1290,22 +1307,8 @@ def _side_branch_factors(
     family: Optional[str],
     component: str,
 ) -> dict:
-    import torch
-
-    from .video_minimax_h3_adaln import fold_modulation_lora, h3_curve_table, h3_time_basis
-
-    factors = {
-        m: (torch.cat([t[0].float() for t in terms], dim = 0), _stacked_b(terms))
-        for m, terms in _side_branch_deltas(module, files, label = label, family = family).items()
-    }
-    table = h3_curve_table(module) if family == _H3_FAMILY else None
-    folded = [m for m in factors if table is not None and _H3_CURVE_FOLDED.match(m)]
-    if folded:
-        basis = h3_time_basis(table, component)
-        for m in folded:
-            a, b = factors[m]
-            factors[m] = (fold_modulation_lora(a, basis), b)
-    return factors
+    deltas = _side_branch_deltas(module, files, label = label, family = family)
+    return {m: (a, b) for m, a, b in _layer_factors(module, deltas, family, component)}
 
 
 def attach_side_branch_(
@@ -1463,15 +1466,16 @@ def side_branch_strengths(pipe: Any, loras: Any) -> Optional[list[float]]:
 
 
 def switchable_loras(pipe: Any) -> list[str]:
-    if not (strength_in_place(pipe) and lora_off_in_place(pipe)):
+    # One read of each: the status asks while a load puts another LoRA in place.
+    source = getattr(pipe, SIDE_BRANCH_SOURCE_ATTR, None)
+    if source is None or not (strength_in_place(pipe) and lora_off_in_place(pipe)):
         return []
     held = getattr(pipe, SWITCHABLE_ATTR, None)
-    if held is None:
-        marks = getattr(pipe, SIDE_BRANCH_SOURCE_ATTR)[1]
-        pinned = h3_curve_replaced_target(m[1] for m in marks) is not None
-        held = [] if pinned else [m[0] for m in marks]
+    if held is None or held[0] is not source:
+        pinned = h3_curve_replaced_target(m[1] for m in source[1]) is not None
+        held = (source, [] if pinned else [m[0] for m in source[1]])
         setattr(pipe, SWITCHABLE_ATTR, held)
-    return list(held)
+    return list(held[1])
 
 
 def names_side_branch(pipe: Any, loras: Any) -> bool:
@@ -1569,6 +1573,34 @@ def mark_baked(pipe: Any, baked: tuple, specs: Any) -> None:
     setattr(pipe, LORAS_ATTR, tuple(baked))
     setattr(pipe, LORAS_BAKED_ATTR, bool(baked))
     setattr(pipe, BAKED_SPECS_ATTR, tuple(active_specs(specs)) if baked else ())
+    me = current_account_id()
+    # Added to the earlier ones: a change in place leaves another account's LoRA in the model, switched off.
+    brought = {i: me for (i, _w) in normalize_specs(specs)}
+    setattr(pipe, ACCOUNTS_ATTR, {**getattr(pipe, ACCOUNTS_ATTR, {}), **brought})
+
+
+def visible_loras(pipe: Any) -> dict[str, Any]:
+    from .diffusion_lora import HIDDEN_LORA, hidden_loras
+
+    specs, files = baked_lora_specs(pipe), baked_lora_files(pipe)
+    names, switchable = baked_lora_names(pipe), switchable_loras(pipe)
+    baked = [i for (i, _w) in getattr(pipe, BAKED_SPECS_ATTR, ()) or ()]
+    brought = getattr(pipe, ACCOUNTS_ATTR, {})
+    held = [*baked, *switchable, *(spec["id"] for spec in specs)]
+    ids = hidden_loras((i, brought.get(i)) for i in held)
+    if ids:
+        shown = [name for i, name in zip(baked, names) if i not in ids]
+        # Last, so the others still line up with the specs the page selects for the next load.
+        names = shown + [HIDDEN_LORA] * (len(names) - len(shown))
+        specs = [spec for spec in specs if spec["id"] not in ids]
+        files = {i: file for i, file in files.items() if i not in ids}
+        switchable = [i for i in switchable if i not in ids]
+    return {
+        "baked_loras": names,
+        "baked_lora_specs": specs,
+        "baked_lora_files": files,
+        "switchable_loras": switchable,
+    }
 
 
 def baked_lora_names(pipe: Any) -> list[str]:

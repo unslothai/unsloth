@@ -7,21 +7,22 @@ import {
   LOAD_FAILURE_TOAST_DURATION,
   trackLoadFailureToast,
 } from "@/lib/load-failure-toasts";
+import { offersOf as mediaOffersOf } from "@/lib/media-offers";
 import { cardForRow } from "@/lib/media-load-cards";
 import { modelErrorToast } from "@/lib/model-error-toast";
 import { generationFailureLogsAction } from "@/features/settings/lib/view-logs-action";
-import { isRetiredCopySnapshot, readImageModel, retiredSnapshotAsLoaded, rememberImageModel, matchesRememberedModel, componentFilesMatch, componentFieldsOwnerAfterLoad, componentFilesForModel, forgetStaleImageComponents, forgetStaleResidentComponents, recalledComponentFiles, reconcileRememberedComponents, rememberLoadedImageComponents, recoveredComponentFields, seedImageComponents, rememberPendingImageLoad, clearPendingImageLoad, finishedLoadTarget, type ImageComponentFiles, type ImageModelKey, type RememberedImageModel } from "./image-model-recall";
+import { isRetiredCopySnapshot, loadedElsewhere, readImageModel, retiredSnapshotAsLoaded, rememberImageModel, matchesRememberedModel, componentFilesMatch, componentFieldsOwnerAfterLoad, componentFilesForModel, forgetStaleImageComponents, forgetStaleResidentComponents, recalledComponentFiles, reconcileRememberedComponents, rememberLoadedImageComponents, recoveredComponentFields, seedImageComponents, rememberPendingImageLoad, clearPendingImageLoad, finishedLoadTarget, type ImageComponentFiles, type ImageModelKey, type RememberedImageModel } from "./image-model-recall";
 import { componentFileFields, splitComponentFileList } from "./component-files";
 import { LoraAddMenu } from "./lora-add-menu";
 import type { CompareContext } from "./compare/compare-axes";
 import type { CompareRun } from "./compare/compare-run";
 // Static on purpose: a nested import() adds startup chunks.
+import { CompareGridDialog } from "./compare/compare-grid-dialog";
 import ComparePanel from "./compare/compare-panel";
 import {
   type ComponentProps,
   type DragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
-  memo,
   type ReactNode,
   type SetStateAction,
   useCallback,
@@ -31,31 +32,34 @@ import {
   useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 import {
-  ArrowLeftRightIcon,
-  ArrowUpDownIcon,
-  Download01Icon,
+  ScanImageIcon,
   Edit03Icon,
   FlimSlateIcon,
-  HistoryIcon,
-  ImageIcon,
-  ImageAdd02Icon,
+  Copy01Icon,
+  ImageAdd01Icon,
   ImageCropIcon,
   InformationCircleIcon,
+  Layers01Icon,
+  MagicWand01Icon,
   PlusSignIcon,
   Refresh01Icon,
   SparklesIcon,
   UndoIcon,
   ViewIcon,
+  ZoomInAreaIcon,
 } from "@hugeicons/core-free-icons";
 import { FolderAddIcon } from "@/lib/folder-icons";
 import { PaintbrushIcon } from "@/lib/paintbrush-icon";
 import { ReloadIcon } from "@/lib/reload-icon";
-import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
-import { Shuffle } from "lucide-react";
-import { MessageCircleIcon, TestTubeOutlineIcon, TrashIcon } from "@/lib/hugeicons-derived";
-import { MEDIA_GENERATE_BAR_CLASS, ReloadPendingNote } from "@/components/media-generate-bar";
-import { MediaViewer } from "@/components/media-viewer";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { ImagesIcon, TrashIcon } from "@/lib/hugeicons-derived";
+import {
+  ReloadPendingNote,
+} from "@/components/media-generate-bar";
+import { openImageViewer } from "@/components/image-viewer";
+import { ViewerPill } from "@/components/media-viewer";
 import { shortPrompt } from "@/lib/prompt-text";
 
 import { ImageDropzone, useGalleryImageDropSource } from "@/components/image-dropzone";
@@ -64,17 +68,17 @@ import {
   registerNativeAttachmentPath,
   useNativeDropTarget,
 } from "@/features/native-intents";
+import { usePyTorchCanBeAdded } from "@/hooks/use-full-install-upgrade";
 import { useImageCrop } from "@/hooks/use-image-crop";
+import { useOnReturn } from "@/hooks/use-on-return";
 import { usePendingReload } from "@/hooks/use-pending-reload";
+import { useOfferedPrecision } from "@/hooks/use-offered-precision";
+import { useRestoredPrecision } from "@/hooks/use-restored-precision";
 import { GuidedTour, useGuidedTourController } from "@/features/tour";
 import { buildImagesTourSteps } from "./tour";
 import { Button } from "@/components/ui/button";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import {
@@ -89,12 +93,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Slider } from "@/components/ui/slider";
-import { useSidebar } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
-import { SpinnerInView } from "@/components/ui/spinner-in-view";
 import { readAfterUnload } from "@/lib/read-after-unload";
-import { Switch } from "@/components/ui/switch";
 import { DeferredTextarea } from "@/components/deferred-textarea";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -105,10 +105,9 @@ import {
 import { InfoHint } from "@/components/ui/info-hint";
 // eslint-disable-next-line no-restricted-imports -- leaf import; the UI barrels would cycle.
 import { VramBudgetControl } from "@/features/settings/components/vram-budget-control";
-import { useDiffusionGpuChoices, useGpuDevices } from "@/hooks/use-gpu-info";
+import { NATIVE_IMAGE_GPU_HINT, takesVramBudget, useDiffusionGpuChoices, useGpuDevices } from "@/hooks/use-gpu-info";
 import { useMediaLoadCards } from "@/hooks/use-media-load-cards";
 import { usePersistedChoice } from "@/hooks/use-persisted-choice";
-import { useScrollFades } from "@/hooks/use-scroll-fades";
 import { ModelSelector } from "@/features/model-picker/components/model-selector";
 import {
   explicitFamily,
@@ -118,23 +117,22 @@ import {
 import { IMAGE_GEN_TASKS } from "@/features/model-picker/components/model-selector/pickers";
 import { PillTabs } from "@/features/model-picker/components/model-selector/pill-tabs";
 import {
-  type HostClass,
   hostOffersDensePrecision,
 } from "@/features/model-picker/components/model-selector/host-artifact-policy";
 import {
   catalogToModelOptions,
   curatedArtifactTakesDenseQuant,
   downloadRepoIdFor,
+  listedLoadOptions,
   loadSpecFor,
 } from "@/features/model-picker/components/model-selector/model-catalog";
 import {
-  useDenseQuantSchemes,
+  type MediaHost,
   useHostClass,
+  useMediaHost,
   useNvfp4Diffusion,
   useNvfp4DiffusionKnown,
-  useSlowMediaRows,
 } from "@/hooks/use-host-class";
-import type { SlowMediaRows } from "@/lib/slow-media-rows";
 import { reseedAction } from "@/lib/failed-load-reseed";
 import { clipPrecisionSelection, clipTextEncoderPrecisionSelection } from "@/lib/clip-precision";
 import {
@@ -146,8 +144,9 @@ import {
 } from "@/lib/recipe-precision";
 import { ggufQuantLabel } from "@/features/model-picker";
 import {
+  activeEncoderDenials,
   activePrecisionDenials,
-  deniedSelectionFallback,
+  encoderChoiceHints,
   gpuSelectionKey,
   type PlannedPrecision,
   precisionResidentKey,
@@ -159,63 +158,127 @@ import type {
   ModelOption,
   ModelSelectorChangeMeta,
 } from "@/features/model-picker/components/model-selector/types";
-import { AdvancedDisclosure } from "@/components/advanced-disclosure";
-import { GalleryItemMenu, GalleryPinBadge } from "@/components/gallery-item-menu";
+import {
+  type AddChoice,
+  type ExampleUse,
+  type WallExample,
+  ExampleViewer,
+  ViewerPlace,
+  exampleKeyOf,
+  AddMenu,
+  AdvancedSettings,
+  COMPOSER_CARD,
+  COMPOSER_CHIPS,
+  COMPOSER_ESTIMATE,
+  COMPOSER_INPUT,
+  COMPOSER_MODEL,
+  COMPOSER_MODEL_CHOOSE,
+  COMPOSER_NOTE,
+  COMPOSER_ROW,
+  COMPOSER_RUN,
+  NARROW_HIDDEN,
+  RUN_AWAY,
+  PHONE_HIDDEN,
+  COMPOSER_STOP,
+  keepPlace,
+  ComposerChip,
+  ComposerDrop,
+  ComposerModel,
+  ComposerPictures,
+  CreateDock,
+  CreateHeader,
+  CreateNews,
+  CreatePanel,
+  type CreateTool,
+  type DropTarget,
+  type DroppedPicture,
+  MediaWall,
+  PictureStrip,
+  WallViewer,
+  WallDownload,
+  RatioGlyph,
+  RatioTiles,
+  StopRing,
+  TOOL_STRIP_PANE,
+  ToolBar,
+  ToolRail,
+  useToolRailPane,
+  WallControls,
+  DictateButton,
+  RunArrow,
+  TRAIN_TOOL,
+  useTrainBlocked,
+  useTrainNeedsPyTorch,
+  useTrainUnchecked,
+  PanelCount,
+  PanelField,
+  PanelGroup,
+  PanelRow,
+  PanelSeed,
+  PanelSelect,
+  PanelSlider,
+  PanelSwitch,
+  SizeBoxes,
+  type WallPending,
+  showComposer,
+  panelShown,
+  useCreateView,
+  usePromptHistory,
+  useOverPictures,
+  usePromptIdeas,
+  keptExamples,
+  useLoadedExampleMarks,
+  IdeasButton,
+  IdeasLine,
+  ModelSettingsBar,
+  announceModelSettings,
+  dismissModelSettings,
+  loadedModelRef,
+  sameSettings,
+  useModelSettings,
+  CREATE_PANEL_BODY,
+  ComposerPrompt,
+  ComposerSlot,
+  thumbClass,
+} from "@/features/create";
+import { LibraryFileTooLarge, type LibraryItem, libraryItemFile } from "@/features/library";
 import { MediaRailResizeHandle } from "@/components/media-rail-resize-handle";
 import { MEDIA_RAIL_ROOT_ATTR, useMediaRailWidth } from "@/hooks/use-media-rail-width";
-import { StripDropLine } from "@/components/gallery-strip-reorder";
-import { type StripDropCue, useStripReorder } from "@/hooks/use-strip-reorder";
-import { MediaApiButton } from "@/components/media-api-button";
-import { LibraryPageLink, SiblingMediaPageLink } from "@/components/media-page-link";
 import { translate, useT } from "@/i18n";
-import {
-  chatAboutMedia,
-  revealInFolder,
-  useLibraryFavorites,
-  useRevealLabel,
-} from "@/features/library";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import {
   type NewRecordProbeBaseline,
   PAGE_MAX_ATTEMPTS,
-  applyPin,
-  fetchNextPage,
   fetchWhileStable,
   hasUnknownRecord,
   mergeGenerated,
-  moveGalleryItem,
   newRecordProbeBaseline,
-  nextSelectedId,
-  pinnedOrder,
   recoveredGalleryItems,
-  removeGalleryItem,
-  restorePinOrder,
-  serializeById,
-  sortGalleryItems,
   subscribeArchiveChanged,
   notifyGalleryChanged,
   subscribeGalleryChanged,
 } from "@/lib/gallery-flags";
-import {
-  dismissExample,
-  isExampleDismissed,
-  readLastPrompt,
-  saveLastPrompt,
-} from "@/lib/last-prompt";
+import { readLastPrompt, saveLastPrompt } from "@/lib/last-prompt";
 import { usePersistedToggle } from "@/hooks/use-persisted-toggle";
-import { useImageEditHandoffStore } from "@/stores/image-edit-handoff";
+import { type ImageEditTool, useImageEditHandoffStore } from "@/stores/image-edit-handoff";
 import { isWorkflowEnabled, useImageWorkflowStore } from "./stores/image-workflow-store";
 import { useVideoDeployStore } from "@/features/video/video-deploy-store";
 import {
+  PICTURE_TOOLS,
   offeredWorkflows,
-  WORKFLOW_EXAMPLE_PROMPTS,
+  missingToolNotice,
+  toolForModel,
+  toolForPicture,
+  WORKFLOW_PLACEHOLDERS,
+  EXAMPLE_SLOTS,
+  WORKFLOW_SLOTS,
   WORKFLOW_TABS,
+  madeByHand,
   recipeWorkflowLabel,
   recipeWorkflowTab,
   type WorkflowId,
 } from "./workflows";
 import {
-  ParamSlider,
   buildExternalModelId,
   isDecisionConnection,
   parseExternalModelId,
@@ -240,29 +303,44 @@ import {
   connectionForRestore,
   connectionOptionsField,
   findConnectedModel,
+  type ImageConnections,
   lostComputer,
   pickUnconfirmed,
   recipeForPick,
   replacedOnComputer,
 } from "./lib/connected-models";
 import { isCloudRun } from "./lib/connection-run";
-import { DESCRIBE_IMAGE_SIDE } from "./describe-image-api";
-import { DescribeImageButton } from "./describe-image-button";
-import { EditHistory } from "./edit-history";
-import { imageSourceUrl, readImageSources } from "./image-sources-api";
-import { restorableSlots } from "./lib/edit-history";
+import { ExtendPreview, type ExtendSides } from "./tool-stage";
+import { imageSourceUrl, listImageVersions, readImageSources } from "./image-sources-api";
+import { CompareSlider } from "./compare-slider";
+import { explainedEdit, restorableSlots } from "./lib/edit-history";
 import {
   currentMediaCatalog,
+  type DownloadOffer,
+  type OfferPlan,
+  offerPickMeta,
+  offersInstead,
+  refusalOf,
   promptAfterStarter,
+  type ModelRef,
+  type Recipe,
   recommendedSettingsFor,
+  savedSettingsFor,
   type StarterEntry,
   type StarterOption,
+  useDownloadOffers,
   useImageCatalog,
 } from "@/features/media-catalog";
+import { useExampleHandoff } from "@/features/create/library-examples";
+import { IMAGE_EXAMPLES } from "./examples";
 import { StarterGallery } from "./starter-gallery";
 import { imageModelNote } from "./lib/model-note";
-import { activeTier, qualityTiers, tierSettings } from "./lib/quality-tiers";
+import { ModelAbilities } from "./model-abilities";
+import { missingTool, useModelTools } from "./use-model-tools";
+import { activeTier, draftEnhancement, draftSettings, qualityTiers, sizeChanged, tierSettings } from "./lib/quality-tiers";
 import { estimateLabel, estimateSeconds } from "./lib/time-estimate";
+import { useComputerLoad, useComputerModels } from "./computer-models-api";
+import { type ComputerLoad, computerRows, findOffer, isLoadPick, loadChoice, loadingLine, parseLoadChoice } from "./lib/computer-models";
 import { ConnectedModelSettings, RunTarget } from "./run-target";
 import { SourceDropzone, type StagePicture } from "./source-dropzone";
 import {
@@ -271,31 +349,43 @@ import {
   MediaGenerationPresetControl,
   useMediaGenerationPresets,
 } from "@/features/generation-presets";
+import { publicModelId } from "@/features/hub";
+import { keptMediaDownloadPlan } from "@/features/hub/lib/media-download-plan";
+import { getInventoryVersion } from "@/features/hub/stores/inventory-events";
 import { getHfToken, hfApiToken } from "@/features/hub/stores/hf-token-store";
 import { formatBytes, formatEta } from "@/features/hub/lib/format";
 import { OnDeviceFoldersDialog } from "@/features/hub/catalog/on-device-folders-dialog";
 import { generatePhaseLabel, sameGenerateProgress } from "@/lib/media-generate-phase";
-import { NegativePromptField, PROMPT_BOX_CLASS } from "@/components/negative-prompt-field";
+import { NegativePromptField } from "@/components/negative-prompt-field";
+import {
+  editedNegative,
+  type NegativeChoice,
+  negativeFromRecord,
+  negativeFromStored,
+  requestedNegative,
+  shownNegative,
+  storedNegative,
+} from "@/lib/negative-prompt-choice";
 import {
   ASPECT_RATIOS,
-  AspectRatioSelect,
   DimensionSelect,
   matchAspect,
 } from "@/components/media-size-controls";
 import { cn } from "@/lib/utils";
-import { MediaHeaderActions } from "@/components/media-header-actions";
 import { isTauri } from "@/lib/api-base";
 import { BlobUrlCache } from "@/lib/blob-url-cache";
 import {
   downloadFile,
   downloadUrl,
   isDownloadCancelled,
+  urlToBlob,
 } from "@/lib/native-files";
 import { resolveDiffusionGgufFilename } from "@/lib/diffusion-gguf-filename";
 import { createPickGuard, runGgufRepoPick } from "@/lib/diffusion-gguf-pick";
 import { diffusionRoutePick } from "@/lib/diffusion-route-pick";
-import { useDiffusionPickToast, usePickToastProgress } from "@/lib/use-diffusion-pick-toast";
+import { useDiffusionPickToast } from "@/lib/use-diffusion-pick-toast";
 import {
+  INT8_OPTION,
   PRECISION_REFUSAL_TITLE,
   denseTextEncoderBuildLabel,
   denseTransformerBuildLabel,
@@ -304,7 +394,6 @@ import {
   engagedAttentionBackend,
   formatResolvedValue,
   isDenseQuantKind,
-  loadedTransformerPrecisionLabel,
   isPrecisionRefusal,
   denoiserPlacement,
   memoryRecipeValue,
@@ -313,6 +402,8 @@ import {
   resolvedRequestSelectValue,
   resolvedSelectValue,
 } from "@/lib/resolved-precision";
+import { loadedMediaName } from "@/lib/loaded-media-name";
+import { loadedMediaVariant } from "@/lib/loaded-media-variant";
 import {
   ATTENTION_SELECT_HINT,
   INT8_ATTENTION_HINT,
@@ -322,9 +413,12 @@ import {
   type Int8AttentionChoice,
 } from "@/lib/int8-attention";
 import {
+  askedModelName,
   diffusionPipelineLoadTarget,
   canChooseImageEncoder,
+  needsOnlyAssets,
   diffusionStagingEntries,
+  pinnedPipelinePath,
   stagedDownloadLabel,
 } from "@/lib/diffusion-pipeline-load-target";
 import {
@@ -333,16 +427,16 @@ import {
 } from "@/lib/diffusion-route-search";
 import { createMediaLoadToast } from "@/lib/media-load-toast";
 import { type RunProgress, createRunProgress, useRunProgress } from "@/lib/run-progress";
+import { showSlowerNotice } from "@/lib/slower-notice-toast";
 import { toast } from "@/lib/toast";
 import { ejectWithToast } from "@/lib/media-eject";
 import { useLoadAnywayPrompt } from "@/components/load-anyway-dialog";
 import { readAllowOversizedLoad, retryWhileCurrent, shouldOfferLoadAnyway } from "@/lib/unified-memory-load-refusal";
 import { evictedSlotsFrom, evictedToastOptions, resyncEvicted, type EvictedSlot } from "@/lib/evicted-toast";
-import { failureMessage, isMultiModelRefusal, MULTI_MODEL_REFUSAL_TITLE, refusalHeadersOf } from "@/lib/multi-model-refusal";
+import { failureMessage, isFilesNotHereRefusal, isLoadCancelled, isMultiModelRefusal, MULTI_MODEL_REFUSAL_TITLE, refusalHeadersOf } from "@/lib/multi-model-refusal";
 import { isLoadInFlightPhase, watchSavingPhase } from "@/lib/swap-save-phase";
 import { modelMemorySettingsAction } from "@/features/settings/lib/model-memory-action";
-import { MAX_UPLOAD_IMAGE_SIDE, blobToDataUrl, fitImageDataUrl } from "@/lib/image-fit";
-import { loadGalleryUntil } from "@/lib/gallery-deep-link";
+import { MAX_UPLOAD_IMAGE_SIDE, blobToDataUrl, fitImageDataUrl, uploadDataUrl } from "@/lib/image-fit";
 import { subscribeModelEjected } from "@/lib/model-lifecycle-events";
 import {
   DEFAULT_GEN,
@@ -353,6 +447,7 @@ import {
   maxStepsFor,
   loadedRecipeFor,
   residentDefaultsKey,
+  storedRecipeIsChosen,
   type PageSize,
   sameSize,
   startSizeAfterPick,
@@ -362,14 +457,13 @@ import {
   stepsSliderMax,
 } from "./image-generation-defaults";
 import {
+  matchSourceSize,
   MIN_DIM,
   type SizeLimits,
   DEFAULT_SIZE_LIMITS,
   fitSize,
-  restorableSize,
   sizeLimitsFrom,
   snapDim,
-  xyGridCellSize,
 } from "./image-size";
 import {
   type EditSizing,
@@ -385,16 +479,22 @@ import {
   maxAdditionalImages,
   raiseToEditResolution,
   type ReferenceRaise,
+  editOutputSize,
+  snapbackRequest,
   resolveEditSize,
   restoreInputsNote,
+  processorEditNote,
   seedMatchResolution,
   seedReferenceResolution,
   sizeAfterReference,
+  smallEditStart,
   withLocalizedHint,
   withTransparencyPrompt,
 } from "./edit-conditioning";
+import { toPng } from "./edit-bar/edit-canvas";
 import type { AppliedMask } from "./lib/mask-from-text";
-import { PaintStage, type PaintMemory } from "./paint-stage";
+import { PaintStage, type PaintedLayer, type PaintMemory } from "./paint-stage";
+import { paintForSource } from "./lib/paint-ops";
 import { MaskFromTextPanel } from "./mask-from-text-panel";
 import { DetailerField, useDetailerSegmenter } from "./detailer-field";
 import {
@@ -413,7 +513,6 @@ import {
 } from "./lib/detailer";
 
 import {
-  type ControlNetSpecInput,
   type ChatImageSwapSetting,
   type DiffusionControlNetInfo,
   type DiffusionGenerateProgress,
@@ -432,11 +531,9 @@ import {
   cancelDiffusionQueueJob,
   chatImageSwapSetting,
   clearDiffusionQueue,
-  deleteGalleryImage,
   endSequenceWithPage,
   enqueueDiffusionImage,
   fetchGalleryBlob,
-  fetchGalleryResponse,
   fetchGalleryObjectUrl,
   galleryThumbnailUrl,
   generateDiffusionImage,
@@ -445,7 +542,6 @@ import {
   getGallery,
   getGenerateProgress,
   listDiffusionLoras,
-  setGalleryImageFlags,
   getDiffusionDownloadPlan,
   withSettledVramBudget,
   VramBudgetSaveError,
@@ -457,11 +553,10 @@ import {
 import { GenerationQueuePanel } from "./generation-queue-panel";
 import { useImageDownloadConsent } from "./image-download-consent";
 import { collectGalleryWindow } from "./lib/gallery-window";
-import { promptBoundaryIds } from "./lib/prompt-boundaries";
 import { createFinishedImageWatch, createGalleryIdleRefresh } from "./lib/gallery-idle-refresh";
 import { pickReleased, queueBusy, queuedJobs, runningJob } from "./lib/generation-queue";
 import { useImageQueue } from "./use-image-queue";
-import { isSecondClick } from "@/lib/second-click";
+import { isSecondClick, submitsOnEnter } from "@/lib/second-click";
 import {
   shouldContinueGenerating,
   shouldReportGenerateError,
@@ -473,7 +568,9 @@ import { PasteParametersDialog } from "./paste-parameters-dialog";
 import {
   INPAINT_PADDING_DEFAULT,
   INPAINT_PADDING_MAX,
+  INPAINT_STRENGTH,
   type InpaintMaskRequestFields,
+  extendCanvasOf,
   inpaintMaskRequestFields,
   MASK_BLUR_DEFAULT,
   MASK_BLUR_MAX,
@@ -485,6 +582,7 @@ import {
   type ImportedRecipe,
   importedRecipe,
   importNotApplied,
+  completeImport,
   literalPromptNotApplied,
   variationApplies,
   textualInversionLabel,
@@ -494,6 +592,7 @@ import {
   MAX_LORAS,
   lorasOverLimit,
   newerRecipeSchema,
+  notAppliedNote,
   pastedParameters,
   pngRecipe,
   readEmbeddedRecipe,
@@ -503,6 +602,10 @@ import {
   withWebpExif,
 } from "./lib/image-metadata";
 import { useLibrarySettingsStore } from "@/features/library/settings-store";
+import { ArrivingNote, openPicture, usePressWhileArriving, type PictureSource } from "@/features/create/arriving-pictures";
+import { downloadLibraryItems, galleryIdOf } from "@/features/library/actions";
+import { useLibraryStore } from "@/features/library/store";
+import { useVideoStartHandoffStore } from "@/stores/video-start-handoff";
 import {
   ALLOW_OVERSIZED_HINT,
   ALLOW_OVERSIZED_LABEL,
@@ -512,10 +615,14 @@ import {
   shouldOfferGenerateAnyway,
   shouldRunQueuedOversizedRetry,
 } from "./lib/memory-refusal";
+import { type WaitingForm, submittedForm, withModelDefaults } from "./lib/submitted-form";
 import { LORA_MAY_FIT_NOTE, LORA_RELOAD_ACTION, LORA_RELOAD_TITLE, LoraReloadRefusalError, isLoraEngineRefusal, loraReloadReason, lorasMayFit, waitingLorasNote } from "./lib/lora-reload";
 import { loraPresetRecipe, pickRecipe, type StepRecipe } from "./lib/lora-preset";
 import { generateGate, pickReleasedWhileNewest } from "./lib/generate-gate";
 import { controlnetFitNote } from "./lib/controlnet-note";
+import { controlnetFromRecipe } from "./lib/controlnet-record";
+import { fullRecipeOf } from "./lib/draft-recipe";
+import { lorasFromRecipe } from "./lib/recipe-loras";
 import { HELD_BY_OTHER_ACCOUNT_NOTICE, heldByOtherAccount, ownDiffusionStatus } from "./lib/resident-owner";
 import {
   JSON_CAPTION_GUIDE_URL,
@@ -547,7 +654,7 @@ import {
   withEmbeddingTrigger,
 } from "./lib/shift-choice";
 import { listDiffusionEmbeddings } from "./embeddings-api";
-import { addGalleryImageToProject, listDiffusionControlNets, moveGalleryImage } from "./images-page-api";
+import { listDiffusionControlNets } from "./images-page-api";
 import { EmbeddingsField, FastCfgField, ShiftField } from "./shift-embeddings-controls";
 import {
   FAST_CFG_STORAGE_KEY,
@@ -561,7 +668,6 @@ import { HiresControls, UpscaleModelField } from "./hires-controls";
 import {
   HIRES_OFF,
   HIRES_UPSCALER_LABELS,
-  hiresBaseSize,
   hiresEngagesNegative,
   hiresFromRecipe,
   hiresRecordUsedNegative,
@@ -569,10 +675,10 @@ import {
   hiresRequest,
   hiresSummary,
   hiresVisible,
-  resolveRestoredHires,
   upscaleModelRequest,
   type HiresChoice,
 } from "./lib/hires-choice";
+import { type RecipeForm, recipeForm } from "./lib/recipe-form";
 import {
   enhancePromptRequestField,
   enhanceRestoreFor,
@@ -587,7 +693,10 @@ import {
   withEnhanceChoice,
 } from "./lib/prompt-enhance";
 import { EnhancedPromptRecipeRow, EnhancePromptControls } from "./prompt-enhance-panel";
+import { getPromptUpsamplerStatus } from "./prompt-upsampler-api";
 import { recipeTimeLabel } from "./lib/recipe-time";
+import { type ToolSource, ToolSources, offersStagePicture, stripPickShowsOnly, toolTakesStage } from "./lib/tool-source";
+import { upscaledSize } from "./lib/upscale-size";
 import {
   LORA_FUSE_CONTROL_HINT,
   LORA_FUSE_CONTROL_LABEL,
@@ -596,21 +705,24 @@ import {
   loraFuseSelection,
   type LoraFuseChoice,
 } from "./lib/lora-fuse";
+import { loadedSpeedControls } from "./lib/loaded-controls";
 import { MULTI_GPU_BATCH_NOTE, multiGpuPlacementRow } from "@/lib/multi-gpu-placement";
 import {
   ENGINE_HINT,
   ENGINE_HINT_CPU_ONLY,
+  ENGINE_HINT_NO_PYTORCH,
   engineOptionsFor,
   hostEngineChoice,
   type EngineChoice,
+  type PickedEngine,
   engineModelKey,
   engineRequestField,
   engineSelectVisible,
   loadedEngineChoice,
+  leadingEnginePlan,
   loraUnavailableNote,
   nativeLoadAdvanced,
   nativeReloadTarget,
-  offersCompiledLoraReload,
   offersNativeLoraReload,
   reapplyChangesEngine,
   reapplyTarget,
@@ -619,6 +731,7 @@ import {
   residentReloadTarget,
   rememberLoadedEngine,
   sendsEngine,
+  unusedOnNativeEngine,
   withEngineChoice,
 } from "./lib/engine-choice";
 import {
@@ -636,8 +749,10 @@ import {
 } from "./lib/sd-controls";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { confirmLinkedModel, modelLinkedFromOutside } from "@/lib/linked-model-arrival";
+import { takeMediaPick, useHandedMediaPick } from "@/lib/media-pick-handoff";
 import { useStagedDownload, type StagedDownloadEntry } from "@/features/hub/download-manager";
 import { DiffusionTrainPanel } from "./train/diffusion-train-panel";
+import { FIRST_FAMILY } from "./train/train-families";
 import {
   TrainBaseSelector,
   type TrainFamilyOption,
@@ -645,13 +760,18 @@ import {
 import { ExpandArrowsIcon } from "@/lib/expand-icons";
 
 function withEngagedFamily(
-  { repoId, kind, filename, textEncoderFiles, vaeFile }: RememberedImageModel,
-  status: Pick<DiffusionStatus, "resolved">,
+  { repoId, kind, filename, displayRepoId, textEncoderFiles, vaeFile }: RememberedImageModel,
+  status: Pick<DiffusionStatus, "resolved" | "display_repo_id" | "generation_defaults" | "default_size">,
 ): RememberedImageModel {
   const family = explicitFamily(resolvedFamilyOverrideSelection(status.resolved?.family_override));
+  const name = displayRepoId ?? status.display_repo_id;
+  const { steps, guidance } = status.generation_defaults ?? {};
   return {
     repoId,
     kind,
+    ...(name ? { displayRepoId: name } : {}),
+    ...(typeof steps === "number" && typeof guidance === "number" ? { generationDefaults: { steps, guidance } } : {}),
+    ...(status.default_size ? { defaultSize: status.default_size } : {}),
     ...(filename ? { filename } : {}),
     ...(family ? { familyOverride: family } : {}),
     ...(textEncoderFiles?.length ? { textEncoderFiles } : {}),
@@ -666,15 +786,12 @@ function sendsTransformerQuant(kind: string | null | undefined, repoId: string):
   );
 }
 
-function useImageModels(
-  host: HostClass,
-  denseQuantSchemes: readonly string[],
-  slowRows: SlowMediaRows,
-): ModelOption[] {
+function useImageModels({ hostClass, denseQuantSchemes, slowRows, mediaOffers }: MediaHost): ModelOption[] {
   const catalog = useImageCatalog();
+  const withPyTorchRows = usePyTorchCanBeAdded();
   return useMemo(
-    () => catalogToModelOptions(catalog, host, denseQuantSchemes, slowRows),
-    [catalog, host, denseQuantSchemes, slowRows],
+    () => catalogToModelOptions(catalog, hostClass, denseQuantSchemes, slowRows, mediaOffers, withPyTorchRows),
+    [catalog, hostClass, denseQuantSchemes, slowRows, mediaOffers, withPyTorchRows],
   );
 }
 
@@ -682,6 +799,19 @@ function useImageModels(
 const labelOf = (labels: Record<string, string>, id: string) =>
   Object.hasOwn(labels, id) ? labels[id] : id;
 
+const samplerKeyOf = (s: DiffusionStatus): string => `${s.repo_id ?? ""}|${s.gguf_filename ?? ""}`;
+const buildKeyOf = (s: DiffusionStatus | null): string | null =>
+  s?.loaded
+    ? [
+        s.repo_id,
+        s.base_repo,
+        s.model_kind,
+        s.transformer_quant,
+        s.resolved?.transformer_quant?.source ?? "",
+        (s.conditioning?.reference_resolutions ?? []).join(","),
+        s.conditioning?.edit_output_resolution ?? "",
+      ].join("|")
+    : null;
 const onlyMaskedKeyOf = (s: DiffusionStatus): string => `${s.repo_id ?? ""}|${s.family ?? ""}`;
 // The load an import started under: model plus the engine and build, so a reload of the same repo on
 // another engine or quant counts as a change. Status carries no per-load id; an identical reload leaves
@@ -717,8 +847,15 @@ const CONTROL_TYPE_LABELS: Record<string, string> = {
   pose: "Pose (map)",
 };
 
+const STAGE_PILL =
+  "flex items-center gap-0.5 rounded-full bg-background/80 p-1 shadow-lg ring-1 ring-border backdrop-blur [&_[data-slot=button]]:border-0 [&_[data-slot=button]:focus-visible]:bg-muted";
+const STAGE_BAR = cn("absolute bottom-7 left-1/2 z-10 -translate-x-1/2", STAGE_PILL);
+const pictureFoot = ({ width, height }: { width: number; height: number }) => ({
+  bottom: `calc(1.75rem + (100cqh - min(100cqh, 100cqw * ${height / width}, ${height}px)) / 2)`,
+});
 // The number box purposely allows higher typed values.
 const RUNS_SLIDER_MAX = 128;
+const COUNTS = [1, 2, 4, 8];
 const DIM_OPTIONS = [
   256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 960, 1024, 1152, 1280,
   1408, 1536, 1664, 1792, 1920, 2048, 2304, 2560, 2752,
@@ -742,7 +879,6 @@ const galleryCache: {
   inflight: Set<string>;
   thumbById: BlobUrlCache;
   thumbInflight: Set<string>;
-  deleted: Set<string>;
 } = {
   images: [],
   hasMore: false,
@@ -752,10 +888,11 @@ const galleryCache: {
   inflight: new Set(),
   thumbById: new BlobUrlCache(32 * 1024 * 1024),
   thumbInflight: new Set(),
-  deleted: new Set(),
 };
 
-const PAGE_SIZE = 50;
+const PAGE_SIZE = 20;
+const MAX_PENDING_TILES = 8;
+const DRAFT_DETAIL = 0.35;
 
 const RESYNC_MAX_ATTEMPTS = 3;
 
@@ -878,18 +1015,54 @@ function formatTimestamp(epochSeconds: number): string {
 
 function genStepLabel(p: DiffusionGenerateProgress): string {
   if (p.phase === "waiting") return p.message ?? "Waiting…";
+  if ((p.phase ?? "denoise") === "denoise" && p.total_steps <= 0) return "Making your image…";
   return generatePhaseLabel({ ...p, total: p.total_steps }, { formatEta });
+}
+
+const timeLeft = (p: DiffusionGenerateProgress | null) => (p?.eta_seconds ? formatEta(p.eta_seconds) : null);
+
+function wallSteps(p: DiffusionGenerateProgress | null): WallPending["steps"] {
+  if (!p || (p.phase ?? "denoise") !== "denoise" || p.total_steps <= 0) return undefined;
+  return [Math.min(p.step, p.total_steps), p.total_steps];
 }
 
 const wholeStep = (p: DiffusionGenerateProgress | null) => p;
 const stepPreview = (p: DiffusionGenerateProgress | null) => p?.preview ?? null;
 const hasStepPreview = (p: DiffusionGenerateProgress | null) => Boolean(p?.preview);
+const stepFraction = (p: DiffusionGenerateProgress | null) => p?.fraction ?? null;
 
 function LivePreviewImage({
   progress,
   ...props
 }: { progress: RunProgress<DiffusionGenerateProgress> } & Omit<ComponentProps<"img">, "src">) {
   return <img src={useRunProgress(progress, stepPreview) ?? undefined} {...props} />;
+}
+
+/** The run in progress as the first strip picture, so the live preview can be opened again. */
+function RunStripTile({
+  progress,
+  current,
+  onPick,
+}: {
+  progress: RunProgress<DiffusionGenerateProgress>;
+  current: boolean;
+  onPick: () => void;
+}) {
+  const src = useRunProgress(progress, stepPreview);
+  return (
+    <button
+      type="button"
+      aria-label="Live preview"
+      aria-pressed={current}
+      data-current={current || undefined}
+      data-testid="images-strip-live-preview"
+      title="Live preview"
+      onClick={onPick}
+      className={thumbClass(current)}
+    >
+      {src && <img src={src} alt="" draggable={false} className="size-full object-cover" />}
+    </button>
+  );
 }
 
 function GenerateProgressStatus({
@@ -908,7 +1081,46 @@ function GenerateProgressStatus({
   );
 }
 
+
+function RunWall({
+  progress,
+  waiting,
+  ratio,
+  preview,
+  run,
+  ...wall
+}: {
+  progress: RunProgress<DiffusionGenerateProgress>;
+  run?: string;
+  waiting: number;
+  ratio: number;
+  preview: boolean;
+} & Omit<ComponentProps<typeof MediaWall>, "pending">) {
+  const step = useRunProgress(progress, wholeStep);
+  const left = waiting > 0 ? Math.min(Math.max(1, waiting - (step?.finished?.length ?? 0)), MAX_PENDING_TILES) : 0;
+  const pending = useMemo<WallPending[]>(
+    () =>
+      Array.from({ length: left }, (_, index) => ({
+        id: `pending-${index}`,
+        ratio,
+        label: step ? genStepLabel(step) : "Starting…",
+        progress: step && step.fraction > 0 ? step.fraction : null,
+        run,
+        steps: wallSteps(step),
+        left: timeLeft(step) ?? undefined,
+        preview: index === 0 && preview ? (step?.preview ?? undefined) : undefined,
+      })),
+    [left, ratio, step, preview, run],
+  );
+  return <MediaWall {...wall} pending={pending} />;
+}
+
+function RunStopRing({ progress }: { progress: RunProgress<DiffusionGenerateProgress> }) {
+  return <StopRing progress={useRunProgress(progress, stepFraction)} />;
+}
+
 const SETTLE_POLL_MS = 1000;
+const STATUS_RETRY_MS = 1000;
 const SETTLE_MAX_MS = 6 * 60 * 60 * 1000;
 const SETTLE_MAX_FAILS = 5;
 
@@ -936,14 +1148,7 @@ async function settleLostGeneration(
     if (!idle) continue;
     if (sawActive) return;
     try {
-      const sawNew = await hasUnknownRecord(
-        baseline,
-        async (offset) => {
-          const p = await getGallery(offset, PAGE_SIZE);
-          return { items: p.images, hasMore: p.has_more };
-        },
-        PAGE_SIZE,
-      );
+      const sawNew = await hasUnknownRecord(baseline, async () => (await getGallery(0, 1)).images);
       if (sawNew) return;
     } catch {
       fails += 1;
@@ -1040,65 +1245,6 @@ function compareRequest(
   return run ? run.request(i, body, baseSeed) : body;
 }
 
-function SliderField({
-  label,
-  hint,
-  value,
-  min,
-  max,
-  step,
-  onChange,
-  disabled,
-}: {
-  label: string;
-  hint?: ReactNode;
-  value: number;
-  min: number;
-  max: number;
-  step: number;
-  onChange: (v: number) => void;
-  disabled?: boolean;
-}) {
-  return (
-    <ParamSlider
-      inline={true}
-      label={label}
-      info={hint}
-      value={value}
-      min={min}
-      max={max}
-      step={step}
-      onChange={onChange}
-      disabled={disabled}
-    />
-  );
-}
-
-function Field({
-  label,
-  hint,
-  action,
-  className,
-  children,
-}: {
-  label: string;
-  hint?: ReactNode;
-  action?: ReactNode;
-  className?: string;
-  children: ReactNode;
-}) {
-  return (
-    <div className={cn("flex flex-col gap-1.5", className)}>
-      <div className="flex items-center gap-1">
-        <label className="text-xs font-medium text-muted-foreground">{label}</label>
-        {hint && <InfoHint>{hint}</InfoHint>}
-        {action && <span className="ml-auto">{action}</span>}
-      </div>
-      {children}
-    </div>
-  );
-}
-
 function ResolvedBadge({
   status,
   controlKey,
@@ -1111,10 +1257,10 @@ function ResolvedBadge({
   const badge = (
     <span
       className={cn(
-        "shrink-0 rounded-full px-1 py-px text-ui-9 font-medium uppercase tracking-wider",
+        "shrink-0 text-ui-11",
         info.tone === "warn"
-          ? "bg-destructive/15 text-destructive"
-          : "bg-muted text-muted-foreground",
+          ? "rounded-full px-1.5 bg-destructive/15 text-destructive"
+          : "text-muted-foreground",
       )}
     >
       {info.label}
@@ -1132,102 +1278,49 @@ function ResolvedBadge({
 const COMPONENT_FILES_HINT =
   "Optional. Use separate ComfyUI text encoder / VAE .safetensors files instead of downloading the base model's. Absolute path, or relative to the model folder (e.g. ../text_encoders/clip_l.safetensors). Only for single-file or GGUF transformers.";
 
-function AdvancedTextField({
-  label,
-  hint,
-  placeholder,
-  value,
-  onValueChange,
-  multiline = false,
-}: {
-  label: string;
-  hint?: ReactNode;
-  placeholder?: string;
-  value: string;
-  onValueChange: (v: string) => void;
-  multiline?: boolean;
-}) {
-  return (
-    <div className="flex flex-col gap-1">
-      <span className="flex shrink-0 items-center gap-1 whitespace-nowrap text-xs font-medium text-muted-foreground">
-        {label}
-        {hint && <InfoHint>{hint}</InfoHint>}
-      </span>
-      {multiline ? (
-        // WebKit paints resize grips and scrollbars square over rounded corners.
-        <Textarea
-          aria-label={label}
-          rows={1}
-          spellCheck={false}
-          placeholder={placeholder}
-          value={value}
-          onChange={(e) => onValueChange(e.target.value)}
-          className="min-h-9 overflow-hidden rounded-[18px] py-[calc((var(--spacing)*9-2px-1lh)/2)] font-mono text-xs leading-5"
-        />
-      ) : (
-        <Input
-          aria-label={label}
-          spellCheck={false}
-          placeholder={placeholder}
-          value={value}
-          onChange={(e) => onValueChange(e.target.value)}
-          className="h-9 font-mono text-xs"
-        />
-      )}
-    </div>
-  );
+async function imageRecord(id: string): Promise<GalleryImage> {
+  const found =
+    galleryCache.images.find((image) => image.id === id) ??
+    (await listImageVersions(id)).find((image) => image.id === id);
+  if (!found) throw new Error("This image is no longer in the gallery");
+  return found;
 }
 
-function AdvancedSelect({
-  label,
-  hint,
-  badge,
-  desc,
-  value,
-  onValueChange,
-  options,
-}: {
-  label: string;
-  hint?: ReactNode;
-  badge?: ReactNode;
-  desc?: string;
-  value: string;
-  onValueChange: (v: string) => void;
-  options: ReadonlyArray<SelectOption>;
-}) {
-  return (
-    <div className="flex flex-col gap-1">
-      <div className="flex items-center justify-between gap-2">
-        <span className="flex shrink-0 items-center gap-1 whitespace-nowrap text-xs font-medium text-muted-foreground">
-          {label}
-          {hint && <InfoHint>{hint}</InfoHint>}
-          {badge}
-        </span>
-        <Select value={value} onValueChange={onValueChange}>
-          <SelectTrigger aria-label={label} className="h-8 w-[calc(160px*var(--ui-space-scale,1))] max-sm:w-[min(calc(160px*var(--ui-space-scale,1)),50vw)] text-xs">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {options.map(([v, l, disabledReason]) => (
-              <SelectItem key={v} value={v} className="text-xs" disabled={!!disabledReason}>
-                {disabledReason ? (
-                  <span className="flex flex-col items-start gap-0.5">
-                    <span>{l}</span>
-                    <span className="max-w-[calc(16rem*var(--ui-space-scale,1))] whitespace-normal text-ui-10 leading-snug text-muted-foreground">
-                      {disabledReason}
-                    </span>
-                  </span>
-                ) : (
-                  l
-                )}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </div>
-      {desc && <p className="text-ui-11 leading-snug text-muted-foreground/70">{desc}</p>}
-    </div>
-  );
+const stampedFile: typeof libraryItemFile = async (item, maxBytes = Infinity) => {
+  const original = await libraryItemFile(item, maxBytes);
+  const src = URL.createObjectURL(original);
+  let stamped: File;
+  try {
+    const bytes = new Uint8Array(await original.arrayBuffer());
+    const image: GalleryImage = JSON.parse(pngRecipe(bytes).recipe!);
+    const blob = await encodeExport(src, bytes, image, "png", true);
+    stamped = new File([blob], original.name, { type: blob.type });
+  } catch {
+    return original;
+  } finally {
+    URL.revokeObjectURL(src);
+  }
+  if (stamped.size > maxBytes) throw new LibraryFileTooLarge(item.name);
+  return stamped;
+};
+
+const stampReader = (item: LibraryItem) => (galleryIdOf(item) && !madeByHand(item.media ?? {}) ? stampedFile : undefined);
+
+const downloadStamped: typeof downloadLibraryItems = (items, examples) => downloadLibraryItems(items, examples, stampReader);
+
+function ViewerRecipe({ id, onRestore }: { id: string; onRestore: (image: GalleryImage, exactCaption?: boolean) => void }) {
+  const [image, setImage] = useState<GalleryImage | null>(null);
+  useEffect(() => {
+    let live = true;
+    imageRecord(id).then(
+      (found) => live && setImage(found),
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [id]);
+  return image?.id === id && !madeByHand(image) ? <RecipePopover image={image} onRestore={onRestore} active={true} /> : null;
 }
 
 function useSourceCompare(id: string | null) {
@@ -1244,9 +1337,9 @@ function useSourceCompare(id: string | null) {
       });
     };
   }, [id]);
-  const hold = () => {
+  const toggle = () => {
     if (!id) return;
-    setComparing(true);
+    setComparing((on) => !on);
     if (wanted.current === id) return;
     wanted.current = id;
     fetchGalleryObjectUrl(imageSourceUrl(id, "init"))
@@ -1261,28 +1354,7 @@ function useSourceCompare(id: string | null) {
         toast.info("The source image is no longer kept");
       });
   };
-  const release = () => setComparing(false);
-  const isPress = (event: ReactKeyboardEvent) => event.key === "Enter" || event.key === " ";
-  return {
-    before: shown?.id === id ? shown?.url : undefined,
-    comparing,
-    compareProps: {
-      "aria-pressed": comparing,
-      onPointerDown: hold,
-      onPointerUp: release,
-      onPointerLeave: release,
-      onPointerCancel: release,
-      onBlur: release,
-      onKeyDown: (event: ReactKeyboardEvent) => {
-        if (!isPress(event)) return;
-        event.preventDefault();
-        hold();
-      },
-      onKeyUp: (event: ReactKeyboardEvent) => {
-        if (isPress(event)) release();
-      },
-    },
-  };
+  return { before: shown?.id === id ? shown?.url : undefined, comparing, toggle };
 }
 
 function PaintPreview({
@@ -1338,7 +1410,6 @@ function loadImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
-type ExtendSides = { left: boolean; right: boolean; top: boolean; bottom: boolean };
 
 function scaleToCanvas(source: CanvasImageSource, w: number, h: number): HTMLCanvasElement {
   const dst = document.createElement("canvas");
@@ -1348,6 +1419,15 @@ function scaleToCanvas(source: CanvasImageSource, w: number, h: number): HTMLCan
   if (!dctx) throw new Error("Could not scale the extended canvas");
   dctx.drawImage(source, 0, 0, w, h);
   return dst;
+}
+
+async function outpaintFields(
+  picture: HTMLCanvasElement,
+  area: HTMLCanvasElement,
+): Promise<{ image: string; mask: string }> {
+  const image = await uploadDataUrl(picture);
+  if (!image.startsWith("data:image/")) throw new Error("Could not save the extended canvas");
+  return { image, mask: await toPng(area) };
 }
 
 async function buildOutpaint(
@@ -1415,13 +1495,10 @@ async function buildOutpaint(
     const scale = MAX_SIDE / longest;
     const sw = Math.max(1, Math.round(nw * scale));
     const sh = Math.max(1, Math.round(nh * scale));
-    return {
-      image: scaleToCanvas(ic, sw, sh).toDataURL("image/png"),
-      mask: scaleToCanvas(mc, sw, sh).toDataURL("image/png"),
-    };
+    return outpaintFields(scaleToCanvas(ic, sw, sh), scaleToCanvas(mc, sw, sh));
   }
 
-  return { image: ic.toDataURL("image/png"), mask: mc.toDataURL("image/png") };
+  return outpaintFields(ic, mc);
 }
 
 function RecipeRow({
@@ -1464,7 +1541,7 @@ function RecipePopover({
   active: boolean;
 }) {
   // PopoverContent portals to body, escaping the inert page wrapper.
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(() => useCreateView.getState().recipeOpen);
   const recipePlacement =
     image.offload_policy === "group" ? denoiserPlacement(image.denoiser_offload) : null;
   useEffect(() => {
@@ -1478,15 +1555,15 @@ function RecipePopover({
   return (
     <Popover open={active && open} onOpenChange={(o) => setOpen(active && o)}>
       <PopoverTrigger asChild>
-        <Button size="sm" variant="ghost" className="gap-1.5">
-          <HugeiconsIcon icon={InformationCircleIcon} className="size-4" />
-          Recipe
-        </Button>
+        <ViewerPill icon={InformationCircleIcon} label="Recipe" extra={true} />
       </PopoverTrigger>
       <PopoverContent
         align="end"
         side="top"
         collisionPadding={12}
+        onFocusOutside={(event) => {
+          if ((event.target as HTMLElement).matches("[role=menu], [role=dialog]")) event.preventDefault();
+        }}
         className="flex max-h-[var(--radix-popover-content-available-height)] w-80 flex-col gap-0 overflow-hidden p-0"
       >
         <div className="shrink-0 border-b border-border/60 px-4 py-2.5">
@@ -1504,7 +1581,7 @@ function RecipePopover({
           {image.model ? <RecipeRow label="Model" value={image.model} /> : null}
           {image.gguf_filename ? <RecipeRow label="File" value={image.gguf_filename} mono /> : null}
           {image.transformer_quant ? (
-            <RecipeRow label="Transformer" value={image.transformer_quant} />
+            <RecipeRow label="Transformer" value={formatResolvedValue("transformer_quant", image.transformer_quant)} />
           ) : null}
           {image.text_encoder_quant ? (
             <RecipeRow label="TE quant" value={image.text_encoder_quant} />
@@ -1644,7 +1721,7 @@ function RecipePopover({
 
 function BuildRow({ label, value, badge }: { label: string; value: string; badge?: ReactNode }) {
   return (
-    <div className="flex items-center justify-between gap-2">
+    <div className="flex items-center justify-between gap-3 text-ui-12">
       <span className="flex shrink-0 items-center gap-1 whitespace-nowrap text-muted-foreground">
         {label}
         {badge}
@@ -1661,14 +1738,14 @@ function LoadedBuildSummary({ status }: { status: DiffusionStatus | null }) {
   const loraFuse = loraFuseLabel(status.lora_fuse);
   const multiGpu = multiGpuPlacementRow(status.multi_gpu);
   return (
-    <div className="flex flex-col gap-1 rounded-lg border border-border/60 px-2.5 py-2 text-ui-11">
-      <div className="flex items-center gap-1 pb-0.5 text-xs font-medium text-muted-foreground">
-        Loaded build
-        <InfoHint>
-          What the loaded model is actually running, reported by the backend. A control whose
-          requested value could not be used shows it next to that control, with the reason.
-        </InfoHint>
-      </div>
+    <PanelGroup title="Loaded build" hint="What the loaded model is actually running, reported by the backend. A control whose requested value could not be used shows it next to that control, with the reason.">
+      {status.engine_build ? (
+        <BuildRow
+          label="Engine"
+          value={`Native (${status.engine_build.name})`}
+          badge={<InfoHint>{status.engine_build.reason}</InfoHint>}
+        />
+      ) : null}
       <BuildRow
         label="Transformer"
         value={
@@ -1736,7 +1813,7 @@ function LoadedBuildSummary({ status }: { status: DiffusionStatus | null }) {
               : "Native SDPA"
         }
       />
-    </div>
+    </PanelGroup>
   );
 }
 
@@ -1758,10 +1835,52 @@ function reportLoadFailure(failure: unknown, fallback: string): void {
 }
 
 type Busy = "loading" | "unloading" | "generating" | null;
+type GenerateForm = {
+  workflow: WorkflowId;
+  prompt: string;
+  negativeChoice: NegativeChoice;
+  width: number;
+  height: number;
+  steps: number;
+  guidance: number;
+  seed: string;
+  pickedBatchSize: number;
+  count: number;
+  loras: LoraSpecInput[];
+  input: ToolSource | null;
+  maskImage: PaintedLayer | null;
+  referenceImages: string[];
+  strength: number;
+  inpaintStrength: number;
+  extendPct: number;
+  extendSides: ExtendSides;
+  upscaleFactor: number;
+  upscaleStrength: number;
+  upscaleModel: string | null;
+  editSizing: EditSizing;
+  matchResolution: number;
+  referenceResolution: number | null;
+  pickedLocalizedMode: LocalizedEditMode | null;
+  localizedLayer: PaintedLayer | null;
+  maskBlur: number;
+  inpaintOnlyMasked: boolean;
+  inpaintPadding: number;
+  hires: HiresChoice;
+  detailerOn: boolean;
+  detailerOptions: DetailerOptions;
+  sdChoice: SdControlsChoice;
+  controlnetId: string;
+  controlImage: string | null;
+  controlType: string;
+  controlStrength: number;
+  draftFirst: boolean;
+};
 type ImageLoadOptions = { kind: "gguf" | "single_file" | "pipeline"; filename?: string; displayRepoId?: string; baseRepo?: string };
 type LastLoad = { repoId: string } & ImageLoadOptions & Pick<RememberedImageModel, "textEncoderFiles" | "vaeFile"> & {
   fieldFiles?: ImageComponentFiles;
 };
+
+const UNTOUCHED_SETTINGS: { steps: number; guidance: number; width: number; height: number } = { ...DEFAULT_GEN, ...DEFAULT_RESOLUTION };
 
 type PickRevert = {
   prev: string | null;
@@ -1771,6 +1890,15 @@ type PickRevert = {
   releaseRecipeClaim?: () => void;
   appliedSteps?: number;
   appliedGuidance?: number;
+  canvas?: {
+    width: number;
+    height: number;
+    aspect: string;
+    portrait: boolean;
+    page: PageSize | null;
+    chosen: boolean;
+    applied: { width: number; height: number };
+  };
 };
 
 type LoadAdvanced = Pick<
@@ -1801,137 +1929,6 @@ function openImageLabel(t: ReturnType<typeof useT>, prompt: string): string {
   return text ? t("library.viewer.openImageNamed", { prompt: text }) : t("library.viewer.openImage");
 }
 
-/** Tiles read these at event time, so new page closures never re-render them. */
-interface StripTileActions {
-  tileProps: ReturnType<typeof useStripReorder>["tileProps"];
-  select: (id: string) => void;
-  setMenuId: (id: string | null) => void;
-  togglePin: (id: string, pinned: boolean) => void;
-  archive: (id: string) => void;
-  remove: (id: string) => void;
-  download: (image: GalleryImage) => void;
-  addToProject: (id: string, projectId: string) => Promise<{ already: boolean }>;
-  toggleFavorite: (key: string) => void;
-  editImage: (image: GalleryImage) => void;
-}
-
-class StripTileActionsBox {
-  private actions: StripTileActions | null = null;
-  set(actions: StripTileActions) {
-    this.actions = actions;
-  }
-  get(): StripTileActions {
-    return this.actions as StripTileActions;
-  }
-}
-
-function EditImageMenuItem({ onClick }: { onClick: () => void }) {
-  return (
-    <DropdownMenuItem onClick={onClick}>
-      <HugeiconsIcon icon={Edit03Icon} strokeWidth={1.75} className="size-icon" />
-      Edit image
-    </DropdownMenuItem>
-  );
-}
-
-const GalleryStripTile = memo(function GalleryStripTile({
-  image,
-  src,
-  selected,
-  menuOpen,
-  active,
-  favorite,
-  dragging,
-  cueEdge,
-  promptBoundary,
-  actions,
-}: {
-  image: GalleryImage;
-  src: string | undefined;
-  selected: boolean;
-  menuOpen: boolean;
-  active: boolean;
-  favorite: boolean;
-  dragging: boolean;
-  cueEdge: StripDropCue["edge"] | null;
-  promptBoundary: boolean;
-  actions: StripTileActionsBox;
-}) {
-  const id = image.id;
-  return (
-    <div
-      data-image-id={id}
-      data-reorder-id={id}
-      draggable={true}
-      onDragStart={(event: DragEvent<HTMLElement>) => actions.get().tileProps(id).onDragStart(event)}
-      onDragEnd={() => actions.get().tileProps(id).onDragEnd()}
-      onKeyDown={(event: ReactKeyboardEvent<HTMLElement>) => actions.get().tileProps(id).onKeyDown(event)}
-      // Portalled dialog events bubble here too: leave their context menu alone.
-      onContextMenu={(event) => {
-        if (!isTauri || !event.currentTarget.contains(event.target as Node)) return;
-        event.preventDefault();
-        actions.get().setMenuId(id);
-      }}
-      className={cn("group relative size-16 shrink-0", dragging && "opacity-40")}
-    >
-      {promptBoundary && (
-        <span data-prompt-boundary aria-hidden="true" className="pointer-events-none absolute -left-1 top-2 bottom-2 w-px bg-border" />
-      )}
-      {cueEdge && <StripDropLine edge={cueEdge} />}
-      <button
-        type="button"
-        onClick={() => actions.get().select(id)}
-        className="relative size-full overflow-hidden rounded-lg bg-muted/40 outline-none ring-1 ring-transparent transition-shadow hover:ring-border focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        {src ? (
-          <img
-            src={src}
-            alt={image.prompt}
-            draggable={false}
-            className="size-full object-cover"
-          />
-        ) : (
-          <SpinnerInView className="size-full" />
-        )}
-        {/* Selection marker on a non-focusable overlay, so the button's focus state cannot mask it. */}
-        {selected && (
-          <span className="pointer-events-none absolute inset-0 rounded-lg border border-border bg-white/35 dark:border-[rgb(255_255_255_/_calc(0.25*var(--contrast-edge-gain,1)))] dark:bg-white/20" />
-        )}
-      </button>
-      {image.pinned && (
-        <GalleryPinBadge
-          noun="image"
-          className="bottom-0.5 left-0.5"
-          onUnpin={() => actions.get().togglePin(id, false)}
-        />
-      )}
-      <div className="absolute right-0.5 top-0.5">
-        <GalleryItemMenu
-          variant="overlay"
-          noun="image"
-          active={active}
-          open={menuOpen}
-          onOpenChange={(open) => actions.get().setMenuId(open ? id : null)}
-          pinned={Boolean(image.pinned)}
-          archived={Boolean(image.archived)}
-          favorite={favorite}
-          onToggleFavorite={() => actions.get().toggleFavorite(`image:${id}`)}
-          onTogglePin={() => actions.get().togglePin(id, !image.pinned)}
-          onToggleArchive={() => actions.get().archive(id)}
-          onDelete={() => actions.get().remove(id)}
-          onDownload={() => actions.get().download(image)}
-          onAddToProject={(projectId) => actions.get().addToProject(id, projectId)}
-          leadingItems={
-            <EditImageMenuItem
-              onClick={() => actions.get().editImage(image)}
-            />
-          }
-        />
-      </div>
-    </div>
-  );
-});
-
 export function ImagesPage({
   active = true,
   onInitialReady,
@@ -1944,46 +1941,45 @@ export function ImagesPage({
   const imageInfoStamp = useLibrarySettingsStore((state) => state.imageInfoStamp);
   const [rememberedModel, setRememberedModel] = useState(readImageModel);
   // `load: "next"` waits for a staged load to start (planning / companion downloads bump no sequence) and binds to it then.
-  const pendingRecalledGeneration = useRef<{ model: RememberedImageModel; load: number | "next"; workflow: WorkflowId; allowOversized?: boolean } | null>(null);
-  const { isMobile, pinned } = useSidebar();
+  const pendingRecalledGeneration = useRef<{ model: RememberedImageModel; load: number | "next"; form: WaitingForm<GenerateForm>; allowOversized?: boolean } | null>(null);
   const nvfp4Diffusion = useNvfp4Diffusion();
   const nvfp4DiffusionKnown = useNvfp4DiffusionKnown();
   const connections = useExternalProvidersStore((s) => s.providers);
-  const connectionsEnabled = useExternalProvidersStore((s) => s.connectionsEnabled);
   const imageConnections = useImageConnections(active);
   const { models: connectedImageModels, unreachable: unreachableComputers } = imageConnections;
   const externalModels = useMemo<ExternalModelOption[]>(
-    () =>
-      connectionsEnabled
-        ? [
-            ...connectedImageModels.map((m) => ({
-              id: connectedModelId(m),
-              name: m.label,
-              description: m.remote ? `Runs on ${m.provider_name}` : m.note,
-              providerId: m.provider_id,
-              providerName: m.provider_name,
-              providerType: m.provider_type,
-            })),
-            ...connections
-              .filter((c) => IMAGE_CONNECTION_TYPES.has(c.providerType) && !isDecisionConnection(c))
-              .flatMap((c) =>
-                c.models.map((model) => ({
-                  id: buildExternalModelId(c.id, model),
-                  name: model,
-                  providerId: c.id,
-                  providerName: c.name,
-                  providerType: c.providerType,
-                })),
-              ),
-          ]
-        : [],
-    [connectedImageModels, connections, connectionsEnabled],
+    () => [
+      ...connectedImageModels.map((m, order) => ({
+        order,
+        id: connectedModelId(m),
+        name: m.label,
+        description: m.remote ? `Runs on ${m.provider_name}` : m.note,
+        mark: m.remote ? "Loaded" : undefined,
+        providerId: m.provider_id,
+        providerName: m.provider_name,
+        providerType: m.provider_type,
+      })),
+      ...connections
+        .filter((c) => IMAGE_CONNECTION_TYPES.has(c.providerType) && !isDecisionConnection(c))
+        .flatMap((c) =>
+          c.models.map((model) => ({
+            id: buildExternalModelId(c.id, model),
+            name: model,
+            providerId: c.id,
+            providerName: c.name,
+            providerType: c.providerType,
+          })),
+        ),
+    ],
+    [connectedImageModels, connections],
   );
   const [runOn, setRunOn] = usePersistedChoice("unsloth_images_run_on", "");
   const externalModelId = runOn || null;
   const setExternalModelId = useCallback((id: string | null) => setRunOn(id ?? ""), [setRunOn]);
   // A run followed after a reload has no known sequence.
   const connectionRun = useRef<{ sequence?: string } | null>(null);
+  // Unset for a run this page only follows: Stop then ends whatever is drawing.
+  const ownRun = useRef<string | null>(null);
   const leaveOrder = useRef<(() => void) | null>(null);
   const external = useMemo(
     () =>
@@ -1998,19 +1994,19 @@ export function ImagesPage({
   const lost = external ? null : lostComputer(unreachableComputers, externalModelId);
   const checkingPick = !external && pickUnconfirmed(imageConnections, externalModelId);
   const [connectionChoices, setConnectionChoices] = useState<Record<string, string>>({});
-  const [snapback, setSnapback] = usePersistedToggle("unsloth_images_snapback");
   const { rootStyle: railRootStyle } = useMediaRailWidth("images");
   const [quant, setQuant] = useState<string | null>(galleryCache.quant);
+  const trainBlocked = useTrainBlocked("images");
+  const needsPyTorch = useTrainNeedsPyTorch("images");
+  const trainUnchecked = useTrainUnchecked("images");
   const [prompts, setPrompts] = useState<Record<WorkflowId, string>>(() =>
     Object.fromEntries(
       WORKFLOW_TABS.map(({ id }) => [id, readLastPrompt(`images:${id}`)]),
     ) as Record<WorkflowId, string>,
   );
-  const [examplesDismissed, setExamplesDismissed] = useState<Record<WorkflowId, boolean>>(() =>
-    Object.fromEntries(
-      WORKFLOW_TABS.map(({ id }) => [id, isExampleDismissed(`images:${id}`)]),
-    ) as Record<WorkflowId, boolean>,
-  );
+  const usedPrompts = useRef(prompts);
+  const latestPrompts = useRef(prompts);
+  latestPrompts.current = prompts;
   const setPromptFor = useCallback((id: WorkflowId, next: SetStateAction<string>) => {
     setPrompts((prev) => ({
       ...prev,
@@ -2022,15 +2018,25 @@ export function ImagesPage({
       setPromptFor(useImageWorkflowStore.getState().workflow, next),
     [setPromptFor],
   );
-  const [negativePrompt, setNegativePrompt] = useState("");
+  const replacePrompt = useCallback(
+    (id: WorkflowId, next: string, alsoUndo?: () => void) => {
+      const before = latestPrompts.current[id];
+      setPromptFor(id, next);
+      if (!before.trim() || before === next) return;
+      toast("Your text was replaced", {
+        action: {
+          label: "Undo",
+          onClick: () => {
+            setPromptFor(id, (now) => (now === next ? before : now));
+            alsoUndo?.();
+          },
+        },
+      });
+    },
+    [setPromptFor],
+  );
+  const [negativeChoice, setNegativeChoice] = useState<NegativeChoice>(null);
   const [negativeOpen, setNegativeOpen] = useState(false);
-  const [widthOpen, setWidthOpen] = useState(false);
-  const [heightOpen, setHeightOpen] = useState(false);
-  const {
-    attach: attachSettingsScroll,
-    onScroll: onSettingsScroll,
-    className: settingsFadeClass,
-  } = useScrollFades();
   const [width, setWidth] = useState(1024);
   const [height, setHeight] = useState(1024);
   const [aspect, setAspect] = useState("1:1");
@@ -2047,14 +2053,18 @@ export function ImagesPage({
   const pickDefaults = useRef<{ steps: number; guidance: number } | null>(null);
   const pickAwaitsSize = useRef(false);
   const pageSize = useRef<PageSize | null>({ ...DEFAULT_RESOLUTION, fromLoad: false });
-  const formSize = useRef({ width, height });
-  useEffect(() => {
-    formSize.current = { width, height };
+  const quantRevert = useRef<PickRevert | null>(null);
+  const formSize = useRef({ width, height, aspect, portrait });
+  useLayoutEffect(() => {
+    formSize.current = { width, height, aspect, portrait };
     if (!sameSize(pageSize.current, formSize.current)) pageSize.current = null;
-  }, [width, height]);
+    const pick = quantRevert.current;
+    if (pick?.canvas && !sameSize(pick.canvas.applied, formSize.current)) pick.canvas = undefined;
+  }, [width, height, aspect, portrait]);
   // Picking the shown size changes no state, so the effect above misses it.
   const sizeChosen = useRef(false);
   const chooseSize = useCallback(() => {
+    if (quantRevert.current) quantRevert.current.canvas = undefined;
     pageSize.current = null;
     sizeChosen.current = true;
   }, []);
@@ -2062,8 +2072,19 @@ export function ImagesPage({
     pageSize.current = size;
     sizeChosen.current = false;
   }, []);
-  const restoredRecipe = useRef<RestoredRecipe<GalleryImage> | null>(null);
+  const restoredRecipe = useRef<(RestoredRecipe<GalleryImage> & { shown: RecipeForm }) | null>(null);
+  const restoredFrom = useRef<GalleryImage | null>(null);
+  const cloudBeforePick = useRef<string | null>(null);
+  const leaveCloud = useCallback(() => {
+    cloudBeforePick.current = externalModelId ?? (quantRevert.current ? cloudBeforePick.current : null);
+    setExternalModelId(null);
+  }, [externalModelId, setExternalModelId]);
+  const returnToCloud = useCallback(() => {
+    if (cloudBeforePick.current) setExternalModelId(cloudBeforePick.current);
+    cloudBeforePick.current = null;
+  }, [setExternalModelId]);
   const revertPick = useCallback((r: PickRevert) => {
+    returnToCloud();
     setQuant(r.prev);
     if (restoredRecipe.current) restoredRecipe.current.step = "waiting";
     setPendingModelDefaults(null);
@@ -2074,14 +2095,24 @@ export function ImagesPage({
     if (!pickRecipeSuperseded.current?.()) {
       setSteps((cur) => (cur === r.appliedSteps ? r.steps : cur));
       setGuidance((cur) => (cur === r.appliedGuidance ? r.guidance : cur));
+      if (r.canvas) {
+        pageSize.current = r.canvas.page;
+        sizeChosen.current = r.canvas.chosen;
+        setWidth(r.canvas.width);
+        setHeight(r.canvas.height);
+        setAspect(r.canvas.aspect);
+        setPortrait(r.canvas.portrait);
+      }
     }
     pickRecipeSuperseded.current = null;
+    dismissModelSettings("image");
     r.releaseRecipeClaim?.();
     r.releaseRecipeClaim = undefined;
-  }, []);
+  }, [returnToCloud]);
   const [pendingModelDefaults, setPendingModelDefaults] = useState<{
     steps: number;
     guidance: number;
+    model: ModelRef;
   } | null>(null);
   const [seed, setSeed] = useState("");
   const [maskBlur, setMaskBlur] = useState(MASK_BLUR_DEFAULT);
@@ -2097,15 +2128,26 @@ export function ImagesPage({
   const workflow = useImageWorkflowStore((s) => s.workflow);
   const prompt = prompts[workflow];
   const setWorkflow = useImageWorkflowStore((s) => s.setWorkflow);
+  const autoPicked = useImageWorkflowStore((s) => s.autoPicked);
+  const autoPickWorkflow = useImageWorkflowStore((s) => s.autoPickWorkflow);
   const supported = useImageWorkflowStore((s) => s.supported);
   const setSupported = useImageWorkflowStore((s) => s.setSupported);
-  const [initImage, setInitImage] = useState<string | null>(null);
+  const [input, setInput] = useState<ToolSource | null>(null);
+  const viewerEdit = explainedEdit(input?.viewerEdit, prompt, workflow);
+  const initImage = viewerEdit?.marked ?? input?.image ?? null;
+  const initSourceId = input?.galleryId ?? null;
   const [strength, setStrength] = useState(0.6);
-  const [maskImage, setMaskImage] = useState<string | null>(null);
-  const [initSourceId, setInitSourceId] = useState<string | null>(null);
+  const [inpaintStrength, setInpaintStrength] = useState(INPAINT_STRENGTH);
+  const [maskImage, setMaskImage] = useState<PaintedLayer | null>(null);
   const inpaintPaint = useRef<PaintMemory | null>(null);
   const editPaint = useRef<PaintMemory | null>(null);
+  const leftPaint = useRef(new Map<object, PaintMemory | null>());
   const [stageView, setStageView] = useState<"paint" | "result">("paint");
+  const [uploadOnStage, setUploadOnStage] = useState(false);
+  // An upload left the stage only so that another picture could be looked at. A run's result ends it.
+  const uploadAside = useRef(false);
+  const [sources] = useState(() => new ToolSources());
+  useEffect(() => useLibraryStore.subscribe(({ items }) => sources.seen(items)), [sources]);
   const [pendingMask, setPendingMask] = useState<AppliedMask | null>(null);
   const onMaskApplied = useCallback(() => setPendingMask(null), []);
   const onTextMask = useCallback(
@@ -2129,12 +2171,15 @@ export function ImagesPage({
   const [hires, setHires] = useState<HiresChoice>(HIRES_OFF);
   // "" holds a cleared reference slot so the others do not renumber.
   const [referenceImages, setReferenceImages] = useState<string[]>([]);
+  const latestReferences = useRef(referenceImages);
+  latestReferences.current = referenceImages;
   const [referenceResolution, setReferenceResolution] = useState<number | null>(null);
+  const [keepReferenceDetail, setKeepReferenceDetail] = useState(false);
   const [editSizing, setEditSizing] = useState<EditSizing>("source");
   const [matchResolution, setMatchResolution] = useState(1024);
   const [referenceRaise, setReferenceRaise] = useState<ReferenceRaise | null>(null);
   const [pickedLocalizedMode, setLocalizedMode] = useState<LocalizedEditMode | null>(null);
-  const [localizedLayer, setLocalizedLayer] = useState<string | null>(null);
+  const [localizedLayer, setLocalizedLayer] = useState<PaintedLayer | null>(null);
   const [localizedColors, setLocalizedColors] = useState<string[]>([]);
   const [loras, setLoras] = useState<LoraSpecInput[]>([]);
   const [availableLoras, setAvailableLoras] = useState<DiffusionLoraInfo[]>([]);
@@ -2166,6 +2211,10 @@ export function ImagesPage({
   const [trainMounted, setTrainMounted] = useState(false);
   if (pageMode === "train" && !trainMounted) setTrainMounted(true);
   const setPageMode = useImageWorkflowStore((s) => s.setPageMode);
+  const recipeOpen = useCreateView((s) => s.recipeOpen);
+  useEffect(() => {
+    if (active && recipeOpen) setPageMode("create");
+  }, [active, recipeOpen, setPageMode]);
   const tourSteps = useMemo(
     () => buildImagesTourSteps({ pageMode }),
     [pageMode],
@@ -2176,7 +2225,8 @@ export function ImagesPage({
     enabled: active,
   });
   const [trainFamilies, setTrainFamilies] = useState<TrainFamilyOption[]>([]);
-  const [trainFamilyName, setTrainFamilyName] = useState("flux.1");
+  const [trainFamilyName, setTrainFamilyName] = useState(FIRST_FAMILY.image);
+  const [trainModelPicked, setTrainModelPicked] = useState(false);
   const [trainBaseChoice, setTrainBaseChoice] = useState("");
   const [loraRefreshKey, setLoraRefreshKey] = useState(0);
   const [loraFoldersOpen, setLoraFoldersOpen] = useState(false);
@@ -2185,15 +2235,14 @@ export function ImagesPage({
   const [controlType, setControlType] = useState<string>("passthrough");
   const [controlStrength, setControlStrength] = useState(0.7);
   const [availableControlNets, setAvailableControlNets] = useState<DiffusionControlNetInfo[]>([]);
-  const [advancedOpen, setAdvancedOpen] = usePersistedToggle(
-    "unsloth_images_advanced_open",
-  );
+  const advancedOpen = useCreateView((s) => panelShown(s) && s.advancedOpen);
   const [allowOversized, setAllowOversized] = usePersistedToggle(
     "unsloth_images_allow_oversized",
   );
   const [livePreviewOff, setLivePreviewOff] = usePersistedToggle("unsloth_images_live_preview_off");
   const livePreview = !livePreviewOff;
-  const [fastCfgOn, setFastCfgOn] = usePersistedToggle(FAST_CFG_STORAGE_KEY);
+  const [draftFirst, setDraftFirst] = usePersistedToggle("unsloth_images_draft_first");
+  const [fastCfgOn, setFastCfgOn, showFastCfg] = usePersistedToggle(FAST_CFG_STORAGE_KEY);
   // A restored recipe's Fast CFG stop, sent until the switch is touched; null means the preset's.
   const [fastCfgEnd, setFastCfgEnd] = useState<number | null>(null);
   const changeFastCfg = useCallback(
@@ -2213,16 +2262,17 @@ export function ImagesPage({
   const sessionSeedAt = useRef(0);
   const [sdChoice, setSdChoice] = useState<SdControlsChoice>(DEFAULT_SD_CONTROLS);
   // Set by Vary for the next Generate only: the seed to keep and the variation seed to slerp toward.
+  const exactCaption = useRef<string | null>(null);
   const varyOnce = useRef<{ seed: number; variationSeed: number; strength: number } | null>(null);
   const oversizedLoadOnce = useRef(false);
   const lastLoadAttempt = useRef<{ overrideSent: boolean; retry: () => void } | null>(null);
   // Synced after render (handleLoadRef is written during render).
-  const retryLoadRef = useRef<((repoId: string, opts: ImageLoadOptions, pinned?: LoadAdvanced) => Promise<boolean>) | null>(null);
+  const retryLoadRef = useRef<((repoId: string, opts: ImageLoadOptions, pinned?: LoadAdvanced, pickToastId?: string, reload?: boolean) => Promise<boolean>) | null>(null);
   const replanReloadRef = useRef<((repoId: string, opts: ImageLoadOptions, snapshot: LoadAdvanced) => Promise<boolean>) | null>(null);
   const { offer: offerLoadAnyway, dismiss: dismissLoadAnyway, dialog: loadAnywayDialog } = useLoadAnywayPrompt();
   // Queued: "Generate anyway" is clickable before the refused run releases busy.
-  const [oversizedRetryQueued, setOversizedRetryQueued] = useState(false);
-  const [loraRefusal, setLoraRefusal] = useState<string | null>(null);
+  const [oversizedRetryQueued, setOversizedRetryQueued] = useState<GenerateForm | null>(null);
+  const [loraRefusal, setLoraRefusal] = useState<{ message: string; form: GenerateForm } | null>(null);
   const [modelSelectionAction, setModelSelectionAction] = useState<"load" | "download">("load");
   const [speedMode, setSpeedMode] = useState<"auto" | "off" | "eager" | "default" | "max">("auto");
   const [engineChoice, setEngineChoice] = useState<EngineChoice>("auto");
@@ -2296,16 +2346,19 @@ export function ImagesPage({
   const lastLoad = useRef<LastLoad | null>(null);
   const [canReapply, setCanReapply] = useState(false);
   const seededResident = useRef<string | null>(null);
+  const seededModel = useRef<{ ref: string | null; loadingHere?: boolean; restored?: string | null }>({ ref: null });
 
   const [busy, setBusy] = useState<Busy>(null);
   // A reload stops the backend upsampler; this re-warms it.
   const [loadEpoch, setLoadEpoch] = useState(0);
+  const [unenhancedRuns, setUnenhancedRuns] = useState(0);
   const wasLoading = useRef(false);
   useEffect(() => {
     if (wasLoading.current && busy !== "loading") setLoadEpoch((n) => n + 1);
     wasLoading.current = busy === "loading";
   }, [busy]);
   const [genDone, setGenDone] = useState<number | null>(null);
+  const [genTotal, setGenTotal] = useState(1);
   const [stopping, setStopping] = useState(false);
   const [genProgress] = useState(() => createRunProgress<DiffusionGenerateProgress>());
   const setGenStep = genProgress.set;
@@ -2314,6 +2367,15 @@ export function ImagesPage({
   // Background tabs clamp setInterval, so returning fires one immediate poll.
   const genVisibilityListener = useRef<(() => void) | null>(null);
   const [status, setStatus] = useState<DiffusionStatus | null>(null);
+  const { showPrecisionOf, precisionFor, residentPrecision, reseedPrecision, restoredModel } = useRestoredPrecision(
+    { transformerQuant, textEncoderQuant },
+    (choice) => {
+      setTransformerQuant(choice.transformerQuant);
+      setTextEncoderQuant(choice.textEncoderQuant);
+    },
+    status,
+    ggufQuantLabel,
+  );
   const isOwner = useIsAccountOwner();
   const [swapSetting, setSwapSetting] = useState<ChatImageSwapSetting | null>(null);
   const [savingSwap, setSavingSwap] = useState(false);
@@ -2366,9 +2428,15 @@ export function ImagesPage({
   );
   const sizeLimits = useMemo(() => sizeLimitsFrom(conditioning), [conditioning]);
   const unifiedEdit = Boolean(conditioning?.unified_edit);
+  const modelSnapback = Boolean(conditioning?.restores_unchanged_areas);
+  const snapbackDefault = modelSnapback && editSizing === "source";
+  const [snapback, setSnapback, showSnapback] = usePersistedToggle("unsloth_images_snapback", snapbackDefault);
   const localizedEdit = Boolean(conditioning?.localized_edit_modes?.length);
-  const localizedMode =
-    pickedLocalizedMode && conditioning?.localized_edit_modes?.includes(pickedLocalizedMode) ? pickedLocalizedMode : null;
+  const localizedModeFor = useCallback(
+    (picked: LocalizedEditMode | null) => (picked && conditioning?.localized_edit_modes?.includes(picked) ? picked : null),
+    [conditioning],
+  );
+  const localizedMode = viewerEdit ? null : localizedModeFor(pickedLocalizedMode);
   const multiImageEdit = !unifiedEdit && Boolean(conditioning?.multi_image_edit);
   const referenceResolutions = conditioning?.reference_resolutions ?? [];
   const maxExtras = maxAdditionalImages(conditioning, workflow === "edit" && unifiedEdit ? localizedMode : null);
@@ -2384,10 +2452,11 @@ export function ImagesPage({
   });
   const mediaCard = cardForRow(mediaCards.answer);
   const hostClass = useHostClass(mediaCard);
-  const imageModels = useImageModels(hostClass, useDenseQuantSchemes(mediaCard), useSlowMediaRows(mediaCard));
-  const [aspectOpen, setAspectOpen] = useState(false);
+  const mediaHost = useMediaHost(mediaCard, selectorOpen);
+  const { mediaOffers } = mediaHost;
+  const imageModels = useImageModels(mediaHost);
+  const offersOf = useDownloadOffers("image", mediaCard);
   const [images, setImages] = useState<GalleryImage[]>(() => galleryCache.images);
-  const promptBoundaries = useMemo(() => promptBoundaryIds(images), [images]);
   const [hasMore, setHasMore] = useState(() => galleryCache.hasMore);
   const [selectedId, setSelectedId] = useState<string | null>(() => galleryCache.selectedId);
   const [pickedDuringRun, setPickedDuringRun] = useState(false);
@@ -2399,6 +2468,7 @@ export function ImagesPage({
     // Set before the render: an in-flight gallery refresh reads it.
     galleryCache.selectedId = id;
     setSelectedId(id);
+    setUploadOnStage(false);
     setPickedDuringRun(true);
     setStageView("result");
   }, []);
@@ -2436,9 +2506,6 @@ export function ImagesPage({
     galleryCache.thumbById.toRecord(),
   );
   const [srcErrors, setSrcErrors] = useState<Record<string, boolean>>({});
-  const loadingMore = useRef(false);
-  const stripRef = useRef<HTMLDivElement | null>(null);
-  const visibleIds = useRef<Set<string>>(new Set());
   const isMounted = useRef(true);
   // The backend cancel only reaches the current denoise, so later runs must be stopped here.
   const cancelRequested = useRef(false);
@@ -2463,22 +2530,30 @@ export function ImagesPage({
   // What the load POST unloaded to make room, shown on the "Model loaded" toast it ends with.
   const pendingEvicted = useRef<EvictedSlot[]>([]);
   const lastLoadSig = useRef<string | null>(null);
-  const quantRevert = useRef<PickRevert | null>(null);
   // Keeps Generate off, since busy is not set while a pick plans or downloads.
   const [pickInFlight, setPickInFlight] = useState(false);
   // Staging does not set `busy`, so a second pick can overwrite quantRevert meanwhile.
   const stagedQuantRevert = useRef<PickRevert | null>(null);
   const pickSeq = useRef(0);
   const { requestConsent, consentDialog } = useImageDownloadConsent();
+  // The files of an offer taken in that window: its own load does not ask again.
+  const agreedOffer = useRef<string | null>(null);
+  const takeOfferRef = useRef<(offer: DownloadOffer) => void>(() => {});
   const pendingConsent = useRef<AbortController | null>(null);
   const lastLoadRevert = useRef<{ prev: typeof lastLoad.current } | null>(null);
-  const pendingDeploy = useRef<{ loraId: string; family: string; families: string[] } | null>(
+  const pendingDeploy = useRef<{ loraId: string; family: string; families: string[]; loras: LoraSpecInput[]; before: LoraSpecInput[] } | null>(
     null,
   );
+  const dropDeploy = useCallback(() => {
+    const deploy = pendingDeploy.current;
+    pendingDeploy.current = null;
+    if (deploy) setLoras((now) => (now === deploy.loras ? deploy.before : now));
+  }, []);
   const [pickGuard] = useState(createPickGuard);
 
-  const imagePresetParams = useMemo<ImageGenerationPresetParams>(
-    () => ({
+  const imagePresetParams = useMemo<ImageGenerationPresetParams>(() => {
+    const { negativePrompt, negativeCleared } = storedNegative(negativeChoice);
+    return {
       negativePrompt,
       width,
       height,
@@ -2486,9 +2561,9 @@ export function ImagesPage({
       guidance,
       batchSize,
       runs: count,
-    }),
-    [batchSize, count, guidance, height, negativePrompt, steps, width],
-  );
+      negativeCleared,
+    };
+  }, [batchSize, count, guidance, height, negativeChoice, steps, width]);
   const residentDefaults = residentDefaultsKey(
     status?.repo_id ?? "",
     status?.base_repo,
@@ -2499,44 +2574,64 @@ export function ImagesPage({
     residentDefaults,
     status?.generation_defaults,
   );
-  const startWidth = status?.default_size?.width;
-  const startHeight = status?.default_size?.height;
+  const loadWidth = status?.default_size?.width;
+  const loadHeight = status?.default_size?.height;
   const loadStartSize = useMemo(
-    () => (startWidth && startHeight ? { width: startWidth, height: startHeight } : null),
-    [startWidth, startHeight],
+    () => (loadWidth && loadHeight ? { width: loadWidth, height: loadHeight } : null),
+    [loadWidth, loadHeight],
   );
   const loadedStartSize = useRef(loadStartSize);
   useEffect(() => {
     loadedStartSize.current = loadStartSize;
   }, [loadStartSize]);
+  const residentModel = loadedModelRef(
+    status,
+    explicitFamily(resolvedFamilyOverrideSelection(status?.resolved?.family_override)),
+  );
+  const shownModel = external ? null : (pendingModelDefaults?.model ?? residentModel);
+  // With nothing loaded, Generate loads the last model again: Default is that model's.
+  const recall = external || shownModel ? null : rememberedModel;
+  const shownSettings = useModelSettings(
+    "image",
+    recall
+      ? { repoId: recall.displayRepoId ?? recall.repoId, filename: recall.filename, family: recall.familyOverride }
+      : shownModel,
+    recall ? recall.generationDefaults : (pendingModelDefaults ?? { steps: residentSteps, guidance: residentGuidance }),
+  );
+  const { steps: startSteps, guidance: startGuidance, width: startWidth, height: startHeight } =
+    shownSettings?.start ?? { steps: residentSteps, guidance: residentGuidance };
+  const ownStartSize = shownSettings?.start.source === "saved";
   const localDefaultRecipe = useMemo<ImageGenerationPresetParams>(() => {
-    const recommended = pendingModelDefaults ?? { steps: residentSteps, guidance: residentGuidance };
+    const known = startWidth && startHeight ? { width: startWidth, height: startHeight } : null;
     // Resident build's canvas: a constant size could exceed a 24 GB card.
     const size = resolutionFor(status?.base_repo ?? status?.repo_id ?? "", {
       modelKind: status?.model_kind,
       transformerQuant: status?.transformer_quant,
       transformerQuantSource: status?.resolved?.transformer_quant?.source,
-      defaultSize: loadStartSize,
+      defaultSize: ownStartSize && known ? known : (loadStartSize ?? recall?.defaultSize ?? known),
     });
     return {
       negativePrompt: "",
       width: size.width,
       height: size.height,
-      steps: recommended.steps,
-      guidance: recommended.guidance,
+      steps: startSteps,
+      guidance: startGuidance,
       batchSize: 1,
       runs: 1,
     };
   }, [
-    pendingModelDefaults,
-    residentSteps,
-    residentGuidance,
+    startSteps,
+    startGuidance,
+    startWidth,
+    startHeight,
     status?.base_repo,
     status?.repo_id,
     status?.model_kind,
     status?.transformer_quant,
     status?.resolved?.transformer_quant?.source,
     loadStartSize,
+    recall?.defaultSize,
+    ownStartSize,
   ]);
   const imageDefaultRecipe = useMemo<ImageGenerationPresetParams>(
     () => (remote ? { negativePrompt: "", ...remote.defaults, batchSize: 1, runs: 1 } : localDefaultRecipe),
@@ -2553,8 +2648,8 @@ export function ImagesPage({
   }, []);
   const localRecipe = useRef<{ steps: number; guidance: number; width: number; height: number } | null>(null);
   const pickExternal = useCallback(
-    (id: string | null) => {
-      const defaults = findConnectedModel(connectedImageModels, id)?.remote?.defaults;
+    (id: string | null, models = connectedImageModels) => {
+      const defaults = findConnectedModel(models, id)?.remote?.defaults;
       const { apply, kept } = recipeForPick({
         computer: defaults,
         leavesComputer: Boolean(remote || lost),
@@ -2564,6 +2659,7 @@ export function ImagesPage({
       });
       localRecipe.current = kept;
       if (apply) applyRecipe(apply);
+      cloudBeforePick.current = null;
       setExternalModelId(id);
     },
     [applyRecipe, connectedImageModels, localDefaultRecipe, lost, remote, setExternalModelId, steps, guidance, width, height],
@@ -2571,16 +2667,36 @@ export function ImagesPage({
   useEffect(() => {
     if (externalModelId === null) localRecipe.current = null;
   }, [externalModelId]);
+  const { computers: downloadedThere, look: lookForDownloaded } = useComputerModels();
+  const computerName = (load: ComputerLoad) => connections.find((c) => c.id === load.provider_id)?.name ?? "the other computer";
+  const computerLoads = useComputerLoad(externalModelId, (load: ComputerLoad, { models }: ImageConnections) => {
+    const ready = load.phase === "ready" && models.find((m) => m.remote && m.provider_id === load.provider_id);
+    if (load.phase === "error") toast.error(`Could not load ${load.label} on ${computerName(load)}`, { description: load.error });
+    if (!ready) return;
+    if (isLoadPick(load, externalModelId)) pickExternal(connectedModelId(ready), models);
+    else toast.success(`${ready.label} is ready on ${ready.provider_name}`);
+  });
+  const loadsPick = isLoadPick(computerLoads.load, externalModelId);
   useEffect(() => {
-    const next = busy === null ? replacedOnComputer(connectedImageModels, externalModelId) : null;
+    if (active && selectorOpen) lookForDownloaded();
+  }, [active, lookForDownloaded, selectorOpen]);
+  const loadKnown = computerLoads.known;
+  const lostId = lost?.provider_id;
+  useEffect(() => {
+    if (active && lostId) lookForDownloaded();
+  }, [active, lostId, lookForDownloaded]);
+  useEffect(() => {
+    const next = busy === null && loadKnown && !loadsPick ? replacedOnComputer(connectedImageModels, externalModelId) : null;
     if (!next) return;
     pickExternal(connectedModelId(next));
     toast.info(`${next.provider_name} now has ${next.label} loaded`, {
       description: "Steps, guidance and size were set to that model's defaults.",
     });
-  }, [busy, connectedImageModels, externalModelId, pickExternal]);
+  }, [busy, connectedImageModels, externalModelId, loadKnown, loadsPick, pickExternal]);
   const pickGone =
     externalModelId !== null &&
+    loadKnown &&
+    !loadsPick &&
     !external &&
     !lost &&
     !checkingPick &&
@@ -2594,7 +2710,7 @@ export function ImagesPage({
   }, [active, busy, pickExternal, pickGone]);
   const applyImagePresetParams = useCallback((params: ImageGenerationPresetParams) => {
     restoredRecipe.current = null;
-    setNegativePrompt(params.negativePrompt);
+    setNegativeChoice(negativeFromStored(params));
     if (params.negativePrompt) setNegativeOpen(true);
     setPageSize(
       sameSize(params, DEFAULT_RESOLUTION) && !loadedStartSize.current
@@ -2612,13 +2728,37 @@ export function ImagesPage({
     setCount(params.runs);
     return params;
   }, [setPageSize]);
+  // Until the load starts, the form's recipe is only on trial: a closed page comes back with the one before it.
+  const planningPick = pickInFlight && busy !== "loading";
+  const deferRecipeSave = useCallback(
+    () => planningPick && !pickRecipeSuperseded.current?.(),
+    [planningPick],
+  );
+  const negativeCapable = remote
+    ? remote.supports_negative_prompt
+    : !external && status?.supports_negative_prompt !== false;
+  const negativeSource = negativeCapable ? (remote ?? (status?.loaded ? status : null)) : null;
+  const familyNegative = negativeSource?.default_negative_prompt || "";
+  const normalizeImagePresetParams = useCallback(
+    (params: ImageGenerationPresetParams) => ({
+      ...params,
+      negativeCleared: (familyNegative && params.negativeCleared) || null,
+    }),
+    [familyNegative],
+  );
   const imagePresets = useMediaGenerationPresets({
+    deferRecipeSave,
     kind: "image",
     defaultParams: imageDefaultRecipe,
     currentParams: imagePresetParams,
     applyParams: applyImagePresetParams,
+    normalizeParams: normalizeImagePresetParams,
   });
   const claimImageRecipe = imagePresets.claimRecipe;
+  const formSettings = useRef(UNTOUCHED_SETTINGS);
+  useLayoutEffect(() => {
+    formSettings.current = { steps, guidance, width, height };
+  }, [steps, guidance, width, height]);
   const namedPreset = useRef(false);
   useEffect(() => {
     namedPreset.current = imagePresets.activePreset !== DEFAULT_PRESET_NAME;
@@ -2630,6 +2770,7 @@ export function ImagesPage({
       effectiveFamilyOverride = familyOverride,
       forceLoad = false,
       ggufFilename: string | null = null,
+      modelFile = ggufFilename,
     ) => {
       if (modelSelectionAction === "download" && !forceLoad) return;
       const revert = quantRevert.current;
@@ -2642,11 +2783,15 @@ export function ImagesPage({
       const claimedAt = imageFormClaimId();
       pickRecipeSuperseded.current = () => imageFormClaimId() !== claimedAt;
       const recipeKey = defaultsKeyFor(repoId, effectiveFamilyOverride, ggufFilename);
-      const published = explicitFamily(effectiveFamilyOverride)
-        ? null
-        : recommendedSettingsFor(repoId, "image", ggufFilename);
+      const saved = savedSettingsFor("image", repoId, modelFile);
+      const published =
+        saved ??
+        (explicitFamily(effectiveFamilyOverride)
+          ? null
+          : recommendedSettingsFor(repoId, "image", ggufFilename));
       const recommended = published ?? defaultsFor(recipeKey);
-      setPendingModelDefaults(recommended);
+      const model = { repoId, filename: modelFile, family: effectiveFamilyOverride };
+      setPendingModelDefaults({ ...defaultsFor(recipeKey), model });
       if (pickKeepsRestored(restoredRecipe.current, repick, repoId, ggufFilename)) {
         pickRecipeSuperseded.current = () => true;
         pickDefaults.current = null;
@@ -2654,7 +2799,8 @@ export function ImagesPage({
         heldLoraRecipe.current = null;
         return;
       }
-      pickDefaults.current = recommended;
+      // Saved settings are the user's own: no loaded file corrects them.
+      pickDefaults.current = saved ? null : recommended;
       pickAwaitsSize.current = true;
       // A form still at the loaded model's start size is not a user choice.
       if (!sizeChosen.current && loadedStartSize.current && sameSize(formSize.current, loadedStartSize.current)) {
@@ -2665,21 +2811,45 @@ export function ImagesPage({
       const applied = pickRecipe(recommended, lorasRef.current, sortedLorasRef.current);
       setSteps(applied.steps);
       setGuidance(applied.guidance);
-      const nativeSize =
-        published?.width && published.height
+      // Only settings saved for this model replace a size chosen by hand.
+      const keepsSize = sizeChosen.current && !(saved?.width && saved.height);
+      const nativeSize = keepsSize
+        ? null
+        : published?.width && published.height
           ? { width: published.width, height: published.height }
           : defaultSizeFor(recipeKey);
       if (nativeSize) {
-        setPageSize({ ...nativeSize, fromLoad: false });
+        // Re-picks share one rollback to the size before the first pick.
+        const beforeSize = revert?.canvas ?? {
+          ...formSize.current,
+          page: pageSize.current,
+          chosen: sizeChosen.current,
+        };
+        if (saved?.width && saved.height) chooseSize();
+        else setPageSize({ ...nativeSize, fromLoad: false });
+        if (revert) revert.canvas = { ...beforeSize, applied: nativeSize };
         setWidth(nativeSize.width);
         setHeight(nativeSize.height);
+        const matched = matchAspect(nativeSize.width, nativeSize.height);
+        setAspect(matched.key);
+        setPortrait(matched.portrait);
       }
       if (revert) {
         revert.appliedSteps = applied.steps;
         revert.appliedGuidance = applied.guidance;
       }
+      const before = formSettings.current;
+      const after = { ...before, ...applied, ...nativeSize };
+      if (sameSettings(before, after) || sameSettings(before, UNTOUCHED_SETTINGS)) return;
+      announceModelSettings("image", model, after, () => {
+        claimImageRecipe().commit();
+        pickDefaults.current = null;
+        heldLoraRecipe.current = null;
+        chooseSize();
+        applyRecipe(before);
+      });
     },
-    [claimImageRecipe, familyOverride, imageFormClaimId, modelSelectionAction, setPageSize],
+    [applyRecipe, claimImageRecipe, chooseSize, familyOverride, imageFormClaimId, modelSelectionAction, setPageSize],
   );
 
   const [loadToast] = useState(() =>
@@ -2807,25 +2977,29 @@ export function ImagesPage({
   const controlnetCapable = !external && controlnetSupported;
   const controlnetNote = controlnetFitNote(controlnetId, status);
   // What Create sends as a ControlNet run (strength 0 runs plain text-to-image): its SDXL pipeline has no CFG rescale.
-  const controlnetEngaged =
-    controlnetCapable && Boolean(controlnetId && controlImage) && workflow === "create" && controlStrength > 0;
+  // An empty list may still be loading, so it counts as offered.
+  const controlnetOffered = useCallback(
+    (id: string) =>
+      id !== "" && (availableControlNets.length === 0 || availableControlNets.some((c) => c.id === id)),
+    [availableControlNets],
+  );
+  const controlnetRuns = useCallback(
+    (form: Pick<GenerateForm, "workflow" | "controlnetId" | "controlImage" | "controlStrength">) =>
+      controlnetCapable && controlnetOffered(form.controlnetId) && Boolean(form.controlImage) && form.workflow === "create" && form.controlStrength > 0,
+    [controlnetCapable, controlnetOffered],
+  );
+  const controlnetEngaged = controlnetRuns({ workflow, controlnetId, controlImage, controlStrength });
   const onlyMaskedSupported = (remote ?? (external ? null : status))?.supports_inpaint_only_masked === true;
-  const negativeCapable = remote
-    ? remote.supports_negative_prompt
-    : !external && status?.supports_negative_prompt !== false;
   const guidanceFixed = remote
     ? !remote.supports_guidance
     : !external && status?.loaded === true && status.supports_guidance === false;
   const maxSteps = remote
     ? maxStepsFor(remote.family)
-    : !external && status?.loaded === true
+    : !external && !pickInFlight && status?.loaded === true
       ? maxStepsFor(status.family)
       : null;
-  useEffect(() => {
-    if (maxSteps === null || steps <= maxSteps) return;
-    if (restoredRecipe.current) restoredRecipe.current.cutTo = maxSteps;
-    setSteps(maxSteps);
-  }, [maxSteps, steps]);
+  // Never written back to the form: during a pick it already holds the next model's steps.
+  const effectiveSteps = maxSteps === null ? steps : Math.min(steps, maxSteps);
   const effectiveGuidance = guidanceFixed
     ? ((remote ? remote.defaults : status?.generation_defaults)?.guidance ?? DEFAULT_GEN.guidance)
     : guidance;
@@ -2843,7 +3017,20 @@ export function ImagesPage({
   const samplerOptions = (!external && status?.loaded ? status.samplers : null) ?? NO_SAMPLERS;
   const sdCaps = (!external && status?.loaded ? status.sd_controls : null) ?? null;
   // Keyed by checkpoint, since community SDXL files all share the SDXL base repo.
-  const samplerModelKey = status?.loaded ? `${status.repo_id ?? ""}|${status.gguf_filename ?? ""}` : "";
+  const residentKey = status?.loaded ? `${status.repo_id}|${status.gguf_filename}|${status.model_kind}` : "";
+  useEffect(() => {
+    const from = restoredFrom.current;
+    if (!residentKey || !from) return;
+    if (from.model_kind !== "connection" && recipeModelToReload(from, status, ggufQuantLabel) === null) return;
+    restoredFrom.current = null;
+    setRestoredSampler(null);
+    showFastCfg(null);
+    setFastCfgEnd(null);
+    showSnapback(null);
+    setDetailerOptionsState(readDetailerOptions());
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- residentKey stands for the status
+  }, [residentKey]);
+  const samplerModelKey = status?.loaded ? samplerKeyOf(status) : "";
   const samplerChoice = normalizeSamplerChoice(
     samplerOptions,
     restoredSampler ?? samplerChoices[samplerModelKey],
@@ -2882,16 +3069,28 @@ export function ImagesPage({
   const detailerCapable = detailerModelCapable(status, Boolean(external));
   const detailerSegmenter = useDetailerSegmenter(detailerCapable, loadedModelKey(status) ?? "");
   const detailerReady = detailerAvailable(status, Boolean(external), detailerSegmenter);
-  const negativeEngaged =
-    negativeCapable &&
-    (negativeMinGuidance === null ||
-      effectiveGuidance > negativeMinGuidance ||
-      hiresEngagesNegative(hires, hiresCapability, workflow, negativeMinGuidance) ||
-      detailerEngagesNegative(detailerOn, detailerReady, detailerOptions, negativeMinGuidance));
+  const negativeEngagedFor = useCallback(
+    (cfg: number, form: Pick<GenerateForm, "workflow" | "hires" | "detailerOn" | "detailerOptions">) =>
+      negativeCapable &&
+      (negativeMinGuidance === null ||
+        cfg > negativeMinGuidance ||
+        hiresEngagesNegative(form.hires, hiresCapability, form.workflow, negativeMinGuidance) ||
+        detailerEngagesNegative(form.detailerOn, detailerReady, form.detailerOptions, negativeMinGuidance)),
+    [negativeCapable, negativeMinGuidance, hiresCapability, detailerReady],
+  );
+  const negativeTool = hiresRequest(hires, hiresCapability, workflow)
+    ? "hires"
+    : controlnetEngaged
+      ? "controlnet"
+      : (WORKFLOW_TABS.find((tab) => tab.id === workflow)?.requires ?? "txt2img");
+  const toolNegative = negativeSource?.default_negative_prompt_workflows?.includes(negativeTool) ? familyNegative : "";
+  const modelNegative = negativeEngagedFor(effectiveGuidance, { workflow, hires, detailerOn, detailerOptions })
+    ? toolNegative
+    : "";
   const insertEmbedding = useCallback((trigger: string, target: "prompt" | "negative") => {
-    if (target === "negative") setNegativePrompt((p) => withEmbeddingTrigger(p, trigger));
+    if (target === "negative") setNegativeChoice((c) => withEmbeddingTrigger(shownNegative(c, toolNegative), trigger));
     else setPrompt((p) => withEmbeddingTrigger(p, trigger));
-  }, [setPrompt]);
+  }, [toolNegative, setPrompt]);
   const upsamplerCapability = promptUpsamplerCapability(status, Boolean(external));
   const enhanceFamilyKey = upsamplerCapability.supported ? (status?.family ?? "") : "";
   // Switching to a model or connection without an upsampler must also consume the override.
@@ -2927,8 +3126,6 @@ export function ImagesPage({
   useEffect(() => {
     if (!controlnetSupported) {
       setAvailableControlNets([]);
-      setControlnetId("");
-      setControlImage(null);
       return;
     }
     let cancelled = false;
@@ -2953,12 +3150,12 @@ export function ImagesPage({
   }, [availableControlNets, controlnetId]);
 
   useEffect(() => {
-    if (!controlTypeOptions.includes(controlType)) {
+    if (availableControlNets.length > 0 && !controlTypeOptions.includes(controlType)) {
       setControlType(
         controlTypeOptions.includes("passthrough") ? "passthrough" : controlTypeOptions[0],
       );
     }
-  }, [controlTypeOptions, controlType]);
+  }, [availableControlNets.length, controlTypeOptions, controlType]);
 
   const [olderVersion, setOlderVersion] = useState<GalleryImage | null>(null);
   const selected = useMemo(
@@ -2971,13 +3168,13 @@ export function ImagesPage({
   );
   const pickVersion = useCallback(
     (image: GalleryImage) => {
-      setOlderVersion(image);
+      setOlderVersion(galleryCache.images.some(({ id }) => id === image.id) ? null : image);
       pickImage(image.id);
     },
     [pickImage],
   );
   const comparable = Boolean(selected?.sources?.init);
-  const { before, comparing, compareProps } = useSourceCompare(comparable ? (selected?.id ?? null) : null);
+  const { before, comparing, toggle: toggleCompare } = useSourceCompare(comparable ? (selected?.id ?? null) : null);
   const selectedSrc = selected ? srcById[selected.id] : undefined;
   const selectedThumb = selected ? thumbById[selected.id] : undefined;
   const stagePicture = useMemo<StagePicture | null>(
@@ -2990,23 +3187,23 @@ export function ImagesPage({
       },
     [selected, selectedThumb],
   );
+  const arriving = usePressWhileArriving<{ form: GenerateForm; toQueue: boolean }>("Your image is made");
+  const { drop: dropArriving, pressed, press, forget: dropPress } = arriving;
+  const pictureComing = arriving.busy;
+  useEffect(() => {
+    if (!controlnetSupported) dropArriving("control");
+  }, [controlnetSupported, dropArriving]);
+  // An added picture lands after the one added before it and after the newest picture to work on.
+  const addedLanding = useRef<Promise<unknown>>(Promise.resolve());
+  const sourceLanding = useRef<Promise<unknown>>(Promise.resolve());
+  /** The place in the settings panel of each additional picture that was read there. */
+  const referencePlaces = useRef(new Map<string, number>());
   const livePreviewShown = busy === "generating" && livePreview && hasPreview;
   const stagePreviewShown = livePreviewShown && !pickedDuringRun;
-  const [viewerId, setViewerId] = useState<string | null>(null);
-  const viewerImage = viewerId ? (images.find((image) => image.id === viewerId) ?? (olderVersion?.id === viewerId ? olderVersion : null)) : null;
-  const viewerSrc = viewerImage ? srcById[viewerImage.id] : undefined;
-  if (viewerId && (!active || !viewerImage)) setViewerId(null);
-  // Without our tile menu, the webview's image menu appears, which cannot act on blob: URLs.
-  const [tileMenuId, setTileMenuId] = useState<string | null>(null);
-  if (tileMenuId && (!active || !images.some((image) => image.id === tileMenuId))) setTileMenuId(null);
-  // Pruning must not revoke the image on screen.
-  const viewerIdRef = useRef<string | null>(null);
-  useEffect(() => {
-    viewerIdRef.current = viewerId;
-  }, [viewerId]);
-  const openViewer = () => selected && selectedSrc && setViewerId(selected.id);
-  const navigateToChat = useNavigate();
-  const revealLabel = useRevealLabel();
+  const setViewing = useCreateView((s) => s.setViewing);
+  const startRun = useCreateView((s) => s.startRun);
+  const fullWidth = useCreateView((s) => s.fullWidth);
+  const railPane = useToolRailPane(fullWidth);
 
   const ensureSrc = useCallback(async (image: GalleryImage) => {
     if (galleryCache.srcById.has(image.id) || galleryCache.inflight.has(image.id)) return;
@@ -3019,18 +3216,9 @@ export function ImagesPage({
     });
     try {
       const { url, bytes } = await fetchGalleryObjectUrl(image.url);
-      if (galleryCache.deleted.has(image.id)) {
-        URL.revokeObjectURL(url);
-        return;
-      }
       galleryCache.srcById.set(image.id, url, bytes);
       const evicted = galleryCache.srcById.prune(
-        new Set([
-          image.id,
-          ...visibleIds.current,
-          galleryCache.selectedId ?? "",
-          viewerIdRef.current ?? "",
-        ]),
+        new Set([image.id, galleryCache.selectedId ?? ""]),
       );
       setSrcById((prev) => {
         const next = { ...prev, [image.id]: url };
@@ -3038,9 +3226,7 @@ export function ImagesPage({
         return next;
       });
     } catch {
-      if (!galleryCache.deleted.has(image.id)) {
-        setSrcErrors((prev) => ({ ...prev, [image.id]: true }));
-      }
+      setSrcErrors((prev) => ({ ...prev, [image.id]: true }));
     } finally {
       galleryCache.inflight.delete(image.id);
     }
@@ -3056,13 +3242,9 @@ export function ImagesPage({
     galleryCache.thumbInflight.add(image.id);
     try {
       const { url, bytes } = await fetchGalleryObjectUrl(galleryThumbnailUrl(image.url));
-      if (galleryCache.deleted.has(image.id)) {
-        URL.revokeObjectURL(url);
-        return;
-      }
       galleryCache.thumbById.set(image.id, url, bytes);
       const evicted = galleryCache.thumbById.prune(
-        new Set([image.id, ...visibleIds.current, galleryCache.selectedId ?? ""]),
+        new Set([image.id, galleryCache.selectedId ?? ""]),
       );
       setThumbById((prev) => {
         const next = { ...prev, [image.id]: url };
@@ -3080,7 +3262,6 @@ export function ImagesPage({
   const pageEpoch = useRef(0);
   const resyncSeq = useRef(0);
   const refreshSeq = useRef(0);
-  const pendingShelfMutations = useRef(0);
 
   const loadGallery = useCallback(async () => {
     try {
@@ -3095,134 +3276,18 @@ export function ImagesPage({
       galleryCache.hasMore = page.has_more;
       setImages(page.images);
       setHasMore(page.has_more);
-      if (typeof IntersectionObserver === "undefined") {
-        page.images.forEach((image) => void ensureThumb(image));
-      }
     } catch {
       // Best-effort: a failed gallery load should not block the page.
     }
-  }, [ensureThumb]);
-
-  const loadMore = useCallback(async () => {
-    if (loadingMore.current || !galleryCache.hasMore) return;
-    loadingMore.current = true;
-    try {
-      // An archive during this GET shifts a record past the page boundary, where no page returns it.
-      const result = await fetchNextPage(
-        () => galleryCache.images.length,
-        () => stripEpoch.current,
-        () => pendingShelfMutations.current,
-        (offset) => getGallery(offset, PAGE_SIZE),
-      );
-      if (!result) return;
-      const page = result.page;
-      pageEpoch.current += 1;
-      setImages((prev) => {
-        const seen = new Set(prev.map((i) => i.id));
-        const next = [...prev, ...page.images.filter((i) => !seen.has(i.id))];
-        galleryCache.images = next;
-        return next;
-      });
-      galleryCache.hasMore = page.has_more;
-      setHasMore(page.has_more);
-      if (typeof IntersectionObserver === "undefined") {
-        page.images.forEach((image) => void ensureThumb(image));
-      }
-    } catch {
-      // transient; the user can scroll again to retry
-    } finally {
-      loadingMore.current = false;
-    }
-  }, [ensureThumb]);
-
-  useEffect(() => {
-    const root = stripRef.current;
-    if (!root || typeof IntersectionObserver === "undefined") return;
-    const io = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          const id = (entry.target as HTMLElement).dataset.imageId;
-          if (!id) continue;
-          if (!entry.isIntersecting) {
-            visibleIds.current.delete(id);
-            continue;
-          }
-          visibleIds.current.add(id);
-          galleryCache.srcById.touch(id);
-          galleryCache.thumbById.touch(id);
-          const image = images.find((i) => i.id === id);
-          if (image) void ensureThumb(image);
-        }
-      },
-      // rootMargin applies to the ROOT box only, so the root must be the scrolling strip.
-      { root, rootMargin: "0px 600px" },
-    );
-    for (const tile of root.querySelectorAll("[data-image-id]")) io.observe(tile);
-    return () => io.disconnect();
-  }, [images, ensureThumb]);
-
-  // The preview is what the user looks at, so the selected image is fetched whether or not its tile is on screen.
-  useEffect(() => {
-    if (!selected) return;
-    void (async () => {
-      await ensureSrc(selected);
-    })();
-  }, [selected, ensureSrc]);
-
-  const pendingGallery = useRef<ReturnType<typeof createGalleryIdleRefresh<GalleryImage>> | null>(null);
-
-  // Drop an image from the strip. `discardBlob` is for a real delete: the bytes are gone, so
-  // the object URL is revoked and any in-flight fetch discards. An archived image keeps both.
-  const dropFromStrip = useCallback((id: string, discardBlob: boolean) => {
-    if (discardBlob) {
-      galleryCache.srcById.delete(id);
-      galleryCache.thumbById.delete(id);
-      galleryCache.deleted.add(id);
-      setSrcErrors((prev) => {
-        if (!prev[id]) return prev;
-        const next = { ...prev };
-        delete next[id];
-        return next;
-      });
-      setSrcById((prev) => {
-        const next = { ...prev };
-        delete next[id];
-        return next;
-      });
-      setThumbById((prev) => {
-        const next = { ...prev };
-        delete next[id];
-        return next;
-      });
-    }
-    visibleIds.current.delete(id);
-    stripEpoch.current += 1;
-    // No setSelectedId inside a setImages updater: that is a side effect during dispatch.
-    const at = galleryCache.images.findIndex((i) => i.id === id);
-    const next = removeGalleryItem(galleryCache.images, id);
-    galleryCache.images = next;
-    setImages(next);
-    setSelectedId((cur) => nextSelectedId(next, id, cur, at));
   }, []);
 
-  const handleDelete = useCallback(
-    async (id: string) => {
-      // Held for the whole round trip: the server shortens the shelf while processing this.
-      stripEpoch.current += 1;
-      pendingShelfMutations.current += 1;
-      try {
-        await deleteGalleryImage(id);
-      } catch (err) {
-        pendingShelfMutations.current -= 1;
-        toast.error(err instanceof Error ? err.message : "Failed to delete image");
-        return;
-      }
-      pendingGallery.current?.remove(id);
-      dropFromStrip(id, true);
-      pendingShelfMutations.current -= 1;
-    },
-    [dropFromStrip],
-  );
+  useEffect(() => {
+    if (!selected) return;
+    void ensureSrc(selected);
+    void ensureThumb(selected);
+  }, [selected, ensureSrc, ensureThumb]);
+
+  const pendingGallery = useRef<ReturnType<typeof createGalleryIdleRefresh<GalleryImage>> | null>(null);
 
   const resyncWindow = useCallback(
     async (count: number, stillFresh?: () => boolean) => {
@@ -3241,18 +3306,19 @@ export function ImagesPage({
         if (!result) return false;
         const { images: collected, hasMore: more } = result;
         if (pageEpoch.current !== paged) continue;
+        // Shelved from the wall while a run is out: its late reply must not bring it back.
+        const listed = new Set(collected.map((image) => image.id));
+        for (const image of galleryCache.images) if (!listed.has(image.id)) pendingGallery.current?.remove(image.id, image);
+        for (const id of listed) pendingGallery.current?.restore(id);
         galleryCache.images = collected;
         galleryCache.hasMore = more;
         setImages(collected);
         setHasMore(more);
-        if (typeof IntersectionObserver === "undefined") {
-          collected.forEach((image) => void ensureThumb(image));
-        }
         return true;
       }
       return false;
     },
-    [ensureThumb],
+    [],
   );
 
   const refreshLoadedGallery = useCallback((select?: string) => {
@@ -3261,163 +3327,67 @@ export function ImagesPage({
     stripEpoch.current += 1;
     void (async () => {
       for (let attempt = 0; attempt < PAGE_MAX_ATTEMPTS && refreshSeq.current === ticket; attempt += 1) {
-        // After pending pin PATCHes, or this read could undo a pin on screen.
-        if (attempt > 0) await serializeById("image-pin", async () => {});
         const epoch = stripEpoch.current;
         const fresh = () => stripEpoch.current === epoch && refreshSeq.current === ticket;
         if (await resyncWindow(galleryCache.images.length, fresh)) {
-          const loaded = galleryCache.images.some((image) => image.id === select);
-          if (select && loaded && !pickedDuringRunRef.current) setSelectedId(select);
+          const loaded = galleryCache.images.find((image) => image.id === select);
+          if (select && loaded && !pickedDuringRunRef.current) {
+            setSelectedId(select);
+            setUploadOnStage(false);
+            uploadAside.current = false;
+            sources.finished(loaded.id, recipeWorkflowTab(loaded.workflow), useImageWorkflowStore.getState().workflow);
+          }
           return;
         }
       }
     })().catch(() => void loadGallery());
-  }, [loadGallery, resyncWindow]);
+  }, [loadGallery, resyncWindow, sources]);
 
+  const showFinished = useCallback(
+    (first?: string) => {
+      refreshLoadedGallery(first);
+      void useLibraryStore.getState().refresh();
+    },
+    [refreshLoadedGallery],
+  );
+  // This page stays mounted across routes, so an archive restore needs a resync.
   useEffect(() => subscribeGalleryChanged("images", refreshLoadedGallery), [refreshLoadedGallery]);
 
-  const { isFavorite, toggleFavorite } = useLibraryFavorites();
-  const pinAttempt = useRef(new Map<string, number>());
-  const pinSeq = useRef(0);
-
-  const handleTogglePin = useCallback(
-    async (id: string, pinned: boolean) => {
-      const loadedCount = galleryCache.images.length;
-      const orderBefore = pinnedOrder(galleryCache.images);
-      // A per-attempt token, not the target boolean: pin, unpin, pin stores true twice.
-      const attempt = (pinSeq.current += 1);
-      pinAttempt.current.set(id, attempt);
-      stripEpoch.current += 1;
-      const epoch = stripEpoch.current;
-      setImages((prev) => {
-        const next = applyPin(prev, id, pinned);
-        galleryCache.images = next;
-        return next;
-      });
-      try {
-        // The server stamps pinned_at on PATCH: serialize requests to follow click order.
-        await serializeById("image-pin", () => setGalleryImageFlags(id, { pinned }));
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : "Failed to pin image");
-        if (pinAttempt.current.get(id) === attempt) {
-          pinAttempt.current.delete(id);
-          stripEpoch.current += 1;
-          setImages((prev) => {
-            const next = pinned
-              ? applyPin(prev, id, false)
-              : restorePinOrder(prev, id, orderBefore);
-            galleryCache.images = next;
-            return next;
-          });
-        }
-        return;
-      }
-      if (pinAttempt.current.get(id) !== attempt) return;
-      pinAttempt.current.delete(id);
-      if (!pinned && loadedCount > 0) {
-        try {
-          await resyncWindow(loadedCount, () => stripEpoch.current === epoch);
-        } catch {
-          // Best-effort: the strip stays usable, maybe one image short until a reload.
-        }
-      }
-    },
-    [resyncWindow],
-  );
-
-  const handleMove = useCallback(
-    async (id: string, afterId: string | null) => {
-      const next = moveGalleryItem(galleryCache.images, id, afterId);
-      if (next === galleryCache.images) return;
-      const guessedPinned = Boolean(next.find((i) => i.id === id)?.pinned);
-      const attempt = (pinSeq.current += 1);
-      pinAttempt.current.set(id, attempt);
-      stripEpoch.current += 1;
-      galleryCache.images = next;
-      setImages(next);
-      try {
-        const record = await serializeById("image-pin", () => moveGalleryImage(id, afterId));
-        if (pinAttempt.current.get(id) !== attempt) return;
-        pinAttempt.current.delete(id);
-        setImages((prev) => {
-          const patched = prev.map((i) =>
-            i.id === id ? { ...i, pinned: record.pinned, order_at: record.order_at } : i,
-          );
-          const out =
-            Boolean(record.pinned) === guessedPinned ? patched : sortGalleryItems(patched);
-          galleryCache.images = out;
-          return out;
-        });
-      } catch (err) {
-        toast.error(err instanceof Error ? err.message : "Failed to move image");
-        stripEpoch.current += 1;
-        const epoch = stripEpoch.current;
-        try {
-          await resyncWindow(galleryCache.images.length, () => stripEpoch.current === epoch);
-        } catch {
-          void loadGallery();
-        }
-      }
-    },
-    [resyncWindow, loadGallery],
-  );
-  const handleQuickDownload = useCallback(
-    (image: GalleryImage) => downloadImage(image, "png", srcById[image.id]),
-    [srcById],
-  );
-  const stripReorder = useStripReorder((id, afterId) => void handleMove(id, afterId));
-  const imagesRef = useRef(images);
-  imagesRef.current = images;
   useGalleryImageDropSource(
-    useCallback(async (id: string) => {
-      const image = imagesRef.current.find((item) => item.id === id);
-      return image ? fetchGalleryBlob(image.url) : null;
-    }, []),
+    useCallback((id: string) => fetchGalleryBlob(`/api/inference/images/gallery/${id}/file`), []),
   );
 
-  const handleArchive = useCallback(
-    async (id: string) => {
-      stripEpoch.current += 1;
-      pendingShelfMutations.current += 1;
-      try {
-        const archived = await setGalleryImageFlags(id, { archived: true });
-        // A concurrent refresh may already have removed the record from the strip.
-        pendingGallery.current?.remove(id, archived);
-      } catch (err) {
-        pendingShelfMutations.current -= 1;
-        toast.error(err instanceof Error ? err.message : "Failed to archive image");
-        return;
-      }
-      dropFromStrip(id, false);
-      pendingShelfMutations.current -= 1;
-      const toastId = toast(
-        <button
-          type="button"
-          onClick={() => {
-            toast.dismiss(toastId);
-            useSettingsDialogStore.getState().openArchivedMedia("images");
-          }}
-          className="w-full cursor-pointer text-left"
-        >
-          You can view archived images in Settings
-        </button>,
-        { closeButton: true },
-      );
-    },
-    [dropFromStrip],
-  );
-
+  // Counts source changes, so inputs still being read back never land on a source picked meanwhile.
   const sourceEpoch = useRef(0);
   const [paintRound, setPaintRound] = useState(0);
-  const handleInitChange = useCallback((dataUrl: string | null, galleryId?: string) => {
+  const showInit = useCallback((source: ToolSource | null) => {
     sourceEpoch.current += 1;
-    setInitImage(dataUrl);
-    setInitSourceId(dataUrl ? (galleryId ?? null) : null);
+    setInput(source);
+    const dataUrl = source?.image ?? null;
+    setUploadOnStage(Boolean(source && (!source.galleryId || source.viewerEdit)));
+    uploadAside.current = false;
     setMaskImage(null);
-    inpaintPaint.current = editPaint.current = null;
+    for (const paint of [inpaintPaint, editPaint]) {
+      const { now, left } = paintForSource(paint.current, leftPaint.current.get(paint) ?? null, dataUrl);
+      paint.current = now;
+      leftPaint.current.set(paint, left);
+    }
     setPaintRound((n) => n + 1);
     setStageView("paint");
   }, []);
+  const changeInit = useCallback(
+    (dataUrl: string | null, galleryId: string | undefined, picked: boolean, viewerEdit?: ToolSource["viewerEdit"]) => {
+      const { workflow: tool } = useImageWorkflowStore.getState();
+      const source = dataUrl ? { image: dataUrl, galleryId: galleryId ?? null, viewerEdit } : null;
+      sources.put(tool, source, picked);
+      showInit(source);
+    },
+    [showInit, sources],
+  );
+  const handleInitChange = useCallback(
+    (dataUrl: string | null, galleryId?: string) => changeInit(dataUrl, galleryId, true),
+    [changeInit],
+  );
   const restoreInputs = useCallback(
     async (image: GalleryImage, slots: NonNullable<ReturnType<typeof restorableSlots>>, detail?: { description: string }) => {
       const epoch = sourceEpoch.current;
@@ -3425,9 +3395,14 @@ export function ImagesPage({
       try {
         const kept = await readImageSources(image.id, slots);
         if (epoch !== sourceEpoch.current) return;
-        handleInitChange(kept.init, image.sources?.init?.id);
-        if (kept.references.length > 0) setReferenceImages(kept.references);
-        const paint = kept.mask ?? kept.marks;
+        const notes = image.sources?.viewer_marked && kept.marks
+          ? { marked: kept.marks, instruction: image.enhanced_prompt ?? image.prompt, title: image.prompt }
+          : undefined;
+        flushSync(() => {
+          changeInit(kept.init, image.sources?.init?.id, true, notes);
+          if (kept.references.length > 0) setReferenceImages(kept.references);
+        });
+        const paint = notes ? null : kept.mask ?? kept.marks;
         if (kept.init && paint) {
           setPendingMask({ image: kept.init, dataUrl: paint, additive: false, marks: layer === "annotate" });
         }
@@ -3444,10 +3419,15 @@ export function ImagesPage({
         });
       }
     },
-    [handleInitChange],
+    [changeInit],
   );
 
-  const restoreSettings = useCallback((image: GalleryImage, exactCaption = false, via: "restore" | "import" | "vary" = "restore"): boolean => {
+  const restoreSettings = useCallback((made: GalleryImage, exactCaption = false, via: "restore" | "import" | "vary" = "restore"): boolean => {
+    const image = via === "vary" ? made : fullRecipeOf(made);
+    if (madeByHand(image)) {
+      toast.info("This picture was changed by hand", { description: "There are no settings that would make it again." });
+      return false;
+    }
     const reopened = recipeWorkflowTab(image.workflow);
     // Restoring this computer's picture brings the run back here, not to a billed provider.
     const comesHome = via === "restore" && image.model_kind !== "connection" && externalModelId !== null;
@@ -3463,6 +3443,8 @@ export function ImagesPage({
       });
       return false;
     }
+    restoredRecipe.current = null;
+    if (pickRecipeSuperseded.current) pickRecipeSuperseded.current = () => true;
     if (comesHome) {
       setExternalModelId(null);
       setSupported(localTabs);
@@ -3475,8 +3457,10 @@ export function ImagesPage({
     // Negative prompt only applies when guidance>0 (the base pass's, or Hires CFG's for the refine pass); do not
     // restore a hidden value.
     const restoredNegative =
-      image.guidance > 0 || hiresRecordUsedNegative(image) ? (image.negative_prompt ?? "") : "";
-    setNegativePrompt(restoredNegative);
+      image.guidance > 0 || hiresRecordUsedNegative(image)
+        ? negativeFromRecord(image.negative_prompt, image.guidance > 1 || hiresRecordUsedNegative(image))
+        : null;
+    setNegativeChoice(restoredNegative);
     if (restoredNegative) setNegativeOpen(true);
     if (!viaConnection) {
       setSteps(image.steps);
@@ -3486,26 +3470,29 @@ export function ImagesPage({
       sampler: image.sampler ?? DEFAULT_SAMPLER,
       scheduleType: image.schedule_type ?? AUTOMATIC_SCHEDULE,
     };
-    if (samplerOptions.length > 0) changeSamplerChoice(restoredChoice);
+    // Another model's picture must not change the sampler the loaded model keeps.
+    if (samplerOptions.length > 0 && recipeModelToReload(image, status, ggufQuantLabel) === null) changeSamplerChoice(restoredChoice);
     else setRestoredSampler(restoredChoice);
     setSdChoice(sdControlsFromRecipe(image));
     // Restore the base batch seed, or a batched replay advances the derived seed again.
     if (!viaConnection) setSeed(String(image.batch_seed ?? image.seed));
+    restoredFrom.current = image;
     if (via === "restore" && image.model_kind !== "connection") {
-      const precision = clipPrecisionSelection(image.transformer_quant, image.model_kind);
-      if (precision) setTransformerQuant(precision);
-      const encoderPrecision = clipTextEncoderPrecisionSelection(image.text_encoder_quant, image.model_kind);
-      if (encoderPrecision) setTextEncoderQuant(encoderPrecision);
+      // MLX picks its own precision; an explicit one would load without MLX.
+      const mlx = image.engine === "mlx";
+      showPrecisionOf(image, {
+        transformerQuant: mlx ? null : clipPrecisionSelection(image.transformer_quant, image.model_kind),
+        textEncoderQuant: mlx ? null : clipTextEncoderPrecisionSelection(image.text_encoder_quant, image.model_kind),
+      });
     }
-    // Hires fix records the output size; Width/Height take the base pass.
-    const base = hiresBaseSize(image) ?? xyGridCellSize(image) ?? { width: image.width, height: image.height };
     const limits = connection
       ? sizeLimitsFrom(connectedConditioning(connection))
       : comesHome
         ? sizeLimitsFrom(loadedConditioning)
         : sizeLimits;
-    const restored = restorableSize(base.width, base.height, image.workflow, limits);
-    setHires(resolveRestoredHires(hiresFromRecipe(image), status?.hires));
+    const shown = recipeForm(image, limits, status?.hires);
+    const { base, size: restored, overLimit } = shown;
+    setHires(shown.hires);
     setUpscaleModel(image.upscale_model ?? null);
     chooseSize();
     setWidth(restored.width);
@@ -3513,59 +3500,69 @@ export function ImagesPage({
     setBatchSize(image.batch_size ?? 1);
     setShiftValue(shiftFromRecipe(image));
     const restoredFastCfgEnd = fastCfgEndFromRecipe(image);
-    setFastCfgOn(restoredFastCfgEnd !== null);
+    showFastCfg(restoredFastCfgEnd !== null);
     setFastCfgEnd(restoredFastCfgEnd);
     const m = matchAspect(restored.width, restored.height);
     setAspect(m.key);
     setPortrait(m.portrait);
-    // Split on the LAST colon so an id containing ':' survives.
-    const restoredLoras: LoraSpecInput[] = [];
-    for (const entry of image.loras ?? []) {
-      const idx = entry.lastIndexOf(":");
-      if (idx <= 0) continue;
-      const id = entry.slice(0, idx);
-      const weight = Number(entry.slice(idx + 1));
-      if (id && Number.isFinite(weight)) restoredLoras.push({ id, weight });
-    }
-    setLoras(restoredLoras);
+    setLoras(lorasFromRecipe(image.loras));
     if (typeof image.strength === "number") {
       if (image.workflow === "upscale") setUpscaleStrength(image.strength);
-      else setStrength(image.strength);
+      else if (image.workflow === "inpaint") setInpaintStrength(image.strength);
+      else if (image.workflow !== "outpaint") setStrength(image.strength);
+    }
+    const canvas = reopened === "extend" ? extendCanvasOf(image.extend_canvas) : undefined;
+    if (canvas) {
+      const { percent, ...sides } = canvas;
+      setExtendPct(percent);
+      setExtendSides(sides);
     }
     if (typeof image.upscale === "number") setUpscaleFactor(image.upscale);
     const detail = restoredDetailer(image);
     setDetailerOn(detail.enabled);
-    if (detail.enabled) setDetailerOptions({ ...readDetailerOptions(), ...detail.options });
+    if (detail.enabled) setDetailerOptionsState({ ...readDetailerOptions(), ...detail.options });
     const maskOptions = restoredInpaintMaskOptions(image);
     if (maskOptions.maskBlur !== undefined) setMaskBlur(maskOptions.maskBlur);
     if (maskOptions.onlyMasked !== undefined) setInpaintOnlyMasked(maskOptions.onlyMasked);
     if (maskOptions.padding !== undefined) setInpaintPadding(maskOptions.padding);
+    showComposer();
     setWorkflow(reopened);
     const enhanceRestore = enhanceRestoreFor(image, exactCaption);
     setPromptFor(reopened, enhanceRestore.prompt);
+    usedPrompts.current = { ...usedPrompts.current, [reopened]: enhanceRestore.prompt };
     if (enhanceRestore.enhance !== null) setEnhanceOverride(enhanceRestore.enhance);
-    handleInitChange(null);
-    setReferenceImages(
-      reopened === "create" ? [] : Array.from({ length: image.reference_image_count ?? 0 }, () => ""),
-    );
+    dropArriving();
+    sourceLanding.current = Promise.resolve();
+    if (reopened === "create") {
+      sourceEpoch.current += 1;
+      if (via !== "vary") setDraftFirst(Boolean(image.draft));
+    } else {
+      handleInitChange(null);
+      setReferenceImages(Array.from({ length: image.reference_image_count ?? 0 }, () => ""));
+      setLocalizedMode(reopened === "edit" ? (image.localized_edit ?? null) : null);
+      setLocalizedLayer(null);
+      setLocalizedColors([]);
+    }
     if (typeof image.reference_resolution === "number") {
       setReferenceResolution(image.reference_resolution);
     }
-    if (reopened === "edit") setSnapback(typeof image.snapback === "boolean");
-    setLocalizedMode(reopened === "edit" ? (image.localized_edit ?? null) : null);
-    setLocalizedLayer(null);
-    setLocalizedColors([]);
-    // An edit over the model's limit cannot be repeated at its own size, so it matches Image 1.
-    const overLimit =
-      reopened === "edit" &&
-      (Math.max(base.width, base.height) > limits.maxSide ||
-        base.width * base.height > limits.maxPixels);
-    if (reopened === "edit") setEditSizing(overLimit ? "source" : "custom");
-    setControlnetId("");
+    // The recorded size is the picture's own, so opening Reference must not raise it.
+    if (reopened === "reference") setReferenceRaise({ key: buildKeyOf(status) ?? "" });
+    if (reopened === "edit") showSnapback(typeof image.snapback === "boolean");
+    if (shown.editSizing) setEditSizing(shown.editSizing);
+    const control = controlnetFromRecipe(image.controlnet);
+    setControlnetId(control?.id ?? "");
+    if (control) {
+      setControlType(control.type);
+      setControlStrength(control.strength);
+    }
     setControlImage(null);
     const rescaled = overLimit
       ? { description: `${base.width} × ${base.height} is over this model's limit, so the output matches Image 1.` }
-      : restored.width !== base.width || restored.height !== base.height
+      : reopened === "extend" && !canvas
+        ? { description: "This image did not record Sides and Expand by. Check both." }
+      // Inpaint and Extend take their size from the picture.
+      : reopened !== "extend" && reopened !== "inpaint" && shown.editSizing !== "source" && (restored.width !== base.width || restored.height !== base.height)
         ? { description: `Size scaled to ${restored.width} × ${restored.height} to fit the ${MIN_DIM}-${limits.maxSide} range.` }
         : undefined;
     const conditioned =
@@ -3577,7 +3574,7 @@ export function ImagesPage({
     // An imported file names images kept on the computer that made it, so only the gallery's own can be read back.
     const slots = via === "restore" ? restorableSlots(image) : null;
     if (slots) {
-      void restoreInputs(image, slots, rescaled);
+      sourceLanding.current = restoreInputs(image, slots, rescaled);
     } else if (conditioned) {
       toast.success(`Settings restored. Add ${conditioned} again to reproduce this image.`, rescaled);
     } else {
@@ -3596,16 +3593,16 @@ export function ImagesPage({
     ];
     if (notApplied.length > 0) {
       toast.warning("Some settings in this image were not applied", {
-        description: `Not applied: ${notApplied.join(", ")}. This model or build does not support them.`,
+        description: notAppliedNote(notApplied),
       });
     }
     const reloadModel = via === "restore" ? recipeModelToReload(image, status, ggufQuantLabel) : null;
     if (reloadModel) {
-      restoredRecipe.current = { recipe: image, step: "waiting" };
+      restoredRecipe.current = { recipe: image, step: "waiting", shown };
       toast.info(`This image was made with ${reloadModel}`, { description: recipeModelReloadNote(image, "image") });
     }
     return true;
-  }, [connectedImageModels, externalModelId, handleInitChange, restoreInputs, setSnapback, setSupported, setExternalModelId, loadedConditioning, changeSamplerChoice, chooseSize, samplerOptions.length, sdCaps, setDetailerOptions, setEnhanceOverride, setPromptFor, setShiftValue, setFastCfgOn, setWorkflow, sizeLimits, status, supported, detailerReady, cfgIntervalSupported]);
+  }, [connectedImageModels, dropArriving, externalModelId, handleInitChange, restoreInputs, setDraftFirst, showSnapback, setSupported, setExternalModelId, loadedConditioning, changeSamplerChoice, chooseSize, samplerOptions.length, sdCaps, setEnhanceOverride, setPromptFor, setShiftValue, showFastCfg, setWorkflow, sizeLimits, status, supported, detailerReady, cfgIntervalSupported, showPrecisionOf]);
 
   // Like dropping an image on ComfyUI: Unsloth's recipe first, else AUTOMATIC1111 / ComfyUI metadata.
   const importFileRef = useRef<HTMLInputElement>(null);
@@ -3671,7 +3668,13 @@ export function ImagesPage({
         tagged.loras.length > 0
           ? { ...recipe, loras: [...(Array.isArray(recipe.loras) ? recipe.loras : []), ...tagged.loras] }
           : recipe;
-      const settings = recipeSettings(merged, { width, height, steps, guidance });
+      const { settings, missed: notInFile } = completeImport(
+        recipe,
+        recipeSettings(merged, { width, height, steps, guidance }),
+        (tool) => isWorkflowEnabled(tool, supported),
+        latestPrompts.current[useImageWorkflowStore.getState().workflow],
+        (tool) => latestPrompts.current[recipeWorkflowTab(tool)],
+      );
       const localized = settings.localized_edit;
       const restoredOk = restoreSettings(
         {
@@ -3728,6 +3731,7 @@ export function ImagesPage({
         ...hiresNotApplied(hiresFromRecipe(settings), status?.loaded ? status.hires : null),
         ...unknownRecipeKeys(recipe),
       ];
+      notApplied.unshift(...notInFile);
       notApplied.unshift(...detailerNotApplied(Boolean(settings.detailer), detailerReady));
       if (tiMatch) {
         const { installed, missing } = tiMatch;
@@ -3781,23 +3785,19 @@ export function ImagesPage({
       }
       if (notApplied.length > 0 || newerRecipeSchema(recipe)) {
         toast.warning("Some settings in this image were not applied", {
-          description:
-            (notApplied.length > 0 ? `Not applied: ${notApplied.join(", ")}. ` : "") +
-            (newerRecipeSchema(recipe)
-              ? "It was made with a newer Unsloth; update to use every setting."
-              : "This model or build does not support them."),
+          description: notAppliedNote(notApplied, newerRecipeSchema(recipe)),
         });
       }
       return true;
     },
-    [restoreSettings, width, height, steps, guidance, status, samplerOptions, availableLoras, loraCapable, loraCatalogFamily, sdCaps, embeddingsEnabled, shiftControl, cfgIntervalSupported, detailerReady],
+    [restoreSettings, width, height, supported, steps, guidance, status, samplerOptions, availableLoras, loraCapable, loraCatalogFamily, sdCaps, embeddingsEnabled, shiftControl, cfgIntervalSupported, detailerReady],
   );
   const importSettingsFromFile = useCallback(
     async (file: File | Uint8Array) => {
       let recipe = null;
       try {
         const bytes = file instanceof Uint8Array ? file : new Uint8Array(await file.arrayBuffer());
-        recipe = importedRecipe(readEmbeddedRecipe(bytes));
+        recipe = importedRecipe(readEmbeddedRecipe(bytes), external ? null : status?.family);
       } catch {
         recipe = null;
       }
@@ -3809,7 +3809,7 @@ export function ImagesPage({
       }
       await applyImportedRecipe(recipe);
     },
-    [applyImportedRecipe],
+    [applyImportedRecipe, external, status?.family],
   );
   const importSettingsFromText = useCallback(
     async (text: string): Promise<boolean> => {
@@ -3835,7 +3835,10 @@ export function ImagesPage({
       try {
         const intent = await registerNativeAttachmentPath(path);
         const file = await readNativeAttachmentFile(intent.path.token);
-        await importSettingsFromFile(Uint8Array.from(atob(file.base64), (c) => c.charCodeAt(0)));
+        const bytes = Uint8Array.from(atob(file.base64), (c) => c.charCodeAt(0));
+        const name = path.split(/[\\/]/).pop() ?? "picture.png";
+        const type = `image/${/jpe?g$/i.test(name) ? "jpeg" : (name.split(".").pop()?.toLowerCase() ?? "png")}`;
+        if (!takeDrop.current(new File([bytes], name, { type }), false)) await importSettingsFromFile(bytes);
       } catch (error) {
         toast.error("Could not read the image", {
           description: error instanceof Error ? error.message : String(error),
@@ -3851,6 +3854,7 @@ export function ImagesPage({
       event.dataTransfer.dropEffect = "copy";
     }
   }, []);
+  const takeDrop = useRef<(file: File, onComposer: boolean) => boolean>(() => false);
   const onImportDrop = useCallback(
     (event: DragEvent<HTMLDivElement>) => {
       if (!event.dataTransfer.types.includes("Files")) return;
@@ -3858,7 +3862,8 @@ export function ImagesPage({
       event.preventDefault();
       const file = Array.from(event.dataTransfer.files).find((f) => f.type.startsWith("image/"));
       if (file) {
-        void importSettingsFromFile(file);
+        const onComposer = (event.target as Element).closest('[data-testid="images-composer"]') !== null;
+        if (!takeDrop.current(file, onComposer)) void importSettingsFromFile(file);
       } else {
         toast.error("Drop a PNG, JPEG or WebP image to load its settings");
       }
@@ -3866,28 +3871,13 @@ export function ImagesPage({
     [importSettingsFromFile],
   );
 
-  // ratioHW is h/w for the ratio [a,b].
-  const ratioHW = (a: number, b: number) => (portrait ? a / b : b / a);
-  const changeAspect = (key: string) => {
+  const applyDimensions = (nextWidth: number, nextHeight: number) => {
     chooseSize();
-    setAspect(key);
-    if (key === "custom") return;
-    const [a, b] = ASPECT_RATIOS[key];
-    setHeight(snapDim(width * ratioHW(a, b), sizeLimits));
-  };
-  const changeWidth = (v: number) => {
-    chooseSize();
-    setWidth(v);
-    if (aspect === "custom") return;
-    const [a, b] = ASPECT_RATIOS[aspect];
-    setHeight(snapDim(v * ratioHW(a, b), sizeLimits));
-  };
-  const changeHeight = (v: number) => {
-    chooseSize();
-    setHeight(v);
-    if (aspect === "custom") return;
-    const [a, b] = ASPECT_RATIOS[aspect];
-    setWidth(snapDim(v / ratioHW(a, b), sizeLimits));
+    const matched = matchAspect(nextWidth, nextHeight);
+    setWidth(nextWidth);
+    setHeight(nextHeight);
+    setAspect(matched.key);
+    setPortrait(matched.portrait);
   };
   const flipDimensions = () => {
     chooseSize();
@@ -3896,28 +3886,62 @@ export function ImagesPage({
     setPortrait((p) => !p);
   };
 
+  const pageActive = useRef(active);
+  pageActive.current = active;
   // Only the newest status ticket may write: an older read can answer after an eject.
   const statusTicket = useRef(0);
+  const keepRestoredOn = useCallback((loaded: DiffusionStatus) => {
+    const restored = restoredRecipe.current;
+    if (!restored || !restoredModelLanded(restored, loaded, ggufQuantLabel)) return;
+    restoredRecipe.current = null;
+    // Also when another window or device loaded it.
+    seededModel.current.restored = loaded.model_ref;
+    const { recipe, shown } = restored;
+    // Its LoRAs are this family's, so the family change must not drop them.
+    prevLoraFamilyRef.current = loaded.family ?? null;
+    setShiftState((cur) => ({ ...cur, key: samplerKeyOf(loaded) }));
+    if (promptUpsamplerCapability(loaded).supported) {
+      setEnhanceOverrideState((cur) => cur && { ...cur, family: loaded.family ?? "" });
+    }
+    setKeepReferenceDetail(typeof recipe.reference_resolution === "number");
+    if (recipeWorkflowTab(recipe.workflow) === "reference") setReferenceRaise({ key: buildKeyOf(loaded) ?? "" });
+    const own = recipeForm(recipe, sizeLimitsFrom(loaded.conditioning), loaded.hires);
+    setHires((cur) => (cur === shown.hires ? own.hires : cur));
+    setEditSizing((cur) => (own.editSizing && cur === shown.editSizing ? own.editSizing : cur));
+    if ([shown.size, fitSize(shown.size.width, shown.size.height)].some((size) => sameSize(size, formSize.current))) {
+      setWidth(own.size.width);
+      setHeight(own.size.height);
+      const matched = matchAspect(own.size.width, own.size.height);
+      setAspect(matched.key);
+      setPortrait(matched.portrait);
+    }
+  }, []);
   const setStatusIfNewest = useCallback(
     (ticket: number, next: DiffusionStatus) => {
       if (ticket !== statusTicket.current) return;
+      keepRestoredOn(next);
       setStatus(next);
       // Any accepted status, not only the poll's ready branch: a load that finished while the page was closed.
       setEngineChoices((all) => rememberLoadedEngine(all, next));
     },
-    [],
+    [keepRestoredOn],
   );
 
-  const refreshStatus = useCallback(async () => {
+  const refreshStatus = useCallback(async function read(): Promise<void> {
     // A read during teardown can still see the resident and supersede the unload response.
     if (pendingUnload.current) await pendingUnload.current;
     const ticket = ++statusTicket.current;
     try {
       setStatusIfNewest(ticket, ownDiffusionStatus(await getDiffusionStatus()));
     } catch {
-      // Status is best-effort: no error toast for a failed poll.
+      // No error toast. Asked again until answered: Studio may be restarting, and then no model is loaded.
+      setTimeout(() => {
+        if (isMounted.current && pageActive.current && ticket === statusTicket.current) void read();
+      }, STATUS_RETRY_MS);
     }
   }, [setStatusIfNewest]);
+
+  useOnReturn(active && pageMode !== "train" && busy === null, refreshStatus);
 
   const leftForTrain = useRef(false);
   useEffect(() => {
@@ -3989,7 +4013,6 @@ export function ImagesPage({
   useEffect(() => {
     if (active) return;
     setSelectorOpen(false);
-    setAspectOpen(false);
   }, [active]);
 
   const offerLoadAnywayFor = useCallback(
@@ -4044,12 +4067,20 @@ export function ImagesPage({
             duration: 15000,
           });
         }
+        showSlowerNotice("Pictures take longer on this computer", loaded);
+        if (loaded.processor_notice) {
+          toast.warning("Graphics card not used", {
+            description: loaded.processor_notice,
+            duration: 15000,
+          });
+        }
         const started = lastLoad.current;
         const finished = finishedLoadTarget(started, loaded);
         lastLoad.current = finished ? retiredSnapshotAsLoaded(finished, loaded) : finished;
         if (lastLoad.current) rememberFinishedLoad(lastLoad.current, loaded, finished !== started);
         setBusy(null);
         // Without the family recipe, a fallback pick can run SDXL at 9 steps, CFG 0.
+        const picked = pickDefaults.current ?? DEFAULT_GEN;
         const loadedRecipe = loadedRecipeFor(
           pickDefaults.current,
           residentDefaultsKey(
@@ -4059,18 +4090,18 @@ export function ImagesPage({
             loaded.gguf_filename,
           ),
           loaded.generation_defaults,
+          loaded.generation_defaults_from_header,
         );
         pickDefaults.current = null;
-        const restored = restoredRecipe.current;
-        if (restored && restoredModelLanded(restored, loaded, ggufQuantLabel)) {
-          restoredRecipe.current = null;
-          setSteps((cur) => (cur === restored.cutTo ? restored.recipe.steps : cur));
-          // Its LoRAs are this family's, so the family change must not drop them.
-          prevLoraFamilyRef.current = loaded.family ?? null;
-        } else if (restored?.step === "passed") restoredRecipe.current = null;
+        if (restoredRecipe.current?.step === "passed") restoredRecipe.current = null;
         if (loadedRecipe && !pickRecipeSuperseded.current?.()) {
-          setSteps((cur) => (cur === DEFAULT_GEN.steps ? loadedRecipe.steps : cur));
-          setGuidance((cur) => (cur === DEFAULT_GEN.guidance ? loadedRecipe.guidance : cur));
+          if (heldLoraRecipe.current) heldLoraRecipe.current.model = loadedRecipe;
+          else {
+            setSteps((cur) => (cur === picked.steps ? loadedRecipe.steps : cur));
+            setGuidance((cur) => (cur === picked.guidance ? loadedRecipe.guidance : cur));
+            const waiting = pendingRecalledGeneration.current?.form;
+            if (waiting) waiting.atPress = withModelDefaults(waiting.atPress, picked, loadedRecipe);
+          }
         }
         const awaitsSize = pickAwaitsSize.current;
         pickAwaitsSize.current = false;
@@ -4089,6 +4120,9 @@ export function ImagesPage({
             setPageSize(start);
             setWidth(start.width);
             setHeight(start.height);
+            const matched = matchAspect(start.width, start.height);
+            setAspect(matched.key);
+            setPortrait(matched.portrait);
             toast.info(`Picture size set to ${start.width}x${start.height}`, {
               description: start.fromLoad
                 ? "This model runs on the processor here, so it starts small: 1024x1024 takes more than three times as long. You can choose a larger size at any time."
@@ -4184,7 +4218,7 @@ export function ImagesPage({
     if (genVisibilityListener.current)
       document.removeEventListener("visibilitychange", genVisibilityListener.current);
     let pollInFlight = false;
-    const watchFinished = createFinishedImageWatch(() => refreshLoadedGallery());
+    const watchFinished = createFinishedImageWatch(() => showFinished());
     const pollGenerateOnce = async () => {
       if (pollInFlight) return;
       pollInFlight = true;
@@ -4227,7 +4261,7 @@ export function ImagesPage({
   }, [setGenStep, refreshLoadedGallery, refreshStatus]);
 
   const imageQueue = useImageQueue(active, (finished) => {
-    if (finished.some((job) => job.status === "done")) refreshLoadedGallery();
+    if (finished.some((job) => job.status === "done")) showFinished();
     let latest: ImageQueueJob | null = null;
     for (const job of finished) {
       if (job.status === "failed") toast.error(job.error ?? "A queued generation failed");
@@ -4244,7 +4278,12 @@ export function ImagesPage({
   const queueWaiting = queuedJobs(imageQueue.jobs).length > 0;
   // A queued run cannot reload the model when its LoRA does not fit.
   const tryLoras = loraCapable && !queueWaiting && lorasMayFit(status, loras);
-  const loraReload = loraCapable && !tryLoras ? loraReloadReason(status, loras) : null;
+  const loraReloadFor = useCallback(
+    (picked: LoraSpecInput[]) =>
+      loraCapable && (queueWaiting || !lorasMayFit(status, picked)) ? loraReloadReason(status, picked) : null,
+    [loraCapable, queueWaiting, status],
+  );
+  const loraReload = loraReloadFor(loras);
   if (
     pickedDuringRun &&
     pickReleased({
@@ -4345,8 +4384,18 @@ export function ImagesPage({
   // Without the resident model's recipe, flux.1-dev generates garbage at 9 steps.
   const residentSeeded = useRef(false);
   useEffect(() => {
+    if (busy === "loading") seededModel.current.loadingHere = true;
     const repoId = status?.loaded ? status.repo_id : null;
-    if (!repoId) return;
+    const { ref, loadingHere, restored } = seededModel.current;
+    if (!status || !repoId || external || (ref && busy !== null)) return;
+    seededModel.current = { ref: status.model_ref ?? null };
+    const own = lastLoad.current;
+    if (loadedElsewhere(ref, status.model_ref, Boolean(loadingHere) || (own !== null && matchesRememberedModel(own, status)))) {
+      // Its own steps and guidance, as after a reload of the page.
+      lastLoad.current = null;
+      seededResident.current = null;
+      residentSeeded.current = true;
+    }
     if (lastLoad.current) return;
     const seedKey = `${repoId}\0${residentDefaults}\0${residentSteps}\0${residentGuidance}`;
     if (seededResident.current === seedKey) return;
@@ -4361,37 +4410,41 @@ export function ImagesPage({
       component_files: status?.component_files,
     });
     if (resident) lastLoad.current = resident;
+    if (restored && restored === status.model_ref) {
+      residentSeeded.current = true;
+      return;
+    }
     // A stored recipe is the user's choice, so it outranks resident defaults on the first seed.
     if (!residentSeeded.current) {
       residentSeeded.current = true;
       if (imagePresets.storedRecipe) {
         if (loadStartSize && !sameSize(formSize.current, loadStartSize)) chooseSize();
+        if (!storedRecipeIsChosen(formSettings.current)) {
+          setSteps(localDefaultRecipe.steps);
+          setGuidance(localDefaultRecipe.guidance);
+        }
         return;
       }
     }
-    const d = { steps: residentSteps, guidance: residentGuidance };
     setPendingModelDefaults(null);
-    setSteps(d.steps);
-    setGuidance(d.guidance);
-    // Size comes from the engaged build, so a declined quant request keeps 1024.
-    const size = resolutionFor(status?.base_repo ?? repoId, {
-      modelKind: status?.model_kind,
-      transformerQuant: status?.transformer_quant,
-      transformerQuantSource: status?.resolved?.transformer_quant?.source,
-      defaultSize: loadStartSize,
+    // Its canvas is read from the engaged build, so a declined quant request keeps 1024.
+    setPageSize({
+      width: localDefaultRecipe.width,
+      height: localDefaultRecipe.height,
+      fromLoad: loadStartSize !== null && !ownStartSize,
     });
-    setPageSize({ ...size, fromLoad: loadStartSize !== null });
-    setWidth(size.width);
-    setHeight(size.height);
-    const matched = matchAspect(size.width, size.height);
-    setAspect(matched.key);
-    setPortrait(matched.portrait);
+    applyRecipe(localDefaultRecipe);
     setReferenceRaise(null);
   }, [
+    applyRecipe,
+    localDefaultRecipe,
     imagePresets.storedRecipe,
     residentDefaults,
     residentSteps,
     residentGuidance,
+    busy,
+    external,
+    status?.model_ref,
     status?.display_repo_id,
     status?.loaded,
     status?.repo_id,
@@ -4399,9 +4452,8 @@ export function ImagesPage({
     status?.model_kind,
     status?.gguf_filename,
     status?.component_files,
-    status?.transformer_quant,
-    status?.resolved?.transformer_quant?.source,
     loadStartSize,
+    ownStartSize,
     chooseSize,
     setPageSize,
   ]);
@@ -4425,9 +4477,15 @@ export function ImagesPage({
       const { key, choice, stored, status: hostStatus } = engineSelection.current;
       if (advanced.engine) return engineRequestField(hostEngineChoice(advanced.engine, hostStatus));
       const target = engineModelKey(repoId, opts.filename);
-      return engineRequestField(hostEngineChoice(target && target === key ? choice : stored[target], hostStatus));
+      return engineRequestField(hostEngineChoice(target && target === key ? choice : readEngineChoices()[target] ?? stored[target], hostStatus));
     },
     [],
+  );
+
+  const weighsEngines = useCallback(
+    (repoId: string, opts: ImageLoadOptions, advanced: LoadAdvanced) =>
+      opts.kind === "gguf" && mediaOffersOf(mediaOffers, repoId)?.weighEngines === true && !engineFor(repoId, opts, advanced),
+    [engineFor, mediaOffers],
   );
 
   const residentPrecisionKey = precisionResidentKey(status);
@@ -4441,10 +4499,26 @@ export function ImagesPage({
     status,
     plannedPrecisionOptions,
     selectedGpu !== "auto" && gpuChoices.some((d) => String(d.index) === selectedGpu) ? selectedGpu : "auto",
+    restoredModel,
   );
-  useEffect(() => {
-    setTransformerQuant((v) => deniedSelectionFallback(v, precisionDenials));
-  }, [precisionDenials, transformerQuant]);
+  useOfferedPrecision("Precision", "Auto", transformerQuant, setTransformerQuant, precisionDenials);
+  const unusedSettings = unusedOnNativeEngine(status, engineChoice, {
+    withoutPyTorch: needsPyTorch,
+    otherModel: restoredModel !== null,
+  });
+  const asideFor = `${residentPrecisionKey}|${status?.engine ?? ""}|${restoredModel ?? ""}`;
+  const encoderDenials = unusedSettings?.text_encoder_quant ?? activeEncoderDenials(
+    status,
+    plannedPrecisionOptions,
+    selectedGpu !== "auto" && gpuChoices.some((d) => String(d.index) === selectedGpu) ? selectedGpu : "auto",
+    restoredModel,
+  );
+  useOfferedPrecision("Text encoder precision", "Default", textEncoderQuant, setTextEncoderQuant, encoderDenials, asideFor);
+  useOfferedPrecision("Speed", "Auto", speedMode, setSpeedMode, unusedSettings?.speed_mode, asideFor);
+  useOfferedPrecision("Attention", "Auto", attentionBackend, setAttentionBackend, unusedSettings?.attention_backend, asideFor);
+  useOfferedPrecision(INT8_ATTENTION_LABEL, "Auto", int8Attention, setInt8Attention, unusedSettings?.int8_attention, asideFor);
+  useOfferedPrecision("Step cache", "Auto", transformerCache, setTransformerCache, unusedSettings?.transformer_cache, asideFor);
+  useOfferedPrecision(LORA_FUSE_CONTROL_LABEL, "Auto", loraFuse, setLoraFuse, unusedSettings?.lora_fuse, asideFor);
 
   const resolvedKey = status?.loaded ? resolvedSeedKey(status.resolved) : null;
   useEffect(() => {
@@ -4453,8 +4527,7 @@ export function ImagesPage({
     handledFailedLoadReseed.current = failedLoadReseed;
     const action = reseedAction(status, record != null, afterFailedLoad);
     if (action === "auto") {
-      setTransformerQuant("auto");
-      setTextEncoderQuant("auto");
+      reseedPrecision({ transformerQuant: "auto", textEncoderQuant: "auto" }, afterFailedLoad);
       setMemoryMode("auto");
       setAttentionBackend("auto");
       setInt8Attention("auto");
@@ -4470,14 +4543,13 @@ export function ImagesPage({
         (o) => o === v || (o === "none" && v === "off"),
       ) ?? null,
     );
-    if (quant) setTransformerQuant(quant);
     const encoder = resolvedSelectValue(record.text_encoder_quant, (v) =>
       // "off" maps to Dense, NOT Default, or a pinned Dense would silently take the family scheme.
       (["auto", "none", "fp8", "fp8_dynamic", "int8", "nvfp4"] as const).find(
         (o) => o === v || (o === "none" && v === "off"),
       ) ?? null,
     );
-    if (encoder) setTextEncoderQuant(encoder);
+    reseedPrecision({ transformerQuant: quant, textEncoderQuant: encoder }, afterFailedLoad);
     const memory = resolvedSelectValue(record.memory_mode, (v) =>
       (["auto", "fast", "balanced", "low_vram"] as const).find((o) => o === v) ?? null,
     );
@@ -4490,6 +4562,10 @@ export function ImagesPage({
     if (attention) setAttentionBackend(attention);
     const int8 = int8AttentionSelection(record.int8_attention);
     if (int8) setInt8Attention(int8);
+    const { speedMode: speed, transformerCache: cache, cpuOffload: offload } = loadedSpeedControls(record);
+    if (speed) setSpeedMode(speed);
+    if (cache) setTransformerCache(cache);
+    if (offload !== null) setCpuOffload(offload);
     const fuse = loraFuseSelection(record.lora_fuse);
     if (fuse) setLoraFuse(fuse);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- resolvedKey stands for the record
@@ -4509,13 +4585,19 @@ export function ImagesPage({
   );
 
   const currentLoadAdvanced = useCallback(
-    (repoId: string, familyOverrideRequired = true, preserveSelection = false): LoadAdvanced => {
+    (
+      repoId: string,
+      familyOverrideRequired = true,
+      preserveSelection = false,
+      file?: { filename?: string | null; displayRepoId?: string },
+    ): LoadAdvanced => {
       const baked = bakedLorasFor(repoId, preserveSelection);
+      const precision = precisionFor(repoId, file?.filename, file?.displayRepoId);
       return {
         cpu_offload: cpuOffload,
         speed_mode: speedMode === "auto" ? undefined : speedMode,
-        transformer_quant: transformerQuant === "auto" ? undefined : transformerQuant,
-        text_encoder_quant: textEncoderQuant === "auto" ? undefined : textEncoderQuant,
+        transformer_quant: precision.transformerQuant === "auto" ? undefined : precision.transformerQuant,
+        text_encoder_quant: precision.textEncoderQuant === "auto" ? undefined : precision.textEncoderQuant,
         attention_backend: attentionBackend === "auto" ? undefined : attentionBackend,
         // The backend reads "auto" as no per-load override.
         int8_attention: int8Attention,
@@ -4541,8 +4623,7 @@ export function ImagesPage({
       bakedLorasFor,
       cpuOffload,
       speedMode,
-      transformerQuant,
-      textEncoderQuant,
+      precisionFor,
       attentionBackend,
       int8Attention,
       loraFuse,
@@ -4576,20 +4657,25 @@ export function ImagesPage({
       pickToastId?: string,
       reload = false,
     ): Promise<boolean> => {
+      const snapshot = pinned;
+      const replanReload = async (settings: LoadAdvanced): Promise<boolean> => {
+        const pending = pendingRecalledGeneration.current;
+        if (pending) pending.load = "next";
+        const started = await replanReloadRef.current?.(repoId, opts, settings) ?? false;
+        if (!started && pendingRecalledGeneration.current === pending) pendingRecalledGeneration.current = null;
+        return started;
+      };
       if (reload && pinned) {
         // Baked LoRAs can require dense weights even on Auto, and new component files need fetching.
         if (pinned.loras?.length || pinned.text_encoder_quant || pinned.transformer_quant ||
           pinned.text_encoder_file?.length || pinned.vae_file ||
           status?.resolved?.text_encoder_quant?.source === "explicit" ||
           status?.resolved?.transformer_quant?.source === "explicit") {
-          const pending = pendingRecalledGeneration.current;
-          if (pending) pending.load = "next";
-          const started = await replanReloadRef.current?.(repoId, opts, pinned) ?? false;
-          if (!started && pendingRecalledGeneration.current === pending) pendingRecalledGeneration.current = null;
-          return started;
+          return replanReload(pinned);
         }
         pinned = { ...pinned, local_files_only: true };
       }
+      cloudBeforePick.current = null;
       setExternalModelId(null);
       // Cancel any prior poll loop so two cannot run at once.
       if (pollTimer.current) clearTimeout(pollTimer.current);
@@ -4616,7 +4702,7 @@ export function ImagesPage({
       // Snapshot first: a load that fails to START leaves the previous model resident.
       const prevLastLoad = lastLoad.current;
       // torchao int8/fp8 takes adapters only at load time, so a reload must keep the LoRA selection.
-      const picked = pinned ?? currentLoadAdvanced(repoId);
+      const picked = pinned ?? currentLoadAdvanced(repoId, true, false, opts);
       const advanced = nativeLoadAdvanced(
         picked,
         engineFor(repoId, opts, picked),
@@ -4645,7 +4731,7 @@ export function ImagesPage({
       const retryPick = pickSeq.current;
       const retryOversized = retryWhileCurrent(
         () => retryPick === pickSeq.current && startLoad === loadSeq.current,
-        () => void retryLoadRef.current?.(repoId, opts, { ...picked, allow_oversized_load: true }),
+        () => void retryLoadRef.current?.(repoId, opts, { ...picked, allow_oversized_load: true }, undefined, reload),
       );
       lastLoadAttempt.current = { overrideSent, retry: retryOversized };
       const savePoll = watchSavingPhase(getDiffusionLoadProgress, () => {
@@ -4694,7 +4780,20 @@ export function ImagesPage({
         // Reset the Engine seed or Reapply would replay the refused pick.
         setEngineSeed("");
         dismissLoadToast();
-        if (!offerLoadAnywayFor(err)) reportLoadFailure(err, "Failed to start load");
+        if (reload && snapshot && startSeq === cancelSeq.current && isFilesNotHereRefusal(err)) {
+          setBusy(null);
+          settle(false);
+          if (await replanReload({ ...snapshot, local_files_only: undefined })) return true;
+          const loaded = loadedSpeedControls(status?.resolved);
+          if (loaded.speedMode) setSpeedMode(loaded.speedMode);
+          if (loaded.transformerCache) setTransformerCache(loaded.transformerCache);
+          if (loaded.cpuOffload !== null) setCpuOffload(loaded.cpuOffload);
+          void refreshStatus().finally(() => setFailedLoadReseed((n) => n + 1));
+          return false;
+        }
+        // This page's own Cancel says "Stopped loading the model" already.
+        const cancelledHere = startSeq !== cancelSeq.current && isLoadCancelled(err);
+        if (!cancelledHere && !offerLoadAnywayFor(err)) reportLoadFailure(err, "Failed to start load");
         dropRefusedLoras(err);
         setBusy(null);
         void refreshStatus().finally(() => setFailedLoadReseed((n) => n + 1));
@@ -4723,53 +4822,72 @@ export function ImagesPage({
     [pollLoadProgress, refreshStatus, dismissLoadToast, currentLoadAdvanced, loadToast, pickToast, engineFor, offerLoadAnywayFor, dismissLoadAnyway, dropRefusedLoras, status],
   );
 
+  // Only the newest click applies: the gallery fetch can outlive a second one.
+  const editRequest = useRef(0);
+  const showSource = useCallback(
+    (galleryId?: string, then?: (image: GalleryImage) => void) => {
+      if (!galleryId) return;
+      const claimed = editRequest.current;
+      void imageRecord(galleryId).then(
+        (image) => {
+          if (claimed !== editRequest.current) return;
+          pickVersion(image);
+          setStageView("paint");
+          then?.(image);
+        },
+        () => undefined,
+      );
+    },
+    [pickVersion],
+  );
   const applyEditSource = useCallback(
-    (dataUrl: string, galleryId?: string) => {
-      // FLUX.2 klein edits through Reference; without this fallback the source hides on Create.
-      const target: WorkflowId | null = isWorkflowEnabled("edit", supported)
-        ? "edit"
-        : isWorkflowEnabled("transform", supported)
-          ? "transform"
-          : isWorkflowEnabled("reference", supported)
-            ? "reference"
-            : null;
+    (dataUrl: string, galleryId?: string, tool?: ImageEditTool, instruction = "", references?: string[]) => {
+      if (tool && !isWorkflowEnabled(tool, supported)) {
+        toast.info("The loaded model cannot do this. Pick another model.");
+        return false;
+      }
+      const target = tool ?? PICTURE_TOOLS.find((id) => isWorkflowEnabled(id, supported));
       if (target) setWorkflow(target);
+      const next = target ?? "edit";
+      const before = latestPrompts.current[next];
+      const hasText = instruction.trim() !== "";
+      const replaceText = hasText && before !== instruction;
+      const previous = latestReferences.current;
+      const takePictures = references && (hasText || references.length > 0) && (!tool || tool === "reference");
+      const replacePictures = takePictures &&
+        (previous.length !== references.length || references.some((url, i) => url !== previous[i]));
+      if (takePictures) {
+        for (const slot of arriving.slots) {
+          if (slot !== "control") dropArriving(slot);
+        }
+      }
+      if (replaceText) setPromptFor(next, instruction);
+      if (replacePictures) setReferenceImages(references);
+      if ((replaceText && before.trim()) || (replacePictures && previous.some(Boolean))) {
+        toast(replacePictures ? "Your image edit was replaced" : "Your text was replaced", {
+          action: {
+            label: "Undo",
+            onClick: () => {
+              if (replaceText) setPromptFor(next, (now) => now === instruction ? before : now);
+              if (replacePictures) setReferenceImages((now) => now === references ? previous : now);
+            },
+          },
+        });
+      }
       handleInitChange(dataUrl, galleryId);
-      if (target === "edit") {
-        toast.success("Image added to Edit. Describe the change and hit Generate.");
-      } else if (target === "transform") {
+      showSource(galleryId, tool === "upscale" ? (image) => setPromptFor("upscale", image.prompt) : undefined);
+      if (!tool && target === "transform") {
         toast.success("Image added to Transform", {
           description: "The loaded model cannot follow edit instructions, so it redraws the image from your prompt.",
         });
-      } else if (target === "reference") {
-        toast.success("Image added to Reference. Describe the change and hit Generate.");
-      } else {
+      } else if (!target) {
         toast.info("Image set as the source", {
           description: "The loaded model cannot edit images. Load an edit model, then pick Edit.",
         });
       }
+      return true;
     },
-    [supported, setWorkflow, handleInitChange],
-  );
-  const editRequest = useRef(0);
-  const editGalleryImage = useCallback(
-    async (image: GalleryImage) => {
-      const claimed = ++editRequest.current;
-      let dataUrl: string;
-      try {
-        const blob = await fetchGalleryBlob(image.url);
-        dataUrl = await fitImageDataUrl(await blobToDataUrl(blob), MAX_UPLOAD_IMAGE_SIDE);
-      } catch (error) {
-        if (claimed === editRequest.current) {
-          toast.error("Could not open the image for editing", {
-            description: error instanceof Error ? error.message : String(error),
-          });
-        }
-        return;
-      }
-      if (claimed === editRequest.current) applyEditSource(dataUrl, image.id);
-    },
-    [applyEditSource],
+    [supported, setWorkflow, setPromptFor, handleInitChange, showSource, arriving.slots, dropArriving],
   );
   const pendingLibraryEdit = useImageEditHandoffStore((s) => s.pending);
   // Held until workflows are known, or a later snap to Create drops the source.
@@ -4781,8 +4899,8 @@ export function ImagesPage({
     const source = useImageEditHandoffStore.getState().take();
     if (!source) return;
     editRequest.current += 1;
-    applyEditSource(source.dataUrl, source.galleryId);
-  }, [pendingLibraryEdit, capabilitiesKnown, applyEditSource]);
+    if (applyEditSource(source.dataUrl, source.galleryId, source.tool, source.prompt, source.references)) setViewing(null);
+  }, [pendingLibraryEdit, capabilitiesKnown, applyEditSource, setViewing]);
   const handleStarter = (entry: StarterEntry, option: StarterOption) => {
     if (busy !== null) return;
     handleModelSelect(option.id, option.meta);
@@ -4794,41 +4912,7 @@ export function ImagesPage({
       setHeight(entry.height);
     }
   };
-  const emptyNote = (
-    <div className="flex flex-col items-center gap-3 text-muted-foreground">
-      <HugeiconsIcon icon={ImageIcon} className="size-12" strokeWidth={1.5} />
-      <p className="text-sm">
-        {status?.loaded || external ? "Enter a prompt and hit Generate." : "Select image model to create an image"}
-      </p>
-    </div>
-  );
-  const emptyStage =
-    status !== null && !status.loaded && !external && busy === null ? (
-      <StarterGallery scope="image" host={hostClass} onStart={handleStarter} fallback={emptyNote} />
-    ) : (
-      emptyNote
-    );
-  const editImageItem = (image: GalleryImage) => (
-    <EditImageMenuItem
-      onClick={() => void editGalleryImage(image)}
-    />
-  );
-  // Tile actions are read only from event handlers, so new page closures never re-render a tile.
-  const [stripTileActions] = useState(() => new StripTileActionsBox());
-  useLayoutEffect(() => {
-    stripTileActions.set({
-      tileProps: stripReorder.tileProps,
-      select: pickImage,
-      setMenuId: setTileMenuId,
-      togglePin: (id, pinned) => void handleTogglePin(id, pinned),
-      archive: (id) => void handleArchive(id),
-      remove: (id) => void handleDelete(id),
-      download: (image) => void handleQuickDownload(image),
-      addToProject: addGalleryImageToProject,
-      toggleFavorite,
-      editImage: (image) => void editGalleryImage(image),
-    });
-  });
+  const settingUp = status !== null && !status.loaded && !external && busy === null;
   const { openCrop: openInpaintCrop, cropDialog: inpaintCropDialog } = useImageCrop(
     initImage,
     handleInitChange,
@@ -4857,8 +4941,10 @@ export function ImagesPage({
         return;
       }
       const owned = stagedQuantRevert.current;
+      const deploy = pendingDeploy.current;
       void handleLoadRef.current(pending.repoId, pending.opts, pending.advanced, pending.toastId).then((started) => {
         if (started) return;
+        if (pendingDeploy.current === deploy) dropDeploy();
         if (quantRevert.current && quantRevert.current === owned) {
           revertPick(quantRevert.current);
           quantRevert.current = null;
@@ -4867,13 +4953,13 @@ export function ImagesPage({
         if (stagedQuantRevert.current === owned) stagedQuantRevert.current = null;
       });
     },
-    [pickGuard, revertPick, pickToast],
+    [pickGuard, revertPick, pickToast, dropDeploy],
   );
   const downloadOnlyPlans = useRef<StagedDownloadEntry[][]>([]);
   const pendingLoadEntries = useRef<StagedDownloadEntry[] | null>(null);
   const stagedPlan = useRef<"download" | { token: number } | null>(null);
 
-  const { stage, progress: stagedProgress } = useStagedDownload({
+  const { stage } = useStagedDownload({
     scopeId: "diffusion",
     onReady: () => {
       if (stagedPlan.current === "download") {
@@ -4909,6 +4995,7 @@ export function ImagesPage({
       if (pendingRecalledGeneration.current?.load === "next") pendingRecalledGeneration.current = null;
       pickToast.dismiss(pendingStagedLoad.current?.toastId);
       pendingStagedLoad.current = null;
+      dropDeploy();
       stagedLoadDeferred.current = false;
       setPlannedPrecisionOptions(null);
       // Staging starts no load, so revert the optimistic label, only for this job's pick.
@@ -4921,7 +5008,6 @@ export function ImagesPage({
       startQueuedDownload();
     },
   });
-  usePickToastProgress(pickToast, stagedProgress);
 
   function planKey(entries: StagedDownloadEntry[]) {
     return JSON.stringify(
@@ -4958,7 +5044,8 @@ export function ImagesPage({
     }
     if (entries) {
       stagedPlan.current = { token: pending.token };
-      pickToast.setPhase(pending.toastId, "downloading", stage(entries));
+      stage(entries);
+      pickToast.setPhase(pending.toastId, "downloading");
     } else if (!active) {
       stagedLoadDeferred.current = true;
       pickToast.setPhase(pending.toastId, "ready");
@@ -4974,12 +5061,13 @@ export function ImagesPage({
     if (pending) runStagedLoad(pending);
   }, [active, runStagedLoad]);
 
-  const requestDownloadPlan = useCallback(
+  const downloadPlanBody = useCallback(
     (
       repoId: string,
       opts: ImageLoadOptions,
       picked: LoadAdvanced,
       displayRepoId?: string,
+      pinnedPath?: string,
     ) => {
       // Normalised as handleLoad does, so the plan matches the load.
       const advanced = nativeLoadAdvanced(
@@ -4988,10 +5076,11 @@ export function ImagesPage({
         engineSelection.current.forced,
         sendsEngine(opts.kind, opts.filename),
       );
-      return getDiffusionDownloadPlan({
+      return {
         model_path: repoId,
         // The display id lets the plan redirect a retired copy's snapshot like the load.
         ...(displayRepoId ? { display_repo_id: displayRepoId } : {}),
+        ...(pinnedPath ? { pinned_path: pinnedPath } : {}),
         gguf_filename: opts.filename,
         base_repo: opts.baseRepo,
         model_kind: opts.kind,
@@ -5012,9 +5101,13 @@ export function ImagesPage({
         // A Load anyway retry must send it on the plan too, or the plan refuses the pick.
         allow_oversized_load: advanced.allow_oversized_load,
         ...componentFileFields(opts.kind, advanced.text_encoder_file, advanced.vae_file),
-      });
+      };
     },
     [engineFor],
+  );
+  const requestDownloadPlan = useCallback(
+    (...picked: Parameters<typeof downloadPlanBody>) => getDiffusionDownloadPlan(downloadPlanBody(...picked)),
+    [downloadPlanBody],
   );
 
   const loadOrStage = useCallback(
@@ -5049,6 +5142,7 @@ export function ImagesPage({
       // A download-only pick must not retire a staged load, or that model never loads.
       if (!downloadSnapshot && !downloadOnly) {
         pendingStagedLoad.current = null;
+        dropDeploy();
         pendingLoadEntries.current = null;
         stagedLoadDeferred.current = false;
         stagedQuantRevert.current = null;
@@ -5067,7 +5161,7 @@ export function ImagesPage({
               vae_file: picked.vaeFile || undefined,
             }
           : a;
-      let advanced = reloadSnapshot ?? downloadSnapshot ?? withPicked(currentLoadAdvanced(repoId, familyOverrideRequired));
+      let advanced = reloadSnapshot ?? downloadSnapshot ?? withPicked(currentLoadAdvanced(repoId, familyOverrideRequired, false, opts));
       // Plan retired FLUX.3 copies: only the backend knows if one is complete.
       const retiredSnapshot = isRetiredCopySnapshot({ repoId, displayRepoId: opts.displayRepoId });
       if (retiredSnapshot) source = "hub";
@@ -5083,7 +5177,7 @@ export function ImagesPage({
           return handleLoadRef.current(repoId, opts, reloadSnapshot ? { ...advanced, local_files_only: true } : advanced);
         }
       }
-      const showPickToast = () => pickToast.show(downloadRepoIdFor(opts.displayRepoId ?? repoId, currentMediaCatalog().image));
+      const showPickToast = () => pickToast.show(downloadRepoIdFor(askedModelName(repoId, opts, source), currentMediaCatalog().image));
       let pickToastId = downloadOnly ? undefined : showPickToast();
       // Read before the await: a later pick replaces quantRevert.
       const ownRevert = downloadSnapshot || downloadOnly ? null : quantRevert.current;
@@ -5100,7 +5194,9 @@ export function ImagesPage({
         const plan = await withSettledVramBudget(() =>
           retiredSnapshot
             ? requestDownloadPlan(repoId, opts, advanced, opts.displayRepoId)
-            : requestDownloadPlan(localPipeline ? repoId : opts.displayRepoId ?? repoId, opts, advanced),
+            : localPipeline
+              ? requestDownloadPlan(repoId, opts, advanced)
+              : requestDownloadPlan(opts.displayRepoId ?? repoId, opts, advanced, undefined, pinnedPipelinePath(repoId, opts)),
         );
         // A retired snapshot needs every returned file; a pinned one only its companions.
         const entries = retiredSnapshot
@@ -5108,9 +5204,75 @@ export function ImagesPage({
           : diffusionStagingEntries(plan.entries, repoId, opts);
         return { plan, entries };
       };
+      const planDownload = async () => {
+        const auto = await planFor(advanced);
+        return !downloadSnapshot && weighsEngines(repoId, opts, advanced)
+          ? leadingEnginePlan(auto, (engine) => planFor({ ...advanced, engine }))
+          : auto;
+      };
+      const planOffer = async (offer: DownloadOffer, engine?: PickedEngine) => {
+        const target = { kind: offer.loadKind, filename: offer.filename };
+        const own = currentLoadAdvanced(offer.repoId, familyOverrideRequired, false, target);
+        const { precision } = offer;
+        const plan = await withSettledVramBudget(() =>
+          requestDownloadPlan(offer.repoId, target, {
+            ...own,
+            ...(offer.kind !== "gguf" && { transformer_quant: precision, text_encoder_quant: precision }),
+            engine: engine ?? engineFor(offer.repoId, target, own),
+          }),
+        );
+        return { plan, entries: diffusionStagingEntries(plan.entries, offer.repoId, target) };
+      };
+      const pinnedPipeline = localPipeline || (opts.kind === "pipeline" && opts.displayRepoId && !retiredSnapshot);
+      const ownFiles = Boolean(advanced.text_encoder_file?.length || advanced.vae_file);
+      // Another build would load without the LoRAs.
+      const listed = !ownFiles && !advanced.loras?.length && !pinnedPipeline && source === "hub";
+      const buildsOf = () =>
+        offersOf(
+          { repoId: opts.displayRepoId ?? repoId, kind: opts.kind, filename: opts.filename, precision: advanced.transformer_quant },
+          planOffer,
+        );
+      const keepEngine = (offer: DownloadOffer, engine: PickedEngine) => {
+        const key = engineModelKey(offer.repoId, offer.filename);
+        // Written now: the load of a taken offer reads it before the next render.
+        withEngineChoice(readEngineChoices(), key, engine);
+        setEngineChoices((all) => ({ ...all, [key]: engine }));
+      };
+      const take = ({ offer, engine, entries }: OfferPlan & { offer: DownloadOffer; engine?: PickedEngine }) => {
+        if (engine) keepEngine(offer, engine);
+        agreedOffer.current = planKey(entries);
+        takeOfferRef.current(offer);
+        return true;
+      };
       let planned = false;
       try {
-        let { plan, entries } = await planFor(advanced);
+        let thrown: unknown;
+        let { plan, entries } = await (downloadOnly ? planDownload() : planFor(advanced)).catch((error: unknown) => {
+          const refusal = refusalOf(error);
+          if (!refusal) throw error;
+          thrown = error;
+          return refusal;
+        });
+        // A reload keeps the message: it is about the setting that was changed, not about the build.
+        if (plan.incompatible_reason && listed && controller && !forceLoad && !superseded()) {
+          const instead = await offersInstead({ plan, entries }, await buildsOf());
+          if (instead && !superseded()) {
+            pickToast.dismiss(pickToastId);
+            const choice = await requestConsent({
+              model: askedModelName(repoId, opts, source),
+              plan: instead.known.plan,
+              entries: instead.known.entries,
+              offers: instead.offers,
+              signal: controller.signal,
+            });
+            if (!superseded()) {
+              if (choice?.offer) return take({ ...choice, offer: choice.offer });
+              setPlannedPrecisionOptions(null);
+              return false;
+            }
+          }
+        }
+        if (thrown) throw thrown;
         planned = true;
         if (controller && !superseded() && !plan.incompatible_reason) {
           if (plan.plan_failed && entries.length > 0) {
@@ -5119,7 +5281,6 @@ export function ImagesPage({
             toast.error("Some required files could not be checked. Try selecting the model again.");
             return false;
           }
-          const pinnedPipeline = localPipeline || (opts.kind === "pipeline" && opts.displayRepoId && !retiredSnapshot);
           const canUpgrade = !pinnedPipeline && canChooseImageEncoder(plan)
             && (!advanced.text_encoder_quant || advanced.text_encoder_quant === "auto")
             && !advanced.text_encoder_file?.length && advanced.engine !== "sd_cpp";
@@ -5129,16 +5290,29 @@ export function ImagesPage({
           if (canUpgrade || entries.length > 0) {
             pickToast.dismiss(pickToastId);
             pickToastId = undefined;
-            const choice = await requestConsent({
-              model: opts.displayRepoId ?? repoId,
+            const agreed = agreedOffer.current;
+            agreedOffer.current = null;
+            const companionsOnly = needsOnlyAssets(plan.entries) && !entries.some((e) => e.hostedDenoiser);
+            const offers = canUpgrade || !listed || companionsOnly ? null : await buildsOf();
+            const choice = agreed === planKey(entries) ? { plan, entries, upgrade: false } : await requestConsent({
+              model: askedModelName(repoId, opts, source),
               plan,
               entries,
+              offers,
               signal: controller.signal,
               getUpgrade: canUpgrade ? () => planFor({ ...advanced, text_encoder_quant: "int8" }) : undefined,
             });
             if (!choice && !superseded()) {
               setPlannedPrecisionOptions(null);
               return false;
+            }
+            if (choice?.offer && offers && !superseded()) {
+              const { offer, engine } = choice;
+              if (offer.kind !== offers.picked) return take({ ...choice, offer });
+              if (engine) {
+                advanced = { ...advanced, engine };
+                keepEngine(offer, engine);
+              }
             }
             if (choice) {
               ({ plan, entries } = choice);
@@ -5161,6 +5335,7 @@ export function ImagesPage({
           setPlannedPrecisionOptions({
             gpu: gpuSelectionKey(advanced.gpu_ids),
             options: plan.precision_options ?? null,
+            encoderOptions: plan.text_encoder_options ?? null,
             repos: [repoId, opts.displayRepoId],
           });
         }
@@ -5195,9 +5370,10 @@ export function ImagesPage({
             const downloadName = stagedDownloadLabel(entries, opts.displayRepoId ?? repoId);
             if (downloadOnlyPlans.current.length === 0 && pending) {
               stagedPlan.current = { token: pending.token };
-              pickToast.setPhase(pickToastId, "downloading", stage(entries), downloadName);
+              stage(entries);
+              pickToast.setPhase(pickToastId, "downloading", downloadName);
             } else {
-              pickToast.setPhase(pickToastId, "queued", undefined, downloadName);
+              pickToast.setPhase(pickToastId, "queued", downloadName);
             }
           }
           return true;
@@ -5250,7 +5426,7 @@ export function ImagesPage({
             }
           }));
         } else {
-          toast.error(incompatible);
+          reportLoadFailure(new Error(incompatible), incompatible);
         }
         return downloadOnly;
       }
@@ -5261,7 +5437,7 @@ export function ImagesPage({
       advanced = { ...advanced, local_files_only: true };
       return handleLoadRef.current(repoId, opts, advanced, pickToastId);
     },
-    [stage, currentLoadAdvanced, pickComponentFiles, requestDownloadPlan, requestConsent, modelSelectionAction, pickGuard, revertPick, pickToast, engineFor, offerLoadAnyway, dismissLoadAnyway, dropRefusedLoras],
+    [stage, currentLoadAdvanced, pickComponentFiles, requestDownloadPlan, requestConsent, modelSelectionAction, pickGuard, revertPick, pickToast, engineFor, weighsEngines, offerLoadAnyway, dismissLoadAnyway, dropRefusedLoras, dropDeploy],
   );
   const loadOrStageRef = useRef(loadOrStage);
   useEffect(() => {
@@ -5272,46 +5448,59 @@ export function ImagesPage({
 
   const resolveDownloadFootprint = useCallback(
     async (repoId: string, meta: ModelSelectorChangeMeta) => {
-      if (!meta.ggufFilename) return null;
-      const opts = { kind: "gguf", filename: meta.ggufFilename } as const;
-      const advanced = currentLoadAdvanced(repoId, false);
+      const opts = listedLoadOptions(repoId, meta, currentMediaCatalog().image);
+      if (!opts) return null;
+      const advanced = currentLoadAdvanced(repoId, false, false, opts);
       const { files } = componentFilesForModel(
         { textEncoderFiles: splitComponentFileList(textEncoderFiles), vaeFile: vaeFile.trim() },
         componentFieldsOwner.current,
         { repoId, ...opts },
       );
-      const plan = await requestDownloadPlan(
-        repoId,
-        opts,
-        modelSelectionAction === "download"
-          ? advanced
-          : {
-              ...advanced,
-              text_encoder_file: files.textEncoderFiles?.length ? files.textEncoderFiles : undefined,
-              vae_file: files.vaeFile || undefined,
-            },
-      );
+      const planWith = (engine?: PickedEngine) =>
+        keptMediaDownloadPlan(
+          "images",
+          {
+            ...downloadPlanBody(
+              repoId,
+              opts,
+              modelSelectionAction === "download"
+                ? advanced
+                : {
+                    ...advanced,
+                    text_encoder_file: files.textEncoderFiles?.length ? files.textEncoderFiles : undefined,
+                    vae_file: files.vaeFile || undefined,
+                  },
+            ),
+            ...(engine && { engine }),
+          },
+          getInventoryVersion(),
+        );
+      const ask = async (engine?: PickedEngine) => ({ plan: await planWith(engine) });
+      const auto = await ask();
+      const { plan } = weighsEngines(repoId, opts, advanced) ? await leadingEnginePlan(auto, ask) : auto;
       const requiredBytes = plan.required_bytes ?? 0;
-      if (requiredBytes <= 0) return null;
+      if (requiredBytes <= 0 || plan.plan_failed) return null;
       return {
         requiredBytes,
+        downloadBytes: plan.total_bytes,
         checkpointBytes:
           plan.checkpoint_bytes ?? meta.expectedBytes ?? 0,
       };
     },
-    [currentLoadAdvanced, requestDownloadPlan, pickGuard, stage, modelSelectionAction, textEncoderFiles, vaeFile],
+    [currentLoadAdvanced, downloadPlanBody, weighsEngines, modelSelectionAction, textEncoderFiles, vaeFile],
   );
 
   const beginPick = useCallback(() => {
     pendingRecalledGeneration.current = null;
     pickSeq.current += 1;
+    dropDeploy();
     pendingStagedLoad.current = null;
     pendingLoadEntries.current = null;
     stagedLoadDeferred.current = false;
     stagedQuantRevert.current = null;
     pickToast.dismissAll();
     dismissLoadAnyway();
-  }, [pickToast, dismissLoadAnyway]);
+  }, [pickToast, dismissLoadAnyway, dropDeploy]);
 
   const loadGgufRepoPick = useCallback(
     async (
@@ -5323,11 +5512,10 @@ export function ImagesPage({
     ): Promise<boolean> => {
       const downloadOnly = modelSelectionAction === "download";
       const token = downloadOnly ? 0 : pickGuard.claim();
-      const downloadSnapshot = downloadOnly ? currentLoadAdvanced(repoId, false) : undefined;
       const isCurrent = () => isMounted.current &&
         (downloadOnly || pickGuard.holds(token));
       const revert: PickRevert = quantRevert.current ?? { prev: quant, steps, guidance };
-      return runGgufRepoPick({
+      const started = await runGgufRepoPick({
         isCurrent,
         resolve: () =>
           resolveDiffusionGgufFilename(repoId, {
@@ -5354,10 +5542,19 @@ export function ImagesPage({
           }
         },
         load: (filename) =>
-          loadOrStage(repoId, { kind: "gguf", filename }, source, token, false, downloadSnapshot),
+          loadOrStage(
+            repoId,
+            { kind: "gguf", filename },
+            source,
+            token,
+            false,
+            downloadOnly ? currentLoadAdvanced(repoId, false, false, { filename }) : undefined,
+          ),
       });
+      if (!started && !downloadOnly && pickGuard.isLatest(token) && quantRevert.current === null) returnToCloud();
+      return started;
     },
-    [applyImageModelDefaults, currentLoadAdvanced, loadOrStage, modelSelectionAction, pickGuard, quant, revertPick],
+    [applyImageModelDefaults, currentLoadAdvanced, loadOrStage, modelSelectionAction, pickGuard, quant, returnToCloud, revertPick],
   );
 
   // Both pages stay mounted, so a hidden page must not load.
@@ -5374,7 +5571,8 @@ export function ImagesPage({
   const handledRouteModel = useRef<string | null>(null);
   useEffect(() => {
     if (!active) return;
-    if (!imagePresets.hydrated) return;
+    // Opened from the Hub, a run may not be found yet.
+    if (!imagePresets.hydrated || !generateProbed) return;
     const wanted = routeSearch?.model;
     // Reset once the query is gone, or re-picking the same file does nothing.
     if (!wanted) {
@@ -5394,10 +5592,15 @@ export function ImagesPage({
       return;
     }
     const downloadOnlyPick = modelSelectionAction === "download";
+    if (busy !== null && !downloadOnlyPick) {
+      void navigateSelf({ to: "/images", search: {}, replace: true });
+      toast.info("Images is busy", { description: "Wait until it is done, then choose Run again." });
+      return;
+    }
     const token = downloadOnlyPick ? undefined : pickGuard.claim();
     if (!downloadOnlyPick) {
       setFamilyOverride("auto");
-      setExternalModelId(null);
+      leaveCloud();
     }
     void navigateSelf({ to: "/images", search: {}, replace: true });
     if (routedLabel) {
@@ -5439,6 +5642,9 @@ export function ImagesPage({
   }, [
     active,
     applyImageModelDefaults,
+    busy,
+    generateProbed,
+    leaveCloud,
     imagePresets.hydrated,
     routeSearch?.model,
     routeSearch?.quant,
@@ -5454,33 +5660,11 @@ export function ImagesPage({
 
   // A counter, not effect cleanup: clearing the query must not cancel its own lookup.
   const routedItem = active ? routeSearch?.item : undefined;
-  const routedLookup = useRef(0);
-  useEffect(() => {
-    if (!active) routedLookup.current += 1;
-  }, [active]);
   useEffect(() => {
     if (!routedItem) return;
-    const lookup = ++routedLookup.current;
     void navigateSelf({ to: "/images", search: {}, replace: true });
-    void loadGalleryUntil({
-      has: () => galleryCache.images.some((entry) => entry.id === routedItem),
-      count: () => galleryCache.images.length,
-      hasMore: () => galleryCache.hasMore,
-      refresh: loadGallery,
-      loadMore,
-      busy: () => loadingMore.current,
-      cancelled: () => lookup !== routedLookup.current,
-    }).then((found) => {
-      if (lookup !== routedLookup.current) return;
-      if (found) {
-        pickImage(routedItem);
-      } else {
-        toast(translate("library.toast.imageNotFound"), {
-          description: translate("library.toast.notFoundDescription"),
-        });
-      }
-    });
-  }, [routedItem, navigateSelf, loadGallery, loadMore, pickImage]);
+    setViewing(`image:${routedItem}`);
+  }, [routedItem, navigateSelf, setViewing]);
 
   const reapplyLoad = useCallback((keepLoras: boolean): boolean => {
     // Another client may have replaced the model this page last loaded.
@@ -5496,7 +5680,7 @@ export function ImagesPage({
     }
     const files = pickComponentFiles({ repoId: l.repoId, kind: l.kind, filename: l.filename });
     void handleLoad(l.repoId, opts, {
-      ...currentLoadAdvanced(l.repoId, true, keepLoras),
+      ...currentLoadAdvanced(l.repoId, true, keepLoras, l),
       text_encoder_file: files.textEncoderFiles?.length ? files.textEncoderFiles : undefined,
       vae_file: files.vaeFile || undefined,
     }, undefined, true);
@@ -5506,15 +5690,16 @@ export function ImagesPage({
     reapplyLoad(false);
   }, [reapplyLoad]);
 
+  // Another model's restored precision is not a pending change.
   const reloadPending = usePendingReload({
     loaded: status?.loaded === true,
     loading: busy === "loading",
-    build: `${status?.resident_load_id ?? ""}|${status?.repo_id}|${status?.gguf_filename ?? ""}|${resolvedKey}`,
+    // A load that did not start puts the loaded model's settings back into the controls too.
+    build: `${status?.resident_load_id ?? ""}|${status?.repo_id}|${status?.gguf_filename ?? ""}|${resolvedKey}|${failedLoadReseed}`,
     settings: {
       cpuOffload,
       speedMode,
-      transformerQuant,
-      textEncoderQuant,
+      ...residentPrecision,
       attentionBackend,
       int8Attention,
       loraFuse,
@@ -5532,9 +5717,28 @@ export function ImagesPage({
     },
   });
 
+  const generateForm = useMemo<GenerateForm>(
+    () => ({
+      workflow, prompt, negativeChoice, width, height, steps, guidance, seed, pickedBatchSize, count, loras,
+      input, maskImage, referenceImages, strength, inpaintStrength,
+      extendPct, extendSides, upscaleFactor, upscaleStrength, editSizing,
+      upscaleModel, matchResolution, referenceResolution, pickedLocalizedMode, localizedLayer,
+      maskBlur, inpaintOnlyMasked, inpaintPadding, hires, detailerOn, detailerOptions, sdChoice,
+      controlnetId, controlImage, controlType, controlStrength, draftFirst,
+    }),
+    [
+      workflow, prompt, negativeChoice, width, height, steps, guidance, seed, pickedBatchSize, count, loras,
+      input, maskImage, referenceImages, strength, inpaintStrength,
+      extendPct, extendSides, upscaleFactor, upscaleStrength, editSizing,
+      upscaleModel, matchResolution, referenceResolution, pickedLocalizedMode, localizedLayer,
+      maskBlur, inpaintOnlyMasked, inpaintPadding, hires, detailerOn, detailerOptions, sdChoice,
+      controlnetId, controlImage, controlType, controlStrength, draftFirst,
+    ],
+  );
+
   // INT8 / FP8 builds take LoRAs only at load.
   const reloadWithLoras = useCallback(
-    (thenGenerate: boolean) => {
+    (thenGenerate: boolean, submitted?: GenerateForm) => {
       if (busy !== null || !status?.loaded || !status.repo_id) return;
       const kind = status.model_kind;
       const resumable =
@@ -5549,7 +5753,7 @@ export function ImagesPage({
         pendingRecalledGeneration.current = {
           model,
           load: "next",
-          workflow,
+          form: { atPress: submitted ?? generateForm, meanwhile: generateForm },
           allowOversized: oversizedOnce.current,
         };
       }
@@ -5566,7 +5770,7 @@ export function ImagesPage({
             : "Quantized builds take LoRAs only when they load.",
       });
     },
-    [busy, status, workflow, reapplyLoad],
+    [busy, status, generateForm, reapplyLoad],
   );
 
   const offerLoraReload = useCallback(
@@ -5603,8 +5807,8 @@ export function ImagesPage({
       revertPick(quantRevert.current);
       quantRevert.current = null;
       setPickInFlight(quantRevert.current !== null);
-    }
-  }, [revertPick]);
+    } else returnToCloud();
+  }, [returnToCloud, revertPick]);
 
   const handleModelSelect = useCallback(
     (id: string, meta: ModelSelectorChangeMeta) => {
@@ -5624,7 +5828,7 @@ export function ImagesPage({
         pickExternal(id);
         return;
       }
-      if (!downloadOnlyPick) setExternalModelId(null);
+      if (!downloadOnlyPick) leaveCloud();
       if (!downloadOnlyPick) beginPick();
       const token = downloadOnlyPick ? undefined : pickGuard.claim();
       const stillOwnsPick = (): boolean => token !== undefined && pickGuard.holds(token);
@@ -5643,7 +5847,7 @@ export function ImagesPage({
           quantRevert.current = revert;
           setPickInFlight(quantRevert.current !== null);
           setQuant(null);
-          applyImageModelDefaults(id, nextFamilyOverride);
+          applyImageModelDefaults(id, nextFamilyOverride, false, null, spec.filename);
         }
         void loadOrStage(
           pipelineTarget.repoId,
@@ -5777,6 +5981,7 @@ export function ImagesPage({
       applyImageModelDefaults,
       beginPick,
       busy,
+      leaveCloud,
       currentLoadAdvanced,
       familyOverride,
       handleLoad,
@@ -5789,6 +5994,37 @@ export function ImagesPage({
       pickExternal,
     ],
   );
+
+  useEffect(() => {
+    takeOfferRef.current = (offer) => {
+      if (offer.kind !== "gguf") {
+        const precision = offer.precision ?? "auto";
+        const set = precisionFor(offer.repoId);
+        if (set.transformerQuant !== precision || set.textEncoderQuant !== precision) {
+          showPrecisionOf(
+            { model: offer.repoId, model_kind: offer.loadKind },
+            { transformerQuant: precision, textEncoderQuant: precision },
+          );
+        }
+      }
+      handleModelSelect(offer.repoId, offerPickMeta(offer));
+    };
+  }, [handleModelSelect, precisionFor, showPrecisionOf]);
+
+  const handedPick = useHandedMediaPick("images");
+  useEffect(() => {
+    if (!(active && imagePresets.hydrated && handedPick)) return;
+    if (busy === null && modelSelectionAction === "download") {
+      setModelSelectionAction("load");
+      return;
+    }
+    if (!takeMediaPick(handedPick)) return;
+    if (busy !== null) {
+      toast.info("Images is busy", { description: "Wait until it is done, then choose Run again." });
+      return;
+    }
+    handleModelSelect(handedPick.id, handedPick.meta);
+  }, [active, busy, handedPick, handleModelSelect, imagePresets.hydrated, modelSelectionAction]);
 
   const handleDeployAdapter = useCallback(
     (args: {
@@ -5811,14 +6047,9 @@ export function ImagesPage({
       }
       pickGuard.cancel();
       pickToast.dismissAll();
-      setExternalModelId(null);
-      pendingDeploy.current = {
-        loraId: stem,
-        family: args.family,
-        families: args.families?.length ? args.families : [args.family],
-      };
-      if (args.trigger.trim()) setPrompt(args.trigger.trim());
-      setPageMode("create");
+      leaveCloud();
+      if (args.trigger.trim()) replacePrompt("create", args.trigger.trim());
+      setWorkflow("create");
       const revert: PickRevert = quantRevert.current ?? { prev: quant, steps, guidance };
       quantRevert.current = revert;
       setPickInFlight(quantRevert.current !== null);
@@ -5827,15 +6058,25 @@ export function ImagesPage({
       applyImageModelDefaults(args.baseRepo, "auto", true);
       // int8 / fp8 builds take adapters only at load time.
       const deployLoras: LoraSpecInput[] = [{ id: stem, weight: 1 }];
-      const prevLoras = loras;
+      const replaced = pendingDeploy.current;
+      const before = replaced?.loras === loras ? replaced.before : loras;
       setLoras(deployLoras);
-      void handleLoad(args.baseRepo, { kind: "pipeline" }, {
+      const deploy = {
+        loraId: stem,
+        family: args.family,
+        families: args.families?.length ? args.families : [args.family],
+        loras: deployLoras,
+        before,
+      };
+      const loading = loadOrStage(args.baseRepo, { kind: "pipeline" }, "hub", undefined, false, undefined, true, {
         ...currentLoadAdvanced(args.baseRepo),
         loras: deployLoras,
-      }).then((started) => {
+      });
+      // After the call, which drops the deploy it replaces.
+      pendingDeploy.current = deploy;
+      void loading.then((started) => {
         if (!started) {
-          pendingDeploy.current = null;
-          setLoras(prevLoras);
+          if (pendingDeploy.current === deploy) dropDeploy();
           if (quantRevert.current === revert) {
             revertPick(revert);
             quantRevert.current = null;
@@ -5848,13 +6089,16 @@ export function ImagesPage({
       applyImageModelDefaults,
       busy,
       currentLoadAdvanced,
-      handleLoad,
+      dropDeploy,
+      leaveCloud,
+      loadOrStage,
       loras,
       pickGuard,
       pickToast,
       quant,
+      replacePrompt,
       revertPick,
-      setPageMode,
+      setWorkflow,
     ],
   );
   const deployFromVideo = useImageWorkflowStore((s) => s.pendingDeploy);
@@ -5868,7 +6112,7 @@ export function ImagesPage({
     if (trainingCompletions > 0) setLoraRefreshKey((k) => k + 1);
   }, [trainingCompletions]);
 
-  const handleUnload = useCallback((): Promise<boolean> => {
+  const handleUnload = useCallback((expectedLoadId?: string | null): Promise<boolean> => {
     if (pendingUnload.current) return pendingUnload.current;
 
     pendingRecalledGeneration.current = null;
@@ -5878,7 +6122,7 @@ export function ImagesPage({
 
     async function unload(): Promise<boolean> {
       try {
-        setStatusIfNewest(++statusTicket.current, await unloadDiffusionModel());
+        setStatusIfNewest(++statusTicket.current, await unloadDiffusionModel(expectedLoadId));
         setQuant(null);
         // Wait for any in-flight load start to finish, compensating unload included, or the older load
         // keeps running with no toast or cancel control.
@@ -5908,7 +6152,12 @@ export function ImagesPage({
   }, [refreshStatus, dropResidentState, setStatusIfNewest]);
 
   const ejecting = useRef(false);
-  const handleEject = useCallback(() => ejectWithToast(ejecting, handleUnload), [handleUnload]);
+  // Another device may have loaded another model since. While this page loads one, eject stops that load too.
+  const shownLoadId = busy === "loading" ? null : status?.resident_load_id;
+  const handleEject = useCallback(
+    () => ejectWithToast(ejecting, () => handleUnload(shownLoadId)),
+    [handleUnload, shownLoadId],
+  );
 
   const handleCancelLoad = useCallback(async () => {
     const wasLoading = busy === "loading";
@@ -5927,17 +6176,7 @@ export function ImagesPage({
     loadToast.setCancel(() => void handleCancelLoad());
   }, [loadToast, handleCancelLoad]);
 
-  const buildKey = status?.loaded
-    ? [
-        status.repo_id,
-        status.base_repo,
-        status.model_kind,
-        status.transformer_quant,
-        status.resolved?.transformer_quant?.source ?? "",
-        (status.conditioning?.reference_resolutions ?? []).join(","),
-        status.conditioning?.edit_output_resolution ?? "",
-      ].join("|")
-    : null;
+  const buildKey = buildKeyOf(status);
   const [seededBuild, setSeededBuild] = useState<string | null>(null);
   if (buildKey !== seededBuild) {
     setSeededBuild(buildKey);
@@ -5947,12 +6186,13 @@ export function ImagesPage({
         transformerQuant: status.transformer_quant,
         transformerQuantSource: status.resolved?.transformer_quant?.source,
       }).width;
-      setReferenceResolution(
-        seedReferenceResolution(status.conditioning?.reference_resolutions ?? [], tier),
-      );
+      const allowed = status.conditioning?.reference_resolutions ?? [];
+      if (!keepReferenceDetail || referenceResolution === null || !allowed.includes(referenceResolution)) {
+        setReferenceResolution(seedReferenceResolution(allowed, tier));
+      }
       setMatchResolution(
         seedMatchResolution(
-          tier,
+          smallEditStart(status) ?? tier,
           status.conditioning?.edit_output_resolution,
           sizeLimitsFrom(status.conditioning ?? null).maxSide,
         ),
@@ -5960,16 +6200,24 @@ export function ImagesPage({
     }
   }
 
+  if (keepReferenceDetail) setKeepReferenceDetail(false);
+
   // Fit before the Reference raise so it starts from the fitted size.
-  const limitsKey = `${sizeLimits.multiple}|${sizeLimits.maxSide}|${sizeLimits.maxPixels}`;
+  const limitsKey =
+    external || status?.loaded ? `${sizeLimits.multiple}|${sizeLimits.maxSide}|${sizeLimits.maxPixels}` : null;
   const [fittedLimits, setFittedLimits] = useState(limitsKey);
   let fittedWidth = width;
   let fittedHeight = height;
-  if (limitsKey !== fittedLimits) {
+  if (limitsKey !== null && limitsKey !== fittedLimits) {
     setFittedLimits(limitsKey);
     const fitted = fitSize(width, height, sizeLimits);
     if (fitted.width !== width) setWidth(fitted.width);
     if (fitted.height !== height) setHeight(fitted.height);
+    if (fitted.width !== width || fitted.height !== height) {
+      const shape = matchAspect(fitted.width, fitted.height);
+      setAspect(shape.key);
+      setPortrait(shape.portrait);
+    }
     fittedWidth = fitted.width;
     fittedHeight = fitted.height;
   }
@@ -6038,6 +6286,18 @@ export function ImagesPage({
       ),
     [editSizing, sourceDims, matchResolution, width, height, sizeLimits, loadedFamily],
   );
+  const editOutput = editOutputSize(editSizing, sourceDims, editSize, loadedFamily);
+  const processorNote =
+    !external && busy === null && (workflow === "edit" || workflow === "reference") && sourceDims
+      ? processorEditNote(status, workflow === "reference" ? { width, height } : unifiedEdit ? editSize : sourceDims)
+      : null;
+  const processorNotesSaid = useRef(new Set<string>());
+  useEffect(() => {
+    const note = `${buildKey}|${processorNote?.description}`;
+    if (!active || !processorNote || processorNotesSaid.current.has(note)) return;
+    processorNotesSaid.current.add(note);
+    toast.info(processorNote.title, { id: "images-edit-on-processor", description: processorNote.description, duration: 12_000 });
+  }, [active, buildKey, processorNote]);
   const officialPresets = useMemo(
     () => familyPresetsWithin(loadedFamily, sizeLimits),
     [loadedFamily, sizeLimits],
@@ -6060,19 +6320,48 @@ export function ImagesPage({
     );
   };
   const unifiedEditActive = workflow === "edit" && unifiedEdit;
-  const onLocalizedLayer = useCallback((dataUrl: string | null) => setLocalizedLayer(dataUrl), []);
+  const onLocalizedLayer = useCallback((layer: PaintedLayer | null) => setLocalizedLayer(layer), []);
   const onLocalizedColors = useCallback((names: string[]) => setLocalizedColors(names), []);
+
+  // A picture still being read keeps its place in the panel, also when one before it is removed.
+  const readReference = (place: number, read: () => Promise<string>) => {
+    const places = referencePlaces.current;
+    const slot = [...places].find(([, at]) => at === place)?.[0] ?? `reference ${places.size}`;
+    places.set(slot, place);
+    void arriving.pick(slot, read, (dataUrl) => {
+      const at = places.get(slot);
+      sources.keep(useImageWorkflowStore.getState().workflow);
+      flushSync(() =>
+        setReferenceImages((prev) =>
+          at !== undefined && prev[at] === "" ? prev.map((p, j) => (j === at ? dataUrl : p)) : [...prev, dataUrl],
+        ),
+      );
+    });
+  };
+  const controlOn = (read: () => Promise<string>) => void arriving.pick("control", read, setControlImage);
+  const keepReferences = (stays: (img: string, place: number) => boolean, added: string[] = []) => {
+    const kept = referenceImages.flatMap((img, j) => (stays(img, j) ? [j] : []));
+    for (const [slot, at] of referencePlaces.current) {
+      if (at >= 0 && !kept.includes(at)) arriving.drop(slot);
+      referencePlaces.current.set(slot, kept.indexOf(at));
+    }
+    setReferenceImages((prev) => [...prev.filter((_, j) => kept.includes(j)), ...added]);
+  };
+  const filledOrRead = (img: string, place: number) =>
+    img !== "" || arriving.slots.some((slot) => referencePlaces.current.get(slot) === place);
+  const removeReference = (place: number) => keepReferences((_, j) => j !== place);
 
   const renderAdditionalImages = (numberOf: (i: number) => number, hint: string) => (
     <>
       {referenceImages.map((img, i) => (
-        <Field key={i} label={`${imageWord} ${numberOf(i)}`} hint={hint}>
+        <PanelField key={i} label={`${imageWord} ${numberOf(i)}`} hint={hint}>
           <div className="space-y-1.5">
             <ImageDropzone
               value={img}
               onChange={(v) =>
                 setReferenceImages((prev) => prev.map((p, j) => (j === i ? (v ?? "") : p)))
               }
+              onRead={(read) => readReference(i, read)}
               removeLabel={`Remove ${imageWord.toLowerCase()} ${numberOf(i)}`}
               cropSubject={`${imageWord} ${numberOf(i)}`}
             />
@@ -6081,13 +6370,13 @@ export function ImagesPage({
               variant="secondary"
               size="sm"
               className="w-full"
-              onClick={() => setReferenceImages((prev) => prev.filter((_, j) => j !== i))}
+              onClick={() => removeReference(i)}
             >
               <HugeiconsIcon icon={TrashIcon} className="size-3.5" />
               Remove {imageWord.toLowerCase()} {numberOf(i)}
             </Button>
           </div>
-        </Field>
+        </PanelField>
       ))}
       {referenceImages.length > maxExtras && (
         <p className="text-xs text-destructive">
@@ -6120,7 +6409,7 @@ export function ImagesPage({
 
   const referenceDetailControl =
     referenceResolutions.length > 0 && referenceResolution != null ? (
-      <Field
+      <PanelField
         label="Reference detail"
         hint="The resolution every input image is resized to (by area) before the model reads it. Separate from the output size: higher keeps more detail from the inputs and costs more memory and time for every image. High (2048) with many images needs a large GPU."
       >
@@ -6131,7 +6420,7 @@ export function ImagesPage({
           <SelectTrigger aria-label="Reference detail">
             <SelectValue />
           </SelectTrigger>
-          <SelectContent>
+          <SelectContent className="create-menu">
             {referenceResolutions.map((r) => (
               <SelectItem key={r} value={String(r)}>
                 {REFERENCE_DETAIL_LABELS[r] ?? String(r)}
@@ -6139,93 +6428,115 @@ export function ImagesPage({
             ))}
           </SelectContent>
         </Select>
-      </Field>
+      </PanelField>
     ) : null;
 
+  const sizeFromSource =
+    workflow === "inpaint" ||
+    workflow === "extend" ||
+    workflow === "upscale" ||
+    (workflow === "edit" && !unifiedEdit);
+  const sizeHint =
+    workflow === "transform"
+      ? "The largest the result can be. The source is scaled down to fit inside this box and keeps its shape."
+      : `Sizes run from ${MIN_DIM} to ${sizeLimits.maxSide} pixels in steps of ${sizeLimits.multiple}${sizeLimits.maxPixels < sizeLimits.maxSide * sizeLimits.maxSide ? `, up to ${(sizeLimits.maxPixels / 1e6).toFixed(1)} megapixels` : ""}. Most models are trained around 1 megapixel, so much larger sizes can look worse.`;
   const sizeControls = (
     <>
-      <Field
-        label="Aspect ratio"
-        hint="Pick a ratio to lock the proportions, then set the size below. Flip swaps width and height."
-      >
-        <AspectRatioSelect
-          value={aspect}
-          onValueChange={changeAspect}
-          open={active && aspectOpen}
-          onOpenChange={(o) => setAspectOpen(active && o)}
-          portrait={portrait}
+      <RatioTiles
+        value={aspect}
+        portrait={portrait}
+        onPick={(key, turned) => {
+          const [a, b] = ASPECT_RATIOS[key];
+          const next = matchSourceSize(turned ? b : a, turned ? a : b, Math.sqrt(width * height), sizeLimits);
+          chooseSize();
+          setWidth(next.width);
+          setHeight(next.height);
+          setAspect(key);
+          setPortrait(turned);
+        }}
+      />
+      {(!hosted || hosted.size_limits) && (
+        <SizeBoxes
+          width={
+            <DimensionSelect
+              label="Width"
+              value={width}
+              active={active}
+              onChange={(v) => applyDimensions(v, height)}
+              options={dimOptions(sizeLimits)}
+              snap={(n) => snapDim(n, sizeLimits)}
+            />
+          }
+          height={
+            <DimensionSelect
+              label="Height"
+              value={height}
+              active={active}
+              onChange={(v) => applyDimensions(width, v)}
+              options={dimOptions(sizeLimits)}
+              snap={(n) => snapDim(n, sizeLimits)}
+            />
+          }
           onFlip={flipDimensions}
         />
-      </Field>
-      {(!hosted || hosted.size_limits) && <Field
-        label="Resolution"
-        hint={
-          workflow === "transform"
-            ? "Caps the output size. The source image is scaled down to fit inside this box, keeping its aspect ratio, so the result may be smaller than the values shown."
-            : workflow === "inpaint" ||
-                workflow === "extend" ||
-                workflow === "upscale" ||
-                (workflow === "edit" && !unifiedEdit)
-              ? "Not used by this workflow: the output size comes from the source image. Upload a smaller image to generate at a smaller size."
-              : `Width and height in pixels. Sizes run from ${MIN_DIM} to ${sizeLimits.maxSide} in steps of ${sizeLimits.multiple}${sizeLimits.maxPixels < sizeLimits.maxSide * sizeLimits.maxSide ? `, up to ${(sizeLimits.maxPixels / 1e6).toFixed(1)} megapixels` : ""}. Most models are trained around 1 megapixel, so much larger sizes can look worse.`
-        }
-      >
-        <div className="flex items-center gap-2">
-          <DimensionSelect
-            icon={ArrowLeftRightIcon}
-            label="Width"
-            value={width}
-            open={active && widthOpen}
-            onOpenChange={(o) => setWidthOpen(active && o)}
-            onChange={changeWidth}
-            options={dimOptions(sizeLimits)}
-            snap={(n) => snapDim(n, sizeLimits)}
-          />
-          <DimensionSelect
-            icon={ArrowUpDownIcon}
-            label="Height"
-            value={height}
-            open={active && heightOpen}
-            onOpenChange={(o) => setHeightOpen(active && o)}
-            onChange={changeHeight}
-            options={dimOptions(sizeLimits)}
-            snap={(n) => snapDim(n, sizeLimits)}
-          />
-        </div>
-      </Field>}
+      )}
       {showOfficialPresets && (
-        <Field label={presetsCopy.label} hint={presetsCopy.hint}>
-          <Select
-            value=""
-            onValueChange={(v) => {
-              const preset = officialPresets.find((p) => `${p.width}x${p.height}` === v);
-              if (!preset) return;
-              chooseSize();
-              setWidth(preset.width);
-              setHeight(preset.height);
-              const m = matchAspect(preset.width, preset.height);
-              setAspect(m.key);
-              setPortrait(m.portrait);
-            }}
-          >
-            <SelectTrigger aria-label={presetsCopy.label}>
-              <SelectValue placeholder="Choose a size" />
-            </SelectTrigger>
-            <SelectContent>
-              {officialPresets.map((p) => (
-                <SelectItem key={`${p.width}x${p.height}`} value={`${p.width}x${p.height}`}>
-                  {`${p.label} (${p.width} × ${p.height})`}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </Field>
+        <PanelSelect
+          label={presetsCopy.label}
+          hint={presetsCopy.hint}
+          value=""
+          placeholder="Choose"
+          onChange={(v) => {
+            const preset = officialPresets.find((p) => `${p.width}x${p.height}` === v);
+            if (!preset) return;
+            chooseSize();
+            setWidth(preset.width);
+            setHeight(preset.height);
+            const m = matchAspect(preset.width, preset.height);
+            setAspect(m.key);
+            setPortrait(m.portrait);
+          }}
+          options={officialPresets.map((p) => [
+            `${p.width}x${p.height}`,
+            `${p.label} (${p.width} × ${p.height})`,
+          ])}
+        />
       )}
     </>
   );
 
-  const tierNow = { width, height, steps, guidance: effectiveGuidance };
-  const tiers = qualityTiers(imageDefaultRecipe, maxSteps ?? STEPS_REQUEST_MAX);
+  const tierNow = { width, height, steps: effectiveSteps, guidance: effectiveGuidance };
+  const recommended = shownSettings?.recommended;
+  const tiers = qualityTiers(
+    recommended
+      ? { ...recommended, width: recommended.width ?? 1024, height: recommended.height ?? 1024 }
+      : imageDefaultRecipe,
+    maxSteps ?? STEPS_REQUEST_MAX,
+  );
+  const settingsChanged =
+    effectiveSteps !== imageDefaultRecipe.steps ||
+    effectiveGuidance !== imageDefaultRecipe.guidance ||
+    sizeChanged({ width, height }, imageDefaultRecipe, ownStartSize && !remote);
+  const applyModelSettings = (recipe: Recipe) => {
+    const size =
+      recipe.width && recipe.height
+        ? { width: recipe.width, height: recipe.height }
+        : { width: DEFAULT_RESOLUTION.width, height: DEFAULT_RESOLUTION.height };
+    if (recipe.source === "saved") {
+      applyRecipe({ ...recipe, ...size });
+      return;
+    }
+    const next = tierSettings(
+      { id: "recommended", label: "", steps: recipe.steps, guidance: recipe.guidance, area: size.width * size.height },
+      tierNow,
+      sizeLimits,
+    );
+    applyRecipe(next);
+  };
+  const draftCapable = !external && Boolean(status?.loaded) && isWorkflowEnabled("upscale", supported);
+  const canDraft = draftCapable && workflow === "create";
+  const drafting = draftFirst && canDraft;
+  const shownTiers = tiers.filter((tier) => tier.id !== "draft");
   const applyTier = (id: string) => {
     const tier = tiers.find((t) => t.id === id);
     if (!tier) return;
@@ -6237,16 +6548,44 @@ export function ImagesPage({
     setHeight(next.height);
   };
 
-  const computerProblem = lost
+  const computerProblem = loadsPick
+    ? `${computerLoads.load?.label} is still loading on the other computer.`
+    : lost
     ? `${lost.provider_name} cannot make images right now. Pick another model under Run on, or wait for it.`
-    : checkingPick
+    : checkingPick || (externalModelId !== null && !external && !loadKnown)
       ? "Checking the connected model…"
       : null;
   const runsHere = externalModelId === null;
-  const handleGenerate = useCallback(async (toQueue = false) => {
+  const modelShown = status?.loaded ? status.model_ref : null;
+  const handleGenerate = useCallback(async (toQueue = false, submitted?: GenerateForm) => {
+    const form = submitted ?? generateForm;
+    const {
+      workflow, prompt, negativeChoice, width, height, guidance, seed, pickedBatchSize, count, loras,
+      input, maskImage, referenceImages, strength, inpaintStrength,
+      extendPct, extendSides, upscaleFactor, upscaleStrength, editSizing,
+      upscaleModel, matchResolution, referenceResolution, pickedLocalizedMode, localizedLayer,
+      maskBlur, inpaintOnlyMasked, inpaintPadding, hires, detailerOn, detailerOptions, sdChoice,
+      controlnetId, controlImage, controlType, controlStrength, draftFirst,
+    } = form;
+    const effectiveSteps = maxSteps === null ? form.steps : Math.min(form.steps, maxSteps);
+    const batchSize = Math.min(pickedBatchSize, maxBatch);
+    const viewerEdit = explainedEdit(input?.viewerEdit, prompt, workflow);
+    const initImage = viewerEdit?.marked ?? input?.image ?? null;
+    const localizedMode = viewerEdit ? null : localizedModeFor(pickedLocalizedMode);
+    const cfg = guidanceFixed ? effectiveGuidance : guidance;
+    const negativeEngaged = negativeEngagedFor(cfg, form);
+    const controlnetEngaged = controlnetRuns(form);
+    const maxExtras = maxAdditionalImages(conditioning, workflow === "edit" && unifiedEdit ? localizedMode : null);
+    const drafting = draftFirst && draftCapable && workflow === "create";
+    const fastCfgShown = fastCfgAvailable(status, cfg, Boolean(external));
+    const loraReload = loraReloadFor(loras);
+    // Before any refusal, or they reach the next run.
+    const exact = exactCaption.current;
+    exactCaption.current = null;
+    const vary = sdCaps?.variation_seed ? varyOnce.current : null;
+    varyOnce.current = null;
     // Vary, Compare and Queue land here too: none may run here for a computer that went away.
     if (computerProblem) {
-      varyOnce.current = null;
       toast.error(computerProblem);
       return;
     }
@@ -6263,8 +6602,6 @@ export function ImagesPage({
     }
     const allowOversizedSent = allowOversizedField(allowOversized, oversizedOnce.current) === true;
     oversizedOnce.current = false;
-    const vary = sdCaps?.variation_seed ? varyOnce.current : null;
-    varyOnce.current = null;
     if (!prompt.trim()) {
       toast.error("Prompt is empty");
       return;
@@ -6332,14 +6669,26 @@ export function ImagesPage({
     let condUpscale: number | undefined;
     let condFields: ReturnType<typeof conditionedRequestFields> | undefined;
     let condInpaint: InpaintMaskRequestFields = {};
+    let editFit = editSize;
     try {
+      if (submitted && unifiedEditRun) {
+        const source = await loadImage(initImage!);
+        editFit = resolveEditSize(
+          editSizing,
+          { width: source.naturalWidth, height: source.naturalHeight },
+          matchResolution,
+          { width, height },
+          sizeLimits,
+          loadedFamily,
+        );
+      }
       if (isTransform) {
         condInit = initImage ?? undefined;
         condStrength = strength;
       } else if (isInpaint) {
         condInit = initImage ?? undefined;
-        condMask = maskImage ?? undefined;
-        condStrength = strength;
+        condMask = maskImage?.png();
+        condStrength = inpaintStrength;
         condInpaint = inpaintMaskRequestFields(
           { maskBlur, onlyMasked: inpaintOnlyMasked, padding: inpaintPadding },
           onlyMaskedSupported,
@@ -6363,14 +6712,18 @@ export function ImagesPage({
           conditioning,
           localized:
             unifiedEditRun && localizedMode && localizedLayer
-              ? { mode: localizedMode, image: localizedLayer }
+              ? { mode: localizedMode, image: localizedLayer.png() }
               : null,
         });
       } else if (isEdit) {
         condFields = { workflow: "edit", init_image: initImage ?? undefined };
       }
     } catch {
-      toast.error("Could not prepare the source image");
+      toast.error(
+        isInpaint || (unifiedEditRun && localizedMode)
+          ? "Could not prepare the painted area"
+          : "Could not prepare the source image",
+      );
       return;
     }
     let baseSeed: number;
@@ -6401,17 +6754,17 @@ export function ImagesPage({
       ? (parseVariationSeed(runChoice.variationSeed) ?? randomVariationSeed())
       : null;
 
-    const sent = unifiedEditRun ? editSize : fitSize(width, height, sizeLimits);
+    const sent = unifiedEditRun ? editFit : fitSize(width, height, sizeLimits);
     const w = sent.width;
     const h = sent.height;
     const omitSize = unifiedEditRun && editSizing === "source" && matchSizeOmitted(loadedFamily);
-    if (!unifiedEditRun || editSizing === "custom") {
+    if (!submitted && (!unifiedEditRun || editSizing === "custom")) {
       if (w !== width) setWidth(w);
       if (h !== height) setHeight(h);
     }
 
     const runs = Number.isFinite(count) && count >= 1 ? Math.floor(count) : 1;
-    if (runs !== count) setCount(runs);
+    if (!submitted && runs !== count) setCount(runs);
     const compare = compareOnce.current;
     const runTotal = compare ? compare.cellCount : runs;
 
@@ -6421,27 +6774,38 @@ export function ImagesPage({
       return;
     }
 
+    const draft =
+      drafting && !compare && !vary
+        ? draftSettings({ width: w, height: h, steps: effectiveSteps, guidance: cfg }, sizeLimits)
+        : null;
+
     const requestFor = (i: number): DiffusionGenerateRequest => {
       const runBaseSeed = varying ? baseSeed : baseSeed + i * batchSize;
       return compareRequest(compare, i, baseSeed, {
         prompt: prompt.trim(),
-        negative_prompt: negativeEngaged ? negativePrompt.trim() || undefined : undefined,
-        width: omitSize ? undefined : w,
-        height: omitSize ? undefined : h,
-        steps,
-        guidance: effectiveGuidance,
+        negative_prompt: negativeEngaged ? requestedNegative(negativeChoice) : undefined,
+        width: omitSize ? undefined : (draft?.width ?? w),
+        height: omitSize ? undefined : (draft?.height ?? h),
+        steps: draft?.steps ?? effectiveSteps,
+        draft: draft ? { width: w, height: h, steps: effectiveSteps } : undefined,
+        guidance: cfg,
         seed: runBaseSeed,
         seed_is_random: seedPicked || compare ? undefined : true,
         batch_size: batchSize,
-        source_image_id: usesInit ? (initSourceId ?? undefined) : undefined,
-        snapback: isEdit && snapback ? true : undefined,
+        source_image_id: usesInit ? (input?.galleryId ?? undefined) : undefined,
+        ...(viewerEdit && {
+          init_has_marks: true,
+          source_image: input?.galleryId ? undefined : input?.image,
+          saved_prompt: prompt.trim() === viewerEdit.instruction.trim() ? viewerEdit.title : undefined,
+        }),
+        snapback: isEdit ? snapbackRequest(snapback, snapbackDefault, modelSnapback) : undefined,
         init_image: condInit,
         mask_image: condMask,
         strength: condStrength,
         ...condInpaint,
         upscale: condUpscale,
         upscale_model: isUpscale ? upscaleModelRequest(upscaleModel, upscaleModels) : undefined,
-        hires: hiresRequest(hires, hiresCapability, workflow),
+        hires: draft ? undefined : hiresRequest(hires, hiresCapability, workflow),
         allow_oversized: allowOversizedSent ? true : undefined,
         live_preview: livePreview,
         ...samplerRequestFields(samplerOptions, samplerChoice),
@@ -6455,8 +6819,10 @@ export function ImagesPage({
         ),
         ...shiftRequestFields(shiftControl, shiftValue),
         ...fastCfgRequestFields(fastCfgShown, fastCfgOn, fastCfgEnd),
-        ...enhancePromptRequestField(upsamplerCapability, enhanceOn),
+        ...enhancePromptRequestField(upsamplerCapability, enhanceOn && exact === null),
+        ...(exact !== null && exact !== prompt.trim() ? { prompt: exact, saved_prompt: prompt.trim() } : {}),
         ...condFields,
+        extend_canvas: isExtend ? { percent: extendPct, ...extendSides } : undefined,
         ...detailerRequestField(detailerOn, detailerReady, detailerOptions),
         // Gated on loraCapable: a restore can leave adapters in state.
         loras: (() => {
@@ -6468,7 +6834,7 @@ export function ImagesPage({
           return active;
         })(),
         controlnet:
-          controlnetCapable && controlnetId && controlImage && workflow === "create"
+          controlnetCapable && controlnetOffered(controlnetId) && controlImage && workflow === "create"
             ? {
                 id: controlnetId,
                 image: controlImage,
@@ -6485,11 +6851,13 @@ export function ImagesPage({
     };
 
     saveLastPrompt(`images:${workflow}`, prompt);
+    usedPrompts.current = { ...usedPrompts.current, [workflow]: prompt };
     if (toQueue && !compare && !external) {
       try {
-        for (let i = 0; i < runs; i++) queuedHere.current.add((await enqueueDiffusionImage(requestFor(i))).id);
+        for (let i = 0; i < runs; i++) queuedHere.current.add((await enqueueDiffusionImage(requestFor(i), modelShown)).id);
       } catch (err) {
         toast.error(err instanceof Error ? err.message : "Could not queue the generation");
+        void refreshStatus();
       }
       return;
     }
@@ -6500,6 +6868,7 @@ export function ImagesPage({
     startedAt.current = performance.now();
     setBusy("generating");
     setGenDone(0);
+    setGenTotal(runTotal);
     setGenStep(null);
     cancelRequested.current = false;
     setStopping(false);
@@ -6509,7 +6878,7 @@ export function ImagesPage({
     cancelAbort.current = null;
     runToken.current += 1;
     let pollInFlight = false;
-    const watchFinished = createFinishedImageWatch(refreshLoadedGallery);
+    const watchFinished = createFinishedImageWatch(showFinished);
     const pollGenerateOnce = async () => {
       if (pollInFlight) return;
       pollInFlight = true;
@@ -6543,9 +6912,13 @@ export function ImagesPage({
     // Not crypto.randomUUID: a LAN Studio over plain http is not a secure context.
     const sequenceId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
     connectionRun.current = external ? { sequence: sequenceId } : null;
+    ownRun.current = external ? null : sequenceId;
     if (external) storeConnectionRun(sequenceId);
     const endSequence = !external && runTotal > 1 ? endSequenceWithPage(sequenceId) : null;
     let runsLeft = runTotal;
+    const showOnWall = () => {
+      if (runsLeft > 0) void useLibraryStore.getState().refresh();
+    };
     try {
       for (let i = 0; i < runTotal; i++) {
         // Backend cancel reaches only the denoise in flight, so stop issuing runs here.
@@ -6569,7 +6942,7 @@ export function ImagesPage({
         const pending = createGalleryIdleRefresh<GalleryImage>(refreshLoadedGallery);
         pendingGallery.current = pending;
         try {
-          const sent = generateDiffusionImage(requestFor(i), { id: sequenceId, more: i < runTotal - 1 });
+          const sent = generateDiffusionImage(requestFor(i), { id: sequenceId, more: i < runTotal - 1 }, external ? null : modelShown);
           const order = external
             ? followOrder(sent, (reason) =>
                 // Same id: it replaces the notice that promised the image.
@@ -6585,6 +6958,7 @@ export function ImagesPage({
           await settleLostGeneration(() => isMounted.current, probeBaseline, pending.sawActive);
           if (!isMounted.current) break;
           await loadGallery();
+          showOnWall();
           const gained = recoveredGalleryItems(probeBaseline, [...galleryCache.images, ...pending.archived()]);
           compare?.onImages(i, gained);
           gained.forEach((image) => knownIds.add(image.id));
@@ -6605,8 +6979,14 @@ export function ImagesPage({
         stripEpoch.current += 1;
         const visibleImages = pending.remaining(res.images);
         setImages((prev) => mergeGenerated(prev, visibleImages));
+        showOnWall();
         res.images.forEach((image) => knownIds.add(image.id));
-        if (visibleImages[0] && !pickedDuringRunRef.current) setSelectedId(visibleImages[0].id);
+        if (visibleImages[0] && !pickedDuringRunRef.current) {
+          setSelectedId(visibleImages[0].id);
+          setUploadOnStage(false);
+          uploadAside.current = false;
+          sources.finished(visibleImages[0].id, recipeWorkflowTab(visibleImages[0].workflow), useImageWorkflowStore.getState().workflow);
+        }
         const runSeed = lastSeedOf(res.images);
         const runAt = Math.max(0, ...res.images.map((image) => image.created_at));
         // A late reply never replaces the seed of a queued run that finished after it.
@@ -6614,9 +6994,17 @@ export function ImagesPage({
           sessionSeedAt.current = runAt;
           setSessionSeed(runSeed);
         }
-        if (enhanceOn && upsamplerCapability.supported) {
-          const notice = enhancementNotice(res.images[0]?.prompt_enhancement);
-          if (notice) toast.info(notice.title, { id: "prompt-enhancement-notice", description: notice.description });
+        if (enhanceOn && exact === null && upsamplerCapability.supported) {
+          const outcome = res.images[0]?.prompt_enhancement;
+          setUnenhancedRuns((n) => (outcome === "unavailable" ? n + 1 : 0));
+          const tell = (notice: ReturnType<typeof enhancementNotice>) => {
+            if (notice) toast.info(notice.title, { id: "prompt-enhancement-notice", description: notice.description });
+          };
+          if (outcome === "unavailable") {
+            void getPromptUpsamplerStatus(undefined, status?.family)
+              .then((upsampler) => tell(enhancementNotice(outcome, upsampler)))
+              .catch(() => {});
+          } else tell(enhancementNotice(outcome));
         }
         if (res.images.some((image) => image.snapback === false)) {
           toast.info("Unchanged areas were not restored", {
@@ -6658,7 +7046,7 @@ export function ImagesPage({
           duration: 20_000,
         });
       } else if (report && err instanceof LoraReloadRefusalError && !compare && !vary) {
-        setLoraRefusal(msg);
+        setLoraRefusal({ message: msg, form });
       } else if (report && err instanceof LoraReloadRefusalError) {
         toast.error(LORA_RELOAD_TITLE, {
           description: msg,
@@ -6673,7 +7061,7 @@ export function ImagesPage({
             label: GENERATE_ANYWAY_LABEL,
             onClick: () => {
               varyOnce.current = vary;
-              setOversizedRetryQueued(true);
+              setOversizedRetryQueued(form);
             },
           },
         });
@@ -6681,6 +7069,7 @@ export function ImagesPage({
         modelErrorToast(msg, { action: generationFailureLogsAction(msg) });
     } finally {
       endSequence?.(runsLeft === 0);
+      if (ownRun.current === sequenceId) ownRun.current = null;
       forgetConnectionRun(sequenceId);
       if (genPollTimer.current) clearInterval(genPollTimer.current);
       genPollTimer.current = null;
@@ -6696,7 +7085,7 @@ export function ImagesPage({
       setGenStep(null);
       setStopping(false);
     }
-  }, [setGenStep, computerProblem, external, cloud, hosted, connectionChoices, initSourceId, snapback, loraReload, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, prompt, negativePrompt, negativeEngaged, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, sdChoice, shiftControl, shiftValue, fastCfgShown, fastCfgOn, fastCfgEnd, width, height, steps, effectiveGuidance, seed, batchSize, count, workflow, initImage, maskImage, strength, maskBlur, inpaintOnlyMasked, inpaintPadding, onlyMaskedSupported, extendPct, extendSides, upscaleFactor, upscaleStrength, upscaleModel, upscaleModels, hires, hiresCapability, referenceImages, loras, loraCapable, controlnetCapable, controlnetEngaged, controlnetId, controlImage, controlType, controlStrength, ensureSrc, loadGallery, refreshLoadedGallery, refreshStatus, unifiedEdit, multiImageEdit, localizedMode, localizedLayer, maxExtras, referenceResolution, conditioning, editSize, editSizing, sizeLimits, detailerOn, detailerReady, detailerOptions, loadedFamily]);
+  }, [sources, setGenStep, computerProblem, modelShown, external, cloud, hosted, connectionChoices, snapback, snapbackDefault, modelSnapback, loraReloadFor, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, shiftControl, shiftValue, fastCfgOn, fastCfgEnd, effectiveGuidance, onlyMaskedSupported, upscaleModels, hiresCapability, loraCapable, controlnetCapable, controlnetOffered, ensureSrc, loadGallery, refreshLoadedGallery, refreshStatus, unifiedEdit, multiImageEdit, conditioning, editSize, sizeLimits, detailerReady, loadedFamily, generateForm, guidanceFixed, negativeEngagedFor, draftCapable, status, controlnetRuns, localizedModeFor, maxBatch, maxSteps]);
 
   // Latch before the POST, so a multi-run stops even if it loses the race.
   const handleCancelGenerate = useCallback(async () => {
@@ -6715,7 +7104,7 @@ export function ImagesPage({
         ? { cancelled: (await cancelDiffusionQueueJob(followed)).status !== "done", ordered: 0 }
         : connectionRun.current
           ? await cancelConnectionImageGeneration(abort.signal, connectionRun.current.sequence)
-          : { ...(await cancelDiffusionGeneration(abort.signal)), ordered: 0 };
+          : { ...(await cancelDiffusionGeneration(abort.signal, ownRun.current)), ordered: 0 };
       if (runToken.current !== token) return;
       cancelAcked.current = Boolean(cancelled);
       if (!cancelled) setStopping(false);
@@ -6736,14 +7125,14 @@ export function ImagesPage({
     }
   }, [watchArriving]);
 
-  const handleQueue = useCallback(async () => {
+  const handleQueue = useCallback(async (submitted?: GenerateForm) => {
     if (isSecondClick(startedAt.current, performance.now())) return;
     if (!imagePresets.hydrated) return;
     if (tryLoras) {
       offerLoraReload(loraReloadReason(status, loras) ?? "");
       return;
     }
-    await handleGenerate(true);
+    await handleGenerate(true, submitted);
     await imageQueue.refresh();
   }, [handleGenerate, imagePresets.hydrated, imageQueue.refresh, tryLoras, offerLoraReload, status, loras]);
   const queueAction = useCallback(
@@ -6774,6 +7163,7 @@ export function ImagesPage({
       if (busy !== null || !imagePresets.hydrated) return;
       compareOnce.current = run;
       setCompareRun(run);
+      startRun("image");
       try {
         await handleGenerate();
       } finally {
@@ -6781,11 +7171,15 @@ export function ImagesPage({
         setCompareRun(null);
       }
     },
-    [busy, handleGenerate, imagePresets.hydrated],
+    [busy, handleGenerate, imagePresets.hydrated, startRun],
   );
   const compareAvailable = runsHere && Boolean(status?.loaded) && workflow === "create";
   const canQueue = runsHere && Boolean(status?.loaded);
-  const generateButton = generateGate({
+  const noModel = status !== null && !status.loaded && !external && !rememberedModel && busy === null;
+  const upscaled = workflow === "upscale" && sourceDims ? upscaledSize(sourceDims, upscaleFactor) : null;
+  const needsPaint = workflow === "inpaint" && Boolean(initImage) && !maskImage;
+  const toolProblem = missingToolNotice(workflow, supported);
+  const gateInput = {
     busy,
     presetsHydrated: imagePresets.hydrated,
     loaded: Boolean(status?.loaded),
@@ -6797,7 +7191,23 @@ export function ImagesPage({
     queueWaiting,
     canQueue,
     computerProblem,
-  });
+    toolProblem,
+    missing:
+      workflow !== "create" && !initImage
+        ? // The prompt bar shows where it goes.
+          ""
+        : needsPaint
+          ? // The empty prompt bar says so, and the arrow does once there is text.
+            ""
+        : workflow === "upscale" && sourceDims && !upscaled
+          ? "This picture is already as large as it can get."
+          : prompt.trim()
+            ? null
+            : "",
+  };
+  const generateButton = generateGate(gateInput);
+  const pressGate = generateGate({ ...gateInput, missing: prompt.trim() ? null : "" });
+  const canPress = pictureComing && pressed === null && !pressGate.disabled && pressGate.action !== "reload";
   const estimate = useMemo(() => {
     if (detailerOn || controlnetEngaged || workflow === "upscale" || workflow === "extend") return null;
     if (hiresRequest(hires, hiresCapability, workflow) !== undefined) return null;
@@ -6813,11 +7223,13 @@ export function ImagesPage({
         ? image.model_kind === "connection" && image.model === external.modelId
         : image.model_kind !== "connection" && recipeModelToReload(image, status, ggufQuantLabel) === null,
     );
+    const full = { ...size, steps: effectiveSteps, guidance: 0 };
+    const run = drafting ? draftSettings(full, sizeLimits) : full;
     return estimateSeconds(
       {
-        width: size.width,
-        height: size.height,
-        steps: maxSteps !== null ? Math.min(steps, maxSteps) : steps,
+        width: run.width,
+        height: run.height,
+        steps: run.steps,
         batch: batchSize,
         runs: count,
         workflow: WORKFLOW_TABS.find((tab) => tab.id === workflow)?.requires ?? "txt2img",
@@ -6825,12 +7237,13 @@ export function ImagesPage({
       history,
       cloud,
     );
-  }, [cloud, batchSize, controlnetEngaged, count, detailerOn, editSize, external, height, hires, hiresCapability, images, maxSteps, sourceDims, status, steps, unifiedEdit, width, workflow]);
+  }, [cloud, batchSize, controlnetEngaged, count, detailerOn, drafting, editSize, external, height, hires, hiresCapability, images, effectiveSteps, sizeLimits, sourceDims, status, unifiedEdit, width, workflow]);
   const compareSdControls = sdCaps;
   const compareContext = useMemo<CompareContext>(
     () => ({
       prompt,
-      negativePrompt,
+      negativePrompt: shownNegative(negativeChoice, toolNegative),
+      negativeCleared: toolNegative !== "" && negativeChoice === "",
       negativeCapable,
       negativeMinGuidance,
       guidanceFixed,
@@ -6854,17 +7267,18 @@ export function ImagesPage({
     }),
     // samplerChoice is rebuilt every render; only its two fields matter.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [prompt, negativePrompt, negativeCapable, negativeMinGuidance, guidanceFixed, effectiveGuidance, samplerOptions, samplerChoice.sampler, samplerChoice.scheduleType, shiftControl, cfgIntervalSupported, loraCapable, loras, availableLoras, compareSdControls, controlnetEngaged, hires, hiresCapability, workflow, detailerOn, detailerReady, detailerOptions],
+    [prompt, negativeChoice, toolNegative, negativeCapable, negativeMinGuidance, guidanceFixed, effectiveGuidance, samplerOptions, samplerChoice.sampler, samplerChoice.scheduleType, shiftControl, cfgIntervalSupported, loraCapable, loras, availableLoras, compareSdControls, controlnetEngaged, hires, hiresCapability, workflow, detailerOn, detailerReady, detailerOptions],
   );
 
-  const handleGenerateWithRecall = useCallback(async () => {
+  const handleGenerateWithRecall = useCallback(async (submitted?: GenerateForm) => {
     if (busy !== null || !imagePresets.hydrated) return;
     if (external) {
-      await handleGenerate();
+      await handleGenerate(false, submitted);
       return;
     }
-    if (status?.loaded && loraReload) {
-      reloadWithLoras(true);
+    // The reload applies the current LoRAs: only a picture made with them can follow it.
+    if (status?.loaded && (!submitted || submitted.loras === loras) && loraReload) {
+      reloadWithLoras(true, submitted);
       return;
     }
     if (status?.loaded) {
@@ -6890,10 +7304,10 @@ export function ImagesPage({
         rememberImageModel(model);
         setRememberedModel(model);
       }
-      await handleGenerate();
+      await handleGenerate(false, submitted);
       return;
     }
-    if (!rememberedModel || !prompt.trim()) {
+    if (!rememberedModel || !(submitted ?? generateForm).prompt.trim()) {
       toast.info(
         rememberedModel
           ? "Enter a prompt first."
@@ -6904,15 +7318,15 @@ export function ImagesPage({
     pendingRecalledGeneration.current = {
       model: rememberedModel,
       load: loadSeq.current + 1,
-      workflow,
+      form: { atPress: submitted ?? generateForm, meanwhile: generateForm },
       allowOversized: oversizedOnce.current,
     };
     const recalled = recalledComponentFiles(rememberedModel);
     const started = await handleLoad(
       rememberedModel.repoId,
-      { kind: rememberedModel.kind, filename: rememberedModel.filename },
+      { kind: rememberedModel.kind, filename: rememberedModel.filename, displayRepoId: rememberedModel.displayRepoId },
       {
-        ...currentLoadAdvanced(rememberedModel.repoId, false, true),
+        ...currentLoadAdvanced(rememberedModel.repoId, false, true, rememberedModel),
         family_override: rememberedModel.familyOverride,
         text_encoder_file: recalled.textEncoderFiles,
         vae_file: recalled.vaeFile,
@@ -6925,46 +7339,56 @@ export function ImagesPage({
     busy,
     currentLoadAdvanced,
     external,
+    generateForm,
     handleGenerate,
     handleLoad,
     imagePresets.hydrated,
     loraReload,
-    prompt,
+    loras,
     reloadWithLoras,
     rememberedModel,
     status,
-    workflow,
   ]);
   useEffect(() => {
-    if (!shouldRunQueuedOversizedRetry({ queued: oversizedRetryQueued, busy })) return;
-    setOversizedRetryQueued(false);
+    if (!shouldRunQueuedOversizedRetry({ queued: oversizedRetryQueued !== null, busy })) return;
+    setOversizedRetryQueued(null);
     oversizedOnce.current = true;
-    void handleGenerateWithRecall().finally(() => {
+    void handleGenerateWithRecall(oversizedRetryQueued ?? undefined).finally(() => {
       oversizedOnce.current = false;
     });
   }, [oversizedRetryQueued, busy, handleGenerateWithRecall]);
   useEffect(() => {
     if (loraRefusal === null || busy !== null) return;
     setLoraRefusal(null);
-    if (tryLoras) reloadWithLoras(true);
-    else offerLoraReload(loraRefusal);
-  }, [loraRefusal, busy, tryLoras, reloadWithLoras, offerLoraReload]);
+    if (tryLoras) reloadWithLoras(true, loraRefusal.form.loras === loras ? loraRefusal.form : undefined);
+    else offerLoraReload(loraRefusal.message);
+  }, [loraRefusal, busy, tryLoras, loras, reloadWithLoras, offerLoraReload]);
 
-  const canVary =
-    runsHere && Boolean(status?.loaded && sdCaps?.variation_seed) && workflow === "create" && selected !== null &&
-    canVaryImage(selected, status?.display_repo_id ?? status?.repo_id ?? null);
-  const varyBlocked = canVary && selected ? varyBlockedReason(selected, loraCapable, sdCaps, status ?? {}) : null;
+  const offersVary = runsHere && Boolean(status?.loaded && sdCaps?.variation_seed);
+  // Vary runs the image's own recipe, not the form: restore it, then generate once the form has rendered.
   const [varyQueued, setVaryQueued] = useState(false);
-  const handleVary = useCallback(() => {
-    if (busy !== null || !selected || !sdCaps?.variation_seed || varyBlocked) return;
-    varyOnce.current = {
-      seed: selected.seed,
-      variationSeed: randomVariationSeed(),
-      strength: sdCaps.vary_strength ?? FALLBACK_VARY_STRENGTH,
-    };
-    restoreSettings(selected, true, "vary");
-    setVaryQueued(true);
-  }, [busy, restoreSettings, sdCaps, selected, varyBlocked]);
+  const handleVary = useCallback(
+    (image: GalleryImage) => {
+      if (busy !== null || !sdCaps?.variation_seed) return;
+      const blocked = canVaryImage(image, status?.display_repo_id ?? status?.repo_id ?? null)
+        ? varyBlockedReason(image, loraCapable, sdCaps, status ?? {})
+        : "Only an image this model made from a prompt can be varied.";
+      if (blocked) {
+        toast.info(blocked);
+        return;
+      }
+      varyOnce.current = {
+        seed: image.seed,
+        variationSeed: randomVariationSeed(),
+        strength: sdCaps.vary_strength ?? FALLBACK_VARY_STRENGTH,
+      };
+      restoreSettings(image, true, "vary");
+      setViewing(null);
+      startRun("image");
+      setVaryQueued(true);
+    },
+    [busy, loraCapable, restoreSettings, sdCaps, setViewing, startRun, status],
+  );
   useEffect(() => {
     if (!varyQueued || busy !== null) return;
     setVaryQueued(false);
@@ -6974,21 +7398,21 @@ export function ImagesPage({
   useEffect(() => {
     const pending = pendingRecalledGeneration.current;
     if (!pending) return;
-    if (!active || (pending.load !== "next" && pending.load !== loadSeq.current)) {
+    if (pending.load !== "next" && pending.load !== loadSeq.current) {
       pendingRecalledGeneration.current = null;
       return;
     }
-    if (pending.load === "next") return;
-    if (busy !== null || !status?.loaded) return;
+    if (pending.load === "next" || busy !== null || !status?.loaded) {
+      pending.form.meanwhile = generateForm;
+      return;
+    }
     pendingRecalledGeneration.current = null;
-    const tab = WORKFLOW_TABS.find(
-      (candidate) => candidate.id === pending.workflow,
-    );
-    if (
-      pending.workflow !== workflow ||
-      !tab ||
-      !(status.workflows ?? []).includes(tab.requires ?? "txt2img")
-    ) {
+    if (externalModelId !== null) return;
+    const asked = submittedForm(pending.form, generateForm);
+    const offered = offeredWorkflows(null, status.workflows ?? []) ?? [];
+    const tool = asked.input ? toolForPicture(asked.workflow, offered) : offered.find((id) => id === asked.workflow);
+    const submitted = tool && { ...asked, workflow: tool };
+    if (!submitted) {
       toast.info(
         "Choose a workflow supported by the loaded model before generating.",
       );
@@ -6996,10 +7420,10 @@ export function ImagesPage({
     }
     if (!matchesRememberedModel(pending.model, status)) return;
     oversizedOnce.current = pending.allowOversized === true;
-    void handleGenerate().finally(() => {
+    void handleGenerate(false, submitted).finally(() => {
       oversizedOnce.current = false;
     });
-  }, [active, busy, handleGenerate, status, workflow]);
+  }, [busy, externalModelId, generateForm, handleGenerate, status]);
 
   useEffect(() => {
     setSupported(
@@ -7012,66 +7436,50 @@ export function ImagesPage({
 
   useEffect(() => {
     if (supported === null || pageMode !== "create") return;
-    if (!supported.includes(workflow) && supported[0]) {
-      setWorkflow(supported[0]);
+    if (supported.includes(workflow)) return;
+    // A deploy opened Create: the tools of the model it replaces, in use or just gone, do not count.
+    const replaced = (pickInFlight && pendingDeploy.current) || supported !== useImageWorkflowStore.getState().supported;
+    if (workflow === "create" && replaced) return;
+    const tool = toolForModel(workflow, supported, { hasPicture: Boolean(initImage), autoPicked });
+    if (!tool) return;
+    if (initImage && toolForPicture(workflow, supported)) {
+      sources.move(tool);
+      setPrompts((now) => (now[workflow].trim() ? { ...now, [workflow]: "", [tool]: now[workflow] } : now));
     }
-  }, [supported, workflow, setWorkflow, pageMode]);
+    autoPickWorkflow(tool);
+  }, [supported, workflow, autoPicked, autoPickWorkflow, pageMode, initImage, sources, pickInFlight]);
 
   const activeWorkflowTab =
     WORKFLOW_TABS.find((t) => t.id === workflow) ?? WORKFLOW_TABS[0];
 
-  const advancedControls = (
+  const loadControls = (
     <>
-      <AdvancedSelect {...familySelect} badge={<ResolvedBadge status={status} controlKey="family_override" />} />
-      <AdvancedSelect
-        label="On model selection"
-        hint="Choose Download only to prepare the selected model and its required assets without loading it. Applies to the next model you select; progress and cancellation appear in Downloads."
-        value={modelSelectionAction}
-        onValueChange={(v) => setModelSelectionAction(v as typeof modelSelectionAction)}
-        options={[
-          ["load", "Download and load"],
-          ["download", "Download only"],
-        ]}
-      />
-      {!external && engineSelectVisible(status) && (
-        <AdvancedSelect
-          label="Engine"
-          hint={
-            status?.gguf_diffusers_allowed === false
-              ? ENGINE_HINT_CPU_ONLY
-              : status?.engine_forced
-                ? `${ENGINE_HINT} The server pins UNSLOTH_DIFFUSION_ENGINE=${status.engine_forced}, which wins over this choice.`
-                : ENGINE_HINT
-          }
-          badge={<ResolvedBadge status={status} controlKey="engine" />}
-          value={hostEngineChoice(engineChoice, status) ?? "auto"}
-          onValueChange={(v) => setEngineChoice(v as EngineChoice)}
-          options={engineOptionsFor(status)}
-        />
-      )}
-      <AdvancedSelect
+      <PanelSelect
         label="Speed"
         hint="Auto picks per model: GGUF compiles at load; a dense model keeps the first two images exact and eager, then compiles from the 3rd (~2x from there). eager = fused kernels, no compile. default/max add torch.compile (max also TF32 + fused QKV, plus the step cache on 20+ step models)."
         badge={<ResolvedBadge status={status} controlKey="speed_mode" />}
         value={speedMode}
-        onValueChange={(v) => setSpeedMode(v as typeof speedMode)}
-        options={[
-          ["auto", "Auto"],
-          ["off", "Off (bit-exact)"],
-          ["eager", "Eager"],
-          ["default", "Default (compile)"],
-          ["max", "Max"],
-        ]}
+        onChange={(v) => setSpeedMode(v as typeof speedMode)}
+        options={withPrecisionDenials(
+          [
+            ["auto", "Auto"],
+            ["off", "Off (bit-exact)"],
+            ["eager", "Eager"],
+            ["default", "Default (compile)"],
+            ["max", "Max"],
+          ],
+          unusedSettings?.speed_mode,
+        )}
       />
       {!status?.loaded
       || (sendsTransformerQuant(status.model_kind, status.repo_id ?? "")
           && !isNativeEngineStatus(status)) ? (
-        <AdvancedSelect
+        <PanelSelect
           label="Precision"
-          hint="How the model computes. Auto picks per model and GPU: usually INT8 (or FP8 where the card has it), quantising the transformer onto low-precision tensor cores, but it keeps BF16 for models where quantising was measured as no faster or visibly different, so Auto is not always the fastest choice. The loaded build reports what Auto picked. A GGUF pick reaches it by loading the FULL base model instead of the GGUF, and falls back to the GGUF as-is when the device, VRAM or disk can't take it; an official pipeline is already dense and is quantised in place, falling back to plain BF16. Off runs the checkpoint as-is."
+          hint="How the model computes. Auto picks per model and GPU: usually Fast FP8 (INT8, or FP8 where the card has it), quantising the transformer onto low-precision tensor cores, but it keeps BF16 for models where quantising was measured as no faster or visibly different, so Auto is not always the fastest choice. The loaded build reports what Auto picked. A GGUF pick reaches it by loading the FULL base model instead of the GGUF: Auto does that only with files that are already here and otherwise runs the GGUF as-is. An official pipeline is already dense and is quantised in place, or stays in plain BF16 on Auto. A precision you choose yourself is not swapped for another one: when the device or VRAM can't take it, Studio says so before the download, and Auto or Off runs the model. Off runs the checkpoint as-is."
           badge={<ResolvedBadge status={status} controlKey="transformer_quant" />}
           value={transformerQuant}
-          onValueChange={(v) => setTransformerQuant(v as typeof transformerQuant)}
+          onChange={(v) => setTransformerQuant(v as typeof transformerQuant)}
           options={[
             ["auto", "Auto (per model and GPU)"],
             ["none", "Off (run the checkpoint as-is)"],
@@ -7080,7 +7488,7 @@ export function ImagesPage({
                   withNvfp4Option(
                     [
                       ["fp8", "FP8"],
-                      ["int8", "INT8"],
+                      ["int8", INT8_OPTION],
                       ["nvfp4", "NVFP4 (Blackwell)"],
                       ["mxfp8", "MXFP8 (Blackwell)"],
                     ] as SelectOption[],
@@ -7092,80 +7500,16 @@ export function ImagesPage({
           ]}
         />
       ) : (
-        <div className="flex items-center justify-between gap-2">
-          <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
-            Precision
-          </span>
-          <span className="text-xs text-muted-foreground/60">
-            Runs this checkpoint's own precision
-          </span>
-        </div>
+        <PanelRow label="Precision">
+          <span className="text-right text-ui-12 text-muted-foreground">The checkpoint&apos;s own</span>
+        </PanelRow>
       )}
-      <AdvancedSelect
-        label="Text encoder precision"
-        hint={`Shrinks the text encoder to save memory, at some cost to image quality. Default selects an encoder based on the model and available hardware. This may require additional files. Choose Dense (bf16) to use the original encoder. FP8 (storage) supports CPU offload. FP8 (compute) needs an RTX 40 series or newer.${nvfp4Diffusion ? " NVFP4 is the smallest." : ""} The loaded build below reports what was applied.`}
-        badge={<ResolvedBadge status={status} controlKey="text_encoder_quant" />}
-        value={textEncoderQuant}
-        onValueChange={(v) => setTextEncoderQuant(v as typeof textEncoderQuant)}
-        options={withNvfp4Option(
-          [
-            ["auto", "Default"],
-            // Omitting the field doesn't mean dense: a family default can pick a scheme.
-            ["none", "Dense (bf16)"],
-            ["fp8", "FP8 (storage)"],
-            ["fp8_dynamic", "FP8 (compute)"],
-            ["int8", "INT8"],
-            ["nvfp4", "NVFP4"],
-          ] as SelectOption[],
-          nvfp4Diffusion,
-        )}
-      />
-      <AdvancedTextField
-        label="Text encoder file(s)"
-        hint={COMPONENT_FILES_HINT}
-        multiline
-        placeholder="../text_encoders/clip_l.safetensors"
-        value={textEncoderFiles}
-        onValueChange={setTextEncoderFiles}
-      />
-      <AdvancedTextField
-        label="VAE file"
-        hint={COMPONENT_FILES_HINT}
-        placeholder="../vae/ae.safetensors"
-        value={vaeFile}
-        onValueChange={setVaeFile}
-      />
-      <AdvancedSelect
-        label="Attention"
-        hint={ATTENTION_SELECT_HINT}
-        badge={<ResolvedBadge status={status} controlKey="attention_backend" />}
-        value={attentionBackend}
-        onValueChange={(v) => setAttentionBackend(v as typeof attentionBackend)}
-        options={[
-          ["auto", "Auto"],
-          ["native", "Native SDPA"],
-          ["cudnn", "cuDNN"],
-          ["flash3", "FlashAttention 3"],
-          ["sage", "SageAttention (INT8)"],
-        ]}
-      />
-      <AdvancedSelect
-        label={INT8_ATTENTION_LABEL}
-        hint={INT8_ATTENTION_HINT}
-        badge={<ResolvedBadge status={status} controlKey="int8_attention" />}
-        value={int8Attention}
-        onValueChange={(v) => setInt8Attention(v as Int8AttentionChoice)}
-        options={INT8_ATTENTION_OPTIONS}
-      />
-      {!external && imageGpuDevices.length > 0 && (
-        <VramBudgetControl image modelLoading={busy === "loading"} />
-      )}
-      <AdvancedSelect
+      <PanelSelect
         label="Memory"
         hint="auto measures free VRAM. fast keeps everything resident. balanced streams the transformer. low_vram also streams the text encoders and tiles the VAE decode (lowest VRAM, slowest)."
         badge={<ResolvedBadge status={status} controlKey="memory_mode" />}
         value={memoryMode}
-        onValueChange={(v) => setMemoryMode(v as typeof memoryMode)}
+        onChange={(v) => setMemoryMode(v as typeof memoryMode)}
         options={[
           ["auto", "Auto"],
           ["fast", "Fast (resident)"],
@@ -7173,12 +7517,85 @@ export function ImagesPage({
           ["low_vram", "Low VRAM"],
         ]}
       />
+      <PanelSelect
+        label="Text encoder precision"
+        hint={`Shrinks the text encoder to save memory, at some cost to image quality. Default selects an encoder based on the model and available hardware. This may require additional files. Choose Dense (bf16) to use the original encoder.${encoderChoiceHints(encoderDenials, nvfp4Diffusion)} The loaded build below reports what was applied.`}
+        badge={<ResolvedBadge status={status} controlKey="text_encoder_quant" />}
+        value={textEncoderQuant}
+        onChange={(v) => setTextEncoderQuant(v as typeof textEncoderQuant)}
+        options={withPrecisionDenials(
+          withNvfp4Option(
+            [
+              ["auto", "Default"],
+              // Omitting the field doesn't mean dense: a family default can pick a scheme.
+              ["none", "Dense (bf16)"],
+              ["fp8", "FP8 (storage)"],
+              ["fp8_dynamic", "FP8 (compute)"],
+              ["int8", "INT8"],
+              ["nvfp4", "NVFP4"],
+            ] as SelectOption[],
+            nvfp4Diffusion,
+          ),
+          encoderDenials,
+        )}
+      />
+      <PanelSelect
+        label="Attention"
+        hint={ATTENTION_SELECT_HINT}
+        badge={<ResolvedBadge status={status} controlKey="attention_backend" />}
+        value={attentionBackend}
+        onChange={(v) => setAttentionBackend(v as typeof attentionBackend)}
+        options={withPrecisionDenials(
+          [
+            ["auto", "Auto"],
+            ["native", "Native SDPA"],
+            ["cudnn", "cuDNN"],
+            ["flash3", "FlashAttention 3"],
+            ["sage", "SageAttention (INT8)"],
+          ],
+          unusedSettings?.attention_backend,
+        )}
+      />
+      <PanelSelect
+        label={INT8_ATTENTION_LABEL}
+        hint={INT8_ATTENTION_HINT}
+        badge={<ResolvedBadge status={status} controlKey="int8_attention" />}
+        value={int8Attention}
+        onChange={(v) => setInt8Attention(v as Int8AttentionChoice)}
+        options={withPrecisionDenials(INT8_ATTENTION_OPTIONS, unusedSettings?.int8_attention)}
+      />
+      <PanelSelect
+        label="Step cache"
+        hint="Static skip extrapolates middle steps on a fixed schedule (12+ steps) and keeps the compile and CUDA graph. Auto uses it for text-to-image, at or above the step count it was measured at, on the models where it stayed close to the full render: Qwen-Image, Qwen-Image-2.1, FLUX.1 Krea dev, FLUX.2 klein base 4B on every speed tier but Off/Eager, and FLUX.1 dev and HunyuanImage 2.1 on Max only. First-Block-Cache reuses the transformer tail across steps (~1.4x, larger quality cost); Auto turns it on for other many-step models on Max only. UNSLOTH_DIFFUSION_AUTO_STEP_SKIP=0 stops Auto from picking Static skip."
+        badge={<ResolvedBadge status={status} controlKey="transformer_cache" />}
+        value={transformerCache}
+        onChange={(v) => setTransformerCache(v as typeof transformerCache)}
+        options={withPrecisionDenials(
+          [
+            ["auto", "Auto"],
+            ["off", "Off"],
+            ["fbcache", "First-Block-Cache"],
+            ["static", "Static skip"],
+          ],
+          unusedSettings?.transformer_cache,
+        )}
+      />
+      <PanelSwitch
+        label="CPU offload"
+        hint="Offload to CPU to fit low-VRAM cards (slower). Overridden by Memory mode when that is not Auto."
+        badge={<ResolvedBadge status={status} controlKey="cpu_offload" />}
+        checked={cpuOffload}
+        onChange={setCpuOffload}
+      />
+      {!external && imageGpuDevices.some(takesVramBudget) && (
+        <VramBudgetControl image modelLoading={busy === "loading"} />
+      )}
       {gpuChoices.length > 0 && (
-        <AdvancedSelect
+        <PanelSelect
           label="GPU"
-          hint={`Which card this model loads on. Auto takes the card with the most free memory, or a clearly faster one that holds the model, and on a computer with several GPUs may put the text encoder, or a copy of the model for the guidance pass, on a second card. Picking a card keeps the whole model on that card. Multi-GPU means the cards inside this one computer: using two machines (for example two DGX Sparks) for one image is not part of this release. ${MULTI_GPU_BATCH_NOTE}`}
+          hint={gpuChoices.some((d) => d.nativeOnly) ? NATIVE_IMAGE_GPU_HINT : `Which card this model loads on. Auto takes the card with the most free memory, or a clearly faster one that holds the model, and on a computer with several GPUs may put the text encoder, or a copy of the model for the guidance pass, on a second card. Picking a card keeps the whole model on that card. Multi-GPU means the cards inside this one computer: using two machines (for example two DGX Sparks) for one image is not part of this release. ${MULTI_GPU_BATCH_NOTE}`}
           value={selectedGpu}
-          onValueChange={setSelectedGpu}
+          onChange={setSelectedGpu}
           options={[
             ["auto", "Auto"],
             ...gpuChoices.map(
@@ -7191,92 +7608,112 @@ export function ImagesPage({
           ]}
         />
       )}
-      <AdvancedSelect
-        label="Step cache"
-        hint="Static skip extrapolates middle steps on a fixed schedule (12+ steps) and keeps the compile and CUDA graph. Auto uses it for text-to-image, at or above the step count it was measured at, on the models where it stayed close to the full render: Qwen-Image, Qwen-Image-2.1, FLUX.1 Krea dev, FLUX.2 klein base 4B on every speed tier but Off/Eager, and FLUX.1 dev and HunyuanImage 2.1 on Max only. First-Block-Cache reuses the transformer tail across steps (~1.4x, larger quality cost); Auto turns it on for other many-step models on Max only. UNSLOTH_DIFFUSION_AUTO_STEP_SKIP=0 stops Auto from picking Static skip."
-        badge={<ResolvedBadge status={status} controlKey="transformer_cache" />}
-        value={transformerCache}
-        onValueChange={(v) => setTransformerCache(v as typeof transformerCache)}
+    </>
+  );
+  const modelControls = (
+    <>
+      <PanelSelect
+      {...familySelect}
+      onChange={familySelect.onValueChange}
+      badge={<ResolvedBadge status={status} controlKey="family_override" />}
+    />
+      {!external && engineSelectVisible(status) && (
+        <PanelSelect
+          label="Engine"
+          hint={
+            status?.gguf_diffusers_allowed === false
+              ? needsPyTorch
+                ? ENGINE_HINT_NO_PYTORCH
+                : ENGINE_HINT_CPU_ONLY
+              : status?.engine_forced
+                ? `${ENGINE_HINT} The server pins UNSLOTH_DIFFUSION_ENGINE=${status.engine_forced}, which wins over this choice.`
+                : ENGINE_HINT
+          }
+          badge={<ResolvedBadge status={status} controlKey="engine" />}
+          value={hostEngineChoice(engineChoice, status) ?? "auto"}
+          onChange={(v) => setEngineChoice(v as EngineChoice)}
+          options={engineOptionsFor(status)}
+        />
+      )}
+      <PanelSelect
+        label="When you pick a model"
+        hint="Choose Download only to prepare the selected model and its required assets without loading it. Applies to the next model you select; progress and cancellation appear in Downloads."
+        value={modelSelectionAction}
+        onChange={(v) => setModelSelectionAction(v as typeof modelSelectionAction)}
         options={[
-          ["auto", "Auto"],
-          ["off", "Off"],
-          ["fbcache", "First-Block-Cache"],
-          ["static", "Static skip"],
+          ["load", "Load it"],
+          ["download", "Only download it"],
         ]}
       />
-      <div className="flex items-center justify-between">
-        <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
-          CPU offload
-          <InfoHint>Offload to CPU to fit low-VRAM cards (slower). Overridden by Memory mode when that is not Auto.</InfoHint>
-          <ResolvedBadge status={status} controlKey="cpu_offload" />
-        </span>
-        <Switch checked={cpuOffload} onCheckedChange={setCpuOffload} />
-      </div>
+      <PanelField label="Text encoder files" hint={COMPONENT_FILES_HINT}>
+        <Textarea
+          aria-label="Text encoder files"
+          rows={1}
+          spellCheck={false}
+          placeholder="../text_encoders/clip_l.safetensors"
+          value={textEncoderFiles}
+          onChange={(e) => setTextEncoderFiles(e.target.value)}
+          className="min-h-9 overflow-hidden rounded-[18px] py-[calc((var(--spacing)*9-2px-1lh)/2)] font-mono text-xs leading-5"
+        />
+      </PanelField>
+      <PanelField label="VAE file" hint={COMPONENT_FILES_HINT}>
+        <Input
+          aria-label="VAE file"
+          spellCheck={false}
+          placeholder="../vae/ae.safetensors"
+          value={vaeFile}
+          onChange={(e) => setVaeFile(e.target.value)}
+          className="h-9 font-mono text-xs"
+        />
+      </PanelField>
+    </>
+  );
+  const runControls = (
+    <>
+      <PanelSwitch
+        label="Live preview"
+        hint={
+          livePreviewUnavailable
+            ? "The loaded model shows no preview while it denoises on this engine."
+            : "Show a rough preview of the image while it denoises. Costs no measurable speed and never changes the final image."
+        }
+        checked={livePreview && !livePreviewUnavailable}
+        disabled={livePreviewUnavailable}
+        onChange={(on) => setLivePreviewOff(!on)}
+      />
+      <PanelSwitch
+        label={ALLOW_OVERSIZED_LABEL}
+        hint={ALLOW_OVERSIZED_HINT}
+        checked={allowOversized}
+        onChange={setAllowOversized}
+      />
       {isOwner && swapSetting && (
-        <div className="flex items-center justify-between">
-          <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
-            Swap models for chat images
-            <InfoHint>{swapSetting.managed_by_env
+        <PanelSwitch
+          label="Swap models for chat images"
+          hint={
+            swapSetting.managed_by_env
               ? "Configured by UNSLOTH_CHAT_IMAGE_SWAP."
-              : "Let chat load an image generator when you ask for an image, then resume with the same chat model."}</InfoHint>
-          </span>
-          <Switch
-            aria-label="Swap models for chat images"
-            checked={swapSetting.enabled}
-            disabled={savingSwap || swapSetting.managed_by_env}
-            onCheckedChange={toggleChatImageSwap}
-          />
-        </div>
+              : "Let chat load an image generator when you ask for an image, then resume with the same chat model."
+          }
+          checked={swapSetting.enabled}
+          disabled={savingSwap || swapSetting.managed_by_env}
+          onChange={toggleChatImageSwap}
+        />
       )}
-      <div className="flex items-center justify-between">
-        <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
-          {ALLOW_OVERSIZED_LABEL}
-          <InfoHint>{ALLOW_OVERSIZED_HINT}</InfoHint>
-        </span>
-        <Switch
-          checked={allowOversized}
-          onCheckedChange={setAllowOversized}
-          aria-label={ALLOW_OVERSIZED_LABEL}
-        />
-      </div>
-      <div className="flex items-center justify-between">
-        <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
-          Live preview
-          <InfoHint>
-            {livePreviewUnavailable
-              ? "The loaded model shows no preview while it denoises on this engine."
-              : "Show a rough preview of the image while it denoises. Costs no measurable speed and never changes the final image."}
-          </InfoHint>
-        </span>
-        <Switch
-          checked={livePreview && !livePreviewUnavailable}
-          onCheckedChange={(on) => setLivePreviewOff(!on)}
-          disabled={livePreviewUnavailable}
-          aria-label="Live preview"
-        />
-      </div>
-      {sdCaps && (
+    </>
+  );
+  const sdControls = sdCaps && (
         <>
           {sdCaps.prompt_weighting && (
-            <div className="flex items-center justify-between">
-              <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
-                Prompt weighting
-                <InfoHint>
-                  AUTOMATIC1111 syntax: (word:1.2) weights a word, (word) is 1.1x, [word] is 1/1.1x,
-                  \( and \) type a literal bracket, BREAK starts a new 75-token chunk. Prompts past 75
-                  tokens are encoded in chunks instead of cut off. A prompt without this syntax that fits in
-                  75 tokens renders exactly as before. Off reads brackets as plain text.
-                </InfoHint>
-              </span>
-              <Switch
-                checked={sdChoice.promptWeighting}
-                onCheckedChange={(on) => setSdChoice((c) => ({ ...c, promptWeighting: on }))}
-                aria-label="Prompt weighting"
-              />
-            </div>
+            <PanelSwitch
+              label="Prompt weighting"
+              hint={String.raw`AUTOMATIC1111 syntax: (word:1.2) weights a word, (word) is 1.1x, [word] is 1/1.1x, \( and \) type a literal bracket, BREAK starts a new 75-token chunk. Prompts past 75 tokens are encoded in chunks instead of cut off. A prompt without this syntax that fits in 75 tokens renders exactly as before. Off reads brackets as plain text.`}
+              checked={sdChoice.promptWeighting}
+              onChange={(on) => setSdChoice((c) => ({ ...c, promptWeighting: on }))}
+            />
           )}
           {sdCaps.clip_skip && (
-            <SliderField
+            <PanelSlider
               label="CLIP skip"
               hint={`AUTOMATIC1111 numbering: 1 uses the model's own text-encoder layer. SDXL already reads the penultimate layer, so 1 and 2 render the same (Pony and Illustrious cards often say 2). ${sdCaps.clip_skip.max > 2 ? "3 and up read earlier layers." : ""}`}
               value={sdChoice.clipSkip}
@@ -7287,7 +7724,7 @@ export function ImagesPage({
             />
           )}
           {sdCaps.cfg_rescale && (
-            <SliderField
+            <PanelSlider
               label="CFG rescale"
               hint={
                 controlnetEngaged
@@ -7306,7 +7743,7 @@ export function ImagesPage({
           )}
           {sdCaps.variation_seed && workflow === "create" && (
             <>
-              <SliderField
+              <PanelSlider
                 label="Variation strength"
                 hint="Blends the seed's starting noise toward the variation seed's (AUTOMATIC1111 Variation seed): 0 = off, small values keep the composition, 1 = the variation seed alone. Text to image only. A batch keeps one seed and steps the variation seed."
                 value={sdChoice.variationStrength}
@@ -7316,129 +7753,860 @@ export function ImagesPage({
                 onChange={(v) => setSdChoice((c) => ({ ...c, variationStrength: v }))}
               />
               {sdChoice.variationStrength > 0 && (
-                <Field label="Variation seed" hint="Leave empty for a random variation seed each run.">
+                <PanelField label="Variation seed" hint="Leave empty for a random variation seed each run.">
                   <Input
                     placeholder="Random if empty"
                     value={sdChoice.variationSeed}
                     onChange={(e) => setSdChoice((c) => ({ ...c, variationSeed: e.target.value }))}
                     aria-label="Variation seed"
                   />
-                </Field>
+                </PanelField>
               )}
             </>
           )}
         </>
+      );
+  const runTitle =
+    genDone === null
+      ? undefined
+      : (compareRun?.title(genDone) ?? (genTotal > 1 ? `Run ${Math.min(genDone + 1, genTotal)}/${genTotal}` : undefined));
+  const stageShown = workflow !== "create";
+  const wallShown = !stageShown || (!initImage && !selected && busy !== "generating");
+  const showWall = () => setWorkflow("create");
+  // It also comes back when the picture shown in its place is archived or deleted.
+  const stageUpload = uploadOnStage || (initSourceId === null && selected?.id !== selectedId) || (viewerEdit && initSourceId === selected?.id) ? initImage : null;
+  const sourceOnStage =
+    !stagePreviewShown && (stageUpload !== null || (initSourceId !== null && initSourceId === selected?.id));
+  const withImage = (item: LibraryItem, use: (image: GalleryImage) => unknown) =>
+    void imageRecord(item.id.slice("image:".length)).then(use).catch((error) =>
+      toast.error("Could not open the image", { description: error instanceof Error ? error.message : undefined }),
+    );
+  // Claimed at the click: a picture chosen while this one is looked up is the newer choice.
+  const runFrom = (item: LibraryItem, use: (image: GalleryImage) => unknown) => {
+    const claimed = ++editRequest.current;
+    withImage(item, (image) => claimed === editRequest.current && use(image));
+  };
+  const saveAs = (item: LibraryItem, format: ImageExportFormat) =>
+    withImage(item, (image) => downloadImage(image, format, srcById[image.id]));
+  const outputRatio =
+    workflow === "create" || workflow === "reference"
+      ? width / height
+      : sourceDims
+        ? sourceDims.width / sourceDims.height
+        : 1;
+  const loadingThere = loadsPick ? computerLoads.load : null;
+  const choosing = noModel && !pickInFlight && !loadingThere;
+  const loadedName = useMemo(() => loadedMediaName(status), [status]);
+  const loadedVariant = loadedMediaVariant(status);
+  const listedModels = useMemo(
+    () => [...externalModels, ...computerRows(unreachableComputers, downloadedThere)],
+    [downloadedThere, externalModels, unreachableComputers],
+  );
+  const loadThere = (providerId: string, model: { id: string; label: string }) => {
+    handleModelSelect(buildExternalModelId(providerId, model.id), { source: "external", isLora: false });
+    computerLoads.start(providerId, model);
+  };
+  const pickListed = (id: string, meta: ModelSelectorChangeMeta) => {
+    const toLoad = parseLoadChoice(id);
+    if (!toLoad) return handleModelSelect(id, meta);
+    if (busy !== null) return;
+    if (computerLoads.load) {
+      toast.error(`${computerLoads.load.label} is still loading. Cancel that first, or wait for it.`);
+      return;
+    }
+    const model = findOffer(downloadedThere, toLoad);
+    if (model) loadThere(toLoad.providerId, model);
+  };
+  const modelTools = useModelTools(imageCatalog, active && selectorOpen && workflow !== "create");
+  const modelPicker = (
+    <ComposerModel
+      choosing={choosing}
+      loading={busy === "loading" || loadingThere !== null}
+      className={busy === "generating" ? NARROW_HIDDEN : undefined}
+    >
+      {busy === "loading" && closedLoad && (
+        <LoadInlineStatus p={closedLoad} />
       )}
-      <LoadedBuildSummary status={status} />
+      {loadingThere && (
+        <ModelLoadCompactStatus
+          label={`Loading on ${computerName(loadingThere)}…`}
+          title={loadingLine(loadingThere, computerName(loadingThere))}
+          progressPercent={loadingThere.fraction === null ? null : loadingThere.fraction * 100}
+        />
+      )}
+      <ModelSelector
+        triggerDataTour="images-model"
+        models={imageModels}
+        externalModels={listedModels}
+        value={
+          loadingThere
+            ? loadChoice(loadingThere.provider_id, loadingThere.model)
+            : (external && externalModelId) || selectorModelId
+        }
+        loadedModelIdOverride={selectorModelId}
+        loadedName={!external && busy !== "unloading" ? loadedName : null}
+        loadedGgufVariantOverride={loadedVariant}
+        activeGgufVariant={quant}
+        onValueChange={pickListed}
+        resolveDownloadFootprint={resolveDownloadFootprint}
+        loaded={busy === "unloading" || loadingThere ? false : undefined}
+        onEject={status?.loaded && busy !== "unloading" ? handleEject : undefined}
+        variant="ghost"
+        className={cn(choosing ? COMPOSER_MODEL_CHOOSE : COMPOSER_MODEL, (busy === "loading" || loadingThere) && NARROW_HIDDEN)}
+        triggerLabel={choosing ? "Select model" : undefined}
+        align="end"
+        task={IMAGE_GEN_TASKS}
+        catalog={imageCatalog}
+        mediaCards={mediaCards}
+        rowNote={(id) => {
+          const lacks = missingTool(modelTools?.[id], workflow);
+          if (lacks) return <span className="text-ui-11 text-muted-foreground">{lacks}</span>;
+          const note = imageModelNote(id, imageCatalog, recommendedSettingsFor(id, "image"));
+          return typeof note === "object" ? <ModelAbilities {...note} /> : note;
+        }}
+        opaqueKind={opaqueKind}
+        hubCapability="image-gen"
+        placeholder="Select model"
+        open={active && selectorOpen}
+        onOpenChange={(o) => setSelectorOpen(active && o)}
+      />
+      {busy === "loading" && (
+        <Tooltip>
+          <TooltipTrigger asChild={true}>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              aria-label="Cancel load"
+              className={COMPOSER_STOP}
+              onClick={() => void handleCancelLoad()}
+            >
+              <span>Cancel<span className={PHONE_HIDDEN}> load</span></span>
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>Stop loading this model</TooltipContent>
+        </Tooltip>
+      )}
+      {loadingThere && (
+        <Button type="button" variant="outline" size="sm" aria-label="Cancel load" className={COMPOSER_STOP} onClick={computerLoads.cancel}>
+          <span>Cancel<span className={PHONE_HIDDEN}> load</span></span>
+        </Button>
+      )}
+    </ComposerModel>
+  );
+  const toolList: CreateTool[] = [
+    ...WORKFLOW_TABS.map(({ id, label, icon, hint }) => ({
+    id,
+    label,
+    icon,
+    hint,
+    blocked: isWorkflowEnabled(id, supported) ? undefined : "The loaded model cannot do this. Pick another model.",
+  })),
+  ];
+  const [stageExample, setStageExample] = useState<{ id: string; key: string; dataUrl: string } | null>(null);
+  const onExample = Boolean(initImage) && stageExample?.dataUrl === initImage;
+  const holdsUpload = Boolean(initImage) && initSourceId === null && !onExample;
+  const latestHoldsUpload = useRef(holdsUpload);
+  latestHoldsUpload.current = holdsUpload;
+  const pickShowsOnly = stripPickShowsOnly(workflow, holdsUpload);
+  // The strip rests while the page redraws: a new element would redraw every tile.
+  const runTile = useMemo(
+    () =>
+      livePreviewShown && (
+        <RunStripTile
+          progress={genProgress}
+          current={stagePreviewShown}
+          onPick={() => {
+            if (pickShowsOnly) previewRequest.current += 1;
+            else editRequest.current += 1;
+            setPickedDuringRun(false);
+            setStageView("result");
+          }}
+        />
+      ),
+    [genProgress, livePreviewShown, stagePreviewShown, pickShowsOnly],
+  );
+  const takePicture = (picture: StagePicture) =>
+    void readSource(picture.read, (dataUrl) => handleInitChange(dataUrl, picture.id));
+  const startOnStage = (picture: StagePicture, tool: WorkflowId) =>
+    void readSource(picture.read, (dataUrl) => {
+      if (useImageWorkflowStore.getState().workflow === tool) changeInit(dataUrl, picture.id, false);
+    });
+  const stageButton = stagePicture &&
+    offersStagePicture({ pickShowsOnly, hasSource: Boolean(initImage), sourceOnStage, generating: busy === "generating" }) && (
+      <Button
+        size="sm"
+        variant="ghost"
+        title={
+          workflow === "reference"
+            ? "Make this picture the reference for the next run"
+            : "Make this result the picture the next run starts from"
+        }
+        onClick={() => takePicture(stagePicture)}
+      >
+        {workflow === "reference" ? "Use as reference" : "Continue from this"}
+      </Button>
+    );
+  const pictureAwaited = useRef(false);
+  const { marks: exampleMarks, loaded: examplesReady } = useLoadedExampleMarks(active);
+  const noPictures =
+    useLibraryStore(
+      (s) =>
+        s.status === "ready" &&
+        !s.items.some(({ id, source, archived }) => source === "generated" && !archived && id.startsWith("image:")),
+    ) && examplesReady;
+  useEffect(() => {
+    if (!pictureAwaited.current || !(stagePicture || noPictures)) return;
+    pictureAwaited.current = false;
+    if (workflow === "create" || initImage) return;
+    if (stagePicture) startOnStage(stagePicture, workflow);
+    else workOnExample(keptExamples(IMAGE_EXAMPLES)[0], (dataUrl) => changeInit(dataUrl, undefined, false));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stagePicture, noPictures, workflow]);
+  const shelved = useLibraryStore((s) => {
+    const ids = [initSourceId, olderVersion?.id].filter(Boolean).map((id) => `image:${id}`);
+    return ids.length > 0 && s.items.some((item) => item.archived && ids.includes(item.id));
+  });
+  const putBack = useCallback(
+    (own: ToolSource, tool: WorkflowId) => {
+      if (own !== input) showInit(own);
+      // Reference goes on showing its results. The other tools show the picture that they are about to change.
+      if (tool === "reference" || busy === "generating") return;
+      if (own.galleryId) showSource(own.galleryId);
+      else setUploadOnStage(true);
+    },
+    [busy, input, showInit, showSource],
+  );
+  const watched = `${initSourceId} ${olderVersion?.id}`;
+  const lastWatched = useRef({ watched, shelved });
+  useEffect(() => {
+    const before = lastWatched.current;
+    lastWatched.current = { watched, shelved };
+    if (!shelved || before.shelved || before.watched !== watched) return;
+    const archived = (id: string) =>
+      useLibraryStore.getState().items.some((item) => item.archived && item.id === `image:${id}`);
+    if (olderVersion && archived(olderVersion.id)) setOlderVersion(null);
+    if (initSourceId === null || !archived(initSourceId)) return;
+    const previous = sources.back(workflow);
+    if (previous) return putBack(previous, workflow);
+    pictureAwaited.current = !pickShowsOnly;
+    handleInitChange(null);
+  }, [watched, shelved, initSourceId, olderVersion, pickShowsOnly, handleInitChange, putBack, sources, workflow]);
+  useLayoutEffect(() => {
+    const own = sources.open(workflow);
+    if (own) putBack(own, workflow);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workflow]);
+  const pickTool = (id: string) => {
+    const next = id as WorkflowId;
+    dropPress();
+    const own = sources.own(next);
+    setWorkflow(next);
+    pictureAwaited.current = next !== "create" && !stagePicture && !own;
+    const source = initImage ? { id: initSourceId, onStage: stageUpload !== null, aside: uploadAside.current } : null;
+    if (stagePicture && !own && toolTakesStage({ next, open: workflow, stageId: stagePicture.id, source })) startOnStage(stagePicture, next);
+  };
+  const tools = {
+    label: "Tools",
+    page: "/images" as const,
+    tools: toolList,
+    value: workflow,
+    making: busy === "generating" || compareRun !== null,
+    onPick: pickTool,
+    fix: { label: "Select model", onClick: () => setSelectorOpen(true) },
+    apart: { ...TRAIN_TOOL, blocked: trainBlocked, needsPyTorch, unchecked: trainUnchecked, onOpen: () => setPageMode("train") },
+  };
+  const workOn = (dataUrl: string, galleryId?: string) => {
+    handleInitChange(dataUrl, galleryId);
+    showSource(galleryId);
+  };
+  const usesExtras = workflow === "reference" || (workflow === "edit" && (unifiedEdit || multiImageEdit));
+  const takesMoreImages = usesExtras && !onExample && referenceImages.filter(Boolean).length < maxExtras;
+  const withTypedWords = (openTool: () => void) => {
+    const { workflow: from } = useImageWorkflowStore.getState();
+    openTool();
+    const { workflow: next } = useImageWorkflowStore.getState();
+    if (from !== "create" || next === "create") return;
+    const { written } = latestIdeas.current;
+    const typed = written?.writing ? written.before : latestPrompts.current.create;
+    const unused = (tool: WorkflowId, words: string) => {
+      const text = words.trim();
+      return text !== "" && text !== usedPrompts.current[tool].trim();
+    };
+    if (!unused("create", typed)) return;
+    const before = latestPrompts.current[next];
+    if (written?.writing) latestIdeas.current.undo();
+    setPrompts((now) => ({ ...now, create: "", [next]: typed }));
+    if (before === typed || !unused(next, before)) return;
+    toast("Your text was replaced", {
+      action: {
+        label: "Undo",
+        onClick: () => setPrompts((now) =>
+          now[next] === typed ? { ...now, create: now.create || typed, [next]: before } : now,
+        ),
+      },
+    });
+  };
+  const addedLast = useRef(0);
+  const addSource = (
+    dataUrl: string,
+    galleryId: string | undefined,
+    { claimed, from, tool }: { claimed: number; from: WorkflowId; tool?: WorkflowId },
+  ) => {
+    const leftTool = workflow === "create" && from !== "create";
+    if (initImage && (takesMoreImages || leftTool) && (!tool || tool === workflow)) {
+      sources.keep(leftTool ? from : workflow);
+      return keepReferences(filledOrRead, [dataUrl]);
+    }
+    if (![claimed, addedLast.current].includes(editRequest.current)) return;
+    addedLast.current = ++editRequest.current;
+    if (tool)
+      withTypedWords(() => {
+        setWorkflow(tool);
+        workOn(dataUrl, galleryId);
+      });
+    else if (workflow === "create" && !leftTool) withTypedWords(() => applyEditSource(dataUrl, galleryId));
+    else workOn(dataUrl, galleryId);
+  };
+  const latestAddSource = useRef(addSource);
+  latestAddSource.current = addSource;
+  const pictureIdOf = (source: PictureSource) => (source instanceof File ? undefined : galleryIdOf(source));
+  const sourceLanded = async () => {
+    let seen;
+    do await (seen = sourceLanding.current);
+    while (seen !== sourceLanding.current);
+  };
+  const addPicture = (source: PictureSource, tool?: WorkflowId) => {
+    const claimed = editRequest.current;
+    const before = addedLanding.current;
+    const landed = arriving.pick(
+      null,
+      source,
+      // Drawn at once, so the next one sees this one in place.
+      (dataUrl) => flushSync(() => latestAddSource.current(dataUrl, pictureIdOf(source), { claimed, from: workflow, tool })),
+      () => before.then(sourceLanded),
+    );
+    addedLanding.current = before.then(() => landed);
+  };
+  const readSource = (source: PictureSource | (() => Promise<string>), onRead: (dataUrl: string, galleryId?: string) => void) => {
+    const claimed = ++editRequest.current;
+    let arrived = false;
+    const read = arriving
+      .pick("source", source, (dataUrl) => {
+        arrived = true;
+        if (claimed === editRequest.current)
+          flushSync(() => onRead(dataUrl, typeof source === "function" ? undefined : pictureIdOf(source)));
+      })
+      .then(() => {
+        if (!arrived && claimed === editRequest.current) addedLast.current = claimed;
+      });
+    sourceLanding.current = read;
+    return read;
+  };
+  const readExample = async ({ src, name }: WallExample, onRead: (dataUrl: string) => void) => {
+    const claimed = ++editRequest.current;
+    try {
+      const answer = await fetch(src);
+      if (!answer.ok) throw new Error(answer.statusText);
+      const file = new File([await answer.blob()], name, { type: "image/webp" });
+      if (claimed === editRequest.current) await readSource(file, onRead);
+    } catch {
+      toast.error("Could not open the example");
+    }
+  };
+  const workOnExample = (example?: WallExample, onRead: (dataUrl: string) => void = workOn) =>
+    void (
+      example &&
+      readExample(example, (dataUrl) => {
+        setStageExample({ id: example.id, key: exampleKeyOf(example), dataUrl });
+        onRead(dataUrl);
+      })
+    );
+  const previewRequest = useRef(0);
+  // Only the newest one is shown: an older record can arrive later.
+  const previewRecord = (galleryId: string, show: (image: GalleryImage) => void) => {
+    const edit = editRequest.current;
+    const claimed = ++previewRequest.current;
+    void imageRecord(galleryId).then(
+      (image) => {
+        if (edit === editRequest.current && claimed === previewRequest.current) show(image);
+      },
+      () => toast.error("Could not open the image"),
+    );
+  };
+  const showItem = (item: LibraryItem) => {
+    const galleryId = galleryIdOf(item);
+    if (!galleryId) return void readSource(item, workOn);
+    pictureAwaited.current = false;
+    previewRecord(galleryId, (image) => {
+      const upload = latestHoldsUpload.current;
+      if (!stripPickShowsOnly(useImageWorkflowStore.getState().workflow, upload)) return;
+      uploadAside.current = upload;
+      pickVersion(image);
+    });
+  };
+  const showSourceAgain = () => {
+    if (initSourceId !== null)
+      return previewRecord(initSourceId, (image) => {
+        pickVersion(image);
+        setStageView("paint");
+      });
+    previewRequest.current += 1;
+    setUploadOnStage(true);
+    setPickedDuringRun(true);
+    setStageView("paint");
+  };
+  const pickStripItem = (item: LibraryItem) => (pickShowsOnly ? showItem(item) : void readSource(item, workOn));
+  useEffect(() => {
+    takeDrop.current = (file, onComposer) => {
+      if (onComposer) addPicture(file);
+      else if (stageShown) void readSource(file, workOn);
+      return onComposer || stageShown;
+    };
+  });
+  const removePicture = (index: number) => {
+    if (index > 0) return removeReference(index - 1);
+    const first = usesExtras ? referenceImages.findIndex(Boolean) : -1;
+    handleInitChange(referenceImages[first] ?? null);
+    if (first >= 0) keepReferences((img, j) => j !== first && filledOrRead(img, j));
+  };
+  const composerImages =
+    workflow === "create" || !initImage
+      ? []
+      : [initImage, ...(usesExtras ? referenceImages : [])].flatMap((src, at) => (src ? [{ src, at }] : []));
+  const shownSources = composerImages.length > 1 || !sourceOnStage ? composerImages : [];
+  useOverPictures(active);
+  const ideas = usePromptIdeas({
+    kind: workflow === "edit" ? "edit" : "image",
+    active,
+    generating: busy === "generating",
+    tool: workflow,
+    subject: workflow === "create",
+    prompt,
+    setPrompt: (next) => setPromptFor(workflow, next),
+  });
+  const latestIdeas = useRef(ideas);
+  latestIdeas.current = ideas;
+  const describe = (picture: string) => void ideas.write({ picture });
+  const [adding, setAdding] = useState<string | null>(null);
+  const missingPicture = workflow !== "create" && !initImage && !pictureComing;
+  const addChoices: AddChoice[] = [
+    {
+      id: "upload",
+      label: composerImages.length > 0 && !takesMoreImages ? "Upload another picture" : "Upload a picture",
+      icon: ImageAdd01Icon,
+      file: { accept: "image/*", onFile: (file) => addPicture(file) },
+    },
+    {
+      id: "picture",
+      label: "Choose from your pictures",
+      icon: ImagesIcon,
+      blocked: noPictures || undefined,
+      grid: {
+        title: workflow === "create" ? "Start from a picture" : "Add a picture",
+        onFile: (file) => addPicture(file),
+        onItem: (item) => addPicture(item),
+      },
+    },
+    {
+      id: "settings",
+      label: "Copy a picture's settings",
+      icon: Copy01Icon,
+      apart: true,
+      file: { accept: "image/png,image/jpeg,image/webp", onFile: (file) => void importSettingsFromFile(file) },
+    },
+  ];
+  const recallPrompt = usePromptHistory("image", setPrompt);
+  const takeExample = (example: WallExample, use: ExampleUse) => {
+    if (use === "edit") return workOnExample(example, applyEditSource);
+    if (use === "video")
+      return void readExample(example, (dataUrl) => {
+        useVideoStartHandoffStore.getState().offer({ dataUrl });
+        void navigateSelf({ to: "/video" });
+      });
+    const { prompt: words, style, size: [w, h] } = example;
+    showComposer();
+    if (stageShown) flushSync(showWall);
+    const typed = prompts.create.trim().replace(/[\s,.;]+$/, "");
+    const subject = typed || "Your subject";
+    latestIdeas.current.reuse(use === "prompt" ? words : `${subject}, ${style}`, false, use === "prompt" ? "Example prompt added" : "Style added");
+    if (use === "prompt") applyDimensions(w, h);
+    setTimeout(() => {
+      const box = document.querySelector<HTMLTextAreaElement>('[data-testid="images-composer"] textarea');
+      box?.focus();
+      if (use === "style" && !typed) box?.setSelectionRange(0, subject.length);
+    }, 250);
+  };
+  const pendingExample = useExampleHandoff((s) => s.pending);
+  useEffect(() => {
+    if (!active || !pendingExample || !imagePresets.hydrated) return;
+    useExampleHandoff.setState({ pending: null });
+    setViewing(null);
+    takeExample(pendingExample.example, pendingExample.use);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, pendingExample, imagePresets.hydrated]);
+  const canUse = (id: WorkflowId) => isWorkflowEnabled(id, supported);
+  const dropTargets: DropTarget[] =
+    workflow !== "create"
+      ? [{ id: "add", label: takesMoreImages && initImage ? "Add this picture" : "Work on this picture", icon: ImageAdd01Icon }]
+      : [
+          ...(canUse("edit") ? [{ id: "edit", label: "Edit it", icon: Edit03Icon }] : []),
+          ...(canUse("reference") ? [{ id: "reference", label: "Use as reference", icon: ImagesIcon }] : []),
+          { id: "video", label: "Make a video", icon: FlimSlateIcon },
+          { id: "describe", label: "Write its prompt", icon: ScanImageIcon },
+        ];
+  const dropPicture = (target: string, { galleryId, file }: DroppedPicture) => {
+    const item = galleryId && useLibraryStore.getState().items.find(({ id }) => id === `image:${galleryId}`);
+    const source = item || file;
+    if (!source) return;
+    if (target === "add") addPicture(source);
+    else if (target === "video")
+      void openPicture(source, (dataUrl) => {
+        useVideoStartHandoffStore.getState().offer({ dataUrl });
+        void navigateSelf({ to: "/video" });
+      });
+    else if (target === "describe") void openPicture(source, (dataUrl) => void ideas.offer(dataUrl));
+    else addPicture(source, target as WorkflowId);
+  };
+  const stageExamples = keptExamples(IMAGE_EXAMPLES, exampleMarks);
+  const openStagePicture = () => {
+    if (!stageUpload) return selected && setViewing(`image:${selected.id}`);
+    if (onExample && stageExample && stageExamples.some(({ id }) => id === stageExample.id))
+      return setViewing(stageExample.key);
+    openImageViewer([
+      {
+        // The viewer lists a picture's edits by its key, so each one needs its own.
+        key: `images-stage:${paintRound}`,
+        title: "",
+        fileName: (type) => `picture.${type.split("/")[1] ?? "png"}`,
+        load: () => urlToBlob(input?.image ?? stageUpload),
+      },
+    ]);
+  };
+  const opensPicture = {
+    role: "button",
+    tabIndex: 0,
+    "aria-label": openImageLabel(t, stageUpload || !selected ? "" : selected.prompt),
+    onClick: openStagePicture,
+    onKeyDown: (event: ReactKeyboardEvent) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      openStagePicture();
+    },
+  };
+  const toolStart = stageShown
+    ? { label: activeWorkflowTab.label, icon: activeWorkflowTab.icon, onPick: (example: WallExample) => workOnExample(example) }
+    : undefined;
+  const extending =
+    workflow === "extend" && initImage && sourceDims && sourceOnStage && busy !== "generating" ? sourceDims : null;
+  const runLabel =
+    drafting && generateButton.action !== "queue" && generateButton.label === "Generate"
+      ? batchSize * count > 1 ? "Generate drafts" : "Generate draft"
+      : generateButton.label;
+  const shownEstimate = busy === null && !generateButton.disabled && !ideas.writing ? estimate : null;
+  const starting = useRef(false);
+  const canQueueNow = imagePresets.hydrated && Boolean(prompt.trim()) && !(pictureComing && pressed);
+  const queueAnother = () => {
+    if (isSecondClick(startedAt.current, performance.now()) || !canQueueNow) return;
+    if (pictureComing) press({ form: generateForm, toQueue: true });
+    else void handleQueue();
+  };
+  const startGenerate = (submitted?: GenerateForm) => {
+    if (starting.current) return;
+    starting.current = true;
+    startedAt.current = performance.now();
+    startRun("image");
+    void handleGenerateWithRecall(submitted).finally(() => {
+      starting.current = false;
+    });
+  };
+  const generateNow = () => {
+    if (ideas.writing) return;
+    if (noModel && !pickInFlight && prompt.trim()) {
+      setSelectorOpen(true);
+      return;
+    }
+    if (useCreateView.getState().dictating) return;
+    if (busy === "generating") {
+      if (canQueue && compareRun === null) queueAnother();
+      else if (!isSecondClick(startedAt.current, performance.now()))
+        toast.info("One run at a time with this model. Start the next when this one is ready.", { id: "one-run" });
+      return;
+    }
+    if (canPress) return press({ form: generateForm, toQueue: pressGate.action === "queue" });
+    if (generateButton.disabled || pictureComing) return;
+    if (generateButton.action === "queue") return void handleQueue();
+    startGenerate();
+  };
+  const inputCount = [initImage, controlImage, ...referenceImages].filter(Boolean).length;
+  const inputsBefore = useRef(0);
+  useEffect(() => {
+    const removed = inputCount < inputsBefore.current;
+    inputsBefore.current = inputCount;
+    if (pressed && (removed || pageMode !== "create")) return dropPress();
+    if (!pressed || pictureComing) return;
+    const queues = pressed.toQueue && canQueue && (busy === "generating" ? compareRun === null : queueWaiting);
+    if (busy !== null && !(queues && busy === "generating")) return;
+    dropPress();
+    const form = { ...pressed.form, workflow, input, maskImage, localizedLayer, referenceImages, controlImage };
+    if (queues) void handleQueue(form);
+    else startGenerate(form);
+  });
+  const canEnhance = !external && busy === null && Boolean(status?.loaded) && isWorkflowEnabled("upscale", supported);
+  const [enhanceQueued, setEnhanceQueued] = useState<Partial<GenerateForm> | null>(null);
+  const enhanceDraft = async (image: GalleryImage) => {
+    const full = image.draft;
+    if (!full || busy !== null) return;
+    const { factor, resize } = draftEnhancement(image, full, sizeLimits);
+    const claimed = ++editRequest.current;
+    let source: string;
+    try {
+      source = await fitImageDataUrl(await blobToDataUrl(await fetchGalleryBlob(image.url)), MAX_UPLOAD_IMAGE_SIDE, resize);
+    } catch {
+      toast.error("Could not read the draft");
+      return;
+    }
+    if (claimed !== editRequest.current) return;
+    setViewing(null);
+    startRun("image");
+    setWorkflow("create");
+    const ownLoras = lorasFromRecipe(image.loras);
+    const sameModel = image.model_kind !== "connection" && recipeModelToReload(image, status, ggufQuantLabel) === null;
+    setEnhanceQueued({
+      workflow: "upscale",
+      prompt: image.prompt,
+      input: { image: source, galleryId: image.id },
+      upscaleFactor: factor,
+      upscaleStrength: DRAFT_DETAIL,
+      upscaleModel: null,
+      count: 1,
+      pickedBatchSize: 1,
+      ...(sameModel && { steps: full.steps, guidance: image.guidance }),
+      ...(sameModel && image.loras && !loraReloadFor(ownLoras) && { loras: ownLoras }),
+    });
+    exactCaption.current = image.enhanced_prompt?.trim() || image.prompt;
+  };
+  useEffect(() => {
+    if (!enhanceQueued || busy !== null) return;
+    setEnhanceQueued(null);
+    void handleGenerate(false, { ...generateForm, ...enhanceQueued });
+  }, [enhanceQueued, busy, generateForm, handleGenerate]);
+  // Enter flushes the typed prompt first; the run starts from the render that has it.
+  const [submitAsk, setSubmitAsk] = useState(0);
+  const submitDone = useRef(0);
+  useEffect(() => {
+    if (submitAsk === submitDone.current) return;
+    submitDone.current = submitAsk;
+    generateNow();
+  });
+
+  const strengthControls = (
+    <PanelSlider
+      label="Strength"
+      hint="How much to redraw the source. Low keeps the original composition; high reimagines it from the prompt."
+      value={strength}
+      min={0.1}
+      max={1}
+      step={0.05}
+      onChange={setStrength}
+    />
+  );
+  const extendControls = (
+    <>
+      <PanelSlider
+        label="Expand by"
+        hint="How far to grow each selected side, as a percent of the image's size."
+        value={extendPct}
+        min={10}
+        max={100}
+        step={5}
+        onChange={setExtendPct}
+      />
+      <PanelField label="Sides" hint="Which edges to extend.">
+        <div className="grid grid-cols-2 gap-1.5">
+          {(
+            [
+              ["top", "Top"],
+              ["bottom", "Bottom"],
+              ["left", "Left"],
+              ["right", "Right"],
+            ] as Array<[keyof ExtendSides, string]>
+          ).map(([key, label]) => {
+            const on = extendSides[key];
+            return (
+              <button
+                key={key}
+                type="button"
+                aria-pressed={on}
+                onClick={() => setExtendSides((s) => ({ ...s, [key]: !s[key] }))}
+                className={cn(
+                  "rounded-full px-2 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  on
+                    ? "bg-wash-15 text-foreground hover:bg-wash-20 dark:bg-wash-25 dark:hover:bg-wash-30"
+                    : "bg-muted text-muted-foreground hover:bg-muted/70 hover:text-foreground dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))]",
+                )}
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
+      </PanelField>
+    </>
+  );
+  const upscaleControls = (
+    <>
+      <PanelSlider
+        label="Scale"
+        hint="How much larger to make the image. The output size is the source size times this factor (capped and rounded to a multiple of 16)."
+        value={upscaleFactor}
+        min={1.5}
+        max={4}
+        step={0.5}
+        onChange={setUpscaleFactor}
+      />
+      <PanelSlider
+        label="Detail strength"
+        hint="How much new detail to add while upscaling. Low keeps the image faithful to the source; high adds more (and may drift). 0.35 is a good hires-fix default."
+        value={upscaleStrength}
+        min={0.1}
+        max={0.6}
+        step={0.05}
+        onChange={setUpscaleStrength}
+      />
+      <UpscaleModelField models={upscaleModels} value={upscaleModel} onChange={setUpscaleModel} />
+    </>
+  );
+  const hasConnections = externalModelId !== null || externalModels.length + unreachableComputers.length > 0;
+  const runOnRow = (
+    <RunTarget
+      models={externalModels}
+      unreachable={unreachableComputers}
+      value={external || lost || checkingPick ? externalModelId : null}
+      checking={checkingPick}
+      hosted={hosted}
+      disabled={busy !== null}
+      downloaded={downloadedThere}
+      loads={computerLoads}
+      loadPicked={loadsPick}
+      onOpen={() => {
+        computerLoads.dismiss();
+        lookForDownloaded();
+      }}
+      onPick={(id) => handleModelSelect(id, { source: "external", isLora: false })}
+      onLoad={loadThere}
+      onLocal={() => pickExternal(null)}
+    />
+  );
+  const showTiers =
+    !external && workflow === "create" && Boolean(status?.loaded || pendingModelDefaults) && shownTiers.length > 1;
+  const loraFoldersButton = (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      className="h-6 gap-1 rounded-full px-2 text-ui-12 text-muted-foreground pointer-coarse:h-8"
+      title="Add a custom models folder. Image LoRA .safetensors files in it show up here."
+      onClick={() => setLoraFoldersOpen(true)}
+    >
+      <HugeiconsIcon icon={FolderAddIcon} className="size-3.5" />
+      Folders
+    </Button>
+  );
+  const howMany = batchSize * count;
+  const pickHowMany = (next: number) => {
+    let batch = cloud ? Math.min(next, maxBatch) : batchSize;
+    while (next % batch !== 0) batch = cloud ? batch - 1 : 1;
+    setBatchSize(batch);
+    setCount(next / batch);
+  };
+  const howManyField = (
+    <div className="grid gap-3">
+      <PanelCount
+        label="How many images"
+        value={howMany}
+        max={RUNS_SLIDER_MAX * (cloud ? maxBatch : 1)}
+        onChange={pickHowMany}
+      />
+      <PillTabs
+        ariaLabel="How many images"
+        className="w-full"
+        value={String(howMany)}
+        onValueChange={(next) => pickHowMany(Number(next))}
+        tabs={COUNTS.map((n) => ({ value: String(n), label: String(n) }))}
+      />
+    </div>
+  );
+  const batchControls = (
+    <>
+      <PanelSlider
+        label={cloud ? "Images" : "Batch size"}
+        hint={
+          cloud
+            ? "How many images to ask for at once."
+            : "How many images to make at once. Faster than running them one by one, but uses more VRAM. They share a seed but each one is different."
+        }
+        value={batchSize}
+        min={1}
+        max={maxBatch}
+        step={1}
+        onChange={setBatchSize}
+      />
+      <PanelSlider
+        label="Runs"
+        hint={
+          cloud
+            ? "How many times to repeat the request, one after another."
+            : "How many times to repeat the generation, one after another. Each run uses the next seed, so the images differ and can be reproduced."
+        }
+        value={count}
+        min={1}
+        max={RUNS_SLIDER_MAX}
+        step={1}
+        onChange={setCount}
+      />
     </>
   );
 
-  return (
+  const content = (
     <div
       {...{ [MEDIA_RAIL_ROOT_ATTR]: "" }}
       style={railRootStyle}
-      className="diffusion-surface media-header-layout @container relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden pt-[var(--studio-content-top-inset,0px)]"
+      className="diffusion-surface media-header-layout @container/page relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden pt-[var(--studio-content-top-inset,0px)]"
     >
-      <MediaRailResizeHandle kind="images" placement="page" className="hidden @[50rem]:block" />
-      {/* Portals to body and this page stays mounted off-route, so gate it. */}
       {active && <GuidedTour {...tour.tourProps} />}
-      <div className="pointer-events-none relative z-40 grid h-[var(--studio-chat-header-height,48px)] shrink-0 grid-cols-[minmax(0,var(--media-rail-width,calc(408px*var(--ui-space-scale,1))))_minmax(var(--media-header-min-width),1fr)] @max-[30rem]:grid-cols-[minmax(0,1fr)_auto] @max-[30rem]:pr-3">
-        <div
-          className={cn(
-            "pointer-events-none flex h-full min-w-0 items-start overflow-hidden pr-3 @[50rem]:border-r @[50rem]:border-border/60",
-            isMobile
-              ? "pl-12"
-              : !pinned && isTauri
-                ? "pl-[var(--studio-collapsed-chat-controls-inset,0.75rem)]"
-                : "pl-[var(--studio-media-header-left-inset,1.5rem)]",
-          )}
-        >
-          <div className="pointer-events-auto flex min-w-0 max-w-full items-center gap-2 overflow-hidden pt-[var(--studio-chat-header-padding-top,11px)]">
-            {pageMode === "train" ? (
-              <TrainBaseSelector
-                families={trainFamilies}
-                familyName={trainFamilyName}
-                base={trainBaseChoice}
-                onSelect={(family, repo) => {
-                  setTrainFamilyName(family);
-                  setTrainBaseChoice(repo);
-                }}
-              />
-            ) : (
-              <ModelSelector
-                triggerDataTour="images-model"
-                models={imageModels}
-                externalModels={externalModels}
-                value={(external && externalModelId) || selectorModelId}
-                loadedModelIdOverride={selectorModelId}
-                loadedPrecisionOverride={
-                  !external && busy !== "unloading" ? loadedTransformerPrecisionLabel(status) : null
-                }
-                activeGgufVariant={quant}
-                onValueChange={handleModelSelect}
-                resolveDownloadFootprint={resolveDownloadFootprint}
-                loaded={busy === "unloading" ? false : undefined}
-                onEject={status?.loaded && busy !== "unloading" ? handleEject : undefined}
-                variant="ghost"
-                className="ml-1.5 max-w-full overflow-hidden !pl-2.5 !pr-1.5 !h-[var(--studio-chat-control-height,34px)]"
-                task={IMAGE_GEN_TASKS}
-                catalog={imageCatalog}
-                rowNote={(id) => imageModelNote(id, imageCatalog, recommendedSettingsFor(id, "image"))}
-                opaqueKind={opaqueKind}
-                mediaCards={mediaCards}
-                hubCapability="image-gen"
-                placeholder="Select image model"
-                open={active && selectorOpen}
-                onOpenChange={(o) => setSelectorOpen(active && o)}
-              />
-            )}
-            {pageMode !== "train" && busy === "loading" && (
-              <Tooltip>
-                <TooltipTrigger asChild={true}>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    aria-label="Cancel load"
-                    className="!h-[var(--studio-chat-control-height,34px)] shrink-0 rounded-full text-xs"
-                    onClick={() => void handleCancelLoad()}
-                  >
-                    Cancel load
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>Stop loading this model</TooltipContent>
-              </Tooltip>
-            )}
-            {pageMode !== "train" && busy === "loading" && closedLoad && (
-              <LoadInlineStatus p={closedLoad} />
-            )}
-          </div>
-        </div>
-        <div className="grid h-full min-w-0 grid-cols-[minmax(0,1fr)_auto_minmax(max-content,1fr)]">
-          <div data-media-header-centre className="pointer-events-auto col-start-2 justify-self-center pt-[calc(var(--studio-chat-header-padding-top,11px)-2px*var(--ui-space-scale,1))]">
-            <PillTabs
-              dataTour="images-mode"
-              ariaLabel="Page mode"
-              value={pageMode}
-              onValueChange={(v) => setPageMode(v as "create" | "train")}
-              fit={true}
-              className="h-[calc(34px*var(--ui-space-scale,1))] [&>button]:h-[calc(34px*var(--ui-space-scale,1))] [&>button]:px-7 @[68rem]:[&>button]:px-14 [[data-media-header-tight]_&]:[&>button]:px-4 @max-[30rem]:[&>button]:px-2.5 @max-[30rem]:[&>button>[data-pill-tab-label]]:sr-only"
-              tabs={[
-                { value: "create", label: "Create", icon: <HugeiconsIcon icon={SparklesIcon} className="size-3.5" /> },
-                { value: "train", label: "Train", icon: <HugeiconsIcon icon={TestTubeOutlineIcon} className="size-3.5" /> },
-              ]}
+      <CreateNews kind="images" active={active} />
+      {pageMode === "train" && (
+        <MediaRailResizeHandle kind="images" placement="page" className="hidden @[50rem]:block" />
+      )}
+      <CreateHeader
+        kind="images"
+        tools={pageMode === "train" ? { ...tools, value: "train" } : tools}
+        subject={
+          pageMode === "train" && (
+            <TrainBaseSelector
+              families={trainFamilies}
+              familyName={trainFamilyName}
+              base={trainBaseChoice}
+              onSelect={(family, repo) => {
+                setTrainFamilyName(family);
+                setTrainModelPicked(true);
+                setTrainBaseChoice(repo);
+              }}
             />
-          </div>
-          <MediaHeaderActions className="pr-[calc(var(--thread-scrollbar-gutter,10px)+0.5rem*var(--ui-space-scale,1)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]">
-            <MediaApiButton
-              kind="images"
-              model={status?.loaded ? (status.repo_id ?? null) : null}
-            />
-            <LibraryPageLink tab="images" iconOnly={true} />
-            <SiblingMediaPageLink to="/video" />
-          </MediaHeaderActions>
-        </div>
-      </div>
+          )
+        }
+        onHome={
+          pageMode === "train"
+            ? () => (useCreateView.getState().favorites ? showWall() : setPageMode("create"))
+            : stageShown
+              ? showWall
+              : undefined
+        }
+        back={pageMode === "train"}
+      >
+        {pageMode !== "train" && <WallControls kind="images" wall={!stageShown} />}
+      </CreateHeader>
       {trainMounted && (
         <div className={pageMode === "train" ? "contents" : "hidden"} inert={pageMode !== "train" || undefined}>
           <DiffusionTrainPanel
@@ -7460,42 +8628,559 @@ export function ImagesPage({
             baseChoice={trainBaseChoice}
             onBaseChoiceChange={setTrainBaseChoice}
             onFamiliesChange={setTrainFamilies}
+            modelPicked={trainModelPicked}
             savedPresets={true}
           />
         </div>
       )}
       {pageMode !== "train" && (
-      /* Settings column + preview canvas */
-      <div className="flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-y-auto overflow-x-hidden @[50rem]:flex-row @[50rem]:overflow-hidden">
-        <div
-          data-tour="images-settings"
-          className="flex w-full shrink-0 flex-col border-b border-border/60 @[50rem]:w-[min(var(--media-rail-width,calc(408px*var(--ui-space-scale,1))),calc(100%-var(--media-header-min-width)))] @[50rem]:overflow-hidden @[50rem]:border-r @[50rem]:border-b-0"
-        >
+        <div className="relative flex min-h-0 w-full min-w-0 flex-1">
           <div
-            ref={attachSettingsScroll}
-            onScroll={onSettingsScroll}
-            className={cn(
-              "hover-scrollbar panel-scroll-fade-action flex min-h-0 flex-1 flex-col gap-4 px-10 max-sm:px-5 pt-9 pb-6 @[50rem]:overflow-y-auto @[50rem]:[scrollbar-gutter:stable] @[50rem]:pr-[calc(var(--spacing)*10-var(--classic-scrollbar-width,0px))]",
-              settingsFadeClass,
-            )}
+            ref={previewDropRef}
+            data-tour="images-preview"
+            className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", railPane, !wallShown && TOOL_STRIP_PANE)}
+            onDragOver={onImportDragOver}
+            onDrop={onImportDrop}
           >
-            <div className="mb-2 flex items-start justify-between gap-3">
-              <div className="min-w-0 grid gap-1.5">
-                <h2 className="flex items-center gap-2 font-heading text-xl font-medium leading-none text-foreground">
-                  <HugeiconsIcon
-                    icon={activeWorkflowTab.icon}
-                    className="size-[calc(18px*var(--ui-space-scale,1))] shrink-0"
+            <input
+              ref={importFileRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              className="hidden"
+              data-testid="images-import-settings-input"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = "";
+                if (file) void importSettingsFromFile(file);
+              }}
+            />
+            <ToolRail {...tools} floating={fullWidth} dataTour="images-tools" />
+            {!wallShown && (
+              <PictureStrip
+                active={active}
+                current={
+                  onExample && !stagePreviewShown && (stageUpload || !pickShowsOnly)
+                    ? stageExample?.id
+                    : stagePreviewShown || stageUpload || !selected
+                      ? null
+                      : `image:${selected.id}`
+                }
+                lead={runTile}
+                examples={IMAGE_EXAMPLES}
+                onExample={(example) => workOnExample(example)}
+                onFile={(file) => void readSource(file, workOn)}
+                onPick={pickStripItem}
+                onReorder={() => {
+                  // The stage shows the first picture until one is picked: keep it there, not the moved one.
+                  if (!stageUpload && selected && selected.id !== selectedId) {
+                    galleryCache.selectedId = selected.id;
+                    setSelectedId(selected.id);
+                  }
+                }}
+              />
+            )}
+            <WallViewer
+              active={active && pageMode === "create"}
+              kind="image"
+              extra={(item) => (
+                <>
+                  {item.media?.draft && canEnhance && (
+                    <ViewerPill
+                      icon={SparklesIcon}
+                      label="Enhance"
+                      title="Finish this draft at full size. Small details may change."
+                      onClick={() => runFrom(item, enhanceDraft)}
+                    />
+                  )}
+                  <ViewerRecipe
+                    id={item.id.slice("image:".length)}
+                    onRestore={(image, exact) => {
+                      setViewing(null);
+                      restoreSettings(image, exact);
+                    }}
                   />
-                  {activeWorkflowTab.heading ?? activeWorkflowTab.label}
-                </h2>
-                <p className="text-xs leading-snug text-muted-foreground">
-                  {activeWorkflowTab.hint}
-                </p>
-              </div>
+                </>
+              )}
+              tools={(item) => (
+                <>
+                  {offersVary && !item.media?.edited && (
+                    <DropdownMenuItem
+                      disabled={busy !== null}
+                      title={`Re-runs this image's own settings and seed with a new variation seed at strength ${sdCaps?.vary_strength ?? FALLBACK_VARY_STRENGTH}: same composition, small changes`}
+                      onClick={() => runFrom(item, handleVary)}
+                    >
+                      <HugeiconsIcon icon={SparklesIcon} strokeWidth={1.75} className="size-icon" />
+                      Vary
+                    </DropdownMenuItem>
+                  )}
+                </>
+              )}
+              more={(item) => (
+                <>
+                  <DropdownMenuItem onClick={() => saveAs(item, "png")}>Save as PNG</DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => saveAs(item, "jpeg")}>Save as JPEG (smaller)</DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => saveAs(item, "webp")}>Save as WebP</DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() => useSettingsDialogStore.getState().openDialog("library")}
+                    className="justify-between gap-4 text-muted-foreground"
+                  >
+                    Info stamp
+                    <span className="text-xs">{imageInfoStamp ? "On" : "Off"}</span>
+                  </DropdownMenuItem>
+                </>
+              )}
+            />
+            {!wallShown && active && pageMode === "create" && (
+              <ViewerPlace>
+                <ExampleViewer examples={stageExamples} onUse={takeExample} toolStart={toolStart} />
+              </ViewerPlace>
+            )}
+            <div className={cn("flex min-h-0 flex-1 flex-col", !wallShown && "hidden")} inert={!wallShown || undefined}>
+              <RunWall
+                active={active && wallShown}
+                kind="image"
+                progress={genProgress}
+                waiting={busy === "generating" ? batchSize : 0}
+                ratio={outputRatio}
+                run={runTitle}
+                preview={livePreview}
+                onEnhance={canEnhance ? (item) => runFrom(item, enhanceDraft) : undefined}
+                examples={IMAGE_EXAMPLES}
+                onExample={takeExample}
+                toolStart={toolStart}
+                empty={
+                  busy === "generating" || !settingUp ? null : (
+                    <div className="flex justify-center pt-12 text-center sm:px-[calc(76px*var(--ui-space-scale,1))]">
+                      <StarterGallery scope="image" host={hostClass} onStart={handleStarter} />
+                    </div>
+                  )
+                }
+              />
+            </div>
+            <div
+              className={cn(
+                "flex min-h-0 flex-1 pt-(--create-top) pb-[calc(var(--create-dock-height,180px)+0.25rem)] px-[var(--tool-strip,0px)]",
+                wallShown && "hidden",
+              )}
+            >
+              <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+                {painter && initImage && (
+                  <PaintStage
+                    key={`${painter}-${paintRound}`}
+                    image={initImage}
+                    mode={painter === "inpaint" ? "mask" : (localizedMode ?? "mask")}
+                    hidden={!paintShown || !active}
+                    memoryRef={painter === "inpaint" ? inpaintPaint : editPaint}
+                    applyMask={pendingMask}
+                    onMaskApplied={onMaskApplied}
+                    onLayerChange={painter === "inpaint" ? setMaskImage : onLocalizedLayer}
+                    onColorsChange={painter === "inpaint" ? undefined : onLocalizedColors}
+                  />
+                )}
+                <div
+                  className={cn(
+                    "hover-scrollbar relative flex flex-1 items-center justify-center overflow-auto px-6 py-4 [container-type:size]",
+                    paintShown && "hidden",
+                  )}
+                >
+                  {painter && !paintShown && busy !== "generating" && (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      className="absolute bottom-4 left-4 z-10 h-10 gap-1.5 rounded-full px-4 shadow-lg"
+                      onClick={openPainter}
+                    >
+                      <HugeiconsIcon icon={PaintbrushIcon} className="size-3.5" />
+                      {painter === "inpaint" ? "Edit mask" : "Edit region"}
+                    </Button>
+                  )}
+                  {stagePreviewShown ? (
+                    <LivePreviewImage
+                      progress={genProgress}
+                      alt="Live preview of the image being generated"
+                      data-testid="images-live-preview"
+                      style={{ maxWidth: width, maxHeight: height }}
+                      className="media-stage-shadow size-full object-contain shadow-sm"
+                    />
+                  ) : extending && initImage ? (
+                    <ExtendPreview
+                      src={initImage}
+                      width={extending.width}
+                      height={extending.height}
+                      sides={extendSides}
+                      percent={extendPct}
+                      onToggle={(side) => setExtendSides((now) => ({ ...now, [side]: !now[side] }))}
+                      open={opensPicture}
+                    />
+                  ) : stageUpload ? (
+                    <img
+                      {...opensPicture}
+                      src={stageUpload}
+                      alt="The picture to work on"
+                      className="max-h-full max-w-full cursor-zoom-in object-contain"
+                    />
+                  ) : selected && selectedSrc ? (
+                    <>
+                      {comparing && before ? (
+                        <CompareSlider before={before} after={selectedSrc} width={selected.width} height={selected.height} />
+                      ) : (
+                        <img
+                          {...opensPicture}
+                          src={selectedSrc}
+                          alt={selected.prompt}
+                          style={TRANSPARENCY_CHECKER}
+                          className="media-stage-shadow max-h-full max-w-full cursor-zoom-in object-contain shadow-sm"
+                        />
+                      )}
+                      {/* Actions grouped in one glass toolbar so they stay legible over any image. Size and seed
+                          live in the Recipe popover. */}
+                      {/* No button borders: focus returning from a menu would draw one. Keyboard focus tints instead. */}
+                      <div style={pictureFoot(selected)} className={cn(STAGE_BAR, "empty:hidden", busy === "generating" && "hidden")}>
+                        {comparable && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="gap-1.5 aria-pressed:bg-muted"
+                            title="Compare with the image this was made from"
+                            aria-pressed={comparing}
+                            onClick={toggleCompare}
+                          >
+                            <HugeiconsIcon icon={ViewIcon} strokeWidth={1.75} className="size-4" />
+                            Before
+                          </Button>
+                        )}
+                        {busy !== "generating" && stageButton}
+                      </div>
+                    </>
+                  ) : selected ? (
+                    <>
+                      {selectedThumb && (
+                        <img
+                          src={selectedThumb}
+                          alt={selected.prompt}
+                          style={{ maxWidth: selected.width, maxHeight: selected.height }}
+                          className="size-full object-contain"
+                        />
+                      )}
+                      <div style={pictureFoot(selected)} className={STAGE_BAR}>
+                        {srcErrors[selected.id] ? (
+                          <>
+                            <span role="alert" className="sr-only">Full-resolution download failed.</span>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="gap-1.5"
+                              title="Full-resolution download failed. Retry downloading."
+                              onClick={() => void ensureSrc(selected)}
+                            >
+                              <HugeiconsIcon icon={ReloadIcon} className="size-4" />
+                              Retry download
+                            </Button>
+                          </>
+                        ) : (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="gap-1.5"
+                            disabled
+                            title="Loading full-resolution image…"
+                          >
+                            <Spinner className="size-4" label="Loading full-resolution image" />
+                            Loading image…
+                          </Button>
+                        )}
+                      </div>
+                    </>
+                  ) : null}
 
+                  {busy === "generating" && (
+                    <div
+                      className={cn(
+                        "pointer-events-none absolute flex flex-col items-center gap-2 px-4",
+                        selectedSrc || livePreviewShown ? "inset-x-0 bottom-4" : "inset-0 justify-center",
+                      )}
+                    >
+                      {selectedSrc && !stagePreviewShown && stageButton && (
+                        <div className={cn(STAGE_PILL, "pointer-events-auto")}>{stageButton}</div>
+                      )}
+                      <div className="w-72 max-w-full rounded-xl bg-background/85 p-3 shadow-lg ring-1 ring-border backdrop-blur">
+                        <GenerateProgressStatus
+                          progress={genProgress}
+                          title={runTitle ?? null}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+            <CreateDock>
+              <GenerationQueuePanel
+                jobs={imageQueue.jobs}
+                onCancel={handleCancelQueued}
+                onMove={handleMoveQueued}
+                onClear={handleClearQueue}
+              />
+              <ToolBar {...tools} dataTour="images-tools" />
+              <form
+                data-tour="images-settings"
+                data-testid="images-composer"
+                className={cn(COMPOSER_CARD, "relative")}
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  generateNow();
+                }}
+              >
+                <ComposerDrop active={active} targets={dropTargets} onDrop={dropPicture} />
+                <ComposerPrompt
+                  hint={(external ? remote : status)?.prompt_hint || undefined}
+                  text={prompt}
+                  pictures={
+                    <>
+                    <IdeasLine ideas={ideas} />
+                    <ComposerPictures
+                      pictures={shownSources.map(({ src, at }) => ({
+                        src,
+                        label: `${imageWord} ${at + 1}`,
+                        badge: composerImages.length > 1 ? String(at + 1) : undefined,
+                        onShow: at === 0 && !sourceOnStage ? showSourceAgain : undefined,
+                      }))}
+                      onRemove={(index) => removePicture(shownSources[index].at)}
+                    />
+                    </>
+                  }
+                >
+                  <DeferredTextarea
+                    data-type-to-activate="prompt"
+                    dir="auto"
+                    rows={1}
+                    aria-label={workflow === "edit" ? "Instruction" : "Prompt"}
+                    className={COMPOSER_INPUT}
+                    placeholder={missingPicture || (workflow !== "create" && onExample) ? " " : WORKFLOW_PLACEHOLDERS[workflow]}
+                    readOnly={ideas.writing}
+                    value={prompt}
+                    onValueChange={setPrompt}
+                    onKeyDown={(e) => {
+                      if (recallPrompt(e)) return;
+                      if (!submitsOnEnter(e)) return;
+                      const typed = e.currentTarget.value;
+                      flushSync(() => setPrompt(typed));
+                      setSubmitAsk((n) => n + 1);
+                    }}
+                    onPaste={(e) => {
+                      const picture = e.clipboardData.files[0];
+                      if (picture?.type.startsWith("image/")) {
+                        e.preventDefault();
+                        addPicture(picture);
+                        return;
+                      }
+                      const text = e.clipboardData.getData("text/plain");
+                      if (isGenerationParametersPaste(text)) {
+                        e.preventDefault();
+                        void importSettingsFromText(text);
+                      }
+                    }}
+                  />
+                  {workflow !== "create" && (missingPicture || onExample) && (
+                    <ComposerSlot {...(onExample ? EXAMPLE_SLOTS : WORKFLOW_SLOTS)[workflow]} onClick={() => setAdding("picture")} />
+                  )}
+                </ComposerPrompt>
+                <div className={COMPOSER_ROW}>
+                  <div className={COMPOSER_CHIPS}>
+                    <AddMenu
+                      active={active}
+                      choices={addChoices}
+                      picking={adding}
+                      onPicking={setAdding}
+                      needs={missingPicture && prompt.trim() ? { id: "picture", label: "Add picture" } : undefined}
+                    />
+                    {workflow === "transform" ? (
+                      <ComposerChip icon={<HugeiconsIcon icon={MagicWand01Icon} strokeWidth={1.75} className="size-4" />} label="Strength" short="text-narrow" popover={strengthControls}>
+                        <span data-chip-unit={true}>Strength </span>{Math.round(strength * 100)}%
+                      </ComposerChip>
+                    ) : workflow === "extend" ? (
+                      <ComposerChip icon={<HugeiconsIcon icon={ExpandArrowsIcon} strokeWidth={1.75} className="size-4" />} label="Expand by" short="text-narrow" popover={extendControls}>
+                        <span data-chip-unit={true}>Grow by </span>{extendPct}%
+                      </ComposerChip>
+                    ) : workflow === "upscale" ? (
+                      <ComposerChip icon={<HugeiconsIcon icon={ZoomInAreaIcon} strokeWidth={1.75} className="size-4" />} label="Scale" short="text-narrow" popover={upscaleControls}>
+                        {upscaleFactor}×
+                        {upscaled && (
+                          <span data-chip-unit={true} className="ml-1.5 font-normal text-muted-foreground">
+                            {upscaled.width} × {upscaled.height}
+                          </span>
+                        )}
+                      </ComposerChip>
+                    ) : workflow === "inpaint" || (cloud && workflow === "edit") || unifiedEditActive || (workflow === "edit" && !unifiedEdit) ? null : (
+                      <ComposerChip icon={<RatioGlyph ratio={width / height} />} label="Size" short={aspect === "custom" ? "icon" : "icon-narrow"} popover={sizeControls}>
+                        {aspect === "custom" ? `${width} × ${height}` : portrait ? aspect.split(":").reverse().join(":") : aspect}
+                      </ComposerChip>
+                    )}
+                    <ComposerChip
+                      icon={<HugeiconsIcon icon={Layers01Icon} strokeWidth={1.75} className="size-4" />}
+                      label="How many"
+                      popover={howManyField}
+                    >
+                      {howMany}
+                      <span data-chip-unit={true}>{howMany === 1 ? " image" : " images"}</span>
+                    </ComposerChip>
+                    <IdeasButton
+                      ideas={ideas}
+                      onFile={workflow === "edit" ? undefined : (file) => void openPicture(file, describe)}
+                      onItem={(item) => void openPicture(item, describe)}
+                      onChange={
+                        workflow === "create" && canUse("edit")
+                          ? (words) => {
+                              setPromptFor("edit", words);
+                              pickTool("edit");
+                            }
+                          : undefined
+                      }
+                    />
+                  </div>
+                  <ArrivingNote
+                    note={arriving.note}
+                    onCancel={() => {
+                      arriving.drop();
+                      sourceLanding.current = Promise.resolve();
+                    }}
+                  />
+                  {generateButton.notice && !loadingThere ? (
+                    <p role="status" data-testid="images-generate-notice" title={generateButton.notice} className={COMPOSER_NOTE}>
+                      {generateButton.notice === toolProblem ? (
+                        <button type="button" className="cursor-pointer text-right underline underline-offset-2" onClick={() => setSelectorOpen(true)}>
+                          {toolProblem}
+                        </button>
+                      ) : (
+                        generateButton.notice
+                      )}
+                    </p>
+                  ) : null}
+                  {(shownEstimate !== null || (drafting && busy === null)) && !generateButton.notice && (
+                    <span
+                      data-testid="images-time-estimate"
+                      title={shownEstimate === null ? undefined : `Takes ${estimateLabel(shownEstimate).toLowerCase()}, going by your earlier images with this model`}
+                      className={COMPOSER_ESTIMATE}
+                    >
+                      {[drafting && "Draft", shownEstimate !== null && estimateLabel(shownEstimate).replace("About ", "~")].filter(Boolean).join(", ")}
+                    </span>
+                  )}
+                  {modelPicker}
+                  <div className={cn(COMPOSER_RUN, busy === "loading" ? NARROW_HIDDEN : choosing && busy !== "generating" && RUN_AWAY)}>
+                    <DictateButton active={active} className={PHONE_HIDDEN} />
+                    {busy === "generating" ? (
+                      /* Replaces Generate while a run is in flight. Every workflow funnels through the same
+                         handler, so one control stops all of them. */
+                      <>
+                        <Button
+                          type="button"
+                          className={COMPOSER_STOP}
+                          variant="outline"
+                          onClick={(event) => {
+                            if (isSecondClick(startedAt.current, performance.now())) return;
+                            keepPlace(event);
+                            void handleCancelGenerate();
+                          }}
+                        >
+                          <RunStopRing progress={genProgress} />
+                          {stopButtonLabel({ stopping, done: genDone, count: genTotal })}
+                        </Button>
+                        {canQueue && compareRun === null && (
+                          <RunArrow label="Queue" onClick={queueAnother} disabled={!canQueueNow} />
+                        )}
+                      </>
+                    ) : choosing ? null : (
+                      <>
+                        {reloadPending && !external && status?.loaded && (canReapply || residentReloadTarget(status) !== null) && (
+                          <Tooltip>
+                            <TooltipTrigger asChild={true}>
+                              <Button
+                                type="button"
+                                aria-label="Reapply"
+                                className={COMPOSER_STOP}
+                                variant="secondary"
+                                disabled={busy !== null}
+                                onClick={handleReapply}
+                              >
+                                <HugeiconsIcon icon={Refresh01Icon} className="size-4" />
+                                <span className={PHONE_HIDDEN}>Reapply</span>
+                                {reloadPending && <span aria-hidden={true} className="size-1.5 rounded-full bg-control-accent" />}
+                              </Button>
+                            </TooltipTrigger>
+                            <TooltipContent>Reload the current model with the advanced options</TooltipContent>
+                          </Tooltip>
+                        )}
+                        <RunArrow
+                          type="submit"
+                          disabled={(pictureComing ? !canPress : generateButton.disabled) || ideas.writing}
+                          label={runLabel}
+                          hint={needsPaint ? "Paint an area first" : undefined}
+                        />
+                      </>
+                    )}
+                  </div>
+                </div>
+                <div className="flex flex-col gap-1 empty:hidden [&>*]:pt-2">
+                  {reloadPending && !external && busy === null && (canReapply || residentReloadTarget(status) !== null) && (
+                    <ReloadPendingNote />
+                  )}
+                  {!external && busy === null && heldByOtherAccount(status) && (
+                    <p role="status" className="w-full text-center text-ui-11 leading-snug text-muted-foreground">
+                      {HELD_BY_OTHER_ACCOUNT_NOTICE}
+                    </p>
+                  )}
+                  {jsonNote && (
+                    <div
+                      data-testid="json-caption-note"
+                      className="space-y-2 rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground"
+                    >
+                      <p>
+                        {jsonNote === "invalid"
+                          ? JSON_CAPTION_INVALID_HINT
+                          : jsonNote === "unfilled"
+                            ? JSON_CAPTION_UNFILLED_HINT
+                            : JSON_CAPTION_HINT}{" "}
+                        <a
+                          href={JSON_CAPTION_GUIDE_URL}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="underline underline-offset-2 hover:text-foreground"
+                        >
+                          Prompting guide
+                        </a>
+                      </p>
+                      {jsonNote === "plain" && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          className="text-xs"
+                          onClick={() => setPrompt((p) => jsonCaptionTemplate(p))}
+                        >
+                          Use JSON template
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </form>
+            </CreateDock>
+          </div>
+          <CreatePanel
+            kind="images"
+            title={workflow === "create" ? "Image settings" : `${activeWorkflowTab.label} settings`}
+            onApi={() =>
+              useSettingsDialogStore.getState().openMediaApi({
+                kind: "images",
+                model: status?.loaded && status.repo_id ? publicModelId(status.repo_id) : null,
+              })
+            }
+          >
+            <div className={CREATE_PANEL_BODY}>
               {workflow === "create" && (
-                <div className="mt-[calc((var(--text-xl)-18px*var(--ui-space-scale,1))/2+18px*var(--ui-space-scale,1)*0.052)]">
+                <PanelGroup title="Preset">
                   <MediaGenerationPresetControl
+                    wide={true}
                     kind="image"
                     presets={imagePresets.presets}
                     activePreset={imagePresets.activePreset}
@@ -7507,7 +9192,7 @@ export function ImagesPage({
                     onImportFromFile={() => importFileRef.current?.click()}
                     onPasteParameters={() => setPasteOpen(true)}
                   />
-                </div>
+                </PanelGroup>
               )}
               <PasteParametersDialog
                 open={pasteOpen}
@@ -7516,932 +9201,729 @@ export function ImagesPage({
                 onTextChange={setPasteText}
                 onApply={importSettingsFromText}
               />
-            </div>
-
-            <RunTarget
-              models={externalModels}
-              unreachable={unreachableComputers}
-              value={external || lost || checkingPick ? externalModelId : null}
-              checking={checkingPick}
-              hosted={hosted}
-              disabled={busy !== null}
-              onPick={(id) => handleModelSelect(id, { source: "external", isLora: false })}
-              onLocal={() => pickExternal(null)}
-            />
-
-            {workflow === "transform" && (
-              <>
-                <Field
-                  label="Source image"
-                  hint="The image to transform. Generation redraws it guided by your prompt; the Strength below controls how far."
-                >
-                  <SourceDropzone stage={stagePicture} value={initImage} onChange={handleInitChange} cropSubject="Source image" />
-                </Field>
-                <SliderField
-                  label="Strength"
-                  hint="How much to redraw the source. Low keeps the original composition; high reimagines it from the prompt."
-                  value={strength}
-                  min={0.1}
-                  max={1}
-                  step={0.05}
-                  onChange={setStrength}
-                />
-              </>
-            )}
-
-            {workflow === "inpaint" && (
-              <>
-                {!initImage ? (
-                  <Field
-                    label="Source image"
-                    hint="The image to edit. After uploading, paint over the area you want to regenerate; the rest is kept."
-                  >
-                    <SourceDropzone stage={stagePicture} value={null} onChange={handleInitChange} />
-                  </Field>
-                ) : (
-                  <>
-                    <Field
-                      label="Mask"
-                      hint="Paint over the area to regenerate on the large image. It is repainted from your prompt; everything else is preserved."
-                    >
-                      <PaintPreview
-                        image={initImage}
-                        layer={maskImage}
-                        mode="mask"
-                        painting={paintShown}
-                        onOpen={openPainter}
-                      />
-                    </Field>
-                    <MaskFromTextPanel image={initImage} onMask={onTextMask} />
-                    <div className="flex gap-2">
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="sm"
-                        className="flex-1"
-                        onClick={openInpaintCrop}
-                      >
-                        <HugeiconsIcon icon={ImageCropIcon} className="size-3.5" />
-                        Crop
-                      </Button>
-                      {inpaintCropDialog}
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="sm"
-                        className="flex-1"
-                        onClick={() => handleInitChange(null)}
-                      >
-                        <HugeiconsIcon icon={ImageAdd02Icon} className="size-3.5" />
-                        Replace image
-                      </Button>
-                    </div>
-                    <SliderField
-                      label="Strength"
-                      hint="How much to redraw the masked region. Low blends with the source; high fully reimagines it from the prompt."
-                      value={strength}
-                      min={0.1}
-                      max={1}
-                      step={0.05}
-                      onChange={setStrength}
-                    />
-                    <SliderField
-                      label="Mask blur"
-                      hint="Softens the mask edge by this many pixels so the repainted region blends into the source. 0 keeps the hard edge."
-                      value={maskBlur}
-                      min={0}
-                      max={MASK_BLUR_MAX}
-                      step={1}
-                      onChange={setMaskBlur}
-                    />
-                    {onlyMaskedSupported && (
-                      <>
-                        <div className="flex items-center justify-between">
-                          <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
-                            Only masked
-                            <InfoHint>
-                              Repaint just the masked area plus padding at full resolution, then paste it back. Sharper small edits on big images; the model sees less of the surroundings.
-                            </InfoHint>
-                          </span>
-                          <Switch
-                            checked={inpaintOnlyMasked}
-                            onCheckedChange={setInpaintOnlyMasked}
-                            aria-label="Only masked"
-                          />
-                        </div>
-                        {inpaintOnlyMasked && (
-                          <SliderField
-                            label="Padding"
-                            hint="Pixels of context kept around the mask when repainting only the masked area."
-                            value={inpaintPadding}
-                            min={0}
-                            max={INPAINT_PADDING_MAX}
-                            step={4}
-                            onChange={setInpaintPadding}
-                          />
-                        )}
-                      </>
-                    )}
-                  </>
-                )}
-              </>
-            )}
-
-            {workflow === "extend" && (
-              <>
-                <Field
-                  label="Source image"
-                  hint="The image to outpaint. The canvas grows on the selected sides and the new area is filled from your prompt; the original is kept."
-                >
-                  <SourceDropzone stage={stagePicture} value={initImage} onChange={handleInitChange} cropSubject="Source image" />
-                </Field>
-                <SliderField
-                  label="Expand by"
-                  hint="How far to grow each selected side, as a percent of the image's size."
-                  value={extendPct}
-                  min={10}
-                  max={100}
-                  step={5}
-                  onChange={setExtendPct}
-                />
-                <Field label="Sides" hint="Which edges to extend.">
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {(
-                      [
-                        ["top", "Top"],
-                        ["bottom", "Bottom"],
-                        ["left", "Left"],
-                        ["right", "Right"],
-                      ] as Array<[keyof ExtendSides, string]>
-                    ).map(([key, label]) => {
-                      const on = extendSides[key];
-                      return (
-                        <button
-                          key={key}
-                          type="button"
-                          aria-pressed={on}
-                          onClick={() => setExtendSides((s) => ({ ...s, [key]: !s[key] }))}
-                          className={cn(
-                            // No border: the fill alone marks state, and index.css would blank a ring on mouse focus.
-                            "rounded-full px-2 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                            on
-                              ? "bg-wash-15 text-foreground hover:bg-wash-20 dark:bg-wash-25 dark:hover:bg-wash-30"
-                              : "bg-muted text-muted-foreground hover:bg-muted/70 hover:text-foreground dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))]",
-                          )}
-                        >
-                          {label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </Field>
-              </>
-            )}
-
-            {workflow === "upscale" && (
-              <>
-                <Field
-                  label="Source image"
-                  hint="The image to upscale. It is enlarged by the factor below, then re-detailed at higher resolution guided by your prompt; keep the prompt describing the same content."
-                >
-                  <SourceDropzone stage={stagePicture} value={initImage} onChange={handleInitChange} cropSubject="Source image" />
-                </Field>
-                <SliderField
-                  label="Scale"
-                  hint="How much larger to make the image. The output size is the source size times this factor (capped and rounded to a multiple of 16)."
-                  value={upscaleFactor}
-                  min={1.5}
-                  max={4}
-                  step={0.5}
-                  onChange={setUpscaleFactor}
-                />
-                <SliderField
-                  label="Detail strength"
-                  hint="How much new detail to add while upscaling. Low keeps the image faithful to the source; high adds more (and may drift). 0.35 is a good hires-fix default."
-                  value={upscaleStrength}
-                  min={0.1}
-                  max={0.6}
-                  step={0.05}
-                  onChange={setUpscaleStrength}
-                />
-                <UpscaleModelField models={upscaleModels} value={upscaleModel} onChange={setUpscaleModel} />
-              </>
-            )}
-
-            {workflow === "reference" && (
-              <>
-                <Field
-                  label={unifiedEdit ? `${imageWord} 1` : "Reference image"}
-                  hint="A reference the model draws on (subject, style, or composition) while generating a NEW image from your prompt at the size below. Unlike Transform, it is not a redraw of this image, so there is no strength."
-                >
-                  <SourceDropzone stage={stagePicture} value={initImage} onChange={handleInitChange} cropSubject={unifiedEdit ? `${imageWord} 1` : "Reference image"} />
-                </Field>
-                {renderAdditionalImages(
-                  (i) => i + 2,
-                  "An extra reference combined with the others (e.g. one for the subject, one for the style). Refer to it in the prompt by its number.",
-                )}
-                {referenceDetailControl}
-                {engineNotes}
-              </>
-            )}
-
-            {workflow === "edit" && !unifiedEdit && (
-              <>
-                <Field
-                  label={multiImageEdit ? "Image 1 (source)" : "Source image"}
-                  hint="The image to edit. Describe the change in the prompt below (e.g. 'make it night', 'add a red hat', 'change the background to a beach')."
-                >
+              {workflow !== "create" && (
+                <PanelGroup>
+              <p className="text-xs leading-snug text-muted-foreground">{activeWorkflowTab.hint}</p>
+              {workflow === "transform" && (
+                <>
                   <SourceDropzone
+                    label="Source image"
+                    hint="The image to transform. Generation redraws it guided by your prompt; the Strength below controls how far."
                     stage={stagePicture}
                     value={initImage}
                     onChange={handleInitChange}
-                    cropSubject={multiImageEdit ? "Image 1" : "Source image"}
+                    cropSubject="Source image"
                   />
-                </Field>
-                {multiImageEdit &&
-                  renderAdditionalImages(
-                    (i) => i + 2,
-                    "Another input the instruction can refer to by its number, such as a person, product or style to bring into the source. The output keeps the source's size.",
-                  )}
-              </>
-            )}
+                  {strengthControls}
+                </>
+              )}
 
-            {unifiedEditActive && (
-              <>
-                {initImage && localizedMode ? (
-                  <Field
-                    label="Image 1 (source)"
-                    hint={
-                      localizedMode === "annotate"
-                        ? "Draw outlines or marks around what to change on the large image, in the colours your instruction names."
-                        : localizedMode === "paint"
-                          ? "Paint the area to change in white on the large image. The model sees the white paint on the source."
-                          : "Paint the area to change on the large image. It is sent as a white-on-black mask, Image 2, right after the source."
-                    }
-                  >
-                    <div className="space-y-1.5">
-                      <PaintPreview
-                        image={initImage}
-                        layer={localizedLayer}
-                        mode={localizedMode}
-                        painting={paintShown}
-                        onOpen={openPainter}
-                      />
-                      {localizedMode !== "annotate" && (
-                        <MaskFromTextPanel image={initImage} onMask={onTextMask} />
-                      )}
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="sm"
-                        className="w-full"
-                        onClick={() => handleInitChange(null)}
+              {workflow === "inpaint" && (
+                <>
+                  {!initImage ? (
+                    <SourceDropzone
+                      label="Source image"
+                      hint="The image to edit. After uploading, paint over the area you want to regenerate; the rest is kept."
+                      stage={stagePicture}
+                      value={null}
+                      onChange={handleInitChange}
+                    />
+                  ) : (
+                    <>
+                      <PanelField
+                        label="Mask"
+                        hint="Paint over the area to regenerate on the large image. It is repainted from your prompt; everything else is preserved."
                       >
-                        <HugeiconsIcon icon={TrashIcon} className="size-3.5" />
-                        Remove source image
-                      </Button>
-                    </div>
-                  </Field>
-                ) : (
-                  <Field
-                    label={`${imageWord} 1 (source)`}
-                    hint={
-                      imageWord === "Picture"
-                        ? "The image to edit. Describe the change in the instruction below; add up to 15 more pictures and refer to them as <Picture 1>, <Picture 2> and so on, saying what to keep and what to change."
-                        : maxExtras === 0
-                          ? "The image to edit. Describe the change in the instruction below."
-                          : "The image to edit. Describe the change in the instruction below; add more images to combine them, and refer to them as Image 2, Image 3 and so on."
-                    }
-                  >
-                    <SourceDropzone stage={stagePicture} value={initImage} onChange={handleInitChange} cropSubject={`${imageWord} 1`} />
-                  </Field>
-                )}
-                {conditioning?.localized_edit_modes?.length ? (
-                  <Field
-                    label="Localize"
-                    hint="Point the edit at a region. It guides a generative edit: the model redraws the whole image and is asked to change the marked area, so pixels outside it are not guaranteed to stay identical."
-                  >
-                    <Select
-                      value={localizedMode ?? "off"}
-                      onValueChange={(v) => {
-                        setLocalizedMode(v === "off" ? null : (v as LocalizedEditMode));
-                        setStageView("paint");
-                        setLocalizedLayer(null);
-                        setLocalizedColors([]);
-                      }}
-                    >
-                      <SelectTrigger aria-label="Localize">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="off">Off (whole image)</SelectItem>
-                        {conditioning.localized_edit_modes.includes("annotate") && (
-                          <SelectItem value="annotate">Colour annotations</SelectItem>
-                        )}
-                        {conditioning.localized_edit_modes.includes("paint") && (
-                          <SelectItem value="paint">White paint on the source</SelectItem>
-                        )}
-                        {conditioning.localized_edit_modes.includes("mask") && (
-                          <SelectItem value="mask">Separate mask (Image 2)</SelectItem>
-                        )}
-                      </SelectContent>
-                    </Select>
-                  </Field>
-                ) : null}
-                {localizedMode && (
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="sm"
-                        className="flex-1"
-                        onClick={() =>
-                          setPrompt((p) => withLocalizedHint(p, localizedMode, localizedColors))
-                        }
-                      >
-                        <HugeiconsIcon icon={PlusSignIcon} data-icon="inline-start" />
-                        Add region wording
-                      </Button>
-                )}
-                {renderAdditionalImages(
-                  (i) => additionalImageNumber(i, localizedMode),
-                  "Another input the instruction can refer to by its number, such as a person, product or style to bring into the source.",
-                )}
-                <Field
-                  label="Output size"
-                  hint="Match Image 1 keeps the source's proportions at the chosen size. Custom uses the aspect ratio and resolution below. The size shown is the size generated."
-                >
-                  <div className="flex items-center gap-2">
-                    <Select
-                      value={editSizing}
-                      onValueChange={(v) => setEditSizing(v as EditSizing)}
-                    >
-                      <SelectTrigger aria-label="Output size" className="flex-1">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="source">Match Image 1</SelectItem>
-                        <SelectItem value="custom">Custom</SelectItem>
-                      </SelectContent>
-                    </Select>
-                    {editSizing === "source" && matchSizeChoosable(loadedFamily) && (
-                      <Select
-                        value={String(matchResolution)}
-                        onValueChange={(v) => setMatchResolution(Number(v))}
-                      >
-                        <SelectTrigger aria-label="Match size" className="w-[calc(120px*var(--ui-space-scale,1))]">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {[512, 768, 1024, 1536, 2048]
-                            .filter((r) => r <= sizeLimits.maxSide)
-                            .map((r) => (
-                              <SelectItem key={r} value={String(r)}>
-                                {r === 2048 ? "2K" : `${r} px`}
-                              </SelectItem>
-                            ))}
-                        </SelectContent>
-                      </Select>
-                    )}
-                  </div>
-                  <p className="text-ui-11 tabular-nums text-muted-foreground">
-                    {editSizing === "source" && !sourceDims
-                      ? "Add Image 1 to size the output from it."
-                      : `${editSize.width} × ${editSize.height}`}
-                  </p>
-                </Field>
-                {editSizing === "custom" && sizeControls}
-                {referenceDetailControl}
-                {engineNotes}
-                {localizedEdit && (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    className="w-full"
-                    onClick={() => setPrompt((p) => withTransparencyPrompt(p))}
-                  >
-                    Ask for a transparent background
-                  </Button>
-                )}
-              </>
-            )}
-
-            {workflow === "edit" && (
-              <div className="flex items-center justify-between gap-3">
-                <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
-                  Keep unchanged areas
-                  <InfoHint>
-                    Edit models redraw the whole picture, so colours and small details drift even where you asked for
-                    nothing. This puts the source&apos;s own pixels back wherever the edit left the picture alone. Turn it
-                    off for edits that change everything, such as a new style.
-                  </InfoHint>
-                </span>
-                <Switch checked={snapback} onCheckedChange={setSnapback} aria-label="Keep unchanged areas" />
-              </div>
-            )}
-
-            <Field
-              label={workflow === "edit" ? "Instruction" : "Prompt"}
-              hint={(external ? remote : status)?.prompt_hint || undefined}
-              action={
-                workflow === "edit" ? undefined : (
-                  <DescribeImageButton
-                    active={active}
-                    stageImage={
-                      selected
-                        ? async () =>
-                            fitImageDataUrl(await blobToDataUrl(await fetchGalleryBlob(selected.url)), DESCRIBE_IMAGE_SIDE)
-                        : null
-                    }
-                    onUse={setPrompt}
-                  />
-                )
-              }
-            >
-              <DeferredTextarea
-                data-type-to-activate="prompt"
-                rows={4}
-                className={cn(PROMPT_BOX_CLASS, "min-h-32")}
-                placeholder={
-                  examplesDismissed[workflow] ? undefined : WORKFLOW_EXAMPLE_PROMPTS[workflow]
-                }
-                value={prompt}
-                onFocus={() => {
-                  if (examplesDismissed[workflow]) return;
-                  dismissExample(`images:${workflow}`);
-                  setExamplesDismissed((prev) => ({ ...prev, [workflow]: true }));
-                }}
-                onValueChange={setPrompt}
-                onPaste={(e) => {
-                  const text = e.clipboardData.getData("text/plain");
-                  if (isGenerationParametersPaste(text)) {
-                    e.preventDefault();
-                    void importSettingsFromText(text);
-                  }
-                }}
-              />
-            </Field>
-            {jsonNote && (
-              <div
-                data-testid="json-caption-note"
-                className="space-y-2 rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground"
-              >
-                <p>
-                  {jsonNote === "invalid"
-                    ? JSON_CAPTION_INVALID_HINT
-                    : jsonNote === "unfilled"
-                      ? JSON_CAPTION_UNFILLED_HINT
-                      : JSON_CAPTION_HINT}{" "}
-                  <a
-                    href={JSON_CAPTION_GUIDE_URL}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="underline underline-offset-2 hover:text-foreground"
-                  >
-                    Prompting guide
-                  </a>
-                </p>
-                {jsonNote === "plain" && (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    className="text-xs"
-                    onClick={() => setPrompt((p) => jsonCaptionTemplate(p))}
-                  >
-                    Use JSON template
-                  </Button>
-                )}
-              </div>
-            )}
-            {upsamplerCapability.supported && (
-              <EnhancePromptControls
-                enabled={enhanceOn}
-                onEnabledChange={changeEnhancePrompt}
-                modelKey={`${status?.repo_id ?? ""}|${status?.gguf_filename ?? ""}|${loadEpoch}`}
-                family={status?.family ?? null}
-                prompt={prompt}
-                previewRequest={() => {
-                  const conditioned = workflow === "edit" || workflow === "reference";
-                  const images = conditioned
-                    ? [initImage, ...referenceImages].filter((src): src is string => Boolean(src))
-                    : [];
-                  return {
-                    prompt: prompt.trim(),
-                    variant: upsamplerVariantFor(status?.family),
-                    ...(status?.family ? { family: status.family } : {}),
-                    ...(images.length ? { reference_images: images } : {}),
-                  };
-                }}
-                onUseCaption={(caption) => {
-                  setPrompt(caption);
-                  setEnhanceOverride(false);
-                }}
-              />
-            )}
-            {negativeCapable && (
-              <NegativePromptField
-                value={negativePrompt}
-                onChange={setNegativePrompt}
-                open={negativeOpen}
-                onOpenChange={setNegativeOpen}
-                hint={
-                  negativeMinGuidance === null
-                    ? "What to steer the image away from."
-                    : `What to steer the image away from. Only used when guidance is above ${negativeMinGuidance}.`
-                }
-              />
-            )}
-            {!external && !loraCapable && offersNativeLoraReload(status) && (
-              <div className="flex items-center justify-between gap-2 rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground">
-                <span>LoRAs are off on this load; the native engine applies them to this GGUF.</span>
-                <Button size="sm" variant="secondary" className="shrink-0 text-xs" disabled={busy !== null} onClick={handleNativeReload}>
-                  Reload with native engine
-                </Button>
-              </div>
-            )}
-            {!external && !loraCapable && offersCompiledLoraReload(status) && (
-              <div className="flex items-center justify-between gap-2 rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground">
-                <span>Speed compiled this model after a few images, so LoRAs are off. Reload it to add LoRAs.</span>
-                {(canReapply || residentReloadTarget(status) !== null) && (
-                  <Button size="sm" variant="secondary" className="shrink-0 text-xs" disabled={busy !== null} onClick={handleReapply}>
-                    Reload model
-                  </Button>
-                )}
-              </div>
-            )}
-            {loraOffNote && (
-              <div className="rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground">{loraOffNote}</div>
-            )}
-            {loraWaitNote && (
-              <div className="flex items-center justify-between gap-2 rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground">
-                <span className="min-w-0 break-words">{loraWaitNote}</span>
-                <Button size="sm" variant="secondary" className="shrink-0 text-xs" disabled={busy !== null} onClick={() => setLoras([])}>
-                  Remove
-                </Button>
-              </div>
-            )}
-            {loraCapable && (
-              <Field
-                label="LoRAs"
-                hint="Style or character adapters applied on top of the model. Pick one from Add LoRA, enter a Hugging Face repo id, or add a folder of LoRA files, then set the strength (1.0 = full effect, 0 disables). Stack several."
-              >
-                <div className="space-y-2">
-                  {availableLoras.length > 0 && (
-                    <datalist id="diffusion-lora-suggestions">
-                      {sortedLoras.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.fine_tuned ? `${a.display_name} (fine-tuned)` : a.display_name}
-                        </option>
-                      ))}
-                    </datalist>
-                  )}
-                  {loras.map((sel, i) => (
-                    <div
-                      // Index key: sel.id is the editable input value, so keying on it drops focus.
-                      key={i}
-                      className="space-y-1.5 rounded-lg border border-border bg-muted/30 p-2"
-                    >
-                      <div className="flex items-center gap-2">
-                        <Input
-                          value={sel.id}
-                          autoFocus={i === focusLoraRow}
-                          // One-shot, so a recipe restore mounting a row at this index stays unfocused.
-                          onFocus={() => {
-                            typedLoraId.current = sel.id;
-                            if (i === focusLoraRow) setFocusLoraRow(null);
-                          }}
-                          onBlur={() => {
-                            if (typedLoraId.current !== sel.id) applyLoraRecipe(sel);
-                          }}
-                          list={availableLoras.length > 0 ? "diffusion-lora-suggestions" : undefined}
-                          placeholder="owner/name or owner/name:file.safetensors"
-                          spellCheck={false}
-                          autoCapitalize="none"
-                          autoCorrect="off"
-                          className="h-8 flex-1 text-xs"
-                          onChange={(e) =>
-                            setLoras((prev) =>
-                              prev.map((p, j) => (j === i ? { ...p, id: e.target.value } : p)),
-                            )
-                          }
+                        <PaintPreview
+                          image={initImage}
+                          layer={maskImage?.preview ?? null}
+                          mode="mask"
+                          painting={paintShown}
+                          onOpen={openPainter}
                         />
+                      </PanelField>
+                      <MaskFromTextPanel image={initImage} onMask={onTextMask} />
+                      <div className="flex gap-2">
                         <Button
                           type="button"
-                          variant="ghost"
-                          size="icon"
-                          className="size-8 shrink-0"
-                          aria-label={`Remove LoRA ${i + 1}`}
-                          onClick={() => setLoras((prev) => prev.filter((_, j) => j !== i))}
+                          variant="secondary"
+                          size="sm"
+                          className="flex-1"
+                          onClick={openInpaintCrop}
                         >
-                          <HugeiconsIcon icon={TrashIcon} className="size-3.5" />
+                          <HugeiconsIcon icon={ImageCropIcon} className="size-3.5" />
+                          Crop
+                        </Button>
+                        {inpaintCropDialog}
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          className="flex-1"
+                          onClick={() => handleInitChange(null)}
+                        >
+                          <HugeiconsIcon icon={ImageAdd01Icon} className="size-3.5" />
+                          Replace image
                         </Button>
                       </div>
-                      <SliderField
-                        label="Weight"
-                        value={sel.weight}
-                        min={0}
-                        max={2}
-                        step={0.05}
-                        onChange={(v) =>
-                          setLoras((prev) => prev.map((p, j) => (j === i ? { ...p, weight: v } : p)))
-                        }
-                      />
-                    </div>
-                  ))}
-                  <div className="flex gap-2">
-                    {loras.length < 8 && (
-                      <LoraAddMenu
-                        catalog={sortedLoras}
-                        takenIds={takenLoraIds}
-                        onAdd={(spec, focusRow) => {
-                          setFocusLoraRow(focusRow ? loras.length : null);
-                          setLoras((prev) => [...prev, spec]);
-                          applyLoraRecipe(spec);
-                        }}
-                      />
-                    )}
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      title="Add a custom models folder. Image LoRA .safetensors files in it show up here."
-                      onClick={() => setLoraFoldersOpen(true)}
-                    >
-                      <HugeiconsIcon icon={FolderAddIcon} className="size-3.5" />
-                      Folders
-                    </Button>
-                  </div>
-                </div>
-                <div className="mt-2">
-                  <AdvancedSelect
-                    label={LORA_FUSE_CONTROL_LABEL}
-                    hint={LORA_FUSE_CONTROL_HINT}
-                    badge={<ResolvedBadge status={status} controlKey="lora_fuse" />}
-                    value={loraFuse}
-                    onValueChange={(v) => setLoraFuse(v as LoraFuseChoice)}
-                    options={LORA_FUSE_OPTIONS}
-                  />
-                </div>
-                <OnDeviceFoldersDialog
-                  open={loraFoldersOpen}
-                  onOpenChange={setLoraFoldersOpen}
-                  onInventoryChange={() => setLoraRefreshKey((k) => k + 1)}
-                />
-              </Field>
-            )}
-            {controlnetCapable && availableControlNets.length > 0 && workflow === "create" && (
-              <Field
-                label="ControlNet"
-                hint="Condition the image on a control map (edges / depth / pose). Union models cover many types. Use 'Canny' to trace edges from your image, or 'Passthrough' if it is already a control map."
-              >
-                <div className="space-y-2 rounded-lg border border-border bg-muted/30 p-2">
-                  <Select value={controlnetId || undefined} onValueChange={setControlnetId}>
-                    <SelectTrigger className="h-8 w-full text-xs">
-                      <SelectValue placeholder="Select a ControlNet" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {availableControlNets.map((c) => (
-                        <SelectItem key={c.id} value={c.id}>
-                          {c.display_name}
-                          {c.downloaded === false && c.size_bytes ? ` (${formatBytes(c.size_bytes)} download)` : ""}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  {controlnetNote && <p className="text-xs text-muted-foreground">{controlnetNote}</p>}
-                  {controlnetId && (
-                    <>
-                      <ImageDropzone value={controlImage} onChange={setControlImage} cropSubject="Control image" />
-                      <div className="flex items-center gap-2">
-                        <span className="shrink-0 text-xs text-muted-foreground">Control type</span>
-                        <Select value={controlType} onValueChange={setControlType}>
-                          <SelectTrigger className="h-8 flex-1 text-xs">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {controlTypeOptions.map((t) => (
-                              <SelectItem key={t} value={t}>
-                                {CONTROL_TYPE_LABELS[t] ??
-                                  `${t.charAt(0).toUpperCase()}${t.slice(1)} (map)`}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      </div>
-                      <SliderField
+                      <PanelSlider
                         label="Strength"
-                        value={controlStrength}
-                        min={0}
-                        max={2}
+                        hint="How much to redraw the masked region. Low blends with the source; high fully reimagines it from the prompt."
+                        value={inpaintStrength}
+                        min={0.1}
+                        max={1}
                         step={0.05}
-                        onChange={setControlStrength}
+                        onChange={setInpaintStrength}
                       />
+                      <PanelSlider
+                        label="Mask blur"
+                        hint="Softens the mask edge by this many pixels so the repainted region blends into the source. 0 keeps the hard edge."
+                        value={maskBlur}
+                        min={0}
+                        max={MASK_BLUR_MAX}
+                        step={1}
+                        onChange={setMaskBlur}
+                      />
+                      {onlyMaskedSupported && (
+                        <>
+                          <PanelSwitch
+                            label="Only masked"
+                            hint="Repaint just the masked area plus padding at full resolution, then paste it back. Sharper small edits on big images; the model sees less of the surroundings."
+                            checked={inpaintOnlyMasked}
+                            onChange={setInpaintOnlyMasked}
+                          />
+                          {inpaintOnlyMasked && (
+                            <PanelSlider
+                              label="Padding"
+                              hint="Pixels of context kept around the mask when repainting only the masked area."
+                              value={inpaintPadding}
+                              min={0}
+                              max={INPAINT_PADDING_MAX}
+                              step={4}
+                              onChange={setInpaintPadding}
+                            />
+                          )}
+                        </>
+                      )}
                     </>
                   )}
-                </div>
-              </Field>
-            )}
-            {!unifiedEditActive && !(cloud && workflow === "edit") && sizeControls}
+                </>
+              )}
 
-            {!cloud && (
-              <>
-                {!external && workflow === "create" && (status?.loaded || pendingModelDefaults) && (
-                  <Field
-                    label="Quality"
-                    hint={
+              {workflow === "extend" && (
+                <>
+                  <SourceDropzone
+                    label="Source image"
+                    hint="The image to outpaint. The canvas grows on the selected sides and the new area is filled from your prompt; the original is kept."
+                    stage={stagePicture}
+                    value={initImage}
+                    onChange={handleInitChange}
+                    cropSubject="Source image"
+                  />
+                  {extendControls}
+                </>
+              )}
+
+              {workflow === "upscale" && (
+                <>
+                  <SourceDropzone
+                    label="Source image"
+                    hint="The image to upscale. It is enlarged by the factor below, then re-detailed at higher resolution guided by your prompt; keep the prompt describing the same content."
+                    stage={stagePicture}
+                    value={initImage}
+                    onChange={handleInitChange}
+                    cropSubject="Source image"
+                  />
+                  {upscaleControls}
+                </>
+              )}
+
+              {workflow === "reference" && (
+                <>
+                  <SourceDropzone
+                    label={unifiedEdit ? `${imageWord} 1` : "Reference image"}
+                    hint="A reference the model draws on (subject, style, or composition) while generating a NEW image from your prompt at the size below. Unlike Transform, it is not a redraw of this image, so there is no strength."
+                    stage={stagePicture}
+                    value={initImage}
+                    onChange={handleInitChange}
+                    cropSubject={viewerEdit ? undefined : unifiedEdit ? `${imageWord} 1` : "Reference image"}
+                  />
+                  {renderAdditionalImages(
+                    (i) => i + 2,
+                    "An extra reference combined with the others (e.g. one for the subject, one for the style). Refer to it in the prompt by its number.",
+                  )}
+                  {referenceDetailControl}
+                  {engineNotes}
+                </>
+              )}
+
+              {workflow === "edit" && !unifiedEdit && (
+                <>
+                  <SourceDropzone
+                    label={multiImageEdit ? "Image 1 (source)" : "Source image"}
+                    hint="The image to edit. Describe the change in the prompt below (e.g. 'make it night', 'add a red hat', 'change the background to a beach')."
+                    stage={stagePicture}
+                    value={initImage}
+                    onChange={handleInitChange}
+                    cropSubject={viewerEdit ? undefined : multiImageEdit ? "Image 1" : "Source image"}
+                  />
+                  {multiImageEdit &&
+                    renderAdditionalImages(
+                      (i) => i + 2,
+                      "Another input the instruction can refer to by its number, such as a person, product or style to bring into the source. The output keeps the source's size.",
+                    )}
+                </>
+              )}
+
+              {unifiedEditActive && (
+                <>
+                  {initImage && localizedMode ? (
+                    <PanelField
+                      label="Image 1 (source)"
+                      hint={
+                        localizedMode === "annotate"
+                          ? "Draw outlines or marks around what to change on the large image, in the colours your instruction names."
+                          : localizedMode === "paint"
+                            ? "Paint the area to change in white on the large image. The model sees the white paint on the source."
+                            : "Paint the area to change on the large image. It is sent as a white-on-black mask, Image 2, right after the source."
+                      }
+                    >
+                      <div className="space-y-1.5">
+                        <PaintPreview
+                          image={initImage}
+                          layer={localizedLayer?.preview ?? null}
+                          mode={localizedMode}
+                          painting={paintShown}
+                          onOpen={openPainter}
+                        />
+                        {localizedMode !== "annotate" && (
+                          <MaskFromTextPanel image={initImage} onMask={onTextMask} />
+                        )}
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          className="w-full"
+                          onClick={() => handleInitChange(null)}
+                        >
+                          <HugeiconsIcon icon={TrashIcon} className="size-3.5" />
+                          Remove source image
+                        </Button>
+                      </div>
+                    </PanelField>
+                  ) : (
+                    <SourceDropzone
+                      label={`${imageWord} 1 (source)`}
+                      hint={
+                        imageWord === "Picture"
+                          ? "The image to edit. Describe the change in the instruction below; add up to 15 more pictures and refer to them as <Picture 1>, <Picture 2> and so on, saying what to keep and what to change."
+                          : "The image to edit. Describe the change in the instruction below; add more images to combine them, and refer to them as Image 2, Image 3 and so on."
+                      }
+                      stage={stagePicture}
+                      value={initImage}
+                      onChange={handleInitChange}
+                      cropSubject={viewerEdit ? undefined : `${imageWord} 1`}
+                    />
+                  )}
+                  {conditioning?.localized_edit_modes?.length ? (
+                    <PanelField
+                      label="Localize"
+                      hint={viewerEdit
+                        ? "The restored notes already mark where to edit. Replace the text to use this instead."
+                        : "Point the edit at a region. It guides a generative edit: the model redraws the whole image and is asked to change the marked area, so pixels outside it are not guaranteed to stay identical."}
+                    >
+                      <Select
+                        value={localizedMode ?? "off"}
+                        disabled={!!viewerEdit}
+                        onValueChange={(v) => {
+                          setLocalizedMode(v === "off" ? null : (v as LocalizedEditMode));
+                          setStageView("paint");
+                          setLocalizedLayer(null);
+                          setLocalizedColors([]);
+                        }}
+                      >
+                        <SelectTrigger aria-label="Localize">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent className="create-menu">
+                          <SelectItem value="off">Off (whole image)</SelectItem>
+                          {conditioning.localized_edit_modes.includes("annotate") && (
+                            <SelectItem value="annotate">Colour annotations</SelectItem>
+                          )}
+                          {conditioning.localized_edit_modes.includes("paint") && (
+                            <SelectItem value="paint">White paint on the source</SelectItem>
+                          )}
+                          {conditioning.localized_edit_modes.includes("mask") && (
+                            <SelectItem value="mask">Separate mask (Image 2)</SelectItem>
+                          )}
+                        </SelectContent>
+                      </Select>
+                    </PanelField>
+                  ) : null}
+                  {localizedMode && (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          className="flex-1"
+                          onClick={() =>
+                            setPrompt((p) => withLocalizedHint(p, localizedMode, localizedColors))
+                          }
+                        >
+                          <HugeiconsIcon icon={PlusSignIcon} data-icon="inline-start" />
+                          Add region wording
+                        </Button>
+                  )}
+                  {renderAdditionalImages(
+                    (i) => additionalImageNumber(i, localizedMode),
+                    "Another input the instruction can refer to by its number, such as a person, product or style to bring into the source.",
+                  )}
+                  <PanelField
+                    label="Output size"
+                    hint="Match Image 1 keeps the source's proportions at the chosen size. Custom uses the aspect ratio and resolution below. The size shown is the size generated."
+                  >
+                    <div className="flex items-center gap-2">
+                      <Select
+                        value={editSizing}
+                        onValueChange={(v) => setEditSizing(v as EditSizing)}
+                      >
+                        <SelectTrigger aria-label="Output size" className="flex-1">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent className="create-menu">
+                          <SelectItem value="source">Match Image 1</SelectItem>
+                          <SelectItem value="custom">Custom</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      {editSizing === "source" && matchSizeChoosable(loadedFamily) && (
+                        <Select
+                          value={String(matchResolution)}
+                          onValueChange={(v) => setMatchResolution(Number(v))}
+                        >
+                          <SelectTrigger aria-label="Match size" className="w-[calc(120px*var(--ui-space-scale,1))]">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent className="create-menu">
+                            {[512, 768, 1024, 1536, 2048]
+                              .filter((r) => r <= sizeLimits.maxSide)
+                              .map((r) => (
+                                <SelectItem key={r} value={String(r)}>
+                                  {r === 2048 ? "2K" : `${r} px`}
+                                </SelectItem>
+                              ))}
+                          </SelectContent>
+                        </Select>
+                      )}
+                    </div>
+                    <p className="text-ui-11 tabular-nums text-muted-foreground">
+                      {editSizing === "source" && !sourceDims
+                        ? "Add Image 1 to size the output from it."
+                        : `${editOutput.width} × ${editOutput.height}`}
+                    </p>
+                  </PanelField>
+                  {editSizing === "custom" && sizeControls}
+                  {referenceDetailControl}
+                  {engineNotes}
+                  {localizedEdit && (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      className="w-full"
+                      onClick={() => setPrompt((p) => withTransparencyPrompt(p))}
+                    >
+                      Ask for a transparent background
+                    </Button>
+                  )}
+                </>
+              )}
+
+              {workflow === "edit" && (
+                <PanelSwitch
+                  label="Keep unchanged areas"
+                  hint="Edit models redraw the whole picture, so colours and small details drift even where you asked for nothing. This puts the source's own pixels back wherever the edit left the picture alone. Turn it off for edits that change everything, such as a new style or other light."
+                  checked={snapback}
+                  onChange={setSnapback}
+                />
+              )}
+                </PanelGroup>
+              )}
+              {hasConnections && <PanelGroup>{runOnRow}</PanelGroup>}
+              {hosted && (
+                <PanelGroup title="Model options">
+<ConnectedModelSettings
+                  model={hosted}
+                  values={connectionChoices}
+                  onChange={(field, value) => setConnectionChoices((prev) => ({ ...prev, [field]: value }))}
+                />
+                </PanelGroup>
+              )}
+              {!sizeFromSource && !unifiedEditActive && !(cloud && workflow === "edit") && (
+                <PanelGroup title={workflow === "transform" ? "Largest size" : "Size"} hint={sizeHint}>
+                  {sizeControls}
+                </PanelGroup>
+              )}
+              {!cloud && (
+                <PanelGroup
+                  title="Quality"
+                  hint={
+                    showTiers ? (
                       <>
                         Ready-made settings from the model&apos;s own recipe. They set size, steps and guidance and keep
                         your aspect ratio.
-                        {tiers.map((tier) => (
+                        {shownTiers.map((tier) => (
                           <span key={tier.id} className="mt-1 block">
                             {tier.label}: {tier.steps} steps, about {(tier.area / 1e6).toFixed(1)} megapixels
                           </span>
                         ))}
                       </>
-                    }
-                  >
+                    ) : undefined
+                  }
+                  action={!cloud && !external && shownModel && shownSettings && (status?.loaded || pendingModelDefaults) && (
+                <ModelSettingsBar
+                  kind="image"
+                  model={shownModel}
+                  settings={shownSettings}
+                  current={{ steps: effectiveSteps, guidance, width, height }}
+                  changed={settingsChanged}
+                  newSize={sizeChanged({ width, height }, imageDefaultRecipe, true)}
+                  onApply={applyModelSettings}
+                />
+              )}
+                >
+                  {showTiers && (
                     <PillTabs
                       compact
                       ariaLabel="Quality"
                       className="w-full"
                       value={activeTier(tiers, tierNow) ?? ""}
                       onValueChange={applyTier}
-                      tabs={tiers.map((tier) => ({ value: tier.id, label: tier.label }))}
+                      tabs={shownTiers.map((tier) => ({ value: tier.id, label: tier.label }))}
                     />
-                  </Field>
-                )}
-                <div className="pt-2">
-                  <SliderField
-                    label="Steps"
+                  )}
+                    <PanelSlider
+                      label="Steps"
+                      hint={
+                        maxSteps !== null
+                          ? `The loaded model is distilled to ${maxSteps} steps, one output head per step: it runs 1 to ${maxSteps}, and the reference workflows use ${maxSteps}.`
+                          : "Number of denoising steps. Start with the selected model's default; more steps take longer and may not improve quality."
+                      }
+                      value={effectiveSteps}
+                      min={1}
+                      max={maxSteps ?? stepsSliderMax(startSteps, steps)}
+                      step={1}
+                      onChange={setSteps}
+                      initial={shownSettings?.start.steps}
+                    />
+                  <PanelSlider
+                    label="Guidance"
                     hint={
-                      maxSteps !== null
-                        ? `The loaded model is distilled to ${maxSteps} steps, one output head per step: it runs 1 to ${maxSteps}, and the reference workflows use ${maxSteps}.`
-                        : "Number of denoising steps. Start with the selected model's default; more steps take longer and may not improve quality."
+                      guidanceFixed
+                        ? "The loaded model is distilled to run without guidance, so this value has no effect and stays at its default."
+                        : "Controls how strongly the model follows the prompt. Start with the selected model's default; distilled models may require low or zero guidance."
                     }
-                    value={maxSteps !== null ? Math.min(steps, maxSteps) : steps}
-                    min={1}
-                    max={maxSteps ?? stepsSliderMax(pendingModelDefaults?.steps ?? residentSteps, steps)}
-                    step={1}
-                    onChange={setSteps}
+                    value={effectiveGuidance}
+                    min={0}
+                    max={15}
+                    step={0.5}
+                    onChange={setGuidance}
+                    initial={guidanceFixed ? undefined : shownSettings?.start.guidance}
+                    disabled={guidanceFixed}
                   />
-                </div>
-                <SliderField
-                  label="Guidance"
-                  hint={
-                    guidanceFixed
-                      ? "The loaded model is distilled to run without guidance, so this value has no effect and stays at its default."
-                      : "Controls how strongly the model follows the prompt. Start with the selected model's default; distilled models may require low or zero guidance."
-                  }
-                  value={effectiveGuidance}
-                  min={0}
-                  max={15}
-                  step={0.5}
-                  onChange={setGuidance}
-                  disabled={guidanceFixed}
-                />
-              </>
-            )}
-            {hosted && (
-              <ConnectedModelSettings
-                model={hosted}
-                values={connectionChoices}
-                onChange={(field, value) => setConnectionChoices((prev) => ({ ...prev, [field]: value }))}
-              />
-            )}
-            <SliderField
-              label={cloud ? "Images" : "Batch size"}
-              hint={
-                cloud
-                  ? "How many images to ask for at once."
-                  : "How many images to make at once. Faster than running them one by one, but uses more VRAM. They share a seed but each one is different."
-              }
-              value={batchSize}
-              min={1}
-              max={maxBatch}
-              step={1}
-              onChange={setBatchSize}
-            />
-            <SliderField
-              label="Runs"
-              hint={
-                cloud
-                  ? "How many times to repeat the request, one after another."
-                  : "How many times to repeat the generation, one after another. Each run uses the next seed, so the images differ and can be reproduced."
-              }
-              value={count}
-              min={1}
-              max={RUNS_SLIDER_MAX}
-              step={1}
-              onChange={setCount}
-            />
-            {samplerOptions.length > 1 && (
-              <Field
-                label="Sampler"
-                hint="How each denoising step is taken. Model default keeps the scheduler the model ships with. Community checkpoints often name one, such as DPM++ 2M with Karras."
-                className="pt-2"
-              >
-                <div className="flex items-center gap-2">
-                  <Select
-                    value={samplerChoice.sampler}
-                    onValueChange={(v) => changeSamplerChoice({ sampler: v })}
-                  >
-                    <SelectTrigger className="h-8 flex-1 text-xs" aria-label="Sampler">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {samplerOptions.map((o) => (
-                        <SelectItem key={o.id} value={o.id}>
-                          {o.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <Select
-                    value={samplerChoice.scheduleType}
-                    onValueChange={(v) => changeSamplerChoice({ scheduleType: v })}
-                  >
-                    <SelectTrigger className="h-8 w-32 text-xs" aria-label="Schedule type">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {(
-                        samplerOptions.find((o) => o.id === samplerChoice.sampler)
-                          ?.schedule_types ?? [AUTOMATIC_SCHEDULE]
-                      ).map((t) => (
-                        <SelectItem key={t} value={t}>
-                          {SCHEDULE_LABELS[t] ?? t}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              </Field>
-            )}
-            <ShiftField control={shiftControl} value={shiftValue} onChange={setShiftValue} />
-            <FastCfgField available={fastCfgShown} enabled={fastCfgOn} onChange={changeFastCfg} />
-            {hiresVisible(hiresCapability, workflow) ? (
-              <HiresControls capability={hiresCapability} choice={hires} onChange={setHires} width={width} height={height} />
-            ) : !external && workflow === "create" && status?.hires_unavailable_reason ? (
-              <p className="pt-2 text-xs text-muted-foreground">{status.hires_unavailable_reason}</p>
-            ) : null}
-            <EmbeddingsField
-              family={status?.family}
-              enabled={embeddingsEnabled}
-              onInsert={insertEmbedding}
-            />
-            <DetailerField
-              available={detailerReady}
-              enabled={detailerOn}
-              onEnabledChange={setDetailerOn}
-              options={detailerOptions}
-              onOptionsChange={setDetailerOptions}
-            />
-            {!cloud && (
-              <>
-                <Field
-                  label="Seed"
-                  hint="Leave empty for a fresh random seed each run."
-                  className="pt-2"
-                >
-                  <div className="flex items-center gap-2">
-                    <Input
-                      placeholder="Random if empty"
-                      value={seed}
-                      onChange={(e) => setSeed(e.target.value)}
-                      className="flex-1"
+                  {canDraft && (
+                    <PanelSwitch
+                      label="Draft first"
+                      hint="Makes small, quick versions. Pick the one you like and press Enhance to redraw it at full size. Small details may change."
+                      checked={draftFirst}
+                      onChange={setDraftFirst}
                     />
-                    <div className="flex shrink-0 items-center">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="size-9 rounded-full text-muted-foreground hover:text-foreground"
-                      aria-label="Random seed"
-                      title="Random seed each run"
-                      disabled={seed === ""}
-                      onClick={() => setSeed("")}
-                    >
-                      <Shuffle className="size-4" strokeWidth={1.5} />
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="size-9 rounded-full text-muted-foreground hover:text-foreground"
-                      aria-label="Reuse last seed"
-                      title={lastSeed === null ? "No image generated yet" : `Reuse last seed (${lastSeed})`}
-                      disabled={lastSeed === null}
-                      onClick={() => {
-                        if (lastSeed !== null) setSeed(String(lastSeed));
-                      }}
-                    >
-                      <HugeiconsIcon icon={HistoryIcon} className="size-4" strokeWidth={1.5} />
-                    </Button>
+                  )}
+                </PanelGroup>
+              )}
+              <PanelGroup title="Output">
+                <PanelCount
+                  label="Images"
+                  value={howMany}
+                  max={RUNS_SLIDER_MAX * (cloud ? maxBatch : 1)}
+                  onChange={pickHowMany}
+                />
+                {!cloud && <PanelSeed value={seed} last={lastSeed} onChange={setSeed} />}
+              </PanelGroup>
+              <PanelGroup title="Prompt">
+                {upsamplerCapability.supported && (
+                  <EnhancePromptControls
+                    enabled={enhanceOn}
+                    onEnabledChange={changeEnhancePrompt}
+                    modelKey={`${status?.repo_id ?? ""}|${status?.gguf_filename ?? ""}|${loadEpoch}`}
+                    unenhancedRuns={unenhancedRuns}
+                    family={status?.family ?? null}
+                    prompt={prompt}
+                    previewRequest={() => {
+                      const conditioned = workflow === "edit" || workflow === "reference";
+                      const images = conditioned
+                        ? [initImage, ...referenceImages].filter((src): src is string => Boolean(src))
+                        : [];
+                      return {
+                        prompt: prompt.trim(),
+                        variant: upsamplerVariantFor(status?.family),
+                        ...(status?.family ? { family: status.family } : {}),
+                        ...(images.length ? { reference_images: images } : {}),
+                      };
+                    }}
+                    onUseCaption={(caption) => {
+                      replacePrompt(workflow, caption, () => setEnhanceOverride(enhanceOn));
+                      setEnhanceOverride(false);
+                    }}
+                  />
+                )}
+                {negativeCapable && (
+                  <NegativePromptField
+                    value={shownNegative(negativeChoice, modelNegative)}
+                    onChange={(value) => setNegativeChoice(editedNegative(value, modelNegative, familyNegative))}
+                    open={negativeOpen}
+                    onOpenChange={setNegativeOpen}
+                    hint={
+                      negativeMinGuidance === null
+                        ? "What to steer the image away from."
+                        : `What to steer the image away from. Only used when guidance is above ${negativeMinGuidance}.`
+                    }
+                  />
+                )}
+              </PanelGroup>
+              {!external && !loraCapable && offersNativeLoraReload(status) && (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground">
+                  <span>LoRAs are off on this load; the native engine applies them to this GGUF.</span>
+                  <Button size="sm" variant="secondary" className="shrink-0 text-xs" disabled={busy !== null} onClick={handleNativeReload}>
+                    Reload with native engine
+                  </Button>
+                </div>
+              )}
+              {loraOffNote && (
+                <div className="rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground">{loraOffNote}</div>
+              )}
+              {loraWaitNote && (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground">
+                  <span className="min-w-0 break-words">{loraWaitNote}</span>
+                  <Button size="sm" variant="secondary" className="shrink-0 text-xs" disabled={busy !== null} onClick={() => setLoras([])}>
+                    Remove
+                  </Button>
+                </div>
+              )}
+                {loraCapable && (
+                  <PanelGroup
+                    title="LoRAs"
+                    hint="Style or character adapters applied on top of the model. Pick one from Add LoRA, enter a Hugging Face repo id, or add a folder of LoRA files, then set the strength (1.0 = full effect, 0 disables). Stack several."
+                    action={loraFoldersButton}
+                  >
+                    <div className="space-y-2">
+                      {availableLoras.length > 0 && (
+                        <datalist id="diffusion-lora-suggestions">
+                          {sortedLoras.map((a) => (
+                            <option key={a.id} value={a.id}>
+                              {a.fine_tuned ? `${a.display_name} (fine-tuned)` : a.display_name}
+                            </option>
+                          ))}
+                        </datalist>
+                      )}
+                      {loras.map((sel, i) => (
+                        <div
+                          // Key on the index: sel.id is the editable input value, so keying on it drops focus.
+                          key={i}
+                          className="space-y-1.5 rounded-lg border border-border bg-muted/30 p-2"
+                        >
+                          <div className="flex items-center gap-2">
+                            <Input
+                              value={sel.id}
+                              autoFocus={i === focusLoraRow}
+                              onFocus={() => {
+                                typedLoraId.current = sel.id;
+                                if (i === focusLoraRow) setFocusLoraRow(null);
+                              }}
+                              onBlur={() => {
+                                if (typedLoraId.current !== sel.id) applyLoraRecipe(sel);
+                              }}
+                              list={availableLoras.length > 0 ? "diffusion-lora-suggestions" : undefined}
+                              aria-label={`LoRA ${i + 1}`}
+                              placeholder="owner/name or owner/name:file.safetensors"
+                              spellCheck={false}
+                              autoCapitalize="none"
+                              autoCorrect="off"
+                              className="h-8 flex-1 text-xs"
+                              onChange={(e) =>
+                                setLoras((prev) =>
+                                  prev.map((p, j) => (j === i ? { ...p, id: e.target.value } : p)),
+                                )
+                              }
+                            />
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              className="size-8 shrink-0"
+                              aria-label={`Remove LoRA ${i + 1}`}
+                              onClick={() => setLoras((prev) => prev.filter((_, j) => j !== i))}
+                            >
+                              <HugeiconsIcon icon={TrashIcon} className="size-3.5" />
+                            </Button>
+                          </div>
+                          <PanelSlider
+                            label="Weight"
+                            value={sel.weight}
+                            min={0}
+                            max={2}
+                            step={0.05}
+                            onChange={(v) =>
+                              setLoras((prev) => prev.map((p, j) => (j === i ? { ...p, weight: v } : p)))
+                            }
+                          />
+                        </div>
+                      ))}
+                      <div className="flex gap-2">
+                        {loras.length < 8 && (
+                          <LoraAddMenu
+                            catalog={sortedLoras}
+                            takenIds={takenLoraIds}
+                            onAdd={(spec, focusRow) => {
+                              setFocusLoraRow(focusRow ? loras.length : null);
+                              setLoras((prev) => [...prev, spec]);
+                              applyLoraRecipe(spec);
+                            }}
+                          />
+                        )}
+                      </div>
                     </div>
-                  </div>
-                </Field>
-
-                {compareAvailable && (
+                    <OnDeviceFoldersDialog
+                      open={loraFoldersOpen}
+                      onOpenChange={setLoraFoldersOpen}
+                      onInventoryChange={() => setLoraRefreshKey((k) => k + 1)}
+                    />
+                  </PanelGroup>
+                )}
+                {controlnetCapable && availableControlNets.length > 0 && workflow === "create" && (
+                  <PanelGroup
+                    title="ControlNet"
+                    hint="Condition the image on a control map (edges / depth / pose). Union models cover many types. Use 'Canny' to trace edges from your image, or 'Passthrough' if it is already a control map."
+                  >
+                    <>
+                      <Select value={controlnetId || undefined} onValueChange={setControlnetId}>
+                        <SelectTrigger className="h-8 w-full text-xs">
+                          <SelectValue placeholder="Select a ControlNet" />
+                        </SelectTrigger>
+                        <SelectContent className="create-menu">
+                          {availableControlNets.map((c) => (
+                            <SelectItem key={c.id} value={c.id}>
+                              {c.display_name}
+                              {c.downloaded === false && c.size_bytes ? ` (${formatBytes(c.size_bytes)} download)` : ""}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      {controlnetNote && <p className="text-xs text-muted-foreground">{controlnetNote}</p>}
+                      {controlnetOffered(controlnetId) && (
+                        <>
+                          <ImageDropzone
+                            value={controlImage}
+                            onChange={setControlImage}
+                            onRead={controlOn}
+                            cropSubject="Control image"
+                          />
+                          <div className="flex items-center gap-2">
+                            <span className="shrink-0 text-xs text-muted-foreground">Control type</span>
+                            <Select value={controlType} onValueChange={setControlType}>
+                              <SelectTrigger className="h-8 flex-1 text-xs">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent className="create-menu">
+                                {controlTypeOptions.map((t) => (
+                                  <SelectItem key={t} value={t}>
+                                    {CONTROL_TYPE_LABELS[t] ??
+                                      `${t.charAt(0).toUpperCase()}${t.slice(1)} (map)`}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          </div>
+                          <PanelSlider
+                            label="Strength"
+                            value={controlStrength}
+                            min={0}
+                            max={2}
+                            step={0.05}
+                            onChange={setControlStrength}
+                          />
+                        </>
+                      )}
+                    </>
+                  </PanelGroup>
+                )}
+              {(!external || samplerOptions.length > 1 || detailerReady || fastCfgShown || hiresVisible(hiresCapability, workflow)) && (
+              <AdvancedSettings
+                changed={detailerOn || samplerChoice.sampler !== (samplerOptions[0]?.id ?? samplerChoice.sampler)}
+              >
+                <PanelGroup title="Sampling">
+                {samplerOptions.length > 1 && (
+                  <PanelField
+                    label="Sampler"
+                    hint="How each denoising step is taken. Model default keeps the scheduler the model ships with. Community checkpoints often name one, such as DPM++ 2M with Karras."
+                  >
+                    <div className="flex items-center gap-2">
+                      <Select
+                        value={samplerChoice.sampler}
+                        onValueChange={(v) => changeSamplerChoice({ sampler: v })}
+                      >
+                        <SelectTrigger className="h-8 flex-1 text-xs" aria-label="Sampler">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent className="create-menu">
+                          {samplerOptions.map((o) => (
+                            <SelectItem key={o.id} value={o.id}>
+                              {o.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <Select
+                        value={samplerChoice.scheduleType}
+                        onValueChange={(v) => changeSamplerChoice({ scheduleType: v })}
+                      >
+                        <SelectTrigger className="h-8 w-32 text-xs" aria-label="Schedule type">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent className="create-menu">
+                          {(
+                            samplerOptions.find((o) => o.id === samplerChoice.sampler)
+                              ?.schedule_types ?? [AUTOMATIC_SCHEDULE]
+                          ).map((t) => (
+                            <SelectItem key={t} value={t}>
+                              {SCHEDULE_LABELS[t] ?? t}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </PanelField>
+                )}
+                  <ShiftField control={shiftControl} value={shiftValue} onChange={setShiftValue} />
+                  <FastCfgField available={fastCfgShown} enabled={fastCfgOn} onChange={changeFastCfg} />
+                  {!external && sdControls}
+                </PanelGroup>
+                <PanelGroup title="Finishing">
+                {hiresVisible(hiresCapability, workflow) ? (
+                  <HiresControls capability={hiresCapability} choice={hires} onChange={setHires} width={width} height={height} />
+                ) : !external && workflow === "create" && status?.hires_unavailable_reason ? (
+                  <p className="pt-2 text-xs text-muted-foreground">{status.hires_unavailable_reason}</p>
+                ) : null}
+                <DetailerField
+                  available={detailerReady}
+                  enabled={detailerOn}
+                  onEnabledChange={setDetailerOn}
+                  options={detailerOptions}
+                  onOptionsChange={setDetailerOptions}
+                />
+                </PanelGroup>
+                <PanelGroup title="Batches">
+                  {batchControls}
+                {!cloud && compareAvailable && (
                   <ComparePanel
                     context={compareContext}
                     busy={busy !== null || compareRun !== null || !imagePresets.hydrated}
@@ -8450,436 +9932,60 @@ export function ImagesPage({
                     modelName={status?.repo_id ?? null}
                     width={width}
                     height={height}
-                    steps={steps}
+                    steps={effectiveSteps}
                     guidance={effectiveGuidance}
                     onRun={runCompare}
                   />
                 )}
-
-                {!external && (
-                  <AdvancedDisclosure open={advancedOpen} onOpenChange={setAdvancedOpen}>
-                    {advancedControls}
-                  </AdvancedDisclosure>
-                )}
-              </>
-            )}
-
-          </div>
-          <GenerationQueuePanel
-            jobs={imageQueue.jobs}
-            onCancel={handleCancelQueued}
-            onMove={handleMoveQueued}
-            onClear={handleClearQueue}
-          />
-          {/* Leave the footer unpainted to avoid dark-mode banding. */}
-          <div className={MEDIA_GENERATE_BAR_CLASS}>
-            {reloadPending && !external && busy === null && (canReapply || residentReloadTarget(status) !== null) && (
-              <ReloadPendingNote />
-            )}
-            {!external && busy === null && heldByOtherAccount(status) && (
-              <p role="status" className="w-full text-center text-ui-11 leading-snug text-muted-foreground">
-                {HELD_BY_OTHER_ACCOUNT_NOTICE}
-              </p>
-            )}
-            {generateButton.notice && (
-              <p role="status" data-testid="images-generate-notice" className="w-full text-center text-ui-11 leading-snug text-muted-foreground">
-                {generateButton.notice}
-              </p>
-            )}
-            {busy === null && !generateButton.disabled && estimate !== null && (
-              <p
-                data-testid="images-time-estimate"
-                title="From how long your earlier images took with this model"
-                className="w-full text-center text-ui-11 leading-snug tabular-nums text-muted-foreground"
-              >
-                {estimateLabel(estimate)}
-                {count * batchSize > 1 ? ` for ${count * batchSize} images` : ""}
-              </p>
-            )}
-            {busy === "generating" ? (
-              <>
-                <Button
-                  className="relative z-10 text-ui-13 hover:bg-muted dark:hover:bg-muted"
-                  variant="outline"
-                  onClick={handleCancelGenerate}
-                >
-                  <Spinner className="mr-2 size-4" />
-                  {stopButtonLabel({ stopping, done: genDone, count })}
-                </Button>
-                {canQueue && compareRun === null && (
-                  <Button className="relative z-10 text-ui-13" onClick={handleQueue} disabled={!imagePresets.hydrated}>
-                    Queue
-                  </Button>
-                )}
-              </>
-            ) : (
-              <>
-                <Button variant="primary"
-                  className="relative z-10 h-11 px-8 text-ui-14 bg-control-accent text-control-accent-foreground hover:bg-control-accent/85 disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100"
-                  onClick={generateButton.action === "queue" ? handleQueue : handleGenerateWithRecall}
-                  disabled={generateButton.disabled}
-                >
-                  {generateButton.label}
-                </Button>
-                {canVary && (
-                  <Tooltip>
-                    <TooltipTrigger asChild={true}>
-                      {/* A disabled button gets no pointer events; the span keeps the reason reachable. */}
-                      <span className="relative z-10 inline-flex">
-                        <Button
-                          className="text-ui-13"
-                          variant="secondary"
-                          disabled={busy !== null || varyBlocked !== null}
-                          onClick={handleVary}
-                        >
-                          Vary
-                        </Button>
-                      </span>
-                    </TooltipTrigger>
-                    <TooltipContent>
-                      {varyBlocked ?? (
-                        <>
-                          Restore the selected image&apos;s settings and re-run its seed with a new variation seed at
-                          strength {sdCaps?.vary_strength ?? FALLBACK_VARY_STRENGTH}: same composition, small changes
-                        </>
+                </PanelGroup>
+                {!cloud && !external && (
+                  <>
+                    <PanelGroup title="Speed and memory" hint="Used while the model loads. Reapply reloads it with what you changed.">
+                      {loadControls}
+                      {loraCapable && (
+                        <PanelSelect
+                        label={LORA_FUSE_CONTROL_LABEL}
+                        hint={LORA_FUSE_CONTROL_HINT}
+                        badge={<ResolvedBadge status={status} controlKey="lora_fuse" />}
+                        value={loraFuse}
+                        onChange={(v) => setLoraFuse(v as LoraFuseChoice)}
+                        options={withPrecisionDenials(LORA_FUSE_OPTIONS, unusedSettings?.lora_fuse)}
+                      />
                       )}
-                    </TooltipContent>
-                  </Tooltip>
-                )}
-                {!external && status?.loaded && (canReapply || residentReloadTarget(status) !== null) && (
-                  <Tooltip>
-                    <TooltipTrigger asChild={true}>
-                      <Button
-                        className="relative z-10 text-ui-13"
-                        variant="secondary"
-                        disabled={busy !== null}
-                        onClick={handleReapply}
-                      >
+                    </PanelGroup>
+                    <PanelGroup title="Model">
+                      {!hasConnections && runOnRow}
+                      {modelControls}
+                <EmbeddingsField
+                  family={status?.family}
+                  enabled={embeddingsEnabled}
+                  onInsert={insertEmbedding}
+                />
+                    </PanelGroup>
+                    <PanelGroup title="While making images">{runControls}</PanelGroup>
+                    <LoadedBuildSummary status={status} />
+                    {status?.loaded && (canReapply || residentReloadTarget(status) !== null) && (
+                      <Button type="button" variant="secondary" size="sm" className="w-full" disabled={busy !== null} onClick={handleReapply}>
                         <HugeiconsIcon icon={Refresh01Icon} className="size-4" />
                         Reapply
-                        {reloadPending && <span aria-hidden={true} className="size-1.5 rounded-full bg-control-accent" />}
                       </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>Reload the current model with the advanced options</TooltipContent>
-                  </Tooltip>
+                    )}
+                  </>
                 )}
-              </>
-            )}
-          </div>
-        </div>
-
-        <div
-          ref={previewDropRef}
-          data-tour="images-preview"
-          className="relative flex min-h-[60dvh] min-w-0 flex-1 flex-col overflow-hidden @[50rem]:min-h-0"
-          onDragOver={onImportDragOver}
-          onDrop={onImportDrop}
-        >
-          <input
-            ref={importFileRef}
-            type="file"
-            accept="image/png,image/jpeg,image/webp"
-            className="hidden"
-            data-testid="images-import-settings-input"
-            onChange={(event) => {
-              const file = event.target.files?.[0];
-              event.target.value = "";
-              if (file) void importSettingsFromFile(file);
-            }}
-          />
-          {viewerImage && viewerSrc && (
-            <MediaViewer
-              open={true}
-              onOpenChange={(open) => !open && setViewerId(null)}
-              title={viewerImage.prompt || t("library.viewer.untitledImage")}
-              meta={`Generated · ${viewerImage.width} × ${viewerImage.height}`}
-              media={true}
-              noun="image"
-              actions={{
-                primary: {
-                  label: t("library.menu.chatAboutThis"),
-                  icon: MessageCircleIcon,
-                  onClick: () =>
-                    void chatAboutMedia(
-                      navigateToChat,
-                      // WebKit shows the object URL but cannot refetch it.
-                      () => fetchGalleryResponse(viewerImage.url),
-                      viewerImage.prompt,
-                      "image",
-                    ),
-                },
-                onDownload: () => void handleQuickDownload(viewerImage),
-                reveal: revealLabel
-                  ? { label: revealLabel, onClick: () => revealInFolder(`image:${viewerImage.id}`) }
-                  : undefined,
-                favorite: isFavorite(`image:${viewerImage.id}`),
-                onToggleFavorite: () => toggleFavorite(`image:${viewerImage.id}`),
-                onAddToProject: (projectId) => addGalleryImageToProject(viewerImage.id, projectId),
-                onDelete: () => {
-                  setViewerId(null);
-                  void handleDelete(viewerImage.id);
-                },
-              }}
-            >
-              <img src={viewerSrc} alt={viewerImage.prompt} className="size-full object-contain" />
-            </MediaViewer>
-          )}
-          {painter && initImage && (
-            <PaintStage
-              key={`${painter}-${paintRound}`}
-              image={initImage}
-              mode={painter === "inpaint" ? "mask" : (localizedMode ?? "mask")}
-              hidden={!paintShown || !active}
-              memoryRef={painter === "inpaint" ? inpaintPaint : editPaint}
-              applyMask={pendingMask}
-              onMaskApplied={onMaskApplied}
-              onLayerChange={painter === "inpaint" ? setMaskImage : onLocalizedLayer}
-              onColorsChange={painter === "inpaint" ? undefined : onLocalizedColors}
-            />
-          )}
-          <div
-            className={cn(
-              "hover-scrollbar relative flex flex-1 items-center justify-center overflow-auto p-6 px-10 @[50rem]:pt-[calc(60px*var(--ui-space-scale,1))]",
-              paintShown && "hidden",
-            )}
-          >
-            {painter && !paintShown && busy !== "generating" && (
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                className="absolute bottom-4 left-4 z-10 h-10 gap-1.5 rounded-full px-4 shadow-lg"
-                onClick={openPainter}
-              >
-                <HugeiconsIcon icon={PaintbrushIcon} className="size-3.5" />
-                {painter === "inpaint" ? "Edit mask" : "Edit region"}
-              </Button>
-            )}
-            {selected && !stagePreviewShown && (
-              <EditHistory image={selected} images={images} thumbs={thumbById} onPick={pickVersion} />
-            )}
-            {stagePreviewShown ? (
-              <LivePreviewImage
-                progress={genProgress}
-                alt="Live preview of the image being generated"
-                data-testid="images-live-preview"
-                style={{ maxWidth: width, maxHeight: height }}
-                className="media-stage-shadow size-full object-contain shadow-sm"
-              />
-            ) : selected && selectedSrc ? (
-              <>
-                <img
-                  src={(comparing && before) || selectedSrc}
-                  alt={selected.prompt}
-                  style={TRANSPARENCY_CHECKER}
-                  role="button"
-                  tabIndex={0}
-                  aria-label={openImageLabel(t, selected.prompt)}
-                  onClick={openViewer}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" || event.key === " ") {
-                      event.preventDefault();
-                      openViewer();
-                    }
-                  }}
-                  className="media-stage-shadow max-h-full max-w-full cursor-zoom-in object-contain shadow-sm"
-                />
-                <div className="absolute bottom-4 right-4 flex items-center gap-0.5 rounded-full bg-background/80 p-1 shadow-lg ring-1 ring-border backdrop-blur [&_[data-slot=button]]:border-0 [&_[data-slot=button]:focus-visible]:bg-muted">
-                  <Button
-                    size="icon-sm"
-                    variant="ghost"
-                    aria-label={t("library.viewer.openImage")}
-                    title={t("library.viewer.openImage")}
-                    onClick={(event) => {
-                      // Safari does not focus a clicked button, and the viewer returns focus to whatever had it.
-                      event.currentTarget.focus();
-                      openViewer();
-                    }}
-                  >
-                    <HugeiconsIcon icon={ExpandArrowsIcon} strokeWidth={1.5} className="size-4" />
-                  </Button>
-                  <RecipePopover image={selected} onRestore={restoreSettings} active={active} />
-                  {comparable && (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="gap-1.5 aria-pressed:bg-muted"
-                      title="Hold to see the image this was made from"
-                      {...compareProps}
-                    >
-                      <HugeiconsIcon icon={ViewIcon} strokeWidth={1.75} className="size-4" />
-                      Before
-                    </Button>
-                  )}
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild={true}>
-                      <Button size="sm" variant="ghost" className="gap-1.5">
-                        <HugeiconsIcon icon={Download01Icon} className="size-4" />
-                        Download
-                      </Button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end">
-                      <DropdownMenuItem
-                        onClick={() => void downloadImage(selected, "png", selectedSrc)}
-                      >
-                        PNG (lossless)
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        onClick={() => void downloadImage(selected, "jpeg", selectedSrc)}
-                      >
-                        JPEG (smaller)
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        onClick={() => void downloadImage(selected, "webp", selectedSrc)}
-                      >
-                        WebP
-                      </DropdownMenuItem>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem
-                        onClick={() => useSettingsDialogStore.getState().openDialog("library")}
-                        className="justify-between gap-4 text-muted-foreground"
-                      >
-                        Info stamp
-                        <span className="text-xs">{imageInfoStamp ? "On" : "Off"}</span>
-                      </DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                  <GalleryItemMenu
-                    noun="image"
-                    active={active}
-                    pinned={Boolean(selected.pinned)}
-                    archived={Boolean(selected.archived)}
-                    favorite={isFavorite(`image:${selected.id}`)}
-                    onToggleFavorite={() => toggleFavorite(`image:${selected.id}`)}
-                    onTogglePin={() =>
-                      void handleTogglePin(selected.id, !selected.pinned)
-                    }
-                    onToggleArchive={() => void handleArchive(selected.id)}
-                    onDelete={() => void handleDelete(selected.id)}
-                    onDownload={() => void handleQuickDownload(selected)}
-                    onAddToProject={(projectId) => addGalleryImageToProject(selected.id, projectId)}
-                    leadingItems={editImageItem(selected)}
-                  />
-                </div>
-              </>
-            ) : selected ? (
-              <>
-                {selectedThumb && (
-                  <img
-                    src={selectedThumb}
-                    alt={selected.prompt}
-                    style={{ maxWidth: selected.width, maxHeight: selected.height }}
-                    className="size-full object-contain"
-                  />
-                )}
-                <div className="absolute bottom-4 right-4 flex items-center gap-0.5 rounded-full bg-background/80 p-1 shadow-lg ring-1 ring-border backdrop-blur [&_[data-slot=button]]:border-0 [&_[data-slot=button]:focus-visible]:bg-muted">
-                  {srcErrors[selected.id] ? (
-                    <>
-                      <span role="alert" className="sr-only">Full-resolution download failed.</span>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="gap-1.5"
-                        title="Full-resolution download failed. Retry downloading."
-                        onClick={() => void ensureSrc(selected)}
-                      >
-                        <HugeiconsIcon icon={ReloadIcon} className="size-4" />
-                        Retry download
-                      </Button>
-                    </>
-                  ) : (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="gap-1.5"
-                      disabled
-                      title="Loading full-resolution image…"
-                    >
-                      <Spinner className="size-4" label="Loading full-resolution image" />
-                      Loading image…
-                    </Button>
-                  )}
-                </div>
-              </>
-            ) : busy === "generating" ? null : (
-              emptyStage
-            )}
-
-            {busy === "generating" && (
-              <div
-                className={cn(
-                  "pointer-events-none absolute flex justify-center px-4",
-                  selectedSrc || livePreviewShown ? "inset-x-0 bottom-4" : "inset-0 items-center",
-                )}
-              >
-                <div className="w-72 max-w-full rounded-xl bg-background/85 p-3 shadow-lg ring-1 ring-border backdrop-blur">
-                  <GenerateProgressStatus
-                    progress={genProgress}
-                    title={
-                      compareRun && genDone != null
-                        ? compareRun.title(genDone)
-                        : genDone != null && count > 1
-                          ? `Run ${genDone + 1}/${count}`
-                          : null
-                    }
-                  />
-                </div>
-              </div>
-            )}
-          </div>
-
-          {(images.length > 0 || busy === "generating") && (
-            <div
-              ref={stripRef}
-              {...stripReorder.stripProps}
-              className="hover-scrollbar flex shrink-0 gap-2 overflow-x-auto border-t border-[color-mix(in_oklab,var(--foreground)_calc(10%*var(--contrast-edge-gain,1)),transparent)] px-10 max-sm:px-5 py-3"
-              onScroll={(e) => {
-                const el = e.currentTarget;
-                if (el.scrollWidth - el.scrollLeft - el.clientWidth < 400) void loadMore();
-              }}
-            >
-              {busy === "generating" && (
-                <button
-                  type="button"
-                  data-testid="images-live-tile"
-                  aria-label="Follow the running generation"
-                  title="Follow the running generation"
-                  onClick={() => setPickedDuringRun(false)}
-                  className="flex size-16 shrink-0 animate-pulse items-center justify-center overflow-hidden rounded-lg bg-muted/50 outline-none ring-2 ring-wash-30 focus-visible:ring-ring"
-                >
-                  {livePreviewShown ? (
-                    <LivePreviewImage progress={genProgress} alt="" className="size-full object-cover" />
-                  ) : (
-                    <Spinner className="size-5 text-muted-foreground" />
-                  )}
-                </button>
-              )}
-              {images.map((image) => (
-                <GalleryStripTile
-                  key={image.id}
-                  image={image}
-                  src={thumbById[image.id] ?? srcById[image.id]}
-                  selected={!stagePreviewShown && image.id === selected?.id}
-                  menuOpen={tileMenuId === image.id}
-                  active={active}
-                  favorite={isFavorite(`image:${image.id}`)}
-                  dragging={stripReorder.draggingId === image.id}
-                  cueEdge={stripReorder.cue?.id === image.id ? stripReorder.cue.edge : null}
-                  promptBoundary={promptBoundaries.has(image.id)}
-                  actions={stripTileActions}
-                />
-              ))}
-              {hasMore && (
-                <SpinnerInView className="size-16 shrink-0" />
+              </AdvancedSettings>
               )}
             </div>
-          )}
+          </CreatePanel>
         </div>
-
-      </div>
       )}
+      <CompareGridDialog />
       {active && consentDialog}
       {loadAnywayDialog}
     </div>
+  );
+  return (
+    <WallDownload.Provider value={imageInfoStamp ? downloadStamped : undefined}>
+      {content}
+    </WallDownload.Provider>
   );
 }

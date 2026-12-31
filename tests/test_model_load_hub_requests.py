@@ -14,13 +14,13 @@ import unsloth
 from unsloth.models import loader_utils
 
 ROOT = Path(__file__).resolve().parents[1]
-pytestmark = pytest.mark.skipif(
-    getattr(unsloth, "_IS_MLX", False), reason = "the MLX loader reads models its own way"
-)
-one_answer = pytest.mark.skipif(
-    loader_utils._hub_resolve_revision is None,
-    reason = "transformers < 5.18 asks through functions Unsloth does not share",
-)
+pytestmark = [
+    pytest.mark.xdist_group("test_model_load_hub_requests"),
+    pytest.mark.skipif(
+        getattr(unsloth, "_IS_MLX", False), reason = "the MLX loader reads models its own way"
+    ),
+]
+older_transformers = loader_utils._hub_resolve_revision is None
 
 
 @pytest.fixture(scope = "module")
@@ -40,21 +40,46 @@ def loads():
     return json.loads(found[-1].removeprefix("RESULT "))["FastLanguageModel"]
 
 
-@one_answer
-@pytest.mark.parametrize("name", ["again", "main after branch"])
+@pytest.mark.parametrize("name", ["again", "main after branch", "gated"])
 def test_a_cached_model_costs_one_request(loads, name):
     assert loads[name]["requests"] == ["GET /api/models/org/model"]
 
 
-@one_answer
+def test_trust_remote_code_alone_does_not_bring_the_questions_back(loads):
+    asked = loads["trusted, no code"]["requests"]
+    # Later transformers 5 versions ask for this file in each trusted load.
+    assert [r for r in asked if not r.endswith("/custom_generate/generate.py")] == [
+        "GET /api/models/org/model"
+    ]
+    assert len(asked) <= 2, asked
+
+
 @pytest.mark.parametrize("name", ["cold", "changed", "cache_dir", "cache_dir changed"])
 def test_a_new_commit_costs_one_question_and_one_listing(loads, name):
     questions = [r for r in loads[name]["requests"] if "/api/" in r]
-    assert len(questions) == 2 and "/tree/" in questions[1], questions
     by_ref = {r.rsplit("/", 1)[1] for r in loads[name]["requests"] if "/resolve/main/" in r}
-    assert by_ref <= {"hf_quant_config.json"}, loads[
-        name
-    ]  # NVIDIA's own file, asked once per commit
+    allowed = {"hf_quant_config.json"}
+    if older_transformers:
+        # The first file read into a cache folder goes by the branch, which records the commit there.
+        assert len(questions) <= 3, questions
+        allowed |= {"config.json", "modules.json"}
+    else:
+        assert len(questions) == 2 and "/tree/" in questions[1], questions
+    assert by_ref <= allowed, loads[name]
+
+
+@pytest.mark.skipif(not older_transformers, reason = "transformers >= 5.18 reads the new commit only")
+def test_older_transformers_falls_back_to_the_cached_commit_when_access_was_withdrawn(loads):
+    assert loads["gated since, newer commit"].get("value") == 6.0, loads[
+        "gated since, newer commit"
+    ]
+
+
+@pytest.mark.skipif(not older_transformers, reason = "transformers >= 5.18 resolves by itself")
+def test_older_transformers_still_warns_about_new_repo_code(loads):
+    seen = {name: loads[name]["new code"] for name in ("remote code", "remote code changed")}
+    assert seen == {"remote code": True, "remote code changed": True}
+    assert not loads["remote code again"]["new code"]
 
 
 @pytest.mark.parametrize(
@@ -76,6 +101,7 @@ def test_a_new_commit_costs_one_question_and_one_listing(loads, name):
         ("private", 5.0),
         ("private again", 5.0),
         ("gated", 2.0),
+        ("trusted, no code", 2.0),
     ],
 )
 def test_weights_and_tokenizer_come_from_the_right_commit(loads, name, value):

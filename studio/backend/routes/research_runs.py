@@ -3,7 +3,12 @@
 
 from __future__ import annotations
 
-from utils.account_context import current_account, current_account_id, run_as
+from utils.account_context import (
+    current_account,
+    current_account_id,
+    run_as,
+    via_api_key_context,
+)
 import asyncio
 import json
 import re
@@ -14,10 +19,10 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
+from pydantic import AliasChoices, ConfigDict, Field, field_validator
 
 from auth.authentication import get_current_subject
-from core.inference.message_content import message_text_with_pastes
+from core.inference.message_content import message_text_with_pastes, verified_inline_pastes
 from core.inference.web_access_policy import normalize_website_policy
 from storage import research_runs_db as db
 from core.inference.providers import answers_decisions_only, provider_runs_local_tools
@@ -29,6 +34,7 @@ from hub.services.models import account_access
 from storage import mcp_servers_db, providers_db
 from storage.studio_db import get_chat_message, get_chat_thread, upsert_chat_message
 from utils.current_date_prompt_settings import current_date_prompt_line
+from utils.lazy_model import BaseModel
 
 router = APIRouter()
 _SENSITIVE_KEY_EXACT = {
@@ -92,6 +98,8 @@ class CreateResearchRun(BaseModel):
     recoveredGenerationId: str | None = None
     # Cancel the run once no tab has followed it for a while; stored in config to survive retry and restart.
     stopWhenUnattended: bool = False
+    pastedText: bool = False
+    inlinePastes: list[str] = Field(default_factory = list, max_length = 100)
 
     @field_validator("budgets", mode = "before")
     @classmethod
@@ -544,10 +552,12 @@ def _sanitize_config(
         "budgets": budgets,
         "websitePolicy": website_policy,
         "instructions": (payload.instructions or "").strip(),
+        **({"pastedText": True} if payload.pastedText else {}),
         # Stamped once so a run keeps its starting date past midnight or a settings change.
         "currentDate": current_date_prompt_line(request = http_request),
         "question": (payload.question or "").strip(),
         **({"stopWhenUnattended": True} if payload.stopWhenUnattended else {}),
+        **({"viaApiKey": True} if via_api_key_context() else {}),
     }
 
 
@@ -573,6 +583,9 @@ def create_research_run(
             detail = "Deep research requires a user message with non-empty text",
         )
     config = _sanitize_config(payload, thread, request)
+    if payload.inlinePastes and not config["inferenceRequest"].get("providerType"):
+        if verified := verified_inline_pastes(user_message, payload.inlinePastes):
+            config["inlinePastes"] = verified
     try:
         if db.has_thread_claim(payload.threadId):
             # Re-point a stopped run so it does not refuse every later message in the chat.
@@ -758,6 +771,7 @@ def retry_research_run(
             model_timeout_seconds = model_timeout,
             website_policy = website_policy,
             inference_request = inference_request,
+            via_api_key = via_api_key_context(),
         )
     except (db.ResearchConflictError, KeyError) as exc:
         raise HTTPException(status_code = 409, detail = str(exc)) from exc

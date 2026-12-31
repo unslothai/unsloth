@@ -3,7 +3,8 @@
 
 import { useAui } from "@assistant-ui/react";
 import { useCallback, useEffect, useRef } from "react";
-import { draftFiles, draftFilesRead, sameFile, unsentFiles } from "../utils/draft-files";
+import { catchUpPhoto } from "../photo-edit";
+import { draftFileNow, draftFiles, draftFilesRead, sameFile, unsentFiles } from "../utils/draft-files";
 import { saveDraftFiles } from "../utils/composer-draft";
 import { draftPasteOf } from "../utils/pasted-text";
 
@@ -104,8 +105,9 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
       .then((files) => {
         window.clearTimeout(timer);
         if (!current()) return;
-        const here = shown();
+        const here = shown().map((file) => draftFileNow(file) ?? file);
         reading.current = false;
+        for (const photo of composer.getState().attachments) void catchUpPhoto(() => aui.composer(), photo).catch(() => undefined);
         return add(files.filter((file) => !here.some((other) => sameFile(other, file))));
       })
       .finally(() => {

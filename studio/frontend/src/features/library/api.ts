@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { authFetch, getAuthSessionEpoch, getAuthToken } from "@/features/auth";
+import type { WallExample } from "@/features/create/example-viewer";
 import { type TranslationKey, translate } from "@/i18n";
 import { apiUrl } from "@/lib/api-base";
 import { readFastApiError } from "@/lib/format-fastapi-error";
@@ -36,7 +37,26 @@ export interface LibraryItem {
   openedAt: number | null;
   model: LibraryModel | null;
   audio?: LibraryAudio | null;
+  media?: LibraryMedia | null;
   archived?: boolean;
+  unfinished?: boolean;
+}
+
+export interface LibraryMedia {
+  width: number | null;
+  height: number | null;
+  durationS: number | null;
+  prompt: string;
+  promptCut?: boolean;
+  promptKey?: string;
+  draft?: boolean;
+  orderAt?: number | null;
+  edited?: boolean;
+  hasOriginal?: boolean;
+  workflow?: string | null;
+  sourceId?: string | null;
+  continuedFrom?: string | null;
+  joined?: boolean;
 }
 
 export interface LibraryAudio {
@@ -48,6 +68,9 @@ export interface LibraryAudio {
   model: string;
   mode: string | null;
   variation: number | null;
+  voiceName?: string | null;
+  style?: string | null;
+  sourceClipId?: string | null;
 }
 
 export interface LibraryModel {
@@ -96,9 +119,20 @@ function jsonInit(method: string, body: unknown): RequestInit {
   };
 }
 
-export async function getLibrary(): Promise<LibrarySnapshot> {
-  const response = await ensureOk(await authFetch("/api/library"));
-  return response.json();
+let kept: { epoch: number; etag: string; library: LibrarySnapshot } | null = null;
+
+/** An unchanged list is not sent again. Its `disk` may then be old: `whole` reads it all. */
+export async function getLibrary({ whole = false } = {}): Promise<LibrarySnapshot> {
+  const epoch = getAuthSessionEpoch();
+  if (kept?.epoch !== epoch) kept = null;
+  const last = whole ? null : kept;
+  const response = await authFetch("/api/library", last ? { headers: { "If-None-Match": last.etag } } : undefined);
+  if (last && response.status === 304) return last.library;
+  await ensureOk(response);
+  const library: LibrarySnapshot = await response.json();
+  const etag = response.headers.get("ETag");
+  if (getAuthSessionEpoch() === epoch) kept = etag ? { epoch, etag, library } : null;
+  return library;
 }
 
 export async function getLibraryFavorites(): Promise<string[]> {
@@ -147,6 +181,14 @@ export function updateLibraryItem(
   return inOrder(`item:${id}`, (check) =>
     authFetch("/api/library/items", jsonInit("PATCH", { id, ...patch }), { beforeRetry: check }),
   );
+}
+
+export async function fullPrompt({ id, media }: LibraryItem): Promise<string> {
+  if (!media?.promptCut) return media?.prompt.trim() ?? "";
+  const response = await ensureOk(
+    await authFetch(`/api/library/items/prompt?${new URLSearchParams({ id })}`),
+  );
+  return ((await response.json()) as { prompt: string }).prompt;
 }
 
 export async function markLibraryItemOpened(id: string): Promise<void> {
@@ -316,12 +358,23 @@ export function deleteLibraryFolder(id: string): Promise<void> {
 
 export class LibraryFileTooLarge extends Error {}
 
+export type LibraryExample = Pick<WallExample, "id" | "name" | "src" | "bytes">;
+
+export async function libraryExampleFile(example: LibraryExample, budget: number): Promise<File> {
+  const response = await fetch(example.src);
+  if (!response.ok) throw new Error(translate("library.toast.downloadFailed", { name: example.name }));
+  const blob = await readLimitedBlob(response, budget);
+  if (!blob) throw new LibraryFileTooLarge(example.name);
+  return new File([blob], `${example.id}.webp`, { type: "image/webp" });
+}
+
 export async function fetchLibraryBlob(
   item: LibraryItem,
   type: string,
   maxBytes = Infinity,
+  signal?: AbortSignal,
 ): Promise<Blob> {
-  const response = await ensureOk(await authFetch(item.fileUrl));
+  const response = await ensureOk(await authFetch(item.fileUrl, { signal }));
   const blob = await readLimitedBlob(response, maxBytes);
   if (!blob) {
     throw new LibraryFileTooLarge(item.name);
@@ -337,15 +390,20 @@ export async function fetchLibraryStreamUrl(item: LibraryItem): Promise<string> 
   return apiUrl(url);
 }
 
-export async function fetchLibraryPeaks(item: LibraryItem): Promise<number[]> {
+export async function fetchLibraryPeaks(
+  item: LibraryItem,
+): Promise<{ peaks: number[]; seconds: number }> {
   const params = new URLSearchParams({ id: item.id });
   const response = await ensureOk(await authFetch(`/api/library/items/peaks?${params}`));
-  return ((await response.json()) as { peaks: number[] }).peaks;
+  return response.json();
 }
 
-export async function fetchLibraryThumbnail(item: LibraryItem): Promise<Blob> {
+export async function fetchLibraryThumbnail(
+  item: LibraryItem,
+  signal?: AbortSignal,
+): Promise<Blob> {
   const params = new URLSearchParams({ id: item.id, v: itemVersion(item) });
-  const response = await ensureOk(await authFetch(`/api/library/items/thumbnail?${params}`));
+  const response = await ensureOk(await authFetch(`/api/library/items/thumbnail?${params}`, { signal }));
   return response.blob();
 }
 

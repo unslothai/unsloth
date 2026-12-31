@@ -8,17 +8,32 @@ import {
 } from "../../model-picker/components/model-selector/model-catalog.ts";
 import { DEFAULT_GEN, defaultsFor } from "../image-generation-defaults.ts";
 
+export interface ModelNote {
+  creates: boolean;
+  edits: boolean;
+  steps?: number;
+}
+
+const groupEdits = ({ description }: CatalogGroup) => /editing/i.test(description);
+
+export function modelEdits(repoId: string, catalog: CatalogGroup[]): boolean {
+  const group = artifactForRepoId(repoId, catalog)?.group;
+  return group !== undefined && groupEdits(group);
+}
+
 export function imageModelNote(
   repoId: string,
   catalog: CatalogGroup[] = IMAGE_CATALOG,
   published?: { steps: number; note?: string } | null,
-): string | undefined {
+): ModelNote | string | undefined {
   const group = artifactForRepoId(repoId, catalog)?.group;
   if (!group) return undefined;
   if (published?.note) return published.note;
-  const about = group.description.toLowerCase();
-  const creates = about.startsWith("text-to-image");
-  const what = !about.includes("editing") ? "Creates" : creates ? "Creates and edits" : "Edits";
+  const edits = groupEdits(group);
   const recipe = published ?? defaultsFor(repoId);
-  return recipe === DEFAULT_GEN ? what : `${what}, ${recipe.steps} steps`;
+  return {
+    creates: !edits || /^text-to-image/i.test(group.description),
+    edits,
+    steps: recipe === DEFAULT_GEN ? undefined : recipe.steps,
+  };
 }

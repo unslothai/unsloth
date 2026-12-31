@@ -32,9 +32,14 @@ import {
   subscribeMountedRows,
 } from "@/components/assistant-ui/progressive-messages";
 import {
+  opensTurn,
   threadTurns,
   turnOpenerIdAt,
 } from "@/components/assistant-ui/thread-turns";
+import {
+  railFade,
+  railMaxHeight,
+} from "@/components/assistant-ui/turn-rail-fit";
 import {
   type FindMessageTarget,
   type JumpToMessage,
@@ -57,9 +62,7 @@ import { scheduleIdleTask } from "@/lib/schedule-idle-task";
 import { cn } from "@/lib/utils";
 
 const MIN_NAVIGATOR_TURNS = 3;
-const RAIL_FADE_PX = 24;
 const RAIL_LEAD = 1.15;
-const RAIL_INSET_PX = 48;
 const RAIL_ROW_PX = 8;
 const PROMPT_PREVIEW_CHARS = 240;
 const REPLY_PREVIEW_CHARS = 480;
@@ -279,6 +282,7 @@ function previewText(content: readonly PreviewPart[], maxChars: number) {
 type PreviewMessage = {
   id: string;
   role: string;
+  metadata?: unknown;
   content: readonly PreviewPart[];
 };
 
@@ -288,7 +292,7 @@ function turnReplyText(
 ): string {
   for (let index = start + 1; index < messages.length; index++) {
     const message = messages[index];
-    if (message.role === "user") {
+    if (opensTurn(message)) {
       break;
     }
     if (message.role === "assistant") {
@@ -349,7 +353,7 @@ const TurnRail: FC<{ viewportRef: RefObject<HTMLElement | null> }> = ({
     }
     const messages = thread.messages;
     for (let index = messages.length - 1; index >= 0; index--) {
-      if (messages[index].role === "user") {
+      if (opensTurn(messages[index])) {
         return messages[index].id === previewOpenerId
           ? turnReplyText(messages, index)
           : null;
@@ -476,8 +480,7 @@ const TurnRail: FC<{ viewportRef: RefObject<HTMLElement | null> }> = ({
         rail.style.setProperty(name, value);
       }
     };
-    const fade = (hidden: number) =>
-      `${Math.min(Math.max(hidden, 0), RAIL_FADE_PX)}px`;
+    const fade = (hidden: number) => `${railFade(hidden, railView)}px`;
     // the mask, not inherited custom properties (those restyle every marker); compared as written
     let mask = "";
     const setFades = (top: number) => {
@@ -512,15 +515,13 @@ const TurnRail: FC<{ viewportRef: RefObject<HTMLElement | null> }> = ({
         if (anchor.style.getPropertyValue("--rail-edge") !== `${edge}px`) {
           anchor.style.setProperty("--rail-edge", `${edge}px`);
         }
-        const room =
-          Math.min(centre - box.top, box.bottom - centre) - RAIL_INSET_PX;
         // snap line, pitch and start to device pixels, or 125% scaling renders uneven dashes
         const dpr = window.devicePixelRatio || 1;
         const dash = rail.querySelector("span");
         const shift = Number.parseFloat(rail.style.marginTop) || 0;
         const top = dash ? (dash.getBoundingClientRect().top - shift) * dpr : 0;
         fit = {
-          "max-height": `${Math.max(0, Math.floor(room * 2))}px`,
+          "max-height": `${railMaxHeight(centre - box.top, box.bottom - centre)}px`,
           "margin-top": `${(Math.round(top) - top) / dpr}px`,
           "--rail-row": `${Math.round(RAIL_ROW_PX * dpr) / dpr}px`,
           "--rail-line": `${Math.max(1, Math.round(2 * dpr)) / dpr}px`,
@@ -566,6 +567,11 @@ const TurnRail: FC<{ viewportRef: RefObject<HTMLElement | null> }> = ({
     const resize = new ResizeObserver(refit);
     resize.observe(rail);
     resize.observe(viewport);
+    // In the visual novel view its height follows the composer (index.css).
+    const gutter = anchorRef.current?.firstElementChild;
+    if (gutter) {
+      resize.observe(gutter);
+    }
     return () => {
       viewport.removeEventListener("scroll", schedule);
       rail.removeEventListener("scroll", fadeEnds);

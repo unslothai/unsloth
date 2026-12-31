@@ -25,6 +25,7 @@ try:
 except ImportError:
     LongTensor = FloatTensor = None
 logger = logging.get_logger(__name__)
+import hashlib
 import json
 import os
 import shutil
@@ -177,6 +178,25 @@ def _render_dataset_row(row, tokenizer):
     return text, empty, False, _has_media(row, value)
 
 
+def _text_eos_settings(tokenizer, eos, add_special_tokens):
+    # Match sft_prepare_dataset, including turn markers outside all_special_tokens.
+    special = getattr(tokenizer, "all_special_tokens", None) or ()
+    ends = tuple(t for t in special if isinstance(t, str) and t)
+    try:
+        added = getattr(tokenizer, "added_tokens_decoder", None) or {}
+    except NotImplementedError:
+        added = {}
+    ends += tuple(str(t) for t in added.values() if getattr(t, "special", False) and str(t))
+    auto_eos = False
+    if add_special_tokens:
+        try:
+            probe = tokenizer("a", add_special_tokens = True)["input_ids"]
+            auto_eos = bool(probe) and probe[-1] == getattr(tokenizer, "eos_token_id", None)
+        except Exception:
+            pass
+    return ends + (eos,), auto_eos
+
+
 def check_dataset(dataset, tokenizer, max_seq_length, response_part = None):
     # mlx-lm's TokenizerWrapper is not callable; Unsloth's attributes live on the HF tokenizer.
     if tokenizer.__class__.__name__ == "TokenizerWrapper" and hasattr(tokenizer, "_tokenizer"):
@@ -198,6 +218,8 @@ def check_dataset(dataset, tokenizer, max_seq_length, response_part = None):
     problems = []
     pending = {True: [], False: []}
     measured = []
+    eos = getattr(text_tokenizer, "eos_token", None)
+    text_ends, auto_eos = None, False
 
     # Flush as we go: holding every rendered row would not fit a large corpus.
     def flush(add_special_tokens):
@@ -229,6 +251,11 @@ def check_dataset(dataset, tokenizer, max_seq_length, response_part = None):
         add_special_tokens = is_plain_text and not (
             bos is not None and (bos_in_template or text.startswith(bos))
         )
+        if is_plain_text and eos and not text.endswith(eos):
+            if text_ends is None:
+                text_ends, auto_eos = _text_eos_settings(text_tokenizer, eos, not bos_in_template)
+            if not (auto_eos and add_special_tokens) and not text.rstrip().endswith(text_ends):
+                text += eos
         pending[add_special_tokens].append((i, text))
         if len(pending[add_special_tokens]) >= 1024:
             flush(add_special_tokens)
@@ -300,7 +327,7 @@ unsloth_template = \
         "{% endif %}"\
     "{% endfor %}"\
     "{% if add_generation_prompt %}"\
-        "{{ '>>> Assistant: ' }}"\
+        "{{ '>>> Assistant:' }}"\
     "{% endif %}"
 
 unsloth_ollama = _ollama_template("unsloth")
@@ -2143,11 +2170,13 @@ def _auto_bos_gap(tokenizer, text = "<|im_start|>user\nA<|im_end|>\n"):
 
 def _choose_ollama_modelfile(tokenizer, mapped):
     """The base model's `mapped` Modelfile, unless the tokenizer's stock chat template has other turns."""
+    # Tokenizers saved by older versions end the "unsloth" prompt in a space.
+    saved = tokenizer.chat_template.replace("'>>> Assistant: ' }}", "'>>> Assistant:' }}")
     # Tail match: get_chat_template prepends text and fills in the system message.
     stock = [
         modelfile
         for template, _, _, modelfile in CHAT_TEMPLATES.values()
-        if modelfile and tokenizer.chat_template.endswith(template.rpartition("{system_message}")[2])
+        if modelfile and saved.endswith(template.rpartition("{system_message}")[2])
     ]
     if not stock:
         return mapped
@@ -2157,6 +2186,53 @@ def _choose_ollama_modelfile(tokenizer, mapped):
     if mapped and _ollama_turn_format(mapped) == _ollama_turn_format(picked):
         return mapped
     return picked
+
+
+def _sha256(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+# Only restore the directives construct_chat_template emits. Ollama closes quotes at line end.
+_OLLAMA_QUOTED = r'"""(?:(?!"""\s*[\r\n]).)*"""'
+_OLLAMA_FORMAT_RE = re.compile(
+    r'FROM \{__FILE_LOCATION__\}\n\nTEMPLATE ' + _OLLAMA_QUOTED +
+    r'\n\n(?:PARAMETER stop "(?!")[^\r\n]*"\n)*'
+    r'PARAMETER temperature 1\.5\nPARAMETER min_p 0\.1'
+    r'(?:\nSYSTEM ' + _OLLAMA_QUOTED + r')?',
+    flags = re.DOTALL,
+)
+
+
+def _save_ollama_format(tokenizer):
+    if isinstance(tokenizer, ProcessorMixin):
+        tokenizer = tokenizer.tokenizer
+    init_kwargs = getattr(tokenizer, "init_kwargs", None)
+    if not isinstance(init_kwargs, dict):
+        return
+    init_kwargs.pop("unsloth_ollama", None)
+    modelfile, system_message = tokenizer._ollama_modelfile, tokenizer._ollama_system_message
+    custom = None if modelfile in OLLAMA_TEMPLATES.values() else modelfile
+    if custom or system_message is not None:
+        init_kwargs["unsloth_ollama"] = {
+            "modelfile": custom,
+            "system_message": system_message,
+            "chat_template_sha256": _sha256(tokenizer.chat_template),
+        }
+
+
+def _saved_ollama_format(tokenizer):
+    inner = tokenizer.tokenizer if isinstance(tokenizer, ProcessorMixin) else tokenizer
+    saved = (getattr(inner, "init_kwargs", None) or {}).get("unsloth_ollama")
+    if not isinstance(saved, dict) or saved.get("chat_template_sha256") != _sha256(tokenizer.chat_template):
+        return None, None
+    modelfile, system_message = saved.get("modelfile"), saved.get("system_message")
+    if modelfile is not None:
+        if modelfile == gemma4_empty_thought_ollama or (
+            isinstance(modelfile, str) and _OLLAMA_FORMAT_RE.fullmatch(modelfile)
+        ):
+            return modelfile, None
+        return None, None
+    return None, system_message if isinstance(system_message, str) else None
 
 
 def _escape_jinja_literal(text):
@@ -2483,6 +2559,7 @@ def get_chat_template(
 
     tokenizer._ollama_modelfile = ollama_modelfile
     tokenizer._ollama_system_message = ollama_system_message
+    _save_ollama_format(tokenizer)
     tokenizer._system_message   = system_message
     tokenizer._unsloth_chat_template_name = (
         (template_name, chat_template) if template_name is not None else None
@@ -3194,6 +3271,7 @@ extra_eos_tokens = None,
         tokenizer.tokenizer._ollama_system_message = None
         tokenizer.tokenizer._unsloth_input_part  = input_part
         tokenizer.tokenizer._unsloth_output_part = output_part
+    _save_ollama_format(tokenizer)
 
     return dataset.map(formatting_prompts_func, batched = True,)
 

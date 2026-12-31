@@ -31,6 +31,7 @@ from core.inference.steady_http import SteadyAsyncClient
 from core.inference.http_stream import aiter_sse_lines
 from core.inference.message_content import content_to_text
 from core.inference import openai_codex_auth as codex_auth
+from core.inference import usage_cap
 from core.inference.openai_codex_auth import (
     OPENAI_CODEX_CLIENT_VERSION,
     OPENAI_CODEX_COMPATIBILITY_INSTRUCTIONS,
@@ -962,6 +963,7 @@ class OpenAICodexClient:
         self._token = ""
         await self._client.aclose()
 
+    @usage_cap.meters_chat_lines(usage_cap.CLOUD)
     async def stream(
         self,
         *,

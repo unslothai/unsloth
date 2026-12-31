@@ -3,6 +3,7 @@
 
 import ast
 import contextlib
+import copy
 import functools
 import importlib
 import importlib.util
@@ -418,6 +419,141 @@ def test_adapter_off_teacher_scores_without_dropout():
     assert teacher.generate(ids) == "ids" and seen == [False] and inner.drop.training
 
 
+@pytest.mark.parametrize("p", [0.5, 0.0, None])
+def test_adapter_off_teacher_turns_off_attention_dropout_without_a_module(p):
+    inner = ToyCausalLM()
+    inner.attention = torch.nn.Identity()
+    inner.attention.attention_dropout = p
+    student = FakeLora(inner)
+    student.train()
+    seen = []
+    inner.register_forward_pre_hook(lambda *_: seen.append(inner.attention.training))
+    opd.AdapterOffTeacher(student)(input_ids = torch.randint(1, 11, (2, 6)))
+    assert seen == [not p] and inner.attention.training
+
+
+def _neftune_student(**lora):
+    peft = pytest.importorskip("peft")
+    pytest.importorskip("unsloth_zoo")
+    import unsloth  # noqa: F401  (its disable_adapter() switches the noise off)
+    from transformers import Qwen3Config, Qwen3ForCausalLM
+
+    try:
+        from transformers.integrations import neftune_post_forward_hook
+    except ImportError:  # transformers 4
+        from transformers.trainer_utils import neftune_post_forward_hook
+
+    torch.manual_seed(0)
+    config = Qwen3Config(
+        vocab_size = 64,
+        hidden_size = 32,
+        intermediate_size = 64,
+        num_hidden_layers = 2,
+        num_attention_heads = 2,
+        num_key_value_heads = 1,
+        head_dim = 16,
+        tie_word_embeddings = False,
+        bos_token_id = None,
+        eos_token_id = None,
+    )
+    base = Qwen3ForCausalLM(config)
+    frozen = copy.deepcopy(base).eval()
+    student = peft.get_peft_model(
+        base, peft.LoraConfig(r = 4, init_lora_weights = False, task_type = "CAUSAL_LM", **lora)
+    ).train()
+
+    def neftune_on(alpha = 50.0):
+        # As Trainer.train() attaches it: to PEFT's wrapper when the embedding is trained.
+        embed = student.base_model.model.get_input_embeddings()
+        embed.neftune_noise_alpha = alpha
+        embed.register_forward_hook(neftune_post_forward_hook)
+        return embed
+
+    return student, frozen, neftune_on
+
+
+@pytest.mark.parametrize(
+    "lora",
+    (
+        dict(target_modules = ["q_proj"]),
+        dict(target_modules = ["q_proj"], modules_to_save = ["embed_tokens"]),
+        dict(target_modules = ["q_proj", "embed_tokens"]),
+    ),
+    ids = ("frozen embedding", "modules_to_save", "lora embedding"),
+)
+def test_adapter_off_teacher_reads_no_neftune_noise(lora):
+    student, frozen, neftune_on = _neftune_student(**lora)
+    teacher = opd.AdapterOffTeacher(student)
+    ids = torch.randint(1, 64, (2, 8))
+    with torch.no_grad():
+        want = frozen(input_ids = ids).logits
+    assert torch.equal(teacher(input_ids = ids).logits, want)
+    embed = neftune_on()
+    flags = [m.training for m in student.modules()]
+    assert torch.equal(teacher(input_ids = ids).logits, want)
+    greedy = dict(max_new_tokens = 8, do_sample = False, pad_token_id = 0)
+    assert torch.equal(teacher.generate(ids, **greedy), frozen.generate(ids, **greedy))
+    with pytest.raises(ValueError):
+        teacher(input_ids = None)
+    assert embed.training and [m.training for m in student.modules()] == flags
+    with torch.no_grad():
+        assert not torch.equal(student(input_ids = ids).logits, student(input_ids = ids).logits)
+    student.eval()
+    teacher(input_ids = ids)
+    assert not embed.training
+
+
+def test_adapter_off_teacher_decoder_keeps_the_adapter_off():
+    student, frozen, _ = _neftune_student(target_modules = ["q_proj"], lora_dropout = 0.5)
+    teacher, ids = opd.AdapterOffTeacher(student), torch.randint(1, 64, (2, 8))
+    hidden = teacher.get_decoder()(input_ids = ids, use_cache = False).last_hidden_state
+    with torch.no_grad():
+        want = frozen.model(input_ids = ids, use_cache = False).last_hidden_state
+        assert torch.equal(hidden, want) and not hidden.requires_grad
+        assert not torch.equal(student.get_decoder()(input_ids = ids).last_hidden_state, want)
+    with pytest.raises(ValueError):
+        teacher.get_decoder()(input_ids = None)
+    assert not student.base_model.model.model.layers[0].self_attn.q_proj.disable_adapters
+
+
+def test_adapter_off_teacher_decoder_follows_base_model_prefix():
+    model = ToyCausalLM()
+    student = FakeLora(model)
+    model.base_model_prefix = "transformer"
+    model.transformer = lambda: student.enabled
+    teacher = opd.AdapterOffTeacher(student)
+    assert teacher.get_decoder()() is False
+    model.get_decoder = lambda: None
+    assert teacher.get_decoder()() is False
+    assert student.enabled
+
+
+@pytest.mark.parametrize("targets", (["q_proj"], ["q_proj", "embed_tokens"]))
+def test_grpo_distillation_scores_without_neftune_noise(monkeypatch, targets):
+    # Without sampling logprobs the student is scored too: log q is the sampler's, which drew the tokens in eval mode.
+    monkeypatch.setattr(opd, "_require_zoo", lambda flag, option: None)
+    student, frozen, neftune_on = _neftune_student(target_modules = targets)
+    batch = _left_padded_batch(vocab = 64)
+    keys = ("prompt_ids", "prompt_mask", "completion_ids", "completion_mask")
+
+    class Trainer:
+        def _generate_and_score_completions(self, inputs):
+            return dict(zip(keys, batch))
+
+    opd.wrap_grpo_on_policy_distillation(Trainer)
+    trainer = Trainer()
+    vars(trainer).update(vars(_grpo_trainer(unsloth_distillation_coef = 0.5, temperature = 1.0)))
+    trainer.model = student
+    opd.grpo_setup_distillation(trainer)
+    neftune_on()
+    flags = [m.training for m in student.modules()]
+    got = trainer._generate_and_score_completions(None)["unsloth_distillation_advantages"]
+    assert all(flags) and [m.training for m in student.modules()] == flags
+    student.eval()
+    want = -0.5 * (_oracle_logps(student, *batch) - _oracle_logps(frozen, *batch))
+    torch.testing.assert_close(got.double(), want * batch[3], rtol = 1e-4, atol = 1e-5)
+
+
 def test_adapter_off_teacher_nested_disable_keeps_adapter_off():
     student = FakeLora(ToyCausalLM())
     teacher = opd.AdapterOffTeacher(student)
@@ -659,6 +795,15 @@ def test_grpo_add_distillation_advantages_end_to_end(monkeypatch):
     )
     kl = trainer._metrics["train"]["distillation/teacher_kl"]
     assert len(kl) == 2
+    first = output["unsloth_distillation_advantages"]
+    del output["sampling_per_token_logps"]
+    opd.grpo_add_distillation_advantages(trainer, output)
+    want = output["unsloth_distillation_advantages"]
+    trainer.temperature, trainer.args.temperature = 1.0, 0.25
+    opd.grpo_add_distillation_advantages(trainer, output)
+    assert torch.equal(output["unsloth_distillation_advantages"], want) and not torch.equal(
+        want, first
+    )
     with pytest.raises(NotImplementedError):
         opd.grpo_add_distillation_advantages(trainer, dict(output, pixel_values = torch.zeros(1)))
 

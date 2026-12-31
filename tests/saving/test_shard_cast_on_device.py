@@ -7,13 +7,14 @@ from pathlib import Path
 import pytest
 import torch
 from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from tests._card_errors import the_test_itself
 
 SAVE_PY = Path(__file__).resolve().parents[2] / "unsloth" / "save.py"
 _SOURCE = SAVE_PY.read_text(encoding = "utf-8")
 
 
 def _cast_to_host():
-    namespace = {"torch": torch}
+    namespace = {"torch": torch, **the_test_itself()}
     for node in ast.parse(_SOURCE).body:
         if isinstance(node, ast.ClassDef) and node.name == "_CastShardsOnWrite":
             exec(compile(ast.get_source_segment(_SOURCE, node), str(SAVE_PY), "exec"), namespace)

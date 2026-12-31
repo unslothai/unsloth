@@ -1685,11 +1685,87 @@ def test_a_catalog_image_id_loads_as_an_image_without_a_kind(monkeypatch, fast_p
     assert bodies(studio, "/api/inference/load") == []
 
 
-def test_an_explicit_llm_load_of_a_catalog_image_model_is_refused_before_any_load(monkeypatch):
-    args = {"model": FLUX2, "kind": "llm"}
+# The catalog lists one build of a model, and an empty /v1/models none: neither names these.
+@pytest.mark.parametrize(
+    "model, kind",
+    [
+        ("black-forest-labs/FLUX.2-klein-4B", "image"),
+        ("Qwen/Qwen-Image-2.1-Turbo", "image"),
+        ("Wan-AI/Wan2.2-TI2V-5B-Diffusers", "video"),
+    ],
+)
+def test_the_makers_id_of_an_offered_model_loads_as_what_it_is(
+    monkeypatch, fast_polls, model, kind
+):
+    studio = _media_studio(
+        kind,
+        catalog = CATALOGS[MEDIA_CATALOG],
+        progress = [READY],
+        statuses = [{"loaded": True, "repo_id": model}],
+    )
+    args = {"model": model, "memory_mode": "auto"}
+    result, studio = run_tool(monkeypatch, studio, "load_model", args)
+    assert result["isError"] is False, json.dumps(result)
+    assert result["structuredContent"]["kind"] == kind
+    route = "images" if kind == "image" else "video"
+    sent = media_load_bodies(studio, f"/api/inference/{route}/load")
+    assert [body["model_path"] for body in sent] == [model]
+    assert bodies(studio, "/api/inference/load") == []
+
+
+@pytest.mark.parametrize(
+    "model, kind",
+    [
+        ("tongyi-mai/Z-IMAGE-TURBO", "image"),
+        ("unsloth/FLUX.1-dev", "image"),
+        ("unsloth/FLUX.1-dev-GGUF", "image"),
+        ("unsloth/Qwen-Image-Edit-GGUF:Q4_K_M", "image"),
+        ("unsloth/Qwen-Image-2.1-Turbo-FP8", "image"),
+        ("unsloth/Z-Image-Turbo-NVFP4", "image"),
+        ("MiniMaxAI/MiniMax-H3", "video"),
+        ("unsloth/MiniMax-H3-FP8", "video"),
+        ("unsloth/LTX-2.3-FP8", "video"),
+        ("unsloth/LTX-2-GGUF", "video"),
+        # Never a guess from the name.
+        ("someone/Z-Image-Turbo", "llm"),
+        ("Z-Image-Turbo", "llm"),
+        ("unsloth/Qwen3-4B-GGUF:Q4_K_M", "llm"),
+        (TTS_ID, "tts"),
+    ],
+)
+def test_only_the_exact_id_of_an_offered_model_names_its_kind(model, kind):
+    from studio_mcp.tools import models as tools
+
+    # A complete download without a task in /v1/models is still not a chat model.
+    listed = {("GET", "/v1/models"): {"data": [{"id": model.split(":")[0]}]}}
+    for routes in (CATALOGS, {**CATALOGS, **listed}):
+        caller = make_caller(studio_app = fake_studio(routes))
+        found = tools._inferred_kind(caller, model, tools._catalog_lookup(caller, model))
+        assert asyncio.run(found) == kind
+
+
+def test_a_chat_still_loads_only_catalog_models_and_says_so():
+    from studio_mcp import profile
+    from studio_mcp.tools import models as tools
+
+    model = "black-forest-labs/FLUX.2-klein-4B"
+    caller = make_caller(studio_app = fake_studio(CATALOGS), profile = profile.CHAT)
+    catalog = tools._catalog_lookup(caller, model)
+
+    async def load():
+        kind = await tools._inferred_kind(caller, model, catalog)
+        await tools._chat_may_load(caller, kind, model, catalog, refused = {})
+
+    with pytest.raises(ToolError, match = "only models in the Unsloth Studio catalog"):
+        asyncio.run(load())
+
+
+@pytest.mark.parametrize("model", [FLUX2, "black-forest-labs/FLUX.2-klein-4B"])
+def test_an_explicit_llm_load_of_an_image_model_is_refused_before_any_load(monkeypatch, model):
+    args = {"model": model, "kind": "llm"}
     result, studio = run_tool(monkeypatch, {**PAYLOADS, **CATALOGS}, "load_model", args)
     text = result["content"][0]["text"]
-    assert result["isError"] is True and f"call load_model(model='{FLUX2}', kind='image')" in text
+    assert result["isError"] is True and f"call load_model(model='{model}', kind='image')" in text
     assert bodies(studio, "/api/inference/load") == []
 
 
@@ -1767,3 +1843,45 @@ def test_a_slow_kind_lookup_answers_within_wait_s_and_asks_for_the_kind(monkeypa
         assert time.monotonic() - started < 5
     assert result["isError"] is True and "pass kind" in result["content"][0]["text"], result
     assert bodies(studio, "/api/inference/load") == []
+
+
+H3_GGUF = "unsloth/MiniMax-H3-GGUF"
+H3_LISTING = {
+    "repo_id": H3_GGUF,
+    "default_variant": "minimax_h3_fl2va_pruned-UD-Q3_K_XL",
+    "variants": [
+        {"filename": f"{stem}.gguf", "quant": stem, "task_default": default}
+        for stem, default in (
+            ("minimax_h3_ref2va_pruned-Q6_K", False),
+            ("minimax_h3_fl2va_pruned-UD-Q3_K_XL", True),
+            ("minimax_h3_fl2va_pruned-Q4_K", False),
+            ("minimax_h3_ref2va_pruned-Q4_K", False),
+            ("minimax_h3_ref2va_pruned-Q3_K", True),
+        )
+    ],
+}
+
+
+@pytest.mark.parametrize(
+    "extra, stem",
+    [
+        ({}, "fl2va_pruned-UD-Q3_K_XL"),
+        ({"h3_task": "ref2va"}, "ref2va_pruned-Q3_K"),
+        ({"h3_task": "ref2va", "variant": "Q4_K"}, "ref2va_pruned-Q4_K"),
+        ({"variant": "Q4_K"}, "fl2va_pruned-Q4_K"),
+        ({"variant": "minimax_h3_ref2va_pruned-Q6_K"}, "ref2va_pruned-Q6_K"),
+    ],
+)
+def test_an_h3_load_takes_the_file_of_its_task(monkeypatch, fast_polls, extra, stem):
+    filename = f"minimax_h3_{stem}.gguf"
+    studio = _media_studio(
+        "video",
+        listing = H3_LISTING,
+        statuses = [{"loaded": True, "repo_id": H3_GGUF, "gguf_filename": filename}],
+    )
+    args = {"model": H3_GGUF, "kind": "video", **extra}
+    result, _studio = run_tool(monkeypatch, studio, "load_model", args)
+    assert result["structuredContent"]["loaded"] is True
+    for route in ("download-plan", "load"):
+        sent = [b["gguf_filename"] for b in bodies(studio, f"/api/inference/video/{route}")]
+        assert sent == [filename], route

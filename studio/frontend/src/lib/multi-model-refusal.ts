@@ -45,9 +45,21 @@ export async function loadRequestError(
   );
 }
 
+export function isFilesNotHereRefusal(failure: unknown): boolean {
+  return refusalHeaderValue(refusalHeadersOf(failure)) === "files-not-here";
+}
+
 export async function parseLoadJson<T>(response: Response): Promise<T> {
   if (!response.ok) throw await loadRequestError(response);
   return (await response.json()) as T;
+}
+
+export function isLoadCancelled(failure: unknown): boolean {
+  return (
+    failure instanceof LoadRequestError &&
+    failure.status === 409 &&
+    /^(Diffusion|Video) load was cancelled\.$/.test(failure.message)
+  );
 }
 
 export function refusalHeadersOf(failure: unknown): HeaderBag {

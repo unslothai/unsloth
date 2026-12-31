@@ -192,6 +192,22 @@ def test_a_model_refused_at_a_request_moves_and_answers(slim, what):
     assert not server.alive() and slim.starts() == ["slim", "full"]
 
 
+def test_an_operation_the_gpu_backend_of_llama_cpp_refuses_moves_to_the_full_package(
+    slim, monkeypatch
+):
+    monkeypatch.setenv(
+        "FAKE_REFUSAL",
+        "Piper TTS contains unsupported backend op 'MUL_MAT' at node 4 tensor 'node_4'",
+    )
+    slim.does("refuse a request")
+    server = srv.AudioCppServer.start(_model(), "/models/fake.gguf")
+    try:
+        assert _ask(server)["by"] == "full"
+    finally:
+        server.stop()
+    assert slim.remembered() == [f"{_model().id}:TQ2_1"]
+
+
 def test_a_sink_holds_only_the_answer_of_the_full_package(slim):
     slim.does("crash at a request")
     server = srv.AudioCppServer.start(_model(), "/models/fake.gguf")

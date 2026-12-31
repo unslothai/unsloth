@@ -183,6 +183,42 @@ def test_basename_collision_skips_existing_generated_suffix(monkeypatch, tmp_pat
     )
 
 
+@pytest.mark.parametrize(
+    "prefix, keep, skip",
+    [
+        (
+            "datasets/",
+            ["train/a.parquet"],
+            ["test/a.parquet", "validation/a.parquet", "Eval/b.parquet"],
+        ),
+        ("datasets", ["train/a.parquet"], ["val/b.parquet", "all.parquet", "dataset_dict.json"]),
+        ("datasets/", ["train/manifest.csv", "audio/a.wav"], ["test/manifest.csv", "test/b.wav"]),
+        ("datasets/", ["rows.csv", "train/a.wav", "test/b.wav"], []),
+        ("datasets/pre", ["pretrain/a.parquet", "pretest/b.parquet"], []),
+        ("datasets/pre", ["pre/train/a.csv", "pre_extra/c.csv"], ["pre/test/b.csv"]),
+        ("datasets/test/", ["test/a.parquet", "test/b.parquet"], []),
+        ("datasets/", ["a/x.parquet", "testing/y.parquet"], []),
+    ],
+)
+def test_split_folders(fake_client, tmp_path, prefix, keep, skip):
+    fake_client._keys = ["datasets/" + key for key in skip + keep]
+    files = s3_dataset.download_s3_dataset(_cfg(prefix = prefix), dest_dir = str(tmp_path))
+
+    assert sorted(key for _, key, _ in fake_client.downloaded) == sorted(
+        "datasets/" + k for k in keep
+    )
+    assert [os.path.basename(f) for f in files] == [
+        os.path.basename(k) for k in keep if not k.endswith(".wav")
+    ]
+
+
+def test_held_out_splits_without_train_are_refused(fake_client, tmp_path):
+    fake_client._keys = ["datasets/test/data.parquet", "datasets/validation/data.parquet"]
+    with pytest.raises(ValueError, match = "no train/ folder"):
+        s3_dataset.download_s3_dataset(_cfg(), dest_dir = str(tmp_path))
+    assert not fake_client.downloaded
+
+
 def test_download_handle_cleans_owned_temp_dir(monkeypatch, tmp_path):
     target_dir = tmp_path / "owned-download"
     client = _FakeS3Client(["datasets/train.parquet"])

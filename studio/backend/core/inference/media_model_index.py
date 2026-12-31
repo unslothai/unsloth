@@ -215,6 +215,10 @@ def _add_gguf_picks(
     except (OSError, RuntimeError, ValueError, KeyError):
         pass
     best = best or preferred_quant(scope) or scope[0]
+    from core.inference.video_gguf_default import default_for_this_pc
+
+    quant_of = {variant.filename: quant for quant, variant in openable.items()}
+    best = quant_of[default_for_this_pc(openable[best].filename, quant_of, load_path)]
     _register(
         index,
         keys,
@@ -526,8 +530,26 @@ def invalidate_index() -> None:
 def resolve_local_media_model(name: str, *, task: str) -> Optional[MediaModelPick]:
     if not isinstance(name, str) or not name.strip():
         return None
-    pick = _cached_index(task).get(name.strip().lower())
+    name = name.strip().lower()
+    pick = _cached_index(task).get(name) or _unread_pick(name, task)
     return None if pick is _AMBIGUOUS else pick
+
+
+def _unread_pick(name: str, task: str) -> Optional[MediaModelPick]:
+    """A named file that was only online when listed, so no list could tell what it is: reads that one file."""
+    from routes.models import _local_model_task
+    from utils.account_context import current_account_id
+
+    with _index_lock:
+        hit = _scans.get(current_account_id())
+    named = [
+        replace(row, task = _local_model_task(row.info))
+        for row in (hit[2] if hit else ())
+        if row.task not in (IMAGE_TASK, VIDEO_TASK)
+        and name in {key.strip().lower() for key in _name_keys(row.info)}
+        and str(row.info.path).lower().endswith(".safetensors")
+    ]
+    return _task_picks(named, task).get(name)
 
 
 def picks_by_row(task: str) -> list[tuple[Any, list[MediaModelPick]]]:
@@ -594,7 +616,8 @@ def resident_is_pick(status: dict[str, Any], name: str, pick: MediaModelPick) ->
     single_file = status.get("model_kind") == "single_file"
     if single_file and pick.model_kind == "pipeline":
         return False
-    if not single_file and not pick.gguf_filename and not resident_is_gguf(status):
+    named_by_repo = pick.model_kind == "single_file" if single_file else not pick.gguf_filename
+    if named_by_repo and not resident_is_gguf(status):
         from core.inference.diffusion_families import canonical_base
 
         # A page loads the vendor's name while the files on disk carry the mirror's.
