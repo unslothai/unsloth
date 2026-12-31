@@ -6271,7 +6271,6 @@ def _write_mlx_stop_checkpoint(trainer, optimizer, output_dir) -> bool:
         stopped_state = getattr(trainer, "stopped_state", None) or {}
         if stopped_state.get("global_step") == step:
             try:
-                # NumPy and MLX scalars become Python numbers.
                 state = json.loads(json.dumps(stopped_state, default = lambda value: value.tolist()))
             except Exception:
                 logger.warning("The stop checkpoint has no best-model state", exc_info = True)
