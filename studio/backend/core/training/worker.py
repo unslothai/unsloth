@@ -988,13 +988,21 @@ def _requests_all_linear(config: dict) -> bool:
     return False
 
 
-def _embedding_target_modules(config: dict):
+def _embedding_target_modules(config: dict, model):
     """PEFT expands only the string "all-linear"; beside other names the names win, as for text models."""
+    from core.training.trainer import _STUDIO_DEFAULT_TARGETS
+
     if _requests_all_linear(config):
         return "all-linear"
     targets = config.get("target_modules")
     if not isinstance(targets, str):
         targets = [module for module in targets or () if module != "all-linear"]
+    if targets and (isinstance(targets, str) or set(targets) != set(_STUDIO_DEFAULT_TARGETS)):
+        return targets
+    # Nobody picked these names, and BERT models such as bge-small call their layers differently.
+    leaves = {name.rpartition(".")[2] for name, _ in model.named_modules()}
+    if leaves.isdisjoint(_STUDIO_DEFAULT_TARGETS):
+        return "all-linear"
     return targets or ["q_proj", "k_proj", "v_proj", "o_proj"]
 
 
@@ -6608,7 +6616,7 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
             model = FastSentenceTransformer.get_peft_model(
                 model,
                 r = config.get("lora_r", 32),
-                target_modules = _embedding_target_modules(config),
+                target_modules = _embedding_target_modules(config, model),
                 lora_alpha = config.get("lora_alpha", 64),
                 lora_dropout = config.get("lora_dropout", 0.0),
                 bias = "none",

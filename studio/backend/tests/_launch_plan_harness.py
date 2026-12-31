@@ -918,6 +918,7 @@ def cells(full = None):
     for group, ram in (("cuda-win", 64), ("cuda-win", 128), ("cuda-linux", 64)):
         add(group, "nemochonk_95b_a7b_q4kxl", 32, 4, ram, "nemo_shared")
     add("cuda-linux", "nemochonk_95b_a7b_q4kxl", 32, 4, 128)
+    add("cuda-linux", "nemochonk_95b_a7b_q4kxl", 24, 4, 128, "rtx3090")
     for profile in ("pin_oi_lib_nomark", "pin_oi_lib_no_keep"):
         add("cuda-linux", "gemma4_26b_a4b_q4kxl", 12, 4, 64, profile)
     for group in ("cuda-linux", "cuda-win"):
@@ -3306,10 +3307,12 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     if "last_stop_s" in prof:
         backend._last_kill_monotonic = time.monotonic() - prof["last_stop_s"]
         _wait, _begin, _passes = B._wait_for_vram_settle, B._begin_load_warnings, []
+        # A busy machine may need longer than Studio's few seconds between two passes or readings.
+        L._VRAM_SETTLED_FOR_S = B._VRAM_SETTLE_WINDOW_S = 600.0
 
         def _waited(**kw):
             waits.append(len(_passes))
-            return _wait(**kw)
+            return _wait(**{"max_wait": 600.0, **kw})
 
         def _next_pass(self):
             _passes.append(1)

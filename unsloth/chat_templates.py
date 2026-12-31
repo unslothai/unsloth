@@ -326,7 +326,7 @@ unsloth_template = \
         "{% endif %}"\
     "{% endfor %}"\
     "{% if add_generation_prompt %}"\
-        "{{ '>>> Assistant: ' }}"\
+        "{{ '>>> Assistant:' }}"\
     "{% endif %}"
 
 unsloth_ollama = _ollama_template("unsloth")
@@ -2169,11 +2169,13 @@ def _auto_bos_gap(tokenizer, text = "<|im_start|>user\nA<|im_end|>\n"):
 
 def _choose_ollama_modelfile(tokenizer, mapped):
     """The base model's `mapped` Modelfile, unless the tokenizer's stock chat template has other turns."""
+    # Tokenizers saved by older versions end the "unsloth" prompt in a space.
+    saved = tokenizer.chat_template.replace("'>>> Assistant: ' }}", "'>>> Assistant:' }}")
     # Tail match: get_chat_template prepends text and fills in the system message.
     stock = [
         modelfile
         for template, _, _, modelfile in CHAT_TEMPLATES.values()
-        if modelfile and tokenizer.chat_template.endswith(template.rpartition("{system_message}")[2])
+        if modelfile and saved.endswith(template.rpartition("{system_message}")[2])
     ]
     if not stock:
         return mapped
