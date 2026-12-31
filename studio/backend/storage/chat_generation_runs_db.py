@@ -443,7 +443,7 @@ def _apply_anthropic_workspace_event(
 class _EventRow(NamedTuple):
     seq: int
     type: str
-    # The events route splices this text into SSE frames as is, so it must stay _dumps_payload output.
+    # Spliced into SSE frames as is: must stay _dumps_payload output.
     payload_json: str
     created: int
     workspace_event: Optional[dict[str, Any]]
@@ -470,10 +470,7 @@ def _event_rows(events: Iterable[ChatGenerationEventInput], after: int) -> list[
 
 
 class LiveRun:
-    """The newest events of a streaming run: followers read them here, the database gets them once a second.
-
-    Lock order: the database's write lock, then ``lock``. publish() never waits for either.
-    """
+    """Newest events of a streaming run, shown before the database has them. Lock order: the database's write lock, then ``lock``; publish() never waits."""
 
     __slots__ = ("run_id", "path", "lock", "rows", "last_seq", "closed")
 
@@ -486,15 +483,13 @@ class LiveRun:
         self.closed = False
 
     def publish(self, events: Iterable[ChatGenerationEventInput]) -> bool:
-        """False while a stop or the end of the run is being written: try again."""
         if not self.lock.acquire(blocking = False):
             return False
         try:
-            # A settled run takes no more events, as in append_events.
             if not self.closed:
                 rows = _event_rows(events, self.last_seq)
                 for row in rows:
-                    # SQLite refuses lone surrogates: fail before a page has seen them.
+                    # SQLite refuses lone surrogates: fail here, before a page shows them.
                     row.payload_json.encode("utf-8")
                 if rows:
                     self.rows.extend(rows)
@@ -526,7 +521,6 @@ class LiveRun:
                 _LIVE.pop(self.run_id, None)
 
 
-# Run ids are unique per database only.
 _LIVE: dict[str, dict[Path, LiveRun]] = {}
 _LIVE_LOCK = threading.Lock()
 
@@ -542,7 +536,7 @@ def _live_run(conn: sqlite3.Connection, run_id: str) -> Optional[LiveRun]:
 def open_live_run(run_id: str, worker_token: str) -> Optional[LiveRun]:
     conn = _connect()
     try:
-        # Held until registered, or a stop committing meanwhile takes the first chunk's number.
+        # Held until registered: a stop committing meanwhile would take the first chunk's number.
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
             "SELECT last_event_seq FROM chat_generation_runs WHERE id=? AND worker_token=?",
@@ -562,7 +556,6 @@ def open_live_run(run_id: str, worker_token: str) -> Optional[LiveRun]:
 
 @contextlib.contextmanager
 def _holding_live(conn: sqlite3.Connection, run_id: str) -> Iterator[Optional[LiveRun]]:
-    """Inside a write transaction, up to its commit: no event is numbered meanwhile."""
     live = _live_run(conn, run_id)
     if live is None:
         yield None
@@ -572,14 +565,13 @@ def _holding_live(conn: sqlite3.Connection, run_id: str) -> Iterator[Optional[Li
 
 
 def _sync_commits(conn: sqlite3.Connection, level: Any = "FULL") -> int:
-    """Before a transaction; returns the level to restore. With WAL's NORMAL, a power loss takes all since the last checkpoint."""
+    """Returns the level to restore. FULL by default: WAL's NORMAL can lose all since the last checkpoint on power loss."""
     before = int(conn.execute("PRAGMA synchronous").fetchone()[0])
     conn.execute(f"PRAGMA synchronous={level}")
     return before
 
 
 def flush_events(run_id: str) -> None:
-    """Writes what a live run has shown so far. Followers and publish() do not wait for it."""
     conn = _connect()
     try:
         live = _live_run(conn, run_id)
@@ -597,11 +589,10 @@ def flush_events(run_id: str) -> None:
                 conn.commit()
                 live.close()
                 return
-            # Not all of live.rows: another flush may have just committed some of them.
+            # Not all of live.rows: another flush may have just committed some.
             rows = live.after(int(row["last_event_seq"]))
             if rows:
                 _write_events_locked(conn, run_id, rows)
-                # Also renews the lease: output reaching the db counts as progress.
                 _touch_progress_locked(conn, run_id, sum(row.type == "chunk" for row in rows))
             conn.commit()
         except Exception:
@@ -616,7 +607,6 @@ def flush_events(run_id: str) -> None:
 
 
 def flush_shown_text(messages: Iterable[dict[str, Any]]) -> None:
-    """Before a page saves a reply: it may name events that are not in the database yet."""
     for message in messages:
         metadata = message.get("metadata")
         run_id = metadata.get("generationRunId") if isinstance(metadata, dict) else None
@@ -645,7 +635,6 @@ def _write_events_locked(conn: sqlite3.Connection, run_id: str, rows: list[_Even
 def _append_events_locked(
     conn: sqlite3.Connection, run_id: str, events: Iterable[ChatGenerationEventInput]
 ) -> list[int]:
-    """A live run's unwritten events go first. Its caller holds it (_holding_live) up to the commit."""
     row = conn.execute(
         "SELECT last_event_seq FROM chat_generation_runs WHERE id=?",
         (run_id,),
@@ -693,7 +682,6 @@ def _commit(
     run_id: str | None = None,
     live: Optional[LiveRun] = None,
 ) -> None:
-    """run_id=None wakes every waiter. live: the held run whose events this commit wrote."""
     written = None
     if live is not None:
         written = conn.execute(
@@ -1078,7 +1066,6 @@ def append_events(
             return []
         with _holding_live(conn, run_id) as live:
             sequences = _append_events_locked(conn, run_id, batch)
-            # Also renews the lease: output reaching the db counts as progress.
             _touch_progress_locked(conn, run_id, sum(1 for event in batch if event[0] == "chunk"))
             _commit(conn, notify = True, run_id = run_id, live = live)
         return sequences
@@ -1409,7 +1396,6 @@ def reconcile_runs(
                            updated_at=?, completed_at=? WHERE id=?""",
                     (status, finish_reason, message, completed, completed, run_id),
                 )
-                # This releases the frontend's generating state.
                 _sync_assistant_status_locked(conn, run_id, status)
                 settled.append(str(run_id))
             _commit(conn, notify = bool(settled))

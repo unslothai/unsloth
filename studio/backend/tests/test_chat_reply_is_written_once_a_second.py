@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pages read the newest text of a reply from memory; the database gets it once a second."""
-
 import asyncio
 import json
 import sqlite3
@@ -57,7 +55,6 @@ def live(run):
 
 
 def _stored():
-    """What another process, or Studio after a crash, finds."""
     conn = studio_db.get_connection()
     try:
         return [
@@ -108,7 +105,6 @@ def test_stop_and_the_end_write_the_shown_text_first(live, run):
     assert [seq for seq, _kind in _stored()] == list(range(1, done["lastEventSeq"] + 1))
     assert _texts(runs_db.list_events("run-1")) == ["a", "b", "c"]
     assert not runs_db._LIVE
-    # As before: a settled run takes no more text.
     assert live.publish([("chunk", _chunk("late"))]) is True
     assert _texts(runs_db.list_events("run-1")) == ["a", "b", "c"]
 
@@ -170,7 +166,6 @@ def test_a_page_save_without_new_text_is_no_progress(live, monkeypatch):
 
 
 def test_a_page_saves_while_the_reply_is_being_written(live, monkeypatch):
-    """The write of the page starts after the commit of the other one, before that one is noted."""
     live.publish([("chunk", _chunk("a"))])
     written = runs_db.LiveRun.written
     failures = []
@@ -227,7 +222,7 @@ def test_every_follower_gets_every_event_once_while_writes_and_a_stop_run(live, 
                     cursor = event["seq"]
                     got.append((event["seq"], event["type"], event["payloadJson"]))
                 time.sleep(pause)
-        except Exception as exc:  # noqa: BLE001 - asserted below
+        except Exception as exc:  # noqa: BLE001
             errors.append(exc)
         seen[name] = got
 
@@ -307,7 +302,6 @@ async def test_a_streaming_reply_writes_once_a_second_and_shows_every_frame(run,
         crashed["shown"] = len(_texts(runs_db.list_events("run-1")))
         crashed["stored"] = sum(kind == "chunk" for _seq, kind in _stored())
         crashed["seconds"] = time.monotonic() - started
-        # A tool call: no text for a while, yet what was shown is written.
         await asyncio.sleep(0.8)
         crashed["after a pause"] = sum(kind == "chunk" for _seq, kind in _stored())
         yield "data: [DONE]\n\n"
@@ -334,7 +328,6 @@ async def test_a_streaming_reply_writes_once_a_second_and_shows_every_frame(run,
     await asyncio.to_thread(follower.join, 10)
     assert len(commits) <= crashed["seconds"] / 0.5 + 2, (commits, crashed)
     assert len(shown) >= 60, (len(shown), crashed)
-    # 0.5 s of text at 50 pieces a second, plus room for a busy machine.
     assert crashed["shown"] - crashed["stored"] <= 60, crashed
     assert crashed["after a pause"] == 110, crashed
     assert _texts(runs_db.list_events("run-1")) == [f"t{i}" for i in range(110)]
@@ -342,7 +335,6 @@ async def test_a_streaming_reply_writes_once_a_second_and_shows_every_frame(run,
 
 @pytest.mark.asyncio
 async def test_a_reply_that_arrives_in_one_burst_is_kept_whole(run, monkeypatch):
-    """A proxy may buffer a whole reply: more events than the backlog holds, between two frames."""
     monkeypatch.setattr(generation_runs, "_MAX_PENDING_EVENTS", 50)
     monkeypatch.setattr(generation_runs, "_EVENT_PUBLISH_SECONDS", 0.05)
 

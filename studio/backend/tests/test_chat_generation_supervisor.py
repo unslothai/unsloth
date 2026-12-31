@@ -543,7 +543,6 @@ async def test_a_prefill_reporting_only_progress_renews_the_lease(durable_run, m
             sampled["events"] = [
                 e["payload"] for e in runs_db.list_events("run-1") if e["type"] == "chunk"
             ]
-            # The events are shown at once, the lease is renewed with the next write.
             sampled["progress"] = runs_db.get_progress("run-1")
             if len(sampled["events"]) >= 3 and sampled["progress"][1]:
                 break
@@ -940,7 +939,6 @@ def _numbered_chunks(count):
 
 
 def _held_flush(monkeypatch):
-    """Every write of a running reply blocks until `gate` is set. Returns (entered, gate)."""
     entered = threading.Event()
     gate = threading.Event()
     original = runs_db.flush_events

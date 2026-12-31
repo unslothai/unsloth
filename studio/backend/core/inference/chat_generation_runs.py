@@ -29,9 +29,8 @@ from state import active_generations, run_subscribers
 from storage import chat_generation_runs_db as db
 
 logger = get_logger(__name__)
-# Followers only see published chunks, so this interval is the chat's text frame rate.
 _EVENT_PUBLISH_SECONDS = 1 / 60
-# How much of a reply a crash or a power cut may take. A commit per frame wrote about 15 KB per token to the SSD.
+# Bounds what a crash or power cut may lose; a commit per frame wrote about 15 KB per token to the SSD.
 _EVENT_FLUSH_SECONDS = 1.0
 # Reading pauses past this many pending events, so a wedged database cannot buffer a generation.
 _MAX_PENDING_EVENTS = 4096
@@ -696,7 +695,6 @@ class ChatGenerationSupervisor:
         if activity is None:
             activity = InferenceActivityReservation()
             activity.reserve()
-        # Not shown yet; shown but unwritten chunks are in live.rows.
         pending: list[tuple[str, dict[str, Any], int]] = []
         live: db.LiveRun | None = None
         iterator: AsyncIterator[Any] | None = None
@@ -821,7 +819,6 @@ class ChatGenerationSupervisor:
             renew_interval = _renew_interval_seconds()
             next_raw_task = asyncio.create_task(iterator.__anext__())
             while True:
-                # Wake to renew the lease during a long first-token wait.
                 timeout = renew_interval
                 if pending:
                     since_publish = time.monotonic() - last_publish
@@ -842,7 +839,6 @@ class ChatGenerationSupervisor:
                 if write_task is not None:
                     waiting.add(write_task)
                 if not waiting:
-                    # A burst filled the backlog between two frames; the next publish starts its write.
                     await asyncio.sleep(timeout)
                     continue
                 ready, _waiting = await asyncio.wait(

@@ -5660,7 +5660,6 @@ def _ensure_chat_attachment_inventory_current(conn: sqlite3.Connection) -> None:
 
 
 def _flush_shown_text(messages: Iterable[dict]) -> None:
-    # Imports this module.
     from storage.chat_generation_runs_db import flush_shown_text
     flush_shown_text(messages)
 
