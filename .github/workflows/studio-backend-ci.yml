@@ -97,6 +97,7 @@ on:
       - 'unsloth/model_capabilities.py'
       - 'unsloth/models/_decode_graphs.py'
       - 'unsloth/models/_fp8_experts_sm80.py'
+      - 'unsloth/models/_large_file_maps.py'
       - 'unsloth/models/decision_gguf.py'
       - 'unsloth/models/fsdp2_row_embedding.py'
       - 'unsloth/models/gguf_packed_archs.py'
