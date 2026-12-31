@@ -443,6 +443,7 @@ def _short(free, need):
 def _move_layers_for_a_larger_batch(trainer, model, layers, swapper, n, size):
     """An "auto" plan sends further layers to RAM where the larger batch they make room for still copies fewer bytes per step."""
     from . import _utils as u
+    from ._int8_lora_offload import more_layers, without_codes
 
     if (
         getattr(model, "_unsloth_offload_layers_auto", None) is None
@@ -459,7 +460,7 @@ def _move_layers_for_a_larger_batch(trainer, model, layers, swapper, n, size):
             short = _short(free, _step_bytes(trainer, model, larger))
             # Room to spare: a card found nearly full after the first step would go back to smaller batches.
             target = min(free.values()) + short + _LEAST_ROOM
-            picks, room = swapper.more_layers(layers, target, free)
+            picks, room = more_layers(swapper, layers, target, free)
             if not picks or min(room.values()) < target:
                 continue
             more = u._auto_offload_host_bytes(layers, picks)
@@ -471,7 +472,8 @@ def _move_layers_for_a_larger_batch(trainer, model, layers, swapper, n, size):
     larger, picks, more = best
     try:
         u._drop_layer_int8(layers, picks)
-        moved = swapper.extend(layers, picks)
+        with without_codes(model, layers, picks, getattr(swapper, "device", None)):
+            moved = swapper.extend(layers, picks)
     except Exception as error:
         _say(
             f"offload_layers = 'auto' kept its layers on the GPU ({type(error).__name__}: {error})."

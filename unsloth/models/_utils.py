@@ -16705,8 +16705,13 @@ def _auto_block_swap_indices(
         return {"free_bytes": _offload_free_bytes(model, _layer_devices(layers))}
 
     def plan(wanted):
+        from ._int8_lora_offload import beside_codes
         with _gguf_planner_view(model):
-            picks, short = auto_swap_indices(layers, wanted, prefetch_depth, **capped_free())
+            free = capped_free()
+            picks, short, _ = beside_codes(
+                lambda more: auto_swap_indices(layers, wanted + more, prefetch_depth, **free),
+                layers,
+            )
         return sorted({*keep, *picks}) if picks else [], short + reserve - wanted
 
     indices, left = plan(reserve)
@@ -17233,15 +17238,18 @@ def _layer_devices(layers):
         p = next(layer.parameters(), None)
         device = None if p is None else p.device
         if device is not None and device.type != "cuda":
-            # GGUF blocks held in host RAM next to their int8 codes: the layer still lives on their GPU.
+            # Weights held in host RAM next to their int8 codes: the layer still lives on their GPU.
             device = next(
                 (
                     m.__dict__["_unsloth_gguf_packed_home"]
                     for m in layer.modules()
                     if "_unsloth_gguf_packed_home" in m.__dict__
                 ),
-                device,
+                None,
             )
+            if device is None:
+                from ._int8_lora_offload import gpu_of_codes
+                device = gpu_of_codes(layer)
         if device is not None and device.type == "cuda":
             devices.add(device)
     return devices
@@ -17284,10 +17292,14 @@ def _attach_block_swap(
         pass
     # Spaced evenly, each copy hides behind several layers of compute instead of one.
     try:
+        from ._int8_lora_offload import without_codes
+
         extra = {} if device is None else {"device": device}
-        swapper = _new_block_swap(
-            layers, offload_layers, prefetch_depth, placement = "spread", **extra
-        )
+        picks = offload_layers if isinstance(offload_layers, (list, tuple)) else ()
+        with without_codes(model, layers, picks, device):
+            swapper = _new_block_swap(
+                layers, offload_layers, prefetch_depth, placement = "spread", **extra
+            )
     except BaseException:
         if restored:
             # The swap failed: the restored blocks go back to host RAM.
@@ -18413,8 +18425,10 @@ def _grow_auto_swap(
     if min(free.values()) >= reserve:
         return
 
+    from ._int8_lora_offload import more_layers, without_codes
+
     with _gguf_planner_view(model):
-        picks, room = swapper.more_layers(layers, reserve, free)
+        picks, room = more_layers(swapper, layers, reserve, free)
         host = _auto_offload_host_bytes(layers, picks)
     before, left = len(swapper.indices), min(room.values())
     if _step_cannot_fit(left, step):
@@ -18431,7 +18445,7 @@ def _grow_auto_swap(
         )
         with _gguf_planner_view(model):
             picks, room = _within_host_ram(
-                lambda wanted: swapper.more_layers(layers, wanted, free), layers, reserve, budget
+                lambda wanted: more_layers(swapper, layers, wanted, free), layers, reserve, budget
             )
         left = min(room.values()) if picks else min(free.values())
         if _step_cannot_fit(left, step):
@@ -18446,7 +18460,8 @@ def _grow_auto_swap(
     if picks:
         # int8 codes go before their blocks return; merged QAT masters follow their layers.
         _drop_layer_int8(layers, picks)
-        swapper.extend(layers, picks)
+        with without_codes(model, layers, picks, getattr(swapper, "device", None)):
+            swapper.extend(layers, picks)
         from ._qat_lora_merged_experts import place_masters_for_offload
 
         place_masters_for_offload(model)

@@ -1622,6 +1622,8 @@ def offload_prepared_gguf_packed(layers):
 @contextlib.contextmanager
 def gguf_offload_planner_view(model):
     """The block-swap planner skips layers whose first frozen weight is off the GPU: show a stride-0 device view."""
+    from ._int8_lora_offload import planner_view
+
     held = []
     try:
         if _GGUF_OFFLOADED_LAYERS:
@@ -1636,7 +1638,8 @@ def gguf_offload_planner_view(model):
                         packed.shape
                     )
                 held.append((packed, host))
-        yield
+        with planner_view(model):
+            yield
     finally:
         with torch.no_grad():
             for packed, host in held:
