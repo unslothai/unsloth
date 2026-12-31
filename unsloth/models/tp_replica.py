@@ -471,6 +471,7 @@ def _keep(root, replica):
 
 
 def _kept_weights(root, items, frozen, lora, streamed, device):
+    """Collective over all ranks, not one tp group: a rank that skips _plan leaves the others waiting in it."""
     dist, seen = _dist(), root.__dict__.get(_SEEN)
     if dist is None:
         return {}
