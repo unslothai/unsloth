@@ -12181,7 +12181,6 @@ RL_FUNCTIONS["gkd_trainer"].append(gkd_trainer_prepare_teacher)
 
 
 def _unsloth_teacher_head_beside_student(trainer, teacher_head, student_head):
-    """The frozen teacher's output head, copied once per trainer to the student head's device if it lives elsewhere."""
     device = student_head.weight.device
     weight = teacher_head.weight
     # Offloaded weights are on meta: TRL's own error names that better than a failed copy.

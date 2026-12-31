@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""One process, two visible cards: a teacher given by name ends on the second card, the student is on the first."""
 
 from __future__ import annotations
 
