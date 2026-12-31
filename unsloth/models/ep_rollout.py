@@ -56,6 +56,7 @@ def _fits(model, items, ep, args, kwargs):
 
 
 def _worst(*codes):
+    # Over the world, as synced_gpus is: replicas that chose differently would wait for each other.
     import torch.distributed as dist
 
     flags = torch.tensor(codes, dtype = torch.int32, device = tpn._flag_device())
