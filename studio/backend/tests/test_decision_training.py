@@ -255,7 +255,7 @@ def test_fine_tune_is_calibrated_saved_and_served(base, studio_home, client):
 
     from utils.paths import outputs_root
 
-    folder = outputs_root() / output.rsplit("/", 1)[-1]
+    folder = outputs_root() / Path(output).name
     assert str(folder) == output
     cfg = json.loads((folder / "rl_agent_config.json").read_text(encoding = "utf-8"))
     assert cfg["fine_tuned"] is True
@@ -317,7 +317,7 @@ def test_lora_run_merges_into_the_served_layout(base, studio_home, client, monke
         "Weights & Biases logging is off: cannot reach W&B"
     ]
     checkpoint = catalog.fine_tune(
-        catalog.FINE_TUNE_PREFIX + _of(events, "complete")[-1]["output_dir"].rsplit("/", 1)[-1]
+        catalog.FINE_TUNE_PREFIX + Path(_of(events, "complete")[-1]["output_dir"]).name
     )
     folder = Path(checkpoint.source)
     cfg = json.loads((folder / "rl_agent_config.json").read_text(encoding = "utf-8"))
@@ -420,9 +420,7 @@ def test_stop_with_save_leaves_a_servable_checkpoint(base, studio_home, training
     complete = _of(events, "complete")[-1]
     last = _of(events, "progress")[-1]
     assert last["step"] < last["total_steps"]
-    checkpoint = catalog.fine_tune(
-        catalog.FINE_TUNE_PREFIX + complete["output_dir"].rsplit("/", 1)[-1]
-    )
+    checkpoint = catalog.fine_tune(catalog.FINE_TUNE_PREFIX + Path(complete["output_dir"]).name)
     assert checkpoint is not None and laya_runtime.is_cached(checkpoint)
     folder = Path(checkpoint.source)
     with (

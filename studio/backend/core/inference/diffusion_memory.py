@@ -4878,8 +4878,72 @@ def _companion_widens_from_host(module: Any) -> bool:
         return False
 
 
+COMPANIONS_FROM_FILE_ENV = "UNSLOTH_VIDEO_COMPANIONS_FROM_FILE"
+
+
+def _companion_stays_in_file(module: Any, device: Any) -> bool:
+    """Weights still mapped from their file need no RAM to leave the card: only its copy is dropped.
+
+    Not with a baked-in LoRA (private pages) nor on ROCm, whose copy from mapped pages stalls on a short host."""
+    from .video_lora import LORAS_BAKED_ATTR
+    try:
+        import torch
+
+        from .rocm_bf16 import is_rocm_torch
+        from .video_load_host_ram import weights_in_file
+
+        return (
+            not _env_off(COMPANIONS_FROM_FILE_ENV)
+            and not getattr(module, LORAS_BAKED_ATTR, False)
+            and torch.device(device).type == "cuda"
+            and not is_rocm_torch(torch)
+            and weights_in_file(module)
+        )
+    except Exception:  # noqa: BLE001 -- unreadable: resident as before
+        return False
+
+
+def _drop_onloaded_copies(module: Any) -> None:
+    """Unstreamed groups copy back into new RAM after every call; point back at the untouched originals instead."""
+    if _torchao_weight_classes(module):
+        return
+    for group in _offload_groups(module):
+        if getattr(group, "stream", None) is not None or getattr(
+            group, "offload_to_disk_path", None
+        ):
+            continue
+        saved: list = []
+
+        def onload_(
+            *_args: Any,
+            _group: Any = group,
+            _saved: list = saved,
+            _onload: Any = group.onload_,
+        ) -> None:
+            if not _saved:
+                for owner in _group.modules:
+                    for sub in owner.modules():
+                        for table in (sub._parameters, sub._buffers):
+                            _saved.extend(
+                                (table, key, t, t.data) for key, t in table.items() if t is not None
+                            )
+                _saved.extend(
+                    (None, None, t, t.data) for t in (*_group.parameters, *_group.buffers)
+                )
+            _onload()
+
+        def offload_(*_args: Any, _saved: list = saved) -> None:
+            while _saved:
+                table, key, tensor, data = _saved.pop()
+                tensor.data = data
+                if table is not None:
+                    table[key] = tensor
+
+        group.onload_, group.offload_ = onload_, offload_
+
+
 def _run_once_companions_pin(dit_mib: int, leaf_mib: int, companion_mib: int, device: Any) -> bool:
-    """Whether to pin run-once companions too; unpinned streaming is slower than resident."""
+    """Whether to pin run-once companions too; unpinned streaming from RAM is slower than resident."""
     forced = str(os.environ.get(GROUP_OFFLOAD_PIN_ENV, "")).strip().lower()
     if forced in ("0", "off", "false", "no") or not host_pinning_allowed(device):
         return False
@@ -4925,6 +4989,7 @@ def _stream_companion_unpinned(
                 exc,
             )
         return False
+    _drop_onloaded_copies(module)
     if logger is not None:
         logger.info(
             "diffusion.memory: streaming %s leaf by leaf unpinned (host pin budget short): plain copies once per "
@@ -13755,7 +13820,11 @@ def _apply_group_offload(
         for name, module in companions.items():
             if not companions_pinned:
                 if (
-                    (stream_companions_unpinned or _companion_widens_from_host(module))
+                    (
+                        stream_companions_unpinned
+                        or _companion_widens_from_host(module)
+                        or _companion_stays_in_file(module, onload)
+                    )
                     and host_pinning_allowed(onload)
                     and _stream_companion_unpinned(module, onload, logger)
                 ):
@@ -14553,7 +14622,11 @@ def _apply_streaming_offload(
                     )
         for comp_name, module in companions.items():
             if comp_name not in streamed and not (
-                (stream_companions_unpinned or _companion_widens_from_host(module))
+                (
+                    stream_companions_unpinned
+                    or _companion_widens_from_host(module)
+                    or _companion_stays_in_file(module, onload)
+                )
                 and host_pinning_allowed(onload)
                 and _stream_companion_unpinned(module, onload, logger)
             ):

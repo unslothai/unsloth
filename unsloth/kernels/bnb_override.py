@@ -65,6 +65,12 @@ class _NF4Linear(torch.autograd.Function):
         return torch.matmul(dY, W.to(dY.dtype)), None, None, None
 
 
+def _decode(weight, quant_state, dtype):
+    W = _U.fast_dequantize(weight, quant_state, dtype = dtype)
+    # Autocast would round this float32 weight to bf16 too.
+    return W if W.dtype is dtype else W.to(dtype)
+
+
 class _NF4LinearAdd(torch.autograd.Function):
     """delta + x @ W.T for x [M, K], rounded once and written into delta: a LoRA term nothing else reads."""
 
@@ -72,7 +78,7 @@ class _NF4LinearAdd(torch.autograd.Function):
     def forward(ctx, delta, x, weight, quant_state):
         ctx.unsloth_nf4 = (weight, quant_state)
         ctx.mark_dirty(delta)
-        return delta.addmm_(x, _U.fast_dequantize(weight, quant_state, dtype = x.dtype).t())
+        return delta.addmm_(x, _decode(weight, quant_state, x.dtype).t())
 
     @staticmethod
     def backward(ctx, dY):
@@ -88,7 +94,9 @@ def _traced_weight(weight, quant_state, dtype):
     """Checkpoint only dequantize: F.linear would redo matmul; avoids AOTAutogradCache bypass."""
 
     def dequantize(weight):
-        return _U.fast_dequantize(weight, quant_state, dtype = dtype)
+        return _decode(
+            weight, quant_state, dtype
+        )  # cast in here, or backward keeps the 16-bit weight
 
     # Looked up at call time: Unsloth's gradient checkpointing replaces this object.
     return torch.utils.checkpoint.checkpoint(dequantize, weight, use_reentrant = False)
@@ -225,12 +233,15 @@ def _eligible(
     bias = self.bias
     if bias is not None and bias.requires_grad and torch.is_grad_enabled():
         return False
-    if (
-        torch.is_autocast_enabled(x.device.type)
-        and torch.get_autocast_dtype(x.device.type) is not dtype
-    ):
-        return False
-    return True
+    autocast = torch.is_autocast_enabled(x.device.type)
+    if autocast and torch.get_autocast_dtype(x.device.type) is not dtype:
+        return (
+            lora_add
+            and dtype is torch.float32
+            and x.dtype is torch.bfloat16
+            and torch.get_autocast_dtype(x.device.type) is torch.bfloat16
+        )
+    return not lora_add or x.dtype is dtype
 
 
 def _bnb_fused_takes(self, x, quant_state):
@@ -317,12 +328,12 @@ def _nf4_lora_add(self, x):
         weight = _float_packed_as_uint8(weight)
     compiling = torch.compiler.is_compiling()
     if (
-        not self.compute_type_is_set
+        _LINEAR == "0"
+        or not self.compute_type_is_set
         or weight.device != x.device
         or (compiling and not (_TRACE and _CACHEABLE))
         or not _eligible(self, x, weight, quant_state, True)
         or (_ROCM and not _rocm_adds(x.device.index))
-        or quant_state.dtype is not x.dtype
         or (
             _BNB_FUSED
             and not compiling  # compiled blocks never run it (_block_compile.py); a limit would add a guard
@@ -338,7 +349,7 @@ def _nf4_lora_add(self, x):
             return torch.addmm(delta, x, _traced_weight(weight, quant_state, x.dtype).t())
         if torch.is_grad_enabled() and (x.requires_grad or delta.requires_grad):
             return _apply(_NF4LinearAdd, delta, x, weight, quant_state)
-        return delta.addmm_(x, _U.fast_dequantize(weight, quant_state, dtype = x.dtype).t())
+        return delta.addmm_(x, _decode(weight, quant_state, x.dtype).t())
 
     return add
 
