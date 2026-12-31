@@ -4369,6 +4369,58 @@ def _unsloth_patch_grpo_constant_objectives(function):
     )
 
 
+def _unsloth_clipped_prompts(processing_class, texts, pictures, prompt_ids, prompt_mask, lengths):
+    """The texts with every cut row shortened like its ids, and vLLM's inputs if a text batch was cut."""
+    import re
+    import warnings
+
+    rows = [
+        [token for token, keep in zip(*row) if keep]
+        for row in zip(prompt_ids.tolist(), prompt_mask.tolist())
+    ]
+    if all(len(row) >= length for row, length in zip(rows, lengths)):
+        return texts, None
+    tokenizer = getattr(processing_class, "tokenizer", processing_class)
+    soft, start, end = (
+        getattr(tokenizer, name, None) or getattr(processing_class, name, None)
+        for name in ("image_token", "boi_token", "eoi_token")
+    )
+    texts = list(texts)
+    for i, (row, length) in enumerate(zip(rows, lengths)):
+        if len(row) >= length:
+            continue
+        text = tokenizer.decode(row, skip_special_tokens = False, clean_up_tokenization_spaces = False)
+        count = len(pictures[i] or ()) if pictures else 0
+        if count:
+            # Undo what the processor made of each picture: it runs again on this text.
+            marker = next((x for x in (soft, start) if x and x in texts[i]), None)
+            before = after = ""
+            if start and (marker == start or start not in texts[i]):
+                before, after = f"(?:{re.escape(start)})?", f"(?:{re.escape(end or '')})?"
+                if (getattr(processing_class, "full_image_sequence", None) or "").startswith(
+                    "\n\n"
+                ):
+                    before, after = f"(?:(?:\n\n)?{re.escape(start)})?", after + "(?:\n\n)?"
+            if marker is not None and soft:
+                run = f"{before}(?:{re.escape(soft)})+{after}"
+                text = re.sub(run, lambda _: marker, text)
+                if text.startswith(marker):
+                    # With the words between them cut, pictures run together at the start.
+                    text = marker * (count - text.count(marker)) + text
+            if marker is None or text.count(marker) != count:
+                warnings.warn(
+                    "Unsloth: a prompt with a picture is over `max_prompt_length` and cannot be shortened for "
+                    "generation, which reads all of it. Set `max_prompt_length = None` in GRPOConfig."
+                )
+                continue
+        texts[i] = text
+    # Ids, not text: vLLM would put a BOS before a cut text, and a cut can split a character.
+    return texts, None if pictures else [{"prompt_token_ids": row} for row in rows]
+
+
+RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_clipped_prompts))
+
+
 # TRL 0.19.0 passed skip_special_tokens = True where it should be False.
 def grpo_trainer__generate_and_score_completions(function_name, function):
     if function_name != "_generate_and_score_completions":
@@ -4547,22 +4599,15 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
                 getattr(self, "vision_start_token_id", None),
                 getattr(self, "vision_end_token_id", None),
             ]
+            # Transformers 5 calls Gemma 3's start marker image_token; the picture's own tokens must stay too.
+            protected.append(
+                getattr(getattr(self.processing_class, "tokenizer", None), "image_token_id", None)
+            )
             protected = [token for token in protected if token is not None]
-            _unsloth_clipped = prompt_ids.shape[1] > self.max_prompt_length
+            _unsloth_lengths = prompt_mask.sum(1).tolist()
             prompt_ids, prompt_mask = truncate_with_protected_tokens(
                 prompt_ids, prompt_mask, self.max_prompt_length, protected
             )
-            if _unsloth_clipped:
-                # The loss scores the clipped prompt, so the answers must be written for it too.
-                prompts_text = self.processing_class.batch_decode(
-                    prompt_ids, skip_special_tokens=False, clean_up_tokenization_spaces=False
-                )
-                if not has_images:
-                    # vLLM would put a BOS before a cut text, and a cut can split a character.
-                    _unsloth_clipped_ids = [
-                        {{"prompt_token_ids": [_id for _id, _keep in zip(*_row) if _keep]}}
-                        for _row in zip(prompt_ids.tolist(), prompt_mask.tolist())
-                    ]
 
             prompts_text = [re.sub(rf"^({{re.escape(self.pad_token)}})+", "", text) for text in prompts_text]
 
@@ -4571,16 +4616,13 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
             # image size. Since we're detokenizing here, we may see repeated image tokens in the decoded text. We
             # collapse them back into a single token string to match the original template.
             if self.image_token is not None:
-                _unsloth_image = self.image_token
-                _unsloth_image_run = rf"({{re.escape(self.image_token)}})+"
-                if _unsloth_clipped and self.image_token not in (self.processing_class.chat_template or ""):
-                    # Gemma 3's template marks a picture by its start token alone.
-                    _unsloth_image = ""
-                    if getattr(self, "vision_end_token_id", None) is not None:
-                        _unsloth_image_run += re.escape(
-                            self.processing_class.tokenizer.decode([self.vision_end_token_id])
-                        )
-                prompts_text = [re.sub(_unsloth_image_run, lambda _: _unsloth_image, text) for text in prompts_text]
+                prompts_text = [
+                    re.sub(rf"({{re.escape(self.image_token)}})+", self.image_token, text) for text in prompts_text
+                ]
+            # The loss scores the clipped prompt, so the answers must be written for it too.
+            prompts_text, _unsloth_clipped_ids = _unsloth_clipped_prompts(
+                self.processing_class, prompts_text, kwargs.get("images"), prompt_ids, prompt_mask, _unsloth_lengths
+            )
         # Generate completions using either vLLM or regular generation
         if self.use_vllm:"""
             function = function.replace(replace_part, new_replacement)
