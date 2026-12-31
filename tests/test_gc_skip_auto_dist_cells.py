@@ -26,6 +26,7 @@ def _load(
     tensor_parallel = False,
     pipeline_parallel = False,
     context_parallel = 1,
+    expert_parallel = False,
 ):
     sys.path.insert(0, HERE)
     import test_gc_skip_auto as T
@@ -45,13 +46,15 @@ def _load(
     tp.is_tensor_parallel = lambda model: tensor_parallel
     pp = types.ModuleType("unsloth_s9stub.models.pp_native")
     pp.is_pipeline_parallel = lambda model: pipeline_parallel
-    # "tp": one stage over both ranks, which are its tp peers.
+    # A name: one stage over both ranks, which are peers of that kind.
     import torch.distributed as dist
+
+    peers = types.SimpleNamespace(get_group = lambda: dist.group.WORLD)
 
     def stage_of(model):
         if not pipeline_parallel:
             return None
-        if pipeline_parallel == "tp":
+        if isinstance(pipeline_parallel, str):
             return types.SimpleNamespace(
                 schedule = "1f1b",
                 n_microbatches = 4,
@@ -59,9 +62,10 @@ def _load(
                 stage_index = 0,
                 stages_per_rank = 1,
                 composed = True,
-                tp_mesh = types.SimpleNamespace(get_group = lambda: dist.group.WORLD),
+                tp_mesh = peers if pipeline_parallel == "tp" else None,
+                cp = types.SimpleNamespace(mesh = peers) if pipeline_parallel == "cp" else None,
                 dp_mesh = None,
-                ddp_mesh = None,
+                ddp_mesh = peers if pipeline_parallel == "ep" else None,
             )
         return types.SimpleNamespace(
             schedule = "1f1b",
@@ -73,8 +77,16 @@ def _load(
 
     pp.pipeline_stage_of = stage_of
     env = types.ModuleType("unsloth_s9stub.parallel_env")
-    env.layout_signature = lambda: {"cp": context_parallel}
-    for module in (package, models, loader, tp, pp, env):
+    env.layout_signature = lambda: {
+        "cp": context_parallel,
+        "ep": 2 if expert_parallel else 1,
+        "pp": 2 if pipeline_parallel else 1,
+        "tp": 2 if tensor_parallel else 1,
+    }
+    ep = types.ModuleType("unsloth_s9stub.models.ep_native")
+    ep.is_expert_parallel = lambda model: expert_parallel
+    ep._mesh = lambda model: peers
+    for module in (package, models, loader, tp, pp, ep, env):
         sys.modules[module.__name__] = module
     if context_parallel > 1:
         cp = types.ModuleType("unsloth.context_parallel")
@@ -110,9 +122,10 @@ def _fake_scenario(rank, scenario, usable):
     default = scenario.endswith("_default")
     kind = scenario[: -len("_default")] if default else scenario
     T, ns = _load(
-        tensor_parallel = kind == "tp",
-        pipeline_parallel = "tp" if kind == "pp_tp" else kind == "pp",
-        context_parallel = 2 if kind.startswith("cp") else 1,
+        tensor_parallel = kind in ("tp", "tp_ep"),
+        pipeline_parallel = kind[3:] if kind.startswith("pp_") else kind == "pp",
+        context_parallel = 2 if "cp" in kind else 1,
+        expert_parallel = kind.endswith("_ep"),
     )
     memory = {"allocated": 0}
     _spoof_cuda(ns, usable, memory)
@@ -131,7 +144,7 @@ def _fake_scenario(rank, scenario, usable):
         model(torch.zeros(1, 16, 4))
     T._fake_step(model, rows = 16)
     waited = None
-    if kind in ("pp", "pp_tp"):
+    if kind.startswith("pp"):
         # Pipeline stages plan only after the first optimizer step.
         model(torch.zeros(1, 16, 4))
         waited = planner.kept
@@ -416,9 +429,10 @@ def test_unset_default_plans_tensor_and_pipeline_parallel(scenario):
         assert results[0]["all_reduce"] == results[1]["all_reduce"] == 0
 
 
-def test_tensor_parallel_peers_of_a_pipeline_stage_agree():
-    """A recompute re-runs tp collectives, so a stage's tp peers must keep the same layers."""
-    results = _launch("fake", "pp_tp", [4 * GIB, 2 * GIB])
+@pytest.mark.parametrize("scenario", ["pp_tp", "pp_cp", "pp_ep", "cp_ep", "tp_ep"])
+def test_ranks_that_share_a_layer_agree_under_two_layouts(scenario):
+    """A recompute re-runs the layer's collectives, so these ranks must keep the same layers."""
+    results = _launch("fake", scenario, [4 * GIB, 2 * GIB])
     assert results[0]["kept"] == results[1]["kept"] == [3, 7]
     assert results[0]["all_reduce"] == results[1]["all_reduce"] == 1
 

@@ -15058,7 +15058,8 @@ class _AutoCheckpointSkip:
         # A short first batch must still reserve activations for the trainer's maximum batch/length.
         rows = max(1, self.layer_rows)
         longest = self.target_seq or getattr(self.model, "max_seq_length", None) or rows
-        if layout == "cp":
+        shared = not single and self._cp_size() > 1  # each rank holds a part of every row
+        if shared:
             longest = -(-longest // self._cp_size())
         max_seq = max(rows, longest)
         target = self.target_batch or 0
@@ -15066,7 +15067,7 @@ class _AutoCheckpointSkip:
             target = -(-target // max(1, microbatches))
         batch = max(target, self.layer_batch)
         # Longer than any one row: the batch is packed into one, which `rows` counts already.
-        packed = layout in ("cp", "tp") and self.layer_batch == 1 and rows > longest
+        packed = (layout in ("cp", "tp") or shared) and self.layer_batch == 1 and rows > longest
         full_batch = batch * (longest if packed else max_seq)
         tokens = max(1.0, full_batch / (self.layer_batch * rows))
         # Eager attention keeps a seq x seq matrix per layer: one more length factor (over-estimates the rest).
@@ -15783,17 +15784,24 @@ class _AutoCheckpointSkip:
             return None
         if not bool(getattr(stage, "composed", False)):
             return values
-        groups = []
+        groups, seen = [], []
         for mesh in (
             getattr(stage, "tp_mesh", None),
+            getattr(getattr(stage, "cp", None), "mesh", None),
             getattr(stage, "dp_mesh", None) or getattr(stage, "ddp_mesh", None),
+            self._ep_mesh(),
         ):
             if mesh is None:
                 continue
             try:
-                groups.append(mesh.get_group())
+                group = mesh.get_group()
+                ranks = set(dist.get_process_group_ranks(group))
             except Exception:
                 return None
+            if any(ranks <= other for other in seen):
+                continue  # expert ranks are data parallel ranks too
+            groups.append(group)
+            seen.append(ranks)
         covered = 1
         for group in groups:
             covered *= dist.get_world_size(group)
@@ -15816,10 +15824,9 @@ class _AutoCheckpointSkip:
             env = None
         if self._cp_size() > 1 or (env is not None and env.get("cp", 1) != 1):
             # The exchanges of a recompute are collectives: every rank keeps the same layers (MIN agreement).
-            alone = env is not None and all(env.get(key, 1) == 1 for key in ("pp", "ep"))
-            return (
-                "cp" if alone and self._cp_size() > 1 and not _fsdp2_sharded(self.model) else None
-            )
+            if self._cp_size() == 1:
+                return None
+            return self._staged() if env is not None and env.get("pp", 1) != 1 else "cp"
         try:
             from .ep_native import is_expert_parallel
             expert_parallel = is_expert_parallel(self.model)
@@ -15827,19 +15834,11 @@ class _AutoCheckpointSkip:
             expert_parallel = False
         if expert_parallel or (env is not None and env.get("ep", 1) != 1):
             # EP dispatch / combine are per-layer collectives: every rank keeps the same layers (MIN agreement).
-            if not expert_parallel or (
-                env is not None and any(env.get(key, 1) != 1 for key in ("tp", "pp"))
-            ):
-                return None
-            if _fsdp2_sharded(self.model):
-                return None
-            return "ep"
-        try:
-            from .pp_native import is_pipeline_parallel
-            if is_pipeline_parallel(self.model):
-                return "pp"
-        except Exception:
-            pass
+            if env is not None and env.get("pp", 1) != 1:
+                return self._staged()
+            return "ep" if expert_parallel else None
+        if self._staged() == "pp":
+            return "pp"
         try:
             from .tp_native import is_tensor_parallel
             if is_tensor_parallel(self.model):
@@ -15853,6 +15852,21 @@ class _AutoCheckpointSkip:
         if self._plain_ddp():
             return "ddp"
         return None
+
+    def _staged(self):
+        """ "pp" once the model is split into stages."""
+        try:
+            from .pp_native import is_pipeline_parallel
+            return "pp" if is_pipeline_parallel(self.model) else None
+        except Exception:
+            return None
+
+    def _ep_mesh(self):
+        try:
+            from .ep_native import _mesh, is_expert_parallel
+            return _mesh(self.model) if is_expert_parallel(self.model) else None
+        except Exception:
+            return None
 
     @staticmethod
     def _cp_size():
