@@ -58,7 +58,11 @@ class _SentenceModel(list):
 
 @pytest.fixture
 def exporter(monkeypatch, tmp_path):
-    def load(model_type = "bert", adapter_only = False):
+    def load(
+        model_type = "bert",
+        adapter_only = False,
+        adapter = True,
+    ):
         backend = _backend(monkeypatch, None)
         module = sys.modules["test_core_export_backend_adapter_only"]
         monkeypatch.setattr(module, "_IS_CPU_BACKEND", False)
@@ -77,7 +81,7 @@ def exporter(monkeypatch, tmp_path):
             raising = False,
         )
         ok, message = backend.load_checkpoint(
-            _run_folder(tmp_path / "run", model_type),
+            _run_folder(tmp_path / "run", model_type, adapter),
             trust_remote_code = True,
             adapter_only = adapter_only,
         )
@@ -87,12 +91,13 @@ def exporter(monkeypatch, tmp_path):
     return load
 
 
-@pytest.mark.parametrize("adapter_only", [False, True])
-def test_an_embedding_run_loads_as_sentence_model_with_its_pooling(exporter, adapter_only):
-    backend, model = exporter(adapter_only = adapter_only)
+@pytest.mark.parametrize("adapter_only, adapter", [(False, True), (True, True), (False, False)])
+def test_an_embedding_run_loads_as_sentence_model_with_its_pooling(exporter, adapter_only, adapter):
+    # Without an adapter it is a full finetune, which was exported without its pooling.
+    backend, model = exporter(adapter_only = adapter_only, adapter = adapter)
 
     assert backend.current_model is model and backend.current_tokenizer is model.tokenizer
-    assert backend.is_peft and backend.is_embedding
+    assert backend.is_peft is adapter and backend.is_embedding
     assert not backend.adapter_only
     assert backend.trust_remote_code is False
 
