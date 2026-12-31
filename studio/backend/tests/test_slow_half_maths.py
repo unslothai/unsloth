@@ -279,6 +279,65 @@ def test_the_text_encoder_process_times_its_card_too():
     assert "        float32_where_half_is_slow()\n" in inspect.getsource(worker)
 
 
+def test_torch_jit_script_still_reads_a_model_afterwards(card):
+    if not hasattr(torch.jit, "script"):
+        pytest.skip("this torch has no torch.jit.script")
+    card((7, 5), 4.7)
+    assert maths.float32_where_half_is_slow(0)
+    model = torch.nn.Sequential(
+        torch.nn.Conv2d(4, 4, 3), torch.nn.Flatten(2), torch.nn.Linear(36, 8)
+    )
+    x = torch.randn(1, 4, 8, 8)
+    assert torch.equal(torch.jit.script(model)(x), model(x))
+
+
+def test_torchao_files_its_handlers_under_torchs_own_function(card, monkeypatch):
+    import builtins
+
+    seen, load = [], builtins.__import__
+
+    def spy(name, *args, **kwargs):
+        if name == "torchao.quantization":
+            seen.append(F.linear)
+            raise ImportError(name)
+        return load(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", spy)
+    card((7, 5), 0.1)
+    assert maths.float32_where_half_is_slow(0) is False and seen == []
+    maths._SLOW.clear()
+    card((7, 5), 4.7)
+    assert maths.float32_where_half_is_slow(0) and maths.float32_where_half_is_slow(0)
+    assert seen == [STOCK["linear"]]
+
+
+def test_the_vision_encoder_of_h3_on_another_card_keeps_float32(card):
+    from core.inference.h3_vision_fp32 import _float32_mode_class
+
+    layer = torch.nn.Linear(64, 32).to(torch.float16)
+    x = torch.randn(40, 64)
+    card((7, 5), 4.7)
+    assert maths.float32_where_half_is_slow(1)
+    with torch.no_grad(), _float32_mode_class()([x]):
+        assert layer(x).dtype == torch.float32
+
+
+def test_the_rotation_of_a_packed_int8_layer_runs_in_float32(monkeypatch):
+    from types import SimpleNamespace
+
+    from core.inference import diffusion_grouped_int8 as grouped
+
+    h = torch.linalg.qr(torch.randn(16, 16))[0]
+    x = torch.randn(40, 32, dtype = torch.float16)
+    layer = SimpleNamespace(rot_group = 16, in_features = 32, rot_h = h)
+    rotate = grouped.grouped_linear_class()._rotate
+    before = (x.reshape(40, 2, 16) @ h.half()).reshape(40, 32)
+    assert torch.equal(rotate(layer, x), before)
+    monkeypatch.setattr(grouped, "half_is_slow", lambda _device: True)
+    want = (x.float().reshape(40, 2, 16) @ h).reshape(40, 32)
+    assert torch.equal(rotate(layer, x), want.to(torch.float16))
+
+
 @pytest.mark.parametrize("rotate", ["compiled", "eager"])
 def test_the_rotation_of_an_int8_layer_runs_in_float32(monkeypatch, rotate):
     monkeypatch.setattr(nq, "half_is_slow", lambda _device: True)

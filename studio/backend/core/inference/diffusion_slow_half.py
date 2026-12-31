@@ -56,9 +56,8 @@ def _timed(torch: Any, index: int) -> Optional[float]:
             dtype: [torch.ones(size, 2048, dtype = dtype, device = device) for size in (1024, 2048)]
             for dtype in best
         }
-        for _ in range(
-            5
-        ):  # in turn, as the clock rises meanwhile; the first round loads the kernels
+        # In turn, as the clock rises meanwhile; the first round loads the kernels.
+        for _ in range(5):
             for dtype, (x, w) in pairs.items():
                 torch.cuda.synchronize(device)
                 start = time.perf_counter()
@@ -166,16 +165,34 @@ def _wrap_conv(torch: Any, stock: Any) -> Any:
 _WRAPPERS = {"linear": _wrap_linear, "conv2d": _wrap_conv, "conv3d": _wrap_conv}
 
 
+def _replace(F: Any, name: str, wrapped: Any) -> None:
+    """torch.jit.script finds torch's own functions by identity and cannot read a wrapper."""
+    try:
+        from torch.jit import _builtins
+        op = _builtins._find_builtin(getattr(F, name))
+        if op is not None:
+            _builtins._register_builtin(wrapped, op)
+    except Exception:  # noqa: BLE001 - a torch without torch.jit.script
+        logger.debug("torch.jit.script does not know the new %s", name, exc_info = True)
+    setattr(F, name, wrapped)
+
+
 def _install(torch: Any, index: int) -> None:
     from .._gtx10_attention import shared_module
 
     F, attention = torch.nn.functional, shared_module()
+    if not getattr(F.linear, _ATTR, False):
+        try:  # files its handlers under F.linear as it is at the import, and is called with torch's own
+            import torchao.quantization  # noqa: F401
+        except Exception:  # noqa: BLE001 - not installed
+            pass
     attention.TIMED_SLOW.add(index)
     if not getattr(F.scaled_dot_product_attention, attention._ATTR, False):
-        F.scaled_dot_product_attention = attention.wrap(F.scaled_dot_product_attention)
+        name = "scaled_dot_product_attention"
+        _replace(F, name, attention.wrap(F.scaled_dot_product_attention))
     for name, wrap in _WRAPPERS.items():
         if not getattr(getattr(F, name), _ATTR, False):
-            setattr(F, name, wrap(torch, getattr(F, name)))
+            _replace(F, name, wrap(torch, getattr(F, name)))
 
 
 def float32_where_half_is_slow(ordinal: Optional[int] = None, log: Any = None) -> bool:
