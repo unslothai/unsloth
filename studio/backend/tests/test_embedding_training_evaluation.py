@@ -508,6 +508,18 @@ def _save(
             "matches",
             True,
         ),
+        (
+            {"label": [0, 1, 0]},
+            {"label": ClassLabel(names = ["positive", "negative"])},
+            "matches",
+            True,
+        ),
+        (
+            {"label": [0, 1, 0]},
+            {"label": ClassLabel(names = ["negative", "positive"])},
+            "scores",
+            False,
+        ),
         # Triplets already name their non-match.
         ({"c": ["x", "y", "z"], "score": [0.1, 0.9, 0.5]}, None, "matches", False),
     ],

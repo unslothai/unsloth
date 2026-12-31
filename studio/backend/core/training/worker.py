@@ -6465,10 +6465,9 @@ def _embedding_score_column(dataset) -> tuple[str | None, str | None]:
     if column in ("label", "labels"):
         classes = getattr(dataset.features[column], "names", None)
         if classes:
-            # Class 1 can be the non-match: "not_entailment", "different", "unrelated".
-            similar = len(classes) == 2 and not classes[1].lower().startswith(
-                ("no", "un", "dis", "diff", "contra")
-            )
+            # Class 1 can be the non-match: "not_entailment", "different", "negative".
+            non_match = ("no", "un", "dis", "diff", "contra", "neg", "neu", "mis", "false", "irr")
+            similar = len(classes) == 2 and not classes[1].lower().startswith(non_match)
         else:
             similar = {-1, 0, 1}.issuperset(values) or any(value % 1 for value in values)
         if not similar:
