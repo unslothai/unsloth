@@ -16678,6 +16678,7 @@ def _gguf_runtime_bytes(
     launch_required_ubatch: int = 0,
     # True also reserves for a flash-attention-off respawn (guard use).
     reserve_no_flash_respawn: bool = False,
+    qsa_rows_ids: tuple[int, ...] = (),
 ) -> _GgufRuntimeBytes:
     """ctx_last_wins uses the -c the launch runs, not the guard's max of max_seq_length and -c."""
     try:
@@ -16698,6 +16699,8 @@ def _gguf_runtime_bytes(
 
         probe = _probe_backend()
         probe._model_identifier = model_identifier
+        if qsa_rows_ids:
+            probe._qsa_kv_rows_ids = frozenset(qsa_rows_ids)
         probe._kv_type_picked = bool((cache_type_kv or "").strip()) or _extra_args_set_any_flag(
             llama_extra_args, _CACHE_TYPE_K_FLAGS | _CACHE_TYPE_V_FLAGS
         )
@@ -16914,6 +16917,7 @@ def _gguf_runtime_bytes(
                     effective_ubatch,
                     cache_type_for_scratch,
                     layer_split = devices > 1 and not pipeline_parallel_off,
+                    rows_gpu_ids = qsa_rows_ids,
                     flash_attn = flash_attn,
                     n_parallel = slots,
                     swa_full = swa_full,
@@ -18400,6 +18404,34 @@ def _tensor_latches_allow_a_split(
 _TENSOR_TABLE_HEADER_SLACK = 64 * 1024 * 1024
 
 
+def _resident_qsa_rows_ids(
+    backend: LlamaCppBackend,
+    gguf_path: str,
+    selected_gpu_ids: Optional[list[int]],
+    extras: Optional[list[str]],
+) -> tuple[int, ...]:
+    """Reuse the launch's CUDA capability check without running a GPU probe on slider changes."""
+    from core.inference.llama_cpp import _extra_args_main_device
+
+    proven = getattr(backend, "_qsa_kv_rows_ids", None)
+    if (
+        not proven
+        or not backend.is_loaded
+        or backend.gguf_path != gguf_path
+        or backend._gpu_offload_active is not True
+        or not backend._flash_attn_enabled
+    ):
+        return ()
+    ids = getattr(backend, "_child_gpu_physical_ids", None)
+    if not ids or len(ids) != 1 or ids[0] not in proven:
+        return ()
+    if not selected_gpu_ids:
+        if _extra_args_main_device(extras) is not None or os.environ.get("LLAMA_ARG_DEVICE"):
+            return ()
+        selected_gpu_ids = [i for i, _, _ in _cached_inference_devices() or ()]
+    return (ids[0],) if selected_gpu_ids == [ids[0]] else ()
+
+
 def _gguf_memory_breakdown(
     config: ModelConfig,
     gguf_path: str,
@@ -18461,9 +18493,21 @@ def _gguf_memory_breakdown(
         and _tensor_latches_allow_a_split(gguf_path, config, cache_type_kv, llama_extra_args)
         and _manual_keeps_tensor_split(gpu_memory_mode, gpu_layers, llama_extra_args)
     )
+    _lt_backend = get_llama_cpp_backend()
+    qsa_rows_ids: tuple[int, ...] = ()
+    if not tensor_parallel and n_devices == 1:
+        qsa_rows_ids = _resident_qsa_rows_ids(
+            _lt_backend, gguf_path, selected_gpu_ids, llama_extra_args
+        )
+        if (
+            qsa_rows_ids
+            and _gguf_requested_gpu_layers(gpu_memory_mode, gpu_layers, llama_extra_args) == 0
+        ):
+            qsa_rows_ids = ()
     runtime = _gguf_runtime_bytes(
         gguf_path,
         n_ctx,
+        qsa_rows_ids = qsa_rows_ids,
         llama_extra_args = llama_extra_args,
         n_parallel = n_parallel,
         cache_type_kv = cache_type_kv,
@@ -18558,6 +18602,8 @@ def _gguf_memory_breakdown(
     )
     probe = _probe_backend()
     probe._read_gguf_metadata(gguf_path)
+    if qsa_rows_ids:
+        probe._qsa_kv_rows_ids = frozenset(qsa_rows_ids)
 
     def _small_mtp_keeps() -> bool:
         from core.inference.llama_cpp import _extra_args_spec_draft_n_max, _small_mtp_stands_down
@@ -18685,6 +18731,7 @@ def _gguf_memory_breakdown(
                 n_parallel = runtime.n_parallel,
                 mtp_keeps_target_ctx = keeps_target_ctx,
                 target_rollback = target_rollback,
+                rows_gpu_ids = qsa_rows_ids,
                 **layout,
             )
             or 0
@@ -18721,7 +18768,6 @@ def _gguf_memory_breakdown(
     from core.inference.lookup_tables import PLE_TABLE_TENSOR, lazy_read_bytes
     from hub.utils.gguf_lookup_tables import local_lookup_info
 
-    _lt_backend = get_llama_cpp_backend()
     try:
         _lt_flag = str(
             _lt_backend.probe_server_capabilities().get("lazy_mode_flag") or "--lazy-mode"
