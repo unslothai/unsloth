@@ -329,6 +329,43 @@ def test_a_vision_file_that_may_be_missing_is_asked_for_again_after_the_load(hub
     assert _pick(hub)[0] == [MAIN, VISION]
 
 
+_FAULTS = {
+    "slow": "slow",
+    "silent": "silent",
+    "timeout": httpx.ReadTimeout,
+    "refused": httpx.ConnectError,
+    "proxy": httpx.ProxyError,
+    "503": 503,
+}
+
+
+@pytest.mark.parametrize("known", ["nothing", "answers", "slow", "refusal"])
+@pytest.mark.parametrize("answered", [0, 1])
+@pytest.mark.parametrize("fault", _FAULTS)
+def test_a_vision_file_on_disk_is_always_used(hub, monkeypatch, fault, answered, known):
+    monkeypatch.setattr(hub_replay, "_HASTY_WAIT_SECONDS", 0.2)
+    monkeypatch.setattr(hub_pause, "SLOW_SECONDS", 0.3)
+    if known == "answers":
+        assert _pick(hub)[0] == [MAIN, VISION]
+    elif known != "nothing":
+        status, seconds = (200, 9.0) if known == "slow" else (429, 0.1)
+        headers = {"ratelimit": '"api";r=0;t=200'} if status == 429 else {}
+        hub_pause.note_answer(hub_replay._who(None), hub_pause.LISTINGS, status, headers, seconds)
+    hub.sha = NEW
+    answer = huggingface_hub.utils.get_session()._transport.handler
+
+    def handler(request):
+        hub.down = _FAULTS[fault] if len(hub.asked) >= answered else None
+        return answer(request)
+
+    huggingface_hub.set_client_factory(
+        lambda: httpx.Client(transport = httpx.MockTransport(handler), timeout = 60.0)
+    )
+    for _ in range(2):
+        assert _pick(hub)[0] == [MAIN, VISION]
+    assert hub.fetched == []
+
+
 def _time_passes(seconds):
     for key, (when, waited) in hub_replay._gave_up.items():
         hub_replay._gave_up[key] = (when - seconds, waited)
