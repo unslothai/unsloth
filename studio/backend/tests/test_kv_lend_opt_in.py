@@ -767,7 +767,7 @@ def test_a_plan_without_the_expert_cache_is_made_again_with_the_larger_micro_bat
         ):
             seen.append(getattr(lc._LENT_CONTEXT_PLAN, "no_nemochonk", False))
             if not seen[-1]:
-                raise lc._LentContextPlan(nemochonk = True)
+                raise lc._LentContextPlan(nemochonk = lc._FORMER_LAUNCH)
             return "started"
 
     assert _Backend().load(None) == "started"
@@ -777,12 +777,74 @@ def test_a_plan_without_the_expert_cache_is_made_again_with_the_larger_micro_bat
 def test_what_the_smaller_micro_batch_of_nemochonk_must_bring():
     lent = {"LLAMA_KV_LEND": "20480"}
     cmd = ["llama-server", "--moe-cache-mib", "auto"]
-    pays = lc._nemochonk_launch_pays
-    assert pays(cmd, lent, False) and pays([*cmd, "--cache-ram", "4096"], lent, True)
-    assert not pays(cmd, {}, False)
+    assert lc._nemochonk_launch_pays(cmd, lent)
+    assert not lc._nemochonk_launch_pays(cmd, {})
     # A cache of a fixed size takes none of the lent memory.
-    assert not pays([*cmd, "--moe-cache-mib", "3840"], lent, False)
-    # A chat of 32K must still come back from RAM, unless the user set the size of that cache.
-    assert not pays([*cmd, "--cache-ram", "639"], lent, False)
-    assert pays([*cmd, "--cache-ram", "640"], lent, False)
-    assert pays([*cmd, "--cache-ram", "0"], lent, True)
+    assert not lc._nemochonk_launch_pays([*cmd, "--moe-cache-mib", "3840"], lent)
+
+
+def _planned(
+    former,
+    longer,
+    own_cache_ram = False,
+):
+    """Plan like a load of one chat: ``longer(limit)`` and ``former`` are (context, prompt cache MiB)."""
+    seen = []
+
+    class _Backend:
+        _serial_load_lock = contextlib.nullcontext()
+        _cancel_event = threading.Event()
+
+        @lc._plan_again_for_lent_context
+        def load(
+            self,
+            intent,
+            load_cancel_event = None,
+        ):
+            was = lc._LENT_CONTEXT_PLAN.no_nemochonk if seen else False
+            ctx, cache = (
+                former if was else longer(getattr(lc._LENT_CONTEXT_PLAN, "nemochonk_ctx", 0))
+            )
+            seen.append(ctx)
+            cmd = [
+                "llama-server",
+                "-c",
+                str(ctx),
+                "--cache-ram",
+                str(cache),
+                "--moe-cache-mib",
+                "auto",
+            ]
+            again = lc._nemochonk_plan_again(
+                cmd, {"LLAMA_KV_LEND": "20480"}, not was, own_cache_ram
+            )
+            if again is not None:
+                raise again
+            return ctx, cache
+
+    return _Backend().load(None), seen
+
+
+def test_the_longer_context_of_one_chat_gives_way_for_saved_chats():
+    """NemoChonk on an RTX 5080 with little free RAM: 1024 MiB of prompt cache stay where the former launch had them."""
+
+    def longer(at_full, step = 150):
+        return lambda limit: (
+            limit or 291072,
+            at_full + (291072 - (limit or 291072)) // 31744 * step,
+        )
+
+    # Enough room: planned once.
+    assert _planned((37120, 4000), longer(1024)) == ((291072, 1024), [291072])
+    # One step of an eighth of the gain is enough.
+    assert _planned((37120, 2287), longer(1010))[0] == (259328, 1160)
+    # Half of the gain is the most that is given up.
+    assert _planned((37120, 1818), longer(424))[0] == (164096, 1024)
+    assert _planned((37120, 1818), longer(423))[0] == (37120, 1818)
+    # Where the former launch had less, that much stays.
+    assert _planned((37120, 700), longer(700))[0] == (291072, 700)
+    assert _planned((37120, 0), longer(0))[0] == (291072, 0)
+    # A context set by hand has nothing to give up.
+    assert _planned((131072, 3000), lambda _limit: (131072, 500))[0] == (131072, 3000)
+    # The user's own size is left alone.
+    assert _planned((37120, 0), longer(0), own_cache_ram = True) == ((291072, 0), [291072])

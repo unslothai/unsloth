@@ -8405,14 +8405,59 @@ class _LentContextPlan(Exception):
     def __init__(
         self,
         ubatch: bool = False,
-        nemochonk: bool = False,
+        nemochonk: Optional[int] = None,
+        last: bool = True,
     ):
         super().__init__(ubatch)
         self.ubatch = ubatch
+        # _FORMER_LAUNCH, 0 = NemoChonk's longer context, above 0 = that context, but no longer than this.
         self.nemochonk = nemochonk
+        # The launch that this asks for starts as it comes out.
+        self.last = last
 
 
 _LENT_CONTEXT_PLAN = threading.local()
+_FORMER_LAUNCH = -1
+
+
+class _NemochonkPlans:
+    """How far NemoChonk's longer context gives way, so that the prompt cache holds saved chats as before.
+
+    With one slot the title of a chat takes the chat's place: it must come back from RAM."""
+
+    WANTED_MIB = 1024
+    # At most half of the gained context is given up, in four steps.
+    STEPS = 4
+
+    def __init__(self) -> None:
+        self.longer: Optional[tuple[int, int]] = None  # (context, prompt cache MiB)
+        self.former: Optional[tuple[int, int]] = None
+        self.step = 0
+        self.done = False
+
+    def again(self, is_former: bool, ctx: int, cache_mib: int) -> Optional[int]:
+        """What to plan next (see _LentContextPlan.nemochonk), None to start this launch."""
+        if self.done:
+            return None
+        if is_former:
+            self.former = (ctx, cache_mib)
+        elif self.longer is None:
+            self.longer = (ctx, cache_mib)
+            return None if cache_mib >= self.WANTED_MIB else _FORMER_LAUNCH
+        if self.longer is None or self.former is None:
+            return None
+        wanted = min(self.WANTED_MIB, self.former[1])
+        if cache_mib >= wanted and not is_former:
+            return None
+        if self.longer[1] >= wanted:
+            self.done = True
+            return 0
+        gained = self.longer[0] - self.former[0]
+        if gained > 0 and self.step < self.STEPS:
+            self.step += 1
+            return self.longer[0] - gained * self.step // (2 * self.STEPS)
+        self.done = True
+        return None if is_former else _FORMER_LAUNCH
 
 
 def _plan_again_for_lent_context(load: Callable):
@@ -8425,6 +8470,7 @@ def _plan_again_for_lent_context(load: Callable):
         load_cancel_event: Optional[threading.Event] = None,
     ):
         with self._serial_load_lock:
+            plans = _LENT_CONTEXT_PLAN.nemochonk_plans = _NemochonkPlans()
             try:
                 while True:
                     try:
@@ -8435,13 +8481,17 @@ def _plan_again_for_lent_context(load: Callable):
                         ):
                             logger.info("Load cancelled while Auto planned for the expert cache")
                             return False
-                        if again.nemochonk:
-                            _LENT_CONTEXT_PLAN.no_nemochonk = True
+                        if again.nemochonk is not None:
+                            _LENT_CONTEXT_PLAN.no_nemochonk = again.nemochonk == _FORMER_LAUNCH
+                            _LENT_CONTEXT_PLAN.nemochonk_ctx = max(0, again.nemochonk)
+                            plans.done = plans.done or again.last
                             continue
                         setattr(_LENT_CONTEXT_PLAN, "no_ubatch" if again.ubatch else "off", True)
             finally:
                 _LENT_CONTEXT_PLAN.off = _LENT_CONTEXT_PLAN.no_ubatch = False
                 _LENT_CONTEXT_PLAN.no_nemochonk = False
+                _LENT_CONTEXT_PLAN.nemochonk_ctx = 0
+                _LENT_CONTEXT_PLAN.nemochonk_plans = None
 
     return wrapped
 
@@ -18962,26 +19012,29 @@ def _nemochonk_card24_fit_target_argv(
 _NEMOCHONK_CARD16_FIT_TARGET_MIB = 768
 
 
-# A saved chat of 32K tokens (55 MiB + 11 per 1,000 tokens), its two rewind points and the chat's title.
-_NEMOCHONK_SAVED_CHAT_MIB = 640
-
-
-def _nemochonk_launch_pays(
-    cmd: Sequence[str], env: Mapping[str, str], cache_ram_set_by_hand: bool
-) -> bool:
+def _nemochonk_launch_pays(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     """Whether NemoChonk's smaller micro-batch brought what it is for: unused chat memory lent to the expert cache."""
-    cache_ram = _last_flag_value(cmd, _CACHE_RAM_FLAGS) or ""
-    return (
-        _lends_kv(env)
-        # A cache of a fixed size takes none of the lent memory.
-        and _argv_moe_cache_auto(cmd)
-        # With one slot the title of a chat takes its place: the chat must come back from RAM.
-        and (
-            cache_ram_set_by_hand
-            or not cache_ram.isdigit()
-            or int(cache_ram) >= _NEMOCHONK_SAVED_CHAT_MIB
-        )
+    # A cache of a fixed size takes none of the lent memory.
+    return _lends_kv(env) and _argv_moe_cache_auto(cmd)
+
+
+def _nemochonk_plan_again(
+    cmd: Sequence[str], env: Mapping[str, str], ub_kept: bool, own_cache_ram: bool
+) -> Optional[_LentContextPlan]:
+    """What to plan in place of this finished launch, None to start it."""
+    plans = getattr(_LENT_CONTEXT_PLAN, "nemochonk_plans", None)
+    if ub_kept and not _nemochonk_launch_pays(cmd, env):
+        return _LentContextPlan(nemochonk = _FORMER_LAUNCH)
+    if own_cache_ram or plans is None or not (ub_kept or plans.longer):
+        return None
+    ctx = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or ""
+    cache = str(_last_flag_value(cmd, _CACHE_RAM_FLAGS) or "")
+    turn = plans.again(
+        bool(getattr(_LENT_CONTEXT_PLAN, "no_nemochonk", False)),
+        int(ctx) if str(ctx).isdigit() else 0,
+        int(cache) if cache.isdigit() else _LLAMA_CACHE_RAM_DEFAULT_MIB,
     )
+    return None if turn is None else _LentContextPlan(nemochonk = turn, last = False)
 
 
 def _nemochonk_card16_lends(
@@ -55991,6 +56044,9 @@ class LlamaCppBackend:
                         )
                     if _as_auto_cap:
                         _oom_ctx_cap = min(_oom_ctx_cap or _as_auto_cap, _as_auto_cap)
+                    _nemochonk_ctx_cap = getattr(_LENT_CONTEXT_PLAN, "nemochonk_ctx", 0)
+                    if _nemochonk_ctx_cap and requested_ctx <= 0:
+                        _oom_ctx_cap = min(_oom_ctx_cap or _nemochonk_ctx_cap, _nemochonk_ctx_cap)
                     _score_table_cap = _score_table_plan.cap if _score_table_plan is not None else 0
                     if _score_table_cap:
                         _oom_ctx_cap = min(_oom_ctx_cap or _score_table_cap, _score_table_cap)
@@ -73098,20 +73154,19 @@ class LlamaCppBackend:
                         _spawn_argv, _attempt_env = self._with_known_load_mode(
                             _spawn_argv, _attempt_env, server_caps
                         )
-                        _nemochonk_lost = (
-                            _nemochonk_ub_kept
-                            and not label
-                            and not _spawn_attempt
-                            and not _nemochonk_launch_pays(
-                                _spawn_argv,
-                                _attempt_env,
-                                _cache_ram_named
-                                or intent.cache_ram is not None
-                                or _extra_args_set_any_flag(intent.extra_args, _CACHE_RAM_FLAGS),
-                            )
+                        # A trial of Auto's launch leaves the typed values out of extra_args.
+                        _own_cache_ram = (
+                            _cache_ram_named
+                            or intent.cache_ram is not None
+                            or _extra_args_set_any_flag(intent.extra_args, _CACHE_RAM_FLAGS)
                         )
+                        _nemochonk_again = None
+                        if not label and not _spawn_attempt:
+                            _nemochonk_again = _nemochonk_plan_again(
+                                _spawn_argv, _attempt_env, _nemochonk_ub_kept, _own_cache_ram
+                            )
                         if (
-                            (_as_auto_trial or _as_auto_open or _nemochonk_lost)
+                            (_as_auto_trial or _as_auto_open or _nemochonk_again)
                             and not label
                             and not _spawn_attempt
                         ):
@@ -73128,12 +73183,12 @@ class LlamaCppBackend:
                                 _longer_ctx_plan.ubatch if _longer_ctx_plan and _longer_ctx else 0,
                             )
                             if _as_auto_silent:
-                                if _nemochonk_lost:
-                                    raise _LentContextPlan(nemochonk = True)
+                                if _nemochonk_again:
+                                    raise _nemochonk_again
                                 raise _AsAutoFacts(_facts)
                             _winner = None
-                            if _nemochonk_lost and not _as_auto_open:
-                                _winner = _LentContextPlan(nemochonk = True)
+                            if _nemochonk_again and not (_as_auto_open and _nemochonk_again.last):
+                                _winner = _nemochonk_again
                             elif _as_auto_open:
                                 _compare = _AS_AUTO_PLAN.compare
                                 _winner = _compare(
@@ -73150,8 +73205,8 @@ class LlamaCppBackend:
                                         load_note = _commit_load_note,
                                     )
                                 )
-                                if _winner is None and _nemochonk_lost:
-                                    _winner = _LentContextPlan(nemochonk = True)
+                                if _winner is None and _nemochonk_again:
+                                    _winner = _nemochonk_again
                                     _AS_AUTO_PLAN.compare = _compare
                             elif _as_auto_trial and not _as_auto.starts(
                                 _facts,
@@ -73477,7 +73532,7 @@ class LlamaCppBackend:
                             self._kill_process()
                             # A later plan of this load must not start it again either.
                             _AS_AUTO_PLAN.no_nemochonk = _as_auto_trial
-                            raise _LentContextPlan(nemochonk = True)
+                            raise _LentContextPlan(nemochonk = _FORMER_LAUNCH)
                         if (
                             not _did_keep_tail_retry
                             and _startup_crashed
