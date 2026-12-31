@@ -217,6 +217,24 @@ def test_embedding_model_without_the_default_layer_names_gets_lora(run_embedding
     assert run_embedding.peft_call.kwargs["target_modules"] == given
 
 
+@pytest.mark.parametrize(
+    "names",
+    [
+        ("query", "key", "value", "dense"),  # bge, e5, gte
+        ("Wqkv", "Wo", "Wi"),  # ModernBERT
+        ("q", "k", "v", "o", "dense"),  # all-mpnet-base-v2
+        ("q_lin", "k_lin", "v_lin", "out_lin", "lin1", "lin2"),  # DistilBERT
+    ],
+)
+def test_encoders_without_a_preset_get_lora_on_every_linear_layer(names):
+    model = types.SimpleNamespace(named_modules = lambda: [(f"0.layer.0.{n}", None) for n in names])
+    config = {"target_modules": list(_trainer._STUDIO_DEFAULT_TARGETS)}
+    assert worker._embedding_target_modules(config, model) == "all-linear"
+    # A list that the user picked stays, whether the model has these layers or not.
+    for own in ([names[0]], ["q_proj", "v_proj"]):
+        assert worker._embedding_target_modules({"target_modules": own}, model) == own
+
+
 def test_embedding_model_with_the_default_layer_names_keeps_them(run_embedding):
     defaults = list(_trainer._STUDIO_DEFAULT_TARGETS)
     run_embedding(
