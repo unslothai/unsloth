@@ -110,6 +110,39 @@ def test_ltx2_default_is_not_the_file_with_2_bit_layers():
     assert gd.pick_default_denoiser("someone/Wan-GGUF", other) == "wan-UD-Q2_K_XL.gguf"
 
 
+LTX2_FILES = {q: f"ltx-2-19b-dev-{q}.gguf" for q in ("Q4_K_M", "UD-Q2_K_XL", "Q8_0")}
+ltx2_on_disk = pytest.mark.parametrize(
+    "on_disk, want",
+    [
+        ((), "Q4_K_M"),
+        (("UD-Q2_K_XL",), "UD-Q2_K_XL"),
+        (("UD-Q2_K_XL", "Q4_K_M"), "Q4_K_M"),
+        (("Q8_0",), "Q4_K_M"),
+    ],
+)
+
+
+@ltx2_on_disk
+def test_a_load_of_ltx2_by_name_keeps_the_ud_file_on_the_disk(monkeypatch, on_disk, want):
+    import huggingface_hub
+
+    monkeypatch.setattr(
+        huggingface_hub.HfApi, "list_repo_files", lambda self, *a, **k: list(LTX2_FILES.values())
+    )
+    monkeypatch.setattr(gd, "_cached_names", lambda repo: [LTX2_FILES[q] for q in on_disk])
+    assert gd.resolve_default_video_gguf("unsloth/LTX-2-GGUF") == LTX2_FILES[want]
+
+
+@ltx2_on_disk
+def test_the_mcp_server_names_the_ltx2_file_that_a_load_takes(on_disk, want):
+    pytest.importorskip("fastmcp")
+    from studio_mcp.placement import pick_variant
+
+    rows = [{"quant": q, "filename": n, "downloaded": q in on_disk} for q, n in LTX2_FILES.items()]
+    listing = {"repo_id": "unsloth/LTX-2-GGUF", "default_variant": "Q4_K_M", "variants": rows}
+    assert pick_variant(listing, None)["quant"] == want
+
+
 @pytest.mark.parametrize(
     "on_disk, want",
     [

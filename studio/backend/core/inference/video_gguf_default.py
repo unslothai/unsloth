@@ -306,11 +306,16 @@ def keep_files_on_disk(
     *,
     h3_task: Optional[str] = None,
 ) -> Optional[str]:
-    """Repo with a default folder: a PC holding only files outside it keeps them."""
+    """A PC holding only LTX-2's UD-Q2_K_XL, or only files outside a repo's default folder, keeps them."""
     from hub.utils.gguf import default_gguf_subdir
 
     held = list(held)
-    if pick in held or not default_gguf_subdir(repo_id):
+    if pick in held:
+        return pick
+    ltx2_ud = re.sub(r"(ltx-2-19b-\w+)-Q4_K_M\.gguf$", r"\1-UD-Q2_K_XL.gguf", pick or "")
+    if ltx2_ud in held:
+        return ltx2_ud
+    if not default_gguf_subdir(repo_id):
         return pick
     return pick_default_denoiser(repo_id, held, h3_task = h3_task) or pick
 
