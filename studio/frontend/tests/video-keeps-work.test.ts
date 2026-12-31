@@ -71,6 +71,19 @@ test("a pick taken back before its load gives the cloud model back", () => {
   assert.match(readSrc(PAGE), /setBusy\("loading"\);\s*cloudBeforePick\.current = "";/);
 });
 
+test("a cloud model or this computer chosen while a pick waits outlives taking that pick back", () => {
+  for (const chosen of ["cloud:sora", ""]) {
+    let generator = "";
+    const scope = { cloudBeforePick: { current: "cloud:veo" }, setGenerator: (id: string) => (generator = id) };
+    handler<(id: string) => void>(PAGE, "chooseRunOn", scope)(chosen);
+    handler<() => void>(PAGE, "returnToCloud", scope)();
+    assert.equal(generator, chosen);
+  }
+  // Only the pick itself, its return and the chooser write it.
+  assert.equal(readSrc(PAGE).match(/\bsetGenerator\(/g)?.length, 3);
+  assert.doesNotMatch(readSrc(PAGE), /=\{setGenerator\}/);
+});
+
 test("a deployed adapter runs here, and the text it replaces can come back", () => {
   let left = 0;
   let prompt = "my own words";

@@ -1372,6 +1372,11 @@ function VideoGenerator({
   const releaseLoad = useCallback((hold: LoadHold | undefined) => setPendingLoad((cur) => (cur === hold ? null : cur)), []);
   const [generator, setGenerator] = usePersistedChoice("unsloth_video_run_on", "");
   const cloudBeforePick = useRef("");
+  // Chosen by hand: a pick taken back later must not undo it.
+  const chooseRunOn = useCallback((id: string) => {
+    cloudBeforePick.current = "";
+    setGenerator(id);
+  }, [setGenerator]);
   const leaveCloud = useCallback(() => {
     cloudBeforePick.current = generator || (quantRevert.current ? cloudBeforePick.current : "");
     setGenerator("");
@@ -1974,10 +1979,10 @@ function VideoGenerator({
       setAspect(matched.key);
       setPortrait(matched.portrait);
       setMatchSource((on) => on && keepsCanvas);
+      // The stored length is rounded differently while no model is loaded.
+      const sameLength = handLength.current && Math.abs(Number(handLength.current) - params.durationSeconds) < 0.25;
       if (params === videoDefaultRecipe) durationChosen.current = false;
-      // Rounded differently while no model is loaded.
-      else if (handLength.current && Math.abs(Number(handLength.current) - params.durationSeconds) < 0.25)
-        durationChosen.current = true;
+      else if (sameLength) durationChosen.current = true;
       handLength.current = null;
       if (!durationChosen.current) storeHandLength("");
       setDurationIntentSeconds(params.durationSeconds);
@@ -2401,7 +2406,7 @@ function VideoGenerator({
       if (video.seed != null) setSeed(String(video.seed));
       const connection = connectedVideoForRestore(connectedModels, video, generator);
       if (video.generator || video.connection_options) {
-        if (connection) setGenerator(connectedVideoId(connection));
+        if (connection) chooseRunOn(connectedVideoId(connection));
         setConnectedSettings({
           duration: video.duration_s != null ? Math.round(video.duration_s) : null,
           ratio: video.aspect_ratio ?? null,
@@ -2417,7 +2422,7 @@ function VideoGenerator({
         );
         return;
       }
-      if (localRefusal === null) setGenerator("");
+      if (localRefusal === null) chooseRunOn("");
       if (video.steps != null) setSteps(video.steps);
       if (video.guidance != null) setGuidance(video.guidance);
       if (video.flow_shift != null) setFlowShift(video.flow_shift);
@@ -2491,7 +2496,7 @@ function VideoGenerator({
         });
       }
     },
-    [sizeLimits, durationOptions, fpsOptions, durationTargets, frameStep, frameOffset, minFrames, maxFrames, setPickedFps, statusKnown, connectedModels, generator, localRefusal, showPrecisionOf, storeHandLength, dropArriving, forgetAside],
+    [sizeLimits, durationOptions, fpsOptions, durationTargets, frameStep, frameOffset, minFrames, maxFrames, setPickedFps, statusKnown, connectedModels, generator, localRefusal, showPrecisionOf, storeHandLength, dropArriving, forgetAside, chooseRunOn],
   );
 
   const importFileRef = useRef<HTMLInputElement>(null);
@@ -3858,8 +3863,7 @@ function VideoGenerator({
   const handleModelSelect = useCallback(
     (id: string, meta: ModelSelectorChangeMeta) => {
       if (meta.source === "external") {
-        cloudBeforePick.current = "";
-        setGenerator(id);
+        chooseRunOn(id);
         return;
       }
       if (busy !== null) return;
@@ -4014,6 +4018,7 @@ function VideoGenerator({
       applyVideoModelDefaults,
       beginPick,
       busy,
+      chooseRunOn,
       clipHere,
       leaveCloud,
       guidance,
@@ -4824,7 +4829,7 @@ function VideoGenerator({
         <LoadInlineStatus p={closedLoad} />
       )}
       {localRefusal !== null ? (
-        <CloudVideoPicker models={connectedModels} hosted={hosted} onPick={setGenerator} />
+        <CloudVideoPicker models={connectedModels} hosted={hosted} onPick={chooseRunOn} />
       ) : (
         <ModelSelector
           triggerDataTour="video-model"
@@ -5179,8 +5184,8 @@ function VideoGenerator({
           </p>
         )
       }
-      onPick={setGenerator}
-      onLocal={() => setGenerator("")}
+      onPick={chooseRunOn}
+      onLocal={() => chooseRunOn("")}
     />
   );
   const sizeHint = `Sizes go in steps of ${sizeLimits.multiple} pixels. The model was trained at ${resolutionPresets.map(([w, h]) => `${w} × ${h}`).join(", ")}; other sizes may lower quality.`;
