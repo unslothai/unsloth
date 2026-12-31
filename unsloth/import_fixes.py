@@ -16534,6 +16534,35 @@ def fix_transformers_init_of_integer_weights():
         TORCH_INIT_FUNCTIONS[name] = skip_integers
 
 
+def fix_transformers_lora_of_a_bare_encoder():
+    """Transformers 5.0 to 5.5 only knows the LoRA names of a model with a head (`base_model.model.model.`). For a
+    bare encoder, `AutoModel` and `SentenceTransformer` on a LoRA folder kept every lora_B at zero. 5.6 adds this name."""
+    if importlib.util.find_spec("peft") is None:
+        return
+    try:
+        if not Version("5.0.0") <= Version(importlib_version("transformers")) < Version("5.6.0"):
+            return
+        from transformers.core_model_loading import WeightRenaming
+        from transformers.integrations import peft as integration
+
+        build = integration.build_peft_weight_mapping
+    except Exception:
+        return
+    if getattr(build, "_unsloth_bare_encoder", False):
+        return
+
+    @functools.wraps(build)
+    def build_peft_weight_mapping(*args, **kwargs):
+        mapping = build(*args, **kwargs)
+        if mapping:
+            # After the longer name, which it is the start of.
+            mapping.insert(1, WeightRenaming("base_model.model.", ""))
+        return mapping
+
+    build_peft_weight_mapping._unsloth_bare_encoder = True
+    integration.build_peft_weight_mapping = build_peft_weight_mapping
+
+
 def fix_compressed_tensors_kv_cache_in_training():
     """UNSLOTH_COMPRESSED_TENSORS_KV_CACHE_QUANT=1 keeps the KV cache rounding in training."""
     if importlib.util.find_spec("compressed_tensors") is None:
