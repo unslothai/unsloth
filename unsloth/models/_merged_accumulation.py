@@ -29,6 +29,7 @@ _LEAST_ROOM = 640 * 1024**2
 # Padding is worth less than another round of copies up to this many tokens per micro-batch saved.
 _PAD_TOKENS = 1024
 _TIMED = 2
+_FASTER = 0.98  # of the time apart, else the micro-batches go back to being apart
 _CONTROL_MIN_STEPS = 50
 _ROW_KEYS = {"input_ids": 0, "labels": -100, "attention_mask": 0, "token_type_ids": 0}
 _ROUTER_LOSS = "load_balancing_loss_func"
@@ -781,17 +782,17 @@ def _time_end(trainer, state, step):
             return
         timing["on"] = False
         merged, apart = statistics.median(timing["merged"]), statistics.median(timing["apart"])
-        if merged >= apart:
+        if merged > apart * _FASTER:
             state["size"] = 0
             _say(
-                "offload_layers runs the micro-batches of each step apart from here on: one batch was not faster "
+                "offload_layers runs the micro-batches of each step apart from here on: one batch was not 2% faster "
                 f"({merged * tokens:.2f} against {apart * tokens:.2f} s per step)."
             )
         return
     copy = _copy_ms(state)
     if copy is not None and step["copy"] is not None:
         # Apart, every micro-batch copies the layers again: the link alone would take this long.
-        if seconds <= (copy - step["copy"]) / 1000 / passes * count:
+        if seconds <= (copy - step["copy"]) / 1000 / passes * count * _FASTER:
             timing["on"] = False
             return
     timing["merged"].append(seconds / tokens)

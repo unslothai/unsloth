@@ -473,7 +473,7 @@ def test_too_little_room_left_makes_the_batches_smaller(room, tmp_path, monkeypa
     _close(w0, w1)
 
 
-@pytest.mark.parametrize("merged,stays", [(1.0, True), (9.0, False)])
+@pytest.mark.parametrize("merged,stays", [(1.0, True), (3.96, False), (9.0, False)])
 def test_one_batch_that_is_not_faster_is_given_up(
     tmp_path, monkeypatch, capsys, room, merged, stays
 ):
@@ -501,10 +501,12 @@ def test_one_batch_that_is_not_faster_is_given_up(
     embed.get_input_embeddings().register_forward_hook(
         lambda m, a, o: clock.__setitem__(0, clock[0] + (1.0 if a[0].shape[0] == 1 else 0))
     )
-    _, _, calls, _ = _train(tmp_path, True, monkeypatch, steps = 7, model = embed)
+    data = _Data()
+    data.rows = [row[:8] for row in data.rows]  # equal steps: only the clock decides
+    _, _, calls, _ = _train(tmp_path, True, monkeypatch, steps = 7, model = embed, data = data)
     head = [4, 4] + [1] * 8
     assert [c[0] for c in calls] == head + ([4] * 3 if stays else [1] * 12)
-    assert ("was not faster" in capsys.readouterr().out) != stays
+    assert ("was not 2% faster" in capsys.readouterr().out) != stays
 
 
 def test_the_link_alone_can_settle_the_timing(monkeypatch):
