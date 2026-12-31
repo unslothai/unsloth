@@ -343,7 +343,7 @@ def _is_grade(value) -> bool:
     return "is_valid" in value or bool(is_mark(value)) or all(map(is_mark, value.values()))
 
 
-def detect_custom_format_heuristic(dataset):
+def detect_custom_format_heuristic(dataset, skip = ()):
     """Assistant first, then strong user words, then system (including "task"); "task" as user is last."""
     try:
         sample = next(iter(dataset))
@@ -358,7 +358,7 @@ def detect_custom_format_heuristic(dataset):
         and _is_question_column(rows, column)
         and _column_roles(rows, column) - {"system", "developer"}
     ]
-    all_columns = [column for column in sample if not _is_grade(sample[column])]
+    all_columns = [column for column in sample if column not in skip]
 
     mapping = {}
 
@@ -753,6 +753,9 @@ def detect_custom_format_heuristic(dataset):
         and has_assistant
         and not set(hidden_option_columns(dataset, sample, mapping)) & set(mapping)
     ):
+        grades = [column for column in sample if _is_grade(sample[column])]
+        if not skip and any(mapping.get(column) == "assistant" for column in grades):
+            return detect_custom_format_heuristic(dataset, grades)
         return mapping
 
     return None

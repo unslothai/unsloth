@@ -3,6 +3,7 @@
 
 """Auto trains the answer that a Data Recipes run wrote, not its grade or its topic."""
 
+import ast
 import json
 from pathlib import Path
 
@@ -161,11 +162,81 @@ def test_a_recipe_of_your_own(columns, mapping):
     assert _check(_run("own", columns)).suggested_mapping == mapping
 
 
-@pytest.mark.parametrize("config", ["", "[]", '{"data_designer": {"columns": [1]}}'])
+_LOOP = [
+    {"name": "question", "column_type": "expression", "expr": "{{ answer }}"},
+    {"name": "answer", "column_type": "expression", "expr": "{{ question }}"},
+]
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        "",
+        "[]",
+        '{"data_designer": {"columns": [1]}}',
+        "[" * 200_000,
+        json.dumps({"data_designer": {"columns": _LOOP}}),
+    ],
+    ids = ["empty", "list", "no_names", "deep", "loop"],
+)
 def test_an_unreadable_recipe_leaves_the_guess_by_name(config):
     folder = _run("broken", [_text("question", ""), _text("answer", "")])
     (folder.parent / "builder_config.json").write_text(config, encoding = "utf-8")
     assert _check(folder).suggested_mapping == {"question": "user", "answer": "assistant"}
+
+
+def _own_recipe(folder = "own"):
+    """Names that say nothing, so only the saved recipe can pair them."""
+    return _run(folder, [_text("aufgabe", "A task."), _text("programm", "Solve {{ aufgabe }}")])
+
+
+_OWN = {"aufgabe": "user", "programm": "assistant"}
+
+
+def test_the_recipe_is_found_from_its_folder_a_file_and_after_a_move():
+    parquet = _own_recipe()
+    first = parquet / "batch_00000.parquet"
+    (parquet / "batch_00001.parquet").write_bytes(first.read_bytes())
+    moved = parquet.parent.with_name("my renamed run")
+    for picked in (parquet.parent, parquet, first):
+        assert _check(picked).suggested_mapping == _OWN
+    parquet.parent.rename(moved)
+    assert _check(moved).suggested_mapping == _OWN
+
+
+def test_renamed_or_dropped_columns_never_come_back():
+    parquet = _own_recipe()
+    file = parquet / "batch_00000.parquet"
+    rows = Dataset.from_parquet(str(file)).to_list()
+    for names in ({"aufgabe": "a", "programm": "b"}, {"aufgabe": "aufgabe"}):
+        Dataset.from_list(
+            [{new: row[old] for old, new in names.items()} for row in rows]
+        ).to_parquet(str(file))
+        assert _check(parquet).suggested_mapping is None
+
+
+def test_a_recipe_outside_the_dataset_folders_is_not_read(tmp_path):
+    parquet = _own_recipe()
+    config = parquet.parent / "builder_config.json"
+    outside = tmp_path / "builder_config.json"
+    config.rename(outside)
+    try:
+        config.symlink_to(outside)
+    except OSError:
+        pytest.skip("no links here")
+    assert _check(parquet).suggested_mapping is None
+
+    uploads = recipe_datasets_root().parent
+    loose = uploads / "rows.parquet"
+    loose.write_bytes((parquet / "batch_00000.parquet").read_bytes())
+    (uploads.parent / "builder_config.json").write_bytes(outside.read_bytes())
+    assert _check(loose).suggested_mapping is None
+
+
+def test_a_grade_that_was_not_suggested_changes_nothing():
+    """Two short candidates: neither was suggested before, so the page still asks."""
+    row = {"instruction": "Write a sort.", "result": {"score": 2}, "answer": "sorted(x)"}
+    assert check_dataset_format(Dataset.from_list([row]))["suggested_mapping"] is None
 
 
 @pytest.mark.parametrize("grade", [_GRADE, {"score": 2}, {"is_valid": False, "error": "x"}])
@@ -174,7 +245,8 @@ def test_a_grade_is_never_the_answer(grade):
         return check_dataset_format(Dataset.from_list([row]))["suggested_mapping"]
 
     assert mapping(instruction = "Write a sort.", result = grade) is None
-    assert mapping(instruction = "Write a sort.", result = grade, answer = "sorted(x)") == {
+    code = "def sort(x):\n    return sorted(x)\n" * 8
+    assert mapping(instruction = "Write a sort.", result = grade, answer = code) == {
         "instruction": "user",
         "answer": "assistant",
     }
@@ -194,10 +266,7 @@ def test_an_answer_with_a_score_in_it_stays_the_answer(answer):
     assert checked["suggested_mapping"] == {"question": "user", "answer": "assistant"}
 
 
-def test_a_run_without_a_mapping_trains_the_same_columns(monkeypatch):
-    trainer_module = pytest.importorskip("core.training.trainer")
-    recipe = json.loads((_RECIPES / "text-to-python.json").read_text(encoding = "utf-8"))["recipe"]
-    folder = _run("text-to-python", recipe["columns"])
+def _formatter():
     seen = []
 
     def formatted(
@@ -208,6 +277,14 @@ def test_a_run_without_a_mapping_trains_the_same_columns(monkeypatch):
         seen.append(custom_format_mapping)
         return {"dataset": dataset, "success": True}
 
+    return seen, formatted
+
+
+def test_a_run_without_a_mapping_trains_the_same_columns(monkeypatch):
+    trainer_module = pytest.importorskip("core.training.trainer")
+    recipe = json.loads((_RECIPES / "text-to-python.json").read_text(encoding = "utf-8"))["recipe"]
+    folder = _run("text-to-python", recipe["columns"])
+    seen, formatted = _formatter()
     monkeypatch.setattr(trainer_module, "format_and_template_dataset", formatted)
     trainer = trainer_module.UnslothTrainer()
     trainer.model_name = "org/model"
@@ -222,3 +299,67 @@ def test_a_run_without_a_mapping_trains_the_same_columns(monkeypatch):
         {"instruction": "user", "code_implementation": "assistant"},
         {"domain": "user", "instruction": "assistant"},
     ]
+
+
+def _files(train, evals):
+    """A recipe folder to train on, and rows without a recipe to evaluate on."""
+    file = recipe_datasets_root().parent / "uploads" / "eval.jsonl"
+    file.parent.mkdir(parents = True, exist_ok = True)
+    file.write_text("".join(json.dumps(evals) + "\n" for _ in range(3)), encoding = "utf-8")
+    return [str(train)], [str(file)]
+
+
+_EVALS = [
+    ({"aufgabe": "Add.", "programm": "a + b"}, _OWN),
+    ({"instruction": "Add.", "output": "a + b"}, None),
+    ({"question": "Add?", "answer": "a + b"}, None),
+]
+
+
+@pytest.mark.parametrize("evals, mapping", _EVALS, ids = ["same", "alpaca", "other_names"])
+def test_eval_rows_only_get_columns_that_they_have(monkeypatch, evals, mapping):
+    trainer_module = pytest.importorskip("core.training.trainer")
+    train, held_out = _files(_own_recipe(), evals)
+    seen, formatted = _formatter()
+    monkeypatch.setattr(trainer_module, "format_and_template_dataset", formatted)
+    trainer = trainer_module.UnslothTrainer()
+    trainer.model_name = "org/model"
+    assert trainer.load_and_format_dataset(
+        None,
+        local_datasets = train,
+        local_eval_datasets = held_out,
+        eval_steps = 1,
+    )
+    assert seen == [_OWN, mapping]
+
+
+@pytest.mark.parametrize("evals, mapping", _EVALS, ids = ["same", "alpaca", "other_names"])
+def test_a_run_on_a_mac_trains_the_same_columns(evals, mapping):
+    from test_mlx_dataset_format_failure import _format_block, _worker
+
+    train, held_out = _files(_own_recipe(), evals)
+    seen, formatted = _formatter()
+    from utils.datasets.recipe_columns import run_mapping
+
+    names = {
+        **vars(_worker),
+        "format_type": "auto",
+        "dataset": Dataset.from_parquet(str(Path(train[0]) / "*.parquet")),
+        "eval_dataset": Dataset.from_json(held_out[0]),
+        "model_name": "org/model",
+        "tokenizer": object(),
+        "hf_dataset": "",
+        "custom_format_mapping": None,
+        "prefer_native_alpaca": False,
+        "config": {"local_datasets": train, "local_eval_datasets": held_out},
+        "eval_enabled": True,
+        "_fmt_progress": None,
+        "_send": lambda *_a, **_k: None,
+        "format_and_template_dataset": formatted,
+        "run_mapping": run_mapping,
+    }
+    block = compile(
+        ast.Module(body = _format_block("format_type").body, type_ignores = []), "<mlx>", "exec"
+    )
+    exec(block, names)
+    assert seen == [_OWN, mapping]

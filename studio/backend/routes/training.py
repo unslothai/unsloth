@@ -2355,6 +2355,7 @@ async def token_preview(
     from core.training.training import should_use_mlx_training_backend
     from routes.models import _require_model_access_or_caller_token
     from utils.account_context import current_account_id
+    from utils.datasets.recipe_columns import run_mapping
     from hub.utils.hf_tokens import recording_a_request_token_fetch
     from utils.models.unsloth_mirror import unsloth_public_mirror
     from utils.paths import is_local_path
@@ -2382,6 +2383,9 @@ async def token_preview(
         if gguf_file is not None:
             _ensure_token_preview_gguf_sidecar(gguf_file)
         rows = None if request.text is not None else _token_preview_rows(request, hf_token)
+        mapping = request.custom_format_mapping
+        if rows and not mapping and request.format_type == "auto":
+            mapping = run_mapping([request.dataset_name], rows)
         payload = {
             "rows": rows,
             "text": request.text,
@@ -2389,7 +2393,7 @@ async def token_preview(
             "alpaca_serialization": request.alpaca_serialization,
             "dataset_name": request.dataset_name,
             "format_type": request.format_type,
-            "custom_format_mapping": request.custom_format_mapping,
+            "custom_format_mapping": mapping,
             "raw_text": request.is_cpt or request.format_type == "raw",
             "is_cpt": request.is_cpt,
             # The trainer never masks audio models or DeepSeek OCR.

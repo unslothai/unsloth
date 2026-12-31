@@ -23,9 +23,11 @@ def _saved_columns(source) -> dict[str, dict]:
         for folder in (path, *path.parents[:2]):
             file = folder / "builder_config.json"
             if own_entry(file):
-                columns = json.loads(file.read_text(encoding = "utf-8"))["data_designer"]["columns"]
+                # Refuses a link that leaves the dataset folders; own_entry lets the owner follow it.
+                text = resolve_dataset_path(str(file)).read_text(encoding = "utf-8")
+                columns = json.loads(text)["data_designer"]["columns"]
                 return {column["name"]: column for column in columns}
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         pass
     return {}
 
@@ -50,6 +52,8 @@ def recipe_mapping(source, dataset) -> Optional[dict[str, str]]:
         return None
     rows = [row for row in islice(iter(dataset), _PREVIEW_ROWS) if isinstance(row, dict)]
     names = list(rows[0]) if rows else []
+    if not columns.keys() & set(names):
+        return None
 
     def kind(name):
         return columns.get(name, {}).get("column_type")
@@ -60,11 +64,12 @@ def recipe_mapping(source, dataset) -> Optional[dict[str, str]]:
         )
         return mapping if mapping and {"user", "assistant"} <= set(mapping.values()) else None
 
-    def is_random(name):
+    def is_random(name, seen = ()):
         """Drawn from a list, or put together from such columns only: a topic, not a question."""
         if kind(name) == "expression":
+            seen = (*seen, name)
             used = _reads(columns[name]) & columns.keys()
-            return all(other != name and is_random(other) for other in used)
+            return all(other not in seen and is_random(other, seen) for other in used)
         return kind(name) == "sampler"
 
     system = [name for name in names if "system" in name.lower() and kind(name) not in _GRADES]
@@ -82,3 +87,22 @@ def recipe_mapping(source, dataset) -> Optional[dict[str, str]]:
     return by_name(
         [name for name in names if name in system or not (kind(name) in _GRADES or is_random(name))]
     )
+
+
+def run_mapping(
+    sources,
+    dataset,
+    trained = None,
+) -> Optional[dict[str, str]]:
+    """What the page suggests, for a run that is started through the API without columns.
+
+    ``trained``: the columns of the training rows, for eval rows that have them too.
+    """
+    from .format_detection import detect_dataset_format
+
+    mapping = recipe_mapping(sources[0], dataset) if sources and len(sources) == 1 else None
+    if not mapping and trained and trained.keys() <= set(dataset.column_names or ()):
+        mapping = trained
+    if mapping and detect_dataset_format(dataset)["format"] == "unknown":
+        return mapping
+    return None
