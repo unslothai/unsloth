@@ -6229,6 +6229,7 @@ export const id = {
         "Probabilitas dropout untuk lapisan LoRA guna mengurangi overfitting.",
       visionLayers: "Lapisan vision",
       languageLayers: "Lapisan bahasa",
+      audioLayers: "Lapisan audio",
       attentionModules: "Modul attention",
       mlpModules: "Modul MLP",
       targetModules: "Modul Target",
@@ -6399,6 +6400,8 @@ export const id = {
         preferencePromptLength: "Panjang prompt maksimum harus lebih pendek dari panjang konteks.",
         embeddingLearningRateRange:
           "Masukkan laju pembelajaran embedding yang lebih besar dari 0 dan kurang dari 1.",
+        audioLoraTargetRequired:
+          "Tidak ada yang dilatih. Aktifkan lapisan bahasa atau audio, dan modul attention atau MLP.",
         imageLoraTargetRequired:
           "Tidak ada yang dilatih. Aktifkan lapisan vision atau bahasa, dan modul attention atau MLP.",
         cptLoraTargetRequired:

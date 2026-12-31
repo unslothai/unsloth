@@ -133,13 +133,35 @@ function artifactsOf(group: CatalogGroup, catalog: CatalogGroup[]): ModelArtifac
   return [group, ...apart].flatMap((g) => g.artifacts);
 }
 
+const OTHER_FILES = /-(?:gguf|fp8|int8|nvfp4|nf4|nf4-diffusers|bnb-4bit)$/i;
+
+/** The group of a Hub page. A model that the server offers but no list names has its 16-bit weights on the page itself,
+ * and its GGUF, if there is one, in our repository of the same name. */
+function groupOfPage(id: string, catalog: CatalogGroup[], { mediaOffers }: DownloadOffersHost): CatalogGroup | null {
+  const wanted = id.trim().toLowerCase();
+  const named = listedGroupFor(id, catalog);
+  if (named?.artifacts.some((a) => a.format === "bf16")) return named;
+  const mirrored = catalog.find((g) => g.artifacts.some((a) => a.fetchedFrom?.toLowerCase() === wanted));
+  if (mirrored) return mirrored;
+  if (OTHER_FILES.test(wanted) || !offersOf(mediaOffers, wanted) || !catalog.length) return named;
+  const repoId = `unsloth/${id.trim().split("/").pop()}-GGUF`;
+  const gguf: ModelArtifact[] = offersOf(mediaOffers, repoId) ? [{ repoId, format: "gguf", loadKind: "gguf", label: "GGUF" }] : [];
+  return {
+    canonicalId: id,
+    displayName: id,
+    description: "",
+    scope: catalog[0].scope,
+    artifacts: [{ repoId: id, format: "bf16", loadKind: "pipeline", label: "BF16", denseQuantable: true }, ...gguf],
+  };
+}
+
 /** The builds of the model `id` belongs to, best for this PC first; empty when Studio does not know them. */
 export function downloadOffersFor(
   id: string,
   catalog: CatalogGroup[],
   host: DownloadOffersHost,
+  group = listedGroupFor(id, catalog),
 ): DownloadOffer[] {
-  const group = listedGroupFor(id, catalog);
   if (!group || (group.scope !== "image" && group.scope !== "video")) return [];
   const model =
     offersInGroup(host.mediaOffers, group, id) ?? offersOf(host.mediaOffers, ...group.artifacts.map((a) => a.repoId));
@@ -194,8 +216,11 @@ export function offersOfPick(
   catalog: CatalogGroup[],
   host: DownloadOffersHost,
 ): { offers: DownloadOffer[]; picked: OfferKind } | null {
+  if (pick.kind === undefined) {
+    const offers = downloadOffersFor(pick.repoId, catalog, host, groupOfPage(pick.repoId, catalog, host));
+    return offers.length ? { offers, picked: offers[0].kind } : null;
+  }
   const offers = downloadOffersFor(pick.repoId, catalog, host);
-  if (pick.kind === undefined) return offers.length ? { offers, picked: offers[0].kind } : null;
   if (pick.kind !== "gguf") {
     const { precision } = pick;
     // Another precision is no offer of the list, nor is a bnb-4bit or FP8 checkpoint.

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
 import ast
+import gc
 import importlib.util
 import inspect
 import itertools
@@ -8,6 +9,7 @@ import os
 import sys
 import textwrap
 import types
+import weakref
 from pathlib import Path
 
 import pytest
@@ -407,6 +409,103 @@ def test_mlx_vlm_adapter_applies_chw_layout_to_message_images():
     assert adapted[0]["images"].shape == (3, 80, 128)
     assert "image" not in adapted[0]
     assert adapted[0]["messages"][0]["content"][0] == {"type": "image"}
+
+
+class _SizedZoo:
+    """The part of unsloth_zoo.mlx.utils that _mlx_training_size needs."""
+
+    def __init__(self):
+        self.asked, self.left = [], []
+
+    def _resolve_vlm_image_size(self, image_size, config, processor):
+        self.asked.append((image_size, config, processor))
+        return 64
+
+    def _vlm_rows_at_training_size(self, size):
+        def fit(read):
+            row = read()
+            pictures = row["images"] if isinstance(row["images"], list) else [row["images"]]
+            small = [picture.resize((size, size)) for picture in pictures]
+            self.left.extend(weakref.ref(picture) for picture in pictures)
+            row["images"] = small if isinstance(row["images"], list) else small[0]
+            return row
+
+        return fit
+
+
+def _use_zoo(monkeypatch, utils):
+    for name in ("unsloth_zoo", "unsloth_zoo.mlx"):
+        package = types.ModuleType(name)
+        package.__path__ = []
+        monkeypatch.setitem(sys.modules, name, package)
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.mlx.utils", utils)
+
+
+def test_mlx_training_size_is_the_size_of_the_trainer(monkeypatch):
+    zoo = _SizedZoo()
+    _use_zoo(monkeypatch, zoo)
+    model = types.SimpleNamespace(_config = {"model_type": "qwen3_5"})
+    processor = types.SimpleNamespace(image_processor = object())
+
+    assert callable(_worker._mlx_training_size(model, processor, None))
+    assert zoo.asked == [(None, model._config, processor)]
+    assert _worker._mlx_training_size(model, processor, 512) is None
+    assert _worker._mlx_training_size(model, types.SimpleNamespace(), None) is None
+    _use_zoo(monkeypatch, types.SimpleNamespace(_resolve_vlm_image_size = None))
+    assert _worker._mlx_training_size(model, processor, None) is None
+
+
+def _decoded_rows(kind):
+    from PIL import Image
+    from utils.datasets.vision_rows import VisionRows
+
+    def picture(index):
+        return Image.new("RGB", (200, 100 + index), (index, 0, 0))
+
+    if kind == "dataset":
+        datasets = pytest.importorskip("datasets")
+        turn = {"role": "user", "content": [{"type": "image"}]}
+        return datasets.Dataset.from_dict(
+            {"messages": [[turn]] * 3, "images": [[picture(i)] for i in range(3)]}
+        ).cast_column("images", datasets.Sequence(datasets.Image()))
+    rows = [
+        {
+            "messages": [
+                {"role": "user", "content": [{"type": "image", "image": picture(i)}]},
+                {"role": "assistant", "content": [{"type": "text", "text": str(i)}]},
+            ]
+        }
+        for i in range(3)
+    ]
+    return VisionRows(rows) if kind == "vision rows" else rows
+
+
+@pytest.mark.parametrize("kind", ["list", "vision rows", "dataset"])
+def test_mlx_adapter_keeps_no_original_picture_at_training_size(monkeypatch, kind):
+    zoo = _SizedZoo()
+    _use_zoo(monkeypatch, zoo)
+    model = types.SimpleNamespace(_config = {})
+    fit = _worker._mlx_training_size(model, types.SimpleNamespace(image_processor = object()), None)
+    rows = _decoded_rows(kind)
+    gc.disable()
+    try:
+        if kind != "dataset":
+            # What a broken picture's error leaves behind.
+            cycle = [list(rows)]
+            cycle.append(cycle)
+            del cycle
+        small = _adapt_for_mlx_vlm(rows, fit = fit)
+    finally:
+        gc.enable()
+    plain = _adapt_for_mlx_vlm(_decoded_rows(kind))
+
+    assert len(zoo.left) == 3 and not any(picture() for picture in zoo.left)
+    assert [row["messages"] for row in small] == [row["messages"] for row in plain]
+    for got, wanted in zip(small, plain):
+        got, wanted = (
+            row["images"][0] if kind == "dataset" else row["images"] for row in (got, wanted)
+        )
+        assert got.tobytes() == wanted.resize((64, 64)).tobytes()
 
 
 def test_activate_transformers_version_or_warn_logs_on_failure(monkeypatch):
@@ -1068,6 +1167,7 @@ def test_mlx_audio_dataset_formats_both_splits_as_audio_rows(image_col):
         "is_vlm": True,
         "dataset": "train",
         "eval_dataset": "eval",
+        "model": object(),
         "tokenizer": "processor",
         "custom_format_mapping": None,
         "_send": lambda *_a, **_kw: None,

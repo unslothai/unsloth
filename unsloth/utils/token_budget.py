@@ -601,6 +601,7 @@ def patch_length_grouped_samplers():
         if sampler is not None and not hasattr(sampler.__init__, "_unsloth_stored_lengths"):
             sampler.__init__ = patched(sampler.__init__)
     _repeat_length_groups_after_a_resume(getattr(trainer_pt_utils, "LengthGroupedSampler", None))
+    _keep_the_epoch_when_batches_are_skipped()
 
 
 def _repeat_length_groups_after_a_resume(sampler):
@@ -657,6 +658,30 @@ def _repeat_length_groups_after_a_resume(sampler):
     Trainer._get_eval_sampler = _get_eval_sampler
     for loader in (DataLoaderShard, DataLoaderDispatcher):
         loader.set_epoch = forwarding(loader.set_epoch)
+
+
+def _keep_the_epoch_when_batches_are_skipped():
+    """Accelerate < 1.15 starts the shortened loader at epoch 0, so Transformers 4 redraws the first epoch's order."""
+    import functools
+
+    try:
+        from transformers import trainer
+        skip = trainer.skip_first_batches
+    except Exception:
+        return
+    if hasattr(skip, "_unsloth_keeps_epoch"):
+        return
+
+    @functools.wraps(skip)
+    def skip_first_batches(dataloader, *args, **kwargs):
+        shortened = skip(dataloader, *args, **kwargs)
+        epoch = getattr(dataloader, "iteration", 0)
+        if epoch and getattr(shortened, "iteration", None) == 0:
+            shortened.iteration = epoch
+        return shortened
+
+    skip_first_batches._unsloth_keeps_epoch = True
+    trainer.skip_first_batches = skip_first_batches
 
 
 def _dataset_lengths(dataset):

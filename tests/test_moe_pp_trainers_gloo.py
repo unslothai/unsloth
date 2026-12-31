@@ -37,7 +37,10 @@ RUNS = {
 
 @pytest.fixture(scope = "module")
 def launch(tmp_path_factory):
-    warm = WarmScripts(tmp_path_factory.mktemp("warm"), ("unsloth", "datasets"))
+    # On a CPU the import does not depend on the rank: one warm process for all ranks saves gigabytes.
+    warm = WarmScripts(
+        tmp_path_factory.mktemp("warm"), ("unsloth", "datasets"), per_run = ("RANK", "LOCAL_RANK")
+    )
 
     def run(args, env, cwd, world, port):
         env = dict(env, UNSLOTH_FORCE_CPU = "1")  # the warm server imports unsloth with this env

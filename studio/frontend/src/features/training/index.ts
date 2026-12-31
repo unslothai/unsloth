@@ -26,6 +26,7 @@ export {
   isTrainingLoraVariantSupportedOnDevice,
   isTrainingModelTypeSupportedOnDevice,
   parseBackendTrainingMethod,
+  showsAudioLoraSwitch,
   showsImageLoraSwitches,
   trainingTakesContextLength,
 } from "./lib/training-methods";
@@ -48,6 +49,7 @@ export {
 export { useMaxStepsEpochsToggle } from "./hooks/use-max-steps-epochs-toggle";
 export { useDrafterCapability } from "./hooks/use-drafter-capability";
 export { drafterEligible } from "./lib/drafter-config";
+export { shownWarmupSteps } from "./lib/embedding-warmup";
 export { HfDatasetSubsetSplitSelectors } from "./components/hf-dataset-subset-split-selectors";
 export { useDatasetPreviewDialogStore } from "./stores/dataset-preview-dialog-store";
 export {

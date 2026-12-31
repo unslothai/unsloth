@@ -17,7 +17,7 @@ GIB = 2**30
 
 @pytest.fixture
 def mod(monkeypatch):
-    monkeypatch.setenv("UNSLOTH_DECODE_EXPERT_CACHE", "1")  # unset: only Linux with an NVIDIA card
+    monkeypatch.setenv("UNSLOTH_DECODE_EXPERT_CACHE", "1")  # unset: only with an NVIDIA card
     spec = importlib.util.spec_from_file_location("decode_promote_under_test", PATH)
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
@@ -1010,8 +1010,11 @@ def test_save_pretrained_says_what_to_do_with_offloaded_gguf_experts(tmp_path):
         ("linux", None, None, True),
         ("linux", None, "0", False),
         ("linux", "7.2", None, False),
-        ("win32", None, None, False),
-        ("win32", None, "1", True),
+        ("win32", None, None, True),
+        ("win32", None, "0", False),
+        ("win32", "7.2", None, False),
+        ("win32", "7.2", "1", True),
+        ("darwin", None, None, False),
         ("linux", "7.2", "1", True),
     ],
 )

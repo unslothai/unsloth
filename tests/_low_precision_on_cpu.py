@@ -43,7 +43,7 @@ def loader(load, kind):
     from unsloth.models import float8_training as float8
     from unsloth.models import onthefly_quant, tp_env
 
-    os.environ.update(UNSLOTH_CPU_BF16 = "1", UNSLOTH_INT8_LORA_MIN_HIDDEN = "0")
+    os.environ["UNSLOTH_INT8_LORA_MIN_HIDDEN"] = "0"
 
     def from_pretrained(
         model_name,

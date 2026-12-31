@@ -407,8 +407,8 @@ _GPU_MEMORY_MODE_OPTION = typer.Option(
     help = (
         "GPU memory strategy for GGUF models loaded by this command. Auto lets "
         "Unsloth manage placement. Manual with default layers and context delegates "
-        "placement and sizing to llama.cpp --fit. Omit when attaching to preserve "
-        "the running model's mode."
+        "placement and sizing to llama.cpp --fit, which uses every GPU; one GPU is "
+        "planned as auto. Omit when attaching to preserve the running model's mode."
     ),
 )
 
@@ -2824,6 +2824,13 @@ def _load_settings_differ(status: dict, load: LoadOptions, overrides: frozenset)
                 continue
             # Paravirtual hosts and CPU fallbacks pin placement, so the raw mode cannot tell two requests apart.
             if status.get("gpu_placement_paravirtual") or status.get("cpu_fallback_reason"):
+                continue
+            # On one GPU, manual without a layer count runs, and is reported, as auto.
+            if (
+                load.gpu_memory_mode == "manual"
+                and status.get("gpu_memory_mode") == "auto"
+                and status.get("gpu_card_count") == 1
+            ):
                 continue
             if status.get("gpu_memory_mode") != load.gpu_memory_mode:
                 return True
