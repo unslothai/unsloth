@@ -72218,6 +72218,7 @@ class LlamaCppBackend:
                                 continue
                         if (
                             _startup_crashed
+                            and not _capability_crash
                             and _cuda_pins_mapped_experts()
                             and _MOE_CACHE_DEVICE_ENV not in env
                             and _moe_cache_on(run_cmd, env)
