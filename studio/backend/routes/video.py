@@ -3032,7 +3032,7 @@ def _audio_ref_data_url(ref) -> str:
 
     from core.inference import audio_inputs
 
-    source = audio_inputs.resolve_source(ref.model_dump(exclude_none = True))
+    source = audio_inputs.resolve_voice(ref.model_dump(exclude_none = True))
     # Stored audio can reach 200 MB, so size it before reading it into memory.
     if source.path.stat().st_size > _VIDEO_REFERENCE_AUDIO_MAX_BYTES:
         raise audio_inputs.AudioInputError(
