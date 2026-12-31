@@ -66,6 +66,15 @@ _DATASET_FIELDS = {
     "_output_all_columns",
     "_fingerprint",
 }
+# What preparing and masking read of a trainer, besides its plain values and its model.
+_SETTINGS = (
+    "args",
+    "processing_class",
+    "_tokenizer",
+    "data_collator",
+    "label_names",
+    "chat_template",
+)
 
 
 def _switched_off():
@@ -202,33 +211,55 @@ def _own_backend(backend):
     return own
 
 
-def _outline(model):
-    """The classes and settings of a model without its weights: forward's arguments and the stop tokens are read."""
-    if not isinstance(model, torch.nn.Module):
+def _like(thing):
+    """Nothing but the name and the module of its class."""
+    return type(type(thing).__name__, (), {"__module__": type(thing).__module__})()
+
+
+def _facts_of(model):
+    """What preparing and masking rows ask of the model, as it is now and without its weights."""
+    from unsloth_zoo.dataset_utils import _model_forward_parameter_names
+
+    if model is None:
         return None
-    own = object.__new__(type(model))
-    torch.nn.Module.__init__(own)
-    for name in ("config", "generation_config", "peft_config", "_peft_config", "active_adapter"):
-        if name in vars(model):
-            own.__dict__[name] = vars(model)[name]
-    for name in ("model", "base_model", "_orig_mod"):
-        if model._modules.get(name) is not None:
-            own._modules[name] = _outline(model._modules[name])
-    return own
+
+    def forward():
+        pass
+
+    names = sorted(_model_forward_parameter_names(model))
+    forward.__signature__ = inspect.Signature(
+        [inspect.Parameter(name, inspect.Parameter.KEYWORD_ONLY) for name in names]
+    )
+    facts = _like(model)
+    facts.forward = forward
+    facts.model = _like(getattr(model, "model", None))
+    facts.generation_config = copy.deepcopy(getattr(model, "generation_config", None))
+    return facts
 
 
-def _without_the_model(trainer):
-    """What preparing rows reads of a trainer. The user may keep the dataset, and that must not keep the model."""
+def _as_it_is_now(trainer):
+    """Its settings only: rows that the user keeps must not keep the model on the GPU."""
     own = object.__new__(type(trainer))
-    for name in ("args", "data_collator", "label_names", "max_seq_length", "max_seq"):
-        if name in vars(trainer):
-            own.__dict__[name] = copy.copy(vars(trainer)[name])
-    if getattr(vars(own).get("data_collator"), "model", None) is not None:
-        own.data_collator.model = None
-    for name in ("model", "_unsloth_model_ref"):
-        if name in vars(trainer):
-            own.__dict__[name] = _outline(vars(trainer)[name])
+    for name, value in vars(trainer).items():
+        if name in _SETTINGS or isinstance(value, (bool, int, float, str)):
+            own.__dict__[name] = value
+    if "args" in own.__dict__:
+        own.args = copy.copy(own.args)
+    model = getattr(trainer, "model", None)
+    own._unsloth_model_ref = own.model = _facts_of(
+        getattr(trainer, "_unsloth_model_ref", None) if model is None else model
+    )
+    if isinstance(getattr(own.__dict__.get("data_collator"), "model", None), torch.nn.Module):
+        own.data_collator = copy.copy(own.data_collator)
+        own.data_collator.model = own.model
     return own
+
+
+def _copy_of(own):
+    again = copy.copy(own)
+    if "args" in again.__dict__:
+        again.args = copy.copy(again.args)
+    return again
 
 
 class _OnlyNow(Dataset):
@@ -255,7 +286,7 @@ class _Preparation:
 
     def __init__(self, prepare, trainer, dataset, tokenizer, args):
         self.prepare = prepare
-        self.trainer = _without_the_model(trainer)
+        self.trainer = _as_it_is_now(trainer)
         self.args = copy.copy(args)
         self.source = copy.copy(dataset)
         self.tokenizer = _own_tokenizer(tokenizer)
@@ -283,7 +314,7 @@ class _Preparation:
         for name, value in changes.items():
             setattr(args, name, value)
         return self.prepare(
-            copy.copy(self.trainer), dataset, self.tokenizer, args, False, None, "train"
+            _copy_of(self.trainer), dataset, self.tokenizer, args, False, None, "train"
         )
 
     def some(self, indices):
@@ -324,41 +355,60 @@ class _Preparation:
         tokenizer = getattr(self.tokenizer, "tokenizer", self.tokenizer)
         if not limit:
             return None
+        import unsloth_zoo.dataset_utils as zoo
+
+        threads = getattr(zoo, "_tokenizer_threads", contextlib.nullcontext)
         limit -= _TOKENS_TO_SPARE + tokenizer.num_special_tokens_to_add()
         field = getattr(self.args, "dataset_text_field", None) or "text"
         normalizer = tokenizer._tokenizer.normalizer
-        known = repr(normalizer) in _NORMALIZERS
+        known = normalizer is None or repr(normalizer) in _NORMALIZERS
+
+        def most_tokens(text):
+            """No text has more tokens than bytes, once it is normalized."""
+            if normalizer is not None and not (known and text.isascii()):
+                text = normalizer.normalize_str(text).replace("\u2581", " ")
+            return len(text.encode())
+
+        def token_ids(texts):
+            return tokenizer(texts, add_special_tokens = False)["input_ids"] if texts else []
+
         doubtful, answered, row = [], {}, 0
-        for batch in self.source.select_columns([field]).iter(1000):
-            parts = [self._around_the_answer(t, limit, normalizer, known) for t in batch[field]]
-            new = [part for part in dict.fromkeys(parts) if part and part not in answered]
-            if new:
-                with _quiet():
-                    ids = tokenizer(new, add_special_tokens = False)["input_ids"]
-                    labels = self.masker({"input_ids": [of_part[:limit] for of_part in ids]})[
-                        "labels"
-                    ]
-                answered.update(zip(new, (set(of_part) > {-100} for of_part in labels)))
-            doubtful += [i for i, part in enumerate(parts, row) if not (part and answered[part])]
-            row += len(parts)
+        for batch in self.source.select_columns([field]).iter(10_000):
+            parts, begins, rooms = {}, {}, {}
+            for i, text in enumerate(batch[field], row):
+                start = text.find(self.answer)
+                if start < 0:
+                    doubtful.append(i)
+                    continue
+                head = text[: start + len(self.answer)]
+                parts[i] = self._around_the_answer(text, start)
+                over = most_tokens(head) - limit
+                if over > 0:
+                    # Fewer tokens than bytes in the first part mostly show that all of it fits.
+                    cut = head.find(" ", over * 3 // 2)
+                    cut = len(head) if cut < 0 else cut
+                    begins[i], rooms[i] = head[:cut], limit - most_tokens(head[cut:])
+            row += len(batch[field])
+            new = [part for part in dict.fromkeys(parts.values()) if part not in answered]
+            with _quiet(), threads(None):
+                sizes = dict(zip(begins, map(len, token_ids(list(begins.values())))))
+                labels = self.masker({"input_ids": token_ids(new)})["labels"] if new else []
+            answered.update(zip(new, (set(of_part) > {-100} for of_part in labels)))
+            doubtful += [
+                i
+                for i, part in parts.items()
+                if not answered[part] or sizes.get(i, 0) > rooms.get(i, 0)
+            ]
             if len(doubtful) * _LARGEST_SHARE > self.source.num_rows:
                 return None
-        return np.array(doubtful, np.int64)
+        return np.array(sorted(doubtful), np.int64)
 
-    def _around_the_answer(self, text, limit, normalizer, known):
-        """As much of the text as shows whether masking finds its first answer, or None if it has none."""
-        start = text.find(self.answer)
-        if start < 0:
-            return None
+    def _around_the_answer(self, text, start):
+        """As much of the text as shows whether masking finds an answer there."""
         end = start + len(self.answer)
         after = text[end : end + _LETTERS_AROUND]
-        head = text[:end]
-        # No text has more tokens than bytes, once it is normalized.
-        if normalizer is not None and not (known and head.isascii()):
-            head = normalizer.normalize_str(head).replace("\u2581", " ")
-        first = max(start - _LETTERS_AROUND, 0)
-        before = text[first:start]
-        if len(head.encode()) > limit or before.isspace():
+        before = text[max(start - _LETTERS_AROUND, 0) : start]
+        if before.isspace():
             return text[:end] + after
         # The word before and the first letter after are enough, and many rows have the same.
         word = before.rstrip()
@@ -794,14 +844,14 @@ def mask_rows_on_request(mask, trainer, arguments):
     tokenizer = trainer.processing_class if tokenizer is None else tokenizer
 
     def mask_all(rows):
-        once = copy.copy(own)
+        once = _copy_of(own)
         once.train_dataset = rows
         mask(once, **later)
         return once.train_dataset
 
     try:
         later = {**arguments, "tokenizer": _own_tokenizer(tokenizer)}
-        own = _without_the_model(trainer)
+        own = _as_it_is_now(trainer)
         with _quiet():
             masker = mask(own, **{**later, "return_function": True})
             parts = _parts(later)
