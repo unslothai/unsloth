@@ -157,11 +157,9 @@ def test_clips_are_held_out_when_there_is_no_separate_evaluation_split(
     train, evaluation = load(eval_steps = 0.1)
     assert (len(train), len(evaluation)) == ((39, 3) if kind == "whisper" else (24, 16))
     assert not set(train) & set(evaluation)
-    # One pass over the clips: a second one would load the codec again.
     assert seen == ([] if kind == "whisper" else [42])
     assert not audio_trainer.training_progress.warnings
 
-    # A run from before the hold-out resumes on the clips it started with.
     train, evaluation = load(eval_steps = 0.1, audio_holdout = False)
     if kind == "whisper" and eval_split:
         assert (len(train), len(evaluation)) == (39, 3)
