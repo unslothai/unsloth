@@ -280,12 +280,12 @@ def _scan_folder_roots() -> list[Path]:
         folders = list_scan_folders()
     except Exception:  # noqa: BLE001 -- discovery never fails on the scan-folder table
         folders = []
+    entries = [(cache.hub_cache, False), (cache.cache_home, False)]
+    entries.extend(
+        (folder.get("path") or "", bool(folder.get("recursive"))) for folder in folders
+    )
     roots: list[Path] = []
-    for path in (
-        cache.hub_cache,
-        cache.cache_home,
-        *(folder.get("path") or "" for folder in folders),
-    ):
+    for path, recursive in entries:
         root = Path(path)
         if not _is_dir(root):
             continue
@@ -298,8 +298,21 @@ def _scan_folder_roots() -> list[Path]:
         )
         roots.append(root)
         roots.extend(subdirs[:_MAX_SCAN_FOLDER_SUBDIRS])
+        if recursive:
+            # Same bounded walk the model scan uses for recursive folders, so
+            # a LoRA nested below a sub-folder is picked up like a model is.
+            from hub.services.models.local_inventory import nested_scan_roots
+
+            roots.extend(nested_scan_roots(root, include_loadable = True))
         roots.extend(comfy_lora_scan_roots(root))
-    return roots
+    seen: set[str] = set()
+    unique: list[Path] = []
+    for root in roots:
+        key = os.path.normcase(str(root))
+        if key not in seen:
+            seen.add(key)
+            unique.append(root)
+    return unique
 
 
 def _account_allows():
