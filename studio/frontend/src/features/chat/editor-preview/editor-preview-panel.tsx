@@ -231,16 +231,21 @@ export function EditorPreviewPanel({ onClose, threadId, shown = true }: { onClos
         else output?.drawImage(bitmap, 0, 0);
         // A held frame counted when it came: drawing it must not turn a paused preview live.
         if (!noted) noteFrame();
-        drawn = performance.now();
       }
       bitmap.close();
       if (bitmaps.length) animation = window.requestAnimationFrame(present);
     }
-    async function paint() {
+    async function paint(last = false) {
       if (drawing) return;
       drawing = true;
       try {
         while (latest && !controller.signal.aborted) {
+          // A hidden tab draws one frame a second, and the newest one as soon as it is shown.
+          if (!last && hidden.current && drawn && performance.now() - drawn < 1000) {
+            noted = true;
+            noteFrame();
+            return;
+          }
           const bytes = latest;
           latest = undefined;
           const bitmap = await createImageBitmap(new Blob([bytes], {
@@ -253,6 +258,7 @@ export function EditorPreviewPanel({ onClose, threadId, shown = true }: { onClos
           }
           if (bitmaps.length === 2) bitmaps.shift()?.close();
           bitmaps.push(bitmap);
+          drawn = performance.now();
           if (!animation) animation = window.requestAnimationFrame(present);
         }
       } finally { drawing = false; }
@@ -266,10 +272,8 @@ export function EditorPreviewPanel({ onClose, threadId, shown = true }: { onClos
     }, 500);
     const onFrame = (frame: Uint8Array<ArrayBuffer>) => {
       latest = frame;
-      // A hidden tab draws one frame a second, and the newest one as soon as it is shown.
-      noted = hidden.current && drawn > 0 && performance.now() - drawn < 1000;
-      if (noted) noteFrame();
-      else void paint();
+      noted = false;
+      void paint();
     };
     drawLatest.current = () => void paint();
     const receive = async () => {
@@ -343,7 +347,7 @@ export function EditorPreviewPanel({ onClose, threadId, shown = true }: { onClos
       if (controller.signal.aborted) return;
       // Nothing newer will come: leave the last frame for when the tab is shown.
       if (hidden.current && latest) {
-        await paint();
+        await paint(true);
         present();
         if (controller.signal.aborted) return;
       }

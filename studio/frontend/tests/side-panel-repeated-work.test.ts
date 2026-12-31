@@ -142,9 +142,23 @@ test("a hidden editor preview decodes no frames, and shows the newest one when i
   }
   await frame(5);
   await show(false);
-  await frame(6);
+  let decoded = 0;
+  const decode = globalThis.createImageBitmap;
+  globalThis.createImageBitmap = (async (blob: Blob) => {
+    // Slower than the stream: the next frame is in before this one is ready.
+    if (++decoded < 20) send(6);
+    return decode(blob);
+  }) as typeof createImageBitmap;
+  performance.now = () => now.call(performance) + 10_000;
+  try {
+    await frame(6);
+    assert.equal(decoded, 1, "frames that come faster than they decode are held as well");
+  } finally {
+    performance.now = now;
+    globalThis.createImageBitmap = decode;
+  }
   await settle(end);
-  assert.deepEqual(drawn, [1, 3, 4, 5, 6], "the last frame of a session that ended while hidden");
+  assert.deepEqual(drawn, [1, 3, 4, 5, 6, 6], "the last frame of a session that ended while hidden");
   make.createElement = createElement;
   await settle(() => root.unmount());
 });
