@@ -64,7 +64,6 @@ def _injected(source: str) -> str:
 
 class _TrainerWithoutVisionIds:
     max_prompt_length = 8
-    # Every TRL trainer has one; a text model's tokenizer names no image token.
     processing_class = SimpleNamespace()
 
 
