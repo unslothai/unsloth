@@ -2255,23 +2255,25 @@ def _allocatable_host_memory_mib(keep_mib: int = 0) -> Optional[int]:
     return max(int(free), _pin_available_mib(int(free)) - int(keep_mib))
 
 
-def host_ram_short_of_mib(need_mib: int, *, total: bool = False) -> Optional[int]:
-    """The MiB this Linux computer has free (``total``: with every program closed) if ``need_mib`` do not fit, else None.
+def linux_host_room_mib(*, total: bool = False) -> Optional[tuple[int, int]]:
+    """(RAM, swap) MiB that new process memory can take now, or with every program closed (``total``).
 
-    Linux ends the whole server when RAM runs out; elsewhere the allocation fails and the load reports it.
-    Swap counts only if it holds all of it."""
+    None: unreadable, or not Linux, which alone ends the whole server when both run out; elsewhere the allocation fails
+    and the load reports it."""
     if not sys.platform.startswith("linux"):
         return None
-    have = _host_ram_capacity_mib() if total else _allocatable_host_memory_mib()
-    if have is None or have >= need_mib:
-        return None
-    import psutil
-    from utils.host_memory import cgroup_swap_allowance_bytes
+    try:
+        import psutil
+        from utils.host_memory import cgroup_swap_allowance_bytes
 
-    swap = psutil.swap_memory()
-    if cgroup_swap_allowance_bytes(swap.total if total else swap.free) >> 20 >= need_mib:
+        ram = _host_ram_capacity_mib() if total else _allocatable_host_memory_mib()
+        swap = psutil.swap_memory()
+        room = cgroup_swap_allowance_bytes(
+            swap.total if total else swap.free, ram_budget = int(ram) << 20
+        )
+        return int(ram), room >> 20
+    except Exception:  # noqa: BLE001 - no answer never refuses a load
         return None
-    return int(have)
 
 
 def _host_memory_after_writing_mib(written_mib: int) -> Optional[int]:

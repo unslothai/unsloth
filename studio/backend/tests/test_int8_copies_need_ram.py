@@ -67,12 +67,11 @@ def _ask(
 
 
 @pytest.mark.parametrize("quant", ["int8", "auto", None])
-@pytest.mark.parametrize("swap", [0, 2_048, 8_192])
-def test_a_pc_with_too_little_ram_hears_it_before_the_download(pc, monkeypatch, quant, swap):
-    pc(9_800, swap)
+def test_a_pc_with_too_little_ram_hears_it_before_the_download(pc, monkeypatch, quant):
+    pc(8_000, swap = 1_800)
     said = _ask(monkeypatch, transformer_quant = quant)
     assert said == (
-        "Qwen-Image in INT8 needs 10.3 GB of free system memory with this graphics card, and this computer has 9.6 GB. "
+        "Qwen-Image in INT8 needs 10.3 GB of free system memory with this graphics card, and this computer has 9.6 GB with swap. "
         "A GGUF build of the model needs less."
     )
 
@@ -80,7 +79,7 @@ def test_a_pc_with_too_little_ram_hears_it_before_the_download(pc, monkeypatch, 
 def test_where_it_runs_nothing_is_said(pc, monkeypatch):
     pc(15_900)
     assert _ask(monkeypatch) is None
-    pc(9_800, swap = 20_480)  # opened the file before too: slow, not ended
+    pc(8_000, swap = 8_192)  # slow, not ended
     assert _ask(monkeypatch) is None
     pc(9_800, platform = "win32")
     assert _ask(monkeypatch) is None
@@ -97,20 +96,17 @@ def test_the_switch_that_leaves_the_layers_in_the_file_is_not_refused(pc, monkey
     assert _ask(monkeypatch) is None
 
 
-def test_the_load_asks_for_what_is_free_now(pc):
-    need = tq.runtime_quant_ram_mib("qwen-image")
-    pc(23_900, available = 9_000)
-    assert dm.host_ram_short_of_mib(need) == 9_000 and dm.host_ram_short_of_mib(need, total = True) is None
-    pc(23_900, available = need)
-    assert dm.host_ram_short_of_mib(need) is None
-    pc(23_900, available = 9_000, platform = "win32")
-    assert dm.host_ram_short_of_mib(need) is None
-
-
-def test_a_container_without_swap_does_not_count_the_swap_of_its_machine(pc, monkeypatch):
-    pc(15_900, swap = 40_000)
+def test_the_room_is_free_ram_and_free_swap(pc, monkeypatch):
+    pc(23_900, swap = 2_000, available = 9_000)
+    assert dm.linux_host_room_mib() == (9_000, 2_000)
+    assert dm.linux_host_room_mib(total = True) == (23_900, 2_000)
+    # A container without swap does not get the swap of its machine.
     monkeypatch.setattr(host_memory, "cgroup_swap_allowance_bytes", lambda free, *a, **k: 0)
-    assert dm.host_ram_short_of_mib(17_000, total = True) == 15_900
+    assert dm.linux_host_room_mib() == (9_000, 0)
+    monkeypatch.setattr(dm, "_allocatable_host_memory_mib", lambda: None)
+    assert dm.linux_host_room_mib() is None
+    pc(23_900, platform = "win32")
+    assert dm.linux_host_room_mib() is None
 
 
 def test_the_number_is_what_the_real_model_needs():

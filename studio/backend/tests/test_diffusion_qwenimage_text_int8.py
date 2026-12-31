@@ -321,12 +321,15 @@ def test_local_prequant_cache_key_follows_the_switch(monkeypatch):
     assert resident != on and resident == off and resident_tokens == off_tokens
 
 
-def _ram_check(model, monkeypatch, free_mib):
+def _ram_check(
+    model,
+    monkeypatch,
+    ram,
+    swap = 0,
+):
     import core.inference.diffusion_memory as dm
 
-    monkeypatch.setattr(
-        dm, "host_ram_short_of_mib", lambda need: free_mib if need > free_mib else None
-    )
+    monkeypatch.setattr(dm, "linux_host_room_mib", lambda: None if ram is None else (ram, swap))
     baked = list(exclude_tokens_for_scheme(TQ_INT8, "qwen-image", baked = True))
     return tq.modulation_stays_in_file(model, TQ_INT8, "qwen-image", baked)
 
@@ -335,20 +338,25 @@ def test_short_ram_keeps_the_modulation_in_the_file_and_then_ends_the_load(monke
     torch = pytest.importorskip("torch")
     pytest.importorskip("torchao")
     monkeypatch.setattr(tq, "_RUNTIME_QUANT_RESERVE_MIB", 100)
+    monkeypatch.setattr(tq, "_RUNTIME_QUANT_LAST_MIB", 10)
     model = _tiny_qwen_like(torch)
     was = {n: module.weight for n, module in model.named_modules() if hasattr(module, "weight")}
     baked = list(exclude_tokens_for_scheme(TQ_INT8, "qwen-image", baked = True))
     text, modulation = tq._runtime_quant_copies_mib(model, TQ_INT8, "qwen-image", baked)
     assert text >= 3 and modulation >= 3
-    assert _ram_check(model, monkeypatch, 100 + text + modulation) is False
-    assert _ram_check(model, monkeypatch, 100 + text + modulation - 1) is True
+    both = text + modulation
+    assert _ram_check(model, monkeypatch, None) is False
+    assert _ram_check(model, monkeypatch, 100 + both) is False
+    assert _ram_check(model, monkeypatch, 100 + both - 1) is True
     assert _ram_check(model, monkeypatch, 100 + text) is True
+    assert _ram_check(model, monkeypatch, 60, swap = 40 + text) is True
     with pytest.raises(MemoryError, match = "GB of free system memory and .* GGUF"):
-        _ram_check(model, monkeypatch, 100 + text - 1)
-    # Without the table of modulation rows these layers would be read in every step.
+        _ram_check(model, monkeypatch, 60, swap = 40 + text - 1)
+    # Without the table of modulation rows these layers would be read in every step: copied as before.
     monkeypatch.setenv("UNSLOTH_DIFFUSION_ADALN_PRECOMPUTE", "0")
+    assert _ram_check(model, monkeypatch, 5, swap = 5 + both) is False
     with pytest.raises(MemoryError):
-        _ram_check(model, monkeypatch, 100 + text)
+        _ram_check(model, monkeypatch, 5, swap = 4 + both)
     assert all(model.get_submodule(name).weight is weight for name, weight in was.items())
 
 

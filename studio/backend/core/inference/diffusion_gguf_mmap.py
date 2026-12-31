@@ -139,8 +139,8 @@ def _open_mapped(reader_cls: Any, path: Any) -> tuple[Any, Any]:
     return reader_cls(path, "r"), torch.frombuffer(view, dtype = torch.uint8)
 
 
-# What the rest of a load takes beside the converted weights.
-_CAST_RESERVE_MIB = 4096
+# Below this the kernel ends the server: with it, a load that got through before is never refused.
+_CAST_RESERVE_MIB = 1024
 
 
 def _cast_mib(path: Any, dtype: Any) -> int:
@@ -161,24 +161,24 @@ def _cast_mib(path: Any, dtype: Any) -> int:
 
 def refuse_cast_without_ram(path: Any, dtype: Any) -> None:
     """The weights of an F16 file leave the file for RAM; Linux ends the whole server when they do not fit."""
-    from .diffusion_memory import host_ram_short_of_mib
+    from .diffusion_memory import linux_host_room_mib
 
     try:
         size = (os.path.getsize(path) >> 20) + _CAST_RESERVE_MIB
-        if not gguf_mmap_enabled() or host_ram_short_of_mib(size) is None:
+        room = linux_host_room_mib() if gguf_mmap_enabled() else None
+        if room is None or sum(room) >= size:
             return
         need = _cast_mib(path, dtype) + _CAST_RESERVE_MIB
-        free = host_ram_short_of_mib(need)
         better = "The BF16 file of the same model" if "bfloat16" in str(dtype) else "A Q8_0 file"
     except Exception:  # noqa: BLE001 - uncounted: the load goes on and reports what is wrong
         return
-    if free is None:
+    if sum(room) >= need:
         return
     from .diffusion_batched import HostMemoryLoadError
 
     raise HostMemoryLoadError(
         f"{os.path.basename(str(path))} needs {need / 1024:.1f} GB of free system memory, because its weights are "
-        f"converted while it loads, and {free / 1024:.1f} GB are free. {better} is not converted and needs less."
+        f"converted while it loads, and {sum(room) / 1024:.1f} GB are free with swap. {better} is not converted and needs less."
     )
 
 

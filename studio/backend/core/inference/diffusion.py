@@ -8389,16 +8389,16 @@ class DiffusionBackend:
     @staticmethod
     def _int8_ram_refusal(fam: Any) -> Optional[str]:
         """Why this computer cannot hold the 8-bit copies of a streamed INT8 denoiser, even with every program closed."""
-        from .diffusion_memory import host_ram_short_of_mib
+        from .diffusion_memory import linux_host_room_mib
         from .diffusion_transformer_quant import runtime_quant_ram_mib
 
         need = runtime_quant_ram_mib(getattr(fam, "name", None))
-        have = host_ram_short_of_mib(need, total = True) if need else None
-        if have is None:
+        room = linux_host_room_mib(total = True) if need else None
+        if room is None or sum(room) >= need:
             return None
         return (
-            f"{fam.label or fam.name} in INT8 needs {need / 1024:.1f} GB of free system memory with this graphics card, and this "
-            f"computer has {have / 1024:.1f} GB. A GGUF build of the model needs less."
+            f"{fam.label or fam.name} in INT8 needs {need / 1024:.1f} GB of free system memory with this graphics card, "
+            f"and this computer has {sum(room) / 1024:.1f} GB with swap. A GGUF build of the model needs less."
         )
 
     def _pipeline_int8_ram_refusal(self, fam: Any, kwargs: dict) -> Optional[str]:

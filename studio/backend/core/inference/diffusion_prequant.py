@@ -2676,6 +2676,7 @@ def load_prequantized_transformer(
                 metadata.get("family") or family,
                 metadata.get("exclude_name_tokens"),
                 min_features = int(metadata.get("min_features") or min_features or 512),
+                logger = logger,
             )
         except MemoryError:
             raise

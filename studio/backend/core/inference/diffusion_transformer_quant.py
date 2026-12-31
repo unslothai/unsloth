@@ -3098,12 +3098,14 @@ def _runtime_leftovers(
     ]
 
 
-# What the rest of a load and a first picture take beside the weights.
+# What the rest of a load and a first picture take beside the copies.
 _RUNTIME_QUANT_RESERVE_MIB = 4096
+# Below this the kernel ends the server: with it, a load that got through before is never refused.
+_RUNTIME_QUANT_LAST_MIB = 1024
 
 
 def runtime_quant_ram_mib(family: Optional[str]) -> int:
-    """Free RAM a load of the family's hosted INT8 file needs when the card does not hold the denoiser, 0 if unknown."""
+    """Free memory a load of the family's hosted INT8 file needs when the card does not hold the denoiser, 0 if unknown."""
     if not int8_text_stream_enabled():
         return 0
     copies = _profile_table("int8_ram_copies_mib").get(str(family or "").strip().lower(), 0)
@@ -3147,28 +3149,37 @@ def modulation_stays_in_file(
     baked_excludes: Any,
     *,
     min_features: int = DEFAULT_MIN_LINEAR_FEATURES,
+    logger: Any = None,
 ) -> bool:
-    """Whether the free RAM holds the 8-bit copies of the other layers only. MemoryError when it holds not even those.
+    """Whether the free RAM is too small for the 8-bit copies of all layers, so that the modulation is left out.
 
-    Until they are converted, all of them are clean pages of the file, which cost nothing."""
+    Until they are converted, the layers are clean pages of the file, which cost nothing. MemoryError when RAM and swap
+    together do not hold the copies."""
     from .diffusion_adaln_precompute import MODE_OFF, mode
-    from .diffusion_memory import host_ram_short_of_mib
+    from .diffusion_memory import linux_host_room_mib
 
     copies, modulation = _runtime_quant_copies_mib(
         transformer, scheme, family, baked_excludes, min_features
     )
-    need = copies + modulation
-    if not need or host_ram_short_of_mib(need + _RUNTIME_QUANT_RESERVE_MIB) is None:
+    room = linux_host_room_mib() if copies or modulation else None
+    if room is None or room[0] >= copies + modulation + _RUNTIME_QUANT_RESERVE_MIB:
         return False
-    if modulation and mode() != MODE_OFF:
-        need = copies
-    free = host_ram_short_of_mib(need + _RUNTIME_QUANT_RESERVE_MIB)
-    if free is None:
-        return True
-    raise MemoryError(
-        f"it needs {(need + _RUNTIME_QUANT_RESERVE_MIB) / 1024:.1f} GB of free system memory and {free / 1024:.1f} GB "
-        "are free; a GGUF build of the model needs less"
+    in_file = bool(modulation) and mode() != MODE_OFF
+    need = copies + (
+        _RUNTIME_QUANT_RESERVE_MIB if in_file else modulation + _RUNTIME_QUANT_LAST_MIB
     )
+    if sum(room) < need:
+        raise MemoryError(
+            f"it needs {need / 1024:.1f} GB of free system memory and {sum(room) / 1024:.1f} GB are free with swap; a "
+            "GGUF build of the model needs less"
+        )
+    if logger is not None and room[0] < need:
+        logger.info(
+            "diffusion.transformer_quant: %d MiB of RAM are free, the 8-bit copies need %d: the swap is used, slowly",
+            room[0],
+            need,
+        )
+    return in_file
 
 
 def quantize_runtime_leftovers(
