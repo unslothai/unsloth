@@ -31,7 +31,6 @@ from storage import sqlite_gate, usage_cap_db
 logger = get_logger(__name__)
 
 FORMAT = "unsloth-backup"
-# 2 added chat files, 3 the pronunciation dictionary.
 FORMAT_VERSION = 3
 MANIFEST = "manifest.json"
 WORK_FOLDER = ".backup-work"
@@ -303,6 +302,11 @@ def create(
     partial = folder / f".{name}.{install_id[:12]}.partial"
     work = root / WORK_FOLDER / uuid.uuid4().hex
     entries: list[dict] = []
+    dictionaries = {
+        contents.account_prefix(account) + contents.PRONUNCIATIONS
+        for account in (None, *account_ids)
+    }
+    version = 1
     missing: set[str] = set()
     transfer = _Transfer(total + extra, progress, cancelled)
 
@@ -333,6 +337,8 @@ def create(
                     with handle_in, archive.open(_zip_info(source), "w", force_zip64 = True) as out:
                         size, digest = transfer.copy(handle_in, out)
                     missing.discard(source.name)
+                    if source.name in dictionaries:
+                        version = 3
                     entries.append(
                         {
                             "path": source.name,
@@ -385,13 +391,11 @@ def create(
                     output.truncate(end)
                     archive.start_dir = end
                     del archive.filelist[count:], entries[count:]
-                words = any(
-                    contents.split_account(entry["path"])[1] == contents.PRONUNCIATIONS
-                    for entry in entries
-                )
+                if len(entries) > count:
+                    version = max(version, 2)
                 manifest = {
                     "format": FORMAT,
-                    "format_version": FORMAT_VERSION if words else 2 if len(entries) > count else 1,
+                    "format_version": version,
                     "app_version": app_version,
                     "created_at": datetime.now(timezone.utc).isoformat(timespec = "seconds"),
                     "automatic": automatic,

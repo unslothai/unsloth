@@ -165,6 +165,12 @@ def _in_use(entry: dict) -> Optional[Path]:
     return Path(source) if standing_in else None
 
 
+def saved_location(value: object, default: Path) -> Optional[Path]:
+    """Resolve a saved setting without opening the database during restore."""
+    entry = _entry(value)
+    return default if entry is None else _in_use(entry)
+
+
 def location_dir(key: str, default: Path) -> Path:
     """Create only the default: remaking a gone chosen folder puts files under its mount."""
     from utils.paths.storage_roots import ensure_dir

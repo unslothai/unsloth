@@ -1607,15 +1607,22 @@ def test_only_a_backup_with_chat_files_needs_the_new_version(root, monkeypatch):
         archive.inspect(made)
 
 
-def test_only_a_backup_with_pronunciations_asks_older_versions_to_update(root, monkeypatch):
+@pytest.fixture
+def pronunciations(monkeypatch):
     from core.inference import audio_gallery, audio_pronounce
     from utils.paths import studio_root
 
     monkeypatch.setattr(audio_gallery, "studio_root", studio_root)
+    return audio_pronounce
+
+
+def test_only_a_backup_with_pronunciations_asks_older_versions_to_update(
+    root, monkeypatch, pronunciations
+):
     _setting("saved")
     _chat_makes("chat", {"a.txt": b"a"})
     without = _back_up(root)
-    audio_pronounce.save([{"word": "SQL", "say": "sequel"}])
+    pronunciations.save([{"word": "SQL", "say": "sequel"}])
     made = _back_up(root)
     monkeypatch.setattr(archive, "FORMAT_VERSION", 2)
     assert archive.inspect(without)
@@ -1880,20 +1887,15 @@ def test_a_backup_with_damaged_client_preferences_restores_with_defaults(root, d
 @pytest.mark.parametrize("media", [False, True])
 @pytest.mark.parametrize("moved", [False, True])
 def test_pronunciations_restore_without_needing_the_gallery(
-    root, tmp_path, monkeypatch, media, moved
+    root, tmp_path, monkeypatch, media, moved, pronunciations
 ):
-    from core.inference import audio_gallery, audio_pronounce
-    from utils.paths import studio_root
-
-    monkeypatch.setattr(audio_gallery, "studio_root", studio_root)
-
     _setting("before")
     if moved:
         external = tmp_path / "external"
         external.mkdir()
         relocations.set_chosen("audio", external)
-    words = audio_pronounce.save([{"word": "SQL", "say": "sequel"}])
-    clip = _write(audio_pronounce._path().parent / "sample.wav", b"sample")
+    words = pronunciations.save([{"word": "SQL", "say": "sequel"}])
+    clip = _write(pronunciations._path().parent / "sample.wav", b"sample")
     backup = _back_up(root, media = media)
     with zipfile.ZipFile(backup) as z:
         assert sum(name.endswith("pronunciations.json") for name in z.namelist()) == 1
@@ -1907,7 +1909,8 @@ def test_pronunciations_restore_without_needing_the_gallery(
         relocations.set_chosen("audio", location)
     restore.stage(backup)
     assert _restart()["ok"]
-    assert audio_pronounce.load() == words
+    assert pronunciations.load() == words
+    assert pronunciations.spoken("Learn SQL") == "Learn sequel"
     assert clip.read_bytes() == b"sample"
     if not media:
         assert existing.read_bytes() == b"existing"
@@ -1915,67 +1918,62 @@ def test_pronunciations_restore_without_needing_the_gallery(
         assert relocations.chosen("audio") == (location if moved else None)
 
 
-def test_old_default_backup_keeps_current_pronunciations(root, monkeypatch):
-    from core.inference import audio_gallery, audio_pronounce
-    from utils.paths import studio_root
-
-    monkeypatch.setattr(audio_gallery, "studio_root", studio_root)
-
+@pytest.mark.parametrize("media", [False, True])
+def test_old_backup_keeps_current_pronunciations(root, tmp_path, media, pronunciations):
+    alice = _account("alice")
+    run_as(alice, _setting, "alice")
     _setting("before")
-    old = _back_up(root)
-    words = audio_pronounce.save([{"word": "SQL", "say": "sequel"}])
+    old = _back_up(root, media = media)
+    drive = tmp_path / "external"
+    drive.mkdir()
+    relocations.set_chosen("audio", drive)
+    words = pronunciations.save([{"word": "SQL", "say": "sequel"}])
+    other = run_as(alice, pronunciations.save, [{"word": "API", "say": "ay pee eye"}])
     restore.stage(old)
     assert _restart()["ok"]
-    assert audio_pronounce.load() == words
+    assert pronunciations.load() == words
+    assert run_as(alice, pronunciations.load) == other
 
 
-def test_pronunciation_settings_survive_repeated_and_legacy_restores(root, monkeypatch):
-    from core.inference import audio_gallery, audio_pronounce
-    from utils.paths import studio_root
-
-    monkeypatch.setattr(audio_gallery, "studio_root", studio_root)
+def test_pronunciation_settings_survive_repeated_and_legacy_restores(root, pronunciations):
     _setting("before")
     old_default = _back_up(root)
-    original = audio_pronounce.save([{"word": "SQL", "say": "sequel"}])
+    original = pronunciations.save([{"word": "SQL", "say": "sequel"}])
     old_media = _back_up(root, media = True)
     restore.stage(_back_up(root))
     assert _restart()["ok"]
-    updated = audio_pronounce.save([{"word": "API", "say": "ay pee eye"}])
+    updated = pronunciations.save([{"word": "API", "say": "ay pee eye"}])
     restore.stage(old_default)
     assert _restart()["ok"]
-    assert audio_pronounce.load() == updated
+    assert pronunciations.load() == updated
     for media in (False, True):
         new = _back_up(root, media = media)
         with zipfile.ZipFile(new) as z:
             assert sum(name.endswith("pronunciations.json") for name in z.namelist()) == 1
         restore.stage(new)
         assert _restart()["ok"]
-        assert audio_pronounce.load() == updated
+        assert pronunciations.load() == updated
     restore.stage(old_media)
     assert _restart()["ok"]
-    assert audio_pronounce.load() == original
+    assert pronunciations.load() == original
 
 
 @pytest.mark.parametrize("arrived", [False, True])
 def test_the_pronunciations_in_use_are_saved_during_an_unfinished_move(
-    root, tmp_path, monkeypatch, arrived
+    root, tmp_path, monkeypatch, arrived, pronunciations
 ):
-    from core.inference import audio_gallery, audio_pronounce
-    from utils.paths import studio_root
-
-    monkeypatch.setattr(audio_gallery, "studio_root", studio_root)
     _setting("before")
-    words = audio_pronounce.save([{"word": "SQL", "say": "sequel"}])
+    words = pronunciations.save([{"word": "SQL", "say": "sequel"}])
     target = tmp_path / "drive"
     if arrived:
         target.mkdir()
     relocations.set_chosen("audio", target, moving_from = root / "audio")
     if arrived:
-        words = audio_pronounce.save([{"word": "API", "say": "ay pee eye"}])
-    assert audio_pronounce.load() == words
+        words = pronunciations.save([{"word": "API", "say": "ay pee eye"}])
+    assert pronunciations.load() == words
     backup = _back_up(root)
     _use_home(tmp_path / "destination", monkeypatch)
     _setting("after")
     restore.stage(backup)
     assert _restart()["ok"]
-    assert audio_pronounce.load() == words
+    assert pronunciations.load() == words
