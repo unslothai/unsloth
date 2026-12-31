@@ -2762,7 +2762,7 @@ def fix_transformers_tokenizer_config_host_paths():
 
 
 _QWEN35_SPLIT_PATCH_FLAG = "_unsloth_qwen35_split"
-# Qwen3.5, 3.6 and 3.8 share this vocabulary, Qwen2 and Qwen3 have 151643 entries.
+# Qwen3.5/3.6/3.8 share this vocab size; Qwen2 and Qwen3 have 151643.
 _QWEN35_VOCAB_SIZE = 248044
 _QWEN2_SPLIT = (
     r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}"
@@ -2775,8 +2775,6 @@ _QWEN35_SPLIT = (
 
 
 def _use_qwen35_split(backend):
-    """Give a Qwen3.5+ `tokenizers.Tokenizer` its own split if it has Qwen2's, which cuts off combining marks
-    (Thai, Hindi). True if it was changed."""
     try:
         if backend.pre_tokenizer is None:
             return False
@@ -2803,7 +2801,7 @@ def _use_qwen35_split(backend):
 
 
 def fix_transformers_qwen35_split():
-    """Some Qwen3.5+ repos ship Qwen2's split in tokenizer.json, as transformers 5.6 to 5.17 saved it (#21115)."""
+    """Fix Qwen3.5+ repos whose tokenizer.json has Qwen2's split, as saved by transformers 5.6-5.17 (#21115)."""
     try:
         from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 

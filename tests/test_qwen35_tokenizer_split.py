@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Qwen3.5+ repos that ship Qwen2's split in tokenizer.json load with Qwen3.5's (#21115)."""
-
 import ast
 import json
 from pathlib import Path
@@ -51,7 +49,6 @@ def _tokenizer(split):
 
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
-    """A repo with Qwen2's split, and the ids that Qwen3.5's gives for the same vocabulary."""
     wanted = _tokenizer(fixes._QWEN35_SPLIT)
     state = json.loads(wanted.to_str())
     state["pre_tokenizer"]["pretokenizers"][0]["pattern"]["Regex"] = fixes._QWEN2_SPLIT
@@ -78,7 +75,6 @@ def test_every_way_to_load_uses_the_right_split(repo, tmp_path):
     path, wanted = repo
     loaded = AutoTokenizer.from_pretrained(path)
     assert _ids(loaded) == wanted
-    # The repair against tokenizer.json must not bring the file's split back.
     assert _ids(tu._repair_tokenizer_backend_from_json(loaded)) == wanted
     assert _ids(tu.load_correct_tokenizer(path)) == wanted
 
@@ -131,7 +127,7 @@ def test_installing_twice_wraps_once(repo):
 
 
 def test_the_gguf_loader_uses_the_same_splits():
-    # Read from the source: the module imports only on transformers >= 5.18.
+    # Parse the source; importing the module needs transformers >= 5.18.
     source = Path(fixes.__file__).with_name("models") / "gguf_packed_archs.py"
     splits = {}
     for node in ast.parse(source.read_text(encoding = "utf-8")).body:
