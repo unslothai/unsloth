@@ -32,6 +32,31 @@ def _moe(layers = 2):
     return transformers.Qwen3MoeForCausalLM(config)
 
 
+def _gemma3():
+    text = dict(
+        vocab_size = 64,
+        hidden_size = 32,
+        intermediate_size = 32,
+        num_hidden_layers = 2,
+        num_attention_heads = 2,
+        num_key_value_heads = 2,
+        head_dim = 16,
+        pad_token_id = 0,
+    )
+    vision = dict(
+        hidden_size = 16,
+        intermediate_size = 16,
+        num_hidden_layers = 1,
+        num_attention_heads = 2,
+        image_size = 28,
+        patch_size = 14,
+    )
+    config = transformers.Gemma3Config(
+        text_config = text, vision_config = vision, mm_tokens_per_image = 4, image_token_index = 5
+    )
+    return transformers.Gemma3ForConditionalGeneration(config)
+
+
 def _save(
     model,
     path,
@@ -255,27 +280,15 @@ def test_a_new_task_head_neither_stops_nor_warns(tmp_path, capsys):
 
 
 @pytest.mark.skipif(not FIVE, reason = "the transformers 4 check reads its own message")
-def test_a_vision_part_left_out_as_a_whole_loads(tmp_path, capsys):
-    vision = dict(hidden_size = 32, intermediate_size = 32, num_hidden_layers = 1, num_attention_heads = 2)
-    text = dict(
-        vocab_size = 64,
-        num_hidden_layers = 1,
-        num_key_value_heads = 2,
-        head_dim = 16,
-        **{k: v for k, v in vision.items() if k != "num_hidden_layers"},
-    )
-    config = transformers.Gemma3Config(
-        text_config = text,
-        vision_config = dict(vision, image_size = 28, patch_size = 14),
-        mm_tokens_per_image = 4,
-    )
-    model = transformers.Gemma3ForConditionalGeneration(config)
-    path = _save(model, tmp_path / "text", "vision_tower")
+def test_a_vision_part_left_out_as_a_whole_loads_with_a_note_on_images(tmp_path, capsys):
+    path = _save(_gemma3(), tmp_path / "text", "vision_tower")
     state = load_file(os.path.join(path, "model.safetensors"))
     state = {k: v for k, v in state.items() if "multi_modal" not in k}
     save_file(state, os.path.join(path, "model.safetensors"), metadata = {"format": "pt"})
     _load(path, transformers.Gemma3ForConditionalGeneration)
-    assert "Unsloth: Warning:" not in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert out.count("Unsloth: Warning:") == 1
+    assert "has no vision weights" in out and "Text works" in out
 
 
 def test_the_message_names_a_repo_that_works(monkeypatch):
@@ -302,3 +315,95 @@ def test_a_broken_gpt_oss_export_is_to_be_made_again():
     assert "export the trained model again" in mw._message(gpt_oss, "out", lost, True, True)
     assert "again" not in mw._message(gpt_oss, "out", ["model.norm.weight"], True, True)
     assert "again" not in mw._message(object(), "out", lost, True, True)
+
+
+@pytest.mark.skipif(not FIVE, reason = "the transformers 4 check stays as it is")
+def test_a_tower_under_other_names_is_reported(tmp_path, capsys):
+    kind = transformers.Gemma3ForConditionalGeneration
+    _load(_save(_gemma3(), tmp_path / "whole"), kind)
+    assert "Unsloth:" not in capsys.readouterr().out
+
+    path = _save(_gemma3(), tmp_path / "renamed")
+    file = os.path.join(path, "model.safetensors")
+    state = {k.replace("vision_tower", "my_vision_part"): v for k, v in load_file(file).items()}
+    save_file(state, file, metadata = {"format": "pt"})
+    _load(path, kind)
+    out = capsys.readouterr().out
+    assert out.count("vision weights under names this model does not use") == 1
+    assert "my_vision_part" in out
+
+
+@pytest.mark.skipif(not FIVE, reason = "the transformers 4 check stays as it is")
+def test_a_missing_projector_does_not_deny_the_vision_weights(tmp_path, capsys):
+    path = _save(_gemma3(), tmp_path / "part", "multi_modal_projector")
+    _load(path, transformers.Gemma3ForConditionalGeneration)
+    out = capsys.readouterr().out
+    assert out.count("Unsloth: Warning:") == 1
+    assert "has no weights for `model.multi_modal_projector`" in out
+
+
+@pytest.mark.parametrize("kind", ["LoraConfig", "LoHaConfig", "OFTConfig"])
+@pytest.mark.parametrize("rename", [None, ("layers.0.", "blocks.0."), ("layers.", "blocks.")])
+def test_an_adapter_that_fits_nothing_stops(tmp_path, rename, kind):
+    peft = pytest.importorskip("peft")
+    rank = dict(r = 0, oft_block_size = 16) if kind == "OFTConfig" else dict(r = 2)
+    config = getattr(peft, kind)(target_modules = ["q_proj", "v_proj"], task_type = "CAUSAL_LM", **rank)
+    peft.get_peft_model(_moe(), config).save_pretrained(tmp_path)
+    if rename is not None:
+        file = os.path.join(tmp_path, "adapter_model.safetensors")
+        save_file({k.replace(*rename): v for k, v in load_file(file).items()}, file)
+    original = peft.PeftModel.load_adapter
+    if rename == ("layers.", "blocks."):
+        with pytest.raises(RuntimeError, match = r"None of the \d+ tensors.*no adapter.*blocks"):
+            with mw.adapter_must_fit("me/lora"):
+                peft.PeftModel.from_pretrained(_moe(), str(tmp_path), torch_device = "cpu")
+    else:  # A part that fits is not a reason to stop.
+        with mw.adapter_must_fit("me/lora"):
+            peft.PeftModel.from_pretrained(_moe(), str(tmp_path), torch_device = "cpu")
+    assert peft.PeftModel.load_adapter is original
+
+
+def test_two_loads_at_once_leave_no_adapter_check_behind(monkeypatch):
+    import threading
+    import types
+
+    peft = pytest.importorskip("peft")
+    stub = lambda self: None
+    monkeypatch.setattr(peft.PeftModel, "load_adapter", stub)
+    checked = []
+    monkeypatch.setattr(mw, "_stop_if_unused", lambda model, result, name: checked.append(name))
+    entered, first_is_done = threading.Event(), threading.Event()
+
+    def second():
+        with mw.adapter_must_fit("second"):
+            entered.set()
+            first_is_done.wait(30)
+            peft.PeftModel.load_adapter(types.SimpleNamespace())
+
+    thread = threading.Thread(target = second)
+    with mw.adapter_must_fit("first"):
+        thread.start()
+        assert entered.wait(30)
+        peft.PeftModel.load_adapter(types.SimpleNamespace())
+    peft.PeftModel.load_adapter(types.SimpleNamespace())
+    first_is_done.set()
+    thread.join(30)
+    assert checked == ["first", "second"]
+    assert peft.PeftModel.load_adapter is stub
+
+
+@pytest.mark.parametrize("load_in_4bit", [False, True])
+def test_an_mlx_checkpoint_says_what_to_load(load_in_4bit, monkeypatch):
+    import types
+
+    import huggingface_hub
+    from unsloth.models.loader_utils import check_and_disable_bitsandbytes_loading
+
+    card = types.SimpleNamespace(card_data = types.SimpleNamespace(base_model = ["me/original"]))
+    monkeypatch.setattr(huggingface_hub.HfApi, "model_info", lambda *args, **kwargs: card)
+    config = transformers.LlamaConfig()
+    config.quantization_config = {"group_size": 64, "bits": 4, "mode": "affine"}
+    with pytest.raises(ValueError, match = 'quantized for MLX.*Load "me/original" instead'):
+        check_and_disable_bitsandbytes_loading(
+            config, load_in_4bit, False, model_name = "me/mlx-4bit"
+        )

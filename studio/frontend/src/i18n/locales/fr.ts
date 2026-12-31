@@ -228,6 +228,7 @@ export const fr = {
     noResult: "Le modèle n'a renvoyé aucune image. Réessayez.",
     loadFailed: "Impossible de charger {model}. Ouvrez-le une fois sur la page Images, puis réessayez.",
     cannotEdit: "{model} ne peut que créer de nouvelles images. Choisissez un autre modèle pour modifier celle-ci.",
+    pickGone: "{model} n'est pas disponible pour le moment. Choisissez un autre modèle pour cette modification.",
     notExtended: "Impossible d’étendre l’image",
     notExtendedHint: "Le modèle a laissé les nouveaux bords vides. Rien n’a été modifié.",
     notExtendedPaid: "Le modèle a laissé les nouveaux bords vides. Le fournisseur facture quand même cette commande. Son image apparaîtra dans votre galerie dans quelques minutes, avec la mention « {mark} ».",
@@ -1145,6 +1146,10 @@ export const fr = {
     title: "Le modèle est ralenti",
     description:
       "Un autre programme utilise la mémoire de la carte graphique. Fermez-le pour retrouver toute la vitesse.",
+    ownDescription:
+      "Un autre modèle d'Unsloth, par exemple le modèle vocal, utilise la mémoire de la carte graphique. Déchargez-le ou exécutez-le sur le processeur, puis rechargez le modèle de chat.",
+    reloadDescription:
+      "La mémoire de la carte graphique est de nouveau libre, mais une partie du modèle est encore dans la mémoire vive. Rechargez le modèle pour retrouver toute la vitesse.",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -3432,19 +3437,20 @@ export const fr = {
         descriptionCpu:
           "Installation légère (GGUF). Aucun GPU compatible n'a été trouvé, l'installation complète ajoute donc l'entraînement sur le CPU.",
         action: "Passer à l'installation complète",
+        enableFast: "Activer la génération rapide",
         confirmTitle: "PyTorch doit être installé",
         confirmDescription:
-          "L’entraînement, l’export, la vidéo et la génération rapide d’images nécessitent PyTorch, qui occupe 5 Go d’espace disque.",
+          "La génération de vidéos et d’images 4 fois plus rapide, l’entraînement et l’export nécessitent PyTorch, qui occupe 5 Go d’espace disque.",
         confirmDescriptionCpu:
           "L’entraînement sur le processeur de cet ordinateur nécessite PyTorch, qui occupe 5 Go d’espace disque. Il est bien plus lent que sur une carte graphique.",
         runCommand: "Quittez Unsloth, puis exécutez ceci sur l'ordinateur où il est installé :",
         modelTitle: "Ce modèle nécessite PyTorch",
         modelDescription:
-          "PyTorch occupe 5 Go d’espace disque. La version GGUF fonctionne sans lui.",
+          "La génération de vidéos et d’images 4 fois plus rapide, l’entraînement et l’export nécessitent PyTorch, qui occupe 5 Go d’espace disque. La version GGUF fonctionne sans lui.",
         modelDescriptionNoGguf:
-          "PyTorch occupe 5 Go d’espace disque. Ce modèle n’a pas de version GGUF.",
+          "La génération de vidéos et d’images 4 fois plus rapide, l’entraînement et l’export nécessitent PyTorch, qui occupe 5 Go d’espace disque. Ce modèle n’a pas de version GGUF.",
         useGguf: "Utiliser GGUF",
-        installPyTorch: "Installer PyTorch",
+        install: "Installer",
         keywords:
           "full install upgrade type d'installation installation complète mise à niveau chat uniquement chat only gguf add training entraînement entraîner train fine-tune pytorch torch export vidéo génération d'images safetensors",
       },
@@ -3976,6 +3982,8 @@ export const fr = {
         title: "Périphériques GPU",
         memory: "Mémoire GPU",
         sharedWithSystemRam: "Partagée avec la RAM système",
+        noGgufKernels:
+          "Les modèles GGUF n'utilisent pas cette carte : le moteur llama.cpp installé n'a pas de code pour elle.",
         estimatedAvailable: "Disponibilité estimée : {value}",
         alsoSystemRam: "Peut aussi emprunter jusqu'à {value} de RAM système",
         llamaCppBuild: "Unsloth optimized llama.cpp, build {backend}",
@@ -5990,6 +5998,7 @@ export const fr = {
         "Probabilité de dropout pour les couches LoRA afin de réduire le surapprentissage.",
       visionLayers: "Couches de vision",
       languageLayers: "Couches de langage",
+      audioLayers: "Couches audio",
       attentionModules: "Modules d'attention",
       mlpModules: "Modules MLP",
       targetModules: "Modules cibles",
@@ -6171,6 +6180,10 @@ export const fr = {
         preferencePromptLength: "La longueur maximale du prompt doit être inférieure à la longueur de contexte.",
         embeddingLearningRateRange:
           "Saisissez un taux d'apprentissage des embeddings supérieur à 0 et inférieur à 1.",
+        audioLoraTargetRequired:
+          "Rien à entraîner. Activez les couches de langage ou audio, et les modules d'attention ou MLP.",
+        imageLoraTargetRequired:
+          "Rien à entraîner. Activez les couches de vision ou de langage, et les modules d'attention ou MLP.",
         cptLoraTargetRequired:
           "Sélectionnez au moins un module de projection, comme q_proj. embed_tokens et lm_head s'entraînent avec LoRA, pas seuls.",
         decisionColumnsMissing:
@@ -7456,6 +7469,7 @@ export const fr = {
     selectItem: "Sélectionner {name}",
     selection: {
       startChat: "Démarrer une discussion",
+      joinClips: "Assembler les clips",
       move: "Déplacer",
       selectAll: "Tout sélectionner",
       countOfTotal: "{count} sur {total} sélectionnés",
@@ -7467,6 +7481,7 @@ export const fr = {
       chatWithModel: "Discuter avec ce modèle",
       editImage: "Modifier l'image",
       makeVideo: "Créer une vidéo",
+      joinBefore: "Assembler avec le clip précédent",
       addToFavorites: "Ajouter aux favoris",
       regenerateTitle: "Régénérer le titre",
       removeFromFavorites: "Retirer des favoris",
@@ -9757,6 +9772,10 @@ export const fr = {
       localCounting: "Recherche des fichiers qui appartiennent à ce modèle…",
       localFiles: "Fichiers qui seront supprimés : {count} ({size})",
       localKept: "Ne fait pas partie de ce modèle, reste dans le dossier : {names}",
+      foreign: "Ce dossier contient aussi des fichiers qui ne viennent pas d’Unsloth : {names}. Ils seront également supprimés.",
+      foreignMore: "{names} et {count} de plus",
+      foreignFolder: "{name} (dossier, {count} fichiers)",
+      foreignFolderOne: "{name} (dossier, 1 fichier)",
       namesPair: "{first} et {second}",
       namesMore: "{first}, {second} et {count} autres",
       blocked: "Ce sont des ressources partagées dont {models} a encore besoin : elles ne peuvent donc pas encore être supprimées. Supprimez d'abord ces modèles.",
@@ -9765,8 +9784,11 @@ export const fr = {
       deleteAll: "Supprimer les {count}",
       folder: "Dossier : {path}",
       reclaimed: "Libère {size} d'espace disque.",
+      ownParts: "Cela comprend les fichiers de ce modèle dans {assets} ({size}).",
       retained: "{size} de ressources partagées restent sur le disque : {assets} est encore nécessaire à {models}.",
       freeable: "Il reste aussi {size} de ressources partagées ({assets}) dont plus rien n'a besoin. Supprimez-les avec Libérer de l'espace dans l'onglet Sur l'appareil.",
+      unread: "Unsloth ne peut pas lire {path} pour le moment. Un modèle qui s'y trouve a peut-être besoin de ces fichiers.",
+      ownFiles: "{names} se trouve dans l'un de vos propres dossiers. Unsloth ne le compte plus non plus si vous retirez ce dossier des dossiers de modèles.",
     },
     transport: {
       title: "Mode de transfert différent",

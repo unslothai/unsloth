@@ -446,13 +446,19 @@ def test_the_status_tells_a_memory_squeeze_of_any_loaded_model(
     async def slot_status(subject):
         llama = inf.get_llama_cpp_backend()
         return InferenceStatusResponse(
-            active_model = llama.model_identifier, gpu_memory_squeezed = llama.gpu_memory_squeezed
+            active_model = llama.model_identifier,
+            gpu_memory_squeezed = llama.gpu_memory_squeezed,
+            gpu_memory_squeeze_cause = llama.gpu_memory_squeeze_cause,
         )
 
     monkeypatch.setattr(inf, "_slot_status", slot_status)
     backends[0].gpu_memory_squeezed = primary
     backends[1].llama.gpu_memory_squeezed = extra
-    assert asyncio.run(inf.get_status("s")).gpu_memory_squeezed is shown
+    backends[0].gpu_memory_squeeze_cause = "other" if primary else None
+    backends[1].llama.gpu_memory_squeeze_cause = "own" if extra else None
+    status = asyncio.run(inf.get_status("s"))
+    assert status.gpu_memory_squeezed is shown
+    assert status.gpu_memory_squeeze_cause == ("own" if extra else "other" if primary else None)
     named = asyncio.run(inf.get_status("s", model = "org/B-GGUF"))
     assert named.gpu_memory_squeezed is extra
 

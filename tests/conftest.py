@@ -55,6 +55,9 @@ import warnings
 
 import pytest
 
+# Imported under both names.
+pytest.register_assert_rewrite("tests._cp_tp_rl_runs", "_cp_tp_rl_runs")
+
 # Else model loads hit Hugging Face's limit of 500 requests in 5 minutes.
 os.environ.setdefault("UNSLOTH_DISABLE_STATISTICS", "1")
 os.environ.setdefault("UNSLOTH_NVIDIA_LIBRARY_PROBE", "0")
@@ -288,7 +291,7 @@ def _unsloth_env() -> dict:
     return {
         name: value
         for name, value in os.environ.items()
-        if name.startswith("UNSLOTH_") and name not in _ENV_SET_BY_IMPORTS
+        if name.startswith(("UNSLOTH_", "ACCELERATE_")) and name not in _ENV_SET_BY_IMPORTS
     }
 
 
@@ -304,7 +307,8 @@ def _a_test_leaves_no_unsloth_env(request):
             os.environ[name] = before[name]
         else:
             del os.environ[name]
-    named = [name for name in changed if name not in _ENV_SET_BY_LOADS]
+    # Transformers 4's TrainingArguments leaves ACCELERATE_MIXED_PRECISION = bf16 for every later trainer.
+    named = [n for n in changed if n not in _ENV_SET_BY_LOADS and not n.startswith("ACCELERATE_")]
     if named:
         left = ", ".join(f"{name}={after.get(name)}" for name in named)
         warnings.warn(f"{request.node.nodeid} left {left} (restored)", stacklevel = 1)
@@ -379,6 +383,29 @@ def pytest_collection_modifyitems(config, items):
 
     select(config, items)
     check(config, items)
+
+
+class _ScansEachFolderOnce:
+    """pytest scans a folder again for each file named in it: 426 names out of 2,700 files took minutes."""
+
+    @pytest.hookimpl(wrapper = True, optionalhook = True)
+    def pytest_collect_directory(self, path, parent):
+        folder = yield
+        if folder is not None:
+            scan, found = folder.collect, []
+
+            def collect():
+                if not found:
+                    found.append(list(scan()))
+                return found[0]
+
+            folder.collect = collect
+        return folder
+
+
+def pytest_configure(config):
+    # A conftest.py's own hook is not called for the folder it is in.
+    config.pluginmanager.register(_ScansEachFolderOnce(), "scans_each_folder_once")
 
 
 def _has_real_accelerator() -> bool:
@@ -514,10 +541,25 @@ def _apply_upstream_import_fixes_for_tests() -> None:
 _apply_upstream_import_fixes_for_tests()
 
 
-def _spawned_processes_get_the_stand_in() -> None:
-    """`import unsloth` adds its bitsandbytes stand-in to this process only."""
+def _torchao_lost_a_class_of_peft() -> bool:
+    if "unsloth.import_fixes" not in sys.modules or not importlib.util.find_spec("torchao"):
+        return False
+    try:
+        return bool(sys.modules["unsloth.import_fixes"]._peft_torchao_tensor_subclasses()[1])
+    except Exception:
+        return False
+
+
+def _spawned_processes_get_the_fixes() -> None:
+    """`import unsloth` repairs this process only, and many spawned ranks load single files of it."""
+    fixes = []
     shim = sys.modules.get("unsloth.bnb_shim")
     if shim is not None and shim.is_active():
+        fixes.append("bitsandbytes")
+    if _torchao_lost_a_class_of_peft():
+        fixes.append("peft_torchao")
+    if fixes:
+        os.environ["TEST_RANK_FIXES"] = ",".join(fixes)
         path = [
             str(_pathlib.Path(__file__).resolve().parent / "_spawned_ranks"),
             os.environ.get("PYTHONPATH"),
@@ -525,7 +567,7 @@ def _spawned_processes_get_the_stand_in() -> None:
         os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, path))
 
 
-_spawned_processes_get_the_stand_in()
+_spawned_processes_get_the_fixes()
 
 
 @pytest.fixture(scope = "session")

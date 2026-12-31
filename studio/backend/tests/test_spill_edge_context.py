@@ -85,6 +85,53 @@ def test_the_plans_25213_was_made_for_stay(plans):
     assert (plan.slots, plan.drafter) == (2, True) and plan.ctx > 139008
 
 
+_ONE_CHAT_FREE = (24000, 24092, 24250, 24270, 24500)
+
+
+@pytest.fixture(scope = "module")
+def one_chat(tmp_path_factory):
+    base = {**H.PROFILES["rtx3090"], "n_parallel": 1}
+    profiles = {f"one_{free}": {**base, "free_mib": free} for free in _ONE_CHAT_FREE}
+    profiles["q8_24092"] = {**profiles["one_24092"], "kv": "q8_0"}
+    profiles["two_24092"] = {**profiles["one_24092"], "n_parallel": 2}
+    profiles["ub_24270"] = {**profiles["one_24270"], "extra_args": ("-ub", "1024")}
+    profiles["wsl_24092"] = {**profiles["one_24092"], "wsl": True}
+    profiles["ram_24092"] = {**profiles["one_24092"], "ram_mib": 32000, "avail_mib": 26000}
+    profiles["lend_24092"] = {**profiles["one_24092"], "env": {"UNSLOTH_KV_LEND": "0"}}
+    profiles["own_24092"] = {**profiles["one_24092"], "env": {"LLAMA_KV_LEND": "0"}}
+    cids = [f"cuda-linux|qwen4_35b_a3b_q4kxl_v35|v24|g4|r64|{p}" for p in profiles]
+    cids.append(cids[1].replace("|g4|", "|g3|"))
+    rows = H.plan_variants(
+        tmp_path_factory.mktemp("one_chat"),
+        [
+            (cids, env, {"LAUNCH_PLAN_RELEASE": "1"})
+            for env in ({}, {lc._CARD24_ONE_CHAT_CTX_ENV: "0"})
+        ],
+        profiles = profiles,
+    )
+    return [{cid.split("|", 2)[2]: row[2] for cid, row in got.items()} for got in rows]
+
+
+def test_one_chat_on_a_24_gb_rtx_30_gets_a_longer_context(one_chat):
+    now, off = one_chat
+    ctx, old = (
+        [int(H.flag(got[f"v24|g4|r64|one_{free}"], "-c")) for free in _ONE_CHAT_FREE]
+        for got in (now, off)
+    )
+    assert ctx[1] == 204544 and old[1] == 178944
+    assert ctx == sorted(ctx) and all(new > was for new, was in zip(ctx, old))
+
+
+def test_only_the_context_of_that_launch_changes(one_chat):
+    now, off = one_chat
+    for cid, argv in now.items():
+        if "|g4|" in cid and "|one_" in cid:
+            at = argv.index("-c") + 1
+            assert argv[:at] + argv[at + 1 :] == off[cid][:at] + off[cid][at + 1 :]
+        else:
+            assert argv == off[cid]
+
+
 def _plan(
     ctx,
     slots = 2,

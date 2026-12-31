@@ -228,6 +228,7 @@ export const id = {
     noResult: "Model tidak menghasilkan gambar. Coba lagi.",
     loadFailed: "Tidak dapat memuat {model}. Buka sekali di halaman Gambar, lalu coba lagi.",
     cannotEdit: "{model} hanya dapat membuat gambar baru. Pilih model lain untuk mengedit gambar ini.",
+    pickGone: "{model} sedang tidak tersedia. Pilih model lain untuk pengeditan ini.",
     notExtended: "Gambar tidak dapat diperluas",
     notExtendedHint: "Model membiarkan tepi baru kosong. Tidak ada yang diubah.",
     notExtendedPaid: "Model membiarkan tepi baru kosong. Penyedia tetap menagih pesanan ini. Gambarnya muncul di galeri Anda dalam beberapa menit dengan tanda “{mark}”.",
@@ -1240,6 +1241,10 @@ export const id = {
     title: "Model melambat",
     description:
       "Program lain sedang memakai memori kartu grafis. Tutup program itu agar kecepatan penuh kembali.",
+    ownDescription:
+      "Model Unsloth lain, misalnya model suara, sedang memakai memori kartu grafis. Keluarkan model itu dari memori atau jalankan di CPU, lalu muat ulang model obrolan.",
+    reloadDescription:
+      "Memori kartu grafis sudah kosong lagi, tetapi sebagian model masih berada di RAM sistem. Muat ulang model untuk mendapatkan kembali kecepatan penuh.",
   },
   chatMenu: {
     more: "Opsi chat",
@@ -3605,18 +3610,20 @@ export const id = {
         descriptionCpu:
           "Instalasi ringan (GGUF). Tidak ditemukan GPU yang didukung, jadi instalasi lengkap menambahkan pelatihan di CPU.",
         action: "Tingkatkan ke instalasi lengkap",
+        enableFast: "Aktifkan Pembuatan Cepat",
         confirmTitle: "PyTorch perlu dipasang",
         confirmDescription:
-          "Pelatihan, ekspor, video, dan pembuatan gambar cepat memerlukan PyTorch, yang membutuhkan ruang disk 5 GB.",
+          "Pembuatan video dan gambar 4x lebih cepat, pelatihan, dan ekspor memerlukan PyTorch, yang membutuhkan ruang disk 5 GB.",
         confirmDescriptionCpu:
           "Pelatihan di CPU komputer ini memerlukan PyTorch, yang membutuhkan ruang disk 5 GB. Jauh lebih lambat daripada di kartu grafis.",
         runCommand: "Tutup Unsloth, lalu jalankan ini di komputer tempat Unsloth terinstal:",
         modelTitle: "Model ini memerlukan PyTorch",
-        modelDescription: "PyTorch memakai ruang disk 5 GB. Versi GGUF berjalan tanpa PyTorch.",
+        modelDescription:
+          "Pembuatan video dan gambar 4x lebih cepat, pelatihan, dan ekspor memerlukan PyTorch, yang membutuhkan ruang disk 5 GB. Versi GGUF berjalan tanpa PyTorch.",
         modelDescriptionNoGguf:
-          "PyTorch memakai ruang disk 5 GB. Model ini tidak punya versi GGUF.",
+          "Pembuatan video dan gambar 4x lebih cepat, pelatihan, dan ekspor memerlukan PyTorch, yang membutuhkan ruang disk 5 GB. Model ini tidak punya versi GGUF.",
         useGguf: "Gunakan GGUF",
-        installPyTorch: "Pasang PyTorch",
+        install: "Pasang",
         keywords:
           "full install upgrade install type chat only gguf add training train training fine-tune pytorch torch export video image generation safetensors instalasi lengkap tingkatkan pelatihan latih ekspor gambar",
       },
@@ -4139,6 +4146,8 @@ export const id = {
         title: "Perangkat GPU",
         memory: "Memori GPU",
         sharedWithSystemRam: "Dibagi dengan RAM sistem",
+        noGgufKernels:
+          "Model GGUF tidak memakai kartu ini: mesin llama.cpp yang terpasang tidak memiliki kode untuknya.",
         estimatedAvailable: "Perkiraan tersedia: {value}",
         alsoSystemRam: "Juga dapat meminjam hingga {value} RAM sistem",
         llamaCppBuild: "Build {backend} Unsloth optimized llama.cpp",
@@ -6222,6 +6231,7 @@ export const id = {
         "Probabilitas dropout untuk lapisan LoRA guna mengurangi overfitting.",
       visionLayers: "Lapisan vision",
       languageLayers: "Lapisan bahasa",
+      audioLayers: "Lapisan audio",
       attentionModules: "Modul attention",
       mlpModules: "Modul MLP",
       targetModules: "Modul Target",
@@ -6392,6 +6402,10 @@ export const id = {
         preferencePromptLength: "Panjang prompt maksimum harus lebih pendek dari panjang konteks.",
         embeddingLearningRateRange:
           "Masukkan laju pembelajaran embedding yang lebih besar dari 0 dan kurang dari 1.",
+        audioLoraTargetRequired:
+          "Tidak ada yang dilatih. Aktifkan lapisan bahasa atau audio, dan modul attention atau MLP.",
+        imageLoraTargetRequired:
+          "Tidak ada yang dilatih. Aktifkan lapisan vision atau bahasa, dan modul attention atau MLP.",
         cptLoraTargetRequired:
           "Pilih setidaknya satu modul proyeksi, seperti q_proj. embed_tokens dan lm_head dilatih bersama LoRA, bukan sendiri.",
         decisionColumnsMissing:
@@ -7728,6 +7742,7 @@ export const id = {
     selectItem: "Pilih {name}",
     selection: {
       startChat: "Mulai chat",
+      joinClips: "Gabungkan klip",
       move: "Pindahkan",
       selectAll: "Pilih semua",
       countOfTotal: "{count} dari {total} dipilih",
@@ -7739,6 +7754,7 @@ export const id = {
       chatWithModel: "Chat dengan model ini",
       editImage: "Edit gambar",
       makeVideo: "Buat video",
+      joinBefore: "Gabungkan dengan klip sebelumnya",
       addToFavorites: "Tambahkan ke Favorit",
       regenerateTitle: "Buat ulang judul",
       removeFromFavorites: "Hapus dari Favorit",
@@ -10049,6 +10065,10 @@ export const id = {
       localCounting: "Memeriksa file yang termasuk model ini…",
       localFiles: "File yang akan dihapus: {count} ({size})",
       localKept: "Bukan bagian dari model ini, tetap di folder: {names}",
+      foreign: "Folder ini juga berisi file yang bukan dari Unsloth: {names}. File tersebut juga akan dihapus.",
+      foreignMore: "{names} dan {count} lainnya",
+      foreignFolder: "{name} (folder, {count} file)",
+      foreignFolderOne: "{name} (folder, 1 file)",
       namesPair: "{first} dan {second}",
       namesMore: "{first}, {second}, dan {count} lainnya",
       blocked: "Ini adalah aset bersama yang masih diperlukan oleh {models}, sehingga belum dapat dihapus. Hapus model tersebut terlebih dahulu.",
@@ -10057,8 +10077,11 @@ export const id = {
       deleteAll: "Hapus semua ({count})",
       folder: "Folder: {path}",
       reclaimed: "Mengosongkan {size} ruang disk.",
+      ownParts: "Ini termasuk file model ini di {assets} ({size}).",
       retained: "{size} aset bersama tetap di disk: {assets} masih diperlukan oleh {models}.",
       freeable: "Ini juga menyisakan {size} aset bersama ({assets}) yang tidak diperlukan lagi oleh apa pun. Hapus dengan Kosongkan ruang di tab Di Perangkat.",
+      unread: "Unsloth tidak dapat membaca {path} saat ini. Model di sana mungkin memerlukan file ini.",
+      ownFiles: "{names} berada di salah satu folder Anda sendiri. Unsloth juga berhenti menghitungnya setelah Anda menghapus folder itu dari folder model.",
     },
     transport: {
       title: "Mode transfer berbeda",

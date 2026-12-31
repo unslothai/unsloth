@@ -31,8 +31,14 @@ from core.inference.sd_cpp_args import (
     build_clip_request,
     build_sd_cpp_clip_command,
 )
+from core.inference.native_unused_settings import unused_settings, VIDEO_SPEEDS
 from core.inference.torch_free import TorchRequiredError
 from core.inference.video_families import detect_video_family
+
+try:
+    from ._whole_model_files import write_whole
+except ImportError:
+    from _whole_model_files import write_whole
 
 WAN5B = ("unsloth/Wan2.2-TI2V-5B-GGUF", "Wan2.2-TI2V-5B-Q4_K_M.gguf")
 WAN_MOE = (
@@ -210,7 +216,7 @@ def test_the_file_set_of_each_family(pick, companions):
 def test_a_local_expert_finds_its_partner_in_either_folder_layout(tmp_path, monkeypatch, low):
     for name in (WAN_MOE[1], low):
         (tmp_path / name).parent.mkdir(exist_ok = True)
-        (tmp_path / name).write_bytes(b"x")
+        write_whole(tmp_path / name)
     monkeypatch.setattr(
         "utils.models.model_config._registered_custom_model_root", lambda _path: tmp_path
     )
@@ -523,7 +529,7 @@ def engine(monkeypatch, tmp_path):
     def fetch(_repo, filename, *_a, **_k):
         path = tmp_path / "models" / filename
         path.parent.mkdir(parents = True, exist_ok = True)
-        path.write_bytes(b"GGUF")
+        write_whole(path)
         return str(path)
 
     monkeypatch.setattr(hf_xet_fallback, "hf_hub_download_with_xet_fallback", fetch)
@@ -562,6 +568,7 @@ def test_status_after_a_native_load_is_truthful(engine):
         assert status[f"supports_{refused}"] is False
     for name in ("transformer_cache", "speed_mode"):
         assert status["resolved"][name]["status"] == "unsupported"
+    assert status["native_unused_settings"] == unused_settings(VIDEO_SPEEDS)
     with pytest.raises(RuntimeError, match = "could not be used"):
         engine.backend.begin_load(WAN5B[0], gguf_filename = WAN5B[1], transformer_quant = "int8")
     assert "needs PyTorch, which this install does not have" in status["lora_refusal"]
@@ -582,6 +589,65 @@ def test_clips_render_to_mp4_with_their_frame_size_and_sound(engine):
     assert clip["has_audio"] is True and clip["steps"] == 8 and clip["guidance"] == 1.0
 
 
+def test_the_fastwan_student_takes_its_own_sampler_and_noise_levels():
+    pick = ("PatiPix/FastWan2.2-TI2V-5B-GGUF", "FastWan2.2-TI2V-5B-Q6_K.gguf")
+    cmd = _argv(pick, steps = 3, guidance = 1.0, dmd_timesteps = (1000, 757, 522))[0]
+    assert _opts(cmd, "--sampling-method", "--steps", "--cfg-scale") == ["lcm", "3", "1"]
+    assert "--scheduler" not in cmd
+    levels = [float(s) for s in _opts(cmd, "--sigmas")[0].split(",")]
+    assert levels == pytest.approx([1.0, 28 / 37, 12 / 23, 0.0])
+
+
+@pytest.mark.parametrize(
+    "pick",
+    [
+        ("Green-Sky/FastWan2.2-TI2V-5B-FullAttn-GGUF", "FastWan2.2-TI2V-5B-q6_k.gguf"),
+        ("PatiPix/FastWan2.2-TI2V-5B-GGUF", "FastWan2.2-TI2V-5B-Q6_K.gguf"),
+    ],
+)
+def test_a_fastwan_file_renders_with_its_three_trained_steps(engine, pick):
+    assert engine.load(pick)["loaded"]
+    size = dict(width = 64, height = 64, num_frames = 5)
+    for asked in ({}, dict(steps = 20, guidance = 5.0, negative_prompt = "blurry", first_frame = _png())):
+        clip = engine.backend.generate(prompt = "x", **size, **asked)
+        assert (clip["steps"], clip["guidance"], clip["applied_flow_shift"]) == (3, 1.0, None)
+        sent = engine.argv()[-1]
+        assert _opts(sent, "--sampling-method", "--steps", "--cfg-scale") == ["lcm", "3", "1"]
+        assert "--negative-prompt" not in sent and ("--init-img" in sent) is bool(asked)
+
+
+def test_the_engine_gets_the_models_negative_prompt_unless_a_request_names_one(engine):
+    default = engine.load(WAN5B)["defaults"]["negative_prompt"]
+    assert default
+    size = dict(prompt = "x", width = 64, height = 64, num_frames = 5, steps = 2)
+    clip = engine.backend.generate(**size)
+    assert clip["negative_prompt"] == default
+    assert _opts(engine.argv()[-1], "--negative-prompt") == [default]
+    for asked in (dict(negative_prompt = ""), dict(guidance = 1.0)):
+        clip = engine.backend.generate(**size, **asked)
+        assert not clip["negative_prompt"] and "--negative-prompt" not in engine.argv()[-1]
+
+
+def test_a_renamed_fastwan_file_is_known_by_its_weights(engine, monkeypatch):
+    from core.inference import video_dmd
+
+    assert engine.load(WAN5B)["defaults"]["fixed_recipe"] is False
+    read = []
+    monkeypatch.setattr(
+        video_dmd,
+        "gguf_student_identifier",
+        lambda path: read.append(os.path.basename(path)) or "fastwan2.2-ti2v-5b",
+    )
+    defaults = engine.load(WAN5B)["defaults"]
+    assert read == [WAN5B[1]]
+    assert (defaults["steps"], defaults["guidance"], defaults["fixed_recipe"]) == (3, 1.0, True)
+    clip = engine.backend.generate(
+        prompt = "x", width = 64, height = 64, num_frames = 5, steps = 20, guidance = 5.0
+    )
+    assert (clip["steps"], clip["guidance"]) == (3, 1.0)
+    assert _opts(engine.argv()[-1], "--sampling-method", "--steps") == ["lcm", "3"]
+
+
 def test_the_picked_gpu_renders(engine, monkeypatch):
     from core.inference import sd_cpp_backend
 
@@ -592,6 +658,15 @@ def test_the_picked_gpu_renders(engine, monkeypatch):
     engine.backend.generate(prompt = "x", width = 64, height = 64, num_frames = 5, steps = 1)
     sent = engine.argv()[-1]
     assert sent[sent.index("--backend") + 1] == "diffusion=CUDA1,te=CUDA1,vae=CUDA1"
+
+
+def test_a_native_load_names_attention_settings_it_did_not_use(engine):
+    status = engine.load(WAN5B, attention_backend = "sage", int8_attention = "on")
+    for name in ("attention_backend", "int8_attention"):
+        assert status["resolved"][name]["status"] == "unsupported"
+    # The page shows the record's value first, so it must not hide the attention that runs.
+    assert status["resolved"]["attention_backend"]["value"] is None
+    assert status["attention_backend"] == "flash"
 
 
 def test_an_unsupported_input_is_refused_not_ignored(engine):
@@ -1155,7 +1230,9 @@ def test_the_slow_notice_counts_the_memory_a_chip_keeps_for_itself(monkeypatch, 
 
 
 @pytest.mark.parametrize("name", [WAN_MOE[1], LOW, LTX25[1]])
-def test_a_release_picked_on_device_loads_the_files_next_to_it(engine, monkeypatch, tmp_path, name):
+def test_a_release_picked_on_device_loads_the_files_next_to_it(
+    engine, monkeypatch, folder_studio_allows, name
+):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from routes import video as routes
@@ -1163,7 +1240,7 @@ def test_a_release_picked_on_device_loads_the_files_next_to_it(engine, monkeypat
     from utils import hf_xet_fallback
 
     pick = LTX25 if name == LTX25[1] else WAN_MOE
-    root = (tmp_path / "release").resolve()
+    root = (folder_studio_allows / "release").resolve()
     own = {
         item.role: root / item.filename
         for item in native.native_files(_fam(pick), *pick)
@@ -1171,7 +1248,7 @@ def test_a_release_picked_on_device_loads_the_files_next_to_it(engine, monkeypat
     }
     for path in own.values():
         path.parent.mkdir(parents = True, exist_ok = True)
-        path.write_bytes(b"GGUF")
+        write_whole(path)
     hub, fetch = [], hf_xet_fallback.hf_hub_download_with_xet_fallback
     monkeypatch.setattr(
         hf_xet_fallback,

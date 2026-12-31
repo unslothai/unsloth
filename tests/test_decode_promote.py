@@ -17,7 +17,7 @@ GIB = 2**30
 
 @pytest.fixture
 def mod(monkeypatch):
-    monkeypatch.setenv("UNSLOTH_DECODE_EXPERT_CACHE", "1")  # unset: only Linux with an NVIDIA card
+    monkeypatch.setenv("UNSLOTH_DECODE_EXPERT_CACHE", "1")  # unset: only with an NVIDIA card
     spec = importlib.util.spec_from_file_location("decode_promote_under_test", PATH)
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
@@ -871,6 +871,73 @@ def test_routed_experts_are_read_until_training_when_the_layers_do_not_all_fit(m
     )
 
 
+class _LendingSwapper(_ExpertSwapper):
+    def lift_experts(
+        self,
+        budgets,
+        lend = False,
+    ):
+        n = super().lift_experts(budgets)
+        if n:
+            self._experts.asked, self._experts.calls = lend, []
+            self._experts.lending = lambda on, calls = self._experts.calls: calls.append(on)
+            self._experts.rest = lambda calls = self._experts.calls: calls.append("rest")
+        return n
+
+
+@pytest.mark.parametrize("rows, new, on", [(4, 256, True), (2, 256, False), (4, 63, False)])
+def test_long_generates_of_several_rows_borrow_the_layers_on_the_card(mod, rows, new, on):
+    sw = _LendingSwapper(layers = 12)
+    model = _Model(sw)
+    seen = []
+    gen = mod.generate_with_decode_promote(lambda self, *a, **k: seen.append(sw._experts) or "x")
+    gen(model, input_ids = torch.zeros(rows, 10, dtype = torch.long), max_new_tokens = new)
+    assert seen[0].asked is on and seen[0].calls == [on] + ["rest"] * on
+    gen(model, input_ids = torch.zeros(1, 10, dtype = torch.long), max_new_tokens = 256)
+    assert seen[1] is seen[0] and seen[0].calls[-1] is False
+
+
+@pytest.mark.parametrize("why", ["disk", "cards"])
+def test_disk_layers_and_several_cards_do_not_borrow(mod, why):
+    sw = _LendingSwapper(layers = 12)
+    if why == "disk":
+        sw.blocks[3].disk = object()
+    else:
+        sw.blocks[3].home = torch.device("cuda", 1)
+    seen = []
+    gen = mod.generate_with_decode_promote(lambda self, *a, **k: seen.append(sw._experts) or "x")
+    gen(_Model(sw), input_ids = torch.zeros(4, 10, dtype = torch.long), max_new_tokens = 256)
+    assert seen[0].asked is False and seen[0].calls == [False]
+
+
+def test_the_ram_of_borrowed_layers_goes_back_before_the_next_generate(mod):
+    sw = _LendingSwapper(layers = 12)
+    model, seen = _Model(sw), []
+    gen = mod.generate_with_decode_promote(lambda self, *a, **k: seen.append(sw._experts) or "x")
+    ids = torch.zeros(4, 10, dtype = torch.long)
+    gen(model, input_ids = ids, max_new_tokens = 256)
+    sw.lent_ram_is_needed = lambda: False
+    gen(model, input_ids = ids, max_new_tokens = 256)
+    sw.lent_ram_is_needed = lambda: len(seen) == 2
+    gen(model, input_ids = ids, max_new_tokens = 256)
+    assert seen[1] is seen[0] and seen[2] is not seen[1]
+
+
+def test_borrowed_layers_come_back_after_an_error_and_an_interrupt(mod):
+    sw = _LendingSwapper(layers = 12)
+    model, calls = _Model(sw), []
+
+    def generate(self, *args, **kwargs):
+        calls.append(sw._experts.calls)
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        mod.generate_with_decode_promote(generate)(
+            model, input_ids = torch.zeros(4, 10, dtype = torch.long), max_new_tokens = 256
+        )
+    assert calls[0] == [True, "rest"]
+
+
 @pytest.mark.parametrize("keyword", [False, True])
 def test_an_export_after_a_generate_reads_whole_layers(monkeypatch, keyword):
     from unsloth import save
@@ -943,8 +1010,11 @@ def test_save_pretrained_says_what_to_do_with_offloaded_gguf_experts(tmp_path):
         ("linux", None, None, True),
         ("linux", None, "0", False),
         ("linux", "7.2", None, False),
-        ("win32", None, None, False),
-        ("win32", None, "1", True),
+        ("win32", None, None, True),
+        ("win32", None, "0", False),
+        ("win32", "7.2", None, False),
+        ("win32", "7.2", "1", True),
+        ("darwin", None, None, False),
         ("linux", "7.2", "1", True),
     ],
 )

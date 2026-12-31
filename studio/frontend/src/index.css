@@ -5018,6 +5018,16 @@ html[data-chat-font] .aui-root {
 		border-radius: 9999px;
 	}
 
+	/* Some WebKit versions give a width:auto SVG zero width in the fullscreen viewer. */
+	[data-streamdown="mermaid"] [role="img"] > svg[width="100%"] {
+		width: 100%;
+	}
+
+	/* A border moves the fullscreen diagram viewer's content below the desktop title bar, not its backdrop. */
+	body > [role="button"]:has(> [role="presentation"]) {
+		border-top: var(--studio-window-chrome-top, 0px) solid transparent;
+	}
+
 	.aui-md-table-actions > button:disabled {
 		cursor: not-allowed;
 		opacity: 0.5;
@@ -10171,3 +10181,13 @@ html.webkit-cpu-paint .holiday-glint { display: none; }
 @media (prefers-reduced-motion: reduce) {
 	:root [data-slot="sidebar-inner"]::before { animation: none; }
 }
+
+/* A late line moves the buttons; a click for Cancel must not land on Delete, even with reduced motion. */
+[data-slot="alert-dialog-content"] .late-line-shield::after {
+	content: "";
+	position: fixed;
+	inset: 0;
+	z-index: 1;
+	animation: late-line-shield 0.6s forwards !important;
+}
+@keyframes late-line-shield { to { visibility: hidden; } }

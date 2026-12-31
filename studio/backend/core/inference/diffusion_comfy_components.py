@@ -1402,6 +1402,13 @@ def hub_repo_ids(
     return tuple(out)
 
 
+def _refuse_damaged_file(path: str) -> None:
+    from .damaged_files import damaged_file_reason
+    reason = damaged_file_reason(path)
+    if reason:
+        raise ComponentFileError(reason)
+
+
 def validate_component_specs(
     text_encoder_files: Sequence[str],
     vae_file: Optional[str],
@@ -1414,6 +1421,7 @@ def validate_component_specs(
     for spec in text_encoder_files or ():
         ref = parse_component_file(spec, model_path = model_path, trusted_repo = trusted_repo)
         if ref.local_path:
+            _refuse_damaged_file(ref.local_path)
             header, _ = read_safetensors_header(ref.local_path)
             keys = weight_keys(header)
             kind = classify_text_encoder(
@@ -1433,6 +1441,7 @@ def validate_component_specs(
             vae_file, model_path = model_path, trusted_repo = trusted_repo, what = "vae_file"
         )
         if ref.local_path:
+            _refuse_damaged_file(ref.local_path)
             header, _ = read_safetensors_header(ref.local_path)
             if classify_vae(weight_keys(header)) is None:
                 raise ComponentFileError(f"'{ref.name}' is not a recognised VAE file")

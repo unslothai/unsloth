@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import sys
 
 import pytest
@@ -106,10 +105,8 @@ def plans(tmp_path_factory):
     root = tmp_path_factory.mktemp("pin_oi")
     out = root / "plan.json"
     pat = "^(" + "|".join(c.replace("|", r"\|") for c in CELLS.values()) + ")$"
-    r = subprocess.run(
+    H.run(
         [
-            sys.executable,
-            os.path.join(HERE, "_launch_plan_harness.py"),
             "--out",
             str(out),
             "-j",
@@ -117,12 +114,8 @@ def plans(tmp_path_factory):
             "--root",
             str(root / "work"),
         ],
-        capture_output = True,
-        text = True,
-        timeout = 900,
         env = {**os.environ, "LAUNCH_PLAN_FILTER": pat},
     )
-    assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
     with open(out) as f:
         res = json.load(f)["results"]
     assert set(res) == set(CELLS.values())

@@ -7,7 +7,7 @@ import pytest
 import torch
 from safetensors.torch import load_file
 
-from tests.test_cp_tp_rl_gloo import _run
+from tests._cp_tp_rl_runs import run_worker as _run
 
 pytestmark = pytest.mark.timeout(900)
 

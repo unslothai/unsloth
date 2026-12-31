@@ -17,8 +17,10 @@ __all__ = ["patch_peft_mixed_batches"]
 # Every split step reads the whole model, so a large one wins with fewer adapters: (adapters, new tokens for each).
 SMALL_MODEL, LARGE_MODEL, LARGE_BYTES = (8, 4), (4, 8), 3e9
 # A LoRA on fewer layers costs a mixed batch less, but a split step still reads the whole model.
-# Our default LoRA on a hybrid model (Qwen3.5) has 0.51 of the layers, one on the MLPs alone 0.43.
 LAYER_SHARE, WEIGHT_SHARE = 0.5, 0.7
+# Our default LoRA has 0.51 of Qwen3.5's layers, and splitting took up to 1.37 times as long there.
+# Not its MoE: PEFT refuses a mixed batch with a LoRA on fused experts, so there only splitting works.
+HYBRID_LAYER_SHARE, HYBRID_TYPES = 0.6, ("qwen3_5", "qwen3_5_text")
 STATS = {"split": 0, "mixed": 0}
 _ROW_INPUTS = ("input_ids", "inputs", "attention_mask", "token_type_ids")
 _OTHER_INPUTS = ("generation_config", "tokenizer", "logits_to_keep", "num_logits_to_keep")
@@ -28,6 +30,7 @@ _WHOLE_BATCH = (
     "synced_gpus", "prompt_lookup_num_tokens", "assistant_early_exit", "use_mtp", "token_healing", "max_time",
     "stop_strings",
 )  # fmt: skip
+_PEFT_REFUSALS = ("Length of `adapter_names`", "does not support mixed adapter batches")
 _LOCKS, _NEW_LOCK = weakref.WeakKeyDictionary(), threading.Lock()
 
 
@@ -130,6 +133,16 @@ def _language_layers(model):
     return ()
 
 
+def _routed_lora(model):
+    """Whether LoRA sits on MoE experts. They see tokens, not rows, so PEFT refuses a mixed batch there."""
+    from peft.tuners.lora import LoraLayer
+    return any(
+        isinstance(module, LoraLayer)
+        and (type(module).__name__ == "ParamWrapper" or "experts" in name.split("."))
+        for name, module in model.named_modules()
+    )
+
+
 def _covers_the_model(model, names):
     """Whether these adapters have LoRA on nearly all linear layers of the language model, as when timed."""
     from peft.tuners.lora import LoraLayer
@@ -152,10 +165,18 @@ def _covers_the_model(model, names):
             layers += isinstance(module, torch.nn.Linear)
             size += weights(module)
             todo.extend(module.children())
-    return layers_with >= LAYER_SHARE * layers > 0 and size_with >= WEIGHT_SHARE * size
+    config = getattr(model.config, "text_config", None) or model.config
+    hybrid = getattr(config, "model_type", None) in HYBRID_TYPES
+    least = HYBRID_LAYER_SHARE if hybrid else LAYER_SHARE
+    return layers_with >= least * layers > 0 and size_with >= WEIGHT_SHARE * size
 
 
-def _rows_per_adapter(model, args, kwargs):
+def _rows_per_adapter(
+    model,
+    args,
+    kwargs,
+    only_if_faster = True,
+):
     """{adapter: its rows} if one generate() per adapter gives what the mixed batch would, else None."""
     from peft import PeftModel
     from peft.tuners.lora import LoraLayer
@@ -208,6 +229,8 @@ def _rows_per_adapter(model, args, kwargs):
             if "__base__" in module.active_adapters:
                 return None  # called from inside a mixed batch, whose hooks would route these rows
             layers.append(module.get_base_layer())
+    if not only_if_faster or _routed_lora(model):
+        return rows
     if len(rows) > _most_adapters(model, layers, ids, args, kwargs):
         return None
     return rows if len(rows) == 1 or _covers_the_model(model, set(rows)) else None
@@ -294,6 +317,17 @@ def _generate_split(generate, model, rows, args, kwargs):
     return joined.unflatten(0, (-1, per_row))[back].flatten(0, 1)
 
 
+def _random_states():
+    cuda = torch.cuda.get_rng_state_all() if torch.cuda.is_initialized() else None
+    return torch.get_rng_state(), cuda
+
+
+def _set_random_states(cpu, cuda):
+    torch.set_rng_state(cpu)
+    if cuda is not None:
+        torch.cuda.set_rng_state_all(cuda)
+
+
 def _generate_per_adapter(generate):
     """generate(adapter_names = [...]): one fast call per adapter where that gives the same rows sooner."""
 
@@ -305,7 +339,21 @@ def _generate_per_adapter(generate):
             rows = _rows_per_adapter(self, args, kwargs)
             STATS["mixed" if rows is None else "split"] += 1
             if rows is None:
-                return generate(self, *args, **kwargs)
+                random = _random_states()
+                try:
+                    return generate(self, *args, **kwargs)
+                except ValueError as error:
+                    # Some shared experts and routers see tokens, not rows: only a forward finds out.
+                    if not any(text in str(error) for text in _PEFT_REFUSALS):
+                        raise
+                    # Older transformers keep a static cache, and fail on one that only some layers began.
+                    vars(self.get_base_model()).pop("_cache", None)
+                    rows = _rows_per_adapter(self, args, kwargs, only_if_faster = False)
+                    if rows is None:
+                        raise
+                # One-token prompts are refused only after the first sample.
+                _set_random_states(*random)
+                STATS["split"] += 1
             return _generate_split(generate, self, rows, args, kwargs)
 
     return wrapped

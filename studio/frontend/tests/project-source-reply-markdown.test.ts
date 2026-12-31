@@ -55,6 +55,13 @@ test("a saved reply keeps the work behind it, not just its prose", () => {
   assert.match(markdown, /example\.com\/changelog/, "the citation is missing");
 });
 
+test("a saved reply numbers its source marks and keeps code as written", () => {
+  assert.equal(
+    replySourceMarkdown([{ type: "text", text: "Use `values[source:3]`. Rent 【source:2】." }]),
+    "Use `values[source:3]`. Rent [2].",
+  );
+});
+
 test("a reply that is only a tool call still has something to save", () => {
   const markdown = replySourceMarkdown([
     {

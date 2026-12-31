@@ -12,6 +12,7 @@ import {
   type ImageCheckpointFile,
 } from "../download-manager/required-assets";
 import { MediaDownloadChoices } from "./media-download-choices";
+import { type DownloadOffer, offerTitle } from "@/features/media-catalog";
 import { useHubDownloadPlan, useHubQueue } from "../download-manager/use-hub-download-queue";
 import { HubPlanProgress } from "../download-manager/hub-plan-progress";
 import { useRequiredAssetsDownload, type AssetRuntime } from "./use-required-assets-download";
@@ -29,6 +30,8 @@ import type { ModelInventoryFormat } from "../inventory";
 import {
   groupForRepoId,
   IMAGE_CATALOG,
+  loadSpecFor,
+  VIDEO_CATALOG,
 } from "@/features/model-picker/components/model-selector/model-catalog";
 import { bumpInventoryVersion } from "../stores/inventory-events";
 import { fetchModelSize, type ModelSizeInfo } from "../lib/dataset-size";
@@ -86,6 +89,7 @@ export function SafetensorsDownloadCard({
   isLoadingThisModel,
   cachePath,
   knownBytes,
+  knownTotalBytes,
   onRun,
   onConfigure,
   configureIntent,
@@ -110,12 +114,13 @@ export function SafetensorsDownloadCard({
   isLoadingThisModel: boolean;
   cachePath?: string | null;
   knownBytes?: number | null;
+  knownTotalBytes?: number | null;
   onRun?: () => void;
   onConfigure?: () => void;
   configureIntent?: number;
   onRunCheckpoint?: (filename: string) => void;
   /** Run for a model whose download plan has nothing left. */
-  onRunPlanned?: () => void;
+  onRunPlanned?: (offer?: DownloadOffer) => void;
   runPending?: boolean;
   onChange?: () => void;
   assetRuntime?: AssetRuntime;
@@ -167,21 +172,25 @@ export function SafetensorsDownloadCard({
   useEffect(() => {
     if (activeFilename) setPicked({ key: sizeKey, filename: activeFilename });
   }, [sizeKey, activeFilename]);
+  const builtIn = loadSpecFor(repoId, VIDEO_CATALOG);
   const discovering = discoverCheckpoints && online && info === undefined;
   const assets = useRequiredAssetsDownload({
     repoId,
     filename: checkpoint?.filename,
+    loadedFile: builtIn?.kind === "single_file" ? builtIn.filename : undefined,
     runtime: discovering ? undefined : assetRuntime,
     modelLabel: checkpoint?.filename,
   });
   // Image, video and audio models fetch what this computer needs, not the repository.
   const planned = assetRuntime && !discovering ? assets.plan : null;
+  // The best build of the model for this PC, which can lie in another repository.
+  const offer = checkpoint ? undefined : assets.offer;
   const plannedBytes = planned?.required_bytes ? planned.total_bytes : null;
   const installed = checkpoint
     ? assets.checkpointInstalled
     : isDownloaded || plannedBytes === 0;
   const partial = !checkpoint && isPartial && plannedBytes !== 0;
-  const run = checkpoint ? onRunCheckpoint?.bind(null, checkpoint.filename) : onRun ?? (plannedBytes === 0 ? onRunPlanned : undefined);
+  const run = checkpoint ? onRunCheckpoint?.bind(null, checkpoint.filename) : onRun ?? (plannedBytes === 0 ? onRunPlanned?.bind(null, offer) : undefined);
   const modelTotalBytes =
     knownBytes && knownBytes > 0
       ? knownBytes
@@ -261,17 +270,14 @@ export function SafetensorsDownloadCard({
   });
   const hubPlan = useHubDownloadPlan(repoId, checkpoint?.filename);
   const repositoryBytes = info?.weightsBytes ?? null;
-  // The weights often lie in another repository, which the inventory row does not count.
   const plannedHere = (planned?.required_bytes ?? 0) - (planned?.total_bytes ?? 0);
   const ownBytes = checkpoint
     ? checkpoint.bytes
     : assetRuntime && installed
-      ? Math.max(knownBytes ?? 0, plannedHere)
+      ? knownTotalBytes || knownBytes || plannedHere
       : modelTotalBytes;
-  // Delete takes this repository only.
-  const deleteBytes = assetRuntime && installed && !checkpoint ? knownBytes : ownBytes;
   const unplanned = Boolean(assetRuntime) && !discovering && !installed;
-  const formatOwn = planned && installed && !checkpoint ? formatDownloadBytes : formatBytes;
+  const formatOwn = assetRuntime && installed && !checkpoint ? formatDownloadBytes : formatBytes;
   const ownSize = ownBytes && ownBytes > 0 ? formatOwn(ownBytes) : null;
   // Without a plan the size of the download is not known; the repository's would be wrong.
   const sizeLabel = unplanned && !planned
@@ -343,11 +349,7 @@ export function SafetensorsDownloadCard({
               <>
                 This will remove{" "}
                 <span className="font-medium text-foreground">{repoId}</span>{" "}
-                and its downloaded files
-                {deleteBytes && deleteBytes > 0
-                  ? ` (${formatBytes(deleteBytes)})`
-                  : ""}{" "}
-                from disk. You can re-download it later.
+                and its downloaded files from disk. You can re-download it later.
                 <DeleteImpactSummary impact={deleteImpact} />
               </>
             }
@@ -386,7 +388,7 @@ export function SafetensorsDownloadCard({
               </Tooltip>
             )}
             {!checkpoint && (
-              <DotTag tone={formatModelTone(modelFormat)} label={formatModelLabel(modelFormat)} />
+              <DotTag tone={formatModelTone(modelFormat)} label={offer && !isDownloaded ? offerTitle(offer) : formatModelLabel(modelFormat)} />
             )}
             {sizeLabel && (
               <span className="tabular-nums">{sizeLabel}</span>
@@ -438,13 +440,13 @@ export function SafetensorsDownloadCard({
           <MediaDownloadChoices
             repoId={repoId}
             disabled={downloadAction.disabled || assets.checking}
-            needed={plannedBytes ? {
+            needed={plannedBytes && !offer ? {
               label: "What this PC needs",
               hint: "The files the model runs with here",
               bytes: plannedBytes,
               start: () => void assets.request(downloadAction.onClick),
             } : null}
-            readDense={assetRuntime === "audio" || !plannedBytes ? null : async () => {
+            readDense={offer || assetRuntime === "audio" || !plannedBytes ? null : async () => {
               const dense = await assets.readDensePlan();
               return dense.total_bytes > plannedBytes
                 ? {

@@ -13,7 +13,9 @@ import dataclasses
 import functools
 import inspect
 import math
+import os
 import re
+import sys
 import textwrap
 import types
 import weakref
@@ -1675,6 +1677,8 @@ def _replicate_grad(grad):
 
 
 def _is_params4bit(t):
+    if type(t) in (torch.Tensor, nn.Parameter):
+        return False  # walking the bases of these two breaks a compiled block
     return any(cls.__name__ == "Params4bit" for cls in type(t).__mro__)
 
 
@@ -3860,6 +3864,102 @@ def _mixed_dtype_linear(x, W, bias):
     return _FrozenUpcastLinear.apply(x, W, bias)
 
 
+_TP_LORA_FIRST = os.environ.get("UNSLOTH_LORA_FIRST_PEFT", "1") != "0"
+
+
+class _Shard:
+    """A plain class: a SimpleNamespace here breaks compiled blocks."""
+
+    bias = None
+
+
+def _tp_lora_first(self, base, W, x, bias, rows):
+    utils = sys.modules.get("unsloth.kernels.utils")
+    lora_A = self._modules.get("lora_A")
+    if (
+        not _TP_LORA_FIRST
+        or not getattr(utils, "LORA_FUSED_PASSES", True)
+        or lora_A is None
+        or base._modules.get("weight_fake_quantizer") is not None
+        or getattr(self, "disable_adapters", True)
+        or getattr(self, "merged", False)
+        or x.dim() < 2
+        or not (self.training or x.shape[-2] > 1)
+    ):
+        return None
+    compiling = torch.compiler.is_compiling()
+    if compiling and _TP_LORA_NO_COMPILED_ADDMM:
+        return None
+    adapters = [a for a in _active_adapter(self) or () if a in lora_A]
+    magnitudes = self._modules.get("lora_magnitude_vector") or ()
+    if not adapters or any(a in magnitudes for a in adapters):
+        return None
+    autocast = torch.is_autocast_enabled(x.device.type)
+    dtype = torch.get_autocast_dtype(x.device.type) if autocast else x.dtype
+    if dtype is not torch.bfloat16:
+        return None
+    x2 = x.reshape(-1, x.shape[-1]).to(dtype)
+    local, packed = _local_base(base), False
+    if local is not None:
+        packed = True
+        local.training = self.training
+        add = getattr(local, "_unsloth_lora_add", None)
+        add = None if add is None else add(x2)
+    elif "_unsloth_tp_packed4" in base.__dict__:
+        packed = True
+        shard = _Shard()
+        shard.weight_packed, shard.weight_scale = _packed4_operands(base)
+        shard.in_features = shard.weight_packed.shape[1] * 2
+        shard.compute_dtype = getattr(base, "compute_dtype", None)
+        if base.__dict__["_unsloth_tp_packed4"][0] == "nvfp4":
+            shard.weight_global_scale = _frozen_local(base.weight_global_scale)
+            shard._unsloth_nvfp4_dtype = base.__dict__.get("_unsloth_nvfp4_dtype", torch.bfloat16)
+        add = getattr(type(base), "_unsloth_lora_add", None)
+        add = None if add is None else add(shard, x2)
+    elif "_unsloth_tp_fp8" in base.__dict__:
+        return None
+    elif _is_params4bit(W):
+        from ..kernels.bnb_override import _nf4_lora_add
+
+        packed = True
+        shard = _Shard()
+        shard.weight = W
+        shard.compute_dtype = getattr(base, "compute_dtype", None)
+        shard.compute_type_is_set = getattr(base, "compute_type_is_set", False)
+        if compiling and x.dtype is torch.float32 is shard.compute_dtype:
+            x2 = x.reshape(-1, x.shape[-1])  # multiplied in float32, as on one GPU
+        add = _nf4_lora_add(shard, x2)
+    elif (
+        _is_float8_linear(base)
+        or W.requires_grad
+        or W.dim() != 2
+        or type(W) not in (torch.Tensor, nn.Parameter)
+        or not (W.dtype is dtype or (autocast and W.dtype is torch.float32))
+    ):
+        return None
+    if packed and add is None:
+        return None
+    delta = None if bias is None else bias.to(dtype)
+    for adapter in adapters:
+        A = _local(lora_A[adapter].weight).to(dtype)
+        B = _local(self.lora_B[adapter].weight)
+        if rows is not None:
+            B = _kv_rows(B, rows)
+        xA = _lora_dropout(self, adapter, x).to(dtype) @ A.t()
+        xA, Bt = xA.reshape(-1, xA.shape[-1]), B.to(dtype).t()
+        if delta is None:
+            delta = torch.addmm(xA.new_zeros(1), xA, Bt, alpha = self.scaling[adapter], beta = 0)
+        else:
+            delta = torch.addmm(delta, xA, Bt, alpha = self.scaling[adapter])
+    if packed:
+        out = add(delta)
+    elif compiling:
+        out = torch.addmm(delta, x2, W.to(dtype).t())
+    else:
+        out = delta.addmm_(x2, W.to(dtype).t())
+    return out.view(*x.shape[:-1], out.shape[-1])
+
+
 def _tp_projection_compute(self, x):
     weight, base = _weight(self)
     W = _fake_quantized(base, _local(weight))
@@ -3876,6 +3976,9 @@ def _tp_projection_compute(self, x):
     input_dtype = x.dtype
     if base.__dict__.get("_unsloth_tp_grouped"):
         return _tp_grouped_compute(self, base, x, W, bias)
+    first = _tp_lora_first(self, base, W, x, bias, rows)
+    if first is not None:
+        return first
     local = _local_base(base)
     if local is not None:
         local.training = self.training
@@ -6383,9 +6486,6 @@ def _check_pp_tp_composition(model, tp_mesh):
             "Unsloth: tensor parallelism does not compose with Unsloth pipeline parallelism "
             "(apply_pipeline_parallel) here: pass the model apply_pipeline_parallel was given."
         )
-    if stage.ctx.moe is not None:
-        from .pp_native import _PP_MOE_COMPOSED
-        raise ValueError(_PP_MOE_COMPOSED)
     if stage.dp_mesh is not None:
         raise ValueError(
             "Unsloth: apply_tensor_parallel must come before shard_model on a pipeline parallel model "
@@ -9080,7 +9180,8 @@ def _tp_length_grouped_sampler_class(base):
     if cls is None:
 
         def set_epoch(self, epoch):
-            self.epoch = int(epoch)
+            # Never back: Accelerate < 1.15 sends set_epoch(0) late.
+            self.epoch = max(int(epoch), self.epoch)
 
         def __iter__(self):
             self.generator = torch.Generator().manual_seed(self.seed + self.epoch)
@@ -9095,6 +9196,15 @@ def _tp_length_grouped_sampler_class(base):
     return cls
 
 
+def _tp_repeat_sampler_hook(sampler):
+    hook = getattr(sampler, "_unsloth_tp_set_epoch", None)
+    cls = type(sampler)
+    if hook is None and cls.__name__ == "RepeatSampler" and cls.__module__.startswith("trl."):
+        # TRL >= 1.21 has its own, which accelerate does not reach after a resume.
+        hook = getattr(sampler, "set_epoch", None)
+    return hook if callable(hook) else None
+
+
 def _tp_forward_set_epoch(data_loader):
     """BatchSamplerShard has no set_epoch, so on resume the inner sampler would replay epoch 0."""
     shard = getattr(data_loader, "batch_sampler", None)
@@ -9103,8 +9213,8 @@ def _tp_forward_set_epoch(data_loader):
     inner = getattr(shard, "batch_sampler", None)
     if inner is None:
         # dp 1: on resume a SkipBatchSampler hides the RepeatSampler from accelerate < 1.7.
-        hook = getattr(getattr(shard, "sampler", None), "_unsloth_tp_set_epoch", None)
-        if callable(hook):
+        hook = _tp_repeat_sampler_hook(getattr(shard, "sampler", None))
+        if hook is not None:
             _tp_install_batch_set_epoch(shard, hook, through_skip = True)
         return
     from transformers import trainer_pt_utils
@@ -9112,13 +9222,13 @@ def _tp_forward_set_epoch(data_loader):
     rebalance = getattr(trainer_pt_utils, "BatchRebalanceSampler", None)
     targets, monotone = [], True
     for x in (inner, getattr(inner, "sampler", None)):
-        if getattr(type(x), "_unsloth_tp_epoch_seeded", False) or (
-            rebalance is not None and type(x) is rebalance
-        ):
+        if getattr(type(x), "_unsloth_tp_epoch_seeded", False):
+            targets.append(x.set_epoch)
+        elif rebalance is not None and type(x) is rebalance:
             targets.append(x.set_epoch)
             monotone = False
-        elif callable(getattr(x, "_unsloth_tp_set_epoch", None)):
-            targets.append(x._unsloth_tp_set_epoch)
+        elif _tp_repeat_sampler_hook(x) is not None:
+            targets.append(_tp_repeat_sampler_hook(x))
     if not targets:
         return
 
@@ -9300,6 +9410,11 @@ def _tp_repeated_rows(data_loader, dp_size, split_batches):
     )
 
 
+def _cp_trainer_sizes_the_rows(trainer):
+    from .pp_native import is_pipeline_parallel
+    return _env_data_layout() is not None and not is_pipeline_parallel(trainer.model)
+
+
 def _tp_own_rollouts(trainer):
     rollout = getattr(trainer, "rollout_func", None)
     if rollout is not None:
@@ -9319,7 +9434,7 @@ def _tp_refuse_split_groups(trainer, dp_size):
         or not num_generations
         or not steps
         or _tp_own_rollouts(trainer)
-        or _env_data_layout() is not None
+        or _cp_trainer_sizes_the_rows(trainer)
     ):
         return
     rows = (getattr(trainer, "_train_batch_size", None) or args.per_device_train_batch_size) * steps
@@ -9348,7 +9463,7 @@ def _tp_grpo_eval_batch(
             c.__name__.endswith(("GRPOTrainer", "RLOOTrainer")) for c in type(trainer).__mro__
         )
         or _tp_own_rollouts(trainer)  # also vLLM's, until _tp_share_vllm ran
-        or _env_data_layout() is not None
+        or _cp_trainer_sizes_the_rows(trainer)
     ):
         return
     generations = (
@@ -9954,6 +10069,13 @@ def _tp_unpack_adam_shards(inner, saved):
 
 def _load_optimizer_local_state(optimizer, saved):
     from .fsdp2_native import _inner_optimizer
+    from .portable_resume import saved_muon_groups
+    with saved_muon_groups(None, _inner_optimizer(optimizer), saved):
+        _load_local_state(optimizer, saved)
+
+
+def _load_local_state(optimizer, saved):
+    from .fsdp2_native import _inner_optimizer
 
     from .portable_resume import _adapt_torchao_adam
 
@@ -10325,9 +10447,11 @@ def _tp_load_from_checkpoint(
     _release_inference_replica(self.model, target)
     payload = _tp_resume_payload(self, resume_from_checkpoint)
     if payload is _PORTABLE:
-        from .portable_resume import portable_load_weights
+        from .portable_resume import portable_load_weights, rescored_reference
 
-        n = portable_load_weights(target, resume_from_checkpoint)
+        best = self.__dict__.get("_unsloth_tp_best_load")
+        with contextlib.nullcontext() if best else rescored_reference(self):
+            n = portable_load_weights(target, resume_from_checkpoint)
         _print_rank0(
             f"Unsloth: parallel resume: every rank took its slices of {n} trainable tensors from "
             f"{resume_from_checkpoint}'s 1-GPU adapter."
@@ -10341,6 +10465,9 @@ def _tp_load_from_checkpoint(
             if p.requires_grad and p is not copy:
                 local = p._local_tensor if _is_dtensor(p) else p
                 local.copy_(payload["trainables"][name].to(local.device))
+    if not self.__dict__.get("_unsloth_tp_best_load"):
+        from .portable_resume import restore_reference_adapter
+        restore_reference_adapter(self, resume_from_checkpoint)
     _print_rank0(
         f"Unsloth: tensor parallel resume: every rank restored its local shards from {resume_from_checkpoint}."
     )
@@ -10421,6 +10548,9 @@ def _tp_load_optimizer_and_scheduler(self, checkpoint, *args, **kwargs):
         from .portable_resume import remap_scheduler_state
         state = local if local is not None else _resume_torch_load(path)
         self.lr_scheduler.load_state_dict(remap_scheduler_state(self.optimizer, state))
+    from .portable_resume import load_entropy_control
+
+    load_entropy_control(self, checkpoint)
     self.__dict__.pop("_unsloth_tp_resume", None)
     return None
 
@@ -10532,7 +10662,8 @@ def _forward_weights_router_aux(owner):
                 break
             if fn not in seen:
                 seen.append(fn)
-                if "unsloth_ga_scale_aux_loss" in code.co_names:
+                # Without a GPU Zoo's forward is a closure: the name is in co_freevars.
+                if "unsloth_ga_scale_aux_loss" in code.co_names + code.co_freevars:
                     return True
                 scope = getattr(fn, "__globals__", None) or {}
                 if depth > 0:

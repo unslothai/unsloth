@@ -2779,6 +2779,21 @@ def test_status_native_reports_supports_controlnet_false():
     assert b.status()["supports_controlnet"] is False
 
 
+def test_the_native_engine_gets_the_models_text_unless_a_request_names_one():
+    engine = _FakeEngine()
+    backend = _loaded_backend("chroma", engine = engine)
+    default = backend.status()["default_negative_prompt"]
+    assert default.startswith("This low quality greyscale")
+    for asked, sent in (
+        (dict(guidance = 3.5), default),
+        (dict(guidance = 3.5, negative_prompt = "rain"), "rain"),
+        (dict(guidance = 3.5, negative_prompt = ""), None),
+        (dict(guidance = 1.0), None),
+    ):
+        out = backend.generate(prompt = "a sloth", seed = 7, **asked)
+        assert (engine.calls[-1][1].negative_prompt, out["negative_prompt"]) == (sent, sent)
+
+
 def test_native_negative_prompt_reaches_sd_cli_only_when_cfg_runs():
     klein = _loaded_backend("flux.2-klein")
     assert klein.status()["supports_negative_prompt"] is True

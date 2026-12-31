@@ -241,8 +241,8 @@ def test_the_constraints_skip_a_package_installed_twice(monkeypatch):
 
 
 def test_the_manual_commands_build_from_source():
-    for text in (claude_agent_runtime.MANUAL_COMMAND, claude_agent.SDK_MISSING):
-        assert '--no-binary claude-agent-sdk "claude-agent-sdk==0.2.178"' in text
+    for text in (claude_agent_runtime.manual_command(), claude_agent.sdk_missing()):
+        assert "--no-binary claude-agent-sdk claude-agent-sdk==0.2.178" in text
 
 
 def test_the_repair_installs_the_version_studio_requires():
@@ -276,7 +276,7 @@ def test_an_installer_failure_is_reported_without_credentials(monkeypatch, tmp_p
         claude_agent_runtime.ensure_claude_agent_sdk()
     text = str(failure.value)
     assert "No matching distribution" in text and "secret" not in text
-    assert claude_agent_runtime.MANUAL_COMMAND in text
+    assert claude_agent_runtime.manual_command() in text
 
 
 def test_offline_mode_refuses_to_download(monkeypatch):

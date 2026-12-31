@@ -196,6 +196,8 @@ class VideoFamily:
     # A valid frame count is k*frame_step + frame_offset.
     default_steps: int = 40
     default_guidance: float = 4.0
+    # Used when a guided request names no negative prompt.
+    default_negative_prompt: Optional[str] = None
     default_num_frames: int = 121
     default_fps: int = 24
     fps_range: Optional[tuple[int, int]] = None
@@ -374,9 +376,11 @@ def local_cosmos3_pipeline_family(path: Optional[str]) -> Optional[str]:
     import json
     from pathlib import Path
 
+    from utils.scan_listing import scan_text
+
     def _read(name: str) -> Optional[dict]:
         try:
-            data = json.loads((Path(str(path)).expanduser() / name).read_text(encoding = "utf-8"))
+            data = json.loads(scan_text(Path(str(path)).expanduser() / name))
         except (OSError, ValueError, TypeError):
             return None
         return data if isinstance(data, dict) else None
@@ -431,6 +435,31 @@ _WAN21_VAE_UNTILED = UntiledVae(bytes_per_latent_pixel = 0.6 * 2**20, output_sca
 # The LTX-2 VAE holds every frame; LTX-2.5 is unmeasured and priced as 2.3.
 _LTX2_VAE_UNTILED = UntiledVae(bytes_per_frame_latent_pixel = 0.11 * 2**20, temporal_scale = 8)
 _WAN_UMT5_TE_PREQUANT = (("fp8", "text_encoder", "unsloth/Wan2.2-TI2V-5B-FP8"),)
+
+# Wan's sample_neg_prompt (wan/configs/shared_config.py), which its own code uses when a request names none.
+_WAN_NEGATIVE_PROMPT = (
+    "色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，低质量，"
+    "JPEG压缩残留，丑陋的，残缺的，多余的手指，画得不好的手部，画得不好的脸部，畸形的，毁容的，"
+    "形态畸形的肢体，手指融合，静止不动的画面，杂乱的背景，三条腿，背景人很多，倒着走"
+)
+_WAN_A14B_NEGATIVE_PROMPT = _WAN_NEGATIVE_PROMPT + "，裸露，NSFW"
+
+_LTX2_NEGATIVE_PROMPT = "blurry, low quality, still frame, frames, watermark, overlay, titles, has blurbox, has subtitles"
+# Lightricks' DEFAULT_NEGATIVE_PROMPT (ltx-pipelines utils/constants.py), for LTX-2.3 and later.
+_LTX23_NEGATIVE_PROMPT = (
+    "has_subtitles, has_blurbox, transition from black, transition to black, speech_ending_short, "
+    "blurry, out of focus, overexposed, underexposed, low contrast, washed out colors, excessive noise, "
+    "grainy texture, poor lighting, flickering, motion blur, distorted proportions, unnatural skin tones, "
+    "deformed facial features, asymmetrical face, missing facial features, extra limbs, disfigured hands, "
+    "wrong hand count, artifacts around text, inconsistent perspective, camera shake, incorrect depth of "
+    "field, background too sharp, background clutter, distracting reflections, harsh shadows, inconsistent "
+    "lighting direction, color banding, cartoonish rendering, 3D CGI look, unrealistic materials, uncanny "
+    "valley effect, incorrect ethnicity, wrong gender, exaggerated expressions, wrong gaze direction, "
+    "mismatched lip sync, silent or muted audio, distorted voice, robotic voice, echo, background noise, "
+    "off-sync audio, incorrect dialogue, added dialogue, repetitive speech, jittery movement, awkward "
+    "pauses, incorrect timing, unnatural transitions, inconsistent framing, tilted camera, flat lighting, "
+    "inconsistent tone, cinematic oversaturation, stylized filters, or AI artifacts."
+)
 
 _FAMILIES: tuple[VideoFamily, ...] = (
     VideoFamily(
@@ -539,6 +568,7 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         has_audio = True,
         default_steps = 8,
         default_guidance = 1.0,
+        default_negative_prompt = _LTX23_NEGATIVE_PROMPT,
         default_num_frames = 121,
         default_fps = 24,
         frame_step = 8,
@@ -580,6 +610,7 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         has_audio = True,
         default_steps = 40,
         default_guidance = 4.0,
+        default_negative_prompt = _LTX2_NEGATIVE_PROMPT,
         default_num_frames = 121,
         default_fps = 24,
         frame_step = 8,
@@ -652,11 +683,12 @@ _FAMILIES: tuple[VideoFamily, ...] = (
             "wan-ti2v",
             "wan2.2-ti2v",
             "wan-ti2v-5b",
-            "fastwan2.2-ti2v-5b-fullattn",
+            "fastwan2.2-ti2v-5b",
         ),
         has_audio = False,
         default_steps = 20,
         default_guidance = 5.0,
+        default_negative_prompt = _WAN_NEGATIVE_PROMPT,
         default_num_frames = 121,
         default_fps = 24,
         frame_step = 4,
@@ -714,6 +746,7 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         cfg2_kwarg = "guidance_scale_2",
         default_steps = 20,
         default_guidance = 3.5,
+        default_negative_prompt = _WAN_A14B_NEGATIVE_PROMPT,
         default_num_frames = 81,
         default_fps = 16,
         frame_step = 4,
@@ -743,6 +776,7 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         has_audio = False,
         default_steps = 30,
         default_guidance = 6.0,
+        default_negative_prompt = _WAN_NEGATIVE_PROMPT,
         default_num_frames = 33,
         default_fps = 16,
         frame_step = 4,
@@ -767,6 +801,7 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         has_audio = False,
         default_steps = 20,
         default_guidance = 6.0,
+        default_negative_prompt = _WAN_NEGATIVE_PROMPT,
         default_num_frames = 33,
         default_fps = 16,
         frame_step = 4,
@@ -958,14 +993,18 @@ _UNSUPPORTED_VIDEO_CHECKPOINTS: tuple[tuple[str, str], ...] = (
         _H3_IMAGE_NOT_VIDEO,
     ),
     (
-        # Only the dense-attention DMD students run, and only as Diffusers repos (video_dmd).
+        # Only the dense-attention DMD students run (video_dmd). Every FastWan2.2-TI2V-5B is one: its maker published no
+        # sparse-attention release of that size. It also loads from a GGUF file.
         r"(?:^|[/\\])(?=[^/\\]*(?<![a-z0-9])fastwan(?![a-z]))"
+        r"(?!(?![^/\\]*(?<![a-z0-9])(?:vsa|qad|lora)(?![a-z0-9]))[^/\\]*(?<![a-z0-9])"
+        r"fastwan-?2-2-ti2v-5b(?:(?![a-z0-9])[^/\\]*gguf|[/\\]*$))"
         r"(?!(?![^/\\]*(?:gguf|safetensors))[^/\\]*(?<![a-z0-9])"
         r"fastwan-?2-(?:2-ti2v-5b-fullattn|1-t2v-1-3b)(?![a-z0-9]))[^/\\]*[/\\]*$",
         "This is a FastVideo FastWan checkpoint Unsloth cannot run faithfully: the sparse-attention releases need "
-        "FastVideo's own attention kernels, and the dense-attention DMD students load only as their Diffusers "
-        "repos. Load FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers or FastVideo/FastWan2.1-T2V-1.3B-Diffusers "
-        "(3-step students) or Wan-AI/Wan2.1-T2V-1.3B-Diffusers instead.",
+        "FastVideo's own attention kernels, and of the dense-attention DMD students only the Diffusers repos and the "
+        "FastWan2.2-TI2V-5B GGUF files load. Load FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers, "
+        "Green-Sky/FastWan2.2-TI2V-5B-FullAttn-GGUF or FastVideo/FastWan2.1-T2V-1.3B-Diffusers (3-step students) or "
+        "Wan-AI/Wan2.1-T2V-1.3B-Diffusers instead.",
     ),
     (
         r"(?:^|[/\\])(?=[^/\\]*(?<![a-z0-9])anyflow(?![a-z]))[^/\\]*[/\\]*$",
@@ -1684,7 +1723,7 @@ def validate_video_reference_conditioning(
 # (steps, guidance) per variant, matched by substring, most specific first.
 _VIDEO_GENERATION_DEFAULTS: tuple[tuple[str, int, float], ...] = (
     # FastWan DMD students: 3 trained timesteps, no CFG; must precede every Wan key.
-    ("fastwan2.2-ti2v-5b-fullattn", 3, 1.0),
+    ("fastwan2.2-ti2v-5b", 3, 1.0),
     ("fastwan2.1-t2v-1.3b", 3, 1.0),
     ("cosmos3-nano", 35, 6.0),
     ("cosmos3-edge", 20, 6.0),
@@ -1762,6 +1801,12 @@ def _ltx_named_version(*identifiers: Optional[str]) -> Optional[str]:
             if version is not None:
                 return version
     return None
+
+
+def default_negative_prompt_for(fam: Any, *identifiers: Optional[str]) -> Optional[str]:
+    if fam.name == "ltx-2" and _ltx_named_version(*identifiers) == "2.3":
+        return _LTX23_NEGATIVE_PROMPT
+    return getattr(fam, "default_negative_prompt", None)
 
 
 def ltx25_is_dev(*identifiers: Optional[str]) -> bool:
