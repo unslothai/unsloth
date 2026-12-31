@@ -761,7 +761,12 @@ class _Rows(torch.utils.data.Dataset):
         return {"input_ids": self.ids[i], "labels": self.ids[i]}
 
 
-def _trainer_args(tmp, bs, **overrides):
+def _trainer_args(
+    tmp,
+    bs,
+    cls = None,
+    **overrides,
+):
     import transformers
 
     kwargs = dict(
@@ -785,7 +790,7 @@ def _trainer_args(tmp, bs, **overrides):
         disable_tqdm = True,
     )
     kwargs.update(overrides)
-    return transformers.TrainingArguments(**kwargs)
+    return (cls or transformers.TrainingArguments)(**kwargs)
 
 
 def _case_trainer(

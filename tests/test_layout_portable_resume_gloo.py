@@ -118,7 +118,13 @@ def _case(
 
         setattr(portable_resume, attr, counted)
 
-    class SequentialTrainer(transformers.Trainer):
+    parallel = os.environ.get("UNSLOTH_PARALLEL", "")
+    base_trainer = transformers.Trainer
+    if "cp=" in parallel:  # context parallel hooks into TRL's trainers only
+        trl = pytest.importorskip("trl")
+        base_trainer = trl.SFTTrainer
+
+    class SequentialTrainer(base_trainer):
         def _get_train_sampler(self, *args, **kwargs):
             return torch.utils.data.SequentialSampler(self.train_dataset)
 
@@ -194,12 +200,27 @@ def _case(
     g = torch.Generator().manual_seed(data_seed)
     data = _Rows(list(torch.randint(1, vocab, (_STEPS * _BATCH, 9), generator = g)))
     # Expert parallel and FSDP2 ranks read their own rows; tp / pp ranks read the same rows.
-    parallel = os.environ.get("UNSLOTH_PARALLEL", "")
     data_parallel = "UNSLOTH_FSDP2" in os.environ or "ep=" in parallel or "dp=" in parallel
     bs = _BATCH // 2 if data_parallel else _BATCH
+    extra, sft = {}, {}
+    if "cp=" in parallel:
+        import datasets
+
+        ids = [row.tolist() for row in data.ids]
+        data = datasets.Dataset.from_dict({"input_ids": ids, "labels": ids})
+        from tokenizers import Tokenizer, models
+
+        tokenizer = transformers.PreTrainedTokenizerFast(
+            tokenizer_object = Tokenizer(models.WordLevel({"<s>": 0}, unk_token = "<s>")),
+            pad_token = "<s>",
+            eos_token = "<s>",
+        )
+        extra = {"data_collator": transformers.default_data_collator, "processing_class": tokenizer}
+        sft = {"cls": trl.SFTConfig, "dataset_kwargs": {"skip_prepare_dataset": True}}
     args = _trainer_args(
         os.path.join(tmp, out),
         bs,
+        **sft,
         optim = optim,
         max_steps = _STEPS,
         gradient_accumulation_steps = 1,
@@ -208,7 +229,9 @@ def _case(
         save_steps = _SAVE_AT,
         save_only_model = save_only_model,
     )
-    trainer = SequentialTrainer(model = fresh(), args = args, train_dataset = data, callbacks = [Grads()])
+    trainer = SequentialTrainer(
+        model = fresh(), args = args, train_dataset = data, callbacks = [Grads()], **extra
+    )
     if lost is not None and rank == 1:
         os.remove(lost)
     trainer.train(resume_from_checkpoint = resume_from)
@@ -525,8 +548,7 @@ def test_rank_files_of_an_older_run_in_the_same_folder_are_not_resumed(
     if later == "one":  # the later run's files are also what one GPU resumes and what "best" means
         alone = _run(tmp, "one", out = f"{out}_one", data_seed = 7, resume_from = folder, **run)
         _close(alone, want, f"one over {layout}")
-        last = os.path.join(tmp, out, f"checkpoint-{_STEPS}")
-        best = _run(tmp, layout, out = f"{out}_best", resume_from = last, best = folder, **run)
+        best = _run(tmp, layout, out = f"{out}_best", resume_from = folder, best = folder, **run)
         from safetensors.torch import load_file
 
         for key, value in load_file(os.path.join(folder, "adapter_model.safetensors")).items():

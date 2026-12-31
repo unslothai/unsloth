@@ -2397,8 +2397,6 @@ class _EPMissingRankState(FileNotFoundError, EPLayoutChanged):
 
 
 class _EPOlderRun(EPLayoutChanged):
-    """The rank state is an older run's: a later run saved the folder again."""
-
     reason = None
 
 
