@@ -37,6 +37,7 @@ const load = (path: string) =>
       "react/jsx-runtime": { ...jsxRuntime, jsx, jsxs: jsx },
       "@/lib/utils": { cn: (...parts: unknown[]) => parts.filter(Boolean).join(" ") },
       "@/features/library/audio-playback": { playbackSeconds: () => 0 },
+      "../simple/source-context": { useAudioPageShown: () => true },
       "@/features/settings": { prefersReducedMotion: () => true },
       "../simple/use-edge-fade": { useEdgeFade: () => undefined },
     },

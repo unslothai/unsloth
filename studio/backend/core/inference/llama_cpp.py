@@ -7116,21 +7116,25 @@ def _plan_again_whole_on_card(load: Callable):
 
 
 class _SmallMmprojPlan(Exception):
-    """Plan again with a drafter beside the small projector; ``on=False`` starts ``today`` unchanged."""
+    """Plan with a drafter beside the small projector; ``in_ram``: the projector waits in RAM, still on the card."""
 
     def __init__(
         self,
         today: _one_card.Plan,
         on: bool = True,
+        in_ram: bool = False,
     ):
         super().__init__(today)
         self.today = today
         self.on = on
+        self.in_ram = in_ram
 
     def least_ctx(self, chat_tokens: Optional[int]) -> int:
         return max(
             _DFLASH_MMPROJ_SIBLING_MIN_CTX,
-            math.ceil(self.today.ctx * _DFLASH_MMPROJ_SIBLING_KEEP),
+            self.today.ctx
+            if self.in_ram
+            else math.ceil(self.today.ctx * _DFLASH_MMPROJ_SIBLING_KEEP),
             chat_tokens + _DFLASH_MMPROJ_SIBLING_CHAT_ROOM if chat_tokens else 0,
         )
 
@@ -7140,7 +7144,7 @@ class _SmallMmprojPlan(Exception):
             plan.drafter
             and plan.ctx >= self.least_ctx(chat_tokens)
             and plan.slots >= self.today.slots
-            and plan.gpu_projector >= self.today.gpu_projector
+            and (self.in_ram or plan.gpu_projector >= self.today.gpu_projector)
         ):
             raise _SmallMmprojPlan(self.today, on = False)
 
@@ -12189,9 +12193,8 @@ def _mmproj_small_sibling_enabled(env: Optional[Mapping[str, str]] = None) -> bo
     return raw.strip().lower() not in ("0", "off", "false", "no", "none")
 
 
-# Muse on a 24 GB RTX 40 whose desktop holds 1.5 to 2.3 GB: with the small projector the DFlash drafter fits beside the
-# model. In this range 60% to 79% of the context stays, 176,128 tokens or more, with 8-bit K/V.
 _DFLASH_MMPROJ_SIBLING_ENV = "UNSLOTH_DFLASH_MMPROJ_SIBLING"
+_DFLASH_MMPROJ_IN_RAM_FREE_MIB = (20_000, 24 * 1024)
 _DFLASH_MMPROJ_SIBLING_FREE_MIB = (22_250, 23_000)
 _DFLASH_MMPROJ_SIBLING_CHAT_ROOM = 32_768
 # Of the context without the drafter, and in tokens.
@@ -31620,9 +31623,9 @@ class LlamaCppBackend:
                 and kind == "cuda"
                 and _moe_switch(_DFLASH_MMPROJ_SIBLING_ENV) != "off"
                 and getattr(getattr(_SMALL_MMPROJ_PLAN, "plan", None), "on", True)
-                and _DFLASH_MMPROJ_SIBLING_FREE_MIB[0]
+                and _DFLASH_MMPROJ_IN_RAM_FREE_MIB[0]
                 <= free[0][1]
-                <= _DFLASH_MMPROJ_SIBLING_FREE_MIB[1]
+                <= _DFLASH_MMPROJ_IN_RAM_FREE_MIB[1]
                 and sys.platform == "linux"
                 and not _is_wsl()
                 and self._single_cuda_gpu_sm(free[0][0]) == 89
@@ -31650,9 +31653,27 @@ class LlamaCppBackend:
                     ),
                     0,
                 )
-                if 23 * 1024 <= _card_total <= 25 * 1024:
+                _mmproj_in_ram = (
+                    self._available_system_memory_mib() or 0
+                ) - mmproj_file_bytes // 1024**2 >= 2 * _HOST_RAM_HEADROOM_MIB and (
+                    self._pictures_read_on_gpu_from_ram(
+                        binary,
+                        mmproj_path,
+                        extra_args,
+                        [free[0][0]],
+                        read_gguf_architecture(model_path),
+                    )
+                )
+                if 23 * 1024 <= _card_total <= 25 * 1024 and (
+                    _mmproj_in_ram
+                    or _DFLASH_MMPROJ_SIBLING_FREE_MIB[0]
+                    <= free[0][1]
+                    <= _DFLASH_MMPROJ_SIBLING_FREE_MIB[1]
+                ):
                     _sibs = (
-                        _mmproj_small_siblings(mmproj_path)
+                        []
+                        if _mmproj_in_ram
+                        else _mmproj_small_siblings(mmproj_path)
                         if _mmproj_small_sibling_enabled()
                         else [q for q in (_mmproj_q8_sibling(mmproj_path),) if q]
                     )
@@ -31661,7 +31682,9 @@ class LlamaCppBackend:
                         for p in _sibs
                         if Path(p).is_file() and 0 < Path(p).stat().st_size < mmproj_file_bytes
                     ]
-                    _small_mmproj_bytes: Optional[int] = min(_disk_sizes) if _disk_sizes else None
+                    _small_mmproj_bytes: Optional[int] = (
+                        0 if _mmproj_in_ram else min(_disk_sizes) if _disk_sizes else None
+                    )
                     if _small_mmproj_bytes is None and hf_repo:
                         try:
                             _repo_files = _companion_repo_files(hf_repo, hf_token)
@@ -31681,7 +31704,8 @@ class LlamaCppBackend:
                             )
                     if (
                         _small_mmproj_bytes is not None
-                        and 0 < _small_mmproj_bytes < mmproj_file_bytes
+                        and _small_mmproj_bytes < mmproj_file_bytes
+                        and (_mmproj_in_ram or _small_mmproj_bytes > 0)
                         and (target + _small_mmproj_bytes) * _AUTO_DFLASH_SPILL_MARGIN
                         + _AUTO_DFLASH_ONLY_DRAFTER_ROOM_BYTES
                         <= free_bytes
@@ -31709,6 +31733,7 @@ class LlamaCppBackend:
                                 },
                             )
                             self._dflash_small_mmproj_hit = bool(resident)
+                            self._dflash_mmproj_in_ram = bool(resident and _mmproj_in_ram)
                             # The first pass plans without the drafter: both finished plans are compared.
                             resident = bool(
                                 resident and getattr(_SMALL_MMPROJ_PLAN, "plan", None) is not None
@@ -51846,7 +51871,9 @@ class LlamaCppBackend:
         mmproj_path: Optional[str],
         extra_args: Optional[Iterable[str]],
         gpu_ids: Sequence[int],
+        architecture: Optional[str] = None,
     ) -> bool:
+        """``architecture``: asked on CUDA before the model's header was read."""
         switch = _moe_switch(_MMPROJ_KEEPS_CTX_ENV)
         if switch == "off" or len(gpu_ids) != 1 or not mmproj_path:
             return False
@@ -51857,7 +51884,11 @@ class LlamaCppBackend:
             # On a full Radeon a long prompt's work buffers can leave a picture no room (#25479): unmeasured, so opt-in.
             if switch != "on" and self._mtp_draft_gpu_backend(str(binary)) != "cuda":
                 return False
-            env = self._pin_opt_in_spawn_env(cmd, os.environ, tuple(gpu_ids), rows = rows)
+            if architecture:
+                env = dict(os.environ)
+                _pin_opt_in_env(cmd, env, architecture = architecture, backend = "cuda", rows = rows)
+            else:
+                env = self._pin_opt_in_spawn_env(cmd, os.environ, tuple(gpu_ids), rows = rows)
         except Exception as exc:  # noqa: BLE001 -- unknown build or card: today's plan
             logger.debug("Projector probe failed: %s", exc)
             return False
@@ -52962,6 +52993,7 @@ class LlamaCppBackend:
             self._dflash_spill_chain_plan = False
             self._dflash_spill_chain_picked = False
             self._dflash_small_mmproj_picked = self._dflash_small_mmproj_hit = False
+            self._dflash_mmproj_in_ram = False
             self._dflash_ngram_chain_drops = ()
             _spec_canon = _canonicalize_spec_mode(speculative_type) or "auto"
             _spec_canon_requested = _spec_canon
@@ -56631,6 +56663,12 @@ class LlamaCppBackend:
                         )
                         _mm_kept_in_ram = bool(
                             _mm_may_go_to_ram and _projector_plan and _projector_plan.on
+                        ) or bool(
+                            self._dflash_small_mmproj_picked
+                            and self._dflash_mmproj_in_ram
+                            and not explicit_ctx
+                            and not tensor_parallel
+                            and _own_vram([i for i, _f in gpus])
                         )
                         if (
                             _mm_needs_fit
@@ -56675,6 +56713,18 @@ class LlamaCppBackend:
                                 _mm_needs_fit = False
                                 break
                         if _mm_kept_in_ram:
+                            if (
+                                self._dflash_small_mmproj_picked
+                                and _mm_small_orig is None
+                                and _mmproj_small_sibling_enabled()
+                            ):
+                                for _mm_sib in _mmproj_small_siblings(
+                                    launch_mmproj_path, (_mmproj_small_fetched, _mmproj_q8_fetched)
+                                ):
+                                    _mm_sib_bytes = self._mmproj_vram_bytes(_mm_sib)
+                                    if 0 < _mm_sib_bytes < mmproj_size:
+                                        launch_mmproj_path, mmproj_size = _mm_sib, _mm_sib_bytes
+                                        break
                             _apply_mmproj_cpu_pin(_mm_floor_ctx, quiet = True)
                             _mm_needs_fit = True
                         elif _mm_needs_fit:
@@ -59276,7 +59326,9 @@ class LlamaCppBackend:
                         _kv_step_target = _kv_step_target_ctx(
                             requested_ctx,
                             effective_ctx,
-                            _QWEN4_KV_STEP_AUTO_TARGET_CTX
+                            _small_mmproj_plan.today.ctx
+                            if self._dflash_mmproj_in_ram and _small_mmproj_plan is not None
+                            else _QWEN4_KV_STEP_AUTO_TARGET_CTX
                             if _qwen4_ctx_policy or self._dflash_small_mmproj_picked
                             else 0,
                         )
@@ -67141,7 +67193,9 @@ class LlamaCppBackend:
                     if _small_mmproj_plan is not None:
                         _small_mmproj_plan.settle(_this_plan, intent.open_chat_tokens)
                     elif getattr(self, "_dflash_small_mmproj_hit", False):
-                        raise _SmallMmprojPlan(_this_plan)
+                        raise _SmallMmprojPlan(
+                            _this_plan, in_ram = getattr(self, "_dflash_mmproj_in_ram", False)
+                        )
                     if _projector_plan is not None:
                         _projector_plan.settle(
                             _this_plan,
@@ -73332,6 +73386,19 @@ class LlamaCppBackend:
                     )
                     self._kill_process()
                     raise _ProjectorInRamPlan(_projector_plan.today, on = False)
+                if (
+                    not healthy
+                    and _small_mmproj_plan is not None
+                    and _small_mmproj_plan.on
+                    and _small_mmproj_plan.in_ram
+                    and not _load_cancelled()
+                ):
+                    logger.warning(
+                        "llama-server did not start with the drafter and the vision projector in system RAM; "
+                        "starting it without the drafter."
+                    )
+                    self._kill_process()
+                    raise _SmallMmprojPlan(_small_mmproj_plan.today, on = False)
                 if not healthy and _least_ctx_on and not _load_cancelled():
                     logger.warning(
                         "llama-server did not start with %d tokens of context; starting it with %d.",
