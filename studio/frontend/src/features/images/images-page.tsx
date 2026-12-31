@@ -581,6 +581,7 @@ import {
   type ImportedRecipe,
   importedRecipe,
   importNotApplied,
+  completeImport,
   literalPromptNotApplied,
   variationApplies,
   textualInversionLabel,
@@ -3659,7 +3660,13 @@ export function ImagesPage({
         tagged.loras.length > 0
           ? { ...recipe, loras: [...(Array.isArray(recipe.loras) ? recipe.loras : []), ...tagged.loras] }
           : recipe;
-      const settings = recipeSettings(merged, { width, height, steps, guidance });
+      const { settings, missed: notInFile } = completeImport(
+        recipe,
+        recipeSettings(merged, { width, height, steps, guidance }),
+        (tool) => isWorkflowEnabled(tool, supported),
+        latestPrompts.current[useImageWorkflowStore.getState().workflow],
+        (tool) => latestPrompts.current[recipeWorkflowTab(tool)],
+      );
       const localized = settings.localized_edit;
       const restoredOk = restoreSettings(
         {
@@ -3716,6 +3723,7 @@ export function ImagesPage({
         ...hiresNotApplied(hiresFromRecipe(settings), status?.loaded ? status.hires : null),
         ...unknownRecipeKeys(recipe),
       ];
+      notApplied.unshift(...notInFile);
       notApplied.unshift(...detailerNotApplied(Boolean(settings.detailer), detailerReady));
       if (tiMatch) {
         const { installed, missing } = tiMatch;
@@ -3774,7 +3782,7 @@ export function ImagesPage({
       }
       return true;
     },
-    [restoreSettings, width, height, steps, guidance, status, samplerOptions, availableLoras, loraCapable, loraCatalogFamily, sdCaps, embeddingsEnabled, shiftControl, cfgIntervalSupported, detailerReady],
+    [restoreSettings, width, height, supported, steps, guidance, status, samplerOptions, availableLoras, loraCapable, loraCatalogFamily, sdCaps, embeddingsEnabled, shiftControl, cfgIntervalSupported, detailerReady],
   );
   const importSettingsFromFile = useCallback(
     async (file: File | Uint8Array) => {
@@ -4464,6 +4472,12 @@ export function ImagesPage({
       return engineRequestField(hostEngineChoice(target && target === key ? choice : readEngineChoices()[target] ?? stored[target], hostStatus));
     },
     [],
+  );
+
+  const weighsEngines = useCallback(
+    (repoId: string, opts: ImageLoadOptions, advanced: LoadAdvanced) =>
+      opts.kind === "gguf" && mediaOffersOf(mediaOffers, repoId)?.weighEngines === true && !engineFor(repoId, opts, advanced),
+    [engineFor, mediaOffers],
   );
 
   const residentPrecisionKey = precisionResidentKey(status);
@@ -5182,6 +5196,12 @@ export function ImagesPage({
           : diffusionStagingEntries(plan.entries, repoId, opts);
         return { plan, entries };
       };
+      const planDownload = async () => {
+        const auto = await planFor(advanced);
+        return !downloadSnapshot && weighsEngines(repoId, opts, advanced)
+          ? leadingEnginePlan(auto, (engine) => planFor({ ...advanced, engine }))
+          : auto;
+      };
       const planOffer = async (offer: DownloadOffer, engine?: PickedEngine) => {
         const target = { kind: offer.loadKind, filename: offer.filename };
         const own = currentLoadAdvanced(offer.repoId, familyOverrideRequired, false, target);
@@ -5219,7 +5239,7 @@ export function ImagesPage({
       let planned = false;
       try {
         let thrown: unknown;
-        let { plan, entries } = await planFor(advanced).catch((error: unknown) => {
+        let { plan, entries } = await (downloadOnly ? planDownload() : planFor(advanced)).catch((error: unknown) => {
           const refusal = refusalOf(error);
           if (!refusal) throw error;
           thrown = error;
@@ -5409,7 +5429,7 @@ export function ImagesPage({
       advanced = { ...advanced, local_files_only: true };
       return handleLoadRef.current(repoId, opts, advanced, pickToastId);
     },
-    [stage, currentLoadAdvanced, pickComponentFiles, requestDownloadPlan, requestConsent, modelSelectionAction, pickGuard, revertPick, pickToast, engineFor, offerLoadAnyway, dismissLoadAnyway, dropRefusedLoras, dropDeploy],
+    [stage, currentLoadAdvanced, pickComponentFiles, requestDownloadPlan, requestConsent, modelSelectionAction, pickGuard, revertPick, pickToast, engineFor, weighsEngines, offerLoadAnyway, dismissLoadAnyway, dropRefusedLoras, dropDeploy],
   );
   const loadOrStageRef = useRef(loadOrStage);
   useEffect(() => {
@@ -5449,9 +5469,7 @@ export function ImagesPage({
         );
       const ask = async (engine?: PickedEngine) => ({ plan: await planWith(engine) });
       const auto = await ask();
-      const weigh =
-        opts.kind === "gguf" && mediaOffersOf(mediaOffers, repoId)?.weighEngines && !engineFor(repoId, opts, advanced);
-      const { plan } = weigh ? await leadingEnginePlan(auto, ask) : auto;
+      const { plan } = weighsEngines(repoId, opts, advanced) ? await leadingEnginePlan(auto, ask) : auto;
       const requiredBytes = plan.required_bytes ?? 0;
       if (requiredBytes <= 0 || plan.plan_failed) return null;
       return {
@@ -5461,7 +5479,7 @@ export function ImagesPage({
           plan.checkpoint_bytes ?? meta.expectedBytes ?? 0,
       };
     },
-    [currentLoadAdvanced, downloadPlanBody, engineFor, mediaOffers, modelSelectionAction, textEncoderFiles, vaeFile],
+    [currentLoadAdvanced, downloadPlanBody, weighsEngines, modelSelectionAction, textEncoderFiles, vaeFile],
   );
 
   const beginPick = useCallback(() => {
@@ -7879,6 +7897,23 @@ export function ImagesPage({
   const latestHoldsUpload = useRef(holdsUpload);
   latestHoldsUpload.current = holdsUpload;
   const pickShowsOnly = stripPickShowsOnly(workflow, holdsUpload);
+  // The strip rests while the page redraws: a new element would redraw every tile.
+  const runTile = useMemo(
+    () =>
+      livePreviewShown && (
+        <RunStripTile
+          progress={genProgress}
+          current={stagePreviewShown}
+          onPick={() => {
+            if (pickShowsOnly) previewRequest.current += 1;
+            else editRequest.current += 1;
+            setPickedDuringRun(false);
+            setStageView("result");
+          }}
+        />
+      ),
+    [genProgress, livePreviewShown, stagePreviewShown, pickShowsOnly],
+  );
   const takePicture = (picture: StagePicture) =>
     void readSource(picture.read, (dataUrl) => handleInitChange(dataUrl, picture.id));
   const startOnStage = (picture: StagePicture, tool: WorkflowId) =>
@@ -8618,20 +8653,7 @@ export function ImagesPage({
                       ? null
                       : `image:${selected.id}`
                 }
-                lead={
-                  livePreviewShown && (
-                    <RunStripTile
-                      progress={genProgress}
-                      current={stagePreviewShown}
-                      onPick={() => {
-                        if (pickShowsOnly) previewRequest.current += 1;
-                        else editRequest.current += 1;
-                        setPickedDuringRun(false);
-                        setStageView("result");
-                      }}
-                    />
-                  )
-                }
+                lead={runTile}
                 examples={IMAGE_EXAMPLES}
                 onExample={(example) => workOnExample(example)}
                 onFile={(file) => void readSource(file, workOn)}

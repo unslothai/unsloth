@@ -233,7 +233,7 @@ def test_style_controls_real_http(harness, style, mode):
 
 @pytest.mark.parametrize("style", ("reasoning_effort", "reasoning"))
 def test_wider_levels_go_out_only_when_the_server_lists_them(harness, monkeypatch, style):
-    monkeypatch.setattr(ep, "_published_efforts", {})
+    monkeypatch.setattr(ep, "_custom_controls", {})
     server, wide = harness.server._httpd, {"reasoning_effort": "xhigh"}
 
     def sent(model = "test-model", **controls):
@@ -252,10 +252,9 @@ def test_wider_levels_go_out_only_when_the_server_lists_them(harness, monkeypatc
         assert sent("gateway", reasoning_effort = level) == expected(style, level)
     listed = server.listed
     assert sent(**wide) == expected(style, "xhigh")
-    ep._published_efforts.clear()
     assert sent(enable_thinking = False, **wide) == expected(style, "none")
-    assert sent(reasoning_effort = "high") == expected(style, "high")
-    assert server.listed == listed, "the listing is kept and read only for a wider level"
+    assert sent(reasoning_effort = "high") == expected(style, "low"), "a server can refuse high"
+    assert server.listed == listed, "the listing is kept"
 
 
 def test_fail_closed_and_legacy_body(harness):
@@ -369,7 +368,7 @@ def test_responses_legacy_semantics(harness):
 @pytest.mark.parametrize("style", ("reasoning_effort", "reasoning"))
 @pytest.mark.parametrize("mode", ["client", "route"])
 def test_own_levels_send_their_api_value(harness, monkeypatch, style, mode):
-    monkeypatch.setattr(ep, "_published_efforts", {})
+    monkeypatch.setattr(ep, "_custom_controls", {})
     harness.server._httpd.models = [
         {"id": "test-model", "reasoning": {"supported_efforts": ["low", "max"]}}
     ]
@@ -384,7 +383,6 @@ def test_own_levels_send_their_api_value(harness, monkeypatch, style, mode):
         ({"enable_thinking": False, "reasoning_effort": "xhigh"}, "none"),
     ]:
         assert reasoning(harness.send(mode, cfg, **controls)) == expected(style, value), controls
-    assert ep._published_efforts == {}, "own levels need no listing"
     top = {"high": "high", "max": "5"}
     body = harness.send(mode, {**cfg, "effort_levels": top}, reasoning_effort = "xhigh")
     assert reasoning(body) == expected(style, "5")

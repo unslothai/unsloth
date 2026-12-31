@@ -791,3 +791,14 @@ def test_network_share_clips_are_refused_before_any_stat(monkeypatch, embedded):
     with pytest.raises(OSError, match = "network share"):
         fc._own_video_part(cell, None, fc._HubClips("someone/clips"))
     assert clip not in stats
+
+
+@pytest.mark.parametrize("answer", ["answer", "caption"])
+def test_an_empty_question_asks_for_a_caption_only_if_the_text_is_one(answer):
+    rows = {"video": CLIPS, "question": [QUESTION, ""], answer: ANSWERS}
+    texts = [
+        next(part["text"] for part in row["messages"][0]["content"] if part["type"] == "text")
+        for row in _format(Dataset.from_dict(rows))
+    ]
+    picked = "Answer the question in this video." if answer == "answer" else "Describe this video."
+    assert texts == [QUESTION, picked]

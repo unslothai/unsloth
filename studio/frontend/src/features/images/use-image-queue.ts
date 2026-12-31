@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { type ImageQueueJob, listDiffusionQueue } from "./api";
-import { newlyFinished, queueBusy } from "./lib/generation-queue";
+import { newlyFinished, queueBusy, shownQueue } from "./lib/generation-queue";
 
 const BUSY_POLL_MS = 1000;
 const IDLE_POLL_MS = 5000;
@@ -20,7 +20,7 @@ export function useImageQueue(active: boolean, onFinished: (jobs: ImageQueueJob[
   const apply = useCallback((next: ImageQueueJob[]) => {
     const finished = newlyFinished(jobsRef.current, next);
     jobsRef.current = next;
-    setJobs((shown) => (shown.length || next.length ? next : shown));
+    setJobs((shown) => shownQueue(shown, next));
     if (finished.length) finishedRef.current(finished);
   }, []);
 
@@ -43,8 +43,15 @@ export function useImageQueue(active: boolean, onFinished: (jobs: ImageQueueJob[
   useEffect(() => {
     if (!active) return;
     void refresh();
-    const timer = setInterval(() => void refresh(), busy ? BUSY_POLL_MS : IDLE_POLL_MS);
-    return () => clearInterval(timer);
+    const poll = () => {
+      if (busy || !document.hidden) void refresh();
+    };
+    const timer = setInterval(poll, busy ? BUSY_POLL_MS : IDLE_POLL_MS);
+    document.addEventListener("visibilitychange", poll);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", poll);
+    };
   }, [active, busy, refresh]);
 
   return { jobs, polled, refresh, apply };
