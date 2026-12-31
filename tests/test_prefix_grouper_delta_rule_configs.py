@@ -31,6 +31,13 @@ import triton.language as tl
 def recompute_w_u_fwd_kernel(x, K: tl.constexpr, V: tl.constexpr):
     pass
 
+@triton.autotune(
+    configs = [triton.Config({}, num_warps = 4, num_stages = s) for s in (2, 3, 4)], key = ["K", "V"]
+)
+@triton.jit
+def prepare_wy_repr_bwd_kernel(x, K: tl.constexpr, V: tl.constexpr):
+    pass
+
 @triton.heuristics({"HAS_SCALE": lambda args: args["scale"] is not None})
 @triton.autotune(configs = [triton.Config({}, num_warps = w) for w in (1, 2, 4, 8)], key = ["H"])
 @triton.jit
@@ -88,7 +95,7 @@ def test_trl_delta_rule_kernels_compile_the_measured_config(kernels, fla_cache, 
 
 @pytest.mark.skipif(torch.version.hip is not None, reason = "the measured configs are NVIDIA's")
 @pytest.mark.parametrize("full", ["0", "1"])
-def test_every_layer_launches_the_measured_config_untimed(kernels, fla_cache, monkeypatch, full):
+def test_every_layer_launches_the_settled_config(kernels, fla_cache, monkeypatch, full):
     if not hasattr(fla_cache, "_measured_pick"):
         pytest.skip("this unsloth_zoo has no measured configs")
     monkeypatch.delenv("UNSLOTH_FLA_AUTOTUNE_PRUNE", raising = False)
@@ -98,29 +105,37 @@ def test_every_layer_launches_the_measured_config_untimed(kernels, fla_cache, mo
     timed, launched = [], []
 
     def bench(self, *args, config, **kwargs):
-        timed.append(config.num_warps)
-        return [float(config.num_warps)]
+        timed.append(config.num_stages)
+        return [1.0 / config.num_stages]
 
     monkeypatch.setattr(triton.runtime.autotuner.Autotuner, "_bench", bench)
-    monkeypatch.setattr(
-        triton.runtime.jit.JITFunction,
-        "run",
-        lambda self, *args, **kwargs: launched.append((self.__name__, kwargs["num_warps"])),
-    )
+
+    def launch(
+        self,
+        *args,
+        warmup = False,
+        **kwargs,
+    ):
+        if not warmup:
+            launched.append((self.__name__, kwargs["num_warps"], kwargs["num_stages"]))
+
+    monkeypatch.setattr(triton.runtime.jit.JITFunction, "run", launch)
     use_fla_autotuner(kernels)
     x = torch.zeros(1)
     for _layer in range(3):
         kernels.chunk_local_cumsum_scalar_kernel[(1,)](x, scale = 1.0, H = 16)
         kernels.recompute_w_u_fwd_kernel[(1,)](x, K = 128, V = 128)
+        kernels.prepare_wy_repr_bwd_kernel[(1,)](x, K = 128, V = 128)
     if full == "1":
-        assert len(timed) == 4 + 9
+        assert len(timed) == 4 + 9 + 3
     else:
-        assert not timed
+        assert timed == [2, 3, 4]  # prepare_wy_repr_bwd_kernel, once
         assert (
             launched
             == [
-                ("chunk_local_cumsum_scalar_kernel", 1),
-                ("recompute_w_u_fwd_kernel", 4),
+                ("chunk_local_cumsum_scalar_kernel", 1, 3),
+                ("recompute_w_u_fwd_kernel", 4, 3),
+                ("prepare_wy_repr_bwd_kernel", 4, 4),
             ]
             * 3
         )

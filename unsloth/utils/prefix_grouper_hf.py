@@ -502,7 +502,10 @@ def use_fla_autotuner(kernels):
             # @triton.heuristics wraps the autotuner of the gate's cumulative sum.
             tuner = kernel if type(kernel) is plain else getattr(kernel, "fn", None)
             if type(tuner) is plain and hasattr(tuner, "keys"):
-                tuner.kernel_name = tuner.fn.fn.__name__
+                name = tuner.fn.fn.__name__
+                # TRL's tiles are 32 wide on RTX cards, the table's 64: its pick is 4% slower (RTX 3060), so time all.
+                own_tiles = name == "prepare_wy_repr_bwd_kernel"
+                tuner.kernel_name = f"tree_{name}" if own_tiles else name
                 tuner.__class__ = CachedAutotuner
     except Exception:
         pass  # TRL's own autotune
