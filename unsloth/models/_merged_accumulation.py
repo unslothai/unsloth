@@ -451,7 +451,10 @@ def _held(device):
 
 
 def _say(message):
-    print(f"Unsloth: {message}")
+    try:
+        print(f"Unsloth: {message}")
+    except Exception:
+        pass
 
 
 def _start(trainer, samples, items):
@@ -571,18 +574,22 @@ def _plan_step(trainer, samples, items):
         _check(samples)
     except NotMergeable:
         return
-    apart = _control_step(trainer, state)
+    groups = _groups(samples, state["size"])
+    if all(len(g) == 1 for g in groups):
+        return  # padding would cost more than it saves: this step is the trainer's own
+    control = _control_step(trainer, state)
     if not state["size"]:
         _layers_back_for_apart(trainer, state)
         return
-    groups = [[s] for s in samples] if apart else _groups(samples, state["size"])
-    if all(len(g) == 1 for g in groups) and not state["timing"]["on"]:
-        return
+    if control:
+        groups = [[s] for s in samples]
     state["step"] = {
         "samples": samples,
         "groups": groups,
         "at": 0,
         "loss": None,
+        "returned": [],
+        "control": control,
         "counters": _counters(trainer),
         "t": None,
     }
@@ -612,23 +619,45 @@ def _int8_rows(samples):
     return len(samples)
 
 
-def _apart_again(trainer, state, model):
+def _turn_off(state, what, error):
+    """Merging is an extra: whatever goes wrong in it ends it for the run, never the training."""
+    state["size"] = 0
+    state.pop("next", None)
+    if state.get("timing"):
+        state["timing"]["on"] = False
+    _say(
+        f"offload_layers runs the micro-batches of each step apart from here on ({what}: {type(error).__name__}: {error})."
+    )
+
+
+def _guarded(state, what, fn, *args):
+    try:
+        fn(*args)
+        return True
+    except Exception as error:
+        _turn_off(state, what, error)
+        return False
+
+
+def _apart_again(trainer, state, step, model):
     """What a failed batch left behind must not reach the user's own setting."""
     for p in model.parameters():
         if p.requires_grad:
             p.grad = None
-    reset = getattr(state["swapper"], "reset", None)
-    if reset is not None:
-        reset()
-    try:
+
+    def kept_outputs():
         from . import _utils as u
         kept = u._dequant_cache._KEPT
         if kept is not None:
             kept.reset_kept_outputs()
-    except Exception:
-        pass
-    _empty_cache()
-    trainer.__dict__.update(state["step"]["counters"])
+
+    for clean in (getattr(state["swapper"], "reset", None), kept_outputs, _empty_cache):
+        if clean is not None:
+            try:
+                clean()
+            except Exception:
+                pass
+    trainer.__dict__.update(step["counters"])
 
 
 def _run_group(trainer, inner, model, group, state, items, args, kwargs):
@@ -667,11 +696,11 @@ def _step(trainer, inner, model, inputs, items, args, kwargs):
     group, inside = _group_at(step, at)
     if group is None or samples[at] is not inputs:
         state["step"] = None
-        if inside:
-            raise RuntimeError(
-                "Unsloth: offload_layers already trained on this micro-batch as part of one larger batch, but "
-                f"training_step got different inputs for it. Set {_ENV}=0 to turn it off."
-            )
+        if inside:  # already trained on, but as another micro-batch than the trainer now hands over
+            return _start_again(
+                trainer, inner, model, step, state, at, inputs, items, args, kwargs,
+                "offload_layers got another micro-batch than the one it had joined",
+            )  # fmt: skip
         return inner(trainer, model, inputs, items, *args, **kwargs)
     step["at"] = at + 1
     if step["at"] == len(samples):
@@ -679,47 +708,51 @@ def _step(trainer, inner, model, inputs, items, args, kwargs):
     if inside:
         loss = step["loss"].new_zeros(())  # its share is in the group's loss
     else:
-        if at == 0:
-            _time_begin(state, step)
+        if at == 0 and not _guarded(state, "timing", _time_begin, state, step):
+            state["step"] = None
+            return inner(trainer, model, inputs, items, *args, **kwargs)
         if len(group) == 1:
             loss = inner(trainer, model, inputs, items, *args, **kwargs)
         else:
-            peaks = _peaks(state)
             try:
-                loss = _run_group(trainer, inner, model, group, state, items, args, kwargs)
-            except out_of_memory_errors() as error:
+                peaks = _peaks(state)
+                loss, why = (
+                    _run_group(trainer, inner, model, group, state, items, args, kwargs),
+                    None,
+                )
+            except Exception as error:
+                # The user's own error comes again below, from the user's own micro-batch.
+                why = (
+                    f"offload_layers ran out of GPU memory with {len(group)} micro-batches as one batch"
+                    if isinstance(error, out_of_memory_errors())
+                    else f"offload_layers cannot run these micro-batches as one batch ({type(error).__name__}: {error})"
+                )
                 # The frames hold the failed batch's tensors.
                 traceback.clear_frames(error.__traceback__)
-                loss = None
-                why = f"offload_layers ran out of GPU memory with {len(group)} micro-batches as one batch"
-            except NotMergeable as error:
-                traceback.clear_frames(error.__traceback__)
-                loss, why = (
-                    None,
-                    f"offload_layers cannot run these micro-batches as one batch ({error})",
-                )
-            if loss is None:
+            if why is not None:
                 return _start_again(
-                    trainer, inner, model, step, state, at, items, args, kwargs, why
+                    trainer, inner, model, step, state, at, inputs, items, args, kwargs, why
                 )
-            _look_at_room(state, peaks)
+            _guarded(state, "free memory", _look_at_room, state, peaks)
         step["loss"] = loss
+        step["returned"].append(loss)
     if step["at"] == len(samples):
-        _time_end(trainer, state, step)
+        _guarded(state, "timing", _time_end, trainer, state, step)
     return loss
 
 
-def _start_again(trainer, inner, model, step, state, at, items, args, kwargs, why):
-    state["step"], state["size"] = step, 0
-    _apart_again(trainer, state, model)
-    state["step"] = None
+def _start_again(trainer, inner, model, step, state, at, inputs, items, args, kwargs, why):
+    state["step"], state["size"] = None, 0
+    _apart_again(trainer, state, step, model)
     _say(
         f"{why}: this step starts again with your own batch size and accumulation, which stay for the rest of the run."
     )
-    # Their losses are already with the trainer; only their gradients are needed again.
-    for sample in step["samples"][:at]:
-        inner(trainer, model, sample, items, *args, **kwargs)
-    return inner(trainer, model, step["samples"][at], items, *args, **kwargs)
+    # The trainer already added the joined losses to its sum: the last one returned makes up the difference.
+    again = [
+        inner(trainer, model, sample, items, *args, **kwargs) for sample in step["samples"][:at]
+    ]
+    loss = inner(trainer, model, inputs, items, *args, **kwargs)
+    return loss + sum(again) - sum(step["returned"]) if again else loss
 
 
 def _cards(state):
@@ -846,7 +879,7 @@ def _time_end(trainer, state, step):
             timing["on"] = False  # every step still compiles: no answer to be had
         return
     tokens = sum(_tokens(s) for s in step["samples"])
-    if passes == count:
+    if step["control"]:
         timing["apart"].append(seconds / tokens)
         if len(timing["apart"]) < _TIMED:
             return

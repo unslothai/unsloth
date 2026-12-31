@@ -4,6 +4,8 @@
 """offload_layers: a step's micro-batches run as one batch, and nothing the trainer reports or saves changes."""
 
 import inspect
+import os
+import random
 import types
 
 import pytest
@@ -19,6 +21,7 @@ from unsloth.models import _merged_accumulation as merge
 
 torch.set_num_threads(min(4, torch.get_num_threads()))
 GIB = 1024**3
+_TIME_BEGIN = merge._time_begin
 
 
 class _Swap:
@@ -143,7 +146,7 @@ def _train(
         gradient_accumulation_steps = accumulate,
         max_steps = steps,
         learning_rate = 1e-3,
-        logging_steps = 1,
+        logging_steps = extra.pop("logging", 1),
         report_to = [],
         save_strategy = extra.pop("save_strategy", "no"),
         use_cpu = True,
@@ -177,21 +180,25 @@ def _close(
         torch.testing.assert_close(a[k], b[k], rtol = rtol, atol = 1e-6, msg = k)
 
 
-def _logs(trainer):
+def _logs(trainer, eval_too = False):
     return [
         {
             k: v
             for k, v in entry.items()
-            if k in ("loss", "learning_rate", "epoch", "step", "num_input_tokens_seen")
+            if k in ("loss", "learning_rate", "epoch", "step", "num_input_tokens_seen", "eval_loss")
         }
         for entry in trainer.state.log_history
-        if "loss" in entry
+        if "loss" in entry or eval_too and "eval_loss" in entry
     ]
 
 
-def _same_logs(a, b):
-    a, b = _logs(a), _logs(b)
-    assert len(a) == len(b) and a
+def _same_logs(
+    a,
+    b,
+    eval_too = False,
+):
+    a, b = _logs(a, eval_too), _logs(b, eval_too)
+    assert len(a) == len(b) and (a or eval_too)
     for x, y in zip(a, b):
         assert x.keys() == y.keys()
         assert x == pytest.approx(y, rel = 1e-4)
@@ -571,7 +578,16 @@ def test_the_link_alone_can_settle_the_timing(monkeypatch):
         monkeypatch.setattr(merge, "_copy_ms", lambda s, c = copy: c)
         state["timing"]["on"] = True
         merge._time_end(
-            None, state, {"t": 0.0, "epoch": 0, "copy": 0.0, "samples": rows, "groups": [rows]}
+            None,
+            state,
+            {
+                "t": 0.0,
+                "epoch": 0,
+                "copy": 0.0,
+                "samples": rows,
+                "groups": [rows],
+                "control": False,
+            },
         )
         assert state["timing"]["on"] is on
 
@@ -712,3 +728,249 @@ def test_unknown_fields_are_refused():
     rows[1]["input_ids"] = rows[1]["labels"] = torch.ones(1, 5)
     with pytest.raises(merge.NotMergeable, match = "attention_mask"):
         merge.merge_micro_batches(rows)
+
+
+def test_rows_of_very_different_lengths_are_not_timed(room, tmp_path, monkeypatch):
+    """Padding keeps every micro-batch alone: such steps say nothing about one batch, and end no training."""
+    monkeypatch.undo()
+    monkeypatch.setenv("UNSLOTH_OFFLOAD_LAYER_MAJOR", "0")
+    monkeypatch.setattr(ga, "_instance_overrides", lambda trainer: None)
+    monkeypatch.setattr(merge, "_usable", lambda model, layers: {torch.device("cpu"): 100 * GIB})
+    monkeypatch.setattr(merge, "_step_bytes", lambda trainer, model, count: count * GIB)
+    monkeypatch.setattr(merge, "_PAD_TOKENS", -1)  # every joined batch would pad too much
+    monkeypatch.setattr(merge, "_compile_epoch", lambda: 0)
+    w0, t0, _, _ = _train(tmp_path, False, monkeypatch)
+    w1, t1, calls, _ = _train(tmp_path, True, monkeypatch)
+    assert [c[0] for c in calls] == [1] * 16
+    _close(w0, w1, rtol = 0)
+    _same_logs(t0, t1)
+
+
+@pytest.mark.parametrize("call", [1, 2])
+@pytest.mark.parametrize(
+    "name",
+    """_start _check _blocker _fitting_size _groups _control_step _counters _announce _time_begin _time_end _peaks
+    _look_at_room _run_group merge_micro_batches _int8_rows _router_loss_on _router_loss_scope _joined_router_loss
+    _router_loss_per_micro_batch _spread_router_metric _clean _sync _decide_from_copies _compile_epoch _copy_ms
+    _substep_callback _apart_again_part""".split(),
+)
+def test_no_error_of_merging_reaches_the_training(room, tmp_path, monkeypatch, capsys, name, call):
+    w0, t0, _, _ = _train(tmp_path, False, monkeypatch, model = _router_model(), steps = 5)
+    model, seen = _router_model(), []
+    monkeypatch.setattr(merge, "_time_begin", _TIME_BEGIN)
+    if name == "_apart_again_part":  # a failed batch, and then its cleaning up fails too
+        swap = _Swap()
+        swap.reset = lambda: 1 / 0
+        name = "_run_group"
+    else:
+        swap = None
+    real = getattr(merge, name)
+
+    def broken(*args, **kwargs):
+        seen.append(1)
+        if len(seen) >= call:
+            raise ZeroDivisionError("broken on purpose")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(merge, name, broken)
+    w1, t1, _, _ = _train(tmp_path, True, monkeypatch, model = model, steps = 5, swap = swap)
+    out = capsys.readouterr().out
+    if call == 2 and name in ("_start", "_blocker", "_fitting_size", "_decide_from_copies"):
+        assert len(seen) == 1  # once per run
+    else:
+        assert len(seen) >= call and "ZeroDivisionError" in out, out
+    _close(w0, w1, rtol = 1e-3)
+    _same_logs(t0, t1)
+
+
+def test_another_micro_batch_than_the_joined_one(room, tmp_path, monkeypatch, capsys):
+    """A subclass that hands training_step a copy of the third micro-batch: the step starts again."""
+    w0, t0, _, _ = _train(tmp_path, False, monkeypatch)
+    step, count = transformers.Trainer.training_step, []
+
+    def training_step(self, model, inputs, *args, **kwargs):
+        count.append(1)
+        return step(self, model, dict(inputs) if len(count) == 3 else inputs, *args, **kwargs)
+
+    with monkeypatch.context() as m:
+        training_step._unsloth_merged_accumulation = True
+        m.setattr(transformers.Trainer, "training_step", training_step)
+        w1, t1, calls, _ = _train(tmp_path, True, monkeypatch)
+    assert [c[0] for c in calls] == [4] + [1] * 16
+    assert "got another micro-batch" in capsys.readouterr().out
+    _close(w0, w1, rtol = 0)
+    _same_logs(t0, t1)
+
+
+def test_an_error_of_the_model_is_still_the_users(room, tmp_path, monkeypatch, capsys):
+    model = _model()
+
+    def refuse(module, args):
+        raise ValueError("the user's own error")
+
+    model.get_base_model().model.layers[2].register_forward_pre_hook(refuse)
+    with pytest.raises(ValueError, match = "the user's own error"):
+        _train(tmp_path, True, monkeypatch, model = model)
+
+
+_FUZZ = int(os.environ.get("UNSLOTH_MERGED_FUZZ", "24"))
+
+
+def _flat(rows, padding = 0):
+    """Unsloth's padding-free batch: one row of all documents, with their lengths."""
+    rows = [torch.as_tensor(r["input_ids"]) for r in rows]
+    ids = torch.cat(rows)[None]
+    labels = ids.clone()
+    labels[0, torch.tensor([0] + [len(r) for r in rows[:-1]]).cumsum(0)] = -100
+    return {
+        "input_ids": ids,
+        "labels": labels,
+        "position_ids": torch.cat([torch.arange(len(r)) for r in rows])[None],
+        "packed_seq_lengths": torch.tensor([len(r) for r in rows]),
+    }
+
+
+def _documents_apart(module, args, kwargs):
+    """Unsloth's attention reads the lengths; plain Transformers needs the mask they stand for."""
+    lengths = kwargs.pop("packed_seq_lengths", None)
+    if lengths is not None:
+        blocks = torch.block_diag(*[torch.ones(n, n).tril() for n in lengths.tolist()]).bool()
+        kwargs["attention_mask"] = torch.zeros(blocks.shape, dtype = torch.float64).masked_fill(
+            ~blocks, torch.finfo(torch.float64).min
+        )[None, None]
+    return args, kwargs
+
+
+def _fuzz_case(seed):
+    r = random.Random(seed)
+    accumulate, batch = r.randint(2, 8), r.choice([1, 1, 1, 2, 3])
+    longest = r.choice([12, 40, 120])
+    n = accumulate * batch * r.randint(1, 4) + r.randint(0, accumulate * batch - 1)
+    kind = r.choice(["rows", "rows", "router", "router weighed", "packed"])
+    case = dict(
+        accumulate = accumulate, batch = batch, kind = kind, longest = longest, rows = n,
+        epochs = r.choice([1, 1, 2]), steps = r.choice([-1, -1, 1, 2, 3, 7]),
+        logging = r.choice([1, 1, 2, 3]), saving = r.choice([0, 1, 2]), evaluating = r.choice([0, 0, 1, 2]),
+        size = r.choice([0, 2, 3, 4, 8]), pad = r.choice([4, 30, 1000]), controls = r.choice([2, 50]),
+        clock = r.choice(["fast", "slow", "random"]), copies = r.choice([None, 0.1, 0.9, 5.0]),
+        compiles = r.choice([0.0, 0.0, 0.5, 1.0]), tight = r.choice([0.0, 0.0, 0.2]),
+        memory = r.choice([0.0, 0.0, 0.15]), resume = r.random() < 0.4, workers_seed = seed,
+    )  # fmt: skip
+    return case, r
+
+
+@pytest.mark.parametrize("seed", range(_FUZZ))
+def test_any_run_trains_the_same(room, tmp_path, monkeypatch, seed):
+    """Random runs in which the timing, the free memory and the batch size decide at random: always the same training."""
+    case, r = _fuzz_case(seed)
+    monkeypatch.setattr(merge, "_time_begin", _TIME_BEGIN)
+    monkeypatch.setattr(merge, "_PAD_TOKENS", case["pad"])
+    monkeypatch.setattr(merge, "_CONTROL_MIN_STEPS", case["controls"])
+    sizes = merge._sizes
+    monkeypatch.setattr(
+        merge, "_sizes", lambda n: [s for s in sizes(n) if s <= case["size"]] or sizes(n)[-1:]
+    )
+    clock, copied, epoch = [0.0], [0.0], [0]
+
+    def tick(merged):
+        clock[0] += {"fast": 0.1 if merged else 1.0, "slow": 9.0 if merged else 1.0}.get(
+            case["clock"], r.random()
+        )
+        copied[0] += 1000 * (case["copies"] or 0) * r.random()
+        epoch[0] += r.random() < case["compiles"]
+
+    monkeypatch.setattr(merge, "time", types.SimpleNamespace(perf_counter = lambda: clock[0]))
+    monkeypatch.setattr(merge, "_compile_epoch", lambda: epoch[0])
+    monkeypatch.setattr(
+        merge, "_copy_ms", lambda state: None if case["copies"] is None else copied[0]
+    )
+
+    def look(state, before):
+        if r.random() < case["tight"]:
+            smaller = [s for s in merge._sizes(state["n"]) if s < state["size"]]
+            state["next"] = smaller[0] if smaller else 0
+
+    monkeypatch.setattr(merge, "_look_at_room", look)
+    run_group, joined = merge._run_group, []
+
+    def group(trainer, inner, model, samples, *args):
+        joined.append(len(samples))
+        failing = r.random() < case["memory"]
+        if failing and r.random() < 0.5:
+            raise torch.OutOfMemoryError("CUDA out of memory")
+        loss = run_group(trainer, inner, model, samples, *args)
+        if failing:
+            raise torch.OutOfMemoryError("CUDA out of memory")
+        tick(True)
+        return loss
+
+    monkeypatch.setattr(merge, "_run_group", group)
+    g = torch.Generator().manual_seed(seed)
+
+    def rows(n):
+        data = _Data(1)
+        data.rows = [
+            torch.randint(
+                3, 256, (int(torch.randint(3, case["longest"], (1,), generator = g)),), generator = g
+            )
+            for _ in range(n)
+        ]
+        return data
+
+    train, evaluate = rows(case["rows"]), rows(3)
+    if case["kind"] == "packed":
+        import unsloth.trainer
+        if not hasattr(
+            unsloth.trainer, "_forward_accepts_packing_kwargs"
+        ):  # a CPU-only installation
+            monkeypatch.setattr(
+                unsloth.trainer, "_forward_accepts_packing_kwargs", lambda *a: True, raising = False
+            )
+
+    def model():
+        if case["kind"].startswith("router"):
+            made = _router_model("weighed" in case["kind"])
+        else:
+            made = _model()
+            if case["kind"] == "packed":
+                made.config._attn_implementation = "eager"
+                made.get_base_model().model.register_forward_pre_hook(
+                    _documents_apart, with_kwargs = True
+                )
+        return made.double()
+
+    def run(
+        on,
+        resume = None,
+        steps = case["steps"],
+    ):
+        return _train(
+            tmp_path / str(resume), on, monkeypatch, steps = steps, accumulate = case["accumulate"],
+            batch = case["batch"], model = model(), data = train, resume = resume,
+            collate = _flat if case["kind"] == "packed" else None, num_train_epochs = case["epochs"],
+            save_strategy = "steps" if case["saving"] else "no", save_steps = case["saving"] or 500,
+            eval_strategy = "steps" if case["evaluating"] else "no", eval_steps = case["evaluating"] or None,
+            logging = case["logging"], per_device_eval_batch_size = 2, optim = "adamw_torch",
+            trainer_kwargs = dict(eval_dataset = evaluate if case["evaluating"] else None),
+        )  # fmt: skip
+
+    w0, t0, calls0, _ = run(False)
+    w1, t1, calls1, _ = run(True)
+    assert t0.state.global_step == t1.state.global_step
+    _close(w0, w1, rtol = 1e-5)
+    _same_logs(t0, t1, eval_too = True)
+    if case["saving"] and case["resume"] and t0.state.global_step > case["saving"]:
+        # Each kind of run goes on from a checkpoint of the other. A resumed run starts its logged mean anew.
+        apart, joined_ = (
+            str(tmp_path / "None" / f"out{on}" / f"checkpoint-{case['saving']}")
+            for on in (False, True)
+        )
+        w2, t2, _, _ = run(False, resume = apart)
+        w3, t3, _, _ = run(True, resume = apart)
+        w4, t4, _, _ = run(False, resume = joined_)
+        for w, t in ((w3, t3), (w4, t4)):
+            _close(w0, w, rtol = 1e-5)
+            _close(w2, w, rtol = 1e-5)
+            _same_logs(t2, t, eval_too = True)
+    if "UNSLOTH_MERGED_FUZZ" in os.environ:
+        print("FUZZ", seed, case, "steps", t1.state.global_step, "joined", joined)
