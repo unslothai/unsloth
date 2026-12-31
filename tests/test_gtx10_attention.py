@@ -395,3 +395,14 @@ def test_packed_rows_take_the_same_way(monkeypatch, on_a_gtx10):
     seen.clear()
     packed._efficient_varlen(q.float(), k.float(), v.float(), torch.tensor([0, 20]), 20, 0.25, None)
     assert seen == [(torch.float32, 6, True)]
+
+
+def test_one_query_stays_float16_on_a_timed_card_only(monkeypatch):
+    _cards(monkeypatch, (7, 5), (6, 1))
+    monkeypatch.setattr(G, "_plain_cuda", lambda tensors: True)
+    monkeypatch.setattr(G, "TIMED_SLOW", {0})
+    for index, queries, expected in ((0, 1, False), (0, 2, True), (1, 1, True), (1, 2, True)):
+        tensors = [_tensor(index = index) for _ in range(3)]
+        for t in tensors:
+            t.shape = (1, 4, queries, 8)
+        assert G._in_half(*tensors) is expected

@@ -181,6 +181,16 @@ def _bmm_out(
     *,
     out,
 ):
+    if (
+        out_dtype is None
+        and a.dtype == b.dtype == out.dtype
+        and a.shape[1] < SMALL_ROWS
+        and a.shape[0] > 1
+        and b.shape[:2] == (a.shape[0], a.shape[2])
+        and out.shape == (a.shape[0], a.shape[1], b.shape[2])
+    ):
+        CALLS["stock"] += 1  # the attention of a generated token, once or twice a layer
+        return _multiply(out, a, b, 0, 1, out)
     _sized(out, _checked(a, b, 3, "bmm"))
     _any(out, out, a, b, 0, 1, out_dtype)
     return out
@@ -372,7 +382,9 @@ def _format(tensors):
 
 
 def _convolution(input, weight, padding, stride, dilation, *rest):
+    # Depthwise: 0.06 ms in float16 against 0.20.
     half = input.dtype == weight.dtype == HALF and input.device.index in SLOW
+    half = half and weight.shape[1] > 1
     sides = zip(input.shape[2:], weight.shape[2:], padding, stride, dilation)
     shape = [(n + 2 * p - d * (k - 1) - 1) // s + 1 for n, k, p, s, d in sides]
     shape, layout = (input.shape[0], weight.shape[0], *shape), _format((input, weight))

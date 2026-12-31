@@ -338,6 +338,15 @@ def test_the_copies_of_a_part_are_gone_before_the_next(monkeypatch, on_the_cpu):
     assert len(alive) == 2
 
 
+def test_depthwise_convolutions_stay_float16(monkeypatch):
+    seen = []
+    monkeypatch.setattr(S, "_convolve", lambda out, x, *rest: seen.append(x.dtype))
+    monkeypatch.setattr(S, "SLOW", {torch.empty(1).device.index})
+    x, w = torch.ones(1, 4, 9, 9).half(), torch.ones(4, 1, 3, 3).half()
+    S._convolution(x, w, [1, 1], [1, 1], [1, 1], 4, False, False, True)
+    assert seen == [HALF]
+
+
 def test_mistakes_still_raise(on_the_cpu):
     on_the_cpu()
     for a, b in (
