@@ -294,3 +294,63 @@ def test_launches_count_in_the_plans_of_packed_and_accumulated_batches():
         plan = pp_env._fold_plan(lengths, 2, 2, 1, None, launch)
         assert plan == [(0, 8, 4)]
         assert pp_env._fold_cost(plan, lengths, 2, 2, launch) == 5 * (200 + launch)
+
+
+def _forms(
+    monkeypatch,
+    batches,
+    pieces,
+    alone = True,
+):
+    from unsloth.models import pp_env
+
+    monkeypatch.setattr(pp_env, "_packs_documents", lambda stage: True)
+    stage, packs = _stage(_unsloth_pieces = pieces), []
+    for lengths in batches:
+        ids = torch.ones(len(lengths), max(lengths), dtype = torch.long)
+        labels = ids.clone()
+        for row, n in enumerate(lengths):
+            labels[row, n:] = -100
+        window = [(ids, labels, {"attention_mask": (labels != -100).long()})]
+        if not alone:
+            window = [(ids[i : i + 1, :n], ids[i : i + 1, :n], {}) for i, n in enumerate(lengths)]
+        packed = pp_env._window_rows(stage, window, alone = alone)[3] is not None
+        packs.append(packed)
+        if packed:
+            stage._unsloth_fold_stats = {"packed": 1}
+    return packs
+
+
+SHORT = [(512, 400, 200, 150), (512, 510, 505, 500), (500, 470, 460, 450), (512, 40, 30, 20)]
+FULL, NEAR = (2048,) * 4, (2048, 2040, 2020, 2000)
+PLANS = [(1, 4, 1000, None), (2, 2, 1000, None), None]
+
+
+@pytest.mark.parametrize("pieces", PLANS)
+def test_short_rows_keep_one_form(pieces, monkeypatch):
+    for batches in (SHORT, SHORT[::-1], [b[:2] for b in SHORT]):
+        assert _forms(monkeypatch, batches, pieces) == [True] * 4
+
+
+@pytest.mark.parametrize("pieces", [(2, 2, 2545, None), (4, 1, 200, None), None])
+def test_long_rows_pack_only_when_clearly_cheaper(pieces, monkeypatch):
+    assert _forms(monkeypatch, [FULL, NEAR, FULL], pieces) == [False] * 3
+    # Also in a run that has packed its short rows.
+    assert _forms(monkeypatch, [*SHORT, FULL, NEAR], pieces) == [True] * 4 + [False] * 2
+    assert _forms(monkeypatch, [(2048, 700, 500, 300)], pieces) == [True]
+
+
+@pytest.mark.parametrize("pieces", PLANS)
+def test_rows_without_padding_stay_padded_until_the_run_packs(pieces, monkeypatch):
+    full = (512,) * 4
+    assert _forms(monkeypatch, [full, full], pieces) == [False] * 2
+    assert _forms(monkeypatch, [full, SHORT[0], full], pieces) == [False, True, True]
+
+
+@pytest.mark.parametrize(
+    "pieces, want", [(None, [False] * 4), ((1, 1, 50, None), [False, True, True, False])]
+)
+def test_accumulated_batches_stay_padded_where_that_is_cheaper(pieces, want, monkeypatch):
+    batches = [(512, 512), (512, 400), (512, 512), (512, 40)]
+    assert _forms(monkeypatch, batches, pieces, alone = False) == want
+    assert not any(_forms(monkeypatch, [(2048, 2048), (2048, 2040)], pieces, alone = False))
