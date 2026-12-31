@@ -28,6 +28,10 @@ pytestmark = pytest.mark.skipif(
 )
 def test_a_rollout_reads_no_value_per_token(family, layout, tmp_path):
     pytest.importorskip("trl")
+    if (family, layout) == ("qwen3_moe", "cp=2"):
+        pytest.importorskip(
+            "transformers", minversion = "5.0.0", reason = "refused on per-expert modules"
+        )
     path = str(tmp_path / "model")
     checkpoint(family, path)
     kw = dict(trainer = "grpo", host_reads = True)

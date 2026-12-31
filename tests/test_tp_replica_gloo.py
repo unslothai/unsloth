@@ -640,12 +640,11 @@ def _case_kept(
 
 
 def _case_kept_quantized(rank, world, tmp, kind):
+    error = _import_checkout_unsloth()
+    if error is not None:
+        return {"skip": error}
     if kind == "nf4":
-        error = _import_checkout_unsloth()
-        if error is not None:
-            return {"skip": error}
         from unsloth.models import tp_native as tpn
-
         model = _qlora_model(False)
     elif kind == "fp8":
         from test_tp_fp8_export_gloo import _fp8_llama, _peft, _unsloth
