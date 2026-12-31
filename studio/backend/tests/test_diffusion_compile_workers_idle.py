@@ -14,7 +14,10 @@ import pytest
 torch = pytest.importorskip("torch")
 if sys.platform != "linux":
     pytest.skip("PyTorch compiles in the main process there", allow_module_level = True)
-workers = pytest.importorskip("core.inference.diffusion_compile_workers")
+try:
+    from core.inference import diffusion_compile_workers as workers
+except ImportError:
+    pytest.skip("this PyTorch keeps its own workers", allow_module_level = True)
 
 from core.inference import diffusion_bg_compile as bg
 from core.inference import diffusion_memory as dm
@@ -139,7 +142,9 @@ def test_studios_warm_up_makes_the_small_workers(monkeypatch):
         "warm_pool",
         classmethod(lambda cls: seen.append(async_compile.SubprocPool)),
     )
-    monkeypatch.setattr(async_compile.AsyncCompile, "wakeup", classmethod(lambda cls: None))
+    monkeypatch.setattr(
+        async_compile.AsyncCompile, "wakeup", classmethod(lambda cls: None), raising = False
+    )
     monkeypatch.setattr(bg, "_POOL_WARMED", False)
     monkeypatch.delenv(bg.WARM_POOL_ENV, raising = False)
     monkeypatch.delenv("UNSLOTH_DIFFUSION_BG_COMPILE", raising = False)
@@ -155,6 +160,11 @@ def test_the_knob_would_change_the_kernel_cache_key():
 
 
 def test_a_helper_that_cannot_import_this_file_gets_pytorchs_own_workers(monkeypatch, tmp_path):
+    from torch._inductor import utils
+
+    if not hasattr(utils, "python_subprocess_env"):
+        assert not workers._helper_finds_this_file()
+        return
     assert workers._helper_finds_this_file()
     monkeypatch.setenv("TORCH_CUSTOM_PYTHONPATH", str(tmp_path))
     assert not workers._helper_finds_this_file()
@@ -178,10 +188,9 @@ def _children(pid):
 
 
 def _pool(nprocs):
-    try:
-        return workers.WorkerPool(nprocs, quiesce = True)
-    except TypeError:
-        pytest.skip("this PyTorch never ends idle workers")
+    if not workers._helper_finds_this_file():
+        pytest.skip("this PyTorch keeps its own workers")
+    return workers.WorkerPool(nprocs)
 
 
 # Runs in a worker: MiB that this process does not share, after a collection.
@@ -255,7 +264,10 @@ def test_the_helper_starts_no_gpu_and_opens_no_model(monkeypatch):
 
 def test_real_workers_end_after_the_last_job_and_start_again(monkeypatch):
     monkeypatch.setattr(workers, "ram_is_short", lambda: True)
-    pool = _pool(3)
+    try:
+        pool = workers.WorkerPool(3, quiesce = True)
+    except TypeError:
+        pytest.skip("this PyTorch never ends idle workers")
     try:
         pool.submit(os.getpid).result(120)
         helper = pool.process.pid
