@@ -118,7 +118,6 @@ test("a queue at rest keeps its list, so the page does not redraw at every poll"
   assert.equal(shownQueue(shown, renamed), renamed);
   const cleared: ImageQueueJob[] = [];
   assert.equal(shownQueue(shown, cleared), cleared);
-  // The page follows a running job again at each new list.
   const running = [job("c", "running")];
   const again = structuredClone(running);
   assert.equal(shownQueue(running, again), again);

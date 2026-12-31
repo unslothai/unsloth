@@ -99,7 +99,6 @@ test("the run in progress stays in the picture strip, and a click there opens th
     /onPick=\{\(\) => \{\s*if \(pickShowsOnly\) previewRequest\.current \+= 1;\s*else editRequest\.current \+= 1;/,
   );
   assert.ok(lead.includes("setPickedDuringRun(false);"));
-  // The strip is memoised: a tile made anew for each letter typed would redraw all of it.
   assert.ok(lead.includes("[genProgress, livePreviewShown, stagePreviewShown, pickShowsOnly]"));
   assert.ok(page.includes("onExample && !stagePreviewShown"));
   assert.ok(strip.includes("if (!lead && stacks.length === 0"));
