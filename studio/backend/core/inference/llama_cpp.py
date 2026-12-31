@@ -19943,6 +19943,21 @@ def _nemochonk_draft_head_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bo
     )
 
 
+def _nemochonk_r9700(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """UD-IQ2_XXS with the Q8_0 drafter, all on the card, 2 drafts: the launch that was timed."""
+    model, draft = (
+        _model_file_name(_last_flag_value(cmd, flags))
+        for flags in (frozenset({"-m", "--model"}), _LOCAL_DRAFT_FLAGS)
+    )
+    return (
+        "ud-iq2_xxs" in model
+        and "q8_0" in draft
+        and _argv_fully_gpu_resident(cmd, env)
+        and _accumulated_spec_types(cmd, env) == {"draft-mtp"}
+        and _extra_args_spec_draft_n_max(cmd) == 2
+    )
+
+
 def _nemochonk_output_matrix_shared(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     """UD-Q4_K_XL with the Q8_0 MTP file, whose output matrices are the same bytes; llama-server refuses any other pair."""
     model, draft = (
@@ -23982,6 +23997,83 @@ _PIN_OPT_INS = (
             ("LLAMA_RS_PENDING_FIRST", "UNSLOTH_RS_PENDING_FIRST", _LLAMA_LIB_GLOBS),
             ("GGML_CUDA_GET_ROWS_JOIN", "UNSLOTH_CUDA_GET_ROWS_JOIN", _GGML_GPU_LIB_GLOBS["hip"]),
             (_CUDA_INPUT_BATCH_ENV, _HIP_INPUT_BATCH_SWITCH, _GGML_GPU_LIB_GLOBS["hip"]),
+        )
+    ),
+    # NemoChonk UD-IQ2_XXS on one R9700, timed as a set: writing 1.17x. MMVQ_WIDE changes words, not their accuracy.
+    *(
+        _PinOptIn(
+            name,
+            switch,
+            globs,
+            _NEMOCHONK_ARCHS,
+            backends = frozenset({"rocm"}),
+            requires = requires,
+            when = _nemochonk_r9700,
+            host = _x86_64_linux,
+            value = value,
+            gpu_only = True,
+            free_mib = _WHOLE_ON_32GB_FREE_MIB,
+            hip_archs = frozenset({"gfx1201"}),
+            sets = sets,
+            markers = tuple(name.encode() for name, _ in sets),
+        )
+        for name, switch, globs, value, requires, sets in (
+            (
+                "GGML_HIP_MMVQ_MULTI",
+                "UNSLOTH_HIP_MMVQ_MULTI",
+                _GGML_GPU_LIB_GLOBS["hip"],
+                "1",
+                (),
+                (),
+            ),
+            (
+                "GGML_HIP_MMVQ_DENSE_UNROLL",
+                "UNSLOTH_HIP_MMVQ_DENSE_UNROLL",
+                _GGML_GPU_LIB_GLOBS["hip"],
+                "8",
+                (),
+                (),
+            ),
+            (
+                "GGML_HIP_STEP_FUSE",
+                "UNSLOTH_HIP_STEP_FUSE",
+                _GGML_GPU_LIB_GLOBS["hip"],
+                "1",
+                (),
+                (),
+            ),
+            (
+                "LLAMA_RS_PENDING_FIRST",
+                "UNSLOTH_RS_PENDING_FIRST",
+                _LLAMA_LIB_GLOBS,
+                "1",
+                ("GGML_HIP_STEP_FUSE",),
+                (),
+            ),
+            (
+                "GGML_CUDA_GET_ROWS_JOIN",
+                "UNSLOTH_CUDA_GET_ROWS_JOIN",
+                _GGML_GPU_LIB_GLOBS["hip"],
+                "1",
+                ("GGML_HIP_STEP_FUSE",),
+                (),
+            ),
+            (
+                "GGML_HIP_MMVQ_WIDE",
+                "UNSLOTH_HIP_MMVQ_WIDE",
+                _GGML_GPU_LIB_GLOBS["hip"],
+                "1",
+                (),
+                (),
+            ),
+            (
+                "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
+                "UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD",
+                _LLAMA_LIB_GLOBS,
+                "1",
+                (),
+                (("LLAMA_MTP_DRAFT_HEAD_EXTRA", "512"),),
+            ),
         )
     ),
     _PinOptIn(
