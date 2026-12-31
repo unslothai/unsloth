@@ -100,7 +100,7 @@ from mkl_first_call import install as _settle_mkl_vector_math  # noqa: E402
 
 _settle_mkl_vector_math()
 
-# A stand-in server looks for shutdown() every 0.5 s by default, so each test that stops one waited for that.
+# serve_forever polls for shutdown every 0.5 s by default; tests stopping one waited that long.
 socketserver.BaseServer.serve_forever.__defaults__ = (0.02,)
 
 if os.environ.get("UNSLOTH_BACKEND_READS"):
@@ -725,7 +725,6 @@ def _forget_queued_media_requests():
 
 
 def _loaded_modules(*parts):
-    """Loaded modules with a part in "\\n<name>\\n". One text search: a loop over 4,000 names took a millisecond per test."""
     names = "\n" + "\n".join(sys.modules) + "\n"
     found = []
     for part in parts:
@@ -1156,7 +1155,6 @@ def _isolate_audio_gallery(monkeypatch, request, _audio_home_root):
     if "tmp_path" in request.fixturenames:
         home = request.getfixturevalue("tmp_path")
     else:
-        # A tmp_path for every test is quadratic, as each one lists all others.
         home = _audio_home_root / f"h{next(_audio_home_counter)}"
         home.mkdir()
     monkeypatch.setattr(audio_gallery, "studio_root", lambda: home)
@@ -1920,7 +1918,6 @@ _installers_among = ({}, [])
 
 
 def _loaded_installers():
-    """Only modules that came since the last test are looked into; there are thousands."""
     global _installers_among
     loaded = {id(module): module for module in list(sys.modules.values())}
     before, installers = _installers_among

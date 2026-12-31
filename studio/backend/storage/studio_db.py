@@ -499,7 +499,6 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     # Only takes effect on a new file, and only when set before WAL.
     conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
     conn.execute("PRAGMA journal_mode=WAL")
-    # Before the tables, or each of them waits for the disk (fsync).
     sqlite_gate.apply_wal_synchronous(conn)
     conn.execute(
         """

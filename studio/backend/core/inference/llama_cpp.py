@@ -12050,7 +12050,6 @@ def _auto_dflash_spill_predicted(device_bytes: int, free_mib: Iterable[int]) -> 
 
 
 def _nextn_bytes_in_file(path: str, first: int, experts_only: bool) -> int:
-    """Bytes of the file's tensors in blocks `first` and up."""
     from core.inference.offload_layout import _BLOCK_RE, _MOE_EXPERT_RE
 
     def in_head(name: str) -> bool:

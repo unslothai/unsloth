@@ -54,7 +54,6 @@ def file_identity(path: Union[str, os.PathLike]) -> Optional[tuple]:
 
 
 def _known_identity(path) -> Optional[tuple]:
-    """file_identity(), but the links are followed once per file: the name in it is only a label here."""
     name = os.fspath(path)
     try:
         st = os.stat(name)
