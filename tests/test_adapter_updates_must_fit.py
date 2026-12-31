@@ -252,6 +252,35 @@ def test_auto_model_leaves_excluded_layers_without_lora(tmp_path):
     _same_updates(auto.from_pretrained(lora), want)
 
 
+def test_the_report_names_renamed_layers_that_are_offloaded(tmp_path, monkeypatch):
+    accelerate = pytest.importorskip("accelerate")
+    from transformers.integrations import peft as integration
+
+    if not hasattr(integration, "log_state_dict_report"):
+        pytest.skip("This Transformers loads through PEFT")
+    if Version(peft.__version__) < Version(getattr(integration, "MIN_PEFT_VERSION", "0")):
+        pytest.skip("Transformers adds no adapter with this PEFT")
+    auto, base, lora, want = _auto_saved(tmp_path)
+    file = lora / "adapter_model.safetensors"
+    save_file(
+        {k.replace(".encoder.", ".encoder.model."): v for k, v in load_file(file).items()}, file
+    )
+    model = auto.from_pretrained(base)
+    accelerate.cpu_offload(model.model.vision_tower, torch.device("cpu"))
+    reports = []
+    monkeypatch.setattr(
+        integration,
+        "log_state_dict_report",
+        lambda *_, loading_info, **__: reports.append(loading_info),
+    )
+
+    model.load_adapter(str(lora))
+
+    tower = [name for name in want if ".vision_tower." in name]
+    assert tower and reports[0].missing_keys == set(tower)
+    assert len(reports[0].unexpected_keys) == len(tower)
+
+
 def test_an_update_without_a_place_stops_the_load(tmp_path):
     _saved(tmp_path, _vision_model(), _config(), _other_names)
     _names_the_other_tower(tmp_path)

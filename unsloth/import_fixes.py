@@ -17405,7 +17405,7 @@ def fix_transformers_adapter_tensor_names():
         if not live:
             return
         placed = {}
-        weights = dict(model.named_parameters()) if unexpected else {}
+        weights = model.state_dict(keep_vars = True) if unexpected else {}
         for source in [given.get("state_dict"), *(given.get("checkpoint_files") or ())]:
             if not unexpected or not source:
                 continue
@@ -17416,7 +17416,12 @@ def fix_transformers_adapter_tensor_names():
                 )
                 with torch.no_grad():
                     for saved, name in renamed.items():
-                        weights[live[name]].copy_(read(saved))
+                        weight = weights[live[name]]
+                        if (
+                            weight.is_meta
+                        ):  # offloaded: a copy does nothing, so the report has to stay
+                            continue
+                        weight.copy_(read(saved))
                         placed[live[name]] = _layer_across_versions(saved)
         info.missing_keys = {name for name in info.missing_keys if name not in placed}
         done = set(placed.values())
