@@ -962,6 +962,53 @@ def test_a_failed_batch_leaves_the_swap_as_it_was_before_the_move(
     assert ("moved 1 layers back to the GPU" in capsys.readouterr().out) == out
 
 
+@pytest.mark.parametrize("eval_rows,taken,copied", [(8, 0, True), (8, 1, False), (1, 0, False)])
+def test_an_evaluation_runs_with_the_moved_layers_on_the_gpu(
+    returning, tmp_path, monkeypatch, eval_rows, taken, copied
+):
+    """Each of its batches would copy them for nothing."""
+    model, _, need = returning()
+    need[2] = 200
+    seen, lost = [], [0]
+
+    class Swap(_Shrinking):
+        def promote_host_to_vram(
+            self,
+            budgets,
+            reversible = False,
+        ):
+            assert reversible
+            seen.append(budgets)
+            return 1, 2 * GIB
+
+        def demote_host_promotions(self, reversible = False):
+            assert reversible
+            seen.append("back in RAM")
+
+    swap = Swap()
+    monkeypatch.setattr(
+        merge,
+        "_usable",
+        lambda *args: {torch.device("cpu"): (96 + 2 * len(swap.indices) - lost[0]) * GIB},
+    )
+
+    class Look(transformers.TrainerCallback):
+        def on_step_end(self, args, state, control, **kwargs):
+            lost[0] = taken  # by another process
+
+        def on_prediction_step(self, args, state, control, **kwargs):
+            seen.append("batch")
+
+    _train(
+        tmp_path, True, monkeypatch, steps = 2, model = model, swap = swap, eval_strategy = "steps",
+        eval_steps = 1, per_device_eval_batch_size = 4,
+        trainer_kwargs = dict(callbacks = [Look()], eval_dataset = _Data(eval_rows)),
+    )  # fmt: skip
+    batches = ["batch"] * -(-eval_rows // 4)
+    once = [{"cuda:0": 2 * GIB}, *batches, "back in RAM"] if copied else batches
+    assert seen == once * 2 and swap.indices == [0, 1, 2]
+
+
 def test_the_measured_room_follows_the_smaller_batch(returning, monkeypatch):
     _, swap, _ = returning()
     plan = {"tokens": 400, "done": True, "after": 3, "seen": 400}

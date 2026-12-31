@@ -552,6 +552,39 @@ def _optimizer_bytes(trainer):
     )
 
 
+def _as_free_as_before(trainer, state, moved):
+    """With the moved layers on the GPU, is as much memory free as before the move? The optimizer's state came later."""
+    free = min(_usable(trainer.model, state["layers"]).values()) + _optimizer_bytes(trainer)
+    return free - (moved["more"] - moved["pool"]) >= moved["free"] - _SAME_ROOM
+
+
+@contextlib.contextmanager
+def _moved_layers_back_for_eval(trainer, batches):
+    """An evaluation gains nothing from the larger batch: copies of the moved layers wait on the GPU, not in RAM."""
+    state = trainer.__dict__.get(_STATE) or {}
+    swapper = state.get("swapper")
+    moved = None if swapper is None else swapper.__dict__.get(_MOVED)
+    there = 0
+    # One batch copies these layers once anyway.
+    if moved is not None and "moved" in state and batches > 1:
+        try:
+            _empty_cache()
+            if _as_free_as_before(trainer, state, moved):
+                blocks, room = dict(zip(swapper.indices, swapper.blocks)), {}
+                for i in moved["layers"]:
+                    for device, nbytes in blocks[i].sizes.items():
+                        room[device] = room.get(device, 0) + nbytes
+                there = swapper.promote_host_to_vram(room, reversible = True)[0]
+        except Exception as error:
+            _say(f"offload_layers evaluates with all of its layers in host RAM ({error}).")
+    try:
+        yield
+    finally:
+        if there:
+            swapper.demote_host_promotions(reversible = True)
+            _empty_cache()
+
+
 def _out_of_the_swap_again(trainer, state, moved):
     """The run goes on as if no layer had moved, if the memory that was free before the move is free again."""
     swapper, layers = state["swapper"], state["layers"]
@@ -563,8 +596,7 @@ def _out_of_the_swap_again(trainer, state, moved):
             swapper.demote_host_promotions()
             swapper.__dict__.pop("_unsloth_host_promoted_now", None)
         _empty_cache()
-        free = min(_usable(trainer.model, layers).values()) + _optimizer_bytes(trainer)
-        if free - (moved["more"] - moved["pool"]) < moved["free"] - _SAME_ROOM:
+        if not _as_free_as_before(trainer, state, moved):
             return False
         if not swapper.shrink(layers, moved["layers"]):
             return False
@@ -1177,6 +1209,16 @@ def patch_merged_accumulation(Trainer):
     get_batch_samples = Trainer.get_batch_samples
     training_step = Trainer.training_step
     train = Trainer.train
+    evaluation_loop = Trainer.evaluation_loop
+
+    @functools.wraps(evaluation_loop)
+    def _evaluation_loop(self, dataloader, *args, **kwargs):
+        try:
+            batches = len(dataloader)
+        except TypeError:  # an IterableDataset has no length
+            batches = 2
+        with _moved_layers_back_for_eval(self, batches):
+            return evaluation_loop(self, dataloader, *args, **kwargs)
 
     @functools.wraps(train)
     def _train(self, *args, **kwargs):
@@ -1220,3 +1262,4 @@ def patch_merged_accumulation(Trainer):
     Trainer.get_batch_samples = _get_batch_samples
     Trainer.training_step = _training_step
     Trainer.train = _train
+    Trainer.evaluation_loop = _evaluation_loop
