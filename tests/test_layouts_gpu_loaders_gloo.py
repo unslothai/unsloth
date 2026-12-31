@@ -37,12 +37,13 @@ _LAYOUTS = {  # layout: (processes, rows of data parallel ranks)
     "ep=2,pp=2": (4, 2),
     "ep=2,fsdp=1": (2, 2),
     "pp=2,tp=2": (4, 1),
+    "pp=2,cp=2": (4, 1),
     "tp=2,cp=2": (4, 1),
     "dp=2,tp=2,fsdp=1": (4, 2),
     "dp=2,cp=2,fsdp=1": (4, 2),
     "dp=2,pp=2,fsdp=1": (4, 2),
 }
-_REFUSED = {"pp=2,cp=2": 4}
+_REFUSED_ON_V4 = {"pp=2,cp=2": 4}  # mixture-of-experts models on Transformers 4
 
 
 @pytest.fixture(scope = "module")
@@ -102,12 +103,14 @@ def test_matches_one_process(work, layout):
     _same_adapter(work, f"{family}-{rows}", layout)
 
 
-@pytest.mark.parametrize("layout", _REFUSED)
+@pytest.mark.parametrize("layout", _REFUSED_ON_V4)
 def test_a_refused_pair_says_so(work, layout):
+    if _fused_experts():
+        pytest.skip("trains with fused expert stacks (transformers >= 5)")
     codes, text = _launch(
         work,
         f"no-{layout}",
-        _REFUSED[layout],
+        _REFUSED_ON_V4[layout],
         layout,
         [f"no-{layout}", "1", "-", "loaded-noaux", "moe"],
     )

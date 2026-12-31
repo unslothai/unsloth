@@ -275,6 +275,7 @@ from ._utils import (
     _nested_qwen3_5_key_mapping,
     _qwen3_5_split_experts,
     _convert_qwen3_asr_package_config,
+    _add_qwen3_asr_assistant_turns,
     _rebase_user_quantization_config,
     _drop_text_only_key_mapping,
     _adapter_fits_text_model,
@@ -4461,6 +4462,10 @@ class FastModel(FastBaseModel):
                     f"Unsloth: {old_model_name} uses the qwen-asr package layout; "
                     "converting it to transformers' Qwen3-ASR format while loading."
                 )
+        # Folders saved before the template was completed are in the native layout.
+        _is_qwen3_asr = getattr(model_config, "model_type", None) == "qwen3_asr" and not getattr(
+            model_config, "thinker_config", None
+        )
         # Read the repo's own config before text_only replaces it; vLLM reads the files itself.
         _nested_key_mapping, _split_experts = None, contextlib.nullcontext()
         if not fast_inference:
@@ -4823,6 +4828,8 @@ class FastModel(FastBaseModel):
         _drop_text_only_key_mapping(model, _text_key_mapping)
         # Saves write the native layout, matching the converted config.
         _drop_text_only_key_mapping(model, _qwen3_asr_key_mapping)
+        if _is_qwen3_asr:
+            _add_qwen3_asr_assistant_turns(tokenizer)
         _drop_text_only_key_mapping(model, _nested_key_mapping)
         _record_modelscope_repo_id(model, modelscope_repo_id, modelscope_dir)
         _record_hub_location(

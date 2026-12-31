@@ -117,6 +117,19 @@ def test_settings_round_trip_and_the_media_is_untouched(client, tmp_path, option
     assert _read(client, twice)["settings"]["seed"] == 9 and _packets(twice) == _packets(clip)
 
 
+def test_joined_video_has_a_title_but_no_generation_settings(client, tmp_path):
+    clip = tiny_clip()
+    title = "Joined from 2 clips"
+    meta = {**META, "prompt": title}
+    joined = _saved(tmp_path, clip, {**meta, "joined_from": ["first", "second"]})
+    assert _read(client, joined) == {"settings": None, "source": None}
+    assert _packets(joined) == _packets(clip)
+    with av.open(io.BytesIO(joined)) as after:
+        assert after.metadata["title"] == title
+    # The same words can also be an actual generation prompt.
+    assert _read(client, _saved(tmp_path, clip, meta))["settings"] == meta
+
+
 def test_saving_a_file_on_disk_leaves_it_in_place(tmp_path):
     source = tmp_path / "download.part"
     source.write_bytes(clip := tiny_clip())

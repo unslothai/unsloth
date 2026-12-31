@@ -7,11 +7,12 @@ import { createJSONStorage, persist } from "zustand/middleware";
 import { getAuthSessionEpoch } from "@/features/auth";
 import { guardedLocalStorage } from "@/features/characters/guarded-storage";
 import { settleEach } from "@/lib/settle-each";
-import { deleteAudioClip, fetchAudioBlob, runAudio } from "../api";
+import { audioFileAlive, deleteAudioClip, fetchAudioBlob, runAudio } from "../api";
+import { sourceFileUrl } from "../audio-run-request";
 import { joinClips } from "../records/sound-tools-api";
 import type { VoiceCard } from "../records/voice-cards";
 import { greetNewClip } from "../records/when-ready";
-import { type StoryKind, type StoryLine, type StoryPart, lineKey } from "./story-lines";
+import { type StoryKind, type StoryLine, type StoryPart, digest, lineKey } from "./story-lines";
 import { OWN_VOICE } from "./story-voices";
 import type { Saying } from "./story-words";
 
@@ -39,6 +40,7 @@ interface StoryRun {
   clips: { id: string; title: string; seconds: number; part: number }[];
   joined: number[];
   made: Record<string, string>;
+  saved: Record<string, { id: string; seconds: number }>;
   desk: StoryDesk | null;
 }
 
@@ -58,9 +60,10 @@ export const useStoryRun = create<StoryRun>()(
       clips: [],
       joined: [],
       made: {},
+      saved: {},
       desk: null,
     }),
-    { name: "unsloth_audio_story_parts", version: 1, partialize: ({ made }) => ({ made }) },
+    { name: "unsloth_audio_story_parts", version: 1, partialize: ({ made, saved }) => ({ made, saved }) },
   ),
 );
 const { getState: get, setState: set } = useStoryRun;
@@ -112,6 +115,8 @@ async function speak(voice: VoiceCard, text: string, voiceOption: string | null)
 }
 
 const keyOf = (line: StoryLine, job: StoryJob) => lineKey(line, job.model, job.sayings);
+const chapterKey = ({ title, lines }: StoryPart, job: StoryJob) =>
+  digest([title, ...lines.map((line, l) => `${keyOf(line, job)} ${l === lines.length - 1 ? "" : line.gap}`)].join("\u0000"));
 
 function make(line: StoryLine, job: StoryJob): Promise<string> {
   const key = keyOf(line, job);
@@ -178,6 +183,7 @@ async function join(part: StoryPart, at: number, job: StoryJob, mine: number, sk
         made: Object.fromEntries(Object.entries(state.made).filter(([key]) => !gone.has(key))),
         joined: [...state.joined, at],
         clips: [...state.clips, { id: clip.id, title: part.title, seconds: clip.duration_s, part: at }],
+        ...(skip.size === 0 && { saved: { ...state.saved, [chapterKey(part, job)]: { id: clip.id, seconds: clip.duration_s } } }),
       }));
       if (greet) greet(clip.id);
       else void greetNewClip(clip.id, () => false);
@@ -193,7 +199,24 @@ async function join(part: StoryPart, at: number, job: StoryJob, mine: number, sk
   }
 }
 
+async function dropDeletedChapters(mine: number) {
+  const checked = await Promise.all(
+    get().clips.map(async (clip) => ({ clip, alive: await audioFileAlive(sourceFileUrl({ kind: "clip", id: clip.id })) })),
+  );
+  const gone = new Map(checked.filter(({ alive }) => !alive).map(({ clip }) => [clip.id, clip.part]));
+  if (gone.size === 0 || mine !== turn) return;
+  const parts = new Set(gone.values());
+  set(({ joined, clips, saved }) => ({
+    joined: joined.filter((at) => !parts.has(at)),
+    clips: clips.filter(({ id }) => !gone.has(id)),
+    saved: Object.fromEntries(Object.entries(saved).filter(([, { id }]) => !gone.has(id))),
+  }));
+}
+
 async function work(job: StoryJob, mine: number, without: boolean) {
+  if (get().clips.length > 0) await dropDeletedChapters(mine);
+  if (mine !== turn) return;
+  set({ ready: countReady(job) });
   let streak = 0;
   for (const [at, part] of job.parts.entries()) {
     if (get().joined.includes(at)) continue;
@@ -255,7 +278,7 @@ async function work(job: StoryJob, mine: number, without: boolean) {
 function forgetParts() {
   const { made } = get();
   const parts = Object.entries(made);
-  set({ made: Object.fromEntries(parts.filter(([key]) => !ours.has(key))) });
+  set({ made: Object.fromEntries(parts.filter(([key]) => !ours.has(key))), saved: {} });
   const mine = parts.filter(([key]) => ours.has(key));
   const epoch = getAuthSessionEpoch();
   // Another account may have signed in while a part waited.
@@ -311,11 +334,22 @@ function keptOf(was: StoryJob, job: StoryJob): Pick<StoryRun, "joined" | "clips"
   };
 }
 
+function keptFromBefore(job: StoryJob): Pick<StoryRun, "joined" | "clips"> {
+  const left = { ...get().saved };
+  const clips = job.parts.flatMap((part, at) => {
+    const key = chapterKey(part, job);
+    const clip = left[key];
+    delete left[key];
+    return clip ? [{ ...clip, title: part.title, part: at }] : [];
+  });
+  return { joined: clips.map(({ part }) => part), clips };
+}
+
 export function readTheStory(job: StoryJob) {
   const { phase, job: was } = get();
   if (phase === "making" || phase === "joining") return;
   if (was !== null && phase !== "done" && phase !== "idle") set(keptOf(was, job));
-  else set({ joined: [], clips: [], spent: 0 });
+  else set({ ...keptFromBefore(job), spent: 0 });
   if (was?.text !== job.text) {
     ours = new Set();
     hard = new Set();

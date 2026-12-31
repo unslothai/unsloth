@@ -6,15 +6,16 @@ import test from "node:test";
 
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
-function editLibraryImageWith({ fail = false, epochAfterRead = 0, id = "", video = false } = {}) {
+async function editLibraryImageWith({ fail = false, epochAfterRead = 0, id = "", video = false, viewer = "" } = {}) {
+  const drafts: unknown[] = [];
   const started: unknown[] = [];
   const offered: string[] = [];
   const linked: (string | undefined)[] = [];
   const navigations: unknown[] = [];
   const errors: unknown[] = [];
   let epoch = 0;
-  type Open = (navigate: (to: unknown) => Promise<void>, item: unknown) => Promise<void>;
-  const actions = loadWithStubs<{ editLibraryImage: Open; makeVideoFromLibraryImage: Open }>(new URL("../src/features/library/actions.ts", import.meta.url), {
+  type Open = (navigate: (to: unknown) => Promise<void>, item: unknown, tool?: string, prompt?: string, refs?: string[]) => Promise<void>;
+  const actions = loadWithStubs<{ editLibraryImage: Open; editImage: (navigate: Parameters<Open>[0], read: () => Promise<Blob>, prompt?: string, references?: string[]) => Promise<void>; makeVideoFromLibraryImage: Open }>(new URL("../src/features/library/actions.ts", import.meta.url), {
     fflate: {},
     "@/config/env": {},
     "@/features/audio/audio-page-policy": {},
@@ -34,7 +35,11 @@ function editLibraryImageWith({ fail = false, epochAfterRead = 0, id = "", video
     "@/lib/toast": { toast: { error: (title: unknown) => errors.push(title) } },
     "@/lib/video-utils": {},
     "@/stores/image-edit-handoff": {
-      useImageEditHandoffStore: { getState: () => ({ offer: (url: string, galleryId?: string) => (offered.push(url), linked.push(galleryId)) }) },
+      useImageEditHandoffStore: { getState: () => ({ offer: (url: string, galleryId?: string, ...draft: unknown[]) => {
+        offered.push(url);
+        linked.push(galleryId);
+        drafts.push(draft);
+      } }) },
     },
     "@/stores/video-start-handoff": {
       useVideoStartHandoffStore: { getState: () => ({ offer: (start: unknown) => started.push(start) }) },
@@ -52,15 +57,24 @@ function editLibraryImageWith({ fail = false, epochAfterRead = 0, id = "", video
     "./file-name": {},
     "./start-chat": {},
   });
-  const open = video ? actions.makeVideoFromLibraryImage : actions.editLibraryImage;
-  return open(async (to) => void navigations.push(to), { id, name: "cat.png" }).then(() => ({
-    offered,
-    linked,
-    navigations,
-    errors,
-    started,
-  }));
+  const navigate = async (to: unknown) => void navigations.push(to);
+  if (viewer === "chat") {
+    await actions.editImage(navigate, async () => new Blob(["source"]), "Mix", ["blue", "yellow"]);
+  } else if (viewer === "library") {
+    await actions.editLibraryImage(navigate, { id, name: "cat.png" }, "reference", "Mix", []);
+  } else {
+    const open = video ? actions.makeVideoFromLibraryImage : actions.editLibraryImage;
+    await open(navigate, { id, name: "cat.png" });
+  }
+  return { offered, linked, navigations, errors, started, drafts };
 }
+
+test("a viewer sends the ordered reference list even when the new edit has none", async () => {
+  const chat = await editLibraryImageWith({ viewer: "chat" });
+  assert.deepEqual(chat.drafts, [[undefined, "Mix", ["blue", "yellow"]]]);
+  const library = await editLibraryImageWith({ viewer: "library" });
+  assert.deepEqual(library.drafts, [["reference", "Mix", []]]);
+});
 
 test("Edit image hands the fitted image to the Images page and opens it", async () => {
   const { offered, navigations, errors } = await editLibraryImageWith();

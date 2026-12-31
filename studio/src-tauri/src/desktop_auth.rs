@@ -159,11 +159,39 @@ fn read_secret_if_exists(path: &Path) -> Result<Option<String>, String> {
     }
 }
 
+fn backend_gone(port: u16) -> String {
+    format!("Port {port} no longer serves the Unsloth server this app was connected to. Retry to connect again.")
+}
+
 /// `window_port` is where the window sends its requests, so signing in anywhere else would not help it.
 async fn current_backend_port(
     state: &BackendState,
     window_port: Option<u16>,
 ) -> Result<BackendPort, String> {
+    if let Some(adopted) =
+        crate::process::owned_backend_snapshot(state)?.filter(|snapshot| snapshot.is_adopted)
+    {
+        // It can be gone too, and this app has no child process to tell it by.
+        let probe = crate::desktop_backend_owner::probe_owned_backend_state_with_timeout(
+            adopted.owner,
+            adopted.port,
+            false,
+            SIGN_IN_TIMEOUT,
+        )
+        .await;
+        return match (probe, adopted.port) {
+            (crate::desktop_backend_owner::OwnedBackendProbe::Verified(verified), _) => {
+                Ok(BackendPort {
+                    port: verified.port,
+                    source: PortSource::Cached,
+                })
+            }
+            // "Not ready" makes the window retry forever without a word.
+            (_, Some(gone)) => Err(backend_gone(gone)),
+            _ => Err("Backend is not ready".to_string()),
+        };
+    }
+
     let (cached_port, known_port) = {
         let proc = state.lock().map_err(|e| e.to_string())?;
         if let Some(port) = proc.owned_backend_port() {
@@ -206,11 +234,7 @@ async fn current_backend_port(
     }
     let port = match (found, known_port) {
         (Some(port), _) if window_port.is_none_or(|window| window == port) => port,
-        (found, Some(gone)) if found.or(cached_port).is_some() => {
-            return Err(format!(
-                "Port {gone} no longer serves the Unsloth server this app was connected to. Retry to connect again."
-            ))
-        }
+        (found, Some(gone)) if found.or(cached_port).is_some() => return Err(backend_gone(gone)),
         _ => return Err("Backend is not ready".to_string()),
     };
 
@@ -231,7 +255,7 @@ async fn discover_compatible_backend_port() -> Option<u16> {
     crate::preflight::attached_backend_port().await
 }
 
-fn update_backend_port(state: &tauri::State<'_, BackendState>, port: u16) -> Result<(), String> {
+fn update_backend_port(state: &BackendState, port: u16) -> Result<(), String> {
     let mut proc = state.lock().map_err(|e| e.to_string())?;
     proc.port = Some(port);
     Ok(())
@@ -358,11 +382,11 @@ async fn provision_desktop_auth() -> Result<(), String> {
 
 async fn retry_on_discovered_port(
     client: &Client,
-    state: &tauri::State<'_, BackendState>,
+    state: &BackendState,
     previous: BackendPort,
     secret: &str,
 ) -> Result<Option<(Option<DesktopAuthResponse>, BackendPort)>, String> {
-    if !can_retry_on_discovered_port(state.inner(), previous.source)? {
+    if !can_retry_on_discovered_port(state, previous.source)? {
         return Ok(None);
     }
     let Some(port) = discover_compatible_backend_port().await else {
@@ -385,7 +409,7 @@ async fn retry_on_discovered_port(
 
 async fn authenticate_with_stale_port_retry(
     client: &Client,
-    state: &tauri::State<'_, BackendState>,
+    state: &BackendState,
     backend: BackendPort,
     secret: &str,
 ) -> Result<(Option<DesktopAuthResponse>, BackendPort), String> {
@@ -420,7 +444,7 @@ pub async fn desktop_auth(
 }
 
 async fn desktop_auth_inner(
-    state: &tauri::State<'_, BackendState>,
+    state: &BackendState,
     diagnostics: &DiagnosticsState,
     window_port: Option<u16>,
 ) -> Result<DesktopAuthResponse, String> {
@@ -428,7 +452,7 @@ async fn desktop_auth_inner(
     if let Some(signed_out) = signed_out_response(&signed_out_marker_path()?) {
         return Ok(signed_out);
     }
-    let mut backend = current_backend_port(state.inner(), window_port).await?;
+    let mut backend = current_backend_port(state, window_port).await?;
     if backend.source == PortSource::Discovered {
         diagnostics::record_attached_external_backend(diagnostics, backend.port);
     }
@@ -438,6 +462,8 @@ async fn desktop_auth_inner(
         if attempt == 1 {
             info!("Desktop auth: provisioning local desktop secret");
             provision_desktop_auth().await?;
+            // That can take a while, and another server can be on the port by now.
+            backend = current_backend_port(state, Some(backend.port)).await?;
         }
 
         let path = desktop_secret_path()?;
@@ -453,6 +479,9 @@ async fn desktop_auth_inner(
             diagnostics::record_attached_external_backend(diagnostics, backend.port);
         }
         if let Some(tokens) = tokens {
+            if let Ok(mut refused) = PATH_KEY_REFUSED_AT.lock() {
+                *refused = None;
+            }
             return Ok(tokens);
         }
     }
@@ -461,6 +490,101 @@ async fn desktop_auth_inner(
         "Desktop auth failed. Update or repair the managed Unsloth install, then restart Unsloth."
             .to_string(),
     )
+}
+
+#[derive(Deserialize)]
+struct PathKeyResponse {
+    key: String,
+}
+
+// The window asks every few seconds, and each refusal counts against the sign-in attempts the server allows.
+const PATH_KEY_RETRY: Duration = Duration::from_secs(5 * 60);
+static PATH_KEY_REFUSED_AT: std::sync::Mutex<Option<std::time::Instant>> =
+    std::sync::Mutex::new(None);
+
+/// The key the live server checks file and folder grants with. One this process started was given
+/// `own_key`; any other is asked each time, so a restarted server is never signed for with its old key.
+pub(crate) async fn path_lease_key(
+    state: &BackendState,
+    own_key: &[u8],
+    window_port: Option<u16>,
+) -> Result<Vec<u8>, String> {
+    let started_here = |state: &BackendState| {
+        crate::process::owned_backend_snapshot(state)
+            .map(|snapshot| snapshot.is_some_and(|snapshot| !snapshot.is_adopted))
+    };
+    if started_here(state)? {
+        return Ok(own_key.to_vec());
+    }
+    let _auth_guard = DESKTOP_AUTH_LOCK.lock().await;
+    if signed_out_marker_path()?.exists() {
+        return Err("Sign in to use local files.".to_string());
+    }
+    let backend = current_backend_port(state, window_port).await?;
+    if started_here(state)? {
+        return Ok(own_key.to_vec());
+    }
+    if PATH_KEY_REFUSED_AT
+        .lock()
+        .is_ok_and(|at| at.is_some_and(|at| at.elapsed() < PATH_KEY_RETRY))
+    {
+        return Err(path_key_error("sign in again"));
+    }
+    let key = path_key_from(state, backend.port).await?;
+    if key.is_none() {
+        if let Ok(mut refused) = PATH_KEY_REFUSED_AT.lock() {
+            *refused = Some(std::time::Instant::now());
+        }
+    }
+    key.ok_or_else(|| path_key_error("sign in again"))
+}
+
+fn path_key_error(reason: impl std::fmt::Display) -> String {
+    format!("The running Unsloth server did not allow local files: {reason}")
+}
+
+/// `None`: refused even with a new secret. A password change retires the secret, and a password sign-in makes no new one.
+async fn path_key_from(state: &BackendState, mut port: u16) -> Result<Option<Vec<u8>>, String> {
+    for attempt in 0..2 {
+        if attempt == 1 {
+            info!("Desktop auth: provisioning local desktop secret for file access");
+            if let Err(error) = provision_desktop_auth().await {
+                warn!("{error}");
+                return Ok(None);
+            }
+            port = current_backend_port(state, Some(port)).await?.port;
+        }
+        let Some(secret) = read_secret_if_exists(&desktop_secret_path()?)? else {
+            continue;
+        };
+        if let Some(key) = request_path_key(port, &secret).await? {
+            return Ok(Some(key));
+        }
+    }
+    Ok(None)
+}
+
+/// `None`: the server refused the secret.
+async fn request_path_key(port: u16, secret: &str) -> Result<Option<Vec<u8>>, String> {
+    let response = desktop_auth_client()
+        .map_err(path_key_error)?
+        .post(auth_url(port, "desktop-path-key"))
+        .json(&DesktopAuthRequest {
+            secret: secret.to_string(),
+        })
+        .send()
+        .await
+        .map_err(path_key_error)?;
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+        return Ok(None);
+    }
+    if !response.status().is_success() {
+        return Err(path_key_error(response.status()));
+    }
+    let body: PathKeyResponse = response.json().await.map_err(path_key_error)?;
+    crate::native_backend_lease::decode_secret(&body.key)
+        .map(Some)
+        .ok_or_else(|| path_key_error("invalid key"))
 }
 
 #[cfg(test)]
@@ -658,6 +782,164 @@ mod tests {
                     "{error}"
                 );
                 assert_eq!(foreign_logins.load(Ordering::SeqCst), 0);
+            });
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_server_started_elsewhere_is_asked_for_its_key_each_time() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        const NAME: &str =
+            "desktop_auth::tests::a_server_started_elsewhere_is_asked_for_its_key_each_time";
+        with_install_home(NAME, |home| {
+            use std::os::unix::fs::PermissionsExt;
+            // Stands in for the managed CLI: writes the secret in `next-secret`, and `next-id` makes the running server another install's.
+            let bin = home.join(".unsloth/studio/unsloth_studio/bin/unsloth");
+            std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+            std::fs::write(
+                &bin,
+                format!(
+                    "#!/bin/sh\necho x >> '{0}/calls'\ncp '{0}/next-secret' '{1}'\n[ ! -e '{0}/next-id' ] || mv '{0}/next-id' '{2}'\n",
+                    home.display(),
+                    auth_secret_path(home, ".desktop_secret").display(),
+                    install_id_path(home).display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let provisioned = || {
+                std::fs::read_to_string(home.join("calls"))
+                    .unwrap_or_default()
+                    .lines()
+                    .count()
+            };
+
+            tokio::runtime::Runtime::new().unwrap().block_on(async {
+                let own_key = [7u8; 32];
+                let state = crate::process::new_backend_state();
+                let (listener, port) = loop {
+                    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let port = listener.local_addr().unwrap().port();
+                    if crate::desktop_port::is_allowed(port) {
+                        break (listener, port);
+                    }
+                };
+                std::env::set_var(crate::desktop_port::PORT_ENV, port.to_string());
+                state.lock().unwrap().port = Some(port);
+                let asked = std::sync::Arc::new(AtomicUsize::new(0));
+                let counted = asked.clone();
+                let logins = std::sync::Arc::new(AtomicUsize::new(0));
+                let counted_logins = logins.clone();
+                let owner_token = std::sync::Arc::new(std::sync::Mutex::new("owner-token"));
+                let served_token = owner_token.clone();
+                tokio::spawn(async move {
+                    loop {
+                        let (mut stream, _) = listener.accept().await.unwrap();
+                        let mut buffer = [0; 2048];
+                        let n = stream.read(&mut buffer).await.unwrap();
+                        let token = crate::desktop_backend_owner::token_sha256(*served_token.lock().unwrap());
+                        let request = String::from_utf8_lossy(&buffer[..n]).to_string();
+                        let owner = format!(r#","desktop_owner":{{"kind":"tauri","token_sha256":"{token}"}}"#);
+                        let liveness = request.starts_with("GET /api/liveness ");
+                        let owner = if liveness { owner.as_str() } else { "" };
+                        let (status, body) = if liveness || request.starts_with("GET /api/health ") {
+                            ("200 OK", format!(
+                                r#"{{"status":"healthy","service":"Unsloth UI Backend","desktop_protocol_version":1,"desktop_manageability_version":2,"supports_desktop_auth":true,"supports_desktop_backend_ownership":true,"studio_root_id":"{ROOT_ID}"{owner}}}"#
+                            ))
+                        } else if request.starts_with("POST /api/auth/desktop-path-key ") {
+                            let count = counted.fetch_add(1, Ordering::SeqCst) as u8;
+                            if request.contains("stale-secret") {
+                                ("401 Unauthorized", String::new())
+                            } else {
+                                let key = crate::native_backend_lease::encode_secret_env(&[count; 32]);
+                                ("200 OK", format!(r#"{{"key":"{key}"}}"#))
+                            }
+                        } else if request.starts_with("POST /api/auth/desktop-login ")
+                            && request.contains("good-secret")
+                        {
+                            counted_logins.fetch_add(1, Ordering::SeqCst);
+                            ("200 OK", r#"{"access_token":"a","refresh_token":"r"}"#.to_string())
+                        } else {
+                            ("401 Unauthorized", String::new())
+                        };
+                        let response = format!(
+                            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        stream.write_all(response.as_bytes()).await.unwrap();
+                    }
+                });
+                let ask = || path_lease_key(&state, &own_key, Some(port));
+
+                let secret = auth_secret_path(home, ".desktop_secret");
+                std::fs::create_dir_all(secret.parent().unwrap()).unwrap();
+                std::fs::write(&secret, "good-secret").unwrap();
+                let marker = auth_secret_path(home, ".desktop_signed_out");
+                std::fs::write(&marker, "1").unwrap();
+                assert!(ask().await.is_err(), "signed out");
+                assert_eq!(asked.load(Ordering::SeqCst), 0);
+                std::fs::remove_file(&marker).unwrap();
+
+                assert_eq!(ask().await.unwrap(), [0u8; 32]);
+                assert_eq!(ask().await.unwrap(), [1u8; 32]);
+
+                // An adopted survivor was given the key of the app that started it.
+                let owner =
+                    crate::desktop_backend_owner::test_owner_state(ROOT_ID, "owner-token", port);
+                state.lock().unwrap().owned = Some(
+                    crate::process::OwnedBackendHandle::adopted(owner, port, 2, 3),
+                );
+                assert_eq!(ask().await.unwrap(), [2u8; 32]);
+                *owner_token.lock().unwrap() = "another-server";
+                assert!(ask().await.is_err(), "another server took the adopted port");
+                assert_eq!(asked.load(Ordering::SeqCst), 3);
+                let diagnostics = diagnostics::new_diagnostics_state();
+                let sign_in = || desktop_auth_inner(&state, &diagnostics, Some(port));
+                let error = sign_in().await.unwrap_err();
+                assert!(error.contains("no longer serves"), "the window must show it: {error}");
+                state.lock().unwrap().owned = None;
+                assert_eq!(provisioned(), 0);
+
+                // A password change retired the secret: one new one is made.
+                std::fs::write(&secret, "stale-secret").unwrap();
+                std::fs::write(home.join("next-secret"), "good-secret").unwrap();
+                assert_eq!(ask().await.unwrap(), [4u8; 32]);
+                assert_eq!((asked.load(Ordering::SeqCst), provisioned()), (5, 1));
+
+                // Refused even then: the readiness poll must not spend the sign-in attempts.
+                std::fs::write(&secret, "stale-secret").unwrap();
+                std::fs::write(home.join("next-secret"), "stale-secret").unwrap();
+                for _ in 0..3 {
+                    assert!(ask().await.is_err());
+                }
+                assert_eq!((asked.load(Ordering::SeqCst), provisioned()), (7, 2));
+
+                // Another server takes the port while the new secret is made: it gets neither request.
+                *PATH_KEY_REFUSED_AT.lock().unwrap() = None;
+                std::fs::write(home.join("next-secret"), "good-secret").unwrap();
+                let swap_server = || {
+                    std::fs::write(&secret, "stale-secret").unwrap();
+                    std::fs::write(install_id_path(home), ROOT_ID).unwrap();
+                    std::fs::write(home.join("next-id"), OTHER_ID).unwrap();
+                };
+                swap_server();
+                assert!(ask().await.is_err(), "swapped before the key request");
+                assert_eq!((asked.load(Ordering::SeqCst), provisioned()), (8, 3));
+                swap_server();
+                assert!(sign_in().await.is_err(), "swapped before the sign-in");
+                assert_eq!((logins.load(Ordering::SeqCst), provisioned()), (0, 4));
+
+                std::fs::write(install_id_path(home), ROOT_ID).unwrap();
+                assert_eq!(ask().await.unwrap(), [8u8; 32]);
+                std::fs::write(&secret, "stale-secret").unwrap();
+                assert!(sign_in().await.is_ok());
+                assert_eq!((logins.load(Ordering::SeqCst), provisioned()), (1, 5));
+
+                std::fs::write(install_id_path(home), OTHER_ID).unwrap();
+                assert!(ask().await.is_err(), "another install's server");
+                assert_eq!(asked.load(Ordering::SeqCst), 9);
             });
         });
     }

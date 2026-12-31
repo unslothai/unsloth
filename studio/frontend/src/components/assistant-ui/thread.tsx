@@ -51,7 +51,7 @@ import { VoiceShortcuts } from "@/components/assistant-ui/voice-shortcuts";
 import { SelectionQuoteLayer } from "@/components/assistant-ui/selection-quote-layer";
 import { ComposerQuoteChips } from "@/components/assistant-ui/composer-quote-chips";
 import { copyableAnnotationsText, createAnnotationsFile } from "@/features/chat/utils/document-annotations";
-import { useSelectionQuotes } from "@/features/chat/quotes/selection-quotes-store";
+import { bindQuoteDraft, useSelectionQuotes } from "@/features/chat/quotes/selection-quotes-store";
 import { CompactionDivider } from "@/components/assistant-ui/compaction-divider";
 import { ModelSwitchCaption } from "@/components/assistant-ui/model-switch-caption";
 import {
@@ -4609,7 +4609,8 @@ const Composer: FC<{
   useDraftMemoryOff(
     incognito || threadListItemRemoteId ? null : draftThreadId,
     shareDraft,
-    composerText + composerAttachmentSignature,
+    composerText,
+    composerAttachmentSignature,
   );
   useSentDraftMemoryOff(
     incognito || !threadListItemRemoteId ? null : draftKey,
@@ -6158,6 +6159,12 @@ const Composer: FC<{
     heldTextRef.current = null;
     formRef.current?.requestSubmit();
   }, [isDictating, aui, composerIdentity, dictationBlocked, composerText]);
+
+  useLayoutEffect(() => {
+    if (threadListItemRemoteId && composerIdentity && !incognito && !inSideChat) {
+      return bindQuoteDraft(threadListItemRemoteId, composerIdentity);
+    }
+  }, [threadListItemRemoteId, composerIdentity, incognito, inSideChat]);
 
   const stagingQuotesRef = useRef(false);
   const stageSelectionQuotes = useCallback((intent: ComposerSubmitIntent): boolean => {

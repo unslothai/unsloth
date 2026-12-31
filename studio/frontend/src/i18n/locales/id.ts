@@ -7970,6 +7970,7 @@ export const id = {
         "{count} akan dilampirkan setelah model yang dapat membacanya dimuat.",
       openFilesFailed: "Tidak dapat membuka file",
       editImageFailed: "Tidak dapat membuka gambar untuk diedit",
+      notChatModel: "{name} bukan model obrolan",
       speechModel: "{name} adalah model ucapan",
       speechModelDescription: "Pilih dari menu model di halaman Audio.",
       noMediaLink: "Server tidak mengembalikan tautan untuk memutar file ini.",

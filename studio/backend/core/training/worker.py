@@ -6455,8 +6455,13 @@ def _embedding_score_column(dataset) -> tuple[str | None, str | None]:
         if not isinstance(value, (bool, int, float)) or not math.isfinite(value):
             raise ValueError(
                 f"The '{column}' column must hold a number in every row, but one row has "
-                f"{'no value' if value is None else repr(value)}. Correct or remove such rows, "
-                "or remove the column if all pairs are matches."
+                f"{'no value' if value is None else repr(value)}. "
+                + (
+                    "Use 1 for a match and 0 for a different pair, "
+                    if isinstance(value, str)
+                    else "Correct or remove such rows, "
+                )
+                + "or remove the column if all pairs are matches."
             )
     # One value for all pairs tells none apart: the pairs are matches, as without the column.
     if len(values) < 2:

@@ -82,6 +82,6 @@ for (const path of ["features/images/images-page.tsx", "features/video/video-pag
   test(`${path} routes the pill eject through ejectWithToast`, () => {
     const page = readSrc(path);
     assert.match(page, /onEject=\{status\?\.loaded && busy !== "unloading" \? handleEject : undefined\}/);
-    assert.match(page, /const handleEject = useCallback\(\(\) => ejectWithToast\(ejecting, handleUnload\), \[handleUnload\]\);/);
+    assert.match(page, /const handleEject = useCallback\(\s*\(\) => ejectWithToast\(ejecting, \(\) => handleUnload\(shownLoadId\)\),/);
   });
 }
