@@ -506,8 +506,8 @@ def _default_packing_batch(
     """(batch size, gradient accumulation) for `rows` packed rows holding `documents` documents that keeps the
     documents per optimizer step near batch_size x grad_accum, or None when even 1 x 1 packs too many.
 
-    Neither value grows, and the real (integer) optimizer steps per epoch drop by at most
-    `_DEFAULT_PACKING_MAX_FEWER_STEPS`. Below `max_batch`, the accumulation may grow to make up for it."""
+    Neither value nor (with a lower `max_batch`) their product grows, and the real (integer) optimizer steps per
+    epoch drop by at most `_DEFAULT_PACKING_MAX_FEWER_STEPS`."""
     if documents <= 0 or rows <= 0 or batch_size < 1 or grad_accum < 1:
         return None
     unpacked = _steps_per_epoch(documents, batch_size, grad_accum, drop_last)
@@ -531,7 +531,7 @@ def _default_packing_batch(
 
 
 def _packed_documents(packed, documents):
-    """How many of `documents` are in the packed rows: those with no trained token left were dropped before."""
+    """How many of `documents` the packed rows hold: those without a trained token were dropped."""
     if "seq_lengths" not in (getattr(packed, "column_names", None) or ()):
         return documents
     import pyarrow.compute as pc

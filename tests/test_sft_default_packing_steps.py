@@ -151,7 +151,6 @@ def test_epoch_run_packs_at_matched_documents_per_step(monkeypatch, capsys):
             25,
         ),  # 182 of 256 chats, unpacked 23 updates
         ((2, 4), [[64]] * 17 + [[32, 32]] * 34, (1, 5), 11),  # 85 of 120 chats, unpacked 11 updates
-        # Today's micro-batch is 1: the accumulation makes up for it instead of a larger one.
         ((2, 4), [[64]] * 24, (1, 8), 3),
     ],
 )
