@@ -19,7 +19,7 @@ _LOCATION_TTL_SECONDS = 2.0
 _location_lock = threading.Lock()
 # kind "cache" is a Hub cache root, "folder" a custom folder.
 _Row = tuple[str, Path, bool, str]
-_location_rows_memo: dict[str, tuple[float, tuple[_Row, ...]]] = {}
+_location_rows_memo: dict[tuple[str, str], tuple[float, tuple[_Row, ...]]] = {}
 # Keyed by kind too: a known cache that is also a custom folder is listed both ways.
 _location_listings_memo: dict[tuple[str, str, str], tuple[float, "LocationListing"]] = {}
 _LOCATION_MEMO_MAX = 256
@@ -218,11 +218,15 @@ def search_other_locations(
     candidates: Callable[[LocationListing], Iterable[_C]], probe: Callable[[_C], Optional[_T]]
 ) -> Optional[_T]:
     """A location whose memoised listing names no candidate is skipped without touching the disk."""
+    from core.inference.stt_sidecar import _active_hf_hub_cache
+
     scope = account_scope()
-    rows = _memo_get(_location_rows_memo, scope)
+    # Rows leave out the active cache, which a media load can replace.
+    rows_key = (scope, _norm_key(_active_hf_hub_cache()))
+    rows = _memo_get(_location_rows_memo, rows_key)
     if rows is None:
         rows = (*_known_cache_rows(), *_custom_folder_rows())
-        _memo_put(_location_rows_memo, scope, rows)
+        _memo_put(_location_rows_memo, rows_key, rows)
     for raw, path, recursive, kind in rows:
         listing = _memo_get(_location_listings_memo, (scope, kind, raw))
         if listing is not None and not any(True for _ in candidates(listing)):
@@ -262,3 +266,24 @@ def find_in_hub_caches(repo: str, lookup: Callable[[Path], Optional[_T]]) -> Opt
     if found is not None:
         return found
     return search_other_locations(lambda listing: listing.caches_holding(repo), lookup)
+
+
+def folder_answers(folder: Path) -> bool:
+    return bool(_bounded(str(folder), folder.is_dir))
+
+
+def known_caches_holding(repos: Iterable[str]) -> list[Path]:
+    from utils.hf_cache_settings import known_hf_hub_cache_candidates
+
+    names = list(dict.fromkeys(repos))
+    known = {_norm_key(path) for path in known_hf_hub_cache_candidates()}
+    found: dict[str, Path] = {}
+
+    def note(root: Path) -> None:
+        if _norm_key(root) in known:
+            found.setdefault(_norm_key(root), root)
+
+    search_other_locations(
+        lambda listing: (root for name in names for root in listing.caches_holding(name)), note
+    )
+    return list(found.values())

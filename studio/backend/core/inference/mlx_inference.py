@@ -40,6 +40,7 @@ from core.inference.runtime_context import (
     UNSET_GENERATION_BUDGET,
     generation_budget_for_window,
     runtime_context_length,
+    slot_save_min_read_s,
 )
 from core.inference.chat_template_helpers import (
     _ATEM_CLOSE,
@@ -6196,7 +6197,9 @@ class _TextBatchSession:
         return []
 
     def take_stats(self, handle):
-        return self._settled.pop(handle, None)
+        stats = self._settled.pop(handle, None)
+        self.backend._note_prompt_speed(stats)
+        return stats
 
     def watch_progress(self, handle, sink):
         """Send a reply's live progress to sink; from its admission if not yet admitted."""
@@ -6630,7 +6633,9 @@ class _VisionBatchSession:
         return [handle for handle, row in self._rows.items() if row.cancelled]
 
     def take_stats(self, handle):
-        return self._settled.pop(handle, None)
+        stats = self._settled.pop(handle, None)
+        self.backend._note_prompt_speed(stats)
+        return stats
 
     def admit(self, request, handle):
         from unsloth_zoo.mlx.generate import (
@@ -6938,7 +6943,36 @@ def _drop_clip_padding(model):
         tower.__class__ = _unpadded_tower_class(type(tower))
 
 
+_PROMPT_SPEED_MIN_TOKENS = 512
+
+
 class MLXInferenceBackend:
+    _last_generation_stats = None
+    _prompt_speed = None
+
+    @property
+    def last_generation_stats(self):
+        return self._last_generation_stats
+
+    @last_generation_stats.setter
+    def last_generation_stats(self, stats):
+        self._last_generation_stats = stats
+        self._note_prompt_speed(stats)
+
+    def _note_prompt_speed(self, stats):
+        timings = stats.get("timings") if isinstance(stats, dict) else None
+        if not timings:
+            return
+        tokens, speed = timings.get("prompt_n") or 0, timings.get("prompt_per_second") or 0
+        longest = self._prompt_speed[0] if self._prompt_speed else _PROMPT_SPEED_MIN_TOKENS
+        if tokens >= longest and speed > 0:
+            self._prompt_speed = (tokens, speed)
+
+    def _reads_again_quickly(self, items):
+        if not items or not self._prompt_speed:
+            return False
+        return max(len(i[1]) for i in items) / self._prompt_speed[1] < slot_save_min_read_s()
+
     def __init__(self):
         self.models = {}
         self.active_model_name = None
@@ -7114,7 +7148,22 @@ class MLXInferenceBackend:
                     (name, [] if store is None else store.resume_entries(include_held = held))
                     for name, store in self._resume_stores()
                 ]
-                kept = [(name, [i for i in items if replays or not i[3]]) for name, items in kept]
+                if any(items for _, items in kept) and all(
+                    not items or self._reads_again_quickly(items) for _, items in kept
+                ):
+                    logger.info(
+                        "MLX prompt cache: not saved, the model reads the chat again quickly"
+                    )
+                    return None
+                kept = [
+                    (
+                        name,
+                        []
+                        if self._reads_again_quickly(items)
+                        else [i for i in items if replays or not i[3]],
+                    )
+                    for name, items in kept
+                ]
                 total = sum(cache_entries_nbytes(i[2]) for _, items in kept for i in items)
                 if any(items for _, items in kept) and fits(total):
                     break
@@ -7132,6 +7181,7 @@ class MLXInferenceBackend:
                 "dir": directory,
                 "fingerprint": self._resume_fingerprint(),
                 "window": self._kv_cache_window,
+                "prompt_speed": self._prompt_speed,
                 "slots": slots,
             }
         finally:
@@ -7160,6 +7210,8 @@ class MLXInferenceBackend:
             logger.info("MLX prompt cache: the saved context belongs to another load; not restored")
             return 0
         restored = 0
+        if self._prompt_speed is None:
+            self._prompt_speed = manifest.get("prompt_speed")
         with self._generation_lock:
             # A store ever written to is newer than the save, even with its newest entry gone.
             text, vlm = self._prompt_cache_history, self._vlm_snapshot_store
@@ -8528,6 +8580,7 @@ class MLXInferenceBackend:
             )
 
         self.active_model_name = model_name
+        self._prompt_speed = None
         self._reasoning_budget = -1 if reasoning_budget is None else int(reasoning_budget)
         self._reasoning_budget_message = reasoning_budget_message or ""
         try:
