@@ -105,6 +105,7 @@ from .diffusion_families import (
     comfy_shift_node_for,
     default_generation_params,
     generation_params_with_grid,
+    detect_family,
     detect_family_for_pick,
     excluded_model_reason,
     pinned_copy_of,
@@ -26247,6 +26248,18 @@ def _family_workflows(fam: DiffusionFamily) -> list[str]:
         workflows.append("inpaint")
         if getattr(fam, "inpaint_preserves_size", True):
             workflows.append("outpaint")
+    return workflows
+
+
+def possible_workflows(repo_id: str) -> Optional[list[str]]:
+    """Across both engines, judged by name only."""
+    fam = detect_family(repo_id)
+    if fam is None:
+        return None
+    workflows = _state_workflows(types.SimpleNamespace(family = fam, repo_id = repo_id))
+    if getattr(fam, "sd_cpp_init_image", False):
+        redraws = ("img2img", "upscale", "inpaint", "outpaint")
+        workflows += [w for w in redraws if w not in workflows]
     return workflows
 
 

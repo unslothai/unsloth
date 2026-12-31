@@ -264,6 +264,8 @@ import { useVideoDeployStore } from "@/features/video/video-deploy-store";
 import {
   PICTURE_TOOLS,
   offeredWorkflows,
+  missingToolNotice,
+  toolForModel,
   toolForPicture,
   WORKFLOW_PLACEHOLDERS,
   EXAMPLE_SLOTS,
@@ -329,6 +331,7 @@ import { IMAGE_EXAMPLES } from "./examples";
 import { StarterGallery } from "./starter-gallery";
 import { imageModelNote } from "./lib/model-note";
 import { ModelAbilities } from "./model-abilities";
+import { missingTool, useModelTools } from "./use-model-tools";
 import { activeTier, draftEnhancement, draftSettings, qualityTiers, sizeChanged, tierSettings } from "./lib/quality-tiers";
 import { estimateLabel, estimateSeconds } from "./lib/time-estimate";
 import { useComputerLoad, useComputerModels } from "./computer-models-api";
@@ -2072,6 +2075,8 @@ export function ImagesPage({
   const workflow = useImageWorkflowStore((s) => s.workflow);
   const prompt = prompts[workflow];
   const setWorkflow = useImageWorkflowStore((s) => s.setWorkflow);
+  const autoPicked = useImageWorkflowStore((s) => s.autoPicked);
+  const autoPickWorkflow = useImageWorkflowStore((s) => s.autoPickWorkflow);
   const supported = useImageWorkflowStore((s) => s.supported);
   const setSupported = useImageWorkflowStore((s) => s.setSupported);
   const [initImage, setInitImage] = useState<string | null>(null);
@@ -6948,6 +6953,7 @@ export function ImagesPage({
   const noModel = status !== null && !status.loaded && !external && !rememberedModel && busy === null;
   const upscaled = workflow === "upscale" && sourceDims ? upscaledSize(sourceDims, upscaleFactor) : null;
   const needsPaint = workflow === "inpaint" && Boolean(initImage) && !maskImage;
+  const toolProblem = missingToolNotice(workflow, supported);
   const gateInput = {
     busy,
     presetsHydrated: imagePresets.hydrated,
@@ -6960,6 +6966,7 @@ export function ImagesPage({
     queueWaiting,
     canQueue,
     computerProblem,
+    toolProblem,
     missing:
       workflow !== "create" && !initImage
         ? // The prompt bar shows where it goes.
@@ -7204,10 +7211,12 @@ export function ImagesPage({
   useEffect(() => {
     if (supported === null || pageMode !== "create") return;
     if (supported.includes(workflow)) return;
-    const tool = initImage ? toolForPicture(workflow, supported) : undefined;
-    if (tool) setPrompts((now) => (now[workflow].trim() ? { ...now, [workflow]: "", [tool]: now[workflow] } : now));
-    if (tool ?? supported[0]) setWorkflow(tool ?? supported[0]);
-  }, [supported, workflow, setWorkflow, pageMode, initImage]);
+    const tool = toolForModel(workflow, supported, { hasPicture: Boolean(initImage), autoPicked });
+    if (!tool) return;
+    if (initImage && toolForPicture(workflow, supported))
+      setPrompts((now) => (now[workflow].trim() ? { ...now, [workflow]: "", [tool]: now[workflow] } : now));
+    autoPickWorkflow(tool);
+  }, [supported, workflow, autoPicked, autoPickWorkflow, pageMode, initImage]);
 
   const activeWorkflowTab =
     WORKFLOW_TABS.find((t) => t.id === workflow) ?? WORKFLOW_TABS[0];
@@ -7572,6 +7581,7 @@ export function ImagesPage({
     const model = findOffer(downloadedThere, toLoad);
     if (model) loadThere(toLoad.providerId, model);
   };
+  const modelTools = useModelTools(imageCatalog, active && selectorOpen && workflow !== "create");
   const modelPicker = (
     <ComposerModel
       choosing={choosing}
@@ -7613,6 +7623,8 @@ export function ImagesPage({
         catalog={imageCatalog}
         mediaCards={mediaCards}
         rowNote={(id) => {
+          const lacks = missingTool(modelTools?.[id], workflow);
+          if (lacks) return <span className="text-ui-11 text-muted-foreground">{lacks}</span>;
           const note = imageModelNote(id, imageCatalog, recommendedSettingsFor(id, "image"));
           return typeof note === "object" ? <ModelAbilities {...note} /> : note;
         }}
@@ -8769,7 +8781,13 @@ export function ImagesPage({
                   />
                   {generateButton.notice && !loadingThere ? (
                     <p role="status" data-testid="images-generate-notice" title={generateButton.notice} className={COMPOSER_NOTE}>
-                      {generateButton.notice}
+                      {generateButton.notice === toolProblem ? (
+                        <button type="button" className="cursor-pointer text-right underline underline-offset-2" onClick={() => setSelectorOpen(true)}>
+                          {toolProblem}
+                        </button>
+                      ) : (
+                        generateButton.notice
+                      )}
                     </p>
                   ) : null}
                   {(shownEstimate !== null || (drafting && busy === null)) && !generateButton.notice && (

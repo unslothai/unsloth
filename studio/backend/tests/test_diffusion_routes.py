@@ -1899,6 +1899,23 @@ def test_images_info_lists_every_family(client):
     assert est["nvfp4"] < est["int8"]
 
 
+def test_model_tools_names_what_each_model_can_run(client):
+    ids = [
+        "unsloth/Qwen-Image-2.1-GGUF",
+        "unsloth/Z-Image-Turbo-GGUF",
+        "unsloth/flux-3-image-klein-GGUF",
+        "someone/SeedVR2-GGUF",
+    ]
+    resp = client.post("/api/inference/images/model-tools", json = {"repo_ids": ids})
+    assert resp.status_code == 200
+    models = resp.json()["models"]
+    redraws = {"img2img", "upscale", "inpaint", "outpaint"}
+    assert set(models[ids[0]]) == {"txt2img", "reference", "edit"}
+    assert set(models[ids[1]]) == {"txt2img"} | redraws
+    assert redraws < set(models[ids[2]])
+    assert ids[3] not in models
+
+
 def test_status_passes_through_resolved(client, monkeypatch):
     backend = diffusion_module.get_diffusion_backend()
     resolved = {
