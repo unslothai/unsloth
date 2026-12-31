@@ -259,6 +259,7 @@ import {
   videoSizeAspect,
   videoSizeLimits,
 } from "./video-size";
+import { samplerToSend, VIDEO_SAMPLER_LABELS, type VideoSampler } from "./video-sampler";
 import {
   type FpsPick,
   keptNumFrames,
@@ -1059,6 +1060,9 @@ function RecipePopover({
               }
             />
           ) : null}
+          {video.sampler ? (
+            <RecipeRow label="Sampler" value={VIDEO_SAMPLER_LABELS[video.sampler as VideoSampler] ?? video.sampler} />
+          ) : null}
           {video.seed != null ? <RecipeRow label="Seed" value={String(video.seed)} mono /> : null}
         </div>
         {!video.joined_from && (
@@ -1404,6 +1408,8 @@ function VideoGenerator({
   const [sessionSeed, setSessionSeed] = useState<number | null>(null);
   const [matchSource, setMatchSource] = useState(false);
   const restoredSizeRef = useRef(false);
+  // The clip last restored, for the sampler of the same clip made again.
+  const lastRestored = useRef<VideoFileSettings | null>(null);
   const [resolutionIntent, setResolutionIntent] = useState<[number, number]>(
     FALLBACK_RESOLUTION_PRESETS[0]!,
   );
@@ -2333,6 +2339,7 @@ function VideoGenerator({
       showComposer();
       // A loading pick must not apply defaults or rollback over this restore.
       restoredClip.current = null;
+      lastRestored.current = video;
       if (pickRecipeSuperseded.current) pickRecipeSuperseded.current = () => true;
       if (video.prompt) setPrompt(video.prompt);
       const restoredNegative = video.negative_prompt ?? "";
@@ -4298,6 +4305,10 @@ function VideoGenerator({
         seed: hosted && !hosted.supports_seed ? undefined : runSeed,
         request_id: newRequestId(),
       };
+      const restored = lastRestored.current;
+      if (!hosted && restored && !recipeModelToReload(restored, restoreStatusRef.current, ggufQuantLabel)) {
+        named.sampler = samplerToSend(restored, named);
+      }
       const sent = requestToSend(named, unanswered.current);
       unanswered.current = null;
       try {

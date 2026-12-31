@@ -177,6 +177,7 @@ class SdCppServer:
         self._img_gen_features: dict = {}
         self._vid_gen_output_formats: tuple[str, ...] = ()
         self._vid_gen_defaults: dict = {}
+        self._samplers: tuple[str, ...] = ()
         self._stopped = False
         # This client ended a healthy process to stop a job: the backend may start it again.
         self.ended_for_job = False
@@ -214,6 +215,9 @@ class SdCppServer:
     def vid_gen_defaults(self) -> dict:
         return {} if self._vid_gen_capabilities() is None else self._vid_gen_defaults
 
+    def samplers(self) -> tuple[str, ...]:
+        return () if self._vid_gen_capabilities() is None else self._samplers
+
     def _vid_gen_capabilities(self) -> Optional[tuple[dict, tuple[str, ...]]]:
         if self._vid_gen_features is None:
             if self.port is None:
@@ -234,6 +238,10 @@ class SdCppServer:
             defaults = data.get("defaults_by_mode")
             defaults = defaults.get("vid_gen") if isinstance(defaults, dict) else None
             self._vid_gen_defaults = defaults if isinstance(defaults, dict) else {}
+            samplers = data.get("samplers")
+            self._samplers = tuple(
+                s for s in (samplers if isinstance(samplers, list) else ()) if isinstance(s, str)
+            )
             self._vid_gen_features = caps if isinstance(caps, dict) else {}
             self._vid_gen_output_formats = tuple(
                 f for f in (formats if isinstance(formats, list) else ()) if isinstance(f, str)
