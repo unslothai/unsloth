@@ -1325,6 +1325,15 @@ class TestEstimateMemoryRoute:
         assert resp.available is False
         assert resp.reason == "unsupported_source"
 
+    def test_a_running_batch_above_the_load_limit_is_priced(self, monkeypatch, gqa_gguf):
+        # `-b 131072` runs, and the panel sends the running sizes back.
+        config = _local_config(gqa_gguf)
+        monkeypatch.setattr(ri, "_cached_estimate_config", lambda *a, **kw: config)
+        request = dict(model_path = "org/model", n_ctx = 131072, llama_extra_args = ["-b", "131072"])
+        running = _estimate(**request, n_batch = 131072, n_ubatch = 512)
+        assert running.available is True
+        assert running.compute_bytes == _estimate(**request).compute_bytes
+
     def test_managed_caller_cannot_size_an_owner_only_path(self, monkeypatch):
         from utils import openai_auto_switch_settings as settings
 
