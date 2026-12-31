@@ -235,6 +235,46 @@ export async function replacedCaptions(files: File[], held: HeldDataset, foldCas
   return replaced;
 }
 
+/** `files` without `left`. A picture that only a left-out metadata file captions gets its caption as a .txt. */
+export async function keepingCaptions(
+  files: File[],
+  left: File[],
+  held: HeldDataset,
+  foldCase: boolean,
+): Promise<File[]> {
+  const key = (name: string) => (foldCase ? name.toLowerCase() : name);
+  const stem = (name: string) => name.slice(0, name.length - extensionOf(name).length);
+  const sent = files.filter((file) => !left.includes(file));
+  const sentNames = sent.map((file) => storedName(destinationName(file)));
+  const taken = new Set([...sentNames, ...(held.caption_files ?? []).map(storedName)].map(key));
+  const captioned = new Set(held.images.filter((i) => i.caption_source !== "none").map((i) => key(i.filename)));
+  const open = new Set(
+    [...sentNames, ...held.images.map((i) => i.filename)].filter(
+      (name) =>
+        DATASET_MEDIA_EXTS.includes(extensionOf(name)) &&
+        !captioned.has(key(name)) &&
+        !taken.has(key(`${stem(name)}.txt`)) &&
+        !taken.has(key(`${stem(name)}.caption`)),
+    ),
+  );
+  const captions = new Map<string, string>();
+  // The server's order: a row in captions.jsonl wins.
+  for (const metadata of ["metadata.jsonl", "captions.jsonl"]) {
+    const file = left.find((f) => storedName(destinationName(f)) === metadata);
+    for (const line of file ? (await file.text()).split("\n") : []) {
+      let row: Record<string, unknown> | null;
+      try {
+        row = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      const name = String(row?.file_name || row?.video || row?.image || row?.file || "");
+      if (open.has(name) && row?.text != null) captions.set(name, String(row.text));
+    }
+  }
+  return [...sent, ...[...captions].map(([name, text]) => new File([text], `${stem(name)}.txt`))];
+}
+
 export function existingDatasetName(name: string, datasets: { name: string }[]): string | null {
   const folded = name.trim().toLowerCase();
   return datasets.find((d) => d.name.toLowerCase() === folded)?.name ?? null;

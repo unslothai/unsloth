@@ -79,6 +79,25 @@ test("adding a folder again asks about edited captions, and keeping them uploads
     assert.deepEqual(await add(null, ["a.TXT"], dataset), { asked: { names: [], captions: ["a.TXT"], canKeep: false }, sent: [] });
 });
 
+test("keeping captions still captions the new pictures of a metadata.jsonl", async () => {
+  const rows = [
+    { file_name: "a.png", text: "old export" },
+    { file_name: "b.png", text: "old export" },
+    { file_name: "c.mp4", text: "a clip" },
+    { file_name: "new.png", text: "a new one" },
+    { file_name: "own.png", text: "not read" },
+    { file_name: "lone.png", text: "not read" },
+    { file_name: "absent.png", text: "no picture" },
+  ];
+  const metadata = new File([`${rows.map((row) => JSON.stringify(row)).join("\r\n")}\nnot json\nnull\n`], "Metadata.jsonl");
+  const pictures = ["a.png", "b.png", "new.png", "own.png", "own.txt", "lone.png"].map((name) => new File(["x"], name));
+  const kept = await datasetFiles.keepingCaptions([...pictures, metadata], [metadata], HELD, false);
+  assert.deepEqual(kept.slice(0, pictures.length), pictures);
+  const added = await Promise.all(kept.slice(pictures.length).map(async (file) => [file.name, await file.text()]));
+  assert.deepEqual(added, [["c.txt", "a clip"], ["new.txt", "a new one"]]);
+  assert.deepEqual(await replacedCaptions(kept, HELD, false), []);
+});
+
 test("a photo over the server's limit goes up smaller, under its own name", async () => {
   const files = [new File(["big"], "big.JPG", { type: "image/jpeg" }), new File(["s"], "small.png"), new File(["a"], "big.txt")];
   const { files: sent, resized } = await fitDatasetPhotos(

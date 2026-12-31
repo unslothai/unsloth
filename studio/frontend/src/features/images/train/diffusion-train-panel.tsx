@@ -96,6 +96,7 @@ import {
   filesFromDataTransfer,
   freeDatasetName,
   isDatasetContinuation,
+  keepingCaptions,
   metadataKeyedOnSubfolders,
   oversizedChunk,
   destinationName,
@@ -1308,7 +1309,7 @@ const TrainPanel = memo(function TrainPanel({
             if (!choice) return;
             replaceCaptions = choice === "replace";
             if (choice === "keep") {
-              files = files.filter((file) => !captions.includes(file));
+              files = await keepingCaptions(files, captions, listing, foldCase);
               chunks = chunkDatasetUpload(files, maxBytes);
             }
           }
