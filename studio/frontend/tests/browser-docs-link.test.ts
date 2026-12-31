@@ -29,5 +29,5 @@ test("the browser suggests the docs at unsloth.ai/docs, separate from the home p
 test("a link to a local address never opens in the panel, which only shows local pages typed there", () => {
   const index = readSrc("features/browser/index.ts");
   const body = index.slice(index.indexOf("export function openUrlInBrowser("), index.indexOf("export function openUrlInBrowserPanel("));
-  assert.match(body, /if \(isLoopbackUrl\(url\)\) return false;\s+useBrowserStore\.getState\(\)\.openUrl\(url\);/);
+  assert.match(body, /if \(localOriginOf\(url\)\) return false;\s+useBrowserStore\.getState\(\)\.openUrl\(url\);/);
 });

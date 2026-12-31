@@ -39,6 +39,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Spinner } from "@/components/ui/spinner";
 import { AgentBar } from "./agent/agent-bar";
+import { useBrowserAgentStore } from "./agent/agent-store";
+import { localSiteRule } from "./agent/permissions";
 import {
   Tooltip,
   TooltipContent,
@@ -49,6 +51,7 @@ import {
   ATTACHMENT_KIND_ICONS,
   ATTACHMENT_KIND_ICON_CLASS,
   attachmentFileKind,
+  hasChatFullAccess,
   projectPlaceOf,
   useChatRuntimeStore,
   withProjectPlace,
@@ -178,7 +181,7 @@ import {
   startNativeViews,
   useNativeBrowser,
 } from "./native-view";
-import { grantLocalOrigin, localOriginGranted, reopenClosedTab } from "./native-support";
+import { grantLocalOrigin, localOriginGranted, localSiteAllowed, reopenClosedTab } from "./native-support";
 import { type BookmarksToolbarMode, useBrowserPrefsStore } from "./prefs-store";
 import {
   type BrowserEntry,
@@ -878,6 +881,14 @@ function TabStrip({
 
 let handledFocusSequence = 0;
 
+function chatHasFullAccess(chat: string): boolean {
+  const { bypassPermissions, chatFullAccessPreviousMode, chatFullAccessGrants } = useChatRuntimeStore.getState();
+  return (
+    (bypassPermissions && chatFullAccessPreviousMode === null) ||
+    hasChatFullAccess(chatFullAccessGrants, threadOfChatKey(chat))
+  );
+}
+
 function AddressBar({
   tab,
   leading,
@@ -906,7 +917,8 @@ function AddressBar({
   const pillRef = useRef<HTMLDivElement>(null);
   const listId = useId();
   const [pendingLanUrl, setPendingLanUrl] = useState<string | null>(null);
-  // Typing a local address is what lets it open: never a link, a redirect or the agent.
+  const pendingLanRule = pendingLanUrl ? localSiteRule(pendingLanUrl, useBrowserAgentStore.getState().permissions) : null;
+  // Typing a local address lets it open; a link or a redirect never does.
   function openTypedUrl(url: string) {
     if (!tab) return;
     const open = () => useBrowserStore.getState().navigate(tab.id, { url });
@@ -945,7 +957,10 @@ function AddressBar({
 
   const go = (url: string) => {
     if (!tab) return;
-    if (useNativeBrowser.getState().enabled && isPrivateLanUrl(url) && !localOriginGranted(tab.id, url)) {
+    if (
+      useNativeBrowser.getState().enabled && isPrivateLanUrl(url) &&
+      !localOriginGranted(tab.id, url) && !localSiteAllowed(url) && !chatHasFullAccess(tab.chat)
+    ) {
       setPendingLanUrl(url);
     } else openTypedUrl(url);
     setEditing(false);
@@ -1113,10 +1128,22 @@ function AddressBar({
             <AlertDialogTitle>{t("browser.lanGrant.title")}</AlertDialogTitle>
             <AlertDialogDescription>
               {t("browser.lanGrant.description", { origin: pendingLanUrl ? new URL(pendingLanUrl).origin : "" })}
+              {pendingLanRule ? ` ${t("browser.lanGrant.always", { host: pendingLanRule.site })}` : null}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t("browser.clearData.cancel")}</AlertDialogCancel>
+            {pendingLanUrl && pendingLanRule ? (
+              <AlertDialogAction
+                variant="outline"
+                onClick={() => {
+                  useBrowserAgentStore.getState().setSiteRule(pendingLanRule.site, pendingLanRule.rule);
+                  openTypedUrl(pendingLanUrl);
+                }}
+              >
+                {t("browser.agentSettings.alwaysAllow")}
+              </AlertDialogAction>
+            ) : null}
             <AlertDialogAction onClick={() => { if (pendingLanUrl) openTypedUrl(pendingLanUrl); }}>
               {t("browser.agent.allow")}
             </AlertDialogAction>

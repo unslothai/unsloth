@@ -105,6 +105,7 @@ export {
   syncKeepModelsLoaded,
   useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
+export { hasChatFullAccess } from "./utils/chat-full-access";
 export { openFolderAsProject, useOpeningFolder } from "./utils/open-folder-as-project";
 export { requestReplyFinishedPermission } from "./utils/reply-finished-notification";
 export { forgetAgentsMd } from "./utils/agents-md";

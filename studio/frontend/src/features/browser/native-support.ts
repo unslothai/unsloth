@@ -3,6 +3,9 @@
 
 import { isTauri } from "@/lib/api-base";
 import { create } from "zustand";
+import { isPrivateLanUrl } from "./address";
+import { useBrowserAgentStore } from "./agent/agent-store";
+import { siteAlwaysAllowed } from "./agent/permissions";
 import { watchCaptureRules } from "./capture-sites-store";
 import { useBrowserPrefsStore } from "./prefs-store";
 import { currentEntry, setNativeWebHistory, useBrowserStore } from "./store";
@@ -42,7 +45,7 @@ export function setLocalViewCloser(close: (tabId: string) => void): void {
 }
 
 const closedOrigins = new Map<string, string>();
-const reopening = new Map<string, Promise<void>>();
+const granting = new Map<string, Promise<void>>();
 
 export function reopenClosedTab(): void {
   const { closed, chat, reopenTab } = useBrowserStore.getState();
@@ -50,14 +53,26 @@ export function reopenClosedTab(): void {
   const tab = reopenTab();
   const entry = tab && currentEntry(tab);
   if (!tab || !origin || entry?.kind !== "web" || new URL(entry.url).origin !== origin) return;
-  const granted = grantLocalOrigin(tab.id, entry.url).catch(() => undefined);
-  reopening.set(tab.id, granted);
-  void granted.finally(() => reopening.delete(tab.id));
+  void grantBeforeOpening(tab.id, entry.url).catch(() => undefined);
 }
 
-/** Its page must not open before its local address is allowed. */
-export function reopenedTabReady(tabId: string): Promise<void> | undefined {
-  return reopening.get(tabId);
+/** Call as the tab is made: `localAccessReady` holds its page back until the grant lands. */
+export function grantBeforeOpening(tabId: string, url: string): Promise<void> {
+  const granted = grantLocalOrigin(tabId, url);
+  const settled = granted.catch(() => undefined).then(() => void granting.delete(tabId));
+  granting.set(tabId, settled);
+  return granted;
+}
+
+export function localSiteAllowed(url: string): boolean {
+  return isPrivateLanUrl(url) && siteAlwaysAllowed(url, useBrowserAgentStore.getState().permissions);
+}
+
+/** Its page must not open before its local address is allowed. Pages can't send a tab to the
+ *  private network (`navigation_allowed`), so an address here was opened by the user or their agent. */
+export async function localAccessReady(tabId: string, url: string): Promise<void> {
+  await granting.get(tabId);
+  if (!localOriginGranted(tabId, url) && localSiteAllowed(url)) await grantLocalOrigin(tabId, url);
 }
 
 let watching = false;

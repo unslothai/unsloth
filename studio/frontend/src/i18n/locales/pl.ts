@@ -237,6 +237,7 @@ export const pl = {
     lanGrant: {
       title: "Zezwolić na tę witrynę w sieci prywatnej?",
       description: "Korzystanie z przeglądarki może odczytywać {origin} i wykonywać na niej działania w tej karcie. Dostęp kończy się po opuszczeniu witryny lub zamknięciu karty.",
+      always: "Opcja Zawsze zezwalaj otwiera {host} bez pytania we wszystkich czatach. Możesz to zmienić w ustawieniach.",
     },
     drafts: {
       title: "Zwolnić stronę z wpisanym tekstem?",

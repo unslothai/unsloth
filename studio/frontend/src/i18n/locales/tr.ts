@@ -237,6 +237,7 @@ export const tr = {
     lanGrant: {
       title: "Bu özel ağ sitesine izin verilsin mi?",
       description: "Tarayıcı kullanımı bu sekmede {origin} adresini okuyabilir ve onunla etkileşime girebilir. Siteden ayrıldığınızda veya sekmeyi kapattığınızda erişim sona erer.",
+      always: "Her zaman izin ver, {host} adresini tüm sohbetlerde sormadan açar. Bunu Ayarlar’dan değiştirebilirsiniz.",
     },
     drafts: {
       title: "Metin girilmiş bir sayfa bellekten kaldırılsın mı?",

@@ -3,7 +3,7 @@
 
 //! Loopback proxy for browser pages; the public one refuses private addresses after DNS, defeating DNS rebinding.
 
-use crate::browser_webview::{host_is_private, ip_is_private, is_private_lan_literal};
+use crate::browser_webview::{host_is_private, ip_is_private, is_lan_host, is_lan_ip};
 use hyper_util::client::proxy::matcher::Matcher;
 use std::collections::hash_map::RandomState;
 use std::collections::HashSet;
@@ -152,7 +152,7 @@ enum Upstream {
 }
 
 #[derive(Debug, PartialEq)]
-enum Refusal {
+pub(crate) enum Refusal {
     Private,
     Unreachable,
     /// The proxy itself can't be reached, so the next route may be tried.
@@ -529,25 +529,45 @@ fn public_host(host: &str) -> Result<Host<String>, Refusal> {
     Ok(parsed)
 }
 
-/// A local origin the user granted, dialled as written: never looked up, never via a system proxy.
-fn granted_addresses(
+/// A local origin the user granted, dialled as written and never via a system proxy.
+async fn granted_addresses(
     origin: Option<&url::Origin>,
     host: &str,
     port: u16,
-) -> Option<Vec<SocketAddr>> {
+) -> Option<Result<Vec<SocketAddr>, Refusal>> {
     if !matches!(origin, Some(url::Origin::Tuple(_, granted, granted_port))
         if *granted_port == port && granted.to_string() == host)
     {
         return None;
     }
-    Some(match Host::parse(host).ok()? {
+    Some(Ok(match Host::parse(host).ok()? {
+        Host::Domain(name) if name != "localhost" => return Some(lan_addresses(&name, port).await),
         Host::Domain(_) => vec![
             SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port),
             SocketAddr::new(Ipv6Addr::LOCALHOST.into(), port),
         ],
         Host::Ipv4(ip) => vec![SocketAddr::new(ip.into(), port)],
         Host::Ipv6(ip) => vec![SocketAddr::new(ip.into(), port)],
-    })
+    }))
+}
+
+/// Only other devices on the private network: whoever answers for the name could point it anywhere.
+pub(crate) async fn lan_addresses(name: &str, port: u16) -> Result<Vec<SocketAddr>, Refusal> {
+    let answers = tokio::time::timeout(ADDRESS_TIMEOUT, tokio::net::lookup_host((name, port)))
+        .await
+        .map_err(|_| Refusal::Unreachable)?
+        .map_err(|_| Refusal::Unreachable)?;
+    let addresses = other_lan_devices(answers);
+    if addresses.is_empty() {
+        return Err(Refusal::Private);
+    }
+    Ok(addresses)
+}
+
+fn other_lan_devices(answers: impl Iterator<Item = SocketAddr>) -> Vec<SocketAddr> {
+    answers
+        .filter(|address| is_lan_ip(address.ip()) && remote_ip(address.ip()))
+        .collect()
 }
 
 /// One deadline covers the lookup and every address; any private answer refuses the host.
@@ -890,13 +910,8 @@ async fn serve(client: TcpStream, proxies: Proxies) {
     serve_with_local(client, proxies, None).await;
 }
 
-/// A LAN address this machine cannot bind belongs to another device; recheck each connection as interfaces change.
-pub(crate) fn remote_lan_host(host: &Host) -> bool {
-    let ip = match host {
-        Host::Ipv4(ip) => IpAddr::V4(*ip),
-        Host::Ipv6(ip) => IpAddr::V6(*ip),
-        Host::Domain(_) => return false,
-    };
+/// An address this machine cannot bind belongs to another device; recheck each connection as interfaces change.
+pub(crate) fn remote_ip(ip: IpAddr) -> bool {
     matches!(
         std::net::UdpSocket::bind(SocketAddr::new(ip, 0)),
         Err(error) if error.kind() == std::io::ErrorKind::AddrNotAvailable
@@ -933,8 +948,14 @@ async fn serve_with_local(mut client: TcpStream, proxies: Proxies, local: Option
     }
     let (mut rest, mut established) = (rest, false);
     if let Some(url::Origin::Tuple(scheme, host, port)) = local {
-        if is_private_lan_literal(host) {
-            if request.port != *port || request.host != host.to_string() || !remote_lan_host(host) {
+        if is_lan_host(host) {
+            let remote = match host {
+                Host::Ipv4(ip) => remote_ip(IpAddr::V4(*ip)),
+                Host::Ipv6(ip) => remote_ip(IpAddr::V6(*ip)),
+                // Checked against its addresses in `lan_addresses`.
+                Host::Domain(_) => true,
+            };
+            if request.port != *port || request.host != host.to_string() || !remote {
                 let _ = reply(&mut client, "403 Forbidden").await;
                 return;
             }
@@ -975,8 +996,11 @@ async fn serve_with_local(mut client: TcpStream, proxies: Proxies, local: Option
         rest = read;
     }
     let (mut via, mut opened) = (None, Err(Refusal::Unreachable));
-    if let Some(addresses) = granted_addresses(local, &request.host, request.port) {
-        opened = dial(addresses).await.map(|stream| (stream, Vec::new()));
+    if let Some(addresses) = granted_addresses(local, &request.host, request.port).await {
+        opened = match addresses {
+            Ok(addresses) => dial(addresses).await.map(|stream| (stream, Vec::new())),
+            Err(refusal) => Err(refusal),
+        };
     } else {
         for route in routes(&proxies, &request).await {
             opened = match &route {
@@ -1913,7 +1937,34 @@ mod tests {
             let (response, _) = read_head(&mut client).await.unwrap();
             assert!(response.starts_with("HTTP/1.1 403"), "{other}: {response}");
         }
-        assert!(!remote_lan_host(&Host::Ipv4(Ipv4Addr::LOCALHOST)));
+        assert!(!remote_ip(Ipv4Addr::LOCALHOST.into()));
+    }
+
+    #[tokio::test]
+    async fn a_granted_name_reaches_only_other_devices_on_the_private_network() {
+        let answers = [
+            "127.0.0.1:80",
+            "8.8.8.8:80",
+            "169.254.169.254:80",
+            "[::1]:80",
+            "[fe80::1]:80",
+            "192.168.213.97:80",
+        ];
+        assert_eq!(
+            other_lan_devices(answers.iter().map(|answer| answer.parse().unwrap())),
+            ["192.168.213.97:80".parse().unwrap()]
+        );
+        // Resolves, but to this computer.
+        assert_eq!(lan_addresses("localhost", 80).await, Err(Refusal::Private));
+
+        let origin = Url::parse("http://ha.local:8123/").unwrap().origin();
+        let proxy = LocalProxy::new(origin).unwrap();
+        for other in ["nas.local:8123", "ha.local:8124", "ha.local.:8123", "example.org:80"] {
+            let mut client = TcpStream::connect(proxy.address).await.unwrap();
+            client.write_all(tunnel(other).as_bytes()).await.unwrap();
+            let (response, _) = read_head(&mut client).await.unwrap();
+            assert!(response.starts_with("HTTP/1.1 403"), "{other}: {response}");
+        }
     }
 
     #[tokio::test]

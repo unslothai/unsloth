@@ -235,6 +235,7 @@ export const sv = {
     lanGrant: {
       title: "Tillåta den här webbplatsen i det privata nätverket?",
       description: "Webbläsaranvändning kan läsa och interagera med {origin} i den här fliken. Åtkomsten upphör när du lämnar webbplatsen eller stänger fliken.",
+      always: "Tillåt alltid öppnar {host} utan att fråga, i alla chattar. Du kan ändra detta i inställningarna.",
     },
     drafts: {
       title: "Ladda ur en sida med inmatad text?",

@@ -237,6 +237,7 @@ export const zhCN = {
     lanGrant: {
       title: "允许这个私有网络站点吗？",
       description: "浏览器操作可以在此标签页中读取 {origin} 并与之交互。离开该站点或关闭标签页后，访问即结束。",
+      always: "“始终允许”会在所有对话中直接打开 {host}，不再询问。你可以在设置中更改。",
     },
     drafts: {
       title: "卸载含有已输入文本的页面？",

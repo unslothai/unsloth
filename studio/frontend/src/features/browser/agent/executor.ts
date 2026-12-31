@@ -11,7 +11,7 @@ import { captureHiddenPage, screenshotPage } from "../capture";
 import { useBrowserHistoryStore } from "../history-store";
 import { hasNativeView, keepInBackground, nativeAction, releaseBackground, whenViewOpen } from "../native-view";
 import { isPrivateLanUrl, localOriginOf } from "../address";
-import { callNative, localOriginGranted, useNativeBrowser } from "../native-support";
+import { callNative, grantBeforeOpening, localOriginGranted, localSiteAllowed, useNativeBrowser } from "../native-support";
 import { requestFrameAgent, sendFrameCommand } from "../page-frame";
 import { browserPanelAvailable } from "../panel-availability";
 import { type BrowserEntry, type BrowserTab, browserFile, chatKeyOfThread, currentEntry, onChatAdopted, useBrowserStore } from "../store";
@@ -695,7 +695,7 @@ function moveRun(context: Run, tabId: string): void {
   context.session.at = -1;
 }
 
-async function open(url: string, context: Run): Promise<BrowserTab | null> {
+async function open(url: string, context: Run, grant = false): Promise<BrowserTab | null> {
   const store = useBrowserStore.getState();
   const agent = agentTab(context);
   const existing = localOriginOf(url)
@@ -709,6 +709,14 @@ async function open(url: string, context: Run): Promise<BrowserTab | null> {
   }
   const tabId = store.openTabIn(context.session.chat, url, { temporary: context.temporary });
   if (!tabId) return null;
+  if (grant) {
+    try {
+      await grantBeforeOpening(tabId, url);
+    } catch (reason) {
+      store.closeTab(tabId, true);
+      throw new Error(reason instanceof Error ? reason.message : String(reason));
+    }
+  }
   // Mark loading off screen, or the wait below reads the blank view.
   if (!chatOnScreen(context)) store.updateTab(tabId, { loading: true });
   moveRun(context, tabId);
@@ -1125,7 +1133,9 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
 
 async function navigateTo(address: string, action: BrowserAction, context: Run): Promise<Result> {
   const url = redirectEnd(address);
-  if (localOriginOf(url) && !grantedLocalTab(url, context.session.chat)) {
+  const ungranted = localOriginOf(url) !== null && !grantedLocalTab(url, context.session.chat);
+  // Full access already lets the model reach the network from the terminal.
+  if (ungranted && !(useNativeBrowser.getState().enabled && (context.fullAccess === true || localSiteAllowed(url)))) {
     const { host } = new URL(url);
     const location = isPrivateLanUrl(url) ? "on the user's private network" : "on the user's computer";
     return {
@@ -1140,7 +1150,7 @@ async function navigateTo(address: string, action: BrowserAction, context: Run):
   if (refused) return { ok: false, error: refused };
   admit(url, gate, context);
   const since = Date.now();
-  const tab = await open(url, context);
+  const tab = await open(url, context, ungranted);
   if (!tab) return { ok: false, error: "the browser tab closed." };
   return arrive(tab, url, action, context, since);
 }

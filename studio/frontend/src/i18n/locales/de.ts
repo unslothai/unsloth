@@ -237,6 +237,7 @@ export const de = {
     lanGrant: {
       title: "Diese Website im privaten Netzwerk erlauben?",
       description: "Browsernutzung kann {origin} in diesem Tab lesen und bedienen. Der Zugriff endet, wenn du die Website verlässt oder den Tab schließt.",
+      always: "„Immer erlauben“ öffnet {host} in allen Chats ohne Nachfrage. Du kannst das in den Einstellungen ändern.",
     },
     drafts: {
       title: "Seite mit eingegebenem Text entladen?",

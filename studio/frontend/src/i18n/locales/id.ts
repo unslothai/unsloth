@@ -237,6 +237,7 @@ export const id = {
     lanGrant: {
       title: "Izinkan situs jaringan pribadi ini?",
       description: "Penggunaan browser dapat membaca dan berinteraksi dengan {origin} di tab ini. Akses berakhir saat Anda meninggalkan situs atau menutup tab.",
+      always: "Selalu izinkan membuka {host} tanpa bertanya di semua obrolan. Anda dapat mengubahnya di Pengaturan.",
     },
     drafts: {
       title: "Lepas halaman yang berisi teks yang dimasukkan?",

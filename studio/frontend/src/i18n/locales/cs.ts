@@ -237,6 +237,7 @@ export const cs = {
     lanGrant: {
       title: "Povolit tento web v soukromé síti?",
       description: "Ovládání prohlížeče může v této kartě číst {origin} a pracovat s ním. Přístup skončí, když web opustíte nebo kartu zavřete.",
+      always: "Možnost Vždy povolit otevře {host} bez dotazu ve všech chatech. Změnit to můžete v Nastavení.",
     },
     drafts: {
       title: "Uvolnit stránku se zadaným textem?",

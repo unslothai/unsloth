@@ -16,7 +16,7 @@ useBrowserStore.subscribe(({ tabs }) => {
 
 type Posted = { result: { ok: boolean; approved_lan_origin?: string; url?: string; text?: string; error?: string } };
 
-async function navigate(id: string, url: string) {
+async function navigate(id: string, url: string, context: { fullAccess?: boolean; blocked?: string[] } = {}) {
   const posted: Posted[] = [];
   globals.__authFetch = async (_url: string, init: { body: string }) => {
     posted.push(JSON.parse(init.body));
@@ -27,8 +27,8 @@ async function navigate(id: string, url: string) {
     return { installed: true, result: { ok: true, text: "Local dev app", links: [] } };
   };
   await runBrowserAction(
-    { id, sessionId: "s", op: "navigate", url, policy: { allowedDomains: [], blockedDomains: [] } },
-    { runKey: "r", userText: `open ${url}` },
+    { id, sessionId: "s", op: "navigate", url, policy: { allowedDomains: [], blockedDomains: context.blocked ?? [] } },
+    { runKey: "r", userText: `open ${url}`, fullAccess: context.fullAccess },
   );
   assert.equal(posted.length, 1);
   return posted[0].result;
@@ -128,6 +128,45 @@ test("a LAN site can be used only in its approved tab", async () => {
   }
   store.closeTab(tab);
   assert.equal((await navigate("lan-closed", url)).ok, false);
+  globals.__native = false;
+  globals.__callNative = undefined;
+  globals.__granted = undefined;
+});
+
+test("Full access and an always allowed site open a private address without the user", async () => {
+  const store = useBrowserStore.getState();
+  const nativeAgent = async (_command: string, args: { command: { op: { op: string } } }) => ({
+    installed: true,
+    result: args.command.op.op === "status" ? { ok: true, requests: 0, quietMs: 1000 } : { ok: true, text: "Living room", links: [] },
+  });
+  globals.__callNative = nativeAgent;
+  globals.__granted = undefined;
+  const url = "http://ha.local:8123/";
+  const count = () => useBrowserStore.getState().tabs.length;
+  const before = count();
+
+  assert.match((await navigate("full-web", url, { fullAccess: true })).error ?? "", /only opens public sites/);
+  globals.__native = true;
+  assert.match((await navigate("full-off", url)).error ?? "", /Ask the user to open it there first/);
+  assert.match((await navigate("full-blocked", url, { fullAccess: true, blocked: ["ha.local"] })).error ?? "", /blocks ha\.local/);
+  globals.__grantError = new Error("ha.local was not found on your private network.");
+  assert.match((await navigate("full-missing", url, { fullAccess: true })).error ?? "", /not found on your private network/);
+  globals.__grantError = undefined;
+  assert.equal(count(), before);
+
+  const full = await navigate("full-on", url, { fullAccess: true });
+  assert.equal(full.error, undefined);
+  assert.equal(full.approved_lan_origin, "http://ha.local:8123");
+  assert.equal(count(), before + 1);
+  assert.equal((await navigate("full-again", `${url}history`, { fullAccess: true })).ok, true);
+  assert.equal(count(), before + 1);
+  store.closeTab(useBrowserStore.getState().activeTabId!);
+  globals.__granted = undefined;
+
+  globals.__allowedSite = "192.168.1.20";
+  assert.equal((await navigate("rule-on", "http://192.168.1.20:8080/")).ok, true);
+  assert.equal((await navigate("rule-other", "http://192.168.1.21:8080/")).ok, false);
+  globals.__allowedSite = undefined;
   globals.__native = false;
   globals.__callNative = undefined;
   globals.__granted = undefined;

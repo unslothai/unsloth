@@ -237,6 +237,7 @@ export const nl = {
     lanGrant: {
       title: "Deze site in het privénetwerk toestaan?",
       description: "Browsergebruik kan {origin} in dit tabblad lezen en bedienen. De toegang stopt wanneer je de site verlaat of het tabblad sluit.",
+      always: "Altijd toestaan opent {host} zonder te vragen, in alle chats. Je kunt dit wijzigen in Instellingen.",
     },
     drafts: {
       title: "Pagina met ingevoerde tekst ontladen?",

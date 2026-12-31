@@ -234,6 +234,7 @@ export const en = {
     lanGrant: {
       title: "Allow this private network site?",
       description: "Browser use can read and interact with {origin} in this tab. Access ends when you leave the site or close the tab.",
+      always: "Always allow opens {host} without asking, in every chat. You can change this in Settings.",
     },
     drafts: {
       title: "Unload a page with entered text?",

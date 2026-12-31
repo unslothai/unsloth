@@ -237,6 +237,7 @@ export const es = {
     lanGrant: {
       title: "¿Permitir este sitio de la red privada?",
       description: "El uso del navegador puede leer {origin} e interactuar con él en esta pestaña. El acceso termina cuando sales del sitio o cierras la pestaña.",
+      always: "Permitir siempre abre {host} sin preguntar en todos los chats. Puedes cambiarlo en Ajustes.",
     },
     drafts: {
       title: "¿Descargar una página con texto introducido?",

@@ -236,6 +236,7 @@ export const zhTW = {
     lanGrant: {
       title: "允許這個私人網路網站嗎？",
       description: "瀏覽器操作可以在此分頁中讀取 {origin} 並與其互動。離開該網站或關閉分頁後，存取即結束。",
+      always: "「一律允許」會在所有對話中直接開啟 {host}，不再詢問。你可以在設定中變更。",
     },
     drafts: {
       title: "要卸載含有已輸入文字的頁面嗎？",

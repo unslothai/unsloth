@@ -8,8 +8,10 @@ import test from "node:test";
 import { readSrc } from "./helpers/kit.ts";
 
 register("./helpers/browser-local-resolver.mjs", import.meta.url);
-const { grantLocalOrigin, localOriginGranted, reopenClosedTab, reopenedTabReady } = await import("../src/features/browser/native-support.ts");
+const { grantLocalOrigin, localAccessReady, localOriginGranted, reopenClosedTab } = await import("../src/features/browser/native-support.ts");
 const { currentEntry, setNativeWebHistory, useBrowserStore } = await import("../src/features/browser/store.ts");
+const { useBrowserAgentStore } = await import("../src/features/browser/agent/agent-store.ts");
+const { DEFAULT_RULE } = await import("../src/features/browser/agent/permissions.ts");
 const globals = globalThis as Record<string, unknown>;
 // Native calls wait on a lazy import, so a fixed tick can pass before they're made.
 async function until(done: () => boolean): Promise<void> {
@@ -125,15 +127,43 @@ test("a reopened tab may open the local address it was closed on, before its pag
     return useBrowserStore.getState().activeTabId ?? "";
   };
   const plain = reopen(store.openTabIn(store.chat, refused)!);
-  assert.equal(reopenedTabReady(plain), undefined);
+  await localAccessReady(plain, refused);
+  assert.deepEqual(granted, []);
   store.closeTab(plain, true);
   const local = store.openTabIn(store.chat, allowed)!;
   await grantLocalOrigin(local, allowed);
   const again = reopen(local);
-  await reopenedTabReady(again);
+  await localAccessReady(again, allowed);
   assert.deepEqual(granted, [allowed, allowed]);
   assert.deepEqual([allowed, refused].map((url) => localOriginGranted(again, url)), [true, false]);
   store.closeTab(again, true);
+});
+
+test("a private site the user always allows is granted as its tab opens, and no other is", async () => {
+  const granted: unknown[] = [];
+  globals.__localInvoke = async (command: string, args: Record<string, unknown>) => {
+    if (command === "browser_view_grant") granted.push(args.url);
+  };
+  const store = useBrowserStore.getState();
+  const agent = useBrowserAgentStore.getState();
+  const open = async (url: string) => {
+    const tab = store.openTabIn(store.chat, url)!;
+    await localAccessReady(tab, url);
+    const ok = localOriginGranted(tab, url);
+    store.closeTab(tab, true);
+    return ok;
+  };
+  // Allowing every site by default says nothing about the private network.
+  agent.setDefaultRule({ browsing: "allow" });
+  assert.equal(await open("http://ha.local:8123/"), false);
+  agent.setSiteRule("ha.local", { ...DEFAULT_RULE, browsing: "allow", hostOnly: true });
+  assert.equal(await open("http://ha.local:8123/"), true);
+  assert.equal(await open("http://nas.local/"), false);
+  agent.setSiteRule("ha.local", { ...DEFAULT_RULE, browsing: "block" });
+  assert.equal(await open("http://ha.local:8123/"), false);
+  assert.deepEqual(granted, ["http://ha.local:8123/"]);
+  agent.setSiteRule("ha.local", null);
+  agent.setDefaultRule({ browsing: "ask" });
 });
 
 test("every way to reopen a closed tab restores its local permission", () => {

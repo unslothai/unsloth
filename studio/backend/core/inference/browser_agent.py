@@ -525,12 +525,27 @@ _LAN_NETWORKS = tuple(
 )
 
 
-def _is_private_lan_literal(host: str) -> bool:
+def _is_lan_ip(host: str) -> bool:
     try:
         address = ipaddress.ip_address(host)
     except ValueError:
         return False
     return any(address in network for network in _LAN_NETWORKS)
+
+
+def _is_lan_name(host: str) -> bool:
+    """Judged as written; the desktop panel checks what it resolves to."""
+    host = host.lower()
+    if not re.fullmatch(r"[a-z0-9_-]+(\.[a-z0-9_-]+)*", host) or f".{host}".endswith(".localhost"):
+        return False
+    if "." not in host:
+        # The tab's URL parser reads a bare number, 0x7f000001 included, as an address.
+        return not re.fullmatch(r"\d+|0x[0-9a-f]*", host)
+    return host.endswith(_LOCAL_SUFFIXES)
+
+
+def _is_lan_host(host: str) -> bool:
+    return _is_lan_ip(host) or _is_lan_name(host)
 
 
 def _own_ports() -> set[int]:
@@ -771,13 +786,15 @@ def normalize_navigation_url(
         if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", url) and not re.match(r"^[^:/]+:\d", url):
             raise ValueError("only http and https pages can be opened.")
         url = url.lstrip("/")
-        url = ("http://" if _is_loopback(urlsplit("//" + url).hostname or "") else "https://") + url
+        named = (urlsplit("//" + url).hostname or "").lower()
+        plain = _is_loopback(named) or named.endswith(".local") or _is_lan_ip(named)
+        url = ("http://" if plain else "https://") + url
     reason, hostname = _search_url_access(url, website_policy, blocked_sites)
     if reason:
         raise ValueError(reason.removeprefix("Blocked: "))
-    # The desktop panel decides: it opens only the local origins the user typed there.
+    # The desktop panel decides which local origins the user allows.
     host = urlsplit(url).hostname or ""
-    if _is_loopback(host) or (not redirect and _is_private_lan_literal(host)):
+    if _is_loopback(host) or (not redirect and _is_lan_host(host)):
         problem = _studio_port_problem(url)
         if problem:
             raise ValueError(f"{problem}, so the browser can't open it.")
@@ -1020,7 +1037,7 @@ def format_result(
         except ValueError:
             return "Error: the page's address could not be read, so its content is withheld."
         approved_lan = (
-            _is_private_lan_literal(host)
+            _is_lan_host(host)
             and result.get("approved_lan_origin") == f"{parsed.scheme}://{parsed.netloc}"
         )
         problem = (

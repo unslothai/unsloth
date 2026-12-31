@@ -237,6 +237,7 @@ export const vi = {
     lanGrant: {
       title: "Cho phép trang web trong mạng riêng này?",
       description: "Sử dụng trình duyệt có thể đọc và tương tác với {origin} trong thẻ này. Quyền truy cập kết thúc khi bạn rời trang web hoặc đóng thẻ.",
+      always: "Luôn cho phép sẽ mở {host} mà không hỏi trong mọi cuộc trò chuyện. Bạn có thể thay đổi trong Cài đặt.",
     },
     drafts: {
       title: "Gỡ một trang có văn bản đã nhập?",

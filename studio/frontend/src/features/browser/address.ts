@@ -28,6 +28,8 @@ const HOST_LIKE = /^(?:[\p{L}\p{N}_-]+\.)+(?:\p{L}{2,}|xn--[a-z\d-]+)(?::\d+)?(?
 const FILE_NAME = /^[^/?#:]+\.(?:cpp|jsx?|tsx?|jsonl?|html?|css|txt|csv|ya?ml|toml|ipynb|gguf|safetensors|bin|pdf|png|jpe?g)$/i;
 const IPV4_LIKE = /^\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?(?:[/?#]\S*)?$/;
 const IPV6_LIKE = /^\[[\da-f:.]+\](?::\d+)?(?:[/?#]\S*)?$/i;
+// Few devices on a home network serve https.
+const LOCAL_NAME = /^[^/?#:]+\.local(?::\d+)?(?:[/?#]\S*)?$/i;
 const LOOPBACK = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::\d+)?(?:[/?#]\S*)?$/i;
 
 export function resolveAddress(input: string, engine: SearchEngineId): string | null {
@@ -36,7 +38,7 @@ export function resolveAddress(input: string, engine: SearchEngineId): string | 
   if (SCHEME.test(text)) return text;
   if (LOOPBACK.test(text)) return `http://${text}`;
   if (IPV4_LIKE.test(text) || IPV6_LIKE.test(text)) return `${isPrivateLanUrl(`http://${text}`) ? "http" : "https"}://${text}`;
-  if (HOST_LIKE.test(text) && !FILE_NAME.test(text)) return `https://${text}`;
+  if (HOST_LIKE.test(text) && !FILE_NAME.test(text)) return `${LOCAL_NAME.test(text) ? "http" : "https"}://${text}`;
   return SEARCH_ENGINES[engine].searchUrl(text);
 }
 
@@ -72,13 +74,20 @@ export function isLoopbackUrl(url: string): boolean {
   }
 }
 
-/** DNS names never earn a grant. */
+const LAN_SUFFIX = /\.(?:local|internal|lan|home|home\.arpa|corp|intranet)$/;
+
+/** Mirrors `is_lan_host` in browser_webview.rs, whose proxy checks what the name resolves to. */
+function isLanName(host: string): boolean {
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".")) return false;
+  return !host.includes(".") || LAN_SUFFIX.test(host);
+}
+
 export function isPrivateLanUrl(url: string): boolean {
   try {
     const { hostname, protocol, username, password } = new URL(url);
     if (!/^https?:$/.test(protocol) || username || password) return false;
     if (hostname.startsWith("[")) return /^\[f[cd][0-9a-f]{2}:/.test(hostname);
-    if (!/^\d+(?:\.\d+){3}$/.test(hostname)) return false;
+    if (!/^\d+(?:\.\d+){3}$/.test(hostname)) return isLanName(hostname);
     const [first, second] = hostname.split(".").map(Number);
     return first === 10 || (first === 172 && second >= 16 && second <= 31) || (first === 192 && second === 168);
   } catch {

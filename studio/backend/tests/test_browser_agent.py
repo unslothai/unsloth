@@ -59,8 +59,9 @@ def test_navigate_adds_https_and_keeps_the_address():
         "http://app.localhost:3000/",
         "http://[::ffff:127.0.0.1]/",
         "http://169.254.169.254/latest/meta-data",
-        "http://printer.local/",
-        "http://intranet/",
+        "http://printer.local./",
+        "http://0x7f000001:3000/",
+        "http://2130706433:3000/",
         "file:///etc/passwd",
         "javascript:alert(1)",
         "data:text/html,hi",
@@ -108,6 +109,8 @@ def test_navigate_refuses_the_port_this_studio_listens_on(monkeypatch):
         ("http://10.1.2.3/", "http://10.1.2.3/"),
         ("http://172.16.4.5:3000/", "http://172.16.4.5:3000/"),
         ("https://[fd00::20]/", "https://[fd00::20]/"),
+        ("http://printer.local/", "http://printer.local/"),
+        ("http://intranet/", "http://intranet/"),
         ("127.0.0.1:3000/", "http://127.0.0.1:3000/"),
         ("http://[::1]:5173/", "http://[::1]:5173/"),
     ],
@@ -380,6 +383,23 @@ def test_private_lan_result_requires_matching_tab_approval_and_website_policy():
     assert "NAS status" not in browser_agent.format_result("browser_snapshot", result, policy)
     with pytest.raises(ValueError, match = "disallows"):
         _request("browser_navigate", {"url": url}, policy)
+
+
+@pytest.mark.parametrize("host", ["ha.local", "homeassistant", "nas.home.arpa"])
+def test_a_local_name_is_left_to_the_panel_and_read_only_with_its_approval(host):
+    url = f"http://{host}:8123"
+    assert _request("browser_navigate", {"url": url}, None)["url"] == url
+    result = {"ok": True, "url": url + "/lovelace", "text": "Living room"}
+    assert "Living room" not in browser_agent.format_result("browser_snapshot", result, None)
+    result["approved_lan_origin"] = url
+    assert "Living room" in browser_agent.format_result("browser_snapshot", result, None)
+    with pytest.raises(ValueError, match = "disallows"):
+        _request("browser_navigate", {"url": url}, {"allowedDomains": ["wikipedia.org"]})
+
+
+def test_local_addresses_without_a_scheme_open_over_http():
+    for host in ["ha.local:8123", "192.168.1.20:8123"]:
+        assert _request("browser_navigate", {"url": host}, None)["url"] == f"http://{host}"
 
 
 def test_a_page_on_this_machine_the_panel_opened_is_read():

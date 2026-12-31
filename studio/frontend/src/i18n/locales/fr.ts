@@ -237,6 +237,7 @@ export const fr = {
     lanGrant: {
       title: "Autoriser ce site du réseau privé ?",
       description: "L’utilisation du navigateur peut lire {origin} et interagir avec ce site dans cet onglet. L’accès prend fin lorsque vous quittez le site ou fermez l’onglet.",
+      always: "« Toujours autoriser » ouvre {host} sans demander, dans toutes les discussions. Vous pouvez modifier ce choix dans les paramètres.",
     },
     drafts: {
       title: "Décharger une page contenant du texte saisi ?",

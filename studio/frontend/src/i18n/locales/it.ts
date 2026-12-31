@@ -234,6 +234,7 @@ export const it = {
     lanGrant: {
       title: "Consentire questo sito della rete privata?",
       description: "L’uso del browser può leggere {origin} e interagire con esso in questa scheda. L’accesso termina quando lasci il sito o chiudi la scheda.",
+      always: "Consenti sempre apre {host} senza chiedere, in tutte le chat. Puoi modificarlo nelle impostazioni.",
     },
     drafts: {
       title: "Scaricare una pagina con testo inserito?",

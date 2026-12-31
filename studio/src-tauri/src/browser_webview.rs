@@ -461,11 +461,25 @@ const ASSIGNED_PORTS: u16 = 32768;
 
 const STUDIO_ADDRESS: &str = "this address is Unsloth's own";
 
-pub(crate) fn is_private_lan_literal<S>(host: &url::Host<S>) -> bool {
+/// Names are judged as written; the proxy checks what they resolve to on every connection.
+pub(crate) fn is_lan_host<S: AsRef<str>>(host: &url::Host<S>) -> bool {
     match host {
-        url::Host::Ipv4(ip) => ip.is_private(),
-        url::Host::Ipv6(ip) => ip.is_unique_local(),
-        url::Host::Domain(_) => false,
+        url::Host::Ipv4(ip) => is_lan_ip(IpAddr::V4(*ip)),
+        url::Host::Ipv6(ip) => is_lan_ip(IpAddr::V6(*ip)),
+        url::Host::Domain(name) => {
+            let name = name.as_ref();
+            is_local_name(name)
+                && !name.ends_with('.')
+                && name != "localhost"
+                && !name.ends_with(".localhost")
+        }
+    }
+}
+
+pub(crate) fn is_lan_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => ip.is_private(),
+        IpAddr::V6(ip) => ip.is_unique_local(),
     }
 }
 
@@ -482,7 +496,7 @@ fn grantable_origin(url: &Url) -> Option<url::Origin> {
     if matches!(url.scheme(), "http" | "https")
         && url.username().is_empty()
         && url.password().is_none()
-        && url.host().is_some_and(|host| is_private_lan_literal(&host))
+        && url.host().is_some_and(|host| is_lan_host(&host))
     {
         return Some(url.origin());
     }
@@ -524,10 +538,13 @@ fn grant_local(
     label_for(tab_id)?;
     let url = Url::parse(raw.trim()).map_err(|_| "not a URL".to_string())?;
     let origin = local_origin(&url, own)?.ok_or("not a local address")?;
-    if let url::Origin::Tuple(_, host, _) = &origin {
-        if is_private_lan_literal(host) && !crate::browser_proxy::remote_lan_host(host) {
-            return Err("Use a localhost address for a site on this computer.".into());
-        }
+    let ip = match url.host() {
+        Some(url::Host::Ipv4(ip)) => Some(IpAddr::V4(ip)),
+        Some(url::Host::Ipv6(ip)) => Some(IpAddr::V6(ip)),
+        _ => None,
+    };
+    if ip.is_some_and(|ip| is_lan_ip(ip) && !crate::browser_proxy::remote_ip(ip)) {
+        return Err("Use a localhost address for a site on this computer.".into());
     }
     views
         .inner
@@ -553,18 +570,32 @@ pub(crate) fn host_is_private(host: &url::Host<&str>) -> bool {
         url::Host::Ipv4(ip) => ipv4_is_private(*ip),
         url::Host::Ipv6(ip) => ipv6_is_private(*ip),
         url::Host::Domain(domain) => {
-            let domain = domain.trim_end_matches('.').to_ascii_lowercase();
-            // A dotless name only resolves locally.
-            !domain.contains('.')
-                || [
-                    "localhost", "local", "internal", "lan", "home", "home.arpa", "corp", "intranet",
-                ]
-                    .iter()
-                    .any(|suffix| domain == *suffix || domain.ends_with(&format!(".{suffix}")))
+            is_local_name(domain)
                 // Written as a number the URL parser didn't normalise.
-                || domain.parse::<IpAddr>().is_ok_and(ip_is_private)
+                || domain
+                    .trim_end_matches('.')
+                    .parse::<IpAddr>()
+                    .is_ok_and(ip_is_private)
         }
     }
+}
+
+fn is_local_name(domain: &str) -> bool {
+    let domain = domain.trim_end_matches('.').to_ascii_lowercase();
+    // A dotless name only resolves locally.
+    !domain.contains('.')
+        || [
+            "localhost",
+            "local",
+            "internal",
+            "lan",
+            "home",
+            "home.arpa",
+            "corp",
+            "intranet",
+        ]
+        .iter()
+        .any(|suffix| domain == *suffix || domain.ends_with(&format!(".{suffix}")))
 }
 
 pub(crate) fn ip_is_private(ip: IpAddr) -> bool {
@@ -660,7 +691,7 @@ fn content_rules_json(local: Option<&url::Origin>) -> String {
         filters.push(format!("^[a-z]+://{prefix}"));
         filters.push(format!("^[a-z]+://[^/@]*@{prefix}"));
     }
-    if matches!(local, Some(url::Origin::Tuple(_, host, _)) if is_private_lan_literal(host)) {
+    if matches!(local, Some(url::Origin::Tuple(_, host, _)) if is_lan_host(host)) {
         // WebKit can bypass the proxy for local requests: block all web subresources before the exception below.
         filters.push("^https?://".into());
         filters.push("^wss?://".into());
@@ -2376,14 +2407,22 @@ pub async fn browser_view_navigate<R: Runtime>(
     page.navigate(url).map_err(|error| error.to_string())
 }
 
-/// Only the address bar grants access; the agent must reuse this tab.
+/// For the address bar, a site the user always allows, or a Full access run.
 #[tauri::command]
-pub fn browser_view_grant<R: Runtime>(
+pub async fn browser_view_grant<R: Runtime>(
     webview: Webview<R>,
     tab_id: String,
     url: String,
 ) -> Result<(), String> {
     require_main(&webview)?;
+    let origin = Url::parse(url.trim()).ok().as_ref().and_then(grantable_origin);
+    if let Some(url::Origin::Tuple(_, url::Host::Domain(name), port)) = origin {
+        if name != "localhost" {
+            crate::browser_proxy::lan_addresses(&name, port)
+                .await
+                .map_err(|_| format!("{name} was not found on your private network."))?;
+        }
+    }
     grant_local(
         &webview.state::<BrowserViews>(),
         &tab_id,
@@ -3630,7 +3669,15 @@ mod tests {
 
     #[test]
     fn lan_access_requires_the_matching_tab_and_origin() {
-        for host in ["10.32.1.8", "172.16.1.8", "192.168.1.20", "[fd00::20]"] {
+        for host in [
+            "10.32.1.8",
+            "172.16.1.8",
+            "192.168.1.20",
+            "[fd00::20]",
+            "ha.local",
+            "homeassistant",
+            "ha.home.arpa",
+        ] {
             let views = new_browser_views();
             let site = format!("http://{host}:8080");
             assert!(parse_page_url(&views, "a", &site, &[]).is_err());
@@ -3706,7 +3753,11 @@ mod tests {
             "http://[fe80::1]/",
             "http://user@192.168.1.10/",
             "http://[::ffff:127.0.0.1]:3000/",
-            "http://studio.local:3000/",
+            "http://ha.local.:3000/",
+            "http://app.localhost:3000/",
+            "http://ha.example.org:3000/",
+            "http://ha.local:8888/",
+            "ws://ha.local:3000/",
             "ws://localhost:3000/",
             "file:///etc/passwd",
         ] {
@@ -3756,6 +3807,8 @@ mod tests {
         assert!(excepted(lan, "wss://192.168.1.20:8443/ws"));
         assert!(!excepted(lan, "http://192.168.1.20:8443/app.js"));
         assert!(!excepted(lan, "https://192.168.1.21:8443/app.js"));
+        assert!(excepted("http://ha.local:8123/", "ws://ha.local:8123/api/websocket"));
+        assert!(!excepted("http://ha.local:8123/", "http://haxlocal:8123/"));
         let blocked = |granted: &str, url: &str| {
             let origin = Url::parse(granted).unwrap().origin();
             let rules: serde_json::Value =

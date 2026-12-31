@@ -21,7 +21,10 @@ const STUBS = {
   "../native-support":
     "export const useNativeBrowser = { getState: () => ({ enabled: globalThis.__native === true }) };" +
     " export const callNative = async (command, args) => (globalThis.__callNative ? globalThis.__callNative(command, args) : null);" +
-    " export const localOriginGranted = (tabId, url) => globalThis.__granted?.get(tabId) === new URL(url).origin;",
+    " export const localOriginGranted = (tabId, url) => globalThis.__granted?.get(tabId) === new URL(url).origin;" +
+    " export const localSiteAllowed = (url) => globalThis.__allowedSite === new URL(url).hostname;" +
+    " export const grantBeforeOpening = async (tabId, url) => { if (globalThis.__grantError) throw globalThis.__grantError;" +
+    " (globalThis.__granted ??= new Map()).set(tabId, new URL(url).origin); };",
   "../panel-availability": "export const browserPanelAvailable = () => globalThis.__panel !== false;",
   "../history-store": "export const useBrowserHistoryStore = { getState: () => ({ recordVisit() {} }) };",
   "./file-reader":

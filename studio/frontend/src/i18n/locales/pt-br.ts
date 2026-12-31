@@ -237,6 +237,7 @@ export const ptBR = {
     lanGrant: {
       title: "Permitir este site da rede privada?",
       description: "O uso do navegador pode ler {origin} e interagir com ele nesta aba. O acesso termina quando você sai do site ou fecha a aba.",
+      always: "Sempre permitir abre {host} sem perguntar, em todos os chats. Você pode mudar isso nas configurações.",
     },
     drafts: {
       title: "Descarregar uma página com texto inserido?",
