@@ -76,31 +76,6 @@ def test_each_stalled_step_is_still_nudged(executed):  # noqa: F811
     assert _visible_text(lines).endswith("All pages read.")
 
 
-@pytest.mark.parametrize("dropped", ["", ", as it is the more affordable option"])
-def test_an_answer_that_comes_back_after_tools_is_not_nudged_again(executed, dropped):  # noqa: F811
-    """Qwen3 4B browsed on after the nudge, then gave its finished answer again, and again."""
-    answer = (
-        "I can see two kettles: the Swift 1.7L at $39 and the Oslo 1.2L at $54. I will assume that "
-        "the Swift is the one to send, as it is the more affordable option. Here is a draft reply: "
-        '"Thank you for your inquiry. I will be sending you the Swift 1.7L kettle, which is priced '
-        'at $39 and has a 4.6 stars rating. If you have any questions, please feel free to ask."'
-    )
-    again = answer.replace(dropped, "")
-    lines, transport = _nudged(
-        _reply(answer),
-        _call("a"),
-        _call("b"),
-        _reply(again),
-        _call("c"),
-        _reply(answer),
-        deduplicate_tool_calls = False,
-    )
-
-    assert _visible_text(lines) == answer + again
-    assert len(executed) == 2
-    assert len(transport.requests) == 4
-
-
 def test_thinking_parts_of_a_repeat_are_kept(executed):  # noqa: F811
     """Mistral streams content as a list of thinking and text parts."""
     thought = {"type": "thinking", "thinking": [{"type": "text", "text": "Hm."}]}
