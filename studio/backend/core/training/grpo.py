@@ -710,6 +710,8 @@ class _RootExpression:
         return math.sqrt(inside) if index == 2 else inside ** (1 / index)
 
 
+# "2^{1/2}" or "8^{0.5}": an exponent that is not an integer.
+_FRACTIONAL_POWER = _re.compile(r"\^\s*\{\s*[+-]?\s*(?:\d+\s*/|\d*\.\d|\\[dt]?frac)")
 # A bare log may mean ln or log10, so it is not read by value.
 _LOG_WORD = _re.compile(r"(?<![a-z])(?:ln|ℓn|log(?:arithm)?)(?![a-z])", _re.I)
 
@@ -725,6 +727,7 @@ def _root_or_pi_number(
         not log_in_both
         and not any(mark in text for mark in markers)
         and not ("e" in text and _EULER.search(text))
+        and not ("^" in text and _FRACTIONAL_POWER.search(text))
     ):
         return parse_number(text)
     # Closing prose or a lone "\]" may follow the answer line.
@@ -748,7 +751,12 @@ def _root_or_pi_number(
     answer = _re.split(r"[:=]|####|\banswer is\b", answer, flags = _re.I)[-1].strip()
     answer = answer.strip("*` ").rstrip(".,")
     has_log = log_in_both and _LOG_WORD.search(answer)
-    if not has_log and not any(mark in answer for mark in markers) and not _EULER.search(answer):
+    if (
+        not has_log
+        and not any(mark in answer for mark in markers)
+        and not _EULER.search(answer)
+        and not _FRACTIONAL_POWER.search(answer)
+    ):
         return parse_number(text)
     too_long = len(answer) > 256
     two_answers = not too_long and _EULER_OR_AND.search(answer)
