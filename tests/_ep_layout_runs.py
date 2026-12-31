@@ -186,6 +186,10 @@ def _wrapper_fixture(
     wide = False,
 ):
     """wide: half of each projection stays whole 4-bit blocks for two-rank TP; four ranks get two experts each."""
+    transformers = pytest.importorskip("transformers")
+    name = {"qwen4_moe": "Qwen4MoeConfig", "qwen4_exp": "Qwen4ExpConfig"}.get(family)
+    if name is not None and not hasattr(transformers, name):
+        pytest.skip(f"this transformers has no {name}")
     _needs_fused_experts()
     if (out / family / "config.json").exists():
         return
