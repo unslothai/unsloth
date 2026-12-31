@@ -317,7 +317,7 @@ test("a page opened again reads on after the finished chapters", async (t) => {
   const again = load();
   again.readTheStory(both);
   await finish(again);
-  assert.equal(asked.filter(({ text }) => text === "One.").length, 2, "a story that was done is read anew");
+  assert.equal(asked.filter(({ text }) => text === "One.").length, 2);
   release();
 });
 

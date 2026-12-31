@@ -356,7 +356,6 @@ export function useSpeechGeneration({
         const language = (
           toolRequest.patch.language ?? (mossLocalGeneration ? audioLanguage : "")
         ).trim();
-        // The draft outlives a change of model.
         const asked = musicGeneration ? instructions : (toolRequest.patch.instructions ?? "");
         const makeOne = async (take: TakeFields, index: number, last: boolean) => {
         if (savedVoice || connection) {

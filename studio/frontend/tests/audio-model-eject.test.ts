@@ -240,7 +240,7 @@ test("Transcribe reuses a resident model that a legacy key or other casing names
   // An exact compare would reload it and take over dictation's model.
   assert.match(
     source,
-    /const resident = await readSttResidency\(engine\)[\s\S]*?if \(\s*!resident \|\|\s*resident\.engine !== engine \|\|\s*!sttSameModel\(\s*repo,\s*resident\.model,\s*sttSidecarKeyFor,\s*engine,\s*sttRepoIdForSidecarKey,\s*\)\s*\) \{\s*\/\/ A hidden page starts no load\.\s*if \(!activeRef\.current \|\| !\(await ensureSttLoaded\(repo, model, engine\)\)\) return null;/,
+    /const resident = await readSttResidency\(engine\)[\s\S]*?if \(\s*!resident \|\|\s*resident\.engine !== engine \|\|\s*!sttSameModel\(\s*repo,\s*resident\.model,\s*sttSidecarKeyFor,\s*engine,\s*sttRepoIdForSidecarKey,\s*\)\s*\) \{\s*if \(!activeRef\.current \|\| !\(await ensureSttLoaded\(repo, model, engine\)\)\) return null;/,
   );
 });
 

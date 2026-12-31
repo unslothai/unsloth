@@ -2022,7 +2022,7 @@ export function AudioPage({
     if (openFailure) return;
     if (voiceToUse && toolKey === "speak") return;
     if (!canGenerate) {
-      // The ref, not `busy`: Clone may have begun to transcribe in this very update.
+      // Not `busy`: Clone may have begun to transcribe in this update.
       if (modelFits && busyRef.current === null && generateBlocker) setAsk(toolKey, null);
       return;
     }

@@ -294,7 +294,7 @@ export function TranscribePage({
   const dropHere = {
     onDragOver: (event: DragEvent<HTMLElement>) => {
       if (!event.dataTransfer.types.includes("Files")) return;
-      // Also while locked, or the browser opens the file in place of Studio.
+      // Also while locked, or the browser opens the file.
       event.preventDefault();
       if (locked) event.dataTransfer.dropEffect = "none";
       else setDragging(true);

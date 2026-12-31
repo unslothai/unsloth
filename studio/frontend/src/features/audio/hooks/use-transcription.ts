@@ -265,7 +265,6 @@ export function useTranscription({
         sttRepoIdForSidecarKey,
       )
     ) {
-      // A hidden page starts no load.
       if (!activeRef.current || !(await ensureSttLoaded(repo, model, engine))) return null;
     }
     setLastSttRepo(repo);

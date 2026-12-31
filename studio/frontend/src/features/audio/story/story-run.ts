@@ -39,7 +39,6 @@ interface StoryRun {
   clips: { id: string; title: string; seconds: number; part: number }[];
   joined: number[];
   made: Record<string, string>;
-  /** Finished chapters by content, to read on after a reload. */
   saved: Record<string, { id: string; seconds: number }>;
   desk: StoryDesk | null;
 }
