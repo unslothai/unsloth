@@ -539,6 +539,23 @@ def _run_packed(rank, res, bc):
     def one_rank_loses_the_layout(i, stack, layer_cls):
         row(i, stack, docs = 1 if rank == world - 1 and i >= 16 else None)
 
+    reference, graphed = [], [0]
+
+    def reference_pass(i, stack, layer_cls):
+        """DPO's pass without the adapter: outside the DDP forward, and here on the first rank only."""
+        row(i, stack)
+        if rank == 0:
+            before = graphed[0]
+            with torch.no_grad():
+                stack(torch.randn(1, lengths[i], 8))
+            reference.append(graphed[0] - before)
+
+    call = bc._graphed_call
+
+    def counted(*args, **kwargs):
+        graphed[0] += 1
+        return call(*args, **kwargs)
+
     def run(name, before = static):
         res[name] = _scenario(bc, rank, name, steps = 20, lengths = lengths, before = before)
 
@@ -552,7 +569,10 @@ def _run_packed(rank, res, bc):
     left, watched = bc._forwards_left, bc._SHORT_RUN_PASSES
     try:
         bc._TRAINER[0] = weakref.ref(dpo)
-        run("packed_by_dpo")
+        bc._graphed_call = counted
+        run("packed_by_dpo", reference_pass)
+        bc._graphed_call = call
+        res["packed_by_dpo"]["reference"] = reference
         bc._TRAINER[0] = weakref.ref(sft)
         run("static")
         run("late_unstatic", one_rank_loses_the_layout)
@@ -807,6 +827,13 @@ def test_one_rank_that_cannot_pay_for_packed_graphs_keeps_them_off_everywhere(wo
     assert [s["why"] for s in runs[:-1]] == [f"rank {world - 1}: graphs off there"] * (
         world - 1
     ), runs
+
+
+def test_the_reference_pass_of_dpo_replays_graphs_on_the_rank_that_runs_it():
+    s = _results("packed", 2)[0]["packed_by_dpo"]
+    first = _graphs_from(s)
+    assert not any(s["reference"][: first + 1]), s
+    assert s["reference"][first + 1 :] == [2] * (len(s["steps"]) - first - 1), s  # both layers
 
 
 @pytest.mark.parametrize("world", [2, 4])

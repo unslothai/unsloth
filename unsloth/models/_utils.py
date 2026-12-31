@@ -15234,6 +15234,7 @@ class _AutoCheckpointSkip:
                 optimizer = optimizer,
                 rows = rows,
                 batch = self.layer_batch,
+                packed = self._packs_batches(),
                 exponent = self._seq_exponent(),
                 eligible = len(self._eligible()),
                 margin = margin,
@@ -15316,6 +15317,11 @@ class _AutoCheckpointSkip:
 
         windows = sys.platform == "win32" or "microsoft" in platform.release().lower()
         return not windows and not _shares_host_memory(device)
+
+    def _packs_batches(self):
+        """The model gets several rows and its layers one: DPO packs them inside."""
+        shape = getattr(self, "plan_shape", None)
+        return self.layer_batch == 1 and shape is not None and int(shape[0]) > 1
 
     def _order_layers(self, single):
         """Cheapest kind first; all processes must keep the same layers, since recomputes run collectives."""
@@ -16066,6 +16072,10 @@ class _AutoCheckpointSkip:
     def _scale(self, batch, seq):
         s = self.sizing
         rows, measured_batch = s["rows"], s["batch"]
+        if s.get("packed"):
+            return max(
+                1.0, int(batch) * int(seq) / rows
+            )  # the padded batch holds at least as many tokens
         seq = max(rows, int(seq))
         batch = max(measured_batch, int(batch))
         return batch * seq / (measured_batch * rows) * max(1.0, seq / rows) ** (s["exponent"] - 1)

@@ -3917,6 +3917,22 @@ def _auto_ddp_admit(session, layer):
     return _auto_cp_reason()
 
 
+def _reference_pass(auto, session, layer, kwargs):
+    """DPO's pass without the adapter runs outside the DDP forward: no rank waits in it, so each may replay it alone."""
+    return (
+        auto["phase"] == "on"
+        and not session["switching"]
+        and session["why"] is None
+        and session.get("kind", "DDP") == "DDP"
+        and layer.training
+        and not torch.is_grad_enabled()
+        and torch._C._current_graph_task_id() == -1
+        and layer in session["members"]
+        and _packed_kwargs(kwargs)
+        and _packed_graphable(kwargs)
+    )
+
+
 def _auto_ddp_call_reason(session, layer):
     """None (may take part), a veto reason, or _NOT_OURS (outside the DDP forward)."""
     owner = session["owner"]()
@@ -4042,7 +4058,7 @@ def _auto_observe(layer, hidden_states, args, kwargs):
     if session:
         why = _auto_ddp_call_reason(session, layer)
         if why is _NOT_OURS:
-            return "plain"
+            return "graphs" if _reference_pass(auto, session, layer, kwargs) else "plain"
         if why is None and layer.training and _packed_kwargs(kwargs):
             why = _dist_packed_refusal()
             if why is None and not _packed_graphable(kwargs):

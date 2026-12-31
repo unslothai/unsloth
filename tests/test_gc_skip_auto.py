@@ -2045,6 +2045,25 @@ def test_a_packed_row_split_by_document_is_counted_as_the_model_got_it(monkeypat
     monkeypatch.undo()
 
 
+def test_rows_the_model_packs_inside_are_counted_by_their_tokens(monkeypatch):
+    """DPO hands over padded rows and the layers get one packed row: eight short rows are not eight long ones."""
+    ns, found = _load()
+    gib = 1 << 30
+    memory = _fake_cuda(monkeypatch, ns, usable = 12 * gib)
+    model = _FakeModel([gib // 2] * 4, memory, trainable = True)
+    ns["skip_checkpointing"](model, "auto")
+    planner = model._unsloth_auto_skip
+    model(torch.zeros(8, 6, 4))
+    for grad in (False, True):
+        with torch.set_grad_enabled(grad):
+            for layer in model.model.layers:
+                layer(torch.zeros(1, 40, 4))
+    model(torch.zeros(8, 5, 4))
+    assert (planner.layer_batch, planner.layer_rows) == (1, 40)
+    assert planner._scale(8, 5) == planner._scale(8, 4) == 1.0 and planner._scale(8, 10) == 2.0
+    monkeypatch.undo()
+
+
 @pytest.mark.parametrize("reentrant", [True, False])
 def test_every_document_group_of_a_packed_row_is_counted(monkeypatch, reentrant):
     ns, found = _load()
