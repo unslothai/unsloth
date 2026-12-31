@@ -63,6 +63,7 @@ def _launch(ctx, kind, slots):
 @pytest.fixture
 def switch(monkeypatch):
     monkeypatch.delenv(SWITCH, raising = False)
+    monkeypatch.setattr(lc, "_metal_capable_host", lambda: False)
     lc._draft_ctx_floor_enabled.cache_clear()
     yield
     lc._draft_ctx_floor_enabled.cache_clear()
@@ -122,6 +123,32 @@ def test_plans_before_spawning(switch, monkeypatch, kind, ctx, plain, ngram, slo
     if not kind or ctx >= 32768:
         assert calls == []
     assert lc._AS_AUTO_PLAN.plan is None
+
+
+@pytest.mark.parametrize("mac", [False, True])
+@pytest.mark.parametrize("ctx", [3072, 8192, 24576])
+def test_a_mac_keeps_its_drafter(switch, monkeypatch, mac, ctx):
+    monkeypatch.setattr(lc, "_metal_capable_host", lambda: mac)
+    backend = SimpleNamespace(
+        _serial_load_lock = threading.RLock(),
+        _cancel_event = threading.Event(),
+        _cpu_fallback_reason = None,
+    )
+
+    @lc._plan_again_as_auto
+    def load(self, intent, load_cancel_event):
+        state = lc._AS_AUTO_PLAN
+        if state.plan is None:
+            plan = state.compare and state.compare(lc._AsAutoPlan(_launch(ctx, "mtp", 1), ()))
+            if plan:
+                raise plan
+            return "keep"
+        facts = _launch(90368, "", 1)
+        if state.silent:
+            raise lc._AsAutoFacts(facts)
+        return state.plan.now.floor_spec
+
+    assert load(backend, AUTO) == ("keep" if mac else "ngram")
 
 
 @pytest.mark.parametrize(

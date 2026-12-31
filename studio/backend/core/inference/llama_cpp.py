@@ -8252,7 +8252,11 @@ def _plan_again_as_auto(load: Callable):
     ):
         # After a stalled start every plan asks the driver again, which can take long.
         compare_settings = _own_values_as_auto(intent)
-        draft_floor = _draft_ctx_floor_enabled() and _draft_ctx_is_auto(intent, os.environ)
+        draft_floor = (
+            _draft_ctx_floor_enabled()
+            and not _metal_capable_host()  # not timed on a Mac
+            and _draft_ctx_is_auto(intent, os.environ)
+        )
         if not (compare_settings or draft_floor) or self._cpu_fallback_reason:
             return load(self, intent, load_cancel_event = load_cancel_event)
 
