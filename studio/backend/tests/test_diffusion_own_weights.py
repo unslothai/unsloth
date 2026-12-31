@@ -133,7 +133,6 @@ FINE_TUNES = {
 def _own_cache(tmp_path, monkeypatch):
     monkeypatch.setattr("core.inference.diffusion_compile_cache.cache_root", lambda: tmp_path / "c")
     own._DIGESTS.clear()
-    own.take_own_weights_notice()
 
 
 def _publish(tmp_path, monkeypatch, base: str, *folders: str) -> None:
@@ -233,18 +232,53 @@ def test_a_drive_that_returns_short_reads(tmp_path, monkeypatch):
     assert own.weights_digest(files) == expected
 
 
-def test_only_an_unclear_folder_gets_a_notice(tmp_path, monkeypatch):
+def _loaded(module: str, fam, root: Path, **more):
+    from core.inference import diffusion, video
+
+    state = diffusion._LoadState if module == "image" else video._VideoLoadState
+    more = (
+        {"cpu_offload": False, "kind": "pipeline", **more}
+        if module == "image"
+        else {"kind": "pipeline", **more}
+    )
+    return state(
+        pipe = None,
+        family = fam,
+        repo_id = str(root),
+        base_repo = str(root),
+        device = "cpu",
+        dtype = "bfloat16",
+        **more,
+    )
+
+
+@pytest.mark.parametrize(
+    "module,base",
+    [("image", "Tongyi-MAI/Z-Image-Turbo"), ("video", "Wan-AI/Wan2.2-TI2V-5B-Diffusers")],
+)
+def test_only_an_unclear_folder_gets_a_notice(tmp_path, monkeypatch, module, base):
     from core.inference.diffusion_prequant import take_damaged_file_notice
 
-    base = "Tongyi-MAI/Z-Image-Turbo"
     _publish(tmp_path, monkeypatch, base, "transformer")
+    fam = next(f for f in (*_FAMILIES, *_VIDEO_FAMILIES) if f.base_repo == base)
     for kind, write in {**COPIES, **FINE_TUNES}.items():
-        root = tmp_path / kind / "Z-Image-Turbo"
+        root = tmp_path / kind / base.split("/")[-1]
         write(root / "transformer")
         own.keeps_own_weights(str(root), base)
-        notice = take_damaged_file_notice()
-        assert bool(notice) == (kind in ("bin files", "lacks a shard")), kind
+        # A load clears the damaged-file note of an earlier attempt just before it starts.
         assert take_damaged_file_notice() is None
+        state = _loaded(module, fam, root)
+        assert bool(state.weights_notice) == (kind in ("bin files", "lacks a shard")), kind
+        assert state.load_notice is None
+    unclear = tmp_path / "bin files" / base.split("/")[-1]
+    asked = {"transformer_quant": {"requested": "none"}}
+    assert _loaded(module, fam, unclear, resolved = asked).weights_notice is None
+    assert _loaded(module, fam, unclear, kind = "gguf").weights_notice is None
+
+
+def test_only_the_original_name_is_compared(tmp_path):
+    base = "Tongyi-MAI/Z-Image-Turbo"
+    _bin(tmp_path / "renamed" / "transformer")
     assert not own.keeps_own_weights("somebody/Z-Image-Turbo", base)
     assert not own.keeps_own_weights(str(tmp_path / "renamed"), base)
 

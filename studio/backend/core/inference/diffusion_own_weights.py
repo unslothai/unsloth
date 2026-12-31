@@ -149,12 +149,31 @@ def _remembered_digest(files: list[Path]) -> Optional[str]:
         return digest
 
 
-_NOTICE = threading.local()
+def own_weights_notice(state: Any) -> Optional[str]:
+    """Told once per finished load: the folder could not be compared, so no hosted file was considered."""
+    try:
+        fam, base = state.family, state.base_repo
+        hosted = getattr(fam, "prequant_repos", None) or getattr(
+            fam, "prequant_variant_repos", None
+        )
+        if state.kind != "pipeline" or not hosted:
+            return None
+        asked = ((state.resolved or {}).get("transformer_quant") or {}).get("requested")
+        if asked and str(asked).strip().lower() in ("none", "off"):
+            return None
+        from .diffusion_families import named_variant_base
 
-
-def take_own_weights_notice() -> Optional[str]:
-    text, _NOTICE.text = getattr(_NOTICE, "text", None), None
-    return text
+        original = named_variant_base(fam, base) or fam.base_repo
+        folder, unclear = _own_weights_folder(base, original, "transformer")
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("diffusion.own_weights: no notice: %s", exc)
+        return None
+    if not unclear:
+        return None
+    return (
+        f"Studio could not compare the {folder} files in this folder with {original}, so it uses them as they are. "
+        "That can be slower and take more memory than Studio's own files for that model."
+    )
 
 
 def keeps_own_weights(
@@ -162,18 +181,25 @@ def keeps_own_weights(
     original: Optional[str],
     part: str = "transformer",
 ) -> bool:
+    return _own_weights_folder(base, original, part)[0] is not None
+
+
+def _own_weights_folder(
+    base: Optional[str], original: Optional[str], part: str
+) -> tuple[Optional[str], bool]:
+    """The first folder that is no copy of the original's, and whether that is only because it cannot be compared."""
     if not base or not original:
-        return False
+        return None, False
     from .diffusion_families import _is_local_path, canonical_base, retired_full_copy_base
 
     if not _is_local_path(base):
-        return False
+        return None, False
     root = Path(base).expanduser()
     original = canonical_base(original)
     original = retired_full_copy_base(original) or original
     name = original.rsplit("/", 1)[-1]
     if str(base).replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].lower() != name.lower():
-        return False
+        return None, False
     published = ORIGINAL_WEIGHTS.get(original.lower(), {})
 
     def wanted(folder: str) -> bool:
@@ -198,11 +224,6 @@ def keeps_own_weights(
         )
         if digest and digest[:_DIGEST_CHARS] in known:
             continue
-        if digest is None or not known:
-            _NOTICE.text = (
-                f"Studio could not compare the {folder} files in this folder with {original}, so it uses "
-                f"them as they are. That can be slower and take more memory than Studio's own files for {name}."
-            )
         level = logging.DEBUG if (root, folder, digest) in _SAID else logging.INFO
         _SAID.add((root, folder, digest))
         logger.log(
@@ -211,5 +232,5 @@ def keeps_own_weights(
             root / folder,
             original,
         )
-        return True
-    return False
+        return folder, digest is None or not known
+    return None, False
