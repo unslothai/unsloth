@@ -7555,6 +7555,50 @@ def _effective_constraints() -> "tuple[Path, list[Path]]":
     return path, temps
 
 
+def _triton_windows_range(torch_version: str, win_arm64: bool) -> "str | None":
+    """The triton-windows that setup.ps1 pairs with this torch (Get-TritonWindowsSpec, Get-TritonWindowsRocmSpec)."""
+    found = re.match(r"2\.(\d+)\.(\d+).*?\+(cu|rocm)", torch_version)
+    if not found:
+        return None
+    minor, patch, family = int(found[1]), int(found[2]), found[3]
+    if family == "rocm":
+        return ">=3.8,<3.9" if minor in (11, 12) else None
+    ranges = {12: (7, 8), 13: (7, 8), 14: (8, 9), 15: (9, 10), 16: (9, 10)}
+    if win_arm64:
+        low, high = ranges.get(minor, (0, 0))
+        if low < 8:
+            return ">=3.8.0.post28"
+        return f">={'3.8.0.post28' if low == 8 else f'3.{low}'},<3.{high}"
+    if minor not in ranges:
+        return "<3.7"
+    if (minor, patch) == (12, 0):
+        return ">=3.7,<3.7.1"
+    return ">=3.{},<3.{}".format(*ranges[minor])
+
+
+def _write_installer_constraints(target: str) -> None:
+    """For install.sh and install.ps1's own resolve. The core pair is fixed, or uv could take an older one."""
+    constraints, temps = _effective_constraints()
+    try:
+        text = [constraints.read_text(encoding = "utf-8")]
+        for name in ("extras.txt", "extras-no-deps.txt", "studio.txt", "diffusers-pin.txt"):
+            req = REQ_ROOT / name
+            rewritten = _datasets_pin_for_torchvision(req)
+            if rewritten is not None:
+                temps.append(rewritten)
+            text.append((rewritten or req).read_text(encoding = "utf-8"))
+    finally:
+        for temp in temps:
+            temp.unlink(missing_ok = True)
+    text += [f"{name}=={importlib.metadata.version(name)}" for name in ("unsloth", "unsloth-zoo")]
+    if IS_WINDOWS:
+        torch_version = _installed_distribution_version("torch") or ""
+        triton = _triton_windows_range(torch_version, _is_win_arm64_interpreter())
+        if triton:
+            text.append(f"triton-windows{triton}")
+    Path(target).write_text("\n".join(text) + "\n", encoding = "utf-8")
+
+
 def _ensure_datasets_tolerates_torchvision() -> None:
     if not _torchvision_lacks_videoreader():
         return
@@ -11697,6 +11741,9 @@ if __name__ == "__main__":
         sys.exit(0)
     if sys.argv[1:] == ["--install-data-recipes"]:
         sys.exit(_install_data_recipes())
+    if sys.argv[1:2] == ["--write-installer-constraints"] and len(sys.argv) == 3:
+        _write_installer_constraints(sys.argv[2])
+        sys.exit(0)
     if sys.argv[1:] == ["--retry-security-floors"]:
         _retry_security_floors()
         sys.exit(0)
