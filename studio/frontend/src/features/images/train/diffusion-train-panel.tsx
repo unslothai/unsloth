@@ -1296,12 +1296,13 @@ const TrainPanel = memo(function TrainPanel({
           const replaced = replacedItems(files, held, foldCase);
           const captions = await replacedCaptions(files, listing, foldCase);
           if (replaced.length + captions.length > 0) {
+            const kept = await keepingCaptions(files, captions, listing, foldCase);
             const choice = await new Promise<"replace" | "keep" | null>((answer) =>
               setReplaceAsk({
                 names: replaced,
                 captions: captions.map(destinationName),
                 dataset: folder.name,
-                canKeep: captions.length > 0 && captions.length < files.length,
+                canKeep: captions.length > 0 && kept.length > 0,
                 answer,
               }),
             );
@@ -1309,7 +1310,7 @@ const TrainPanel = memo(function TrainPanel({
             if (!choice) return;
             replaceCaptions = choice === "replace";
             if (choice === "keep") {
-              files = await keepingCaptions(files, captions, listing, foldCase);
+              files = kept;
               chunks = chunkDatasetUpload(files, maxBytes);
             }
           }

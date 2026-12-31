@@ -48,7 +48,7 @@ test("a caption that would be lost is named, one with the same words is not", as
 });
 
 test("adding a folder again asks about edited captions, and keeping them uploads the rest", async () => {
-  const add = async (choice: "replace" | "keep" | null, names: string[], dataset = "photos") => {
+  const add = async (choice: "replace" | "keep" | null, names: string[], dataset = "photos", text = "old export") => {
     let asked: { names: string[]; captions: string[]; canKeep: boolean } | null = null;
     const sent: unknown[] = [];
     await handler<(name: string, picked: File[]) => Promise<void>>(PANEL, "uploadTo", {
@@ -68,7 +68,7 @@ test("adding a folder again asks about edited captions, and keeping them uploads
         sent.push([files.map((file) => file.name), replaceCaptions]);
         return { name: "photos", uploaded: files.length, image_count: 1, caption_count: 1 };
       },
-    })(dataset, names.map((name) => new File(["old export"], name)));
+    })(dataset, names.map((name) => new File([text], name)));
     return { asked, sent };
   };
   const folder = ["a.png", "a.txt", "new.png", "new.txt"];
@@ -78,6 +78,10 @@ test("adding a folder again asks about edited captions, and keeping them uploads
   assert.deepEqual(await add(null, folder), { asked, sent: [] });
   for (const dataset of ["photos", "texts"])
     assert.deepEqual(await add(null, ["a.TXT"], dataset), { asked: { names: [], captions: ["a.TXT"], canKeep: false }, sent: [] });
+  assert.deepEqual(await add("keep", ["metadata.jsonl"], "photos", '{"file_name": "c.mp4", "text": "a clip"}'), {
+    asked: { names: [], captions: ["metadata.jsonl"], canKeep: true },
+    sent: [[["c.txt"], false]],
+  });
 });
 
 test("keeping captions still captions the new pictures of a metadata.jsonl", async () => {
