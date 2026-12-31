@@ -120,6 +120,8 @@ def _count_collectives():
 def _fake_scenario(rank, scenario, usable):
     default = scenario.endswith("_default")
     kind = scenario[: -len("_default")] if default else scenario
+    offloads = kind.endswith("_offload")
+    kind = kind.removesuffix("_offload")
     T, ns = _load(
         tensor_parallel = kind in ("tp", "tp_ep"),
         pipeline_parallel = kind[3:] if kind.startswith("pp_") else kind == "pp",
@@ -134,6 +136,8 @@ def _fake_scenario(rank, scenario, usable):
         os.environ.pop("UNSLOTH_GC_KEEP_LAYERS", None)
     ns["skip_checkpointing"](model, 0 if default else "auto")
     planner = model._unsloth_auto_skip
+    if offloads and rank == 1:
+        model._unsloth_block_swap = types.SimpleNamespace(indices = [0])
     if kind == "cp_long":
         model.max_seq_length = 64  # 32 tokens on each rank, twice the first batch
     elif kind == "cp_packed":
@@ -406,6 +410,13 @@ def test_context_parallel_counts_the_share_of_a_rank(scenario, kept):
     """32 tokens double the step and layer cost, so 3 GiB keep 4; packed full-batch rows keep 8."""
     results = _launch("fake", scenario, [3 * GIB, 3 * GIB])
     assert len(results[0]["kept"]) == len(results[1]["kept"]) == kept
+
+
+@pytest.mark.parametrize("kind", ["cp", "pp_tp", "pp_cp", "pp_ep"])
+def test_a_rank_that_alone_offloads_layers_does_not_leave_its_peers_waiting(kind):
+    results = _launch("fake", f"{kind}_offload_default", [4 * GIB, 4 * GIB])
+    assert results[0]["kept"] == results[1]["kept"] == []
+    assert results[0]["all_reduce"] == results[1]["all_reduce"] == 1
 
 
 def test_pipeline_stages_plan_their_own_layers_without_a_collective():

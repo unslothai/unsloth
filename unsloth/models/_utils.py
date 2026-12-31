@@ -15062,14 +15062,14 @@ class _AutoCheckpointSkip:
         self._size_whole_forward()
         single = self._single_process()
         layout = None if single else self._distributed_layout()
-        # Every DDP / TP / FSDP2 rank must vote, or the others hang in the agreement collective.
+        # Every rank must vote, or the others hang in the agreement collective.
         vote_only = False
         if self.quiet and (
             not _default_checkpoint_skip_allowed(distributed_ok = not single)
             or getattr(self.model, "_unsloth_block_swap", None) is not None
             or (not single and not self._default_layout(layout))
         ):
-            if single or not self._default_layout(layout) or layout == "pp":
+            if single or not self._default_layout(layout):
                 self.kept = []
                 return self.kept
             vote_only = True
@@ -15161,6 +15161,8 @@ class _AutoCheckpointSkip:
                 budget,
                 self.layer_bytes * scale,
             )
+            if vote_only:
+                counts = [0] * len(counts)
             counts = self._agree_within_stage(counts, device)
             self.kept = self._mark_stage_layers(multi, counts)
             self.pp_multi = (multi, counts)
