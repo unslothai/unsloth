@@ -204,6 +204,8 @@ export function EditorPreviewPanel({ onClose, threadId, shown = true }: { onClos
     let drawn = 0;
     let noted = false;
     let drawing = false;
+    let painting = Promise.resolve();
+    let ended = false;
     let latest: Uint8Array<ArrayBuffer> | undefined;
     let output: ImageBitmapRenderingContext | CanvasRenderingContext2D | null = null;
     let animation = 0;
@@ -235,13 +237,16 @@ export function EditorPreviewPanel({ onClose, threadId, shown = true }: { onClos
       bitmap.close();
       if (bitmaps.length) animation = window.requestAnimationFrame(present);
     }
-    async function paint(last = false) {
-      if (drawing) return;
+    function paint() {
+      if (!drawing) painting = decode();
+      return painting;
+    }
+    async function decode() {
       drawing = true;
       try {
         while (latest && !controller.signal.aborted) {
           // A hidden tab draws one frame a second, and the newest one as soon as it is shown.
-          if (!last && hidden.current && drawn && performance.now() - drawn < 1000) {
+          if (!ended && hidden.current && drawn && performance.now() - drawn < 1000) {
             noted = true;
             noteFrame();
             return;
@@ -346,10 +351,12 @@ export function EditorPreviewPanel({ onClose, threadId, shown = true }: { onClos
     }).finally(async () => {
       if (controller.signal.aborted) return;
       // Nothing newer will come: leave the last frame for when the tab is shown.
-      if (hidden.current && latest) {
-        await paint(true);
-        present();
+      if (hidden.current && drawn) {
+        ended = true;
+        await paint();
         if (controller.signal.aborted) return;
+        while (bitmaps.length > 1) bitmaps.shift()?.close();
+        present();
       }
       stopFrames();
       setStatus("ended");

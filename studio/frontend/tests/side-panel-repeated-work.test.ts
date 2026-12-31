@@ -157,8 +157,13 @@ test("a hidden editor preview decodes no frames, and shows the newest one when i
     performance.now = now;
     globalThis.createImageBitmap = decode;
   }
+  performance.now = () => now.call(performance) + 20_000;
+  await settle(() => send(7));
+  performance.now = now;
+  // Frame 7 waits for the next animation frame, frame 8 is held.
+  await settle(() => send(8));
   await settle(end);
-  assert.deepEqual(drawn, [1, 3, 4, 5, 6, 6], "the last frame of a session that ended while hidden");
+  assert.deepEqual(drawn, [1, 3, 4, 5, 6, 8], "the last frame of a session that ended while hidden");
   make.createElement = createElement;
   await settle(() => root.unmount());
 });
