@@ -421,7 +421,7 @@ from .video_families import (
     validate_video_reference_conditioning,
     validate_video_fps,
     validate_video_request_shape,
-    video_custom_size_bounds,
+    video_family_limits,
     video_family_prequant_available,
     video_family_prequant_repo,
     video_family_prequant_resident_gb,
@@ -13996,11 +13996,11 @@ class VideoBackend:
         siblings = list(info.siblings or [])
         ltx25_pack = is_ltx25_pack(s.rfilename for s in siblings)
         # LTX-2.5 and Cosmos3 also ship a modular_model_index.json; neither is H3's layout.
-        from .video_cosmos3 import NONE_COMPONENTS as COSMOS3_NONE_COMPONENTS, is_cosmos3_listing
+        from .diffusion_families import COSMOS3_UNUSED_COMPONENTS
+        from .video_cosmos3 import is_cosmos3_listing
 
         cosmos3 = is_cosmos3_listing(s.rfilename for s in siblings)
-        # Only None-passed components: diffusers' hub-id load demands every other listed weight.
-        cosmos3_unused = tuple(f"{c}/" for c in COSMOS3_NONE_COMPONENTS) if cosmos3 else ()
+        cosmos3_unused = tuple(f"{c}/" for c in COSMOS3_UNUSED_COMPONENTS) if cosmos3 else ()
         is_h3_modular = (
             not ltx25_pack
             and not cosmos3
@@ -15135,6 +15135,11 @@ class VideoBackend:
                 plan = dataclasses.replace(
                     plan, device_memory = dataclasses.replace(capacity, free_mib = None)
                 )
+                if kind == "gguf":
+                    from .mac_native_route import largest_video_gguf_gib_of
+                    largest = largest_video_gguf_gib_of(fam)
+                    if largest is not None and largest < checkpoint_bytes / 1024**3:
+                        plan.estimates["largest_gguf_gib"] = largest
                 companions = plan.estimates.get("companion_dense_mib")
                 if sys.platform.startswith("linux") and companions is not None:
                     # Also with no model listed: idle helpers and a stopped load are freed too.
@@ -15450,11 +15455,11 @@ class VideoBackend:
         cancel = cancel_event if cancel_event is not None else self._cancel_event
         asked_base, listed = base, False
         own_denoiser = kind != "pipeline" or skip_transformer_weights
-        if local_files_only or hub_reachability.hub_unreachable():
+
+        def _offline_copy() -> Optional[str]:
             from .diffusion_families import mirror_repo
             from .diffusion_offline_source import offline_base_snapshot
-
-            cached = offline_base_snapshot(
+            return offline_base_snapshot(
                 # A pinned commit belongs to one repo.
                 (fetch_repo,)
                 if revision and fetch_repo
@@ -15467,6 +15472,9 @@ class VideoBackend:
                 ),
                 revision = revision,
             )
+
+        if local_files_only or hub_reachability.hub_unreachable():
+            cached = _offline_copy()
             if cached or local_files_only:
                 return cached
         try:
@@ -15622,7 +15630,10 @@ class VideoBackend:
                 if whole is False or (listed and not whole):
                     raise
             logger.warning("video.predownload_fallback: %s", exc)
-            return None
+            from .diffusion_offline_source import loads_only_by_folder
+
+            cached = _offline_copy()
+            return cached if cached and loads_only_by_folder(cached) else None
 
     def _cache_bytes(self, repo_id: Optional[str]) -> int:
         """Walks the cache directory because scan_cache_dir skips in-flight *.incomplete blobs."""
@@ -18212,6 +18223,9 @@ class VideoBackend:
         from .video_wan_time_rows import install_for_pipe as install_wan_time_rows
 
         wan_frame_rows = install_wan_time_rows(pipe, logger)
+        if kind == "pipeline" and fam.name == "ltx-2":
+            from .video_ltx2 import ltx23_pipeline_identifier
+            variant_id = ltx23_pipeline_identifier(pipe, display_repo_id, repo_id)
         cache_request = normalize_transformer_cache(transformer_cache)
         cache_auto = transformer_cache is None or cache_request == TC_AUTO
         cache_auto_live = cache_auto and auto_step_cache_allowed(effective_speed)
@@ -25556,18 +25570,7 @@ class VideoBackend:
                 "negative_prompt": _default_negative_prompt(state),
                 "fixed_recipe": state_dmd_timesteps(state) is not None,
                 "from_lora": _defaults_from_lora(fam, getattr(state, "pipe", None)),
-                "num_frames": fam.default_num_frames,
-                "fps": fam.default_fps,
-                "fps_range": list(fam.fps_range) if fam.fps_range else None,
-                "fps_choices": list(fam.fps_choices),
-                "min_num_frames": max(int(fam.frame_offset), int(fam.min_num_frames)),
-                "max_num_frames": fam.max_num_frames,
-                "frame_step": fam.frame_step,
-                "frame_offset": fam.frame_offset,
-                "duration_presets": list(fam.duration_presets),
-                "resolution_multiple": fam.resolution_multiple,
-                "resolution_presets": [list(p) for p in fam.resolution_presets],
-                **_custom_size_defaults(fam),
+                **video_family_limits(fam),
                 "canvas_short_edge": _keyframe_canvas(fam)[0],
                 "canvas_max_pixels": _keyframe_canvas(fam)[1],
                 "canvas_from_presets": video_family_uses_i2v_pipeline(fam),
@@ -25607,17 +25610,6 @@ def refuse_without_guardrail_access(
     refusal = guardrail_access_preflight(str(repo_id), hf_token, local_files_only = local_files_only)
     if refusal:
         raise ValueError(refusal)
-
-
-def _custom_size_defaults(fam: Any) -> dict[str, Any]:
-    bounds = video_custom_size_bounds(fam)
-    if bounds is None:
-        return {}
-    return {
-        "custom_size_min_pixels": bounds[0],
-        "custom_size_max_pixels": bounds[1],
-        "custom_size_max_aspect": bounds[2],
-    }
 
 
 def _ui_default_resolution(fam: Any) -> Optional[list[int]]:

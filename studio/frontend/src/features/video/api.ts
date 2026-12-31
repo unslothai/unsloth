@@ -454,7 +454,7 @@ export async function listConnectedVideoModels(
 
 export async function readVideoSettings(
   file: File,
-): Promise<{ settings: VideoFileSettings | null; source: "unsloth" | "comfyui" | null }> {
+): Promise<{ settings: VideoFileSettings | null; source: "unsloth" | "comfyui" | null; notes?: string[] }> {
   const form = new FormData();
   form.append("file", file, file.name);
   return parseJson(

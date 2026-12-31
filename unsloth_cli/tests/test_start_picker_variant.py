@@ -363,3 +363,78 @@ def test_mlx_picker_uses_target_hardware_and_complete_precision_folder(
             start._ask_for_local_model(True, "Choose a model", load, **server)
         assert error.value.exit_code == 1
         assert not picker["prompts"]
+
+
+@pytest.fixture()
+def cached_settings(cached_gguf_pick, monkeypatch, tmp_path):
+    pytest.importorskip("torch")
+    from core.inference import local_model_resolver as resolver
+    from routes.inference import LoadRequest, _with_saved_settings
+    from utils import hf_cache_settings, openai_auto_switch_settings as settings
+
+    saved = {}
+    monkeypatch.setattr(settings, "get_model_overrides", lambda: saved)
+    monkeypatch.setattr(hf_cache_settings, "known_hf_hub_caches", lambda: [tmp_path])
+    monkeypatch.setattr(resolver, "resolve_trusted_cached_local_gguf", lambda *a: None)
+    monkeypatch.setattr(resolver, "resolve_local_gguf", lambda *a: None)
+
+    def fill(**payload):
+        return asyncio.run(_with_saved_settings(LoadRequest(**payload)))
+
+    return saved, fill
+
+
+@pytest.mark.parametrize("context", [0, 16384])
+def test_downloaded_picker_loads_saved_quant_settings(
+    cached_gguf_pick, cached_settings, picker, fake_studio, monkeypatch, context
+):
+    saved, fill = cached_settings
+    repo = "Org/Tiny-GGUF"
+    saved[f"{repo}:q4_k_m"] = {"custom_context_length": 8192, "kv_cache_dtype": "q8_0"}
+    saved[f"{repo}:Q8_0"] = {"custom_context_length": 2048}
+    saved[repo] = {"custom_context_length": 1024}
+    _empty_server(fake_studio, monkeypatch)
+    picker["answers"] = [""]
+    load = start.LoadOptions(max_seq_length = context)
+    start._connect(None, None, load, launch = False, gguf_only = True)
+    [payload] = _loads(fake_studio)
+    assert payload["model_path"] == cached_gguf_pick and payload["use_saved_settings"]
+    filled = fill(**payload)
+    assert filled.model_path == cached_gguf_pick and filled.gguf_variant is None
+    assert (filled.max_seq_length, filled.cache_type_kv) == (context or 8192, "q8_0")
+
+
+def test_cached_file_settings_keep_the_selected_weights(
+    cached_gguf_pick, cached_settings, monkeypatch
+):
+    from utils import hf_cache_settings
+
+    saved, fill = cached_settings
+    repo = "Org/Tiny-GGUF"
+    snapshot = Path(cached_gguf_pick).parent
+    saved[f"{repo}:Q4_K_M"] = {"custom_context_length": 8192}
+
+    def context(path):
+        filled = fill(model_path = str(path), use_saved_settings = True)
+        return filled.max_seq_length if "max_seq_length" in filled.model_fields_set else None
+
+    with monkeypatch.context() as outside:
+        outside.setattr(hf_cache_settings, "known_hf_hub_caches", lambda: [])
+        assert context(cached_gguf_pick) is None
+    assert context(repo) is None
+    assert context(snapshot / "tiny-Q8_0.gguf") is None
+    saved[f"{snapshot}:q4_k_m"] = {"custom_context_length": 6144}
+    assert context(cached_gguf_pick) == 6144
+    saved[f"{cached_gguf_pick}:Q4_K_M"] = {"custom_context_length": 4096}
+    assert context(cached_gguf_pick) == 4096
+    saved[cached_gguf_pick] = {"custom_context_length": 2048}
+    assert context(cached_gguf_pick) == 2048
+
+    saved.clear()
+    saved[f"{repo}:Q6_K"] = {"custom_context_length": 8192}
+    first = _gguf(snapshot / "Q6_K" / "tiny-00001-of-00002.gguf")
+    assert context(first) is None
+    _gguf(first.with_name("tiny-00002-of-00002.gguf"))
+    assert context(first) == 8192
+    _gguf(snapshot / "other-Q6_K.gguf")
+    assert context(first) is None

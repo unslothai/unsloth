@@ -153,7 +153,7 @@ test("Audio sends model-specific duration and instruction payloads", () => {
   assert.match(audioPageSource, /max=\{musicRange\.max\}/);
   assert.match(
     audioPageSource,
-    /instructionsKind !== null && instructions[\s\S]*audio_instructions: instructions/,
+    /const asked = musicGeneration \? instructions : \(toolRequest\.patch\.instructions \?\? ""\);[\s\S]*audio_instructions: asked/,
   );
   assert.match(audioPageSource, /\? "Scene"/);
 });

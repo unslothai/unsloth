@@ -122,6 +122,7 @@ import {
   useProjectFoldersStore,
 } from "./stores/project-folders-store";
 import { CHAT_IMPORT_ACCEPT, runChatImport } from "./utils/import-chats";
+import { isImeKey } from "@/lib/ime-key";
 
 const PROJECTS_PAGE_STEP = 12;
 // Streaming fires the history event per chunk, so debounce reloads.
@@ -1357,7 +1358,7 @@ export function ProjectsPage({
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter") {
+                    if (e.key === "Enter" && !isImeKey(e.nativeEvent)) {
                       e.preventDefault();
                       void commitChatRename(draft);
                     }

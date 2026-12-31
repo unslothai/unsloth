@@ -120,8 +120,7 @@ export function applyExecutionStatusSnapshot(
         total: typeof batchRaw.total === "number" ? batchRaw.total : null,
       }
     : null;
-  return {
-    ...execution,
+  const snapshot: Partial<RecipeExecutionRecord> = {
     status: mappedStatus,
     rows: status.rows ?? execution.rows,
     stage: status.stage ?? execution.stage,
@@ -142,6 +141,12 @@ export function applyExecutionStatusSnapshot(
     error: status.error ?? null,
     finishedAt: terminalFinishedAt(execution, status, mappedStatus),
   };
+  const unchanged = Object.entries(snapshot).every(
+    ([key, value]) =>
+      JSON.stringify(value) ===
+      JSON.stringify(execution[key as keyof RecipeExecutionRecord]),
+  );
+  return unchanged ? execution : { ...execution, ...snapshot };
 }
 
 export function createBaseExecutionRecord(input: {

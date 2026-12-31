@@ -19,7 +19,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { ArrowUpIcon } from "lucide-react";
-import { type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject, useEffect, useEffectEvent, useImperativeHandle, useRef, useState } from "react";
+import { type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject, useEffect, useEffectEvent, useImperativeHandle, useMemo, useRef, useState } from "react";
 
 import { ClearCornerCards } from "@/components/clear-corner-cards";
 import { holdMessage, placeEdit } from "@/components/image-viewer";
@@ -55,6 +55,7 @@ import {
   clearedFrom,
   croppedPicture,
   cutFlatBackground,
+  flattened,
   grown,
   hasTransparency,
   onWhite,
@@ -82,6 +83,7 @@ import {
 } from "./edit-geometry";
 import { type EditDownload, type EditModelOffer, useEditDownload } from "./edit-download";
 import { type EditJob, fetchEditModel, keepCopy, setEditHost, startEdit, stopEdit, useEditJob } from "./edit-job";
+import type { ViewerEditDraft } from "@/components/media-viewer-place";
 import { type EditModel, type EditSource, editRequest, maxReferences, useEditModels } from "./edit-models";
 import { EditModelOffers } from "./edit-offer";
 import { type EditMode, useEditSession } from "./edit-session";
@@ -375,7 +377,7 @@ export default function ImageEditBar({
   itemKey,
   title,
   editor,
-  promptRef,
+  draftRef,
   onOpenEditor,
   className,
   style,
@@ -383,7 +385,7 @@ export default function ImageEditBar({
   itemKey: string;
   title: string;
   editor: ViewerEditor;
-  promptRef: RefObject<string | null>;
+  draftRef: RefObject<ViewerEditDraft | null>;
   onOpenEditor?: () => void;
   className?: string;
   style?: CSSProperties;
@@ -394,8 +396,9 @@ export default function ImageEditBar({
   const job = useEditJob((state) => state.job);
   const { models, model, known, gone, pick } = useEditModels(job !== null);
   const [text, setText] = useState("");
-  useImperativeHandle(promptRef, () => text, [text]);
   const [references, setReferences] = useState<{ id: number; url: string }[]>([]);
+  const urls = useMemo(() => references.map(({ url }) => url), [references]);
+  useImperativeHandle(draftRef, () => ({ prompt: text, references: urls }), [text, urls]);
   const download = useEditDownload((state) => state.now);
   const [modelsOpen, setModelsOpen] = useState(false);
   const [waiting, setWaiting] = useState<{ needs: string; run: (model: EditModel) => void } | null>(null);
@@ -512,10 +515,11 @@ export default function ImageEditBar({
   const sendWith = (model: EditModel) => {
     void attempt(async (ready) => {
       const { picture: source, from } = await read();
-      const picture = onWhite(source);
       const drawn = marks.length > 0;
       const marked = drawn || written.length > 0;
-      const image = await toDataUrl(marked ? withMarks(picture, marks, written) : picture);
+      // Marks stay on white: the server compares with the original on white to take copied ones out.
+      const picture = marked ? withMarks(onWhite(source), marks, written) : flattened(source);
+      const image = await toDataUrl(picture);
       const prompt = describePrompt(text, { drawn, pins: written });
       if (stillHere()) set({ mode: null, openPin: null });
       ready();
@@ -530,7 +534,7 @@ export default function ImageEditBar({
             image,
             width: picture.width,
             height: picture.height,
-            references: references.map((reference) => reference.url),
+            references: urls,
             from: marked ? from : { ...from, original: undefined },
             marked,
           }),
@@ -558,7 +562,7 @@ export default function ImageEditBar({
         if ((await keep(cleared, "erase", from)) && stillHere()) set({ mode: null, erased: [] });
         return;
       }
-      const picture = onWhite(source);
+      const picture = flattened(source);
       const key = keyColorFor(pixelsOf(picture));
       const image = await toDataUrl(paintedOver(picture, erased, key));
       if (stillHere()) set({ mode: null });
@@ -625,7 +629,7 @@ export default function ImageEditBar({
         return;
       }
       const box = grownBox(picture.width, picture.height, ratio);
-      const larger = grown(onWhite(picture), box);
+      const larger = grown(flattened(picture), box);
       const image = await toDataUrl(larger);
       if (stillHere()) set({ mode: null });
       ready();
@@ -655,7 +659,7 @@ export default function ImageEditBar({
     if (images.length > room) toast.info(t("imageEdit.referenceLimit", { count: maxReferences(model) }));
     for (const file of images.slice(0, Math.max(0, room))) {
       try {
-        const picture = onWhite(await openPicture(file));
+        const picture = flattened(await openPicture(file));
         const scale = Math.min(1, REFERENCE_SIDE / Math.max(picture.width, picture.height));
         const small = document.createElement("canvas");
         small.width = Math.round(picture.width * scale);

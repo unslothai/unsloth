@@ -33,6 +33,7 @@ import {
 import { MenuIcon, StripMenu } from "@/components/gallery-strip-parts";
 import { HEADER_ICON_BUTTON } from "@/components/media-page-link";
 import { ASPECT_RATIOS } from "@/components/media-size-controls";
+import { shouldUseNativeMacWindowTitlebar } from "@/components/tauri/window-titlebar";
 import {
   DropdownMenuCheckboxItem,
   DropdownMenuRadioGroup,
@@ -560,11 +561,17 @@ function WallSearch({
       </button>
       <label
         className={cn(
-          isMobile ? "left-12" : "left-(--create-edge)",
-          "flex h-[calc(32px*var(--ui-space-scale,1))] cursor-text items-center gap-2 rounded-full border border-border pr-1 pl-3.5 text-ui-13 transition-colors focus-within:border-ring @min-[44rem]/header:ml-8 @max-[52rem]/header:ml-4 @max-[44rem]/header:ml-0! @min-[44rem]/header:min-w-24 @min-[52rem]/header:min-w-32 @min-[44rem]/header:w-84 @min-[44rem]/header:translate-y-[calc(2px*var(--ui-space-scale,1))]",
+          isMobile
+            ? "left-12"
+            : "left-(--create-edge) in-data-window-buttons:left-(--studio-collapsed-chat-controls-inset)",
+          "flex h-[calc(32px*var(--ui-space-scale,1))] cursor-text items-center gap-2 rounded-full border border-border pr-1 pl-3.5 text-ui-13 transition-colors focus-within:border-ring @min-[44rem]/header:ml-8 @max-[52rem]/header:ml-4 @max-[44rem]/header:ml-0! @min-[44rem]/header:w-84 @min-[44rem]/header:shrink-[9999] @min-[44rem]/header:overflow-hidden @min-[44rem]/header:translate-y-[calc(2px*var(--ui-space-scale,1))]",
           open
             ? "@max-[44rem]/header:absolute @max-[44rem]/header:right-(--create-edge) @max-[44rem]/header:z-10 @max-[44rem]/header:bg-background"
             : "@max-[44rem]/header:hidden",
+          // Short of room it folds to its icon; in use it takes the room back from the tabs.
+          query
+            ? "@min-[44rem]/header:min-w-24"
+            : "@min-[44rem]/header:min-w-10.5 @min-[44rem]/header:focus-within:min-w-24",
         )}
       >
         <HugeiconsIcon
@@ -634,6 +641,9 @@ export function CreateHeader({
       data-create-header={
         isMobile || (!pinned && isTauri) ? "shared" : ""
       }
+      data-window-buttons={
+        (!isMobile && !pinned && shouldUseNativeMacWindowTitlebar()) || undefined
+      }
       className="pointer-events-none relative z-40 h-(--create-top) shrink-0 @container/header @min-[56rem]/page:mr-[min(var(--media-rail-width,336px),var(--create-panel-cap,0px))]"
     >
       <div
@@ -653,7 +663,7 @@ export function CreateHeader({
         <div className="flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 items-center [&>*]:pointer-events-auto">
           <div className="mr-1 flex shrink-0 items-center text-ui-25 @min-[38rem]/header:min-w-[7em] @max-[38rem]/header:mr-0">
             {back && onHome && (
-              <span className="-ml-2 flex">
+              <span className="-ml-3.5 mr-1.5 flex">
                 <HeaderButton
                   label={`Back to all ${MEDIA.find(({ value }) => value === kind)?.all}`}
                   icon={ChevronLeftStandardIcon}
@@ -666,10 +676,7 @@ export function CreateHeader({
             </h1>
           </div>
           <div
-            className={cn(
-              "flex min-w-0 @min-[44rem]/header:shrink-0",
-              back && "@max-[44rem]/header:hidden",
-            )}
+            className={cn("flex min-w-0", back && "@max-[44rem]/header:hidden")}
           >
             <MediaSwitch kind={kind} onAgain={() => onHome?.()} />
           </div>

@@ -47,7 +47,7 @@ ALL = (
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
-    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 42,
+    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 44,
     "GGML_CPU_Q4K_ROUTE4",
     "GGML_ALLOC_NEMO_PAIR",
     "LLAMA_NEMOCHONK_LM_MIX",
@@ -76,6 +76,7 @@ ALL = (
     "LLAMA_KV_LEND",
     "LLAMA_MOE_LAYER_MAJOR_STRIDE",
     "LLAMA_PROMPT_ONE_PASS_MIN",
+    "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
     "LLAMA_MOE_LAYER_MAJOR_STRIDE",
     "LLAMA_GRAPH_SMALL_CACHE_MOE",
     "LLAMA_KV_LEND_DRAFT",
@@ -100,6 +101,8 @@ ALL = (
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_PROMPT_CHAIN",
+    "LLAMA_MOE_EXPERTS_AT",
+    "LLAMA_MOE_PROMPT_CHAIN",  # Windows, 24 GB
     "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_PROMPT_CHAIN",
@@ -1161,6 +1164,42 @@ def test_gpt_oss_20b_prompt_groups_stop_sooner(tmp_path, monkeypatch):
     assert room() == none
 
 
+@pytest.mark.parametrize("quant", ["UD-IQ3_XXS", "UD-Q4_K_XL"])
+def test_the_longer_qwen4_context_on_24_gb_keeps_room_for_prompts(tmp_path, monkeypatch, quant):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    binary = _build(tmp_path, GRAPH_LIBS)
+
+    def room(
+        ctx = "107264",
+        ft = "1152",
+        free = 17750,
+        ub = "2048",
+    ):
+        args = [
+            "-m",
+            f"/m/Qwen4-35B-A3B-{quant}-00001-of-00002.gguf",
+            "-c",
+            ctx,
+            "--ubatch-size",
+            ub,
+        ]
+        args += [
+            "--cache-type-k",
+            "q8_0",
+            "--cache-type-v",
+            "q8_0",
+            "--model-draft",
+            "/m/dflash.gguf",
+        ]
+        args += ["--spec-type", "draft-dflash", "--fit", "on", "--fit-target", ft, *CACHE]
+        got = _run(binary, args, arch = "qwen4exp", gpu_free_mib = [free])[1]
+        return got.get(FLOOR), got.get(GRAPHS)
+
+    assert room() == room(ft = "1344") == room(free = 25200) == ("320", "320")
+    for other in (dict(ctx = "65536"), dict(ft = "256"), dict(ub = "1536")):
+        assert room(**other) != ("320", "320"), other
+
+
 def test_short_prompts_beside_a_long_chat_take_no_mask_over_the_whole_memory(tmp_path, monkeypatch):
     name = "LLAMA_QSA_ALLFIT_MAX_TOKENS"
     binary = _build(tmp_path, {"libllama.so.1.1.1": (name,)})
@@ -1856,6 +1895,75 @@ def test_nemochonk_shares_the_output_matrix_only_for_the_pair_with_equal_bytes(
     assert not run(platform = "win32")
     assert not run(names = names[:2])
     assert not run(free = (24100,))
+
+
+def test_nemochonk_draft_head_on_the_measured_24gb_launch(tmp_path, monkeypatch):
+    head, rows = "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK", "LLAMA_MTP_DRAFT_HEAD_EXTRA"
+    switch = "UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD"
+    binary = _build(tmp_path, {"libllama.so.1.1.1": (head, rows)})
+    model = "/m/NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf"
+    drafter = "/m/mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf"
+    plan = ["-m", model, "--model-draft", drafter, *MTP, *CACHE, "--load-mode", "none"]
+    plan += ["--parallel", "2", "-c", "272384", "--ubatch-size", "1024"]
+    plan += ["--fit-target", "1815", "--fit", "on"]
+    lent = {"LLAMA_KV_LEND": "20480", "LLAMA_SHARE_COMPUTE_BUFFERS": "0"}
+
+    def run(
+        extra = (),
+        env = lent,
+        **change,
+    ):
+        card = {"gpu_free_mib": (23736,), "cuda_sm": 89, "cuda_name": "NVIDIA GeForce RTX 4090"}
+        env = dict(env)
+        _run(binary, [*plan, *extra], env = env, arch = "nemochonk", **{**card, **change})
+        assert env.get(rows) == ("512" if head in env else None)
+        return head in env
+
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    monkeypatch.setattr(lc.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    assert run() and run(["-c", "284416"], gpu_free_mib = (24130,))
+    # "on" must not reach what was not timed either.
+    for value in (None, "on"):
+        if value:
+            monkeypatch.setenv(switch, value)
+        assert run()
+        for extra in (
+            ["-m", model.replace("IQ2_XXS", "Q4_K_XL")],
+            ["--model-draft", drafter.replace("Q8_0", "BF16")],
+            ["--spec-type", "ngram-mod"],
+            ["--spec-draft-n-max", "4"],
+            ["--parallel", "1"],
+            ["--parallel", "4"],
+            ["-c", "65536"],
+            ["--ubatch-size", "2048"],
+            ["--batch-size", "4096"],
+            ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"],
+            ["--fit-target", "736"],
+            ["--fit-target", "2000"],
+            ["--load-mode", "mmap"],
+        ):
+            assert not run(extra), (value, extra)
+        for change in (
+            {"cuda_sm": 86, "cuda_name": "NVIDIA GeForce RTX 3090"},
+            {"cuda_name": "NVIDIA GeForce RTX 4090 D"},
+            {"cuda_name": "NVIDIA RTX 4500 Ada Generation"},
+            {"cuda_name": "Tesla L4"},
+            {"cuda_name": None},
+            {"gpu_free_mib": (15900,)},
+            {"gpu_free_mib": (23736, 23736)},
+            {"n_gpus": 2},
+            {"env": {"LLAMA_SHARE_COMPUTE_BUFFERS": "0"}},
+        ):
+            assert not run(**change), (value, change)
+    monkeypatch.setenv(switch, "0")
+    assert not run()
+    monkeypatch.delenv(switch)
+    monkeypatch.setattr(lc, "_is_wsl", lambda: True)
+    assert not run()
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert not run()
 
 
 def test_nemochonk_draft_head_on_the_measured_plans_for_32gb(tmp_path, monkeypatch):

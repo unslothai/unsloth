@@ -361,6 +361,8 @@ async def video_download_plan(
             )
             from core.inference.diffusion_transformer_quant import plan_precision_options
 
+            from core.inference.video_families import video_family_limits
+
             plan_target = None
             if not training and gpu_ordinal is not None:
                 try:
@@ -374,6 +376,7 @@ async def video_download_plan(
             plan_base = request.model_path if kind == "pipeline" else request.base_repo
             plan = {
                 **plan,
+                "video_limits": video_family_limits(fam),
                 "precision_options": plan_precision_options(
                     getattr(fam, "name", None),
                     model_kind = kind,
@@ -2220,11 +2223,12 @@ async def export_gallery_video(
     )
 
 
-@router.post("/video/read-settings", response_model = VideoFileSettings)
+@router.post(
+    "/video/read-settings", response_model = VideoFileSettings, response_model_exclude_unset = True
+)
 async def read_video_settings(
     request: Request, current_subject: str = Depends(get_current_subject)
 ):
-    """The Unsloth or ComfyUI settings in an MP4, MOV or WebM; null if there are none or it is unreadable. Nothing is kept."""
     from core.inference.video_metadata import read_settings
 
     try:
@@ -2241,10 +2245,13 @@ async def read_video_settings(
             )
         if (upload.size or 0) > LIBRARY_UPLOAD_MAX_BYTES:
             raise HTTPException(status_code = 413, detail = "The video file is too large.")
-        settings, source = await asyncio.to_thread(read_settings, upload.file)
+        settings, source, notes = await asyncio.to_thread(read_settings, upload.file)
     finally:
         await form.close()
-    return VideoFileSettings(settings = settings, source = source)
+    found = VideoFileSettings(settings = settings, source = source)
+    if notes:
+        found.notes = notes
+    return found
 
 
 class VideoJoinRequest(BaseModel):

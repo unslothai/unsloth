@@ -285,6 +285,15 @@ def test_the_h3_partition_task_matches_the_reference_workflow_name():
     assert fam.prequant_partition_tasks == (H3_TASK_REFERENCES,)
 
 
+@pytest.fixture
+def _not_a_mac(monkeypatch):
+    """A Mac refuses MiniMax-H3 pipelines, and models larger than its memory, before these checks."""
+    monkeypatch.setattr(
+        "core.inference.video.resolve_diffusion_device_target", _forced_target("cpu")
+    )
+
+
+@pytest.mark.usefixtures("_not_a_mac")
 def test_a_reference_load_is_refused_when_its_scheme_has_no_reference_artifact(monkeypatch):
     fam = _fam(
         name = "partitioned",
@@ -334,6 +343,7 @@ def test_a_modular_family_refuses_a_single_file_load_before_anything_downloads()
     assert "unsloth/MiniMax-H3-GGUF" in message
 
 
+@pytest.mark.usefixtures("_not_a_mac")
 def test_an_unavailable_transformer_quant_is_refused_with_the_workable_schemes():
     backend = VideoBackend()
     with pytest.raises(ValueError) as excinfo:
@@ -344,6 +354,7 @@ def test_an_unavailable_transformer_quant_is_refused_with_the_workable_schemes()
 
 
 @pytest.mark.parametrize("scheme", ["int8", "fp8"])
+@pytest.mark.usefixtures("_not_a_mac")
 def test_a_scheme_with_a_hosted_checkpoint_is_not_refused(scheme):
     backend = VideoBackend()
     try:
@@ -354,6 +365,7 @@ def test_a_scheme_with_a_hosted_checkpoint_is_not_refused(scheme):
         pass
 
 
+@pytest.mark.usefixtures("_not_a_mac")
 def test_auto_is_never_refused():
     backend = VideoBackend()
     try:
@@ -1434,6 +1446,7 @@ def test_a_seed_the_plan_declined_is_pinned_into_the_load(monkeypatch):
     assert loaded and loaded[0]["_video_auto_denoiser_planned"] == vid.DENOISER_SEED_DECLINED
 
 
+@pytest.mark.usefixtures("_not_a_mac")
 def test_the_seeded_denoiser_repo_is_claimed_against_a_concurrent_delete(monkeypatch):
     from core.inference import video as vid
     from core.inference.video_families import detect_video_family
@@ -1476,6 +1489,7 @@ def test_both_experts_of_an_moe_resolve_to_one_claimed_repo():
     assert VideoBackend._denoiser_prequant_repo_ids(a14b, "auto", a14b.base_repo) == ()
 
 
+@pytest.mark.usefixtures("_not_a_mac")
 def test_the_seeded_denoiser_artifact_is_fetched_under_the_load_cancel_event(monkeypatch):
     import threading
 

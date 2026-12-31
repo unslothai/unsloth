@@ -1001,3 +1001,16 @@ test("a Connection recipe keeps its marker; a ControlNet recipe is named as not 
   assert.match(page, /settings\.seed === null && !isCloudRun\(settings\)/);
   assert.match(page, /notApplied\.unshift\(`ControlNet \$\{recipe\.controlnet\}`\)/);
 });
+
+test("Extend takes its own sides and amount, never an invalid or unrelated setting", () => {
+  const defaults = { width: 1024, height: 1024, steps: 9, guidance: 0 };
+  const choice = { percent: 45, top: true, bottom: false, left: false, right: true };
+  const read = (extend_canvas: unknown, workflow = "outpaint") =>
+    recipeSettings({ prompt: "p", workflow, extend_canvas }, defaults).extend_canvas;
+  assert.deepEqual(read(choice), choice);
+  assert.equal(read(choice, "inpaint"), undefined);
+  for (const invalid of [null, {}, { ...choice, percent: 51 }, { ...choice, left: "false" },
+    { ...choice, top: false, right: false }]) {
+    assert.equal(read(invalid), undefined);
+  }
+});

@@ -22,6 +22,7 @@ import {
   pinnedPipelinePath,
   stagedDownloadLabel,
 } from "../src/lib/diffusion-pipeline-load-target.ts";
+import { leadingEnginePlan } from "../src/features/images/lib/engine-choice.ts";
 import { loadedSpeedControls } from "../src/features/images/lib/loaded-controls.ts";
 import { readSrc } from "./helpers/kit.ts";
 
@@ -69,6 +70,7 @@ function setup(
   options: {
     advanced?: Settings;
     downloadOnly?: boolean;
+    weighs?: boolean;
     planError?: boolean;
     agreed?: string;
     upgradeReady?: Promise<void>;
@@ -122,6 +124,8 @@ function setup(
     isRetiredCopySnapshot: () => false,
     sendsEngine: () => true,
     engineFor: () => "auto",
+    weighsEngines: () => options.weighs ?? false,
+    leadingEnginePlan,
     downloadRepoIdFor: () => repo,
     currentMediaCatalog: () => ({ image: [] }),
     withSettledVramBudget: (run: () => unknown) => run(),
@@ -315,6 +319,21 @@ test("Download only keeps its single step, since it was picked to download", asy
   assert.equal(flow.prompts.length, 0);
   assert.equal(flow.staged.length, 1);
   assert.equal(flow.loads.length, 0);
+});
+
+test("Download only fetches the build whose size the picker shows", async () => {
+  const native = { ...companion, repo_id: "unsloth/Qwen3-VL-8B-Instruct-GGUF", files: ["encoder.gguf"], bytes: 1 };
+  const second = async () => ({ entries: [checkpoint, native], required_bytes: 11, total_bytes: 11, engine: "sd_cpp" as const });
+  const large = { entries: [checkpoint, companion], required_bytes: 23, engine: "diffusers" as const };
+  const bytes = async (options: Parameters<typeof setup>[1], plan = large) => {
+    const flow = setup(plan, { downloadOnly: true, second, ...options });
+    await flow.run(repo, gguf);
+    assert.deepEqual([flow.prompts.length, flow.loads.length, flow.engines.length], [0, 0, 0]);
+    return flow.staged[0].map((entry) => entry.repoId);
+  };
+  assert.deepEqual(await bytes({ weighs: true }), [repo, native.repo_id]);
+  assert.deepEqual(await bytes({ weighs: false }), [repo, companion.repo_id], "an engine was chosen, or this card weighs none");
+  assert.deepEqual(await bytes({ weighs: true }, { ...large, required_bytes: 14 }), [repo, companion.repo_id]);
 });
 
 test("a model that needs no companion files still asks before it downloads", async () => {
@@ -515,7 +534,7 @@ function reloadFlow(answer: (request: Settings) => Promise<unknown>, accept: boo
       transformer_cache: { requested: "static", value: "static", source: "explicit" },
       cpu_offload: { requested: null, value: false, source: "auto" },
     } },
-    setExternalModelId: noOp, pollTimer: { current: null }, cancelSeq: { current: 0 }, loadSeq: { current: 0 },
+    setExternalModelId: noOp, cloudBeforePick: { current: null }, pollTimer: { current: null }, cancelSeq: { current: 0 }, loadSeq: { current: 0 },
     pickSeq: { current: 0 }, pendingStart: { current: null }, dismissLoadAnyway: noOp, dismissLoadToast: noOp,
     setBusy: set("busy"), lastLoadSig: { current: null }, lastLoad, lastLoadRevert: { current: null }, lastLoadAttempt: { current: null },
     loadToast: { open: noOp, update: noOp }, pickToast: { take: noOp }, IDLE_PROGRESS: {}, SAVING_PROGRESS: {},

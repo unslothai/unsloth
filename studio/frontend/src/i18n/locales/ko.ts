@@ -3064,9 +3064,6 @@ export const ko = {
           "이미지와 동영상의 유휴 시 자동 해제까지의 시간(초)",
         mediaIdlePaused:
           "‘모델을 GPU 메모리에 유지’가 켜져 있는 동안 일시 중지됩니다.",
-        idleNeedsEnable: "먼저 ‘요청에 따라 모델 전환’을 켜세요.",
-        idleActiveViaEnv:
-          "유휴 시 자동 해제가 UNSLOTH_MODEL_IDLE_TTL 환경 변수를 통해 활성화되어 있습니다.",
         loadError: "모델 자동 전환 설정을 불러오지 못했습니다.",
         saveError: "모델 자동 전환 설정을 저장하지 못했습니다.",
         idleError: "모델을 로드 상태로 유지하려면 0을, 그렇지 않으면 60초 이상을 입력하세요.",
@@ -4014,7 +4011,7 @@ export const ko = {
         title: "모델 로딩",
         keepResident: "모델을 GPU 메모리에 유지",
         keepResidentDescription: "프롬프트 사이에도 VRAM에 상주합니다.",
-        keepResidentHint: "모델이 로드되어 있는 동안 가중치를 시스템 RAM으로 되돌리지 않습니다. 유휴 시 자동 언로드를 끄고, 가중치가 실제로 호스트 RAM에 있는 경우(통합 메모리 또는 부분 GPU 오프로드)에는 --mlock도 전달하여 운영체제가 가중치를 페이지 아웃했다가 다음 프롬프트에서 다시 업로드하지 않도록 합니다.",
+        keepResidentHint: "모델이 로드되어 있는 동안 가중치를 시스템 RAM으로 되돌리지 않습니다. 유휴 시 자동 언로드를 끄고, 가중치가 실제로 호스트 RAM에 있는 경우(통합 메모리 또는 부분 GPU 오프로드)에는 --mlock도 전달하여 운영체제가 가중치를 페이지 아웃했다가 다음 프롬프트에서 다시 업로드하지 않도록 합니다. 단, PC가 절전 모드로 들어가면 Windows가 모델을 RAM으로 옮길 수 있습니다.",
         noRamReserve: "모델을 위해 시스템 RAM을 예약하지 않음",
         noRamReserveDescription: "모델 가중치가 차지하는 RAM을 줄입니다.",
         noRamReserveHint: "모델이 GPU에 완전히 오프로드된 경우 지원되는 Windows 빌드에서 메모리 매핑 로딩을 건너뛰어 파일 페이지가 상주하지 않도록 합니다. 그렇지 않으면 메모리 매핑 로딩을 유지합니다. 필요한 CPU 버퍼는 여전히 RAM을 사용할 수 있습니다. --no-mmap과 --mlock을 제거합니다.",
@@ -6732,6 +6729,7 @@ export const ko = {
       descriptionPlaceholder: "{{char}}은(는) 은퇴한 등대지기로...",
       greetings: "인사말",
       greetingsHint: "새 채팅이 시작되는 방식입니다.",
+      greetingsOpenWith: "새 채팅은 ‘{greeting}’ 인사말로 시작됩니다. 아래 화살표로 다른 인사말로 바꿀 수 있습니다.",
       mainGreeting: "기본",
       alternateGreeting: "대안 {number}",
       addGreeting: "인사말 추가",

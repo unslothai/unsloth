@@ -264,11 +264,12 @@ export function withEnhanceChoice(
 }
 
 export function enhanceRestoreFor(
-  image: { prompt: string; enhanced_prompt?: string | null; prompt_enhancement?: string | null },
+  image: { prompt: string; enhanced_prompt?: string | null; prompt_enhancement?: string | null; sources?: { viewer_marked?: boolean } | null },
   exact = false,
 ): { prompt: string; enhance: boolean | null } {
   const applied = image.prompt_enhancement === "applied";
   const caption = (image.enhanced_prompt ?? "").trim();
+  if (image.sources?.viewer_marked && caption) return { prompt: caption, enhance: false };
   if (exact && applied && caption) return { prompt: caption, enhance: false };
   if (applied) return { prompt: image.prompt, enhance: true };
   // unavailable and failed ran as typed despite the user asking: keep enhancing.

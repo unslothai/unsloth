@@ -8,6 +8,8 @@ import socketserver
 import sys
 import types
 
+import pytest
+
 
 def _conftest():
     return next(
@@ -15,6 +17,11 @@ def _conftest():
         for module in list(sys.modules.values())
         if "_loaded_installers" in (getattr(module, "__dict__", None) or {})
     )
+
+
+@pytest.mark.parametrize("value", ["x" * 40_000, b"y" * 40_000])
+def test_a_long_parameter_stays_out_of_the_test_id(request, value):
+    assert len(request.node.nodeid) < 300
 
 
 def test_modules_are_found_by_the_start_and_the_end_of_their_name(monkeypatch):

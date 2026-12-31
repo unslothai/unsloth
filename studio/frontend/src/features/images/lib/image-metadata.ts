@@ -6,6 +6,8 @@ import {
   detailerRecordOf,
   type DetailerRecord,
 } from "./detailer.ts";
+import { type ExtendCanvas, extendCanvasOf } from "./inpaint-options.ts";
+import type { DraftSpec } from "../api";
 import { xyGridCellSize } from "../image-size.ts";
 import { parseHiresInfotext } from "./hires-choice.ts";
 import { SAMPLER_LABELS, SCHEDULE_LABELS } from "./sampler-choice.ts";
@@ -897,7 +899,9 @@ export interface RestorableRecipe {
   batch_index: number;
   model: string | null;
   workflow?: string;
+  extend_canvas?: ExtendCanvas;
   loras: string[];
+  draft?: DraftSpec;
   strength?: number;
   upscale?: number;
   reference_image_count?: number;
@@ -948,8 +952,10 @@ export const APPLIED_RECIPE_KEYS = [
   "batch_seed",
   "batch_size",
   "batch_index",
+  "draft",
   "loras",
   "workflow",
+  "extend_canvas",
   "strength",
   "upscale",
   "reference_image_count",
@@ -1142,6 +1148,18 @@ export function importNotApplied(
   return out;
 }
 
+// The endings with which an entry says itself why it was left out.
+const OWN_REASON =
+  / \((?:not installed|not available|add it by hand|load its model first|strength [^,()]+(?:, add|, load| for another)|named twice|ambiguous|clamped to|out of range|over the|model changed|joined from|could not be read|no text could be read|the (?:installed|native|latent)|this engine needs|load-time)[^]*\)$|(?: is passed as plain text| are passed with their backslashes)$/;
+
+/** The text of the note. The model or build is only blamed when an entry gives no reason of its own. */
+export function notAppliedNote(items: readonly string[], newer = false): string {
+  const named = items.length > 0 ? [`Not applied: ${items.join(", ")}.`] : [];
+  if (newer) named.push("It was made with a newer Unsloth; update to use every setting.");
+  else if (!items.every((item) => OWN_REASON.test(item))) named.push("This model or build does not support them.");
+  return named.join(" ");
+}
+
 export function literalPromptNotApplied(
   r: ImportedRecipe | { prompt_weighting?: boolean | null },
   parsesEmphasis: boolean,
@@ -1230,6 +1248,17 @@ function optionsOf(value: unknown): Record<string, string> | undefined {
   return kept.length > 0 ? Object.fromEntries(kept) : undefined;
 }
 
+function draftTarget(value: unknown): DraftSpec | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const raw = value as Record<string, unknown>;
+  const width = int(raw.width);
+  const height = int(raw.height);
+  const steps = int(raw.steps);
+  if (!width || width < 64 || width > 8192 || !height || height < 64 || height > 8192) return undefined;
+  if (!steps || steps < 1 || steps > 100) return undefined;
+  return { width, height, steps };
+}
+
 export function recipeSettings(
   r: ImportedRecipe,
   d: RecipeDefaults,
@@ -1248,9 +1277,11 @@ export function recipeSettings(
     seed: seedOf(r.seed),
     batch_seed: seedOf(r.batch_seed),
     batch_size: batchSize,
+    draft: draftTarget(r.draft),
     batch_index: clamp(int(r.batch_index), 0, batchSize - 1) ?? 0,
     model: str(r.model) ?? null,
     workflow: str(r.workflow),
+    extend_canvas: r.workflow === "outpaint" ? extendCanvasOf(r.extend_canvas) : undefined,
     loras: Array.isArray(r.loras)
       ? uniqueLoras(r.loras.flatMap(loraOf)).slice(0, MAX_LORAS)
       : [],
@@ -1304,6 +1335,29 @@ export function recipeSettings(
     detailer: detailerRecordOf(r.detailer),
     ...hiresRecipeFields(r),
   };
+}
+
+export function completeImport(
+  recipe: ImportedRecipe,
+  settings: RestorableRecipe,
+  offers: (tool: "reference" | "edit") => boolean,
+  shown: string,
+  textIn: (workflow: string | undefined) => string,
+): { settings: RestorableRecipe; missed: string[] } {
+  const out = { ...settings };
+  const missed: string[] = [];
+  if (recipe.schema_version !== undefined) return { settings: out, missed };
+  if (recipe.workflow === undefined && settings.reference_image_count !== undefined) {
+    const tool = (["reference", "edit"] as const).find(offers);
+    const pictures = settings.reference_image_count + 1;
+    if (tool) out.workflow = tool;
+    else missed.push(pictures > 1 ? `${pictures} reference pictures` : "reference picture");
+  }
+  if (!settings.prompt.trim()) {
+    out.prompt = shown.trim() ? shown : textIn(out.workflow);
+    missed.unshift("prompt (no text could be read, the text in the box is kept)");
+  }
+  return { settings: out, missed };
 }
 
 function hiresRecipeFields(r: ImportedRecipe): Partial<RestorableRecipe> {
@@ -1449,6 +1503,8 @@ const COMFY_TEXT_INPUTS = [
   "mt5xl",
   "bert",
 ];
+const COMFY_PROMPT_INPUTS = [...COMFY_TEXT_INPUTS, "prompt"];
+const COMFY_TEXT_CARRIERS = new Set(["text", "string", "value", "prompt", "source"]);
 const COMFY_SAMPLER_IDS: Record<string, string> = {
   euler: "euler",
   euler_ancestral: "euler_a",
@@ -1489,42 +1545,107 @@ export function parseComfyPrompt(text: string, family?: string | null): Imported
   } catch {
     return null;
   }
-  const node = (link: unknown) =>
+  const at = (link: unknown) =>
     Array.isArray(link) &&
     (typeof link[0] === "string" || typeof link[0] === "number")
       ? graph[String(link[0])]
       : undefined;
+  const source = (link: unknown): unknown => {
+    for (let hop = 0; hop < 8; hop++) {
+      const n = at(link);
+      if (n?.class_type !== "ComfySwitchNode") break;
+      const setting = at(n.inputs?.switch);
+      const on = setting?.class_type === "PrimitiveBoolean" ? setting.inputs?.value : n.inputs?.switch;
+      if (typeof on !== "boolean") break;
+      link = n.inputs?.[on ? "on_true" : "on_false"];
+    }
+    return link;
+  };
+  const node = (link: unknown) => at(source(link));
   const value = (v: unknown, keys: string[], depth = 0): unknown => {
     const linked = node(v);
     if (!linked) {
-      return v;
+      return source(v);
     }
     if (depth > 4) {
       return undefined;
     }
+    const given = linked.inputs;
+    if (!given || typeof given !== "object") return undefined;
     for (const key of keys) {
-      if (linked.inputs && key in linked.inputs) {
-        return value(linked.inputs[key], keys, depth + 1);
+      if (key in given) {
+        return value(given[key], keys, depth + 1);
       }
     }
     return undefined;
   };
+  // Only literal text counts, including StringConcatenate of it; a node that changes or generates text gives nothing.
+  const textAt = (v: unknown, depth = 0): string | undefined => {
+    const given = source(v);
+    if (typeof given === "string") return given;
+    const n = node(given);
+    if (!n?.inputs || depth > 6) return undefined;
+    if (n.class_type === "StringConcatenate") {
+      const [first, second, between] = [n.inputs.string_a, n.inputs.string_b, n.inputs.delimiter ?? ""].map(
+        (part) => textAt(part, depth + 1),
+      );
+      return first === undefined || second === undefined || between === undefined
+        ? undefined
+        : first + between + second;
+    }
+    // ShowText saves what it last displayed beside the text it passes on.
+    const shown = n.class_type === "ShowText|pysssss" ? /^text_\d+$/ : null;
+    const carried = Object.entries(n.inputs).filter(([key, item]) => typeof item !== "boolean" && !shown?.test(key));
+    return carried.length === 1 && COMFY_TEXT_CARRIERS.has(carried[0][0])
+      ? textAt(carried[0][1], depth + 1)
+      : undefined;
+  };
   let fluxGuidance: unknown;
-  const textOf = (link: unknown): string | undefined => {
-    let n = node(link);
-    for (let hop = 0; n?.class_type === "FluxGuidance" && hop < 4; hop++) {
-      fluxGuidance ??= value(n.inputs?.guidance, ["guidance", "value"]);
-      n = node(n.inputs?.conditioning);
+  let control: unknown;
+  const pictures = new Set<string>();
+  let hopsLeft = 0;
+  // The texts behind a conditioning, in order; undefined when the way to them is not certain.
+  const textsOf = (start: unknown, positive: boolean): string[] | undefined => {
+    let link = source(start);
+    for (;;) {
+      const given = node(link)?.inputs;
+      if (!given || typeof given !== "object" || !Array.isArray(link) || --hopsLeft < 0) return undefined;
+      const kind = node(link)?.class_type;
+      if (kind === "ConditioningZeroOut") return [];
+      if (positive) {
+        if (kind === "FluxGuidance" || kind === "CLIPTextEncodeFlux")
+          fluxGuidance ??= value(given.guidance, ["guidance", "value"]);
+        if (given.control_net) control ??= value(given.control_net, ["control_net_name", "control_net"]);
+        else
+          for (const [key, item] of Object.entries(given))
+            if ((kind === "ReferenceLatent" ? key === "latent" : key.startsWith("image")) && node(item))
+              pictures.add(`${String(link[0])} ${key}`);
+      }
+      const pair = [
+        [given.conditioning_1, given.conditioning_2],
+        [given.conditioning_to, given.conditioning_from],
+      ].find((two) => two.every(node));
+      if (pair) {
+        const [first, second] = pair.map((side) => textsOf(side, positive));
+        return first && second && [...new Set([...first, ...second])];
+      }
+      const output = Number(link[1] ?? 0);
+      const keys = output === 0 ? COMFY_PROMPT_INPUTS : output === 1 ? ["negative_prompt"] : [];
+      const written = keys.filter((key) => key in given);
+      const next = given.conditioning ?? [given.positive, given.negative][output];
+      if (node(next)) {
+        if (written.length > 0) return undefined;
+        link = source(next);
+        continue;
+      }
+      const texts = written.map((key) => textAt(given[key]));
+      if (texts.length === 0 || texts.includes(undefined)) return undefined;
+      return [texts.find((text) => text?.trim()) ?? ""];
     }
-    if (n?.class_type === "CLIPTextEncodeFlux") {
-      fluxGuidance ??= value(n.inputs?.guidance, ["guidance", "value"]);
-    }
-    for (const key of COMFY_TEXT_INPUTS) {
-      const v = value(n?.inputs?.[key], [key, "text", "value", "string"]);
-      if (typeof v === "string" && v.trim()) return v;
-    }
-    const v = value(n?.inputs?.text, ["text", "value", "string"]);
-    return typeof v === "string" ? v : undefined;
+  };
+  const readTexts = (link: unknown, positive: boolean) => {
+    hopsLeft = 200;
+    return textsOf(link, positive);
   };
   const samplers = Object.values(graph).filter(
     (n) =>
@@ -1541,7 +1662,7 @@ export function parseComfyPrompt(text: string, family?: string | null): Imported
     inputs = {
       positive: guider.positive ?? guider.conditioning,
       negative: guider.negative,
-      cfg: guider.cfg,
+      cfg: guider.cfg ?? guider.video_cfg,
       model: guider.model,
       noise_seed: node(inputs.noise)?.inputs?.noise_seed,
       steps: sigmas.steps,
@@ -1551,9 +1672,12 @@ export function parseComfyPrompt(text: string, family?: string | null): Imported
       latent_image: inputs.latent_image,
     };
   }
-  const out: ImportedRecipe = { prompt: textOf(inputs.positive) ?? "" };
-  const negative = textOf(inputs.negative);
-  if (negative !== undefined) out.negative_prompt = negative;
+  const notes: string[] = [];
+  const texts = (readTexts(inputs.positive, true) ?? []).filter((text) => text.trim());
+  const out: ImportedRecipe = { prompt: texts.join("\n") };
+  if (texts.length > 1) notes.push(`prompt (joined from ${texts.length} texts of the workflow)`);
+  const negative = readTexts(inputs.negative, false);
+  if (negative?.length) out.negative_prompt = negative.filter((text) => text.trim()).join("\n");
   const seed = value(inputs.seed ?? inputs.noise_seed, [
     "seed",
     "noise_seed",
@@ -1565,11 +1689,12 @@ export function parseComfyPrompt(text: string, family?: string | null): Imported
   const cfg = value(inputs.cfg, ["cfg", "value"]);
   if (typeof fluxGuidance === "number") out.guidance = fluxGuidance;
   else if (typeof cfg === "number") out.guidance = cfg;
+  if (!negative && node(inputs.negative) && cfg !== 1) notes.push("negative prompt (could not be read)");
   const denoise = value(inputs.denoise, ["denoise", "value"]);
   if (typeof denoise === "number" && denoise > 0 && denoise < 1) {
     out.strength = denoise;
     out.workflow = "img2img";
-  }
+  } else if (pictures.size > 0) out.reference_image_count = pictures.size - 1;
   const samplerName = value(inputs.sampler_name, ["sampler_name", "value"]);
   const scheduler = value(inputs.scheduler, ["scheduler", "value"]);
   // ComfyUI normal / simple have no exact Studio schedule, so stay automatic.
@@ -1631,12 +1756,8 @@ export function parseComfyPrompt(text: string, family?: string | null): Imported
       }
       const file = COMFY_MODEL_INPUTS.map((k) => given[k]).find((v) => typeof v === "string");
       if (typeof file === "string") model = file;
-      const on = value(given.switch, ["value"]);
-      const branch =
-        n.class_type === "ComfySwitchNode" && typeof on === "boolean"
-          ? given[on ? "on_true" : "on_false"]
-          : undefined;
-      n = node(given.model ?? branch);
+      if (n.class_type === "QwenImageDiffsynthControlnet") control ??= value(given.model_patch, ["name"]);
+      n = node(given.model);
     }
     return { model, tags, missed };
   };
@@ -1655,11 +1776,12 @@ export function parseComfyPrompt(text: string, family?: string | null): Imported
     }
   }
   const why = family ? "add it by hand" : "load its model first";
-  const notes = oneWeight ? [] : tags.map((t) => `LoRA ${t.name} (strength ${t.weight}, ${why})`);
+  if (!oneWeight) notes.push(...tags.map((t) => `LoRA ${t.name} (strength ${t.weight}, ${why})`));
   for (const name of new Set(missed))
     if (!tags.some((t) => t.name === name)) notes.push(`LoRA ${name} (${why})`);
   notes.push(...twice);
   if (oneWeight && tags.length > 0) out.lora_tags = tags;
+  if (typeof control === "string") out.controlnet = control;
   if (notes.length > 0) out.parameters_not_applied = notes;
   return out;
 }
