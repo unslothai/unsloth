@@ -90,6 +90,59 @@ def test_ltx23_default_is_the_distilled_build_with_its_recipe():
     assert ltx2_distilled_ids(pick, LTX23)
 
 
+def test_ltx2_default_is_not_the_file_with_2_bit_layers():
+    from hub.services.models.gguf_variants import _default_variant_key
+
+    repo, stem = "unsloth/LTX-2-GGUF", "ltx-2-19b-dev-"
+    files = [f"{stem}{q}.gguf" for q in ("BF16", "Q2_K", "Q4_K_M", "Q8_0")]
+    files += [f"{stem}UD-{q}.gguf" for q in ("Q2_K_L", "Q2_K_XL", "Q3_K_M", "Q4_K_S")]
+
+    def listed(names):
+        return _default_variant_key(
+            [SimpleNamespace(filename = n, quant = n[len(stem) : -5]) for n in names], repo
+        )
+
+    assert gd.pick_default_denoiser(repo, files) == f"{stem}Q4_K_M.gguf"
+    assert listed(files) == "Q4_K_M"
+    # Alone on the disk it is still the one that loads.
+    assert listed([f"{stem}UD-Q2_K_XL.gguf"]) == "UD-Q2_K_XL"
+    other = ["wan-UD-Q2_K_XL.gguf", "wan-Q4_K_M.gguf"]
+    assert gd.pick_default_denoiser("someone/Wan-GGUF", other) == "wan-UD-Q2_K_XL.gguf"
+
+
+LTX2_FILES = {q: f"ltx-2-19b-dev-{q}.gguf" for q in ("Q4_K_M", "UD-Q2_K_XL", "Q8_0")}
+ltx2_on_disk = pytest.mark.parametrize(
+    "on_disk, want",
+    [
+        ((), "Q4_K_M"),
+        (("UD-Q2_K_XL",), "UD-Q2_K_XL"),
+        (("UD-Q2_K_XL", "Q4_K_M"), "Q4_K_M"),
+        (("Q8_0",), "Q4_K_M"),
+    ],
+)
+
+
+@ltx2_on_disk
+def test_a_load_of_ltx2_by_name_keeps_the_ud_file_on_the_disk(monkeypatch, on_disk, want):
+    import huggingface_hub
+
+    monkeypatch.setattr(
+        huggingface_hub.HfApi, "list_repo_files", lambda self, *a, **k: list(LTX2_FILES.values())
+    )
+    monkeypatch.setattr(gd, "_cached_names", lambda repo: [LTX2_FILES[q] for q in on_disk])
+    assert gd.resolve_default_video_gguf("unsloth/LTX-2-GGUF") == LTX2_FILES[want]
+
+
+@ltx2_on_disk
+def test_the_mcp_server_names_the_ltx2_file_that_a_load_takes(on_disk, want):
+    pytest.importorskip("fastmcp")
+    from studio_mcp.placement import pick_variant
+
+    rows = [{"quant": q, "filename": n, "downloaded": q in on_disk} for q, n in LTX2_FILES.items()]
+    listing = {"repo_id": "unsloth/LTX-2-GGUF", "default_variant": "Q4_K_M", "variants": rows}
+    assert pick_variant(listing, None)["quant"] == want
+
+
 @pytest.mark.parametrize(
     "on_disk, want",
     [

@@ -31,6 +31,7 @@ import httpx
 
 from auth import storage as auth_storage
 from core.characters.cards import assistant_config
+from core.inference.api_monitor import REPLY_SAVED_HEADER
 from core.inference.external_provider import _SERVED_WINDOW_PROVIDERS, ExternalProviderClient
 from core.inference.llama_admission import llama_admission_config_from_env
 from core.inference.marco_reasoning import is_marco_deepresearch
@@ -117,6 +118,7 @@ from state import network_requests
 from state.tool_policy import get_tool_policy, tools_off_message
 from storage import characters_db, credential_secrets, providers_db
 from storage import research_runs_db as db
+from storage.api_usage_db import cache_writes, hour_cache_writes, note_app_usage
 from storage.studio_db import (
     get_chat_message,
     get_chat_project,
@@ -1137,10 +1139,10 @@ def _custom_responses_rejects_sampling(inference: dict[str, Any]) -> bool:
     return _OPENAI_RESPONSES_FIXED_SAMPLING_MODEL.match(model) is not None
 
 
-def _normalize_completion_usage(raw: Any) -> dict[str, int] | None:
+def _normalize_completion_usage(raw: Any) -> dict[str, Any] | None:
     if not isinstance(raw, dict):
         return None
-    usage: dict[str, int] = {}
+    usage: dict[str, Any] = {}
     for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
         value = raw.get(key)
         if isinstance(value, (int, float)):
@@ -1151,6 +1153,12 @@ def _normalize_completion_usage(raw: Any) -> dict[str, int] | None:
         cached = raw.get("cache_read_input_tokens")
     if usage and isinstance(cached, (int, float)) and cached:
         usage["cached_tokens"] = int(cached)
+    if usage and (written := cache_writes(raw)):
+        usage["cache_creation_input_tokens"] = written
+        if hour := hour_cache_writes(raw):
+            usage["cache_creation"] = {"ephemeral_1h_input_tokens": hour}
+    if usage and raw.get("speed") == "fast":
+        usage["speed"] = "fast"
     return usage or None
 
 
@@ -2053,6 +2061,8 @@ def _report_usage(run: dict, usage: dict[str, Any] | None) -> dict[str, Any] | N
     if not usage:
         return None
     inference = _run_inference_request(run)
+    provider_id = inference.get("providerId")
+    saved = providers_db.get_provider(provider_id) if provider_id else None
     return {
         # Prefer the served id, as chat replies do: a request can name a route, a path or a quant.
         "modelId": usage.get("model") or inference.get("externalModel") or inference.get("model"),
@@ -2060,7 +2070,25 @@ def _report_usage(run: dict, usage: dict[str, Any] | None) -> dict[str, Any] | N
         "completionTokens": usage.get("completion_tokens"),
         "totalTokens": usage.get("total_tokens"),
         "cachedTokens": usage.get("cached_tokens"),
+        "cacheWriteTokens": cache_writes(usage),
+        "cacheWriteHourTokens": hour_cache_writes(usage),
+        "speed": usage.get("speed"),
+        "providerId": provider_id,
+        "providerName": (saved or {}).get("display_name"),
+        "providerType": inference.get("providerType"),
     }
+
+
+def _count_undelivered(run: dict, usage: dict[str, Any] | None) -> None:
+    """The report keeps the usage of one call only."""
+    if spent := _report_usage(run, usage):
+        cached = {"cached_tokens": usage.get("cached_tokens")}
+        note_app_usage(
+            "research",
+            spent["modelId"],
+            {**usage, "prompt_tokens_details": cached},
+            spent["providerId"],
+        )
 
 
 def _update_assistant(
@@ -2947,6 +2975,11 @@ class ResearchSupervisor:
                             headers = {
                                 "Authorization": f"Bearer {token}",
                                 "X-Unsloth-Require-Text": "1",
+                                **(
+                                    {REPLY_SAVED_HEADER: "1"}
+                                    if phase in ("synthesis", "synthesis_recovery")
+                                    else {}
+                                ),
                             },
                         )
                         try:
@@ -4846,6 +4879,8 @@ class ResearchSupervisor:
             )
             take_recovery = recovered_whole or len(comparable_recovered) >= len(comparable_report)
             requested_max_tokens = recovery_max_tokens
+            discarded = synthesis_usage if take_recovery else recovery_usage
+            await asyncio.to_thread(_count_undelivered, run, discarded)
             if take_recovery:
                 report = recovered
                 synthesis_finish_reason = recovery_finish_reason
@@ -4869,6 +4904,7 @@ class ResearchSupervisor:
                 ).rstrip(".")
         delivered = _delivered(report)
         if not delivered:
+            await asyncio.to_thread(_count_undelivered, run, synthesis_usage)
             raise ValueError(
                 "Local model returned no safely identifiable final report. Disable thinking or "
                 "use a compatible chat template and retry."
@@ -4908,8 +4944,9 @@ class ResearchSupervisor:
             reasoning,
             self.worker_id,
         )
+        report_usage = await asyncio.to_thread(_report_usage, run, synthesis_usage)
         actual_status = await self._finish_terminal(
-            run["id"], "completed", None, report, _report_usage(run, synthesis_usage)
+            run["id"], "completed", None, report, report_usage
         )
         if actual_status is None:
             raise LeaseLost()

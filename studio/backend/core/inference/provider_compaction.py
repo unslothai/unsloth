@@ -7,6 +7,7 @@ import threading
 from collections import OrderedDict
 from typing import Any, AsyncIterator, NamedTuple, Optional
 
+from storage.api_usage_db import count_app_lines
 from utils.account_context import current_account_id
 
 from core.inference.cloud_compaction import (
@@ -113,23 +114,30 @@ async def compact(
         try:
             await collect_summary(
                 _until_block(
-                    client.stream_chat_completion(
-                        messages = messages,
-                        model = writer.model,
-                        temperature = None,
-                        top_p = None,
-                        max_tokens = limit,
-                        tools = tools,
-                        tool_choice = "none" if calls_off else None,
-                        enabled_tools = [t for t in hosted_tools or () if t != "image_generation"],
-                        enable_thinking = payload.enable_thinking,
-                        reasoning_effort = payload.reasoning_effort,
-                        enable_prompt_caching = payload.enable_prompt_caching,
-                        prompt_cache_ttl = payload.prompt_cache_ttl,
-                        openai_code_exec_container_id = payload.openai_code_exec_container_id,
-                        thread_id = thread_id,
-                        read_timeout = SUMMARY_TIMEOUT_S + SUMMARY_IDLE_TIMEOUT_S,
-                        compact = True,
+                    count_app_lines(
+                        client.stream_chat_completion(
+                            messages = messages,
+                            model = writer.model,
+                            temperature = None,
+                            top_p = None,
+                            max_tokens = limit,
+                            tools = tools,
+                            tool_choice = "none" if calls_off else None,
+                            enabled_tools = [
+                                t for t in hosted_tools or () if t != "image_generation"
+                            ],
+                            enable_thinking = payload.enable_thinking,
+                            reasoning_effort = payload.reasoning_effort,
+                            enable_prompt_caching = payload.enable_prompt_caching,
+                            prompt_cache_ttl = payload.prompt_cache_ttl,
+                            openai_code_exec_container_id = payload.openai_code_exec_container_id,
+                            thread_id = thread_id,
+                            read_timeout = SUMMARY_TIMEOUT_S + SUMMARY_IDLE_TIMEOUT_S,
+                            compact = True,
+                        ),
+                        "compaction",
+                        writer.model,
+                        payload.provider_id,
                     ),
                     found,
                 ),

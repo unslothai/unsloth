@@ -7,6 +7,7 @@ import io as io_module
 import mmap
 import os
 import re
+import sys
 import threading
 from pathlib import Path
 
@@ -25,6 +26,11 @@ except ImportError:
 _ROLLBACK = b"\0%s: NemoChonk GDP layers roll back rejected drafts in place\n\0"
 _MTP_FIX = b"\0NemoChonk MTP draft context keeps its indexer cache\0"
 _ENVS = b"\0LLAMA_KV_HOST_FALLBACK\0LLAMA_FA_POS_MASK\0LLAMA_MOE_CACHE_PROMPT_REUSE\0"
+
+
+def _keep_inode(path):
+    """Linux may give the inode of a replaced file to the new one. Windows does not, and replaces no open file."""
+    return open(path, "rb") if sys.platform != "win32" else io_module.BytesIO()
 
 
 def _clear():
@@ -176,7 +182,7 @@ def test_replace_by_rename_with_the_same_mtime_and_size_rescans(tmp_path):
     staged = tmp_path / "staged.tmp"
     staged.write_bytes(lib.read_bytes().replace(b"roll back", b"rollXback"))
     os.utime(staged, ns = (st.st_atime_ns, st.st_mtime_ns))
-    held = open(lib, "rb")
+    held = _keep_inode(lib)
     try:
         os.replace(staged, lib)
         new = lib.stat()
@@ -199,6 +205,35 @@ def test_a_relinked_soname_and_a_new_library_are_seen(tmp_path):
     (tmp_path / "libllama.so.1.2.0").unlink()
     link.unlink()
     assert not lc._lib_dir_matches(tmp_path, lc._LLAMA_LIB_GLOBS, lc._NEMOCHONK_MTP_ROLLBACK_RE)
+
+
+def test_the_links_are_followed_once_until_they_name_another_file(tmp_path, monkeypatch):
+    _lib(tmp_path, _ROLLBACK)
+    _lib(tmp_path, _ENVS, "libllama.so.2")
+    link = tmp_path / "libllama.so.1"
+    followed, real = [], lc._binary_scan.file_identity
+    monkeypatch.setattr(
+        lc._binary_scan, "file_identity", lambda path: followed.append(path) or real(path)
+    )
+
+    def has():
+        return [lc._binary_scan.contains(link, mark) for mark in (b"LLAMA_FA_POS_MASK", _ROLLBACK)]
+
+    assert has() == [False, True]
+    before = len(followed)
+    assert has() == [False, True] and len(followed) == before
+    link.unlink()
+    link.symlink_to("libllama.so.2")
+    assert has() == [True, False] and len(followed) > before
+
+
+def test_a_switch_is_not_found_in_a_longer_name(tmp_path):
+    _lib(tmp_path, b"\0LLAMA_ZZ_SWITCH_MIB\0")
+    reads = [
+        lc._lib_reads_env(tmp_path, lc._LLAMA_LIB_GLOBS, name)
+        for name in ("LLAMA_ZZ_SWITCH", "LLAMA_ZZ_SWITCH_MIB")
+    ]
+    assert reads == [False, True]
 
 
 def test_unreadable_files_fail_closed(tmp_path):
@@ -283,7 +318,7 @@ def test_probe_cache_key_moves_with_inode(tmp_path):
     staged = tmp_path / "new"
     staged.write_bytes(b"two")
     os.utime(staged, ns = (st.st_atime_ns, st.st_mtime_ns))
-    held = open(binary, "rb")
+    held = _keep_inode(binary)
     try:
         os.replace(staged, binary)
         assert lc.LlamaCppBackend._probe_cache_key(str(binary)) != key

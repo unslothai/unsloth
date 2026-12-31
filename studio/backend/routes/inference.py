@@ -158,6 +158,7 @@ from core.inference.context_window import (
     truncate_oldest_messages as _truncate_oldest_messages,
 )
 from core.inference.llama_tool_schema import llama_grammar_tools
+from core.inference.media_plan import media_plan_route, media_plan_scope
 from core.inference.memory_contract import (
     build_memory_estimate,
     project_estimate_memory_response,
@@ -2013,6 +2014,8 @@ try:
         parse_reasoning_budget_override,
         parse_split_mode_override,
         parse_tensor_split_override,
+        planned_gpu_memory_mode,
+        plans_manual_auto_layers,
         resolve_reasoning_budget,
         resolve_reasoning_budget_message,
         resolve_tensor_parallel,
@@ -2079,6 +2082,8 @@ except ImportError:
         parse_reasoning_budget_override,
         parse_split_mode_override,
         parse_tensor_split_override,
+        planned_gpu_memory_mode,
+        plans_manual_auto_layers,
         resolve_reasoning_budget,
         resolve_reasoning_budget_message,
         resolve_tensor_parallel,
@@ -2277,6 +2282,62 @@ def _openai_llama_admission_context_window(llama_backend) -> Optional[int]:
     return _positive_int_or_none(getattr(llama_backend, "context_length", None))
 
 
+_ADMISSION_REPLAY_GUARD = os.environ.get("UNSLOTH_LLAMA_ADMISSION_REPLAY_GUARD", "1") != "0"
+
+
+def _openai_llama_admission_server_replays(llama_backend, loop_tools = None) -> bool:
+    if not _ADMISSION_REPLAY_GUARD:
+        return True
+    # A tool may bring a picture later, and a held lease can wait for room only if idle slots are cleared.
+    if (
+        loop_tools
+        and getattr(llama_backend, "is_vision", False)
+        and not getattr(llama_backend, "idle_slot_clearing_active", False)
+        and any(map(_tool_may_return_a_picture, loop_tools))
+    ):
+        return False
+    return getattr(llama_backend, "full_cache_replay_active", False) is True
+
+
+def _tool_may_return_a_picture(tool) -> bool:
+    function = tool.get("function", tool) if isinstance(tool, dict) else None
+    name = function.get("name") if isinstance(function, dict) else None
+    return isinstance(name, str) and is_image_tool(name)
+
+
+def _openai_llama_admission_request_replays(payload, messages) -> bool:
+    """llama-server replays only plain text with one completion (server_slot_sched can_preempt)."""
+    if not _ADMISSION_REPLAY_GUARD:
+        return True
+    if (_positive_int_or_none(getattr(payload, "n", None)) or 1) > 1:
+        return False
+    if any(
+        getattr(payload, name, None) for name in ("image_base64", "video_base64", "audio_base64")
+    ):
+        return False
+    if _messages_mention_mcp_images(messages):
+        return False
+    media = (
+        *_ADMISSION_IMAGE_PART_TYPES,
+        *_ADMISSION_VIDEO_PART_TYPES,
+        "input_image",
+        "input_audio",
+    )
+
+    def field(item, name):
+        return item.get(name) if isinstance(item, dict) else getattr(item, name, None)
+
+    for message in messages or ():
+        content = field(message, "content")
+        for part in content if isinstance(content, list) else ():
+            if field(part, "type") in media:
+                return False
+            nested = field(part, "content")
+            if isinstance(nested, list) and any(field(block, "type") in media for block in nested):
+                return False
+    return True
+
+
 def _openai_llama_admission_output_allowance(
     cap: Optional[int],
     *,
@@ -2284,11 +2345,15 @@ def _openai_llama_admission_output_allowance(
     prompt_tokens: int,
     context_window: Optional[int] = None,
     share: Optional[int] = None,
+    replayable: bool = True,
 ) -> int:
-    """Cap at or above the window means unstated; charging the window serialises the queue, so cost at most the fair share when one is known."""
+    """Cap at or above the window means unstated. A request is held near the fair share when one is known, as charging a large cap in full serialises the queue."""
     window = context_window or budget
     if cap is not None and cap < window:
-        return cap
+        if not replayable or share is None or prompt_tokens + cap <= share:
+            return cap
+        # A client default such as Claude Code's 32000 is a ceiling, not a forecast (#28668).
+        return min(cap, max(_OPENAI_LLAMA_ADMISSION_UNSTATED_OUTPUT_TOKENS, share - prompt_tokens))
     # Clamped to the window: a request cannot occupy more KV than its slot holds.
     allowance = min(_OPENAI_LLAMA_ADMISSION_UNSTATED_OUTPUT_TOKENS, max(0, window - prompt_tokens))
     if share is not None and share > prompt_tokens:
@@ -2566,6 +2631,7 @@ def _openai_llama_admission_tokens(
     vision: bool = True,
     messages_override = None,
     server_parks: bool = False,
+    server_replays: bool = True,
 ) -> Optional[int]:
     """None where llama-server parks: a slot only, no share of the KV budget."""
     if not budget or server_parks:
@@ -2608,10 +2674,11 @@ def _openai_llama_admission_tokens(
         prompt_tokens = prompt_tokens,
         context_window = context_window,
         share = max(1, budget // max(1, capacity)),
+        replayable = server_replays and _openai_llama_admission_request_replays(payload, messages),
     )
     # Keyed on tool_loop, not payload.tools: Unsloth's loops run without client tools.
     if tool_loop:
-        # Not clamped to the share: a first round may use its full output before any re-cost.
+        # Not clamped to the share: a prompt past it still needs its own room.
         share = max(1, budget // max(1, capacity))
         return max(1, min(budget, max(share, prompt_tokens + output_tokens)))
     # Clamped so an oversized request is admitted alone and llama-server refuses it clearly.
@@ -2640,6 +2707,9 @@ def _openai_llama_admission_estimate(
         context_window = _openai_llama_admission_context_window(llama_backend),
         vision = bool(getattr(llama_backend, "is_vision", False)),
         messages_override = messages_override,
+        server_replays = _openai_llama_admission_server_replays(
+            llama_backend, injected_tools if tool_loop else None
+        ),
         server_parks = _openai_llama_admission_server_parks(llama_backend),
     )
 
@@ -2666,6 +2736,10 @@ def _openai_llama_admission_reserve(
         tokens = _openai_llama_admission_tokens(
             payload,
             counted_prompt_tokens = counted_prompt_tokens,
+            server_replays = _openai_llama_admission_server_replays(
+                llama_backend, injected_tools if tool_loop else None
+            ),
+            messages_override = messages_override,
             budget = budget,
             capacity = capacity,
             tool_loop = tool_loop,
@@ -2862,6 +2936,7 @@ async def _reserve_counted_gguf_chat(
         tool_loop = tool_loop,
         injected_tools = injected_tools,
         counted_prompt_tokens = counted,
+        messages_override = messages,
     )
 
 
@@ -2991,6 +3066,8 @@ def _openai_llama_admission_recost(
             prompt_tokens = prompt_tokens,
             context_window = _openai_llama_admission_context_window(llama_backend),
             share = share,
+            replayable = _openai_llama_admission_server_replays(llama_backend, injected_tools)
+            and _openai_llama_admission_request_replays(payload, conversation),
         )
         want = max(1, min(budget, max(share, prompt_tokens + max(0, output_tokens))))
         lease.recost_waiting(
@@ -3924,6 +4001,8 @@ from models.inference import (
     PeerImageModelsResponse,
     DiffusionDownloadPlanResponse,
     DiffusionInferenceInfoResponse,
+    ImageModelToolsRequest,
+    ImageModelToolsResponse,
     DiffusionLoadProgressResponse,
     GalleryCopyRequest,
     GalleryFlagsPatch,
@@ -4206,7 +4285,18 @@ from core.inference.model_ids import (
     model_id_matches,
     public_model_id,
 )
-from core.inference.api_monitor import api_monitor
+from core.inference.api_monitor import (
+    REPLY_SAVED_HEADER,
+    api_monitor,
+    saved_when_done,
+    unsaved_reply,
+)
+from storage.api_usage_db import (
+    cache_writes,
+    count_app_lines,
+    hour_cache_writes,
+    request_is_counted,
+)
 from core.inference.image_orientation import exif_upright
 from core.inference.photo_details import drop_photo_details, without_details
 from core.inference.mcp_images import (
@@ -7154,8 +7244,8 @@ _RAG_GROUNDING_NUDGE = (
     "The user has attached documents to this conversation. Relevant "
     "passages are retrieved and provided to you automatically when there "
     "are any; base your answer on them. Right after each sentence that "
-    "uses a passage, write that passage's chunk id in square brackets, "
-    "like [3]. You can also call search_knowledge_base to look for more. "
+    "uses a passage, write the source marker with that passage's chunk id, "
+    "like 【source:3】. You can also call search_knowledge_base to look for more. "
     "Do not answer from memory when the attached documents are relevant."
 )
 
@@ -8978,12 +9068,20 @@ def _monitor_usage(
             monitor_id,
             prompt_tokens = usage.get("prompt_tokens") or usage.get("input_tokens"),
             included_cache_hits = details.get("cached_tokens") if isinstance(details, dict) else None,
+            included_cache_writes = cache_writes(usage),
+            included_hour_cache_writes = hour_cache_writes(usage),
+            largest_prompt_tokens = usage.get("largest_prompt_tokens"),
+            fast = usage.get("speed") == "fast",
             completion_tokens = usage.get("completion_tokens") or usage.get("output_tokens"),
             total_tokens = usage.get("total_tokens"),
             context_length = context_length,
         )
     tok_per_sec = prompt_tok_per_sec = prompt_ms = decode_ms = predicted_n = None
+    engine_prompt_tokens = engine_output_tokens = None
     if isinstance(timings, dict):
+        if type(timings.get("prompt_n")) is int and type(timings.get("cache_n", 0)) is int:
+            engine_prompt_tokens = timings["prompt_n"] + timings.get("cache_n", 0)
+        engine_output_tokens = timings.get("predicted_n")
         tok_per_sec = timings.get("predicted_per_second")
         prompt_tok_per_sec = timings.get("prompt_per_second")
         prompt_ms = timings.get("prompt_ms")
@@ -9020,6 +9118,8 @@ def _monitor_usage(
             decode_ms = decode_ms,
             predicted_n = predicted_n,
             stop_reason = stop_reason,
+            engine_prompt_tokens = engine_prompt_tokens,
+            engine_output_tokens = engine_output_tokens,
         )
 
 
@@ -10499,6 +10599,14 @@ def _should_strip_tensor_split(request: LoadRequest) -> bool:
     )
 
 
+def _replaces_inherited_offload(request) -> bool:
+    """Auto keeps the -ngl of the running model; a request that says Manual starts without it."""
+    # getattr because validate requests lack fields.
+    return getattr(request, "gpu_memory_mode", "auto") == "manual" or getattr(
+        request, "_planned_from_manual", False
+    )
+
+
 def _strip_inherited_extras(
     request: LoadRequest,
     stored_args: list[str],
@@ -10521,8 +10629,7 @@ def _strip_inherited_extras(
         ),
         strip_split_mode = _should_strip_split_mode(request, stored_args),
         strip_tensor_split = _should_strip_tensor_split(request),
-        # Auto mode keeps the user's -ngl; getattr because validate requests lack fields.
-        strip_offload = getattr(request, "gpu_memory_mode", "auto") == "manual",
+        strip_offload = _replaces_inherited_offload(request),
         strip_reasoning_budget = "reasoning_budget" in fields_set,
         strip_reasoning_budget_message = "reasoning_budget_message" in fields_set,
         strip_batch = "n_batch" in fields_set,
@@ -10565,6 +10672,7 @@ def _unsloth_serving_fields(model_info: dict) -> dict:
         "spec_fallback_reason": model_info.get("spec_fallback_reason"),
         "disable_vision": bool(model_info.get("disable_vision")),
         "vision_disabled_by_user": bool(model_info.get("vision_disabled_by_user")),
+        "vision_needs_gpu": bool(model_info.get("vision_needs_gpu")),
         **{
             f"{prefix}{name}": model_info.get(name, default)
             for name, default in (("reasoning_budget", -1), ("reasoning_budget_message", ""))
@@ -10596,6 +10704,7 @@ def _llama_runtime_fields(llama_backend: LlamaCppBackend) -> dict:
         npu_power_mode = None,
         npu_prefill_chunk_len = None,
         npu_img_pre_resize = None,
+        vision_needs_gpu = False,
         speaks = False,
         chat_audio = False,
         mlx_kv_quant = None,
@@ -10904,7 +11013,7 @@ def _active_gguf_intent(
             backend_extra,
             strip_split_mode = _should_strip_split_mode(request, backend_extra),
             strip_tensor_split = _should_strip_tensor_split(request),
-            strip_offload = request.gpu_memory_mode == "manual",
+            strip_offload = _replaces_inherited_offload(request),
         )
         # mirror _resolve_inherited_extra_args, or a stale inherited -b / -ub reads as equal
         batch_stripped_extra = strip_shadowing_flags(
@@ -16494,8 +16603,11 @@ def _gguf_runtime_bytes(
     try:
         from core.inference.llama_cpp import (
             _ASSUMED_MAX_VOCAB,
+            _CACHE_TYPE_K_FLAGS,
+            _CACHE_TYPE_V_FLAGS,
             _batch_ubatch_for_mmproj,
             _embedding_batch_ubatch,
+            _extra_args_set_any_flag,
             _pooled_auto_ctx_cap,
         )
         from core.inference.llama_cpp import effective_ctx_checkpoints_for_caps
@@ -16506,6 +16618,9 @@ def _gguf_runtime_bytes(
 
         probe = _probe_backend()
         probe._model_identifier = model_identifier
+        probe._kv_type_picked = bool((cache_type_kv or "").strip()) or _extra_args_set_any_flag(
+            llama_extra_args, _CACHE_TYPE_K_FLAGS | _CACHE_TYPE_V_FLAGS
+        )
         probe._read_gguf_metadata(gguf_path)
         # getattr because stand-ins may lack the build probe.
         try:
@@ -17653,6 +17768,11 @@ def _estimate_host_has_no_gpu() -> bool:
     return devices is not None and len(devices) == 0
 
 
+def _estimate_sees_a_gpu() -> bool:
+    """The CUDA count is zero on a Vulkan build, so the cards of the last /api/system answer count too."""
+    return LlamaCppBackend._effective_gpu_count() > 0 or bool(_cached_inference_devices())
+
+
 def _cached_inference_devices() -> Optional[list[tuple[int, int, int]]]:
     """Never refresh the /api/system snapshot here: the Vulkan probe runs a subprocess."""
     try:
@@ -17665,6 +17785,62 @@ def _cached_inference_devices() -> Optional[list[tuple[int, int, int]]]:
         return [(int(device.get("index", i)), 0, 0) for i, device in enumerate(devices)]
     except Exception:
         return None
+
+
+_probed_gpu_card_count: Optional[int] = None
+
+
+def _count_gpu_cards(integrated: list[bool]) -> Optional[int]:
+    """llama.cpp splits a load over the discrete GPUs; an integrated one only counts alone."""
+    return integrated.count(False) or len(integrated) or None
+
+
+def _gpu_card_count(gpu_ids: Optional[list[int]], *, probe: bool = False) -> Optional[int]:
+    """GPUs a load could be placed on: the picked ones, else all. None when nobody knows."""
+    global _probed_gpu_card_count
+    if gpu_ids:
+        return len(set(gpu_ids))
+    cached = getattr(sys.modules.get("main"), "_system_gpu_cache", None)
+    inventory = (cached[1][1] if cached else None) or {}
+    devices = inventory.get("devices") or []
+    if devices and not inventory.get("stale"):
+        return _count_gpu_cards(
+            [bool(d.get("shared_memory") or d.get("unified_memory")) for d in devices]
+        )
+    if probe:
+        # An integrated GPU has no total of its own.
+        rows = LlamaCppBackend._get_gpu_memory(for_llama_server = True)
+        _probed_gpu_card_count = _count_gpu_cards([total <= 0 for _idx, _free, total in rows])
+    return _probed_gpu_card_count
+
+
+async def _plan_manual_auto_layers(request, *, probe: bool = True):
+    """Manual without a layer count on one GPU is loaded, checked and priced as "auto" (#28774)."""
+    if (
+        planned_gpu_memory_mode(
+            request.gpu_memory_mode, request.gpu_layers, request.llama_extra_args
+        )
+        == request.gpu_memory_mode
+    ):
+        return request
+    gpu_ids = getattr(request, "gpu_ids", None) or getattr(request, "selected_gpu_ids", None)
+    try:
+        cards = await asyncio.to_thread(_gpu_card_count, gpu_ids, probe = probe)
+        if cards is None and not probe:
+            # Priced before anything listed the GPUs: the count its tensor split is priced with.
+            cards = await asyncio.to_thread(LlamaCppBackend._effective_gpu_count)
+    except Exception as exc:  # noqa: BLE001 -- the load itself reports a failing probe
+        logger.debug("GPU count for Manual with Auto layers failed: %s", exc)
+        return request
+    mode = planned_gpu_memory_mode(
+        request.gpu_memory_mode, request.gpu_layers, request.llama_extra_args, card_count = cards
+    )
+    if mode == request.gpu_memory_mode:
+        return request
+    planned = request.model_copy(update = {"gpu_memory_mode": mode})
+    if hasattr(planned, "_planned_from_manual"):
+        planned._planned_from_manual = True
+    return planned
 
 
 class _ManualLayerSplit(NamedTuple):
@@ -18051,7 +18227,7 @@ def _estimate_draft_n_max(
     if dspark and str(dspark) == drafter_path:
         return 3
     try:
-        gpus = LlamaCppBackend._effective_gpu_count() > 0
+        gpus = _estimate_sees_a_gpu()
     except Exception:
         gpus = False
     return _mtp_default_draft_n_max(
@@ -18065,6 +18241,7 @@ def _embedded_mtp_engages(
     speculative_type,
     extras,
     gguf_path = None,
+    small_mtp_keeps: Optional[Callable[[], bool]] = None,
 ) -> bool:
     """Mirrors _build_speculative_flags' no-MTP outcomes; an embedded head has no file to weigh."""
     if not getattr(probe, "_nextn_predict_layers", None):
@@ -18102,7 +18279,11 @@ def _embedded_mtp_engages(
     if _trained_drafter_sidecar(gguf_path or getattr(config, "gguf_file", None))[1]:
         return True
     size_b = _extract_model_size_b(getattr(config, "identifier", None))
-    if size_b is not None and size_b < _MTP_MIN_SIZE_B:
+    if (
+        size_b is not None
+        and size_b < _MTP_MIN_SIZE_B
+        and not (small_mtp_keeps is not None and small_mtp_keeps())
+    ):
         return False
     if (
         getattr(probe, "_kv_lora_rank", None) is not None
@@ -18297,8 +18478,37 @@ def _gguf_memory_breakdown(
     )
     probe = _probe_backend()
     probe._read_gguf_metadata(gguf_path)
+
+    def _small_mtp_keeps() -> bool:
+        from core.inference.llama_cpp import _extra_args_spec_draft_n_max, _small_mtp_stands_down
+
+        if gpu_memory_mode == "manual" or tensor_parallel or _small_mtp_stands_down(extras):
+            return False
+
+        typed_depth = _extra_args_spec_draft_n_max(extras)
+        if not probe._small_mtp_pays(
+            getattr(config, "identifier", None), gpus = _estimate_sees_a_gpu()
+        ):
+            return False
+        mmproj = None if disable_vision else getattr(config, "gguf_mmproj_file", None)
+        return probe._small_mtp_fits(
+            gguf_path,
+            str(mmproj) if mmproj else None,
+            n_ctx,
+            cache_type_kv,
+            n_parallel,
+            n_ubatch,
+            draft_n_max = spec_draft_n_max if typed_depth is None else typed_depth,
+            draft_cache_type = spec_draft_cache_type,
+        )
+
     mtp_engages = _embedded_mtp_engages(
-        probe, config, speculative_type, extras, gguf_path = gguf_path
+        probe,
+        config,
+        speculative_type,
+        extras,
+        gguf_path = gguf_path,
+        small_mtp_keeps = _small_mtp_keeps,
     )
     embedded_mtp = bool(not charged_drafter and mtp_engages)
     nextn_unloaded = 0
@@ -20460,19 +20670,25 @@ async def _preflight_native_audio_placement(
 
 
 def _inherited_cache_flags_stripped(request, stored_args) -> bool:
-    """A set cache_type_kv strips inherited -ctk/-ctv, so dedupe must compare the stripped list."""
+    """A set cache_type_kv strips inherited -ctk/-ctv, so dedupe must compare the stripped list.
+
+    The same holds for the offload flags when Manual was sent."""
     if getattr(request, "llama_extra_args", None) is not None:
         return False
-    if "cache_type_kv" not in getattr(request, "model_fields_set", set()):
+    strip_cache = "cache_type_kv" in getattr(request, "model_fields_set", set())
+    strip_offload = getattr(request, "_planned_from_manual", False)
+    if not (strip_cache or strip_offload):
         return False
     stored = list(stored_args or ())
     return (
         strip_shadowing_flags(
             stored,
             strip_context = False,
+            strip_cache = strip_cache,
             strip_spec = False,
             strip_template = False,
             strip_split_mode = False,
+            strip_offload = strip_offload,
         )
         != stored
     )
@@ -23575,6 +23791,7 @@ async def _load_model_impl(
             load_cancel_event = load_cancel_event,
         )
 
+    request = await _plan_manual_auto_layers(request)
     engine_options = None
     if request.engine != "auto":
         request = await _managed_engine_request(request)
@@ -25239,7 +25456,7 @@ def _gguf_review_for_validate(
 
 
 @router.post("/validate", response_model = ValidateModelResponse)
-@hub_replay.replays_chat_load
+@hub_replay.replays_chat_check
 async def validate_model(
     request: ValidateModelRequest,
     fastapi_request: Request = None,
@@ -25258,6 +25475,7 @@ async def validate_model(
         request = request.model_copy(
             update = {"hf_token": account_access.account_hf_token(request.hf_token)}
         )
+    request = await _plan_manual_auto_layers(request)
     if request.engine != "auto":
         request = await _managed_engine_request(request)
     native_access_deferred = _defers_access_to_native_grant(request)
@@ -26309,6 +26527,8 @@ async def estimate_memory(
     if account_access.managed_account() and not native_access_deferred:
         await asyncio.to_thread(account_access.require_model_access, request.model_path)
     await _require_drafter_access(request)
+    # Priced on every settings change, so no probe of its own.
+    request = await _plan_manual_auto_layers(request, probe = False)
     from core.inference.llama_server_args import (
         _effective_tensor_parallel,
         strip_split_mode_only,
@@ -27425,7 +27645,7 @@ async def generate_stream(
             if not model_info.get("is_vision"):
                 raise HTTPException(
                     status_code = 400,
-                    detail = "Image provided but current model is text-only. Load a vision model.",
+                    detail = _no_images_detail(model_info),
                 )
 
             image = await asyncio.to_thread(
@@ -27687,6 +27907,9 @@ async def get_status(current_subject: str, model: Optional[str] = None):
                     other_squeezed = model_slots.in_slot(other, _slot_memory_squeezed)
                     if response.gpu_memory_squeezed is None or other_squeezed:
                         response.gpu_memory_squeezed = other_squeezed
+                        response.gpu_memory_squeeze_cause = model_slots.in_slot(
+                            other, _slot_memory_squeeze_cause
+                        )
                 for e in entries:
                     # By checkpoint: two local files can share a label.
                     key = (checkpoints.get(e["id"]) or e["id"], quant.get(e["id"]))
@@ -27809,6 +28032,10 @@ def _npu_resident_mib() -> "tuple[Optional[int], Optional[bool]]":
 
 def _slot_memory_squeezed() -> Optional[bool]:
     return getattr(get_llama_cpp_backend(), "gpu_memory_squeezed", None)
+
+
+def _slot_memory_squeeze_cause() -> Optional[str]:
+    return getattr(get_llama_cpp_backend(), "gpu_memory_squeeze_cause", None)
 
 
 def _slot_entries_and_checkpoints() -> "tuple[list[dict], dict[str, str], dict[str, str]]":
@@ -28006,6 +28233,7 @@ async def _slot_status(current_subject: str):
                 gguf_variant = llama_backend.hf_variant,
                 memory_warning = _status_load_warning(llama_backend),
                 gpu_memory_squeezed = _slot_memory_squeezed(),
+                gpu_memory_squeeze_cause = _slot_memory_squeeze_cause(),
                 loading = _loading,
                 # A GGUF load unloads only the ACTIVE model; registry-cached ones stay in VRAM.
                 loaded = ([_display_model_id] if _display_model_id else [])
@@ -28021,6 +28249,11 @@ async def _slot_status(current_subject: str):
                 spec_dspark_sidecar_absent = _spec_dspark_sidecar_absent(llama_backend),
                 spec_dflash_sidecar_absent = _spec_dflash_sidecar_absent(llama_backend),
                 gpu_placement_paravirtual = _gpu_placement_paravirtual(),
+                gpu_card_count = (
+                    _gpu_card_count(llama_backend.requested_gpu_ids)
+                    if plans_manual_auto_layers()
+                    else None
+                ),
                 audio_probe_pending = _audio_probe_pending(llama_backend),
                 diffusion_split_supported = _diffusion_split_supported(llama_backend),
                 tensor_parallel_dropped_by_arch_gate = _arch_gate_dropped_tensor_parallel(
@@ -34087,6 +34320,15 @@ def _conversation_with_image_markers(messages) -> tuple[list[dict], list[str]]:
     return rebuilt, payloads
 
 
+def _no_images_detail(model_info: dict) -> str:
+    if model_info.get("vision_needs_gpu"):
+        return (
+            "This model reads images only on a GPU, and Unsloth found none here, so it answers text only. "
+            "Its GGUF version can read images without a GPU."
+        )
+    return "Image provided but current model is text-only. Load a vision model."
+
+
 def _serves_several_images(backend) -> bool:
     entry = (getattr(backend, "models", None) or {}).get(
         getattr(backend, "active_model_name", None), {}
@@ -35613,25 +35855,30 @@ async def _finish_external_compaction(
 
         async def _summarise(request: list[dict], limit: int, first_line_timeout: float) -> str:
             return await cloud_compaction.collect_summary(
-                client.stream_chat_completion(
-                    messages = request,
-                    model = model,
-                    temperature = None,
-                    top_p = None,
-                    max_tokens = limit,
-                    tool_choice = "none",
-                    enable_prompt_caching = False,
-                    enable_thinking = cloud_compaction.summary_thinking(
-                        getattr(client, "provider_type", None),
-                        getattr(client, "api_type", None),
+                count_app_lines(
+                    client.stream_chat_completion(
+                        messages = request,
+                        model = model,
+                        temperature = None,
+                        top_p = None,
+                        max_tokens = limit,
+                        tool_choice = "none",
+                        enable_prompt_caching = False,
+                        enable_thinking = cloud_compaction.summary_thinking(
+                            getattr(client, "provider_type", None),
+                            getattr(client, "api_type", None),
+                        ),
+                        thread_id = (
+                            None
+                            if getattr(client, "provider_type", None) == "claude_agent"
+                            else payload.thread_id
+                        ),
+                        # Past collect_summary's own timers, so a stall reads as timed out.
+                        read_timeout = first_line_timeout + cloud_compaction.SUMMARY_IDLE_TIMEOUT_S,
                     ),
-                    thread_id = (
-                        None
-                        if getattr(client, "provider_type", None) == "claude_agent"
-                        else payload.thread_id
-                    ),
-                    # Past collect_summary's own timers, so a stall reads as timed out.
-                    read_timeout = first_line_timeout + cloud_compaction.SUMMARY_IDLE_TIMEOUT_S,
+                    "compaction",
+                    model,
+                    payload.provider_id,
                 ),
                 first_line_timeout = first_line_timeout,
                 total_timeout = cloud_compaction.summary_total_timeout(limit),
@@ -36895,6 +37142,8 @@ async def _proxy_to_external_provider(
             prompt = _monitor_prompt_from_messages(payload.messages),
             context_length = managed.context_length if managed is not None else None,
             subject = current_subject,
+            provider_id = None if managed is not None else payload.provider_id,
+            provider_model = None if managed is not None else model,
         )
 
     _non_stream_custom_responses = (
@@ -38061,6 +38310,8 @@ def _relay_to_remote_unsloth(
             model = model,
             prompt = _monitor_prompt_from_messages(payload.messages),
             subject = current_subject,
+            provider_id = payload.provider_id,
+            provider_model = model,
         )
     if not payload.stream:
         _expect_terminal_usage(monitor_id)
@@ -39604,6 +39855,7 @@ async def produce_openai_chat_completions(
         last_made_picture,
         made_in_this_reply,
         paid_question,
+        request_image_build,
         request_image_model,
     )
     from core.inference.temporary_media import temporary_chat
@@ -39626,6 +39878,7 @@ async def produce_openai_chat_completions(
     await _set_project_skill_scope(payload)
     set_requested_zone(request)
     request_image_model.set(payload.image_generator)
+    request_image_build.set(payload.image_generator_build if payload.image_generator else None)
     attached_pictures.set(_attached_pictures(payload))
     last_made_picture.set(_last_made_picture(payload))
     made_in_this_reply.set([])
@@ -39634,6 +39887,15 @@ async def produce_openai_chat_completions(
     if payload.temporary_chat and payload.temporary_chat_draft and payload.thread_id:
         from core.inference.temporary_media import name_draft
         await asyncio.to_thread(name_draft, payload.temporary_chat_draft, payload.thread_id)
+    # Chats always send a thread or cancel id.
+    saved_when_done.set(
+        getattr(getattr(request, "state", None), "reply_is_saved", False)
+        or REPLY_SAVED_HEADER in (getattr(request, "headers", None) or ())
+    )
+    unsaved_reply.set(
+        not (payload.thread_id or payload.cancel_id or payload.temporary_chat)
+        and not saved_when_done.get()
+    )
     _ui_events = _ui_stream_events_enabled(request)
     usage_cap.begin_reply(in_chat = _ui_events and bool(payload.thread_id))
     # Only a chat that can show the question asks it.
@@ -40877,9 +41139,7 @@ async def produce_openai_chat_completions(
         m for m in payload.messages if m.role not in ("system", "developer")
     ):
         if not model_info.get("is_vision"):
-            raise _reject(
-                400, "Image provided but current model is text-only. Load a vision model."
-            )
+            raise _reject(400, _no_images_detail(model_info))
         try:
             await asyncio.to_thread(
                 _inline_served_remote_images, payload, _serves_several_images(backend)
@@ -41390,9 +41650,22 @@ async def produce_openai_chat_completions(
                     return True
 
                 async def _reclaim_approval_cache(lease):
-                    """Erases only on demand, since cells are dropped not spilled; Stop is honored only before the send."""
                     try:
-                        while not lease.reclaim_would_admit():
+                        while True:
+                            if lease.reclaim_would_admit():
+                                with _gguf_decode_lock:
+                                    target = _gguf_decode["slot"]
+                                    erased = _gguf_decode["erased"]
+                                if target is None or _reclaim_stop.is_set():
+                                    return
+                                # A server that saves idle chats clears them itself; an erase would lose the prefix.
+                                if (
+                                    erased
+                                    or _openai_llama_admission_can_yield(llama_backend)
+                                    or await asyncio.to_thread(_erase_and_record, target)
+                                ):
+                                    lease.release_parked_cache()
+                                    return
                             try:
                                 await asyncio.wait_for(
                                     _reclaim_stop.wait(), _APPROVAL_CACHE_RECLAIM_POLL_S
@@ -41400,14 +41673,6 @@ async def produce_openai_chat_completions(
                             except asyncio.TimeoutError:
                                 continue
                             return
-                        with _gguf_decode_lock:
-                            target = _gguf_decode["slot"]
-                            erased = _gguf_decode["erased"]
-                        if target is None or _reclaim_stop.is_set():
-                            return
-                        if not erased and not await asyncio.to_thread(_erase_and_record, target):
-                            return
-                        lease.release_parked_cache()
                     except asyncio.CancelledError:
                         raise
                     except Exception:
@@ -42964,9 +43229,7 @@ async def produce_openai_chat_completions(
             and any(part.get("type") == "image_url" for part in message["content"])
             for message in chat_messages
         ) and not backend.models.get(backend.active_model_name, {}).get("is_vision"):
-            raise _reject(
-                400, "Image provided but current model is text-only. Load a vision model."
-            )
+            raise _reject(400, _no_images_detail(backend.models.get(backend.active_model_name, {})))
         _managed_image_count = sum(
             part.get("type") == "image_url"
             for message in chat_messages
@@ -42987,7 +43250,7 @@ async def produce_openai_chat_completions(
                 # _reject, not a bare raise: the open monitor row must be closed.
                 raise _reject(
                     400,
-                    "Image provided but current model is text-only. Load a vision model.",
+                    _no_images_detail(model_info),
                 )
 
             _legacy_is_distinct = _legacy_image_is_distinct(payload)
@@ -48362,6 +48625,7 @@ async def _studio_embeddings(
     )
     from core.rag import config as rag_config
     from core.rag import embeddings as rag_embeddings
+    from core.rag.embed_connection import connection_target
 
     # Untrack before encoding, or a 2xx claims the llama slot and blocks preview swaps.
     _scope = getattr(request, "scope", None)
@@ -48385,8 +48649,14 @@ async def _studio_embeddings(
             detail = "Studio's embedding model runs on a saved connection, which needs a UI session.",
         )
     label = _public_embedding_name(model_name)
+    monitor_id = provider_id = provider_model = None
+    if rag_config.is_connection_model(model_name):
+        provider_id, provider_model = await asyncio.to_thread(connection_target, model_name)
 
     def _embed():
+        request_is_counted.set(
+            bool(monitor_id) and (_request_used_api_key(request) or current_account().via_api_key)
+        )
         # Pass the captured model: defaults re-read the live setting and can mix models.
         limit = rag_embeddings.max_tokens(model_name)
         count = rag_embeddings.token_counter(model_name)
@@ -48416,7 +48686,6 @@ async def _studio_embeddings(
         )
         return vectors, identity, prompt_tokens, limit
 
-    monitor_id = None
     if not getattr(request.state, "skip_api_monitor", False):
         monitor_id = api_monitor.start(
             endpoint = request.url.path,
@@ -48425,6 +48694,8 @@ async def _studio_embeddings(
             model = label,
             prompt = _flatten_monitor_prompt(body.get("input", "")),
             subject = current_subject,
+            provider_id = provider_id,
+            provider_model = provider_model,
             generates_text = False,
         )
     # Release on the worker's lifetime: cancelling does not stop the to_thread worker.
@@ -51545,6 +51816,8 @@ async def openai_responses(
                 prompt = _monitor_prompt_from_messages(messages),
                 context_length = None if connection else _monitor_context_length(),
                 subject = current_subject,
+                provider_id = connection[0] if connection else None,
+                provider_model = connection[1] if connection else None,
                 server_model = None if connection else _monitor_serving_model(),
             )
         try:
@@ -54550,10 +54823,10 @@ async def _anthropic_in_process_messages(
     image_location = not entry.get("is_vision") and _anthropic_top_level_image_location(payload)
     if image_location:
         # Same error as llama-server, so a client can drop the image and continue.
-        raise HTTPException(
-            status_code = 400,
-            detail = f"{image_location}: Image provided but current model does not support vision.",
-        )
+        detail = f"{image_location}: Image provided but current model does not support vision."
+        if entry.get("vision_needs_gpu"):
+            detail = f"{detail} {_no_images_detail(entry)}"
+        raise HTTPException(status_code = 400, detail = detail)
     fields = _anthropic_chat_fields(
         payload, reads_images = bool(entry.get("is_vision")), server_tools = server_tools
     )
@@ -59525,8 +59798,43 @@ async def media_load_cards(
     return await asyncio.to_thread(_cards)
 
 
+def _plan_image_files(
+    request: DiffusionLoadRequest,
+    planner: Any,
+    kind: str,
+    gpu_ordinal: Optional[int],
+    memory_verdict: bool = True,
+) -> dict:
+    from core.inference.diffusion_memory import unified_oversize_scoped
+    plan = unified_oversize_scoped(request.allow_oversized_load, planner.download_plan)
+    return plan(
+        request.model_path,
+        gpu_ordinal = gpu_ordinal,
+        gguf_filename = request.gguf_filename,
+        base_repo = request.base_repo,
+        family_override = request.family_override,
+        model_kind = kind,
+        hf_token = request.hf_token,
+        transformer_quant = request.transformer_quant,
+        text_encoder_quant = request.text_encoder_quant,
+        speed_mode = request.speed_mode,
+        memory_mode = request.memory_mode,
+        cpu_offload = request.cpu_offload,
+        transformer_prequant_path = request.transformer_prequant_path,
+        display_repo_id = request.display_repo_id,
+        # Forced accumulate the checkpoint cannot bake declines the seed, else the plan stages a refused file
+        transformer_quant_fast_accum = request.transformer_quant_fast_accum,
+        loras = request.loras,
+        **({"pinned_path": request.pinned_path} if request.pinned_path else {}),
+        **_component_file_kwargs(request),
+        # The probe only reads capability, never allocates; without it a GGUF pick's plan reports 21 GB short.
+        memory_verdict = memory_verdict,
+    )
+
+
 @studio_router.post("/images/download-plan", response_model = DiffusionDownloadPlanResponse)
 @hub_replay.replays_plan("image")
+@media_plan_route
 async def diffusion_download_plan(
     request: DiffusionLoadRequest, current_subject: str = Depends(get_current_subject)
 ):
@@ -59672,33 +59980,8 @@ async def diffusion_download_plan(
                     display_repo_id = request.display_repo_id,
                     transformer_prequant_path = request.transformer_prequant_path,
                 )
-        from core.inference.diffusion_memory import unified_oversize_scoped
-
         plan = await asyncio.to_thread(
-            unified_oversize_scoped(request.allow_oversized_load, planner.download_plan),
-            request.model_path,
-            gpu_ordinal = gpu_ordinal,
-            gguf_filename = request.gguf_filename,
-            base_repo = request.base_repo,
-            family_override = request.family_override,
-            model_kind = kind,
-            hf_token = request.hf_token,
-            transformer_quant = request.transformer_quant,
-            # An fp8 encoder request must stage the hosted pre-cast checkpoint, not dense encoder shards.
-            text_encoder_quant = request.text_encoder_quant,
-            speed_mode = request.speed_mode,
-            # The plan must see the same dense-quant inputs as the load.
-            memory_mode = request.memory_mode,
-            cpu_offload = request.cpu_offload,
-            transformer_prequant_path = request.transformer_prequant_path,
-            display_repo_id = request.display_repo_id,
-            # Forced accumulate the checkpoint cannot bake declines the seed, else the plan stages a refused file
-            transformer_quant_fast_accum = request.transformer_quant_fast_accum,
-            loras = request.loras,
-            **({"pinned_path": request.pinned_path} if request.pinned_path else {}),
-            **_component_file_kwargs(request),
-            # The probe only reads capability, never allocates; without it a GGUF pick's plan reports 21 GB short.
-            memory_verdict = not training,
+            _plan_image_files, request, planner, kind, gpu_ordinal, memory_verdict = not training
         )
         if fam is not None and planner is backend:
             from utils.torch_warmup import warm_media_imports_on_page_open
@@ -59709,16 +59992,18 @@ async def diffusion_download_plan(
                     for entry in plan["entries"]
                     for name in entry["files"]
                 )
-                warm_media_imports_on_page_open(
-                    to_download = plan["total_bytes"],
-                    then = functools.partial(
-                        backend.prepare_beside_download,
-                        fam,
-                        int8 = hosted_int8,
-                        speed_mode = request.speed_mode,
-                        gpu_ordinal = gpu_ordinal,
-                    ),
-                )
+                # Its thread copies this context, and it prepares the load.
+                with media_plan_scope(False):
+                    warm_media_imports_on_page_open(
+                        to_download = plan["total_bytes"],
+                        then = functools.partial(
+                            backend.prepare_beside_download,
+                            fam,
+                            int8 = hosted_int8,
+                            speed_mode = request.speed_mode,
+                            gpu_ordinal = gpu_ordinal,
+                        ),
+                    )
             from core.inference.diffusion import _memory_request_forces_offload
             from core.inference.diffusion_precision_offers import (
                 text_encoder_options_on_card,
@@ -59762,7 +60047,7 @@ async def diffusion_download_plan(
                     target = plan_target,
                 ),
             }
-        return DiffusionDownloadPlanResponse(**plan)
+        return DiffusionDownloadPlanResponse(**{**plan, "engine": predicted})
     except TorchRequiredError as exc:
         return DiffusionDownloadPlanResponse(**incompatible_plan(exc))
     except NativePackageMissing as exc:
@@ -60004,7 +60289,7 @@ async def load_diffusion_model_gated(
     from core.inference.diffusion_hub_evidence import prefetch_for_pick
     from utils.native_path_leases import redact_native_paths
 
-    from core.inference import media_load_ids
+    from core.inference import files_not_here, hub_reachability, media_load_ids
 
     backend = get_diffusion_backend()
     try:
@@ -60196,6 +60481,66 @@ async def load_diffusion_model_gated(
         if pending_name is not None and (needs_gpu or pending_name != active_engine_name()):
             preflighted = engine_for(pending_name)
             await asyncio.to_thread(_preflight, preflighted)
+
+        if pending_name == ENGINE_DIFFUSERS:
+            await asyncio.to_thread(
+                files_not_here.refuse_too_large,
+                lambda: backend.precision_refusal_before_unload(
+                    fam,
+                    request.model_path,
+                    kind = kind,
+                    base_repo = request.base_repo,
+                    gguf_filename = request.gguf_filename,
+                    hf_token = request.hf_token,
+                    display_repo_id = request.display_repo_id,
+                    transformer_quant = request.transformer_quant,
+                    transformer_prequant_path = request.transformer_prequant_path,
+                    text_encoder_quant = request.text_encoder_quant,
+                    text_encoder_files = request.supplied_text_encoder_files(),
+                    speed_mode = request.speed_mode,
+                    memory_mode = request.memory_mode,
+                    cpu_offload = bool(request.cpu_offload),
+                    loras = request.loras,
+                    gpu_ordinal = gpu_ordinal,
+                    local_files_only = not allow_network,
+                ),
+            )
+
+            def _lacks_files() -> bool:
+                from core.inference.same_media_load import load_key, same_load
+
+                if not backend.lacks_denoiser_files(
+                    fam,
+                    request.model_path,
+                    kind = kind,
+                    transformer_quant = request.transformer_quant,
+                    speed_mode = request.speed_mode,
+                    memory_mode = request.memory_mode,
+                    cpu_offload = bool(request.cpu_offload),
+                    loras = request.loras,
+                    transformer_prequant_path = request.transformer_prequant_path,
+                    fast_accum = request.transformer_quant_fast_accum,
+                    gpu_ordinal = gpu_ordinal,
+                    hf_token = request.hf_token,
+                    base_repo = request.base_repo,
+                    gguf_filename = request.gguf_filename,
+                ):
+                    return False
+                key = load_key(asked, gpu_ordinal, backend) if user_initiated else None
+                return key is None or not media_load_ids.keeps_loaded(
+                    "diffusion", backend, lambda then, state: same_load(then, key, state)
+                )
+
+            await asyncio.to_thread(
+                files_not_here.refuse,
+                "image",
+                request.display_repo_id or request.model_path,
+                _lacks_files,
+                lambda: _plan_image_files(request, backend, kind, gpu_ordinal),
+                ask = files_not_here.hub_question(request.model_path, request.hf_token)
+                if allow_network and not hub_reachability.offline_mode()
+                else None,
+            )
 
         from utils.multi_model_settings import get_multi_model_mode
 
@@ -60535,6 +60880,8 @@ async def load_diffusion_model_gated(
     except account_access.GpuBusyForAnotherAccountError as exc:
         raise account_access.gpu_busy_error() from exc
     except MultiModelAlwaysRefusal as exc:
+        raise exc.as_http_exception() from exc
+    except files_not_here.FilesNotHereError as exc:
         raise exc.as_http_exception() from exc
     except RuntimeError as exc:
         raise HTTPException(status_code = 409, detail = str(exc))
@@ -61680,21 +62027,69 @@ def _record_image_sources(request: DiffusionGenerateRequest) -> Optional[dict]:
     )
 
 
-def _snapback_edit(
-    request: DiffusionGenerateRequest, result: dict, image: Any
-) -> tuple[Any, dict[str, bool]]:
-    if not request.snapback or result.get("workflow") != "edit" or not request.init_image:
-        return image, {}
-    from core.inference import image_snapback
+def _picture_before_marks(request: DiffusionGenerateRequest, size: tuple[int, int]) -> Any:
+    """`size`: the marked picture's, which the image viewer makes smaller than a very large original."""
+    import base64
+
+    from PIL import Image
+
+    from core.inference import image_gallery, image_snapback
     from core.inference.diffusion import decode_b64_image
     from core.inference.image_color import condition_srgb
 
+    path = (
+        image_gallery.owned_image_path(request.source_image_id) if request.source_image_id else None
+    )
+    data = base64.b64encode(path.read_bytes()).decode() if path else request.source_image
+    if not data:
+        return None
+    clean = decode_b64_image(data, mode = "RGBA", max_side = 65_535, max_pixels = 120_000_000)
+    if clean.width > size[0] and image_snapback.same_shape(clean.size, size):
+        clean = clean.resize(size, Image.LANCZOS)
+    return condition_srgb(clean, in_place = True)
+
+
+def _snapback_edit(
+    request: DiffusionGenerateRequest, result: dict, image: Any
+) -> tuple[Any, dict[str, bool]]:
+    clean = None
+    if request.init_has_marks and request.init_image:
+        from core.inference import image_snapback
+        from core.inference.diffusion import decode_b64_image
+        try:
+            marked = decode_b64_image(request.init_image, mode = "RGB")
+            clean = _picture_before_marks(request, marked.size)
+            if clean is not None:
+                image = image_snapback.without_marks(image, marked, clean)
+                clean = image_snapback.on_white(clean)
+        except Exception as exc:  # noqa: BLE001 -- the finished edit is worth more than the clean-up
+            logger.warning("images.marks: left as drawn (%s)", exc)
+            clean = None
+    by_default = request.snapback is None and result.get("restores_unchanged_areas")
+    if not (request.snapback or by_default):
+        return image, {}
+    if result.get("workflow") != "edit" or not request.init_image:
+        return image, {}
+    from core.inference import image_snapback
+    from core.inference.diffusion import decode_b64_image
+    from core.inference.diffusion_ideogram4_6 import enlarge_small_reference
+    from core.inference.image_color import condition_srgb
+
     try:
-        source = condition_srgb(decode_b64_image(request.init_image, mode = "RGB"), in_place = True)
+        source = clean or condition_srgb(
+            decode_b64_image(request.init_image, mode = "RGB"), in_place = True
+        )
+        if by_default and source.size != image.size:
+            source = enlarge_small_reference(source)
+            # Any other size was asked for its redrawn detail, which an enlarged source lacks.
+            if source.size != image.size:
+                return image, {}
         restored = image_snapback.apply(image, source)
     except Exception as exc:  # noqa: BLE001 -- the finished edit is worth more than the clean-up
         logger.warning("images.snapback: skipped (%s)", exc)
-        return image, {"snapback": False}
+        return image, {} if by_default else {"snapback": False}
+    if by_default and restored is image:
+        return image, {}
     return restored, {"snapback": restored is not image}
 
 
@@ -61809,6 +62204,8 @@ async def _generate_diffusion_image_run(
         items = []
         for index in indices:
             image, snapped = _snapback_edit(request, result, result["images"][index])
+            if captured is not None:
+                captured.append(image)
             seed = (
                 per_image_seeds[index]
                 if per_image_seeds and index < len(per_image_seeds)
@@ -62197,9 +62594,6 @@ async def _generate_diffusion_image_run(
             raise
 
     generation_seconds = time.perf_counter() - generation_started
-    # After the Detailer, so an X/Y cell matches what the gallery keeps.
-    if captured is not None:
-        captured.extend(result["images"])
     saved = {} if early is None else early.records
     left = [index for index in range(len(result["images"])) if index not in saved]
     if saved:
@@ -63733,6 +64127,18 @@ async def diffusion_inference_info(current_subject: str = Depends(get_current_su
     return DiffusionInferenceInfoResponse(families = family_inference_infos())
 
 
+@studio_router.post("/images/model-tools", response_model = ImageModelToolsResponse)
+async def image_model_tools(
+    body: ImageModelToolsRequest, current_subject: str = Depends(get_current_subject)
+):
+    from core.inference.diffusion import possible_workflows
+    def read() -> dict[str, list[str]]:
+        found = {repo_id: possible_workflows(repo_id) for repo_id in body.repo_ids}
+        return {repo_id: workflows for repo_id, workflows in found.items() if workflows}
+
+    return ImageModelToolsResponse(models = await asyncio.to_thread(read))
+
+
 IMAGE_LOAD_IN_FLIGHT_MSG = "An image model is loading. Generate again once the load finishes."
 
 
@@ -64509,6 +64915,17 @@ def _run_detailer(
         )
         return enhancement.encoded(typed)
 
+    negative = request.negative_prompt
+    if negative is None:
+        # The picture's text; at base CFG off it has none, but Detailer CFG may use the one its workflow gets.
+        workflow = "hires" if result.get("hires") else result.get("workflow")
+        offered = workflow in (status.get("default_negative_prompt_workflows") or ())
+        negative = (
+            result.get("negative_prompt")
+            or (offered and status.get("default_negative_prompt"))
+            or ""
+        )
+
     sd_controls = SimpleNamespace(
         prompt_weighting = getattr(request, "prompt_weighting", None),
         clip_skip = getattr(request, "clip_skip", None),
@@ -64519,8 +64936,7 @@ def _run_detailer(
         result,
         settings,
         prompt_for = _prompt_for,
-        # The submitted negative prompt: the render drops it at base CFG off, but Detailer CFG may use it.
-        negative_prompt = request.negative_prompt,
+        negative_prompt = negative,
         account = account_access.tracked_generation_account(),
         steps = request.steps,
         guidance = request.guidance,
@@ -65310,7 +65726,9 @@ async def _coalesced_image_generate(
             "repo_id": status.get("repo_id"),
             "model_kind": status.get("model_kind"),
             "gguf_filename": status.get("gguf_filename"),
-            "negative_prompt": generate_kwargs.get("negative_prompt") or None,
+            "negative_prompt": finished.get("negative_prompt")
+            or generate_kwargs.get("negative_prompt")
+            or None,
             "workflow": "txt2img",
         }
 

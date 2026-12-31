@@ -228,6 +228,7 @@ export const uk = {
     noResult: "Модель не повернула зображення. Спробуйте ще раз.",
     loadFailed: "Не вдалося завантажити {model}. Відкрийте її один раз на сторінці «Зображення» й спробуйте ще раз.",
     cannotEdit: "{model} може лише створювати нові зображення. Виберіть іншу модель, щоб змінити це.",
+    pickGone: "{model} зараз недоступна. Виберіть іншу модель для цієї зміни.",
     notExtended: "Не вдалося розширити зображення",
     notExtendedHint: "Модель залишила нові краї порожніми. Нічого не змінено.",
     notExtendedPaid: "Модель залишила нові краї порожніми. Провайдер усе одно стягне плату за це замовлення. Зображення з’явиться в галереї за кілька хвилин із позначкою «{mark}».",
@@ -1246,6 +1247,10 @@ export const uk = {
     title: "Модель працює повільніше",
     description:
       "Інша програма використовує пам’ять відеокарти. Закрийте її, щоб повернути повну швидкість.",
+    ownDescription:
+      "Інша модель Unsloth, наприклад голосова, займає пам'ять відеокарти. Вивантажте її або запустіть на процесорі, а потім завантажте модель чату знову.",
+    reloadDescription:
+      "Пам'ять відеокарти знову вільна, але частина моделі досі в оперативній пам'яті. Завантажте модель знову, щоб повернути повну швидкість.",
   },
   chatMenu: {
     more: "Параметри чату",
@@ -1507,6 +1512,8 @@ export const uk = {
       translate: "Переклад",
       characters: "Персонажі",
       monitor: "Монітор",
+      usage: "Використання",
+      usageDetails: "Докладніше про використання",
       assistants: "Асистенти",
       imagesDescription: "Генерувати зображення",
       videoDescription: "Генерувати відео",
@@ -3628,17 +3635,20 @@ export const uk = {
         descriptionCpu:
           "Полегшена інсталяція (GGUF). Підтримуваний GPU не знайдено, тому повна інсталяція додає навчання на CPU.",
         action: "Перейти на повну інсталяцію",
+        enableFast: "Увімкнути швидке створення",
         confirmTitle: "Потрібно встановити PyTorch",
         confirmDescription:
-          "Для навчання, експорту, відео та швидкого створення зображень потрібен PyTorch, який займає 5 ГБ на диску.",
+          "Для створення відео та зображень у 4 рази швидше, навчання та експорту потрібен PyTorch, який займає 5 ГБ на диску.",
         confirmDescriptionCpu:
           "Для навчання на процесорі цього комп’ютера потрібен PyTorch, який займає 5 ГБ на диску. Це набагато повільніше, ніж на відеокарті.",
         runCommand: "Закрийте Unsloth, а потім виконайте це на комп'ютері, де його встановлено:",
         modelTitle: "Цій моделі потрібен PyTorch",
-        modelDescription: "PyTorch займає 5 ГБ на диску. Версія GGUF працює без нього.",
-        modelDescriptionNoGguf: "PyTorch займає 5 ГБ на диску. Ця модель не має версії GGUF.",
+        modelDescription:
+          "Для створення відео та зображень у 4 рази швидше, навчання та експорту потрібен PyTorch, який займає 5 ГБ на диску. Версія GGUF працює без нього.",
+        modelDescriptionNoGguf:
+          "Для створення відео та зображень у 4 рази швидше, навчання та експорту потрібен PyTorch, який займає 5 ГБ на диску. Ця модель не має версії GGUF.",
         useGguf: "Використати GGUF",
-        installPyTorch: "Установити PyTorch",
+        install: "Установити",
         keywords:
           "повна інсталяція оновлення тип інсталяції лише чат навчання донавчання експорт відео генерування зображень full install upgrade chat only gguf training train fine-tune pytorch torch export video image generation safetensors",
       },
@@ -4084,6 +4094,15 @@ export const uk = {
       monitorWindowOff: "Вимк.",
       monitorRefresh: "Частота оновлення",
       monitorRefreshDescription: "Рідше оновлення використовує менше CPU і мережевого трафіку через віддалене з'єднання.",
+      monitorHistoryShort: "Записувати історію",
+      monitorHistory: "Записувати історію у фоні",
+      monitorHistoryDescription: "Знімає показники кожні {seconds} с, поки працює Unsloth, навіть якщо монітор не відкрито, і зберігає їх {days} днів. Трохи навантажує процесор і на деяких ноутбуках може не давати GPU заснути.",
+      monitorHistorySaved: "Збережена історія",
+      monitorHistorySavedDescription: "{size} з {date}",
+      monitorHistoryClear: "Очистити",
+      monitorHistoryClearTitle: "Очистити збережену історію?",
+      monitorHistoryClearDescription: "Усі записані показники буде видалено. Цю дію не можна скасувати.",
+      monitorHistoryError: "Не вдалося оновити історію монітора",
       monitorWindowUnit: "хв",
       showFloatingWindow: "Показувати плаваюче вікно",
       showFloatingWindowDescription:
@@ -4149,6 +4168,8 @@ export const uk = {
         title: "Пристрої GPU",
         memory: "Пам’ять GPU",
         sharedWithSystemRam: "Спільна із системною RAM",
+        noGgufKernels:
+          "Моделі GGUF не використовують цю відеокарту: у встановленому рушії llama.cpp немає коду для неї.",
         estimatedAvailable: "Орієнтовно доступно: {value}",
         alsoSystemRam: "Може додатково позичити до {value} системної RAM",
         llamaCppBuild: "Unsloth optimized llama.cpp, збірка {backend}",
@@ -6252,6 +6273,7 @@ export const uk = {
         "Імовірність dropout для шарів LoRA, щоб зменшити перенавчання.",
       visionLayers: "Шари зору",
       languageLayers: "Мовні шари",
+      audioLayers: "Аудіошари",
       attentionModules: "Модулі уваги",
       mlpModules: "Модулі MLP",
       targetModules: "Цільові модулі",
@@ -6420,6 +6442,10 @@ export const uk = {
         preferencePromptLength: "Максимальна довжина промпту має бути меншою за довжину контексту.",
         embeddingLearningRateRange:
           "Введіть швидкість навчання ембедингів, більшу за 0 і меншу за 1.",
+        audioLoraTargetRequired:
+          "Немає чого навчати. Увімкніть мовні шари або аудіошари, а також модулі уваги або MLP.",
+        imageLoraTargetRequired:
+          "Немає чого навчати. Увімкніть шари зору або мовні шари, а також модулі уваги або MLP.",
         cptLoraTargetRequired:
           "Виберіть принаймні один проєкційний модуль, наприклад q_proj. embed_tokens і lm_head навчаються разом із LoRA, а не самостійно.",
         decisionColumnsMissing:
@@ -7757,6 +7783,7 @@ export const uk = {
     selectItem: "Вибрати: {name}",
     selection: {
       startChat: "Почати чат",
+      joinClips: "Об’єднати кліпи",
       move: "Перемістити",
       selectAll: "Вибрати все",
       countOfTotal: "Вибрано: {count} із {total}",
@@ -7768,6 +7795,7 @@ export const uk = {
       chatWithModel: "Почати чат із цією моделлю",
       editImage: "Редагувати зображення",
       makeVideo: "Створити відео",
+      joinBefore: "Об’єднати з попереднім кліпом",
       addToFavorites: "Додати до вибраного",
       regenerateTitle: "Згенерувати назву повторно",
       removeFromFavorites: "Вилучити з вибраного",
@@ -10077,6 +10105,10 @@ export const uk = {
       localCounting: "Перевіряється, які файли належать до цієї моделі…",
       localFiles: "Буде видалено файлів: {count} ({size})",
       localKept: "Не належить до цієї моделі, залишиться в папці: {names}",
+      foreign: "У цій папці є також файли, створені не Unsloth: {names}. Їх теж буде видалено.",
+      foreignMore: "{names} і ще {count}",
+      foreignFolder: "{name} (папка, файлів: {count})",
+      foreignFolderOne: "{name} (папка, 1 файл)",
       namesPair: "{first} і {second}",
       namesMore: "{first}, {second} і ще {count}",
       blocked: "Це спільні ресурси, які досі потрібні {models}, тому їх поки не можна видалити. Спочатку видаліть ці моделі.",
@@ -10085,8 +10117,11 @@ export const uk = {
       deleteAll: "Видалити всі ({count})",
       folder: "Папка: {path}",
       reclaimed: "Звільнить {size} на диску.",
+      ownParts: "Зокрема файли цієї моделі в {assets} ({size}).",
       retained: "{size} спільних ресурсів залишиться на диску: {assets} досі потрібні {models}.",
       freeable: "Також залишиться {size} спільних ресурсів ({assets}), які більше нічому не потрібні. Видаліть їх кнопкою «Звільнити місце» на вкладці «На пристрої».",
+      unread: "Unsloth зараз не може прочитати {path}. Моделі звідти можуть знадобитися ці файли.",
+      ownFiles: "{names} лежить в одній із ваших папок. Unsloth також перестане його враховувати, якщо прибрати цю папку з папок моделей.",
     },
     transport: {
       title: "Інший режим передавання",

@@ -88,23 +88,25 @@ def test_windows_keeps_its_prompt_settings(plans, model, free):
 
 
 @pytest.mark.parametrize(
-    "key",
+    "key,room",
     [
         # 8-bit K/V or another drafter: no longer the launch that was timed.
-        ("linux", "5060", 8, "q4", 14500),
-        ("linux", "5060", 8, "q4", 14421),
-        ("linux", "5060", 8, "iq3", 14421),
-        ("win", "5060", 8, "q4", 15000),
-        ("win", "5060", 8, "iq3", 14421),
+        (("linux", "5060", 8, "q4", 14500), True),
+        (("linux", "5060", 8, "q4", 14421), True),
+        (("linux", "5060", 8, "iq3", 14421), True),
+        (("win", "5060", 8, "q4", 15000), False),
+        (("win", "5060", 8, "iq3", 14421), False),
         # The whole launch was timed on PCIe 4 x8 only.
-        ("linux", "5070 Ti", 16, "q4", 15360),
-        ("linux", "5060x4", 4, "iq3", 15360),
-        ("linux", "4060 Ti", 8, "iq3", 14500),
+        (("linux", "5070 Ti", 16, "q4", 15360), True),
+        (("linux", "5060x4", 4, "iq3", 15360), False),
+        (("linux", "4060 Ti", 8, "iq3", 14500), False),
     ],
 )
-def test_other_launches_stay(plans, key):
-    env = plans[key][0]
-    assert not {*CHAIN, *ROOM, "LLAMA_KV_LEND"} & set(env)
+def test_other_launches_get_at_most_room_for_a_prompt(plans, key, room):
+    env, argv = plans[key]
+    assert _settings(env) == (None, None, *(("288", "224") if room else (None, None)))
+    assert "LLAMA_KV_LEND" not in env
+    assert (H.flag(argv, "--fit-target") == "608") is room
 
 
 @pytest.mark.parametrize("free", [15360, 14500])

@@ -6,8 +6,6 @@ import { useCallback, useEffect, useState } from "react";
 export interface RowDownload {
   /** Still to download; 0 when everything is on this computer. */
   bytes: number;
-  /** Already on this computer, with the files that lie in other repositories. */
-  here?: number;
   /** The file of a repository with several that the size is for. */
   file?: string;
 }
@@ -69,7 +67,7 @@ export class RowDownloadQueue {
 
   private keep(id: string, found: RowDownload | null): void {
     const known = this.sizes.get(id);
-    if (known?.bytes === found?.bytes && known?.here === found?.here && known?.file === found?.file) return;
+    if (known?.bytes === found?.bytes && known?.file === found?.file) return;
     const sizes = new Map(this.sizes);
     if (found) sizes.set(id, found);
     else sizes.delete(id);

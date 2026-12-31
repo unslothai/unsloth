@@ -212,7 +212,9 @@ def verify_native_path_lease(
     _validate_payload(payload, operation = operation, expected_kind = expected_kind)
 
     path = Path(str(payload["canonical_path"]))
-    _reject_network_or_device_path(path)
+    # The app signs a share only for a file dropped on its window.
+    dropped = payload["path_kind"] == "attachment" and payload["source_kind"] == "drop"
+    _reject_network_or_device_path(path, allow_share = dropped)
     try:
         signed_lstat = os.lstat(path)
     except OSError as exc:
@@ -223,7 +225,7 @@ def verify_native_path_lease(
         resolved = path.resolve(strict = True)
     except OSError as exc:
         raise NativePathLeaseError("Native path is no longer accessible.") from exc
-    _reject_network_or_device_path(resolved)
+    _reject_network_or_device_path(resolved, allow_share = dropped)
     if not _same_native_path(resolved, path):
         raise NativePathLeaseError("Native path grant no longer resolves to the selected path.")
 
@@ -443,9 +445,20 @@ def _remember_native_path_for_redaction(path: str, display_label: str) -> None:
         del _NATIVE_PATH_REDACTIONS[:-_MAX_NATIVE_PATH_REDACTIONS]
 
 
-def _reject_network_or_device_path(path: Path) -> None:
+def _is_share(text: str) -> bool:
+    """Mirrors is_unc_text in native_path_policy.rs."""
+    text = text.replace("/", "\\").lower()
+    if text.startswith("\\\\?\\"):
+        share = text[8:] if text.startswith("\\\\?\\unc\\") else ""
+    else:
+        share = text[2:] if text.startswith("\\\\") else ""
+    server, _, rest = share.partition("\\")
+    return server not in ("", ".", "?") and rest[:1] not in ("", "\\")
+
+
+def _reject_network_or_device_path(path: Path, *, allow_share: bool = False) -> None:
     text = str(path)
-    if os.name == "nt":
+    if os.name == "nt" and not (allow_share and _is_share(text)):
         normalized = text.replace("/", "\\").lower()
         if normalized.startswith("\\\\?\\"):
             rest = normalized[4:]

@@ -13,6 +13,7 @@ import weakref
 import torch
 
 from .flash_impl import active_flash_impl
+from .._gtx10_attention import in_float32, runs_in_half
 from ..out_of_memory import is_out_of_memory, out_of_memory_errors
 
 __all__ = ["enable_hf_packed_attention", "HF_PACKED_ATTENTION_STATS"]
@@ -561,16 +562,28 @@ def _efficient_varlen(
         # The kernel needs a unit stride on the head dim; a refusal would turn the route off for good.
         return x if x.stride(-1) == 1 else x.contiguous()
 
-    return _EfficientVarlenAttention.apply(
-        heads_last(query),
-        heads_last(key),
-        heads_last(value),
-        cu_seqlens.to(torch.int32),
-        int(max_seqlen),
-        float(scale),
-        window,
-        causal,
-    )
+    def attend(
+        query,
+        key,
+        value,
+        part = None,
+    ):
+        return _EfficientVarlenAttention.apply(
+            query,
+            key,
+            value,
+            cu_seqlens.to(torch.int32),
+            int(max_seqlen),
+            float(scale),
+            window,
+            causal,
+        )
+
+    query, key, value = heads_last(query), heads_last(key), heads_last(value)
+    if runs_in_half(query):
+        split = query.shape[2] == key.shape[2]
+        return in_float32(attend, query, key, value, 2 if split else 0, split)
+    return attend(query, key, value)
 
 
 _SDPA_MATH = []

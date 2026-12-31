@@ -67,7 +67,12 @@ def _spawn(code, **extra_env):
         [sys.executable, "-c", code],
         capture_output = True,
         text = True,
-        env = dict(os.environ, PYTHONPATH = os.pathsep.join(path), **extra_env),
+        env = dict(
+            os.environ,
+            PYTHONPATH = os.pathsep.join(path),
+            UNSLOTH_LAZY_MODEL_PATCHES = "0",
+            **extra_env,
+        ),
         timeout = 1800,
     )
 
@@ -99,6 +104,9 @@ def _assert_no_patch_raised(report):
         "patch that no longer has anything to patch on this library version must return "
         "cleanly, not raise.\n" + "\n".join(failures)
     )
+
+
+pytestmark = pytest.mark.xdist_group("test_temporary_patch_coverage")
 
 
 @pytest.fixture(scope = "module")

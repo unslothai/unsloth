@@ -1258,6 +1258,25 @@ def test_rename_keeps_data_and_api_keys_and_signs_out_only_that_account(matrix):
     assert client.get("/api/auth/api-keys", headers = access).status_code == 200
 
 
+def test_rename_keeps_the_accounts_api_usage(matrix):
+    from storage import api_usage_db
+
+    client, _, _ = matrix
+    account = storage.get_account("alice")
+    receipt = api_usage_db.ApiUsageReceipt("r", "alice", "/v1/x", "m", "completed", 3, 4, 7, 1)
+    assert run_as(account, api_usage_db.record_api_usage, receipt)
+    assert rename(client, "alice", "alicia").status_code == 200
+
+    def subjects():
+        conn = api_usage_db.get_connection()
+        try:
+            return [row[0] for row in conn.execute("SELECT subject FROM api_usage_events")]
+        finally:
+            conn.close()
+
+    assert run_as(account, subjects) == ["alicia"]
+
+
 def test_rename_refuses_taken_or_invalid_names_without_changes(matrix):
     client, _, _ = matrix
     assert set_alias(client, "riley").status_code == 200

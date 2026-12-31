@@ -1061,8 +1061,14 @@ def test_explicit_tensor_disable_clears_an_arch_gated_fallback(monkeypatch, caps
     assert "unloads the current model" in capsys.readouterr().out
 
 
-def test_switching_into_manual_is_still_a_change(monkeypatch, capsys):
-    server = FakeServer([dict(RESIDENT)], _gguf_status(gpu_memory_mode = "auto")).install(monkeypatch)
+@pytest.mark.parametrize(
+    "cards, warns, forces", [(1, False, False), (2, True, True), (None, True, False)]
+)
+def test_manual_without_a_layer_count_is_what_one_gpu_runs(
+    monkeypatch, capsys, cards, warns, forces
+):
+    status = _gguf_status(gpu_memory_mode = "auto", gpu_card_count = cards)
+    server = FakeServer([dict(RESIDENT)], status).install(monkeypatch)
 
     start_cli._resolve_model(
         BASE,
@@ -1071,7 +1077,30 @@ def test_switching_into_manual_is_still_a_change(monkeypatch, capsys):
         start_cli.LoadOptions(gpu_memory_mode = "manual", supplied = frozenset({"gpu_memory_mode"})),
     )
 
-    assert server.loads[0]["force_reload"] is True
+    # Uncounted, the server compares: forced, every start would load the same model again.
+    assert server.loads[0].get("force_reload", False) is forces
+    assert ("unloads the current model" in capsys.readouterr().out) is warns
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_manual_on_one_gpu_drops_the_offload_flags_of_the_running_model(monkeypatch, capsys, named):
+    flags = ["-ngl", "0", "--threads", "3"]
+    status = _gguf_status(
+        gpu_memory_mode = "auto", gpu_card_count = 1, requested_llama_extra_args = flags
+    )
+    server = FakeServer([dict(RESIDENT)], status).install(monkeypatch)
+
+    start_cli._resolve_model(
+        BASE,
+        KEY,
+        RESIDENT["id"] if named else None,
+        start_cli.LoadOptions(gpu_memory_mode = "manual", supplied = frozenset({"gpu_memory_mode"})),
+    )
+
+    payload = server.loads[0]
+    assert (payload["gpu_memory_mode"], payload["gpu_layers"]) == ("manual", -1)
+    # Left out, the server drops them.
+    assert payload.get("llama_extra_args") == (None if named else ["--threads", "3"])
     assert "unloads the current model" in capsys.readouterr().out
 
 

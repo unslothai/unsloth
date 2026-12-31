@@ -36,6 +36,7 @@ import {
   PrecisionBadge,
   SURFACE,
   formatTokPerSec,
+  peakSeries,
 } from "./monitor-parts";
 
 function gpuSeries(
@@ -47,6 +48,16 @@ function gpuSeries(
     const gpu = sample.gpus.find((entry) => entry.key === key);
     return gpu ? pick(gpu) : null;
   });
+}
+
+function gpuPeaks(
+  samples: readonly MonitorSample[],
+  key: string,
+  field: "vramUsedGb" | "temperatureC" | "powerW",
+): (number | null | undefined)[] {
+  return samples.map(
+    (sample) => sample.gpus.find((entry) => entry.key === key)?.peak?.[field],
+  );
 }
 
 function temperatureTone(celsius: number | null): string | undefined {
@@ -163,6 +174,7 @@ export function sensorWidgets({
                 max={100}
                 series={[
                   { label: "Temperature", color: COLORS.warm, values: temps },
+                  ...peakSeries(COLORS.warm, gpuPeaks(samples, key, "temperatureC")),
                 ]}
                 formatValue={(value) =>
                   value == null
@@ -177,7 +189,8 @@ export function sensorWidgets({
     }
     if (power != null || watts.some((value) => value != null)) {
       const energy = energyTotals[key] ?? null;
-      const peak = Math.max(0, ...watts.map((value) => value ?? 0));
+      const peaks = gpuPeaks(samples, key, "powerW");
+      const peak = Math.max(0, ...[...watts, ...peaks].map((value) => value ?? 0));
       cards.push({
         id: `${key}-power`,
         title: `${name} power`,
@@ -207,6 +220,7 @@ export function sensorWidgets({
                 max={limit ?? Math.max(10, Math.ceil(peak * 1.2))}
                 series={[
                   { label: "Power", color: COLORS.tertiary, values: watts },
+                  ...peakSeries(COLORS.tertiary, peaks),
                 ]}
                 formatValue={(value) =>
                   value == null ? "–" : `${Math.round(value)} W`
@@ -247,6 +261,7 @@ export function sensorWidgets({
                     color: COLORS.secondary,
                     values: gpuSeries(samples, key, (gpu) => gpu.vramUsedGb),
                   },
+                  ...peakSeries(COLORS.secondary, gpuPeaks(samples, key, "vramUsedGb")),
                 ]}
                 formatValue={(value) =>
                   value == null ? "–" : formatGiB(value)

@@ -24,7 +24,7 @@ test("a gguf tag on a full diffusers model does not make it a GGUF repo", () => 
 test("the memory line for chat models stays off picture, video and speech models", () => {
   assert.match(
     readSrc("features/hub/catalog/model-inspector.tsx"),
-    /vramInfo=\{runsOnMediaRuntime \? null : vramInfo\}/,
+    /vramInfo=\{runsOnMediaRuntime \|\| cpuRunsHere \? null : vramInfo\}/,
   );
 });
 
@@ -35,20 +35,18 @@ async function askFor(reason: string) {
   const effects: (() => void)[] = [];
   const toasts: string[] = [];
   let slot = 0;
+  let callback = 0;
+  const callbacks: unknown[] = [];
   const { useRequiredAssetsDownload } = loadWithStubs<{ useRequiredAssetsDownload: (props: object) => Hook }>(
     new URL("../src/features/hub/catalog/use-required-assets-download.tsx", import.meta.url),
     {
       "react/jsx-runtime": { jsx: () => null, jsxs: () => null },
       react: {
-        useCallback: (() => {
-          const kept: unknown[] = [];
-          let n = 0;
-          return (fn: unknown) => {
-            const i = n++ % 2;
-            kept[i] ??= fn;
-            return kept[i];
-          };
-        })(),
+        useCallback: (fn: unknown) => {
+          const i = callback++;
+          callbacks[i] ??= fn;
+          return callbacks[i];
+        },
         useEffect: (run: () => void) => effects.push(run),
         useRef: (current: unknown) => ({ current }),
         useState: (init: unknown) => {
@@ -66,10 +64,16 @@ async function askFor(reason: string) {
       "../download-manager/required-assets": {},
       "../download-manager/required-assets-dialog": {},
       "../download-manager/use-hub-download-queue": {},
+      "../../images/lib/engine-choice": {},
+      "@/features/media-catalog": { useDownloadOffers: () => () => null },
+      "@/hooks/use-host-class": { useMediaHost: () => ({ mediaOffers: null }) },
+      "@/lib/diffusion-pipeline-load-target": {},
+      "@/lib/media-offers": { offersOf: () => null },
     },
   );
   const Render = () => {
     slot = 0;
+    callback = 0;
     return useRequiredAssetsDownload({ repoId: "org/model", runtime: "images" });
   };
   const first = Render();
@@ -92,6 +96,14 @@ test("a model Studio has no pipeline for says so, and Download takes its files",
     assert.deepEqual([seen.whole, seen.toasts], [1, []]);
     assert.deepEqual(seen.plan, { entries: [], total_bytes: 0, required_bytes: 0 });
   }
+});
+
+test("a file of a family that loads only as a full repository names that repository before Download", async () => {
+  const reason =
+    "Unsloth cannot run Ideogram 4.6 from a GGUF or a single file. Pick the full repository instead, for example ideogram-ai/Ideogram-4.6-dev.";
+  const seen = await askFor(reason);
+  assert.equal(seen.hostNote, reason);
+  assert.deepEqual([seen.whole, seen.toasts], [0, ["This file cannot run in Unsloth"]]);
 });
 
 test("any other refusal is still shown and downloads nothing", async () => {

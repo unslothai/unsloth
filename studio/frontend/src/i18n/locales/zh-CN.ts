@@ -228,6 +228,7 @@ export const zhCN = {
     noResult: "模型没有返回图片。请重试。",
     loadFailed: "无法加载 {model}。请先在图像页面打开一次，然后重试。",
     cannotEdit: "{model} 只能生成新图片。请选择其他模型来编辑这张图片。",
+    pickGone: "{model} 目前不可用。请为这次编辑选择其他模型。",
     notExtended: "无法扩展图片",
     notExtendedHint: "模型没有填充新的边缘。未做任何更改。",
     notExtendedPaid: "模型没有填充新的边缘。提供商仍会对此订单收费。图片会在几分钟后出现在图库中，并标记为“{mark}”。",
@@ -1142,6 +1143,10 @@ export const zhCN = {
     title: "模型速度变慢了",
     description:
       "另一个程序正在占用显卡内存。关闭该程序即可恢复全速。",
+    ownDescription:
+      "另一个 Unsloth 模型（例如语音模型）正在使用显卡内存。请卸载它或让它在 CPU 上运行，然后重新加载聊天模型。",
+    reloadDescription:
+      "显卡内存已重新空出，但模型的一部分仍在系统内存中。重新加载模型即可恢复全速。",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -1396,6 +1401,8 @@ export const zhCN = {
       translate: "翻译",
       characters: "角色",
       monitor: "监控",
+      usage: "用量",
+      usageDetails: "查看用量详情",
       assistants: "助手",
       imagesDescription: "生成图像",
       videoDescription: "生成视频",
@@ -3346,15 +3353,16 @@ export const zhCN = {
         descriptionCpu:
           "轻量安装 (GGUF)。未找到受支持的 GPU，因此完整安装会添加 CPU 训练。",
         action: "升级到完整安装",
+        enableFast: "启用快速生成",
         confirmTitle: "需要安装 PyTorch",
-        confirmDescription: "训练、导出、视频和快速图像生成需要 PyTorch，它需要 5 GB 磁盘空间。",
+        confirmDescription: "4 倍速的视频和图像生成、训练和导出需要 PyTorch，它需要 5 GB 磁盘空间。",
         confirmDescriptionCpu: "在这台电脑的 CPU 上训练需要 PyTorch，它需要 5 GB 磁盘空间。速度比显卡慢得多。",
         runCommand: "退出 Unsloth，然后在安装它的电脑上运行：",
         modelTitle: "此模型需要 PyTorch",
-        modelDescription: "PyTorch 占用 5 GB 磁盘空间。GGUF 版本无需 PyTorch 即可运行。",
-        modelDescriptionNoGguf: "PyTorch 占用 5 GB 磁盘空间。此模型没有 GGUF 版本。",
+        modelDescription: "4 倍速的视频和图像生成、训练和导出需要 PyTorch，它需要 5 GB 磁盘空间。GGUF 版本无需 PyTorch 即可运行。",
+        modelDescriptionNoGguf: "4 倍速的视频和图像生成、训练和导出需要 PyTorch，它需要 5 GB 磁盘空间。此模型没有 GGUF 版本。",
         useGguf: "使用 GGUF",
-        installPyTorch: "安装 PyTorch",
+        install: "安装",
         keywords:
           "full install upgrade 安装类型 完整安装 升级 仅聊天 chat only gguf add training 训练 微调 train fine-tune pytorch torch 导出 视频 图像生成 safetensors",
       },
@@ -3808,6 +3816,15 @@ export const zhCN = {
       monitorWindowOff: "关闭",
       monitorRefresh: "刷新频率",
       monitorRefreshDescription: "频率越低，通过远程连接时占用的 CPU 和网络越少。",
+      monitorHistoryShort: "记录历史",
+      monitorHistory: "在后台记录历史",
+      monitorHistoryDescription: "Unsloth 运行期间，即使没有打开监视器，也会每 {seconds} 秒读取一次数据，并保留 {days} 天。会占用少量 CPU，并可能使部分笔记本电脑的 GPU 无法休眠。",
+      monitorHistorySaved: "已保存的历史",
+      monitorHistorySavedDescription: "自 {date} 起，共 {size}",
+      monitorHistoryClear: "清除",
+      monitorHistoryClearTitle: "清除已保存的历史？",
+      monitorHistoryClearDescription: "所有已记录的数据都会被删除，且无法撤销。",
+      monitorHistoryError: "无法更新监视器历史",
       monitorWindowUnit: "分钟",
       showFloatingWindow: "显示悬浮窗口",
       showFloatingWindowDescription: "在 Unsloth 上方持续显示 CPU、内存和 GPU 使用情况。",
@@ -3870,6 +3887,8 @@ export const zhCN = {
         title: "GPU 设备",
         memory: "GPU 内存",
         sharedWithSystemRam: "与系统 RAM 共享",
+        noGgufKernels:
+          "GGUF 模型不使用此显卡：已安装的 llama.cpp 引擎没有适用于它的代码。",
         estimatedAvailable: "预计可用：{value}",
         alsoSystemRam: "还可借用最多 {value} 系统 RAM",
         llamaCppBuild: "Unsloth optimized llama.cpp {backend} 版本",
@@ -5784,6 +5803,7 @@ export const zhCN = {
       dropoutTooltip: "LoRA 层的 dropout 概率，用于减少过拟合。",
       visionLayers: "视觉层",
       languageLayers: "语言层",
+      audioLayers: "音频层",
       attentionModules: "注意力模块",
       mlpModules: "MLP 模块",
       targetModules: "目标模块",
@@ -5962,6 +5982,10 @@ export const zhCN = {
         preferencePromptLength: "最大提示长度必须小于上下文长度。",
         embeddingLearningRateRange:
           "请输入大于 0 且小于 1 的 Embedding 学习率。",
+        audioLoraTargetRequired:
+          "没有可训练的内容。请开启语言层或音频层，以及注意力模块或 MLP 模块。",
+        imageLoraTargetRequired:
+          "没有可训练的内容。请开启视觉层或语言层，以及注意力模块或 MLP 模块。",
         cptLoraTargetRequired:
           "请至少选择一个投影模块，例如 q_proj。embed_tokens 和 lm_head 需要与 LoRA 一起训练，不能单独训练。",
         decisionColumnsMissing:
@@ -7217,6 +7241,7 @@ export const zhCN = {
     selectItem: "选择 {name}",
     selection: {
       startChat: "开始聊天",
+      joinClips: "拼接片段",
       move: "移动",
       selectAll: "全选",
       countOfTotal: "已选择 {count} 个，共 {total} 个",
@@ -7228,6 +7253,7 @@ export const zhCN = {
       chatWithModel: "与此模型聊天",
       editImage: "编辑图片",
       makeVideo: "制作视频",
+      joinBefore: "与前一个片段拼接",
       addToFavorites: "加入收藏",
       regenerateTitle: "重新生成标题",
       removeFromFavorites: "取消收藏",
@@ -9458,6 +9484,10 @@ export const zhCN = {
       localCounting: "正在检查哪些文件属于此模型…",
       localFiles: "将删除的文件：{count} 个（{size}）",
       localKept: "不属于此模型，会留在文件夹中：{names}",
+      foreign: "此文件夹中还有不是由 Unsloth 创建的文件：{names}。它们也会被删除。",
+      foreignMore: "{names} 以及另外 {count} 项",
+      foreignFolder: "{name}（文件夹，{count} 个文件）",
+      foreignFolderOne: "{name}（文件夹，1 个文件）",
       namesPair: "{first} 和 {second}",
       namesMore: "{first}、{second} 等另外 {count} 个",
       blocked: "这些是 {models} 仍需要的共享资源，暂时无法删除。请先删除那些模型。",
@@ -9466,8 +9496,11 @@ export const zhCN = {
       deleteAll: "删除全部 {count} 个",
       folder: "文件夹：{path}",
       reclaimed: "将释放 {size} 磁盘空间。",
+      ownParts: "其中包括此模型在 {assets} 中的文件（{size}）。",
       retained: "{size} 的共享资源会保留在磁盘上：{models} 仍需要 {assets}。",
       freeable: "这还会留下 {size} 不再被其他内容需要的共享资源（{assets}）。可在“本机”标签页中使用“释放空间”将其删除。",
+      unread: "Unsloth 目前无法读取 {path}。其中的模型可能需要这些文件。",
+      ownFiles: "{names} 位于您自己的文件夹中。将该文件夹从模型文件夹中移除后，Unsloth 也不再计入它。",
     },
     transport: {
       title: "传输模式不同",
