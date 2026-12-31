@@ -187,7 +187,7 @@ def read_hub_checkpoint_header(
     timeout_seconds: float = TIMEOUT_SECONDS,
     insist: bool = False,
 ) -> tuple:
-    """(header or None, exists); exists is False only on a definite 404. ``insist`` asks a slow Hub too."""
+    """(header or None, exists); exists: False = a definite 404, None = no answer. ``insist`` asks a slow Hub too."""
     try:
         from huggingface_hub import get_hf_file_metadata, hf_hub_url
         from huggingface_hub.utils import build_hf_headers
@@ -219,12 +219,22 @@ def read_hub_checkpoint_header(
         headers = dict(build_hf_headers(token = token))
     except Exception:  # noqa: BLE001
         return None, True
-    out = read_checkpoint_header(filename, _hub_range_reader(url, headers, deadline), int(size))
+    read = _hub_range_reader(url, headers, deadline)
+    broken: list = []
+
+    def watched(start: int, end: int) -> bytes:
+        try:
+            return read(start, end)
+        except Exception:
+            broken.append(start)
+            raise
+
+    out = read_checkpoint_header(filename, watched, int(size))
     if out is not None:
         _header_cache_put(etag, filename, int(size), out)
         out["size"] = int(size)
         out["commit"] = getattr(meta, "commit_hash", None)
-    return out, True
+    return out, (None if out is None and broken else True)
 
 
 # "0" makes every fresh process read a hosted header over the network again.

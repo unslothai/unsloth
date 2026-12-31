@@ -2015,15 +2015,14 @@ def hosted_prequant_refusal(
                 header, exists = read_hub_checkpoint_header(
                     source.location, candidate, token = hf_token
                 )
-                unread = header is None and is_safetensors_checkpoint(candidate)
-                if _DOWNLOAD_FOLLOWS.get() and unread and exists is not False:
+                if _DOWNLOAD_FOLLOWS.get() and exists is None:
                     # Left unknown, the whole file is fetched first and refused after.
                     header, exists = read_hub_checkpoint_header(
                         source.location, candidate, token = hf_token, insist = True
                     )
                 if exists is False:
                     continue
-                answered = exists is not None and not (unread and header is None)
+                answered = exists is not None
                 name = candidate
                 break
         reason = None

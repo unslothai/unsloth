@@ -1093,13 +1093,20 @@ def test_a_header_that_broke_off_is_read_again_before_the_download(hub, monkeypa
 
     repo, name = "unsloth/Qwen-Image-2512-FP8", "Qwen-Image-2512-INT8.safetensors"
     _write_safetensors(_repo_file(hub, repo, name), _qwen_int8_meta(_STALE_INT8_EXCLUDES))
-    whole = probe.read_checkpoint_header
-    monkeypatch.setattr(probe, "read_checkpoint_header", lambda *args: None)
+    whole = probe._hub_range_reader
+
+    def breaks_off(*_args):
+        def read(start, end):
+            raise TimeoutError("header probe deadline")
+
+        return read
+
+    monkeypatch.setattr(probe, "_hub_range_reader", breaks_off)
     planned = pq.hosted_prequant_refusal(
         _source(repo, name), "int8", base = "Qwen/Qwen-Image-2512", min_features = 512
     )
     assert planned is None
-    monkeypatch.setattr(probe, "read_checkpoint_header", whole)
+    monkeypatch.setattr(probe, "_hub_range_reader", whole)
     assert _load(_source(repo, name)) is None
     assert hub.downloads == []
 
@@ -1117,3 +1124,21 @@ def test_a_hub_that_never_answers_still_lets_the_named_file_through(hub, monkeyp
     name = "Qwen-Image-2512-INT8.safetensors"
     _load(_source("unsloth/Qwen-Image-2512-FP8", name))
     assert len(asked) == 2 and hub.downloads == [name]
+
+
+def test_a_file_in_another_format_is_asked_about_once(hub, monkeypatch):
+    import huggingface_hub
+    from safetensors.torch import save_file
+
+    repo, name = "org/odd", "odd-INT8.safetensors"
+    save_file({"a.weight": torch.zeros(4, 4)}, str(_repo_file(hub, repo, name)))
+    answer, asked = huggingface_hub.get_hf_file_metadata, []
+    monkeypatch.setattr(
+        huggingface_hub,
+        "get_hf_file_metadata",
+        lambda url, **kwargs: asked.append(url) or answer(url, **kwargs),
+    )
+    with pq.download_follows():
+        for _ in range(3):
+            assert pq.hosted_prequant_refusal(_source(repo, name), "int8") is None
+    assert len(asked) == 1
