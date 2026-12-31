@@ -258,6 +258,8 @@ def test_each_clip_is_decoded_once(csm_trainer, monkeypatch):
         ((None, 0, "", float("nan"), " ", "3"), None, "000003"),
         # pandas saves a number column with gaps as floats.
         ((0.0, float("nan"), 2.0), None, "002"),
+        # The user left the existing source column unmapped.
+        (("ann", "8"), {"audio": "audio", "text": "text"}, "00"),
         # An eval file without the column the training file was mapped with.
         (("7", "8"), {"audio": "audio", "text": "text", "narrator": "speaker_id"}, "00"),
     ],

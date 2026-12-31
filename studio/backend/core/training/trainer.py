@@ -2942,10 +2942,13 @@ class UnslothTrainer:
         audio_col, text_col, speaker_key = require_audio_columns(
             dataset, custom_format_mapping, "CSM"
         )
-        if speaker_key is None:
-            logger.info("No speaker found, adding default 'source' of 0 for all examples\n")
-            dataset = dataset.add_column("source", ["0"] * len(dataset))
-            speaker_key = "source"
+        # Casting raw arrays encodes every clip of the table, so keep only the selected rows first.
+        if (
+            speaker_key is None
+            and getattr(dataset, "_indices", None) is not None
+            and not isinstance(dataset.features[audio_col], Audio)
+        ):
+            dataset = dataset.flatten_indices()
 
         logger.info(
             f"CSM preprocessing: audio_col='{audio_col}', text_col='{text_col}', speaker_key='{speaker_key}'\n"
@@ -2965,7 +2968,7 @@ class UnslothTrainer:
 
         def encode_row(example, text, audio_array):
             nonlocal not_numbered
-            speaker = example.get(speaker_key)
+            speaker = example.get(speaker_key) if speaker_key is not None else None
             # A number column with gaps is read as floats, and the chat template takes only digits.
             if isinstance(speaker, float) and speaker.is_integer():
                 speaker = int(speaker)
