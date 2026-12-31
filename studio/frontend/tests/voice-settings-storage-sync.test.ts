@@ -17,7 +17,7 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 const { store, fireWindowEvent } = installLocalStorageFake();
 const KEY = "unsloth_voice_settings";
 
-const { useVoiceSettingsStore } = loadWithStubs<
+const { useVoiceSettingsStore, resolveModelDictationLanguage } = loadWithStubs<
   typeof import("../src/features/settings/stores/voice-settings-store.ts")
 >(
   new URL("../src/features/settings/stores/voice-settings-store.ts", import.meta.url),
@@ -75,4 +75,17 @@ test("picking a built-in speaker remembers its model for a reload after an idle 
   useVoiceSettingsStore.getState().setTtsStudioBuiltinVoice("org/Qwen3-TTS-GGUF:Q8_0", "ryan");
   assert.equal(saved().ttsStudioLastModel, "org/Qwen3-TTS-GGUF:Q8_0");
   assert.deepEqual(saved().ttsStudioBuiltinVoices, { "org/qwen3-tts-gguf": "ryan" });
+});
+
+test("TinyASR Auto language resolves from the pinned quant in the store", () => {
+  useVoiceSettingsStore.getState().setSttGgufVariant("tinyasr-hi-mr-ur-q4_0");
+  assert.equal(
+    resolveModelDictationLanguage("amx-community/TinyASR-GGUF", "auto"),
+    "hi-IN",
+  );
+  assert.equal(
+    resolveModelDictationLanguage("amx-community/TinyASR-GGUF", "en-US"),
+    "hi-IN",
+  );
+  useVoiceSettingsStore.getState().setSttGgufVariant("");
 });
