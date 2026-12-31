@@ -1385,6 +1385,8 @@ class ExportBackend:
     # {"layout", "adapter_only"} for a decision checkpoint (GGUF only), else None.
     decision: Optional[dict] = None
 
+    is_embedding = False
+
     def __init__(self):
         self.inference_backend = get_inference_backend()
         self.current_checkpoint = None
@@ -1392,7 +1394,6 @@ class ExportBackend:
         self._checkpoint_local_files_only = False
         self.current_model = None
         self.current_tokenizer = None
-        self.is_embedding = False
         self.is_vision = False
         self.is_peft = False
         self._audio_type = None
