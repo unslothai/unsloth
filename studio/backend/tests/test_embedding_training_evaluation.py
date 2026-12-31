@@ -619,6 +619,11 @@ def test_a_score_that_is_no_number_stops_the_run_with_the_reason(run_embedding, 
         run_embedding(local_datasets = [_save(tmp_path, "train", score = scores)])
 
 
+def test_a_text_label_is_told_the_two_numbers_to_use(run_embedding, tmp_path):
+    with pytest.raises(AssertionError, match = "Use 1 for a match and 0 for a different pair"):
+        run_embedding(local_datasets = [_save(tmp_path, "train", label = ["same", "different"])])
+
+
 @pytest.mark.parametrize("scored", [True, False])
 def test_the_run_says_that_it_trained_on_scores(run_embedding, tmp_path, scored):
     columns = {"score": [0.1, 0.9, 0.5]} if scored else {"b": ["p", "q", "r"]}

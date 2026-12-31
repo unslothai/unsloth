@@ -19847,6 +19847,12 @@ _KV_LEND_FREE_MIB_16 = (15 * 1024, 17 * 1024)
 _KV_LEND_FREE_MIB_24 = (22 * 1024, 24 * 1024)
 _QWEN4_4090_FREE_MIB = (20992, _KV_LEND_FREE_MIB_24[1])
 _FREE_MIB_16_DESKTOP = (14848, _KV_LEND_FREE_MIB_16[0])
+# RTX 40, whose launch is the same down to here: a smaller expert cache, the same --fit-target. Timed at 11,916 MiB free
+# with the 12 GB launch and at 14,900.
+_FREE_MIB_16_DESKTOP_RTX40 = (13 * 1024, _KV_LEND_FREE_MIB_16[0])
+# The whole model on a 32 GB card. The plan keeps 3% of the card free however much a desktop holds, so the room is the
+# same at any free memory. A 24 GB card, which keeps 250 MiB less, never has this much.
+_WHOLE_ON_32GB_FREE_MIB = (24 * 1024, 33 * 1024)
 _FREE_MIB_T4 = (14 * 1024, _KV_LEND_FREE_MIB_16[0])
 # A desktop on a 16 GB card: the free card's launch keeps its settings.
 _FREE_MIB_16_HELD = (14 * 1024, _KV_LEND_FREE_MIB_16[0])
@@ -21555,7 +21561,7 @@ _PROMPT_FREE_FLOORS = (
     _PromptFreeFloor(
         _QWEN4_ARCHS,
         _QWEN4_LONG_CTX_QUANTS[1],
-        _FREE_MIB_16_DESKTOP,
+        _FREE_MIB_16_DESKTOP_RTX40,
         296,
         384,
         launch = (65536, 1024, "f16", "draft-dflash"),
@@ -22347,7 +22353,8 @@ _QWEN4_STEP_RTX50_KERNELS = (
     *_QWEN4_BLOCK_SELECTION,
 )
 _QWEN4_PROJECTIONS_CTX = 300_000
-_QWEN4_STEP_RTX50_FREE_MIB = (28 * 1024, 33 * 1024)
+_QWEN4_STEP_RTX50_FREE_MIB = _WHOLE_ON_32GB_FREE_MIB
+_QWEN4_WIN_F16_KERNELS_FREE_MIB = (28 * 1024, 33 * 1024)
 
 
 def _qwen4_step_kernels_whole(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -23397,7 +23404,7 @@ _PIN_OPT_INS = (
         requires = ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT"),
         when = _qwen4_q4_k_xl_prompts,
         host = _x86_64_linux,
-        free_mib = (_FREE_MIB_16_DESKTOP[0], _KV_LEND_FREE_MIB_16[1]),
+        free_mib = (_FREE_MIB_16_DESKTOP_RTX40[0], _KV_LEND_FREE_MIB_16[1]),
         cuda_sms = frozenset({89}),
     ),
     # A 16 GB card held to 11,916 MiB free, 32K prompts 1.18x (2026-12-25).
@@ -23611,7 +23618,7 @@ _PIN_OPT_INS = (
         when = _qwen4_q4_k_xl_prompts,
         value = "3",
         host = _x86_64_linux,
-        free_mib = (_FREE_MIB_16_DESKTOP[0], _KV_LEND_FREE_MIB_16[1]),
+        free_mib = (_FREE_MIB_16_DESKTOP_RTX40[0], _KV_LEND_FREE_MIB_16[1]),
         cuda_sms = frozenset({89}),
     ),
     *(
@@ -23752,7 +23759,7 @@ _PIN_OPT_INS = (
         when = _qwen4_q4_mtp_on_gpu,
         host = _x86_64_linux,
         gpu_only = True,
-        free_mib = (28 * 1024, 33 * 1024),
+        free_mib = _WHOLE_ON_32GB_FREE_MIB,
         hip_archs = frozenset({"gfx1201"}),
     ),
     _PinOptIn(
@@ -23765,7 +23772,7 @@ _PIN_OPT_INS = (
         when = _qwen4_q4_mtp_on_gpu,
         host = _x86_64_linux,
         gpu_only = True,
-        free_mib = (28 * 1024, 33 * 1024),
+        free_mib = _WHOLE_ON_32GB_FREE_MIB,
         hip_archs = frozenset({"gfx1201"}),
     ),
     _PinOptIn(
@@ -23778,7 +23785,7 @@ _PIN_OPT_INS = (
         when = _qwen4_q4_mtp_on_gpu,
         host = _x86_64_linux,
         gpu_only = True,
-        free_mib = (28 * 1024, 33 * 1024),
+        free_mib = _WHOLE_ON_32GB_FREE_MIB,
         hip_archs = frozenset({"gfx1201"}),
     ),
     *(
@@ -30121,7 +30128,7 @@ class LlamaCppBackend:
         gpu: tuple[int, int],
         cache_type_kv: Optional[str],
     ) -> bool:
-        low, high = _QWEN4_STEP_RTX50_FREE_MIB
+        low, high = _QWEN4_WIN_F16_KERNELS_FREE_MIB
         model = _model_file_name(model_path)
         return (
             _x86_64_windows()
@@ -51270,6 +51277,7 @@ class LlamaCppBackend:
         no_gpu: Optional[bool] = None,
         user_args: Optional[Sequence[str]] = None,
         rows: Sequence[_PinOptIn] = _PIN_OPT_INS,
+        room_used: bool = False,
     ) -> Optional[dict]:
         """``no_gpu`` None: the last load's GPU count, else whether the binary ships no GPU backend."""
         _arch = getattr(self, "_architecture", None)
@@ -51423,6 +51431,25 @@ class LlamaCppBackend:
             whole = {*_QWEN4_STEP_RTX50_KERNELS, _RS_PENDING_FIRST_ENV, _CUDA_GET_ROWS_JOIN_ENV}
             rows = tuple(
                 r for r in rows if r.env not in whole or r.free_mib != _QWEN4_STEP_RTX50_FREE_MIB
+            )
+        free = self._card_class_free_mib() or (0,)
+        if _is_wsl() and free[0] <= _FREE_MIB_16_DESKTOP[0]:
+            rows = tuple(r for r in rows if r.free_mib != _FREE_MIB_16_DESKTOP_RTX40)
+        if free[0] <= 28 * 1024:
+            # The 3% are free only where Studio placed the whole model itself, and for the kernels, which take up to
+            # 234 MiB, where no typed context or higher memory limit uses them (room_used). On Windows and WSL2 the
+            # driver leaves less beside other programs.
+            whole = (
+                sys.platform != "win32"
+                and not _is_wsl()
+                and _last_flag_value(cmd, _GPU_LAYER_FLAGS) == "-1"
+            )
+            rows = tuple(
+                r
+                for r in rows
+                if r.free_mib != _WHOLE_ON_32GB_FREE_MIB
+                or whole
+                and not (room_used and r.env != "LLAMA_ROWS_AHEAD")
             )
         # Typed-target clause is CUDA-only: on ROCm the drafter would stay without its room.
         if margin is not None or (
@@ -51988,6 +52015,7 @@ class LlamaCppBackend:
         child_gpu_physical_ids: Optional[tuple[int, ...]],
         user_args: Optional[Sequence[str]] = None,
         detected_gpus: Optional[Sequence] = None,
+        room_used: bool = False,
     ) -> bool:
         """Returns False without spawning once teardown has started."""
         # Drop an orphan Popen a concurrent load may have stored past Phase 1.
@@ -52033,7 +52061,9 @@ class LlamaCppBackend:
                 backend = _nc_backend,
                 n_gpus = _nemochonk_prefetch_n_gpus(child_gpu_physical_ids, detected_gpus),
             )
-        _pin_env = self._pin_opt_in_spawn_env(cmd, env, child_gpu_physical_ids, user_args = user_args)
+        _pin_env = self._pin_opt_in_spawn_env(
+            cmd, env, child_gpu_physical_ids, user_args = user_args, room_used = room_used
+        )
         if _pin_env is not None:
             env = _pin_env
         cmd = _dflash_copy_drafts_argv(cmd, env)
@@ -71874,6 +71904,7 @@ class LlamaCppBackend:
                             cpu_only = _spawn_cpu_only,
                             no_gpu = not _detected_gpus or _child_has_no_gpu,
                             user_args = extra_args,
+                            room_used = requested_ctx > 0 or _vram_frac > _CTX_FIT_VRAM_FRACTION,
                         )
                         if _pin_oi_env is not None:
                             _attempt_env = _pin_oi_env
@@ -74164,6 +74195,7 @@ class LlamaCppBackend:
                                 child_gpu_physical_ids = _child_gpu_physical_ids,
                                 user_args = extra_args,
                                 detected_gpus = _detected_gpus,
+                                room_used = requested_ctx > 0 or _vram_frac > _CTX_FIT_VRAM_FRACTION,
                             ):
                                 _cleanup_cancelled_load("App shut down during the text-only retry")
                                 return False
