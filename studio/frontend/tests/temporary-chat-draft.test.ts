@@ -39,7 +39,7 @@ Object.assign(globalThis, {
         return row && { ...row, files };
       },
       put: async (row: Row) => {
-        // Dexie reports a full disk as an aborted transaction around the browser's error.
+        // Dexie wraps a full-disk error in an aborted transaction.
         if (refuseWrite?.(row)) {
           throw Object.assign(new Error("Transaction aborted"), {
             name: "AbortError",

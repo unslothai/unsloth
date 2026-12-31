@@ -122,7 +122,6 @@ async function persistFiles(key: string, files: readonly File[], expected?: { re
   // A queued message needs all its files and the trailing attachment metadata to reload.
   const queued = key.startsWith(QUEUED_FILES_PREFIX);
   let fitting = queued ? files : files.filter((file) => {
-    // The composer accepts one video up to its own limit, independently of other files.
     if (!video && file.size <= MAX_VIDEO_SIZE && isVideoFile(file)) {
       video = file;
       return true;
