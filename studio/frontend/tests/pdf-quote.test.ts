@@ -30,15 +30,24 @@ test("prices, decimals and signed values that only look alike come second", () =
     ["Growth rate −30%", "Growth rate 30%"],
     ["190 dollars per month", "90 dollars per month"],
     ["Annual price $19.95", "Annual price $19"],
+    ["Annual price $19．95", "Annual price $19"],
   ] as const) {
     const text = other + "\n" + wanted;
     const at = locateQuote(text, wanted);
     assert.equal(at?.[0], text.indexOf("\n") + 1);
     assert.equal(locateQuote(other, wanted)?.[0], other.indexOf(wanted[0]!));
   }
+  const signed = "30 percent growth\n−30 percent growth";
+  assert.equal(locateQuote(signed, "−30 percent growth")?.[0], signed.lastIndexOf("30"));
 });
 
-// PDF.js draws one text node per line with a <br> between lines, so no line break is in the text.
+test("a list marker is not part of a quote starting with a word", () => {
+  const quote = "Annual price $19";
+  const text = `${quote}0\n1.${quote}`;
+  assert.equal(locateQuote(text, quote)?.[0], text.lastIndexOf(quote));
+  assert.equal(locateQuote("1.Terms and conditions\nTerms and conditions", "Terms and conditions")?.[0], 2);
+});
+
 function markedLines(lines: string[], quote: string): number[] {
   class FakeText {
     data: string;
@@ -86,4 +95,5 @@ test("a number at the end of a line does not run into the next line's number", (
   const plans = ["Annual subscription $190.", "Renewal discount 1.25%.", "Annual subscription $19.", "Renewal discount 12.5%."];
   assert.deepEqual(markedLines(plans, "Annual subscription $19."), [2]);
   assert.deepEqual(markedLines(plans, "Renewal discount 12.5%."), [3]);
+  assert.deepEqual(markedLines(["Annual price $190", "Annual price $19", "2. Notes"], "Annual price $19"), [1]);
 });

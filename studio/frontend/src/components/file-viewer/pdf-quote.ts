@@ -23,12 +23,6 @@ function letters(text: string): { plain: string; at: number[] } {
 const numbers = (value: string) =>
   value.normalize("NFKC").replaceAll("−", "-").match(/-?\p{N}+(?:[.,]\p{N}+)*/gu)?.join(" ") ?? "";
 
-function sameNumbers(text: string, from: number, to: number, quote: string): boolean {
-  while (from > 0 && /[\p{N}.,−-]/u.test(text[from - 1]!)) from--;
-  while (to < text.length && /[\p{N}.,]/u.test(text[to]!)) to++;
-  return numbers(text.slice(from, to)) === numbers(quote);
-}
-
 export function locateQuote(
   text: string,
   quote: string,
@@ -37,11 +31,22 @@ export function locateQuote(
   const wanted = letters(quote).plain;
   if (wanted.length < MIN_LETTERS) return null;
   let start = page.plain.indexOf(wanted);
-  // 19 is also in 190, and 12.5 has the digits of 1.25, so prefer a place with the same numbers.
-  for (let at = start; at >= 0; at = page.plain.indexOf(wanted, at + 1)) {
-    if (!sameNumbers(text, page.at[at]!, page.at[at + wanted.length - 1]! + 1, quote)) continue;
-    start = at;
-    break;
+  const expected = numbers(quote);
+  if (start >= 0 && expected) {
+    const startsNumber = /^\p{N}/u.test(wanted);
+    const endsNumber = /\p{N}$/u.test(wanted);
+    for (let at = start; at >= 0; at = page.plain.indexOf(wanted, at + 1)) {
+      let from = page.at[at]!;
+      const last = page.at[at + wanted.length - 1]!;
+      const to = last + (text.codePointAt(last)! > 0xffff ? 2 : 1);
+      if (startsNumber) {
+        const before = text.slice(Math.max(0, from - 3), from).normalize("NFKC");
+        if (/\p{N}[.,]?$/u.test(before)) continue;
+        if (/[-−]$/u.test(before)) from--;
+      }
+      if (endsNumber && /^[.,]?\p{N}/u.test(text.slice(to, to + 3).normalize("NFKC"))) continue;
+      if (numbers(text.slice(from, to)) === expected) return [page.at[at]!, to];
+    }
   }
   let length = wanted.length;
   if (start < 0 && wanted.length > PROBE_LETTERS) {
