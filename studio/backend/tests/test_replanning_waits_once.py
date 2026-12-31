@@ -212,8 +212,9 @@ def _host(monkeypatch, name):
         ([[]], False),
     ],
 )
-def test_only_two_readings_that_agree_count_as_settled(monkeypatch, readings, settled):
+def test_only_two_readings_that_agree_count_as_settled(monkeypatch, clock, readings, settled):
     _host(monkeypatch, "nvidia-linux")
+    monkeypatch.setattr(L.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
     left = list(readings)
     monkeypatch.setattr(
         L.LlamaCppBackend,
