@@ -132,8 +132,8 @@
       "width": 832,
       "height": 480,
       "files": [
-        { "repoId": "nvidia/Cosmos3-Edge-FP8", "downloadBytes": 6344346647 },
-        { "repoId": "nvidia/Cosmos3-Edge", "downloadBytes": 9162096451 }
+        { "repoId": "nvidia/Cosmos3-Edge-FP8", "downloadBytes": 5365606767 },
+        { "repoId": "nvidia/Cosmos3-Edge", "downloadBytes": 8183356571 }
       ]
     },
     {
@@ -171,8 +171,8 @@
       "width": 1280,
       "height": 720,
       "files": [
-        { "repoId": "nvidia/Cosmos3-Nano-FP8", "downloadBytes": 21100000000 },
-        { "repoId": "nvidia/Cosmos3-Nano", "downloadBytes": 35000000000 }
+        { "repoId": "nvidia/Cosmos3-Nano-FP8", "downloadBytes": 17893852960 },
+        { "repoId": "nvidia/Cosmos3-Nano", "downloadBytes": 31784539320 }
       ]
     }
   ]
