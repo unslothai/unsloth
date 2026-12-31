@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+import struct
 import sys
 import threading
 from pathlib import Path
@@ -272,9 +274,81 @@ def test_a_model_asked_for_by_name_carries_its_folder(folders, monkeypatch):
     assert media_model_index._other_hub_cache(_row(folders.usb, active_cache = True)) is None
     by_name = media_model_index.MediaModelPick(BASE, BASE, hub_cache = folders.usb / "hub")
     by_path = media_model_index.MediaModelPick(BASE, row.path, hub_cache = folders.usb / "hub")
+    Path(row.path).mkdir(parents = True)
+    (Path(row.path) / "model_index.json").write_text("{}")
     assert (by_name.reads_from, by_path.reads_from) == (folders.usb / "hub", None)
     monkeypatch.setattr(account_access, "managed_account", lambda: True)
     assert media_model_index._other_hub_cache(row) is None
+
+
+@pytest.mark.parametrize("companions", ["usb", "models"])
+@pytest.mark.parametrize("name", ["z-image-turbo-Q4_K_M.gguf", "z_image_turbo.safetensors"])
+def test_an_api_switch_finds_the_encoder_and_vae_of_a_model_in_the_folder(
+    folders, monkeypatch, name, companions
+):
+    """Windows without symlinks: the checkpoint is a regular file and opens by its path."""
+    from huggingface_hub import constants
+    from core.inference import media_auto_switch, media_locality, sd_cpp_backend
+    from core.inference.gpu_arbiter import DIFFUSION
+    from hub.services.models import local_inventory
+
+    def text(value: bytes) -> bytes:
+        return struct.pack("<Q", len(value)) + value
+
+    def put(home: Path, repo: str, file: str, data: bytes) -> None:
+        repo_dir = home / "hub" / f"models--{repo.replace('/', '--')}"
+        path = repo_dir / "snapshots" / ("a" * 40) / file
+        path.parent.mkdir(parents = True, exist_ok = True)
+        path.write_bytes(data)
+        (repo_dir / "refs").mkdir(exist_ok = True)
+        (repo_dir / "refs" / "main").write_text("a" * 40)
+
+    active = folders.models / "hub"
+    active.mkdir(parents = True, exist_ok = True)
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(active))
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    engine = sd_cpp_backend.SdCppDiffusionBackend()
+    monkeypatch.setattr(engine, "_preflight_companion_repos", lambda *a: None)
+    monkeypatch.setattr(engine, "_plan_file_sizes", lambda *a: {})
+    monkeypatch.setattr(media_locality, "planners_for", lambda *a, **kw: [engine])
+    monkeypatch.setattr(media_locality, "plan_gpu_ordinal", lambda *a: None)
+
+    keys = ("layers.0.attention.to_q.weight", "cap_embedder.0.weight", "x_embedder.weight")
+    entry = {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]}
+    header = {k: {**entry, "data_offsets": [4 * i, 4 * i + 4]} for i, k in enumerate(keys)}
+    arch = text(b"general.architecture") + struct.pack("<I", 8)
+    gguf = struct.pack("<4sIQQ", b"GGUF", 3, 0, 1) + arch
+    dit = text(json.dumps(header).encode()) + bytes(12)
+    model = (
+        "unsloth/Z-Image-Turbo-GGUF" if name.endswith(".gguf") else "someone/Z-Image-Turbo-tuned"
+    )
+    put(folders.usb, model, name, gguf + text(b"lumina2") if name.endswith(".gguf") else dit)
+    rows = local_inventory._scan_hf_cache(
+        folders.usb / "hub", active_cache = False, active_hub_cache = active
+    )
+    monkeypatch.setattr("routes.models.collect_local_models", lambda *a, **kw: rows)
+    media_model_index.invalidate_index()
+    try:
+        pick = media_auto_switch._resolve_pick(DIFFUSION, model, media_model_index.IMAGE_TASK)
+        assert Path(pick.model_path).is_absolute()
+
+        def missing() -> int:
+            return media_locality.cached_build(DIFFUSION, pick)[0]
+
+        assert missing() != 0
+        asked = media_locality.normalized_pick(pick)
+        with settings.media_hub_cache(pick.hub_cache):
+            plan = engine.download_plan(
+                asked.model_path, gguf_filename = asked.gguf_filename, model_kind = asked.model_kind
+            )
+        parts = [(entry["repo_id"], file) for entry in plan["entries"] for file in entry["files"]]
+        assert len(parts) == 2
+        for repo, file in parts:
+            data = gguf + text(b"qwen3") if file.endswith(".gguf") else b"vae"
+            put(getattr(folders, companions), repo, file, data)
+        assert missing() == 0
+    finally:
+        media_model_index.invalidate_index()
 
 
 def test_the_shared_file_fetch_reads_the_folder_then_the_models_folder(folders, monkeypatch):
