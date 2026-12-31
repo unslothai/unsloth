@@ -294,6 +294,7 @@ export async function audioPage({ here = [], opened = null, ahead = false, addre
   const audio = (path: string) => load(join(AUDIO, path));
   const simple = audio("stores/simple-mode.ts").useSimpleMode;
   const clones = audio("stores/audio-clone-store.ts").useAudioCloneStore;
+  const edits = audio("stores/audio-edit-store.ts").useAudioEditStore;
   const songs = audio("stores/audio-music-store.ts").useAudioMusicStore;
   const heard = audio("stores/audio-transcribe-store.ts").useAudioTranscribeStore;
 
@@ -312,7 +313,7 @@ export async function audioPage({ here = [], opened = null, ahead = false, addre
   const selector = () => (one("ModelSelector") ?? box().frame.picker.props.children).props;
   const act = async (run: () => unknown) => { run(); await settle(); };
   return {
-    world, simple, clones, songs, heard, settle, audio, story: audio("story/story-run.ts"), find: view.find,
+    world, simple, clones, edits, songs, heard, settle, audio, story: audio("story/story-run.ts"), find: view.find,
     picker: () => selector().value as string,
     getting: () => { const now = (box().frame ?? box()).getting; return now && { id: now.id, line: now.line, opening: now.opening, stop: now.onStop }; },
     asked: () => { const now = box().frame ?? box(); return now.getting ? null : now.asked; },

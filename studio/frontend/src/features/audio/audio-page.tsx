@@ -190,7 +190,7 @@ import {
   useAudioCloneStore,
 } from "./stores/audio-clone-store";
 import { useAudioConvertStore } from "./stores/audio-convert-store";
-import { useAudioEditStore } from "./stores/audio-edit-store";
+import { replaceEditDraft, useAudioEditStore } from "./stores/audio-edit-store";
 import { clipTitle, isLyrics, songRecipe } from "./records/record-name";
 import { type VoiceCard, readyMade } from "./records/voice-cards";
 import { leadOf, withGender, withLead } from "./records/voice-gender";
@@ -405,6 +405,8 @@ const focusText = (tool: AudioWorkflowId) =>
     field.setSelectionRange(field.value.length, field.value.length);
   }, 120);
 
+type ModelAsk = "choose" | "run" | { script: string; accepted: boolean };
+
 export function AudioPage({
   active = true,
   onInitialReady,
@@ -433,6 +435,8 @@ export function AudioPage({
         ? keptJob
         : null;
   const toolKey: SimpleTool = job ?? pageWorkflow;
+  const [asks, setAsks] = useState<Partial<Record<SimpleTool, ModelAsk>>>({});
+  const speechAsk = toolKey === "speak" && typeof asks.speak === "object" ? asks.speak : null;
   const jobRef = useRef(job);
   jobRef.current = job;
   const toolRef = useRef(toolKey);
@@ -826,6 +830,7 @@ export function AudioPage({
     advancedOptionSpecs,
     toolOptions,
   } = useSpeechGeneration({
+    submittedScript: speechAsk?.script,
     workflow: ttsWorkflow === "music" ? "music" : "speak",
     status,
     runGeneration,
@@ -996,6 +1001,21 @@ export function AudioPage({
     },
     [transitionWorkflow],
   );
+  const undoEdit = useAudioEditStore((state) => state.undo);
+  useEffect(() => {
+    if (!undoEdit) return;
+    const forget = () => {
+      if (useAudioEditStore.getState().undo === undoEdit)
+        useAudioEditStore.setState({ undo: null });
+    };
+    const id = toast("Your word edits were replaced", {
+      duration: 10000,
+      action: { label: "Undo", onClick: undoEdit },
+      onDismiss: forget,
+      onAutoClose: forget,
+    });
+    return () => { toast.dismiss(id); };
+  }, [undoEdit]);
   const sendHandlersFor = useCallback(
     (clip: AudioGalleryClip): ClipSendHandlers => {
       const reference = () =>
@@ -1005,7 +1025,8 @@ export function AudioPage({
           if (transitionWorkflow("clone")) useAudioCloneStore.getState().adoptReference(reference());
         },
         edit: () => {
-          if (transitionWorkflow("edit")) adoptEditSource(reference());
+          if (transitionWorkflow("edit"))
+            replaceEditDraft(() => adoptEditSource(reference()));
         },
         convert: () => handleSendToConvert(clip),
         separate: () => {
@@ -1062,10 +1083,10 @@ export function AudioPage({
         },
         edit: () => {
           if (!(selection && transitionWorkflow("edit"))) return;
-          adoptEditSource(selection);
-          useAudioEditStore
-            .getState()
-            .setTranscript(text.trim(), selection.id);
+          replaceEditDraft(() => {
+            adoptEditSource(selection);
+            useAudioEditStore.getState().setTranscript(text.trim(), selection.id);
+          });
         },
         clone: () => {
           if (!(selection && transitionWorkflow("clone"))) return;
@@ -1095,7 +1116,8 @@ export function AudioPage({
       if (!transitionWorkflow(target)) return;
       setAsk(target, null);
       if (target === "convert") reuseConvertInputs(clip);
-      else if (target === "edit") useAudioEditStore.setState(editRecipe(clip));
+      else if (target === "edit")
+        replaceEditDraft(() => useAudioEditStore.setState(editRecipe(clip)));
       else if (target === "music") {
         const store = useAudioMusicStore.getState();
         const { lyrics, about, durationS } = songRecipe(clip);
@@ -1449,20 +1471,20 @@ export function AudioPage({
   }, [transcribeRepo, firstHere, setLastSttRepo]);
   const setVoicesOpen = showVoices;
   const [voiceLine, setVoiceLine] = useState("");
-  const [asks, setAsks] = useState<Partial<Record<SimpleTool, "choose" | "run">>>({});
   const setAsk = useCallback(
-    (tool: SimpleTool, how: "choose" | "run" | null) =>
+    (tool: SimpleTool, how: ModelAsk | null) => {
       setAsks((now) => {
         if ((now[tool] ?? null) === how) return now;
         const next = { ...now };
         if (how) next[tool] = how;
         else delete next[tool];
         return next;
-      }),
+      });
+    },
     [],
   );
   const choosingModel = asks[toolKey] !== undefined;
-  const waiting = asks[toolKey] === "run";
+  const waiting = choosingModel && asks[toolKey] !== "choose";
   transcriptWaits.current = asks.transcribe === "run";
   const setPick = useSimpleMode((state) => state.setPick);
   const [getting, beginGetting, dropGetting] = useGettingReady({
@@ -1497,6 +1519,12 @@ export function AudioPage({
   const anyFailure = useSimpleMode((state) => state.failed);
   const openFailure =
     anyFailure && (anyFailure.tool ?? toolKey) === toolKey ? anyFailure : null;
+  useEffect(() => {
+    // Drop the failed script once. The failure can stay visible while the retry opens.
+    if (anyFailure && (anyFailure.tool ?? toolRef.current) === "speak") {
+      setAsks((now) => typeof now.speak === "object" ? { ...now, speak: "run" } : now);
+    }
+  }, [anyFailure]);
   const idle = getting === null;
   useEffect(() => {
     if (idle) setGettingFor(null);
@@ -1524,12 +1552,21 @@ export function AudioPage({
   const askForModel = () => {
     setTried(false);
     setOpenedOnce(false);
-    setAsk(toolKey, inputsThere ? "run" : "choose");
+    if (!inputsThere) return setAsk(toolKey, "choose");
+    if (toolKey !== "speak") return setAsk(toolKey, "run");
+    const accepted = gettingHere !== null || nextModel !== null || later !== null;
+    setAsk("speak", { script: prompt, accepted });
   };
-  const pickStarter = (id: string) => {
+  const takeScript = (script = prompt) => {
+    if (waiting && toolKey === "speak" && !speechAsk?.accepted)
+      setAsk("speak", { script, accepted: true });
+  };
+  const pickStarter = (id: string, script = prompt) => {
+    takeScript(script);
     if (busy === "loading") {
       setTried(false);
-      return setAsk(toolKey, asks[toolKey] ?? "choose");
+      if (!choosingModel) setAsk(toolKey, "choose");
+      return;
     }
     if (inputsThere && (ttsWorkflow === "separate" || ttsWorkflow === "convert")) setAsk(toolKey, "run");
     setGettingFor(toolKey);
@@ -1669,8 +1706,8 @@ export function AudioPage({
   useEffect(() => {
     if (!opensItself || tried) return;
     setTried(true);
-    pickStarter(easy.id);
-  }, [opensItself, tried, easy.id]);
+    pickStarter(easy.id, speechAsk?.script);
+  }, [opensItself, tried, easy.id, speechAsk?.script]);
   const generateBlocker: GenerateBlocker | null =
     busy === "loading"
       ? { reason: "Waiting for the model to finish loading." }
@@ -2022,7 +2059,8 @@ export function AudioPage({
     if (!inputsThere) return setAsk(toolKey, null);
     if (openFailure) return;
     if (voiceToUse && toolKey === "speak") return;
-    if (!canGenerate) {
+    const joinsQueue = toolKey === "speak" && busy === "generating" && modelFits && generateBlocker === null;
+    if (!canGenerate && !joinsQueue) {
       if (modelFits && busy === null && generateBlocker) setAsk(toolKey, null);
       return;
     }
@@ -2220,6 +2258,7 @@ export function AudioPage({
   };
   const pickSimple = (id: string, meta: Parameters<typeof selectModel>[1]) => {
     setFailedTool("");
+    takeScript();
     const opening = busy === "loading" && stopOpening();
     if (meta.source === "external") {
       setLater(null);
@@ -2398,6 +2437,7 @@ export function AudioPage({
     if (voice.saved) return pickSavedVoice(voice.saved);
     if (!transitionWorkflow("speak")) return;
     setSpeakConnectionId(null);
+    takeScript();
     takeOpenModel.current();
     setVoiceToUse({ source: "builtin", voiceId: null, builtin: voice.option });
     focusText("speak");
@@ -2660,6 +2700,7 @@ export function AudioPage({
     waits: waiting,
     onGet: () => {
       if (!failure) return pickStarter(easy.id);
+      takeScript();
       setGettingFor(toolKey);
       beginGetting(failure.id, Promise.resolve(failure.retry()));
     },
@@ -2872,6 +2913,7 @@ export function AudioPage({
                     onPick={(voice) => {
                       if (voice?.saved)
                         return setVoiceToUse({ source: "saved", voiceId: voice.saved.id, builtin: null });
+                      takeScript();
                       setVoiceToUse(null);
                       if (simpleModel)
                         useAudioCloneStore
