@@ -12936,6 +12936,12 @@ _SPEC_LONG_ROWS = 128
 _SPEC_LONG_ROWS_SMALL = 64
 _SPEC_LONG_ROWS_SMALL_MAX_MIB = 10752
 _SPEC_LONG_ROWS_NGRAM_MATCH = 64
+# n-gram drafts before Gemma-4-26B's MTP drafter (match, min, max): 48 to 64 tokens slow rewrites down.
+_GEMMA_MTP_NGRAM_LENGTHS = (16, 12, 24)
+# Measured on an RTX 3090 and an RTX 4090, one of them alone.
+_GEMMA_MTP_NGRAM_SMS = frozenset({86, 89})
+_GEMMA_MTP_NGRAM_CARD_MIB = (22 * 1024, 25 * 1024)
+_GEMMA_MTP_NGRAM_ENV = "UNSLOTH_GEMMA_MTP_NGRAM"
 # Up to 8 GB keep the n-gram drafter: an 8 GB RTX 3070 keeps about 240 MiB free, and the head needs 256.
 _SHARED_MTP_HEAD_MIN_MIB = 8704
 _SHARED_MTP_HEAD_SMALL_WIDTH = 2560
@@ -68331,6 +68337,32 @@ class LlamaCppBackend:
                 _joined_head = bool(
                     launch_mtp_draft_path and launch_mtp_draft_path == _joining_mtp_head
                 )
+                _gemma_mtp_ngram = bool(
+                    _spec_canon == "auto"
+                    and spec_draft_n_max is None
+                    # A typed draft-mtp is compared with this launch, and must still find its own.
+                    and not _extra_args_set_spec_type(
+                        [*(extra_args or ()), *(_as_auto_try.extra_args if _as_auto_try else ())]
+                    )
+                    and launch_mtp_draft_path
+                    and self._architecture in _GEMMA4_ARCHS
+                    and self.n_moe_layers > 0
+                    and sys.platform == "linux"
+                    and not _is_wsl()
+                    and not use_fit
+                    and not _spec_target_spilled
+                    # The drafts take up to 42 MiB that no plan counts, so only where memory is left over.
+                    and 0 < (self._context_length or 0) <= effective_ctx
+                    and len(gpus) == 1
+                    and self._mtp_draft_gpu_backend(binary) == "cuda"
+                    and self._single_cuda_gpu_sm(gpus[0][0]) in _GEMMA_MTP_NGRAM_SMS
+                    and _GEMMA_MTP_NGRAM_CARD_MIB[0]
+                    <= (total_by_idx.get(gpus[0][0]) or 0)
+                    <= _GEMMA_MTP_NGRAM_CARD_MIB[1]
+                    and (self.probe_server_capabilities(binary) or {}).get("ngram_mod_flavor")
+                    == "new"
+                    and not _env_switch_off(_GEMMA_MTP_NGRAM_ENV)
+                )
                 spec_flags = self._build_speculative_flags(
                     planned_ctx = _qwen4_planned_ctx,
                     n_parallel = _extra_args_n_parallel(_spec_args, os.environ) or n_parallel,
@@ -68366,6 +68398,7 @@ class LlamaCppBackend:
                         if _ngram_before_mtp
                         else None
                     ),
+                    auto_ngram_lengths = _GEMMA_MTP_NGRAM_LENGTHS if _gemma_mtp_ngram else None,
                     drafter_no_vram = _spec_dropped_no_vram and not _draft_beside,
                     small_mtp_n_max = _small_mtp_run[0] if _small_mtp_run else None,
                     drafter_moe_spill = _spec_dropped_moe_spill,
@@ -76083,6 +76116,7 @@ class LlamaCppBackend:
         planned_ctx: Optional[int] = None,
         n_parallel: int = 1,
         auto_ngram_match: Optional[int] = None,
+        auto_ngram_lengths: Optional[tuple[int, int, int]] = None,
     ) -> List[str]:
         flags: List[str] = []
         self._spec_draft_n_max = None
@@ -76467,8 +76501,11 @@ class LlamaCppBackend:
                     else None
                 )
                 if ngram_cap is None:
-                    match = {"n_match": auto_ngram_match} if auto_ngram_match else {}
-                    ngram_knobs = _build_ngram_mod_flags(caps, chain_with_mtp = True, **match)
+                    if auto_ngram_lengths:
+                        lengths = dict(zip(("n_match", "n_min", "n_max"), auto_ngram_lengths))
+                    else:
+                        lengths = {"n_match": auto_ngram_match} if auto_ngram_match else {}
+                    ngram_knobs = _build_ngram_mod_flags(caps, chain_with_mtp = True, **lengths)
                 else:
                     ngram_knobs = _build_ngram_mod_flags(
                         caps, n_min = min(48, ngram_cap), n_max = ngram_cap, chain_with_mtp = True
@@ -76726,7 +76763,11 @@ class LlamaCppBackend:
             if _mtp_drafter_missing:
                 _fallback_drafter_not_found()
             else:
-                _emit_mtp(chain_ngram = not gpus or auto_ngram_match is not None)
+                _emit_mtp(
+                    chain_ngram = not gpus
+                    or auto_ngram_match is not None
+                    or auto_ngram_lengths is not None
+                )
         elif is_mtp_model and _mtp_too_small:
             if _mtp_drafter_missing:
                 _fallback_drafter_not_found()
