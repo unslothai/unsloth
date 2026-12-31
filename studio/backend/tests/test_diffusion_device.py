@@ -137,6 +137,8 @@ def _install(
     fake_uh.DeviceType = _DT
     fake_uh.get_device = lambda: studio_device
     fake_uh.hardware = types.SimpleNamespace(IS_ROCM = is_rocm)
+    # These fake cards only expose live CUDA readings, not driver telemetry.
+    monkeypatch.setattr(dd, "preview_memory", lambda ordinal: (None, 24 << 30))
     monkeypatch.setitem(sys.modules, "utils.hardware", fake_uh)
 
 
