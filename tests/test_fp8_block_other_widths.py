@@ -46,7 +46,7 @@ def test_only_widths_that_fit_the_blocks_become_fp8(
     load = transformers.AutoModelForCausalLM.from_pretrained
 
     def keep(*args, **kwargs):
-        model = load(*args, **{**kwargs, "device_map": "cpu"})
+        model, _ = load(*args, **{**kwargs, "device_map": "cpu"})
         for name, module in model.named_modules():
             if isinstance(module, torch.nn.Linear):
                 kind = next(k for k in ("lm_head", "mlp", "self_attn") if k in name)
