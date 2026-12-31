@@ -180,22 +180,20 @@ export function takeDraftFiles(from: string, to: string): Promise<readonly File[
   return files;
 }
 
-// A preference change can adopt an off-screen draft. Make both readers wait
-// for the copy, and only clear the source revision we actually copied.
-// Resolves to the files the target has from elsewhere.
+// Return only pre-existing files so their Memory choice survives adoption.
 export async function adoptDraftFiles(from: string, to: string): Promise<readonly File[]> {
   if (from === to || UNSAVED_KEY.test(from)) return [];
   adopting.add(to);
   const incoming = Promise.all([draftFiles(from), draftFiles(to)]).then(([files]) => files);
   const copied = returnDraftFiles(to, incoming, async (saved) => {
-    const copiedFiles = (await incoming).map(latestFile);
     const files = kept.get(from);
-    if (!files?.length || files.length !== copiedFiles.length || files.some((file, i) => file !== copiedFiles[i])) return;
+    if (!files?.length) return;
     const table = drafts();
     await table.db.transaction("rw", table, async () => {
-      // Another tab can have saved its own files over the copy.
       const copy = await table.get(to);
       if (copy?.files.length !== saved.length || revisionOf(copy) !== revisions.get(to)) return;
+      const savedOrigins = new Set(copy.files.map((file) => file.origin).filter(Boolean));
+      if (files.some((file) => !savedOrigins.has(origins.get(file)))) return;
       const row = await table.get(from);
       if (kept.get(from) !== files || revisionOf(row) !== revisions.get(from)) return;
       await table.delete(from);
@@ -208,13 +206,14 @@ export async function adoptDraftFiles(from: string, to: string): Promise<readonl
   moves.set(from, copied);
   await copied;
   adopting.delete(to);
-  const moved = (await incoming).map(latestFile);
-  return (kept.get(to) ?? []).filter((file) => !moved.includes(file));
+  const moved = new Set((await incoming).map(latestFile));
+  return (kept.get(to) ?? []).filter((file) => !moved.has(file));
 }
 
 function withAdopted(existing: readonly File[], files: readonly File[]): File[] {
-  const known = new Set(existing.map((file) => origins.get(file)).filter(Boolean));
-  return [...existing, ...files.map(latestFile).filter((file) => !existing.includes(file) && !known.has(origins.get(file)))];
+  const identity = (file: File) => origins.get(file) ?? file;
+  const known = new Set(existing.map(identity));
+  return [...existing, ...files.map(latestFile).filter((file) => !known.has(identity(file)))];
 }
 
 export function returnDraftFiles(

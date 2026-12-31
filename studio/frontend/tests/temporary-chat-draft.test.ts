@@ -955,6 +955,25 @@ for (const place of ["shared", "first chat"]) {
   }
 }
 
+test("retrying a partial copy keeps a source photo edited during the write", async () => {
+  const files = await import(`../src/features/chat/utils/draft-files.ts?tab=${++tabs}`);
+  const [from, shared] = ["chat-draft:saved", "chat-draft:latest"];
+  const photo = file("photo.jpg");
+  await files.keepDraftFiles(from, [photo]);
+  await files.keepDraftFiles(shared, [photo]);
+  files.forgetDraftFiles(shared);
+  assert.notEqual((await files.draftFiles(shared))[0], photo);
+  let editing: Promise<boolean> | undefined;
+  rows.set = (key, row) => {
+    Reflect.deleteProperty(rows, "set");
+    editing = files.replaceDraftFile(photo, file("edited.png"));
+    return rows.set(key, row);
+  };
+  await files.adoptDraftFiles(from, shared);
+  assert.equal(await editing, true);
+  assert.deepEqual(rows.get(from)?.files.map((f) => f.name), ["edited.png"]);
+});
+
 test("the first chat keeps its file when another tab saves over the shared copy", async () => {
   const tab = `?tab=${++tabs}`;
   const drafts = await import(`../src/features/chat/utils/composer-draft.ts${tab}`);
