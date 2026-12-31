@@ -41,6 +41,7 @@ from core.inference.audio_cpp_voices import (
 )
 from loggers import get_logger
 from utils.gguf_archs import llama_cpp_architectures
+from utils.paths.path_utils import left_unread_in_a_list
 from utils.scan_memo import memoized
 from utils.utils import hf_env_offline
 
@@ -1677,6 +1678,8 @@ def read_local_header(path: str | Path) -> Optional[AudioCppHeader]:
     key = ("local", os.path.realpath(path), stat.st_size, int(stat.st_mtime))
 
     def compute():
+        if left_unread_in_a_list(path):
+            return None
         try:
             with open(path, "rb") as f:
                 return parse_header(f)

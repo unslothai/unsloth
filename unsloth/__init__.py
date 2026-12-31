@@ -2555,6 +2555,12 @@ else:
     except Exception:
         pass
     try:
+        from .import_fixes import fix_transformers_adapter_tensor_names as _fix_adapter_names
+        _fix_adapter_names()
+        del _fix_adapter_names
+    except Exception:
+        pass
+    try:
         from .import_fixes import patch_trainer_max_steps_none as _patch_max_steps_none
         _patch_max_steps_none()
         del _patch_max_steps_none

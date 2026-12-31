@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { numberedSourceMarks, withoutSourceMarks } from "../src/components/assistant-ui/citation-refs.ts";
 import { characterChatTranscript } from "../src/features/characters/export-transcript.ts";
 import vm from "node:vm";
 import ts from "./helpers/typescript.mjs";
@@ -91,6 +92,8 @@ function loadBuilder(
       resolveSavedBranchHead(raw, savedHeads[id]),
     orderByParentChain,
     characterChatTranscript,
+    numberedSourceMarks,
+    withoutSourceMarks,
     unwrapPastedTextContent,
   } as Record<string, unknown>;
   vm.runInNewContext(javascript, context);

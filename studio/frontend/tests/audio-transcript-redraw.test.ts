@@ -39,6 +39,7 @@ const load = (path: string) =>
       "@/lib/ime-key": { isImeKey },
       "@/lib/utils": { cn: (...parts: unknown[]) => parts.filter(Boolean).join(" ") },
       "@/features/library/audio-playback": { playbackSeconds: () => 0 },
+      "../simple/source-context": { useAudioPageShown: () => true },
       "@/features/settings": { prefersReducedMotion: () => true },
       "../simple/use-edge-fade": { useEdgeFade: () => undefined },
     },
