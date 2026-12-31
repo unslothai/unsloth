@@ -549,7 +549,7 @@ def PatchRL(FastLanguageModel):
 
                         kept = eval_rows_kept(self)
                         if kept is not None:
-                            inputs = score_kept_eval_rows(inputs, *kept)
+                            inputs = score_kept_eval_rows(inputs, *kept, self)
                         try:
                             num_items_in_batch = self._get_num_items_in_batch(
                                 [eval_count_batch(self, inputs)], self.args.device

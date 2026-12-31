@@ -42,6 +42,15 @@ def test_targets_after_a_pad_are_ignored(mask):
     assert torch.equal(out[~hit], before[~hit])
 
 
+def test_targets_after_a_pad_take_the_index_of_the_smoother():
+    for mask in (LEFT_MASK, RIGHT_MASK):
+        batch = _batch(mask)
+        batch["labels"] = batch["labels"].masked_fill(batch["labels"] == -100, 60)
+        want = batch["labels"].masked_fill(_pad_predicted(mask), 60)
+        trainer = SimpleNamespace(label_smoother = SimpleNamespace(ignore_index = 60))
+        assert torch.equal(_utils._mask_pad_predicted_targets(batch, trainer)["labels"], want)
+
+
 def test_right_padding_and_unpadded_rows_are_unchanged():
     batch = _batch(RIGHT_MASK)
     before = batch["labels"].clone()
