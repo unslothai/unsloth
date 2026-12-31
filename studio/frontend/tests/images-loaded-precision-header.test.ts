@@ -134,3 +134,15 @@ test("the Images page feeds the header from the backend status", () => {
     selector.indexOf("if (loadedName && showsLoaded)") < selector.indexOf("const desc = `GGUF · ${triggerGgufVariant}`"),
   );
 });
+
+test("a pre-quantized checkpoint is named by the precision it is stored in, not its compute dtype", () => {
+  const nf4 = status({ repo_id: "org/Some-Model-nf4", transformer_stored_precision: "bnb-4bit" });
+  assert.equal(headerFor(nf4).quant, "bnb-4bit");
+  assert.equal(settingsRow(nf4), "bnb-4bit");
+  assert.match(describeDiffusionStatus(nf4)[0]?.detail ?? "", /bnb-4bit/);
+  assert.doesNotMatch(describeDiffusionStatus(nf4)[0]?.detail ?? "", /BF16/);
+  const fp8 = { transformer_stored_precision: "fp8" };
+  assert.equal(settingsRow(status(fp8)), "FP8");
+  assert.equal(headerFor(status({ ...fp8, repo_id: "org/Some-Model-fp8" })).quant, null, "the name already says it");
+  assert.equal(headerFor(status({ ...fp8, transformer_quant: "int8" })).quant, "Fast FP8");
+});

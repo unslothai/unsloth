@@ -76,6 +76,7 @@ import {
   fp8MayRunDequantized,
   hasMlxCardTag,
   isMlxId,
+  loadsOnTorchCpu,
   namedOrTaggedMlx,
 } from "../lib/format-filters";
 import { audioCppHubPath, isAudioCppFolderId } from "../../audio/audio-cpp-catalog";
@@ -331,6 +332,7 @@ function ModelStatusChips({
   isDataset,
   isGguf,
   chatOnly,
+  runsOnCpu,
   unslothSupport,
   vramInfo,
   fp8DequantOnly = false,
@@ -338,6 +340,7 @@ function ModelStatusChips({
   isDataset: boolean;
   isGguf: boolean;
   chatOnly: boolean;
+  runsOnCpu: boolean;
   unslothSupport: UnslothSupport;
   vramInfo: VramInfo;
   /** An FP8 checkpoint this torch build may run only by dequantizing per-channel FP8 to 16-bit. */
@@ -349,11 +352,14 @@ function ModelStatusChips({
     unslothSupport.status === "unsupported" &&
     !unslothSupport.supportedIn;
   const showVllm = !isDataset && unslothSupport.supportedIn === "vllm";
-  const showChatOnly = !isDataset && !isGguf && chatOnly && !showUnsupported && !showVllm;
+  const limitedHost = !isDataset && !isGguf && chatOnly && !showUnsupported && !showVllm;
+  const showSlowOnCpu = limitedHost && runsOnCpu;
+  const showChatOnly = limitedHost && !runsOnCpu;
   const needsPyTorch = usePlatformStore((s) => s.chatOnlyReason === "no_torch");
+  const cpuRunsOthers = usePlatformStore((s) => s.isCpuTrainingHost());
   const showVram = !isDataset && vramInfo && !isGguf;
   const showFp8Dequant = !isDataset && !isGguf && fp8DequantOnly && !showUnsupported;
-  if (!showUnsupported && !showChatOnly && !showVram && !showVllm && !showFp8Dequant)
+  if (!showUnsupported && !limitedHost && !showVram && !showVllm && !showFp8Dequant)
     return null;
 
   const vramTone = vramInfo
@@ -431,7 +437,7 @@ function ModelStatusChips({
         <Tooltip>
           <TooltipTrigger asChild={true}>
             <span tabIndex={0} className="inline-flex outline-none">
-              <StatusChip tone="warning" label={needsPyTorch ? "Needs the full install" : "GGUF-only device"} />
+              <StatusChip tone="warning" label={needsPyTorch ? "Needs the full install" : cpuRunsOthers ? "Needs a GPU" : "GGUF-only device"} />
             </span>
           </TooltipTrigger>
           <TooltipContent
@@ -441,10 +447,29 @@ function ModelStatusChips({
           >
             {needsPyTorch
               ? "This install has no PyTorch, so it runs GGUF models. Settings > General > Install type adds it."
-              : "This device has no supported GPU or usable MLX, so only GGUF models can run here."}
+              : cpuRunsOthers
+                ? "This device has no supported GPU, and this model needs one in this format. A GGUF version may run without it."
+                : "This device has no supported GPU or usable MLX, so only GGUF models can run here."}
             <span className="mt-1 block text-ui-10p5 font-normal text-(--tooltip-muted)">
               Still downloadable to your Hugging Face cache.
             </span>
+          </TooltipContent>
+        </Tooltip>
+      )}
+      {showSlowOnCpu && (
+        <Tooltip>
+          <TooltipTrigger asChild={true}>
+            <span tabIndex={0} className="inline-flex outline-none">
+              <StatusChip tone="warning" label="Slow without a GPU, GGUF is the better choice" />
+            </span>
+          </TooltipTrigger>
+          <TooltipContent
+            side="bottom"
+            sideOffset={6}
+            className="tooltip-compact max-w-xs"
+          >
+            This device has no supported GPU, so this model runs on the
+            processor, which is slow. A GGUF version is made for that.
           </TooltipContent>
         </Tooltip>
       )}
@@ -565,6 +590,7 @@ export const ModelInspector = memo(function ModelInspector({
     (s) => s.isChatOnly() && !s.capabilitiesUnknown(),
   );
   const mlxInference = usePlatformStore((s) => s.mlxInference);
+  const loadsCpuCheckpoints = usePlatformStore((s) => s.isCpuTrainingHost());
   const chatOnlyReason = usePlatformStore((s) => s.chatOnlyReason);
   const hfToken = useHfTokenStore((s) => s.token);
   const datasetRepoId = isDataset && model?.hubRepoId ? model.hubRepoId : null;
@@ -729,12 +755,24 @@ export const ModelInspector = memo(function ModelInspector({
   const mlxRunsHere =
     runsAsMlx &&
     isServedByMlx(false, deviceType, chatOnlyReason, mlxInference);
+  // The chat model picker's rule (runsRecommendedFormat); Images and Video still need the GGUF there.
+  const cpuRunsHere =
+    loadsCpuCheckpoints &&
+    !runsOnMediaRuntime &&
+    !runsAsMlx &&
+    !model.isGguf &&
+    !isEmbeddingOnly(model) &&
+    loadsOnTorchCpu({
+      id: model.hubRepoId ?? model.id,
+      isGguf: false,
+      quantMethod: model.quantMethod,
+    });
   const runEligible = isHubModelRunEligible({
     model,
     isDataset,
     mediaRuntime: runsOnMediaRuntime,
     nonGgufRuntimeAvailable:
-      (!chatOnlyMeasured || mlxRunsHere) &&
+      (!chatOnlyMeasured || mlxRunsHere || cpuRunsHere) &&
       unslothSupport.status !== "unsupported",
   });
   const runAction =
@@ -1056,9 +1094,11 @@ export const ModelInspector = memo(function ModelInspector({
         <ModelStatusChips
           isDataset={isDataset}
           isGguf={model.isGguf}
-          chatOnly={chatOnly && !mlxRunsHere}
+          // Models of the Audio page can run on the processor too.
+          chatOnly={chatOnly && !mlxRunsHere && !(loadsCpuCheckpoints && audioPage)}
+          runsOnCpu={cpuRunsHere}
           unslothSupport={unslothSupport}
-          vramInfo={runsOnMediaRuntime ? null : vramInfo}
+          vramInfo={runsOnMediaRuntime || cpuRunsHere ? null : vramInfo}
           fp8DequantOnly={
             !isDataset &&
             fp8MayRunDequantized(

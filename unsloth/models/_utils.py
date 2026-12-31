@@ -3471,6 +3471,28 @@ def _convert_qwen3_asr_package_config(config):
     return new, dict(_QWEN3_ASR_PACKAGE_KEY_MAPPING)
 
 
+_QWEN3_ASR_ASSISTANT_TURNS = (
+    "{%- for m in messages if m.role == 'assistant' -%}"
+    "{{- '<|im_start|>assistant\n' -}}{% generation %}"
+    "{%- if m.content is string -%}{{- m.content -}}{%- else -%}"
+    "{%- for c in m.content if c.type == 'text' and c.text is string -%}{{- c.text -}}{%- endfor -%}"
+    "{%- endif -%}"
+    "{{- '<|im_end|>\n' -}}{% endgeneration %}"
+    "{%- endfor -%}"
+)
+
+
+def _add_qwen3_asr_assistant_turns(processor):
+    user = r"{{- '<|im_start|>user\n' + ns2.audio_tokens + '<|im_end|>\n' -}}"
+    for owner in (processor, getattr(processor, "tokenizer", None)):
+        template = getattr(owner, "chat_template", None)
+        if not isinstance(template, str):
+            continue
+        before, marker, after = template.rpartition("{%- if add_generation_prompt -%}")
+        if before.rstrip().endswith(user) and "assistant" not in before:
+            owner.chat_template = before + _QWEN3_ASR_ASSISTANT_TURNS + marker + after
+
+
 def _apply_text_only_key_mapping(kwargs, parent_config, text_config):
     mapping = _get_text_only_key_mapping(parent_config, text_config)
     if not mapping:

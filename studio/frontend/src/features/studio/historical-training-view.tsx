@@ -110,6 +110,7 @@ function mapToViewData(
       detail.config?.rl_method,
     ),
     isDecision: detail.config?.is_decision === true,
+    isEmbedding: detail.config?.is_embedding === true,
     lossHistory,
     lrHistory,
     gradNormHistory,

@@ -6451,8 +6451,13 @@ def _embedding_score_column(dataset) -> tuple[str | None, str | None]:
         if not isinstance(value, (bool, int, float)) or not math.isfinite(value):
             raise ValueError(
                 f"The '{column}' column must hold a number in every row, but one row has "
-                f"{'no value' if value is None else repr(value)}. Correct or remove such rows, "
-                "or remove the column if all pairs are matches."
+                f"{'no value' if value is None else repr(value)}. "
+                + (
+                    "Use 1 for a match and 0 for a different pair, "
+                    if isinstance(value, str)
+                    else "Correct or remove such rows, "
+                )
+                + "or remove the column if all pairs are matches."
             )
     # One value for all pairs tells none apart: the pairs are matches, as without the column.
     if len(values) < 2:
@@ -6479,23 +6484,41 @@ def _embedding_score_column(dataset) -> tuple[str | None, str | None]:
     return column, None
 
 
+def _scored_pair_columns(names) -> list[str]:
+    """The columns that train a named text pair with a score, or none if the file is something else."""
+    column = next((c for c in _EMBEDDING_SCORE_COLUMNS if c in names), None)
+    keep = ["sentence1", "sentence2", column]
+    third_text = any(
+        re.match(r"sentence_?\d+$|(hard_?)?neg", name.lower()) for name in names if name not in keep
+    )
+    return keep if column and set(keep).issubset(names) and not third_text else []
+
+
+def _drop_empty_pairs(dataset, text_columns, pair_columns):
+    """Without the rows that miss a text; an empty id or source next to a scored pair is no reason."""
+    used = [name for name in text_columns if name in pair_columns]
+    if not {"sentence1", "sentence2"}.issubset(used):
+        used = text_columns
+    return dataset.filter(
+        lambda *columns: [None not in cells for cells in zip(*columns)],
+        input_columns = used,
+        batched = True,
+    )
+
+
 def _embedding_scores(dataset, eval_dataset):
     """Both datasets as the loss for scores needs them, the score column and what to tell the user."""
     warnings = []
-    names = list(dataset.column_names)
-    column = next((c for c in _EMBEDDING_SCORE_COLUMNS if c in names), None)
-    keep = ["sentence1", "sentence2", column]
-    unused = [name for name in names if name not in keep]
-    third_text = any(re.match(r"sentence_?\d+$|(hard_?)?neg", name.lower()) for name in unused)
-    pair = {"sentence1", "sentence2"}
-    if column and pair.issubset(names) and not third_text:
+    keep = _scored_pair_columns(dataset.column_names)
+    if keep:
+        unused = [name for name in dataset.column_names if name not in keep]
         # The trainer would read an id or a genre as one more text.
         if unused:
             warnings.append(
                 f"Training uses the columns {', '.join(keep)}. Not used: {', '.join(unused)}."
             )
             dataset = dataset.select_columns(keep)
-        if eval_dataset is not None and pair.issubset(eval_dataset.column_names):
+        if eval_dataset is not None and set(keep[:2]).issubset(eval_dataset.column_names):
             eval_dataset = eval_dataset.select_columns(
                 [name for name in eval_dataset.column_names if name in keep]
             )
@@ -6848,12 +6871,9 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         if slice_start is not None or slice_end is not None:
             dataset = slice_dataset_rows(dataset, slice_start, slice_end)[0]
 
+        pair_columns = _scored_pair_columns(dataset.column_names)
         if csv_text_columns:
-            kept = dataset.filter(
-                lambda *columns: [None not in cells for cells in zip(*columns)],
-                input_columns = csv_text_columns,
-                batched = True,
-            )
+            kept = _drop_empty_pairs(dataset, csv_text_columns, pair_columns)
             if len(dataset) and not len(kept):
                 raise ValueError(f"All {len(dataset):,} rows have an empty text cell.")
             if len(kept) < len(dataset):
@@ -6893,11 +6913,7 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
                     config["local_eval_datasets"], EVAL_SPLITS
                 )
                 if csv_text_columns:
-                    eval_dataset = eval_dataset.filter(
-                        lambda *columns: [None not in cells for cells in zip(*columns)],
-                        input_columns = csv_text_columns,
-                        batched = True,
-                    )
+                    eval_dataset = _drop_empty_pairs(eval_dataset, csv_text_columns, pair_columns)
             else:
                 split_result = split_dataset_for_evaluation(dataset)
                 if split_result is None:
