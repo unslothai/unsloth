@@ -650,3 +650,31 @@ def test_a_model_that_only_the_native_engine_loads_has_the_native_engines_limit(
     assert [all_limits(16)[repo] for repo in only_native] == [holds] * 2
     monkeypatch.setenv("UNSLOTH_DIFFUSION_MAC_NATIVE_WHEN_SHORT", "0")
     assert [all_limits(16)[repo] for repo in only_native] == [holds] * 2
+
+
+@pytest.mark.parametrize(
+    "repo, base",
+    [
+        ("someone/HunyuanImage-2.1-GGUF", None),
+        ("unsloth/Qwen-Image-GGUF", "someone/custom-base"),
+    ],
+)
+def test_a_model_of_unknown_size_gets_no_made_up_limit(all_limits, monkeypatch, repo, base):
+    from core.inference.diffusion import DiffusionBackend
+
+    monkeypatch.setattr(DiffusionBackend, "_target_for_ordinal", lambda *_a, **_k: _target())
+    all_limits(8)
+    fam = detect_family(repo)
+    message = DiffusionBackend().declared_footprint_shortfall(
+        fam,
+        repo,
+        base or fam.base_repo,
+        kind = "gguf",
+        declared_files = [
+            ("a.gguf", 9 * 1024 * MIB),
+            ("text_encoder/model.safetensors", 5000 * MIB),
+        ],
+        gguf_filename = "a.gguf",
+    )
+    assert "a lower quant of the main model will not fit" in message
+    assert "A quant whose own GGUF" not in message and "No GGUF of this model" not in message

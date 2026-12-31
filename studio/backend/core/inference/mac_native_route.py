@@ -250,7 +250,7 @@ def gguf_outgrows_torch(
         return False
 
 
-_LARGEST: dict[tuple, float] = {}
+_LARGEST: dict[tuple, Optional[float]] = {}
 
 
 def _mlx_draws(fam: DiffusionFamily) -> bool:
@@ -319,11 +319,13 @@ def largest_gguf_gib_of(
     from core.inference.diffusion_engine_router import native_gguf_only
 
     host = host or _host(for_the_page = False)
-    if fam is None or host is None or (host.target.backend == "mps" and _mlx_draws(fam)):
+    if fam is None or host is None or not _published_base(fam, base):
+        return None
+    if host.target.backend == "mps" and _mlx_draws(fam):
         return None
     native_only = native_gguf_only(fam, "gguf")
     engine = host.engine if native_only else host.engine_when_short
-    engine = engine and family_sd_cpp_supported(fam) and _published_base(fam, base)
+    engine = engine and family_sd_cpp_supported(fam)
     memory = host.best and (host.best[0].free_mib, host.best[0].total_mib, host.best[1])
     key = (fam.name, base, host.total, host.working_set, memory, engine)
     if key not in _LARGEST:
@@ -333,7 +335,9 @@ def largest_gguf_gib_of(
                 return True
             return not native_only and not _outgrows(fam, base, mib << 20, host.target, host.best)
 
-        _LARGEST[key] = _largest_that_loads(loads, host.total)
+        # A file as large as the whole memory "loads" only where the companion sizes are unknown.
+        unknown = loads(host.total)
+        _LARGEST[key] = None if unknown else _largest_that_loads(loads, host.total)
     return _LARGEST[key]
 
 
