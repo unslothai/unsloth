@@ -488,11 +488,27 @@ def torch_tree_chunk_gated_delta_rule(
     return torch.cat(outs, dim = 1), None
 
 
-# Where fla's table does not fit TRL's copies, per card (RTX 30 / 40 / 50): the variant to take, None: time them all.
-_TRL_TIMED = dict.fromkeys(
-    ("prepare_wy_repr_bwd_kernel", "chunk_fwd_kernel_o", "chunk_bwd_kernel_dv_local")
-)
-_TRL_PICKS = {(8, 6): {**_TRL_TIMED}, (8, 9): {**_TRL_TIMED}, (12, 0): {**_TRL_TIMED}}
+# Where fla's table does not fit TRL's copies: the variant to take, None: time them all.
+# Measured on an RTX 3090, 4080 and 5080 with 608 to 12,288 tokens.
+_TRL_L2NORM = {
+    "l2norm_fwd_kernel": ({"BT": 64}, 4, 3),
+    "l2norm_bwd_kernel": ({"BT": 64}, 16, 3),
+}
+_TRL_PICKS = {
+    (8, 6): {
+        **_TRL_L2NORM,
+        "prepare_wy_repr_bwd_kernel": ({}, 4, 4),
+        "chunk_fwd_kernel_o": None,
+        "chunk_bwd_kernel_dv_local": ({}, 4, 3),
+    },
+    (8, 9): {
+        **_TRL_L2NORM,
+        "prepare_wy_repr_bwd_kernel": ({}, 4, 4),
+        "chunk_gated_delta_rule_fwd_kernel_h_blockdim64": ({"BV": 64}, 4, 2),
+        "chunk_gated_delta_rule_fwd_kkt_solve_kernel": ({"BK": 64}, 1, 3),
+    },
+    (12, 0): {**_TRL_L2NORM, "recompute_w_u_fwd_kernel": ({}, 4, 3)},
+}
 
 
 def _launch_card(operands):
