@@ -2039,7 +2039,7 @@ export function AudioPage({
       )
         return;
       event.preventDefault();
-      generateShortcut.current();
+      if (!event.repeat) generateShortcut.current();
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
