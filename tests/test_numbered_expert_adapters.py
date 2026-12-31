@@ -106,6 +106,10 @@ def fixes(monkeypatch):
             module, "set_peft_model_state_dict", save_and_load.set_peft_model_state_dict
         )
     monkeypatch.delenv("UNSLOTH_CONVERT_OLD_EXPERT_LORA", raising = False)
+    # PEFT 0.18 imports classes that torchao 0.18 no longer has; no model here is quantized.
+    monkeypatch.setattr(
+        importlib.import_module("peft.tuners.lora.torchao"), "is_torchao_available", lambda: False
+    )
     spec = importlib.util.spec_from_file_location("_import_fixes_numbered_experts", IMPORT_FIXES)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
