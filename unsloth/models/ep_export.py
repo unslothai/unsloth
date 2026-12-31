@@ -20,7 +20,7 @@ _ONE_PROCESS = (
 
 
 def _expert_items(model):
-    found = {}
+    found = {}  # sorted by name below: a forward reorders a module's parameters, and ranks must gather in one order
     for path, module in model.named_modules():
         for name, param in module._parameters.items():
             if param is not None and getattr(param, epn._EP, None) is not None:
@@ -67,6 +67,7 @@ def _whole_bytes(items, ep):
 
 
 def _agree(error, what):
+    """Collective over the world: raises on every rank when one of them failed."""
     if not _any_failed(error, None):
         return
     if error is not None:
