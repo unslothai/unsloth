@@ -3,6 +3,7 @@
 
 """Reward models given by name go only to the GPUs whose scores count, not to the other GPUs of the same rollout."""
 
+import inspect
 import weakref
 
 __all__ = ["add_reward_model_placement", "drop_unused_reward_models"]
@@ -50,11 +51,16 @@ class _ScoredOnAnotherGPU:
 
     def __call__(
         self,
-        completions = (),
+        completions = None,
         **kwargs,
     ):
         trainer = self.trainer()
-        if trainer is None or not _peer_scores(trainer):
+        if (
+            completions is None  # called like a model
+            or trainer is None
+            or _stage_never_scores(trainer)
+            or not _peer_scores(trainer)
+        ):
             raise RuntimeError(
                 f"Unsloth: the reward model {self.name} is not loaded on this process, whose answers are scored by "
                 "another one. Pass the loaded model instead of its name to keep it on every GPU."
@@ -74,6 +80,13 @@ def _peer_scores(trainer):
     return copies > 1 and trainer.accelerator.process_index % copies != 0
 
 
+def _takes_first_scores(trainer):
+    """False for a subclass that scores on its own: each peer may use the scores it computes."""
+    scorer = getattr(type(trainer), "_calculate_rewards", None)
+    code = getattr(inspect.unwrap(scorer), "__code__", None)
+    return "_unsloth_rollout_share" in getattr(code, "co_names", ())
+
+
 def _stage_never_scores(trainer):
     """True on a pipeline stage that serves the last one: only the last stage runs the trainer's step."""
     stage = trainer.__dict__.get("_unsloth_pipeline_parallel")
@@ -85,6 +98,8 @@ def drop_unused_reward_models(trainer, names):
     """`names`: {position: model name} of the rewards TRL loaded itself; models given as objects stay."""
     if not names or trainer.is_deepspeed_enabled or trainer.is_fsdp_enabled:
         return
-    if _stage_never_scores(trainer) or _peer_scores(trainer):
+    if _stage_never_scores(trainer) or (_peer_scores(trainer) and _takes_first_scores(trainer)):
+        given, trainer.reward_funcs = trainer.reward_funcs, list(trainer.reward_funcs)
         for i, name in names.items():
+            given[i] = name  # TRL wrote into the caller's list, which can build another trainer
             trainer.reward_funcs[i] = _ScoredOnAnotherGPU(name, trainer)

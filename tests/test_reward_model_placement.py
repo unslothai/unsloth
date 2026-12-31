@@ -24,6 +24,9 @@ _SOURCE = """class Trainer(Base):
         for i, reward_func in enumerate(self.reward_funcs):
             if isinstance(reward_func, PreTrainedModel):
                 self.reward_funcs[i] = self.accelerator.prepare_model(reward_func)
+
+    def _calculate_rewards(self, rows):
+        return _unsloth_rollout_share(self, rows)
 """
 
 
@@ -42,6 +45,7 @@ def _trainer(
     driver = None,
     rank = 0,
     copies = 1,
+    own_scorer = False,
     **flags,
 ):
     prepared = []
@@ -63,7 +67,10 @@ def _trainer(
 
     scope = dict(Base = Base, PreTrainedModel = Model, AutoModelForSequenceClassification = Model)
     exec(placement.add_reward_model_placement(_SOURCE), scope)
-    return scope["Trainer"](rewards), prepared
+    kind = scope["Trainer"]
+    if own_scorer:
+        kind = type("Own", (kind,), {"_calculate_rewards": lambda self, rows: rows})
+    return kind(rewards), prepared
 
 
 @pytest.mark.parametrize(
@@ -96,8 +103,18 @@ def test_models_by_name_leave_the_processes_that_do_not_score(kind):
         dict(rank = 1, copies = 2, own_vllm = True),
         dict(driver = False, deepspeed = True),
         dict(driver = False, fsdp = True),
+        dict(rank = 1, copies = 2, own_scorer = True),
     ],
-    ids = ["one", "driver", "tp_first", "tp_first_of_2", "own_rollouts", "deepspeed", "fsdp"],
+    ids = [
+        "one",
+        "driver",
+        "tp_first",
+        "tp_first_of_2",
+        "own_rollouts",
+        "deepspeed",
+        "fsdp",
+        "own_scorer",
+    ],
 )
 def test_the_scoring_processes_keep_their_models(kind):
     trainer, prepared = _trainer(["a", "b"], **kind)
@@ -107,12 +124,22 @@ def test_the_scoring_processes_keep_their_models(kind):
 def test_the_stand_in_answers_only_while_the_first_peer_scores():
     peer, _ = _trainer(["a"], rank = 1, copies = 2)
     assert peer.reward_funcs[0](prompts = ["p", "p"], completions = ["x", "y"]) == [0.0, 0.0]
+    with pytest.raises(RuntimeError, match = "not loaded on this process"):
+        peer.reward_funcs[0](input_ids = [[1]])
     peer.accelerator._unsloth_tp_rollout_copies = 1  # its own answers now
     with pytest.raises(RuntimeError, match = "not loaded on this process"):
         peer.reward_funcs[0](prompts = ["p"], completions = ["x"])
-    server, _ = _trainer(["a"], driver = False)
+    server, _ = _trainer(["a"], driver = False, rank = 1, copies = 2)
     with pytest.raises(RuntimeError, match = "Pass the loaded model"):
         server.reward_funcs[0](prompts = ["p"], completions = ["x"])
+
+
+def test_the_callers_list_can_build_another_trainer():
+    rewards = ["org/a", len]
+    first, _ = _trainer(rewards, driver = False)
+    assert rewards == ["org/a", len] and first.reward_funcs is not rewards
+    second, prepared = _trainer(rewards)
+    assert prepared == [second.reward_funcs[0]] and type(prepared[0]) is Model
 
 
 def test_other_loops_and_a_second_pass_change_nothing():
