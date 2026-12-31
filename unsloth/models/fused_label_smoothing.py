@@ -53,6 +53,15 @@ def _override():
     return unsloth_label_smoothing_override
 
 
+def _transformers_at_least(version):
+    try:
+        import transformers
+        from packaging.version import Version
+        return Version(transformers.__version__) >= Version(version)
+    except Exception:
+        return False
+
+
 def _accepts_num_items(smoother):
     try:
         return "num_items_in_batch" in inspect.signature(smoother.__call__).parameters
@@ -61,6 +70,7 @@ def _accepts_num_items(smoother):
 
 
 _TRAINER_PASSES_COUNT = bool(_LabelSmoother) and _accepts_num_items(_LabelSmoother)
+_TRAINER_COUNTS_TP_RANKS_ONCE = _transformers_at_least("5.10.0")
 
 
 def _router_logits_requested(trainer, model, inputs):
@@ -273,7 +283,13 @@ def _micro_batches(trainer):
             trainer, "current_gradient_accumulation_steps", args.gradient_accumulation_steps
         )
     if args.average_tokens_across_devices:
-        parts *= trainer.accelerator.num_processes if args.n_gpu <= 1 else args.n_gpu
+        if args.n_gpu > 1:
+            return parts * args.n_gpu
+        processes = trainer.accelerator.num_processes
+        layout = getattr(trainer.accelerator, "parallelism_config", None)
+        if layout is not None and _TRAINER_COUNTS_TP_RANKS_ONCE:
+            processes //= layout.tp_size
+        parts *= processes
     return parts
 
 
