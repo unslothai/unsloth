@@ -4348,6 +4348,7 @@ _CALL_OPENERS = (
     "<minimax:tool_call>",
     "<seed:tool_call>",
     "[TOOL_CALLS]",
+    "<|content_invoke_tool_json|>",
 )
 
 
@@ -28171,7 +28172,8 @@ class LlamaCppBackend:
                         f"{self.base_url}/tokenize",
                         json = {"content": opener, "add_special": False, "parse_special": True},
                     )
-                    tokens = r.json().get("tokens") if r.status_code == 200 else None
+                    r.raise_for_status()
+                    tokens = r.json().get("tokens")
                     if isinstance(tokens, list) and len(tokens) == 1 and isinstance(tokens[0], int):
                         ids.append(tokens[0])
         except Exception as exc:  # noqa: BLE001 -- the ban is an aid; the reply runs without it

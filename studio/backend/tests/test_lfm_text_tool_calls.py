@@ -8,6 +8,7 @@ import sys
 import time
 from pathlib import Path
 
+import httpx
 import pytest
 
 _TESTS_DIR = str(Path(__file__).resolve().parent)
@@ -555,7 +556,7 @@ class _FakeTokenizeClient:
             if json == {"content": START, "add_special": False, "parse_special": True}
             else [1, 2]
         )
-        return type("R", (), {"status_code": 200, "json": lambda _self: {"tokens": tokens}})()
+        return httpx.Response(200, json = {"tokens": tokens}, request = httpx.Request("POST", url))
 
 
 def test_the_opener_id_is_looked_up_once_and_only_for_an_lfm_template(monkeypatch):
@@ -588,6 +589,27 @@ def test_only_single_token_openers_of_the_template_are_banned(monkeypatch):
     assert backend.tool_call_opener_ids() == [10]
     assert [body["content"] for _url, body in _FakeTokenizeClient.calls] == ["<tool_call>", START]
     assert backend._final_pass_call_opener_id() == 10
+
+
+def test_a_failed_opener_lookup_is_tried_again(monkeypatch):
+    from core.inference import llama_cpp
+
+    backend, _payloads = _backend_and_payloads(monkeypatch, [])
+    replies = [(503, {"error": "Loading model"}), (200, {"tokens": [10]})]
+
+    class _Client(_FakeTokenizeClient):
+        def post(
+            self,
+            url,
+            json = None,
+        ):
+            status, body = replies.pop(0)
+            return httpx.Response(status, json = body, request = httpx.Request("POST", url))
+
+    monkeypatch.setattr(llama_cpp.httpx, "Client", _Client)
+    backend._chat_template = "{{ '<|content_invoke_tool_json|>' }}"
+    assert backend.tool_call_opener_ids() == []
+    assert backend.tool_call_opener_ids() == [10]
 
 
 @pytest.mark.parametrize(
