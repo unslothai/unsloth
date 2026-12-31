@@ -23,6 +23,7 @@ import {
   RECIPE_STUDIO_WARNING_BADGE_TONE,
   RECIPE_STUDIO_WARNING_ICON_TONE,
 } from "../utils/ui-tones";
+import { isImeKey } from "@/lib/ime-key";
 
 type StatusTone = "success" | "error";
 
@@ -74,6 +75,7 @@ export function RecipeStudioHeader({
   function handleWorkflowNameKeyDown(
     event: KeyboardEvent<HTMLInputElement>,
   ): void {
+    if (isImeKey(event.nativeEvent)) return;
     if (event.key === "Enter") {
       closeWorkflowNameEditor();
       return;
