@@ -12,6 +12,7 @@ import pytest
 
 import core.inference.diffusion_fast_load as fast_load
 import core.inference.diffusion_memory as dm
+import core.inference.windows_card_limit as windows_card_limit
 
 VAE = 170
 # family -> image model, text encoder, prefetch window in MiB, from logged INT8 loads
@@ -44,6 +45,8 @@ def place(monkeypatch):
     monkeypatch.setattr(dm, "_pipe_denoisers_hold_torchao", lambda _p: True)
     monkeypatch.setattr(dm.sys, "platform", "win32")
     monkeypatch.setattr(dm, "_PLANNED_CARD", [])
+    # else a Windows PC with a card places Qwen-Image-2.1 by another rule than a faked Linux
+    monkeypatch.setattr(windows_card_limit, "applies", lambda *a, **k: False)
 
     def run(
         family,
