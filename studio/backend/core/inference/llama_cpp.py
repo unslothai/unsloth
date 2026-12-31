@@ -1092,13 +1092,9 @@ def _net_of_held_vram(gpu_mem, held: dict[int, int]):
 
 
 def _net_of_unallocated_vram(gpu_mem, unallocated: dict[int, int]):
-    """The total cap misses an image or video model's unallocated headroom once another process uses the card."""
-    if not unallocated:
-        return gpu_mem
-    return [
-        (idx, max(0, free - unallocated.get(idx, 0)) if total > 0 else free, total)
-        for idx, free, total in gpu_mem
-    ]
+    """The total cap misses an image or video model's unallocated headroom once another process uses the card,
+    and shared RAM (total 0) has no cap."""
+    return [(idx, max(0, free - unallocated.get(idx, 0)), total) for idx, free, total in gpu_mem]
 
 
 def _net_of_other_models_vram(gpu_mem, held: dict[int, int], unallocated: dict[int, int]):
