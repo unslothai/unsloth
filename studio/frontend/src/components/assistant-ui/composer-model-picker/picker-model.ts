@@ -289,7 +289,7 @@ const norm = (value: string | null | undefined): string =>
 
 const WINDOWS_PATH_LIKE = /^(?:[a-zA-Z]:[\\/]|\\\\|\/\/[^/\\]+[\\/][^/\\]+)/;
 
-/** Normalize Windows paths case-insensitively and POSIX paths with exact case (stripping trailing slashes). */
+/** Windows paths ignore case and slash direction; POSIX paths keep their case. */
 export function normalizePathId(value: string | null | undefined): string {
   const trimmed = (value ?? "").trim();
   if (!trimmed) {
@@ -404,13 +404,6 @@ function normalizeDedupFormat(
   return raw;
 }
 
-/**
- * Return true when `localId` points to the same HF cache repo or snapshot as a
- * cached inventory entry (exact `repoLoadId` match, or contained within
- * `repoCachePath` on a directory boundary). Returns false when no path/load
- * identity confirms sameness (e.g. redacted/empty `cache_path` with a bare repo
- * `load_id`).
- */
 export function pathMatchesCacheRepo(
   localId: string | null | undefined,
   repoLoadId: string | null | undefined,
@@ -433,17 +426,8 @@ export function pathMatchesCacheRepo(
 }
 
 /**
- * Suppress an inactive custom-folder HF cache row only when an equivalent cached
- * entry is demonstrably complete (`partial === false`) and matches repo ID,
- * compatible format, and strict normalized `format_variant`.
- *
- * Variant-bearing repos (`cachedGguf`, and `cachedModels` when either the
- * active row has `capabilities.requires_variant === true` or the local row has
- * `requiresVariant === true`, such as MLX precision folders) only expose
- * repo-level `partial` and `format_variant: null`, so repo-ID equality cannot
- * prove quant/variant coverage across different folders. Those rows are only
- * shadowed when `pathMatchesCacheRepo()` confirms the same cache repo or
- * snapshot path.
+ * True when a complete cached row already offers this custom-folder snapshot. A GGUF or
+ * precision-folder repo reports no variants, so there only the same path proves it.
  */
 export function isShadowedByActiveCacheRow(
   lora: {

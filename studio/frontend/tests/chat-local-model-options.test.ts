@@ -366,7 +366,7 @@ test("image and video checkpoints stay out of chat, and speech rows carry their 
   assert.equal(options[1]?.audioType, undefined);
 });
 
-test("audio-only local models with can_chat: false stay routable while non-audio non-chat models stay excluded", () => {
+test("a cache snapshot that cannot chat is left out unless it is audio; other sources are listed as before", () => {
   const customHfTtsSnap =
     String.raw`E:\old\hub\models--unsloth--orpheus-3b-0.1-ft\snapshots\abc123`;
   const customHfEmbSnap =
@@ -433,9 +433,10 @@ test("audio-only local models with can_chat: false stay routable while non-audio
     [
       ["/models/orpheus-local", "snac"],
       [customHfTtsSnap, "snac"],
+      ["/models/bge-local", undefined],
     ],
   );
-  for (const option of options) {
+  for (const option of options.filter((option) => option.audioType)) {
     const pipelineTag = audioPipelineTagFor(option.audioType, true, false);
     assert.equal(pipelineTag, "text-to-speech");
     assert.equal(
@@ -513,4 +514,28 @@ test("an oMLX folder with a plain name is an MLX row in the On Device picker", a
   ]);
   assert.equal(custom?.localSource, "custom");
   assert.equal(loraFormat(custom), "checkpoint");
+});
+
+test("a cache snapshot with GGUF and safetensors files is offered as GGUF, whichever row comes first", () => {
+  const id = String.raw`E:\hub\models--org--mixed\snapshots\1`;
+  const snapshot = (format: string) =>
+    row({
+      id,
+      path: id,
+      source: "hf_cache",
+      // biome-ignore lint/style/useNamingConvention: API schema
+      active_cache: false,
+      // biome-ignore lint/style/useNamingConvention: API schema
+      model_format: format,
+    });
+  for (const formats of [
+    ["safetensors", "gguf"],
+    ["gguf", "safetensors"],
+  ]) {
+    const options = chatLocalModelOptions(formats.map(snapshot));
+    assert.deepEqual(
+      options.map((option) => [option.id, option.isGguf]),
+      [[id, true]],
+    );
+  }
 });

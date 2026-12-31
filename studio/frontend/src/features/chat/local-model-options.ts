@@ -43,17 +43,32 @@ export function chatLocalModelOptions(
 ): LoraModelOption[] {
   const options: LoraModelOption[] = [];
   const seen = new Set<string>();
+  const isCacheSnapshot = (model: LocalModelInfo) =>
+    model.source === "hf_cache" && isOtherCacheSnapshot(model);
+  // A directory load picks its GGUF before Transformers, so a mixed snapshot is GGUF only.
+  const ggufSnapshots = new Set(
+    rows
+      .filter(
+        (model) =>
+          isCacheSnapshot(model) &&
+          model.model_format === "gguf" &&
+          !model.partial,
+      )
+      .map((model) => normalizePathId(model.load_id ?? model.id)),
+  );
+  const offersSnapshot = (model: LocalModelInfo, key: string) =>
+    isCacheSnapshot(model) &&
+    (model.model_format === "gguf" || !ggufSnapshots.has(key)) &&
+    (Boolean(model.audio_type) ||
+      (model.capabilities?.can_chat !== false && isChatTask(model.task)));
   for (const model of rows) {
-    const isCustomHfCache =
-      model.source === "hf_cache" && isOtherCacheSnapshot(model);
     const loadId = model.load_id ?? model.id;
     const seenKey = normalizePathId(loadId);
     if (
       model.partial ||
-      model.companion_prefetch === true ||
-      (!model.audio_type && model.capabilities?.can_chat === false) ||
-      (!CHAT_LOCAL_SOURCES.has(model.source) && !isCustomHfCache) ||
-      (isCustomHfCache && !model.audio_type && !isChatTask(model.task)) ||
+      !(
+        CHAT_LOCAL_SOURCES.has(model.source) || offersSnapshot(model, seenKey)
+      ) ||
       seen.has(seenKey) ||
       isDiffusionTask(model.task)
     ) {
