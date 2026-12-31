@@ -261,3 +261,22 @@ def test_only_a_locked_mapped_cache_launch(argv, env, expected):
 )
 def test_what_keeps_the_weights_in_ram(argv, env, registers, expected):
     assert lc._weights_stay_in_ram(argv, env, registers) is expected
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+@pytest.mark.parametrize("group", ["cuda-linux", "cuda-win"])
+def test_dont_reserve_ram_keeps_the_expert_cache_on_the_mapped_file(tmp_path, group):
+    """With RAM for pinned experts, the plan dropped the load mode and the cache with it."""
+    profiles = {
+        "auto": {**_CARD, "ram_mib": 65000, "avail_mib": 52000},
+        "mapped": {**_CARD, "ram_mib": 65000, "avail_mib": 52000, "no_ram_reserve": True},
+        "mapped_less": {**_CARD, "avail_mib": 19000, "no_ram_reserve": True},
+    }
+    cells = [f"{group}|qwen4_35b_a3b_iq3xxs|v8|g4|r32|{name}" for name in profiles]
+    [plans] = H.plan_variants(tmp_path, [(cells, {})], profiles = profiles)
+    auto, mapped, less = (plans[cell][2] for cell in cells)
+    assert H.flag(auto, "--load-mode") == "none"
+    for argv in (mapped, less):
+        assert H.flag(argv, "--load-mode") is None
+        assert H.flag(argv, "--moe-cache-mib") == "auto"
+    assert H.flag(mapped, "-c") == H.flag(auto, "-c")
