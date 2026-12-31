@@ -637,6 +637,30 @@ def test_beside_an_extended_side_only_the_tone_of_the_picture_follows():
     assert abs(beyond - beside[0]) < 0.5 * abs(beyond - beside[1])
 
 
+def test_a_sky_of_another_colour_beside_an_extended_side_shows_no_harder_line():
+    import numpy as np
+    from PIL import Image
+
+    height, width, side = 700, 1100, 700
+    source = np.zeros((height, width, 3), np.uint8) + np.array((150, 175, 205), np.uint8)
+    # The model draws the sky 40 levels redder, and goes over to it softly around the join.
+    way = np.clip((np.arange(width) - (side - 26)) / 40, 0, 1)
+    drawn = np.rint(source + (way * way * (3 - 2 * way))[None, :, None] * (40, 0, -20))
+    mask = Image.new("L", (width, height), 0)
+    mask.paste(255, (side, 0, width, height))
+    drawn = Image.fromarray(drawn.astype(np.uint8))
+    out = diffusion_mask.keep_outside_mask(drawn, Image.fromarray(source), mask, extending = True)
+
+    def hardest(image):
+        line = np.asarray(image).astype(float).mean(0)[side - 60 : side + 60]
+        return np.abs(line[8:] - line[:-8]).max()
+
+    assert hardest(out) <= hardest(drawn)
+    moved = np.abs(np.asarray(out).astype(int) - source).max(-1)
+    assert not moved[:, : side - 136].any()
+    assert moved[:, : side - 10].max() <= 12
+
+
 def test_another_picture_around_the_mask_is_no_colour_shift():
     import numpy as np
 
