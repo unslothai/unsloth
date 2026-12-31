@@ -419,13 +419,17 @@ def _is_full_finetune(model):
     return any(p.requires_grad for p in model.parameters())
 
 
-# LoRA on the experts of a mixture of experts: r = 16 on Qwen3-30B-A3B is 2.4 GiB of gradients. The plan of
-# offload_layers = "auto" counts them once. Smaller LoRAs keep torch's default.
+# r = 16 on Qwen3-30B-A3B's experts is 2.4 GiB of gradients. Smaller LoRAs keep torch's default.
 _LARGE_LORA_GRAD_BYTES = 1 << 30
+_LAYOUT_MARKS = ("_unsloth_tp", "_unsloth_pp", "_unsloth_ep", "_unsloth_fsdp2_native")
+
+
+def _cut_by_a_layout(model):
+    return any(vars(m).get(mark) for m in model.modules() for mark in _LAYOUT_MARKS)
 
 
 def _has_large_lora(model):
-    if getattr(model, "peft_config", None) is None:
+    if getattr(model, "peft_config", None) is None or _cut_by_a_layout(model):
         return False
     skipped = set(getattr(model, "_ddp_params_and_buffers_to_ignore", None) or ())
     size = sum(

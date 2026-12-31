@@ -38,6 +38,7 @@ CASES = [
     ("peft_large", "peft", {}, {}),
     ("peft_large_off", "peft", {"UNSLOTH_DDP_GRADIENT_AS_BUCKET_VIEW": "0"}, {}),
     ("grpo_peft_large", "peft", {}, {}),
+    ("ep_peft_large", "peft", {}, {}),
     ("fp16_hook", "peft", {"UNSLOTH_DDP_COMM_HOOK": "fp16"}, {}),
 ]
 _HAS_LAZY = (
@@ -150,6 +151,7 @@ def test_large_lora_keeps_one_copy_of_its_gradients(ranks):
         assert off["view"] is False and off["n_grad_storages"] > 1
         assert on["grads"] == off["grads"] and on["params"] == off["params"]
         assert ranks[rank]["grpo_peft_large"]["view"] is False  # it averages its gradients itself
+        assert ranks[rank]["ep_peft_large"]["view"] is False
 
 
 def test_comm_hook_opt_in(ranks):

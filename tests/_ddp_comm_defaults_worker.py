@@ -97,6 +97,8 @@ def run_rank(rank, port, queue, cases):
                     )
                 installed = defaults.install_unsloth_ddp_comm_defaults(trainer)
                 model = build(kind)
+                if name.startswith("ep_"):
+                    model._unsloth_ep = object()
                 ddp = accelerator.prepare_model(model)
                 opt = torch.optim.SGD(ddp.parameters(), lr = 0.1)
                 x, y = batch(rank)
