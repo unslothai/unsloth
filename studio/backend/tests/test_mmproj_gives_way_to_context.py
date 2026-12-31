@@ -134,3 +134,167 @@ def test_log_says_what_the_smaller_projector_costs_a_picture(tmp_path):
         "up to 2048 tokens each with mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf, "
         "in place of 4096 with mmproj-Muse-Glimmer-1.5-30B-BF16.gguf" in text
     ), text[-3000:]
+
+
+def test_a_projector_that_costs_over_a_quarter_of_the_context_stays_in_ram(tmp_path):
+    profiles = {
+        f"f{f}": {
+            "cuda_card": ("NVIDIA GeForce RTX 5090", "12.0"),
+            "total_mib": 32607,
+            "free_mib": f,
+            "ram_mib": 64636,
+            "avail_mib": 51200,
+        }
+        for f in (24600, 24800, 25200, 25600)
+    }
+    profiles["kept"] = {**profiles["f24800"], "extra_args": ["--mmproj-offload"]}
+    cell = "cuda-linux|qwen36_35b_a3b_q4kxl|v32|g4|r64|"
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    cells = [cell + p for p in profiles]
+    new, off, no_visit = H.plan_variants(
+        tmp_path,
+        [
+            (cells, {}, release),
+            (cells, {"UNSLOTH_MMPROJ_KEEPS_CONTEXT": "0"}, release),
+            (cells, {"UNSLOTH_MMPROJ_VISIT": "off"}, release),
+        ],
+        profiles = profiles,
+    )
+    plan = {p: _plan(new[cell + p]) for p in profiles}
+    old = {p: _plan(off[cell + p]) for p in profiles}
+    for p in ("f24800", "f25200"):
+        assert old[p]["ctx"] < 0.75 * old["f24600"]["ctx"] and not old[p]["cpu"], old[p]
+        assert plan[p]["ctx"] > plan["f24600"]["ctx"] and plan[p]["cpu"], plan[p]
+        assert _plan(no_visit[cell + p]) == old[p]
+    assert old["f25600"]["ctx"] >= 131072
+    assert plan["f25600"] == old["f25600"] and plan["kept"] == old["kept"]
+    assert not plan["f25600"]["cpu"] and not plan["kept"]["cpu"]
+
+
+def test_the_projector_never_leaves_the_card_for_fewer_chats_or_no_drafter():
+    from core.inference.auto_one_card import Plan
+    from core.inference.llama_cpp import _ProjectorInRamPlan
+
+    today = Plan(66816, 4, True, False, True)
+    again = _ProjectorInRamPlan(today)
+    again.settle(Plan(163584, 4, True, False, False), spilled = False)
+    for plan, spilled in (
+        (Plan(163584, 1, True, False, False), False),
+        (Plan(163584, 4, False, False, False), False),
+        (Plan(89088, 4, True, False, False), False),
+        (Plan(163584, 4, True, False, False), True),
+    ):
+        with pytest.raises(_ProjectorInRamPlan) as back:
+            again.settle(plan, spilled = spilled)
+        assert not back.value.on and back.value.today == today
+    back.value.settle(today, spilled = False)
+
+
+def test_smaller_prompt_parts_give_todays_plan_back():
+    from core.inference.auto_one_card import Plan
+    from core.inference.llama_cpp import _ProjectorInRamPlan
+
+    again = _ProjectorInRamPlan(Plan(87040, 4, True, False, True), ubatch = 1024)
+    longer = Plan(145152, 4, True, False, False)
+    again.settle(longer, spilled = False, ubatch = 1024)
+    with pytest.raises(_ProjectorInRamPlan) as back:
+        again.settle(longer, spilled = False, ubatch = 512)
+    assert not back.value.on
+
+
+@pytest.mark.parametrize("group", ["rocm-linux", "rocm-win"])
+def test_a_radeon_card_moves_the_projector_only_when_asked(tmp_path, group):
+    cell = f"{group}|qwen38_27b_q4kxl|v24|g4|r64|f20800"
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    auto, off, on = H.plan_variants(
+        tmp_path,
+        [
+            ([cell], env, release)
+            for env in (
+                {},
+                {"UNSLOTH_MMPROJ_KEEPS_CONTEXT": "0"},
+                {"UNSLOTH_MMPROJ_KEEPS_CONTEXT": "1"},
+            )
+        ],
+        profiles = {"f20800": {**CARD, "free_mib": 20800}},
+    )
+    assert auto[cell][2] == off[cell][2] and not _plan(auto[cell])["cpu"]
+    assert auto[cell][0]["env_added"]["GGML_CUDA_POOL_CROSS_FLUSH"] == "1"
+    assert _plan(on[cell])["cpu"] and _plan(on[cell])["ctx"] > _plan(auto[cell])["ctx"]
+
+
+def test_the_projector_never_costs_the_saved_chats(tmp_path):
+    cell = "rocm-win|inkling2_mini_q4kxl|v24|g4|r16|f20400"
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    new, off = H.plan_variants(
+        tmp_path,
+        [([cell], {"UNSLOTH_MMPROJ_KEEPS_CONTEXT": v}, release) for v in ("1", "0")],
+        profiles = {"f20400": {**CARD, "free_mib": 20400}},
+    )
+    assert int(H.flag(off[cell][2], "--cache-ram")) > 0
+    assert new[cell][2] == off[cell][2]
+
+
+@pytest.mark.parametrize("refusal", [ValueError, RuntimeError, OSError])
+def test_a_second_plan_that_cannot_start_gives_todays_launch(refusal):
+    import threading
+    from types import SimpleNamespace
+
+    from core.inference import llama_cpp as lc
+    from core.inference.auto_one_card import Plan
+
+    today, seen = Plan(66816, 4, True, False, True), []
+
+    def load(
+        self,
+        intent,
+        load_cancel_event = None,
+    ):
+        plan = lc._PROJECTOR_IN_RAM_PLAN.plan
+        seen.append(plan and plan.on)
+        if plan is None:
+            raise lc._ProjectorInRamPlan(today)
+        if plan.on:
+            raise refusal("This model and context need about 5 GB of system RAM")
+        return plan.today
+
+    backend = SimpleNamespace(_serial_load_lock = threading.RLock(), _cancel_event = threading.Event())
+    wrapped = lc._plan_again_with_projector_in_ram(load)
+    assert wrapped(backend, None) == today and seen == [None, True, False]
+
+    def broken(
+        self,
+        intent,
+        load_cancel_event = None,
+    ):
+        raise refusal("no server")
+
+    with pytest.raises(refusal):
+        lc._plan_again_with_projector_in_ram(broken)(backend, None)
+
+
+def test_a_second_plan_whose_server_dies_gives_todays_launch(tmp_path):
+    profiles = {
+        "f24800": {
+            "cuda_card": ("NVIDIA GeForce RTX 5090", "12.0"),
+            "total_mib": 32607,
+            "free_mib": 24800,
+            "ram_mib": 64636,
+            "avail_mib": 51200,
+        }
+    }
+    cell = "cuda-linux|qwen36_35b_a3b_q4kxl|v32|g4|r64|f24800"
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    off, died = H.plan_variants(
+        tmp_path,
+        [
+            ([cell], {"UNSLOTH_MMPROJ_KEEPS_CONTEXT": "0"}, release),
+            ([cell], {}, {**release, "LAUNCH_PLAN_TEXTONLY_RETRY": "1"}),
+        ],
+        profiles = profiles,
+    )
+    today, row = off[cell], died[cell][0]
+    models = str(tmp_path / "models")
+    assert "--no-mmproj-offload" in row["argv"]
+    assert H.normalize(row["retry_argv"], models) == today[2]
+    assert "LLAMA_MMPROJ_VISIT" not in row["retry_env_added"]

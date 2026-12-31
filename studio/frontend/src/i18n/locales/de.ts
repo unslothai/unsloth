@@ -5987,6 +5987,7 @@ export const de = {
         "Dropout-Wahrscheinlichkeit für LoRA-Schichten, um Overfitting zu reduzieren.",
       visionLayers: "Vision-Schichten",
       languageLayers: "Sprach-Schichten",
+      audioLayers: "Audio-Schichten",
       attentionModules: "Attention-Module",
       mlpModules: "MLP-Module",
       targetModules: "Ziel-Module",
@@ -6167,6 +6168,8 @@ export const de = {
         preferencePromptLength: "Die maximale Prompt-Länge muss kürzer als die Kontextlänge sein.",
         embeddingLearningRateRange:
           "Geben Sie eine Embedding-Lernrate größer als 0 und kleiner als 1 ein.",
+        audioLoraTargetRequired:
+          "Nichts zu trainieren. Aktivieren Sie Sprach- oder Audio-Schichten und Attention- oder MLP-Module.",
         imageLoraTargetRequired:
           "Nichts zu trainieren. Aktivieren Sie Vision- oder Sprach-Schichten und Attention- oder MLP-Module.",
         cptLoraTargetRequired:

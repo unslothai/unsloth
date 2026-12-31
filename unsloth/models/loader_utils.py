@@ -4375,11 +4375,12 @@ class _Float8TensorLinearAdd(torch.autograd.Function):
 
 def _float8_tensor_lora_add(self, x):
     from ..kernels.fp8 import fp8_linear_onto
-    from ..kernels.utils import _fp8_add_operands
+    from ..kernels.utils import _fp8_add_operands, forward_replaced
 
     weight = self.weight
     if (
-        weight.requires_grad
+        forward_replaced(self, _float8_tensor_linear_forward)
+        or weight.requires_grad
         or x.dtype is not torch.bfloat16
         or weight.device != x.device
         or _fp8_add_operands(weight, None) is None
@@ -7934,7 +7935,7 @@ def gpt_oss_checkpoint_has_fused_experts(
     model_name = None,
     **hub_kwargs,
 ):
-    """True when a gpt-oss checkpoint stores fused experts, which zoo's bnb split classes cannot load."""
+    """True for fused gpt-oss experts, which zoo's bnb split classes cannot load; None if unknown."""
     if config is None:
         return None
     quantization_config = getattr(config, "quantization_config", None)
@@ -7987,7 +7988,7 @@ def gpt_oss_checkpoint_has_fused_experts(
             "without their bitsandbytes quantization state, so the experts cannot be restored. Reload the "
             "original 16-bit checkpoint with `load_in_4bit = True` instead."
         )
-    return layout == "fused"
+    return None if layout is None else layout == "fused"
 
 
 def quantization_config_is_bnb_4bit(quantization_config):

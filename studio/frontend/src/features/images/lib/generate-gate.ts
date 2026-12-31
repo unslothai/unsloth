@@ -2,8 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 
-export const SWITCHING_MODEL_NOTICE =
-  "Switching models. Generate turns back on once the new model has loaded.";
+export const SWITCHING_MODEL_NOTICE = "Switching models";
 export const RELOAD_AND_GENERATE_LABEL = "Reload and generate";
 
 export interface GenerateGateInput {
@@ -49,7 +48,7 @@ export function generateGate(input: GenerateGateInput): GenerateGate {
     disabled,
     action,
     label: action === "reload" ? RELOAD_AND_GENERATE_LABEL : action === "queue" ? "Queue" : "Generate",
-    notice: input.busy !== null ? null : switching ? SWITCHING_MODEL_NOTICE : reload || missing || input.loraNote || null,
+    notice: input.busy !== null ? null : switching && input.loaded ? SWITCHING_MODEL_NOTICE : reload || missing || input.loraNote || null,
   };
 }
 

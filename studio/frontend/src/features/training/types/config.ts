@@ -177,6 +177,8 @@ export interface TrainingConfigState {
   isVisionModel: boolean;
   isEmbeddingModel: boolean;
   isAudioModel: boolean;
+  // Hears audio through a tower of its own; isAudioModel also covers speech output.
+  isAudioInputModel: boolean;
   audioCapabilityUnknown: boolean;
   isLoadingModelDefaults: boolean;
   modelDefaultsError: string | null;
@@ -194,6 +196,7 @@ export interface TrainingConfigState {
   finetuneLanguageLayers: boolean;
   finetuneAttentionModules: boolean;
   finetuneMLPModules: boolean;
+  finetuneAudioLayers: boolean;
   targetModules: string[];
   // Picked or imported by the user, not a preset's.
   targetModulesTyped: boolean;
@@ -228,6 +231,7 @@ export type AdvancedSettingsBaseline = Partial<
     | "finetuneLanguageLayers"
     | "finetuneAttentionModules"
     | "finetuneMLPModules"
+    | "finetuneAudioLayers"
     | "loraRank"
     | "loraAlpha"
     | "loraDropout"
@@ -349,6 +353,7 @@ export interface TrainingConfigActions {
   setFinetuneLanguageLayers: (value: boolean) => void;
   setFinetuneAttentionModules: (value: boolean) => void;
   setFinetuneMLPModules: (value: boolean) => void;
+  setFinetuneAudioLayers: (value: boolean) => void;
   setTargetModules: (value: string[]) => void;
   setS3Config: (value: S3Config | null) => void;
   restoreRunConfig: (config: Record<string, unknown>) => void;

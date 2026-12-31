@@ -25,7 +25,7 @@ const noop = () => undefined;
 type Plan = { required_bytes: number; total_bytes: number } | null | undefined;
 
 function card(props: Record<string, unknown>, plan: Plan, offer?: Partial<DownloadOffer>) {
-  const seen: { choices?: StubElement["props"]; run?: () => void; whole: number; asked?: string } = { whole: 0 };
+  const seen: { choices?: StubElement["props"]; run?: () => void; whole: number; asked?: string; picked?: string } = { whole: 0 };
   let states = 0;
   const { SafetensorsDownloadCard } = loadWithStubs<{ SafetensorsDownloadCard: (props: object) => never }>(
     new URL("../src/features/hub/catalog/safetensors-download-card.tsx", import.meta.url),
@@ -54,8 +54,9 @@ function card(props: Record<string, unknown>, plan: Plan, offer?: Partial<Downlo
       "../download-manager/use-hub-download-queue": { useHubDownloadPlan: () => undefined, useHubQueue: noop },
       "../download-manager/hub-plan-progress": parts,
       "./use-required-assets-download": {
-        useRequiredAssetsDownload: ({ filename }: { filename?: string }) => {
-          seen.asked = filename;
+        useRequiredAssetsDownload: ({ filename, loadedFile }: { filename?: string; loadedFile?: string }) => {
+          seen.asked = loadedFile;
+          seen.picked = filename;
           return { plan, offer, checking: false, checkpointInstalled: false, dialog: null };
         },
       },
@@ -215,5 +216,7 @@ test("the plan of LTX-2.3 and LTX-2.5 is asked for the one file of the repositor
   assert.equal(asked("Lightricks/LTX-2.3", "video"), "ltx-2.3-22b-distilled.safetensors");
   assert.equal(asked("Lightricks/LTX-2.5", "video"), "diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors");
   for (const repoId of ["unsloth/LTX-2.3-FP8", "Lightricks/LTX-2", "unsloth/MiniMax-H3"]) assert.equal(asked(repoId, "video"), undefined);
+  // Nobody picked the file: as a pick it would start at once, without the window.
+  assert.equal(card({ repoId: "Lightricks/LTX-2.5", assetRuntime: "video" }, plan).seen.picked, undefined);
   assert.match(card({ repoId: "Lightricks/LTX-2.3", assetRuntime: "video", isPartial: true, onRunPlanned: () => undefined }, plan).text, /^On device Safetensors 61\.4 GB Run$/);
 });

@@ -16,11 +16,12 @@ import { isUntrainableModelFormat } from "./model-support";
 import { grpoValidationError } from "./grpo-config";
 import { preferenceValidationError } from "./preference-config";
 import {
-  imageLoraTrainsNothing,
   isGrpoSupported,
   isTextDataset,
   isTrainingLoraVariantSupportedOnDevice,
   isTrainingModelTypeSupportedOnDevice,
+  loraSwitchesTrainNothing,
+  showsAudioLoraSwitch,
 } from "./training-methods";
 
 export type StartValidationResult =
@@ -288,11 +289,13 @@ export function validateTrainingConfig(
   if (
     deviceType !== "mac" &&
     config.modelFormat !== "adapter" &&
-    imageLoraTrainsNothing(config)
+    loraSwitchesTrainNothing(config)
   ) {
     return {
       ok: false,
-      errorKey: "studio.training.validation.imageLoraTargetRequired",
+      errorKey: showsAudioLoraSwitch(config, false)
+        ? "studio.training.validation.audioLoraTargetRequired"
+        : "studio.training.validation.imageLoraTargetRequired",
     };
   }
   if (

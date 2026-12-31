@@ -5916,6 +5916,7 @@ export const ar = {
         "احتمال Dropout لطبقات LoRA لتقليل فرط التخصيص.",
       visionLayers: "طبقات الرؤية",
       languageLayers: "طبقات اللغة",
+      audioLayers: "طبقات الصوت",
       attentionModules: "وحدات الانتباه",
       mlpModules: "وحدات MLP",
       targetModules: "الوحدات المستهدفة",
@@ -6092,6 +6093,8 @@ export const ar = {
         preferencePromptLength: "يجب أن يكون الطول الأقصى للموجّه أقصر من طول السياق.",
         embeddingLearningRateRange:
           "أدخل معدل تعلم تضمين أكبر من 0 وأقل من 1.",
+        audioLoraTargetRequired:
+          "لا يوجد ما يُدرَّب. فعّل طبقات اللغة أو الصوت، ووحدات الانتباه أو وحدات MLP.",
         imageLoraTargetRequired:
           "لا يوجد ما يُدرَّب. فعّل طبقات الرؤية أو اللغة، ووحدات الانتباه أو وحدات MLP.",
         cptLoraTargetRequired:
