@@ -4,21 +4,22 @@
 // Chat adopts every load a sweep makes, and a mid-reload status turns its tool pills off, so its
 // settings are held for the whole sweep and its restore.
 
-/** Chat's own switches plus the model capabilities they are gated on (the sweep restores the same model). */
-export const HELD_CHAT_KEYS = [
+// Model reloads reset tool switches. Permission choices, grants and explicit refusals belong to Chat.
+const TOOL_SWITCHES = [
   "toolsEnabled",
   "codeToolsEnabled",
-  "codeToolsDeclinedUnderFullAccess",
   "imageToolsEnabled",
   "mcpEnabledForChat",
   "webFetchToolsEnabled",
   "deepResearchEnabled",
   "ragEnabled",
+] as const;
+
+export const HELD_CHAT_KEYS = [
+  ...TOOL_SWITCHES,
   "reasoningEnabled",
   "reasoningEffort",
   "preserveThinking",
-  "permissionMode",
-  "bypassPermissions",
   "autoCompactEnabled",
   "supportsTools",
   "supportsReasoning",
@@ -36,15 +37,21 @@ export interface StoreLike<S> {
   subscribe(listener: (state: S) => void): () => void;
 }
 
-/** Holds `keys` at their current values until `release`, putting back any that drift meanwhile. */
 export function holdChatSettings<S extends object>(
   store: StoreLike<S>,
-  keys: readonly string[] = HELD_CHAT_KEYS,
 ): { release: () => void } {
   const state = store.getState() as Record<string, unknown>;
   const held: Record<string, unknown> = {};
-  for (const k of keys) if (k in state) held[k] = state[k];
+  for (const k of HELD_CHAT_KEYS) if (k in state) held[k] = state[k];
+  let epoch = state.queuedSettingsEpoch;
   const drift = (s: Record<string, unknown>) => {
+    // Chat's tool setters advance this epoch. The status poll writes the switches directly.
+    if (s.activeThreadId !== state.activeThreadId) {
+      for (const key of TOOL_SWITCHES) delete held[key];
+    } else if (s.queuedSettingsEpoch !== epoch) {
+      for (const key of TOOL_SWITCHES) if (key in held) held[key] = s[key];
+      epoch = s.queuedSettingsEpoch;
+    }
     const back: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(held)) if (!Object.is(s[k], v)) back[k] = v;
     return back;

@@ -44,6 +44,9 @@ let system: Body = {};
 let hardware: Body = {};
 let onChat: ((signal: AbortSignal) => Response) | null = null;
 const chatState = {
+  permissionMode: "ask",
+  bypassPermissions: false,
+  sandboxLevel: "high",
   activeGgufVariant: "Q4_K_M" as string | null,
   setCheckpoint: (id: string) => {
     chatState.params.checkpoint = id;
@@ -106,7 +109,11 @@ const chat = {
   },
   unloadModel: async (body: Body, headers: unknown) => void record(UNLOAD, body, { headers }),
 };
-const authFetch = async (path: string, init: RequestInit = {}) => {
+type AuthFetch = typeof import("../src/features/auth/api.ts").authFetch;
+let sessionTransport: AuthFetch | undefined;
+let sessionPolicy: Body | undefined;
+const authFetch = async (path: string, init: RequestInit = {}, options?: Parameters<AuthFetch>[2]) => {
+  if (path === "/v1/chat/completions" && sessionTransport) return sessionTransport(path, init, options);
   record(path, init.body ? (JSON.parse(String(init.body)) as Body) : {}, {
     headers: init.headers,
     keepalive: init.keepalive,
@@ -116,12 +123,16 @@ const authFetch = async (path: string, init: RequestInit = {}) => {
   if (path === "/api/system/hardware") return Response.json(hardware);
   if (path !== "/v1/chat/completions") return Response.json({});
   if (onChat) return onChat(init.signal as AbortSignal);
+  return completionResponse();
+};
+
+function completionResponse() {
   const chunk = {
     choices: [{ delta: { content: "hi" }, finish_reason: "stop" }],
     timings: { predicted_per_second: 50, predicted_n: 8 },
   };
   return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`);
-};
+}
 
 const api = (name: string) => new URL(`../src/features/benchmarks/api/${name}.ts`, import.meta.url);
 const runSettings = loadWithStubs<{ currentRuntimePerModelConfig: () => Body }>(
@@ -172,6 +183,12 @@ const { runBenchmark } = loadWithStubs<typeof Runner>(api("bench-runner"), {
     sessionTurnFields: async (_: unknown, history: unknown[], id: string) => ({
       session_id: id,
       messages: history,
+      // Simulate a stale body returned by the asynchronous history builder.
+      permission_mode: "full",
+      bypass_permissions: true,
+      confirm_tool_calls: false,
+      sandbox_level: "low",
+      ...sessionPolicy,
     }),
     userMessage: (id: string) => ({ id }),
     assistantMessage: (id: string) => ({ id }),
@@ -218,6 +235,11 @@ beforeEach(() => {
   calls = [];
   onLoad = loaded;
   onChat = null;
+  sessionTransport = undefined;
+  sessionPolicy = undefined;
+  chatState.permissionMode = "ask";
+  chatState.bypassPermissions = false;
+  chatState.sandboxLevel = "high";
   kept = {};
   caps = {};
   saved = {};
@@ -542,11 +564,110 @@ test("a chat-session sweep reads chat once and gives each conversation its own s
   const finished = await run({ promptSet: "session", repetitions: 2 });
   assert.equal(snapshots, 1);
   assert.deepEqual(finished.meta.chat, { tools: ["python"] });
-  const turns = calls.filter((c) => c.path === "/v1/chat/completions").map((c) => String(c.body.session_id));
+  const completions = calls.filter((c) => c.path === "/v1/chat/completions");
+  for (const { body } of completions) {
+    assert.equal(body.permission_mode, "ask");
+    assert.equal(body.bypass_permissions, false);
+    assert.equal(body.confirm_tool_calls, true);
+    assert.equal(body.sandbox_level, "high");
+  }
+  const turns = completions.map((c) => String(c.body.session_id));
   const ids = [...new Set(turns)];
   assert.ok(ids.length > 1);
   for (const id of ids) assert.equal(turns.filter((x) => x === id).length, math.SESSION_TURNS);
   assert.deepEqual(deleted, { ids, deleteFiles: true });
+});
+
+// Use the real retry loop. Change policy only while the transport is waiting.
+for (const via of ["refresh", "Desktop", "refresh then Desktop"]) {
+  for (const change of ["Ask", "High", "unchanged"]) {
+    test("session retry via " + via + " with policy " + change, async (t) => {
+      const refresh = via !== "Desktop";
+      const desktop = via !== "refresh";
+      const mode = refresh ? "off" : "auto";
+      chatState.permissionMode = mode;
+      chatState.sandboxLevel = "low";
+      sessionPolicy = { permission_mode: mode, bypass_permissions: false, confirm_tool_calls: undefined };
+      let token = "old";
+      sessionTransport = loadWithStubs<{ authFetch: AuthFetch }>(
+        new URL("../src/features/auth/api.ts", import.meta.url),
+        {
+          "@/lib/account-transition": { accountTransitionPending: () => false },
+          "@/lib/api-base": { apiUrl: (path: string) => path, isTauri: desktop, getApiPort: () => null },
+          "./session": {
+            getAuthToken: () => token, getRefreshToken: () => "refresh", getAuthSessionMark: () => null,
+            mustChangePassword: () => false, setMustChangePassword() {},
+            storeAuthTokens: (access: string) => { token = access; },
+          },
+        },
+      ).authFetch;
+      let waited = 0;
+      const duringWait = () => {
+        waited++;
+        if (change === "Ask") chatState.permissionMode = "ask";
+        if (change === "High") chatState.sandboxLevel = "high";
+      };
+      const timer = globalThis.setTimeout;
+      if (desktop) {
+        t.mock.method(globalThis, "setTimeout", (fn: () => void, ms: number) =>
+          ms === 250 ? timer(() => { duringWait(); fn(); }, 0) : timer(fn, ms),
+        );
+      }
+      const attempts: string[] = [];
+      t.mock.method(globalThis, "fetch", async (path: string, init: RequestInit) => {
+        if (path === "/api/auth/refresh") {
+          await Promise.resolve();
+          if (!desktop) duringWait();
+          return Response.json({ access_token: "new", refresh_token: "rotated", must_change_password: false });
+        }
+        assert.equal(path, "/v1/chat/completions");
+        attempts.push(String(init.body));
+        if (refresh && attempts.length === 1) return new Response(null, { status: 401 });
+        assert.equal(new Headers(init.headers).get("Authorization"), refresh ? "Bearer new" : "Bearer old");
+        if (desktop && attempts.length === (refresh ? 2 : 1)) throw new TypeError("connection lost");
+        return completionResponse();
+      });
+
+      const { outcomes } = await run({ promptSet: "session" });
+      assert.equal(waited, 1);
+      assert.equal(JSON.parse(attempts[0]).permission_mode, mode);
+      assert.equal(JSON.parse(attempts[0]).sandbox_level, "low");
+      const failures = Number(refresh) + Number(desktop);
+      if (change === "unchanged") {
+        assert.equal(outcomes[0].state, "done");
+        assert.equal(attempts.length, failures + math.SESSION_TURNS);
+        assert.equal(attempts[failures], attempts[0]);
+      } else {
+        assert.equal(outcomes[0].state, "error");
+        assert.match(outcomes[0].reason ?? "", /permissions changed/);
+        assert.equal(attempts.length, failures);
+      }
+    });
+  }
+}
+
+test("a downgrade after a failed row survives the runner's delayed release", async (t) => {
+  const releases: (() => void)[] = [];
+  const schedule = page.setTimeout;
+  t.mock.method(page, "setTimeout", (fn: () => void, ms: number) => {
+    if (ms !== 15_000) return schedule(fn, ms);
+    const timer = schedule(fn, ms);
+    clearTimeout(timer);
+    releases.push(fn);
+    return timer;
+  });
+  t.mock.method(chat.useChatRuntimeStore, "setState", (patch: Body) => Object.assign(chatState, patch));
+  chatState.permissionMode = "full";
+  chatState.bypassPermissions = true;
+  onChat = () => new Response(null, { status: 500 });
+  const { outcomes } = await run({ promptSet: "session" });
+  assert.equal(outcomes[0].state, "error");
+  assert.equal(releases.length, 1);
+  chatState.permissionMode = "ask";
+  chatState.bypassPermissions = false;
+  releases[0]();
+  assert.equal(chatState.permissionMode, "ask");
+  assert.equal(chatState.bypassPermissions, false);
 });
 
 test("a context row whose KV fell back at start-up is skipped, with chat's KV set by hand", async () => {
