@@ -3389,8 +3389,17 @@ def _fp8_meta_model(auto_model, config, model_name, trust_remote_code, **hub_kwa
         )
 
 
-def _fp8_block_skips(auto_model, config, model_name, trust_remote_code, **hub_kwargs):
-    """Modules kept 16-bit in block FP8 (torchao needs 128-multiple widths), or None."""
+def _fp8_block_skips(
+    auto_model,
+    config,
+    model_name,
+    trust_remote_code,
+    *,
+    block = True,
+    classifier = False,
+    **hub_kwargs,
+):
+    """Modules kept 16-bit: a classifier's whole head; in block FP8 also widths torchao cannot take. Or None."""
     try:
         from transformers.quantizers.base import get_keys_to_not_convert
     except ImportError:
@@ -3399,10 +3408,12 @@ def _fp8_block_skips(auto_model, config, model_name, trust_remote_code, **hub_kw
     model = _fp8_meta_model(auto_model, config, model_name, trust_remote_code, **hub_kwargs)
     if model is None:
         return None
+    outside = _outside_backbone(model) if classifier else lambda name: False
     odd = [
         name
         for name, module in model.named_modules()
-        if isinstance(module, torch.nn.Linear) and any(size % 128 for size in module.weight.shape)
+        if isinstance(module, torch.nn.Linear)
+        and (outside(name) or (block and any(size % 128 for size in module.weight.shape)))
     ]
     return sorted({*odd, *get_keys_to_not_convert(model)}) if odd else None
 
@@ -3542,15 +3553,28 @@ def _copy_tokenizer_files(
     return count
 
 
-def _classifier_class(config):
-    """The auto class of a checkpoint saved as a classifier or reward model, else None."""
+def _outside_backbone(model):
+    """Tells whether a name belongs to a classifier's head."""
+    from transformers import PreTrainedModel
+
+    backbones = tuple(
+        name + "." for name, child in model.named_children() if isinstance(child, PreTrainedModel)
+    )
+    return lambda name: bool(backbones) and not name.startswith(backbones)
+
+
+def _classifier_class(config, load_config):
+    """The auto class that loads `load_config` if `config` is of a classifier or reward model, else None."""
     import transformers
     from ._utils import resolve_model_class
 
     for name in getattr(config, "architectures", None) or ():
         for task in ("SequenceClassification", "TokenClassification"):
             auto_model = getattr(transformers, f"AutoModelFor{task}")
-            if name.endswith(f"For{task}") and resolve_model_class(auto_model, config) is not None:
+            if (
+                name.endswith(f"For{task}")
+                and resolve_model_class(auto_model, load_config) is not None
+            ):
                 return auto_model
     return None
 
@@ -3588,6 +3612,7 @@ def _offline_quantize_to_fp8(
     if text_only and hasattr(config, "vision_config"):
         from ._utils import (
             _get_text_only_config,
+            _get_text_only_key_mapping,
             resolve_model_class,
             _is_family_text_decoder,
         )
@@ -3617,13 +3642,17 @@ def _offline_quantize_to_fp8(
         cache_name += "-rev-" + readable + "-" + digest
     if text_config is not None:
         cache_name += "-text-only"
-    # A trained classifier is converted as one: the text class would leave its head out.
-    classifier = None if is_vlm or text_config is not None else _classifier_class(config)
+    # A trained classifier is converted as one: the text or vision class would leave its head out.
+    classifier = _classifier_class(config, text_config or config)
+    if text_config is not None and not _get_text_only_key_mapping(config, text_config):
+        classifier = None  # Transformers 4 cannot load the text part as a classifier
     if num_labels not in (None, getattr(config, "num_labels", None)):
         classifier = None  # the head is made anew
     if classifier is not None:
         # Copies made without this lack the head.
-        cache_name += "-classifier"
+        cache_name += _fp8_copies.CLASSIFIER
+        for key in ("id2label", "label2id", "problem_type") if text_config is not None else ():
+            setattr(text_config, key, getattr(config, key, None))
     from ._missing_weights import is_output_head, lost_weights
     from ._utils import (
         RaiseUninitialized,
@@ -3673,12 +3702,19 @@ def _offline_quantize_to_fp8(
             config = text_config
         if nested_names:
             _merge_key_mapping(load_kwargs, nested_names)
-        auto_model = AutoModelForImageTextToText if is_vlm else classifier or AutoModelForCausalLM
+        auto_model = classifier or (AutoModelForImageTextToText if is_vlm else AutoModelForCausalLM)
         auto_processor = AutoProcessor if is_vlm else AutoTokenizer
         skips = None
-        if fp8_mode == "block":
+        if fp8_mode == "block" or classifier is not None:
             skips = _fp8_block_skips(
-                auto_model, config, model_name, trust_remote_code, revision = revision, token = token
+                auto_model,
+                config,
+                model_name,
+                trust_remote_code,
+                block = fp8_mode == "block",
+                classifier = classifier is not None,
+                revision = revision,
+                token = token,
             )
         qconfig = TorchAoConfig(
             _get_torchao_fp8_config(fp8_mode),
@@ -3759,7 +3795,10 @@ def _offline_quantize_to_fp8(
                 # Else Transformers 5 writes on rank 0 alone under expert / tensor parallel.
                 model.should_save_on_this_rank = lambda is_main_process: is_main_process
             _experts_split_in_host_ram(model)
-            heads = filter(is_output_head, lost_weights(model, loading_info["missing_keys"]))
+            missing = loading_info["missing_keys"]
+            heads = [name for name in lost_weights(model, missing) if is_output_head(name)]
+            if classifier is not None:
+                heads += filter(_outside_backbone(model), missing)
             # Keep the random head out of the copy: a classifier needs none; a load that needs one must report it.
             ignored = getattr(model, "_keys_to_ignore_on_save", None) or ()
             model._keys_to_ignore_on_save = [*ignored, *heads]
