@@ -4122,6 +4122,18 @@ def _cached_st_source(model: str):
         return None
 
 
+def _offline_st_scan_target(model: str) -> str:
+    from utils.paths import is_local_path
+    from utils.security.file_security import _hf_cache_snapshot_ref
+
+    # A local folder with a Hub-like name must not be judged by a cached Hub repo.
+    source = None if is_local_path(model) else _cached_st_source(model)
+    # Security: the gate skips a path it cannot tie to a cached repo, so scan that one by name.
+    if source is None or _hf_cache_snapshot_ref(str(source[1])) is None:
+        return model
+    return str(source[1])
+
+
 def _cached_st_weight_names(snapshot) -> list[str]:
     try:
         return sorted(
@@ -4518,9 +4530,8 @@ def update_embedding_model(
                 )
             )
         # Offline the gate reads the disk, so give it the copy the loader opens.
-        source = _cached_st_source(verify_target) if local_only_load else None
         if evaluate_file_security(
-            str(source[1]) if source is not None else verify_target,
+            _offline_st_scan_target(verify_target) if local_only_load else verify_target,
             hf_token = scan_token,
             load_subdirs = load_subdirs,
             local_only_load = local_only_load,

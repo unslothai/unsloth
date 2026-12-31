@@ -696,12 +696,11 @@ def test_embedder_is_found_right_after_the_models_folder_changed(
     assert embedder._resolve_cached_gguf(_EMBED_REPO) == str(snapshot / _EMBED_FILE)
 
 
-def test_offline_save_scans_the_copy_the_loader_opens(caches, embedder, monkeypatch, tmp_path):
-    import utils.security as security
+@pytest.fixture
+def offline_save(caches, embedder, monkeypatch):
     from routes import settings
     from utils import utils as backend_utils
 
-    repo, scanned = "org/st-embedder", []
     monkeypatch.setattr(backend_utils, "_hf_cache_roots", lambda: [caches["active"]])
     monkeypatch.setattr(backend_utils, "hf_env_offline", lambda: True)
     monkeypatch.setattr(settings, "_llama_backend_active", lambda *_: False)
@@ -710,19 +709,60 @@ def test_offline_save_scans_the_copy_the_loader_opens(caches, embedder, monkeypa
     monkeypatch.setattr("utils.models.is_embedding_model", lambda *_a, **_k: False)
     monkeypatch.setattr(settings, "set_rag_embedding_model", lambda *_a, **_k: None)
     monkeypatch.setattr(settings, "_embedding_model_response", lambda: "saved")
-    real = security.evaluate_file_security
-    monkeypatch.setattr(
-        security,
-        "evaluate_file_security",
-        lambda name, **kw: scanned.append(name) or real(name, **kw),
-    )
-    files = {"config.json": b"{}", "model.safetensors": b"ST"}
-    snapshot = _hub_tree(tmp_path / "custom", repo, files)
-    _register(caches, tmp_path / "custom")
 
-    payload = settings.EmbeddingModelPayload(embedding_model = repo)
-    assert settings.update_embedding_model(payload, True, "admin") == "saved"
-    assert scanned == [str(snapshot)]
+    def save(repo, force = False):
+        payload = settings.EmbeddingModelPayload(embedding_model = repo, force = force)
+        try:
+            return settings.update_embedding_model(payload, True, "admin")
+        except settings.HTTPException as exc:
+            return exc.status_code
+
+    return save
+
+
+_ST_REPO = "org/st-embedder"
+_SAFE_ST = {"config.json": b"{}", "model.safetensors": b"ST"}
+_PICKLE_ST = {"config.json": b"{}", "pytorch_model.bin": b"PK"}
+
+
+@pytest.mark.parametrize(("files", "result"), [(_SAFE_ST, "saved"), (_PICKLE_ST, 403)])
+def test_offline_save_scans_the_copy_the_loader_opens(
+    caches, offline_save, tmp_path, files, result
+):
+    _hub_tree(tmp_path / "custom", _ST_REPO, files)
+    _register(caches, tmp_path / "custom")
+    assert offline_save(_ST_REPO) == result
+
+
+@pytest.mark.parametrize("where", ["active", "custom"])
+def test_offline_save_never_trusts_pickles_linked_into_a_cache(
+    caches, offline_save, tmp_path, where
+):
+    from utils.utils import cached_st_source
+
+    root = caches["active"] if where == "active" else tmp_path / "custom"
+    snapshot = _hub_tree(root, _ST_REPO, _PICKLE_ST)
+    snapshot.rename(tmp_path / "elsewhere")
+    try:
+        snapshot.symlink_to(tmp_path / "elsewhere", target_is_directory = True)
+    except OSError:
+        pytest.skip("no symlinks here")
+    if where == "custom":
+        _register(caches, root)
+        assert cached_st_source(_ST_REPO) is None
+    assert offline_save(_ST_REPO, force = where == "active") != "saved"
+
+
+def test_offline_save_of_a_local_folder_ignores_a_hub_repo_of_that_name(
+    caches, offline_save, monkeypatch, tmp_path
+):
+    _hub_tree(caches["active"], _ST_REPO, _PICKLE_ST)
+    monkeypatch.chdir(tmp_path)
+    local = tmp_path / _ST_REPO
+    local.mkdir(parents = True)
+    for name, data in _SAFE_ST.items():
+        (local / name).write_bytes(data)
+    assert offline_save(_ST_REPO, force = True) == "saved"
 
 
 def test_embedder_repo_folder_spelled_in_another_case_is_found(caches, embedder, tmp_path):

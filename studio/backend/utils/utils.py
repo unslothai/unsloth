@@ -594,10 +594,15 @@ def cached_st_source(model_name: str) -> Optional[tuple]:
         snapshot = hf_cache_snapshot_dir_for_repo(candidate)
         if snapshot is None or not _is_loadable_st_snapshot(snapshot, candidate):
             from core.inference.model_cache_search import find_in_snapshots
+            from utils.security.file_security import _hf_cache_snapshot_ref
+
+            # Security: a snapshot linked out of its cache would load without the pickle scan.
             snapshot = find_in_snapshots(
                 candidate,
                 lambda root, repo = candidate: (
-                    root if _is_loadable_st_snapshot(root, repo) else None
+                    root
+                    if _hf_cache_snapshot_ref(str(root)) and _is_loadable_st_snapshot(root, repo)
+                    else None
                 ),
             )
         if snapshot is not None:
