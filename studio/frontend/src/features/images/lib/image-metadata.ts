@@ -6,6 +6,7 @@ import {
   detailerRecordOf,
   type DetailerRecord,
 } from "./detailer.ts";
+import { type ExtendCanvas, extendCanvasOf } from "./inpaint-options.ts";
 import type { DraftSpec } from "../api";
 import { xyGridCellSize } from "../image-size.ts";
 import { parseHiresInfotext } from "./hires-choice.ts";
@@ -898,6 +899,7 @@ export interface RestorableRecipe {
   batch_index: number;
   model: string | null;
   workflow?: string;
+  extend_canvas?: ExtendCanvas;
   loras: string[];
   draft?: DraftSpec;
   strength?: number;
@@ -953,6 +955,7 @@ export const APPLIED_RECIPE_KEYS = [
   "draft",
   "loras",
   "workflow",
+  "extend_canvas",
   "strength",
   "upscale",
   "reference_image_count",
@@ -1278,6 +1281,7 @@ export function recipeSettings(
     batch_index: clamp(int(r.batch_index), 0, batchSize - 1) ?? 0,
     model: str(r.model) ?? null,
     workflow: str(r.workflow),
+    extend_canvas: r.workflow === "outpaint" ? extendCanvasOf(r.extend_canvas) : undefined,
     loras: Array.isArray(r.loras)
       ? uniqueLoras(r.loras.flatMap(loraOf)).slice(0, MAX_LORAS)
       : [],

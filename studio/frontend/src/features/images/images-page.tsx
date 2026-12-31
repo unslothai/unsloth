@@ -570,6 +570,7 @@ import {
   INPAINT_PADDING_MAX,
   INPAINT_STRENGTH,
   type InpaintMaskRequestFields,
+  extendCanvasOf,
   inpaintMaskRequestFields,
   MASK_BLUR_DEFAULT,
   MASK_BLUR_MAX,
@@ -3408,9 +3409,7 @@ export function ImagesPage({
         toast.success(
           layer && !kept.marks
             ? "Settings and images restored. Mark the area again to reproduce this image."
-            : image.workflow === "outpaint"
-              ? "Settings and images restored. Choose the sides to extend again."
-              : "Settings and images restored",
+            : "Settings and images restored",
           detail,
         );
       } catch {
@@ -3512,6 +3511,12 @@ export function ImagesPage({
       else if (image.workflow === "inpaint") setInpaintStrength(image.strength);
       else if (image.workflow !== "outpaint") setStrength(image.strength);
     }
+    const canvas = reopened === "extend" ? extendCanvasOf(image.extend_canvas) : undefined;
+    if (canvas) {
+      const { percent, ...sides } = canvas;
+      setExtendPct(percent);
+      setExtendSides(sides);
+    }
     if (typeof image.upscale === "number") setUpscaleFactor(image.upscale);
     const detail = restoredDetailer(image);
     setDetailerOn(detail.enabled);
@@ -3554,7 +3559,10 @@ export function ImagesPage({
     setControlImage(null);
     const rescaled = overLimit
       ? { description: `${base.width} × ${base.height} is over this model's limit, so the output matches Image 1.` }
-      : shown.editSizing !== "source" && (restored.width !== base.width || restored.height !== base.height)
+      : reopened === "extend" && !canvas
+        ? { description: "This image did not record Sides and Expand by. Check both." }
+      // Inpaint and Extend take their size from the picture.
+      : reopened !== "extend" && reopened !== "inpaint" && shown.editSizing !== "source" && (restored.width !== base.width || restored.height !== base.height)
         ? { description: `Size scaled to ${restored.width} × ${restored.height} to fit the ${MIN_DIM}-${limits.maxSide} range.` }
         : undefined;
     const conditioned =
@@ -6814,6 +6822,7 @@ export function ImagesPage({
         ...enhancePromptRequestField(upsamplerCapability, enhanceOn && exact === null),
         ...(exact !== null && exact !== prompt.trim() ? { prompt: exact, saved_prompt: prompt.trim() } : {}),
         ...condFields,
+        extend_canvas: isExtend ? { percent: extendPct, ...extendSides } : undefined,
         ...detailerRequestField(detailerOn, detailerReady, detailerOptions),
         // Gated on loraCapable: a restore can leave adapters in state.
         loras: (() => {
@@ -7897,6 +7906,23 @@ export function ImagesPage({
   const latestHoldsUpload = useRef(holdsUpload);
   latestHoldsUpload.current = holdsUpload;
   const pickShowsOnly = stripPickShowsOnly(workflow, holdsUpload);
+  // The strip rests while the page redraws: a new element would redraw every tile.
+  const runTile = useMemo(
+    () =>
+      livePreviewShown && (
+        <RunStripTile
+          progress={genProgress}
+          current={stagePreviewShown}
+          onPick={() => {
+            if (pickShowsOnly) previewRequest.current += 1;
+            else editRequest.current += 1;
+            setPickedDuringRun(false);
+            setStageView("result");
+          }}
+        />
+      ),
+    [genProgress, livePreviewShown, stagePreviewShown, pickShowsOnly],
+  );
   const takePicture = (picture: StagePicture) =>
     void readSource(picture.read, (dataUrl) => handleInitChange(dataUrl, picture.id));
   const startOnStage = (picture: StagePicture, tool: WorkflowId) =>
@@ -8636,20 +8662,7 @@ export function ImagesPage({
                       ? null
                       : `image:${selected.id}`
                 }
-                lead={
-                  livePreviewShown && (
-                    <RunStripTile
-                      progress={genProgress}
-                      current={stagePreviewShown}
-                      onPick={() => {
-                        if (pickShowsOnly) previewRequest.current += 1;
-                        else editRequest.current += 1;
-                        setPickedDuringRun(false);
-                        setStageView("result");
-                      }}
-                    />
-                  )
-                }
+                lead={runTile}
                 examples={IMAGE_EXAMPLES}
                 onExample={(example) => workOnExample(example)}
                 onFile={(file) => void readSource(file, workOn)}

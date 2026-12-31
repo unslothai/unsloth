@@ -403,7 +403,13 @@ def _gguf_suits_the_ram(model: _Model, target: Any, auto: Optional[str]) -> bool
     from . import diffusion_memory as memory
 
     name = getattr(model.family, "name", None)
-    if not model.gguf or getattr(target, "backend", None) != "cuda":
+    if not model.gguf:
+        return False
+    if name == "minimax-h3-image":
+        from .diffusion_minimax_h3_image import ram_refusal
+        if ram_refusal(target) is not None:
+            return True
+    if getattr(target, "backend", None) != "cuda":
         return False
     if name == "minimax-h3":
         from .video_minimax_h3 import H3_RELEASED_LOAD_HOST_GB, h3_host_total_bytes
