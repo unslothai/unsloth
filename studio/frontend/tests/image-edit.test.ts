@@ -142,7 +142,7 @@ const models = loadWithStubs<{
   "../edit-conditioning": conditioning,
   "../image-size": sizes,
   "../image-generation-defaults": defaults,
-  "@/features/media-catalog/saved-model-settings": saved,
+  "@/features/media-catalog/saved-settings-store": saved,
   "../lib/connected-models": connected,
   "./edit-download": {},
   "@/i18n": { translate: (key: string) => key },
@@ -172,29 +172,6 @@ test("an edit goes to the picked model at the picture's size, saved under the us
   assert.equal(send(editModels({ ...status, workflows: ["reference"] }, [], [])[0])[0], "reference");
   const remote = { workflows: ["edit"], defaults: { steps: 4, guidance: 1 }, conditioning: {} };
   assert.deepEqual(send(editModels(null, [], [{ ...hosted, remote }])[0]).slice(3), ["add a hat", "p1", 4]);
-});
-
-test("viewer edits use saved quality for the loaded checkpoint without changing the source size", (t) => {
-  t.after(() => saved.setSavedSettings(null));
-  const ask = { prompt: "Edit", title: "Edit", image: "data:", width: 768, height: 512 };
-  const quality = (model: Model) => {
-    const { steps, guidance, width, height } = editRequest(model, ask);
-    return [steps, guidance, width, height];
-  };
-  const local = { ...status, display_repo_id: "studio/models", repo_id: "/cache/weights" };
-  const [picked] = editModels(local, [], []);
-  saved.setSavedSettings({
-    image: [{ model: "studio/models/q4.gguf", steps: 13, guidance: 3.5, width: 1024, height: 1024 }],
-  });
-  assert.deepEqual(quality(picked), [13, 3.5, 768, 512]);
-  const [other] = editModels({ ...local, gguf_filename: "other.gguf" }, [], []);
-  assert.deepEqual(quality(other), [undefined, undefined, 768, 512]);
-  const [limited] = editModels({
-    ...local, family: "minimax-h3-image", supports_guidance: false, generation_defaults: { guidance: 1 },
-  }, [], []);
-  assert.deepEqual(quality(limited).slice(0, 2), [6, 1]);
-  saved.setSavedSettings(null);
-  assert.deepEqual(quality(picked), [undefined, undefined, 768, 512]);
 });
 
 test("the loaded model must accept all the references in an edit", () => {
@@ -236,6 +213,7 @@ const connectionRun = loadWithStubs(new URL("../src/features/images/connection-r
 const editJob = (stubs: Record<string, unknown>) =>
   loadWithStubs<Job>(new URL("../src/features/images/edit-bar/edit-job.ts", import.meta.url), {
     zustand,
+    "@/features/media-catalog/saved-model-settings": { loadSavedModelSettings: async () => {} },
     "@/components/image-viewer": { placeEdit: async () => {}, retainPhoto: () => {} },
     "@/features/auth": { getAuthSessionEpoch: () => 1, authFetch: async () => ({}) },
     "@/i18n": { translate: (key: string) => key },
@@ -248,6 +226,40 @@ const editJob = (stubs: Record<string, unknown>) =>
     "@/lib/gallery-flags": { notifyGalleryChanged: () => {} },
     ...stubs,
   });
+
+test("the first viewer edit waits for the checkpoint's saved quality and keeps the source size", async (t) => {
+  t.after(() => saved.setSavedSettings(null));
+  const ask = { prompt: "Edit", title: "Edit", image: "data:", width: 768, height: 512 };
+  const quality = (model: Model) => {
+    const { steps, guidance, width, height } = editRequest(model, ask);
+    return [steps, guidance, width, height];
+  };
+  const local = { ...status, display_repo_id: "studio/models", repo_id: "/cache/weights" };
+  const [picked] = editModels(local, [], []);
+  const sent: unknown[] = [];
+  const job = editJob({
+    "@/lib/toast": { toast: { error: assert.fail } },
+    "@/features/media-catalog/saved-model-settings": {
+      loadSavedModelSettings: async () => {
+        await Promise.resolve();
+        saved.setSavedSettings({
+          image: [{ model: "studio/models/q4.gguf", steps: 13, guidance: 3.5, width: 1024, height: 1024 }],
+        });
+      },
+    },
+    "../api": { enqueueDiffusionImage: async (body: unknown) => (sent.push(body), { status: "cancelled" }) },
+  });
+  await job.startEdit({ key: "k", tool: "describe", model: picked, request: quality });
+  assert.deepEqual(sent, [[13, 3.5, 768, 512]]);
+  const [other] = editModels({ ...local, gguf_filename: "other.gguf" }, [], []);
+  assert.deepEqual(quality(other), [undefined, undefined, 768, 512]);
+  const [limited] = editModels({
+    ...local, family: "minimax-h3-image", supports_guidance: false, generation_defaults: { guidance: 1 },
+  }, [], []);
+  assert.deepEqual(quality(limited).slice(0, 2), [6, 1]);
+  saved.setSavedSettings(null);
+  assert.deepEqual(quality(picked), [undefined, undefined, 768, 512]);
+});
 
 test("an edit sent while its model downloads runs once it loads, and stopping never loads it", async () => {
   const calls: unknown[][] = [];

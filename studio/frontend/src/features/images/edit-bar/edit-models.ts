@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { loadSavedModelSettings, savedSettingsFor } from "@/features/media-catalog/saved-model-settings";
+import { savedSettingsFor } from "@/features/media-catalog/saved-settings-store";
 import { translate } from "@/i18n";
 import { loadedMediaName, mediaModelName } from "@/lib/loaded-media-name";
 
@@ -151,7 +151,6 @@ function readPick(): EditPick | null {
 }
 
 export function useEditModels(busy: boolean) {
-  useEffect(() => void loadSavedModelSettings(), []);
   const [status, setStatus] = useState<DiffusionStatus | null>(null);
   const [downloaded, setDownloaded] = useState<ChatImageModel[]>([]);
   const [known, setKnown] = useState(false);
@@ -227,7 +226,6 @@ function savedEditQuality(status: DiffusionStatus) {
   const repo = status.display_repo_id ?? status.repo_id;
   const saved = repo && savedSettingsFor("image", repo, status.gguf_filename);
   if (!saved) return {};
-  // Keep the edit canvas tied to the source, even if the preset includes a size.
   const limit = maxStepsFor(status.family);
   return {
     steps: limit === null ? saved.steps : Math.min(saved.steps, limit),
