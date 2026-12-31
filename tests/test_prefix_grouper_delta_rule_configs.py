@@ -67,7 +67,6 @@ def chunk_local_cumsum_scalar_kernel(x, scale, H: tl.constexpr, HAS_SCALE: tl.co
 def not_tuned(x):
     pass
 """
-    # Triton reads a kernel's source from its file.
     return module, source
 
 
@@ -156,7 +155,7 @@ def test_every_layer_launches_the_settled_config(kernels, fla_cache, monkeypatch
     if full == "1":
         assert len(timed) == 4 + 9 + 3 + 3 + 2
     else:
-        assert timed == [3, 4]  # chunk_fwd_kernel_o, once
+        assert timed == [3, 4]
         layer = [("chunk_local_cumsum_scalar_kernel", 1, 3), ("recompute_w_u_fwd_kernel", 4, 3)]
         layer += [(name, 4, stages) for name, stages in own.items()]
         assert launched == layer * 3
@@ -181,7 +180,6 @@ def test_each_card_has_its_own_picks(kernels, fla_cache, monkeypatch):
     def stages(size = 128):
         return [c.num_stages for c in tuner.prune_configs({"K": size, "V": size})]
 
-    # Timed, TRL's own pick, fla's table, and a card without measurements; twice, as cards can alternate.
     for _ in range(2):
         for card[0], left in (
             ((8, 6), [2, 3, 4]),
