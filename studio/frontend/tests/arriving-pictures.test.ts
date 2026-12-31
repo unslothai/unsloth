@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { loadWithStubs } from "./helpers/module-stubs.ts";
-import { effect, handler } from "./helpers/page-code.ts";
+import { effect, handler, passed } from "./helpers/page-code.ts";
 
 type Pick = (
   slot: string | null,
@@ -18,6 +18,7 @@ type Hook = { busy: boolean; slots: string[]; note: string | null; pick: Pick; d
 function arriving(onLost?: () => void) {
   const cells: unknown[] = [];
   let at = 0;
+  const toasts: unknown[] = [];
   const reads = new Map<string, (url: string | null) => void>();
   const read = (name: string) => new Promise<string | null>((resolve) => reads.set(name, resolve));
   const { useArrivingPictures, arrivingNote } = loadWithStubs<{
@@ -51,7 +52,8 @@ function arriving(onLost?: () => void) {
       },
     },
     "@/lib/image-fit": { MAX_UPLOAD_IMAGE_SIDE: 4096 },
-    "@/lib/toast": { toast: { error: () => {} } },
+    "@/lib/toast": { toast: { error: (...said: unknown[]) => void toasts.push(said) } },
+    "@/lib/utils": {},
   });
   const view = () => {
     at = 0;
@@ -64,7 +66,7 @@ function arriving(onLost?: () => void) {
     reads.get(name)?.(url);
     await new Promise((resolve) => setTimeout(resolve, 0));
   };
-  return { view, got, pick, answer, arrivingNote };
+  return { view, got, pick, answer, arrivingNote, toasts };
 }
 
 const file = (name: string) => new File([], name);
@@ -156,12 +158,18 @@ function imagesPage(opens: "reference" | "create", extras = 9) {
       draw();
     },
     pictureIdOf: () => undefined,
+    get referenceImages() {
+      return drawn.refs;
+    },
+    referencePlaces: { current: new Map() },
     setReferenceImages: (next: (prev: string[]) => string[]) => change({ refs: next(page.refs) }),
     withTypedWords: (open: () => void) => open(),
     setWorkflow: (tool: string) => change({ workflow: tool }),
     workOn: (url: string) => change({ initImage: url }),
     applyEditSource: (url: string) => change({ initImage: url, workflow: "reference" }),
   };
+  scope.filledOrRead = handler(PATH, "filledOrRead", scope);
+  scope.keepReferences = handler(PATH, "keepReferences", scope);
   scope.sourceLanded = handler(PATH, "sourceLanded", scope);
   scope.latestAddSource = { current: handler(PATH, "addSource", scope) };
   type Add = (source: unknown, tool?: string) => void;
@@ -184,6 +192,129 @@ test("Images: a second reference picked while the first still loads keeps both, 
       assert.deepEqual([page.initImage, page.refs], ["a", ["b", "c"]], `${opens} ${tool}`);
       assert.equal(view().busy, false);
     }
+});
+
+test("Images: a reference that cannot be read does not let a later one pass an earlier one", async () => {
+  const { page, answer, add } = imagesPage("reference");
+  for (const name of ["first", "a", "broken", "c"]) add(file(name));
+  await answer("first");
+  await answer("broken", null);
+  await answer("c");
+  await answer("a");
+  assert.deepEqual([page.initImage, page.refs], ["first", ["a", "c"]]);
+});
+
+const VIDEO = "features/video/video-page.tsx";
+
+test("Video: references are numbered in the order picked, also when one between them cannot be read", async () => {
+  for (const broken of [false, true]) {
+    const { view, answer } = arriving();
+    let refs: string[] = [];
+    const scope: Record<string, unknown> = {
+      get arriving() {
+        return view();
+      },
+      referenceLanding: { current: Promise.resolve() },
+      liveInputs: { current: { refusesReferences: false } },
+      hasReferenceRoom: true,
+      stageReferenceImage: (url: string) => url,
+      setReferenceImages: (next: (prev: string[]) => string[]) => void (refs = next(refs)),
+    };
+    const add = handler<(source: unknown) => void>(VIDEO, "addReference", scope);
+    add({ name: "a" });
+    add(file("b"));
+    add(file("c"));
+    await answer("b", broken ? null : "b");
+    await answer("c");
+    assert.deepEqual([refs, view().busy], [[], true]);
+    await answer("a");
+    assert.deepEqual([refs, view().busy], [broken ? ["a", "c"] : ["a", "b", "c"], false]);
+  }
+});
+
+test("Video: a reference that arrives after a switch to a model without references is left out", async () => {
+  const { view, answer } = arriving();
+  let refs: string[] = [];
+  const liveInputs = { current: { refusesReferences: false } };
+  const add = handler<(source: unknown) => void>(VIDEO, "addReference", {
+    arriving: view(),
+    referenceLanding: { current: Promise.resolve() },
+    liveInputs,
+    hasReferenceRoom: true,
+    stageReferenceImage: (url: string) => url,
+    setReferenceImages: (next: (prev: string[]) => string[]) => void (refs = next(refs)),
+  });
+  add(file("a"));
+  await answer("a");
+  add(file("late"));
+  liveInputs.current = { refusesReferences: true };
+  await answer("late");
+  assert.deepEqual([refs, view().busy], [["a"], false]);
+});
+
+test("Video: a picture put into the settings panel is one the page waits for", async () => {
+  const { view } = arriving();
+  let start: string | null = null;
+  const scope: Record<string, unknown> = {
+    get arriving() {
+      return view();
+    },
+    supportsFirstFrame: true,
+    setFirstFrame: (url: string) => (start = url),
+  };
+  scope.startOn = handler(VIDEO, "startOn", scope);
+  let read: (url: string) => void = () => {};
+  passed<(read: () => Promise<string>) => void>(VIDEO, "ImageDropzone", "onRead", scope)(
+    () => new Promise((resolve) => (read = resolve)),
+  );
+  assert.deepEqual([view().busy, view().slots, start], [true, ["start"], null]);
+  read("cat");
+  await settled();
+  assert.deepEqual([view().busy, start], [false, "cat"]);
+});
+
+test("the picture field hands its read to the page, or keeps the newest one itself", async () => {
+  const ZONE = "components/image-dropzone.tsx";
+  type Take = (read: () => Promise<string>, id?: string) => Promise<void>;
+  const got: unknown[] = [];
+  const scope: Record<string, unknown> = {
+    onRead: undefined,
+    selection: { current: 0 },
+    mounted: { current: true },
+    onChange: (url: string, id?: string) => got.push([url, id]),
+  };
+  const take = handler<Take>(ZONE, "take", scope);
+  let slow: (url: string) => void = () => {};
+  const old = take(() => new Promise((resolve) => (slow = resolve)));
+  await take(async () => "new", "id");
+  slow("old");
+  await old;
+  assert.deepEqual(got, [["new", "id"]]);
+  const handed: unknown[] = [];
+  scope.onRead = (read: unknown) => handed.push(read);
+  const read = async () => "mine";
+  await handler<Take>(ZONE, "take", scope)(read);
+  assert.deepEqual([handed, got.length], [[read], 1]);
+});
+
+test("a read handed over by the picture field says why it failed, unless it was given up", async () => {
+  const { view, got, pick, toasts } = arriving();
+  const refuse = async () => Promise.reject(new Error("Try a JPEG or PNG."));
+  await pick("start", refuse);
+  assert.deepEqual(toasts, [["Could not read the image", { description: "Try a JPEG or PNG." }]]);
+  void pick("start", refuse);
+  view().drop();
+  await settled();
+  assert.deepEqual([toasts.length, got], [1, []]);
+});
+
+test("the same file can be picked again after Cancel", () => {
+  const picked: unknown[] = [];
+  const target = { files: ["cat.png"], value: "cat.png" };
+  passed<(e: unknown) => void>("components/image-dropzone.tsx", "input", "onChange", {
+    readFile: (one: unknown) => picked.push(one),
+  })({ target });
+  assert.deepEqual([picked, target.value], [["cat.png"], ""]);
 });
 
 test("Images: a picture added while the picture to work on still loads comes after it", async () => {
@@ -278,45 +409,315 @@ test("a Generate that waits is told when a picture fails or all are cancelled, n
   assert.equal(lost, 2);
 });
 
-test("Images: Generate pressed while a picture is read draws once, as pressed, with that picture", () => {
-  const drawn: unknown[] = [];
+test("a slot emptied while its picture is read forgets the press, one that got its picture keeps it", async () => {
+  let lost = 0;
+  const { view, pick, answer, got } = arriving(() => lost++);
+  void pick("start", file("a"));
+  view().drop("end");
+  await answer("a");
+  view().drop("start");
+  assert.deepEqual([lost, got], [0, ["start:a"]]);
+  void pick("start", file("b"));
+  view().drop("start");
+  await answer("b");
+  assert.deepEqual([lost, got, view().busy], [1, ["start:a"], false]);
+});
+
+const IMAGES = "features/images/images-page.tsx";
+
+function imagesPress(toQueue: boolean) {
+  const runs: unknown[] = [];
   const page: Record<string, unknown> = {
-    pressedForm: { prompt: "a red kite", steps: 4, workflow: "create", initImage: null, referenceImages: [] },
+    pressed: { form: { prompt: "a red kite", steps: 4, workflow: "create", initImage: null, referenceImages: [] }, toQueue },
     prompt: "the next one",
     pictureComing: true,
     busy: null,
+    canQueue: true,
+    queueWaiting: false,
+    compareRun: null,
     workflow: "reference",
     initImage: "photo",
     initSourceId: "id",
     maskImage: null,
     localizedLayer: null,
     referenceImages: ["second"],
-    setPressedForm: (next: unknown) => (pressed = next),
-    startGenerate: (form: unknown) => drawn.push(form),
+    controlImage: "map",
+    inputCount: 1,
+    inputsBefore: { current: 0 },
+    pageMode: "create",
+    dropPress: () => (pressed = null),
+    startGenerate: (form: unknown) => runs.push(["generate", form]),
+    handleQueue: (form: unknown) => runs.push(["queue", form]),
   };
-  let pressed = page.pressedForm;
-  const draw = () => {
-    page.pressedForm = pressed;
-    effect("features/images/images-page.tsx", "if (!pressedForm || pictureComing", page)();
+  let pressed = page.pressed;
+  const draw = (next: Record<string, unknown> = {}) => {
+    Object.assign(page, next, { pressed });
+    effect(IMAGES, "if (!pressed || pictureComing", page)();
   };
+  return { runs, draw, held: () => pressed };
+}
+
+const pressedImage = {
+  prompt: "a red kite",
+  steps: 4,
+  workflow: "reference",
+  initImage: "photo",
+  initSourceId: "id",
+  maskImage: null,
+  localizedLayer: null,
+  referenceImages: ["second"],
+  controlImage: "map",
+};
+
+test("Images: Generate pressed while a picture is read draws once, as pressed, with that picture", () => {
+  const { runs, draw } = imagesPress(false);
   draw();
-  page.pictureComing = false;
-  page.busy = "unloading";
+  draw({ pictureComing: false, busy: "unloading" });
+  assert.deepEqual(runs, []);
+  draw({ busy: null });
   draw();
-  assert.deepEqual(drawn, []);
-  page.busy = null;
+  assert.deepEqual(runs, [["generate", pressedImage]]);
+});
+
+test("Images: Queue pressed while a picture is read queues once with it, or starts when the run is over", () => {
+  for (const [after, way] of [
+    [{ busy: "generating" }, "queue"],
+    [{ busy: null, queueWaiting: true }, "queue"],
+    [{ busy: null }, "generate"],
+  ] as const) {
+    const { runs, draw } = imagesPress(true);
+    draw({ busy: "generating" });
+    assert.deepEqual(runs, []);
+    draw({ pictureComing: false, ...after });
+    draw();
+    assert.deepEqual(runs, [[way, pressedImage]]);
+  }
+});
+
+test("Images: the Queue arrow remembers one press while a picture is read", () => {
+  const calls: unknown[] = [];
+  const queue = (scope: Record<string, unknown>) =>
+    handler<() => void>(IMAGES, "queueAnother", {
+      isSecondClick: () => false,
+      startedAt: { current: 0 },
+      canQueueNow: true,
+      generateForm: "form",
+      press: (kept: unknown) => calls.push(kept),
+      handleQueue: () => calls.push("queued"),
+      ...scope,
+    })();
+  queue({ pictureComing: true });
+  queue({ pictureComing: true, canQueueNow: false });
+  queue({ pictureComing: false });
+  assert.deepEqual(calls, [{ form: "form", toQueue: true }, "queued"]);
+});
+
+function videoPage() {
+  const runs: unknown[] = [];
+  const page: Record<string, unknown> = {
+    arriving: { busy: true },
+    pressed: null,
+    pressModel: "wan",
+    runHeld: false,
+    measuringPicture: false,
+    inputCount: 0,
+    inputsBefore: { current: 0 },
+    pageMode: "create",
+    clipForm: { prompt: "a red kite" },
+    admitting: { current: false },
+    submittedAt: { current: 0 },
+    isSecondClick: () => false,
+    press: (next: unknown) => (pressed = next),
+    dropPress: () => (pressed = null),
+    handleGenerate: (confirmed: boolean, form: unknown) => runs.push([confirmed, form, page.size]),
+  };
+  let pressed: unknown = null;
+  const draw = (next: Record<string, unknown> = {}) => {
+    Object.assign(page, next, { pressed });
+    effect(VIDEO, "if (!pressed || arriving.busy", page)();
+  };
+  const press = () => handler<() => void>(VIDEO, "runOrRemember", page)();
+  return { runs, draw, press, held: () => pressed };
+}
+
+test("Video: Generate or Queue pressed while a picture is read runs once, as pressed, at the picture's size", () => {
+  const { runs, draw, press } = videoPage();
+  press();
+  draw({ clipForm: { prompt: "typed after the press" }, size: "chosen" });
+  draw({ arriving: { busy: false }, measuringPicture: true });
+  draw({ measuringPicture: false, runHeld: true });
+  draw({ runHeld: false });
+  assert.deepEqual(runs, [], "the size follows the picture one drawing later");
+  draw({ size: "the picture's" });
   draw();
+  assert.deepEqual(runs, [[false, { prompt: "a red kite" }, "the picture's"]]);
+});
+
+test("Video: a press is forgotten with its picture or when another model is loaded, and is not kept without a picture", () => {
+  const { runs, draw, press, held } = videoPage();
+  press();
+  draw({ arriving: { busy: false }, pressModel: "ltx" });
+  assert.deepEqual([held(), runs], [null, []]);
+  press();
+  assert.deepEqual([held(), runs.length], [null, 1]);
+});
+
+test("removing a picture that is already there forgets the press, another one landing keeps it", () => {
+  const video = videoPage();
+  video.press();
+  video.draw({ inputCount: 1 });
+  assert.notEqual(video.held(), null);
+  video.draw({ inputCount: 0 });
+  assert.equal(video.held(), null);
+  video.draw({ inputCount: 1, arriving: { busy: false } });
+  video.draw();
+  assert.deepEqual(video.runs, []);
+
+  const images = imagesPress(true);
+  images.draw({ inputCount: 2 });
+  assert.notEqual(images.held(), null);
+  images.draw({ inputCount: 1 });
+  images.draw({ inputCount: 2, pictureComing: false });
+  assert.deepEqual([images.held(), images.runs], [null, []]);
+});
+
+test("a picture removed while it is measured does not run the press", () => {
+  const { runs, draw, press, held } = videoPage();
+  press();
+  draw({ arriving: { busy: false }, inputCount: 1, measuringPicture: true });
+  draw({ inputCount: 0, measuringPicture: false });
   draw();
-  assert.deepEqual(drawn, [
-    {
-      prompt: "a red kite",
-      steps: 4,
-      workflow: "reference",
-      initImage: "photo",
-      initSourceId: "id",
-      maskImage: null,
-      localizedLayer: null,
-      referenceImages: ["second"],
+  assert.deepEqual([held(), runs], [null, []]);
+});
+
+test("Video: restoring any clip, a restyled one too, drops the pictures still read and the press", () => {
+  for (const clip of [{ conditioning: "restyle" }, { generator: "cloud" }]) {
+    const calls: string[] = [];
+    const nothing = () => {};
+    const restore = handler<(video: unknown) => void>(VIDEO, "restoreSettings", {
+      useCallback: (fn: unknown) => fn,
+      dropArriving: () => calls.push("dropped"),
+      restoredClip: {},
+      pickRecipeSuperseded: {},
+      connectedVideoForRestore: () => null,
+      connectedRestoreNote: () => "",
+      CONDITIONING_INPUTS: {},
+      toast: { success: () => calls.push("restored") },
+      ...Object.fromEntries(
+        "setRestyleRecipe setPageMode showComposer setNegativePrompt setConnectedSettings setHeldStart setFirstFrame setLastFrame"
+          .split(" ")
+          .map((name) => [name, nothing]),
+      ),
+    });
+    restore(clip);
+    assert.deepEqual(calls, ["dropped", "restored"]);
+  }
+});
+
+test("leaving Create for another tool drops the press on both pages", () => {
+  const video = videoPage();
+  video.press();
+  for (const page of [video, imagesPress(false)]) {
+    assert.notEqual(page.held(), null);
+    page.draw({ pageMode: "train" });
+    page.draw({ pageMode: "create", arriving: { busy: false }, pictureComing: false });
+    assert.deepEqual([page.held(), page.runs], [null, []]);
+  }
+});
+
+function imagesPanel(refs: string[]) {
+  let lost = 0;
+  const { view, answer } = arriving(() => lost++);
+  const page = { refs, control: null as string | null, source: "source" as string | null };
+  const scope: Record<string, unknown> = {
+    get arriving() {
+      return view();
     },
-  ]);
+    get referenceImages() {
+      return page.refs;
+    },
+    get initImage() {
+      return page.source;
+    },
+    referencePlaces: { current: new Map() },
+    flushSync: (update: () => void) => update(),
+    usesExtras: true,
+    takesMoreImages: true,
+    workflow: "reference",
+    setReferenceImages: (next: (prev: string[]) => string[]) => void (page.refs = next(page.refs)),
+    setControlImage: (url: string) => void (page.control = url),
+    handleInitChange: (url: string | null) => void (page.source = url),
+  };
+  for (const name of ["filledOrRead", "keepReferences", "removeReference"]) scope[name] = handler(IMAGES, name, scope);
+  const reads = new Map<string, (url: string) => void>();
+  const read = (name: string) => () => new Promise<string>((resolve) => void reads.set(name, resolve));
+  const land = async (name: string) => {
+    reads.get(name)?.(name);
+    await settled();
+  };
+  return {
+    page,
+    view,
+    answer,
+    land,
+    lost: () => lost,
+    put: (place: number, name: string) => handler<(place: number, read: unknown) => void>(IMAGES, "readReference", scope)(place, read(name)),
+    remove: scope.removeReference as (place: number) => void,
+    removeAtPrompt: handler<(index: number) => void>(IMAGES, "removePicture", scope),
+    addAtPrompt: (name: string) =>
+      handler<(url: string, id: undefined, how: object) => void>(IMAGES, "addSource", scope)(name, undefined, { claimed: 0, from: "reference" }),
+    control: (name: string) => handler<(read: unknown) => void>(IMAGES, "controlOn", scope)(read(name)),
+  };
+}
+
+test("Images: a second picture put into the settings panel is one the page waits for, in its own place", async () => {
+  const { page, view, put, land } = imagesPanel(["", ""]);
+  put(0, "large");
+  put(1, "small");
+  await land("small");
+  assert.deepEqual([page.refs, view().busy], [["", "small"], true]);
+  put(0, "other");
+  await land("large");
+  await land("other");
+  assert.deepEqual([page.refs, view().busy], [["other", "small"], false]);
+});
+
+test("Images: removing a picture from the panel gives up its read and moves the later ones up", async () => {
+  const { page, view, put, remove, land, lost } = imagesPanel(["", "kept", ""]);
+  put(2, "late");
+  remove(1);
+  assert.equal(lost(), 0);
+  put(0, "gone");
+  remove(0);
+  assert.equal(lost(), 1);
+  await land("gone");
+  await land("late");
+  assert.deepEqual([page.refs, view().busy], [["late"], false]);
+});
+
+test("Images: a picture whose place was taken meanwhile replaces nothing", async () => {
+  const { page, put, land } = imagesPanel([""]);
+  put(0, "late");
+  page.refs = ["added"];
+  await land("late");
+  assert.deepEqual(page.refs, ["added", "late"]);
+});
+
+test("Images: a control picture is one the page waits for", async () => {
+  const { page, view, control, land } = imagesPanel([]);
+  control("map");
+  assert.deepEqual([view().busy, view().slots, page.control], [true, ["control"], null]);
+  await land("map");
+  assert.deepEqual([view().busy, page.control], [false, "map"]);
+});
+
+test("Images: a picture still read keeps its place when one is added or removed at the prompt", async () => {
+  const { page, view, put, addAtPrompt, removeAtPrompt, land } = imagesPanel(["", "b", "", "c"]);
+  put(2, "late");
+  addAtPrompt("d");
+  assert.deepEqual(page.refs, ["b", "", "c", "d"]);
+  removeAtPrompt(0);
+  assert.deepEqual([page.source, page.refs, view().busy], ["b", ["", "c", "d"], true]);
+  await land("late");
+  assert.deepEqual([page.refs, view().busy], [["late", "c", "d"], false]);
 });

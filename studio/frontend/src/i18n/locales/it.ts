@@ -225,6 +225,7 @@ export const it = {
     noResult: "Il modello non ha restituito un'immagine. Riprova.",
     loadFailed: "Impossibile caricare {model}. Aprilo una volta nella pagina Immagini, poi riprova.",
     cannotEdit: "{model} può solo creare nuove immagini. Scegli un altro modello per modificare questa.",
+    pickGone: "{model} non è disponibile al momento. Scegli un altro modello per questa modifica.",
     notExtended: "Impossibile estendere l’immagine",
     notExtendedHint: "Il modello ha lasciato vuoti i nuovi bordi. Nulla è stato modificato.",
     notExtendedPaid: "Il modello ha lasciato vuoti i nuovi bordi. Il fornitore addebita comunque questo ordine. L’immagine comparirà nella galleria tra qualche minuto, contrassegnata come “{mark}”.",
@@ -3728,6 +3729,8 @@ export const it = {
         title: "Dispositivi GPU",
         memory: "Memoria GPU",
         sharedWithSystemRam: "Condivisa con la RAM di sistema",
+        noGgufKernels:
+          "I modelli GGUF non usano questa scheda: il motore llama.cpp installato non ha codice per essa.",
         estimatedAvailable: "Disponibilità stimata: {value}",
         alsoSystemRam: "Può usare anche fino a {value} di RAM di sistema",
         llamaCppBuild: "Unsloth optimized llama.cpp, build {backend}",
@@ -5225,6 +5228,10 @@ export const it = {
     title: "Il modello è rallentato",
     description:
       "Un altro programma sta usando la memoria della scheda grafica. Chiudilo per tornare alla piena velocità.",
+    ownDescription:
+      "Un altro modello di Unsloth, ad esempio quello vocale, sta usando la memoria della scheda grafica. Scaricalo dalla memoria o eseguilo sulla CPU, poi carica di nuovo il modello di chat.",
+    reloadDescription:
+      "La memoria della scheda grafica è di nuovo libera, ma parte del modello è ancora nella RAM di sistema. Carica di nuovo il modello per tornare alla piena velocità.",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -5976,6 +5983,7 @@ export const it = {
         "Probabilità di dropout dei livelli LoRA, per ridurre l'overfitting.",
       visionLayers: "Livelli visivi",
       languageLayers: "Livelli linguistici",
+      audioLayers: "Livelli audio",
       attentionModules: "Moduli di attenzione",
       mlpModules: "Moduli MLP",
       targetModules: "Moduli target",
@@ -6128,6 +6136,10 @@ export const it = {
         preferencePromptLength: "La lunghezza massima del prompt deve essere inferiore alla lunghezza del contesto.",
         embeddingLearningRateRange:
           "Inserisci un tasso di apprendimento degli embedding maggiore di 0 e minore di 1.",
+        audioLoraTargetRequired:
+          "Nulla da addestrare. Attiva i livelli linguistici o audio e i moduli di attenzione o MLP.",
+        imageLoraTargetRequired:
+          "Nulla da addestrare. Attiva i livelli visivi o linguistici e i moduli di attenzione o MLP.",
         cptLoraTargetRequired:
           "Seleziona almeno un modulo di proiezione, come q_proj. embed_tokens e lm_head si addestrano insieme a LoRA, non da soli.",
         decisionColumnsMissing:
@@ -7435,6 +7447,7 @@ export const it = {
     selectItem: "Seleziona {name}",
     selection: {
       startChat: "Avvia chat",
+      joinClips: "Unisci clip",
       move: "Sposta",
       selectAll: "Seleziona tutto",
       countOfTotal: "{count} di {total} selezionate",
@@ -7446,6 +7459,7 @@ export const it = {
       chatWithModel: "Chatta con questo modello",
       editImage: "Modifica immagine",
       makeVideo: "Crea un video",
+      joinBefore: "Unisci alla clip precedente",
       addToFavorites: "Aggiungi ai preferiti",
       regenerateTitle: "Rigenera titolo",
       removeFromFavorites: "Rimuovi dai preferiti",
@@ -9732,6 +9746,10 @@ export const it = {
       localCounting: "Verifica dei file che appartengono a questo modello…",
       localFiles: "File che verranno eliminati: {count} ({size})",
       localKept: "Non fa parte di questo modello, resta nella cartella: {names}",
+      foreign: "Questa cartella contiene anche file che non provengono da Unsloth: {names}. Verranno eliminati anche questi.",
+      foreignMore: "{names} e altri {count}",
+      foreignFolder: "{name} (cartella, {count} file)",
+      foreignFolderOne: "{name} (cartella, 1 file)",
       namesPair: "{first} e {second}",
       namesMore: "{first}, {second} e altri {count}",
       blocked: "Si tratta di risorse condivise ancora necessarie a {models}, quindi non possono ancora essere rimosse. Elimina prima quei modelli.",
@@ -9740,8 +9758,11 @@ export const it = {
       deleteAll: "Elimina tutti e {count}",
       folder: "Cartella: {path}",
       reclaimed: "Libera {size} di spazio su disco.",
+      ownParts: "Sono compresi i file di questo modello in {assets} ({size}).",
       retained: "{size} di risorse condivise restano su disco: {assets} è ancora necessario a {models}.",
       freeable: "Restano anche {size} di risorse condivise ({assets}) che non servono a nient'altro. Rimuovile con Libera spazio nella scheda Sul dispositivo.",
+      unread: "Unsloth non riesce a leggere {path} in questo momento. Un modello al suo interno potrebbe aver bisogno di questi file.",
+      ownFiles: "{names} si trova in una delle tue cartelle. Unsloth smette di contarlo anche se rimuovi quella cartella dalle cartelle dei modelli.",
     },
     transport: {
       title: "Modalità di trasferimento diversa",

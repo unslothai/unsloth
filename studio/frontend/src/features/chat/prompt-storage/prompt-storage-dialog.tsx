@@ -120,7 +120,6 @@ import {
   conversationJsonlBody,
   exportFormatIncludesSiblings,
   ndjsonBody,
-  type ConversationJsonlLayout,
 } from "../utils/ndjson";
 import { runWithConcurrency } from "../utils/run-with-concurrency";
 import { savedBranchHead } from "../utils/branch-head";
@@ -576,27 +575,7 @@ export async function exportConversationShareGPT(
   threadId: string,
   liveBranch?: string[] | null,
 ): Promise<void> {
-  const messages = await loadConversationMessages(threadId, {
-    includeSiblings: exportFormatIncludesSiblings("sharegpt"),
-    liveBranch,
-    alternating: true,
-  });
-  if (!messages) return;
-
-  const conversations: Array<{ from: string; value: string }> = [];
-  for (const msg of messages) {
-    const role = msg.role as string;
-    const from = role === "user" ? "human" : role === "system" ? "system" : "gpt";
-    const value = messageToText(msg);
-    if (value.trim()) conversations.push({ from, value });
-  }
-
-  if (conversations.length === 0) { toast.info("No exportable content."); return; }
-  await downloadBlob(
-    ndjsonBody([JSON.stringify({ conversations })]),
-    `${await conversationBasename(threadId)}.jsonl`,
-    "application/x-ndjson",
-  );
+  return exportConversation(threadId, "sharegpt", liveBranch);
 }
 
 // OpenAI/ChatML JSONL: {"messages": [{"role","content"}, ...]} per conversation; Unsloth reads this as a ChatML dataset.
@@ -604,59 +583,21 @@ export async function exportConversationRawJsonl(
   threadId: string,
   liveBranch?: string[] | null,
 ): Promise<void> {
-  return exportConversationJsonl(threadId, "training", liveBranch);
+  return exportConversation(threadId, "jsonl-raw", liveBranch);
 }
 
 export async function exportConversationMessagesJsonl(
   threadId: string,
   liveBranch?: string[] | null,
 ): Promise<void> {
-  return exportConversationJsonl(threadId, "messages", liveBranch);
-}
-
-async function exportConversationJsonl(
-  threadId: string,
-  layout: ConversationJsonlLayout,
-  liveBranch?: string[] | null,
-): Promise<void> {
-  const messages = await loadConversationMessages(threadId, {
-    includeSiblings: exportFormatIncludesSiblings(
-      layout === "training" ? "jsonl-raw" : "jsonl-messages",
-    ),
-    liveBranch,
-    alternating: true,
-  });
-  if (!messages) return;
-
-  const oaiMsgs: OAIMessage[] = messages.flatMap((msg) => messageToOpenAI(msg));
-  if (oaiMsgs.length === 0) { toast.info("No exportable content."); return; }
-  await downloadBlob(
-    ndjsonBody([conversationJsonlBody(oaiMsgs, layout)]),
-    `${await conversationBasename(threadId)}${layout === "messages" ? " messages" : ""}.jsonl`,
-    "application/x-ndjson",
-  );
+  return exportConversation(threadId, "jsonl-messages", liveBranch);
 }
 
 export async function exportConversationCsv(
   threadId: string,
   liveBranch?: string[] | null,
 ): Promise<void> {
-  const messages = await loadConversationMessages(threadId, { liveBranch });
-  if (!messages) return;
-
-  const rows = ["role,content"];
-  for (const msg of messages) {
-    const content = messageToText(msg);
-    if (!content.trim()) continue;
-    rows.push(`${csvEscape(msg.role as string)},${csvEscape(content)}`);
-  }
-
-  if (rows.length <= 1) { toast.info("No exportable content."); return; }
-  await downloadBlob(
-    csvDocument(rows),
-    `${await conversationBasename(threadId)}.csv`,
-    CSV_MIME,
-  );
+  return exportConversation(threadId, "csv", liveBranch);
 }
 
 const loadDisplayedBranchMessages = (
@@ -973,13 +914,25 @@ async function buildThreadContent(
   stored?: StoredChat,
 ): Promise<string | null> {
   if (format === "markdown") return storedChatMarkdown(threadId, stored);
+  const messages = await loadMessagesForFormat(threadId, format, { stored });
+  return messages && messagesAsFormat(messages, format);
+}
 
-  const messages = await loadConversationMessages(threadId, {
+const loadMessagesForFormat = (
+  threadId: string,
+  format: ConvExportFormat,
+  from: { stored?: StoredChat; liveBranch?: string[] | null },
+) =>
+  loadConversationMessages(threadId, {
+    ...from,
     includeSiblings: exportFormatIncludesSiblings(format),
-    stored,
+    alternating: format !== "csv",
   });
-  if (!messages) return null;
 
+function messagesAsFormat(
+  messages: MessageRecord[],
+  format: ConvExportFormat,
+): string | null {
   if (format === "jsonl-raw" || format === "jsonl-messages") {
     const oaiMsgs: OAIMessage[] = messages.flatMap((msg) => messageToOpenAI(msg));
     if (oaiMsgs.length === 0) return null;
@@ -1002,6 +955,23 @@ async function buildThreadContent(
 
   const rows = csvMessageRows(messages);
   return rows.length > 0 ? rows.join("\n") : null;
+}
+
+async function exportConversation(
+  threadId: string,
+  format: ConvExportFormat,
+  liveBranch?: string[] | null,
+): Promise<void> {
+  const messages = await loadMessagesForFormat(threadId, format, { liveBranch });
+  if (!messages) return;
+  const content = messagesAsFormat(messages, format);
+  if (!content) { toast.info("No exportable content."); return; }
+  const header = csvHeader(format);
+  await downloadBlob(
+    header ? csvDocument([header, content]) : ndjsonBody([content]),
+    `${await conversationBasename(threadId)}${format === "jsonl-messages" ? " messages" : ""}.${exportExt(format)}`,
+    exportMime(format),
+  );
 }
 
 function csvMessageRows(messages: MessageRecord[]): string[] {

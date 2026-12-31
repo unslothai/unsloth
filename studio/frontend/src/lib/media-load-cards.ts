@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { MediaOffers } from "./media-offers.ts";
+
 export interface MediaCard {
   index: number;
   memoryGb: number;
@@ -10,6 +12,7 @@ export interface MediaCard {
     denseQuantSupported: boolean;
     denseQuantSchemes: readonly string[];
     slowMediaRows?: Readonly<Record<string, boolean>>;
+    mediaOffers?: MediaOffers | null;
   };
 }
 
@@ -50,6 +53,7 @@ export function gpuOnCard<
     denseQuantSupported: boolean;
     denseQuantSchemes: readonly string[];
     slowMediaRows?: Readonly<Record<string, boolean>>;
+    mediaOffers?: MediaOffers | null;
   },
 >(gpu: T, index: number | null | undefined): T {
   const card = gpu.mediaCards?.find((c) => c.index === index);

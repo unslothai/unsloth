@@ -11,12 +11,14 @@ from pathlib import Path
 import pytest
 
 import unsloth
-from unsloth.models import loader_utils
 
 ROOT = Path(__file__).resolve().parents[1]
-pytestmark = pytest.mark.skipif(
-    getattr(unsloth, "_IS_MLX", False), reason = "the MLX loader reads adapters its own way"
-)
+pytestmark = [
+    pytest.mark.xdist_group("test_lora_load_hub_requests"),
+    pytest.mark.skipif(
+        getattr(unsloth, "_IS_MLX", False), reason = "the MLX loader reads adapters its own way"
+    ),
+]
 
 
 @pytest.fixture(scope = "module")
@@ -49,9 +51,7 @@ def _files(load):
 
 @pytest.mark.parametrize("name", ["again", "main after branch", "private again"])
 def test_a_cached_adapter_asks_for_no_file_twice(loads, name):
-    # transformers < 5.18 cannot pin PEFT's config probe to a commit.
-    config = [] if loader_utils._hub_resolve_revision else ["adapter_config.json"]
-    assert sorted(_files(loads[name])) == [*config, "adapter_model.safetensors"], loads[name]
+    assert _files(loads[name]) == ["adapter_model.safetensors"], loads[name]
 
 
 @pytest.mark.parametrize("name", ["cold", "changed", "branch", "private", "bin only"])

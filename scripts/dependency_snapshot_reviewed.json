@@ -109,6 +109,16 @@
     },
     {
       "file": "install.ps1",
+      "code": "$Package",
+      "reason": "The unsloth spec of the install right after it, which is read."
+    },
+    {
+      "file": "install.sh",
+      "code": "$1",
+      "reason": "The unsloth spec of the install right after it, which is read."
+    },
+    {
+      "file": "install.ps1",
       "code": "$_keptTorch",
       "reason": "Reinstalls the torch release the user already has."
     },
@@ -359,6 +369,14 @@
     },
     {
       "file": "studio/install_python_stack.py",
+      "code": "next((row.partition(';')[0].strip() for row in rows if re.match('triton\\\\b', row)), 'triton')",
+      "reason": "The triton that the installed torch asks for, after a move away from ROCm or XPU torch.",
+      "packages": [
+        "triton"
+      ]
+    },
+    {
+      "file": "studio/install_python_stack.py",
       "code": "_arch_index_pkgs",
       "reason": "Set from the same torch ranges as the lines around it."
     },
@@ -489,6 +507,24 @@
         "transformers==5.5.4",
         "transformers==5.15.1"
       ]
+    },
+    {
+      "file": "studio/backend/core/_triton_guard.py",
+      "code": "f'triton-windows>={floor},<{x64.group(2)}'",
+      "reason": "A command for the user; _triton_windows_spec, one range per torch release.",
+      "versions_from": "studio/backend/core/_msvc_env.py",
+      "packages": [
+        "triton-windows<3.7",
+        "triton-windows>=3.7,<3.8",
+        "triton-windows>=3.8,<3.9",
+        "triton-windows>=3.9,<3.10",
+        "triton-windows>=3.8.0.post28"
+      ]
+    },
+    {
+      "file": "studio/backend/core/_triton_guard.py",
+      "code": "line.split(';')",
+      "reason": "A command for the user, with the triton the installed torch pins, for ROCm from AMD's or PyTorch's index."
     },
     {
       "file": "studio/backend/core/inference/cosmos_guardrail_install.py",

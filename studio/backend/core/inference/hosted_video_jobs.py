@@ -59,6 +59,7 @@ class HostedVideoJob:
     created_at: float = field(default_factory = time.time)
     folder: Optional[Path] = None
     request_id: Optional[str] = None
+    continued_from: Optional[str] = None
     conditioning: str = ""
     handle: Any = None
     ordering: bool = False
@@ -118,6 +119,7 @@ class HostedVideoJob:
             "provider": self.provider,
             "generator": self.generator,
             "request_id": self.request_id,
+            "continued_from": self.continued_from,
             "created_at": self.created_at,
             "conditioning": self.conditioning,
             "late": self.late,
@@ -303,6 +305,7 @@ def _resumed(
             connect = connect(str(record["generator"])),
             created_at = float(record["created_at"]),
             request_id = record.get("request_id"),
+            continued_from = record.get("continued_from"),
             conditioning = str(record["conditioning"]),
             handle = record.get("handle"),
             ordering = record["state"] != "waiting",
@@ -643,6 +646,7 @@ async def _keep(job: HostedVideoJob, report: Any) -> dict[str, Any]:
             "generator": job.generator,
             "aspect_ratio": order.ratio,
             "connection_options": dict(order.choices),
+            "continued_from": job.continued_from,
             "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }
         try:

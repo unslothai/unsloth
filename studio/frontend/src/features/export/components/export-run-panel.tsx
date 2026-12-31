@@ -463,7 +463,9 @@ export function ExportRunPanel(props: ExportRunPanelProps) {
             icon={Alert02Icon}
             className="size-4 mt-0.5 shrink-0"
           />
-          <span>{run.error}</span>
+          <span className="min-w-0 flex-1 select-text whitespace-pre-wrap [overflow-wrap:anywhere]">
+            {run.error}
+          </span>
         </div>
       )}
 

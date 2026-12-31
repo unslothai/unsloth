@@ -226,6 +226,7 @@ export const sv = {
     noResult: "Modellen returnerade ingen bild. Försök igen.",
     loadFailed: "Det gick inte att läsa in {model}. Öppna den en gång på sidan Bilder och försök sedan igen.",
     cannotEdit: "{model} kan bara skapa nya bilder. Välj en annan modell för att redigera den här.",
+    pickGone: "{model} är inte tillgänglig just nu. Välj en annan modell för den här redigeringen.",
     notExtended: "Det gick inte att utöka bilden",
     notExtendedHint: "Modellen lämnade de nya kanterna tomma. Inget ändrades.",
     notExtendedPaid: "Modellen lämnade de nya kanterna tomma. Leverantören debiterar ändå beställningen. Bilden visas i ditt galleri om några minuter, märkt ”{mark}”.",
@@ -1197,6 +1198,10 @@ export const sv = {
     title: "Modellen har blivit långsammare",
     description:
       "Ett annat program använder grafikkortets minne. Stäng det för att få tillbaka full hastighet.",
+    ownDescription:
+      "En annan Unsloth-modell, till exempel röstmodellen, använder grafikkortets minne. Ta bort den ur minnet eller kör den på processorn och ladda sedan chattmodellen igen.",
+    reloadDescription:
+      "Grafikkortets minne är ledigt igen, men en del av modellen ligger kvar i arbetsminnet. Ladda modellen igen för att få tillbaka full hastighet.",
   },
   chatMenu: {
     more: "Chattalternativ",
@@ -4063,6 +4068,8 @@ export const sv = {
         title: "GPU-enheter",
         memory: "GPU-minne",
         sharedWithSystemRam: "Delas med systemets RAM",
+        noGgufKernels:
+          "GGUF-modeller använder inte det här kortet: den installerade llama.cpp-motorn saknar kod för det.",
         estimatedAvailable: "Uppskattat tillgängligt: {value}",
         alsoSystemRam: "Kan även låna upp till {value} system-RAM",
         llamaCppBuild: "Unsloth optimized llama.cpp {backend}-bygge",
@@ -6106,6 +6113,7 @@ export const sv = {
         "Dropout-sannolikhet för LoRA-lager som minskar överanpassning.",
       visionLayers: "Bildlager",
       languageLayers: "Språklager",
+      audioLayers: "Ljudlager",
       attentionModules: "Uppmärksamhetsmoduler",
       mlpModules: "MLP-moduler",
       targetModules: "Målmoduler",
@@ -6268,6 +6276,10 @@ export const sv = {
         preferencePromptLength: "Den maximala promptlängden måste vara kortare än kontextlängden.",
         embeddingLearningRateRange:
           "Ange en inlärningshastighet för inbäddning som är större än 0 och mindre än 1.",
+        audioLoraTargetRequired:
+          "Inget att träna. Slå på språk- eller ljudlager, och uppmärksamhets- eller MLP-moduler.",
+        imageLoraTargetRequired:
+          "Inget att träna. Slå på bild- eller språklager, och uppmärksamhets- eller MLP-moduler.",
         cptLoraTargetRequired:
           "Välj minst en projektionsmodul, till exempel q_proj. embed_tokens och lm_head tränas tillsammans med LoRA, inte på egen hand.",
         decisionColumnsMissing:
@@ -7586,6 +7598,7 @@ export const sv = {
     selectItem: "Välj {name}",
     selection: {
       startChat: "Starta chatt",
+      joinClips: "Slå ihop klipp",
       move: "Flytta",
       selectAll: "Markera alla",
       countOfTotal: "{count} av {total} markerade",
@@ -7597,6 +7610,7 @@ export const sv = {
       chatWithModel: "Chatta med den här modellen",
       editImage: "Redigera bild",
       makeVideo: "Skapa en video",
+      joinBefore: "Slå ihop med föregående klipp",
       addToFavorites: "Lägg till i Favoriter",
       regenerateTitle: "Generera om titel",
       removeFromFavorites: "Ta bort från Favoriter",
@@ -9889,6 +9903,10 @@ export const sv = {
       localCounting: "Kontrollerar vilka filer som hör till modellen…",
       localFiles: "Filer som tas bort: {count} ({size})",
       localKept: "Hör inte till modellen och blir kvar i mappen: {names}",
+      foreign: "Mappen innehåller också filer som inte kommer från Unsloth: {names}. De tas också bort.",
+      foreignMore: "{names} och {count} till",
+      foreignFolder: "{name} (mapp, {count} filer)",
+      foreignFolderOne: "{name} (mapp, 1 fil)",
       namesPair: "{first} och {second}",
       namesMore: "{first}, {second} och {count} till",
       blocked: "Det här är delade resurser som {models} fortfarande behöver, så de kan inte tas bort än. Ta bort de modellerna först.",
@@ -9897,8 +9915,11 @@ export const sv = {
       deleteAll: "Ta bort alla {count}",
       folder: "Mapp: {path}",
       reclaimed: "Frigör {size} diskutrymme.",
+      ownParts: "Det omfattar modellens filer i {assets} ({size}).",
       retained: "{size} delade resurser ligger kvar på disken: {assets} behövs fortfarande av {models}.",
       freeable: "Detta lämnar också kvar {size} delade resurser ({assets}) som inget annat behöver. Ta bort dem med Frigör utrymme på fliken På enheten.",
+      unread: "Unsloth kan inte läsa {path} just nu. En modell där kan behöva de här filerna.",
+      ownFiles: "{names} ligger i en av dina egna mappar. Unsloth slutar också räkna med den om du tar bort mappen från modellmapparna.",
     },
     transport: {
       title: "Annat överföringsläge",
