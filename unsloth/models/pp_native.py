@@ -953,7 +953,6 @@ _MEAN_LOSS = "_unsloth_pp_mean_loss"
 
 
 def _token_share_of_mean_loss(out, loss, kwargs, num_items_in_batch, masked):
-    """The mean over this micro-batch's tokens as its share of the whole batch's mean."""
     logits = out[1] if isinstance(out, (tuple, list)) else out.logits
     shifted = kwargs.get("shift_labels")
     if (

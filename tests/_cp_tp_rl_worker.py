@@ -132,7 +132,7 @@ if vlm:  # The CPU backend prefers the text-only class, which reads config diffe
         return cpu_loader._image_text_from_pretrained(name, config, load_kwargs, kwargs)
 
     cpu_loader._causal_lm_from_pretrained = full_model
-if run.get("rewritten"):  # as on a GPU: the loader rewrites the forward, here without torch.compile
+if run.get("rewritten"):
     os.environ["UNSLOTH_COMPILE_DISABLE"] = "1"
     from unsloth.models._utils import unsloth_compile_transformers
     unsloth_compile_transformers(

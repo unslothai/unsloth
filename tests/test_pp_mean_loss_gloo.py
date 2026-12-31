@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Forwards that average the loss over one micro-batch under pipeline parallel: Gemma 4 on Transformers 5.5, Gemma 3, Qwen3-VL and Qwen3.5 before 5.17."""
-
 import importlib.util
 import sys
 from types import SimpleNamespace
@@ -62,7 +60,6 @@ def test_two_stages_match_one_process(reference, arch):  # noqa: F811
 
 @pytest.mark.parametrize("arch", ["mm:gemma3", "mm:gemma4", "mm:qwen3_vl"])
 def test_accumulated_steps_match_one_batch(reference, arch):  # noqa: F811
-    """One process may weigh the steps equally: the whole batch at once is what they have to add up to."""
     _two_stages_match_one_process(reference, "sft", arch, {}, steps = 2)
 
 
@@ -103,7 +100,6 @@ def test_micro_batches_of_unequal_length_add_up_to_the_mean():
         total = total + _token_share_of_mean_loss(out, mean([row]), kwargs, items, True)
     torch.testing.assert_close(total, mean([0, 1, 2, 3]))
 
-    # Context parallel cuts rows and labels after the shift: the forward's own mean over such a shard is not used.
     kept = torch.where(mask[:, 1:] != 0, labels[:, 1:], -100)
     shifted = torch.nn.functional.pad(kept, (0, 1), value = -100)
     halves = [
@@ -123,7 +119,7 @@ def test_micro_batches_of_unequal_length_add_up_to_the_mean():
     for out in (
         SimpleNamespace(logits = logits[:1]),
         (nan, logits[:1]),
-    ):  # a tuple: return_dict = False
+    ):
         loss = _token_share_of_mean_loss(out, nan, filler, items, False)
         loss.backward()
         assert loss == 0 and torch.isfinite(logits.grad).all()
