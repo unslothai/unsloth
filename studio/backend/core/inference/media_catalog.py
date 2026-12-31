@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from typing import List, Literal, Optional
 
+from models.inference import VideoLimits
 from utils.lazy_model import BaseModel
 
 from .diffusion_families import prequant_only_repo_ids
@@ -21,7 +22,7 @@ from .diffusion_families import (
 from .diffusion_inference_info import family_inference_infos
 from .torch_free import torch_absent
 from .video_families import _FAMILIES as VIDEO_FAMILIES
-from .video_families import pipeline_available_video_families
+from .video_families import pipeline_available_video_families, video_family_limits
 
 
 class MediaCatalogModel(BaseModel):
@@ -32,6 +33,8 @@ class MediaCatalogModel(BaseModel):
     # Decimal bytes of the bf16 weights resident at once.
     size_bytes: Optional[int] = None
     low_vram: bool = False
+    # What a clip may ask for; null on image rows.
+    video_limits: Optional[VideoLimits] = None
 
 
 class MediaCatalogResponse(BaseModel):
@@ -44,7 +47,7 @@ def _gb_to_bytes(gb: Optional[float]) -> Optional[int]:
 
 def _row(
     kind: str,
-    family: str,
+    fam,
     repo: str,
     size_gb: Optional[float],
     low_vram: bool = False,
@@ -56,10 +59,11 @@ def _row(
     return MediaCatalogModel(
         id = repo_id,
         kind = kind,
-        family = family,
+        family = fam.name,
         display_name = repo_id.rsplit("/", 1)[-1],
         size_bytes = _gb_to_bytes(size_gb),
         low_vram = low_vram,
+        video_limits = video_family_limits(fam) if kind == "video" else None,
     )
 
 
@@ -95,11 +99,11 @@ def _rows_without_torch() -> List[MediaCatalogModel]:
     for repo in _IMAGE_GGUFS:
         fam = detect_family(repo)
         if fam is not None and family_sd_cpp_supported(fam):
-            rows.append(_row("image", fam.name, repo, None, low_vram = True))
+            rows.append(_row("image", fam, repo, None, low_vram = True))
     native = (*native_family_names(), "minimax-h3")
     for fam in VIDEO_FAMILIES:
         if fam.gguf_repo and fam.name in native:
-            rows.append(_row("video", fam.name, fam.gguf_repo, None, low_vram = True))
+            rows.append(_row("video", fam, fam.gguf_repo, None, low_vram = True))
     return rows
 
 
@@ -113,9 +117,9 @@ def media_catalog_payload(device: Optional[str] = None) -> MediaCatalogResponse:
     rows = []
     for fam in IMAGE_FAMILIES:
         if family_selectable(fam) and not pipeline_device_refused(fam, device):
-            rows.append(_row("image", fam.name, fam.base_repo, bf16_gb.get(fam.name)))
+            rows.append(_row("image", fam, fam.base_repo, bf16_gb.get(fam.name)))
         if fam.catalog_gguf_repo:
-            rows.append(_row("image", fam.name, fam.catalog_gguf_repo, None, low_vram = True))
+            rows.append(_row("image", fam, fam.catalog_gguf_repo, None, low_vram = True))
     # A refused pipeline drops only its row: the GGUF still loads natively.
     runnable = {fam.name for fam in pipeline_available_video_families(device = device)}
     for fam in VIDEO_FAMILIES:
@@ -123,7 +127,7 @@ def media_catalog_payload(device: Optional[str] = None) -> MediaCatalogResponse:
             continue
         if fam.name in runnable:
             sizes = fam.bf16_components_gb
-            rows.append(_row("video", fam.name, fam.base_repo, sum(sizes) if sizes else None))
+            rows.append(_row("video", fam, fam.base_repo, sum(sizes) if sizes else None))
         if fam.gguf_repo:
-            rows.append(_row("video", fam.name, fam.gguf_repo, None, low_vram = True))
+            rows.append(_row("video", fam, fam.gguf_repo, None, low_vram = True))
     return MediaCatalogResponse(models = rows)

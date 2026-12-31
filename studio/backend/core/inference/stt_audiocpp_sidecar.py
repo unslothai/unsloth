@@ -44,12 +44,17 @@ from core.inference.audio_cpp_server import (
     AudioCppUnavailableError,
     runtime_runs_on_cpu,
 )
-from core.inference.stt_ggml_sidecar import _pcm_to_wav_bytes
+from core.inference.stt_ggml_sidecar import (
+    _pcm_to_wav_bytes,
+    _transcribe_timeout,
+    _TRANSCRIBE_TIMEOUT_SECONDS,
+)
 from core.inference.stt_sidecar import (
     QWEN3_ASR_LANGUAGE_NAMES,
     STT_KEEP_ALIVE_SECONDS,
     SttAudioDecodeError,
     SttLoadCancelledError,
+    SttModelBusyError,
     SttModelIdError,
     SttModelNotDownloadedError,
     SttTranscriptionCancelledError,
@@ -67,12 +72,7 @@ from loggers import get_logger
 
 logger = get_logger(__name__)
 
-_TRANSCRIBE_TIMEOUT_SECONDS = 600.0
 _DETAILS_PATH = "/v1/audio/transcriptions/details"
-
-
-def _transcribe_timeout(duration: Optional[float]) -> float:
-    return max(_TRANSCRIBE_TIMEOUT_SECONDS, 2.0 * (duration or 0))
 
 
 # Fixed chunking keeps the runtime off its Silero VAD, which Studio does not ship.
@@ -907,6 +907,7 @@ class AudioCppSttSidecar:
         *,
         prompt: Optional[str] = None,
         options: Optional[Mapping[str, Any]] = None,
+        preloaded: bool = False,
     ) -> dict:
         del fast  # audio.cpp ASR families decode greedily; there is no beam knob to trade.
         self._raise_if_update_in_progress()
@@ -928,6 +929,7 @@ class AudioCppSttSidecar:
                 cancel_event = cancel_event,
                 prompt = prompt,
                 options = options,
+                preloaded = preloaded,
             )
 
     def ensure_aligner(
@@ -952,6 +954,7 @@ class AudioCppSttSidecar:
         on_phase: Optional[Callable[[str], None]] = None,
         prompt: Optional[str] = None,
         options: Optional[Mapping[str, Any]] = None,
+        preloaded: bool = False,
     ) -> dict:
         """Transcribe a server-local 16/24 kHz mono WAV in place."""
         self._raise_if_update_in_progress()
@@ -978,13 +981,19 @@ class AudioCppSttSidecar:
             raise SttTranscriptionCancelledError("Transcription cancelled.")
         with self._lock:
             try:
-                # The caller's own name, so a legacy key stays the name status reports.
-                self.load(
-                    target,
-                    request_cancel_event = cancel_event,
-                    timestamps = aligned,
-                    on_phase = on_phase,
-                )
+                if preloaded:
+                    if not self._server_alive() or self._model != entry:
+                        raise SttModelBusyError(
+                            "The voice model changed. Try this recording again."
+                        )
+                else:
+                    # The caller's own name, so a legacy key stays the name status reports.
+                    self.load(
+                        target,
+                        request_cancel_event = cancel_event,
+                        timestamps = aligned,
+                        on_phase = on_phase,
+                    )
                 _notify(on_phase, "transcribing")
                 keys = entry.request_keys
                 sent = (

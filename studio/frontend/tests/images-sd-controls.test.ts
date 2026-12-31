@@ -412,7 +412,7 @@ test("Create with an SDXL ControlNet engaged sends no CFG rescale, and the contr
   const src = readSrc("features/images/images-page.tsx");
   assert.match(
     src,
-    /controlnetCapable && Boolean\(form\.controlnetId && form\.controlImage\) && form\.workflow === "create" && form\.controlStrength > 0,/,
+    /controlnetCapable && controlnetOffered\(form\.controlnetId\) && Boolean\(form\.controlImage\) && form\.workflow === "create" && form\.controlStrength > 0,/,
   );
   assert.match(
     src,

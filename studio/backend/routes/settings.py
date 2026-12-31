@@ -677,38 +677,46 @@ def update_training_preset_settings(
 def _upsert_custom_generation_preset(
     kind: Literal["image", "video", "training"],
     payload: ImageGenerationPreset | VideoGenerationPreset | TrainingPreset,
-) -> dict[str, bool]:
+    copy: bool = False,
+) -> dict[str, bool | str]:
     try:
         schema = type(payload)
-        upsert_media_generation_preset(
+        name = upsert_media_generation_preset(
             kind,
             payload.model_dump(),
             lambda stored: _validated_readable_model(schema, stored) is not None,
+            copy = copy,
         )
     except ValueError as exc:
         raise HTTPException(status_code = 409, detail = str(exc)) from exc
-    return {"saved": True}
+    return {"saved": True, "name": name} if copy else {"saved": True}
 
 
 @_account_settings_router.put("/generation-presets/image/custom")
 def upsert_custom_image_generation_preset(
-    payload: ImageGenerationPreset, current_subject: str = Depends(get_current_subject)
-) -> dict[str, bool]:
-    return _upsert_custom_generation_preset("image", payload)
+    payload: ImageGenerationPreset,
+    current_subject: str = Depends(get_current_subject),
+    copy: bool = False,
+) -> dict[str, bool | str]:
+    return _upsert_custom_generation_preset("image", payload, copy)
 
 
 @_account_settings_router.put("/generation-presets/video/custom")
 def upsert_custom_video_generation_preset(
-    payload: VideoGenerationPreset, current_subject: str = Depends(get_current_subject)
-) -> dict[str, bool]:
-    return _upsert_custom_generation_preset("video", payload)
+    payload: VideoGenerationPreset,
+    current_subject: str = Depends(get_current_subject),
+    copy: bool = False,
+) -> dict[str, bool | str]:
+    return _upsert_custom_generation_preset("video", payload, copy)
 
 
 @_account_settings_router.put("/generation-presets/training/custom")
 def upsert_custom_training_preset(
-    payload: TrainingPreset, current_subject: str = Depends(get_current_subject)
-) -> dict[str, bool]:
-    return _upsert_custom_generation_preset("training", payload)
+    payload: TrainingPreset,
+    current_subject: str = Depends(get_current_subject),
+    copy: bool = False,
+) -> dict[str, bool | str]:
+    return _upsert_custom_generation_preset("training", payload, copy)
 
 
 @_account_settings_router.delete("/generation-presets/{kind}/custom")

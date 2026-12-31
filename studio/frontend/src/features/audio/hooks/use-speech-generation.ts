@@ -359,6 +359,7 @@ export function useSpeechGeneration({
         const language = (
           toolRequest.patch.language ?? (mossLocalGeneration ? audioLanguage : "")
         ).trim();
+        const asked = musicGeneration ? instructions : (toolRequest.patch.instructions ?? "");
         const makeOne = async (take: TakeFields, index: number, last: boolean) => {
         if (savedVoice || connection) {
           const response = connection
@@ -379,9 +380,7 @@ export function useSpeechGeneration({
                   workflow: "speak",
                   text,
                   instructions:
-                    instructionsKind !== null && instructions
-                      ? instructions
-                      : null,
+                    instructionsKind !== null && asked ? asked : null,
                   language: language || null,
                   inputs: { reference: savedVoice },
                   options: seedForTake(requestOptions, index),
@@ -404,8 +403,8 @@ export function useSpeechGeneration({
             : mossFrameLimit !== null
               ? mossTtsFramesForSeconds(mossMaxSeconds, mossFrameLimit)
               : maxTokens,
-          ...(instructionsKind !== null && instructions
-            ? { audio_instructions: instructions }
+          ...(instructionsKind !== null && asked
+            ? { audio_instructions: asked }
             : {}),
           ...(language ? { audio_language: language } : {}),
           ...(Object.keys(requestOptions).length > 0
