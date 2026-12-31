@@ -993,6 +993,65 @@ def describe_trainer_layout(
     return "; ".join(parts)
 
 
+def _graphs_wanted():
+    """Whether this card and these settings would get CUDA graphs without a split model."""
+    from .models import _block_compile as blocks
+    return (
+        blocks._CUDAGRAPH_MODE == "auto"
+        and blocks._enabled()
+        and blocks._auto_platform_reason() is None
+    )
+
+
+def _shares_prompts(trainer):
+    """Whether one GPU would run the prompt of a DPO / ORPO / CPO pair only once."""
+    if not {c.__name__ for c in type(trainer).__mro__} & {
+        "DPOTrainer",
+        "ORPOTrainer",
+        "CPOTrainer",
+    }:
+        return False
+    import torch
+
+    from .models import dpo_prefix_share as share
+
+    config = share._text_config(getattr(trainer, "model", None))
+    return (
+        share.prefix_share_mode() != "off"
+        and torch.cuda.is_available()
+        and torch.cuda.get_device_capability()[0] >= 8
+        and not any(getattr(config, a, None) is not None for a in share._SSM_MOE_ATTRS)
+    )
+
+
+def describe_stays_off(
+    trainer,
+    layout = None,
+    cp_manager = None,
+):
+    """What one GPU would use and this layout does not, each with its reason ("" if nothing)."""
+    cp = cp_manager.size if cp_manager is not None else getattr(layout, "cp", 1)
+    pp, tp = getattr(layout, "pp", 1), getattr(layout, "tp", 1)
+    parts = []
+    try:
+        graphs = max(pp, tp, cp) > 1 and _graphs_wanted()
+    except Exception:
+        graphs = False
+    if graphs:
+        if tp > 1:
+            why = "tensor parallel layers exchange data between the GPUs, which a graph cannot hold"
+        elif cp > 1:
+            why = "with context parallel they gain about 5% speed for 30% more memory"
+        else:
+            why = "pipeline stages do not record them yet"
+        parts.append(f"CUDA graphs ({why})")
+    if max(pp, tp, cp) > 1 and _shares_prompts(trainer):
+        parts.append(
+            "one shared prompt for the chosen and the rejected answer (a split model runs it once for each)"
+        )
+    return ", ".join(parts)
+
+
 def announce(
     trainer,
     layout = None,
@@ -1008,6 +1067,12 @@ def announce(
         pass
     if _dist_value("get_rank", 0) == 0:
         print(line)
+        try:
+            off = describe_stays_off(trainer, layout, cp_manager)
+        except Exception:
+            off = ""  # a note must never stop a training
+        if off:
+            print(f"Unsloth: this layout leaves off: {off}.")
     return line
 
 

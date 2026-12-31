@@ -4,6 +4,7 @@
 import importlib.util
 import os
 import sys
+import types
 
 import pytest
 import torch
@@ -187,6 +188,32 @@ def test_collator_wraps_and_forwards(monkeypatch):
     # The Trainer fetches the next batches after an evaluation, before model.train().
     trainer.model.eval()
     assert trainer.data_collator([{}])["input_ids"].shape[1] == 112
+
+
+@pytest.mark.parametrize("split", ["cp", "tp", "pp", None])
+def test_no_padding_for_a_layout_that_never_records_graphs(monkeypatch, split):
+    class Trainer:
+        pass
+
+    trainer = Trainer()
+    trainer.args = None
+    trainer.model = _Model().train()
+    trainer.data_collator = lambda features: _batch()
+    kept = _batch()["input_ids"].shape[1]
+    monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "auto")
+    monkeypatch.setattr(bc, "graph_buckets_wanted", lambda: True)
+    monkeypatch.setattr(bc, "_auto_world", lambda: 2)
+    monkeypatch.setattr(
+        bc, "_auto_cp_reason", lambda: "context parallel" if split == "cp" else None
+    )
+    for name, attr, key in (
+        ("tp_native", "is_tensor_parallel", "tp"),
+        ("pp_native", "is_pipeline_parallel", "pp"),
+    ):
+        module = types.SimpleNamespace(**{attr: lambda model, key = key: split == key})
+        monkeypatch.setitem(sys.modules, f"unsloth.models.{name}", module)
+    assert bc.install_bucket_collator(trainer)
+    assert (trainer.data_collator([{}])["input_ids"].shape[1] == kept) == (split is not None)
 
 
 def _own_loss(

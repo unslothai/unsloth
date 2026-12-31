@@ -2207,3 +2207,38 @@ def test_full_finetuning_on_tensor_parallel_fsdp2_replicas_is_refused_by_the_tab
         caps.check(_q(fsdp2 = True, **layout))
     caps.check(_q(fsdp2 = False, **layout))
     caps.check(_q(fsdp2 = True, **{**layout, "mode": "lora"}))
+
+
+@pytest.mark.parametrize(
+    "sizes, trainer, expect",
+    [
+        ({}, "SFTTrainer", ""),
+        ({"tp": 2}, "SFTTrainer", "CUDA graphs (tensor parallel layers exchange"),
+        ({"cp": 2}, "SFTTrainer", "CUDA graphs (with context parallel"),
+        ({"pp": 2}, "SFTTrainer", "CUDA graphs (pipeline stages"),
+        ({"pp": 2}, "DPOTrainer", "one shared prompt for the chosen"),
+        ({}, "DPOTrainer", ""),
+    ],
+)
+def test_the_start_of_training_names_what_a_layout_leaves_off(
+    monkeypatch, capsys, sizes, trainer, expect
+):
+    from unsloth import parallel_env
+    from unsloth.models import _block_compile
+
+    monkeypatch.setattr(_block_compile, "_auto_platform_reason", lambda: None)
+    monkeypatch.setattr(_block_compile, "_CUDAGRAPH_MODE", "auto")
+    monkeypatch.setattr(_block_compile, "_enabled", lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a: (8, 6))
+    config = types.SimpleNamespace(num_experts = None)
+    one = type(trainer, (), {})()
+    one.model = types.SimpleNamespace(config = config)
+    layout = types.SimpleNamespace(**{"tp": 1, "pp": 1, "cp": 1, "dp": 1, "fsdp2": False, **sizes})
+    parallel_env.announce(one, layout)
+    parallel_env.announce(one, layout)  # once per trainer
+    notes = [l for l in capsys.readouterr().out.splitlines() if "leaves off" in l]
+    assert len(notes) == (1 if expect else 0)
+    assert not expect or expect in notes[0]
+    monkeypatch.setattr(_block_compile, "_CUDAGRAPH_MODE", "off")
+    assert "CUDA graphs" not in parallel_env.describe_stays_off(one, layout)

@@ -1205,12 +1205,14 @@ def bucket_training_inputs(
     training = None,
     pack_padded = False,
     ignore_index = -100,
+    graphs = True,
 ):
-    """Pass pack_padded only if the trainer allows packing; training=True for train batches fetched in eval mode."""
+    """Pass pack_padded only if the trainer allows packing; training=True for train batches fetched in eval mode;
+    graphs=False where the model's layout never records any, so its batches need no common length."""
     try:
         if not isinstance(inputs, Mapping):
             return inputs
-        wanted = graph_buckets_wanted()
+        wanted = graphs and graph_buckets_wanted()
         if not wanted and not _pack_padded_without_graphs():
             return inputs
         if training is None:
@@ -1382,6 +1384,7 @@ class _BucketCollator:
     def __init__(self, inner, trainer):
         self.inner = inner
         self._trainer = weakref.ref(trainer)
+        self._graphs = None
 
     def __call__(self, features, *args, **kwargs):
         batch = self.inner(features, *args, **kwargs)
@@ -1400,20 +1403,38 @@ class _BucketCollator:
         if ignore_index is None:
             BUCKET_STATS["kept"] += 1
             return batch
+        model = getattr(trainer, "model", None)
+        if self._graphs is None:
+            self._graphs = not _split_without_graphs(model)
         return bucket_training_inputs(
-            getattr(trainer, "model", None),
+            model,
             batch,
             training = True,
             # Set by the Unsloth SFT trainer from its packing verdict; other trainers never pack.
             pack_padded = getattr(getattr(trainer, "args", None), "_unsloth_pack_padded_ok", False)
             is True,
             ignore_index = ignore_index,
+            graphs = self._graphs,
         )
 
     def __getattr__(self, name):
-        if name in ("inner", "_trainer"):
+        if name in ("inner", "_trainer", "_graphs"):
             raise AttributeError(name)
         return getattr(self.inner, name)
+
+
+def _split_without_graphs(model):
+    """Automatic graphs never come to a model split over sequence, heads or stages: do not pad for them."""
+    if _CUDAGRAPH_MODE != "auto" or _auto_world() <= 1:
+        return False
+    if _auto_cp_reason() is not None:
+        return True
+    pipeline = sys.modules.get("unsloth.models.pp_native")
+    tensor = sys.modules.get("unsloth.models.tp_native")
+    return bool(
+        (pipeline is not None and pipeline.is_pipeline_parallel(model))
+        or (tensor is not None and tensor.is_tensor_parallel(model))
+    )
 
 
 def install_bucket_collator(trainer):
