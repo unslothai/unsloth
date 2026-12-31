@@ -1930,9 +1930,10 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
         dropped = []
         if dense_save:
             for c in configs:
-                if getattr(c, "unsloth_experts_format", None) is not None:
-                    dropped.append((c, c.unsloth_experts_format))
-                    del c.unsloth_experts_format
+                # Its own value only: the top config hands out what just its text config has.
+                experts_format = vars(c).pop("unsloth_experts_format", None)
+                if experts_format is not None:
+                    dropped.append((c, experts_format))
         try:
             # A pre-collected state dict lacks the engram tables; add them without mutating the caller's dict.
             positional = len(args) > 2 and isinstance(args[2], dict)
@@ -2009,8 +2010,8 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
                             c.quantization_config = None
                     if experts_format is not None:
                         c.unsloth_experts_format = experts_format
-                    elif getattr(c, "unsloth_experts_format", None) is not None:
-                        del c.unsloth_experts_format
+                    else:
+                        vars(c).pop("unsloth_experts_format", None)
         caller_wants_info = bool(kwargs.get("output_loading_info", False))
         kwargs["output_loading_info"] = True
         model, info = super().from_pretrained(pretrained_model_name_or_path, *args, **kwargs)

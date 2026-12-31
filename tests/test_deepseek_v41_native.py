@@ -537,6 +537,43 @@ def test_released_fp4_experts_stay_mxfp4_packed(tmp_path, monkeypatch, capsys):
         assert torch.equal(fresh(input_ids = ids).logits, got)
 
 
+@pytest.mark.parametrize("named_in", ["both configs", "the text config"])
+def test_packed_experts_are_saved_wherever_the_config_names_their_format(tmp_path, named_in):
+    """The top config hands out the text config's value, which cannot be deleted from the top."""
+    pytest.importorskip("unsloth_zoo.mxfp4_dequant")
+    from unsloth_zoo.mxfp4_dequant import is_mxfp4_expert_param
+
+    def decoded(model):
+        return {
+            name: p.dequantize(torch.bfloat16) if is_mxfp4_expert_param(p) else p.data
+            for name, p in model.named_parameters()
+        }
+
+    config = _tiny_config(engram_layer_ids = [])
+    configs = [config, config.text_config]
+    for c in configs if named_in == "both configs" else configs[1:]:
+        c.unsloth_experts_format = "mxfp4"
+    torch.manual_seed(0)
+    model = dsv41.DeepseekV41ForCausalLM(config).to(torch.bfloat16)
+    for name, p in model.named_parameters():
+        if name.endswith("_blocks"):
+            p.data = torch.randint(0, 256, p.shape, dtype = torch.uint8)
+        elif name.endswith("_scales"):
+            p.data = torch.randint(119, 124, p.shape, dtype = torch.uint8)
+    for layer in model.model.layers:
+        layer.mlp.experts.finalize_packed()
+    assert is_mxfp4_expert_param(model.model.layers[0].mlp.experts.gate_up_proj)
+    before = [dict(vars(c)) for c in configs]
+    model.save_pretrained(tmp_path)
+    assert [c.keys() for c in before] == [vars(c).keys() for c in configs]
+    assert config.unsloth_experts_format == "mxfp4"
+
+    again = dsv41.DeepseekV41ForCausalLM.from_pretrained(tmp_path, dtype = torch.bfloat16)
+    want, got = decoded(model), decoded(again)
+    assert got.keys() == want.keys()
+    assert all(torch.equal(got[name], value) for name, value in want.items())
+
+
 _RELEASE_FP8_LEAVES = (
     ".attn.wq_a.weight",
     ".attn.wq_b.weight",
