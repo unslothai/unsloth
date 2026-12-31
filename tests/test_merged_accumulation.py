@@ -671,7 +671,7 @@ def test_going_back_gives_the_room_to_the_layers_again(monkeypatch):
     assert (
         plan["tokens"] == 100 and not got
     )  # not measured yet: measured for the user's own setting
-    merge._layers_back_for_apart(trainer, {**state, "planned": ({"done": True}, 4)})
+    merge._layers_back_for_apart(trainer, {**state, "planned": ({"done": True, "tokens": 400}, 4)})
     # 8 GiB above what is held, 3 of them for the larger batch; 1.5 GiB stay free.
     assert got == [{card: int(7.5 * GIB)}]
 

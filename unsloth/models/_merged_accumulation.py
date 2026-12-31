@@ -521,8 +521,8 @@ def _layers_back_for_apart(trainer, state):
     plan, size = state.pop("planned", (None, 1))
     if plan is None:
         return
+    plan["tokens"] //= size  # also for the measurement after an evaluation
     if not plan.get("done"):
-        plan["tokens"] //= size
         return
     try:
         from . import _utils as u
