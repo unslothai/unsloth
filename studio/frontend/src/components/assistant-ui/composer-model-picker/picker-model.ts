@@ -425,10 +425,7 @@ export function pathMatchesCacheRepo(
   return target === cache || target.startsWith(prefix);
 }
 
-/**
- * True when a complete cached row already offers this custom-folder snapshot. A GGUF or
- * precision-folder repo reports no variants, so there only the same path proves it.
- */
+/** True when a complete cached row offers this custom-folder snapshot. GGUF or precision-folder repos report no variants, so only the same path proves it. */
 export function isShadowedByActiveCacheRow(
   lora: {
     id?: string;

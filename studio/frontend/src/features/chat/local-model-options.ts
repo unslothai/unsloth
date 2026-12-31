@@ -45,7 +45,7 @@ export function chatLocalModelOptions(
   const seen = new Set<string>();
   const isCacheSnapshot = (model: LocalModelInfo) =>
     model.source === "hf_cache" && isOtherCacheSnapshot(model);
-  // A directory load picks its GGUF before Transformers, so a mixed snapshot is GGUF only.
+  // Directory loads pick GGUF before Transformers, so a mixed snapshot is GGUF only.
   const ggufSnapshots = new Set(
     rows
       .filter(

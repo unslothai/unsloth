@@ -2552,7 +2552,6 @@ test("custom-folder HF cache models flow through chatLocalModelOptions -> CUSTOM
     `${repoDir(folder, repo)}\\snapshots\\${hash}`;
 
   const rawLocalRows = [
-    // 1. Unique custom-folder GGUF repo -> must appear under CUSTOM FOLDERS as localGguf
     {
       id: snap("E:\\D\\unsloth studio desktop models\\hub", "unsloth/gemma-4-26B-A4B-it-qat-GGUF", "a1"),
       load_id: snap("E:\\D\\unsloth studio desktop models\\hub", "unsloth/gemma-4-26B-A4B-it-qat-GGUF", "a1"),
@@ -2565,7 +2564,6 @@ test("custom-folder HF cache models flow through chatLocalModelOptions -> CUSTOM
       format_variant: null,
       capabilities: { can_chat: true },
     },
-    // 2. Same-folder duplicate of a COMPLETE cached GGUF (different case/slashes) -> must be suppressed
     {
       id: "e:/OLD/hub/models--unsloth--Qwen3.8-27B-GGUF/snapshots/b2",
       load_id: "e:/OLD/hub/models--unsloth--Qwen3.8-27B-GGUF/snapshots/b2",
@@ -2578,7 +2576,6 @@ test("custom-folder HF cache models flow through chatLocalModelOptions -> CUSTOM
       format_variant: null,
       capabilities: { can_chat: true },
     },
-    // 2b. Different-folder custom GGUF snapshot (e.g. Folder A holds Q4 while Folder B holds Q8) -> must stay visible
     {
       id: snap("D:\\folder-a\\hub", "unsloth/Qwen3.8-27B-GGUF", "q4snap"),
       load_id: snap("D:\\folder-a\\hub", "unsloth/Qwen3.8-27B-GGUF", "q4snap"),
@@ -2591,7 +2588,6 @@ test("custom-folder HF cache models flow through chatLocalModelOptions -> CUSTOM
       format_variant: null,
       capabilities: { can_chat: true },
     },
-    // 3. Complete custom-folder copy where active cache only has a PARTIAL copy -> must NOT be hidden
     {
       id: snap("E:\\old\\hub", "unsloth/Qwen3.5-4B-MTP-GGUF", "c3"),
       load_id: snap("E:\\old\\hub", "unsloth/Qwen3.5-4B-MTP-GGUF", "c3"),
@@ -2604,7 +2600,7 @@ test("custom-folder HF cache models flow through chatLocalModelOptions -> CUSTOM
       format_variant: null,
       capabilities: { can_chat: true },
     },
-    // 4. Active cache entry with missing `partial` (undefined) -> must NOT assume complete / hide
+    // A cache entry without `partial` must not count as complete.
     {
       id: snap("E:\\old\\hub", "unsloth/Unknown-Partial-GGUF", "u4"),
       load_id: snap("E:\\old\\hub", "unsloth/Unknown-Partial-GGUF", "u4"),
@@ -2617,7 +2613,6 @@ test("custom-folder HF cache models flow through chatLocalModelOptions -> CUSTOM
       format_variant: null,
       capabilities: { can_chat: true },
     },
-    // 5. Alternate format: active cache has complete GGUF, custom folder has safetensors -> preserved
     {
       id: snap("E:\\old\\hub", "unsloth/Qwen3.8-27B-GGUF", "d4"),
       load_id: snap("E:\\old\\hub", "unsloth/Qwen3.8-27B-GGUF", "d4"),
@@ -2630,7 +2625,6 @@ test("custom-folder HF cache models flow through chatLocalModelOptions -> CUSTOM
       format_variant: null,
       capabilities: { can_chat: true },
     },
-    // 6. Alternate explicit format: active cache has complete safetensors, custom folder has mlx -> preserved
     {
       id: snap("E:\\old\\hub", "mlx-community/Qwen3-8B", "e5"),
       load_id: snap("E:\\old\\hub", "mlx-community/Qwen3-8B", "e5"),
@@ -2643,7 +2637,6 @@ test("custom-folder HF cache models flow through chatLocalModelOptions -> CUSTOM
       format_variant: null,
       capabilities: { can_chat: true },
     },
-    // 6b. Precision-folder snapshot (requires_variant: true) in a different folder alongside a whole-checkpoint active safetensors row -> preserved
     {
       id: `${snap("D:\\folder-a\\hub", "mlx-community/Qwen3-8B", "p1")}\\4bit`,
       load_id: `${snap("D:\\folder-a\\hub", "mlx-community/Qwen3-8B", "p1")}\\4bit`,
@@ -2656,7 +2649,6 @@ test("custom-folder HF cache models flow through chatLocalModelOptions -> CUSTOM
       format_variant: null,
       capabilities: { can_chat: true, requires_variant: true },
     },
-    // 6c. Precision-folder snapshot (requires_variant: true) in the same folder as the active safetensors row -> suppressed
     {
       id: `${snap("E:\\old\\hub", "mlx-community/Qwen3-8B", "p2")}\\4bit`,
       load_id: `${snap("E:\\old\\hub", "mlx-community/Qwen3-8B", "p2")}\\4bit`,
@@ -2669,7 +2661,6 @@ test("custom-folder HF cache models flow through chatLocalModelOptions -> CUSTOM
       format_variant: null,
       capabilities: { can_chat: true, requires_variant: true },
     },
-    // 7. Alternate format_variant: active cache has unqualified GGUF (null), custom folder has Q4_K_M -> preserved
     {
       id: snap("E:\\old\\hub", "unsloth/Qwen3.8-27B-GGUF", "f6") + "\\model-Q4_K_M.gguf",
       load_id: snap("E:\\old\\hub", "unsloth/Qwen3.8-27B-GGUF", "f6") + "\\model-Q4_K_M.gguf",
@@ -2682,7 +2673,6 @@ test("custom-folder HF cache models flow through chatLocalModelOptions -> CUSTOM
       format_variant: "Q4_K_M",
       capabilities: { can_chat: true },
     },
-    // 8. Non-chat model -> excluded by chatLocalModelOptions
     {
       id: snap("E:\\old\\hub", "BAAI/bge-large-en", "g7"),
       load_id: snap("E:\\old\\hub", "BAAI/bge-large-en", "g7"),
@@ -2732,7 +2722,7 @@ test("custom-folder HF cache models flow through chatLocalModelOptions -> CUSTOM
   const options = chatLocalModelOptions(rawLocalRows as never);
   const visible = options.filter((o) => !isShadowed(o, cachedGguf, cachedModels));
 
-  // Build rows the same way ComposerModelPicker does for loraModels:
+  // Mirrors how ComposerModelPicker builds loraModels rows:
   const pickerRows = dedupeRows(
     orderBySection(
       visible.map((lora) => ({
@@ -2762,7 +2752,6 @@ test("custom-folder HF cache models flow through chatLocalModelOptions -> CUSTOM
     ],
   );
 
-  // Windows path normalization across dedupeRows and checkpoint matching:
   const winId = String.raw`E:\Models\Qwen`;
   const slashId = "e:/models/qwen/";
   assert.equal(normPath(winId), normPath(slashId));
@@ -2781,7 +2770,6 @@ test("custom-folder HF cache models flow through chatLocalModelOptions -> CUSTOM
     "a",
   );
 
-  // POSIX absolute paths preserve exact case (while stripping trailing slashes):
   const posixUpper = "/mnt/Models/Qwen";
   const posixLower = "/mnt/models/Qwen";
   assert.equal(normPath(`${posixUpper}/`), posixUpper);
@@ -2804,7 +2792,6 @@ test("custom-folder HF cache models flow through chatLocalModelOptions -> CUSTOM
     "l",
   );
 
-  // Verify ComposerModelPicker wires both helpers into its rows & localInfo pipeline:
   const pickerSrc = readSrc(
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
   );
@@ -2840,7 +2827,6 @@ test("normalizePathId preserves literal backslashes and case in POSIX paths whil
   assert.equal(findChosenRow(rows, posixBackslash)?.key, "bs");
   assert.equal(findChosenRow(rows, posixSlash)?.key, "sl");
 
-  // Windows drive and UNC paths (backslash or slash form) normalize case- and separator-insensitively.
   assert.equal(
     normalizePathId("C:\\Models\\Qwen"),
     normalizePathId("c:/models/qwen/"),
@@ -2873,7 +2859,7 @@ test("normalizePathId preserves literal backslashes and case in POSIX paths whil
   assert.equal(findChosenRow([uncRows[0]], uncBackslash)?.key, "unc-slash");
   assert.equal(findChosenRow([uncRows[1]], uncSlash)?.key, "unc-bs");
 
-  // Triple-slash and all-slash POSIX paths stay in the POSIX branch.
+  // Triple-slash and all-slash paths must not be read as UNC shares.
   const posixTripleSlash = String.raw`///mnt/models/Foo\Bar`;
   assert.equal(normalizePathId(posixTripleSlash), posixTripleSlash);
   assert.equal(normalizePathId(`${posixTripleSlash}/`), posixTripleSlash);
@@ -2901,7 +2887,6 @@ test("pathMatchesCacheRepo and isShadowedByActiveCacheRow keep uncached custom-f
     },
   ];
 
-  // 1. Different-folder GGUF: Folder A (Q4) stays visible when Folder B (Q8) has partial: false and format_variant: null.
   assert.equal(
     pathMatchesCacheRepo(folderASnap, "unsloth/Qwen3-8B-GGUF", folderBRepo),
     false,
@@ -2922,7 +2907,6 @@ test("pathMatchesCacheRepo and isShadowedByActiveCacheRow keep uncached custom-f
     false,
   );
 
-  // 2. Same-folder GGUF duplicate: Folder B snapshot under cache_path (including Windows casing/separators) is suppressed.
   assert.equal(
     pathMatchesCacheRepo(folderBSnapWin, "unsloth/Qwen3-8B-GGUF", folderBRepo),
     true,
@@ -2949,7 +2933,7 @@ test("pathMatchesCacheRepo and isShadowedByActiveCacheRow keep uncached custom-f
     );
   }
 
-  // 3. Prefix boundary safety: models--org--repo-2 must not match models--org--repo (Windows and POSIX).
+  // Prefix match must respect the repo boundary: repo-2 is not repo.
   const winRepoPrefix = String.raw`C:\hub\models--org--repo`;
   const winRepoSiblingSnap = String.raw`C:\hub\models--org--repo-2\snapshots\abc`;
   const posixRepoPrefix = "/mnt/hub/models--org--repo";
@@ -3001,7 +2985,7 @@ test("pathMatchesCacheRepo and isShadowedByActiveCacheRow keep uncached custom-f
     false,
   );
 
-  // 4. Redacted/empty cache_path: exact load_id match suppresses; non-matching fails open.
+  // Empty cache_path: only an exact load_id match suppresses; others stay visible.
   const redactedMatch = [
     {
       repo_id: "unsloth/Qwen3-8B-GGUF",
@@ -3063,7 +3047,6 @@ test("pathMatchesCacheRepo and isShadowedByActiveCacheRow keep uncached custom-f
     false,
   );
 
-  // 5. Variant-bearing cachedModels (requires_variant: true) vs whole-checkpoint cachedModels.
   const mlxRepoB = String.raw`C:\hub\models--mlx-community--Qwen3-8B-MLX`;
   const mlxSnapB = `${mlxRepoB}\\snapshots\\rev1\\8bit`;
   const mlxSnapA = String.raw`E:\custom\hub\models--mlx-community--Qwen3-8B-MLX\snapshots\rev1\4bit`;
@@ -3078,7 +3061,6 @@ test("pathMatchesCacheRepo and isShadowedByActiveCacheRow keep uncached custom-f
       capabilities: { requires_variant: true },
     },
   ];
-  // Different folder for variant-bearing cachedModels stays visible.
   assert.equal(
     isShadowedByActiveCacheRow(
       {
@@ -3092,7 +3074,6 @@ test("pathMatchesCacheRepo and isShadowedByActiveCacheRow keep uncached custom-f
     ),
     false,
   );
-  // Same folder for variant-bearing cachedModels is suppressed.
   assert.equal(
     isShadowedByActiveCacheRow(
       {
@@ -3107,7 +3088,6 @@ test("pathMatchesCacheRepo and isShadowedByActiveCacheRow keep uncached custom-f
     true,
   );
 
-  // Whole-checkpoint cachedModels (requires_variant false/omitted) suppress across folders when complete and format/variant match.
   const wholeRepoB = String.raw`C:\hub\models--org--Whole-Checkpoint`;
   const wholeCachedModel = [
     {
@@ -3134,7 +3114,6 @@ test("pathMatchesCacheRepo and isShadowedByActiveCacheRow keep uncached custom-f
     true,
   );
 
-  // 6. Symmetry: inactive precision-folder local row (requiresVariant: true) vs whole-checkpoint active cachedModels row.
   const customPrecisionSnap =
     String.raw`E:\custom\hub\models--org--Whole-Checkpoint\snapshots\rev1\4bit`;
   const sameFolderPrecisionSnap = `${wholeRepoB}\\snapshots\\rev1\\4bit`;
@@ -3148,7 +3127,6 @@ test("pathMatchesCacheRepo and isShadowedByActiveCacheRow keep uncached custom-f
       format_variant: null,
     },
   ];
-  // Different folder: precision-folder local row stays visible alongside an ordinary safetensors active checkpoint.
   for (const activeRows of [wholeCachedModel, wholeCachedModelNoCaps]) {
     assert.equal(
       isShadowedByActiveCacheRow(
@@ -3164,7 +3142,6 @@ test("pathMatchesCacheRepo and isShadowedByActiveCacheRow keep uncached custom-f
       ),
       false,
     );
-    // Same folder: duplicate pointing into the same cache_path is still suppressed.
     assert.equal(
       isShadowedByActiveCacheRow(
         {

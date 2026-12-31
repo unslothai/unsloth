@@ -142,7 +142,6 @@ test("inactive custom-folder hf_cache snapshots are admitted under Custom Folder
       // biome-ignore lint/style/useNamingConvention: API schema
       capabilities: { can_chat: true },
     }),
-    // Same snapshot with different Windows drive casing and forward slashes: dedupes to one option.
     row({
       id: winSnapDup,
       // biome-ignore lint/style/useNamingConvention: API schema
@@ -201,7 +200,6 @@ test("inactive custom-folder hf_cache snapshots are admitted under Custom Folder
   assert.equal(st?.formatVariant, "bf16");
   assert.equal(st?.requiresVariant, undefined);
 
-  // Precision-folder inactive hf_cache snapshot forwards requires_variant -> requiresVariant.
   const precisionSnap =
     String.raw`E:\custom\hub\models--org--Mixed-Repo\snapshots\rev1\4bit`;
   const ordinarySnap =
