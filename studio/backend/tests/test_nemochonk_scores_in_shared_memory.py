@@ -21,7 +21,6 @@ from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 MIB = 1024 * 1024
 
 
-# llama.cpp's own "compute buffer size" lines in MiB: (GPU, host), 4 chats, flash attention on.
 @pytest.mark.parametrize(
     "ctx, ub, measured",
     [

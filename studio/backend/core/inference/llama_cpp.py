@@ -7373,8 +7373,6 @@ def _plan_again_with_least_ctx(load: Callable):
 
 
 class _ScoreTablePlan(Exception):
-    """Plan again with the scores counted; ``cap``: context to try, ``fits``: longest that kept chats and drafter."""
-
     def __init__(
         self,
         today: _one_card.Plan,
@@ -13843,10 +13841,8 @@ _UNIFIED_FIT_MARGIN_SMALL_POOL_FRAC = 0.10
 _UNIFIED_FIT_MARGIN_LARGE_POOL_MIB = 48 * 1024
 _UNIFIED_FIT_MARGIN_SMALL_MIN_MIB = 1024.0
 _DSV41_STREAM_COMPUTE_ENV = "UNSLOTH_DSV41_STREAM_COMPUTE"
-# Left unpriced, NemoChonk's indexer scores took 8 GiB more than planned at 1,048,576 tokens on an RTX Spark.
 _SCORE_TABLE_ARCHS = frozenset({"nemochonk"})
 _SCORE_TABLE_ENV = "UNSLOTH_SHARED_MEMORY_MASKS"
-# Down to this much context, the scores are paid by context alone, never a chat or the drafter.
 _SCORE_TABLE_MIN_CTX = 131072
 _SCORE_TABLE_TRIES = 5
 
@@ -56072,7 +56068,7 @@ class LlamaCppBackend:
                         room = _shared_host_room() if _count_scores and ctx > 0 else None
                         if room is None:
                             return 0
-                        if drafter:  # The model's own copy uses the room first.
+                        if drafter:
                             room -= self._score_table_bytes(
                                 ctx, _effective_ubatch, planned_flash_attn
                             )[1]
@@ -67492,7 +67488,7 @@ class LlamaCppBackend:
                         )
                     if _score_table_plan is not None:
                         _score_table_plan.settle(_this_plan)
-                        _score_table_plan.started = True  # Failures from here on are not failed plans: the wrapper does not retry them.
+                        _score_table_plan.started = True  # Failures after this are not retried.
                     elif (
                         self._architecture in _SCORE_TABLE_ARCHS
                         and not _placement_unpriced
