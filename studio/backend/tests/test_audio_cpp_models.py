@@ -1495,7 +1495,6 @@ def test_a_package_mix_with_some_of_its_files_lists_as_partial(hub, monkeypatch)
     assert rows["Q4_0"].downloaded and not rows["Q4_0"].partial
 
 
-# Whether a partial resumes depends on the drive and huggingface_hub, so both answers are set here.
 @pytest.mark.parametrize("resumable, remaining", [(True, 21 - 7 - 3 - 3), (False, 21 - 7)])
 def test_a_partial_package_mix_prices_every_missing_component(
     hub, monkeypatch, resumable, remaining
@@ -1523,7 +1522,6 @@ def test_a_partial_package_mix_prices_every_missing_component(
     _put(snap, bf16[0], b"x" * 7)
     row = _rows(repo)["BF16"]
     assert row.partial and not row.downloaded
-    # Every component counts, and only bytes a resume reuses are credited.
     assert row.download_remaining_bytes == remaining
 
 
