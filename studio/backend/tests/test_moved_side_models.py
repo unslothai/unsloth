@@ -734,17 +734,20 @@ def test_offline_save_scans_the_copy_the_loader_opens(
     assert offline_save(_ST_REPO) == result
 
 
+@pytest.mark.parametrize("target", ["elsewhere", "models--org--bundle/snapshots/abc/embedder"])
 @pytest.mark.parametrize("where", ["active", "custom"])
 def test_offline_save_never_trusts_pickles_linked_into_a_cache(
-    caches, offline_save, tmp_path, where
+    caches, offline_save, tmp_path, where, target
 ):
     from utils.utils import cached_st_source
 
     root = caches["active"] if where == "active" else tmp_path / "custom"
     snapshot = _hub_tree(root, _ST_REPO, _PICKLE_ST)
-    snapshot.rename(tmp_path / "elsewhere")
+    linked = tmp_path / target
+    linked.parent.mkdir(parents = True, exist_ok = True)
+    snapshot.rename(linked)
     try:
-        snapshot.symlink_to(tmp_path / "elsewhere", target_is_directory = True)
+        snapshot.symlink_to(linked, target_is_directory = True)
     except OSError:
         pytest.skip("no symlinks here")
     if where == "custom":

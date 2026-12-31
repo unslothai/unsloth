@@ -4124,12 +4124,12 @@ def _cached_st_source(model: str):
 
 def _offline_st_scan_target(model: str) -> str:
     from utils.paths import is_local_path
-    from utils.security.file_security import _hf_cache_snapshot_ref
+    from utils.security.file_security import is_scannable_cache_snapshot
 
     # A local folder with a Hub-like name must not be judged by a cached Hub repo.
     source = None if is_local_path(model) else _cached_st_source(model)
     # Security: the gate skips a path it cannot tie to a cached repo, so scan that one by name.
-    if source is None or _hf_cache_snapshot_ref(str(source[1])) is None:
+    if source is None or not is_scannable_cache_snapshot(source[1]):
         return model
     return str(source[1])
 
