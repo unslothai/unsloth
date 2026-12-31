@@ -14,6 +14,7 @@ import time
 from typing import Any, Optional
 
 from .diffusion_probe_cache import CardStore
+from .rocm_bf16 import is_rocm_torch
 
 logger = logging.getLogger(__name__)
 ENV = "UNSLOTH_DIFFUSION_SLOW_HALF_FLOAT32"
@@ -191,7 +192,7 @@ def float32_where_half_is_slow(ordinal: Optional[int] = None, log: Any = None) -
     if torch is None or disabled():
         return False
     try:
-        if not torch.cuda.is_available() or getattr(torch.version, "hip", None):
+        if not torch.cuda.is_available() or is_rocm_torch(torch):
             return False
         index = torch.cuda.current_device() if ordinal is None else int(ordinal)
         known = index in _SLOW

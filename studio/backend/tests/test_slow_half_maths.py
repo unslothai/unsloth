@@ -89,6 +89,13 @@ def test_only_a_card_timed_as_slow_gets_other_functions(card, capability, ratio,
     assert len(asked) == timed
 
 
+def test_an_amd_wheel_that_leaves_hip_unset_is_not_timed(card, monkeypatch):
+    asked = card((7, 5), 9.0)
+    monkeypatch.setattr(torch, "__version__", "2.10.0+rocm7.2")
+    assert maths.float32_where_half_is_slow(0) is False
+    assert not asked and _functions() == STOCK
+
+
 @pytest.mark.parametrize("first, later", [(4.7, 0.9), (1.4, 1.6), (0.1, 9.0)])
 def test_every_start_of_studio_gives_the_first_answer(card, monkeypatch, first, later):
     asked = card((7, 5), first)
