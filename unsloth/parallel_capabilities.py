@@ -2262,7 +2262,8 @@ _CP_MOE_CELLS = tuple(
             "trainer": trainers,
             "family": families,
             "multimodal": (False, True),
-            "mode": (mode,),
+            # An int8 base ("fp8" here) moves the Linear layers only: exchange and experts are those of 16 bit.
+            "mode": ("lora", "fp8") if mode == "lora" else (mode,),
             "expert_lora": (False, True),
             "router_aux_loss": (aux,),
             "memory": _WITH_UNSLOTH_GC,
