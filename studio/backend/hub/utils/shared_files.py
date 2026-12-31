@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+"""One copy on disk of a file several models contain, where huggingface_hub cannot make symlinks (Windows)."""
+
 from __future__ import annotations
 
 import contextlib
@@ -148,6 +150,7 @@ def _entries(access: str) -> set[tuple[str, ...]]:
 
 
 def as_protected_as_a_download(path: Path, folder: Path) -> bool:
+    """A hard link keeps the file's owner and access rights, so they must be those a new file gets here."""
     probe = folder / f".rights-{uuid.uuid4().hex[:8]}"
     probe.touch()
     try:
@@ -155,6 +158,7 @@ def as_protected_as_a_download(path: Path, folder: Path) -> bool:
             have, new = os.stat(path), os.stat(probe)
             return have.st_uid == new.st_uid and not have.st_mode & ~new.st_mode & 0o022
         (owner, access), (own, fresh) = _windows_protection(path), _windows_protection(probe)
+        # An elevated start leaves files of the Administrators or the system.
         return owner in (own, "BA", "SY") and _entries(access) == _entries(fresh)
     finally:
         probe.unlink()
