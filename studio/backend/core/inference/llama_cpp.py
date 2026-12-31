@@ -9947,6 +9947,7 @@ def _metal_mtp_p_min_flags(
     caps: Optional[Mapping[str, Any]],
     extra_args: Optional[Sequence[str]],
     env: Optional[Mapping[str, str]] = None,
+    p_min: str = _METAL_MTP_P_MIN,
 ) -> list[str]:
     """The caller checks Auto and Metal; any draft length the user set wins."""
     env = os.environ if env is None else env
@@ -9958,7 +9959,7 @@ def _metal_mtp_p_min_flags(
         return []
     if _extra_args_set_any_flag(extra_args, _SPEC_DRAFT_LENGTH_FLAGS):
         return []
-    return ["--spec-draft-p-min", _METAL_MTP_P_MIN]
+    return ["--spec-draft-p-min", p_min]
 
 
 def _extra_args_set_spec_type(extra_args: Optional[Iterable[str]]) -> bool:
@@ -10333,13 +10334,18 @@ _METAL_PROMPT_KERNELS = (
 )
 
 
-def _apple_m5_runs_metal_tensors(sysctl = None) -> bool:
-    """An M5 with macOS 26.2 or later; older systems lack what the kernel multiplies with."""
+def _apple_m5(sysctl = None) -> bool:
     if sys.platform != "darwin":
         return False
-    read = sysctl or _apple_sysctl
-    if not re.match(r"Apple M5\b", read("machdep.cpu.brand_string", as_str = True) or ""):
+    brand = (sysctl or _apple_sysctl)("machdep.cpu.brand_string", as_str = True)
+    return bool(re.match(r"Apple M5\b", brand or ""))
+
+
+def _apple_m5_runs_metal_tensors(sysctl = None) -> bool:
+    """An M5 with macOS 26.2 or later; older systems lack what the kernel multiplies with."""
+    if not _apple_m5(sysctl):
         return False
+    read = sysctl or _apple_sysctl
     # Not platform.mac_ver(): a Python built with an older SDK is told an older version.
     version = re.match(r"(\d+)(?:\.(\d+))?", read("kern.osproductversion", as_str = True) or "")
     return bool(version) and (int(version[1]), int(version[2] or 0)) >= (26, 2)
@@ -20116,6 +20122,47 @@ def _nemochonk_draft_head_plan(cmd: Sequence[str], env: Mapping[str, str]) -> bo
     )
 
 
+# On an M5 a wrong draft costs NemoChonk more than elsewhere, so only sure ones are checked.
+_NEMOCHONK_M5_P_MIN = "0.8"
+_NEMOCHONK_DRAFT_HEAD_EXTRA_MARKER = b"LLAMA_MTP_DRAFT_HEAD_EXTRA"
+
+
+def _nemochonk_m5_draft_head(
+    model: Optional[str], draft: Optional[str], binary: Optional[str]
+) -> bool:
+    """Only the pair timed on an M5 Max: UD-IQ2_XXS with the Q8_0 drafter."""
+    name = _model_file_name(model)
+    if (
+        not name.startswith("nemochonk-nano-95b")
+        or "ud-iq2_xxs" not in name
+        or "q8_0" not in _model_file_name(draft)
+        or _moe_switch("UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD") == "off"
+        or not binary
+        or not _apple_m5()
+    ):
+        return False
+    try:
+        lib_dir = _llama_lib_dir(binary)
+        return _lib_reads_env(
+            lib_dir, _LLAMA_LIB_GLOBS, "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK"
+        ) and _lib_has_bytes(lib_dir, _LLAMA_LIB_GLOBS, _NEMOCHONK_DRAFT_HEAD_EXTRA_MARKER)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("NemoChonk draft head probe failed: %s", exc)
+        return False
+
+
+def _nemochonk_m5_draft_head_plan(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        "draft-mtp" in _accumulated_spec_types(cmd, env)
+        and _last_flag_value(cmd, frozenset({"--spec-draft-p-min"})) == _NEMOCHONK_M5_P_MIN
+        and _nemochonk_m5_draft_head(
+            _last_flag_value(cmd, frozenset({"-m", "--model"})),
+            _last_flag_value(cmd, _LOCAL_DRAFT_FLAGS),
+            cmd[0] if cmd else None,
+        )
+    )
+
+
 # Auto's context for two chats starts at 235,264 tokens on this card.
 _NEMOCHONK_DRAFT_HEAD_24GB_MIN_CTX = 235_000
 
@@ -25276,6 +25323,16 @@ _PIN_OPT_INS = (
             host = lambda: _apple_m5_runs_metal_tensors(),  # late bound: tests swap the probe
         )
         for kernel, switch in _METAL_PROMPT_KERNELS
+    ),
+    _PinOptIn(
+        "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
+        "UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD",
+        _LLAMA_LIB_GLOBS,
+        _NEMOCHONK_ARCHS,
+        backends = frozenset({"metal"}),
+        when = _nemochonk_m5_draft_head_plan,
+        sets = (("LLAMA_MTP_DRAFT_HEAD_EXTRA", "512"),),
+        markers = (_NEMOCHONK_DRAFT_HEAD_EXTRA_MARKER,),
     ),
 )
 
@@ -76413,7 +76470,14 @@ class LlamaCppBackend:
                 and not spilled
                 and _llama_backend_is_metal(binary)
             ):
-                flags.extend(_metal_mtp_p_min_flags(caps, extra_args))
+                sure = getattr(self, "_architecture", None) == "nemochonk" and (
+                    _nemochonk_m5_draft_head(model_path, mtp_draft_path, binary)
+                )
+                flags.extend(
+                    _metal_mtp_p_min_flags(
+                        caps, extra_args, p_min = _NEMOCHONK_M5_P_MIN if sure else _METAL_MTP_P_MIN
+                    )
+                )
             self._speculative_type = "draft-mtp"
             chain_label = "chained ngram-mod" if chain_ngram else "MTP-only"
             logger.info(f"Spec decoding: {mtp_token} ({chain_label})")
