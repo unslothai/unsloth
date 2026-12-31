@@ -5410,7 +5410,8 @@ export function ImagesPage({
   const handledRouteModel = useRef<string | null>(null);
   useEffect(() => {
     if (!active) return;
-    if (!imagePresets.hydrated) return;
+    // The Hub may open this page during a run it has not found yet.
+    if (!imagePresets.hydrated || !generateProbed) return;
     const wanted = routeSearch?.model;
     // Reset once the query is gone, or re-picking the same file does nothing.
     if (!wanted) {
@@ -5481,6 +5482,7 @@ export function ImagesPage({
     active,
     applyImageModelDefaults,
     busy,
+    generateProbed,
     leaveCloud,
     imagePresets.hydrated,
     routeSearch?.model,

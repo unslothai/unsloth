@@ -147,6 +147,7 @@ test("a model run from the Hub does not stop the picture being made", () => {
     effect(PAGE, "const wanted = routeSearch?.model;", {
       active: true,
       busy,
+      generateProbed: true,
       imagePresets: { hydrated: true },
       routeSearch: { model: "org/new" },
       handledRouteModel: { current: null },
@@ -161,6 +162,20 @@ test("a model run from the Hub does not stop the picture being made", () => {
     assert.equal(claimed.includes("load"), starts, `${busy} ${action}`);
     assert.equal(left, 1, "the address is cleared either way");
   }
+});
+
+test("a model run from the Hub waits until the page knows of a run", () => {
+  let touched = 0;
+  effect(PAGE, "const wanted = routeSearch?.model;", {
+    active: true,
+    busy: null,
+    generateProbed: false,
+    imagePresets: { hydrated: true },
+    routeSearch: { model: "org/new" },
+    navigateSelf: () => (touched += 1),
+    loadOrStage: async () => (touched += 1),
+  })();
+  assert.equal(touched, 0);
 });
 
 test("a compare grid outlives its panel, and the grid before it is let go", (t) => {
