@@ -443,7 +443,7 @@ def _short(free, need):
     )
 
 
-def _move_layers_for_a_larger_batch(trainer, model, layers, swapper, n, size):
+def _move_layers_for_a_larger_batch(state, trainer, model, layers, swapper, n, size):
     """An "auto" plan sends further layers to RAM where the larger batch they make room for still copies fewer bytes per step."""
     from . import _utils as u
     from ._int8_lora_offload import more_layers, without_codes
@@ -471,10 +471,12 @@ def _move_layers_for_a_larger_batch(trainer, model, layers, swapper, n, size):
             more = u._auto_offload_host_bytes(layers, picks)
             copied = (held + more) * -(-n // larger)
             if copied < least and (budget is None or more <= budget):
-                least, best = copied, (larger, picks, more)
+                gained = sum(room[device] - left for device, left in free.items())
+                least, best = copied, (larger, picks, more, max(0, more - gained))
     if best is None:
         return False
-    larger, picks, more = best
+    larger, picks, more, pool = best
+    int8 = _int8_bases(layers, picks)
     try:
         u._drop_layer_int8(layers, picks)
         with without_codes(model, layers, picks, getattr(swapper, "device", None)):
@@ -483,18 +485,27 @@ def _move_layers_for_a_larger_batch(trainer, model, layers, swapper, n, size):
         _say(
             f"offload_layers = 'auto' kept its layers on the GPU ({type(error).__name__}: {error})."
         )
-        return False
+        moved = []
     if not moved:
+        _int8_again(model, int8)
         return False
-    from ._qat_lora_merged_experts import place_masters_for_offload
-
-    place_masters_for_offload(model)
+    state["moved"] = True
     swapper.__dict__[_MOVED] = dict(
-        layers = list(moved), held = held, more = more, size = size, steps = 0, now = 0, before = 0
+        layers = list(moved),
+        held = held,
+        more = more,
+        pool = pool,
+        size = size,
+        steps = 0,
+        now = 0,
+        before = 0,
     )
     for i in moved:
         # A swapped layer must recompute in backward, else its weights stay on the card.
         layers[i].__dict__.pop("_unsloth_skip_checkpoint", None)
+    from ._qat_lora_merged_experts import place_masters_for_offload
+
+    place_masters_for_offload(model)
     _say(
         f"offload_layers = 'auto' moved {len(moved)} more layers ({more / 2**30:.2f} GiB) to RAM, which makes room for "
         f"{larger} micro-batches as one batch: {len(swapper.indices)} of {len(layers)} layers are there now."
@@ -502,30 +513,103 @@ def _move_layers_for_a_larger_batch(trainer, model, layers, swapper, n, size):
     return True
 
 
-def _moved_layers_back(swapper):
+def _int8_bases(layers, picks):
+    try:
+        from .gguf_packed import _modules_and_shards
+    except ImportError:
+        return []
+    return [
+        m
+        for i in picks
+        for m in _modules_and_shards(layers[i])
+        if m.__dict__.get("_unsloth_gguf_int8_ok") is True
+    ]
+
+
+def _int8_again(model, bases):
+    if not bases:
+        return
+    try:
+        from .gguf_packed import prepare_gguf_int8
+        for base in bases:
+            # Blocks still in RAM: False makes prepare_gguf_int8 bring them back.
+            if "_unsloth_gguf_packed_home" not in base.__dict__:
+                base.__dict__.pop("_unsloth_gguf_int8_ok", None)
+        prepare_gguf_int8(model)
+    except Exception as error:
+        _say(f"offload_layers left {len(bases)} weights without their int8 form ({error}).")
+
+
+def _optimizer_bytes(trainer):
+    states = getattr(getattr(trainer, "optimizer", None), "state", None) or {}
+    return sum(
+        t.nbytes
+        for values in states.values()
+        if isinstance(values, dict)
+        for t in values.values()
+        if torch.is_tensor(t) and t.is_cuda
+    )
+
+
+def _moved_layers_back(trainer, state):
     """Without the larger batch, the layers that made room for it return to the GPU, where the plan had them."""
+    swapper = state.get("swapper")
     moved = None if swapper is None else swapper.__dict__.pop(_MOVED, None)
     if moved is None:
         return
     _empty_cache()
     try:
+        # As many as the memory free now holds beside a step, whose optimizer state may be there already.
+        usable = _usable(trainer.model, state["layers"])
+        spare = min(usable.values()) - _step_bytes(trainer, trainer.model, max(1, state["size"]))
+        spare += _optimizer_bytes(trainer)
+        if "moved" not in state:
+            # The plan of a second run already counted on the room they left.
+            spare -= _FIT_MARGIN
         blocks, room = dict(zip(swapper.indices, swapper.blocks)), {}
         for i in moved["layers"]:
             for device, nbytes in blocks[i].sizes.items():
                 room[device] = room.get(device, 0) + nbytes
-        back = getattr(swapper, "_host_vram_promoted_bytes", 0)
+        # The larger slot pool stays, so its bytes are not free.
+        back = getattr(swapper, "_host_vram_promoted_bytes", 0) + moved["pool"]
         kept = list(swapper.__dict__.get("_host_promoted") or ())
-        swapper.promote_host_to_vram({device: n - back for device, n in room.items() if n > back})
+        room = {device: int(min(n - back, spare)) for device, n in room.items()}
+        swapper.promote_host_to_vram({device: n for device, n in room.items() if n > 0})
         # An evaluation sends promoted layers to RAM for its own room. The plan counted these on the GPU then too.
         swapper.__dict__["_host_promoted"] = kept
     except Exception as error:
         _say(f"offload_layers kept its host RAM layers in host RAM ({error}).")
 
 
-def _moved_for_nothing(swapper):
-    """Rows of very different lengths stay apart, and then more layers in RAM only mean more copies."""
-    moved = None if swapper is None else swapper.__dict__.get(_MOVED)
-    return moved is not None and moved["steps"] >= _MOVED_STEPS and moved["now"] >= moved["before"]
+def _moved_for_nothing(state):
+    """The size that fitted before the move, or rows of very different lengths that stay apart: more layers in RAM only mean more copies."""
+    moved = state["swapper"].__dict__.get(_MOVED)
+    return moved is not None and (
+        state["size"] <= moved["size"]
+        or (moved["steps"] >= _MOVED_STEPS and moved["now"] >= moved["before"])
+    )
+
+
+def _size_before_the_move(state, failed):
+    """0 where no smaller batch fitted without the move."""
+    moved = state["swapper"].__dict__.get(_MOVED)
+    if moved is None or "moved" not in state or not 0 < moved["size"] < failed:
+        return 0
+    state["size"] = moved["size"]
+    state["timing"].update(on = True, merged = [], apart = [], controls = 0)
+    return state["size"]
+
+
+def _room_for_the_smaller_batch(trainer, state):
+    plan, joined = state.get("planned", (None, 1))
+    if plan is not None:
+        plan["tokens"] = plan["tokens"] // joined * state["size"]
+        plan.update(done = False, after = None, seen = 0)
+        state["planned"] = (plan, state["size"])
+        for device in _cards(state):
+            torch.cuda.reset_peak_memory_stats(device)
+    _own_room_again(state)
+    _keep_room_at_first_step(trainer, state)
 
 
 def _packed(model, layers):
@@ -560,7 +644,7 @@ def _start(trainer, samples, items):
     layers, swapper = ga._block_swap_layers(model)
     if swapper is None or not getattr(swapper, "indices", None) or not _packed(model, layers):
         return state
-    state["swapper"] = swapper
+    state.update(swapper = swapper, layers = layers)
     why = _blocker(trainer, model, samples, items)
     if why is None:
         try:
@@ -571,7 +655,9 @@ def _start(trainer, samples, items):
         _say(f"offload_layers keeps the {n} micro-batches of each step apart: {why}.")
         return state
     size, short = _fitting_size(trainer, model, layers, n)
-    if size < n and _move_layers_for_a_larger_batch(trainer, model, layers, swapper, n, size):
+    if size < n and _move_layers_for_a_larger_batch(
+        state, trainer, model, layers, swapper, n, size
+    ):
         size, short = _fitting_size(trainer, model, layers, n)
     if not size:
         _say(
@@ -671,12 +757,14 @@ def _plan_step(trainer, samples, items):
     if state is None:
         state = _start(trainer, samples, items)
     state["step"], swapper = None, state.get("swapper")
-    if state["size"] and _moved_for_nothing(swapper):
-        state["size"] = swapper.__dict__[_MOVED]["size"]
-        _moved_layers_back(swapper)
+    if state["size"] and _moved_for_nothing(state):
+        state["size"] = min(state["size"], swapper.__dict__[_MOVED]["size"])
+        _moved_layers_back(trainer, state)
+        if state["size"]:
+            _room_for_the_smaller_batch(trainer, state)
     if not state["size"]:
         _own_room_again(state)
-        _moved_layers_back(swapper)
+        _moved_layers_back(trainer, state)
     if not state["size"] and "planned" in state:
         _layers_back_for_apart(trainer, state)
     if not state["size"] or len(samples) < 2:
@@ -884,10 +972,16 @@ def _step(trainer, inner, model, inputs, items, args, kwargs):
 
 
 def _start_again(trainer, inner, model, step, state, at, inputs, items, args, kwargs, why):
-    state["step"], state["size"] = None, 0
+    failed, state["step"], state["size"] = state["size"], None, 0
+    smaller = _size_before_the_move(state, failed) if step.get("full") else 0
     _apart_again(trainer, state, step, model)
     _say(
-        f"{why}: this step starts again with your own batch size and accumulation, which stay for the rest of the run."
+        f"{why}: this step starts again with your own batch size and accumulation, "
+        + (
+            f"the next ones with {smaller} micro-batches as one batch."
+            if smaller
+            else "which stay for the rest of the run."
+        )
     )
     # The trainer already added the joined losses to its sum: the last one returned makes up the difference.
     again = [
@@ -1011,9 +1105,11 @@ def _time_end(trainer, state, step):
         timing["on"] = False
         merged, apart = statistics.median(timing["merged"]), statistics.median(timing["apart"])
         if merged > apart * _FASTER:
-            state["size"] = 0
+            failed, state["size"] = state["size"], 0
+            smaller = _size_before_the_move(state, failed)
+            how = f"in batches of {smaller}" if smaller else "apart"
             _say(
-                "offload_layers runs the micro-batches of each step apart from here on: one batch was not 2% faster "
+                f"offload_layers runs the micro-batches of each step {how} from here on: one batch was not 2% faster "
                 f"({merged * tokens:.2f} against {apart * tokens:.2f} s per step)."
             )
         return

@@ -817,6 +817,266 @@ def test_layers_return_when_the_larger_batch_does_not_come(room, tmp_path, monke
     assert not swap.__dict__.get("_host_promoted")
 
 
+class _Returning(_Growing):
+    """Counts the bytes that return to the card; `slots` GiB of what the move frees go to a larger pool."""
+
+    def __init__(
+        self,
+        slots = 0,
+        **kw,
+    ):
+        super().__init__(**kw)
+        self.slots, self.back = slots, []
+
+    blocks = property(lambda self: [types.SimpleNamespace(sizes = {"cuda:0": 2 * GIB})] * 4)
+
+    def more_layers(self, layers, reserve, free):
+        picks, left = super().more_layers(layers, reserve, free)
+        return picks, {d: n - self.slots * GIB for d, n in left.items()}
+
+    def promote_host_to_vram(self, budgets):
+        self.back.append(budgets.get("cuda:0", 0) / GIB)
+        self._host_vram_promoted_bytes = budgets.get("cuda:0", 0)
+        self.__dict__.setdefault("_host_promoted", []).append(0)
+
+
+@pytest.fixture
+def returning(room, monkeypatch):
+    """Two micro-batches fit as one batch from the start, four with one more layer in RAM."""
+    from unsloth.models import _utils
+
+    need = {2: 90, 4: 95}
+    monkeypatch.setattr(
+        merge, "_step_bytes", lambda trainer, model, count: need.get(count, 80) * GIB
+    )
+    monkeypatch.setattr(
+        _utils, "_auto_offload_host_bytes", lambda layers, picks: len(picks) * 2 * GIB
+    )
+    monkeypatch.setattr(_utils, "host_offload_budget_bytes", lambda: 100 * GIB)
+
+    def make(**kw):
+        model, swap = _model(), _Returning(**kw)
+        model._unsloth_offload_layers_auto = 2
+        monkeypatch.setattr(
+            merge,
+            "_usable",
+            lambda *args: {torch.device("cpu"): (96 + 2 * len(swap.indices)) * GIB},
+        )
+        return model, swap, need
+
+    return make
+
+
+@pytest.mark.parametrize("why", ["out of memory", "nearly full", "slower", "fit check"])
+def test_the_batch_that_fitted_before_the_move_runs_again(returning, tmp_path, monkeypatch, why):
+    model, swap, need = returning()
+    run_group, first = merge._run_group, [4]
+    kw = dict(steps = 5)
+    if why == "out of memory":
+
+        def run(trainer, inner, model, group, *args):
+            if len(group) == 4:
+                raise torch.OutOfMemoryError("CUDA out of memory")
+            return run_group(trainer, inner, model, group, *args)
+
+        monkeypatch.setattr(merge, "_run_group", run)
+        first = [1] * 4
+    elif why == "nearly full":
+        monkeypatch.setattr(
+            merge, "_look_at_room", lambda state, _: state["size"] == 4 and state.update(next = 2)
+        )
+    elif why == "fit check":
+        extend = swap.extend
+
+        def extend_and_lose(*args):
+            need[4] = 200
+            return extend(*args)
+
+        swap.extend, first = extend_and_lose, [2, 2]
+    else:
+        clock = [0.0]
+        monkeypatch.setattr(merge, "_CONTROL_MIN_STEPS", 2)
+        monkeypatch.setattr(merge, "_compile_epoch", lambda: 0)
+        monkeypatch.setattr(merge, "_time_begin", _TIME_BEGIN)
+        monkeypatch.setattr(merge, "time", types.SimpleNamespace(perf_counter = lambda: clock[0]))
+        model.get_input_embeddings().register_forward_hook(
+            lambda m, a, o: clock.__setitem__(0, clock[0] + (9 if a[0].shape[0] == 4 else 1))
+        )
+        first, kw["data"] = [4, 4] + [1] * 8, _Data()
+        kw["data"].rows = [row[:8] for row in kw["data"].rows]
+    w0, t0, _, _ = _train(tmp_path, False, monkeypatch, **kw)
+    w1, t1, calls, _ = _train(tmp_path, True, monkeypatch, model = model, swap = swap, **kw)
+    assert [c[0] for c in calls] == first + [2] * (2 if why == "slower" else 8)
+    assert swap.back == [2.0]
+    _close(w0, w1)
+    _same_logs(t0, t1)
+
+
+def test_the_measured_room_follows_the_smaller_batch(returning, monkeypatch):
+    _, swap, _ = returning()
+    plan = {"tokens": 400, "done": True, "after": 3, "seen": 400}
+    swap._unsloth_host_promotion_keep = 25 * GIB
+    swap.__dict__[merge._MOVED] = dict(
+        layers = [1], held = 4 * GIB, more = 2 * GIB, size = 2, steps = 1, now = 0, before = 0, pool = 0
+    )  # fmt: skip
+    state = dict(
+        size = 2, swapper = swap, keep = 10 * GIB, planned = (plan, 4), devices = [], layers = None, moved = True
+    )
+    trainer = types.SimpleNamespace(model = None, **{merge._STATE: state})
+    merge._plan_step(trainer, [None], None)
+    assert state["planned"] == (plan, 2) and plan["tokens"] == 200 and not plan["done"]
+    assert plan["after"] is None and swap._unsloth_host_promotion_keep == 20 * GIB
+    assert swap.back == [2.0]
+
+
+def test_only_as_many_return_as_the_free_memory_holds(returning, tmp_path, monkeypatch):
+    """Another process may have taken it since the plan. The state the optimizer already has is not needed twice."""
+    model, swap, need = returning()
+    need.update({2: 200, 4: 97})
+    usable, taken = merge._usable, [0]
+    monkeypatch.setattr(
+        merge, "_usable", lambda *args: {d: n - taken[0] * GIB for d, n in usable(*args).items()}
+    )
+    monkeypatch.setattr(merge, "_optimizer_bytes", lambda trainer: GIB // 2)
+
+    def fail(*args):
+        taken[0] = 104 - 80 - 1  # 1 GiB beside a step of 80 GiB
+        raise torch.OutOfMemoryError("CUDA")
+
+    monkeypatch.setattr(merge, "_run_group", fail)
+    _train(tmp_path, True, monkeypatch, model = model, swap = swap, steps = 2)
+    assert len(swap.indices) == 4 and swap.back == [1.5]  # of the 4 GiB that left
+
+
+@pytest.mark.parametrize("done", [False, True])
+def test_the_failed_batch_does_not_count_as_the_peak(monkeypatch, done):
+    """The second step's peak decides which layers return to the GPU: the failed batch had filled it."""
+    seen = []
+    monkeypatch.setattr(merge, "_cards", lambda state: ["cuda:0"])
+    monkeypatch.setattr(torch.cuda, "reset_peak_memory_stats", seen.append)
+    state = {"swapper": _Swap(), "planned": ({"tokens": 8, "done": done}, 4)}
+    merge._apart_again(types.SimpleNamespace(), state, {"counters": {}}, _model())
+    assert seen == ([] if done else ["cuda:0"])
+
+
+def test_the_slots_of_a_larger_pool_are_not_given_twice(returning, tmp_path, monkeypatch):
+    model, swap, need = returning(slots = 1)
+    need.update({2: 200, 4: 96})
+    monkeypatch.setattr(
+        merge, "_run_group", lambda *a: (_ for _ in ()).throw(torch.OutOfMemoryError("CUDA"))
+    )
+    _train(tmp_path, True, monkeypatch, model = model, swap = swap, steps = 2)
+    assert len(swap.indices) == 4 and swap.back == [3.0]  # 4 GiB of layers freed 3 GiB
+
+
+def test_a_second_run_keeps_the_room_for_its_own_batch(returning, tmp_path, monkeypatch):
+    """Its plan already counted on the room the moved layers left."""
+    model, swap, need = returning()
+    _train(tmp_path, True, monkeypatch, model = model, swap = swap, steps = 2)
+    assert swap.back == [] and len(swap.indices) == 3
+    need.update({1: 100.5, 2: 200, 4: 200})  # 102 GiB are free, 1 GiB of them the margin
+    _train(tmp_path, True, monkeypatch, model = model, swap = swap, steps = 2)
+    assert swap.back == [0.5]
+
+
+def test_layers_return_when_the_masters_have_no_room(returning, tmp_path, monkeypatch, capsys):
+    from unsloth.models import _qat_lora_merged_experts as masters
+
+    model, swap, _ = returning()
+
+    def refuses(model):
+        raise MemoryError("no host RAM for the masters")
+
+    monkeypatch.setattr(masters, "place_masters_for_offload", refuses)
+    layers = model.get_base_model().model.layers
+    for layer in layers:
+        layer.__dict__["_unsloth_skip_checkpoint"] = True
+    _train(tmp_path, True, monkeypatch, model = model, swap = swap, steps = 3)
+    assert swap.back == [2.0] and "no host RAM for the masters" in capsys.readouterr().out
+    assert [i for i in range(4) if "_unsloth_skip_checkpoint" not in layers[i].__dict__] == [0]
+
+
+@pytest.mark.parametrize("error", [RuntimeError("no RAM"), None])
+def test_int8_weights_are_made_again_when_no_layer_moves(returning, tmp_path, monkeypatch, error):
+    from unsloth.models import gguf_packed
+
+    model, swap, _ = returning(fails = error)
+    if error is None:
+        swap.extend = lambda layers, picks: []
+    mlp = model.get_base_model().model.layers[0].mlp
+    here, in_ram, seen = mlp.up_proj, mlp.down_proj, []
+    here._unsloth_gguf_int8_ok = in_ram._unsloth_gguf_int8_ok = True
+    in_ram._unsloth_gguf_packed_home = "cuda:0"
+    monkeypatch.setattr(
+        gguf_packed,
+        "_drop_gguf_int8",
+        lambda bases: [setattr(m, "_unsloth_gguf_int8_ok", False) for m in bases],
+    )
+    monkeypatch.setattr(
+        gguf_packed,
+        "prepare_gguf_int8",
+        lambda m: seen.append([x.__dict__.get("_unsloth_gguf_int8_ok") for x in (here, in_ram)]),
+    )
+    _train(tmp_path, True, monkeypatch, steps = 1, model = model, swap = swap)
+    # None is decided anew; False with its blocks still in RAM gets them back first.
+    assert [None, False] in seen
+
+
+@pytest.mark.parametrize("where", ["_check_host_fit", "pack", "_new_slot"])
+def test_an_error_while_moving_leaves_no_layer_half_moved(returning, tmp_path, monkeypatch, where):
+    """With the BlockSwap of unsloth_zoo itself."""
+    block_swap = pytest.importorskip("unsloth_zoo.block_swap")
+
+    class Anything:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def query(self):
+            return True
+
+        def elapsed_time(self, other):
+            return 0.0
+
+        def __getattr__(self, name):
+            return lambda *args, **kwargs: None
+
+    monkeypatch.setattr(block_swap, "_host_memory", lambda: (64 * GIB, 32 * GIB))
+    monkeypatch.setenv("UNSLOTH_DISABLE_PINNED_MEMORY", "1")
+    for name in ("Stream", "Event", "current_stream", "synchronize"):
+        monkeypatch.setattr(torch.cuda, name, Anything)
+    monkeypatch.setattr(torch.cuda, "stream", lambda stream: contextlib.nullcontext())
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda *args: 0)
+    model, _, need = returning()
+    need[2] = 95
+    # Next to the real sizes of these layers, 2 GiB each would never pay.
+    monkeypatch.setattr("unsloth.models._utils._auto_offload_host_bytes", lambda *args: 1)
+    monkeypatch.setattr(merge, "_usable", lambda *args: {torch.device("cpu"): 100 * GIB})
+    layers = model.get_base_model().model.layers
+    swap = block_swap.BlockSwap(layers, [1, 2], prefetch_depth = 1, device = torch.device("cpu"))
+    swap.more_layers = lambda layers, reserve, free: ([0, 3], dict.fromkeys(free, reserve))
+    before = {n: p.detach().clone() for n, p in layers[0].named_parameters() if not p.requires_grad}
+    owner = {"pack": block_swap._Block, "_new_slot": block_swap.BlockSwap}.get(where, block_swap)
+    real, calls, handles = getattr(owner, where), [], list(swap.handles)
+
+    def fails(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == (1 if where == "_check_host_fit" else 2):
+            raise ValueError("no host RAM")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(owner, where, fails)
+    w0, t0, _, _ = _train(tmp_path, False, monkeypatch, steps = 2)
+    w1, t1, sizes, _ = _train(tmp_path, True, monkeypatch, steps = 2, model = model, swap = swap)
+    assert calls and [c[0] for c in sizes] == [1] * 8
+    assert swap.indices == [1, 2] and swap.handles == handles
+    now = dict(layers[0].named_parameters())
+    assert all(torch.equal(now[n], p) for n, p in before.items())
+    _close(w0, w1, rtol = 0)
+    _same_logs(t0, t1)
+    swap.remove()
+
+
 def test_no_layers_move_beyond_the_free_ram(room, tmp_path, monkeypatch):
     from unsloth.models import _utils
 
