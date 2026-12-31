@@ -702,6 +702,34 @@ def test_numeric_match_reads_eulers_number(answer, equal, wrong):
 @pytest.mark.parametrize(
     "answer, equal, wrong",
     [
+        ("2^{1/2}", r"\sqrt{2}", "1/2"),
+        ("4^{1/2}", "2", "0.5"),
+        ("8^{2/3}", "4", "2/3"),
+        ("2^{-1/2}", r"\frac{\sqrt{2}}{2}", "-1/2"),
+        (r"2^{\frac{1}{2}}", "1.41421356", "2"),
+        ("8^{0.5}", r"2\sqrt{2}", "0.5"),
+        (r"\boxed{27^{2/3}}", "9", "3"),
+        (r"3 \cdot 2^{1/2}", "4.2426406871", "2"),
+    ],
+)
+@pytest.mark.parametrize("extract", ["auto", "last_number"])
+def test_numeric_match_grades_a_fractional_power_by_its_value(answer, equal, wrong, extract):
+    spec = {"type": "numeric_match", "extract": extract}
+    assert _score(spec, [_chat(equal), _chat(wrong)], [answer] * 2) == [1, 0]
+    assert _score(spec, [answer], [equal]) == [1]
+
+
+def test_numeric_match_fractional_powers_it_cannot_read_grade_as_before():
+    spec = {"type": "numeric_match"}
+    # No real reading is guessed for a negative base or a variable.
+    assert _score(spec, ["(-8)^{1/3}", "x^{1/2}"], ["1/3", "1/2"]) == [1, 1]
+    # Too small or too large for a float is not 0 or a match.
+    assert _score(spec, ["2^{-99999/2}", "2^{99999/2}"], ["0", "2"]) == [0, 0]
+
+
+@pytest.mark.parametrize(
+    "answer, equal, wrong",
+    [
         (r"\(\ln 2\)", "0.69314718", "2"),
         (r"\frac{\pi}{8} \ln 2", r"\boxed{\dfrac{\pi \ln 2}{8}}", "2"),
         (r"2\ln\frac{3}{2}", r"ln(2.25)", "2"),
