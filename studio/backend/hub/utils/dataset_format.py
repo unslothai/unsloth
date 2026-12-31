@@ -39,6 +39,7 @@ def check_dataset_format(
     is_vlm: bool = False,
     more_rows: bool = False,
     source: Optional[str] = None,
+    pictures = None,
 ) -> dict:
     sample = _first_row(dataset)
     columns = _column_names(dataset, sample)
@@ -67,7 +68,7 @@ def check_dataset_format(
         }
 
     if is_vlm:
-        vlm_structure = detect_vlm_dataset_structure(dataset)
+        vlm_structure = detect_vlm_dataset_structure(dataset, pictures)
         if (
             more_rows
             and vlm_structure["format"] == "unknown"
