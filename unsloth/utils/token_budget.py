@@ -611,7 +611,12 @@ def _repeat_length_groups_after_a_resume(sampler):
     if sampler is None or hasattr(sampler, "set_epoch") or hasattr(sampler, "_unsloth_epoch"):
         return
     try:
-        from accelerate.data_loader import DataLoaderDispatcher, DataLoaderShard
+        from accelerate.data_loader import (
+            BatchSamplerShard,
+            DataLoaderDispatcher,
+            DataLoaderShard,
+            SkipBatchSampler,
+        )
         from transformers import Trainer
     except Exception:  # transformers may raise a RuntimeError here
         return
@@ -648,6 +653,13 @@ def _repeat_length_groups_after_a_resume(sampler):
         def wrapper(self, epoch):
             set_epoch(self, epoch)
             found = getattr(self, "batch_sampler", None)
+            while isinstance(found, (BatchSamplerShard, SkipBatchSampler)):
+                found = found.batch_sampler
+            # Accelerate tells only its own wrapper, and Sentence Transformers shuffles in this batch sampler.
+            # Never back: before 1.15 it sends a late 0.
+            if hasattr(found, "set_epoch") and epoch > getattr(found, "_unsloth_epoch", 0):
+                found._unsloth_epoch = epoch
+                found.set_epoch(epoch)
             while hasattr(found, "batch_sampler"):
                 found = found.batch_sampler
             found = getattr(found, "sampler", None)
