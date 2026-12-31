@@ -337,6 +337,8 @@ def _pipeline_components_present(root: Path, *, display_repo_id: Optional[str] =
 
     from utils.paths.path_utils import is_network_or_device_path
 
+    from .diffusion_offline_source import loads_only_by_folder
+
     for name in ("model_index.json", "modular_model_index.json"):
         index_file = root / name
         if not index_file.is_file():
@@ -360,6 +362,10 @@ def _pipeline_components_present(root: Path, *, display_repo_id: Optional[str] =
                 return local_pipeline_components_are_complete(
                     root, name, fixed_component_folders = folders
                 )
+        if name == "model_index.json" and loads_only_by_folder(root):
+            # Cosmos3's modular index names unread parts, and FP8 copies name another repo.
+            from .diffusion_families import local_pipeline_components_are_complete
+            return local_pipeline_components_are_complete(root, name)
         if name == "modular_model_index.json" and _is_flux3_manifest(index):
             # FLUX.3 loads only fixed folders; its upsampler is in another repo.
             from core.inference.diffusion_families import local_pipeline_components_are_complete

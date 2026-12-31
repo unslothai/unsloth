@@ -127,6 +127,7 @@ from utils.datasets.completion_masking import (
 )
 from utils.datasets.iterable import is_streaming_dataset as detect_streaming_dataset
 from utils.datasets.iterable import take_rows
+from utils.datasets.own_pictures import own_pictures
 from utils.datasets.recipe_columns import run_mapping
 from utils.datasets.pretokenized import (
     PRETOKENIZED_FORMAT,
@@ -3762,6 +3763,7 @@ class UnslothTrainer:
             self._kept_row_fraction = 1.0
             dataset = None
             eval_dataset = None
+            pictures = eval_pictures = None
             dataset_attestation_source = None
             has_separate_eval_source = False
             # Not `eval_steps > 0`: inf and NaN pass that and codec-encode a split later discarded.
@@ -3848,6 +3850,7 @@ class UnslothTrainer:
                         split = "train",
                         **csv_as_text_kwargs(all_files),
                     )
+                    pictures = own_pictures(all_files)
 
                     if self.should_stop:
                         logger.info("Stopped during dataset loading\n")
@@ -3880,6 +3883,7 @@ class UnslothTrainer:
                             split = "train",
                             **csv_as_text_kwargs(eval_all_files),
                         )
+                        eval_pictures = own_pictures(eval_all_files)
                         has_separate_eval_source = True
                         logger.info(
                             f"Loaded {len(eval_dataset)} eval samples from local eval files\n"
@@ -4424,6 +4428,7 @@ class UnslothTrainer:
                 prefer_native_alpaca = prefer_native_alpaca,
                 progress_callback = self._update_progress,
                 seed = max_train_rows_seed,
+                pictures = pictures,
             )
 
             if self.should_stop:
@@ -4471,6 +4476,7 @@ class UnslothTrainer:
                     custom_format_mapping = custom_format_mapping,
                     prefer_native_alpaca = prefer_native_alpaca,
                     seed = max_train_rows_seed,
+                    pictures = eval_pictures,
                 )
                 if not eval_info.get("success", True):
                     eval_errors = eval_info.get("errors", [])
