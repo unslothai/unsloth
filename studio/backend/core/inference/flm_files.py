@@ -54,6 +54,12 @@ class FlmFile:
 class FlmModelFiles:
     folder: Path
     files: tuple[FlmFile, ...]
+    # Where FastFlowLM loads the main model from when this tag only holds a draft for it.
+    base_folder: Optional[Path] = None
+
+    @property
+    def config_path(self) -> Path:
+        return (self.base_folder or self.folder) / "config.json"
 
     @property
     def total(self) -> int:
@@ -137,13 +143,19 @@ def read_model_files(
                     lfs = lfs,
                 )
             )
-        folder = flm_model_path / listing["model_path"] / entry["name"]
-    except (OSError, ValueError, KeyError, TypeError) as exc:
+        models_dir = flm_model_path / listing["model_path"]
+        base_folder = None
+        if entry.get("base_model"):
+            base_family, base_size = entry["base_model"].split(":", 1)
+            base_folder = models_dir / listing["models"][base_family][base_size]["name"]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         logger.debug("Could not read FastFlowLM's file list for %s: %s", checkpoint, exc)
         return None
     if not files:
         return None
-    return FlmModelFiles(folder = folder, files = tuple(files))
+    return FlmModelFiles(
+        folder = models_dir / entry["name"], files = tuple(files), base_folder = base_folder
+    )
 
 
 def folder_checkpoints(flm_binary: Optional[Path], checkpoint: str) -> set[str]:

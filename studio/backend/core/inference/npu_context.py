@@ -169,7 +169,7 @@ def plan_context(
     requested = requested if requested and requested > 0 else None
     floor = min(DEFAULT_CONTEXT_LENGTH, limit or DEFAULT_CONTEXT_LENGTH)
     fits = None
-    kv = _kv_layout(files.folder / "config.json" if files is not None else None)
+    kv = _kv_layout(files.config_path if files is not None else None)
     weights = max(files.total if files is not None else 0, int((model.size_gb or 0) * _GIB))
     available = _available_mib() if kv and weights else None
     if available is not None:

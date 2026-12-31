@@ -12,7 +12,7 @@ import pytest
 from core.inference import npu_backend as nb
 from core.inference import npu_context as nc
 from core.inference import npu_memory
-from core.inference.flm_files import FlmFile, FlmModelFiles
+from core.inference.flm_files import FlmFile, FlmModelFiles, read_model_files
 
 _GIB = 1024
 
@@ -520,3 +520,46 @@ def test_the_load_response_reports_the_fit_as_the_ceiling(fitted, expected):
     assert response.npu_context_fit == fitted
     assert response.max_context_length == expected
     assert response.native_context_length == 262144
+
+
+# Text fields of the DFlash 2 draft's own config.json, which sits in a folder of its own.
+_QWEN4_DRAFT = {
+    "num_hidden_layers": 5,
+    "num_key_value_heads": 2,
+    "num_attention_heads": 16,
+    "head_dim": 128,
+    "sliding_window": 2048,
+    "layer_types": ["sliding_attention"] * 5,
+}
+
+
+def test_a_draft_tag_is_priced_from_the_model_it_drafts_for(tmp_path, free_ram):
+    tags = {
+        "qwen4-lowmem": ("Target", _QWEN36_35B),
+        "qwen4-lowmem-dflash2": ("Draft", _QWEN4_DRAFT),
+    }
+    listing, hashes = {}, {}
+    for family, (name, config) in tags.items():
+        folder = tmp_path / "models" / name
+        folder.mkdir(parents = True)
+        (folder / "config.json").write_text(json.dumps(config), encoding = "utf-8")
+        entry = {"name": name, "url": "https://huggingface.co/a/b", "files": ["config.json"]}
+        listing[family] = {"35b-a3b": entry}
+        hashes[f"{family}:35b-a3b"] = [{"path": "config.json", "size": 1, "oid": "d"}]
+    listing["qwen4-lowmem-dflash2"]["35b-a3b"]["base_model"] = "qwen4-lowmem:35b-a3b"
+    (tmp_path / "model_list.json").write_text(
+        json.dumps({"model_path": "models", "models": listing})
+    )
+    (tmp_path / "model_info.json").write_text(json.dumps(hashes))
+
+    free_ram["mib"] = 22 * _GIB
+    plans = {}
+    for family in tags:
+        checkpoint = f"{family}:35b-a3b"
+        files = read_model_files(tmp_path / "flm", tmp_path, checkpoint)
+        # Downloads still go to the tag's own folder.
+        assert files.folder == tmp_path / "models" / tags[family][0]
+        model = _model(f"{family}-FLM", checkpoint, 16.6, 1048576)
+        plans[family] = nc.plan_context(model, files, None)
+    assert plans["qwen4-lowmem-dflash2"] == plans["qwen4-lowmem"]
+    assert plans["qwen4-lowmem"].context_length < nc.AUTO_CONTEXT_CEILING
