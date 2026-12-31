@@ -9,9 +9,12 @@ import types
 
 import pytest
 
+import core.inference.diffusion_fast_load as fast_load
 import core.inference.diffusion_memory as dm
 
 DIT, ENCODER, VAE, WINDOW = 12_672, 4_116, 242, 2_662  # MiB, from a load on an RTX 3060
+
+REAL_COMMIT_ROOM = fast_load._commit_room_mib
 
 
 @pytest.fixture
@@ -32,6 +35,8 @@ def placed(monkeypatch):
     monkeypatch.setattr(dm, "_loaded_component_mib", lambda _p: dict(sizes))
     monkeypatch.setattr(dm, "_pipe_denoisers_hold_torchao", lambda _p: True)
     monkeypatch.setattr(dm, "_stream_window_mib", lambda _p: WINDOW)
+    # a Windows test machine has its own limit
+    monkeypatch.setattr(fast_load, "_commit_room_mib", lambda: 1_000_000)
 
     def place(
         card_mib,
@@ -98,6 +103,7 @@ def _windows(
     limit = ram + pagefile
     free = max(0, limit - held)
     monkeypatch.setattr(dm.sys, "platform", "win32")
+    monkeypatch.setattr(fast_load, "_commit_room_mib", REAL_COMMIT_ROOM)
     monkeypatch.setattr(host_memory, "windows_commit_mib", lambda: (free, limit))
     monkeypatch.setattr(
         llama_cpp, "_windows_pagefile_state", lambda: types.SimpleNamespace(growth_mib = growth)
