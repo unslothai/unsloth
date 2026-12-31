@@ -145,7 +145,11 @@ def test_a_second_run_is_refused_while_one_is_going_and_cancel_stops_it(bench):
     again = client.post("/api/benchmarks/llama-bench/run", json = {})
     assert again.status_code == 409
     assert again.json()["detail"]["error"] == "benchmark_running"
-    client.delete("/api/benchmarks/llama-bench/run")
+    url = "/api/benchmarks/llama-bench/run"
+    current = client.get(url).json()["job"]
+    assert client.delete(url, params = {"expected_id": "previous"}).status_code == 409
+    assert not llama_bench._job.cancelled
+    assert client.delete(url, params = {"expected_id": current["id"]}).status_code == 200
     assert _wait(client)["status"] == "cancelled"
 
 
@@ -161,6 +165,30 @@ def test_missing_binary_and_no_model_are_409s_that_unload_nothing(bench, monkeyp
     monkeypatch.setattr(_Backend, "is_loaded", False)
     assert client.post("/api/benchmarks/llama-bench/run", json = {}).status_code == 409
     assert unloads == []
+
+
+@pytest.mark.parametrize("label", ["picked (2).gguf", None])
+def test_native_pick_shows_only_its_label_and_stays_loaded(bench, monkeypatch, tmp_path, label):
+    client, _, unloads = bench
+    picked = tmp_path / "private" / "picked.gguf"
+    monkeypatch.setattr(_Backend, "gguf_path", str(picked))
+    monkeypatch.setattr(_Backend, "model_identifier", str(picked))
+    monkeypatch.setattr(_Backend, "_native_grant_backed", True, raising = False)
+    monkeypatch.setattr(_Backend, "_native_display_label", label, raising = False)
+    monkeypatch.setattr(llama_cpp_update, "_capture_reload_snapshot", lambda _: None)
+    url = "/api/benchmarks/llama-bench"
+    status = client.get(f"{url}/status").json()
+    assert status["model"] == (label or picked.name)
+    assert status["restores"] is False
+
+    for body in ({}, {"model": str(picked)}):
+        response = client.post(f"{url}/run", json = body)
+        assert response.status_code == 409
+        assert "downloaded GGUF" in response.json()["detail"]
+        assert str(picked) not in response.json()["detail"]
+        assert benchmarks_routes._lease is None
+    assert unloads == [] and client.tracked == []
+    assert client.get(f"{url}/run").json()["job"] is None
 
 
 def test_a_run_and_a_config_sweep_lock_each_other_out(bench):
@@ -232,7 +260,7 @@ def test_an_older_llama_bench_runs_without_the_fit_flag(monkeypatch, usage, kept
     assert llama_bench._without_unknown_fit(layers, env) == layers and len(asked) == 1
 
 
-def test_managed_accounts_do_not_see_the_owners_model_or_run(bench):
+def test_managed_accounts_do_not_see_the_owners_model_or_run(bench, monkeypatch):
     from utils.account_context import AccountContext, bind_account
 
     client, _slow, _unloads = bench
@@ -243,8 +271,14 @@ def test_managed_accounts_do_not_see_the_owners_model_or_run(bench):
         bind_account(AccountContext("acct-bob", "bob", "user"))
         return "bob"
 
+    def unexpected_read():
+        pytest.fail("Managed status should not inspect the owner's model or job")
+
+    monkeypatch.setattr(inference_routes, "get_llama_cpp_backend", unexpected_read)
+    monkeypatch.setattr(llama_bench._job, "snapshot", unexpected_read)
     client.app.dependency_overrides[get_current_subject] = managed
     status = client.get("/api/benchmarks/llama-bench/status").json()
+    assert status["available"] is True and status["restores"] is True
     assert status["model"] is None and status["ggufVariant"] is None and status["job"] is None
     assert client.get("/api/benchmarks/llama-bench/run").json() == {"job": None}
 

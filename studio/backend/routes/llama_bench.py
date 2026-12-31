@@ -487,6 +487,11 @@ def _target(backend, request: LlamaBenchRequest) -> tuple[str, str, Optional[str
         request.variant in (None, backend.hf_variant)
     )
     if loaded and chats:
+        # The native picker only authorized the original Chat load.
+        if getattr(backend, "_native_grant_backed", False):
+            raise _conflict(
+                "Choose a downloaded GGUF to benchmark. Chat loaded this file with the desktop picker."
+            )
         argv = [str(a) for a in getattr(backend, "_launched_argv", None) or ()][1:]
         if _extra_args_set_any_flag(argv, {"--lora", "--lora-scaled", "--ple"}):
             raise _conflict(
@@ -519,13 +524,27 @@ def status(
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
 ):
-    from routes.inference import get_llama_cpp_backend
+    # A restore snapshot can reveal whether the owner's model can be reopened.
+    # Keep the binary availability signal independent of the owner's model and job.
+    if account_access.managed_account():
+        return {
+            "available": find_llama_bench() is not None,
+            "restores": True,
+            "model": None,
+            "ggufVariant": None,
+            "job": None,
+        }
+
+    from routes.inference import _llama_status_model_ids, get_llama_cpp_backend
     from utils.llama_cpp_update import _capture_reload_snapshot
 
     backend = get_llama_cpp_backend()
     loaded = backend.is_loaded and bool(backend.gguf_path)
     job = _job.snapshot() if _job else None
-    loaded_model = _public({"model": backend.model_identifier if loaded else None}, via_api_key)
+    model = backend.model_identifier if loaded else None
+    if loaded and getattr(backend, "_native_grant_backed", False):
+        model, _ = _llama_status_model_ids(backend)
+    loaded_model = _public({"model": model}, via_api_key)
     return {
         "available": find_llama_bench() is not None,
         # False: chat's model stays unloaded after a run, and the tab says so before it starts.
@@ -610,6 +629,8 @@ def current(
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
 ):
+    if account_access.managed_account():
+        return {"job": None}
     job = _job.snapshot() if _job else None
     return {"job": _public(job, via_api_key)}
 
@@ -630,9 +651,13 @@ def _kill_if_stuck(proc: subprocess.Popen) -> None:
 def cancel(
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
+    expected_id: Optional[str] = None,
 ):
     _owner_only()
     job = _job
+    # A delayed stop or auth retry must not stop the next run.
+    if expected_id is not None and (job is None or job.id != expected_id):
+        raise _conflict("That llama-bench run is no longer current.")
     if job is not None and job.status == "running":
         job.cancelled = True
         if job.proc is not None and job.proc.poll() is None:
