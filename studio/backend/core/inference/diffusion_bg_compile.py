@@ -82,32 +82,6 @@ WARM_POOL_ENV = "UNSLOTH_DIFFUSION_BG_COMPILE_WARM_POOL"
 _POOL_WARMED = False
 
 
-IDLE_WORKERS_ENV = "UNSLOTH_DIFFUSION_COMPILE_WORKERS_IDLE_S"
-_IDLE_WORKERS_S = 3.0
-
-
-def idle_workers_seconds() -> float:
-    """0 keeps PyTorch's 60 s."""
-    raw = (os.environ.get(IDLE_WORKERS_ENV) or "").strip()
-    try:
-        return max(0.0, float(raw)) if raw else _IDLE_WORKERS_S
-    except ValueError:
-        return _IDLE_WORKERS_S
-
-
-def end_idle_workers_soon(pools: Any) -> int:
-    """About 1 GB for all of them, which pictures need on a 16 GB PC; the next job starts them again in 0.1 to 0.2 s.
-
-    Set on the pool: quiesce_async_compile_time is in Inductor's cache key and would drop every stored kernel."""
-    seconds, changed = idle_workers_seconds(), 0
-    for pool in tuple(pools) if seconds > 0 else ():
-        timer = getattr(pool, "timer", None)
-        if getattr(timer, "duration", 0) > seconds and hasattr(timer, "sleep_time"):
-            timer.duration, timer.sleep_time = seconds, seconds / 2
-            changed += 1
-    return changed
-
-
 def warm_compile_pool(logger: Any = None) -> bool:
     global _POOL_WARMED
     if _POOL_WARMED or not enabled():
@@ -118,13 +92,17 @@ def warm_compile_pool(logger: Any = None) -> bool:
     _POOL_WARMED = True
     try:
         from . import diffusion_compile_config
-        from torch._inductor import async_compile
+        from torch._inductor.async_compile import AsyncCompile
 
         diffusion_compile_config.apply()
-        async_compile.AsyncCompile.warm_pool()
-        # before the first job: its answer starts the timer's thread, which would sleep the old 30 s once
-        end_idle_workers_soon(getattr(async_compile, "_pool_set", ()))
-        async_compile.AsyncCompile.wakeup()
+        try:
+            from . import diffusion_compile_workers
+            diffusion_compile_workers.install()
+        except Exception as exc:  # noqa: BLE001 - another torch layout: its own workers
+            if logger is not None:
+                logger.debug("diffusion.bg_compile: PyTorch's own compile workers: %s", exc)
+        AsyncCompile.warm_pool()
+        AsyncCompile.wakeup()
     except Exception as exc:  # noqa: BLE001 - the compile warms its own pool as before
         if logger is not None:
             logger.debug("diffusion.bg_compile: compile pool warm-up skipped: %s", exc)
