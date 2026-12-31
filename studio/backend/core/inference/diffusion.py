@@ -285,6 +285,7 @@ from .diffusion_small_host import (
     stored_components,
     torch_dtype_map as small_host_torch_dtype_map,
 )
+from .diffusion_windows_room import refuse_below_windows_limit
 from .model_ids import hf_cache_repo_id
 from .host_pinning import rocm_is_integrated
 from .safetensors_pread import pread_available
@@ -8446,13 +8447,19 @@ class DiffusionBackend:
             f"and this computer has {sum(room) / 1024:.1f} GB with swap. A GGUF build of the model needs less."
         )
 
-    def _pipeline_int8_ram_refusal(self, fam: Any, kwargs: dict) -> Optional[str]:
-        """The refusal of a pipeline load, asked before the unload and the download."""
+    def _pipeline_int8_ram_refusal(
+        self,
+        fam: Any,
+        kwargs: dict,
+        notices: Optional[list] = None,
+    ) -> Optional[str]:
+        """The refusal of a pipeline load, asked before the unload and the download. ``notices`` takes what is only a doubt."""
+        from . import diffusion_windows_room as windows_room
         try:
-            if (
-                kwargs.get("transformer_prequant_path")
-                or (refusal := self._int8_ram_refusal(fam)) is None
-            ):
+            if kwargs.get("transformer_prequant_path"):
+                return None
+            refusal = self._int8_ram_refusal(fam)
+            if refusal is None and not windows_room.limit_is_known():
                 return None
             base, ordinal = kwargs.get("base_repo") or kwargs["repo_id"], kwargs.get("gpu_ordinal")
             asked = {
@@ -8491,7 +8498,12 @@ class DiffusionBackend:
                     device_memory_override = replace(memory, free_mib = memory.total_mib),
                     **asked,
                 )
-            return None if plan is None or plan_keeps_transformer_resident(plan) else refusal
+            if plan is None or plan_keeps_transformer_resident(plan):
+                return None
+            refusal = refusal or windows_room.refusal(fam, plan)
+            if refusal is None and notices is not None:
+                notices.append(windows_room.notice(fam, plan))
+            return refusal
         except Exception as exc:  # noqa: BLE001 - the load itself checks again
             logger.debug("diffusion.int8_ram: not answered (%r)", exc)
             return None
@@ -12477,6 +12489,7 @@ class DiffusionBackend:
                     "text_encoder_quant": text_encoder_quant,
                 },
             )
+        memory_notices: list = []
         if kind == "pipeline" and fam is not None and allow_device_probe:
             incompatible = incompatible or self._pipeline_int8_ram_refusal(
                 fam,
@@ -12487,6 +12500,7 @@ class DiffusionBackend:
                     "_pipeline_prequant_planned": pipeline_planned,
                     "text_encoder_quant": text_encoder_quant,
                 },
+                memory_notices,
             )
         skip_transformer_weights = kind == "pipeline" and (
             dit_prequant is not None or own is not None
@@ -12799,6 +12813,7 @@ class DiffusionBackend:
             else None,
             "incompatible_reason": incompatible,
             "incompatible_code": incompatible_code,
+            "memory_notice": None if incompatible else next(filter(None, memory_notices), None),
             # If companion discovery failed, the file list is partial: no-download callers must treat it as unverified.
             "plan_failed": bool(plan_failures),
         }
@@ -14091,6 +14106,8 @@ class DiffusionBackend:
                     logger,
                     check = lambda: self._raise_if_load_cancelled(_load_token),
                 )
+                if pipeline_seed_scheme == TQ_INT8 and not plan_keeps_transformer_resident(plan):
+                    refuse_below_windows_limit(fam, plan)
 
                 # Raw caller request, saved before the rewrite so status still shows a declined ask.
                 transformer_quant_requested = transformer_quant
