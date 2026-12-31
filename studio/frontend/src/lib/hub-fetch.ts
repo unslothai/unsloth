@@ -77,7 +77,6 @@ function withoutHfToken(input: Parameters<typeof fetch>[0], init: RequestInit): 
 
 const HUGGING_FACE_HOST = /(?:^|\.)(?:huggingface\.co|hf\.co)$/;
 
-/** Another server's token must not reach huggingface.co (datasets server, pagination links). */
 function withoutForeignToken(
   input: Parameters<typeof fetch>[0],
   init: RequestInit,
