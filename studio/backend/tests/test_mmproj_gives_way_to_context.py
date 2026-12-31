@@ -189,3 +189,53 @@ def test_the_projector_never_leaves_the_card_for_fewer_chats_or_no_drafter():
             again.settle(plan, spilled = spilled)
         assert not back.value.on and back.value.today == today
     back.value.settle(today, spilled = False)
+
+
+def test_smaller_prompt_parts_give_todays_plan_back():
+    from core.inference.auto_one_card import Plan
+    from core.inference.llama_cpp import _ProjectorInRamPlan
+
+    again = _ProjectorInRamPlan(Plan(87040, 4, True, False, True), ubatch = 1024)
+    longer = Plan(145152, 4, True, False, False)
+    again.settle(longer, spilled = False, ubatch = 1024)
+    with pytest.raises(_ProjectorInRamPlan) as back:
+        again.settle(longer, spilled = False, ubatch = 512)
+    assert not back.value.on
+
+
+@pytest.mark.parametrize("refusal", [ValueError, RuntimeError, OSError])
+def test_a_second_plan_that_cannot_start_gives_todays_launch(refusal):
+    import threading
+    from types import SimpleNamespace
+
+    from core.inference import llama_cpp as lc
+    from core.inference.auto_one_card import Plan
+
+    today, seen = Plan(66816, 4, True, False, True), []
+
+    def load(
+        self,
+        intent,
+        load_cancel_event = None,
+    ):
+        plan = lc._PROJECTOR_IN_RAM_PLAN.plan
+        seen.append(plan and plan.on)
+        if plan is None:
+            raise lc._ProjectorInRamPlan(today)
+        if plan.on:
+            raise refusal("This model and context need about 5 GB of system RAM")
+        return plan.today
+
+    backend = SimpleNamespace(_serial_load_lock = threading.RLock(), _cancel_event = threading.Event())
+    wrapped = lc._plan_again_with_projector_in_ram(load)
+    assert wrapped(backend, None) == today and seen == [None, True, False]
+
+    def broken(
+        self,
+        intent,
+        load_cancel_event = None,
+    ):
+        raise refusal("no server")
+
+    with pytest.raises(refusal):
+        lc._plan_again_with_projector_in_ram(broken)(backend, None)

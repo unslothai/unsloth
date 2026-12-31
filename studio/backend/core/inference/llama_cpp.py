@@ -7147,13 +7147,20 @@ class _ProjectorInRamPlan(Exception):
     def __init__(
         self,
         today: _one_card.Plan,
+        ubatch: int = 0,
         on: bool = True,
     ):
         super().__init__(today)
         self.today = today
+        self.ubatch = ubatch
         self.on = on
 
-    def settle(self, plan: _one_card.Plan, spilled: bool) -> None:
+    def settle(
+        self,
+        plan: _one_card.Plan,
+        spilled: bool,
+        ubatch: int = 0,
+    ) -> None:
         if not self.on:
             return
         if (
@@ -7161,6 +7168,7 @@ class _ProjectorInRamPlan(Exception):
             or self.today.ctx >= plan.ctx * _MMPROJ_KEEPS_CTX_SHARE
             or plan.slots < self.today.slots
             or plan.drafter < self.today.drafter
+            or ubatch < self.ubatch
         ):
             raise _ProjectorInRamPlan(self.today, on = False)
         logger.info(
@@ -7196,6 +7204,15 @@ def _plan_again_with_projector_in_ram(load: Callable):
                             logger.info("Load cancelled while Auto placed the vision projector")
                             return False
                         _PROJECTOR_IN_RAM_PLAN.plan = again
+                    except GgufDownloadCancelled:
+                        raise
+                    except (RuntimeError, ValueError, OSError, MemoryError) as exc:
+                        # For example too little RAM for the longer context: today's plan may start.
+                        plan = _PROJECTOR_IN_RAM_PLAN.plan
+                        if plan is None or not plan.on or self._cancel_event.is_set():
+                            raise
+                        logger.info("No launch with the vision projector in system RAM: %s", exc)
+                        _PROJECTOR_IN_RAM_PLAN.plan = _ProjectorInRamPlan(plan.today, on = False)
             finally:
                 _PROJECTOR_IN_RAM_PLAN.plan = None
 
@@ -66542,7 +66559,9 @@ class LlamaCppBackend:
                     elif getattr(self, "_dflash_small_mmproj_hit", False):
                         raise _SmallMmprojPlan(_this_plan)
                     if _projector_plan is not None:
-                        _projector_plan.settle(_this_plan, bool(use_fit))
+                        _projector_plan.settle(
+                            _this_plan, bool(use_fit), int(n_ubatch or _DEFAULT_LLAMA_N_UBATCH)
+                        )
                     elif (
                         _mm_may_go_to_ram
                         and _this_plan.gpu_projector
@@ -66553,11 +66572,15 @@ class LlamaCppBackend:
                         and _kv_bytes(int(_this_plan.ctx / _MMPROJ_KEEPS_CTX_SHARE))
                         - _kv_bytes(_this_plan.ctx)
                         <= mmproj_size * self._MMPROJ_VRAM_SAFETY
+                        and (self._available_system_memory_mib() or 0) - mmproj_size // 1024**2
+                        >= 2 * _HOST_RAM_HEADROOM_MIB
                         and self._pictures_read_on_gpu_from_ram(
                             binary, launch_mmproj_path, extra_args, [i for i, _f in gpus]
                         )
                     ):
-                        raise _ProjectorInRamPlan(_this_plan)
+                        raise _ProjectorInRamPlan(
+                            _this_plan, int(n_ubatch or _DEFAULT_LLAMA_N_UBATCH)
+                        )
                     if (
                         _moe_resident_share_now is not None
                         and use_fit
