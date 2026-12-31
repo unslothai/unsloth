@@ -502,31 +502,29 @@ class TestMemoryBreakdown:
         loaded = price()
         assert loaded[0] < mask / 4
         assert loaded[1] == price(n_ubatch = 512)[1]
-        assert price(selected_gpu_ids = [1]) == loaded
-        assert price(gpu_memory_mode = "manual", gpu_layers = 42) == loaded
-        # A reload that can bring the full mask back is charged for it.
-        for moved in (
+        assert price(n_parallel = 2)[0] >= mask
+        # The draft micro-batch follows the settings, not the running command line.
+        caps.clear()
+        assert price()[1] > loaded[1]
+        caps["supports_spec_draft_n_ubatch"] = True
+        live._extra_args = ["--spec-draft-n-ubatch", "1024"]
+        assert price(llama_extra_args = live._extra_args)[1] > loaded[1]
+        live._extra_args = None
+        # An edit that can move the model is priced as a new load.
+        moves = (
             {"selected_gpu_ids": [0]},
-            {"n_parallel": 2},
             {"gpu_memory_mode": "manual", "gpu_layers": 41},
             {"llama_extra_args": ["--no-kv-offload"]},
-        ):
-            assert price(**moved)[0] >= mask, moved
-        # The draft micro-batch follows the edited settings, not the running command line.
-        named = price(llama_extra_args = ["--spec-draft-n-ubatch", "1024"])
-        assert named[1] == price(n_ubatch = 1024, llama_extra_args = ["--spec-draft-n-ubatch=1024"])[1]
-        assert named[1] > loaded[1]
-        caps.clear()
-        assert price()[1] > named[1]
+            {"llama_extra_args": ["--device", "CUDA0,CUDA1"]},
+        )
+        moved = [price(**edit) for edit in moves]
+        assert all(compute >= mask for compute, _ in moved)
         # A launch that crashed with flash attention on runs without it, and so does its drafter.
         live._flash_attn_enabled = False
         failed = price()
-        assert failed == price(llama_extra_args = ["--flash-attn", "off"])
-        assert failed[0] > 2 * mask and failed[1] > 2 * mask
-        # Turned off by the user instead: an edit can turn it back on.
-        live._extra_args = ["--flash-attn", "off"]
-        assert price()[1] < failed[1]
+        assert failed[0] > 2 * mask and failed[1] > loaded[1]
         live._healthy = False
+        assert [price(**edit) for edit in moves] == moved
         unloaded = price()
         assert unloaded[0] > mask and unloaded[1] > mask
 
@@ -551,9 +549,9 @@ class TestMemoryBreakdown:
 
         monkeypatch.setattr(ri, "_gguf_resident_file_gb", files)
 
-        def priced(mode):
+        def priced(mode, **kw):
             modes.clear()
-            ri._gguf_memory_breakdown(config, path, n_ctx = 8192, speculative_type = mode)
+            ri._gguf_memory_breakdown(config, path, n_ctx = 8192, speculative_type = mode, **kw)
             return set(modes)
 
         live._requested_spec_mode = "auto"
@@ -562,6 +560,9 @@ class TestMemoryBreakdown:
             assert priced("auto") == {mode}
         live._speculative_type = "draft-mtp"
         assert priced("dflash") == {"dflash"}
+        # Auto decides again when a setting it depends on changes.
+        assert priced("auto", tensor_parallel = True) == {"auto"}
+        assert priced("auto", disable_vision = True) == {"auto"}
         live._requested_spec_mode = "mtp"
         assert priced("auto") == {"auto"}
         live._requested_spec_mode = "auto"

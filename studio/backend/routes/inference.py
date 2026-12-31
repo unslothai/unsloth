@@ -16558,21 +16558,24 @@ class _ResidentGguf(NamedTuple):
     backend: LlamaCppBackend
     # The one card holding every layer, else empty: a CPU attention layer brings the full mask back.
     cards: tuple[int, ...]
-    # Flash attention came back off although the load asked for it, so a reload expects the same.
-    flash_attn_failed: bool
+    # False too when the launch crashed with it on, so a reload expects the same.
+    flash_attn: bool
 
 
 def _resident_gguf(
     gguf_path: str,
-    selected_gpu_ids: Optional[list[int]],
-    gpu_layers: Optional[int],
     extras: Optional[list[str]],
+    *,
+    tensor_parallel: bool,
+    gpu_memory_mode: Optional[str],
+    gpu_layers: Optional[int],
+    n_cpu_moe: Optional[int],
+    selected_gpu_ids: Optional[list[int]],
+    disable_vision: bool,
 ) -> Optional[_ResidentGguf]:
-    from core.inference.llama_cpp import (
-        _device_selection_is_cpu,
-        _flash_attn_enabled_from_args,
-        _kv_offload_from_args,
-    )
+    """None once an edit can move the model or change Auto's drafter: that is priced as a new load."""
+    from core.inference.llama_cpp import _kv_offload_from_args
+    from core.inference.llama_server_args import _tensor_parallel_matches_loaded
 
     backend = next(
         (
@@ -16584,24 +16587,30 @@ def _resident_gguf(
     )
     if backend is None:
         return None
+    manual = gpu_memory_mode == "manual"
+    layers = -1 if gpu_layers is None else gpu_layers
+    if (
+        list(extras or []) != list(getattr(backend, "requested_extra_args", None) or [])
+        or not _tensor_parallel_matches_loaded(
+            extras, tensor_parallel, bool(getattr(backend, "tensor_parallel", False))
+        )
+        or not backend.matches_gpu_ids(selected_gpu_ids)
+        or bool(getattr(backend, "_disable_vision", False)) != disable_vision
+        or (getattr(backend, "gpu_memory_mode", None) == "manual") != manual
+        or (manual and layers != backend.gpu_layers)
+        or (manual and layers >= 0 and (n_cpu_moe or 0) != backend.n_cpu_moe)
+    ):
+        return None
     cards = tuple(getattr(backend, "_child_gpu_physical_ids", None) or ())
-    layers = getattr(backend, "offloaded_layers", None)
-    flash_attn = getattr(backend, "_flash_attn_enabled", True)
+    offloaded = getattr(backend, "offloaded_layers", None)
     if (
         len(cards) != 1
-        or list(selected_gpu_ids or cards) != list(cards)
-        or not layers
-        or layers != getattr(backend, "offload_total_layers", None)
-        or 0 <= (layers if gpu_layers is None else gpu_layers) < layers
-        or not flash_attn
+        or not offloaded
+        or offloaded != getattr(backend, "offload_total_layers", None)
         or not _kv_offload_from_args(extras)
-        or _device_selection_is_cpu(extras, os.environ)
     ):
         cards = ()
-    flash_attn_failed = not flash_attn and _flash_attn_enabled_from_args(
-        getattr(backend, "requested_extra_args", None)
-    )
-    return _ResidentGguf(backend, cards, flash_attn_failed)
+    return _ResidentGguf(backend, cards, bool(getattr(backend, "_flash_attn_enabled", True)))
 
 
 def _adopt_resident_sizing(probe: LlamaCppBackend, resident: Optional[_ResidentGguf]) -> None:
@@ -16957,7 +16966,7 @@ def _gguf_runtime_bytes(
             tensor_parallel = bool(tensor_parallel),
             architecture = getattr(probe, "_architecture", None),
             env = os.environ,
-        ) and not (resident is not None and resident.flash_attn_failed)
+        ) and (resident is None or resident.flash_attn)
         if reserve_no_flash_respawn:
             # The guard reserves for a flash-attention-off respawn; the panel keeps the plan.
             flash_attn = _reserved_flash_attn_state(
@@ -18601,19 +18610,23 @@ def _gguf_memory_breakdown(
             strip_offload = True,
         )
 
+    resident = _resident_gguf(
+        gguf_path,
+        llama_extra_args,
+        tensor_parallel = tensor_parallel,
+        gpu_memory_mode = gpu_memory_mode,
+        gpu_layers = gpu_layers,
+        n_cpu_moe = n_cpu_moe,
+        selected_gpu_ids = selected_gpu_ids,
+        disable_vision = disable_vision,
+    )
+    speculative_type = _resident_spec_mode(resident, speculative_type)
     tensor_parallel = (
         _effective_tensor_parallel(llama_extra_args, tensor_parallel)
         and tensor_split_possible
         and _tensor_latches_allow_a_split(gguf_path, config, cache_type_kv, llama_extra_args)
         and _manual_keeps_tensor_split(gpu_memory_mode, gpu_layers, llama_extra_args)
     )
-    resident = _resident_gguf(
-        gguf_path,
-        selected_gpu_ids,
-        _gguf_requested_gpu_layers(gpu_memory_mode, gpu_layers, llama_extra_args),
-        llama_extra_args,
-    )
-    speculative_type = _resident_spec_mode(resident, speculative_type)
     runtime = _gguf_runtime_bytes(
         gguf_path,
         n_ctx,
