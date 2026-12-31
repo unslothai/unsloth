@@ -18071,19 +18071,17 @@ def _cuda_expert_pin_bytes(expert_bytes: int, total_mib: Optional[int], avail_mi
 
 
 def _cuda_lookups_overfill_windows(expert_bytes: int, total_mib: Optional[int]) -> bool:
-    """GPU lookups lock every mapped expert. Far past the half of the RAM that Windows lends a GPU, CUDA then crashes."""
+    """GPU lookups lock every mapped expert; past the half of the RAM that Windows lends a GPU, CUDA crashes."""
     if not _cuda_pins_mapped_experts() or not total_mib:
         return False
     half = total_mib * 1024**2 // 2
-    # Below 64 GB only from a third over it, as reported in #28094. Closer to it no crash is known: a failed start tells.
+    # Under 60 GiB the crash starts a third over the half, as reported in #28094.
     return expert_bytes > (half if total_mib >= 60 * 1024 else half * 4 // 3)
 
 
 def _expert_lookup_crash(
     model_path: str, binary: Optional[str], ram_mib: Optional[int], pinned: bool
 ) -> tuple[str, Callable]:
-    """Where a crash of the GPU lookups is kept, and until what changes: model file, llama.cpp, driver or Windows."""
-
     def held_for() -> list:
         from utils.hardware.nvidia import driver_versions
         parts = (
@@ -24914,7 +24912,6 @@ _CUDA_LOOKUPS_ON_MARKER = "MoE cache lookups of small batches run on the device"
 
 
 def _cuda_lookups_crashed(lines: Sequence[str]) -> bool:
-    """A CUDA call failed (out of memory, shared object initialization) after the lookups went to the GPU."""
     at = next((i for i, line in enumerate(lines) if _CUDA_LOOKUPS_ON_MARKER in line), None)
     return at is not None and any("CUDA error" in line for line in list(lines)[at:])
 
@@ -42071,14 +42068,12 @@ class LlamaCppBackend:
     def _cuda_lookups_leave_gpu(
         self, expert_bytes: int, model: Optional[str], binary: Optional[str], env: Mapping[str, str]
     ) -> bool:
-        """For the plan of a memory-mapped load; a typed LLAMA_MOE_CACHE_DEVICE stays."""
         return _MOE_CACHE_DEVICE_ENV not in env and (
             _cuda_lookups_overfill_windows(expert_bytes, self._host_memory_capacity_mib())
             or self._cuda_lookups_crashed_before(model, binary)
         )
 
     def _cuda_lookups_on_host_env(self, cmd: Sequence[str], env: dict) -> bool:
-        """Looks the experts up on the CPU where the GPU lookups would lock more RAM than Windows allows."""
         model = _last_flag_value(cmd, ("-m", "--model"))
         if (
             not model

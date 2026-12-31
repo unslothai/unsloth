@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""#28094: expert lookups on the GPU lock every mapped expert, and Windows lends a GPU only half the RAM."""
-
 from __future__ import annotations
 
 import json
@@ -111,7 +109,6 @@ def test_lookups_leave_the_gpu_only_past_what_windows_lends_it(tmp_path, group):
         ("win32", 33.38, 63.9, True),
         ("win32", 33.38, 47.8, True),
         ("win32", 71.73, 95.6, True),
-        # No crash is known for these 32 GB PCs: they get the second start.
         ("win32", 20.44, 31.8, False),
         ("win32", 13.8, 31.8, False),
         ("win32", 44.62, 95.6, False),
@@ -155,7 +152,6 @@ def test_only_a_cuda_error_after_the_lookups_started_counts(lines, crashed):
 
 @pytest.fixture
 def _loads(tmp_path, _moe_cache_host, monkeypatch):
-    """load(lines) -> the launches of one load; a launch with the lookups on the GPU ends with these lines."""
     from utils.hardware import nvidia
 
     monkeypatch.delenv(DEVICE, raising = False)
@@ -243,7 +239,6 @@ def test_a_crash_first_moves_the_lookups_and_is_remembered(tmp_path, _loads, mon
     [again] = _loads(lines)
     assert again[1:] == ("0", False) and placement._has_moe_cache(again[0])
 
-    # A new llama.cpp gets the GPU lookups again.
     monkeypatch.setattr(lc.LlamaCppBackend, "_binary_revision", staticmethod(lambda _b: ("b2",)))
     assert [device for _cmd, device, _ in _loads(lines)[:2]] == [None, "0"]
 
