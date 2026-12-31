@@ -750,7 +750,7 @@ function TabStrip({
     // Above the desktop titlebar's drag strip (z-40), which would swallow tab clicks.
     <div
       data-tauri-drag-region={true}
-      className="browser-chrome relative z-40 flex h-[calc(var(--studio-chat-header-height,48px)+1px)] w-full min-w-[calc(132px*var(--ui-space-scale,1))] shrink-0 items-center self-end gap-1 border-b border-border/70 pl-1.5 pr-[calc(var(--studio-top-bar-end)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]"
+      className="browser-chrome relative z-40 flex h-[calc(var(--studio-chat-header-height,48px)+1px-var(--studio-window-edge,0px))] pt-(--studio-window-edge) w-full min-w-[calc(132px*var(--ui-space-scale,1))] shrink-0 items-center self-end gap-1 border-b border-border/70 pl-1.5 pr-[calc(var(--studio-top-bar-end)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]"
     >
       <div
         ref={listRef}
@@ -3020,8 +3020,7 @@ export const BrowserPanel = memo(function BrowserPanel({
               (!activeEntry || activeEntry.kind !== "file") && "browser-web-toolbar flex-wrap",
               floatingFileControls
                 ? "browser-file-toolbar pointer-events-none absolute inset-x-0 top-0 z-20 py-2 *:pointer-events-auto"
-                : // 1px less at the bottom for the page's top border.
-                  "pt-1.5 pb-[calc(var(--spacing)*1.5-1px)]",
+                : "py-1.5",
             )}
           >
             {activeTab && activeEntry?.kind === "file" ? (

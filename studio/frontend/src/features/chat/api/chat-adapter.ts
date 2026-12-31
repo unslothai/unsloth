@@ -373,6 +373,7 @@ import {
   providerModelReplaysReasoning,
   providerSupportsPreserveThinking,
   getProviderCapabilities,
+  limitSamplingTemperature,
   providerHostsCodeExecution,
   providerSupportsBuiltinCodeExecution,
   providerSupportsBuiltinImageGeneration,
@@ -8073,7 +8074,7 @@ export function createOpenAIStreamAdapter(
               video_base64: findLatestUserVideoBase64(currentTurnMessages),
               ...(resumesText ? { continue_final_message: true } : {}),
               ...(externalCapabilities?.temperature !== false
-                ? { temperature: params.temperature }
+                ? { temperature: limitSamplingTemperature(params.temperature, externalCapabilities) }
                 : {}),
               ...(externalCapabilities?.topP !== false && params.topP < 1
                 ? { top_p: params.topP }

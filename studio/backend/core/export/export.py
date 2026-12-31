@@ -3637,6 +3637,9 @@ class ExportBackend:
                 f"LoRA -> GGUF conversion failed (exit {result.returncode}): "
                 + (result.stderr or result.stdout or "").strip()[-2000:]
             )
+        for line in (result.stdout or "").splitlines():
+            if line.startswith("Unsloth: Warning: "):
+                logger.warning(line)
         if not os.path.isfile(out_gguf):
             raise RuntimeError(
                 f"LoRA GGUF conversion reported success but wrote no .gguf file to {out_gguf}. "
