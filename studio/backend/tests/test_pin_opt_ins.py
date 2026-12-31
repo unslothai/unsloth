@@ -266,6 +266,7 @@ ALL = (
     "GGML_CUDA_CACHE_ASSIGN_QUICK",
     "LLAMA_MOE_CPU_MISS",
     "LLAMA_MOE_CPU_MISS",
+    "LLAMA_MOE_CPU_MISS",
     "LLAMA_SHARE_ENCODER_BUFFERS",
     "LLAMA_MMPROJ_VISIT",
     "LLAMA_MMPROJ_VISIT_FREE_MIB",
@@ -6123,7 +6124,16 @@ def _cpu_misses(
     return env[MISS], env[PROMOTE]
 
 
-@pytest.mark.parametrize("case", [{}, {"cores": 16, "logical": 32}, {"link_gbps": PCIE_4_X4}])
+@pytest.mark.parametrize(
+    "case",
+    [
+        {},
+        {"cuda_sm": 89},
+        {"cores": 16, "logical": 32},
+        {"link_gbps": PCIE_4_X4},
+        {"cuda_sm": 89, "link_gbps": PCIE_3_X16, "cores": 14, "logical": 28},
+    ],
+)
 def test_the_cpu_computes_missing_experts_behind_a_slow_link(tmp_path, linux, monkeypatch, case):
     monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
     assert _cpu_misses(tmp_path, monkeypatch, **case) == ("1", "4")
@@ -6133,6 +6143,8 @@ def test_the_cpu_computes_missing_experts_behind_a_slow_link(tmp_path, linux, mo
     "case",
     [
         {"link_gbps": PCIE_3_X16},
+        {"cuda_sm": 89, "link_gbps": PCIE_3_X16, "cores": 12, "logical": 24},
+        {"cuda_sm": 89, "link_gbps": 31.5, "cores": 16, "logical": 32},
         {"link_gbps": None},
         {"cores": 4, "logical": 8},
         {"cores": 6, "logical": 12},
@@ -6141,7 +6153,7 @@ def test_the_cpu_computes_missing_experts_behind_a_slow_link(tmp_path, linux, mo
         {"allowed": 7},
         {"gpu_free_mib": (12000,)},
         {"gpu_free_mib": (24100,)},
-        {"cuda_sm": 89},
+        {"cuda_sm": 86},
         {"n_gpus": 2},
         {"backend": "rocm"},
         {"args": [*_from_ram("1024", IQ3_GGUF), *MTP]},

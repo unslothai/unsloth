@@ -20577,6 +20577,7 @@ def _qwen4_16gb_radeon_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bo
 
 # PCIe 3 x8 and 4 x4 are 7.88 GB/s, PCIe 3 x16 and 4 x8 15.75.
 _SLOW_LINK_MAX_GBPS = 9.0
+_MOE_CPU_MISS_MID_LINK_CORES = 14  # PCIe 4 x8 and PCIe 3 x16
 # Batch 16384 left 175 MiB VRAM free. llama.cpp's defaults for the last two (1, 400) changed replies and left 223 MiB.
 _ONE_PASS_SETS = (
     ("LLAMA_SERVER_CKPT_INCALL", "1"),
@@ -24608,18 +24609,26 @@ _PIN_OPT_INS = (
             ),
         )
     ),
-    # Measured speed: 0.83x on 4 real cores, level on 6 behind PCIe 4 x8.
-    _PinOptIn(
-        _LLAMA_MOE_CPU_MISS_ENV,
-        _MOE_CPU_MISS_SWITCH_ENV,
-        _LLAMA_LIB_GLOBS,
-        _QWEN4_ARCHS,
-        when = _qwen4_cpu_misses,
-        host = _cpu_free_for_moe_misses,
-        free_mib = _KV_LEND_FREE_MIB_16,
-        sets = ((_LLAMA_MOE_CPU_POOL_PROMOTE_ENV, _MOE_CPU_MISS_PROMOTE),),
-        cuda_sms = frozenset({120}),
-        max_link_gbps = _SLOW_LINK_MAX_GBPS,
+    # Writing 1.17x behind PCIe 3 x8 (RTX 5060 Ti, RTX 4060 Ti), 1.05x behind PCIe 3 x16 with 14 real cores (RTX 5080).
+    # 0.83x on 4 real cores; behind PCIe 4 x8 level on 6.
+    *(
+        _PinOptIn(
+            _LLAMA_MOE_CPU_MISS_ENV,
+            _MOE_CPU_MISS_SWITCH_ENV,
+            _LLAMA_LIB_GLOBS,
+            _QWEN4_ARCHS,
+            when = _qwen4_cpu_misses,
+            host = lambda cores = cores: _cpu_free_for_moe_misses(cores),
+            free_mib = _KV_LEND_FREE_MIB_16,
+            sets = ((_LLAMA_MOE_CPU_POOL_PROMOTE_ENV, _MOE_CPU_MISS_PROMOTE),),
+            cuda_sms = sms,
+            max_link_gbps = link,
+        )
+        for sms, link, cores in (
+            (frozenset({89, 120}), _SLOW_LINK_MAX_GBPS, _MOE_CPU_MISS_MIN_CORES),
+            # Lending covers RTX 50 at this link.
+            (frozenset({89}), _QWEN4_16GB_LEND_LINK_GBPS[1], _MOE_CPU_MISS_MID_LINK_CORES),
+        )
     ),
     # Timed on an RTX 3060 behind PCIe 3 x16 with 6 real cores, on top of the switches it requires.
     _PinOptIn(
