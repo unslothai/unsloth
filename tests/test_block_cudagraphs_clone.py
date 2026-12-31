@@ -960,3 +960,36 @@ def test_block_mask_calls_are_recorded_for_the_fsdp2_keep(monkeypatch):
     for mask in (None, BlockMask()):
         dense(torch.randn(2, 16, 8, requires_grad = True), attention_mask = mask).sum().backward()
     assert calls == [True, False]
+
+
+def test_a_pooled_output_lets_go_of_its_recompute():
+    """Its grad_fn pinned the saved input of every replayed recompute until the same graph ran again."""
+    import gc
+    import weakref
+
+    class Region(torch.autograd.Function):
+        @staticmethod
+        def forward(ctx, x):
+            ctx.kept = [
+                x
+            ]  # as compiled regions keep what needs no version check: a backward does not free it
+            return POOL
+
+        @staticmethod
+        def backward(ctx, grad):
+            return grad * ctx.kept[0]
+
+    POOL = torch.zeros(3)
+    leaf = torch.tensor([1.0, 2.0, 3.0], requires_grad = True)
+    hidden = leaf * 2
+    seen = weakref.ref(hidden)
+    out = Region.apply(hidden)
+    assert out is POOL and out.grad_fn is not None
+    clone = bc._clone_outputs(out)
+    bc._drop_pool_grad_fns((out, None))
+    assert out.grad_fn is None
+    clone.sum().backward()
+    assert leaf.grad.tolist() == [4.0, 8.0, 12.0]
+    del hidden, clone, out
+    gc.collect()
+    assert seen() is None

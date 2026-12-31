@@ -2307,6 +2307,16 @@ def _clone_outputs(out):
     return pytree.tree_map(lambda x: x.clone() if torch.is_tensor(x) else x, out)
 
 
+def _drop_pool_grad_fns(out):
+    """A replay returns the same tensors for good: a grad_fn left on them keeps the inputs of that recompute alive.
+
+    That is one hidden state per layer and batch shape. The clones hold the backward until it ran."""
+    import torch.utils._pytree as pytree
+    for x in pytree.tree_leaves(out):
+        if torch.is_tensor(x) and x.grad_fn is not None and not x._is_view():
+            x.detach_()
+
+
 def _pool_grad_hook(param):
     ref = weakref.ref(param)
 
@@ -7739,9 +7749,9 @@ def _wrap(
         else:
             if hidden_states.requires_grad and torch.is_grad_enabled():
                 hidden_states = _clone_grad(hidden_states)
-            out = _clone_outputs(
-                _graphed_call(graphed(), device, self, hidden_states, *args, **kwargs)
-            )
+            pooled = _graphed_call(graphed(), device, self, hidden_states, *args, **kwargs)
+            out = _clone_outputs(pooled)
+            _drop_pool_grad_fns(pooled)
         _shared_kv_out_of_pool(shared_kv)
         return out
 
