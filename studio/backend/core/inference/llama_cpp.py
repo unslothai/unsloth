@@ -20775,7 +20775,6 @@ def _qwen4_16gb_can_lend_fast(cmd: Sequence[str], env: Mapping[str, str]) -> boo
     return (
         _LLAMA_MOE_CPU_MISS_ENV not in env
         and _extra_args_n_parallel(cmd, env) in (1, 2)
-        # Without the room of the measured launch, long prompts get too little memory.
         and all(env.get(name, value) == value for name, value in _QWEN4_16GB_LEND_ROOM)
         and all(
             env.get(name, "1") == "1"
@@ -20811,7 +20810,7 @@ def _qwen4_16gb_lends(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 
 def _qwen4_16gb_one_chat_argv(cmd: Sequence[str]) -> Optional[list[str]]:
-    """One chat with the micro-batch and room of two, the launch that may lend. With 2048 it kept 197 MiB free."""
+    """At micro-batch 2048 only 197 MiB stayed free, so one chat uses 1024 instead."""
     ubatch = _last_flag_value(cmd, frozenset(_UBATCH_FLAGS))
     if _extra_args_n_parallel(cmd, {}) != 1 or ubatch not in ("1536", "2048"):
         return None
@@ -71101,7 +71100,6 @@ class LlamaCppBackend:
                     _did_ubatch_retry = False
                     _did_keep_tail_retry = False
                     _ctx_halvings = 0
-                    # The user's own sizes: a larger micro-batch set by hand keeps Auto's launch without lending.
                     _, _ub_asked, _b_named, _ub_named = _named_batch_sizes(
                         intent.extra_args, None, intent.n_batch, intent.n_ubatch
                     )

@@ -229,7 +229,6 @@ def test_golden_cells_carry_pins():
         for r in GOLDEN.read_text(encoding = "utf-8").splitlines()
         if r.startswith(("cuda-", "rocm-"))
     ]
-    # A launch that lends its K/V cache names a size, which --fit shrinks.
     engaged = [
         r
         for r in rows

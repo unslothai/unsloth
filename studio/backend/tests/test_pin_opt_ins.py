@@ -6383,7 +6383,6 @@ LEND_16_FAST_ENV = {
 }
 
 
-# Few or busy cores are no reason against it: the processor computes no experts here.
 @pytest.mark.parametrize(
     "case",
     [
