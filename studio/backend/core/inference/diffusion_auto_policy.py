@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from .diffusion_fp16_variant import is_fp16_twin, shadowed_twins
 
@@ -263,21 +263,21 @@ def estimate_dense_quant(
     )
 
 
+def free_disk_bytes(folder: Any) -> int:
+    """Free room where ``folder`` is, or where it will be made."""
+    import shutil
+
+    probe = str(folder)
+    while not os.path.isdir(probe) and os.path.dirname(probe) != probe:
+        probe = os.path.dirname(probe)
+    return int(shutil.disk_usage(probe).free)
+
+
 def _hf_cache_free_mib() -> Optional[int]:
     try:
-        import shutil
-
-        try:
-            from huggingface_hub.constants import HF_HUB_CACHE as cache_dir
-        except Exception:  # noqa: BLE001 -- hub missing/old: probe the conventional path
-            cache_dir = os.path.join(os.path.expanduser("~"), ".cache", "huggingface")
-        probe = str(cache_dir)
-        while probe and not os.path.isdir(probe):
-            parent = os.path.dirname(probe)
-            if parent == probe:
-                break
-            probe = parent
-        return int(shutil.disk_usage(probe).free // (1024 * 1024))
+        # The folder the download goes to: huggingface_hub's constant keeps the one from the start.
+        from utils.hf_cache_settings import active_hf_hub_cache
+        return free_disk_bytes(active_hf_hub_cache()) // (1024 * 1024)
     except Exception:  # noqa: BLE001 -- disk probing must never sink the candidate
         return None
 
@@ -304,8 +304,10 @@ def resolve_dense_quant_candidate(
     base_repo: Optional[str] = None,
     prequant_path: Optional[str] = None,
     force_dense: bool = False,
+    release_on_disk: Optional[Callable[[], bool]] = None,
     logger: Optional[logging.Logger] = None,
 ) -> Optional[DenseQuantEstimate]:
+    """``release_on_disk``: given when the released weights are what loads instead of a declined candidate."""
     from .diffusion_transformer_quant import (
         dense_transformer_supported,
         normalize_transformer_quant,
@@ -366,7 +368,17 @@ def resolve_dense_quant_candidate(
             else estimate.download_transformer_mib
         )
         free_mib = _hf_cache_free_mib()
-        if free_mib is not None and free_mib < needed_mib + 10 * 1024:
+        # A smaller file is not given up for a larger download: that fits even less.
+        smallest = (
+            release_on_disk is not None
+            and estimate.prequant
+            and needed_mib < estimate.download_transformer_mib
+        )
+        if (
+            free_mib is not None
+            and free_mib < needed_mib + 10 * 1024
+            and not (smallest and not release_on_disk())
+        ):
             if logger is not None:
                 logger.info(
                     "diffusion.auto_policy: skipping dense %s (~%d MiB download, "

@@ -1163,10 +1163,9 @@ def _te_bf16_auto_disk_shortfall(
 ) -> Optional[str]:
     """Why the bf16 encoder would overfill the disk, else None; unknown sizes and failures never decline it."""
     try:
-        import shutil
-
         from huggingface_hub import HfApi
 
+        from .diffusion_auto_policy import free_disk_bytes
         from .diffusion_dense_twins import _cached_file, dense_twin_folder
 
         info = hub_reachability.model_info(HfApi(), fetch_repo, files_metadata = True, token = hf_token)
@@ -1193,7 +1192,7 @@ def _te_bf16_auto_disk_shortfall(
                     missing += int(getattr(sibling, "size", 0) or 0)
         if missing <= 0:
             return None
-        free = int(shutil.disk_usage(root).free)
+        free = free_disk_bytes(root)
     except Exception as exc:  # noqa: BLE001
         logger.debug("diffusion.text_encoder_quant: bf16 disk check skipped: %r", exc)
         return None
@@ -11499,6 +11498,9 @@ class DiffusionBackend:
                         base_repo = base,
                         prequant_path = transformer_prequant_path,
                         force_dense = False,
+                        release_on_disk = lambda: self._released_transformer_on_disk(
+                            fetch_base, base, repo_id
+                        ),
                         logger = None,
                     )
                     if candidate is None or not candidate.prequant:
