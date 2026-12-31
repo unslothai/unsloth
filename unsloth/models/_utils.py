@@ -765,6 +765,7 @@ def _unsloth_reset_stray_compile_cache(self):
         )
     _release_last_error_frames()
     _restart_unfinished_checkpoint_count()
+    _forget_forward_without_backward(model)
     for _m in markers:
         hook = _m.pop("hook", None)
         if hook is not None:
@@ -814,6 +815,14 @@ def _restart_unfinished_checkpoint_count():
         zoo_gc.reset_unsloth_gradient_checkpointing_buffers()
     except Exception:
         pass
+
+
+def _forget_forward_without_backward(model):
+    """A forward stopped before its backward looks like two forwards for one backward (chunked losses): the plan that
+    keeps layers would then stay at the stopped batch's count for good."""
+    planner = getattr(model, "_unsloth_auto_skip", None)
+    if isinstance(planner, _AutoCheckpointSkip) and not _inside_training_step():
+        planner.backward_seen = True
 
 
 def _smart_gradient_checkpointing_patched():

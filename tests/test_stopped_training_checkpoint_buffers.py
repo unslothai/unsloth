@@ -294,3 +294,31 @@ def test_tensors_in_frames_of_the_user_keep_their_graph():
         step(dict(hidden = kept))
     _release_traceback_locals(caught.value)
     assert kept.grad_fn is not None
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_the_plan_that_keeps_layers_adapts_again_after_a_stop(nested):
+    planner = _utils._AutoCheckpointSkip(None, [])
+    planner.sizing, planner.planned, planner.applied, planner.forward_count = (
+        dict(target = (1, 8192)),
+        20,
+        20,
+        20,
+    )
+    planner.count_for = lambda batch, tokens: 20 if tokens > 4096 else 28
+    planner._fit_to_peak = planner._recount_offload = lambda: None
+    planner._apply = lambda count: setattr(planner, "applied", count)
+    layer, trainer = torch.nn.Identity(), types.SimpleNamespace()
+    trainer.model = types.SimpleNamespace(_unsloth_auto_skip = planner)
+    forward = lambda tokens: planner._resize_pre_hook(layer, (torch.ones(1, tokens),), {})
+
+    planner.backward_seen = True
+    forward(8192)  # stopped here, before its backward
+
+    def training_step():
+        _utils._unsloth_reset_stray_compile_cache(trainer)
+
+    training_step() if nested else _utils._unsloth_reset_stray_compile_cache(trainer)
+    forward(2048)
+    # A nested run may not say so for the outer step, whose backward is still to come.
+    assert (planner.sizing is None) == nested and planner.applied == (20 if nested else 28)
