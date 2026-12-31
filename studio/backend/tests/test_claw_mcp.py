@@ -72,6 +72,21 @@ async def test_chat_and_jobs_send_their_own_usable_servers_and_close_them(record
     assert matches(f"s=project-1:t={old}") and not matches(f"s=project-1:t={new}")
 
 
+async def test_an_unreachable_server_is_named_until_the_next_message(claw):  # noqa: F811
+    from core.claw.channels.studio import recent_notices
+    from core.claw.engine import TurnFailed
+
+    service, script, _ = claw
+    _servers("gh")
+    service.config["mcp"] = {"chat": ["gh"], "jobs": []}
+    replies = [TurnFailed("mcp_unavailable", "no answer"), "without it", "with it"]
+    script.reply = lambda *_: replies.pop(0)
+    await _ask(service, "open issues?", 1)
+    assert "MCP server GH" in recent_notices()[-1]["text"]
+    await _ask(service, "and now?", 2)
+    assert not any("MCP server" in notice["text"] for notice in recent_notices())
+
+
 @pytest.mark.parametrize("server_ids", [("gh",), ()])
 async def test_the_engine_puts_the_scope_on_studios_request(monkeypatch, server_ids):
     message = {"role": "assistant", "content": "done"}

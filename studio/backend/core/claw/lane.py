@@ -342,6 +342,7 @@ class ChatLane:
                     await claw.delivery.notify(
                         f"[Agent] MCP servers unreachable ({servers}): answered without them.",
                         origins = self.reach,
+                        kind = "turn",
                         window_text = (
                             f"Couldn't reach the MCP server {servers}, so this reply doesn't use it."
                             if len(unreachable) == 1
