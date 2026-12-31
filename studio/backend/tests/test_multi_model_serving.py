@@ -1893,7 +1893,12 @@ def test_the_loaded_models_list_names_the_npu_model_once(backends, monkeypatch):
     )
     npu_model = _npu_model()
     resident = SimpleNamespace(model = npu_model, context_length = 4096)
-    npu = SimpleNamespace(is_loaded = True, loaded_model = npu_model, resident = lambda: resident)
+    npu = SimpleNamespace(
+        is_loaded = True,
+        loaded_model = npu_model,
+        resident = lambda: resident,
+        loaded_speech = dict,
+    )
     monkeypatch.setattr(npu_backend, "peek_npu_backend", lambda: npu)
     app = FastAPI()
     app.include_router(inf.studio_router, prefix = "/api/inference")
