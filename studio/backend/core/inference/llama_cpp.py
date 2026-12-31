@@ -7367,6 +7367,99 @@ def _plan_again_with_least_ctx(load: Callable):
     return wrapped
 
 
+class _ScoreTablePlan(Exception):
+    def __init__(
+        self,
+        today: _one_card.Plan,
+        typed: bool,
+        cap: int = 0,
+        fits: int = 0,
+        over: int = 0,
+        tries: int = 0,
+        final: bool = False,
+        counted: bool = True,
+    ):
+        super().__init__(today)
+        self.today, self.typed, self.cap, self.fits = today, typed, cap, fits
+        self.over, self.tries, self.final, self.counted = over, tries, final, counted
+
+    def settle(self, plan: _one_card.Plan) -> None:
+        if self.final:
+            return
+        start = functools.partial(_ScoreTablePlan, self.today, self.typed, final = True)
+        keeps = plan.slots >= self.today.slots and plan.drafter >= self.today.drafter
+        if not self.cap:
+            if keeps:
+                return
+            if self.typed:
+                raise start(counted = False)
+            if self.today.ctx <= _SCORE_TABLE_MIN_CTX:
+                return
+            raise _ScoreTablePlan(self.today, False, cap = _SCORE_TABLE_MIN_CTX, over = self.today.ctx)
+        keeps = keeps and plan.ctx >= _SCORE_TABLE_MIN_CTX
+        if keeps and plan.ctx < self.cap:
+            return
+        fits, over = (self.cap, self.over) if keeps else (self.fits, self.cap)
+        if not fits:
+            raise start()
+        if self.tries >= _SCORE_TABLE_TRIES:
+            if keeps:
+                return
+            raise start(cap = fits)
+        raise _ScoreTablePlan(
+            self.today,
+            False,
+            cap = (fits + over) // 2 // 256 * 256,
+            fits = fits,
+            over = over,
+            tries = self.tries + 1,
+        )
+
+
+_SCORE_TABLE_PLAN = threading.local()
+
+
+def _plan_again_with_score_table(load: Callable):
+    @functools.wraps(load)
+    def wrapped(
+        self,
+        intent: GgufLoadIntent,
+        load_cancel_event: Optional[threading.Event] = None,
+    ):
+        with self._serial_load_lock:
+            _SCORE_TABLE_PLAN.plan = None
+            try:
+                while True:
+                    try:
+                        return load(self, intent, load_cancel_event = load_cancel_event)
+                    except _ScoreTablePlan as again:
+                        if self._cancel_event.is_set() or (
+                            load_cancel_event is not None and load_cancel_event.is_set()
+                        ):
+                            logger.info("Load cancelled while Auto planned the context")
+                            return False
+                        _SCORE_TABLE_PLAN.plan = again
+                    except GgufDownloadCancelled:
+                        raise
+                    except (RuntimeError, ValueError, OSError, MemoryError) as exc:
+                        plan = _SCORE_TABLE_PLAN.plan
+                        if (
+                            plan is None
+                            or not plan.counted
+                            or getattr(plan, "started", False)
+                            or self._cancel_event.is_set()
+                        ):
+                            raise
+                        logger.info("No launch with the scores of the indexer counted: %s", exc)
+                        _SCORE_TABLE_PLAN.plan = _ScoreTablePlan(
+                            plan.today, plan.typed, final = True, counted = False
+                        )
+            finally:
+                _SCORE_TABLE_PLAN.plan = None
+
+    return wrapped
+
+
 def _plan_again_with_table_in_ram(load: Callable):
     @functools.wraps(load)
     def wrapped(
@@ -8067,6 +8160,7 @@ def _trial_backend(backend):
         _INKLING_MASK_PLAN,
         _SMALL_MMPROJ_PLAN,
         _PROJECTOR_IN_RAM_PLAN,
+        _SCORE_TABLE_PLAN,
         _LEAST_CTX_PLAN,
         _WHOLE_CARD_PLAN,
         _SHARED_TABLE_PLAN,
@@ -13742,6 +13836,11 @@ _UNIFIED_FIT_MARGIN_SMALL_POOL_FRAC = 0.10
 _UNIFIED_FIT_MARGIN_LARGE_POOL_MIB = 48 * 1024
 _UNIFIED_FIT_MARGIN_SMALL_MIN_MIB = 1024.0
 _DSV41_STREAM_COMPUTE_ENV = "UNSLOTH_DSV41_STREAM_COMPUTE"
+# Unpriced, NemoChonk's indexer scores took 8 GiB more than planned at 1,048,576 tokens on an RTX Spark.
+_SCORE_TABLE_ARCHS = frozenset({"nemochonk"})
+_SCORE_TABLE_ENV = "UNSLOTH_SHARED_MEMORY_MASKS"
+_SCORE_TABLE_MIN_CTX = 131072
+_SCORE_TABLE_TRIES = 5
 
 
 def _unified_fit_margin_mib(pool_mib: float, env: Optional[Mapping[str, str]] = None) -> float:
@@ -45048,6 +45147,16 @@ class LlamaCppBackend:
 
         return max(growth(c) for c in ctxs)
 
+    def _score_table_bytes(
+        self,
+        n_ctx: int,
+        n_ubatch: Optional[int],
+        flash_attn: bool = True,
+    ) -> tuple[int, int]:
+        ub = max(1, min(int(self._DEFAULT_N_UBATCH if n_ubatch is None else n_ubatch), int(n_ctx)))
+        cells = _pad_kv_cells(n_ctx)
+        return 4 * ub * cells, (2 if flash_attn else 4) * ub * cells
+
     def _compute_buffer_ctx_bytes(
         self,
         n_ctx: int,
@@ -52536,6 +52645,7 @@ class LlamaCppBackend:
     @_retry_failed_auto_tensor_split
     @_plan_again_within_assumed_limit
     @_plan_again_as_auto
+    @_plan_again_with_score_table
     @_plan_again_with_least_ctx
     @_plan_again_with_projector_in_ram
     @_plan_again_with_small_mmproj
@@ -52648,6 +52758,7 @@ class LlamaCppBackend:
             cache_type_kv = _as_auto_try.keep_kv_type
         _small_mmproj_plan = getattr(_SMALL_MMPROJ_PLAN, "plan", None)
         _projector_plan = getattr(_PROJECTOR_IN_RAM_PLAN, "plan", None)
+        _score_table_plan = getattr(_SCORE_TABLE_PLAN, "plan", None)
         _least_ctx_plan = getattr(_LEAST_CTX_PLAN, "plan", None)
         _least_ctx_on = _least_ctx_plan is not None and _least_ctx_plan.on
         _least_ctx_longer = _least_ctx_on and _least_ctx_plan.spilled
@@ -55520,6 +55631,9 @@ class LlamaCppBackend:
                         )
                     if _as_auto_cap:
                         _oom_ctx_cap = min(_oom_ctx_cap or _as_auto_cap, _as_auto_cap)
+                    _score_table_cap = _score_table_plan.cap if _score_table_plan is not None else 0
+                    if _score_table_cap:
+                        _oom_ctx_cap = min(_oom_ctx_cap or _score_table_cap, _score_table_cap)
                     if _whole_card_plan is not None and _whole_card_plan.on:
                         _whole_ctx = _whole_card_plan.today.ctx
                         _oom_ctx_cap = min(_oom_ctx_cap or _whole_ctx, _whole_ctx)
@@ -56005,6 +56119,34 @@ class LlamaCppBackend:
                             int(g[0]) for g in gpus if gpu_indices is None or g[0] in gpu_indices
                         ]
 
+                    _count_scores = _score_table_plan is not None and _score_table_plan.counted
+
+                    def _shared_host_room() -> Optional[int]:
+                        ids = _planned_card_ids()
+                        if not ids or not set(ids) <= _unified_margin_ids:
+                            return None
+                        if len(ids) != 1 or _hip_pool_holds_pinned():
+                            return 0
+                        _pool, _ram_cap, _ = next(
+                            _gpu_free_usable(g, _vram_frac) for g in gpus if g[0] == ids[0]
+                        )
+                        return int(max(0.0, (_ram_cap or 0.0) - _pool) * 1024 * 1024)
+
+                    def _score_bytes(
+                        ctx: int,
+                        ubatch: Optional[int],
+                        drafter: bool = False,
+                    ) -> int:
+                        room = _shared_host_room() if _count_scores and ctx > 0 else None
+                        if room is None:
+                            return 0
+                        if drafter:
+                            room -= self._score_table_bytes(
+                                ctx, _effective_ubatch, planned_flash_attn
+                            )[1]
+                        gpu, host = self._score_table_bytes(ctx, ubatch, planned_flash_attn)
+                        return gpu + max(0, host - max(0, room))
+
                     if _mtp_will_engage:
                         _probe_ctx = self._context_length or (
                             effective_ctx if effective_ctx > 0 else 4096
@@ -56115,7 +56257,11 @@ class LlamaCppBackend:
                                         extra_args, os.environ, ctx, _emitted_n_batch(n_batch, _np)
                                     ),
                                 )
-                                return (v if v is not None else 0) + _scratch
+                                return (
+                                    (v if v is not None else 0)
+                                    + _scratch
+                                    + _score_bytes(ctx, _n_ubatch, drafter = True)
+                                )
 
                     def _mtp_bytes(
                         ctx: int,
@@ -56140,6 +56286,17 @@ class LlamaCppBackend:
                             _n_ubatch = ubatch if ubatch else _effective_ubatch,
                             **types,
                         )
+
+                    def _mtp_score_bytes(ctx: int) -> int:
+                        nonlocal _count_scores
+                        if not _count_scores or not _mtp_will_engage:
+                            return 0
+                        whole = _mtp_bytes(ctx, n_parallel, _effective_ubatch)
+                        _count_scores = False
+                        try:
+                            return whole - _mtp_bytes(ctx, n_parallel, _effective_ubatch)
+                        finally:
+                            _count_scores = True
 
                     def _kv_bytes(
                         ctx: int,
@@ -56311,7 +56468,7 @@ class LlamaCppBackend:
                             rows_gpu_ids = _planned_card_ids() if n_gpus <= 1 else None,
                             spec_rows_bytes = _rows_bytes,
                             kv_unified = planned_kv_unified,
-                        )
+                        ) + max(1, n_gpus) * _score_bytes(ctx, _ub)
 
                     def _cc_split_extra(
                         ctx: int,
@@ -60409,6 +60566,7 @@ class LlamaCppBackend:
                                 ),
                                 _pooled_auto_cap or max_available_ctx,
                                 _as_auto_cap or max_available_ctx,
+                                _score_table_cap or max_available_ctx,
                             )
                         elif _apple_ctx_unmeasured:
                             # Never publish a ceiling below the launched context.
@@ -65842,6 +66000,7 @@ class LlamaCppBackend:
                         _saved_state = (
                             _cache_fit["kv_cache_bytes"]
                             + _cache_fit["mtp_bytes"]
+                            - _mtp_score_bytes(effective_ctx)
                             + _ckpt_host_bytes
                         )
                         # llama-server saves a title before restoring the displaced conversation.
@@ -67452,6 +67611,19 @@ class LlamaCppBackend:
                             ubatch = int(n_ubatch or _DEFAULT_LLAMA_N_UBATCH) if use_fit else 0,
                             spilled = bool(use_fit),
                         )
+                    if _score_table_plan is not None:
+                        _score_table_plan.settle(_this_plan)
+                        _score_table_plan.started = True  # Failures after this are not retried.
+                    elif (
+                        self._architecture in _SCORE_TABLE_ARCHS
+                        and not _placement_unpriced
+                        and _this_plan.ctx > 0
+                        and gpu_memory_mode != "manual"
+                        and not intent.cpu_fallback
+                        and _moe_switch(_SCORE_TABLE_ENV) != "off"
+                        and _shared_host_room() is not None
+                    ):
+                        raise _ScoreTablePlan(_this_plan, bool(explicit_ctx))
                     if (
                         _moe_resident_share_now is not None
                         and use_fit
