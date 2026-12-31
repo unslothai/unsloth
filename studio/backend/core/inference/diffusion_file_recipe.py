@@ -9,6 +9,7 @@ from pathlib import PurePosixPath
 from typing import Any, NamedTuple, Optional
 
 from .diffusion_families import canonical_base
+from .fast_model_names import FULL_LENGTH_STEPS, fast_name_steps
 from .family_name_match import _CONTAINER_SEGMENT, _LOCAL_PATH, model_identity
 
 
@@ -165,6 +166,57 @@ def apply_file_recipe(
             "diffusion.file_recipe: the file is %s, its companions come from %s", own.repos[0], base
         )
     return True
+
+
+def _full_noise_scheduler(pipe: Any, **overrides: Any) -> Any:
+    scheduler = getattr(pipe, "scheduler", None)
+    config = getattr(scheduler, "config", None) or {}
+    # LCM and TCD schedulers have a grid of their own.
+    if config.get("timestep_spacing") != "leading" or "original_inference_steps" in config:
+        return None
+    return type(scheduler).from_config(config, timestep_spacing = "trailing", **overrides)
+
+
+def apply_few_step_grid(
+    pipe: Any,
+    fam: Any,
+    steps: Optional[int],
+    filename: Optional[str] = None,
+    logger: Any = None,
+) -> bool:
+    """Distilled SDXL builds start from full noise; SDXL Base's leading grid starts below it."""
+    if getattr(fam, "name", None) != "sdxl" or steps is None:
+        return False
+    leaf = PurePosixPath(str(filename or "").replace("\\", "/")).stem.lower()
+    # sdxl_lightning_1step_x0 predicts the picture instead of the noise.
+    clean = steps == 1 and re.search(r"(?<![a-z0-9])x0(?![a-z0-9])", leaf)
+    scheduler = _full_noise_scheduler(pipe, **({"prediction_type": "sample"} if clean else {}))
+    if scheduler is None:
+        return False
+    pipe.scheduler = scheduler
+    if logger is not None:
+        logger.info("diffusion.file_recipe: a %d-step build, noise steps start at 999", steps)
+    return True
+
+
+_FEW_STEP_LORA_GUIDANCE = 2.0
+
+
+def few_step_lora_scheduler(
+    pipe: Any, fam: Any, steps: int, guidance: Optional[float], loras: Any
+) -> Any:
+    if (
+        getattr(fam, "name", None) != "sdxl"
+        or steps >= FULL_LENGTH_STEPS
+        or (guidance or 0.0) > _FEW_STEP_LORA_GUIDANCE
+    ):
+        return None
+    for _name, path, weight in loras or ():
+        path = str(path).replace("\\", "/")
+        name = path if "models--" in path else PurePosixPath(path).name
+        if weight and fast_name_steps("image", (name,), lambda _segment: False) is not None:
+            return _full_noise_scheduler(pipe)
+    return None
 
 
 class LoadedModel(NamedTuple):

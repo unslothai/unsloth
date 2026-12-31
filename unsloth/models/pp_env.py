@@ -15,7 +15,7 @@ import types
 import torch
 import torch.nn as nn
 
-from ._block_compile import pipeline_row_length, pipeline_step_begins
+from ._block_compile import pipeline_row_length, pipeline_step_begins, steps_left
 from .pp_pieces import forget_pieces, launch_tokens, plan_pieces, planned_pieces, planned_tokens
 
 __all__ = [
@@ -1719,7 +1719,7 @@ def _pack_pays(stage, best, floor, lengths, per_mb, plan, one_step, m0, seq):
         and bool(started or lengths[-1] < (seq or lengths[0]))
     )
     packed = best[0]
-    if one_form:  # rounding up to a bucket does not count
+    if one_form and lengths[0] < _ONE_FORM_TOKENS:  # rounding up to a bucket does not count
         packed -= (max(best[1], floor) + p - 1) * (_PACK_BUCKET - 1)
     if packed > cost or (packed == cost and not one_form):
         return False
@@ -2011,17 +2011,22 @@ def _stack_group(
     return _pad_rows(input_ids, labels, extra, pad) if pad > 0 else (input_ids, labels, extra)
 
 
-def _to_graph_length(stage, input_ids, labels, extra, m):
-    """Pads the rows of a single micro-batch to a length that comes back, so that its CUDA graphs are replayed."""
+def _to_graph_length(trainer, stage, input_ids, labels, extra, m):
     length = input_ids.shape[1]
     target = pipeline_row_length(length) if m == 1 else length
     if target <= length:
         return input_ids, labels, extra
     limit = getattr(stage.model, "max_seq_length", None)
-    if (isinstance(limit, int) and 0 < limit < target) or any(
-        v.dim() != 2 or v.shape[1] != length for v in extra.values()
+    if (
+        (isinstance(limit, int) and 0 < limit < target)
+        or any(v.dim() != 2 or v.shape[1] != length for v in extra.values())
+        or _batch_length_matters(trainer, stage)
     ):
         return input_ids, labels, extra
+    if getattr(getattr(stage, "ctx", None), "moe", None) is not None and not (
+        {"attention_mask", _REAL_TOKENS} & set(extra)
+    ):
+        extra = {**extra, _REAL_TOKENS: torch.ones_like(input_ids)}  # no pad in the router loss
     extra = {k: _fit(v, target, _FILL.get(k, 0)) for k, v in extra.items()}
     return _fit(input_ids, target, 0), _fit(labels, target, -100), extra
 
@@ -2093,7 +2098,7 @@ def _pp_window_step(
             if aux:
                 _refuse_split_router_aux(stage, m)
             input_ids, labels, extra = _stack_group(rows, start, end, m, per_mb, aux)
-            input_ids, labels, extra = _to_graph_length(stage, input_ids, labels, extra, m)
+            input_ids, labels, extra = _to_graph_length(self, stage, input_ids, labels, extra, m)
             loss = run(input_ids, labels, extra, m, scaler, scale)
             total = loss if total is None else total + loss
     return total
@@ -2189,6 +2194,37 @@ def _add_fold_reset(trainer):
         trainer.add_callback(_UnslothPPFoldReset())
 
 
+def _compile_long_runs(trainer, stage, state):
+    """Compiles the layers paused by settle_pipeline_moe_defaults when the steps ahead pay for it, on all ranks or none."""
+    least = trainer.__dict__["_unsloth_compile_from_steps"]
+    ahead = steps_left(state)
+    pays = torch.tensor(int(ahead is None or ahead >= least), device = _comm_device(stage))
+    _dist().all_reduce(pays, op = _dist().ReduceOp.MIN)
+    if pays:
+        from ._block_compile import pause_block_compile
+
+        pause_block_compile(stage.model, False)
+        trainer.__dict__["_unsloth_compile_from_steps"] = (
+            0  # compiled now: a later train() keeps it
+        )
+        return
+    _print_rank0(
+        f"Unsloth: pipeline parallel trains these mixture-of-experts layers without torch.compile: compiling pays "
+        f"back after about {least} steps and this run has {ahead} ahead. UNSLOTH_BLOCK_COMPILE=1 compiles them anyway."
+    )
+
+
+def _add_compile_long_runs(trainer, stage):
+    from transformers import TrainerCallback
+    class _UnslothPPCompileLongRuns(TrainerCallback):
+        def on_train_begin(self, args, state, control, **kwargs):
+            if trainer.__dict__.get("_unsloth_compile_from_steps"):
+                _compile_long_runs(trainer, stage, state)
+
+    if trainer.__dict__.get("_unsloth_compile_from_steps"):
+        trainer.add_callback(_UnslothPPCompileLongRuns())
+
+
 def _add_tied_exchange(trainer, stage):
     from transformers import TrainerCallback
     class _UnslothPPTiedExchange(TrainerCallback):
@@ -2214,7 +2250,7 @@ def _pp_training_step(
     from .int8_lora_stage import settle
 
     settle(self, stage, inputs)
-    pipeline_step_begins(stage)
+    pipeline_step_begins(stage, self)
     _note_trained(stage)
     driver = stage.__dict__.get("_unsloth_pp_driver")
     if driver is not None and driver.keeper is not None:
@@ -2338,7 +2374,7 @@ def _pp_batch_step(self, model, stage, input_ids, labels, extra, n, documents, s
     ):
         _refuse_split_router_aux(stage, m)
         input_ids, labels, extra = _pad_rows(input_ids, labels, extra, pad)
-        input_ids, labels, extra = _to_graph_length(stage, input_ids, labels, extra, m)
+        input_ids, labels, extra = _to_graph_length(self, stage, input_ids, labels, extra, m)
         return run(input_ids, labels, extra, m, scaler, scale)
 
 
@@ -2643,6 +2679,7 @@ def pp_trainer_setup(trainer):
         trainer.__dict__[name] = types.MethodType(method, trainer)
     trainer.__dict__["_has_mixed_mesh_grads"] = lambda model: False
     _add_fold_reset(trainer)
+    _add_compile_long_runs(trainer, stage)
     from .fsdp2_native import _scaler_for_native
     from .tp_native import _SCALE_DIVISOR
 
@@ -2688,10 +2725,11 @@ def pp_trainer_setup(trainer):
         trainer.model_accepts_loss_kwargs = True
     if needs is not None:
         from .pp_driver import install
+
         install(trainer, stage)
+        trainer.__dict__["_unsloth_stages_share_batch"] = True
         how = f"{needs}: the last stage runs the trainer's step over all stages"
     else:
-        trainer.__dict__["_unsloth_stages_make_rows"] = True
         how = "every step runs through the pipeline schedule"
     _print_rank0(f"Unsloth: Trainer under {_env_vars(stage)}: {stage}; {how}.")
     note = _one_card_note(stage, trainer.args)

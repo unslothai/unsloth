@@ -331,6 +331,20 @@ def test_a_radeon_that_streams_a_video_model_fetches_our_int8_file(
     assert _offers(_target("rocm"))["lightricks/ltx-2.5-diffusers"] == (order, False)
 
 
+def test_an_arc_card_is_offered_only_the_h3_image_file_that_it_runs(monkeypatch):
+    from core.inference.diffusion_device import diffusion_device_target_from_torch_device
+
+    monkeypatch.delenv("UNSLOTH_H3_IMAGE_ALLOW_ANY_DEVICE", raising = False)
+    target = diffusion_device_target_from_torch_device("xpu", torch.bfloat16)
+    assert diffusion_minimax_h3_image.h3_image_device_refusal(target.device)
+    offers = _offers(target)
+    assert offers["minimaxai/minimax-h3-image"] == ([GGUF], False)
+    assert offers["qwen/qwen-image-2.1"] == ([FULL, GGUF], False)
+    assert FULL in offers["minimaxai/minimax-h3"][0]
+    monkeypatch.setenv("UNSLOTH_H3_IMAGE_ALLOW_ANY_DEVICE", "1")
+    assert FULL in _offers(target)["minimaxai/minimax-h3-image"][0]
+
+
 def test_without_a_card_only_what_the_load_accepts_is_offered(monkeypatch):
     monkeypatch.delenv("UNSLOTH_DIFFUSION_CPU_GGUF_DIFFUSERS_FALLBACK", raising = False)
     offers = _offers(_target("cpu", torch.float32))

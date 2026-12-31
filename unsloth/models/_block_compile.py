@@ -227,6 +227,8 @@ def _note_recompile_limit(
 
 
 _RUNNING_BLOCK = [None]
+_RUNNING_SIZE = [None]  # its (batch, sequence length)
+_RUNNING_LAYER = [None]
 
 # Block: codes at the recompile limit. A checkpoint recompute must run each piece the way its forward ran.
 _FULL_BLOCKS = {}
@@ -325,6 +327,93 @@ def _forward_ran_compiled(piece):
     return False
 
 
+def _marks_of(obj, found):
+    if isinstance(obj, torch.Tensor):
+        marks = getattr(obj, "_dynamo_weak_dynamic_indices", None)
+        flag = getattr(obj, "_has_dynamo_dim_marking", None)
+        found.append((obj, None if marks is None else set(marks), flag))
+        if hasattr(obj, "__tensor_flatten__"):
+            for name in obj.__tensor_flatten__()[0]:
+                _marks_of(getattr(obj, name), found)
+    elif isinstance(obj, (tuple, list)):
+        for o in obj:
+            _marks_of(o, found)
+    elif isinstance(obj, (dict, UserDict)):
+        for o in obj.values():
+            _marks_of(o, found)
+
+
+def _is_block_frame(frame):
+    """The block's own frame, already marked. Sub-modules can share its code via a decorator, so match the class name."""
+    names = _BLOCK_CODES.get(frame.f_code)
+    if not names:
+        return False
+    values = frame.f_locals
+    args = values.get("args")
+    module = values.get("self", args[0] if isinstance(args, tuple) and args else None)
+    return type(module).__name__ in names
+
+
+def _tensors_in(values, own):
+    """The tensors a piece works on, without the weights and tables of its layer."""
+    for value in values:
+        if isinstance(value, torch.Tensor):
+            if id(value) not in own and not isinstance(value, torch.nn.Parameter):
+                yield value
+        elif isinstance(value, (tuple, list)):
+            yield from _tensors_in(value, own)
+        elif isinstance(value, dict):
+            yield from _tensors_in(value.values(), own)
+        elif isinstance(value, UserDict):
+            yield value
+
+
+@contextlib.contextmanager
+def _piece_marked_dynamic(frame):
+    """Marks batch and length in the inputs of a piece behind a graph break, which lack the block's own marks.
+
+    They come off after the compile: newer torch guards on them, and one left on a weight changes the recompute's graph."""
+    found = []
+    if _RUNNING_SIZE[0] is not None and not _is_block_frame(frame):
+        try:
+            batch, seq_len = _RUNNING_SIZE[0]
+            layer = _RUNNING_LAYER[0]
+            own = {id(t): t.shape for t in (*layer.parameters(), *layer.buffers())}
+            sizes = set().union(*own.values())  # weights that the piece unpacked have them too
+            named = dict(frame.f_locals)
+            inputs = list(_tensors_in(named.values(), own))
+            _marks_of(inputs, found)
+
+            def plain(size, is_input):
+                if size not in sizes:
+                    return inputs
+                return [t for t in inputs if not isinstance(t, torch.Tensor) or is_input(t)]
+
+            first = lambda t: t.dim() > 1 and t.shape[0] in (1, batch)
+            _mark_seq_dynamic(seq_len, plain(seq_len, first), batch)
+            if _DYNAMIC_BATCH and batch > 1:
+                _mark_batch_dynamic(batch, plain(batch, lambda t: seq_len in t.shape[1:]))
+            # Experts and MLPs work on [batch * length, width].
+            rows = batch * seq_len
+            _mark_batch_dynamic(rows, plain(rows, lambda t: t.grad_fn is not None))
+            for kwargs in (named, *(v for v in named.values() if type(v) is dict)):
+                _mark_packed_dynamic(kwargs, seq_len)
+        except Exception:
+            pass
+    try:
+        yield
+    finally:
+        for tensor, marks, flag in found:
+            for name, value in (
+                ("_dynamo_weak_dynamic_indices", marks),
+                ("_has_dynamo_dim_marking", flag),
+            ):
+                if value is not None:
+                    setattr(tensor, name, value)
+                elif hasattr(tensor, name):
+                    delattr(tensor, name)
+
+
 def _refuse_at_limit():
     """At the limit, run one frame and all it calls stock, once; Dynamo's own refusal is final for the code."""
     try:
@@ -354,7 +443,8 @@ def _refuse_at_limit():
 
             def at_limit(frame, *args, **kwargs):
                 if not refused(frame):
-                    result = callback(frame, *args, **kwargs)
+                    with _piece_marked_dynamic(frame):
+                        result = callback(frame, *args, **kwargs)
                     # Compiled, or a frame Dynamo runs stock for a reason of its own, or the first one at the limit.
                     if result.guarded_code is not None or not refused(frame):
                         return result
@@ -1434,8 +1524,9 @@ def install_bucket_collator(trainer):
             or getattr(collator, "_unsloth_bucket_collator", False)
             or (getattr(collator, "padding_free", False) and not _PACKED_GRAPHS)
             or int(getattr(args, "dataloader_num_workers", 0) or 0) > 0
-            # These stages take a batch apart: they pad the rows that they make (pipeline_row_length).
-            or getattr(trainer, "_unsloth_stages_make_rows", False)
+            # Stages that take a batch apart pad the rows that they make (pipeline_row_length).
+            or getattr(trainer, "_unsloth_pipeline_parallel", None) is not None
+            and not getattr(trainer, "_unsloth_stages_share_batch", False)
         ):
             return False
         trainer.data_collator = _BucketCollator(collator, trainer)
@@ -2956,16 +3047,20 @@ def _watch_graph_captures():
         pass
 
 
+def steps_left(state):
+    return int(state.max_steps) - int(state.global_step) if state.max_steps > 0 else None
+
+
 def _forwards_left():
     """Forward passes the running Trainer still has (None: no Trainer, or its length is unknown)."""
     trainer = _TRAINER[0]() if _TRAINER[0] is not None else None
     try:
-        steps = int(trainer.state.max_steps) - int(trainer.state.global_step)
+        steps = steps_left(trainer.state) or 0
         merged = sys.modules.get("unsloth.models._merged_accumulation")
         per_step = merged._calls_per_step(trainer) if merged is not None else None
         per_step = per_step or int(trainer.args.gradient_accumulation_steps)
         if _pipeline_session() and _sft_rows():
-            per_step = 1  # the stages run accumulated batches as one
+            per_step = 1
         return steps * max(1, per_step) if steps > 0 else None
     except Exception:
         return None
@@ -3760,24 +3855,33 @@ def _auto_fsdp2_step(root, compiling):
     session["active"] += 1
 
 
-# Two RTX 3060, launch / GPU time: 1.9 gained nothing (a stage keeps decoded 4-bit weights, graphs decode them again),
-# 3 and more took 28 to 40% off a step.
+# Launch/GPU on 2 RTX 3060s: 1.9 gained nothing (stages keep weights decoded; graphs decode again); 3+ cut a step 28-40%.
 _PIPELINE_RATIO = 2.5
 _PIPELINE_RATIO_PAIRS = 2.0  # DPO / KTO: 2.1 took 20% off, 1.4 nothing
 
 
 def _pipeline_session():
     session = _CUDAGRAPH_STATE["auto"]["ddp"]
-    return session if session and session.get("kind") == "PP" else None
+    if not session or session.get("kind") != "PP":
+        return None
+    trainer = _TRAINER[0]() if _TRAINER[0] is not None else None
+    if trainer is None:
+        return session
+    ours = getattr(trainer, "_unsloth_pipeline_parallel", None) is session["owner"]()
+    return session if ours and not _pipeline_uncompiled(trainer) else None
+
+
+def _pipeline_uncompiled(trainer):
+    # Set by pp_env._compile_long_runs on every stage or none: too few steps left to compile, so none to record.
+    return bool(getattr(trainer, "_unsloth_compile_from_steps", 0))
 
 
 def _pipeline_pads(session):
-    """Changes at a vote only: every stage lays out the batch itself, and all must make the same rows."""
-    return session["why"] is None and not session["done"]
+    # Must change at a vote only: every stage lays out the batch itself, and all need the same row length.
+    return session["why"] is None and not session["done"] and session["count"] > 1
 
 
 def pipeline_row_length(length):
-    """What a stage pads a row of a single micro-batch to, the same on every stage."""
     session = _pipeline_session()
     if _CUDAGRAPH_MODE != "auto" or session is None or not _pipeline_pads(session):
         return length
@@ -3796,8 +3900,20 @@ def _pipeline_local_reason(layers, device):
     return _auto_platform_reason()
 
 
+def _pipeline_low_memory(device):
+    """The first step runs unpadded and shows its peak: a stage near its limit then refuses for all (_auto_decide's rule)."""
+    try:
+        free, total = torch.cuda.mem_get_info(device)
+    except Exception:
+        return "free memory unknown"
+    try:
+        free += max(0, torch.cuda.memory_reserved(device) - torch.cuda.max_memory_allocated(device))
+    except Exception:
+        pass
+    return f"{free / 2**30:.1f} GiB free" if free < _graph_memory_need(total) else None
+
+
 def _pipeline_enroll(stage):
-    """One session over all stages. Collective: every stage calls it at its first training step."""
     import torch.distributed as dist
 
     auto = _CUDAGRAPH_STATE["auto"]
@@ -3808,7 +3924,6 @@ def _pipeline_enroll(stage):
         modules = list(stage.model.modules())
         layers = [m for m in modules if getattr(getattr(m, "forward", None), _MARK, False)]
         why = _pipeline_local_reason(layers, device)
-        # The other stages' layers count neither for the kept layers nor for what the graphs cost.
         _set_block_peers(layers)
         auto["blocks"] = len(layers)
     except Exception:
@@ -3822,6 +3937,7 @@ def _pipeline_enroll(stage):
         "owned": weakref.WeakKeyDictionary(),
         "why": why,
         "device": device if "nccl" in backend else torch.device("cpu"),
+        "cuda": device,
         "group": group,
         "rank": dist.get_rank(group),
         "vote": None,
@@ -3831,6 +3947,7 @@ def _pipeline_enroll(stage):
         "done": False,
         "switching": False,
         "active": 0,
+        "ran": False,
     }
     _AUTO_DDP_SESSIONS[stage] = session
     auto["ddp"] = session
@@ -3840,35 +3957,49 @@ def _pipeline_enroll(stage):
 
 
 @_DISABLE_DYNAMO
-def pipeline_step_begins(stage):
-    """Before a stage lays out its batch: the stages agree whether their blocks replay graphs (one card's rules)."""
+def pipeline_step_begins(stage, trainer = None):
+    """Collective: every stage calls it each step, before its rows are padded."""
     world = _auto_world()
     if (
         _CUDAGRAPH_MODE != "auto"
         or not _AUTO_DDP
+        or _pipeline_uncompiled(trainer)
         or world < 2
-        or world != stage.num_stages  # replicas, tensor, context or expert parallel beside it
+        or world != stage.num_stages
         or getattr(getattr(stage, "spec", None), "multi", False)
     ):
         return
+    if trainer is not None:
+        _TRAINER[0] = weakref.ref(trainer)
     session = _AUTO_DDP_SESSIONS.get(stage)
     auto = _CUDAGRAPH_STATE["auto"]
     if session is None:
         session = _pipeline_enroll(stage)
-    if session["done"]:
-        return
-    session["switching"] = False
+    if session["done"] or (session["count"] and not session["ran"]):
+        return  # a batch that only waited for its accumulation window is no step
+    session["ran"] = session["switching"] = False
     session["count"] += 1
     if session["count"] >= session["next"]:
         live = auto is session["auto"] and auto["ddp"] is session
+        if live and session["count"] > 1 and auto["phase"] == "probe" and not auto["decision"]:
+            why = _pipeline_low_memory(session["cuda"])
+            if why is not None:
+                _auto_ddp_veto(auto, why)
         _auto_ddp_agree(session["auto"], session, stage, live)
 
 
 @contextlib.contextmanager
 def pipeline_schedule_step(stage, micro_batches):
     """With several micro-batches under way a block runs again before its backward: graphs would overwrite."""
-    session = _AUTO_DDP_SESSIONS.get(stage) if micro_batches == 1 else None
-    if session is None or session.get("kind") != "PP":
+    session = _AUTO_DDP_SESSIONS.get(stage)
+    if session is not None:
+        session["ran"] = True
+    if (
+        session is None
+        or session is not _pipeline_session()
+        or session["count"] < 2
+        or micro_batches != 1
+    ):
         yield
         return
     session["active"] += 1
@@ -4151,7 +4282,7 @@ def _auto_observe(layer, hidden_states, args, kwargs):
 def _auto_decide(auto, device):
     host, gpu = sum(auto["host"]), sum(auto["gpu"])
     if _pipeline_session():
-        # One timed call that compiles would hide the launches: DPO compiles in several of its first passes.
+        # A timed call that compiles would hide the launches (DPO compiles in several first passes).
         host, gpu = (len(auto[k]) * statistics.median(auto[k]) for k in ("host", "gpu"))
     ratio = host / max(gpu, 1e-9)
     detail = f"block launch {host * 1e3 / len(auto['host']):.2f} ms vs GPU {gpu * 1e3 / len(auto['gpu']):.2f} ms"
@@ -7515,8 +7646,10 @@ def _wrap(
         inline_flag[0] = True
         _IN_BLOCK[0] = mode
         _IN_COMPILED_REGION[0] = True
-        running = _RUNNING_BLOCK[0]
-        _RUNNING_BLOCK[0] = cls.__name__
+        running = _RUNNING_BLOCK[0], _RUNNING_SIZE[0], _RUNNING_LAYER[0]
+        _RUNNING_BLOCK[0], _RUNNING_LAYER[0] = cls.__name__, self
+        sized = hidden_states.dim() == 3 and hidden_states.shape[1] > 1
+        _RUNNING_SIZE[0] = tuple(hidden_states.shape[:2]) if sized else None
         packed_module = sys.modules.get(_PACKED_MODULE)
         packed = getattr(packed_module, "IN_COMPILED_BLOCK", _NO_PACKED)
         packed_previous = packed[0]
@@ -7667,7 +7800,7 @@ def _wrap(
             inline_flag[0] = previous
             _IN_BLOCK[0] = _OFF
             _IN_COMPILED_REGION[0] = False
-            _RUNNING_BLOCK[0] = running
+            _RUNNING_BLOCK[0], _RUNNING_SIZE[0], _RUNNING_LAYER[0] = running
             packed[0] = packed_previous
 
     def _graphs_run(self, hidden_states, args, kwargs):
@@ -8592,6 +8725,23 @@ def disable_block_compile(model):
             module.__dict__["_unsloth_block_mode"] = _OFF
             module.__dict__["_unsloth_block_disabled"] = True
     return count
+
+
+def pause_block_compile(model, on):
+    """Runs the wrapped blocks of `model` eager while `on`; off gives each its earlier mode back."""
+    for module in model.modules():
+        if not getattr(type(module).forward, _MARK, False):
+            continue
+        state = module.__dict__
+        if on and "_unsloth_block_paused" not in state:
+            state["_unsloth_block_paused"] = state.get("_unsloth_block_mode")
+            state["_unsloth_block_mode"] = _OFF
+        elif not on and "_unsloth_block_paused" in state:
+            mode = state.pop("_unsloth_block_paused")
+            if mode is None:
+                del state["_unsloth_block_mode"]
+            else:
+                state["_unsloth_block_mode"] = mode
 
 
 def pin_compile_on_one_rank():
