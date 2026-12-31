@@ -130,7 +130,6 @@ def test_4bit_loaded_in_float32_under_a_bf16_autocast(tensors, monkeypatch):
 
 
 def _traced_4bit(monkeypatch, dtype):
-    """A 4-bit layer whose weight decodes to `dtype`, and its add(delta) compiled."""
     packed = torch.arange(N * K // 2).remainder(251).to(torch.uint8).view(-1, 1)
     packed.quant_state = types.SimpleNamespace(dtype = dtype)
     layer = types.SimpleNamespace(weight = packed, compute_type_is_set = True)
@@ -171,7 +170,6 @@ def test_a_compiled_4bit_layer_saves_no_decoded_weight(tensors, monkeypatch, dty
 def test_a_compiled_4bit_layer_loaded_in_float32_multiplies_in_float32(
     tensors, monkeypatch, x_dtype
 ):
-    """Autocast rounds neither the weight nor x, only the sum; the output keeps x's dtype."""
     delta = tensors[2]
     x, dy = (t.float() * 1.0001 for t in (tensors[1], tensors[4]))
     x, dy = x.to(x_dtype), dy.to(x_dtype)
@@ -183,10 +181,9 @@ def test_a_compiled_4bit_layer_loaded_in_float32_multiplies_in_float32(
     dx = torch.autograd.grad(y, x, dy)[0]
     assert y.dtype is x_dtype and dx.dtype is x_dtype
     assert torch.equal(y.detach(), want.to(BF16).to(x_dtype))
-    exact = dy.float() @ w  # torch runs the compiled backward under autocast: bf16
+    exact = dy.float() @ w
     assert (dx.float() - exact).norm() < 0.01 * exact.norm()
     if x_dtype is BF16:
-        # A layer that is not compiled keeps the faster bf16 product.
         with torch.no_grad():
             eager = BNB._nf4_lora_add(layer, x)(delta.clone())
         assert torch.equal(eager, torch.addmm(delta, x.detach(), w.to(BF16).t()))
