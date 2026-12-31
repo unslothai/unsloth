@@ -439,7 +439,7 @@ def test_engine_mtp_load_peak_stays_near_the_plain_load(monkeypatch, wide_pack):
         monkeypatch.setattr(MI, "mlx_memory_budget", lambda **_: 64 * 2**30)
 
     def load(mode):
-        mlx_memory._clear_sizing_cache()  # a remembered size would skip the probes this test is about
+        mlx_memory._clear_sizing_cache()  # else a cached size skips the probes under test
         backend = MI.MLXInferenceBackend()
         _, peak = _peak_of(
             lambda: backend.load_model(
@@ -455,8 +455,7 @@ def test_engine_mtp_load_peak_stays_near_the_plain_load(monkeypatch, wide_pack):
         return peak, kind
 
     load("off")
-    # A single load can peak higher on a busy macOS machine (seen once: 1.33x), so the smallest of three
-    # counts. A real copy of the weights shows in all three.
+    # Min of three: a busy macOS load once spiked 1.33x; a real weight copy shows in all three.
     offs = [load("off") for _ in range(3)]
     ons = [load("auto") for _ in range(3)]
     assert {kind for _, kind in offs} == {None} and {kind for _, kind in ons} == {"mtp"}
