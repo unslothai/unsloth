@@ -328,7 +328,7 @@ test("an oMLX folder with a plain name is an MLX row in the On Device picker", a
 test("a cache snapshot with GGUF and safetensors files is offered as GGUF, whichever row comes first", () => {
   const id = String.raw`E:\hub\models--org--mixed\snapshots\1`;
   const both = ["safetensors", "gguf"].map((model_format) => snapshot(id, { model_format }));
-  for (const rows of [both, both.toReversed()]) {
+  for (const rows of [both, [both[1], both[0]]]) {
     assert.deepEqual(
       chatLocalModelOptions(rows).map((option) => [option.id, option.isGguf]),
       [[id, true]],

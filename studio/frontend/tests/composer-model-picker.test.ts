@@ -2622,7 +2622,7 @@ test("a custom-folder snapshot is hidden only by the same download in the Models
     lora: Record<string, unknown>,
     held: Record<string, unknown> = {},
   ) => {
-    const cached = { repo_id: "org/repo", cache_path: repo, partial: false, ...held };
+    const cached = [{ repo_id: "org/repo", cache_path: repo, partial: false, ...held }];
     const option = {
       id: elsewhere,
       localSource: "hf_cache",
@@ -2632,8 +2632,8 @@ test("a custom-folder snapshot is hidden only by the same download in the Models
     };
     return isShadowedByActiveCacheRow(
       option,
-      cached.model_format ? [] : [cached],
-      cached.model_format ? [cached] : [],
+      held.model_format ? [] : cached,
+      held.model_format ? cached : [],
     );
   };
   const weights = { model_format: "safetensors" };
