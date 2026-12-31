@@ -8998,6 +8998,19 @@ def _windows_cuda_fit_extra_mib(
     return max(0.0, min(gap, free[0] - margin - _VRAM_FLOOR_RESERVE_MIB))
 
 
+def _windows_cuda_others_mib(device_free_mib: int) -> Optional[int]:
+    """Memory of other programs that a new CUDA process under WDDM counts as free."""
+    try:
+        from utils.hardware import nvidia
+        free = nvidia.get_cuda_free_mib()
+    except Exception as exc:
+        logger.debug("Windows CUDA free memory probe failed: %s", exc)
+        return None
+    if not isinstance(free, list) or len(free) != 1 or type(free[0]) is not int or free[0] <= 0:
+        return None
+    return max(0, free[0] - device_free_mib)
+
+
 # WDDM backs GPU allocations with system commit the process never touches (#16015).
 _WINDOWS_GPU_UNTOUCHED_COMMIT_MIN_MIB = 2048
 # Commit a discrete GPU load leaves free on Windows; Auto sizes to it and notices warn under it.
@@ -11201,6 +11214,10 @@ _INKLING2_CAUSAL_ENV = "LLAMA_INKLING_BANDED_CAUSAL"
 # "0": one-slot launches price that mask and take the compute buffer as lost for the expert cache.
 _INKLING_ONE_SLOT_FIT_ENV = "UNSLOTH_INKLING_ONE_SLOT_FIT"
 _INKLING_ONE_SLOT_REGROWTH_MIB = 160
+# Measured on Windows: device-wide free memory --fit-target leaves, the CUDA context included.
+_INKLING_ONE_SLOT_WINDOWS_ROOM_MIB = 1184
+# The card class it was measured on (12 GB).
+_INKLING_ONE_SLOT_WINDOWS_TOTAL_MIB = (int(11.5 * 1024), 13 * 1024)
 # Over llama.cpp's minimum cache, for Studio's estimate of the buffers beside it.
 _INKLING_CACHE_MIN_MARGIN = 1.1
 # Largest card class measured with that reserve (12 GB), in free MiB.
@@ -67218,6 +67235,7 @@ class LlamaCppBackend:
                     and _moe_switch(_WINDOWS_ROCM_CACHE_MTP_RESERVE_ENV) != "off"
                     and self._mtp_draft_gpu_backend(binary) == "rocm"
                 )
+                _inkling_one_slot_small = False
                 if _placed_by_fitter and self._architecture in _INKLING2_ARCHS:
                     _regrowth_mib = self._inkling2_fit_regrowth_mib(
                         # No -c: the fitter picks the context, from the --fit-ctx floor up.
@@ -67228,18 +67246,19 @@ class LlamaCppBackend:
                         n_parallel = n_parallel,
                         n_ctx_max = None if effective_ctx > 0 else self._context_length,
                     )
-                    if (
+                    _inkling_one_slot_small = (
                         self._inkling2_one_slot
                         and n_parallel == 1
                         and _moe_cache_candidate
                         and _moe_cache_ram_ok
                         and _fit_devices == 1
-                        and sys.platform.startswith("linux")
                         and 0
                         < max(self._detected_gpu_free_mib or (0,))
                         <= _INKLING_ONE_SLOT_FREE_MIB
-                    ):
-                        _regrowth_mib = min(_regrowth_mib, _INKLING_ONE_SLOT_REGROWTH_MIB)
+                        and _regrowth_mib > _INKLING_ONE_SLOT_REGROWTH_MIB
+                    )
+                    if _inkling_one_slot_small and sys.platform.startswith("linux"):
+                        _regrowth_mib = _INKLING_ONE_SLOT_REGROWTH_MIB
                 elif (
                     _placed_by_fitter
                     and not _spill_mtp_stands_down
@@ -67309,6 +67328,48 @@ class LlamaCppBackend:
                             "VRAM in use outside llama.cpp.",
                             _extra_mib,
                         )
+                    if (
+                        _inkling_one_slot_small
+                        and sys.platform == "win32"
+                        and _INKLING_ONE_SLOT_WINDOWS_TOTAL_MIB[0]
+                        <= _windows_fit_probe[0]
+                        <= _INKLING_ONE_SLOT_WINDOWS_TOTAL_MIB[1]
+                        and _cuda_fit_counts_others()
+                        # A trial plan as Auto has them taken out of extra_args.
+                        and not _user_sized_fit(intent.extra_args)
+                        and _normalized_load_mode(intent.load_mode) is None
+                        and not extra_args_select_load_mode(intent.extra_args)
+                        and not _extra_args_set_any_flag(intent.extra_args, ("--mlock", "-mlock"))
+                        # Short of commit, more video memory costs the cache or the saved chats.
+                        and not _within_commit
+                    ):
+                        _others_mib = _windows_cuda_others_mib(_windows_fit_probe[1])
+                        if _others_mib is not None:
+                            # The buffer growth and the CUDA context both fit in the measured room.
+                            _slim_mib = (
+                                _INKLING_ONE_SLOT_WINDOWS_ROOM_MIB
+                                - _LLAMA_FIT_TARGET_DEFAULT_MIB
+                                + max(0.0, _windows_fit_probe[2])
+                                + _others_mib
+                            )
+                            if _slim_mib < _fit_target_delta_mib + _cuda_own_context_mib:
+                                logger.info(
+                                    "Inkling 2 with one chat: the expert cache gets %.0f MiB more "
+                                    "video memory.",
+                                    _fit_target_delta_mib + _cuda_own_context_mib - _slim_mib,
+                                )
+                                # A retry that takes the raise back must not end below the plain margin.
+                                _cuda_fit_raise_mib = max(
+                                    0.0,
+                                    _cuda_fit_raise_mib
+                                    - max(0.0, _fit_target_delta_mib - _slim_mib),
+                                )
+                                _cuda_own_context_mib = 0
+                                _fit_target_delta_mib = min(_fit_target_delta_mib, _slim_mib)
+                                if _fit_target_delta_by_idx:
+                                    _fit_target_delta_by_idx[0] = min(
+                                        _fit_target_delta_by_idx[0], _slim_mib
+                                    )
                 _unified_fit_floor_mib = 0.0
                 if use_fit and gpus and not _caller_owns_budget and not _metal_fit_target_floor_mib:
                     _rocm_apu_ids: set = set()
