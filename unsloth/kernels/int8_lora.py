@@ -1291,13 +1291,20 @@ def _tma_ready(kind, probe, *tensors) -> bool:
     return state
 
 
+_PROBE_SIZE = 0.1  # the size of the base product in both checks
+
+
 def _probe_lora(lora, M, C, g):
-    # Same rank, dtype and stride pattern as the caller's LoRA, so the check compiles nothing extra.
+    # Same rank, dtype and stride pattern as the caller's LoRA, so the check compiles nothing extra. No larger than the
+    # base product: else a wrong base passes.
     if lora is None:
         return None, 0.0
     la, lb, alpha = lora
     R, device = la.shape[1], la.device
-    XA = torch.randn((M, R), device = device, generator = g).to(la.dtype)
+    XA = torch.randn((M, R), device = device, generator = g) * (
+        _PROBE_SIZE / (abs(alpha) * math.sqrt(R))
+    )
+    XA = XA.to(la.dtype)
     if lb.stride(1) == 1:
         Bt = torch.randn((R, C), device = device, generator = g).to(lb.dtype)
     else:
@@ -1323,7 +1330,7 @@ def _probe_mm_tma(delta, lora, out_dtype, device):
     lora, ref = _probe_lora(lora, M, N, g)
     ref = ref + (a.double() @ b.double().t()) * xs.double()[:, None] * ws.double()[None, :]
     if delta is not None:
-        delta = torch.randn((M, N), device = device, generator = g).to(delta.dtype)
+        delta = (torch.randn((M, N), device = device, generator = g) * _PROBE_SIZE).to(delta.dtype)
         ref = ref + delta.double()
     out = torch.empty((M, N), device = device, dtype = out_dtype)
     _launch_mm_tma(a, xs, b, ws, delta, lora, out)
@@ -1563,7 +1570,7 @@ def _probe_dgrad_tma(delta, lora, out_dtype, device):
     H = _hadamard_pm1(device, torch.bfloat16).double() / math.sqrt(GROUP)
     ref = ref + (rot @ H).reshape(M, K)
     if delta is not None:
-        delta = torch.randn((M, K), device = device, generator = g).to(delta.dtype)
+        delta = (torch.randn((M, K), device = device, generator = g) * _PROBE_SIZE).to(delta.dtype)
         ref = ref + delta.double()
     out = torch.empty((M, K), device = device, dtype = out_dtype)
     _launch_dgrad_fast(a, dys, bt, delta, lora, out, True)

@@ -291,6 +291,79 @@ def test_the_check_leaves_the_random_state_alone(every_card):
     assert torch.equal(before, torch.cuda.get_rng_state())
 
 
+def _launches_in_torch(monkeypatch, spoil):
+    """Both TMA launches by exact math on the CPU; spoil changes the product of the codes, not the LoRA term."""
+
+    def finish(base, delta, lora, out):
+        y = spoil(base)
+        if delta is not None:
+            y = y + delta.double()
+        if lora is not None:
+            y = y + lora[2] * (lora[0].double() @ lora[1].double())
+        out.copy_(y.float())
+
+    def forward(xq, xs, wq, ws, delta, lora, out):
+        base = (xq.double() @ wq.double().t()) * xs.double()[:, None] * ws.double()[None, :]
+        finish(base, delta, lora, out)
+
+    def gradient(dyq, dys, wqt, delta, lora, out, tma):
+        assert tma
+        finish(_dgrad_ref(dyq, dys, wqt), delta, lora, out)
+
+    monkeypatch.setattr(IL, "_launch_mm_tma", forward)
+    monkeypatch.setattr(IL, "_launch_dgrad_fast", gradient)
+
+
+def _without_a_tile(base):
+    base = base.clone()
+    base[:128, :128] = 0
+    return base
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("probe", ["_probe_mm_tma", "_probe_dgrad_tma"])
+def test_the_check_sees_a_wrong_product_beside_any_lora(monkeypatch, probe, dtype):
+    loras = [
+        (torch.ones((4, R), dtype = dtype), torch.ones((R, 4), dtype = dtype), alpha)
+        for R in (1, 16, 64, 256)
+        for alpha in (0.25, -1.0, 2.0, 16.0)
+    ]
+    others = [(None, None), (torch.ones(1, dtype = dtype), None)] + [(None, x) for x in loras]
+    for spoil, good in ((lambda b: b, True), (torch.zeros_like, False), (_without_a_tile, False)):
+        _launches_in_torch(monkeypatch, spoil)
+        for delta, lora in others:
+            assert getattr(IL, probe)(delta, lora, dtype, torch.device("cpu")) == good
+
+
+def test_a_chain_of_layers_stays_on_the_fast_kernels(monkeypatch):
+    monkeypatch.setattr(IL, "_FAST_KERNELS", True)
+    monkeypatch.setattr(IL, "_ROCM", False)
+    monkeypatch.setattr(IL, "_TRITON", (3, 8, 0))
+    monkeypatch.setattr(IL, "TensorDescriptor", object)
+    monkeypatch.setattr(IL, "_capability", lambda device: (12, 0))
+    monkeypatch.setattr(IL, "_arch", lambda device: IL._arch_for((12, 0)))
+    monkeypatch.setattr(IL, "_sm_count", lambda index: 36)
+    monkeypatch.setattr(IL, "_TMA_STATE", {})
+    monkeypatch.setattr(IL, "_FAST_DGRAD_OFF", set())
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    _launches_in_torch(monkeypatch, lambda base: base)
+    checks, close = [], IL._close
+    monkeypatch.setattr(IL, "_close", lambda out, ref: checks.append(1) or close(out, ref))
+    IL.reset_int8_lora_stats()
+    ranks = (16, 64, 8, 128, 32, 16)
+    for layer, R in enumerate(ranks):
+        g = torch.Generator().manual_seed(layer)
+        codes = lambda m, n: torch.randint(-127, 128, (m, n), generator = g, dtype = torch.int8)
+        x, w, scale = codes(300, 256), codes(256, 256), torch.full((300,), 1e-3)
+        A, B = torch.randn(300, R).bfloat16(), torch.randn(256, R).bfloat16().t()
+        IL._mm_lora(x, scale, w, scale[:256], A, B, 2.0, torch.bfloat16)
+        IL._dgrad_mm(x, scale, w, None, torch.bfloat16, lora = (A, B, 2.0))
+    counts = {key: IL.INT8_LORA_STATS[key] for key in ("fwd_tma", "dgrad_fast", "dgrad_tma")}
+    IL.reset_int8_lora_stats()
+    assert set(counts.values()) == {len(ranks)}, counts
+    assert len(checks) == 2  # one check per kernel, not per layer
+
+
 def test_shapes_that_tma_makes_slower_keep_the_pointer_kernel(monkeypatch):
     """Tile counts measured on an RTX 5060 Ti (36 SMs): TMA lost at 176 and 320 and nowhere else."""
     monkeypatch.setattr(IL, "_sm_count", lambda index: 36)
