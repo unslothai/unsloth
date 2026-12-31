@@ -2257,7 +2257,8 @@ async def _with_snapshot_engram(
         repo_id, state = unknown
         _snapshot_listed(state, _HF_UPDATE_NEG_TTL)
         listed = await get_gguf_variants_answer(repo_id, hf_token = hf_token)
-        if listed.response.dependencies_resolved:
+        # None without the Hub's file list; a complete download is "resolved" even then.
+        if listed.response.drafter_kinds is not None:
             _snapshot_listed(state, float("inf"))
         cleared = [
             v.model_copy(update = {"engram_precision": None, "engram_ready": []})

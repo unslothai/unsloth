@@ -759,7 +759,9 @@ class TestListing:
         monkeypatch.setattr(gv.account_access, "require_model_access", lambda *a, **k: None)
         assert tables()[1] == []
 
-    @pytest.mark.parametrize("hub", ["names no table", "names other tables", "unreachable"])
+    @pytest.mark.parametrize(
+        "hub", ["names no table", "names other tables", "unreachable", "unreachable, copy here"]
+    )
     def test_a_table_the_hub_does_not_name_is_asked_for_once(
         self, repo, monkeypatch, tmp_path, hub
     ):
@@ -767,12 +769,15 @@ class TestListing:
 
         from hub.services.models import gguf_variants as gv
 
+        unreachable = hub.startswith("unreachable")
+        if hub == "unreachable, copy here":
+            repo(*self.SHARDS)
         listed = gv.list_gguf_variants
         asked = []
 
         def ask(*args, **kwargs):
             asked.append(args)
-            if hub == "unreachable":
+            if unreachable:
                 raise OSError("Hugging Face unreachable")
             variants, vision, siblings = listed()
             kept = "Q5_1" if hub == "names other tables" else "-of-"
@@ -798,10 +803,10 @@ class TestListing:
         first = ask_after(0)
         assert first == 1
         assert ask_after(gv._HF_UPDATE_NEG_TTL - 1) == first
-        assert ask_after(3600) == (2 if hub == "unreachable" else 1)
+        assert ask_after(3600) == (2 if unreachable else 1)
         # Another table on disk is a new question.
         (snapshot / "engram/M-engram-Q5_1.gguf_file").write_bytes(b"\0" * 9)
-        assert ask_after(0) == (3 if hub == "unreachable" else 2)
+        assert ask_after(0) == (3 if unreachable else 2)
 
     @pytest.mark.parametrize("name", ["models--Org--a..b", "models--a--b--c", "models--"])
     def test_a_folder_that_names_no_repo_is_never_asked_for(self, name, tmp_path):
