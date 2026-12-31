@@ -28156,9 +28156,11 @@ class LlamaCppBackend:
     def _single_token_ids(self, template: str, openers: tuple[str, ...], cache: str) -> list[int]:
         if not openers:
             return []
+        # Every Gemma 4 model shares one bundled template string, so the template alone is not enough.
+        process = getattr(self, "_process", None)
         cached = getattr(self, cache, None)
-        if cached is not None and cached[0] is template:
-            return cached[1]
+        if cached is not None and cached[0] is process and cached[1] is template:
+            return cached[2]
         ids: list[int] = []
         try:
             with httpx.Client(
@@ -28179,7 +28181,7 @@ class LlamaCppBackend:
         except Exception as exc:  # noqa: BLE001 -- the ban is an aid; the reply runs without it
             logger.debug("Could not look up the call opener tokens: %s", exc)
             return []
-        setattr(self, cache, (template, ids))
+        setattr(self, cache, (process, template, ids))
         return ids
 
     @property

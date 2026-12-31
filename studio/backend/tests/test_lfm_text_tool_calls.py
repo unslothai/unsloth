@@ -7,6 +7,7 @@ import json
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -589,6 +590,27 @@ def test_only_single_token_openers_of_the_template_are_banned(monkeypatch):
     assert backend.tool_call_opener_ids() == [10]
     assert [body["content"] for _url, body in _FakeTokenizeClient.calls] == ["<tool_call>", START]
     assert backend._final_pass_call_opener_id() == 10
+
+
+def test_another_model_with_the_same_template_gets_its_own_opener_ids(monkeypatch):
+    from core.inference import llama_cpp
+
+    backend, _payloads = _backend_and_payloads(monkeypatch, [])
+
+    class _Client(_FakeTokenizeClient):
+        def post(
+            self,
+            url,
+            json = None,
+        ):
+            tokens = [backend._process.opener_id]
+            return httpx.Response(200, json = {"tokens": tokens}, request = httpx.Request("POST", url))
+
+    monkeypatch.setattr(llama_cpp.httpx, "Client", _Client)
+    backend._chat_template_override = "{{ '<|tool_call>' }}"
+    for opener_id in (10, 20):
+        backend._process = SimpleNamespace(opener_id = opener_id)
+        assert backend.tool_call_opener_ids() == [opener_id]
 
 
 def test_a_failed_opener_lookup_is_tried_again(monkeypatch):
