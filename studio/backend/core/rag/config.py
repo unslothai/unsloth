@@ -274,7 +274,7 @@ def embed_gguf_variant(repo: str | None = None) -> str:
 
 
 def embed_gguf_variant_is_strict(repo: str | None = None) -> bool:
-    """A variant set by env, or picked because F16 breaks the model, admits no other quant."""
+    """Set by env, or chosen because F16 breaks the model."""
     return "RAG_EMBED_GGUF_VARIANT" in os.environ or embed_gguf_variant(repo) != EMBED_GGUF_VARIANT
 
 

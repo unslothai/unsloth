@@ -3998,27 +3998,30 @@ def _cached_embedding_gguf_files(repo: str, files: list[str]) -> bool:
 
 
 def _cached_embedding_gguf_family(model: str, repo: str) -> Optional[list[str]]:
-    """A complete quant already on disk, as the snapshot-relative names the loader pins.
-
-    The pick saved for this model comes first, as the loader opens it first; then any
-    complete quant, so a Hub download of Q4_K_M is not offered again as F16 (#28654)."""
+    """The files the loader would open from disk, or None if it would download."""
     from pathlib import Path
     from core.rag.embed_llama_server import LlamaServerBackend
+    from core.rag import config as rag_config
     from utils.models.model_config import colocated_split_shards
 
+    strict = rag_config.embed_gguf_variant_is_strict(repo)
     try:
         from utils.embedding_model_settings import get_stored_gguf_files, get_stored_gguf_repo
         stored = get_stored_gguf_files(model) if get_stored_gguf_repo(model) == repo else None
-        if stored and _cached_embedding_gguf_files(repo, stored):
+        if stored and not strict and _cached_embedding_gguf_files(repo, stored):
             return list(stored)
     except Exception:  # noqa: BLE001 - an unreadable record falls back to the scan
         pass
     try:
-        from core.rag import config as rag_config
+        from utils.embedding_model_settings import get_stored_download_pending
 
+        # A new pick is pinned when saved; for the saved model the loader fetches the variant.
+        already_saved = model == rag_config.effective_embedding_model() and not (
+            get_stored_download_pending(model)
+        )
         snapshot = LlamaServerBackend._cached_snapshot_dir(repo)
         path = LlamaServerBackend._resolve_cached_gguf(
-            repo, require_variant = rag_config.embed_gguf_variant_is_strict(repo)
+            repo, require_variant = already_saved or strict
         )
         if snapshot is None or path is None:
             return None
@@ -4320,16 +4323,17 @@ def _resolve_embedding_model_plan(
         )
 
     candidates = _embedding_gguf_candidates(resolved)
-    # Preferred repo only, as the loader. Naming the files pins the loader to this quant,
-    # so one already on disk is not reported missing while the configured variant is.
+    # Preferred repo only, as the loader.
     preferred = candidates[0] if candidates else None
     on_disk = _cached_embedding_gguf_family(resolved, preferred) if preferred else None
     if on_disk and _authorized(preferred):
+        # Saving named files pins them, so a later RAG_EMBED_GGUF_VARIANT would not apply.
+        configured = rag_config.embed_gguf_variant(preferred).lower() in on_disk[0].lower()
         return EmbeddingModelResolveResponse(
             embedding_model = resolved,
             backend = backend,
             download_repo = preferred,
-            files = on_disk,
+            files = None if configured else on_disk,
             cached = True,
             size_bytes = _cached_embedding_gguf_family_size(preferred, on_disk),
         )
