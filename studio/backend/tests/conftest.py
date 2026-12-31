@@ -122,6 +122,8 @@ os.environ.setdefault("UNSLOTH_STUDIO_DISABLE_DEVICE_PROBE", "1")
 os.environ.setdefault("UNSLOTH_NVIDIA_LIBRARY_PROBE", "0")
 os.environ.setdefault("UNSLOTH_VULKAN_DEVICE_PROBE", "0")
 os.environ.setdefault("UNSLOTH_SETTLE_DELAY_S", "0")
+# Placement tests plan for made-up cards; a Windows test machine has its own page file.
+os.environ.setdefault("UNSLOTH_DIFFUSION_WINDOWS_COMMIT_BLOCKS", "0")
 
 
 @pytest.fixture(scope = "session")
@@ -237,6 +239,11 @@ def _unsloth_zoo_installed() -> bool:
     except PackageNotFoundError:
         return False
     return True
+
+
+def pytest_make_parametrize_id(val, argname):
+    """pytest puts the test id into PYTEST_CURRENT_TEST, where Windows allows 32,767 characters."""
+    return argname if isinstance(val, (str, bytes)) and len(val) > 1000 else None
 
 
 @pytest.hookimpl(wrapper = True)

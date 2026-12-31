@@ -6806,6 +6806,7 @@ export const ptBR = {
       descriptionPlaceholder: "{{char}} é um faroleiro aposentado que...",
       greetings: "Saudações",
       greetingsHint: "Como um novo chat começa.",
+      greetingsOpenWith: "Novos chats começam com “{greeting}”. As setas abaixo alternam para as outras.",
       mainGreeting: "Principal",
       alternateGreeting: "Alt. {number}",
       addGreeting: "Adicionar saudação",

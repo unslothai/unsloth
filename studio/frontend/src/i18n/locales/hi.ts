@@ -6785,6 +6785,7 @@ export const hi = {
       descriptionPlaceholder: "{{char}} एक रिटायर्ड लाइटहाउस कीपर है जो...",
       greetings: "अभिवादन",
       greetingsHint: "नई चैट कैसे शुरू होती है।",
+      greetingsOpenWith: "नई चैट “{greeting}” से शुरू होती हैं। उसके नीचे के तीरों से दूसरे अभिवादन चुनें।",
       mainGreeting: "मुख्य",
       alternateGreeting: "विकल्प {number}",
       addGreeting: "अभिवादन जोड़ें",
