@@ -1816,7 +1816,10 @@ def solve_answer(texts: Iterable[Any], answer: Any) -> bool:
         wanted, ends = name, [match and match[0].casefold() for match in last]
     else:
         return False
-    if texts and all(" " in text and _re.search(said, text) for text in texts):
+    # Options "0 then 1" and "1 then 0" say every label and differ only in their order.
+    shapes = {_re.sub(r"\b(?:\d+|[A-Z])\b", "", text) for text in texts}
+    reordered = len(shapes) == 1 < len(set(texts))
+    if texts and not reordered and all(" " in t and _re.search(said, t) for t in texts):
         return True
     # Options "P = 0.0" and "P = 1.0" end in different numbers, two solutions in the same one.
     same = sum(end == wanted and " " in text for end, text in zip(ends, texts))

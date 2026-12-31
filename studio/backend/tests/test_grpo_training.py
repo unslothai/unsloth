@@ -3853,6 +3853,8 @@ def test_grpo_never_shows_worked_solutions_of_other_answers(rows):
         ),
         ({"A": "A cat", "B": "Vitamin B"}, ["A", "B"], "A. A cat\nB. Vitamin B"),
         ({"A": "A cat", "B": "A dog"}, ["A", "A"], "A. A cat\nB. A dog"),
+        ({"option1": "0 then 1", "option2": "1 then 0"}, [0, 1], "0. 0 then 1\n1. 1 then 0"),
+        ({"A": "A, then B", "B": "B, then A"}, ["A", "B"], "A. A, then B\nB. B, then A"),
         (
             {"option1": "\\boxed{3}", "option2": "\\boxed{ 4 }"},
             [1, 2],
