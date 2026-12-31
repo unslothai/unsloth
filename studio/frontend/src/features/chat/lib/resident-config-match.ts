@@ -22,7 +22,7 @@ import {
 
 import type { InferenceStatusResponse } from "../types/api";
 import { isGgufEngine, isManagedEngineId, isStackEngine } from "../../../lib/managed-engine.ts";
-import { isCpuFallbackReason } from "./gpu-placement";
+import { isCpuFallbackReason, plannedGpuMemoryMode } from "./gpu-placement";
 
 type ResidentRuntime = Pick<
   InferenceStatusResponse,
@@ -212,7 +212,18 @@ export function residentSpeculativeNeedsRepair(
 const requestedGpuMemoryMode = (
   config: PerModelConfig,
   standing: StandingConfigDefaults,
-): "auto" | "manual" => config.gpuMemoryMode ?? standing.gpuMemoryMode;
+): "auto" | "manual" => {
+  const mode = config.gpuMemoryMode ?? standing.gpuMemoryMode;
+  // Layers that cannot be read are refused by the load, so they stay Manual here.
+  if (parseGpuLayersOverride(config.llamaExtraArgs).kind === "invalid") return mode;
+  const layers = manualGpuLayers(config, standing);
+  if (mode !== "manual" || layers >= 0) return mode;
+  return plannedGpuMemoryMode(
+    mode,
+    layers,
+    standing.reconcileGpuIds(config.selectedGpuIds ?? null, config.selectedGpuIndexKind),
+  );
+};
 
 const cleanTemplate = (value: string | null | undefined): string | null =>
   value?.trim() ? value : null;
@@ -408,20 +419,23 @@ const SETTING_CHECKS: SettingCheck[] = [
     chatOnly: true,
     pinned: (c) => c.llamaExtraArgs !== undefined,
     agrees: (c, s, standing) =>
-      sameList(
-        requestedGpuMemoryMode(c, standing) === "manual"
-          ? stripManagedOffloadFlags(c.llamaExtraArgs)
-          : c.llamaExtraArgs,
-        s.requested_llama_extra_args,
-      ),
+      // Manual takes the offload flags out, except a typed "-ngl auto" that is planned as Default.
+      ((c.gpuMemoryMode ?? standing.gpuMemoryMode) === "manual" &&
+        sameList(stripManagedOffloadFlags(c.llamaExtraArgs), s.requested_llama_extra_args)) ||
+      (requestedGpuMemoryMode(c, standing) === "auto" &&
+        sameList(c.llamaExtraArgs, s.requested_llama_extra_args)),
   },
   {
     placement: true,
     ggufPlacement: true,
     pinned: () => true,
     agrees: (c, s, standing) =>
-      (c.gpuMemoryMode ?? standing.gpuMemoryMode) ===
-      (s.gpu_memory_mode ?? standing.gpuMemoryMode),
+      requestedGpuMemoryMode(c, standing) ===
+      plannedGpuMemoryMode(
+        s.gpu_memory_mode ?? standing.gpuMemoryMode,
+        s.gpu_layers ?? standing.gpuLayers,
+        s.requested_gpu_ids,
+      ),
   },
   {
     placement: true,
@@ -501,16 +515,23 @@ const SETTING_CHECKS: SettingCheck[] = [
   },
 ];
 
+/** A typed -ngl wins over the slider in Manual. */
+function manualGpuLayers(
+  config: PerModelConfig,
+  standing: StandingConfigDefaults,
+): number {
+  const override = parseGpuLayersOverride(config.llamaExtraArgs);
+  return override.kind === "value"
+    ? override.layers
+    : (config.gpuLayers ?? standing.gpuLayers);
+}
+
 function requestedGpuLayers(
   config: PerModelConfig,
   standing: StandingConfigDefaults,
 ): number {
-  const override =
-    requestedGpuMemoryMode(config, standing) === "manual"
-      ? parseGpuLayersOverride(config.llamaExtraArgs)
-      : { kind: "absent" as const };
-  return override.kind === "value"
-    ? override.layers
+  return requestedGpuMemoryMode(config, standing) === "manual"
+    ? manualGpuLayers(config, standing)
     : (config.gpuLayers ?? standing.gpuLayers);
 }
 

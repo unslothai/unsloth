@@ -4,6 +4,7 @@
 import { authFetch } from "@/features/auth";
 import { refreshDeviceTypeAfterSystemInfo } from "@/config/env";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { noteGpuCards } from "../features/chat/lib/gpu-placement";
 import { disposableTimeoutSignal } from "../features/hub/lib/abort-signals";
 import {
   isReadingStale,
@@ -330,6 +331,7 @@ export async function fetchSystemInfo({
       const data = await res.json();
 
       cachedSystem = { ...(data as SystemInfoResponse), status: "ready" };
+      noteGpuCards(cachedSystem.inference_gpu?.devices);
       refreshDeviceTypeAfterSystemInfo();
       systemSubscribers.forEach((subscriber) => subscriber(cachedSystem!));
       return cachedSystem;

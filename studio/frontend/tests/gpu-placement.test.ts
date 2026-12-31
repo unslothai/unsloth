@@ -6,12 +6,16 @@ import test from "node:test";
 
 import {
   GPU_LAYERS_AUTO,
+  noteGpuCards,
+  plannedGpuMemoryMode,
   resolveComparePlacement,
   recoverDroppedDiffusionSplit,
   resolveStagedDiffusionClassification,
   shouldHydrateGpuPlacementControls,
   shouldPinDiffusionPlacement,
 } from "../src/features/chat/lib/gpu-placement.ts";
+
+import { readSrc } from "./helpers/kit.ts";
 
 const shared = { gpuMemoryMode: "manual" as const, gpuLayers: 12 };
 
@@ -24,6 +28,36 @@ test("a Vulkan CPU fallback does not replace the standing GPU intent", () => {
     assert.equal(shouldHydrateGpuPlacementControls(reason), false);
   }
   assert.equal(shouldHydrateGpuPlacementControls(null), true);
+});
+
+test("Manual is planned as Default until it has a layer count", () => {
+  assert.equal(plannedGpuMemoryMode("manual", GPU_LAYERS_AUTO), "auto");
+  assert.equal(plannedGpuMemoryMode("manual", 0), "manual");
+  assert.equal(plannedGpuMemoryMode("manual", 20), "manual");
+  assert.equal(plannedGpuMemoryMode("auto", 20), "auto");
+});
+
+test("on several GPUs Manual with Auto layers stays Manual, which uses all of them", (t) => {
+  const card = { shared_memory: false };
+  t.after(() => noteGpuCards([card]));
+  const planned = (ids?: number[] | null) => plannedGpuMemoryMode("manual", GPU_LAYERS_AUTO, ids);
+  assert.equal(planned([0, 1]), "manual");
+  noteGpuCards([card, card, card]);
+  assert.equal(planned(), "manual");
+  assert.equal(planned(null), "manual");
+  assert.equal(planned([0, 2]), "manual");
+  assert.equal(planned([2]), "auto");
+  assert.equal(plannedGpuMemoryMode("auto", GPU_LAYERS_AUTO), "auto");
+  // An answer without GPUs is a failed probe, not one card.
+  noteGpuCards([]);
+  assert.equal(planned(), "manual");
+  // llama.cpp leaves an integrated GPU out beside a discrete one.
+  noteGpuCards([card, { shared_memory: true }]);
+  assert.equal(planned(), "auto");
+  assert.match(
+    readSrc("hooks/use-system.ts"),
+    /noteGpuCards\(cachedSystem\.inference_gpu\?\.devices\);/,
+  );
 });
 
 test("a diffusion pane never inherits another model's layer split", () => {

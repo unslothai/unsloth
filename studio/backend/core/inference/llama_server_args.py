@@ -1283,6 +1283,35 @@ def parse_gpu_layers_override(args: Optional[Iterable[str]]) -> Optional[int]:
     return value
 
 
+# "0" hands Manual with GPU Layers on Auto to llama.cpp's --fit alone, on one GPU too.
+MANUAL_AUTO_LAYERS_ENV = "UNSLOTH_PLAN_MANUAL_AUTO_LAYERS"
+
+
+def planned_gpu_memory_mode(
+    gpu_memory_mode: Optional[str],
+    gpu_layers: Optional[int],
+    extra_args: Optional[Iterable[str]] = None,
+    *,
+    card_count: Optional[int] = None,
+) -> Optional[str]:
+    """Manual without a layer count sets nothing by hand, so one GPU is planned as "auto".
+
+    On several GPUs it stays manual: that is how a user gets all of them, where "auto" takes
+    the fewest that hold the model."""
+    if gpu_memory_mode != "manual" or (card_count or 0) > 1:
+        return gpu_memory_mode
+    switch = str(os.environ.get(MANUAL_AUTO_LAYERS_ENV) or "").strip().lower()
+    if switch in ("0", "off", "false", "no"):
+        return gpu_memory_mode
+    try:
+        typed = parse_gpu_layers_override(extra_args)
+    except ValueError:
+        # The load refuses this argument by name.
+        return gpu_memory_mode
+    layers = gpu_layers if typed is None else typed
+    return "auto" if layers is None or layers < 0 else gpu_memory_mode
+
+
 def _as_emitted(value: float) -> float:
     """The manual launcher writes {x:g}, so the child may parse a different number."""
     return float(f"{value:g}")
