@@ -272,3 +272,20 @@ def test_status_from_a_running_studio(studio):
     result = _invoke("status")
     assert result.exit_code == 0, result.output
     _shows(result, studio.base, f"owner {OWNER_ID}", "news  daily 09:00")
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason = "Windows cannot change the zone here")
+def test_status_shows_runs_in_the_agents_time_zone(studio, monkeypatch):
+    monkeypatch.setenv("TZ", "America/New_York")
+    time.tzset()
+    try:
+        studio.bodies["status"] = {"running": True, "timezone": "Europe/Lisbon"}
+        weekly = {"slug": "news", "schedule": "weekdays 08:30", "next_run_at": 1798792200000}
+        once = {"slug": "bread", "schedule": "once on 2026-12-31 11:05", "completed": True}
+        studio.bodies["jobs"] = {"jobs": [{**weekly, "enabled": True}, {**once, "enabled": True}]}
+        out = _invoke("status").output
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+    assert "next 2027-01-01 08:30" in out
+    assert "bread  once on 2026-12-31 11:05  (done" in out

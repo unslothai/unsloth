@@ -585,18 +585,29 @@ def status():
         typer.echo(f"Jobs ({len(jobs)}):")
         for job in jobs:
             state = "on" if job.get("enabled", True) else "paused"
+            if job.get("completed"):
+                state = "done"
             next_run = job.get("next_run_at")
-            when = f", next {_clock(next_run, with_date = True)}" if next_run else ""
+            when = f", next {_job_time(next_run, remote.get('timezone'))}" if next_run else ""
             typer.echo(
                 f"  {job.get('slug')}  {job.get('schedule') or ''}  "
                 f"({state}, deliver {job.get('deliver') or 'on_finding'}{when})"
             )
 
 
-def _clock(value, with_date: bool = False) -> str:
+def _job_time(ms: float, zone: Optional[str]) -> str:
+    """In the agent's time zone, which its schedules use, not this computer's."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    tz = ZoneInfo(zone) if _valid_timezone(zone or "") else None
+    return datetime.fromtimestamp(ms / 1000, tz).strftime("%Y-%m-%d %H:%M")
+
+
+def _clock(value) -> str:
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         seconds = value / 1000 if value > 1e11 else value
-        return time.strftime("%Y-%m-%d %H:%M" if with_date else "%H:%M:%S", time.localtime(seconds))
+        return time.strftime("%H:%M:%S", time.localtime(seconds))
     if isinstance(value, str) and value:
         return value
     return time.strftime("%H:%M:%S")
