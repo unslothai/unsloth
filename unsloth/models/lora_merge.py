@@ -299,7 +299,9 @@ def _merge_stack_in_parts(wrapper, experts, name, key, adapters, safe_merge):
         out[start : start + step] = part
 
     # The same rows as `sample_rows` of the whole stack decide the rounding; those of the first part foretell it.
-    out = torch.empty_like(base)
+    out = torch.empty_like(
+        base, memory_format = torch.contiguous_format
+    )  # safetensors saves no other
     every = max(1, experts_count * rows // _SAMPLE_ROWS)
     before, after = [], []
     for start, part in merged_parts():
