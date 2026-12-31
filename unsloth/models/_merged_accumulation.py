@@ -31,6 +31,9 @@ _PAD_TOKENS = 1024
 _TIMED = 2
 _FASTER = 0.98  # of the time apart, else the micro-batches go back to being apart
 _CONTROL_MIN_STEPS = 50
+# Copies of all micro-batches apart / time of the step as one batch. Every measured model from 0.77 on was at least 11%
+# faster as one batch (RTX 3060 and RTX 4060 Ti, 4-bit).
+_COPY_SHARE = 0.75
 _ROW_KEYS = {"input_ids": 0, "labels": -100, "attention_mask": 0, "token_type_ids": 0}
 _ROUTER_LOSS = "load_balancing_loss_func"
 _DOC_KEYS = ("packed_seq_lengths", "cu_seq_lens_q", "cu_seq_lens_k", "seq_idx")
@@ -486,7 +489,7 @@ def _start(trainer, samples, items):
     plan = swapper.__dict__.get("_unsloth_measured_promotion")
     if isinstance(plan, dict) and isinstance(plan.get("tokens"), int) and not plan.get("done"):
         plan["tokens"] *= size
-    state["timing"] = {"on": True, "merged": [], "apart": [], "controls": 0}
+    state["timing"] = {"on": True, "merged": [], "apart": [], "copies": [], "controls": 0}
     return state
 
 
@@ -742,10 +745,23 @@ def _control_step(trainer, state):
     if timing["controls"] == 0:
         left = getattr(trainer.state, "max_steps", 0) - getattr(trainer.state, "global_step", 0)
         if left < _CONTROL_MIN_STEPS:
-            timing["on"] = False  # the controls would cost more than they can save
+            _decide_from_copies(state, timing)
             return False
     timing["controls"] += 1
     return True
+
+
+def _decide_from_copies(state, timing):
+    """A short run has no steps to spare for a comparison: one batch stays only where the copies it saves are a large
+    part of the step."""
+    timing["on"] = False
+    share = statistics.median(timing["copies"]) if timing["copies"] else 0.0
+    if share < _COPY_SHARE:
+        state["size"] = 0
+        _say(
+            "offload_layers runs the micro-batches of each step apart from here on: copying the layers for each of them "
+            f"takes only {100 * share:.0f}% of the time of a step as one batch, too little for a sure gain."
+        )
 
 
 def _time_begin(state, step):
@@ -761,7 +777,7 @@ def _time_begin(state, step):
 def _time_end(trainer, state, step):
     if "next" in state:
         state["size"] = state.pop("next")
-        state["timing"].update(merged = [], apart = [], controls = 0)
+        state["timing"].update(merged = [], apart = [], copies = [], controls = 0)
         return
     timing = state["timing"]
     if step["t"] is None or not timing["on"]:
@@ -792,9 +808,11 @@ def _time_end(trainer, state, step):
     copy = _copy_ms(state)
     if copy is not None and step["copy"] is not None:
         # Apart, every micro-batch copies the layers again: the link alone would take this long.
-        if seconds <= (copy - step["copy"]) / 1000 / passes * count * _FASTER:
+        copies = (copy - step["copy"]) / 1000 / passes * count
+        if seconds <= copies * _FASTER:
             timing["on"] = False
             return
+        timing["copies"].append(copies / seconds)
     timing["merged"].append(seconds / tokens)
 
 

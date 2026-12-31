@@ -322,7 +322,12 @@ def _router_model(token_share = False):
     # Checkpointed layers hand their router logits on without a gradient.
     model.gradient_checkpointing_disable()
     if token_share:
-        assert pytest.importorskip("unsloth_zoo.cpu.ops").patch_cpu_router_aux_ga(model)
+        pytest.importorskip("unsloth_zoo.cpu.ops").patch_cpu_router_aux_ga(model)
+    # On older Transformers Zoo has already put its weighing forward on the class.
+    weighed = merge._router_loss_scope(model)[1] is not None
+    assert weighed or not token_share
+    if weighed and not token_share:
+        pytest.skip("Zoo weighs the router loss of this class already")
     return model
 
 
@@ -389,10 +394,25 @@ def test_the_router_loss_of_a_joined_batch(masked):
         merge._router_loss_per_micro_batch(fn, group[:2], [])(gate, 8, 2, mask)
 
 
+def _replace_scaler(monkeypatch, model, other):
+    from unsloth.models import pp_native
+
+    owner, name = model.get_base_model(), "unsloth_ga_scale_aux_loss"
+    for fn in (owner.__dict__.get("forward"), type(owner).forward):
+        while fn is not None:
+            fn = getattr(fn, "__func__", fn)
+            if name in fn.__code__.co_freevars:
+                cell = fn.__closure__[fn.__code__.co_freevars.index(name)]
+                monkeypatch.setattr(cell, "cell_contents", other)
+            elif name in fn.__code__.co_names:
+                monkeypatch.setitem(fn.__globals__, name, other)
+            fn = getattr(fn, "__wrapped__", None)
+    assert pp_native._forward_aux_scaler(owner) is other
+
+
 def test_another_zoo_weighs_the_router_loss_its_own_way(room, tmp_path, monkeypatch, capsys):
     """Core and Zoo of different ages: a weight that is not read right keeps the micro-batches apart."""
     share = pytest.importorskip("unsloth_zoo.fused_losses.aux_loss")
-    assert merge._router_loss_scope(_router_model())[1] is None
     assert merge._router_loss_scope(_router_model(True))[1] is vars(share)
     right = share.unsloth_ga_scale_aux_loss
     others = {
@@ -400,17 +420,19 @@ def test_another_zoo_weighs_the_router_loss_its_own_way(room, tmp_path, monkeypa
         "another product": lambda *a, **k: right(*a, **k) ** 2,
     }
     for name, other in others.items():
+        model = _router_model(True)
         with monkeypatch.context() as m:
-            m.setattr(share, "unsloth_ga_scale_aux_loss", other)
-            model = _router_model(True)
+            _replace_scaler(m, model, other)
             assert merge._router_loss_scope(model) is None, name
             _, _, calls, _ = _train(tmp_path, True, monkeypatch, steps = 1, model = model)
             assert [c[0] for c in calls] == [1] * 4 and "a router loss" in capsys.readouterr().out
     with monkeypatch.context() as m:
+        model = _router_model(True)
         m.delattr(share, "_local_count")
-        assert merge._router_loss_scope(_router_model(True)) is None
+        assert merge._router_loss_scope(model) is None
 
-    # Weighed under a name nobody knows.
+
+def test_a_weight_under_an_unknown_name():
     model = _router_model()
     owner, plain = model.get_base_model(), type(model.get_base_model()).forward
 
@@ -471,6 +493,31 @@ def test_too_little_room_left_makes_the_batches_smaller(room, tmp_path, monkeypa
     w1, _, calls, _ = _train(tmp_path, True, monkeypatch, steps = 3)
     assert [c[0] for c in calls] == [4, 2, 2, 2, 2]
     _close(w0, w1)
+
+
+@pytest.mark.parametrize("copies,stays", [(4.0, True), (0.8, True), (0.7, False), (None, False)])
+def test_a_short_run_decides_from_its_copies(tmp_path, monkeypatch, capsys, room, copies, stays):
+    """`copies`: seconds the layers of all micro-batches take, for a step of 1 s as one batch."""
+    monkeypatch.undo()
+    monkeypatch.setenv("UNSLOTH_OFFLOAD_LAYER_MAJOR", "0")
+    monkeypatch.setattr(ga, "_instance_overrides", lambda trainer: None)
+    monkeypatch.setattr(merge, "_usable", lambda model, layers: {torch.device("cpu"): 100 * GIB})
+    monkeypatch.setattr(merge, "_step_bytes", lambda trainer, model, count: count * GIB)
+    monkeypatch.setattr(merge, "_compile_epoch", lambda: 0)
+    clock, done = [0.0], [0.0]
+    monkeypatch.setattr(merge.time, "perf_counter", lambda: clock[0])
+    monkeypatch.setattr(merge, "_copy_ms", lambda state: None if copies is None else done[0])
+    real = merge._run_group
+
+    def run_group(*args):
+        clock[0] += 1.0
+        done[0] += 1000 * (copies or 0) / 4
+        return real(*args)
+
+    monkeypatch.setattr(merge, "_run_group", run_group)
+    _, _, calls, _ = _train(tmp_path, True, monkeypatch, steps = 5)
+    assert [c[0] for c in calls] == ([4] * 5 if stays else [4, 4] + [1] * 12)
+    assert ("too little for a sure gain" in capsys.readouterr().out) != stays
 
 
 @pytest.mark.parametrize("merged,stays", [(1.0, True), (3.96, False), (9.0, False)])
