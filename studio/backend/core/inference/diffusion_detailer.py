@@ -353,10 +353,10 @@ def detail_image(
     from core.inference.mcp_images import flattened_rgb
 
     started = time.perf_counter()
-    # An inpainted cut-out keeps its transparency.
-    clear = image.getchannel("A") if image.mode == "RGBA" else None
+    # An inpainted cut-out keeps its transparency and colours: only the model sees it flattened.
+    cutout = np.array(image) if image.mode == "RGBA" else None
     current = np.array(
-        flattened_rgb(image) if clear is not None else image.convert("RGB"), dtype = np.uint8
+        flattened_rgb(image) if cutout is not None else image.convert("RGB"), dtype = np.uint8
     )
     height, width = current.shape[:2]
     done: list[dict] = []
@@ -408,6 +408,9 @@ def detail_image(
         patch = np.array(rendered.convert("RGB").resize((crop_w, crop_h), Image.LANCZOS))
         alpha = feather_mask(mask, settings.feather)
         current[cy1:cy2, cx1:cx2] = composite(current[cy1:cy2, cx1:cx2], patch, alpha)
+        if cutout is not None:
+            part = cutout[cy1:cy2, cx1:cx2, :3]
+            part[:] = composite(part, patch, alpha)
         entry = {
             "target": det.concept,
             "score": round(float(det.score), 4),
@@ -429,10 +432,7 @@ def detail_image(
         record["skipped"] = skipped
     if len(sized) > MAX_DETECTIONS:
         record["dropped"] = len(sized) - MAX_DETECTIONS
-    detailed = Image.fromarray(current)
-    if clear is not None:
-        detailed.putalpha(clear)
-    return DetailResult(detailed, record)
+    return DetailResult(Image.fromarray(current if cutout is None else cutout), record)
 
 
 def settings_record(settings: DetailerSettings) -> dict:

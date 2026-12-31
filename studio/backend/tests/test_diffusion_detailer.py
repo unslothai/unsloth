@@ -236,12 +236,13 @@ def test_pass_changes_only_inside_the_feathered_masks():
     assert "prompt" not in record["detections"][0]
 
 
-def test_a_transparent_picture_stays_transparent():
+@pytest.mark.parametrize("boxes", [[], [(40, 30, 80, 80)]])
+def test_a_transparent_picture_stays_transparent(boxes):
     image = _scene().convert("RGBA")
     image.putalpha(Image.linear_gradient("L").resize(image.size))
     out = det.detail_image(
         image,
-        [_face((40, 30, 80, 80))],
+        [_face(box) for box in boxes],
         det.DetailerSettings(),
         base_seed = 1,
         prompt = "p",
@@ -250,6 +251,10 @@ def test_a_transparent_picture_stays_transparent():
     ).image
     assert out.mode == "RGBA"
     assert out.getchannel("A").tobytes() == image.getchannel("A").tobytes()
+    # Flattened colours under the old alpha would apply the transparency twice.
+    moved = (np.asarray(out) != np.asarray(image)).any(-1)
+    assert moved.any() == bool(boxes)
+    assert not moved[:, 150:].any() and not moved[140:].any()
 
 
 def test_pass_is_deterministic():
