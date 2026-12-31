@@ -61,7 +61,7 @@ class _ScoredOnAnotherGPU:
                 f"Unsloth: the reward model {self.name} is not loaded on this process, whose answers are scored by "
                 "another one. Pass the loaded model instead of its name to keep it on every GPU."
             )
-        return [0.0] * len(completions)
+        return [0.0] * len(completions)  # replaced by the first peer's scores
 
 
 def _peer_scores(trainer):
@@ -77,6 +77,7 @@ def _peer_scores(trainer):
 
 
 def _takes_first_scores(trainer):
+    # A subclass that scores on its own may use the scores each peer computes.
     scorer = getattr(type(trainer), "_calculate_rewards", None)
     code = getattr(inspect.unwrap(scorer), "__code__", None)
     return "_unsloth_rollout_share" in getattr(code, "co_names", ())
