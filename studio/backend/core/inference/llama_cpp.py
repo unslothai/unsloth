@@ -67505,6 +67505,7 @@ class LlamaCppBackend:
                         )
                     elif (
                         self._architecture in _SCORE_TABLE_ARCHS
+                        and not _placement_unpriced
                         and _this_plan.ctx > 0
                         and gpu_memory_mode != "manual"
                         and not intent.cpu_fallback
