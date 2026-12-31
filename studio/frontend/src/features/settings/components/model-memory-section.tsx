@@ -26,6 +26,7 @@ import {
   loadModelMemorySettings,
   updateModelMemorySettings,
 } from "../api/model-memory";
+import { AUTO_SWITCH_UPDATED_EVENT } from "../api/openai-auto-switch";
 import {
   type MultiModelMode,
   isMultiModelMode,
@@ -35,7 +36,7 @@ import {
   updateMultiModelMode,
 } from "../api/multi-model";
 import { useSettingsDialogStore } from "../stores/settings-dialog-store";
-import { MediaIdleUnloadSetting } from "./model-auto-switch-section";
+import { IdleUnloadSetting } from "./model-auto-switch-section";
 import { SettingsRow } from "./settings-row";
 import { SettingsSection } from "./settings-section";
 
@@ -194,6 +195,7 @@ export function ModelMemorySection({
     latestRef.current += 1;
     try {
       setSettings(await updateModelMemorySettings(patch));
+      window.dispatchEvent(new Event(AUTO_SWITCH_UPDATED_EVENT));
     } catch (saveError) {
       setError(
         saveError instanceof Error
@@ -249,6 +251,9 @@ export function ModelMemorySection({
           onCheckedChange={(keepResident) => void persist({ keepResident })}
         />
       </SettingsRow>
+      {full ? (
+        <IdleUnloadSetting kind="chat" residencyKey={settings?.keepResident} />
+      ) : null}
       {full ? (
         <SettingsRow
           label={t("settings.resources.modelMemory.noRamReserve")}
@@ -341,7 +346,7 @@ export function ModelMemorySection({
         </>
       )}
       {full ? (
-        <MediaIdleUnloadSetting residencyKey={settings?.keepResident} />
+        <IdleUnloadSetting kind="media" residencyKey={settings?.keepResident} />
       ) : null}
     </SettingsSection>
   );

@@ -233,8 +233,12 @@ function parseXml(text: string): Document | null {
   return doc.getElementsByTagName("parsererror").length ? null : doc;
 }
 
+// Loops, not Array.from: a deck calls these many times for every shape.
 function all(node: Document | Element, name: string): Element[] {
-  return Array.from(node.getElementsByTagNameNS("*", name));
+  const found = node.getElementsByTagNameNS("*", name);
+  const out: Element[] = [];
+  for (let element = found.item(0); element; element = found.item(out.length)) out.push(element);
+  return out;
 }
 
 function first(node: Document | Element, name: string): Element | undefined {
@@ -242,7 +246,11 @@ function first(node: Document | Element, name: string): Element | undefined {
 }
 
 function children(node: Element, name: string): Element[] {
-  return Array.from(node.children).filter((child) => child.localName === name);
+  const out: Element[] = [];
+  for (let child = node.firstElementChild; child; child = child.nextElementSibling) {
+    if (child.localName === name) out.push(child);
+  }
+  return out;
 }
 
 function relationshipList(files: Unzipped, part: string): { id: string; type: string; path: string }[] {
@@ -956,7 +964,7 @@ const MAX_CELL_BYTES = MAX_CELL_TEXT * 10;
 const SLICE_MS = 30;
 
 /** Awaited between two pieces of work, lets the page draw and take input once a slice is used up. */
-function slices(signal?: AbortSignal): () => Promise<void> {
+export function slices(signal?: AbortSignal): () => Promise<void> {
   let since = performance.now();
   return async () => {
     if (performance.now() - since < SLICE_MS) return;
@@ -1779,10 +1787,17 @@ function degrees(xfrm: Element | undefined): number {
   return Number(xfrm?.getAttribute("rot")) / 60000 || 0;
 }
 
-export function readPptx(
+export async function readPptx(
   bytes: Uint8Array,
-  { images = true, maxSlides = MAX_SLIDES, notes = false, keepHidden = false } = {},
-): Deck {
+  {
+    images = true,
+    maxSlides = MAX_SLIDES,
+    notes = false,
+    keepHidden = false,
+    signal,
+  }: { images?: boolean; maxSlides?: number; notes?: boolean; keepHidden?: boolean; signal?: AbortSignal } = {},
+): Promise<Deck> {
+  const slice = slices(signal);
   const read = archive(bytes);
   const main = mainPart(read, "ppt/presentation.xml");
   if ((read.size(main) ?? 0) > MAX_XML_PART_BYTES) throw new Error("File is too large to preview.");
@@ -1803,6 +1818,7 @@ export function readPptx(
   let textLeft = MAX_DECK_TEXT;
   for (const [index, path] of slidePaths.entries()) {
     if (!path) continue;
+    await slice();
     if ((read.size(path) ?? 0) > MAX_XML_PART_BYTES) {
       if (slides.length === maxSlides) {
         truncated = true;
@@ -1932,15 +1948,16 @@ export function readPptx(
       boxes.push({ frame: readFrame(pic, cx, cy), image: picture.image, crop: readCrop(pic) });
       return false;
     };
-    const walk = (parent: Element): boolean => {
+    const walk = async (parent: Element): Promise<boolean> => {
       for (let node = parent.firstElementChild; node; node = node.nextElementSibling) {
+        await slice();
         const name = node.localName;
         const branch = name === "AlternateContent" ? alternateBranch(node) : undefined;
         const stop =
           name === "grpSp"
-            ? walk(node)
+            ? await walk(node)
             : branch
-              ? walk(branch)
+              ? await walk(branch)
               : name === "sp"
                 ? addShape(node)
                 : name === "graphicFrame"
@@ -1953,7 +1970,7 @@ export function readPptx(
       return false;
     };
     const tree = first(doc, "spTree");
-    if (tree) walk(tree);
+    if (tree) await walk(tree);
     const notesPath = notes ? slideRelList.find((rel) => rel.type.endsWith("/notesSlide"))?.path : undefined;
     const notesDoc = notesPath ? partDoc(notesPath) : null;
     const slideNumber = new Set(
