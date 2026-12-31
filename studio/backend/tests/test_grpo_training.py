@@ -3825,11 +3825,12 @@ def _solved(
     "rows",
     [
         _solved("ABBA", ["the answer is @.", "the answer is (@)"]),
+        _solved("ABBA", ["the answer is @ because it fits", "option (@) fits, the other does not"]),
         _solved([0, 1, 1, 0], ["it is @.0", "see above."]),
         _solved([0, 1, 1, 0], ["\\boxed{@}", "\\boxed{@}"], ("candidate1", "candidate2")),
         _solved([7, 8, 9], ["\\boxed{@}", "\\boxed{5}"], ("candidate1", "candidate2")),
     ],
-    ids = ["letters", "one ending", "candidates", "one right candidate"],
+    ids = ["letters", "letters before the end", "one ending", "candidates", "one right candidate"],
 )
 def test_grpo_never_shows_worked_solutions_of_other_answers(rows):
     host = _prepare_harness()
@@ -3851,10 +3852,16 @@ def test_grpo_never_shows_worked_solutions_of_other_answers(rows):
             "0. 0 to 1\n1. 1 to 2\n2. 2 to 3",
         ),
         ({"A": "A cat", "B": "Vitamin B"}, ["A", "B"], "A. A cat\nB. Vitamin B"),
+        ({"A": "A cat", "B": "A dog"}, ["A", "A"], "A. A cat\nB. A dog"),
         (
-            {"option1": "\\boxed{3}", "option2": "\\boxed{4}"},
+            {"option1": "\\boxed{3}", "option2": "\\boxed{ 4 }"},
             [1, 2],
-            "1. \\boxed{3}\n2. \\boxed{4}",
+            "1. \\boxed{3}\n2. \\boxed{ 4 }",
+        ),
+        (
+            {"option1": "Vitamin A", "option2": "None of these"},
+            ["A", "A", "B"],
+            "A. Vitamin A\nB. None of these",
         ),
     ],
 )

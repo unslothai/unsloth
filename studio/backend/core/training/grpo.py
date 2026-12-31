@@ -1799,23 +1799,36 @@ def _choice_labels(
 def solve_answer(texts: Iterable[Any], answer: Any) -> bool:
     """Whether these columns of one row work out its answer, instead of being the options it names."""
     texts = [text for cell in texts if (text := _answer_text(cell).strip())]
-    # "... so \\boxed{0}" is a solution; a lone "\\boxed{0}" can be an option.
-    if any(" " in text and extract_answer(text) != text for text in texts):
-        return True
+    for text in texts:
+        # "... so \\boxed{0}" is a solution; a lone "\\boxed{0}" can be an option.
+        mark = max(text.rfind(mark) for mark in ("\\boxed{", "<answer>", "####", "</think>"))
+        if mark > 0 and _re.search(r"(?<![\\\w])[^\W\d_]{2,}", text[:mark]):
+            return True
     name = _normalize_text(extract_answer(_answer_text(answer)), False)
     if name.isdecimal():
-        said = _re.compile(rf"(?<![\w.,-]){name}(?:\.0+)?(?!\w|[.,]\d)")
-        if texts and all(" " in text and said.search(text) for text in texts):
-            return True
-        wanted, ends = float(name), [parse_number(text) for text in texts]
-    elif len(name) == 1:
+        said = rf"(?<![\w.,-]){name}(?:\.0+)?(?!\w|[.,]\d)"
+        wanted, ends = float(name), [parse_number(text[-300:]) for text in texts]
+    elif len(name) == 1 and name.isalpha():
+        said = rf"(?<!\w){name.upper()}(?!\w)"
+        if name == "a":  # "A cat" starts with an article, "it is A because" does not.
+            said = rf"{said}(?! +[a-z])|(?<=[a-z] )A(?!\w)"
         last = (_re.search(r"(?<!\w)[A-Z](?=\W*$)", text) for text in texts)
         wanted, ends = name, [match and match[0].casefold() for match in last]
     else:
         return False
+    if texts and all(" " in text and _re.search(said, text) for text in texts):
+        return True
     # Options "P = 0.0" and "P = 1.0" end in different numbers, two solutions in the same one.
     same = sum(end == wanted and " " in text for end, text in zip(ends, texts))
     return same > sum(end not in (None, wanted) for end in ends)
+
+
+def mostly_solved(rows: Iterable[tuple[list, Any]], solved: Callable = solve_answer) -> bool:
+    """Options can come back with another answer, so equal columns count once and must fit every time."""
+    votes = {}
+    for cells, answer in rows:
+        votes[str(cells)] = votes.get(str(cells), True) and solved(cells, answer)
+    return sum(votes.values()) * 2 > len(votes)
 
 
 def _are_references(dataset, columns: tuple[str, ...], answer_col: str) -> bool:
@@ -1826,16 +1839,15 @@ def _are_references(dataset, columns: tuple[str, ...], answer_col: str) -> bool:
     def key(value, mode = "auto"):
         return _normalize_text(extract_answer(_answer_text(value), mode), False)
 
-    def hit(name, row):
-        cells = [row[c] for c in columns]
+    def solved(cells, answer):
+        name = key(answer)
         if named and any(name in (key(cell), key(cell, "last_number")) for cell in cells):
             return True
-        return solve_answer(cells, row[answer_col])
+        return solve_answer(cells, answer)
 
     fields = dataset.select_columns([answer_col, *columns])
-    known = ((name, row) for row in fields if (name := key(row[answer_col])))
-    hits = [hit(name, row) for name, row in islice(known, 1000)]
-    return sum(hits) * 2 > len(hits)
+    known = (([row[c] for c in columns], row[answer_col]) for row in fields if key(row[answer_col]))
+    return mostly_solved(islice(known, 1000), solved)
 
 
 @lru_cache(maxsize = 64)

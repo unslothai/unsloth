@@ -261,11 +261,12 @@ def option_columns(columns) -> tuple[str, ...]:
     return found[0] if len(found) == 1 else ()
 
 
-def _answer_names_option(row, options) -> bool:
-    from core.training.grpo import solve_answer
-    for column, value in row.items():
+def _answer_names_option(rows, options) -> bool:
+    from core.training.grpo import mostly_solved
+    for column, value in rows[0].items():
         if column.lower() in _OPTION_ANSWERS and column not in options:
-            if solve_answer([row[option] for option in options], value):
+            known = [row for row in rows if row[column] not in (None, "")]
+            if mostly_solved(([row[o] for o in options], row[column]) for row in known):
                 return False
             name = str(value).strip().upper()
             if name.isdecimal():
@@ -274,10 +275,12 @@ def _answer_names_option(row, options) -> bool:
     return False
 
 
-def hidden_option_columns(row, mapping) -> tuple[str, ...]:
-    options = option_columns(row)
-    if options and not set(options) <= set(mapping) and _answer_names_option(row, options):
-        return options
+def hidden_option_columns(dataset, sample, mapping) -> tuple[str, ...]:
+    options = option_columns(sample)
+    if options and not set(options) <= set(mapping):
+        rows = _sample_dataset_rows(dataset, limit = _PLAIN_TEXT_SAMPLE_ROWS)
+        if _answer_names_option(rows or [sample], options):
+            return options
     return ()
 
 
@@ -659,7 +662,7 @@ def detect_custom_format_heuristic(dataset):
     if (
         has_user
         and has_assistant
-        and not set(hidden_option_columns(sample, mapping)) & set(mapping)
+        and not set(hidden_option_columns(dataset, sample, mapping)) & set(mapping)
     ):
         return mapping
 

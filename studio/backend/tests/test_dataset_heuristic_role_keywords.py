@@ -294,6 +294,21 @@ def test_reference_solutions_of_a_small_answer_are_not_options(heuristic, answer
     assert heuristic([row]) == {"problem": "user", "solution1": "assistant"}
 
 
+@pytest.mark.parametrize("heuristic", _HEURISTICS)
+def test_letter_solutions_and_the_first_rows_decide_the_mapping(heuristic):
+    solved = {
+        "problem": "Which one is even?",
+        "solution1": "We check each number in turn, so the answer is B because the rest is odd",
+        "solution2": "Option (B) fits, the others do not",
+        "answer": "B",
+    }
+    unclear = {**solved, "solution1": _MID, "solution2": _MID}
+    other = {**solved, "solution2": "The primes are odd, therefore B"}
+    assert heuristic([unclear, solved, other]) == {"problem": "user", "solution1": "assistant"}
+    options = {"question": "Why?", "answer0": "It took 1 day", "answer1": "x", "label": 1}
+    assert heuristic([options, {**options, "label": 0}]) is None
+
+
 def test_options_in_their_own_columns_are_reported_when_the_answer_names_one():
     row = {"question": "Which?", "A": "x", "B": "y", "C": "z", "answer": "B"}
     result = dataset_format.check_dataset_format([row])
