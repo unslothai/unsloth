@@ -50,7 +50,6 @@ CARDS = {
     "ryzen_ai_max": ("rocm", torch.bfloat16, 96, "unified_memory", "gfx1151", False),
     "ryzen_ai_max_windows": ("rocm", torch.bfloat16, 96, "unified_memory", "gfx1151", True),
     "radeon": ("rocm", torch.bfloat16, 32, "discrete_vram", "gfx1201", False),
-    # These read klein's INT8 file, and the smaller two stream it; other Radeons build INT8 from the 16-bit file.
     "radeon_16gb": ("rocm", torch.bfloat16, 16, "discrete_vram", "gfx1201", False),
     "radeon_12gb": ("rocm", torch.bfloat16, 12, "discrete_vram", "gfx1201", False),
     "radeon_8gb": ("rocm", torch.bfloat16, 8, "discrete_vram", "gfx1200", False),

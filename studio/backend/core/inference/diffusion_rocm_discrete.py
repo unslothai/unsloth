@@ -17,7 +17,7 @@ ROCM_DISCRETE_ARCH_FAMILIES: dict[str, frozenset[str]] = {
 }
 ROCM_DISCRETE_STREAMED_INT8_ENV = "UNSLOTH_ROCM_DISCRETE_STREAMED_INT8"
 ROCM_DISCRETE_STREAMED_INT8_FAMILIES = frozenset({"krea-2"})
-# Only from the ready INT8 file: built at the load, INT8 made the first picture come later than 16 bits.
+# Ready file only: built at the load, INT8 made the first picture come later than 16 bits.
 ROCM_DISCRETE_STREAMED_INT8_FILE_FAMILIES = frozenset({"flux.3-klein"})
 # Krea-2's 25 GB of 16-bit weights cannot be page-locked in a 32 GB PC; measured on a 16 GB card, also held down to 8 GB.
 ROCM_DISCRETE_STREAMED_INT8_MIN_MIB = 7 * 1024
@@ -90,8 +90,7 @@ def _nothing_page_locked() -> bool:
 
 
 def rocm_hosted_int8_placement(family: Any, target: Any, plan: Any) -> Any:
-    """Where the ready INT8 file of a denoiser runs under ``plan``, None where it is not read. The download plan and the
-    load both ask here. The file stays mapped, so its blocks need no RAM that cannot be given back."""
+    """None: the ready file is not read. The download plan and the load must both ask here."""
     if plan is None:
         return None
     from .diffusion_memory import plan_keeps_transformer_resident, torchao_streaming_plan
@@ -100,7 +99,7 @@ def rocm_hosted_int8_placement(family: Any, target: Any, plan: Any) -> Any:
         return plan
     if not rocm_discrete_streams_int8(family, target, plan, loaded = False, ready_file = True):
         return None
-    # Moving whole modules leaves the denoiser no room beside the text encoder: stream it instead.
+    # Whole-module moves leave no room beside the text encoder: stream instead.
     return torchao_streaming_plan(plan) if plan.offload_policy == "model" else plan
 
 

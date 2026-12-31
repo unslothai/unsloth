@@ -123,11 +123,9 @@ def test_whole_module_offload_that_lands_as_streaming_takes_int8(load, monkeypat
     "repo, card", [(KLEIN, RX7700XT), (KLEIN_BASE, RX9070GRE), (ZIMAGE, RX9070GRE)]
 )
 def test_without_a_ready_file_nothing_builds_streamed_int8(load, monkeypatch, repo, card, asked):  # noqa: F811
-    """Built at the load, INT8 made the first picture come later than 16 bits."""
     _loaded_pipe(monkeypatch, 11_740)
     status, build, _ = load(repo, card, transformer_quant = asked)
     assert status["transformer_quant"] == asked
-    # Picked by hand: the weight-only build, as before.
     assert build == ([] if asked is None else [False])
 
 
@@ -157,7 +155,6 @@ def test_the_ready_file_of_klein_streams_and_nothing_is_built(  # noqa: F811
     assert (read, build, status["transformer_quant"]) == (["int8"], [], "int8")
     assert status["offload_policy"] in ("streaming", "group")
     assert attached == ([0] if loras else [])
-    # Uncompiled it is faster than 16 bits, so the first picture does not wait for the compile.
     assert status["resolved"]["speed_mode"]["value"] == "deferred"
     asked = load(KLEIN, card, loras, _pipeline_prequant_planned = "int8", speed_mode = "default")[0]
     assert (asked["transformer_quant"], asked["speed_mode"]) == ("int8", "default")
@@ -170,11 +167,11 @@ def test_the_ready_file_of_klein_streams_and_nothing_is_built(  # noqa: F811
 @pytest.mark.parametrize(
     "repo, card, planned, nvidia, speed",
     [
-        (KLEIN, RX9070GRE, "int8", False, "deferred"),  # the only load that this rule moves
+        (KLEIN, RX9070GRE, "int8", False, "deferred"),
         (KLEIN, RX9070GRE, "int8", True, "default"),
-        (KLEIN, RX9060XT, "int8", False, "default"),  # whole on the card
-        (KREA, RX9060XT, None, False, "default"),  # streamed INT8, built at the load
-        (KLEIN, RX7700XT, None, False, "deferred"),  # 16 bits
+        (KLEIN, RX9060XT, "int8", False, "default"),
+        (KREA, RX9060XT, None, False, "default"),
+        (KLEIN, RX7700XT, None, False, "deferred"),
         (ZIMAGE, RX9070GRE, None, False, "deferred"),
     ],
 )
@@ -193,7 +190,7 @@ def test_only_the_streamed_ready_file_compiles_later(
     from . import test_diffusion_backend as tb
 
     def seed(*_a, **_k):
-        if nvidia:  # its torchao build, from here on
+        if nvidia:
             monkeypatch.setattr(d, "dense_transformer_supported", lambda _target: True)
         return {"transformer": tb._FakeDenoiser()}
 
@@ -235,7 +232,6 @@ def test_only_klein_streams_its_ready_file(monkeypatch):
         assert (placed(family), placed(family, "none")) == (None, "none"), family
     nvidia = SimpleNamespace(device = "cuda", backend = "cuda", vendor = "nvidia", ordinal = 0)
     assert placed("flux.3-klein", where = nvidia) is None
-    # ROCm on Windows and WSL2 page-locks nothing, and nobody measured it there.
     monkeypatch.setattr(dm, "_pinned_memory_capped", lambda: True)
     assert placed("flux.3-klein") is None
     monkeypatch.setattr(dm, "_pinned_memory_capped", lambda: False)

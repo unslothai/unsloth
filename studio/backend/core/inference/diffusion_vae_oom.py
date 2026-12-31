@@ -1017,7 +1017,7 @@ def install(
         split = _BatchSplit(vae, stats, logger)
         # (shape and pipeline ref, most MiB free) of a latent that only the strips could decode
         strip_memo: list = [(None, 0.0)]
-        # the latent whose last decode ended in strips after the whole one was tried
+        # latent whose last decode fell to strips after a whole try
         strip_tried: list = [None]
 
         def _strip_key(z: Any) -> tuple:
@@ -1041,11 +1041,11 @@ def install(
         ) -> Any:
             if name == _STRIPS:
                 free = split._free_mib(z)
-                # The driver can report memory late that the failed tries gave back.
+                # The driver can report late the memory that the failed tries gave back.
                 free = max((f for f in (free, failed_with) if f is not None), default = None)
                 out = _strip_decode(vae, z, args, kwargs)
                 if known:
-                    return out  # nothing whole was tried at this free memory
+                    return out
                 key, floor = strip_memo[0]
                 if free is not None and (key != _strip_key(z) or free > floor):
                     strip_memo[0] = (_strip_key(z), free)
@@ -1103,7 +1103,7 @@ def install(
             known = recovered is None and one_tile and _strips_known(z)
             free_before = None
             if one_tile and recovered is None and not known:
-                # Only from the second failure in a row: another program may have taken the memory during one decode.
+                # Second failure in a row only: another program may take memory mid-decode.
                 if strip_tried[0] == _strip_key(z):
                     free_before = split._free_mib(z)
                 strip_tried[0] = None

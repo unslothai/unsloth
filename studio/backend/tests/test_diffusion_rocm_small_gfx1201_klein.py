@@ -141,7 +141,6 @@ def test_other_programs_on_a_16gb_card_no_longer_bring_back_the_16_bit_file(monk
 
 @pytest.mark.parametrize("free_mib, policy", [(15_000, "group"), (11_000, "streaming")])
 def test_the_plan_and_the_load_place_the_file_alike(monkeypatch, free_mib, policy):
-    """The load gives up a file that its own placement cannot run, so both ask one function."""
     from core.inference.diffusion_rocm_discrete import rocm_hosted_int8_placement
 
     _card(monkeypatch)

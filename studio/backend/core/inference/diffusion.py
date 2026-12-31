@@ -11566,7 +11566,6 @@ class DiffusionBackend:
         local_files_only: bool,
         text_encoder_quant: Optional[str],
     ) -> Optional[str]:
-        """int8 when a load on ROCm RDNA can seed from the hosted ConvRot file."""
         try:
             if (
                 _rocm_hosted_int8_route_reason(
@@ -14051,7 +14050,7 @@ class DiffusionBackend:
                         seeded_plan, pipeline_seed_scheme, fam, speed_mode
                     )
                     if not dense_transformer_supported(target):
-                        # Native Linears, not torchao; re-check, as a compile probe after planning can turn its tier off.
+                        # Re-checked: a compile probe after planning can turn the tier off.
                         seeded_placement = (
                             None
                             if _rocm_hosted_int8_route_reason(
@@ -16959,8 +16958,7 @@ class DiffusionBackend:
                             or _companion_split_expected(pipe, plan, split_refine),
                         )
                     )
-                    # On ROCm a streamed ready INT8 file is faster than 16 bits also uncompiled, so its compile can wait for
-                    # the third picture, as theirs does: compiled at the first one, it came later than in 16 bits.
+                    # Compile waits for the third picture: compiled at the first, this streamed INT8 came later than 16 bits.
                     int8_compiles_later = (
                         speed_mode is None
                         and pipeline_seed_scheme == TQ_INT8
