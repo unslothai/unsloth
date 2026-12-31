@@ -167,7 +167,7 @@ import {
   requestToSend,
   sendClip,
 } from "./clip-order";
-import { isSecondClick } from "@/lib/second-click";
+import { isSecondClick, submitsOnEnter } from "@/lib/second-click";
 import { LoadedModelDetails } from "./loaded-model-details";
 import { JoinBeforeMenuItem } from "./join-clips-menu-item";
 import { useConnectedVideoModels } from "./use-connected-video-models";
@@ -5407,8 +5407,7 @@ function VideoGenerator({
                     onValueChange={setPrompt}
                     onKeyDown={(e) => {
                       if (recallPrompt(e)) return;
-                      if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
-                      e.preventDefault();
+                      if (!submitsOnEnter(e)) return;
                       const typed = e.currentTarget.value;
                       flushSync(() => setPrompt(typed));
                       setSubmitAsk((n) => n + 1);
