@@ -90,8 +90,8 @@ async function parse(
     return { kind, html, numbered, header, footer, truncated: truncated || repacked.truncated || dropped };
   }
   if (kind === "slides") {
-    if (!thumbnail) return { kind, deck: readPptx(bytes) };
-    return { kind, deck: { ...readPptx(bytes, { maxSlides: 1 }), truncated: false } };
+    if (!thumbnail) return { kind, deck: await readPptx(bytes, { signal }) };
+    return { kind, deck: { ...(await readPptx(bytes, { maxSlides: 1, signal })), truncated: false } };
   }
   // A card shows the top-left of the first sheet; later tabs keep their names only.
   const limits = thumbnail ? THUMBNAIL_SHEET_LIMITS : undefined;
