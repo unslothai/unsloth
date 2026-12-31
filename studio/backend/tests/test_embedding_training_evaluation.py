@@ -75,6 +75,9 @@ HUB_SPLITS = {"train": _pairs("train", 40), "dev": _pairs("dev", 20)}
 @pytest.fixture
 def run_embedding(monkeypatch, tmp_path):
     seen = {}
+    fast = MagicMock()
+    model = fast.from_pretrained.return_value
+    model.named_modules.return_value = [("0.auto_model.layers.0.self_attn.q_proj", None)]
 
     class Trainer:
         def __init__(self, **kwargs):
@@ -104,7 +107,7 @@ def run_embedding(monkeypatch, tmp_path):
         "unsloth",
         _module(
             "unsloth",
-            FastSentenceTransformer = MagicMock(),
+            FastSentenceTransformer = fast,
             is_bfloat16_supported = lambda: False,
         ),
     )
@@ -160,6 +163,7 @@ def run_embedding(monkeypatch, tmp_path):
         return seen["trainer"], seen["args"], events
 
     run.write_csv = write_csv
+    run.model = model
     return run
 
 
@@ -188,6 +192,39 @@ def test_embedding_lora_gets_target_modules_that_peft_knows(run_embedding, asked
         **config,
     )
     assert run_embedding.peft_call.kwargs["target_modules"] == given
+
+
+@pytest.mark.parametrize(
+    "asked, given",
+    [
+        (list(_trainer._STUDIO_DEFAULT_TARGETS), "all-linear"),
+        (None, "all-linear"),
+        (["query"], ["query"]),
+        # A picked name that is not there stays, so PEFT says so.
+        (["q_proj"], ["q_proj"]),
+    ],
+)
+def test_embedding_model_without_the_default_layer_names_gets_lora(run_embedding, asked, given):
+    """bge-small has no preset of its own, so the page sends q_proj and the like; BERT has query, key, value, dense."""
+    run_embedding.model.named_modules.return_value = [
+        (f"0.auto_model.encoder.layer.0.attention.self.{leaf}", None) for leaf in ("query", "key")
+    ]
+    run_embedding(
+        hf_dataset = "sentence-transformers/all-nli",
+        training_type = "LoRA/QLoRA",
+        target_modules = asked,
+    )
+    assert run_embedding.peft_call.kwargs["target_modules"] == given
+
+
+def test_embedding_model_with_the_default_layer_names_keeps_them(run_embedding):
+    defaults = list(_trainer._STUDIO_DEFAULT_TARGETS)
+    run_embedding(
+        hf_dataset = "sentence-transformers/all-nli",
+        training_type = "LoRA/QLoRA",
+        target_modules = defaults,
+    )
+    assert run_embedding.peft_call.kwargs["target_modules"] == defaults
 
 
 def test_full_finetuning_of_an_embedding_model_adds_no_lora(run_embedding):
