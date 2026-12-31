@@ -76,8 +76,8 @@ def test_no_change_where_it_was_not_measured(monkeypatch, arch, backend, ub):
     assert _spare(b, 200000, ub, backend) == 0
 
 
-# Too little is free there, or no log of a full card shows the need: a W6800 (475 MiB free), an RTX Spark, a Mac's
-# Vulkan sibling, a card that holds a part of the model, two cards.
+# Too little is free there, or no log of a full card shows the need: a W6800 (475 MiB free), an RTX Spark,
+# Inkling on Vulkan, a card that holds only a part of the model.
 UNCHANGED = {
     "w6800": (
         "rocm-linux|inkling2_mini_q4kxl_dspark|v32",
