@@ -831,9 +831,9 @@ def test_one_rank_that_cannot_pay_for_packed_graphs_keeps_them_off_everywhere(wo
 
 def test_the_reference_pass_of_dpo_replays_graphs_on_the_rank_that_runs_it():
     s = _results("packed", 2)[0]["packed_by_dpo"]
-    first = _graphs_from(s)
-    assert not any(s["reference"][: first + 1]), s
-    assert s["reference"][first + 1 :] == [2] * (len(s["steps"]) - first - 1), s  # both layers
+    first = _graphs_from(s) + 2  # the switch ends with the vote of the next step
+    assert not any(s["reference"][:first]), s
+    assert s["reference"][first:] == [2] * (len(s["steps"]) - first), s  # both layers
 
 
 @pytest.mark.parametrize("world", [2, 4])
