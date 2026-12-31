@@ -7,7 +7,7 @@ import test from "node:test";
 import type * as Replace from "../src/features/audio/replace-text.ts";
 import { DESIGN_LINE } from "../src/features/audio/simple/jobs.ts";
 import { readLastPrompt, saveLastPrompt } from "../src/lib/last-prompt.ts";
-import { audioPage } from "./helpers/audio-page.ts";
+import { audioPage, model } from "./helpers/audio-page.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const undo: (() => void)[] = [];
@@ -95,4 +95,59 @@ test("reusing a clip or an example over a draft lets Undo bring the draft back",
   assert.deepEqual([songs.getState().mode, songs.getState().sfx.prompt], ["sfx", "Rain"]);
   await undo();
   assert.equal(songs.getState().sfx.prompt, draft);
+});
+
+
+for (const sameScript of [false, true]) {
+  test(`Speech Undo restores a replaced style with ${sameScript ? "the same" : "another"} script`, async () => {
+    const id = model("VoxCPM2");
+    const page = await audioPage({ here: [id], opened: id });
+    const text = "Welcome to the workshop.";
+    const style = "Read this in a cheerful, brisk voice.";
+    await page.type(text);
+    await page.act(() => page.find("ToolOptions")[0].props.onPanel("voice-design", { instructions: style }));
+    const saved = () => [readLastPrompt("audio"), readLastPrompt("audio:instructions")];
+    assert.deepEqual(saved(), [text, style]);
+
+    const clip = {
+      id: "c", workflow: "speak", model: id, prompt: sameScript ? text : "Doors open at eight.",
+      settings: { instructions: "Speak slowly." },
+    };
+    const again = () => page.find("SimplePage")[0].props.page.steps(null, clip)
+      .find((one: { id: string }) => one.id === "again").run();
+    await page.act(again);
+    assert.deepEqual(saved(), [clip.prompt, clip.settings.instructions]);
+    assert.deepEqual(page.world.actions.map((action) => action.label), ["Undo"]);
+    await page.act(() => page.world.actions.pop()?.onClick());
+    assert.deepEqual(saved(), [text, style]);
+    await page.press();
+    await page.settle();
+    const made = page.world.made.at(-1)!;
+    assert.deepEqual([made.text, made.style], [text, style]);
+  });
+}
+
+test("Speech Undo restores the replaced voice and keeps later writing", async () => {
+  const id = model("Supertonic-3");
+  const page = await audioPage({ here: [id], opened: id });
+  await page.type("Original script.");
+  const key = `${id}:speak:speak-voice`;
+  const prior = { source: "builtin", voiceId: null, builtin: "M1" };
+  await page.act(() => page.clones.getState().setToolValue(key, prior));
+  const voice = () => page.clones.getState().toolValues[key];
+  const clip = {
+    id: "c", workflow: "speak", model: id, prompt: "Doors open at eight.",
+    settings: { options: { voice: "F1" } },
+  };
+  const again = () => page.act(() => page.find("SimplePage")[0].props.page.steps(null, clip)
+    .find((one: { id: string }) => one.id === "again").run());
+  await again();
+  assert.equal(voice().builtin, "F1");
+  await page.act(() => page.world.actions.pop()?.onClick());
+  assert.deepEqual(voice(), prior);
+  await again();
+  await page.type("Newer words.");
+  await page.act(() => page.clones.getState().setToolValue(key, prior));
+  await page.act(() => page.world.actions.pop()?.onClick());
+  assert.deepEqual([readLastPrompt("audio"), voice()], ["Newer words.", prior]);
 });

@@ -1107,7 +1107,7 @@ export function AudioPage({
     },
     [transitionWorkflow, runBusy, writeInCreate],
   );
-  const restoreRecipe = useRef<((clip: AudioGalleryClip) => void) | null>(null);
+  const restoreRecipe = useRef<((clip: AudioGalleryClip, withScript?: boolean) => void) | null>(null);
   const [remaking, setRemaking] = useState<AudioGalleryClip | null>(null);
   const handleUseTextAgain = useCallback(
     (clip: AudioGalleryClip) => {
@@ -1150,6 +1150,17 @@ export function AudioPage({
         useSimpleMode.setState({ job: "design" });
         replaceText({ before: voice, text: clip.settings.instructions, put: setVoice });
         return focusText("speak");
+      } else if (
+        target === "speak" &&
+        ttsWorkflow === "speak" &&
+        status?.active_model === clip.model &&
+        busy !== "loading" &&
+        !["story", "talk", "long"].includes(clip.role ?? "")
+      ) {
+        // The open model can apply the recipe now. Undo both text fields together.
+        takeOpenModel.current();
+        restoreRecipe.current?.(clip, true);
+        return focusText(target);
       } else writeInCreate(clip.prompt);
       if (["story", "talk", "long"].includes(clip.role ?? ""))
           setStoryOpen(clip.role === "talk" ? "podcast" : "story");
@@ -1158,7 +1169,7 @@ export function AudioPage({
         focusText(target);
       }
     },
-    [transitionWorkflow, runBusy, ttsWorkflow, writeInCreate, setPrompt, setAudioInstructions],
+    [transitionWorkflow, runBusy, ttsWorkflow, writeInCreate, setPrompt, setAudioInstructions, status?.active_model, busy],
   );
   useEffect(() => {
     if (!remaking || clipWorkflow(remaking) !== ttsWorkflow || busy === "loading") return;
@@ -2402,13 +2413,38 @@ export function AudioPage({
       void useAudioVoicesStore.getState().refresh();
   }, [active]);
   const voiceOption = toolContext.voiceOption ?? null;
-  restoreRecipe.current = (clip) => {
+  restoreRecipe.current = (clip, withScript = false) => {
     const recipe = clipRecipe(clip, voiceOption);
-    if (!recipe) return;
+    if (!recipe) {
+      if (withScript) writeInCreate(clip.prompt, prompt);
+      return;
+    }
+    if (withScript) {
+      replaceText(
+        {
+          before: prompt,
+          text: clip.prompt,
+          put: (words) => setPrompt(words, "speak"),
+          current: () => readLastPrompt(ttsDraftKey("prompt", "speak")),
+          onUndo: () => {
+            // Voice belongs to this model. A subsequent pick replaces the stored object.
+            const key = toolValueKey(clip.model, "speak", "speak-voice");
+            const store = useAudioCloneStore.getState();
+            if (store.toolValues[key] === recipe.voice)
+              store.setToolValue(key, toolValues["speak-voice"]);
+          },
+        },
+        {
+          before: audioInstructions,
+          text: recipe.instructions,
+          put: (words) => setAudioInstructions(words, "speak"),
+          current: () => readLastPrompt(ttsDraftKey("instructions", "speak")),
+        },
+      );
+    } else setAudioInstructions(recipe.instructions, "speak");
     for (const { name } of advancedOptionSpecs)
       if (name !== "seed") handleAudioOptionChange(name, recipe.options[name]);
     handleToolValueChange("speak-voice", recipe.voice);
-    setAudioInstructions(recipe.instructions);
     setAudioLanguage(recipe.language);
     if (status?.audio_family === "supertonic") handleToolValueChange("supertonic-language", recipe.language);
     handleTemperatureChange(recipe.temperature);
