@@ -2412,6 +2412,7 @@ _CP_MOE_LAYOUT_CELLS = tuple(
 )
 _PP_MOE_TRAINERS = "tests/test_moe_pp_trainers_gloo.py::test_pp2_moe_trainers_match_one_process"
 _PP_MOE_RL_FAMILIES = tuple(f for f in _CP_MOE_FAMILIES if f != "deepseek_v41")
+_PP2_MOE_RL_FAMILIES = (*_PP_MOE_RL_FAMILIES, "deepseek_v41")  # pp=2 alone, DPO and GRPO
 _PP_MOE_CELLS = tuple(
     Cell(
         f"MoE x pp, two stages, {mode}, {'/'.join(trainers)}{', router loss' if aux else ''}",
@@ -2435,8 +2436,8 @@ _PP_MOE_CELLS = tuple(
         compile = "eager: no compiled region",
     )
     for mode, trainers, families, aux, case in (
-        ("lora", ("dpo", "grpo"), _PP_MOE_RL_FAMILIES, False, "*-lora"),
-        ("qlora", ("dpo", "grpo"), _PP_MOE_RL_FAMILIES, False, "*-qlora"),
+        ("lora", ("dpo", "grpo"), _PP2_MOE_RL_FAMILIES, False, "*-lora"),
+        ("qlora", ("dpo", "grpo"), _PP2_MOE_RL_FAMILIES, False, "*-qlora"),
         ("qlora", ("sft",), ("deepseek_v41",), False, "deepseek_v41-sft-qlora"),
         ("lora", ("dpo",), _CP_MOE_ROUTER_LOSS, True, "*-dpo-lora-router_loss"),
         ("qlora", ("dpo",), _CP_MOE_ROUTER_LOSS, True, "*-dpo-qlora-router_loss"),
@@ -2928,6 +2929,8 @@ def _direct_params(model) -> bool:
                 not attention and tp_native._is_moe_block(child)
             ):
                 continue
+            if tp_native._is_nemochonk_attention(child):
+                continue  # all its parameters are per head
             for name, param in child.named_parameters(recurse = False):
                 if not (attention and name in tp_native._HEAD_PARAMS and param.ndim == 1):
                     return True

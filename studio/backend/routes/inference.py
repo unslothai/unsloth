@@ -10055,6 +10055,7 @@ def _direct_llama_request(counted: bool = True):
     if not counted:
         yield
         return
+    from core.inference.llama_keepwarm import background_model_use
     from core.rag.conversation_archive import _pause_prewarm, hold_inference
 
     llama_backend = get_llama_cpp_backend()
@@ -10066,7 +10067,8 @@ def _direct_llama_request(counted: bool = True):
         _pause_prewarm()
     _direct_llama_request_started(llama_backend)
     try:
-        yield
+        with background_model_use():
+            yield
     finally:
         _direct_llama_request_finished(llama_backend)
         release()
@@ -13484,6 +13486,30 @@ def _matches_any(requested: str, candidates) -> bool:
     return matches_any(requested, candidates)
 
 
+def _names_freed_model(requested: str, freed: tuple) -> bool:
+    from core.inference.openai_auto_download import looks_like_quant, split_model_ref
+
+    base, wanted = split_model_ref(requested)
+    target_id, variant = freed[:2]
+    advertised = freed[2] if len(freed) > 2 else target_id
+    if not _matches_any(base, (target_id, advertised, public_model_id(target_id))):
+        return False
+    return not looks_like_quant(wanted) or wanted.lower() == (variant or "").lower()
+
+
+def _idle_unload_will_restore(requested: str) -> bool:
+    from core.inference.llama_keepwarm import get_last_unloaded_model
+    from utils.openai_auto_switch_settings import idle_unload_is_configured
+
+    freed = get_last_unloaded_model()
+    return (
+        bool(freed)
+        and idle_unload_is_configured()
+        and _loaded_slot_ident() is None
+        and _names_freed_model(requested, freed)
+    )
+
+
 _TRAINED_CHECKPOINT = re.compile(r"checkpoint-\d+")
 
 
@@ -14826,12 +14852,7 @@ async def _maybe_auto_switch_model(
             stashed_intent = get_last_unloaded_intent(last)
             # Held-back keyless callers may restore only the model they named; check before loading.
             if keyless_held_back and not reload_only:
-                if not _matches_any(
-                    requested_base, (target_id, override_id, public_model_id(target_id))
-                ) or (
-                    looks_like_quant(_requested_variant)
-                    and (not variant or _requested_variant.lower() != variant.lower())
-                ):
+                if not _names_freed_model(requested_model, last):
                     return
         else:
             last = get_last_unloaded_model()
@@ -15544,9 +15565,12 @@ async def _maybe_auto_switch_model(
                             # publish the completed load before a late cancellation is observed.
                             serving_backend = _serving_backend()
                             advertised = override_id
-                            if chat_launch is not None:
+                            # A model that comes back keeps its name: a local path advertised none.
+                            relaunched = last if resolved is None else chat_launch
+                            if relaunched is not None:
+                                named = tuple(relaunched[2:3])
                                 advertised = (
-                                    chat_launch[2] if chat_launch[2] != chat_launch[0] else None
+                                    named[0] if named and named[0] != relaunched[0] else None
                                 )
                             serving_backend._openai_advertised_id = advertised
                             serving_backend._loaded_by_user_action = False
@@ -34620,7 +34644,7 @@ def _build_external_messages(
 
     replays_reasoning = (
         provider_type == "llama_cpp"
-        or (provider_type in ("vllm", "unsloth_studio") and preserve_thinking is True)
+        or (provider_type in ("vllm", "unsloth_studio", "custom") and preserve_thinking is True)
         or _is_kimi_k3(provider_type, model)
         # DeepSeek thinking with tools 400s without it (api-docs.deepseek.com/guides/thinking_mode).
         or is_deepseek_api(provider_type, base_url)
@@ -37461,12 +37485,13 @@ async def _proxy_to_external_provider(
         for m in chat_messages
         if m.get("reasoning_content")
         and payload.preserve_thinking
-        and provider_type in ("vllm", "unsloth_studio", "llama_cpp")
+        and provider_type in ("vllm", "unsloth_studio", "llama_cpp", "custom")
         and (_rolling or _ui_events)
     }
     _thought_window = _earlier_thoughts and min(
         filter(None, (payload.context_window, await client.served_context_window(model))),
-        default = 0,
+        # Several Custom engines report no window; a prompt they refuse is sent again without thoughts.
+        default = sys.maxsize if provider_type == "custom" else 0,
     )
 
     def _with_earlier_thoughts_that_fit(messages, tools = _external_fit_tools):

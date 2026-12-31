@@ -19,6 +19,7 @@ from utils.account_context import OWNER, AccountContext, current_account, is_own
 OPENAI_AUTO_SWITCH_SETTING_KEY = "openai_api_auto_switch_model"
 OPENAI_AUTO_DOWNLOAD_SETTING_KEY = "openai_api_auto_download_model"
 AUTO_UNLOAD_IDLE_SETTING_KEY = "openai_api_auto_unload_idle_seconds"
+AUTO_UNLOAD_STANDALONE_SETTING_KEY = "openai_api_auto_unload_standalone"
 MEDIA_AUTO_SWITCH_SETTING_KEY = "media_api_auto_switch_model"
 MEDIA_AUTO_UNLOAD_IDLE_SETTING_KEY = "media_auto_unload_idle_seconds"
 AUTO_UNLOAD_KEEP_KV_SETTING_KEY = "openai_api_auto_unload_keep_kv"
@@ -141,9 +142,17 @@ def _env_media_idle_seconds() -> Optional[int]:
     return _env_ttl(MEDIA_IDLE_TTL_ENV_VAR)
 
 
+def _idle_seconds_need_auto_switch() -> bool:
+    """A TTL saved before the two settings were split keeps the old rule until re-saved."""
+    return not _coerce_bool(_cached_setting(AUTO_UNLOAD_STANDALONE_SETTING_KEY, None))
+
+
 def get_stored_auto_unload_idle_seconds() -> int:
+    """Ignores the residency veto, so the UI can show a paused TTL."""
     stored = _stored_idle_seconds()
     if stored is not None:
+        if _idle_seconds_need_auto_switch() and not get_openai_auto_switch_enabled():
+            return 0
         return _apply_idle_floor(stored)
     env = _env_idle_seconds()
     return env if env is not None else DEFAULT_AUTO_UNLOAD_IDLE_SECONDS
@@ -168,13 +177,7 @@ def _residency_vetoes_unload() -> bool:
 def get_auto_unload_idle_seconds() -> int:
     if _residency_vetoes_unload():
         return 0
-    stored = _stored_idle_seconds()
-    if stored is not None:
-        # UI/API values need auto-switch; off reports 0.
-        return _apply_idle_floor(stored) if get_openai_auto_switch_enabled() else 0
-    # UNSLOTH_MODEL_IDLE_TTL works even with auto-switch off (headless).
-    env = _env_idle_seconds()
-    return env if env is not None else 0
+    return get_stored_auto_unload_idle_seconds()
 
 
 def get_media_auto_unload_idle_seconds() -> int:
@@ -186,11 +189,7 @@ def get_media_auto_unload_idle_seconds() -> int:
 
 def idle_unload_is_configured() -> bool:
     """Ignores the residency veto; use when deciding to DISCARD saved state."""
-    stored = _stored_idle_seconds()
-    if stored is not None:
-        return _apply_idle_floor(stored) > 0 and get_openai_auto_switch_enabled()
-    env = _env_idle_seconds()
-    return env is not None and env > 0
+    return get_stored_auto_unload_idle_seconds() > 0
 
 
 def get_auto_unload_keep_kv() -> bool:
@@ -246,6 +245,8 @@ def set_openai_auto_switch(
         MEDIA_AUTO_SWITCH_SETTING_KEY: _parse_switch(media_auto_switch, "Media auto-switch"),
     }
     updates = {key: value for key, value in parsed.items() if value is not None}
+    if AUTO_UNLOAD_IDLE_SETTING_KEY in updates:
+        updates[AUTO_UNLOAD_STANDALONE_SETTING_KEY] = True
     from storage.studio_db import upsert_app_settings
 
     upsert_app_settings(updates)
