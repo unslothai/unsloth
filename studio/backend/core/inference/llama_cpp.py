@@ -21353,7 +21353,7 @@ _PROMPT_FREE_FLOORS = (
             (_KV_LEND_FREE_MIB_16, 320),
         )
     ),
-    # 24 GB: a prompt that filled 242,432 tokens left 151 MiB. The plan keeps 736 MiB, so the cache stays as it is.
+    # 24 GB: a prompt near the end of the context left 151 MiB. The plan keeps 736 MiB: no fit_target.
     _PromptFreeFloor(
         frozenset({_QWEN35_MOE_ARCH}),
         "qwen3.6-35b-a3b-ud-q4_k_xl",
