@@ -74,7 +74,6 @@ def recipe_mapping(source, dataset) -> Optional[dict[str, str]]:
     written = [name for name in names if kind(name) in _WRITTEN and name not in system]
 
     def context_of(pair, shown):
-        """{column: role} of those columns that are context beside this question and answer."""
         ends = dict(zip(("question", "answer"), pair))
         guess = detect_custom_format_heuristic(
             [
@@ -90,7 +89,6 @@ def recipe_mapping(source, dataset) -> Optional[dict[str, str]]:
         return {name: guess[name] for name in shown if name in guess and name not in ends}
 
     def with_context(mapping):
-        """Adds what the prompt of the answer showed beside the question, such as a passage."""
         pair = {role: name for name, role in mapping.items()}
         if len(mapping) != 2 or len(pair) != 2:
             return mapping
@@ -99,7 +97,6 @@ def recipe_mapping(source, dataset) -> Optional[dict[str, str]]:
         return {**mapping, **context_of((pair["user"], pair["assistant"]), shown)}
 
     def behind(name):
-        """Every column that the prompt of this one shows, also through other columns."""
         reached, todo = set(), [name]
         while todo:
             new = _reads(columns.get(todo.pop(), {})) & columns.keys() - reached
@@ -136,14 +133,12 @@ def recipe_mapping(source, dataset) -> Optional[dict[str, str]]:
                 for other in behind(name) & set(texts)
             )
         ]
-        # A draft of the answer comes after the question, so there the prompts decide. A question that was
-        # rewritten from another one is no draft: the answer was shown the new one only.
+        # A question rewritten from another one is no draft: the answer was shown only the new one.
         if mapping and not drafts:
             return with_context(mapping)
     answer = next((name for name in reversed(texts) if behind(name) & set(texts)), None)
     if answer:
         before = behind(answer)
-        # The question is the one text that all others start from; whatever is unclear, the page asks.
         first = [name for name in texts if name in before and not behind(name) & set(texts)]
         named = [name for name in texts if name in before and _ANSWER.search(name)]
         if len(first) != 1 or first[0] not in _reads(columns[answer]):
@@ -178,7 +173,6 @@ def run_mapping(
     dataset,
     trained = None,
 ) -> Optional[dict[str, str]]:
-    """For an API run without columns; ``trained`` applies to eval rows that have its columns."""
     from .format_detection import detect_dataset_format
 
     mapping = recipe_mapping(sources[0], dataset) if sources and len(sources) == 1 else None

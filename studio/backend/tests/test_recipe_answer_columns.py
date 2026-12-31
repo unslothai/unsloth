@@ -21,13 +21,13 @@ _STUBBED: list[str] = []
 
 
 def _stub_if_missing(name, attrs):
-    """Stub unsloth and trl, absent from the backend job; __spec__ None keeps the shadow guard inert."""
+    """__spec__ None keeps the shadow guard inert."""
     if name in sys.modules:
         return
     try:
         importlib.import_module(name)
         return
-    except Exception:  # noqa: BLE001 - unusable here either way, so stub it
+    except Exception:  # noqa: BLE001
         pass
     _STUBBED.append(name)
     mod = types.ModuleType(name)

@@ -40,7 +40,6 @@ def check_dataset_format(
     more_rows: bool = False,
     source: Optional[str] = None,
 ) -> dict:
-    """``source`` is the path of a local dataset: a Data Recipes run names its own columns there."""
     sample = _first_row(dataset)
     columns = _column_names(dataset, sample)
     multimodal_info = detect_multimodal_dataset(dataset)
