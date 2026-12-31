@@ -92,6 +92,7 @@ export function estimateKey(
   if (!request) return null;
   return JSON.stringify([
     request.modelPath,
+    request.loaded ?? false,
     request.ggufVariant ?? null,
     request.engramPrecision ?? null,
     tokenIdentity(request.hfToken),
@@ -130,15 +131,12 @@ export function useMemoryEstimate(
   {
     refreshMemory = false,
     gpuDevices,
-    resident = false,
-  }: { refreshMemory?: boolean; gpuDevices?: SystemGpuDevice[]; resident?: boolean } = {},
+  }: { refreshMemory?: boolean; gpuDevices?: SystemGpuDevice[] } = {},
 ): MemoryEstimateState {
   const inventory = splitInventory(request, gpuDevices);
   const refreshSplitMemory = inventory?.usesFreeMemory === true;
   const settings = estimateKey(request, inventory);
-  // A loaded model is priced by what it runs, so loading it with the same settings asks again.
-  const prefix = refreshMemory ? "probe:" : resident ? "resident:" : "";
-  const key = settings !== null ? `${prefix}${settings}` : null;
+  const key = refreshMemory && settings !== null ? `probe:${settings}` : settings;
   // Computed in render: the clearing effect runs after paint and would flash old numbers.
   const currentIdentity =
     request == null

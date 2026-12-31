@@ -1296,6 +1296,11 @@ class EstimateMemoryRequest(BaseModel):
         "carrying its own quantization is priced at its shards, and asking for 4 "
         "bits on top can make it unsizable, because the real load refuses that.",
     )
+    loaded: bool = Field(
+        False,
+        description = "These are the settings of the GGUF that is running now, so price what its "
+        "launch settled on (context, slots, batches, drafter). Ignored if it is not loaded.",
+    )
     cache_type_kv: Optional[str] = Field(
         None,
         description = "KV cache dtype to price. The biggest lever on this estimate at "
@@ -1307,9 +1312,8 @@ class EstimateMemoryRequest(BaseModel):
         le = PARALLEL_MAX,
         description = "Serving slots (--parallel); scales both the cache and the buffers.",
     )
-    # Up to llama.cpp's uint32, not BATCH_MAX: a running model's -b can exceed what a load may ask for.
-    n_batch: Optional[int] = Field(None, ge = BATCH_MIN, le = 2**32 - 1)
-    n_ubatch: Optional[int] = Field(None, ge = BATCH_MIN, le = 2**32 - 1)
+    n_batch: Optional[int] = Field(None, ge = BATCH_MIN, le = BATCH_MAX)
+    n_ubatch: Optional[int] = Field(None, ge = BATCH_MIN, le = BATCH_MAX)
     ctx_checkpoints: Optional[int] = Field(None, ge = 0, le = CTX_CHECKPOINTS_MAX)
     cache_ram: Optional[int] = Field(
         None,

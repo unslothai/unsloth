@@ -64,6 +64,8 @@ export type MlxOffloadablePart = "ple" | "experts";
 
 export interface MemoryEstimateRequest {
   modelPath: string;
+  /** The settings of the GGUF running now: price what its launch settled on. */
+  loaded?: boolean;
   ggufVariant?: string | null;
   engramPrecision?: string | null;
   hfToken?: string | null;
@@ -167,6 +169,7 @@ function estimateRequestBody(
 ): string {
   return JSON.stringify({
     model_path: payload.modelPath,
+    loaded: payload.loaded ?? false,
     gguf_variant: payload.ggufVariant ?? null,
     engram_precision: payload.engramPrecision ?? null,
     hf_token: payload.hfToken ?? null,

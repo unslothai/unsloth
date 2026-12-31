@@ -70,15 +70,12 @@ test("opening the ring counts the split on demand, so /context need not be typed
 test("the memory estimate for the loaded model prices its real context and slots, not the native window", () => {
   const page = readSrc("features/model-picker/components/model-config-page.tsx");
   assert.match(page, /nCtx: resolveEstimateContext\(runtimeConfig\.customContextLength \?\? activeLoadedContext\)/);
-  assert.match(page, /runtimeConfig\.nParallel \?\?\s*\(activeLoadedContext != null \? loadedParallelSlots : null\)/);
+  assert.match(page, /runtimeConfig\.nParallel \?\? \(activeLoadedContext != null \? loadedParallelSlots : null\)/);
 });
 
-test("only the unchanged GGUF passes its running slots and batches to the panel estimate", () => {
+test("only the unchanged loaded GGUF is priced as the one that is running", () => {
   const page = readSrc("features/model-picker/components/model-config-page.tsx");
-  assert.match(
-    page,
-    /estimateBatchSettings\(\s*\{\s*\.\.\.runtimeConfig,[^}]*\},\s*pricingResident && target\.isGguf\s*\? \{ loadedParallelSlots, loadedEffectiveNBatch, loadedEffectiveNUbatch \}\s*: null/,
-  );
+  assert.match(page, /loaded: pricingResident && target\.isGguf && !residentModelLoading,/);
 });
 
 test("the loaded-weights line is gone and a loaded model's estimate does not wait for the header probe", () => {
