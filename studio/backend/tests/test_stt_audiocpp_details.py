@@ -310,7 +310,7 @@ def test_other_families_keep_the_bare_code(fake, side, source):
     assert [body["language"] for body in fake.bodies] == ["ja", "en", "en"]
 
 
-@pytest.mark.parametrize("duration, timeout", [(2.0, 600.0), (300.0, 600.0), (7200.0, 14400.0)])
+@pytest.mark.parametrize("duration, timeout", [(2.0, 600.0), (100.0, 600.0), (7200.0, 43200.0)])
 def test_the_transcribe_timeout_grows_with_long_audio(
     fake, side, source, monkeypatch, duration, timeout
 ):

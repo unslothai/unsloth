@@ -44,7 +44,11 @@ from core.inference.audio_cpp_server import (
     AudioCppUnavailableError,
     runtime_runs_on_cpu,
 )
-from core.inference.stt_ggml_sidecar import _pcm_to_wav_bytes
+from core.inference.stt_ggml_sidecar import (
+    _pcm_to_wav_bytes,
+    _transcribe_timeout,
+    _TRANSCRIBE_TIMEOUT_SECONDS,
+)
 from core.inference.stt_sidecar import (
     QWEN3_ASR_LANGUAGE_NAMES,
     STT_KEEP_ALIVE_SECONDS,
@@ -67,12 +71,7 @@ from loggers import get_logger
 
 logger = get_logger(__name__)
 
-_TRANSCRIBE_TIMEOUT_SECONDS = 600.0
 _DETAILS_PATH = "/v1/audio/transcriptions/details"
-
-
-def _transcribe_timeout(duration: Optional[float]) -> float:
-    return max(_TRANSCRIBE_TIMEOUT_SECONDS, 2.0 * (duration or 0))
 
 
 # Fixed chunking keeps the runtime off its Silero VAD, which Studio does not ship.
