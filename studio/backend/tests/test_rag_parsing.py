@@ -1459,10 +1459,12 @@ def test_docx_strike_respects_hidden_runs_and_line_breaks(tmp_path):
         tmp_path,
         "<w:p>"
         + _r("Choose ")
-        + '<w:r><w:rPr><w:strike/></w:rPr><w:t>bus</w:t><w:br/><w:t>tram </w:t></w:r>'
-        + '<w:r><w:rPr><w:strike/><w:vanish/></w:rPr><w:t>hidden</w:t></w:r>'
+        + "<w:r><w:rPr><w:strike/></w:rPr><w:t>bus</w:t><w:br/><w:t>tram </w:t></w:r>"
+        + "<w:r><w:rPr><w:strike/><w:vanish/></w:rPr><w:t>hidden</w:t></w:r>"
         + '<w:r><w:rPr><w:dstrike w:val="off"/></w:rPr><w:t>rail</w:t></w:r>'
-        + _r(" over 2 km") + _sup("2") + "</w:p>",
+        + _r(" over 2 km")
+        + _sup("2")
+        + "</w:p>",
     )
     assert text == "Choose ~~bus~~\n~~tram~~ rail over 2 km^2"
 
