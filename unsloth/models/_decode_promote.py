@@ -478,6 +478,28 @@ def _lift_experts(
     return lift(budgets)
 
 
+def _reads_in_place(model, rows, kwargs):
+    """False where the routed kernels never read experts in place, so copies of the resident stacks stay unused:
+    a token of all rows routes to too few or too many. Unknown sizes count as readable."""
+    config = getattr(model, "config", None)
+    config = _config_attr(config, "text_config") or config
+    names = ("num_experts", "num_local_experts", "n_routed_experts")
+    count = next((n for n in (_config_attr(config, k) for k in names) if n), None)
+    top_k = _config_attr(config, "num_experts_per_tok")
+    if (
+        type(count) is not int
+        or type(top_k) is not int
+        or kwargs.get("assistant_model") is not None
+    ):
+        return True
+    try:
+        from unsloth_zoo.offloaded_experts import _IN_PLACE_ROUTES
+        from unsloth_zoo.temporary_patches.moe_routed import nf4_slot_limit
+    except ImportError:
+        return True
+    return _IN_PLACE_ROUTES <= rows * top_k <= nf4_slot_limit(count)
+
+
 def _borrows(swapper, rows, new_tokens):
     """Never with disk layers or several cards: lift_experts declines them, but the reader's `lending` does not."""
     return (
@@ -783,7 +805,7 @@ def generate_with_decode_promote(generate, for_training = None):
         swapper.__dict__[_CALL] = (working, kept_rows + all_rows)
         if _caches_experts(swapper):
             swapper._experts.prepare(rows * prompt_len)
-        lend = _borrows(swapper, rows, new_tokens)
+        lend = _borrows(swapper, rows, new_tokens) and _reads_in_place(self, rows, kwargs)
         moved, nbytes, seconds = _promote(self, swapper, device, need, lift_need, lend)
         returned = swapper.__dict__.get(_RETURN) or {}
         if "began" in returned:

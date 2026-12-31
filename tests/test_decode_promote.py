@@ -899,6 +899,31 @@ def test_long_generates_of_several_rows_borrow_the_layers_on_the_card(mod, rows,
     assert seen[1] is seen[0] and seen[0].calls[-1] is False
 
 
+@pytest.mark.parametrize(
+    "rows, top_k, experts, lends",
+    [
+        (4, 4, 64, False),
+        (5, 4, 64, True),
+        (16, 8, 128, True),
+        (17, 8, 128, False),
+        (32, 8, None, True),
+    ],
+)
+def test_no_copies_of_experts_no_step_can_read_in_place(
+    mod, monkeypatch, rows, top_k, experts, lends
+):
+    routed = pytest.importorskip("unsloth_zoo.temporary_patches.moe_routed")
+    pytest.importorskip("unsloth_zoo.offloaded_experts")
+    monkeypatch.setattr(routed, "nf4_slot_limit", lambda count: count)
+    sw = _LendingSwapper(layers = 12)
+    model = _Model(sw)
+    text = types.SimpleNamespace(num_local_experts = experts, num_experts_per_tok = top_k)
+    model.config.text_config = types.SimpleNamespace(**{**vars(model.config), **vars(text)})
+    gen = mod.generate_with_decode_promote(lambda self, *a, **k: "tokens")
+    gen(model, input_ids = torch.zeros(rows, 10, dtype = torch.long), max_new_tokens = 256)
+    assert sw._experts.asked is lends and sw._experts.calls[0] is lends
+
+
 @pytest.mark.parametrize("why", ["disk", "cards"])
 def test_disk_layers_and_several_cards_do_not_borrow(mod, why):
     sw = _LendingSwapper(layers = 12)
