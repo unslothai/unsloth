@@ -763,7 +763,9 @@ def _unsloth_reset_stray_compile_cache(self):
             "reset the torch.compile graph cache it poisoned so training starts clean. "
             "To avoid this, run any pre-train probe under `with torch.no_grad():`."
         )
+    _release_last_error_frames()
     _restart_unfinished_checkpoint_count()
+    _forget_forward_without_backward(model)
     for _m in markers:
         hook = _m.pop("hook", None)
         if hook is not None:
@@ -787,6 +789,20 @@ def _inside_training_step():
     return False
 
 
+def _release_last_error_frames():
+    """A notebook keeps its last error, whose finished frames can pin a stopped step on the GPU; the error and traceback stay."""
+    import sys
+
+    error = getattr(sys, "last_exc", None) or getattr(sys, "last_value", None)
+    if not isinstance(error, BaseException):
+        return
+    try:
+        from .loader_utils import _release_traceback_locals
+        _release_traceback_locals(error)
+    except Exception:
+        pass
+
+
 def _restart_unfinished_checkpoint_count():
     """A partial layer count, left by a forward without backward, keeps the wrong layer on the GPU."""
     import sys
@@ -798,6 +814,17 @@ def _restart_unfinished_checkpoint_count():
         zoo_gc.reset_unsloth_gradient_checkpointing_buffers()
     except Exception:
         pass
+
+
+def _forget_forward_without_backward(model):
+    """Without its backward, a stopped forward looks like a chunked loss and would pin the plan at the stopped batch's count."""
+    planner = getattr(model, "_unsloth_auto_skip", None)
+    if not isinstance(planner, _AutoCheckpointSkip) or _inside_training_step():
+        return
+    if planner.sizing is not None:  # before that, a real chunked loss must still be noticed
+        # One train() can come here more than once: the later calls find backward_seen already set.
+        planner.cut_short = planner.cut_short or not planner.backward_seen
+        planner.backward_seen = True
 
 
 def _smart_gradient_checkpointing_patched():
@@ -14525,6 +14552,7 @@ class _AutoCheckpointSkip:
         self.dynamic = True
         self.planned = 0
         self.backward_seen = False
+        self.cut_short = False
         self.foreign = None
         self.forwards_seen = -1
         self.forward_count = None
@@ -15473,6 +15501,7 @@ class _AutoCheckpointSkip:
     def _fit_to_peak(self):
         """Peaks are never reset, so a peak seen before says nothing new about the last step."""
         s = self.sizing
+        cut_short, self.cut_short = self.cut_short, False
         device = getattr(self, "device", None)
         seen = getattr(self, "peak_seen", None)
         if s is None or device is None or seen is None:
@@ -15491,6 +15520,8 @@ class _AutoCheckpointSkip:
             return
         limit = min(int(total) - other, self._fraction_limit(device, int(total)))
         shortfall = s["margin"] - (limit - peak)
+        if cut_short and shortfall <= 0:
+            return  # a stopped step had not reached its peak: the room it left is not free
         if self._use_peak(-shortfall, new) or not new:
             return
         if shortfall <= 0:
