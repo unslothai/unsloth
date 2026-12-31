@@ -538,6 +538,21 @@ def test_an_unproven_family_still_runs_eager_on_new_torch(monkeypatch):
     caps.check(caps.query_from(_Layout(), object, model, None))
 
 
+@pytest.mark.parametrize("asked", [False, True])
+@pytest.mark.parametrize("cp", [1, 2])
+def test_compiled_layers_keep_the_default_rows_of_each_layout(cp, asked, monkeypatch):
+    from unsloth.models import tp_env
+
+    caps, _ = _query()
+    monkeypatch.delenv("UNSLOTH_BLOCK_COMPILE", raising = False)
+    monkeypatch.setattr(caps, "_trainer_kind", lambda cls: "sft")
+    monkeypatch.setattr(caps, "_torch_version", lambda: (2, 13))
+    layout = type("Layout", (_Layout,), {"cp": cp, "cp_backend": "ulysses" if cp > 1 else None})()
+    monkeypatch.setattr(tp_env, "env_layout", lambda: layout)
+    packs = caps.pipeline_packs_rows(object, _compiled_model("qwen3_moe"), None, asked = asked)
+    assert packs == (asked or cp > 1)
+
+
 def test_layers_another_layout_keeps_eager_still_count_as_block_compiled():
     from unsloth.models import _block_compile
 

@@ -2699,12 +2699,13 @@ def pipeline_packs_rows(
     def supported(**kw):
         return cell_status(dataclasses.replace(query, **kw))[0] == "supported"
 
-    # Compiled layers take padded rows as fast or faster (two RTX 3060: 106 ms a step, 114 with packed rows).
-    if query.compile == "block" and not asked and supported(packing = False):
+    # Measured without cp only: compiled layers take padded rows as fast or faster.
+    pads = query.compile == "block" and not asked and supported(packing = False)
+    if pads and query.cp == 1:
         return False
     if supported(packing = True):
         return True
-    if query.compile != "block" or os.environ.get("UNSLOTH_BLOCK_COMPILE"):
+    if pads or query.compile != "block" or os.environ.get("UNSLOTH_BLOCK_COMPILE"):
         return False
     return supported(packing = True, compile = "eager")  # settle_pipeline_moe_defaults
 
