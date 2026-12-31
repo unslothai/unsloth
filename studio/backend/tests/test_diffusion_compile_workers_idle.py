@@ -65,7 +65,7 @@ def test_a_placed_pipeline_is_known_until_it_is_unloaded():
         pass
 
     pipe = Pipe()
-    with pytest.raises(Exception):  # noqa: B017 - the stand-in plan ends right after the note
+    with pytest.raises(Exception):  # noqa: B017
         dm.apply_memory_plan(pipe, SimpleNamespace(), device = "cpu")
     assert pipe in dm.PLACED_PIPES
     count = len(dm.PLACED_PIPES)
@@ -105,7 +105,7 @@ def test_workers_end_at_once_only_while_ram_is_short(monkeypatch):
     pool, ended = _stand_in(monkeypatch, short = True)
     assert _run(pool) < 0.3 and len(ended) == 1
     pool, ended = _stand_in(monkeypatch, short = False)
-    assert _run(pool) >= 0.3 and len(ended) == 1  # PyTorch's own time
+    assert _run(pool) >= 0.3 and len(ended) == 1
 
 
 def test_ram_that_gets_short_later_ends_them(monkeypatch):
@@ -164,7 +164,6 @@ def test_studios_warm_up_makes_the_small_workers(monkeypatch):
 
 
 def test_the_knob_would_change_the_kernel_cache_key():
-    """Why the timer is set and not the knob: with it here, the knob is the simpler way."""
     from torch._inductor import config
     if hasattr(config, "quiesce_async_compile_time"):
         assert "quiesce_async_compile_time" not in config._cache_config_ignore_prefix
@@ -204,7 +203,6 @@ def _pool(nprocs):
     return workers.WorkerPool(nprocs)
 
 
-# Runs in a worker: MiB that this process does not share, after a collection.
 _OWN_MIB = (
     "[__import__('gc').collect(), sum(int(l.split()[1]) for l in open('/proc/self/smaps_rollup')"
     " if l.startswith('Private_Dirty')) / 1024][1]"
@@ -272,7 +270,6 @@ sys.meta_path.insert(0, Broken())
         pool.shutdown()
 
 
-# Read in a worker: what the helper had loaded and opened before the fork.
 _HELPER = (
     "(__import__('torch').cuda.is_initialized(), [l.split()[-1] for l in open('/proc/%d/maps' % __import__('os')"
     ".getppid()) if '/dev/nvidia' in l or '/dev/kfd' in l or l.rstrip().endswith(('.safetensors', '.gguf'))],"
@@ -291,7 +288,6 @@ def test_the_helper_starts_no_gpu_and_opens_no_model(monkeypatch):
         finally:
             pool.shutdown()
     added = {name.partition(".")[0] for name in set(modules["1"]) - set(modules["0"])}
-    # utils: the helper's own folder has a file of that name
     allowed = {"torch", "triton", "core", "utils"} | set(sys.stdlib_module_names)
     assert not added - allowed, added - allowed
 
@@ -306,7 +302,6 @@ def test_real_workers_end_after_the_last_job_and_start_again(monkeypatch):
         pool.submit(os.getpid).result(120)
         helper = pool.process.pid
         assert len(_children(helper)) >= 3
-        # a job longer than the idle time keeps its workers
         slow = pool.submit(time.sleep, 6)
         pool.submit(os.getpid).result(120)
         before = set(_children(helper))

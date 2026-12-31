@@ -98,7 +98,7 @@ def warm_compile_pool(logger: Any = None) -> bool:
         try:
             from . import diffusion_compile_workers
             diffusion_compile_workers.install()
-        except Exception as exc:  # noqa: BLE001 - another torch layout: its own workers
+        except Exception as exc:  # noqa: BLE001
             if logger is not None:
                 logger.debug("diffusion.bg_compile: PyTorch's own compile workers: %s", exc)
         AsyncCompile.warm_pool()

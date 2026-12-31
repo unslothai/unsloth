@@ -9874,7 +9874,6 @@ def _measured_request_extra_mib(
     return max(0, int(need) - int(headroom))
 
 
-# Every placed pipeline that is still loaded.
 PLACED_PIPES: weakref.WeakSet = weakref.WeakSet()
 
 

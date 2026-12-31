@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""torch.compile's worker processes on Linux: about 35 MB each instead of 110, and gone soon after the last kernel
-while RAM is short. PyTorch keeps up to 16 of them for 60 s.
-
-PyTorch's helper process imports this file: nothing heavy up here."""
+"""torch.compile workers that end early while RAM is short. PyTorch's helper imports this file: keep it light."""
 
 from __future__ import annotations
 
@@ -19,11 +16,9 @@ from typing import Any
 from torch._inductor.compile_worker.subproc_pool import SubprocPickler, SubprocPool
 
 PRELOAD_ENV = "UNSLOTH_DIFFUSION_COMPILE_WORKERS_PRELOAD"
-# Idle seconds before the workers may end; 0 keeps PyTorch's 60 s.
 IDLE_ENV = "UNSLOTH_DIFFUSION_COMPILE_WORKERS_IDLE_S"
 _IDLE_S = 3.0
-# What a worker imports for its first kernel. Imports only: a compile in the helper would set PyTorch's torch_key before
-# the helper's own main() does, which ends it.
+# Imports only: a compile in the helper would set PyTorch's torch_key before the helper's own main() does, which ends it.
 _PRELOAD = (
     "torch._inductor.runtime.triton_heuristics",
     "torch._inductor.runtime.triton_helpers",
@@ -82,7 +77,6 @@ def _helper_finds_this_file() -> bool:
         import torch._inductor.compile_worker as helper
         from torch._inductor.utils import python_subprocess_env
 
-        # The helper is run as a file: its own folder comes first.
         path = [os.path.dirname(helper.__file__ or helper.__path__[0])]
         path += python_subprocess_env()["PYTHONPATH"].split(os.pathsep)
         top = __name__.partition(".")[0]
@@ -96,7 +90,6 @@ def _helper_finds_this_file() -> bool:
 
 
 def ram_is_short() -> bool:
-    """Less than the reserve is free beside the weights that every step reads from their file."""
     try:
         from . import diffusion_memory as dm
         from .diffusion_small_host import host_reserve_mib
@@ -104,7 +97,7 @@ def ram_is_short() -> bool:
         mapped = sum(dm._mapped_denoiser_mib(pipe) for pipe in tuple(dm.PLACED_PIPES))
         free = dm._host_memory_after_writing_mib(mapped)
         return free is not None and free < host_reserve_mib(dm._host_ram_capacity_mib())
-    except Exception:  # noqa: BLE001 - unreadable: PyTorch's 60 s
+    except Exception:  # noqa: BLE001
         return False
 
 
@@ -129,16 +122,14 @@ class WorkerPool(SubprocPool):
             timer.duration, timer.sleep_time, timer.call = idle, idle / 2, self._end_when_short
 
     def _end_when_short(self) -> None:
-        """On the timer's thread; a finished job sets last_called and starts the next timer thread."""
         timer = self.timer
         look = self._look = object()
         step = timer.duration
         left = self._torch_idle_s - step
-        # A look costs about 10 ms: at 3, 6, 12, 24 and 48 s.
         while self._look is look and timer.last_called is None and not timer.exit:
             busy = getattr(self, "pending_jobs", None) or getattr(self, "pending_futures", None)
             if not busy and (left <= 0 or ram_is_short()):
-                with contextlib.suppress(RuntimeError, OSError):  # closed meanwhile
+                with contextlib.suppress(RuntimeError, OSError):
                     self.quiesce()
                 return
             pause = step if busy else min(step, max(left, 0))
@@ -148,9 +139,7 @@ class WorkerPool(SubprocPool):
 
 
 def install() -> bool:
-    """For every pool made from now on."""
     from torch._inductor import async_compile
-
     if async_compile.SubprocPool is SubprocPool and not async_compile._pool_set:
         async_compile.SubprocPool = WorkerPool
     return async_compile.SubprocPool is WorkerPool
