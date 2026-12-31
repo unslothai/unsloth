@@ -645,8 +645,8 @@ class _RootExpression:
         value = self.factor()
         if self.take("^"):
             braced = self.take("{")
-            # e^{-1/2} and (1/e)^{1/e} need the whole exponent, not an integer.
-            if braced and self.has_euler and value > 0:
+            # 2^{1/2}, e^{-1/2} and (1/e)^{1/e} need the whole exponent, not an integer.
+            if braced and value > 0:
                 exponent = self.group("}")
             else:
                 sign = -1 if self.take("-") else 1
@@ -655,8 +655,8 @@ class _RootExpression:
                 if braced:
                     self.need("}")
             powered = math.exp(exponent) if value == math.e else value**exponent
-            # e^{-9999} underflows, it is not 0.
-            return math.nan if self.has_euler and value and not powered else powered
+            # e^{-9999} and 2^{-99999/2} underflow, they are not 0.
+            return math.nan if value and not powered else powered
         return value
 
     def group(self, close: str) -> float:
