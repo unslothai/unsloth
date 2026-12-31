@@ -360,6 +360,7 @@ def _pins(
     encoder_mib,
     planned = True,
     dit = None,
+    slabs = False,
 ):
     """MiB a 16 GB PC page-locks for the denoiser and for the encoder, and MiB set aside before the top-level weights."""
     pytest.importorskip("diffusers")
@@ -392,6 +393,7 @@ def _pins(
         "_module_registered_mib": lambda m: size[id(m)],
         "_encoder_background_pin_wanted": lambda *_a: True,
         "_apply_group_offloading_packed": lambda *_a, **_k: None,
+        "_encoder_slab_pins": lambda: slabs,  # what Windows does in place of a prefix
         "_pin_top_level_group": lambda _m, _log, mib, **_k: aside.append(mib[0]) or True,
         "install_group_prefetch": lambda *_a, **_k: 0,
         "install_group_pin_wait": lambda: True,
@@ -467,15 +469,15 @@ def test_a_16_bit_denoiser_first_still_locks_its_top_level_weights(host, monkeyp
 
 @needs_torchao
 @pytest.mark.parametrize("tier", ["group", "streaming"])
-@pytest.mark.parametrize("system", ["win32", "WSL2"])
+@pytest.mark.parametrize("system", ["Windows", "WSL2"])
 def test_windows_locks_not_one_mib_more_than_before(real_fast_pin, host, monkeypatch, tier, system):
     """Page-locked RAM counts against the Windows commit limit, so no share of the denoiser is added there."""
-    if system == "win32":
-        monkeypatch.setattr(dm.sys, "platform", "win32")
+    with monkeypatch.context() as m:
+        m.setattr(dm.sys, "platform", "win32")
         assert not real_fast_pin("cuda")
-        monkeypatch.setattr(dm.sys, "platform", "linux")  # the rest of the load path runs here
     monkeypatch.setattr(dm, "_fast_pin_supported", lambda device = None: False)
-    now = _pins(monkeypatch, host, tier, 10_633, 12_672, 4_116)
+    sizes = (host, tier, 10_633, 12_672, 4_116)
+    now = _pins(monkeypatch, *sizes, slabs = system == "Windows")
     monkeypatch.setenv(dm.DENOISER_PINS_FIRST_ENV, "0")
-    assert now == _pins(monkeypatch, host, tier, 10_633, 12_672, 4_116)
+    assert now == _pins(monkeypatch, *sizes, slabs = system == "Windows")
     assert now[:2] == (0, 4_116)
