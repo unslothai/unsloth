@@ -2949,7 +2949,7 @@ def _calls_the_trained_model(model, trained):
     except Exception:
         return False
     inside = {id(module) for module in trained.modules()}
-    # A module set with object.__setattr__ is no child: one from outside the trained model is a teacher of its own.
+    # object.__setattr__ modules are not children; a held one outside the trained model is a teacher of its own.
     held = [value for value in vars(model).values() if isinstance(value, torch.nn.Module)]
     return id(head) in inside and all(id(module) in inside for module in held)
 
@@ -2963,7 +2963,7 @@ def _wrap_grpo_hidden_states_fallback(trainer_cls, attributes = ("model", "ref_m
         original_init(self, *args, **kwargs)
         for attribute in attributes:
             model = getattr(self, attribute, None)
-            # The trained model already returns the head input; a second wrapper finds no hidden states and reruns it.
+            # The trained model already returns the head input; a wrapper would find no hidden states and rerun it.
             if not _calls_the_trained_model(model, getattr(self, "model", None)):
                 _install_grpo_hidden_states_forward_wrapper(model)
 

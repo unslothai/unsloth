@@ -141,6 +141,5 @@ def test_which_models_count_as_the_trained_one():
     assert not calls(FrozenBaseTeacher(_student()), student)
     assert not any(calls(model, student) for model in (None, student, other))
     assert not calls(FrozenBaseTeacher(student), None)
-    # Layers of its own hidden from children(), with the student's head.
     other.lm_head = student.get_output_embeddings()
     assert not calls(FrozenBaseTeacher(other), student)
