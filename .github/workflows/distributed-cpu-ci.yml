@@ -197,19 +197,23 @@ jobs:
               tests/test_e*gloo*.py
               tests/test_la*gloo*.py
           - shard: gloo-cp-files-1
-            split: 1/4
+            split: 1/5
             selection: >-
               tests/test_cp_*gloo*.py
           - shard: gloo-cp-files-2
-            split: 2/4
+            split: 2/5
             selection: >-
               tests/test_cp_*gloo*.py
           - shard: gloo-cp-files-3
-            split: 3/4
+            split: 3/5
             selection: >-
               tests/test_cp_*gloo*.py
           - shard: gloo-cp-files-4
-            split: 4/4
+            split: 4/5
+            selection: >-
+              tests/test_cp_*gloo*.py
+          - shard: gloo-cp-files-5
+            split: 5/5
             selection: >-
               tests/test_cp_*gloo*.py
           - shard: gloo-tp-env-1
