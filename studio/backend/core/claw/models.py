@@ -551,6 +551,7 @@ class ModelKeeper:
         if ok:
             self.claw.config["model"] = arg
             await asyncio.to_thread(self.claw.persist_config)
+            self.claw.emit("settings")
             await reply(f"Loaded {arg}.")
             self.claw.emit("status", f"Model switched to {arg}.")
         else:

@@ -302,6 +302,26 @@ async def test_an_unknown_model_name_is_answered_without_looking_it_up(claw, mon
     assert loads == ["org/gone"] and "Request ID" not in said[-1]
 
 
+@pytest.mark.asyncio
+async def test_a_model_switched_by_command_reaches_open_windows(claw, monkeypatch):
+    service, _, _ = claw
+
+    async def reply(text):
+        pass
+
+    async def load(model, *_, **__):
+        return True, ""
+
+    monkeypatch.setattr(service.models, "load_model", load)
+    window = service.events.subscribe(None)
+    try:
+        await service.models.switch("org/small", reply)
+        seen = [window.get_nowait()["type"] for _ in range(window.qsize())]
+    finally:
+        service.events.unsubscribe(window)
+    assert service.config["model"] == "org/small" and "settings" in seen
+
+
 def test_a_saved_model_whose_files_are_gone_is_named(monkeypatch, tmp_path):
     from core.inference import local_model_resolver as local
     from core.scheduled_tasks import scheduler
