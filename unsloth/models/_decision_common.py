@@ -467,7 +467,6 @@ def _target_for(
     gold,
     unused: Optional[Callable] = None,
 ) -> tuple:
-    """(target, label); calls `unused` if there are probabilities and only the label can be used."""
     if not isinstance(gold, dict):
         gold = {"label": gold}
     label = _label(kind, gold.get("label"))

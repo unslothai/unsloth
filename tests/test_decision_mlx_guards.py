@@ -190,14 +190,12 @@ def test_a_mac_keeps_soft_gold_and_says_what_it_cannot_use(
         targets = [item["targets"][0] if clef else item["target"] for item in items]
         return targets, capsys.readouterr().out
 
-    # An Arrow struct gives this row the options of the other rows, as None.
     soft = {"outage": 3, "billing": 1, "login": None}
     assert build(soft) == ([[0.75, 0.25]], "")
     targets, said = build(soft, {"outage": "high"}, {"outage": 0, "billing": 0})
     assert targets == [[0.75, 0.25], [0.0, 1.0], [0.0, 1.0]]
     assert said.count("\n") == 1
     assert 'probabilities of 2 decisions could not be used (row 2: "team")' in said
-    # A skipped decision does not train on its label either.
     assert build({"outage": "high"}, state = "too long") == ([], "")
 
 

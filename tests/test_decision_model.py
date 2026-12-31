@@ -202,7 +202,6 @@ def test_gold_labels_and_probabilities():
     assert _target(noul, {"probabilities": {"true": 0.3}}) == ([pytest.approx(0.7), 0.3], 0)
     assert _target(noul, {"noul": 0.8}) == ([pytest.approx(0.2), 0.8], 1)
     assert _target(team, {"probabilities": {"outage": 3, "billing": 1}}) == ([0.75, 0.25], 0)
-    # An Arrow struct gives this row the options of the other rows, as None.
     padded = {"outage": 3, "billing": 1, "login": None}
     assert _target(team, {"label": "billing", "probabilities": padded}) == ([0.75, 0.25], 1)
     assert _target(team, {"probabilities": padded}) == ([0.75, 0.25], 0)
