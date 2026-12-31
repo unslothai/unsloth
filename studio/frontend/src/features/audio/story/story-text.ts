@@ -802,7 +802,7 @@ export function changePodcastSpeaker(
   name: string,
   choices: StoryChoices,
   added: readonly string[],
-): { text: string; choices: StoryChoices } | null {
+): { text: string; choices: StoryChoices; added: string[] } | null {
   const paragraphs = story.chapters.flatMap((chapter) => chapter.paragraphs);
   const at = paragraphs.findIndex(({ spans }) => spans.some((span) => span.said && span.key === key));
   const cue = paragraphs[at]?.cue;
@@ -825,16 +825,18 @@ export function changePodcastSpeaker(
   const changed = lines.join("");
   const remaining = { ...choices };
   delete remaining[key];
+  // One label fewer can drop a speaker below what the parser recognizes, so the names are kept.
+  const names = [...new Set([...added, ...paragraphs.flatMap((paragraph) => paragraph.cue?.name ?? []), name])];
   // A new name can change which labels the parser recognizes. Only commit an equivalent reading.
   const spoken = (story: Story) => story.chapters.flatMap(({ paragraphs }) =>
     paragraphs.flatMap(({ spans }) => spans.filter((span) => span.speaker !== null)),
   );
   const wanted = spoken(readStory(text, { ...choices, [key]: name }, added));
-  const actual = spoken(readStory(changed, remaining, added));
+  const actual = spoken(readStory(changed, remaining, names));
   if (actual.length !== wanted.length || actual.some((span, i) =>
     span.speaker !== wanted[i].speaker || span.text.trim() !== wanted[i].text.trim()
   )) return null;
-  return { text: changed, choices: remaining };
+  return { text: changed, choices: remaining, added: names };
 }
 
 const LONG = 900;

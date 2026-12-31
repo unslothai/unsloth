@@ -422,3 +422,19 @@ test("switching to a Latin name keeps an unspaced Chinese cue readable", async (
   await assign(view, -1, "Alice");
   assert.equal(shown.text, "小明:你好。\n小红:很好。\nAlice: 再见。");
 });
+
+test("a speaker left with one label keeps it, among directions added later and in wrapped lines", async () => {
+  const directed = "Sam: One.\n[Beat]\nMina: Two.\n[Beat]\n[Laughs]\nSam: Three.\n[Beat]\n[Music]\nMina: Four.\n[Beat]\n[Music]\nMina: Five.";
+  const more = "\nand then we went on\nabout it for a while";
+  const wrapped = ["Sam: One.", "Mina: Two.", "Sam: Three.", "Mina: Four."].map((line) => line + more).join("\n");
+  for (const text of [directed, wrapped]) {
+    run.useStoryDesk.setState({ choices: {}, added: [] });
+    const { shown, view, write } = await page(text);
+    await assign(view, 2, "Mina");
+    assert.equal(shown.text, text.replace("Sam: Three", "Mina: Three"));
+    await write(`${shown.text}\n[Beat]`);
+    const { story } = view.find("StorySheet")[0].props;
+    assert.deepEqual(story.cast.map(({ id, lines }: any) => [id, lines]), [["sam", 1], ["mina", text === directed ? 4 : 3]]);
+    view.close();
+  }
+});

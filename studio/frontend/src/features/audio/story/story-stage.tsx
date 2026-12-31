@@ -654,8 +654,9 @@ export function StoryStage({
                         const changed = way === "podcast" && story.script && read === text
                           ? changePodcastSpeaker(text, story, key, name, choices, added)
                           : null;
-                        useStoryDesk.setState({ choices: changed?.choices ?? { ...choices, [key]: name } });
-                        if (changed) onText(changed.text);
+                        if (!changed) return useStoryDesk.setState({ choices: { ...choices, [key]: name } });
+                        useStoryDesk.setState({ choices: changed.choices, added: changed.added });
+                        onText(changed.text);
                       }}
                     />
                     {story.script && !running && (
