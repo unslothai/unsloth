@@ -295,15 +295,8 @@ test("deleting an imported question takes all search replies and preserves edits
   assert.equal(headOf(t.result()), "a3");
 });
 
-test("a tool reply stops at a completed answer, user or system message", async () => {
-  const step = toolStep("mixed");
-  const mixed = {
-    ...step,
-    content: [...step.content, ...message("answer", "assistant").content],
-  };
+test("a reply split into several messages goes up to the next user or system message", async () => {
   for (const boundary of [
-    message("answer", "assistant"),
-    mixed,
     message("next", "user"),
     { ...message("system", "assistant"), role: "system" },
   ]) {
@@ -311,8 +304,12 @@ test("a tool reply stops at a completed answer, user or system message", async (
       headId: "other",
       messages: [
         { parentId: null, message: message("u1", "user") },
-        { parentId: "u1", message: toolStep("search") },
-        { parentId: "search", message: boundary },
+        { parentId: "u1", message: message("Let me look.", "assistant") },
+        { parentId: "Let me look.", message: toolStep("read") },
+        { parentId: "read", message: message("One more page.", "assistant") },
+        { parentId: "One more page.", message: toolStep("read2") },
+        { parentId: "read2", message: message("answer", "assistant") },
+        { parentId: "answer", message: boundary },
         { parentId: boundary.id, message: message("other", "assistant") },
       ],
     } as ExportedMessageRepository);
@@ -321,10 +318,8 @@ test("a tool reply stops at a completed answer, user or system message", async (
       messageId: "u1",
       remoteId: undefined,
     });
-    const kept =
-      boundary.role === "assistant" ? ["other"] : [boundary.id, "other"];
-    assert.deepEqual(idsOf(t.result()), kept);
-    assert.equal(parentOf(t.result(), kept[0]), null);
+    assert.deepEqual(idsOf(t.result()), [boundary.id, "other"]);
+    assert.equal(parentOf(t.result(), boundary.id), null);
     assert.equal(headOf(t.result()), "other");
   }
 });

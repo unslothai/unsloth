@@ -220,14 +220,13 @@ function messageIdsToDelete(
     else replies.set(parentId, [message]);
   }
 
-  // Imports can split a reply into tool steps and a final answer. Follow
-  // each branch only while its last part is a call awaiting a continuation.
+  // Imports can split one reply into several messages. Follow each branch to the next user message.
   const pending = [messageId];
   while (pending.length) {
     const parentId = pending.pop()!;
     for (const reply of replies.get(parentId) ?? []) {
       ids.push(reply.id);
-      if (reply.content.at(-1)?.type === "tool-call") pending.push(reply.id);
+      pending.push(reply.id);
     }
   }
   return ids;
