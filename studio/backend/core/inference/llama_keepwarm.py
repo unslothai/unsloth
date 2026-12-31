@@ -18,6 +18,7 @@ import shutil
 import math
 import threading
 import time
+import weakref
 from pathlib import Path
 from typing import Optional
 
@@ -641,9 +642,24 @@ def _resume_bytes(manifest) -> int:
     return total
 
 
+_kv_holders: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+
+
+def _held_kv_bytes() -> int:
+    return sum(holder.held_kv_bytes() for holder in list(_kv_holders))
+
+
+def _drop_held_kv(origin: Optional[str] = None) -> None:
+    for holder, saved_by in list(_kv_holders.items()):
+        if origin in (None, saved_by):
+            holder.drop_held_kv()
+
+
 def kept_kv_bytes() -> int:
     with _lock:
-        return _resume_bytes(_kv_resume or {}) + sum(map(_resume_bytes, _unload_kv))
+        return (
+            _resume_bytes(_kv_resume or {}) + sum(map(_resume_bytes, _unload_kv)) + _held_kv_bytes()
+        )
 
 
 def _trim_unload_kv(stale: list, *, keep_newest: bool) -> None:
@@ -651,13 +667,17 @@ def _trim_unload_kv(stale: list, *, keep_newest: bool) -> None:
     global _kv_resume
     from core.inference.llama_cpp import _free_disk_bytes, _slot_save_cap
 
-    if len(_unload_kv) + int(_kv_resume is not None) <= 1:
+    held = _held_kv_bytes()
+    if len(_unload_kv) + int(_kv_resume is not None) <= 1 and not held:
         return
     newest = _unload_kv[-1] if keep_newest else _kv_resume
     free = _free_disk_bytes((newest or {}).get("dir") or ".")
     sizes = list(map(_resume_bytes, _unload_kv))
-    total = _resume_bytes(_kv_resume or {}) + sum(sizes)
+    total = _resume_bytes(_kv_resume or {}) + sum(sizes) + held
     cap = _slot_save_cap(None if free is None else free + total)
+    if held and total > cap:
+        _drop_held_kv()
+        total -= held
     drop = 0
     while drop < len(sizes) - int(keep_newest) and total > cap:
         total -= sizes[drop]
@@ -713,11 +733,18 @@ def purge_kv_resume(*, origin: Optional[str] = None) -> None:
         _delete_resume_files(resume)
     for manifest in unloaded:
         _delete_resume_files(manifest)
+    _drop_held_kv(origin)
+
+
+def _hold_kv(backend, manifest) -> None:
+    if hasattr(backend, "drop_held_kv"):
+        _kv_holders[backend] = manifest.get("origin")
 
 
 def restore_kv_resume(backend, manifest) -> None:
     try:
         if manifest.get("engine") == "mlx":
+            _hold_kv(backend, manifest)
             restore = getattr(backend, "restore_prompt_cache_for_resume", None)
             if callable(restore) and restore(manifest):
                 logger.info("Restored the saved MLX prompt cache onto the reloaded model")
@@ -739,6 +766,7 @@ def restore_kv_resume(backend, manifest) -> None:
                 same_gguf = callable(fingerprint) and manifest.get("launch") == fingerprint()
         if same_gguf and binary and binary == getattr(backend, "_slot_save_binary", None):
             logger.info("Restoring saved slot KV onto the reloaded model")
+            _hold_kv(backend, manifest)
             backend.restore_slots_for_resume(manifest)
     except Exception as exc:
         logger.debug("slot restore after reload failed: %s", exc)
