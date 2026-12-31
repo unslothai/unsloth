@@ -3,6 +3,7 @@
 
 from transformers import AutoTokenizer
 from transformers.convert_slow_tokenizer import convert_slow_tokenizer
+from .import_fixes import _use_qwen35_split
 from .tokenizers_compat import backend_from_str, encoding_view, has_rust_backend
 from transformers import PreTrainedTokenizerFast
 from transformers import __version__ as transformers_version
@@ -374,6 +375,7 @@ def _reference_probe(path, mtime_ns, size):
     from tokenizers import Tokenizer
 
     reference = Tokenizer.from_file(path)
+    _use_qwen35_split(reference)
     ref_ok, _ = _backend_roundtrip(reference, _BACKEND_ROUNDTRIP_PROBE)
     _, ref_ids = _backend_roundtrip(reference, _BACKEND_IDS_PROBE)
     return ref_ok, ref_ids
@@ -405,6 +407,7 @@ def _repair_one_tokenizer_backend(
     try:
         from tokenizers import Tokenizer
         reference = Tokenizer.from_file(path)
+        _use_qwen35_split(reference)
     except Exception:
         return False
     try:

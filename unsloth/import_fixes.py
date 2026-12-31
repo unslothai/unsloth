@@ -2761,8 +2761,85 @@ def fix_transformers_tokenizer_config_host_paths():
         logger.info(f"Unsloth: Failed installing the tokenizer host path guard ({e})")
 
 
+_QWEN35_SPLIT_PATCH_FLAG = "_unsloth_qwen35_split"
+# Qwen3.5, 3.6 and 3.8 share this vocabulary, Qwen2 and Qwen3 have 151643 entries.
+_QWEN35_VOCAB_SIZE = 248044
+_QWEN2_SPLIT = (
+    r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}"
+    r"| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+)
+_QWEN35_SPLIT = (
+    r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}"
+    r"| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+)
+
+
+def _use_qwen35_split(backend):
+    """Give a Qwen3.5+ `tokenizers.Tokenizer` its own split if it has Qwen2's, which cuts off combining marks
+    (Thai, Hindi). True if it was changed."""
+    if backend.pre_tokenizer is None:
+        return False
+    steps = json.loads(backend.pre_tokenizer.__getstate__()).get("pretokenizers") or []
+    if (
+        [step.get("type") for step in steps] != ["Split", "ByteLevel"]
+        or steps[0]["pattern"].get("Regex") != _QWEN2_SPLIT
+        or backend.get_vocab_size(with_added_tokens = False) != _QWEN35_VOCAB_SIZE
+    ):
+        return False
+    from tokenizers import Regex, pre_tokenizers
+
+    backend.pre_tokenizer = pre_tokenizers.Sequence(
+        [
+            pre_tokenizers.Split(Regex(_QWEN35_SPLIT), "isolated"),
+            pre_tokenizers.ByteLevel(add_prefix_space = False, use_regex = False),
+        ]
+    )
+    return True
+
+
+def fix_transformers_qwen35_split():
+    """Some Qwen3.5+ repos ship Qwen2's split in tokenizer.json, as transformers 5.6 to 5.17 saved it (#21115)."""
+    try:
+        from transformers.tokenization_utils_base import PreTrainedTokenizerBase
+
+        current = PreTrainedTokenizerBase.__dict__["_from_pretrained"]
+        if not isinstance(current, classmethod):
+            return
+        original = current.__func__
+        if getattr(original, _QWEN35_SPLIT_PATCH_FLAG, False):
+            return
+    except Exception as e:
+        logger.info(f"Unsloth: Skipping the Qwen3.5 tokenizer split fix ({e})")
+        return
+
+    @functools.wraps(original)
+    def _from_pretrained(cls, *args, **kwargs):
+        tokenizer = original(cls, *args, **kwargs)
+        backend = getattr(tokenizer, "_tokenizer", None)
+        if backend is None or os.environ.get("UNSLOTH_DISABLE_TOKENIZER_JSON_REPAIR", "0") == "1":
+            return tokenizer
+        try:
+            changed = _use_qwen35_split(backend)
+        except Exception as e:
+            logger.info(f"Unsloth: Failed checking the tokenizer split ({e})")
+            return tokenizer
+        if changed:
+            logger.info(
+                f"Unsloth: {getattr(tokenizer, 'name_or_path', '')} ships Qwen2's tokenizer split, "
+                "using Qwen3.5's."
+            )
+        return tokenizer
+
+    setattr(_from_pretrained, _QWEN35_SPLIT_PATCH_FLAG, True)
+    try:
+        PreTrainedTokenizerBase._from_pretrained = classmethod(_from_pretrained)
+    except Exception as e:
+        logger.info(f"Unsloth: Failed installing the Qwen3.5 tokenizer split fix ({e})")
+
+
 def fix_transformers_tokenizer_config_vocab_file_override():
     """Before transformers 5.17.0, vocab paths in tokenizer_config.json override the files resolved in the repo."""
+    fix_transformers_qwen35_split()
     fix_transformers_tokenizer_config_host_paths()
     try:
         import transformers
