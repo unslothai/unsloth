@@ -67,3 +67,67 @@ test("a past run's charts keep their points when the page around them draws agai
   }
   view.close();
 });
+
+test("a history page with more than 200 cards still follows the run that is going on", async (context) => {
+  context.mock.timers.enable({ apis: ["setInterval", "Date"] });
+  const page = Object.assign(new EventTarget(), { hidden: false });
+  Object.assign(globalThis, { document: page });
+  (globalThis as { window?: unknown }).window ??= globalThis;
+  let loss = 3;
+  const wanted: number[] = [];
+  const newest = async (limit: number) => {
+    wanted.push(limit);
+    const runs = Array.from({ length: 212 }, (_, i) => ({
+      id: `run-${i}`,
+      status: i === 0 ? "running" : "completed",
+      started_at: "2026-01-01T00:00:00Z",
+      final_loss: loss,
+    }));
+    return { runs, total: 260 };
+  };
+  const view = await drawing(
+    "../src/features/studio/history-card-grid.tsx",
+    "HistoryCardGrid",
+    {
+      "@/components/ui/alert-dialog": anyModule,
+      "@/components/ui/button": anyModule,
+      "@/components/ui/checkbox": anyModule,
+      "@/components/ui/spinner": anyModule,
+      "@/config/env": anyModule,
+      "@/features/hub": anyModule,
+      "@/features/training": {
+        listNewestTrainingRuns: newest,
+        listTrainingRuns: async (limit: number) => {
+          // The server's own limit.
+          if (limit > 200) throw new Error("422");
+          return newest(limit);
+        },
+        getTrainingRunDisplayTitle: () => "title",
+        getTrainingRunModelSubtitle: () => null,
+        shouldShowTrainingArtifactsDeleted: () => false,
+        onTrainingRunDeleted: () => () => {},
+        onTrainingRunUpdated: () => () => {},
+        onTrainingRunsChanged: () => () => {},
+        useTrainingActions: () => ({ startBlocked: false, stopRequested: false }),
+      },
+      "@/lib/copy-to-clipboard": anyModule,
+      "@/lib/hugeicons-derived": anyModule,
+      "@/lib/toast": anyModule,
+      "@/lib/utils": { cn: () => "" },
+      "@hugeicons/react": anyModule,
+      "./sections/progress-section-lib": { formatDuration: () => "1h" },
+    },
+    {},
+  );
+  const shown = () => JSON.stringify(view.find("span", { id: "training-run-run-211-metrics" })[0]?.props);
+  await view.settle();
+  await new Promise((done) => setTimeout(done, 5));
+  await view.settle();
+  assert.match(shown(), /3\.0000/);
+  loss = 2;
+  context.mock.timers.tick(5_000);
+  await view.settle();
+  assert.match(shown(), /2\.0000/);
+  assert.equal(wanted.at(-1), 212);
+  view.close();
+});

@@ -49,3 +49,18 @@ test("a run is asked for with its history unless the caller only needs its confi
     assert.match(source, /getTrainingRun\([^)]*\{ metrics: false \}\)/, caller);
   }
 });
+
+test("more than 200 loaded cards are read again in pages the server accepts", async () => {
+  const all = Array.from({ length: 260 }, (_, i) => ({ id: `run-${i}` }));
+  const { api, urls } = historyApi((url) => {
+    const at = Number(url.searchParams.get("offset"));
+    const limit = Number(url.searchParams.get("limit"));
+    return { runs: all.slice(at, at + limit), total: all.length };
+  });
+  const { runs, total } = await api.listNewestTrainingRuns(252);
+  assert.deepEqual(runs, all.slice(0, 252));
+  assert.equal(total, 260);
+  assert.equal(urls.length, 2);
+  await api.listNewestTrainingRuns(12);
+  assert.equal(urls.length, 3, "a short list is still one request");
+});
