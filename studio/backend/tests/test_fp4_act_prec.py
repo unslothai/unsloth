@@ -105,12 +105,19 @@ def test_older_cards_keep_default(tmp_path, monkeypatch, sm):
 
 
 @pytest.mark.parametrize("sm", [100, 120, 121])
-def test_blackwell_nvfp4_only_gets_q8(tmp_path, monkeypatch, sm):
-    assert _env_for(tmp_path, monkeypatch, INKLING, {0: sm}) == {ENV: "q8"}
+def test_blackwell_nvfp4_only_gets_q8_on_request(tmp_path, monkeypatch, sm):
+    assert _env_for(tmp_path, monkeypatch, INKLING, {0: sm}) is None
+    out = _env_for(tmp_path, monkeypatch, INKLING, {0: sm}, env = {SWITCH: "q8"})
+    assert out == {SWITCH: "q8", ENV: "q8"}
+
+
+def test_mxfp4_beside_nvfp4_gets_q8(tmp_path, monkeypatch):
+    assert _env_for(tmp_path, monkeypatch, INKLING + DENSE_MXFP4, {0: 120}) == {ENV: "q8"}
 
 
 def test_older_cards_nvfp4_keep_default(tmp_path, monkeypatch):
     assert _env_for(tmp_path, monkeypatch, INKLING, {0: 89}) is None
+    assert _env_for(tmp_path, monkeypatch, INKLING, {0: 89}, env = {SWITCH: "q8"}) is None
     assert _env_for(tmp_path, monkeypatch, INKLING, {0: 120}, env = {SWITCH: "auto"}) is None
     assert _env_for(tmp_path, monkeypatch, INKLING, {0: 120}, env = {ENV: "q4"}) is None
 
@@ -129,9 +136,10 @@ def test_kill_switch(tmp_path, monkeypatch, value):
     assert _env_for(tmp_path, monkeypatch, NEMOCHONK, {0: 120}, env = {SWITCH: value}) is None
 
 
-def test_switch_q8_and_unknown_value_keep_q8(tmp_path, monkeypatch):
+def test_switch_q8_and_unknown_value(tmp_path, monkeypatch):
     assert _env_for(tmp_path, monkeypatch, NEMOCHONK, {0: 120}, env = {SWITCH: "q8"})[ENV] == "q8"
     assert _env_for(tmp_path, monkeypatch, NEMOCHONK, {0: 120}, env = {SWITCH: "x"})[ENV] == "q8"
+    assert _env_for(tmp_path, monkeypatch, INKLING, {0: 120}, env = {SWITCH: "x"}) is None
 
 
 def test_any_selected_blackwell_card(tmp_path, monkeypatch):

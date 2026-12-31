@@ -28,24 +28,26 @@ NC_4090 = f"cuda-linux|{NC}|v24|g4|r64|auto"
 NC_A6000ADA = f"cuda-linux|{NC}|v48|g4|r64|auto"
 INKLING_5090 = "cuda-linux|inkling2_mini_q4kxl|v32|g4|r64|auto"
 QWEN4_5090 = "cuda-linux|qwen4_35b_a3b_q4kxl|v32|g4|r64|auto"
-BLACKWELL_FP4 = (NC_5090, NC_PRO6000, NC_WIN_PRO6000, NC_SPARK, INKLING_5090)
-KEEP = (NC_4090, NC_A6000ADA, QWEN4_5090)
+BLACKWELL_MXFP4 = (NC_5090, NC_PRO6000, NC_WIN_PRO6000, NC_SPARK)
+KEEP = (NC_4090, NC_A6000ADA, INKLING_5090, QWEN4_5090)
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
-def test_blackwell_fp4_launches_with_q8_activations(tmp_path):
-    cids = list(BLACKWELL_FP4 + KEEP)
-    dflt, retry, killed, user = H.plan_variants(
+def test_blackwell_mxfp4_launches_with_q8_activations(tmp_path):
+    cids = list(BLACKWELL_MXFP4 + KEEP)
+    dflt, retry, killed, user, asked = H.plan_variants(
         tmp_path,
         [
             (cids, {}),
             (cids, {}, {"LAUNCH_PLAN_TEXTONLY_RETRY": "1"}),
             (cids, {"UNSLOTH_FP4_ACT_PREC": "auto"}),
             (cids, {MMQ: "q4"}),
+            ([INKLING_5090], {"UNSLOTH_FP4_ACT_PREC": "q8"}),
         ],
     )
 
-    for cid in BLACKWELL_FP4:
+    assert asked[INKLING_5090][0]["env_added"].get(MMQ) == "q8", asked[INKLING_5090][1]
+    for cid in BLACKWELL_MXFP4:
         row, summ, _argv = dflt[cid]
         assert row["env_added"].get(MMQ) == "q8", (cid, summ)
         assert retry[cid][0].get("retry_argv"), (cid, retry[cid][1])

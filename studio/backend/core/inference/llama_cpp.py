@@ -19338,9 +19338,11 @@ def _model_has_expert_layer_types(
 
 _GGML_TYPE_MXFP4 = 39
 # Blackwell MMQ defaults to 4-bit activations for FP4 weights; q8 keeps 8-bit, costing prefill speed only.
+# Default for MXFP4 only: the accuracy gain on NVFP4 is unmeasured. UNSLOTH_FP4_ACT_PREC=q8 covers both.
 _CUDA_MMQ_PREC_ENV = "GGML_CUDA_MMQ_PREC"
 _FP4_ACT_PREC_ENV = "UNSLOTH_FP4_ACT_PREC"
 _FP4_ACT_PREC_TYPES = frozenset({_GGML_TYPE_MXFP4, _GGML_TYPE_NVFP4})
+_FP4_ACT_PREC_DEFAULT_TYPES = frozenset({_GGML_TYPE_MXFP4})
 
 
 def _blackwell_sm(sm: Optional[int]) -> bool:
@@ -19356,11 +19358,11 @@ def _fp4_act_prec_value(
 ) -> Optional[str]:
     if _CUDA_MMQ_PREC_ENV in env:
         return None
-    raw = str(env.get(_FP4_ACT_PREC_ENV) or "q8").strip().lower()
+    raw = str(env.get(_FP4_ACT_PREC_ENV) or "").strip().lower()
     if raw == "auto" or raw in _SWITCH_OFF:
         return None
-    if raw != "q8":
-        logger.warning("Ignoring %s=%r (q8 or auto); using q8.", _FP4_ACT_PREC_ENV, raw)
+    if raw not in ("", "q8"):
+        logger.warning("Ignoring %s=%r (q8 or auto).", _FP4_ACT_PREC_ENV, raw)
     if not any(_blackwell_sm(sm) for sm in gpu_sms):
         return None
     try:
@@ -19370,7 +19372,8 @@ def _fp4_act_prec_value(
     except Exception as exc:  # noqa: BLE001
         logger.debug("%s probe failed: %s", _CUDA_MMQ_PREC_ENV, exc)
         return None
-    if not _FP4_ACT_PREC_TYPES & (experts | other):
+    wanted = _FP4_ACT_PREC_TYPES if raw == "q8" else _FP4_ACT_PREC_DEFAULT_TYPES
+    if not wanted & (experts | other):
         return None
     return "q8"
 
