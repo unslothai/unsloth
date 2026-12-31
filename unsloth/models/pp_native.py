@@ -1239,6 +1239,8 @@ def _statistics_match_transformers(
         reference = getattr(sys.modules.get(module), "load_balancing_loss_func", None)
     if not callable(reference):
         return False
+    # Unwrapped: Zoo's Qwen3-MoE module holds it in torch.compile, whose CPU build can fail on a machine with cards.
+    reference = inspect.unwrap(reference)
     g = torch.Generator().manual_seed(0)
     logits = tuple(torch.randn(6, num_experts, generator = g) for _ in range(3))
     mask = torch.tensor([[1, 1, 1], [1, 0, 0]])
