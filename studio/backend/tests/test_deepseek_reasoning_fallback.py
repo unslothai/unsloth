@@ -6,6 +6,7 @@
 Run against the patched backend copy first, then against the installed backend.
 No cloud calls: the external client is faked.
 """
+
 import json
 
 import pytest
@@ -16,8 +17,13 @@ TOOL = {
     "description": "Return the text it is given",
     "input_schema": {"type": "object", "properties": {"text": {"type": "string"}}},
 }
-TC = [{"id": "call_1", "type": "function",
-       "function": {"name": "echo", "arguments": '{"text": "hi"}'}}]
+TC = [
+    {
+        "id": "call_1",
+        "type": "function",
+        "function": {"name": "echo", "arguments": '{"text": "hi"}'},
+    }
+]
 
 
 class RecordingClient:
@@ -33,9 +39,7 @@ class RecordingClient:
         RecordingClient.calls[-1]["stream"] = kwargs
 
         async def gen():
-            yield "data: " + json.dumps(
-                {"choices": [{"index": 0, "delta": {"content": "ok"}}]}
-            )
+            yield "data: " + json.dumps({"choices": [{"index": 0, "delta": {"content": "ok"}}]})
             yield "data: " + json.dumps(
                 {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
             )
@@ -63,17 +67,26 @@ class NoLocalBackend:
 
 def _msgs(history):
     from models.inference import ChatMessage
-
     return [ChatMessage(**m) for m in history]
 
 
-def _build(provider_type, base_url = None, api_type = None, model = None, **kw):
+def _build(
+    provider_type,
+    base_url = None,
+    api_type = None,
+    model = None,
+    **kw,
+):
     import routes.inference as inf
-
     history = kw.pop("history")
     return inf._build_external_messages(
-        _msgs(history), False, provider_type = provider_type, base_url = base_url,
-        api_type = api_type, model = model, **kw,
+        _msgs(history),
+        False,
+        provider_type = provider_type,
+        base_url = base_url,
+        api_type = api_type,
+        model = model,
+        **kw,
     )
 
 
@@ -98,8 +111,12 @@ def test_deepseek_tool_turn_without_reasoning_gets_empty_string():
 def test_deepseek_preserves_existing_reasoning_exactly():
     history = [
         {"role": "user", "content": "please echo hi"},
-        {"role": "assistant", "content": None, "tool_calls": TC,
-         "reasoning_content": "the exact original reasoning"},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": TC,
+            "reasoning_content": "the exact original reasoning",
+        },
         {"role": "tool", "tool_call_id": "call_1", "content": "hi"},
     ]
     out = _build("deepseek", "https://api.deepseek.com/v1", history = history)
@@ -177,8 +194,11 @@ def v1(monkeypatch):
     monkeypatch.setattr(inf, "current_date_prompt_line", lambda **_kwargs: "")
     monkeypatch.setattr(inf.auth_storage, "is_internal_api_key", lambda raw: False)
     monkeypatch.setattr(
-        inf.auth_storage, "validate_api_key_account",
-        lambda raw, touch = True: {USER_KEY: ({"role": "owner", "key_name": "harness"}, "s")}.get(raw),
+        inf.auth_storage,
+        "validate_api_key_account",
+        lambda raw, touch = True: {USER_KEY: ({"role": "owner", "key_name": "harness"}, "s")}.get(
+            raw
+        ),
     )
     monkeypatch.setattr(authentication, "request_admitted_without_credential", lambda r: False)
 
@@ -196,11 +216,16 @@ def v1(monkeypatch):
 def _anthropic_history():
     return [
         {"role": "user", "content": "please echo hi"},
-        {"role": "assistant", "content": [
-            {"type": "tool_use", "id": "toolu_01", "name": "echo", "input": {"text": "hi"}},
-        ]},
-        {"role": "user", "content": [
-            {"type": "tool_result", "tool_use_id": "toolu_01", "content": "hi"}]},
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "tool_use", "id": "toolu_01", "name": "echo", "input": {"text": "hi"}},
+            ],
+        },
+        {
+            "role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": "toolu_01", "content": "hi"}],
+        },
     ]
 
 
@@ -228,10 +253,17 @@ def test_chat_completions_route_sends_empty_reasoning_content(v1):
         "tools": [TOOL],
         "messages": [
             {"role": "user", "content": "please echo hi"},
-            {"role": "assistant", "content": "", "tool_calls": [
-                {"id": "call_1", "type": "function",
-                 "function": {"name": "echo", "arguments": '{"text": "hi"}'}},
-            ]},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {"name": "echo", "arguments": '{"text": "hi"}'},
+                    },
+                ],
+            },
             {"role": "tool", "tool_call_id": "call_1", "content": "hi"},
         ],
     }
@@ -244,8 +276,9 @@ def test_chat_completions_route_sends_empty_reasoning_content(v1):
 
 def test_anthropic_route_with_reasoning_is_unchanged(v1):
     history = _anthropic_history()
-    history[1]["content"].insert(0, {"type": "thinking", "thinking": "real thought",
-                                     "signature": ""})
+    history[1]["content"].insert(
+        0, {"type": "thinking", "thinking": "real thought", "signature": ""}
+    )
     body = {
         "model": "external::c1::deepseek-flash",
         "max_tokens": 64,
