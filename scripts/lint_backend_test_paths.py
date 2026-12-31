@@ -47,6 +47,7 @@ def _resolve(name: str, files: set[str]) -> list[str]:
 
 
 def _written(node: ast.AST, assigned: dict[str, ast.AST]) -> str:
+    """The path in "a/b.ts", or at the end of ROOT / "a" / "b.ts"; * for what only a run knows."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
     if isinstance(node, ast.JoinedStr):
