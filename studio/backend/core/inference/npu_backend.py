@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -61,11 +62,16 @@ MODEL_PREFIX = "lemonade:"
 PROVIDER_TYPE = "lemonade"
 FLM_RECIPE = "flm"
 # Windows on XDNA 2 only; *-Hybrid models prefill on the NPU and decode on the iGPU.
+# Up to Lemonade 2026.44: amd/<name>-onnx-ryzenai-1.7-hybrid, amd/<name>-onnx-ryzenai-npu.
+# From Ryzen AI 1.9: amd/<name>_rai_1.9.0_npu.
 ONNX_RECIPE = "ryzenai-llm"
 # AMD's *-cpu builds run on the CPU, so they are not NPU models.
-_ONNX_EXECUTION = (("-hybrid", "hybrid"), ("-npu", "npu"))
-_ONNX_REPO = re.compile(r"^amd/[^/:]+-onnx-ryzenai-[^/:]*$", re.IGNORECASE)
-_ONNX_NAME = re.compile(r"^[^/:]+-onnx-ryzenai-[^/:]*-(?:hybrid|npu)$", re.IGNORECASE)
+_ONNX_EXECUTION = re.compile(r"[-_](hybrid|npu)$", re.IGNORECASE)
+_ONNX_REPO = re.compile(r"^amd/[^/:]+(?:-onnx-ryzenai-|_rai_)[^/:]*$", re.IGNORECASE)
+_ONNX_NAME = re.compile(
+    r"^[^/:]+(?:-onnx-ryzenai-[^/:]*-|_rai_[^/:]*_)(?:hybrid|npu)$", re.IGNORECASE
+)
+_WINDOWS_PATH_LIMIT = 260
 _REPO_OWNER = "fastflowlm/"
 _DISPLAY_NAME_SUFFIX = re.compile(r"-npu\d*$", re.IGNORECASE)
 # Names the lemond install whose NPU passed `flm validate`, so a restart needs no new Enable.
@@ -317,8 +323,8 @@ def is_npu_model_path(model_path: Optional[str]) -> bool:
 
 
 def onnx_execution(checkpoint: str) -> Optional[str]:
-    text = checkpoint.strip().lower()
-    return next((execution for suffix, execution in _ONNX_EXECUTION if text.endswith(suffix)), None)
+    match = _ONNX_EXECUTION.search(checkpoint.strip())
+    return match.group(1).lower() if match else None
 
 
 def looks_like_npu_display_name(name: Optional[str]) -> bool:
@@ -1505,6 +1511,7 @@ class LemonadeNpuBackend:
                     self._raise_if_load_cancelled(model_id)
                 server = self._ensure_running()
                 if not model.uses_flm:
+                    self._refuse_long_paths(server, model)
                     self._install_onnx_runtime(server, model_id)
                     self._raise_if_load_cancelled(model_id)
                 ctx, fits = self._context_for(model, files, context_length)
@@ -1577,6 +1584,23 @@ class LemonadeNpuBackend:
         limit = model.max_context_length
         return (min(requested, limit) if limit else requested), None
 
+    @staticmethod
+    def _refuse_long_paths(server: LemonadeServer, model: NpuModel) -> None:
+        """ryzenai-server crashes on such a file, which lemond only reports as "failed to start"."""
+        if sys.platform != "win32":
+            return
+        folder = server.models_dir / f"models--{(model.hf_repo or '').replace('/', '--')}"
+        longest = max(
+            (len(os.path.join(base, name)) for base, _, names in os.walk(folder) for name in names),
+            default = 0,
+        )
+        if longest >= _WINDOWS_PATH_LIMIT:
+            raise NpuError(
+                f"{model.id} cannot load from {folder}: its longest file path has {longest} "
+                f"characters, and AMD's NPU server opens at most {_WINDOWS_PATH_LIMIT - 1}. Set "
+                "UNSLOTH_STUDIO_HOME to a shorter folder and download the model there."
+            )
+
     def _install_onnx_runtime(self, server: LemonadeServer, model_id: str) -> None:
         """Install ryzenai-server first: inside /v1/load, lemond's download of it would look like a hung load."""
         previous, self._state = self._state, "installing_onnx"
@@ -1585,7 +1609,8 @@ class LemonadeNpuBackend:
                 "POST",
                 "/v1/install",
                 json_body = {"recipe": ONNX_RECIPE, "backend": "npu", "stream": False},
-                timeout = 900.0,
+                # ryzenai-server 1.9 is a 1.35 GB download.
+                timeout = 2400.0,
             )
         except LemonadeUnavailable as exc:
             self._raise_if_load_cancelled(model_id)
