@@ -8,7 +8,7 @@ function scrollerOf(element: HTMLElement): HTMLElement | null {
   return null;
 }
 
-/** An open block scrolls with the chat, a folded one inside its box: swap the two so the lines stay put. */
+/** Trades chat scroll for box scroll, so the lines stay put. */
 export function setCodeBlockExpanded(actions: HTMLElement, expanded: boolean): void {
   const wrapper = actions.parentElement;
   const body = wrapper?.querySelector<HTMLElement>('[data-streamdown="code-block-body"]');

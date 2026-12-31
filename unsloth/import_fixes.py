@@ -16534,6 +16534,50 @@ def fix_transformers_init_of_integer_weights():
         TORCH_INIT_FUNCTIONS[name] = skip_integers
 
 
+def _peft_prefix_renaming():
+    """`base_model.model.` -> ``, on load only: reversed by a save, the empty name would match every name."""
+    from transformers.core_model_loading import WeightRenaming
+
+    class PeftPrefixRenaming(WeightRenaming):
+        def reverse_transform(self):
+            return WeightRenaming("(?!)", "")
+
+        def __reduce__(self):
+            return _peft_prefix_renaming, ()
+
+    return PeftPrefixRenaming("base_model.model.", "")
+
+
+def fix_transformers_lora_of_a_bare_encoder():
+    """Transformers 5.0-5.5 lack the bare-encoder LoRA name, so lora_B stays zero; 5.6 adds the name."""
+    if importlib.util.find_spec("peft") is None:
+        return
+    try:
+        if not Version("5.0.0") <= Version(importlib_version("transformers")) < Version("5.6.0"):
+            return
+        from transformers.integrations import peft as integration
+
+        # Private before 5.4.
+        name = "build_peft_weight_mapping"
+        name = name if hasattr(integration, name) else f"_{name}"
+        build = getattr(integration, name)
+    except Exception:
+        return
+    if getattr(build, "_unsloth_bare_encoder", False):
+        return
+
+    @functools.wraps(build)
+    def build_peft_weight_mapping(*args, **kwargs):
+        mapping = build(*args, **kwargs)
+        if mapping:
+            # After the longer name, which it is the start of.
+            mapping.insert(1, _peft_prefix_renaming())
+        return mapping
+
+    build_peft_weight_mapping._unsloth_bare_encoder = True
+    setattr(integration, name, build_peft_weight_mapping)
+
+
 def fix_compressed_tensors_kv_cache_in_training():
     """UNSLOTH_COMPRESSED_TENSORS_KV_CACHE_QUANT=1 keeps the KV cache rounding in training."""
     if importlib.util.find_spec("compressed_tensors") is None:

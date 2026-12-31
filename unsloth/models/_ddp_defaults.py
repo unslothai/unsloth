@@ -962,7 +962,8 @@ def _undo_evaluation_prepare(trainer):
         )
     ):
         return
-    from .._accelerate_amp_scope import _STASH, strip_accelerate_amp_forward
+    # Absolute: _cpu_init.py loads this file by its path.
+    from unsloth._accelerate_amp_scope import _STASH, strip_accelerate_amp_forward
 
     # The prepare for training puts autocast on again.
     if strip_accelerate_amp_forward(model):
