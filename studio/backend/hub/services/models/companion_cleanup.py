@@ -38,13 +38,11 @@ def _links_from_other_models(repo_info, path: str) -> Optional[tuple[int, str]]:
         names = _shared_blobs._read_valid_manifest_references(stored, repo_dir.parent)
     except (ImportError, AttributeError, TypeError, OSError):
         return None
-    # A delete leaves a file whose list of names it cannot read.
+    # Names unreadable or missing this blob: assume another link keeps the file.
     return (len(names), str(blob)) if names and blob in names else (sys.maxsize, str(blob))
 
 
 class _Freed:
-    """What the disk gets back from deletes made together: a file with several names goes with its last one."""
-
     def __init__(self) -> None:
         self._sizes: dict[str, int] = {}
         self._links: dict[str, int] = {}
@@ -255,7 +253,6 @@ def _delete_with(
     own_files,
     freed: _Freed,
 ) -> list[dict]:
-    """Most dependent first; each size is what the disk gets back on top of the ones before."""
     # One delete removes one copy, and models can keep using another, mirrors included.
     seen = {name.strip().lower() for name in target_ids}
     names = {name.strip().lower() for name in companion_assets._with_mirrors([repo_id])}
