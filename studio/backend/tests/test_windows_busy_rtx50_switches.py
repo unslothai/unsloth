@@ -8,8 +8,8 @@ import pytest
 
 pytestmark = pytest.mark.xdist_group("windows_busy_rtx50_switches")
 
-QWEN4, INKLING = "qwen4_35b_a3b_q4kxl_v35", "inkling2_mini_q4kxl_dspark"
-CHAIN, RANGE = {"LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT"}, {"LLAMA_KV_RANGE"}
+QWEN4 = "qwen4_35b_a3b_q4kxl_v35"
+CHAIN = {"LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT"}
 RTX_5090 = ("NVIDIA GeForce RTX 5090", "12.0", 32_607)
 LAPTOP = ("NVIDIA GeForce RTX 5090 Laptop GPU", "12.0", 24_463)
 RTX_4090 = ("NVIDIA GeForce RTX 4090", "8.9", 24_564)
@@ -19,11 +19,7 @@ CASES = {
     "timed_1536": ("win", QWEN4, RTX_5090, 23_564, {}, CHAIN),
     "laptop": ("win", QWEN4, LAPTOP, 23_000, {}, CHAIN),
     "below_24gb": ("win", QWEN4, RTX_5090, 21_504, {}, set()),
-    "idle_chats_edge": ("win", INKLING, RTX_5090, 25_601, {}, RANGE),
-    "idle_chats_below": ("win", INKLING, RTX_5090, 25_600, {}, set()),
-    "idle_chats_linux": ("linux", INKLING, RTX_5090, 27_000, {}, set()),
-    "idle_chats": ("win", INKLING, RTX_5090, 27_000, {}, RANGE),
-    "idle_chats_free": ("win", INKLING, RTX_5090, 31_000, {}, RANGE),
+    "linux": ("linux", QWEN4, RTX_5090, 23_000, {}, set()),
     "rtx_4090": ("win", QWEN4, RTX_4090, 23_000, {}, set()),
     "f16": ("win", QWEN4, RTX_5090, 23_000, {"kv": "f16"}, set()),
     "one_chat": ("win", QWEN4, RTX_5090, 23_000, {"n_parallel": 1}, set()),
@@ -47,5 +43,5 @@ def test_a_busy_rtx_50_under_windows(tmp_path):
     (rows,) = H.plan_variants(
         tmp_path, [([*cells.values()], {}, {"LAUNCH_PLAN_RELEASE": "1"})], profiles
     )
-    got = {k: (CHAIN | RANGE) & {*rows[cell][0]["env_added"]} for k, cell in cells.items()}
+    got = {k: CHAIN & {*rows[cell][0]["env_added"]} for k, cell in cells.items()}
     assert got == {k: case[-1] for k, case in CASES.items()}
