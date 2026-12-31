@@ -311,6 +311,83 @@ def test_a_move_is_tried_again_and_a_damaged_database_is_skipped(
     assert "Could not update the paths in" in capsys.readouterr().err
 
 
+def test_a_copy_keeps_its_chosen_folders(build, tmp_path, monkeypatch):
+    """A copy has new inodes, as after a move to another disk."""
+    from core.rag import folder_sync
+    from storage import studio_db
+    from utils.portable_folders import renew_identities
+
+    conn, rag, history = real_databases(build)
+    portable.prepare_data()
+    folders = [build.root / "a", build.root / "b"]
+    entries = []
+    for folder in folders:
+        folder.mkdir()
+        found = folder.stat()
+        path, saved = str(folder), (found.st_dev, found.st_ino)
+        identity, stable = studio_db._working_folder_identities(path, saved)
+        entries.append(studio_db._folder_entry(path, identity, stable))
+    replaced = {**entries[1], "workingFolderIdentity": "1:1", "workingFolderStableIdentity": "x"}
+    with conn, rag:
+        conn.execute(
+            "INSERT INTO chat_projects (id, name, created_at, updated_at, working_folder, "
+            "working_folder_identity, working_folder_stable_identity, working_folders) "
+            "VALUES ('w', '', 0, 1, ?, ?, ?, ?)",
+            (path, identity, stable, json.dumps([replaced, *entries])),
+        )
+        rag.execute(
+            "INSERT INTO linked_folders (id, scope_type, scope_id, scope, path, name, root_device, "
+            "root_inode, root_stable_identity, created_at, updated_at) "
+            "VALUES ('l', '', '', '', ?, '', ?, ?, ?, '', '')",
+            (path, *folder_sync._store_identity(saved), folder_sync._stable_identity(path, saved)),
+        )
+    for database in (conn, rag, history):
+        database.close()
+
+    copied = tmp_path / "copy"
+    shutil.copytree(build.root, copied)
+    after = portable.read_build(copied / "app" / build.app.name)
+    monkeypatch.setattr(portable, "portable_build", lambda: after)
+    portable.prepare_data(renew_identities)
+
+    def row(name, table):
+        conn = sqlite3.connect(after.data / "studio" / name)
+        conn.row_factory = sqlite3.Row
+        found = conn.execute(f"SELECT * FROM {table}").fetchone()
+        conn.close()
+        return found
+
+    project = studio_db._chat_project_from_row(row("studio.db", "chat_projects"))
+    assert project["folder"] == 2
+    states = [studio_db._working_folder_state(folder)[0] for folder in project["folders"]]
+    assert states == ["replaced", "ok", "ok"]
+    assert studio_db._working_folder_state(project) == ("ok", str(copied / "b"))
+    found = (copied / "b").stat()
+    linked = dict(row("rag/rag.db", "linked_folders"))
+    assert folder_sync._current_root_identity(linked) == (found.st_dev, found.st_ino)
+
+
+def test_a_copy_does_not_take_the_servers_of_the_original_for_its_own(build, tmp_path, monkeypatch):
+    studio = build.data / "studio"
+    studio.mkdir(parents = True)
+    portable.prepare_data()
+    records = ("studio.pid", "studio-8888-42.pid", "studio-starting-42.marker")
+    for name in records:
+        (studio / name).write_text("42")
+
+    def left(root):
+        after = portable.read_build(root / "app" / build.app.name)
+        monkeypatch.setattr(portable, "portable_build", lambda: after)
+        portable.activate({})
+        return sorted(path.name for path in (root / "data" / "studio").glob("studio*"))
+
+    shutil.copytree(build.root, tmp_path / "copy")
+    assert left(tmp_path / "copy") == []
+    assert left(build.root) == sorted(records)
+    build.root.rename(tmp_path / "moved")
+    assert left(tmp_path / "moved") == sorted(records)
+
+
 def test_clearing_caches_stays_in_the_folder(build, tmp_path, monkeypatch):
     from utils import cache_inventory
 
@@ -464,6 +541,8 @@ def test_the_newest_release_with_this_archive_is_found(build):
     assert portable_update.find_release(build, {"message": "rate limit"}) is None
     assert portable_update.is_newer("0.1.10-beta", "0.1.9-beta")
     assert portable_update.is_newer("0.1.9", "0.1.9-beta")
+    assert portable_update.is_newer("0.1.9-beta.10", "0.1.9-beta.9")
+    assert portable_update.is_newer("0.1.9-beta.1", "0.1.9-beta")
     assert not portable_update.is_newer("0.1.9-beta", "0.1.9-beta")
 
 

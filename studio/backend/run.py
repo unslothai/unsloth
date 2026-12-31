@@ -2712,8 +2712,9 @@ def run_server(
             pass
 
     from utils.portable import prepare_data as _prepare_portable_data
+    from utils.portable_folders import renew_identities as _renew_identities
 
-    _prepare_portable_data()
+    _prepare_portable_data(_renew_identities)
 
     # Set up first so import-time native crashes leave evidence.
     _session_log = _setup_server_disk_logging()

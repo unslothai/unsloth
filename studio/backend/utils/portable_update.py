@@ -51,8 +51,12 @@ def _version_key(version: str) -> Optional[tuple]:
     match = _VERSION.fullmatch(version)
     if match is None:
         return None
-    suffix = match[4] or ""
-    return (*map(int, match.groups()[:3]), not suffix, suffix)
+    # As in release-desktop.yml: SemVer compares numbers as numbers, and puts them before words.
+    suffix = [
+        (0, int(part), "") if part.isdigit() else (1, 0, part)
+        for part in (match[4] or "").split(".")
+    ]
+    return (*map(int, match.groups()[:3]), match[4] is None, suffix)
 
 
 def _ssl_context() -> ssl.SSLContext:
