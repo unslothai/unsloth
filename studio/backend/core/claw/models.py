@@ -522,7 +522,7 @@ class ModelKeeper:
 
     async def borrow(self, job: dict, model: str, unattended: bool) -> Any:
         from core.inference.llama_keepwarm import unattended_activity
-        from core.scheduled_tasks.scheduler import RunFailed, _plan_swap
+        from core.scheduled_tasks.scheduler import RunFailed, _plan_swap, _restore_after_swap
 
         task = {
             "ownerSubject": self.claw.owner_subject,
@@ -539,6 +539,8 @@ class ModelKeeper:
             ok, detail = await self.load_model(model, attended = False)
         if ok:
             return swap
+        # A failed load can have unloaded the model it was replacing: put that back, as scheduled tasks do.
+        await _restore_after_swap(swap, self.claw.app)
         if ok is None:
             raise TurnFailed(WAITING if unattended else "busy", _reason(detail))
         raise TurnFailed(

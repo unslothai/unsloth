@@ -84,6 +84,8 @@ def chat_sampling(thread_id: str, model: Optional[str]) -> dict:
     try:
         settings = _chat_settings({"threadId": thread_id}, model or _chat_checkpoint(None))
         fields = _chat_sampling(settings)
+        if settings.get("seed") is not None:
+            fields["seed"] = settings["seed"]
         if (settings.get("maxTokens") or 0) >= 1:
             fields["max_tokens"] = int(settings["maxTokens"])
         if is_connection(model):
@@ -221,6 +223,9 @@ async def run_turn(
 
     if provider is not None and parse_generator(tool_fields.get("image_generator")) is None:
         tool_fields = {k: v for k, v in tool_fields.items() if k != "image_generator"}
+    sampling = dict(sampling or {})
+    # Set by the chat route once it knows the serving model, as for scheduled tasks.
+    seed = sampling.pop("seed", None)
     request = _producer_request(app, run_id, cancel_event, timezone, loaded_only = True)
     if tool_fields.get("tool_choice") != "none":
         request.state.ui_stream_events = True
@@ -232,7 +237,7 @@ async def run_turn(
             "cancel_id": run_id,
             **tool_fields,
             **fields,
-            **(sampling or {}),
+            **sampling,
             **(_reasoning_fields(effort, True) if provider is not None else {}),
             **(extra_fields or {}),
             **(
@@ -244,6 +249,7 @@ async def run_turn(
     )
     if provider is None:
         payload._scheduled_reasoning_effort = effort
+        payload._scheduled_seed = seed
     for name, value in (private_attrs or {}).items():
         setattr(payload, name, value)
 

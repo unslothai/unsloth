@@ -213,10 +213,10 @@ def test_the_time_line_a_small_model_repeats_is_dropped():
 def test_run_settings_reach_the_model(monkeypatch):
     from core.scheduled_tasks import scheduler
 
-    saved = {"temperature": 0.2, "topK": 5, "maxTokens": 40}
+    saved = {"temperature": 0.2, "topK": 5, "maxTokens": 40, "seed": 1234}
     monkeypatch.setattr(scheduler, "_chat_settings", lambda task, model: saved)
     cloud = {"temperature": 0.2, "max_tokens": 40}
-    assert engine.chat_sampling("t", "unsloth/a-GGUF:Q4") == {**cloud, "top_k": 5}
+    assert engine.chat_sampling("t", "unsloth/a-GGUF:Q4") == {**cloud, "top_k": 5, "seed": 1234}
     assert engine.chat_sampling("t", CLOUD) == cloud
 
 
@@ -337,3 +337,26 @@ def test_a_saved_model_whose_files_are_gone_is_named(monkeypatch, tmp_path):
         assert models.model_problem(fine) is None
     monkeypatch.setattr(local, "_snapshot", lambda: (0.0, {}))
     assert models.model_problem("org/gone-GGUF:Q4") is None
+
+
+@pytest.mark.asyncio
+async def test_a_job_model_that_fails_to_load_puts_the_earlier_model_back(claw, monkeypatch):
+    service, _, _ = claw
+    swap, restored = object(), []
+
+    async def planned(*_):
+        return swap
+
+    async def restore(given, app):
+        restored.append(given)
+
+    async def failed(*_, **__):
+        return False, "out of memory"
+
+    monkeypatch.setattr(scheduler, "_plan_swap", planned)
+    monkeypatch.setattr(scheduler, "_restore_after_swap", restore)
+    monkeypatch.setattr(service.models, "load_model", failed)
+    job = {"id": "j", "timezone": "UTC"}
+    with pytest.raises(TurnFailed) as raised:
+        await service.models.borrow(job, "org/other-GGUF:Q4_K_M", True)
+    assert raised.value.code == "model_failed" and restored == [swap]
