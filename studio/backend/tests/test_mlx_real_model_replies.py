@@ -6,7 +6,7 @@ import importlib
 import json
 import sys
 import threading
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -23,27 +23,28 @@ BATCH_PROMPT = [{"role": "user", "content": "Name a colour and explain why."}]
 BATCH_VLM_MODEL = "mlx-community/Qwen3.5-0.8B-4bit"
 
 
-def _zoo_mlx_modules():
-    return [n for n in sys.modules if n == "unsloth_zoo.mlx" or n.startswith("unsloth_zoo.mlx.")]
+def _kept_from_a_stand_in():
+    """Zoo modules imported while test_mlx_inference_backend.py had its stand-in for zoo's inference.py up."""
+    return sorted(
+        name
+        for name, module in list(sys.modules.items())
+        if name.startswith("unsloth_zoo.mlx.")
+        and any(
+            str(getattr(value, "__module__", "")).endswith("test_mlx_inference_backend")
+            for value in list(vars(module).values())
+        )
+    )
 
 
 @pytest.fixture(scope = "module")
 def real_zoo():
-    """Zoo's modules keep the names they imported, so one first imported beside another file's stand-in
-    for unsloth_zoo.mlx.inference would go on calling that stand-in."""
-    package = importlib.import_module("unsloth_zoo")
-    held = {name: sys.modules.pop(name) for name in _zoo_mlx_modules()}
-    try:
-        inference = importlib.import_module("unsloth_zoo.mlx.inference")
-        speculative = importlib.import_module("unsloth_zoo.mlx.speculative")
-        yield SimpleNamespace(inference = inference, speculative = speculative)
-    finally:
-        if held:
-            for name in _zoo_mlx_modules():
-                del sys.modules[name]
-            sys.modules.update(held)
-            if "unsloth_zoo.mlx" in held:
-                package.mlx = held["unsloth_zoo.mlx"]
+    """Those modules go on calling the stand-in, and zoo patches mlx-vlm once per process, so importing
+    them again would leave mlx-vlm with the classes of the first import."""
+    stale = _kept_from_a_stand_in()
+    if stale:
+        pytest.fail(f"{stale} still call a stand-in: run this file in a pytest process of its own")
+    importlib.import_module("unsloth_zoo.mlx.inference")
+    return SimpleNamespace(speculative = importlib.import_module("unsloth_zoo.mlx.speculative"))
 
 
 @pytest.fixture(scope = "module")
@@ -242,3 +243,15 @@ def test_a_vision_reply_stopped_partway_reports_the_tokens_it_actually_used(batc
             f"row {row} delivered {len(seen)} snapshots and reported "
             f"{usage['completion_tokens']} of {entire['completion_tokens']} tokens"
         )
+
+
+def test_a_zoo_module_that_kept_a_stand_in_is_named(monkeypatch):
+    zoo = ModuleType("unsloth_zoo.mlx.drafts_for_this_test")
+    monkeypatch.setitem(sys.modules, zoo.__name__, zoo)
+    assert zoo.__name__ not in _kept_from_a_stand_in()
+
+    def commit_verified(): ...
+
+    commit_verified.__module__ = "tests.test_mlx_inference_backend"
+    zoo.commit_verified = commit_verified
+    assert zoo.__name__ in _kept_from_a_stand_in()
