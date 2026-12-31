@@ -1337,6 +1337,11 @@ def _reject_untrainable_model_request(
             path = Path(snapshot)
             cached_model_pin = (snapshot_repo, snapshot)
         else:
+            if remote_format == "reranker":
+                # A run that an older release started may still finish.
+                if not request.resume_from_checkpoint:
+                    raise _reranker_error()
+                remote_format = None
             if remote_format is None:
                 if _is_decision_checkpoint(request) and not is_decision_model(
                     request.model_name, hf_token, subfolder = request.model_subfolder
@@ -1350,8 +1355,6 @@ def _reject_untrainable_model_request(
                     # A Hub decision adapter loads its base too, so authorize it.
                     _authorize_adapter_base(request.model_name, hf_token)
                 return _ModelPreflightResult(model_name, model_local_path, cached_model_pin)
-            if remote_format == "reranker":
-                raise _reranker_error()
             if remote_format == "gguf":
                 return _gguf_training_preflight(
                     request, model_name, _repo_cache_path(request.model_name, model_local_path)
@@ -1401,7 +1404,7 @@ def _reject_untrainable_model_request(
         path, request.model_name
     )
     if has_trainable_weights:
-        if request.is_embedding:
+        if request.is_embedding and not request.resume_from_checkpoint:
             from utils.models.rerankers import is_reranker_folder
             if is_reranker_folder(path):
                 raise _reranker_error()

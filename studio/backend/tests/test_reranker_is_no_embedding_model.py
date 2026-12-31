@@ -125,3 +125,25 @@ def test_a_model_on_disk_is_checked_by_its_own_files(
     else:
         tr._reject_untrainable_model_request(_request(str(tmp_path)))
     tr._reject_untrainable_model_request(_request(str(tmp_path), is_embedding = False))
+
+
+@pytest.mark.parametrize("pinned", [False, True])
+def test_a_run_of_an_older_release_on_a_reranker_still_resumes(monkeypatch, tmp_path, pinned):
+    from hub.utils import hf_cache_state
+
+    _repo(monkeypatch, "text-ranking", "BertForSequenceClassification")
+    monkeypatch.setattr(
+        hf_cache_state,
+        "latest_snapshot_from_cache_path",
+        lambda *a, **kw: str(tmp_path) if pinned else None,
+    )
+    (tmp_path / "config.json").write_text(
+        json.dumps({"architectures": ["BertForSequenceClassification"]})
+    )
+    (tmp_path / "model.safetensors").write_bytes(b"weights")
+
+    request = _request("org/reranker")
+    request.model_snapshot_path = str(tmp_path)
+    _refused(request)
+    request.resume_from_checkpoint = str(tmp_path)
+    tr._reject_untrainable_model_request(request)
