@@ -6327,7 +6327,8 @@ export function ImagesPage({
       maskBlur, inpaintOnlyMasked, inpaintPadding, hires, detailerOn, detailerOptions, sdChoice,
       controlnetId, controlImage, controlType, controlStrength, draftFirst,
     } = form;
-    const viewerEdit = explainedEdit(restoredEdit, prompt);
+    const readsPins = workflow === "edit" || workflow === "reference";
+    const viewerEdit = readsPins ? explainedEdit(restoredEdit, prompt) : null;
     const initImage = restoredEdit && !viewerEdit ? restoredEdit.original : shownImage;
     const effectiveSteps = maxSteps === null ? form.steps : Math.min(form.steps, maxSteps);
     const batchSize = Math.min(pickedBatchSize, maxBatch);

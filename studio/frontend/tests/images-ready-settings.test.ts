@@ -113,7 +113,7 @@ test("restored pins go out again only with the words that explain them", () => {
   const rewritten = { instruction: "The car at pin 1 is blue." };
   assert.equal(explainedEdit(rewritten, rewritten.instruction), rewritten);
   assert.equal(explainedEdit(null, "a red kite"), null);
-  assert.match(readSrc("features/images/images-page.tsx"), /explainedEdit\(restoredEdit, prompt\)/);
+  assert.match(readSrc("features/images/images-page.tsx"), /const readsPins = workflow === "edit" \|\| workflow === "reference";\s*const viewerEdit = readsPins \? explainedEdit\(restoredEdit, prompt\) : null;/);
 });
 
 test("restored pins are not combined with a localized layer", () => {
