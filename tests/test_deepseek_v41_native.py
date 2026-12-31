@@ -2,6 +2,8 @@
 # Copyright 2026-present the Unsloth AI Inc. team.
 
 import builtins
+import functools
+import inspect
 import os
 
 import pytest
@@ -693,6 +695,34 @@ def test_every_call_shape_loads_the_release_without_missing_or_unexpected_keys(
 
 def _parameter_backed_engram(monkeypatch):
     monkeypatch.setenv("UNSLOTH_DSV41_FROZEN_ENGRAM", "0")
+
+
+def test_savers_find_the_arguments_of_save_pretrained_by_name(tmp_path, monkeypatch):
+    from transformers import PreTrainedModel
+    from unsloth.save import _fsdp2_save_arguments
+
+    _parameter_backed_engram(monkeypatch)
+    model = _tiny_model()
+
+    @functools.wraps(model.save_pretrained)
+    def wrapper(*args, **kwargs):  # as the expert parallel and draft head savers do
+        return type(model).save_pretrained(model, *args, **kwargs)
+
+    stock = list(inspect.signature(PreTrainedModel.save_pretrained).parameters)[1:]
+    for save in (model.save_pretrained, wrapper):
+        assert list(inspect.signature(save).parameters) == stock
+        monkeypatch.setitem(model.__dict__, "original_model_save_pretrained", save)
+        given = _fsdp2_save_arguments(
+            lambda self, *args, **kwargs: None,
+            model,
+            (tmp_path,),
+            dict(max_shard_size = "200KB", save_original_format = False),
+        )
+        assert given == dict(
+            save_directory = tmp_path, max_shard_size = "200KB", save_original_format = False
+        )
+        save(**given)
+    assert (tmp_path / "model.safetensors.index.json").is_file()
 
 
 @pytest.mark.parametrize("sharded", [False, True])
