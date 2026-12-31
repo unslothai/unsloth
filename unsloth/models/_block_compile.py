@@ -227,7 +227,6 @@ def _note_recompile_limit(
 
 
 _RUNNING_BLOCK = [None]
-# (batch, sequence length) of the block that runs.
 _RUNNING_SIZE = [None]
 
 # Block: codes at the recompile limit. A checkpoint recompute must run each piece the way its forward ran.
@@ -344,7 +343,7 @@ def _marks_of(obj, found):
 
 
 def _is_block_frame(frame):
-    """Has its marks already. Modules inside the block can share its code (a common decorator)."""
+    """The block's own frame, already marked. Sub-modules can share its code via a decorator, so match the class name."""
     names = _BLOCK_CODES.get(frame.f_code)
     if not names:
         return False
@@ -356,9 +355,7 @@ def _is_block_frame(frame):
 
 @contextlib.contextmanager
 def _piece_marked_dynamic(frame):
-    """Behind a graph break inputs lack the block's marks, so a piece compiled for the first size, then for all.
-
-    The marks go after the compile: newer torch guards on them, and one left on a weight changes the recompute's graph."""
+    """Marks come off after the compile: newer torch guards on them, and one left on a weight changes the recompute's graph."""
     found = []
     if _RUNNING_SIZE[0] is not None and not _is_block_frame(frame):
         try:
@@ -374,7 +371,7 @@ def _piece_marked_dynamic(frame):
             for kwargs in (named, *(v for v in inputs if type(v) is dict)):
                 _mark_packed_dynamic(kwargs, seq_len)
         except Exception:
-            pass  # the piece compiles as before
+            pass
     try:
         yield
     finally:

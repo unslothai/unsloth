@@ -1173,7 +1173,6 @@ def test_the_pieces_of_a_split_block_compile_once_for_all_sizes(monkeypatch):
 @needs_compiled_blocks
 @pytest.mark.parametrize("use_reentrant", (False, True))
 def test_a_weight_as_wide_as_the_row_is_long_keeps_no_mark(monkeypatch, use_reentrant):
-    # A mark left on the weight made the recompute build a graph its forward did not run.
     from torch.utils.checkpoint import checkpoint
 
     M = _load()
@@ -1198,7 +1197,7 @@ def test_a_weight_as_wide_as_the_row_is_long_keeps_no_mark(monkeypatch, use_reen
     layer = TiedDecoderLayer().train()
     built = {}
     try:
-        for length in (7, 8):  # 8: as long as the weight is wide
+        for length in (7, 8):
             torch._dynamo.reset()
             graphs.clear()
             for _ in range(2):
@@ -1231,7 +1230,7 @@ def test_a_block_in_one_piece_gets_no_marks_of_a_piece(monkeypatch):
             return hidden_states + self.up(hidden_states) * table[position_ids]
 
     M._wrap(WholeDecoderLayer, {})
-    table = torch.randn(16, 8)  # as many rows as the batch is long
+    table = torch.randn(16, 8)
     try:
         WholeDecoderLayer().train()(
             torch.randn(1, 16, 8), table = table, position_ids = torch.arange(16)[None]
@@ -1284,7 +1283,7 @@ def test_the_running_size_follows_nested_blocks_and_errors(monkeypatch):
     try:
         OuterDecoderLayer().train()(torch.randn(2, 7, 8))
         assert seen[0] == seen[-1] == (2, 7)
-        assert (2, 5) in seen and None in seen  # None: one token, nothing to mark
+        assert (2, 5) in seen and None in seen
         assert M._RUNNING_SIZE[0] is None
     finally:
         torch._dynamo.reset()
