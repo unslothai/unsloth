@@ -11,11 +11,11 @@ import logging
 import os
 import re
 from bisect import bisect_left
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 from copy import copy
 from functools import cache, lru_cache
 from itertools import accumulate
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, NamedTuple, Optional
 
 from core.inference.context_window import (
     _COMPACTION_HEADROOM_RATIO,
@@ -673,14 +673,46 @@ def _older_exchanges(messages: list[dict], span: tuple[int, ...]) -> list[int]:
     return starts
 
 
-def _recap_forms(messages: list[dict], span: tuple[int, ...]) -> list[tuple[int, ...]]:
-    """Smaller forms: arguments can stay large; a long reply must not cost its picture."""
-    forms = [span]
+class _Recap(NamedTuple):
+    indices: tuple[int, ...]
+    request: Optional[str] = None
+
+
+def _without_report(text: str) -> Optional[str]:
+    """Only a single, complete text attachment at the end of the question."""
+    if "<attachment name=" not in text:
+        return None
+    mark = _ATTACHMENT.search(text)
+    if not mark:
+        return None
+    question = text[: mark.start()].strip()
+    if not question:
+        return None
+    filename = mark["python_file"]
+    if filename:
+        mark = _ATTACHMENT.match(text, mark.end() + 1)
+    if not mark or mark[1] != "attachment" or text[mark.end() :].strip():
+        return None
+    header = _ATTACHED.match(text, mark.start())
+    if not header:
+        return None
+    name = header[2]
+    if name == "annotations.txt" or (filename and name != filename):
+        return None
+    return f"{question}\n[Earlier attachment omitted during compaction: {_shortened(_quote(name))}]"
+
+
+def _recap_forms(messages: list[dict], span: tuple[int, ...]) -> Iterator[_Recap]:
+    """Try the full turn first. A large report need not cost the draft based on it."""
+    yield _Recap(span)
     if len(span) > 2:
-        forms.append((span[0], span[-1]))
+        yield _Recap((span[0], span[-1]))
     if len(span) > 1 and _has_image(messages[span[0]]):
-        forms.append((span[0],))
-    return forms
+        yield _Recap((span[0],))
+    if len(span) == 2 and span[1] == span[0] + 1:
+        text = messages[span[0]].get("content")
+        if isinstance(text, str) and (request := _without_report(text)):
+            yield _Recap(span, request)
 
 
 def _has_image(message: dict) -> bool:
@@ -783,7 +815,7 @@ def _restated(messages: list[dict], span: tuple[int, ...]) -> list[tuple[int, di
 def _with_turns(
     messages: list[dict],
     kept: list[dict],
-    spans: list[tuple[int, ...]],
+    spans: Sequence[_Recap],
     gap: str = _OMITTED_TOOL_EXCHANGE,
 ) -> list[dict]:
     """Copies: originals still count as compacted, so the boundary keeps the reset's depth."""
@@ -795,8 +827,10 @@ def _with_turns(
             continue
         last = order.get(id(message), last)
         rows.append((last, len(rows), message))
-    for span in spans:
+    for span, request in spans:
         for position, restated in _restated(messages, span):
+            if request is not None and position == span[0]:
+                restated["content"] = request
             rows.append((position, len(rows), restated))
     out: list[dict] = []
     for _, _, message in sorted(rows, key = lambda row: row[:2]):
@@ -1406,7 +1440,7 @@ def fit_checkpoint_context(
 
     def _project(
         kept: list[dict],
-        spans: list[tuple[int, ...]] = (),
+        spans: Sequence[_Recap] = (),
         with_block: bool = True,
     ) -> tuple[list[dict], str]:
         if spans:
@@ -1426,7 +1460,7 @@ def fit_checkpoint_context(
             budget,
             searchable,
             estimate_message,
-            {id(messages[index]) for span in spans for index in span},
+            {id(messages[index]) for span in spans for index in span.indices},
             client_history,
             notes,
         )
@@ -1460,7 +1494,7 @@ def fit_checkpoint_context(
                     spans = [(task,)]
                     line = prompt_target
         settled = (projected, block, tokens, 0)
-        chosen: list[tuple[int, ...]] = []
+        chosen: list[_Recap] = []
         for span in spans:
             if most is not None and len(chosen) >= most:
                 break
@@ -1469,7 +1503,7 @@ def fit_checkpoint_context(
                 if (
                     force_reset
                     and isinstance(recovering_thought, str)
-                    and len(variant) == 1
+                    and len(variant.indices) == 1
                     and candidate[-1] is messages[-1]
                     and _text_of(candidate[-1]) == recovering_thought
                     and candidate[-2].get("content") == _INTERRUPTED_THOUGHT
@@ -1503,8 +1537,8 @@ def fit_checkpoint_context(
                     settled = (candidate, candidate_block, candidate_tokens, len(chosen))
                     break
         retained = 0
-        if chosen and chosen[0] == spans[0] and exchanges != 0:
-            span = chosen[0]
+        if chosen and chosen[0] == _Recap(spans[0]) and exchanges != 0:
+            span = chosen[0].indices
             starts = _older_exchanges(messages, span)
             if exchanges is None:
                 low, high = 0, len(starts)
@@ -1515,7 +1549,7 @@ def fit_checkpoint_context(
             while low < high:
                 mid = (low + high) // 2
                 grown = (span[0], *range(starts[mid], span[-1] + 1))
-                candidate, text = _project(kept, [grown, *chosen[1:]], with_block)
+                candidate, text = _project(kept, [_Recap(grown), *chosen[1:]], with_block)
                 try:
                     cost = count_tokens(candidate)
                 except (RuntimeError, ValueError):

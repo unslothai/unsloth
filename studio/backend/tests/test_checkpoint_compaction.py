@@ -777,6 +777,60 @@ def test_automatic_compaction_keeps_the_previous_plain_exchange_and_replays_its_
     assert replayed[1:] == [*previous, followup, response, next_user]
 
 
+@pytest.mark.parametrize("tools", [False, True])
+def test_the_last_draft_can_fit_without_the_report_it_was_based_on(tools):
+    from core.inference import llama_cpp
+
+    request = "Draft an invitation based on the report."
+    path = (
+        '[report.txt: its text is below, so answer from it. For calculations, the python tool '
+        'has the file at path = ".unsloth_attachments/0123456789ab/report.txt"]\n'
+        if tools
+        else ""
+    )
+    report = "<attachment name=report.txt>\n" + "Attendance figures. " * 170 + "\n</attachment>"
+    previous = {"role": "user", "content": request + "\n" + path + report}
+    draft = {"role": "assistant", "content": "Dear families,\nJoin us on Friday.\nMarina Weaver"}
+    followup = {
+        "role": "user",
+        "content": "Revise that draft.\n<attachment name=examples.txt>\n"
+        + "Come along! " * 120
+        + "\n</attachment>",
+    }
+    messages = [_thread()[0], previous, draft, followup]
+    original = copy.deepcopy(messages)
+    fitted, info = _fit(messages)
+    assert info["fits"] and info["checkpoint_started"]
+    assert fitted[-2:] == [draft, followup]
+    assert fitted[-3]["role"] == "user"
+    assert request in fitted[-3]["content"] and "report.txt" in fitted[-3]["content"]
+    assert "omitted" in fitted[-3]["content"] and "Attendance figures." not in str(fitted)
+    assert messages == original
+    boundary = llama_cpp._boundary_metadata(fitted, messages)
+    assert boundary["boundary_anchor"].startswith("Revise that draft.")
+    assert boundary["boundary_messages"] == 2
+    replay, _ = _fit(messages, sticky_dropped = boundary["boundary_messages"])
+    assert replay[-3:] == fitted[-3:]
+    assert _fit(messages, context_length = 8192)[0] == original
+    oversized = {"role": "assistant", "content": "An entire book. " * 400}
+    fitted, info = _fit([messages[0], previous, oversized, followup])
+    assert info["fits"] and oversized not in fitted and fitted[-1] == followup
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        "<attachment name=report.txt>\nMissing end",
+        "<attachment name=report.txt>\nReport\n</attachment>\nAnother instruction.",
+        "<attachment name=report.txt>\nA\n</attachment>\n<attachment name=b>\nB\n</attachment>",
+        "<attachment name=annotations.txt>\nNotes\n</attachment>",
+        "<pasted_text name=task>\nMy instructions\n</pasted_text>",
+    ],
+)
+def test_a_recap_does_not_cut_a_mixed_or_ambiguous_request(suffix):
+    assert checkpoint._without_report("Write an invitation.\n" + suffix) is None
+
+
 @pytest.mark.parametrize("reason", ["too_large", "manual", "tool_result", "unpriced_media"])
 def test_previous_plain_exchange_is_not_partially_kept(reason):
     previous = [
