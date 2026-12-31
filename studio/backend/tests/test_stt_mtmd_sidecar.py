@@ -1391,3 +1391,92 @@ def test_only_a_no_speech_answer_skips_the_transcription(spawned, monkeypatch, a
     assert result["text"] == expected
     # Any other turns would miss the prompt cache.
     assert [m["role"] for m in asked[0]["messages"]] == ["system", "user"]
+
+
+@pytest.mark.parametrize("overlap", ["borrow", "startup", "after-load", "decode"])
+def test_edit_during_auto_resize_preserves_ownership(spawned, monkeypatch, overlap):
+    from concurrent.futures import ThreadPoolExecutor
+    from core.inference import stt_registry
+
+    made, _, _ = spawned
+    side = MtmdSttSidecar(keep_alive_seconds = 0)
+    model = "qwen3-asr-0.6b"
+    monkeypatch.setattr(stt_registry, "STT_ENGINES", ("mtmd",))
+    monkeypatch.setattr(stt_registry, "sidecar_for", lambda _: side)
+    monkeypatch.setattr(stt_registry, "_model_is_downloaded", lambda *_: True)
+    _shared_setup_2(monkeypatch)
+    # Without a token counter, Auto restarts with the full context.
+    monkeypatch.setattr(side, "_count_prompt_tokens", lambda *a, **k: None)
+    monkeypatch.setattr(side, "_post_transcribe", lambda *a, **k: "hello")
+    monkeypatch.setattr(side, "_hears_speech", lambda *a, **k: True)
+    contexts = iter([4096, 65536])
+    monkeypatch.setattr(side, "_read_server_context", lambda *a, **k: next(contexts))
+    resizing, joining = threading.Event(), threading.Event()
+
+    def ready(*args):
+        if len(made) == 2:
+            resizing.set()
+            assert joining.wait(5)
+        return True
+
+    monkeypatch.setattr(side, "_wait_for_server", ready)
+    preloaded = overlap == "borrow"
+    first = stt_registry.load(model, "mtmd", temporary = not preloaded)
+    load = side.load
+
+    start = threading.Event()
+
+    def transcribe():
+        assert start.wait(5)
+        return side.transcribe(b"audio", model, preloaded = True)
+
+    def join(*args, **kwargs):
+        if overlap in ("after-load", "decode"):
+            result = load(*args, **kwargs)
+            start.set()
+            assert resizing.wait(5)
+            return result
+        start.set()
+        assert resizing.wait(5)
+        joining.set()
+        return load(*args, **kwargs)
+
+    monkeypatch.setattr(side, "load", join)
+    with ThreadPoolExecutor(max_workers = 2) as pool:
+        worker = pool.submit(transcribe)
+        if preloaded:
+            # Start the resize immediately after a lock-free loading check, if made.
+            is_loading = side.is_loading
+
+            def check():
+                result = is_loading()
+                start.set()
+                assert resizing.wait(5)
+                return result
+
+            monkeypatch.setattr(side, "is_loading", check)
+        elif overlap == "startup":
+            start.set()
+            assert resizing.wait(5)
+        second = stt_registry.load(model, "mtmd", temporary = True)
+        if overlap == "decode":
+            # The worker is intentionally absent until the resize finishes.
+            from concurrent.futures import TimeoutError
+
+            edit = pool.submit(side.transcribe, b"audio", model, preloaded = True)
+            try:
+                with pytest.raises(TimeoutError):
+                    edit.result(timeout = 0.2)
+            finally:
+                joining.set()
+            assert edit.result(timeout = 5)["text"] == "hello"
+        else:
+            joining.set()
+        assert worker.result(timeout = 5)["text"] == "hello"
+    if first is not None:
+        first()
+    assert side.loaded_model == model
+    assert side.transcribe(b"audio", model, preloaded = True)["text"] == "hello"
+    if second is not None:
+        second()
+    assert side.loaded_model == (model if preloaded else None)

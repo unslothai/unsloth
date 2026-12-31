@@ -34,7 +34,7 @@ __all__ = [
 
 @dataclasses.dataclass(frozen = True)
 class Query:
-    trainer: str = "trainer"  # trainer, sft, dpo, grpo, other_rl, other
+    trainer: str = "trainer"  # trainer, sft, dpo, grpo, kto, orpo, other_rl, other
     family: str = ""  # config.model_type
     hybrid: bool = False  # linear attention / state space layers beside attention
     multimodal: bool = False
@@ -44,6 +44,7 @@ class Query:
     tp_blocker: str = ""
     ep_blocker: str = ""
     mode: str = "lora"  # lora, qlora, full, fp8 (float8_training, LoRA or full)
+    fp8_full: bool = False  # mode fp8 as full finetuning
     packing: bool = False
     cp_backend: Optional[str] = None  # ulysses, ring (resolved)
     torch: tuple = (0, 0)
@@ -94,8 +95,18 @@ class Rule:
     alternative: str
 
 
+RL_TRAINERS = ("dpo", "grpo", "kto", "orpo", "other_rl")
+
+
 def _rl(q):
-    return q.trainer in ("dpo", "grpo", "other_rl")
+    return q.trainer in RL_TRAINERS
+
+
+def _meets(query: Query, field: str, values) -> bool:
+    value = getattr(query, field)
+    return value in values or (
+        field == "trainer" and value in ("kto", "orpo") and "other_rl" in values
+    )
 
 
 def _vllm_tp_shared(q):
@@ -124,7 +135,7 @@ def _cp_router_aux_formed(q) -> bool:
         and q.family in CP_ROUTER_AUX_FAMILIES
         and q.cp_backend == "ulysses"
         and q.tp == 1
-        and q.pp == 1
+        and (q.pp == 1 or q.pp_schedule != "interleaved1f1b")
     )
 
 
@@ -134,11 +145,20 @@ OWN_MUONS = ("muon", "unslothmuon", "muon_8bit", "unslothmuon_8bit")
 RULES = (
     Rule(
         "cp x pp",
-        "context parallel inside pipeline stages",
-        lambda q: q.cp > 1 and q.pp > 1,
-        "context parallel inside pipeline stages is not composed yet (stage boundaries would carry sequence "
-        "shards the schedule does not know about)",
-        "drop cp, or drop pp (cp composes with tp and with DDP / FSDP2)",
+        "context parallel inside pipeline stages for custom trainers, with FSDP2, the ring backend or an "
+        "interleaved schedule",
+        lambda q: q.cp > 1
+        and q.pp > 1
+        and (
+            q.trainer == "other"
+            or q.fsdp2
+            or q.cp_backend == "ring"
+            or q.pp_schedule == "interleaved1f1b"
+        ),
+        "each cp rank's shard of the rows runs through its own pipeline with Ulysses in every stage; these paths are "
+        "not composed with it yet",
+        "SFT, DPO or GRPO with UNSLOTH_FSDP2=0, cp_backend=ulysses and a cp size that divides the attention heads (else "
+        "auto picks ring), or drop cp or pp (cp composes with tp and with DDP / FSDP2)",
     ),
     Rule(
         "cp x tp",
@@ -526,7 +546,7 @@ FEATURES = (
         "cp.ulysses",
         "parallel",
         "context_parallel.py, utils/ulysses.py, utils/ulysses_hybrid.py",
-        lambda q: q.cp > 1 and q.cp_backend != "ring",
+        lambda q: q.cp > 1 and q.cp_backend != "ring" and q.pp == 1,
         mesh = ("cp",),
         consumes = ("input_ids", "labels", "position_ids", "num_items_in_batch"),
         uses = ("packed_seq_lengths",),
@@ -534,6 +554,16 @@ FEATURES = (
         # decoder_layer.forward: a pre-hook drops the per-layer mask (context_parallel.py).
         hooks = ("Trainer.__init__", "decoder_layer.forward", "attention_function"),
         exclusive = ("trainer.training_step", "trainer.prediction_step"),
+    ),
+    Feature(
+        "cp.ulysses in pipeline stages",
+        "parallel",
+        "models/pp_env.py (_attach_context_parallel), context_parallel.py (stage_batch)",
+        lambda q: q.cp > 1 and q.cp_backend != "ring" and q.pp > 1,
+        mesh = ("cp",),
+        consumes = ("input_ids", "labels", "num_items_in_batch"),
+        produces = ("seq_shard", "shift_labels"),
+        hooks = ("decoder_layer.forward", "attention_function"),
     ),
     Feature(
         "cp.ring",
@@ -721,7 +751,7 @@ class Cell:
     def covers(self, query: Query) -> bool:
         if self.min_torch is not None and tuple(query.torch) < self.min_torch:
             return False
-        return all(getattr(query, k) in v for k, v in self.match.items())
+        return all(_meets(query, k, v) for k, v in self.match.items())
 
     def missing(self) -> list:
         return [k for k in ("parity", "engagement", "compile") if not getattr(self, k)]
@@ -1265,7 +1295,7 @@ _MOE_PP_BLOCK_COMPILE = {
         "[1f1b|gpipe]"
     ),
 }
-_PP4_MOE = "tests/test_pp_driver_gloo.py::test_pp4_moe_with_checkpointing_matches_one_process"
+_PP4_MOE = "tests/test_pp_driver_moe_gloo.py::test_pp4_moe_with_checkpointing_matches_one_process"
 _MOE_PP2 = "tests/test_pp_moe_checkpoint_gloo.py::test_pp2_moe_trainer_matches_one_process"
 _MOE_CP2 = "tests/test_cp_moe_trainer_gloo.py::test_cp2_moe_trainer_matches_one_process"
 _MOE_CP2_GC = (
@@ -1337,7 +1367,7 @@ def _ep_pp_proof(family, precision, split):
 
 
 _PP_DRIVER_MOE = (
-    "tests/test_pp_driver_gloo.py::"
+    "tests/test_pp_driver_moe_gloo.py::"
     "test_pp2_moe_router_loss_of_preference_trainers_matches_one_process"
 )
 _KIMI_MOE = "tests/test_ulysses_kimi.py::test_kimi_moe_under_ulysses_matches_one_process"
@@ -1801,7 +1831,9 @@ def _moe_cells():
                         if precision != "qlora" and not more:
                             four = {**two, "pp": (4,), "packing": (False,)}  # only padded rows ran
                             rl = {"trainer": ("dpo", "grpo", "other_rl")}
-                            one_moe = "KTO and GRPO: Qwen3-MoE only (tests/test_pp_driver_gloo.py)"
+                            one_moe = (
+                                "KTO and GRPO: Qwen3-MoE only (tests/test_pp_driver_{,moe_}gloo.py)"
+                            )
                             rows += [
                                 (
                                     "two stages, preference and RL trainers",
@@ -2032,14 +2064,128 @@ _PP_ENGAGED = "tests/test_pp_env_engagement_gloo.py::test_pp_env_composed_axis_e
 _PP_API = "tests/test_pp_fsdp2_gloo.py::"
 _TP_ENV = "tests/test_tp_env_gloo.py::"
 _TP_PARITY = _TP_ENV + "test_env_tp2_x_dp2_trainer_matches_one_process"
-_TP_RESUME = _TP_ENV + "test_env_tp_checkpoint_resume_equals_uninterrupted"
+_TP_RESUME = "tests/test_tp_env_resume_gloo.py::test_env_tp_checkpoint_resume_equals_uninterrupted"
 _LEGACY_EAGER = "eager: no compiled region"
 _LEGACY_NOTE = (
     "not measured here: SFTTrainer / TRL trainers, other families, QLoRA, sdpa / flash attention, gradient "
     "checkpointing, block compile, Unsloth's fast kernels, sizes above 2"
 )
 _PP_ONLY = {"pp": (2,), "pp_schedule": ("1f1b",)}
+_CP_PP = _GLOO + "test_cp_x_pp_matches_one_process"
+_CP_PP_ENGAGED = (
+    " (each stage's attention exchanged heads for tokens, stage 0 embedded seq / cp tokens)"
+)
+_CP_PP_MATCH = {
+    **_LEGACY,
+    "trainer": ("sft", "trainer"),
+    "family": ("llama", "qwen3", "gemma3", "qwen3_5", "gemma4", "gemma4_unified", "muse_glimmer"),
+    "hybrid": (False, True),
+    "multimodal": (False, True),
+    "windowed": (False, True),
+    "attention": ("sdpa", "eager"),
+    "packing": (False, True),
+    "memory": (*_WITH_UNSLOTH_GC, "unsloth_gc"),
+    "mode": ("lora", "qlora", "full"),
+    "pp": (2,),
+    "pp_schedule": ("1f1b", "gpipe", None),
+    "cp": (2,),
+    "cp_backend": ("ulysses", None),
+    "fsdp2": (False,),
+    "kernels": (False, True),
+    "loss": ("standard", "fused_ce"),
+}
+_CP_PP_BLOCK = _GLOO + "test_cp_x_pp_block_compile_matches_one_process"
+_CP_PP_MOE = "tests/test_cp_pp_gloo.py::test_cp_x_pp_moe_matches_one_process"
+_CP_PP_RL = "tests/test_cp_pp_gloo.py::test_cp_x_pp_"
+_CP_PP_MODES = _CP_PP_RL + "training_modes_match_one_process"
+_CP_PP_CUDA = "tests/test_cp_tp_cuda.py::test_cp_x_pp_trainers_with_default_settings_match_one_gpu"
+_CP_PP_RL_MATCH = {
+    **_CP_PP_MATCH,
+    "trainer": ("dpo", "grpo", "other_rl"),
+    "loss": ("standard", "fused_rl", "fused_ce"),
+    "dp": (1, 2),
+    "tp": (1, 2),
+}
+_CP_PP_MOE_MODES = _CP_PP_RL + "moe_training_modes_match_one_process"
+_CP_PP_MOE_MATCH = {
+    **_CP_PP_MATCH,
+    "trainer": ("sft", "trainer", "dpo", "grpo"),
+    "family": (
+        "qwen3_moe",
+        "mixtral",
+        "olmoe",
+        "qwen2_moe",
+        "ernie4_5_moe",
+        "qwen3_5_moe",
+        "qwen4_exp",
+        "qwen4_moe",
+        "gemma4",
+    ),
+    "mode": ("lora", "lora+experts", "qlora", "full"),
+    "loss": ("standard", "fused_rl"),
+    "moe": (True,),
+    "router_aux_loss": (False, True),
+    "dp": _ONE,
+    "tp": _ONE,
+}
 _LEGACY_CELLS = (
+    *(
+        Cell(
+            f"pp x cp Ulysses on MoE models, {name}",
+            {**_CP_PP_MOE_MATCH, "compile": (compile_,)},
+            parity = _CP_PP_MOE + f"; {_CP_PP_MOE_MODES}[*-{compile_}]",
+            engagement = _CP_PP_MOE + _CP_PP_ENGAGED,
+            compile = compiled,
+            min_torch = torch_,
+        )
+        for name, compile_, compiled, torch_ in (
+            ("eager", "eager", _LEGACY_EAGER, None),
+            (
+                "Unsloth block compile",
+                "block",
+                _CP_PP_MOE_MODES + "[*-block] (every stage compiled its layers)",
+                BLOCK_COMPILE_TORCH,
+            ),
+        )
+    ),
+    Cell(
+        "pp x cp Ulysses, with dp (DDP), Unsloth block compile",
+        {**_CP_PP_MATCH, "compile": ("block",), "dp": (1, 2), "tp": _ONE},
+        parity = _CP_PP_BLOCK + "; " + _CP_PP_CUDA + "[sft*] (fused kernels, packed rows)",
+        engagement = _CP_PP_BLOCK + " (compiled classes and graphs counted on every stage)",
+        compile = _CP_PP_BLOCK + " (graph breaks / recompiles <= one process)",
+        min_torch = BLOCK_COMPILE_TORCH,
+    ),
+    Cell(
+        "pp x cp Ulysses for preference trainers and GRPO, eager",
+        {**_CP_PP_RL_MATCH, "compile": ("eager",)},
+        parity = _CP_PP_RL
+        + "preference_trainers_match_one_process, "
+        + _CP_PP_RL
+        + "grpo_matches_one_process, "
+        + _CP_PP_MODES
+        + "[*-eager]",
+        engagement = _CP_PP_RL + "preference_trainers_match_one_process" + _CP_PP_ENGAGED,
+        compile = _LEGACY_EAGER,
+    ),
+    Cell(
+        "pp x cp Ulysses for preference trainers and GRPO, Unsloth block compile",
+        {**_CP_PP_RL_MATCH, "compile": ("block",), "tp": _ONE},
+        parity = _CP_PP_MODES + "[*-block]; " + _CP_PP_CUDA + "[dpo*|grpo*] (fused kernels)",
+        engagement = _CP_PP_MODES + "[*-block] (every stage compiled its layers)",
+        compile = _CP_PP_BLOCK + " (graph breaks / recompiles <= one process)",
+        min_torch = BLOCK_COMPILE_TORCH,
+    ),
+    Cell(
+        "pp x cp Ulysses, with dp (DDP) or tp, eager",
+        {**_CP_PP_MATCH, "dp": (1, 2), "tp": (1, 2)},
+        parity = _CP_PP,
+        engagement = _CP_PP + _CP_PP_ENGAGED,
+        compile = _LEGACY_EAGER,
+        note = "packed and padding-free rows: "
+        + _GLOO
+        + "test_cp_x_pp_runs_match_one_process; evaluation: test_cp_x_pp_evaluation_matches_one_process",
+    ),
     Cell(
         "pp x tp (one stage per rank), eager",
         {**_LEGACY, **_PP_ONLY, "dp": _ONE, "tp": (2,), "fsdp2": (False,)},
@@ -2127,7 +2273,9 @@ _CP_MOE_CELLS = tuple(
             "trainer": trainers,
             "family": families,
             "multimodal": (False, True),
-            "mode": (mode,),
+            # A frozen int8 / fp8 base changes the Linear layers only: exchange and experts are those of 16 bit.
+            "mode": ("lora", "fp8") if mode == "lora" else (mode,),
+            "fp8_full": (False,),
             "expert_lora": (False, True),
             "router_aux_loss": (aux,),
             "memory": _WITH_UNSLOTH_GC,
@@ -2250,8 +2398,31 @@ _CP_MOE_CELLS = tuple(
     )
     for compiled, case in runs.items()
 )
+# cp x dp and cp x ep on two cp ranks: each trainer against one process.
+_CP_MOE_LAYOUTS = (
+    "tests/test_cp_moe_layouts_*_gloo.py::test_context_parallel_with_replicas_or_expert_parallel"
+)
+_CP_MOE_LAYOUT_CELLS = tuple(
+    dataclasses.replace(
+        cell,
+        name = f"{cell.name}, with {axis}",
+        match = {**cell.match, "dp": dp, "ep": ep},
+        parity = f"{_CP_MOE_LAYOUTS}[*-{case}]",
+        engagement = f"{_CP_MOE_LAYOUTS}[*-{case}] (seq / cp tokens, own cp group, sharded experts under ep)",
+        compile = cell.compile
+        if cell.min_torch is None
+        else f"{_CP_MOE_LAYOUTS}[*-{case}] (graph breaks / recompiles <= one process)",
+        note = f"unsloth_checkpointing: {_CP_MOE_LAYOUTS}[*-{case}]",
+    )
+    for cell in _CP_MOE_CELLS
+    for axis, dp, ep, case in (
+        ("dp", (2,), _ONE, "dp2_cp2-*"),
+        ("ep", (1, 2), (2,), "dp2_ep2_cp2-*|*-ep2_cp2-*"),
+    )
+)
 _PP_MOE_TRAINERS = "tests/test_moe_pp_trainers_gloo.py::test_pp2_moe_trainers_match_one_process"
 _PP_MOE_RL_FAMILIES = tuple(f for f in _CP_MOE_FAMILIES if f != "deepseek_v41")
+_PP2_MOE_RL_FAMILIES = (*_PP_MOE_RL_FAMILIES, "deepseek_v41")  # pp=2 alone, DPO and GRPO
 _PP_MOE_CELLS = tuple(
     Cell(
         f"MoE x pp, two stages, {mode}, {'/'.join(trainers)}{', router loss' if aux else ''}",
@@ -2275,12 +2446,58 @@ _PP_MOE_CELLS = tuple(
         compile = "eager: no compiled region",
     )
     for mode, trainers, families, aux, case in (
-        ("lora", ("dpo", "grpo"), _PP_MOE_RL_FAMILIES, False, "*-lora"),
-        ("qlora", ("dpo", "grpo"), _PP_MOE_RL_FAMILIES, False, "*-qlora"),
+        ("lora", ("dpo", "grpo"), _PP2_MOE_RL_FAMILIES, False, "*-lora"),
+        ("qlora", ("dpo", "grpo"), _PP2_MOE_RL_FAMILIES, False, "*-qlora"),
         ("qlora", ("sft",), ("deepseek_v41",), False, "deepseek_v41-sft-qlora"),
         ("lora", ("dpo",), _CP_MOE_ROUTER_LOSS, True, "*-dpo-lora-router_loss"),
         ("qlora", ("dpo",), _CP_MOE_ROUTER_LOSS, True, "*-dpo-qlora-router_loss"),
     )
+)
+_PP_MOE_LAYOUTS = (
+    "tests/test_pp_moe_layouts_*_gloo.py::test_two_stages_with_replicas_or_expert_parallel"
+)
+# Apart from _PP2_MOE_RL_FAMILIES: a family measured on two stages alone is not measured here.
+_PP_MOE_LAYOUT_FAMILIES = tuple(f for f in _CP_MOE_FAMILIES if f != "deepseek_v41")
+_PP_MOE_LAYOUT_CELLS = tuple(
+    Cell(
+        f"MoE x pp, two stages{words}, {mode}, {'/'.join(trainers)}{', router loss' if aux else ''}",
+        {
+            **_MOE_COMMON,
+            **_MOE_MODES["pp"],
+            "trainer": trainers,
+            "family": families,
+            "multimodal": (False, True),
+            "mode": (mode,),
+            "expert_lora": (False, True),
+            "router_aux_loss": (aux,),
+            "memory": (*_WITH_UNSLOTH_GC, "unsloth_gc"),
+            "loss": ("standard", "fused_rl"),
+            "block_swap": (False,),
+            "compile": ("eager",),
+            "pp": (2,),
+            "dp": dp,
+            "ep": ep,
+        },
+        parity = f"{_PP_MOE_LAYOUTS}[*-{layout}-{mode}]",
+        engagement = f"{_PP_MOE_LAYOUTS}[*-{layout}-{mode}] (each stage trains its own layers)",
+        compile = "eager: no compiled region",
+    )
+    for layout, words, dp, ep in (
+        ("pp2", "", _ONE, _ONE),
+        ("dp2_pp2", " with dp", (2,), _ONE),
+        ("ep2_pp2", " with ep", (2,), (2,)),
+    )
+    for mode in ("lora", "qlora")
+    for trainers, families, aux in (
+        (("sft",), ("qwen3_5_moe", "nemochonk"), False),
+        (("sft",), ("qwen3_5_moe",), True),
+        (("sft",), ("deepseek_v41",), False),
+        (("dpo", "grpo"), _PP_MOE_LAYOUT_FAMILIES, False),
+        (("dpo",), _CP_MOE_ROUTER_LOSS, True),
+        (("kto", "orpo"), _PP_MOE_LAYOUT_FAMILIES, False),
+        (("kto",), _CP_MOE_ROUTER_LOSS, True),
+    )
+    if (layout != "pp2" or "kto" in trainers) and (families != ("deepseek_v41",) or mode == "qlora")
 )
 _PP_MOE_SHARED = "tests/test_moe_pp_composed_trainers_gloo.py::test_pp2_shared_with_tp_or_fsdp2_matches_one_process"
 _PP_MOE_SHARED_CELLS = tuple(
@@ -2332,6 +2549,8 @@ _PP_MOE_SHARED_CELLS = tuple(
 CELLS = (
     CELLS
     + _CP_MOE_CELLS
+    + _CP_MOE_LAYOUT_CELLS
+    + _PP_MOE_LAYOUT_CELLS
     + _PP_MOE_CELLS
     + _PP_MOE_SHARED_CELLS
     + _moe_cells()
@@ -2500,9 +2719,7 @@ def cell_status(query: Query) -> tuple:
         return ("single", None)
     uncompiled = dataclasses.replace(query, compile = "eager")
     for cell in CELLS:
-        if cell.min_torch is not None and all(
-            getattr(query, k) in v for k, v in cell.match.items()
-        ):
+        if cell.min_torch is not None and all(_meets(query, k, v) for k, v in cell.match.items()):
             have, need = ".".join(map(str, query.torch)), ".".join(map(str, cell.min_torch))
             eager = (
                 "; UNSLOTH_BLOCK_COMPILE_LEGACY=0 at load runs it eager"
@@ -2519,7 +2736,7 @@ def cell_status(query: Query) -> tuple:
     for cell in CELLS:
         if cell.missing():
             continue
-        off = {k: v for k, v in cell.match.items() if getattr(query, k) not in v}
+        off = {k: v for k, v in cell.match.items() if not _meets(query, k, v)}
         if cell.min_torch is not None and tuple(query.torch) < cell.min_torch:
             off["torch"] = (".".join(map(str, cell.min_torch)) + "+",)
         rank = ("moe" in off, sum(k in layout for k in off), "family" in off, len(off))
@@ -2537,16 +2754,53 @@ def cell_status(query: Query) -> tuple:
 
 # What a user can change on a refused run, in the order it is suggested: field, the value that may run, its words.
 _CHANGES = (
-    ("router_aux_loss", False, "router_aux_loss_coef = 0.0 in the trainer config"),
+    (
+        "router_aux_loss",
+        False,
+        "router_aux_loss_coef = 0.0 in the trainer config (model.config.output_router_logits = False if it has "
+        "no such field)",
+    ),
     ("router_aux_loss", True, "router_aux_loss_coef left unset (the router loss on)"),
     ("cp_backend", "ulysses", "context_parallel_backend = 'ulysses'"),
     ("packing", False, "packing = False"),
     ("memory", "gc", "use_gradient_checkpointing = True"),
     ("trainer", "sft", "SFTTrainer"),
     ("mode", "lora", "load_in_4bit = False"),
+    ("fp8_full", False, "LoRA instead of full finetuning"),
     ("compile", "eager", "UNSLOTH_COMPILE_DISABLE=1"),
 )
+_LAYOUT = ("pp", "dp", "cp", "tp", "ep")
 _AXES = (("cp", "context parallel"), ("pp", "pipeline parallel"), ("tp", "tensor parallel"))
+
+
+def _layout_words(query: Query) -> str:
+    words = " x ".join(
+        f"{name} {getattr(query, name)}" for name in _LAYOUT if getattr(query, name) > 1
+    )
+    return words + (", FSDP2" if query.fsdp2 else "")
+
+
+def _smaller_layout(query: Query) -> Query | None:
+    """The closest layout below the asked one that runs with the same settings and keeps its cp, pp or tp axis."""
+    import itertools
+
+    sizes = [
+        [n for n in dict.fromkeys((getattr(query, name), 2, 1)) if n <= getattr(query, name)]
+        for name in _LAYOUT
+    ]
+    found = [dataclasses.replace(query, **dict(zip(_LAYOUT, s))) for s in itertools.product(*sizes)]
+    found += [dataclasses.replace(q, fsdp2 = False) for q in found if query.fsdp2]
+    found = [q for q in found if q != query and (q.dp > 1 or not q.fsdp2)]
+    changed = [sum(getattr(q, n) != getattr(query, n) for n in (*_LAYOUT, "fsdp2")) for q in found]
+    size = [q.pp * q.dp * q.cp * q.tp * q.ep for q in found]
+    for _, _, other in sorted(zip(changed, (-n for n in size), found), key = lambda row: row[:2]):
+        if any(getattr(query, n) > 1 and getattr(other, n) > 1 for n, _ in _AXES):
+            try:
+                check(other, plain = False)
+                return other
+            except NotImplementedError:
+                continue
+    return None
 
 
 def _in_plain_words(query: Query) -> str:
@@ -2554,6 +2808,8 @@ def _in_plain_words(query: Query) -> str:
     import itertools
 
     axes = " and ".join(words for name, words in _AXES if getattr(query, name) > 1)
+    asked, smaller = f"{axes} ({_layout_words(query)})", _smaller_layout(query)
+    runs = f"the layout {_layout_words(smaller)}" if smaller else ""
     trainer = {"other_rl": "this trainer", "trainer": "this trainer"}.get(
         query.trainer, query.trainer.upper()
     )
@@ -2562,6 +2818,8 @@ def _in_plain_words(query: Query) -> str:
         changes = [c for c in changes if c[0] != "mode"]
     if query.mode == "full":
         changes.append(("mode", "lora", "LoRA instead of full finetuning"))
+    if query.mode == "fp8":
+        changes.append(("mode", "lora", "a 16-bit base (no load_in_8bit or float8_training)"))
     if query.cp_backend != "ring":
         changes = [c for c in changes if c[0] != "cp_backend"]
     if not query.memory.startswith("unsloth"):
@@ -2576,8 +2834,11 @@ def _in_plain_words(query: Query) -> str:
             except NotImplementedError:
                 continue
             words = " and ".join(words for *_, words in picked)
-            return f"{trainer} with {axes} does not run on this model yet, but it runs with {words}"
-    return f"{axes} does not run on this model with these settings yet: run it without {axes}"
+            other_way = f", or with {runs}" if runs else ""
+            return f"{trainer} with {asked} does not run on this model yet, but it runs with {words}{other_way}"
+    if runs:
+        return f"{trainer} with {asked} does not run on this model yet, but it runs with {runs}"
+    return f"{asked} does not run on this model with these settings yet: run it without {axes}"
 
 
 def check(
@@ -2667,13 +2928,13 @@ def _trainer_kind(trainer_cls) -> str:
     for kind, markers in (
         ("grpo", ("GRPOTrainer",)),
         ("dpo", ("DPOTrainer",)),
+        ("kto", ("KTOTrainer",)),
+        ("orpo", ("ORPOTrainer",)),
         ("sft", ("SFTTrainer",)),
     ):
         if any(n in markers or n == "Unsloth" + markers[0] for n in names):
             return kind
     rl = (
-        "ORPOTrainer",
-        "KTOTrainer",
         "PPOTrainer",
         "RLOOTrainer",
         "CPOTrainer",
@@ -2728,6 +2989,8 @@ def _direct_params(model) -> bool:
                 not attention and tp_native._is_moe_block(child)
             ):
                 continue
+            if tp_native._is_nemochonk_attention(child):
+                continue  # all its parameters are per head
             for name, param in child.named_parameters(recurse = False):
                 if not (attention and name in tp_native._HEAD_PARAMS and param.ndim == 1):
                     return True
@@ -2811,7 +3074,7 @@ def _ep_stacks(model, ep) -> bool:
 
 
 def _low_precision(model) -> Optional[str]:
-    """Return "fp8" if fp8 LoRA is requested / attached or torchao Float8Linear layers exist, else None."""
+    """Return "fp8" for fp8 / int8 LoRA (requested or attached), "fp8_full" for layers trained in them, else None."""
     stack, seen = [model], set()
     while stack and len(seen) < 8:
         m = stack.pop()
@@ -2822,9 +3085,11 @@ def _low_precision(model) -> Optional[str]:
         requested = isinstance(getattr(m, "_unsloth_fp8_lora_recipe", None), str) and (
             getattr(m, "_unsloth_fp8_lora_bases", None) != ()
         )
-        linears = getattr(m, "_unsloth_float8_linears", None)
-        if requested or (isinstance(linears, (list, tuple)) and len(linears) > 0):
+        if requested:
             return "fp8"
+        linears = getattr(m, "_unsloth_float8_linears", None)
+        if isinstance(linears, (list, tuple)) and len(linears) > 0:
+            return "fp8_full"
         stack.extend(getattr(m, attr, None) for attr in ("base_model", "model"))
     try:
         for m in model.modules():
@@ -2834,7 +3099,7 @@ def _low_precision(model) -> Optional[str]:
                 c.__name__ == "Float8Linear" and c.__module__.startswith("torchao.")
                 for c in type(m).__mro__
             ):
-                return "fp8"
+                return "fp8_full"
     except Exception:
         pass
     return None
@@ -3019,7 +3284,7 @@ def _aux_loss_on(model, args, trainer_kind) -> bool:
     config = getattr(model, "config", None)
     text = getattr(config, "text_config", None) or config
     trl_args = (
-        trainer_kind in ("sft", "dpo", "grpo", "other_rl")
+        trainer_kind in ("sft", *RL_TRAINERS)
         and args is not None
         and hasattr(args, "router_aux_loss_coef")
     )
@@ -3137,6 +3402,9 @@ def query_from(
 ):
     family, hybrid, multimodal, windowed = _model_traits(model)
     mode = _mode(model)
+    fp8_full = mode == "fp8_full"
+    if fp8_full:
+        mode = "fp8"
     if peft_config is not None and mode == "full":
         mode = "lora"  # GKDTrainer and older DPOTrainers attach the adapters inside their __init__
     moe, _ = _moe(model)
@@ -3159,6 +3427,7 @@ def query_from(
         ep_blocker = _ep_blocker(model, getattr(layout, "ep", 1)),
         ep_stacks = _ep_stacks(model, getattr(layout, "ep", 1)),
         mode = mode,
+        fp8_full = fp8_full,
         packing = packing,
         cp_backend = backend,
         torch = _torch_version(),

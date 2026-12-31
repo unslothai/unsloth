@@ -64,6 +64,77 @@ def weights_missing(repos: Iterable[Optional[str]], components: Iterable[str]) -
     )
 
 
+def _weights_here(repos: Iterable[Optional[str]], components: Iterable[str]) -> bool:
+    from .diffusion import _transformer_folder_complete
+    return any(
+        all(_has_weights(copy / name, _transformer_folder_complete) for name in components)
+        for copy in _copies(repos)
+    )
+
+
+def only_config_here(repo: Optional[str], component: str) -> bool:
+    """Every copy of the model on this computer has the component's config and none has its weights."""
+    from .diffusion import _transformer_folder_complete
+
+    folders = [copy / component for copy in _copies((repo,))]
+    folders = [folder for folder in folders if (folder / "config.json").is_file()]
+    return bool(folders) and not any(
+        _has_weights(folder, _transformer_folder_complete) for folder in folders
+    )
+
+
+def _copies(repos: Iterable[Optional[str]]) -> list[Path]:
+    from .diffusion import DiffusionBackend
+
+    copies = []
+    for repo in dict.fromkeys(repo for repo in repos if repo):
+        local = Path(repo).expanduser()
+        if local.is_dir():
+            copies.append(local)
+            continue
+        for root in DiffusionBackend._hub_cache_repo_dirs(repo):
+            copies.extend((root / "snapshots").glob("*"))
+    return copies
+
+
+def refused(exc: BaseException) -> bool:
+    return hub_reachability._status(exc) in (401, 403, 404)
+
+
+def copy_is_whole(
+    repos: Iterable[Optional[str]],
+    skip: Iterable[str],
+    revision: Optional[str] = None,
+) -> Optional[bool]:
+    from .diffusion_families import local_pipeline_components_are_complete
+
+    copies = [copy for copy in _copies(repos) if revision in (None, copy.name)]
+    indexes = ("model_index.json", "modular_model_index.json")
+    if any(
+        local_pipeline_components_are_complete(copy, index, excluded_components = tuple(skip))
+        for copy in copies
+        for index in indexes
+    ):
+        return True
+    judged = all(any((copy / index).is_file() for index in indexes) for copy in copies)
+    return False if judged else None
+
+
+def fetch_denoiser_or_stop(
+    fetch: Callable[[], Optional[Exception]],
+    loaded: Callable[[], bool],
+    repos: Iterable[Optional[str]],
+    components: Iterable[str],
+) -> None:
+    """Retry a non-refused failure once, then raise, while a loaded model lacks the full weights: a load unloads it first."""
+    failed = fetch()
+    if failed is None or refused(failed) or not loaded() or _weights_here(repos, components):
+        return
+    failed = fetch()
+    if failed is not None:
+        raise failed
+
+
 def _has_weights(folder: Path, complete: Callable[[Path], bool]) -> bool:
     if not folder.is_dir():
         return False
@@ -104,6 +175,16 @@ def refuse(
         return
     logger.info("media.files_not_here: %s is refused before anything is unloaded", model)
     raise FilesNotHereError(kind, model, size, unreachable = ask is not None)
+
+
+def refuse_too_large(reason_of: Callable[[], Optional[str]]) -> None:
+    try:
+        reason = reason_of()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("media.too_large: skipped (%r)", exc)
+        return
+    if reason:
+        raise RuntimeError(reason)
 
 
 def _unanswered(ask: Callable[[], Any]) -> bool:

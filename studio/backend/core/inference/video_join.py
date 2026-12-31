@@ -20,7 +20,7 @@ from core.inference import video_gallery
 from core.inference.video_color import hdr_transfer, sdr_image, tagged_rgb_kwargs
 from core.inference.video_encode import add_x264_stream, x264_frame, x264_reformatter
 from core.inference.video_frames import pixel_aspect, square_pixels
-from utils.audio_resampler import AudioResampler, freed_encoders
+from utils.audio_resampler import AudioResampler, first_aac_frame, freed_encoders
 from utils.cpu_threads import _usable_cpus
 from utils.media_tracks import picture_track, readable
 
@@ -250,6 +250,8 @@ class _Sound:
 
     def _encode(self, last: bool = False) -> None:
         while (frame := self.fifo.read(_SOUND_CHUNK, partial = last)) is not None:
+            if frame.pts == 0:
+                frame = first_aac_frame(self.av, frame)
             for packet in self.stream.encode(frame):
                 self.out.mux(packet)
 

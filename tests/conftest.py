@@ -75,6 +75,11 @@ def _tests_package_origin() -> str | None:
     return getattr(spec, "origin", None)
 
 
+def pytest_make_parametrize_id(val, argname):
+    """pytest puts the test id into PYTEST_CURRENT_TEST, where Windows allows 32,767 characters."""
+    return argname if isinstance(val, (str, bytes)) and len(val) > 1000 else None
+
+
 @pytest.hookimpl(tryfirst = True)
 def pytest_runtest_setup(item):
     item.stash[_TESTS_PACKAGE_BEFORE] = (list(sys.path), _tests_package_origin())
@@ -291,7 +296,7 @@ def _unsloth_env() -> dict:
     return {
         name: value
         for name, value in os.environ.items()
-        if name.startswith("UNSLOTH_") and name not in _ENV_SET_BY_IMPORTS
+        if name.startswith(("UNSLOTH_", "ACCELERATE_")) and name not in _ENV_SET_BY_IMPORTS
     }
 
 
@@ -307,7 +312,8 @@ def _a_test_leaves_no_unsloth_env(request):
             os.environ[name] = before[name]
         else:
             del os.environ[name]
-    named = [name for name in changed if name not in _ENV_SET_BY_LOADS]
+    # Transformers 4's TrainingArguments leaves ACCELERATE_MIXED_PRECISION = bf16 for every later trainer.
+    named = [n for n in changed if n not in _ENV_SET_BY_LOADS and not n.startswith("ACCELERATE_")]
     if named:
         left = ", ".join(f"{name}={after.get(name)}" for name in named)
         warnings.warn(f"{request.node.nodeid} left {left} (restored)", stacklevel = 1)

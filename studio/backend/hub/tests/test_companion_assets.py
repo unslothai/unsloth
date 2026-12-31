@@ -644,7 +644,7 @@ def test_delete_with_lists_only_installed_copies(monkeypatch):
         {
             "repo_id": GGUF_REPO,
             "size_bytes": Q2_K_BYTES + Q4_K_M_BYTES,
-            "cache_path": f"/cache/models--{GGUF_REPO.replace('/', '--')}",
+            "cache_path": str(Path(f"/cache/models--{GGUF_REPO.replace('/', '--')}")),
         }
     ]
     impact = asyncio.run(companion_cleanup.delete_impact_response(GGUF_REPO))

@@ -70,18 +70,30 @@ def set_media_generation_preset_settings(
 
 
 def upsert_media_generation_preset(
-    kind: MediaGenerationKind, preset: dict, is_readable: Callable[[dict], bool]
-) -> None:
+    kind: MediaGenerationKind,
+    preset: dict,
+    is_readable: Callable[[dict], bool],
+    *,
+    copy: bool = False,
+) -> str:
     def added(stored: dict) -> dict:
         presets = _custom_presets(stored)
+        name = preset["name"]
+        if copy:
+            # Re-evaluate on every compare-and-set retry, including unreadable names.
+            taken = {item["name"] for item in presets if isinstance(item.get("name"), str)}
+            index = 1
+            while f"Default {index}" in taken:
+                index += 1
+            name = f"Default {index}"
         readable = [item for item in presets if is_readable(item)]
-        replacing = any(item.get("name") == preset["name"] for item in readable)
+        replacing = any(item.get("name") == name for item in readable)
         if not replacing and len(readable) >= _MAX_PRESETS:
             raise ValueError("Delete a preset before saving another one")
-        others = [item for item in presets if item.get("name") != preset["name"]]
-        return {**stored, "customPresets": others + [preset]}
+        others = [item for item in presets if item.get("name") != name]
+        return {**stored, "customPresets": others + [{**preset, "name": name}]}
 
-    _change(_setting_key(kind), added)
+    return _change(_setting_key(kind), added)["customPresets"][-1]["name"]
 
 
 def delete_media_generation_preset(kind: MediaGenerationKind, name: str) -> None:

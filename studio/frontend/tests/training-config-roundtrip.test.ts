@@ -24,6 +24,12 @@ const { parseYamlConfig, serializeConfigToYaml } = await import(
 const { mapBackendModelConfigToTrainingPatch } = await import(
   "../src/features/training/lib/model-defaults.ts"
 );
+const { evalStepsFromField } = await import(
+  "../src/features/training/lib/eval-steps-field.ts"
+);
+const { mergeTrainingConfig, partializeTrainingConfig } = await import(
+  "../src/features/training/stores/training-config-persistence.ts"
+);
 
 const TUNED_MODEL_CONFIG = new URL(
   "../../backend/assets/configs/model_defaults/llama/unsloth_Llama-3.2-1B-Instruct.yaml",
@@ -375,4 +381,25 @@ test("saving and reloading a config keeps optimizer state offload and background
   importConfig("training:\n  offload_optimizer_state: false\n  async_checkpoint: false\n");
   assert.equal(useTrainingConfigStore.getState().offloadOptimizerState, false);
   assert.equal(useTrainingConfigStore.getState().asyncCheckpoint, false);
+});
+
+test("a recipe and a saved draft keep Eval Steps 1 from the field apart from an older 1", () => {
+  const store = useTrainingConfigStore.getState();
+  for (const stored of [evalStepsFromField(1), 1]) {
+    store.setEvalSteps(stored);
+    const recipe = serializeConfigToYaml(useTrainingConfigStore.getState(), false);
+    const draft = JSON.stringify(
+      partializeTrainingConfig(useTrainingConfigStore.getState()),
+    );
+
+    store.setEvalSteps(0);
+    const reloaded = mergeTrainingConfig(
+      JSON.parse(draft),
+      useTrainingConfigStore.getState(),
+    );
+    assert.equal(reloaded.evalSteps, stored);
+
+    importConfig(recipe);
+    assert.equal(useTrainingConfigStore.getState().evalSteps, stored);
+  }
 });

@@ -8,6 +8,7 @@ import {
   buildExif,
   copyPngTextChunks,
   importedRecipe,
+  matchLoraTags,
   importNotApplied,
   parseA1111Parameters,
   parseComfyPrompt,
@@ -587,6 +588,127 @@ test("the ComfyUI model is the loader feeding the sampler, through a LoRA loader
   );
 });
 
+function withLoras(loaders: Record<string, unknown>[], from: unknown = ["4", 0]) {
+  const graph = JSON.parse(COMFY_PROMPT);
+  let model = from;
+  loaders.forEach((loader, i) => {
+    const { class_type = "LoraLoaderModelOnly", ...inputs } = loader;
+    graph[`2${i}`] = { class_type, inputs: { model, ...inputs } };
+    model = [`2${i}`, 0];
+  });
+  graph["3"].inputs.model = model;
+  return graph;
+}
+const INK = { lora_name: "ink.safetensors", strength_model: 0.65 };
+const WASH = { class_type: "LoraLoader", lora_name: "styles\\wash.safetensors", strength_model: 1.2, strength_clip: 1 };
+const importLoras = (graph: unknown, family: string | null = "flux.2-klein") => {
+  const r = importedRecipe({ comfyPrompt: JSON.stringify(graph) }, family)!;
+  return { model: r.model, tags: r.lora_tags, notes: importNotApplied(r, family) };
+};
+const localLoras = (...ids: string[]) => ids.map((id) => ({ id, display_name: id, source: "local" }));
+
+test("a workflow's LoRAs are set with their strength, in the order they were applied", () => {
+  const graph = withLoras([INK, WASH]);
+  graph["40"] = { class_type: "LoraLoaderModelOnly", inputs: { model: ["4", 0], lora_name: "unused.safetensors", strength_model: 1 } };
+  const { tags, notes } = importLoras(graph);
+  assert.deepEqual(notes, []);
+  assert.deepEqual(matchLoraTags(tags, localLoras("wash", "unused", "ink")), {
+    loras: ["ink:0.65", "wash:1.2"],
+    unmatched: [],
+    notes: [],
+  });
+  assert.deepEqual(matchLoraTags(tags, localLoras("wash")).unmatched, ["ink.safetensors"]);
+  graph["41"] = { class_type: "PrimitiveFloat", inputs: { value: 0.4 } };
+  graph["20"].inputs.strength_model = ["41", 0];
+  graph["21"].inputs.strength_model = 0;
+  assert.deepEqual(importLoras(graph).tags, [{ name: "ink.safetensors", weight: 0.4 }]);
+});
+
+test("a workflow's LoRAs are found behind a guider and behind a switch", () => {
+  const graph = JSON.parse(COMFY_FLUX_PROMPT);
+  graph["31"] = { class_type: "LoraLoaderModelOnly", inputs: { model: ["12", 0], ...INK } };
+  graph["32"] = { class_type: "ComfySwitchNode", inputs: { switch: ["33", 0], on_false: ["12", 0], on_true: ["31", 0] } };
+  graph["33"] = { class_type: "PrimitiveBoolean", inputs: { value: true } };
+  graph["30"].inputs.model = ["32", 0];
+  assert.deepEqual(importLoras(graph), {
+    model: "flux1-dev.safetensors",
+    tags: [{ name: "ink.safetensors", weight: 0.65 }],
+    notes: [],
+  });
+  graph["33"].inputs.value = false;
+  assert.deepEqual(importLoras(graph), { model: "flux1-dev.safetensors", tags: undefined, notes: [] });
+});
+
+test("a workflow's LoRA that is not set is named", () => {
+  const graph = withLoras([INK, WASH]);
+  for (const family of ["sdxl", "flux.1"])
+    assert.deepEqual(importLoras(graph, family), {
+      model: "v1-5-pruned-emaonly.safetensors",
+      tags: undefined,
+      notes: [
+        "LoRA ink.safetensors (strength 0.65, add it by hand)",
+        "LoRA styles\\wash.safetensors (strength 1.2, add it by hand)",
+      ],
+    });
+  assert.deepEqual(importLoras(withLoras([INK]), null).notes, [
+    "LoRA ink.safetensors (strength 0.65, load its model first)",
+  ]);
+  const odd = importLoras(withLoras([INK, { ...WASH, strength_model: -1 }, { ...INK, lora_name: "far.safetensors", strength_model: ["99", 0] }]));
+  assert.deepEqual(odd.tags, [{ name: "ink.safetensors", weight: 0.65 }]);
+  assert.deepEqual(odd.notes, ["LoRA far.safetensors (add it by hand)", "LoRA styles\\wash.safetensors (add it by hand)"]);
+});
+
+test("LoRAs in a loader of an add-on are named, those switched off are not", () => {
+  const several = {
+    class_type: "Power Lora Loader (rgthree)",
+    lora_1: { on: true, lora: "wash.safetensors", strength: 0.8 },
+    lora_2: { on: false, lora: "off.safetensors", strength: 1 },
+  };
+  const both = importLoras(withLoras([INK, several]));
+  assert.deepEqual(both.tags, [{ name: "ink.safetensors", weight: 0.65 }]);
+  assert.deepEqual(both.notes, ["LoRA wash.safetensors (add it by hand)"]);
+  const stack = withLoras([{ class_type: "CR Apply LoRA Stack", lora_stack: ["50", 0] }]);
+  stack["50"] = {
+    class_type: "CR LoRA Stack",
+    inputs: { switch_1: "On", lora_name_1: "a.safetensors", switch_2: "Off", lora_name_2: "b.safetensors", lora_name_3: "None", lora_stack: ["51", 0] },
+  };
+  stack["51"] = { class_type: "LoRA Stacker", inputs: { lora_count: 1, lora_name_1: "c.safetensors", lora_name_2: "d.safetensors" } };
+  assert.deepEqual(importLoras(stack).notes, ["LoRA a.safetensors (add it by hand)", "LoRA c.safetensors (add it by hand)"]);
+  const words = importLoras(withLoras([{ class_type: "Lora Loader (LoraManager)", text: "<lora:ink:0.5>" }]));
+  assert.deepEqual(words.notes, ["LoRA ink (add it by hand)"]);
+});
+
+test("a second sampler's other LoRAs, and all of them when the way to the model is lost, are named", () => {
+  const graph = withLoras([INK]);
+  graph["60"] = { class_type: "KSampler", inputs: { ...graph["3"].inputs } };
+  assert.deepEqual(importLoras(graph).notes, []);
+  graph["61"] = { class_type: "LoraLoaderModelOnly", inputs: { model: ["20", 0], lora_name: "detail.safetensors", strength_model: 1 } };
+  graph["60"].inputs.model = ["61", 0];
+  assert.deepEqual(importLoras(graph).tags, [{ name: "ink.safetensors", weight: 0.65 }]);
+  assert.deepEqual(importLoras(graph).notes, ["LoRA detail.safetensors (add it by hand)"]);
+  graph["61"].inputs = { model: ["4", 0], ...INK, strength_model: 1.2 };
+  assert.deepEqual(importLoras(graph).tags, [{ name: "ink.safetensors", weight: 0.65 }]);
+  assert.deepEqual(importLoras(graph).notes, ["LoRA ink.safetensors (strength 1.2 for another sampler left out)"]);
+  const merged = withLoras([INK, WASH]);
+  merged["21"] = { class_type: "ModelMergeSimple", inputs: { model1: ["4", 0], model2: ["20", 0], ratio: 0.5 } };
+  assert.deepEqual(importLoras(merged), {
+    model: undefined,
+    tags: undefined,
+    notes: ["LoRA ink.safetensors (add it by hand)"],
+  });
+  const loop = withLoras([INK, WASH]);
+  loop["20"].inputs.model = ["21", 0];
+  assert.equal(importLoras(loop).model, undefined);
+});
+
+test("a LoRA named twice is set once and the second weight is named", () => {
+  assert.deepEqual(matchLoraTags([{ name: "ink", weight: 0.5 }, { name: "b/ink", weight: 0.3 }], localLoras("ink")), {
+    loras: ["ink:0.5"],
+    unmatched: [],
+    notes: ["LoRA b/ink (named twice, weight 0.3 left out)"],
+  });
+});
+
 test("a file drop on the preview is always claimed before the image filter", () => {
   const page = readSrc("features/images/images-page.tsx");
   const start = page.indexOf("const onImportDrop");
@@ -878,4 +1000,17 @@ test("a Connection recipe keeps its marker; a ControlNet recipe is named as not 
   const page = readSrc("features/images/images-page.tsx");
   assert.match(page, /settings\.seed === null && !isCloudRun\(settings\)/);
   assert.match(page, /notApplied\.unshift\(`ControlNet \$\{recipe\.controlnet\}`\)/);
+});
+
+test("Extend takes its own sides and amount, never an invalid or unrelated setting", () => {
+  const defaults = { width: 1024, height: 1024, steps: 9, guidance: 0 };
+  const choice = { percent: 45, top: true, bottom: false, left: false, right: true };
+  const read = (extend_canvas: unknown, workflow = "outpaint") =>
+    recipeSettings({ prompt: "p", workflow, extend_canvas }, defaults).extend_canvas;
+  assert.deepEqual(read(choice), choice);
+  assert.equal(read(choice, "inpaint"), undefined);
+  for (const invalid of [null, {}, { ...choice, percent: 51 }, { ...choice, left: "false" },
+    { ...choice, top: false, right: false }]) {
+    assert.equal(read(invalid), undefined);
+  }
 });

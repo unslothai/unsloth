@@ -262,6 +262,9 @@ export const PILLAR_SIDES: Partial<Record<AudioPillarId, readonly SimpleTool[]>>
 export const iconOf = (tool: AudioIntentId): IconSvgElement | undefined =>
   ALL_AUDIO_TOOLS.find(({ id }) => id === tool)?.icon;
 
+export const labelOf = (tool: SimpleTool): string =>
+  ALL_AUDIO_TOOLS.find(({ id }) => id === tool)?.label ?? tool;
+
 export const VERBS: Record<SimpleTool, string> = {
   speak: "Speak",
   clone: "Speak",

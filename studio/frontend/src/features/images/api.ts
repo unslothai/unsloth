@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { withBackgroundLoadNotice } from "@/lib/model-lifecycle-events";
+import { statusAfterUnload, unloadRequest, withBackgroundLoadNotice } from "@/lib/model-lifecycle-events";
 // eslint-disable-next-line no-restricted-imports -- leaf import; the UI barrels would cycle.
 import { dropVramBudgetRetry, loadVramBudgetSettings, settleVramBudgetSave, setVramBudgetLocked } from "@/features/settings/api/vram-budget";
 import { authFetch } from "@/features/auth";
@@ -15,6 +15,7 @@ import {
   MemoryEstimateRefusalError,
 } from "./lib/memory-refusal";
 import { isLoraReloadRefusal, LoraReloadRefusalError } from "./lib/lora-reload";
+import type { ExtendCanvas } from "./lib/inpaint-options";
 import type { DetailerRecord, DetailerRequest } from "./lib/detailer";
 import type { PromptEnhancement } from "./lib/prompt-enhance";
 import type { HiresCapability, HiresRequest } from "./lib/hires-choice";
@@ -67,6 +68,8 @@ export interface DiffusionStatus {
   cpu_offload: boolean;
   // Engaged runtime build, not the request; null = GGUF ran as-is.
   transformer_quant?: string | null;
+  transformer_stored_precision?: string | null;
+  text_encoder_stored_precision?: string | null;
   transformer_quant_backend?: string | null;
   transformer_quant_backend_reason?: string | null;
   text_encoder_quant?: string | null;
@@ -102,6 +105,8 @@ export interface DiffusionStatus {
   supports_inpaint_only_masked?: boolean;
   // Negative prompt applies above this guidance; null when not gated.
   negative_prompt_min_guidance?: number | null;
+  default_negative_prompt?: string | null;
+  default_negative_prompt_workflows?: string[];
   supports_guidance?: boolean;
   supports_cfg_interval?: boolean;
   supports_live_preview?: boolean;
@@ -145,6 +150,7 @@ export interface DiffusionConditioning {
   unified_edit: boolean;
   multi_image_edit?: boolean;
   localized_edit_modes: LocalizedEditMode[];
+  restores_unchanged_areas?: boolean;
   notes?: string[];
 }
 
@@ -241,6 +247,7 @@ export interface DiffusionGenerateRequest {
   prompt: string;
   saved_prompt?: string;
   source_image?: string;
+  init_has_marks?: boolean;
   temporary_chat?: string;
   unfinished?: string;
   live_preview?: boolean;
@@ -265,6 +272,7 @@ export interface DiffusionGenerateRequest {
   allow_oversized?: boolean;
   reference_images?: string[];
   workflow?: "edit" | "reference" | "outpaint";
+  extend_canvas?: ExtendCanvas;
   reference_resolution?: number;
   localized_edit?: { mode: LocalizedEditMode; image: string };
   loras?: LoraSpecInput[];
@@ -381,6 +389,7 @@ export interface GalleryImage {
   loras?: string[];
   controlnet?: string | null;
   workflow?: string | null;
+  extend_canvas?: ExtendCanvas | null;
   strength?: number | null;
   upscale?: number | null;
   controlnet_guidance?: string | null;
@@ -420,6 +429,7 @@ export interface GalleryImage {
     init?: ImageSourceRef;
     mask?: ImageSourceRef;
     marks?: ImageSourceRef;
+    viewer_marked?: boolean;
     references?: ImageSourceRef[];
   } | null;
   parent_id?: string | null;
@@ -472,6 +482,15 @@ export async function getDiffusionStatus(
 ): Promise<DiffusionStatus> {
   const query = options?.explicitImage ? "?explicit_image=true" : "";
   return parseJson(await authFetch(`/api/inference/images/status${query}`, { signal }));
+}
+
+export async function getImageModelTools(repoIds: string[]): Promise<Record<string, string[]>> {
+  const response = await authFetch("/api/inference/images/model-tools", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ repo_ids: repoIds }),
+  });
+  return (await parseJson<{ models: Record<string, string[]> }>(response)).models;
 }
 
 export interface ChatImageModel {
@@ -580,7 +599,7 @@ export interface DiffusionDownloadPlan {
 export async function getDiffusionDownloadPlan(
   body: DiffusionLoadRequest,
 ): Promise<DiffusionDownloadPlan> {
-  return parseJson(
+  return parseLoadJson(
     await authFetch("/api/inference/images/download-plan", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -670,14 +689,16 @@ export async function generateDiffusionImage(
   return parseJson(response);
 }
 
+/** With `sequence` only the run sent with that id stops; without it whatever is drawing does. */
 export async function cancelDiffusionGeneration(
   signal?: AbortSignal,
+  sequence?: string | null,
 ): Promise<{ cancelled: boolean }> {
   return parseJson(
     // No retry: a newer run could be cancelled.
     await authFetch(
       "/api/inference/images/generate/cancel",
-      { method: "POST", signal },
+      { method: "POST", signal, ...(sequence && { headers: { "X-Unsloth-Run-Sequence": sequence } }) },
       { retryNetworkErrors: false },
     ),
   );
@@ -754,8 +775,10 @@ export async function clearDiffusionQueue(): Promise<ImageQueueJob[]> {
   return queueJobs(await parseJson(res));
 }
 
-export async function unloadDiffusionModel(): Promise<DiffusionStatus> {
-  return parseJson(await authFetch("/api/inference/images/unload", { method: "POST" }));
+export async function unloadDiffusionModel(expectedLoadId?: string | null): Promise<DiffusionStatus> {
+  return statusAfterUnload<DiffusionStatus>(
+    await parseJson(await authFetch("/api/inference/images/unload", unloadRequest(expectedLoadId))),
+  );
 }
 
 export async function listDiffusionLoras(family?: string, h3Task?: string | null): Promise<DiffusionLoraInfo[]> {
@@ -1106,10 +1129,12 @@ export async function uploadDiffusionDataset(
   name: string,
   files: File[],
   createOnly = false,
+  replaceCaptions = false,
 ): Promise<DiffusionDatasetUploadResult> {
   const form = new FormData();
   form.append("name", name);
   form.append("create_only", createOnly ? "true" : "false");
+  form.append("replace_captions", replaceCaptions ? "true" : "false");
   for (const f of files) form.append("files", f);
   return parseJson(
     await authFetch("/api/train/diffusion/dataset", { method: "POST", body: form }),
@@ -1137,6 +1162,8 @@ export interface DiffusionDatasetImages {
   name: string;
   path: string;
   images: DiffusionDatasetImageRecord[];
+  caption_files?: string[];
+  metadata_names?: string[];
 }
 
 export async function listDiffusionDatasetImages(

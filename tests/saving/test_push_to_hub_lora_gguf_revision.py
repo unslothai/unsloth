@@ -12,7 +12,8 @@ import unsloth.save as save_mod
 
 
 class _LoraModel:
-    pass
+    def named_modules(self):
+        return []
 
 
 class _RecordingApi:

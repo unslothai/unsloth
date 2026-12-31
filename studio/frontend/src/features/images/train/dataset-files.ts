@@ -201,6 +201,85 @@ export function existingStemClash(files: File[], existing: string[]): DatasetCol
   return null;
 }
 
+/** `foldCase`: the server's disk holds one file for `a.jpg` and `A.JPG`. */
+export function replacedItems(files: File[], held: string[], foldCase: boolean): string[] {
+  const key = (name: string) => (foldCase ? name.toLowerCase() : name);
+  const taken = new Map(held.map((name) => [key(name), name]));
+  return files.flatMap((file) => taken.get(key(destinationName(file))) ?? []);
+}
+
+interface HeldDataset {
+  images: { filename: string; caption: string | null; caption_source: string }[];
+  caption_files?: string[];
+  metadata_names?: string[];
+}
+
+export async function replacedCaptions(files: File[], held: HeldDataset, foldCase: boolean): Promise<File[]> {
+  const key = (name: string) => (foldCase ? name.toLowerCase() : name);
+  const stem = (name: string) => key(name.slice(0, name.length - extensionOf(name).length));
+  const names = new Set(held.caption_files?.map((name) => key(storedName(name))));
+  const items = new Map(held.images.map((item) => [stem(item.filename), item]));
+  const replaced: File[] = [];
+  for (const file of files) {
+    const name = storedName(destinationName(file));
+    const ext = extensionOf(name);
+    if (!DATASET_TEXT_EXTS.includes(ext)) continue;
+    const item = items.get(stem(name));
+    // The order in which the server reads captions: .txt, .caption, metadata.
+    const isRead = ext === ".txt" || (ext === ".caption" && item?.caption_source === "metadata");
+    const differs =
+      isRead && typeof item?.caption === "string"
+        ? (await file.text()).replace(/\r\n?/g, "\n").replace(PY_STRIP, "") !== item.caption.replace(PY_STRIP, "")
+        : names.has(key(name)) || (name === "captions.jsonl" && names.has("metadata.jsonl"));
+    if (differs) replaced.push(file);
+  }
+  return replaced;
+}
+
+export async function keepingCaptions(
+  files: File[],
+  left: File[],
+  held: HeldDataset,
+  foldCase: boolean,
+): Promise<File[]> {
+  const key = (name: string) => (foldCase ? name.toLowerCase() : name);
+  const stem = (name: string) => name.slice(0, name.length - extensionOf(name).length);
+  const sent = files.filter((file) => !left.includes(file));
+  const sentNames = sent.map((file) => storedName(destinationName(file)));
+  const taken = new Set([...sentNames, ...(held.caption_files ?? []).map(storedName)].map(key));
+  const captioned = new Set(held.images.filter((i) => i.caption_source !== "none").map((i) => key(i.filename)));
+  const inMetadata = new Set(held.metadata_names);
+  const open = new Set(
+    [...sentNames, ...held.images.map((i) => i.filename)].filter(
+      (name) =>
+        DATASET_MEDIA_EXTS.includes(extensionOf(name)) &&
+        !captioned.has(key(name)) &&
+        !inMetadata.has(name) &&
+        !taken.has(key(`${stem(name)}.txt`)) &&
+        !taken.has(key(`${stem(name)}.caption`)),
+    ),
+  );
+  const captions = new Map<string, string>();
+  // The server's order: a row in captions.jsonl wins.
+  for (const metadata of ["metadata.jsonl", "captions.jsonl"]) {
+    const file = files.find((f) => storedName(destinationName(f)) === metadata);
+    const isSent = file && !left.includes(file);
+    for (const line of file ? (await file.text()).split("\n") : []) {
+      let row: Record<string, unknown> | null;
+      try {
+        row = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      const name = String(row?.file_name || row?.video || row?.image || row?.file || "");
+      if (!open.has(name) || row?.text == null) continue;
+      if (isSent) captions.delete(name);
+      else captions.set(name, String(row.text));
+    }
+  }
+  return [...sent, ...[...captions].map(([name, text]) => new File([text], `${stem(name)}.txt`))];
+}
+
 export function existingDatasetName(name: string, datasets: { name: string }[]): string | null {
   const folded = name.trim().toLowerCase();
   return datasets.find((d) => d.name.toLowerCase() === folded)?.name ?? null;

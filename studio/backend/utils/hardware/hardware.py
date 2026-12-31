@@ -2331,6 +2331,22 @@ def _native_video_available() -> bool:
         return False
 
 
+def restyle_capability() -> dict:
+    """Whether PyTorch is all Restyle lacks, or why Restyle would not run even with it. Not for polled paths."""
+    from core.inference.torch_free import torch_absent
+
+    if not torch_absent():
+        # Said outright: the page reads a missing answer as an older server.
+        return {"video_restyle_needs_pytorch": False, "video_restyle_refusal": None}
+    refusal = None
+    try:
+        from core.inference.video_restyle_setup import gpu_plan, metal_working_set
+        refusal = gpu_plan(working_set = metal_working_set(allow_import = False))["refusal"]
+    except Exception as exc:  # noqa: BLE001 -- unknown is not a refusal
+        logger.debug("restyle_capability: GPU check failed (%s)", exc)
+    return {"video_restyle_needs_pytorch": refusal is None, "video_restyle_refusal": refusal}
+
+
 def _video_capability_verdict() -> dict:
     if get_device() in (DeviceType.CUDA, DeviceType.XPU):
         return {
@@ -3051,7 +3067,10 @@ def get_gpu_memory_info() -> Dict[str, Any]:
             reserved = torch.xpu.memory_reserved(idx)
 
             try:
-                free, _driver_total = trusted_mem_get_info(idx, module = torch.xpu)
+                from core.inference.diffusion_memory import credit_page_cache
+                free, _driver_total = credit_page_cache(
+                    *trusted_mem_get_info(idx, module = torch.xpu), f"xpu:{idx}"
+                )
             except Exception as e:
                 logger.debug("xpu mem_get_info probe failed; free VRAM from reserved: %s", e)
                 free = max(0, total - reserved)
@@ -3504,6 +3523,11 @@ def _torch_get_per_device_info(device_indices: list[int]) -> list[Dict[str, Any]
             if hasattr(mod, "mem_get_info"):
                 try:
                     free_bytes, total_bytes = cuda_memory.get(ordinal) or mod.mem_get_info(ordinal)
+                    if device == DeviceType.XPU:
+                        from core.inference.diffusion_memory import credit_page_cache
+                        free_bytes, total_bytes = credit_page_cache(
+                            free_bytes, total_bytes, f"xpu:{ordinal}"
+                        )
                     used_bytes = total_bytes - free_bytes
                 except Exception as e:
                     if device != DeviceType.XPU:

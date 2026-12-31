@@ -4760,7 +4760,7 @@ html[data-chat-font] .aui-root {
 
 	.aui-thread-root [data-streamdown="code-block-body"] {
 		padding-bottom: calc(0.75rem * var(--ui-space-scale, 1)) !important;
-		max-height: var(--unsloth-code-block-max-height, min(30rem, 55vh));
+		max-height: var(--unsloth-code-block-max-height, min(36rem, 64vh));
 		overflow-y: auto;
 		padding-left: var(--spacing) !important;
 		margin-inline-end: calc(-0.75rem * var(--ui-space-scale, 1));
@@ -4800,6 +4800,41 @@ html[data-chat-font] .aui-root {
 
 	.aui-thread-root [data-code-block-actions] {
 		top: calc(0.25rem * var(--ui-space-scale, 1) + 0.5px);
+	}
+
+	/* Clip, not auto: a scroll container breaks the sticky bar. */
+	@media screen {
+		.aui-thread-root [data-streamdown="code-block"] {
+			overflow: clip;
+		}
+
+		.aui-thread-root [data-streamdown="code-block-header"] {
+			position: sticky;
+			top: calc(0.25rem * var(--ui-space-scale, 1));
+			z-index: 1;
+			flex-shrink: 0;
+			margin-inline: calc(-1rem * var(--ui-space-scale, 1));
+			padding-inline: calc(1rem * var(--ui-space-scale, 1));
+			background: inherit;
+		}
+
+		.aui-thread-root [data-streamdown="code-block-header"]::before {
+			content: "";
+			position: absolute;
+			inset: auto 0 100%;
+			height: calc(5rem * var(--ui-space-scale, 1));
+			background: inherit;
+		}
+
+		.aui-thread-root [data-code-block-actions="pinned"] {
+			bottom: 0;
+			align-items: flex-start;
+		}
+
+		.aui-thread-root [data-code-block-actions="pinned"] > div {
+			position: sticky;
+			top: calc(0.25rem * var(--ui-space-scale, 1));
+		}
 	}
 
 	/* The scrollbar overlaps the bottom padding, so a wide block is no taller. */
@@ -5016,6 +5051,16 @@ html[data-chat-font] .aui-root {
 
 	.aui-thread-root [data-streamdown="mermaid-block"] button:not(.w-full) {
 		border-radius: 9999px;
+	}
+
+	/* Some WebKit versions give a width:auto SVG zero width in the fullscreen viewer. */
+	[data-streamdown="mermaid"] [role="img"] > svg[width="100%"] {
+		width: 100%;
+	}
+
+	/* A border moves the fullscreen diagram viewer's content below the desktop title bar, not its backdrop. */
+	body > [role="button"]:has(> [role="presentation"]) {
+		border-top: var(--studio-window-chrome-top, 0px) solid transparent;
 	}
 
 	.aui-md-table-actions > button:disabled {
@@ -8046,6 +8091,9 @@ html[data-glass] :is([data-wallpaper-workspace], [data-chat-content-root])[data-
 }
 html[data-glass] :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-root [data-streamdown="code-block"] {
   background-color: color-mix(in srgb, var(--glass-composer-fill) min(96%, calc((max(calc(var(--glass-tint) + 14%), var(--glass-read-floor, 0%), var(--glass-pane-floor)) + 9%) * var(--glass-opacity, 1))), transparent);
+}
+html[data-glass] :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-root [data-streamdown="code-block-header"] {
+  background: var(--glass-composer-fill);
 }
 html[data-glass="frosted"][data-chat-wallpaper-workspace-ready] [data-windows-glass-frame]::before,
 html[data-glass="frosted"][data-chat-wallpaper-workspace-ready] [data-windows-glass-frame]::after,

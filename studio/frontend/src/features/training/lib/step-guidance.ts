@@ -40,19 +40,20 @@ export function trainedRowCount(
   return rows > 0 ? rows : null;
 }
 
-/** Mirrors split_dataset_for_evaluation in core/training/eval_dataset.py. */
+/** Mirrors split_dataset_for_evaluation in core/training/eval_dataset.py, and Whisper's own 6%. */
 export function rowsAfterAutomaticEvalHoldout(
   rows: number,
   config: Pick<
     TrainingConfigState,
-    "isAudioModel" | "isVisionModel" | "isDatasetAudio" | "trainingMethod" | "datasetFormat"
+    "isAudioModel" | "selectedModel" | "trainingMethod" | "datasetFormat"
   >,
   isMlx: boolean,
 ): number {
   if (config.trainingMethod === "cpt" || isRawTextDatasetFormat(config.datasetFormat)) return rows;
-  const standaloneAudio = config.isAudioModel && !config.isVisionModel;
-  const torchAudioVlm = !isMlx && config.isAudioModel && config.isDatasetAudio;
-  if (rows < 32 || standaloneAudio || torchAudioVlm) return rows;
+  if (!isMlx && config.isAudioModel && /whisper/i.test(config.selectedModel ?? "")) {
+    return rows > 1 ? rows - Math.ceil(0.06 * rows) : rows;
+  }
+  if (rows < 32) return rows;
   return rows - Math.min(
     Math.floor(rows / 2),
     Math.max(16, Math.min(128, Math.floor(0.05 * rows))),

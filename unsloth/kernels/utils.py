@@ -8,6 +8,7 @@ import os
 import sys
 import threading
 import triton
+import types
 import ctypes
 
 MAX_FUSED_SIZE: int = 65536
@@ -83,6 +84,16 @@ else:
     @triton.jit
     def triton_cast(x, dtype):
         return x.to(dtype)
+
+
+@triton.jit
+def rounded_product(a, b):
+    """a * b. On Radeon gfx11 / gfx12 Triton before 3.9 cuts a bf16 product off instead of rounding it; fp32 does not."""
+    product = a * b
+    # One comparison: Triton 3.2 fails to compile `and` between two dtype comparisons.
+    if product.dtype == tl.bfloat16:
+        product = (a.to(tl.float32) * b.to(tl.float32)).to(tl.bfloat16)
+    return product
 
 
 _assume_constant_result = getattr(torch.compiler, "assume_constant_result", None) or getattr(
@@ -441,6 +452,18 @@ def float8_row_linear(
         return None
     fast = getattr(W.mm_config, "use_fast_accum", False)
     return fp8_rowwise_eager_linear(X, *operands, bias, fast, getattr(act, "hp_value_lb", None))
+
+
+def forward_replaced(module, own):
+    """True if something put another forward on the layer after Unsloth's `own`: that one has to run."""
+    slots = module.__dict__
+    if "forward" not in slots:
+        return False
+    forward = module.forward
+    hooked = getattr(getattr(forward, "func", None), "__module__", None) == "accelerate.hooks"
+    if hooked and "_old_forward" in slots:
+        forward = module._old_forward
+    return not (isinstance(forward, types.MethodType) and forward.__func__ is own)
 
 
 def _fp8_add_operands(W, W_quant):

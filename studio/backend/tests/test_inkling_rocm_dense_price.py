@@ -156,6 +156,7 @@ def plans(tmp_path_factory):
         "ink_card_q8": {**CARD, "kv": "q8_0"},
     }
     old, new = H.plan_variants(root, [(cells, {SWITCH: "off"}), (cells, {})], profiles)
+    H.materialize(str(root / "models"), [H.cell_from_id(c) for c in cells])
     return root / "models", old, new
 
 
