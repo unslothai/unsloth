@@ -1046,9 +1046,9 @@ def test_a_saved_bare_name_still_finds_a_lone_tagged_build():
     assert dict(_legacy_variant_aliases([paired]))["q4_k_m"] == PAIRED_KEY
     assert "q4_k_m" not in dict(_legacy_variant_aliases([paired, plain]))
     assert "q4_k_m" not in dict(_legacy_variant_aliases([paired, other]))
-    distilled = LTX_FILES[1][0]
-    row = GgufVariantInfo(distilled, gguf_variant_key(distilled), 10)
-    assert "q6_k" not in dict(_legacy_variant_aliases([row]))
+    for name in (LTX_FILES[1][0], f"distilled/{PAIRED[0]}"):
+        row = GgufVariantInfo(name, gguf_variant_key(name), 10)
+        assert not {"q6_k", "q4_k_m"} & dict(_legacy_variant_aliases([row])).keys()
 
 
 @pytest.mark.parametrize("torn_plain", [False, True])
