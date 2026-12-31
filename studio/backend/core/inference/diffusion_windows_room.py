@@ -67,7 +67,7 @@ def asked_about(kind: str, asked: dict) -> bool:
     if kind == "gguf" and not re.search(r"q4_k_m\.gguf$", str(asked.get("gguf_filename")), re.I):
         return False
     from .diffusion_memory import MEMORY_MODE_AUTO, normalize_memory_mode
-    from .diffusion_precision import te_quant_is_auto
+    from .diffusion_precision import normalize_te_quant
 
     return (
         kind in ("pipeline", "gguf")
@@ -76,7 +76,7 @@ def asked_about(kind: str, asked: dict) -> bool:
         and not asked.get("loras")
         and not asked.get("transformer_prequant_path")
         and not asked.get("text_encoder_files")
-        and te_quant_is_auto(asked.get("text_encoder_quant"))
+        and normalize_te_quant(asked.get("text_encoder_quant")) is None
         and (kind == "pipeline" or _is_auto(asked.get("transformer_quant")))
     )
 

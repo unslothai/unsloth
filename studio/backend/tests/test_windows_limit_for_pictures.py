@@ -112,6 +112,8 @@ def test_the_limit_that_ended_the_server_is_refused_before_the_download(pc, monk
         ("unsloth/FLUX.2-klein-4B", 12_282, {}, 21_648),
         (KLEIN, 24_564, {}, 18_951),
         (KLEIN, 12_282, {"_pipeline_prequant_planned": None}, 24_355),
+        # What the download window sends for "Full model, 16-bit".
+        (KLEIN, 12_282, {"transformer_quant": "none", "text_encoder_quant": "none"}, 24_355),
         ("unsloth/FLUX.2-klein-4B-GGUF", 12_282, {"gguf": "flux-2-klein-4b-Q4_K_M.gguf"}, 18_914),
         (ZIMAGE, 12_282, {}, 18_780),
         ("unsloth/Z-Image-Turbo-GGUF", 12_282, {"gguf": "z-image-turbo-Q4_K_M.gguf"}, 17_591),
