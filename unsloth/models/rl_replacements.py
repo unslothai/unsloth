@@ -5171,21 +5171,26 @@ def _unsloth_shuffle_like_peers(self):
     return own
 
 
-def _unsloth_same_tool_results(self, results, failures):
+def _unsloth_same_tool_results(
+    self,
+    results,
+    failures,
+    blocks = True,
+):
     """Tensor parallel peers build one conversation: they all read the answers the first one got from its tools."""
+    if not getattr(self, "_unsloth_tensor_parallel", False) or _unsloth_own_rollouts(self):
+        return results, failures
     from types import SimpleNamespace
 
     from unsloth.context_parallel import _broadcast_from_group_root
     from unsloth.models.tp_native import _tp_meshes
 
-    if not getattr(self, "_unsloth_tensor_parallel", False) or _unsloth_own_rollouts(self):
-        return results, failures
     mesh = _tp_meshes(self.model)[0]
     if mesh is None or mesh.size() == 1:
         return results, failures
 
     def as_text(value):  # what TRL writes into the message; content blocks (images) stay lists
-        return value if isinstance(value, list) else str(value)
+        return value if blocks and isinstance(value, list) else str(value)
 
     if mesh.get_local_rank() == 0:
         results = [
@@ -5199,31 +5204,48 @@ def _unsloth_same_tool_results(self, results, failures):
     )
 
 
+_TOOL_ANSWER_LOOPS = (
+    # Grouped (GRPO of TRL 1.20+): the answers of all rows are there before the first message.
+    (
+        r"^([ \t]*)for idx in range\(len\(idxs_with_tool\)\):\n(?:\1[ \t]+\S.*\n|[ \t]*\n)*?"
+        r"\1[ \t]+for name, result in tool_call_results\[idx\]:",
+        "tool_call_results",
+        "tool_call_results",
+    ),
+    # Row by row (TRL 0.28+).
+    (
+        r"^([ \t]*)for name, result in tool_call_results:",
+        "tool_call_results",
+        "tool_call_results",
+    ),
+    # Call by call (TRL 0.26 and 0.27).
+    (
+        r'^([ \t]*)tool_message = \{"role": "tool", "name": name, "content": str\(result\)\}',
+        "((name, result),)",
+        "[(name, result)]",
+    ),
+)
+
+
 def grpo_trainer_tp_tool_results(function_name, function):
-    if function_name != "_tool_call_loop":
+    """A loop of another shape stays as TRL wrote it."""
+    if (
+        function_name != "_tool_call_loop"
+        or "_unsloth_same_tool_results(" in function
+        or "tool_failure_count = 0" not in function
+    ):
         return function
-    share = "_unsloth_same_tool_results(self, {}, tool_failure_count)\n"
-    read = function.find("for name, result in tool_call_results[idx]:")
-    if read >= 0:  # TRL 1.16+: the answers of all rows are there before the first message
-        start = function.rfind("for idx in range(len(idxs_with_tool)):", 0, read)
-        start = function.rfind("\n", 0, start) + 1
-        pad = function[start:][: len(function[start:]) - len(function[start:].lstrip())]
-        line = f"{pad}tool_call_results, tool_failure_count = " + share.format("tool_call_results")
-        return function[:start] + line + function[start:]
-    done, found = re.subn(
-        r"^([ \t]*)(?=for name, result in tool_call_results:)",
-        r"\1tool_call_results, tool_failure_count = " + share.format("tool_call_results") + r"\1",
-        function,
-        flags = re.MULTILINE,
-    )
-    if found:  # TRL 0.28 to 1.15: row by row
-        return done
-    return re.sub(  # TRL 0.26 and 0.27: call by call
-        r"^([ \t]*)(?=tool_message = \{)",
-        r"\1((name, result),), tool_failure_count = " + share.format("[(name, result)]") + r"\1",
-        function,
-        flags = re.MULTILINE,
-    )
+    blocks = "" if "isinstance(result, list)" in function else ", blocks = False"
+    for loop, target, answers in _TOOL_ANSWER_LOOPS:
+        found = list(re.finditer(loop, function, re.MULTILINE))
+        if len(found) == 1:
+            start = found[0].start()
+            return (
+                f"{function[:start]}{found[0].group(1)}{target}, tool_failure_count = "
+                f"_unsloth_same_tool_results(self, {answers}, tool_failure_count{blocks})\n"
+                f"{function[start:]}"
+            )
+    return function
 
 
 def grpo_trainer_tp_rollout_statistics(function_name, function):
