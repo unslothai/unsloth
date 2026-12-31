@@ -77916,6 +77916,7 @@ class LlamaCppBackend:
     def _chat_read_speed(self) -> Optional[float]:
         key = (str(self._gguf_path), self._slot_launch_fingerprint())
         seen = self._prompt_speed_seen
+        # This server's own speed wins: the same launch can get fewer layers on the graphics card.
         if seen is not None and seen[0] is self._process:
             self._prompt_speeds[key] = seen[2]
         return self._prompt_speeds.get(key) or self._prompt_tokens_per_s()
