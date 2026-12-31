@@ -400,16 +400,36 @@ def test_the_very_next_load_fetches_a_missing_vision_file(hub, down):
     assert hub.fetched == [VISION]
 
 
-@pytest.mark.parametrize("down", [httpx.ReadTimeout, httpx.ConnectError, 503])
-def test_a_vision_file_in_an_older_snapshot_is_used_without_an_answer(hub, down):
-    new = hub.snapshot.parent / NEW
-    new.mkdir()
-    (hub.snapshot / MAIN).rename(new / MAIN)
-    (hub.snapshot.parent.parent / "refs" / "main").write_text(NEW)
-    hub.sha, hub.down = NEW, down
+@pytest.mark.parametrize("down", [None, httpx.ReadTimeout, httpx.ConnectError, 503])
+@pytest.mark.parametrize(
+    "where", ["another commit", "another cache", "both files in another cache"]
+)
+def test_a_vision_file_from_another_download_is_used(hub, monkeypatch, where, down):
+    from huggingface_hub.errors import LocalEntryNotFoundError
+
+    repo = hub.snapshot.parent.parent
+    if where == "another commit":
+        new = hub.snapshot.parent / NEW
+        new.mkdir()
+        (hub.snapshot / MAIN).rename(new / MAIN)
+        (repo / "refs" / "main").write_text(NEW)
+        hub.sha = NEW
+    else:
+        other = hub.cache.parent / "other" / repo.name / "snapshots" / OLD
+        other.mkdir(parents = True)
+        for name in (VISION,) if where == "another cache" else (MAIN, VISION):
+            (hub.snapshot / name).rename(other / name)
+        monkeypatch.setattr(
+            "hub.utils.hf_cache_state.hf_cache_roots", lambda **_k: [other.parents[2]]
+        )
+
+    def broken(*_args, **_kwargs):
+        raise LocalEntryNotFoundError("no answer")
+
+    monkeypatch.setattr(llama_cpp, "hf_hub_download_with_xet_fallback", broken)
+    hub.down = down
     for _ in range(2):
         assert _pick(hub)[0] == [MAIN, VISION]
-    assert hub.fetched == []
 
 
 def test_a_download_record_without_a_vision_file_answers_for_it(hub):
