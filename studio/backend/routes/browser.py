@@ -437,6 +437,19 @@ _FRAME_HTML = r"""<!doctype html>
         // Without a <base> of its own a document's base is its URL, so the shell's follows the router:
         // relative links and requests after a pushState resolve as in a browser.
         const routedBase = cfg.url && !cfg.ownBase ? document.querySelector("base") : null;
+        // React empties the document, <base> included, when it renders over a page it can't hydrate: put it back.
+        const shellBase = document.querySelector("base");
+        const baseObserver = new MutationObserver(() => {
+          if (!shellBase.isConnected) document.head?.prepend(shellBase);
+          watchBase();
+        });
+        // Not the subtree, which fires on every DOM change; <html> and <head> may be new ones.
+        const watchBase = () => {
+          for (const node of [document, document.documentElement, document.head]) {
+            if (node) baseObserver.observe(node, { childList: true });
+          }
+        };
+        if (shellBase) watchBase();
         let scrollTimer = 0;
         const post = (message) => {
           if (scrollTimer && message.type === "navigate") reportScroll();

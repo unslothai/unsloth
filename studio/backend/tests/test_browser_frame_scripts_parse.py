@@ -97,3 +97,35 @@ console.log(urls.map((url) => toPage(new URL(url))).join("\\n"));
         "about:blank",
         "https://other.example/x",
     ], result.stderr
+
+
+def test_the_base_returns_when_a_page_empties_the_document():
+    # React 18 replaces <html> when it can't hydrate a page; React 19 empties <head> (checked in Chrome).
+    frame = browser_mod._FRAME_HTML
+    keep_base = frame[frame.index("const shellBase = ") : frame.index("let scrollTimer = ")]
+    script = (
+        """
+let changed, watched = [];
+class MutationObserver { constructor(callback) { changed = callback; } observe(node) { watched.push(node); } }
+const element = () => ({ children: [], prepend(node) { this.children.unshift(node); } });
+const base = { get isConnected() { return document.head?.children.includes(base) ?? false; } };
+const document = { querySelector: () => base, documentElement: element(), head: element() };
+document.head.prepend(base);
+%s
+changed();
+const untouched = document.head.children.length === 1;
+document.head.children = ["title"];
+changed();
+const emptied = document.head.children[0] === base;
+document.documentElement = document.head = null;
+changed();
+document.documentElement = element();
+document.head = element();
+changed();
+const replaced = document.head.children[0] === base;
+console.log(untouched, emptied, replaced, watched.includes(document.head));
+"""
+        % keep_base
+    )
+    result = subprocess.run([_node(), "-e", script], capture_output = True, text = True, timeout = 60)
+    assert result.stdout.split() == ["true"] * 4, result.stderr
