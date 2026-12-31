@@ -325,6 +325,14 @@ if cfg.get("host_reads"):
         if isinstance(getattr(m, "embed_tokens", None), torch.nn.Module):
             m.embed_tokens.register_forward_pre_hook(token, with_kwargs = True)
     Reads().__enter__()
+tool_answers = []
+if cfg.get("tools"):  # what each process that generates would read from a tool that answers differently in each
+    share, generate = trainer._tool_call_loop.__func__.__globals__["_unsloth_same_tool_results"], trainer._generate
+    def asked(*args, **kwargs):
+        own = [[("tool", "answer of rank " + os.environ.get("RANK", "0"))]]
+        tool_answers.append(share(trainer, own, 0)[0][0][0][1])
+        return generate(*args, **kwargs)
+    trainer._generate = asked
 trainer.train(resume_from_checkpoint = cfg.get("resume"))
 if prof is not None:
     prof.stop()
@@ -350,7 +358,7 @@ torch.save(
     dict(
         exchanges = len(exchanges), times = times, low_bases = sum("_unsloth_fp8_lora" in m.__dict__ for m in model.modules()),
         compiled = {k: dict(v) for k, v in get_block_compile_stats().items()},
-        layer_runs = layer_runs, cut_forwards = cut_forwards, host_reads = host_reads,
+        layer_runs = layer_runs, cut_forwards = cut_forwards, host_reads = host_reads, tool_answers = tool_answers,
         loss = [x["loss"] for x in log], log = log, grads = grads, evals = evals, seen = seen, evaluated = evaluated,
         weights = {n: whole(p.detach()) for n, p in named().items()},
         stage = str(stage), fold = dict(getattr(stage, "__dict__", {}).get("_unsloth_fold_stats") or {}),
