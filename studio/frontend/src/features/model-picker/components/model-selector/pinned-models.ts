@@ -126,7 +126,7 @@ interface PinnedModelsState {
   toggleRepoPinned: (repoId: string) => void;
   replacePinned: (fromKey: string, toKey: string) => void;
   movePinned: (fromKey: string, toKey: string) => void;
-  /** Moves pins shown as one row; one left behind could keep the row in place. */
+  /** Moves every pin behind one row. */
   movePinnedKeys: (keys: readonly string[], targetKey: string, edge: "top" | "bottom") => void;
   moveRepoPinned: (fromId: string, targetId: string, edge: "top" | "bottom") => void;
   beginPinnedDrag: () => void;

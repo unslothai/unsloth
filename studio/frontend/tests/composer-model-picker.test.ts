@@ -1730,7 +1730,7 @@ test("an audio pick hands the Audio page the inventory's audio type", () => {
 });
 
 test("Favorites lists each pinned quant of a repo as its own row, as the header picker did", async () => {
-  const { expandQuantFavorites, favoritePinKey } = await import(
+  const { expandQuantFavorites } = await import(
     "../src/components/assistant-ui/composer-model-picker/picker-model.ts"
   );
   const repo = {
@@ -1741,6 +1741,7 @@ test("Favorites lists each pinned quant of a repo as its own row, as the header 
     kind: "gguf" as const,
     loaded: true,
     loadedQuant: "Q8_0",
+    favoriteKeys: undefined as string[] | undefined,
     favoriteQuant: undefined as string | undefined,
     inventoryKey: undefined as string | undefined,
   };
@@ -1776,20 +1777,16 @@ test("Favorites lists each pinned quant of a repo as its own row, as the header 
       ["ext:x", undefined, true],
     ],
   );
-  // With several quants on disk, a bare repo pin beside quant pins keeps its own row too.
-  assert.equal(
-    expandQuantFavorites(
-      [repo],
-      ["unsloth/Test-GGUF", "unsloth/Test-GGUF::Q8_0"],
-      () => null,
-    ).length,
-    2,
-  );
-  assert.equal(
-    favoritePinKey(pinned, "unsloth/Test-GGUF"),
-    "unsloth/Test-GGUF::Q4_K_M",
-  );
-  assert.equal(favoritePinKey(pinned, "unsloth/Missing-GGUF"), null);
+  // With several quants on disk, each row keeps its own pin: a shared one drags the wrong row.
+  for (const both of [
+    ["unsloth/Test-GGUF", "unsloth/Test-GGUF::Q8_0"],
+    ["unsloth/Test-GGUF::Q8_0", "unsloth/Test-GGUF"],
+  ]) {
+    assert.deepEqual(
+      expandQuantFavorites([repo], both, () => null).map((r) => r.favoriteKeys),
+      [["unsloth/Test-GGUF"], ["unsloth/Test-GGUF::Q8_0"]],
+    );
+  }
 });
 
 test("a pinned quant loads that quant, never the repo's default", () => {
@@ -1802,11 +1799,11 @@ test("a pinned quant loads that quant, never the repo's default", () => {
   );
   assert.match(
     picker,
-    /return expandQuantFavorites\(found, pinned, soleQuantOf\)\.sort\(/,
+    /expandQuantFavorites\(found, pinned, soleQuantOf\)\.sort\(/,
   );
   assert.match(
     picker,
-    /return row\.favoriteKeys\?\.\[0\] \?\? favoritePinKey\(pinned, row\.id\);/,
+    /return row\.favoriteKeys\?\.\[0\] \?\? null;/,
   );
   // Unstarring a quant row drops only the pins that row stands for.
   assert.match(

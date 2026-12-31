@@ -95,6 +95,7 @@ import {
   useAvatarImageRetry,
   useAvatarImageUrl,
 } from "@/features/hub/catalog/owner-avatar";
+import { shareRows } from "@/features/hub/inventory/share-rows";
 import {
   checkpointQuantFormat,
   hasMlxCardTag,
@@ -311,7 +312,6 @@ import {
   pickerAlignOffset,
   pickerSide,
   expandQuantFavorites,
-  favoritePinKey,
   quantUpdateCachePath,
   readBounded,
   repoSection,
@@ -3366,9 +3366,9 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
       if (row.kind === "external") {
         return pinnedConnected.includes(row.id) ? row.id : null;
       }
-      return row.favoriteKeys?.[0] ?? favoritePinKey(pinned, row.id);
+      return row.favoriteKeys?.[0] ?? null;
     },
-    [pinned, pinnedConnected],
+    [pinnedConnected],
   );
   const [deviceSort, setDeviceSort] = useState<DeviceSort>("recent");
   const [deviceSortDesc, setDeviceSortDesc] = useState(DEVICE_SORT_DESC.recent);
@@ -3573,6 +3573,8 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     }
     return [];
   }, [foundRows, viewed, query, npuCatalog]);
+  // Each quant listing that lands rebuilds these; equal ones must not redraw.
+  const favoriteRows = useRef<Row[]>([]);
   const shownRows = useMemo(() => {
     const found = foundRows;
     if (listSections.length > 0) {
@@ -3601,9 +3603,13 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
         ? onDisk[0].quant
         : null;
     };
-    return expandQuantFavorites(found, pinned, soleQuantOf).sort(
-      (a, b) => rank(a) - rank(b),
+    favoriteRows.current = shareRows(
+      favoriteRows.current,
+      expandQuantFavorites(found, pinned, soleQuantOf).sort(
+        (a, b) => rank(a) - rank(b),
+      ),
     );
+    return favoriteRows.current;
   }, [
     viewed,
     deviceQuants,
@@ -3632,7 +3638,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
       const moved = shownRows.find((row) => row.favoriteKeys?.[0] === fromKey);
       usePinnedModelsStore
         .getState()
-        .movePinnedKeys(moved?.favoriteKeys ?? [fromKey], drop.key, drop.edge);
+        .movePinnedKeys(moved?.favoriteKeys ?? [], drop.key, drop.edge);
     },
   });
   const connectedFavoriteDrag = usePinnedRowDrag({

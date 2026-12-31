@@ -366,10 +366,7 @@ export function dedupeRows<T extends PickerRow>(rows: readonly T[]): T[] {
   return out;
 }
 
-/**
- * Favorites lists each pinned quant of a repo as its own row, as the header picker did.
- * A pinned repo keeps its own row, which also stands for its only quant on disk.
- */
+/** One row per pinned quant; a pinned repo's own row also stands for its only quant on disk. */
 export function expandQuantFavorites<
   T extends PickerRow & {
     favoriteQuant?: string;
@@ -407,14 +404,9 @@ export function expandQuantFavorites<
         }
       }
     }
-    if (quants.size === 0) {
-      return [whole.length > 1 ? { ...row, favoriteKeys: whole } : row];
-    }
     const soleQuant = whole.length > 0 ? norm(soleQuantOf(row)) : "";
-    const sole = quants.get(soleQuant);
-    if (sole) {
-      quants.delete(soleQuant);
-    }
+    const own = new Set([...whole, ...(quants.get(soleQuant)?.keys ?? [])]);
+    quants.delete(soleQuant);
     const perQuant = [...quants.values()].map(({ quant, keys }) => {
       const copy = row.loadedCopies?.find((c) => norm(c.quant) === norm(quant));
       return {
@@ -437,28 +429,13 @@ export function expandQuantFavorites<
             }),
       };
     });
-    if (sole) {
-      const keys = new Set([...whole, ...sole.keys]);
-      return [
-        { ...row, favoriteKeys: pinned.filter((key) => keys.has(key)) },
-        ...perQuant,
-      ];
-    }
-    return whole.length > 0 ? [row, ...perQuant] : perQuant;
+    return own.size > 0
+      ? [
+          { ...row, favoriteKeys: pinned.filter((key) => own.has(key)) },
+          ...perQuant,
+        ]
+      : perQuant;
   });
-}
-
-export function favoritePinKey(
-  pinned: readonly string[],
-  id: string,
-): string | null {
-  const base = norm(id);
-  return (
-    pinned.find((key) => {
-      const k = norm(key);
-      return k === base || k.startsWith(`${base}::`);
-    }) ?? null
-  );
 }
 
 const CHAT_TASKS = new Set([
