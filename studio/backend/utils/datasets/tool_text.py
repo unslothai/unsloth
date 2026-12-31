@@ -6,6 +6,7 @@
 import ast
 import json
 import re
+from itertools import groupby
 
 from .cells import content_text, only_text_parts
 
@@ -21,17 +22,22 @@ _BEFORE_CATALOG = re.compile(
     r"within <tool_response>\s*</tool_response> XML tags\.\s*)?"
     r"(?:Here are the available tools:\s*)?\Z"
 )
+# Each {...} stops at the words after it: a bare [^\n]* is cubic on a long line and takes in the user's own text.
 _AFTER_CATALOG = re.compile(
-    r"\s*(?:Use the following pydantic model json schema for each tool call you will make:\s*\{[^\n]*?\}\s*)?"
+    r"\s*(?:Use the following pydantic model json schema for each tool call you will make:"
+    r"\s*\{(?:(?!For each function call)[^\n])*\}\s*)?"
     r"For each function call return a json object"
     r"(?: with function name and arguments within <tool_call>\s*</tool_call> (?:XML )?tags "
     r"(?:with the following schema|as follows):"
-    r"|, with the following pydantic model json schema(?: for each)?:\s*\{[^\n]*\}\s*"
+    r"|, with the following pydantic model json schema(?: for each)?:"
+    r"\s*\{(?:(?!Each function call)[^\n])*\}\s*"
     r"Each function call should be enclosed within <tool_call>\s*</tool_call> XML tags\.(?:\s*Example:)?)"
-    r"\s*<tool_call>\s*\{[^\n]*\}\s*</tool_call>",
+    r"\s*<tool_call>\s*\{(?:(?!</tool_call>)[^\n])*\}\s*</tool_call>",
     re.IGNORECASE,
 )
 
+# ast.literal_eval needs about 500 bytes of memory per character.
+_MAX_LITERAL = 200_000
 _MAX_SHAPES = 512
 # Which row shapes a template renders completely; one probe answers for every row of that shape.
 _SHAPES = {}
@@ -42,6 +48,8 @@ def _parsed(text):
         return json.loads(text)
     except (ValueError, RecursionError):
         pass
+    if len(text) > _MAX_LITERAL:
+        return None
     try:
         return ast.literal_eval(text)
     except (ValueError, SyntaxError, MemoryError, RecursionError):
@@ -49,7 +57,7 @@ def _parsed(text):
 
 
 def _text(message):
-    content = message.get("content") if isinstance(message, dict) else None
+    content = message.get("content")
     return content_text(content) if only_text_parts(content) else content
 
 
@@ -120,9 +128,7 @@ def _catalog_span(system):
 def _split_results(turns):
     split = []
     for message in turns:
-        text = (
-            _text(message) if isinstance(message, dict) and message.get("role") == "tool" else None
-        )
+        text = _text(message) if message.get("role") == "tool" else None
         results = _results_in(text) if isinstance(text, str) else None
         split.extend(
             [message] if results is None else [_with_text(message, result) for result in results]
@@ -130,51 +136,62 @@ def _split_results(turns):
     return split
 
 
+def _results_as_user_turns(turns):
+    shown = []
+    for answers, run in groupby(turns, key = lambda message: message.get("role") == "tool"):
+        run = list(run)
+        if answers:
+            texts = [_text(message) or "" for message in run]
+            tagged = [
+                text if _results_in(text) else f"<tool_response>\n{text}\n</tool_response>"
+                for text in texts
+            ]
+            turn = {"role": "user", "content": run[0].get("content")}
+            run = [_with_text(turn, "\n".join(tagged))]
+        shown += run
+    return shown
+
+
 def _as_tool_turns(turns):
     """The turns with real tool_calls and one tool turn per result, or None if one cannot be converted."""
     converted = []
-    waiting = []
     made = 0
-    for message in turns:
-        role = message.get("role") if isinstance(message, dict) else None
+    for message in _split_results(turns):
+        role = message.get("role")
         text = _text(message)
         if role not in ("system", "user", "assistant", "tool"):
             return None
+        message = dict(message)
         if role == "assistant" and isinstance(text, str) and not message.get("tool_calls"):
             found = _calls_in(text)
             if found is None:
                 return None
             before, calls = found
             message = _with_text(message, before)
-            waiting = []
             if calls:
                 message["tool_calls"] = []
                 for name, arguments in calls:
                     made += 1
                     # Nine alphanumerics, as Mistral requires. A JSON string keeps explicit nulls.
-                    waiting.append((f"call{made:05d}", name))
                     arguments = json.dumps(arguments, ensure_ascii = False)
                     message["tool_calls"].append(
                         {
-                            "id": waiting[-1][0],
+                            "id": f"call{made:05d}",
                             "type": "function",
                             "function": {"name": name, "arguments": arguments},
                         }
                     )
-            converted.append(message)
-            continue
-        if role == "tool" and isinstance(text, str):
-            results = _results_in(text) or [text]
-            # Results pair with calls by position only when there is one per call.
-            paired = waiting if len(results) == len(waiting) else [None] * len(results)
-            waiting = []
-            for result, call in zip(results, paired):
-                turn = _with_text(message, result)
-                if call is not None and not turn.get("tool_call_id"):
-                    turn.update(tool_call_id = call[0], name = turn.get("name") or call[1])
-                converted.append(turn)
-            continue
         converted.append(message)
+    calls = ()
+    for answers, run in groupby(converted, key = lambda message: message["role"] == "tool"):
+        run = list(run)
+        # Results pair with calls by position only when there is one per call.
+        if answers and len(run) == len(calls):
+            for result, call in zip(run, calls):
+                if call.get("id") and not result.get("tool_call_id"):
+                    name = result.get("name") or call["function"]["name"]
+                    result.update(tool_call_id = call["id"], name = name)
+        calls = run[-1].get("tool_calls") or ()
     return converted
 
 
@@ -226,7 +243,7 @@ def _shape(turns, tools):
             len(message.get("tool_calls") or ()),
             bool(_text(message)),
             isinstance(message.get("content"), list),
-            bool(message.get("tool_call_id")),
+            frozenset(key for key, value in message.items() if value),
         )
         for message in turns
     )
@@ -328,9 +345,15 @@ def tool_text_forms(tokenizer, render, turns, tools):
                 break
             if text and lossy is None and all(marker.startswith("unslothtext") for marker in lost):
                 lossy = form
-    if listed or (answered and wraps_results):
-        as_written = _split_results(turns) if answered and wraps_results else turns
-        yield as_written, None if listed else tools
+    as_written = _split_results(turns) if answered and wraps_results else turns
+    schemas = None if listed else tools
+    _, lost = _probed(tokenizer, render, as_written, schemas)
+    drops_results = any(marker.startswith("unslothresult") for marker in lost)
+    if not drops_results and (listed or as_written is not turns):
+        yield as_written, schemas
     if listed and lossy is not None:
         # gpt-oss drops the reasoning before earlier calls, and refuses results after a call written as text.
         yield lossy, tools
+    if drops_results:
+        # Gemma 4 leaves out a result with no real call before it; others refuse the row.
+        yield _results_as_user_turns(turns), schemas

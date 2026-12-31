@@ -4,6 +4,8 @@
 """Rows that write tools, calls and results as tagged text must reach the template as real tool turns."""
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -253,6 +255,59 @@ def test_row_that_cannot_be_converted_keeps_its_text_with_one_catalog(system, an
     assert (answer or _call("Rome")) in text
     assert text.count("Weather of one city") == 1
     assert text.count("<tool_response>") == 2
+
+
+@pytest.mark.parametrize("template", [_GEMMA4, _STRICT], ids = ["gemma4", "strict"])
+def test_results_after_a_call_that_stays_text_are_not_lost(template):
+    answer = _call("Oslo") + "\n" + _call("Rome") + "\nOslo first."
+    row = _turns(_hermes("You help in a shop. Tools: "), answer)
+    row.insert(4, ("tool", "raw result"))
+    (text,) = _texts([row], template)
+
+    assert "Oslo first." in text
+    assert (
+        "user\n<tool_response>\n12\n</tool_response>\n<tool_response>\n17\n</tool_response>\n"
+        "<tool_response>\nraw result\n</tool_response><" in text
+    )
+
+
+def test_results_in_separate_turns_are_paired_with_their_calls():
+    turns = tool_text._as_tool_turns(
+        [
+            {
+                "role": "assistant",
+                "content": _call("Oslo") + _call("Rome").replace("weather", "time"),
+            },
+            {"role": "tool", "content": "12"},
+            {"role": "tool", "content": "<tool_response>\n17\n</tool_response>"},
+        ]
+    )
+
+    assert [(turn["tool_call_id"], turn["name"], turn["content"]) for turn in turns[1:]] == [
+        ("call00001", "weather", "12"),
+        ("call00002", "time", "17"),
+    ]
+
+
+def test_text_after_the_format_example_on_the_same_line_is_kept():
+    after = "".join(_AFTER.splitlines()) + " Never guess. <tool_call>{x}</tool_call> is one call."
+    system = _hermes(after = after)
+    (text,) = _texts([_turns(system)], _QWEN35)
+
+    assert "Never guess. <tool_call>{x}</tool_call> is one call." in text
+
+
+def test_hostile_prompt_is_read_in_linear_time():
+    schema = "{}For each function call return a json object, with the following pydantic model json schema: "
+    end = "{}Each function call should be enclosed within <tool_call></tool_call> XML tags.<tool_call>"
+    after = "Use the following pydantic model json schema for each tool call you will make: "
+    # A subprocess: a regex that backtracks cannot be interrupted.
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]); from utils.datasets import tool_text; "
+        f"tool_text._AFTER_CATALOG.match({after!r} + ({schema!r} + {end!r}) * 20000)"
+    )
+    backend = str(Path(__file__).resolve().parent.parent)
+    subprocess.run([sys.executable, "-c", code, backend], check = True, timeout = 120)
 
 
 def test_row_without_a_tools_column_gets_no_second_result_tag():
