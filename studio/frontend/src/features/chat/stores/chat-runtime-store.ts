@@ -1606,6 +1606,11 @@ function rememberModelPill(
   }
 }
 
+// Compare's switches are for both sides, but only one model is loaded at the click.
+export function rememberPillForModels(key: ModelPillKey, value: boolean, models: readonly string[]): void {
+  for (const model of models) rememberModelPill(MIRRORED_SETTINGS[key].storageKey, value, model);
+}
+
 function loadModelPills(): Record<string, ModelPills> {
   try {
     const parsed = JSON.parse(readStorageValue(MODEL_PILLS_KEY) ?? "{}");

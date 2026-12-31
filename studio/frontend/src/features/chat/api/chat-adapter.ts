@@ -6055,15 +6055,6 @@ export function createOpenAIStreamAdapter(
       );
       if (!queuedRunSettings || options.pairId)
         runtime = withCompareSettings(runtime, options.pairId, comparePane, resolvedThreadId);
-      const compareSearch = runConfig?.custom?.compareSearch;
-      if (
-        (comparePane === "model1" || comparePane === "model2") &&
-        typeof compareSearch === "boolean" &&
-        runtime.supportsTools &&
-        !isExternalModelId(runtime.params.checkpoint)
-      ) {
-        runtime = { ...runtime, toolsEnabled: compareSearch };
-      }
       // Read before the next wait lets the user open another chat.
       const chatThinking = queuedRunSettings
         ? queuedRunSettings.chatThinking

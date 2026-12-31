@@ -306,6 +306,7 @@ import {
 } from "./lib/gpu-placement";
 import {
   reconcilePersistedGpuIds,
+  rememberPillForModels,
   resolveToolsEnabledOnLoad,
   resolveSpeculativeSettingsForLoad,
   saveSpeculativeType,
@@ -359,7 +360,7 @@ export interface CompareHandle {
     content: CompareMessagePart[],
     model: CompareModelSelection | undefined,
   ) => Promise<void>;
-  startRun: (compareSearch?: boolean) => void;
+  startRun: () => void;
   cancel: () => void;
   isRunning: () => boolean;
   threadIds: () => string[];
@@ -542,13 +543,10 @@ export function RegisterCompareHandle({
           });
         });
       },
-      startRun: (compareSearch) => {
+      startRun: () => {
         const msgs = aui.thread().getState().messages;
         const lastId = msgs.length > 0 ? msgs[msgs.length - 1].id : null;
-        aui.thread().startRun({
-          parentId: lastId,
-          runConfig: compareSearch === undefined ? undefined : { custom: { compareSearch } },
-        });
+        aui.thread().startRun({ parentId: lastId });
       },
       cancel: () => aui.thread().cancelRun(),
       isRunning: () => aui.thread().getState().isRunning,
@@ -929,10 +927,19 @@ export function SharedComposer({
   const supportsBuiltinWebSearch = useChatRuntimeStore(
     (s) => s.supportsBuiltinWebSearch,
   );
-  const modelSearch = useChatRuntimeStore((s) => s.toolsEnabled);
+  const toolsEnabled = useChatRuntimeStore((s) => s.toolsEnabled);
+  const localModels = [model1?.id, model2?.id].filter((id): id is string => !!id && !isExternalModelId(id));
   const setModelSearch = useChatRuntimeStore((s) => s.setToolsEnabled);
+  const setToolsEnabled = (enabled: boolean) => {
+    setModelSearch(enabled);
+    rememberPillForModels("toolsEnabled", enabled, localModels);
+  };
   const codeToolsEnabled = useChatRuntimeStore(codeToolsOn);
-  const setCodeToolsEnabled = useChatRuntimeStore((s) => s.setCodeToolsEnabled);
+  const setModelCodeTools = useChatRuntimeStore((s) => s.setCodeToolsEnabled);
+  const setCodeToolsEnabled = (enabled: boolean) => {
+    setModelCodeTools(enabled);
+    rememberPillForModels("codeToolsEnabled", enabled, localModels);
+  };
   const createImageEnabled = useCreateImageStore((s) => s.enabled);
   const mcpEnabledForChat = useChatRuntimeStore((s) => s.mcpEnabledForChat);
   const setMcpEnabledForChat = useChatRuntimeStore(
@@ -1041,20 +1048,6 @@ export function SharedComposer({
     (isGeminiImageTier
       ? !supportsBuiltinWebSearch
       : !(supportsTools || supportsBuiltinWebSearch));
-  // Until Search is clicked, each model keeps its own default. A click belongs
-  // to this local pair, even while its two loads restore different defaults.
-  const localPair =
-    model1?.id && model2?.id && !isExternalModelId(model1.id) && !isExternalModelId(model2.id)
-      ? JSON.stringify([draftId, model1.id, model2.id])
-      : null;
-  const [searchChoice, setSearchChoice] = useState<{ pair: string; enabled: boolean }>();
-  const compareSearch =
-    !searchDisabled && searchChoice?.pair === localPair ? searchChoice.enabled : undefined;
-  const toolsEnabled = compareSearch ?? modelSearch;
-  const setToolsEnabled = (enabled: boolean) => {
-    if (localPair) setSearchChoice({ pair: localPair, enabled });
-    setModelSearch(enabled);
-  };
   const externalUsesStudioTools =
     providerModelSupportsStudioTools(
       selectedExternalProvider?.providerType,
@@ -2233,7 +2226,7 @@ export function SharedComposer({
             duration: Infinity,
           });
           const done = handle1.waitForRunEnd();
-          handle1.startRun(compareSearch);
+          handle1.startRun();
           const failure1 = await done;
           throwIfCompareCancelled(compareSignal);
           if (failure1) {
@@ -2272,7 +2265,7 @@ export function SharedComposer({
             duration: Infinity,
           });
           const done = handle2.waitForRunEnd();
-          handle2.startRun(compareSearch);
+          handle2.startRun();
           const failure2 = await done;
           throwIfCompareCancelled(compareSignal);
           if (failure2) {
