@@ -16,7 +16,9 @@ ROCM_DISCRETE_ARCH_FAMILIES: dict[str, frozenset[str]] = {
     "krea-2": frozenset({"gfx1200", "gfx1201"})
 }
 ROCM_DISCRETE_STREAMED_INT8_ENV = "UNSLOTH_ROCM_DISCRETE_STREAMED_INT8"
-ROCM_DISCRETE_STREAMED_INT8_FAMILIES = frozenset({"krea-2"})
+# Their INT8 build fits a 12 GB card whole, but no plan made before the load can show that.
+ROCM_DISCRETE_SMALL_INT8_FAMILIES = ROCM_DISCRETE_MEASURED_FAMILIES
+ROCM_DISCRETE_STREAMED_INT8_FAMILIES = ROCM_DISCRETE_SMALL_INT8_FAMILIES | {"krea-2"}
 # Krea-2's 25 GB of 16-bit weights cannot be page-locked in a 32 GB PC; measured on a 16 GB card, also held down to 8 GB.
 ROCM_DISCRETE_STREAMED_INT8_MIN_MIB = 7 * 1024
 # Z-Image-Turbo's int8 pictures were further from bf16 with a LoRA than without.
@@ -61,8 +63,10 @@ def rocm_discrete_streams_int8(
     raw = (os.environ.get(ROCM_DISCRETE_STREAMED_INT8_ENV) or "").strip().lower()
     if raw in ("0", "off", "false", "no") or not rocm_discrete_enabled():
         return False
+    name = _family_name(family)
     return (
-        _family_name(family) in ROCM_DISCRETE_STREAMED_INT8_FAMILIES
+        name in ROCM_DISCRETE_STREAMED_INT8_FAMILIES
+        and not (name in ROCM_DISCRETE_SMALL_INT8_FAMILIES and _nothing_page_locked())
         and _rocm_target(target)
         and _plan_discrete(int8_plan)
         and (int8_plan.device_memory.total_mib or 0) >= ROCM_DISCRETE_STREAMED_INT8_MIN_MIB
@@ -71,6 +75,26 @@ def rocm_discrete_streams_int8(
         and rocm_discrete_int8_family(family, target)
         and _card_discrete(target)
     )
+
+
+def _nothing_page_locked() -> bool:
+    """ROCm on Windows and WSL2: there these models were only measured whole on the card."""
+    from .diffusion_memory import _pinned_memory_capped
+    return _pinned_memory_capped()
+
+
+def rocm_discrete_int8_landing(family: Any, target: Any, landed: Any) -> Any:
+    """Moving whole modules would leave a small INT8 denoiser no room beside its text encoder: stream instead, and the
+    placement after the load keeps the blocks that fit."""
+    if (
+        getattr(landed, "offload_policy", None) != "model"
+        or _family_name(family) not in ROCM_DISCRETE_SMALL_INT8_FAMILIES
+        or not rocm_discrete_streams_int8(family, target, landed, loaded = False)
+    ):
+        return landed
+    from .diffusion_memory import torchao_streaming_plan
+
+    return torchao_streaming_plan(landed)
 
 
 def _rocm_target(target: Any) -> bool:

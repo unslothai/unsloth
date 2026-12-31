@@ -13,10 +13,12 @@ from core.inference import diffusion_memory as dm
 
 from .test_diffusion_rocm_discrete_lora_int8 import (
     KLEIN,
+    KLEIN_BASE,
     KREA,
     LORA,
     RX9060XT,
     RX9070,
+    ZIMAGE,
     fake_runtime,  # noqa: F401 - used by load
     load,  # noqa: F401
 )
@@ -24,6 +26,9 @@ from .test_diffusion_rocm_discrete_lora_int8 import (
 RX9070GRE = ("gfx1201", 12_272)
 RX9060XT_8GB = ("gfx1200", 8_176)
 RX7800XT = ("gfx1101", 16_368)
+RX7700XT = ("gfx1101", 12_272)
+RX7600 = ("gfx1102", 8_176)
+SMALL = [RX7600, RX9060XT_8GB, RX7700XT, RX9070GRE]
 
 
 def _pc(
@@ -99,7 +104,8 @@ def _loaded_pipe(monkeypatch, transformer_mib):
         return d.replace(plan, offload_policy = "streaming") if streams else plan
 
     monkeypatch.setattr(d, "refine_memory_plan_for_components", refine)
-    monkeypatch.setattr(dm, "_apply_streaming_offload", lambda *a, **k: None)
+    for name in ("_apply_streaming_offload", "_apply_group_offload"):
+        monkeypatch.setattr(dm, name, lambda *a, **k: True)
     return seen
 
 
@@ -114,11 +120,63 @@ def test_whole_module_offload_that_lands_as_streaming_takes_int8(load, monkeypat
     assert seen[1][0] == "streaming"
 
 
-def test_other_models_keep_16_bits_when_they_land_as_streaming(load, monkeypatch):  # noqa: F811
-    seen = _loaded_pipe(monkeypatch, 24_454)
-    status, build, _ = load(KLEIN, RX9060XT_8GB)
-    assert (status["transformer_quant"], build) == (None, [])
-    assert not any(sizes for _p, sizes, _s in seen)
+@pytest.mark.parametrize("card", SMALL)
+@pytest.mark.parametrize(
+    "repo, bf16_mib", [(KLEIN, 10_584), (KLEIN_BASE, 10_584), (ZIMAGE, 11_740)]
+)
+def test_klein_and_z_image_take_int8_on_cards_with_8_to_12_gb(
+    load,  # noqa: F811
+    monkeypatch,
+    repo,
+    bf16_mib,
+    card,
+):
+    seen = _loaded_pipe(monkeypatch, bf16_mib)
+    status, build, _ = load(repo, card)
+    assert (status["transformer_quant"], len(build)) == ("int8", 1)
+    assert status["resolved"]["transformer_quant"]["source"] == "auto"
+    # Streamed text encoder, and the denoiser as far as the placement after the load finds no room for it.
+    assert status["offload_policy"] in ("streaming", "group")
+    assert all(5_000 < sizes["transformer"] < 7_000 for _p, sizes, _s in seen if sizes)
+
+
+@pytest.mark.parametrize("repo", [KLEIN, ZIMAGE])
+@pytest.mark.parametrize("available, int8", [(13_300, True), (11_000, True), (8_000, False)])
+def test_a_pc_with_16_gb_page_locks_their_int8_weights(load, monkeypatch, repo, available, int8):  # noqa: F811
+    _loaded_pipe(monkeypatch, 11_740)
+    _pc(monkeypatch, available, 15_800)
+    assert (load(repo, RX7700XT)[0]["transformer_quant"] == "int8") is int8
+
+
+@pytest.mark.parametrize("asked", [None, "int8"])
+@pytest.mark.parametrize("repo", [KLEIN, ZIMAGE])
+def test_where_rocm_page_locks_nothing_auto_keeps_16_bits(load, monkeypatch, repo, asked):  # noqa: F811
+    _loaded_pipe(monkeypatch, 11_740)
+    monkeypatch.setattr(dm, "_pinned_memory_capped", lambda: True)
+    status, build, _ = load(repo, RX9070GRE, transformer_quant = asked)
+    assert status["transformer_quant"] == asked
+    # Picked by hand: the weight-only build, as before.
+    assert True not in build
+
+
+def test_only_small_int8_models_turn_whole_module_offload_into_streaming(monkeypatch):
+    from types import SimpleNamespace
+
+    from core.inference import diffusion_rocm_discrete as rd
+
+    monkeypatch.setattr(rd, "_card_discrete", lambda _target: True)
+    monkeypatch.setattr(rd, "rocm_discrete_int8_family", lambda *_a: True)
+    memory = dm.DeviceMemory("rocm", "cuda", "discrete_vram", 12_202, 12_272)
+    target = SimpleNamespace(device = "cuda", backend = "rocm", vendor = "amd", ordinal = 0)
+    plan = dm.MemoryPlan("auto", "model", True, True, memory, {})
+    for family, policy in (
+        ("z-image", "streaming"),
+        ("flux.3-klein", "streaming"),
+        ("krea-2", "model"),
+    ):
+        assert rd.rocm_discrete_int8_landing(family, target, plan).offload_policy == policy, family
+    monkeypatch.setenv("UNSLOTH_ROCM_DISCRETE_STREAMED_INT8", "0")
+    assert rd.rocm_discrete_int8_landing("z-image", target, plan) is plan
 
 
 def test_the_landing_is_sized_with_the_int8_weights():
@@ -192,9 +250,13 @@ def test_precision_off_and_low_vram_are_not_touched(load):  # noqa: F811
     assert (status["transformer_quant"], build) == (None, [])
 
 
-def test_other_models_keep_the_rule_that_int8_stays_on_the_card(load):  # noqa: F811
-    status, build, _ = load(KLEIN, RX9070GRE)
-    assert (status["transformer_quant"], build) == (None, [])
+def test_z_image_with_a_lora_and_the_switch_keep_16_bits_on_12_gb(load, monkeypatch):  # noqa: F811
+    _loaded_pipe(monkeypatch, 11_740)
+    assert load(ZIMAGE, RX9070GRE, LORA)[1] == []
+    assert load(KLEIN, RX9070GRE, LORA)[0]["transformer_quant"] == "int8"
+    monkeypatch.setenv("UNSLOTH_ROCM_DISCRETE_STREAMED_INT8", "0")
+    for repo in (KLEIN, ZIMAGE):
+        assert load(repo, RX9070GRE)[1] == [], repo
 
 
 def _int8_model(layers = 6, width = 1024):
