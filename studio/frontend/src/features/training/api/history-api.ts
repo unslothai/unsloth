@@ -79,9 +79,11 @@ export async function listTrainingRuns(
 export async function getTrainingRun(
   runId: string,
   signal?: AbortSignal,
+  options?: { metrics?: boolean },
 ): Promise<TrainingRunDetailResponse> {
+  const query = options?.metrics === false ? "?include_metrics=false" : "";
   const response = await authFetch(
-    `/api/train/runs/${encodeURIComponent(runId)}`,
+    `/api/train/runs/${encodeURIComponent(runId)}${query}`,
     { signal },
   );
   return parseJson<TrainingRunDetailResponse>(response);
