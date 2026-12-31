@@ -340,6 +340,7 @@ export const ptBR = {
     noResult: "O modelo não retornou uma imagem. Tente de novo.",
     loadFailed: "Não foi possível carregar {model}. Abra-o uma vez na página Imagens e tente de novo.",
     cannotEdit: "{model} só pode criar imagens novas. Escolha outro modelo para editar esta.",
+    pickGone: "{model} não está disponível no momento. Escolha outro modelo para esta edição.",
     notExtended: "Não foi possível estender a imagem",
     notExtendedHint: "O modelo deixou as novas bordas vazias. Nada foi alterado.",
     notExtendedPaid: "O modelo deixou as novas bordas vazias. O provedor cobra este pedido mesmo assim. A imagem aparecerá na sua galeria em alguns minutos, marcada como “{mark}”.",
@@ -6059,6 +6060,7 @@ export const ptBR = {
         "Probabilidade de dropout para as camadas LoRA para reduzir o overfitting.",
       visionLayers: "Camadas de visão",
       languageLayers: "Camadas de linguagem",
+      audioLayers: "Camadas de áudio",
       attentionModules: "Módulos de atenção",
       mlpModules: "Módulos MLP",
       targetModules: "Módulos de Destino",
@@ -6236,6 +6238,10 @@ export const ptBR = {
         preferencePromptLength: "O comprimento máximo do prompt deve ser menor que o comprimento de contexto.",
         embeddingLearningRateRange:
           "Insira uma taxa de aprendizado do embedding maior que 0 e menor que 1.",
+        audioLoraTargetRequired:
+          "Nada para treinar. Ative as camadas de linguagem ou de áudio e os módulos de atenção ou MLP.",
+        imageLoraTargetRequired:
+          "Nada para treinar. Ative as camadas de visão ou de linguagem e os módulos de atenção ou MLP.",
         cptLoraTargetRequired:
           "Selecione pelo menos um módulo de projeção, como q_proj. embed_tokens e lm_head treinam junto com o LoRA, não sozinhos.",
         decisionColumnsMissing:
@@ -9822,6 +9828,8 @@ export const ptBR = {
       ownParts: "Isso inclui os arquivos deste modelo em {assets} ({size}).",
       retained: "{size} de recursos compartilhados continuam no disco: {assets} ainda é necessário para {models}.",
       freeable: "Isso também deixa {size} de recursos compartilhados ({assets}) de que nada mais precisa. Remova-os com Liberar espaço na aba No dispositivo.",
+      unread: "O Unsloth não consegue ler {path} agora. Um modelo que esteja lá pode precisar destes arquivos.",
+      ownFiles: "{names} está em uma das suas próprias pastas. O Unsloth também deixa de contá-lo se você remover essa pasta das pastas de modelos.",
     },
     transport: {
       title: "Modo de transferência diferente",

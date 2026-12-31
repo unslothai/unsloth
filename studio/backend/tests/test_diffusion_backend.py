@@ -2814,6 +2814,40 @@ def test_generate_ideogram_custom_guidance_nulls_schedule(fake_runtime, tmp_path
     assert "guidance_schedule" in call and call["guidance_schedule"] is None
 
 
+def test_generate_hunyuanimage_guidance_reaches_its_guiders(fake_runtime, tmp_path, monkeypatch):
+    diffusers = sys.modules["diffusers"]
+    monkeypatch.setattr(diffusers, "__version__", "0.42.1", raising = False)
+    monkeypatch.setattr(diffusers, "HunyuanImagePipeline", _FakePipeline, raising = False)
+    monkeypatch.setattr(
+        diffusers, "HunyuanImageTransformer2DModel", _FakeTransformer, raising = False
+    )
+    _write_pipeline(tmp_path, "HunyuanImagePipeline")
+    backend = DiffusionBackend()
+    backend.load_pipeline(str(tmp_path), family_override = "hunyuanimage-2.1")
+    pipe = backend._state.pipe
+    # The values of the published guider files; the second one steers a prompt with quoted text.
+    pipe.guider = types.SimpleNamespace(guidance_scale = 3.5)
+    pipe.ocr_guider = types.SimpleNamespace(guidance_scale = 3.5)
+
+    def used(**request):
+        backend.generate(prompt = "a sloth", steps = 50, negative_prompt = "blur", **request)
+        scales = {pipe.guider.guidance_scale, pipe.ocr_guider.guidance_scale}
+        return scales, pipe.last_kwargs["negative_prompt"]
+
+    default = backend.status()["generation_defaults"]["guidance"]
+    assert used(guidance = default) == ({3.5}, "blur")
+    assert used(guidance = 6.0) == ({6.0}, "blur")
+    # As in the makers' code: no negative branch, also below 1.
+    assert used(guidance = 1.0) == ({1.0}, None)
+    assert used(guidance = 0.0) == ({1.0}, None)
+    assert used(guidance = default)[0] == {3.5}
+
+    # The distilled build has no guiders and reads the call's value.
+    pipe.guider = pipe.ocr_guider = None
+    backend.generate(prompt = "a sloth", steps = 8, guidance = 3.25)
+    assert pipe.last_kwargs["distilled_guidance_scale"] == 3.25
+
+
 def _load_lumina(backend, tmp_path):
     _write_pipeline(tmp_path, "Lumina2Pipeline")
     backend.load_pipeline(str(tmp_path), family_override = "lumina-2")
@@ -6439,9 +6473,10 @@ def test_dense_quant_prefetch_needed_gates(fake_runtime, monkeypatch):
         is True
     )
     assert backend._dense_quant_prefetch_needed(fam, {"transformer_quant": "none"}) is False
-    assert (
-        backend._dense_quant_prefetch_needed(fam, {"transformer_quant": "fp8", "speed_mode": "off"})
-        is False
+    # Speed Off turns Auto off; the load still builds a named precision.
+    assert backend._dense_quant_prefetch_needed(fam, {"speed_mode": "off"}) is False
+    assert backend._dense_quant_prefetch_needed(
+        fam, {"transformer_quant": "fp8", "speed_mode": "off"}
     )
     monkeypatch.setattr(
         dmod, "resolve_dense_quant_candidate", lambda **kw: types.SimpleNamespace(prequant = True)
@@ -9355,7 +9390,7 @@ _H3_ENCODER_REPOS = {
 }
 
 
-def _h3_image_download_plan(monkeypatch, tmp_path, encoder_repos, te_request):
+def _h3_image_download_plan(monkeypatch, tmp_path, encoder_repos, te_request, **kwargs):
     index = tmp_path / "model_index.json"
     index.write_text(
         json.dumps(
@@ -9386,8 +9421,95 @@ def _h3_image_download_plan(monkeypatch, tmp_path, encoder_repos, te_request):
         raising = False,
     )
     return DiffusionBackend().download_plan(
-        "MiniMaxAI/MiniMax-H3-Image", model_kind = "pipeline", text_encoder_quant = te_request
+        "MiniMaxAI/MiniMax-H3-Image", model_kind = "pipeline", text_encoder_quant = te_request, **kwargs
     )
+
+
+def _two_cuda_cards(monkeypatch, capabilities):
+    """PyTorch's device bookkeeping (c10/cuda/CUDAFunctions.cpp); opening a context fails the test."""
+    import torch
+    from core.inference import diffusion_device as dd
+
+    cuda = types.SimpleNamespace(target = -1, asked = [])
+
+    def index(device):
+        got = (
+            torch.device(device).index
+            if isinstance(device, str)
+            else getattr(device, "index", device)
+        )
+        return max(cuda.target, 0) if got is None else got
+
+    def opened(*_a, **_k):
+        pytest.fail("a download plan opened a CUDA context")
+
+    def properties(device = None):
+        cuda.asked.append(index(device))
+        return types.SimpleNamespace(total_memory = 16 << 30, integrated = False, uuid = None)
+
+    def exchange(ordinal):
+        if ordinal != 0:
+            cuda.target = ordinal
+
+    def set_device(ordinal):
+        if ordinal != 0:
+            opened()
+        cuda.target = -1
+
+    for name, value in {
+        "is_available": lambda: True,
+        "current_device": lambda: max(cuda.target, 0),
+        "_maybe_exchange_device": exchange,
+        "set_device": set_device,
+        "device": opened,
+        "mem_get_info": opened,
+        "get_device_properties": properties,
+        "get_device_capability": lambda device = None: capabilities[index(device)],
+    }.items():
+        monkeypatch.setattr(torch.cuda, name, value, raising = False)
+    monkeypatch.setattr(torch.accelerator, "set_device_index", set_device)
+    monkeypatch.setattr(torch.version, "hip", None, raising = False)
+    monkeypatch.setattr(
+        "utils.hardware.hardware._context_free_cuda_memory_info", lambda i, total: total - (2 << 30)
+    )
+    monkeypatch.setattr(
+        DiffusionBackend,
+        "_target_for_ordinal",
+        lambda self, fam, ordinal: dd._cuda_or_rocm_target(torch, is_rocm = False, ordinal = ordinal),
+    )
+    return cuda
+
+
+def test_h3_preview_does_not_activate_the_selected_card(monkeypatch, tmp_path):
+    from core.inference import diffusion_minimax_h3_image as h3
+
+    cuda = _two_cuda_cards(monkeypatch, [(8, 9), (8, 6)])
+    monkeypatch.setenv(h3.HOST_BUDGET_ENV, "128")
+    monkeypatch.delenv(h3.VRAM_BUDGET_ENV, raising = False)
+    plan = _h3_image_download_plan(monkeypatch, tmp_path, _H3_ENCODER_REPOS, None, gpu_ordinal = 1)
+    assert plan["plan_failed"] is False
+    assert any(entry["repo_id"] == "unsloth/MiniMax-H3-FP8" for entry in plan["entries"])
+    assert set(cuda.asked) == {1}
+    assert cuda.target == -1
+
+
+def test_h3_preview_refuses_fp8_for_the_selected_card(monkeypatch):
+    from core.inference.media_plan import media_plan_scope
+
+    _two_cuda_cards(monkeypatch, [(8, 9), (8, 6)])
+    monkeypatch.setattr(
+        "core.inference.diffusion_precision.torchao_quantize_importable", lambda: True
+    )
+    request = dict(
+        model_kind = "pipeline",
+        transformer_quant = "fp8",
+        repo_id = "MiniMaxAI/MiniMax-H3-Image",
+    )
+    fam = detect_family("MiniMaxAI/MiniMax-H3-Image")
+    with media_plan_scope():
+        DiffusionBackend().assert_precision_available(fam, gpu_ordinal = 0, **request)
+        with pytest.raises(RuntimeError, match = "this card is 8.6"):
+            DiffusionBackend().assert_precision_available(fam, gpu_ordinal = 1, **request)
 
 
 @pytest.mark.parametrize("no_mirror", [False, True])
@@ -11419,6 +11541,8 @@ def test_download_plan_drops_a_repo_the_fallback_root_holds_whole(monkeypatch, t
         size = 7 * GB,
     )
 
+    # Not this machine's: a Mac with 7 GB refuses the model.
+    monkeypatch.setattr("core.inference.diffusion.snapshot_device_memory", _unified_snapshot(64))
     plan = _flux_download_plan()
 
     assert plan["entries"] == []
@@ -16479,6 +16603,53 @@ def test_a_named_precision_still_stages_the_weights_first(pick_hub, monkeypatch,
     assert pick_hub.inline == [(_PICK_REPO, "transformer")]
 
 
+def _page_load(pick_hub, **kwargs):
+    backend = DiffusionBackend()
+    pick_hub.on_card(backend)
+    plan = backend.download_plan(
+        _PICK_REPO, gguf_filename = "z-image-Q4_K_M.gguf", model_kind = "gguf", **kwargs
+    )
+    pick_hub.cached |= {f for entry in plan["entries"] for f in entry["files"]}
+    pick_hub.load(ok = False, local_files_only = True, **kwargs)
+
+
+def test_the_page_builds_int8_from_the_weights_it_downloaded(pick_hub):
+    _page_load(pick_hub, transformer_quant = "int8")
+    assert set(_PICK_SHARDS) <= pick_hub.cached
+    assert pick_hub.inline == [(_PICK_REPO, "transformer")]
+
+
+def test_a_hosted_file_the_plan_passed_over_is_not_asked_for_again(pick_hub, monkeypatch):
+    from core.inference import diffusion as dmod
+
+    for name in ("usable_prequant_source", "resolve_prequant_source"):
+        monkeypatch.setattr(dmod, name, lambda *a, **k: _HOSTED_PREQUANT)
+    monkeypatch.setattr(dmod, "prequant_checkpoint_cached", lambda source, **k: False)
+    monkeypatch.setattr(dmod, "load_prequantized_transformer", lambda *a, **k: None)
+    monkeypatch.setattr(
+        DiffusionBackend, "_prequant_source_hub_entry", staticmethod(lambda *a, **k: None)
+    )
+    monkeypatch.setattr(
+        dmod,
+        "resolve_dense_quant_candidate",
+        lambda **k: dmod.estimate_dense_quant(
+            k["fam"],
+            "int8",
+            base_repo = k["base_repo"],
+            prequant_available = not k["force_dense"],
+        ),
+    )
+    _page_load(pick_hub, transformer_quant = "int8")
+    assert pick_hub.inline == [(_PICK_REPO, "transformer")]
+
+
+@pytest.mark.parametrize("quant", [None, "auto", "none"])
+def test_a_cache_only_load_without_a_chosen_precision_keeps_the_gguf(pick_hub, quant):
+    pick_hub.cached |= set(_PICK_SHARDS)
+    pick_hub.load(local_files_only = True, transformer_quant = quant)
+    assert pick_hub.inline == []
+
+
 def test_a_first_load_of_an_unsized_family_is_not_refused_for_its_size(pick_hub, monkeypatch):
     _unsized_family(monkeypatch)
     monkeypatch.setattr(
@@ -16574,3 +16745,158 @@ def test_the_download_plan_counts_the_weights_of_an_unsized_family(pick_hub, mon
     planned = {f for entry in plan["entries"] for f in entry["files"]}
     pick_hub.load(ok = False, transformer_quant = "int8")
     assert set(_PICK_SHARDS) <= planned == set(pick_hub.staged)
+
+
+def _card(
+    monkeypatch,
+    gib,
+    used = 0.3,
+):
+    from core.inference import diffusion as dmod
+    from core.inference import diffusion_memory as dmem
+    from core.inference import gpu_arbiter
+
+    monkeypatch.setattr(gpu_arbiter, "_owner", None)
+    monkeypatch.setattr(
+        dmod,
+        "resolve_dense_quant_candidate",
+        lambda **k: dmod.estimate_dense_quant(k["fam"], "int8", base_repo = k["base_repo"]),
+    )
+    total, free = int(gib * 1024), int((gib - used) * 1024)
+    memory = dmem.DeviceMemory("cuda", "cuda", "discrete_vram", free, total)
+    for module in (dmod, dmem):
+        monkeypatch.setattr(module, "snapshot_device_memory", lambda *a, **k: memory)
+    monkeypatch.setattr(dmod, "settled_snapshot_device_memory", lambda *a, **k: memory)
+    monkeypatch.setattr(
+        DiffusionBackend,
+        "_dense_transformer_resident_bytes",
+        staticmethod(lambda *a, **k: 12_309_817_448),
+    )
+    plan_memory = DiffusionBackend._plan_memory
+
+    def sized(self, *a, **k):
+        if k.get("transformer_resident_override_mib") is None:
+            k["transformer_resident_override_mib"] = 3672
+        if k.get("companion_override_mib") is None:
+            k.update(companion_override_mib = 7820, text_encoder_override_mib = 7629)
+        return plan_memory(self, *a, **k)
+
+    monkeypatch.setattr(DiffusionBackend, "_plan_memory", sized)
+
+
+def _plan_pick(pick_hub, quant):
+    backend = DiffusionBackend()
+    pick_hub.on_card(backend)
+    return backend.download_plan(
+        _PICK_REPO,
+        gguf_filename = "z-image-Q4_K_M.gguf",
+        model_kind = "gguf",
+        transformer_quant = quant,
+    )
+
+
+def test_int8_too_big_for_the_card_is_refused_before_the_download(pick_hub, monkeypatch):
+    _card(monkeypatch, 8)
+    reason = _plan_pick(pick_hub, "int8")["incompatible_reason"] or ""
+    assert "transformer_quant='int8' could not be used" in reason and "Set Precision" in reason
+    pick_hub.load(ok = False, transformer_quant = "int8")
+    assert pick_hub.staged == []
+
+
+@pytest.mark.parametrize("gib, quant", [(8, "auto"), (8, "none"), (48, "int8")])
+def test_a_choice_that_runs_is_planned_as_before(pick_hub, monkeypatch, gib, quant):
+    _card(monkeypatch, gib)
+    assert _plan_pick(pick_hub, quant)["incompatible_reason"] is None
+
+
+def _built(
+    pick_hub,
+    monkeypatch,
+    quant = "int8",
+):
+    monkeypatch.setattr(DiffusionBackend, "_gguf_precision_shortfall", lambda *a, **k: None)
+    pick_hub.cached |= set(_PICK_SHARDS)
+    pick_hub.load(ok = False, transformer_quant = quant)
+    return bool(pick_hub.inline)
+
+
+@pytest.mark.parametrize("used", [0.3, 0.7])
+@pytest.mark.parametrize("gib", [8, 12, 16, 20, 23.5, 24, 25, 26, 28, 30, 32, 48])
+def test_the_plan_refuses_exactly_what_the_load_cannot_build(pick_hub, monkeypatch, gib, used):
+    _card(monkeypatch, gib, used)
+    refused = _plan_pick(pick_hub, "int8")["incompatible_reason"] is not None
+    assert refused is not _built(pick_hub, monkeypatch)
+
+
+@pytest.mark.parametrize("speed", [None, "default", "max"])
+def test_the_check_plans_at_the_speed_of_the_load(pick_hub, monkeypatch, speed):
+    from core.inference import diffusion as dmod
+    from core.inference.diffusion_families import detect_family
+
+    _card(monkeypatch, 12)
+    seen, plan_memory = [], DiffusionBackend._plan_memory
+
+    def spy(self, *a, **k):
+        if "device_memory_override" in k:
+            seen.append(dmod._PLANNED_SPEED_MODE.get("unset"))
+        return plan_memory(self, *a, **k)
+
+    monkeypatch.setattr(DiffusionBackend, "_plan_memory", spy)
+    backend = DiffusionBackend()
+    pick_hub.on_card(backend)
+    pick = dict(gguf_filename = "z-image-Q4_K_M.gguf", transformer_quant = "int8", speed_mode = speed)
+    assert backend.download_plan(_PICK_REPO, model_kind = "gguf", **pick)["incompatible_reason"]
+    assert backend.precision_refusal_before_unload(
+        detect_family(_PICK_REPO),
+        _PICK_REPO,
+        kind = "gguf",
+        base_repo = None,
+        hf_token = None,
+        **pick,
+    )
+    assert seen and set(seen) == {speed}
+    assert dmod._PLANNED_SPEED_MODE.get("unset") == "unset"
+
+
+@pytest.mark.parametrize("used", [6, 22])
+def test_a_program_that_can_be_closed_or_a_loaded_model_does_not_refuse_the_download(
+    pick_hub, monkeypatch, used
+):
+    from core.inference import gpu_arbiter
+
+    _card(monkeypatch, 28, used)
+    assert _plan_pick(pick_hub, "int8")["incompatible_reason"] is None
+    _card(monkeypatch, 24, 0.7)
+    assert _plan_pick(pick_hub, "int8")["incompatible_reason"] is not None
+    monkeypatch.setattr(gpu_arbiter, "_owner", gpu_arbiter.CHAT)
+    assert _plan_pick(pick_hub, "int8")["incompatible_reason"] is None
+
+
+def test_the_reason_is_there_before_the_unload(pick_hub, monkeypatch):
+    from core.inference.diffusion_families import detect_family
+
+    backend = DiffusionBackend()
+    pick_hub.on_card(backend)
+
+    def ask(
+        quant,
+        kind = "gguf",
+        **more,
+    ):
+        return backend.precision_refusal_before_unload(
+            detect_family(_PICK_REPO),
+            _PICK_REPO,
+            kind = kind,
+            base_repo = None,
+            gguf_filename = "z-image-Q4_K_M.gguf",
+            hf_token = None,
+            transformer_quant = quant,
+            **more,
+        )
+
+    _card(monkeypatch, 12)
+    assert "transformer_quant='int8' could not be used" in ask("int8")
+    assert ask("auto") is ask(None) is ask("none") is ask("int8", kind = "pipeline") is None
+    assert ask("int8", text_encoder_files = ["encoder.safetensors"]) is None
+    _card(monkeypatch, 48)
+    assert ask("int8") is None

@@ -341,6 +341,7 @@ export const he = {
     noResult: "המודל לא החזיר תמונה. נסו שוב.",
     loadFailed: "לא ניתן לטעון את {model}. פתחו אותו פעם אחת בדף התמונות ונסו שוב.",
     cannotEdit: "{model} יכול רק ליצור תמונות חדשות. בחרו מודל אחר כדי לערוך את התמונה הזו.",
+    pickGone: "{model} אינו זמין כרגע. בחרו מודל אחר לעריכה הזו.",
     notExtended: "לא ניתן היה להרחיב את התמונה",
     notExtendedHint: "המודל השאיר את הקצוות החדשים ריקים. דבר לא השתנה.",
     notExtendedPaid: "המודל השאיר את הקצוות החדשים ריקים. הספק עדיין מחייב על ההזמנה הזו. התמונה תופיע בגלריה בעוד כמה דקות עם הסימון „{mark}”.",
@@ -6092,6 +6093,7 @@ export const he = {
         "הסתברות ה-Dropout לשכבות ה-LoRA להפחתת התאמת-יתר (Overfitting).",
       visionLayers: "שכבות ראייה",
       languageLayers: "שכבות שפה",
+      audioLayers: "שכבות אודיו",
       attentionModules: "מודולי תשומת לב (Attention)",
       mlpModules: "מודולי MLP",
       targetModules: "מודולי יעד (Target Modules)",
@@ -6251,6 +6253,10 @@ export const he = {
         preferencePromptLength: "אורך ההנחיה המרבי חייב להיות קצר מאורך ההקשר.",
         embeddingLearningRateRange:
           "הזן קצב למידה לשיבוצים הגדול מ-0 וקטן מ-1.",
+        audioLoraTargetRequired:
+          "אין מה לאמן. הפעל שכבות שפה או אודיו, ומודולי תשומת לב (Attention) או MLP.",
+        imageLoraTargetRequired:
+          "אין מה לאמן. הפעל שכבות ראייה או שפה, ומודולי תשומת לב (Attention) או MLP.",
         cptLoraTargetRequired:
           "בחר לפחות מודול הטלה אחד, כמו q_proj. embed_tokens ו-lm_head מתאמנים לצד LoRA, לא לבד.",
         decisionColumnsMissing:
@@ -9847,6 +9853,8 @@ export const he = {
       ownParts: "זה כולל את הקבצים של המודל הזה ב-{assets} ({size}).",
       retained: "{size} של נכסים משותפים נשארים בדיסק: {models} עדיין צריך את {assets}.",
       freeable: "פעולה זו גם משאירה {size} של נכסים משותפים ({assets}) ששום דבר אחר לא צריך. הסר אותם באמצעות פינוי מקום בלשונית במכשיר.",
+      unread: "Unsloth לא יכול לקרוא כרגע את {path}. ייתכן שמודל שנמצא שם צריך את הקבצים האלה.",
+      ownFiles: "{names} נמצא באחת מהתיקיות שלך. Unsloth יפסיק להתחשב בו גם אם התיקייה תוסר מתיקיות המודלים.",
     },
     transport: {
       title: "מצב העברה שונה",

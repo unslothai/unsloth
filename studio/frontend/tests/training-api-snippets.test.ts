@@ -84,6 +84,7 @@ function payload(overrides: Partial<TrainingStartRequest> = {}): TrainingStartRe
     finetune_language_layers: true,
     finetune_attention_modules: true,
     finetune_mlp_modules: true,
+    finetune_audio_layers: null,
     is_dataset_image: false,
     is_dataset_audio: false,
     is_embedding: false,
@@ -179,6 +180,7 @@ test("every extra setting the form changes reaches the example, and nothing host
     finetune_language_layers: false,
     finetune_attention_modules: false,
     finetune_mlp_modules: false,
+    finetune_audio_layers: false,
     is_dataset_image: true,
     is_dataset_audio: true,
     is_embedding: true,
@@ -405,7 +407,7 @@ test("the Train header leads its page links with the API button, which opens the
   // As Start sends it: the CPU training verdict drops a drafter the hidden section cannot untick.
   assert.match(
     button,
-    /buildTrainingStartPayload\(\s*config,\s*null,\s*null,\s*usePlatformStore\.getState\(\)\.isCpuTrainingHost\(\),\s*\)/,
+    /buildTrainingStartPayload\(\s*config,\s*null,\s*null,\s*usePlatformStore\.getState\(\)\.isCpuTrainingHost\(\),\s*usePlatformStore\.getState\(\)\.deviceType === "mac",\s*\)/,
   );
   assert.match(button, /\.openTrainingApi\(/);
   const tabs = readSrc("features/settings/components/api-example-tabs.tsx");

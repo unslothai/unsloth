@@ -340,6 +340,7 @@ export const nl = {
     noResult: "Het model gaf geen afbeelding terug. Probeer het opnieuw.",
     loadFailed: "Kan {model} niet laden. Open het één keer op de pagina Afbeeldingen en probeer het opnieuw.",
     cannotEdit: "{model} kan alleen nieuwe afbeeldingen maken. Kies een ander model om deze te bewerken.",
+    pickGone: "{model} is nu niet beschikbaar. Kies een ander model voor deze bewerking.",
     notExtended: "Afbeelding kon niet worden uitgebreid",
     notExtendedHint: "Het model liet de nieuwe randen leeg. Er is niets gewijzigd.",
     notExtendedPaid: "Het model liet de nieuwe randen leeg. De aanbieder rekent deze bestelling toch. De afbeelding verschijnt over een paar minuten in je galerij, gemarkeerd als ‘{mark}’.",
@@ -6390,6 +6391,7 @@ export const nl = {
         "Dropout-kans voor LoRA-lagen om overfitting te verminderen.",
       visionLayers: "Visielagen",
       languageLayers: "Taallagen",
+      audioLayers: "Audiolagen",
       attentionModules: "Attention-modules",
       mlpModules: "MLP-modules",
       targetModules: "Doelmodules",
@@ -6557,6 +6559,10 @@ export const nl = {
         preferencePromptLength: "De maximale promptlengte moet korter zijn dan de contextlengte.",
         embeddingLearningRateRange:
           "Voer een embedding-leersnelheid groter dan 0 en kleiner dan 1 in.",
+        audioLoraTargetRequired:
+          "Niets om te trainen. Zet taal- of audiolagen aan, en attention- of MLP-modules.",
+        imageLoraTargetRequired:
+          "Niets om te trainen. Zet visie- of taallagen aan, en attention- of MLP-modules.",
         cptLoraTargetRequired:
           "Selecteer minstens één projectiemodule, zoals q_proj. embed_tokens en lm_head trainen samen met LoRA, niet op zichzelf.",
         decisionColumnsMissing:
@@ -10252,6 +10258,8 @@ export const nl = {
       ownParts: "Dit is inclusief de bestanden van dit model in {assets} ({size}).",
       retained: "{size} aan gedeelde onderdelen blijft op schijf: {assets} is nog nodig voor {models}.",
       freeable: "Hierdoor blijft ook {size} aan gedeelde onderdelen ({assets}) achter die nergens anders voor nodig zijn. Verwijder ze met Ruimte vrijmaken op het tabblad Op apparaat.",
+      unread: "Unsloth kan {path} nu niet lezen. Een model daar heeft deze bestanden misschien nodig.",
+      ownFiles: "{names} staat in een van je eigen mappen. Unsloth telt het ook niet meer mee als je die map uit de modelmappen verwijdert.",
     },
     transport: {
       title: "Andere overdrachtsmodus",

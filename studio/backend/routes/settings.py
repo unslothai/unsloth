@@ -351,6 +351,8 @@ class VideoGenerationPresetParams(BaseModel):
     flowShift: Optional[float] = Field(default = None, gt = 0, le = 100)
     audioFlowShift: Optional[float] = Field(default = None, gt = 0, le = 100)
     fps: Optional[int] = Field(default = None, ge = 1, le = 120)
+    # An empty negativePrompt alone is an untouched field, which shows the model's own text.
+    negativeCleared: Optional[bool] = None
 
 
 class TrainingPresetParams(BaseModel):
@@ -3997,6 +3999,57 @@ def _cached_embedding_gguf_files(repo: str, files: list[str]) -> bool:
         return False
 
 
+def _cached_embedding_gguf_family(model: str, repo: str) -> Optional[list[str]]:
+    """The files the loader would open from disk, or None if it would download."""
+    from pathlib import Path
+    from core.rag.embed_llama_server import LlamaServerBackend
+    from core.rag import config as rag_config
+    from utils.models.model_config import colocated_split_shards
+
+    strict = rag_config.embed_gguf_variant_is_strict(repo)
+    try:
+        from utils.embedding_model_settings import get_stored_gguf_files, get_stored_gguf_repo
+        stored = get_stored_gguf_files(model) if get_stored_gguf_repo(model) == repo else None
+        if stored and not strict and _cached_embedding_gguf_files(repo, stored):
+            return list(stored)
+    except Exception:  # noqa: BLE001 - an unreadable record falls back to the scan
+        pass
+    try:
+        from utils.embedding_model_settings import get_stored_download_pending
+
+        # A new pick is pinned when saved; for the saved model the loader fetches the variant.
+        already_saved = model == rag_config.effective_embedding_model() and not (
+            get_stored_download_pending(model)
+        )
+        snapshot = LlamaServerBackend._cached_snapshot_dir(repo)
+        path = LlamaServerBackend._resolve_cached_gguf(
+            repo, require_variant = already_saved or strict
+        )
+        if snapshot is None or path is None:
+            return None
+        shards, complete = colocated_split_shards(Path(path))
+        if not complete or not shards:
+            return None
+        return [shard.relative_to(snapshot).as_posix() for shard in shards]
+    except Exception:  # noqa: BLE001 - an unreadable cache is a miss
+        return None
+
+
+def _cached_embedding_gguf_family_size(repo: str, files: list[str]) -> Optional[int]:
+    from pathlib import Path, PurePosixPath
+    from core.rag.embed_llama_server import LlamaServerBackend
+    try:
+        snapshot = LlamaServerBackend._cached_snapshot_dir(repo)
+        if snapshot is None:
+            return None
+        return (
+            sum((snapshot / Path(*PurePosixPath(name).parts)).stat().st_size for name in files)
+            or None
+        )
+    except Exception:  # noqa: BLE001 - size is advisory, never a blocker
+        return None
+
+
 def _remote_embedding_gguf_plan(
     candidates: list[str], hf_token: Optional[str]
 ) -> Optional[tuple[str, list[str]]]:
@@ -4272,17 +4325,19 @@ def _resolve_embedding_model_plan(
         )
 
     candidates = _embedding_gguf_candidates(resolved)
-    # Match the loader's online fast path: only the preferred repo and configured variant.
-    cached_repo = _cached_embedding_gguf(candidates[:1], require_variant = True)
-    if cached_repo and not _authorized(cached_repo):
-        cached_repo = None
-    if cached_repo:
+    # Preferred repo only, as the loader.
+    preferred = candidates[0] if candidates else None
+    on_disk = _cached_embedding_gguf_family(resolved, preferred) if preferred else None
+    if on_disk and _authorized(preferred):
+        # Saving named files pins them, so a later RAG_EMBED_GGUF_VARIANT would not apply.
+        configured = rag_config.embed_gguf_variant(preferred).lower() in on_disk[0].lower()
         return EmbeddingModelResolveResponse(
             embedding_model = resolved,
             backend = backend,
-            download_repo = cached_repo,
+            download_repo = preferred,
+            files = None if configured else on_disk,
             cached = True,
-            size_bytes = _cached_embedding_gguf_size(cached_repo),
+            size_bytes = _cached_embedding_gguf_family_size(preferred, on_disk),
         )
     plan = _remote_embedding_gguf_plan(candidates, token) or _search_hub_for_gguf(resolved, token)
     if plan is None:

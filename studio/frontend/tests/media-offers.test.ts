@@ -3,11 +3,20 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import * as React from "react";
+import type { FunctionComponent } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import * as jsxRuntime from "react/jsx-runtime";
 
 import { chooseStarter } from "../src/features/media-catalog/starter-choice.ts";
 import {
+  type DownloadOffer,
   type DownloadOffersHost,
+  bestOffer,
   downloadOffersFor,
+  modelFiles,
+  noteForSize,
+  offerRows,
   offerTitle,
   offersOfPick,
 } from "../src/features/media-catalog/download-offers.ts";
@@ -22,11 +31,13 @@ import {
 } from "../src/features/model-picker/components/model-selector/model-catalog.ts";
 import { type OfferKind, mediaAnswerOfPc, normalizeMediaOffers } from "../src/lib/media-offers.ts";
 import { readSrc } from "./helpers/kit.ts";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const QWEN = ["qwen/qwen-image-2.1", "unsloth/qwen-image-2.1", "unsloth/qwen-image-2.1-gguf"];
 const SDXL = ["stabilityai/stable-diffusion-xl-base-1.0"];
 const H3 = ["minimaxai/minimax-h3", "unsloth/minimax-h3-gguf"];
 const row = (offers: OfferKind[], models: string[], needs_card = false) => ({ offers, models, needs_card });
+const in8Bits = (offers: OfferKind[], models: string[]) => ({ ...row(offers, models), full_in_8_bits: true });
 const host = (hostClass: DownloadOffersHost["hostClass"], ...rows: object[]): DownloadOffersHost => ({
   hostClass,
   mediaOffers: normalizeMediaOffers(rows),
@@ -71,6 +82,117 @@ test("a GGUF that also belongs to another base of the model keeps the offers of 
   );
   for (const id of ["Lightricks/LTX-2.5-Diffusers", "unsloth/LTX-2.5-GGUF"])
     assert.deepEqual(told(id, two, VIDEO_CATALOG).map(([title]) => title), ["Fast FP8", "GGUF", "Full model, 16-bit"]);
+});
+
+test("a GGUF that is listed apart from its model is still one of its builds", () => {
+  const ids = ["wan-ai/wan2.2-ti2v-5b-diffusers", "unsloth/wan2.2-ti2v-5b-gguf"];
+  for (const id of ["Wan-AI/Wan2.2-TI2V-5B-Diffusers", "unsloth/Wan2.2-TI2V-5B-GGUF"]) {
+    const builds = (...offers: OfferKind[]) => told(id, host("accelerated", row(offers, ids)), VIDEO_CATALOG).map(([title, best, repo]) => [title, best, repo]);
+    const gguf = ["GGUF", true, "unsloth/Wan2.2-TI2V-5B-GGUF"];
+    assert.deepEqual(builds("gguf", "full"), [gguf, ["Full model, 16-bit", false, "Wan-AI/Wan2.2-TI2V-5B-Diffusers"]]);
+    assert.deepEqual(builds("gguf"), [gguf]);
+  }
+});
+
+test("each model of a group has its own offers", () => {
+  const on = host("dense-quant", row(["fast_fp8", "full"], ["hidream-ai/hidream-i1-full"]), in8Bits(["full"], ["hidream-ai/hidream-i1-dev", "unsloth/hidream-i1-dev"]));
+  const name = (id: string) => curatedRowLabelFor(id, IMAGE_CATALOG, on.hostClass, ["int8"], undefined, on.mediaOffers)?.name;
+  assert.deepEqual([name("unsloth/HiDream-I1-Full"), name("unsloth/HiDream-I1-Dev")], ["HiDream I1 (Fast FP8)", "HiDream I1 (Dev (distilled))"]);
+  const titles = (id: string) => downloadOffersFor(id, IMAGE_CATALOG, on).map(({ title }) => title);
+  assert.deepEqual([titles("unsloth/HiDream-I1-Full"), titles("unsloth/HiDream-I1-Dev")], [["Fast FP8", "Full model, 16-bit"], ["Full model, 16-bit"]]);
+});
+
+test("a 16-bit download that runs in 8 bits is not called Fast FP8, and stays the best where it leads", () => {
+  const on = host("dense-quant", in8Bits(["full", "gguf"], ["qwen/qwen-image-edit-2511", "unsloth/qwen-image-edit-2511-gguf"]));
+  const id = "unsloth/Qwen-Image-Edit-2511-GGUF";
+  const [full, gguf] = downloadOffersFor(id, IMAGE_CATALOG, on);
+  assert.deepEqual([full.title, full.best, gguf.title, gguf.best], ["Full model, 16-bit", true, "GGUF", false]);
+  assert.match(full.note, /turns them into Fast FP8/);
+  assert.equal(full.precision, undefined, "taking it keeps Auto");
+  const [byHand] = offersOfPick({ repoId: full.repoId, kind: "pipeline", precision: "none" }, IMAGE_CATALOG, on)?.offers ?? [];
+  assert.deepEqual([byHand.best, byHand.precision, /Fast FP8/.test(byHand.note)], [false, "none", false]);
+  assert.equal(downloadOffersFor("unsloth/Qwen-Image-2.1", IMAGE_CATALOG, RTX)[2].precision, "none");
+  assert.equal(downloadOffersFor(SDXL[0], IMAGE_CATALOG, RTX)[0].precision, undefined, "the only row loads as its list row does");
+});
+
+test("two rows that fetch the same files are one, named after them", () => {
+  const offers = downloadOffersFor("unsloth/Qwen-Image-2.1", IMAGE_CATALOG, RTX);
+  const rows = (files: Partial<Record<DownloadOffer["kind"], string>>, picked: OfferKind) =>
+    offerRows(offers, ({ kind }) => files[kind] ?? null, picked).map(({ kind, title }) => [kind, title]);
+  const all = [["fast_fp8", "Fast FP8"], ["gguf", "GGUF"], ["full", "Full model, 16-bit"]];
+  assert.deepEqual(rows({ fast_fp8: "a", full: "b" }, "gguf"), all);
+  assert.deepEqual(rows({}, "gguf"), all, "nothing left to fetch, or not planned yet");
+  assert.deepEqual(rows({ fast_fp8: "a", full: "a" }, "fast_fp8"), [["fast_fp8", "Full model, 16-bit"], ["gguf", "GGUF"]]);
+  assert.deepEqual(rows({ fast_fp8: "a", full: "a" }, "full"), [["gguf", "GGUF"], ["full", "Full model, 16-bit"]]);
+});
+
+test("the window shows that name also once the plans are there", () => {
+  const offers = downloadOffersFor("unsloth/Qwen-Image-2.1", IMAGE_CATALOG, RTX);
+  // Auto fetches the text encoder in 8 bits also where it takes the 16-bit model.
+  const planOf = (offer: DownloadOffer, repo_id: string) => ({
+    offer: { ...offer, quant: offer.kind === "gguf" ? "Q4_K_M" : undefined },
+    plan: { entries: [{ repo_id, files: ["transformer/a", offer.kind === "full" ? "text_encoder/b" : "text_encoder-FP8"] }] },
+    entries: [{ bytes: 1 }],
+  });
+  const [fast, gguf, full] = offers;
+  const answers = { fast_fp8: planOf(fast, "same"), gguf: planOf(gguf, "gguf"), full: planOf(full, "same") };
+  const { DownloadOffers } = loadWithStubs<{ DownloadOffers: FunctionComponent<Record<string, unknown>> }>(
+    new URL("../src/components/download-offers.tsx", import.meta.url),
+    {
+      react: React,
+      "react/jsx-runtime": jsxRuntime,
+      "@/lib/utils": { cn: () => "" },
+      "@/features/media-catalog": { FAST_FP8: "Fast FP8", bestOffer, modelFiles, noteForSize, offerRows, offerTitle, planSize: () => "1 GB", refused: () => false },
+    },
+  );
+  for (const kind of ["fast_fp8", "gguf", "full"]) {
+    const html = renderToStaticMarkup(React.createElement(DownloadOffers, { offers, state: { answers, kind } }));
+    assert.doesNotMatch(html, /Fast FP8/, kind);
+    assert.match(html, /Full model, 16-bit/, kind);
+    assert.match(html, /GGUF \(Q4_K_M\)/, kind);
+  }
+});
+
+test("an 8-bit model file is another model than the 16-bit one", () => {
+  const plan = (...files: string[]) => modelFiles([{ repo_id: "r", files: ["model_index.json", ...files] }]);
+  assert.notEqual(plan("m-INT8.pt", "m-text_encoder-FP8.safetensors"), plan("transformer/m.safetensors", "text_encoder/t.safetensors"));
+  assert.equal(plan("transformer/m.safetensors", "m-text_encoder-FP8.safetensors"), plan("transformer/m.safetensors", "text_encoder/t.safetensors"));
+});
+
+test("a single file is not promised 8 bits, also where its group has a pipeline", () => {
+  const on = host("dense-quant", in8Bits(["full", "gguf"], ["lightricks/ltx-2.5"]), row(["fast_fp8", "gguf", "full"], ["lightricks/ltx-2.5-diffusers"]));
+  assert.deepEqual(told("Lightricks/LTX-2.5", on, VIDEO_CATALOG).map(([title, best, repo]) => [title, best, repo]), [
+    ["GGUF", true, "unsloth/LTX-2.5-GGUF"],
+    ["Full model, 16-bit", false, "Lightricks/LTX-2.5"],
+  ]);
+  assert.doesNotMatch(String(told("Lightricks/LTX-2.5", on, VIDEO_CATALOG)[1][3]), /Fast FP8/);
+});
+
+test("the GGUF of a GTX 10 leads, is the best and is not called slow", () => {
+  const gtx = host("accelerated", { ...row(["gguf", "full"], QWEN), weigh_engines: true });
+  const [gguf, full] = downloadOffersFor("unsloth/Qwen-Image-2.1", IMAGE_CATALOG, gtx);
+  assert.deepEqual([gguf.kind, gguf.best, gguf.note, full.best], ["gguf", true, "Smaller files.", false]);
+  assert.deepEqual([gguf.weighEngines, full.weighEngines], [true, false]);
+  const name = (on: DownloadOffersHost) =>
+    curatedRowLabelFor("unsloth/Qwen-Image-2.1-GGUF", IMAGE_CATALOG, on.hostClass, [], undefined, on.mediaOffers)?.name;
+  assert.deepEqual([name(gtx), name(TURING)].map((n) => /Slow/.test(n ?? "")), [false, true]);
+  const [, fast] = told("unsloth/Qwen-Image-2.1", host("accelerated", row(["gguf", "fast_fp8", "full"], QWEN)));
+  assert.deepEqual([fast[0], fast[1], fast[3]], ["Fast FP8", false, "The full model in 8 bits."]);
+});
+
+test("the next build is the best one where the first cannot be had", () => {
+  const models = ["qwen/qwen-image-edit-2511", "unsloth/qwen-image-edit-2511-gguf", "lightricks/ltx-2.3", "unsloth/ltx-2.3-gguf"];
+  const on = host("dense-quant", in8Bits(["full", "gguf"], models));
+  const offers = downloadOffersFor("unsloth/Qwen-Image-Edit-2511", IMAGE_CATALOG, on);
+  const not = (...kinds: DownloadOffer["kind"][]) => bestOffer(offers, (o) => kinds.includes(o.kind))?.kind;
+  assert.deepEqual([not(), not("full"), not("full", "gguf")], ["full", "gguf", undefined]);
+  assert.deepEqual(told("Lightricks/LTX-2.3", on, VIDEO_CATALOG).map(([title, best, , note]) => [title, best, note]), [
+    ["GGUF", true, "Smaller files."],
+    ["Full model, 16-bit", false, "The original weights. Needs the most memory."],
+  ]);
+  const fast = downloadOffersFor("unsloth/Qwen-Image-2.1", IMAGE_CATALOG, RTX);
+  assert.equal(bestOffer(fast, (o) => o.kind !== "full"), undefined);
+  assert.equal(bestOffer(downloadOffersFor("MiniMaxAI/MiniMax-H3", VIDEO_CATALOG, NO_CARD), () => false), undefined);
 });
 
 test("another owner's copy, and a PC that is not measured yet, get no offers", () => {
@@ -184,4 +306,66 @@ test("a model without a build for this PC stays listed as the host decides", () 
     catalogToModelOptions(IMAGE_CATALOG, "cpu-only", [], undefined, offers).map((o) => o.id);
   const none = ["hunyuanvideo-community/hunyuanimage-2.1-diffusers", "unsloth/hidream-i1-full"];
   assert.deepEqual(ids(normalizeMediaOffers([row([], none)])), ids(null));
+});
+
+test("the Hub page of a model that no list names offers its builds as well", () => {
+  const on = host(
+    "dense-quant",
+    in8Bits(["full", "gguf"], ["black-forest-labs/flux.2-klein-9b", "unsloth/flux.2-klein-9b", "unsloth/flux.2-klein-9b-gguf"]),
+    row(["fast_fp8", "full"], ["black-forest-labs/flux.2-dev", "unsloth/flux.2-dev"]),
+    row(["gguf", "full"], ["lightricks/ltx-2.3", "unsloth/ltx-2.3-fp8", "unsloth/ltx-2.3-gguf"]),
+  );
+  const page = (repoId: string, catalog = IMAGE_CATALOG) =>
+    offersOfPick({ repoId }, catalog, on)?.offers.map((o) => [o.kind, o.repoId, o.loadKind]);
+  for (const id of ["black-forest-labs/FLUX.2-klein-9B", "unsloth/FLUX.2-klein-9B"])
+    assert.deepEqual(page(id), [["full", id, "pipeline"], ["gguf", "unsloth/FLUX.2-klein-9B-GGUF", "gguf"]]);
+  for (const id of ["black-forest-labs/FLUX.2-dev", "unsloth/FLUX.2-dev"])
+    assert.deepEqual(page(id), [["fast_fp8", id, "pipeline"], ["full", id, "pipeline"]]);
+  // The repository the files of a listed model are fetched from.
+  assert.deepEqual(page("unsloth/LTX-2.3-FP8", VIDEO_CATALOG), page("Lightricks/LTX-2.3", VIDEO_CATALOG));
+  // What the server does not offer has no window.
+  assert.equal(page("someone/unknown"), undefined);
+  // A pick on the Create pages names its file or its kind: nothing changes there.
+  assert.equal(offersOfPick({ repoId: "black-forest-labs/FLUX.2-dev", kind: "pipeline" }, IMAGE_CATALOG, on), null);
+});
+
+test("the Hub page of FP8 or 4-bit files offers those files, before the other builds of the model", () => {
+  const on = host(
+    "dense-quant",
+    row(["full"], ["ideogram-ai/ideogram-4-fp8", "ideogram-ai/ideogram-4-nf4", "unsloth/ideogram-4-nf4-diffusers", "ideogram-ai/ideogram-4.6-dev"]),
+    row(["fast_fp8", "gguf", "full"], [...QWEN, "tongyi-mai/z-image-turbo", "unsloth/z-image-turbo", "unsloth/z-image-turbo-gguf"]),
+  );
+  const page = (repoId: string, at = on) => {
+    const found = offersOfPick({ repoId }, IMAGE_CATALOG, at);
+    return found && [found.picked, ...found.offers.map((o) => [o.title, o.repoId])];
+  };
+  assert.deepEqual(page("ideogram-ai/ideogram-4-fp8"), ["own", ["8-bit files", "ideogram-ai/ideogram-4-fp8"]]);
+  for (const id of ["ideogram-ai/ideogram-4-nf4", "unsloth/ideogram-4-nf4-diffusers"]) assert.deepEqual(page(id), ["own", ["4-bit files", id]]);
+  for (const [id, title] of [["ideogram-ai/Ideogram-4.6-dev-fp8", "8-bit files"], ["ideogram-ai/Ideogram-4.6-dev-nf4", "4-bit files"]])
+    assert.deepEqual(page(id), ["own", [title, id], ["Full model, 16-bit", "ideogram-ai/Ideogram-4.6-dev"]]);
+  const bnb = "unsloth/Z-Image-Turbo-unsloth-bnb-4bit";
+  assert.deepEqual(page(bnb)?.map((o) => o[0]), ["o", "4-bit files", "Fast FP8", "GGUF", "Full model, 16-bit"]);
+  assert.equal(bestOffer(offersOfPick({ repoId: bnb }, IMAGE_CATALOG, on)?.offers ?? [], () => false)?.kind, "fast_fp8");
+  // The FP8 files that Fast FP8 fetches are no build of their own, and a PC that runs only the GGUF is offered only that.
+  assert.equal(page("unsloth/Qwen-Image-2.1-FP8")?.[0], "fast_fp8");
+  const noCard = host("cpu-only", row(["gguf"], ["unsloth/z-image-turbo", "unsloth/z-image-turbo-gguf"]));
+  assert.deepEqual(page(bnb, noCard), ["gguf", ["GGUF", "unsloth/Z-Image-Turbo-GGUF"]]);
+});
+
+test("a page's own files say what a PC without a graphics card can do with them", () => {
+  const on = host(
+    "cpu-only",
+    row(["full"], ["ideogram-ai/ideogram-4-nf4", "unsloth/ideogram-4-nf4-diffusers", "ideogram-ai/ideogram-4.6-dev"]),
+    { ...row(["full"], ["nvidia/cosmos3-nano"]), needs_card: true },
+  );
+  const own = (repoId: string, catalog = IMAGE_CATALOG) => {
+    const offer = offersOfPick({ repoId }, catalog, on)?.offers.find((o) => o.kind === "own");
+    return offer && [Boolean(offer.cannotLoad), offer.note];
+  };
+  const slow = "They run on the processor, which is slow.";
+  for (const id of ["ideogram-ai/ideogram-4-nf4", "ideogram-ai/Ideogram-4.6-dev-nf4"])
+    assert.deepEqual(own(id), [false, `The files of this page, already in 4 bits. ${slow}`]);
+  assert.deepEqual(own("ideogram-ai/Ideogram-4.6-dev-fp8"), [false, `The files of this page, already in 8 bits. ${slow}`]);
+  assert.deepEqual(own("unsloth/ideogram-4-nf4-diffusers"), [true, "Needs a graphics card. Studio cannot run these files on this PC."]);
+  assert.deepEqual(own("nvidia/Cosmos3-Nano-FP8", VIDEO_CATALOG), [false, "Needs a graphics card. On this PC one clip takes several hours."]);
 });

@@ -340,6 +340,7 @@ export const fr = {
     noResult: "Le modèle n'a renvoyé aucune image. Réessayez.",
     loadFailed: "Impossible de charger {model}. Ouvrez-le une fois sur la page Images, puis réessayez.",
     cannotEdit: "{model} ne peut que créer de nouvelles images. Choisissez un autre modèle pour modifier celle-ci.",
+    pickGone: "{model} n'est pas disponible pour le moment. Choisissez un autre modèle pour cette modification.",
     notExtended: "Impossible d’étendre l’image",
     notExtendedHint: "Le modèle a laissé les nouveaux bords vides. Rien n’a été modifié.",
     notExtendedPaid: "Le modèle a laissé les nouveaux bords vides. Le fournisseur facture quand même cette commande. Son image apparaîtra dans votre galerie dans quelques minutes, avec la mention « {mark} ».",
@@ -6109,6 +6110,7 @@ export const fr = {
         "Probabilité de dropout pour les couches LoRA afin de réduire le surapprentissage.",
       visionLayers: "Couches de vision",
       languageLayers: "Couches de langage",
+      audioLayers: "Couches audio",
       attentionModules: "Modules d'attention",
       mlpModules: "Modules MLP",
       targetModules: "Modules cibles",
@@ -6290,6 +6292,10 @@ export const fr = {
         preferencePromptLength: "La longueur maximale du prompt doit être inférieure à la longueur de contexte.",
         embeddingLearningRateRange:
           "Saisissez un taux d'apprentissage des embeddings supérieur à 0 et inférieur à 1.",
+        audioLoraTargetRequired:
+          "Rien à entraîner. Activez les couches de langage ou audio, et les modules d'attention ou MLP.",
+        imageLoraTargetRequired:
+          "Rien à entraîner. Activez les couches de vision ou de langage, et les modules d'attention ou MLP.",
         cptLoraTargetRequired:
           "Sélectionnez au moins un module de projection, comme q_proj. embed_tokens et lm_head s'entraînent avec LoRA, pas seuls.",
         decisionColumnsMissing:
@@ -9893,6 +9899,8 @@ export const fr = {
       ownParts: "Cela comprend les fichiers de ce modèle dans {assets} ({size}).",
       retained: "{size} de ressources partagées restent sur le disque : {assets} est encore nécessaire à {models}.",
       freeable: "Il reste aussi {size} de ressources partagées ({assets}) dont plus rien n'a besoin. Supprimez-les avec Libérer de l'espace dans l'onglet Sur l'appareil.",
+      unread: "Unsloth ne peut pas lire {path} pour le moment. Un modèle qui s'y trouve a peut-être besoin de ces fichiers.",
+      ownFiles: "{names} se trouve dans l'un de vos propres dossiers. Unsloth ne le compte plus non plus si vous retirez ce dossier des dossiers de modèles.",
     },
     transport: {
       title: "Mode de transfert différent",

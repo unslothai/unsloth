@@ -5193,7 +5193,8 @@ def _planning_budgets(
 
     vram, host = device_budgets(dev)
     if not os.environ.get(VRAM_BUDGET_ENV) and dev.type == "cuda" and torch.cuda.is_available():
-        vram = torch.cuda.mem_get_info(dev)[1] / 1e9
+        from .diffusion_device import planned_mem_get_info
+        vram = planned_mem_get_info(torch.cuda.mem_get_info, dev)[1] / 1e9
     if host is not None and not os.environ.get(HOST_BUDGET_ENV):
         host += max(0.0, float(reclaimable_host_gb))
     return vram, host

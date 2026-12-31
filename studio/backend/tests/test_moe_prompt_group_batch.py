@@ -6,7 +6,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
 import sys
 from pathlib import Path
 
@@ -228,10 +227,8 @@ def test_kill_switch_restores_previous_plans_end_to_end(tmp_path):
         LAUNCH_PLAN_ENV = json.dumps({_SWITCH: "0"}),
         LAUNCH_PLAN_FILTER = "^(" + "|".join(re.escape(cid) for cid in _MOVED_CELLS) + ")$",
     )
-    r = subprocess.run(
+    H.run(
         [
-            sys.executable,
-            os.path.join(HERE, "_launch_plan_harness.py"),
             "--release",
             "--out",
             str(out),
@@ -240,12 +237,8 @@ def test_kill_switch_restores_previous_plans_end_to_end(tmp_path):
             "--root",
             str(tmp_path / "work"),
         ],
-        capture_output = True,
-        text = True,
-        timeout = 900,
         env = env,
     )
-    assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
     with open(out) as f:
         data = json.load(f)
     got = dict(ln.split("  ", 1) for ln in H.golden_lines(data["results"], data["models_dir"]))
@@ -399,10 +392,8 @@ def _run_cells(tmp_path, cells, switch_env):
         LAUNCH_PLAN_ENV = json.dumps(switch_env),
         LAUNCH_PLAN_FILTER = "^(" + "|".join(re.escape(cid) for cid in cells) + ")$",
     )
-    r = subprocess.run(
+    H.run(
         [
-            sys.executable,
-            os.path.join(HERE, "_launch_plan_harness.py"),
             "--release",
             "--out",
             str(out),
@@ -411,12 +402,8 @@ def _run_cells(tmp_path, cells, switch_env):
             "--root",
             str(tmp_path / "work"),
         ],
-        capture_output = True,
-        text = True,
-        timeout = 900,
         env = env,
     )
-    assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
     with open(out) as f:
         data = json.load(f)
     got = dict(ln.split("  ", 1) for ln in H.golden_lines(data["results"], data["models_dir"]))

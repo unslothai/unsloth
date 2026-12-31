@@ -325,7 +325,7 @@ def test_pipeline_stages_hear_that_the_scope_has_ended():
         ctx = SimpleNamespace(ple = None, moe = None),
         parts = SimpleNamespace(decoder = model, inner = model),
         model = model,
-        stage = MagicMock(shared_experts = False),
+        stage = MagicMock(shared_experts = False, cp = None),
         dropped_records = [],
         dropped_caches = [],
     )
