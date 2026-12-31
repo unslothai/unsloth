@@ -262,7 +262,7 @@ def databases(data: Path) -> list[Path]:
 
 # The columns and JSON fields that can hold a path, by name. Titles, prompts and the names of presets
 # have other names.
-_PATH_NAME = re.compile(r"(path|dir|folder|model|repo|id)$")
+_PATH_NAME = re.compile(r"(path|dir|folder|model|repo|id)$", re.IGNORECASE)
 # Settings, those of one chat, and the folders of a project. Messages stay as they were written.
 _JSON_COLUMNS = {"value_json", "settings_json", "working_folders"}
 _QUANT = re.compile(r"::?[\w.-]+$")

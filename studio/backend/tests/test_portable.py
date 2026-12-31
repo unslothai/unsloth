@@ -154,6 +154,8 @@ def move(build, target, monkeypatch):
 
 
 def test_a_moved_folder_updates_paths_and_leaves_what_the_user_wrote(build, tmp_path, monkeypatch):
+    from storage import studio_db
+
     conn, rag, history = real_databases(build)
     portable.prepare_data()
     for folder in ("pics", "copies", "data/projects/a"):
@@ -213,6 +215,14 @@ def test_a_moved_folder_updates_paths_and_leaves_what_the_user_wrote(build, tmp_
             "VALUES ('m', '0', 'user', ?, 0)",
             (message,),
         )
+        folders = [
+            studio_db._folder_entry(f"{old}/{name}", None, None) for name in ("copies", "pics")
+        ]
+        conn.execute(
+            "INSERT INTO chat_projects (id, name, created_at, updated_at, working_folder, working_folders) "
+            "VALUES ('w', '', 0, 1, ?, ?)",
+            (f"{old}/pics", json.dumps(folders)),
+        )
         rag.execute(
             "INSERT INTO documents (id, scope, filename, sha256, created_at, stored_path) "
             "VALUES ('d', '', '', '', '', ?)",
@@ -246,6 +256,13 @@ def test_a_moved_folder_updates_paths_and_leaves_what_the_user_wrote(build, tmp_
     assert read("studio.db", "SELECT name, text FROM prompt_entries") == [(old, old)]
     assert read("rag/rag.db", "SELECT text FROM chunks") == [(old,)]
     assert read("studio.db", "SELECT content_json FROM chat_messages") == [(message,)]
+    with sqlite3.connect(after.data / "studio" / "studio.db") as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute("SELECT * FROM chat_projects WHERE id = 'w'").fetchone()
+    conn.close()
+    project = studio_db._chat_project_from_row(row)
+    chosen = [folder["workingFolder"] for folder in project["folders"]]
+    assert (chosen, project["folder"]) == ([f"{new}/copies", f"{new}/pics"], 1)
     assert read("rag/rag.db", "SELECT stored_path FROM documents") == [(f"{new}/pics",)]
     moved = read("file_history/index.sqlite", "SELECT workdir FROM workdirs")
     assert moved == [(f"{new}/data/projects/a",)]
