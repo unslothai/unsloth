@@ -264,7 +264,7 @@ def test_the_check_leaves_the_random_state_alone(every_card):
 
 
 @pytest.mark.parametrize("fast", [True, False])
-@pytest.mark.parametrize("cap", [(8, 0), (8, 9), (9, 0), (12, 0)])
+@pytest.mark.parametrize("cap", [(8, 0), (8, 6), (8, 9), (9, 0), (12, 0)])
 def test_which_cards_get_the_new_kernels(monkeypatch, cap, fast):
     monkeypatch.setattr(IL, "_FAST_KERNELS", fast)
     monkeypatch.setattr(IL, "_ROCM", False)

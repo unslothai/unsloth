@@ -100,7 +100,7 @@ _DGRAD_TILE_SM80 = (64, 128, 8, 4, 3)
 # TMA loads and the un-rotation of the input gradient by butterflies; 0 = the kernels without them.
 _FAST_KERNELS = os.environ.get("UNSLOTH_INT8_LORA_FAST_KERNELS", "1") != "0"
 _TMA_CAPS = {(12, 0)}
-_FAST_DGRAD_CAPS = {(8, 9), (12, 0)}
+_FAST_DGRAD_CAPS = {(8, 6), (8, 9), (12, 0)}
 _FAST_DGRAD_TILE = (128, 64, 8, 4, 4)
 _ROTQ_ROWS = 16
 # Longest row that the one-pass quantization kernels take.
