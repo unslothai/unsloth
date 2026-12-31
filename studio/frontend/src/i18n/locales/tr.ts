@@ -7966,6 +7966,7 @@ export const tr = {
         "{count} dosya, bunları okuyabilen bir model yüklendiğinde eklenecek.",
       openFilesFailed: "Dosyalar açılamadı",
       editImageFailed: "Görsel düzenleme için açılamadı",
+      notChatModel: "{name} bir sohbet modeli değil",
       speechModel: "{name} bir konuşma modelidir",
       speechModelDescription: "Bunu Ses sayfasındaki model menüsünden seçin.",
       noMediaLink: "Sunucu bu dosyayı oynatmak için bir bağlantı döndürmedi.",

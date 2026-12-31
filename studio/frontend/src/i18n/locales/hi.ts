@@ -7605,6 +7605,7 @@ export const hi = {
       chatFilesWaiting: "{count} फ़ाइलें तब अटैच होंगी जब उन्हें पढ़ सकने वाला मॉडल लोड हो जाएगा।",
       openFilesFailed: "फ़ाइलें खोली नहीं जा सकीं",
       editImageFailed: "संपादन के लिए छवि नहीं खोली जा सकी",
+      notChatModel: "{name} चैट मॉडल नहीं है",
       speechModel: "{name} एक स्पीच मॉडल है",
       speechModelDescription: "इसे ऑडियो पेज के मॉडल मेनू से चुनें।",
       noMediaLink: "सर्वर ने इस फ़ाइल को चलाने के लिए कोई लिंक नहीं लौटाया।",
