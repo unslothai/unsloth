@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""DDP copies every buffer from rank 0 at each step, also those that never change."""
-
 import importlib.util
 import os
 import subprocess
@@ -31,7 +29,7 @@ class _Model(torch.nn.Module):
 def _gguf_linear():
     from unsloth.models.gguf_packed import UnslothGGUFLinear
 
-    blocks = torch.zeros(4, 68, dtype = torch.uint8)  # Q8_0: 34 bytes hold 32 weights
+    blocks = torch.zeros(4, 68, dtype = torch.uint8)
     layer = UnslothGGUFLinear.from_packed(blocks, 8, 64, 4, input_permutation = torch.arange(64))
     return layer, {"input_permutation", "input_inverse"}
 
@@ -61,14 +59,13 @@ def test_fixed_buffers_are_left_out_unless_frozen_weights_are_synced(monkeypatch
     ignored = set(getattr(model, "_ddp_params_and_buffers_to_ignore", ()))
     found = {f"layer.{name}" for name in names} & ignored
     assert len(found) == (len(names) if sync == "0" else 0)
-    assert "running_mean" not in ignored  # this one changes
+    assert "running_mean" not in ignored
 
 
 @_has("torchao", "peft", "transformers")
 @pytest.mark.skipif(sys.platform == "win32", reason = "two gloo ranks over TCP localhost")
 @pytest.mark.parametrize("places", ["device,device", "device,host", "host,device"])
 def test_expert_masters_are_not_sent_and_the_ranks_agree(places):
-    """Each rank decides from its own free memory where its unrounded expert weights are."""
     from tests._rendezvous_port import free_port
 
     env = dict(
@@ -137,5 +134,5 @@ def _train_with(place):
 
 if __name__ == "__main__":
     import _zoo_aggressive_cuda_spoof as spoof
-    spoof.apply()  # `import unsloth` wants a GPU
+    spoof.apply()
     _train_with(sys.argv[1])

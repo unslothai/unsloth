@@ -6,13 +6,9 @@
 
 def keep_rope_out_of_ddp(model):
     """Every rank keeps its own RoPE frequencies: DDP and FSDP1 copy rank 0's buffers by position, and transformers
-    5.0 to 5.15 register one per layer type in set order, which differs per process.
-
-    `_unsloth_fixed_buffers` names a module's buffers that never change, even if this rank keeps one elsewhere: DDP
-    would send them at every step, and hang if the ranks' lists differ."""
+    5.0 to 5.15 register one per layer type in set order, which differs per process."""
     import os
 
-    # The switch that makes DDP start every rank from rank 0's frozen weights covers these too.
     skip_fixed = os.environ.get("UNSLOTH_DDP_SYNC_FROZEN", "0") != "1"
     ignored = list(getattr(model, "_ddp_params_and_buffers_to_ignore", None) or [])
     for module_name, module in model.named_modules():
