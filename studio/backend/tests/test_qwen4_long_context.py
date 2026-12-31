@@ -372,7 +372,9 @@ def test_iq3_keeps_its_expert_cache_while_the_kv_cache_grows(tmp_path):
     assert not keep(body = b"MoE cache kept (LLAMA_KV_LEND_KEEP)")
     assert not keep(quant = "UD-Q4_K_XL") and not keep(ctx = 98304) and not keep(body = b"")
     assert not keep(spec = ("--spec-type", "none")) and not keep(more = ("--ubatch-size", "1024"))
-    assert not keep(more = ("--ubatch-size", "1536", "--cache-type-k", "q8_0"))
+    # Windows grows a q8_0 KV cache too.
+    q8 = keep(more = ("--ubatch-size", "1536", "--cache-type-k", "q8_0"))
+    assert bool(q8) == (sys.platform == "win32")
     assert not keep(env = {"LLAMA_KV_LEND_KEEP": "0"})
     assert not keep(env = {"LLAMA_KV_LEND_STEP": "4096"})
 
@@ -699,6 +701,11 @@ def test_a_32gb_windows_pc_gets_the_prompt_switches_without_the_longer_context(t
     for cell in on:
         argv, was = on[cell][2], off[cell][2]
         new = dict(on[cell][0]["env_added"].items() - off[cell][0]["env_added"].items())
+        if cell in (q4 + "own", q4 + "target"):
+            # The model file stays mapped here, and an RTX 50 reads long prompts faster from it too.
+            chain = {"LLAMA_MOE_PROMPT_CHAIN": "1", "LLAMA_MOE_PROMPT_CHAIN_MAPPED": "1"}
+            assert (argv, new) == (was, chain), cell
+            continue
         if cell not in (iq3 + "w50", iq3 + "own", iq3 + "own_batch"):
             assert (argv, new) == (was, {}), cell
             if cell == iq3 + "saved_batch":
