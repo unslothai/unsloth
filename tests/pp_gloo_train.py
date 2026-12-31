@@ -473,7 +473,8 @@ def train(
             **cfg,
         }
     )
-    if start is None and not gpus and sys.platform == "linux":
+    # More ranks than the warm processes that stay would close each other's.
+    if start is None and not gpus and sys.platform == "linux" and world <= 4:
         start = _warm().start  # importing Unsloth takes most of a tiny run
     logs, procs = [], []
     cards = gpus.split(",") if gpus else []
