@@ -6473,9 +6473,10 @@ def test_dense_quant_prefetch_needed_gates(fake_runtime, monkeypatch):
         is True
     )
     assert backend._dense_quant_prefetch_needed(fam, {"transformer_quant": "none"}) is False
-    assert (
-        backend._dense_quant_prefetch_needed(fam, {"transformer_quant": "fp8", "speed_mode": "off"})
-        is False
+    # Speed Off turns Auto off; the load still builds a named precision.
+    assert backend._dense_quant_prefetch_needed(fam, {"speed_mode": "off"}) is False
+    assert backend._dense_quant_prefetch_needed(
+        fam, {"transformer_quant": "fp8", "speed_mode": "off"}
     )
     monkeypatch.setattr(
         dmod, "resolve_dense_quant_candidate", lambda **kw: types.SimpleNamespace(prequant = True)
@@ -11540,6 +11541,8 @@ def test_download_plan_drops_a_repo_the_fallback_root_holds_whole(monkeypatch, t
         size = 7 * GB,
     )
 
+    # Not this machine's: a Mac with 7 GB refuses the model.
+    monkeypatch.setattr("core.inference.diffusion.snapshot_device_memory", _unified_snapshot(64))
     plan = _flux_download_plan()
 
     assert plan["entries"] == []
@@ -15780,6 +15783,62 @@ def test_qwen_true_cfg_gets_an_empty_negative_like_comfy(fake_runtime, tmp_path,
     assert backend._state.pipe.last_kwargs["negative_prompt"] == "blurry"
     backend.generate(prompt = "a sloth", steps = 4, guidance = 1.0)
     assert backend._state.pipe.last_kwargs["negative_prompt"] is None
+
+
+def test_a_guided_request_gets_the_models_text_unless_it_names_one(
+    fake_runtime, tmp_path, monkeypatch
+):
+    diffusers = sys.modules["diffusers"]
+    monkeypatch.setattr(diffusers, "ChromaPipeline", _FakePipeline, raising = False)
+    monkeypatch.setattr(diffusers, "ChromaTransformer2DModel", _FakeTransformer, raising = False)
+    _no_cache(monkeypatch)
+    backend = _loaded_backend(tmp_path, family_override = "chroma")
+    default = backend.status()["default_negative_prompt"]
+    assert default.startswith("This low quality greyscale")
+
+    def run(**asked):
+        out = backend.generate(prompt = "a sloth", steps = 4, **asked)
+        return out["negative_prompt"], backend._state.pipe.last_kwargs["negative_prompt"]
+
+    assert run(guidance = 3.5) == (default, default)
+    assert run(guidance = 3.5, negative_prompt = "rain") == ("rain", "rain")
+    assert run(guidance = 3.5, negative_prompt = "") == (None, None)
+    assert run(guidance = 1.0) == (None, None)
+
+
+def test_the_models_text_stays_with_the_workflows_that_have_it():
+    from core.inference.diffusion import _default_negative_prompt
+
+    def text(
+        family,
+        workflow,
+        name = None,
+    ):
+        state = types.SimpleNamespace(
+            family = detect_family("", family), repo_id = name, base_repo = None, gguf_filename = None
+        )
+        return bool(_default_negative_prompt(state, 4.0, workflow))
+
+    asked = ("txt2img", "img2img", "inpaint", "outpaint", "upscale", "edit", "controlnet", "hires")
+    kept = {
+        name: [w for w in asked if text(name[0], w, name[1])]
+        for name in (
+            ("sdxl", None),
+            ("chroma", None),
+            ("anima", None),
+            ("moss-image", None),
+            ("qwen-image", "Qwen/Qwen-Image-2512"),
+            ("qwen-image", "Qwen/Qwen-Image"),
+        )
+    }
+    assert list(kept.values()) == [
+        ["txt2img"],
+        ["txt2img"],
+        ["txt2img", "inpaint", "controlnet"],
+        ["txt2img", "edit", "controlnet"],
+        ["txt2img", "controlnet"],
+        [],
+    ]
 
 
 def test_guidance_scale_families_get_no_injected_negative(fake_runtime, tmp_path):
