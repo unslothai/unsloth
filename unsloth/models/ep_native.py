@@ -2856,6 +2856,7 @@ def ep_trainer_setup(trainer):
             payload = rank_payload(resume_from_checkpoint, weights = True)
             _load_rank_weights(model, resume_from_checkpoint, payload)
             staged[resume_from_checkpoint] = {"optimizer": payload["optimizer"]}
+            portable_resume.restore_reference_adapter(trainer, resume_from_checkpoint)
 
     def ep_load_optimizer_and_scheduler(checkpoint):
         # On the saved layout the rank state is authoritative: an older checkpoint's optimizer.pt is rank 0's only.

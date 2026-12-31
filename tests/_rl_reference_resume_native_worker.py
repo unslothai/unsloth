@@ -8,6 +8,7 @@ out, root, arch, trainer_kind = sys.argv[1:5]
 precompute = sys.argv[5] == "precomputed"
 os.environ["CUDA_VISIBLE_DEVICES"] = ""
 os.environ["UNSLOTH_FORCE_CPU"] = "1"
+layout = os.environ.get("UNSLOTH_PARALLEL", "")
 sys.path.insert(0, root)
 
 import unsloth  # noqa: E402
@@ -48,6 +49,11 @@ if rank == 0:
             eos_token_id = 2,
             pad_token_id = 0,
             tie_word_embeddings = tied,
+            **(
+                dict(num_experts = 4, num_experts_per_tok = 2, moe_intermediate_size = 32)
+                if arch.endswith("Moe")
+                else {}
+            ),
         )
     ).save_pretrained(fixture)
     vocab = {"<pad>": 0, "<s>": 1, "</s>": 2, "<unk>": 3, **{f"w{i}": i for i in range(4, V)}}
@@ -130,6 +136,10 @@ def run(
         args = Config(**common),
         train_dataset = Dataset.from_list(data),
     )
+    ranks_state = getattr(trainer._load_from_checkpoint, "__name__", "")
+    assert (ranks_state in ("_pp_load_from_checkpoint", "ep_load_from_checkpoint")) == bool(
+        layout
+    ), ranks_state
     trainer.train(resume_from_checkpoint = resume)
     assert is_native_fsdp2(trainer.model) == (os.environ.get("UNSLOTH_FSDP2") == "1")
     keys = ("loss", "rewards/margins")
@@ -159,17 +169,18 @@ try:
         base = base,
         base_resumed = dict(
             same = run("base2", resume = middle),
-            loaded = run("base3", adapter = middle, resume = middle),
+            # Pipeline and expert parallel refuse these two (refuse_other_reference).
+            **({} if layout else dict(loaded = run("base3", adapter = middle, resume = middle))),
         ),
         sft = sft,
         sft_resumed = dict(
             same = run("sft2", adapter = middle, resume = saved),
-            new_lora = run("sft3", resume = saved),
+            **({} if layout else dict(new_lora = run("sft3", resume = saved))),
             loaded = run("sft4", adapter = saved, resume = saved),
         ),
         had_ref = has_ref("sft", 2),
-        kept_ref = has_ref("sft3", 4),
-        base_has_ref = has_ref("base3", 4),
+        kept_ref = has_ref("sft4", 4),
+        base_has_ref = has_ref("base2" if layout else "base3", 4),
     )
 except Exception:
     import traceback

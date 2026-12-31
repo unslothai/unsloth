@@ -10455,6 +10455,9 @@ def _tp_load_from_checkpoint(
             if p.requires_grad and p is not copy:
                 local = p._local_tensor if _is_dtensor(p) else p
                 local.copy_(payload["trainables"][name].to(local.device))
+    if not self.__dict__.get("_unsloth_tp_best_load"):
+        from .portable_resume import restore_reference_adapter
+        restore_reference_adapter(self, resume_from_checkpoint)
     _print_rank0(
         f"Unsloth: tensor parallel resume: every rank restored its local shards from {resume_from_checkpoint}."
     )
