@@ -1406,6 +1406,27 @@ mod tests {
         let _ = fs::remove_file(path);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_file_dropped_from_a_share_can_be_read() {
+        let local = temp_path("share").with_extension("txt");
+        fs::write(&local, b"notes").unwrap();
+        let text = portable_path_string(&local.canonicalize().unwrap());
+        let share = PathBuf::from(format!(r"\\localhost\{}${}", &text[..1], &text[2..]));
+        if !share.exists() {
+            eprintln!("skipped: this machine does not serve its drives");
+            return;
+        }
+        let state = new_native_intake_state();
+        assert!(state
+            .register_attachment_path(&share, NativePathSourceKind::Drop)
+            .is_err());
+        let (state, entry) = attachment_entry(&share);
+        assert!(read_attachment_payload(&entry).is_ok());
+        drop(state);
+        let _ = fs::remove_file(local);
+    }
+
     #[test]
     fn a_drop_does_not_unlock_its_neighbours() {
         let state = new_native_intake_state();
