@@ -2757,6 +2757,8 @@ def _adapt_for_mlx_vlm(
             items[index] = None  # or the original picture would stay in memory beside the small one
         return adapt(item)
 
+    # The error of a broken picture is a cycle that still holds the formatter's rows, and fit leaves pictures that are held.
+    gc.collect()
     return [fit(lambda: taken(index)) for index in range(len(items))]
 
 

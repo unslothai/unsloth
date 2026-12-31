@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
 import ast
+import gc
 import importlib.util
 import inspect
 import itertools
@@ -487,7 +488,16 @@ def test_mlx_adapter_keeps_no_original_picture_at_training_size(monkeypatch, kin
     model = types.SimpleNamespace(_config = {})
     fit = _worker._mlx_training_size(model, types.SimpleNamespace(image_processor = object()), None)
     rows = _decoded_rows(kind)
-    small = _adapt_for_mlx_vlm(rows, fit = fit)
+    gc.disable()
+    try:
+        if kind != "dataset":
+            # A picture that failed on a thread leaves this behind: error -> frame -> rows, and back to the error.
+            cycle = [list(rows)]
+            cycle.append(cycle)
+            del cycle
+        small = _adapt_for_mlx_vlm(rows, fit = fit)
+    finally:
+        gc.enable()
     plain = _adapt_for_mlx_vlm(_decoded_rows(kind))
 
     assert len(zoo.left) == 3 and not any(picture() for picture in zoo.left)
