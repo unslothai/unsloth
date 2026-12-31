@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import os
 import sys
 from pathlib import Path
 
@@ -14,6 +13,7 @@ if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
 
 import _launch_plan_harness as H  # noqa: E402
+from _sparse_file import extend_sparse  # noqa: E402
 
 pytestmark = pytest.mark.xdist_group("gemma_16g_drafter_ngram")
 
@@ -72,7 +72,8 @@ def plans(tmp_path_factory):
     models = work / "models"
     H.materialize(str(models))
     # The header of UD-Q4_K_XL with the size of UD-Q2_K_XL: only the size decides here.
-    os.truncate(next(models.rglob("gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf")), UD_Q2_K_XL_BYTES)
+    with open(next(models.rglob("gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf")), "r+b") as f:
+        extend_sparse(f, UD_Q2_K_XL_BYTES)
     profiles, cells = {}, {}
     for name, card in {**NEW, **AS_BEFORE, "windows": {**RTX5080, "free_mib": 15_400}}.items():
         profiles[f"g16_{name}"] = card
