@@ -311,7 +311,7 @@ const LETTERS: Record<string, string> = { bold: "mathbf", "double-struck": "math
 function mathText(node: PasteNode, asShown: boolean): string | null {
   const tag = node.nodeName.toUpperCase();
   const parts = elements(node);
-  if (tag === "MSPACE") return Number.parseFloat(attr(node, "width")) > 0 ? (asShown ? " " : "\\ ") : "";
+  if (tag === "MSPACE") return Number.parseFloat(attr(node, "width")) > 0 ? (asShown ? " " : "\\;") : "";
   if (/^M(?:N|I|O|TEXT)$/.test(tag)) {
     if (parts.length) return null;
     const shown = text(node).replaceAll("\u2212", "-").replaceAll("\u2061", asShown ? " " : "");

@@ -129,7 +129,8 @@ test("KaTeX vectors, number sets and negative gaps keep their meaning without th
     [letter("normal", "\u0393"), "\u0393"],
     [gap("-1pt"), "3.14"],
     [gap("1em"), "3 .14"],
-    [el("mrow", el("msup", el("mi", "x"), el("mn", "2")), el("mspace", { width: "1em" }), el("mi", "y")), "$x^{2}\\ y$"],
+    [el("mrow", el("msup", el("mi", "x"), el("mn", "2")), el("mspace", { width: "1em" }), el("mi", "y")), "$x^{2}\\;y$"],
+    [el("mrow", el("msup", el("mi", "x"), el("mn", "2")), el("mspace", { width: "1em" })), "$x^{2}\\;$"],
   ] as const) assert.equal(htmlNodeToMarkdown(katex(math, "drawn")), shown);
 });
 
