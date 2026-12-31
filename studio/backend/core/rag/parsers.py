@@ -1696,8 +1696,16 @@ def _keep_narrow_table_rows(table) -> None:
         if cells and (cells[0][0] > left + _TABLE_SNAP or cells[-1][2] < right - _TABLE_SNAP):
             narrow = True
     # Two full-width grids with different dividers may also be joined.
-    if not narrow and any(all(row.cells) for row in rows):
-        return
+    if any(all(row.cells) for row in rows):
+        if not narrow:
+            return
+        # All rows share these dividers, so a cell drawn across one is a merged cell.
+        columns = sorted({cell[0] for cell in table.cells})
+        for row in rows:
+            for col in range(1, len(columns)):
+                beside = row.cells[col - 1]
+                if row.cells[col] is None and beside and beside[2] > columns[col]:
+                    row.cells[col] = beside
 
     # Render the detected cells once. PyMuPDF otherwise fills gaps from the left
     # and above, copying amounts across columns and whole items down beside totals.
