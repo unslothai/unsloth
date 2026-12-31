@@ -2437,6 +2437,8 @@ class InferenceOrchestrator:
                 sub_config["lora_base_precision"] = lora_base_precision
             audio_cpp_model = getattr(config, "audio_cpp", None) is not None
             if audio_cpp_model:
+                from core.inference.audio_cpp_server import runs_off_torch_gpu
+
                 # The worker picks its backend from this: a Hub id alone does not say audio.cpp.
                 sub_config["audio_cpp"] = True
                 sub_config["gguf_variant"] = (
@@ -2453,6 +2455,8 @@ class InferenceOrchestrator:
             ):
                 # No card for CPU audio: multiple GPUs are rejected and the settle wait raises on a busy card.
                 resolved_gpu_ids, gpu_selection = None, {"selection_mode": "cpu_audio"}
+            elif audio_cpp_model and runs_off_torch_gpu():
+                resolved_gpu_ids, gpu_selection = None, {"selection_mode": "other_vendor_audio"}
             else:
                 resolved_gpu_ids, gpu_selection = prepare_gpu_selection(
                     gpu_ids,

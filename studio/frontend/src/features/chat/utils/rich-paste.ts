@@ -3,6 +3,7 @@
 
 export interface PasteNode {
   nodeType: number;
+  style?: { textDecorationLine?: string };
   nodeName: string;
   childNodes: ArrayLike<PasteNode>;
   textContent: string | null;
@@ -10,14 +11,14 @@ export interface PasteNode {
 }
 
 type Ctx = {
-  space: "collapse" | "line" | "pre"; bold: boolean; italic: boolean;
+  space: "collapse" | "line" | "pre"; bold: boolean; italic: boolean; strike?: boolean;
   buttons: "disclosure" | "all" | "none"; labels: boolean; scoped: boolean;
   table?: { needsPlainRows: boolean };
   math?: { converted: boolean };
 };
 
 const STRUCTURE =
-  /<a\s[^>]*\bhref|<(?:table|ul|ol|h[1-6]|blockquote|pre|strong|em|del|s|b|i)[\s>]|font-weight:\s*(?:bold|[6-9]00)|font-style:\s*italic/i;
+  /<a\s[^>]*\bhref|<(?:table|ul|ol|h[1-6]|blockquote|pre|strong|em|del|strike|s|b|i)[\s>]|font-weight:\s*(?:bold|[6-9]00)|font-style:\s*italic|text-decoration(?:-line)?\s*:[^:;"'<>]*\bline-through\b/i;
 const SKIP = new Set([
   "SCRIPT", "STYLE", "HEAD", "TITLE", "META", "LINK", "NOSCRIPT", "TEMPLATE",
   "SVG", "INPUT", "SELECT", "TEXTAREA", "IMG", "PICTURE", "VIDEO",
@@ -33,7 +34,11 @@ const FENCE_OPEN = "\u0002";
 const FENCE_CLOSE = "\u0003";
 const CODE = "\u0004";
 const CODE_BLOCK = "\u0005";
-const PRIVATE = new RegExp(`[${INDENT}${FENCE_OPEN}${FENCE_CLOSE}${CODE}${CODE_BLOCK}]`, "g");
+const STRIKE = "\u0006";
+const BOLD = "\u0007";
+const ITALIC = "\u000e";
+const PAIRED: Record<string, string> = { [STRIKE]: "~~", [BOLD]: "**", [ITALIC]: "*" };
+const PRIVATE = new RegExp(`[${INDENT}${FENCE_OPEN}${FENCE_CLOSE}${CODE}${CODE_BLOCK}${STRIKE}${BOLD}${ITALIC}]`, "g");
 const text = (node: PasteNode) => (node.textContent ?? "").replace(PRIVATE, "");
 
 function attr(node: PasteNode, name: string): string {
@@ -88,7 +93,13 @@ function elements(node: PasteNode): PasteNode[] {
 
 const FLEX = /display:\s*(?:inline-)?(?:flex|grid)/i;
 
+const struck = (node: PasteNode, ctx: Ctx) =>
+  !ctx.strike && /(?:^|\s)line-through(?:\s|$)/.test(node.style?.textDecorationLine ?? "");
+const holdsBlocks = (node: PasteNode): boolean =>
+  elements(node).some((child) => /^(?:UL|OL|TABLE|PRE|BLOCKQUOTE|H[1-6])$/i.test(child.nodeName) || holdsBlocks(child));
+
 function children(node: PasteNode, ctx: Ctx): string {
+  if (struck(node, ctx) && !holdsBlocks(node)) return wrap(STRIKE, children(node, { ...ctx, strike: true }));
   const parts = Array.from(node.childNodes);
   const flex = ctx.labels && FLEX.test(attr(node, "style"));
   if (!flex && node.nodeName.toUpperCase() !== "BUTTON") return parts.map((part) => convert(part, ctx)).join("");
@@ -470,15 +481,15 @@ function convert(node: PasteNode, parent: Ctx): string {
     case "B":
       // Google Docs wraps every copy in <b style="font-weight:normal">.
       if (ctx.bold || /font-weight:\s*(?:normal|[1-4]00)/.test(style)) return children(node, ctx);
-      return wrap("**", children(node, { ...ctx, bold: true }));
+      return wrap(BOLD, children(node, { ...ctx, bold: true }));
     case "EM":
     case "I":
       if (ctx.italic) return children(node, ctx);
-      return wrap("*", children(node, { ...ctx, italic: true }));
+      return wrap(ITALIC, children(node, { ...ctx, italic: true }));
     case "DEL":
     case "S":
     case "STRIKE":
-      return wrap("~~", children(node, ctx));
+      return ctx.strike ? children(node, ctx) : wrap(STRIKE, children(node, { ...ctx, strike: true }));
     case "CODE":
       return `${FENCE_OPEN}${CODE}${codeSpan(text(node))}${FENCE_CLOSE}`;
     case "PRE":
@@ -503,16 +514,18 @@ function convert(node: PasteNode, parent: Ctx): string {
     case "TABLE":
       return `\n\n${table(node, ctx)}\n\n`;
     case "SPAN": {
+      const strike = struck(node, ctx);
       const formula = katex(node);
       if (ctx.math && formula !== null) ctx.math.converted = true;
       let inner = formula ?? children(node, {
         ...ctx,
+        strike: ctx.strike || strike,
         bold: ctx.bold || /font-weight:\s*(?:bold|[6-9]00)/.test(style),
         italic: ctx.italic || /font-style:\s*italic/.test(style),
       });
-      if (!ctx.italic && /font-style:\s*italic/.test(style)) inner = wrap("*", inner);
-      if (!ctx.bold && /font-weight:\s*(?:bold|[6-9]00)/.test(style)) inner = wrap("**", inner);
-      return inner;
+      if (!ctx.italic && /font-style:\s*italic/.test(style)) inner = wrap(ITALIC, inner);
+      if (!ctx.bold && /font-weight:\s*(?:bold|[6-9]00)/.test(style)) inner = wrap(BOLD, inner);
+      return strike ? wrap(STRIKE, inner) : inner;
     }
     default:
       if (!BLOCK.has(tag)) return children(node, ctx);
@@ -520,18 +533,25 @@ function convert(node: PasteNode, parent: Ctx): string {
   }
 }
 
+const TOUCHING = new RegExp(`([${STRIKE}${BOLD}${ITALIC}])\\1`, "g");
+const ADJACENT_SPANS = new RegExp("([`$])" + FENCE_CLOSE + FENCE_OPEN + CODE + "\\1", "g");
 // Outside fences non-breaking spaces are layout; in code they may be data.
-const FINAL = new RegExp(`${FENCE_OPEN}([\\s\\S]*?)${FENCE_CLOSE}|[${INDENT}\u00a0]|[${FENCE_OPEN}${FENCE_CLOSE}${CODE}${CODE_BLOCK}]`, "g");
+const FINAL = new RegExp(`${FENCE_OPEN}([\\s\\S]*?)${FENCE_CLOSE}|[${STRIKE}${BOLD}${ITALIC}]|[${INDENT}\u00a0]|[${FENCE_OPEN}${FENCE_CLOSE}${CODE}${CODE_BLOCK}]`, "g");
+
+// Runs that touch share one pair of marks: Markdown does not read ~~a~~~~b~~.
+function joined(marked: string): string {
+  const next = marked.replace(TOUCHING, "");
+  return next === marked ? marked : joined(next);
+}
 
 export function htmlNodeToMarkdown(root: PasteNode, requireMath = false): string {
   const math = requireMath ? { converted: false } : undefined;
   const result = convert(root, { space: "collapse", bold: false, italic: false, buttons: "disclosure", labels: false, scoped: false, math });
   if (math && !math.converted) return "";
-  const adjacent = `$${FENCE_CLOSE}${FENCE_OPEN}${CODE}$`;
-  return clean(result).replaceAll(adjacent, `$${FENCE_CLOSE} ${FENCE_OPEN}${CODE}$`).replace(
+  return joined(clean(result)).replace(ADJACENT_SPANS, `$1${FENCE_CLOSE} ${FENCE_OPEN}${CODE}$1`).replace(
     FINAL,
     (mark, fenced?: string) =>
-      fenced !== undefined ? fenced.replaceAll(INDENT, " ").replaceAll(CODE, "").replaceAll(CODE_BLOCK, "") : mark === INDENT || mark === "\u00a0" ? " " : "",
+      PAIRED[mark] ?? (fenced !== undefined ? fenced.replaceAll(INDENT, " ").replaceAll(CODE, "").replaceAll(CODE_BLOCK, "") : mark === INDENT || mark === "\u00a0" ? " " : ""),
   );
 }
 
