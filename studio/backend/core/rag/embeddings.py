@@ -1521,8 +1521,6 @@ def encode_with_identity(
             call.read({"usage": {"prompt_tokens": prompt_tokens}})
     if local:
         from storage.api_usage_db import note_app_usage
-
-        # Use the same estimate as the limit when the caller has no tokenizer count.
         tokens = prompt_tokens or usage_cap._estimate_input({"prompt": texts})[0]
         note_app_usage("/v1/embeddings", name, {"prompt_tokens": tokens})
     served = getattr(_served_by, "backend", None)
