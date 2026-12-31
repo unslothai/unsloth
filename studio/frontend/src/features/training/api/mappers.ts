@@ -3,11 +3,13 @@
 
 import {
   isRawTextDatasetFormat,
+  loraTargetModules,
   toBackendTrainingType,
   trainingTakesContextLength,
 } from "../lib/training-methods";
 import type { SystemInfoResponse } from "@/hooks/use-system";
 import { drafterEligible, drafterRequestFrom } from "../lib/drafter-config";
+import { embeddingWarmupRatio } from "../lib/embedding-warmup";
 import { grpoRequestFrom } from "../lib/grpo-config";
 import {
   type ModelTypeCapabilityFlags,
@@ -360,6 +362,7 @@ export function buildTrainingStartPayload(
   system: SystemInfoResponse | null = null,
   // isCpuTrainingHost() settles with the health verdict, unlike /api/system.
   cpuTrainingHost = false,
+  onMac = system?.device_backend === "mlx",
 ): TrainingStartRequest {
   const isDecision = config.modelType === "decision";
   const hasLlmBackbone =
@@ -383,6 +386,7 @@ export function buildTrainingStartPayload(
     _selectedModelLower.includes("ocr");
   const isEmbedding =
     config.isEmbeddingModel || config.modelType === "embeddings";
+  const warmupRatio = embeddingWarmupRatio(config);
   const isRawText = isRawTextDatasetFormat(config.datasetFormat);
   const hfDataset =
     config.datasetSource === "huggingface" ? config.dataset : null;
@@ -468,8 +472,8 @@ export function buildTrainingStartPayload(
         : null,
     batch_size: config.batchSize,
     gradient_accumulation_steps: config.gradientAccumulation,
-    warmup_steps: isEmbedding ? null : config.warmupSteps,
-    warmup_ratio: isEmbedding ? 0.03 : null,
+    warmup_steps: warmupRatio === null ? config.warmupSteps : null,
+    warmup_ratio: warmupRatio,
     max_steps: config.maxSteps,
     save_steps: config.saveSteps,
     save_total_limit: config.saveTotalLimit,
@@ -493,7 +497,9 @@ export function buildTrainingStartPayload(
     lora_r: config.loraRank,
     lora_alpha: config.loraAlpha,
     lora_dropout: config.loraDropout,
-    target_modules: adapterMethod ? config.targetModules : [],
+    target_modules: adapterMethod
+      ? loraTargetModules(config, onMac)
+      : [],
     gradient_checkpointing: config.gradientCheckpointing,
     gguf_int8_base: config.ggufInt8Base,
     ...lowPrecision,

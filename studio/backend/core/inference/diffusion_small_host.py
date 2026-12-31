@@ -1146,6 +1146,25 @@ def _mapped_cast_hook_class() -> Any:
     return MappedCastHook
 
 
+def _map_kept_linear_(layer: Any) -> None:
+    """T5 casts its input to ``wo.weight.dtype``: that read finds float32 while the bf16 weight stays in its file."""
+    import torch
+    from diffusers.hooks import HookRegistry
+
+    class KeptCastHook(_mapped_cast_hook_class()):
+        def new_forward(self, module: Any, x: Any) -> Any:
+            if x.dtype is not self.compute_dtype:
+                raise RuntimeError(f"a float32 layer of the text encoder was handed {x.dtype}")
+            weight = module._parameters["weight"]
+            return torch.nn.functional.linear(x, weight.to(x.dtype))
+
+    HookRegistry.check_if_exists_or_initialize(layer).register_hook(
+        KeptCastHook(layer.weight.dtype, torch.float32, False), "layerwise_casting"
+    )
+    layer.__dict__["weight"] = torch.empty(0, dtype = torch.float32)
+    layer._unsloth_mmap_streamed = True
+
+
 _WEIGHT_DTYPE_READ = re.compile(r"\bself\.([\w.\[\]]+)\.weight\.dtype\b")
 
 
@@ -1174,6 +1193,7 @@ def prepare_streamed_encoder_(
     compute_dtype: Any,
     keep_mapping: bool = True,
     stored_dtype: Any = None,
+    map_kept: bool = False,
 ) -> int:
     """The first float parameter's owner converts now: ``module.dtype`` sets the prompt-embedding dtype."""
     import torch
@@ -1236,6 +1256,18 @@ def prepare_streamed_encoder_(
     with torch.no_grad():
         for mname, sub in module.named_modules():
             want = _want(mname)
+            if (
+                map_kept
+                and keep_mapping
+                and type(sub) is torch.nn.Linear
+                and _kept(mname)
+                and mname != first_owner
+                and sub.bias is None
+                and sub.weight.dtype == torch.bfloat16
+            ):
+                streamed += sub.weight.numel() * sub.weight.element_size()
+                _map_kept_linear_(sub)
+                continue
             # kept-fp32 Linears convert now: T5 casts its input to ``wo.weight.dtype`` before the hook runs
             if (
                 type(sub) in streamable

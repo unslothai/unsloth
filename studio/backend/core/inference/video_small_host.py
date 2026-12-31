@@ -10,7 +10,7 @@ import json
 import os
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
@@ -558,3 +558,83 @@ def stage_misses(
                 "video.small_host: staging skipped (%s: %s)", type(exc).__name__, str(exc)[:200]
             )
         return []
+
+
+def mapped_encoder_decision(
+    source: Any,
+    dtype: Any,
+    *,
+    device: str,
+    cache_dir: Optional[str] = None,
+    revision: Optional[str] = None,
+    skip: Iterable = (),
+    label: str = "this model",
+    logger: Any = None,
+) -> Any:
+    """For a single-file denoiser: the bf16 encoders stay in their files when a float16 copy would not fit RAM."""
+    import torch
+
+    if dtype is not torch.float16 or stage_disabled() or not fit_enabled():
+        return None
+    from .diffusion_prequant_cache import _local_file
+    from .diffusion_small_host import (
+        decide_small_host,
+        host_commit_mib,
+        host_ram_mib,
+        stored_components,
+    )
+
+    index = _local_file(str(source), "model_index.json", cache_dir, revision)
+    if index is None:
+        return None
+    skip = set(skip)
+    encoders = {
+        # T5's fp32 layers stay in the file as well
+        name: replace(comp, kept_fp32_mib = 0)
+        for name, comp in stored_components(Path(index).parent).items()
+        if name.startswith("text_encoder") and name not in skip
+    }
+    total, available = host_ram_mib()
+    decision = decide_small_host(
+        encoders,
+        dtype,
+        device = device,
+        host_total_mib = total,
+        host_available_mib = available,
+        host_commit_mib = host_commit_mib(),
+    )
+    if not decision.engaged:
+        return None
+    if decision.refuse:
+        if logger is not None:
+            logger.error("video.small_host: refusing load: %s", decision.refuse)
+        raise HostRamRefusal(decision.refuse.replace("this model", label, 1))
+    if logger is not None:
+        logger.info(
+            "video.small_host: %s kept in the bf16 files (%s)",
+            ", ".join(sorted(decision.storage_dtypes)),
+            decision.reason,
+        )
+    return decision
+
+
+def cast_mapped_encoders_(
+    pipe: Any,
+    decision: Any,
+    dtype: Any,
+    *,
+    resident_device: Any = None,
+    logger: Any = None,
+) -> None:
+    """Run before the memory plan places the encoders: each layer turns float16 on the card."""
+    from .diffusion_small_host import cast_resident_, prepare_streamed_encoder_
+    for name in decision.storage_dtypes:
+        module = getattr(pipe, name, None)
+        if module is None:
+            continue
+        if resident_device is not None:
+            cast_resident_(module, resident_device, dtype)
+            continue
+        mib = prepare_streamed_encoder_(module, dtype, map_kept = True)
+        if logger is not None:
+            logger.info("video.small_host: %s casts %d MiB layer by layer", name, mib)

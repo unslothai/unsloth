@@ -11573,13 +11573,21 @@ class VideoBackend:
 
             # Fetched here because the injection that would fetch it has no cancel event.
             def _fetch_hosted_denoiser(event: threading.Event) -> None:
-                self._fetch_denoiser_prequant(
-                    denoiser_sources,
-                    kwargs.get("hf_token"),
-                    cancel_event = event,
-                    local_files_only = local_files_only,
-                    scheme = planned_denoiser,
-                    on_fallback = _follow_denoiser_fallback,
+                from .files_not_here import fetch_denoiser_or_stop
+                from .video_minimax_h3 import h3_denoiser_component
+                fetch_denoiser_or_stop(
+                    lambda: self._fetch_denoiser_prequant(
+                        denoiser_sources,
+                        kwargs.get("hf_token"),
+                        cancel_event = event,
+                        local_files_only = local_files_only,
+                        scheme = planned_denoiser,
+                        on_fallback = _follow_denoiser_fallback,
+                    ),
+                    lambda: self._state is not None,
+                    _video_repo_aliases(base),
+                    skip_transformer_components
+                    or (h3_denoiser_component(kwargs.get("h3_task") or fam.modular_workflow),),
                 )
 
             # Only a listed or cached file may replace the released VAE shards in the base pull below.
@@ -13646,7 +13654,8 @@ class VideoBackend:
         local_files_only: bool = False,
         scheme: Optional[str] = None,
         on_fallback: Optional[Callable[[Any, str], None]] = None,
-    ) -> None:
+    ) -> Optional[Exception]:
+        failed: Optional[Exception] = None
         cancel = cancel_event if cancel_event is not None else self._cancel_event
         from core.inference.diffusion_prequant import (
             candidate_filenames_of,
@@ -13655,9 +13664,12 @@ class VideoBackend:
         )
         from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
 
+        from .files_not_here import refused
+
         for source in sources:
             if getattr(source, "kind", None) != "repo":
                 continue
+            error: Optional[Exception] = None
             names = list(dict.fromkeys(candidate_filenames_of(source)))
             # the resolver's filter: readable names, unless that leaves none
             names = [n for n in names if restricted_prequant_load_supported(scheme, n)] or names
@@ -13687,6 +13699,8 @@ class VideoBackend:
                 except Exception as exc:  # noqa: BLE001 -- the injection re-resolves and falls back
                     if cancel.is_set():
                         raise
+                    if error is None or refused(error):
+                        error = exc
                     if index == len(names) - 1:
                         logger.warning(
                             "video.denoiser_prequant_fetch_failed: %s/%s: %s",
@@ -13694,6 +13708,8 @@ class VideoBackend:
                             name,
                             exc,
                         )
+                        failed = error
+        return failed
 
     @staticmethod
     def _denoiser_prequant_covered(
@@ -15415,11 +15431,12 @@ class VideoBackend:
     ) -> Optional[str]:
         """None makes the caller keep the hub id for from_pretrained."""
         cancel = cancel_event if cancel_event is not None else self._cancel_event
+        asked_base, listed = base, False
+        own_denoiser = kind != "pipeline" or skip_transformer_weights
         if local_files_only or hub_reachability.hub_unreachable():
             from .diffusion_families import mirror_repo
             from .diffusion_offline_source import offline_base_snapshot
 
-            own_denoiser = kind != "pipeline" or skip_transformer_weights
             cached = offline_base_snapshot(
                 # A pinned commit belongs to one repo.
                 (fetch_repo,)
@@ -15474,6 +15491,7 @@ class VideoBackend:
             )
             if not single_file_base and not any(name == "model_index.json" for name, _ in files):
                 return None
+            listed = True
             from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
 
             if is_ltx25_pack(name for name, _ in files) or is_ltx25_pack(
@@ -15531,9 +15549,17 @@ class VideoBackend:
                     reuse_other_cache_root = True,
                 )
 
+            def _fetch_or_try_again(name: str, event: threading.Event) -> str:
+                try:
+                    return _fetch(name, event)
+                except Exception:  # noqa: BLE001
+                    if event.is_set() or cancel.is_set() or self._state is None:
+                        raise
+                    return _fetch(name, event)
+
             # A cached file returns without consulting the event: run_downloads checks the cancel before each file.
             fetched = run_downloads(
-                [functools.partial(_fetch, name) for name, _ in files],
+                [functools.partial(_fetch_or_try_again, name) for name, _ in files],
                 cancel = cancel,
                 cancelled = lambda: RuntimeError(VIDEO_CANCELLED_MSG),
                 workers = download_workers(len(files)),
@@ -15555,6 +15581,29 @@ class VideoBackend:
         except Exception as exc:  # noqa: BLE001 -- fall back to from_pretrained's own pull
             if cancel.is_set():
                 raise
+            # That pull starts after the loaded model is gone.
+            if self._state is not None and (listed or hub_reachability.hub_unanswered(exc)):
+                from .files_not_here import copy_is_whole
+                from .video_minimax_h3 import H3_TASK_REFERENCES
+
+                h3_references = (h3_task or "").strip().lower() == H3_TASK_REFERENCES
+                whole = copy_is_whole(
+                    # A pinned commit belongs to one repo.
+                    (fetch_repo,)
+                    if revision and fetch_repo
+                    else (*_video_repo_aliases(asked_base), fetch_repo),
+                    revision = revision,
+                    skip = (
+                        *skip_te_components,
+                        *skip_transformer_components,
+                        "transformer" if h3_references else "transformer_ref",
+                        *(("transformer", "transformer_2") if own_denoiser else ()),
+                        *(("vae", "audio_vae", "vocoder", "connectors") if ltx23 else ()),
+                    ),
+                )
+                # Without an index a copy cannot be judged: only a file that failed proves it incomplete.
+                if whole is False or (listed and not whole):
+                    raise
             logger.warning("video.predownload_fallback: %s", exc)
             return None
 
@@ -17166,13 +17215,17 @@ class VideoBackend:
             _prewarm_modelopt_act_quant(pipe_kwargs["transformer"], target)
         cast_writes = None
         native_writes = None
+        mapped_encoders = None
 
         @contextlib.contextmanager
         def _read_ahead(given: dict) -> Any:
             from .diffusion_fast_load import component_read_ahead
             from .safetensors_pread import folders_stay_mapped
             with (
-                folders_stay_mapped(("connectors",) if ltx25_connectors_staged else ()),
+                folders_stay_mapped(
+                    (("connectors",) if ltx25_connectors_staged else ())
+                    + tuple(mapped_encoders.storage_dtypes if mapped_encoders else ())
+                ),
                 component_read_ahead(
                     _base_local_dir or fetch_base,
                     given,
@@ -17501,6 +17554,24 @@ class VideoBackend:
                         source = engine_converted_state(source) or source
                     return transformer_cls.from_single_file(source, **kwargs)
 
+                if normalize_te_quant(text_encoder_quant) is None:
+                    from .video_small_host import mapped_encoder_decision
+                    mapped_encoders = mapped_encoder_decision(
+                        _base_local_dir or fetch_base,
+                        dtype,
+                        device = str(getattr(target, "backend", None) or target.device),
+                        cache_dir = None if _base_local_dir else hub_cache_dir(),
+                        revision = None if _base_local_dir else _base_fetch_revision,
+                        skip = tuple(pipe_kwargs),
+                        label = getattr(fam, "label", None) or "this model",
+                        logger = logger,
+                    )
+                if mapped_encoders is not None:
+                    dtypes = pipe_kwargs["torch_dtype"]
+                    pipe_kwargs["torch_dtype"] = {
+                        **(dtypes if isinstance(dtypes, dict) else {"default": dtypes}),
+                        **dict.fromkeys(mapped_encoders.storage_dtypes, torch.bfloat16),
+                    }
                 transformer = _load_expert(checkpoint_path, comfy_scan, "transformer")
                 experts: dict[str, Any] = {"transformer": transformer}
                 if partner_path is not None:
@@ -18001,6 +18072,17 @@ class VideoBackend:
                 encoders = (getattr(fam, "te_quant_auto_encoders", None) or None)
                 if text_encoder_quant_auto
                 else None,
+            )
+        if mapped_encoders is not None:
+            from .video_small_host import cast_mapped_encoders_
+            cast_mapped_encoders_(
+                pipe,
+                mapped_encoders,
+                dtype,
+                resident_device = target.torch_device
+                if plan.offload_policy == OFFLOAD_NONE
+                else None,
+                logger = logger,
             )
         text_encoder_quant_engaged = text_encoder_outcome.mode
         if (
