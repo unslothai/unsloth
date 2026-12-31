@@ -457,14 +457,24 @@ def copy_documents(
             if "rag.db" not in summary.missing_documents:
                 summary.missing_documents.append("rag.db")
             return
-    copies, recovered = {}, {}
-    marks, updated = studio_db.get_external_import_states("unsloth:documents")[1], []
+    else:
+        # Only new scopes need an empty baseline when the source has no document store.
+        scopes = [item for item in scopes if item[-1]]
+        if not scopes:
+            return
+    with studio_db.connection() as conn:
+        marks = dict(
+            conn.execute(
+                "SELECT session_id, revision FROM external_import_sessions "
+                "WHERE source = 'unsloth:documents' AND session_id IN (SELECT value FROM json_each(?))",
+                (json.dumps([scope for _, scope, *_ in scopes]),),
+            )
+        )
+    copies, recovered, updated = {}, {}, []
     for old_scope, scope, thread_id, project_id, is_new in scopes:
         # A known ID whose local copy is missing stays removed; do not revive it.
         mark = marks.get(scope)
-        known = json.loads(mark[1]) if mark and not is_new else {}
-        if not is_new and not mark and old_scope not in documents:
-            continue
+        known = json.loads(mark) if mark and not is_new else {}
         for document in documents.get(old_scope, []):
             if document.get("linked_folder_id") or document.get("status") == "failed":
                 continue
@@ -518,14 +528,17 @@ def copy_documents(
                 if project_id and not is_new:
                     recovered.update({old: copies[old], previous or old: copies[old]})
         revision = json.dumps(known)
-        if not mark or mark[1] != revision:
+        if mark != revision:
             updated.append(
                 studio_db.ExternalImportMark("unsloth:documents", scope, len(known), revision)
             )
-    with studio_db.connection() as conn:
-        for mark in updated:
-            studio_db._record_external_import_mark(conn, mark)
-    for path in project.sessions:
+    if updated:
+        with studio_db.connection() as conn:
+            for mark in updated:
+                studio_db._record_external_import_mark(conn, mark)
+    if not copies:
+        return
+    for path in project.sessions if recovered else chats:
         studio_db.remap_chat_thread_document_ids(
             thread_id_for(SOURCE, path.name), copies if path in chats else recovered
         )
