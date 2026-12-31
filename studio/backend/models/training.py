@@ -1075,6 +1075,12 @@ class TrainingStartRequest(BaseModel):
     finetune_language_layers: bool = Field(True, description = "Finetune language layers")
     finetune_attention_modules: bool = Field(True, description = "Finetune attention modules")
     finetune_mlp_modules: bool = Field(True, description = "Finetune MLP modules")
+    finetune_audio_layers: Optional[bool] = Field(
+        None,
+        description = "Finetune the audio tower of a model that trains on audio. Set it to let the finetune_* "
+        "switches choose the layers there; unset, target_modules alone chooses them, as before. "
+        "target_modules all-linear still trains every part",
+    )
     is_dataset_image: bool = Field(False, description = "Whether the dataset contains image data")
     is_dataset_audio: bool = Field(False, description = "Whether the dataset contains audio data")
     is_embedding: bool = Field(
@@ -1393,6 +1399,8 @@ class ParallelPlanRequest(BaseModel):
     model_local_path: Optional[str] = None
     gguf_variant: Optional[str] = Field(None, max_length = 512)
     training_type: Literal["LoRA/QLoRA", "Full Finetuning", "Continued Pretraining"] = "LoRA/QLoRA"
+    rl_method: Optional[Literal["grpo", "dpo", "orpo", "kto"]] = None
+    use_vllm: bool = Field(False, description = "The GRPO run generates with vLLM (grpo.use_vllm)")
     load_in_4bit: bool = TrainingStartRequest.model_fields["load_in_4bit"].default
     batch_size: int = Field(TrainingStartRequest.model_fields["batch_size"].default, ge = 1)
     max_seq_length: int = Field(TrainingStartRequest.model_fields["max_seq_length"].default, ge = 1)
@@ -1416,6 +1424,15 @@ class ParallelPlanRequest(BaseModel):
     is_embedding: bool = False
     is_decision: bool = False
     drafter: Optional[DrafterTrainingConfig] = None
+
+    @model_validator(mode = "before")
+    @classmethod
+    def _rl_training_type(cls, data: Any) -> Any:
+        data = TrainingStartRequest._grpo_training_type(data)
+        grpo = data.get("grpo") if isinstance(data, dict) else None
+        if isinstance(grpo, dict) and "use_vllm" in grpo:
+            data = {**data, "use_vllm": grpo["use_vllm"]}
+        return data
 
 
 class TrainingJobResponse(BaseModel):

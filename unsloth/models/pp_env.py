@@ -2608,6 +2608,9 @@ def pp_trainer_setup(trainer):
     if sync is not None:
         _add_dp_sync(trainer, sync)
     needs = driver_reason(type(trainer), trainer.args, getattr(trainer, "compute_loss_func", None))
+    if needs is None and getattr(trainer, "model_accepts_loss_kwargs", True) is False:
+        # The model's forward takes no token count; the last stage does, so count accumulated batches by tokens.
+        trainer.model_accepts_loss_kwargs = True
     if needs is not None:
         from .pp_driver import install
         install(trainer, stage)
