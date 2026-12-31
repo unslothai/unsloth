@@ -22,21 +22,15 @@ export type HuggingFaceCacheSettings = {
 };
 
 type ApiHuggingFaceCacheSettings = {
-  // biome-ignore lint/style/useNamingConvention: API schema
   cache_home: string;
-  // biome-ignore lint/style/useNamingConvention: API schema
   hub_cache: string;
-  // biome-ignore lint/style/useNamingConvention: API schema
   xet_cache: string;
   source: HuggingFaceCacheSettings["source"];
   editable: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   is_custom: boolean;
   available: boolean;
   writable: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   free_bytes: number | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   environment_variable: string | null;
 };
 
@@ -72,7 +66,6 @@ export async function updateHuggingFaceCacheSettings(cacheHome: string | null) {
   const response = await authFetch("/api/settings/hugging-face-cache", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    // biome-ignore lint/style/useNamingConvention: API schema
     body: JSON.stringify({ cache_home: cacheHome }),
   });
   if (!response.ok) {

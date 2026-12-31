@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Rowwise FP8 scaled_mm route: fp16 range before torch 2.14, and no row-count guard for calls that always
-dequantize when compiled. CPU tensors; torch._scaled_mm and the dequant GEMM run for real."""
-
 import pytest
 import torch
 from real_accelerator import has_real_cuda
@@ -17,7 +14,7 @@ LARGE = (14336, 4096)  # Llama-3.1-8B MLP: 112 MiB in bf16, spills L4's 48 MiB L
 
 
 def _cpu_scaled_mm_rowwise_float32():
-    # CPU rowwise _scaled_mm with float32 output: torch 2.10 and older only support per-tensor scales there.
+    # torch 2.10 and older allow only per-tensor scales for CPU rowwise float32 output.
     try:
         a = torch.ones(16, 16).to(torch.float8_e4m3fn)
         torch._scaled_mm(
@@ -152,7 +149,7 @@ def test_fp16_routing_decision(monkeypatch, mode, rows):
     monkeypatch.setattr(F8, "_FP8_DEQUANT_MAX_ROWS_ENV", None)
     monkeypatch.setattr(F8, "_FP8_DEQUANT_MAX_ROWS", 64)
     monkeypatch.setattr(F8, "_fp8_l2_cache_bytes", lambda device: 48 * 1024 * 1024)
-    # A real pre-sm89 GPU would refuse e4m3fn here; the decision under test is the same on every card.
+    # A real pre-sm89 GPU would refuse e4m3fn here, so the check is stubbed.
     monkeypatch.setattr(F8, "_fp8_e4m3fn_unsupported_in_trace", lambda weight: False)
     _fp16_mode(monkeypatch, mode)
     calls = []
@@ -168,7 +165,7 @@ def test_fp16_routing_decision(monkeypatch, mode, rows):
     monkeypatch.setattr(torch, "_scaled_mm", fake_scaled_mm)
     monkeypatch.setattr(F8, "weight_dequant", fake_dequant)
     N, K = LARGE
-    scaled_rows = rows > 16  # the L2 gate: this weight spills 48 MiB, so 17+ rows take scaled_mm
+    scaled_rows = rows > 16
     for dtype in (torch.float16, torch.bfloat16):
         expected = (
             "scaled_mm"
@@ -216,7 +213,7 @@ def _compile_count(
 
 @pytest.mark.parametrize("mark", [None, (2, 256)])
 def test_compiled_float32_dequant_adds_no_row_guard(monkeypatch, mark):
-    # Always-dequant dtypes must not guard on the row count (one graph, strict mark_dynamic holds).
+    # Always-dequant dtypes must not guard on row count, so strict mark_dynamic holds.
     monkeypatch.setattr(F8, "_SCALED_MM_FP16_OUT_BROKEN", True)
     monkeypatch.setattr(
         F8, "_scaled_mm_float32_out", torch._dynamo.assume_constant_result(lambda device: False)
@@ -256,7 +253,6 @@ def test_compiled_fp16_dequant_only_adds_no_row_guard(monkeypatch, mark):
 
 @pytest.mark.skipif(not _cpu_scaled_mm_fp16(), reason = "needs CPU torch._scaled_mm with fp16 output")
 def test_compiled_fp16_zero_bias_adds_no_graphs_or_breaks(monkeypatch):
-    # Traced, the zero bias is built in the graph: no graph break, eager cache untouched.
     from torch._dynamo.utils import counters
 
     _fp16_mode(monkeypatch, "bias")
@@ -275,7 +271,7 @@ def test_compiled_fp16_zero_bias_adds_no_graphs_or_breaks(monkeypatch):
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA device")
 def test_fp16_zero_bias_is_not_shared_across_cuda_streams(monkeypatch):
-    # The zeros fill is asynchronous on the stream that made it: another stream must get its own bias.
+    # The async zeros fill needs a separate bias per CUDA stream.
     _fp16_mode(monkeypatch, "bias")
     x = torch.empty(4, 32, dtype = torch.float16, device = "cuda")
     w = torch.empty(48, 32, dtype = torch.float8_e4m3fn, device = "cuda")

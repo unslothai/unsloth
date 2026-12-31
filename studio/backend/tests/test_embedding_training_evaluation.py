@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import math
+import os
 import sys
 from pathlib import Path
 
@@ -16,7 +18,7 @@ import types  # noqa: E402
 from unittest.mock import MagicMock  # noqa: E402
 
 import pytest  # noqa: E402
-from datasets import Dataset  # noqa: E402
+from datasets import Dataset, DatasetDict  # noqa: E402
 
 try:  # noqa: E402
     from ._muon_stand_in import use_muon_stand_in
@@ -73,6 +75,9 @@ HUB_SPLITS = {"train": _pairs("train", 40), "dev": _pairs("dev", 20)}
 @pytest.fixture
 def run_embedding(monkeypatch, tmp_path):
     seen = {}
+    fast = MagicMock()
+    model = fast.from_pretrained.return_value
+    model.named_modules.return_value = [("0.auto_model.layers.0.self_attn.q_proj", None)]
 
     class Trainer:
         def __init__(self, **kwargs):
@@ -102,7 +107,7 @@ def run_embedding(monkeypatch, tmp_path):
         "unsloth",
         _module(
             "unsloth",
-            FastSentenceTransformer = MagicMock(),
+            FastSentenceTransformer = fast,
             is_bfloat16_supported = lambda: False,
         ),
     )
@@ -153,14 +158,96 @@ def run_embedding(monkeypatch, tmp_path):
             },
         )
         assert [e for e in events if e["type"] == "error"] == []
+        sentence_transformer = sys.modules["unsloth"].FastSentenceTransformer
+        run.peft_call = sentence_transformer.get_peft_model.call_args
         return seen["trainer"], seen["args"], events
 
     run.write_csv = write_csv
+    run.model = model
     return run
 
 
 def _rows(dataset):
     return dataset.to_list() if dataset is not None else None
+
+
+@pytest.mark.parametrize(
+    "asked, given",
+    [
+        (["all-linear"], "all-linear"),
+        (["query", "value"], ["query", "value"]),
+        (["all-linear", "query"], ["query"]),
+        ([], ["q_proj", "k_proj", "v_proj", "o_proj"]),
+        (None, ["q_proj", "k_proj", "v_proj", "o_proj"]),
+    ],
+)
+@pytest.mark.parametrize("resumed", [False, True])
+def test_embedding_lora_gets_target_modules_that_peft_knows(run_embedding, asked, given, resumed):
+    """The page sends the list ["all-linear"]; PEFT looked for a layer of that name and the run stopped."""
+    config = {"resume_from_checkpoint": "embedding-eval/checkpoint-1"} if resumed else {}
+    run_embedding(
+        hf_dataset = "sentence-transformers/all-nli",
+        training_type = "LoRA/QLoRA",
+        target_modules = asked,
+        **config,
+    )
+    assert run_embedding.peft_call.kwargs["target_modules"] == given
+
+
+@pytest.mark.parametrize(
+    "asked, given",
+    [
+        (list(_trainer._STUDIO_DEFAULT_TARGETS), "all-linear"),
+        (None, "all-linear"),
+        (["query"], ["query"]),
+        # A picked name that is not there stays, so PEFT says so.
+        (["q_proj"], ["q_proj"]),
+    ],
+)
+def test_embedding_model_without_the_default_layer_names_gets_lora(run_embedding, asked, given):
+    """bge-small has no preset of its own, so the page sends q_proj and the like; BERT has query, key, value, dense."""
+    run_embedding.model.named_modules.return_value = [
+        (f"0.auto_model.encoder.layer.0.attention.self.{leaf}", None) for leaf in ("query", "key")
+    ]
+    run_embedding(
+        hf_dataset = "sentence-transformers/all-nli",
+        training_type = "LoRA/QLoRA",
+        target_modules = asked,
+    )
+    assert run_embedding.peft_call.kwargs["target_modules"] == given
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        ("query", "key", "value", "dense"),  # bge, e5, gte
+        ("Wqkv", "Wo", "Wi"),  # ModernBERT
+        ("q", "k", "v", "o", "dense"),  # all-mpnet-base-v2
+        ("q_lin", "k_lin", "v_lin", "out_lin", "lin1", "lin2"),  # DistilBERT
+    ],
+)
+def test_encoders_without_a_preset_get_lora_on_every_linear_layer(names):
+    model = types.SimpleNamespace(named_modules = lambda: [(f"0.layer.0.{n}", None) for n in names])
+    config = {"target_modules": list(_trainer._STUDIO_DEFAULT_TARGETS)}
+    assert worker._embedding_target_modules(config, model) == "all-linear"
+    # A list that the user picked stays, whether the model has these layers or not.
+    for own in ([names[0]], ["q_proj", "v_proj"]):
+        assert worker._embedding_target_modules({"target_modules": own}, model) == own
+
+
+def test_embedding_model_with_the_default_layer_names_keeps_them(run_embedding):
+    defaults = list(_trainer._STUDIO_DEFAULT_TARGETS)
+    run_embedding(
+        hf_dataset = "sentence-transformers/all-nli",
+        training_type = "LoRA/QLoRA",
+        target_modules = defaults,
+    )
+    assert run_embedding.peft_call.kwargs["target_modules"] == defaults
+
+
+def test_full_finetuning_of_an_embedding_model_adds_no_lora(run_embedding):
+    run_embedding(hf_dataset = "sentence-transformers/all-nli", target_modules = ["all-linear"])
+    assert run_embedding.peft_call is None
 
 
 def test_embedding_run_evaluates_on_the_chosen_eval_split(run_embedding):
@@ -214,6 +301,19 @@ def test_embedding_run_evaluates_on_eval_folder_validation_split(run_embedding, 
         eval_steps = 0.25,
     )
 
+    assert _rows(trainer["eval_dataset"]) == _pairs("eval", 5)
+
+
+def test_embedding_run_reads_a_saved_dataset_folder(run_embedding, tmp_path):
+    saved = tmp_path / "saved"
+    DatasetDict(
+        train = Dataset.from_list(_pairs("train", 40)), val = Dataset.from_list(_pairs("eval", 5))
+    ).save_to_disk(str(saved))
+    trainer, _, _ = run_embedding(
+        local_datasets = [str(saved)], local_eval_datasets = [str(saved)], eval_steps = 0.25
+    )
+
+    assert _rows(trainer["train_dataset"]) == _pairs("train", 40)
     assert _rows(trainer["eval_dataset"]) == _pairs("eval", 5)
 
 
@@ -284,3 +384,73 @@ def test_embedding_total_steps_counts_the_partial_accumulation_window(
     )
     assert len(trainer["train_dataset"]) == 40
     assert seen["total_steps"] == expected
+
+
+def _training_arguments(run_embedding, **config):
+    return run_embedding(hf_dataset = "sentence-transformers/all-nli", eval_steps = 0, **config)[1]
+
+
+def test_embedding_run_writes_tensorboard_logs_to_the_chosen_folder(run_embedding, monkeypatch):
+    from utils.paths import tensorboard_root
+
+    monkeypatch.setenv("TENSORBOARD_LOGGING_DIR", "unset")
+    args = _training_arguments(
+        run_embedding, enable_tensorboard = True, tensorboard_dir = "embedding-tb"
+    )
+
+    assert args["report_to"] == ["tensorboard"]
+    assert os.environ["TENSORBOARD_LOGGING_DIR"] == str(tensorboard_root() / "embedding-tb")
+    assert _training_arguments(run_embedding)["report_to"] == "none"
+
+
+@pytest.mark.parametrize(
+    "project, opened",
+    [("my-project", "my-project"), ("embedding-finetuning", "from-env"), ("", "from-env")],
+)
+def test_embedding_run_uses_the_wandb_token_and_project(
+    run_embedding, monkeypatch, project, opened
+):
+    from transformers import TrainingArguments  # noqa: F401
+
+    inits = []
+    wandb = types.SimpleNamespace(init = lambda **kwargs: inits.append(kwargs))
+    monkeypatch.setitem(sys.modules, "wandb", wandb)
+    monkeypatch.setenv("WANDB_API_KEY", "host-login")
+    monkeypatch.setenv("WANDB_PROJECT", "from-env")
+    args = _training_arguments(
+        run_embedding, enable_wandb = True, wandb_token = "job-token", wandb_project = project
+    )
+
+    assert args["report_to"] == ["wandb"]
+    assert inits == []
+    assert os.environ["WANDB_PROJECT"] == opened
+    assert os.environ["WANDB_API_KEY"] == "job-token"
+
+
+@pytest.mark.parametrize(
+    "settings, warmup",
+    [
+        ({}, 0.03),
+        ({"warmup_ratio": 0.1, "warmup_steps": 7}, 0.1),
+        ({"warmup_ratio": 0, "warmup_steps": 7}, 7),
+        ({"warmup_ratio": 0, "warmup_steps": 0}, None),
+        ({"warmup_ratio": 1.0}, math.nextafter(1.0, 0.0)),
+    ],
+)
+def test_embedding_run_warmup(run_embedding, settings, warmup):
+    args = _training_arguments(run_embedding, **settings)
+    assert args.get("warmup_ratio", args.get("warmup_steps")) == warmup
+
+
+def test_embedding_run_takes_the_shared_trainer_settings(run_embedding):
+    optimizer = {"max_grad_norm": 0.1, "adam_beta1": 0.85, "adam_beta2": 0.99}
+    args = _training_arguments(run_embedding, save_steps = 25, save_total_limit = 4, **optimizer)
+    assert {k: args[k] for k in optimizer} == optimizer
+    assert (args["save_strategy"], args["save_steps"], args["save_total_limit"]) == ("steps", 25, 4)
+    assert args["max_steps"] == 10 and "num_train_epochs" not in args
+    assert args["disable_tqdm"] is True
+
+    args = _training_arguments(run_embedding, max_steps = 0, num_epochs = 0)
+    assert not set(optimizer) & set(args)
+    assert args["save_strategy"] == "no" and "save_steps" not in args
+    assert args["num_train_epochs"] == 2 and "max_steps" not in args

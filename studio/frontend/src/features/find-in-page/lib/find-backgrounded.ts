@@ -18,7 +18,7 @@ export function isFindHosted(): boolean {
   return hasTrackedSurface(MODAL_SURFACE, "[data-find-host]");
 }
 
-/** Radix never aria-hides ancestors of an aria-live region, so check the backdrop too. */
+/** Radix never aria-hides aria-live ancestors. */
 export function isFindScopeBackgrounded(): boolean {
   if (typeof document === "undefined") return false;
   return (

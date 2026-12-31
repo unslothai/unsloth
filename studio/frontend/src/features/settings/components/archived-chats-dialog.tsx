@@ -17,7 +17,8 @@ import {
   type ProjectRecord,
   listStoredChatProjects,
   DeleteChatFilesSwitch,
-  deleteChatItem,
+  deleteArchivedChatItems,
+  eachChat,
   unarchiveChatItem,
   useChatPreferencesStore,
   useChatProjects,
@@ -33,6 +34,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { TrashIcon } from "@/lib/hugeicons-derived";
+import { onceOnDoubleClick } from "@/lib/repeated-click";
 import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
@@ -135,16 +137,15 @@ export function ArchivedChatsView() {
     closeSettings();
   }
 
-  async function handleDelete(item: SidebarItem, deleteFiles: boolean) {
-    await deleteChatItem(
-      item,
+  function deleteItems(items: SidebarItem[], deleteFiles: boolean) {
+    const project = items.find((item) => item.id === openChatId)?.projectId;
+    return deleteArchivedChatItems(
+      items,
       openChatId,
       (view) => {
         navigate({
           to: "/chat",
-          search: item.projectId
-            ? { project: item.projectId }
-            : { new: view.newThreadNonce },
+          search: project ? { project } : { new: view.newThreadNonce },
         });
       },
       { deleteFiles },
@@ -159,22 +160,30 @@ export function ArchivedChatsView() {
     if (running.current || items.length === 0) return;
     running.current = true;
     setBusy(true);
-    let completed = 0;
     try {
-      for (const item of items) {
-        if (action === "delete") await handleDelete(item, deleteFiles);
-        else await unarchiveChatItem(item);
-        setRemoved((previous) => new Set([...previous, item.id]));
-        completed += 1;
+      const { done, error } =
+        action === "delete"
+          ? await deleteItems(items, deleteFiles)
+          : await eachChat(
+              items,
+              async (item) => {
+                await unarchiveChatItem(item);
+                setRemoved((previous) => new Set([...previous, item.id]));
+              },
+              1,
+            );
+      setRemoved((previous) => new Set([...previous, ...done.map(({ id }) => id)]));
+      if (done.length > 0 || !error) {
+        toast.success(
+          t(
+            action === "delete"
+              ? "settings.data.library.deletedChats"
+              : "settings.data.library.restoredChats",
+            { count: done.length },
+          ),
+        );
       }
-      toast.success(
-        t(
-          action === "delete"
-            ? "settings.data.library.deletedChats"
-            : "settings.data.library.restoredChats",
-          { count: completed },
-        ),
-      );
+      if (error) throw error;
     } catch (err) {
       toast.error(
         t(
@@ -306,7 +315,7 @@ export function ArchivedChatsView() {
                     variant="ghost"
                     size="icon"
                     disabled={busy}
-                    onClick={() => requestDelete([item])}
+                    onClick={onceOnDoubleClick(() => requestDelete([item]))}
                     aria-label={t("settings.data.library.deleteItem", {
                       title: item.title,
                     })}

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unload must reap the whole server tree on Windows, not just the leader."""
-
 from __future__ import annotations
 
 import contextlib
@@ -73,7 +71,7 @@ def _wait_dead(pid: int, timeout: float = 10.0) -> bool:
 
 @contextlib.contextmanager
 def _signals_that_never_land(pids):
-    """Scoped block, not monkeypatch: fixture teardown runs before undo, so the fake would reach cleanup."""
+    """Not monkeypatch: fixture teardown runs before its undo, so the fake would reach cleanup."""
     blocked = set(pids)
     real_kill = os.kill
 
@@ -101,7 +99,6 @@ def _hard_kill(pid: int) -> None:
 
 @pytest.fixture
 def tree(tmp_path):
-    """(leader Popen, child pid) for a leader that spawned one child and sleeps."""
     marker = tmp_path / "child.pid"
     leader = subprocess.Popen([sys.executable, "-c", _TREE, str(marker)])
     child_pid = None
@@ -128,7 +125,7 @@ def tree(tmp_path):
 
 
 def _windows_shaped_identity(pid: int):
-    """Real Linux start time split into high:low FILETIME form; a constant would not exercise the floor."""
+    """Real start time in high:low FILETIME form; a constant would not exercise the floor."""
     try:
         with open(f"/proc/{pid}/stat", encoding = "utf-8") as fh:
             stat = fh.read()
@@ -140,7 +137,6 @@ def _windows_shaped_identity(pid: int):
 
 @pytest.mark.skipif(not IS_LINUX, reason = "reads real start times out of /proc")
 def test_the_windows_walk_claims_a_real_child(monkeypatch, tree):
-    """The old guard returned [] on Windows, so unload could only terminate the leader (#9790)."""
     leader, child_pid = tree
     monkeypatch.setattr(pl, "_is_windows", lambda: True)
     monkeypatch.setattr(pl, "_pid_identity", _windows_shaped_identity)
@@ -152,8 +148,6 @@ def test_the_windows_walk_claims_a_real_child(monkeypatch, tree):
 
 @pytest.mark.skipif(not IS_LINUX, reason = "reads real start times out of /proc")
 def test_the_windows_walk_claims_nothing_without_a_readable_root(monkeypatch, tree):
-    """Windows keeps a creating pid on a process forever, and without the root's creation time
-    children cannot be told from strangers, so claiming nothing is the only safe answer."""
     leader, _child_pid = tree
     monkeypatch.setattr(pl, "_is_windows", lambda: True)
     monkeypatch.setattr(pl, "_pid_identity", lambda pid: None)
@@ -161,8 +155,6 @@ def test_the_windows_walk_claims_nothing_without_a_readable_root(monkeypatch, tr
 
 
 def test_the_windows_walk_rejects_a_stranger_that_predates_the_root(monkeypatch):
-    """A recycled pid can record our root's number as parent without being our child; taskkilling it
-    would take down an unrelated tree, worse than the leak being fixed."""
     root, real_child, stranger, grandchild = 500, 600, 700, 800
     created = {root: 1_000, real_child: 2_000, stranger: 10, grandchild: 20}
     monkeypatch.setattr(pl, "_is_windows", lambda: True)
@@ -174,7 +166,6 @@ def test_the_windows_walk_rejects_a_stranger_that_predates_the_root(monkeypatch)
 
 
 def test_the_windows_walk_rejects_a_stranger_under_a_reused_intermediate_pid(monkeypatch):
-    """A root-only creation-time floor admits strangers; compare each child to its parent's current time."""
     root, reused_parent, stranger, stranger_child, real_grandchild = 500, 600, 700, 701, 601
     created = {
         root: 100,
@@ -201,7 +192,6 @@ def test_the_windows_walk_rejects_a_stranger_under_a_reused_intermediate_pid(mon
 
 
 def test_the_kill_does_not_re_expand_a_rejected_stranger(monkeypatch):
-    """taskkill /T re-walks parent-pid links, so it can re-expand a stranger the collector rejected."""
     root, reused_parent, stranger, stranger_child, real_grandchild = 500, 600, 700, 701, 601
     created = {
         root: 100,
@@ -227,7 +217,6 @@ def test_the_kill_does_not_re_expand_a_rejected_stranger(monkeypatch):
     killed = []
     monkeypatch.setattr(pl, "_windows_terminate_pid", lambda pid, identity = None: killed.append(pid))
 
-    # Calling /T at all is the regression: Windows expands the tree out of sight.
     def _no_tree_kill(pid):
         raise AssertionError(f"taskkill /T was used on {pid}; it re-expands rejected pids")
 
@@ -243,8 +232,6 @@ def test_the_kill_does_not_re_expand_a_rejected_stranger(monkeypatch):
 
 
 def test_the_windows_walk_skips_a_candidate_whose_identity_cannot_be_read(monkeypatch):
-    """An unreadable creation time proves nothing, and the action taken on the result
-    is a forced tree kill, so the candidate and its subtree are dropped."""
     root, child, grandchild = 500, 600, 700
     created = {root: 100, child: None, grandchild: 900}
     monkeypatch.setattr(pl, "_is_windows", lambda: True)
@@ -259,9 +246,7 @@ def test_the_windows_walk_skips_a_candidate_whose_identity_cannot_be_read(monkey
 
 @pytest.mark.skipif(IS_WINDOWS, reason = "the real taskkill is covered below")
 def test_the_windows_terminate_reaps_every_survivor(monkeypatch, tree):
-    """`_windows_terminate_collected` is the whole Windows arm of terminate_descendants.
-    Only `taskkill`, which does not exist here, is stood in for; the pids, the liveness
-    probe and the identity check are all real, and so is the process that has to die."""
+    """Only taskkill is faked; the pids, liveness probe and identity check are real."""
     leader, child_pid = tree
     asked = []
 
@@ -280,7 +265,6 @@ def test_the_windows_terminate_reaps_every_survivor(monkeypatch, tree):
 
 
 def test_the_windows_terminate_skips_a_recycled_pid(monkeypatch):
-    """Leader's terminate runs between the snapshot and this call, so the pid may be recycled."""
     # Make _same_identity compare both identity halves, as on Windows.
     monkeypatch.setattr(pl, "_is_linux", lambda: False)
     monkeypatch.setattr(pl, "_pid_alive", lambda pid: True)
@@ -293,7 +277,6 @@ def test_the_windows_terminate_skips_a_recycled_pid(monkeypatch):
 
 
 def test_the_windows_terminate_works_deepest_first(monkeypatch):
-    """A child has to go before the parent whose link named it, or the link is gone."""
     monkeypatch.setattr(pl, "_is_linux", lambda: False)
     monkeypatch.setattr(pl, "_pid_alive", lambda pid: True)
     monkeypatch.setattr(pl, "_pid_is_zombie", lambda pid: False)
@@ -309,7 +292,6 @@ def test_the_windows_terminate_works_deepest_first(monkeypatch):
 
 
 def test_the_windows_terminate_leaves_an_unreadable_identity_alone(monkeypatch):
-    """Skip a pid with unreadable identity on both sides: a recycled number would get taskkill /T /F."""
     monkeypatch.setattr(pl, "_is_linux", lambda: False)
     monkeypatch.setattr(pl, "_pid_alive", lambda pid: True)
     monkeypatch.setattr(pl, "_pid_is_zombie", lambda pid: False)
@@ -327,8 +309,6 @@ def test_the_windows_terminate_leaves_an_unreadable_identity_alone(monkeypatch):
 
 @pytest.mark.skipif(not IS_WINDOWS, reason = "the Windows arms, unfaked")
 def test_windows_unload_reaps_the_spawned_child_for_real(tree):
-    """Round-2 repro: snapshot the tree, terminate the leader as Popen does, then sweep; on the
-    guarded code the sweep had nothing to sweep and the child stayed alive."""
     leader, child_pid = tree
     collected = pl.collect_descendants(leader.pid)
     assert child_pid in [
@@ -342,7 +322,6 @@ def test_windows_unload_reaps_the_spawned_child_for_real(tree):
 
 @pytest.mark.skipif(not IS_WINDOWS, reason = "Toolhelp snapshot")
 def test_the_toolhelp_snapshot_reads_this_process_as_its_parent(tree):
-    """Unfiltered table: a real Popen child must be listed under this interpreter's pid."""
     leader, _child_pid = tree
     table = pl._windows_child_pid_map()
     assert table is not None, "the Toolhelp snapshot could not be read"
@@ -394,8 +373,6 @@ def _instrument(monkeypatch, *, gone: bool):
 
 
 def test_an_unload_tree_kills_a_server_that_ignored_the_terminate(monkeypatch):
-    """Popen.terminate is TerminateProcess on the leader alone on Windows, so a server that ignores
-    it needs a tree kill, or the next launch cannot reap what is left."""
     b = _make_backend()
     b._process.pid = 4242
     b._process.poll.return_value = None
@@ -416,7 +393,6 @@ def test_an_unload_clears_the_pidfile_once_the_tree_kill_worked(monkeypatch):
 
 
 def test_an_unload_that_already_worked_does_not_tree_kill(monkeypatch):
-    """A server that exits on the terminate skips taskkill but still has its pidfile removed."""
     b = _make_backend()
     b._process.pid = 4242
     b._process.poll.return_value = 0
@@ -427,9 +403,7 @@ def test_an_unload_that_already_worked_does_not_tree_kill(monkeypatch):
 
 
 def test_an_unload_with_nothing_to_kill_still_clears_the_pidfile(monkeypatch):
-    """A stand-in _process with no pid, as the tests that mean "a server is loaded"
-    without spawning one use. There is nothing to prove gone, so a stale pidfile from a
-    previous run must not be kept forever."""
+    """A _process with no pid stands in for a loaded server in tests."""
     b = _make_backend()
     b._process = mock.Mock(spec = [])
     cleared, killed = _instrument(monkeypatch, gone = False)
@@ -439,9 +413,6 @@ def test_an_unload_with_nothing_to_kill_still_clears_the_pidfile(monkeypatch):
 
 
 def test_the_tree_kill_tells_the_reaper_the_owner_is_known(monkeypatch):
-    """The unload holds the Popen that spawned the pid, so terminate_pid must not refuse
-    on "cannot prove this is still our child" when the start time behind the lifetime
-    record can no longer be read."""
     from core.inference.llama_cpp import LlamaCppBackend
 
     calls = []
@@ -470,7 +441,6 @@ def test_the_tree_kill_never_signals_a_reserved_pid(monkeypatch, pid):
 
 
 def test_owner_verified_still_leaves_a_recycled_pid_alone(monkeypatch):
-    """The waiver is for "cannot prove it is ours", not for "it provably is not"."""
     monkeypatch.setattr(pl, "_pid_alive", lambda p: True)
     monkeypatch.setattr(pl, "_pid_identity", lambda p: "NOW-SOMEONE-ELSE")
     signalled = []
@@ -485,7 +455,6 @@ def test_owner_verified_still_leaves_a_recycled_pid_alone(monkeypatch):
 
 
 def test_a_stand_in_process_with_a_pid_is_never_signalled(monkeypatch):
-    """A stand-in object's pid is never signalled: the waiver needs the spawning Popen we hold."""
     b = _make_backend()
     b._process = type("P", (), {"pid": 4242})()
     cleared, killed = _instrument(monkeypatch, gone = False)
@@ -495,9 +464,7 @@ def test_a_stand_in_process_with_a_pid_is_never_signalled(monkeypatch):
 
 
 def test_a_stand_in_with_a_pid_leaves_a_real_bystander_running():
-    """A stand-in's pid may now belong to a bystander, which must survive the unload."""
     from core.inference.llama_cpp import LlamaCppBackend
-
     bystander = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
     try:
         for _ in range(50):
@@ -519,7 +486,6 @@ def test_a_stand_in_with_a_pid_leaves_a_real_bystander_running():
 
 
 def test_the_surviving_root_fallback_does_not_re_expand_the_tree(monkeypatch):
-    """The fallback must not use taskkill /T, which re-walks parent-pid links the collector distrusts."""
     monkeypatch.setattr(pl, "_is_windows", lambda: True)
     monkeypatch.setattr(pl, "_is_linux", lambda: False)
     monkeypatch.setattr(pl, "_pid_alive", lambda pid: pid not in dead)
@@ -551,13 +517,11 @@ def test_the_surviving_root_fallback_does_not_re_expand_the_tree(monkeypatch):
     monkeypatch.setattr(pl, "_windows_terminate_pid", _kill)
 
     pl.terminate_pid(500, timeout = 0.01, owner_verified = True)
-    # Root is stopped first: while alive it can spawn children nothing re-examines.
     assert killed == [500, 600], "the root is stopped first, then the validated set only"
     assert 500 not in pl._tracked_pids, "a tree that went down releases its record"
 
 
 def test_the_surviving_root_fallback_keeps_the_record_when_something_lives(monkeypatch):
-    """False keeps the record: read the pids back, as one taskkill /F's exit says nothing about the rest."""
     monkeypatch.setattr(pl, "_is_windows", lambda: True)
     monkeypatch.setattr(pl, "_is_linux", lambda: False)
     monkeypatch.setattr(pl, "_pid_alive", lambda pid: pid == 600)
@@ -580,7 +544,6 @@ def test_the_surviving_root_fallback_keeps_the_record_when_something_lives(monke
 
 
 def test_a_descendant_that_would_not_die_is_reported(monkeypatch):
-    """taskkill /F can report success on a live process, so survivors must be read back."""
     monkeypatch.setattr(pl, "_is_linux", lambda: False)
     monkeypatch.setattr(pl, "_pid_alive", lambda pid: True)
     monkeypatch.setattr(pl, "_pid_is_zombie", lambda pid: False)
@@ -596,7 +559,6 @@ def test_a_descendant_that_would_not_die_is_reported(monkeypatch):
 
 
 def test_a_descendant_that_did_die_is_not_reported(monkeypatch):
-    """The ordinary path reports nothing, or every unload would keep its record forever."""
     monkeypatch.setattr(pl, "_is_linux", lambda: False)
     monkeypatch.setattr(pl, "_pid_alive", lambda pid: False)
     monkeypatch.setattr(pl, "_pid_is_zombie", lambda pid: False)
@@ -610,9 +572,7 @@ def test_a_descendant_that_did_die_is_not_reported(monkeypatch):
 
 @pytest.mark.skipif(IS_WINDOWS, reason = "the POSIX arm")
 def test_the_posix_sweep_reports_a_child_the_signals_did_not_reach(tree):
-    """Same contract on POSIX with a real child; SIGKILL is not instant and a worker asleep in a
-    driver ioctl outlives it, so the signals are stubbed, the only deterministic way to reach
-    that state."""
+    """Signals are stubbed: the only deterministic way to get a child that outlives SIGKILL."""
     leader, child_pid = tree
     collected = pl.collect_descendants(leader.pid)
     assert child_pid in [pid for pid, _ in collected]
@@ -625,8 +585,6 @@ def test_the_posix_sweep_reports_a_child_the_signals_did_not_reach(tree):
 
 
 def test_an_unload_keeps_the_pidfile_when_a_descendant_survives(monkeypatch):
-    """A clean leader exit would let the unload drop the record and pidfile, but a surviving worker
-    needs them: they are the only names the next launch has for this server."""
     b = _make_backend()
     b._process.pid = 4242
     b._process.poll.return_value = 0
@@ -638,7 +596,6 @@ def test_an_unload_keeps_the_pidfile_when_a_descendant_survives(monkeypatch):
 
 
 def test_an_unload_clears_the_pidfile_when_every_descendant_died(monkeypatch):
-    """The common path, unchanged: nothing survived, so nothing is kept."""
     b = _make_backend()
     b._process.pid = 4242
     b._process.poll.return_value = 0
@@ -649,8 +606,6 @@ def test_an_unload_clears_the_pidfile_when_every_descendant_died(monkeypatch):
 
 
 def test_a_surviving_descendant_is_adopted_so_a_later_sweep_can_reach_it(monkeypatch):
-    """The leader's record is keyed on the leader. Once it is gone the survivor needs a
-    record of its own, and on Windows there is no process group to stand in for one."""
     from core.inference.llama_cpp import LlamaCppBackend
 
     adopted = []
@@ -671,8 +626,6 @@ def test_a_surviving_descendant_is_adopted_so_a_later_sweep_can_reach_it(monkeyp
 
 
 def test_a_sweep_that_raised_names_every_pid_it_had(monkeypatch):
-    """An exception is "unknown", not "none". The pids were collected, so they can still
-    be named, and naming them is the whole point of the return value."""
     from core.inference.llama_cpp import LlamaCppBackend
 
     def _raises(collected, timeout):
@@ -686,7 +639,6 @@ def test_a_sweep_that_raised_names_every_pid_it_had(monkeypatch):
 
 
 def test_an_unreadable_process_table_is_indeterminate_not_empty(monkeypatch):
-    """A failed snapshot is indeterminate, not an empty tree; the walk must report it as unknown."""
     monkeypatch.setattr(pl, "_is_windows", lambda: True)
     monkeypatch.setattr(pl, "_pid_identity", lambda pid: "0:500")
     monkeypatch.setattr(pl, "_child_pid_map", lambda: None)
@@ -698,8 +650,6 @@ def test_an_unreadable_process_table_is_indeterminate_not_empty(monkeypatch):
 
 
 def test_a_root_with_no_readable_identity_is_indeterminate(monkeypatch):
-    """The root's creation time is the ancestry floor, so without it the walk can prove
-    nothing about anything -- which is not the same as proving there is nothing."""
     monkeypatch.setattr(pl, "_is_windows", lambda: True)
     monkeypatch.setattr(pl, "_pid_identity", lambda pid: None)
     monkeypatch.setattr(pl, "_child_pid_map", lambda: {500: [600]})
@@ -707,8 +657,6 @@ def test_a_root_with_no_readable_identity_is_indeterminate(monkeypatch):
 
 
 def test_an_unenumerable_tree_keeps_the_pidfile(monkeypatch):
-    """The sweep ran over a list that was never built, so keeping the record costs only a stale
-    pidfile; dropping it loses the only name for a process that may hold the GPU."""
     b = _make_backend()
     b._process.pid = 4242
     b._process.poll.return_value = 0
@@ -720,7 +668,6 @@ def test_an_unenumerable_tree_keeps_the_pidfile(monkeypatch):
 
 
 def test_a_live_but_unverifiable_descendant_is_reported_not_signalled(monkeypatch):
-    """Unverifiable live descendants are never signalled, but must be reported as survivors, not dropped."""
     monkeypatch.setattr(pl, "_is_linux", lambda: False)
     monkeypatch.setattr(pl, "_pid_alive", lambda pid: True)
     monkeypatch.setattr(pl, "_pid_is_zombie", lambda pid: False)
@@ -735,8 +682,6 @@ def test_a_live_but_unverifiable_descendant_is_reported_not_signalled(monkeypatc
 
 
 def test_a_pid_that_provably_moved_on_is_neither_killed_nor_adopted(monkeypatch):
-    """The boundary. A number that now belongs to a stranger is not our leaked worker, so
-    adopting it would put someone else's process into our lifetime record."""
     monkeypatch.setattr(pl, "_is_linux", lambda: False)
     monkeypatch.setattr(pl, "_pid_alive", lambda pid: True)
     monkeypatch.setattr(pl, "_pid_is_zombie", lambda pid: False)
@@ -751,8 +696,6 @@ def test_a_pid_that_provably_moved_on_is_neither_killed_nor_adopted(monkeypatch)
 
 
 def test_the_two_provable_questions_are_asked_separately(monkeypatch):
-    """`_provably_the_same` folds "somebody else" and "cannot tell" into one False, which
-    is right for deciding whether to signal and wrong for deciding whether to report."""
     monkeypatch.setattr(pl, "_is_linux", lambda: False)
     monkeypatch.setattr(pl, "_pid_identity", lambda pid: "0:11")
     assert pl._provably_the_same(11, "0:11") is True
@@ -768,7 +711,6 @@ def test_the_two_provable_questions_are_asked_separately(monkeypatch):
 
 
 def test_a_walk_that_failed_partway_is_not_a_table(monkeypatch):
-    """Only ERROR_NO_MORE_FILES marks the end of a Process32NextW walk; other FALSE is a failure."""
     source = Path(pl.__file__).read_text(encoding = "utf-8")
     start = source.index("def _windows_child_pid_map")
     body = source[start : source.index("\ndef ", start + 10)]
@@ -779,7 +721,6 @@ def test_a_walk_that_failed_partway_is_not_a_table(monkeypatch):
 
 
 def test_a_failed_late_walk_kills_the_survivor_and_reports_it(monkeypatch):
-    """A failed late walk still kills the survivor, but reports the tree unresolved so the record stays."""
     monkeypatch.setattr(pl, "_is_linux", lambda: False)
     monkeypatch.setattr(pl, "_pid_is_zombie", lambda pid: False)
     monkeypatch.setattr(pl, "_pid_identity", lambda pid: f"0:{pid}")
@@ -802,7 +743,6 @@ def test_a_failed_late_walk_kills_the_survivor_and_reports_it(monkeypatch):
 
 
 def test_a_successful_late_walk_still_reports_nothing(monkeypatch):
-    """The ordinary path is unchanged, or every unload would keep its record."""
     monkeypatch.setattr(pl, "_is_linux", lambda: False)
     monkeypatch.setattr(pl, "_pid_alive", lambda pid: False)
     monkeypatch.setattr(pl, "_pid_is_zombie", lambda pid: False)
@@ -815,8 +755,6 @@ def test_a_successful_late_walk_still_reports_nothing(monkeypatch):
 
 
 def test_an_unenumerable_tree_is_not_a_completed_tree_kill(monkeypatch):
-    """terminate_pid forgets the record on True, so an unenumerable tree must not return True after
-    a root-only kill, or the unnamed workers would have no record pointing at them."""
     monkeypatch.setattr(pl, "_is_linux", lambda: False)
     monkeypatch.setattr(pl, "_pid_alive", lambda pid: False)
     monkeypatch.setattr(pl, "_pid_is_zombie", lambda pid: False)
@@ -835,7 +773,6 @@ def test_an_unenumerable_tree_is_not_a_completed_tree_kill(monkeypatch):
 
 
 def test_a_live_unverifiable_descendant_is_an_incomplete_tree_kill(monkeypatch):
-    """A live descendant with unreadable creation time is an incomplete kill, not proof of pid reuse."""
     monkeypatch.setattr(pl, "_is_linux", lambda: False)
     monkeypatch.setattr(pl, "_pid_is_zombie", lambda pid: False)
     monkeypatch.setattr(pl, "_windows_terminate_pid", lambda pid, identity = None: True)
@@ -853,7 +790,6 @@ def test_a_live_unverifiable_descendant_is_an_incomplete_tree_kill(monkeypatch):
 
 
 def test_a_recycled_survivor_is_not_adopted(monkeypatch):
-    """Adopt must check the verified identity; a recycled pid could land in the kill-on-close job."""
     recorded = {}
     monkeypatch.setattr(pl, "_signalable", lambda pid: True)
     monkeypatch.setattr(pl, "_adopt_fork_reset", lambda: None)
@@ -880,7 +816,7 @@ def test_a_recycled_survivor_is_not_adopted(monkeypatch):
 
 
 class _FakeKernel32:
-    """Each kernel32 entry is a settable stub: _win_signatures assigns argtypes and restype onto it."""
+    """Stubs are settable because _win_signatures assigns argtypes and restype onto them."""
 
     def __init__(self, **calls):
         self._stubs = {}
@@ -901,7 +837,6 @@ class _FakeKernel32:
 
 
 def test_the_handle_identity_is_read_through_the_handle(monkeypatch):
-    """Read the creation time through the handle, which pins the process the later call acts on."""
     import ctypes
 
     def _times(handle, created_ptr, *rest):
@@ -918,7 +853,6 @@ def test_the_handle_identity_is_read_through_the_handle(monkeypatch):
 
 
 def test_a_pid_recycled_before_the_job_assignment_is_not_assigned(monkeypatch):
-    """Re-read creation time through the handle just before job assignment; a pid check can go stale."""
     import ctypes
 
     assigned: "list[int]" = []
@@ -972,7 +906,6 @@ def test_a_pid_recycled_before_the_job_assignment_is_not_assigned(monkeypatch):
 
 
 def test_the_forced_kill_goes_through_the_handle_it_verified(monkeypatch):
-    """A pid is a name: taskkill /PID resolves it after the check, so kill through the verified handle."""
     import ctypes
     import subprocess
 
@@ -1039,7 +972,6 @@ def test_the_forced_kill_goes_through_the_handle_it_verified(monkeypatch):
 
 
 def test_no_windows_kill_path_calls_taskkill_slash_t_any_more():
-    """Collector filters only if no forced kill uses taskkill /T, which walks parent-pid links."""
     import ast
     from pathlib import Path
 
@@ -1055,7 +987,6 @@ def test_no_windows_kill_path_calls_taskkill_slash_t_any_more():
 
 
 def test_an_unreadable_child_identity_makes_the_walk_incomplete(monkeypatch):
-    """A listed child with unreadable identity makes the walk incomplete, though it is never signalled."""
     root, child = 5000, 5001
     monkeypatch.setattr(pl, "_is_windows", lambda: True)
     monkeypatch.setattr(pl, "_child_pid_map", lambda: {root: [child]})
@@ -1076,7 +1007,6 @@ def test_an_unreadable_child_identity_makes_the_walk_incomplete(monkeypatch):
 
 
 def test_an_unverifiable_late_descendant_is_reported_not_dropped(monkeypatch):
-    """An unreadable late descendant is not a recycled pid: report it, never drop it from `attempted`."""
     survivor, late_pid = 6000, 6001
     monkeypatch.setattr(pl, "_is_windows", lambda: True)
     monkeypatch.setattr(pl, "_signalable", lambda pid: True)
@@ -1106,7 +1036,6 @@ def test_an_unverifiable_late_descendant_is_reported_not_dropped(monkeypatch):
 
 
 def test_the_root_is_stopped_before_its_snapshot_is_worked_through(monkeypatch):
-    """Stop the root first: each kill can take 15 seconds, and the root may start children meanwhile."""
     root, child = 700, 701
     spawned_during_teardown = []
     monkeypatch.setattr(pl, "_is_windows", lambda: True)
@@ -1143,7 +1072,6 @@ def test_the_root_is_stopped_before_its_snapshot_is_worked_through(monkeypatch):
 
 
 def test_a_child_started_after_the_snapshot_is_still_reached(monkeypatch):
-    """Re-collecting descendants before each kill reaches children started after the snapshot."""
     root, child, late = 800, 801, 802
     monkeypatch.setattr(pl, "_is_windows", lambda: True)
     monkeypatch.setattr(pl, "_signalable", lambda pid: True)
@@ -1179,7 +1107,6 @@ def test_a_child_started_after_the_snapshot_is_still_reached(monkeypatch):
 
 
 def test_an_unaccounted_late_child_keeps_the_record(monkeypatch):
-    """A failed re-collect below a descendant must not report the tree gone, or the record is forgotten."""
     root, child = 900, 901
     monkeypatch.setattr(pl, "_is_windows", lambda: True)
     monkeypatch.setattr(pl, "_signalable", lambda pid: True)
@@ -1200,7 +1127,6 @@ def test_an_unaccounted_late_child_keeps_the_record(monkeypatch):
 
 
 def test_the_fallback_signal_revalidates_the_pid(monkeypatch):
-    """The fallback signal revalidates identity first; an unprovable identity gets no signal at all."""
     import subprocess as real_subprocess
 
     signalled: "list[int]" = []
@@ -1225,7 +1151,6 @@ def test_the_fallback_signal_revalidates_the_pid(monkeypatch):
 
 
 def test_a_number_recycled_between_the_snapshot_and_the_identity_read_is_rejected(monkeypatch):
-    """A pid created after the snapshot cannot be one it listed, so a recycled number must be rejected."""
     root, child = 300, 301
     monkeypatch.setattr(pl, "_is_windows", lambda: True)
     monkeypatch.setattr(pl, "_pid_alive", lambda pid: True)
@@ -1250,7 +1175,6 @@ def test_a_number_recycled_between_the_snapshot_and_the_identity_read_is_rejecte
 
 
 def test_a_child_of_a_late_child_is_reached_too(monkeypatch):
-    """The late walk has the same race: a late child can start a grandchild during the kills."""
     survivor, late, later = 400, 401, 402
     monkeypatch.setattr(pl, "_is_windows", lambda: True)
     monkeypatch.setattr(pl, "_signalable", lambda pid: True)
@@ -1284,7 +1208,6 @@ def test_a_child_of_a_late_child_is_reached_too(monkeypatch):
 
 
 def test_a_subtree_that_keeps_growing_is_reported_rather_than_looped_on(monkeypatch):
-    """Kill rounds are bounded; a subtree that keeps respawning is reported unaccounted, record kept."""
     survivor = 500
     monkeypatch.setattr(pl, "_is_windows", lambda: True)
     monkeypatch.setattr(pl, "_signalable", lambda pid: True)
@@ -1309,7 +1232,6 @@ def test_a_subtree_that_keeps_growing_is_reported_rather_than_looped_on(monkeypa
 
 
 def test_a_grandchild_is_captured_before_its_parent_is_removed(monkeypatch):
-    """Read a process's children before signalling it; once the parent dies, the walk cannot reach them."""
     survivor, middle, grandchild = 1100, 1101, 1102
     monkeypatch.setattr(pl, "_is_windows", lambda: True)
     monkeypatch.setattr(pl, "_signalable", lambda pid: True)
@@ -1341,8 +1263,6 @@ def test_a_grandchild_is_captured_before_its_parent_is_removed(monkeypatch):
 
 
 def test_a_walk_that_fails_below_an_intermediate_keeps_the_record(monkeypatch):
-    """The intermediate is still killed rather than refused; a walk that cannot say what is under it
-    has not shown there is nothing, so the pid is reported, not dropped."""
     survivor, middle = 1200, 1201
     monkeypatch.setattr(pl, "_is_windows", lambda: True)
     monkeypatch.setattr(pl, "_signalable", lambda pid: True)
@@ -1372,7 +1292,6 @@ def test_a_walk_that_fails_below_an_intermediate_keeps_the_record(monkeypatch):
 
 
 def test_a_child_born_while_the_snapshot_was_taken_is_reported_not_signalled(monkeypatch):
-    """A pid created inside the snapshot window is unprovable: skip it and mark the walk incomplete."""
     root, child = 1300, 1301
     monkeypatch.setattr(pl, "_is_windows", lambda: True)
     monkeypatch.setattr(pl, "_pid_alive", lambda pid: True)
@@ -1404,7 +1323,6 @@ def test_a_child_born_while_the_snapshot_was_taken_is_reported_not_signalled(mon
 
 
 def test_a_survivor_whose_identity_cannot_be_read_is_still_reported(monkeypatch):
-    """The final pass is accounting: an unreadable-identity survivor is reported, not signalled."""
     survivor = 1400
     monkeypatch.setattr(pl, "_is_windows", lambda: True)
     monkeypatch.setattr(pl, "_signalable", lambda pid: True)
@@ -1426,7 +1344,6 @@ def test_a_survivor_whose_identity_cannot_be_read_is_still_reported(monkeypatch)
 
 
 def test_a_tree_kill_does_not_follow_the_number_to_a_stranger(monkeypatch):
-    """Take the caller's identity as an argument; re-reading it would bless a stranger holding the pid."""
     monkeypatch.setattr(pl, "_is_linux", lambda: False)
     monkeypatch.setattr(pl, "_signalable", lambda pid: True)
     monkeypatch.setattr(pl, "_pid_alive", lambda pid: True)
@@ -1458,7 +1375,6 @@ def test_a_tree_kill_does_not_follow_the_number_to_a_stranger(monkeypatch):
 
 
 def test_the_root_is_killed_through_the_identity_the_caller_validated(monkeypatch):
-    """Not one derived from the pid being acted on, which is the thing in question."""
     monkeypatch.setattr(pl, "_is_linux", lambda: False)
     monkeypatch.setattr(pl, "_signalable", lambda pid: True)
     monkeypatch.setattr(pl, "_pid_is_zombie", lambda pid: False)
@@ -1481,7 +1397,6 @@ def test_the_root_is_killed_through_the_identity_the_caller_validated(monkeypatc
 
 
 def test_a_subtree_deeper_than_the_capture_depth_is_unresolved(monkeypatch):
-    """Hitting the capture depth is an unperformed walk, not an empty one; the tree stays unresolved."""
     monkeypatch.setattr(pl, "_is_linux", lambda: False)
     monkeypatch.setattr(pl, "_signalable", lambda pid: True)
     monkeypatch.setattr(pl, "_pid_alive", lambda pid: True)
@@ -1503,7 +1418,6 @@ def test_a_subtree_deeper_than_the_capture_depth_is_unresolved(monkeypatch):
 
 
 def test_the_snapshot_is_rooted_at_the_identity_the_caller_validated(monkeypatch):
-    """Root the walk at the caller's validated identity; a re-read pid lets a stranger's children pass."""
     monkeypatch.setattr(pl, "_is_linux", lambda: False)
     monkeypatch.setattr(pl, "_signalable", lambda pid: True)
     monkeypatch.setattr(pl, "_pid_alive", lambda pid: True)
@@ -1522,7 +1436,6 @@ def test_the_snapshot_is_rooted_at_the_identity_the_caller_validated(monkeypatch
 
 
 def test_a_survivor_with_no_readable_identity_is_not_adopted(monkeypatch):
-    """A (pid, None) survivor is unreadable, not new; adopt skips it rather than capturing an identity."""
     recorded = {}
     monkeypatch.setattr(pl, "_signalable", lambda pid: True)
     monkeypatch.setattr(pl, "_is_windows", lambda: False)
@@ -1558,7 +1471,6 @@ _SIGTERM_PROOF_TREE = textwrap.dedent(
 
 @pytest.fixture
 def stubborn_tree(tmp_path):
-    """Returns (leader, child pids) where each child ignores SIGTERM and dies only to SIGKILL."""
     marker = tmp_path / "kids.pid"
     leader = subprocess.Popen([sys.executable, "-c", _SIGTERM_PROOF_TREE, str(marker), "4"])
     kids: "list[int]" = []
@@ -1588,12 +1500,6 @@ def stubborn_tree(tmp_path):
 
 @pytest.mark.skipif(IS_WINDOWS, reason = "POSIX signals; the Windows arm is faked below")
 def test_a_descendant_that_died_on_the_kill_is_not_reported_as_a_survivor(stubborn_tree):
-    """The read-back used to answer "still there" for four processes it had just killed.
-
-    Measured on this host with eight of them: eight reported, none alive half a second
-    later. The cost is not the wasted adopt; it is that a reported survivor KEEPS the
-    record and the pidfile, so the next launch runs a reap sweep over ghosts.
-    """
     leader, kids = stubborn_tree
     collected, known = pl.collect_descendants_known(leader.pid)
     assert known, "the walk itself failed, so this test proves nothing"
@@ -1608,10 +1514,7 @@ def test_a_descendant_that_died_on_the_kill_is_not_reported_as_a_survivor(stubbo
 
 @pytest.mark.skipif(IS_WINDOWS, reason = "POSIX signals; the Windows arm is faked below")
 def test_a_descendant_that_refuses_to_die_is_still_reported(stubborn_tree):
-    """A grace period that swallowed a real survivor would be worse than the immediate read, since
-    the record and pidfile are the only handles on a GPU worker, and the returned survivors are
-    what keeps them; only one pid is blocked, so the sweep must separate it from the three that
-    die."""
+    """Only one pid is blocked, so the sweep must separate it from those that die."""
     leader, kids = stubborn_tree
     victim = kids[0]
 
@@ -1650,7 +1553,6 @@ def test_confirming_an_exit_gives_up_on_a_process_that_stays(monkeypatch):
 
 
 def test_confirming_an_exit_polls_rather_than_reading_once(monkeypatch):
-    """One read inside the kill's landing window can say still running, so exits are polled."""
     reads = {"n": 0}
 
     def _running(pid):
@@ -1664,8 +1566,6 @@ def test_confirming_an_exit_polls_rather_than_reading_once(monkeypatch):
 
 @pytest.mark.parametrize("pid", [None, 0, 1])
 def test_confirming_an_exit_never_probes_a_reserved_pid(monkeypatch, pid):
-    """And answers False, not True. This return value authorises deleting the record and
-    the pidfile, so "this module will not touch that pid" must not read as "it is gone"."""
     probed = []
     monkeypatch.setattr(pl, "pid_is_running", lambda p: probed.append(p) or True)
     assert pl.confirm_pid_exited(pid) is False
@@ -1673,7 +1573,6 @@ def test_confirming_an_exit_never_probes_a_reserved_pid(monkeypatch, pid):
 
 
 def test_a_probe_that_lies_once_does_not_lose_a_live_worker(monkeypatch):
-    """_pid_alive fails open on Windows, so a pid is dropped only after consecutive 'gone' readings."""
     reads = {"n": 0}
 
     def _alive_except_once(pid, identity):
@@ -1685,7 +1584,6 @@ def test_a_probe_that_lies_once_does_not_lose_a_live_worker(monkeypatch):
 
 
 def test_the_settled_report_keeps_the_callers_order(monkeypatch):
-    """Survivors stay deepest first, as the sweep yields them; the gone middle pid is dropped."""
     gone = {601}
     survivors = pl._survivors_after_settling(
         [(602, "0:602"), (601, "0:601"), (600, "0:600")],
@@ -1695,7 +1593,6 @@ def test_the_settled_report_keeps_the_callers_order(monkeypatch):
 
 
 def _terminate_then_linger(monkeypatch, reads_after_the_kill = 3):
-    """TerminateProcess returns before the process is gone: it lingers for reads_after_the_kill reads."""
     killed: "list[int]" = []
     reads: "dict[int, int]" = {}
 
@@ -1720,7 +1617,6 @@ def _terminate_then_linger(monkeypatch, reads_after_the_kill = 3):
 
 
 def test_the_validated_tree_kill_gives_the_terminate_time_to_land(monkeypatch):
-    """Give the read-back time: TerminateProcess returns before the process is gone."""
     killed = _terminate_then_linger(monkeypatch)
     monkeypatch.setattr(
         pl, "_windows_collect_descendants_known", lambda pid, identity = None: ([], True)
@@ -1730,7 +1626,6 @@ def test_the_validated_tree_kill_gives_the_terminate_time_to_land(monkeypatch):
 
 
 def test_the_validated_tree_kill_still_reports_a_root_it_could_not_stop(monkeypatch):
-    """A leader that is genuinely stuck is still a survivor, and the wait is bounded."""
     monkeypatch.setattr(pl, "_is_windows", lambda: True)
     monkeypatch.setattr(pl, "_is_linux", lambda: False)
     monkeypatch.setattr(pl, "_signalable", lambda pid: True)
@@ -1747,7 +1642,6 @@ def test_the_validated_tree_kill_still_reports_a_root_it_could_not_stop(monkeypa
 
 
 def test_the_windows_sweep_separates_a_dying_descendant_from_a_stuck_one(monkeypatch):
-    """An immediate read cannot tell a descendant that died on the kill from one still stuck."""
     killed = _terminate_then_linger(monkeypatch)
     real_alive = pl._pid_alive
     monkeypatch.setattr(pl, "_pid_alive", lambda pid: True if pid == 601 else real_alive(pid))
@@ -1760,7 +1654,6 @@ def test_the_windows_sweep_separates_a_dying_descendant_from_a_stuck_one(monkeyp
 
 
 def test_a_windows_shutdown_does_not_report_a_leader_that_is_merely_dying(monkeypatch):
-    """A dying process must not count as a survivor; a read-back right after terminate races its exit."""
     _terminate_then_linger(monkeypatch)
     monkeypatch.setattr(
         pl, "_windows_collect_descendants_known", lambda pid, identity = None: ([], True)
@@ -1776,17 +1669,7 @@ def test_a_windows_shutdown_does_not_report_a_leader_that_is_merely_dying(monkey
 
 @pytest.mark.skipif(IS_WINDOWS, reason = "POSIX signals; the Windows arm is above")
 def test_a_posix_shutdown_does_not_report_a_child_that_is_merely_dying(monkeypatch, tmp_path):
-    """The same defect on the POSIX shutdown path, with a real process.
-
-    `_posix_terminate_one` ends on killpg(SIGKILL) and returns, and `terminate_all` reads
-    liveness on the line after it: measured here, it reported a survivor and wrote the
-    record straight back for a child that was gone half a second later. Settling inside
-    `_posix_terminate_one` covers `terminate_all`, `terminate_pid` and `_reap_one_record`
-    at once, since all three read back immediately after it.
-
-    A child that ignores SIGTERM is the point: one that exits politely returns from the
-    poll loop above the SIGKILL and never reaches the line this is about.
-    """
+    """The child must ignore SIGTERM, or it exits before the SIGKILL path under test."""
     monkeypatch.setenv("UNSLOTH_STUDIO_CHILD_RECORD", str(tmp_path / "children"))
     monkeypatch.setattr(pl, "_tracked_pids", {})
     monkeypatch.setattr(pl, "_tracked_pgids", {})
@@ -1816,7 +1699,6 @@ def test_a_posix_shutdown_does_not_report_a_child_that_is_merely_dying(monkeypat
 
 
 def test_a_windows_startup_sweep_consumes_the_record_it_has_emptied(monkeypatch, tmp_path):
-    """The record must be consumed after reaping; a read right after terminate reflects latency."""
     import json
 
     _terminate_then_linger(monkeypatch)
@@ -1844,12 +1726,6 @@ def test_a_windows_startup_sweep_consumes_the_record_it_has_emptied(monkeypatch,
 
 @pytest.mark.skipif(IS_WINDOWS, reason = "no killpg here, so the branch below is POSIX-only")
 def test_a_killed_process_group_makes_the_tree_kill_unnecessary(monkeypatch):
-    """`_kill_process_group` sends killpg SIGKILL to this exact tree eleven lines earlier.
-
-    `terminate_pid`'s POSIX arm is killpg SIGTERM, a poll loop and killpg SIGKILL over the
-    same group, so on POSIX with a real group it buys no reach and costs a /proc walk plus
-    up to five more seconds with `_teardown_lock` held.
-    """
     from core.inference.llama_cpp import LlamaCppBackend
 
     b = _make_backend()
@@ -1872,8 +1748,6 @@ def test_a_killed_process_group_makes_the_tree_kill_unnecessary(monkeypatch):
 
 
 def test_without_a_process_group_the_tree_kill_still_runs(monkeypatch):
-    """Windows, where `_leading_process_group` always answers None. taskkill is the only
-    reach left there and this PR exists to use it, so nothing about that path moves."""
     from core.inference.llama_cpp import LlamaCppBackend
 
     b = _make_backend()
@@ -1896,9 +1770,6 @@ def test_without_a_process_group_the_tree_kill_still_runs(monkeypatch):
 
 @pytest.mark.skipif(IS_WINDOWS, reason = "deletes os.killpg, which is not here to delete")
 def test_a_process_group_with_no_killpg_still_tree_kills(monkeypatch):
-    """The second half of the condition. `_kill_process_group` is a no-op when `os.killpg`
-    is missing, so a pgid on its own is not evidence that anything was signalled, and
-    skipping the tree kill on it would skip a kill that never happened."""
     import core.inference.llama_cpp as lc
     from core.inference.llama_cpp import LlamaCppBackend
 
@@ -1922,7 +1793,6 @@ def test_a_process_group_with_no_killpg_still_tree_kills(monkeypatch):
 
 
 def test_confirming_a_group_kill_signals_nothing(monkeypatch):
-    """Confirming a group kill must signal nothing; the test checks os.kill itself, not only a helper."""
     from core.inference.llama_cpp import LlamaCppBackend
 
     signalled: "list[tuple[str, int, int]]" = []

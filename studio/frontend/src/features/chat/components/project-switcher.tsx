@@ -42,12 +42,12 @@ export function ProjectSwitcher({
   onOpenChange?: (open: boolean) => void;
 }): ReactElement {
   const recentProjects = useMemo(() => {
-    // The server lists by edit time, which a chat never moves: most recently used is what recent means.
+    // Server sorts by edit time, which chats never change, so re-sort by activity.
     const recent = sortProjectsByActivity(projects).slice(0, RECENT_PROJECT_LIMIT);
     if (!currentProject || recent.some((p) => p.id === currentProject.id)) {
       return recent;
     }
-    // The open one keeps its place: without it the switcher shows no tick at all.
+    // Keep the open project listed, or the switcher shows no tick.
     return [...recent.slice(0, RECENT_PROJECT_LIMIT - 1), currentProject];
   }, [projects, currentProject]);
   const showLoadingRow = isLoading && projects.length === 0;
@@ -57,7 +57,6 @@ export function ProjectSwitcher({
     currentProject?.name ??
     (isLoading ? t("chatExtras.projectSwitcher.project") : t("chatExtras.projectSwitcher.projects"));
 
-  // Controlled so the body-portaled dropdown can't linger over another tab off-route.
   const active = useChatActive();
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const open = controlledOpen ?? uncontrolledOpen;

@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen-Image-Edit prompt encoding with ``mm_token_type_ids`` (UNSLOTH_QWEN_VL_MM_TOKEN_TYPES=0 disables).
-
-transformers 5.x Qwen2.5-VL builds 3D M-RoPE positions only from ``mm_token_type_ids``, which the diffusers
-edit pipelines drop (diffusers #14189); 4.57 takes no such argument, so engage only where forward accepts it."""
+"""Passes mm_token_type_ids that diffusers edit pipelines drop, if forward takes it; UNSLOTH_QWEN_VL_MM_TOKEN_TYPES=0: off"""
 
 from __future__ import annotations
 
@@ -29,7 +26,7 @@ def _accepts_mm_token_type_ids(encoder: Any) -> bool:
 
 
 def mm_token_type_ids(input_ids: Any, config: Any) -> Any:
-    """0 for text, 1 for image tokens, 2 for video tokens: the processor's ``create_mm_token_type_ids``."""
+    """0 for text, 1 for image, 2 for video, as the processor's create_mm_token_type_ids."""
     types = input_ids.new_zeros(input_ids.shape)
     image_id = getattr(config, "image_token_id", None)
     video_id = getattr(config, "video_token_id", None)
@@ -52,7 +49,6 @@ def _add_mm_token_type_ids(module: Any, args: tuple, kwargs: dict) -> tuple:
 
 
 def forward_mm_token_type_ids(pipe: Any, logger: Any = None) -> bool:
-    """Pass ``mm_token_type_ids`` to the encoder during prompt encode. Idempotent; False when not needed."""
     if not _enabled():
         return False
     encoder = getattr(pipe, "text_encoder", None)

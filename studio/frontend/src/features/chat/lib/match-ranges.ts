@@ -6,7 +6,7 @@ import { foldSearchText, searchTerms } from "../../../lib/search-match.ts";
 export function matchRanges(text: string, query: string): [number, number][] {
   const terms = searchTerms(query);
   const folded = foldSearchText(text);
-  // Folding can change the length, and then offsets no longer line up.
+  // Folding can shift offsets.
   if (!terms.length || folded.length !== text.length) return [];
   const spans: [number, number][] = [];
   for (const term of terms) {

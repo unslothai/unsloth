@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Krea2Pipeline built through its constructor, forwarding is_distilled, text_encoder_select_layers
-and patch_size (Turbo shift rides on is_distilled); both workarounds self-disable on transformers
-5.x."""
+"""Builds Krea2Pipeline through its constructor; the transformers 4.x workarounds are no-ops on 5.x."""
 
 from __future__ import annotations
 
@@ -34,7 +32,6 @@ def _live_cache_dir() -> str:
 
 
 def krea2_hub_patterns() -> list[str]:
-    """The Hub files ``load_krea2_pipeline`` reads (non-variant component weights, nothing at the repo root)."""
     patterns = ["model_index.json", "scheduler/*", "tokenizer/*"]
     for sub, stem in (
         ("text_encoder", "model"),
@@ -56,7 +53,6 @@ def load_krea2_tokenizer(
     local_files_only: bool = False,
     check_cancelled: Optional[Callable[[], None]] = None,
 ):
-    """The Krea 2 tokenizer, tolerating the repo's transformers-5.x tokenizer config."""
     if check_cancelled is not None:
         check_cancelled()
     from transformers import AutoTokenizer
@@ -89,8 +85,7 @@ def load_krea2_tokenizer(
 
 
 def remap_rope_parameters(text_config) -> None:
-    """Copy 5.x ``rope_parameters`` onto the 4.x ``rope_scaling`` / ``rope_theta`` slots in place.
-    No-op on a 5.x runtime (rope_scaling already non-None) or when there is no ``rope_parameters``."""
+    """Copy 5.x rope_parameters onto the 4.x rope_scaling / rope_theta slots; a no-op on a 5.x runtime."""
     rope_parameters = getattr(text_config, "rope_parameters", None)
     if getattr(text_config, "rope_scaling", None) is None and isinstance(rope_parameters, dict):
         text_config.rope_scaling = {k: v for k, v in rope_parameters.items() if k != "rope_theta"}
@@ -105,7 +100,6 @@ def load_krea2_text_encoder(
     local_files_only: bool = False,
     check_cancelled: Optional[Callable[[], None]] = None,
 ):
-    """The Qwen3-VL text encoder, remapping 5.x ``rope_parameters`` for a 4.x runtime."""
     if check_cancelled is not None:
         check_cancelled()
     from transformers import AutoConfig, Qwen3VLModel
@@ -142,7 +136,6 @@ def _load_model_index(
     hf_token: Optional[str] = None,
     local_files_only: bool = False,
 ) -> dict[str, Any]:
-    """model_index.json as a dict, from a local path or the Hub cache."""
     is_local_dir = False
     try:
         root = Path(repo_id).expanduser()
@@ -153,8 +146,7 @@ def _load_model_index(
     except OSError:
         pass
     if is_local_dir:
-        # A local checkpoint dir without the file must fail clearly here, else hf_hub_download dies with an opaque
-        # HFValidationError.
+        # Without this, hf_hub_download dies with an opaque HFValidationError.
         raise FileNotFoundError(f"model_index.json not found in local model dir {repo_id}")
     from huggingface_hub import hf_hub_download
 
@@ -180,14 +172,12 @@ def load_krea2_pipeline(
     vae = None,
     storage_dtypes: Optional[dict] = None,
 ):
-    """local_files_only raises rather than fetching a component after the resident pipeline was evicted.
-    ``storage_dtypes`` loads those components at their stored dtype so they stay memory-mapped."""
+    """storage_dtypes loads those components at their stored dtype so they stay memory-mapped."""
     check_cancelled = check_cancelled or (lambda: None)
     check_cancelled()
     import diffusers
     import torch
 
-    # Krea2Pipeline needs diffusers 0.39+; older installs hit a bare AttributeError below.
     if not hasattr(diffusers, "Krea2Pipeline"):
         from .diffusion_families import DIFFUSERS_UPDATE_REMEDY
         raise RuntimeError(
@@ -198,7 +188,7 @@ def load_krea2_pipeline(
 
     token = hf_token or None
     cache_dir = _live_cache_dir()
-    # Read first so a corrupt index fails before the encoder, VAE and 26 GB transformer are built.
+    # Read first so a corrupt index fails before the large components are built.
     model_index = _load_model_index(repo_id, hf_token = token, local_files_only = local_files_only)
     check_cancelled()
     tokenizer = load_krea2_tokenizer(
@@ -218,7 +208,7 @@ def load_krea2_pipeline(
         vision_tower_skipped,
     )
 
-    # Krea-2 conditions on text only: the encoder's vision tower is never read, so it is never loaded.
+    # Krea 2 conditions on text only: the encoder's vision tower is never read.
     drop_vision = family_drops_vision_tower(KREA2_FAMILY_NAME)
     if text_encoder is None:
         with vision_tower_skipped(drop_vision):

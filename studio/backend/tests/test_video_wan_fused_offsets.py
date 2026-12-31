@@ -59,7 +59,7 @@ def _ttir(name: str) -> str:
     backend.load_dialects(ctx)
     try:
         codegen = backend.get_codegen_implementation(opts)
-    except TypeError:  # Triton 3.2 takes no options
+    except TypeError:
         codegen = backend.get_codegen_implementation()
     args = (opts, codegen, backend.get_module_map(), ctx)
     if "target" in inspect.signature(ASTSource.make_ir).parameters:
@@ -69,7 +69,7 @@ def _ttir(name: str) -> str:
 
 @pytest.mark.parametrize("name", sorted(_CONSTS))
 def test_row_offsets_are_int64(name):
-    # inlined helpers reuse SSA names: search the kernel's own tt.func only
+    # Inlined helpers reuse SSA names: search only the kernel's tt.func.
     funcs = [f for f in _ttir(name).split("tt.func") if f"public @_{name}(" in f]
     assert len(funcs) == 1
     text = funcs[0]

@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Checks whether PyPI's latest or GitHub main transformers ships a missing model_type, with no
-auth, code execution or trust_remote_code; each fetch has a wall-clock budget so a hung network
-never blocks loading; UNSLOTH_STUDIO_NO_LATEST_TRANSFORMERS=1 or offline env vars make checks
-return None."""
+"""PyPI/main model_type check; no remote code, never blocks on hung network; UNSLOTH_STUDIO_NO_LATEST_TRANSFORMERS=1"""
 
 import contextlib
 import json
@@ -50,7 +47,7 @@ _FETCH_TIMEOUT_SECONDS = 5.0
 _FETCH_RETRIES = 1
 # urlopen's timeout bounds each read, not the transfer, so the transfer gets its own budget.
 _FETCH_DEADLINE_SECONDS = 2 * _FETCH_TIMEOUT_SECONDS
-# Worst case is the budget plus one blocked socket read; the deadline is checked between reads.
+# The deadline is checked between reads, so one blocked socket read can overrun it.
 _FETCH_ATTEMPT_SECONDS = _FETCH_DEADLINE_SECONDS + _FETCH_TIMEOUT_SECONDS
 _READ_CHUNK_BYTES = 1 << 16
 _CACHE_TTL_SECONDS = 24 * 60 * 60
@@ -60,9 +57,6 @@ _CACHE_FILE_NAME = "transformers_latest_check.json"
 # 2 adds main_version: a schema-1 file would hide the main install until its TTL.
 _SNAPSHOT_SCHEMA = 2
 
-# Snapshot: {"schema", "fetched_at", "pypi_version", "pypi_model_types", "main_model_types",
-# "main_checked", "main_version"}.
-# Install-in-progress state lives in utils.transformers_version (the sidecar swap reservation).
 _lock = threading.Lock()
 _memory_snapshot: dict | None = None
 _last_failure_at: float = 0.0
@@ -70,7 +64,6 @@ _is_fetching: bool = False
 # Set when no refresh runs; concurrent callers wait on it rather than report no answer.
 _fetch_done: threading.Event = threading.Event()
 _fetch_done.set()
-# Body, or None if still running at deadline; read1 returns what has arrived, since resp.read() has no bound against a drip-fed body.
 _REFRESH_URL_COUNT = 1 + 2 * len(_AUTO_FILES)
 _INFLIGHT_WAIT_SECONDS = _REFRESH_URL_COUNT * (1 + _FETCH_RETRIES) * _FETCH_ATTEMPT_SECONDS + 5.0
 
@@ -78,7 +71,6 @@ _TRUE_VALUES = {"1", "true", "yes", "on"}
 
 
 def _disabled() -> bool:
-    """True if the operator disabled the latest-transformers check entirely."""
     return (
         os.environ.get("UNSLOTH_STUDIO_NO_LATEST_TRANSFORMERS", "").strip().lower() in _TRUE_VALUES
     )
@@ -96,7 +88,6 @@ def _read_within(resp, deadline: float) -> str | None:
     """Body, or None past deadline; read1 since read() is unbounded on drip-fed bodies."""
     read1 = getattr(resp, "read1", None)
     if read1 is None:
-        # A file-like that hands back the whole body in one go has nothing to dribble.
         return resp.read().decode("utf-8", "replace")
     chunks: list[bytes] = []
     while True:
@@ -109,7 +100,6 @@ def _read_within(resp, deadline: float) -> str | None:
 
 
 def _fetch_text(url: str) -> str | None:
-    """Transient fetch or parse failure in either file fails the lookup, so a partial map is never cached; a 404 is skipped; an empty result is a failure."""
     import urllib.error
     import urllib.request
 
@@ -137,7 +127,6 @@ def _fetch_text(url: str) -> str | None:
 
 
 def _fetch_latest_pypi_version() -> str | None:
-    """Latest transformers release version from PyPI's unauthenticated JSON API."""
     body = _fetch_text(_PYPI_JSON_URL)
     if body is None or body == _FETCH_MISSING:
         return None
@@ -150,7 +139,7 @@ def _fetch_latest_pypi_version() -> str | None:
 
 
 def _fetch_remote_model_types(ref: str) -> frozenset[str] | None:
-    """None on failure; PyPI version and tagged mapping required; main is best-effort, and main_checked False marks dev-only as unknown, not unsupported."""
+    """None on a transient failure, so a partial map is never cached; a 404 file is skipped."""
     keys: set[str] = set()
     fetched_any = False
     for name in _AUTO_FILES:
@@ -171,7 +160,6 @@ def _fetch_remote_model_types(ref: str) -> frozenset[str] | None:
 
 
 def _load_snapshot_file() -> dict | None:
-    """Persisted snapshot from disk, or None (missing/corrupt/old schema)."""
     try:
         with open(_cache_file(), encoding = "utf-8") as f:
             data = json.load(f)
@@ -191,7 +179,6 @@ def _load_snapshot_file() -> dict | None:
 
 
 def _save_snapshot_file(snapshot: dict) -> None:
-    """Atomic best-effort write (tmp + os.replace, Windows-safe); failures only log."""
     path = _cache_file()
     tmp = path.with_name(path.name + ".tmp")
     try:
@@ -219,7 +206,6 @@ def _snapshot_is_fresh(snapshot: dict | None) -> bool:
 
 
 def _refresh_snapshot() -> dict | None:
-    """Concurrent callers wait on the in-flight fetch, since an empty answer would let Start proceed; the network refresh runs outside the lock."""
     version = _fetch_latest_pypi_version()
     if version is None:
         return None
@@ -240,7 +226,7 @@ def _refresh_snapshot() -> dict | None:
 
 
 def _get_snapshot() -> dict | None:
-    """A concurrent caller waits on the in-flight fetch, since an empty answer would let a start proceed."""
+    """Concurrent callers wait on the in-flight fetch, since an empty answer would let a start proceed."""
     global _memory_snapshot, _last_failure_at, _is_fetching, _fetch_done
     with _lock:
         if _snapshot_is_fresh(_memory_snapshot):
@@ -260,7 +246,6 @@ def _get_snapshot() -> dict | None:
             _is_fetching = True
             _fetch_done = done = threading.Event()
     if in_flight is not None:
-        # Mirrors unsloth_zoo _remap_unsloth_bnb_hub_id_for_mlx: unsloth/ bnb Hub ids only, never local paths; MLX quantizes those, so transformers never sees them.
         while not in_flight.wait(_INFLIGHT_WAIT_SECONDS):
             with _lock:
                 if not _is_fetching or _fetch_done is not in_flight:
@@ -287,7 +272,6 @@ def _get_snapshot() -> dict | None:
 
 
 def clear_caches() -> None:
-    """Test helper: drop the in-memory snapshot, failure backoff, and busy flags."""
     global _memory_snapshot, _last_failure_at, _is_fetching
     with _lock:
         _memory_snapshot = None
@@ -304,7 +288,6 @@ _MLX_BNB_SUFFIXES = ("-unsloth-bnb-4bit", "-bnb-4bit")
 
 
 def _is_bitsandbytes_config(cfg: dict | None) -> bool:
-    """Whether *cfg* describes a bitsandbytes-quantized checkpoint."""
     if not isinstance(cfg, dict):
         return False
     quant = cfg.get("quantization_config")
@@ -312,7 +295,7 @@ def _is_bitsandbytes_config(cfg: dict | None) -> bool:
 
 
 def _mlx_swaps_bnb_repo_for_its_base(model_name: str) -> bool:
-    """On MLX an upgrade cannot help, except third-party or local bnb repos: mlx-lm cannot read bnb, so transformers builds them (unsloth bnb-4bit swap to base)."""
+    """Mirrors unsloth_zoo's MLX remap: only unsloth/ bnb Hub ids swap to base, never local paths."""
     if not isinstance(model_name, str) or not model_name.startswith("unsloth/"):
         return False
     if os.path.exists(model_name):
@@ -323,7 +306,6 @@ def _mlx_swaps_bnb_repo_for_its_base(model_name: str) -> bool:
 def _architecture_cannot_come_from_transformers(
     model_name: str = "", cfg: dict | None = None
 ) -> bool:
-    """Whether newest transformers ships model_type: dict of pypi_version, supported_in_pypi, supported_in_main; None if unavailable (caller keeps current behavior)."""
     try:
         from utils.hardware import DeviceType, get_device
         if get_device() != DeviceType.MLX:
@@ -336,7 +318,7 @@ def _architecture_cannot_come_from_transformers(
 
 
 def latest_transformers_supports(model_type: str) -> dict | None:
-    """Fires only when model_type is in no installed overlay or tier table (load would fail); never raises; off via UNSLOTH_STUDIO_NO_LATEST_TRANSFORMERS."""
+    """Offers only a type no installed overlay or tier handles; never raises; off via UNSLOTH_STUDIO_NO_LATEST_TRANSFORMERS."""
     if not isinstance(model_type, str) or not model_type:
         return None
     if _disabled() or hf_env_offline():
@@ -352,7 +334,6 @@ def latest_transformers_supports(model_type: str) -> dict | None:
     }
 
 
-# model_types the hardcoded tier tables already route; never remote-check these.
 def _hardcoded_model_types() -> frozenset[str]:
     return frozenset(
         _TRANSFORMERS_530_MODEL_TYPES
@@ -361,18 +342,16 @@ def _hardcoded_model_types() -> frozenset[str]:
     )
 
 
-# Pinned to 5.5 for its mlx-vlm processor, which has no model for the type: prompt even before the sidecar exists.
+# Routed to 5.5 for the mlx-vlm processor, but 5.5 lacks the model: prompt even before that sidecar exists.
 _TIER_ROUTED_WITHOUT_MODEL = frozenset({"diffusion_gemma"})
 
 
-# Nested model_types the wrapper config never builds (Cosmos3-Edge's projector_config), so they must not veto an offer.
+# Nested model_types the wrapper config never builds, so they must not veto an offer.
 _INERT_NESTED_MODEL_TYPES = frozenset({"cosmos3_edge_projector"})
 
 
 def _hardcoded_tier_ships(model_type: str) -> bool:
-    """A hardcoded tier counts as handling *model_type* unless that sidecar is installed and its
-    CONFIG_MAPPING lacks it: DiffusionGemma is routed to 5.5 for the mlx-vlm processor, but 5.5 has
-    no DiffusionGemma model, so a CUDA load needs the latest-transformers prompt."""
+    """A tier-routed type still counts as missing if its installed sidecar's CONFIG_MAPPING lacks it."""
     if model_type not in _hardcoded_model_types() or model_type in _TIER_ROUTED_WITHOUT_MODEL:
         return False
     for tier, types in (
@@ -387,7 +366,6 @@ def _hardcoded_tier_ships(model_type: str) -> bool:
 
 
 def _remote_code_upgrade(model_name: str, cfg: dict) -> dict | None:
-    """Offer latest transformers when it meets a custom-code config's saving version and no installed tier does."""
     required = _remote_code_min_version(cfg)
     if required is None or _remote_code_tier(cfg) is not None:
         return None
@@ -419,7 +397,6 @@ def _remote_code_upgrade(model_name: str, cfg: dict) -> dict | None:
 
 
 def check_upgrade_for_model(model_name: str, hf_token: str | None = None) -> dict | None:
-    """Fires only when model_type is in no installed overlay or tier table, i.e. the load would fail."""
     try:
         if _disabled() or hf_env_offline():
             return None
@@ -477,7 +454,7 @@ def check_upgrade_for_model(model_name: str, hf_token: str | None = None) -> dic
         return None
 
 
-# Sidecars install --no-deps: unmet shadowable deps become --target pins (deps checked too); others block.
+# Sidecars install --no-deps: unmet shadowable deps become --target pins; other unmet deps block.
 _SHADOWABLE_DEPS = LATEST_SIDECAR_SHADOW_DEPS
 # Provided by the sidecar recipe; checked against its pin, not the base env.
 _SIDECAR_PROVIDED = {"huggingface-hub": "1.8.0", "hf-xet": "1.4.2"}
@@ -493,7 +470,6 @@ _MAIN_RAW = "https://raw.githubusercontent.com/huggingface/transformers/main"
 
 
 def _fetch_main_version(ref: str = "main") -> str | None:
-    """``__version__`` on transformers *ref* (a ``.devN`` string), or None."""
     from utils.transformers_version import _is_valid_version_string
 
     body = _fetch_text(f"{_MAIN_RAW.rsplit('/', 1)[0]}/{ref}/src/transformers/__init__.py")
@@ -513,7 +489,7 @@ _MAIN_REFS = "https://github.com/huggingface/transformers.git/info/refs?service=
 
 
 def _resolve_main_commit() -> str | None:
-    """The commit main points at, from git's ref advertisement (not the rate-limited API)."""
+    """Uses git's ref advertisement, not the rate-limited API."""
     body = _fetch_text(_MAIN_REFS)
     if body is None or body == _FETCH_MISSING:
         return None
@@ -522,7 +498,6 @@ def _resolve_main_commit() -> str | None:
 
 
 def _fetch_main_requires() -> list[str] | None:
-    """Core install_requires of transformers main (at the commit being installed), from setup.py."""
     from utils import transformers_version as tv
 
     ref = tv._main_archive_commit or "main"
@@ -543,7 +518,6 @@ def _fetch_main_requires() -> list[str] | None:
 
 
 def _fetch_requires_dist(version: str) -> list[str] | None:
-    """Core (marker-free, non-extra) requires_dist of transformers *version* from PyPI."""
     return _fetch_package_requires("transformers", version)
 
 
@@ -565,7 +539,6 @@ def _fetch_package_requires(name: str, version: str) -> list[str] | None:
 
 
 def _resolve_exact_version(name: str, specifier) -> str | None:
-    """Newest PyPI release of *name* satisfying *specifier* (exact pin for the shadow)."""
     body = _fetch_text(f"https://pypi.org/pypi/{name}/json")
     if body is None or body == _FETCH_MISSING:
         return None
@@ -590,7 +563,6 @@ def _resolve_exact_version(name: str, specifier) -> str | None:
 
 
 def compat_plan(version: str) -> tuple[tuple[str, ...], list[str]]:
-    """Only current PyPI latest, so clients cannot pin a version; before_swap runs after staging, before live swap; reserved = caller holds the swap reservation."""
     reqs = _fetch_main_requires() if ".dev" in version else _fetch_requires_dist(version)
     if reqs is None:
         return (), ["dependency metadata for this release (could not be fetched from PyPI; retry)"]
@@ -728,7 +700,6 @@ def _pins_meet_each_other(pins: dict[str, str]) -> bool:
 
 
 def _base_env_sidecar_pins() -> list[str]:
-    """Exact pins of the base env's own huggingface-hub and hf-xet (empty if either is missing)."""
     from importlib.metadata import PackageNotFoundError
     from importlib.metadata import version as _installed_version
 
@@ -742,7 +713,7 @@ def _base_env_sidecar_pins() -> list[str]:
 
 
 def is_install_in_progress() -> bool:
-    """True while a sidecar swap is held; workers check it so none activates mid-swap."""
+    """Workers check this so none activates mid-swap."""
     from utils.transformers_version import sidecar_swap_in_progress
     return sidecar_swap_in_progress()
 
@@ -753,19 +724,7 @@ def install_latest_transformers(
     reserved: bool = False,
     auto: bool = False,
 ) -> dict:
-    """Consented install of the latest transformers sidecar; returns a structured result.
-
-    Guards: the requested *version* must match the current PyPI latest from the (cached)
-    snapshot, so a client cannot pin an arbitrary package version through this endpoint.
-    On success ``.venv_t5_latest`` is provisioned and pinned; routing then resolves the
-    new tier automatically on this and every future start. *before_swap* is forwarded
-    to the stage-and-swap: it runs only after the staged install succeeded, right
-    before the live sidecar is replaced. *reserved* means the caller already holds the
-    sidecar swap reservation (the install route takes it before waiting on the
-    inference lifecycle gate, so worker starts see it for the whole window). *auto* is an
-    install nobody confirmed: it goes ahead only for a PyPI release the package scan
-    passes, else it returns ``requires_consent`` without touching the sidecar.
-    """
+    """reserved: caller holds the swap reservation; auto: unconfirmed, only a scan-clean PyPI release installs."""
     from utils.transformers_version import end_sidecar_swap, try_begin_sidecar_swap
 
     if not reserved and not try_begin_sidecar_swap():
@@ -802,8 +761,7 @@ def _scan_release_plan(version: str, extra_packages: tuple[str, ...]):
 
 
 def auto_install_preflight(version: str) -> dict | None:
-    """None if an unconfirmed install of version may proceed (current PyPI release, scan clean);
-    else the result dict to return, before anything is reserved or unloaded. Never raises."""
+    """None if an unconfirmed install may proceed, else the result to return before reserving or unloading."""
     try:
         if _disabled() or hf_env_offline():
             return _consent_required(
@@ -859,7 +817,6 @@ def _install_latest_transformers_locked(
     before_swap = None,
     auto: bool = False,
 ) -> dict:
-    """Body of install_latest_transformers; runs with the in-progress flag held."""
     if _disabled():
         return {
             "success": False,
@@ -929,7 +886,6 @@ def _install_latest_transformers_locked(
         transformers_main_at,
     )
 
-    # Requirements and archive both come from the pinned commit.
     with transformers_main_at(main_commit) if main_commit else contextlib.nullcontext():
         extra_packages, blockers = compat_plan(version)
         if blockers:
@@ -943,8 +899,7 @@ def _install_latest_transformers_locked(
         _warn_shadowed_bounds(extra_packages)
         hashes: dict = {}
         scan_status = None
-        # A mirror's artifacts need not match PyPI's digests: no scan or pins, the install as it
-        # always was, and only after the user confirms.
+        # A mirror may not match PyPI digests: no scan or pins, and only after user consent.
         mirror = None if from_main else custom_package_index()
         if mirror is not None:
             if auto:
@@ -953,7 +908,6 @@ def _install_latest_transformers_locked(
                 )
             logger.info("Package source %s is not PyPI; installing transformers unpinned", mirror)
         if not from_main and mirror is None:
-            # Every PyPI install is scanned; a confirmed one still installs past a "review" verdict.
             scan = _scan_release_plan(version, extra_packages)
             scan_status = scan.status
             if not scan.clean and (auto or scan.status != "review"):
@@ -990,7 +944,6 @@ def _install_latest_transformers_locked(
 
 
 def _invalidate_capability_caches():
-    """Clears caches built before the sidecar; a raw-heuristic False may defer to AutoConfig."""
     try:
         from utils import transformers_version as tv
         tv._probe_tier_cache.clear()

@@ -515,7 +515,10 @@ FunctionEnd
 {{#each languages}}
 !insertmacro MUI_LANGUAGE "{{this}}"
 {{/each}}
-!insertmacro MUI_RESERVEFILE_LANGDLL
+; Packs the unsigned LangDLL.dll, which only the language question calls.
+!if "${DISPLAYLANGUAGESELECTOR}" == "true"
+  !insertmacro MUI_RESERVEFILE_LANGDLL
+!endif
 {{#each language_files}}
   !include "{{this}}"
 {{/each}}
@@ -771,6 +774,8 @@ Section Install
   WriteRegStr SHCTX "${UNINSTKEY}" "Publisher" "${MANUFACTURER}"
   WriteRegStr SHCTX "${UNINSTKEY}" "InstallLocation" "$\"$INSTDIR$\""
   WriteRegStr SHCTX "${UNINSTKEY}" "UninstallString" "$\"$INSTDIR\uninstall.exe$\""
+  ; For winget uninstall: without it our window waits for a click while winget already reports success.
+  WriteRegStr SHCTX "${UNINSTKEY}" "QuietUninstallString" "$\"$INSTDIR\uninstall.exe$\" /S"
   WriteRegDWORD SHCTX "${UNINSTKEY}" "NoModify" "1"
   WriteRegDWORD SHCTX "${UNINSTKEY}" "NoRepair" "1"
 
@@ -836,7 +841,10 @@ Function un.onInit
     !insertmacro MULTIUSER_UNINIT
   !endif
 
-  !insertmacro MUI_UNGETLANGUAGE
+  ; Falls back to the language question, so it packs LangDLL.dll into the uninstaller.
+  !if "${DISPLAYLANGUAGESELECTOR}" == "true"
+    !insertmacro MUI_UNGETLANGUAGE
+  !endif
 
   ${GetOptions} $CMDLINE "/P" $PassiveMode
   ${IfNot} ${Errors}

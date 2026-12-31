@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Requests that wait behind a MiniMax-H3-Image render have their prompts read in its pass over the text encoder."""
-
 from __future__ import annotations
 
 import sys
@@ -47,7 +45,6 @@ def backend(tmp_path_factory):
 
 @pytest.fixture
 def pipe(backend, monkeypatch):
-    """The loaded pipe with its encoder streamed layer by layer, as on every card that cannot hold it."""
     from core.inference import diffusion_minimax_h3_image as h3i
     from core.inference import diffusion_prompt_cache as prompt_cache
 
@@ -73,7 +70,6 @@ def _pixels(result):
 
 
 def _three_users(backend, pipe, prompts, monkeypatch):
-    """The first request renders while the others already wait in the line; returns the pictures by prompt."""
     out, errors = {}, {}
     queued = threading.Event()
     render = type(pipe)._render_setup
@@ -265,7 +261,6 @@ def test_out_of_memory_for_the_others_leaves_this_render_alone(backend, pipe):
 
 
 def test_a_user_who_comes_back_while_the_encoder_loads_is_read_too(backend, pipe, monkeypatch):
-    """A PC that cannot keep the encoder in RAM loads it for each prompt; the line fills up again meanwhile."""
     import _minimax_h3_image_tiny as tiny
 
     from core.inference import diffusion_minimax_h3_image_shared_encode as shared
@@ -298,7 +293,6 @@ def test_a_user_who_comes_back_while_the_encoder_loads_is_read_too(backend, pipe
 
 
 def test_waiting_prompts_that_fill_the_card_are_dropped_and_this_one_runs_again(backend, pipe):
-    """The render's own forward fails with the others beside it: it runs once more alone, and its result is the same."""
     from core.inference import diffusion_minimax_h3_image_shared_encode as shared
     from core.inference import diffusion_prompt_cache as prompt_cache
 
@@ -350,10 +344,9 @@ def test_an_encoder_on_a_second_card_reads_the_waiting_prompts_too(tmp_path_fact
     )
     try:
         got = {p: pipe.encode_prompt(p, [])[0] for p in PROMPTS}
-        # the first call reads its own prompt and prepares the inputs of the two others; the others read nothing
         assert len(calls) == 3 and len(built) == 1
         assert all(torch.equal(got[p], alone[p]) for p in PROMPTS)
-        # a second card that holds the whole encoder copies nothing per prompt, so nothing is shared
+        # A second card holding the whole encoder copies nothing per prompt, so nothing is shared.
         assert shared.encoder_moves(pipe)
         pipe._unsloth_h3_plan.te_resident_layers = shared.ENCODER_LAYERS
         assert not shared.encoder_moves(pipe)

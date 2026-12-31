@@ -1,7 +1,6 @@
 #!/usr/bin/env pwsh
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# Runs against a temporary copy that aborts before the first uninstall action.
 # Run: pwsh -NoProfile -File tests/studio/test_uninstall_arg_guard.ps1
 
 $ErrorActionPreference = "Stop"

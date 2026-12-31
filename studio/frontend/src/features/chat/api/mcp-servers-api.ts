@@ -24,11 +24,11 @@ export const DEFAULT_MCP_OAUTH_CALLBACK_HOST: McpOauthCallbackHost = "127.0.0.1"
 export type SlackPermission = "private" | "messages" | "send" | "upload";
 
 export type McpPermission = "allow" | "ask" | "changes";
-export const EVERY_MCP_TOOL = "*";
 
 export interface McpServerConfig {
   program?: string | null;
   tool_permissions?: Record<string, McpPermission>;
+  shared_with_agents?: boolean;
   id: string;
   builtin_id: string | null;
   display_name: string;
@@ -61,6 +61,9 @@ export interface McpServerProbeResult {
   ok: boolean;
   tool_count: number;
   error: string | null;
+  reason?: string | null;
+  log?: string | null;
+  missing_keys?: string[];
   probe_id?: string | null;
 }
 
@@ -169,13 +172,9 @@ export function installUnrealTools(
   });
 }
 
-export interface McpServerImportResult {
-  created: McpServerConfig[];
-  skipped: string[];
-  errors: string[];
-  changed: string[];
-  updated: string[];
-  notes: string[];
+export interface McpPasteBlank {
+  text: string;
+  kind: "folder" | "path" | "value";
 }
 
 export interface McpPasteServer {
@@ -183,8 +182,11 @@ export interface McpPasteServer {
   url: string;
   local: boolean;
   program: string;
+  package?: string | null;
+  registry?: string | null;
   headers: Record<string, string>;
   missing: string[];
+  blanks?: McpPasteBlank[];
   use_oauth: boolean;
   client_id: string | null;
   client_secret: string | null;
@@ -194,14 +196,18 @@ export interface McpPasteServer {
   disabled_tools: string[];
   allowed_tools: string[] | null;
   turned_off: boolean;
+  from_env: boolean;
   exists: boolean;
+  cannot_start?: string | null;
+  install_url?: string | null;
 }
 
 export function parseMcpPaste(
   text: string,
   suggested = false,
-): Promise<{ servers: McpPasteServer[]; errors: string[] }> {
-  return mcpRequest("/parse", { method: "POST", body: { text, suggested } });
+  fill: Record<string, string> = {},
+): Promise<{ servers: McpPasteServer[]; errors: string[]; text?: string | null }> {
+  return mcpRequest("/parse", { method: "POST", body: { text, suggested, fill } });
 }
 
 export interface McpStdioCommand {
@@ -358,6 +364,7 @@ export function updateMcpServer(
     enableTools?: string[];
     disableTools?: string[];
     toolPermissions?: Record<string, McpPermission>;
+    sharedWithAgents?: boolean;
   },
 ): Promise<McpServerConfig> {
   const body: Record<string, unknown> = {};
@@ -380,6 +387,7 @@ export function updateMcpServer(
   if (payload.enableTools) body.enable_tools = payload.enableTools;
   if (payload.disableTools) body.disable_tools = payload.disableTools;
   if (payload.toolPermissions) body.tool_permissions = payload.toolPermissions;
+  if (payload.sharedWithAgents !== undefined) body.shared_with_agents = payload.sharedWithAgents;
   if (payload.disabledTools !== undefined)
     body.disabled_tools = payload.disabledTools;
   const stricter = Object.values(payload.toolPermissions ?? {}).some((choice) => choice !== "allow");
@@ -497,16 +505,6 @@ export function encodeMcpStdioCommand(payload: McpStdioCommand): Promise<{
   });
 }
 
-// Backend skips duplicates and reports per-entry errors instead of failing the batch.
-export function importMcpServers(
-  config: unknown,
-  replace = false,
-): Promise<McpServerImportResult> {
-  return trackMcpServerMutation(
-    mcpRequest("/import", { method: "POST", body: { config, replace } }),
-  );
-}
-
 export type McpUiCspField =
   "connectDomains" | "resourceDomains" | "frameDomains" | "baseUriDomains";
 
@@ -538,8 +536,7 @@ export function readMcpUiResource(
   return mcpRequest(`/${serverId}/ui-resource?${query}`);
 }
 
-/** `serverId` comes from the tool part that drew the frame, never the widget. A 409 rejects with
- *  Error("approval_required"). */
+/** serverId must never come from the widget. A 409 rejects with Error("approval_required"). */
 export function callMcpUiTool(
   serverId: string,
   body: {

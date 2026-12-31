@@ -6,7 +6,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-/** Vite's module ids use forward slashes on Windows too. */
 const slashes = (file: string) => file.replaceAll("\\", "/");
 const PACKAGES = slashes(realpathSync(path.resolve(HERE, "node_modules/@assistant-ui")));
 
@@ -20,7 +19,7 @@ export const ASSISTANT_UI_INNER: ReadonlyMap<string, string> = new Map(
   ].map(([file, standIn]) => [`${PACKAGES}/${file}`, slashes(path.resolve(HERE, "src/lib", standIn))]),
 );
 
-/** The stand-in for a relative import inside assistant-ui; the stand-ins' own imports get upstream's file. */
+/** Stand-ins' own imports get upstream's file. */
 export function assistantUiInner(id: string, importer: string | undefined): string | undefined {
   if (!importer || !id.startsWith(".")) return undefined;
   const from = slashes(importer);

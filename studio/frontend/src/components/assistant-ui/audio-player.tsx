@@ -4,6 +4,7 @@
 "use client";
 
 import { Button } from "@/components/ui/button";
+import { useTouchRange } from "@/hooks/use-touch-slide";
 import { downloadUrl, isDownloadCancelled } from "@/lib/native-files";
 import { toast } from "@/lib/toast";
 import { Download01Icon } from "@hugeicons/core-free-icons";
@@ -58,13 +59,12 @@ export const AudioPlayer: FC<AudioPlayerProps> = ({
     setProgress(0);
   };
 
-  const handleSeek = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const seek = useTouchRange((time) => {
     const audio = audioRef.current;
     if (!audio) return;
-    const time = parseFloat(e.target.value);
     audio.currentTime = time;
     setProgress(time);
-  };
+  });
 
   const handleDownload = () => {
     void downloadUrl(src, filename).catch((error) => {
@@ -110,7 +110,7 @@ export const AudioPlayer: FC<AudioPlayerProps> = ({
           max={duration || 0}
           step={0.01}
           value={progress}
-          onChange={handleSeek}
+          {...seek}
           className="native-range w-full"
           style={{
             ["--range-ratio" as string]:

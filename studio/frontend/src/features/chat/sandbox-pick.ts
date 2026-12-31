@@ -12,8 +12,6 @@ import type { SandboxLevel } from "./stores/chat-runtime-store";
 
 let levelPicks = 0;
 
-/** Switching to High without a working OS sandbox opens the setup popup instead of applying;
- *  Low always applies. A stale read (a later switch) does nothing. */
 export function pickSandboxLevel(
   next: SandboxLevel,
   setSandboxLevel: (level: SandboxLevel) => void,

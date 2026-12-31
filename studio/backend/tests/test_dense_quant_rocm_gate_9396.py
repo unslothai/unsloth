@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ROCm capability misread and fatal child-probe retry regressions; torch is stubbed via sys.modules."""
-
 from __future__ import annotations
 
 import sys
@@ -26,7 +24,6 @@ def _stub_torch(
     cc = (11, 0),
     current_device = 0,
 ):
-    """Fake torch that reports ROCm when hip is set; records every set_device call the code makes."""
     torch = types.ModuleType("torch")
     torch.bfloat16 = "bfloat16"
     torch.float16 = "float16"
@@ -51,8 +48,6 @@ def _stub_torch(
 
 
 def _forbid_probe(monkeypatch):
-    """Fail loudly if anything reaches the smoke probe: on ROCm it is what segfaults."""
-
     def _boom(*args, **kwargs):
         raise AssertionError("the torchao smoke probe must not run on ROCm")
 
@@ -81,7 +76,7 @@ def test_dense_transformer_still_supported_on_cuda(monkeypatch):
 
 @pytest.mark.parametrize("cc", [(11, 0), (11, 5), (9, 4)])
 def test_auto_selects_nothing_and_never_probes_on_rocm(monkeypatch, cc):
-    """The regression: (11, 0) is gfx1103, not sm_110, and must not clear the sm_100 tier."""
+    """On ROCm (11, 0) is gfx1103, not sm_110, and must not clear the sm_100 tier."""
     _stub_torch(monkeypatch, hip = "7.1.25424", version_str = "2.10.0+rocm7.1", cc = cc)
     _forbid_probe(monkeypatch)
     assert tq.select_transformer_quant_scheme(_target(), "auto") is None
@@ -113,7 +108,6 @@ def test_torchao_text_encoder_modes_unsupported_on_rocm(monkeypatch, mode):
 
 
 def test_layerwise_fp8_text_encoder_still_supported_on_rocm(monkeypatch):
-    """Plain fp8 is a torch dtype cast with no torchao in it, so ROCm keeps it."""
     _stub_torch(monkeypatch, hip = "7.1.25424", version_str = "2.10.0+rocm7.1")
     assert dp.te_quant_supported(_target(), dp.TE_QUANT_FP8) is True
 
@@ -155,8 +149,7 @@ def test_non_crash_exits_still_fall_back_in_process(exitcode):
     ],
 )
 def test_a_windows_native_fault_is_a_crash_not_an_inconclusive_exit(monkeypatch, status):
-    """A faulting child on Windows is a positive NTSTATUS (0xC0000005 == 3221225477), never
-    -SIGSEGV; read as inconclusive, the parent re-runs the proven-fatal probe in the backend."""
+    """A faulting Windows child exits with a positive NTSTATUS (0xC0000005), never -SIGSEGV."""
     monkeypatch.setattr(tq, "_sys", types.SimpleNamespace(platform = "win32"))
     verdict = tq._crashed_child_verdict(_Proc(status), "cuda")
     assert verdict == {scheme: False for scheme in tq.TQ_SCHEMES}
@@ -164,20 +157,17 @@ def test_a_windows_native_fault_is_a_crash_not_an_inconclusive_exit(monkeypatch,
 
 @pytest.mark.parametrize("exitcode", [0, 1, 3, 42, -15, 0x40000015, 0x80000003])
 def test_a_windows_exit_that_is_not_an_error_status_still_falls_back(monkeypatch, exitcode):
-    """Below the error severity: a deliberate exit, TERMINATE, and the lesser severities."""
     monkeypatch.setattr(tq, "_sys", types.SimpleNamespace(platform = "win32"))
     assert tq._crashed_child_verdict(_Proc(exitcode), "cuda") is None
 
 
 @pytest.mark.parametrize("status", [0xC0000005, 0xC0000409])
 def test_a_positive_status_off_windows_is_not_a_crash(monkeypatch, status):
-    """POSIX encodes a fatal signal negatively, so a large positive code is the child's choice."""
     monkeypatch.setattr(tq, "_sys", types.SimpleNamespace(platform = "linux"))
     assert tq._crashed_child_verdict(_Proc(status), "cuda") is None
 
 
 def test_crash_verdict_stops_the_in_process_probe(monkeypatch):
-    """End of the #9396 chain: the child died, so the parent must not run the same probe."""
     _stub_torch(monkeypatch, hip = "7.1.25424", version_str = "2.10.0+rocm7.1")
     monkeypatch.setattr(
         tq, "_child_probe_table", lambda device: tq._crashed_child_verdict(_Proc(-11), device)
@@ -192,7 +182,6 @@ def test_crash_verdict_stops_the_in_process_probe(monkeypatch):
 
 
 def test_child_verdict_is_used_instead_of_a_second_in_process_probe(monkeypatch):
-    """A child verdict stored for cuda:0 must prevent a second probe in the backend."""
     _stub_torch(monkeypatch, hip = None, version_str = "2.10.0+cu128", cc = (10, 0))
     monkeypatch.setattr(
         tq, "_child_probe_table", lambda device: {s: (s == tq.TQ_INT8) for s in tq.TQ_SCHEMES}
@@ -209,7 +198,7 @@ def test_child_verdict_is_used_instead_of_a_second_in_process_probe(monkeypatch)
 
 @pytest.mark.parametrize("unproven_ok", [True, False])
 def test_child_out_of_memory_is_still_not_a_verdict(monkeypatch, unproven_ok):
-    """None is the child's allocator failure: not cached, and not turned into "unsupported"."""
+    """None is the child's allocator failure: neither cached nor "unsupported"."""
     _stub_torch(monkeypatch, hip = None, version_str = "2.10.0+cu128", cc = (10, 0))
     monkeypatch.setattr(tq, "_child_probe_table", lambda device: {s: None for s in tq.TQ_SCHEMES})
     monkeypatch.setattr(tq, "_run_smoke_probe", lambda *a, **k: pytest.fail("no re-probe"))
@@ -218,7 +207,6 @@ def test_child_out_of_memory_is_still_not_a_verdict(monkeypatch, unproven_ok):
 
 
 def test_a_scheme_missing_from_the_table_is_still_not_an_answer(monkeypatch):
-    """Only a present key is the child's verdict; an absent one falls through as it always did."""
     _stub_torch(monkeypatch, hip = None, version_str = "2.10.0+cu128", cc = (10, 0))
     monkeypatch.setattr(tq, "_child_probe_table", lambda device: {tq.TQ_FP8: True})
     probed: list = []
@@ -230,7 +218,7 @@ def test_a_scheme_missing_from_the_table_is_still_not_an_answer(monkeypatch):
 
 
 def test_child_is_asked_about_the_pinned_card_not_the_default_one(monkeypatch):
-    """Ask the child about the pinned card: a fresh child starts on ordinal 0, not the thread's device."""
+    """A fresh child starts on ordinal 0, not the thread's device."""
     _stub_torch(
         monkeypatch,
         hip = None,
@@ -257,8 +245,7 @@ def test_child_is_asked_about_the_pinned_card_not_the_default_one(monkeypatch):
     "device, expected", [("cuda:1", [1]), ("cuda:0", [0]), ("cuda", []), ("cpu", [])]
 )
 def test_probe_child_selects_the_card_it_was_given(monkeypatch, device, expected):
-    """Argument-less CUDA calls inside the probe (synchronize, torchao's capability lookups)
-    read the CURRENT device, so the child pins it rather than only placing tensors."""
+    """Argument-less CUDA calls in the probe read the current device, so the child pins it."""
     torch = _stub_torch(monkeypatch)
     tq._select_probe_card(device)
     assert torch.cuda.selected == expected
@@ -271,7 +258,6 @@ def _stub_train_torch(
     version_str,
     cc = (11, 5),
 ):
-    """As _stub_torch, plus what the training gates read (bf16 support, mem_get_info)."""
     torch = _stub_torch(monkeypatch, hip = hip, version_str = version_str, cc = cc)
     import core.training.diffusion_train_common as tc
 
@@ -284,7 +270,6 @@ _TORCHAO_TRAIN_MODES = ("int8", "fp8", "mxfp8")
 
 
 def test_info_stops_advertising_the_torchao_train_modes_on_rocm(monkeypatch):
-    """The Train tab gates its selector on this list, so it is what users are offered."""
     import core.training.diffusion_train_common as tc
 
     _stub_train_torch(monkeypatch, hip = "7.1.25424", version_str = "2.10.0+rocm7.1")
@@ -294,7 +279,7 @@ def test_info_stops_advertising_the_torchao_train_modes_on_rocm(monkeypatch):
 
 
 def test_info_still_advertises_them_on_cuda(monkeypatch):
-    """Regression guard: (11, 5) is a gfx version on ROCm but a real SM level on NVIDIA."""
+    """(11, 5) is a gfx version on ROCm but a real SM level on NVIDIA."""
     import core.training.diffusion_train_common as tc
 
     _stub_train_torch(monkeypatch, hip = None, version_str = "2.10.0+cu128", cc = (10, 0))
@@ -304,7 +289,6 @@ def test_info_still_advertises_them_on_cuda(monkeypatch):
 
 @pytest.mark.parametrize("mode", _TORCHAO_TRAIN_MODES)
 def test_the_pre_eviction_guard_refuses_torchao_train_modes_on_rocm(monkeypatch, mode):
-    """Refused BEFORE the resident model is evicted, like every other doomed precision."""
     import core.training.diffusion_train_common as tc
 
     _stub_train_torch(monkeypatch, hip = "7.1.25424", version_str = "2.10.0+rocm7.1")
@@ -315,7 +299,6 @@ def test_the_pre_eviction_guard_refuses_torchao_train_modes_on_rocm(monkeypatch,
 
 @pytest.mark.parametrize("mode", _TORCHAO_TRAIN_MODES)
 def test_the_child_refuses_the_same_torchao_train_modes_on_rocm(monkeypatch, mode):
-    """The child re-check mirrors the parent guard, so a direct client fails the same way."""
     import core.training.diffusion_dit_trainer as dit
 
     _stub_train_torch(monkeypatch, hip = "7.1.25424", version_str = "2.10.0+rocm7.1")
@@ -325,10 +308,9 @@ def test_the_child_refuses_the_same_torchao_train_modes_on_rocm(monkeypatch, mod
 
 
 def test_auto_never_resolves_to_int8_on_rocm(monkeypatch):
-    """auto is the mode /info recommends, so it is the one users actually land on."""
     import core.training.diffusion_dit_trainer as dit
 
-    # The resolver passes has_fp8=False on ROCm: (11, 5) is a gfx version there, not an sm89+ NVIDIA card.
+    # has_fp8 is False on ROCm: (11, 5) is a gfx version there, not sm89+.
     assert dit._pick_auto_precision(False, "cuda", 13.8, 12.0, (11, 5), False, True) == "int8"
     assert dit._pick_auto_precision(False, "cuda", 13.8, 12.0, (11, 5), False, False) == "nf4"
 
@@ -343,7 +325,6 @@ def test_auto_never_resolves_to_int8_on_rocm(monkeypatch):
 
 
 def test_the_explicit_decline_text_is_the_helper_not_a_copy_of_its_fallback():
-    """The pinned decline must reuse dense_transformer_unsupported_reason, not copy its fallback text."""
     from pathlib import Path
 
     here = Path(__file__).resolve().parents[1] / "core" / "inference"

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MPS VAE decode retry (CPU, an MPS fake): the cache flush before a fallback reaches the MPS allocator after a queue
-drain, so the retry is planned against memory the failed decode no longer holds."""
-
 import types
 
 import pytest

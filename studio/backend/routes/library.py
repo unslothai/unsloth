@@ -3,8 +3,11 @@
 
 """Library API over uploads, attachments, media, models and sandbox files; sources in core.library."""
 
+import contextlib
+import gzip
 import hashlib
 import hmac
+import json
 import os
 import re
 import secrets
@@ -13,8 +16,9 @@ from typing import Literal, Optional
 from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, Response, StreamingResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import Field, field_validator
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
@@ -30,6 +34,7 @@ from loggers import get_logger
 from storage import library_db
 from storage.studio_db import ChatMessageProtectedError
 from utils.account_context import run_as
+from utils.lazy_model import BaseModel
 from utils.upload_limits import LIBRARY_UPLOAD_MAX_BYTES
 from utils.utils import log_and_http_error, safe_curated_detail
 
@@ -39,8 +44,7 @@ router = APIRouter()
 
 _MAX_UPLOAD_BYTES = LIBRARY_UPLOAD_MAX_BYTES
 _CHUNK_BYTES = 1024 * 1024
-# Only raster/audio/video inline; svg/html download as bytes so they can't run script.
-# Exact types, never prefix match.
+# Only raster/audio/video inline, so svg/html can't run script; exact types, never prefix match.
 _INLINE_IMAGE_TYPES = frozenset(
     {"image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"}
 )
@@ -48,7 +52,6 @@ _NOSNIFF = {"X-Content-Type-Options": "nosniff"}
 
 
 def _playable(content_type: Optional[str]) -> Optional[str]:
-    """The exact audio or video type the Library's fixed map has, else None."""
     value = library.media_type(content_type)
     known = library.content_types().values()
     return value if value in known and value.startswith(("audio/", "video/")) else None
@@ -66,7 +69,7 @@ def _model_ref(item_id: str) -> Optional[tuple[str, str]]:
 
 
 def _for_caller(item_id: str, via_api_key: bool) -> str:
-    """A fine-tune id names its folder; API-key callers get a reference that _from_caller reverses."""
+    """API-key callers get a fine-tune reference that _from_caller reverses."""
     from hub.utils.host_paths import cache_reference, host_paths_visible
 
     ref = _model_ref(item_id)
@@ -96,7 +99,6 @@ def _items_for_caller(items: list[dict], via_api_key: bool) -> list[dict]:
     for item in items:
         item = {**item, "id": _for_caller(item["id"], via_api_key)}
         base = (item.get("model") or {}).get("baseModel")
-        # A fine-tune of a local model names that folder; a Hub repo id is kept.
         if isinstance(base, str) and os.path.isabs(base):
             item["model"] = {**item["model"], "baseModel": cache_reference(base)}
         made_with = (item.get("audio") or {}).get("model")
@@ -125,7 +127,7 @@ class ItemRef(_ItemIdModel):
 
 
 class ItemDelete(ItemRef):
-    # The file a sandbox item was listed as, so a delete never takes one made at its path since.
+    # The listed file's fingerprint, so a delete never takes one made at its path since.
     fingerprint: Optional[str] = Field(default = None, max_length = 256)
 
 
@@ -153,22 +155,49 @@ class TextContent(BaseModel):
     encoding: Literal["utf-8", "utf-16le", "utf-16be"] = "utf-8"
 
 
+def _json_bytes(value) -> bytes:
+    text = json.dumps(
+        value,
+        ensure_ascii = False,
+        allow_nan = False,
+        separators = (",", ":"),
+        default = jsonable_encoder,
+    )
+    return text.encode("utf-8")
+
+
+def _held_tags(request: Request) -> set[str]:
+    return {tag.strip() for tag in request.headers.get("if-none-match", "").split(",")}
+
+
 @router.get("")
-async def get_library(
+def get_library(
+    request: Request,
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
-) -> dict:
+) -> Response:
+    """Its ETag leaves out the free disk space, which changes all the time."""
     from hub.utils.host_paths import redact_inventory_host_paths
 
-    items = await run_in_threadpool(library.list_items)
-    disk = await run_in_threadpool(library.disk_usage)
-    unlisted = await run_in_threadpool(library.unlisted_bytes, items)
-    return {
-        "items": _items_for_caller(items, via_api_key),
-        "folders": library_db.list_folders(),
-        "disk": redact_inventory_host_paths(disk, via_api_key = via_api_key),
-        "unlistedBytes": unlisted,
-    }
+    items = library.list_items()
+    disk = redact_inventory_host_paths(library.disk_usage(), via_api_key = via_api_key)
+    listing = _json_bytes(
+        {
+            "items": _items_for_caller(items, via_api_key),
+            "folders": library_db.list_folders(),
+            "unlistedBytes": library.unlisted_bytes(items),
+        }
+    )
+    etag = f'W/"{hashlib.sha256(listing).hexdigest()[:32]}"'
+    # no-store: the page keeps the list and its tag in memory, never in the browser's disk cache.
+    headers = {"Cache-Control": "no-store", "ETag": etag, "Vary": "Accept-Encoding"}
+    if etag in _held_tags(request):
+        return Response(status_code = 304, headers = headers)
+    body = listing[:-1] + b',"disk":' + _json_bytes(disk) + b"}"
+    if "gzip" in request.headers.get("accept-encoding", ""):
+        body = gzip.compress(body, compresslevel = 4)
+        headers["Content-Encoding"] = "gzip"
+    return Response(content = body, media_type = "application/json", headers = headers)
 
 
 @router.get("/favorites")
@@ -178,13 +207,14 @@ def get_favorites(
 ) -> dict:
     """Favorite item ids alone, for pages that mark favorites without listing every source. Only
     those the source still has: a gallery or chat can delete one without the Library."""
-    return {
-        "ids": [
-            _for_caller(item_id, via_api_key)
-            for item_id, entry in library_db.list_entries().items()
-            if entry["favorite"] and _still_there(item_id, entry["fingerprint"])
-        ]
-    }
+    library.pins_to_favorites()
+    ids: dict[str, None] = {}
+    for item_id, fingerprint in library_db.favorite_fingerprints().items():
+        if item_id in ids:
+            continue
+        if _still_there(item_id, fingerprint):
+            ids.update(dict.fromkeys(library.attachment_versions(item_id) or [item_id]))
+    return {"ids": [_for_caller(item_id, via_api_key) for item_id in ids]}
 
 
 def _still_there(item_id: str, fingerprint: Optional[str]) -> bool:
@@ -197,28 +227,48 @@ def _still_there(item_id: str, fingerprint: Optional[str]) -> bool:
 
 @router.patch("/items")
 def patch_item(body: ItemPatch, current_subject: str = Depends(get_current_subject)) -> dict:
-    with library.overlay_write():
-        fingerprint = library.fingerprint(body.id)
-        if fingerprint is None and library.path_derived(body.id):
-            raise HTTPException(status_code = 404, detail = "Item not found")
-        try:
-            for item_id in library.overlay_ids(body.id):
-                library_db.update_entry(
-                    item_id,
-                    name = body.name.strip() if body.name else None,
-                    favorite = body.favorite,
-                    folder_id = body.folderId,
-                    move = "folderId" in body.model_fields_set,
-                    fingerprint = fingerprint if item_id == body.id else library.fingerprint(item_id),
-                )
-        except KeyError:
-            raise HTTPException(status_code = 404, detail = "Folder not found")
+    guard = library.starring(body.id) if body.favorite else contextlib.nullcontext()
+    try:
+        with guard, library.overlay_write():
+            fingerprint = library.fingerprint(body.id)
+            move = "folderId" in body.model_fields_set
+            if (fingerprint is None and library.path_derived(body.id)) or (
+                move and not library.item_exists(body.id)
+            ):
+                raise HTTPException(status_code = 404, detail = "Item not found")
+            try:
+                for item_id in library.overlay_ids(body.id):
+                    library_db.update_entry(
+                        item_id,
+                        name = body.name.strip() if body.name else None,
+                        favorite = body.favorite,
+                        folder_id = body.folderId,
+                        move = move,
+                        fingerprint = fingerprint
+                        if item_id == body.id
+                        else library.fingerprint(item_id),
+                    )
+            except KeyError:
+                raise HTTPException(status_code = 404, detail = "Folder not found")
+    except LookupError:
+        raise HTTPException(status_code = 404, detail = "Item not found")
     return {"ok": True}
+
+
+@router.get("/items/prompt")
+def get_item_prompt(
+    id: str = Query(max_length = 4096), current_subject: str = Depends(get_current_subject)
+) -> dict:
+    """The whole prompt of a picture, video or clip; the listing shortens it."""
+    try:
+        return {"prompt": library.item_prompt(id)}
+    except LookupError:
+        raise HTTPException(status_code = 404, detail = "Item not found")
 
 
 @router.post("/items/opened")
 def mark_item_opened(body: ItemRef, current_subject: str = Depends(get_current_subject)) -> dict:
-    # Mark only items still present; a late open after delete leaves no row for a later same-path file.
+    # Mark only present items, so a late open leaves no row for a later same-path file.
     if not library.mark_opened(body.id):
         raise HTTPException(status_code = 404, detail = "Item not found")
     return {"ok": True}
@@ -226,10 +276,12 @@ def mark_item_opened(body: ItemRef, current_subject: str = Depends(get_current_s
 
 @router.post("/items/delete")
 async def delete_item(
-    body: ItemDelete, current_subject: str = Depends(get_current_subject)
+    body: ItemDelete,
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
 ) -> dict:
     try:
-        deleted = await run_in_threadpool(library.delete_item, body.id, body.fingerprint)
+        removed = await run_in_threadpool(library.delete_item, body.id, body.fingerprint)
     except ValueError as exc:
         raise HTTPException(status_code = 400, detail = str(exc))
     except library.DeleteIncomplete as exc:
@@ -246,14 +298,13 @@ async def delete_item(
         ) from exc
     except OSError as exc:
         raise _file_error(exc, "library.delete_failed", "Could not delete the file.") from exc
-    if not deleted:
+    if not removed:
         raise HTTPException(status_code = 404, detail = "Item not found")
-    return {"ok": True}
+    return {"ok": True, "versions": [_for_caller(item_id, via_api_key) for item_id in removed]}
 
 
 def _file_error(exc: OSError, event: str, detail: str) -> HTTPException:
-    """Windows refuses to replace or delete a file another program holds open, so that one says
-    what to do; anything else is logged and answered without the path."""
+    """A file held open by another program (Windows) gets a 409 saying what to do; other errors hide the path."""
     if isinstance(exc, PermissionError):
         logger.info("%s: %s", event, exc)
         return HTTPException(status_code = 409, detail = "The file is in use. Close it and try again.")
@@ -271,7 +322,14 @@ async def add_item_to_project(
 
     def _copy() -> dict:
         with library.project_item(body.id) as item:
-            copied = copy_into_project(item.handle, body.projectId, item.folder, item.project_name)
+            copied = copy_into_project(
+                item.handle,
+                body.projectId,
+                item.folder,
+                item.project_name,
+                # Items in "files" can change after they were added; gallery items cannot.
+                new_versions = item.folder == "files",
+            )
         library.invalidate_listing()
         return copied
 
@@ -295,7 +353,7 @@ def _reveal(path) -> None:
     from utils.paths.file_manager import file_manager_kind
     from utils.paths.path_utils import reveal_in_file_manager
 
-    # The UI hides Reveal on such a host; a direct call must not open a window nobody sees.
+    # A direct call must not open a window nobody sees.
     if file_manager_kind() is None:
         raise HTTPException(status_code = 503, detail = "No file manager is available on this machine")
     try:
@@ -328,27 +386,29 @@ async def reveal_item(body: ItemRef, current_subject: str = Depends(get_current_
 
 @router.get("/items/thumbnail")
 def get_item_thumbnail(
-    id: str = Query(max_length = 4096), current_subject: str = Depends(get_current_subject)
+    request: Request,
+    id: str = Query(max_length = 4096),
+    current_subject: str = Depends(get_current_subject),
 ):
     """An image or video item's card picture. The client adds the item's version to the URL, so it
-    can cache."""
+    can cache. The ETag still confirms that copy after the token changes (Vary: Authorization)."""
     id = _from_caller(id)
     try:
-        data = library.thumbnail(id)
+        etag, data = library.thumbnail(id, _held_tags(request))
     except LookupError:
         raise HTTPException(status_code = 404, detail = "Item not found")
     except (RuntimeError, OSError) as exc:
         logger.info("library.thumbnail_unavailable: %s", exc)
         raise HTTPException(status_code = 501, detail = "No thumbnail for this item")
-    return Response(
-        content = data,
-        media_type = "image/webp",
-        headers = {
-            "Cache-Control": "private, max-age=31536000, immutable",
-            "Vary": "Authorization",
-            **_NOSNIFF,
-        },
-    )
+    headers = {
+        "Cache-Control": "private, max-age=31536000, immutable",
+        "ETag": etag,
+        "Vary": "Authorization",
+        **_NOSNIFF,
+    }
+    if data is None:
+        return Response(status_code = 304, headers = headers)
+    return Response(content = data, media_type = "image/webp", headers = headers)
 
 
 @router.api_route("/items/download", methods = ["GET", "HEAD"])
@@ -380,8 +440,7 @@ def _send(
     headers: dict,
     span = None,
 ) -> Response:
-    """The open file, or its (first, last) ``span`` as a 206, never past Content-Length even if the
-    file grows meanwhile, as the sandbox route streams; the headers alone for a HEAD."""
+    """Never streams past Content-Length, even if the file grows meanwhile."""
     start, end = span or (0, item.size - 1)
     headers["Content-Length"] = str(end - start + 1)
     status_code = 206 if span else 200
@@ -406,7 +465,7 @@ def _send(
     )
 
 
-# Media plays via a range-capable signed link scoped to one item; own secret and domain.
+# Signed media links are scoped to one item, with their own secret and domain.
 _STREAM_LINK_TTL = 6 * 3600
 _STREAM_LINK_SECRET = secrets.token_bytes(32)
 _STREAM_LINK_DOMAIN = b"unsloth-library-stream\0"
@@ -419,13 +478,11 @@ def _stream_signature(payload: str) -> str:
 
 
 def _sign_stream_id(item_id: str) -> str:
-    """A link token for ``item_id`` in the calling account."""
     payload = f"{account_access.media_link_target(item_id)}.{int(time.time()) + _STREAM_LINK_TTL}"
     return f"{payload}.{_stream_signature(payload)}"
 
 
 def _stream_link_account(token: str, item_id: str):
-    """The account a valid, unexpired token for ``item_id`` was minted in, else None."""
     parts = token.rsplit(".", 2)
     if len(parts) != 3:
         return None
@@ -441,8 +498,7 @@ def _stream_link_account(token: str, item_id: str):
 
 
 def _stream_type(item_id: str) -> Optional[str]:
-    """The exact audio or video type an item plays as, None for anything this route never serves.
-    Read in the item's own account; LookupError for an upload it does not have."""
+    """The exact audio/video type an item plays as, else None; LookupError for an upload its account lacks."""
     return _playable(library.item_type(item_id))
 
 
@@ -454,7 +510,7 @@ _RANGE_RE = re.compile(r"\s*bytes\s*=\s*([0-9]*)-([0-9]*)\s*", re.IGNORECASE)
 
 
 def _byte_range(request: Request, size: int) -> Optional[tuple[int, int]]:
-    """(first, last) inclusive, or None: other units, multi-range, malformed or If-Range are ignored"""
+    """Other units, multi-range, malformed or If-Range requests are ignored."""
     match = _RANGE_RE.fullmatch(request.headers.get("range") or "")
     if not match or request.headers.get("if-range") or match.groups() == ("", ""):
         return None
@@ -495,6 +551,29 @@ async def get_item_stream_url(
         raise HTTPException(status_code = 404, detail = "Item not found")
     query = urlencode({"id": id, "token": _sign_stream_id(id)})
     return {"url": f"/api/library/items/stream?{query}"}
+
+
+@router.get("/items/peaks")
+async def get_item_peaks(
+    id: str = Query(max_length = 4096), current_subject: str = Depends(get_current_subject)
+) -> dict:
+    from core.inference import audio_inputs, audio_peaks
+
+    id = _from_caller(id)
+
+    def _read() -> tuple[list[float], float]:
+        if not (_stream_type(id) or "").startswith("audio/"):
+            raise LookupError(id)
+        with library.open_item(id) as item:
+            return audio_peaks.file_outline(item.handle)
+
+    try:
+        peaks, seconds = await audio_peaks.limited(_read)
+        return {"peaks": peaks, "seconds": seconds}
+    except audio_inputs.AudioInputError as exc:
+        raise HTTPException(status_code = exc.status, detail = exc.detail) from None
+    except (LookupError, ValueError):
+        raise HTTPException(status_code = 404, detail = "Item not found")
 
 
 @router.api_route("/items/stream", methods = ["GET", "HEAD"])
@@ -540,7 +619,7 @@ async def get_locations(
 ) -> dict:
     from hub.utils.host_paths import redact_inventory_host_paths
 
-    # Settings > Library shows these to a signed-in user; an API key only gets redacted references.
+    # API keys only get redacted references.
     locations = await run_in_threadpool(library.locations)
     return redact_inventory_host_paths({"locations": locations}, via_api_key = via_api_key)
 
@@ -556,7 +635,7 @@ async def reveal_location(
     if body.key not in entries:
         raise HTTPException(status_code = 404, detail = "Unknown location")
     path = Path(entries[body.key]["path"])
-    # A missing chosen folder means an absent drive; creating it would write under the mount point.
+    # A missing chosen folder means an absent drive; mkdir would write under the mount point.
     if not entries[body.key]["available"]:
         raise HTTPException(
             status_code = 409,
@@ -664,7 +743,7 @@ async def upload_files(
             for item_id in ids:
                 library_db.update_entry(item_id, folder_id = folderId, move = True)
     except BaseException as exc:
-        # All or nothing, so a retry never duplicates files; spent grants return, else retry is refused
+        # All or nothing, so retries never duplicate; spent grants return, else a retry is refused.
         for record in records:
             await run_in_threadpool(library.delete_item, f"upload:{record['id']}")
         _release_leases(consumed)
@@ -690,7 +769,7 @@ def get_upload_file(upload_id: str, current_subject: str = Depends(get_current_s
     if record is None or path is None or not path.is_file():
         raise HTTPException(status_code = 404, detail = "File not found")
     content_type = _inline_type(record["contentType"])
-    # A note is saved through another URL, so the browser must ask again rather than reuse this.
+    # A note is saved through another URL, so the browser must revalidate.
     headers = {"Cache-Control": "private, no-cache", **_NOSNIFF}
     if content_type:
         return FileResponse(path, media_type = content_type, headers = headers)

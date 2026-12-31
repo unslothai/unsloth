@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Only a spawned backend holds UNSLOTH_STUDIO_NATIVE_PATH_LEASE_SECRET, so `isTauri` alone
-// is not enough. No React renderer here, so this asserts on source.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -67,7 +64,7 @@ test("the capability is read from /api/health and only latches on true", () => {
 });
 
 test("the health bit alone does not enable the picker inside the app", () => {
-  // An adopted survivor holds its own lease key, so it answers true while every grant fails.
+  // An adopted backend answers true while every grant fails.
   assert.ok(
     READINESS.includes("native_path_leases_usable"),
     "the hook must also ask the app whether the live backend is one it spawned",
@@ -81,7 +78,7 @@ test("the health bit alone does not enable the picker inside the app", () => {
 });
 
 test("an adopted backend keeps running and only loses lease-backed actions", () => {
-  // owned_stale routes through startRepair(), a network update, so a key mismatch must not force one.
+  // owned_stale starts a network update, so a lease key mismatch must not force it.
   assert.ok(
     !PREFLIGHT.includes("native_path_lease_secret_not_persisted") &&
       !PREFLIGHT.includes("native_path_lease_secret_not_shared"),

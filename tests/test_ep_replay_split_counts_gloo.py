@@ -20,7 +20,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_ep_expert_rows_gloo import _tiny_moe  # noqa: E402
 from test_tp_native_gloo import _free_port, _import_checkout_unsloth  # noqa: E402
 
+import peft  # noqa: E402
 import transformers  # noqa: E402
+from packaging.version import Version  # noqa: E402
 
 SEQ, STEPS = 32, 2
 
@@ -55,8 +57,8 @@ def _counting(dist, counts):
 
 
 def _abandoned(rank, device, reentrant):
-    """What is still kept after passes that never finish their backward, the garbage collector off."""
     import gc
+    import time
 
     from unsloth.models import ep_native
 
@@ -75,6 +77,14 @@ def _abandoned(rank, device, reentrant):
     shards = _shards(model)
     ids = torch.randint(0, 128, (1, SEQ), generator = torch.Generator().manual_seed(rank)).to(device)
     left = lambda: sum(len(v) for v in ep_native._KEPT_ROWS.values())
+
+    def released():
+        """Another thread can hold on to a finished pass for a few milliseconds more."""
+        end = time.monotonic() + 10
+        while left() and time.monotonic() < end:
+            time.sleep(0.001)
+        return left()
+
     loss = lambda: model(input_ids = ids, labels = ids).loss
     seen = {}
     gc.collect()
@@ -83,7 +93,7 @@ def _abandoned(rank, device, reentrant):
     kept = loss()
     seen["graph alive"] = left()
     del kept
-    seen["forward without backward"] = left()
+    seen["forward without backward"] = released()
 
     kept = loss()
     model.eval()
@@ -93,7 +103,7 @@ def _abandoned(rank, device, reentrant):
     seen["eval between"] = left()
     kept.backward()
     del kept
-    seen["after that backward"] = left()
+    seen["after that backward"] = released()
 
     # The second block raises on every rank: in the first pass, then in the recompute.
     experts, fail = ep_native._ep_experts, {"replay": False}
@@ -109,7 +119,7 @@ def _abandoned(rank, device, reentrant):
         loss()
     except RuntimeError as e:
         assert "stopped here" in str(e), e
-    seen["forward raised"] = left()
+    seen["forward raised"] = released()
     fail.update(replay = True, armed = False)
     kept = loss()
     fail["armed"] = True
@@ -119,7 +129,7 @@ def _abandoned(rank, device, reentrant):
         assert "stopped here" in str(e), e
         seen["raised in the recompute"] = left()
     del kept
-    seen["backward raised"] = left()
+    seen["backward raised"] = released()
     gc.enable()
     return {"seen": seen}
 
@@ -277,9 +287,11 @@ def test_ep_checkpoint_replay_reuses_split_counts():
             assert torch.equal(la, lb), (rank, la, lb)
         for ga, gb in zip(a["grads"], b["grads"]):
             assert ga.keys() == gb.keys()
-            # Router LoRA grads flow through the replayed routing weights.
-            assert any(".mlp.gate.lora_" in n for n in ga), sorted(ga)[:4]
-            assert any(".experts." in n and "lora_" in n for n in ga)
+            if Version(peft.__version__) >= Version(
+                "0.20"
+            ):  # older: "all-linear" leaves the router and the experts out
+                assert any(".mlp.gate.lora_" in n for n in ga), sorted(ga)[:4]
+                assert any(".experts." in n and "lora_" in n for n in ga)
             for name in ga:
                 assert torch.equal(ga[name], gb[name]), (rank, name)
 
@@ -289,7 +301,6 @@ def test_ep_checkpoint_replay_reuses_split_counts():
     reason = "expert parallel needs fused MoE expert stacks (transformers >= 5)",
 )
 def test_ep_checkpoint_replay_reuses_kept_rows():
-    """UNSLOTH_EP_KEEP_ROWS: the recompute reads the first pass's rows; the same losses and gradients, bit for bit."""
     kept, sent, one = _spawn(True, keep = "1"), _spawn(True, keep = "0"), _spawn(True, keep = "one_rank")
     for rank in range(2):
         a, b, c = kept[rank], sent[rank], one[rank]
@@ -311,7 +322,6 @@ def test_ep_checkpoint_replay_reuses_kept_rows():
 )
 @pytest.mark.parametrize("checkpoint", ["non_reentrant", "reentrant"])
 def test_abandoned_passes_free_their_kept_rows(checkpoint):
-    """Kept rows go with the graph of their pass: no backward, an evaluation in between, an error on the way."""
     for res in _spawn(True, keep = f"abandoned {checkpoint}"):
         assert res["seen"] == {
             "graph alive": 2,
@@ -337,8 +347,10 @@ class _Shard:
     "steps, peak_gb, held, expected",
     [(0, 2, 0, False), (1, 2, 0, True), (1, 11.5, 0, False), (1, 11.5, 2 * 2**30, True)],
 )
-def test_rows_are_kept_only_with_room(monkeypatch, steps, peak_gb, held, expected):
-    """The first step never keeps; later ones do when the peak of the earlier steps left room for all blocks."""
+def test_rows_are_kept_only_with_room(
+    own_unsloth_import, monkeypatch, steps, peak_gb, held, expected
+):
+    """The first step never keeps rows; later ones need room under the earlier steps' peak."""
     _import_checkout_unsloth()
     from unsloth.models import ep_native
 
@@ -358,8 +370,7 @@ def test_rows_are_kept_only_with_room(monkeypatch, steps, peak_gb, held, expecte
     assert ep_native._room_for_rows(_Shard, Row) is False
 
 
-def test_a_new_trainer_starts_with_fresh_measurements(monkeypatch):
-    """Two models keep apart, a second trainer starts over, and rows another rank refused do not count as held."""
+def test_a_new_trainer_starts_with_fresh_measurements(own_unsloth_import, monkeypatch):
     _import_checkout_unsloth()
     from unsloth.models import ep_native
 

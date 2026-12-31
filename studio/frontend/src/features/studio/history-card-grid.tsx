@@ -15,7 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Spinner } from "@/components/ui/spinner";
 import { fetchDeviceType, usePlatformStore } from "@/config/env";
-import { bumpInventoryVersion } from "@/features/hub";
+import { ForeignFilesNote, bumpInventoryVersion } from "@/features/hub";
 import type { TrainingRunSummary } from "@/features/training";
 import {
   HistoryRequestError,
@@ -733,6 +733,9 @@ export function HistoryCardGrid({
                 )}
               </span>
             </label>
+          )}
+          {!deleteTargetShared && deleteArtifacts && (
+            <ForeignFilesNote path={deleteTargetRun?.output_dir} />
           )}
           <AlertDialogFooter>
             <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>

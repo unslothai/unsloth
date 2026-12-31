@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An explicit int8 LTX-2.5 pick on ROCm RDNA reads the hosted INT8 ConvRot DiT as native W8A8 Linears instead of
-quantising the dense shards weight-only at load. AUTO, CUDA and the kill switches keep the previous routes."""
-
 from __future__ import annotations
 
 import sys
@@ -87,7 +84,7 @@ def nvidia(monkeypatch):
 
 def test_ltx25_carries_the_rdna_explicit_w8a8_evidence():
     assert "16.01 vs 18.61 s/clip" in str(tq._FAMILY_RDNA_EXPLICIT_W8A8.get("ltx-2.5"))
-    # AUTO is untouched: no AUTO W8A8 row, so gfx1151 AUTO keeps bf16.
+    # No AUTO W8A8 row, so gfx1151 AUTO keeps bf16.
     assert "ltx-2.5" not in tq._FAMILY_RDNA_AUTO_W8A8
 
 
@@ -141,7 +138,7 @@ def test_rocm_without_the_measured_w8a8_tier_keeps_weight_only(monkeypatch, read
     ],
 )
 def test_rocm_only_measured_archs_run_explicit_w8a8(monkeypatch, arch, engaged):
-    # gfx1151, and gfx1201 with 32 GB when it reads the hosted file; others keep weight-only.
+    # gfx1151, and 32 GB gfx1201 reading the hosted file, run W8A8; others stay weight-only.
     asked = _host(monkeypatch, rocm = True, arch = arch)
     card = types.SimpleNamespace(device = "cuda", dtype = torch.bfloat16, ordinal = 1)
     from_dense = arch == "gfx1151"
@@ -168,7 +165,7 @@ def test_rocm_only_measured_archs_run_explicit_w8a8(monkeypatch, arch, engaged):
     )
     assert (resident is not None) is engaged
     assert offloaded is None or bool(offloaded.get("act_int8")) is engaged
-    # the target card's own arch, by its ordinal (never the current device)
+    # Only the target card's ordinal is probed, never the current device.
     assert asked and set(asked) == {1}
 
 
@@ -183,7 +180,7 @@ def test_rocm_unreadable_arch_keeps_weight_only(rocm, monkeypatch):
 
 @pytest.mark.parametrize("pair", [WAN, TI2V])
 def test_rocm_other_video_families_are_unchanged(rocm, pair):
-    # Wan A14B's hosted file is a torchao pickle; TI2V-5B has no hosted native file and no W8A8 evidence.
+    # Wan A14B's hosted file is a torchao pickle; TI2V-5B has no hosted native file.
     assert V._video_rocm_hosted_scheme(_fam(pair), "int8", GPU_BF16) is None
     assert V._video_int8_act(GPU_BF16, _fam(pair), "int8") is False
 
@@ -298,7 +295,7 @@ def _plan(monkeypatch, requested):
 
 
 def test_rocm_planner_stages_the_hosted_file_for_explicit_int8(rocm, monkeypatch):
-    # ROCm seeds no torchao checkpoint (dense_transformer_supported is False there).
+    # ROCm seeds no torchao checkpoint.
     assert not tq.dense_transformer_supported(GPU_BF16)
     got, out = _plan(monkeypatch, "int8")
     assert got == V.DENOISER_SEED_DECLINED and out == ["int8"]

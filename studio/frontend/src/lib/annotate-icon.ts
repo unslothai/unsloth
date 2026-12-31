@@ -3,7 +3,7 @@
 
 import type { IconSvgElement } from "@hugeicons/react";
 
-// Hugeicons square-dashed-mouse-pointer (MIT), newer than the installed core-free-icons.
+// Hugeicons square-dashed-mouse-pointer (MIT); installed core-free-icons lacks it.
 export const SquareDashedMousePointerIcon: IconSvgElement = [
   [
     "path",

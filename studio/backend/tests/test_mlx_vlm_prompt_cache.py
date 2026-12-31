@@ -116,7 +116,7 @@ class FakeCacheList:
 
 
 class FakeSimpleKV:
-    """Encoder-decoder entry: rows counted in ``cache_length``, not ``offset``."""
+    """Rows are counted in cache_length, not offset."""
 
     state = property(lambda self: self.keys)
 
@@ -160,7 +160,6 @@ def run_generation(
     step = STEP,
     **kwargs,
 ):
-    """mlx-vlm's prefill loop: grid chunks over all but the last token, then it."""
     n = len(token_ids)
     pos = start
     while n - pos > 1:
@@ -300,8 +299,6 @@ def test_recording_forward_copies_the_cache_after_the_chosen_forward(fake_mx, ca
 
 
 def test_recording_forward_copies_what_generation_converted_after_the_boundary_forward(fake_mx):
-    """mlx-vlm quantizes the live cache after a chunk; the snapshot must hold that."""
-
     class FakeQuantizedKV(FakeKV):
         pass
 
@@ -415,7 +412,7 @@ def test_store_serves_the_longest_prefix_and_evicts_to_fit(fake_mx):
     assert store.lookup("m", a + [0], limit = 256)[1] == 256
     assert store.nbytes == 4 * 512 and len(store) == 2
     assert not store.store("m", [4] * 800, _snapshot([4] * 800), hold = False)
-    assert store.store("m", [4] * 800, _snapshot([4] * 800))  # held apart
+    assert store.store("m", [4] * 800, _snapshot([4] * 800))
     assert len(store) == 2 and store.nbytes == 4 * 512
 
     store = VLMPromptSnapshotStore(max_bytes = 10**9, max_entries = 2)
@@ -438,7 +435,7 @@ def test_store_serves_the_longest_prefix_and_evicts_to_fit(fake_mx):
 
 
 def _over_budget_store():
-    """256 rows fit the budget; one request's 512 boundary and 699 replay are held."""
+    """256 rows fit the budget; the 512 boundary and 699 replay are held."""
     store, ids = VLMPromptSnapshotStore(max_bytes = 4 * 300), list(range(1000))
     store.store("m", ids[:256], _snapshot(ids[:256]))
     assert store.store("m", ids[:512], _snapshot(ids[:512]))
@@ -451,7 +448,6 @@ def test_snapshots_over_the_budget_are_held_for_the_chats_next_lookup_only(fake_
     assert len(store) == 1 and store.nbytes == 4 * 256 and len(store._held) == 2
     assert ("m", tuple(ids[:512])) in store and ("m", tuple(ids[:699])) in store
 
-    # Another key, another prefix, an earlier boundary: served as before, and released.
     for key, prompt, limit, reused in (
         ("t", ids, 768, 0),
         ("m", [-1] + ids[1:], 768, 0),
@@ -464,19 +460,16 @@ def test_snapshots_over_the_budget_are_held_for_the_chats_next_lookup_only(fake_
     store._entries[("m", tuple(ids[:768]))] = (_snapshot(ids[:768]), 0)
     assert store.lookup("m", ids, 768)[1] == 768 and not store._held
 
-    # The boundary is handed over, uncopied, and its replay goes with it.
     store, ids = _over_budget_store()
     held = store._held._entries[("m", tuple(ids[:512]))][0]
     assert store.lookup("m", ids[:800], limit = 768) == (held, 512)
     assert ("m", tuple(ids[:512])) not in store and not store._held and len(store) == 1
     assert not fake_mx
 
-    # The replay serves the same prompt again and stays, with the boundary reading through it.
     store, ids = _over_budget_store()
     assert store.lookup("m", ids[:700], limit = 512)[1] == 699 and len(store._held) == 2
     assert store.lookup("m", ids[:700], limit = 512)[1] == 699
 
-    # One chat at a time; release follows every way the store frees.
     assert store.store("t", ids[:400], _snapshot(ids[:400]))
     assert list(store._held._entries) == [("t", tuple(ids[:400]))]
     for free in (
@@ -504,14 +497,14 @@ def test_a_long_chat_resumes_from_its_held_snapshot_without_a_copy(fake_mx):
     fake_mx.clear()
     session, cache, stored = _generate(store, language_model, ids[:900])
     assert session.reused_tokens == 512 and cache is held and stored
-    assert len(fake_mx) == 2  # the two captures; nothing kept of what it resumed from
+    assert len(fake_mx) == 2
     assert [len(item[1]) for item in store._held._entries] == [768, 899]
 
     fake_mx.clear()
     session, cache, stored = _generate(store, language_model, ids[:900])
     assert session.reused_tokens == 899 and cache[0].offset == 900 and len(fake_mx) == 1
     assert ("m", tuple(ids[:899])) in store and ("m", tuple(ids[:768])) in store
-    assert store._held._entries[("m", tuple(ids[:899]))][0][0].offset == 899  # never advanced
+    assert store._held._entries[("m", tuple(ids[:899]))][0][0].offset == 899
     session, _cache, _stored = _generate(store, language_model, ids[:1] + ids[2:900])
     assert session.reused_tokens == 0 and ("m", tuple(ids[:768])) not in store
 
@@ -525,7 +518,7 @@ def test_a_batched_row_takes_what_is_held_and_holds_nothing(fake_mx, served):
     row = VLMBatchRowCache(store, "m", make_cache, step = STEP)
     prefix, cache = _prefill_row(row, ids[: 900 if served == 512 else 700])
     assert prefix == served and cache is held and not store._held and len(store) == 0
-    assert len(fake_mx) == (2 if served == 512 else 0)  # its own checkpoints, then dropped
+    assert len(fake_mx) == (2 if served == 512 else 0)
 
 
 def test_session_captures_the_boundary_and_resumes_leaving_a_copy_behind(fake_mx):
@@ -600,7 +593,7 @@ class _VLM:
 
 
 def _fake_generate_step(input_ids, model, _pixels, _mask, prompt_cache, prefill_step_size, **kw):
-    """mlx-vlm 0.8.0's prefill (ar.py:427-511), the branch shortening a forward included."""
+    """mlx-vlm 0.8.0's prefill (ar.py:427-511)."""
     hook, lengths = (
         kw.pop("prompt_cache_checkpoint", None),
         kw.pop("prompt_cache_checkpoint_lengths", []),
@@ -646,7 +639,7 @@ def _stream(
     accept = True,
     **kwargs,
 ):
-    """mlx-vlm's stream_generate around a ``prompt_cache_state`` (dispatch.py:972-990)."""
+    """mlx-vlm's stream_generate around a prompt_cache_state (dispatch.py:972-990)."""
     kwargs.update(prompt_cache = session.cache, prefill_step_size = session.window)
     # stream_generate always passes APC's checkpoint keywords, empty without APC.
     kwargs.update(prompt_cache_checkpoint = None, prompt_cache_checkpoint_len = None)
@@ -686,7 +679,7 @@ def test_the_seam_captures_on_mlx_vlms_own_chunks_and_keeps_the_class(fake_mx, s
         _stream(session, seam, _VLM(lm), ids + list(range(700, 800)), **kwargs)
     assert session.reused_tokens == 512 and [r[0] for r in lm.rows] == [256, 31, 1]
     assert cache_entries_offset(session._forward.record.snapshot) == 768
-    # No forward sees a position table: positions come from the primed state at the cache offset.
+    # No forward sees a position table: positions come from primed state at the cache offset.
     assert all(
         r[1] is SeamModel and r[2].keys() & {"position_ids", "per_layer_inputs"} == set()
         for r in lm.rows
@@ -724,7 +717,6 @@ def test_a_wide_forward_is_captured_inside_without_splitting_it(fake_mx, seam, m
     lm.armed = lambda: armed[-1:] == [1]
     with Session(store, "m", lm, make_cache, dispatch = seam, window = 512) as session:
         _stream(session, seam, _VLM(lm), list(range(1400)))
-    # Armed for exactly the third outer forward, the one holding row 1280.
     assert [r[0] for r in lm.rows] == [512, 512, 375, 1] and armed == [256, 1, 0]
     assert [r[3] for r in lm.rows] == [False, False, True, False]
     assert session._forward.record.snapshot == ["copy"] * 3
@@ -817,7 +809,6 @@ def test_no_resume_starts_before_an_audio_placeholder(fake_mx):
         store.store("m", prompt[:512], _snapshot(range(512)))
         session = Session(store, "m", FakeLanguageModel(), make_cache, audio_token_ids = (7,))
         assert session.find_prefix_length(prompt) == served
-    # Nor a media block's, which counts image rows alone.
     block = FakeMediaBlock(100)
     block.store = store
     for audio_at, served in ((150, 0), (None, 100)):
@@ -1051,29 +1042,25 @@ def test_a_lone_batched_row_holds_its_snapshots_from_the_cache_it_hands_back(rin
     assert [e.keys for _n, skeleton, _r in row._skeletons for e in skeleton[::2]] == [None] * 4
     row.retire(take)
     holds([512, 699])
-    # A regenerate banks nothing, so it holds again what served it and the boundary it extends.
+    # A regenerate banks nothing, so it re-holds what served it and the boundary it extends.
     row = VLMBatchRowCache(store, "m", plain, step = STEP, alone = lambda: alone[0])
     take = prefill(row, ids[:700])
     assert not store._held and cache_entries_offset(take()) == 705
     row.retire(take)
     holds([512, 699])
-    # A prompt one past the boundary resumes it whole and holds it again, not the longer replay.
     row = VLMBatchRowCache(store, "m", plain, step = STEP, alone = lambda: alone[0])
     row.retire(prefill(row, ids[:513]))
     holds([512])
-    # The next turn resumes the boundary and holds only what it banks itself.
     row = VLMBatchRowCache(store, "m", plain, step = STEP, alone = lambda: alone[0])
     take = prefill(row, ids[:900])
     assert [n for n, _skeleton, _replay in row._skeletons] == [768, 899]
     row.retire(take)
     holds([768, 899])
-    # A short turn inside that boundary's chunk banks only its replay and holds the boundary again.
     row = VLMBatchRowCache(store, "m", plain, step = STEP, alone = lambda: alone[0])
     row.retire(prefill(row, ids[:950]))
     holds([768, 949])
 
-    # Held only by a row alone in the batch, from a cache holding its rows in order, and only
-    # where unsloth-zoo hands that cache back.
+    # Held only for a row alone in the batch, with rows in order, when unsloth-zoo returns its cache.
     short = prefill(VLMBatchRowCache(None, "m", plain), ids[:600], decoded = 0)
     slid = prefill(VLMBatchRowCache(None, "m", wrapped), ids[:700], decoded = 0)
     for layout, alone[0], handed in (
@@ -1089,7 +1076,6 @@ def test_a_lone_batched_row_holds_its_snapshots_from_the_cache_it_hands_back(rin
         assert not store._held and len(store) == 0 and not row._skeletons
     prefill(VLMBatchRowCache(store, "m", plain, step = STEP), ids[:700])
     assert not store._held and len(store) == 0
-    # Within the budget a row banks copies as it prefills.
     store = VLMPromptSnapshotStore(max_bytes = 10**9)
     row = VLMBatchRowCache(store, "m", plain, step = STEP, alone = lambda: True)
     prefill(row, ids[:700])
@@ -1140,7 +1126,6 @@ def test_a_batched_row_banks_a_boundary_without_waiting_on_the_gpu(monkeypatch, 
 
 
 def _prefill_row(state, token_ids):
-    """unsloth-zoo's batched row: resume the opened cache, checkpoint where a grid chunk ends."""
     cache, lengths = state.open(token_ids)
     done = prefix = cache_entries_offset(cache)
     while len(token_ids) - done > 1:
@@ -1178,8 +1163,6 @@ def test_a_batched_row_resumes_and_banks_what_the_single_path_does(fake_mx, medi
 
 
 class FakeMediaBlock:
-    """A prompt's first ``rows`` rows are its image; prefilled outside the count."""
-
     fail = False
     prefilled = 0
     store = None
@@ -1233,7 +1216,6 @@ def test_session_prefills_the_media_block_and_chains_from_it(fake_mx, caplog):
     session, _cache, stored = generate(200, honour_reuse = False)
     assert session.reused_tokens == 100 and not stored
 
-    # Over the budget the block is not held beside the generation that produced it.
     small, prompt = VLMPromptSnapshotStore(max_bytes = 100), _block_prompt(500)
     block.store = small
     with Session(small, "m", language_model, make_cache, **kwargs) as session:
@@ -1325,7 +1307,6 @@ def test_session_defaults_to_mlx_vlm_prefill_step(fake_mx):
     ids = ["none", "zero", "negative", "string", "unreadable"],
 )
 def test_a_step_no_grid_can_be_built_on_falls_back_instead_of_raising(monkeypatch, default):
-    """The step divides every boundary; one that cannot must fall back, not fail generation."""
     module = types.ModuleType("mlx_vlm.generate.common")
     module.DEFAULT_PREFILL_STEP_SIZE = default
     monkeypatch.setitem(sys.modules, "mlx_vlm", types.ModuleType("mlx_vlm"))
@@ -1357,7 +1338,7 @@ def test_a_module_that_names_no_step_falls_back(monkeypatch):
 
 
 class FakeSlottedKV:
-    """A cache whose fields live in ``__slots__``: ``vars()`` cannot reach them."""
+    """vars() cannot reach __slots__ fields."""
 
     __slots__ = ("keys", "offset")
     state = property(lambda self: self.keys)
@@ -1368,8 +1349,6 @@ class FakeSlottedKV:
 
 
 class FakeDictKV:
-    """A cache holding its arrays in a dict, as a hybrid layout would."""
-
     state = property(lambda self: self.tensors)
 
     def __init__(self):
@@ -1378,7 +1357,6 @@ class FakeDictKV:
 
 
 def test_copy_walks_a_dict_held_state(fake_mx):
-    """A dict of arrays must be copied, or the next generation writes into the stored copy."""
     live = [FakeCacheList(FakeDictKV())]
     saved = copy_cache_entries(live)
     assert saved[0].caches[0].tensors is not live[0].caches[0].tensors
@@ -1389,8 +1367,6 @@ def test_copy_walks_a_dict_held_state(fake_mx):
 
 
 def test_copy_refuses_a_cache_it_cannot_walk_rather_than_sharing_it(fake_mx):
-    """Nested unrecognised caches are refused, not shared: sharing lets a turn advance a live cache
-    and costs the next turn its answer, while refusing only costs reuse."""
     with pytest.raises(TypeError):
         copy_cache_entries([FakeCacheList(FakeSlottedKV())])
 
@@ -1437,8 +1413,7 @@ def test_copy_shares_buffers_yet_keeps_what_the_live_cache_overwrites():
 
 
 def test_session_restores_the_model_when_one_host_is_named_twice(fake_mx):
-    """policy_hosts may list one object twice (the language model falls back to the model), so
-    unpatching twice must not strand the recording class."""
+    """policy_hosts may list one object twice, so unpatching twice must still restore the class."""
     store = VLMPromptSnapshotStore(max_bytes = 10**9)
     host = FakeHost()
     before = type(host)
@@ -1449,7 +1424,6 @@ def test_session_restores_the_model_when_one_host_is_named_twice(fake_mx):
 
 
 def test_session_restores_the_model_even_if_unpatching_fails(fake_mx):
-    """A failed unpatch must still restore the model, or later requests use a stale forward."""
     store = VLMPromptSnapshotStore(max_bytes = 10**9)
     host = FakeHost()
     before = type(host)
@@ -1725,7 +1699,7 @@ def test_a_resumed_turn_moves_its_lineage_and_publishes_exact_rows(request):
         return session.reused_tokens, sorted(len(i[1]) for i in store._entries), list(during)
 
     assert turn(first, True) == (0, [512, 699], [[]] * 4)
-    assert turn(first[:600], False) == (512, [512], [])  # no write: the served rows are a view
+    assert turn(first[:600], False) == (512, [512], [])
     assert turn(ids, True) == (512, [512, 1024, 1099], [[]] * 4)
     assert turn(ids, True) == (1099, [512, 1024, 1099], [[]]) and "m" in store._replays
     # The ring wraps past 1100 rows, so 1024 and its 512 reader keep rows of their own.
@@ -1740,7 +1714,7 @@ def test_a_resumed_turn_moves_its_lineage_and_publishes_exact_rows(request):
 def test_publish_keeps_only_rows_the_final_cache_still_holds(fault):
     cache = pytest.importorskip("mlx_vlm.models.cache")
     final = [cache.KVCache(), cache.RotatingKVCache(16), cache.KVCache(), cache.KVCache()]
-    _write_positions(final[3:], 5)  # final[2] stays empty: neither one tracks the stream
+    _write_positions(final[3:], 5)
     _write_positions(final[:2], 12)
     rows = 17 if fault == "converts" else 16  # converting moves no KV; the ring wraps in 17
     keeps = functools.partial(snapshots._owner_eligible, rows = rows, converts = rows > 16)
@@ -1786,7 +1760,6 @@ def test_eviction_keeps_the_boundaries_that_shared_an_evicted_or_held_replay(req
         entries[0].keys, entries[0].values = (array * 1 for array in entries[0].state)
         store.store(key, ids[:n], entries, replay = replay, lineage = lineage)
 
-    # The replay is evicted, or held if stored last; without lineage, plain LRU drops the boundary.
     for last, lineage in (("o", True), ("m", True), ("m", False)):
         store = VLMPromptSnapshotStore(budget)
         sequence = [("m", 512, False), ("m", 960, False), ("o", 600, False), ("m", 1024, True)]

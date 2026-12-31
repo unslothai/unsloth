@@ -21,13 +21,16 @@ export {
 export {
   getTrainingMethodLabel,
   isGrpoSupported,
+  isTextDataset,
   isRawTextDatasetFormat,
   isTrainingLoraVariantSupportedOnDevice,
   isTrainingModelTypeSupportedOnDevice,
   parseBackendTrainingMethod,
+  showsAudioLoraSwitch,
+  showsImageLoraSwitches,
   trainingTakesContextLength,
 } from "./lib/training-methods";
-export { readsOwnColumns } from "./lib/fresh-dataset-check";
+export { datasetCheckWarning, readsOwnColumns } from "./lib/fresh-dataset-check";
 export { grpoRequestFrom, grpoValidationError } from "./lib/grpo-config";
 export { parseRlHistory } from "./lib/training-sse-stream";
 export {
@@ -46,6 +49,7 @@ export {
 export { useMaxStepsEpochsToggle } from "./hooks/use-max-steps-epochs-toggle";
 export { useDrafterCapability } from "./hooks/use-drafter-capability";
 export { drafterEligible } from "./lib/drafter-config";
+export { shownWarmupSteps } from "./lib/embedding-warmup";
 export { HfDatasetSubsetSplitSelectors } from "./components/hf-dataset-subset-split-selectors";
 export { useDatasetPreviewDialogStore } from "./stores/dataset-preview-dialog-store";
 export {

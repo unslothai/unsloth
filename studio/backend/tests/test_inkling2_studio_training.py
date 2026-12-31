@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Inkling 2 training in Studio: QLoRA survives the latest-transformers sidecar, and
-"Train on completions" masks with Inkling's role tokens, so end-of-turn tokens are trained."""
-
 import asyncio
 import sys
 from pathlib import Path
@@ -73,14 +70,12 @@ def test_no_sidecar_never_forces_16bit(monkeypatch):
 
 
 def test_training_load_stays_4bit_for_inkling2_on_the_sidecar(monkeypatch):
-    """The flip /api/train/start and the worker both apply (provenance.effective_training_load_in_4bit)."""
     from core.training.provenance import effective_training_load_in_4bit
 
     _sidecar(monkeypatch, INKLING_CFG)
     assert effective_training_load_in_4bit({"load_in_4bit": True}, INKLING, None) is True
     _sidecar(monkeypatch, NEW_ARCH_CFG)
     assert effective_training_load_in_4bit({"load_in_4bit": True}, "x/new", None) is False
-    # A 4-bit Inkling checkpoint resumes on the sidecar: its load mode is unchanged.
     _sidecar(monkeypatch, INKLING_CFG)
     assert (
         effective_training_load_in_4bit(
@@ -148,7 +143,6 @@ def test_text_only_inkling2_config_keeps_4bit(monkeypatch):
 
 
 def test_bnb_checkpoint_is_not_called_16bit(monkeypatch):
-    """A bnb checkpoint loads 4-bit from its own quantization_config, so a 16-bit claim would be false."""
     cfg = {
         **NEW_ARCH_CFG,
         "quantization_config": {"quant_method": "bitsandbytes", "load_in_4bit": True},
@@ -158,7 +152,6 @@ def test_bnb_checkpoint_is_not_called_16bit(monkeypatch):
 
 
 def test_offered_install_keeps_4bit_for_a_bnb_checkpoint(monkeypatch):
-    """The install the Train tab offers leads to the 4-bit load above, so it must not announce 16-bit."""
     cfg = {
         **NEW_ARCH_CFG,
         "quantization_config": {"quant_method": "bitsandbytes", "load_in_4bit": True},
@@ -204,7 +197,7 @@ def test_inkling2_masks_with_role_tokens_not_glued_auto_markers():
         calls.append(kwargs)
         return trainer
 
-    # unsloth_zoo's auto-detect result for Inkling 2: both markers carry the previous turn's end tokens.
+    # unsloth_zoo's auto-detected Inkling 2 markers both carry the previous turn's end tokens.
     def glued(processor):
         return (
             "<|end_message|><|content_model_end_sampling|><|message_user|><|content_text|>",
@@ -242,7 +235,7 @@ def test_other_tokenizers_keep_auto_detection():
 
 
 def test_local_adapter_with_unreadable_base_reads_its_own_config(monkeypatch, tmp_path):
-    """Activation tiers a local adapter by its own config.json too; precision must read it when the base is unreachable."""
+    """Activation reads a local adapter's config.json; precision must too if the base is unreachable."""
     import json
 
     import utils.transformers_version as tv
@@ -266,7 +259,6 @@ def test_local_adapter_with_unreadable_base_reads_its_own_config(monkeypatch, tm
 
 
 def test_precision_check_resolves_a_remote_adapter_once(monkeypatch):
-    """The tier lookup and the architecture read share one remote_lora_base_scope."""
     import utils.transformers_version as tv
 
     scoped = []
@@ -305,7 +297,7 @@ def test_upgrade_check_runs_the_tier_lookup_once(monkeypatch):
 
 
 def test_role_tokens_skip_a_template_that_never_renders_them():
-    """An Inkling tokenizer carrying a ChatML template renders no role tokens; masking on them trains nothing."""
+    """A ChatML template renders no Inkling role tokens, so masking on them trains nothing."""
     from utils.datasets.completion_masking import apply_completion_masking
 
     class _ChatMLInkling(_InklingTokenizer):

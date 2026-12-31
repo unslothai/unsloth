@@ -26,6 +26,7 @@ import { setTrainingCompareHandoff } from "@/features/chat";
 import { tryFineTuneInDecisionApi } from "@/features/settings";
 import {
   getTrainingMethodLabel,
+  shownWarmupSteps,
   type TrainingViewData,
   useDuplicateTrainingRun,
   useTrainingActions,
@@ -121,7 +122,7 @@ export function ProgressSection({
       learningRate: state.learningRate,
       maxSteps: state.maxSteps,
       contextLength: state.contextLength,
-      warmupSteps: state.warmupSteps,
+      warmupSteps: shownWarmupSteps(state),
       optimizerType: state.optimizerType,
       loraRank: state.loraRank,
       loraAlpha: state.loraAlpha,
@@ -172,8 +173,10 @@ export function ProgressSection({
   const eta = data.etaSeconds ?? derivedEta;
 
   const stepsPerSecond =
-    etaStepsPerSecond(data.currentStep, data.totalSteps, data.etaSeconds) ??
-    sessionStepsPerSecond(data.currentStep, sessionStartStep, elapsed);
+    isHistorical && data.sessionStartStep == null
+      ? null
+      : etaStepsPerSecond(data.currentStep, data.totalSteps, data.etaSeconds) ??
+        sessionStepsPerSecond(data.currentStep, sessionStartStep, elapsed);
   const showHalfwayHint =
     data.phase === "training" && pct >= 50 && pct < 100;
   const showCompletedHint = data.phase === "completed" && !data.isDecision;
@@ -476,7 +479,8 @@ export function ProgressSection({
                       value: stepsPerSecond.toFixed(2),
                     })}
                 </span>
-                {data.currentNumTokens != null && (
+                {/* 0 is no count: runs saved by older versions stored it. */}
+                {!!data.currentNumTokens && (
                   <span>{t("studio.progress.tokens", { value: data.currentNumTokens })}</span>
                 )}
               </>
@@ -533,8 +537,7 @@ function LiveGpuPanel({
             <select
               value={selectedGpuIndex}
               onChange={(e) => setSelectedGpu(Number(e.target.value))}
-              // At the 16px coarse-pointer floor a 24px box clips descenders, and a long
-              // device name widens the row past the viewport.
+              // At the 16px coarse-pointer floor, h-6 clips descenders and long device names overflow the viewport.
               className="h-6 cursor-pointer rounded-full border border-border bg-popover px-1.5 py-0.5 text-ui-11 text-popover-foreground outline-none hover:bg-muted focus:border-ring transition-colors font-medium appearance-none pointer-coarse:h-auto pointer-coarse:min-w-0 pointer-coarse:max-w-full"
               title="Select GPU"
             >

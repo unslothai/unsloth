@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""RDNA W8A8 parity probe: its Triton builds run on a thread pool first (the same builds the probe launches, so its
-launches hit Triton's cache), and a ROCm RDNA W8A8 build quantised at load starts the probe with the load. CPU only:
-recording kernels stand in for Triton and compute the eager reference."""
-
 from __future__ import annotations
 
 import contextlib
@@ -20,8 +16,7 @@ from core.inference import diffusion_rdna_int8_tile_race as race
 
 
 def _sig(name, args, kwargs, m_index):
-    """What Triton keys a build on, as far as these kernels go: tensor dtypes, int arguments by their
-    specialisation (1, a multiple of 16, other; M is never specialised), constexprs and launch options."""
+    """Triton's build key: dtypes, int specialisation (1, multiple of 16; never M), constexprs, options."""
     parts = []
     for i, a in enumerate(args):
         if isinstance(a, torch.Tensor):
@@ -61,8 +56,6 @@ def _mm_ref(xq, wq, xs, ws, b, out, m, n, k, **kw):
 
 @pytest.fixture
 def fake_card(monkeypatch):
-    """CPU tensors through the real launch helpers; the kernels record each launch / build and compute the
-    reference."""
     log: list = []
     kern = types.SimpleNamespace(
         triton = types.SimpleNamespace(
@@ -102,7 +95,7 @@ def test_build_threads_follow_the_cpus_and_the_switch(monkeypatch):
     monkeypatch.setattr(rdna.os, "cpu_count", lambda: 6)
     assert rdna.parallel_build_workers() == 3
     monkeypatch.setattr(rdna.os, "cpu_count", lambda: 2)
-    assert rdna.parallel_build_workers() == 0  # one thread: the probe builds as before
+    assert rdna.parallel_build_workers() == 0  # With one thread the pool is off.
     for off in ("0", "off", "false"):
         monkeypatch.setenv(rdna.PARALLEL_BUILD_ENV, off)
         assert rdna.parallel_build_workers() == 0
@@ -127,7 +120,7 @@ def test_the_pool_builds_exactly_what_the_probe_launches(fake_card, monkeypatch)
     assert set(built) == launched
     names = {sig[0] for sig in launched}
     assert names == {"rotq_rows", "rotq_rows_packed", "w8a8_mm"}
-    # bf16 and fp16, all three GEMM tiles, with and without a bias
+    # bf16 and fp16, three GEMM tiles, with and without bias.
     mm = [sig for sig in launched if sig[0] == "w8a8_mm"]
     assert len(mm) == 2 * 3 * 2
 
@@ -156,7 +149,6 @@ def test_a_failed_build_leaves_the_judging_to_the_probe(fake_card, monkeypatch):
     monkeypatch.setenv(rdna.PARALLEL_BUILD_ENV, "4")
     stats = rdna._build_probe_kernels(torch.device("cpu"))
     assert 0 < stats["built"] < stats["jobs"]
-    # nothing a probe failure would set
     assert rdna._STATE["broken"] is None and rdna._ROTQ_FAST_OFF == {}
     assert not getattr(rdna._WARM, "on", False)
 
@@ -179,6 +171,20 @@ def test_a_stop_during_the_builds_decides_nothing(fake_card, monkeypatch):
     assert rdna.prepare(stop = stop) is False
     assert [kind for kind, _ in order] == ["build"] and rdna.state() == {}
     assert rdna.prepare() is True and order[-1][0] == "probe"
+
+
+def test_the_card_libraries_load_before_the_pool_starts(fake_card, monkeypatch):
+    order, build_one = [], rdna._build_one
+
+    def build(job, device):
+        order.append("build")
+        build_one(job, device)
+
+    monkeypatch.setattr(rdna, "load_card_libraries", lambda: order.append("library"))
+    monkeypatch.setattr(rdna, "_build_one", build)
+    monkeypatch.setenv(rdna.PARALLEL_BUILD_ENV, "4")
+    assert rdna._build_probe_kernels(torch.device("cpu"))["built"]
+    assert order.count("library") == 1 and order[0] == "library"
 
 
 def test_builds_run_on_the_pool_threads(fake_card, monkeypatch):
@@ -247,9 +253,6 @@ def test_a_stored_verdict_builds_nothing(monkeypatch):
     _ready(monkeypatch, order, stored = (None, None))
     assert rdna.prepare() is True
     assert order == []
-
-
-# -- the early start for a W8A8 build quantised at load (Krea-2: no hosted file) ------------------------------------
 
 
 @pytest.fixture

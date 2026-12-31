@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An exported image LoRA dropped into a custom models folder shows up in the Images LoRA picker, and
-never as a model in the model pickers."""
-
 from __future__ import annotations
 
 import asyncio
@@ -34,8 +31,7 @@ def _safetensors(
     return path
 
 
-# The registered-folder table itself (normalisation, denylist) is covered elsewhere; macOS tmp_path
-# lives under /private/var, which registration refuses, so the rows are faked here.
+# Rows are faked: registration refuses macOS tmp_path, which lives under /private/var.
 _FOLDERS: list = []
 
 

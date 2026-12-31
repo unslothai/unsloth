@@ -124,8 +124,8 @@ export function DetailerField({
   const set = <K extends keyof DetailerOptions>(key: K, value: DetailerOptions[K]) =>
     onOptionsChange({ ...options, [key]: value });
   return (
-    <div className="flex flex-col gap-2 pt-2" data-testid="images-detailer">
-      <div className="flex items-center justify-between">
+    <div className="flex flex-col gap-2" data-testid="images-detailer">
+      <div className="flex min-h-8 items-center justify-between">
         <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
           {DETAILER_LABEL}
           <InfoHint>{DETAILER_HINT}</InfoHint>

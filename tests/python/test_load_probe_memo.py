@@ -30,8 +30,7 @@ def _lora_forwards():
 
 @pytest.fixture(autouse = True)
 def _undo_process_wide_load_patches():
-    """FastModel.from_pretrained swaps PEFT's LoRA forwards and sets UNSLOTH_* variables for the whole process. Put
-    both back, or a later test in the same xdist worker runs on Unsloth's LoRA forward without asking for it."""
+    """Loading patches PEFT forwards and UNSLOTH_* env process-wide; undo both."""
     env = {k: v for k, v in os.environ.items() if k.startswith("UNSLOTH_")}
     forwards = _lora_forwards()
     yield

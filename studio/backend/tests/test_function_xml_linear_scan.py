@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""``<function=NAME><parameter=KEY>`` parsing asked ``_inside_open_parameter`` once per candidate tag and
-each call could rescan the text, so a long value full of tag literals took about a minute per megabyte.
-The parser, the strip and the healer now ask one ``_OpenParameterIndex`` per text."""
+"""Rescanning per candidate tag was quadratic; one _OpenParameterIndex per text avoids it."""
 
 from __future__ import annotations
 
@@ -62,8 +60,6 @@ def _random_texts(
 
 
 class _HelperIndex:
-    """The pre-index behaviour: every query is a fresh ``_inside_open_parameter`` scan of the text."""
-
     def __init__(self, content, **kwargs):
         self._content = content
         self._kwargs = kwargs
@@ -79,7 +75,7 @@ class _HelperIndex:
 
 
 def test_the_index_answers_like_the_shared_helper_at_every_offset(monkeypatch):
-    # No warm-up scans, so every query below is answered by the index.
+    # No warm-up scans, so the index answers every query.
     monkeypatch.setattr(tool_healing, "_OPEN_PARAMETER_SCAN_LIMIT", 0)
     for text in _random_texts(400, seed = 0) + _random_texts(100, seed = 1, max_pieces = 80):
         parser_inside = tool_healing._OpenParameterIndex(
@@ -114,7 +110,7 @@ CORPUS = _random_texts(200, seed = 2, max_pieces = 40) + [
     '<function name="f"><param name="p">' + '<function name="a">x' * 20 + "</param></function>",
     '<function name="f"><param name="p">1</param></function>\n<function name="a">',
 ]
-# sha256 of the outputs below for CORPUS, recorded on the per-tag scan implementation before the index.
+# sha256 of CORPUS outputs, recorded from the per-tag scan before the index.
 RECORDED_DIGEST = "ec6f0a0bd1f0d30eb09484035751ea862aa5fd0a0b9f6dda9f5195af7d58eccc"
 
 
@@ -142,7 +138,6 @@ def _digest(results):
 
 
 def test_outputs_match_the_per_tag_scan(monkeypatch):
-    """Calls, strips (final and mid-stream), heals with Auto-Heal on and off: identical to the helper-backed run."""
     default = [(_outputs(text), _streamed(text)) for text in CORPUS]
     monkeypatch.setattr(tool_healing, "_OPEN_PARAMETER_SCAN_LIMIT", 0)
     indexed = [(_outputs(text), _streamed(text)) for text in CORPUS]
@@ -150,9 +145,8 @@ def test_outputs_match_the_per_tag_scan(monkeypatch):
     scanned = [(_outputs(text), _streamed(text)) for text in CORPUS]
     assert indexed == scanned
     assert default == scanned
-    # Also covers the bounded wrapper and end-tag searches, which the helper swap above does not reach.
+    # The digest also covers wrapper and end-tag searches that the helper swap misses.
     assert _digest(default) == RECORDED_DIGEST
-    # The corpus must reach the function parser, not only fall through it.
     assert sum(len(out[0]) for out, _stream in indexed) >= 50
 
 
@@ -196,5 +190,5 @@ def test_a_megabyte_of_adversarial_markup_parses_in_linear_time(text):
     parse_tool_calls_from_text(text, enabled_tool_names = ENABLED)
     strip_tool_markup(text, final = True, enabled_tool_names = ENABLED)
     tool_healing.parse_tool_calls_from_text(text, enabled_tool_names = ENABLED)
-    # Base takes 20 s or more per case; 15 s leaves room for slow CI runners.
+    # The limit leaves room for slow CI runners.
     assert time.perf_counter() - start < 15.0

@@ -1,13 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present the Unsloth team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Where a MoE's weights just fit the card but no useful context does, its experts spill. #25213 counted them as
-spilled before the context walk: that plan has the drafter but cost context there (Qwen4-35B-A3B UD-IQ2_M on 16 GB:
-198,400 to 97,280 tokens). Studio now plans the drafter beside the longer context, which the expert cache pays for."""
-
 from __future__ import annotations
 
-import os
 import sys
 import threading
 from pathlib import Path
@@ -26,7 +21,7 @@ pytestmark = pytest.mark.xdist_group("test_spill_edge_context")
 
 _IQ3 = "qwen4_35b_a3b_iq3xxs"
 _Q4 = "qwen4_35b_a3b_q4kxl"
-# (group, model, free MiB): the context and slots of v0.1.940, before #25213.
+# (group, model, free MiB): (context, slots) of v0.1.940, before #25213.
 _BEFORE = {
     ("cuda-linux", _IQ3, 17200): (131072, 4),
     ("cuda-linux", _IQ3, 17360): (186368, 4),
@@ -46,8 +41,6 @@ _BEFORE = {
 
 @pytest.fixture(scope = "module")
 def plans(tmp_path_factory):
-    if not hasattr(os, "fork"):
-        pytest.skip("the launch-plan harness forks")
     ids = {k: f"{k[0]}|{k[1]}|v24|g4|r64|free_{k[2]}" for k in _BEFORE}
     (got,) = H.plan_variants(
         tmp_path_factory.mktemp("spill_edge"),
@@ -80,10 +73,9 @@ def test_every_plan_at_the_edge_keeps_the_context_and_drafts(plans):
 
 
 def test_the_longer_context_changes_nothing_else(plans):
-    """The plan of #25213 at 17,360 MiB: 154,368 tokens in 2 slots, a q8_0 cache, 1,536 tokens per prompt step."""
     plan = plans["cuda-linux", _IQ3, 17360]
     assert (plan.ctx, plan.slots, plan.kv, plan.ubatch) == (186368, 4, "q8_0", 1536)
-    # That one's margin at 17,200 MiB, and the reserve on top (the drafter's share grows with the slots and tokens).
+    # The 17,200 MiB plan's margin plus the edge reserve; drafter share grows with slots and tokens.
     kept = plans["cuda-linux", _IQ3, 17200].reserve
     assert plan.reserve >= kept + lc._SPILL_EDGE_RESERVE_MIB
 
@@ -91,6 +83,53 @@ def test_the_longer_context_changes_nothing_else(plans):
 def test_the_plans_25213_was_made_for_stay(plans):
     plan = plans["cuda-linux", _Q4, 24160]
     assert (plan.slots, plan.drafter) == (2, True) and plan.ctx > 139008
+
+
+_ONE_CHAT_FREE = (24000, 24092, 24250, 24270, 24500)
+
+
+@pytest.fixture(scope = "module")
+def one_chat(tmp_path_factory):
+    base = {**H.PROFILES["rtx3090"], "n_parallel": 1}
+    profiles = {f"one_{free}": {**base, "free_mib": free} for free in _ONE_CHAT_FREE}
+    profiles["q8_24092"] = {**profiles["one_24092"], "kv": "q8_0"}
+    profiles["two_24092"] = {**profiles["one_24092"], "n_parallel": 2}
+    profiles["ub_24270"] = {**profiles["one_24270"], "extra_args": ("-ub", "1024")}
+    profiles["wsl_24092"] = {**profiles["one_24092"], "wsl": True}
+    profiles["ram_24092"] = {**profiles["one_24092"], "ram_mib": 32000, "avail_mib": 26000}
+    profiles["lend_24092"] = {**profiles["one_24092"], "env": {"UNSLOTH_KV_LEND": "0"}}
+    profiles["own_24092"] = {**profiles["one_24092"], "env": {"LLAMA_KV_LEND": "0"}}
+    cids = [f"cuda-linux|qwen4_35b_a3b_q4kxl_v35|v24|g4|r64|{p}" for p in profiles]
+    cids.append(cids[1].replace("|g4|", "|g3|"))
+    rows = H.plan_variants(
+        tmp_path_factory.mktemp("one_chat"),
+        [
+            (cids, env, {"LAUNCH_PLAN_RELEASE": "1"})
+            for env in ({}, {lc._CARD24_ONE_CHAT_CTX_ENV: "0"})
+        ],
+        profiles = profiles,
+    )
+    return [{cid.split("|", 2)[2]: row[2] for cid, row in got.items()} for got in rows]
+
+
+def test_one_chat_on_a_24_gb_rtx_30_gets_a_longer_context(one_chat):
+    now, off = one_chat
+    ctx, old = (
+        [int(H.flag(got[f"v24|g4|r64|one_{free}"], "-c")) for free in _ONE_CHAT_FREE]
+        for got in (now, off)
+    )
+    assert ctx[1] == 204544 and old[1] == 178944
+    assert ctx == sorted(ctx) and all(new > was for new, was in zip(ctx, old))
+
+
+def test_only_the_context_of_that_launch_changes(one_chat):
+    now, off = one_chat
+    for cid, argv in now.items():
+        if "|g4|" in cid and "|one_" in cid:
+            at = argv.index("-c") + 1
+            assert argv[:at] + argv[at + 1 :] == off[cid][:at] + off[cid][at + 1 :]
+        else:
+            assert argv == off[cid]
 
 
 def _plan(
@@ -119,7 +158,7 @@ def test_only_a_new_drafter_may_take_context(early, plan, keeps):
 
 
 def test_the_older_plan_never_costs_a_slot(tmp_path):
-    """Two cards: main holds the model on the GPUs in 2 slots, the older plan spilled it for 2,048 more tokens."""
+    """Main fits in 2 slots on GPU; the older plan spilled for 2,048 more tokens."""
     cid = f"cuda-linux|{_IQ3}|v24|g4|r64|two"
     second = "NVIDIA GeForce RTX 3060|12288|300|8.6"
     profiles = {"two": {"free_mib": 17600, "total_mib": 24564, "second_gpu": second}}
@@ -133,8 +172,7 @@ def _backend():
 
 
 def _load(early, plain, asked):
-    """The plan that starts and the passes; ``asked(plan)``: what the third pass makes of it and the longest context
-    its expert cache can pay for."""
+    """asked(plan) returns the third pass's plan and the longest context its expert cache can pay for."""
     passes = []
 
     @lc._plan_again_at_spill_edge
@@ -167,10 +205,8 @@ def test_the_drafter_joins_the_longer_context():
     early, plain = _plan(57856, 1), _plan(65536, 1, False, True)
     got, passes = _load(early, plain, lambda p: (p, p.ctx))
     assert got == _plan(65536, 1) and passes == ["early", "plain", 65536]
-    # The older plan's slots come with its context.
     got, _ = _load(_plan(89088, 2), _plan(131072, 4), lambda p: (p, p.ctx))
     assert got == _plan(131072, 4)
-    # Also where the early plan stayed on the card, without a drafter.
     got, _ = _load(_plan(40960, 2, False), _plan(65536, 2, False, True), lambda p: (p, p.ctx))
     assert got == _plan(65536, 2)
 

@@ -39,7 +39,7 @@ test("retries only an unavailable Vulkan inventory after discovery", () => {
 });
 
 test("a settled failure leaves the placeholder, not a live check", () => {
-  // Polling off means nothing retries, so "pending" would outlive the check.
+  // With polling off nothing retries, so "pending" would never clear.
   assert.equal(settledFailureStatus("pending"), "unavailable");
   assert.equal(settledFailureStatus("unavailable"), "unavailable");
 });

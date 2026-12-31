@@ -112,3 +112,25 @@ test("an empty change prompt starts from the clip's own description", () => {
   const saved = JSON.parse(store.get("unsloth_audio_music_v1") ?? "{}");
   assert.equal("loadedEditActions" in saved.state, false);
 });
+
+test("another song brings its own words, and Change it does not stay on Make it longer", () => {
+  const { patchDraft, pushClipToEdit } = useAudioMusicStore.getState();
+  const song = (id: string, name: string) => ({
+    kind: "clip" as const,
+    id,
+    name,
+    durationS: 30,
+  });
+  const edit = () => useAudioMusicStore.getState().edit;
+  patchDraft("edit", { prompt: "", action: null });
+  pushClipToEdit(song("e", "midnight cumbia"), "extend");
+  assert.equal(edit().prompt, "midnight cumbia");
+  pushClipToEdit(song("f", "warm piano"), "extend");
+  assert.equal(edit().prompt, "warm piano");
+  pushClipToEdit(song("g", "rain on tin"));
+  assert.equal(edit().action, null);
+  patchDraft("edit", { action: "restyle", prompt: "as a waltz" });
+  pushClipToEdit(song("h", "sea shanty"));
+  assert.equal(edit().action, "restyle");
+  assert.equal(edit().prompt, "as a waltz");
+});

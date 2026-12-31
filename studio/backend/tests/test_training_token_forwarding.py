@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""load_and_format_dataset must pass hf_token to every remote call, not ambient HF_TOKEN."""
-
 from __future__ import annotations
 
 import importlib
@@ -21,7 +19,7 @@ _STUBBED: list[str] = []
 
 
 def _stub_if_missing(name, attrs):
-    """Stubs a dep the backend pytest job lacks, so collection succeeds; real installs are left alone."""
+    """Stubs a dep the backend pytest job lacks; real installs are left alone."""
     if name in sys.modules:
         return
     try:
@@ -46,7 +44,7 @@ _stub_if_missing("trl", ("SFTTrainer", "SFTConfig"))
 
 import core.training.trainer as trainer_mod  # noqa: E402
 
-# Trainer holds its own references now; leaving the stubs would run the whole suite on them.
+# Trainer holds its own references; leftover stubs would leak into the whole suite.
 for _name in reversed(_STUBBED):
     sys.modules.pop(_name, None)
 
@@ -56,8 +54,6 @@ _auto_detect_eval = trainer_mod.UnslothTrainer._auto_detect_eval_split_from_hf
 
 
 class _Dataset:
-    """The minimum a loaded dataset must look like on the paths under test."""
-
     column_names = ["text"]
 
     def __len__(self):
@@ -66,7 +62,6 @@ class _Dataset:
 
 
 def _trainer():
-    """A stand-in carrying only what load_and_format_dataset reads."""
     trainer = SimpleNamespace(
         should_stop = False,
         _audio_type = None,

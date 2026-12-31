@@ -35,7 +35,6 @@ interface QueryRow {
   sleepEvent?: string | null;
 }
 
-/** The server's filter and order on the client, for a server without the paged route. */
 export function applySidebarRowQuery<T extends QueryRow>(
   rows: readonly T[],
   query: SidebarRowQuery,
@@ -63,7 +62,13 @@ export function applySidebarRowQuery<T extends QueryRow>(
   return out.sort((a, b) => (rank.get(a.id) ?? -1) - (rank.get(b.id) ?? -1));
 }
 
-/** `next` orders the loaded rows; rows of `full` it omits keep their places after them. */
+/** Whether the query can list a chat that just stored a message, which also ends its sleep. */
+export function mayListSavedChat(query: SidebarRowQuery, chat: QueryRow): boolean {
+  if (query.sleeping) return false;
+  const awake = { ...chat, sleepUntil: null, sleepEvent: null };
+  return applySidebarRowQuery([awake], query).length > 0;
+}
+
 export function mergeManualOrderTail(
   next: readonly string[],
   full: readonly string[],
@@ -79,9 +84,7 @@ export function mergeManualOrderTail(
   return out;
 }
 
-/** A manual list whose chats are still paging draws only what comes before its last loaded chat: a
- *  folder or page ranked later waits for the page that reaches it instead of sitting above chats
- *  that have not loaded. Unranked folders lead, as `applyManualOrder` sorts them. */
+/** Rows ranked past the last loaded chat wait for their page while paging. */
 export function holdRowsPastLoadedChats<T extends { id: string; kind: string }>(
   rows: readonly T[],
   order: readonly string[] | undefined,
@@ -98,9 +101,7 @@ export function holdRowsPastLoadedChats<T extends { id: string; kind: string }>(
   );
 }
 
-/** The order a drag saves once a paged list's ids are all known: the dragged rows, then the
- *  unloaded chats with no rank (they sort first), then everything else where it was, so a row
- *  held back past the loaded chats keeps its place among them. */
+/** Saved order: dragged rows, unloaded unranked chats, then the rest in place. */
 export function settledManualOrder(
   dragged: readonly string[],
   all: readonly string[],

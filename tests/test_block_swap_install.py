@@ -5,6 +5,7 @@
 
 import ast, os, types
 import pytest
+from source_segments import top_level_code
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UTILS = os.path.join(HERE, "unsloth", "models", "_utils.py")
@@ -12,6 +13,8 @@ NAMES = (
     "_check_block_swap",
     "_new_block_swap",
     "refuse_block_swap_load",
+    "_kept_decoded_bytes",
+    "_within_host_ram",
     "_training_reserve_bytes",
     "_outgrows_load_plan",
     "_drop_layer_int8",
@@ -40,8 +43,7 @@ def _load(
     auto_pick = ([], 0),
 ):
     src = open(UTILS, encoding = "utf-8").read()
-    mod = ast.parse(src)
-    nodes = {n.name: n for n in mod.body if isinstance(n, ast.FunctionDef) and n.name in NAMES}
+    nodes = dict(top_level_code(src, NAMES))
     assert set(nodes) == set(NAMES), f"missing from _utils.py: {set(NAMES) - set(nodes)}"
 
     calls = []
@@ -68,6 +70,8 @@ def _load(
         "auto_swap_indices": lambda layers, reserve, depth: auto_pick,
         "_offload_embedding_for_room": lambda model: False,
         "training_step_bytes": None,
+        "decoded_layer_bytes": None,
+        "plan_margin": lambda device = None: 0,
         "estimate_training_reserve_bytes": lambda config, seq_len, batch_size = 1, extra_bytes = 0: 2
         ** 30,
         "_AUTO_OFFLOAD_BATCH_SIZE": 2,
@@ -75,7 +79,7 @@ def _load(
         "torch": types.SimpleNamespace(cuda = types.SimpleNamespace(is_available = lambda: cuda)),
     }
     for name in NAMES:
-        exec(ast.get_source_segment(src, nodes[name]), ns)
+        exec(nodes[name], ns)
     return ns, calls
 
 

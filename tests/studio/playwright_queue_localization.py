@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""No backend needed; checks queue view localization and the editor's send-shortcut chord."""
-
 import os
 from playwright.sync_api import expect, sync_playwright
 from _playwright_robust import start_vite, stop_process, wait_for_smoke_page
@@ -10,7 +8,7 @@ from _playwright_robust import start_vite, stop_process, wait_for_smoke_page
 PAGE = "/smoke-prompt-queue-actions.html"
 ENTRY = "/smoke-prompt-queue-actions-main.tsx"
 
-# The first navigation compiles vite's whole module graph, exceeding 30s on cold Windows runners.
+# Vite's first compile of the module graph exceeds 30s on cold Windows runners.
 NAV_TIMEOUT_MS = 90_000
 
 JA = {
@@ -32,7 +30,7 @@ def seed(
     # The list is a lazy chunk, so a row means that every module has loaded.
     ready = page.locator("[data-queue-item-id]").first
     page.goto(base + PAGE, wait_until = "domcontentloaded", timeout = NAV_TIMEOUT_MS)
-    # Reloading while the modules still load aborts them, which Firefox reports as a page error.
+    # Reloading while modules still load aborts them, a page error in Firefox.
     ready.wait_for(state = "visible", timeout = 60_000)
     page.evaluate(
         """([locale, shortcut]) => {
@@ -106,7 +104,6 @@ def check_editor_shortcut(page, base):
 
 
 def check_escape_during_ime(page, base):
-    # An IME consumes Escape and reports it as composing, so the draft must be kept.
     seed(page, base)
     editor = open_editor(page, "More options for queued prompt 1", "Edit message")
     editor.fill("draft-survives-ime-escape")
@@ -167,7 +164,6 @@ def start_composition(page):
 
 
 def check_stuck_composition_recovers(page, base):
-    # Some IMEs never send compositionend; the gate must not wedge Enter.
     seed(page, base, shortcut = "enter")
     editor = open_editor(page, "More options for queued prompt 1", "Edit message")
     editor.fill("recovers-after-timeout")
@@ -190,11 +186,7 @@ def check_stuck_composition_recovers(page, base):
     print("PASS: a stuck composition recovers on timeout and on blur", flush = True)
 
 
-# Reads the glyph's centre in the icon's own viewBox units: getBBox() is the
-# path's geometry, and its transform attribute is what moves it. Painted client
-# rects are not used: WebKit on hosted runners has measured them 0.1 to 0.3 units
-# off in both axes, a different amount on each attempt, while the same build
-# measures centred locally and on every other engine.
+# getBBox, not painted client rects, which WebKit on hosted runners mismeasures.
 GLYPH_GEOMETRY = """() => {
     const item = [...document.querySelectorAll('[data-queue-header] button')]
         .find((element) => element.textContent.trim() === 'Resume queue');
@@ -212,7 +204,6 @@ GLYPH_GEOMETRY = """() => {
 
 
 def check_resume_icon_centred(page, base):
-    # Optically centred: 1/12 of the glyph's width right of centre (queue-resume-icon.tsx).
     seed(page, base)
     page.get_by_role("button", name = "Simulate paused queue", exact = True).click()
     page.get_by_role("button", name = "Resume queue", exact = True).wait_for()
@@ -223,7 +214,7 @@ def check_resume_icon_centred(page, base):
 
 
 def check_queue_frame_clips_scrollbar(page, base):
-    # Scrollbars paint outside the scroller's radius, so the rounding has to clip from outside.
+    # Scrollbars paint outside the scroller's radius, so the frame must clip them.
     seed(page, base)
     page.get_by_role("button", name = "Long queue", exact = True).click()
     layout = page.evaluate(

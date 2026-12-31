@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_EP_EXPERT_ROWS checkpoints each expert row chunk with torch's own non-reentrant checkpoint, also while
-Unsloth's smart gradient checkpointing has replaced torch.utils.checkpoint.checkpoint with its forced-reentrant,
-CPU-offloading version. Through the replacement each chunk ran UnslothCheckpointFunction: it advanced the
-per-layer offload counters (LAST_GC_INDEX picks the last decoder layer to keep on device) and, when the received
-tokens need no grad (frozen embeddings feeding the first MoE layer), gave the expert LoRA weights, which the
-chunk reaches only through the experts module, no grad at all. CPU only: the offload branch is kept out of reach."""
+"""Unsloth's reentrant checkpoint can leave expert LoRA with no grad in row chunks."""
 
 import functools
 import types
@@ -23,8 +18,7 @@ gc = pytest.importorskip("unsloth_zoo.gradient_checkpointing")
 
 @pytest.fixture
 def smart_gc(monkeypatch):
-    """unsloth_checkpoint installed as torch.utils.checkpoint.checkpoint, as after get_peft_model; MINIMUM_SIZE
-    keeps every activation on device, so no pinned host buffer (and no accelerator) is needed."""
+    """MINIMUM_SIZE keeps activations on device, so no accelerator is needed."""
     original = torch_checkpoint.checkpoint
     gc._capture_pristine_checkpoint_once()
     pristine = getattr(torch_checkpoint, "_unsloth_pristine_checkpoint", None) or original
@@ -64,9 +58,7 @@ def smart_gc(monkeypatch):
 
 def _run(x_requires_grad):
     g = torch.Generator().manual_seed(0)
-    lora = torch.randn(
-        8, 8, generator = g
-    ).requires_grad_()  # expert LoRA, reached through the module only
+    lora = torch.randn(8, 8, generator = g).requires_grad_()
     other = torch.randn(8, generator = g).requires_grad_()
     got_x = torch.randn(6, 8, generator = g).requires_grad_(x_requires_grad)
     shard = types.SimpleNamespace(swaps = [], frozen = {}, per_rank = 2)

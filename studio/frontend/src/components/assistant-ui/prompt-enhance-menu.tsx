@@ -22,6 +22,7 @@ import {
   PromptEnhanceError,
   type PromptEnhanceOption,
   enhancePrompt,
+  enhanceTyped,
   orderEnhanceOptions,
   usePromptEnhanceOptions,
   usePromptEnhanceRun,
@@ -35,14 +36,18 @@ import {
   isQueryDraftId,
   latestPasteDraft,
   publishDraft,
+  temporaryDraftId,
   writeComposerDraft,
   writePasteDraft,
 } from "@/features/chat/utils/composer-draft";
 import {
   composerPastes,
   draftWithPastes,
+  isTypedPart,
+  splitInlinePastes,
 } from "@/features/chat/utils/pasted-text";
 import { NewChatNonceContext } from "@/features/chat/query-draft";
+import { useInDetachedChat } from "@/features/chat/runtime-provider";
 import { type TranslationKey, translate, useT } from "@/i18n";
 import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import { toast } from "@/lib/toast";
@@ -88,9 +93,16 @@ async function runEnhance(
   input: HTMLTextAreaElement | null,
   instruction: string,
   label: string,
+  keepPastes: boolean,
+  threadId: string | null | undefined,
 ) {
   const before = shown.getState().text;
   const pastes = composerPastes(shown.getState().attachments);
+  const parts = splitInlinePastes(before);
+  const typedOnly =
+    keepPastes &&
+    parts.some(isTypedPart) &&
+    (pastes.length > 0 || parts.some((part) => part.pasted));
   const draft = draftWithPastes(before, pastes);
   if (!draft.trim() || usePromptEnhanceRun.getState().running) return;
   const threadAtStart = mainThreadId();
@@ -140,14 +152,17 @@ async function runEnhance(
     cancel: { label: translate("common.cancel"), onClick: () => controller.abort() },
   });
   try {
-    const after = await enhancePrompt(
-      draft,
-      instruction,
-      controller.signal,
-      stream,
-    );
+    const after = typedOnly
+      ? await enhanceTyped(parts, instruction, controller.signal, stream, threadId)
+      : await enhancePrompt(
+          draft,
+          instruction,
+          controller.signal,
+          stream,
+          { threadId },
+        );
     stream(after);
-    const left = settled ? [] : shown.getState().attachments;
+    const left = settled || typedOnly ? [] : shown.getState().attachments;
     const used = pastes.filter((paste) =>
       left.some((a) => a.id === paste.id),
     );
@@ -250,6 +265,7 @@ export function PromptEnhanceSubmenu({
   const t = useT();
   const aui = useAui();
   const newChatNonce = useContext(NewChatNonceContext);
+  const inSideChat = useInDetachedChat();
   const running = usePromptEnhanceRun((s) => s.running);
   const custom = usePromptEnhanceOptions((s) => s.custom);
   const save = usePromptEnhanceOptions((s) => s.save);
@@ -275,7 +291,7 @@ export function PromptEnhanceSubmenu({
   const instructionRef = useRef<HTMLTextAreaElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
 
-  const run = (instruction: string, label: string) => {
+  const run = (instruction: string, label: string, keepPastes = false) => {
     setDescribe("");
     const threadId = aui.threads().getState().mainThreadId;
     let own: Composer | null = null;
@@ -299,6 +315,7 @@ export function PromptEnhanceSubmenu({
     const saveDraft = useChatRuntimeStore.getState().incognito
       ? null
       : (text: string, pastes: readonly string[] = []) => {
+          if (!item.remoteId && temporaryDraftId(newChatNonce)) return;
           writeComposerDraft(draftKey, text);
           if (shared) publishDraft(text, ENHANCE_DRAFT_SOURCE);
           if (pastes.length > 0) {
@@ -316,6 +333,8 @@ export function PromptEnhanceSubmenu({
       inputRef.current,
       instruction,
       label,
+      keepPastes,
+      inSideChat ? null : undefined,
     );
   };
   const runDescribed = () => {
@@ -340,7 +359,7 @@ export function PromptEnhanceSubmenu({
       <DropdownMenuItem
         key={o.id}
         onSelect={() =>
-          run(o.instruction, t(look?.verb ?? "chatExtras.promptEnhance.enhancing"))
+          run(o.instruction, t(look?.verb ?? "chatExtras.promptEnhance.enhancing"), true)
         }
       >
         <HugeiconsIcon icon={look?.icon ?? SparklesIcon} strokeWidth={2} />
@@ -458,7 +477,7 @@ export function PromptEnhanceSubmenu({
     <DropdownMenuSub
       onOpenChange={(open) => {
         if (!open) {
-          setDraft(null);
+          // Hovering a neighboring submenu also closes this one.
           setExpanded(false);
         }
       }}

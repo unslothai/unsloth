@@ -1,17 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * Keyed on message array identity (rebuilt on every repository change), so typing does not rescan;
- * separate cache from research-reply-owners.ts so the two answers never mix.
- */
-
 export type ResearchPresenceMessage = { metadata?: unknown };
 
 const presenceByMessages = new WeakMap<object, boolean>();
 const presenceByLiveRun = new WeakMap<object, Map<string, boolean>>();
 
-/** Only a finished run counts; running or stopped runs keep research offered; no-status runs count. */
+/** Running or stopped runs don't count; runs with no status do. */
 export function messageHasResearchRunId(
   message: ResearchPresenceMessage,
   liveRunId?: string,

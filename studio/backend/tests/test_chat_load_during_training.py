@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Chat-load guard during training: sizing must match the effective load the backend performs."""
-
 import tempfile
 import asyncio
 import importlib.util
@@ -22,8 +20,7 @@ import utils.hardware.hardware as _hw_module
 
 _BACKEND_ROOT = Path(__file__).resolve().parent.parent
 
-# Load training_vram.py standalone (avoids the heavy routes/__init__.py); its
-# lazy hardware imports still resolve against the patched utils.hardware names.
+# Standalone load avoids the heavy routes/__init__.py; lazy hardware imports hit the patched names.
 _spec = importlib.util.spec_from_file_location(
     "training_vram_load_test", _BACKEND_ROOT / "routes" / "training_vram.py"
 )
@@ -33,12 +30,11 @@ _spec.loader.exec_module(tv)
 
 @pytest.fixture(autouse = True)
 def _auto_dflash_opt_in(monkeypatch):
-    # Auto stopped promoting DFlash sidecars by default (12-10); these tests cover the opted-in Auto path.
+    # Auto promotes DFlash sidecars only when opted in; these tests exercise that path.
     monkeypatch.setenv("UNSLOTH_AUTO_DFLASH", "1")
 
 
 def _gguf_cfg(**overrides):
-    """The GGUF model row the chat route reads, with per-test overrides."""
     return SimpleNamespace(
         **{
             "gguf_file": None,
@@ -54,7 +50,6 @@ def _gguf_cfg(**overrides):
 
 
 def _model_cfg(**overrides):
-    """A non-GGUF model row, with per-test overrides."""
     return SimpleNamespace(
         **{
             "is_gguf": False,
@@ -75,7 +70,6 @@ class _GpuCacheResetMixin:
 
 
 def _devices(*free_specs):
-    """Build a device list from (index, total, used) tuples."""
     return [
         {"index": i, "vram_total_gb": total, "vram_used_gb": used}
         for (i, total, used) in free_specs
@@ -100,7 +94,6 @@ class TestCanLoadAutoHF(_GpuCacheResetMixin, unittest.TestCase):
         return ok, info, auto_mock
 
     def test_fits_with_margin(self):
-        # free 60 >= 8*1.15+4 = 13.2
         ok, info, auto_mock = self._run(selection_mode = "auto", required = 8.0, usable = 60.0)
         self.assertTrue(ok)
         self.assertEqual(info["mode"], "auto")
@@ -108,7 +101,6 @@ class TestCanLoadAutoHF(_GpuCacheResetMixin, unittest.TestCase):
         auto_mock.assert_called_once()
 
     def test_too_tight_refuses(self):
-        # free 10 < 8*1.15+4 = 13.2: refuse even though raw 10 > 8
         ok, _, _ = self._run(selection_mode = "auto", required = 8.0, usable = 10.0)
         self.assertFalse(ok)
 
@@ -443,7 +435,6 @@ def _stub_guard_deps(
     decision,
     captured = None,
 ):
-    """Stubs the guard's two lazy imports; captured records the can_load kwargs."""
     # Import the gate within patch.dict's snapshot so no stale attribute makes a second lock.
     import core.inference.llama_keepwarm  # noqa: F401
 
@@ -649,8 +640,7 @@ class TestChatLoadGuardRoute(unittest.TestCase):
         self.assertEqual(captured[0]["requested_gpu_ids"], [3, 1])
 
     def test_auto_layers_diffusion_split_is_budgeted_on_its_gpus(self):
-        # Without a layer count the runner splits what GPU 1 cannot hold (issue 6347); the guard
-        # budgets the decision's GPUs by weight bytes, not the context-inclusive estimate.
+        # Auto layers split what GPU 1 cannot hold (issue 6347); budget by weight bytes.
         captured = []
         with tempfile.NamedTemporaryFile(suffix = ".gguf") as f:
             fits = self._guard_diffusion_pick(captured, fit = [1, 3], gguf_file = f.name)
@@ -673,7 +663,6 @@ class TestChatLoadGuardRoute(unittest.TestCase):
         self.assertEqual(captured[0]["single_device_gpu"], "1")
 
     def _guard_zero_layer(self, *, diffusion_kind, captured):
-        """Drive the guard with a manual zero-layer split and a shim that has --ngl."""
         config = SimpleNamespace(is_gguf = True)
         backend = SimpleNamespace(diffusion_split_supported = lambda: True)
         with (
@@ -698,8 +687,7 @@ class TestChatLoadGuardRoute(unittest.TestCase):
         self.assertEqual(captured, [])
 
     def test_zero_layer_unclassified_gguf_still_hits_the_training_guard(self):
-        """An unreadable header is not a diffusion promise: --gpu-layers 0 on an
-        ordinary GGUF can still hold VRAM, so the estimate must run."""
+        """An unreadable header is no diffusion promise; --gpu-layers 0 on a plain GGUF can hold VRAM."""
         captured = []
         with self.assertRaises(HTTPException) as ctx:
             self._guard_zero_layer(diffusion_kind = None, captured = captured)
@@ -1114,7 +1102,6 @@ class TestNativeAudioPlacementContracts(unittest.TestCase):
         required_gb,
         availability = None,
     ):
-        """The real automatic selector over ``devices`` ((index, total, used) tuples)."""
         config = SimpleNamespace(identifier = "test/native-audio", audio_type = "higgs_tts2")
         request = SimpleNamespace(gpu_ids = None, hf_token = None, max_seq_length = 2048)
         placement = self.route._LoadPlacement(None, None, False, False)
@@ -1484,8 +1471,7 @@ class TestRemoteGgufComputeReserve(unittest.TestCase):
         cls.route = _load_inference_route()
 
     def _reserve(self, **kwargs):
-        # Drop LLAMA_ARG_BATCH / LLAMA_ARG_UBATCH: a host exporting either moves the effective
-        # micro-batch off _DEFAULT_N_UBATCH and fails these for reasons unrelated to slot count.
+        # Drop LLAMA_ARG_BATCH/UBATCH: a host export moves the micro-batch off _DEFAULT_N_UBATCH.
         import os
         env = {
             key: value
@@ -1496,7 +1482,6 @@ class TestRemoteGgufComputeReserve(unittest.TestCase):
             return self.route._remote_gguf_compute_reserve_gb(max_seq_length = 4096, **kwargs)
 
     def test_reserve_is_the_mask_plus_an_activation_ceiling(self):
-        """Charge the activation ceiling once per micro-batch and output rows per slot."""
         from core.inference.llama_cpp import (
             _ASSUMED_MAX_ACTIVATION_WIDTH,
             _ASSUMED_MAX_VOCAB,
@@ -1519,8 +1504,7 @@ class TestRemoteGgufComputeReserve(unittest.TestCase):
         )
 
     def test_an_older_build_reserves_a_row_per_micro_batch_token(self):
-        """Before ggml-org/llama.cpp#23861 the output rows cover the whole micro-batch,
-        which the remote guard charges when the binary reports such a build."""
+        """Before ggml-org/llama.cpp#23861 output rows cover the whole micro-batch; the guard charges that."""
         from core.inference.llama_cpp import _ASSUMED_MAX_VOCAB, LlamaCppBackend
 
         ubatch = LlamaCppBackend._DEFAULT_N_UBATCH
@@ -1534,7 +1518,6 @@ class TestRemoteGgufComputeReserve(unittest.TestCase):
         )
 
     def test_tensor_mode_replicates_the_whole_buffer_on_every_device(self):
-        """Tensor mode reserves the mask, activations and output rows on each device."""
         from core.inference.llama_cpp import LlamaCppBackend
         for older_build in (False, True):
             with patch.object(
@@ -1545,8 +1528,7 @@ class TestRemoteGgufComputeReserve(unittest.TestCase):
             self.assertAlmostEqual(tensor, 2 * single, places = 6)
 
     def test_diffusion_reserves_nothing(self):
-        """The default micro-batch is a llama-server notion: a diffusion estimate has no ubatch to
-        assume, and charging one would refuse loads that fit."""
+        """Diffusion has no llama-server micro-batch; charging the default would refuse fitting loads."""
         self.assertEqual(self._reserve(n_parallel = 1, is_diffusion = True), 0.0)
 
 
@@ -1573,8 +1555,7 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
 
     @staticmethod
     def _dspark_capable(supported = True):
-        """The sizing gate asks the binary whether it can run draft-dspark, so the
-        probe must be stubbed or these assertions track the host's llama.cpp."""
+        """Stub the binary probe, or these assertions track the host's llama.cpp build."""
         from contextlib import ExitStack
 
         from core.inference.llama_cpp import LlamaCppBackend
@@ -1672,7 +1653,6 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
                     )
                     auto = self.route._estimate_gguf_required_gb(cfg, speculative_type = "auto")
                     off = self.route._estimate_gguf_required_gb(cfg, speculative_type = "off")
-                # A binary without draft-eagle3 never opens the sidecar.
                 with self._eagle3_capable(False):
                     incapable = self.route._estimate_gguf_required_gb(
                         cfg, speculative_type = "eagle3"
@@ -1683,8 +1663,7 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
         self.assertAlmostEqual(incapable, 2000 / (1024**3), places = 9)
 
     def test_forced_dspark_on_an_incapable_binary_charges_no_drafter_at_all(self):
-        """A forced DSpark falls back to --spec-default, which loads no drafter, so charging MTP
-        would refuse a fitting load; Auto still charges MTP."""
+        """A forced DSpark on an incapable binary loads no drafter; charging MTP would refuse fitting loads."""
         import tempfile
 
         with tempfile.TemporaryDirectory() as d:
@@ -1725,8 +1704,7 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
         self.assertIsNone(ValidateModelRequest(model_path = "org/repo").speculative_type)
 
     def test_dspark_sidecar_is_not_charged_to_a_binary_that_cannot_run_it(self):
-        """The loader skips the ~11 GB fetch when llama.cpp has no usable draft-dspark, so charging
-        it would refuse a load that never opens it and evict nothing."""
+        """The loader skips the ~11 GB fetch without usable draft-dspark; charging it would refuse fitting loads."""
         import tempfile
 
         with tempfile.TemporaryDirectory() as d:
@@ -1754,8 +1732,7 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
         self.assertAlmostEqual(capable, 5000 / (1024**3), places = 9)
 
     def test_split_dspark_sidecar_counts_every_shard(self):
-        """Discovery hands back shard 1, so sizing it with stat() alone would let the
-        guard admit a load that evicts the training run it exists to protect."""
+        """Discovery returns shard 1 only; stat() alone would undersize the split sidecar."""
         import tempfile
 
         with tempfile.TemporaryDirectory() as d:
@@ -1780,7 +1757,6 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
 
     @staticmethod
     def _dflash_capable(supported = True):
-        """Patches the probe so the DFlash sizing gate sees a binary able to run draft-dflash."""
         from core.inference.llama_cpp import LlamaCppBackend
         return patch.object(
             LlamaCppBackend,
@@ -2114,8 +2090,7 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
         self.assertAlmostEqual(separate, 6000 / (1024**3), places = 9)
 
     def test_extras_owning_spec_type_charge_only_their_own_drafter(self):
-        """--spec-type in the extras ends _build_speculative_flags before discovery's sidecar, so
-        llama-server opens only the extras' --model-draft; charging both bills two drafters."""
+        """--spec-type in the extras stops discovery's sidecar; charging both bills two drafters."""
         import tempfile
 
         with tempfile.TemporaryDirectory() as d:
@@ -2150,7 +2125,6 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
         self.assertAlmostEqual(owned, 6000 / (1024**3), places = 9)
 
     def test_remote_weights_stay_in_the_estimate_beside_a_local_extra_args_drafter(self):
-        """Drafters are companions, not local weights, so they join the sizing branch."""
         import tempfile
 
         import utils.models.model_config as mc
@@ -2273,7 +2247,6 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
         self.assertEqual(_companion_bytes(both, include_dflash = True), 400)
 
     def test_extras_owning_the_spec_type_are_not_charged_the_repo_sidecar(self):
-        """With --spec-type set, no repo sidecar is launched; only the user's --model-draft is charged."""
         import utils.models.model_config as mc
 
         cfg = _gguf_cfg()
@@ -2320,8 +2293,7 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
             )
 
     def test_a_remote_extras_drafter_is_sized_from_its_own_repository(self):
-        """--spec-draft-hf names a separate repo that loads beside the target, so its drafter must
-        be sized."""
+        """--spec-draft-hf names a separate repo that loads beside the target; size its drafter."""
         import utils.models.model_config as mc
         from core.inference.llama_cpp import LlamaCppBackend
 
@@ -2461,7 +2433,6 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
         self.assertGreaterEqual(self.route._REMOTE_DRAFTER_RESERVE_BYTES, 11 * 1024**3)
 
     def test_an_unlistable_remote_drafter_is_measured_from_the_local_cache(self):
-        """An unlistable drafter is measured from the local HF cache, with whole-shard bounds."""
         cached = SimpleNamespace(
             repo_id = "org/drafter",
             revisions = [
@@ -2496,7 +2467,6 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
         self.assertEqual(charged, 30 * 1024**3)
 
     def test_a_local_model_draft_that_is_not_on_disk_is_not_priced_as_a_repo(self):
-        """A --model-draft path that is not on disk costs nothing; it is not priced as a repo id."""
         import utils.models.model_config as mc
 
         cfg = _gguf_cfg()
@@ -2541,7 +2511,6 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
         self.assertAlmostEqual(charged, 4.0, places = 6)
 
     def test_the_cached_drafter_scan_reads_the_cache_studio_is_pointed_at(self):
-        """The drafter cache scan uses the configured HF cache, not the import-time default."""
         seen = {}
         cached = SimpleNamespace(
             repo_id = "org/drafter",
@@ -2570,8 +2539,7 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
         self.assertEqual(charged, 7 * 1024**3)
 
     def test_underscore_spelled_draft_flags_classify_as_remote(self):
-        """Underscore spellings like --spec_draft_hf must classify as remote, not be compared as raw
-        tokens."""
+        """Underscore spellings like --spec_draft_hf still classify as remote, not by raw token."""
         import utils.models.model_config as mc
 
         cfg = _gguf_cfg()
@@ -2603,8 +2571,7 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
         self.assertEqual(charged, self.route._REMOTE_DRAFTER_RESERVE_BYTES)
 
     def test_extras_naming_their_own_drafter_do_not_also_pay_for_a_dflash_sidecar(self):
-        """The extras' drafter is the one the loader launches, so the Auto promotion that would find
-        the sidecar never runs; billing both charges for weights only one loads."""
+        """The extras' drafter is the one launched; the Auto sidecar never runs, so it is not billed."""
         import utils.models.model_config as mc
 
         cfg = _gguf_cfg()
@@ -2631,7 +2598,6 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
         self.assertAlmostEqual(charged, 13.0, places = 6)
 
     def test_a_split_drafter_sized_in_part_is_not_charged_its_known_half(self):
-        """A partly sized split drafter is charged by cache or reserve, never its known half."""
         partial_sizes = SimpleNamespace(
             siblings = [
                 SimpleNamespace(rfilename = "drafter-00001-of-00002.gguf", size = 3 * 1024**3),
@@ -2647,7 +2613,6 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
         self.assertEqual(charged, self.route._REMOTE_DRAFTER_RESERVE_BYTES)
 
     def test_a_remote_drafter_that_is_neither_listable_nor_cached_pays_the_reserve(self):
-        """With the listing refused and nothing cached, the reserve is a cushion, not a bound."""
         with (
             patch("huggingface_hub.model_info", side_effect = OSError("no network")),
             patch("huggingface_hub.scan_cache_dir", return_value = SimpleNamespace(repos = [])),
@@ -2656,8 +2621,6 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
         self.assertEqual(charged, self.route._REMOTE_DRAFTER_RESERVE_BYTES)
 
     def test_a_cached_drafter_is_narrowed_by_the_quant_tag(self):
-        """llama.cpp's :quant is its own narrowing, so a repo with several quants must not be
-        charged its F16 for a Q4_K_M request; the listing path applies the same rule."""
         cached = SimpleNamespace(
             repo_id = "org/drafter",
             revisions = [
@@ -2680,8 +2643,7 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
         self.assertEqual(charged, 3 * 1024**3)
 
     def test_a_cpu_offloaded_extras_drafter_is_not_charged_vram(self):
-        """-ngld 0 keeps the drafter in host memory, so charging it to the training job's VRAM is
-        the wrong resource and 409s a load that takes no VRAM for it."""
+        """-ngld 0 keeps the drafter in host memory, so it takes no VRAM."""
         import utils.models.model_config as mc
 
         cfg = _gguf_cfg()
@@ -2705,7 +2667,6 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
         self.assertAlmostEqual(on_gpu - on_cpu, 8.0, places = 6)
 
     def test_a_bare_model_draft_overrides_the_repository_sidecar(self):
-        """A bare --model-draft overrides the repo sidecar, so only one drafter is charged."""
         import tempfile
 
         import utils.models.model_config as mc
@@ -2736,7 +2697,6 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
         self.assertAlmostEqual(charged, 6000 / (1024**3), places = 9)
 
     def test_a_cpu_pinned_discovered_sidecar_is_not_charged_vram(self):
-        """A -ngld 0 drafter runs host-resident, so it is not charged against training VRAM."""
         import tempfile
 
         with tempfile.TemporaryDirectory() as d:
@@ -2765,8 +2725,7 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
         self.assertAlmostEqual(on_cpu, 2000 / (1024**3), places = 9)
 
     def test_a_drafter_repo_with_only_a_partial_set_is_charged_nothing(self):
-        """The bound is zero when every family is an incomplete split, since the fetch refuses them
-        all; the unreadable-listing reserve would 409 a load for VRAM nothing takes."""
+        """The fetch refuses every incomplete split, so nothing is charged, not the reserve."""
         partial = SimpleNamespace(
             siblings = [SimpleNamespace(rfilename = "drafter-00001-of-00002.gguf", size = 4 * 1024**3)]
         )
@@ -2775,8 +2734,7 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
         self.assertEqual(charged, 0)
 
     def test_a_partial_dflash_shard_set_is_not_charged(self):
-        """The fetch refuses a family whose encoded shard count is short, so a listing caught
-        mid-publication must not bill its listed half; the DSpark path filters the same way."""
+        """The fetch refuses a short shard set, so a listing caught mid-publication bills nothing."""
         partial = [
             SimpleNamespace(rfilename = "dflash-kquant-00001-of-00002.gguf", size = 400),
         ]
@@ -2801,7 +2759,6 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
         self.assertEqual(_companion_bytes(whole), 700)
 
     def test_auto_tells_the_companion_sizing_that_dspark_comes_first(self):
-        """Both kinds can be asked for remotely, so the caller passes the Auto rule down."""
         import utils.models.model_config as mc
 
         cfg = _gguf_cfg()
@@ -2824,7 +2781,6 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
     ]
 
     def test_remote_dflash_sizing_bounds_every_candidate_the_fallback_can_reach(self):
-        """Remote DFlash sizing bounds each candidate; listings give no readable headers."""
         with patch(
             "huggingface_hub.model_info",
             return_value = SimpleNamespace(siblings = self._MULTI_FAMILY_SIBLINGS),
@@ -2860,8 +2816,7 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
         self.assertEqual(total, 2 * 1024**3)
 
     def test_remote_dflash_sizing_charges_a_split_set_once(self):
-        """Every shard is a listed dflash- name, so summing candidates instead of taking the safe
-        maximum across shard sets would double-charge this repo and 409 a load that fits."""
+        """Every shard is a dflash- name, so summing candidate sets would double-charge this repo."""
         siblings = [
             SimpleNamespace(rfilename = "model-Q4_K_M.gguf", size = 10 * 1024**3),
             SimpleNamespace(rfilename = "dflash-split-00001-of-00002.gguf", size = 1024**3),
@@ -2881,8 +2836,7 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
         self.assertEqual(total, 2 * 1024**3)
 
     def test_remote_dflash_sizing_ignores_a_nested_dflash_named_weight(self):
-        """The picker is root level only, so a dflash GGUF under quants/ is an ordinary weight,
-        never the drafter; charging it tracks a file the load cannot reach."""
+        """The picker only lists root-level files, so a nested dflash GGUF is an ordinary weight."""
         siblings = [
             SimpleNamespace(rfilename = "model-Q4_K_M.gguf", size = 10 * 1024**3),
             SimpleNamespace(rfilename = "dflash-kquant.gguf", size = 1024**3),
@@ -2922,8 +2876,7 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
         self.assertAlmostEqual(gb, 14.0, places = 6)
 
     def test_auto_does_not_charge_dflash_when_extra_args_own_speculation(self):
-        """Extra args setting --spec-type stop Auto promotion, so the sidecar never opens; charging
-        it would 409 a chat load for ~1.5 GiB, while extra draft-dflash still pays."""
+        """Extra --spec-type stops Auto promotion, so the sidecar never opens; draft-dflash still pays."""
         import utils.models.model_config as mc
 
         cfg = _gguf_cfg()
@@ -2960,7 +2913,6 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
         self.assertAlmostEqual(forced, 10.0, places = 6)
 
     def test_remote_dflash_sizing_drops_a_candidate_too_big_to_be_a_drafter(self):
-        """Root dflash GGUF is refused when oversized, so charging it would 409 unloaded bytes."""
         siblings = [
             SimpleNamespace(rfilename = "model-Q4_K_M.gguf", size = 10 * 1024**3),
             SimpleNamespace(rfilename = "dflash-model-BF16.gguf", size = 40 * 1024**3),
@@ -2981,8 +2933,7 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
         self.assertEqual(charged, 1024**3)
 
     def test_remote_dspark_sizing_totals_every_shard_of_a_split_sidecar(self):
-        """llama-server maps every shard, so pricing only the ranked pick halved a two-shard sidecar
-        and let the guard admit a load that evicts the training run it protects."""
+        """llama-server maps every shard, so every shard of a split sidecar must be priced."""
         siblings = [
             SimpleNamespace(rfilename = "dspark/dspark-00001-of-00002.gguf", size = 5 * 1024**3),
             SimpleNamespace(rfilename = "dspark/dspark-00002-of-00002.gguf", size = 5 * 1024**3),
@@ -3001,8 +2952,7 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
         self.assertEqual(charged, 10 * 1024**3)
 
     def test_auto_budgets_dflash_when_the_dspark_set_is_incomplete(self):
-        """A listing missing a DSpark shard is never loaded: the fetch refuses it and falls through
-        to DFlash, which can be larger, so granting DSpark first refusal under-charged."""
+        """An incomplete DSpark set is refused, so DFlash, which may be larger, is budgeted."""
         siblings = [
             SimpleNamespace(rfilename = "dspark/dspark-00001-of-00002.gguf", size = 1024**3),
             SimpleNamespace(rfilename = "dflash-kquant.gguf", size = 4 * 1024**3),
@@ -3046,7 +2996,6 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
         self.assertEqual(self._auto_companion_bytes(siblings), 3 * 1024**3)
 
     def test_auto_keeps_the_mtp_charge_when_the_dflash_candidates_may_all_fail(self):
-        """If every DFlash candidate may be rejected, MTP is kept, so charge the larger of the two."""
         siblings = [
             SimpleNamespace(rfilename = "mtp-model.gguf", size = 5 * 1024**3),
             SimpleNamespace(rfilename = "dflash-kquant.gguf", size = 1024**3),
@@ -3054,7 +3003,6 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
         self.assertEqual(self._auto_companion_bytes(siblings), 5 * 1024**3)
 
     def test_auto_charges_the_largest_reachable_dflash_against_the_mtp_drafter(self):
-        """Under Auto, the largest reachable DFlash is compared against MTP, not summed or first-ranked."""
         siblings = [
             SimpleNamespace(rfilename = "mtp-model.gguf", size = 2 * 1024**3),
             *self._MULTI_FAMILY_SIBLINGS,
@@ -3062,7 +3010,6 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
         self.assertEqual(self._auto_companion_bytes(siblings), 4 * 1024**3)
 
     def test_auto_charges_dspark_alone_over_both_of_the_others(self):
-        """A listed DSpark sidecar settles the load under Auto, so MTP and DFlash are not resident."""
         siblings = [
             SimpleNamespace(rfilename = "mtp-model.gguf", size = 1024**3),
             SimpleNamespace(rfilename = "dspark/dspark-model-Q8_0.gguf", size = 2 * 1024**3),
@@ -3071,7 +3018,6 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
         self.assertEqual(self._auto_companion_bytes(siblings), 2 * 1024**3)
 
     def test_auto_still_charges_the_mtp_drafter_when_the_repo_ships_no_sidecar(self):
-        """Control: with nothing to promote, Auto launches MTP and keeps its charge."""
         siblings = [
             SimpleNamespace(rfilename = "mtp-model.gguf", size = 1024**3),
             SimpleNamespace(rfilename = "model-Q4_K_M.gguf", size = 10 * 1024**3),
@@ -3079,7 +3025,6 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
         self.assertEqual(self._auto_companion_bytes(siblings), 1024**3)
 
     def test_an_explicit_request_is_not_the_auto_race(self):
-        """With dspark_first off, a caller's narrowed kinds keep every charge it passed in."""
         siblings = [
             SimpleNamespace(rfilename = "mtp-model.gguf", size = 1024**3),
             SimpleNamespace(rfilename = "dflash-kquant.gguf", size = 3 * 1024**3),

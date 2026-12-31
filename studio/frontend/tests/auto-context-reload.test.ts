@@ -113,7 +113,7 @@ test("Manual with fixed layers keeps the resident context only on a same-model A
   );
   assert.match(
     RUNTIME,
-    /const loadGpuMemoryMode =\s*pendingLoadConfig\?\.gpuMemoryMode \?\? stateBeforeUnload\.gpuMemoryMode;/,
+    /const loadGpuMemoryMode =\s*pendingLoadConfig\?\.gpuMemoryMode \?\?\s*\(loadSwitchesModelOrVariant\s*\? readPersistedGpuMemoryMode\(\)\s*: stateBeforeUnload\.gpuMemoryMode\);/,
   );
   assert.equal(
     CONFIG_PAGE.match(/gpuMemoryMode: (?:loadableConfig|effectiveConfig)\.gpuMemoryMode \?\? gpuMemoryModeFallback,/g)?.length,

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU-only tests for the Wan2.2-TI2V-5B DiT LoRA trainer family (fakes plus a tiny random WanTransformer3DModel)."""
-
 from __future__ import annotations
 
 import json
@@ -38,9 +36,9 @@ from core.training.diffusion_train_common import (
 FAMILY = "wan2.2-ti2v-5b"
 BASE = "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
 
-# Wan-AI/Wan2.2-TI2V-5B-Diffusers vae/config.json: 48 channels (latents_mean / latents_std are 48 long).
+# From Wan2.2-TI2V-5B vae/config.json.
 Z_DIM = 48
-# Wan-AI/Wan2.2-TI2V-5B-Diffusers scheduler/scheduler_config.json, the keys the trainer reads.
+# From the base repo's scheduler_config.json, the keys the trainer reads.
 UNIPC_CONFIG = {
     "_class_name": "UniPCMultistepScheduler",
     "_diffusers_version": "0.35.0.dev0",
@@ -61,7 +59,6 @@ def _wan_classes():
 
 
 def _tiny_transformer():
-    """A random 2-block WanTransformer3DModel with TI2V-5B's layout."""
     _, WanTransformer3DModel = _wan_classes()
     torch.manual_seed(0)
     return WanTransformer3DModel(
@@ -165,7 +162,6 @@ def test_wan_default_flow_shift_stays_the_models_own_schedule(tmp_path):
 
 
 def test_a_video_run_publishes_its_adapter_for_the_video_load(tmp_path, monkeypatch):
-    # The Video load's ``loras`` resolve through loras/diffusion; the sidecar family gates it to Wan.
     import json
     from pathlib import Path
 
@@ -221,14 +217,13 @@ def test_training_scheduler_bakes_in_the_inference_flow_shift(unipc_base):
     assert sched.config.shift == 5.0
     assert torch.allclose(sched.sigmas[:n].float(), expected, atol = 1e-6)
     assert torch.allclose(sched.timesteps.float(), expected * n, atol = 1e-3)
-    # None (the default) trains on exactly this table; a number re-shifts from the unshifted u.
+    # None trains on exactly this table; a number re-shifts from the unshifted u.
     assert _training_sigma_table(sched, None) is sched.sigmas
     assert torch.allclose(_training_sigma_table(sched, 1.0).float(), u, atol = 1e-6)
 
 
 def test_the_generic_scheduler_load_would_drop_the_shift(unipc_base):
-    """The trap the spec hook exists for: FlowMatchEuler.from_pretrained on Wan's UniPC config ignores flow_shift and
-    yields the identity (shift 1) table, so a run trains mostly at low noise."""
+    """FlowMatchEuler.from_pretrained ignores flow_shift in Wan's UniPC config, giving shift 1."""
     FlowMatchEulerDiscreteScheduler = pytest.importorskip(
         "diffusers"
     ).FlowMatchEulerDiscreteScheduler
@@ -243,7 +238,7 @@ def test_the_generic_scheduler_load_would_drop_the_shift(unipc_base):
 
 
 class _FakeWanPipe:
-    """encode_prompt returns what WanPipeline._get_t5_prompt_embeds does: real rows then zeros to max_sequence_length."""
+    """Mimics WanPipeline: real rows, then zeros up to max_sequence_length."""
 
     def __init__(self):
         self.text_encoder = None
@@ -271,7 +266,7 @@ def test_encode_prompts_caches_trimmed_embeds_and_collate_restores_the_pipeline_
     cached = dit._wan_encode_prompts(pipe, caps, "cpu")
     assert [c[1] for c in pipe.calls] == [_WAN_MAX_SEQUENCE_LENGTH] * 2
     assert all(c[2] is False for c in pipe.calls)
-    assert [e[0].shape[1] for e in cached] == [3, 9]  # trailing zero rows dropped
+    assert [e[0].shape[1] for e in cached] == [3, 9]
     (batch,) = dit._wan_collate(cached, "cpu", torch.bfloat16)
     assert batch.shape == (2, _WAN_MAX_SEQUENCE_LENGTH, 8)
     for i, cap in enumerate(caps):
@@ -319,7 +314,7 @@ def test_encode_latents_adds_a_frame_axis_and_normalises_like_the_pipeline():
     lat = dit._wan_encode_latents(vae, px)
     assert vae.seen.shape == (2, 3, 1, 64, 96)
     assert lat.shape == (2, Z_DIM, 1, 4, 6)
-    # WanPipeline decodes with latents / (1 / std) + mean; that must invert the training normalisation.
+    # WanPipeline decodes latents / (1 / std) + mean; this must invert training normalisation.
     mean = torch.tensor(vae.config.latents_mean).view(1, Z_DIM, 1, 1, 1)
     inv_std = 1.0 / torch.tensor(vae.config.latents_std).view(1, Z_DIM, 1, 1, 1)
     assert torch.allclose(lat / inv_std + mean, torch.full_like(lat, 2.0), atol = 1e-5)
@@ -352,7 +347,7 @@ def test_forward_matches_the_pipelines_expand_timesteps_call():
                     return_dict = False,
                 )[0]
             )
-    assert ours.shape == noisy.shape  # aligned with target = noise - latents
+    assert ours.shape == noisy.shape
     assert torch.allclose(ours, torch.cat(per_sample), atol = 1e-6)
 
 
@@ -444,7 +439,7 @@ def test_saved_lora_has_diffusers_keys_and_loads_through_wanpipeline(tmp_path):
 
 
 def test_collate_copies_only_the_trimmed_rows_and_pads_on_the_device(monkeypatch):
-    """Pad to 512 after the move; padding on the host is a 4 MB pageable copy every step."""
+    """Padding on the host would be a 4 MB pageable copy every step."""
     seen = []
     real_to = torch.Tensor.to
 
@@ -473,8 +468,7 @@ def test_cached_latent_sampling_moves_before_joining_and_keeps_the_values():
 
 
 def test_a_non_default_alpha_reloads_at_the_trained_strength(tmp_path):
-    """diffusers' loader assumes lora_alpha == rank unless the safetensors header carries the adapter config, so a
-    rank-4 / alpha-16 adapter (scale 4) used to come back at scale 1."""
+    """diffusers assumes lora_alpha == rank unless the safetensors header has the adapter config."""
     from peft import LoraConfig
     from peft.utils import get_peft_model_state_dict
     from safetensors import safe_open
@@ -532,7 +526,7 @@ def test_load_conditioners_leaves_the_vae_on_the_host(monkeypatch):
         def __init__(self, vae):
             self.vae = vae
 
-    _wan_classes()  # skip where this diffusers cannot import the Wan stack
+    _wan_classes()  # Skips where diffusers cannot import Wan.
     import diffusers
 
     monkeypatch.setattr(

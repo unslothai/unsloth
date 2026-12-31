@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A frame is named only when its exact count equals an independently measured structural quantity."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -14,7 +12,6 @@ NEAR_MISS = "near_miss"
 UNEXPLAINED = "unexplained_hot_frame"
 NOT_MEASURED = "not_measured"
 
-# Each ratio has a specific mechanical meaning, so naming it hands over a hypothesis.
 _KNOWN_RATIOS: dict[Fraction, str] = {
     Fraction(
         2, 1
@@ -28,7 +25,7 @@ _KNOWN_RATIOS: dict[Fraction, str] = {
 
 @dataclass(frozen = True)
 class StructuralQuantity:
-    """source records where the number came from, so an oracle derived from the same trace is visible."""
+    """`source` records the number's origin, so an oracle derived from the same trace is visible."""
 
     name: str
     value: int
@@ -82,7 +79,6 @@ def blocks_times_renders(blocks: int, renders: int, source: str) -> StructuralQu
 
 
 def subscribers_times_notifies(subscribers: int, notifies: int, source: str) -> StructuralQuantity:
-    """An external-store subscription fanout: every store notify hits every subscriber."""
     return StructuralQuantity(
         name = "subscribers_x_notifies",
         value = subscribers * notifies,
@@ -92,7 +88,7 @@ def subscribers_times_notifies(subscribers: int, notifies: int, source: str) -> 
 
 
 def chars_times_deltas(chars: int, deltas: int, source: str) -> StructuralQuantity:
-    """M2's count is characters rescanned, so compare it against a character counter, not a call count."""
+    """M2 counts characters rescanned: compare with a character counter, not a call count."""
     return StructuralQuantity(
         name = "chars_x_deltas",
         value = chars * deltas,
@@ -102,7 +98,6 @@ def chars_times_deltas(chars: int, deltas: int, source: str) -> StructuralQuanti
 
 
 def mutations_times_thread_nodes(mutations: int, nodes: int, source: str) -> StructuralQuantity:
-    """M3's prediction: one observer callback per mutation, each reading layout over the whole thread."""
     return StructuralQuantity(
         name = "mutations_x_thread_nodes",
         value = mutations * nodes,
@@ -130,7 +125,7 @@ def _ratio_note(measured: int, predicted: int) -> str | None:
 def check(
     frame: str, exact_call_count: int | None, quantities: Sequence[StructuralQuantity]
 ) -> OracleVerdict:
-    """No tolerance: a naming needs exact integer equality, or a tolerant oracle matches eventually."""
+    """No tolerance: a tolerant oracle would eventually match something."""
     if exact_call_count is None:
         return OracleVerdict(
             frame = frame,
@@ -206,12 +201,10 @@ def check_all(
 def predicted_next_rung(
     quantity_fn: Callable[[int], StructuralQuantity], next_structural_input: int
 ) -> int:
-    """Predicts the next rung before it runs, so a naming that cannot predict forward is caught."""
     return quantity_fn(next_structural_input).value
 
 
-# M2 and M3: oracles over page-side counters emitted by `instruments/layoutcost.js`. Unlike M1's
-# exact integer match, M2 is a regime test: SSE deltas are uneven, so it is weaker evidence.
+# Unlike M1's exact match, M2 is a regime test (SSE deltas are uneven): weaker evidence.
 
 REGIME_QUADRATIC = "cumulative_reparse_quadratic"
 REGIME_LINEAR = "incremental_parse_linear"
@@ -238,7 +231,7 @@ PAGE_COUNTER_CONTRACT: dict[str, dict[str, str]] = {
 def cumulative_reparse_chars(
     final_content_chars: int, deltas: int, source: str
 ) -> StructuralQuantity:
-    """Chars rescanned if the whole buffer is re-parsed per delta; exact only for uniform delta streams."""
+    """Exact only for uniform delta streams."""
     value = int(final_content_chars * (deltas + 1) / 2) if deltas > 0 else 0
     return StructuralQuantity(
         name = "cumulative_reparse_chars",
@@ -249,7 +242,6 @@ def cumulative_reparse_chars(
 
 
 def incremental_parse_chars(final_content_chars: int, source: str) -> StructuralQuantity:
-    """M2 under the NULL hypothesis: each delta is parsed once, so total = final length."""
     return StructuralQuantity(
         name = "incremental_parse_chars",
         value = int(final_content_chars),
@@ -265,7 +257,6 @@ def reparse_regime(
     *,
     refusal_band: float = 2.0,
 ) -> dict[str, Any]:
-    """Refuses to name a regime when linear and quadratic predictions lie within refusal_band."""
     quad = cumulative_reparse_chars(final_content_chars, deltas, "prediction").value
     lin = incremental_parse_chars(final_content_chars, "prediction").value
     out: dict[str, Any] = {
@@ -313,7 +304,6 @@ def reparse_regime(
 def forced_layout_per_callback(
     observer_callbacks: int, forced_layouts: int, source: str
 ) -> OracleVerdict:
-    """Exact match expected: stabilize() forces a layout per callback by reading scrollHeight."""
     return check(
         "autoscroll MutationObserver forced layout",
         forced_layouts,
@@ -331,7 +321,7 @@ def forced_layout_per_callback(
 def forced_layout_cost_quantity(
     forced_layouts: int, thread_nodes: int, source: str
 ) -> StructuralQuantity:
-    """Scales with thread size, not reply length: compare against the layout-time growth exponent."""
+    """Scales with thread size, not reply length: compare with the layout-time growth exponent."""
     return StructuralQuantity(
         name = "forced_layouts_x_thread_nodes",
         value = forced_layouts * thread_nodes,
@@ -341,7 +331,6 @@ def forced_layout_cost_quantity(
 
 
 def evaluate_page_counters(counters: dict[str, Any]) -> dict[str, Any]:
-    """Missing groups are skipped with a reason, so 'did not fire' differs from 'nobody counted'."""
     out: dict[str, Any] = {}
 
     m2 = counters.get("m2_reparse")

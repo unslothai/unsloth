@@ -1,4 +1,4 @@
-"""CPU-only checks of the compressed-tensors registry and save_method normalization; no model load."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ def test_registry_entries_are_well_formed():
         assert isinstance(scheme, str) and scheme, f"{alias!r}: scheme must be a non-empty str"
         assert isinstance(needs_calib, bool), f"{alias!r}: needs_calibration must be a bool"
         assert isinstance(suffix, str) and suffix, f"{alias!r}: suffix must be a non-empty str"
-        # The suffix builds the sibling dir "<save_dir>-<suffix>", so it must be path-safe.
+        # The suffix names a sibling directory, so it must be path-safe.
         assert not (
             set(suffix) & set("/\\ ")
         ), f"{alias!r}: suffix {suffix!r} must be filesystem-safe"
@@ -44,7 +44,6 @@ def test_standard_save_methods_are_not_treated_as_compressed(method):
     "method", ["fp8_turbo", "nvfp4_xl", "w4a99", "mxfp3", "int8_banana", "fp4_max"]
 )
 def test_near_miss_compressed_names_raise(method):
-    # Unsupported compressed names must fail loudly, not fall through to "unknown save_method".
     with pytest.raises(RuntimeError):
         _normalize_compressed_method(method)
 

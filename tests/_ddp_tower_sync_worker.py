@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""One gloo rank for test_ddp_tower_sync.py: full finetune of a tiny VLM whose language layers are checkpointed
-reentrantly (as vision.py does for Gemma 4 / Gemma 3N under DDP), on batches where a rank, or every rank, has
-no image. Final weights are compared with a single-process run over the same global batches."""
 
 import copy
 import importlib.util
@@ -21,7 +18,7 @@ HELPER = os.path.join(
     "models",
     "_ddp_defaults.py",
 )
-# Global batch 4 = 2 rows per rank. Step 1: rank 0 has an image; step 2: no image anywhere; step 3: both.
+# Step 1: only rank 0 has an image; step 2: none; step 3: both.
 IMAGE_ROWS = {0, 8, 10}
 STEPS, PER_RANK, LR = 3, 2, 0.5
 
@@ -31,6 +28,7 @@ class TinyVLM(torch.nn.Module):
         super().__init__()
         self.config = SimpleNamespace(model_type = "gemma4", vision_config = SimpleNamespace())
         self.vision_tower = torch.nn.Linear(8, 16)
+        self.vision_unused = torch.nn.Linear(8, 8)
         self.embed_vision = torch.nn.Linear(16, 16)
         self.embed_tokens = torch.nn.Embedding(32, 16)
         self.layers = torch.nn.ModuleList(torch.nn.Linear(16, 16) for _ in range(2))
@@ -47,6 +45,8 @@ class TinyVLM(torch.nn.Module):
         if pixel_values is not None:
             image = self.embed_vision(self.vision_tower(pixel_values))
             h = h + image[:, None, :] * image_mask[:, None, None]
+        if not h.requires_grad:
+            h.requires_grad_()  # as enable_input_require_grads
         for layer in self.layers:
             h = checkpoint(lambda x, layer = layer: torch.tanh(layer(x)), h, use_reentrant = True)
         logits = self.lm_head(h)
@@ -76,9 +76,9 @@ def collate(batch):
 
 
 def reference(model, data):
-    # Equal-length rows: the mean over the global batch equals the mean of the per-rank, per-micro-batch means.
+    # Equal-length rows make the global mean equal the mean of per-micro-batch means.
     model = copy.deepcopy(model)
-    opt = torch.optim.SGD(model.parameters(), lr = LR)
+    opt = torch.optim.SGD([p for p in model.parameters() if p.requires_grad], lr = LR)
     for step in range(STEPS):
         opt.zero_grad(set_to_none = True)
         model(**collate(data[step * 4 : step * 4 + 4]))["loss"].backward()
@@ -86,9 +86,12 @@ def reference(model, data):
     return model
 
 
-def run(module, out_dir, ga):
+def run(module, out_dir, ga, towers_only, search):
     torch.manual_seed(0)
     model = TinyVLM()
+    if towers_only:
+        for name, p in model.named_parameters():
+            p.requires_grad_("vision" in name)
     initial = copy.deepcopy(model)
     data = rows()
     args = transformers.TrainingArguments(
@@ -100,7 +103,7 @@ def run(module, out_dir, ga):
         lr_scheduler_type = "constant",
         optim = "sgd",
         max_grad_norm = 0,
-        ddp_find_unused_parameters = False,
+        ddp_find_unused_parameters = search,
         report_to = "none",
         save_strategy = "no",
         use_cpu = True,
@@ -109,7 +112,7 @@ def run(module, out_dir, ga):
     )
 
     if dist.is_initialized() and dist.get_rank() == 1:
-        with torch.no_grad():  # a rank-dependent tower init: rank 0's weights must win, as DDP does
+        with torch.no_grad():  # Rank-dependent tower init: rank 0's weights must win.
             model.vision_tower.weight.add_(1.0)
 
     class SeqTrainer(transformers.Trainer):
@@ -120,6 +123,7 @@ def run(module, out_dir, ga):
     module.install_unsloth_ddp_comm_defaults(trainer)
     syncs = getattr(module, "_TOWER_SYNC_COUNT", [0])[0]
     trainer.train()
+    assert list(trainer.model.state_dict()) == list(initial.state_dict())
     ref = reference(initial, data)
     diff = max(
         (p - q).abs().max().item() for p, q in zip(trainer.model.parameters(), ref.parameters())
@@ -137,8 +141,11 @@ def main(out_dir):
     spec = importlib.util.spec_from_file_location("_unsloth_ddp_defaults_towers", HELPER)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    for ga in (1, 2):
-        run(module, os.path.join(out_dir, str(ga)), ga)
+    for towers_only, search in ((False, False), (True, False), (True, True)):
+        for ga in (1, 2):
+            run(
+                module, os.path.join(out_dir, f"{towers_only}{search}{ga}"), ga, towers_only, search
+            )
 
 
 if __name__ == "__main__":

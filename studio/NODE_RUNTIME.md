@@ -32,7 +32,7 @@ Dependabot cannot update this file: it is not a package manifest, and the digest
 checked against Node's signed checksums. Instead `.github/workflows/node-pins-update.yml` runs
 `scripts/update_node_pins.py` daily. When the pinned LTS line has a newer release (security
 releases included), it verifies `SHASUMS256.txt` against the Node release keys, downloads and
-hashes all six archives, and opens or refreshes one PR on `ci/node-pins`. It never moves to a
+hashes all six archives, pushes `ci/node-pins` and opens or refreshes one issue. It never moves to a
 new LTS major; that stays the manual review below. Run it locally with
 `python scripts/update_node_pins.py --check` (exit 1 when a newer release exists) or `--write`.
 

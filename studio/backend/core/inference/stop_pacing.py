@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import logging
 import os
+import sys
 import threading
 import time
 from typing import Any, Callable, Iterable, Optional
@@ -13,6 +15,32 @@ from typing import Any, Callable, Iterable, Optional
 
 class StopRequested(RuntimeError):
     """Raised on Stop: broad ``except Exception`` handlers must re-raise it."""
+
+
+_MODULAR_LOGGER = "diffusers.modular_pipelines.modular_pipeline"
+
+
+class _QuietStopFilter(logging.Filter):
+    """A modular pipeline logs a traceback per nested block for any exception, a Stop included."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.stops: tuple = (StopRequested,)
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not (
+            isinstance(sys.exc_info()[1], self.stops) and "Error in block" in record.getMessage()
+        )
+
+
+_quiet_stop_filter = _QuietStopFilter()
+
+
+def quiet_modular_stop(*extra: type) -> None:
+    """``extra``: stop exceptions of a pipeline's own beside ``StopRequested``."""
+    stops = _quiet_stop_filter.stops
+    _quiet_stop_filter.stops = stops + tuple(t for t in extra if t not in stops)
+    logging.getLogger(_MODULAR_LOGGER).addFilter(_quiet_stop_filter)
 
 
 def record_device_event() -> Any:
@@ -29,7 +57,7 @@ def record_device_event() -> Any:
             return None
         event.record()
         return event
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
 
 
@@ -43,11 +71,6 @@ def paced_check(
     long_call_s: Optional[float] = None,
     short_call_s: Optional[float] = None,
 ) -> Callable[..., None]:
-    """To run before each call: call n waits for call n-2 to finish, so at most one earlier call is pending.
-
-    Once such a wait took ``long_call_s``, each call waits for all earlier ones: a Stop outlasts only the running call.
-    A wait under ``short_call_s`` lets one more call queue up (at most ``_MAX_QUEUED``), so quick calls keep the device
-    fed. A device that is never behind is then looked at only every ``_IDLE_STRIDE`` calls: an event costs host time."""
     record = record_event or record_device_event
     pending: list = []
     queued = 1
@@ -69,13 +92,16 @@ def paced_check(
                 try:
                     if event.query():
                         break
-                except Exception:  # noqa: BLE001
+                except Exception:
                     break
                 busy = True
                 time.sleep(0.002)
             waited = time.monotonic() - began
             if long_call_s is not None and waited >= long_call_s:
                 queued = 0
+            elif not queued:
+                # one slow call must not hold back the rest of the clip
+                queued = 1
             elif short_call_s is not None and busy and queued and waited < short_call_s:
                 queued = min(queued + 1, _MAX_QUEUED)
             idle = 0 if busy else idle + 1
@@ -102,7 +128,7 @@ def stop_before_calls(
         try:
             # first, so a stopped call has not onloaded its weights yet
             handles.append(register(before_call, prepend = True))
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
     try:
         yield
@@ -110,38 +136,38 @@ def stop_before_calls(
         for handle in handles:
             try:
                 handle.remove()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
 
 
 _BLOCK_LISTS = ("transformer_blocks", "single_transformer_blocks", "blocks", "layers")
 
 
-def _settle_cut_step(denoiser: Any, order: Optional[list]) -> None:
-    """Return the blocks a cut-off step left on the card, and the prefetch order it cut short."""
-    from .diffusion_memory import _offload_groups
-    from .diffusion_offload_prefetch import module_prefetcher
+def _on_card(group: Any) -> bool:
+    from .diffusion_offload_prefetch import _group_tensors
+    return any(t.device.type != "cpu" for t in _group_tensors(group))
 
+
+def _settle_cut_step(denoiser: Any) -> None:
+    from .diffusion_memory import _offload_groups
     try:
-        prefetcher = module_prefetcher(denoiser)
-        if prefetcher is not None:
-            if order and len(order) > len(prefetcher.order or ()):
-                prefetcher.order = order
-            return  # its own end-of-forward hook has returned the blocks
-        groups = [
-            g for g in _offload_groups(denoiser) if not getattr(g, "_unsloth_resident", False)
-        ]
-        if not groups:
-            return
         hooks = getattr(getattr(denoiser, "_diffusers_hook", None), "hooks", None) or {}
         lazy = hooks.get("lazy_prefetch_group_offloading")
         if lazy is not None:
             lazy.execution_order.clear()
+        # Offloading a group still in RAM would put old weights back over an adapter fused since.
+        groups = [
+            g
+            for g in _offload_groups(denoiser)
+            if not getattr(g, "_unsloth_resident", False)
+            and getattr(g, "_unsloth_prefetcher", None) is None
+            and _on_card(g)
+        ]
         for stream in {id(g.stream): g.stream for g in groups if g.stream is not None}.values():
             stream.synchronize()
         for group in groups:
             group.offload_()
-    except Exception:  # noqa: BLE001 -- the next step is correct without this, it only frees memory
+    except Exception:  # only frees memory: the next step is correct without it
         pass
 
 
@@ -151,34 +177,25 @@ def stop_between_blocks(
     check_cancel: Any,
     record_event: Optional[Any] = None,
 ):
-    """Check a Stop before each block of a denoiser step, which takes a minute on a small card.
-
-    The check sits in the loop over the blocks, not in a hook on them: a hook would be traced into a compiled block and
-    turns some fused paths off. A denoiser compiled as a whole keeps its steps in one piece."""
-    from .diffusion_offload_prefetch import module_prefetcher
-
+    """A step cut by a Stop or out of memory must leave no block on the card, or the next clip is refused."""
     before_block = paced_check(check_cancel, record_event, long_call_s = 0.5, short_call_s = 0.05)
     thread = threading.get_ident()
     swapped: list = []
-    stopped: list = []
 
-    def watch(blocks: Any, denoiser: Any) -> None:
+    def watch(blocks: Any) -> None:
         kind = type(blocks)
 
         def __iter__(self: Any) -> Any:
             for block in kind.__iter__(self):
                 if threading.get_ident() == thread:
-                    try:
-                        before_block()
-                    except StopRequested:
-                        prefetcher = module_prefetcher(denoiser)
-                        stopped.append((denoiser, list(getattr(prefetcher, "order", None) or ())))
-                        raise
+                    before_block()
                 yield block
 
         blocks.__class__ = type(kind.__name__, (kind,), {"__iter__": __iter__})
         swapped.append((blocks, kind))
 
+    denoisers = list(denoisers)
+    failed = True
     try:
         import torch
 
@@ -189,13 +206,14 @@ def stop_between_blocks(
             for name in _BLOCK_LISTS:
                 blocks = getattr(denoiser, name, None)
                 if isinstance(blocks, block_list):
-                    watch(blocks, denoiser)
+                    watch(blocks)
         yield
+        failed = False
     finally:
         for blocks, kind in swapped:
             blocks.__class__ = kind
-        for denoiser, order in stopped:
-            _settle_cut_step(denoiser, order)
+        for denoiser in denoisers if failed else ():
+            _settle_cut_step(denoiser)
 
 
 _export_stopped: contextvars.ContextVar = contextvars.ContextVar("export_stopped", default = None)
@@ -203,8 +221,7 @@ _export_stopped: contextvars.ContextVar = contextvars.ContextVar("export_stopped
 
 @contextlib.contextmanager
 def stoppable_export(cancel: Any):
-    """``check_export_stop`` inside follows ``cancel``. A finished clip's file does not depend on its model any more, so
-    an unload does not count, only the users' own Stop."""
+    """Only the users' own Stop counts; a finished clip's file does not need the model."""
     token = _export_stopped.set(getattr(cancel, "stopped_by_users", cancel.is_set))
     try:
         yield
@@ -250,7 +267,6 @@ def image_stop_scope(pipe: Any, cancel: Any):
         ):
             yield
     except StopRequested:
-        # what the pipeline does at its end: model offload returns the component still on the card
         free = getattr(pipe, "maybe_free_model_hooks", None)
         if callable(free):
             free()

@@ -59,8 +59,7 @@ export function ProjectsHomeSetting() {
 
   const save = async (path: string | null) => {
     if (!settings?.editable || loading || saving) return;
-    // A locale change can start a read while this row is open. Its older
-    // snapshot must not replace the result of a folder change or reset.
+    // Discard older in-flight reads.
     readVersion.current += 1;
     setSaving(true);
     setError(null);

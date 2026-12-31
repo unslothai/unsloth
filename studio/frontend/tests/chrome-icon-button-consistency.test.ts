@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -62,7 +63,7 @@ test("run settings shows one toggle at a time: the header's while shut, the pane
   assert.ok(
     headerClasses.has("pt-[var(--studio-chat-header-padding-top,11px)]"),
   );
-  assert.ok(headerClasses.has("pr-[calc(var(--thread-scrollbar-gutter,10px)+2px*var(--ui-space-scale,1))]"));
+  assert.ok(headerClasses.has("pr-[var(--studio-top-bar-end)]"));
 });
 
 test("settings chrome hover shapes: round dialog close and cog", async () => {

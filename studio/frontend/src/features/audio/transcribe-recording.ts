@@ -17,6 +17,7 @@ export async function transcribeRecording(
     engine: string;
     device: string;
     language: string;
+    persist?: boolean;
     signal: AbortSignal;
   },
   onProgress: (progress: TranscriptProgress) => void,

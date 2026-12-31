@@ -5,6 +5,7 @@
 
 import asyncio
 import json
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -143,7 +144,9 @@ def studio(monkeypatch):
             raise mtmd.SttModelNotDownloadedError(f"STT model '{model_id}' is not downloaded yet.")
         return "m.gguf", "p.gguf"
 
-    monkeypatch.setattr(mtmd.subprocess, "Popen", spawn)
+    # Only this module's: the first load also asks the system for its GPUs.
+    own = SimpleNamespace(**{**vars(subprocess), "Popen": spawn})
+    monkeypatch.setattr(mtmd, "subprocess", own)
     monkeypatch.setattr(mtmd, "adopt_pid", lambda _pid: None)
     monkeypatch.setattr(mtmd, "forget_pid", lambda _pid: None)
     monkeypatch.setattr(mtmd, "ensure_engine_available", lambda: "/fake/llama-server")

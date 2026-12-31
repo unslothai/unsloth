@@ -1,17 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { UnfinishedWork } from "../unfinished";
+
 export type RecipePayload = {
   recipe: {
-    // biome-ignore lint/style/useNamingConvention: api schema
     model_providers: Record<string, unknown>[];
-    // biome-ignore lint/style/useNamingConvention: api schema
     mcp_providers: Record<string, unknown>[];
-    // biome-ignore lint/style/useNamingConvention: api schema
     model_configs: Record<string, unknown>[];
-    // biome-ignore lint/style/useNamingConvention: api schema
     seed_config?: Record<string, unknown>;
-    // biome-ignore lint/style/useNamingConvention: api schema
     tool_configs: Record<string, unknown>[];
     columns: Record<string, unknown>[];
     processors: Record<string, unknown>[];
@@ -19,19 +16,12 @@ export type RecipePayload = {
   run: {
     rows: number;
     preview: boolean;
-    // biome-ignore lint/style/useNamingConvention: api schema
     output_formats: string[];
-    // biome-ignore lint/style/useNamingConvention: backend schema
     execution_type?: "preview" | "full";
-    // biome-ignore lint/style/useNamingConvention: backend schema
     run_config?: Record<string, unknown>;
-    // biome-ignore lint/style/useNamingConvention: backend schema
     dataset_name?: string;
-    // biome-ignore lint/style/useNamingConvention: backend schema
     artifact_path?: string;
-    // biome-ignore lint/style/useNamingConvention: backend schema
     merge_batches?: boolean;
-    // biome-ignore lint/style/useNamingConvention: backend schema
     run_name?: string | null;
   };
   ui: {
@@ -55,6 +45,7 @@ export type RecipePayload = {
       target_handle?: string;
     }[];
     layout_direction?: "LR" | "TB";
+    unfinished?: UnfinishedWork;
     seed_source_type?: "hf" | "local" | "unstructured" | "github_repo";
     aux_nodes?: Array<{
       llm: string;
@@ -67,17 +58,11 @@ export type RecipePayload = {
     seed_preview_rows?: Record<string, unknown>[];
     seed_total_rows?: number;
     local_file_name?: string;
-    // biome-ignore lint/style/useNamingConvention: api schema
     unstructured_upload_uid?: string;
-    // biome-ignore lint/style/useNamingConvention: api schema
     unstructured_file_ids?: string[];
-    // biome-ignore lint/style/useNamingConvention: api schema
     unstructured_file_names?: string[];
-    // biome-ignore lint/style/useNamingConvention: api schema
     unstructured_file_sizes?: number[];
-    // biome-ignore lint/style/useNamingConvention: api schema
     unstructured_chunk_size?: string;
-    // biome-ignore lint/style/useNamingConvention: api schema
     unstructured_chunk_overlap?: string;
     advanced_open_by_node?: Record<string, boolean>;
   };

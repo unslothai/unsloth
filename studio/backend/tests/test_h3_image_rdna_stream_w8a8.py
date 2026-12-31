@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Streamed and sequential MiniMax-H3-Image hosted INT8-ConvRot loads on the ROCm RDNA W8A8 route
-(``diffusion_minimax_h3_image_rdna`` + ``diffusion_minimax_h3_image``), and which hosts keep the route when
-it streams. CPU only."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -184,8 +180,7 @@ def test_a_streamed_load_takes_the_route_whatever_the_ram(monkeypatch, ram_short
 def test_keep_on_device_false_probes_target_card_without_uploading_model(
     monkeypatch, release, tmp_path
 ):
-    """Streamed loads build and probe NativeWeightOnlyLinear for ``device`` while leaving weights on CPU so a
-    16-24 GB card never stages the full 21.9 GB DiT in VRAM before ``_place_streamed_dit`` runs."""
+    """Streamed loads probe on `device` but keep weights on CPU, so a 16-24 GB card never stages the full DiT."""
     path = tmp_path / "MiniMax-H3-Image-INT8-ConvRot.safetensors"
     _write_hosted(path, str(release))
     monkeypatch.setattr("core.inference.diffusion_convrot.DEFAULT_CONVROT_GROUPSIZE", GROUP)
@@ -284,7 +279,6 @@ def test_stream_and_sequential_placements_load_hosted_rdna_w8a8_and_match_reside
         lambda *a, **k: torchao_loads.append(1),
     )
 
-    # Reference resident render
     ref_pipe = h3i.load_minimax_h3_image_pipeline(
         REPO, device = "cpu", text_encoder = te, transformer_quant = None
     )
@@ -342,7 +336,7 @@ def test_stream_and_sequential_placements_load_hosted_rdna_w8a8_and_match_reside
 @pytest.mark.parametrize("stream", [True, False], ids = ["stream", "switch_off"])
 @pytest.mark.parametrize("stubbed", [False, True], ids = ["linux", "windows_stub"])
 def test_the_download_plan_fetches_the_file_a_streamed_load_reads(monkeypatch, stubbed, stream):
-    """The staging plan decides as the loader does: a streamed RDNA load must not first download the bf16 shards."""
+    """The plan decides as the loader does: a streamed RDNA load must not first download the bf16 shards."""
     import contextlib
 
     from core.inference import diffusion_download_pool as pool
@@ -370,13 +364,12 @@ def test_the_download_plan_fetches_the_file_a_streamed_load_reads(monkeypatch, s
             on_dit_source = sources.append,
             include_te = False,
         )
-    # with the switch off, torchao still reads the hosted file on Linux; Windows has only the bf16 shards
+    # With the switch off, torchao reads the hosted file on Linux; Windows has only the bf16 shards.
     assert sources == ["int8" if stream or not stubbed else None]
 
 
 def test_windows_stub_16gb_rdna4_plans_streamed_int8_where_bf16_refuses(monkeypatch):
-    """On a 16 GB RX 9070 XT with 31 GB of RAM, bf16 refuses for 36.9 GB host RAM
-    while streamed int8 fits in 20.9 GB; under the Windows torchao stub both Auto and explicit int8 now plan int8."""
+    """On 16 GB VRAM and 31 GB RAM, bf16 refuses for host RAM while streamed int8 fits."""
     vram, host = 17.07, 31.0
     _fake_rocm(monkeypatch, arch = "gfx1201")
     _stub_torchao(monkeypatch, True)
@@ -417,8 +410,6 @@ def test_windows_stub_16gb_rdna4_plans_streamed_int8_where_bf16_refuses(monkeypa
 
 
 def test_rdna_shared_qkv_bails_cleanly_when_weight_buffer_is_off_input_device(monkeypatch):
-    """Matches ``_cuda_native_shared``: if a Linear's ``weight_q`` buffer is not on ``x.device``, ``_rdna_shared``
-    returns ``None`` instead of handing a mismatched-device tensor to ``rdna.w8a8_mm``."""
     _fake_rocm(monkeypatch, arch = "gfx1201")
     monkeypatch.setattr(rdna, "shape_supported", lambda i, o, g: True)
     monkeypatch.setattr(rdna, "enabled_for", lambda idx: True)

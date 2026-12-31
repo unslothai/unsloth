@@ -260,8 +260,7 @@ def update_entry(
     move: bool = False,
     fingerprint: Optional[str] = None,
 ) -> None:
-    """Write an item's overlay. ``fingerprint`` is the file a path-derived id names right now: a
-    row kept for another file at that path is dropped before the write, not carried over."""
+    """A row kept for another file at this path (by fingerprint) is dropped, not carried over."""
     conn = get_connection()
     try:
         _lock(conn)
@@ -305,9 +304,33 @@ def update_entry(
         conn.close()
 
 
+def favorite_fingerprints() -> dict[str, Optional[str]]:
+    conn = get_connection()
+    try:
+        return dict(
+            conn.execute("SELECT item_id, fingerprint FROM library_entries WHERE favorite != 0")
+        )
+    finally:
+        conn.close()
+
+
+def add_favorites(item_ids: list[str]) -> None:
+    if not item_ids:
+        return
+    conn = get_connection()
+    try:
+        now = _now_ms()
+        conn.executemany(
+            "INSERT INTO library_entries (item_id, favorite, updated_at) VALUES (?, 1, ?) "
+            "ON CONFLICT(item_id) DO UPDATE SET favorite = 1, updated_at = excluded.updated_at",
+            [(item_id, now) for item_id in item_ids],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def mark_opened(item_id: str, fingerprint: Optional[str] = None) -> None:
-    """Record that the item was just opened, for Suggested's Last activity. ``fingerprint`` is as
-    for ``update_entry``: a row kept for another file at the path is dropped, not carried over."""
     conn = get_connection()
     try:
         _lock(conn)

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""ROCm: flex_attention training calls over short rows run on SDPA with the same mask."""
-
+import warnings
 from types import SimpleNamespace
 
 import pytest
@@ -21,7 +20,7 @@ class _Module(torch.nn.Module):
 def rocm(monkeypatch):
     def install(arch = "gfx1151", hip = "7.13.99004"):
         monkeypatch.setattr(torch.version, "hip", hip, raising = False)
-        monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+        u._rocm_card_allows_sdpa.cache_clear()
         monkeypatch.setattr(
             torch.cuda, "get_device_properties", lambda index = 0: SimpleNamespace(gcnArchName = arch)
         )
@@ -32,7 +31,8 @@ def rocm(monkeypatch):
     monkeypatch.setattr(u, "_flex_tuned_bwd_device_ok", lambda: False)
     monkeypatch.setattr(u, "_flex_small_smem_device_ok", lambda: False)
     monkeypatch.setattr(u, "_flex_call_needs_backward", lambda *a: True)
-    return install
+    yield install
+    u._rocm_card_allows_sdpa.cache_clear()
 
 
 def _mask(kind, length):
@@ -78,7 +78,7 @@ def test_a_short_row_gives_the_flex_output(rocm, monkeypatch, kind):
     mask = _mask(kind, 150)
     out = wrapped(_Module(), q, k, v, mask, scaling = 0.05)[0].transpose(1, 2)
     expected = flex_attention(q, k, v, block_mask = mask, scale = 0.05, enable_gqa = True)
-    # A fully masked query row is NaN on some backends: compare the rows that attend to something.
+    # A fully masked query row is NaN on some backends.
     rows = torch.isfinite(expected).all(-1) & (expected != 0).any(-1)
     assert not calls and rows.float().mean() > 0.6
     torch.testing.assert_close(out[rows], expected[rows], atol = 1e-5, rtol = 1e-4)
@@ -130,3 +130,93 @@ def test_flex_stays_where_the_rule_does_not_apply(rocm, monkeypatch, case):
     wrapped, calls = _count_flex(monkeypatch)
     wrapped(_Module(), *_inputs(150), _mask("sliding", 150), scaling = 0.05)
     assert calls == [150]
+
+
+@pytest.mark.parametrize(
+    "chips", [("gfx1036", "gfx1200"), ("gfx1200", "gfx1036"), ("gfx1036", "gfx1201")]
+)
+def test_the_card_of_the_tensor_decides(rocm, monkeypatch, chips):
+    rocm()
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(
+        torch.cuda, "get_device_properties", lambda index: SimpleNamespace(gcnArchName = chips[index])
+    )
+    wrapped, calls = _count_flex(monkeypatch)
+    q, k, v = _inputs(150)
+    for index, chip in enumerate(chips):
+        real = u._rocm_card_takes_short_rows
+        with monkeypatch.context() as patch:
+            asked = []
+            patch.setattr(
+                u,
+                "_rocm_card_takes_short_rows",
+                lambda i, index = index: asked.append(i) or real(index),
+            )
+            calls.clear()
+            wrapped(_Module(), q, k, v, _mask("sliding", 150), scaling = 0.05)
+        assert asked == [q.device.index]
+        assert calls == ([150] if chip == "gfx1200" else [])
+
+
+class _Layers(torch.nn.Module):
+    def __init__(self, count = 4):
+        super().__init__()
+        self.layers = torch.nn.ModuleList(_Module() for _ in range(count))
+        self.attention = u._wrap_flex_attention_forward(
+            lambda module, query, *args, **kwargs: (query.transpose(1, 2) * 0, None)
+        )
+
+    def forward(self, query, key, value, mask):
+        outputs = []
+        for layer in self.layers:
+            out = self.attention(layer, query, key, value, mask, scaling = 0.05)[0]
+            outputs.append(out)
+            query = query + out.transpose(1, 2)
+        return outputs
+
+
+def _compiled(model, graphs):
+    def backend(graph, inputs):
+        graphs.append(graph)
+        return graph
+
+    torch._dynamo.reset()
+    return torch.compile(model, backend = backend, fullgraph = True)
+
+
+@pytest.mark.parametrize("arch, short_rows", [("gfx1151", True), ("gfx1200", False)])
+def test_every_compiled_layer_decides_like_eager(rocm, arch, short_rows):
+    rocm(arch = arch)
+    model, graphs = _Layers(), []
+    inputs = (*_inputs(150), _mask("sliding", 150))
+    eager = model(*inputs)
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message = r".*lru_cache.*'_utils\.py")
+        compiled = _compiled(model, graphs)(*inputs)
+    assert len(graphs) == 1
+    for left, right in zip(eager, compiled):
+        assert bool(left.any()) is bool(right.any()) is short_rows
+        torch.testing.assert_close(left, right, equal_nan = True)
+
+
+def test_a_compiled_block_shared_by_two_cards_asks_each_card(rocm, monkeypatch):
+    from torch._subclasses import FakeTensorMode
+
+    rocm()
+    chips, asked, graphs = ("gfx1036", "gfx1200"), [], []
+
+    def properties(index):
+        asked.append(index)
+        return SimpleNamespace(gcnArchName = chips[index])
+
+    monkeypatch.setattr(torch.cuda, "get_device_properties", properties)
+
+    def block(query):
+        takes = u._rocm_card_takes_short_rows(query.device.index)
+        return query.sum() if takes else query
+
+    with FakeTensorMode():
+        compiled = _compiled(block, graphs)
+        shapes = [compiled(torch.empty(2, 3, device = f"cuda:{i}")).shape for i in (0, 1, 0, 1)]
+    assert shapes == [(), (2, 3)] * 2
+    assert asked == [0, 1] and len(graphs) == 2

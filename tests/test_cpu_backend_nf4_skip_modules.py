@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""CPU NF4 load keeps skip modules dense: bfloat16 as asked for, or float32 without native bf16 (unsloth-zoo#4146)."""
 
 from __future__ import annotations
 
@@ -120,9 +119,9 @@ def _run(how, model_dir, native_bf16):
             "CUDA_VISIBLE_DEVICES": "",
             "UNSLOTH_FORCE_GPU_PATH": "1",
             "HF_HUB_OFFLINE": "1",
-            # The tiny weights fit in RAM, which would load 16-bit instead: NF4 is under test.
+            # The tiny weights fit in RAM and would load 16-bit, but NF4 is under test.
             "UNSLOTH_CPU_LOAD_IN_4BIT": "1",
-            # Not left to the runner's CPU: hosted runners come with and without native bfloat16.
+            # Hosted runners come with and without native bfloat16, so the test sets it.
             "UNSLOTH_CPU_BF16": "1" if native_bf16 else "0",
         }
     )
@@ -181,12 +180,12 @@ def test_cpu_nf4_load_keeps_architecture_and_caller_skip_modules_dense(tmp_path,
     for probe in (default, user):
         assert probe["native_bf16"] is native_bf16, probe
         hyper = [n for n in probe["dense"] if _leaf(n) in HYPER]
-        # Two hyper-connections per layer (attention, MLP) of three linears each, plus the final mixer's two.
+        # Attention and MLP hyper-connections have three linears each, plus the final mixer's two.
         assert len(hyper) == 8 and all(probe["dense"][n] == kept for n in hyper), probe
         assert not any(_leaf(n) in HYPER for n in probe["nf4"]), probe["nf4"]
         assert "model.layers.0.linear_attn.in_proj_qkv" in probe["nf4"], probe["nf4"]
         assert probe["dense"].get("lm_head") == kept, probe["dense"]
-    # The caller's list replaces the default one, so shared_expert_gate (default list only) is NF4.
+    # The caller's list replaces the default one, so shared_expert_gate is NF4.
     assert user["dense"].get("model.layers.0.mlp.shared_expert.down_proj") == kept, user
     assert "model.layers.0.mlp.shared_expert_gate" in user["nf4"], user["nf4"]
     assert "model.layers.0.mlp.shared_expert.down_proj" in default["nf4"], default["nf4"]

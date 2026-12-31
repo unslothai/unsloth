@@ -100,13 +100,22 @@ def test_cli_drafter_kinds_match_the_server():
 
 def test_the_leaf_modules_import_nothing_from_the_layers_they_serve():
     import ast
+
+    backend = Path(gguf_names.__file__).resolve().parents[1]
+    layers = {p.stem for p in backend.iterdir() if p.is_dir() or p.suffix == ".py"}
+    layers |= {"unsloth", "unsloth_cli", "unsloth_zoo", "studio"}
+    assert {"core", "hub", "routes", "utils"} <= layers
     for module in (gguf_names, gguf_archs):
         tree = ast.parse(Path(module.__file__).read_text(encoding = "utf-8"))
         for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and node.module:
-                assert node.module.split(".")[0] in ("__future__", "re", "typing")
+            names = []
+            if isinstance(node, ast.ImportFrom):
+                assert not node.level, f"{module.__name__}:{node.lineno} imports a sibling"
+                names = [node.module]
             elif isinstance(node, ast.Import):
-                assert all(alias.name in ("re",) for alias in node.names)
+                names = [alias.name for alias in node.names]
+            for name in names:
+                assert name.split(".")[0] not in layers, f"{module.__name__} imports {name}"
 
 
 def _hf_cache_repo(tmp_path, files):
