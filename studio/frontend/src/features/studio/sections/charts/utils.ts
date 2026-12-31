@@ -241,30 +241,42 @@ export function applyOutlierCap(values: number[], mode: OutlierMode): number[] {
   return values.map((value) => Math.min(value, cap));
 }
 
-export function ema(
+export function compressedEma(
   data: LossHistoryItem[],
   alpha: number,
+  maxPoints: number,
 ): SmoothedLossItem[] {
   if (data.length === 0) {
     return [];
   }
 
-  const values = data.map((point) => point.loss);
-  const isConstant = values.every((value) => value === values[0]);
+  const first = data[0].loss;
+  const isConstant = data.every((point) => point.loss === first);
+  const stride = Math.max(1, Math.ceil(data.length / maxPoints));
+  const kept: SmoothedLossItem[] = [];
 
   let last = 0;
   let count = 0;
 
-  return data.map((point) => {
+  for (let index = 0; index < data.length; index += 1) {
+    const point = data[index];
     const next = point.loss;
-    if (!Number.isFinite(next) || isConstant) {
-      return { ...point, smoothed: next };
+    const smooths = Number.isFinite(next) && !isConstant;
+    if (smooths) {
+      last = last * alpha + (1 - alpha) * next;
+      count += 1;
     }
+    if (index % stride === 0 || index === data.length - 1) {
+      const debias = alpha === 1 ? 1 : 1 - alpha ** count;
+      kept.push({ ...point, smoothed: smooths ? last / debias : next });
+    }
+  }
+  return kept;
+}
 
-    last = last * alpha + (1 - alpha) * next;
-    count += 1;
-
-    const debias = alpha === 1 ? 1 : 1 - alpha ** count;
-    return { ...point, smoothed: last / debias };
-  });
+export function ema(
+  data: LossHistoryItem[],
+  alpha: number,
+): SmoothedLossItem[] {
+  return compressedEma(data, alpha, data.length);
 }

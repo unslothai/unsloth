@@ -19,6 +19,7 @@ import {
   hasShape,
   isLoop,
   keepClear,
+  lightInk,
   linesUp,
   patchIn,
   sideNotDrawn,
@@ -114,10 +115,19 @@ function copyOf(picture: HTMLCanvasElement): [HTMLCanvasElement, CanvasRendering
   return [canvas, ctx];
 }
 
-export function onWhite(picture: HTMLCanvasElement): HTMLCanvasElement {
+/** On black where that shows a light logo. */
+export const flattened = (picture: HTMLCanvasElement): HTMLCanvasElement =>
+  onBackdrop(picture, lightInk(pixelsOf(resized(picture, probeSize(picture)))) ? "#000" : "#fff");
+
+const probeSize = ({ width, height }: HTMLCanvasElement) =>
+  fitWithinMaxSide(width, height, 256) ?? { width, height };
+
+export const onWhite = (picture: HTMLCanvasElement): HTMLCanvasElement => onBackdrop(picture, "#fff");
+
+function onBackdrop(picture: HTMLCanvasElement, color: string): HTMLCanvasElement {
   const canvas = blankCanvas(picture.width, picture.height);
   const ctx = context(canvas);
-  ctx.fillStyle = "#fff";
+  ctx.fillStyle = color;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.drawImage(picture, 0, 0);
   return canvas;
@@ -220,7 +230,7 @@ export async function erasedFrom(
   edited: HTMLCanvasElement,
   strokes: readonly Stroke[],
 ): Promise<Finished> {
-  const canvas = onWhite(picture);
+  const canvas = flattened(picture);
   const own = pixels(canvas);
   await pause();
   const made = pixelsOf(resized(edited, picture));
@@ -256,7 +266,7 @@ export async function extendedFrom(
   edited: HTMLCanvasElement,
   box: Box,
 ): Promise<Finished | null> {
-  const canvas = grown(onWhite(picture), box);
+  const canvas = grown(flattened(picture), box);
   const { width, height } = canvas;
   const scale = grownScale(box);
   const [left, top] = [Math.round(box.left * scale), Math.round(box.top * scale)];

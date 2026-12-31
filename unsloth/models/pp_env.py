@@ -968,7 +968,7 @@ def _refuse_uncarried_router_aux_at_init(trainer_cls, args, model):
     """TRL >= 1.x sets the router aux loss later in __init__, so the stage forward re-checks."""
     if not isinstance(model, nn.Module):
         return
-    from ..parallel_capabilities import _trainer_kind
+    from ..parallel_capabilities import RL_TRAINERS, _trainer_kind
     from .pp_native import (
         _router_aux_coef_of,
         _text_config,
@@ -986,7 +986,7 @@ def _refuse_uncarried_router_aux_at_init(trainer_cls, args, model):
     on = bool(getattr(text, "output_router_logits", False))
     trl = (
         args is not None
-        and _trainer_kind(trainer_cls) in ("sft", "dpo", "grpo", "other_rl")
+        and _trainer_kind(trainer_cls) in ("sft", *RL_TRAINERS)
         and hasattr(args, "router_aux_loss_coef")
         and hasattr(text, "router_aux_loss_coef")
     )
@@ -1012,7 +1012,7 @@ def _refuse_uncarried_router_aux_at_init(trainer_cls, args, model):
 
 def _router_aux_coef_at_init(trainer_cls, args, model):
     """TRL rewrites the router aux config in its __init__, after this check, from args.router_aux_loss_coef."""
-    from ..parallel_capabilities import _trainer_kind
+    from ..parallel_capabilities import RL_TRAINERS, _trainer_kind
     from .pp_native import _PP_MOE_AUX_FAMILIES
 
     if not isinstance(model, nn.Module):
@@ -1025,7 +1025,7 @@ def _router_aux_coef_at_init(trainer_cls, args, model):
     coef = getattr(owner, "router_aux_loss_coef", getattr(text, "router_aux_loss_coef", 0)) or 0
     on = bool(getattr(text, "output_router_logits", False))
     if (
-        _trainer_kind(trainer_cls) in ("sft", "dpo", "grpo", "other_rl")
+        _trainer_kind(trainer_cls) in ("sft", *RL_TRAINERS)
         and args is not None
         and hasattr(args, "router_aux_loss_coef")
         and hasattr(text, "router_aux_loss_coef")

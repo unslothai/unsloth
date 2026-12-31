@@ -32,6 +32,11 @@ from test_media_files_not_here import _snapshot  # noqa: E402
 
 FP8 = "Z-Image-Turbo-FP8.safetensors"
 HOSTED = {"int8": INT8, "fp8": FP8}
+KLEIN, KLEIN_FP8 = "black-forest-labs/flux-3-image-klein", "unsloth/flux-3-image-klein-FP8"
+KLEIN_HOSTED = {
+    "int8": "flux-3-image-klein-INT8-ConvRot.safetensors",
+    "fp8": "flux-3-image-klein-FP8.safetensors",
+}
 TURBO, BASE = (
     "Tongyi-MAI/Z-Image-Turbo",
     "Tongyi-MAI/Z-Image",
@@ -45,6 +50,10 @@ CARDS = {
     "ryzen_ai_max": ("rocm", torch.bfloat16, 96, "unified_memory", "gfx1151", False),
     "ryzen_ai_max_windows": ("rocm", torch.bfloat16, 96, "unified_memory", "gfx1151", True),
     "radeon": ("rocm", torch.bfloat16, 32, "discrete_vram", "gfx1201", False),
+    "radeon_16gb": ("rocm", torch.bfloat16, 16, "discrete_vram", "gfx1201", False),
+    "radeon_12gb": ("rocm", torch.bfloat16, 12, "discrete_vram", "gfx1201", False),
+    "radeon_8gb": ("rocm", torch.bfloat16, 8, "discrete_vram", "gfx1200", False),
+    "rx_7700_xt": ("rocm", torch.bfloat16, 12, "discrete_vram", "gfx1101", False),
     "no_card": ("cpu", torch.float32, 64, "system_memory", None, False),
 }
 
@@ -62,7 +71,8 @@ def pick(pc, monkeypatch, tmp_path):  # noqa: F811
     patch(dm, "_host_ram_capacity_mib", lambda: 64 * GIB)
     patch(D, "hub_cache_dir", lambda: str(tmp_path / "hub"))
     patch(constants, "HF_HUB_CACHE", str(tmp_path / "hub"))
-    monkeypatch.setitem(INT8_FILES, FP8, 6_200_000_000)
+    for name in (FP8, *KLEIN_HOSTED.values()):
+        monkeypatch.setitem(INT8_FILES, name, 6_200_000_000)
     patch(
         backend_cls, "_hub_file_is_cached", staticmethod(lambda repo, name, *a, **k: name in disk)
     )
@@ -96,6 +106,13 @@ def pick(pc, monkeypatch, tmp_path):  # noqa: F811
         patch(backend_cls, "_target_for_ordinal", lambda *_a, **_k: target)
         for module in (D, dm):
             patch(module, "snapshot_device_memory", lambda _t: memory)
+        if rocm:
+            from core.inference import diffusion_layer_split_plan as split
+
+            props = types.SimpleNamespace(gcnArchName = arch, total_memory = gib << 30)
+            patch(split, "_rocm_card_unified", lambda _ordinal: kind == "unified_memory")
+            patch(torch.cuda, "get_device_properties", lambda index = None: props)
+            patch(torch.cuda, "current_device", lambda: 0)
         for module in (D, tq):
             patch(module, "dense_transformer_supported", lambda _t: card == "nvidia")
         patch(dm, "is_rocm_torch", lambda _t: rocm)
@@ -115,10 +132,11 @@ def pick(pc, monkeypatch, tmp_path):  # noqa: F811
         shutil.rmtree(tmp_path / "hub", ignore_errors = True)
         disk.clear()
         disk.update({*(BASE_FILES.keys() - SHARDS), *names, "model-Q4_K_M.gguf"})
-        _snapshot(tmp_path / "hub", model, *(disk - set(HOSTED.values()) - {"model-Q4_K_M.gguf"}))
-        hosted = disk & set(HOSTED.values())
-        if hosted:
-            _snapshot(tmp_path / "hub", "unsloth/Z-Image-Turbo-FP8", *hosted)
+        ready = {*HOSTED.values(), *KLEIN_HOSTED.values()}
+        _snapshot(tmp_path / "hub", model, *(disk - ready - {"model-Q4_K_M.gguf"}))
+        if disk & ready:
+            repo = KLEIN_FP8 if model == KLEIN else "unsloth/Z-Image-Turbo-FP8"
+            _snapshot(tmp_path / "hub", repo, *(disk & ready))
 
     def ask(model, kind, **settings):
         """(the route's check misses files, the plan offers them, why the load stops before the old model goes)"""
@@ -141,7 +159,7 @@ def pick(pc, monkeypatch, tmp_path):  # noqa: F811
         backend._load_token = 7
         backend._run_load(_load_token = 7, local_files_only = True, **what, **settings)
         error = None if reached else backend._loading.error
-        return lacks, bool(offered & {*SHARDS, *HOSTED.values()}), error
+        return lacks, bool(offered & {*SHARDS, *HOSTED.values(), *KLEIN_HOSTED.values()}), error
 
     return types.SimpleNamespace(on = on, files = files, ask = ask)
 
@@ -151,14 +169,16 @@ def pick(pc, monkeypatch, tmp_path):  # noqa: F811
     "card, model, kind",
     [
         *((card, TURBO, "pipeline") for card in CARDS),
+        *((card, KLEIN, "pipeline") for card in CARDS if card.startswith(("radeon", "rx"))),
         *(("nvidia", m, "gguf") for m in (TURBO, BASE)),
     ],
 )
 def test_the_check_the_plan_and_the_load_agree(pick, card, model, kind):
     pick.on(card)
     wrong, stopped = [], 0
-    for have in [(), ("int8",), ("fp8",)] if model == TURBO else [()]:
-        pick.files(model, *(HOSTED[scheme] for scheme in have))
+    ready = {TURBO: HOSTED, KLEIN: KLEIN_HOSTED}.get(model)
+    for have in [(), ("int8",), ("fp8",)] if ready else [()]:
+        pick.files(model, *(ready[scheme] for scheme in have))
         for speed, quant in itertools.product(SPEEDS, QUANTS):
             lacks, offered, error = pick.ask(model, kind, speed_mode = speed, transformer_quant = quant)
             missing = error is not None and "not on this computer" in error
@@ -179,6 +199,18 @@ def test_with_the_16_bit_weights_here_nothing_is_asked(pick, card):
             False,
             None,
         )
+
+
+@pytest.mark.parametrize(
+    "card, enough",
+    [("radeon_16gb", True), ("radeon_12gb", True), ("radeon_8gb", True), ("rx_7700_xt", False)],
+)
+def test_the_int8_file_of_klein_is_all_a_small_radeon_needs(pick, card, enough):
+    pick.on(card)
+    pick.files(KLEIN, KLEIN_HOSTED["int8"])
+    for quant in (None, "int8"):
+        lacks, offered, error = pick.ask(KLEIN, "pipeline", transformer_quant = quant)
+        assert (lacks, offered, error is None) == (not enough, not enough, enough), quant
 
 
 def test_the_settings_that_lost_the_model(pick):
