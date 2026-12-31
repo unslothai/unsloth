@@ -5,13 +5,17 @@
 
 import ast
 import base64
+import importlib
 import inspect
 import io
 import json
 import os
 import shutil
+import sys
 import textwrap
+import types
 import zipfile
+from unittest.mock import MagicMock
 
 import pytest
 from datasets import Dataset
@@ -20,6 +24,39 @@ from PIL import Image
 from utils.datasets import own_pictures as own_module
 from utils.datasets.dataset_utils import format_and_template_dataset
 from utils.datasets.own_pictures import own_pictures
+
+_STUBBED: list[str] = []
+
+
+def _stub_if_missing(name, attrs):
+    """Stub unsloth and trl, absent from the backend job; __spec__ None keeps the shadow guard inert."""
+    if name in sys.modules:
+        return
+    try:
+        importlib.import_module(name)
+        return
+    except Exception:  # noqa: BLE001 - unusable here either way, so stub it
+        pass
+    _STUBBED.append(name)
+    mod = types.ModuleType(name)
+    mod.__spec__ = None
+    for attr in attrs:
+        setattr(mod, attr, MagicMock())
+    sys.modules[name] = mod
+    parent, _, child = name.rpartition(".")
+    if parent and parent in sys.modules:
+        setattr(sys.modules[parent], child, mod)
+
+
+_stub_if_missing("unsloth", ("FastLanguageModel", "FastVisionModel", "is_bfloat16_supported"))
+_stub_if_missing("unsloth.chat_templates", ("get_chat_template",))
+_stub_if_missing("trl", ("SFTTrainer", "SFTConfig"))
+
+import core.training.trainer as trainer_module  # noqa: E402
+import core.training.worker as worker  # noqa: E402
+
+for _name in reversed(_STUBBED):
+    sys.modules.pop(_name, None)
 
 _COLORS = {"lamp": (255, 0, 0), "mug": (0, 0, 255)}
 _GREEN = (0, 255, 0)
@@ -74,7 +111,6 @@ def _colors(rows):
 
 def _trained(folder, **options):
     """{answer: color of its picture} as the trainer formats them, or its error."""
-    trainer_module = pytest.importorskip("core.training.trainer")
     trainer = trainer_module.UnslothTrainer()
     trainer.is_vlm, trainer.model_name = True, "unsloth/Qwen2.5-VL-7B-Instruct"
     options = {"custom_format_mapping": _MAPPING, **options}
@@ -130,7 +166,8 @@ def test_a_renamed_run_trains_its_own_pictures(run):
 
 @pytest.mark.parametrize("export_format", ["parquet", "jsonl"])
 def test_the_unpacked_download_trains_its_own_pictures(run, tmp_path, monkeypatch, export_format):
-    export = pytest.importorskip("core.data_recipe.export")
+    from core.data_recipe import export
+
     monkeypatch.setattr(export, "_resolve_recipe_artifact_path", lambda path: run)
     archive, _, _ = export.build_dataset_download(
         artifact_path = "x", export_format = export_format, filename_stem = "photos"
@@ -144,7 +181,6 @@ def test_the_unpacked_download_trains_its_own_pictures(run, tmp_path, monkeypatc
 
 
 def test_the_mac_worker_formats_both_sets_with_the_pictures_beside_them(run):
-    worker = pytest.importorskip("core.training.worker")
     tree = ast.parse(textwrap.dedent(inspect.getsource(worker._run_mlx_training)))
     lifted = next(n for n in ast.walk(tree) if getattr(n, "name", "") == "_pictures_beside")
     scope = {**vars(worker), "hf_dataset": ""}
@@ -190,7 +226,6 @@ def test_a_text_model_trains_on_the_names_as_written(run):
         {"instruction": "images/photo/mug.png", "input": "", "output": "images/ holds pictures"}
     ]
     _write(run, rows)
-    trainer_module = pytest.importorskip("core.training.trainer")
     trainer = trainer_module.UnslothTrainer()
     trainer.is_vlm, trainer.model_name = False, "unsloth/tiny"
     info, _ = trainer.load_and_format_dataset(None, local_datasets = [str(run)])
@@ -297,11 +332,11 @@ def test_no_images_folder_or_several_folders_mean_no_own_pictures(run, tmp_path)
 
 
 def _preview(folder, is_vlm = True):
-    formatting = pytest.importorskip("hub.services.datasets.formatting")
     from hub.schemas.datasets import CheckFormatRequest
+    from hub.services.datasets.formatting import check_format_response
 
     request = CheckFormatRequest(dataset_name = str(folder), is_vlm = is_vlm)
-    return formatting.check_format_response(request).preview_samples
+    return check_format_response(request).preview_samples
 
 
 def test_the_preview_shows_the_pictures_that_training_uses(run, monkeypatch):
