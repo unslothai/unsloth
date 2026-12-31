@@ -26,6 +26,12 @@ _EXPERT_KEY = re.compile(
     r"^(?P<prefix>.+)\.experts\.(?P<idx>\d+)\.(?P<proj>[A-Za-z0-9_]+)\."
     r"(?P<suffix>weight_packed|weight_scale_2|weight_scale|weight_global_scale|weight|input_scale|weight_shape)$"
 )
+# NVIDIA's FP4-Local checkpoints compress the NVFP4 scales ("weight_scale_encoding": "csf").
+_CSF_KEY = re.compile(
+    r"^(?P<prefix>.+)\.experts\.(?P<idx>\d+)\.(?P<proj>[A-Za-z0-9_]+)\."
+    r"weight_scale\.nvfp4_csf_(?P<part>fixed|exceptions)$"
+)
+_CSF_EXCEPTIONS = "weight_scale_exceptions"
 # Muse-Spark: a whole layer's experts in one packed tensor, its scales beside it (gate_up_proj holds gate, then up).
 _FUSED_KEY = re.compile(
     r"^(?P<prefix>.+)\.experts\.(?P<stack>gate_up_proj|down_proj)"
@@ -102,6 +108,15 @@ def _scan(checkpoint_files) -> dict:
                 m = _EXPERT_KEY.match(key)
                 one = m or _FUSED_KEY.match(key)
                 if one is None:
+                    csf = _CSF_KEY.match(key) if ".nvfp4_csf_" in key else None
+                    if csf is not None:
+                        shape, dtype = tuple(f.get_slice(key).get_shape()), None
+                        kind = _CSF_EXCEPTIONS
+                        if csf["part"] == "fixed" and len(shape) == 2:
+                            shape, dtype = _csf_shape(shape), torch.float8_e4m3fn
+                            kind = "weight_scale"
+                        slot = (int(csf["idx"]), csf["proj"], kind)
+                        found.setdefault(csf["prefix"], {})[slot] = (path, shape, dtype, key)
                     continue
                 piece = f.get_slice(key)
                 dtype = _ST_DTYPES.get(piece.get_dtype())
@@ -123,6 +138,25 @@ def _scan(checkpoint_files) -> dict:
         if prefix not in found:
             found[prefix] = _entries_of_fused(stacks)
     return found
+
+
+def _csf_shape(shape):
+    """Shape of the NVFP4 scales in a CSF stream: 16 rows each hold a base byte and 4 bits per scale."""
+    return (shape[0] * 16, (shape[1] // 16 - 1) * 2)
+
+
+def _csf_scales(fixed, exceptions):
+    import numpy as np
+
+    rows, cols = _csf_shape(tuple(fixed.shape))
+    raw = fixed.numpy()
+    base, codes = raw[:, :16].reshape(rows, 1), raw[:, 16:].reshape(rows, cols // 2)
+    out = np.empty((rows, cols), dtype = np.uint8)
+    out[:, 0::2] = base + (codes & 15)
+    out[:, 1::2] = base + (codes >> 4)
+    words = exceptions.numpy().astype(np.int64).reshape(-1)
+    out.reshape(-1)[words & 0xFFFFFF] = words >> 24
+    return torch.from_numpy(out)
 
 
 def _entries_of_fused(stacks) -> dict:
@@ -484,6 +518,12 @@ class _Shards:
         from ._windows_safetensors import pread_backend_kwargs
 
         path, _, _, key, *part = entries[(idx, proj, suffix)]
+        if key.endswith(".nvfp4_csf_fixed") and suffix == "weight_scale":
+            csf = {
+                (idx, proj, "fixed"): entries[(idx, proj, suffix)],
+                (idx, proj, "rest"): entries[(idx, proj, _CSF_EXCEPTIONS)],
+            }
+            return _csf_scales(self.get(csf, idx, proj, "fixed"), self.get(csf, idx, proj, "rest"))
         if path not in self.files:
             # each expert is read once into a preallocated buffer: pread where mmap -> GPU is slow
             self.files[path] = safe_open(

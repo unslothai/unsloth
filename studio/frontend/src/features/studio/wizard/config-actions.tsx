@@ -7,6 +7,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { usePlatformStore } from "@/config/env";
 import { useTrainingConfigStore } from "@/features/training";
 // eslint-disable-next-line no-restricted-imports -- through the barrel, js-yaml would load at startup.
 import {
@@ -114,6 +115,7 @@ export function ConfigActions() {
         state,
         includeVisionFields,
         includeVisionFields && !isDeepseekOcr,
+        usePlatformStore.getState().deviceType === "mac",
       );
       const filename = trainingConfigFilename({
         model: state.selectedModel,

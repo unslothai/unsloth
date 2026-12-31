@@ -11,6 +11,7 @@ import { useCallback, useEffect, useRef } from "react";
 import { currentMediaCatalog } from "./catalog-store";
 import { type DownloadOffer, type OfferPick, offersOfPick } from "./download-offers";
 import type { MediaScope } from "./media-catalog";
+import { leadingEnginePlan, pickedEngine } from "../images/lib/engine-choice";
 import type { DownloadOffersRequest, OfferPlan, PickedEngine } from "./offer-plans";
 import { useMediaGgufHost } from "./use-media-gguf-host";
 
@@ -56,7 +57,10 @@ export function useDownloadOffers(scope: MediaScope, card?: number | null) {
         ...found,
         planOf: async (offer, engine) => {
           const ready = await withFile(offer);
-          return { ...(await plan(ready, engine)), offer: ready };
+          const ask = async (on?: PickedEngine) => ({ ...(await plan(ready, on)), offer: ready });
+          const auto = await ask(engine);
+          const weigh = !engine && offer.weighEngines && !pickedEngine(ready.repoId, ready.filename);
+          return weigh ? leadingEnginePlan(auto, ask) : auto;
         },
       };
     },
