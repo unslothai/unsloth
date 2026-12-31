@@ -34644,7 +34644,7 @@ def _build_external_messages(
 
     replays_reasoning = (
         provider_type == "llama_cpp"
-        or (provider_type in ("vllm", "unsloth_studio") and preserve_thinking is True)
+        or (provider_type in ("vllm", "unsloth_studio", "custom") and preserve_thinking is True)
         or _is_kimi_k3(provider_type, model)
         # DeepSeek thinking with tools 400s without it (api-docs.deepseek.com/guides/thinking_mode).
         or is_deepseek_api(provider_type, base_url)
@@ -37485,12 +37485,13 @@ async def _proxy_to_external_provider(
         for m in chat_messages
         if m.get("reasoning_content")
         and payload.preserve_thinking
-        and provider_type in ("vllm", "unsloth_studio", "llama_cpp")
+        and provider_type in ("vllm", "unsloth_studio", "llama_cpp", "custom")
         and (_rolling or _ui_events)
     }
     _thought_window = _earlier_thoughts and min(
         filter(None, (payload.context_window, await client.served_context_window(model))),
-        default = 0,
+        # Several Custom engines report no window; a prompt they refuse is sent again without thoughts.
+        default = sys.maxsize if provider_type == "custom" else 0,
     )
 
     def _with_earlier_thoughts_that_fit(messages, tools = _external_fit_tools):

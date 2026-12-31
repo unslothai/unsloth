@@ -27,6 +27,7 @@ if _TESTS_DIR not in sys.path:
 
 from test_active_generations import _route_gate, _stub_unload_backends  # noqa: E402
 from test_diffusion_routes import client  # noqa: E402,F401
+from test_video_routes import _ample_cpu_host_ram  # noqa: E402,F401 -- fixture
 
 
 class _FakeLlama:
