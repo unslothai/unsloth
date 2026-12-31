@@ -181,9 +181,13 @@ def _replica_worker(rank, store, out):
         dist.destroy_process_group()
 
 
-def test_each_replica_shares_only_inside_itself(tmp_path):
+def test_each_replica_shares_only_inside_itself(tmp_path, monkeypatch):
     pytest.importorskip("PIL")
     if not dist.is_gloo_available():
         pytest.skip("needs gloo")
+    monkeypatch.setenv(
+        "UNSLOTH_FORCE_CPU", "1"
+    )  # the processes import unsloth again, without a GPU
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
     mp.spawn(_replica_worker, args = (tmp_path / "store", tmp_path), nprocs = 4)
     assert len(list(tmp_path.glob("*.pt"))) == 4
