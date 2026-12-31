@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   htmlNodeToMarkdown,
+  insertAtCaret,
   type PasteNode,
   richPasteMarkdown,
 } from "../src/features/chat/utils/rich-paste.ts";
@@ -93,11 +94,27 @@ test("Wikipedia display equations keep their own block and line breaks", () => {
   assert.equal(htmlNodeToMarkdown(el("table", row)), `A\n\n$$\n${tex}\n$$\n\nB`);
 });
 
-test("a TeX array in a table keeps its column rules", () => {
-  const alt = "\\begin{array}{c|c}a&b\\end{array}";
-  const array = el("img", { class: "mwe-math-fallback-image-inline", alt });
-  const row = el("tr", el("td", "A"), el("td", array));
-  assert.equal(htmlNodeToMarkdown(el("table", row)), `A\t$${alt}$`);
+test("display fences stay on separate lines when replacing a selection", () => {
+  const input = { value: "Explain OLD please", selectionStart: 8, selectionEnd: 11, focus() {} } as HTMLTextAreaElement;
+  const globals = globalThis as Record<string, unknown>;
+  const saved = globals.document;
+  let next = "";
+  try {
+    globals.document = {};
+    insertAtCaret(input, "$$\nx=1\n$$", (text) => { next = text; });
+  } finally {
+    if (saved === undefined) delete globals.document;
+    else globals.document = saved;
+  }
+  assert.equal(next, "Explain \n\n$$\nx=1\n$$\n\n please");
+});
+
+test("arrays and matrices in a table keep their column and row separators", () => {
+  for (const alt of ["\\begin{array}{c|c}a&b\\end{array}", "\\begin{matrix}a\\\\|b|\\end{matrix}"]) {
+    const array = el("img", { class: "mwe-math-fallback-image-inline", alt });
+    const row = el("tr", el("td", "A"), el("td", array));
+    assert.equal(htmlNodeToMarkdown(el("table", row)), `A\t$${alt}$`);
+  }
 });
 
 test("adjacent formulas and literal dollars have unambiguous delimiters", () => {

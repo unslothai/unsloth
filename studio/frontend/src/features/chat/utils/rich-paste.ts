@@ -68,11 +68,9 @@ function wikiMath(node: PasteNode, tag: string, ctx: Ctx): string {
   if (typeof source !== "string") return "";
   let tex = source.replace(PRIVATE, "").trim().replace(/^\\(?:display|text)style\b\s*/, "");
   if (!tex) return "";
-  if (ctx.table && (display || (tex.includes("|") && /\\begin\s*\{array\}/.test(tex)))) {
-    // A pipe table cannot hold a display block or an array's literal column rules.
+  if (ctx.table && (display || (tex.includes("|") && tex.includes("\\begin")))) {
     ctx.table.needsPlainRows = true;
   } else if (ctx.table) {
-    // Markdown's escaped pipe is a double bar in TeX.
     tex = tex.replace(/\\?\|/g, (bar) => bar === "|" ? "\\vert " : "\\Vert ").trimEnd();
   }
   if (display) return `\n\n${FENCE_OPEN}${CODE_BLOCK}$$\n${tex}\n$$${FENCE_CLOSE}\n\n`;
@@ -498,9 +496,17 @@ export function insertAtCaret(
   fallback: (next: string, caret: number) => void,
 ): void {
   input.focus();
+  const { selectionStart, selectionEnd, value } = input;
+  if (value && text.includes("$$\n")) {
+    if (selectionStart && value[selectionStart - 1] !== "\n" && /^[ \t]*\$\$\n/.test(text)) {
+      text = "\n\n" + text.trimStart();
+    }
+    if (selectionEnd < value.length && value[selectionEnd] !== "\n" && /\n\$\$[ \t]*$/.test(text)) {
+      text = text.trimEnd() + "\n\n";
+    }
+  }
   // execCommand is the only insertion that joins the native undo stack.
   if (document.execCommand?.("insertText", false, text)) return;
-  const { selectionStart, selectionEnd, value } = input;
   fallback(value.slice(0, selectionStart) + text + value.slice(selectionEnd), selectionStart + text.length);
 }
 
