@@ -8682,6 +8682,28 @@ def _block_fp8_quantization(config):
     return False
 
 
+def _checkpoint_load_bytes(name, kwargs):
+    """Bytes of a whole load: the files' size, and as much again for 16-bit tensors that load as float32."""
+    import math
+    import os
+
+    index = _checkpoint_index(name, kwargs)
+    total = sum(os.path.getsize(p) for p in set(index.values()))
+    if kwargs.get("dtype", kwargs.get("torch_dtype")) not in (torch.float32, "float32"):
+        return total
+    from safetensors import safe_open
+
+    for path in set(index.values()):
+        with safe_open(path, framework = "pt", device = "cpu") as f:
+            pieces = [f.get_slice(k) for k in f.keys()]
+            total += sum(
+                2 * math.prod(p.get_shape())
+                for p in pieces
+                if str(p.get_dtype()).upper() in ("F16", "BF16")
+            )
+    return total
+
+
 def _whole_load_exceeds_device(
     name,
     kwargs,
@@ -8690,13 +8712,11 @@ def _whole_load_exceeds_device(
     nbytes = None,
 ):
     """Collective over `mesh`: every rank must call it, and all get the same answer."""
-    import os
-
     if device.type not in _ACCELERATOR_TYPES:
         return False
     if nbytes is None:
         try:
-            nbytes = sum(os.path.getsize(p) for p in set(_checkpoint_index(name, kwargs).values()))
+            nbytes = _checkpoint_load_bytes(name, kwargs)
         except Exception:
             nbytes = 0
     free = getattr(torch, device.type).mem_get_info(device)[0]
