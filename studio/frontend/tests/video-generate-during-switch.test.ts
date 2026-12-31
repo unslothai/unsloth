@@ -15,7 +15,7 @@ type Scope = Record<string, any>;
 const PATH = "features/video/video-page.tsx";
 const PAGE = readSrc(PATH);
 const WANTED = [
-  "holdForLoad", "releaseLoad", "revertPick", "dropResidentState", "abandonPick", "beginPick", "runStagedLoad", "planLoad", "loadOrStage",
+  "holdForLoad", "releaseLoad", "revertPick", "dropResidentState", "abandonPick", "releaseHiddenPick", "beginPick", "runStagedLoad", "planLoad", "loadOrStage",
   "loadGgufRepoPick", "handleReapply", "switchingModel", "runHeld",
 ];
 
@@ -37,7 +37,7 @@ function openPage(over: Scope = {}) {
     steps: 20, guidance: 5, quant: null, familyOverride: "auto", pickOnTrial: false, pendingLoad: null, busy: null, hosted: null,
     recoveringVideo: false, addingRuns: false, readyToGenerate: true, status: { loaded: true }, loraSelection: [],
     quantRevert: { current: null }, stagedQuantRevert: { current: null }, pendingStagedLoad: { current: null },
-    stagedLoadDeferred: { current: false }, pendingConsent: { current: null }, pickSeq: { current: 0 },
+    stagedLoadDeferred: { current: false }, pendingConsent: { current: null }, pendingStart: { current: null }, pickSeq: { current: 0 },
     pickRecipeSuperseded: { current: null }, restoredClip: { current: null }, resolutionIntentRef: { current: [832, 480] },
     modelSeeded: { current: true }, familySeeded: { current: true }, isMounted: { current: true },
     pickGuard, pickReleasedWhileNewest, runGgufRepoPick,
@@ -64,8 +64,9 @@ function openPage(over: Scope = {}) {
       return (next: unknown) => { target[name] = typeof next === "function" ? next(target[name]) : next; };
     },
   });
-  const read = (name: string) => {
-    const { outputText } = ts.transpileModule(`const value = ${DECLARED[name]};`, {
+  const read = (name: string) => evaluate(DECLARED[name]!);
+  const evaluate = (source: string) => {
+    const { outputText } = ts.transpileModule(`const value = ${source};`, {
       compilerOptions: { target: ts.ScriptTarget.ES2022 },
     });
     return new Function("scope", `with (scope) { ${outputText} return value; }`)(scope);
@@ -79,6 +80,7 @@ function openPage(over: Scope = {}) {
     },
     held: () => read("runHeld") as boolean,
     call: (name: string, ...args: unknown[]) => read(name)(...args),
+    run: (source: string) => evaluate(source)(),
     form: () => [state.steps, state.guidance],
   };
 }
@@ -122,10 +124,11 @@ test("a pick replaced by a newer one leaves the newer one's hold alone", async (
   const page = openPage({ resolveDiffusionGgufFilename: async () => "ltx-Q4_K_M.gguf" });
   page.state.loadOrStage = async () => {
     page.pickGuard.claim();
+    page.call("holdForLoad", "newer");
     return false;
   };
   await page.call("loadGgufRepoPick", "org/ltx-GGUF", null);
-  assert.deepEqual([page.held(), page.form()], [true, [8, 1]]);
+  assert.deepEqual([page.state.pendingLoad?.notice, page.form()], ["newer", [8, 1]]);
 });
 
 const PLAN = { entries: [{}] };
@@ -225,6 +228,55 @@ test("another build taken in the download window keeps Generate held through its
   assert.deepEqual([page.held(), page.state.pendingStagedLoad.current.repoId], [true, "org/ltx-GGUF"]);
 });
 
+test("another build refused in the download window takes the pick back", async () => {
+  const page = openDownloads({
+    needsOnlyAssets: () => false, offersOf: async () => ({ picked: "fast" }),
+    requestConsent: async () => ({ entries: PLAN.entries, offer: { kind: "gguf" } }), takeOfferRef: { current() {} },
+    resolveDiffusionGgufFilename: async () => "ltx-Q4_K_M.gguf",
+  });
+  assert.equal(await page.call("loadGgufRepoPick", "org/ltx-GGUF", null), false);
+  assert.deepEqual([page.held(), page.form(), page.loads], [false, [20, 5], []]);
+});
+
+test("leaving the page ends a lookup or a plan at once, but not a download or a load", async () => {
+  const never = () => new Promise(() => {});
+  for (const stalled of [{ resolveDiffusionGgufFilename: never }, { getVideoDownloadPlan: never }]) {
+    const page = openDownloads({ resolveDiffusionGgufFilename: async () => "ltx-Q4_K_M.gguf", ...stalled });
+    void page.call("loadGgufRepoPick", "org/ltx-GGUF", null);
+    await new Promise(setImmediate);
+    assert.equal(page.held(), true);
+    let toasts = 1;
+    page.state.pickToast = { dismissAll: () => (toasts = 0) };
+    page.call("releaseHiddenPick");
+    assert.deepEqual([page.held(), page.form(), toasts], [false, [20, 5], 0]);
+
+    const loading = openDownloads({ resolveDiffusionGgufFilename: async () => "ltx-Q4_K_M.gguf", ...stalled, busy: "loading" });
+    void loading.call("loadGgufRepoPick", "org/ltx-GGUF", null);
+    await new Promise(setImmediate);
+    loading.call("releaseHiddenPick");
+    assert.equal(loading.state.pendingLoad, null);
+  }
+  const replaced = openDownloads();
+  replaced.pick();
+  await replaced.call("loadOrStage", "org/wan", { kind: "pipeline" });
+  replaced.state.resolveDiffusionGgufFilename = never;
+  void replaced.call("loadGgufRepoPick", "org/ltx-GGUF", null);
+  replaced.call("releaseHiddenPick");
+  assert.deepEqual([replaced.held(), replaced.form()], [false, [20, 5]]);
+
+  const page = openDownloads({ resolveDiffusionGgufFilename: async () => "ltx-Q4_K_M.gguf" });
+  await page.call("loadGgufRepoPick", "org/ltx-GGUF", null);
+  page.call("releaseHiddenPick");
+  assert.deepEqual([page.held(), page.form()], [true, [8, 1]]);
+  page.finishDownload();
+  page.call("releaseHiddenPick");
+  Object.assign(page.state, { busy: null, pendingStart: { current: Promise.resolve() } });
+  page.call("releaseHiddenPick");
+  assert.deepEqual([page.loads, page.form()], [["org/ltx-GGUF"], [8, 1]]);
+  assert.match(PAGE, /if \(!active\) \{\s*releaseHiddenPick\(\);/);
+  assert.match(PAGE, /\}, \[abandonPick, busy, pickGuard, pickToast\]\);/);
+});
+
 function planReapply() {
   let answer: (plan: unknown) => void = () => {};
   const page = openDownloads({
@@ -251,6 +303,23 @@ test("a late plan of Reapply does not replace a newer GGUF pick", async () => {
   void page.call("loadGgufRepoPick", "org/ltx-GGUF", null);
   await answer(PLAN);
   assert.deepEqual([page.held(), page.loads, page.state.pendingStagedLoad.current], [true, [], null]);
+});
+
+test("a download forgotten by a new sign-in takes its pick back", async () => {
+  const page = openDownloads({ resolveDiffusionGgufFilename: async () => "ltx-Q4_K_M.gguf" });
+  await page.call("loadGgufRepoPick", "org/ltx-GGUF", null);
+  assert.equal(page.held(), true);
+  const reset = PAGE.match(/onReset: (\(\) => \{[^}]*\})/)?.[1] ?? "";
+  page.run(reset);
+  assert.deepEqual([page.held(), page.form(), page.state.pendingStagedLoad.current], [false, [20, 5], null]);
+
+  // A newer pick waiting at its own download question is not the forgotten one.
+  const newer = openDownloads({ requestConsent: () => new Promise(() => {}) });
+  void newer.call("loadOrStage", "org/ltx", { kind: "pipeline" });
+  await new Promise(setImmediate);
+  const { current } = newer.state.pickSeq;
+  newer.run(reset);
+  assert.deepEqual([newer.held(), newer.state.pickSeq.current], [true, current]);
 });
 
 test("a finished load, a cancelled download, and a new or abandoned pick each end the hold", () => {

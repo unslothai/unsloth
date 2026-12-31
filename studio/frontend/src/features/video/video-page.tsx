@@ -1334,7 +1334,7 @@ function VideoGenerator({
   const pickRecipeSuperseded = useRef<(() => boolean) | null>(null);
   const restoredClip = useRef<RestoredRecipe<VideoFileSettings & Pick<Partial<GalleryVideo>, "generator">> | null>(null);
   const [pickOnTrial, setPickOnTrial] = useState(false);
-  // The local load being looked up, planned or downloaded. It can change no settings (Reapply, Load anyway), so pickOnTrial misses it.
+  // A local load before `busy`: looked up, planned or downloaded. pickOnTrial misses Reapply and Load anyway.
   const [pendingLoad, setPendingLoad] = useState<LoadHold | null>(null);
   const holdForLoad = useCallback((notice: string): LoadHold => {
     const hold = { notice };
@@ -3258,6 +3258,13 @@ function VideoGenerator({
       }
       stagedQuantRevert.current = null;
     },
+    // Signing in again in another tab forgets the downloads.
+    onReset: () => {
+      if (!pendingStagedLoad.current) return;
+      beginPick();
+      abandonPick();
+      setPlannedPrecisionOptions(null);
+    },
   });
 
   useEffect(() => {
@@ -3390,7 +3397,8 @@ function VideoGenerator({
           if ("offer" in choice && choice.offer && offers && choice.offer.kind !== offers.picked) {
             agreedOffer.current = JSON.stringify(choice.entries);
             takeOfferRef.current(choice.offer);
-            return true;
+            // Still ours: the offer was refused, as while a clip runs.
+            return !owns();
           }
           pickToastId = showPickToast();
           pendingStagedLoad.current = {
@@ -3520,16 +3528,27 @@ function VideoGenerator({
     }
   }, [revertPick]);
 
+  const releaseHiddenPick = useCallback(() => {
+    pickGuard.release();
+    // A download not replaced since goes on without the page; a lookup or a plan cannot.
+    const staged = pendingStagedLoad.current;
+    if (staged && pickGuard.isLatest(staged.token)) return;
+    pickToast.dismissAll();
+    // pendingStart: a load that began since the last render. It keeps what its failure restores.
+    if (busy !== null || pendingStart.current !== null) setPendingLoad(null);
+    else abandonPick();
+  }, [abandonPick, busy, pickGuard, pickToast]);
+
   // A hidden page owns nothing: both stay mounted, so a resolution started here must not load after the user switched.
   useEffect(() => {
     if (!active) {
-      pickGuard.release();
+      releaseHiddenPick();
       setPendingH3Load((pending) => {
         if (pending) abandonPick();
         return null;
       });
     }
-  }, [abandonPick, active, pickGuard]);
+  }, [abandonPick, active, releaseHiddenPick]);
 
   // A diffusion model picked from the chat picker arrives as ?model= on this route. This route's
   // own match, never `strict: false`: that resolves to the ROOT match, whose search is
@@ -3667,7 +3686,7 @@ function VideoGenerator({
   const handleReapply = useCallback(() => {
     const l = videoReapplyTarget(status);
     if (l) {
-      // Reloading the resident model drops a pick that is still downloading or having its file looked up.
+      // The reload replaces a pick still being looked up or downloaded.
       abandonPick();
       pickRecipeSuperseded.current = null;
       void loadOrStage(l.repoId, {
