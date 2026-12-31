@@ -7793,6 +7793,14 @@ class DiffusionInferenceInfo(BaseModel):
     )
 
 
+class ImageModelToolsRequest(BaseModel):
+    repo_ids: List[Annotated[str, Field(max_length = 512)]] = Field(..., max_length = 1000)
+
+
+class ImageModelToolsResponse(BaseModel):
+    models: Dict[str, List[str]]
+
+
 class DiffusionInferenceInfoResponse(BaseModel):
     """Static per-family footprint summary for the Advanced Dtype tradeoff (GET
     /api/inference/images/info). Hardware-independent: no GPU probing, so it is served
