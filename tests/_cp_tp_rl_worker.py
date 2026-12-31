@@ -255,6 +255,15 @@ if not compiled:  # A counter in a compiled layer adds a guard.
 
         setattr(module, name, counted_mixer)
 grpo = kind in ("grpo", "server")
+
+
+def trl_classes(name):
+    import trl
+    if not hasattr(trl, f"{name}Trainer"):
+        trl = importlib.import_module(f"trl.experimental.{name.lower()}")
+    return getattr(trl, f"{name}Config"), getattr(trl, f"{name}Trainer")
+
+
 if kind == "sft":
     from trl import SFTConfig, SFTTrainer
     class Trainer(SFTTrainer):
@@ -275,9 +284,30 @@ if kind == "sft":
         ),
         processing_class = tok,
     )
-elif kind == "dpo":
-    from trl import DPOConfig, DPOTrainer
+elif kind == "kto":
+    KTOConfig, KTOTrainer = trl_classes("KTO")
+    # Rows by length: KTO's own sampler would differ between one process and replicas.
+    rows = [
+        {
+            "prompt": " ".join(f"w{100 + 7 * k + j}" for j in range(3 + k % 4)),
+            "completion": " " + " ".join(f"w{200 + 5 * k + j}" for j in range(4 + k % 5)),
+            "label": k % 2 == 0,
+        }
+        for k in range(16)
+    ]
 
+    class Trainer(KTOTrainer):
+        def _get_train_sampler(self, *args, **kwargs):
+            return torch.utils.data.SequentialSampler(self.train_dataset)
+
+    trainer = Trainer(
+        model = model,
+        args = KTOConfig(**common, max_length = 64),
+        train_dataset = Dataset.from_list(rows),
+        processing_class = tok,
+    )
+elif kind in ("dpo", "orpo"):
+    DPOConfig, DPOTrainer = trl_classes(kind.upper())
     rows = [
         {
             "prompt": " ".join(f"w{100 + 7 * k + j}" for j in range(3 + k % 4)),
@@ -293,7 +323,7 @@ elif kind == "dpo":
 
     trainer = Trainer(
         model = model,
-        ref_model = None,
+        **({"ref_model": None} if kind == "dpo" else {}),
         args = DPOConfig(**common, beta = 0.5, max_length = 64),
         train_dataset = Dataset.from_list(rows),
         processing_class = tok,
@@ -583,6 +613,12 @@ torch.save(
             router_aux_loss = query.router_aux_loss,
         ),
         layer_runs = layer_runs,
+        driver = dict(
+            getattr(getattr(trainer, "_unsloth_pipeline_parallel", None), "__dict__", {}).get(
+                "_unsloth_driver_stats"
+            )
+            or {}
+        ),
         seen = sorted(seen),
         exchanges = len(exchanges),
         cp_group = None if manager is None else sorted(manager.mesh.mesh.flatten().tolist()),

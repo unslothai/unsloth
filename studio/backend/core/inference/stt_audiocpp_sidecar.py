@@ -42,6 +42,7 @@ from core.inference.audio_cpp_server import (
     AudioCppServer,
     AudioCppStartCancelledError,
     AudioCppUnavailableError,
+    runs_off_torch_gpu,
     runtime_runs_on_cpu,
 )
 from core.inference.stt_ggml_sidecar import (
@@ -860,7 +861,11 @@ class AudioCppSttSidecar:
                 # Decide under the loading flag: training admission reads is_loading() without the lock.
                 must_use_cpu = _launches_on_cpu(entry, force_cpu) or runtime_runs_on_cpu()
                 self._release_locked()
-                yields = not must_use_cpu and stt_auto_yields_gpu(device, *weights)
+                yields = (
+                    not must_use_cpu
+                    and not runs_off_torch_gpu()
+                    and stt_auto_yields_gpu(device, *weights)
+                )
                 run_on_cpu = must_use_cpu or yields or _training_active()
                 _notify(on_phase, "loading")
 

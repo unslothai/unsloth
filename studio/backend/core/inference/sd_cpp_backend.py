@@ -5802,6 +5802,22 @@ class SdCppDiffusionBackend:
             split_memo: dict[tuple, Any] = {}
             replica_memo: dict[tuple, Any] = {}
 
+            def _same_cards_without_torch() -> Any:
+                if gpu_explicit or not automatic_memory or "--offload-to-cpu" not in offload:
+                    return None
+
+                def same_plan(card: int) -> bool:
+                    own = _offload_vae_flags(
+                        OFFLOAD_MODEL, files, _running()[1], device, card, family = fam.name
+                    )
+                    return sd_cpp_replicas.plan_covers(own, offload)
+
+                try:
+                    return sd_cpp_replicas.torchless_selection(_ordinal(), same_plan)
+                except Exception as exc:  # noqa: BLE001 -- unreadable cards keep one server
+                    logger.debug("sd_cpp.replicas: cards unreadable without PyTorch: %s", exc)
+                    return None
+
             def _replica_plan() -> Any:
                 key = (mode, device, _ordinal(), tuple(offload), _running()[1])
                 if key not in replica_memo:
@@ -5814,6 +5830,7 @@ class SdCppDiffusionBackend:
                         device = device,
                         off_torch = off_torch,
                         server_mode = mode == "server",
+                        without_torch = _same_cards_without_torch(),
                     )
                 return replica_memo[key]
 
@@ -8458,7 +8475,7 @@ class SdCppDiffusionBackend:
                 "For transparent output on the native engine, raise Guidance above 1 (upstream uses 6)."
             )
         conditioning["notes"] = notes
-        from core.inference.diffusion import _default_negative_prompt, _generation_defaults_for
+        from core.inference.diffusion import _default_negative_prompt, file_generation_defaults
 
         lora_reason = diffusion_lora.lora_unavailable_reason(
             engine = "sd_cpp", family = state.family.name, model_kind = "gguf", transformer_quant = None
@@ -8492,9 +8509,7 @@ class SdCppDiffusionBackend:
             "transformer_cache": None,
             **self._metal_vae_conv_status(state),
             "resolved": state.resolved,
-            "generation_defaults": _generation_defaults_for(
-                state.repo_id, state.gguf_filename, state.base_repo, family = state.family
-            ),
+            **file_generation_defaults(state),
             "engine": "sd_cpp",
             "supports_lora": lora_reason is None,
             "lora_unavailable_reason": lora_reason,

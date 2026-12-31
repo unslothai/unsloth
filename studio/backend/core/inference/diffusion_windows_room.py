@@ -1,32 +1,91 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows backs RAM and the card's memory with RAM plus page file. A picture model that needs more, even with every block streamed, ends the server."""
+"""Windows backs RAM and the card's memory with RAM plus page file. A picture model that needs more ends the whole server."""
 
 from __future__ import annotations
 
 import math
+import re
 import sys
 from typing import Any, NamedTuple, Optional
 
-# MiB of Studio with its picture model, less the weights: driver, compiled code and a picture of 1024x1024 pixels.
-# FLUX.2 klein 4B INT8 on an RTX 5090 as a 12 GB card: with 11,644 the server ended, with 13,744 it drew.
-_ENDS_BELOW_MIB = 11_600
-_DRAWS_FROM_MIB = 13_750
-# Read whole into memory, and measured. Qwen-Image and FLUX.1 leave most of their INT8 file on the disk.
-_FAMILIES = frozenset({"flux.2-klein"})
-# What Windows and its services hold on a PC without other programs.
+_CARD_12_GB = 12_800
+
+
+class _Measured(NamedTuple):
+    """MiB of RAM plus page file for all of Studio: at ``ends`` the server ended, at ``draws`` it drew."""
+
+    build: str
+    card_mib: int
+    ends: int
+    draws: int
+
+
+# RTX 5090, 1024x1024, Studio held to a limit and shown a card of 12 or 24 GB. Only what was seen is refused.
+_MODELS: dict[str, tuple[str, tuple[_Measured, ...]]] = {
+    "flux.2-klein-4b": (
+        "FLUX.2 klein 4B",
+        (
+            _Measured("int8", _CARD_12_GB, 21_648, 23_367),
+            _Measured("int8", 24_576, 18_951, 20_951),
+            _Measured("bf16", _CARD_12_GB, 24_355, 28_355),
+            _Measured("gguf", _CARD_12_GB, 18_914, 22_914),
+        ),
+    ),
+    "z-image-turbo": (
+        "Z-Image-Turbo",
+        (
+            _Measured("int8", _CARD_12_GB, 18_780, 21_280),
+            _Measured("gguf", _CARD_12_GB, 17_591, 21_578),
+        ),
+    ),
+}
+_BUILDS = {"int8": "INT8", "bf16": "16 bits", "gguf": "Q4_K_M"}
+# (model, refused build): (a smaller choice, the least MiB that it was seen to draw with)
+_SMALLER = {
+    ("flux.2-klein-4b", "bf16"): ("set Precision to INT8", 23_367),
+    ("flux.2-klein-4b", "int8"): (
+        "pick the GGUF build Q4_K_M and set Speed to Off",
+        20_914,
+    ),
+}
+# Windows itself, for the size of the page file that is asked for.
 _WINDOWS_MIB = 3_072
 
 
-class _Limit(NamedTuple):
-    total_mib: int
-    pagefile_mib: int
-    others_mib: int
+def _leaf(repo: Any) -> str:
+    from .media_offers import _leaf as leaf
+    return leaf(str(repo or ""))
 
 
-def _limit(now: bool) -> Optional[_Limit]:
-    """RAM plus the largest page file, and with ``now`` what other programs hold. None where a part is not known."""
+def asked_about(kind: str, asked: dict) -> bool:
+    """A measured model on Windows with the settings of the measurement."""
+    if sys.platform != "win32" or _leaf(asked.get("repo_id")) not in _MODELS:
+        return False
+    if kind == "gguf" and not re.search(r"q4_k_m\.gguf$", str(asked.get("gguf_filename")), re.I):
+        return False
+    from .diffusion_memory import MEMORY_MODE_AUTO, normalize_memory_mode
+    from .diffusion_precision import te_quant_is_auto
+
+    return (
+        kind in ("pipeline", "gguf")
+        and normalize_memory_mode(asked.get("memory_mode")) in (None, MEMORY_MODE_AUTO)
+        and not asked.get("cpu_offload")
+        and not asked.get("loras")
+        and not asked.get("transformer_prequant_path")
+        and not asked.get("text_encoder_files")
+        and te_quant_is_auto(asked.get("text_encoder_quant"))
+        and (kind == "pipeline" or _is_auto(asked.get("transformer_quant")))
+    )
+
+
+def _is_auto(quant: Any) -> bool:
+    return str(quant or "").strip().lower() in ("", "auto", "off", "none")
+
+
+def _limit_mib() -> Optional[tuple[int, int, int]]:
+    """(RAM plus the largest page file, that page file, what is still free of both). None where a part is not known."""
     from .diffusion_memory import _windows_commit_room_for_blocks_mib
     from .llama_cpp import _windows_pagefile_state, _windows_total_ram_mib
     from utils.host_memory import windows_commit_mib
@@ -36,17 +95,7 @@ def _limit(now: bool) -> Optional[_Limit]:
     if room is None or commit is None or pagefile is None or pagefile.partly_unread:
         return None
     total = commit[1] + max(0, pagefile.growth_mib)
-    others = max(0, total - room - _own_mib()) if now else 0
-    return _Limit(total, max(0, total - (_windows_total_ram_mib() or total)), others)
-
-
-def limit_is_known() -> bool:
-    if sys.platform != "win32":
-        return False
-    try:
-        return _limit(now = False) is not None
-    except Exception:  # noqa: BLE001 - a limit that cannot be read refuses nothing
-        return False
+    return total, max(0, total - (_windows_total_ram_mib() or total)), room
 
 
 def _own_mib() -> int:
@@ -62,66 +111,43 @@ def _own_mib() -> int:
     return mib
 
 
-def weights_mib(fam: Any, plan: Any) -> Optional[int]:
-    """The weights of a plan, without the encoder layers that a load never reads. None for a model that was not measured."""
-    from .diffusion_te_preload import family_read_depth
-
-    estimates = getattr(plan, "estimates", None) or {}
-    dense = estimates.get("model_dense_mib")
-    if not dense or getattr(fam, "name", None) not in _FAMILIES:
-        return None
-    layers, read = family_read_depth(fam.name) or (1, 1)
-    return (
-        int(dense) - int(estimates.get("text_encoder_dense_mib") or 0) * (layers - read) // layers
-    )
-
-
 def _gb(mib: float) -> str:
     return f"{mib / 1024:.1f} GB"
 
 
-def _says(fam: Any, weights: Optional[int], *, now: bool, below: int) -> Optional[str]:
-    limit = _limit(now) if weights else None
-    if limit is None or limit.total_mib - limit.others_mib >= weights + below:
-        return None
-    need = weights + _DRAWS_FROM_MIB
-    lacks = need + (limit.others_mib if now else _WINDOWS_MIB) - limit.total_mib
-    has = f"{_gb(limit.total_mib - limit.pagefile_mib)} of RAM and a page file of at most {_gb(limit.pagefile_mib)}"
-    if limit.pagefile_mib < 64:
-        has = f"{_gb(limit.total_mib)} of RAM and no page file"
-    held = f", of which other programs hold {_gb(limit.others_mib)}" if now else ""
-    close = "Close other programs, or enlarge" if now else "Enlarge"
-    return (
-        f"needs about {_gb(need)} of RAM plus page file, which on Windows also back the memory of the graphics card. "
-        f"This computer has {has}{held}. {close} the page file by at least {math.ceil(lacks / 1024)} GB "
-        f"(Windows: Advanced system settings, Performance, Advanced, Virtual memory), or pick a smaller model."
-    )
-
-
-def refusal(
-    fam: Any,
-    plan: Any,
+def answer(
+    repo_id: str,
+    build: Optional[str],
+    card_mib: Optional[int],
     *,
     now: bool = False,
-) -> Optional[str]:
-    """Why this model would end the server here. ``now``: with the programs that are open, else with all of them closed."""
-    why = _says(fam, weights_mib(fam, plan), now = now, below = _ENDS_BELOW_MIB)
-    return (
-        why and f"{fam.label or fam.name} does not fit into the memory of this computer: it {why}"
+) -> tuple[Optional[str], Optional[str]]:
+    """(refusal, notice). ``now``: with the programs that are open, else as if all of them were closed."""
+    leaf, build = _leaf(repo_id), build or "bf16"
+    name, rows = _MODELS[leaf]
+    row = next((r for r in rows if r.build == build and (card_mib or 0) <= r.card_mib), None)
+    limit = _limit_mib() if row is not None and card_mib else None
+    if limit is None:
+        return None, None
+    total, pagefile, free = limit
+    others = max(0, total - free - _own_mib()) if now else 0
+    room = total - others
+    if room >= row.draws:
+        return None, None
+    has = f"{_gb(total - pagefile)} of RAM and a page file of at most {_gb(pagefile)}"
+    if pagefile < 64:
+        has = f"{_gb(total)} of RAM and no page file"
+    held = f", of which other programs hold {_gb(others)}" if now else ""
+    lacks = row.draws + (others if now else _WINDOWS_MIB) - total
+    close = "Close other programs, or enlarge" if now else "Enlarge"
+    smaller, needs = _SMALLER.get((leaf, build), ("", 0))
+    smaller = f", or {smaller}" if smaller and needs <= room < total else ""
+    why = (
+        f"it needs about {_gb(row.draws)} of RAM plus page file, which on Windows also back the memory of the graphics "
+        f"card. This computer has {has}{held}. {close} the page file by at least {math.ceil(lacks / 1024)} GB "
+        f"(Windows: Advanced system settings, Performance, Advanced, Virtual memory){smaller}."
     )
-
-
-def notice(fam: Any, plan: Any) -> Optional[str]:
-    """For the span between the limit that ended the server and the one that drew."""
-    why = _says(fam, weights_mib(fam, plan), now = False, below = _DRAWS_FROM_MIB)
-    return why and f"{fam.label or fam.name} may not fit: it {why}"
-
-
-def refuse_below_windows_limit(fam: Any, plan: Any) -> None:
-    """Raises before the weights are read: the last model is unloaded, other programs may hold more than at the download."""
-    try:
-        why = refusal(fam, plan, now = True) if limit_is_known() else None
-    except Exception:  # noqa: BLE001 - a need that cannot be read refuses nothing
-        return
-    if why is not None:
-        raise RuntimeError(why)
+    what = f"{name} in {_BUILDS[build]}"
+    if room <= row.ends:
+        return f"{what} does not fit into the memory of this computer: {why}", None
+    return None, f"{what} may not fit into the memory of this computer: {why}"

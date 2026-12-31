@@ -131,7 +131,7 @@ test("the new-set form does not upload into a set that already exists", () => {
 
   assert.match(newSet, /void uploadTo\(uploadName\.trim\(\), files, createsDataset\)/);
   assert.match(newSet, /pickFolder\(uploadName\.trim\(\), createsDataset\)/);
-  assert.match(source, /uploadDiffusionDataset\(name, chunks\[0\], createOnly\)/);
+  assert.match(source, /uploadDiffusionDataset\(name, chunks\[0\], createOnly, replaceCaptions\)/);
   assert.match(apiSource, /form\.append\("create_only", createOnly \? "true" : "false"\)/);
 });
 

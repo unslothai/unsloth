@@ -2223,11 +2223,12 @@ async def export_gallery_video(
     )
 
 
-@router.post("/video/read-settings", response_model = VideoFileSettings)
+@router.post(
+    "/video/read-settings", response_model = VideoFileSettings, response_model_exclude_unset = True
+)
 async def read_video_settings(
     request: Request, current_subject: str = Depends(get_current_subject)
 ):
-    """The Unsloth or ComfyUI settings in an MP4, MOV or WebM; null if there are none or it is unreadable. Nothing is kept."""
     from core.inference.video_metadata import read_settings
 
     try:
@@ -2244,10 +2245,13 @@ async def read_video_settings(
             )
         if (upload.size or 0) > LIBRARY_UPLOAD_MAX_BYTES:
             raise HTTPException(status_code = 413, detail = "The video file is too large.")
-        settings, source = await asyncio.to_thread(read_settings, upload.file)
+        settings, source, notes = await asyncio.to_thread(read_settings, upload.file)
     finally:
         await form.close()
-    return VideoFileSettings(settings = settings, source = source)
+    found = VideoFileSettings(settings = settings, source = source)
+    if notes:
+        found.notes = notes
+    return found
 
 
 class VideoJoinRequest(BaseModel):

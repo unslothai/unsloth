@@ -5,6 +5,21 @@ import re
 from itertools import islice
 
 
+_QUESTION_COLUMNS = ("question", "query", "problem")
+
+
+def empty_question_instruction(
+    question_column,
+    text_column,
+    medium = "image",
+):
+    """For a row whose question cell is empty: the question is in the picture, unless the text is a caption."""
+    asks = question_column.lower() in _QUESTION_COLUMNS or "answer" in text_column.lower()
+    if asks and not any(word in text_column.lower() for word in ("caption", "description")):
+        return f"Answer the question in this {medium}."
+    return "Describe this image in detail." if medium == "image" else "Describe this video."
+
+
 def generate_smart_vlm_instruction(
     dataset,
     text_column = "text",
@@ -56,6 +71,20 @@ def generate_smart_vlm_instruction(
         }
 
     text_col_lower = text_column.lower()
+
+    # MathVerse holds slices whose questions are all in the pictures, so the column is empty.
+    if "answer" in text_col_lower:
+        for col in columns:
+            if col.lower() in _QUESTION_COLUMNS and all(
+                row.get(col) is None or isinstance(row[col], str) for row in islice(dataset, 100)
+            ):
+                return {
+                    "instruction": None,
+                    "instruction_column": col,
+                    "instruction_type": "explicit",
+                    "uses_dynamic_instruction": True,
+                    "confidence": 1.0,
+                }
 
     # Read the rows the question scan reads: a seeded row bound reorders train before formatting.
     text_rows = dataset

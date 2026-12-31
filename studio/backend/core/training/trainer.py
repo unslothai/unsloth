@@ -115,7 +115,11 @@ from utils.models.unsloth_mirror import unsloth_public_mirror
 from utils.utils import hf_env_offline
 from utils.datasets import format_and_template_dataset
 from utils.datasets.cells import cell_text, csv_as_text_kwargs
-from utils.datasets.chat_templates import allow_null_thinking, get_training_chat_template
+from utils.datasets.chat_templates import (
+    allow_null_thinking,
+    get_training_chat_template,
+    with_loader_repairs,
+)
 from utils.datasets.completion_masking import (
     apply_completion_masking,
     count_truncated_drops,
@@ -913,7 +917,7 @@ class UnslothTrainer:
         tokenizer = load_gguf_tokenizer_if_missing(folder, name, local_files_only = True)
         if tokenizer is None:
             tokenizer = AutoTokenizer.from_pretrained(folder, local_files_only = True)
-        self.tokenizer = tokenizer
+        self.tokenizer = with_loader_repairs(tokenizer)
         logger.info("Pre-loaded tokenizer for GGUF %s", self.gguf_file)
 
     def _load_gguf_model(self, max_seq_length, device_map, use_gradient_checkpointing):
@@ -1137,6 +1141,7 @@ class UnslothTrainer:
                     f"{model_name} has no tokenizer files at revision {model_revision}, the revision of "
                     "its cached copy. Delete the cached model and retry to use the latest revision."
                 )
+            self.tokenizer = with_loader_repairs(self.tokenizer)
 
         # Probe and tokenizer load are separate reads; a transient 5xx may affect only one.
         def _retry_audio_detection() -> bool:
@@ -3598,10 +3603,15 @@ class UnslothTrainer:
                         f"run has no evaluation: {e}"
                     )
                     eval_dataset_raw = None
-        elif eval_split:
+        elif eval_split and len(dataset) > 1:
             splits = dataset.train_test_split(test_size = 0.06, seed = 42)
             dataset = splits["train"]
             eval_dataset_raw = splits["test"]
+        elif eval_split:
+            self._record_warning(
+                "Evaluation is enabled, but the training dataset has only one clip, so this run "
+                "has no evaluation."
+            )
 
         logger.info(
             f"Whisper preprocessing: audio_col='{audio_col}', text_col='{text_col}', "
@@ -3723,6 +3733,7 @@ class UnslothTrainer:
         prefer_native_alpaca: bool = False,
         grpo: Optional[dict] = None,
         preference: Optional[dict] = None,
+        audio_holdout: bool = True,
     ) -> Optional[tuple]:
         """hf_token must reach every load_dataset call, or gated datasets read the ambient HF_TOKEN."""
         from core.training.s3_dataset import S3DownloadCancelled
@@ -4110,7 +4121,7 @@ class UnslothTrainer:
                                 "Please provide a separate eval split or set eval_steps to 0."
                             )
                         logger.info(
-                            f"Eval split '{eval_split}' is the same as train split — will split 80/20\n"
+                            f"Eval split '{eval_split}' is the same as train split: some of its rows are held out\n"
                         )
                     else:
                         if dataset_streaming:
@@ -4240,11 +4251,38 @@ class UnslothTrainer:
                         "FFmpeg libraries, and the soundfile fallback needs soundfile and "
                         "PyAV. Install an FFmpeg full-shared build, or install both."
                     )
+
+            def holds_clips_out():
+                if not eval_enabled or eval_dataset is not None or dataset_streaming:
+                    return False
+                if audio_holdout:
+                    return True
+                self._record_warning(
+                    "This run started without evaluation and trained on every clip, so it "
+                    "resumes without evaluation too."
+                )
+                return False
+
+            def audio_result(
+                train,
+                evaluation,
+                final_format = None,
+            ):
+                # Held out after preprocessing: unusable clips are gone and the codec is loaded once.
+                if not self.should_stop and holds_clips_out():
+                    train, evaluation = self._resolve_eval_split_from_dataset(train) or (
+                        train,
+                        None,
+                    )
+                if final_format:
+                    train = {"dataset": train, "final_format": final_format}
+                return train, evaluation
+
             if self._audio_type in ("snac", "bicodec"):
                 self._name_speaker_zero = has_speaker_besides_zero(dataset, custom_format_mapping)
             if self._audio_type == "csm":
                 processed = self._preprocess_csm_dataset(dataset, custom_format_mapping)
-                return (
+                return audio_result(
                     processed,
                     self._preprocess_audio_eval_split(
                         eval_dataset, self._preprocess_csm_dataset, custom_format_mapping
@@ -4252,10 +4290,13 @@ class UnslothTrainer:
                 )
 
             elif self._audio_type == "whisper":
+                # Whisper's 6% carve-out keys off eval_split, not the cadence, so gate it here.
+                held_out_split = eval_split if eval_enabled else None
+                if not held_out_split and holds_clips_out():
+                    held_out_split = train_split or "train"
                 train_data, eval_data = self._preprocess_whisper_dataset(
                     dataset,
-                    # Whisper's 6% carve-out keys off eval_split, not the cadence, so gate it here.
-                    eval_split = eval_split if eval_enabled else None,
+                    eval_split = held_out_split,
                     custom_format_mapping = custom_format_mapping,
                     eval_dataset = eval_dataset,
                 )
@@ -4263,7 +4304,7 @@ class UnslothTrainer:
 
             elif self._audio_type == "snac":
                 processed = self._preprocess_snac_dataset(dataset, custom_format_mapping)
-                return (
+                return audio_result(
                     processed,
                     self._preprocess_audio_eval_split(
                         eval_dataset, self._preprocess_snac_dataset, custom_format_mapping
@@ -4272,20 +4313,22 @@ class UnslothTrainer:
 
             elif self._audio_type == "bicodec":
                 processed = self._preprocess_bicodec_dataset(dataset, custom_format_mapping)
-                return (
-                    {"dataset": processed, "final_format": "audio_bicodec"},
+                return audio_result(
+                    processed,
                     self._preprocess_audio_eval_split(
                         eval_dataset, self._preprocess_bicodec_dataset, custom_format_mapping
                     ),
+                    "audio_bicodec",
                 )
 
             elif self._audio_type == "dac":
                 processed = self._preprocess_dac_dataset(dataset, custom_format_mapping)
-                return (
-                    {"dataset": processed, "final_format": "audio_dac"},
+                return audio_result(
+                    processed,
                     self._preprocess_audio_eval_split(
                         eval_dataset, self._preprocess_dac_dataset, custom_format_mapping
                     ),
+                    "audio_dac",
                 )
 
             if grpo is not None:
@@ -4354,7 +4397,7 @@ class UnslothTrainer:
                     custom_format_mapping,
                     **({"temporary_audio_paths": s3_download.audio_paths} if s3_download else {}),
                 )
-                return (
+                return audio_result(
                     formatted,
                     self._format_audio_vlm_eval_split(eval_dataset, custom_format_mapping),
                 )

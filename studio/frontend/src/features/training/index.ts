@@ -97,6 +97,7 @@ export type {
   TrainingRunDeleteResponse,
 } from "./types/history";
 export {
+  listNewestTrainingRuns,
   listTrainingRuns,
   getTrainingRun,
   deleteTrainingRun,

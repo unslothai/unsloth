@@ -20,13 +20,14 @@ except ImportError:
     from test_diffusion_pipeline_prequant import fake_runtime  # noqa: F401
     from test_staged_torchao_stream import _fake_card, host  # noqa: F401
 
-from core.inference import diffusion_fast_load, diffusion_windows_room, llama_cpp
 from core.inference import diffusion as dmod
+from core.inference import diffusion_fast_load, diffusion_windows_room, llama_cpp
 from core.inference import diffusion_memory as dm
 from core.inference.diffusion import DiffusionBackend
 from utils import host_memory
 
 KLEIN = "black-forest-labs/FLUX.2-klein-4B"
+ZIMAGE = "Tongyi-MAI/Z-Image-Turbo"
 
 
 @pytest.fixture
@@ -63,60 +64,88 @@ def _ask(
     monkeypatch,
     card_mib = 12_282,
     repo = KLEIN,
+    gguf = None,
     **pick,
 ):
     fam = _fake_card(monkeypatch, repo, card_mib)
     return DiffusionBackend().precision_refusal_before_unload(
         fam,
         repo,
-        kind = "pipeline",
+        kind = "gguf" if gguf else "pipeline",
         base_repo = None,
-        gguf_filename = None,
+        gguf_filename = gguf,
         hf_token = None,
-        **{"transformer_quant": "int8", **pick},
+        **{"transformer_quant": None if gguf else "int8", **pick},
     )
 
 
-def _plan(monkeypatch, repo = KLEIN):
+def _load_time(
+    monkeypatch,
+    build = "int8",
+    repo = KLEIN,
+    notices = None,
+    now = True,
+    **pick,
+):
+    """The question right before the weights are read, or the one of the download window."""
     fam = _fake_card(monkeypatch, repo, 12_282)
-    backend = DiffusionBackend()
-    plan = backend._seeded_pipeline_plan(
-        "int8",
-        backend._target_for_ordinal(fam, None),
-        repo,
-        fam,
-        None,
-        False,
-        repo_id = repo,
-        base_local_dir = None,
-        fetch_base = None,
-        device_memory_override = dm.DeviceMemory("cuda", "cuda", "discrete_vram", 11_782, 12_282),
-    )
-    return fam, plan
+    asked = {"repo_id": repo, "_pipeline_prequant_planned": build, **pick}
+    return DiffusionBackend()._windows_limit(fam, "pipeline", asked, now = now, notices = notices)
 
 
 @pytest.mark.parametrize("quant", ["int8", "auto", None])
 def test_the_limit_that_ended_the_server_is_refused_before_the_download(pc, monkeypatch, quant):
-    pc(16_000, pagefile = 5_600)
+    pc(16_000, pagefile = 5_648)
     assert _ask(monkeypatch, transformer_quant = quant) == (
-        "FLUX.2 Klein does not fit into the memory of this computer: it needs about 23.2 GB of RAM plus page file, which on Windows also back the memory "
-        "of the graphics card. This computer has 15.6 GB of RAM and a page file of at most 5.5 GB. Enlarge the page file "
-        "by at least 6 GB (Windows: Advanced system settings, Performance, Advanced, Virtual memory), or pick "
-        "a smaller model."
+        "FLUX.2 klein 4B in INT8 does not fit into the memory of this computer: it needs about 22.8 GB of RAM plus page "
+        "file, which on Windows also back the memory of the graphics card. This computer has 15.6 GB of RAM and a page "
+        "file of at most 5.5 GB. Enlarge the page file by at least 5 GB (Windows: Advanced system settings, "
+        "Performance, Advanced, Virtual memory)."
     )
 
 
-def test_only_measured_models_are_refused(pc, monkeypatch):
-    pc(32_000)
-    said = _ask(monkeypatch, repo = "black-forest-labs/FLUX.2-klein-9B")
-    assert "This computer has 31.2 GB of RAM and no page file. Enlarge" in said
-    # Most of its INT8 file stays on the disk.
-    assert _ask(monkeypatch, repo = "Qwen/Qwen-Image-2512") is None
+@pytest.mark.parametrize(
+    "repo, card_mib, pick, ends",
+    [
+        (KLEIN, 8_188, {}, 21_648),
+        ("unsloth/FLUX.2-klein-4B", 12_282, {}, 21_648),
+        (KLEIN, 24_564, {}, 18_951),
+        (KLEIN, 12_282, {"_pipeline_prequant_planned": None}, 24_355),
+        ("unsloth/FLUX.2-klein-4B-GGUF", 12_282, {"gguf": "flux-2-klein-4b-Q4_K_M.gguf"}, 18_914),
+        (ZIMAGE, 12_282, {}, 18_780),
+        ("unsloth/Z-Image-Turbo-GGUF", 12_282, {"gguf": "z-image-turbo-Q4_K_M.gguf"}, 17_591),
+    ],
+)
+def test_each_measured_build_is_refused_up_to_the_limit_that_ended_it(
+    pc, monkeypatch, repo, card_mib, pick, ends
+):
+    pc(ends)
+    assert "of RAM and no page file" in _ask(monkeypatch, card_mib, repo, **pick)
+    pc(ends + 1)
+    assert _ask(monkeypatch, card_mib, repo, **pick) is None
 
 
-def test_nothing_is_refused_where_a_picture_was_drawn_or_the_limit_is_not_known(pc, monkeypatch):
-    pc(16_000, pagefile = 7_748)
-    assert _ask(monkeypatch) is None
+@pytest.mark.parametrize(
+    "repo, card_mib, pick",
+    [
+        ("black-forest-labs/FLUX.2-klein-9B", 12_282, {}),
+        ("Qwen/Qwen-Image-2512", 12_282, {}),
+        (KLEIN, 32_607, {}),
+        (KLEIN, 24_564, {"_pipeline_prequant_planned": None}),
+        ("unsloth/FLUX.2-klein-4B-GGUF", 12_282, {"gguf": "flux-2-klein-4b-Q2_K.gguf"}),
+        (KLEIN, 12_282, {"memory_mode": "low_vram"}),
+        (KLEIN, 12_282, {"cpu_offload": True}),
+        (KLEIN, 12_282, {"text_encoder_quant": "int8"}),
+        (KLEIN, 12_282, {"loras": [("a", 1.0)]}),
+        (KLEIN, 12_282, {"transformer_prequant_path": "/my/file.safetensors"}),
+    ],
+)
+def test_what_was_not_measured_is_not_refused(pc, monkeypatch, repo, card_mib, pick):
+    pc(8_000)
+    assert _ask(monkeypatch, card_mib, repo, **pick) is None
+
+
+def test_nothing_is_refused_where_the_limit_is_higher_or_not_known(pc, monkeypatch):
     pc(16_000, pagefile = 1_000, growth = 6_748)  # a page file that still grows
     assert _ask(monkeypatch) is None
     pc(16_000, unread = True)
@@ -124,51 +153,71 @@ def test_nothing_is_refused_where_a_picture_was_drawn_or_the_limit_is_not_known(
     pc(16_000, platform = "linux")
     assert _ask(monkeypatch) is None
     pc(16_000)
-    assert _ask(monkeypatch, card_mib = 48_000) is None  # was not measured
     assert _ask(monkeypatch) is not None
     monkeypatch.setenv(dm.WINDOWS_COMMIT_BLOCKS_ENV, "0")
     assert _ask(monkeypatch) is None
 
 
 def test_between_both_limits_the_download_only_says_it_may_not_fit(pc, monkeypatch):
-    pc(16_000, pagefile = 6_500)
-    fam, plan = _plan(monkeypatch)
-    assert diffusion_windows_room.refusal(fam, plan) is None
-    assert diffusion_windows_room.notice(fam, plan).startswith("FLUX.2 Klein may not fit: ")
-    pc(16_000, pagefile = 8_000)
-    assert diffusion_windows_room.notice(fam, plan) is None
+    for room, said in ((21_648, 0), (21_649, 1), (23_366, 1), (23_367, 0)):
+        pc(room)
+        notices = []
+        refusal = _load_time(monkeypatch, notices = notices, now = False)
+        assert (refusal is None, len(notices)) == (room > 21_648, said)
+        assert not said or notices[0].startswith("FLUX.2 klein 4B in INT8 may not fit into")
 
 
 def test_before_the_load_other_programs_count_too(pc, monkeypatch):
     pc(16_000, pagefile = 9_000, others = 6_000)
-    fam, plan = _plan(monkeypatch)
-    assert diffusion_windows_room.refusal(fam, plan) is None
-    with pytest.raises(
-        RuntimeError, match = "other programs hold 5.9 GB. Close other programs, or enlarge"
-    ):
-        diffusion_windows_room.refuse_below_windows_limit(fam, plan)
+    assert _load_time(monkeypatch, now = False) is None
+    said = _load_time(monkeypatch)
+    assert "of which other programs hold 5.9 GB. Close other programs, or enlarge the page" in said
     # What Studio itself still holds is not asked for twice.
-    pc(16_000, pagefile = 9_000, others = 2_000, own = 9_000)
-    diffusion_windows_room.refuse_below_windows_limit(fam, plan)
+    pc(16_000, pagefile = 9_000, others = 1_600, own = 9_000)
+    assert _load_time(monkeypatch) is None
+
+
+@pytest.mark.parametrize(
+    "build, others, smaller",
+    [
+        ("int8", 4_000, "or pick the GGUF build Q4_K_M and set Speed to Off."),
+        ("int8", 6_000, None),
+        (None, 1_000, "or set Precision to INT8."),
+        (None, 3_000, None),
+    ],
+)
+def test_a_smaller_build_is_named_only_where_it_was_seen_to_draw(
+    pc, monkeypatch, build, others, smaller
+):
+    pc(16_000, pagefile = 9_000, others = others)
+    said = _load_time(monkeypatch, build)
+    assert said.endswith(smaller or "Virtual memory).")
 
 
 def test_an_answer_that_fails_stops_no_load(pc, monkeypatch):
     pc(16_000)
-    fam, plan = _plan(monkeypatch)
     monkeypatch.setattr(diffusion_windows_room, "_own_mib", lambda: 1 / 0)
-    diffusion_windows_room.refuse_below_windows_limit(fam, plan)
+    assert _load_time(monkeypatch) is None
 
 
 def test_the_load_asks_again_before_it_reads_the_weights(fake_runtime, monkeypatch):  # noqa: F811
-    backend, spy = loads._load_backend(monkeypatch, offload = "group")
+    backend, spy = loads._load_backend(monkeypatch)
     monkeypatch.setattr(dmod, "torchao_offload_plan", lambda plan, _scheme, **_k: plan)
     asked = []
 
-    def refuse(fam, _plan):
-        asked.append(fam.name)
-        raise RuntimeError("too little")
+    def short(
+        _self,
+        fam,
+        kind,
+        kwargs,
+        *,
+        now = False,
+        notices = None,
+    ):
+        asked.append((fam.name, kind, kwargs["_pipeline_prequant_planned"], now))
+        return "too little"
 
-    monkeypatch.setattr(dmod, "refuse_below_windows_limit", refuse)
+    monkeypatch.setattr(DiffusionBackend, "_windows_limit", short)
     with pytest.raises(RuntimeError, match = "too little"):
         loads._load(backend, _pipeline_prequant_planned = "int8")
-    assert asked == ["z-image"] and spy.seeds == []
+    assert asked == [("z-image", "pipeline", "int8", True)] and spy.seeds == []

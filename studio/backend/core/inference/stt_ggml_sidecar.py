@@ -369,6 +369,9 @@ def _whisper_server_child_env(binary: str) -> dict[str, str]:
                 if isinstance(linked_from, str) and linked_from
                 else None
             )
+            if sys.platform == "win32" and isinstance(linked_from, str) and linked_from:
+                # The Windows ARM64 llama.cpp brings its own cuBLAS, which only its folder has.
+                cuda_runtime_dirs = [*cuda_runtime_dirs, linked_from]
             vendored_cuda_dirs = vendored_cuda_runtime_dirs(paired_marker or marker)
             cuda_sms = [
                 int(sm) for sm in (paired_marker or marker or {}).get("supported_sms") or []
