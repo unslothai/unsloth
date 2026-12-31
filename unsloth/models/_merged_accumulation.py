@@ -637,12 +637,15 @@ def _start(trainer, samples, items):
     trainer.__dict__[_STATE] = state
     n = max(int(getattr(trainer.args, "gradient_accumulation_steps", 1) or 1), len(samples))
     model = trainer.model
-    if n < 2 or not enabled() or model is None:
+    if model is None:
         return state
     layers, swapper = ga._block_swap_layers(model)
-    if swapper is None or not getattr(swapper, "indices", None) or not _packed(model, layers):
+    if swapper is None or not getattr(swapper, "indices", None):
         return state
+    # Known in a run that joins nothing too: layers an earlier run moved return.
     state.update(swapper = swapper, layers = layers)
+    if n < 2 or not enabled() or not _packed(model, layers):
+        return state
     why = _blocker(trainer, model, samples, items)
     if why is None:
         try:

@@ -979,6 +979,18 @@ def test_a_second_run_keeps_the_room_for_its_own_batch(returning, tmp_path, monk
     assert swap.back == [0.5]
 
 
+@pytest.mark.parametrize("why", ["accumulation 1", "turned off"])
+def test_layers_return_in_a_second_run_that_joins_nothing(returning, tmp_path, monkeypatch, why):
+    model, swap, _ = returning()
+    _train(tmp_path, True, monkeypatch, model = model, swap = swap, steps = 2)
+    assert swap.back == [] and len(swap.indices) == 3
+    on, n = (True, 1) if why == "accumulation 1" else (False, 4)
+    _, _, calls, _ = _train(
+        tmp_path, on, monkeypatch, model = model, swap = swap, steps = 2, accumulate = n
+    )
+    assert swap.back == [2.0] and [c[0] for c in calls] == [1] * 2 * n
+
+
 def test_layers_return_when_the_masters_have_no_room(returning, tmp_path, monkeypatch, capsys):
     from unsloth.models import _qat_lora_merged_experts as masters
 
