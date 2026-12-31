@@ -271,6 +271,30 @@ def test_results_after_a_call_that_stays_text_are_not_lost(template):
     )
 
 
+def test_catalog_that_differs_from_the_tools_column_is_kept():
+    tools = json.loads(json.dumps(_TOOLS))
+    tools[0]["function"]["parameters"]["properties"] = {"zip_code": {"type": "string"}}
+    (text,) = _texts([_turns(_hermes())], _QWEN3, tools = tools)
+
+    assert _hermes() in text
+    assert "zip_code" in text
+
+
+def test_nulls_do_not_make_a_catalog_differ():
+    tools = json.loads(json.dumps(_TOOLS))
+    tools[0]["function"]["parameters"]["properties"]["city"]["default"] = None
+    (text,) = _texts([_turns(_hermes())], _QWEN3, tools = tools)
+
+    assert text.count("Weather of one city") == 1
+
+
+def test_indentation_of_an_answer_is_kept():
+    row = [*_turns(_hermes())[:-1], ("gpt", "    print(12)\n")]
+    (text,) = _texts([row], _QWEN35)
+
+    assert "<|im_start|>assistant\n    print(12)<|im_end|>" in text
+
+
 def test_results_in_separate_turns_are_paired_with_their_calls():
     turns = tool_text._as_tool_turns(
         [

@@ -68,9 +68,9 @@ def _with_text(message, text):
     return {**message, "content": text}
 
 
-def _tool_names(tools):
-    names = [(tool.get("function") or {}).get("name") for tool in tools or ()]
-    return sorted(names) if names and all(isinstance(name, str) for name in names) else None
+def _definitions(tools):
+    from .chat_templates import _drop_none_values
+    return sorted(json.dumps(_drop_none_values(tool), sort_keys = True) for tool in tools or ())
 
 
 def _split_tag(text, tag):
@@ -102,7 +102,7 @@ def _calls_in(text):
         if not isinstance(name, str) or not isinstance(arguments, dict):
             return None
         calls.append((name, arguments))
-    return parts[0].strip(), calls
+    return parts[0].rstrip(), calls
 
 
 def _results_in(text):
@@ -259,7 +259,8 @@ def _probed(tokenizer, render, turns, tools):
             text = ""
         if len(_SHAPES) >= _MAX_SHAPES:
             _SHAPES.clear()
-        _SHAPES[key] = text, [marker for marker in markers if marker not in text]
+        shown = set(re.findall(r"unsloth[a-z]+\d+end", text))
+        _SHAPES[key] = text, [marker for marker in markers if marker not in shown]
     return _SHAPES[key]
 
 
@@ -320,7 +321,7 @@ def tool_text_forms(tokenizer, render, turns, tools):
     own_system = None
     if catalog:
         start, text, end = catalog
-        listed = _tool_names(_row_tools(_parsed(text))) == _tool_names(tools)
+        listed = _definitions(_row_tools(_parsed(text))) == _definitions(tools)
         before = _BEFORE_CATALOG.search(system[:start]) if listed else None
         after = _AFTER_CATALOG.match(system, end) if before else None
         if after:

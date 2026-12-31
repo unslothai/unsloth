@@ -9,12 +9,9 @@ import sys
 import pytest
 from datasets import Dataset
 
-pytest.importorskip("unsloth")
 tokenizers = pytest.importorskip("tokenizers")
 transformers = pytest.importorskip("transformers")
 
-import core.training.trainer as trainer_mod  # noqa: E402
-from core.training import token_preview_worker  # noqa: E402
 from utils.datasets import format_and_template_dataset  # noqa: E402
 
 # The condition of the Hub file: an empty think block before the last answer.
@@ -53,6 +50,10 @@ def _saved_tokenizer(folder):
 
 @pytest.mark.parametrize("row", [_ALPACA, _CHAT], ids = ["alpaca", "chat"])
 def test_training_rows_and_preview_use_the_repaired_template(tmp_path, monkeypatch, row):
+    pytest.importorskip("unsloth.tokenizer_utils")
+    import core.training.trainer as trainer_mod
+    from core.training import token_preview_worker
+
     source = _saved_tokenizer(tmp_path / "Qwen3-4B-Instruct-2507")
     monkeypatch.setattr(trainer_mod, "detect_audio_type_checked", lambda *a, **kw: (None, True))
     monkeypatch.setattr(trainer_mod, "is_vision_model", lambda *a, **kw: False)
