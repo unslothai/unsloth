@@ -415,18 +415,15 @@ def checkpoint(
 
 
 def moe_layer_modes(arch = ""):
-    """compile = False, and True where Unsloth compiles the layers of a mixture-of-experts model under pp."""
     if arch in ("deepseek_v41", "nemochonk"):
-        return (False,)  # Unsloth leaves these layers uncompiled on one card too
+        return (False,)
     import torch
-
     return (
         (False, True) if tuple(map(int, torch.__version__.split(".")[:2])) >= (2, 13) else (False,)
     )
 
 
 def ran_compiled(results, compiled):
-    """Every rank compiled its layers, and none of them went back to eager."""
     for res in results:
         blocks = res["compiled"].values()
         assert any(b["compiled"] for b in blocks) == compiled, res["compiled"]

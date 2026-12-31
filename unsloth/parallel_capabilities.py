@@ -1726,7 +1726,6 @@ def _moe_note(family, precision, aux, mode):
 
 
 def _eager_and_compiled(name, match, proof):
-    """One row each: `proof` trains with and without block compile."""
     compiled = {**match, "compile": ("block",)}
     return [
         Cell(name, match, proof, proof, "eager: no compiled region"),
@@ -2435,7 +2434,6 @@ _PP2_MOE_RL_FAMILIES = (*_PP_MOE_RL_FAMILIES, "deepseek_v41")  # pp=2 alone, DPO
 
 
 def _pp_moe_compiled(how, families):
-    """`families` of a row; with block compile without the two whose layers Unsloth never compiles."""
     left_out = () if how == "eager" else ("deepseek_v41", "nemochonk")
     return tuple(f for f in families if f not in left_out)
 
