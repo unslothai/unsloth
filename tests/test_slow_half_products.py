@@ -202,6 +202,41 @@ def test_a_part_without_memory_is_made_in_float16(monkeypatch, on_the_cpu, beta)
     assert S.CALLS["no_memory"] > 0 and HALF in calls
 
 
+def test_compiled_attention_is_float32_inside_and_float16_outside(monkeypatch):
+    seen = []
+
+    def forward(q, k, v, bias, *rest, scale):
+        seen.append((q.dtype, q.shape, bias.dtype, rest[-3:]))
+        extra = torch.zeros((), dtype = torch.int64)
+        return q + v.mean(), torch.ones(2, 4, 32), extra, extra, 0, 0
+
+    def backward(grad, q, k, v, bias, out, *rest, scale):
+        seen.append((grad.dtype, out.dtype, rest[2:4], rest[-2:]))
+        return q * 2, k * 2, v * 2, None
+
+    ops = types.SimpleNamespace(
+        _efficient_attention_forward = forward, _efficient_attention_backward = backward
+    )
+    monkeypatch.setattr(S.torch, "ops", types.SimpleNamespace(aten = ops))
+    monkeypatch.setattr(S, "CALLS", dict.fromkeys(S.CALLS, 0))
+    index = torch.empty(1).device.index
+    for slow, inside in (({index}, FULL), (set(), HALF)):
+        monkeypatch.setattr(S, "SLOW", slow)
+        seen.clear()
+        q, k, v = (torch.randn(2, 4, n, 8, dtype = HALF) for n in (10, 12, 12))
+        bias = torch.zeros(2, 4, 10, 12, dtype = HALF)
+        out, lse, seed, offset = S._attention(q, k, v, bias, True, 0.0, True, scale = 0.5)
+        assert out.dtype == HALF and out.shape == q.shape and lse.dtype == FULL
+        grads = S._attention_backward(
+            q, q, k, v, bias, out, lse, seed, offset, 0.0, [True, True, True, False], True
+        )
+        assert [g.dtype for g in grads[:3]] == [HALF] * 3 and grads[3] is None
+        assert all(torch.equal(g, 2 * t) for g, t in zip(grads, (q, k, v)))
+        assert seen[0] == (inside, (2, 10, 4, 8), inside, (0.0, 1, True))
+        assert seen[1] == (inside, inside, (10, 12), (1, False))
+    assert S.CALLS["attention"] == 2
+
+
 def test_mistakes_still_raise(on_the_cpu):
     on_the_cpu()
     for a, b in (

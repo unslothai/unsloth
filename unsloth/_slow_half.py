@@ -4,8 +4,8 @@
 """Float32 matrix products for float16 tensors on Turing chips without tensor cores (GTX 16, MX450, T600).
 
 A GTX 1660 Ti multiplies float16 matrices about five times slower than float32 ones. The products are replaced
-below autograd, so the saved tensors stay float16, the backward is covered as well, and so are the matrix products
-that a torch.compile graph calls. On every other card nothing is registered.
+below autograd, so the saved tensors stay float16, the backward is covered as well, and so are the products and the
+attention that a torch.compile graph calls. On every other card nothing is registered.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ PART_BYTES = 64 << 20
 # With fewer rows the copy of the weight costs more than the product saves.
 FEW_ROWS = 16
 HALF, FULL = torch.float16, torch.float32
-CALLS = {"float32": 0, "stock": 0, "no_memory": 0}
+CALLS = {"float32": 0, "stock": 0, "no_memory": 0, "attention": 0}
 # Card indices whose float16 products are slow.
 SLOW: set = set()
 _LIBRARY = []
@@ -191,7 +191,89 @@ def _addmm_(
     return _addmm_out(start, a, b, beta = beta, alpha = alpha, out = start)
 
 
+def _wide(half, tensors):
+    return [None if t is None else t.to(FULL) if half else t for t in tensors]
+
+
+def _attention(
+    query,
+    key,
+    value,
+    attn_bias,
+    compute_log_sumexp,
+    dropout_p = 0.0,
+    is_causal = False,
+    *,
+    scale = None,
+):
+    """PyTorch's own steps for this operator; eager calls come here in float32 already (_gtx10_attention.py)."""
+    half = query.dtype == HALF and query.device.index in SLOW
+    CALLS["attention"] += half
+    q, k, v, bias = _wide(half, (query, key, value, attn_bias))
+    out, log_sumexp, seed, offset, _, _ = torch.ops.aten._efficient_attention_forward(
+        q.transpose(1, 2),
+        k.transpose(1, 2),
+        v.transpose(1, 2),
+        bias,
+        None,
+        None,
+        None,
+        None,
+        dropout_p,
+        int(is_causal),
+        compute_log_sumexp,
+        scale = scale,
+    )
+    return out.to(query.dtype).transpose(1, 2), log_sumexp, seed, offset
+
+
+def _attention_backward(
+    grad_out,
+    query,
+    key,
+    value,
+    attn_bias,
+    out,
+    log_sumexp,
+    philox_seed,
+    philox_offset,
+    dropout_p,
+    grad_input_mask,
+    is_causal = False,
+    *,
+    scale = None,
+):
+    if grad_out is None:
+        return None, None, None, None
+    half = query.dtype == HALF and query.device.index in SLOW
+    CALLS["attention"] += half
+    grad, q, k, v, o, bias = _wide(half, (grad_out, query, key, value, out, attn_bias))
+    dq, dk, dv, dbias = torch.ops.aten._efficient_attention_backward(
+        grad.transpose(1, 2),
+        q.transpose(1, 2),
+        k.transpose(1, 2),
+        v.transpose(1, 2),
+        bias,
+        o.transpose(1, 2),
+        None,
+        None,
+        query.shape[2],
+        key.shape[2],
+        log_sumexp,
+        dropout_p,
+        philox_seed,
+        philox_offset,
+        int(is_causal),
+        grad_input_mask[3],
+        scale = scale,
+    )
+    grads = [t.to(query.dtype).transpose(1, 2) for t in (dq, dk, dv)]
+    return *grads, None if dbias is None else dbias.to(query.dtype)
+
+
 _KERNELS = {
+    "_scaled_dot_product_efficient_attention": _attention,
+    "_scaled_dot_product_efficient_attention_backward": _attention_backward,
     "mm": _mm,
     "mm.out": _mm_out,
     "bmm": _bmm,

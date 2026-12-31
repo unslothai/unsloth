@@ -160,15 +160,7 @@ def wrap(stock: Any) -> Any:
     ) -> Any:
         # By name: Studio's chunked VAE attention leaves a call with a positional dropout alone.
         kwargs.update(attn_mask = attn_mask, dropout_p = dropout_p, is_causal = is_causal)
-        if torch.compiler.is_dynamo_compiling():
-            if not TIMED_SLOW or not _in_half(query, key, value):
-                return stock(query, key, value, **kwargs)
-            if attn_mask is not None and attn_mask.is_floating_point():
-                kwargs["attn_mask"] = attn_mask.float()
-            with torch.autocast("cuda", enabled = False):
-                q, k, v = query.float(), key.float(), value.float()
-                return stock(q, k, v, **kwargs).to(torch.float16)
-        if not _in_half(query, key, value):
+        if torch.compiler.is_dynamo_compiling() or not _in_half(query, key, value):
             return stock(query, key, value, **kwargs)
         grad = torch.is_grad_enabled()
         if grad and (dropout_p or (attn_mask is not None and attn_mask.requires_grad)):
