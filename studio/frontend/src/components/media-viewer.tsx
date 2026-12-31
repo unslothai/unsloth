@@ -50,7 +50,7 @@ import "@/features/create/create.css";
 
 export interface MediaViewerActions {
   primary?: { label: string; icon: IconSvgElement; onClick: () => void; disabled?: boolean };
-  onEdit?: (prompt?: string, references?: string[]) => void;
+  onEdit?: (draft?: ViewerEditDraft) => void;
   onDownload?: () => void;
   viewOriginal?: { label: string; onClick: () => void };
   reveal?: { label: string; onClick: () => void };
@@ -382,7 +382,7 @@ export function MediaViewer({
   );
   const editDraft = useRef<ViewerEditDraft | null>(null);
   const tools = viewerTools && <ViewerDraft value={editDraft}>{viewerTools}</ViewerDraft>;
-  const openEditor = () => actions.onEdit?.(editDraft.current?.prompt, editDraft.current?.references);
+  const openEditor = () => actions.onEdit?.(editDraft.current ?? undefined);
   const editButton = actions.onEdit && (
     <ViewerPill
       icon={Edit03Icon}

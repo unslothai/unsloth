@@ -3,6 +3,7 @@
 
 import { create } from "zustand";
 import { AUTH_SESSION_CLEARED_EVENT } from "@/features/auth";
+import type { ToolSource } from "@/features/images/lib/tool-source";
 
 export type ImageEditTool = "transform" | "inpaint" | "extend" | "upscale" | "reference";
 
@@ -13,18 +14,19 @@ interface ImageEditSource {
   tool?: ImageEditTool;
   prompt?: string;
   references?: string[];
+  viewerEdit?: ToolSource["viewerEdit"];
 }
 
 interface ImageEditHandoffState {
   pending: ImageEditSource | null;
-  offer: (dataUrl: string, galleryId?: string, tool?: ImageEditTool, prompt?: string, references?: string[]) => void;
+  offer: (dataUrl: string, edit?: Omit<ImageEditSource, "dataUrl">) => void;
   take: () => ImageEditSource | null;
 }
 
 export const useImageEditHandoffStore = create<ImageEditHandoffState>(
   (set, get) => ({
     pending: null,
-    offer: (dataUrl, galleryId, tool, prompt, references) => set({ pending: { dataUrl, galleryId, tool, prompt, references } }),
+    offer: (dataUrl, edit) => set({ pending: { dataUrl, ...edit } }),
     take: () => {
       const pending = get().pending;
       if (pending) set({ pending: null });

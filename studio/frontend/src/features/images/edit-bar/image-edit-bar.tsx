@@ -398,7 +398,6 @@ export default function ImageEditBar({
   const [text, setText] = useState("");
   const [references, setReferences] = useState<{ id: number; url: string }[]>([]);
   const urls = useMemo(() => references.map(({ url }) => url), [references]);
-  useImperativeHandle(draftRef, () => ({ prompt: text, references: urls }), [text, urls]);
   const download = useEditDownload((state) => state.now);
   const [modelsOpen, setModelsOpen] = useState(false);
   const [waiting, setWaiting] = useState<{ needs: string; run: (model: EditModel) => void } | null>(null);
@@ -501,8 +500,25 @@ export default function ImageEditBar({
   }, [itemKey]);
   const stillHere = () => shownKey.current === itemKey;
 
-  const written = pins.filter((pin) => pin.text.trim());
+  const written = useMemo(() => pins.filter((pin) => pin.text.trim()), [pins]);
   const ready = text.trim() !== "" || written.length > 0;
+  const prepareMarks = useMemo(() => {
+    if (!ready || (!marks.length && !written.length)) return;
+    return async (picture: HTMLCanvasElement) => ({
+      marked: await toDataUrl(withMarks(picture, marks, written)),
+      instruction: describePrompt(text, { drawn: marks.length > 0, pins: written }),
+      title: [text.trim(), ...written.map((pin) => pin.text.trim())].filter(Boolean).join(", "),
+    });
+  }, [ready, marks, written, text]);
+  useImperativeHandle(draftRef, () => {
+    const draft: ViewerEditDraft = {
+      prompt: text,
+      references: urls,
+      current: () => draftRef.current === draft,
+      prepare: prepareMarks && (async (blob) => prepareMarks(onWhite(await openPicture(blob)))),
+    };
+    return draft;
+  }, [itemKey, draftRef, text, urls, prepareMarks]);
   const describe = () => {
     if (busy) return;
     if (!ready) {
@@ -515,12 +531,10 @@ export default function ImageEditBar({
   const sendWith = (model: EditModel) => {
     void attempt(async (ready) => {
       const { picture: source, from } = await read();
-      const drawn = marks.length > 0;
-      const marked = drawn || written.length > 0;
       // Marks stay on white: the server compares with the original on white to take copied ones out.
-      const picture = marked ? withMarks(onWhite(source), marks, written) : flattened(source);
-      const image = await toDataUrl(picture);
-      const prompt = describePrompt(text, { drawn, pins: written });
+      const picture = prepareMarks ? onWhite(source) : flattened(source);
+      const notes = await prepareMarks?.(picture);
+      const image = notes?.marked ?? await toDataUrl(picture);
       if (stillHere()) set({ mode: null, openPin: null });
       ready();
       const done = await startEdit({
@@ -529,14 +543,14 @@ export default function ImageEditBar({
         model,
         request: (target) =>
           editRequest(target, {
-            prompt,
-            title: [text.trim(), ...written.map((pin) => pin.text.trim())].filter(Boolean).join(", "),
+            prompt: notes?.instruction ?? text.trim(),
+            title: notes?.title ?? text.trim(),
             image,
             width: picture.width,
             height: picture.height,
             references: urls,
-            from: marked ? from : { ...from, original: undefined },
-            marked,
+            from: notes ? from : { ...from, original: undefined },
+            marked: Boolean(notes),
           }),
       });
       if (!done) return;

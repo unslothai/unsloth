@@ -8,6 +8,7 @@ import { DocumentView, documentKind, isMarkdown, sheetDelimiter } from "@/compon
 import { MarkdownPreview } from "@/components/markdown/markdown-preview";
 import { Button } from "@/components/ui/button";
 import { MediaViewer, ScaleMenu, type ViewerEditor } from "@/components/media-viewer";
+import type { ViewerEditDraft } from "@/components/media-viewer-place";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ArtifactHtmlFrame } from "@/features/chat";
@@ -448,7 +449,7 @@ export function LibraryPreview({
   onChat: (item: LibraryItem) => void;
   onDownload: (item: LibraryItem) => void;
   onToggleFavorite: (item: LibraryItem) => void;
-  onEdit: (item: LibraryItem, prompt?: string, references?: string[]) => void;
+  onEdit: (item: LibraryItem, draft?: ViewerEditDraft) => void;
   editor: (item: LibraryItem) => ViewerEditor;
   onDelete: (item: LibraryItem) => void;
   onSaved: () => void;
@@ -691,7 +692,7 @@ export function LibraryPreview({
                 onClick: () => void saveThen(() => onChat(item)),
               },
               onDownload: download,
-              onEdit: body === "image" && !mediaFailed ? (prompt, references) => onEdit(item, prompt, references) : undefined,
+              onEdit: body === "image" && !mediaFailed ? (draft) => onEdit(item, draft) : undefined,
               viewOriginal: origin
                 ? { label: t(origin.label), onClick: () => void saveThen(origin.open) }
                 : undefined,

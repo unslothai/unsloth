@@ -4844,7 +4844,7 @@ export function ImagesPage({
     [pickVersion],
   );
   const applyEditSource = useCallback(
-    (dataUrl: string, galleryId?: string, tool?: ImageEditTool, instruction = "", references?: string[]) => {
+    (dataUrl: string, galleryId?: string, tool?: ImageEditTool, text = "", references?: string[], notes?: ToolSource["viewerEdit"]) => {
       if (tool && !isWorkflowEnabled(tool, supported)) {
         toast.info("The loaded model cannot do this. Pick another model.");
         return false;
@@ -4852,6 +4852,8 @@ export function ImagesPage({
       const target = tool ?? PICTURE_TOOLS.find((id) => isWorkflowEnabled(id, supported));
       if (target) setWorkflow(target);
       const next = target ?? "edit";
+      const marked = target === "edit" || target === "reference" ? notes : undefined;
+      const instruction = marked?.instruction ?? text;
       const before = latestPrompts.current[next];
       const hasText = instruction.trim() !== "";
       const replaceText = hasText && before !== instruction;
@@ -4877,7 +4879,7 @@ export function ImagesPage({
           },
         });
       }
-      handleInitChange(dataUrl, galleryId);
+      changeInit(dataUrl, galleryId, true, marked);
       showSource(galleryId, tool === "upscale" ? (image) => setPromptFor("upscale", image.prompt) : undefined);
       if (!tool && target === "transform") {
         toast.success("Image added to Transform", {
@@ -4890,7 +4892,7 @@ export function ImagesPage({
       }
       return true;
     },
-    [supported, setWorkflow, setPromptFor, handleInitChange, showSource, arriving.slots, dropArriving],
+    [supported, setWorkflow, setPromptFor, changeInit, showSource, arriving.slots, dropArriving],
   );
   const pendingLibraryEdit = useImageEditHandoffStore((s) => s.pending);
   // Held until workflows are known, or a later snap to Create drops the source.
@@ -4902,7 +4904,7 @@ export function ImagesPage({
     const source = useImageEditHandoffStore.getState().take();
     if (!source) return;
     editRequest.current += 1;
-    if (applyEditSource(source.dataUrl, source.galleryId, source.tool, source.prompt, source.references)) setViewing(null);
+    if (applyEditSource(source.dataUrl, source.galleryId, source.tool, source.prompt, source.references, source.viewerEdit)) setViewing(null);
   }, [pendingLibraryEdit, capabilitiesKnown, applyEditSource, setViewing]);
   const handleStarter = (entry: StarterEntry, option: StarterOption) => {
     if (busy !== null) return;
@@ -7448,10 +7450,16 @@ export function ImagesPage({
     if (!tool) return;
     if (initImage && toolForPicture(workflow, supported)) {
       sources.move(tool);
-      setPrompts((now) => (now[workflow].trim() ? { ...now, [workflow]: "", [tool]: now[workflow] } : now));
+      setPrompts((now) => {
+        if (!now[workflow].trim()) return now;
+        // A newly loaded Transform model gets the clean picture, without viewer guidance.
+        const text = tool === "transform" && viewerEdit && now[workflow] === viewerEdit.instruction
+          ? viewerEdit.title : now[workflow];
+        return { ...now, [workflow]: "", [tool]: text };
+      });
     }
     autoPickWorkflow(tool);
-  }, [supported, workflow, autoPicked, autoPickWorkflow, pageMode, initImage, sources, pickInFlight]);
+  }, [supported, workflow, autoPicked, autoPickWorkflow, pageMode, initImage, sources, pickInFlight, viewerEdit]);
 
   const activeWorkflowTab =
     WORKFLOW_TABS.find((t) => t.id === workflow) ?? WORKFLOW_TABS[0];

@@ -3,6 +3,8 @@
 
 import type { useNavigate } from "@tanstack/react-router";
 import { zipSync } from "fflate";
+import type { ViewerEditDraft } from "@/components/media-viewer-place";
+import type { ToolSource } from "@/features/images/lib/tool-source";
 import { usePlatformStore } from "@/config/env";
 import {
   isTtsAudioType,
@@ -250,16 +252,20 @@ function newestEdit(): () => boolean {
 
 async function openImage(
   read: () => Promise<Blob>,
-  use: (dataUrl: string) => void,
+  use: (dataUrl: string, viewerEdit?: ToolSource["viewerEdit"]) => void,
   current = newestEdit(),
+  draft?: ViewerEditDraft,
 ): Promise<void> {
   const epoch = getAuthSessionEpoch();
+  const active = () => getAuthSessionEpoch() === epoch && current() && (!draft || draft.current());
   try {
-    const dataUrl = await fitImageDataUrl(await blobToDataUrl(await read()), MAX_UPLOAD_IMAGE_SIDE);
-    if (getAuthSessionEpoch() !== epoch || !current()) return;
-    use(dataUrl);
+    const blob = await read();
+    if (!active()) return;
+    const dataUrl = await fitImageDataUrl(await blobToDataUrl(blob), MAX_UPLOAD_IMAGE_SIDE);
+    const viewerEdit = draft?.prepare ? await draft.prepare(blob) : undefined;
+    if (active()) use(dataUrl, viewerEdit);
   } catch (error) {
-    if (!current()) return;
+    if (!active()) return;
     toast.error(translate("library.toast.editImageFailed"), { description: errorMessage(error) });
   }
 }
@@ -270,21 +276,26 @@ export const openLibraryImage = (
   current?: () => boolean,
 ) => openImage(() => libraryItemFile(item, MAX_EDIT_SOURCE_BYTES), use, current);
 
-export function editImage(navigate: Navigate, read: () => Promise<Blob>, prompt?: string, references?: string[]): Promise<void> {
-  return openImage(read, (dataUrl) => {
-    useImageEditHandoffStore.getState().offer(dataUrl, undefined, undefined, prompt, references);
+export function editImage(
+  navigate: Navigate,
+  read: () => Promise<Blob>,
+  draft?: ViewerEditDraft,
+  { galleryId, tool, close }: { galleryId?: string; tool?: ImageEditTool; close?: () => void } = {},
+): Promise<void> {
+  return openImage(read, (dataUrl, viewerEdit) => {
+    close?.();
+    useImageEditHandoffStore.getState().offer(dataUrl, {
+      galleryId, tool, prompt: draft?.prompt, references: draft?.references, viewerEdit,
+    });
     void navigate({ to: "/images" });
-  });
+  }, newestEdit(), draft);
 }
 
 export const galleryIdOf = (item: LibraryItem): string | undefined =>
   item.id?.startsWith("image:") ? item.id.slice("image:".length) : undefined;
 
-export function editLibraryImage(navigate: Navigate, item: LibraryItem, tool?: ImageEditTool, prompt?: string, references?: string[]): Promise<void> {
-  return openLibraryImage(item, (dataUrl) => {
-    useImageEditHandoffStore.getState().offer(dataUrl, galleryIdOf(item), tool, prompt, references);
-    void navigate({ to: "/images" });
-  });
+export function editLibraryImage(navigate: Navigate, item: LibraryItem, tool?: ImageEditTool, draft?: ViewerEditDraft): Promise<void> {
+  return editImage(navigate, () => libraryItemFile(item, MAX_EDIT_SOURCE_BYTES), draft, { galleryId: galleryIdOf(item), tool });
 }
 
 export function makeVideoFromLibraryImage(navigate: Navigate, item: LibraryItem): Promise<void> {

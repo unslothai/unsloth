@@ -169,7 +169,7 @@ export function LibraryItemViewer({
       }
       onDownload={onDownload}
       onToggleFavorite={toggleFavorite}
-      onEdit={(shown, prompt, references) => void editLibraryImage(navigate, shown, undefined, prompt, references)}
+      onEdit={(shown, draft) => void editLibraryImage(navigate, shown, undefined, draft)}
       editor={editor}
       onDelete={onDelete}
       onSaved={() => void refresh()}

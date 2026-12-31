@@ -3,9 +3,13 @@
 
 import { type RefObject, createContext } from "react";
 
+import type { ToolSource } from "@/features/images/lib/tool-source";
+
 export interface ViewerEditDraft {
   prompt: string;
-  references: string[];
+  references?: string[];
+  current: () => boolean;
+  prepare?: (source: Blob) => Promise<NonNullable<ToolSource["viewerEdit"]>>;
 }
 
 export const ViewerDraft = createContext<RefObject<ViewerEditDraft | null> | null>(

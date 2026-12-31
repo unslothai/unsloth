@@ -4,6 +4,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { conditionedRequestFields } from "../src/features/images/edit-conditioning.ts";
+import { describePrompt } from "../src/features/images/edit-bar/edit-geometry.ts";
 import { PICTURE_TOOLS, toolForModel, toolForPicture } from "../src/features/images/workflows.ts";
 import { effect, handler, passed } from "./helpers/page-code.ts";
 
@@ -195,8 +197,8 @@ test("a viewer edit follows the picture into the supported workflow and offers g
     const select = passed<Run>("features/create/wall-viewer.tsx", "DropdownMenuItem", "onClick", {
       id: tool,
       editDraft: { current: { prompt: draft, references: ["blue"] } },
-      editLibraryImage: (_navigate: unknown, _item: unknown, requested: unknown, prompt: unknown, refs: unknown) => {
-        assert.deepEqual(refs, tool === "transform" ? undefined : ["blue"]);
+      editLibraryImage: (_navigate: unknown, _item: unknown, requested: unknown, { prompt, references }: { prompt: string; references?: string[] }) => {
+        assert.deepEqual(references, tool === "transform" ? undefined : ["blue"]);
         apply("data:,x", undefined, requested, prompt);
       },
     });
@@ -206,9 +208,9 @@ test("a viewer edit follows the picture into the supported workflow and offers g
 });
 
 test("a picture and its words follow to a tool that the loaded model has", () => {
-  const run = (workflow: string, initImage: string | null, supported: string[], autoPicked = false) => {
+  const run = (workflow: string, initImage: string | null, supported: string[], autoPicked = false, viewerEdit?: { instruction: string; title: string }) => {
     let tool = workflow;
-    let words: Words = { create: "", edit: "wear a hat", reference: OLD };
+    let words: Words = { create: "", edit: viewerEdit?.instruction ?? "wear a hat", reference: OLD };
     effect("features/images/images-page.tsx", "if (supported.includes(workflow)) return;", {
       workflow,
       initImage,
@@ -217,13 +219,17 @@ test("a picture and its words follow to a tool that the loaded model has", () =>
       autoPicked,
       pickInFlight: false,
       useImageWorkflowStore: { getState: () => ({ supported }) },
+      viewerEdit,
       toolForModel,
       toolForPicture,
       autoPickWorkflow: (next: string) => (tool = next),
       setPrompts: (next: (now: Words) => Words) => (words = next(words)),
     })();
-    return [tool, words.edit, words.reference];
+    return [tool, words.edit, tool === "transform" ? words.transform : words.reference];
   };
+  const notes = { instruction: "Here. The marks show where.", title: "Here." };
+  assert.deepEqual(run("edit", "photo", ["transform"], false, notes), ["transform", "", notes.title]);
+  assert.deepEqual(run("edit", "photo", ["reference"], false, notes), ["reference", "", notes.instruction]);
   assert.deepEqual(run("edit", "photo", ["create", "inpaint", "reference"]), ["reference", "", "wear a hat"]);
   assert.deepEqual(run("edit", null, ["create", "reference"]), ["edit", "wear a hat", OLD]);
   assert.deepEqual(run("upscale", "photo", ["create", "reference"]), ["upscale", "wear a hat", OLD]);
@@ -264,4 +270,68 @@ test("the full editor takes ordered references, clears stale ones and guards Und
   apply("red", undefined, "transform", draft.prompt, draft.references);
   assert.deepEqual(pictures, ["added later"]);
   assert.equal(undo.length, 0);
+});
+
+test("the full editor keeps the annotated input and its instructions together only on tools that can use them", () => {
+  const notes = { marked: "circled left", instruction: "Make this green\n\nThe marks show where.", title: "Make this green" };
+  for (const tool of ["edit", "reference", "transform"]) {
+    let words = OLD;
+    let source: unknown;
+    const apply = handler<Run>("features/images/images-page.tsx", "applyEditSource", {
+      isWorkflowEnabled: (id: string) => id === tool,
+      PICTURE_TOOLS,
+      latestPrompts: { current: { [tool]: OLD } },
+      latestReferences: { current: [] },
+      setPromptFor: (_id: string, value: string) => { words = value; },
+      changeInit: (image: string, galleryId: string, picked: boolean, viewerEdit: unknown) => {
+        source = { image, galleryId, picked, viewerEdit };
+      },
+    });
+    apply("clean", "abc", undefined, notes.title, [], notes);
+    assert.equal(words, tool === "transform" ? notes.title : notes.instruction);
+    assert.deepEqual(source, { image: "clean", galleryId: "abc", picked: true, viewerEdit: tool === "transform" ? undefined : notes });
+    if (tool === "transform") continue;
+    const page = "features/images/images-page.tsx";
+    const initImage = handler<string>(page, "initImage", { input: source, viewerEdit: notes });
+    const condFields = conditionedRequestFields({
+      workflow: tool === "edit" ? "edit" : "reference", initImage, extras: ["first", "second"],
+      conditioning: { unified_edit: true } as Parameters<typeof conditionedRequestFields>[0]["conditioning"],
+      localized: null, referenceResolution: null,
+    });
+    const request = handler<(i: number) => Record<string, unknown>>(page, "requestFor", {
+      prompt: words, viewerEdit: notes, input: source, condFields, usesInit: true,
+      compareRequest: (_compare: unknown, _i: number, _seed: number, fields: unknown) => fields,
+      exact: null, loraCapable: false, external: null,
+    })(0);
+    assert.equal(request.init_image, notes.marked);
+    assert.equal(request.init_has_marks, true);
+    assert.equal(request.source_image_id, "abc");
+    assert.equal(request.saved_prompt, notes.title);
+    assert.deepEqual(request.reference_images, ["first", "second"]);
+  }
+});
+
+test("the viewer prepares only marks with an instruction and skips empty pins", async () => {
+  const bar = "features/images/edit-bar/image-edit-bar.tsx";
+  const prepare = (text: string, marks: string[], labels: string[]) => {
+    const pins = labels.map((text, i) => ({ id: i + 1, text }));
+    const written = handler<Run>(bar, "written", { pins })();
+    const ready = handler<boolean>(bar, "ready", { text, written });
+    return handler<Run>(bar, "prepareMarks", {
+      text, marks, written, ready, describePrompt,
+      withMarks: (source: string, strokes: string[], notes: typeof pins) =>
+        [source, ...strokes, ...notes.map((pin) => pin.id)].join(" "),
+      toDataUrl: (image: string) => image,
+    })() as ((image: string) => Promise<{ marked: string; instruction: string; title: string }>) | undefined;
+  };
+  assert.equal(prepare("", ["left"], [" "]), undefined);
+  assert.equal(prepare("Lighten", [], []), undefined);
+  const pin = await prepare("", [], [" Red ", " ", "Blue"])?.("original");
+  assert.equal(pin?.marked, "original 1 3");
+  assert.match(pin!.instruction, /^At pin 1: Red\nAt pin 3: Blue/);
+  assert.equal(pin?.title, "Red, Blue");
+  const mixed = await prepare("Green", ["right"], ["Blue"])?.("original");
+  assert.equal(mixed?.marked, "original right 1");
+  assert.match(mixed!.instruction, /hand-drawn marks.*numbered pin/);
+  assert.equal(mixed?.title, "Green, Blue");
 });
