@@ -155,6 +155,8 @@ def run_embedding(monkeypatch, tmp_path):
             },
         )
         assert [e for e in events if e["type"] == "error"] == []
+        sentence_transformer = sys.modules["unsloth"].FastSentenceTransformer
+        run.peft_call = sentence_transformer.get_peft_model.call_args
         return seen["trainer"], seen["args"], events
 
     run.write_csv = write_csv
@@ -163,6 +165,34 @@ def run_embedding(monkeypatch, tmp_path):
 
 def _rows(dataset):
     return dataset.to_list() if dataset is not None else None
+
+
+@pytest.mark.parametrize(
+    "asked, given",
+    [
+        (["all-linear"], "all-linear"),
+        (["query", "value"], ["query", "value"]),
+        (["all-linear", "query"], ["query"]),
+        ([], ["q_proj", "k_proj", "v_proj", "o_proj"]),
+        (None, ["q_proj", "k_proj", "v_proj", "o_proj"]),
+    ],
+)
+@pytest.mark.parametrize("resumed", [False, True])
+def test_embedding_lora_gets_target_modules_that_peft_knows(run_embedding, asked, given, resumed):
+    """The page sends the list ["all-linear"]; PEFT looked for a layer of that name and the run stopped."""
+    config = {"resume_from_checkpoint": "embedding-eval/checkpoint-1"} if resumed else {}
+    run_embedding(
+        hf_dataset = "sentence-transformers/all-nli",
+        training_type = "LoRA/QLoRA",
+        target_modules = asked,
+        **config,
+    )
+    assert run_embedding.peft_call.kwargs["target_modules"] == given
+
+
+def test_full_finetuning_of_an_embedding_model_adds_no_lora(run_embedding):
+    run_embedding(hf_dataset = "sentence-transformers/all-nli", target_modules = ["all-linear"])
+    assert run_embedding.peft_call is None
 
 
 def test_embedding_run_evaluates_on_the_chosen_eval_split(run_embedding):

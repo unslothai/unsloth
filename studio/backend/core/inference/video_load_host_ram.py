@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from typing import Any, Optional
 
 COMPILE_POOL_HOST_RAM_ENV = "UNSLOTH_VIDEO_COMPILE_POOL_HOST_RAM"
@@ -44,6 +45,10 @@ def _file_mapped_ranges() -> list:
 
 def mapped_host_mib(modules: Any) -> int:
     """MiB of mmapped host weights: MemAvailable still counts this page cache as free."""
+    return _mapped_host_bytes(modules) // _MIB
+
+
+def _mapped_host_bytes(modules: Any) -> int:
     import bisect
 
     ranges = _file_mapped_ranges()
@@ -72,7 +77,21 @@ def mapped_host_mib(modules: Any) -> int:
     for start, stop in sorted(spans):
         total += max(0, stop - max(start, end))
         end = max(end, stop)
-    return total // _MIB
+    return total
+
+
+def weights_in_file(module: Any) -> bool:
+    """Whether nearly all of a module on the host is still a view of its model file, which costs no RAM of its own."""
+    parts = {id(t): t for t in (*module.parameters(), *module.buffers())}.values()
+    total = sum(t.numel() * t.element_size() for t in parts)
+    if not total or any(t.device.type != "cpu" for t in parts):
+        return False
+    if sys.platform == "win32":
+        from .diffusion_memory import _mapped_file_base
+        mapped = sum(t.numel() * t.element_size() for t in parts if _mapped_file_base(t.data_ptr()))
+    else:
+        mapped = _mapped_host_bytes([module])
+    return mapped >= total * 0.95
 
 
 def _host_parts(tensor: Any, depth: int = 0) -> list:

@@ -32,6 +32,33 @@ _EXACT_ROPE_SCALING = {
 _OLD_LAYER_TYPES = {"linear_attention": "mamba", "full_attention": "attention"}
 _LAYER_TYPE_FIELDS = ("layer_types", "layers_block_type", "mtp_layers_block_type")
 _LAYER_TYPE_MODELS = ("granitemoehybrid", "nemotron_h")
+# transformers 5.16 reads the tie of text_config for these, 5.0 to 5.15 in part or not at all.
+_TIED_BY_THE_TEXT_PART = (
+    "deepseek_vl",
+    "deepseek_vl_hybrid",
+    "glm4v",
+    "glm4v_moe",
+    "glm_ocr",
+    "got_ocr2",
+    "internvl",
+    "janus",
+    "llava_next_video",
+    "llava_onevision",
+    "ovis2",
+    "perception_lm",
+    "qwen2_5_vl",
+    "qwen2_vl",
+    "video_llama_3",
+)
+_NAME_THE_TIE = _TIED_BY_THE_TEXT_PART + (
+    "aria",
+    "cohere2_vision",
+    "emu3",
+    "florence2",
+    "shieldgemma2",
+    "video_llava",
+    "vipllava",
+)
 
 
 def _is_per_layer(parameters):
@@ -279,13 +306,44 @@ def _csm_tie(config, defaults):
     return True
 
 
+def _tie_of_the_text_part(config, cls):
+    """Transformers 4 writes the tie only in text_config; without it a file that has no lm_head gets a random one."""
+    text, name = config.get("text_config"), "tie_word_embeddings"
+    if config.get("model_type") not in _TIED_BY_THE_TEXT_PART or name in config:
+        return False
+    if not isinstance(text, dict) or text.get(name) is not True:
+        return False
+    if _is_foreign(cls or _config_class(config, (None, None))):
+        return False
+    config[name] = True
+    return True
+
+
+def _name_the_tie_in_saved_configs(base):
+    """transformers 4 leaves a tie at the top out of config.json, and versions of 5 then read the model as not tied."""
+    to_diff_dict, name = base.to_diff_dict, "tie_word_embeddings"
+
+    @functools.wraps(to_diff_dict)
+    def saved(self):
+        output = to_diff_dict(self)
+        if name not in output and self.model_type in _NAME_THE_TIE:
+            # The text part decides in transformers 4.
+            parts = (self, getattr(self, "text_config", None))
+            if all(getattr(part, name, None) is True for part in parts):
+                output[name] = True
+        return output
+
+    base.to_diff_dict = saved
+
+
 def fix_transformers_configs_of_other_versions():
     try:
         import transformers
         from transformers import configuration_utils as cu
 
         base = getattr(cu, "PreTrainedConfig", None) or cu.PretrainedConfig
-        transformers_4 = int(transformers.__version__.split(".")[0]) < 5
+        version = tuple(int(part) for part in transformers.__version__.split(".")[:2])
+        transformers_4 = version < (5,)
     except Exception as e:
         logger.info(f"Unsloth: Skipping the config version fix ({e})")
         return
@@ -301,6 +359,8 @@ def fix_transformers_configs_of_other_versions():
             if isinstance(config, dict):
                 reader = None if cls is base else cls
                 changed = _translate(config, transformers_4, reader = reader)
+                if (5,) <= version < (5, 16) and _tie_of_the_text_part(config, reader):
+                    changed.append(str(config.get("model_type")))
                 own = reader is None or not _is_foreign(reader)
                 if (
                     transformers_4
@@ -319,4 +379,6 @@ def fix_transformers_configs_of_other_versions():
         return output
 
     base.get_config_dict = classmethod(read)
+    if transformers_4:
+        _name_the_tie_in_saved_configs(base)
     setattr(base, _PATCH_FLAG, True)
