@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Rerankers and classifiers carry the tags of an embedding model, but their score comes from a head
-that a run as embedding model drops."""
-
 import json
 from pathlib import Path
 
@@ -23,7 +20,6 @@ def _has_scoring_head(config) -> bool:
 
 
 def is_reranker_repo(info) -> bool:
-    """From the Hub's description of the repository."""
     task = getattr(info, "pipeline_tag", None)
     if task == "text-ranking":
         return True
@@ -37,8 +33,6 @@ def is_reranker_repo(info) -> bool:
 
 
 def is_reranker_folder(path) -> bool:
-    """The same for a model on disk."""
-
     def read(name) -> dict:
         try:
             config = json.loads((Path(path) / name).read_text(encoding = "utf-8-sig"))
@@ -46,7 +40,7 @@ def is_reranker_folder(path) -> bool:
             return {}
         return config if isinstance(config, dict) else {}
 
-    # Sentence Transformers 5 writes modules.json for a CrossEncoder too, and its kind here.
+    # Sentence Transformers 5 writes modules.json for CrossEncoders too; the kind tells them apart.
     kind = read("config_sentence_transformers.json").get("model_type")
     if kind == "CrossEncoder":
         return True
