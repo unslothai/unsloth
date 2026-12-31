@@ -6,11 +6,12 @@ import { test } from "node:test";
 import type * as Store from "../src/features/benchmark/stores/benchmark-runtime-store.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
-async function setup(api: Record<string, unknown>) {
+async function setup(api: Record<string, unknown>, active = () => true) {
   const { useBenchmarkRuntimeStore } = loadWithStubs<typeof Store>(
     new URL("../src/features/benchmark/stores/benchmark-runtime-store.ts", import.meta.url),
     {
       zustand: await import("zustand"),
+      "@/features/benchmarks/lib/benchmark-account": { benchmarkAccountActive: active },
       "../api/benchmark-api": { isRecoverableTransportError: () => false, ...api },
       "../lib/log-entry": {},
       "@/lib/navigation-nonce": { createNavigationNonce: () => "ours" },
@@ -124,4 +125,42 @@ test("Stop isn't offered for another account's run, and comes back when one isn'
   assert.equal(store.getState().cancelRequested, true);
   await stop;
   assert.equal(store.getState().cancelRequested, false);
+});
+
+test("a switch while loading the sweep store prevents the eval from starting", async () => {
+  let active = true;
+  let starts = 0;
+  const store = await setup({
+    runBenchmark: async () => { starts++; return { success: true }; },
+  }, () => active);
+  const run = store.getState().run("a.gguf");
+  active = false;
+  await run;
+  assert.equal(starts, 0);
+  assert.equal(store.getState().phase, "idle");
+});
+
+test("a switch drops a pending result and ends Stop retries", { timeout: 5000 }, async () => {
+  let active = true;
+  let stops = 0;
+  let finish: (() => void) | undefined;
+  const store = await setup({
+    runBenchmark: () => new Promise((resolve) => {
+      finish = () => resolve({ success: true });
+    }),
+    cancelBenchmark: async () => {
+      stops++;
+      active = false;
+      return { success: true, details: { cancelled: false } };
+    },
+  }, () => active);
+  const run = store.getState().run("a.gguf");
+  await until(() => !!finish);
+  await store.getState().requestCancel();
+  assert.equal(stops, 1);
+  finish?.();
+  await run;
+  assert.equal(store.getState().result, null);
+  assert.equal(store.getState().endSession(), false);
+  assert.equal(store.getState().phase, "idle");
 });

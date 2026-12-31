@@ -11,6 +11,7 @@ import {
   loadModel,
   useChatRuntimeStore,
 } from "@/features/chat";
+import { benchmarkAccountActive, benchmarkFetch, requireBenchmarkAccount } from "../lib/benchmark-account";
 import { type Variant, variantLoad } from "../lib/bench-math";
 import { adoptLoadedModel, chatBaseLoad, getChatModelStatus, loadedModelKey } from "./chat-base";
 
@@ -35,6 +36,7 @@ export async function applyVariantToChat(
         // chatBaseLoad falls back to chat's quant, which belongs to another model here.
         gguf_variant: ggufVariant ?? null,
       };
+  requireBenchmarkAccount();
   const payload = variantLoad(base, variant);
   // The sheet's own fields move first, so a poll landing mid-load cannot revert them.
   const prev = useChatRuntimeStore.getState();
@@ -49,16 +51,18 @@ export async function applyVariantToChat(
     loadedLlamaExtraArgs: payload.llama_extra_args ?? [],
   });
   try {
-    await loadModel(payload, { runtime: "chat" });
+    await loadModel(payload, { runtime: "chat", request: benchmarkFetch });
   } catch (err) {
     // The load failed, so the server still runs the old settings: put the sheet back.
-    useChatRuntimeStore.setState(rollback);
+    if (benchmarkAccountActive()) useChatRuntimeStore.setState(rollback);
     throw err;
   }
   const applied = await getInferenceStatus(
     undefined,
     loadedModelKey(payload.model_path, payload.gguf_variant),
+    benchmarkFetch,
   );
+  requireBenchmarkAccount();
   if (isExternalModelId(prev.params.checkpoint)) applyActiveModelStatusToStore(applied);
   else await adoptLoadedModel(applied);
 }

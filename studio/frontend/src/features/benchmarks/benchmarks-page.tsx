@@ -8,7 +8,7 @@ import {
   type InferenceStatusResponse,
   fetchGgufStagedMetadata,
 } from "@/features/chat";
-import { authFetch } from "@/features/auth";
+import { benchmarkFetch } from "./lib/benchmark-account";
 import { BenchmarkPage } from "@/features/benchmark/benchmark-page";
 import { EvalsModelPicker } from "@/features/benchmark/components/evals-model-picker";
 import { useEvalsModel } from "@/features/benchmark/use-evals-model";
@@ -85,7 +85,7 @@ const BACKEND_NAME: Record<string, string> = {
 function useLlamaBackend(): Backend {
   const [b, setB] = useState<Backend>({ name: null, tag: null });
   useEffect(() => {
-    void authFetch("/api/llama/backend")
+    void benchmarkFetch("/api/llama/backend")
       .then((res) => (res.ok ? res.json() : null))
       .then((llama: Record<string, unknown> | null) => {
         const name = typeof llama?.backend === "string" ? llama.backend : null;
@@ -260,7 +260,7 @@ function useModelShape(
     if (!model || !key) return;
     let cancelled = false;
     setError(null);
-    void fetchGgufStagedMetadata({ model_path: model, gguf_variant: variant })
+    void fetchGgufStagedMetadata({ model_path: model, gguf_variant: variant }, benchmarkFetch)
       .then((m) => {
         if (!cancelled)
           setPicked({

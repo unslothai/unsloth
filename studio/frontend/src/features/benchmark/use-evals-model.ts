@@ -10,6 +10,7 @@ import type {
   ModelSelectorChangeMeta,
 } from "@/features/model-picker/components/model-selector/types";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { benchmarkAccountActive } from "@/features/benchmarks/lib/benchmark-account";
 import { pickNeedsLoad } from "./lib/needs-load";
 
 export interface EvalsModel {
@@ -56,7 +57,7 @@ export function useEvalsModel(active = true): EvalsModel {
   }, [inferenceParams.checkpoint, activeGgufVariant, selectedModel]);
 
   useEffect(() => {
-    if (active) void refresh();
+    if (active && benchmarkAccountActive()) void refresh();
   }, [active, refresh]);
 
   const models = useMemo<ModelOption[]>(
@@ -74,6 +75,7 @@ export function useEvalsModel(active = true): EvalsModel {
 
   const pick = useCallback(
     (value: string, meta: ModelSelectorChangeMeta) => {
+      if (!benchmarkAccountActive()) return;
       setSelectedModel(value);
       setSelectedGgufVariant(meta.ggufVariant ?? null);
       if (

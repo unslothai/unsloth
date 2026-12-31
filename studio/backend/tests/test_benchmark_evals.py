@@ -184,14 +184,15 @@ def test_failed_and_cancelled_runs_report_their_outcome(monkeypatch):
     assert backend.get_last_op_status() == "cancelled"
 
 
-def test_another_accounts_run_is_hidden(monkeypatch):
+def test_another_accounts_run_is_hidden_even_after_the_last_managed_account_is_deleted(monkeypatch):
+    from auth import policy
+    from utils.account_context import OWNER
+
     backend = SimpleNamespace(_result_account = AccountContext("alice-id", "alice"))
-    bob = AccountContext("bob-id", "bob")
-    monkeypatch.setattr(benchmark_routes, "_has_managed_accounts", lambda: True)
-    assert benchmark_routes._run_hidden_from(backend, bob)
+    monkeypatch.setattr(policy, "installation_has_managed_accounts", lambda: False)
+    assert benchmark_routes._run_hidden_from(backend, OWNER)
+    assert benchmark_routes._run_hidden_from(backend, AccountContext("replacement-id", "alice"))
     assert not benchmark_routes._run_hidden_from(backend, backend._result_account)
-    monkeypatch.setattr(benchmark_routes, "_has_managed_accounts", lambda: False)
-    assert not benchmark_routes._run_hidden_from(backend, bob)
 
 
 def test_status_names_the_run_it_is_about_but_not_to_another_account(monkeypatch):

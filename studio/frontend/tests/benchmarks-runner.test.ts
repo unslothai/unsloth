@@ -151,7 +151,17 @@ const runSettings = loadWithStubs<{ currentRuntimePerModelConfig: () => Body }>(
 let flags: Body | null = null;
 /** Settings chat saved for a model, by the name it is loaded under. */
 let saved: Record<string, Body> = {};
+let account = "alice";
+const benchmarkAccount = loadWithStubs<typeof import("../src/features/benchmarks/lib/benchmark-account.ts")>(
+  new URL("../src/features/benchmarks/lib/benchmark-account.ts", import.meta.url),
+  {
+    "@/features/auth": { authFetch, hasAuthToken: () => true },
+    "@/lib/account-transition": { browserAccountKey: () => account, accountTransitionPending: () => false },
+  },
+);
+Object.assign(page, { localStorage: { getItem: () => null } });
 const chatBase = loadWithStubs<typeof ChatBase>(api("chat-base"), {
+  "../lib/benchmark-account": benchmarkAccount,
   "@/features/chat": chat,
   "@/features/hub": { servedCheckpoint: (_: unknown, id: string) => id },
   "@/features/model-picker": {
@@ -168,7 +178,7 @@ const chatBase = loadWithStubs<typeof ChatBase>(api("chat-base"), {
   "../lib/bench-math": math,
 });
 const { runBenchmark } = loadWithStubs<typeof Runner>(api("bench-runner"), {
-  "@/features/auth": { authFetch },
+  "../lib/benchmark-account": benchmarkAccount,
   "@/features/chat": chat,
   "@/features/hub": { pinnedCheckpoint },
   "@/lib/managed-engine": managedEngine,
@@ -232,6 +242,7 @@ function run(
 }
 
 beforeEach(() => {
+  account = "alice";
   calls = [];
   onLoad = loaded;
   onChat = null;
@@ -373,6 +384,17 @@ test("a load past its time limit does not skip the rows after it", async () => {
   } finally {
     page.setTimeout = real;
   }
+});
+
+test("a peer reload after sign-in cannot restore or generate under the new account", async () => {
+  onLoad = async () => {
+    account = "bob";
+    page.dispatchEvent(new Event("pagehide"));
+    return loaded();
+  };
+  await assert.rejects(run(), /benchmark account changed/);
+  assert.equal(loads().length, 1);
+  assert.equal(calls.some((c) => c.keepalive || c.path === "/v1/chat/completions"), false);
 });
 
 test("a tab closed mid-sweep sends the restore as it goes, and only then", async () => {
@@ -738,4 +760,20 @@ test("a run records blank settings as the Run settings page shows them", async (
   assert.equal(other.n_parallel, "Auto");
   assert.equal("chat_template_override" in other, false);
   assert.equal("engram_precision" in other, false);
+});
+
+test("an account switch during a retry blocks the old request before resend", async () => {
+  let attempts = 0;
+  sessionTransport = async (_path, _init, options) => {
+    attempts++;
+    await Promise.resolve();
+    account = "bob";
+    options?.beforeRetry?.();
+    attempts++;
+    return completionResponse();
+  };
+  const { outcomes } = await run({ promptSet: "session" });
+  assert.equal(attempts, 1);
+  assert.match(outcomes[0].reason ?? "", /benchmark account changed/);
+  assert.equal(loads().length, 1);
 });

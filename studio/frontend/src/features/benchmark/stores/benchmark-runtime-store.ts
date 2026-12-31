@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { create } from "zustand";
+import { benchmarkAccountActive } from "@/features/benchmarks/lib/benchmark-account";
 import { createNavigationNonce } from "@/lib/navigation-nonce";
 import {
   cancelBenchmark,
@@ -43,6 +44,7 @@ async function recoverViaStatus(
   while (Date.now() - start < RECOVERY_MAX_MS) {
     if (!isCurrent()) throw new Error("Benchmark run superseded");
     await sleep(RECOVERY_POLL_INTERVAL_MS);
+    if (!isCurrent()) throw new Error("Benchmark run superseded");
 
     let st: BenchmarkStatus;
     try {
@@ -202,12 +204,12 @@ export const useBenchmarkRuntimeStore = create<BenchmarkRuntimeStore>()((set, ge
       ...initialState,
       hasHydrated: state.hasHydrated,
       backendActive: state.backendActive,
-      runId: state.runId,
+      runId: state.runId + 1,
       runsVersion: state.runsVersion,
     })),
 
   endSession: () => {
-    if (get().isRunning && get().ownsRun) {
+    if (benchmarkAccountActive() && get().isRunning && get().ownsRun) {
       void get().requestCancel();
       return true;
     }
@@ -216,7 +218,7 @@ export const useBenchmarkRuntimeStore = create<BenchmarkRuntimeStore>()((set, ge
   },
 
   requestCancel: async () => {
-    if (!get().isRunning) return;
+    if (!benchmarkAccountActive() || !get().isRunning) return;
     const { runId, ownsRun } = get();
     set({ cancelRequested: true });
     // A Stop can reach the server before the run it is for, which would then start anyway.
@@ -227,17 +229,19 @@ export const useBenchmarkRuntimeStore = create<BenchmarkRuntimeStore>()((set, ge
         // the stream/status poll will observe the terminal state instead
       }
       await sleep(CANCEL_RETRY_MS);
-    } while (ownsRun && get().isRunning && get().runId === runId);
+    } while (ownsRun && benchmarkAccountActive() && get().isRunning && get().runId === runId);
     // Not stopped, and not this tab's to keep asking for: Stop comes back.
-    if (!ownsRun && get().runId === runId) set({ cancelRequested: false });
+    if (!ownsRun && benchmarkAccountActive() && get().runId === runId) set({ cancelRequested: false });
   },
 
   run: async (checkpointPath, task, extraParams) => {
+    if (!benchmarkAccountActive()) return;
     // A Config sweep reloads the server between rows; scoring under it is meaningless.
     // Loaded on use: this store is on the startup path, the sweeps store is not.
     const { useBenchmarksStore } = await import(
       "@/features/benchmarks/stores/benchmarks-store"
     );
+    if (!benchmarkAccountActive()) return;
     if (useBenchmarksStore.getState().live) {
       set({
         phase: "error",
@@ -267,7 +271,7 @@ export const useBenchmarkRuntimeStore = create<BenchmarkRuntimeStore>()((set, ge
       canCancel: true,
     });
 
-    const isCurrent = () => get().runId === runId;
+    const isCurrent = () => benchmarkAccountActive() && get().runId === runId;
 
     const runRecoverableOp = async (
       token: string,
@@ -277,7 +281,7 @@ export const useBenchmarkRuntimeStore = create<BenchmarkRuntimeStore>()((set, ge
       try {
         res = await post();
       } catch (err) {
-        if (!isRecoverableTransportError(err)) throw err;
+        if (!isCurrent() || !isRecoverableTransportError(err)) throw err;
         set({ reconnecting: true });
         try {
           await recoverViaStatus(token, isCurrent);

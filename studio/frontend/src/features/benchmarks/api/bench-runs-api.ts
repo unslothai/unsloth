@@ -3,7 +3,7 @@
 
 // Runs live in studio.db beside chats and training runs, through /api/benchmarks.
 
-import { authFetch } from "@/features/auth";
+import { benchmarkFetch } from "../lib/benchmark-account";
 import type { BenchRun } from "../lib/bench-math";
 
 export type BenchRunSummary = Omit<BenchRun, "results"> & {
@@ -26,7 +26,7 @@ async function parse<T>(res: Response, what: string): Promise<T> {
 export async function listBenchRuns(
   signal?: AbortSignal,
 ): Promise<BenchRunSummary[]> {
-  const res = await authFetch("/api/benchmarks/runs", { signal });
+  const res = await benchmarkFetch("/api/benchmarks/runs", { signal });
   return (
     await parse<{ runs: BenchRunSummary[] }>(res, "Listing benchmark runs")
   ).runs;
@@ -36,7 +36,7 @@ export async function getBenchRun(
   id: string,
   signal?: AbortSignal,
 ): Promise<BenchRun> {
-  const res = await authFetch(
+  const res = await benchmarkFetch(
     `/api/benchmarks/runs/${encodeURIComponent(id)}`,
     { signal },
   );
@@ -44,7 +44,7 @@ export async function getBenchRun(
 }
 
 export async function saveBenchRun(run: BenchRun): Promise<BenchRun> {
-  const res = await authFetch(
+  const res = await benchmarkFetch(
     `/api/benchmarks/runs/${encodeURIComponent(run.id)}`,
     {
       method: "PUT",
@@ -56,7 +56,7 @@ export async function saveBenchRun(run: BenchRun): Promise<BenchRun> {
 }
 
 export async function deleteBenchRun(id: string): Promise<void> {
-  const res = await authFetch(
+  const res = await benchmarkFetch(
     `/api/benchmarks/runs/${encodeURIComponent(id)}`,
     { method: "DELETE" },
   );
@@ -75,7 +75,7 @@ export async function takeBenchLease(
   renew = false,
   kind: "sweep" | "llama-bench" | "evals" = "sweep",
 ): Promise<number> {
-  const res = await authFetch("/api/benchmarks/lease", {
+  const res = await benchmarkFetch("/api/benchmarks/lease", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ holder, kind, renew }),
@@ -92,7 +92,7 @@ export async function takeBenchLease(
 }
 
 export async function releaseBenchLease(holder: string): Promise<void> {
-  await authFetch(
+  await benchmarkFetch(
     `/api/benchmarks/lease?holder=${encodeURIComponent(holder)}`,
     // Also sent by a closing tab, which only a keepalive request outlives.
     { method: "DELETE", keepalive: true },

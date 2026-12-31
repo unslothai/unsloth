@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { authFetch } from "@/features/auth";
+import { benchmarkFetch, requireBenchmarkAccount } from "@/features/benchmarks/lib/benchmark-account";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 import { downloadFile } from "@/lib/native-files";
 import { isAbortError, parseSseMessage } from "@/lib/sse-parser";
 
-const readError = (r: Response): Promise<string> => readFastApiError(r);
+async function readError(response: Response): Promise<string> {
+  const message = await readFastApiError(response);
+  requireBenchmarkAccount();
+  return message;
+}
 
 export class BenchmarkRequestError extends Error {
   status: number | null;
@@ -21,7 +25,9 @@ async function parseJson<T>(response: Response): Promise<T> {
   if (!response.ok) {
     throw new BenchmarkRequestError(await readError(response), response.status);
   }
-  return (await response.json()) as T;
+  const data = await response.json();
+  requireBenchmarkAccount();
+  return data as T;
 }
 
 /** Gateway timeouts (502+) and network drops are recoverable: the run may have gone on without us. */
@@ -60,7 +66,7 @@ export interface BenchmarkTasksResponse {
 }
 
 export async function fetchBenchmarkTasks(): Promise<BenchmarkTasksResponse> {
-  const response = await authFetch("/api/benchmarks/evals/tasks");
+  const response = await benchmarkFetch("/api/benchmarks/evals/tasks");
   return parseJson<BenchmarkTasksResponse>(response);
 }
 
@@ -70,7 +76,7 @@ export interface BenchmarkTaskConfig {
 }
 
 export async function fetchBenchmarkTaskConfig(taskId: string): Promise<BenchmarkTaskConfig> {
-  const response = await authFetch(`/api/benchmarks/evals/task/${encodeURIComponent(taskId)}/config`);
+  const response = await benchmarkFetch(`/api/benchmarks/evals/task/${encodeURIComponent(taskId)}/config`);
   return parseJson<BenchmarkTaskConfig>(response);
 }
 
@@ -84,7 +90,7 @@ export interface BenchmarkRunParams {
 }
 
 export async function runBenchmark(params: BenchmarkRunParams): Promise<BenchmarkOperationResponse> {
-  const response = await authFetch(
+  const response = await benchmarkFetch(
     "/api/benchmarks/evals/run",
     {
       method: "POST",
@@ -98,12 +104,12 @@ export async function runBenchmark(params: BenchmarkRunParams): Promise<Benchmar
 }
 
 export async function cancelBenchmark(): Promise<BenchmarkOperationResponse> {
-  const response = await authFetch("/api/benchmarks/evals/cancel", { method: "POST" });
+  const response = await benchmarkFetch("/api/benchmarks/evals/cancel", { method: "POST" });
   return parseJson<BenchmarkOperationResponse>(response);
 }
 
 export async function getBenchmarkStatus(): Promise<BenchmarkStatus> {
-  const response = await authFetch("/api/benchmarks/evals/status");
+  const response = await benchmarkFetch("/api/benchmarks/evals/status");
   return parseJson<BenchmarkStatus>(response);
 }
 
@@ -156,24 +162,24 @@ export interface BenchmarkRunDetail extends BenchmarkRunSummary {
 }
 
 export async function listBenchmarkRuns(): Promise<BenchmarkRunListResponse> {
-  const response = await authFetch("/api/benchmarks/evals/runs");
+  const response = await benchmarkFetch("/api/benchmarks/evals/runs");
   return parseJson<BenchmarkRunListResponse>(response);
 }
 
 export async function getBenchmarkRunDetail(runId: string): Promise<BenchmarkRunDetail> {
-  const response = await authFetch(`/api/benchmarks/evals/runs/${encodeURIComponent(runId)}`);
+  const response = await benchmarkFetch(`/api/benchmarks/evals/runs/${encodeURIComponent(runId)}`);
   return parseJson<BenchmarkRunDetail>(response);
 }
 
 export async function deleteBenchmarkRun(runId: string): Promise<BenchmarkOperationResponse> {
-  const response = await authFetch(`/api/benchmarks/evals/runs/${encodeURIComponent(runId)}`, {
+  const response = await benchmarkFetch(`/api/benchmarks/evals/runs/${encodeURIComponent(runId)}`, {
     method: "DELETE",
   });
   return parseJson<BenchmarkOperationResponse>(response);
 }
 
 export async function exportBenchmarkRuns(runIds: string[]): Promise<void> {
-  const response = await authFetch("/api/benchmarks/evals/export", {
+  const response = await benchmarkFetch("/api/benchmarks/evals/export", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ run_ids: runIds }),
@@ -181,7 +187,9 @@ export async function exportBenchmarkRuns(runIds: string[]): Promise<void> {
   if (!response.ok) {
     throw new BenchmarkRequestError(await readError(response), response.status);
   }
-  await downloadFile(await response.blob(), "benchmark-export.json", "application/json");
+  const blob = await response.blob();
+  requireBenchmarkAccount();
+  await downloadFile(blob, "benchmark-export.json", "application/json");
 }
 
 export interface BenchmarkGraphParams {
@@ -194,7 +202,7 @@ export interface BenchmarkGraphParams {
 }
 
 export async function generateBenchmarkGraph(params: BenchmarkGraphParams): Promise<Blob> {
-  const response = await authFetch("/api/benchmarks/evals/graph", {
+  const response = await benchmarkFetch("/api/benchmarks/evals/graph", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -209,7 +217,9 @@ export async function generateBenchmarkGraph(params: BenchmarkGraphParams): Prom
   if (!response.ok) {
     throw new BenchmarkRequestError(await readError(response), response.status);
   }
-  return response.blob();
+  const blob = await response.blob();
+  requireBenchmarkAccount();
+  return blob;
 }
 
 export type BenchmarkLogEventName = "log" | "heartbeat" | "error";
@@ -239,7 +249,7 @@ export async function streamBenchmarkLogs(options: {
       ? `/api/benchmarks/evals/logs/stream?since=${options.since}`
       : "/api/benchmarks/evals/logs/stream";
 
-  const response = await authFetch(url, {
+  const response = await benchmarkFetch(url, {
     method: "GET",
     headers,
     signal: options.signal,
@@ -261,6 +271,7 @@ export async function streamBenchmarkLogs(options: {
   try {
     while (true) {
       const { value, done } = await reader.read();
+      requireBenchmarkAccount();
       if (done) return;
 
       buffer += decoder.decode(value, { stream: true });

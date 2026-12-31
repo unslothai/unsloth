@@ -28,7 +28,6 @@ if str(backend_path) not in sys.path:
 
 from auth.authentication import authenticated_via_api_key, get_current_credential, get_current_subject
 from hub.utils.host_paths import host_paths_visible, redact_host_paths, redact_paths_in_text
-from core.training.account_jobs import _has_managed_accounts
 from utils.account_context import AccountContext, current_account
 from utils.host_policy import LOOPBACK_FALLBACK_HOST, dial_host
 from utils.paths.storage_roots import outputs_root
@@ -313,14 +312,9 @@ def _redact_eval_run(run: dict, *, via_api_key: bool) -> dict:
 
 
 def _run_hidden_from(backend, viewer: AccountContext) -> bool:
-    """True when the current/last eval belongs to another account (multi-account
-    installs only): its log, outcome and Stop are then not this viewer's."""
+    """The last run can outlive its account, even on a now single-user install."""
     owner = getattr(backend, "_result_account", None)
-    return (
-        isinstance(owner, AccountContext)
-        and owner.account_id != viewer.account_id
-        and _has_managed_accounts()
-    )
+    return isinstance(owner, AccountContext) and owner.account_id != viewer.account_id
 
 
 def _gguf_backend_supported() -> bool:

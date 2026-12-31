@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { AUTH_SESSION_ENDING_EVENT, hasAuthToken } from "@/features/auth";
+import { AUTH_SESSION_ENDING_EVENT } from "@/features/auth";
+import { benchmarkAccountActive } from "@/features/benchmarks/lib/benchmark-account";
 import { toast } from "@/lib/toast";
 import { useEffect } from "react";
 import {
@@ -48,6 +49,7 @@ export function useBenchmarkRuntimeLifecycle(): void {
     const ensureStream = async () => {
       if (
         disposed ||
+        !benchmarkAccountActive() ||
         openingStream ||
         streamController ||
         !isPanelActive()
@@ -66,7 +68,7 @@ export function useBenchmarkRuntimeLifecycle(): void {
           since: store.getState().lastSeq,
           onOpen: () => store.getState().setConnected(true),
           onEvent: (event) => {
-            if (event.event === "log" && event.entry) {
+            if (benchmarkAccountActive() && event.event === "log" && event.entry) {
               store.getState().appendLog(event.entry, event.id ?? undefined);
             }
           },
@@ -81,6 +83,7 @@ export function useBenchmarkRuntimeLifecycle(): void {
 
         if (
           !disposed &&
+          benchmarkAccountActive() &&
           !controller.signal.aborted &&
           isPanelActive()
         ) {
@@ -92,10 +95,13 @@ export function useBenchmarkRuntimeLifecycle(): void {
     };
 
     const pollStatus = async () => {
-      if (!hasAuthToken()) return;
+      if (!benchmarkAccountActive()) {
+        if (isPanelActive()) store.getState().reset();
+        return;
+      }
       try {
         const status = await getBenchmarkStatus();
-        if (disposed) return;
+        if (disposed || !benchmarkAccountActive()) return;
         store.getState().applyBackendStatus(status);
         if (isPanelActive()) {
           void ensureStream();
