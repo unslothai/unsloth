@@ -5522,8 +5522,28 @@ def test_mlx_a_restored_save_serves_again_while_little_came_after_it(tmp_path, m
     # The stash adds its own keys, which must not come back.
     backend = loaded({**first, "origin": "idle", "identity": ("m",)})
     assert write(backend, "b") == {**first, "prompt_speed": (4000, 1000.0)}
+    backend = loaded(first)
     backend._prompt_cache_history.insert("k", [*chat, *range(15000)], [])
     assert write(backend, "c")["dir"] == first["dir"] and len(saves) == 1
+    # Two media swaps at once: the first save's files are deleted when the second one lands.
+    assert write(backend, "c2")["dir"] == str(tmp_path / "c2")
+
+    # Settings changed in place: the next load would refuse the old files.
+    backend = loaded(first)
+    monkeypatch.setattr(backend, "_resume_fingerprint", lambda: "g")
+    assert write(backend, "c3")["dir"] == str(tmp_path / "c3")
+
+    # The disk has room for the new files once the old ones are gone.
+    os.makedirs(first["dir"], exist_ok = True)
+    old = os.path.join(first["dir"], first["slots"][0]["filename"])
+    with open(old, "wb") as file:
+        file.write(b"x" * 4096)
+    backend = loaded(first)
+    backend._prompt_cache_history.insert("k", [*chat, *range(25000)], [])
+    usage = SimpleNamespace(free = (1 << 30) - 2048)
+    with monkeypatch.context() as patch:
+        patch.setattr(mlx_inference.shutil, "disk_usage", lambda path: usage)
+        assert write(backend, "c4")["dir"] == str(tmp_path / "c4")
 
     # 25 s of new text, an edit in the middle, another chat
     for tokens, key in (

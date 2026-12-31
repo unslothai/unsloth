@@ -15,7 +15,7 @@ import threading
 import time
 import weakref
 from collections import Counter, OrderedDict
-from contextlib import ExitStack, closing, contextmanager, nullcontext
+from contextlib import ExitStack, closing, contextmanager, nullcontext, suppress
 from typing import Optional, Generator
 from core.inference.worker import RowRefused
 from core.inference.lfm3_speech import (
@@ -6982,8 +6982,12 @@ class MLXInferenceBackend:
 
     def _resumed_save_still_serves(self, kept):
         """Whether the files this load was restored from begin these chats, and the rest is read quickly."""
-        # The parent may have deleted them meanwhile.
-        if self._resumed_from is None or not os.path.isdir(self._resumed_from[0]["dir"]):
+        # The parent may have deleted them meanwhile, or a retune changed what a save has to match.
+        if (
+            self._resumed_from is None
+            or not os.path.isdir(self._resumed_from[0]["dir"])
+            or self._resumed_from[0]["fingerprint"] != self._resume_fingerprint()
+        ):
             return False
         for name, items in kept:
             if not items or self._reads_again_quickly(items):
@@ -7170,6 +7174,10 @@ class MLXInferenceBackend:
         try:
             # llama-slots' bounds: a cap, and 1 GiB of disk left after it.
             free = shutil.disk_usage(directory).free
+            if self._resumed_from is not None:
+                # Deleted before the new files are written.
+                with suppress(OSError), os.scandir(self._resumed_from[0]["dir"]) as old:
+                    free += sum(file.stat().st_size for file in old)
             fits = lambda total: total <= _resume_save_max_bytes() and free >= total + (1 << 30)
             for held, replays in ((True, True), (True, False), (False, True), (False, False)):
                 kept = [
@@ -7186,7 +7194,9 @@ class MLXInferenceBackend:
                 if self._resumed_save_still_serves(kept) and any(items for _, items in kept):
                     logger.info("MLX prompt cache: not written again, the last save still serves")
                     own = ("engine", "dir", "fingerprint", "window", "slots")
-                    manifest = {key: self._resumed_from[0][key] for key in own}
+                    # The caller owns the files again: a second save must not name them too.
+                    (saved, _), self._resumed_from = self._resumed_from, None
+                    manifest = {key: saved[key] for key in own}
                     return {**manifest, "prompt_speed": self._prompt_speed}
                 kept = [
                     (
