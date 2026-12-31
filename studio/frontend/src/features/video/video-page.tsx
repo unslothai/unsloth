@@ -172,7 +172,7 @@ import { LoadedModelDetails } from "./loaded-model-details";
 import { JoinBeforeMenuItem } from "./join-clips-menu-item";
 import { useConnectedVideoModels } from "./use-connected-video-models";
 import { CloudVideoPicker, ConnectedVideoChips, ConnectedVideoFields, VideoRunOn, askForCloudVideo } from "./video-run-on";
-import { type MoreClip, clipUnknown, isNewerClip, runSeeds, watchForLoss } from "./more-clips";
+import { type MoreClip, clipUnknown, runSeeds, watchForLoss } from "./more-clips";
 import { useMoreClips } from "./use-more-clips";
 import { useSetAside } from "./use-set-aside";
 import { galleryVideoFrame } from "./video-frame-api";
@@ -2383,7 +2383,7 @@ function VideoGenerator({
   const loadSavedSeed = useCallback(async () => {
     try {
       const { videos } = await getVideoGallery(0, 20);
-      const newest = videos.reduce<GalleryVideo | null>((a, b) => (isNewerClip(b, a) ? b : a), null);
+      const newest = videos.reduce<GalleryVideo | null>((a, b) => (a && a.created_at >= b.created_at ? a : b), null);
       setSavedSeed(typeof newest?.seed === "number" ? newest.seed : null);
     } catch {
     }
@@ -2807,10 +2807,14 @@ function VideoGenerator({
   }, []);
 
   // After a pause of the tab the clips report in any order.
-  const newestClip = useRef<GalleryVideo | null>(null);
+  const sessionSeedOf = useRef({ at: "", place: -1 });
+  const orderedClips = useRef<string[]>([]);
   const showNewClip = useCallback((clip: GalleryVideo) => {
-    if (typeof clip.seed === "number" && isNewerClip(clip, newestClip.current)) {
-      newestClip.current = clip;
+    const last = sessionSeedOf.current;
+    // Clips rendered as one batch share `created_at`.
+    const place = orderedClips.current.indexOf(clip.id);
+    if (typeof clip.seed === "number" && (clip.created_at === last.at ? place >= last.place : clip.created_at > last.at)) {
+      sessionSeedOf.current = { at: clip.created_at, place };
       setSessionSeed(clip.seed);
     }
     notifyGalleryChanged("videos");
@@ -4473,7 +4477,9 @@ function VideoGenerator({
       const sent = requestToSend(named, unanswered.current);
       unanswered.current = null;
       try {
-        return await sendClip(sent, (clip) => generateVideo(clip, hosted ? null : status?.model_ref));
+        const answer = await sendClip(sent, (clip) => generateVideo(clip, hosted ? null : status?.model_ref));
+        if (answer.video_id) orderedClips.current.push(answer.video_id);
+        return answer;
       } catch (err) {
         if (isUnanswered(err)) unanswered.current = sent;
         throw err;

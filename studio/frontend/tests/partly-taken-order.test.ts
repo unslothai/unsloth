@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { newRequestId, partlyTaken, requestToSend, sendClip } from "../src/features/video/clip-order.ts";
-import { isNewerClip, runSeeds } from "../src/features/video/more-clips.ts";
+import { runSeeds } from "../src/features/video/more-clips.ts";
 import { remainingSeed } from "../src/lib/remaining-seed.ts";
 import { handler } from "./helpers/page-code.ts";
 
@@ -33,6 +33,7 @@ function orders(start: Record<string, unknown>) {
 function video(start: { seed: string; runs: number }, hosted: { supports_seed: boolean } | null = null) {
   const page = orders(start);
   const unanswered = { current: null };
+  const ordered = { current: [] as string[] };
   const press = async (room: number) => {
     page.server.room = room;
     await handler<(confirmed: boolean) => Promise<void>>(VIDEO, "handleGenerate", {
@@ -56,6 +57,7 @@ function video(start: { seed: string; runs: number }, hosted: { supports_seed: b
       continued: { current: null },
       status: { loaded: true, model_ref: "m" },
       unanswered,
+      orderedClips: ordered,
       runsStopped: { current: false },
       runsQueued: { current: null },
       allStopped: { current: 0 },
@@ -76,7 +78,7 @@ function video(start: { seed: string; runs: number }, hosted: { supports_seed: b
       toast: page.toast,
     })(true);
   };
-  return { ...page, press };
+  return { ...page, press, ordered };
 }
 
 test("Video: the clips left after a refusal go on at their own seeds", async () => {
@@ -85,6 +87,7 @@ test("Video: the clips left after a refusal go on at their own seeds", async () 
   assert.deepEqual([page.form.seed, page.form.runs], ["177", 2]);
   await page.press(9);
   assert.deepEqual(page.taken.map((clip) => clip.seed), [175, 176, 177, 178]);
+  assert.deepEqual(page.ordered.current, ["v1", "v2", "v3", "v4"]);
 });
 
 test("Video: a random seed, a refused first clip and a model without seeds change nothing", async () => {
@@ -101,9 +104,9 @@ test("Video: a random seed, a refused first clip and a model without seeds chang
 
 test("Video: Reuse last seed is the newest clip's, in whatever order the clips report", () => {
   const seen: (number | null)[] = [];
-  const show = handler<(clip: { seed: number | null; created_at: string }) => void>(VIDEO, "showNewClip", {
-    newestClip: { current: null },
-    isNewerClip,
+  const show = handler<(clip: { id?: string; seed: number | null; created_at: string }) => void>(VIDEO, "showNewClip", {
+    sessionSeedOf: { current: { at: "", place: -1 } },
+    orderedClips: { current: ["a", "b", "c", "d"] },
     setSessionSeed: (seed: number) => seen.push(seed),
     notifyGalleryChanged: () => undefined,
   });
@@ -112,8 +115,9 @@ test("Video: Reuse last seed is the newest clip's, in whatever order the clips r
   show({ seed: null, created_at: "2026-12-31T10:09:00Z" });
   show({ seed: 105, created_at: "2026-12-31T10:05:00Z" });
   assert.equal(seen.at(-1), 105);
-  for (const seed of [207, 209, 206, 208]) show({ seed, created_at: "2026-12-31T10:06:00Z" });
-  assert.equal(seen.at(-1), 209);
+  const batch = { a: 175, b: 176, c: 40, d: 41 };
+  for (const id of ["b", "d", "a", "c"] as const) show({ id, seed: batch[id], created_at: "2026-12-31T10:06:00Z" });
+  assert.equal(seen.at(-1), 41);
 });
 
 function images(start: { seed: string; count: number; batch: number; variationSeed?: string }) {

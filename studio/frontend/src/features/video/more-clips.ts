@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import type { GalleryVideo, VideoGenerateProgress, VideoQueueJob } from "./api";
+import type { VideoGenerateProgress, VideoQueueJob } from "./api";
 
 export interface MoreClip {
   videoId: string;
@@ -113,12 +113,4 @@ export function runSeeds(base: number, runs: number): number[] {
   return Array.from({ length: runs }, (_, i) =>
     base + i <= Number.MAX_SAFE_INTEGER ? base + i : base + i - Number.MAX_SAFE_INTEGER - 1,
   );
-}
-
-type DatedClip = Pick<GalleryVideo, "created_at" | "seed">;
-
-/** Clips rendered as one batch share `created_at`; the last of an order has the highest seed. */
-export function isNewerClip(clip: DatedClip, than: DatedClip | null): boolean {
-  if (!than || clip.created_at !== than.created_at) return !than || clip.created_at > than.created_at;
-  return (clip.seed ?? -1) > (than.seed ?? -1);
 }
