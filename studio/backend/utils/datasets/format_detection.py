@@ -333,9 +333,13 @@ def detect_custom_format_heuristic(dataset):
         return None
     rows = _sample_dataset_rows(dataset)
     message_pair = bool(rows) and _has_message_prompt_completion(rows, list(sample), unwrap = True)
-    question_chats = (
-        [] if message_pair else [column for column in sample if _is_question_column(rows, column)]
-    )
+    question_chats = [
+        column
+        for column in sample
+        if not message_pair
+        and _is_question_column(rows, column)
+        and _column_roles(rows, column) - {"system", "developer"}
+    ]
     all_columns = list(sample.keys())
 
     mapping = {}

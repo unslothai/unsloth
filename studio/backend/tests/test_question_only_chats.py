@@ -95,6 +95,17 @@ def test_a_question_chat_is_joined_with_its_answer_and_context(question, context
     assert _turns([row]) == [[*system, ("user", "2 + 2?"), ("assistant", "4")]]
 
 
+@pytest.mark.parametrize("history", [{}, {"history": _ASK}], ids = ["alone", "history"])
+def test_system_messages_stay_the_system_turn(history):
+    row = {
+        "system": [{"role": "system", "content": "Be short."}],
+        **history,
+        "question": "2 + 2?",
+        "answer": "4",
+    }
+    assert _turns([row]) == [[("system", "Be short."), ("user", "2 + 2?"), ("assistant", "4")]]
+
+
 def test_a_prompt_completion_chat_keeps_its_context():
     row = {"prompt": _ASK, "completion": _CHAT[1:]}
     rows = [{**row, "context": "Be short."}, {**row, "context": ""}]
