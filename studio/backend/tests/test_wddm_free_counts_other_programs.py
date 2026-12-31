@@ -16,6 +16,7 @@ torch = pytest.importorskip("torch")
 from core.inference import diffusion_device
 from core.inference import diffusion_memory as dm
 from core.inference import flux3_prompt_upsampler as pup
+from core.inference.media_plan import media_plan_scope
 from utils.hardware import hardware as hw
 from utils.hardware import nvidia as nv
 from utils.paths import path_utils
@@ -182,6 +183,16 @@ def test_a_program_that_is_leaving_is_waited_for(card, monkeypatch):
     assert _settle(card, monkeypatch, steps) == (ALONE, [0.25, 1.0])
     card.nvml.free = ALONE - 6_000
     assert _settle(card, monkeypatch, [(ALONE, ALONE)]) == (ALONE, [0.25])
+
+
+def test_a_plan_beside_another_program_does_not_open_the_card(card, monkeypatch):
+    monkeypatch.setattr(torch.version, "hip", None, raising = False)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda *_a: 0)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda *_a: pytest.fail("opened the card"))
+    card.nvml.free = ALONE - 6_000
+    with media_plan_scope():
+        assert _settle(card, monkeypatch) == (ALONE - 6_000, [0.25])
 
 
 def test_our_own_memory_still_coming_back_keeps_the_full_wait(card, monkeypatch):

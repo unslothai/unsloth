@@ -2039,6 +2039,7 @@ def settled_snapshot_device_memory(
         return snapshot_device_memory(target)
     if device != "cuda":
         return snapshot_device_memory(target)
+    idle_plan = False
     try:
         import torch
         from .diffusion_cuda_graph import sync_other_cards, synchronize_outside_capture
@@ -2062,7 +2063,8 @@ def settled_snapshot_device_memory(
         if attempt == 0 and can_stop is not None and can_stop(best):
             break
         # Another program may stay for ever: one short read shows whether it is leaving.
-        others = attempt == 0 and _only_other_programs_hold(best)
+        # An idle plan holds nothing that could be leaving, and under WDDM asking CUDA would open the card.
+        others = attempt == 0 and (idle_plan or _only_other_programs_hold(best))
         try:
             import time
             time.sleep(min(delay_s, _SETTLE_OTHERS_DELAY_S) if others else delay_s)
