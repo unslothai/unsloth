@@ -16946,8 +16946,18 @@ class DiffusionBackend:
                         split_expected = _cut_expected(
                             pipe, plan, fam, target, split_refine, split_speed
                         )
+                    # Compile waits for the third picture: compiled at the first, this streamed INT8 came later than 16 bits.
+                    int8_compiles_later = (
+                        speed_mode is None
+                        and pipeline_seed_scheme == TQ_INT8
+                        and getattr(fam, "name", None) in ROCM_DISCRETE_STREAMED_INT8_FILE_FAMILIES
+                        and transformer_quant_engaged is not None
+                        and not dense_transformer_supported(target)
+                        and not plan_keeps_transformer_resident(plan)
+                    )
                     quant_forces_compile = (
-                        transformer_quant_engaged is not None or comfy_compile
+                        (transformer_quant_engaged is not None or comfy_compile)
+                        and not int8_compiles_later
                     ) and (
                         native_scheme is None
                         or _native_quant_needs_compile(
@@ -16958,20 +16968,7 @@ class DiffusionBackend:
                             or _companion_split_expected(pipe, plan, split_refine),
                         )
                     )
-                    # Compile waits for the third picture: compiled at the first, this streamed INT8 came later than 16 bits.
-                    int8_compiles_later = (
-                        speed_mode is None
-                        and pipeline_seed_scheme == TQ_INT8
-                        and getattr(fam, "name", None) in ROCM_DISCRETE_STREAMED_INT8_FILE_FAMILIES
-                        and transformer_quant_engaged is not None
-                        and not dense_transformer_supported(target)
-                        and not plan_keeps_transformer_resident(plan)
-                    )
-                    if (
-                        quant_forces_compile
-                        and effective_speed == SPEED_OFF
-                        and not int8_compiles_later
-                    ):
+                    if quant_forces_compile and effective_speed == SPEED_OFF:
                         logger.info(
                             "diffusion.transformer_quant: forcing speed_mode=default "
                             "(a quantized transformer is compiled where this process can)"
