@@ -64,6 +64,7 @@ def studio_embedder(monkeypatch):
         *,
         model_name = None,
         normalize = True,
+        prompt_tokens = None,
     ):
         return rag_embeddings.encode(texts, model_name = model_name, normalize = normalize), IDENTITY
 
@@ -1654,6 +1655,7 @@ def test_alias_match_pins_the_model_for_the_request(studio_embedder):
         *,
         model_name = None,
         normalize = True,
+        prompt_tokens = None,
     ):
         seen.append(model_name)
         return _vectors(texts), IDENTITY

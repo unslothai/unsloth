@@ -35,7 +35,7 @@ import { type AudioSourceSelection, clipReference } from "../audio-run-request";
 import { formatSeconds } from "../components/waveform-peaks";
 import {
   type AudioSourceStatus,
-  sourceCardEmpty,
+  sourceLost,
 } from "../hooks/audio-source-state";
 import { recordingSupported, useAudioSource } from "../hooks/use-audio-source";
 import { nameOfSource } from "../records/record-name";
@@ -148,7 +148,7 @@ export function SourceBox({
     multiple: false,
     disabled: !active || status.phase === "recording",
   });
-  const gone = sourceCardEmpty(status);
+  const gone = sourceLost(status);
   const ways = [
     <button
       key="file"
@@ -209,7 +209,7 @@ export function SourceBox({
       ) : value && !gone ? (
         <Chosen
           value={value}
-          problem={problem ?? null}
+          problem={status.phase === "error" ? status.message : (problem ?? null)}
           note={note}
           onClear={source.clear}
           wave={wave}

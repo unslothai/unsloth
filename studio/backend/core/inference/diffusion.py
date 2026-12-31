@@ -26484,7 +26484,6 @@ def _family_workflows(fam: DiffusionFamily) -> list[str]:
 
 
 def possible_workflows(repo_id: str) -> Optional[list[str]]:
-    """Across both engines, judged by name only."""
     fam = detect_family(repo_id)
     if fam is None:
         return None

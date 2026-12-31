@@ -706,10 +706,9 @@ def _encode_room_mib(config: dict, server_reserved_mib: Optional[int] = None) ->
     kind = device.split(":", 1)[0]
     room: Optional[int] = None
     try:
-        if kind == "cuda":
-            from core.inference.diffusion_memory import cuda_mem_get_info as reading
-        else:
-            reading = torch.xpu.mem_get_info
+        from core.inference.diffusion_memory import cuda_mem_get_info, xpu_mem_get_info
+
+        reading = cuda_mem_get_info if kind == "cuda" else xpu_mem_get_info
         free, total = reading(torch.device(device))
         share = float(config.get("vram_reserve_share") or 0.0)
         room = (int(free) - int(int(total) * share)) >> 20
