@@ -18197,6 +18197,7 @@ def _build_rag_autoinject(
         from core.rag.document_query import picked_kb_ids, searched_threads
         from core.rag.tool import (
             document_opening,
+            render_autoinject_passages,
             render_sources,
             search_for_autoinject,
             whole_document_context,
@@ -18508,6 +18509,8 @@ def _build_rag_autoinject(
             logger.info("RAG auto-inject: no matching passage; skipping")
             return None
         text, sources = found
+        # Only surviving hits can supply a shared line after coverage and budget cuts.
+        text = render_autoinject_passages(text, sources)
     if text is None:
         return None
     from core.rag.citation_numbers import cite_reminder, first_citation, last_citation, renumber

@@ -260,6 +260,43 @@ def render_sources(sources: list[dict]) -> str:
     return "\n\n".join(blocks)
 
 
+def render_autoinject_passages(text: str, sources: list[dict]) -> str:
+    """Remove shared lines in page order, preserving retrieval order and full citations."""
+    pages: dict[tuple[str, int], list[int]] = {}
+    for i, source in enumerate(sources):
+        document, page = source.get("documentId"), source.get("sourcePage")
+        start, end = source.get("start"), source.get("end")
+        # Openings lack offsets, and added spreadsheet labels can invalidate them.
+        if (
+            isinstance(document, str)
+            and document
+            and all(type(n) is int for n in (page, start, end))
+            and page >= 0
+            and 0 <= start < end
+            and isinstance(source.get("text"), str)
+            and end - start == len(source["text"])
+        ):
+            pages.setdefault((document, page), []).append(i)
+
+    trimmed = {}
+    for indices in pages.values():
+        indices.sort(key = lambda i: sources[i]["start"])
+        for i, j in zip(indices, indices[1:]):
+            previous, current = sources[i], sources[j]
+            if not previous["start"] < current["start"] < previous["end"] < current["end"]:
+                continue
+            overlap = previous["end"] - current["start"]
+            body = current["text"]
+            if body[overlap] in "\r\n" and previous["text"].endswith("\n" + body[:overlap]):
+                trimmed[j] = body[overlap:].lstrip("\r\n")
+    if not trimmed:
+        return text
+    model_sources = [dict(source) for source in sources]
+    for i, body in trimmed.items():
+        model_sources[i]["text"] = body
+    return render_sources(model_sources)
+
+
 def _row_token_count(row) -> int:
     """Estimate when the count is missing or zero, so a malformed chunk cannot bypass the budget."""
     tc = row["token_count"]

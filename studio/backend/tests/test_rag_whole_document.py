@@ -400,6 +400,98 @@ def _convo(text = "summarize the whole document"):
     return [{"role": "user", "content": text}]
 
 
+def _passage(chunk_id, start, text, **changes):
+    return {
+        "documentId": "roster",
+        "filename": "roster.docx",
+        "chunkId": chunk_id,
+        "sourcePage": 0,
+        "start": start,
+        "end": start + len(text),
+        "text": text,
+        **changes,
+    }
+
+
+def _rank_passages(monkeypatch, hits):
+    def search(**kwargs):
+        sources = [dict(hit) for hit in hits]
+        return tool.render_sources(sources), sources
+
+    monkeypatch.setattr(tool, "search_for_autoinject", search)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_autoinject_overlap_keeps_full_citations_in_rank_order(rag_conn, monkeypatch, reverse):
+    hits = [
+        _passage("a", 0, "Mae\nTheo"),
+        _passage("other", 0, "Joe\nTheo", documentId = "other"),
+        _passage("page", 4, "Theo\nSue", sourcePage = 1),
+        _passage("b", 4, "Theo\n    Lee"),
+    ]
+    if reverse:
+        hits.reverse()
+    _rank_passages(monkeypatch, hits)
+    chat = [{"role": "tool", "content": '<chunk id="5" source="old">\nx\n</chunk>'}, *_convo()]
+    result = inf_tools.build_rag_autoinject(chat, {"kb_id": "K1"})
+    text = _injected_text(result)
+    assert re.findall(r'<chunk id="(\d+)"', text) == ["6", "7", "8", "9"]
+    assert text.endswith(CITE_REMINDER.format(example = 6))
+    assert re.findall(r">\n(.*?)\n</chunk>", text, re.S) == [
+        "    Lee" if hit["chunkId"] == "b" else hit["text"] for hit in hits
+    ]
+    end = next(e for e in result["events"] if e["type"] == "tool_end")
+    sources = json.loads(end["result"].split(inf_tools.RAG_SOURCES_SENTINEL)[1])
+    assert sources == [dict(hit, citationId = i) for i, hit in enumerate(hits, 6)]
+
+
+def test_autoinject_overlap_across_three_passages_keeps_real_repeats(rag_conn, monkeypatch):
+    hits = [
+        _passage("c", 9, "Lee\nMae\n</chunk>"),
+        _passage("a", 0, "Mae\nTheo"),
+        _passage("b", 4, "Theo\nLee"),
+    ]
+    _rank_passages(monkeypatch, hits)
+    text = _injected_text(inf_tools.build_rag_autoinject(_convo(), {"kb_id": "K1"}))
+    assert re.findall(r">\n(.*?)\n</chunk>", text, re.S) == ["Mae\n‹/chunk>", "Mae\nTheo", "Lee"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"documentId": None},
+        {"sourcePage": None},
+        {"start": None},
+        {"end": 99},
+        {"text": "Name: Theo\nLee"},
+        {"text": "Alex\nLee"},
+        {"text": "Theo Lee"},
+        {"start": 5, "end": 12, "text": "heo\nLee"},
+        {"start": 9, "end": 17},
+    ],
+)
+def test_autoinject_overlap_requires_matching_whole_lines(rag_conn, monkeypatch, change):
+    hits = [_passage("a", 0, "Mae\nTheo"), {**_passage("b", 4, "Theo\nLee"), **change}]
+    _rank_passages(monkeypatch, hits)
+    result = inf_tools.build_rag_autoinject(_convo(), {"kb_id": "K1"})
+    assert _injected_text(result) == tool.render_sources(hits)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_autoinject_overlap_only_after_budget_cuts(rag_conn, monkeypatch, reverse):
+    _add_doc(
+        rag_conn, store.thread_scope("t1"), "roster", "roster.docx", "h1", ["x"], tokens = [50_000]
+    )
+    hits = [_passage("a", 0, "Mae\nTheo"), _passage("b", 4, "Theo\nLee")]
+    if reverse:
+        hits.reverse()
+    _rank_passages(monkeypatch, hits)
+    monkeypatch.setattr(inf_tools, "_whole_doc_budget", lambda *_: 1)
+    monkeypatch.setattr(inf_tools, "_text_token_cost", lambda text, _: text.count("<chunk "))
+    result = inf_tools.build_rag_autoinject(_convo(), {"thread_id": "t1", "autoinject": False})
+    assert _injected_text(result) == tool.render_sources(hits[:1])
+
+
 def test_build_rag_autoinject_uses_whole_doc(rag_conn):
     scope = store.thread_scope("t1")
     _add_doc(rag_conn, scope, "d1", "doc.pdf", "h1", ["whole alpha part", "whole bravo part"])
