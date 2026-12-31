@@ -818,11 +818,59 @@ def test_the_last_draft_can_fit_without_the_report_it_was_based_on(tools):
 
 
 @pytest.mark.parametrize(
+    ("files", "names"),
+    [
+        ("[PDF: report.pdf]\n{}", ["report.pdf"]),
+        (
+            "[report.pdf: its text is below, so answer from it. For calculations, the python tool "
+            'has the file at path = ".unsloth_attachments/0123456789ab/report.pdf"]\n'
+            "[PDF: report.pdf]\n{}",
+            ["report.pdf"],
+        ),
+        ("[DOCX: report.docx]\n{}", ["report.docx"]),
+        (
+            "<attachment name=may.txt>\n{0}\n</attachment>\n<attachment name=june.txt>\n{0}\n</attachment>",
+            ["may.txt", "june.txt"],
+        ),
+        ("[PDF: may.pdf]\n{0}\n<attachment name=june.txt>\n{0}\n</attachment>", ["may.pdf", "june.txt"]),
+    ],
+)
+def test_the_last_draft_stays_when_its_pdf_word_file_or_files_leave(files, names):
+    from core.inference.context_window import prompt_budget
+
+    request = "Draft an invitation based on the report."
+    draft = {"role": "assistant", "content": "Dear families,\nJoin us on Friday.\nMarina Weaver"}
+    followup = {
+        "role": "user",
+        "content": "Revise that draft.\n<attachment name=examples.txt>\n"
+        + "Come along! " * 120
+        + "\n</attachment>",
+    }
+    report = {"role": "user", "content": request + "\n" + files.format("Attendance figures. " * 170)}
+    messages = [_thread()[0], report, draft, followup]
+    fitted, info = _fit(messages)
+    assert info["fits"] and fitted[-2:] == [draft, followup]
+    assert fitted[-3]["content"].startswith(request)
+    assert all(name in fitted[-3]["content"] for name in names)
+    assert "Attendance figures." not in str(fitted)
+    kept = set()
+    for window in range(400, 1200, 20):
+        fitted, info = _fit(messages, context_length = window)
+        _, bare = _fit([messages[0], followup], context_length = window)
+        if bare is None or bare["fits"]:
+            assert info["fits"] and count(fitted) <= prompt_budget(window, 200)
+            assert fitted[-1] == followup
+            kept.add(draft in fitted)
+    assert kept == {False, True}
+
+
+@pytest.mark.parametrize(
     "suffix",
     [
         "<attachment name=report.txt>\nMissing end",
         "<attachment name=report.txt>\nReport\n</attachment>\nAnother instruction.",
-        "<attachment name=report.txt>\nA\n</attachment>\n<attachment name=b>\nB\n</attachment>",
+        "<attachment name=report.txt>\nA\n</attachment>\n<pasted_text name=b>\nB\n</pasted_text>",
+        "[PDF: report.pdf]\nA\n<document_annotations file=\"report.pdf\">\nB\n</document_annotations>",
         "<attachment name=annotations.txt>\nNotes\n</attachment>",
         "<pasted_text name=task>\nMy instructions\n</pasted_text>",
     ],

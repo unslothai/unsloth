@@ -678,28 +678,20 @@ class _Recap(NamedTuple):
     request: Optional[str] = None
 
 
+_OFFICE_FILE = re.compile(r"^\[(?:PDF|DOCX|HTML|ODS|ODT|XLSX|PPTX|RTF): [^\n]*\]$", re.MULTILINE)
+
+
 def _without_report(text: str) -> Optional[str]:
-    """Only a single, complete text attachment at the end of the question."""
-    if "<attachment name=" not in text:
-        return None
+    """The typed question with the names of its files; pasted text and annotations can hold requests."""
     mark = _ATTACHMENT.search(text)
-    if not mark:
+    question = text[: mark.start()].strip() if mark else ""
+    files = text[mark.start() :].rstrip() if question else ""
+    if not (files.endswith("\n</attachment>") or _OFFICE_FILE.search(files)) or re.search(
+        r"^<(?:pasted_text name=|attachment name=annotations\.txt>|document_annotations )", files, re.MULTILINE
+    ):
         return None
-    question = text[: mark.start()].strip()
-    if not question:
-        return None
-    filename = mark["python_file"]
-    if filename:
-        mark = _ATTACHMENT.match(text, mark.end() + 1)
-    if not mark or mark[1] != "attachment" or text[mark.end() :].strip():
-        return None
-    header = _ATTACHED.match(text, mark.start())
-    if not header:
-        return None
-    name = header[2]
-    if name == "annotations.txt" or (filename and name != filename):
-        return None
-    return f"{question}\n[Earlier attachment omitted during compaction: {_shortened(_quote(name))}]"
+    names = [_shortened(name) for name in dict.fromkeys(_attached_names(files))][:_MAX_FILES]
+    return f"{question}\n[Earlier attachment omitted during compaction: {', '.join(names)}]" if names else None
 
 
 def _recap_forms(messages: list[dict], span: tuple[int, ...]) -> Iterator[_Recap]:
