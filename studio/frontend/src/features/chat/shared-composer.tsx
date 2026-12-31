@@ -359,7 +359,7 @@ export interface CompareHandle {
     content: CompareMessagePart[],
     model: CompareModelSelection | undefined,
   ) => Promise<void>;
-  startRun: () => void;
+  startRun: (compareSearch?: boolean) => void;
   cancel: () => void;
   isRunning: () => boolean;
   threadIds: () => string[];
@@ -542,10 +542,13 @@ export function RegisterCompareHandle({
           });
         });
       },
-      startRun: () => {
+      startRun: (compareSearch) => {
         const msgs = aui.thread().getState().messages;
         const lastId = msgs.length > 0 ? msgs[msgs.length - 1].id : null;
-        aui.thread().startRun({ parentId: lastId });
+        aui.thread().startRun({
+          parentId: lastId,
+          runConfig: compareSearch === undefined ? undefined : { custom: { compareSearch } },
+        });
       },
       cancel: () => aui.thread().cancelRun(),
       isRunning: () => aui.thread().getState().isRunning,
@@ -926,8 +929,8 @@ export function SharedComposer({
   const supportsBuiltinWebSearch = useChatRuntimeStore(
     (s) => s.supportsBuiltinWebSearch,
   );
-  const toolsEnabled = useChatRuntimeStore((s) => s.toolsEnabled);
-  const setToolsEnabled = useChatRuntimeStore((s) => s.setToolsEnabled);
+  const modelSearch = useChatRuntimeStore((s) => s.toolsEnabled);
+  const setModelSearch = useChatRuntimeStore((s) => s.setToolsEnabled);
   const codeToolsEnabled = useChatRuntimeStore(codeToolsOn);
   const setCodeToolsEnabled = useChatRuntimeStore((s) => s.setCodeToolsEnabled);
   const createImageEnabled = useCreateImageStore((s) => s.enabled);
@@ -1038,6 +1041,20 @@ export function SharedComposer({
     (isGeminiImageTier
       ? !supportsBuiltinWebSearch
       : !(supportsTools || supportsBuiltinWebSearch));
+  // Until Search is clicked, each model keeps its own default. A click belongs
+  // to this local pair, even while its two loads restore different defaults.
+  const localPair =
+    model1?.id && model2?.id && !isExternalModelId(model1.id) && !isExternalModelId(model2.id)
+      ? JSON.stringify([draftId, model1.id, model2.id])
+      : null;
+  const [searchChoice, setSearchChoice] = useState<{ pair: string; enabled: boolean }>();
+  const compareSearch =
+    !searchDisabled && searchChoice?.pair === localPair ? searchChoice.enabled : undefined;
+  const toolsEnabled = compareSearch ?? modelSearch;
+  const setToolsEnabled = (enabled: boolean) => {
+    if (localPair) setSearchChoice({ pair: localPair, enabled });
+    setModelSearch(enabled);
+  };
   const externalUsesStudioTools =
     providerModelSupportsStudioTools(
       selectedExternalProvider?.providerType,
@@ -2216,7 +2233,7 @@ export function SharedComposer({
             duration: Infinity,
           });
           const done = handle1.waitForRunEnd();
-          handle1.startRun();
+          handle1.startRun(compareSearch);
           const failure1 = await done;
           throwIfCompareCancelled(compareSignal);
           if (failure1) {
@@ -2255,7 +2272,7 @@ export function SharedComposer({
             duration: Infinity,
           });
           const done = handle2.waitForRunEnd();
-          handle2.startRun();
+          handle2.startRun(compareSearch);
           const failure2 = await done;
           throwIfCompareCancelled(compareSignal);
           if (failure2) {

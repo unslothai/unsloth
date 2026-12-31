@@ -51,6 +51,7 @@ const runCompare = new AsyncFunction(
   "compareStepSucceededRef",
   "translate",
   "COMPARE_PANE_FAILURE_KEYS",
+  "compareSearch",
   `const compareModelDisplayName = (id) => id;
    const setComparing = () => {};
    const onComparingChange = () => {};
@@ -94,7 +95,7 @@ const queueAfterPoll = new Function(
 
 type Reply = { status: unknown; metadata?: unknown };
 
-function comparePane(reply: Reply) {
+function comparePane(reply: Reply, started?: (search?: boolean) => void) {
   const listeners = new Set<() => void>();
   let state = { isRunning: false, messages: [] as unknown[] };
   const set = (next: typeof state) => {
@@ -117,7 +118,8 @@ function comparePane(reply: Reply) {
     }),
     thread: () => ({
       getState: () => state,
-      startRun() {
+      startRun({ runConfig }: { runConfig?: { custom?: { compareSearch?: boolean } } }) {
+        started?.(runConfig?.custom?.compareSearch);
         const user = { id: "u", role: "user" };
         set({ isRunning: true, messages: [user] });
         setImmediate(() =>
@@ -172,6 +174,47 @@ async function compareWith(pane1: Reply, pane2: Reply, succeededBefore = true) {
   await runCompare(handlesRef, model1, model2, toast, succeeded, enText, PANE_FAILURE_KEYS);
   return { events, succeeded };
 }
+
+const renderSearch = new Function(
+  "model1", "model2", "modelSearch", "setModelSearch", "draftId", "searchDisabled", "useState", "isExternalModelId",
+  body(slice("const localPair =", "const externalUsesStudioTools =")) +
+    "return { compareSearch, toolsEnabled, setToolsEnabled };",
+);
+
+test("only an explicit local Search choice goes to both runs, including when clicked again mid-run", async () => {
+  let choice: unknown;
+  let modelDefault = true;
+  const render = (right = model2.id, disabled = false, pair = "pair") => renderSearch(
+    model1, { id: right }, modelDefault, (next: boolean) => { modelDefault = next; }, pair, disabled,
+    () => [choice, (next: unknown) => { choice = next; }],
+    (id: string) => id.startsWith("external::"),
+  );
+  assert.equal(render().compareSearch, undefined);
+  render().setToolsEnabled(false);
+  assert.equal(modelDefault, false);
+  assert.equal(render("external::provider::model").compareSearch, undefined);
+  assert.equal(render("replacement").compareSearch, undefined);
+  assert.equal(render(model2.id, true).compareSearch, undefined);
+  assert.equal(render(model2.id, false, "other").compareSearch, undefined);
+
+  const handlesRef = { current: {} as Record<string, unknown> };
+  const searches: (boolean | undefined)[] = [];
+  for (const pane of ["model1", "model2"]) {
+    const thread = comparePane(answered, (search) => {
+      searches.push(search);
+      if (pane === "model1") render().setToolsEnabled(!render().toolsEnabled);
+    });
+    registerHandle(handlesRef, pane, thread, readIncompleteInfo);
+  }
+  for (const atSend of [false, true]) {
+    modelDefault = !atSend;
+    const { compareSearch } = render();
+    await runCompare(handlesRef, model1, model2, recordingToast().toast,
+      { current: false }, enText, PANE_FAILURE_KEYS, compareSearch);
+    assert.deepEqual(searches.splice(0), [atSend, atSend]);
+    assert.equal(render().compareSearch, !atSend);
+  }
+});
 
 const failureOf = (events: { kind: string; description?: string }[]) =>
   events.find((e) => e.kind === "error")?.description;
