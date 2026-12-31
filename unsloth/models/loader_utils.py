@@ -2392,13 +2392,15 @@ def _load_memo():
 
 
 def _load_probe_memo_scope(fn):
+    names = tuple(inspect.signature(fn).parameters)
+
     @functools.wraps(fn)
     def _wrapper(*args, **kwargs):
         if _load_memo() is not None:
             return fn(*args, **kwargs)
         memo = _LoadMemo()
         memo.owner = _threading.get_ident()
-        memo.runs_repo_code = bool(kwargs.get("trust_remote_code"))
+        memo.runs_repo_code = bool({**dict(zip(names, args)), **kwargs}.get("trust_remote_code"))
         scope = _LOAD_PROBE_MEMO.set(memo)
         try:
             return fn(*args, **kwargs)

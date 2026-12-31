@@ -245,6 +245,18 @@ def test_older_transformers_keeps_what_it_does_only_for_a_branch(
     assert found == (SHA if pinned else revision)
 
 
+def test_older_transformers_sees_trust_remote_code_passed_by_position(old_transformers):
+    old_transformers.record(SHA)
+    old_transformers.files = ["model.safetensors", "modeling_x.py"]
+
+    @loader_utils._load_probe_memo_scope
+    def load(model_name, trust_remote_code = False):
+        return loader_utils._resolved_revision(model_name, None)
+
+    assert load("org/model", True) is None
+    assert load("org/model", False) == load("org/model") == SHA
+
+
 @needs_resolved
 @pytest.mark.parametrize("answered", [True, False])
 def test_config_probes_share_one_pinned_revision(resolver, monkeypatch, answered):
