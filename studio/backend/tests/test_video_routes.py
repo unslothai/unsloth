@@ -265,13 +265,6 @@ def _pin_video_fetch_to_the_named_repo(monkeypatch):
 
 
 @pytest.fixture(autouse = True)
-def _ample_cpu_host_ram(monkeypatch):
-    """CPU-only runners would otherwise check their own host RAM."""
-    import core.inference.video_cpu_host as video_cpu_host
-    monkeypatch.setattr(video_cpu_host, "cpu_video_host_capacity_mib", lambda *a, **k: 1 << 30)
-
-
-@pytest.fixture(autouse = True)
 def _healthy_diffusers(healthy_diffusers):
     """Fakes diffusers: the H3 download plan imports it, and backend CI installs none."""
 
