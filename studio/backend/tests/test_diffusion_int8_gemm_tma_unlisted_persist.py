@@ -218,6 +218,44 @@ def test_the_first_measured_side_stays(monkeypatch, card, fused, wins):
     assert [_load(monkeypatch, card)[0] for _ in range(9)] == [first] * 9
 
 
+# best and median us of an RTX 3090: beside another program, then alone
+_SHARED = {"fused": 9280.0, "stock": 8010.0, "fused_mid": 9430.0, "stock_mid": 9950.0}
+_ALONE = {"fused": 4410.0, "stock": 4940.0, "fused_mid": 4720.0, "stock_mid": 5250.0}
+
+
+@pytest.mark.parametrize("cap", [(8, 6), (12, 1)])
+def test_a_shared_card_is_timed_again_and_keeps_no_wrong_result(monkeypatch, card, cap):
+    card["cap"] = cap
+    now = [_SHARED]
+    monkeypatch.setattr(
+        g8,
+        "_unlisted_latency",
+        lambda index, cfg: card.update(latency = card["latency"] + 1) or now[-1],
+    )
+    for _ in range(2):
+        cfg, _, _, timed = _load(monkeypatch, card)
+        assert cfg is None and timed == g8._LATENCY_TRIES
+    now.append(_ALONE)
+    assert [_load(monkeypatch, card)[3] for _ in range(3)] == [1, 0, 0]
+    assert _load(monkeypatch, card)[0] is not None
+
+
+def test_a_card_that_is_free_again_settles_within_one_start(monkeypatch, card):
+    card["cap"] = (8, 6)
+    timings = iter((_SHARED, _ALONE))
+    monkeypatch.setattr(g8, "_unlisted_latency", lambda index, cfg: next(timings))
+    assert _load(monkeypatch, card)[0] is not None
+    assert _load(monkeypatch, card)[0] is not None
+
+
+def test_a_near_tie_on_both_estimates_is_kept(monkeypatch, card):
+    card["cap"] = (8, 6)
+    tie = {"fused": 96.5, "stock": 100.0, "fused_mid": 98.0, "stock_mid": 100.0}
+    timings = iter((tie,))
+    monkeypatch.setattr(g8, "_unlisted_latency", lambda index, cfg: next(timings))
+    assert [_load(monkeypatch, card)[0] for _ in range(3)] == [None] * 3
+
+
 @pytest.mark.parametrize("fused", [0.0, float("inf"), float("nan")])
 def test_unlisted_degenerate_latency_is_not_stored(monkeypatch, card, fused):
     card["cap"] = (12, 1)
