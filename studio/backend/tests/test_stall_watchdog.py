@@ -45,9 +45,10 @@ def _wait_for(predicate, timeout_s: float = 10.0) -> bool:
 
 def test_a_blocked_loop_dumps_after_consecutive_slow_probes(loop_in_thread, tmp_path):
     dump_path = tmp_path / "dump.txt"
+    dumped = threading.Event()
 
     def blocked_in_a_syscall():
-        time.sleep(1.2)
+        dumped.wait(timeout = 30.0)
 
     with dump_path.open("w") as dump_file:
         watchdog = StallWatchdog(
@@ -65,7 +66,10 @@ def test_a_blocked_loop_dumps_after_consecutive_slow_probes(loop_in_thread, tmp_
             assert _wait_for(
                 lambda: "stall watchdog:" in dump_path.read_text(errors = "replace")
             ), "no dump was written while the loop was blocked"
+            # The stacks follow the header: keep the loop blocked until its frame is in the dump.
+            _wait_for(lambda: "blocked_in_a_syscall" in dump_path.read_text(errors = "replace"))
         finally:
+            dumped.set()
             watchdog.stop()
 
     text = dump_path.read_text(errors = "replace")
@@ -169,9 +173,10 @@ def test_repeated_gil_stalls_dump_once_per_cooldown(loop_in_thread, tmp_path):
 def test_a_python_dump_disarms_the_switch_for_the_cooldown(loop_in_thread, tmp_path):
     """Both dump paths share one cooldown: a slow-probe dump must disarm the switch."""
     dump_path = tmp_path / "dump.txt"
+    dumped = threading.Event()
 
     def blocks_the_loop():
-        time.sleep(0.5)
+        dumped.wait(timeout = 30.0)
 
     def holds_the_gil():
         old = sys.getswitchinterval()
@@ -190,16 +195,21 @@ def test_a_python_dump_disarms_the_switch_for_the_cooldown(loop_in_thread, tmp_p
             beat_interval_s = 0.05,
             probe_slow_s = 0.05,
             slow_probes_before_dump = 2,
-            dead_man_timeout_s = 0.3,
+            # Long until the slow-probe dump, or a pause of the machine fires the switch first.
+            dead_man_timeout_s = 30.0,
             dump_cooldown_s = 60.0,
         )
         watchdog.start()
         try:
             loop_in_thread.call_soon_threadsafe(blocks_the_loop)
             assert _wait_for(lambda: "stall watchdog:" in dump_path.read_text(errors = "replace"))
+            assert not watchdog._dead_man_armed
+            watchdog._dead_man_timeout_s = 0.3
+            dumped.set()
             loop_in_thread.call_soon_threadsafe(holds_the_gil)
             time.sleep(1.4)
         finally:
+            dumped.set()
             watchdog.stop()
 
     text = dump_path.read_text(errors = "replace")

@@ -869,7 +869,9 @@ def test_qwen4_q4_on_a_16_gb_r9700_uploads_beside_the_kernels_with_its_limits_on
     plans = H.plan_variants(tmp_path, [(ids, {}, release)], {**H.PROFILES, **cards})[0]
     rows = {id_: plans[id_][0] for id_ in ids}
     got = {id_: [row["env_added"].get(x) for x in switches] for id_, row in rows.items()}
-    assert got == {id_: ["1"] * 3 if id_ == ids[0] else [None] * 3 for id_ in ids}
+    # With 32 GB of RAM the model file stays mapped and the switches are set too.
+    wanted = (ids[0], cell("q4kxl", 32, "new"))
+    assert got == {id_: ["1"] * 3 if id_ in wanted else [None] * 3 for id_ in ids}
     new, off = rows[ids[0]], rows[ids[1]]
     assert H.normalize(new["argv"], None) == H.normalize(off["argv"], None)
 

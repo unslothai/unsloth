@@ -5,13 +5,19 @@
 
 import dataclasses
 import enum
+import functools
 import weakref
 
 import torch
 from peft import PeftModel
 from peft.tuners.tuners_utils import BaseTunerLayer
 
-__all__ = ["lora_call_signature", "remember_lora_call", "same_lora_call"]
+__all__ = [
+    "lora_call_signature",
+    "remember_lora_call",
+    "remember_renamed_lora",
+    "same_lora_call",
+]
 
 _PLAIN = (type(None), bool, int, float, complex, str, bytes, range, torch.dtype, torch.device)
 _MAX_DEPTH = 8
@@ -59,6 +65,19 @@ def _lora_state(model):
 def remember_lora_call(model, signature):
     if isinstance(model, PeftModel) and (state := _lora_state(model)) is not None:
         _CALLS[model] = signature, state
+
+
+def remember_renamed_lora(get_peft_model):
+    """Grouping split experts, after get_peft_model, puts their LoRA into stacks with other names."""
+
+    @functools.wraps(get_peft_model)
+    def wrapper(*args, **kwargs):
+        model = get_peft_model(*args, **kwargs)
+        if isinstance(model, PeftModel) and model in _CALLS:
+            remember_lora_call(model, _CALLS[model][0])
+        return model
+
+    return wrapper
 
 
 def same_lora_call(model, signature):

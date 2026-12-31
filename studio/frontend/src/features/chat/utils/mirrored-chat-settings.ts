@@ -58,7 +58,6 @@ const MIRRORED_ENUM_VALUES = {
   ragMode: ["hybrid", "lexical", "dense"],
   ragAutoInject: ["auto", "on", "off"],
   speculativeType: ["auto", "ngram", "off"],
-  gpuMemoryMode: ["auto", "manual"],
 } as const satisfies Partial<
   Record<keyof PersistedChatSettings, readonly string[]>
 >;
@@ -198,11 +197,9 @@ export function loadShadowOwnsMirroredSetting(
   key: string,
   shadows: {
     loadedSpeculativeType: string | null;
-    loadedGpuMemoryMode: "auto" | "manual" | null;
   },
 ): boolean {
   if (key === "speculativeType") return shadows.loadedSpeculativeType !== null;
-  if (key === "gpuMemoryMode") return shadows.loadedGpuMemoryMode !== null;
   return false;
 }
 

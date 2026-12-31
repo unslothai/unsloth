@@ -1796,22 +1796,61 @@ def _choice_labels(
     return kinds[0]
 
 
+def solve_answer(texts: Iterable[Any], answer: Any) -> bool:
+    """Whether these columns of one row work out its answer, instead of being the options it names."""
+    texts = [text for cell in texts if (text := _answer_text(cell).strip())]
+    for text in texts:
+        # "... so \\boxed{0}" is a solution; a lone "\\boxed{0}" can be an option.
+        mark = max(text.rfind(mark) for mark in ("\\boxed{", "<answer>", "####", "</think>"))
+        if mark > 0 and _re.search(r"(?<![\\\w])[^\W\d_]{2,}", text[:mark]):
+            return True
+    name = _normalize_text(extract_answer(_answer_text(answer)), False)
+    if name.isdecimal():
+        said = rf"(?<![\w.,-]){name}(?:\.0+)?(?!\w|[.,]\d)"
+        wanted, ends = float(name), [parse_number(text[-300:]) for text in texts]
+    elif len(name) == 1 and name.isalpha():
+        said = rf"(?<!\w){name.upper()}(?!\w)"
+        if name == "a":  # "A cat" starts with an article, "it is A because" does not.
+            said = rf"{said}(?! +[a-z])|(?<=[a-z] )A(?!\w)"
+        last = (_re.search(r"(?<!\w)[A-Z](?=\W*$)", text) for text in texts)
+        wanted, ends = name, [match and match[0].casefold() for match in last]
+    else:
+        return False
+    # Options "0 then 1" and "1 then 0" say every label and differ only in their order.
+    shapes = {_re.sub(r"\b(?:\d+|[A-Z])\b", "", text) for text in texts}
+    reordered = len(shapes) == 1 < len(set(texts))
+    if texts and not reordered and all(" " in t and _re.search(said, t) for t in texts):
+        return True
+    # Options "P = 0.0" and "P = 1.0" end in different numbers, two solutions in the same one.
+    same = sum(end == wanted and " " in text for end, text in zip(ends, texts))
+    return same > sum(end not in (None, wanted) for end in ends)
+
+
+def mostly_solved(rows: Iterable[tuple[list, Any]], solved: Callable = solve_answer) -> bool:
+    """Options can come back with another answer, so equal columns count once and must fit every time."""
+    votes = {}
+    for cells, answer in rows:
+        votes[str(cells)] = votes.get(str(cells), True) and solved(cells, answer)
+    return sum(votes.values()) * 2 > len(votes)
+
+
 def _are_references(dataset, columns: tuple[str, ...], answer_col: str) -> bool:
     """Whether solution1, solution2, ... mostly work out the answer, so the prompt must not show them."""
 
-    if not _re.match("(?i)ans|sol", columns[0]):
-        return False
+    named = _re.match("(?i)ans|sol", columns[0])
 
     def key(value, mode = "auto"):
         return _normalize_text(extract_answer(_answer_text(value), mode), False)
 
+    def solved(cells, answer):
+        name = key(answer)
+        if named and any(name in (key(cell), key(cell, "last_number")) for cell in cells):
+            return True
+        return solve_answer(cells, answer)
+
     fields = dataset.select_columns([answer_col, *columns])
-    known = ((name, row) for row in fields if (name := key(row[answer_col])))
-    hits = [
-        any(name in (key(row[c]), key(row[c], "last_number")) for c in columns)
-        for name, row in islice(known, 1000)
-    ]
-    return sum(hits) * 2 > len(hits)
+    known = (([row[c] for c in columns], row[answer_col]) for row in fields if key(row[answer_col]))
+    return mostly_solved(islice(known, 1000), solved)
 
 
 @lru_cache(maxsize = 64)

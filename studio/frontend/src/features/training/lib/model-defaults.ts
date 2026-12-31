@@ -318,6 +318,14 @@ export function mapBackendModelConfigToTrainingPatch(
     patch.finetuneMLPModules = finetuneMLPModules;
   }
 
+  const finetuneAudioLayers = toBoolean(lora?.finetune_audio_layers);
+  if (finetuneAudioLayers !== undefined) {
+    patch.finetuneAudioLayers = finetuneAudioLayers;
+  } else if (finetuneLanguageLayers !== undefined) {
+    // Presets and recipes from before this switch trained the audio tower.
+    patch.finetuneAudioLayers = true;
+  }
+
   const enableWandb = toBoolean(logging?.enable_wandb);
   if (enableWandb !== undefined) patch.enableWandb = enableWandb;
 

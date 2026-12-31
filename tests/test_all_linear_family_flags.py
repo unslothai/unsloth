@@ -373,3 +373,103 @@ def test_a_saved_image_adapter_holds_only_what_the_switches_left_on(vision, kind
     layers = [key for key in ("vision", "language") if key != off]
     modules = [key for key in ("attention", "mlp") if key != off]
     assert found == {(layer, module) for layer in layers for module in modules}
+
+
+def _audio_model(kind):
+    import transformers
+
+    torch.manual_seed(0)
+    if not hasattr(transformers, f"{kind}ForConditionalGeneration"):
+        pytest.skip(f"this Transformers has no {kind}")
+    text = dict(
+        vocab_size = 128,
+        vocab_size_per_layer_input = 128,
+        hidden_size = 32,
+        hidden_size_per_layer_input = 8,
+        intermediate_size = 64,
+        num_hidden_layers = 2,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        head_dim = 8,
+        layer_types = ["sliding_attention", "full_attention"],
+    )
+    if kind == "Gemma3n":
+        pytest.importorskip("timm")
+        config = transformers.Gemma3nConfig(
+            text_config = {
+                **text,
+                "laurel_rank": 4,
+                "num_kv_shared_layers": 0,
+                "activation_sparsity_pattern": [0.0, 0.0],
+                "altup_num_inputs": 2,
+            },
+            audio_config = dict(hidden_size = 32, conf_num_attention_heads = 2, conf_num_hidden_layers = 2),
+        )
+    else:
+        config = transformers.Gemma4Config(
+            text_config = text,
+            vision_config = dict(
+                hidden_size = 32,
+                intermediate_size = 64,
+                num_hidden_layers = 2,
+                num_attention_heads = 2,
+                num_key_value_heads = 2,
+                head_dim = 16,
+            ),
+            audio_config = dict(
+                hidden_size = 32,
+                num_attention_heads = 2,
+                num_hidden_layers = 2,
+                output_proj_dims = 32,
+            ),
+        )
+    return getattr(transformers, f"{kind}ForConditionalGeneration")(config)
+
+
+def _audio_lora_kwargs():
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).parents[1] / "studio/backend/core/training/audio_lora.py"
+    spec = importlib.util.spec_from_file_location("audio_lora", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.audio_lora_kwargs
+
+
+@pytest.mark.parametrize("kind", ["Gemma3n", "Gemma4"])
+def test_a_saved_audio_adapter_loses_only_the_part_that_is_off(vision, kind, tmp_path):
+    # Studio's five layer switches on audio data.
+    import copy
+
+    from safetensors.torch import load_file
+
+    base = _audio_model(kind)
+
+    def saved(folder, **kwargs):
+        model = copy.deepcopy(base)
+        model.max_seq_length = 64
+        kwargs = kwargs or _audio_lora_kwargs()(model, None, **switches)
+        out = vision.FastBaseModel.get_peft_model(
+            model, r = 4, use_gradient_checkpointing = False, **kwargs
+        )
+        out.save_pretrained(tmp_path / folder)
+        names = load_file(tmp_path / folder / "adapter_model.safetensors")
+        return {name for name in names if "lora_" in name}
+
+    def part(name):
+        return "audio" if "audio" in name else "vision" if "vision" in name else "language"
+
+    switches = dict.fromkeys(("vision", "language", "audio", "attention", "mlp"), True)
+    everything = saved("all-linear", target_modules = "all-linear")
+    assert {part(name) for name in everything} == {"vision", "language", "audio"}
+    assert saved("on") == everything
+    for off in ("vision", "language", "audio"):
+        switches[off] = False
+        assert saved(off) == {name for name in everything if part(name) != off}, off
+        switches[off] = True
+    attention = re.compile(r"\b(?:self_attn|attention|attn)\b")
+    switches["mlp"] = False
+    left = saved("mlp")
+    assert left < everything and all(attention.search(name) for name in left)
+    assert {part(name) for name in left} >= {"language", "audio"}

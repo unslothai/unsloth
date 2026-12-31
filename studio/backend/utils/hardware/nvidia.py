@@ -911,9 +911,16 @@ def wddm_free_bytes(uuid: Any, total_bytes: int) -> Optional[int]:
     """Free bytes on the whole card under WDDM (Windows, WSL2), where cuMemGetInfo misses other processes."""
     from utils.paths.path_utils import _is_wsl
 
-    if not uuid or not (sys.platform == "win32" or _is_wsl()):
+    if not (sys.platform == "win32" or _is_wsl()):
         return None
     if os.environ.get(_WDDM_COUNTS_OTHERS_ENV, "").strip().lower() in ("0", "false", "no", "off"):
+        return None
+    return nvml_free_bytes(uuid, total_bytes)
+
+
+def nvml_free_bytes(uuid: Any, total_bytes: int) -> Optional[int]:
+    """Free bytes on the whole card, read without a CUDA context."""
+    if not uuid:
         return None
     try:
         card = nvml_card(f"GPU-{str(uuid).removeprefix('GPU-')}")
