@@ -9918,9 +9918,10 @@ class DiffusionBackend:
             from .diffusion_slow_half import float32_where_half_is_slow
             from .._triton_guard import ensure_triton_builds
 
-            ensure_triton_builds(
+            if ensure_triton_builds(
                 logger, kwargs.get("gpu_ordinal"), "image", replaces = self._state is not None
-            )
+            ):
+                bg_compile.start_triton_key(kwargs.get("speed_mode"), logger)
             attend_in_float32_on_gtx10(kwargs.get("gpu_ordinal"), logger)
             float32_where_half_is_slow(kwargs.get("gpu_ordinal"), logger)
             fam = detect_family_for_pick(

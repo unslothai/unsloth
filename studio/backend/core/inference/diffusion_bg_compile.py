@@ -135,6 +135,10 @@ def _triton_key_fn() -> Optional[Callable[[], Any]]:
     return triton_key if callable(triton_key) else None
 
 
+_TRITON_KEY_LOCK = threading.Lock()
+_TRITON_KEY_STARTED = False
+
+
 def warm_triton_key(logger: Any = None) -> bool:
     """Fill Triton's per-process triton_key() cache, which the first JIT pays even on a warm disk cache."""
     fn = _triton_key_fn()
@@ -142,13 +146,36 @@ def warm_triton_key(logger: Any = None) -> bool:
         return False
     t0 = time.perf_counter()
     try:
-        fn()
+        # lru_cache does not hold back a second caller: without the lock both hash the 500 MB library.
+        with _TRITON_KEY_LOCK:
+            fn()
     except Exception as exc:  # noqa: BLE001 - the first JIT call computes it as before
         if logger is not None:
             logger.debug("diffusion.bg_compile: triton key warm-up skipped: %s", exc)
         return False
     if logger is not None:
         logger.info("diffusion.bg_compile: triton key ready in %.2f s", time.perf_counter() - t0)
+    return True
+
+
+def start_triton_key(speed_mode: Any = None, logger: Any = None) -> bool:
+    """Hash Triton's files beside a load's reads, or the first prompt waits for it. Call after the Triton check."""
+    global _TRITON_KEY_STARTED
+    # The check loaded Triton's circular imports; a thread that imports them itself could deadlock with the load.
+    if "triton.compiler.code_generator" not in sys.modules or not prewarm_enabled():
+        return False
+    if str(speed_mode or "").strip().lower() == "off":
+        return False
+    with _PREWARM_LOCK:
+        if _TRITON_KEY_STARTED:
+            return False
+        try:
+            threading.Thread(
+                target = warm_triton_key, args = (logger,), name = "unsloth-triton-key", daemon = True
+            ).start()
+        except Exception:  # noqa: BLE001 - the first JIT call computes it as before
+            return False
+        _TRITON_KEY_STARTED = True
     return True
 
 

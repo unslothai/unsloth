@@ -11109,9 +11109,10 @@ class VideoBackend:
             from .._triton_guard import ensure_triton_builds
 
             if getattr(self._loading, "engine", None) != "sd_cpp":
-                ensure_triton_builds(
+                if ensure_triton_builds(
                     logger, kwargs.get("gpu_ordinal"), "video", replaces = self._state is not None
-                )
+                ):
+                    diffusion_bg_compile.start_triton_key(kwargs.get("speed_mode"), logger)
                 attend_in_float32_on_gtx10(kwargs.get("gpu_ordinal"), logger)
                 float32_where_half_is_slow(kwargs.get("gpu_ordinal"), logger)
             fam = _detect_load_family(

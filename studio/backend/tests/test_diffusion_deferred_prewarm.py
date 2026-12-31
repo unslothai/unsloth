@@ -269,3 +269,84 @@ def test_a_load_that_compiles_inline_starts_the_side_warm_up_after_the_cache_beg
         and sub.func.attr == "begin"
     ]
     assert starts and begins and min(begins) < min(starts)
+
+
+@pytest.fixture
+def early_key(monkeypatch):
+    monkeypatch.setattr(bg, "_TRITON_KEY_STARTED", False)
+    monkeypatch.delenv(bg.PREWARM_ENV, raising = False)
+    monkeypatch.setitem(
+        sys.modules, "triton.compiler.code_generator", types.ModuleType("code_generator")
+    )
+    ran: list = []
+    done = threading.Event()
+
+    def key(logger = None):
+        ran.append(threading.current_thread().name)
+        done.set()
+        return True
+
+    monkeypatch.setattr(bg, "warm_triton_key", key)
+    return ran, done
+
+
+@pytest.mark.parametrize("speed", [None, "default", "eager"])
+def test_the_triton_key_starts_beside_the_load_and_once(early_key, speed):
+    ran, done = early_key
+    assert bg.start_triton_key(speed) is True
+    assert done.wait(10)
+    assert bg.start_triton_key(speed) is False
+    assert ran == ["unsloth-triton-key"]
+
+
+def test_the_early_triton_key_stays_off_where_nothing_needs_it(early_key, monkeypatch):
+    ran, _ = early_key
+    assert bg.start_triton_key("off") is False
+    monkeypatch.setenv(bg.PREWARM_ENV, "0")
+    assert bg.start_triton_key(None) is False
+    monkeypatch.delenv(bg.PREWARM_ENV)
+    monkeypatch.delitem(sys.modules, "triton.compiler.code_generator")
+    assert bg.start_triton_key(None) is False
+    assert ran == []
+
+
+def test_two_warm_ups_hash_triton_once(monkeypatch):
+    import functools
+
+    hashed: list = []
+    inside, go_on = threading.Event(), threading.Event()
+
+    @functools.lru_cache
+    def triton_key():
+        hashed.append(1)
+        inside.set()
+        go_on.wait(10)
+        return "key"
+
+    monkeypatch.setattr(bg, "_triton_key_fn", lambda: triton_key)
+    first = threading.Thread(target = bg.warm_triton_key)
+    first.start()
+    assert inside.wait(10)
+    second = threading.Thread(target = bg.warm_triton_key)
+    second.start()
+    second.join(0.2)
+    assert second.is_alive()
+    go_on.set()
+    first.join(10)
+    second.join(10)
+    assert hashed == [1]
+
+
+@pytest.mark.parametrize("name", ["diffusion.py", "video.py"])
+def test_every_load_starts_the_triton_key_after_the_triton_check(name):
+    tree = ast.parse(DIFFUSION.with_name(name).read_text(encoding = "utf-8"))
+    load = next(
+        n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_run_load"
+    )
+    checked = [
+        n
+        for n in ast.walk(load)
+        if isinstance(n, ast.If) and "ensure_triton_builds(" in ast.unparse(n.test)
+    ]
+    assert len(checked) == 1
+    assert "start_triton_key(" in ast.unparse(checked[0].body[0])
