@@ -296,7 +296,9 @@ def _rocm_index(spec: str) -> list[str]:
     rocm = re.search(r"\+rocm(\d+\.\d+)(\.[1-9]\d*)?", importlib.metadata.version("torch"))
     if rocm is None:
         return []
-    if "+rocm" in spec:
+    if re.search(r"\+.*rocm", spec):
+        if tuple(map(int, rocm[1].split("."))) >= (7, 13):
+            return ["--index-url", "https://repo.amd.com/rocm/whl-multi-arch/"]
         release = rocm[1] + (rocm[2] or "")
         return ["--find-links", f"https://repo.radeon.com/rocm/manylinux/rocm-rel-{release}/"]
     return ["--index-url", f"https://download.pytorch.org/whl/rocm{rocm[1]}"]
@@ -312,9 +314,8 @@ def _shell_line(parts: list[str]) -> str:
 
 def _uv() -> str | None:
     try:
-        from utils.mlx_repair import _uv_executable  # noqa: PLC0415
-        found = _uv_executable()
-        return "uv" if found and shutil.which("uv") == found else found
+        from utils.mlx_repair import _uv_executable, uv_for_a_users_shell  # noqa: PLC0415
+        return uv_for_a_users_shell(_uv_executable())
     except Exception:  # noqa: BLE001 - a hint must never raise
         logger.debug("uv could not be looked up", exc_info = True)
         return None
