@@ -27,7 +27,7 @@ def converted_experts_format(path):
 
 
 def pop_experts_format(config):
-    # Its own value only: the top config hands out what just its text config has. A stored None stays.
+    # Own value only: the top config reads through to its text config. A stored None stays.
     if vars(config).get("unsloth_experts_format") is None:
         return None
     return vars(config).pop("unsloth_experts_format", None)

@@ -581,7 +581,6 @@ _NAMED_IN = [("mxfp4", "mxfp4"), ("absent", "mxfp4"), (None, "mxfp4"), ("mxfp4",
 
 @pytest.mark.parametrize("top, text", _NAMED_IN)
 def test_packed_experts_are_saved_wherever_the_config_names_their_format(tmp_path, top, text):
-    """The top config hands out the text config's value, which cannot be deleted from the top."""
     pytest.importorskip("unsloth_zoo.mxfp4_dequant")
     model = _packed_model(top, text)
     before = [c.get("unsloth_experts_format", "absent") for c in _own_values(model.config)]
@@ -622,7 +621,6 @@ def test_a_stored_none_is_still_written_to_config_json(tmp_path, top, text):
 
 @pytest.mark.parametrize("route", ["state_dict", "positional state_dict", "merged_16bit"])
 def test_a_supplied_state_dict_saves_packed_experts_decoded(tmp_path, route):
-    """It names the stacks as blocks + scales, which a config without the format does not load."""
     pytest.importorskip("unsloth_zoo.mxfp4_dequant")
     model = _packed_model("mxfp4", "mxfp4")
     supplied = model.state_dict()
