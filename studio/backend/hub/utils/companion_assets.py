@@ -348,7 +348,6 @@ def _build_hosted_component_table() -> dict[str, dict[str, set[tuple[str, str, s
             if registry == "video":
                 owner, kind = (registry, str(fam.name)), _NATIVE_PART
                 if fam.name == "ltx-2":
-                    # A .safetensors file of LTX-2.3 reads these too.
                     owner, kind = _LTX23, _LTX23_PART
                 for repo, name in _native_video_parts(fam):
                     add(repo, [name], owner, kind)

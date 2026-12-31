@@ -231,7 +231,6 @@ def companion_dependents(
     running = _running_downloads()
     required = _required(scans, running, ignore_repo_ids = ignore_repo_ids, own_files = own_files)
     holders = set(required.get(key, ()))
-    # Weights on their way from an FP8 repository make the base itself the model.
     if not holders and running and not _required(scans, ()).get(key):
         holders = {repo.repo_id for repo in running if _required(scans, [repo]).get(key)}
     return sorted(holders)
@@ -411,7 +410,6 @@ def _delete_impact_blocking(
         left = sum(
             _repo_blob_bytes(r, only = lambda name, _path: name.lower() in parts) for r in repos
         )
-        # The deleted file can be one of the parts itself.
         left -= sum(
             _variant_bytes(r, variant, preferred_path, freed = False)
             for r in repos

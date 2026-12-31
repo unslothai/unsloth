@@ -708,7 +708,6 @@ def _scan_cached_gguf(
                 )
                 snapshot_path = _cached_model_snapshot_path(repo_path)
                 total_size = _repo_gguf_size_bytes(repo_info)
-                # Free up space offers what a deleted MiniMax-H3 leaves: it is no model.
                 if is_h3_bundle_repo(repo_id) and not repo_holds_denoiser(repo_info):
                     total_size = 0
                 has_variant_state, variant_state_size = _gguf_variant_state_summary(
