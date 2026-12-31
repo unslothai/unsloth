@@ -6,6 +6,8 @@ import { isUnifiedMemoryLoadRefusal } from "@/lib/unified-memory-load-refusal";
 import type { DownloadOffersRequest, OfferPlan } from "./offer-plans";
 
 const NEEDS_PYTORCH = "needs_pytorch";
+/** Too little RAM to load it here; "Download only" still fetches it. Mirrors diffusion_memory.HOST_RAM_REFUSAL_CODE. */
+export const HOST_RAM_REFUSAL = "host-ram";
 
 export const refused = ({ plan }: OfferPlan) => Boolean(plan.incompatible_reason || plan.plan_failed);
 
