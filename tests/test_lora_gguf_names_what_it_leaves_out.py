@@ -2,12 +2,15 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 import json
+import runpy
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
-from unsloth._lora_gguf_converter import LORA_CONVERTER_RUNNER
+_MODULE = Path(__file__).resolve().parents[1] / "unsloth" / "_lora_gguf_converter.py"
+LORA_CONVERTER_RUNNER = runpy.run_path(str(_MODULE))["LORA_CONVERTER_RUNNER"]
 
 _CONVERTER = """
 import sys
