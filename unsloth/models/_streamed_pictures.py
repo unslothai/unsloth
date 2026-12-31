@@ -78,7 +78,7 @@ def _share_one_stream(accelerator, dispatch, training):
                 # DataLoader refuses a plain assignment; Accelerate builds a new one from this attribute.
                 loader.__dict__["dataset"] = _OneStream(loader.dataset)
                 if not training:
-                    # Each worker fills its own last batch, and only filler at the very end is cut from the metrics.
+                    # Each worker fills its own last batch; only the final filler is cut from metrics.
                     loader.__dict__.update(
                         num_workers = 0, prefetch_factor = None, persistent_workers = False
                     )
@@ -100,7 +100,7 @@ def keep_streamed_pictures_whole(Trainer):
             accelerator = getattr(self, "accelerator", None)
             config = getattr(accelerator, "dataloader_config", None)
             dispatch = getattr(config, "dispatch_batches", False)
-            # Not left alone when False, as newer TRL sets for training: processes with fewer rows would end early.
+            # Applies when dispatch is False too (newer TRL sets it for training): processes with fewer rows end early.
             if config is None or not _reads_pictures(getattr(self, "data_collator", None)):
                 return original(self, *args, **kwargs)
             if dispatch:
