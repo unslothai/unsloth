@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+// eslint-disable-next-line no-restricted-imports -- pure helpers; the barrel would pull the whole chat in.
 import {
   imeOwnsInputKeydown,
   inputImeHandlers,
@@ -19,8 +20,9 @@ export function watchImeKeys(page: EventTarget): void {
   page.addEventListener("compositionend", onCompositionEnd, true);
   page.addEventListener(
     "keydown",
-    (event) => {
-      const { key, metaKey, ctrlKey, shiftKey, altKey, repeat, keyCode, timeStamp } = event as KeyboardEvent;
+    (pressed) => {
+      const event = pressed as KeyboardEvent;
+      const { key, metaKey, ctrlKey, shiftKey, altKey, repeat, keyCode, timeStamp } = event;
       const press = { key, metaKey, ctrlKey, shiftKey, altKey, repeat, keyCode, timeStamp, nativeEvent: event };
       if (imeOwnsInputKeydown(press, ime, { modifiedEnterSubmits: true }) && !repeat) owned.add(event);
     },
