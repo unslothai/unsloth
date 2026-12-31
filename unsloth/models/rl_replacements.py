@@ -5138,7 +5138,9 @@ def _unsloth_extend_rollout_log(self, columns, key, rows):
     """The completion table takes one copy of world-gathered rows; equal answers of one rank all stay."""
     copies = _unsloth_rollout_copies(self)
     world = self.accelerator.num_processes
-    if copies > 1 and rows and len(rows) % world == 0:
+    # Context parallel sets the same count; its table keeps TRL's rows.
+    cp = getattr(self, "_context_parallel_manager", None) is not None
+    if copies > 1 and not cp and rows and len(rows) % world == 0:
         local = len(rows) // world
         rows = [row for i, row in enumerate(rows) if i // local % copies == 0]
         # TRL sizes the window for every rank, so the previous step's rows would stay in it.
@@ -5203,12 +5205,15 @@ def grpo_trainer_tp_rollout_statistics(function_name, function):
     )
     if function_name != "_generate_and_score_completions":
         return function
-    function = re.sub(
+    table, found = re.subn(
         r"^([ \t]+)(self\._logs(?:\[\"(?:rewards|extra)\"\])?)\[([^\]\n]+)\]\.extend\((.+)\)$",
         r"\1_unsloth_extend_rollout_log(self, \2, \3, \4)",
         function,
         flags = re.MULTILINE,
     )
+    # Every column or none: log() fails on columns of unequal length.
+    if found == len(re.findall(r"self\._logs\b[^\n]*\.extend\(", function)):
+        function = table
     for rows in ("rewards", "advantages", "rewards_per_func[:, i]"):
         one = f"_unsloth_rollout_copy(self, {rows})"
         function = function.replace(f"nanstd({rows})", f"nanstd({one})")

@@ -63,8 +63,10 @@ def test_only_tensor_parallel_peers_save_the_random_state(monkeypatch, case):
         assert own is None and torch.equal(torch.get_rng_state(), drawn)
 
 
-@pytest.mark.parametrize("copies, cap", [(1, 8), (2, 8), (2, 4)])
-def test_tp_completion_table_keeps_each_replica_once(copies, cap):
+@pytest.mark.parametrize(
+    "copies, cap, cp", [(1, 8, False), (2, 8, False), (2, 4, False), (2, 8, True)]
+)
+def test_tp_completion_table_keeps_each_replica_once(copies, cap, cp):
     from collections import deque
 
     edit = _rl_replacements_function("grpo_trainer_tp_rollout_statistics")
@@ -93,10 +95,19 @@ def test_tp_completion_table_keeps_each_replica_once(copies, cap):
         ),
         args = types.SimpleNamespace(per_device_train_batch_size = 1, steps_per_generation = 2),
         _logs = logs,
+        _context_parallel_manager = object() if cp else None,
     )
     scope["log"](trainer, [0] * 8)
     # Equal texts in the same rank are distinct draws. A peer's extras may differ.
     rows = [1, 1, 2, 2, 3, 4, 5, 6]
     scope["log"](trainer, rows)
     for col in (logs["completion"], logs["rewards"]["score"], logs["extra"]["note"]):
-        assert list(col) == ([1, 1, 3, 4] if copies == 2 else rows)
+        assert list(col) == ([1, 1, 3, 4] if copies == 2 and not cp else rows)
+
+
+def test_completion_table_rewrite_takes_every_column_or_none():
+    edit = _rl_replacements_function("grpo_trainer_tp_rollout_statistics")
+    known = '    self._logs["completion"].extend(rows)\n'
+    assert "_unsloth_extend_rollout_log" in edit("_generate_and_score_completions", known)
+    unknown = '    self._logs["extra"][column].extend(\n        rows\n    )\n'
+    assert edit("_generate_and_score_completions", known + unknown) == known + unknown
