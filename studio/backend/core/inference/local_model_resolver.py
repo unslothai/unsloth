@@ -1042,9 +1042,6 @@ def index_generation() -> int:
 def invalidate_index(*, additions_only: bool = False) -> None:
     """additions_only keeps known hits served during a rebuild; otherwise trust is revoked."""
     global _scan, _warm_pending, _generation
-    from core.inference.model_cache_search import invalidate_location_memos
-
-    invalidate_location_memos()
     if not additions_only:
         from hub.utils import partial_verdict_cache
         partial_verdict_cache.invalidate()

@@ -114,10 +114,7 @@ function mountFolderReads(storeHost = true) {
     "scope",
     `with (scope) {${stripTypeScriptTypes(
       lift("  const lorasFromChatStore = ", "[loraModels, loraRefresh],\n  );") +
-        lift(
-          "  const quantReads = useRef",
-          "rows, cachedRefresh, localModelsRefresh, loraList]);",
-        ),
+        lift("  const quantReads = useRef", "rows, cachedRefresh, loraList]);"),
     )}}`,
   );
   const disk = new Map<string, string[]>();
@@ -153,7 +150,6 @@ function mountFolderReads(storeHost = true) {
       loraModels,
       source: { loraModels, lorasFromChatStore: storeHost || undefined },
       cachedRefresh: 1,
-      localModelsRefresh: 1,
       INVENTORY_FRESHNESS_WINDOW_MS: 30_000,
       QUANT_READ_CHUNK: 64,
       QUANT_READ_WORKERS: 6,

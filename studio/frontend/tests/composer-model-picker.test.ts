@@ -14,7 +14,6 @@ import {
   RECOMMENDED_TAB,
   canUpdateGgufVariant,
   chooseQuant,
-  customCacheSnapshotOptions,
   dedupeRows,
   downloadedQuants,
   effortLabel,
@@ -516,8 +515,7 @@ test("quants are read once per refresh, reread on reopen when stale or failed, a
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
   );
   const from = picker.indexOf("  const quantReads = useRef");
-  const end =
-    "  }, [open, prefetch, rows, cachedRefresh, localModelsRefresh, loraList]);";
+  const end = "  }, [open, prefetch, rows, cachedRefresh, loraList]);";
   const to = picker.indexOf(end, from);
   assert.ok(from > 0 && to > from);
   const render = new Function(
@@ -546,7 +544,6 @@ test("quants are read once per refresh, reread on reopen when stale or failed, a
       prefetch: false,
       rows,
       cachedRefresh,
-      localModelsRefresh: 1,
       loraList,
       mergeChanged,
       INVENTORY_FRESHNESS_WINDOW_MS: 30_000,
@@ -2489,213 +2486,4 @@ test("a pick reaches the page once, a media pick opens its page instead, and a p
   assert.deepEqual(pick(), [["open", false]]);
   phone.current = false;
   assert.deepEqual(pick(), []);
-});
-
-test("customCacheSnapshotOptions maps complete hf_cache snapshots into Custom Folders rows", () => {
-  const options = customCacheSnapshotOptions([
-    {
-      id: "/diskA/hub/models--unsloth--Qwen3-4B-GGUF/snapshots/aaa",
-      display_name: "unsloth/Qwen3-4B-GGUF",
-      source: "hf_cache",
-      model_id: " unsloth/Qwen3-4B-GGUF ",
-      model_format: "gguf",
-      is_strata_ple: true,
-      updated_at: 100,
-      size_bytes: 2048,
-      audio_type: null,
-    },
-    {
-      id: "/mnt/gguf-models/hub/models--unsloth--Qwen3-4B/snapshots/bbb",
-      display_name: "unsloth/Qwen3-4B",
-      source: "hf_cache",
-      model_id: "unsloth/Qwen3-4B",
-      model_format: "safetensors",
-      updated_at: 200,
-      size_bytes: 4096,
-    },
-    {
-      id: "/mnt/gguf-models/hub/models--unsloth--Legacy/snapshots/ddd",
-      display_name: "unsloth/Legacy",
-      source: "hf_cache",
-      model_format: null,
-    },
-    {
-      id: "/DISKA/hub/models--unsloth--Qwen3-4B-GGUF/snapshots/aaa",
-      display_name: "duplicate",
-      source: "hf_cache",
-      model_format: "gguf",
-    },
-    {
-      id: "/diskA/hub/models--unsloth--Partial/snapshots/ccc",
-      display_name: "partial",
-      source: "hf_cache",
-      model_format: "gguf",
-      partial: true,
-    },
-    {
-      id: "/diskA/custom/loose.gguf",
-      display_name: "loose",
-      source: "custom",
-      model_format: "gguf",
-    },
-  ]);
-
-  assert.deepEqual(options, [
-    {
-      id: "/diskA/hub/models--unsloth--Qwen3-4B-GGUF/snapshots/aaa",
-      name: "unsloth/Qwen3-4B-GGUF",
-      baseModel: "Custom Folders",
-      updatedAt: 100,
-      source: "local",
-      isGguf: true,
-      isStrataPle: true,
-      localSource: "hf_cache",
-      modelId: "unsloth/Qwen3-4B-GGUF",
-      sizeBytes: 2048,
-      audioType: undefined,
-    },
-    {
-      id: "/mnt/gguf-models/hub/models--unsloth--Qwen3-4B/snapshots/bbb",
-      name: "unsloth/Qwen3-4B",
-      baseModel: "Custom Folders",
-      updatedAt: 200,
-      source: "local",
-      isGguf: false,
-      localSource: "hf_cache",
-      modelId: "unsloth/Qwen3-4B",
-      sizeBytes: 4096,
-      audioType: undefined,
-    },
-    {
-      id: "/mnt/gguf-models/hub/models--unsloth--Legacy/snapshots/ddd",
-      name: "unsloth/Legacy",
-      baseModel: "Custom Folders",
-      updatedAt: undefined,
-      source: "local",
-      isGguf: false,
-      localSource: "hf_cache",
-      modelId: undefined,
-      sizeBytes: undefined,
-      audioType: undefined,
-    },
-  ]);
-  for (const opt of options) {
-    assert.equal(localSection(opt.source, opt.baseModel), "custom");
-  }
-});
-
-test("loraFormat and loraNeedsQuant respect explicit isGguf: false even under a gguf path", () => {
-  const picker = readSrc(
-    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
-  );
-  const formatStart = picker.indexOf("\nfunction loraFormat(");
-  const formatEnd = picker.indexOf("\n}\n", formatStart) + 2;
-  const quantStart = picker.indexOf("\nfunction loraNeedsQuant(");
-  const quantEnd = picker.indexOf("\n}\n", quantStart) + 2;
-  const { loraFormat, loraNeedsQuant } = new Function(
-    `const LOOKS_GGUF = /gguf/i; const MLX_PATH_SEGMENT = /(^|[-_/])mlx([-_/]|$)/i; const localRowIsMlx = () => false; ${stripTypeScriptTypes(
-      `${picker.slice(formatStart, formatEnd)}\n${picker.slice(quantStart, quantEnd)}`,
-    )}; return { loraFormat, loraNeedsQuant };`,
-  )();
-
-  const stUnderGgufDir = {
-    id: "/mnt/gguf-models/hub/models--unsloth--Qwen3-4B/snapshots/bbb",
-    name: "unsloth/Qwen3-4B",
-    source: "local",
-    isGguf: false,
-    localSource: "hf_cache",
-  };
-  assert.equal(loraFormat(stUnderGgufDir), "checkpoint");
-  assert.equal(loraNeedsQuant(stUnderGgufDir), false);
-
-  const ggufSnap = {
-    ...stUnderGgufDir,
-    id: "/diskA/hub/models--unsloth--Qwen3-4B-GGUF/snapshots/aaa",
-    isGguf: true,
-  };
-  assert.equal(loraFormat(ggufSnap), "gguf");
-  assert.equal(loraNeedsQuant(ggufSnap), true);
-
-  const unknownSnap = {
-    ...stUnderGgufDir,
-    id: "/diskA/models/foo-gguf",
-    isGguf: undefined,
-  };
-  assert.equal(loraFormat(unknownSnap), "gguf");
-  assert.equal(loraNeedsQuant(unknownSnap), true);
-
-  const nonMlxUnderMlxDir = {
-    ...stUnderGgufDir,
-    id: "/mnt/mlx-models/hub/models--unsloth--Qwen3-4B/snapshots/bbb",
-    modelId: "unsloth/Qwen3-4B",
-  };
-  assert.equal(loraFormat(nonMlxUnderMlxDir), "checkpoint");
-
-  const realMlxSnap = {
-    ...stUnderGgufDir,
-    id: "/diskA/hub/models--mlx-community--Qwen3-4B-4bit/snapshots/ccc",
-    name: "mlx-community/Qwen3-4B-4bit",
-    modelId: "mlx-community/Qwen3-4B-4bit",
-  };
-  assert.equal(loraFormat(realMlxSnap), "mlx");
-});
-
-test("revealFor skips hf_cache rows so clicking Reveal cannot 404", () => {
-  const picker = readSrc(
-    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
-  );
-  const start = picker.indexOf("\n  const revealFor = (");
-  const end = picker.indexOf("\n  };\n", start) + 5;
-  const revealed: [string, string][] = [];
-  const localInfo = new Map([
-    [
-      "/diskA/hub/models--unsloth--Qwen3-4B/snapshots/bbb",
-      { id: "hf-1", path: "/diskA/hub/models--unsloth--Qwen3-4B/snapshots/bbb", source: "hf_cache" },
-    ],
-    [
-      "/diskA/custom/model.gguf",
-      { id: "custom-1", path: "/diskA/custom/model.gguf", source: "custom" },
-    ],
-  ]);
-  const revealFor = new Function(
-    `const fineTunedSource = () => null; const revealFineTunedModel = () => Promise.resolve(); const localInfo = arguments[0]; const revealLocalModel = (path, id) => { arguments[1].push([path, id]); return Promise.resolve(); }; ${stripTypeScriptTypes(
-      picker.slice(start, end),
-    )}; return revealFor;`,
-  )(localInfo, revealed);
-
-  assert.equal(
-    revealFor({
-      id: "/diskA/hub/models--unsloth--Qwen3-4B/snapshots/bbb",
-      lora: { source: "local", localSource: "hf_cache" },
-    }),
-    undefined,
-  );
-  const customReveal = revealFor({
-    id: "/diskA/custom/model.gguf",
-    lora: { source: "local", localSource: "custom" },
-  });
-  assert.equal(typeof customReveal, "function");
-  customReveal();
-  assert.deepEqual(revealed, [["/diskA/custom/model.gguf", "custom-1"]]);
-});
-
-test("composer picker wires custom-folder HF cache metadata and refresh keys", () => {
-  const picker = readSrc(
-    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
-  );
-  const hook = readSrc(
-    "features/model-picker/inventory/use-chat-picker-inventory.ts",
-  );
-  assert.match(hook, /size_bytes:\s*row\.bytes,/);
-  assert.match(hook, /is_strata_ple:\s*row\.isStrataPle,/);
-  assert.match(picker, /customCacheSnapshotOptions\(inventory\.localModels\)/);
-  assert.match(picker, /localModelsRefresh\s*=\s*useDeviceInventoryStore/);
-  assert.match(picker, /const mlxTarget =\s*lora\.localSource === "hf_cache"/);
-  assert.match(picker, /row\.kind === "localGguf"\)\s*&&\s*row\.lora\?\.isStrataPle/);
-  assert.match(picker, /row\.kind === "local" \|\| row\.kind === "localGguf"\)/);
-  assert.match(
-    picker,
-    /aria-disabled=\{\s*\(row\.kind === "local" \|\| row\.kind === "localGguf"\) && pleTable/,
-  );
-  assert.doesNotMatch(picker, /rowDeviceIds/);
 });

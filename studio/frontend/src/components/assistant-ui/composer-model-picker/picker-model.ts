@@ -112,61 +112,6 @@ export function localSection(
   return "custom";
 }
 
-export interface CustomCacheSnapshotInput {
-  id: string;
-  display_name: string;
-  source: string;
-  model_id?: string | null;
-  model_format?: string | null;
-  partial?: boolean;
-  is_strata_ple?: boolean;
-  updated_at?: number | null;
-  size_bytes?: number | null;
-  audio_type?: string | null;
-}
-
-export interface CustomCacheSnapshotOption {
-  id: string;
-  name: string;
-  baseModel: "Custom Folders";
-  updatedAt?: number;
-  source: "local";
-  isGguf: boolean;
-  isStrataPle?: true;
-  localSource: "hf_cache";
-  modelId?: string;
-  sizeBytes?: number | null;
-  audioType?: string;
-}
-
-export function customCacheSnapshotOptions(
-  localModels: readonly CustomCacheSnapshotInput[],
-): CustomCacheSnapshotOption[] {
-  const options: CustomCacheSnapshotOption[] = [];
-  const seen = new Set<string>();
-  for (const model of localModels) {
-    const key = norm(model.id);
-    if (model.source !== "hf_cache" || model.partial || seen.has(key)) {
-      continue;
-    }
-    seen.add(key);
-    options.push({
-      id: model.id,
-      name: model.display_name,
-      baseModel: "Custom Folders",
-      updatedAt: model.updated_at ?? undefined,
-      source: "local",
-      isGguf: model.model_format === "gguf",
-      ...(model.is_strata_ple && { isStrataPle: true }),
-      localSource: "hf_cache",
-      modelId: model.model_id?.trim() || undefined,
-      sizeBytes: model.size_bytes ?? undefined,
-      audioType: model.audio_type ?? undefined,
-    });
-  }
-  return options;
-}
-
 export function orderBySection<T extends { section?: ListSection }>(
   rows: readonly T[],
 ): T[] {

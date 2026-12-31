@@ -279,6 +279,7 @@ def test_an_adapter_file_name_stays_in_its_repo():
 
 
 def test_planned_embedding_files_stay_in_their_snapshot(tmp_path, monkeypatch):
+    from core.inference import model_cache_search
     from core.rag.embed_llama_server import LlamaServerBackend
     from routes import settings
     from utils import embedding_model_settings
@@ -291,7 +292,7 @@ def test_planned_embedding_files_stay_in_their_snapshot(tmp_path, monkeypatch):
     other.write_bytes(b"other")
     planned = []
     monkeypatch.setattr(
-        LlamaServerBackend, "_cached_snapshot_dir", staticmethod(lambda repo: snapshot)
+        model_cache_search, "find_in_snapshots", lambda repo, lookup: lookup(snapshot)
     )
     monkeypatch.setattr(embedding_model_settings, "get_stored_gguf_files", lambda model: planned)
 

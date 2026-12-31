@@ -92,8 +92,6 @@ function toLocalModelInfo(row: LocalInventoryRow, opaqueKind?: FamilyOverrideArt
     model_id: row.modelId ?? row.repoId,
     model_format: row.modelFormat,
     opaque: taskOpaqueArtifactSupportsFamilyOverride(row.task, row.artifact, opaqueKind),
-    is_strata_ple: row.isStrataPle,
-    size_bytes: row.bytes,
     updated_at: epochMillisecondsToSeconds(row.updatedAt),
     task: row.task ?? null,
     audio_type: row.audioType ?? null,

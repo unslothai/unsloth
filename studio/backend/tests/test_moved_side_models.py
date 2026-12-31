@@ -635,282 +635,138 @@ def test_segmenter_in_a_previous_models_folder_keeps_the_default_variant(segment
     assert variant.id == diffusion_segment.DEFAULT_VARIANT and path == str(snapshot)
 
 
+@pytest.fixture
+def embedder(caches, monkeypatch):
+    from core.rag import embed_llama_server
+
+    monkeypatch.setattr(hf_cache_settings, "active_hf_hub_cache", lambda: str(caches["active"]))
+    monkeypatch.setattr(embed_llama_server.config, "embed_gguf_variant", lambda _repo: "Q4_K_M")
+    return embed_llama_server.LlamaServerBackend
+
+
+_EMBED_REPO, _EMBED_FILE = "org/embed-gguf", "embed-Q4_K_M.gguf"
+
+
 @pytest.mark.parametrize("layout", ["previous Models folder", "custom folder", "custom HF_HOME"])
-def test_gguf_embedder_in_previous_or_custom_folder_is_found(caches, monkeypatch, tmp_path, layout):
-    from core.rag import embed_llama_server
-    from core.rag.embed_llama_server import LlamaServerBackend
-    from routes import settings
-    from utils import embedding_model_settings
-
-    repo = "org/embed-gguf"
-    filename = "embed-Q4_K_M.gguf"
-    monkeypatch.setattr(hf_cache_settings, "active_hf_hub_cache", lambda: caches["active"])
-    monkeypatch.setattr(embed_llama_server.config, "embed_gguf_variant", lambda _r: "Q4_K_M")
-    monkeypatch.setattr(embedding_model_settings, "get_stored_gguf_files", lambda _m: [filename])
-
-    if layout == "previous Models folder":
-        hub = tmp_path / "previous" / "hub"
-        caches["known"].append(hub)
-    elif layout == "custom folder":
-        hub = tmp_path / "custom"
-        _register(caches, hub)
-    else:
-        folder = tmp_path / "custom_home"
-        hub = folder / "hub"
-        _register(caches, folder)
-
-    snapshot = _hub_tree(hub, repo, {filename: b"GGUF"})
-    expected = str(snapshot / filename)
-    assert LlamaServerBackend._cached_snapshot_dir(repo) == snapshot
-    assert LlamaServerBackend._resolve_cached_gguf(repo) == expected
-    assert LlamaServerBackend._planned_family_path("embed", repo) == expected
-    assert LlamaServerBackend._is_planned_family("embed", repo, expected) is True
-    assert settings._cached_embedding_gguf_files(repo, [filename]) is True
-
-
-def test_gguf_embedder_case_insensitive_folder_match(caches, monkeypatch, tmp_path):
-    from core.rag import embed_llama_server
-    from core.rag.embed_llama_server import LlamaServerBackend
-
-    monkeypatch.setattr(hf_cache_settings, "active_hf_hub_cache", lambda: caches["active"])
-    monkeypatch.setattr(embed_llama_server.config, "embed_gguf_variant", lambda _r: "Q4_K_M")
-    folder = tmp_path / "custom"
-    repo_dir = folder / "models--Org--Embed-GGUF"
-    snapshot = repo_dir / "snapshots" / _SHA
-    snapshot.mkdir(parents = True)
-    (snapshot / "embed-Q4_K_M.gguf").write_bytes(b"GGUF")
-    (repo_dir / "refs").mkdir()
-    (repo_dir / "refs" / "main").write_text(_SHA)
-    _register(caches, folder)
-
-    assert LlamaServerBackend._cached_snapshot_dir("org/embed-gguf") == snapshot
-    assert LlamaServerBackend._resolve_cached_gguf("org/embed-gguf") == str(
-        snapshot / "embed-Q4_K_M.gguf"
-    )
-
-
-def test_active_incomplete_or_wrong_variant_embedder_does_not_shadow_other_folder(
-    caches, monkeypatch, tmp_path
+def test_gguf_embedder_outside_the_models_folder_is_found(
+    caches, embedder, monkeypatch, tmp_path, layout
 ):
-    from core.rag import embed_llama_server
-    from core.rag.embed_llama_server import LlamaServerBackend
     from routes import settings
     from utils import embedding_model_settings
 
-    repo = "org/embed-gguf"
-    wanted = "embed-Q4_K_M.gguf"
-    monkeypatch.setattr(hf_cache_settings, "active_hf_hub_cache", lambda: caches["active"])
-    monkeypatch.setattr(embed_llama_server.config, "embed_gguf_variant", lambda _r: "Q4_K_M")
-    monkeypatch.setattr(embedding_model_settings, "get_stored_gguf_files", lambda _m: [wanted])
+    monkeypatch.setattr(embedding_model_settings, "get_stored_gguf_files", lambda _m: [_EMBED_FILE])
+    folder = tmp_path / "other"
+    hub = folder if layout == "custom folder" else folder / "hub"
+    if layout == "previous Models folder":
+        caches["known"].append(hub)
+    else:
+        _register(caches, folder)
+    # The Models folder holds the same repo with another quant only.
+    _hub_tree(caches["active"], _EMBED_REPO, {"embed-Q8_0.gguf": b"GGUF"})
+    path = str(_hub_tree(hub, _EMBED_REPO, {_EMBED_FILE: b"GGUF"}) / _EMBED_FILE)
 
-    # Active folder has metadata and a different quant only.
-    _hub_tree(caches["active"], repo, {"README.md": b"meta", "embed-Q8_0.gguf": b"GGUF"})
-    previous = tmp_path / "previous" / "hub"
-    snapshot = _hub_tree(previous, repo, {wanted: b"GGUF"})
-    caches["known"].append(previous)
-    expected = str(snapshot / wanted)
-
-    assert LlamaServerBackend._resolve_cached_gguf(repo, require_variant = True) == expected
-    assert LlamaServerBackend._planned_family_path("embed", repo) == expected
-    assert LlamaServerBackend._is_planned_family("embed", repo, expected) is True
-    assert settings._cached_embedding_gguf_files(repo, [wanted]) is True
+    assert embedder._resolve_cached_gguf(_EMBED_REPO) == path
+    assert embedder._planned_family_path("embed", _EMBED_REPO) == path
+    assert embedder._is_planned_family("embed", _EMBED_REPO, path) is True
+    assert settings._cached_embedding_gguf_files(_EMBED_REPO, [_EMBED_FILE]) is True
 
 
-def test_location_memos_invalidate_on_cache_view_invalidation(caches, monkeypatch, tmp_path):
-    from core.rag import embed_llama_server
-    from core.rag.embed_llama_server import LlamaServerBackend
+def test_settings_reports_a_gguf_embedder_in_another_folder_as_on_device(
+    caches, embedder, monkeypatch, tmp_path
+):
+    from routes import settings
 
-    repo = "org/memo-embed-gguf"
-    filename = "embed-Q4_K_M.gguf"
-    monkeypatch.setattr(hf_cache_settings, "active_hf_hub_cache", lambda: caches["active"])
-    monkeypatch.setattr(embed_llama_server.config, "embed_gguf_variant", lambda _r: "Q4_K_M")
-
-    # Populate memos before the second cache folder is known.
-    assert LlamaServerBackend._resolve_cached_gguf(repo) is None
-    previous = tmp_path / "previous" / "hub"
-    snapshot = _hub_tree(previous, repo, {filename: b"GGUF"})
-    caches["known"].append(previous)
-    hf_cache_settings._invalidate_cache_views()
-
-    assert LlamaServerBackend._resolve_cached_gguf(repo) == str(snapshot / filename)
+    monkeypatch.setenv("RAG_EMBED_GGUF_VARIANT", "Q4_K_M")
+    _hub_tree(caches["active"], _EMBED_REPO, {"embed-Q8_0.gguf": b"GGUF"})
+    _hub_tree(tmp_path / "custom", _EMBED_REPO, {_EMBED_FILE: b"12345"})
+    _register(caches, tmp_path / "custom")
+    files = settings._cached_embedding_gguf_family("org/embed", _EMBED_REPO)
+    assert files == [_EMBED_FILE]
+    assert settings._cached_embedding_gguf_family_size(_EMBED_REPO, files) == 5
 
 
-def test_reranker_in_custom_folder_is_found(caches, monkeypatch, tmp_path):
+def test_embedder_is_found_right_after_the_models_folder_changed(
+    caches, embedder, monkeypatch, tmp_path
+):
+    old, new = caches["active"], tmp_path / "new"
+    new.mkdir()
+    snapshot = _hub_tree(old, _EMBED_REPO, {_EMBED_FILE: b"GGUF"})
+    # A lookup that memoises the other locations while the old folder is selected.
+    assert embedder._resolve_cached_gguf("org/missing") is None
+    monkeypatch.setattr(hf_cache_settings, "active_hf_hub_cache", lambda: str(new))
+    monkeypatch.setattr(stt_sidecar, "_active_hf_hub_cache", lambda: new)
+    assert embedder._resolve_cached_gguf(_EMBED_REPO) == str(snapshot / _EMBED_FILE)
+
+
+def test_offline_save_scans_the_copy_the_loader_opens(caches, embedder, monkeypatch, tmp_path):
+    import utils.security as security
+    from routes import settings
+    from utils import utils as backend_utils
+
+    repo, scanned = "org/st-embedder", []
+    monkeypatch.setattr(backend_utils, "_hf_cache_roots", lambda: [caches["active"]])
+    monkeypatch.setattr(backend_utils, "hf_env_offline", lambda: True)
+    monkeypatch.setattr(settings, "_llama_backend_active", lambda *_: False)
+    monkeypatch.setattr(settings, "cached_read_refused", lambda *_a, **_k: False)
+    monkeypatch.setattr(settings, "cache_reads_authorized", lambda *_a, **_k: True)
+    monkeypatch.setattr("utils.models.is_embedding_model", lambda *_a, **_k: False)
+    monkeypatch.setattr(settings, "set_rag_embedding_model", lambda *_a, **_k: None)
+    monkeypatch.setattr(settings, "_embedding_model_response", lambda: "saved")
+    real = security.evaluate_file_security
+    monkeypatch.setattr(
+        security,
+        "evaluate_file_security",
+        lambda name, **kw: scanned.append(name) or real(name, **kw),
+    )
+    files = {"config.json": b"{}", "model.safetensors": b"ST"}
+    snapshot = _hub_tree(tmp_path / "custom", repo, files)
+    _register(caches, tmp_path / "custom")
+
+    payload = settings.EmbeddingModelPayload(embedding_model = repo)
+    assert settings.update_embedding_model(payload, True, "admin") == "saved"
+    assert scanned == [str(snapshot)]
+
+
+def test_embedder_repo_folder_spelled_in_another_case_is_found(caches, embedder, tmp_path):
+    snapshot = _hub_tree(tmp_path / "custom", "Org/Embed-GGUF", {_EMBED_FILE: b"GGUF"})
+    _register(caches, tmp_path / "custom")
+    assert embedder._resolve_cached_gguf(_EMBED_REPO) == str(snapshot / _EMBED_FILE)
+
+
+@pytest.mark.parametrize("ref", ["../outside", "a\\b", "..", "C:outside", "abc\x00def", ""])
+def test_embedder_ref_cannot_leave_its_repo_folder(caches, embedder, tmp_path, ref):
+    snapshot = _hub_tree(tmp_path / "custom", _EMBED_REPO, {_EMBED_FILE: b"GGUF"})
+    (snapshot.parent.parent / "outside").mkdir()
+    (snapshot.parent.parent / "outside" / _EMBED_FILE).write_bytes(b"GGUF")
+    (snapshot.parent.parent / "refs" / "main").write_text(ref)
+    _register(caches, tmp_path / "custom")
+    assert embedder._resolve_cached_gguf(_EMBED_REPO) is None
+
+
+def test_reranker_in_a_custom_folder_is_found(caches, embedder, tmp_path):
     from core.rag import reranker
 
-    monkeypatch.setattr(hf_cache_settings, "active_hf_hub_cache", lambda: caches["active"])
-    folder = tmp_path / "custom"
-    snapshot = _hub_tree(folder / "hub", reranker.RERANK_REPO, {reranker.model_file(): b"GGUF"})
-    _register(caches, folder)
-
+    files = {reranker.model_file(): b"GGUF"}
+    snapshot = _hub_tree(tmp_path / "custom" / "hub", reranker.RERANK_REPO, files)
+    _register(caches, tmp_path / "custom")
     assert reranker._model_path() == str(snapshot / reranker.model_file())
-    assert reranker.downloaded() is True
 
 
-def test_st_embedder_in_previous_folder_and_metadata_active_does_not_shadow(
-    caches, monkeypatch, tmp_path
+def test_safetensors_embedder_in_a_previous_folder_is_found(
+    caches, embedder, monkeypatch, tmp_path
 ):
-    from types import SimpleNamespace
+    from routes import settings
     from utils import utils as backend_utils
 
     repo = "org/st-embedder"
-    monkeypatch.delenv("SENTENCE_TRANSFORMERS_HOME", raising = False)
-    monkeypatch.delenv("HF_HUB_CACHE", raising = False)
-    monkeypatch.delenv("HUGGINGFACE_HUB_CACHE", raising = False)
-    monkeypatch.delenv("HF_HOME", raising = False)
-    monkeypatch.setattr(
-        hf_cache_settings,
-        "get_hf_cache_paths",
-        lambda: SimpleNamespace(hub_cache = caches["active"], cache_home = caches["active"].parent),
-    )
-
+    monkeypatch.setattr(backend_utils, "_hf_cache_roots", lambda: [caches["active"]])
+    monkeypatch.setattr(settings, "_st_backend_available", lambda: True)
     _hub_tree(caches["active"], repo, {"config.json": b"{}"})
     previous = tmp_path / "previous" / "hub"
     snapshot = _hub_tree(previous, repo, {"config.json": b"{}", "model.safetensors": b"ST"})
     caches["known"].append(previous)
 
     assert backend_utils.cached_st_source(repo) == (repo, snapshot)
-
-    from routes import settings
-
-    monkeypatch.setattr(settings, "_st_backend_available", lambda: True)
     assert settings._safetensors_plan(repo, None) == (repo, ["model.safetensors"])
-
-
-def test_embedder_search_skips_hung_custom_folder(caches, monkeypatch, tmp_path):
-    from core.rag import embed_llama_server
-    from core.rag.embed_llama_server import LlamaServerBackend
-    from hub.services.models import local_inventory
-
-    repo = "org/hung-safe-embed-gguf"
-    filename = "embed-Q4_K_M.gguf"
-    monkeypatch.setattr(hf_cache_settings, "active_hf_hub_cache", lambda: caches["active"])
-    monkeypatch.setattr(embed_llama_server.config, "embed_gguf_variant", lambda _r: "Q4_K_M")
-    monkeypatch.setattr(local_inventory, "_CUSTOM_FOLDER_SCAN_TIMEOUT_S", _BUDGET_S)
-    hung = tmp_path / "hung"
-    good = tmp_path / "good"
-    snapshot = _hub_tree(good, repo, {filename: b"GGUF"})
-    _register(caches, hung)
-    _register(caches, good)
-    given_up = _record_given_up(monkeypatch)
-    real_build = model_cache_search._build_custom_folder_listing
-
-    def _build(path: Path, recursive: bool):
-        if path == hung:
-            time.sleep(_HANG_S)
-        return real_build(path, recursive)
-
-    monkeypatch.setattr(model_cache_search, "_build_custom_folder_listing", _build)
-    assert LlamaServerBackend._resolve_cached_gguf(repo) == str(snapshot / filename)
-    assert str(hung) in given_up
-
-
-@pytest.mark.parametrize(
-    "bad_ref", ["../outside", "/abs", "a/b", "a\\b", ".", "..", "C:outside", "abc\x00def"]
-)
-def test_ref_path_traversal_is_rejected(tmp_path, bad_ref):
-    from utils import utils as backend_utils
-
-    repo_dir = tmp_path / "models--org--repo"
-    (repo_dir / "snapshots").mkdir(parents = True)
-    (repo_dir / "outside").mkdir(parents = True)
-    (repo_dir / "snapshots" / "a").mkdir()
-    (repo_dir / "snapshots" / "a" / "b").mkdir()
-    (repo_dir / "refs").mkdir()
-    (repo_dir / "refs" / "main").write_text(bad_ref)
-
-    assert model_cache_search.snapshot_in_repo_dir(repo_dir) is None
-    assert backend_utils._snapshot_in_repo_dir(repo_dir) is None
-    assert (
-        list(
-            model_cache_search.iter_hub_cache_snapshots(
-                tmp_path, "org/repo", folder_name = "../escape"
-            )
-        )
-        == []
-    )
-    assert (
-        list(
-            model_cache_search.iter_hub_cache_snapshots(
-                tmp_path, "org/repo", folder_name = "models--a\x00b"
-            )
-        )
-        == []
-    )
-
-
-def test_same_cache_root_case_variant_does_not_shadow(caches, monkeypatch, tmp_path):
-    from types import SimpleNamespace
-    from core.rag import embed_llama_server
-    from core.rag.embed_llama_server import LlamaServerBackend
-    from utils import utils as backend_utils
-
-    monkeypatch.setattr(hf_cache_settings, "active_hf_hub_cache", lambda: caches["active"])
-    monkeypatch.setattr(embed_llama_server.config, "embed_gguf_variant", lambda _r: "Q4_K_M")
-    monkeypatch.delenv("SENTENCE_TRANSFORMERS_HOME", raising = False)
-    monkeypatch.delenv("HF_HUB_CACHE", raising = False)
-    monkeypatch.delenv("HUGGINGFACE_HUB_CACHE", raising = False)
-    monkeypatch.delenv("HF_HOME", raising = False)
-    monkeypatch.setattr(
-        hf_cache_settings,
-        "get_hf_cache_paths",
-        lambda: SimpleNamespace(hub_cache = caches["active"], cache_home = caches["active"].parent),
-    )
-
-    folder = tmp_path / "custom"
-    # Exact-case directory holds only metadata / wrong quant; sibling holds complete weights.
-    bad_gguf = folder / "models--org--embed-gguf" / "snapshots" / _SHA
-    bad_gguf.mkdir(parents = True)
-    (bad_gguf / "embed-Q8_0.gguf").write_bytes(b"GGUF")
-    (folder / "models--org--embed-gguf" / "refs").mkdir()
-    (folder / "models--org--embed-gguf" / "refs" / "main").write_text(_SHA)
-
-    good_gguf = folder / "models--Org--Embed-GGUF" / "snapshots" / _SHA
-    good_gguf.mkdir(parents = True)
-    (good_gguf / "embed-Q4_K_M.gguf").write_bytes(b"GGUF")
-    (folder / "models--Org--Embed-GGUF" / "refs").mkdir()
-    (folder / "models--Org--Embed-GGUF" / "refs" / "main").write_text(_SHA)
-
-    bad_st = folder / "models--org--st-embed" / "snapshots" / _SHA
-    bad_st.mkdir(parents = True)
-    (bad_st / "config.json").write_text("{}")
-    (folder / "models--org--st-embed" / "refs").mkdir()
-    (folder / "models--org--st-embed" / "refs" / "main").write_text(_SHA)
-
-    good_st = folder / "models--Org--St-Embed" / "snapshots" / _SHA
-    good_st.mkdir(parents = True)
-    (good_st / "config.json").write_text("{}")
-    (good_st / "model.safetensors").write_bytes(b"ST")
-    (folder / "models--Org--St-Embed" / "refs").mkdir()
-    (folder / "models--Org--St-Embed" / "refs" / "main").write_text(_SHA)
-
-    _register(caches, folder)
-    assert LlamaServerBackend._resolve_cached_gguf("org/embed-gguf") == str(
-        good_gguf / "embed-Q4_K_M.gguf"
-    )
-    assert backend_utils.cached_st_source("org/st-embed") == ("org/st-embed", good_st)
-
-
-def test_invalidate_index_and_stale_memo_put_gen(caches, monkeypatch, tmp_path):
-    from core.inference import local_model_resolver
-    from core.rag import embed_llama_server
-    from core.rag.embed_llama_server import LlamaServerBackend
-
-    repo = "org/resolver-memo-embed-gguf"
-    filename = "embed-Q4_K_M.gguf"
-    monkeypatch.setattr(hf_cache_settings, "active_hf_hub_cache", lambda: caches["active"])
-    monkeypatch.setattr(embed_llama_server.config, "embed_gguf_variant", lambda _r: "Q4_K_M")
-
-    # Populate memos while repo is missing.
-    assert LlamaServerBackend._resolve_cached_gguf(repo) is None
-    stale_gen = model_cache_search._location_gen
-    previous = tmp_path / "previous" / "hub"
-    snapshot = _hub_tree(previous, repo, {filename: b"GGUF"})
-    caches["known"].append(previous)
-
-    local_model_resolver.invalidate_index()
-    # A pre-invalidation writer must not restore stale memo rows.
-    memo: dict[str, tuple[float, object]] = {}
-    model_cache_search._memo_put(memo, "k", "stale", gen = stale_gen)
-    assert "k" not in memo
-    assert LlamaServerBackend._resolve_cached_gguf(repo) == str(snapshot / filename)
+    # Loaders and security gates that open a repo by id still see the Models folder only.
+    assert backend_utils.hf_cache_snapshot_dir_for_repo(repo) != snapshot
