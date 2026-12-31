@@ -6786,6 +6786,34 @@ def pin_denoiser_for_call(
         return None
 
 
+# "0": blocks stay on the card on Windows whatever RAM plus page file can still back.
+WINDOWS_COMMIT_BLOCKS_ENV = "UNSLOTH_DIFFUSION_WINDOWS_COMMIT_BLOCKS"
+# Families whose blocks on the card are checked against it.
+_COMMIT_CHECKED_FAMILIES = frozenset({"krea-2"})
+_COMMIT_SPARE_MIB = 1024
+
+
+def _windows_commit_short_mib(
+    family: Optional[str], card_mib: int, encoders_mib: int, window_mib: int
+) -> int:
+    """MiB that RAM plus page file lack for a placement: Windows charges it for the card's memory too (#16015).
+
+    ``encoders_mib`` may be page-locked; copies on their way to the card take a window of RAM as well.
+    """
+    if (
+        sys.platform != "win32"
+        or str(family or "").lower() not in _COMMIT_CHECKED_FAMILIES
+        or _env_off(WINDOWS_COMMIT_BLOCKS_ENV)
+    ):
+        return 0
+    from .diffusion_fast_load import _commit_room_mib
+
+    locked = int(encoders_mib) if int(encoders_mib) <= (_pin_budget_mib() or 0) else 0
+    need = int(card_mib) + locked + 2 * max(0, int(window_mib)) + _COMMIT_SPARE_MIB
+    room = _commit_room_mib()
+    return max(0, need - int(room)) if room is not None else need
+
+
 def _refine_plan_from_loaded_weights(
     pipe: Any,
     plan: MemoryPlan,
@@ -7203,6 +7231,22 @@ def _refine_plan_from_loaded_weights(
                     pipe.__dict__[_STARVED_HEADROOM_ATTR] = (int(headroom), bool(cfg_off_only))
                 except Exception:
                     pass
+            return plan
+        te_on_card = encoders if policy == OFFLOAD_GROUP and not stream_te else te_room
+        short = _windows_commit_short_mib(
+            family,
+            dit_room + te_on_card + priced_other + headroom,
+            encoders - te_on_card,
+            0 if dit_room >= dit else _stream_window_mib(pipe),
+        )
+        if short > 0:
+            if logger is not None:
+                logger.info(
+                    "diffusion.memory: every block streams: %d MiB of them on the card need %d MiB more than Windows "
+                    "can back with RAM plus page file",
+                    int(dit_room),
+                    short,
+                )
             return plan
         if whole_dit or wide_dit:
             estimates["resident_dit_slack_mib"] = _resident_dit_slack_mib(memory)
