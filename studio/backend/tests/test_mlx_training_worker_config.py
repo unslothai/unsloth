@@ -412,7 +412,7 @@ def test_mlx_vlm_adapter_applies_chw_layout_to_message_images():
 
 
 class _SizedZoo:
-    """unsloth_zoo.mlx.utils as far as _mlx_training_size needs it: pictures shrink to size only if nobody else holds them."""
+    """The part of unsloth_zoo.mlx.utils that _mlx_training_size needs."""
 
     def __init__(self):
         self.asked, self.left = [], []
@@ -449,7 +449,6 @@ def test_mlx_training_size_is_the_size_of_the_trainer(monkeypatch):
 
     assert callable(_worker._mlx_training_size(model, processor, None))
     assert zoo.asked == [(None, model._config, processor)]
-    # A size of the user is applied by the worker; without an image processor the trainer picks another one.
     assert _worker._mlx_training_size(model, processor, 512) is None
     assert _worker._mlx_training_size(model, types.SimpleNamespace(), None) is None
     _use_zoo(monkeypatch, types.SimpleNamespace(_resolve_vlm_image_size = None))
@@ -491,7 +490,7 @@ def test_mlx_adapter_keeps_no_original_picture_at_training_size(monkeypatch, kin
     gc.disable()
     try:
         if kind != "dataset":
-            # A picture that failed on a thread leaves this behind: error -> frame -> rows, and back to the error.
+            # What a broken picture's error leaves behind.
             cycle = [list(rows)]
             cycle.append(cycle)
             del cycle

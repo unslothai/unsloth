@@ -2666,7 +2666,7 @@ def _mlx_audio_rows(
 
 
 def _mlx_training_size(model, processor, resize):
-    """unsloth-zoo's own rule: fit(read) is the row that read() returns, with its pictures at the size MLXTrainer uses."""
+    """fit(read) is the row that read() returns, with its pictures at the size MLXTrainer uses."""
     if resize is not None or getattr(processor, "image_processor", None) is None:
         return None
     try:
@@ -2772,10 +2772,10 @@ def _adapt_for_mlx_vlm(
     def taken(index):
         item = items[index]
         if isinstance(items, list):
-            items[index] = None  # or the original picture would stay in memory beside the small one
+            items[index] = None  # or it keeps the original picture
         return adapt(item)
 
-    # The error of a broken picture is a cycle that still holds the formatter's rows, and fit leaves pictures that are held.
+    # A broken picture's error is a cycle that holds the formatter's rows, and fit leaves held pictures.
     gc.collect()
     return [fit(lambda: taken(index)) for index in range(len(items))]
 

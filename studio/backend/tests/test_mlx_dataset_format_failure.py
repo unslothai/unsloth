@@ -104,7 +104,6 @@ def test_a_failed_train_dataset_stops_the_run(branch):
 
 
 def test_a_vision_run_keeps_only_the_adapted_rows():
-    """The formatted rows hold the original pictures, and these names live as long as the training."""
     result = _run(branch = "is_vlm")
 
     assert (result["dataset"], result["eval_dataset"]) == ("FORMATTED_TRAIN", "FORMATTED_EVAL")
