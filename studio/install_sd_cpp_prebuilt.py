@@ -1163,6 +1163,7 @@ def _safe_extractall(zf: zipfile.ZipFile, target: Path) -> None:
     for dest, _ in written:
         if dest.is_symlink():
             dest.unlink()
+    _set_shared_files_aside(base, [dest for dest, _ in written])
     zf.extractall(target, members = plain)
     for dest, link_target, member in links:
         # Re-resolved here: an earlier member can turn this parent into a link outside base.
@@ -1471,9 +1472,9 @@ def _remove_stale_leftovers(target: Path) -> None:
     """Removes day-old leftovers; installs share no lock file, so age is the only guard."""
     cutoff = time.time() - _STALE_LEFTOVER_SECONDS
     found = list(target.parent.glob(".sd-cpp-verify-*"))
-    found += [
-        p for p in target.parent.glob(f".{target.name}.old-*") if (p / OWNERSHIP_MARKER).is_file()
-    ]
+    # No ownership marker needed: Windows can stop halfway through deleting one, at a loaded DLL.
+    old = re.compile(re.escape(f".{target.name}.old-") + r"\d+")
+    found += [p for p in target.parent.glob(f".{target.name}.old-*") if old.fullmatch(p.name)]
     found += [p for pattern in ("*.zip", "*.tar.gz") for p in target.glob(pattern)]
     for path in found:
         try:
@@ -1941,10 +1942,9 @@ def _keep_other_files(old: Path, tree: Path) -> None:
     shutil.copytree(old, tree, symlinks = True, ignore = skip, copy_function = link, dirs_exist_ok = True)
 
 
-def _set_shared_files_aside(target: Path, names: Sequence[str]) -> None:
+def _set_shared_files_aside(base: Path, paths: Sequence[Path]) -> None:
     """A slim install shares files with llama.cpp: written in place, llama.cpp's would change too."""
-    base = Path(os.path.realpath(target))
-    shared = [p for p in (base / name for name in names) if p.is_file() and p.stat().st_nlink > 1]
+    shared = [p for p in dict.fromkeys(paths) if p.is_file() and p.stat().st_nlink > 1]
     if not shared:
         return
     # Windows refuses to delete a DLL that a running llama.cpp has loaded, but not to move it.
@@ -2067,7 +2067,6 @@ def install(
             old_libraries = _library_stamps(target) if _may_own else {}
             # zipfile rewrites in place, so overwriting already counts as replacing.
             replacing = bool(supplied) and _tree_has_binaries(target)
-            _set_shared_files_aside(target, zf.namelist())
             _safe_extractall(zf, target)
         # Without a new sd-cli, sweeping would lose the working copy.
         cli_name = _binary_names()[0]

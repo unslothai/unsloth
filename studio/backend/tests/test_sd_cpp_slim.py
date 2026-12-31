@@ -484,6 +484,44 @@ def test_to_vulkan_and_back(host):
     assert [p.name for p in host.home.iterdir() if p.name.startswith(".")] == []
 
 
+def test_an_unsafe_archive_does_not_move_files_outside_the_install(host):
+    host.install()
+    mine, link = host.home / "mine.txt", host.home / "link.txt"
+    mine.write_text("mine")
+    os.link(mine, link)
+    asset = host.release["assets"][0]
+    digest = host._zip(TAG, asset["name"], {M._binary_names()[0]: "bad", "../../mine.txt": "bad"})
+    asset["digest"] = f"sha256:{digest}"
+    with pytest.raises(RuntimeError, match = "unsafe path"):
+        host.install()
+    assert mine.read_text() == "mine"
+
+
+def test_a_later_archive_does_not_write_into_shared_files(host):
+    """The CUDA runtime of a Windows release is a second archive over the same folder."""
+    host.publish_slim()
+    host.install()
+    name = LINUX_LIBS[0]
+    before = (host.llama / name).read_text()
+    path = host.home / "cudart.zip"
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr(f"sd/{name}", "other")
+    with zipfile.ZipFile(path) as zf:
+        M._safe_extractall(zf, host.root)
+    assert host.bin(name).read_text() == "other" and (host.llama / name).read_text() == before
+
+
+def test_a_half_deleted_old_install_is_removed_later(host):
+    old = host.home / f".{host.root.name}.old-123"
+    other = host.home / f".{host.root.name}.old-mine"
+    for folder in (old, other):
+        (folder / "sd").mkdir(parents = True)
+        os.utime(folder, (1, 1))
+    host.publish_slim()
+    host.install()
+    assert host.kind == "slim" and not old.exists() and other.is_dir()
+
+
 def test_a_new_card_and_a_new_pin_replace_the_small_package(host, monkeypatch, capsys):
     host.publish_slim()
     host.install()
@@ -635,3 +673,8 @@ def test_a_library_that_a_running_llama_cpp_has_loaded(host):
         free = ctypes.WinDLL("kernel32").FreeLibrary
         free.argtypes = [ctypes.c_void_p]
         free(loaded._handle)
+    left = [p for p in host.home.iterdir() if p.name.startswith(".")]
+    for path in left:
+        os.utime(path, (1, 1))
+    M._remove_stale_leftovers(host.root)
+    assert [p.name for p in host.home.iterdir() if p.name.startswith(".")] == []
