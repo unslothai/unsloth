@@ -286,6 +286,31 @@ test("Video: a start handed over from another page replaces one that still arriv
   assert.deepEqual([dropped, held], [["start"], [{ dataUrl: "animate" }]]);
 });
 
+test("Video: a start that replaces an uploaded clip to continue keeps the remembered press", () => {
+  for (const supportsFirstFrame of [true, false]) {
+    const page: Record<string, unknown> = {
+      supportsFirstFrame,
+      heldStart: null,
+      firstFrame: null,
+      lastFrame: null,
+      continuationClip: { dataUrl: "uploaded" },
+      referenceImages: [],
+      referenceVideos: [],
+      referenceAudios: [],
+      continued: { current: null },
+      setHeldStart: (start: unknown) => (page.heldStart = start),
+      setFirstFrame: (url: unknown) => (page.firstFrame = url),
+      dropContinuationClip: () => (page.continuationClip = null),
+    };
+    const count = () => handler<number>(VIDEO, "inputCount", page);
+    handler<(start: object) => void>(VIDEO, "holdStart", page)({ dataUrl: "last" });
+    const drawn = count();
+    effect(VIDEO, "continued.current = heldStart", page)();
+    assert.equal(count(), drawn, "a lower count would forget the press");
+    assert.equal(page.continuationClip === null, supportsFirstFrame);
+  }
+});
+
 test("Video: every clip of one press keeps the clip it continues, also when another is chosen meanwhile", async () => {
   for (const generating of [true, false]) {
     const sent: [string | undefined, string | undefined, number][] = [];

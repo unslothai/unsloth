@@ -1725,8 +1725,10 @@ function VideoGenerator({
     setStartFrom(from);
     dropArriving("start");
     setHeldStart(start);
+    // In the same drawing: a clip removed after it would count as a removed input and forget the press.
+    if (supportsFirstFrame) dropContinuationClip("a start frame replaces it");
     if (start.prompt) setPrompt((current) => (current.trim() ? current : (start.prompt ?? "")));
-  }, [dropArriving]);
+  }, [dropArriving, dropContinuationClip, supportsFirstFrame]);
   useEffect(() => {
     if (!active || !offeredStart) return;
     const start = useVideoStartHandoffStore.getState().take();
