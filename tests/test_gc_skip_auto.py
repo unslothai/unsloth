@@ -1208,6 +1208,8 @@ def _graphs(
     module = types.ModuleType("unsloth.models._block_compile")
     module.held, module.asked = [held], []
     module.graph_pool_bytes = lambda device = None: module.held[0]
+    module.driver = [0]
+    module.graph_driver_bytes = lambda device = None: module.driver[0]
     module.kept_layers_replay = lambda tokens, room = None: (
         module.asked.append((tokens, room)) or replays(tokens, room)
     )
@@ -1310,7 +1312,12 @@ def test_layers_kept_beside_the_graph_pool_are_counted_without_its_memory(monkey
     # All layers of the short batch live in the pool; the long one keeps its own beside it.
     assert planner.count_for(1, 16) == 8 and graphs.asked[-1] == (16, room)
     assert planner.count_for(1, longer) < long
-    graphs.held[0] = 0
+    # The driver's own memory for the graphs is gone for every batch, and for the pool to come.
+    counts = planner.count_for(1, 16), planner.count_for(1, longer)
+    graphs.driver[0] = gib
+    assert planner.pool_room() < room
+    assert planner.count_for(1, 16) == 8 and planner.count_for(1, longer) < counts[1]
+    graphs.held[0] = graphs.driver[0] = 0
     assert (planner.count_for(1, 16), planner.count_for(1, longer)) == (short, long)
     # What the pool may hold leaves a step of the longest batch its memory.
     s = planner.sizing

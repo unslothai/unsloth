@@ -986,6 +986,9 @@ def _new_cudagraph_state():
         "gc_kinds": weakref.WeakSet(),
         "shared_kv_writes": 0,
         "plan": _new_shape_plan(),
+        "kept_tokens": 0,  # the longest batch whose layers were all kept in the pool
+        "outside": {},  # per card: memory in use outside torch before the first graph
+        "refused": set(),  # (pool, run, batch shape, recomputed) that found no room in the pool
         "pool_bytes": (None, {}),  # per card: what the pools held after that many recordings
     }
 
@@ -1703,6 +1706,11 @@ def _graphed_call(compiled, device, *args, **kwargs):
     """Records the compile ids of tree functions this block built, so release knows the pool is ours."""
     managers = _CUDAGRAPH_STATE["managers"]
     manager = managers.get(device)
+    if manager is None and device not in _CUDAGRAPH_STATE["outside"]:
+        try:
+            _CUDAGRAPH_STATE["outside"][device] = _outside_torch(device)
+        except Exception:
+            pass
     if manager is None:
         # The manager may predate the first block call (another region made it).
         manager = _tree_manager(device)
@@ -1814,7 +1822,9 @@ def _release_graph_pool():
     before = sum(torch.cuda.memory_reserved(d) for d in devices)
     cudagraph_trees.reset_cudagraph_trees()
     state["pool"] += 1
+    state["kept_tokens"] = 0
     state["shapes"].clear()
+    state["outside"].clear()
     torch.cuda.empty_cache()
     freed = before - sum(torch.cuda.memory_reserved(d) for d in devices)
     state["release"] = "done"
@@ -2881,13 +2891,22 @@ def _graph_pool_bytes(shapes, most_kept = math.inf):
     return _POOL_MARGIN * (held + decoded)
 
 
-def _pool_growth(layer, shape, device):
-    """What the first graphs of this batch shape may add to the pool: all shapes share it, so only the rest counts."""
+def _pool_verdict(layer, shape, device):
+    """Whether the first graphs of this batch shape may go into the pool: "graphs", "plain" (this shape), "off"."""
+    state = _CUDAGRAPH_STATE
     recomputed = _gc_kind(layer) == "recompute" or _checkpoint_keep_mixed(layer)
-    return max(
-        0,
-        _graph_pool_bytes({shape}, 0 if recomputed else math.inf) - graph_pool_bytes(device),
-    )
+    asked = state["pool"], state["run"], shape, recomputed
+    if asked in state["refused"]:
+        return "plain"  # the allocator's counters are slow to read
+    if not _graph_memory_ok(device) and _planned_room(layer) is None:
+        return "off"
+    # All shapes share the pool, so only what this one needs beyond it counts.
+    growth = _graph_pool_bytes({shape}, 0 if recomputed else math.inf) - graph_pool_bytes(device)
+    if _graph_memory_ok(device, max(0, growth)):
+        return "graphs"
+    # The plan of kept layers counts the pool, so the shapes recorded so far go on.
+    state["refused"].add(asked)
+    return "plain"
 
 
 def _decoded_expert_bytes(layer):
@@ -2906,11 +2925,16 @@ def _decoded_expert_bytes(layer):
 _WORTH_MARGIN = 1.5
 
 
-def graph_pool_bytes(device = None):
-    """Memory that the pools of the recorded blocks hold on a card, also while none of them runs (0: no pool)."""
+def _outside_torch(card):
+    free, total = torch.cuda.mem_get_info(card)
+    return total - free - torch.cuda.memory_reserved(card)
+
+
+def _graph_memory(device):
+    """(pool, driver) bytes that recorded blocks hold on a card, also while none of them runs."""
     state = _CUDAGRAPH_STATE
     if not state["managers"] or not torch.cuda.is_available():
-        return 0
+        return 0, 0
     recorded = (state["pool"], state["release"], _GRAPH_COSTS["graphs"])
     if state["pool_bytes"][0] != recorded:
         held = {}
@@ -2921,15 +2945,32 @@ def graph_pool_bytes(device = None):
                     if tuple(segment.get("segment_pool_id", (0, 0))) in pools:
                         card = segment.get("device", 0)
                         held[card] = held.get(card, 0) + segment["total_size"]
+                held = {
+                    card: (
+                        size,
+                        max(0, _outside_torch(card) - state["outside"].get(card, math.inf)),
+                    )
+                    for card, size in held.items()
+                }
             except Exception:
                 held = {}
         state["pool_bytes"] = recorded, held
     held = state["pool_bytes"][1]
     if not held:
-        return 0
+        return 0, 0
     if not isinstance(device, int):
         device = getattr(device, "index", None)
-    return held.get(torch.cuda.current_device() if device is None else device, 0)
+    return held.get(torch.cuda.current_device() if device is None else device, (0, 0))
+
+
+def graph_pool_bytes(device = None):
+    """What torch holds for the graphs alone: reserved, but between two replays not allocated."""
+    return _graph_memory(device)[0]
+
+
+def graph_driver_bytes(device = None):
+    """What the driver holds for them, over 1 MB per graph (900 graphs of Llama 3.2 3B: 1.1 GB)."""
+    return _graph_memory(device)[1]
 
 
 def kept_layers_replay(tokens, room = None):
@@ -2941,8 +2982,9 @@ def kept_layers_replay(tokens, room = None):
         return False
     if _CUDAGRAPH_MODE == "auto" and state["auto"]["phase"] != "on":
         return False
-    limit = state["auto"].get("worth", math.inf)
-    return tokens <= (limit if room is None else min(limit, room))
+    # The pool never shrinks: a batch no longer than one recorded with all layers kept takes nothing more.
+    room = math.inf if room is None else max(room, state["kept_tokens"])
+    return tokens <= min(state["auto"].get("worth", math.inf), room)
 
 
 def _planned_room(layer):
@@ -7650,16 +7692,17 @@ def _wrap(
                     elif shape not in graph_shapes:
                         if len(graph_shapes) - shapes_run[2] >= _shape_cap(shape):
                             _graphs_off("shapes", _SHAPES_NOTE.format(_CUDAGRAPH_MAX_SHAPES))
-                        elif graph_shapes and not _graph_memory_ok(hidden_states.device):
-                            # Each new shape records more graphs into the pool: never let it run the card short.
+                            room = "off"
+                        elif graph_shapes:
+                            room = _pool_verdict(self, shape, hidden_states.device)
+                        else:
+                            room = "graphs"
+                        if room == "off" and _CUDAGRAPH_STATE["off"] is None:
                             _graphs_off("memory", _MEMORY_NOTE)
-                        elif graph_shapes and not _graph_memory_ok(
-                            hidden_states.device, _pool_growth(self, shape, hidden_states.device)
-                        ):
-                            # Too long for the pool: this batch runs plain, the shapes recorded so far go on.
+                        if room == "plain":
                             region = fast(self, kwargs) if plain is compiled else plain
                             return region(self, hidden_states, *args, **kwargs)
-                        else:
+                        if room == "graphs":
                             graph_shapes.add(shape)
                             _CUDAGRAPH_STATE["shapes"].add(shape)
                 # The flex check runs before the graphs_off read: it may set or clear it for this block.
@@ -7742,6 +7785,9 @@ def _wrap(
                     clone = _in_nonreentrant_checkpoint()
                     or _input_grad_must_leave_pool(hidden_states),
                 )
+            if _gc_kind(self) == "kept" and hidden_states.dim() == 3:
+                tokens = hidden_states.shape[0] * hidden_states.shape[1]
+                _CUDAGRAPH_STATE["kept_tokens"] = max(_CUDAGRAPH_STATE["kept_tokens"], tokens)
             out = _note_kept_backward(
                 _graphed_call(graphed(), device, self, hidden_states, *args, **kwargs)
             )

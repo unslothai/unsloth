@@ -15385,7 +15385,7 @@ class _AutoCheckpointSkip:
         longest = s["full_shape"]
         longer = longest is not None and new and shape[0] >= longest[0] and shape[1] > longest[1]
         scale, fixed = self._scale(*shape), self._terms(*shape)[0] + s["optimizer"]
-        fixed += self._beside_pool(*shape, kept)
+        fixed += self._beside_graphs(*shape, kept)
         measured = self.held[kept] * scale + room + s["margin"] + fixed
         if room < 0:
             s["corrected"] = True
@@ -16042,20 +16042,26 @@ class _AutoCheckpointSkip:
         s, scale = self.sizing, self._scale(batch, seq)
         return s["step"] * scale + s["persistent"], self.layer_bytes * scale
 
-    def _graph_pool(self):
+    def _graph_bytes(self):
+        """(pool, driver) memory of the recorded CUDA graphs."""
         import sys
+
         graphs = sys.modules.get("unsloth.models._block_compile")
-        return 0 if graphs is None else graphs.graph_pool_bytes(getattr(self, "device", None))
+        if graphs is None:
+            return 0, 0
+        device = getattr(self, "device", None)
+        return graphs.graph_pool_bytes(device), graphs.graph_driver_bytes(device)
 
-    def _beside_pool(self, batch, seq, count):
-        """Bytes of the CUDA graph pool that a batch cannot use: all of it, unless all its layers are replayed."""
+    def _beside_graphs(self, batch, seq, count):
+        """Bytes of the CUDA graphs that a batch cannot use: without the pool when all its layers are replayed."""
         import sys
 
-        held = self._graph_pool()
-        if not held or count < self.sizing["eligible"]:
-            return held
-        graphs = sys.modules["unsloth.models._block_compile"]
-        return 0 if graphs.kept_layers_replay(int(batch) * int(seq), self.pool_room()) else held
+        pool, driver = self._graph_bytes()
+        if pool and count >= self.sizing["eligible"]:
+            graphs = sys.modules["unsloth.models._block_compile"]
+            if graphs.kept_layers_replay(int(batch) * int(seq), self.pool_room()):
+                pool = 0
+        return pool + driver
 
     def pool_room(self):
         """Tokens whose activations fit beside a step of the longest batch that recomputes every layer."""
@@ -16063,25 +16069,26 @@ class _AutoCheckpointSkip:
         if s is None or not self.held[-1]:
             return None
         left = s["usable"] - self._terms(*s["target"])[0] - s["optimizer"] - s["margin"]
+        left -= self._graph_bytes()[1]
         return max(0.0, left) / (self.POOL_SHARE * self.held[-1]) * s["rows"] * s["batch"]
 
     def count_for(self, batch, seq):
-        count = self._count_beside(batch, seq, 0)
+        count = self._count_beside(batch, seq, self._graph_bytes()[1])
         # Layers of a batch that recomputes some run without graphs, so their activations need room beside the pool.
-        pool = self._beside_pool(batch, seq, count)
-        return self._count_beside(batch, seq, pool) if pool else count
+        beside = self._beside_graphs(batch, seq, count)
+        return self._count_beside(batch, seq, beside) if beside else count
 
-    def _count_beside(self, batch, seq, pool):
+    def _count_beside(self, batch, seq, graphs):
         s = self.sizing
         (activation_peak, per_layer), scale = self._terms(batch, seq), self._scale(batch, seq)
-        fixed, margin = activation_peak + s["optimizer"] + pool, s.get("margin", self.MARGIN)
+        fixed, margin = activation_peak + s["optimizer"] + graphs, s.get("margin", self.MARGIN)
         full, shape = s.get("full"), s.get("full_shape")
         if full is not None and shape is not None and (batch > shape[0] or seq > shape[1]):
             full = None
         if full is not None:
             full -= fixed + margin
         count = self._count(s["usable"] - fixed, margin, scale, s.get("cap"), full)
-        free = self._loop_free(activation_peak) - pool
+        free = self._loop_free(activation_peak) - graphs
         # Measured room holds only up to the shape that peaked: a larger one grows every kept layer and the step.
         room = s.get("loop_room")
         if room is not None and (int(batch) > room[2][0] or int(seq) > room[2][1]):

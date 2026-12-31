@@ -330,8 +330,9 @@ def test_a_kept_batch_leaves_the_longest_one_its_memory(monkeypatch):
     planner.graph_pool_room = lambda layer: room[0]
     monkeypatch.setitem(sys.modules, "unsloth.models._utils", planner)
     assert _pass(layers, calls, 16) == {"graphs"}
-    room[0] = 31
-    assert _pass(layers, calls, 16) == {"plain"} and bc._CUDAGRAPH_STATE["off"] is None
+    assert _pass(layers, calls, 24) == {"plain"} and bc._CUDAGRAPH_STATE["off"] is None
+    room[0] = 48
+    assert _pass(layers, calls, 24) == {"graphs"}
 
 
 def test_out_of_memory_frees_the_pool_although_a_backward_is_missing(monkeypatch):
@@ -383,10 +384,15 @@ def test_idle_memory_leaves_out_the_pool(monkeypatch):
     segments[0]["total_size"] = 0
     assert bc.graph_pool_bytes(0) == 5 * gib  # read again only after another recording
     bc._GRAPH_COSTS["graphs"] += 1
-    assert bc.graph_pool_bytes(0) == 0
+    assert bc.graph_pool_bytes(0) == 0 == bc.graph_driver_bytes(0)
+    # Of 12 GiB 1 is free and 9 are torch's: 2 are outside, and there was half a GiB before the first graph.
+    state["outside"] = {0: gib // 2, 1: gib // 2}
+    segments[0]["total_size"] = 5 * gib
+    bc._GRAPH_COSTS["graphs"] += 1
+    assert (bc.graph_pool_bytes(0), bc.graph_driver_bytes(0)) == (5 * gib, 3 * gib // 2)
 
 
-def test_a_batch_too_long_for_the_pool_runs_plain_and_the_graphs_stay(monkeypatch):
+def test_a_batch_that_finds_no_room_in_the_pool_runs_plain_and_the_graphs_stay(monkeypatch):
     """One long row turned all graphs off, although a recomputed one needs a single layer's activations."""
     layers, calls = _harness(monkeypatch)
     for layer in layers:
@@ -398,9 +404,11 @@ def test_a_batch_too_long_for_the_pool_runs_plain_and_the_graphs_stay(monkeypatc
     monkeypatch.setattr(bc, "_shape_cap", lambda shape: 9)
     plan["saved_per_token"] = gib / 32
     plan["kept_layers"].update(layers)
-    asked = []
+    asked, free = [], [5 * gib]
     monkeypatch.setattr(
-        bc, "_graph_memory_ok", lambda device, growth = 0: asked.append(growth) or growth < 5 * gib
+        bc,
+        "_graph_memory_ok",
+        lambda device, growth = 0: asked.append(growth) or growth < free[0],
     )
     monkeypatch.setattr(bc, "graph_pool_bytes", lambda device = None: gib)
     assert _pass(layers, calls, 32) == {"graphs"}  # 2 x 32 tokens, one layer at a time
@@ -408,6 +416,26 @@ def test_a_batch_too_long_for_the_pool_runs_plain_and_the_graphs_stay(monkeypatc
     for layer in layers:
         _keep(layer)
     assert _pass(layers, calls, 48) == {"plain"} and state["off"] is None
+    seen = len(asked)
+    assert _pass(layers, calls, 48) == {"plain"} and len(asked) == seen  # not asked again
     assert _pass(layers, calls, 16) == {"graphs"}
-    monkeypatch.setattr(bc, "_graph_memory_ok", lambda device, growth = 0: False)
-    assert _pass(layers, calls, 48) == {"plain"} and state["off"] == "memory"
+    # Under the margin: a plan that counts the pool lets the recorded shapes go on, without one all graphs go.
+    free[0] = 0
+    room = [1000]
+    monkeypatch.setattr(bc, "_planned_room", lambda layer: room[0])
+    assert _pass(layers, calls, 56) == {"plain"} and state["off"] is None
+    assert _pass(layers, calls, 16) == {"graphs"}
+    room[0] = None
+    assert _pass(layers, calls, 60) == {"plain"} and state["off"] == "memory"
+
+
+def test_a_batch_no_longer_than_a_recorded_one_needs_no_room(monkeypatch):
+    layers, calls = _harness(monkeypatch)
+    for layer in layers:
+        _keep(layer)
+    for _ in range(6):
+        _pass(layers, calls, 16)
+    state = bc._CUDAGRAPH_STATE
+    assert state["kept_tokens"] == 32
+    # The pool holds that much for good, also when later graphs left less room than that.
+    assert bc.kept_layers_replay(32, 10) and not bc.kept_layers_replay(33, 10)
