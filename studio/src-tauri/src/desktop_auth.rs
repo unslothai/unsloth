@@ -253,7 +253,7 @@ async fn discover_compatible_backend_port() -> Option<u16> {
     crate::preflight::attached_backend_port().await
 }
 
-fn update_backend_port(state: &tauri::State<'_, BackendState>, port: u16) -> Result<(), String> {
+fn update_backend_port(state: &BackendState, port: u16) -> Result<(), String> {
     let mut proc = state.lock().map_err(|e| e.to_string())?;
     proc.port = Some(port);
     Ok(())
@@ -380,11 +380,11 @@ async fn provision_desktop_auth() -> Result<(), String> {
 
 async fn retry_on_discovered_port(
     client: &Client,
-    state: &tauri::State<'_, BackendState>,
+    state: &BackendState,
     previous: BackendPort,
     secret: &str,
 ) -> Result<Option<(Option<DesktopAuthResponse>, BackendPort)>, String> {
-    if !can_retry_on_discovered_port(state.inner(), previous.source)? {
+    if !can_retry_on_discovered_port(state, previous.source)? {
         return Ok(None);
     }
     let Some(port) = discover_compatible_backend_port().await else {
@@ -407,7 +407,7 @@ async fn retry_on_discovered_port(
 
 async fn authenticate_with_stale_port_retry(
     client: &Client,
-    state: &tauri::State<'_, BackendState>,
+    state: &BackendState,
     backend: BackendPort,
     secret: &str,
 ) -> Result<(Option<DesktopAuthResponse>, BackendPort), String> {
@@ -442,7 +442,7 @@ pub async fn desktop_auth(
 }
 
 async fn desktop_auth_inner(
-    state: &tauri::State<'_, BackendState>,
+    state: &BackendState,
     diagnostics: &DiagnosticsState,
     window_port: Option<u16>,
 ) -> Result<DesktopAuthResponse, String> {
@@ -450,7 +450,7 @@ async fn desktop_auth_inner(
     if let Some(signed_out) = signed_out_response(&signed_out_marker_path()?) {
         return Ok(signed_out);
     }
-    let mut backend = current_backend_port(state.inner(), window_port).await?;
+    let mut backend = current_backend_port(state, window_port).await?;
     if backend.source == PortSource::Discovered {
         diagnostics::record_attached_external_backend(diagnostics, backend.port);
     }
@@ -460,6 +460,8 @@ async fn desktop_auth_inner(
         if attempt == 1 {
             info!("Desktop auth: provisioning local desktop secret");
             provision_desktop_auth().await?;
+            // That can take a while, and another server can be on the port by now.
+            backend = current_backend_port(state, Some(backend.port)).await?;
         }
 
         let path = desktop_secret_path()?;
@@ -526,7 +528,7 @@ pub(crate) async fn path_lease_key(
     {
         return Err(path_key_error("sign in again"));
     }
-    let key = path_key_from(backend.port).await?;
+    let key = path_key_from(state, backend.port).await?;
     if key.is_none() {
         if let Ok(mut refused) = PATH_KEY_REFUSED_AT.lock() {
             *refused = Some(std::time::Instant::now());
@@ -540,7 +542,7 @@ fn path_key_error(reason: impl std::fmt::Display) -> String {
 }
 
 /// `None`: refused even with a new secret. A password change retires the secret, and a password sign-in makes no new one.
-async fn path_key_from(port: u16) -> Result<Option<Vec<u8>>, String> {
+async fn path_key_from(state: &BackendState, mut port: u16) -> Result<Option<Vec<u8>>, String> {
     for attempt in 0..2 {
         if attempt == 1 {
             info!("Desktop auth: provisioning local desktop secret for file access");
@@ -548,6 +550,8 @@ async fn path_key_from(port: u16) -> Result<Option<Vec<u8>>, String> {
                 warn!("{error}");
                 return Ok(None);
             }
+            // As in desktop_auth_inner: ask again who is on the port.
+            port = current_backend_port(state, Some(port)).await?.port;
         }
         let Some(secret) = read_secret_if_exists(&desktop_secret_path()?)? else {
             continue;
@@ -790,15 +794,16 @@ mod tests {
             "desktop_auth::tests::a_server_started_elsewhere_is_asked_for_its_key_each_time";
         with_install_home(NAME, |home| {
             use std::os::unix::fs::PermissionsExt;
-            // Stands in for the managed CLI: writes the secret named in `next-secret`, or fails.
+            // Stands in for the managed CLI: writes the secret in `next-secret`, and `next-id` makes the running server another install's.
             let bin = home.join(".unsloth/studio/unsloth_studio/bin/unsloth");
             std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
             std::fs::write(
                 &bin,
                 format!(
-                    "#!/bin/sh\necho x >> '{0}/calls'\ncp '{0}/next-secret' '{1}'\n",
+                    "#!/bin/sh\necho x >> '{0}/calls'\ncp '{0}/next-secret' '{1}'\n[ ! -e '{0}/next-id' ] || mv '{0}/next-id' '{2}'\n",
                     home.display(),
-                    auth_secret_path(home, ".desktop_secret").display()
+                    auth_secret_path(home, ".desktop_secret").display(),
+                    install_id_path(home).display()
                 ),
             )
             .unwrap();
@@ -824,6 +829,8 @@ mod tests {
                 state.lock().unwrap().port = Some(port);
                 let asked = std::sync::Arc::new(AtomicUsize::new(0));
                 let counted = asked.clone();
+                let logins = std::sync::Arc::new(AtomicUsize::new(0));
+                let counted_logins = logins.clone();
                 let owner_token = std::sync::Arc::new(std::sync::Mutex::new("owner-token"));
                 let served_token = owner_token.clone();
                 tokio::spawn(async move {
@@ -848,6 +855,11 @@ mod tests {
                                 let key = crate::native_backend_lease::encode_secret_env(&[count; 32]);
                                 ("200 OK", format!(r#"{{"key":"{key}"}}"#))
                             }
+                        } else if request.starts_with("POST /api/auth/desktop-login ")
+                            && request.contains("good-secret")
+                        {
+                            counted_logins.fetch_add(1, Ordering::SeqCst);
+                            ("200 OK", r#"{"access_token":"a","refresh_token":"r"}"#.to_string())
                         } else {
                             ("401 Unauthorized", String::new())
                         };
@@ -899,11 +911,33 @@ mod tests {
                 }
                 assert_eq!((asked.load(Ordering::SeqCst), provisioned()), (7, 2));
 
+                // Another server takes the port while the new secret is made: it gets neither request.
                 *PATH_KEY_REFUSED_AT.lock().unwrap() = None;
-                std::fs::write(&secret, "good-secret").unwrap();
+                std::fs::write(home.join("next-secret"), "good-secret").unwrap();
+                let swap_server = || {
+                    std::fs::write(&secret, "stale-secret").unwrap();
+                    std::fs::write(install_id_path(home), ROOT_ID).unwrap();
+                    std::fs::write(home.join("next-id"), OTHER_ID).unwrap();
+                };
+                swap_server();
+                assert!(ask().await.is_err(), "swapped before the key request");
+                assert_eq!((asked.load(Ordering::SeqCst), provisioned()), (8, 3));
+                let diagnostics = diagnostics::new_diagnostics_state();
+                let sign_in = || desktop_auth_inner(&state, &diagnostics, Some(port));
+                swap_server();
+                assert!(sign_in().await.is_err(), "swapped before the sign-in");
+                assert_eq!((logins.load(Ordering::SeqCst), provisioned()), (0, 4));
+
+                // The same server: the new secret is used, and the swap above left no cooldown.
+                std::fs::write(install_id_path(home), ROOT_ID).unwrap();
+                assert_eq!(ask().await.unwrap(), [8u8; 32]);
+                std::fs::write(&secret, "stale-secret").unwrap();
+                assert!(sign_in().await.is_ok());
+                assert_eq!((logins.load(Ordering::SeqCst), provisioned()), (1, 5));
+
                 std::fs::write(install_id_path(home), OTHER_ID).unwrap();
                 assert!(ask().await.is_err(), "another install's server");
-                assert_eq!(asked.load(Ordering::SeqCst), 7);
+                assert_eq!(asked.load(Ordering::SeqCst), 9);
             });
         });
     }
