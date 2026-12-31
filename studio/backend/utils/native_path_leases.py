@@ -212,7 +212,6 @@ def verify_native_path_lease(
     _validate_payload(payload, operation = operation, expected_kind = expected_kind)
 
     path = Path(str(payload["canonical_path"]))
-    # The app signs a share only for a file dropped on its window.
     dropped = payload["path_kind"] == "attachment" and payload["source_kind"] == "drop"
     _reject_network_or_device_path(path, allow_share = dropped)
     try:

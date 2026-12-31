@@ -171,6 +171,7 @@ class LoadRequest(BaseModel):
     _gguf_companion_roots_set: bool = PrivateAttr(default = False)
     # Auto-switch only: the owner-override alias, so the managed path-flag check reads the same row.
     _override_alias_id: Optional[str] = PrivateAttr(default = None)
+    _settings_key: Optional[str] = PrivateAttr(default = None)
     # The catalog id a load by path should keep advertising (Open WebUI /models/load).
     _advertised_id: Optional[str] = PrivateAttr(default = None)
     _submitted_model_path: Optional[str] = PrivateAttr(default = None)
@@ -4510,6 +4511,7 @@ class CompletionUsage(BaseModel):
     total_tokens: int = 0
     # Studio tool loops: final pass's prompt + completion (total_tokens sums every pass's completion).
     context_tokens: Optional[int] = None
+    prior_tool_prompts: Optional[dict[str, int]] = None
     prompt_tokens_details: Optional[dict] = Field(
         default_factory = lambda: {"cached_tokens": 0, "audio_tokens": 0}
     )
@@ -4526,8 +4528,10 @@ class CompletionUsage(BaseModel):
     def _omit_unset_context_tokens(self, handler):
         # Only tool loops set it; elsewhere the OpenAI usage object stays byte-identical.
         data = handler(self)
-        if isinstance(data, dict) and data.get("context_tokens") is None:
-            data.pop("context_tokens", None)
+        if isinstance(data, dict):
+            for name in ("context_tokens", "prior_tool_prompts"):
+                if data.get(name) is None:
+                    data.pop(name, None)
         return data
 
 
@@ -8469,7 +8473,7 @@ class AudioInputTranscribeRequest(SttContextSettings):
     engine: Optional[str] = Field(None, max_length = 64)
     device: Optional[Literal["auto", "cpu", "gpu"]] = None
     language: Optional[str] = Field(None, max_length = 64)
-    purpose: Literal["reference", "convert"] = "reference"
+    purpose: Literal["reference", "convert", "edit"] = "reference"
 
 
 class AudioInputTranscript(BaseModel):

@@ -3,6 +3,7 @@
 
 import Dexie, { type EntityTable } from "dexie";
 import { DRAFT_FILES_DATABASE } from "../../../lib/account-transition.ts";
+import { isVideoFile, MAX_VIDEO_SIZE } from "../../../lib/video-utils.ts";
 import { isToolOnlyFile } from "../open-document-accept.ts";
 import { createPastedTextFile, pastedTextOf } from "./pasted-text.ts";
 import { type DocumentAnnotations, annotationsOfFile, createAnnotationsFile } from "./document-annotations.ts";
@@ -108,10 +109,32 @@ export function keepDraftFiles(key: string, files: readonly File[]): Promise<voi
   });
 }
 
+const saveWarnings = new Set<(names: string[]) => void>();
+
+export function onDraftFilesNotSaved(listener: (names: string[]) => void): () => void {
+  saveWarnings.add(listener);
+  return () => { saveWarnings.delete(listener); };
+}
+
 async function persistFiles(key: string, files: readonly File[], expected?: { revision: string | number | undefined }) {
   let bytes = 0;
+  let video: File | undefined;
   // A queued message needs all its files and the trailing attachment metadata to reload.
-  const fitting = key.startsWith(QUEUED_FILES_PREFIX) ? files : files.filter((file) => (bytes += file.size) <= MAX_BYTES);
+  const queued = key.startsWith(QUEUED_FILES_PREFIX);
+  let fitting = queued ? files : files.filter((file) => {
+    if (!video && file.size <= MAX_VIDEO_SIZE && isVideoFile(file)) {
+      video = file;
+      return true;
+    }
+    if (bytes + file.size > MAX_BYTES) return false;
+    bytes += file.size;
+    return true;
+  });
+  const warn = (missing: readonly File[]) => {
+    if (queued || !missing.length || kept.get(key) !== files) return;
+    const names = missing.map((file) => file.name);
+    for (const listener of saveWarnings) listener(names);
+  };
   const table = drafts();
   const savedAt = Date.now();
   const revision = `${savedAt}-${Math.random()}`;
@@ -133,7 +156,23 @@ async function persistFiles(key: string, files: readonly File[], expected?: { re
     };
     return expected ? table.db.transaction("rw", table, commit) : commit();
   };
-  if (!(await put(false).catch(() => put(true)))) return false;
+  const write = () => put(false).catch((error) => {
+    // Copying a large video into an ArrayBuffer cannot fix a full disk.
+    if (!queued && [error?.name, error?.inner?.name].includes("QuotaExceededError")) throw error;
+    return put(true);
+  });
+  try {
+    const committed = await write().catch((error) => {
+      if (!video) throw error;
+      fitting = fitting.filter((file) => file !== video);
+      return write();
+    });
+    if (!committed) return false;
+  } catch (error) {
+    warn(files);
+    throw error;
+  }
+  if (fitting.length !== files.length) warn(files.filter((file) => !fitting.includes(file)));
   if (!fitting.length) {
     revisions.delete(key);
     return true;
