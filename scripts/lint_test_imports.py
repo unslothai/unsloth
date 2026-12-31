@@ -55,11 +55,12 @@ def names_of(source: str) -> set[str] | None:
                     names.add(part.id)
                 # globals().update(...) and exec(...) add names that are not written down.
                 elif isinstance(part, ast.Call) and isinstance(part.func, ast.Name):
-                    if part.func.id in ("globals", "exec", "setattr"):
+                    if part.func.id in ("globals", "locals", "vars", "exec", "setattr"):
                         return None
-                elif isinstance(part, ast.Global):
-                    names.update(part.names)
-    names.update(re.findall(r"^\s+global (\w+)", source, re.M))
+                elif isinstance(part, (ast.MatchAs, ast.MatchStar)) and part.name:
+                    names.add(part.name)
+    for listed in re.findall(r"^\s+global ([\w, \t]+)", source, re.M):
+        names.update(re.findall(r"\w+", listed))
     return names
 
 
@@ -142,8 +143,11 @@ def self_test() -> int:
         ("below an except", found(take, "try:\n    pass\nexcept E:\n    here = 1"), 0),
         ("an import of the helper", found(take, "from os import path as here"), 0),
         ("only inside a function", found(take, "def f():\n    here = 1"), 1),
+        ("a global of a function", found(take, "def f():\n    global a, here\n    here = 1"), 0),
+        ("a match capture", found(take, "match x:\n    case [here]:\n        pass"), 0),
         ("a star import in the helper", found(take, "from os import *"), 0),
         ("names made at run time", found(take, "globals().update(x)"), 0),
+        ("names made through vars", found(take, "vars()['here'] = 1"), 0),
         ("a module of another folder", found(take, "", "b/tests/test_helper.py"), 0),
         ("a library", found("from json import gone"), 0),
     ]
