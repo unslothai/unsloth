@@ -71,6 +71,36 @@ def test_the_same_call_again_keeps_the_adapter(lora, kwargs):
     assert all(torch.equal(after[name], before[name]) for name in before)
 
 
+class Qwen3MoeSparseMoeBlock(torch.nn.Module):
+    """One module per expert, as Transformers 4 has it and as split gpt-oss 4-bit files load."""
+
+    def __init__(self, config):
+        super().__init__()
+        self.num_experts, self.top_k, self.norm_topk_prob = 2, 1, False
+        self.gate = torch.nn.Linear(config.hidden_size, 2, bias = False)
+        mlp = transformers.models.qwen3.modeling_qwen3.Qwen3MLP
+        self.experts = torch.nn.ModuleList(mlp(config) for _ in range(2))
+
+
+def test_the_same_call_again_with_split_experts(lora, monkeypatch):
+    grouped = pytest.importorskip("unsloth_zoo.temporary_patches.moe_grouped_modulelist")
+    monkeypatch.setattr(grouped, "_grouped_mm_supported", lambda: True)
+    model = _model()
+    for layer in model.model.layers:
+        layer.mlp = Qwen3MoeSparseMoeBlock(model.config)
+    kwargs = dict(target_modules = ["q_proj", "gate_proj", "up_proj", "down_proj"])
+    model = lora(model.to(torch.bfloat16), **kwargs)
+    names = [name for name, weight in model.named_parameters() if weight.requires_grad]
+    assert any(name.endswith("weight_stack") for name in names)
+    assert lora(model, **kwargs) is model
+    assert [name for name, weight in model.named_parameters() if weight.requires_grad] == names
+    with pytest.raises(RuntimeError, match = "You already added LoRA adapters"):
+        lora(model, lora_alpha = 32, **kwargs)
+    dict(model.named_parameters())[names[-1]].requires_grad_(False)
+    with pytest.raises(RuntimeError, match = "You already added LoRA adapters"):
+        lora(model, **kwargs)
+
+
 @pytest.mark.parametrize(
     "change",
     [

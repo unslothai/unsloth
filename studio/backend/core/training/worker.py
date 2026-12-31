@@ -961,8 +961,9 @@ def _apply_diffusion_lm_overrides(trainer, config: dict) -> None:
 
 
 _NOTHING_TO_TRAIN = (
-    "Nothing to train: select at least one layer family (finetune_language_layers or "
-    "finetune_vision_layers) and at least one module type (finetune_attention_modules or "
+    "Nothing to train: select at least one layer family (finetune_language_layers, "
+    "finetune_vision_layers, or finetune_audio_layers for audio data) and at least one module type "
+    "(finetune_attention_modules or "
     "finetune_mlp_modules)."
 )
 
@@ -987,13 +988,21 @@ def _requests_all_linear(config: dict) -> bool:
     return False
 
 
-def _embedding_target_modules(config: dict):
+def _embedding_target_modules(config: dict, model):
     """PEFT expands only the string "all-linear"; beside other names the names win, as for text models."""
+    from core.training.trainer import _STUDIO_DEFAULT_TARGETS
+
     if _requests_all_linear(config):
         return "all-linear"
     targets = config.get("target_modules")
     if not isinstance(targets, str):
         targets = [module for module in targets or () if module != "all-linear"]
+    if targets and (isinstance(targets, str) or set(targets) != set(_STUDIO_DEFAULT_TARGETS)):
+        return targets
+    # Nobody picked these names, and BERT models such as bge-small call their layers differently.
+    leaves = {name.rpartition(".")[2] for name, _ in model.named_modules()}
+    if leaves.isdisjoint(_STUDIO_DEFAULT_TARGETS):
+        return "all-linear"
     return targets or ["q_proj", "k_proj", "v_proj", "o_proj"]
 
 
@@ -1006,6 +1015,10 @@ def _check_finetune_targets_after_detect(trainer, config: dict) -> None:
     if _requests_all_linear(config):
         return  # get_peft_model turns all selectors on for this keyword.
     vision, language, attention, mlp = _finetune_selectors(config)
+    audio = config.get("finetune_audio_layers")
+    if audio is not None and getattr(trainer, "is_audio_vlm", False):
+        # Without images a vision tower gets no gradient.
+        vision = bool(audio or (vision and config.get("is_dataset_image")))
     # Mirror get_peft_regex's two guards: one layer family AND one module type.
     if not (vision or language) or not (attention or mlp):
         raise ValueError(_NOTHING_TO_TRAIN)
@@ -5825,6 +5838,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                 finetune_language_layers = config.get("finetune_language_layers", True),
                 finetune_attention_modules = config.get("finetune_attention_modules", True),
                 finetune_mlp_modules = config.get("finetune_mlp_modules", True),
+                finetune_audio_layers = config.get("finetune_audio_layers"),
                 target_modules = config.get("target_modules"),
                 auto_vision_targets = config.get("auto_vision_targets", False),
                 lora_r = config.get("lora_r", 16),
@@ -6562,7 +6576,7 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
             model = FastSentenceTransformer.get_peft_model(
                 model,
                 r = config.get("lora_r", 32),
-                target_modules = _embedding_target_modules(config),
+                target_modules = _embedding_target_modules(config, model),
                 lora_alpha = config.get("lora_alpha", 64),
                 lora_dropout = config.get("lora_dropout", 0.0),
                 bias = "none",

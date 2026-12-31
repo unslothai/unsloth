@@ -6247,6 +6247,7 @@ export const cs = {
         "Pravděpodobnost dropoutu pro vrstvy LoRA ke snížení přeučení.",
       visionLayers: "Obrazové vrstvy",
       languageLayers: "Jazykové vrstvy",
+      audioLayers: "Zvukové vrstvy",
       attentionModules: "Moduly attention",
       mlpModules: "Moduly MLP",
       targetModules: "Cílové moduly",
@@ -6413,6 +6414,8 @@ export const cs = {
         preferencePromptLength: "Maximální délka promptu musí být kratší než délka kontextu.",
         embeddingLearningRateRange:
           "Zadejte rychlost učení embeddingů větší než 0 a menší než 1.",
+        audioLoraTargetRequired:
+          "Není co trénovat. Zapněte jazykové nebo zvukové vrstvy a moduly attention nebo MLP.",
         imageLoraTargetRequired:
           "Není co trénovat. Zapněte obrazové nebo jazykové vrstvy a moduly attention nebo MLP.",
         cptLoraTargetRequired:
