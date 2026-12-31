@@ -2489,7 +2489,7 @@ def _check_cp_trainer(
     ):
         # Unused trainable towers break DDP; native FSDP2 also reports MULTI_* but reduces only existing gradients.
         from .models.fsdp2_native import is_native_fsdp2
-        for model in models:
+        for model in models[:1]:  # DPO's reference model, the second one, trains nothing
             if allow_fsdp2 and is_native_fsdp2(model):
                 continue
             unused = _trainable_media_tower_parameters(model)

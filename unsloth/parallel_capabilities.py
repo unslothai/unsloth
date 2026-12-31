@@ -2262,8 +2262,6 @@ _CP_MOE_DEFAULTS = (
 )
 _CP_MOE_ROUTER_LOSS = ("qwen3_moe", "qwen3_5_moe", "qwen4_moe", "qwen4_exp")
 _CP_MOE_FAMILIES = (*_CP_MOE_ROUTER_LOSS, "gemma4", "nemochonk", "deepseek_v41")
-# Compiled Qwen4 DPO hit CheckpointError under cp on one CPU setup: 4-bit DPO runs it eager only.
-_CP_MOE_BLOCK_DPO = tuple(f for f in _CP_MOE_FAMILIES if not f.startswith("qwen4"))
 _CP_MOE_CELLS = tuple(
     Cell(
         f"cp on MoE models, {'4-bit, ' if mode == 'qlora' else ''}{'/'.join(trainers)}{', packed rows' if packed else ''}"
@@ -2330,7 +2328,7 @@ _CP_MOE_CELLS = tuple(
         ),
         (
             "qlora",
-            ("sft", "grpo"),
+            ("sft", "dpo", "grpo"),
             _CP_MOE_FAMILIES,
             False,
             False,
@@ -2338,43 +2336,11 @@ _CP_MOE_CELLS = tuple(
         ),
         (
             "qlora",
-            ("dpo",),
-            _CP_MOE_FAMILIES,
-            False,
-            False,
-            {"eager": "*-eager-qlora"},
-        ),
-        (
-            "qlora",
-            ("dpo",),
-            _CP_MOE_BLOCK_DPO,
-            False,
-            False,
-            {"block": "*-block-qlora"},
-        ),
-        (
-            "qlora",
             ("sft", "dpo"),
             _CP_MOE_ROUTER_LOSS,
             False,
             True,
-            {"eager": "*-eager-qlora-router_loss"},
-        ),
-        (
-            "qlora",
-            ("sft",),
-            _CP_MOE_ROUTER_LOSS,
-            False,
-            True,
-            {"block": "*-block-qlora-router_loss"},
-        ),
-        (
-            "qlora",
-            ("dpo",),
-            ("qwen3_moe", "qwen3_5_moe"),
-            False,
-            True,
-            {"block": "*-block-qlora-router_loss"},
+            {"eager": "*-eager-qlora-router_loss", "block": "*-block-qlora-router_loss"},
         ),
         (
             "qlora",
@@ -2499,6 +2465,42 @@ _PP_MOE_LAYOUT_CELLS = tuple(
     )
     if (layout != "pp2" or "kto" in trainers) and (families != ("deepseek_v41",) or mode == "qlora")
 )
+# Full finetuning on two cards. NemoChonk is refused at load: its experts are stored in 4-bit.
+_MOE_FULL = "tests/test_moe_full_finetuning_*_gloo.py::test_two_cards_match_one_process"
+_MOE_FULL_CELLS = tuple(
+    Cell(
+        f"MoE x {axis}, full finetuning, two cards, {compiled}{', router loss' if aux else ''}",
+        {
+            **_MOE_COMMON,
+            **_MOE_MODES[axis],
+            "trainer": ("sft", "dpo") if aux else ("sft", "dpo", "grpo"),
+            "family": tuple(
+                f for f in (_CP_MOE_ROUTER_LOSS if aux else _CP_MOE_FAMILIES) if f != "nemochonk"
+            ),
+            "multimodal": (False, True),
+            "mode": ("full",),
+            "expert_lora": (False, True),
+            "router_aux_loss": (aux,),
+            "memory": _WITH_UNSLOTH_GC if axis == "cp" else (*_WITH_UNSLOTH_GC, "unsloth_gc"),
+            "loss": ("standard", "fused_rl"),
+            "block_swap": (False,),
+            "compile": (compiled,),
+            "dp": _ONE,
+            axis: (2,),
+            **({"cp_backend": ("ulysses",)} if axis == "cp" else {}),
+        },
+        parity = f"{_MOE_FULL}[*-{case}]",
+        engagement = f"{_MOE_FULL}[*-{case}] ({'seq / cp tokens' if axis == 'cp' else 'each stage trains its own layers'})",
+        compile = "eager: no compiled region"
+        if compiled == "eager"
+        else f"{_MOE_FULL}[*-{case}] (graph breaks / recompiles <= one process)",
+        note = f"unsloth_checkpointing: {_MOE_FULL}[*-{case}]",
+        min_torch = None if compiled == "eager" else BLOCK_COMPILE_TORCH,
+    )
+    for axis, compiled in (("pp", "eager"), ("cp", "eager"), ("cp", "block"))
+    for aux in (False, True)
+    for case in (("pp2" if axis == "pp" else f"cp2-{compiled}") + "-router_loss" * aux,)
+)
 _PP_MOE_SHARED = "tests/test_moe_pp_composed_trainers_gloo.py::test_pp2_shared_with_tp_or_fsdp2_matches_one_process"
 _PP_MOE_SHARED_CELLS = tuple(
     Cell(
@@ -2553,6 +2555,7 @@ CELLS = (
     + _PP_MOE_LAYOUT_CELLS
     + _PP_MOE_CELLS
     + _PP_MOE_SHARED_CELLS
+    + _MOE_FULL_CELLS
     + _moe_cells()
     + (
         # Inkling-2-Mini's looped layers stay on one stage (Inkling2PipelineAdapter in models/inkling2.py).

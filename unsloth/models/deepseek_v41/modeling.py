@@ -5,6 +5,7 @@
 
 import contextlib
 import functools
+import inspect
 import json
 import math
 import os
@@ -2042,6 +2043,9 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
             for c, value in dropped:
                 c.unsloth_experts_format = value
             _ENGRAM_FULL_SAVE[0] -= 1
+
+    # The savers bind their arguments by name. functools.wraps would also copy the marks of Zoo's save patch.
+    save_pretrained.__signature__ = inspect.signature(PreTrainedModel.save_pretrained)
 
     @classmethod
     def from_pretrained(cls, pretrained_model_name_or_path, *args, **kwargs):
