@@ -7127,7 +7127,7 @@ def _plan_again_whole_on_card(load: Callable):
     return wrapped
 
 
-# For context alone the projector may take RAM from the saved chats, but not below this.
+# The projector may take RAM from the saved chats, but not below this.
 _SMALL_MMPROJ_KEEPS_PROMPT_CACHE_MIB = 1024
 
 
@@ -7172,7 +7172,7 @@ class _SmallMmprojPlan(Exception):
             # Only a drafter is worth 8-bit K/V.
             and (plan.full_kv or not (self.today.drafter and self.today.full_kv))
             and (
-                not (self.in_ram and self.today.drafter)
+                not self.in_ram
                 or cache_mib >= min(self.cache_mib, _SMALL_MMPROJ_KEEPS_PROMPT_CACHE_MIB)
             )
         ):
@@ -32038,7 +32038,12 @@ class LlamaCppBackend:
                 <= _DFLASH_MMPROJ_IN_RAM_FREE_MIB[1]
                 and sys.platform == "linux"
                 and not _is_wsl()
-                and self._single_cuda_gpu_sm(free[0][0]) == 89
+                and (
+                    (_card_sm := self._single_cuda_gpu_sm(free[0][0])) == 89
+                    # Timed on an RTX 3090 against a launch without the drafter.
+                    or _card_sm == 86
+                    and not resident
+                )
                 # Only Auto takes the smaller context: one that was set by hand starts as before.
                 and asked is not None
                 and resolve_requested_ctx(asked.extra_args, asked.n_ctx) <= 0
@@ -32080,7 +32085,8 @@ class LlamaCppBackend:
                 )
                 if 23 * 1024 <= _card_total <= 25 * 1024 and (
                     _mmproj_in_ram
-                    or not resident
+                    or _card_sm == 89
+                    and not resident
                     and asked.n_parallel_from_default
                     and _DFLASH_MMPROJ_SIBLING_FREE_MIB[0]
                     <= free[0][1]
@@ -32150,6 +32156,7 @@ class LlamaCppBackend:
                             )
                             self._dflash_small_mmproj_hit = bool(_fits)
                             self._dflash_mmproj_in_ram = bool(_fits and _mmproj_in_ram)
+                            self._dflash_keeps_chat_ram = _card_sm == 86
                             # The first pass plans today's launch: both finished plans are compared.
                             self._dflash_small_mmproj_picked = bool(
                                 _fits and getattr(_SMALL_MMPROJ_PLAN, "plan", None) is not None
@@ -53448,7 +53455,7 @@ class LlamaCppBackend:
             self._dflash_spill_chain_plan = False
             self._dflash_spill_chain_picked = False
             self._dflash_small_mmproj_picked = self._dflash_small_mmproj_hit = False
-            self._dflash_mmproj_in_ram = False
+            self._dflash_mmproj_in_ram = self._dflash_keeps_chat_ram = False
             self._dflash_ngram_chain_drops = ()
             _spec_canon = _canonicalize_spec_mode(speculative_type) or "auto"
             _spec_canon_requested = _spec_canon
@@ -67772,7 +67779,9 @@ class LlamaCppBackend:
                         raise _SmallMmprojPlan(
                             _this_plan,
                             in_ram = getattr(self, "_dflash_mmproj_in_ram", False),
-                            cache_mib = _cache_mib,
+                            cache_mib = _cache_mib
+                            if _this_plan.drafter or getattr(self, "_dflash_keeps_chat_ram", False)
+                            else 0,
                         )
                     if _projector_plan is not None:
                         _projector_plan.settle(

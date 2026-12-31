@@ -50,6 +50,8 @@ IN_RAM = {
     "gap_low": {"free_mib": 20_100},
     "gap_four_chats": {"free_mib": 21_000, "n_parallel": 4},
     "gap_open_chat": {"free_mib": 21_000, "open_chat_tokens": 195_000},
+    "rtx3090": {**RTX3090, "free_mib": 22_300},
+    "rtx3090_gap": {**RTX3090, "free_mib": 21_000},
 }
 LONGER = {
     "empty_low": {"free_mib": 23_400},
@@ -71,8 +73,9 @@ AS_BEFORE = {
     "empty_one_chat": {"free_mib": 23_600, "n_parallel": 1},
     "four_chats_with_pictures_on_the_card": {"n_parallel": 4, **VISIT_OFF},
     "empty_rtx3090": {**RTX3090, "free_mib": 24_000},
-    "rtx3090": RTX3090,
-    "rtx3090_gap": {**RTX3090, "free_mib": 21_000},
+    "rtx3090_drafter_already": {**RTX3090, "free_mib": 23_600},
+    "rtx3090_pictures_on_the_card": {**RTX3090, "free_mib": 22_600, **VISIT_OFF},
+    "rtx3090_below": {**RTX3090, "free_mib": 19_900},
     "typed_long": {"ctx": 262_144},
     "typed_short": {"ctx": 150_016},
     "typed_flag": {"extra_args": ["-c", "150016"]},
