@@ -208,6 +208,13 @@ def test_the_16_bit_files_are_not_promised_8_bits_where_the_ram_cannot_hold_them
     assert "qwen/qwen-image-edit-2511" in _in_8_bits(_target("cuda"))
 
 
+def test_converted_weights_that_stay_on_the_card_need_no_ram_to_stream_from(pc):
+    model = "tongyi-mai/z-image"
+    assert pc(8, 16)[model] == [GGUF, FULL]
+    assert pc(24, 16)[model] == [FULL, GGUF]
+    assert model in _in_8_bits(_target("cuda"))
+
+
 def test_h3_leads_with_the_gguf_where_its_int8_load_refuses_the_ram(pc):
     assert pc(12, 24)["minimaxai/minimax-h3"][0] == GGUF
     assert pc(12, 32)["minimaxai/minimax-h3"][0] == FAST

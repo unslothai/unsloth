@@ -269,9 +269,11 @@ def _first_denoiser_mib(model: _Model, target: Any, auto: Optional[str]) -> Opti
         return None
     # As _inplace_int8_streams: converted weights stream only from page-locked RAM, else the load keeps 16 bits.
     # A video load writes them to a file of its own instead and streams that.
-    if auto == CONVERTED and not model.video and in_8_bits * _MIB_PER_GB > _lockable_mib():
-        return parts[0] * _MIB_PER_GB
-    return in_8_bits * _MIB_PER_GB
+    in_8_bits *= _MIB_PER_GB
+    if auto == CONVERTED and not model.video and in_8_bits > _lockable_mib():
+        if not _stays_on_the_card(_memory_plan(model, target, in_8_bits)):
+            return parts[0] * _MIB_PER_GB
+    return in_8_bits
 
 
 def _once_per_picture_mib(family: Any) -> float:
@@ -292,8 +294,7 @@ def _lockable_mib() -> int:
     return max(0, total - _RAM_IN_USE_MIB - memory._pin_reserve_mib(total))
 
 
-def _disk_mib_per_step(model: _Model, target: Any, denoiser_mib: float) -> int:
-    """What a denoise pass reads from the disk: the streamed part that neither page-locked RAM nor the page cache holds."""
+def _memory_plan(model: _Model, target: Any, denoiser_mib: float) -> Any:
     from . import diffusion_memory as memory
     from .diffusion_auto_policy import family_bf16_components_gb
 
@@ -303,7 +304,7 @@ def _disk_mib_per_step(model: _Model, target: Any, denoiser_mib: float) -> int:
     denoiser = int(denoiser_mib)
     if model.video:
         width, height = fam.resolution_presets[0]
-        plan = memory.plan_diffusion_memory(
+        return memory.plan_diffusion_memory(
             target = target,
             device_memory = card,
             model_dense_mib = denoiser + encoders + other,
@@ -313,27 +314,45 @@ def _disk_mib_per_step(model: _Model, target: Any, denoiser_mib: float) -> int:
                 width = width, height = height, num_frames = fam.default_num_frames
             ),
         )
-    else:
-        from .diffusion import get_diffusion_backend
-        plan = get_diffusion_backend()._plan_memory(
-            target,
-            None,
-            model.base,
-            fam,
-            None,
-            False,
-            kind = "pipeline",
-            repo_id = model.base,
-            transformer_resident_override_mib = denoiser,
-            companion_override_mib = encoders + other,
-            text_encoder_override_mib = encoders,
-            device_memory_override = card,
-        )
-    if memory.plan_keeps_transformer_resident(plan) or memory._model_offload_fits_quantised(plan):
+    from .diffusion import get_diffusion_backend
+
+    return get_diffusion_backend()._plan_memory(
+        target,
+        None,
+        model.base,
+        fam,
+        None,
+        False,
+        kind = "pipeline",
+        repo_id = model.base,
+        transformer_resident_override_mib = denoiser,
+        companion_override_mib = encoders + other,
+        text_encoder_override_mib = encoders,
+        device_memory_override = card,
+    )
+
+
+def _stays_on_the_card(plan: Any) -> bool:
+    from . import diffusion_memory as memory
+    return memory.plan_keeps_transformer_resident(plan) or memory._model_offload_fits_quantised(
+        plan
+    )
+
+
+def _disk_mib_per_step(model: _Model, target: Any, denoiser_mib: float) -> int:
+    """What a denoise pass reads from the disk: the streamed part that neither page-locked RAM nor the page cache holds."""
+    from . import diffusion_memory as memory
+
+    fam, denoiser = model.family, int(denoiser_mib)
+    plan = _memory_plan(model, target, denoiser)
+    if _stays_on_the_card(plan):
         return 0
     # As refine_memory_plan_for_components: parts that fit the card one by one are moved there whole, once per picture.
     budget = plan.estimates.get("safe_device_budget_mib") or 0
-    if plan.offload_policy == memory.OFFLOAD_MODEL and max(denoiser, encoders) <= budget:
+    if (
+        plan.offload_policy == memory.OFFLOAD_MODEL
+        and max(denoiser, plan.estimates["text_encoder_dense_mib"]) <= budget
+    ):
         return 0
     measured = _SAME_DENOISER.get(fam.name, fam.name)
     streamed = None if model.video else memory.streamed_denoiser_mib(plan, measured, "default")
