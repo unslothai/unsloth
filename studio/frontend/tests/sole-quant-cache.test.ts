@@ -353,7 +353,6 @@ test("answers that come together reach the picker in one go, each asked for once
 
   reader.start([targetAt(A, "a1"), targetAt(B, "b1")]);
   await settle();
-  // The picker lists both as missing until they are committed.
   reader.start([targetAt(A, "a2"), targetAt(B, "b1")]);
   await settle();
   assert.deepEqual(asked, ["a1", "b1", "a2"]);

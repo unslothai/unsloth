@@ -99,7 +99,6 @@ interface DrawingProps {
   gridLines: number;
 }
 
-/** Keeps its last drawing while out of sight, and while only the pointer moves. */
 const Drawing = memo(
   function Drawing({
     times,
