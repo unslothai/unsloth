@@ -7105,6 +7105,7 @@ export const tr = {
       descriptionPlaceholder: "{{char}} emekli bir deniz feneri bekçisidir ve...",
       greetings: "Karşılamalar",
       greetingsHint: "Yeni bir sohbetin nasıl açıldığı.",
+      greetingsOpenWith: "Yeni sohbetler “{greeting}” ile açılır. Altındaki oklar diğerlerine geçer.",
       mainGreeting: "Ana",
       alternateGreeting: "Alt. {number}",
       addGreeting: "Karşılama ekle",
