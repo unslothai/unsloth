@@ -990,7 +990,6 @@ def test_a_loading_image_is_held_in_full_by_chat_sizing(vram, monkeypatch):
     v.load_image(24, headroom_gb = 8, policy = "fit")
     monkeypatch.setattr(v.residency, "_media_busy", lambda owner: (True, False))
     assert v.residency.media_unallocated_mib() == {0: 24 * GIB}
-    # An integrated GPU too: shared memory that is not allocated yet still reads as free.
     assert llama_cpp._net_of_other_models_vram(
         [(0, 60 * GIB, 0)], {0: 24 * GIB}, {0: 24 * GIB}
     ) == [(0, 36 * GIB, 0)]

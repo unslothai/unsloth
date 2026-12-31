@@ -24,8 +24,6 @@ WEIGHTS = int(2048 * 1.05) + 6000
 
 @pytest.fixture
 def intel(studio, monkeypatch):  # noqa: F811
-    """free: what the driver says; available: what Linux says."""
-
     def pc(
         device_id,
         *,
@@ -108,11 +106,9 @@ def test_both_stay_loaded_when_they_fit(intel, pc, mode, first, second):
     [
         {**LAPTOP, "available": 16_000, "free": 6_000},
         {**CARD, "free": 11_000, "total": 12_000},
-        # Windows and WSL do not say how much of the shared RAM is free.
         {**LAPTOP, "platform": "win32", "free": 53_400},
         {**LAPTOP, "wsl": True, "free": 53_400},
         {**CARD, "cards": 2},
-        # The chat engine lists two such cards, or only another maker's.
         {**CARD, "chat_sees": [ARC, ARC]},
         {**CARD, "chat_sees": [NVIDIA], "vulkan": False},
         {**LAPTOP, "chat_sees": [NVIDIA]},
@@ -126,7 +122,6 @@ def test_the_chat_model_makes_room_when_they_do_not_fit(intel, pc):
 
 
 def test_shared_ram_keeps_a_reserve_for_the_pc(intel):
-    # The weights and 2 GiB beside a fifth of the RAM.
     enough = WEIGHTS + 2048 + int(59_600 * 0.2)
     need = {0: WEIGHTS + 1000}
     for available, fits in ((enough, True), (enough - 1, False)):

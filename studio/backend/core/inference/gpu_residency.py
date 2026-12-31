@@ -1363,7 +1363,7 @@ def _intel_pool() -> Optional[dict[int, dict]]:
     if torch.xpu.device_count() != 1:
         return None
     integrated = xpu_is_integrated()
-    # Only Linux says how much of the shared RAM is free.
+    # Only native Linux says how much of the shared RAM is free.
     if integrated and (not sys.platform.startswith("linux") or _is_wsl2()):
         return None
     free, total = _xpu_memory()
