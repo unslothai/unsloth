@@ -1044,7 +1044,6 @@ def test_a_variant_with_files_of_its_own_keeps_them():
 
 @pytest.fixture
 def slow_hub(hub, monkeypatch):
-    """The Hub was slow a moment ago: a question that only looks gets no answer."""
     import huggingface_hub
 
     from core.inference.hub_reachability import only_looks
@@ -1083,7 +1082,7 @@ def test_a_slow_hub_never_makes_a_load_stage_a_file_it_refuses(slow_hub):
     _write_safetensors(
         _repo_file(slow_hub, src.location, stale), _qwen_int8_meta(_STALE_INT8_EXCLUDES)
     )
-    assert pq.usable_prequant_source(fam, "int8", base_repo = base) is not None  # a plan: unknown
+    assert pq.usable_prequant_source(fam, "int8", base_repo = base) is not None
     with pq.download_follows():
         assert pq.usable_prequant_source(fam, "int8", base_repo = base) is None
 

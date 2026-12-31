@@ -804,7 +804,6 @@ _DOWNLOAD_FOLLOWS = contextvars.ContextVar("unsloth_prequant_download_follows", 
 
 @contextlib.contextmanager
 def download_follows() -> Iterator[None]:
-    """A load is about to fetch the file: a header question that got no answer is asked once more."""
     token = _DOWNLOAD_FOLLOWS.set(True)
     try:
         yield
