@@ -693,15 +693,38 @@ def _keep_the_epoch_when_batches_are_skipped():
         return
 
     @functools.wraps(skip)
-    def skip_first_batches(dataloader, *args, **kwargs):
-        shortened = skip(dataloader, *args, **kwargs)
+    def skip_first_batches(dataloader, num_batches = 0):
+        dispatched = _dispatches_rows(dataloader)
+        if dispatched and not dataloader.split_batches:
+            # Process 0 reads one batch for each process in every step.
+            num_batches = num_batches * dataloader.state.num_processes
+        shortened = skip(dataloader, num_batches)
         epoch = getattr(dataloader, "iteration", 0)
         if epoch and getattr(shortened, "iteration", None) == 0:
             shortened.iteration = epoch
+        if dispatched and not hasattr(shortened.batch_sampler, "sampler"):
+            # The dispatcher tells the epoch only to batch_sampler.sampler, which the skip wrapper lacks.
+            inner = getattr(dataloader.batch_sampler, "sampler", None)
+            if inner is not None:
+                shortened.batch_sampler.sampler = inner
         return shortened
 
     skip_first_batches._unsloth_keeps_epoch = True
     trainer.skip_first_batches = skip_first_batches
+
+
+def _dispatches_rows(dataloader) -> bool:
+    """`dispatch_batches = True` over rows; a streamed dataset counts whole steps and is right already."""
+    try:
+        from accelerate.data_loader import DataLoaderDispatcher
+    except Exception:
+        return False
+    return (
+        isinstance(dataloader, DataLoaderDispatcher)
+        and getattr(dataloader, "batch_sampler", None) is not None
+        and not isinstance(dataloader.dataset, torch.utils.data.IterableDataset)
+        and getattr(dataloader, "submesh_tp", None) is None
+    )
 
 
 def _dataset_lengths(dataset):
