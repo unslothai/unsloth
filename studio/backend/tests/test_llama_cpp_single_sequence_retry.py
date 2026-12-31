@@ -161,9 +161,6 @@ def test_the_fit_recovery_rungs_stand_down_for_this_refusal():
             # The #23953 plan revert is not a --fit rung.
             plan_reverts.append(node.lineno)
             continue
-        if "_cuda_lookups_crashed(self._stdout_lines)" in others:
-            # Moves the expert lookups off the GPU, once, and only after a CUDA error behind them (#28894).
-            continue
         if any(t.startswith("any(") and "_FIT_REFUSED_LOAD_MARKER" in t for t in others):
             # Only when llama.cpp refused to load for want of room (#26803, #28200): it never says so here.
             own_refusal.append(node.lineno)

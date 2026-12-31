@@ -372,7 +372,9 @@ def test_iq3_keeps_its_expert_cache_while_the_kv_cache_grows(tmp_path):
     assert not keep(body = b"MoE cache kept (LLAMA_KV_LEND_KEEP)")
     assert not keep(quant = "UD-Q4_K_XL") and not keep(ctx = 98304) and not keep(body = b"")
     assert not keep(spec = ("--spec-type", "none")) and not keep(more = ("--ubatch-size", "1024"))
-    assert not keep(more = ("--ubatch-size", "1536", "--cache-type-k", "q8_0"))
+    # Windows grows a q8_0 KV cache too.
+    q8 = keep(more = ("--ubatch-size", "1536", "--cache-type-k", "q8_0"))
+    assert bool(q8) == (sys.platform == "win32")
     assert not keep(env = {"LLAMA_KV_LEND_KEEP": "0"})
     assert not keep(env = {"LLAMA_KV_LEND_STEP": "4096"})
 
