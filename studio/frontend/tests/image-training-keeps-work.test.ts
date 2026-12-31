@@ -96,6 +96,13 @@ test("keeping captions still captions the new pictures of a metadata.jsonl", asy
   const added = await Promise.all(kept.slice(pictures.length).map(async (file) => [file.name, await file.text()]));
   assert.deepEqual(added, [["c.txt", "a clip"], ["new.txt", "a new one"]]);
   assert.deepEqual(await replacedCaptions(kept, HELD, false), []);
+
+  const captions = new File(['{"file_name": "new.png", "text": "read instead"}'], "captions.jsonl");
+  const both = [...pictures, captions, metadata];
+  const names = async (left: File[]) =>
+    (await datasetFiles.keepingCaptions(both, left, HELD, false)).slice(both.length - left.length).map((file) => file.name);
+  assert.deepEqual(await names([metadata]), ["c.txt"]);
+  assert.deepEqual(await names([captions]), ["new.txt"]);
 });
 
 test("a photo over the server's limit goes up smaller, under its own name", async () => {

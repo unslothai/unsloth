@@ -260,7 +260,8 @@ export async function keepingCaptions(
   const captions = new Map<string, string>();
   // The server's order: a row in captions.jsonl wins.
   for (const metadata of ["metadata.jsonl", "captions.jsonl"]) {
-    const file = left.find((f) => storedName(destinationName(f)) === metadata);
+    const file = files.find((f) => storedName(destinationName(f)) === metadata);
+    const isSent = file && !left.includes(file);
     for (const line of file ? (await file.text()).split("\n") : []) {
       let row: Record<string, unknown> | null;
       try {
@@ -269,7 +270,9 @@ export async function keepingCaptions(
         continue;
       }
       const name = String(row?.file_name || row?.video || row?.image || row?.file || "");
-      if (open.has(name) && row?.text != null) captions.set(name, String(row.text));
+      if (!open.has(name) || row?.text == null) continue;
+      if (isSent) captions.delete(name);
+      else captions.set(name, String(row.text));
     }
   }
   return [...sent, ...[...captions].map(([name, text]) => new File([text], `${stem(name)}.txt`))];
