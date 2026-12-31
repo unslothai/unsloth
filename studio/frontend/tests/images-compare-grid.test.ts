@@ -1012,7 +1012,6 @@ test("a guided cell gets the model's own text by name, and none once the field w
 
   const guided = { ...untouched, guidance: 7 };
   const sr = plan([{ axisId: "prompt_sr", text: "watermark, logo" }], guided);
-  // The form sends no text of its own, so the swap needs the model's.
   const swapped = buildCellRequest(sr, 1, base({ prompt: "a fox", guidance: 7, negative_prompt: undefined }), guided, seeds);
   assert.equal(swapped.negative_prompt, "text, logo");
 });

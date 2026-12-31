@@ -2102,7 +2102,6 @@ class MlxDiffusionBackend:
                 self._apply_loras(runtime, state, specs, cancel)
                 cfg = float(guidance or 0.0) if runtime.supports_guidance(state.model) else None
                 if negative_prompt is None and cfg and cfg > 1.0:
-                    # Not named; an empty text is "none".
                     from core.inference.diffusion import _default_negative_prompt
                     negative_prompt = _default_negative_prompt(state)
                 images = []

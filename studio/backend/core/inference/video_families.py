@@ -442,12 +442,10 @@ _WAN_NEGATIVE_PROMPT = (
     "JPEG压缩残留，丑陋的，残缺的，多余的手指，画得不好的手部，画得不好的脸部，畸形的，毁容的，"
     "形态畸形的肢体，手指融合，静止不动的画面，杂乱的背景，三条腿，背景人很多，倒着走"
 )
-# The reference workflow of the A14B text-to-video pair adds two words.
 _WAN_A14B_NEGATIVE_PROMPT = _WAN_NEGATIVE_PROMPT + "，裸露，NSFW"
 
-# LTX-2's reference workflow.
 _LTX2_NEGATIVE_PROMPT = "blurry, low quality, still frame, frames, watermark, overlay, titles, has blurbox, has subtitles"
-# Lightricks' DEFAULT_NEGATIVE_PROMPT (ltx-pipelines utils/constants.py), for the dev checkpoints since 2.3.
+# Lightricks' DEFAULT_NEGATIVE_PROMPT (ltx-pipelines utils/constants.py), for LTX-2.3 and later.
 _LTX23_NEGATIVE_PROMPT = (
     "has_subtitles, has_blurbox, transition from black, transition to black, speech_ending_short, "
     "blurry, out of focus, overexposed, underexposed, low contrast, washed out colors, excessive noise, "

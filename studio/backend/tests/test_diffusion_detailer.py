@@ -1271,13 +1271,11 @@ def test_route_passes_sd_controls_submitted_negative_and_account(monkeypatch):
     assert (controls.prompt_weighting, controls.clip_skip, controls.cfg_rescale) == (False, 2, 0.7)
     assert controls.variation_seed is None and not controls.variation_strength
     assert captured["negative_prompt"] == "blurry" and captured["account"] == "acct-1"
-    # A request that names none: the redraw takes the text of its picture.
     result["negative_prompt"] = "smudges"
     for named, sent in ((None, "smudges"), ("", "")):
         asked = request.model_copy(update = {"negative_prompt": named})
         routes._run_detailer(_Backend(), asked, result, enhancement, det.DetailerSettings())
         assert captured["negative_prompt"] == sent
-    # A picture without a text (base CFG off) gets the one its workflow gets, never the inpaint default.
     status = {
         **_Backend().status(),
         "default_negative_prompt": "text, watermark",

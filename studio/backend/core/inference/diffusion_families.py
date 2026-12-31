@@ -118,12 +118,11 @@ class DiffusionFamily:
     base_repo: str
     cfg_kwarg: str = "guidance_scale"
     uses_negative_prompt: bool = True
-    # Used when a guided request names no negative prompt. (id substring, text) overrides; first match wins, None = none.
+    # (id substring, text) overrides; first match wins, None = none.
     default_negative_prompt: Optional[str] = None
     default_negative_prompt_variants: tuple[tuple[str, Optional[str]], ...] = field(
         default_factory = tuple
     )
-    # The workflows whose reference workflow has that text too ("hires" = Hires fix).
     default_negative_prompt_workflows: tuple[str, ...] = ("txt2img",)
     uses_guidance: bool = True
     prompt_hint: Optional[str] = None
@@ -469,7 +468,6 @@ _FLUX3_CONVROT_SUFFIXES = (
     "ff.linear_out",
 )
 
-# The texts of each model's reference workflow.
 _QWEN_2512_NEGATIVE_PROMPT = "低分辨率，低画质，肢体畸形，手指畸形，画面过饱和，蜡像感，人脸无细节，过度光滑，画面具有AI感。构图混乱。文字模糊，扭曲"
 _CHROMA_NEGATIVE_PROMPT = (
     "This low quality greyscale unfinished sketch is inaccurate and flawed. The image is very blurred and lacks "

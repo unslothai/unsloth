@@ -26,9 +26,7 @@ export interface CompareSdControls {
 
 export interface CompareContext {
   prompt: string;
-  // The text a guided cell gets: the form's, or the model's own.
   negativePrompt: string;
-  // The user emptied the field, so no cell gets the model's own text.
   negativeCleared?: boolean;
   negativeCapable: boolean;
   // Guidance above which a negative prompt is engaged; null = always.

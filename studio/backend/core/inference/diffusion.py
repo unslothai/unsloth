@@ -3117,7 +3117,6 @@ def _default_negative_prompt(
     guidance: Any = None,
     workflow: Optional[str] = None,
 ) -> Optional[str]:
-    """The model's own text; None where the given guidance or workflow runs without it."""
     fam = state.family
     if not fam.uses_negative_prompt:
         return None

@@ -2670,10 +2670,8 @@ export function ImagesPage({
   const negativeCapable = remote
     ? remote.supports_negative_prompt
     : !external && status?.supports_negative_prompt !== false;
-  // The model's own text for guided pictures; empty when it has none.
   const negativeSource = negativeCapable ? (remote ?? (status?.loaded ? status : null)) : null;
   const familyNegative = negativeSource?.default_negative_prompt || "";
-  // Without a text of the model's own, a cleared field is an untouched one.
   const normalizeImagePresetParams = useCallback(
     (params: ImageGenerationPresetParams) => ({
       ...params,

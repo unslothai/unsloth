@@ -465,7 +465,7 @@ def test_omitted_settings_are_not_sent_and_sizes_snap(engine, server_loop, monke
     tool.run_generate_image({"prompt": "x", "negative_prompt": "blur"}, workdir = str(work))
     assert seen[-1].negative_prompt == "blur"
     tool.run_generate_image({"prompt": "x", "negative_prompt": " "}, workdir = str(work))
-    assert seen[-1].negative_prompt == ""  # none, not the model's own text
+    assert seen[-1].negative_prompt == ""
 
 
 def test_sentinels_stay_out_of_the_model_text(engine, server_loop, monkeypatch, tmp_path):

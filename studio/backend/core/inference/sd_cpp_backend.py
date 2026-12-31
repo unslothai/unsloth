@@ -7005,7 +7005,6 @@ class SdCppDiffusionBackend:
                 if cfg_scale <= 1.0:
                     negative_prompt = None
                 elif negative_prompt is None:
-                    # Not named; an empty text is "none".
                     from core.inference.diffusion import _default_negative_prompt
                     ran = workflow if conditioned else redraw.workflow if redraw else "txt2img"
                     negative_prompt = _default_negative_prompt(
