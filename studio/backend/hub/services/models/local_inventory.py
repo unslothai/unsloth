@@ -2052,7 +2052,6 @@ def _merge_custom_rows_listed_natively(
 def _copies_with_other_quants(
     kept: LocalModelInfo, copies: list[LocalModelInfo]
 ) -> list[LocalModelInfo]:
-    """A repo split over several caches: each copy holding a whole quant no earlier one has."""
     held = set(kept._scan_gguf_quants)
     found = []
     for row in copies:

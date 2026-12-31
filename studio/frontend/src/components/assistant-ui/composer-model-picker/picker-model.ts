@@ -290,7 +290,6 @@ const norm = (value: string | null | undefined): string =>
 
 const WINDOWS_PATH_LIKE = /^(?:[a-zA-Z]:[\\/]|\\\\|\/\/[^/\\]+[\\/][^/\\]+)/;
 
-/** Windows paths ignore case and slash direction; POSIX paths keep their case. */
 export function normalizePathId(value: string | null | undefined): string {
   const trimmed = (value ?? "").trim();
   if (!trimmed) {
@@ -313,7 +312,6 @@ export function normalizePathId(value: string | null | undefined): string {
   return trimmed.toLowerCase();
 }
 
-/** A cache snapshot's format is known, so only other rows are judged by name. */
 export function nameLooksGguf(
   name: string,
   localSource: string | undefined,
@@ -434,7 +432,7 @@ function pathMatchesCacheRepo(
   return target === cache || target.startsWith(prefix);
 }
 
-/** True when a complete cached row offers this custom-folder snapshot. GGUF or precision-folder repos report no variants, so only the same path proves it. */
+/** GGUF and precision-folder repos report no variants, so only the same path proves a cached row offers this snapshot. */
 export function isShadowedByActiveCacheRow(
   lora: {
     id?: string;

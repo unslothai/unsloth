@@ -2717,7 +2717,6 @@ test("path ids ignore case and slashes on Windows only, everywhere rows are matc
     ["//SERVER/share/model", "//server/share/model"],
     ["/mnt/Models/Qwen/", "/mnt/Models/Qwen"],
     [`${backslash}/`, backslash],
-    // Three slashes, or slashes alone, are not a network share.
     [`//${backslash}/`, `//${backslash}`],
     ["/", "/"],
     ["//", "//"],

@@ -5032,7 +5032,6 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     if (trained) {
       return () => revealFineTunedModel(row.id, trained);
     }
-    // The inventory drops a snapshot whose repo is also in the Models folder.
     const snapshotPath = row.lora?.snapshotPath;
     if (snapshotPath) {
       return () => revealLocalModel(snapshotPath, row.id);
