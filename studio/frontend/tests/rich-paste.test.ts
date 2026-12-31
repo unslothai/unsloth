@@ -451,6 +451,12 @@ test("touching struck runs share one pair of marks", () => {
   assert.equal(htmlNodeToMarkdown(el("p", "~~~~", el("code", "~~~~"), struck("a"))), "~~~~`~~~~`~~a~~");
 });
 
+test("a decoration hint stops at the next property", () => {
+  const plain = "text-decoration: underline, example: line-through";
+  const data = clipboard(`<p>${plain}</p>`, plain);
+  assert.equal(richPasteMarkdown(data, () => assert.fail("plain text should not be parsed")), null);
+});
+
 test("use the browser's resolved decoration when a later declaration cancels a strike", () => {
   for (const line of ["underline", "none"]) {
     const span = el("span", { style: "text-decoration:line-through;text-decoration:" + line }, "deposit");
