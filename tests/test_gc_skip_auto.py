@@ -38,6 +38,8 @@ NAMES = (
     "checkpoint_skip_pending",
     "_retry_step_on_oom",
     "_give_back_after_oom",
+    "_graphs_after_oom",
+    "graph_pool_room",
     "_gguf_int8_after_oom",
     "_gguf_int8_can_leave",
     "_set_grads_aside",
@@ -1188,6 +1190,79 @@ def test_oom_with_kept_layers_retries_the_step_once_with_every_layer_recomputed(
     model.zero_grad(set_to_none = True)
     step(ids)
     assert trainer.steps == 3 and capsys.readouterr().out == ""
+
+
+def _graphs(
+    monkeypatch,
+    held,
+    replays = lambda tokens, room: True,
+):
+    import sys, types
+
+    module = types.ModuleType("unsloth.models._block_compile")
+    module.held, module.asked = [held], []
+    module.graph_pool_bytes = lambda device = None: module.held[0]
+    module.kept_layers_replay = lambda tokens, room = None: (
+        module.asked.append((tokens, room)) or replays(tokens, room)
+    )
+    module.drop_graphs_after_oom = lambda: module.held.__setitem__(0, 0) or True
+    monkeypatch.setitem(sys.modules, "unsloth.models._block_compile", module)
+    return module
+
+
+@pytest.mark.parametrize("where", ["forward", "backward"])
+@pytest.mark.parametrize("fails", [1, 2])
+def test_oom_gives_back_the_graph_pool_before_kept_layers(monkeypatch, where, fails):
+    """The pool stays allocated between steps: without this the second attempt failed like the first."""
+    ns, found = _load()
+    graphs = _graphs(monkeypatch, 5 << 30)
+    ids = torch.randint(0, 128, (2, 16), generator = torch.Generator().manual_seed(1))
+    model, planner, trainer, step = _oom_case(ns, where)
+    full, left = trainer._full, [fails]
+
+    def _full(*args):
+        if left[0]:
+            left[0] -= 1
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory.")
+
+    trainer._full = _full
+    loss = step(ids)
+    assert trainer.steps == 1 + fails and graphs.held == [0]
+    # The kept layers go only when the memory of the graphs was not enough.
+    assert _checkpointed(model) == [fails == 2] * 6
+    _assert_same_step(
+        (loss, {n: p.grad for n, p in model.named_parameters()}), _reference_grads(ids)
+    )
+
+
+def test_layers_kept_beside_the_graph_pool_are_counted_without_its_memory(monkeypatch):
+    ns, found = _load()
+    gib = 1 << 30
+    memory = _fake_cuda(monkeypatch, ns, usable = 12 * gib)
+    model = _FakeModel([gib // 2] * 8, memory, trainable = True)
+    ns["skip_checkpointing"](model, "auto")
+    planner = model._unsloth_auto_skip
+    hidden = torch.zeros(1, 16, 4)
+    model(hidden[:, :, 0])
+    for grad in (False, True):
+        with torch.set_grad_enabled(grad):
+            for layer in model.model.layers:
+                layer(hidden)
+    model(hidden[:, :, 0])
+    longer = next(n for n in range(17, 64) if planner.count_for(1, n) < 6)
+    short, long = planner.count_for(1, 16), planner.count_for(1, longer)
+    assert short == 8 and long == 5
+    room = planner.pool_room()
+    graphs = _graphs(monkeypatch, 2 * gib, lambda tokens, room: tokens <= 16)
+    # All layers of the short batch live in the pool; the long one keeps its own beside it.
+    assert planner.count_for(1, 16) == 8 and graphs.asked[-1] == (16, room)
+    assert planner.count_for(1, longer) < long
+    graphs.held[0] = 0
+    assert (planner.count_for(1, 16), planner.count_for(1, longer)) == (short, long)
+    # What the pool may hold leaves a step of the longest batch its memory.
+    s = planner.sizing
+    longest = planner._terms(*s["target"])[0] + s["optimizer"] + s["margin"]
+    assert planner.held[-1] * room / 16 * planner.POOL_SHARE + longest == pytest.approx(s["usable"])
 
 
 def test_oom_retry_with_accumulated_gradients_never_adds_a_micro_batch_twice():

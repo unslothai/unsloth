@@ -986,6 +986,7 @@ def _new_cudagraph_state():
         "gc_kinds": weakref.WeakSet(),
         "shared_kv_writes": 0,
         "plan": _new_shape_plan(),
+        "pool_bytes": (None, 0),  # what the pool held after that many recordings
     }
 
 
@@ -2874,6 +2875,76 @@ def _decoded_expert_bytes(layer):
     return total
 
 
+# A longer row fills the GPU better, so its time grows a little slower than its tokens.
+_WORTH_MARGIN = 1.5
+
+
+def graph_pool_bytes(device = None):
+    """Memory that the pool of the recorded blocks holds, also while none of them runs (0: no pool)."""
+    state = _CUDAGRAPH_STATE
+    if not state["managers"] or not torch.cuda.is_available():
+        return 0
+    recorded = (state["pool"], state["release"], _GRAPH_COSTS["graphs"])
+    if state["pool_bytes"][0] != recorded:
+        held = 0
+        if state["release"] != "done":
+            try:
+                pools = {tuple(m.cuda_graphs_thread_pool) for m in state["managers"].values()}
+                held = sum(
+                    segment["total_size"]
+                    for segment in torch.cuda.memory_snapshot()
+                    if tuple(segment.get("segment_pool_id", (0, 0))) in pools
+                )
+            except Exception:
+                held = 0
+        state["pool_bytes"] = recorded, held
+    return state["pool_bytes"][1]
+
+
+def kept_layers_replay(tokens, room = None):
+    """Whether a batch that recomputes no layer is replayed: all it saves for backward then stays in the pool.
+
+    room: the tokens whose activations the pool may hold and still leave a step of the longest batch what it needs."""
+    state = _CUDAGRAPH_STATE
+    if _CUDAGRAPH_MODE == "off" or state["off"] is not None:
+        return False
+    if _CUDAGRAPH_MODE == "auto" and state["auto"]["phase"] != "on":
+        return False
+    limit = state["auto"].get("worth", math.inf)
+    return tokens <= (limit if room is None else min(limit, room))
+
+
+def _kept_batch_stays_plain(layer, hidden_states):
+    """A kept layer of a batch whose activations are too much for the pool, or whose replay saves no time."""
+    if (
+        _gc_kind(layer) != "kept"
+        or not torch.is_grad_enabled()
+        or torch._C._current_graph_task_id() != -1
+        or hidden_states.dim() != 3
+    ):
+        return False
+    utils = sys.modules.get("unsloth.models._utils")
+    room = None if utils is None else utils.graph_pool_room(layer)
+    return not kept_layers_replay(hidden_states.shape[0] * hidden_states.shape[1], room)
+
+
+def drop_graphs_after_oom():
+    """Outside the handler of the error: no backward of the aborted step comes, so nothing may hold the pool."""
+    state = _CUDAGRAPH_STATE
+    if state["off"] is not None or not state["managers"]:
+        return False
+    _graphs_off(
+        "memory",
+        "Unsloth: block CUDA graphs turned off: a step ran out of GPU memory, and it runs again without them.",
+    )
+    state["kept"].clear()
+    for manager in state["managers"].values():
+        if hasattr(manager, "running_forwards_with_pending_backwards"):
+            manager.running_forwards_with_pending_backwards = False
+    _release_graph_pool()
+    return state["release"] == "done"
+
+
 # Graphs must save more than compiling plus this many times recording; 0 ignores the run's length.
 try:
     _SHAPE_PAYBACK = max(0.0, float(os.environ["UNSLOTH_BLOCK_CUDAGRAPHS_PAYBACK"]))
@@ -3234,7 +3305,9 @@ def _run_pays_for_graphs():
 
 
 def _auto_restart_probe(auto):
-    for key in "detail saving launch careful shapes note pending late collated wary".split():
+    for (
+        key
+    ) in "detail saving launch careful shapes note pending late collated wary tokens worth".split():
         auto.pop(key, None)
     auto.update(first = None, shape = None, device = None, passes = 0, decision = None)
     auto["host"].clear()
@@ -4114,6 +4187,10 @@ def _auto_decide(auto, device):
     host, gpu = statistics.median(auto["host"]), statistics.median(auto["gpu"])
     auto["saving"] = _SAVING_PER_LAUNCH * max(0.0, host - gpu)
     auto["launch"] = host
+    if _AUTO_RATIO is None:
+        # GPU time grows with the tokens, launches do not: past this a replay saves nothing.
+        auto["worth"] = _WORTH_MARGIN * statistics.median(auto["tokens"]) * host / max(gpu, 1e-9)
+        auto["worth"] /= _auto_ratio(device)
     auto["careful"] = (
         _careful_share(host, gpu) if auto["moe"] and _careful_moe_device(device) else None
     )
@@ -4201,6 +4278,7 @@ def _auto_measure(call, hidden_states):
         return out
     auto["host"].append(host)
     auto["gpu"].append(gpu)
+    auto.setdefault("tokens", []).append(max(1, math.prod(hidden_states.shape[:-1])))
     if len(auto["host"]) >= _AUTO_MEASURE_CALLS:
         _auto_decide(auto, hidden_states.device)
     return out
@@ -7519,6 +7597,13 @@ def _wrap(
                             hidden_states,
                         )
                     use_graphs = verdict == "graphs"
+                if (
+                    use_graphs
+                    and _CUDAGRAPH_STATE["off"] is None
+                    and _kept_batch_stays_plain(self, hidden_states)
+                ):
+                    region = fast(self, kwargs) if plain is compiled else plain
+                    return region(self, hidden_states, *args, **kwargs)
                 if use_graphs and _CUDAGRAPH_STATE["off"] is None:
                     if shapes_run[0] != _CUDAGRAPH_STATE["run"]:
                         count_shapes_for_this_run()

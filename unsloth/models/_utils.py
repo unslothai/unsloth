@@ -14537,6 +14537,8 @@ class _AutoCheckpointSkip:
     RETRY_NO, RETRY_MOSTLY, RETRY_ALWAYS = 0, 1, 2
     _warned_no_cuda = False
     LIVE = None  # WeakSet of installed planners (checkpoint_skip_pending)
+    OWNERS = None  # layer -> its planner (graph_pool_room)
+    POOL_SHARE = 1.25  # recorded batches of other lengths leave gaps in the pool
 
     def __init__(
         self,
@@ -14656,7 +14658,7 @@ class _AutoCheckpointSkip:
 
         self = cls(model, layers, quiet = quiet)
         if cls.LIVE is None:
-            cls.LIVE = weakref.WeakSet()
+            cls.LIVE, cls.OWNERS = weakref.WeakSet(), weakref.WeakKeyDictionary()
         cls.LIVE.add(self)
         self.device = next(iter(devices))
         self.handles.append(model.register_forward_pre_hook(self._model_pre_hook, with_kwargs = True))
@@ -15381,6 +15383,7 @@ class _AutoCheckpointSkip:
         longest = s["full_shape"]
         longer = longest is not None and new and shape[0] >= longest[0] and shape[1] > longest[1]
         scale, fixed = self._scale(*shape), self._terms(*shape)[0] + s["optimizer"]
+        fixed += self._beside_pool(*shape, kept)
         measured = self.held[kept] * scale + room + s["margin"] + fixed
         if room < 0:
             s["corrected"] = True
@@ -15628,7 +15631,12 @@ class _AutoCheckpointSkip:
         return bool(self.kept) or (self.kept is None and self.non_reentrant)
 
     def grad_marks(self):
-        if self.sizing is None and self.kept is not None and not self.kept:
+        if (
+            self.sizing is None
+            and self.kept is not None
+            and not self.kept
+            and not self._graph_pool()
+        ):
             return None
         params = self.__dict__.get("_trainable")
         if params is None:
@@ -15636,6 +15644,11 @@ class _AutoCheckpointSkip:
         return {
             id(p): (g, None if g is None else g._version) for p, g in ((p, p.grad) for p in params)
         }
+
+    def step_aborted(self):
+        """The next forward is the same step again, and the peak of the failed one says nothing."""
+        self.backward_seen, self.cut_short = True, False
+        self.peak_seen = self._reserved_peak(getattr(self, "device", None))
 
     def checkpoint_all(self):
         """After a second failure nothing is kept. True while layers will be kept again."""
@@ -16034,17 +16047,47 @@ class _AutoCheckpointSkip:
         s, scale = self.sizing, self._scale(batch, seq)
         return s["step"] * scale + s["persistent"], self.layer_bytes * scale
 
+    @staticmethod
+    def _graph_pool():
+        import sys
+        graphs = sys.modules.get("unsloth.models._block_compile")
+        return 0 if graphs is None else graphs.graph_pool_bytes()
+
+    def _beside_pool(self, batch, seq, count):
+        """Bytes of the CUDA graph pool that a batch cannot use: all of it, unless all its layers are replayed."""
+        import sys
+
+        held = self._graph_pool()
+        if not held or count < self.sizing["eligible"]:
+            return held
+        graphs = sys.modules["unsloth.models._block_compile"]
+        return 0 if graphs.kept_layers_replay(int(batch) * int(seq), self.pool_room()) else held
+
+    def pool_room(self):
+        """Tokens whose activations fit beside a step of the longest batch that recomputes every layer."""
+        s = self.sizing
+        if s is None or not self.held[-1]:
+            return None
+        left = s["usable"] - self._terms(*s["target"])[0] - s["optimizer"] - s["margin"]
+        return max(0.0, left) / (self.POOL_SHARE * self.held[-1]) * s["rows"] * s["batch"]
+
     def count_for(self, batch, seq):
+        count = self._count_beside(batch, seq, 0)
+        # Layers of a batch that recomputes some run without graphs, so their activations need room beside the pool.
+        pool = self._beside_pool(batch, seq, count)
+        return self._count_beside(batch, seq, pool) if pool else count
+
+    def _count_beside(self, batch, seq, pool):
         s = self.sizing
         (activation_peak, per_layer), scale = self._terms(batch, seq), self._scale(batch, seq)
-        fixed, margin = activation_peak + s["optimizer"], s.get("margin", self.MARGIN)
+        fixed, margin = activation_peak + s["optimizer"] + pool, s.get("margin", self.MARGIN)
         full, shape = s.get("full"), s.get("full_shape")
         if full is not None and shape is not None and (batch > shape[0] or seq > shape[1]):
             full = None
         if full is not None:
             full -= fixed + margin
         count = self._count(s["usable"] - fixed, margin, scale, s.get("cap"), full)
-        free = self._loop_free(activation_peak)
+        free = self._loop_free(activation_peak) - pool
         # Measured room holds only up to the shape that peaked: a larger one grows every kept layer and the step.
         room = s.get("loop_room")
         if room is not None and (int(batch) > room[2][0] or int(seq) > room[2][1]):
@@ -16243,6 +16286,25 @@ def _give_back_after_oom(trainer, planner, marks):
     return "less" if again else "kept" if kept else "cached"
 
 
+def _graphs_after_oom(trainer, planner, marks):
+    """The CUDA graphs keep their memory between steps, so they go first."""
+    import sys
+
+    graphs = sys.modules.get("unsloth.models._block_compile")
+    if (
+        graphs is None
+        or marks is None
+        or not graphs.graph_pool_bytes()
+        or _step_runs_once(trainer)
+        or not _drop_partial_grads(trainer.model, marks)
+    ):
+        return False
+    _checkpoint_calls_start_over(recount = True)
+    if planner is not None:
+        planner.step_aborted()
+    return True
+
+
 def _gguf_int8_can_leave(trainer):
     import sys
     packed = sys.modules.get("unsloth.models.gguf_packed")
@@ -16344,11 +16406,15 @@ def _oom_retry_covers(trainer):
 
 
 def _before_oom_retry(trainer, state, freed):
-    import gc
+    import gc, sys
 
     gc.collect()
     torch.cuda.empty_cache()
     _restore_step_state(trainer, state)
+    if freed == "graphs":
+        sys.modules["unsloth.models._block_compile"].drop_graphs_after_oom()
+        torch.cuda.empty_cache()
+        return
     if freed == "rows":
         if trainer.__dict__.get("_unsloth_rows_alone_said", False):
             return
@@ -16403,7 +16469,7 @@ def _retry_step_on_oom(training_step):
             marks = {}
         else:
             marks = None if planner is None else planner.grad_marks()
-        state, freed = _step_state(self), None
+        state, freed, graphs = _step_state(self), None, True
         varlen_pack = sys.modules.get("unsloth.models.varlen_pack")
         if varlen_pack is not None:
             adds = marks != {} and not _step_runs_once(self)
@@ -16422,13 +16488,17 @@ def _retry_step_on_oom(training_step):
                         marks = varlen_pack.restore_held_grads(self, marks)
                     if freed == "rows":
                         raise
-                    freed = None if freed else _give_back_after_oom(self, planner, marks)
-                    freed = freed or _gguf_int8_after_oom(self, marks)
-                    freed = freed or _rows_alone_after_oom(self, marks, state)
-                    if freed is None:
+                    if graphs and _graphs_after_oom(self, planner, marks):
+                        gives, freed = "graphs", None  # what else can be given back still can
+                    else:
+                        freed = None if freed else _give_back_after_oom(self, planner, marks)
+                        freed = freed or _gguf_int8_after_oom(self, marks)
+                        gives = freed = freed or _rows_alone_after_oom(self, marks, state)
+                    graphs = False
+                    if gives is None:
                         raise
                 # Outside the handler: the traceback, and with it the aborted graph, is gone.
-                _before_oom_retry(self, state, freed)
+                _before_oom_retry(self, state, gives)
                 state = _step_state(self)
         finally:
             if held is not None:
@@ -16438,6 +16508,33 @@ def _retry_step_on_oom(training_step):
                 self.__dict__[varlen_pack.ADDS_TO_GRADS] = False
 
     return _unsloth_training_step_retrying_oom
+
+
+def graph_pool_room(layer):
+    """Tokens a batch of this layer's model may keep in the CUDA graph pool; None where nothing limits it."""
+    import weakref
+
+    def installed(planner):
+        return planner is not None and getattr(planner.model, "_unsloth_auto_skip", None) is planner
+
+    # Asked by every kept layer of every step, so the search runs once per layer and planner.
+    owners = _AutoCheckpointSkip.OWNERS
+    if owners is None:
+        return None
+    planner = owners[layer]() if layer in owners else None
+    if not installed(planner):
+        planner = next(
+            (
+                p
+                for p in list(_AutoCheckpointSkip.LIVE)
+                if installed(p) and any(layer is other for other in p.layers)
+            ),
+            None,
+        )
+        if planner is None:
+            return None
+        owners[layer] = weakref.ref(planner)
+    return planner.pool_room()
 
 
 def checkpoint_skip_pending():

@@ -4,6 +4,7 @@
 import importlib.util
 import os
 import sys
+import types
 
 import pytest
 import torch
@@ -285,3 +286,65 @@ def test_every_n_layers_skips_count_as_kept(monkeypatch):
     assert [bc._gc_kind(l) for l in layers] == ["recompute", "kept", "recompute", "kept"]
     for _ in range(2):
         assert _step(layers, calls) == ["graphs", "plain", "graphs", "plain"]
+
+
+def _pass(layers, calls, length):
+    calls.clear()
+    h = torch.randn(2, length, 8, requires_grad = True)
+    for layer in layers:
+        h = layer(h)
+    h.sum().backward()
+    return set(calls)
+
+
+def test_a_kept_batch_whose_replay_saves_nothing_stays_out_of_the_pool(monkeypatch):
+    """What kept layers save for backward stays in the pool, so only lengths where launches cost time may go there."""
+    layers, calls = _harness(monkeypatch)
+    for layer in layers:
+        _keep(layer)
+    for _ in range(6):
+        _pass(layers, calls, 16)
+    state = bc._CUDAGRAPH_STATE
+    # 3 ms of launches against 1 ms of GPU for 32 tokens: a replay of more than three times as many saves nothing.
+    assert state["auto"]["worth"] == pytest.approx(1.5 * 32 * 3 / bc._auto_ratio(None))
+    assert _pass(layers, calls, 48) == {"graphs"}
+    shapes = set(state["shapes"])
+    assert _pass(layers, calls, 96) == {"plain"}
+    assert state["off"] is None and state["shapes"] == shapes
+    assert _pass(layers, calls, 16) == {"graphs"}
+    # A checkpointed layer saves next to nothing between its forward and its recompute.
+    for layer in layers:
+        layer.__dict__.pop("_unsloth_skip_checkpoint")
+        layer.gradient_checkpointing = True
+    assert _pass(layers, calls, 96) == {"graphs"}
+
+
+def test_a_kept_batch_leaves_the_longest_one_its_memory(monkeypatch):
+    layers, calls = _harness(monkeypatch)
+    for layer in layers:
+        _keep(layer)
+    for _ in range(6):
+        _pass(layers, calls, 16)
+    room = [40]
+    planner = types.ModuleType("unsloth.models._utils")
+    planner.graph_pool_room = lambda layer: room[0]
+    monkeypatch.setitem(sys.modules, "unsloth.models._utils", planner)
+    assert _pass(layers, calls, 16) == {"graphs"}
+    room[0] = 31
+    assert _pass(layers, calls, 16) == {"plain"} and bc._CUDAGRAPH_STATE["off"] is None
+
+
+def test_out_of_memory_frees_the_pool_although_a_backward_is_missing(monkeypatch):
+    state = bc._CUDAGRAPH_STATE
+    assert not bc.drop_graphs_after_oom()  # nothing was recorded
+    manager = types.SimpleNamespace(running_forwards_with_pending_backwards = True)
+    state["managers"][0] = manager
+    seen = []
+    monkeypatch.setattr(
+        bc,
+        "_release_graph_pool",
+        lambda: seen.append(manager.running_forwards_with_pending_backwards)
+        or state.__setitem__("release", "done"),
+    )
+    assert bc.drop_graphs_after_oom() and seen == [False] and state["off"] == "memory"
+    assert not bc.drop_graphs_after_oom()
