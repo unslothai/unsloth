@@ -43,6 +43,7 @@ from core.inference.diffusion_multigpu import (
 )
 from core.inference.sd_cpp_multigpu import split_for_load
 from core.inference import (
+    diffusion_bg_compile,
     finished_images,
     hub_replay,
     media_load_ids,
@@ -3192,6 +3193,9 @@ class _NativeRedraw:
     strength: float
     mask_blur: Optional[int] = None
     sigmas: Optional[list[float]] = None
+    # The picture and its mask at their own size, to put back outside the mask.
+    kept: Any = None
+    kept_mask: Any = None
 
     @property
     def size(self) -> tuple[int, int]:
@@ -3205,10 +3209,10 @@ class _NativeRedraw:
         }
 
     def finish(self, image: Any) -> Any:
-        if self.mask is None:
+        if self.kept is None:
             return image
         from core.inference.diffusion_mask import blur_mask, overlay_with_mask
-        return overlay_with_mask(image, self.source, blur_mask(self.mask, self.mask_blur))
+        return overlay_with_mask(image, self.kept, blur_mask(self.kept_mask, self.mask_blur))
 
 
 def _extend_blur(mask: Any) -> int:
@@ -3276,6 +3280,7 @@ def _native_redraw(
         _fit_within,
         _snap_to_multiple,
         decode_b64_image,
+        picture_to_keep,
     )
     from core.inference.diffusion_conditioning import check_output_size
     from core.inference.image_color import condition_srgb
@@ -3284,8 +3289,10 @@ def _native_redraw(
     mask = decode_b64_image(mask_image, mode = "L") if mask_image is not None else None
     multiple = int(getattr(fam, "dimension_multiple", 16) or 16)
     max_side = min(2048, int(getattr(fam, "max_output_side", 2048) or 2048))
+    kept = kept_mask = None
     if mask is not None:
         workflow = "inpaint"
+        kept = _clamp_max_side(picture_to_keep(init_image, source), max_side)
         source = _clamp_max_side(source, max_side)
     elif upscale is not None and upscale > 1:
         workflow = "upscale"
@@ -3302,6 +3309,8 @@ def _native_redraw(
         source = _fit_within(
             source, min(max_side, width or max_side), min(max_side, height or max_side)
         )
+    if mask is not None:
+        kept_mask = mask if mask.size == kept.size else mask.resize(kept.size, Image.NEAREST)
     source = _snap_to_multiple(source, multiple)
     check_output_size(fam, *source.size)
     if mask is not None and mask.size != source.size:
@@ -3312,6 +3321,8 @@ def _native_redraw(
         mask = mask,
         strength = _REDRAW_STRENGTH[workflow] if strength is None else float(strength),
         mask_blur = mask_blur,
+        kept = kept,
+        kept_mask = kept_mask,
     )
 
 
@@ -6976,7 +6987,10 @@ class SdCppDiffusionBackend:
                         height,
                     )
                     if extending and redraw.mask is not None and mask_blur is None:
-                        redraw = replace(redraw, mask_blur = _extend_blur(redraw.mask))
+                        redraw = replace(redraw, mask_blur = _extend_blur(redraw.kept_mask))
+                    if diffusion_bg_compile.auxiliary():
+                        # The Detailer feathers its crops itself.
+                        redraw = replace(redraw, kept = None)
                     width, height = redraw.size
                     if redraw.workflow == "upscale" and not state.sample_sigmas:
                         shift = _request_flow_shift(state, width, height)
@@ -7544,9 +7558,8 @@ class SdCppDiffusionBackend:
                         f"sd-server returned {len(rendered)} of {expected} requested images in the batch."
                     )
                 kept = _keep_layers(rendered, layers or 0)
-                if redraw is not None:
-                    kept = [redraw.finish(im) for im in kept]
-                images.extend(_native_output_image(state.family, im) for im in kept)
+                kept = [_native_output_image(state.family, im) for im in kept]
+                images.extend(kept if redraw is None else (redraw.finish(im) for im in kept))
                 # sd.cpp advances the seed per generation, not per layer.
                 per = len(kept) // count if count else 1
                 seeds.extend(

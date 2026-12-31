@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import sys
@@ -112,7 +113,7 @@ def test_drafter_registered_for_qwen4_moe(monkeypatch, fused):
     drafter = sys.modules[_DRAFTER + ".qwen4_exp_mtp"]
     assert drafter.QSAKVCache is stock.language.QSAKVCache
     assert (
-        sys.modules[_DRAFTER + ".split"].convert_qwen4_exp_fp8_weights.__module__
+        importlib.import_module(_DRAFTER + ".split").convert_qwen4_exp_fp8_weights.__module__
         == _PACKAGE + ".fp8"
     )
 
@@ -161,8 +162,6 @@ def _greedy(
     draft = None,
     tokens = 40,
 ):
-    import importlib
-
     from unsloth_zoo.mlx.generate import SamplingParams
 
     kwargs = {}
@@ -478,8 +477,6 @@ def test_mtp_quantization_entries_are_drafter_relative():
 
 @pytest.mark.parametrize("fused", [True, False])
 def test_a_head_quantized_apart_from_the_pack_default_loads(monkeypatch, packs, fused):
-    import importlib
-
     from mlx_vlm.speculative.drafters.mtp_split import MTP_SPLITTERS
 
     _serve(monkeypatch, fused)
