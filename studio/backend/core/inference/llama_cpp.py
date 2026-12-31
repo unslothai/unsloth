@@ -7141,6 +7141,67 @@ def _plan_again_with_small_mmproj(load: Callable):
     return wrapped
 
 
+class _ProjectorInRamPlan(Exception):
+    """Plan again with the vision projector in RAM; ``on=False`` starts ``today`` unchanged."""
+
+    def __init__(
+        self,
+        today: _one_card.Plan,
+        on: bool = True,
+    ):
+        super().__init__(today)
+        self.today = today
+        self.on = on
+
+    def settle(self, plan: _one_card.Plan, spilled: bool) -> None:
+        if not self.on:
+            return
+        if (
+            spilled
+            or self.today.ctx >= plan.ctx * _MMPROJ_KEEPS_CTX_SHARE
+            or plan.slots < self.today.slots
+            or plan.drafter < self.today.drafter
+        ):
+            raise _ProjectorInRamPlan(self.today, on = False)
+        logger.info(
+            "Auto: the vision projector stays in system RAM for %d tokens of context; in VRAM it would leave "
+            "%d. Pictures are still read on the GPU. For the shorter context, pass --mmproj-offload in the "
+            "advanced arguments, or set %s=0.",
+            plan.ctx,
+            self.today.ctx,
+            _MMPROJ_KEEPS_CTX_ENV,
+        )
+
+
+_PROJECTOR_IN_RAM_PLAN = threading.local()
+
+
+def _plan_again_with_projector_in_ram(load: Callable):
+    @functools.wraps(load)
+    def wrapped(
+        self,
+        intent: GgufLoadIntent,
+        load_cancel_event: Optional[threading.Event] = None,
+    ):
+        with self._serial_load_lock:
+            _PROJECTOR_IN_RAM_PLAN.plan = None
+            try:
+                while True:
+                    try:
+                        return load(self, intent, load_cancel_event = load_cancel_event)
+                    except _ProjectorInRamPlan as again:
+                        if self._cancel_event.is_set() or (
+                            load_cancel_event is not None and load_cancel_event.is_set()
+                        ):
+                            logger.info("Load cancelled while Auto placed the vision projector")
+                            return False
+                        _PROJECTOR_IN_RAM_PLAN.plan = again
+            finally:
+                _PROJECTOR_IN_RAM_PLAN.plan = None
+
+    return wrapped
+
+
 def _plan_again_with_table_in_ram(load: Callable):
     @functools.wraps(load)
     def wrapped(
@@ -7824,6 +7885,7 @@ def _trial_backend(backend):
     inner = (
         _INKLING_MASK_PLAN,
         _SMALL_MMPROJ_PLAN,
+        _PROJECTOR_IN_RAM_PLAN,
         _WHOLE_CARD_PLAN,
         _SHARED_TABLE_PLAN,
         _UNUSED_HEAD_PLAN,
@@ -11868,6 +11930,10 @@ _MMPROJ_DRAFTER_FLOOR_ENV = "UNSLOTH_MMPROJ_DRAFTER_FLOOR"
 _MMPROJ_MIN_CTX = 65536
 # Projectors above this stay on the GPU: encoding a picture on the CPU is too slow.
 _MMPROJ_CTX_CPU_MAX_BYTES = 2_000_000_000
+# llama.cpp can read pictures on the GPU with the projector in RAM (LLAMA_MMPROJ_VISIT). There Auto moves it as soon
+# as it costs over a quarter of the context, unless 131,072 tokens fit beside it. "0" turns this off.
+_MMPROJ_KEEPS_CTX_ENV = "UNSLOTH_MMPROJ_KEEPS_CONTEXT"
+_MMPROJ_KEEPS_CTX_SHARE = 0.75
 _MMPROJ_QUANT_TAG_RE = re.compile(r"[-_.](bf16|f16|f32|q8_0)$", re.IGNORECASE)
 
 
@@ -51126,6 +51192,26 @@ class LlamaCppBackend:
             _set = _set or room
         return _env if _set else None
 
+    def _pictures_read_on_gpu_from_ram(
+        self,
+        binary: Optional[str],
+        mmproj_path: Optional[str],
+        extra_args: Optional[Iterable[str]],
+        gpu_ids: Sequence[int],
+    ) -> bool:
+        """Whether this launch would get LLAMA_MMPROJ_VISIT with its projector in RAM."""
+        if _moe_switch(_MMPROJ_KEEPS_CTX_ENV) == "off" or len(gpu_ids) != 1 or not mmproj_path:
+            return False
+        rows = tuple(r for r in _PIN_OPT_INS if r.env == "LLAMA_MMPROJ_VISIT")
+        cmd = [str(binary), *(str(a) for a in extra_args or ())]
+        cmd += ["--mmproj", str(mmproj_path), "--no-mmproj-offload"]
+        try:
+            env = self._pin_opt_in_spawn_env(cmd, os.environ, tuple(gpu_ids), rows = rows)
+        except Exception as exc:  # noqa: BLE001 -- unknown build or card: today's plan
+            logger.debug("Projector probe failed: %s", exc)
+            return False
+        return (env or os.environ).get("LLAMA_MMPROJ_VISIT") == "1"
+
     def _plan_inkling2_hip_prompts(
         self,
         binary: Optional[str],
@@ -51631,6 +51717,7 @@ class LlamaCppBackend:
     @_retry_failed_auto_tensor_split
     @_plan_again_within_assumed_limit
     @_plan_again_as_auto
+    @_plan_again_with_projector_in_ram
     @_plan_again_with_small_mmproj
     @_plan_again_whole_on_card
     @_plan_again_with_inkling_mask
@@ -51739,6 +51826,7 @@ class LlamaCppBackend:
         if _as_auto_trial and _as_auto_try.keep_kv_type:
             cache_type_kv = _as_auto_try.keep_kv_type
         _small_mmproj_plan = getattr(_SMALL_MMPROJ_PLAN, "plan", None)
+        _projector_plan = getattr(_PROJECTOR_IN_RAM_PLAN, "plan", None)
         _whole_card_plan = getattr(_WHOLE_CARD_PLAN, "plan", None)
         if _whole_card_plan is not None and _whole_card_plan.on:
             n_parallel, _slots_from_default = _whole_card_plan.today.slots, False
@@ -51992,6 +52080,7 @@ class LlamaCppBackend:
                 and _shared_table_plan is None
                 and _whole_card_plan is None
                 and _small_mmproj_plan is None
+                and _projector_plan is None
                 and not getattr(_CPU_REPLAN, "active", False)
                 and not getattr(_ASSUMED_LIMIT_PLAN, "active", False)
                 and not _within_commit
@@ -55519,9 +55608,12 @@ class LlamaCppBackend:
 
                     # When the load does not fit, the projector goes to host RAM first; vision is never dropped.
                     _mm_pin_deferred = False
+                    _mm_may_go_to_ram = False
 
                     def _apply_mmproj_cpu_pin(
-                        floor_ctx: int, ctx_beside: Optional[tuple] = None
+                        floor_ctx: int,
+                        ctx_beside: Optional[tuple] = None,
+                        quiet: bool = False,
                     ) -> None:
                         nonlocal _mmproj_cpu_pinned, _mmproj_pinned_bytes
                         nonlocal mmproj_size, model_size
@@ -55531,6 +55623,8 @@ class LlamaCppBackend:
                         model_size = gguf_size
                         # Set after the per-load reset and before recovery paths, which override it with a more specific reason.
                         self._mmproj_fallback_reason = "cpu_offload"
+                        if quiet:
+                            return
                         if ctx_beside is not None:
                             logger.info(
                                 "Auto: running the vision projector on the CPU (--no-mmproj-offload). "
@@ -55800,6 +55894,16 @@ class LlamaCppBackend:
                             return False
 
                         _mm_small_orig: Optional[tuple] = None
+                        _mm_may_go_to_ram = (
+                            not explicit_ctx
+                            and not tensor_parallel
+                            and not _mm_needs_fit
+                            and mmproj_size <= _MMPROJ_CTX_CPU_MAX_BYTES
+                            and _own_vram([i for i, _f in gpus])
+                        )
+                        _mm_kept_in_ram = bool(
+                            _mm_may_go_to_ram and _projector_plan and _projector_plan.on
+                        )
                         if (
                             _mm_needs_fit
                             and not tensor_parallel
@@ -55842,7 +55946,10 @@ class LlamaCppBackend:
                                 _mm_need = _mm_need_sib
                                 _mm_needs_fit = False
                                 break
-                        if _mm_needs_fit:
+                        if _mm_kept_in_ram:
+                            _apply_mmproj_cpu_pin(_mm_floor_ctx, quiet = True)
+                            _mm_needs_fit = True
+                        elif _mm_needs_fit:
                             if tensor_parallel:
                                 # Held, not applied: layer-split numbers would misprice a tensor load; the tensor downgrade needs this.
                                 _mm_pin_deferred = True
@@ -56140,6 +56247,8 @@ class LlamaCppBackend:
 
                         def _mm_placement(chain: bool) -> tuple:
                             # Mirrors the projector decisions above; any drift stands the chain down.
+                            if _mm_kept_in_ram:
+                                return (launch_mmproj_path, "cpu")
                             _was = _chain_gate["force"]
                             _chain_gate["force"] = chain
                             try:
@@ -66432,6 +66541,23 @@ class LlamaCppBackend:
                         _small_mmproj_plan.settle(_this_plan, intent.open_chat_tokens)
                     elif getattr(self, "_dflash_small_mmproj_hit", False):
                         raise _SmallMmprojPlan(_this_plan)
+                    if _projector_plan is not None:
+                        _projector_plan.settle(_this_plan, bool(use_fit))
+                    elif (
+                        _mm_may_go_to_ram
+                        and _this_plan.gpu_projector
+                        and not use_fit
+                        and gpu_memory_mode != "manual"
+                        and 0 < _this_plan.ctx < _KV_STEP_AUTO_TARGET_CTX
+                        # Else the freed memory holds less than a third more context.
+                        and _kv_bytes(int(_this_plan.ctx / _MMPROJ_KEEPS_CTX_SHARE))
+                        - _kv_bytes(_this_plan.ctx)
+                        <= mmproj_size * self._MMPROJ_VRAM_SAFETY
+                        and self._pictures_read_on_gpu_from_ram(
+                            binary, launch_mmproj_path, extra_args, [i for i, _f in gpus]
+                        )
+                    ):
+                        raise _ProjectorInRamPlan(_this_plan)
                     if (
                         _moe_resident_share_now is not None
                         and use_fit

@@ -134,3 +134,58 @@ def test_log_says_what_the_smaller_projector_costs_a_picture(tmp_path):
         "up to 2048 tokens each with mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf, "
         "in place of 4096 with mmproj-Muse-Glimmer-1.5-30B-BF16.gguf" in text
     ), text[-3000:]
+
+
+def test_a_projector_that_costs_over_a_quarter_of_the_context_stays_in_ram(tmp_path):
+    profiles = {
+        f"f{f}": {
+            "cuda_card": ("NVIDIA GeForce RTX 5090", "12.0"),
+            "total_mib": 32607,
+            "free_mib": f,
+            "ram_mib": 64636,
+            "avail_mib": 51200,
+        }
+        for f in (24600, 24800, 25200, 25600)
+    }
+    profiles["kept"] = {**profiles["f24800"], "extra_args": ["--mmproj-offload"]}
+    cell = "cuda-linux|qwen36_35b_a3b_q4kxl|v32|g4|r64|"
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    cells = [cell + p for p in profiles]
+    new, off, no_visit = H.plan_variants(
+        tmp_path,
+        [
+            (cells, {}, release),
+            (cells, {"UNSLOTH_MMPROJ_KEEPS_CONTEXT": "0"}, release),
+            (cells, {"UNSLOTH_MMPROJ_VISIT": "off"}, release),
+        ],
+        profiles = profiles,
+    )
+    plan = {p: _plan(new[cell + p]) for p in profiles}
+    old = {p: _plan(off[cell + p]) for p in profiles}
+    for p in ("f24800", "f25200"):
+        assert old[p]["ctx"] < 0.75 * old["f24600"]["ctx"] and not old[p]["cpu"], old[p]
+        assert plan[p]["ctx"] > plan["f24600"]["ctx"] and plan[p]["cpu"], plan[p]
+        assert _plan(no_visit[cell + p]) == old[p]
+    # From 131,072 tokens on, and where the user asks for it, the projector goes to the card.
+    assert old["f25600"]["ctx"] >= 131072
+    assert plan["f25600"] == old["f25600"] and plan["kept"] == old["kept"]
+    assert not plan["f25600"]["cpu"] and not plan["kept"]["cpu"]
+
+
+def test_the_projector_never_leaves_the_card_for_fewer_chats_or_no_drafter():
+    from core.inference.auto_one_card import Plan
+    from core.inference.llama_cpp import _ProjectorInRamPlan
+
+    today = Plan(66816, 4, True, False, True)
+    again = _ProjectorInRamPlan(today)
+    again.settle(Plan(163584, 4, True, False, False), spilled = False)
+    for plan, spilled in (
+        (Plan(163584, 1, True, False, False), False),
+        (Plan(163584, 4, False, False, False), False),
+        (Plan(89088, 4, True, False, False), False),
+        (Plan(163584, 4, True, False, False), True),
+    ):
+        with pytest.raises(_ProjectorInRamPlan) as back:
+            again.settle(plan, spilled = spilled)
+        assert not back.value.on and back.value.today == today
+    back.value.settle(today, spilled = False)
