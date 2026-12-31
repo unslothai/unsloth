@@ -13576,7 +13576,6 @@ def patch_peft_numbered_expert_adapters():
         )
 
 
-# Names that Transformers versions add to or drop from the path of the same layer.
 _WRAPPER_PARTS = frozenset(("model", "vision_model", "text_model", "language_model"))
 _NESTED_CODEC = re.compile(r"\b(encoder|decoder)\.(?=\1_transformer\b)")  # Mimi, in CSM, since 5.27
 _TOWER = re.compile(r"visi?on|visual|image|audio|speech")
@@ -13584,7 +13583,6 @@ _ADAPTER_TENSOR = re.compile(r"(.+)\.(lora_(?:A|B|embedding_A|embedding_B|magnit
 
 
 def _layer_across_versions(name):
-    """(in a tower?, path without the wrapper names, tensor), equal for one layer in every Transformers version."""
     match = _ADAPTER_TENSOR.fullmatch(name)
     path, tensor = (match[1], match[2] + match[3]) if match else (name, "")
     path = _NESTED_CODEC.sub("", path.removeprefix(_PEFT_PREFIX))
@@ -13593,7 +13591,6 @@ def _layer_across_versions(name):
 
 
 def _renamed_adapter_layers(unplaced, unfilled, shapes):
-    """{saved name: live name} where a layer only changed its path, both ends unique and of one shape."""
     ends = {}
     for side, names in enumerate((unplaced, unfilled)):
         for name in names:
@@ -13606,7 +13603,6 @@ def _renamed_adapter_layers(unplaced, unfilled, shapes):
 
 
 def _names_across_versions(name):
-    """The names one layer may have in other Transformers versions: "language_model.model." is "model.language_model."."""
     first, *rest = [p for p in name.split(".") if p not in ("model", "vision_model")] or [name]
     for start in ([first], ["model", first]):
         for wrapper in ([], ["model"], ["vision_model"]):
@@ -13614,7 +13610,6 @@ def _names_across_versions(name):
 
 
 def _drop_excluded_layers(model, adapter_name, missing):
-    """Take back the fresh LoRA of layers that the saved exclude_modules names as another Transformers version did."""
     exclude = getattr(model.peft_config[adapter_name], "exclude_modules", None)
     if not exclude:
         return
@@ -13642,7 +13637,7 @@ def _drop_excluded_layers(model, adapter_name, missing):
             continue
         dropped.update(tensors)
         with warnings.catch_warnings():
-            warnings.simplefilter("ignore")  # it was the active adapter of this layer
+            warnings.simplefilter("ignore")
             layer.delete_adapter(adapter_name)
         if not layer.lora_A and not layer.lora_embedding_A:
             parent, _, child = path.rpartition(".")
@@ -13651,7 +13646,6 @@ def _drop_excluded_layers(model, adapter_name, missing):
 
 
 def _config_trains(config, name):
-    """Whether the config asks for this saved tensor. Not if the user changed it to use a part of the LoRA."""
     from peft.tuners.tuners_utils import check_target_module_exists
 
     path, tensor, rest = _ADAPTER_TENSOR.fullmatch(name).groups()
@@ -13669,10 +13663,7 @@ def _config_trains(config, name):
 
 
 def _turned_expert_factors(model, state_dict, error):
-    """The state dict with the LoRA factors of the stacked experts that `error` names in the other order.
-
-    PEFT 0.18 factors a stack as [in, out], newer versions as [out, in] where the model says so: W = B A in one is
-    W^T = A^T B^T in the other."""
+    """PEFT 0.18 writes expert factors [in, out], newer PEFT [out, in]: W = B A in one is W^T = A^T B^T in the other."""
     from unsloth_zoo.temporary_patches.moe_lora_factor_swap import swap_expert_lora_factors
 
     turned = {}
@@ -13692,10 +13683,6 @@ def _turned_expert_factors(model, state_dict, error):
 
 
 def patch_peft_adapter_updates_must_fit():
-    """Every trained update of a saved LoRA is used, or the load stops.
-
-    Transformers versions name the same vision layer differently. PEFT then only warns, and the layer starts from a
-    fresh LoRA. Costs nothing when all names fit. Updates that the config leaves out on purpose are PEFT's business."""
     if importlib.util.find_spec("peft") is None:
         return
     try:
@@ -13734,7 +13721,6 @@ def patch_peft_adapter_updates_must_fit():
             return f"{path}.{tensor}" + ("" if "magnitude" in tensor else rest)
 
         def unplaced(result):
-            """Saved names of the LoRA tensors that the model did not take."""
             names = [
                 saved_name(name)
                 for name in getattr(result, "unexpected_keys", None) or ()
@@ -13805,8 +13791,7 @@ def patch_peft_adapter_updates_must_fit():
 
 
 def fix_transformers_load_adapter_of_renamed_models():
-    """Transformers 5.4 and 5.5 stop with KeyError when a LoRA folder of a model that was only renamed since
-    Transformers 4 (Qwen2.5-VL, Gemma 3) is opened: they look for its MoE targets, which only MoE models have."""
+    """Transformers 5.4 and 5.5 stop with KeyError opening a LoRA of a model renamed since Transformers 4 (Gemma 3)."""
     if importlib.util.find_spec("peft") is None:
         return
     try:
@@ -13817,7 +13802,7 @@ def fix_transformers_load_adapter_of_renamed_models():
         convert = integration._convert_peft_config_moe
         retarget = integration.patch_moe_parameter_targeting
     except Exception:
-        return  # newer ones leave this to PEFT
+        return
     if getattr(convert, "_unsloth_renamed_models", False):
         return
 

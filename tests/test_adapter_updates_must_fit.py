@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A LoRA saved by another Transformers version keeps every update, or the load stops."""
-
 import re
 
 import pytest
@@ -78,7 +76,6 @@ def _saved(
 
 
 def _other_names(tensors):
-    """The names of the vision layers of an older Transformers in a newer one, and the other way round."""
     old, new = (WRAPPED, BARE) if any(WRAPPED in name for name in tensors) else (BARE, WRAPPED)
     renamed = {name.replace(old, new): tensor for name, tensor in tensors.items()}
     assert renamed.keys() != tensors.keys()
@@ -94,7 +91,6 @@ def test_renamed_vision_layers_keep_their_updates(tmp_path, family, use_dora, ad
         _vision_model(family), tmp_path, adapter_name = adapter_name, torch_device = "cpu"
     )
 
-    # The adapter's name comes after the last lora_ part, whatever else is called so.
     live = {
         head + re.sub(rf"^(\w+)\.{adapter_name}\b", r"\1.default", tail): weight
         for name, weight in _updates(loaded).items()
@@ -108,7 +104,6 @@ def test_renamed_vision_layers_keep_their_updates(tmp_path, family, use_dora, ad
     "exclude", [r"(?:language_model)(?:\..*)?", ["language_model.model.layers.0.self_attn.q_proj"]]
 )
 def test_excluded_layers_of_an_older_transformers_stay_without_lora(tmp_path, exclude, recwarn):
-    """`exclude_modules` still names them as Transformers 4 did: training on would train them too."""
     config = _config(exclude_modules = r"model\.language_model\..*")
     trained = _saved(tmp_path, _vision_model(), config)
     saved = peft.LoraConfig.from_pretrained(tmp_path)
@@ -176,7 +171,6 @@ def _change_config(folder, **changes):
 
 
 def _names_the_other_tower(folder):
-    """A pattern as target_modules that spells the vision layers as the other Transformers version does."""
     saved = next(k for k in load_file(folder / "adapter_model.safetensors") if BARE in k)
     tower = re.escape((WRAPPED if WRAPPED in saved else ".vision_tower.encoder.")[1:])
     targets = rf".*(?:{tower}|language_model\.).*(?:q_proj|v_proj)"
@@ -202,7 +196,6 @@ def test_an_update_without_a_place_stops_the_load(tmp_path):
     ids = lambda changes: next(iter(changes)),
 )
 def test_a_part_of_a_lora_opens_on_purpose(tmp_path, changes):
-    """PEFT warns about the rest, as it did."""
     trained = _updates(_saved(tmp_path, _vision_model(), _config(use_dora = True)))
     config = _change_config(tmp_path, **changes)
     loaded = _updates(
@@ -214,7 +207,6 @@ def test_a_part_of_a_lora_opens_on_purpose(tmp_path, changes):
 
 @pytest.mark.parametrize("fits_here", [False, True])
 def test_exclude_modules_of_this_version_takes_no_further_layer(fits_here):
-    """Only a rule that fits no layer here may be read with the names of another Transformers version."""
     exclude = r"language_model\.layers\.0\..*" + (r"|model\.vision_tower\..*" if fits_here else "")
     model = peft.get_peft_model(_vision_model(), _config(exclude_modules = exclude))
     before = set(_updates(model))
@@ -233,8 +225,6 @@ def test_an_empty_update_without_a_place_loads(tmp_path):
 
 
 def test_a_text_model_opens_the_lora_of_its_vision_model(tmp_path):
-    """The vision updates have no layer there, so nothing starts fresh: PEFT's warning is enough."""
-
     def add_tower(tensors):
         tower = {
             k.replace("model.layers", "model.vision_tower.encoder.layers"): v.clone()
@@ -303,7 +293,7 @@ def test_transformers_opens_the_lora_folder_of_a_renamed_model(tmp_path):
 
     loaded = _updates(auto.from_pretrained(folder))
 
-    assert getattr(layer, "update_layer", None) is before  # for MoE models alone
+    assert getattr(layer, "update_layer", None) is before
     saved = {k.removeprefix("base_model.model."): v for k, v in _updates(trained).items()}
     assert loaded.keys() == saved.keys()
     assert all(torch.equal(loaded[name], weight) for name, weight in saved.items())
