@@ -6,6 +6,7 @@ import { authFetch } from "@/features/auth";
 import type { DiffusionDownloadPlan, LoraSpecInput } from "@/features/images/api";
 import type { CosmosGuardrailStatus } from "./cosmos-guardrail";
 import { apiUrl } from "@/lib/api-base";
+import { requestPlan } from "@/lib/download-folder";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 import { parseLoadJson } from "@/lib/multi-model-refusal";
 import { withAllowOversizedLoad } from "@/lib/unified-memory-load-refusal";
@@ -197,6 +198,8 @@ export interface VideoLoadRequest {
   // Omit for family default; "none" is bf16; unrunnable schemes 409.
   text_encoder_quant?: "none" | "fp8" | "fp8_dynamic" | "int8" | "nvfp4";
   local_files_only?: boolean;
+  download_dir?: string;
+  same_folder?: boolean;
   allow_oversized_load?: boolean;
   loras?: LoraSpecInput[];
 }
@@ -398,11 +401,7 @@ export async function getVideoDownloadPlan(
   body: VideoLoadRequest,
 ): Promise<DiffusionDownloadPlan> {
   return parseLoadJson(
-    await authFetch("/api/inference/video/download-plan", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(withAllowOversizedLoad(body)),
-    }),
+    await requestPlan(authFetch, "/api/inference/video/download-plan", withAllowOversizedLoad(body)),
   );
 }
 
