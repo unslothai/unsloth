@@ -12068,6 +12068,8 @@ _DFLASH_DRAFT_N_MAX_SPLIT = 3
 _DFLASH_DRAFT_N_MAX_FALLBACK = 3
 # On Strix Halo (Vulkan) 3 beat 7, so Vulkan is left to the fallback.
 _DFLASH_DRAFT_N_MAX_RESIDENT_MUSE = {"cuda": 7, "rocm": 7, "apu": 7, "metal": 7}
+# RTX Spark on Windows, UD-Q4_K_XL: 7 wrote 1.035x at temperature 0 and 1.060x at 0.7 against 5, 10 was slower.
+_DFLASH_DRAFT_N_MAX_MUSE_SPARK = 7
 _DFLASH_MUSE_DEEP_ENV = "UNSLOTH_MUSE_DFLASH_DEEP"
 # Qwen4 only: a positive integer here replaces the class default, never an explicit depth.
 _DFLASH_DRAFT_N_MAX_ENV = "UNSLOTH_DFLASH_DRAFT_N_MAX"
@@ -12590,6 +12592,7 @@ def _dflash_default_draft_n_max(
     qwen4: bool = False,
     adaptive: bool = False,
     muse: bool = False,
+    muse_spark: bool = False,
 ) -> int:
     override = 0
     if qwen4:
@@ -12609,6 +12612,8 @@ def _dflash_default_draft_n_max(
         n = table.get(backend, _DFLASH_DRAFT_N_MAX_FALLBACK)
         if muse and not split and os.environ.get(_DFLASH_MUSE_DEEP_ENV, "1").strip() != "0":
             n = _DFLASH_DRAFT_N_MAX_RESIDENT_MUSE.get(backend, n)
+            if muse_spark and backend == "unified":
+                n = _DFLASH_DRAFT_N_MAX_MUSE_SPARK
         if qwen4 and backend in _DFLASH_ADAPTIVE_BACKENDS and not adaptive:
             n = _DFLASH_DRAFT_N_MAX_FIXED_QWEN4_CUDA
     block = _dflash_block_size(path)
@@ -20124,7 +20129,8 @@ def _nemochonk_draft_head_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bo
     )
 
 
-def _nemochonk_r9700(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+def _nemochonk_iq2_on_gpu(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """UD-IQ2_XXS whole on the GPU with the Q8_0 drafter and two drafts, as timed on an R9700 and an RTX Spark."""
     model, draft = (
         _model_file_name(_last_flag_value(cmd, flags))
         for flags in (frozenset({"-m", "--model"}), _LOCAL_DRAFT_FLAGS)
@@ -20773,6 +20779,10 @@ _PCIE_4_X16_GBPS = 31.0
 
 def _x86_64_windows() -> bool:
     return sys.platform == "win32" and _x86_64_linux_or_windows()
+
+
+def _arm64_windows_or_linux() -> bool:
+    return sys.platform in ("win32", "linux") and platform.machine().lower() in ("arm64", "aarch64")
 
 
 def _arm64_windows() -> bool:
@@ -23518,6 +23528,21 @@ _PIN_OPT_INS = (
         cuda_name = "NVIDIA GeForce RTX 4090",
         measured_card_only = True,
     ),
+    # RTX Spark on Windows: writing 1.09 to 1.11x. The DGX Spark has the same chip and launch, and was not timed.
+    _PinOptIn(
+        "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
+        "UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD",
+        _LLAMA_LIB_GLOBS,
+        _NEMOCHONK_ARCHS,
+        backends = frozenset({"unified"}),
+        when = _nemochonk_iq2_on_gpu,
+        host = _arm64_windows_or_linux,
+        gpu_only = True,
+        sets = (("LLAMA_MTP_DRAFT_HEAD_EXTRA", "512"),),
+        markers = (b"LLAMA_MTP_DRAFT_HEAD_EXTRA",),
+        cuda_sms = frozenset({121}),
+        measured_card_only = True,
+    ),
     # Behind the lending rows: without lending and its reserve, a context-filling prompt left 134 MiB free.
     _PinOptIn(
         "LLAMA_MOE_LAYER_MAJOR_STRIDE",
@@ -24279,7 +24304,7 @@ _PIN_OPT_INS = (
             _NEMOCHONK_ARCHS,
             backends = frozenset({"rocm"}),
             requires = requires,
-            when = _nemochonk_r9700,
+            when = _nemochonk_iq2_on_gpu,
             host = _x86_64_linux,
             value = value,
             gpu_only = True,
@@ -32368,6 +32393,16 @@ class LlamaCppBackend:
         ):
             return "amd-vulkan"
         return "apu" if kind == "unified" and self._amd_apu_wants_unified_memory() else kind
+
+    def _muse_on_spark(self, model_path: Optional[str], draft_path: Optional[str]) -> bool:
+        """Muse Glimmer UD-Q4_K_XL with the Q4_K_M drafter on the Spark chip (GB10, N1X), as timed on an RTX Spark."""
+        return (
+            getattr(self, "_architecture", None) == "muse-glimmer"
+            and "ud-q4_k_xl" in _model_file_name(model_path)
+            and "q4_k_m" in _model_file_name(draft_path)
+            and _arm64_windows_or_linux()
+            and set(self._cuda_compute_caps().values()) == {121}
+        )
 
     @staticmethod
     def _listed_strix_halo(binary: Optional[str]) -> bool:
@@ -56082,6 +56117,7 @@ class LlamaCppBackend:
                                 spilled = False,
                                 qwen4 = self._is_qwen4_model(model_path),
                                 muse = getattr(self, "_architecture", None) == "muse-glimmer",
+                                muse_spark = self._muse_on_spark(model_path, mtp_draft_path),
                                 adaptive = bool(
                                     (self.probe_server_capabilities(binary) or {}).get(
                                         "supports_spec_draft_adaptive"
@@ -76018,6 +76054,7 @@ class LlamaCppBackend:
                     split = split_across_gpus,
                     qwen4 = self._is_qwen4_model(model_path),
                     muse = getattr(self, "_architecture", None) == "muse-glimmer",
+                    muse_spark = self._muse_on_spark(model_path, dflash_draft_path),
                     adaptive = _dflash_adaptive_ok(caps, n_parallel),
                 )
             if (
