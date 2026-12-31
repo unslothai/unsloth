@@ -15,8 +15,6 @@ function section(from: string, to: string) {
   return stripTypeScriptTypes(adapter.slice(start, end));
 }
 
-// Run the adapter's actual guard and system-message assembly with hosted
-// search and code paused, as they are for a research turn.
 const systemPrompt = new Function(
   "providerType", "deepResearchArmed", "user", "createImageEnabled = false",
   `

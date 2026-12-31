@@ -6665,7 +6665,6 @@ export function createOpenAIStreamAdapter(
           !codeExecEnabledForThisTurn &&
           !imageGenerationEnabledForThisTurn
         ) {
-          // Research pauses the hosted tools. The server can still offer the handoff.
           disabledToolGuard =
             (deepResearchArmed
               ? `You do not have direct access to ${webLabel}, code execution, or image generation. ` +
