@@ -39,6 +39,8 @@ NETWORK_RETRY_S = 300
 # uv, then pip, which ends with "No matching distribution" without a network too.
 _NETWORK_FAULT = re.compile(
     r"Request failed after \d+ retries|error sending request|connection broken by"
+    r"|error decoding response body|network timeout"
+    r"|issue with network connectivity|Max retries exceeded|Read timed out"
 )
 # TLS/proxy/index only: a user's UV_CONSTRAINT or uv.toml would break --require-hashes.
 _CHILD_ENV_KEYS = {

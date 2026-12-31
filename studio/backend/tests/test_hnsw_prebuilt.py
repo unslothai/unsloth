@@ -264,6 +264,14 @@ _PIP_NO_WHEEL = "ERROR: No matching distribution found for usearch==2.26.6"
 _PIP_NO_DNS = f"""WARNING: Retrying (Retry(total=0)) after connection broken by 'NameResolutionError': /simple/usearch/
 {_PIP_NO_WHEEL}"""
 
+_UV_CUT = """error: Failed to download `usearch==2.26.6`
+  cause: error decoding response body
+  cause: end of file before message length reached"""
+_PIP_CUT = """error: incomplete-download
+note: This is an issue with network connectivity, not pip.
+hint: Use --resume-retries to configure resume attempt limit."""
+_NO_PIP = "/bin/python: No module named pip"
+
 
 @pytest.mark.parametrize(
     "uv, pip, status, wait",
@@ -271,9 +279,18 @@ _PIP_NO_DNS = f"""WARNING: Retrying (Retry(total=0)) after connection broken by 
         (_UV_NO_DNS, _PIP_NO_DNS, "failed", 300),
         (_UV_503, _PIP_NO_WHEEL, "failed", 300),
         (None, _PIP_NO_DNS, "failed", 300),
+        (_UV_CUT, _NO_PIP, "failed", 300),
+        (_NO_PIP, _PIP_CUT, "failed", 300),
         (_UV_NO_WHEEL, _PIP_NO_WHEEL, "unsupported", 7 * 86400),
     ],
-    ids = ["no name resolution", "index answers 503", "uv timed out", "no wheel"],
+    ids = [
+        "no name resolution",
+        "index answers 503",
+        "uv timed out",
+        "uv download cut",
+        "pip download cut",
+        "no wheel",
+    ],
 )
 def test_a_network_fault_is_tried_again_soon(flow, monkeypatch, uv, pip, status, wait):
     said, clock, ran = {"uv": uv, "python": pip}, [1e9], []
