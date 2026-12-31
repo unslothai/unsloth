@@ -42,6 +42,10 @@ def _pins(
     monkeypatch.setattr(importlib.metadata, "version", version)
     monkeypatch.setattr(ips, "IS_WINDOWS", windows)
     monkeypatch.setattr(ips, "_is_win_arm64_interpreter", lambda: arm64)
+    # A copy: tests that run beside this one write to the real folder.
+    root = shutil.copytree(ips.REQ_ROOT, tmp_path / "requirements")
+    monkeypatch.setattr(ips, "CONSTRAINTS", root / ips.CONSTRAINTS.relative_to(ips.REQ_ROOT))
+    monkeypatch.setattr(ips, "REQ_ROOT", root)
     target = tmp_path / "pins.txt"
     before = sorted(ips.REQ_ROOT.rglob("*"))
     ips._write_installer_constraints(str(target))
