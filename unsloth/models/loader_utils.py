@@ -3603,6 +3603,7 @@ def _offline_quantize_to_fp8(
         cache_name += "-rev-" + readable + "-" + digest
     if text_config is not None:
         cache_name += "-text-only"
+    from ._missing_weights import is_output_head, lost_weights
     from ._utils import (
         RaiseUninitialized,
         _has_split_qwen3_5_experts,
@@ -3737,10 +3738,10 @@ def _offline_quantize_to_fp8(
                 # Else Transformers 5 writes on rank 0 alone under expert / tensor parallel.
                 model.should_save_on_this_rank = lambda is_main_process: is_main_process
             _experts_split_in_host_ram(model)
-            if "lm_head.weight" in loading_info["missing_keys"]:
-                # A classifier needs none. Without it in the copy, a load that needs it treats copy and source alike.
-                ignored = getattr(model, "_keys_to_ignore_on_save", None) or ()
-                model._keys_to_ignore_on_save = [*ignored, "lm_head.weight"]
+            heads = filter(is_output_head, lost_weights(model, loading_info["missing_keys"]))
+            # Not the random head: a classifier needs none, and a load that does need it must report it.
+            ignored = getattr(model, "_keys_to_ignore_on_save", None) or ()
+            model._keys_to_ignore_on_save = [*ignored, *heads]
             model.save_pretrained(partial, safe_serialization = False, **names)
             del model
             for _ in range(2):
