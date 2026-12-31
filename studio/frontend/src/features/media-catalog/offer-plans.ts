@@ -3,11 +3,10 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { diffusionStagingEntries } from "@/lib/diffusion-pipeline-load-target";
-import type { OfferKind } from "@/lib/media-offers";
 import { formatDownloadBytes } from "../hub/download-manager/required-assets";
 import type { DiffusionDownloadPlan } from "../images/api";
 import { type PickedEngine, nativeLeads, otherEnginePlan, pickedEngine } from "../images/lib/engine-choice";
-import type { DownloadOffer } from "./download-offers";
+import type { DownloadKind, DownloadOffer } from "./download-offers";
 import { refusalOf, refused } from "./refused-build";
 
 export type { PickedEngine };
@@ -21,7 +20,7 @@ export interface OfferPlan {
 export interface DownloadOffersRequest {
   offers: readonly DownloadOffer[];
   /** The build that was asked for; its plan is known. */
-  picked: OfferKind;
+  picked: DownloadKind;
   planOf: (offer: DownloadOffer, engine?: PickedEngine) => Promise<OfferPlan>;
 }
 
@@ -33,13 +32,15 @@ export function planSize({ entries }: Pick<OfferPlan, "entries">): string | null
   return formatDownloadBytes(entries.reduce((sum, entry) => sum + entry.bytes, 0));
 }
 
-type Answers = Partial<Record<OfferKind | "other_engine", OfferPlan | null>>;
+type Answers = Partial<Record<DownloadKind | "other_engine", OfferPlan | null>>;
 
 /** Plans every offer once the window is open; a GGUF for the other engine too. */
 export function useOfferPlans(request: DownloadOffersRequest | null, known: OfferPlan) {
   const [answers, setAnswers] = useState<Answers>(() => (request ? { [request.picked]: known } : {}));
-  const needsCard = request?.offers.some((o) => o.needsCard) === true;
-  const [kind, setKind] = useState<OfferKind | null>(needsCard ? null : (request?.picked ?? null));
+  const [kind, setKind] = useState<DownloadKind | null>(() => {
+    const picked = request?.offers.find((o) => o.kind === request.picked);
+    return picked && !picked.cannotLoad ? picked.kind : null;
+  });
   const [switched, setOtherEngine] = useState<boolean | null>(null);
   const start = useRef({ request, known });
   useEffect(() => {
