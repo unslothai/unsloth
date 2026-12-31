@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A streamed vision dataset gives the model every pixel of its rows, for training and evaluation."""
-
 import importlib.util
 import json
 import os
@@ -55,7 +53,6 @@ class TextCollator:
 
 class DataCollatorForVisionThings(TextCollator):
     def __call__(self, rows):
-        # As many patches as the picture is large, whatever the number of rows.
         patches = [float(row["x"]) for row in rows for _ in range(PATCHES + row["x"] % 2)]
         return {**super().__call__(rows), "pixel_values": torch.tensor(patches)[:, None]}
 
@@ -217,8 +214,6 @@ UNEVEN, SHORT = ((0, 2), (2, ROWS)), ((0, ROWS - 1),)
 
 
 def two_process_cases(path):
-    """Runs in each of two processes: what the loaders gave this one."""
-
     def loader(
         files,
         collator = DataCollatorForVisionThings,

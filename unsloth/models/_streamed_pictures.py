@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Streamed batches with pictures reach the model whole.
-
-For a streamed dataset Accelerate makes the batches in one process and cuts every tensor to that process's number of
-rows, even with a single process. Pixels have no row per text: a Qwen3-VL picture is hundreds of patches.
-"""
+"""Accelerate's dispatch cuts every tensor by row count, even with one process, so it would tear pictures apart."""
 
 import functools
 import logging
@@ -18,7 +14,6 @@ logger = logging.getLogger("unsloth")
 
 
 def _reads_pictures(collator):
-    """Vision collators of Unsloth and TRL and their subclasses, also inside Unsloth's own wrappers."""
     for wrapped in ("inner", "media"):
         collator = getattr(collator, wrapped, None) or collator
     names = [cls.__name__ for cls in collator.__class__.__mro__]
@@ -53,7 +48,6 @@ class _OneStream(torch.utils.data.IterableDataset):
 
 
 def _shuffles(stream):
-    """The state of every random generator in the stream."""
     states, todo = [], [stream]
     while todo:
         part = todo.pop()
@@ -95,8 +89,6 @@ def _share_one_stream(accelerator, dispatch):
 
 
 def keep_streamed_pictures_whole(Trainer):
-    """Each process makes its own batches if they hold pictures, as it does for datasets that are not streamed."""
-
     def whole(original, training):
         @functools.wraps(original)
         def get_dataloader(self, *args, **kwargs):
