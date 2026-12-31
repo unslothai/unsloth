@@ -155,7 +155,7 @@ def test_epoch_run_packs_at_matched_documents_per_step(monkeypatch, capsys):
         ((2, 4), [[64]] * 24, (1, 8), 3),
     ],
 )
-def test_dropped_chats_do_not_count_as_packed(capsys, asked, lengths, expected, updates):
+def test_dropped_chats_do_not_count_as_packed(asked, lengths, expected, updates):
     given = {13: 16, 169: 256, 51: 120, 24: 150}[len(lengths)]
     packed = datasets.Dataset.from_dict({"input_ids": [[1]] * len(lengths), "seq_lengths": lengths})
     trainer = SimpleNamespace(_prepare_dataset = lambda *args: packed)
@@ -169,6 +169,23 @@ def test_dropped_chats_do_not_count_as_packed(capsys, asked, lengths, expected, 
     assert (
         f"{kept} documents -> {len(lengths)} packed rows" in trainer._unsloth_default_packing_note
     )
+
+
+@pytest.mark.parametrize(
+    "given, lengths, reason",
+    [
+        (40, [[64]] * 30, "only 30 of 40 documents have tokens to train on"),
+        (90, [[8] * 8] * 10, "would train 10 optimizer steps per epoch instead of 80"),
+    ],
+)
+def test_a_skip_with_dropped_chats_names_a_true_reason(given, lengths, reason):
+    packed = datasets.Dataset.from_dict({"input_ids": [[1]] * len(lengths), "seq_lengths": lengths})
+    trainer = SimpleNamespace(_prepare_dataset = lambda *args: packed)
+    trainer_module._guard_default_packing_steps(trainer)
+    config = _config(1, 1)
+    with pytest.raises(trainer_module._DefaultPackingSkipped, match = reason):
+        trainer._prepare_dataset(_docs(given), None, config, True, None, "train")
+    assert (config.per_device_train_batch_size, config.gradient_accumulation_steps) == (1, 1)
 
 
 def test_documents_of_a_filtered_packed_dataset():

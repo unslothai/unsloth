@@ -679,12 +679,18 @@ def _guard_default_packing_steps(trainer):
         unpacked_steps = _steps_per_epoch(documents, batch_size, grad_accum, drop_last)
         if chosen is None:
             packed_steps = _steps_per_epoch(rows, batch_size, grad_accum, drop_last)
+            if unpacked_steps > _DEFAULT_PACKING_MAX_FEWER_STEPS * packed_steps:
+                reason = (
+                    f"{documents} documents fit {rows} packed rows, so batch size {batch_size} x gradient "
+                    f"accumulation {grad_accum} would train {packed_steps} optimizer steps per epoch instead of "
+                    f"{unpacked_steps}"
+                )
+            else:
+                reason = f"only {documents} of {len(dataset)} documents have tokens to train on"
             # Restart __init__: the generated trainer caps pre-tokenized rows at max_length only when not packing.
             raise _DefaultPackingSkipped(
-                f"Unsloth: Default packing skipped: {documents} documents fit {rows} packed rows, so batch size "
-                f"{batch_size} x gradient accumulation {grad_accum} would train {packed_steps} optimizer steps "
-                f"per epoch instead of {unpacked_steps}. Training unpacked; set packing = True in SFTConfig to "
-                f"pack anyway."
+                f"Unsloth: Default packing skipped: {reason}. Training unpacked; set packing = True in SFTConfig "
+                f"to pack anyway."
             )
         new_batch, new_accum = chosen
         if (new_batch, new_accum) != (batch_size, grad_accum):
