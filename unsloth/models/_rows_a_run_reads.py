@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Everything else asked of `trainer.train_dataset` gives what preparing every row gives, if need be by preparing them."""
+"""A max_steps run prepares only the rows it reads. All else asked of the dataset gives what preparing every row gives."""
 
 import contextlib
 import copy
@@ -280,6 +280,7 @@ class _Preparation:
     ):
         own = copy.copy(self)
         own.masker, own.mask_all, own.answer, own.columns = masker, mask_all, answer, columns
+        # One letter could also be the start of the next question.
         own.short = not question[:1].isalnum()
         own.run = own.kept = None
         return own
@@ -345,6 +346,7 @@ class _Preparation:
             return tokenizer(texts, add_special_tokens = False)["input_ids"] if texts else []
 
         def too_long(heads, whole):
+            # Fewer tokens than bytes in the first part mostly show that all of a text fits.
             begins, rooms = [], []
             for head in heads.values():
                 cut = -1 if whole else head.find(" ", (most_tokens(head) - limit) * 3 // 2)
@@ -487,6 +489,7 @@ class RowsOnRequest(_Unprepared):
         )
 
     def _start(self, stop):
+        # If one of the first rows is dropped, the next ones have other places in the whole dataset.
         if stop > _ROWS_TO_LOOK_AT:
             return None
         if stop > len(self._first):
