@@ -23,6 +23,7 @@ test("the note of an import blames nothing when every entry gives its reason", (
     "LoRA ink.safetensors (add it by hand)",
     "LoRA ink.safetensors (strength 0.65, add it by hand)",
     "LoRA ink.safetensors (strength 0.65, load its model first)",
+    "LoRA ink.safetensors (strength 0.5 for another sampler left out)",
     "LoRA b/ink (named twice, weight 0.3 left out)",
     "LoRA ink (ambiguous: 2 adapters named ink)",
     "LoRA ink weight 3 (clamped to 2)",

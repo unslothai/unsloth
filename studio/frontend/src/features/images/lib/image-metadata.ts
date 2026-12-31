@@ -1144,7 +1144,7 @@ export function importNotApplied(
 
 // The endings with which an entry says itself why it was left out.
 const OWN_REASON =
-  / \((?:not installed|not available|add it by hand|load its model first|strength [^,()]+, (?:add|load)|named twice|ambiguous|clamped to|out of range|over the|model changed|the (?:installed|native|latent)|this engine needs|load-time)[^]*\)$|(?: is passed as plain text| are passed with their backslashes)$/;
+  / \((?:not installed|not available|add it by hand|load its model first|strength [^,()]+(?:, add|, load| for another)|named twice|ambiguous|clamped to|out of range|over the|model changed|the (?:installed|native|latent)|this engine needs|load-time)[^]*\)$|(?: is passed as plain text| are passed with their backslashes)$/;
 
 /** The text of the note. The model or build is only blamed when an entry gives no reason of its own. */
 export function notAppliedNote(items: readonly string[], newer = false): string {
