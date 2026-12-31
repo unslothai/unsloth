@@ -26,10 +26,11 @@ from core.inference.usage_cap import TokenLimitReached
 from core.scheduled_tasks.schedule import next_run_after, parse_schedule, resolve_timezone
 from core.training.account_jobs import job_accounts
 from loggers import get_logger
+from models.providers import custom_effort_levels
 from storage import scheduled_tasks_db as db
 from storage.api_usage_db import hour_cache_writes
 from utils.account_context import AccountContext, arun_as, current_account_id, run_as
-from utils.reasoning_levels import closest_effort
+from utils.reasoning_levels import closest_effort, offered_levels
 
 logger = get_logger(__name__)
 
@@ -823,6 +824,9 @@ def _reasoning_fields(
         return {}
     relative = {"off": "none", "lowest": "low", "highest": "high"}
     if connection:
+        own = offered_levels((flags or {}).get("reasoning_effort_levels"))
+        if own and effort in ("lowest", "highest"):
+            return {"reasoning_effort": own[0] if effort == "lowest" else own[-1]}
         return {"reasoning_effort": relative.get(effort, effort)}
     if effort not in relative:
         if flags is None:
@@ -1642,7 +1646,15 @@ async def generate_answer(
                     **model_fields,
                     **(_chat_sampling(chat_settings) if provider is None else {}),
                     **(
-                        _reasoning_fields(task.get("reasoningEffort"), True)
+                        _reasoning_fields(
+                            task.get("reasoningEffort"),
+                            True,
+                            {
+                                "reasoning_effort_levels": custom_effort_levels(
+                                    provider.get("reasoning_config")
+                                )
+                            },
+                        )
                         if provider is not None
                         else {}
                     ),

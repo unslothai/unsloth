@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { withBackgroundLoadNotice } from "@/lib/model-lifecycle-events";
+import { statusAfterUnload, unloadRequest, withBackgroundLoadNotice } from "@/lib/model-lifecycle-events";
 import { authFetch } from "@/features/auth";
 import type { DiffusionDownloadPlan, LoraSpecInput } from "@/features/images/api";
 import type { CosmosGuardrailStatus } from "./cosmos-guardrail";
@@ -94,6 +94,8 @@ export interface VideoStatus {
     stats?: { calls?: number; computed?: number; skipped?: number };
   } | null;
   transformer_quant?: string | null;
+  transformer_stored_precision?: string | null;
+  text_encoder_stored_precision?: string | null;
   transformer_quant_backend?: string | null;
   transformer_quant_backend_reason?: string | null;
   text_encoder_quant?: string | null;
@@ -485,8 +487,10 @@ export async function fetchVideoAgain(videoId: string): Promise<void> {
   );
 }
 
-export async function unloadVideoModel(): Promise<VideoStatus> {
-  return parseJson(await authFetch("/api/inference/video/unload", { method: "POST" }));
+export async function unloadVideoModel(expectedLoadId?: string | null): Promise<VideoStatus> {
+  return statusAfterUnload<VideoStatus>(
+    await parseJson(await authFetch("/api/inference/video/unload", unloadRequest(expectedLoadId))),
+  );
 }
 
 export interface VideoGalleryPage {
