@@ -18778,6 +18778,36 @@ def _nemochonk_card24_fit_target_argv(
     return [*out, "--spec-draft-n-ubatch", _NEMOCHONK_CARD24_DRAFT_UBATCH]
 
 
+# RTX 3080 Ti, 220,160 tokens: 512 left 134 MiB with the context full, 768 left 306 and read 32K prompts 1.23x as fast.
+_NEMOCHONK_CARD12_FIT_TARGET_MIB = 768
+
+
+def _nemochonk_card12_fit_target_argv(
+    cmd: Sequence[str], env: Mapping[str, str]
+) -> Optional[list[str]]:
+    """For the launch that _spill_mtp_cache_12gb_scope took from the drafter to the expert cache."""
+    flags = frozenset({"--fit-target", "-fitt"})
+    try:
+        have = int(_last_flag_value(cmd, flags) or 0)
+    except ValueError:
+        return None
+    if (
+        _moe_switch(_MEASURED_RESERVE_SWITCH) == "off"
+        or not 0 < have < _NEMOCHONK_CARD12_FIT_TARGET_MIB
+        or _accumulated_spec_types(cmd, env)
+        or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) != str(_SPILL_MTP_CACHE_12GB_UBATCH)
+        or not _moe_cache_on(cmd, env)
+        or not _argv_loads_pinned(cmd, env)
+        or not fit_is_effectively_on(cmd, env)
+    ):
+        return None
+    out = list(cmd)
+    out[max(i for i in range(len(out) - 1) if out[i] in flags) + 1] = str(
+        _NEMOCHONK_CARD12_FIT_TARGET_MIB
+    )
+    return out
+
+
 # Not higher: at 1248 the draft context keeps its idle 626 MiB compute buffer, leaving almost no VRAM free.
 _QWEN4_ROCM_LEND_FIT_TARGET = 1120
 # A K/V that starts at 32,768 cells leaves the prompt batches less room: a 27K prompt was 1.5x faster with this.
@@ -24959,8 +24989,15 @@ _GEMMA_SPILL_MTP_CACHE_ENV = "UNSLOTH_GEMMA_SPILL_MTP_CACHE"
 # Same trade for all_moe archs on fast links, default on only where measured; 1: all archs and VRAM, 0: off.
 _SPILL_MTP_CACHE_ALL_ENV = "UNSLOTH_SPILL_MTP_CACHE_ALL"
 _SPILL_MTP_CACHE_DEFAULT_ARCHS = frozenset({"nemochonk"})
-# 16 GB class: 12 GB loses context to the trade, and 24 / 32 GB keep the cache beside the drafter.
+# 16 GB class: 24 / 32 GB keep the cache beside the drafter.
 _SPILL_MTP_CACHE_DEFAULT_VRAM_MIB = (15872, 17408)
+# A 12 GB card: only UD-IQ2_XXS was timed (RTX 3080 Ti, 2026-12-31), and UD-Q4_K_XL would lose a quarter of its context.
+_SPILL_MTP_CACHE_12GB_VRAM_MIB = (11776, 12544)
+# The smallest cache timed, as planned before the margins of the start: 206,336 tokens with 11,200 MiB free.
+_SPILL_MTP_CACHE_12GB_LEAST_BYTES = 4300 * 1024**2
+_SPILL_MTP_CACHE_12GB_MAX_BYTES = 28 * 1024**3
+# With 1536 there is no room for the context: 45,824 instead of 220,160 tokens.
+_SPILL_MTP_CACHE_12GB_UBATCH = 1024
 
 
 def _drafter_alone_blocks_cache(
@@ -24981,11 +25018,40 @@ def _spill_mtp_cache_all_wanted(
     detected_gpus,
     total_by_idx: Optional[Mapping[int, float]],
     env: Optional[Mapping[str, str]] = None,
+    file_bytes: float = 0,
+    avail_mib: Optional[float] = None,
 ) -> bool:
     switch = _moe_switch(_SPILL_MTP_CACHE_ALL_ENV, env)
     if switch != "auto":
         return switch == "on"
-    return _spill_mtp_cache_default_scope(architecture, detected_gpus, total_by_idx)
+    return _spill_mtp_cache_default_scope(
+        architecture, detected_gpus, total_by_idx
+    ) or _spill_mtp_cache_12gb_scope(
+        architecture, detected_gpus, total_by_idx, file_bytes, avail_mib
+    )
+
+
+def _spill_mtp_cache_12gb_scope(
+    architecture: Optional[str],
+    detected_gpus,
+    total_by_idx: Optional[Mapping[int, float]],
+    file_bytes: float,
+    avail_mib: Optional[float],
+) -> bool:
+    """The measured 12 GB launch: Linux, and enough RAM to load the experts instead of mapping them."""
+    if (
+        architecture not in _SPILL_MTP_CACHE_DEFAULT_ARCHS
+        or len(detected_gpus or ()) != 1
+        or not _x86_64_linux()
+        or _is_wsl()
+        or not 0 < file_bytes <= _SPILL_MTP_CACHE_12GB_MAX_BYTES
+    ):
+        return False
+    lo, hi = _SPILL_MTP_CACHE_12GB_VRAM_MIB
+    return (
+        lo <= ((total_by_idx or {}).get(detected_gpus[0][0]) or 0) <= hi
+        and (avail_mib or 0) * _PINNED_HOST_SAFE_FRAC * 1024**2 >= file_bytes
+    )
 
 
 # Gemma-4 on Windows CUDA, behind the #24633 host-RAM pin guard; ROCm is unmeasured.
@@ -51602,8 +51668,12 @@ class LlamaCppBackend:
             one_key = getattr(self, "_qsa_pool_inplace", False)
             if one_key:
                 floor = _CARD24_ONE_KEY_GROW_FLOOR_MIB
-        nemochonk = row is None and _nemochonk_card24_fit_target_argv(
-            cmd, _env, _arch, getattr(self, "_detected_gpu_free_mib", None)
+        nemochonk = row is None and (
+            _nemochonk_card24_fit_target_argv(
+                cmd, _env, _arch, getattr(self, "_detected_gpu_free_mib", None)
+            )
+            or getattr(self, "_spill_cache_12gb", False)
+            and _nemochonk_card12_fit_target_argv(cmd, _env)
         )
         if nemochonk:
             floor = _NEMOCHONK_CARD24_GROW_FLOOR_MIB
@@ -51961,6 +52031,11 @@ class LlamaCppBackend:
                 )
                 or _cache_fit_target_argv(cmd, env, arch, user_args)
                 or _nemochonk_card24_fit_target_argv(cmd, env, arch, free_mib)
+                or (
+                    _nemochonk_card12_fit_target_argv(cmd, env)
+                    if getattr(self, "_spill_cache_12gb", False)
+                    else None
+                )
                 or _gemma_lend_fit_target_argv(cmd, env, arch, free_mib)
             )
             if raised is None and not self._typed_fit_target_stays(cmd, env):
@@ -54131,6 +54206,8 @@ class LlamaCppBackend:
                 _gemma_mtp_dropped_for_cache = False
                 _gemma_mtp_dropped_win_cuda = False
                 _win_all_moe_mtp_dropped = False
+                # A 12 GB card takes the expert cache instead of the drafter, at the context it had with it.
+                self._spill_cache_12gb = False
                 _spill_edge_hits: list[bool] = []
                 _moe_edge = False
                 _moe_edge_max_ctx = _MOE_EDGE_MAX_CTX
@@ -61249,6 +61326,12 @@ class LlamaCppBackend:
                                     getattr(self, "_architecture", None),
                                     _detected_gpus,
                                     total_by_idx,
+                                    # A typed micro-batch or drafter is kept, and only the ones of Auto were timed.
+                                    file_bytes = 0
+                                    if _user_named_batch
+                                    or (os.environ.get("LLAMA_ARG_SPEC_TYPE") or "").strip()
+                                    else gguf_size,
+                                    avail_mib = self._available_system_memory_mib(),
                                 )
                                 and _engaged_is_mtp
                                 and getattr(self, "_architecture", None)
@@ -61300,12 +61383,36 @@ class LlamaCppBackend:
                         _gm_all_moe = (
                             getattr(self, "_architecture", None) not in _MOE_PIN_FOR_CACHE_ARCHS
                         )
+                        _gm_card12 = (
+                            _gm_all_moe
+                            and not _user_named_batch
+                            and ((total_by_idx or {}).get(_detected_gpus[0][0]) or 0)
+                            <= _SPILL_MTP_CACHE_12GB_VRAM_MIB[1]
+                        )
                         if _gm_all_moe:
                             _gm_floor = self._moe_cache_all_min_share(model_path)
                             _gm_link = self._planned_gpus_host_link(_detected_gpus)
                             _gm_blocks = _drafter_alone_blocks_all_moe_cache(
                                 _gm_with, _gm_without, _gm_floor, _gm_link
                             )
+                            if _gm_blocks and _gm_card12:
+                                # The context stays, so the larger micro-batch comes out of the expert cache.
+                                _gm_batch = (n_ubatch, _effective_ubatch, _compute_buffer_pipeline)
+                                n_ubatch = _SPILL_MTP_CACHE_12GB_UBATCH
+                                _effective_ubatch = _ubatch_for_slots(n_parallel)
+                                _compute_buffer_pipeline = (
+                                    self._estimate_compute_buffer_bytes(
+                                        n_ubatch = _effective_ubatch,
+                                        n_parallel = n_parallel,
+                                        per_device_tensor = False,
+                                    )
+                                    or _compute_buffer_pipeline
+                                )
+                                _gm_cache = (_moe_resident_share_now() or 0.0) * (
+                                    (self._gguf_tensor_scan(model_path) or (None, {}, 0))[2] or 0
+                                )
+                                n_ubatch, _effective_ubatch, _compute_buffer_pipeline = _gm_batch
+                                _gm_blocks = _gm_cache >= _SPILL_MTP_CACHE_12GB_LEAST_BYTES
                         else:
                             _gm_blocks = _drafter_alone_blocks_cache(_gm_with, _gm_without)
                         if _gm_blocks and sys.platform == "win32":
@@ -61335,6 +61442,7 @@ class LlamaCppBackend:
                         if _gm_blocks and _gm_all_moe:
                             _gemma_mtp_dropped_for_cache = True
                             _win_all_moe_mtp_dropped = sys.platform == "win32"
+                            self._spill_cache_12gb = _gm_card12
                             _mtp_reserves_gpu = False
                             _mtp_kv_unsized = False
                             _mtp_gpu_bytes_remain = False
@@ -61350,7 +61458,11 @@ class LlamaCppBackend:
                                 _SPILL_MTP_CACHE_ALL_ENV,
                             )
                             # The Auto context was sized beside the drafter's reserve, so resize it.
-                            if not explicit_ctx and _spilled_moe_ctx_at is not None:
+                            if (
+                                not explicit_ctx
+                                and not _gm_card12
+                                and _spilled_moe_ctx_at is not None
+                            ):
                                 _gm_ctx = _spilled_moe_ctx_at()
                                 if _gm_ctx > effective_ctx:
                                     effective_ctx = _gm_ctx
@@ -61386,6 +61498,11 @@ class LlamaCppBackend:
                     # Keep the Auto DSpark micro-batch ceiling: 2048 after dropping the draft can cut context below Auto.
                     if _dsv41_expert_first and _spill_n_ubatch == 2048:
                         _spill_n_ubatch = 1024
+                    if (
+                        self._spill_cache_12gb
+                        and (_spill_n_ubatch or 0) > _SPILL_MTP_CACHE_12GB_UBATCH
+                    ):
+                        _spill_n_ubatch = _SPILL_MTP_CACHE_12GB_UBATCH
                     _spill_n_batch, _spill_n_ubatch = _raise_up_to(
                         _as_auto_ubatch_cap, (_spill_n_batch, _spill_n_ubatch), (n_batch, n_ubatch)
                     )
@@ -61837,7 +61954,9 @@ class LlamaCppBackend:
                                 _share_before, _share_after, switch = _moe_ub_switch
                             )
                         ) and _win_drop_keeps_cache(_share_after)
-                        _raise_ok = _raise_ok and _raise_keeps_cache(_share_after)
+                        _raise_ok = self._spill_cache_12gb or (
+                            _raise_ok and _raise_keeps_cache(_share_after)
+                        )
                         if _moe_ub_switch == "auto" and not _raise_ok:
                             _partial = _partial_raise()
                             _raise_ok = _partial is not None
