@@ -257,6 +257,20 @@ def test_a_transparent_picture_stays_transparent(boxes):
     assert not moved[:, 150:].any() and not moved[140:].any()
 
 
+def test_a_see_through_part_the_model_leaves_alone_keeps_its_colour():
+    image = Image.new("RGBA", (256, 192), (200, 40, 40, 128))
+    out = det.detail_image(
+        image,
+        [_face((40, 30, 80, 80))],
+        det.DetailerSettings(),
+        base_seed = 1,
+        prompt = "p",
+        negative_prompt = None,
+        inpaint = lambda crop, *_: crop,
+    ).image
+    assert out.tobytes() == image.tobytes()
+
+
 def test_pass_is_deterministic():
     image = _scene()
     detections = [_face((40, 30, 80, 80)), _face((150, 60, 200, 120))]

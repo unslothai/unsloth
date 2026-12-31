@@ -187,12 +187,13 @@ def overlay_with_mask(image: Any, source: Any, mask: Any) -> Any:
     if mask.size != size:
         mask = mask.resize(size, Image.BILINEAR)
     mode, mask = image.mode, mask.convert("L")
-    out = Image.composite(image.convert("RGB"), _opaque(source), mask)
     if source.mode == "RGBA":
-        # What was transparent stays so; what the model drew is opaque.
-        out.putalpha(Image.composite(Image.new("L", size, 255), source.getchannel("A"), mask))
+        # What was transparent stays so; what the model drew is opaque. Premultiplied, so no edge gets a halo.
+        drawn = image.convert("RGB").convert("RGBA").convert("RGBa")
+        out = Image.composite(drawn, source.convert("RGBa"), mask).convert("RGBA")
         out.paste(source, mask = mask.point(lambda v: 0 if v else 255))
         return out
+    out = Image.composite(image.convert("RGB"), _opaque(source), mask)
     return out if mode == "RGB" else out.convert(mode)
 
 

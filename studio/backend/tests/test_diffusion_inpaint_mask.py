@@ -541,6 +541,27 @@ def test_a_transparent_picture_stays_transparent_outside_the_mask(
     assert backend.generate(**opaque)["images"][0].mode == "RGB"
 
 
+@pytest.mark.parametrize("extending", [False, True])
+@pytest.mark.parametrize("alpha", [64, 128])
+def test_a_see_through_edge_gets_no_halo(alpha, extending):
+    import numpy as np
+    from PIL import Image
+
+    size, colour = (256, 256), (200, 40, 40)
+    source, drawn = Image.new("RGBA", size, (*colour, alpha)), Image.new("RGB", size, colour)
+    mask = Image.new("L", size, 0)
+    mask.paste(255, (128, 0, 256, 256))
+    soft = diffusion_mask.blur_mask(mask, 8)
+    for out in (
+        diffusion_mask.keep_outside_mask(drawn, source, mask, extending),
+        diffusion_mask.overlay_with_mask(drawn, source, soft),
+    ):
+        out = np.asarray(out).astype(int)
+        # One colour on both sides stays that colour: only the transparency fades.
+        assert np.abs(out[..., :3] - colour).max() <= 4
+        assert out[128, 10, 3] == alpha and out[128, 250, 3] == 255
+
+
 def _redrawn(shift, size = 384):
     import numpy as np
     from PIL import Image

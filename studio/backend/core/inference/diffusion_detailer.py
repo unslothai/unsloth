@@ -407,10 +407,12 @@ def detail_image(
         rendered = inpaint(crop_up, mask_up, seed, det_prompt, det_negative)
         patch = np.array(rendered.convert("RGB").resize((crop_w, crop_h), Image.LANCZOS))
         alpha = feather_mask(mask, settings.feather)
+        before = current[cy1:cy2, cx1:cx2].astype(np.int16)
         current[cy1:cy2, cx1:cx2] = composite(current[cy1:cy2, cx1:cx2], patch, alpha)
         if cutout is not None:
+            # Only the change: the flattened colours would apply the transparency twice.
             part = cutout[cy1:cy2, cx1:cx2, :3]
-            part[:] = composite(part, patch, alpha)
+            part[:] = (part + (current[cy1:cy2, cx1:cx2] - before)).clip(0, 255)
         entry = {
             "target": det.concept,
             "score": round(float(det.score), 4),
