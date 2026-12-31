@@ -1125,6 +1125,16 @@ def reconcile_runs(
     conn = _connect()
     settled: list[str] = []
     try:
+        # The sweep finds nothing nearly every minute, so look before taking the writer lock.
+        if (
+            stale_after_ms is not None
+            and conn.execute(
+                "SELECT 1 FROM chat_generation_runs "
+                "WHERE status IN ('queued','running','cancelling') LIMIT 1"
+            ).fetchone()
+            is None
+        ):
+            return []
         conn.execute("BEGIN IMMEDIATE")
         completed = now_ms()
         sql = """SELECT id, status, cancel_requested FROM chat_generation_runs
