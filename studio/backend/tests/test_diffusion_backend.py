@@ -9521,7 +9521,6 @@ def test_h3_image_is_refused_before_the_download_where_its_load_refuses_the_ram(
     assert "this computer has 12.0 GB. Choose the GGUF instead." in said
     assert before_the_unload == said
     assert asked(32) == (None, None)
-    # A plan for training asks for the files only.
     assert asked(12, memory_verdict = False)[0] is None
     assert set(cuda.asked) == {1}
 

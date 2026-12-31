@@ -175,7 +175,6 @@ def test_file_mapped_bytes_sees_safetensors_views(tmp_path):
 
 @pytest.fixture
 def computer(monkeypatch):
-    """A PC with one card: what the download plan and the load route ask before the files."""
     from types import SimpleNamespace
 
     from core.inference import diffusion_memory
@@ -217,7 +216,6 @@ def test_the_16_bit_build_is_refused_where_8_bits_load(computer):
 
 @pytest.mark.parametrize("vram_gb", [6.4, 8.6, 10.7, 12.9, 17.2, 25.8, 34.4, 51.5])
 def test_the_refusal_is_the_loads_own_for_every_link_speed(computer, vram_gb):
-    """Refused exactly where the load refuses with all the memory free, whatever layout the link prices best."""
     refused = 0
     for ram_gib in range(8, 49, 2):
         target = computer(vram_gb * 1e9 / 2**30, ram_gib)

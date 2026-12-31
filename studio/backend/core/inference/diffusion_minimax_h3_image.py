@@ -1887,8 +1887,6 @@ TE_MAPPED_HOST_GB = TE_TOP_GB
 
 
 class HostRamShort(RuntimeError):
-    """No layout of the plan fits the system memory."""
-
     def __init__(self, message: str, need_gb: float) -> None:
         super().__init__(message)
         self.need_gb = need_gb
@@ -2032,8 +2030,7 @@ def plan_placement(
     te_card_gb: Optional[float] = None,
     layout: Optional[str] = None,
 ) -> H3ImagePlan:
-    """Pure planner: budgets in GB, None = unknown/CPU; ``inflight`` = streamed members on the device at once;
-    ``layout`` = the only streamed layout to consider."""
+    """Pure planner: budgets in GB, None = unknown/CPU; ``inflight`` = streamed members on the device at once."""
     reasons = []
     act = activation_gb(width, height, references)
     margin = 1.5
