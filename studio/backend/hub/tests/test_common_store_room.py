@@ -6,6 +6,8 @@ from __future__ import annotations
 import hashlib
 import os
 import sys
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -169,7 +171,7 @@ def test_a_cancel_while_linking_takes_the_links_back(hub, stored, monkeypatch): 
     assert done and not _blobs(stored)
 
 
-def test_a_hub_that_does_not_answer_is_not_asked_for_every_file(hub, stored, monkeypatch):  # noqa: F811
+def test_a_hub_that_fails_is_not_asked_for_every_file(hub, stored):  # noqa: F811
     from hub.utils import common_store
 
     asked = []
@@ -184,6 +186,16 @@ def test_a_hub_that_does_not_answer_is_not_asked_for_every_file(hub, stored, mon
     ]
     assert common_store.link_stored_files("dataset", B, files, stored, head = fails) == []
     assert 1 <= len(asked) <= 8
-    monkeypatch.setattr(common_store, "_ASK_SECONDS", -1.0)
-    asked.clear()
-    assert _link(stored, hub, head = fails) == [] and not asked
+
+
+def test_a_question_that_hangs_does_not_hold_the_download_up(hub, stored, monkeypatch):  # noqa: F811
+    from hub.utils import common_store
+
+    monkeypatch.setattr(common_store, "_ASK_SECONDS", 0.2)
+    release = threading.Event()
+    try:
+        started = time.monotonic()
+        assert _link(stored, hub, head = lambda _name: release.wait(30)) == []
+        assert time.monotonic() - started < 10
+    finally:
+        release.set()

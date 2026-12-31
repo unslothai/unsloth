@@ -7,7 +7,6 @@ import inspect
 import os
 import shutil
 import stat
-import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, Iterable
@@ -82,22 +81,23 @@ def link_stored_files(
         }
         if not wanted:
             return linked
-        until = time.monotonic() + _ASK_SECONDS
+        failed = False
 
         def ask(item):
-            nonlocal until
-            if time.monotonic() > until:
+            nonlocal failed
+            if failed:
                 return None
             try:
                 # As before a download: with the user's own access, so a gated model stays gated.
                 return head(item.path)
             except Exception as exc:  # noqa: BLE001
-                until = 0.0
+                failed = True
                 logger.info("%s of %s is counted as a download: %s", item.path, repo_id, exc)
                 return None
 
         pool = ThreadPoolExecutor(max_workers = 8)
-        for (sha, item), answer in zip(wanted.items(), pool.map(ask, wanted.values())):
+        answers = pool.map(ask, wanted.values(), timeout = _ASK_SECONDS)
+        for (sha, item), answer in zip(wanted.items(), answers):
             blob, size = blobs / sha, int(item.size)
             xet = getattr(answer, "xet_file_data", None)
             if xet is None or answer.etag != sha or answer.size != size:
