@@ -19876,15 +19876,31 @@ def _nemochonk_draft_head_plan(cmd: Sequence[str], env: Mapping[str, str]) -> bo
     )
 
 
+# Auto's context for two chats starts at 235,264 tokens on this card.
+_NEMOCHONK_DRAFT_HEAD_24GB_MIN_CTX = 235_000
+
+
 def _nemochonk_draft_head_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """The measured 24 GB launch: UD-IQ2_XXS, MTP, micro-batches of 1024, unused context lent to the expert cache."""
-    model = _last_flag_value(cmd, frozenset({"-m", "--model"}))
+    """Only the launch that was timed: what Auto picks for UD-IQ2_XXS with the Q8_0 drafter and two chats."""
+    model, draft = (
+        _model_file_name(_last_flag_value(cmd, flags))
+        for flags in (frozenset({"-m", "--model"}), _LOCAL_DRAFT_FLAGS)
+    )
+    ctx = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or ""
     return (
-        "ud-iq2_xxs" in _model_file_name(model)
+        "ud-iq2_xxs" in model
+        and "q8_0" in draft
         and _nemochonk_draft_head_plan(cmd, env)
+        and _accumulated_spec_types(cmd, env) == {"draft-mtp"}
+        and _extra_args_n_parallel(cmd, env) == 2
+        and _extra_args_spec_draft_n_max(cmd) == 2
         and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == "1024"
+        and _last_flag_value(cmd, frozenset(_BATCH_FLAGS)) in (None, "2048")
+        and _effective_main_cache_types(cmd, env) == ("f16", "f16")
+        and ctx.isdigit()
+        and int(ctx) >= _NEMOCHONK_DRAFT_HEAD_24GB_MIN_CTX
         and fit_is_effectively_on(cmd, env)
-        and (fit_target_margin_in(cmd, env) or 0) >= _NEMOCHONK_CARD24_FIT_TARGET_MIB
+        and fit_target_margin_in(cmd, env) == _NEMOCHONK_CARD24_FIT_TARGET_MIB
         and _lends_kv(env)
     )
 
@@ -23163,7 +23179,7 @@ _PIN_OPT_INS = (
         markers = (b"LLAMA_MOE_PROMPT_BY_MEMBER", b"LLAMA_BATCH_CUTS_BALANCE"),
         cuda_sms = frozenset({86}),
     ),
-    # RTX 4090: writing 1.08 to 1.10x with the same words; 2% fewer drafts are accepted.
+    # Timed on an RTX 4090 only: writing 1.08 to 1.10x with the same words.
     _PinOptIn(
         "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
         "UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD",
@@ -23175,6 +23191,8 @@ _PIN_OPT_INS = (
         markers = (b"LLAMA_MTP_DRAFT_HEAD_EXTRA",),
         free_mib = _KV_LEND_FREE_MIB_24,
         cuda_sms = frozenset({89}),
+        cuda_name = "NVIDIA GeForce RTX 4090",
+        measured_card_only = True,
     ),
     # Behind the lending rows: without lending and its reserve, a context-filling prompt left 134 MiB free.
     _PinOptIn(
@@ -51724,6 +51742,7 @@ class LlamaCppBackend:
                     n_gpus = None if child_gpu_physical_ids is None else len(child_gpu_physical_ids),
                     gpu_free_mib = self._card_class_free_mib(),
                     cuda_sm = _pin_cuda_sm,
+                    cuda_name = _pin_cuda_name,
                 )
         small_card = not floor and _qwen4_small_card_room(
             cmd, _env, _arch, getattr(self, "_detected_gpu_total_mib", None)

@@ -1897,41 +1897,69 @@ def test_nemochonk_shares_the_output_matrix_only_for_the_pair_with_equal_bytes(
 
 def test_nemochonk_draft_head_on_the_measured_24gb_launch(tmp_path, monkeypatch):
     head, rows = "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK", "LLAMA_MTP_DRAFT_HEAD_EXTRA"
+    switch = "UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD"
     binary = _build(tmp_path, {"libllama.so.1.1.1": (head, rows)})
-    model = ["-m", "/m/NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf"]
-    tail = [*MTP, *CACHE, "--load-mode", "none"]
-    plan = [*model, *tail, "--ubatch-size", "1024", "--fit-target", "1815", "--fit", "on"]
+    model = "/m/NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf"
+    drafter = "/m/mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf"
+    plan = ["-m", model, "--model-draft", drafter, *MTP, *CACHE, "--load-mode", "none"]
+    plan += ["--parallel", "2", "-c", "272384", "--ubatch-size", "1024"]
+    plan += ["--fit-target", "1815", "--fit", "on"]
     lent = {"LLAMA_KV_LEND": "20480", "LLAMA_SHARE_COMPUTE_BUFFERS": "0"}
 
     def run(
-        args = plan,
+        extra = (),
         env = lent,
-        free = (23736,),
-        sm = 89,
-        **kw,
+        **change,
     ):
-        kw = {"arch": "nemochonk", "gpu_free_mib": free, "cuda_sm": sm, **kw}
-        return head in _run(binary, args, env = dict(env), **kw)[0]
+        card = {"gpu_free_mib": (23736,), "cuda_sm": 89, "cuda_name": "NVIDIA GeForce RTX 4090"}
+        env = dict(env)
+        _run(binary, [*plan, *extra], env = env, arch = "nemochonk", **{**card, **change})
+        assert env.get(rows) == ("512" if head in env else None)
+        return head in env
 
     monkeypatch.setattr(lc.sys, "platform", "linux")
     monkeypatch.setattr(lc.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(lc, "_is_wsl", lambda: False)
-    assert run()
-    q4 = ["-m", model[1].replace("IQ2_XXS", "Q4_K_XL"), *plan[2:]]
-    assert not run(q4)
-    for flag, value in (
-        ("--ubatch-size", "2048"),
-        ("--fit-target", "736"),
-        ("--load-mode", "mmap"),
-    ):
-        assert not run([*plan, flag, value]), flag
-    assert not run(env = {"LLAMA_SHARE_COMPUTE_BUFFERS": "0"})
-    assert not run([*model, *CACHE, *plan[-6:]])
-    # An RTX 3090 and other amounts of memory were not timed.
-    assert not run(sm = 86) and not run(free = (15900,)) and not run(free = (23736, 23736))
-    monkeypatch.setenv("UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD", "0")
+    assert run() and run(["-c", "284416"], gpu_free_mib = (24130,))
+    # "on" must not reach what was not timed either.
+    for value in (None, "on"):
+        if value:
+            monkeypatch.setenv(switch, value)
+        assert run()
+        for extra in (
+            ["-m", model.replace("IQ2_XXS", "Q4_K_XL")],
+            ["--model-draft", drafter.replace("Q8_0", "BF16")],
+            ["--spec-type", "ngram-mod"],
+            ["--spec-draft-n-max", "4"],
+            ["--parallel", "1"],
+            ["--parallel", "4"],
+            ["-c", "65536"],
+            ["--ubatch-size", "2048"],
+            ["--batch-size", "4096"],
+            ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"],
+            ["--fit-target", "736"],
+            ["--fit-target", "2000"],
+            ["--load-mode", "mmap"],
+        ):
+            assert not run(extra), (value, extra)
+        for change in (
+            {"cuda_sm": 86, "cuda_name": "NVIDIA GeForce RTX 3090"},
+            {"cuda_name": "NVIDIA GeForce RTX 4090 D"},
+            {"cuda_name": "NVIDIA RTX 4500 Ada Generation"},
+            {"cuda_name": "Tesla L4"},
+            {"cuda_name": None},
+            {"gpu_free_mib": (15900,)},
+            {"gpu_free_mib": (23736, 23736)},
+            {"n_gpus": 2},
+            {"env": {"LLAMA_SHARE_COMPUTE_BUFFERS": "0"}},
+        ):
+            assert not run(**change), (value, change)
+    monkeypatch.setenv(switch, "0")
     assert not run()
-    monkeypatch.delenv("UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD")
+    monkeypatch.delenv(switch)
+    monkeypatch.setattr(lc, "_is_wsl", lambda: True)
+    assert not run()
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
     monkeypatch.setattr(lc.sys, "platform", "win32")
     assert not run()
 
