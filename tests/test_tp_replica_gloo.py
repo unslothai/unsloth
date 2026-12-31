@@ -534,71 +534,168 @@ def _case_generate_lora_buckets(rank, world, tmp):
     return out
 
 
-def _case_kept(rank, world, tmp):
+def _case_kept(
+    rank,
+    world,
+    tmp,
+    tp = 2,
+):
     error = _import_checkout_unsloth()
     if error is not None:
         return {"skip": error}
+    import copy
+
     from unsloth import FastLanguageModel
-    from unsloth.models import _decode_graphs, tp_native, tp_replica
+    from unsloth.models import _decode_graphs, _gc_train_scope, tp_native, tp_replica
 
     repo, overrides = ARCHS["llama"]
     model = build(repo, overrides)
     ids = _batch(model)
-    tp_native.apply_tensor_parallel(model, _mesh(world))
-    frozen = {id(p) for p in model.parameters() if not p.requires_grad}
-    lora = [p for n, p in model.named_parameters() if "lora_" in n and tp_native._is_dtensor(p)]
-    real, seen = tp_native._full, []
+    tp_native.apply_tensor_parallel(model, _mesh(world, tp))
+    sharded = {n: p for n, p in model.named_parameters() if tp_native._is_dtensor(p)}
+    frozen = {n: p for n, p in sharded.items() if "lora_" not in n}
+    base = next(iter(frozen.values()))
+    adapter = next(p for n, p in sharded.items() if "lora_B" in n)
+    real, seen, alone = tp_native._full, [], {id(p) for p in frozen.values()}
 
     def counted(tensor, *args, **kwargs):
         seen.append(id(tensor))
         return real(tensor, *args, **kwargs)
 
     tp_native._full = counted
-    # A CPU has no peak to judge by: rank 1 says that it cannot keep the weights after round 4.
-    room, free = {"rounds": 0, "full": 1}, tp_replica._free_bytes
-    # Rank 0 has no room for the LoRA weights in the last rollout: both gather everything again.
+    # A CPU has no peak to judge by: the last rank says that it cannot keep the weights after round 5.
+    state, free = {"round": 0, "full": 1}, tp_replica._free_bytes
+    # Rank 0 has no room for the LoRA weights in round 7: every rank gathers everything again.
     tp_replica._free_bytes = lambda device: (
-        (1 << 20 if rank == 0 and room["rounds"] == 6 and room.pop("full", 0) else free(device)[0]),
+        (
+            1 << 20
+            if rank == 0 and state["round"] == 7 and state.pop("full", 0)
+            else free(device)[0]
+        ),
         "",
     )
-    tp_replica._keeps_whole = lambda replica: (
-        replica.rollout and replica.again and (rank == 0 or room["rounds"] != 4)
+    tp_replica._keeps_whole = lambda replica, growth: (
+        bool(replica.frozen) and growth == 1 and (rank != world - 1 or state["round"] != 5)
     )
-    out = {"gathered": [], "same": [], "moved": [], "tokens": [], "left": []}
-    before = None
-    for round_ in range(7):
-        room["rounds"] = round_
+
+    def write(round_):  # none of these raises the version of the shard
+        if round_ == 2:
+            adapter.data.mul_(2.0)
+        elif round_ == 3:
+            base.copy_(base * 1.5)
+        elif round_ == 4:
+            base._local_tensor.data.mul_(0.5)
+
+    out = {"gathered": [], "same": [], "moved": [], "tokens": [], "versions": [], "left": []}
+    root, before = tp_replica.tp_root(model), None
+    for round_ in range(11):
+        state["round"] = round_
         _train(model, ids, 1, tp_native.tp_clip_grad_norm_)
-        want = [p.full_tensor().clone() for p in lora]
-        if round_ == 3:
-            with torch.no_grad():  # a frozen weight that changed is gathered again
-                next(
-                    p for p in model.parameters() if id(p) in frozen and tp_native._is_dtensor(p)
-                )._local_tensor.mul_(1.0)
+        with torch.no_grad():
+            write(round_)
+        want = {
+            n: real(p, p, tp_native._param_layouts(root).get(id(p))).clone()
+            for n, p in sharded.items()
+        }
+        adapter.requires_grad_(round_ != 2)  # as disable_adapter() leaves it
         seen.clear()
         FastLanguageModel.for_inference(model)
         with _decode_graphs.rl_generation():
-            out["tokens"].append(_generate(model, ids[:1, :5], do_sample = False, max_new_tokens = 4))
-        out["gathered"].append(sum(i in frozen for i in seen))
-        now = [p for n, p in model.named_parameters() if "lora_" in n]
-        out["same"].append(
-            all(any(torch.equal(w, p) for p in now if p.shape == w.shape) for w in want)
-        )
-        addresses = [p.data_ptr() for p in model.parameters()]
+            out["tokens"].append(
+                _generate(
+                    model,
+                    ids[:1, :5],
+                    do_sample = False,
+                    max_new_tokens = 8 if round_ > 8 else 4,
+                    min_new_tokens = 8 if round_ > 8 else 4,
+                )
+            )
+        out["gathered"].append(any(i in alone for i in seen))
+        whole = dict(model.named_parameters())
+        out["same"].append(all(torch.equal(w, whole[n]) for n, w in want.items()))
+        addresses = [p.data_ptr() for p in whole.values()]
+        out["versions"].append(next(p._version for n, p in whole.items() if "lora_B" in n))
         out["moved"].append(addresses != before)
         before = addresses
         FastLanguageModel.for_training(model)
-        root = tp_replica.tp_root(model)
-        out["left"].append(tp_replica._KEPT in root.__dict__)
+        adapter.requires_grad_(True)
+        out["left"].append(bool(root.__dict__[tp_replica._SEEN].whole))
+    out["copied"] = len(copy.deepcopy(root.__dict__[tp_replica._SEEN]).whole)
     with torch.no_grad():
-        fresh = _generate(model, ids[:1, :5], do_sample = False, max_new_tokens = 4)
+        fresh = _generate(model, ids[:1, :5], do_sample = False, max_new_tokens = 8, min_new_tokens = 8)
     out["fresh"] = fresh == out["tokens"][-1]
-    out["dropped"] = tp_replica._KEPT not in root.__dict__
+    out["dropped"] = not root.__dict__[tp_replica._SEEN].whole
+
+    class Trainer:
+        def train(self):
+            FastLanguageModel.for_inference(self.model)
+            with _decode_graphs.rl_generation():
+                _generate(self.model, ids[:1, :5], do_sample = False, max_new_tokens = 8)
+            FastLanguageModel.for_training(self.model)
+            return bool(root.__dict__[tp_replica._SEEN].whole)
+
+    _gc_train_scope.patch_trainer_train_gc_scope(Trainer)
+    trainer = Trainer()
+    trainer.model = model
+    out["ended"] = trainer.train(), tp_replica._SEEN not in root.__dict__
+    return out
+
+
+def _case_kept_quantized(rank, world, tmp, kind):
+    if kind == "nf4":
+        error = _import_checkout_unsloth()
+        if error is not None:
+            return {"skip": error}
+        from unsloth.models import tp_native as tpn
+
+        model = _qlora_model(False)
+    elif kind == "fp8":
+        from test_tp_fp8_export_gloo import _fp8_llama, _peft, _unsloth
+        tpn, model = _unsloth(), _peft(_fp8_llama((64, 64)))
+    else:
+        from test_tp_packed4_gloo import _packed_llama, _peft, _unsloth
+        tpn, model = _unsloth(), _peft(_packed_llama(kind))
+    from unsloth.models import tp_replica
+
+    ids = torch.arange(8).view(1, 8)
+    tpn.apply_tensor_parallel(model, _mesh(world))
+    tp_replica._keeps_whole = lambda replica, growth: True
+    step = torch.optim.SGD([torch.nn.Parameter(torch.zeros(1))])
+    out, before = {"reused": [], "same": [], "frozen": 0}, {}
+    for round_ in range(4):
+        step.step()
+        if round_ == 3:  # only the scales change
+            for module in model.modules():
+                weight = module._parameters.get("weight")
+                state = getattr(weight, "quant_state", None)
+                scale = next((p for n, p in module._parameters.items() if "scale" in n), None)
+                if state is not None or scale is not None:
+                    (state.absmax if state is not None else tpn._local(scale)).data.add_(1)
+                    break
+        replica = tp_replica.gather_replica(model)
+        whole = {k: new for k, (param, new) in replica.whole.items() if not param.requires_grad}
+        out["reused"].append(all(before.get(k) is new for k, new in whole.items()))
+        out["frozen"], before = len(whole), whole
+        with torch.no_grad():
+            kept = model(input_ids = ids).logits.clone()
+        replica.rollout, replica.size = True, (1, 8)
+        tp_replica.release_replica(model)
+        out["cached"] = [
+            n for n, m in model.named_modules() if "_unsloth_packed_state" in m.__dict__
+        ]
+        root = tp_replica.tp_root(model)
+        seen = root.__dict__.pop(tp_replica._SEEN)
+        tp_replica.gather_replica(model)
+        with torch.no_grad():
+            out["same"].append(torch.equal(kept, model(input_ids = ids).logits))
+        tp_replica.release_replica(model)
+        root.__dict__[tp_replica._SEEN] = seen
     return out
 
 
 CASES = {
     "kept": _case_kept,
+    "kept_quantized": _case_kept_quantized,
     "workspace": _case_workspace,
     "destructive": _case_destructive,
     "processor": _case_processor,
@@ -691,14 +788,84 @@ def test_tp2_generate_gathers_lora_shards_in_buckets():
         assert res["replica_exact"], (rank, res)
 
 
-def test_tp2_rollouts_keep_the_whole_weights():
-    for rank, res in enumerate(_spawn("kept", 2)):
-        gathered = [n > 0 for n in res["gathered"]]
-        # Round 0 knows no training peak, round 3 has a changed weight, rank 1 let go after 4, rank 0 is full in 6.
-        assert gathered == [True, True, False, True, False, True, True], res
-        assert res["left"] == [False, True, True, True, rank == 0, True, True], res
-        assert res["same"] == [True] * 7 and not res["moved"][2] and not res["moved"][4], res
-        assert res["fresh"] and res["dropped"], res
+@pytest.mark.parametrize("world", [2, 4])
+def test_rollouts_keep_the_whole_weights(world):
+    """With four ranks each tensor parallel pair has its own weights, but one rank without room counts for all."""
+    for rank, res in enumerate(_spawn("kept", world, tp = 2)):
+        # 0 knows no training step, 3 and 4 have a changed weight, the last rank let go after 5, rank 0 is full in 7,
+        # and the longer rows of 9 have not been trained on yet.
+        gathers = {0, 1, 3, 4, 6, 7, 10}
+        assert res["gathered"] == [r in gathers for r in range(11)], (rank, res)
+        lets_go = {0, 9} | ({5} if rank == world - 1 else set())
+        assert res["left"] == [r not in lets_go for r in range(11)], (rank, res)
+        assert res["same"] == [True] * 11, (rank, res)
+        assert [r for r in range(11) if not res["moved"][r]] == [2, 5, 8, 9], (rank, res)
+        # The cast of a LoRA weight is cached by its version.
+        assert all(res["versions"][r] > res["versions"][r - 1] for r in (2, 5, 8, 9)), (rank, res)
+        assert res["fresh"] and res["dropped"] and not res["copied"], (rank, res)
+        assert res["ended"] == (True, True), (rank, res)
+
+
+@pytest.mark.parametrize("kind", ["nf4", "fp8", "mxfp4"])
+def test_kept_quantized_weights_equal_a_fresh_gather(kind):
+    if kind == "nf4":
+        pytest.importorskip("bitsandbytes")
+    for rank, res in enumerate(_spawn("kept_quantized", 2, kind = kind)):
+        assert res["frozen"] and res["reused"] == [False, False, True, False], (rank, res)
+        assert res["same"] == [True] * 4 and not res["cached"], (rank, res)
+
+
+def _spoofed_card(monkeypatch, tp_replica, total, peak, used):
+    from types import SimpleNamespace
+
+    from unsloth.models import _utils
+
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (total - used, total))
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device = None: used)
+    monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda device = None: peak)
+    monkeypatch.setattr(_utils, "usable_cuda_bytes", lambda device: total - used)
+    monkeypatch.setattr(tp_replica, "_bytes", lambda param: 4 << 30)
+    monkeypatch.setattr(tp_replica, "_prints", lambda params, device: [0])
+    param = torch.nn.Parameter(torch.zeros(1), requires_grad = False)
+
+    def rollout(root, size):
+        replica = tp_replica._Replica("all", torch.device("cuda", 0))
+        replica.size, replica.whole, replica.frozen = size, {id(param): (param, param)}, [param]
+        return tp_replica._keep(root, replica)
+
+    return rollout
+
+
+def test_longer_rows_than_any_trained_need_their_own_room(monkeypatch):
+    tp_replica = pytest.importorskip("unsloth.models.tp_replica")
+    kernels = type(sys)("unsloth.kernels.utils")
+    kernels._OPTIMIZER_STEPS = 0
+    monkeypatch.setitem(sys.modules, "unsloth.kernels.utils", kernels)
+    GiB = 1 << 30
+
+    def run(total, sizes):
+        rollout = _spoofed_card(monkeypatch, tp_replica, total * GiB, 10 * GiB, 5 * GiB)
+        root, kept = torch.nn.Module(), []
+        for size in sizes:
+            kept.append(rollout(root, size))
+            kernels._OPTIMIZER_STEPS += 1
+        return kept
+
+    # Peak 10, whole weights 4, margin 2.4: 24 GiB have room for the same rows, not for twice their length or number.
+    same, longer, more = (4, 100), (4, 200), (8, 100)
+    assert run(24, [same, same, (4, 90), same]) == [False, True, True, True]
+    assert run(24, [same, same, longer, longer]) == [False, True, False, True]
+    assert run(24, [same, same, more, more]) == [False, True, False, True]
+    assert run(24, [same, same, (4, 110)]) == [False, True, True]
+    assert run(80, [same, same, longer]) == [False, True, True]
+    assert run(15, [same, same, same]) == [False, False, False]
+    # Rows of an evaluation were generated, not trained on.
+    rollout = _spoofed_card(monkeypatch, tp_replica, 24 * GiB, 10 * GiB, 5 * GiB)
+    root = torch.nn.Module()
+    kept = [rollout(root, same)]
+    kernels._OPTIMIZER_STEPS += 1
+    kept += [rollout(root, longer), rollout(root, longer)]
+    assert kept == [False, False, False]
 
 
 def test_tp2_x_dp2_generate_per_tp_group():

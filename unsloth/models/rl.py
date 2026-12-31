@@ -508,6 +508,9 @@ def PatchRL(FastLanguageModel):
             return_loss = self.can_return_loss
         loss_without_labels = True if len(self.label_names) == 0 and return_loss else False
 
+        from unsloth.models._gc_train_scope import drop_whole_weights
+
+        drop_whole_weights(self)
         inputs = self._prepare_inputs(inputs)
         # With a cache, transformers drops its packed-sequence mask and packed rows attend across (#3470).
         if "packed_seq_lengths" in inputs and "use_cache" not in inputs:
