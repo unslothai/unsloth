@@ -768,7 +768,20 @@ def prepare_for_training_mode(f):
             keep_media_towers_in_ram_for_training(self)
         except Exception as e:
             print("Unsloth: The vision / audio weights stay on the GPU (" + type(e).__name__ + ": " + str(e)[:200] + ")")
-        output = f(self, *args, **kwargs)
+        try:
+            output = f(self, *args, **kwargs)
+        except BaseException:
+            # Stopped (Ctrl-C, out of memory): free the buffers as after a finished run; a second Ctrl-C starts the
+            # reset again. Not with several processes: freeing waits for a collective whose other rank may be gone.
+            for _ in range(3 if int(os.environ.get("WORLD_SIZE", "1") or 1) == 1 else 0):
+                try:
+                    reset_unsloth_gradient_checkpointing_buffers()
+                    break
+                except KeyboardInterrupt:
+                    pass
+                except Exception:
+                    break
+            raise
         # Restore previous mode when possible
         if hasattr(self, 'model') and hasattr(self.model, "for_inference"):
             if _was_training is False and getattr(self, '_unsloth_tensor_parallel', False):
