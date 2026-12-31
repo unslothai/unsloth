@@ -8622,6 +8622,13 @@ def patch_gradient_accumulation_fix(Trainer):
         Trainer.training_step = _unsloth_training_step_promoting_host_layers
         Trainer._unsloth_host_promotion_wrapped = True
 
+    # Outside all of the above: they see each larger batch as one micro-batch.
+    try:
+        from ._merged_accumulation import patch_merged_accumulation
+        patch_merged_accumulation(Trainer)
+    except Exception as e:
+        logger.warning_once(f"Unsloth: merged gradient accumulation not installed ({e})")
+
 
 def _patch_dataloaders_table_read_ahead(Trainer):
     """Hint frozen n-gram table rows from collate, one batch ahead of training, so they read in the background."""
@@ -8754,7 +8761,10 @@ def _kept_outputs_step(trainer, inputs):
         if hasattr(kept, "MICRO_BATCHES"):
             # The trial compares whole updates: each step spans gradient_accumulation_steps micro-batches.
             args = None if _KEPT_OUTPUTS_KIND["windows"] else getattr(trainer, "args", None)
-            kept.MICRO_BATCHES[0] = max(
+            from ._merged_accumulation import _calls_per_step
+
+            merged = None if args is None else _calls_per_step(trainer)
+            kept.MICRO_BATCHES[0] = merged or max(
                 int(getattr(args, "gradient_accumulation_steps", 1) or 1), 1
             )
         state = kept._STATE

@@ -1,0 +1,694 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
+
+"""With layers in host RAM, a step's gradient accumulation micro-batches run as one batch where it fits.
+
+Each micro-batch copies every offloaded layer to the GPU and unpacks its weights again; one batch does both once.
+The trainer still sees its own micro-batches: rows, token counts, steps, scheduler, callbacks and logs stay the same.
+"""
+
+import functools
+import os
+import statistics
+import time
+from collections.abc import Mapping
+
+import torch
+
+__all__ = ["patch_merged_accumulation", "merge_micro_batches"]
+
+_ENV = "UNSLOTH_OFFLOAD_MERGE_MICRO_BATCHES"
+_STATE = "_unsloth_merged_accumulation"
+# Room kept free beside the estimated step: the card may also show the desktop.
+_FIT_MARGIN = 1024**3
+_FIT_MARGIN_SHARE = 16
+# A measured step that leaves less than this makes the batches smaller.
+_LEAST_ROOM = 640 * 1024**2
+# Padding is worth less than another round of copies up to this many tokens per micro-batch saved.
+_PAD_TOKENS = 1024
+_TIMED = 2
+_CONTROL_MIN_STEPS = 50
+_ROW_KEYS = {"input_ids": 0, "labels": -100, "attention_mask": 0, "token_type_ids": 0}
+_DOC_KEYS = ("packed_seq_lengths", "cu_seq_lens_q", "cu_seq_lens_k", "seq_idx")
+
+
+class NotMergeable(ValueError):
+    pass
+
+
+def enabled():
+    return os.environ.get(_ENV, "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _document_lengths(sample):
+    """Lengths of the documents in a flattened row, read on the host where the collator's list was kept."""
+    lengths = sample.get("packed_seq_lengths")
+    if lengths is not None:
+        host = getattr(lengths, "_unsloth_lengths_tuple", None)
+        return [int(x) for x in (host if host is not None else lengths.reshape(-1).tolist())]
+    bounds = sample["cu_seq_lens_q"].reshape(-1).tolist()
+    return [b - a for a, b in zip(bounds, bounds[1:]) if b > a]
+
+
+def _check(samples):
+    """Raises NotMergeable unless every micro-batch holds only tensors this module knows how to join."""
+    first = samples[0]
+    keys = set(first) if isinstance(first, Mapping) else set()
+    if not {"input_ids", "labels"} <= keys:
+        raise NotMergeable("micro-batches without input_ids and labels")
+    for sample in samples:
+        if not isinstance(sample, Mapping) or set(sample) != keys:
+            raise NotMergeable("micro-batches with different fields")
+        ids = sample["input_ids"]
+        if not isinstance(ids, torch.Tensor) or ids.dim() != 2:
+            raise NotMergeable("input_ids that are not rows of tokens")
+        for key, value in sample.items():
+            if key in _ROW_KEYS or key == "position_ids" or key == "seq_idx":
+                if not isinstance(value, torch.Tensor) or value.shape != ids.shape:
+                    raise NotMergeable(f"{key} of another shape than input_ids")
+            elif key in _DOC_KEYS:
+                if not isinstance(value, torch.Tensor):
+                    raise NotMergeable(f"an unknown {key}")
+            elif key in ("max_length_q", "max_length_k"):
+                pass
+            elif isinstance(value, torch.Tensor) or value is not first[key] and value != first[key]:
+                raise NotMergeable(f"the field {key}")
+    flat = any(k in keys for k in _DOC_KEYS)
+    if flat:
+        if not ({"packed_seq_lengths", "cu_seq_lens_q"} & keys) or "position_ids" not in keys:
+            raise NotMergeable("packed rows without document lengths")
+        if any(s["input_ids"].shape[0] != 1 for s in samples):
+            raise NotMergeable("packed batches of several rows")
+    elif "attention_mask" not in keys and len({s["input_ids"].shape[1] for s in samples}) > 1:
+        raise NotMergeable("rows of different lengths without an attention_mask")
+    return flat
+
+
+def merge_micro_batches(samples, pad_token_id = 0):
+    """The batch the collator would have built from the rows of all `samples`."""
+    flat = _check(samples)
+    first = samples[0]
+    if len(samples) == 1:
+        return first
+    out = dict(first) if type(first) is dict else type(first)(dict(first))
+    if not flat:
+        longest = max(s["input_ids"].shape[1] for s in samples)
+        pads = {**_ROW_KEYS, "position_ids": 0, "input_ids": pad_token_id}
+        for key, pad in pads.items():
+            if key in first:
+                out[key] = torch.cat(
+                    [
+                        torch.nn.functional.pad(s[key], (0, longest - s[key].shape[1]), value = pad)
+                        for s in samples
+                    ]
+                )
+        return out
+    lengths = [_document_lengths(s) for s in samples]
+    for sample, own in zip(samples, lengths):
+        if sum(own) != sample["input_ids"].shape[1]:
+            raise NotMergeable("packed rows whose document lengths do not cover the row")
+    for key in ("input_ids", "labels", "attention_mask", "token_type_ids", "position_ids"):
+        if key in first:
+            out[key] = torch.cat([s[key] for s in samples], dim = 1)
+    # A document's first token has nothing before it to be predicted from.
+    starts, at = [], 0
+    for s in samples:
+        starts.append(at)
+        at += s["input_ids"].shape[1]
+    out["labels"][:, starts] = -100
+    every = [n for own in lengths for n in own]
+    if "packed_seq_lengths" in first:
+        like = first["packed_seq_lengths"]
+        joined = torch.cat([s["packed_seq_lengths"].reshape(-1) for s in samples])
+        if like.device.type != "cpu":
+            joined._unsloth_lengths_tuple = tuple(every)
+        out["packed_seq_lengths"] = joined
+    if "cu_seq_lens_q" in first:
+        like = first["cu_seq_lens_q"]
+        bounds = [0]
+        for n in every:
+            bounds.append(bounds[-1] + n)
+        # TRL rounds the list up to a multiple of 16 with empty documents: a compiled model sees few shapes.
+        bounds += bounds[-1:] * (-len(bounds) % 16 if like.numel() % 16 == 0 else 0)
+        both = torch.tensor(bounds, dtype = like.dtype).to(like.device, non_blocking = True)
+        for key in ("cu_seq_lens_q", "cu_seq_lens_k"):
+            if key in first:
+                out[key] = both
+    for key in ("max_length_q", "max_length_k"):
+        if key in first:
+            most = max(every)
+            like = first[key]
+            out[key] = like.new_full(like.shape, most) if isinstance(like, torch.Tensor) else most
+    if "seq_idx" in first:
+        parts, before = [], 0
+        for s, own in zip(samples, lengths):
+            parts.append(s["seq_idx"] + before)
+            before += len(own)
+        out["seq_idx"] = torch.cat(parts, dim = 1)
+    return out
+
+
+def _tokens(sample):
+    return int(sample["input_ids"].numel())
+
+
+def _padding(samples):
+    """Tokens a joined batch holds beyond those of its micro-batches."""
+    if any(k in samples[0] for k in _DOC_KEYS):
+        return 0
+    rows = sum(s["input_ids"].shape[0] for s in samples)
+    return rows * max(s["input_ids"].shape[1] for s in samples) - sum(_tokens(s) for s in samples)
+
+
+def _sizes(n):
+    """Group sizes to try for n micro-batches, the largest first: 8 -> 8, 4, 3, 2."""
+    return sorted({-(-n // parts) for parts in range(1, n)} - {1}, reverse = True)
+
+
+def _groups(samples, size):
+    """Neighbouring micro-batches, up to `size` together, smaller where joining them would mostly add padding."""
+    out, i = [], 0
+    while i < len(samples):
+        n = min(size, len(samples) - i)
+        while n > 1 and _padding(samples[i : i + n]) > _PAD_TOKENS * (n - 1):
+            n -= 1
+        out.append(samples[i : i + n])
+        i += n
+    return out
+
+
+def _blocker(trainer, model, samples, items):
+    """Why this run's micro-batches must stay apart, or None."""
+    from . import _layer_major_ga as ga
+
+    args = trainer.args
+    if ga._world_size() > 1 or getattr(args, "n_gpu", 1) > 1:
+        return "training on several GPUs"
+    kind = str(getattr(getattr(trainer, "accelerator", None), "distributed_type", "NO"))
+    if not kind.endswith("NO"):
+        return f"accelerate distributed type {kind}"
+    if not ga._trainer_ok(trainer):
+        return f"{type(trainer).__name__} overrides training_step or compute_loss"
+    name = ga._instance_overrides(trainer)
+    if name is not None:
+        return f"an instance-level {name} wrapper"
+    if getattr(trainer, "compute_loss_func", None) is not None:
+        return "a custom compute_loss_func"
+    if getattr(trainer, "label_smoother", None) is not None:
+        return "label smoothing"
+    if getattr(args, "loss_type", None) not in (None, "nll"):
+        return f"loss_type = {args.loss_type}"
+    if items is None or not getattr(trainer, "model_accepts_loss_kwargs", False):
+        return "a loss that is not summed over the step's tokens"
+    if "_unsloth_token_budget_splits" in trainer.__dict__:
+        return "UNSLOTH_TOKEN_BUDGET"
+    if getattr(args, "torch_compile", False):
+        return "torch_compile over the whole model"
+    optim = str(getattr(args, "optim", "")).lower()
+    if (
+        "lomo" in optim
+        or "layerwise" in optim
+        or getattr(trainer, "_unsloth_updates_in_backward", False)
+        or ga._optimizer_train_hook(trainer)
+    ):
+        return "this optimizer acts on every micro-batch"
+    if ga._random_draws_expected(trainer, model) is not None:
+        return ga._random_draws_expected(trainer, model)
+    config = ga._text_config(model)
+    if ga._requests_router_logits(trainer, samples) or getattr(
+        config, "output_router_logits", False
+    ):
+        return "a router loss"
+    for key in ("router_jitter_noise", "jitter_noise"):
+        if getattr(config, key, 0):
+            return f"{key} = {getattr(config, key)}"
+    if any(ga._has_visual_inputs(s) for s in samples):
+        return "images or video"
+    found = ga._untrusted_forward_hooks(model) or _backward_hooks(model)
+    if found is not None:
+        return found
+    return _substep_callback(trainer)
+
+
+def _backward_hooks(model):
+    for name, p in model.named_parameters():
+        if p.requires_grad and (
+            getattr(p, "_backward_hooks", None) or getattr(p, "_post_accumulate_grad_hooks", None)
+        ):
+            return f"a gradient hook on {name}"
+    return None
+
+
+def _substep_callback(trainer):
+    from transformers import TrainerCallback
+
+    base = TrainerCallback.on_substep_end
+    for callback in getattr(getattr(trainer, "callback_handler", None), "callbacks", ()):
+        fn = getattr(callback, "on_substep_end", base)
+        if getattr(fn, "__func__", fn) is not base:
+            return f"{type(callback).__name__}.on_substep_end"
+    return None
+
+
+def _usable(model, layers):
+    """Free bytes per card that holds decoder layers, capped by the process memory fraction."""
+    from ._utils import _layer_devices, _offload_free_bytes
+    return _offload_free_bytes(model, _layer_devices(layers))
+
+
+def _step_bytes(trainer, model, count):
+    """Estimated bytes of a step whose batch holds the rows of `count` micro-batches, at the longest row."""
+    from . import _utils as u
+
+    _, rows, seq_len, optim = u._trainer_batch(trainer)
+    seq_len = seq_len or getattr(model, "max_seq_length", None) or 2048
+    known = u._known_row_tokens(trainer, rows, seq_len)
+    return u._training_reserve_bytes(
+        model,
+        seq_len if known is None else known[0],
+        batch_size = rows * count,
+        optim = optim,
+        args = trainer.args,
+        options = u._trainer_optim_options(trainer),
+        step_only = True,
+    )[0]
+
+
+def _fitting_size(trainer, model, layers, n):
+    """(largest group size whose step fits beside the margin, or 0; what the smallest one lacks)."""
+    free = _usable(model, layers)
+    if not free:
+        return max(_sizes(n), default = 0), 0
+    short = 0
+    for size in _sizes(n):
+        need = _step_bytes(trainer, model, size)
+        short = max(
+            need + max(_FIT_MARGIN, (left + _held(device)) // _FIT_MARGIN_SHARE) - left
+            for device, left in free.items()
+        )
+        if short <= 0:
+            return size, 0
+    return 0, short
+
+
+def _held(device):
+    return torch.cuda.memory_allocated(device) if device.type == "cuda" else 0
+
+
+def _say(message):
+    print(f"Unsloth: {message}")
+
+
+def _start(trainer, samples, items):
+    """This train() run's state: `size` micro-batches per batch, 0 when they stay apart."""
+    from . import _layer_major_ga as ga
+
+    state = {"size": 0, "said": False, "step": None, "peak": 0, "timing": None}
+    trainer.__dict__[_STATE] = state
+    n = max(int(getattr(trainer.args, "gradient_accumulation_steps", 1) or 1), len(samples))
+    model = trainer.model
+    if n < 2 or not enabled() or model is None:
+        return state
+    layers, swapper = ga._block_swap_layers(model)
+    if swapper is None or not getattr(swapper, "indices", None):
+        return state
+    why = _blocker(trainer, model, samples, items)
+    if why is None:
+        try:
+            _check(samples)
+        except NotMergeable as error:
+            why = str(error)
+    if why is not None:
+        _say(f"offload_layers keeps the {n} micro-batches of each step apart: {why}.")
+        return state
+    size, short = _fitting_size(trainer, model, layers, n)
+    if not size:
+        _say(
+            f"offload_layers keeps the {n} micro-batches of each step apart: two of them as one batch need "
+            f"{short / 2**30:.2f} GiB more GPU memory."
+        )
+        return state
+    state.update(size = size, n = n, layers = layers, swapper = swapper)
+    pad = getattr(getattr(trainer, "processing_class", None), "pad_token_id", None)
+    pad = getattr(getattr(model, "config", None), "pad_token_id", None) if pad is None else pad
+    state["pad"] = pad if isinstance(pad, int) else 0
+    # Layers go back to the card by the second step's measured need, grown to the longest batch: that is this one.
+    plan = swapper.__dict__.get("_unsloth_measured_promotion")
+    if isinstance(plan, dict) and isinstance(plan.get("tokens"), int) and not plan.get("done"):
+        plan["tokens"] *= size
+    state["timing"] = {"on": True, "merged": [], "apart": [], "controls": 0}
+    return state
+
+
+def _calls_per_step(trainer):
+    """Forward / backward passes of a step, for code that counts gradient_accumulation_steps of them."""
+    state = trainer.__dict__.get(_STATE)
+    if not state or not state["size"]:
+        return None
+    return -(-state["n"] // state["size"])
+
+
+def _clean(model):
+    return all(p.grad is None for p in model.parameters() if p.requires_grad)
+
+
+def _counters(trainer):
+    import copy
+    return {
+        k: copy.deepcopy(trainer.__dict__[k])
+        for k in ("_metrics", "_total_train_tokens")
+        if k in trainer.__dict__
+    }
+
+
+def _plan_step(trainer, samples, items):
+    state = trainer.__dict__.get(_STATE)
+    if state is None:
+        state = _start(trainer, samples, items)
+    state["step"] = None
+    if not state["size"] or len(samples) < 2:
+        return
+    control = getattr(trainer, "control", None)
+    if getattr(control, "should_epoch_stop", False) or getattr(
+        control, "should_training_stop", False
+    ):
+        return  # the loop leaves after this micro-batch
+    if _substep_callback(trainer) is not None or not _clean(trainer.model):
+        return
+    try:
+        _check(samples)
+    except NotMergeable:
+        return
+    groups = (
+        [[s] for s in samples] if _control_step(trainer, state) else _groups(samples, state["size"])
+    )
+    if all(len(g) == 1 for g in groups) and not state["timing"]["on"]:
+        return
+    state["step"] = {
+        "samples": samples,
+        "groups": groups,
+        "at": 0,
+        "loss": None,
+        "counters": _counters(trainer),
+        "t": None,
+    }
+    # The step is taken here: layer-major windows would run the same micro-batches again.
+    trainer.__dict__.pop("_unsloth_layer_major_batch", None)
+
+
+def _group_at(step, at):
+    """(group, position in it) of micro-batch `at`."""
+    for group in step["groups"]:
+        if at < len(group):
+            return group, at
+        at -= len(group)
+    return None, 0
+
+
+def _int8_rows(samples):
+    """How many 2,048-row limits a joined product must reach: int8 only where every micro-batch alone would use it."""
+    try:
+        from ..kernels import int8_lora
+    except Exception:
+        return 1
+    least = int8_lora._MIN_ROWS
+    counts = [_tokens(s) for s in samples]
+    if min(counts) < least <= max(counts):
+        return max(1, 2**40 // max(1, least))
+    return len(samples)
+
+
+def _apart_again(trainer, state, model):
+    """After an out of memory: what the failed batch left behind must not reach the user's own setting."""
+    for p in model.parameters():
+        if p.requires_grad:
+            p.grad = None
+    reset = getattr(state["swapper"], "reset", None)
+    if reset is not None:
+        reset()
+    try:
+        from . import _utils as u
+        kept = u._dequant_cache._KEPT
+        if kept is not None:
+            kept.reset_kept_outputs()
+    except Exception:
+        pass
+    if torch.cuda.is_available() and torch.cuda.is_initialized():
+        torch.cuda.empty_cache()
+    trainer.__dict__.update(state["step"]["counters"])
+
+
+def _run_group(trainer, inner, model, group, state, items, args, kwargs):
+    from ..kernels import int8_lora
+
+    merged = merge_micro_batches(group, state["pad"])
+    before, int8_lora.JOINED[0] = int8_lora.JOINED[0], _int8_rows(group)
+    try:
+        return inner(trainer, model, merged, items, *args, **kwargs)
+    finally:
+        int8_lora.JOINED[0] = before
+
+
+def _step(trainer, inner, model, inputs, items, args, kwargs):
+    from ..out_of_memory import out_of_memory_errors
+
+    state = trainer.__dict__.get(_STATE)
+    step = state["step"] if state else None
+    if step is None:
+        return inner(trainer, model, inputs, items, *args, **kwargs)
+    at, samples = step["at"], step["samples"]
+    group, inside = _group_at(step, at)
+    if group is None or samples[at] is not inputs:
+        state["step"] = None
+        if inside:
+            raise RuntimeError(
+                "Unsloth: offload_layers already trained on this micro-batch as part of one larger batch, but "
+                f"training_step got different inputs for it. Set {_ENV}=0 to turn it off."
+            )
+        return inner(trainer, model, inputs, items, *args, **kwargs)
+    step["at"] = at + 1
+    if step["at"] == len(samples):
+        state["step"] = None
+    if inside:
+        loss = step["loss"].new_zeros(())  # its share is in the group's loss
+    else:
+        if at == 0:
+            _time_begin(state, step)
+        if len(group) == 1:
+            loss = inner(trainer, model, inputs, items, *args, **kwargs)
+        else:
+            peaks = _peaks(state)
+            try:
+                loss = _run_group(trainer, inner, model, group, state, items, args, kwargs)
+            except out_of_memory_errors() as error:
+                import traceback
+
+                # The frames hold the failed batch's tensors.
+                traceback.clear_frames(error.__traceback__)
+                loss = None
+            if loss is None:
+                return _after_out_of_memory(
+                    trainer, inner, model, step, state, at, items, args, kwargs
+                )
+            _look_at_room(state, peaks)
+        step["loss"] = loss
+    if step["at"] == len(samples):
+        _time_end(trainer, state, step)
+    return loss
+
+
+def _after_out_of_memory(trainer, inner, model, step, state, at, items, args, kwargs):
+    state["step"], state["size"] = step, 0
+    _apart_again(trainer, state, model)
+    state["step"] = None
+    _say(
+        f"offload_layers ran out of GPU memory with {len(_group_at(step, at)[0])} micro-batches as one batch: this step "
+        "starts again with your own batch size and accumulation, which stay for the rest of the run."
+    )
+    # Their losses are already with the trainer; only their gradients are needed again.
+    for sample in step["samples"][:at]:
+        inner(trainer, model, sample, items, *args, **kwargs)
+    return inner(trainer, model, step["samples"][at], items, *args, **kwargs)
+
+
+def _cards(state):
+    devices = state.get("devices")
+    if devices is None:
+        found = {p.device for p in state["layers"].parameters() if p.device.type == "cuda"}
+        devices = state["devices"] = sorted(found, key = str)
+    return devices
+
+
+def _peaks(state):
+    return {d: torch.cuda.max_memory_allocated(d) for d in _cards(state)}
+
+
+def _look_at_room(state, before):
+    """The first batches of a new size tell what the estimate missed; only a peak this batch raised counts."""
+    from ._utils import usable_cuda_bytes
+
+    room = None
+    for device, old in before.items():
+        peak = torch.cuda.max_memory_allocated(device)
+        if peak > old:
+            left = torch.cuda.memory_allocated(device) + usable_cuda_bytes(device) - peak
+            room = left if room is None else min(room, left)
+    if room is None or room >= _LEAST_ROOM:
+        return
+    smaller = [s for s in _sizes(state["n"]) if s < state["size"]]
+    state["next"] = smaller[0] if smaller else 0
+    _say(
+        f"offload_layers leaves only {max(room, 0) / 2**20:.0f} MiB of GPU memory with {state['size']} micro-batches as "
+        "one batch: "
+        + (
+            f"{state['next']} from the next step on."
+            if smaller
+            else "they stay apart from the next step on."
+        )
+    )
+
+
+def _compile_epoch():
+    from ._layer_major_ga import compile_epoch
+    return compile_epoch() if compile_epoch is not None else None
+
+
+def _copy_ms(state):
+    try:
+        from ._layer_major_ga import swap_totals
+        return (swap_totals(state["swapper"]) or {}).get("copy_ms")
+    except Exception:
+        return None
+
+
+def _sync(state):
+    for device in _cards(state):
+        torch.cuda.synchronize(device)
+
+
+def _control_step(trainer, state):
+    """Whether this step runs the micro-batches apart, to time them."""
+    timing = state["timing"]
+    if not timing["on"] or len(timing["merged"]) < _TIMED:
+        return False
+    if timing["controls"] == 0:
+        left = getattr(trainer.state, "max_steps", 0) - getattr(trainer.state, "global_step", 0)
+        if left < _CONTROL_MIN_STEPS:
+            timing["on"] = False  # the controls would cost more than they can save
+            return False
+    timing["controls"] += 1
+    return True
+
+
+def _time_begin(state, step):
+    if state["timing"]["on"]:
+        _sync(state)
+        step["t"], step["epoch"], step["copy"] = (
+            time.perf_counter(),
+            _compile_epoch(),
+            _copy_ms(state),
+        )
+
+
+def _time_end(trainer, state, step):
+    if "next" in state:
+        state["size"] = state.pop("next")
+        state["timing"].update(merged = [], apart = [], controls = 0)
+        return
+    timing = state["timing"]
+    if step["t"] is None or not timing["on"]:
+        return
+    _sync(state)
+    seconds = time.perf_counter() - step["t"]
+    count, passes = len(step["samples"]), len(step["groups"])
+    if count < state["n"]:
+        return
+    if _compile_epoch() != step["epoch"]:
+        if timing["controls"] > _TIMED + 2:
+            timing["on"] = False  # every step still compiles: no answer to be had
+        return
+    tokens = sum(_tokens(s) for s in step["samples"])
+    if passes == count:
+        timing["apart"].append(seconds / tokens)
+        if len(timing["apart"]) < _TIMED:
+            return
+        timing["on"] = False
+        merged, apart = statistics.median(timing["merged"]), statistics.median(timing["apart"])
+        if merged >= apart:
+            state["size"] = 0
+            _say(
+                "offload_layers runs the micro-batches of each step apart from here on: one batch was not faster "
+                f"({merged * tokens:.2f} against {apart * tokens:.2f} s per step)."
+            )
+        return
+    copy = _copy_ms(state)
+    if copy is not None and step["copy"] is not None:
+        # Apart, every micro-batch copies the layers again: the link alone would take this long.
+        if seconds <= (copy - step["copy"]) / 1000 / passes * count:
+            timing["on"] = False
+            return
+    timing["merged"].append(seconds / tokens)
+
+
+def _announce(state):
+    if state["said"] or not state["size"]:
+        return
+    state["said"] = True
+    n, passes = state["n"], -(-state["n"] // state["size"])
+    _say(
+        f"offload_layers runs the {n} micro-batches of each step as {passes} batch{'es' if passes > 1 else ''}, so the "
+        f"layers in RAM are copied {passes} time{'s' if passes > 1 else ''} per step instead of {n}. Rows, loss and "
+        f"steps stay the same. {_ENV}=0 turns it off."
+    )
+
+
+def patch_merged_accumulation(Trainer):
+    """Outermost: everything inside sees a step with one larger micro-batch."""
+    if getattr(Trainer.training_step, "_unsloth_merged_accumulation", False):
+        return
+    get_batch_samples = Trainer.get_batch_samples
+    training_step = Trainer.training_step
+    train = Trainer.train
+
+    @functools.wraps(train)
+    def _train(self, *args, **kwargs):
+        self.__dict__.pop(_STATE, None)
+        try:
+            return train(self, *args, **kwargs)
+        finally:
+            self.__dict__.pop(_STATE, None)
+
+    @functools.wraps(get_batch_samples)
+    def _get_batch_samples(self, *args, **kwargs):
+        out = get_batch_samples(self, *args, **kwargs)
+        try:
+            samples, items = out
+            if isinstance(samples, list) and samples:
+                _plan_step(self, samples, items)
+                _announce(self.__dict__[_STATE])
+        except Exception as error:
+            state = self.__dict__.setdefault(_STATE, {"size": 0, "step": None, "said": True})
+            state.update(size = 0, step = None)
+            _say(
+                f"offload_layers keeps this run's micro-batches apart ({type(error).__name__}: {error})."
+            )
+        return out
+
+    @functools.wraps(training_step)
+    def _training_step(
+        self,
+        model,
+        inputs,
+        num_items_in_batch = None,
+        *args,
+        **kwargs,
+    ):
+        if self.__dict__.get(_STATE) is None:
+            return training_step(self, model, inputs, num_items_in_batch, *args, **kwargs)
+        return _step(self, training_step, model, inputs, num_items_in_batch, args, kwargs)
+
+    _get_batch_samples._unsloth_merged_accumulation = True
+    _training_step._unsloth_merged_accumulation = True
+    Trainer.get_batch_samples = _get_batch_samples
+    Trainer.training_step = _training_step
+    Trainer.train = _train

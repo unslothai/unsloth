@@ -2930,7 +2930,10 @@ def _forwards_left():
     trainer = _TRAINER[0]() if _TRAINER[0] is not None else None
     try:
         steps = int(trainer.state.max_steps) - int(trainer.state.global_step)
-        return steps * max(1, int(trainer.args.gradient_accumulation_steps)) if steps > 0 else None
+        from ._merged_accumulation import _calls_per_step
+
+        per_step = _calls_per_step(trainer) or int(trainer.args.gradient_accumulation_steps)
+        return steps * max(1, per_step) if steps > 0 else None
     except Exception:
         return None
 

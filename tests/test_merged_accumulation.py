@@ -1,0 +1,482 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
+
+"""offload_layers: a step's micro-batches run as one batch, and nothing the trainer reports or saves changes."""
+
+import inspect
+
+import pytest
+import torch
+
+transformers = pytest.importorskip("transformers")
+peft = pytest.importorskip("peft")
+unsloth = pytest.importorskip("unsloth")
+
+from unsloth.models import _layer_major_ga as ga
+from unsloth.models import _merged_accumulation as merge
+
+torch.set_num_threads(min(4, torch.get_num_threads()))
+GIB = 1024**3
+
+
+class _Swap:
+    def __init__(self):
+        self.indices, self.total, self.resets = [1, 2], 4, 0
+        self._tot = {"stall_ms": 0.0, "compute_ms": 0.0, "copy_ms": 0.0}
+
+    def _harvest(self):
+        pass
+
+    def reset(self):
+        self.resets += 1
+
+
+def _model(dropout = 0.0, moe = False):
+    torch.manual_seed(0)
+    sizes = dict(
+        hidden_size = 64,
+        intermediate_size = 128,
+        num_hidden_layers = 4,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        vocab_size = 256,
+        max_position_embeddings = 256,
+        pad_token_id = 0,
+    )
+    if moe:
+        cfg = transformers.Qwen3MoeConfig(
+            **sizes, moe_intermediate_size = 32, num_experts = 4, num_experts_per_tok = 2, head_dim = 16
+        )
+        model = transformers.Qwen3MoeForCausalLM(cfg)
+    else:
+        model = transformers.LlamaForCausalLM(transformers.LlamaConfig(**sizes))
+    model.config.use_cache = False
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": True})
+    lora = peft.LoraConfig(
+        r = 4,
+        lora_alpha = 8,
+        lora_dropout = dropout,
+        init_lora_weights = False,
+        target_modules = ["q_proj", "k_proj", "v_proj", "o_proj"],
+    )
+    model = peft.get_peft_model(model, lora)
+    model.enable_input_require_grads()
+    return model
+
+
+class _Data(torch.utils.data.Dataset):
+    def __init__(self, n = 48):
+        g = torch.Generator().manual_seed(1)
+        self.rows = [
+            torch.randint(3, 256, (8 + int(torch.randint(0, 24, (1,), generator = g)),), generator = g)
+            for _ in range(n)
+        ]
+
+    def __len__(self):
+        return len(self.rows)
+
+    def __getitem__(self, i):
+        return {"input_ids": self.rows[i]}
+
+
+def _collate(rows):
+    rows = [torch.as_tensor(r["input_ids"]) for r in rows]
+    n = max(len(r) for r in rows)
+    ids = torch.zeros(len(rows), n, dtype = torch.long)
+    mask = torch.zeros(len(rows), n, dtype = torch.long)
+    for k, r in enumerate(rows):
+        ids[k, : len(r)], mask[k, : len(r)] = r, 1
+    return {"input_ids": ids, "attention_mask": mask, "labels": ids.masked_fill(mask == 0, -100)}
+
+
+@pytest.fixture
+def room(monkeypatch):
+    """Every size fits, no layer-major windows, no timing."""
+    monkeypatch.setenv("UNSLOTH_OFFLOAD_LAYER_MAJOR", "0")
+    monkeypatch.delenv(merge._ENV, raising = False)
+    monkeypatch.setattr(merge, "_usable", lambda model, layers: {torch.device("cpu"): 100 * GIB})
+    monkeypatch.setattr(merge, "_step_bytes", lambda trainer, model, count: count * GIB)
+    monkeypatch.setattr(merge, "_time_begin", lambda state, step: None)
+    # CPU training wraps the instance's step to trim the heap; a GPU run has no such wrapper.
+    monkeypatch.setattr(ga, "_instance_overrides", lambda trainer: None)
+    from unsloth.models._utils import patch_gradient_accumulation_fix
+
+    patch_gradient_accumulation_fix(transformers.Trainer)
+    assert transformers.Trainer.training_step._unsloth_merged_accumulation
+
+
+def _train(
+    tmp_path,
+    on,
+    monkeypatch,
+    steps = 4,
+    accumulate = 4,
+    batch = 1,
+    model = None,
+    swap = None,
+    base = None,
+    resume = None,
+    data = None,
+    collate = None,
+    **extra,
+):
+    monkeypatch.setenv(merge._ENV, "1" if on else "0")
+    model = model or _model()
+    swap = swap or _Swap()
+    layers = next(m for m in model.modules() if isinstance(m, torch.nn.ModuleList))
+    layers._unsloth_block_swap = swap
+    calls = []
+    model.get_input_embeddings().register_forward_hook(
+        lambda m, a, o: calls.append(tuple(a[0].shape)) if model.training else None
+    )
+    ga_hooks = ga._untrusted_forward_hooks
+    monkeypatch.setattr(ga, "_untrusted_forward_hooks", lambda m: None)
+    kwargs = extra.pop("trainer_kwargs", {})
+    args = transformers.TrainingArguments(
+        output_dir = str(tmp_path / f"out{on}"),
+        per_device_train_batch_size = batch,
+        gradient_accumulation_steps = accumulate,
+        max_steps = steps,
+        learning_rate = 1e-3,
+        logging_steps = 1,
+        report_to = [],
+        save_strategy = extra.pop("save_strategy", "no"),
+        use_cpu = True,
+        seed = 0,
+        optim = extra.pop("optim", "sgd"),
+        disable_tqdm = True,
+        include_num_input_tokens_seen = True,
+        **extra,
+    )
+    T = type("T", (base or transformers.Trainer,), {})
+    trainer = T(
+        model = model,
+        args = args,
+        train_dataset = data or _Data(),
+        data_collator = collate or _collate,
+        **kwargs,
+    )
+    trainer.train(resume_from_checkpoint = resume)
+    monkeypatch.setattr(ga, "_untrusted_forward_hooks", ga_hooks)
+    weights = {n: p.detach().clone() for n, p in model.named_parameters() if p.requires_grad}
+    return weights, trainer, calls, swap
+
+
+def _close(
+    a,
+    b,
+    rtol = 1e-4,
+):
+    assert a.keys() == b.keys()
+    for k in a:
+        torch.testing.assert_close(a[k], b[k], rtol = rtol, atol = 1e-6, msg = k)
+
+
+def _logs(trainer):
+    return [
+        {
+            k: v
+            for k, v in entry.items()
+            if k in ("loss", "learning_rate", "epoch", "step", "num_input_tokens_seen")
+        }
+        for entry in trainer.state.log_history
+        if "loss" in entry
+    ]
+
+
+def _same_logs(a, b):
+    a, b = _logs(a), _logs(b)
+    assert len(a) == len(b) and a
+    for x, y in zip(a, b):
+        assert x.keys() == y.keys()
+        assert x == pytest.approx(y, rel = 1e-4)
+
+
+@pytest.mark.parametrize("batch,accumulate,shapes", [(1, 4, (4,)), (2, 4, (8,)), (1, 3, (3,))])
+def test_one_batch_trains_the_same(room, tmp_path, monkeypatch, capsys, batch, accumulate, shapes):
+    w0, t0, c0, _ = _train(tmp_path, False, monkeypatch, batch = batch, accumulate = accumulate)
+    assert (
+        len(c0) == 4 * accumulate and "micro-batches of each step as" not in capsys.readouterr().out
+    )
+    w1, t1, c1, _ = _train(tmp_path, True, monkeypatch, batch = batch, accumulate = accumulate)
+    assert [c[0] for c in c1] == list(shapes) * 4
+    assert capsys.readouterr().out.count("micro-batches of each step as 1 batch") == 1
+    _close(w0, w1)
+    _same_logs(t0, t1)
+    assert t0.state.global_step == t1.state.global_step == 4
+
+
+@pytest.mark.parametrize(
+    "fits,groups", [(8, [8]), (4, [4, 4]), (3, [3, 3, 2]), (2, [2] * 4), (1, [1] * 8)]
+)
+def test_as_many_as_fit(room, tmp_path, monkeypatch, capsys, fits, groups):
+    # The margin takes 6.25 of the 100 GiB.
+    monkeypatch.setattr(
+        merge, "_step_bytes", lambda trainer, model, count: (90 if count <= fits else 97) * GIB
+    )
+    w0, t0, _, _ = _train(tmp_path, False, monkeypatch, accumulate = 8, steps = 2)
+    w1, t1, calls, _ = _train(tmp_path, True, monkeypatch, accumulate = 8, steps = 2)
+    assert [c[0] for c in calls] == groups * 2
+    _close(w0, w1)
+    _same_logs(t0, t1)
+    out = capsys.readouterr().out
+    assert ("GiB more GPU memory" in out) == (fits == 1)
+
+
+@pytest.mark.parametrize("failing_call", [1, 2, 4])
+def test_out_of_memory_repeats_the_step_the_users_way(
+    room, tmp_path, monkeypatch, capsys, failing_call
+):
+    monkeypatch.setattr(
+        merge, "_step_bytes", lambda trainer, model, count: (90 if count <= 2 else 97) * GIB
+    )
+    count = [0]
+
+    class Fails(transformers.Trainer):
+        pass
+
+    real = merge._run_group
+
+    def run_group(trainer, inner, model, group, *args):
+        count[0] += 1
+        loss = real(trainer, inner, model, group, *args)
+        if count[0] == failing_call:  # after the backward: its gradients are already there
+            raise torch.OutOfMemoryError("CUDA out of memory")
+        return loss
+
+    w0, t0, _, _ = _train(tmp_path, False, monkeypatch, data = _Data())
+    monkeypatch.setattr(merge, "_run_group", run_group)
+    w1, t1, calls, swap = _train(tmp_path, True, monkeypatch, data = _Data())
+    assert count[0] == failing_call and swap.resets == 1
+    assert "your own batch size" in capsys.readouterr().out
+    _close(w0, w1)
+    if failing_call == 1:
+        assert all(torch.equal(w0[k], w1[k]) for k in w0)  # every step ran the user's way
+    _same_logs(t0, t1)
+
+
+def test_a_short_last_step_and_epochs(room, tmp_path, monkeypatch):
+    kw = dict(steps = -1, num_train_epochs = 2, data = _Data(10))
+    w0, t0, _, _ = _train(tmp_path, False, monkeypatch, **kw)
+    w1, t1, calls, _ = _train(tmp_path, True, monkeypatch, **kw)
+    assert [c[0] for c in calls] == [4, 4, 2] * 2
+    _close(w0, w1)
+    _same_logs(t0, t1)
+
+
+def test_checkpoints_from_before_resume(room, tmp_path, monkeypatch):
+    whole, t0, _, _ = _train(
+        tmp_path, False, monkeypatch, steps = 4, save_strategy = "steps", save_steps = 2
+    )
+    old = str(tmp_path / "outFalse" / "checkpoint-2")
+    resumed, t1, calls, _ = _train(tmp_path, True, monkeypatch, steps = 4, resume = old)
+    assert [c[0] for c in calls] == [4, 4]
+    _close(whole, resumed)
+    assert _logs(t0)[-1] == pytest.approx(_logs(t1)[-1], rel = 1e-4)
+
+
+class _Substep(transformers.TrainerCallback):
+    def on_substep_end(self, args, state, control, **kwargs):
+        pass
+
+
+class _OwnLoss(transformers.Trainer):
+    def compute_loss(self, *args, **kwargs):
+        return super().compute_loss(*args, **kwargs)
+
+
+@pytest.mark.parametrize(
+    "kw,reason",
+    [
+        (lambda: dict(model = _model(dropout = 0.1)), "dropout"),
+        (lambda: dict(base = _OwnLoss), "overrides"),
+        (lambda: dict(trainer_kwargs = dict(callbacks = [_Substep()])), "on_substep_end"),
+        (lambda: dict(label_smoothing_factor = 0.1), "label smoothing"),
+        (
+            lambda: dict(
+                collate = lambda rows: {**_collate(rows), "pixel_values": torch.zeros(1, 3)}
+            ),
+            "images",
+        ),
+    ],
+)
+def test_what_keeps_them_apart(room, tmp_path, monkeypatch, capsys, kw, reason):
+    calls = []
+    monkeypatch.setattr(merge, "_run_group", lambda *a: calls.append(1))
+    try:
+        _train(tmp_path, True, monkeypatch, steps = 1, **kw())
+    except (TypeError, ValueError):
+        pass  # this text model takes no images: the verdict comes before its forward
+    out = capsys.readouterr().out
+    assert not calls and "micro-batches of each step apart" in out and reason in out
+
+
+def test_a_router_loss_keeps_them_apart(room, tmp_path, monkeypatch, capsys):
+    model = _model(moe = True)
+    model.config.output_router_logits = True
+    _, _, calls, _ = _train(tmp_path, True, monkeypatch, steps = 1, model = model)
+    assert [c[0] for c in calls] == [1] * 4 and "a router loss" in capsys.readouterr().out
+    _, _, calls, _ = _train(tmp_path, True, monkeypatch, steps = 1, model = _model(moe = True))
+    assert [c[0] for c in calls] == [4]
+
+
+def test_only_with_layers_in_ram(room, tmp_path, monkeypatch, capsys):
+    swap = _Swap()
+    swap.indices = []
+    _, _, calls, _ = _train(tmp_path, True, monkeypatch, steps = 1, swap = swap)
+    assert [c[0] for c in calls] == [1] * 4 and "offload_layers" not in capsys.readouterr().out
+
+
+def test_too_little_room_left_makes_the_batches_smaller(room, tmp_path, monkeypatch, capsys):
+    def look(state, before):
+        if state["size"] == 4:
+            state["next"] = 2
+
+    monkeypatch.setattr(merge, "_look_at_room", look)
+    w0, _, _, _ = _train(tmp_path, False, monkeypatch, steps = 3)
+    w1, _, calls, _ = _train(tmp_path, True, monkeypatch, steps = 3)
+    assert [c[0] for c in calls] == [4, 2, 2, 2, 2]
+    _close(w0, w1)
+
+
+@pytest.mark.parametrize("merged,stays", [(1.0, True), (9.0, False)])
+def test_one_batch_that_is_not_faster_is_given_up(
+    tmp_path, monkeypatch, capsys, room, merged, stays
+):
+    monkeypatch.undo()
+    monkeypatch.setenv("UNSLOTH_OFFLOAD_LAYER_MAJOR", "0")
+    monkeypatch.setattr(ga, "_instance_overrides", lambda trainer: None)
+    monkeypatch.setattr(merge, "_usable", lambda model, layers: {torch.device("cpu"): 100 * GIB})
+    monkeypatch.setattr(merge, "_step_bytes", lambda trainer, model, count: count * GIB)
+    monkeypatch.setattr(merge, "_CONTROL_MIN_STEPS", 2)
+    monkeypatch.setattr(merge, "_compile_epoch", lambda: 0)
+    clock = [0.0]
+    monkeypatch.setattr(merge.time, "perf_counter", lambda: clock[0])
+    real = merge._run_group
+
+    def run_group(*args):
+        clock[0] += merged
+        return real(*args)
+
+    monkeypatch.setattr(merge, "_run_group", run_group)
+
+    class Apart(transformers.Trainer):
+        pass
+
+    embed = _model()
+    embed.get_input_embeddings().register_forward_hook(
+        lambda m, a, o: clock.__setitem__(0, clock[0] + (1.0 if a[0].shape[0] == 1 else 0))
+    )
+    _, _, calls, _ = _train(tmp_path, True, monkeypatch, steps = 7, model = embed)
+    head = [4, 4] + [1] * 8
+    assert [c[0] for c in calls] == head + ([4] * 3 if stays else [1] * 12)
+    assert ("was not faster" in capsys.readouterr().out) != stays
+
+
+def test_the_link_alone_can_settle_the_timing(monkeypatch):
+    state = {
+        "timing": {"on": True, "merged": [], "apart": [], "controls": 0},
+        "n": 4,
+        "devices": [],
+    }
+    rows = [{"input_ids": torch.zeros(1, 8)} for _ in range(4)]
+    monkeypatch.setattr(merge, "_compile_epoch", lambda: 0)
+    monkeypatch.setattr(merge.time, "perf_counter", lambda: 4.0)
+    for copy, on in ((900.0, True), (1100.0, False)):  # 4 s against 4 x 0.9 or 4 x 1.1 s of copies
+        monkeypatch.setattr(merge, "_copy_ms", lambda s, c = copy: c)
+        state["timing"]["on"] = True
+        merge._time_end(
+            None, state, {"t": 0.0, "epoch": 0, "copy": 0.0, "samples": rows, "groups": [rows]}
+        )
+        assert state["timing"]["on"] is on
+
+
+def test_groups_follow_the_padding():
+    def rows(*lengths):
+        return [{"input_ids": torch.zeros(1, n, dtype = torch.long)} for n in lengths]
+
+    sizes = lambda *lengths, size = 4: [len(g) for g in merge._groups(rows(*lengths), size)]
+    assert sizes(1000, 200, 900, 1000) == [4]
+    assert sizes(8000, 100, 100, 100) == [1, 3]
+    assert sizes(100, 100, 8000, 8000) == [2, 2]
+    packed = [
+        {**r, "packed_seq_lengths": torch.tensor([r["input_ids"].shape[1]])}
+        for r in rows(8000, 100)
+    ]
+    assert [len(g) for g in merge._groups(packed, 2)] == [2]
+
+
+def test_int8_only_where_each_micro_batch_alone_would_use_it():
+    from unsloth.kernels import int8_lora
+
+    least = int8_lora._MIN_ROWS
+    rows = lambda *lengths: [{"input_ids": torch.zeros(1, n, dtype = torch.long)} for n in lengths]
+    used = lambda *lengths: len(lengths) * max(lengths) >= least * merge._int8_rows(rows(*lengths))
+    assert not used(least // 2, least // 2, least // 2, least // 2)
+    assert used(least, least + 5)
+    assert not used(least + 5, least - 5)
+    assert int8_lora.JOINED == [1]
+
+
+def _trl_collator(**kwargs):
+    trl = pytest.importorskip("trl.trainer.sft_trainer")
+    cls = getattr(trl, "DataCollatorForLanguageModeling", None)
+    if cls is None or "padding_free" not in inspect.signature(cls).parameters:
+        pytest.skip("this TRL has no padding-free collator")
+    return cls(pad_token_id = 0, **kwargs)
+
+
+@pytest.mark.parametrize("padding_free", [False, True])
+@pytest.mark.parametrize("per", [1, 2])
+def test_joined_batches_are_what_the_collator_builds(padding_free, per):
+    collator = _trl_collator(padding_free = padding_free)
+    g = torch.Generator().manual_seed(0)
+    rows = []
+    for n in (9, 30, 17, 5, 21, 21, 40, 3):
+        ids = torch.randint(3, 256, (n,), generator = g).tolist()
+        rows.append({"input_ids": ids, "labels": [-100] * 2 + ids[2:]})
+    parts = [collator(rows[i : i + per]) for i in range(0, len(rows), per)]
+    joined, whole = merge.merge_micro_batches(parts), collator(rows)
+    assert joined.keys() == whole.keys()
+    for key, value in whole.items():
+        if isinstance(value, torch.Tensor):
+            assert torch.equal(joined[key], value) and joined[key].dtype == value.dtype, key
+        else:
+            assert joined[key] == value, key
+
+
+def test_unsloth_document_lengths_are_joined():
+    parts = []
+    for own in ([4, 3], [6]):
+        n = sum(own)
+        ids = torch.arange(1, n + 1)[None]
+        position_ids = torch.cat([torch.arange(k) for k in own])[None]
+        parts.append(
+            dict(
+                input_ids = ids,
+                labels = ids.clone(),
+                position_ids = position_ids,
+                packed_seq_lengths = torch.tensor(own),
+            )
+        )
+    out = merge.merge_micro_batches(parts)
+    assert out["packed_seq_lengths"].tolist() == [4, 3, 6] and out["input_ids"].shape == (1, 13)
+    assert out["labels"][0, 7] == -100 and out["position_ids"][0, 7] == 0
+    assert parts[1]["labels"][0, 0] == 1  # the micro-batch itself is untouched
+    parts[1]["packed_seq_lengths"] = torch.tensor([5])
+    with pytest.raises(merge.NotMergeable):
+        merge.merge_micro_batches(parts)
+
+
+def test_unknown_fields_are_refused():
+    rows = [
+        {"input_ids": torch.ones(1, 4), "labels": torch.ones(1, 4), "weights": torch.ones(1)}
+        for _ in range(2)
+    ]
+    with pytest.raises(merge.NotMergeable, match = "weights"):
+        merge.merge_micro_batches(rows)
+    for r in rows:
+        r.pop("weights")
+    rows[1]["input_ids"] = rows[1]["labels"] = torch.ones(1, 5)
+    with pytest.raises(merge.NotMergeable, match = "attention_mask"):
+        merge.merge_micro_batches(rows)
