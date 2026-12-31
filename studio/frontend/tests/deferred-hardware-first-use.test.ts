@@ -31,7 +31,7 @@ globalThis.fetch = (async (url: string) => {
   return response;
 }) as unknown as typeof fetch;
 
-const { fetchDeviceType, forgetMeasuredVerdict, usePlatformStore } = await import("../src/config/env.ts");
+const { fetchDeviceType, forgetMeasuredVerdict, hardwareCheckStarted, usePlatformStore } = await import("../src/config/env.ts");
 const { isServedByMlx } = await import("../src/features/model-picker/model-config/per-model-config.ts");
 const { routeNeedsHardware } = await import("../src/config/hardware-verdict.ts");
 
@@ -70,6 +70,39 @@ test("idle health keeps capabilities unknown and preserves the first real detect
   assert.equal(state.detectionDeferred, false);
   assert.equal(state.capabilitiesUnknown(), false);
   assert.equal(state.isTrainUnavailable(), false);
+});
+
+test("the server says before any check whether PyTorch is installed, and an older one says nothing", async () => {
+  for (const [sent, kept] of [[{ light_install: false }, false], [{ light_install: true }, true], [{}, null]] as const) {
+    reset();
+    replies = [{ ...DEFERRED, ...sent }];
+    await fetchDeviceType();
+    assert.equal(usePlatformStore.getState().capabilitiesUnknown(), true);
+    assert.equal(usePlatformStore.getState().lightInstall, kept);
+  }
+});
+
+test("a hardware check counts as started only once this server took the request", async (t) => {
+  reset();
+  t.mock.method(globalThis, "fetch", async () => {
+    throw new TypeError("Failed to fetch");
+  });
+  await fetchDeviceType({ detectHardware: true });
+  t.mock.restoreAll();
+  assert.equal(usePlatformStore.getState().detectionDeferred, false);
+  assert.equal(usePlatformStore.getState().capabilitiesUnknown(), true);
+  assert.equal(hardwareCheckStarted(), false);
+
+  // The poll after a restart finds a server that waits to be asked, and polling ends there.
+  await fetchDeviceType({ force: true });
+  assert.equal(usePlatformStore.getState().detectionDeferred, true);
+  assert.equal(hardwareCheckStarted(), false);
+
+  replies = [DETECTING, GPU];
+  await fetchDeviceType({ detectHardware: true });
+  assert.equal(hardwareCheckStarted(), true);
+  forgetMeasuredVerdict();
+  assert.equal(hardwareCheckStarted(), false);
 });
 
 test("only a hardware page also asks for the PyTorch import", async () => {
