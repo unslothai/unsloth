@@ -17,7 +17,7 @@ __all__ = ["generate"]
 
 STATS = {"whole": 0, "split": 0, "kept": 0}
 _SHORT = "_unsloth_ep_no_room"
-_KEPT = "_unsloth_ep_kept_experts"  # what a rollout gathered, for the next one
+_KEPT = "_unsloth_ep_kept_experts"
 _OWN = ("_parameters", "_buffers", "_modules", _KEPT, tp_replica._SEEN)
 _OK, _NO_ROOM, _FAILED = range(3)
 
@@ -54,27 +54,23 @@ def _fits(model, items, need, args, kwargs):
         new = promote._max_new_tokens(model, kwargs, prompt) or 0
         need += promote._kv_bytes(model, rows, prompt + max(0, new))
     need += tp_replica._margin(need)
-    # Emptying the cache takes time: only where what is free without it does not do.
     if device.type == "cuda" and need <= torch.cuda.mem_get_info(device)[0]:
         return True
     return need <= tp_replica._free_bytes(device)[0]
 
 
 def _refreshed(model, items):
-    """Those gathered again for every rollout: trained, or an adapter, which is written between rollouts also when frozen."""
+    """Trained, or an adapter: written between rollouts even when frozen."""
     lora = {id(param) for name, param in model.named_parameters() if "lora_" in name}
     return [param for param, _ in items if param.requires_grad or id(param) in lora]
 
 
 class _Kept:
-    """The whole experts of the last rollout, with the tables that kernels built over them."""
-
     def __init__(self, swaps, prints, tables):
         self.whole = {id(param): (param, owner._parameters[name]) for owner, name, param in swaps}
         self.prints, self.tables = prints, tables
 
     def holds(self, items, fresh, device):
-        """The frozen experts are the ones it gathered, and the others have a place to go."""
         ids = {id(param) for param in fresh}
         for param, _ in items:
             old, new = self.whole.get(id(param), (None, None))
@@ -90,15 +86,14 @@ class _Kept:
 
 def drop_kept(model, forget = False):
     from ._decode_graphs import release
-    if forget:  # also the sizes training was seen to have room for
+    if forget:
         for block in _blocks(model):
             block.__dict__.pop(tp_replica._SEEN, None)
     if [block for block in _blocks(model) if block.__dict__.pop(_KEPT, None) is not None]:
-        release(model)  # its graphs read the tables that go with them
+        release(model)
 
 
 def _fresh_buffers(fresh, ep):
-    """One send and one receive buffer for every expert weight that is gathered again (LoRA)."""
     if not fresh:
         return None
     n = sum(-(-ep_export._local_bytes(param) // 16) * 16 for param in fresh)
@@ -107,7 +102,7 @@ def _fresh_buffers(fresh, ep):
 
 
 def _refill(fresh, kept, buffers, group, ep):
-    """Collective: the weights of the moment, in one exchange. In place, since decode graphs hold addresses."""
+    """Collective. Writes the kept weights in place, since decode graphs hold their addresses."""
     import torch.distributed as dist
 
     if buffers is None:
@@ -120,7 +115,7 @@ def _refill(fresh, kept, buffers, group, ep):
             places.append((param, at, n))
             at += -(-n // 16) * 16
     except Exception as exc:
-        error = exc  # the others are on their way into the exchange
+        error = exc  # raising here would leave the other ranks waiting in the exchange
     gather_into = getattr(dist, "all_gather_single", None) or dist.all_gather_into_tensor
     gather_into(receive, send, group = group)
     if error is not None:
@@ -129,7 +124,7 @@ def _refill(fresh, kept, buffers, group, ep):
         rows = receive.view(ep, -1)
         for param, at, n in places:
             parts = [row[at : at + n].view(param.dtype).view(param.shape) for row in rows]
-            # A plain copy_ counts as a write: casts and norms cached over the old values are made again.
+            # copy_ bumps the version, so caches over the old values get rebuilt.
             kept.whole[id(param)][1].copy_(epn._join_shards(parts, getattr(param, epn._EP)))
     except Exception as exc:
         error = exc
@@ -137,7 +132,6 @@ def _refill(fresh, kept, buffers, group, ep):
 
 
 def _keeps(first, items, fresh, swaps, out, device):
-    """A checksum of the frozen experts, or None where this rank cannot hold the whole ones while it trains."""
     from . import _decode_graphs
 
     rows = getattr(out, "sequences", out)
@@ -260,7 +254,6 @@ def _swap_kept(items, kept, swaps, displaced):
 
 
 def _reuses(model, items, fresh, kept, ep, args, kwargs):
-    """The buffers to renew the kept experts with, or False where this rank cannot use them again."""
     try:
         if kept is None or not kept.holds(items, fresh, tp_replica._device(model)):
             return False
@@ -296,7 +289,7 @@ def _alone(model, blocks, prior, args, kwargs):
             seen.prints = None
         if kept is not None:
             kept = buffers = None
-            release(model)  # its graphs read the tables that go with it
+            release(model)
         if mixed:
             short = _worst(_short_of(model, items, ep, args, kwargs))[0]
         if short:

@@ -63,7 +63,6 @@ class _Setup:
         self.built = [(p, p.detach().clone()) for p in params]
 
     def spy_on_the_stacks(self):
-        """For each generation: whether it reads what a gather made for this test holds, bit for bit."""
         call, equal, group = self.rollout._call, [], self.epn._mesh(self.model).get_group()
 
         def spy(prior, args, kwargs, whole):
@@ -89,7 +88,6 @@ class _Setup:
 
     def report(self, **found):
         with torch.no_grad():
-            # Weights that a case scaled up turn one rounding step into 3e-4 of the logits, those as built into 3e-7.
             for p, built in self.built:
                 p.copy_(built)
             logits = [m(input_ids = torch.arange(1, 6)[None]).logits for m in (self.ref, self.model)]
@@ -258,7 +256,7 @@ def _case_kept_experts(rank, world, event):
     s = _Setup(rank, world, ep = 2 if world > 2 else None)
     from unsloth.models import _decode_graphs
 
-    s.replica._keeps_whole = lambda *a: True  # the memory rule needs a card
+    s.replica._keeps_whole = lambda *a: True
     _decode_graphs.rl_generating = lambda: True
     names = {id(p): n for n, p in s.model.named_parameters()}
     for i, (p, _) in enumerate(s.items):
@@ -287,7 +285,7 @@ def _case_kept_experts(rank, world, event):
 
     def spy(prior, args, kwargs, whole):
         out = call(prior, args, kwargs, whole)
-        if whole and len(places) == len(same) + len(errors):  # generate enters twice
+        if whole and len(places) == len(same) + len(errors):
             places.append(([m._parameters[n].data_ptr() for m, n, _ in s.shards], tables()))
         return out
 
@@ -299,7 +297,7 @@ def _case_kept_experts(rank, world, event):
             elif event == "written":
                 for p, _ in s.items:
                     with torch.no_grad():
-                        p.data.mul_(0.5)  # raises no version
+                        p.data.mul_(0.5)
                         whole[names[id(p)]].mul_(0.5)
             elif event == "raises" and rank == 1:
                 s.epn._join_shards, join = None, s.epn._join_shards
@@ -359,7 +357,7 @@ def _case_training_ends(rank, world):
     Trainer().train()
     left.append(s.rollout._KEPT in first or s.replica._SEEN in first)
     Trainer.train.__wrapped__(Trainer())
-    _gc_train_scope.drop_whole_weights(types.SimpleNamespace(model = s.model))  # an evaluation step
+    _gc_train_scope.drop_whole_weights(types.SimpleNamespace(model = s.model))
     left.append(s.rollout._KEPT in first or s.replica._SEEN in first)
     return s.report(left = left, same = torch.equal(s.generate(), s.generate(s.ref)))
 
@@ -448,24 +446,19 @@ def test_the_next_rollout_uses_the_experts_of_the_last_one(event, world):
         assert len(r["equal"]) >= 4 and all(r["equal"]), r
         if event is None:
             assert r["same"] == [True] * 5 and not r["errors"], r
-            assert r["stats"] == {
-                "whole": 5,
-                "split": 0,
-                "kept": 3,
-            }, r  # training comes before the second
+            assert r["stats"] == {"whole": 5, "split": 0, "kept": 3}, r
             assert r["places"][1:] == [True] * 3, r
-        elif event == "raises":  # every rank gets the error, and the next rollout gathers again
+        elif event == "raises":
             assert r["same"] == [True] * 4 and len(r["errors"]) == 1, r
             assert r["stats"]["whole"] == 4, r
         else:
             assert r["same"] == [True] * 5 and not r["errors"], r
-            # A rank whose checksum fails has nothing to use again in the next rollout either.
             assert r["stats"] == {
                 "whole": 5,
                 "split": 0,
                 "kept": 1 if event == "checksum" else 2,
             }, r
-            assert 3 in r["released"], r  # graphs that read the old tables are gone
+            assert 3 in r["released"], r
 
 
 def test_the_experts_are_counted_by_their_whole_size(monkeypatch):

@@ -368,7 +368,7 @@ class _Replica:
         self.streamed = None
         self.split_over_dp = None  # native FSDP2: what splits the shards over dp again
         self.rollout = False
-        self.held = None  # bytes of `whole` where the sharded parameters do not tell them
+        self.held = None
         self.size = None
         self.whole = {}
         self.frozen = []
