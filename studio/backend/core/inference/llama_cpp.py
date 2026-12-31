@@ -15117,6 +15117,8 @@ _RESIDENT_MOE_UBATCH_PINNED_TODAY_SHARE = 0.9
 _HIP_BIT_MASK_UBATCH_MIN_CTX = 184320
 # "0" lets picked 8-bit K/V on a Radeon read long prompts at 512 again.
 _HIP_Q8_KV_UBATCH_ENV = "UNSLOTH_HIP_Q8_KV_UBATCH"
+# Beside a whole Auto context on an R9700: 499 MiB stayed free, 508 with 512. 1280 left 143.
+_HIP_Q8_KV_UBATCH = 1024
 # An Auto context may shrink for the resident micro-batch, but keeps this share of itself and the floor.
 _RESIDENT_MOE_UBATCH_MIN_CTX_SHARE = 0.75
 _RESIDENT_MOE_UBATCH_CTX_FLOOR = 262144
@@ -62581,8 +62583,12 @@ class LlamaCppBackend:
                             )
                             if (cache_type_kv or "").strip().lower() == "q8_0":
                                 # Without a drafter its mask frees nothing.
-                                if _res_draft_ub and explicit_ctx and _res_fit_at(effective_ctx)[0]:
-                                    _res_hip_ub = int(n_ubatch)
+                                if _res_draft_ub:
+                                    _res_hip_ub = (
+                                        int(n_ubatch)
+                                        if _res_fit_at(effective_ctx)[0]
+                                        else min(int(n_ubatch), _HIP_Q8_KV_UBATCH)
+                                    )
                             elif _res_draft_ub or not _mtp_will_engage:
                                 _res_hip_ub = int(n_ubatch)
                             self._hip_ubatch_raise = bool(_res_hip_ub)
