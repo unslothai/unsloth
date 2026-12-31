@@ -487,8 +487,6 @@ class TestWhetherTheServerReplays:
 
 
 class TestAPictureThatAToolReturnsLater:
-    """Two text chats started at the share; a screenshot then needs more room than a held lease can get."""
-
     PROMPT, CAP, SHARE = 5, 6200, 5632
 
     def _charges(

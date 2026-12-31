@@ -2306,7 +2306,7 @@ def _tool_may_return_a_picture(tool) -> bool:
 
 
 def _openai_llama_admission_request_replays(payload, messages) -> bool:
-    """llama-server replays plain text only: no media and no parallel completions (server_slot_sched can_preempt)."""
+    """llama-server replays only plain text with one completion (server_slot_sched can_preempt)."""
     if not _ADMISSION_REPLAY_GUARD:
         return True
     if (_positive_int_or_none(getattr(payload, "n", None)) or 1) > 1:
