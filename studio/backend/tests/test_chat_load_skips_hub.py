@@ -102,6 +102,7 @@ def hub(monkeypatch, tmp_path):
     for name in ("HF_TOKEN", "HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", hub_replay.ENV):
         monkeypatch.delenv(name, raising = False)
     monkeypatch.setattr(huggingface_hub, "get_token", lambda: None)
+    monkeypatch.setattr(huggingface_hub.constants, "HF_TOKEN_PATH", str(tmp_path / "token"))
     monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_OFFLINE", False)
     monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_DISABLE_TELEMETRY", True)
     monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_CACHE", str(state.cache))
@@ -264,9 +265,9 @@ def test_a_first_load_waits_for_one_unanswered_question(hub, monkeypatch):
 
 
 @pytest.mark.parametrize("down", [httpx.ConnectError, httpx.ProxyError, 503])
-def test_a_refused_question_is_not_repeated_in_the_same_step(hub, down):
+def test_a_refused_question_is_not_repeated(hub, down):
     hub.down = down
-    assert _pick(hub) == ([MAIN, VISION], 2)
+    assert _pick(hub) == ([MAIN, VISION], 1)
     assert hub.probed == []
 
 
@@ -317,27 +318,29 @@ def test_a_file_whose_download_broke_off_is_fetched_by_the_next_load(hub, monkey
     assert _pick(hub) == (files, 0)
 
 
-def test_a_vision_file_that_may_be_missing_is_worth_the_longer_waits(hub):
+def test_a_vision_file_that_may_be_missing_is_asked_for_again_after_the_load(hub, monkeypatch):
     (hub.snapshot / VISION).unlink()
     hub.down = httpx.ReadTimeout
-    assert _pick(hub) == ([MAIN], len(model_config._GGUF_LISTING_TIMEOUTS))
-    assert hub.waits == list(model_config._GGUF_LISTING_TIMEOUTS)
+    assert _pick(hub) == ([MAIN], 1)
+    assert hub.waits == [model_config._GGUF_LISTING_TIMEOUTS[0]]
+    hub.down = None
+    _later(hub, monkeypatch)
+    assert hub.waits[1] == model_config._GGUF_LISTING_TIMEOUTS[-1]
+    assert _pick(hub)[0] == [MAIN, VISION]
 
 
-def _a_minute_later():
+def _time_passes(seconds):
     for key, (when, waited) in hub_replay._gave_up.items():
-        hub_replay._gave_up[key] = (when - 61, waited)
+        hub_replay._gave_up[key] = (when - seconds, waited)
 
 
-@pytest.mark.parametrize(
-    "down, wait", [(httpx.ReadTimeout, _a_minute_later), (httpx.ConnectError, lambda: None)]
-)
-def test_a_vision_file_comes_back_soon_after_the_connection_does(hub, down, wait):
+@pytest.mark.parametrize("down, seconds", [(httpx.ReadTimeout, 61), (httpx.ConnectError, 6)])
+def test_a_vision_file_comes_back_soon_after_the_connection_does(hub, down, seconds):
     (hub.snapshot / VISION).unlink()
     hub.down = down
     assert _pick(hub)[0] == [MAIN]
     hub.down = None
-    wait()
+    _time_passes(seconds)
     assert _pick(hub)[0] == [MAIN, VISION]
 
 
@@ -348,7 +351,7 @@ def test_a_line_that_stays_silent_costs_one_quick_question_a_minute(hub, monkeyp
     assert _pick(hub) == ([MAIN], 0)
     monkeypatch.setattr(hub_replay, "_HASTY_WAIT_SECONDS", 0.5)
     hub.down = "silent"
-    _a_minute_later()
+    _time_passes(61)
     assert _pick(hub) == ([MAIN], 1)
 
 

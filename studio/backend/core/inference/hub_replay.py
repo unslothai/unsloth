@@ -66,6 +66,8 @@ _shared: dict[str, tuple[float, dict]] = {}
 _sharing = threading.Lock()
 
 _HASTY_WAIT_SECONDS = 5.0
+# A load follows its own check at once and does not repeat the question that got no answer.
+_SAME_STEP_SECONDS = 5.0
 _gave_up: dict[str, tuple[float, bool]] = {}
 
 
@@ -91,13 +93,14 @@ class _Session:
 
 
 class _ChatSession(_Session):
-    """Leaves the load to the files on disk after ``patience`` unanswered questions."""
+    """With the quant on disk one unanswered question leaves the load to the files there; ``_ask_again`` then
+    asks in the background, so that a file missing on disk comes with the next load."""
 
     paused = False
 
     def __init__(self, repo: str, opened: _Session, hf_token: Any, known: Optional[bool]) -> None:
         from .hub_reachability import TTL_SECONDS
-        from utils.models.model_config import _GGUF_LISTING_TIMEOUTS, _HUB_SILENT_S
+        from utils.models.model_config import _HUB_SILENT_S
 
         super().__init__(opened.key, opened.token, None)
         self.replaying, self.answers = opened.replaying, opened.answers
@@ -106,12 +109,14 @@ class _ChatSession(_Session):
         when, waited = _gave_up.get(self.key, (float("-inf"), False))
         ago = time.monotonic() - when
         self.hasty = known is not None and (known or ago < TTL_SECONDS)
-        self.patience = None if known is None else 1 if self.hasty else len(_GGUF_LISTING_TIMEOUTS)
+        self.patience = None if known is None else 1
         paused = hub_pause.holding(_who(self.token), hub_pause.LISTINGS)
         # A vision file that may be missing is asked for again as soon as the Hub may answer.
         if paused is not None and (known or not paused.everything):
             self.paused = True
-        if self.patience and (self.paused or (waited and ago < _HUB_SILENT_S)):
+        if self.patience and (
+            self.paused or ago < (_HUB_SILENT_S if waited else _SAME_STEP_SECONDS)
+        ):
             self.patience = 0
 
     @property
@@ -494,7 +499,6 @@ def _ask_while_reachable(session: _ChatSession, ask: Callable[[], Any]) -> Any:
         target = contextvars.copy_context().run, args = (run,), name = "hub-ask", daemon = True
     ).start()
     if not done.wait(_HASTY_WAIT_SECONDS) and _hf_unreachable() and not done.is_set():
-        session.patience = 1
         raise _HubSilent("Hugging Face cannot be reached")
     done.wait()
     if "error" in box:
