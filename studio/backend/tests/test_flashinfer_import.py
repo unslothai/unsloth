@@ -47,11 +47,15 @@ _patch_triton_ptxas_blackwell()
 
 def _fake_ptxas(directory, release: str):
     directory.mkdir(parents = True, exist_ok = True)
+    line = f"Cuda compilation tools, release {release}, V{release}.88"
+    if sys.platform == "win32":
+        # Windows starts no shell script; which() finds this one through PATHEXT.
+        path = directory / "ptxas.bat"
+        path.write_text(f"@echo {line}\n")
+        return str(path)
     path = directory / "ptxas"
     path.write_text(
-        "#!/bin/sh\n"
-        "echo 'ptxas: NVIDIA (R) Ptx optimizing assembler'\n"
-        f"echo 'Cuda compilation tools, release {release}, V{release}.88'\n"
+        f"#!/bin/sh\necho 'ptxas: NVIDIA (R) Ptx optimizing assembler'\necho '{line}'\n"
     )
     path.chmod(path.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
     return str(path)
@@ -129,7 +133,7 @@ def test_equal_system_ptxas_is_undone(env):
 def test_newer_system_ptxas_is_kept(env):
     ptxas = env(system = "13.3", bundled = "13.1")
     fi.import_flashinfer()
-    assert os.environ[ENV] == ptxas
+    assert os.path.normcase(os.environ[ENV]) == os.path.normcase(ptxas)
 
 
 def test_cuda12_system_ptxas_flashinfer_does_nothing(env):
@@ -141,7 +145,7 @@ def test_cuda12_system_ptxas_flashinfer_does_nothing(env):
 def test_unknown_bundled_ptxas_leaves_flashinfer_choice(env):
     ptxas = env(system = "13.0", bundled = None)
     fi.import_flashinfer()
-    assert os.environ[ENV] == ptxas
+    assert os.path.normcase(os.environ[ENV]) == os.path.normcase(ptxas)
 
 
 def test_user_set_value_is_never_touched(env, tmp_path, monkeypatch):
@@ -150,9 +154,9 @@ def test_user_set_value_is_never_touched(env, tmp_path, monkeypatch):
     monkeypatch.setenv(ENV, user)
     fi.import_flashinfer()
     assert os.environ[ENV] == user
-    os.environ[ENV] = _fake_ptxas(tmp_path / "other_bin", "13.0")
+    other = os.environ[ENV] = _fake_ptxas(tmp_path / "other_bin", "13.0")
     assert fi.restore_triton_ptxas(user) is False
-    assert os.environ[ENV] == str(tmp_path / "other_bin" / "ptxas")
+    assert os.environ[ENV] == other
 
 
 def test_failed_import_still_restores_and_raises(env):
@@ -191,7 +195,7 @@ def test_studio_import_sites_go_through_the_guard():
     for path in sorted(root.glob("*.py")):
         if path.name == "flashinfer_import.py":
             continue
-        tree = ast.parse(path.read_text())
+        tree = ast.parse(path.read_text(encoding = "utf-8"))
         for fn in ast.walk(tree):
             if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
