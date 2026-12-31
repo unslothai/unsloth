@@ -79,7 +79,8 @@ def test_a_cpu_torch_beside_cuda_llama_installs_the_cuda_build(monkeypatch, syst
 
 
 def test_llama_cpp_without_cuda_keeps_cpu(monkeypatch):
-    # A CPU or Vulkan llama.cpp proves nothing about the CUDA driver.
+    # A CPU or Vulkan llama.cpp proves nothing about the CUDA driver (an older one: test_sd_cpp_old_nvidia_card.py).
+    monkeypatch.setattr(r, "cuda_build_lacks_card", lambda _accelerator: False)
     _llama_marker(monkeypatch, "vulkan")
     assert r.image_install_accelerator("cpu") == "auto"
 
