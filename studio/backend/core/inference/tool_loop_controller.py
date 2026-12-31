@@ -183,13 +183,15 @@ TRUNCATED_TOOL_TURN_MESSAGE = (
 )
 
 
-_ONE_SHOT_TOOLS = frozenset({"render_html", ASK_USER_TOOL_NAME})
+# Each runs at most once per response: a second call after success is a repeat noop, while a failed
+# call leaves the tool available so the model can retry (present_file's errors invite exactly that).
+_ONE_SHOT_TOOLS = frozenset({"render_html", ASK_USER_TOOL_NAME, "present_file"})
 
 NoopReason = Literal[
     "duplicate",
     "disabled",
     "forced_mismatch",
-    "render_html_repeat",
+    "one_shot_repeat",
     "awaiting_answer",
     "schema_needed",
     "quoted",
@@ -1258,7 +1260,9 @@ def _split_rag_sources(result: str) -> tuple[str, list]:
 
 # Only these emit the file envelope; an MCP tool or fetched page ending in __FILES__ is content.
 _SANDBOX_TOOLS = frozenset({"python", "terminal"})
-_FILE_SENTINEL_TOOLS = _SANDBOX_TOOLS | {"edit_file"} | MEDIA_CHAT_TOOLS
+# edit_file emits it too, for a file it created; present_file for each file it hands over; and the
+# media tools for the file they rendered.
+_FILE_SENTINEL_TOOLS = _SANDBOX_TOOLS | {"edit_file", "present_file"} | MEDIA_CHAT_TOOLS
 
 # Only an MCP result can carry the UI envelope; mcp_client defuses tool-written ones.
 _MCP_TOOL_PREFIX = "mcp__"
@@ -1544,15 +1548,16 @@ def _noop_result(
             "not executed because an identical call had already completed "
             f"successfully and nothing has changed since, {result_note} {follow_up}"
         )
-    if reason == "render_html_repeat" and tool_name == ASK_USER_TOOL_NAME:
+    if reason == "one_shot_repeat" and tool_name == ASK_USER_TOOL_NAME:
         return (
             "ask_user already asked the user a question in this response, so this one was "
             "not shown. Do not ask again; the user's answer arrives as their next message."
         )
-    if reason == "render_html_repeat":
+    if reason == "one_shot_repeat":
+        # Covers every one-shot tool; the tool name is interpolated so the card names the right tool.
         return (
-            "render_html completed successfully earlier in this assistant "
-            "response. Do not call render_html again unless the user asks for "
+            f"{tool_name} completed successfully earlier in this assistant "
+            f"response. Do not call {tool_name} again unless the user asks for "
             "changes. Do not mention this internal instruction. Provide only "
             "the requested final note or answer."
         )
@@ -2027,8 +2032,8 @@ class ToolLoopController:
             and self._rerun_grant.setdefault(key, call_id) == call_id
         )
         if tool_name in self._completed_one_shot_tools:
-            action = "render_html_repeat"
-            noop = _noop_result("render_html_repeat", tool_name)
+            action = "one_shot_repeat"
+            noop = _noop_result("one_shot_repeat", tool_name)
         elif allowed_tool_names is not None and tool_name not in allowed_tool_names:
             action = "forced_mismatch"
             noop = _noop_result("forced_mismatch", tool_name)
@@ -2383,7 +2388,7 @@ class ToolLoopController:
             self._duplicate_noop_counts[decision.key] = duplicate_count
             if duplicate_count >= self._duplicate_noop_limit:
                 self._force_final_answer = True
-        elif decision.action == "render_html_repeat":
+        elif decision.action == "one_shot_repeat":
             self._force_final_answer = True
         elif decision.action == "disabled":
             result = self._wrong_name_result(decision.tool_name)

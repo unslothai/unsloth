@@ -154,6 +154,8 @@ const COERCED: ReadonlyArray<
   ["tool-ui-memory.tsx", "MemoryToolUI", ["scope", "value"]],
   ["tool-ui-ask-user.tsx", "AskUserToolUIImpl", ["question"]],
   ["tool-ui-connect-app.tsx", "ConnectAppToolUIImpl", ["reason", "config"]],
+  // Reads the persisted result wrapper, not text arguments; there is nothing to coerce.
+  ["tool-ui-present-file.tsx", "PresentFileToolUIImpl", []],
 ];
 
 const COERCION_CALL = /^toolArgText\(/;

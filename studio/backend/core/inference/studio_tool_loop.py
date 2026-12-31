@@ -175,7 +175,8 @@ _TOOL_ANSWER_PASS = (
 _TOOL_SKIPPED = {
     "duplicate": "Unsloth did not run this call because an identical one had already completed.",
     "disabled": _TOOL_DISABLED,
-    "render_html_repeat": "Unsloth did not run this call because render_html already ran.",
+    # One-shot tools (render_html, ask_user, present_file) run at most once per response; the guard's noop.
+    "one_shot_repeat": "Unsloth did not run this call because the tool already ran earlier in this response.",
     "schema_needed": "Unsloth did not run this call because its text could not be read exactly. "
     "The model was asked to make it again.",
     "quoted": "Unsloth did not run this call because it only repeats one written in a page, a file or a message.",
@@ -2293,7 +2294,7 @@ async def _stream_with_studio_tools(
                     result = (
                         _ASK_USER_SKIPPED
                         if decision.tool_name == ASK_USER_TOOL_NAME
-                        and decision.action == "render_html_repeat"
+                        and decision.action == "one_shot_repeat"
                         else _TOOL_SKIPPED.get(decision.action, "Unsloth did not run this call.")
                     ),
                     provenance = decision.provenance,

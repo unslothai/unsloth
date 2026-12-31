@@ -36,6 +36,7 @@ export function holdsOwnOutput(part: ToolPartLike): boolean {
     (part.toolName === "render_html" ||
       part.toolName === "ask_user" ||
       part.toolName === "connect_app" ||
+      part.toolName === "present_file" ||
       part.toolName === "python" ||
       part.toolName === "image_generation" ||
       MEDIA_CHAT_TOOLS.has(part.toolName ?? "") ||

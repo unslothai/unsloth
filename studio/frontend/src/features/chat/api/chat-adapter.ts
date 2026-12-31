@@ -2848,7 +2848,9 @@ export async function buildLocalTokenCountExtras(
     enabled_tools: [
       ...(ragOn ? ["search_knowledge_base"] : []),
       ...(toolsEnabled ? ["web_search"] : []),
-      ...(codeToolsEnabled ? ["python", "terminal", "edit_file", "view_image"] : []),
+      ...(codeToolsEnabled
+        ? ["python", "terminal", "edit_file", "view_image", "present_file"]
+        : []),
       ...skillTools,
       ...browserTools,
       ...computerTools,
@@ -8357,7 +8359,7 @@ export function createOpenAIStreamAdapter(
                     ...(toolsEnabled ? ["web_search"] : []),
                     ...skillTools,
                     ...(codeToolsEnabled
-                      ? ["python", "terminal", "edit_file", "view_image"]
+                      ? ["python", "terminal", "edit_file", "view_image", "present_file"]
                       : []),
                     ...browserTools,
                     ...computerTools,
