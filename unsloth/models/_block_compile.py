@@ -8019,8 +8019,17 @@ def _block_peers(layer):
     return peers or [layer]
 
 
+try:
+    _KEEP_BASE_MIN_SHARE = float(os.environ.get("UNSLOTH_MOE_KEEP_BASE_MIN_SHARE", "0.5"))
+except ValueError:
+    _KEEP_BASE_MIN_SHARE = 0.5
+
+
 def _keep_base_pays(layer, experts, hidden_states):
-    """Keep-base drops old outputs past its budget, so only the last layers that fit reuse anything."""
+    """Keep-base drops old outputs past its budget, so only the last layers that fit reuse anything.
+
+    Experts outside in a few layers cost a second set of graphs, 60 s of Qwen4's first step, and gained 2% per step
+    at most, so at least _KEEP_BASE_MIN_SHARE of the model's expert layers must reuse theirs."""
     if hidden_states is None or not torch.is_tensor(hidden_states) or hidden_states.dim() < 2:
         return True
     try:
@@ -8031,14 +8040,16 @@ def _keep_base_pays(layer, experts, hidden_states):
             return True
         fits = keep_base_budget_bytes(hidden_states.device) // per_layer
         peers = _block_peers(layer)
-        later = [
-            peer
-            for peer in peers[next(i for i, peer in enumerate(peers) if peer is layer) :]
-            if _stores_kept_base(peer, hidden_states.device)
-        ]
+        at = next(i for i, peer in enumerate(peers) if peer is layer)
+        stores = [_stores_kept_base(peer, hidden_states.device) for peer in peers]
+        with_experts = sum(
+            any(_experts_of(module) is not None for module in peer.modules()) for peer in peers
+        )
     except Exception:
         return True
-    return len(later) <= fits
+    return (
+        sum(stores[at:]) <= fits and min(fits, sum(stores)) >= _KEEP_BASE_MIN_SHARE * with_experts
+    )
 
 
 try:
