@@ -725,6 +725,8 @@ def check_families(specs: Iterable[tuple[str, float]], family: Optional[str]) ->
     catalog = diffusion_lora._catalog_by_id()
     for lora_id, _weight in specs:
         entry = catalog.get(lora_id)
+        if entry is None and "/" not in lora_id:
+            entry = diffusion_lora.unlisted_local_lora(lora_id)
         if entry is None:
             if "/" not in lora_id:
                 raise diffusion_lora.LoraSelectionError(

@@ -53,6 +53,7 @@ from loggers import get_logger
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 from utils.account_context import account_thread, current_account_id
 from utils.hardware import clear_gpu_cache, lost_card
+from utils.hf_cache_settings import carry_media_hub_cache
 
 from .damaged_files import damaged_load_message
 from .diffusion_content import (
@@ -66,7 +67,11 @@ from .diffusion_gguf_pipeline import load_whole_pipeline_gguf, whole_pipeline_gg
 from .diffusion_hub_evidence import cached_family
 from .diffusion_init_buffers import install_single_file_fp32_buffers
 from .diffusion_pickle_guard import install_diffusers_pickle_guard, torch_pickle_unsafe
-from .diffusion_rocm_discrete import rocm_discrete_streams_int8
+from .diffusion_rocm_discrete import (
+    ROCM_DISCRETE_STREAMED_INT8_FILE_FAMILIES,
+    rocm_discrete_streams_int8,
+    rocm_hosted_int8_placement,
+)
 from .diffusion_step_noise import edit_row_seeds, seeded_scheduler_step
 from .image_color import condition_srgb
 from . import (
@@ -681,8 +686,10 @@ from .diffusion_mask import (
     blur_mask,
     fix_crop_overlay_scale,
     inpaint_class_accepts_padding_mask_crop,
+    keep_outside_mask,
     klein_crop_inputs,
     mask_is_empty,
+    overlay_blended,
     overlay_with_mask,
     resolve_padding,
 )
@@ -1947,6 +1954,26 @@ def decode_b64_image_sized(
     except Exception as exc:  # noqa: BLE001 - surfaced as a 400 to the client
         raise ValueError(f"Could not decode image: {exc}") from exc
     return (flattened_rgb(img) if mode == "RGB" else img.convert(mode)), (w, h)
+
+
+def picture_to_keep(data: str, flat: Any) -> Any:
+    """``flat`` as uploaded: with its transparency, if it has any."""
+    import base64
+    import io
+
+    from PIL import Image
+
+    from core.inference.image_color import condition_srgb
+
+    raw = data.strip()
+    raw = raw.partition(",")[2] if raw.startswith("data:") else raw
+    with Image.open(io.BytesIO(base64.b64decode(raw))) as head:
+        if "A" not in head.getbands() and "transparency" not in head.info:
+            return flat
+    image = decode_b64_image(data, mode = "RGBA")
+    if image.getchannel("A").getextrema()[0] == 255:
+        return flat
+    return condition_srgb(image, in_place = True)
 
 
 def _snap_to_multiple(img: Any, multiple: int = 16) -> Any:
@@ -8506,6 +8533,18 @@ class DiffusionBackend:
     def _pipeline_int8_ram_refusal(self, fam: Any, kwargs: dict) -> Optional[str]:
         """The refusal of a pipeline load, asked before the unload and the download."""
         try:
+            if getattr(fam, "name", None) == MINIMAX_H3_IMAGE_FAMILY_NAME:
+                from .diffusion_minimax_h3_image import ram_refusal
+                ordinal = kwargs.get("gpu_ordinal")
+                with media_plan_scope(), diffusion_device_scope(ordinal):
+                    return ram_refusal(
+                        self._target_for_ordinal(fam, ordinal),
+                        transformer_quant = kwargs.get("transformer_quant"),
+                        text_encoder_quant = kwargs.get("text_encoder_quant"),
+                        local_encoder = (
+                            Path(kwargs["repo_id"]).expanduser() / "text_encoder" / "config.json"
+                        ).is_file(),
+                    )
             if (
                 kwargs.get("transformer_prequant_path")
                 or (refusal := self._int8_ram_refusal(fam)) is None
@@ -9524,7 +9563,7 @@ class DiffusionBackend:
             )
 
         account_thread(
-            target = carry_load_budget(hub_replay.carry(self._run_load)),
+            target = carry_media_hub_cache(carry_load_budget(hub_replay.carry(self._run_load))),
             kwargs = dict(
                 **picked,
                 local_files_only = local_files_only,
@@ -9635,6 +9674,7 @@ class DiffusionBackend:
                         self._restore_card_after_replica, state = state, primary = record.plan.primary
                     ),
                     load_account = getattr(record, "load_account", None),
+                    hub_cache = getattr(record, "hub_cache", None),
                 )
                 self._card_replica_pool = pool
         if stale is not None:
@@ -11619,7 +11659,6 @@ class DiffusionBackend:
         local_files_only: bool,
         text_encoder_quant: Optional[str],
     ) -> Optional[str]:
-        """int8 when an explicit int8 pick on ROCm RDNA can seed from the hosted ConvRot file; resident plans only."""
         try:
             if (
                 _rocm_hosted_int8_route_reason(
@@ -11686,7 +11725,7 @@ class DiffusionBackend:
                 device_memory_override = replace(memory, free_mib = memory.total_mib),
                 text_encoder_quant = text_encoder_quant,
             )
-            if planned is None or not plan_keeps_transformer_resident(planned):
+            if rocm_hosted_int8_placement(fam, target, planned) is None:
                 return None
 
             def on_disk() -> bool:
@@ -11714,7 +11753,7 @@ class DiffusionBackend:
                     device_memory_override = free_now,
                     text_encoder_quant = text_encoder_quant,
                 )
-                if live is not None and not plan_keeps_transformer_resident(live):
+                if live is not None and rocm_hosted_int8_placement(fam, target, live) is None:
                     logger.info(
                         "diffusion.denoiser_prequant: the hosted int8 file is not downloaded: other programs use the "
                         "card (%s of %s MiB free) and the load would decline it",
@@ -12534,7 +12573,13 @@ class DiffusionBackend:
                     "text_encoder_quant": text_encoder_quant,
                 },
             )
-        if kind == "pipeline" and fam is not None and allow_device_probe:
+        # A plan for training asks no verdict: that load is another one.
+        if (
+            kind == "pipeline"
+            and fam is not None
+            and allow_device_probe
+            and (memory_verdict or not h3_image)
+        ):
             incompatible = incompatible or self._pipeline_int8_ram_refusal(
                 fam,
                 {
@@ -14103,12 +14148,11 @@ class DiffusionBackend:
                     seeded_placement = self._seeded_offload_placement(
                         seeded_plan, pipeline_seed_scheme, fam, speed_mode
                     )
-                    if (
-                        seeded_placement is not None
-                        and not dense_transformer_supported(target)
-                        and (
-                            not plan_keeps_transformer_resident(seeded_placement)
-                            or _rocm_hosted_int8_route_reason(
+                    if not dense_transformer_supported(target):
+                        # Re-checked: a compile probe after planning can turn the tier off.
+                        seeded_placement = (
+                            None
+                            if _rocm_hosted_int8_route_reason(
                                 fam,
                                 target,
                                 transformer_quant,
@@ -14118,10 +14162,8 @@ class DiffusionBackend:
                                 cpu_offload = cpu_offload,
                             )
                             is None
+                            else rocm_hosted_int8_placement(fam, target, seeded_plan)
                         )
-                    ):
-                        # ROCm hosted int8 is resident only; re-check, as a compile probe after planning can turn its tier off.
-                        seeded_placement = None
                     if seeded_placement is None:
                         # Live free memory can undercut the CAPACITY the plan settled this against.
                         logger.info(
@@ -17017,8 +17059,18 @@ class DiffusionBackend:
                         split_expected = _cut_expected(
                             pipe, plan, fam, target, split_refine, split_speed
                         )
+                    # Compile waits for the third picture: compiled at the first, this streamed INT8 came later than 16 bits.
+                    int8_compiles_later = (
+                        speed_mode is None
+                        and pipeline_seed_scheme == TQ_INT8
+                        and getattr(fam, "name", None) in ROCM_DISCRETE_STREAMED_INT8_FILE_FAMILIES
+                        and transformer_quant_engaged is not None
+                        and not dense_transformer_supported(target)
+                        and not plan_keeps_transformer_resident(plan)
+                    )
                     quant_forces_compile = (
-                        transformer_quant_engaged is not None or comfy_compile
+                        (transformer_quant_engaged is not None or comfy_compile)
+                        and not int8_compiles_later
                     ) and (
                         native_scheme is None
                         or _native_quant_needs_compile(
@@ -17038,6 +17090,7 @@ class DiffusionBackend:
                     if (
                         (rdna_auto_w8a8 is not None or rdna_explicit_int8 is not None)
                         and transformer_quant_engaged is not None
+                        and not int8_compiles_later
                         and speed_mode is None
                         and effective_speed == SPEED_OFF
                         and compile_eligible(target, is_gguf = False, family = fam, probe = False)
@@ -17082,7 +17135,7 @@ class DiffusionBackend:
                     speed_deferred = (
                         speed_mode is None
                         and effective_speed == SPEED_OFF
-                        and transformer_quant_engaged is None
+                        and (transformer_quant_engaged is None or int8_compiles_later)
                         and not comfy_compile
                         # Non-probing: _engage_deferred_profile runs the ROCm probe if the 3rd image arrives.
                         and compile_eligible(target, is_gguf = False, family = fam, probe = False)
@@ -17531,6 +17584,7 @@ class DiffusionBackend:
                         transformer_quant_engaged is not None
                         and native_scheme is None
                         and not speed_applied.get("compiled")
+                        and not speed_deferred
                     ):
                         # int8 costs about the 16-bit step then; the other schemes were never measured uncompiled.
                         note = (
@@ -20381,9 +20435,12 @@ class DiffusionBackend:
             )
             plan = replace(plan, device_memory = replace(capacity, free_mib = None))
             if kind == "gguf":
-                from .mac_native_route import largest_gguf_gib
-                largest = largest_gguf_gib().get(repo_id.lower(), 0)
-                if largest < int(dict(declared_files).get(gguf_filename) or 0) / 1024**3:
+                from .mac_native_route import largest_gguf_gib_of
+                largest = largest_gguf_gib_of(fam, base)
+                if (
+                    largest is not None
+                    and largest < int(dict(declared_files).get(gguf_filename) or 0) / 1024**3
+                ):
                     plan.estimates["largest_gguf_gib"] = largest
         except Exception:  # noqa: BLE001 -- failed sizing must not refuse a load
             return None
@@ -22581,6 +22638,7 @@ class DiffusionBackend:
         mask_blur: Optional[int] = None,
         inpaint_only_masked: Optional[bool] = None,
         inpaint_padding: Optional[int] = None,
+        extending: bool = False,
         # Upscale workflow: a model upscaler id replaces the Lanczos resize.
         upscale_model: Optional[str] = None,
         cfg_interval_end: Optional[float] = None,
@@ -22805,7 +22863,7 @@ class DiffusionBackend:
 
                 pipe = state.pipe
                 fam = state.family
-                init_pil = mask_pil = None
+                init_pil = mask_pil = kept_pil = None
                 advice_size: dict = {}
                 control_pil = None
                 cn_scale = cn_gstart = cn_gend = cn_mode = None
@@ -22898,6 +22956,11 @@ class DiffusionBackend:
                 elif mask_image is not None and init_image is not None:
                     workflow = "inpaint"
                     pipe = self._workflow_pipe(state, fam.inpaint_pipeline_class, workflow)
+                    if any(reference_images or ()):
+                        raise ValueError(
+                            "Inpaint and Extend cannot use reference_images: the model would ignore them. Leave out "
+                            "reference_images, or leave out mask_image to draw a new image from the references."
+                        )
                     init_pil = condition_srgb(
                         decode_b64_image(init_image, mode = "RGB"), in_place = True
                     )
@@ -23052,7 +23115,9 @@ class DiffusionBackend:
                         # Fit to the requested size so Resolution caps output; img2img only, as shrinking inpaint breaks its mask.
                         init_pil = _fit_within(init_pil, min(2048, width), min(2048, height))
                     elif workflow == "inpaint":
+                        kept_pil = _clamp_max_side(picture_to_keep(init_image, init_pil), 2048)
                         init_pil = _clamp_max_side(init_pil, 2048)
+                        kept_mask = mask_pil
                     init_pil = _snap_to_multiple(init_pil, 16)
                     if mask_pil is not None and mask_pil.size != init_pil.size:
                         from PIL import Image as _PILImage
@@ -23089,9 +23154,20 @@ class DiffusionBackend:
                     if inpaint_padding_applied is not None and mask_is_empty(mask_pil):
                         inpaint_padding_applied = None
                     if mask_blur:
-                        # The pipeline binarizes the mask, so an overlay carries the blur; padding_mask_crop already does its own.
-                        if inpaint_padding_applied is None and init_pil is not None:
-                            soft_overlay = (init_pil, mask_pil)
+                        # The pipeline binarizes the mask, so an overlay carries the blur.
+                        if kept_pil is not None:
+                            soft_overlay = (kept_pil, mask_pil)
+                            put_back = (
+                                overlay_with_mask
+                                if inpaint_padding_applied is None
+                                else overlay_blended
+                            )
+                    elif kept_pil is not None and not aux_pass:
+                        # The Detailer feathers its crops itself.
+                        if kept_mask.size != kept_pil.size:
+                            kept_mask = kept_mask.resize(kept_pil.size, Image.NEAREST)
+                        soft_overlay = (kept_pil, kept_mask, extending)
+                        put_back = keep_outside_mask
 
                 if (
                     workflow in ("img2img", "inpaint", "upscale")
@@ -24768,7 +24844,7 @@ class DiffusionBackend:
                             per_image_seeds.extend(s for _, s in chunk)
                         else:
                             if soft_overlay is not None:
-                                out = [overlay_with_mask(o, *soft_overlay) for o in out]
+                                out = [put_back(o, *soft_overlay) for o in out]
                             if row_order:
                                 _append_flux3_rows(
                                     images, per_image_seeds, row_order, ready_rows, chunk, out

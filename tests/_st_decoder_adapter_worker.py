@@ -73,9 +73,9 @@ def make_base(folder):
 
 
 def load(folder, **kwargs):
+    kwargs.setdefault("max_seq_length", 32)
     return FastSentenceTransformer.from_pretrained(
         folder,
-        max_seq_length = 32,
         dtype = torch.float32,
         load_in_4bit = False,
         device_map = "cpu",
@@ -114,7 +114,9 @@ def main(refuse):
     folder, want = os.path.join(work, "lora"), encode(model)
     model.save_pretrained(folder)
 
-    model = load(folder)
+    assert [load(folder, max_seq_length = n).max_seq_length for n in (16, 48)] == [16, 48]
+    model = load(folder, max_seq_length = None)
+    assert model.max_seq_length == 32
     close(encode(model), want, 1e-5)
     model = FastSentenceTransformer.get_peft_model(model, **LORA)
     if refuse:

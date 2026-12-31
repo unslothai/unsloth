@@ -22,6 +22,7 @@ import {
   configKey,
   getBuiltinVariantName,
   hydratedParams,
+  storeChangedRecipe,
   storedByUntouchedPage,
 } from "./preset-policy";
 import type {
@@ -275,18 +276,23 @@ export function useMediaGenerationPresets<Params extends object>({
   }, [deferRecipeSave, settings]);
 
   // One write at a time, or an older snapshot could land last and win.
-  const queueWrite = useCallback((write: () => Promise<unknown>) => {
-    inflightWriteRef.current = inflightWriteRef.current
-      .catch(() => undefined)
-      .then(write);
-  }, []);
+  const storedRef = useRef<string | null>(null);
+  const queueWrite = useCallback(
+    (recipe: MediaGenerationPresetState<Params>, send: () => Promise<{ saved: boolean } | void>) => {
+      const write = () => storeChangedRecipe(storedRef, recipe, send);
+      inflightWriteRef.current = inflightWriteRef.current
+        .catch(() => undefined)
+        .then(write);
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!presetsReady || deferRecipeSave?.()) {
       return;
     }
     const timer = window.setTimeout(() => {
-      queueWrite(() =>
+      queueWrite(settings, () =>
         saveMediaGenerationPresetSettings(kind, settings).catch(() => {
           toast.error(`Could not save ${kind} presets`);
         }),
@@ -302,7 +308,7 @@ export function useMediaGenerationPresets<Params extends object>({
     const flush = () => {
       const latest = latestSettingsRef.current;
       if (latest) {
-        queueWrite(() =>
+        queueWrite(latest, () =>
           saveMediaGenerationPresetSettings(kind, latest, true).catch(
             () => undefined,
           ),
