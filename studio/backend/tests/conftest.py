@@ -976,6 +976,17 @@ def _no_token_count_outlives_its_test(monkeypatch):
 
 
 @pytest.fixture(autouse = True)
+def _no_encoder_kernel_check_outlives_its_test(monkeypatch):
+    """Its thread looks the check up when it starts, so a late one calls the stand-in of the next test."""
+    yield
+    if "core.inference.diffusion_te_fused" in sys.modules:
+        from .thread_drain import join_when_started
+        for thread in threading.enumerate():
+            if thread.name == "unsloth-te-kernels" and not join_when_started(thread, timeout = 60):
+                raise RuntimeError("a text encoder kernel check did not finish within 60s")
+
+
+@pytest.fixture(autouse = True)
 def _no_idle_gc_outlives_its_test():
     """A media load collects garbage a moment later, which would stop a later test for a second."""
     yield

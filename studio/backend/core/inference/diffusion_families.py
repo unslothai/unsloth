@@ -2121,7 +2121,7 @@ _GENERATION_DEFAULTS: tuple[tuple[str, int, float], ...] = (
     # From the tencent/HunyuanImage-2.1 README.
     ("hunyuanimage-2.1-distilled", 8, 3.25),
     ("hunyuanimage2.1-distilled", 8, 3.25),
-    ("hunyuanimage", 50, 3.25),
+    ("hunyuanimage", 50, 3.5),
     ("hidream-i1-dev", 28, 0.0),
     ("hidream-i1-fast", 16, 0.0),
     ("hidream", 50, 5.0),
