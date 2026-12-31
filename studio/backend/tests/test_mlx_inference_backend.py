@@ -5473,6 +5473,75 @@ def test_mlx_a_chat_that_is_read_again_quickly_is_not_saved(tmp_path, monkeypatc
     assert saved(again) is None
 
 
+def test_mlx_a_restored_save_serves_again_while_little_came_after_it(tmp_path, monkeypatch):
+    from core.inference import mlx_inference
+
+    saves = {}
+
+    def save(path, key, tokens, entries):
+        open(path, "wb").close()
+        saves[path] = (key, list(tokens), [])
+
+    monkeypatch.setattr(mlx_inference, "save_resume_cache", save)
+    monkeypatch.setattr(mlx_inference, "load_resume_cache", lambda path: saves[path])
+    monkeypatch.setattr(mlx_inference, "cache_entries_nbytes", lambda entries: 1)
+    monkeypatch.setattr(mlx_inference.MLXInferenceBackend, "_resume_fingerprint", lambda self: "f")
+
+    class Store:
+        _newest = _newest_key = None
+
+        def __init__(self):
+            self.items = []
+
+        def resume_entries(self, include_held = True):
+            return self.items
+
+        def insert(self, key, tokens, entries):
+            self.items = [(key, tokens, entries, False)]
+
+    def loaded(manifest = None):
+        backend = mlx_inference.MLXInferenceBackend()
+        backend.active_model_name = "org/m"
+        backend._prompt_cache_history = Store()
+        if manifest is not None:
+            assert backend.restore_prompt_cache_for_resume(manifest) == 1
+        return backend
+
+    def write(backend, name):
+        directory = tmp_path / name
+        directory.mkdir()
+        return backend.save_prompt_cache_for_resume(str(directory))
+
+    chat = list(range(50000))
+    backend = loaded()
+    backend.last_generation_stats = mlx_inference._build_generation_stats(4000, 1000.0, 5, 50.0)
+    backend._prompt_cache_history.insert("k", chat, [])
+    first = write(backend, "a")
+    assert first["dir"] == str(tmp_path / "a") and len(saves) == 1
+
+    # The stash adds its own keys, which must not come back.
+    backend = loaded({**first, "origin": "idle", "identity": ("m",)})
+    assert write(backend, "b") == {**first, "prompt_speed": (4000, 1000.0)}
+    backend._prompt_cache_history.insert("k", [*chat, *range(15000)], [])
+    assert write(backend, "c")["dir"] == first["dir"] and len(saves) == 1
+
+    # 25 s of new text, an edit in the middle, another chat
+    for tokens, key in (
+        ([*chat, *range(25000)], "k"),
+        ([*chat[:25000], *range(26000)], "k"),
+        ([*chat, 1], "other"),
+    ):
+        for path in list(saves):
+            os.makedirs(os.path.dirname(path), exist_ok = True)
+        backend = loaded(first)
+        backend._prompt_cache_history.insert(key, tokens, [])
+        manifest = write(backend, f"d{len(saves)}")
+        assert manifest["dir"] != first["dir"] and not os.path.exists(first["dir"])
+
+    backend = loaded(first)
+    assert write(backend, "gone")["dir"] == str(tmp_path / "gone")
+
+
 def test_mlx_prompt_cache_resume_keys_on_the_weights_the_load_read(tmp_path, monkeypatch):
     mx = pytest.importorskip("mlx.core")
     pytest.importorskip("mlx_lm")

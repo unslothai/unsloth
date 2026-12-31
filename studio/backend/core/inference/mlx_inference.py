@@ -6949,6 +6949,8 @@ _PROMPT_SPEED_MIN_TOKENS = 512
 class MLXInferenceBackend:
     _last_generation_stats = None
     _prompt_speed = None
+    # (manifest, [(store, key, tokens)]) of the save this load was restored from, while its files are there
+    _resumed_from = None
 
     @property
     def last_generation_stats(self):
@@ -6968,10 +6970,36 @@ class MLXInferenceBackend:
         if tokens >= longest and speed > 0:
             self._prompt_speed = (tokens, speed)
 
-    def _reads_again_quickly(self, items):
+    def _reads_again_quickly(
+        self,
+        items,
+        known = 0,
+    ):
         if not items or not self._prompt_speed:
             return False
-        return max(len(i[1]) for i in items) / self._prompt_speed[1] < slot_save_min_read_s()
+        tokens = max(len(i[1]) for i in items) - known
+        return tokens / self._prompt_speed[1] < slot_save_min_read_s()
+
+    def _resumed_save_still_serves(self, kept):
+        """Whether the files this load was restored from begin these chats, and the rest is read quickly."""
+        # The parent may have deleted them meanwhile.
+        if self._resumed_from is None or not os.path.isdir(self._resumed_from[0]["dir"]):
+            return False
+        for name, items in kept:
+            if not items or self._reads_again_quickly(items):
+                continue
+            key, tokens = max(items, key = lambda i: len(i[1]))[:2]
+            known = max(
+                (
+                    len(saved)
+                    for store, saved_key, saved in self._resumed_from[1]
+                    if (store, saved_key) == (name, key) and list(tokens[: len(saved)]) == saved
+                ),
+                default = 0,
+            )
+            if not self._reads_again_quickly(items, known):
+                return False
+        return True
 
     def __init__(self):
         self.models = {}
@@ -7155,6 +7183,11 @@ class MLXInferenceBackend:
                         "MLX prompt cache: not saved, the model reads the chat again quickly"
                     )
                     return None
+                if self._resumed_save_still_serves(kept) and any(items for _, items in kept):
+                    logger.info("MLX prompt cache: not written again, the last save still serves")
+                    own = ("engine", "dir", "fingerprint", "window", "slots")
+                    manifest = {key: self._resumed_from[0][key] for key in own}
+                    return {**manifest, "prompt_speed": self._prompt_speed}
                 kept = [
                     (
                         name,
@@ -7170,6 +7203,10 @@ class MLXInferenceBackend:
             else:
                 logger.debug("MLX prompt cache: nothing to save fits the save budget")
                 return None
+            if self._resumed_from is not None:
+                # Not both at a time on the disk.
+                shutil.rmtree(self._resumed_from[0]["dir"], ignore_errors = True)
+                self._resumed_from = None
             slots = []
             for store_name, items in kept:
                 for index, (key, tokens, entries, replay) in enumerate(items):
@@ -7210,6 +7247,7 @@ class MLXInferenceBackend:
             logger.info("MLX prompt cache: the saved context belongs to another load; not restored")
             return 0
         restored = 0
+        chats = []
         if self._prompt_speed is None:
             self._prompt_speed = manifest.get("prompt_speed")
         with self._generation_lock:
@@ -7240,6 +7278,8 @@ class MLXInferenceBackend:
                 else:
                     store.store(key, tokens, entries, replay = bool(slot.get("replay")), lineage = True)
                 restored += 1
+                chats.append((slot["store"], key, list(tokens)))
+        self._resumed_from = (dict(manifest), chats) if chats else None
         return restored
 
     def _release_vlm_snapshots(self):
@@ -8581,6 +8621,7 @@ class MLXInferenceBackend:
 
         self.active_model_name = model_name
         self._prompt_speed = None
+        self._resumed_from = None
         self._reasoning_budget = -1 if reasoning_budget is None else int(reasoning_budget)
         self._reasoning_budget_message = reasoning_budget_message or ""
         try:
