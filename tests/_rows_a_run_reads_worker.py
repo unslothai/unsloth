@@ -197,6 +197,29 @@ def test_the_switch_can_be_set_after_construction(monkeypatch, tmp_path):
     assert _kind(ours) == "Dataset"
 
 
+@pytest.mark.parametrize("mask", [True, False])
+@pytest.mark.parametrize("read", [True, False])
+def test_planning_a_run_on_a_card_prepares_no_more_rows(monkeypatch, tmp_path, mask, read):
+    from unsloth.models import _utils
+    from unsloth.models.float8_training import _longest_row_tokens
+    from unsloth.utils.flash_impl import _mean_document_length
+
+    lost = range(200, ROWS, 9)
+    ours, theirs = _both(monkeypatch, tmp_path, dataset = _dataset(lost), mask = mask)
+    if read:
+        _batches(ours, 1)
+    plans = []
+    for trainer in (ours, theirs):
+        rows = trainer.train_dataset
+        longest, usual = _utils._known_row_tokens(trainer, BATCH, 2048)
+        exact = longest, _longest_row_tokens(rows, 80), _mean_document_length(rows), len(rows)
+        plans.append((exact, usual))
+    assert plans[0][0] == plans[1][0]
+    assert plans[0][1] == pytest.approx(plans[1][1], rel = 0.1)
+    assert ours.train_dataset.num_rows == ROWS - len(lost) * mask
+    assert _kind(ours) == "RowsOnRequest"
+
+
 def test_iterating_reads_the_first_rows_only(monkeypatch, tmp_path):
     ours, theirs = _both(monkeypatch, tmp_path)
     for i, (a, b) in enumerate(zip(ours.train_dataset, theirs.train_dataset)):

@@ -267,7 +267,7 @@ class _Preparation:
         self.source = copy.copy(dataset)
         self.tokenizer = _own_tokenizer(tokenizer)
         self.masker = self.mask_all = self.columns = self.answer = self.short = None
-        self.run = self.kept = None
+        self.run = self.kept = self.lengths = None
         self.lock = threading.RLock()
 
     def masked(
@@ -282,7 +282,7 @@ class _Preparation:
         own.masker, own.mask_all, own.answer, own.columns = masker, mask_all, answer, columns
         # One letter could also be the start of the next question.
         own.short = not question[:1].isalnum()
-        own.run = own.kept = None
+        own.run = own.kept = own.lengths = None
         return own
 
     def _prepared(self, dataset, **changes):
@@ -310,6 +310,15 @@ class _Preparation:
     def all(self):
         rows = self._prepared(self.source)
         return rows if self.mask_all is None else self.mask_all(rows)
+
+    def longest_texts(self):
+        import pyarrow.compute as pc
+
+        field = getattr(self.args, "dataset_text_field", None) or "text"
+        sizes = pc.binary_length(self.source.data.column(field)).to_numpy()
+        if self.source._indices is not None:
+            sizes = sizes[self.source._indices.column(0).to_numpy()]
+        return self.some(np.argsort(-sizes, kind = "stable")[:_FIRST_ROWS])[0]
 
     def rows_to_train_on(self):
         if self.kept is None:
@@ -473,11 +482,31 @@ class RowsOnRequest(_Unprepared):
 
     @property
     def num_rows(self):
-        # Rows with nothing to train on are dropped, and only preparing all of them counts those.
-        if self._preparation.masker is not None:
-            self._become_plain()
-            return self.num_rows
-        return self._preparation.source.num_rows
+        with self._preparation.lock:
+            kept = self._preparation.rows_to_train_on()
+        return len(self._become_plain() if kept is None else kept)
+
+    def _unsloth_rows_at(self, indices):
+        """The rows that the whole dataset has there, or None if only preparing all of them tells."""
+        kept = self._preparation.rows_to_train_on()
+        if kept is None:
+            return None
+        rows, empty = self._preparation.some(kept[np.asarray(indices)])
+        return None if empty.any() else rows
+
+    def _unsloth_token_lengths(self):
+        """Enough to plan the memory of a run: of 512 rows from everywhere, and the longest known."""
+        preparation = self._preparation
+        with preparation.lock:
+            if preparation.lengths is None:
+                rows = self._unsloth_rows_at(np.linspace(0, len(self) - 1, 512, dtype = np.int64))
+                if rows is None:
+                    return None
+                longest = max(map(len, preparation.longest_texts()["input_ids"]))
+                preparation.lengths = [*map(len, rows["input_ids"]), longest]
+            *lengths, longest = preparation.lengths
+            read = preparation.run.rows["input_ids"] if preparation.run else []
+        return np.array([*lengths, max(longest, *map(len, read), 0)])
 
     @property
     def cache_files(self):
