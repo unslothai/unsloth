@@ -133,7 +133,6 @@ def test_a_longer_context_never_costs_the_micro_batch():
     today, longer = Plan(65536, 2, True, True, True), Plan(151552, 4, True, True, True)
     again = _MoeEdgePlan(today, off = False, ubatch = 2048)
     again.settle(longer, ubatch = 2048)
-    # A part of the longer context is tried with 2048 next, but not after 1024.
     for ubatch, length in ((1536, 151552), (1024, 0)):
         with pytest.raises(_MoeEdgePlan) as back:
             again.settle(longer, ubatch = ubatch)

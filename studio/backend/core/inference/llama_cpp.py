@@ -6943,7 +6943,6 @@ class _MoeEdgePlan(Exception):
         self.today = today
         self.off = off
         self.ubatch = ubatch
-        # Context of a plan refused only for its smaller micro-batch.
         self.longer = longer
 
     @property
@@ -6959,8 +6958,6 @@ class _MoeEdgePlan(Exception):
         spilled: bool = False,
         smaller: bool = True,
     ) -> None:
-        """``ubatch``: the micro-batch where a smaller one gives today's plan back, else 0.
-        ``smaller``: then _LeastCtxPlan tries a part of the longer context with today's."""
         if self.today is None:
             # The rule looked before the KV step, which can lift today's plan over the limit.
             # Over the limit a whole model on the card stands; with its experts in RAM a better plan may still win.
@@ -6973,7 +6970,6 @@ class _MoeEdgePlan(Exception):
             or plan.ctx < self.today.ctx
             or plan.slots < self.today.slots
             or plan.drafter < self.today.drafter
-            # As the K/V step does: 16-bit K/V stays from 131,072 tokens on.
             or (self.today.ctx >= _KV_STEP_AUTO_TARGET_CTX and plan.full_kv < self.today.full_kv)
         ):
             raise _MoeEdgePlan(self.today)
@@ -7270,7 +7266,6 @@ class _LeastCtxPlan(Exception):
         # Auto's step for ``today``: planned as typed, 16-bit K/V would take the memory of the experts.
         self.kv_type = kv_type
         self.ubatch = ubatch
-        # ``today`` has experts in RAM as well.
         self.spilled = spilled
 
     def settle(
@@ -7634,7 +7629,6 @@ class _AsAutoTry(NamedTuple):
     floor_ctx: int = 0
     # The share of the experts on the card that Auto's launch has.
     floor_experts: float = 0.0
-    # Auto without the four chats beside spilled experts, which fewer typed chats do not match.
     fewer_chats: bool = False
 
 
@@ -53476,7 +53470,6 @@ class LlamaCppBackend:
             try:
                 self._qsa_compact = bool(
                     self._architecture == "qwen4exp"
-                    # Off beside spilled experts, as Auto has it below.
                     and not _least_ctx_longer
                     and "cuda" in self._installed_ggml_backends(binary)
                     and not self._llama_server_runs_on_rocm(binary)
@@ -56765,7 +56758,6 @@ class LlamaCppBackend:
                         and _normalized_load_mode(intent.load_mode) is None
                         and not extra_args_select_load_mode(intent.extra_args)
                         and _kv_offload_from_args(intent.extra_args)
-                        # The plans differ in the micro-batch, so one set by hand has nothing to compare.
                         and not intent.n_ubatch
                         and not _extra_args_set_any_flag(intent.extra_args, _UBATCH_FLAGS)
                     )
@@ -66622,7 +66614,6 @@ class LlamaCppBackend:
                             ubatch = int(n_ubatch or _DEFAULT_LLAMA_N_UBATCH)
                             if _moe_edge_qwen4_cuda
                             else 0,
-                            # One chat gets its longer context in a later step.
                             spilled = bool(use_fit) and _moe_edge_more and n_parallel > 1,
                             smaller = _moe_edge_more,
                         )
