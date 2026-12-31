@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -109,7 +110,8 @@ class _Install:
             monkeypatch.setattr(ips, name, value)
         monkeypatch.setattr(ips.time, "sleep", self.waits.append)
         monkeypatch.setattr(ips.install_manifest, "venv_root", lambda: tmp_path)
-        monkeypatch.delenv("UV_OFFLINE", raising = False)
+        for name in ("UV_OFFLINE", "UV_HTTP_RETRIES", "PIP_RETRIES"):
+            monkeypatch.delenv(name, raising = False)
         assert ips.install_manifest.write_manifest(
             req_root = ips.REQ_ROOT, steps_total = 1, package_name = "pytest", no_torch = False
         )
@@ -120,6 +122,7 @@ class _Install:
 
     def _download(self, _url, **_kwargs):
         self.tried += 1
+        self.retries = [os.environ.get(name) for name in ("UV_HTTP_RETRIES", "PIP_RETRIES")]
         ok = self.downloads.pop(0)
         if ok:
             self.version = ips.I8GEMM_VERSION
@@ -184,3 +187,30 @@ def test_an_update_without_cuda_torch_asks_nothing(pc, capsys, torch):
     pc.torch.update(torch)
     ips._add_missing_wheels()
     assert (pc.looked, capsys.readouterr().out) == (0, "")
+
+
+@pytest.mark.parametrize("looks, retries", [([True], [None, None]), ([None, None], ["0", "0"])])
+def test_a_download_without_an_answer_does_not_retry_for_minutes(pc, looks, retries):
+    pc.looks, pc.downloads = looks, [False]
+    ips._ensure_int8_gemm()
+    assert pc.retries == retries
+    assert not {"UV_HTTP_RETRIES", "PIP_RETRIES"} & set(os.environ)
+
+
+def test_a_new_wheel_version_is_tried_again(pc, monkeypatch):
+    pc.looks, pc.downloads = [True, True], [False, True]
+    ips._add_missing_wheels()
+    monkeypatch.setattr(ips, "I8GEMM_VERSION", "99.0")
+    ips._add_missing_wheels()
+    assert (pc.tried, pc.version) == (2, "99.0")
+
+
+@pytest.mark.parametrize("flag", ["--add-missing-wheels", "--add-missing-triton-helper"])
+def test_the_flag_of_an_older_setup_script_still_works(flag):
+    done = subprocess.run(
+        [sys.executable, ips.__file__, flag],
+        capture_output = True,
+        text = True,
+        env = {**os.environ, "UV_OFFLINE": "1"},
+    )
+    assert (done.returncode, "Unknown argument" in done.stdout) == (0, False), done.stderr

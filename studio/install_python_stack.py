@@ -6995,6 +6995,12 @@ def _wheel_is_published(wheel_url: str, look_again: bool = True) -> "bool | None
         logger.disabled = was_disabled
 
 
+def _download_retries(answered: "bool | None"):
+    """After no answer, retries behind a firewall that drops GitHub cost minutes per wheel."""
+    names = () if answered else ("UV_HTTP_RETRIES", "PIP_RETRIES")
+    return _temporary_environ({name: "0" for name in names if name not in os.environ})
+
+
 def _install_optional_wheel(
     wheel_url: str, distribution: str, version: str, *, name: str, without: str, updating: bool
 ) -> None:
@@ -7013,7 +7019,7 @@ def _install_optional_wheel(
                 _print_optional_install_failure(f"Installing the {name} with {installer}", result)
 
         _count_install_action()
-        with _install_heartbeat(name):
+        with _install_heartbeat(name), _download_retries(found):
             outcome = install_prebuilt(
                 wheel_url,
                 install = install_wheel,
@@ -7121,7 +7127,7 @@ def _add_missing_wheels() -> None:
     ):
         if not missing():
             continue
-        if (install_manifest.read_manifest() or {}).get(key):
+        if (install_manifest.read_manifest() or {}).get(key) == version:
             _step(label, f"{name} not installed ({_FULL_DEPS_ENV}=1 tries again)", _dim)
             continue
         with install_manifest.pass_lock() as uncontended:
@@ -7210,7 +7216,7 @@ def _ensure_flash_attn() -> None:
                 )
 
         _count_install_action()
-        with _install_heartbeat("flash-attn"):
+        with _install_heartbeat("flash-attn"), _download_retries(wheel_available):
             outcome = install_prebuilt(
                 wheel_url,
                 install = install_wheel,
@@ -11901,7 +11907,8 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--diffusers-main-needs-dependency-pass"]:
         # Exit 0 forces the dependency pass; exit 1 keeps the fast path.
         sys.exit(0 if _diffusers_main_needs_dependency_pass() else 1)
-    if sys.argv[1:] == ["--add-missing-wheels"]:
+    # The second name: a setup.ps1 from v0.1.943 to v0.1.945 still passes it.
+    if sys.argv[1:] in (["--add-missing-wheels"], ["--add-missing-triton-helper"]):
         _add_missing_wheels()
         sys.exit(0)
     if sys.argv[1:] == ["--install-data-recipes"]:
