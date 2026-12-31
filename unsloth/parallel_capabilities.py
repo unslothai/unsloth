@@ -2581,7 +2581,7 @@ def _layout_words(query: Query) -> str:
 
 
 def _smaller_layout(query: Query) -> Query | None:
-    """The largest layout below the asked one that runs with the same settings and still has its cp, pp or tp axis."""
+    """The closest layout below the asked one that runs with the same settings and keeps its cp, pp or tp axis."""
     import itertools
 
     sizes = [

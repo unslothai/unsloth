@@ -375,13 +375,12 @@ def check_unless_refused(reference, kind, arch, world, layout, dp, needs, **run)
     check(reference, kind, arch, world, layout, 2, 1, dp, **run)
 
 
-# cp with replicas (dp), with expert parallel over the cp ranks, and with both.
 LAYOUTS = {
     "dp2_cp2": ("dp=2,cp=2", 4, 2),
     "dp2_ep2_cp2": ("ep=2,cp=2", 4, 2),
     "ep2_cp2": ("ep=2,cp=2", 2, 1),
 }
-# Every layout meets both precisions and both compile modes; the full grid would take over two hours.
+# The layouts together meet both precisions and both compile modes; the full grid would take over two hours.
 LAYOUT_RUNS = (
     ("dp2_cp2", "lora-eager"),
     ("dp2_cp2", "qlora-block"),
@@ -389,10 +388,8 @@ LAYOUT_RUNS = (
     ("dp2_ep2_cp2", "qlora-eager"),
     ("ep2_cp2", "qlora-block"),
 )
-# The runs above train the experts' LoRA too.
 FROZEN_EXPERTS_RUN = ("ep2_cp2", "lora-eager-attention_only")
 PACKED_LAYOUT_RUNS = (("dp2_cp2", "qlora-block-packed"), ("dp2_ep2_cp2", "lora-eager-packed"))
-# SFT and DPO of the other runs train the router loss where the family has one.
 WITHOUT_ROUTER_LOSS = (
     LAYOUT_RUNS[0],
     LAYOUT_RUNS[-1],
@@ -402,7 +399,6 @@ WITHOUT_ROUTER_LOSS = (
 
 
 def layout_runs(arch, *kinds):
-    """The layout runs of one model; Gemma 4 and Qwen3 pack SFT rows under cp."""
     runs = [
         (arch, kind, layout, run)
         for kind in kinds
@@ -433,7 +429,7 @@ def check_layout_run(reference, arch, kind, layout, run):
     if arch == "deepseek_v41":
         compiled = False  # its attention stays eager under cp
     if tuple(map(int, torch.__version__.split(".")[:2])) < BLOCK_COMPILE_TORCH:
-        compiled = False  # refused under cp below it
+        compiled = False
     args = dict(packing = True) if "packed" in run else {}
     # The reference accumulates the replicas' rows, where TRL < 1 adds SFT's router loss once per micro-batch.
     router_loss = kind == "dpo" or kind == "sft" and not _trl_below_1()

@@ -418,7 +418,7 @@ class Grab(transformers.TrainerCallback):
                 g = p.grad
                 if hasattr(g, "full_tensor"):  # a shard of a fused layer holds parts of both halves
                     g = tp_native._full(g, p, layouts.get(id(p)))
-                elif hasattr(p, ep_native._EP):  # this rank's experts
+                elif hasattr(p, ep_native._EP):
                     g = ep_native._gather_expert(p, ep_native._mesh(model).get_group(), g)
                 grads[name.replace("module.", "").replace("_orig_mod.", "")] = g.detach().clone()
 
