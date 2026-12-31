@@ -61854,12 +61854,23 @@ def _snapback_edit(
 ) -> tuple[Any, dict[str, bool]]:
     if not request.snapback or result.get("workflow") != "edit" or not request.init_image:
         return image, {}
-    from core.inference import image_snapback
+    from core.inference import image_gallery, image_snapback
     from core.inference.diffusion import decode_b64_image
     from core.inference.image_color import condition_srgb
 
     try:
-        source = condition_srgb(decode_b64_image(request.init_image, mode = "RGB"), in_place = True)
+        reference = request.init_image
+        if request.viewer_marked:
+            # Against the marked picture, thin notes count as unchanged and come back.
+            original = request.source_image_id and image_gallery.owned_image_path(
+                request.source_image_id
+            )
+            reference = (
+                base64.b64encode(original.read_bytes()).decode()
+                if original
+                else request.source_image
+            )
+        source = condition_srgb(decode_b64_image(reference, mode = "RGB"), in_place = True)
         restored = image_snapback.apply(image, source)
     except Exception as exc:  # noqa: BLE001 -- the finished edit is worth more than the clean-up
         logger.warning("images.snapback: skipped (%s)", exc)

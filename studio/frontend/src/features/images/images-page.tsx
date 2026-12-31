@@ -2367,6 +2367,8 @@ export function ImagesPage({
   // Restored pins and a localized layer would need the same slot in the saved picture.
   const hasPins = explainedEdit(viewerEdit, prompt) !== null;
   const localizedMode = hasPins ? null : localizedModeFor(pickedLocalizedMode);
+  // A crop would cut the pins into a new picture that has no clean original.
+  const cropName = (name: string) => (viewerEdit ? undefined : name);
   const multiImageEdit = !unifiedEdit && Boolean(conditioning?.multi_image_edit);
   const referenceResolutions = conditioning?.reference_resolutions ?? [];
   const maxExtras = maxAdditionalImages(conditioning, workflow === "edit" && unifiedEdit ? localizedMode : null);
@@ -8886,7 +8888,7 @@ export function ImagesPage({
                     stage={stagePicture}
                     value={initImage}
                     onChange={handleInitChange}
-                    cropSubject="Source image"
+                    cropSubject={cropName("Source image")}
                   />
                   {strengthControls}
                 </>
@@ -8992,7 +8994,7 @@ export function ImagesPage({
                     stage={stagePicture}
                     value={initImage}
                     onChange={handleInitChange}
-                    cropSubject="Source image"
+                    cropSubject={cropName("Source image")}
                   />
                   {extendControls}
                 </>
@@ -9006,7 +9008,7 @@ export function ImagesPage({
                     stage={stagePicture}
                     value={initImage}
                     onChange={handleInitChange}
-                    cropSubject="Source image"
+                    cropSubject={cropName("Source image")}
                   />
                   {upscaleControls}
                 </>
@@ -9020,7 +9022,7 @@ export function ImagesPage({
                     stage={stagePicture}
                     value={initImage}
                     onChange={handleInitChange}
-                    cropSubject={unifiedEdit ? `${imageWord} 1` : "Reference image"}
+                    cropSubject={cropName(unifiedEdit ? `${imageWord} 1` : "Reference image")}
                   />
                   {renderAdditionalImages(
                     (i) => i + 2,
@@ -9039,7 +9041,7 @@ export function ImagesPage({
                     stage={stagePicture}
                     value={initImage}
                     onChange={handleInitChange}
-                    cropSubject={multiImageEdit ? "Image 1" : "Source image"}
+                    cropSubject={cropName(multiImageEdit ? "Image 1" : "Source image")}
                   />
                   {multiImageEdit &&
                     renderAdditionalImages(
@@ -9096,7 +9098,7 @@ export function ImagesPage({
                       stage={stagePicture}
                       value={initImage}
                       onChange={handleInitChange}
-                      cropSubject={`${imageWord} 1`}
+                      cropSubject={cropName(`${imageWord} 1`)}
                     />
                   )}
                   {conditioning?.localized_edit_modes?.length ? (

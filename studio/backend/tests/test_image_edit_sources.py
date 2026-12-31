@@ -166,6 +166,37 @@ def test_snapback_restores_only_what_barely_changed(monkeypatch):
         assert image_snapback.apply(untouched, source) is untouched
 
 
+@pytest.mark.parametrize("in_gallery", [True, False])
+def test_snapback_does_not_bring_back_the_notes_of_a_marked_edit(gallery, in_gallery):
+    from models.inference import DiffusionGenerateRequest
+    from routes.inference import _snapback_edit
+
+    def url(image):
+        buf = io.BytesIO()
+        image.save(buf, format = "PNG")
+        return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+
+    clean = Image.new("RGB", (512, 512), (170, 140, 100))
+    marked, edited = clean.copy(), Image.eval(clean, lambda v: v + 4)
+    ImageDraw.Draw(marked).line((300, 400, 480, 400), fill = (250, 204, 21), width = 2)
+    ImageDraw.Draw(edited).ellipse((60, 60, 160, 160), fill = (30, 60, 200))
+    meta = {"prompt": "p", "created_at": 1.0, "width": 512, "height": 512}
+    saved = image_gallery.save(clean, {**meta, "steps": 1, "guidance": 1.0, "seed": 0})
+    request = DiffusionGenerateRequest(
+        prompt = "p",
+        workflow = "edit",
+        snapback = True,
+        viewer_marked = True,
+        init_image = url(marked),
+        source_image_id = saved["id"] if in_gallery else None,
+        source_image = None if in_gallery else url(clean),
+    )
+    out, snapped = _snapback_edit(request, {"workflow": "edit"}, edited)
+    assert snapped == {"snapback": True}
+    assert out.getpixel((390, 400)) == clean.getpixel((390, 400))
+    assert out.getpixel((110, 110))[2] > 150
+
+
 def test_an_edit_too_faint_to_tell_from_drift_is_kept():
     source = Image.new("RGB", (512, 512), (120, 120, 120))
     dotted = source.copy()

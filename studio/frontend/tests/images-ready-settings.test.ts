@@ -122,3 +122,11 @@ test("restored pins are not combined with a localized layer", () => {
   assert.match(page, /const localizedMode = viewerEdit \? null : localizedModeFor\(pickedLocalizedMode\);/);
   assert.match(page, /value=\{localizedMode \?\? "off"\}\s*disabled=\{hasPins\}/);
 });
+
+test("a restored marked picture cannot be cropped away from its clean original", () => {
+  const page = readSrc("features/images/images-page.tsx");
+  assert.match(page, /const cropName = \(name: string\) => \(viewerEdit \? undefined : name\);/);
+  const sources = page.match(/<SourceDropzone[^]*?\/>/g)!.filter((one) => one.includes("value={initImage}"));
+  assert.equal(sources.length, 6);
+  for (const one of sources) assert.match(one, /cropSubject=\{cropName\(/);
+});
