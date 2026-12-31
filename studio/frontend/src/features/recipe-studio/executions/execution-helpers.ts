@@ -149,12 +149,19 @@ export function hasCompleteLocalDataset(execution: RecipeExecutionRecord): boole
   );
 }
 
+/** A clean list keeps its reference, so the open terminal knows that nothing changed. */
+function onlyStrings(lines: string[]): string[] {
+  return lines.every((line) => typeof line === "string")
+    ? lines
+    : lines.filter((line) => typeof line === "string");
+}
+
 export function withExecutionDefaults(
   record: RecipeExecutionRecord,
 ): RecipeExecutionRecord {
   const dataset = Array.isArray(record.dataset) ? record.dataset : [];
   const logLines = Array.isArray(record.log_lines)
-    ? record.log_lines.filter((line): line is string => typeof line === "string")
+    ? onlyStrings(record.log_lines)
     : [];
   const datasetPageSize =
     typeof record.datasetPageSize === "number" && record.datasetPageSize > 0
