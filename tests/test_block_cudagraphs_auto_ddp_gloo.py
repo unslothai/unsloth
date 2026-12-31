@@ -776,9 +776,10 @@ def test_late_packed_rows_are_vetoed_as_packed():
 
 
 @pytest.mark.parametrize("world", [2, 4])
-def test_packed_rows_of_any_length_get_graphs_on_every_rank_together(world):
+@pytest.mark.parametrize("name", ["static", "packed_by_dpo"])
+def test_packed_rows_of_any_length_get_graphs_on_every_rank_together(world, name):
     r = _results("packed", world)
-    runs = [r[rank]["static"] for rank in range(world)]
+    runs = [r[rank][name] for rank in range(world)]
     for s in runs:
         assert s["phase"] == "on" and s["why"] is None and s["off"] is None, s
         first = _graphs_from(s)
@@ -809,11 +810,10 @@ def test_one_rank_that_cannot_pay_for_packed_graphs_keeps_them_off_everywhere(wo
 
 
 @pytest.mark.parametrize("world", [2, 4])
-@pytest.mark.parametrize("name", ["opt_out", "packed_by_dpo"])
-def test_packed_rows_stay_plain_when_opted_out_or_packed_by_dpo(world, name):
+def test_packed_rows_stay_plain_when_opted_out(world):
     r = _results("packed", world)
     for rank in range(world):
-        s = r[rank][name]
+        s = r[rank]["opt_out"]
         assert s["phase"] == "off" and _all_plain(s), s
         assert (
             s["why"] == "packed / padding-free rows under DDP" or "graphs off there" in s["why"]

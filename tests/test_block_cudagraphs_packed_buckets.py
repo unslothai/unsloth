@@ -165,9 +165,7 @@ def test_several_ranks_pad_packed_rows_only_where_graphs_may_follow(
     out = bc.bucket_training_inputs(_Model().train(), _packed())
     assert out["input_ids"].shape == (1, length)
     assert out["packed_seq_lengths"].tolist() == [60, 40] + [12] * (length == 112)
-    assert (
-        bc.packed_row_bucket()(100) == 100
-    )  # rows packed inside the model (DPO, KTO) keep their length
+    assert bc.packed_row_bucket()(100) == length  # rows packed inside the model (DPO, KTO)
     ids = torch.randint(10, 50, (2, 100))
     padded = {"input_ids": ids, "attention_mask": torch.ones_like(ids), "labels": ids.clone()}
     assert bc.bucket_training_inputs(_Model().train(), padded)["input_ids"].shape == (2, 112)
