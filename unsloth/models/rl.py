@@ -2936,7 +2936,6 @@ def _install_grpo_hidden_states_forward_wrapper(model):
 
 
 def _calls_the_trained_model(model, trained):
-    """A teacher or reference without modules of its own but with the trained model's head, such as its frozen base."""
     if not isinstance(model, torch.nn.Module) or not isinstance(trained, torch.nn.Module):
         return False
     if (
@@ -2961,7 +2960,7 @@ def _wrap_grpo_hidden_states_fallback(trainer_cls, attributes = ("model", "ref_m
         original_init(self, *args, **kwargs)
         for attribute in attributes:
             model = getattr(self, attribute, None)
-            # The trained model already returns the head input: a second wrapper finds no hidden states and runs it again.
+            # The trained model already returns the head input; a second wrapper finds no hidden states and reruns it.
             if not _calls_the_trained_model(model, getattr(self, "model", None)):
                 _install_grpo_hidden_states_forward_wrapper(model)
 

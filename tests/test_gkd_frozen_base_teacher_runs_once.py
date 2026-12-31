@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""A GKD teacher that is the LoRA student with its adapter off (our distillation notebook) runs once per loss."""
 
 import types
 
@@ -18,8 +17,6 @@ VOCAB, HIDDEN, LAYERS = 96, 32, 3
 
 
 class FrozenBaseTeacher(torch.nn.Module):
-    """The notebook's own class."""
-
     def __init__(self, peft_student):
         super().__init__()
         object.__setattr__(self, "student", peft_student)
