@@ -13,10 +13,12 @@ from core.inference import diffusion_memory as dm
 
 from .test_diffusion_rocm_discrete_lora_int8 import (
     KLEIN,
+    KLEIN_BASE,
     KREA,
     LORA,
     RX9060XT,
     RX9070,
+    ZIMAGE,
     fake_runtime,  # noqa: F401 - used by load
     load,  # noqa: F401
 )
@@ -24,6 +26,7 @@ from .test_diffusion_rocm_discrete_lora_int8 import (
 RX9070GRE = ("gfx1201", 12_272)
 RX9060XT_8GB = ("gfx1200", 8_176)
 RX7800XT = ("gfx1101", 16_368)
+RX7700XT = ("gfx1101", 12_272)
 
 
 def _pc(
@@ -99,7 +102,8 @@ def _loaded_pipe(monkeypatch, transformer_mib):
         return d.replace(plan, offload_policy = "streaming") if streams else plan
 
     monkeypatch.setattr(d, "refine_memory_plan_for_components", refine)
-    monkeypatch.setattr(dm, "_apply_streaming_offload", lambda *a, **k: None)
+    for name in ("_apply_streaming_offload", "_apply_group_offload"):
+        monkeypatch.setattr(dm, name, lambda *a, **k: True)
     return seen
 
 
@@ -114,11 +118,125 @@ def test_whole_module_offload_that_lands_as_streaming_takes_int8(load, monkeypat
     assert seen[1][0] == "streaming"
 
 
-def test_other_models_keep_16_bits_when_they_land_as_streaming(load, monkeypatch):  # noqa: F811
-    seen = _loaded_pipe(monkeypatch, 24_454)
-    status, build, _ = load(KLEIN, RX9060XT_8GB)
-    assert (status["transformer_quant"], build) == (None, [])
-    assert not any(sizes for _p, sizes, _s in seen)
+@pytest.mark.parametrize("asked", [None, "int8"])
+@pytest.mark.parametrize(
+    "repo, card", [(KLEIN, RX7700XT), (KLEIN_BASE, RX9070GRE), (ZIMAGE, RX9070GRE)]
+)
+def test_without_a_ready_file_nothing_builds_streamed_int8(load, monkeypatch, repo, card, asked):  # noqa: F811
+    _loaded_pipe(monkeypatch, 11_740)
+    status, build, _ = load(repo, card, transformer_quant = asked)
+    assert status["transformer_quant"] == asked
+    assert build == ([] if asked is None else [False])
+
+
+@pytest.mark.parametrize("card", [RX9060XT_8GB, RX9070GRE])
+@pytest.mark.parametrize("loras", [None, LORA])
+@pytest.mark.parametrize("picked", [None, "int8"])
+def test_the_ready_file_of_klein_streams_and_nothing_is_built(  # noqa: F811
+    load, monkeypatch, card, loras, picked
+):
+    from core.inference import diffusion as d
+    from core.inference import diffusion_denoiser_prequant as dp
+
+    from . import test_diffusion_backend as tb
+
+    read = []
+
+    def seed(*_a, **kwargs):
+        read.append(kwargs["scheme"])
+        return {"transformer": tb._FakeDenoiser()}
+
+    _loaded_pipe(monkeypatch, 10_584)
+    monkeypatch.setattr(dp, "denoiser_prequant_pipe_kwargs", seed)
+    monkeypatch.setattr(d, "_rocm_hosted_int8_route_reason", lambda *_a, **_k: "planned")
+    status, build, attached = load(
+        KLEIN, card, loras, _pipeline_prequant_planned = "int8", transformer_quant = picked
+    )
+    assert (read, build, status["transformer_quant"]) == (["int8"], [], "int8")
+    assert status["offload_policy"] in ("streaming", "group")
+    assert attached == ([0] if loras else [])
+    assert status["resolved"]["speed_mode"]["value"] == "deferred"
+    asked = load(KLEIN, card, loras, _pipeline_prequant_planned = "int8", speed_mode = "default")[0]
+    assert (asked["transformer_quant"], asked["speed_mode"]) == ("int8", "default")
+    read.pop()
+    monkeypatch.setenv("UNSLOTH_ROCM_DISCRETE_STREAMED_INT8", "0")
+    assert load(KLEIN, card, _pipeline_prequant_planned = "int8")[0]["transformer_quant"] is None
+    assert len(read) == 1
+
+
+@pytest.mark.parametrize(
+    "repo, card, planned, nvidia, speed",
+    [
+        (KLEIN, RX9070GRE, "int8", False, "deferred"),
+        (KLEIN, RX9070GRE, "int8", True, "default"),
+        (KLEIN, RX9060XT, "int8", False, "default"),
+        (KREA, RX9060XT, None, False, "default"),
+        (KLEIN, RX7700XT, None, False, "deferred"),
+        (ZIMAGE, RX9070GRE, None, False, "deferred"),
+    ],
+)
+def test_only_the_streamed_ready_file_compiles_later(
+    load,  # noqa: F811
+    monkeypatch,
+    repo,
+    card,
+    planned,
+    nvidia,
+    speed,
+):
+    from core.inference import diffusion as d
+    from core.inference import diffusion_denoiser_prequant as dp
+
+    from . import test_diffusion_backend as tb
+
+    def seed(*_a, **_k):
+        if nvidia:
+            monkeypatch.setattr(d, "dense_transformer_supported", lambda _target: True)
+        return {"transformer": tb._FakeDenoiser()}
+
+    if repo != KREA:
+        _loaded_pipe(monkeypatch, 10_584)
+    monkeypatch.setattr(dp, "denoiser_prequant_pipe_kwargs", seed)
+    monkeypatch.setattr(d, "_rocm_hosted_int8_route_reason", lambda *_a, **_k: "planned")
+    status = load(repo, card, _pipeline_prequant_planned = planned)[0]
+    assert (status["transformer_quant"] == "int8") is (planned is not None or repo == KREA)
+    assert status["resolved"]["speed_mode"]["value"] == speed
+
+
+def test_only_klein_streams_its_ready_file(monkeypatch):
+    from types import SimpleNamespace
+
+    from core.inference import diffusion_rocm_discrete as rd
+
+    monkeypatch.setattr(rd, "_card_discrete", lambda _target: True)
+    monkeypatch.setattr(rd, "rocm_discrete_int8_family", lambda *_a: True)
+    monkeypatch.setattr(dm, "_pinned_memory_capped", lambda: False)
+    memory = dm.DeviceMemory("rocm", "cuda", "discrete_vram", 12_202, 12_272)
+    target = SimpleNamespace(device = "cuda", backend = "rocm", vendor = "amd", ordinal = 0)
+
+    def placed(
+        family,
+        policy = "model",
+        where = target,
+    ):
+        plan = dm.MemoryPlan("auto", policy, True, True, memory, {})
+        out = rd.rocm_hosted_int8_placement(family, where, plan)
+        return out and out.offload_policy
+
+    assert [placed("flux.3-klein", p) for p in ("model", "group", "none")] == [
+        "streaming",
+        "group",
+        "none",
+    ]
+    for family in ("z-image", "flux.3-klein-base", "krea-2", "qwen-image-2.1"):
+        assert (placed(family), placed(family, "none")) == (None, "none"), family
+    nvidia = SimpleNamespace(device = "cuda", backend = "cuda", vendor = "nvidia", ordinal = 0)
+    assert placed("flux.3-klein", where = nvidia) is None
+    monkeypatch.setattr(dm, "_pinned_memory_capped", lambda: True)
+    assert placed("flux.3-klein") is None
+    monkeypatch.setattr(dm, "_pinned_memory_capped", lambda: False)
+    monkeypatch.setenv("UNSLOTH_ROCM_DISCRETE_STREAMED_INT8", "0")
+    assert placed("flux.3-klein") is None
 
 
 def test_the_landing_is_sized_with_the_int8_weights():

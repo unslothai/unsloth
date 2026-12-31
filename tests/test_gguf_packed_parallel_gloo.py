@@ -466,6 +466,36 @@ def _run_ep(
     return model, float(value), got, census + (sharded, len(blocks), local_experts), before, after
 
 
+def _case_export(rank, world, tmp):
+    from torch.distributed.device_mesh import init_device_mesh
+    from unsloth_models_loader import load_models_module
+
+    epn, ep_export = load_models_module("ep_native"), load_models_module("ep_export")
+    Expert = _gp().gguf_expert_param_class()
+    ref, model = _build("moe", None), _build("moe", None)
+    for m in (ref, model):
+        for p in m.parameters():
+            if isinstance(p, Expert):
+                p.packed_scales = torch.arange(1.0, 5.0)
+    epn.apply_expert_parallel(
+        model, init_device_mesh("cpu", (world,), mesh_dim_names = ("ep",))["ep"]
+    )
+    with ep_export._whole_experts(model, "export"):
+        whole = dict(model.named_parameters())
+        stacks = [(whole[n], p) for n, p in ref.named_parameters() if isinstance(p, Expert)]
+        same = [
+            torch.equal(a.data, b.data)
+            and torch.equal(a.packed_scales, b.packed_scales)
+            and a._original_shape == b._original_shape
+            and torch.equal(a.dequantize(torch.float32), b.dequantize(torch.float32))
+            for a, b in stacks
+            if a.shape == b.shape
+        ]
+    return dict(
+        same = same, local = sorted({p.shape[0] for p in model.parameters() if isinstance(p, Expert)})
+    )
+
+
 def _run_ep_load(kind, path, rank, world, rows, n):
     from torch.distributed.device_mesh import init_device_mesh
     from unsloth_models_loader import load_models_module
@@ -1220,6 +1250,13 @@ def test_packed_gguf_linears_and_expert_stacks_match_one_process():
     with tempfile.TemporaryDirectory() as tmp:
         results = _spawn("_case_routes", tmp, kind = "moe", path = None, routes = routes)
     _check(results, routes, "moe")
+
+
+def test_an_export_sees_the_packed_gguf_experts_of_one_process(tmp_path):
+    _requirements("moe")
+    rank0, rank1 = _spawn("_case_export", str(tmp_path))
+    assert "error" not in rank0 and "error" not in rank1, (rank0, rank1)
+    assert rank0 == dict(same = [True] * 4, local = [2]) and rank1 == dict(same = [], local = [2])
 
 
 def test_packed_gguf_moe_file_under_expert_parallel_matches_one_process(tmp_path):

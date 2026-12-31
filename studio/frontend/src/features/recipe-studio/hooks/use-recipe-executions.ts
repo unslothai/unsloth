@@ -33,6 +33,7 @@ import type {
 import {
   DATASET_PAGE_SIZE,
   executionLabel,
+  isExecutionInProgress,
   normalizeDatasetRows,
   normalizeRunName,
   toErrorMessage,
@@ -56,6 +57,17 @@ import type {
   RecipePayload,
   RecipePayloadResult,
 } from "../utils/payload/types";
+
+/** The tracker may have moved the record on while a request was out. */
+function currentExecution(
+  execution: RecipeExecutionRecord,
+): RecipeExecutionRecord {
+  return (
+    useRecipeExecutionsStore
+      .getState()
+      .executions.find((entry) => entry.id === execution.id) ?? execution
+  );
+}
 
 const GGUF_MODEL_PATTERN = /gguf/i;
 
@@ -1136,10 +1148,10 @@ export function useRecipeExecutions({
       }
       try {
         await cancelRecipeJob(execution.jobId);
-        upsertAndPersist({
-          ...execution,
-          status: "cancelling",
-        });
+        const current = currentExecution(execution);
+        if (isExecutionInProgress(current.status)) {
+          upsertAndPersist({ ...current, status: "cancelling" });
+        }
       } catch (error) {
         const message = toErrorMessage(error, "Could not cancel execution.");
         toastError("Cancel failed", message);
@@ -1173,7 +1185,7 @@ export function useRecipeExecutions({
             ? response.total
             : execution.datasetTotal;
         upsertAndPersist({
-          ...execution,
+          ...currentExecution(execution),
           dataset,
           datasetTotal: total,
           datasetPage: page,

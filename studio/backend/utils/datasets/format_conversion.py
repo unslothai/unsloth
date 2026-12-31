@@ -853,7 +853,7 @@ def convert_to_vlm_format(
     """Returns a list, not a Dataset, so PIL Images are preserved."""
     from utils.account_context import current_account
     from .format_detection import first_cell
-    from .vlm_processing import generate_smart_vlm_instruction
+    from .vlm_processing import empty_question_instruction, generate_smart_vlm_instruction
 
     account = current_account()
 
@@ -940,7 +940,7 @@ def convert_to_vlm_format(
         if uses_dynamic and instruction_column:
             current_instruction = sample[instruction_column]
             if not isinstance(current_instruction, str) or not current_instruction.strip():
-                current_instruction = "Describe this image in detail."
+                current_instruction = empty_question_instruction(instruction_column, text_column)
             elif instruction_column == "question" and sample.get("question_type") == "multi_choice":
                 choices = sample.get("choices")
                 if isinstance(choices, list) and all(isinstance(c, str) for c in choices):
@@ -1568,12 +1568,17 @@ def convert_video_to_vlm_format(
     from utils.account_context import current_account
 
     from .format_detection import _holds_images, _is_image_value
+    from .vlm_processing import empty_question_instruction
 
     account = current_account()
     hub = _HubClips(dataset_name, dataset_revision)
     answer_feature = (getattr(dataset, "features", None) or {}).get(text_column)
     as_label = getattr(answer_feature, "int2str", None)
-    default_instruction = instruction or "Describe this video."
+    default_instruction = instruction or (
+        empty_question_instruction(question_column, text_column, "video")
+        if question_column
+        else "Describe this video."
+    )
     converted = []
     for row in dataset:
         answer = row.get(text_column)
