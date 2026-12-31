@@ -430,11 +430,12 @@ def test_context_parallel_counts_the_share_of_a_rank(scenario, kept):
     assert len(results[0]["kept"]) == len(results[1]["kept"]) == kept
 
 
-@pytest.mark.parametrize("kind", ["cp", "pp_tp", "pp_cp", "pp_ep"])
+@pytest.mark.parametrize("kind", ["tp", "cp", "pp_tp", "pp_cp", "pp_ep"])
 def test_a_rank_that_alone_offloads_layers_does_not_leave_its_peers_waiting(kind):
     results = _launch("fake", f"{kind}_offload_default", [4 * GIB, 4 * GIB])
     assert results[0]["kept"] == results[1]["kept"] == []
-    assert results[0]["all_reduce"] == results[1]["all_reduce"] == 1
+    votes = 2 if kind in ("tp", "cp") else 1  # these also agree on the numbers they size a batch by
+    assert results[0]["all_reduce"] == results[1]["all_reduce"] == votes
 
 
 def test_pipeline_stages_plan_their_own_layers_without_a_collective():
