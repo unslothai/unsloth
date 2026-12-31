@@ -11,6 +11,9 @@ from utils.paths.storage_roots import own_entry, resolve_dataset_path
 _WRITTEN = ("llm-text", "llm-code", "llm-structured")
 _GRADES = ("llm-judge", "validation")
 _JINJA = re.compile(r"\{[{%](.*?)[%}]\}", re.DOTALL)
+_QUESTION = re.compile(r"question|query|prompt|instruction|request|problem|exercise|input", re.I)
+_ANSWER = re.compile(r"answer|response|output|solution|completion|reply|result", re.I)
+_LABEL = re.compile(r"(^|_)(id|type|category|label|title|tag)s?$", re.I)
 _PREVIEW_ROWS = 10
 
 
@@ -67,14 +70,12 @@ def recipe_mapping(source, dataset) -> Optional[dict[str, str]]:
             return all(other not in seen and is_random(other, seen) for other in used)
         return kind(name) == "sampler"
 
-    def with_context(mapping):
-        """Adds what the prompt of the answer showed beside the question, such as a passage."""
-        pair = {role: name for name, role in mapping.items()}
-        if len(mapping) != 2 or len(pair) != 2:
-            return mapping
-        shown = _reads(columns.get(pair["assistant"], {})) - mapping.keys()
-        shown = [n for n in names if n in shown and n not in system and kind(n) not in _GRADES]
-        ends = {"question": pair["user"], "answer": pair["assistant"]}
+    system = [name for name in names if "system" in name.lower() and kind(name) not in _GRADES]
+    written = [name for name in names if kind(name) in _WRITTEN and name not in system]
+
+    def context_of(pair, shown):
+        """{column: role} of those columns that are context beside this question and answer."""
+        ends = dict(zip(("question", "answer"), pair))
         guess = detect_custom_format_heuristic(
             [
                 {
@@ -85,24 +86,75 @@ def recipe_mapping(source, dataset) -> Optional[dict[str, str]]:
             ]
         )
         if not guess or (guess.get("question"), guess.get("answer")) != ("user", "assistant"):
-            return mapping
-        return {**mapping, **{name: guess[name] for name in shown if name in guess.keys() - ends}}
+            return {}
+        return {name: guess[name] for name in shown if name in guess and name not in ends}
 
-    system = [name for name in names if "system" in name.lower() and kind(name) not in _GRADES]
-    written = [name for name in names if kind(name) in _WRITTEN and name not in system]
-    if len(written) > 1:
-        mapping = by_name([*system, *written])
-        if mapping:
+    def with_context(mapping):
+        """Adds what the prompt of the answer showed beside the question, such as a passage."""
+        pair = {role: name for name, role in mapping.items()}
+        if len(mapping) != 2 or len(pair) != 2:
+            return mapping
+        shown = _reads(columns.get(pair["assistant"], {})) - mapping.keys()
+        shown = [n for n in names if n in shown and n not in system and kind(n) not in _GRADES]
+        return {**mapping, **context_of((pair["user"], pair["assistant"]), shown)}
+
+    def behind(name):
+        """Every column that the prompt of this one shows, also through other columns."""
+        reached, todo = set(), [name]
+        while todo:
+            new = _reads(columns.get(todo.pop(), {})) & columns.keys() - reached
+            reached |= new
+            todo += new
+        return reached - {name}
+
+    def asks(name):
+        return bool(_QUESTION.search(name)) and not _LABEL.search(name)
+
+    texts = [name for name in written if not _LABEL.search(name)]
+    given = [
+        name
+        for name in names
+        if kind(name) not in (*_WRITTEN, *_GRADES)
+        and name not in system
+        and asks(name)
+        and any(name in behind(text) for text in texts)
+    ]
+    if len(texts) > 1 or (texts and given):
+        mapping = by_name([*system, *given, *texts]) or {}
+        drafts = [
+            name
+            for name, role in mapping.items()
+            if role == "user"
+            and any(asks(other) or not asks(name) for other in behind(name) & set(texts))
+        ]
+        # A draft of the answer comes after the question, so there the prompts decide.
+        if mapping and not drafts:
             return with_context(mapping)
-        for answer in reversed(written):
-            shown = [name for name in written if name in _reads(columns[answer]) and name != answer]
-            if shown:
-                roles = {shown[0]: "user", answer: "assistant"}
-                full = with_context(roles)
-                if not system:
-                    return full
-                # Many templates refuse a second system turn, so with a passage too the page asks.
-                return {system[0]: "system", **roles} if full == roles else None
+    answer = next((name for name in reversed(texts) if behind(name) & set(texts)), None)
+    if answer:
+        before = behind(answer)
+        # The question is the one text that all others start from; whatever is unclear, the page asks.
+        first = [name for name in texts if name in before and not behind(name) & set(texts)]
+        named = [name for name in texts if name in before and _ANSWER.search(name)]
+        if len(first) != 1 or (named and not _ANSWER.search(answer)):
+            return None
+        both = _reads(columns[answer]) & _reads(columns[first[0]])
+        seeds = [
+            name
+            for name in names
+            if name in before
+            and name not in (*system, *written)
+            and kind(name) not in _GRADES
+            and (not is_random(name) or asks(name) or name in both)
+        ]
+        if set(seeds) - context_of((first[0], answer), seeds).keys():
+            return None
+        roles = {first[0]: "user", answer: "assistant"}
+        full = with_context(roles)
+        if not system:
+            return full
+        # Many templates refuse a second system turn, so with a passage too the page asks.
+        return {system[0]: "system", **roles} if full == roles else None
     mapping = by_name(
         [name for name in names if name in system or not (kind(name) in _GRADES or is_random(name))]
     )

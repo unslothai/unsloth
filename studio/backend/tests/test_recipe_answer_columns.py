@@ -228,6 +228,46 @@ def _text(
             ],
             {"system_prompt": "system", "frage": "user", "antwort": "assistant"},
         ),
+        (
+            [
+                {"name": "question", "column_type": "seed-dataset"},
+                _text("reasoning", "Think about {{ question }}"),
+                _text("answer", "{{ question }} {{ reasoning }}"),
+            ],
+            {"question": "user", "answer": "assistant"},
+        ),
+        (
+            [
+                {"name": "question", "column_type": "sampler"},
+                _text("reasoning", "Think about {{ question }}"),
+                _text("answer", "{{ question }} {{ reasoning }}"),
+            ],
+            {"question": "user", "answer": "assistant"},
+        ),
+        (
+            [
+                {"name": "frage", "column_type": "seed-dataset"},
+                _text("entwurf", "Draft an answer to {{ frage }}"),
+                _text("antwort", "Improve {{ entwurf }}"),
+            ],
+            None,
+        ),
+        (
+            [
+                _text("ticket", "Write a ticket."),
+                _text("draft", "Draft a reply to {{ ticket }}"),
+                _text("response", "{{ ticket }} {{ draft }}"),
+            ],
+            {"ticket": "user", "response": "assistant"},
+        ),
+        (
+            [
+                _text("frage", "Ask something."),
+                _text("final_answer", "Answer {{ frage }}"),
+                _text("title", "A title for {{ final_answer }}"),
+            ],
+            {"frage": "user", "final_answer": "assistant"},
+        ),
     ],
     ids = [
         "own_names",
@@ -238,6 +278,11 @@ def _text(
         "unseen_passage",
         "system_and_passage",
         "system_shown",
+        "seed_question",
+        "drawn_question",
+        "seed_question_own_names",
+        "draft",
+        "title_of_the_answer",
     ],
 )
 def test_a_recipe_of_your_own(columns, mapping):
