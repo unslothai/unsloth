@@ -17,6 +17,7 @@ from typing import Any, Callable, Optional
 from .diffusion_fp8_dequant import dequant_rows, fused_dequant_enabled
 from .diffusion_compiling import is_compiling as _thread_compiling
 from .diffusion_load_stop import raise_if_load_stopped
+from .diffusion_slow_half import half_is_slow
 
 NATIVE_INT8 = "int8"
 NATIVE_FP8 = "fp8"
@@ -353,6 +354,8 @@ def _w8a8_codes(x2: Any, rot_h: Any) -> tuple:
 
     if rot_h is not None:
         g = rot_h.shape[0]
+        if x2.dtype == torch.float16 and half_is_slow(x2.device):
+            x2 = x2.float()
         x2 = (x2.reshape(x2.shape[0], -1, g) @ rot_h.to(x2.dtype)).reshape(x2.shape)
     x_scale = torch.linalg.vector_norm(
         x2, ord = float("inf"), dim = 1, keepdim = True, dtype = torch.float32
@@ -823,6 +826,8 @@ def native_linear_class():
             g = self.rot_group
             # Leading dims, not -1: a zero-row input has no inferable -1 on older torch.
             grouped = x.reshape(*x.shape[:-1], self.in_features // g, g)
+            if x.dtype == torch.float16 and half_is_slow(x.device):
+                return (grouped.float() @ self.rot_h.float()).reshape(x.shape).to(x.dtype)
             return (grouped @ self.rot_h.to(x.dtype)).reshape(x.shape)
 
         def dequantized_weight(self, dtype: Any) -> Any:

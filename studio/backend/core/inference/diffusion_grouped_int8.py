@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 from typing import Any, Optional
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .diffusion_slow_half import half_is_slow
 
 ASYM_W4A8 = "asym_w4a8_int8"
 W6A8 = "w6a8_int8"
@@ -679,6 +680,8 @@ def grouped_linear_class():
         def _rotate(self, x: Any) -> Any:
             g = self.rot_group
             grouped = x.reshape(*x.shape[:-1], self.in_features // g, g)
+            if x.dtype == torch.float16 and half_is_slow(x.device):
+                return (grouped.float() @ self.rot_h.float()).reshape(x.shape).to(x.dtype)
             return (grouped @ self.rot_h.to(x.dtype)).reshape(x.shape)
 
         def _dense(self, x: Any) -> Any:
