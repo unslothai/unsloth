@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+"""TRL 0.22 and 0.23: a prompt over max_prompt_length is generated from as the loss scores it."""
+
 import re
 import textwrap
 import types
@@ -104,6 +106,7 @@ class _Tokenizer:
 
 
 def _truncate(ids, mask, target_length, protected_tokens):
+    """trl.trainer.utils.truncate_with_protected_tokens of 0.22.2: keeps the protected and the rightmost others."""
     import torch
 
     rows = []
