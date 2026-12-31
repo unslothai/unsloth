@@ -73,7 +73,7 @@ def recipe_mapping(source, dataset) -> Optional[dict[str, str]]:
         if len(mapping) != 2 or len(pair) != 2:
             return mapping
         shown = _reads(columns.get(pair["assistant"], {})) - mapping.keys()
-        shown = [name for name in names if name in shown and kind(name) not in _GRADES]
+        shown = [n for n in names if n in shown and n not in system and kind(n) not in _GRADES]
         ends = {"question": pair["user"], "answer": pair["assistant"]}
         guess = detect_custom_format_heuristic(
             [
@@ -98,7 +98,11 @@ def recipe_mapping(source, dataset) -> Optional[dict[str, str]]:
             shown = [name for name in written if name in _reads(columns[answer]) and name != answer]
             if shown:
                 roles = {shown[0]: "user", answer: "assistant"}
-                return with_context({**{name: "system" for name in system[:1]}, **roles})
+                full = with_context(roles)
+                if not system:
+                    return full
+                # Many templates refuse a second system turn, so with a passage too the page asks.
+                return {system[0]: "system", **roles} if full == roles else None
     mapping = by_name(
         [name for name in names if name in system or not (kind(name) in _GRADES or is_random(name))]
     )

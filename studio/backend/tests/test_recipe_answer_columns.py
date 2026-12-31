@@ -211,8 +211,34 @@ def _text(
             ],
             {"question": "user", "answer": "assistant"},
         ),
+        (
+            [
+                {"name": "system_prompt", "column_type": "sampler"},
+                {"name": "passage", "column_type": "seed-dataset"},
+                _text("frage", "Ask about {{ passage }}"),
+                _text("antwort", "{{ system_prompt }} {{ passage }} {{ frage }}"),
+            ],
+            None,
+        ),
+        (
+            [
+                {"name": "system_prompt", "column_type": "sampler"},
+                _text("frage", "Ask something."),
+                _text("antwort", "{{ system_prompt }} {{ frage }}"),
+            ],
+            {"system_prompt": "system", "frage": "user", "antwort": "assistant"},
+        ),
     ],
-    ids = ["own_names", "clear_names", "system", "passage", "passage_own_names", "unseen_passage"],
+    ids = [
+        "own_names",
+        "clear_names",
+        "system",
+        "passage",
+        "passage_own_names",
+        "unseen_passage",
+        "system_and_passage",
+        "system_shown",
+    ],
 )
 def test_a_recipe_of_your_own(columns, mapping):
     assert _check(_run("own", columns)).suggested_mapping == mapping
