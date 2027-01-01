@@ -78,7 +78,10 @@ function restoreSettingsWith(negativeCapable: boolean, supported: string[] | nul
     status: undefined,
     recipeModelToReload,
     restoredFrom: { current: null },
-    usedPrompts: (state.usedPrompts = { current: {} }),
+    takePrompt: (tool: string, next: string) => {
+      state.setPromptFor = [tool, next];
+      state.usedPrompts = { current: { [tool]: next } };
+    },
     offeredWorkflows: () => null,
     recipeWorkflowTab: workflows.recipeWorkflowTab,
     recipeWorkflowLabel: workflows.recipeWorkflowLabel,
@@ -255,11 +258,12 @@ function importForm() {
   });
   const page = "features/images/images-page.tsx";
   known.replacePrompt = handler(page, "replacePrompt", known);
+  known.takePrompt = handler(page, "takePrompt", known);
   known.applyImportedRecipe = handler(page, "applyImportedRecipe", known);
   const paste = handler<(text: string) => Promise<boolean>>(page, "importSettingsFromText", known);
   const file = handler<(bytes: Uint8Array) => Promise<void>>(page, "importSettingsFromFile", known);
 
-  return { words, used, actions, notices, state, known, paste, file, block };
+  return { words, used, actions, notices, state, known, paste, file, block, restore };
 }
 
 test("pasting parameters offers Undo after the model notice and keeps the size and seed", async () => {
@@ -324,4 +328,21 @@ test("empty, identical, already used and unreadable text do not offer Undo", asy
   assert.equal(await paste("Steps: 20, Seed: 7, Size: 768x512"), true);
   assert.deepEqual([words.create, used.current.create], ["keep these words", "a lighthouse"]);
   assert.equal(actions.length, 0);
+});
+
+test("Restore and Vary offer Undo for unsent words, not for words that were already sent", async () => {
+  const picture = { prompt: "a lighthouse", guidance: 5, steps: 14, seed: 7, width: 768, height: 768, workflow: "txt2img" };
+  for (const via of ["restore", "vary"]) {
+    const { words, used, actions, notices, state, restore } = importForm();
+    assert.equal(restore(picture, false, via), true);
+    assert.deepEqual([words.create, used.current.create], ["a lighthouse", "a lighthouse"]);
+    assert.equal(notices.at(-1), "Your text was replaced");
+    actions.pop()!();
+    assert.deepEqual([words.create, used.current.create, state.setSteps], ["my sketch", "old sketch", 14]);
+
+    words.create = "old sketch";
+    restore(picture, false, via);
+    assert.equal(words.create, "a lighthouse");
+    assert.equal(actions.length, 0);
+  }
 });
