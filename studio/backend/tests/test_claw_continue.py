@@ -574,3 +574,35 @@ async def test_jobs_that_bring_their_own_model_run_one_at_a_time(claw, monkeypat
     assert await _until(lambda: not service.runner.tasks and not service.runner.swaps, 20)
     assert set(seen) == {(name, model or "chat") for name, model in own.items()}
     assert resident == ["chat"] and service.runner.local == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("later, refitted", [(4096, True), (131072, False), (None, False)])
+async def test_a_run_that_goes_on_fits_its_brief_to_a_smaller_window(
+    claw, monkeypatch, later, refitted
+):
+    service, script, _ = claw
+    run = _own_job("org/own-GGUF:Q4_K_M")
+    workspace.write_job_state("own", "- machine 12 was fine\n" * 300)
+    windows = [131072, later]
+    failure = TurnFailed("no_model", "No answer.")
+    failure.partial = [_ran()]
+    answers = [failure, "done"]
+
+    async def state(_model = None):
+        window = windows[min(len(script.calls), 1)]
+        return {"ready": True, "loading": False, "model": "m", "context": window, "vision": False}
+
+    monkeypatch.setattr(scheduler, "_model_is_loaded", lambda model: True)
+    monkeypatch.setattr(service.models, "model_state", state)
+    monkeypatch.setattr(runner, "RETRY_DELAYS_S", (0.05, 0.05))
+    script.reply = lambda messages, context, thread: answers.pop(0) if len(answers) > 1 else "done"
+    _run_job(service, "own")
+    assert await _until(lambda: len(script.calls) >= 2 and run().get("finishedAt"), 20)
+    first, second = (
+        next(m["content"] for m in call["messages"] if m["role"] == "user")
+        for call in script.calls[:2]
+    )
+    assert len(first) > 6000 and (len(second) < 3000) == refitted == (second != first)
+    # What the first attempt did is still there.
+    assert any(m.get("tool_calls") for m in script.calls[1]["messages"])

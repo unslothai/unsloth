@@ -287,17 +287,22 @@ class JobRunner:
                     )
                 else:
                     text = jobs.run_user_message(job, started, previous, run, window)
-                save_message(thread_id, user_id, None, "user", text, brief, started)
+                # The window it was fitted to: a run that goes on later can have a smaller one.
+                note = {**brief, "window": window}
+                save_message(thread_id, user_id, None, "user", text, note, started)
                 return text
 
             if question:
                 user = prompt.user_text(question)
+                window = ((question.get("metadata") or {}).get("claw") or {}).get("window")
             else:
                 user = await asyncio.to_thread(write_brief, window)
             state = await self.wait_model(job, run, cancel)
-            if not question and state.get("context") != window:
-                # The model that runs the job is loaded only now, and its window decides how much fits.
-                user = await asyncio.to_thread(write_brief, state.get("context"))
+            # The model that runs the job is loaded only now, and its window decides how much fits.
+            fits = state.get("context")
+            smaller = fits is not None and (window is None or fits < window)
+            if smaller or (fits != window and not question):
+                user = await asyncio.to_thread(write_brief, fits)
             served = self.turn_model(job) or state.get("model")
             await asyncio.to_thread(store.set_run_model, run["id"], served)
             system = await asyncio.to_thread(
