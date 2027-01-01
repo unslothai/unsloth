@@ -188,7 +188,7 @@ def test_labels_open_with_language_and_task_of_multilingual_models_only(tmp_path
     ]
 
 
-def _first_labels(
+def _first_tokenizer(
     monkeypatch,
     folder,
     resume = None,
@@ -210,7 +210,15 @@ def _first_labels(
     run = trainer.UnslothTrainer()
     more = {"resume_from_checkpoint": str(resume)} if resume else {}
     run.pre_detect_and_load_tokenizer(str(folder), is_dataset_audio = True, **more)
-    tokenizer = run.tokenizer.tokenizer
+    return run.tokenizer.tokenizer
+
+
+def _first_labels(
+    monkeypatch,
+    folder,
+    resume = None,
+):
+    tokenizer = _first_tokenizer(monkeypatch, folder, resume)
     tokens = tokenizer.convert_ids_to_tokens(tokenizer("a").input_ids)
     assert [tokens[0], *tokens[-3:]] == [
         "<|startoftranscript|>",
@@ -296,3 +304,34 @@ def test_a_resumed_run_keeps_its_labels(tmp_path, monkeypatch):
     assert _first_labels(monkeypatch, model, checkpoint) == ["<|en|>", "<|transcribe|>"]
     _whisper(checkpoint, prefix = ("Chinese", "translate"))
     assert _first_labels(monkeypatch, model, checkpoint) == ["<|zh|>", "<|translate|>"]
+
+
+@pytest.mark.parametrize(
+    "generation, prefix", [(None, ("English", "transcribe")), (("zh", "translate"),) * 2]
+)
+def test_a_vocab_with_holes_keeps_the_prefix_it_is_loaded_with(
+    tmp_path, monkeypatch, generation, prefix
+):
+    """CrisperWhisper: Transformers 4.57 finds no token at the ids of its language and task."""
+    from transformers import WhisperTokenizerFast
+
+    model = _whisper(tmp_path / "model", generation = generation)
+    path = model / "tokenizer.json"
+    vocab = json.loads(path.read_text(encoding = "utf-8"))["model"]["vocab"]
+    path.unlink()
+    special = {name: i for name, i in vocab.items() if name.startswith("<|")}
+    words = {name: i for name, i in vocab.items() if i < 50000 or name == "<|endoftext|>"}
+    (model / "vocab.json").write_text(json.dumps(words))
+    (model / "merges.txt").write_text("#version: 0.2\n")
+    path = model / "tokenizer_config.json"
+    config = json.loads(path.read_text(encoding = "utf-8"))
+    config["added_tokens_decoder"] = {
+        str(i): {"content": name, "special": True} for name, i in special.items()
+    }
+    path.write_text(json.dumps(config))
+
+    language, task = prefix
+    loaded = WhisperTokenizerFast.from_pretrained(model, language = language, task = task)
+    tokenizer = _first_tokenizer(monkeypatch, model)
+    assert tokenizer("a").input_ids == loaded("a").input_ids
+    assert len(loaded("").input_ids) == 5

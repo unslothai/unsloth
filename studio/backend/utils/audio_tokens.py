@@ -155,7 +155,9 @@ def whisper_language_and_task(processor, generation_config = None):
             TO_LANGUAGE_CODE,
         )
 
-        names = [t[2:-2] for t in tokenizer.convert_ids_to_tokens(tokenizer("").input_ids)]
+        # CrisperWhisper's vocab has holes: 4.57 finds no token at some ids.
+        tokens = tokenizer.convert_ids_to_tokens(tokenizer("").input_ids)
+        names = [token[2:-2] for token in tokens if token]
         language = next((LANGUAGES[name] for name in names if name in LANGUAGES), None)
         task = next((name for name in names if name in TASK_IDS), None)
         if not (language or task) and (saved := _whisper_prefix_in_tokenizer_json(tokenizer)):

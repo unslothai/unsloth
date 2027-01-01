@@ -1114,20 +1114,23 @@ class UnslothTrainer:
                 hub = dict(
                     token = hf_token, local_files_only = local_files_only, revision = model_revision
                 )
-                self.tokenizer = AutoProcessor.from_pretrained(
-                    lookup_name, trust_remote_code = trust_remote_code, **hub
+                load_processor = partial(
+                    AutoProcessor.from_pretrained,
+                    lookup_name,
+                    trust_remote_code = trust_remote_code,
+                    **hub,
                 )
                 if resume_from_checkpoint:
                     self._whisper_prefix = whisper_language_and_task_of_run(resume_from_checkpoint)
                 else:
                     self._whisper_prefix = whisper_language_and_task(
-                        self.tokenizer,
+                        load_processor(),
                         partial(GenerationConfig.from_pretrained, lookup_name, **hub),
                     )
-                # Labels are encoded before load_model, which gives FastModel the same prefix.
-                tokenizer = getattr(self.tokenizer, "tokenizer", None)
-                if hasattr(tokenizer, "set_prefix_tokens"):
-                    tokenizer.language, tokenizer.task = self._whisper_prefix
+                # Labels are encoded before load_model, which gives FastModel the same prefix. Loaded with it, as
+                # CrisperWhisper keeps the prefix it is loaded with.
+                language, task = self._whisper_prefix
+                self.tokenizer = load_processor(language = language, task = task)
                 _reset_english_only_whisper_prefix(self.tokenizer)
             else:
                 self.tokenizer = _load_adapter_aware_tokenizer(
