@@ -24,7 +24,7 @@ ELSEWHERE = "studio-cross-tests-ci.yml"
 TEST = re.compile(r"studio/backend/(?:tests|hub/tests)/.+\.py")
 BASES = ("", "studio/", "studio/backend/", "studio/frontend/", "studio/frontend/src/")
 PATH = re.compile(r"[\w@.-]+(?:/[\w@.-]+)+")
-NODE = re.compile(r"([\w./-]+\.py)(?:::\w+)*::(\w+)")
+NODE = re.compile(r"([\w./-]+\.py)::(\w+(?:::\w+)*)")
 QUOTED = re.compile(r"""["'](?:[\w@.-]+/)*([\w@.-]+)["']""")
 MANY = re.compile(r"""\.glob\(|/ f["']""")
 
@@ -134,9 +134,12 @@ def gone_tests(workflows: dict[str, str], tests: dict[str, str]) -> list[str]:
     out = []
     for workflow, text in sorted(workflows.items()):
         for file, name in sorted(set(NODE.findall(text))):
-            source = next((tests[b + file] for b in BASES if b + file in tests), None)
-            # A file that is not here is in the checkout of another repository.
-            if source is not None and not re.search(rf"\b(?:def|class) {name}\b", source):
+            # Some names are in tests/ and in studio/backend/tests/. None: a file of another repository.
+            sources = [tests[b + file] for b in BASES if b + file in tests]
+            if sources and not any(
+                all(re.search(rf"\b(?:def|class) {part}\b", source) for part in name.split("::"))
+                for source in sources
+            ):
                 out.append(f".github/workflows/{workflow}: {file} has no {name}")
     return out
 
@@ -190,10 +193,16 @@ def self_test() -> int:
             1,
         ),
     ]
-    here = {"studio/backend/tests/test_a.py": "class TestA:\n    async def test_b(self):\n"}
+    here = {
+        "studio/backend/tests/test_a.py": "class TestA:\n    async def test_b(self):\n",
+        "studio/backend/tests/test_d.py": "def test_backend():\n",
+        "tests/test_d.py": "def test_root():\n",
+    }
     for name, test, want in (
         ("a test that a workflow names", "tests/test_a.py::TestA::test_b[x-1]", 0),
         ("a test that is gone", "tests/test_a.py::test_c", 1),
+        ("a class that is gone", "tests/test_a.py::TestB::test_b", 1),
+        ("a file name that two folders have", "tests/test_d.py::test_backend", 0),
         ("only the start of a name", "tests/test_a.py::TestA::test", 1),
         ("a test of another repository", "tests/test_z.py::test_c", 0),
     ):
