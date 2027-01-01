@@ -65753,7 +65753,8 @@ class LlamaCppBackend:
                         and not intent.gguf_lora_path
                         and launch_mmproj_path
                         and _effective_ubatch == _MMPROJ_NON_CAUSAL_IMAGE_TOKENS["gemma4v"]
-                        and _scratch_cache_type_kv in ("q8_0", "f16")
+                        # Filled with 8 bit only.
+                        and _scratch_cache_type_kv == "q8_0"
                         and (
                             n_parallel in (1, 2, 4)
                             or (n_parallel == 3 and not _preempt.preempt_switch_forced())

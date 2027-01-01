@@ -48,8 +48,6 @@ def test_gemma26_16gb_shared_mtp_ctx(tmp_path):
 
     longer = {
         "lin_5080": ("cuda-linux", 16, on_5080(15685)),
-        # Here the longer context alone would bring the picture encoder back to the card and end shorter than today.
-        "lin_5080_edge": ("cuda-linux", 16, on_5080(15540)),
         "lin_5080_four_chats": ("cuda-linux", 16, on_5080(14900)),
         "lin_5080_desk": ("cuda-linux", 16, on_5080(14144)),
     }
@@ -57,6 +55,8 @@ def test_gemma26_16gb_shared_mtp_ctx(tmp_path):
         # The longer context was never filled there.
         "lin_4080": ("cuda-linux", 16, on_4080()),
         "win_5080": ("cuda-win", 16, on_5080(15685)),
+        # 16-bit K/V: no such context was filled.
+        "lin_5080_f16": ("cuda-linux", 16, on_5080(15540)),
         # Only a draft of two tokens is priced.
         "own_draft_length": ("cuda-linux", 16, on_5080(15685, spec = "mtp", depth = 3)),
         "text_only": ("cuda-linux", 16, on_5080(15685, disable_vision = True)),
