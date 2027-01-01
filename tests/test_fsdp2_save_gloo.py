@@ -471,6 +471,14 @@ def _case_dcp_bnb(rank, world_size, m):
     # What accelerate's save_fsdp_model / load_fsdp_model ask for on an adapter checkpoint.
     options = StateDictOptions(full_state_dict = True, cpu_offload = True, ignore_frozen_params = True)
     out = {}
+    # Importing Unsloth has made the repair already: first as it is without it.
+    places = [(bnb.nn.Linear4bit, "_save_to_state_dict")]
+    places += [(dcp, name) for name in m._DCP_FUNCTIONS if hasattr(dcp, name)]
+    for owner, name in places:
+        fn = getattr(owner, name)
+        while getattr(fn, "_unsloth_fsdp2_patched", False):
+            fn = fn.__wrapped__
+        setattr(owner, name, fn)
     try:
         dcp.get_model_state_dict(model, options = options)
         out["before"] = "ok"

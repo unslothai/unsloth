@@ -28,19 +28,24 @@ def save_mod():
 
 
 def _sized_file(path, size):
-    """A file of `size` bytes without data. Windows reserves the room unless it is marked sparse."""
+    """A file of `size` bytes without data. On Windows `truncate` writes them all as zeros."""
     with open(path, "wb") as fh:
-        if os.name == "nt":
-            import ctypes
-            import msvcrt
+        if os.name != "nt":
+            fh.truncate(size)
+            return
+        import ctypes
+        import msvcrt
 
-            handle = ctypes.c_void_p(msvcrt.get_osfhandle(fh.fileno()))
-            done = ctypes.c_ulong()
-            set_sparse = 0x900C4
-            assert ctypes.windll.kernel32.DeviceIoControl(
-                handle, set_sparse, None, 0, None, 0, ctypes.byref(done), None
-            )
-        fh.truncate(size)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error = True)
+        handle = ctypes.c_void_p(msvcrt.get_osfhandle(fh.fileno()))
+        done = ctypes.c_ulong()
+        set_sparse = 0x900C4
+        ok = kernel32.DeviceIoControl(
+            handle, set_sparse, None, 0, None, 0, ctypes.byref(done), None
+        )
+        ok = ok and kernel32.SetFilePointerEx(handle, ctypes.c_longlong(size), None, 0)
+        if not (ok and kernel32.SetEndOfFile(handle)):
+            raise ctypes.WinError(ctypes.get_last_error())
 
 
 def _layout(tmp_path, merge_gb, base_gb):

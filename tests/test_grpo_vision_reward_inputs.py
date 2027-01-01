@@ -94,23 +94,24 @@ def test_text_only_keeps_messages():
 def _real_trainer(reward_funcs):
     """TRL's `_calculate_rewards` with our edit, on a trainer that has only what it reads."""
     import contextlib
-    import inspect
     import types
 
     import torch
     from trl.trainer import grpo_trainer as trl_grpo
     from unsloth.models import rl_replacements
 
-    method = inspect.unwrap(trl_grpo.GRPOTrainer._calculate_rewards)
-    source = textwrap.dedent(inspect.getsource(method))
-    if (
-        "_unsloth_reward_completions" not in source
-    ):  # importing unsloth may have patched the trainer
-        source = rl_replacements.grpo_trainer_trl_rewards_read_messages(
-            "_calculate_rewards", source
-        )
+    # From TRL's file: an earlier test may have put our trainer, from a generated file, in TRL's place.
+    with open(trl_grpo.__file__, encoding = "utf-8") as fh:
+        text = fh.read()
+    trainer_class = next(
+        n for n in ast.parse(text).body if getattr(n, "name", None) == "GRPOTrainer"
+    )
+    method = next(n for n in trainer_class.body if getattr(n, "name", None) == "_calculate_rewards")
+    first = min(n.lineno for n in (method, *method.decorator_list))
+    source = textwrap.dedent("\n".join(text.split("\n")[first - 1 : method.end_lineno]))
+    source = rl_replacements.grpo_trainer_trl_rewards_read_messages("_calculate_rewards", source)
     ns = {
-        **method.__globals__,
+        **vars(trl_grpo),
         "torch": torch,
         "_unsloth_reward_completions": rl_replacements._unsloth_reward_completions,
         "gather": lambda x: x,
@@ -345,6 +346,7 @@ def test_rewards_in_a_real_run(worker):
     done = subprocess.run(
         command + [os.path.join(REPO_ROOT, "tests", worker)],
         cwd = REPO_ROOT,
+        env = {k: v for k, v in os.environ.items() if k != "UNSLOTH_ALLOW_CPU"},  # keeps TRL as it is
         capture_output = True,
         text = True,
         timeout = 900,
