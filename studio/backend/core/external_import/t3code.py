@@ -172,7 +172,11 @@ def _attachments(home: Path, item: dict) -> list[dict]:
             if file.get("type") == "image" and _ATTACHMENT_ID.fullmatch(file_id)
             else None
         )
-        data = stored.read_bytes() if stored else b""
+        try:
+            data = stored.read_bytes() if stored else b""
+        except OSError:
+            # An unavailable attachment must not prevent importing the chat's text.
+            data = b""
         if mime := sniff_image_type(data):
             image = f"data:{mime};base64,{base64.b64encode(data).decode()}"
             parts.append({"type": "image", "image": image})
