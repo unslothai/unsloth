@@ -218,6 +218,7 @@ def test_a_tma_kernel_that_fails_falls_back(monkeypatch, every_card, how):
         def broken(*args, **kwargs):
             raise RuntimeError("no descriptor")
 
+        monkeypatch.setattr(IL, "_TMA_FIELDS", {})
         monkeypatch.setattr(IL.TensorDescriptor, "from_tensor", staticmethod(broken))
     else:
         monkeypatch.setattr(IL, "_close", lambda out, ref: False)
