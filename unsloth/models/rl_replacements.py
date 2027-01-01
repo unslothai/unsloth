@@ -4136,6 +4136,11 @@ RL_PRE_ITEMS["online_dpo_trainer"].append(_ROW_TOOLS_IMPORT)
 
 
 def rloo_trainer_row_tools_text_prompts(function_name, function):
+    if function_name == "_generate_and_score_completions":
+        return function.replace(
+            'maybe_apply_chat_template(example, self.processing_class)["prompt"] for example in inputs',
+            'maybe_apply_chat_template(row, self.processing_class)["prompt"] for row in _unsloth_prompts_with_tools(self, prompts)',
+        )
     if function_name != "_generate_single_turn":
         return function
     return function.replace(
@@ -4866,13 +4871,13 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
 
     if trl_version >= Version("0.24.0"):
         string_to_find = "        rewards_per_func = self._calculate_rewards(inputs, prompts, completions, completion_ids_list)"
-        # TRL's VLM tool branch has no prompts_text; TRL 1.15 dropped completions_text, 1.21 prompts_text.
+        # With tools the rewards read the turns. TRL 1.15 dropped completions_text, 1.21 prompts_text.
         replacement_string = (
             "        _unsloth_reward_locals = locals()\n"
             "        prompts_text = _unsloth_reward_locals.get('prompts_text')\n"
-            "        if images is not None and prompts_text is None and not getattr(self, 'tools', None):\n"
-            "            prompts_text = self.processing_class.batch_decode(prompt_ids, skip_special_tokens=True)\n"
-            "        if images is not None and prompts_text is not None:\n"
+            "        if images is not None and not getattr(self, 'tools', None):\n"
+            "            if prompts_text is None:\n"
+            "                prompts_text = self.processing_class.batch_decode(prompt_ids, skip_special_tokens=True)\n"
             "            completions_text = _unsloth_reward_locals.get('completions_text')\n"
             "            if completions_text is None:\n"
             "                completions_text = self.processing_class.batch_decode(completion_ids, skip_special_tokens=True)\n"
@@ -5185,6 +5190,8 @@ RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__generate_and_score_completions
 def _unsloth_reward_completions(trainer, reward_func, completions):
     """With pictures the rewards get text, as user functions expect, but TRL's own ones index the messages."""
     messages = getattr(trainer, "_unsloth_reward_messages", None)
+    while isinstance(reward_func, functools.partial):  # one of TRL's with options of its own
+        reward_func = reward_func.func
     module = f"{getattr(reward_func, '__module__', '')}."
     return completions if messages is None or not module.startswith("trl.rewards.") else messages[1]
 
@@ -7047,6 +7054,15 @@ def _unsloth_bind_adapter_request(model):
     if getattr(model, "peft_config", None) and not hasattr(model, "load_lora"):
         from ._utils import patch_peft_fast_inference
         patch_peft_fast_inference(model)
+
+
+def _unsloth_vllm_keeps_expanded_prompts():
+    """TRL-built engines need this too: TRL's token ids already hold every picture token."""
+    try:
+        from unsloth_zoo.vllm_utils import patch_vllm_expanded_prompts
+    except Exception:
+        return False  # older or broken unsloth_zoo: the engine must still start
+    return patch_vllm_expanded_prompts()
 
 
 def _unsloth_trl_vllm_engine_check(generation, model):
@@ -11426,6 +11442,7 @@ def vllm_generation_init_patch():
                 f"{indent}    if getattr(self, 'return_sampling_mask', False) and not _unsloth_engine_returns_sampling_mask(self.llm):\n"
                 f"{indent}        self.return_sampling_mask = False\n"
                 f"{indent}else:\n"
+                f"{indent}    _unsloth_vllm_keeps_expanded_prompts()\n"
                 f"{indent}    try:\n"
                 + textwrap.indent(llm_block, indent + "        ")
                 + "\n"
@@ -11447,6 +11464,7 @@ def vllm_generation_init_patch():
         )
         vllm_generation._unsloth_trl_vllm_engine_check = _unsloth_trl_vllm_engine_check
         vllm_generation._unsloth_bind_adapter_request = _unsloth_bind_adapter_request
+        vllm_generation._unsloth_vllm_keeps_expanded_prompts = _unsloth_vllm_keeps_expanded_prompts
         vllm_generation._unsloth_trl_vllm_init_error = _unsloth_trl_vllm_init_error
         return patched_src
 

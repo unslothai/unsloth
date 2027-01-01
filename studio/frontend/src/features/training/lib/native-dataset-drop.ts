@@ -66,14 +66,11 @@ export function classifyNativeTrainingDatasetDrop(
     return { kind: "unsupported" };
   }
   const filename = nativePathFilename(path);
-  const extension = extensionOf(path);
-  if (DATASET_EXTENSION_SET.has(extension)) {
-    return { kind: "dataset", path, filename };
-  }
-  if (DOCUMENT_EXTENSION_SET.has(extension)) {
+  if (DOCUMENT_EXTENSION_SET.has(extensionOf(path))) {
     return { kind: "document", filename };
   }
-  return { kind: "unsupported" };
+  // The desktop app refuses other files: only it can tell one from a folder such as "rows-v1.2".
+  return { kind: "dataset", path, filename };
 }
 
 export function nativeDropPositionHitsBounds(

@@ -1307,6 +1307,15 @@ def _resolved_steps_guidance(state: Any, steps: Any, guidance: Any) -> tuple[int
     return int(steps or default_steps), float(default_guidance if guidance is None else guidance)
 
 
+def _loads_as_h3_denoiser(repo_id: str, filename: Optional[str]) -> bool:
+    from .video_minimax_h3_comfy import is_h3_comfy_file, is_h3_comfy_name
+
+    if is_h3_comfy_name(filename):
+        return True
+    path = _cached_checkpoint_file(repo_id, filename) if filename else None
+    return path is not None and is_h3_comfy_file(str(path))
+
+
 def _h3_single_file_task(
     fam: Any, kind: str, gguf_filename: Optional[str], h3_task: Optional[str]
 ) -> Optional[str]:
@@ -1551,6 +1560,10 @@ def _video_comfy_resident_mib(
         }
     from .diffusion_grouped_int8 import grouped_packed_wanted
 
+    widened = None
+    if name == "ltx-2":
+        from .video_ltx2 import ltx23_is_dit_key
+        widened = lambda key: not ltx23_is_dit_key(key)  # noqa: E731
     return comfy_resident_mib(
         str(path),
         scan,
@@ -1559,6 +1572,7 @@ def _video_comfy_resident_mib(
         fp8_stored = fp8_stored,
         # W4A8 / W6A8 stay packed where the int8 runtime keeps them (the loader's same rule)
         grouped_packed = grouped_packed_wanted(target, "int8" if keep_int8 else None),
+        widened = widened,
         **keep_block,
         target = target,
         keep_key = keep_key,
@@ -2050,6 +2064,7 @@ def _h3_settle_host_plan(
         h3_host_capacity_bytes,
         h3_host_total_bytes,
         h3_settle_small_plan,
+        h3_released_host_ram_gb,
         h3_small_plan_wanted,
     )
 
@@ -2059,7 +2074,15 @@ def _h3_settle_host_plan(
             return
         capacity_gb = h3_host_capacity_bytes() / 1e9
         released_gb = _h3_default_clip_release_gb(fam, denoiser, target.device, te_scheme, pipe)
-        if h3_small_plan_wanted(capacity_gb, released_gb, adapter_bytes / 1e9):
+        adapter_gb = adapter_bytes / 1e9
+        small = h3_small_plan_wanted(capacity_gb, released_gb, adapter_gb)
+        if small is None:
+            # Neither plan fits the whole load: the small one if its clips do.
+            clip_gb = h3_released_host_ram_gb(
+                released_gb, 0.0, adapter_gb = adapter_gb, budgeted_pins = True, small = True
+            )
+            small = capacity_gb + 0.5 >= clip_gb
+        if small:
             h3_settle_small_plan(True)
             logger.info(
                 "video.h3_host_plan: %.1f of %.1f GB of RAM is free, so this load follows the plan of a PC with 32 GB",
@@ -3789,7 +3812,10 @@ def _resolve_load_family_with_source(
             fam = named
     # A local file's header outranks its name (the name still picks 480p vs 720p).
     path = local_pick_file(repo_id, gguf_filename)
+    if path is None and fam is None and gguf_filename:
+        path = _cached_checkpoint_file(repo_id, gguf_filename)
     if path:
+        path = str(path)
         file_fam = detect_video_family(os.path.basename(path))
         name, by_content = resolve_family_with_content(
             fam.name if fam else None,
@@ -9143,8 +9169,8 @@ def _stream_encoder_for_clip(
         if residency.release("a clip that does not fit beside them") <= 0:
             return False
         landed = _floors(True)
-        if landed is None:
-            residency.restore("a move that freed nothing")
+        if landed is None or not fits(*landed):
+            residency.restore("a move that freed too little")
             return False
         floor, decode_floor = landed
         setattr(pipe, _ENCODER_STREAMED_ATTR, True)
@@ -10607,17 +10633,22 @@ class VideoBackend:
             if refusal:
                 raise ValueError(refusal)
         # Must precede everything that imports diffusers, or a broken diffusers install hides these refusals.
-        from .video_minimax_h3_comfy import is_h3_comfy_name
-
-        if fam.modular_workflow and kind == "single_file" and is_h3_comfy_name(gguf_filename):
-            from .video_minimax_h3_comfy import h3_comfy_task
-            file_task = h3_comfy_task(gguf_filename)
-            if h3_task and str(h3_task).strip().lower() != file_task:
+        h3_single_file = fam.modular_workflow and kind == "single_file"
+        h3_loads = h3_single_file and _loads_as_h3_denoiser(repo_id, gguf_filename)
+        if h3_loads:
+            from .video_minimax_h3_comfy import h3_comfy_fixed_task
+            file_task = h3_comfy_fixed_task(gguf_filename)
+            if h3_task and file_task and str(h3_task).strip().lower() != file_task:
                 raise ValueError(
                     f"'{Path(str(gguf_filename)).name}' is the {file_task} partition, but the load asked for "
                     f"{h3_task}. Pick the matching checkpoint."
                 )
-        if fam.modular_workflow and kind == "single_file" and not is_h3_comfy_name(gguf_filename):
+        if h3_single_file and not h3_loads:
+            not_read = (
+                " This file is not on this PC yet, so only its name was checked. Download it, then load it again."
+                if _cached_checkpoint_file(repo_id, gguf_filename or "") is None
+                else ""
+            )
             gguf_hint = (
                 f", or a .gguf checkpoint from '{fam.gguf_repo}' for a quantized single-file load"
                 if fam.gguf_repo
@@ -10628,7 +10659,7 @@ class VideoBackend:
                 f"by its Modular Diffusers workflow, which builds every component from a repo. "
                 f"Load the diffusers pipeline repo '{fam.base_repo}' for the full bfloat16 "
                 f"model{gguf_hint}, or a ComfyUI-quantized MiniMax-H3 denoiser "
-                f"(minimax_h3_*_int8_convrot / *_fp8_scaled .safetensors) as its denoiser."
+                f"(minimax_h3_*_int8_convrot / *_fp8_scaled .safetensors) as its denoiser.{not_read}"
             )
         if fam.modular_workflow and kind in ("pipeline", "single_file"):
             # torch.mps lacks mem_get_info, which auto CPU offload needs.
@@ -17425,7 +17456,9 @@ class VideoBackend:
                 from .video_ltx25_lowram import gguf_dit_dtype
 
                 refuse_cast_without_ram(
-                    checkpoint_path, gguf_dit_dtype(kind, dtype, lowram_target is not None)
+                    checkpoint_path,
+                    gguf_dit_dtype(kind, dtype, lowram_target is not None),
+                    partner_path,
                 )
                 sf_kwargs["quantization_config"] = diffusers.GGUFQuantizationConfig(
                     compute_dtype = dtype
@@ -17543,6 +17576,7 @@ class VideoBackend:
                     text_encoder = pipe_kwargs.get("text_encoder"),
                     local_files_only = local_files_only,
                     transformer_override = ltx23_override,
+                    comfy_scan = comfy_scan,
                     device = ltx23_device,
                     text_encoder_device = ltx23_te_device,
                 )
@@ -17553,14 +17587,6 @@ class VideoBackend:
                     load_ltx25_transformer,
                 )
 
-                if comfy_scan is not None and is_ltx25_single_file_base(
-                    _base_local_dir or fetch_base
-                ):
-                    raise ValueError(
-                        "This LTX-2.5 file stores its text connectors quantized, which the single-file assembly does "
-                        "not dequantize. Load it on the Lightricks/LTX-2.5-Diffusers base (base_repo), or pick the "
-                        "bf16 DiT or a GGUF quant."
-                    )
                 if comfy_scan is not None:
                     ltx25_transformer = load_ltx25_comfy_transformer(
                         checkpoint_path,
@@ -17608,6 +17634,7 @@ class VideoBackend:
                         torch_dtype = dtype,
                         hf_token = hf_token,
                         local_files_only = local_files_only,
+                        comfy_scan = comfy_scan,
                     )
                 else:
                     with _read_ahead(pipe_kwargs):
@@ -19346,7 +19373,9 @@ class VideoBackend:
                     if token is not None and token != self._load_token:
                         raise RuntimeError("Video load was cancelled or superseded.")
                     current = self._state is state
-                yield current
+                # A load thread starts on the first card: the sizes and waits below are for the model's own.
+                with diffusion_device_scope(getattr(state, "placed_ordinal", None)):
+                    yield current
         finally:
             with self._lock:
                 self._teardown_waiters -= 1
@@ -19493,19 +19522,19 @@ class VideoBackend:
             raise ValueError("MiniMax-H3 Diffusers loading requires the pipeline artifact.")
         comfy_scan = None
         if comfy_checkpoint:
-            from .video_minimax_h3_comfy import h3_comfy_task
+            from .video_minimax_h3_comfy import h3_comfy_fixed_task
 
             comfy_scan = refuse_comfy_quant(comfy_checkpoint)
             if comfy_scan is None:
                 from .diffusion_comfy_quant import ComfyQuantScan
                 comfy_scan = ComfyQuantScan()
-            file_task = h3_comfy_task(comfy_checkpoint)
-            if h3_task and h3_task != file_task:
+            file_task = h3_comfy_fixed_task(comfy_checkpoint)
+            if h3_task and file_task and h3_task != file_task:
                 raise ValueError(
                     f"'{Path(comfy_checkpoint).name}' is the {file_task} partition, but the load asked for "
                     f"{h3_task}. Pick the matching checkpoint."
                 )
-            h3_task = file_task
+            h3_task = file_task or h3_task or "fl2va"
         umem_target = target if target is not None else self._device_target()
         # Kept before the tri-state rewrite; an unset request must not read back as a pin.
         transformer_quant_requested = transformer_quant

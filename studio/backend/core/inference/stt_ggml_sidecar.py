@@ -82,6 +82,7 @@ from utils.process_lifetime import (
     child_popen_kwargs,
     forget_pid,
     is_process_shutting_down,
+    spawn_on_lifetime_thread,
 )
 from utils.subprocess_compat import windows_hidden_subprocess_kwargs
 
@@ -859,13 +860,15 @@ class GgmlSttSidecar:
                     raise SttLoadCancelledError(
                         "Unsloth is shutting down; not starting whisper-server."
                     )
-                process = subprocess.Popen(
-                    command,
-                    stdout = subprocess.DEVNULL,
-                    stderr = subprocess.DEVNULL,
-                    stdin = subprocess.DEVNULL,
-                    env = env,
-                    **child_popen_kwargs(),
+                process = spawn_on_lifetime_thread(
+                    lambda: subprocess.Popen(
+                        command,
+                        stdout = subprocess.DEVNULL,
+                        stderr = subprocess.DEVNULL,
+                        stdin = subprocess.DEVNULL,
+                        env = env,
+                        **child_popen_kwargs(),
+                    )
                 )
                 with self._load_state_lock:
                     self._starting_process = process

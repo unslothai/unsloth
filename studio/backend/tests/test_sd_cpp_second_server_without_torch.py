@@ -188,3 +188,33 @@ def test_smaller_tiles_or_another_place_of_a_part_are_not_the_same_plan():
     assert not covers([*wanted[:-1], "512"], wanted) and not covers(
         [*wanted, "--clip-on-cpu"], wanted
     )
+
+
+RTX_4090 = ("NVIDIA GeForce RTX 4090", 24.0, (8, 9), (1008.0, 450.0))
+
+
+def test_weights_that_stay_on_the_card_do_not_lose_the_twin(load, monkeypatch):
+    monkeypatch.setattr(args_mod, "vae_attn_chunked", lambda _binary: True)
+    backend, rig = load((RTX_4090, 0.1), (RTX_4090, 0.1), gpu_ordinal = 1)
+    assert "--offload-to-cpu" not in backend._state.offload_flags
+    _pictures(backend, rig)
+    assert _cards(rig) == [None, "0"]
+    assert "--offload-to-cpu" not in rig.servers[1].started["offload"]
+    assert "--backend" not in rig.servers[1].started["offload"]
+
+
+def test_a_twin_without_room_for_the_weights_is_left_alone(load, monkeypatch):
+    monkeypatch.setattr(args_mod, "vae_attn_chunked", lambda _binary: True)
+    backend, _rig = load((RTX_4090, 12.0), (RTX_4090, 0.1), gpu_ordinal = 1)
+    assert "--offload-to-cpu" not in backend._state.offload_flags and backend._replicas is None
+
+
+def test_a_game_on_the_twin_after_the_load_keeps_the_weights_off_it(load, monkeypatch):
+    monkeypatch.setattr(args_mod, "vae_attn_chunked", lambda _binary: True)
+    backend, _rig = load((RTX_4090, 0.1), (RTX_4090, 0.1), gpu_ordinal = 1)
+    pool = backend._replicas
+    for free, fits in ((24_000, True), (20_000, False), (8_000, False)):
+        monkeypatch.setattr(
+            bk, "_unmeasured_card_free_mib", lambda *_a, _f = free, **_k: (_f, 24_576)
+        )
+        assert pool._price_lane(pool.lanes[0], 24_000).fits is fits

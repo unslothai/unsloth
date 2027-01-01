@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import os
 import struct
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Optional
 
 from .diffusion_comfy_block import BLOCK_SIZES, MXFP8, NVFP4, tiled_scale_numel
@@ -568,6 +568,7 @@ def comfy_resident_mib(
     keep_fp32_bytes: Optional[int] = None,
     target: Any = None,
     grouped_packed: bool = False,
+    widened: Any = None,
 ) -> Optional[int]:
     """Header-only estimate of resident bytes after load; the file name is no guide. None if unreadable."""
     fp32_bytes = compute_bytes if keep_fp32_bytes is None else int(keep_fp32_bytes)
@@ -589,7 +590,8 @@ def comfy_resident_mib(
         return not divisible or not (out_f % divisible or in_f % divisible)
 
     def _names(key: str, shape: Any) -> list:
-        names = [key]
+        # Loader names lack the prefix: with it, "diffusion_model" would match the excluded "_mod".
+        names = [key.removeprefix("model.diffusion_model.")]
         if key_map is not None:
             try:
                 names = [k for k, _rows in key_map(key, tuple(shape or ()))] or names
@@ -615,6 +617,9 @@ def comfy_resident_mib(
         shape = (header.get(name + ".weight") or {}).get("shape")
         if layer.packed_bits and len(shape or ()) == 2:
             shape = (int(shape[0]), int(shape[1]) * 8 // layer.packed_bits)
+        if widened is not None and widened(name + ".weight"):
+            kept[name + ".weight"] = False
+            continue
         kept[name + ".weight"] = (
             layer.format == INT8_TENSORWISE
             # a forced packed load keeps W4A8 / W6A8 packed without an int8 runtime
@@ -1473,6 +1478,112 @@ def load_comfy_prequant(
     return model
 
 
+def _take_layer(state: dict, layer: ComfyQuantLayer, grouped_packed: bool) -> tuple:
+    import torch
+
+    from .diffusion_comfy_block import decode_layer
+    from .diffusion_single_file_converters import charge_host_ram
+
+    codes = state.pop(layer.name + ".weight")
+    packed_parts = None
+    if layer.packed_bits:
+        from .diffusion_grouped_int8 import decode_int8_torch
+
+        s_rel = state.pop(layer.name + ".weight_s_rel")
+        scale = state.pop(layer.name + ".weight_s_channel").to(torch.float32)
+        codebook = state.pop(layer.name + ".weight_codebook", None)
+        if codebook is not None:
+            codebook = codebook.to(torch.float32)
+        packed_parts = (codes, s_rel.view(torch.uint8), codebook)
+        if grouped_packed:
+            codes = torch.empty(
+                (int(codes.shape[0]), int(s_rel.shape[1]) * layer.group_size),
+                dtype = torch.int8,
+                device = "meta",
+            )
+        else:
+            from .diffusion_grouped_int8 import decode_host_bytes
+            charge_host_ram(
+                decode_host_bytes(int(codes.shape[0]), int(s_rel.shape[1]) * layer.group_size)
+            )
+            codes = decode_int8_torch(codes, s_rel, codebook, layer.group_size, layer.packed_bits)
+    elif layer.unit_scale:
+        scale = torch.ones(1, dtype = torch.float32, device = codes.device)
+    else:
+        scale = state.pop(layer.name + ".weight_scale")
+    if layer.packed_int4:
+        codes = unpack_int4_rows(codes)
+    input_scale = state.pop(layer.name + ".input_scale", None)
+    extra = None
+    if layer.format in BLOCK_SIZES:
+        tensor_scale = state.pop(layer.name + ".weight_scale_2", None)
+        extra = {
+            "tensor_scale": None
+            if tensor_scale is None
+            else float(tensor_scale.float().reshape(-1)[0]),
+            "input_scale": None
+            if input_scale is None
+            else float(input_scale.float().reshape(-1)[0]),
+            "pre_quant_scale": state.pop(layer.name + ".pre_quant_scale", None),
+        }
+        codes, scale = decode_layer(layer.format, codes, scale)
+    elif layer.format in FP8_FORMATS and codes.dtype == torch.uint8:
+        codes = codes.view(getattr(torch, layer.format))
+    return codes, scale, extra, packed_parts
+
+
+def widen_component(
+    state: dict,
+    path: Any,
+    scan: Optional[ComfyQuantScan],
+    keep: Any,
+    dtype: Any,
+    logger: Any = None,
+) -> int:
+    from .diffusion_single_file_converters import HostRamBudget, converted_host_bytes
+
+    layers = (
+        [layer for layer in scan.layers.values() if keep(layer.name + ".weight")] if scan else []
+    )
+    if not layers:
+        return 0
+    per_stored = {layer.name + ".weight": _widened_per_stored(layer) for layer in layers}
+    budget = HostRamBudget(
+        path, f"expanding its quantized layers to {str(dtype).replace('torch.', '')}", logger
+    )
+    if state[layers[0].name + ".weight"].device.type != "cpu":
+        budget.available_mib = None  # widened on the card: no host RAM to charge
+    budget.check(
+        converted_host_bytes(
+            path, dtype, dequantized = per_stored.get, keep_key = per_stored.__contains__
+        )
+    )
+    with budget:
+        for layer in layers:
+            raise_if_load_stopped()
+            for old, new in _LEGACY_RENAME.items():
+                if layer.name + old in state:
+                    state[layer.name + new] = state.pop(layer.name + old)
+            codes, scale, extra, _packed = _take_layer(state, layer, False)
+            state[layer.name + ".weight"] = (
+                _dequant(codes, scale, layer.group, dtype)
+                if extra is None
+                else _dequant_parts(layer.format, [(codes, scale, extra)], dtype)
+            )
+            state.pop(layer.name + COMFY_QUANT_SUFFIX, None)
+    return len(layers)
+
+
+def _widened_per_stored(layer: ComfyQuantLayer) -> float:
+    if layer.format == NVFP4 or layer.packed_int4:
+        return 2
+    return 8 / layer.packed_bits if layer.packed_bits else 1
+
+
+def scan_part(scan: ComfyQuantScan, keep: Any) -> ComfyQuantScan:
+    return replace(scan, layers = {k: v for k, v in scan.layers.items() if keep(k + ".weight")})
+
+
 @host_ram_budget_scope
 def load_comfy_quant_transformer(
     transformer_cls: Any,
@@ -1503,7 +1614,6 @@ def load_comfy_quant_transformer(
 ) -> Any:
     """Build from a ComfyUI-quantized file; with ``finalize=False`` the caller applies small-M padding after placement."""
     import torch
-    from safetensors.torch import load_file
 
     from .diffusion_comfy_block import (
         build_runtime_linear,
@@ -1555,12 +1665,12 @@ def load_comfy_quant_transformer(
 
     # fp8 storage also keeps nvfp4 / mxfp8 layers without a native runtime packed.
     packed = bool(fp8_storage) and key_map is None and packed_block_enabled()
-    if keep_key is None:
-        state = load_file(str(path))
-    else:
-        from safetensors import safe_open
+    from .prequant_safetensors import load_tensors, open_tensors
 
-        with safe_open(str(path), framework = "pt", device = "cpu") as handle:
+    if keep_key is None:
+        state = load_tensors(str(path))
+    else:
+        with open_tensors(str(path)) as handle:
             state = {k: handle.get_tensor(k) for k in handle.keys() if keep_key(k)}
         stray = [n for n in scan.layers if n + ".weight" not in state]
         if stray:
@@ -1652,13 +1762,7 @@ def load_comfy_quant_transformer(
 
     _widened = {
         layer.name + ".weight": (
-            (
-                2
-                if layer.format == NVFP4 or layer.packed_int4
-                else 8 / layer.packed_bits
-                if layer.packed_bits
-                else 1
-            )
+            _widened_per_stored(layer)
             if not (
                 _runtime(layer)
                 or _stored(layer)
@@ -1740,54 +1844,7 @@ def load_comfy_quant_transformer(
     dequantized = 0
     for layer in scan.layers.values():
         raise_if_load_stopped()
-        codes = state.pop(layer.name + ".weight")
-        packed_parts = None
-        if layer.packed_bits:
-            from .diffusion_grouped_int8 import decode_int8_torch
-
-            s_rel = state.pop(layer.name + ".weight_s_rel")
-            scale = state.pop(layer.name + ".weight_s_channel").to(torch.float32)
-            codebook = state.pop(layer.name + ".weight_codebook", None)
-            if codebook is not None:
-                codebook = codebook.to(torch.float32)
-            packed_parts = (codes, s_rel.view(torch.uint8), codebook)
-            if grouped_packed:
-                codes = torch.empty(
-                    (int(codes.shape[0]), int(s_rel.shape[1]) * layer.group_size),
-                    dtype = torch.int8,
-                    device = "meta",
-                )
-            else:
-                from .diffusion_grouped_int8 import decode_host_bytes
-                charge_host_ram(
-                    decode_host_bytes(int(codes.shape[0]), int(s_rel.shape[1]) * layer.group_size)
-                )
-                codes = decode_int8_torch(
-                    codes, s_rel, codebook, layer.group_size, layer.packed_bits
-                )
-        elif layer.unit_scale:
-            scale = torch.ones(1, dtype = torch.float32)
-        else:
-            scale = state.pop(layer.name + ".weight_scale")
-        if layer.packed_int4:
-            codes = unpack_int4_rows(codes)
-        # int8 / fp8 / mxfp8 activations are quantized per call; only nvfp4 uses its static input_scale.
-        input_scale = state.pop(layer.name + ".input_scale", None)
-        extra = None
-        if layer.format in BLOCK_SIZES:
-            tensor_scale = state.pop(layer.name + ".weight_scale_2", None)
-            extra = {
-                "tensor_scale": None
-                if tensor_scale is None
-                else float(tensor_scale.float().reshape(-1)[0]),
-                "input_scale": None
-                if input_scale is None
-                else float(input_scale.float().reshape(-1)[0]),
-                "pre_quant_scale": state.pop(layer.name + ".pre_quant_scale", None),
-            }
-            codes, scale = decode_layer(layer.format, codes, scale)
-        elif layer.format in FP8_FORMATS and codes.dtype == torch.uint8:
-            codes = codes.view(getattr(torch, layer.format))
+        codes, scale, extra, packed_parts = _take_layer(state, layer, grouped_packed)
         # A key-mapped family moves rows whole, which the tiled block scales do not survive.
         if (
             backends.get(layer.format)

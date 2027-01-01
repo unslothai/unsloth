@@ -474,7 +474,8 @@ export function GeneralTab() {
       return;
     }
     const min = uploadLimit.settings?.minUploadSizeMb ?? 1;
-    const max = uploadLimit.settings?.maxAllowedUploadSizeMb ?? 8192;
+    const max =
+      uploadLimit.settings?.maxAllowedUploadSizeMb ?? Number.MAX_SAFE_INTEGER;
     if (parsed < min || parsed > max) {
       uploadLimit.setError(`Enter a value from ${min} to ${max} MB.`);
       return;
@@ -826,7 +827,7 @@ export function GeneralTab() {
                   <Input
                     type="number"
                     min={uploadLimit.settings?.minUploadSizeMb ?? 1}
-                    max={uploadLimit.settings?.maxAllowedUploadSizeMb ?? 8192}
+                    max={uploadLimit.settings?.maxAllowedUploadSizeMb}
                     step={1}
                     value={draftUploadLimit}
                     aria-label={t("settings.general.uploads.maxUploadSize")}
