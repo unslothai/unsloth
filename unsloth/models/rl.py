@@ -996,6 +996,9 @@ class Unsloth{RLTrainer_name}(_Unsloth{RLTrainer_name}):
                 install_nonfinite_debug(self)
             except Exception as _unsloth_exc:
                 print(f"Unsloth: could not enable the non-finite module check ({{_unsloth_exc}}).")
+        # TRL may have loaded the processor itself, or just replaced a missing pad token.
+        from unsloth.models._processor_fields import show_tokenizer_fields
+        show_tokenizer_fields(getattr(self, "processing_class", None))
         # A tensor parallel model (tp_native.tp_trainer_setup) stays on its training path: for_inference would
         # route the decoder layers onto decode paths outside the tensor parallel regions.
         if "model" in locals() and hasattr(model, "for_inference") and not getattr(self, "_unsloth_tensor_parallel", False):
