@@ -4517,20 +4517,62 @@ _float8_tensor_linear_forward.__name__ = "forward"
 _float8_tensor_lora_add.__name__ = _torchao_lora_add.__name__ = "_compiled_call_impl"
 
 
+def _float8_tensor_as(weight, dtype):
+    """The same FP8 codes and scales, unpacked to `dtype`."""
+    from ..kernels.utils import Float8Tensor
+
+    data = getattr(weight, "data", weight)
+    if not isinstance(data, Float8Tensor) or data.dtype == dtype:
+        return weight
+    names, kept = data.__tensor_flatten__()
+    parts = {name: getattr(data, name) for name in names}
+    return type(data).__tensor_unflatten__(parts, {**kept, "dtype": dtype}, None, None)
+
+
+def _save_float8_in_bf16(module, state_dict, prefix, _metadata):
+    weight = state_dict.get(prefix + "weight")
+    if not isinstance(
+        weight, torch.nn.Parameter
+    ):  # state_dict(keep_vars = True) asks for the parameter
+        state_dict[prefix + "weight"] = _float8_tensor_as(weight, torch.bfloat16)
+
+
+def _load_float8_in_its_dtype(module, state_dict, prefix, *_args):
+    saved, weight = state_dict.get(prefix + "weight"), module._parameters.get("weight")
+    if saved is not None and weight is not None:
+        state_dict[prefix + "weight"] = _float8_tensor_as(saved, weight.dtype)
+
+
 def _float8_tensors_in_float16(model):
     """torchao unpacks to the dtype it saved, bf16: on a GPU without bf16 the rest of the model is in float16."""
     from ..kernels.utils import Float8Tensor
+    from ._mamba_lora import _is_torchao
 
-    if getattr(model, "dtype", None) != torch.float16:
+    plain = {p.dtype for p in model.parameters() if not _is_torchao(p)}
+    if torch.float16 not in plain or torch.bfloat16 in plain:
         return
+    done = {}
     for module in model.modules():
         weight = module._parameters.get("weight")
-        if isinstance(weight, Float8Tensor) and weight.dtype == torch.bfloat16:
-            trainable, (names, kept) = weight.requires_grad, weight.__tensor_flatten__()
-            parts = {name: getattr(weight, name) for name in names}
-            kept = {**kept, "dtype": torch.float16}
-            weight = Float8Tensor.__tensor_unflatten__(parts, kept, None, None)
-            module._parameters["weight"] = torch.nn.Parameter(weight, requires_grad = trainable)
+        if (
+            not isinstance(getattr(weight, "data", None), Float8Tensor)
+            or weight.dtype != torch.bfloat16
+        ):
+            continue
+        if id(weight) not in done:
+            half = _float8_tensor_as(weight, torch.float16)
+            half = torch.nn.Parameter(half, requires_grad = weight.requires_grad)
+            done[id(weight)] = (half, weight)  # holding the old one keeps its id taken
+        module._parameters["weight"] = done[id(weight)][0]
+        # Files keep bf16, which a GPU with bf16 needs.
+        module._register_state_dict_hook(_save_float8_in_bf16)
+        module._register_load_state_dict_pre_hook(_load_float8_in_its_dtype, with_module = True)
+        hook = _accelerate_offload_hook(module)
+        if hook is not None:
+            store, prefix = _offload_store(hook)
+            kept = hook.weights_map["weight"]
+            if (half := _float8_tensor_as(kept, torch.float16)) is not kept:
+                _offload_store_set(store, prefix + "weight", half)
 
 
 def _enable_float8_tensor_backward(model: torch.nn.Module):
