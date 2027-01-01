@@ -6,6 +6,7 @@ import os
 import sys
 
 import pytest
+from packaging.version import Version
 
 torch = pytest.importorskip("torch")
 hooks = pytest.importorskip("accelerate.hooks")
@@ -122,12 +123,15 @@ def _step(layer, lengths):
 def test_packed_rows_of_a_split_model_keep_one_graph(frames, skip_keys):
     model = _split_model(skip_keys)
     assert _install(model) == ["_HookedDecoderLayer"]
-    _step(model.layers[0], [5, 4, 3])
+    for layer in model.layers:
+        _step(layer, [5, 4, 3])
     first = frames.frame_count
     for lengths in ([6, 6, 2, 2], [3, 3, 9], [7, 9]):
-        _step(model.layers[0], lengths)
-        _step(model.layers[1], lengths)
-    assert frames.frame_count == first == 1
+        for layer in model.layers:
+            _step(layer, lengths)
+    # Below torch 2.14 the hooks' own function of every layer is a guard: one graph per layer.
+    shared = Version(torch.__version__.split("+")[0]) >= Version("2.14")
+    assert frames.frame_count == first == (1 if shared else len(model.layers))
 
 
 def test_the_hooks_keep_their_own_keys(frames):
