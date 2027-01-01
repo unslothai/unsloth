@@ -1183,7 +1183,7 @@ type PickRevert = {
   appliedGuidance?: number;
   modelSeeded?: boolean;
   familySeeded?: boolean;
-  size?: { former: [number, number]; applied: [number, number]; showFormer: () => void };
+  size?: { former: [number, number]; chosen: boolean; applied: [number, number]; showFormer: () => void };
 };
 // Compared by identity, so each load releases only its own.
 type LoadHold = { notice: string };
@@ -2110,11 +2110,19 @@ function VideoGenerator({
       setGuidance(recommended.guidance);
       const savedSize: [number, number] | null =
         saved?.width && saved.height ? [saved.width, saved.height] : null;
+      const chosen = resolutionChosen.current;
       if (savedSize) {
         if (revert) {
           const former = revert.size?.former ?? resolutionIntentRef.current;
-          revert.size = { former, applied: savedSize, showFormer: () => showResolution(former) };
+          const formerChosen = revert.size?.chosen ?? chosen;
+          const showFormer = () => {
+            resolutionChosen.current = formerChosen;
+            showResolution(former);
+          };
+          revert.size = { former, chosen: formerChosen, applied: savedSize, showFormer };
         }
+        // The next model does not inherit this model's size.
+        resolutionChosen.current = false;
         showResolution(savedSize);
       }
       if (revert) {
@@ -2129,13 +2137,16 @@ function VideoGenerator({
         ...(savedSize && { width: savedSize[0], height: savedSize[1] }),
       };
       const untouched =
-        sameSettings(formSettings.current, VIDEO_DEFAULT_GEN) && !(savedSize && resolutionChosen.current);
+        sameSettings(formSettings.current, VIDEO_DEFAULT_GEN) && !(savedSize && chosen);
       if (sameSettings(before, after) || untouched) return;
       announceModelSettings("video", model, after, () => {
         claimVideoRecipe().commit();
         setSteps(before.steps);
         setGuidance(before.guidance);
-        if (savedSize) showResolution([width, height]);
+        if (savedSize) {
+          resolutionChosen.current = chosen;
+          showResolution([width, height]);
+        }
       });
     },
     [claimVideoRecipe, familyOverride, showResolution, videoFormClaimId],
@@ -6185,6 +6196,7 @@ function VideoGenerator({
                     setGuidance(recipe.guidance);
                     if (recipe.source === "saved" && recipe.width && recipe.height) {
                       applySize(recipe.width, recipe.height);
+                      resolutionChosen.current = false;
                     }
                   }}
                 />

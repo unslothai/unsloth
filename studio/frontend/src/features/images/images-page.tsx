@@ -2669,19 +2669,20 @@ export function ImagesPage({
     setPortrait(matched.portrait);
   }, []);
   const ownSize = ownCanvas({ width, height, aspect, portrait }, sizeChange);
-  const localRecipe = useRef<{ steps: number; guidance: number; width: number; height: number } | null>(null);
+  const localRecipe = useRef<{ steps: number; guidance: number; width: number; height: number; sizeChosen?: boolean } | null>(null);
   const pickExternal = useCallback(
     (id: string | null, models = connectedImageModels) => {
       const defaults = findConnectedModel(models, id)?.remote?.defaults;
-      const { apply, kept } = recipeForPick({
+      const { apply, kept } = recipeForPick<NonNullable<typeof localRecipe.current>>({
         computer: defaults,
         leavesComputer: Boolean(remote || lost),
         kept: localRecipe.current,
-        now: { steps, guidance, width: ownSize.width, height: ownSize.height },
+        now: { steps, guidance, width: ownSize.width, height: ownSize.height, sizeChosen: sizeChosen.current },
         local: localDefaultRecipe,
       });
       localRecipe.current = kept;
       if (apply) {
+        sizeChosen.current = apply.sizeChosen ?? false;
         applyRecipe(apply);
         setSizeChange(null);
       }
@@ -2739,12 +2740,16 @@ export function ImagesPage({
     setNegativeChoice(negativeFromStored(params));
     if (params.negativePrompt) setNegativeOpen(true);
     const chosen = named ?? handSize.current === `${params.width}x${params.height}`;
-    setPageSize(
-      !chosen && sameSize(params, DEFAULT_RESOLUTION) && !loadedStartSize.current
-        ? { ...DEFAULT_RESOLUTION, fromLoad: false }
-        : null,
-    );
-    sizeChosen.current = chosen;
+    if (named) chooseSize();
+    else {
+      setPageSize(
+        !chosen && sameSize(params, DEFAULT_RESOLUTION) && !loadedStartSize.current
+          ? { ...DEFAULT_RESOLUTION, fromLoad: false }
+          : null,
+      );
+      sizeChosen.current = chosen;
+    }
+    if (named === false) storeHandSize("");
     setWidth(params.width);
     setHeight(params.height);
     setFittedLimits(null);
@@ -2756,7 +2761,7 @@ export function ImagesPage({
     setBatchSize(params.batchSize);
     setCount(params.runs);
     return params;
-  }, [setPageSize]);
+  }, [chooseSize, setPageSize, storeHandSize]);
   // Until the load starts, the form's recipe is only on trial: a closed page comes back with the one before it.
   const planningPick = pickInFlight && busy !== "loading";
   const deferRecipeSave = useCallback(
@@ -2792,7 +2797,7 @@ export function ImagesPage({
   useEffect(() => {
     if (!imagePresets.hydrated || deferRecipeSave()) return;
     storeHandSize(sizeChosen.current ? `${ownSize.width}x${ownSize.height}` : "");
-  }, [deferRecipeSave, imagePresets.activePreset, imagePresets.hydrated, ownSize.height, ownSize.width, sizeChange, storeHandSize]);
+  }, [deferRecipeSave, imagePresets.hydrated, ownSize.height, ownSize.width, sizeChange, storeHandSize]);
   const claimImageRecipe = imagePresets.claimRecipe;
   const formSettings = useRef(UNTOUCHED_SETTINGS);
   useLayoutEffect(() => {
@@ -2866,8 +2871,13 @@ export function ImagesPage({
           page: pageSize.current,
           chosen: sizeChosen.current,
         };
-        if (saved?.width && saved.height) chooseSize();
-        else setPageSize({ ...nativeSize, fromLoad: false });
+        if (saved?.width && saved.height) {
+          // Its load keeps this size, but the next model does not inherit it.
+          chooseSize();
+          sizeChosen.current = false;
+          pageSize.current = { ...nativeSize, fromLoad: false };
+          pickAwaitsSize.current = false;
+        } else setPageSize({ ...nativeSize, fromLoad: false });
         if (revert) revert.canvas = { ...beforeSize, applied: nativeSize };
         setWidth(nativeSize.width);
         setHeight(nativeSize.height);
@@ -6559,8 +6569,15 @@ export function ImagesPage({
       recipe.width && recipe.height
         ? { width: recipe.width, height: recipe.height }
         : { width: DEFAULT_RESOLUTION.width, height: DEFAULT_RESOLUTION.height };
+    const show = (next: Omit<Recipe, "source"> & { width: number; height: number }) => {
+      if (!sameSize(next, tierNow)) {
+        sizeChosen.current = false;
+        pageSize.current = { width: next.width, height: next.height, fromLoad: false };
+      }
+      applyRecipe(next);
+    };
     if (recipe.source === "saved") {
-      applyRecipe({ ...recipe, ...size });
+      show({ ...recipe, ...size });
       return;
     }
     const next = tierSettings(
@@ -6568,7 +6585,7 @@ export function ImagesPage({
       tierNow,
       sizeLimits,
     );
-    applyRecipe(next);
+    show(next);
   };
   const draftCapable = !external && Boolean(status?.loaded) && isWorkflowEnabled("upscale", supported);
   const canDraft = draftCapable && workflow === "create";

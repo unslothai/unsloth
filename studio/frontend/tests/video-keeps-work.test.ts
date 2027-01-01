@@ -218,6 +218,39 @@ test("the size and the length of a preset of the user's own count as chosen, tho
   }
 });
 
+test("the size saved for a video model is not passed on to the next, and a pick taken back returns the choice", () => {
+  for (const former of [true, false]) {
+    const resolutionChosen = { current: former };
+    const revert: Record<string, unknown> & { size?: { showFormer: () => void } } = { releaseRecipeClaim: () => {} };
+    const shown: number[][] = [];
+    let undo = () => {};
+    const pick = handler<(repo: string, family: string) => void>(PAGE, "applyVideoModelDefaults", {
+      quantRevert: { current: revert },
+      resolutionChosen,
+      resolutionIntentRef: { current: [960, 544] },
+      formSettings: { current: { steps: 9, guidance: 1 } },
+      modelSeeded: { current: false },
+      familySeeded: { current: false },
+      pickRecipeSuperseded: { current: null },
+      restoredClip: { current: null },
+      pickKeepsRestored: () => false,
+      explicitFamily: () => null,
+      savedSettingsFor: () => ({ steps: 2, guidance: 0, width: 640, height: 384 }),
+      sameSettings: () => false,
+      showResolution: (size: number[]) => shown.push(size),
+      announceModelSettings: (...said: unknown[]) => (undo = said[3] as () => void),
+    });
+    pick("own/model", "auto");
+    assert.deepEqual([shown, resolutionChosen.current], [[[640, 384]], false]);
+    undo();
+    assert.deepEqual([shown.at(-1), resolutionChosen.current], [[960, 544], former]);
+    pick("own/model", "auto");
+    pick("own/other", "auto");
+    revert.size?.showFormer();
+    assert.deepEqual([shown.at(-1), resolutionChosen.current], [[960, 544], former]);
+  }
+});
+
 test("a restored clip names the LoRAs the loaded model does not hold", () => {
   const loaded = (baked_loras: string[]) => ({ loaded: true, baked_loras }) as never;
   assert.deepEqual(clipLorasNotLoaded(["style", "light"], loaded(["light"])), ["style"]);
