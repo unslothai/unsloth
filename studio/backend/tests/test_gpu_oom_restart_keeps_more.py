@@ -26,7 +26,7 @@ def _fixed(ctx, *more):
     return [*FIXED, "-c", str(ctx), *more]
 
 
-def _crashed(argv, env = None):
+def _crashed(argv, env=None):
     backend = LlamaCppBackend()
     # 1 MiB of K/V cache for every 32 tokens, and nothing else that grows.
     backend._can_estimate_kv = lambda: True
@@ -41,9 +41,9 @@ def _crashed(argv, env = None):
 def _passes(
     crashed,
     launch,
-    user_args = (),
-    env = None,
-    now_env = None,
+    user_args=(),
+    env=None,
+    now_env=None,
 ):
     return _crashed(crashed, env)._keeps_more_free_than_crashed(launch, now_env or {}, user_args)
 
@@ -77,8 +77,8 @@ def test_other_weights_on_the_card_only_have_to_differ():
     assert _passes(
         _fixed(65536),
         _fixed(65536),
-        env = {"CUDA_VISIBLE_DEVICES": "0"},
-        now_env = {"CUDA_VISIBLE_DEVICES": "0,1"},
+        env={"CUDA_VISIBLE_DEVICES": "0"},
+        now_env={"CUDA_VISIBLE_DEVICES": "0,1"},
     )
 
 
@@ -101,7 +101,7 @@ def test_a_typed_fit_target_stays_and_the_rest_must_differ():
     typed = ["--fit-target", "3000"]
     assert not _passes(_fit(3000), [*_fit(3000), "--port", "5000"], typed)
     assert _passes(_fit(3000), _fit(3000, "--ubatch-size", "256"), typed)
-    assert _passes(_fit(3000), _fit(3000), typed, env = {"LLAMA_KV_LEND": "8192"})
+    assert _passes(_fit(3000), _fit(3000), typed, env={"LLAMA_KV_LEND": "8192"})
 
 
 def test_a_crash_that_named_its_card_is_cured_on_that_card():
@@ -121,14 +121,14 @@ def test_an_unknown_crash_or_an_unread_size_starts_as_planned():
 
 def _special_backend(tmp_path, keeps):
     """A model whose launch keeps ``keeps(reserve)`` MiB free, whatever Studio planned."""
-    backend, gguf = h.cuda_backend(tmp_path, memory = ((0, 46_000, 46_000),))
+    backend, gguf = h.cuda_backend(tmp_path, memory=((0, 46_000, 46_000),))
     plans = []
 
     def special(
         cmd,
         _env,
         _ids,
-        _user = None,
+        _user=None,
     ):
         # A plan may ask more than once.
         reserve = backend._gpu_oom_headroom_mib(backend._restart_guard_intent)
@@ -139,7 +139,7 @@ def _special_backend(tmp_path, keeps):
         )
 
     backend._device_fit_target_argv = special
-    return backend, GgufLoadIntent(gguf_path = str(gguf), model_identifier = "test", n_ctx = 8192), plans
+    return backend, GgufLoadIntent(gguf_path=str(gguf), model_identifier="test", n_ctx=8192), plans
 
 
 @pytest.mark.parametrize(
@@ -153,7 +153,7 @@ def _special_backend(tmp_path, keeps):
         # No reserve helps: three more plans, then the launch without them.
         (lambda reserve: 1815, "1815", [0, 1024, 1536, 2048, 2560, 1024]),
     ],
-    ids = ["enough", "less-free", "two-steps", "never"],
+    ids=["enough", "less-free", "two-steps", "never"],
 )
 def test_the_reserve_grows_until_the_restart_keeps_more(tmp_path, keeps, target, reserves):
     backend, intent, plans = _special_backend(tmp_path, keeps)
@@ -163,6 +163,25 @@ def test_the_reserve_grows_until_the_restart_keeps_more(tmp_path, keeps, target,
     assert plans == reserves
     # The next load of the same settings starts from the strikes alone.
     assert backend._gpu_oom_headroom_mib(intent) == 1024
+
+
+@pytest.mark.parametrize("kv", [None, "q8_0"])
+def test_more_reserve_shortens_the_context_before_16_bit_kv_goes(tmp_path, kv):
+    backend, intent, _plans = _special_backend(
+        tmp_path, lambda reserve: 1815 + (reserve > 2000) * 512
+    )
+    fit_target, steps = backend._device_fit_target_argv, {}
+
+    def seen(cmd, *args):
+        reserve = backend._gpu_oom_headroom_mib(backend._restart_guard_intent)
+        steps[reserve] = llama_cpp._kv_step_enabled()
+        return fit_target(cmd + (["--cache-type-k", kv, "--cache-type-v", kv] if kv else []), *args)
+
+    backend._device_fit_target_argv = seen
+    _strike_and_respawn(backend, intent)
+    # A launch that crashed with 8 bits may keep them.
+    assert steps == {0: True, 1024: True, 1536: kv is not None, 2048: kv is not None}
+    assert llama_cpp._kv_step_enabled()
 
 
 def test_a_cancelled_restart_plans_no_further(tmp_path):
@@ -185,7 +204,7 @@ def test_a_cancelled_restart_plans_no_further(tmp_path):
 
 def test_a_shorter_planned_context_needs_no_second_plan(tmp_path):
     backend, gguf = _planned_ctx_backend(tmp_path)
-    intent = GgufLoadIntent(gguf_path = str(gguf), model_identifier = "test", n_ctx = 0)
+    intent = GgufLoadIntent(gguf_path=str(gguf), model_identifier="test", n_ctx=0)
     asked = []
     keeps_more = backend._keeps_more_free_than_crashed
     backend._keeps_more_free_than_crashed = lambda *a: asked.append(keeps_more(*a)) or asked[-1]
@@ -201,7 +220,7 @@ def test_gemma_does_not_start_again_as_it_crashed(tmp_path):
     profiles = {str(f): {**card, "free_mib": f, "gpu_oom_restarts": 1} for f in sizes}
     cells = ["cuda-linux|gemma4_26b_a4b_q4kxl|v32|g4|r64|" + p for p in profiles]
     (rows,) = H.plan_variants(
-        tmp_path, [(cells, {}, {"LAUNCH_PLAN_RELEASE": "1"})], profiles = profiles
+        tmp_path, [(cells, {}, {"LAUNCH_PLAN_RELEASE": "1"})], profiles=profiles
     )
     for cell, (row, _summary, _argv) in rows.items():
         assert row["error"] is None, cell

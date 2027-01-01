@@ -6816,6 +6816,9 @@ def _retry_failed_auto_tensor_split(load: Callable):
     return wrapped
 
 
+_GPU_OOM_REPLAN = threading.local()
+
+
 class _OomReservePlan(Exception):
     """Plan again with one more reserve step: this restart keeps too little more free than the crashed launch."""
 
@@ -6831,10 +6834,16 @@ def _plan_again_after_gpu_oom(load: Callable):
             return load(self, intent, load_cancel_event = load_cancel_event)
         with self._serial_load_lock:
             try:
+                crashed = getattr(self, "_gpu_oom_crashed_launch", None)
+                full_kv = crashed is not None and all(
+                    _kv_bytes_per_elem(t) >= 2 for t in _effective_main_cache_types(*crashed)
+                )
                 # The last plan is the one without more reserve, and it starts as it is.
                 for step in (*range(_GPU_OOM_REPLANS + 1), None):
                     self._gpu_oom_extra_steps = step or 0
                     self._gpu_oom_checks_plan = step is not None
+                    # With more reserve the context gives way, not the 16-bit K/V: 8 bits are less exact.
+                    _GPU_OOM_REPLAN.keeps_full_kv = bool(step and full_kv)
                     try:
                         return load(self, intent, load_cancel_event = load_cancel_event)
                     except _OomReservePlan:
@@ -6846,6 +6855,7 @@ def _plan_again_after_gpu_oom(load: Callable):
             finally:
                 self._gpu_oom_extra_steps = 0
                 self._gpu_oom_checks_plan = False
+                _GPU_OOM_REPLAN.keeps_full_kv = False
 
     return wrapped
 
@@ -10065,6 +10075,8 @@ _KV_STEP_TYPES = ("q8_0",)
 
 
 def _kv_step_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    if getattr(_GPU_OOM_REPLAN, "keeps_full_kv", False):
+        return False
     e = os.environ if env is None else env
     return (e.get(_KV_STEP_ENV) or "").strip().lower() not in {
         "0",
