@@ -22697,7 +22697,7 @@ class _MeasuredReserve(NamedTuple):
 
 
 _MEASURED_RESERVES = (
-    # RTX 3060 in a 32 GB PC with little free RAM: a full context left 140 MiB of the card free without this.
+    # RTX 3060 with little free RAM: a full context left 140 MiB of the card free without this.
     _MeasuredReserve(
         (11264, 12288),
         _QWEN4_ARCHS,
