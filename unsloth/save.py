@@ -2323,6 +2323,9 @@ def unsloth_save_model(
                 model, save_pretrained_settings["save_directory"], started
             )
         else:
+            # A PEFT model was written as a LoRA here, which has to stay.
+            if not push_to_hub and not isinstance(model, PeftModel) and _is_main_rank():
+                _move_aside_lora_adapter(save_pretrained_settings["save_directory"])
             _stitch_mtp_head(model, save_pretrained_settings["save_directory"])
 
         if push_to_hub and hasattr(model, "config"):
@@ -2617,6 +2620,8 @@ def unsloth_save_model(
             save_pretrained_settings["save_directory"] = new_save_directory
             save_pretrained_settings["push_to_hub"] = False
             internal_model.save_pretrained(**save_pretrained_settings)
+            if _is_main_rank():
+                _move_aside_lora_adapter(new_save_directory)
 
             filenames = os.listdir(new_save_directory)
 
@@ -2634,6 +2639,8 @@ def unsloth_save_model(
         else:
             with _internal_mtp_save():
                 internal_model.save_pretrained(**save_pretrained_settings)
+            if not save_pretrained_settings["push_to_hub"] and is_main_process and _is_main_rank():
+                _move_aside_lora_adapter(save_pretrained_settings["save_directory"])
     finally:
         for owner, quantizer in _detached_quantizers:
             owner.hf_quantizer = quantizer
@@ -7030,7 +7037,9 @@ def _move_aside_lora_adapter(save_directory):
     for name in _LORA_ADAPTER_FILES + (
         ADAPTER_GGUF_RECORD,
         ADAPTER_BASE_RECORD,
+        "frozen_tables.json",
         "mtp_head.safetensors",
+        "mtp_head.json",
     ):
         source = os.path.join(directory, name)
         if os.path.isfile(source):
@@ -10070,6 +10079,14 @@ def _restamp_index_total_size(save_directory, variant = None):
 _WEIGHTS_BEFORE = "weights_before_this_save"
 
 
+def _has_every_shard(directory, name):
+    if not name.endswith(".json"):
+        return True
+    with open(os.path.join(directory, name), encoding = "utf-8") as f:
+        shards = set(json.load(f).get("weight_map", {}).values())
+    return all(os.path.isfile(os.path.join(directory, shard)) for shard in shards)
+
+
 @contextmanager
 def _replaces_the_other_layout(save_directory, variant = None):
     """Moves aside old files a loader would read before this save's; never deletes them, they can be the user's."""
@@ -10095,7 +10112,7 @@ def _replaces_the_other_layout(save_directory, variant = None):
     after = stamps()
     new = {name for name in after if after[name] != before.get(name)}
     written = new.intersection(safe + pickled)
-    if len(written) != 1:
+    if len(written) != 1 or not _has_every_shard(directory, *written):
         return
     if written.issubset(safe):
         others = [name for name in safe if name in after.keys() - new]
@@ -11398,6 +11415,8 @@ def _unsloth_save_torchao_with_attached_config(
         else:
             with _replaces_the_other_layout(save_directory):
                 model.save_pretrained(save_directory, safe_serialization = safe_serialization)
+            if _is_main_rank():
+                _move_aside_lora_adapter(save_directory)
             tokenizer.save_pretrained(save_directory)
 
 
@@ -11815,6 +11834,8 @@ def _unsloth_save_torchao_with_given_config(
                     quantized_model.save_pretrained(
                         torchao_save_directory, safe_serialization = safe_serialization
                     )
+                if _is_main_rank():
+                    _move_aside_lora_adapter(torchao_save_directory)
                 tokenizer.save_pretrained(torchao_save_directory, token = token)
 
         finally:
@@ -12428,7 +12449,8 @@ def _unsloth_save_compressed_tensors(
         error_file = os.path.join(lora_tmp, "error.txt")
         env["UNSLOTH_EXPORT_ERROR_FILE"] = error_file
         try:
-            _run_compressed_quantize(cmd, env, local_dir, out_dir, needs_calibration)
+            with _replaces_the_other_layout(out_dir, variant):
+                _run_compressed_quantize(cmd, env, local_dir, out_dir, needs_calibration)
         except subprocess.CalledProcessError as e:
             raise RuntimeError(_compressed_quantize_error(scheme, e.returncode, error_file))
 
@@ -12447,6 +12469,8 @@ def _unsloth_save_compressed_tensors(
             raise RuntimeError(
                 f"Unsloth: {scheme} export failed - no quantization_config written to {cfg_path}"
             )
+        if _is_main_rank():
+            _move_aside_lora_adapter(out_dir)
 
         if push_to_hub:
             print(f"Unsloth: Uploading {scheme} checkpoint to '{repo_id}' ...")
@@ -12737,6 +12761,8 @@ def _unsloth_save_torchao(
                 f"Unsloth: torchao {kind} export failed - no quantization_config written to "
                 f"{cfg_path}"
             )
+        if _is_main_rank():
+            _move_aside_lora_adapter(out_dir)
 
         if push_to_hub:
             print(f"Unsloth: Uploading torchao {kind} checkpoint to '{repo_id}' ...")
