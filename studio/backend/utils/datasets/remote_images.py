@@ -48,6 +48,12 @@ def private_sources_allowed():
         return False
 
 
+def drop_refused_opt_in():
+    """The vision collator downloads links itself and reads only the variable, not the accounts."""
+    if os.environ.get(ALLOW_PRIVATE_ENV) and not private_sources_allowed():
+        del os.environ[ALLOW_PRIVATE_ENV]
+
+
 def _scheme(url):
     return url.split("://", 1)[0].lower() if "://" in url else ""
 
