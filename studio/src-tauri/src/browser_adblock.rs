@@ -137,11 +137,13 @@ fn settled() -> &'static watch::Sender<usize> {
     SETTLED.get_or_init(|| watch::channel(SOURCES.len()).0)
 }
 
-/// Only `||host^` rules (and `@@` exceptions), the ones a host name alone can enforce.
+/// Only `||host^` rules (and `@@` exceptions), the ones a host name alone can enforce. An exception for one
+/// file on named sites (a video player's ad script, say) lets the whole host pass on those sites.
 fn parse(text: &str, third_party: bool) -> List {
     static RULE: OnceLock<regex::Regex> = OnceLock::new();
     let rule = RULE.get_or_init(|| {
-        regex::Regex::new(r"^(@@)?\|\|([a-z0-9-]+(?:\.[a-z0-9-]+)+)\^(?:\$(.+))?$").unwrap()
+        regex::Regex::new(r"^(@@)?\|\|([a-z0-9-]+(?:\.[a-z0-9-]+)+)(\^|[/^][^$]+)(?:\$(.+))?$")
+            .unwrap()
     });
     let mut list = List::default();
     for found in text.lines().filter_map(|line| rule.captures(line.trim())) {
@@ -150,7 +152,7 @@ fn parse(text: &str, third_party: bool) -> List {
             ..Scope::default()
         };
         let mut options: Vec<&str> = Vec::new();
-        for option in found.get(3).map_or("", |m| m.as_str()).split(',') {
+        for option in found.get(4).map_or("", |m| m.as_str()).split(',') {
             let sites = option
                 .strip_prefix("domain=")
                 .or_else(|| option.strip_prefix("from="));
@@ -167,7 +169,11 @@ fn parse(text: &str, third_party: bool) -> List {
                 None => {}
             }
         }
-        let rules = if found.get(1).is_some() {
+        let exception = found.get(1).is_some();
+        if &found[3] != "^" && !(exception && !scope.on.is_empty()) {
+            continue;
+        }
+        let rules = if exception {
             if !options.is_empty() && options.iter().all(|o| COSMETIC_ONLY.contains(o)) {
                 continue;
             }
@@ -430,7 +436,8 @@ mod tests {
              ||image.example^$image\n||popup.site.example^$third-party,popup\n\
              ||bad.example^$all\n||other.example^$3p\n\
              @@||ok.ads.example^\n@@||hide.ads.example^$generichide\n\
-             @@||scoped.ads.example^$domain=a.example\n",
+             @@||scoped.ads.example^$domain=a.example\n@@||any.ads.example/ok.js$script\n\
+             @@||player.ads.example/js/ima.js$script,domain=video.example\n",
             false,
         );
         fn sorted<'a>(hosts: impl Iterator<Item = &'a String>) -> Vec<&'a str> {
@@ -453,7 +460,10 @@ mod tests {
             ["other.example", "scoped.example", "site.example"]
         );
         assert_eq!(sorted(list.allowed.everywhere.iter()), ["ok.ads.example"]);
-        assert_eq!(sorted(list.allowed.scoped.keys()), ["scoped.ads.example"]);
+        assert_eq!(
+            sorted(list.allowed.scoped.keys()),
+            ["player.ads.example", "scoped.ads.example"]
+        );
     }
 
     #[test]
