@@ -52,9 +52,12 @@ def test_pdf_extracts_markdown_table(tmp_path, monkeypatch):
     assert "#" in text or "|" in text
 
 
-@pytest.mark.parametrize("gap, left, merged", [(0, 290, False), (20, 290, False), (0, 50, False), (0, 290, True)])
+@pytest.mark.parametrize(
+    "gap, left, merged", [(0, 290, False), (20, 290, False), (0, 50, False), (0, 290, True)]
+)
 def test_invoice_totals_do_not_repeat_the_last_item(monkeypatch, gap, left, merged):
     import pymupdf
+
     pytest.importorskip("pymupdf4llm")
     from core.rag import config, parsers
 
@@ -62,7 +65,13 @@ def test_invoice_totals_do_not_repeat_the_last_item(monkeypatch, gap, left, merg
     with pymupdf.open() as doc:
         page = doc.new_page()
 
-        def cell(x, y, right, value, height = 24):
+        def cell(
+            x,
+            y,
+            right,
+            value,
+            height = 24,
+        ):
             page.draw_rect((x, y, right, y + height))
             page.insert_text((x + 5, y + 16), value, fontsize = 10)
 
@@ -80,9 +89,9 @@ def test_invoice_totals_do_not_repeat_the_last_item(monkeypatch, gap, left, merg
                         cell(x, y, right, "Service", height = 48)
                 else:
                     cell(x, y, right, text)
-        for i, (label, amount) in enumerate([
-            ("Subtotal", "$114.00"), ("Tax", "$5.00"), ("Total", "$119.00")
-        ]):
+        for i, (label, amount) in enumerate(
+            [("Subtotal", "$114.00"), ("Tax", "$5.00"), ("Total", "$119.00")]
+        ):
             y = 144 + gap + i * 24
             cell(left, y, 415, label)
             cell(415, y, 510, amount)
@@ -103,6 +112,7 @@ def test_invoice_totals_do_not_repeat_the_last_item(monkeypatch, gap, left, merg
 @pytest.mark.parametrize("full_row", [True, False])
 def test_pdf_table_with_a_blank_corner_keeps_merged_cells(monkeypatch, full_row):
     import pymupdf
+
     pytest.importorskip("pymupdf4llm")
     from core.rag import config, parsers
 
@@ -126,17 +136,20 @@ def test_pdf_table_with_a_blank_corner_keeps_merged_cells(monkeypatch, full_row)
 
 def test_a_box_above_the_last_invoice_column_does_not_repeat_its_prices(monkeypatch):
     import pymupdf
+
     pytest.importorskip("pymupdf4llm")
     from core.rag import config, parsers
 
     monkeypatch.setattr(config, "PDF_MARKDOWN", True)
     with pymupdf.open() as doc:
         page = doc.new_page()
-        for y, row in enumerate([
-            [(410, "No."), (460, "A-118")],
-            [(50, "Item"), (200, "Rate"), (410, "Amount")],
-            [(50, "Desk"), (200, "$24.00"), (410, "$48.00")],
-        ]):
+        for y, row in enumerate(
+            [
+                [(410, "No."), (460, "A-118")],
+                [(50, "Item"), (200, "Rate"), (410, "Amount")],
+                [(50, "Desk"), (200, "$24.00"), (410, "$48.00")],
+            ]
+        ):
             for (left, text), right in zip(row, [x for x, _ in row[1:]] + [510]):
                 page.draw_rect((left, 72 + y * 24, right, 96 + y * 24))
                 page.insert_text((left + 5, 88 + y * 24), text, fontsize = 10)
