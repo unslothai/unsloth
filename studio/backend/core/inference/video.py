@@ -3779,7 +3779,7 @@ def _ensure_mp4_encoder_available() -> None:
             or "Video generation needs the 'av' package (PyAV) to encode MP4s, and this install "
             "is missing it. Update Unsloth to restore it (in the desktop app: Settings, Check for "
             "updates; from a terminal: unsloth studio update). On a plain pip install: "
-            "pip install av"
+            'pip install "av!=19.2.0"'
         ) from exc
 
 
