@@ -36,6 +36,8 @@ _lease: Optional[dict[str, Any]] = None
 _loads_in_flight: dict[Optional[str], int] = {}
 # A sweep's loads waiting for its own previous work, which hold off a new lease too.
 _loads_waiting: dict[str, int] = {}
+# Even a completed Chat load supersedes a restore still waiting on detached work.
+_chat_load_epoch = 0
 # A sweep's own generations still running, by lease header.
 _generations_in_flight: dict[str, int] = {}
 # Chat turns being set up, before they register as a generation.
@@ -475,16 +477,21 @@ def _loads_pending(holder: Optional[str]) -> bool:
     )
 
 
-def _admit_load(holder: Optional[str]) -> Optional[bool]:
+def _admit_load(holder: Optional[str], *, chat_epoch: Optional[int] = None) -> Optional[bool]:
     """A load reloads the one llama-server, so mid-sweep it would run the next rows under other
     settings. Checked and counted under one lock, so a lease can't slip in between. None: the
     holder's previous load is still running (a stopped variant left detached), so wait for it."""
+    global _chat_load_epoch
     with _lease_lock:
         if _sweep_holds_against(holder):
+            return False
+        if chat_epoch is not None and chat_epoch != _chat_load_epoch:
             return False
         if holder is not None and _loads_in_flight.get(holder):
             return None
         _forget_expired_sweep(holder)
+        if holder is None:
+            _chat_load_epoch += 1
         _loads_in_flight[holder] = _loads_in_flight.get(holder, 0) + 1
         return True
 
@@ -497,10 +504,11 @@ async def _admit_load_in_turn(holder: Optional[str]) -> bool:
     with _lease_lock:
         if _sweep_holds_against(holder):
             return False
+        chat_epoch = _chat_load_epoch
         _loads_waiting[holder] = _loads_waiting.get(holder, 0) + 1
     try:
         await _own_generations_done(holder)
-        while (admitted := _admit_load(holder)) is None:
+        while (admitted := _admit_load(holder, chat_epoch = chat_epoch)) is None:
             await asyncio.sleep(0.1)
         return admitted
     finally:
