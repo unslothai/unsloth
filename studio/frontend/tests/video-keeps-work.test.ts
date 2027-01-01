@@ -106,6 +106,61 @@ test("a deployed adapter runs here, and the text it replaces can come back", () 
   assert.equal(prompt, "my own words");
 });
 
+test("Deploy to Video leaves the picture or clip of before out, and Undo brings it back", () => {
+  type Box = { heldStart: unknown; firstFrame: string | null; lastFrame: string | null; continuationClip: unknown };
+  const empty: Box = { heldStart: null, firstFrame: null, lastFrame: null, continuationClip: null };
+  const deploy = (had: Partial<Box>, prompt = "") => {
+    const chosen = { current: { ...empty, ...had } };
+    const said: string[] = [];
+    let undo = () => {};
+    const put = (name: keyof Box) => (next: unknown) => void (chosen.current = { ...chosen.current, [name]: next });
+    const openCreate = handler<() => unknown>(PAGE, "openCreate", {
+      chosen,
+      continued: { current: { dataUrl: "data:last-frame", clipId: "clip-1" } },
+      setHeldStart: put("heldStart"),
+      setFirstFrame: put("firstFrame"),
+      setLastFrame: put("lastFrame"),
+      setContinuationClip: put("continuationClip"),
+    });
+    handler<(args: object) => void>(PAGE, "handleDeployVideoAdapter", {
+      busy: null,
+      clipHere: false,
+      trainedLoraId: () => "style",
+      prompt,
+      setPrompt: (next: string | ((now: string) => string)) => (prompt = typeof next === "function" ? next(prompt) : next),
+      openCreate,
+      toast: (text: string, { action }: { action: { onClick: () => void } }) => {
+        said.push(text);
+        undo = action.onClick;
+      },
+      quantRevert: { current: null },
+      restoredClip: { current: null },
+      isH3PipelinePick: () => false,
+      loadOrStage: async () => true,
+    })({ catalogPath: "/x/style.safetensors", baseRepo: "org/wan", trigger: "in mystyle" });
+    return { chosen, said, undo: () => undo(), text: () => prompt };
+  };
+  const photo = deploy({ firstFrame: "data:photo", lastFrame: "data:end" }, "make the boat sail");
+  assert.deepEqual([photo.chosen.current, photo.text(), photo.said.length], [empty, "in mystyle", 1]);
+  photo.undo();
+  assert.deepEqual(
+    [photo.chosen.current, photo.text()],
+    [{ ...empty, heldStart: { dataUrl: "data:photo" }, lastFrame: "data:end" }, "make the boat sail"],
+  );
+
+  const next = deploy({ firstFrame: "data:last-frame" });
+  next.undo();
+  assert.deepEqual(next.chosen.current.heldStart, { dataUrl: "data:last-frame", clipId: "clip-1" }, "still the next part of its clip");
+
+  const clip = deploy({ continuationClip: "a clip" });
+  assert.deepEqual(clip.chosen.current, empty);
+  clip.chosen.current = { ...empty, firstFrame: "data:newer" };
+  clip.undo();
+  assert.deepEqual(clip.chosen.current, { ...empty, firstFrame: "data:newer" }, "a picture added since stays");
+
+  assert.deepEqual(deploy({}).said, [], "nothing taken out, nothing said");
+});
+
 test("a starter's size is a chosen one, so its model does not replace it on arrival", () => {
   const resolutionChosen = { current: false };
   let shown: unknown;

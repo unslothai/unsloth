@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Iterable, Optional
 
 from loggers import get_logger
+from utils.host_memory import SYSTEM_RAM_MIB
 
 logger = get_logger(__name__)
 
@@ -60,7 +61,7 @@ _H3_LARGER_SHARED_UNMAPPED_RAM_GIB = 64.0
 # Files mapped from disk: only the denoiser has to stay in RAM.
 _H3_LARGER_MAPPED_RAM_GIB = 28.0
 _H3_LARGER_CARD_GIB = 11.0
-_H3_SYSTEM_BYTES = 3 * 1024**3
+_H3_SYSTEM_BYTES = SYSTEM_RAM_MIB << 20
 
 
 def _h3_larger_file_allowed(larger: str) -> bool:

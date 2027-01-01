@@ -32,7 +32,8 @@ async def check(url, engine):
             page = await browser.new_page(viewport = {"width": 900, "height": 1100})
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
-            await page.goto(url)
+            # Vite builds the page on its first load, which takes a slow machine over 30 seconds.
+            await page.goto(url, timeout = 120_000)
             # The older reply's bar is autohidden, the path that unmounted its card.
             for reply, prompt in (("older", "457ms"), ("newest", "458ms")):
                 await page.mouse.move(890, 50)

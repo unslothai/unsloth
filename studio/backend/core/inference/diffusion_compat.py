@@ -34,6 +34,7 @@ from core.inference.diffusion_families import (
     gguf_flux2_inner_dim_from_header,
     resolve_local_gguf_child,
 )
+from utils.paths.path_utils import left_unread_in_a_list
 from utils.utils import hf_env_offline
 
 _GGUF_HEADER_BYTES = 256 * 1024
@@ -356,7 +357,7 @@ def flux2_inner_dim_for_pick(
     with _CACHE_LOCK:
         if key in _INNER_DIM_CACHE:
             return _INNER_DIM_CACHE[key]
-    if local is None and not allow_network:
+    if (local is None and not allow_network) or (local and left_unread_in_a_list(local)):
         return None
     if gguf_filename.lower().endswith(".safetensors"):
         inner_dim = _safetensors_flux2_inner_dim(repo_id, gguf_filename, token, local)
@@ -396,14 +397,15 @@ def flux2_pick_mismatch(
     gguf_filename: Optional[str],
     base_repo: Optional[str],
     hf_token: Optional[str] = None,
+    allow_network: bool = True,
 ) -> Optional[str]:
     if not gguf_filename or not str(getattr(fam, "name", "")).startswith("flux.2"):
         return None
     want = flux2_base_inner_dim(base_repo)
     if want is None:
         return None
-    got = flux2_inner_dim_for_pick(repo_id, gguf_filename, hf_token)
-    if got is not None and got != want:
+    got = flux2_inner_dim_for_pick(repo_id, gguf_filename, hf_token, allow_network = allow_network)
+    if got not in (None, want) and allow_network:
         got = _revalidated_inner_dim(repo_id, gguf_filename, hf_token, got)
     return flux2_mismatch_reason(
         Path(str(gguf_filename)).name,
@@ -504,7 +506,7 @@ def _speech_probe_architecture(
             if expires_at is None or time.monotonic() < expires_at:
                 return arch
             del _SPEECH_ARCH_CACHE[key]
-    if local is None and not allow_network:
+    if (local is None and not allow_network) or (local and left_unread_in_a_list(local)):
         return None
     prefix = (
         _read_local_header(local)
@@ -573,8 +575,9 @@ def assert_flux2_pick_compatible(
     gguf_filename: Optional[str],
     base_repo: Optional[str],
     hf_token: Optional[str] = None,
+    allow_network: bool = True,
 ) -> None:
-    reason = flux2_pick_mismatch(fam, repo_id, gguf_filename, base_repo, hf_token)
+    reason = flux2_pick_mismatch(fam, repo_id, gguf_filename, base_repo, hf_token, allow_network)
     if reason is not None:
         raise ValueError(reason)
 

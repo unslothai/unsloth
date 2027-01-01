@@ -85,6 +85,7 @@ import { taskModelSelection } from "./task-model-pick";
 import { TaskModelPicker, useTaskModelMissing } from "./task-model-picker";
 import { BARE_SELECT, CARD, PeriodRows, LONG_LIST, Row, ScheduleFields } from "./schedule-fields";
 import { ZonePicker } from "./zone-picker";
+import { isImeKey } from "@/lib/ime-key";
 
 const NOTIFY_LABELS: Record<TaskNotify, TranslationKey> = {
   all: "scheduledTasks.form.notifyAll",
@@ -377,7 +378,7 @@ export function TaskDialog({
           }
         }}
         onKeyDown={(event) => {
-          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+          if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !isImeKey(event.nativeEvent)) {
             event.preventDefault();
             void save();
           }

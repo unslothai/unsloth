@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 import types
+import weakref
 
 import pytest
 
@@ -126,8 +127,7 @@ def _slices(
     at_once,
     dim = 1,
 ):
-    q, k, v = tensors
-    one = 4 * (q.numel() + k.numel() + 2 * v.numel()) // q.shape[dim]
+    one = G._one_head(*tensors, dim)
     monkeypatch.setattr(G, "SLICE_BYTES", one * at_once)
     monkeypatch.setattr(G, "BACKWARD_SLICE_BYTES", one * at_once)
 
@@ -253,9 +253,55 @@ def test_backward_keeps_no_float32_copy(monkeypatch, on_a_gtx10):
 def test_a_float16_mask_is_kept_as_it_came(monkeypatch, on_a_gtx10):
     qkv, mask = _qkv(grad = True), torch.zeros(20, 28, dtype = torch.float16)
     out = G.wrap(STOCK)(*qkv, attn_mask = mask)
-    held = [c.cell_contents for c in out.grad_fn.attend.__closure__]
-    held = [t for t in held if isinstance(t, torch.Tensor)]
-    assert held and all(t is mask for t in held)
+    saved = out.grad_fn.saved_tensors
+    assert (
+        len(saved) == 4 and saved[3].data_ptr() == mask.data_ptr() and saved[3].dtype == mask.dtype
+    )
+
+
+@pytest.mark.parametrize("dtype", [torch.bool, torch.float16, torch.float32])
+def test_a_mask_changed_before_the_backward_is_not_followed(monkeypatch, on_a_gtx10, dtype):
+    qkv = _qkv(grad = True)
+    mask = torch.ones(20, 28, dtype = torch.bool).tril()
+    if dtype != torch.bool:
+        mask = torch.zeros(20, 28, dtype = dtype).masked_fill(~mask, -100.0)
+    out = G.wrap(STOCK)(*qkv, attn_mask = mask)
+    mask.fill_(1)
+    with pytest.raises(RuntimeError, match = "modified by an inplace operation"):
+        out.float().sum().backward()
+
+
+def test_a_mask_made_in_inference_mode_still_trains(on_a_gtx10):
+    qkv, ref = _qkv(grad = True), _qkv(grad = True)
+    with torch.inference_mode():
+        mask = torch.ones(20, 28, dtype = torch.bool).tril()
+    for function, tensors in ((G.wrap(STOCK), qkv), (STOCK, ref)):
+        function(*tensors, attn_mask = mask).float().sum().backward()
+    for a, b in zip(qkv, ref):
+        assert torch.allclose(a.grad.float(), b.grad.float(), atol = 4e-2)
+
+
+def test_a_cross_attention_stays_within_the_slice(monkeypatch, on_a_gtx10):
+    q, k, v = (
+        torch.empty(1, 24, n, 128, dtype = torch.float16, device = "meta") for n in (32768, 128, 128)
+    )
+    out = torch.empty(1, 24, 32768, 128, dtype = torch.float16, device = "meta")
+    for part in G._parts(24, G._one_head(q, k, v, 1), G.SLICE_BYTES):
+        assert sum(4 * t[:, part].numel() for t in (q, k, v, out)) <= G.SLICE_BYTES
+
+
+def test_torch_jit_script_reads_attention_after_the_change(monkeypatch):
+    if getattr(getattr(torch.jit, "script", None), "__module__", "") != "torch.jit._script":
+        pytest.skip("this torch has no torch.jit.script")
+
+    class Model(torch.nn.Module):
+        def forward(self, x: torch.Tensor):
+            return F.scaled_dot_product_attention(x, x, x)
+
+    _cards(monkeypatch, (6, 1))
+    assert G.attend_in_float32_on_gtx10()
+    x = torch.randn(1, 2, 8, 16)
+    assert torch.equal(torch.jit.script(Model())(x), STOCK(x, x, x))
 
 
 @pytest.mark.parametrize(
@@ -395,3 +441,156 @@ def test_packed_rows_take_the_same_way(monkeypatch, on_a_gtx10):
     seen.clear()
     packed._efficient_varlen(q.float(), k.float(), v.float(), torch.tensor([0, 20]), 20, 0.25, None)
     assert seen == [(torch.float32, 6, True)]
+
+
+def test_one_query_stays_float16_on_a_timed_card_only(monkeypatch):
+    _cards(monkeypatch, (7, 5), (6, 1))
+    monkeypatch.setattr(G, "_plain_cuda", lambda tensors: True)
+    monkeypatch.setattr(G, "TIMED_SLOW", {0})
+    for index, queries, expected in ((0, 1, False), (0, 2, True), (1, 1, True), (1, 2, True)):
+        tensors = [_tensor(index = index) for _ in range(3)]
+        for t in tensors:
+            t.shape = (1, 4, queries, 8)
+        assert G._in_half(*tensors) is expected
+
+
+@pytest.fixture
+def on_a_full_gtx16(monkeypatch):
+    """Dtypes of the calls to the stock function, which finds no memory in float32."""
+    monkeypatch.setattr(G, "_plain_cuda", lambda tensors: True)
+    monkeypatch.setattr(G, "TIMED_SLOW", {torch.empty(1).device.index})
+    seen = []
+
+    def stock(q, k, v, **kwargs):
+        seen.append(q.dtype)
+        if q.dtype == torch.float32:
+            raise torch.OutOfMemoryError("CUDA out of memory")
+        return STOCK(q, k, v, **kwargs)
+
+    return stock, seen
+
+
+@pytest.mark.parametrize("at_once", [1, 6])
+def test_a_full_gtx16_goes_on_in_float16(monkeypatch, on_a_full_gtx16, at_once):
+    stock, seen = on_a_full_gtx16
+    qkv, ref = _qkv(grad = True), _qkv(grad = True)
+    _slices(monkeypatch, qkv, at_once)
+    mask = torch.zeros(20, 28, dtype = torch.float16)
+    out = G.wrap(stock)(*qkv, attn_mask = mask)
+    assert seen == [torch.float32, torch.float16]  # at once, not part by part
+    good = STOCK(*ref, attn_mask = mask)
+    assert out.dtype == torch.float16 and torch.allclose(out.float(), good.float(), atol = 4e-3)
+    for t in (out, good):
+        t.float().square().sum().backward()
+    for a, b in zip(qkv, ref):
+        assert a.grad.dtype == torch.float16
+        assert torch.allclose(a.grad.float(), b.grad.float(), atol = 4e-2)
+
+
+def test_a_full_gtx16_keeps_the_finite_values_of_a_float32_mask(monkeypatch, on_a_full_gtx16):
+    stock, seen = on_a_full_gtx16
+    q = torch.zeros(1, 1, 3, 8, dtype = torch.float16)
+    inf = float("inf")
+    mask = torch.tensor([[0.0, -1e9, -1e9], [-1e9, -1e9, -1e9], [0.0, 0.0, -inf]])
+    v = torch.tensor([1.0, 2.0, 4.0], dtype = torch.float16)[None, None, :, None].expand(1, 1, 3, 8)
+    got = G.wrap(stock)(q, q, v, attn_mask = mask)
+    assert seen == [torch.float32, torch.float16]
+    assert torch.allclose(got.float(), STOCK(q.float(), q.float(), v.float(), mask), atol = 4e-3)
+
+
+def test_a_mask_in_float16_takes_one_bool_beside_it():
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    made = []
+
+    class Watch(TorchDispatchMode):
+        def __torch_dispatch__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            out = func(*args, **(kwargs or {}))
+            made.append((out.untyped_storage()._cdata, out.dtype))
+            return out
+
+    inf = float("inf")
+    mask = torch.tensor([0.0, 5.0, -1e9, -inf]).expand(2, 1, 3, 4)
+    with Watch():
+        cast = G._mask_as(mask, torch.float16)
+    assert cast[1, 0, 2].tolist() == [0.0, 5.0, torch.finfo(torch.float16).min, -inf]
+    assert sorted(str(dtype) for _, dtype in set(made)) == ["torch.bool", "torch.float16"]
+
+
+def test_a_full_gtx16_gets_every_block_back_before_float16(monkeypatch, on_a_full_gtx16):
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    stock, seen = on_a_full_gtx16
+    copies, left = [], []
+
+    class Copies(TorchDispatchMode):
+        def __torch_dispatch__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            out = func(*args, **(kwargs or {}))
+            if func is torch.ops.aten._to_copy.default and out.dtype == torch.float32:
+                copies.append(weakref.ref(out))
+            return out
+
+    def empty_cache():
+        seen.append("empty")
+        left.extend(c() for c in copies if c() is not None)
+
+    monkeypatch.setattr(torch.cuda, "empty_cache", empty_cache)
+    qkv = _qkv(grad = True)
+    _slices(monkeypatch, qkv, 4)
+    with Copies():
+        out = G.wrap(stock)(*qkv)
+        assert copies and not left and seen == [torch.float32, "empty", torch.float16]
+        seen.clear()
+        out.backward(torch.ones_like(out))
+    # One head at a time: the output is computed again, which the stock backward does not need.
+    assert not left and seen == [torch.float32, "empty"] * 2 + [torch.float16] * 6
+
+
+def test_a_full_gtx16_needs_one_set_of_gradients(monkeypatch, on_a_full_gtx16):
+    stock, seen = on_a_full_gtx16
+    q, k, v = _qkv(grad = True)
+    mask = torch.zeros(2, 1, 20, 28, dtype = torch.float16)
+    out = G.wrap(stock)(q, k[:1].expand_as(k), v[:, :1].expand_as(v), attn_mask = mask)
+    sets = []
+    monkeypatch.setattr(torch, "empty_like", lambda t: sets.append(t) or torch.zeros_like(t))
+    monkeypatch.setattr(G, "_parts", lambda *a: [slice(None)])
+    out.float().sum().backward()
+    assert len(sets) == 2 * 3 and seen[-1] == torch.float16  # for the two tries in float32 only
+    assert all(t.grad.dtype == torch.float16 for t in (q, k, v))
+
+
+def test_the_result_lies_in_memory_as_the_stock_one(monkeypatch, on_a_gtx10):
+    rows_first = lambda *qkv, **kwargs: (  # noqa: E731 - as the CUDA kernel
+        STOCK(*qkv, **kwargs).transpose(1, 2).contiguous().transpose(1, 2)
+    )
+    for at_once in (1, 2, 6):
+        qkv = _qkv()
+        _slices(monkeypatch, qkv, at_once)
+        assert G.wrap(rows_first)(*qkv).transpose(1, 2).is_contiguous()
+
+
+def test_dropout_in_training_is_left_to_the_kernel_below_autograd(on_a_full_gtx16):
+    stock, seen = on_a_full_gtx16
+    out = G.wrap(stock)(*_qkv(grad = True), dropout_p = 0.5)
+    out.float().sum().backward()
+    assert out.dtype == torch.float16 and seen == [torch.float16]  # no float32 copy for autograd
+
+
+def test_another_error_on_a_gtx16_is_raised(on_a_full_gtx16):
+    def broken(*args, **kwargs):
+        raise RuntimeError("CUDA error: an illegal memory access was encountered")
+
+    with pytest.raises(RuntimeError, match = "illegal memory access"):
+        G.wrap(broken)(*_qkv())

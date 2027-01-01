@@ -164,14 +164,20 @@ def _as_id_set(ids):
     return {i for i in ids if isinstance(i, int)}
 
 
-def fix_untrained_tokens(model, *args, **kwargs):
+def fix_untrained_tokens(model, tokenizer, *args, **kwargs):
+    if tokenizer is None:
+        # SFTTrainer without processing_class: TRL loads the tokenizer after this check.
+        tokenizer = getattr(model, "_saved_temp_tokenizer", None)
+        if tokenizer is None:
+            return
     from .models.fsdp2_load import has_sharded_vocab
+
     if has_sharded_vocab(model):
         logger.warning(
             "Unsloth: Skipping the untrained token fix: each rank holds only its rows of the embedding / lm_head."
         )
         return
-    return _fix_untrained_tokens(model, *args, **kwargs)
+    return _fix_untrained_tokens(model, tokenizer, *args, **kwargs)
 
 
 def zero_pad_embedding_rows(model, tokenizer):
@@ -589,10 +595,13 @@ def _fix_mistral_tools_chat_template(tokenizer):
 def _repair_chat_template(tokenizer):
     # Also fix the stored template: saves, exports and Dataset.map cache keys read it.
     from ._chat_template_repairs import repaired_model_template
+
+    # A processor has no name of its own.
+    name = getattr(getattr(tokenizer, "tokenizer", tokenizer), "name_or_path", None)
     for obj in _tokenizer_objects(tokenizer):
         template = getattr(obj, "chat_template", None)
         if isinstance(template, str):
-            new = repaired_model_template(template, getattr(obj, "name_or_path", None))
+            new = repaired_model_template(template, getattr(obj, "name_or_path", None) or name)
             if new != template:
                 obj.chat_template = new
     return tokenizer

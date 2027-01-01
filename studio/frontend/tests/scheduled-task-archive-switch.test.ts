@@ -40,6 +40,7 @@ const { TaskDialog } = loadDialog(
   {
     react: React,
     "react/jsx-runtime": jsxRuntime,
+    "@/lib/ime-key": { isImeKey: () => false },
     "@/lib/time-format": { useTimeFormat: () => "24h" },
     "@hugeicons/core-free-icons": {},
     "@/lib/folder-icons": {},

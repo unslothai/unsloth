@@ -169,7 +169,8 @@ def test_a_reused_checkpoint_is_staged_under_the_name_of_the_save_folder(tmp_pat
 
 
 class _LoraModel:
-    pass
+    def named_modules(self):
+        return []
 
 
 @pytest.fixture

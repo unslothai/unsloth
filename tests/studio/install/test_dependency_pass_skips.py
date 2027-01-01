@@ -705,7 +705,42 @@ def test_the_shipped_triton_requirement_still_parses() -> None:
     )
     assert parsed is not None
     url, revision, subdirectory = parsed
-    assert url.startswith("https://") and revision and subdirectory
+    assert url.startswith("https://") and subdirectory
+    # A branch of another project would let any later push to it reach every install.
+    assert re.fullmatch(r"[0-9a-f]{40}", revision)
+
+
+def test_a_build_from_the_branch_at_the_pinned_commit_is_kept(tmp_path, monkeypatch) -> None:
+    commit = "0123456789abcdef0123456789abcdef01234567"
+    req = tmp_path / "t.txt"
+    req.write_text(
+        f"triton_kernels @ git+https://example.invalid/triton.git@{commit}"
+        "#subdirectory=python/triton_kernels\n",
+        encoding = "utf-8",
+    )
+
+    def _recorded(commit_id):
+        payload = {
+            "url": "https://example.invalid/triton.git",
+            "subdirectory": "python/triton_kernels",
+            "vcs_info": {
+                "vcs": "git",
+                "requested_revision": "release/3.6.x",
+                "commit_id": commit_id,
+            },
+        }
+        return lambda _name: types.SimpleNamespace(read_text = lambda _file: json.dumps(payload))
+
+    def _no_network(*_args, **_kwargs):
+        raise AssertionError("a pinned commit must not ask the remote")
+
+    import importlib.metadata
+
+    monkeypatch.setattr(stack, "_git_remote_commit", _no_network)
+    monkeypatch.setattr(importlib.metadata, "distribution", _recorded(commit))
+    assert stack._direct_reference_is_installed(req, "triton_kernels") is True
+    monkeypatch.setattr(importlib.metadata, "distribution", _recorded("f" * 40))
+    assert stack._direct_reference_is_installed(req, "triton_kernels") is False
 
 
 def test_a_plugin_digest_is_stable_and_content_addressed(tmp_path) -> None:

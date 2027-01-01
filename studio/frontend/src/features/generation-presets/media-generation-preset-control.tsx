@@ -8,6 +8,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { isImeKey } from "@/lib/ime-key";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { cn } from "@/lib/utils";
 import { BookmarkIcon, TrashIcon } from "@/lib/hugeicons-derived";
@@ -226,7 +227,7 @@ export function MediaGenerationPresetControl({
               disabled={saving}
               onChange={(event) => setDraftName(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === "Enter" && canSave) {
+                if (event.key === "Enter" && canSave && !isImeKey(event.nativeEvent)) {
                   event.preventDefault();
                   save().catch(() => undefined);
                 }

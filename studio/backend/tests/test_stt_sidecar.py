@@ -102,7 +102,7 @@ def stub_audio_decoder(monkeypatch):
         stt_sidecar_module,
         "_decode_audio_bounded",
         # Second arg is the cancel event the real decoder polls in its frame loop.
-        lambda _audio, _cancel_event = None: np.zeros(8000, dtype = np.float32),
+        lambda _audio, _cancel_event = None: np.full(8000, 0.1, dtype = np.float32),
     )
     monkeypatch.setattr(
         "huggingface_hub.snapshot_download",
@@ -420,7 +420,7 @@ def test_english_only_model_omits_forbidden_generation_controls(monkeypatch):
 
     text = sidecar._transcribe_decoded(
         "owner/whisper-small.en",
-        np.zeros(160, dtype = np.float32),
+        np.full(160, 0.1, dtype = np.float32),
         {
             "task": "transcribe",
             "language": "en",
@@ -2079,3 +2079,51 @@ def test_unloading_an_empty_sidecar_skips_the_collection(monkeypatch):
     sidecar.unload(wait = False)
     sidecar.unload()
     assert collected == []
+
+
+def _spoken(
+    *spans,
+    seconds,
+    dtype = np.float32,
+):
+    samples = np.zeros(seconds * 16000, dtype = dtype)
+    for start, end in spans:
+        samples[start * 16000 : end * 16000 : 100] = 1 if dtype == np.int16 else 1 / 32768
+    return samples
+
+
+def test_whisper_hears_no_window_of_digital_silence(monkeypatch):
+    heard = []
+
+    class Engine:
+        generation_config = None
+
+        def transcribe_window(self, pcm, _kwargs, _cancel):
+            heard.append(np.frombuffer(pcm, dtype = np.float32))
+            return f"words {len(heard)}", len(heard[-1])
+
+    sidecar = WhisperSttSidecar(keep_alive_seconds = 0)
+    monkeypatch.setattr(sidecar, "load", lambda *_a, **_k: Engine())
+    monkeypatch.setattr(stt_sidecar_module, "_stt_quiet_window_end", lambda *_a: None)
+    audio, seen = _spoken((40, 41), (95, 96), seconds = 130), []
+    text = sidecar._transcribe_decoded("tiny", audio, {}, on_progress = seen.append)
+    assert text == "words 1 words 2"
+    assert [np.flatnonzero(pcm)[0] for pcm in heard] == [10 * 16000, 5 * 16000]
+    assert [event["processed_seconds"] for event in seen] == [30, 60, 90, 120, 130]
+    assert sidecar._transcribe_decoded("tiny", np.zeros(5 * 16000, np.float32), {}) == ""
+    assert len(heard) == 2
+
+
+@pytest.mark.parametrize("dtype", [np.int16, np.float32])
+def test_only_long_digital_silence_splits_a_recording(dtype):
+    def parts(*spans, seconds):
+        samples = _spoken(*spans, seconds = seconds, dtype = dtype)
+        blocks = stt_sidecar_module.pcm_blocks(samples)
+        found = stt_sidecar_module.sounding_parts(blocks, 16000, len(samples))
+        assert stt_sidecar_module.is_silent(samples) is (not found)
+        return [(round(start / 16000, 1), round(end / 16000, 1)) for start, end in found]
+
+    assert parts(seconds = 40) == []
+    assert parts((0, 5), (12, 13), seconds = 20) == [(0, 20)]
+    assert parts((9, 10), seconds = 19) == [(0, 19)]
+    assert parts((32, 34), (60, 61), seconds = 95) == [(32, 34), (60, 61)]

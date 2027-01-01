@@ -175,6 +175,65 @@ result = dict(
     grads = grads,
     weights = flat(False).tolist(),
 )
+
+
+def tool_loop():
+    """What the next prompt holds after a tool that answers differently in each process, or fails in one."""
+    import inspect
+
+    class Stop(Exception):
+        pass
+
+    def stop(*args, **kwargs):
+        raise Stop
+
+    async def later():
+        return f"async answer of rank {rank}"
+
+    def lookup():
+        return f"answer of rank {rank}"
+
+    def broken():
+        if rank == 0:
+            raise ValueError("down")
+        return "up"
+
+    sync, is_async = {"lookup": lookup, "broken": broken}, hasattr(trainer, "_async_tool_dicts")
+    trainer._tool_dict = trainer._sync_tool_dict = sync
+    trainer._sync_tool_dicts, trainer._async_tool_dicts = [sync] * 3, [{"later": later}] * 3
+    trainer.tools = [lookup, broken]
+    trainer.max_tool_calling_iterations = 1
+    trainer._get_tool_suffix_ids = lambda messages: [5] * len(messages)
+    trainer._generate_single_turn = stop
+    if getattr(trainer, "async_loop", None) is None:
+        import asyncio
+        import threading
+
+        trainer.async_loop = asyncio.new_event_loop()
+        threading.Thread(target = trainer.async_loop.run_forever, daemon = True).start()
+    names = [["lookup", "broken"], [], ["later"] if is_async else ["lookup"]]
+    calls = [
+        [dict(type = "function", function = dict(name = n, arguments = {})) for n in row] for row in names
+    ]
+    completions = [[dict(role = "assistant", content = "", tool_calls = c)] for c in calls]
+    given = dict(
+        prompts = [[dict(role = "user", content = "w100")] for _ in names],
+        prompt_ids = [[100]] * 3,
+        completion_ids = [[7, 2]] * 3,
+        completions = completions,
+        logprobs = [[0.0, 0.0]] * 3,
+        images = None,
+    )
+    wanted = inspect.signature(trainer._tool_call_loop).parameters
+    try:
+        trainer._tool_call_loop(**{key: given.get(key) for key in wanted})
+    except Stop:
+        pass
+    return [[m["content"] for m in row if m["role"] == "tool"] for row in completions]
+
+
+if hasattr(trainer, "_tool_call_loop"):
+    result["tools"] = tool_loop()
 with open(os.path.join(out, f"result_{tp}_{rank}.json"), "w", encoding = "utf-8") as f:
     json.dump(result, f)
 if tp > 1:

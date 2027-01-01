@@ -36,6 +36,7 @@ def _attention_functions():
     namespace = dict(
         torch = torch,
         torch_matmul = torch.matmul,
+        SLOW_HALF_CARDS = set(),
         torch_nn_functional_softmax = F.softmax,
         scaled_dot_product_attention = F.scaled_dot_product_attention,
         SDPA_HAS_GQA = True,

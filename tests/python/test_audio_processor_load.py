@@ -149,7 +149,9 @@ def test_causal_lm_wrapper_breaks_whisper_training():
     broken = peft.get_peft_model(
         model, peft.LoraConfig(r = 4, target_modules = ["q_proj", "v_proj"], task_type = "CAUSAL_LM")
     )
-    with pytest.raises(TypeError, match = "multiple values for keyword argument 'input_ids'"):
+    with pytest.raises(
+        TypeError, match = "(multiple values for|unexpected) keyword argument 'input_ids'"
+    ):
         broken(**batch)
 
     model, batch = _tiny_whisper()

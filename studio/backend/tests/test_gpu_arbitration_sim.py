@@ -990,9 +990,9 @@ def test_a_loading_image_is_held_in_full_by_chat_sizing(vram, monkeypatch):
     v.load_image(24, headroom_gb = 8, policy = "fit")
     monkeypatch.setattr(v.residency, "_media_busy", lambda owner: (True, False))
     assert v.residency.media_unallocated_mib() == {0: 24 * GIB}
-    assert llama_cpp._net_of_unallocated_vram([(0, 60 * GIB, 0)], {0: 24 * GIB}) == [
-        (0, 60 * GIB, 0)
-    ]  # an integrated GPU's reading already counts shared memory
+    assert llama_cpp._net_of_other_models_vram(
+        [(0, 60 * GIB, 0)], {0: 24 * GIB}, {0: 24 * GIB}
+    ) == [(0, 36 * GIB, 0)]
 
 
 @pytest.mark.parametrize("alongside", [False, True])
@@ -1296,13 +1296,15 @@ def test_extra_chat_load_that_evicts_the_image_keeps_the_chat_loader(vram):
 def test_smaller_native_load_replacing_the_primary_fits_beside_a_tightly_packed_image(
     vram, monkeypatch, policy
 ):
-    """The image is admitted with no slack: 6.5 GB weights plus 2.5 GB headroom."""
+    """The image is admitted with no slack: 2.5 GB of it is headroom."""
     from routes import inference as inf
 
     v = vram(24)
     v.policy = policy
     v.load_chat(14)
-    assert v.load_image(9, headroom_gb = 2.5, policy = policy) == []
+    image = v.residency.MediaNeed({0: 1}, weights_mib = 1, headroom_mib = 0, kind = "image")
+    margin_gb = v.residency._fit_margin_mib(image, {"total_mib": 24 * 1024}) / 1024
+    assert v.load_image(24 - 14 - margin_gb, headroom_gb = 2.5, policy = policy) == []
     placement = _placement((0,), native_gb = 2.0)
     kwargs = inf._chat_fit_kwargs(SimpleNamespace(is_gguf = False), placement, policy, {0: 14.0})
     assert v.load(arb.CHAT, {0: 2 * GIB}, replacing = True, **kwargs) == []

@@ -17,6 +17,9 @@ diffusers = pytest.importorskip("diffusers")
 from safetensors.torch import save_file  # noqa: E402
 
 from core.inference import diffusion_lora_files as lf  # noqa: E402
+from core.inference.diffusion_torchao_patches import install_peft_torchao_dispatch_guard  # noqa: E402
+
+install_peft_torchao_dispatch_guard()  # PEFT asks the newest torchao for classes it no longer has
 
 RANK = 4
 FLUX3 = "flux.3-klein"
@@ -387,6 +390,41 @@ def test_an_sdxl_file_diffusers_saves_in_two_spellings_keeps_its_strength(
         torch.testing.assert_close(got[name], want[name], rtol = 1e-4, atol = 1e-5)
 
 
+@pytest.mark.parametrize(
+    "family,factory,component,stem",
+    [
+        ("sdxl", _sdxl, "unet", f"{_SDXL_BLOCK}.attn1.to_q"),
+        ("z-image", zimage, "transformer", "layers.0.attention.to_q"),
+    ],
+)
+def test_training_dropout_stays_off_during_inference(tmp_path, family, factory, component, stem):
+    pipe = factory()
+    model = getattr(pipe, component).eval()
+    out_f, in_f = model.get_submodule(stem).weight.shape
+    a, b = _pair(in_f, out_f, 7)
+    config = {"r": RANK, "lora_alpha": RANK // 2, "target_modules": [stem], "lora_dropout": 0.1}
+    saved = {f"{component}.{key}": value for key, value in config.items()}
+    down, up = ("lora.down", "lora.up") if component == "unet" else ("lora_A", "lora_B")
+    path = str(tmp_path / "trained.safetensors")
+    save_file(
+        {f"{component}.{stem}.{down}.weight": a, f"{component}.{stem}.{up}.weight": b},
+        path,
+        metadata = {"lora_adapter_metadata": json.dumps(saved)},
+    )
+    lf.load_adapter(pipe, path, "style", family)
+    lf.set_adapter_weights(pipe, ["style"], [1.0])
+    layer = model.get_submodule(stem)
+    with torch.inference_mode():
+        x = torch.ones(8, in_f)
+        want = layer.get_base_layer()(x) + 0.5 * ((x @ a.T) @ b.T)
+        before = torch.get_rng_state()
+        first = layer(x)
+        assert torch.equal(first, layer(x))
+        assert torch.equal(before, torch.get_rng_state())
+        torch.testing.assert_close(first, want)
+    assert type(layer.lora_dropout["style"]) is torch.nn.Identity
+
+
 def _tiny_clip():
     transformers = pytest.importorskip("transformers")
     config = transformers.CLIPTextConfig(
@@ -740,6 +778,22 @@ def _flux2_file(lead, spelling, alpha, native):
 def test_every_flux2_spelling_reaches_every_layer(tmp_path, family, lead, native, spelling, alpha):
     pipe, file, want = _flux2_file(lead, spelling, alpha, native)
     lf.load_adapter(pipe, _save(tmp_path, file), "x", family)
+    _assert_changes(pipe, want)
+
+
+@pytest.mark.parametrize("lead", ["diffusion_model.", "base_model.model.", ""])
+@pytest.mark.parametrize("spelling", [("lora_A", "lora_B"), ("lora_down", "lora_up")])
+def test_a_native_flux2_file_gives_the_last_norm_its_halves_in_diffusers_order(
+    tmp_path, lead, spelling
+):
+    pipe, file, want = _flux2_file(lead, spelling, None, True)
+    layer = pipe.transformer.norm_out.linear
+    a, b = _pair(layer.in_features, layer.out_features, 77)
+    stem = f"{lead}final_layer.adaLN_modulation.1"
+    file[f"{stem}.{spelling[0]}.weight"], file[f"{stem}.{spelling[1]}.weight"] = a, b
+    shift, scale = (b @ a).chunk(2)
+    want["norm_out.linear"] = torch.cat((scale, shift))
+    lf.load_adapter(pipe, _save(tmp_path, file), "x", "flux.2-klein")
     _assert_changes(pipe, want)
 
 

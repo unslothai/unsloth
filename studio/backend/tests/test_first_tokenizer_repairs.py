@@ -77,6 +77,7 @@ def _preview_text(monkeypatch, source, row):
 
 @pytest.mark.parametrize("row", [_ALPACA, _CHAT], ids = ["alpaca", "chat"])
 def test_training_rows_and_preview_use_the_repaired_template(tmp_path, monkeypatch, row):
+    pytest.importorskip("unsloth_zoo.dataset_utils")
     pytest.importorskip("unsloth.tokenizer_utils")
     import core.training.trainer as trainer_mod
 
@@ -100,7 +101,8 @@ def test_training_rows_and_preview_use_the_repaired_template(tmp_path, monkeypat
     assert _preview_text(monkeypatch, source, row) == _TEXT
 
 
-def test_a_mac_repairs_the_template_without_trl(monkeypatch):
+@pytest.mark.parametrize("named", ["tokenizer", "processor"])
+def test_a_mac_repairs_the_template_without_trl(monkeypatch, named):
     from types import SimpleNamespace
 
     from utils.datasets import chat_templates
@@ -108,11 +110,10 @@ def test_a_mac_repairs_the_template_without_trl(monkeypatch):
     monkeypatch.setattr(chat_templates, "_is_mlx_runtime", lambda: True)
     monkeypatch.setitem(sys.modules, "unsloth.tokenizer_utils", None)
     inner = SimpleNamespace(chat_template = _QWEN3_INSTRUCT)
-    tokenizer = SimpleNamespace(
-        chat_template = _QWEN3_INSTRUCT,
-        name_or_path = "/hub/models--unsloth--Qwen3-4B-Instruct-2507/snapshots/1",
-        tokenizer = inner,
-    )
+    tokenizer = SimpleNamespace(chat_template = _QWEN3_INSTRUCT, tokenizer = inner)
+    # A processor has no name of its own.
+    owner = inner if named == "processor" else tokenizer
+    owner.name_or_path = "/hub/models--unsloth--Qwen3-4B-Instruct-2507/snapshots/1"
 
     assert chat_templates.with_loader_repairs(tokenizer) is tokenizer
     assert "loop.last" not in tokenizer.chat_template

@@ -334,17 +334,20 @@ def test_trainable_embedding_tokens_keep_the_embedding_in_the_export(pair, tmp_p
 
 
 @pytest.mark.parametrize(
-    "rocm,arch,env,kernel",
+    "rocm,arch,env,triton,kernel",
     [
-        (True, "gfx1201", None, True),
-        (True, "gfx1151", None, True),
-        (True, "gfx1200", None, True),
-        (True, "gfx1100", None, False),
-        (True, "gfx1201", "0", False),
-        (False, "", None, False),
+        (True, "gfx1201", None, True, True),
+        (True, "gfx1151", None, True, True),
+        (True, "gfx1200", None, True, True),
+        (True, "gfx1200", None, False, False),
+        (True, "gfx1100", None, True, False),
+        (True, "gfx1201", "0", True, False),
+        (False, "", None, False, False),
     ],
 )
-def test_radeon_unpacks_the_head_with_the_kernel(pair, monkeypatch, rocm, arch, env, kernel):
+def test_radeon_unpacks_the_head_with_the_kernel(
+    pair, monkeypatch, rocm, arch, env, triton, kernel
+):
     dense, packed = pair
     head = packed.lm_head
     reference = SimpleNamespace(**{**vars(gp.gguf_ops()), "name": "reference"})
@@ -357,6 +360,7 @@ def test_radeon_unpacks_the_head_with_the_kernel(pair, monkeypatch, rocm, arch, 
     monkeypatch.setattr(gp, "gguf_ops", lambda: reference)
     monkeypatch.setattr(gp, "gguf_eager_ops", lambda: SimpleNamespace(dequantize = dequantize))
     monkeypatch.setattr(gp, "_ON_ROCM", rocm)
+    monkeypatch.setattr(gp, "_zoo_unpacks_with_triton", lambda device: triton)
     properties = SimpleNamespace(gcnArchName = f"{arch}:sramecc-:xnack-")
     monkeypatch.setattr(torch.cuda, "get_device_properties", lambda device: properties)
     measured = gph._kernel_decode_measured.__wrapped__(torch.device("cuda", 0))

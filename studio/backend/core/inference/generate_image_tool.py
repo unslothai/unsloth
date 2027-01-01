@@ -875,6 +875,21 @@ def _names_resident(selected: str, status: dict) -> bool:
     return False
 
 
+def _gallery_refusal() -> Optional[str]:
+    """Asked before a swap, which stops the chat model."""
+    import asyncio
+
+    from fastapi import HTTPException
+
+    from routes.gallery_write import require_gallery_available
+
+    try:
+        asyncio.run(require_gallery_available("images"))
+    except HTTPException as exc:
+        return _http_error(exc)
+    return None
+
+
 def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) -> str:
     import asyncio
 
@@ -914,6 +929,8 @@ def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) 
             return ERR_NOT_LOADED
         if arguments.get("edit_image") and edit_workflow(_workflows_after_swap()) is None:
             return CANNOT_EDIT
+        if refusal := _gallery_refusal():
+            return refusal
         return _run_with_swap(arguments, prompt, workdir, cancel_event, timeout, account, loop)
     pinned_resident = None
     if selected := request_image_model.get():

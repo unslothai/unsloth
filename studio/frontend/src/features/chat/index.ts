@@ -93,6 +93,7 @@ export {
 } from "./api/chat-api";
 export { fallbackTitleFromUserText, titleCheckpoint } from "./utils/chat-title";
 export { generateTitleWithModel } from "./utils/generate-title";
+export { useServerFolderPick } from "./hooks/use-server-folder-pick";
 export type {
   ApiMonitorEntry,
   BackendModelDetails,

@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { numberedSourceMarks, withoutSourceMarks } from "../src/components/assistant-ui/citation-refs.ts";
 import { characterChatTranscript } from "../src/features/characters/export-transcript.ts";
 import vm from "node:vm";
 import ts from "./helpers/typescript.mjs";
@@ -108,6 +109,8 @@ async function exportedBodies(turns: unknown[] = TURNS) {
     replyModel,
     orderByParentChain,
     characterChatTranscript,
+    numberedSourceMarks,
+    withoutSourceMarks,
     unwrapPastedTextContent,
     toolResultModelText: (result: unknown) => result,
     contentBlocksToMarkdownBlocks,

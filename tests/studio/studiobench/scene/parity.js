@@ -349,9 +349,11 @@
           return { visible_attempted: false, reason: "the visibility observer was never installed" };
         }
         // IntersectionObserver computes during rendering.
-        await new Promise((resolve) => {
-          requestAnimationFrame(() => requestAnimationFrame(resolve));
-        });
+        await (window.__sbNextPaint
+          ? window.__sbNextPaint()
+          : new Promise((resolve) => {
+              requestAnimationFrame(() => requestAnimationFrame(resolve));
+            }));
         const records = VIS.obs.takeRecords();
         for (const entry of records) {
           if (entry.isIntersecting && typeof entry.target.__sbOrdinal === "number") {

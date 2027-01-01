@@ -1132,7 +1132,7 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
         two = _q(cp = 2, cp_backend = "ulysses", **{**moe_q, **extra})
         assert caps.cell_status(two)[0] == "supported", (extra, caps.cell_status(two))
         caps.check(two)
-        for more in (dict(cp = 4), dict(dp = 4), dict(cp_backend = "ring")):
+        for more in (dict(cp = 8), dict(dp = 4), dict(cp_backend = "ring")):
             wider = dataclasses.replace(two, **more)
             assert caps.cell_status(wider)[0] != "supported", (extra, more)
     caps.check(_q(dp = 2, cp = 2, fsdp2 = True, cp_backend = "ulysses", **moe_q))
@@ -1157,7 +1157,7 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
         (dict(expert_lora = False), "not run yet"),
     ):
         with pytest.raises(NotImplementedError, match = why):
-            caps.check(_q(cp = 4, cp_backend = "ulysses", **{**moe_q, **extra}))
+            caps.check(_q(cp = 8, cp_backend = "ulysses", **{**moe_q, **extra}))
     aux_cp = _q(cp = 2, cp_backend = "ulysses", router_aux_loss = True, **moe_q)
     assert caps.cell_status(aux_cp)[0] == "supported"
     caps.check(aux_cp)
@@ -1166,7 +1166,7 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
     )
     caps.check(_q(dp = 2, cp = 2, fsdp2 = True, cp_backend = "ulysses", router_aux_loss = True, **moe_q))
     with pytest.raises(NotImplementedError, match = r"no numeric parity"):
-        caps.check(_q(cp = 4, cp_backend = "ulysses", router_aux_loss = True, memory = "gc", **moe_q))
+        caps.check(_q(cp = 8, cp_backend = "ulysses", router_aux_loss = True, memory = "gc", **moe_q))
     with pytest.raises(
         NotImplementedError, match = r"^Unsloth: MoE x pp / cp: .*run it without context parallel"
     ):
@@ -1191,9 +1191,10 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
             if family.startswith("qwen4") and mode == "lora":
                 continue
             gc = dataclasses.replace(q, memory = "unsloth_offload")
-            if mode == "lora" and (family in caps._MOE_CP2_FAMILIES or family == "qwen3_5_moe"):
+            ran = (*caps._MOE_CP2_FAMILIES, "qwen3_5_moe")
+            if family in (caps._CP_MOE_ROUTER_LOSS if mode == "full" else ran):
                 assert caps.cell_status(gc)[0] == "supported", (family, caps.cell_status(gc))
-                gc = dataclasses.replace(gc, cp = 4)
+                gc = dataclasses.replace(gc, cp = 8)
             # The rest ran without checkpointing: Unsloth's checkpoint stays unadvertised there.
             assert caps.cell_status(gc)[0] != "supported", (family, mode, caps.cell_status(gc))
             with pytest.raises(NotImplementedError):
@@ -1260,8 +1261,8 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
     with pytest.raises(NotImplementedError, match = r"Qwen3-MoE only"):
         caps.check(_q(pp = 2, pp_schedule = "gpipe", **{**full, "family": "mixtral"}))
     with pytest.raises(NotImplementedError, match = r"no numeric parity"):
-        caps.check(_q(pp = 3, pp_schedule = "gpipe", memory = "gc", **moe_q))
-    for stages in (2, 4):
+        caps.check(_q(pp = 5, pp_schedule = "gpipe", memory = "gc", **moe_q))
+    for stages in (2, 3, 4):
         caps.check(_q(pp = stages, pp_schedule = "gpipe", memory = "gc", **moe_q))
     caps.check(_q(pp = 2, dp = 2, pp_schedule = "gpipe", memory = "gc", **moe_q))
     with pytest.raises(NotImplementedError, match = r"no numeric parity"):
@@ -1987,6 +1988,105 @@ def test_pp_replica_restores_detached_layers_with_the_live_adapter_state():
     assert not any(m.disable_adapters for m in detached.modules() if isinstance(m, BaseTunerLayer))
     assert {n: p.requires_grad for n, p in detached.named_parameters()} == grads
     assert "_apply_adapter_state(module, adapters)" in inspect.getsource(pp_env.gather_replica)
+
+
+@pytest.mark.parametrize("second", ["same", "without"])
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"modules_to_save": ["embed_tokens"]},
+        {"trainable_token_indices": {"embed_tokens": [1, 2, 3]}},
+        {},
+    ],
+    ids = ["modules_to_save", "trainable_token_indices", "lora"],
+)
+def test_pp_stage_follows_the_adapters_of_the_last_one(extra, second):
+    import copy
+
+    from peft import LoraConfig, get_peft_model
+
+    from unsloth.models import pp_env
+
+    class Model(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embed_tokens = torch.nn.Embedding(16, 8)
+            self.proj = torch.nn.Linear(8, 8)
+
+        def forward(self, ids):
+            return self.proj(self.embed_tokens(ids))
+
+        def get_input_embeddings(self):
+            return self.embed_tokens
+
+    lora = dict(r = 2, target_modules = ["proj"])
+    driver = get_peft_model(Model(), LoraConfig(**lora, **extra))
+    driver.add_adapter("ref", LoraConfig(**lora, **(extra if second == "same" else {})))
+    with torch.no_grad():
+        for name, p in driver.named_parameters():
+            if "default" in name or "ref" in name:
+                p.add_(torch.randn_like(p))
+    driver.set_adapter("default")
+    stage, ids = copy.deepcopy(driver), torch.arange(8)[None]
+    grads = {n: p.requires_grad for n, p in stage.named_parameters()}
+
+    def follows():
+        state = pp_env._adapter_state(
+            driver.base_model.model.proj
+        )  # the last stage has no embeddings
+        pp_env._apply_adapter_state(stage, state)
+        assert torch.equal(stage(ids), driver(ids))
+        assert pp_env._adapter_state(driver) == state
+        return stage(ids)
+
+    policy = follows()
+    with driver.disable_adapter():
+        assert not torch.equal(follows(), policy)
+    assert torch.equal(follows(), policy)
+    driver.set_adapter("ref")
+    assert not torch.equal(follows(), policy)
+    driver.set_adapter("default")
+    assert torch.equal(follows(), policy)
+    assert {n: p.requires_grad for n, p in stage.named_parameters()} == grads
+
+
+def test_pp_stages_leave_the_reference_pass_when_a_step_fails():
+    import contextlib
+    import copy
+    from types import SimpleNamespace
+
+    from peft import LoraConfig, get_peft_model
+
+    from unsloth.models import pp_driver, pp_env
+
+    def rank(model, is_driver):
+        driver = object.__new__(pp_driver.PipelineDriver)
+        driver.__dict__.update(
+            model = model, is_driver = is_driver, active = False, broken = None, records = {}, driver_rank = 1
+        )
+        driver.stage, driver.trainer = SimpleNamespace(replica = None), lambda: None
+        driver._as_one_process = contextlib.nullcontext
+        return driver
+
+    model = get_peft_model(
+        torch.nn.Sequential(torch.nn.Embedding(4, 4), torch.nn.Linear(4, 4)),
+        LoraConfig(r = 2, target_modules = ["1"], modules_to_save = ["0"]),
+    )
+    last, first = rank(model, True), rank(copy.deepcopy(model), False)
+    told = []
+    last._tell, first._tell = told.append, lambda message: told[0]
+
+    def step():
+        with model.disable_adapter():
+            pp_env._apply_adapter_state(first.model, last._adapters())
+            raise ValueError("bad batch")
+
+    with pytest.raises(ValueError, match = "bad batch"):
+        last.run(step)
+    with pytest.raises(RuntimeError, match = "bad batch"):
+        first.run(None)
+    off = [m for m in first.model.modules() if getattr(m, "disable_adapters", False) is True]
+    assert not off
 
 
 @pytest.mark.parametrize(

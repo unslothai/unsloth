@@ -104,6 +104,20 @@ def test_rl_refuses_the_minimax_m1_lightning_hybrid():
         _rl(model)
 
 
+def test_only_the_model_that_trains_must_have_its_vision_tower_frozen():
+    distributed = types.SimpleNamespace(
+        distributed_type = types.SimpleNamespace(name = "MULTI_GPU"),
+        num_processes = 2,
+        dispatch_batches = None,
+    )
+    trainer = types.SimpleNamespace(accelerator = distributed, train_dataset = None, eval_dataset = None)
+    model, reference = _llama_style(), _llama_style()
+    reference.vision_tower = torch.nn.Linear(2, 2)
+    cp._check_cp_trainer(trainer, 2, "ulysses", [model, reference])
+    with pytest.raises(NotImplementedError, match = "vision / audio tower"):
+        cp._check_cp_trainer(trainer, 2, "ulysses", [reference, model])
+
+
 def test_rl_keeps_accepting_llama_style_attention():
     model = _llama_style()
     assert not cp._generic_hf_attention(model)

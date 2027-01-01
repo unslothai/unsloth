@@ -3389,8 +3389,42 @@ def _fp8_meta_model(auto_model, config, model_name, trust_remote_code, **hub_kwa
         )
 
 
-def _fp8_block_skips(auto_model, config, model_name, trust_remote_code, **hub_kwargs):
-    """Modules kept 16-bit in block FP8 (torchao needs 128-multiple widths), or None."""
+def _kept_in_fp32(model):
+    """A test for the names of weights that Transformers keeps in float32 in a bf16 model."""
+    names = list(getattr(model, "_keep_in_fp32_modules_strict", None) or ())
+    if not names:
+        return lambda name: False
+    try:
+        from transformers.core_model_loading import build_glob_alternation
+    except ImportError:  # Transformers 4 matches whole parts of a name only
+        return re.compile("|".join(rf"(?:^|\.){name}(?:$|\.)" for name in names)).search
+    return build_glob_alternation(names)[0].search
+
+
+def _fp8_auto_model(config, trust_remote_code):
+    """The picture class, unless only the text class knows the model although its config has a vision part."""
+    from transformers import AutoModelForCausalLM, AutoModelForImageTextToText
+
+    auto_map = (trust_remote_code and getattr(config, "auto_map", None)) or {}
+    pictures, text = (
+        type(config) in auto._model_mapping or auto.__name__ in auto_map
+        for auto in (AutoModelForImageTextToText, AutoModelForCausalLM)
+    )
+    return AutoModelForCausalLM if text and not pictures else AutoModelForImageTextToText
+
+
+def _fp8_block_skips(
+    auto_model,
+    config,
+    model_name,
+    trust_remote_code,
+    *,
+    block = True,
+    classifier = False,
+    **hub_kwargs,
+):
+    """Modules not quantized: a classifier's whole head, layers the model keeps in float32 (torchao's row mode refuses
+    them); in block FP8 also widths torchao cannot take. Or None."""
     try:
         from transformers.quantizers.base import get_keys_to_not_convert
     except ImportError:
@@ -3399,10 +3433,17 @@ def _fp8_block_skips(auto_model, config, model_name, trust_remote_code, **hub_kw
     model = _fp8_meta_model(auto_model, config, model_name, trust_remote_code, **hub_kwargs)
     if model is None:
         return None
+    outside = _outside_backbone(model) if classifier else lambda name: False
+    in_fp32 = _kept_in_fp32(model)
     odd = [
         name
         for name, module in model.named_modules()
-        if isinstance(module, torch.nn.Linear) and any(size % 128 for size in module.weight.shape)
+        if isinstance(module, torch.nn.Linear)
+        and (
+            outside(name)
+            or in_fp32(f"{name}.weight")
+            or (block and any(size % 128 for size in module.weight.shape))
+        )
     ]
     return sorted({*odd, *get_keys_to_not_convert(model)}) if odd else None
 
@@ -3542,6 +3583,32 @@ def _copy_tokenizer_files(
     return count
 
 
+def _outside_backbone(model):
+    """Tells whether a name belongs to a classifier's head."""
+    from transformers import PreTrainedModel
+
+    backbones = tuple(
+        name + "." for name, child in model.named_children() if isinstance(child, PreTrainedModel)
+    )
+    return lambda name: bool(backbones) and not name.startswith(backbones)
+
+
+def _classifier_class(config, load_config):
+    """The auto class that loads `load_config` if `config` is of a classifier or reward model, else None."""
+    import transformers
+    from ._utils import resolve_model_class
+
+    for name in getattr(config, "architectures", None) or ():
+        for task in ("SequenceClassification", "TokenClassification"):
+            auto_model = getattr(transformers, f"AutoModelFor{task}")
+            if (
+                name.endswith(f"For{task}")
+                and resolve_model_class(auto_model, load_config) is not None
+            ):
+                return auto_model
+    return None
+
+
 def _offline_quantize_to_fp8(
     model_name: str,
     fp8_mode: str,
@@ -3550,11 +3617,11 @@ def _offline_quantize_to_fp8(
     revision: str = None,
     token = None,
     trust_remote_code: bool = False,
+    num_labels: int = None,
 ) -> str:
     """Quantize to fp8 via torchao and return the saved path; the cache name must name the revision too."""
     from transformers import (
         AutoModelForCausalLM,
-        AutoModelForImageTextToText,
         AutoTokenizer,
         AutoProcessor,
         TorchAoConfig,
@@ -3574,6 +3641,7 @@ def _offline_quantize_to_fp8(
     if text_only and hasattr(config, "vision_config"):
         from ._utils import (
             _get_text_only_config,
+            _get_text_only_key_mapping,
             resolve_model_class,
             _is_family_text_decoder,
         )
@@ -3603,6 +3671,18 @@ def _offline_quantize_to_fp8(
         cache_name += "-rev-" + readable + "-" + digest
     if text_config is not None:
         cache_name += "-text-only"
+    # A trained classifier is converted as one: the text or vision class would leave its head out.
+    classifier = _classifier_class(config, text_config or config)
+    if text_config is not None and not _get_text_only_key_mapping(config, text_config):
+        classifier = None  # Transformers 4 cannot load the text part as a classifier
+    if num_labels not in (None, getattr(config, "num_labels", None)):
+        classifier = None  # the head is made anew
+    if classifier is not None:
+        # Copies made without this lack the head.
+        cache_name += _fp8_copies.CLASSIFIER
+        for key in ("id2label", "label2id", "problem_type") if text_config is not None else ():
+            setattr(text_config, key, getattr(config, key, None))
+    from ._missing_weights import is_output_head, lost_weights
     from ._utils import (
         RaiseUninitialized,
         _has_split_qwen3_5_experts,
@@ -3651,13 +3731,26 @@ def _offline_quantize_to_fp8(
             config = text_config
         if nested_names:
             _merge_key_mapping(load_kwargs, nested_names)
-        auto_model = AutoModelForImageTextToText if is_vlm else AutoModelForCausalLM
+        auto_model = classifier or (
+            _fp8_auto_model(config, trust_remote_code) if is_vlm else AutoModelForCausalLM
+        )
         auto_processor = AutoProcessor if is_vlm else AutoTokenizer
         skips = None
-        if fp8_mode == "block":
+        try:
             skips = _fp8_block_skips(
-                auto_model, config, model_name, trust_remote_code, revision = revision, token = token
+                auto_model,
+                config,
+                model_name,
+                trust_remote_code,
+                block = fp8_mode == "block",
+                classifier = classifier is not None,
+                revision = revision,
+                token = token,
             )
+        except Exception:
+            if fp8_mode == "block" or classifier is not None:
+                raise
+            # from_pretrained reports what is wrong with the model
         qconfig = TorchAoConfig(
             _get_torchao_fp8_config(fp8_mode),
             **({"modules_to_not_convert": skips} if skips else {}),
@@ -3694,13 +3787,14 @@ def _offline_quantize_to_fp8(
             no_expert_packing(),
             split_experts,
         ):
-            check = RaiseUninitialized(unused = False)
+            check = RaiseUninitialized(unused = False, headless = True)
             try:
-                model = auto_model.from_pretrained(
+                model, loading_info = auto_model.from_pretrained(
                     model_name,
                     config = config,
                     revision = revision,
                     token = token,
+                    output_loading_info = True,
                     **load_kwargs,
                 )
             finally:
@@ -3736,6 +3830,13 @@ def _offline_quantize_to_fp8(
                 # Else Transformers 5 writes on rank 0 alone under expert / tensor parallel.
                 model.should_save_on_this_rank = lambda is_main_process: is_main_process
             _experts_split_in_host_ram(model)
+            missing = loading_info["missing_keys"]
+            heads = [name for name in lost_weights(model, missing) if is_output_head(name)]
+            if classifier is not None:
+                heads += filter(_outside_backbone(model), missing)
+            # Keep the random head out of the copy: a classifier needs none; a load that needs one must report it.
+            ignored = getattr(model, "_keys_to_ignore_on_save", None) or ()
+            model._keys_to_ignore_on_save = [*ignored, *heads]
             model.save_pretrained(partial, safe_serialization = False, **names)
             del model
             for _ in range(2):
@@ -4451,6 +4552,62 @@ _float8_tensor_linear_forward.__name__ = "forward"
 _float8_tensor_lora_add.__name__ = _torchao_lora_add.__name__ = "_compiled_call_impl"
 
 
+def _float8_tensor_as(weight, dtype):
+    from ..kernels.utils import Float8Tensor
+
+    data = getattr(weight, "data", weight)
+    if not isinstance(data, Float8Tensor) or data.dtype == dtype:
+        return weight
+    names, kept = data.__tensor_flatten__()
+    parts = {name: getattr(data, name) for name in names}
+    return type(data).__tensor_unflatten__(parts, {**kept, "dtype": dtype}, None, None)
+
+
+def _save_float8_in_bf16(module, state_dict, prefix, _metadata):
+    weight = state_dict.get(prefix + "weight")
+    # state_dict(keep_vars = True) asks for the parameter itself.
+    if weight is not None and not isinstance(weight, torch.nn.Parameter):
+        state_dict[prefix + "weight"] = _float8_tensor_as(weight, torch.bfloat16)
+
+
+def _load_float8_in_its_dtype(module, state_dict, prefix, *_args):
+    saved, weight = state_dict.get(prefix + "weight"), module._parameters.get("weight")
+    if saved is not None and weight is not None:
+        state_dict[prefix + "weight"] = _float8_tensor_as(saved, weight.dtype)
+
+
+def _float8_tensors_in_float16(model):
+    """Unpack torchao's bf16 FP8 weights to float16 when the rest of the model is float16 and has no bf16."""
+    from ..kernels.utils import Float8Tensor
+    from ._mamba_lora import _is_torchao
+
+    plain = {p.dtype for p in model.parameters() if not _is_torchao(p)}
+    if torch.float16 not in plain or torch.bfloat16 in plain:
+        return
+    done = {}  # keeps the old weights too, or a new one could get the id of one that is gone
+    for module in model.modules():
+        weight = module._parameters.get("weight")
+        if (
+            not isinstance(getattr(weight, "data", None), Float8Tensor)
+            or weight.dtype != torch.bfloat16
+        ):
+            continue
+        if id(weight) not in done:
+            half = _float8_tensor_as(weight, torch.float16)
+            half = torch.nn.Parameter(half, requires_grad = weight.requires_grad)
+            done[id(weight)] = (half, weight)
+        module._parameters["weight"] = done[id(weight)][0]
+        # Files keep bf16, which a GPU with bf16 needs.
+        module._register_state_dict_hook(_save_float8_in_bf16)
+        module._register_load_state_dict_pre_hook(_load_float8_in_its_dtype, with_module = True)
+        hook = _accelerate_offload_hook(module)
+        if hook is not None:
+            store, prefix = _offload_store(hook)
+            kept = hook.weights_map["weight"]
+            if (half := _float8_tensor_as(kept, torch.float16)) is not kept:
+                _offload_store_set(store, prefix + "weight", half)
+
+
 def _enable_float8_tensor_backward(model: torch.nn.Module):
     from ..kernels.utils import Float8Tensor
     from ._mamba_lora import (
@@ -4465,6 +4622,7 @@ def _enable_float8_tensor_backward(model: torch.nn.Module):
     except Exception:
         pass
     decode_raw_read_leaves(model)
+    _float8_tensors_in_float16(model)
     for module in model.modules():
         if _is_torchao(module._parameters.get("weight")):
             module._apply = types.MethodType(_torchao_apply, module)
@@ -6506,6 +6664,7 @@ def _prepare_compressed_tensors_full_finetuning(model):
             # A persistent buffer keeps the state_dict key for recompression on save but is not trainable.
             delattr(module, param_name)
             module.register_buffer(param_name, param.data, persistent = True)
+            vars(module).setdefault("_unsloth_fixed_buffers", set()).add(param_name)
             moved += 1
     print(
         f"Unsloth: `{name}` is a compressed-tensors checkpoint ({fmt}), so full finetuning trains "
@@ -6832,13 +6991,14 @@ def _freeze_layers_on_disk(model):
 
 def _prepare_compressed_tensors_model(model, full_finetuning = False):
     _read_packed_layers_in_their_own_dtype(model)
+    # Must run before unpacking, which reads the layer names recorded here for the saved ignore list.
+    _tag_compressed_tensors_modules(model)
     offloaded = _unpack_offloaded_compressed_tensors(model)
     # Routed FP8 / NVFP4 weights are frozen, so full finetuning always takes the decompressed bf16 weights.
     if full_finetuning:
         _decompress_compressed_tensors_model(model)
         _prepare_compressed_tensors_full_finetuning(model)
         return
-    _tag_compressed_tensors_modules(model)
     if _route_compressed_tensors_nvfp4_to_unsloth(model):
         # The layers on the card stay packed; the offloaded ones run and save as plain 16-bit layers.
         for module in offloaded:
@@ -8506,9 +8666,71 @@ def _release_traceback_locals(error):
     seen = set()
     while error is not None and id(error) not in seen:
         seen.add(id(error))
-        # The frame we are running in cannot be cleared; clear_frames skips it for us.
-        _traceback.clear_frames(error.__traceback__)
+        for frame, _ in _traceback.walk_tb(error.__traceback__):
+            cells, copy = _compiler_leftovers(frame)
+            try:
+                frame.clear()
+            except RuntimeError:
+                continue
+            _empty_cells(cells)
+            copy.clear()
+            _release_what_clear_leaves(frame)
         error = error.__cause__ or error.__context__
+
+
+def _compiler_leftovers(frame):
+    module = str(frame.f_globals.get("__name__", ""))
+    ours = module.startswith(("unsloth.", "unsloth_zoo."))
+    if not ours and not module.startswith("torch._dynamo."):
+        return [], {}
+    held, code = frame.f_locals, frame.f_code
+    values = {id(value) for value in held.values()}
+    cells = [
+        c for c in gc.get_referents(frame) if type(c) is types.CellType and id(c) not in values
+    ]
+    copy = held.get("locals") if code.co_name == "_compile" else None
+    # The enclosing functions' cells come last, and torch may call those again.
+    cells = cells[: len(code.co_cellvars)]
+    if ours:
+        cells = [c for c in cells if _holds_a_graph(c)]
+    return cells, copy if type(copy) is dict else {}
+
+
+def _holds_a_graph(value, depth = 3):
+    if type(value) is types.CellType:
+        try:
+            value = value.cell_contents
+        except ValueError:
+            return False
+    if isinstance(value, torch.Tensor):
+        return value.requires_grad and not isinstance(value, torch.nn.Parameter)
+    if type(value) is dict:
+        value = value.values()
+    elif type(value) not in (list, tuple):
+        return False
+    return depth > 0 and len(value) < 256 and any(_holds_a_graph(v, depth - 1) for v in value)
+
+
+def _empty_cells(cells):
+    for cell in cells:
+        try:
+            del cell.cell_contents
+        except ValueError:
+            pass
+
+
+def _release_what_clear_leaves(frame):
+    """frame.clear() keeps closures, where torch's hooked modules and checkpoint segments hold the graph; up to Python 3.12 also the locals copy."""
+    frame.f_locals  # reading it again replaces that copy
+    for function in gc.get_referents(frame):
+        if not isinstance(function, types.FunctionType):
+            continue
+        # Only torch's per-call closures: a closure of the user may be called again.
+        name = function.__qualname__
+        if name == "Module._call_impl.<locals>.inner" or (
+            "<locals>" in name and function.__module__ == "torch.utils.checkpoint"
+        ):
+            _empty_cells(function.__closure__ or ())
 
 
 def _note_offline_retry(error, retry_error):

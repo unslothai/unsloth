@@ -724,7 +724,13 @@ def _unsupported_media_reason(file: Optional[Path], family: Optional[str]) -> st
         return "Unsloth knows this model, but cannot run this kind of file of it here."
     if file is not None:
         from core.inference import diffusion_content
+
         info = diffusion_content.inspect_checkpoint(str(file))
+        if diffusion_content.is_unnamed_online_only(str(file), info):
+            return (
+                "This file is only online, so Unsloth cannot tell which model it is. Download it in your "
+                "cloud drive's folder first."
+            )
         if info.role == diffusion_content.ROLE_DIT and not info.family:
             what = info.what.replace(" (not supported)", "")
             return f"The file is {what}, which Unsloth cannot run."

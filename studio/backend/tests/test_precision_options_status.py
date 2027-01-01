@@ -217,7 +217,10 @@ def test_status_and_plan_routes_fill_it():
         )
     for route in ("routes/inference.py", "routes/video.py"):
         text = (root / route).read_text(encoding = "utf-8")
-        assert '"precision_options": plan_precision_options(' in text
+        assert re.search(
+            r'"precision_options": (await asyncio\.to_thread\(\s*plan_precision_options,|plan_precision_options\()',
+            text,
+        )
         assert "target = plan_target," in text
         assert "text_encoder_options_on_card," in text
 

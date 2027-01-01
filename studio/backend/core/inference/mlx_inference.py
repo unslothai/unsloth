@@ -15,7 +15,7 @@ import threading
 import time
 import weakref
 from collections import Counter, OrderedDict
-from contextlib import ExitStack, closing, contextmanager, nullcontext
+from contextlib import ExitStack, closing, contextmanager, nullcontext, suppress
 from typing import Optional, Generator
 from core.inference.worker import RowRefused
 from core.inference.lfm3_speech import (
@@ -40,6 +40,7 @@ from core.inference.runtime_context import (
     UNSET_GENERATION_BUDGET,
     generation_budget_for_window,
     runtime_context_length,
+    slot_save_min_read_s,
 )
 from core.inference.chat_template_helpers import (
     _ATEM_CLOSE,
@@ -6196,7 +6197,9 @@ class _TextBatchSession:
         return []
 
     def take_stats(self, handle):
-        return self._settled.pop(handle, None)
+        stats = self._settled.pop(handle, None)
+        self.backend._note_prompt_speed(stats)
+        return stats
 
     def watch_progress(self, handle, sink):
         """Send a reply's live progress to sink; from its admission if not yet admitted."""
@@ -6630,7 +6633,9 @@ class _VisionBatchSession:
         return [handle for handle, row in self._rows.items() if row.cancelled]
 
     def take_stats(self, handle):
-        return self._settled.pop(handle, None)
+        stats = self._settled.pop(handle, None)
+        self.backend._note_prompt_speed(stats)
+        return stats
 
     def admit(self, request, handle):
         from unsloth_zoo.mlx.generate import (
@@ -6938,7 +6943,65 @@ def _drop_clip_padding(model):
         tower.__class__ = _unpadded_tower_class(type(tower))
 
 
+_PROMPT_SPEED_MIN_TOKENS = 512
+
+
 class MLXInferenceBackend:
+    _last_generation_stats = None
+    _prompt_speed = None
+    _resumed_from = None
+
+    @property
+    def last_generation_stats(self):
+        return self._last_generation_stats
+
+    @last_generation_stats.setter
+    def last_generation_stats(self, stats):
+        self._last_generation_stats = stats
+        self._note_prompt_speed(stats)
+
+    def _note_prompt_speed(self, stats):
+        timings = stats.get("timings") if isinstance(stats, dict) else None
+        if not timings:
+            return
+        tokens, speed = timings.get("prompt_n") or 0, timings.get("prompt_per_second") or 0
+        longest = self._prompt_speed[0] if self._prompt_speed else _PROMPT_SPEED_MIN_TOKENS
+        if tokens >= longest and speed > 0:
+            self._prompt_speed = (tokens, speed)
+
+    def _reads_again_quickly(
+        self,
+        items,
+        known = 0,
+    ):
+        if not items or not self._prompt_speed:
+            return False
+        tokens = max(len(i[1]) for i in items) - known
+        return tokens / self._prompt_speed[1] < slot_save_min_read_s()
+
+    def _resumed_save_still_serves(self, kept):
+        if (
+            self._resumed_from is None
+            or not os.path.isdir(self._resumed_from[0]["dir"])
+            or self._resumed_from[0]["fingerprint"] != self._resume_fingerprint()
+        ):
+            return False
+        for name, items in kept:
+            if not items or self._reads_again_quickly(items):
+                continue
+            key, tokens = max(items, key = lambda i: len(i[1]))[:2]
+            known = max(
+                (
+                    len(saved)
+                    for store, saved_key, saved in self._resumed_from[1]
+                    if (store, saved_key) == (name, key) and list(tokens[: len(saved)]) == saved
+                ),
+                default = 0,
+            )
+            if not self._reads_again_quickly(items, known):
+                return False
+        return True
+
     def __init__(self):
         self.models = {}
         self.active_model_name = None
@@ -7108,19 +7171,47 @@ class MLXInferenceBackend:
         try:
             # llama-slots' bounds: a cap, and 1 GiB of disk left after it.
             free = shutil.disk_usage(directory).free
+            if self._resumed_from is not None:
+                with suppress(OSError), os.scandir(self._resumed_from[0]["dir"]) as old:
+                    free += sum(file.stat().st_size for file in old)
             fits = lambda total: total <= _resume_save_max_bytes() and free >= total + (1 << 30)
             for held, replays in ((True, True), (True, False), (False, True), (False, False)):
                 kept = [
                     (name, [] if store is None else store.resume_entries(include_held = held))
                     for name, store in self._resume_stores()
                 ]
-                kept = [(name, [i for i in items if replays or not i[3]]) for name, items in kept]
+                if any(items for _, items in kept) and all(
+                    not items or self._reads_again_quickly(items) for _, items in kept
+                ):
+                    logger.info(
+                        "MLX prompt cache: not saved, the model reads the chat again quickly"
+                    )
+                    return None
+                if self._resumed_save_still_serves(kept) and any(items for _, items in kept):
+                    logger.info("MLX prompt cache: not written again, the last save still serves")
+                    own = ("engine", "dir", "fingerprint", "window", "slots")
+                    # The caller owns the files again: a second save must not name them too.
+                    (saved, _), self._resumed_from = self._resumed_from, None
+                    manifest = {key: saved[key] for key in own}
+                    return {**manifest, "prompt_speed": self._prompt_speed}
+                kept = [
+                    (
+                        name,
+                        []
+                        if self._reads_again_quickly(items)
+                        else [i for i in items if replays or not i[3]],
+                    )
+                    for name, items in kept
+                ]
                 total = sum(cache_entries_nbytes(i[2]) for _, items in kept for i in items)
                 if any(items for _, items in kept) and fits(total):
                     break
             else:
                 logger.debug("MLX prompt cache: nothing to save fits the save budget")
                 return None
+            if self._resumed_from is not None:
+                shutil.rmtree(self._resumed_from[0]["dir"], ignore_errors = True)
+                self._resumed_from = None
             slots = []
             for store_name, items in kept:
                 for index, (key, tokens, entries, replay) in enumerate(items):
@@ -7132,6 +7223,7 @@ class MLXInferenceBackend:
                 "dir": directory,
                 "fingerprint": self._resume_fingerprint(),
                 "window": self._kv_cache_window,
+                "prompt_speed": self._prompt_speed,
                 "slots": slots,
             }
         finally:
@@ -7160,6 +7252,9 @@ class MLXInferenceBackend:
             logger.info("MLX prompt cache: the saved context belongs to another load; not restored")
             return 0
         restored = 0
+        chats = []
+        if self._prompt_speed is None:
+            self._prompt_speed = manifest.get("prompt_speed")
         with self._generation_lock:
             # A store ever written to is newer than the save, even with its newest entry gone.
             text, vlm = self._prompt_cache_history, self._vlm_snapshot_store
@@ -7188,6 +7283,8 @@ class MLXInferenceBackend:
                 else:
                     store.store(key, tokens, entries, replay = bool(slot.get("replay")), lineage = True)
                 restored += 1
+                chats.append((slot["store"], key, list(tokens)))
+        self._resumed_from = (dict(manifest), chats) if chats else None
         return restored
 
     def _release_vlm_snapshots(self):
@@ -8528,6 +8625,8 @@ class MLXInferenceBackend:
             )
 
         self.active_model_name = model_name
+        self._prompt_speed = None
+        self._resumed_from = None
         self._reasoning_budget = -1 if reasoning_budget is None else int(reasoning_budget)
         self._reasoning_budget_message = reasoning_budget_message or ""
         try:

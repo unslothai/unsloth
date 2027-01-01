@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { isImeKey } from "@/lib/ime-key";
 import { cn } from "@/lib/utils";
 import { useEdgeFade } from "../simple/use-edge-fade";
 import {
@@ -59,7 +60,7 @@ function WordField({
       onBlur={() => finish(draft, 0)}
       onKeyDown={(event) => {
         event.stopPropagation();
-        if (event.nativeEvent.isComposing) return;
+        if (isImeKey(event.nativeEvent)) return;
         const step = event.key === "Tab" ? (event.shiftKey ? -1 : 1) : 0;
         if (event.key !== "Enter" && event.key !== "Escape" && !step) return;
         event.preventDefault();

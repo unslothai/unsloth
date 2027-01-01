@@ -68,6 +68,8 @@ from core.inference.stt_sidecar import (
     _training_active,
     _write_revision_record,
     normalize_whisper_language,
+    pcm_blocks,
+    sounding_parts,
 )
 from utils import gpu_stop
 from utils.native_parts import is_installed
@@ -334,6 +336,9 @@ _wsl_system_rocm_lib_dirs = wsl_system_rocm_lib_dirs
 _dedupe_existing_dirs = dedupe_existing_dirs
 
 
+_WHISPER_DEVICE_ENV = "WHISPER_ARG_DEVICE"
+
+
 def _whisper_server_child_env(binary: str) -> dict[str, str]:
     """Scratch home dirs keep the binary from reading token caches."""
     binary = str(Path(binary).resolve())
@@ -369,6 +374,9 @@ def _whisper_server_child_env(binary: str) -> dict[str, str]:
                 if isinstance(linked_from, str) and linked_from
                 else None
             )
+            if sys.platform == "win32" and isinstance(linked_from, str) and linked_from:
+                # The Windows ARM64 llama.cpp brings its own cuBLAS, which only its folder has.
+                cuda_runtime_dirs = [*cuda_runtime_dirs, linked_from]
             vendored_cuda_dirs = vendored_cuda_runtime_dirs(paired_marker or marker)
             cuda_sms = [
                 int(sm) for sm in (paired_marker or marker or {}).get("supported_sms") or []
@@ -392,6 +400,33 @@ def _whisper_server_child_env(binary: str) -> dict[str, str]:
     if cuda_sms:
         LlamaCppBackend._leave_out_old_cuda_cards(env, sms = cuda_sms)
     return keep_vulkan_kernels(env, binary)
+
+
+_CARD_INSTEAD_OF_IGPU: dict[tuple, Optional[int]] = {}
+
+
+def _card_instead_of_integrated_gpu(binary: str) -> Optional[int]:
+    """Vulkan packages only: whisper.cpp numbers GPUs across backends, and Vulkan is their only GPU backend."""
+    from utils import binary_scan
+
+    if (_whisper_install_marker(binary) or {}).get("backend") != "vulkan" or any(
+        (os.environ.get(name) or "").strip()
+        for name in ("GGML_VK_VISIBLE_DEVICES", _WHISPER_DEVICE_ENV)
+    ):
+        return None
+    key = binary_scan.file_identity(binary)
+    if key not in _CARD_INSTEAD_OF_IGPU:
+        from core.inference.audio_device import card_instead_of_integrated_gpu
+        from core.inference.llama_cpp import LlamaCppBackend
+
+        rows = LlamaCppBackend._run_vulkan_probe(binary)
+        if not rows:
+            return None
+        known = all(row["type_known"] for row in rows)
+        _CARD_INSTEAD_OF_IGPU[key] = card_instead_of_integrated_gpu(
+            (row["index"], row["is_igpu"] and known) for row in rows
+        )
+    return _CARD_INSTEAD_OF_IGPU[key]
 
 
 def is_model_downloaded(model: Optional[str]) -> bool:
@@ -796,6 +831,7 @@ class GgmlSttSidecar:
                 self._release_locked()
                 # Decided under the loading flag: training reads is_loading() without this lock.
                 yields = False
+                card = None
                 if force_cpu:
                     command.append("--no-gpu")
                 elif _training_active():
@@ -804,8 +840,14 @@ class GgmlSttSidecar:
                 elif marker is not None and marker.get("backend") == "cpu":
                     # Slim wiring links every ggml backend, so a cpu install still grabs the GPU without this.
                     command.append("--no-gpu")
-                elif (yields := stt_auto_yields_gpu(device, model_path)) or _training_active():
-                    command.append("--no-gpu")
+                else:
+                    card = _card_instead_of_integrated_gpu(binary)
+                    yields = stt_auto_yields_gpu(device, model_path, on_card = card is not None)
+                    if yields or _training_active():
+                        command.append("--no-gpu")
+                env = _whisper_server_child_env(binary)
+                if card is not None:
+                    env[_WHISPER_DEVICE_ENV] = str(card)
                 logger.info(
                     "Starting whisper-server for STT model %s on 127.0.0.1:%s",
                     model_id,
@@ -822,7 +864,7 @@ class GgmlSttSidecar:
                     stdout = subprocess.DEVNULL,
                     stderr = subprocess.DEVNULL,
                     stdin = subprocess.DEVNULL,
-                    env = _whisper_server_child_env(binary),
+                    env = env,
                     **child_popen_kwargs(),
                 )
                 with self._load_state_lock:
@@ -940,7 +982,8 @@ class GgmlSttSidecar:
         decoded_audio = plain_wav(audio) or _decode_audio_bounded(audio, cancel_event)
         if cancel_event is not None and cancel_event.is_set():
             raise SttTranscriptionCancelledError("Transcription cancelled.")
-        wav_bytes = _pcm_to_wav_bytes(decoded_audio)
+        parts = sounding_parts(pcm_blocks(decoded_audio), _TARGET_SAMPLE_RATE, len(decoded_audio))
+        payloads = []
         with self._lock:
             try:
                 if preloaded:
@@ -952,17 +995,19 @@ class GgmlSttSidecar:
                     self.load(model_id)
                 else:
                     self.load(model_id, request_cancel_event = cancel_event)
-                payload = self._post_inference(
-                    wav_bytes,
-                    lang,
-                    fast,
-                    cancel_event,
-                    timestamps,
-                    duration = len(decoded_audio) / _TARGET_SAMPLE_RATE,
-                    **({"translate": True} if task == "translate" else {}),
-                )
-                if cancel_event is not None and cancel_event.is_set():
-                    raise SttTranscriptionCancelledError("Transcription cancelled.")
+                for start, end in parts:
+                    payload = self._post_inference(
+                        _pcm_to_wav_bytes(decoded_audio[start:end]),
+                        lang,
+                        fast,
+                        cancel_event,
+                        timestamps,
+                        duration = (end - start) / _TARGET_SAMPLE_RATE,
+                        **({"translate": True} if task == "translate" else {}),
+                    )
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise SttTranscriptionCancelledError("Transcription cancelled.")
+                    payloads.append((start / _TARGET_SAMPLE_RATE, payload))
             except Exception:
                 if cancel_event is not None and cancel_event.is_set():
                     raise SttTranscriptionCancelledError("Transcription cancelled.")
@@ -971,13 +1016,19 @@ class GgmlSttSidecar:
                 self._schedule_idle_unload_locked()
         duration = (len(decoded_audio) / _TARGET_SAMPLE_RATE) if len(decoded_audio) else None
         result = {
-            "text": _one_line(payload["text"]),
+            "text": _one_line("\n".join(payload["text"] for _, payload in payloads)),
             "language": lang,
             "duration": duration,
             "model": model_id,
         }
         if timestamps:
-            segments = _segments(payload.get("segments"))
+            segments = [
+                {**s, "start": round(s["start"] + offset, 3), "end": round(s["end"] + offset, 3)}
+                if offset
+                else s
+                for offset, payload in payloads
+                for s in _segments(payload.get("segments"))
+            ]
             if segments:
                 result["segments"] = segments
         return result

@@ -254,6 +254,7 @@ _LOCAL_ONLY_FIELDS = frozenset(
         "saved_prompt",
         "source_image",
         "init_has_marks",
+        "extend_canvas",
         "temporary_chat",
         "unfinished",
         "snapback",

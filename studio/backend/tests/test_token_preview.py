@@ -670,6 +670,99 @@ def test_alpaca_preview_uses_the_training_marker(typed, dataset_template, monkey
     assert result["samples"][0]["num_trained"] == 1
 
 
+class _WordTokenizer(_IdTokenizer):
+    chat_template = "roles"
+
+    def __call__(self, texts, **kwargs):
+        ids = [[sum(map(ord, word)) for word in text.split()] for text in texts]
+        cut = kwargs.get("max_length") if kwargs.get("truncation") else None
+        return {"input_ids": [row[:cut] for row in ids]}
+
+    def apply_chat_template(
+        self,
+        messages,
+        tokenize = False,
+        add_generation_prompt = False,
+        tools = None,
+        chat_template = None,
+        **kwargs,
+    ):
+        head = [f"<tools> {len(tools)}"] if tools else []
+        opening = "[{}]" if (chat_template or self.chat_template) == "swapped" else "<{}>"
+        body = [f"{opening.format(m['role'])} {m['content']}" for m in messages]
+        return " ".join(head + body + [opening.format("assistant")] * add_generation_prompt)
+
+
+def _turns(*words):
+    return [
+        {"role": "assistant" if i % 2 else "user", "content": word} for i, word in enumerate(words)
+    ]
+
+
+@pytest.mark.parametrize("template", ["roles", "swapped"])
+@pytest.mark.parametrize("masks_found", [True, False])
+@pytest.mark.parametrize("train_on_completions", [True, False])
+def test_answers_inside_the_prompt_are_shown_as_the_run_trains_them(
+    monkeypatch, train_on_completions, masks_found, template
+):
+    import utils.datasets as datasets_pkg
+    from utils.datasets import chat_templates
+
+    tokenizer = _WordTokenizer()
+    chat = _turns("Italy?", "Rome.", "France?", "Paris.", "Spain?", "Madrid.")
+    plain = {"prompt": "<user> Italy? <assistant> Rome. <user> France? <assistant>"}
+    plain["completion"] = "Paris."
+
+    def formatted(dataset, **kwargs):
+        kwargs["tokenizer"].chat_template = template
+
+        def text(row):
+            whole = row["prompt"] + row["completion"]
+            if isinstance(whole, str):
+                return {"text": f"{row['prompt']} {row['completion']}"}
+            tools = row.get("tools") if isinstance(row.get("tools"), list) else None
+            return {"text": kwargs["tokenizer"].apply_chat_template(whole, tools = tools)}
+
+        return {"dataset": dataset.map(text), "final_format": "chatml_conversations"}
+
+    def every_answer(tokenizer, model_name, encoded, template):
+        if not masks_found:
+            return [None] * len(encoded["input_ids"]), {"applied": False, "notes": []}
+        answers = {
+            tokenizer([word])["input_ids"][0][0]: word for word in ("Rome.", "Paris.", "Madrid.")
+        }
+        labels = [[i if i in answers else -100 for i in row] for row in encoded["input_ids"]]
+        return labels, {"applied": True, "notes": []}
+
+    monkeypatch.setattr(datasets_pkg, "format_and_template_dataset", formatted)
+    monkeypatch.setattr(chat_templates, "get_training_chat_template", lambda tok, *args: tok)
+    monkeypatch.setattr(token_preview_worker, "_mask", every_answer)
+    boundary = types.ModuleType("unsloth_zoo.dataset_utils")
+    boundary._prompt_completion_boundary = lambda prompt, whole: (
+        len(prompt) if whole[: len(prompt)] == prompt else 0
+    )
+    monkeypatch.setitem(sys.modules, "unsloth_zoo", types.ModuleType("unsloth_zoo"))
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.dataset_utils", boundary)
+
+    def trained(row, **settings):
+        request = {"rows": [row], "train_on_completions": train_on_completions, **settings}
+        [sample] = token_preview_worker._preview(tokenizer, {"model_name": "m"}, request)["samples"]
+        words = sample["text"].split()[: len(sample["tokens"])]
+        shown = [word for word, token in zip(words, sample["tokens"]) if token[2]]
+        assert len(shown) == sample["num_trained"]
+        return " ".join(word for word in shown if word[0] not in "<[" and word[-1] == ".")
+
+    everything = not (train_on_completions)
+    pair = {"prompt": chat[:3], "completion": chat[3:]}
+    assert trained(pair) == ("Rome. Paris. Madrid." if everything else "Paris. Madrid.")
+    for tools in ([{"name": "x"}], "not JSON"):
+        shown = trained({**pair, "tools": tools})
+        assert shown == ("Rome. Paris. Madrid." if everything else "Paris. Madrid.")
+    assert trained(pair, max_seq_length = 5) == ("Rome." if everything else "")
+    # Plain text trains from its joined text, so every answer in it counts.
+    assert trained(plain) == "Rome. Paris."
+
+
 @pytest.mark.parametrize(
     "folders, succeeds",
     [([None, "LLM"], True), ([None, "LLM", "tokenizer-compat"], True), ([None, "LLM"], False)],
