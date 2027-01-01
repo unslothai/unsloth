@@ -15,7 +15,7 @@ import {
 import { normalizeRunParallel } from "@/features/training/lib/parallel-plan";
 import { translate, useT } from "@/i18n";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactElement, useEffect, useState } from "react";
+import { type ReactElement, useEffect, useMemo, useState } from "react";
 import { ChartsSection } from "./sections/charts-section";
 import { ProgressSection } from "./sections/progress-section";
 import { historicalSessionStartStep } from "./sections/progress-section-lib";
@@ -191,6 +191,16 @@ export function HistoricalTrainingView({
     return offUpdated;
   }, [runId]);
 
+  const view = useMemo(
+    () =>
+      detail && {
+        viewData: mapToViewData(detail, t),
+        rlHistory: parseRlHistory(detail.metrics.rl_history),
+        configOverride: mapRunConfigToOverride(detail.config),
+      },
+    [detail, t],
+  );
+
   if (loading) {
     return (
       <div className="rounded-2xl border bg-card p-8 text-sm text-muted-foreground">
@@ -199,7 +209,7 @@ export function HistoricalTrainingView({
     );
   }
 
-  if (error || !detail) {
+  if (error || !(detail && view)) {
     return (
       <div className="rounded-2xl border border-destructive/30 bg-destructive/5 p-8 text-sm text-red-500">
         {error ?? t("studio.history.runNotFound")}
@@ -207,9 +217,7 @@ export function HistoricalTrainingView({
     );
   }
 
-  const viewData = mapToViewData(detail, t);
-  const rlHistory = parseRlHistory(detail.metrics.rl_history);
-  const configOverride = mapRunConfigToOverride(detail.config);
+  const { viewData, rlHistory, configOverride } = view;
 
   return (
     <div className="flex flex-col gap-6">

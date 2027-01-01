@@ -14,6 +14,7 @@ import { type ReactNode, type RefObject, useContext, useDeferredValue, useEffect
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { type Track, toggleTrack, usePlayback } from "@/features/library/audio-playback";
 import { useNativeFileDrop } from "@/features/native-intents/use-native-file-drop";
+import { isImeKey } from "@/lib/ime-key";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { type AudioVoice, fetchGalleryAudioSignedUrl, uploadAudioInput } from "../api";
@@ -796,7 +797,7 @@ function Writing({
       ref={box}
       value={text}
       onKeyDown={(event) => {
-        if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+        if (event.key !== "Enter" || isImeKey(event.nativeEvent)) return;
         if (event.metaKey || event.ctrlKey) {
           event.preventDefault();
           if (!event.repeat) onRead();

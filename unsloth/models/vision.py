@@ -6283,6 +6283,7 @@ class FastBaseModel:
                 revision = kwargs.get("revision"),
                 cache_dir = kwargs.get("cache_dir"),
                 local_files_only = local_files_only,
+                subfolder = kwargs.get("subfolder"),
             )
 
         bfloat16_mixed_precision = False
