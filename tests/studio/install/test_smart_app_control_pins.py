@@ -50,8 +50,8 @@ def test_chat_only_numpy_loads_on_windows_arm64(python):
 @pytest.mark.parametrize(
     "machine, python, pins",
     [
-        ("ARM64", "3.13", [">=17.0.0", "==19.1.0"]),
-        ("ARM64", "3.11", [">=17.0.0"]),  # 19.1.0 needs Python 3.12
+        ("ARM64", "3.13", ["!=19.2.0,>=17.0.0", "==19.1.0"]),
+        ("ARM64", "3.11", ["!=19.2.0,>=17.0.0"]),  # 19.1.0 needs Python 3.12
         ("AMD64", "3.13", ["<16"]),
     ],
 )

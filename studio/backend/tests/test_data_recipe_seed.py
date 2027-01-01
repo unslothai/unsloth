@@ -2099,3 +2099,31 @@ def test_a_slow_raw_write_does_not_block_the_event_loop(monkeypatch, tmp_path):
     assert result.status == "ok"
     assert probe.loop_stayed_free
     assert seed_route._BLOCK_UPLOAD_LOCKS == {}
+
+
+@pytest.mark.parametrize("filename", ["seed.jsonl", "seed.json"])
+def test_a_seed_of_chats_that_mix_text_and_parts_runs_as_previewed(monkeypatch, tmp_path, filename):
+    from models.data_recipe import SeedInspectUploadRequest
+
+    seed_route = _load_seed_route(monkeypatch, tmp_path)
+    monkeypatch.setattr(seed_route, "SEED_UPLOAD_DIR", tmp_path / "seed-uploads")
+    monkeypatch.setattr(seed_route, "account_path", lambda path: None)
+    parts = [{"type": "text", "text": "hi"}]
+    records = [
+        {"messages": [{"role": "user", "content": parts}, {"role": "assistant", "content": text}]}
+        for text in ("1", "für")
+    ]
+    lines = filename.endswith(".jsonl")
+    body = "\n".join(map(json.dumps, records)) if lines else json.dumps(records)
+
+    response = seed_route.inspect_seed_upload(
+        SeedInspectUploadRequest(
+            filename = filename, content_base64 = base64.b64encode(body.encode()).decode()
+        )
+    )
+
+    answers = [row["messages"][1]["content"] for row in response.preview_rows]
+    assert answers == [[{"type": "text", "text": "1"}], [{"type": "text", "text": "für"}]]
+    duckdb = pytest.importorskip("duckdb")
+    run = duckdb.sql(f"SELECT * FROM '{response.resolved_path}'").fetchall()
+    assert [row[0] for row in run] == [row["messages"] for row in response.preview_rows]

@@ -388,6 +388,10 @@
    "header_bytes": 4280224,
    "size": 461766816
   },
+  "unsloth__gemma-4-26B-A4B-it-GGUF/gemma-4-26B-A4B-it-UD-IQ3_XXS.gguf": {
+   "header_bytes": 4337312,
+   "size": 11416548832
+  },
   "unsloth__gemma-4-26B-A4B-it-GGUF/gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf": {
    "header_bytes": 4337312,
    "size": 17010980576
@@ -439,6 +443,13 @@
    "revision": "fc034cfff751157913579611efad8462ac1be606",
    "weights": [
     "unsloth__gemma-4-12b-it-GGUF/gemma-4-12b-it-UD-Q4_K_XL.gguf"
+   ]
+  },
+  "gemma4_26b_a4b_iq3xxs": {
+   "repo": "unsloth/gemma-4-26B-A4B-it-GGUF",
+   "revision": "c099eb48e663fd284577b04978a94ffccb261841",
+   "weights": [
+    "unsloth__gemma-4-26B-A4B-it-GGUF/gemma-4-26B-A4B-it-UD-IQ3_XXS.gguf"
    ]
   },
   "gemma4_26b_a4b_q4kxl": {

@@ -87,6 +87,11 @@ export const ja = {
     lensShrink: "縮小",
   },
 
+  savedFile: {
+    copy: "{folder} にコピーを保存しました",
+    named: "{name} を {folder} に保存しました",
+    many: "{count} 個のファイルを {folder} に保存しました",
+  },
   linkMenu: {
     openInBrowser: "Unsloth ブラウザで開く",
     openExternal: "外部ブラウザで開く",
@@ -479,9 +484,15 @@ export const ja = {
     switchToNewTabsSetting: "新しいタブにすぐ切り替える",
     switchToNewTabsSettingDescription: "⌘ または Ctrl でリンクを新しいタブで開いたとき、バックグラウンドではなくそのタブを表示します。",
     switchToNewTabsNative: "デスクトップアプリでは、ページは新しいタブを常に前面で開きます。",
-    blockAdsSetting: "広告をブロック",
+    blockAdsSetting: "広告とトラッカーをブロック",
     blockAdsSettingDescription:
-      "既知の広告、ポップアップ、リダイレクトのサーバーを読み込みません (EasyList)。サイトが動作しない場合はオフにしてください。",
+      "内蔵ブラウザーのページは、既知の広告、トラッカー、ポップアップのサーバーを読み込みません。サイトが動作しない場合はオフにしてください。",
+    blockHarmfulSetting: "有害なサイトをブロック",
+    blockHarmfulSettingDescription:
+      "内蔵ブラウザーのページは、マルウェアや偽のログインページで知られるサーバーに接続できません。",
+    blockHarmfulOffTitle: "有害なサイトのブロックをオフにしますか？",
+    blockHarmfulOffDescription:
+      "内蔵ブラウザーのページが、マルウェアや偽のログインページで知られるサーバーから読み込まれる可能性があります。",
     defaultZoomSetting: "既定のズーム",
     defaultZoomSettingDescription: "ページを開いたときの表示サイズです。ページのズームをリセットするとこの値に戻ります。",
     newTabPageTitle: "新しいタブページ",
@@ -1148,6 +1159,13 @@ export const ja = {
       "音声モデルなど、Unsloth の別のモデルがグラフィックカードのメモリを使用しています。そのモデルをアンロードするか CPU で実行してから、チャットモデルを読み込み直してください。",
     reloadDescription:
       "グラフィックカードのメモリは再び空きましたが、モデルの一部がまだシステム RAM に残っています。モデルを読み込み直すと、元の速度に戻ります。",
+    pictureTitle: "現在、画像の処理が遅くなっています",
+    pictureDescription:
+      "別のプログラムがグラフィックカードのメモリを使用しているため、画像をカードで読み取るには {mib} MiB 足りません。そのプログラムを閉じると、次の画像から元の速さに戻ります。",
+    pictureOwnDescription:
+      "Unsloth の別のモデルがグラフィックカードのメモリを使用しているため、画像をカードで読み取るには {mib} MiB 足りません。そのモデルをアンロードすると、次の画像から元の速さに戻ります。",
+    pictureNoRoomDescription:
+      "このモデルの画像を読み取る部分が、モデル本体と一緒にはグラフィックカードに収まりません（{mib} MiB 不足）。代わりにプロセッサが画像を読み取ります。",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -2539,6 +2557,7 @@ export const ja = {
     },
     sandbox: {
       title: "セキュリティ",
+      turnOff: "オフにする",
       description: "このコンピューターで Python とターミナルのツール呼び出しを OS サンドボックス内で実行するかどうか。",
       docs: "ドキュメント",
       docsLabel: "サンドボックスのドキュメントを開く",
@@ -2627,6 +2646,23 @@ export const ja = {
       trustedFoldersAdd: "フォルダーを追加",
       trustedFoldersChooseTitle: "信頼済みフォルダーを選択",
       trustedFoldersInvalidPathError: "パスに改行や先頭・末尾の空白を含むフォルダーは追加できません。",
+      modelChecks: {
+        title: "モデルのチェック",
+        gguf: {
+          label: "GGUF のチャットテンプレートをチェック",
+          description: "GGUF を読み込む前に、チャットテンプレートに隠されたコマンドと、重みの後ろに隠されたファイルを探します。",
+          offTitle: "GGUF のチェックをオフにしますか？",
+          offDescription: "検出対象の GGUF ファイルも警告なしで読み込まれるようになります。有害なチャットテンプレートは、モデルにツール経由でコマンドを実行させることがあります。",
+        },
+        remoteCode: {
+          label: "モデルのカスタムコードをチェック",
+          description: "一部の safetensors モデルが必要とする Python コード（trust_remote_code）を、実行前にスキャンします。",
+          offTitle: "カスタムコードのチェックをオフにしますか？",
+          offDescription: "有害なコードが検出もブロックもされなくなり、そのコードはこのコンピューターであなたと同じことをすべて実行できます。モデルのコードを実行する前に、Unsloth は引き続き確認します。",
+        },
+        loadError: "モデルのチェックを読み込めませんでした。",
+        saveError: "モデルのチェックを保存できませんでした。",
+      },
       network: {
         title: "ネットワーク",
         modeLabel: "モデルが接続できる範囲",
@@ -2694,9 +2730,7 @@ export const ja = {
       downloadAllLogs: "すべてのログをダウンロード (.zip)",
       downloadingAllLogs: "ログをまとめています...",
       exportMaskedNote: "書き出したファイルでは認証情報をマスクします。非常に大きなログは直近の行だけを残し、一部のログはまったく含まれないことがあります。アーカイブ内の EXPORT_WARNINGS.txt を確認してください。",
-      downloadedTo: "{path} に保存しました",
       downloadedToBrowser: "ダウンロードを開始しました。",
-      showInFolder: "フォルダーで表示",
       openLogsFolder: "ログフォルダーを開く",
       openLogsFolderFailed: "ログフォルダーを開けませんでした。",
       exportFailed: "ログをダウンロードできませんでした。",
@@ -7808,6 +7842,7 @@ export const ja = {
     filesIntro: "続行した場合にお使いのコンピューターで実行される可能性がある Python ファイル:",
     nothingFlagged:
       "自動スキャナーは懸念のあるファイルを検出しませんでしたが、念のためご自身でも確認してください。",
+    notChecked: "設定 > セキュリティでカスタムコードのチェックがオフのため、このコードはチェックされていません。",
     unscannedTitle: "モデルファイルをスキャンできませんでした",
     unscannedBody: "{model} には読み込み時にコードを実行できる pickle 重みが含まれており、マルウェアスキャンの結果もないため読み込めません。{note}",
     unscannedIntro: "スキャンできなかったファイル:",
@@ -8473,7 +8508,7 @@ export const ja = {
       mtpPartialOffload:
         "MTP をオンにすると、このモデルの一部を CPU で実行する必要があり、MTP の追加状態のコストがドラフトによる高速化を上回ります。そのため、今回の読み込みでは「自動」が MTP をオフにしました。元に戻すには GPU にすべてのレイヤーが収まる空きを確保するか、設定で MTP を選択して強制してください。",
       drafterNoVram:
-        "このモデルは VRAM に収まりますが、{drafter} ドラフターは収まりません。そのため、今回の読み込みでは「自動」がコンテキストウィンドウを維持し、{drafter} をオフにしました。強制的に使うには設定で {drafter} を選択してください。その場合、コンテキストは小さくなります。",
+        "VRAM には、このモデルとコンテキストに加えて {drafter} ドラフターを置く空きがありません。そのため、今回の読み込みでは「自動」がコンテキストウィンドウを維持し、{drafter} をオフにしました。強制的に使うには設定で {drafter} を選択してください。その場合、コンテキストは小さくなります。",
       drafterMoeSpill:
         "このモデルのエキスパートの一部はすでにシステム RAM から実行されており、{drafter} ドラフターが VRAM を使うとさらに多くがそちらへ移り、使わない場合よりデコードが遅くなります。今回の読み込みでは「自動」が {drafter} をオフにしました。強制的に使うには、設定で {drafter} を選択してください。",
       runtimeError:

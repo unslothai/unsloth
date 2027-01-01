@@ -13,6 +13,8 @@ from real_accelerator import has_real_cuda
 
 torch = pytest.importorskip("torch")
 
+from kernel_copy import load_kernel_copy  # noqa: E402
+
 _DIR = os.path.join(os.path.dirname(__file__), "..", "unsloth", "models")
 
 
@@ -40,6 +42,11 @@ needs_compiled_blocks = pytest.mark.skipif(
 
 def _load(name = "_block_compile"):
     # By file path: importing the unsloth package needs an accelerator.
+    if name == "_gdn_op":
+        mod = sys.modules[f"_u{name}"] = load_kernel_copy(
+            os.path.join(_DIR, f"{name}.py"), f"_u{name}"
+        )
+        return mod
     spec = importlib.util.spec_from_file_location(f"_u{name}", os.path.join(_DIR, f"{name}.py"))
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod
@@ -1118,6 +1125,217 @@ def test_recompile_limit_reached_mid_step_keeps_the_recompute_on_the_forward_gra
         torch._dynamo.reset()
     assert M.get_block_compile_stats()["LimitStepDecoderLayer"]["recompile_limit"] >= 1
     assert len(graphs) == 2
+
+
+def _recorded_graphs(monkeypatch):
+    real_compile, graphs = torch.compile, []
+
+    def backend(gm, inputs):
+        graphs.append(gm)
+        return gm.forward
+
+    def compile(fn, **kwargs):
+        kept = {k: v for k, v in kwargs.items() if k in ("isolate_recompiles", "recompile_limit")}
+        return real_compile(fn, backend = backend, **kept)
+
+    monkeypatch.setattr(torch, "compile", compile)
+    torch._dynamo.reset()
+    return graphs
+
+
+@needs_compiled_blocks
+def test_the_pieces_of_a_split_block_compile_once_for_all_sizes(monkeypatch):
+    M = _load()
+    graphs = _recorded_graphs(monkeypatch)
+
+    @torch.compiler.disable
+    def mixer(x):
+        return x.cumsum(dim = 1)
+
+    class SplitDecoderLayer(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.up = torch.nn.Linear(8, 8)
+            self.down = torch.nn.Linear(8, 8)
+
+        def forward(self, hidden_states):
+            carried = torch.tanh(self.up(hidden_states))
+            mixed = mixer(carried) * carried
+            return hidden_states + self.down(mixer(mixed.flatten(0, 1)).view_as(mixed))
+
+    original = SplitDecoderLayer.forward
+    M._wrap(SplitDecoderLayer, {})
+    layer = SplitDecoderLayer().train()
+    try:
+        built = []
+        for batch, length in ((4, 5), (4, 7), (3, 9)):
+            x = torch.randn(batch, length, 8, requires_grad = True)
+            torch.testing.assert_close(layer(x), original(layer, x))
+            built.append(len(graphs))
+        assert built[0] >= 3 and built == built[:1] * 3
+    finally:
+        torch._dynamo.reset()
+
+
+@needs_compiled_blocks
+@pytest.mark.parametrize("use_reentrant", (False, True))
+def test_a_weight_as_wide_as_the_row_is_long_keeps_no_mark(monkeypatch, use_reentrant):
+    from torch.utils.checkpoint import checkpoint
+
+    M = _load()
+    graphs = _recorded_graphs(monkeypatch)
+
+    @torch.compiler.disable
+    def eager(x):
+        return x.clone()
+
+    def project(x, weight):
+        return torch.tanh(eager(x @ weight)) @ weight.t()
+
+    class TiedDecoderLayer(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.weight = torch.nn.Parameter(torch.randn(8, 8))
+
+        def forward(self, hidden_states):
+            return hidden_states + project(torch.sin(hidden_states @ self.weight), self.weight)
+
+    M._wrap(TiedDecoderLayer, {})
+    layer = TiedDecoderLayer().train()
+    built = {}
+    try:
+        for length in (7, 8):
+            torch._dynamo.reset()
+            graphs.clear()
+            for _ in range(2):
+                x = torch.randn(1, length, 8, requires_grad = True)
+                checkpoint(layer, x, use_reentrant = use_reentrant).sum().backward()
+            built[length] = len(graphs)
+        assert built[7] == built[8] >= 3
+        assert not hasattr(layer.weight, "_dynamo_weak_dynamic_indices")
+        assert not hasattr(layer.weight, "_has_dynamo_dim_marking")
+    finally:
+        torch._dynamo.reset()
+
+
+@needs_compiled_blocks
+@pytest.mark.parametrize("grad", (True, False))
+def test_weights_as_long_as_the_batch_keep_their_size_in_the_graph(monkeypatch, grad):
+    M = _load()
+    graphs = _recorded_graphs(monkeypatch)
+
+    @torch.compiler.disable
+    def mixer(x):
+        return x.cumsum(dim = 0)
+
+    def experts(x, weight, table):
+        return (mixer(torch.tanh(x @ weight.t())) @ weight) * table.float().mean()
+
+    class WideDecoderLayer(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.weight = torch.nn.Parameter(torch.randn(16, 16) * 0.1)
+            self.register_buffer("table", torch.randint(0, 9, (16, 6)))
+
+        def forward(self, hidden_states):
+            out = experts(hidden_states.flatten(0, 1), self.weight, self.table)
+            return hidden_states + out.view_as(hidden_states)
+
+    original = WideDecoderLayer.forward
+    M._wrap(WideDecoderLayer, {})
+    layer = WideDecoderLayer().train()
+    try:
+        built = []
+        with torch.set_grad_enabled(grad):
+            for length in (16, 12, 20):  # the first one: length = width = rows of the weights
+                x = torch.randn(1, length, 16, requires_grad = grad)
+                torch.testing.assert_close(layer(x), original(layer, x))
+                built.append(len(graphs))
+        inputs = (n for gm in graphs for n in gm.graph.nodes if n.op == "placeholder")
+        values = [n.meta["example_value"] for n in inputs]
+        tables = [v for v in values if isinstance(v, torch.Tensor) and v.dtype == torch.int64]
+        assert tables and all(type(size) is int for v in tables for size in v.shape)
+        assert built[1:] == built[1:2] * 2 and (not grad or built[0] == built[1]), built
+    finally:
+        torch._dynamo.reset()
+
+
+@needs_compiled_blocks
+def test_a_block_in_one_piece_gets_no_marks_of_a_piece(monkeypatch):
+    M = _load()
+    graphs = _recorded_graphs(monkeypatch)
+
+    class WholeDecoderLayer(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.up = torch.nn.Linear(8, 8)
+
+        def forward(
+            self,
+            hidden_states,
+            table = None,
+            position_ids = None,
+        ):
+            return hidden_states + self.up(hidden_states) * table[position_ids]
+
+    M._wrap(WholeDecoderLayer, {})
+    table = torch.randn(16, 8)
+    try:
+        WholeDecoderLayer().train()(
+            torch.randn(1, 16, 8), table = table, position_ids = torch.arange(16)[None]
+        )
+        sizes = [
+            tuple(node.meta["example_value"].shape)
+            for node in graphs[0].graph.nodes
+            if node.op == "placeholder" and "table" in node.name
+        ]
+        assert len(graphs) == 1
+        assert [[type(size) for size in shape] for shape in sizes] == [[int, int]]
+    finally:
+        torch._dynamo.reset()
+
+
+@needs_compiled_blocks
+def test_the_running_size_follows_nested_blocks_and_errors(monkeypatch):
+    M = _load()
+    _recorded_graphs(monkeypatch)
+    seen = []
+
+    @torch.compiler.disable
+    def look(x, fail = False):
+        seen.append(M._RUNNING_SIZE[0])
+        if fail:
+            raise ValueError("inside the block")
+        return x.clone()
+
+    class InnerDecoderLayer(torch.nn.Module):
+        def forward(self, hidden_states):
+            return look(hidden_states, fail = hidden_states.shape[1] == 5)
+
+    @torch.compiler.disable
+    def nested(inner, x):
+        x = x + inner(x[:, :1]).sum()
+        with pytest.raises(ValueError, match = "inside the block"):
+            inner(x[:, :5])
+        return x
+
+    class OuterDecoderLayer(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.inner = InnerDecoderLayer()
+
+        def forward(self, hidden_states):
+            return look(nested(self.inner, look(hidden_states)))
+
+    M._wrap(InnerDecoderLayer, {})
+    M._wrap(OuterDecoderLayer, {})
+    try:
+        OuterDecoderLayer().train()(torch.randn(2, 7, 8))
+        assert seen[0] == seen[-1] == (2, 7)
+        assert (2, 5) in seen and None in seen
+        assert M._RUNNING_SIZE[0] is None
+    finally:
+        torch._dynamo.reset()
 
 
 def test_recompile_limit_in_a_frame_inside_the_block_is_counted(capsys):
@@ -3355,10 +3573,11 @@ def test_gdn_op_name_pins_its_fake_meta():
     g = torch.empty(2, 64, 16, device = "meta")
     A = [tuple(shape) for shape, _ in M._chunk_meta(q, q, v, g)][-1]
     published = {
-        "unsloth::qwen3_5_gdn_chunk": (2, 64, 4, 64),
-        "unsloth::qwen3_5_gdn_chunk_v2": (2, 64, 16, 64),
+        "qwen3_5_gdn_chunk": (2, 64, 4, 64),
+        "qwen3_5_gdn_chunk_v2": (2, 64, 16, 64),
     }
-    assert published[M._gdn_chunk._qualname] == A, (M._gdn_chunk._qualname, A)
+    name = M._gdn_chunk._qualname.split("::")[1]
+    assert published[name] == A, (name, A)
 
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "fla kernels need a GPU")
@@ -4050,9 +4269,16 @@ def test_keep_base_experts_leave_the_block_only_where_the_budget_keeps_them(monk
     ):
         monkeypatch.delenv(key, raising = False)
     monkeypatch.delitem(sys.modules, "unsloth.models._utils", raising = False)
+    hidden = torch.zeros(1, 3, 4)
+    for recomputed, all_layers, leaves in ((4, 4, 2), (5, 5, 0), (2, 4, 2), (2, 5, 0)):
+        model = [layer(n >= all_layers - recomputed) for n in range(all_layers)]
+        M._set_block_peers(model)
+        for item in model:
+            M._experts_outside(item, hidden)
+        assert sum(map(outside, model)) == leaves, (recomputed, all_layers)
+    monkeypatch.setattr(M, "_KEEP_BASE_MIN_SHARE", 0.0)
     layers = [layer(), layer(), layer(False), layer(), layer()]
     M._set_block_peers(layers)
-    hidden = torch.zeros(1, 3, 4)
     assert M._kept_bytes_per_layer(layers[0], layers[0].mlp.experts, hidden) == 240
     for item in layers:
         M._experts_outside(item, hidden)
@@ -4083,6 +4309,17 @@ def test_keep_base_experts_leave_the_block_only_where_the_budget_keeps_them(monk
     for item in split[:2]:
         M._experts_outside(item, hidden)
     assert [outside(item) for item in split[:2]] == [True, True]
+    monkeypatch.setattr(M, "_KEEP_BASE_MIN_SHARE", 0.5)
+    for here, leaves in ((2, 2), (5, 0)):
+        split = [layer() for _ in range(here + 4)]
+        for item in split[here:]:
+            item.mlp.experts.gate_up_proj = Params4bit(
+                torch.zeros(48, 1, device = "meta"), requires_grad = False
+            )
+        M._set_block_peers(split)
+        for item in split[:here]:
+            M._experts_outside(item, hidden)
+        assert sum(map(outside, split)) == leaves, here
     kept = layer(False)
     M._set_block_peers([kept])
     M._experts_outside(kept, hidden)

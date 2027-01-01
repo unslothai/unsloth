@@ -817,6 +817,20 @@ def _clip_error(error: str) -> Optional[NativeClipError]:
     return None
 
 
+def _clip_sampler(state: Any, wanted: Optional[str], guided: bool) -> Optional[str]:
+    """None: the family's own steps, nothing to choose."""
+    from .sd_cpp_args import sd_cpp_supports_flag
+    from .video_dmd import state_dmd_timesteps
+
+    if not state.family.name.startswith("wan") or state_dmd_timesteps(state):
+        return None
+    # The engine lists its samplers in the help text.
+    if not sd_cpp_supports_flag(getattr(state.pipe.engine, "binary", None), "unipc"):
+        return "euler"
+    # The makers ship Wan with UniPC. Versions for few steps run without guidance and keep Euler.
+    return wanted or ("unipc" if guided else "euler")
+
+
 def clip_params(
     state: Any,
     *,
@@ -836,6 +850,7 @@ def clip_params(
     preview_path: Optional[str] = None,
     lossless: bool = False,
     dmd_timesteps: Optional[tuple[int, ...]] = None,
+    sampler: Optional[str] = None,
 ) -> tuple[Any, int]:
     from .sd_cpp_args import SdCppClipParams, family_scheduler_enabled
 
@@ -868,6 +883,8 @@ def clip_params(
     elif fam.name.startswith("wan") and family_scheduler_enabled():
         # The engine's default grid spends its last step at noise 0.008, where nothing is left to remove.
         extra["scheduler"] = "simple"
+    if sampler:
+        extra["sample_method"] = sampler
     if getattr(fam, "is_moe", False):
         extra.update(high_noise_cfg_scale = guidance, moe_boundary = WAN22_T2V_MOE_BOUNDARY)
         guidance = guidance if guidance_2 is None else float(guidance_2)
@@ -925,6 +942,11 @@ def _server_lacks(server: Any, request: dict[str, Any]) -> Optional[str]:
     sampling = known.get("sample_params")
     if "custom_sigmas" in request["sample_params"] and "custom_sigmas" not in (sampling or ()):
         return "custom_sigmas"
+    # A server that does not know the name would draw with Euler without a word.
+    if request["sample_params"].get("sample_method") == "unipc" and (
+        "unipc" not in server.samplers()
+    ):
+        return "unipc"
     return None
 
 
@@ -970,7 +992,7 @@ def _run_server(
     try:
         flags = slot.render_flags if slot.is_alive() else None
         flags = tuple(runtime.offload_flags) if flags is None else flags
-        for _attempt in range(3):
+        for _attempt in range(4):
             if not slot.is_alive():
                 flags = _mapped_when_ram_short(runtime, flags, device, cancel)
             server = None
@@ -1017,6 +1039,10 @@ def _run_server(
                         resent = True
                         restart()
                         continue
+                if slot.lift_room_limit(error):
+                    logger.warning("video.native_room_limit: without it: %s", error[:300])
+                    restart()
+                    continue
                 retry = None
                 if metal_te_cpu_rung(flags, error):
                     retry = flags
@@ -1117,6 +1143,7 @@ def generate(
     live_preview: Optional[bool],
     cancel: threading.Event,
     dmd_timesteps: Optional[tuple[int, ...]] = None,
+    sampler: Optional[str] = None,
 ) -> dict[str, Any]:
     from . import video as host
     from .diffusion_preview import preview_wanted
@@ -1136,6 +1163,8 @@ def generate(
         seed = random.SystemRandom().randrange(0, 2**53)
     binary = getattr(runtime.engine, "binary", None)
     lossless = sd_cpp_supports_lossless_video(binary)
+    guided = guidance > 1 or (guidance_2 or 0) > 1
+    sampler = _clip_sampler(state, sampler, guided)
     with tempfile.TemporaryDirectory(prefix = "unsloth-video-native-") as scratch:
 
         def stage(image: Any, name: str) -> Optional[str]:
@@ -1151,7 +1180,7 @@ def generate(
         params, total = clip_params(
             state,
             prompt = prompt,
-            negative_prompt = negative_prompt if guidance > 1 or (guidance_2 or 0) > 1 else None,
+            negative_prompt = negative_prompt if guided else None,
             width = width,
             height = height,
             frames = frames,
@@ -1166,6 +1195,7 @@ def generate(
             preview_path = str(preview) if preview else None,
             lossless = lossless,
             dmd_timesteps = dmd_timesteps,
+            sampler = sampler,
         )
         if "--temporal-tiling" not in runtime.offload_flags:
             pieces = _decode_pieces(state.family, state.device, width, height, frames)
@@ -1256,6 +1286,7 @@ def generate(
         # The student's noise levels are fixed.
         "applied_flow_shift": None if dmd_timesteps else flow_shift,
         "audio_flow_shift": None,
+        "sampler": sampler,
         "model_kind": state.kind,
         "gguf_filename": state.gguf_filename,
         "transformer_quant": None,

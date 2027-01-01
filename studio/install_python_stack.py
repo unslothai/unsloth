@@ -10204,14 +10204,18 @@ def _direct_reference_is_installed(req: Path, dist_name: str) -> bool:
         )
     if not (
         _vcs_url_key(str(payload.get("url") or "")) == _vcs_url_key(url)
-        and str(vcs.get("requested_revision") or "") == revision
         and str(payload.get("subdirectory") or "") == subdirectory
     ):
+        return False
+    commit_id = str(vcs.get("commit_id") or "").strip().lower()
+    # Installed from a branch that stood at the pinned commit: the same build.
+    if len(revision) == 40 and commit_id == revision.lower():
+        return True
+    if str(vcs.get("requested_revision") or "") != revision:
         return False
     if _COMMIT_REVISION_RE.fullmatch(revision):
         return True
     # A branch can move: ask the remote; keep the build if unreachable.
-    commit_id = str(vcs.get("commit_id") or "").strip().lower()
     if not _COMMIT_REVISION_RE.fullmatch(commit_id or "x"):
         return False
     remote = _git_remote_commit(url, revision)

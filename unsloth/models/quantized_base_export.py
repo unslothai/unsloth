@@ -7,6 +7,8 @@ import functools
 import inspect
 import os
 import re
+import threading
+import weakref
 
 import torch
 
@@ -271,7 +273,15 @@ def _unchanged_checkpoint_folder(model, token = None):
                 return None
     except Exception:
         return None
-    return None if _vocab_resized_since_load(model, folder) else folder
+    if _vocab_resized_since_load(model, folder):
+        return None
+    from unsloth._loaded_weights import trained_since_load, weights_the_merge_leaves_out
+
+    try:
+        only = weights_the_merge_leaves_out(model)
+    except ImportError:
+        only = None
+    return None if trained_since_load(model, folder, only) else folder
 
 
 def _zoo_decodes(folder):
@@ -289,12 +299,22 @@ def _zoo_decodes(folder):
     return True
 
 
+def _bnb_source_is_missing(model, folder, local_only):
+    """The merge reads safetensors only, and downloads what is missing; weights in memory can be decoded instead."""
+    from unsloth_zoo.saving_utils import _local_snapshot_is_complete
+
+    if not has_bnb_weights(model) or _local_snapshot_is_complete(folder):
+        return False
+    return local_only or not any(name.endswith(".safetensors") for name in os.listdir(folder))
+
+
 def write_base_checkpoint_16bit(
     model,
     tokenizer,
     save_directory,
     token = None,
     dtype = None,
+    local_only = False,
 ):
     if dtype is not None:
         return False
@@ -304,6 +324,8 @@ def write_base_checkpoint_16bit(
         return False
     folder = _unchanged_checkpoint_folder(model, token)
     if folder is None or not _zoo_decodes(folder):
+        return False
+    if _bnb_source_is_missing(model, folder, local_only):
         return False
     from .loader_utils import checkpoint_folder_quant_method, fp8_source_checkpoint
 
@@ -385,12 +407,46 @@ def _dense_state_dict(state_dict, quant, dtype):
     return out
 
 
+def _with_readable_experts(model, state_dict):
+    """`clone()` turns packed experts into plain codes without their scales; those of the model itself can stand in."""
+    from unsloth_zoo.packed_experts import is_packed_expert_param
+
+    readable = {}
+    for name, live in model.named_parameters(remove_duplicate = False):
+        given, packed = state_dict.get(name), is_packed_expert_param(live)
+        if not isinstance(given, torch.Tensor) or not (packed or name.endswith(_EXPERT_STACKS)):
+            continue
+        if given.is_meta:  # as in Transformers, it only names the weight
+            if packed:
+                readable[name] = live
+            continue
+        if is_packed_expert_param(given) or given.is_floating_point():
+            continue
+        if not packed and not live.is_floating_point():
+            continue
+        if (
+            not packed
+            or live.is_meta
+            or (given.dtype, given.shape) != (live.dtype, live.shape)
+            or not torch.equal(given, live.data.to(given.device))
+        ):
+            raise ValueError(
+                f"Unsloth: `{name}` in the given state dict holds packed values without what is needed to read them, "
+                "and they are not those of the model, so they cannot be saved. Copy a state dict with "
+                "`copy.deepcopy(model.state_dict())`."
+            )
+        readable[name] = live
+    return {**state_dict, **readable} if readable else state_dict
+
+
 def dense_state_dict(
     model,
     state_dict = None,
     dtype = None,
 ):
     dtype = dtype or _export_dtype(model)
+    if state_dict is not None:
+        state_dict = _with_readable_experts(model, state_dict)
     if state_dict is None and has_bnb_weights(model):
         return _dense_bnb_state_dict(model, dtype)
     if state_dict is None and has_torchao_weights(model):
@@ -406,33 +462,50 @@ def dense_state_dict(
     return _dense_state_dict(state_dict, _quantization_config(model), dtype)
 
 
+def _targets(conversion):
+    patterns = getattr(conversion, "_original_target_patterns", None)
+    patterns = patterns or getattr(conversion, "target_patterns", None)
+    return tuple(str(p).rstrip("$") for p in patterns or ())
+
+
+def with_expert_merges(model, conversions):
+    return _with_released(model, conversions, set(), True)
+
+
+def _with_released(model, conversions, wanted, merges):
+    from transformers.conversion_mapping import get_model_conversion_mapping
+
+    kept = list(conversions or ())
+    present = {_targets(c) for c in kept}
+    for conversion in get_model_conversion_mapping(model, None, None):
+        names = _targets(conversion)
+        merge = merges and any(n.endswith(_EXPERT_STACKS) for n in names)
+        if names and names not in present and (merge or names in wanted):
+            kept.append(conversion)
+    return kept
+
+
+def _decodes(conversion):
+    ops = getattr(conversion, "operations", None) or ()
+    return any(type(op).__name__.endswith(_DECODE_OPS) for op in ops)
+
+
+def _experts_were_decoded(model):
+    return quantized_base_format(model) != "fp8" and any(
+        _decodes(c) and any(f".{name}".endswith(_EXPERT_STACKS) for name in _targets(c))
+        for c in vars(model).get("_weight_conversions") or ()
+    )
+
+
 def _release_conversions(model):
-    """Load conversions without the expert merge or the quantizer's decode, which save_pretrained cannot undo."""
+    """Load conversions without the quantizer's decode, which save_pretrained cannot undo."""
     conversions = vars(model).get("_weight_conversions")
-
-    def targets(conversion):
-        patterns = getattr(conversion, "_original_target_patterns", None)
-        patterns = patterns or getattr(conversion, "target_patterns", None)
-        return tuple(str(p).rstrip("$") for p in patterns or ())
-
-    def decodes(conversion):
-        ops = getattr(conversion, "operations", None) or ()
-        return any(type(op).__name__.endswith(_DECODE_OPS) for op in ops)
-
-    wanted = {targets(c) for c in conversions or () if decodes(c)}
+    wanted = {_targets(c) for c in conversions or () if _decodes(c)}
     per_expert = getattr(model, "_unsloth_per_expert_checkpoint", False)
     if not wanted and not per_expert:
         return conversions
-    from transformers.conversion_mapping import get_model_conversion_mapping
-
-    kept = [c for c in conversions or () if not decodes(c)]
-    present = {targets(c) for c in kept}
-    for conversion in get_model_conversion_mapping(model, None, None):
-        names = targets(conversion)
-        merges = per_expert and any(n.endswith(_EXPERT_STACKS) for n in names)
-        if names and names not in present and (merges or names in wanted):
-            kept.append(conversion)
-    return kept
+    kept = [c for c in conversions or () if not _decodes(c)]
+    return _with_released(model, kept, wanted, per_expert)
 
 
 def _nested_configs(config):
@@ -497,6 +570,15 @@ def _reloaded_torchao(model):
     ) and has_torchao_weights(model)
 
 
+_SAVE_LOCKS, _SAVE_LOCKS_GUARD = weakref.WeakKeyDictionary(), threading.Lock()
+
+
+def _one_save_of(model):
+    """`saved_as_dense` changes the model until the save ends, which a save in another thread must not see."""
+    with _SAVE_LOCKS_GUARD:
+        return _SAVE_LOCKS.setdefault(model, threading.RLock())
+
+
 def patch_packed_experts_save():
     """Save packed experts (load_in_fp8 too) in 16 bit, no quantization config: loaders find experts by its names."""
     from transformers import PreTrainedModel
@@ -507,10 +589,17 @@ def patch_packed_experts_save():
 
     @functools.wraps(original)
     def save_pretrained(self, save_directory, *args, **kwargs):
+        with _one_save_of(self):
+            return save_alone(self, save_directory, *args, **kwargs)
+
+    def save_alone(self, save_directory, *args, **kwargs):
         torchao = _reloaded_torchao(self)
         if getattr(self, "_hf_peft_config_loaded", False) or not (
             torchao
-            or getattr(self, "_unsloth_per_expert_checkpoint", False)
+            or (
+                getattr(self, "_unsloth_per_expert_checkpoint", False)
+                or _experts_were_decoded(self)
+            )
             and quantized_base_format(self) is not None  # else the caller is in saved_as_dense
         ):
             return original(self, save_directory, *args, **kwargs)

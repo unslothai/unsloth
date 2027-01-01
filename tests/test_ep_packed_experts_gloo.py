@@ -455,9 +455,17 @@ def _case_export(rank, world, tmp, fmt, num_experts):
         got, want = dict(model.named_parameters()), dict(ref.named_parameters())
         differ = [n for n in want if not same(held(got[n]), held(want[n]))]
         marked = [n for n, p in got.items() if getattr(p, epn._EP, None) is not None]
+
+    def rollout(**kwargs):
+        got = dict(model.named_parameters())
+        return [n for n, p in ref.named_parameters() if not same(held(got[n]), held(p))]
+
+    model.generate = rollout
+    epn._sync_generate(model)
     return dict(
         differ = differ,
         marked = marked,
+        rollout = [model.generate(input_ids = torch.ones(1, 3)) for _ in range(2)],
         stacks = sum(hasattr(p, "_original_shape") for p in want.values()),
         back = shards == [(n, id(p)) for n, p in model.named_parameters()],
     )
@@ -567,13 +575,14 @@ def test_ep_experts_quantize_after_sharded_load_matches_one_process(fmt):
 @pytest.mark.parametrize(
     "fmt, num_experts", [*((f, n) for f in FORMATS for n in (2, 4)), ("nf4", 4)]
 )
-def test_an_export_sees_the_stacks_of_one_process(fmt, num_experts):
+def test_an_export_and_a_rollout_see_the_stacks_of_one_process(fmt, num_experts):
     _requirements()
     rank0, rank1 = _spawn("_case_export", fmt = fmt, num_experts = num_experts)
     assert "error" not in rank0 and "error" not in rank1, (rank0, rank1)
     assert not rank0["differ"] and not rank0["marked"] and rank0["stacks"] == 4, rank0
     assert rank1["differ"] and rank1["marked"], rank1
     assert rank0["back"] and rank1["back"]
+    assert rank0["rollout"] == rank1["rollout"] == [[], []], (rank0, rank1)
 
 
 def test_tp_still_refuses_packed_experts():

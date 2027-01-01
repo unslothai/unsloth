@@ -241,7 +241,7 @@ def clear_dequant_cache(oom = False, release = False):
             STATS["oom_clears"] += 1
         STATS["bytes"] = 0
     for index in shrunk:
-        _note_shrink(index, "clear")
+        _note_shrink(index, "pressure" if oom else "clear")
     if release and held:
         try:
             torch.cuda.empty_cache()
@@ -332,18 +332,27 @@ def _free_bytes(index):
     return spare_gpu_bytes(free, index), total
 
 
+def _idle_reserved(index, reserved, allocated):
+    try:
+        from .._graph_pool import idle_reserved_bytes
+    except ImportError:
+        return max(reserved - allocated, 0)
+    return idle_reserved_bytes(index, reserved, allocated)
+
+
 def _usable(index):
     try:
         free, total = _free_bytes(index)
         stats = torch.cuda.memory_stats(index)
         allocated = stats.get("allocated_bytes.all.current", 0)
-        unused = stats.get("reserved_bytes.all.current", 0) - allocated
-        usable = free + max(unused, 0)
+        reserved = stats.get("reserved_bytes.all.current", 0)
+        idle = _idle_reserved(index, reserved, allocated)
+        usable = free + idle
         fraction = _fraction(index)
         if fraction < 1.0:
             # The allocator caps at this fraction of total, whatever is free.
             total = int(fraction * total)
-            usable = min(usable, total - allocated)
+            usable = min(usable, total - max(allocated, reserved - idle))
         return usable, total, stats
     except Exception:
         return None

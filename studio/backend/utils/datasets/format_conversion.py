@@ -11,6 +11,7 @@ from itertools import islice, repeat
 from numbers import Number
 
 from .cells import _SHAREGPT_ROLES, cell_text, content_text, system_cells
+from .chat_media import may_rename_parts, part_media, pictures_as_image_parts
 from .iterable import is_streaming_dataset
 from .vision_rows import THREADS_FROM, PictureKeeper, VisionRows, cell_reader
 from .remote_images import (
@@ -34,6 +35,17 @@ def _quiet_bar_kwargs() -> dict:
         return {}
 
 
+class _RowProblem(ValueError):
+    """Its text names no path and quotes no row, so the page may show it."""
+
+
+def _page_reason(error):
+    if isinstance(error, _RowProblem):
+        return f" First failure: {error}"
+    what = "An image" if isinstance(error, OSError) else "The row"
+    return f" First failure: {what} could not be read ({type(error).__name__}, details in the server log)"
+
+
 def _own_image_path(path, account):
     """account is captured at conversion start: the URL thread pool does not carry it."""
     from utils.account_context import run_as
@@ -46,6 +58,16 @@ def _own_image_path(path, account):
         )
     run_as(account, require_readable_media, path)
     return path
+
+
+@contextlib.contextmanager
+def _picture_source(name, account, pictures):
+    own = pictures.open(name) if pictures is not None else None
+    if own is None:
+        yield _own_image_path(name, account)
+        return
+    with own:
+        yield own
 
 
 def _normalize_role_alias(role) -> str:
@@ -353,35 +375,55 @@ def _with_system_column(messages, system):
     return messages
 
 
-def _rename_vision_batch(column, system_column, batch):
+def _rename_vision_batch(column, system_column, rename_parts, batch):
     systems = batch.get(system_column) or [None] * len(batch[column])
+    chats = map(_rename_turns, batch[column])
+    if rename_parts:
+        chats = map(rename_parts, chats)
     return {
         **batch,
-        column: [
-            _with_system_column(_rename_turns(convo), system)
-            for convo, system in zip(batch[column], systems)
-        ],
+        column: [_with_system_column(convo, system) for convo, system in zip(chats, systems)],
     }
 
 
-def name_vision_turns(rows, system_column = None):
+def name_vision_turns(
+    rows,
+    system_column = None,
+    own_pictures = False,
+):
     first = next(iter(rows), None) or {}
     # The vision collator reads the same two columns in this order.
     column = next((name for name in ("messages", "conversations") if name in first), None)
-    if column is None or not (system_column in first or _may_rename_turns(rows, column)):
+    rename_parts = pictures_as_image_parts if own_pictures else None
+    if column is None or not (
+        system_column in first
+        or _may_rename_turns(rows, column)
+        or (rename_parts and may_rename_parts(rows, column))
+    ):
         return rows
 
     def _named(row):
         turns = _rename_turns(row.get(column))
+        if rename_parts:
+            turns = rename_parts(turns)
         return {column: _with_system_column(turns, row.get(system_column))}
 
     if isinstance(rows, list):
         stored = rows.as_stored() if isinstance(rows, VisionRows) else rows
         return type(rows)([{**row, **_named(row)} for row in stored])
     if is_streaming_dataset(rows):
-        return rows.map(_named, features = getattr(rows, "features", None))
+        from utils.account_context import current_account, run_as
+
+        account = current_account()
+
+        def _named_own(row):
+            run_as(account, require_own_message_images, [row])
+            return _named(row)
+
+        named = _named_own if own_pictures else _named
+        return rows.map(named, features = getattr(rows, "features", None))
     # Rename as rows are read: a list would hold every image, map would re-encode them. Only shown columns.
-    rename = functools.partial(_rename_vision_batch, column, system_column)
+    rename = functools.partial(_rename_vision_batch, column, system_column, rename_parts)
     return rows.with_transform(rename, columns = list(first))
 
 
@@ -678,7 +720,11 @@ def _decode_threads():
     return min(8, _usable_cpus(), _cpu_quota_cpus() or 8)
 
 
-def _decoded_bytes(cell, account):
+def _decoded_bytes(
+    cell,
+    account,
+    pictures = None,
+):
     """From the headers alone; 0 if one cannot be read, so that the usual path reports it."""
     from io import BytesIO
     from PIL import Image
@@ -688,15 +734,25 @@ def _decoded_bytes(cell, account):
         if isinstance(value, dict):
             value = value.get("bytes") or value.get("path")
         try:
-            source = _own_image_path(value, account) if isinstance(value, str) else BytesIO(value)
-            with Image.open(source) as image:
+            source = (
+                _picture_source(value, account, pictures)
+                if isinstance(value, str)
+                else contextlib.nullcontext(BytesIO(value))
+            )
+            with source as opened, Image.open(opened) as image:
                 total += image.width * image.height * 4
         except Exception:  # noqa: BLE001
             return 0
     return total
 
 
-def _read_ahead(dataset, first_image, keeper, account):
+def _read_ahead(
+    dataset,
+    first_image,
+    keeper,
+    account,
+    pictures = None,
+):
     """The same rows and errors as iterating, but embedded pictures are decoded on several threads."""
     from datasets import Dataset
     from datasets import Image as ImageFeature
@@ -716,12 +772,12 @@ def _read_ahead(dataset, first_image, keeper, account):
         feature = feature[0] if isinstance(feature, list) else getattr(feature, "feature", feature)
         return isinstance(feature, ImageFeature)
 
-    pictures = [name for name, feature in dataset.features.items() if _is_picture(feature)]
-    stored = dataset.select_columns(pictures).with_format("arrow")
+    columns = [name for name, feature in dataset.features.items() if _is_picture(feature)]
+    stored = dataset.select_columns(columns).with_format("arrow")
 
     def _size(index):
         cells = [column[0].as_py() for column in stored[index].columns]
-        return sum(_decoded_bytes(cell, account) for cell in cells)
+        return sum(_decoded_bytes(cell, account, pictures) for cell in cells)
 
     def _rows():
         task = lambda index: functools.partial(dataset.__getitem__, index)
@@ -849,8 +905,10 @@ def convert_to_vlm_format(
     dataset_revision = None,
     seed = 3407,
     system_column = None,
+    pictures = None,
+    left_out = None,
 ):
-    """Returns a list, not a Dataset, so PIL Images are preserved."""
+    """Returns a list, not a Dataset, so PIL Images are preserved; `left_out` takes a warning for the page."""
     from utils.account_context import current_account
     from .format_detection import first_cell
     from .vlm_processing import empty_question_instruction, generate_smart_vlm_instruction
@@ -907,9 +965,10 @@ def convert_to_vlm_format(
                 return _fetch_row_image(image_data)
             if _image_lookup is not None and image_data in _image_lookup:
                 return _fetch_repo_image(image_data)
-            return open_training_picture(_own_image_path(image_data, account))
+            with _picture_source(image_data, account, pictures) as source:
+                return open_training_picture(source)
         if image_data is None:
-            raise ValueError("Row has no image")
+            raise _RowProblem("The row has no image")
         return image_data
 
     def _load_images(cell):
@@ -925,7 +984,7 @@ def convert_to_vlm_format(
         if is_image_list:
             images = fetched if fetched is not None else _load_images(image_data)
             if not images:
-                raise ValueError("Row has no image")
+                raise _RowProblem("The row has no image")
         else:
             images = [fetched if fetched is not None else _load_image(image_data)]
         if not has_urls:
@@ -951,7 +1010,7 @@ def convert_to_vlm_format(
 
         marker_count = current_instruction.count("<image>") if is_image_list else 0
         if marker_count not in (0, len(images)):
-            raise ValueError(
+            raise _RowProblem(
                 f"Image list has {len(images)} images but the question has "
                 f"{marker_count} <image> placeholders"
             )
@@ -969,7 +1028,8 @@ def convert_to_vlm_format(
 
         return {"messages": _with_system_column(messages, sample.get(system_column))}
 
-    total = len(dataset)
+    given = total = len(dataset)
+    page_reason = ""
     first_image = first_cell(dataset, image_column)
     image_lists = isinstance(first_image, list)
     if image_lists:
@@ -984,6 +1044,7 @@ def convert_to_vlm_format(
         )
         if len(with_image) < total:
             logger.info(f"Skipping {total - len(with_image)}/{total} rows without an image")
+            page_reason = " First failure: The row has no image"
             dataset = dataset.select(with_image)
             total = len(with_image)
 
@@ -991,6 +1052,7 @@ def convert_to_vlm_format(
     with_text = _non_null_rows(dataset, text_column)
     if len(with_text) < total:
         logger.info(f"Skipping {total - len(with_text)}/{total} rows without text")
+        page_reason = page_reason or " First failure: The row has no text"
         dataset = dataset.select(with_text)
         total = len(with_text)
     first_text = first_cell(dataset, text_column)
@@ -998,7 +1060,12 @@ def convert_to_vlm_format(
         raise ValueError(f"Column '{text_column}' holds lists of records, not text")
 
     _image_lookup = _repo_image_lookup(
-        dataset, image_column, first_image, dataset_name, dataset_revision, _notify
+        dataset,
+        image_column,
+        first_image,
+        dataset_name if pictures is None else None,
+        dataset_revision,
+        _notify,
     )
 
     PROBE_SIZE = 200
@@ -1125,6 +1192,7 @@ def convert_to_vlm_format(
                         failed_count += 1
                         if failed_count == 1:
                             first_failure = f" First failure: {str(e)[:300]}"
+                            page_reason = page_reason or _page_reason(e)
                             logger.info(f"First VLM conversion failure: {type(e).__name__}: {e}")
 
             converted_list.extend(r for r in batch_results if r is not None)
@@ -1141,7 +1209,7 @@ def convert_to_vlm_format(
             _notify(progress_msg)
     else:
         pbar = tqdm(
-            _read_ahead(dataset, first_image, converted_list, account),
+            _read_ahead(dataset, first_image, converted_list, account, pictures),
             total = total,
             desc = "Converting VLM samples",
             unit = "sample",
@@ -1149,7 +1217,7 @@ def convert_to_vlm_format(
         )
 
         def _record(row, future = None):
-            nonlocal failed_count, first_failure
+            nonlocal failed_count, first_failure, page_reason
             index, sample = row
             try:
                 fetched = future.result() if future is not None else None
@@ -1158,6 +1226,7 @@ def convert_to_vlm_format(
                 failed_count += 1
                 if failed_count == 1:
                     first_failure = f" First failure: {str(e)[:300]}"
+                    page_reason = page_reason or _page_reason(e)
                     logger.info(f"First VLM conversion failure: {type(e).__name__}: {e}")
             pbar.set_postfix(ok = len(converted_list), failed = failed_count, refresh = False)
 
@@ -1183,7 +1252,7 @@ def convert_to_vlm_format(
                 _record,
                 num_workers,
                 keeper,
-                lambda row: _decoded_bytes(row[1][image_column], account),
+                lambda row: _decoded_bytes(row[1][image_column], account, pictures),
             )
         finally:
             pbar.close()
@@ -1243,6 +1312,9 @@ def convert_to_vlm_format(
             )
             + first_failure
         )
+
+    if len(converted_list) < given and left_out is not None:
+        left_out.append(f"Left out {given - len(converted_list):,} of {given:,} rows.{page_reason}")
 
     logger.info(f"✅ Converted {len(converted_list)}/{total} samples")
     _notify(f"Converted {len(converted_list):,}/{total:,} images successfully")
@@ -1525,6 +1597,9 @@ def require_own_message_images(rows, videos_checked = False) -> None:
                 for part in content if isinstance(content, list) else []:
                     if not isinstance(part, dict):
                         continue
+                    found = part_media(part)
+                    if found and found[0] == "image":
+                        values.append(("image", found[1]))
                     checked = (
                         videos_checked and column == "messages" and part.get("type") == "video"
                     )
@@ -1683,6 +1758,79 @@ def _marker_text(msg):
     return text
 
 
+# Not HTML's <img src="a.png">.
+_MEDIA_MARK = re.compile(
+    r"<\|?(?:image|img|video|audio|vision)(?:[ _-]?(?:\d+|pad|start|token|placeholder|here))?\s*/?\|?>",
+    re.IGNORECASE,
+)
+_MEDIA_COLUMN_WORDS = ("image", "images", "img", "picture", "video", "videos", "audio", "audios")
+# Below this share of marked picture chats, a chat without picture and mark may have lost its picture.
+_MARKED_SHARE = 0.9
+
+
+def _names_media(row, skip):
+    from .format_detection import _is_image_value, _is_video_value, _keyword_in_column
+    for column, cell in row.items():
+        if column in skip:
+            continue
+        named = any(_keyword_in_column(word, column) for word in _MEDIA_COLUMN_WORDS)
+        for value in cell if isinstance(cell, list) else [cell]:
+            if named and value or _is_image_value(value) or _is_video_value(value):
+                return True
+    return False
+
+
+_TOOLS_LEFT_OUT = (
+    "The chat template of this model does not take some of the tools or tool calls in this dataset, "
+    "so they are left out of training"
+)
+
+
+def _plain_turns(tokenizer, turns):
+    """Gemma 3 has no tool role, so tool results become user turns."""
+    from .chat_templates import accepted_tool_turns
+
+    plain = [{key: turn[key] for key in ("role", "content")} for turn in turns]
+    as_user = []
+    for turn in plain:
+        role, content = turn["role"], turn["content"]
+        if role == "function_call":
+            role = "assistant"
+        elif role not in ("system", "user", "assistant"):
+            role = "user"
+        if role == "user" and as_user and as_user[-1]["role"] == "user":
+            parts = as_user[-1]["content"]
+            if parts and content and parts[-1]["type"] == content[0]["type"] == "text":
+                text = f"{parts[-1]['text']}\n{content[0]['text']}"
+                parts[-1], content = {"type": "text", "text": text}, content[1:]
+            parts += content
+        else:
+            as_user.append({"role": role, "content": list(content)})
+    accepted = accepted_tool_turns(tokenizer, plain) or accepted_tool_turns(tokenizer, as_user)
+    return accepted[0] if accepted else plain
+
+
+def _vision_chat_row(new_messages, sample, system_column, tokenizer, notes):
+    from .chat_templates import _row_tools, accepted_tool_turns
+
+    messages = _with_system_column(new_messages, sample.get(system_column))
+    tools = _row_tools(sample.get("tools"))
+    if tokenizer is not None and (
+        tools
+        or any(
+            len(turn) > 2 or turn["role"] not in ("system", "user", "assistant")
+            for turn in messages
+        )
+    ):
+        accepted = accepted_tool_turns(tokenizer, messages, tools)
+        called = any(turn.get("tool_calls") for turn in messages)
+        if (tools and not (accepted and accepted[1]) or called and not accepted) and not notes:
+            notes.add(_TOOLS_LEFT_OUT)
+            logger.warning(_TOOLS_LEFT_OUT)
+        messages, tools = accepted or (_plain_turns(tokenizer, messages), None)
+    return {"messages": messages, **({"tools": tools} if tools else {})}
+
+
 def convert_sharegpt_with_images_to_vlm_format(
     dataset,
     image_column = "image",
@@ -1692,10 +1840,11 @@ def convert_sharegpt_with_images_to_vlm_format(
     dataset_revision = None,
     system_column = None,
     tokenizer = None,
+    pictures = None,
+    left_out = None,
 ):
     from tqdm import tqdm
     from utils.account_context import current_account
-    from .chat_templates import _row_tools, accepted_tool_turns
     from .format_detection import is_text_chat
 
     account = current_account()
@@ -1725,7 +1874,12 @@ def convert_sharegpt_with_images_to_vlm_format(
             break
 
     _image_lookup = _repo_image_lookup(
-        dataset, image_column, first_image, dataset_name, dataset_revision, _notify
+        dataset,
+        image_column,
+        first_image,
+        dataset_name if pictures is None else None,
+        dataset_revision,
+        _notify,
     )
 
     _repo_files = {}  # name -> downloaded file, so that reading a picture again asks no server
@@ -1733,6 +1887,8 @@ def convert_sharegpt_with_images_to_vlm_format(
     def _resolve_image(image_data):
         if hasattr(image_data, "size") and hasattr(image_data, "mode"):
             return image_data
+        if image_data in (None, ""):
+            raise _RowProblem("The row has no image")
         if isinstance(image_data, (bytes, bytearray)):
             image_data = {"bytes": image_data}
         if isinstance(image_data, str):
@@ -1752,34 +1908,52 @@ def convert_sharegpt_with_images_to_vlm_format(
                 _repo_files[image_data] = local_path
                 return open_training_picture(local_path)
             else:
-                return open_training_picture(_own_image_path(image_data, account))
+                with _picture_source(image_data, account, pictures) as source:
+                    return open_training_picture(source)
         if isinstance(image_data, dict) and ("bytes" in image_data or "path" in image_data):
             if image_data.get("bytes"):
                 from io import BytesIO
                 return open_training_picture(BytesIO(image_data["bytes"]))
             if image_data.get("path"):
-                return open_training_picture(_own_image_path(image_data["path"], account))
+                with _picture_source(image_data["path"], account, pictures) as source:
+                    return open_training_picture(source)
         raise ValueError(f"Cannot resolve image: {type(image_data)}")
 
     _reader = cell_reader(dataset, image_column, _resolve_image)
+    empty_list_is_text = (messages_column, image_column) == ("messages", "images")
+    marked = []
+    tool_notes = set()
 
     def _convert_single_sample(index, sample):
         image_data = [] if first_image is None else sample[image_column]
+        trl_text = empty_list_is_text and image_data == []
+        if image_data in (None, ""):
+            image_data = []
         conversation = _chat_turns(sample[messages_column])
         texts = [_marker_text(msg) for msg in conversation]
         marker_count = sum(text.count("<image>") for text in texts if isinstance(text, str))
         is_image_list = isinstance(image_data, list)
         if is_image_list:
-            missing = not image_data and first_image is not None
-            if missing and (messages_column, image_column) == ("messages", "images"):
-                # In TRL's columns an empty list is a chat without pictures, not a missing one.
-                missing = not is_text_chat(conversation) or not any(
+            if not image_data and first_image is not None:
+                if (
+                    not is_text_chat(conversation)
+                    or not trl_text
+                    and (
+                        any(_MEDIA_MARK.search(str(text)) for text in texts)
+                        or _names_media(sample, (image_column, messages_column))
+                    )
+                ):
+                    raise _RowProblem(
+                        "The chat refers to an image or a clip, but the row has no image"
+                    )
+                if not any(
                     _chatml_role(turn.get("from") or turn.get("role")) == "assistant"
                     and str(text or "").strip()
                     for turn, text in zip(conversation, texts)
-                )
-            if missing or marker_count not in (0, len(image_data)):
-                raise ValueError(
+                ):
+                    raise _RowProblem("The chat has no image and no answer")
+            if marker_count not in (0, len(image_data)):
+                raise _RowProblem(
                     f"Image list has {len(image_data)} images but conversation has "
                     f"{marker_count} <image> placeholders"
                 )
@@ -1788,6 +1962,8 @@ def convert_sharegpt_with_images_to_vlm_format(
             pil_images = [_resolve_image(image_data)]
         for k, image in enumerate(pil_images):
             _reader.mark(image, index, k, image_data)
+        if pil_images:
+            marked.append(marker_count > 0)
 
         new_messages = []
         next_images = iter(pil_images) if is_image_list else repeat(pil_images[0])
@@ -1811,48 +1987,43 @@ def convert_sharegpt_with_images_to_vlm_format(
             default = 0,
         )
         if not marker_count and placed not in (0, len(pil_images)):
-            raise ValueError(f"The row has {len(pil_images)} images but its text places {placed}")
+            raise _RowProblem(f"The row has {len(pil_images)} images but its text places {placed}")
         if not marker_count and not placed:
             roles = [turn["role"] for turn in new_messages]
             if "user" not in roles:
-                raise ValueError("The chat has no user turn to put the image in")
+                raise _RowProblem("The chat has no user turn to put the image in")
             new_messages[roles.index("user")]["content"][:0] = [
                 {"type": "image", "image": image} for image in pil_images
             ]
 
-        messages = _with_system_column(new_messages, sample.get(system_column))
-        tools = _row_tools(sample.get("tools"))
-        if tokenizer is not None and (
-            tools
-            or any(
-                len(turn) > 2 or turn["role"] not in ("system", "user", "assistant")
-                for turn in messages
-            )
-        ):
-            plain = [{key: turn[key] for key in ("role", "content")} for turn in messages]
-            messages, tools = accepted_tool_turns(tokenizer, messages, tools) or (plain, None)
-        return {
-            "messages": messages,
-            **({"tools": tools} if tools else {}),
-            **({"images": pil_images} if placed and not marker_count else {}),
-        }
+        row = _vision_chat_row(new_messages, sample, system_column, tokenizer, tool_notes)
+        if placed and not marker_count:
+            row["images"] = pil_images
+        return row
 
     logger.info(f"🔄 Converting {total} samples from ShareGPT+image format...")
     converted_list = PictureKeeper()
     failed_count = text_count = 0
-    first_failure = ""
+    first_failure = page_reason = ""
+    unmarked_texts = []
 
     def _record(row, future):
-        nonlocal failed_count, first_failure, text_count
+        nonlocal failed_count, first_failure, page_reason, text_count
         try:
             converted_list.add(
                 future.result() if future is not None else _convert_single_sample(*row)
             )
-            text_count += first_image is not None and row[1][image_column] == []
+            if first_image is not None:
+                cell = row[1][image_column]
+                if empty_list_is_text and cell == []:
+                    text_count += 1
+                elif cell in (None, "", []):
+                    unmarked_texts.append(len(converted_list) - 1)
         except Exception as e:
             failed_count += 1
             if failed_count == 1:
                 first_failure = f" First failure: {str(e)[:300]}"
+                page_reason = _page_reason(e)
                 logger.info(f"⚠️ First conversion failure: {type(e).__name__}: {e}")
         pbar.set_postfix(ok = len(converted_list), failed = failed_count, refresh = False)
 
@@ -1866,7 +2037,7 @@ def convert_sharegpt_with_images_to_vlm_format(
         num_workers, keeper = _decode_threads(), converted_list
 
     pbar = tqdm(
-        _read_ahead(dataset, first_image, converted_list, account),
+        _read_ahead(dataset, first_image, converted_list, account, pictures),
         total = total,
         desc = "Converting ShareGPT+image",
         unit = "sample",
@@ -1879,16 +2050,25 @@ def convert_sharegpt_with_images_to_vlm_format(
             _record,
             num_workers,
             keeper,
-            lambda row: _decoded_bytes(row[1][image_column], account),
+            lambda row: _decoded_bytes(row[1][image_column], account, pictures),
         )
     finally:
         pbar.close()
+
+    if unmarked_texts and sum(marked) < _MARKED_SHARE * max(len(marked), 1):
+        lost = set(unmarked_texts)
+        converted_list.rows = [row for i, row in enumerate(converted_list.rows) if i not in lost]
+        failed_count += len(lost)
+        first_failure = first_failure or " First failure: The row has no image"
+        page_reason = page_reason or first_failure
+        unmarked_texts = []
+    text_count += len(unmarked_texts)
 
     if failed_count > 0:
         logger.info(f"⚠️ Skipped {failed_count}/{total} ({failed_count*100//total}%) samples")
 
     if text_count > 0:
-        logger.info(f"{text_count}/{total} samples have an empty image list and train as text only")
+        logger.info(f"{text_count}/{total} samples have no image and train as text only")
 
     if len(converted_list) == 0:
         raise ValueError(
@@ -1902,17 +2082,36 @@ def convert_sharegpt_with_images_to_vlm_format(
             f"only text chats are left.{first_failure}"
         )
 
+    if left_out is not None:
+        notes = []
+        if failed_count:
+            notes.append(f"Left out {failed_count:,} of {total:,} rows.{page_reason}")
+        if unmarked_texts:
+            notes.append(
+                f"Trained as text chats, as they have no image and no <image> mark: {len(unmarked_texts):,} of {total:,} rows"
+            )
+        notes.extend(tool_notes)
+        if notes:
+            left_out.append(". ".join(notes))
+
     logger.info(f"✅ Converted {len(converted_list)}/{total} samples")
     _notify(f"Converted {len(converted_list):,}/{total:,} samples successfully")
     return converted_list.finish()
 
 
-def convert_llava_to_vlm_format(dataset, system_column = None):
+def convert_llava_to_vlm_format(
+    dataset,
+    system_column = None,
+    tokenizer = None,
+    pictures = None,
+    left_out = None,
+):
     """Llava {'type': 'image', 'index': N} blocks plus an images list become inline PIL images."""
     from PIL import Image
     from utils.account_context import current_account
 
     account = current_account()
+    tool_notes = set()
 
     is_iterable = is_streaming_dataset(dataset)
     if is_iterable:
@@ -1924,7 +2123,8 @@ def convert_llava_to_vlm_format(dataset, system_column = None):
 
     def _own_picture(image):
         if isinstance(image, str):
-            return open_training_picture(_own_image_path(image, account))
+            with _picture_source(image, account, pictures) as source:
+                return open_training_picture(source)
         return image
 
     def _convert_single_sample(sample, index = None):
@@ -1945,18 +2145,14 @@ def convert_llava_to_vlm_format(dataset, system_column = None):
 
         new_messages = []
         for msg in messages:
-            new_content = []
-            message_content = msg["content"]
-
+            fields = _kept_turn_fields(msg) if len(msg) > 2 or "content" not in msg else {}
+            message_content = msg.get("content")
+            if message_content is None and fields:
+                message_content = []
             if isinstance(message_content, str):
-                new_messages.append(
-                    {
-                        "role": msg["role"],
-                        "content": [{"type": "text", "text": message_content}],
-                    }
-                )
-                continue
+                message_content = [{"type": "text", "text": message_content}]
 
+            new_content = []
             for item in message_content:
                 if item["type"] == "image":
                     img_idx = item.get("index")
@@ -1987,9 +2183,10 @@ def convert_llava_to_vlm_format(dataset, system_column = None):
                 elif item["type"] == "text":
                     new_content.append({"type": "text", "text": item.get("text", "")})
 
-            new_messages.append({"role": msg["role"], "content": new_content})
+            new_messages.append({"role": msg["role"], "content": new_content, **fields})
 
-        return {"messages": _with_system_column(new_messages, sample.get(system_column))}
+        named = _rename_turns(new_messages)
+        return _vision_chat_row(named, sample, system_column, tokenizer, tool_notes)
 
     if is_iterable:
         remove_columns = dataset.column_names or list(next(iter(dataset), {}))
@@ -2001,6 +2198,8 @@ def convert_llava_to_vlm_format(dataset, system_column = None):
             next(iter(converted_dataset), None)
         except Exception as exc:
             raise ValueError(f"Streaming Llava conversion failed on the first row: {exc}") from exc
+        if left_out is not None:
+            left_out.extend(tool_notes)
         logger.info("✅ Configured streaming Llava conversion")
         return converted_dataset
 
@@ -2011,14 +2210,16 @@ def convert_llava_to_vlm_format(dataset, system_column = None):
         (image for row in dataset for image in row.get("images") or () if image is not None), None
     )
     _settle_in_order(
-        enumerate(_read_ahead(dataset, first_image, keeper, account)),
+        enumerate(_read_ahead(dataset, first_image, keeper, account, pictures)),
         lambda row: functools.partial(_convert_single_sample, row[1], row[0]),
         lambda row, future: keeper.add(
             _convert_single_sample(row[1], row[0]) if future is None else future.result()
         ),
         _decode_threads() if isinstance(first_image, str) else 1,
         keeper,
-        lambda row: _decoded_bytes(row[1].get("images"), account),
+        lambda row: _decoded_bytes(row[1].get("images"), account, pictures),
     )
+    if left_out is not None:
+        left_out.extend(tool_notes)
     logger.info(f"✅ Converted {len(keeper)} samples")
     return keeper.finish()

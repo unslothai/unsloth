@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
+import { isImeKey } from "@/lib/ime-key";
 import { cn } from "@/lib/utils";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import {
@@ -98,6 +99,7 @@ function DomainList({
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (isImeKey(event.nativeEvent)) return;
     if (event.key === "Enter" || event.key === ",") {
       event.preventDefault();
       addDraft();

@@ -459,7 +459,8 @@ def test_32gb_pcs_get_64k_only_with_the_measured_launch(tmp_path, monkeypatch):
 
     assert lean() == lean(ram = 48 * 1024 - 1) == (65536, 8192)
     assert lean(ram = 48 * 1024) == (131072, 20480)
-    assert not lean(ram = 27 * 1024 - 1) and not lean(ram = None) and not lean(free = 11519)
+    assert lean(free = 10241) == (65536, 8192) and not lean(free = 10240)
+    assert not lean(ram = 27 * 1024 - 1) and not lean(ram = None)
     assert not lean(ctx = 20480) and not lean(ctx = 49152) and not lean(np = 2)
     assert not lean(quant = "UD-IQ3_XXS") and not lean(more = (*MTP, *ub))
     assert not lean(more = (*Q8, *ub, "--spec-type", "none"))
@@ -470,6 +471,8 @@ def test_32gb_pcs_get_64k_only_with_the_measured_launch(tmp_path, monkeypatch):
     assert not lean(env = {"LLAMA_KV_LEND_KEEP": "0"})
     assert not lean(env = {"GGML_CUDA_GRAPH_RESERVE_MIB": "128"})
     assert lean(ctx = 65536, explicit = True) == (65536, 20480)
+    monkeypatch.setattr(lc, "_is_wsl", lambda: True)
+    assert lean() == (65536, 8192) and not lean(free = 11519)
     monkeypatch.setattr(lc, "_x86_64_linux", lambda: False)
     assert not lean()
 

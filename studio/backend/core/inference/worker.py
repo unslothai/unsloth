@@ -358,7 +358,7 @@ def _needs_nemotron_trust(model_name: str, hf_token: str | None = None) -> bool:
 
 def _resolve_lora_4bit(mc, load_in_4bit: bool) -> bool:
     """The adapter's recorded unsloth_load_in_4bit wins over its training method."""
-    from utils.models.checkpoints import is_full_finetune_output
+    from utils.models.checkpoints import is_full_finetune_output, with_run_precision
 
     if load_in_4bit and not mc.is_lora and is_full_finetune_output(mc.path):
         logger.info("Full fine-tune output has no quantization_config — setting load_in_4bit=False")
@@ -374,7 +374,7 @@ def _resolve_lora_4bit(mc, load_in_4bit: bool) -> bool:
 
     try:
         with open(adapter_cfg_path, encoding = "utf-8-sig") as f:
-            adapter_cfg = json.load(f)
+            adapter_cfg = with_run_precision(mc.path, json.load(f))
         trained_in_4bit = adapter_cfg.get("unsloth_load_in_4bit")
         if isinstance(trained_in_4bit, bool):
             if trained_in_4bit != load_in_4bit:

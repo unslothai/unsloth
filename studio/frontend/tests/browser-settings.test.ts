@@ -1224,10 +1224,32 @@ test("file toolbars keep a Downloads button registered, and a hidden panel close
   assert.match(read("downloads-button.tsx"), /if \(!visible && mode !== "closed"\) \{\s*setMode\("closed"\);/);
 });
 
-test("ad blocking is on by default, and turning it off is remembered", async () => {
-  assert.equal(useBrowserPrefsStore.getState().blockAds, true);
-  useBrowserPrefsStore.getState().setBlockAds(false);
-  const saved = JSON.parse(localStorage.getItem(useBrowserPrefsStore.persist.getOptions().name!) ?? "{}");
-  assert.equal(saved.state.blockAds, false);
-  useBrowserPrefsStore.getState().setBlockAds(true);
+test("ads and harmful sites are blocked by default, and turning either off is remembered", async () => {
+  const prefs = () => useBrowserPrefsStore.getState();
+  const saved = () => {
+    const { state } = JSON.parse(localStorage.getItem(useBrowserPrefsStore.persist.getOptions().name!) ?? "{}");
+    return [state.blockAds, state.blockHarmful];
+  };
+  assert.deepEqual([prefs().blockAds, prefs().blockHarmful], [true, true]);
+  prefs().setBlockAds(false);
+  assert.deepEqual(saved(), [false, true]);
+  prefs().setBlockAds(true);
+  prefs().setBlockHarmful(false);
+  assert.deepEqual(saved(), [true, false]);
+  prefs().setBlockHarmful(true);
+});
+
+test("blocking leads Browsing data and is on the Security page; harmful sites ask before they are let in", async () => {
+  const { readFileSync } = await import("node:fs");
+  const read = (file: string) => readFileSync(new URL(`../src/features/settings/${file}`, import.meta.url), "utf8");
+  assert.match(
+    read("tabs/browser-tab.tsx"),
+    /<SettingsSection title=\{t\("browser.browsingDataTitle"\)\}>\s*<BrowserBlockingRows \/>/,
+  );
+  assert.match(
+    read("components/network-firewall-section.tsx"),
+    /<SettingsSection title=\{t\("settings.sandbox.network.title"\)\}>\s*<BrowserBlockingRows \/>/,
+  );
+  assert.match(read("components/browser-blocking-rows.tsx"), /<ProtectionSwitchRow\s+label=\{t\("browser.blockHarmfulSetting"\)\}/);
+  assert.match(read("components/protection-switch-row.tsx"), /onCheckedChange=\{\(on\) => \(on \? onChange\(true\) : setAsking\(true\)\)\}/);
 });

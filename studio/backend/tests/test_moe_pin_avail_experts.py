@@ -189,7 +189,6 @@ def _spilled_fit_retry_load(
 ):
     _rocm_without_torch(monkeypatch, "cuda_lib")
     monkeypatch.setattr(lc, "_llama_lib_reuses_pageable_moe_cache", lambda *a, **k: True)
-    # Windows pins weights only with room for what the server grows into, and at most 40% of the RAM.
     total_gib, avail_gib = (128, 96) if lc.sys.platform == "win32" else (64, 28)
     monkeypatch.setattr(
         LlamaCppBackend, "_host_memory_capacity_mib", staticmethod(lambda: total_gib * 1024)

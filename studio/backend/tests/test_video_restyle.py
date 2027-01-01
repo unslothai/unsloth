@@ -1394,3 +1394,24 @@ def test_upload_is_received_before_the_gpu_is_reserved(weights, monkeypatch):
     assert res.status_code == 400
     assert held_while_reading == [False]
     runner.release(runner.reserve())
+
+
+@pytest.mark.parametrize("cap, tries", [("6.00", 2), (None, 1)])
+def test_a_clip_refused_beside_other_programs_runs_without_the_limit(
+    weights, monkeypatch, cap, tries
+):
+    from test_sd_cpp_backend import _VRAM_REFUSAL
+
+    monkeypatch.setattr(vr, "server_args", lambda binary: [])
+    monkeypatch.setattr(
+        "core.inference.video_minimax_h3.transcode_video_to_mp4", lambda path, fps: b"MP4"
+    )
+    refused, second = _FakeServer(b"AVI", fail = RuntimeError(_VRAM_REFUSAL)), _FakeServer(b"AVI")
+    refused.room_cap = cap
+    servers = [refused, second]
+    runner = vr.RestyleRunner(server_factory = lambda _model: servers.pop(0))
+    runner.run(runner.start(prompt = "red car", frames = _frames(7), seed = 3))
+    assert runner.progress()["phase"] == ("done" if tries == 2 else "error")
+    assert refused.limit_to_room is True and refused.started + second.started == tries
+    if tries == 2:
+        assert second.limit_to_room is False

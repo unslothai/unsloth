@@ -222,8 +222,9 @@ def _terminate_orphaned_self(heartbeat: str | None = None) -> None:
         pass
     # The parent owns heartbeat cleanup and is gone, so remove it here.
     try:
-        from hub.utils.download_heartbeat import remove
+        from hub.utils.download_heartbeat import checked_path, remove
         remove(heartbeat)
+        remove(checked_path(os.getpid()))
     except Exception:
         pass
     os._exit(130)
@@ -653,6 +654,92 @@ def _rebuild_header_only_ggufs(
         print(f"GGUF header reuse skipped for {repo_id}: {exc}", file = sys.stderr)
 
 
+_fetching: tuple[int, float] = (0, 0.0)
+_heartbeat = None
+_SPEED_BYTES = 100_000_000
+
+
+def _speed_path() -> Path | None:
+    from hub.utils.state_dir import state_root
+    root = state_root(create = True)
+    return root / "download_speed.txt" if root else None
+
+
+def _last_speed() -> float | None:
+    try:
+        return float(_speed_path().read_text(encoding = "utf-8"))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _keep_speed() -> None:
+    size, began = _fetching
+    if size < _SPEED_BYTES:
+        return
+    try:
+        speed = size / (time.monotonic() - began)
+        _speed_path().write_text(f"{speed:.0f}", encoding = "utf-8")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _start_clock(repo_type: RepoType, repo_id: str, files: list) -> None:
+    global _fetching
+    from hub.utils.download_registry import existing_blob_bytes
+
+    hashes = frozenset(f.sha256 for f in files if getattr(f, "sha256", None))
+    have = existing_blob_bytes(repo_type, repo_id, hashes) if hashes else 0
+    _fetching = (sum(int(f.size or 0) for f in files) - have, time.monotonic())
+
+
+def _share_files_of_other_models(
+    repo_id: str, commit: str, expected_files: list, hf_token: str | None
+) -> None:
+    from huggingface_hub import get_hf_file_metadata, hf_hub_url
+    from hub.utils import download_heartbeat
+    from hub.utils.shared_files import link_files_of_other_models
+    from hub.utils.snapshot_reuse import hub_remote_digests
+
+    path = download_heartbeat.checked_path(os.getpid())
+    checked = download_heartbeat.HeartbeatWriter(path)
+
+    def on_read(n: int) -> None:
+        nonlocal checked
+        if not n:
+            # A copy is done: its bytes are on disk or get downloaded, so the count restarts.
+            download_heartbeat.remove(path)
+            checked = download_heartbeat.HeartbeatWriter(path)
+            return
+        checked.add(n)
+        if _heartbeat is not None:
+            # Reading a big file is no stall.
+            _heartbeat.add(n)
+
+    try:
+        linked = link_files_of_other_models(
+            repo_id,
+            commit,
+            expected_files,
+            ask = lambda repo, revision, paths: _metadata_read(
+                lambda token: hub_remote_digests("model", repo, token)(revision, paths), hf_token
+            ),
+            allowed = lambda name: _metadata_read(
+                get_hf_file_metadata, hf_token, hf_hub_url(repo_id, name, revision = commit)
+            ).etag,
+            protected = _protected_blob_hashes(),
+            speed = _last_speed(),
+            on_read = on_read,
+        )
+    finally:
+        download_heartbeat.remove(path)
+    for name, other, size in linked:
+        print(
+            f"{name} ({size / 1e9:.2f} GB) is the same file as in {other}: it is on this PC once "
+            "and was not downloaded.",
+            file = sys.stderr,
+        )
+
+
 def _reuse_unchanged_files(
     repo_type: RepoType, repo_id: str, commit_hash, expected_files: list, hf_token: str | None
 ) -> list:
@@ -676,11 +763,15 @@ def _reuse_unchanged_files(
             file = sys.stderr,
         )
     _rebuild_header_only_ggufs(repo_type, repo_id, commit_hash, expected_files, hf_token)
+    if repo_type == "model":
+        _share_files_of_other_models(repo_id, commit_hash, expected_files, hf_token)
     # Already-placed files have no blob for the preflight to discount, so drop them here.
     present = paths_in_snapshot(
         repo_type, repo_id, commit_hash, [getattr(f, "path", None) for f in expected_files]
     )
-    return [f for f in expected_files if getattr(f, "path", None) not in present]
+    to_download = [f for f in expected_files if getattr(f, "path", None) not in present]
+    _start_clock(repo_type, repo_id, to_download)
+    return to_download
 
 
 def _dataset_info_with_retry(repo_id: str, hf_token: str | None):
@@ -762,11 +853,31 @@ def _verify_completed_download(
     sys.exit(1)
 
 
+def _link_stored_files(
+    repo_type: str, repo_id: str, files: list, commit: str | None, hf_token: str | None, root: Path
+) -> list[Path]:
+    from huggingface_hub import get_hf_file_metadata, hf_hub_url
+    from hub.utils.common_store import link_stored_files
+    return link_stored_files(
+        repo_type,
+        repo_id,
+        files,
+        root,
+        head = lambda name: _metadata_read(
+            get_hf_file_metadata,
+            hf_token,
+            hf_hub_url(repo_id, name, repo_type = repo_type, revision = commit),
+        ),
+        protected = _protected_blob_hashes(),
+    )
+
+
 def _preflight_disk_space(
     repo_type: str,
     repo_id: str,
     expected_files: list,
     commit_hash: str | None = None,
+    hf_token: str | None = None,
 ) -> None:
     """Fail-open: if size or free space cannot be determined, never block the download."""
     from hub.utils import download_reservations
@@ -785,6 +896,9 @@ def _preflight_disk_space(
         root = hf_cache_root(create = True)
         if root is None:
             return
+        linked = _link_stored_files(
+            repo_type, repo_id, expected_files, commit_hash, hf_token, Path(root)
+        )
 
         def still_needed() -> int:
             sizes, unhashed_bytes, have = download_reservations.pending_bytes(
@@ -817,6 +931,9 @@ def _preflight_disk_space(
             if reserved
             else ""
         )
+        if linked:
+            from hub.utils.common_store import unlink_stored_files
+            unlink_stored_files(linked, Path(root))
         print(
             f"Not enough disk space to download {repo_id}: need about "
             f"{remaining / 1e9:.1f} GB free in {root}, but only "
@@ -1071,7 +1188,7 @@ def _download_snapshot(
     to_download = _reuse_unchanged_files(
         "model", repo_id, getattr(info, "sha", None), expected_files, hf_token
     )
-    _preflight_disk_space("model", repo_id, to_download, commit)
+    _preflight_disk_space("model", repo_id, to_download, commit, hf_token)
 
     def verify(snapshot_path: str) -> None:
         if info is None:
@@ -1348,7 +1465,7 @@ def _download_gguf_variant(
         if metadata_unavailable
         else _reuse_unchanged_files("model", repo_id, commit, expected_files, hf_token)
     )
-    _preflight_disk_space("model", repo_id, to_download, commit)
+    _preflight_disk_space("model", repo_id, to_download, commit, hf_token)
     from hub.utils.mlx_variants import is_precision_folder
 
     snapshot_path = _pinned_snapshot_download(
@@ -1454,7 +1571,7 @@ def _download_scoped_snapshot(
     to_download = _reuse_unchanged_files(
         "model", repo_id, getattr(info, "sha", None), expected_files, hf_token
     )
-    _preflight_disk_space("model", repo_id, to_download, commit)
+    _preflight_disk_space("model", repo_id, to_download, commit, hf_token)
 
     def verify(snapshot_path: str) -> None:
         if info is None:
@@ -1534,7 +1651,7 @@ def _download_dataset(
             file = sys.stderr,
         )
     to_download = _reuse_unchanged_files("dataset", repo_id, commit_hash, expected_files, hf_token)
-    _preflight_disk_space("dataset", repo_id, to_download, commit_hash)
+    _preflight_disk_space("dataset", repo_id, to_download, commit_hash, hf_token)
     download_kwargs = {
         "repo_id": repo_id,
         "token": _hf_token_arg(hf_token),
@@ -1599,7 +1716,8 @@ def _progress_class(heartbeat: str | None) -> type | None:
     from huggingface_hub.utils import tqdm as hf_tqdm
     from hub.utils.download_heartbeat import HeartbeatWriter
 
-    writer = HeartbeatWriter(heartbeat)
+    global _heartbeat
+    writer = _heartbeat = HeartbeatWriter(heartbeat)
 
     class _Heartbeat(hf_tqdm):
         def update(self, n = 1):
@@ -1675,6 +1793,7 @@ def main() -> None:
             )
         else:
             _download_snapshot(args.repo_id, hf_token, args.transport, progress)
+        _keep_speed()
         sys.exit(0)
     except SystemExit:
         raise

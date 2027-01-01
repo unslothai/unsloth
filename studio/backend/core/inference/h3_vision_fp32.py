@@ -141,7 +141,9 @@ def _float32_mode_class() -> type:
     from torch.overrides import TorchFunctionMode
 
     low = (torch.bfloat16, torch.float16)
-    upcast_ops = {F.linear, F.layer_norm, torch.conv3d, torch.conv2d}
+    # A mode sees torch's own function, also where diffusion_slow_half has wrapped it.
+    linear = getattr(F.linear, "__wrapped__", F.linear)
+    upcast_ops = {linear, F.layer_norm, torch.conv3d, torch.conv2d}
     cast_ops = {torch.Tensor.to, torch.Tensor.type}
     embedding_ops = {F.embedding, torch.embedding}
 

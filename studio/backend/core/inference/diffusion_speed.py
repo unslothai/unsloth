@@ -1981,7 +1981,10 @@ class _CompileGuard:
                 try:
                     return compiled(*args, **kwargs)
                 except Exception as exc:  # noqa: BLE001 - reraised unless a compile-time failure
-                    if not is_compile_failure(exc) and (
+                    from .diffusion_native_quant import product_refused  # noqa: PLC0415
+
+                    # Eager layers cut a refused int8 product into sizes the card takes.
+                    if not (is_compile_failure(exc) or product_refused(exc)) and (
                         guard.passes_limit or not recompile_limit_hit(exc)
                     ):
                         raise

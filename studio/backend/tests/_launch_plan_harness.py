@@ -1793,6 +1793,7 @@ def _pretend_system(group):
         platform.system = lambda: "Linux"
         platform.machine = lambda: "x86_64"
         sys.platform = "linux"
+        os.sched_getaffinity = lambda _pid: set(range(os.cpu_count()))  # macOS has none
     if group.split("-")[1] == "win":
         sys.platform = "win32"
 
@@ -2846,6 +2847,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     retry_mode = nodraft_mode or os.environ.get("LAUNCH_PLAN_TEXTONLY_RETRY") == "1"
     in_start = []
     first_start = [True] if PROFILES[cell["profile"]].get("first_start_fails") else []
+    if PROFILES[cell["profile"]].get("first_start_exits"):
+        first_start = [True]
 
     class _PlanOnly(sp.Popen):
         def __init__(self, args, *pa, **kw):
@@ -2911,7 +2914,14 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             return True
 
         B._wait_for_health = _log_was_read
-    if first_start:
+    if PROFILES[cell["profile"]].get("first_start_exits"):
+
+        def _server_ended(self, *x, **k):
+            self._process.wait(30)
+            return False
+
+        B._wait_for_health = _server_ended
+    elif first_start:
 
         def _start_failed(self, *x, **k):
             self._kill_process()
@@ -2950,6 +2960,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     if prof.get("hide"):
         model_path = _hide_sidecars(cell, models_dir, out)
     os.environ.update(prof.get("env", {}))
+    for name, value in prof.get("constants", {}).items():
+        setattr(L, name, value)
     if prof.get("prebuilt"):
         # Managed CUDA prebuilt with #501 (q8_0 KV decodes near f16).
         import utils.llama_cpp_freshness as _fresh
@@ -3051,6 +3063,9 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     if prof.get("keep_resident"):
         import utils.model_memory_settings as _memory
         _memory.get_keep_resident = lambda: True
+    if prof.get("no_ram_reserve"):
+        import utils.model_memory_settings as _memory
+        _memory.get_no_ram_reserve = lambda: True
     if prof.get("hybrid_keep_lib") and hasattr(L, "_HYBRID_KEEP_ENV"):
         _hk_reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: name == L._HYBRID_KEEP_ENV or _hk_reads(

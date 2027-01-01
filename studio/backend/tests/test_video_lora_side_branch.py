@@ -16,6 +16,8 @@ D = 32
 
 
 def _net(quantized: bool = False):
+    if quantized:
+        pytest.importorskip("torchao")  # the INT8 weights are its tensors
     torch.manual_seed(0)
     net = torch.nn.Module()
     net.transformer_blocks = torch.nn.ModuleList([torch.nn.Module()])

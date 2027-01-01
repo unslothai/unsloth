@@ -786,8 +786,8 @@ def package_installs_offline_env() -> bool:
     )
 
 
-def _use_signed_copies(python_executable: str, wheel_url: str) -> None:
-    """Before the caller tries the new package: Smart App Control can refuse its unsigned library."""
+def use_signed_copies(python_executable: str, wheel_url: str) -> None:
+    """Gets signed copies of the package's libraries, as Smart App Control refuses unsigned ones; wheel_url may also be a bare package name."""
     if not smart_app_control_is_on():
         return
     client = Path(__file__).resolve().parents[3] / "unsloth" / "_windows_signed_files.py"
@@ -847,7 +847,7 @@ def install_wheel(
                 shutil.rmtree(config_dir, ignore_errors = True)
         attempts.append(("uv", result))
         if result.returncode == 0:
-            _use_signed_copies(python_executable, wheel_url)
+            use_signed_copies(python_executable, wheel_url)
             return attempts
         # uv refused the network under UV_OFFLINE; pip has no such switch.
         if uv_offline():
@@ -868,7 +868,7 @@ def install_wheel(
     )
     attempts.append(("pip", result))
     if result.returncode == 0:
-        _use_signed_copies(python_executable, wheel_url)
+        use_signed_copies(python_executable, wheel_url)
     return attempts
 
 

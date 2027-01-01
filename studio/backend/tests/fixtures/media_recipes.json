@@ -65,6 +65,7 @@
    {"match": "sd_xl_turbo", "steps": 1, "guidance": 0.0},
    {"match": "stable-diffusion-xl", "steps": 25, "guidance": 7.0, "fastGuidance": 0.0},
    {"match": "sdxl", "steps": 25, "guidance": 7.0, "fastGuidance": 0.0},
+   {"match": "sd_xl_base", "steps": 25, "guidance": 7.0, "fastGuidance": 0.0},
    {"match": "anima-turbo", "steps": 10, "guidance": 1.0},
    {"match": "circlestone-labs/anima", "steps": 30, "guidance": 4.0, "fastGuidance": 1.0},
    {"match": "chroma1-hd-flash", "steps": 16, "guidance": 1.0},

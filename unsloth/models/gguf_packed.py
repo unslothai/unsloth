@@ -136,13 +136,18 @@ def _resolve_ops(eager = False):
         # Off CUDA the zoo decode is an opaque custom op that torch.compile cannot fuse, so auto uses the reference.
         return (forced or packed.is_cuda) and (zoo_types is None or int(ggml_type) in zoo_types)
 
+    def _zoo_decodes(ggml_type, packed):
+        if eager and not forced and _ON_ROCM and packed.is_cuda:
+            return _zoo_unpacks_with_triton(packed.device) and _zoo_has(ggml_type, packed)
+        return _zoo_has(ggml_type, packed)
+
     def dequantize(
         packed,
         ggml_type,
         shape,
         dtype = torch.float32,
     ):
-        if _zoo_has(ggml_type, packed):
+        if _zoo_decodes(ggml_type, packed):
             return zoo_kernels.dequantize_gguf(packed, ggml_type, tuple(shape), dtype)
         return _ref.dequantize_gguf(packed, ggml_type, shape, dtype)
 
@@ -153,7 +158,7 @@ def _resolve_ops(eager = False):
         shape,
         bias = None,
     ):
-        if _zoo_has(ggml_type, packed):
+        if _zoo_decodes(ggml_type, packed):
             # The zoo's dequantize + F.linear path rejects a bias whose dtype differs from x.
             if bias is not None and bias.dtype != x.dtype:
                 bias = bias.to(x.dtype)
@@ -161,7 +166,7 @@ def _resolve_ops(eager = False):
         return _reference_linear(x, packed, ggml_type, shape, bias)
 
     def linear_backward_input(grad_output, packed, ggml_type, shape):
-        if _zoo_has(ggml_type, packed):
+        if _zoo_decodes(ggml_type, packed):
             return zoo_kernels.gguf_linear_backward_input(
                 grad_output, packed, ggml_type, tuple(shape)
             )
@@ -270,6 +275,18 @@ _TIMED_RADEON = ("gfx1151", "gfx1200", "gfx1201")
 
 
 @functools.cache
+def _zoo_unpacks_with_triton(device):
+    """Without Triton the zoo unpacks with PyTorch operations: same bits as _ref, but slower."""
+    if os.environ.get("UNSLOTH_GGUF_TRITON", "1").strip().lower() in ("0", "false", "no", "off"):
+        return False
+    try:
+        from unsloth_zoo.gguf_kernels import gguf_kernels_available
+    except ImportError:
+        return False
+    return bool(gguf_kernels_available(device))
+
+
+@functools.cache
 def _timed_radeon(device):
     if not _ON_ROCM or device.type != "cuda":
         return False
@@ -279,20 +296,16 @@ def _timed_radeon(device):
 
 @functools.cache
 def _nvidia_kernels_launch(device):
-    """Without Triton the zoo unpacks with PyTorch operations of its own: same bits, but slower than _ref and with more memory."""
-    if _ON_ROCM or device.type != "cuda":
-        return False
-    try:
-        from unsloth_zoo.gguf_kernels import gguf_kernels_available
-    except ImportError:
-        return False
-    return gguf_kernels_available(device)
+    return not _ON_ROCM and device.type == "cuda" and _zoo_unpacks_with_triton(device)
 
 
 def _inference_ops(device):
     """Before torch 2.14 the kernels cannot be traced, and gguf_ops() is the slower reference: eager code need not follow it."""
     ops = gguf_ops()
-    if ops.name == "reference" and (_timed_radeon(device) or _nvidia_kernels_launch(device)):
+    if ops.name == "reference" and (
+        _nvidia_kernels_launch(device)
+        or (_timed_radeon(device) and _zoo_unpacks_with_triton(device))
+    ):
         return gguf_eager_ops()
     return ops
 
@@ -824,6 +837,7 @@ class UnslothGGUFLinear(nn.Linear):
         self.register_buffer("input_permutation", permutation, persistent = False)
         inverse = None if permutation is None else torch.argsort(permutation)
         self.register_buffer("input_inverse", inverse, persistent = False)
+        vars(self)["_unsloth_fixed_buffers"] = {"input_permutation", "input_inverse", "_ggml_tag"}
 
     # A str: Dynamo specializes it, but turns an int that varies across layers into a SymInt (graph breaks).
     @property
@@ -1396,16 +1410,21 @@ def _peft_forward_asks_base():
         return False
 
 
+def _swapped_bases(model, modules):
+    try:
+        from .float8_training import _block_swapped_modules
+        return _block_swapped_modules(model, modules)
+    except Exception:
+        return set()
+
+
 def mark_gguf_fused_lora(model, modules = None):
     from ..kernels.fast_lora import int8_gguf_lora_forward, packed_gguf_lora_forward
 
     modules = modules or walk_modules(model)
-    try:
-        from .float8_training import _block_swapped_modules
-        swapped = _block_swapped_modules(model, modules)
-    except Exception:
-        swapped = set()
     mode = os.environ.get("UNSLOTH_GGUF_FUSED_LORA", "auto").strip()
+    # In auto mode, swapped layers stay marked (the int8 forward skips them); unmarked ones recompile every graph.
+    swapped = _swapped_bases(model, modules) if mode == "1" else ()
     wanted = mode != "0" and _peft_forward_asks_base()
     forward = packed_gguf_lora_forward if mode == "1" else int8_gguf_lora_forward
     marked = 0
@@ -1422,12 +1441,14 @@ def mark_gguf_fused_lora(model, modules = None):
 
 
 def _marked_gguf_bases(model, modules = None):
-    return {
+    modules = modules or walk_modules(model)
+    marked = {
         id(module)
-        for module in modules or walk_modules(model)
+        for module in modules
         if isinstance(module, UnslothGGUFLinear)
         and "_unsloth_fused_lora_forward" in module.__dict__
     }
+    return marked - _swapped_bases(model, modules)  # those never get int8 codes
 
 
 def _gguf_int8_fused_bases(model, modules = None):
@@ -1904,11 +1925,7 @@ def prepare_gguf_int8(model):
 
     if _tensor_parallel_pending() and not _tensor_parallel_shards(model):
         return 0  # each rank prepares its own blocks once tensor parallel has cut them
-    try:
-        from .float8_training import _block_swapped_modules
-        swapped = _block_swapped_modules(model, modules)
-    except Exception:
-        swapped = set()
+    swapped = _swapped_bases(model, modules)
     bases = []
     returned = []
     marked = False
@@ -2623,14 +2640,13 @@ def gguf_expert_param_class():
 
         def _halves(self, codes):
             """[(ggml type, that half's own blocks)] of a stack whose gate and up rows differ in type."""
+            return [(t, half.contiguous()) for t, half in self._half_views(codes)]
+
+        def _half_views(self, codes):
+            """Strided views where the halves lie; gguf_grouped_mm copies if it has to."""
             half = codes.shape[1] // 2
             return [
-                (
-                    t,
-                    codes[
-                        :, i * half : (i + 1) * half, : _ref.row_bytes(t, self.packed_cols)
-                    ].contiguous(),
-                )
+                (t, codes[:, i * half : (i + 1) * half, : _ref.row_bytes(t, self.packed_cols)])
                 for i, t in enumerate(_type_halves(self.ggml_type))
             ]
 
@@ -2638,7 +2654,7 @@ def gguf_expert_param_class():
             E, N, K = shape
             # Rows are [gate; up]: x @ W^T (M, N) joins the halves' outputs, x @ W (M, K) sums them.
             parts = []
-            for i, (t, half) in enumerate(self._halves(blocks)):
+            for i, (t, half) in enumerate(self._half_views(blocks)):
                 inp = x if transpose_b else x[:, i * (N // 2) : (i + 1) * (N // 2)].contiguous()
                 out = grouped(inp, half, t, (E, N // 2, K), counts, transpose_b)
                 if out is None:

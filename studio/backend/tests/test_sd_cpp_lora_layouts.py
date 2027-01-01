@@ -1127,6 +1127,34 @@ def test_a_lokr_on_norm_out_is_refused_only_where_its_halves_must_swap(key):
     dl._check_native_lora(header, "qwen-image-2.1", "a.safetensors")
 
 
+@pytest.mark.parametrize(
+    "family, other, own",
+    [
+        ("flux.3-klein", "transformer.transformer_blocks.0.attn.to_q", None),
+        ("flux.3-klein-base", "diffusion_model.single_blocks.0.linear1", None),
+        ("flux.3-klein", "transformer.single_transformer_blocks.0.attn.to_qkv_mlp_proj", None),
+        ("flux.3-klein", "transformer.single_transformer_blocks.0.proj_mlp", None),
+        ("flux.3-klein", "transformer.single_transformer_blocks.37.attn.to_q", None),
+        ("flux.1-dev", "diffusion_model.content_mode_blocks.image.0.attn_out", None),
+        ("flux.1-dev", "transformer.single_transformer_blocks.0.ff.linear_in", None),
+        ("flux.2-klein", "diffusion_model.single_blocks.0.q_proj", "single_blocks.0.linear1"),
+        ("flux.2-klein", "double_blocks.18.img_attn.qkv", "double_blocks.7.img_attn.qkv"),
+    ],
+)
+def test_a_lora_of_another_flux_generation_is_refused(tmp_path, family, other, own):
+    shared = _pair(own or "transformer.single_transformer_blocks.27.attn.to_q")
+    assert _staged(tmp_path, shared, family)[1]
+    with pytest.raises(dl.LoraSelectionError, match = "another model"):
+        _staged(tmp_path, {**shared, **_pair(other)}, family)
+
+
+def test_xlabs_layers_are_flux1s_only(tmp_path):
+    pair = _pair("double_blocks.0.processor.proj_lora1", "down.weight", "up.weight")
+    assert _staged(tmp_path, pair, "flux.1")[1]
+    with pytest.raises(dl.LoraSelectionError, match = "another model"):
+        _staged(tmp_path, pair, "flux.2-klein")
+
+
 def test_a_flux2_block_is_not_taken_for_a_qwen21_one():
     header = {
         "img_in.lora_A.weight": {"shape": [4, 128]},

@@ -3413,6 +3413,8 @@ _UNLISTED_LATENCY_SHAPES = ((2048, 4096, 4096), (2048, 12288, 4096), (2048, 4096
 # Held long enough per tile for a power-capped part (L4: 72 W) to settle its clock.
 _UNLISTED_RACE_SHAPES = tuple((4096, n, k) for _m, n, k in _UNLISTED_LATENCY_SHAPES)
 _RACE_HOLD_S = 0.3
+_LATENCY_ROUNDS = 21
+_LATENCY_TRIES = 3
 
 
 def _unlisted_latency(index: int, cfg: tuple) -> dict:
@@ -3458,7 +3460,6 @@ def _graph_latency(
     shapes: tuple = _UNLISTED_LATENCY_SHAPES,
     hold_s: float = 0.0,
 ) -> dict:
-    """{name: us} per CUDA-graph arm: best of seven interleaved rounds, or held ``hold_s`` then timed ``hold_s``."""
     import torch
     from .diffusion_cuda_graph import _capturing, card_graph, synchronize_outside_capture
     from .diffusion_triton_build import stop_point
@@ -3502,16 +3503,18 @@ def _graph_latency(
                 best[name] = _held_us(graph, hold_s, start, end) / reps
             del graphs
             return best
-        for _ in range(7):
+        rounds = {name: [] for name in graphs}
+        for _ in range(_LATENCY_ROUNDS):
             stop_point()
             for name, graph in graphs.items():
                 start.record()
                 graph.replay()
                 end.record()
                 end.synchronize()
-                best[name] = min(best[name], start.elapsed_time(end) * 1000.0 / reps)
+                rounds[name].append(start.elapsed_time(end) * 1000.0 / reps)
         del graphs
-    return best
+    mid = {f"{name}_mid": sorted(us)[len(us) // 2] for name, us in rounds.items()}
+    return {**{name: min(us) for name, us in rounds.items()}, **mid}
 
 
 def _held_us(graph: Any, hold_s: float, start: Any, end: Any) -> float:
@@ -3599,13 +3602,16 @@ def unlisted_config(index: int, settled: bool = True) -> Optional[tuple]:
                             lost = _lost_check(ok, timing)
                         else:
                             try:
-                                timing = _unlisted_latency(index, tile)
+                                for _ in range(_LATENCY_TRIES):
+                                    timing = _unlisted_latency(index, tile)
+                                    if not _latency_sane(timing) or _latency_settled(timing):
+                                        break
                                 _UNLISTED_TIMING[index] = {
                                     k: round(v, 1) for k, v in timing.items()
                                 }
-                                ok = timing["fused"] <= timing["stock"]
+                                ok = _latency_won(timing)
                                 lost = _lost_check(ok, timing)
-                                if _latency_clear(timing):
+                                if _latency_sane(timing) and _latency_settled(timing):
                                     _store_latency(index, slot, ok, _UNLISTED_TIMING[index])
                             except Exception:  # noqa: BLE001
                                 ok = False
@@ -3940,17 +3946,29 @@ def _stored_latency(index: int, slot: str) -> Optional[tuple]:
     return None
 
 
-# Stored verdicts stick until the key changes: only a clear race is stored, a close one is re-measured.
-_LATENCY_STORE_MARGIN = 0.05
+# Noise on one RTX 3060 was up to 2.1 %; cards that always win were at least 4.7 % ahead.
+_LATENCY_LEAD = 0.03
 
 
-def _latency_clear(timing: dict) -> bool:
+def _latency_sane(timing: dict) -> bool:
     import math
+    return all(math.isfinite(v) and v > 0 for v in map(float, timing.values()))
 
-    fused, stock = float(timing["fused"]), float(timing["stock"])
-    if not (math.isfinite(fused) and math.isfinite(stock) and fused > 0 and stock > 0):
-        return False  # a broken timer is no verdict
-    return abs(fused - stock) >= _LATENCY_STORE_MARGIN * max(fused, stock)
+
+def _latency_ratios(timing: dict) -> tuple:
+    best = timing["fused"] / timing["stock"]
+    return best, timing["fused_mid"] / timing["stock_mid"] if "fused_mid" in timing else best
+
+
+def _latency_won(timing: dict) -> bool:
+    return _latency_sane(timing) and max(_latency_ratios(timing)) <= 1.0 - _LATENCY_LEAD
+
+
+def _latency_settled(timing: dict) -> bool:
+    """Another program moves the best or the median, rarely both: a kept result must agree on a side, or lie within the lead."""
+    best, mid = _latency_ratios(timing)
+    limit = 1.0 - _LATENCY_LEAD
+    return (best <= limit) == (mid <= limit) or abs(best - mid) < _LATENCY_LEAD
 
 
 def _store_latency(index: int, slot: str, ok: bool, timing: dict) -> None:
@@ -5592,10 +5610,12 @@ def _swap_on(
     if not gemm and logger is not None and _UNLISTED_TIMING.get(index):
         t = _UNLISTED_TIMING[index]
         logger.info(
-            "diffusion.int8_gemm: fused-dequant GEMM kept off on cuda:%d (latency check: %.0f vs %.0f us cuBLAS)",
+            "diffusion.int8_gemm: fused-dequant GEMM kept off on cuda:%d (latency check: %.0f vs %.0f us cuBLAS, "
+            "it needs a lead of %.0f %%)",
             index,
             t["fused"],
             t["stock"],
+            _LATENCY_LEAD * 100,
         )
     if any(r[0] == "v1" for _, r in recs) and not _v1_act_quant_matches(index):
         recs = [(m, r) for m, r in recs if r[0] != "v1"]

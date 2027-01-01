@@ -42,6 +42,7 @@ __all__ = [
     "ep_sync_expert_grads",
 ]
 
+_EP_WHOLE = "_unsloth_ep_all_experts"
 _EP = "_unsloth_ep"  # on each expert parameter: its gather layout; on the model: the mesh
 _EP_ENV = "UNSLOTH_EP_SIZE"
 _EP_REP = "_unsloth_ep_replicas"  # on the model: the replica mesh (ep < world), or None
@@ -1085,6 +1086,9 @@ def _ep_experts_forward(shard, prior):
     tpn = _tpn()
 
     def forward(*args, **kwargs):
+        if shard.block.__dict__.get(_EP_WHOLE):
+            shard.calls += 1
+            return prior(*args, **kwargs)
         call = tpn._expert_call_args(args, kwargs)
         if call is None:
             raise RuntimeError(
@@ -1139,7 +1143,7 @@ def _sync_replica_adapters(model, rep_mesh):
             if not p.is_floating_point() or not (p.requires_grad or "lora_" in name):
                 continue
             work = p.data if p.data.is_contiguous() else p.data.contiguous()
-            dist.broadcast(work, src = src, group = group)
+            _tpn()._collective(work, group, lambda t: dist.broadcast(t, src = src, group = group))
             if work is not p.data:
                 p.data.copy_(work)
 
@@ -1442,7 +1446,8 @@ def _apply_expert_parallel(model, mesh, preflight):
             frozen = not p.requires_grad
             if frozen:
                 p.requires_grad_(True)
-            p.register_hook(lambda g, scale = scale: g / scale)
+            # None: a compiled layer's forward did not use this weight.
+            p.register_hook(lambda g, scale = scale: None if g is None else g / scale)
             if frozen:
                 p.requires_grad_(False)
     tpn._drop_remote_device_map(model, ep, rank)
@@ -1655,7 +1660,11 @@ def _replicas(model):
 def _gpt_oss_block_forward(block):
     """Always router -> experts: zoo's 1-token eval decode reads the stacks, which hold only this rank's experts."""
 
+    whole = block.forward
+
     def forward(hidden_states):
+        if block.__dict__.get(_EP_WHOLE):
+            return whole(hidden_states)
         batch_size, sequence_length, hidden_dim = hidden_states.shape
         flat = hidden_states.reshape(-1, hidden_dim)
         router_out = block.router(flat)
@@ -1689,7 +1698,9 @@ def _guard_bypass(block, shard):
         module.__dict__["_unsloth_ep_calls"] = shard.calls
 
     def post(module, args, output):
-        if shard.calls == module.__dict__.get("_unsloth_ep_calls"):
+        if not module.__dict__.get(_EP_WHOLE) and shard.calls == module.__dict__.get(
+            "_unsloth_ep_calls"
+        ):
             raise RuntimeError(_bypass_message(module, shard))
 
     inner = block.forward
@@ -1710,13 +1721,13 @@ def _guard_bypass(block, shard):
 
 
 def _sync_generate(level):
-    """Every experts call is collective, so finished ranks must keep running forwards until all are done."""
+    """With split experts every experts call is collective: finished ranks keep running forwards until all are done."""
     prior = level.generate
 
     @functools.wraps(prior)
     def generate(*args, **kwargs):
-        kwargs.setdefault("synced_gpus", True)
-        return prior(*args, **kwargs)
+        from . import ep_rollout
+        return ep_rollout.generate(level, prior, args, kwargs)
 
     generate._unsloth_ep_generate = True
     level.generate = generate
@@ -1908,7 +1919,8 @@ def ep_sync_expert_grads(model):
     used = torch.tensor(
         [p.grad is not None for p in params], dtype = torch.int32, device = params[0].device
     )
-    dist.all_reduce(used, op = dist.ReduceOp.MAX, group = group)
+    collective = _tpn()._collective
+    collective(used, group, lambda t: dist.all_reduce(t, op = dist.ReduceOp.MAX, group = group))
     grads = []
     for p, u in zip(params, used.tolist()):
         if not u:
@@ -1919,10 +1931,10 @@ def ep_sync_expert_grads(model):
     with torch.no_grad():
         for tensors in _replica_buckets(grads, _REPLICA_BUCKET_BYTES):
             if len(tensors) == 1 and tensors[0].is_contiguous():
-                dist.all_reduce(tensors[0], group = group)
+                collective(tensors[0], group, lambda t: dist.all_reduce(t, group = group))
                 continue
             flat = _flatten_dense_tensors(tensors)
-            dist.all_reduce(flat, group = group)
+            collective(flat, group, lambda t: dist.all_reduce(t, group = group))
             _copy_reduced_bucket(tensors, flat)
             del flat
 
@@ -1983,6 +1995,7 @@ def _gather_expert(
 
     dim, groups, per, E, E_pad, ep = getattr(p, _EP)
     local = (p if value is None else value).detach().contiguous()
+    local = _tpn()._on_wire(local, group)
     byte_dtype = local.dtype if local.dtype in _BYTE_GATHER_DTYPES else None
     if byte_dtype is not None:
         local = local.view(torch.uint8)
@@ -2012,8 +2025,12 @@ def _gather_expert(
             return None
     if byte_dtype is not None:
         parts = [t.view(byte_dtype) for t in parts]
-    per_rank = E_pad // ep
-    pieces = [t.unflatten(dim, (groups, per_rank, per)) for t in parts]
+    return _join_shards(parts, getattr(p, _EP))
+
+
+def _join_shards(parts, layout):
+    dim, groups, per, E, E_pad, ep = layout
+    pieces = [t.unflatten(dim, (groups, E_pad // ep, per)) for t in parts]
     full = torch.cat(pieces, dim = dim + 1).flatten(dim, dim + 2)
     return _tpn()._trim_expert_pad(full, dim, groups, E, E_pad, per)
 
@@ -2183,6 +2200,8 @@ def ep_clip_grad_norm_(
         device = params[0].grad.device
     else:
         device = parameters[0].device if parameters else _group_device(group)
+    if device.type == "cpu":  # the first weight may be one the loader keeps in host RAM
+        device = _group_device(group)
     local = [p.grad for p in params if getattr(p, _EP, None) is not None]
     shared, shards = [], {}
     for p in params:
@@ -2384,6 +2403,10 @@ class EPLayoutChanged(ValueError):
 
 class _EPMissingRankState(FileNotFoundError, EPLayoutChanged):
     pass
+
+
+class _EPOlderRun(EPLayoutChanged):
+    reason = None
 
 
 def _read_rank_state(model, directory):
@@ -2784,6 +2807,7 @@ def ep_trainer_setup(trainer):
     from . import portable_resume
 
     from ._reference_marker import mark_base_reference, refuse_other_reference
+    from ._stale_rank_files import older_run_line, older_run_reason, older_run_refusal
 
     def ep_save_optimizer_and_scheduler(output_dir):
         mark_base_reference(trainer, output_dir)
@@ -2806,6 +2830,11 @@ def ep_trainer_setup(trainer):
         try:
             payload = _read_rank_state(model, checkpoint)
             _check_rank_weights(model, checkpoint, payload)
+            reason = older_run_reason(model, checkpoint, _CKPT_DIR, payload["weights"])
+            if reason is not None:
+                error = _EPOlderRun(older_run_refusal(checkpoint, _CKPT_DIR, reason))
+                error.reason = reason
+                return None, error
             return payload, None
         except Exception as exc:
             # Voted on, never raised: raising here would leave the peers waiting in the vote.
@@ -2833,7 +2862,9 @@ def ep_trainer_setup(trainer):
                 error is None or isinstance(error, EPLayoutChanged)
             ) and portable_resume.portable_available(checkpoint, model):
                 _tpn()._print_rank0(
-                    f"Unsloth: {checkpoint} was written on another parallel layout; resuming from its 1-GPU "
+                    older_run_line(checkpoint, _CKPT_DIR, error.reason)
+                    if isinstance(error, _EPOlderRun)
+                    else f"Unsloth: {checkpoint} was written on another parallel layout; resuming from its 1-GPU "
                     "adapter and optimizer state, resharded."
                 )
                 resume_mode[checkpoint] = "portable"

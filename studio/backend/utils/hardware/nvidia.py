@@ -907,15 +907,62 @@ def nvml_card(uuid: str) -> Any:
         return _nvml_cards[uuid]
 
 
-def wddm_free_bytes(uuid: Any, total_bytes: int) -> Optional[int]:
-    """Free bytes on the whole card under WDDM (Windows, WSL2), where cuMemGetInfo misses other processes."""
+def wddm_hides_others() -> bool:
     from utils.paths.path_utils import _is_wsl
 
     if not (sys.platform == "win32" or _is_wsl()):
+        return False
+    value = os.environ.get(_WDDM_COUNTS_OTHERS_ENV, "").strip().lower()
+    return value not in ("0", "false", "no", "off")
+
+
+def wddm_free_bytes(uuid: Any, total_bytes: int) -> Optional[int]:
+    """Free bytes on the whole card under WDDM (Windows, WSL2), where cuMemGetInfo misses other processes."""
+    return nvml_free_bytes(uuid, total_bytes) if wddm_hides_others() else None
+
+
+# (mask, CUDA ordinal) -> (uuid, total bytes): a card does not change while Studio runs.
+_engine_cards: dict[tuple[Optional[str], int], tuple[str, int]] = {}
+
+
+def _engine_card(ordinal: int, mask: Optional[str]) -> Optional[tuple[str, int]]:
+    key = (mask, ordinal)
+    if key in _engine_cards:
+        return _engine_cards[key]
+    rows = query_rows("uuid,memory.total") or []
+    if any(len(row) != 2 or not row[1].isdigit() for row in rows):
         return None
-    if os.environ.get(_WDDM_COUNTS_OTHERS_ENV, "").strip().lower() in ("0", "false", "no", "off"):
+    if len(rows) > 1:
+        ours = [
+            e.strip() for e in os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",") if e.strip()
+        ]
+        if mask is not None:
+            entries = [e.strip() for e in mask.split(",") if e.strip()]
+            if ordinal >= len(entries):
+                return None
+            entry = entries[ordinal]
+            if entry in ours:
+                ordinal = ours.index(entry)
+            elif not ours and entry.isdigit():
+                ordinal = int(entry)
+            else:
+                return None
+        order = get_cuda_ordinal_smi_rows() or []
+        rows = [rows[order[ordinal]]] if ordinal < len(order) and order[ordinal] < len(rows) else []
+    elif ordinal:
         return None
-    return nvml_free_bytes(uuid, total_bytes)
+    if not rows:
+        return None
+    _engine_cards[key] = (rows[0][0], int(rows[0][1]) << 20)
+    return _engine_cards[key]
+
+
+def wddm_engine_memory_mib(device: str, mask: Optional[str] = None) -> Optional[tuple[int, int]]:
+    if not wddm_hides_others() or not device[4:].isdigit():
+        return None
+    card = _engine_card(int(device[4:]), mask)
+    free = None if card is None else nvml_free_bytes(*card)
+    return None if free is None else (free >> 20, card[1] >> 20)
 
 
 def nvml_free_bytes(uuid: Any, total_bytes: int) -> Optional[int]:

@@ -1132,7 +1132,7 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
         two = _q(cp = 2, cp_backend = "ulysses", **{**moe_q, **extra})
         assert caps.cell_status(two)[0] == "supported", (extra, caps.cell_status(two))
         caps.check(two)
-        for more in (dict(cp = 4), dict(dp = 4), dict(cp_backend = "ring")):
+        for more in (dict(cp = 8), dict(dp = 4), dict(cp_backend = "ring")):
             wider = dataclasses.replace(two, **more)
             assert caps.cell_status(wider)[0] != "supported", (extra, more)
     caps.check(_q(dp = 2, cp = 2, fsdp2 = True, cp_backend = "ulysses", **moe_q))
@@ -1157,7 +1157,7 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
         (dict(expert_lora = False), "not run yet"),
     ):
         with pytest.raises(NotImplementedError, match = why):
-            caps.check(_q(cp = 4, cp_backend = "ulysses", **{**moe_q, **extra}))
+            caps.check(_q(cp = 8, cp_backend = "ulysses", **{**moe_q, **extra}))
     aux_cp = _q(cp = 2, cp_backend = "ulysses", router_aux_loss = True, **moe_q)
     assert caps.cell_status(aux_cp)[0] == "supported"
     caps.check(aux_cp)
@@ -1166,7 +1166,7 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
     )
     caps.check(_q(dp = 2, cp = 2, fsdp2 = True, cp_backend = "ulysses", router_aux_loss = True, **moe_q))
     with pytest.raises(NotImplementedError, match = r"no numeric parity"):
-        caps.check(_q(cp = 4, cp_backend = "ulysses", router_aux_loss = True, memory = "gc", **moe_q))
+        caps.check(_q(cp = 8, cp_backend = "ulysses", router_aux_loss = True, memory = "gc", **moe_q))
     with pytest.raises(
         NotImplementedError, match = r"^Unsloth: MoE x pp / cp: .*run it without context parallel"
     ):
@@ -1191,9 +1191,10 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
             if family.startswith("qwen4") and mode == "lora":
                 continue
             gc = dataclasses.replace(q, memory = "unsloth_offload")
-            if mode == "lora" and (family in caps._MOE_CP2_FAMILIES or family == "qwen3_5_moe"):
+            ran = (*caps._MOE_CP2_FAMILIES, "qwen3_5_moe")
+            if family in (caps._CP_MOE_ROUTER_LOSS if mode == "full" else ran):
                 assert caps.cell_status(gc)[0] == "supported", (family, caps.cell_status(gc))
-                gc = dataclasses.replace(gc, cp = 4)
+                gc = dataclasses.replace(gc, cp = 8)
             # The rest ran without checkpointing: Unsloth's checkpoint stays unadvertised there.
             assert caps.cell_status(gc)[0] != "supported", (family, mode, caps.cell_status(gc))
             with pytest.raises(NotImplementedError):
@@ -1260,8 +1261,8 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
     with pytest.raises(NotImplementedError, match = r"Qwen3-MoE only"):
         caps.check(_q(pp = 2, pp_schedule = "gpipe", **{**full, "family": "mixtral"}))
     with pytest.raises(NotImplementedError, match = r"no numeric parity"):
-        caps.check(_q(pp = 3, pp_schedule = "gpipe", memory = "gc", **moe_q))
-    for stages in (2, 4):
+        caps.check(_q(pp = 5, pp_schedule = "gpipe", memory = "gc", **moe_q))
+    for stages in (2, 3, 4):
         caps.check(_q(pp = stages, pp_schedule = "gpipe", memory = "gc", **moe_q))
     caps.check(_q(pp = 2, dp = 2, pp_schedule = "gpipe", memory = "gc", **moe_q))
     with pytest.raises(NotImplementedError, match = r"no numeric parity"):

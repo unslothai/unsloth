@@ -541,6 +541,8 @@ export function takesVramBudget(device: SystemGpuDevice): boolean {
 
 export const NATIVE_GPU_HINT =
   "Which card this model loads on. Auto takes the first card. Picking a card keeps the model on that card.";
+export const NATIVE_IMAGE_GPU_HINT =
+  "Which card this model loads on. Auto takes the first card, and for several pictures at once may also use a second equal NVIDIA card. Picking a card keeps the model on that card.";
 
 export function defaultEngineGpuIds(): number[] {
   const first = toGpuDevices(getCachedSystemInfo(), true).find(

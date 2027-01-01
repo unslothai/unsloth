@@ -85,6 +85,11 @@ export const id = {
     lensMagnify: "Perbesar",
     lensShrink: "Perkecil",
   },
+  savedFile: {
+    copy: "Salinan disimpan ke {folder}",
+    named: "{name} disimpan ke {folder}",
+    many: "{count} file disimpan ke {folder}",
+  },
   linkMenu: {
     openInBrowser: "Buka di browser Unsloth",
     openExternal: "Buka di browser eksternal",
@@ -501,9 +506,15 @@ export const id = {
       "Saat Anda membuka tautan di tab baru dengan ⌘ atau Ctrl, tampilkan tab tersebut alih-alih membukanya di latar belakang.",
     switchToNewTabsNative:
       "Halaman di aplikasi desktop selalu membuka tab baru di depan.",
-    blockAdsSetting: "Blokir iklan",
+    blockAdsSetting: "Blokir iklan dan pelacak",
     blockAdsSettingDescription:
-      "Halaman melewati server iklan, pop-up, dan pengalihan yang dikenal (EasyList). Matikan jika situs tidak berfungsi.",
+      "Halaman di browser bawaan melewati server iklan, pelacak, dan pop-up yang dikenal. Matikan jika situs tidak berfungsi.",
+    blockHarmfulSetting: "Blokir situs berbahaya",
+    blockHarmfulSettingDescription:
+      "Halaman di browser bawaan tidak dapat menjangkau server yang dikenal menyebarkan malware atau halaman login palsu.",
+    blockHarmfulOffTitle: "Matikan pemblokiran situs berbahaya?",
+    blockHarmfulOffDescription:
+      "Halaman di browser bawaan kemudian dapat memuat dari server yang dikenal menyebarkan malware atau halaman login palsu.",
     defaultZoomSetting: "Zoom default",
     defaultZoomSettingDescription:
       "Seberapa besar halaman tampil saat dibuka. Mengatur ulang zoom halaman akan kembali ke nilai ini.",
@@ -1245,6 +1256,13 @@ export const id = {
       "Model Unsloth lain, misalnya model suara, sedang memakai memori kartu grafis. Keluarkan model itu dari memori atau jalankan di CPU, lalu muat ulang model obrolan.",
     reloadDescription:
       "Memori kartu grafis sudah kosong lagi, tetapi sebagian model masih berada di RAM sistem. Muat ulang model untuk mendapatkan kembali kecepatan penuh.",
+    pictureTitle: "Gambar sedang lambat",
+    pictureDescription:
+      "Program lain sedang memakai memori kartu grafis, sehingga kurang {mib} MiB untuk membaca gambar di sana. Tutup program itu dan gambar berikutnya akan cepat lagi.",
+    pictureOwnDescription:
+      "Model Unsloth lain sedang memakai memori kartu grafis, sehingga kurang {mib} MiB untuk membaca gambar di sana. Keluarkan model itu dari memori dan gambar berikutnya akan cepat lagi.",
+    pictureNoRoomDescription:
+      "Bagian model ini yang membaca gambar tidak muat di kartu grafis di samping modelnya: kurang {mib} MiB. Prosesor yang membacanya.",
   },
   chatMenu: {
     more: "Opsi chat",
@@ -2693,6 +2711,7 @@ export const id = {
     },
     sandbox: {
       title: "Keamanan",
+      turnOff: "Matikan",
       description:
         "Apakah panggilan alat Python dan Terminal dijalankan di dalam sandbox OS di komputer ini.",
       docs: "Dokumentasi",
@@ -2801,6 +2820,23 @@ export const id = {
       trustedFoldersAdd: "Tambah folder",
       trustedFoldersChooseTitle: "Pilih folder tepercaya",
       trustedFoldersInvalidPathError: "Folder yang jalurnya berisi jeda baris atau spasi di awal maupun akhir tidak dapat ditambahkan.",
+      modelChecks: {
+        title: "Pemeriksaan model",
+        gguf: {
+          label: "Periksa templat chat GGUF",
+          description: "Sebelum GGUF dimuat, mencari perintah yang tersembunyi di templat chatnya dan file yang tersembunyi di balik bobotnya.",
+          offTitle: "Matikan pemeriksaan GGUF?",
+          offDescription: "File GGUF yang ditandai kemudian akan dimuat tanpa peringatan. Templat chat berbahaya dapat membuat model menjalankan perintah melalui alatnya.",
+        },
+        remoteCode: {
+          label: "Periksa kode khusus model",
+          description: "Memindai kode Python yang dibutuhkan beberapa model safetensors (trust_remote_code) sebelum dapat berjalan.",
+          offTitle: "Matikan pemeriksaan kode khusus?",
+          offDescription: "Kode berbahaya tidak akan lagi ditandai atau diblokir, dan kode itu dapat melakukan apa pun yang dapat Anda lakukan di komputer ini. Unsloth tetap bertanya sebelum menjalankan kode model.",
+        },
+        loadError: "Tidak dapat memuat pemeriksaan model.",
+        saveError: "Tidak dapat menyimpan pemeriksaan model.",
+      },
       network: {
         title: "Jaringan",
         modeLabel: "Yang boleh dijangkau model",
@@ -2876,9 +2912,7 @@ export const id = {
       downloadingAllLogs: "Mengemas log...",
       exportMaskedNote:
         "Kredensial disamarkan di file yang diekspor. Log yang sangat besar hanya menyimpan baris terbarunya, dan beberapa log mungkin tidak disertakan sama sekali; lihat EXPORT_WARNINGS.txt di arsip.",
-      downloadedTo: "Disimpan ke {path}",
       downloadedToBrowser: "Unduhan dimulai.",
-      showInFolder: "Tampilkan di folder",
       openLogsFolder: "Buka folder log",
       openLogsFolderFailed: "Tidak dapat membuka folder log.",
       exportFailed: "Tidak dapat mengunduh log.",
@@ -8280,6 +8314,7 @@ export const id = {
     filesIntro: "File Python yang dapat berjalan di komputer Anda jika Anda melanjutkan:",
     nothingFlagged:
       "Pemindai otomatis kami tidak menandai file yang mengkhawatirkan, tetapi harap periksa kembali.",
+    notChecked: "Kode ini tidak diperiksa karena pemeriksaan kode khusus dimatikan di Pengaturan > Keamanan.",
     unscannedTitle: "File model tidak dapat dipindai",
     unscannedBody: "{model} berisi bobot pickle, yang dapat menjalankan kode saat dimuat, dan tidak ada pemindaian malware yang tersedia untuknya, sehingga tidak dapat dimuat. {note}",
     unscannedIntro: "File yang tidak dapat dipindai:",
@@ -8965,7 +9000,7 @@ export const id = {
       mtpPartialOffload:
         "Dengan MTP aktif, sebagian model ini harus berjalan di CPU, dan di sana state tambahan MTP lebih membebani daripada keuntungan yang didapat dari drafting, sehingga Otomatis menonaktifkannya untuk pemuatan ini. Sediakan ruang di GPU untuk semua lapisan agar MTP aktif kembali, atau pilih MTP di Pengaturan untuk memaksanya.",
       drafterNoVram:
-        "Model ini muat di VRAM, tetapi drafter {drafter}-nya tidak, sehingga Otomatis mempertahankan jendela konteks Anda dan menonaktifkan {drafter} untuk pemuatan ini. Pilih {drafter} di Pengaturan untuk memaksanya, dengan konteks yang lebih kecil.",
+        "VRAM tidak punya ruang untuk drafter {drafter} di samping model ini dan konteksnya, sehingga Otomatis mempertahankan jendela konteks Anda dan menonaktifkan {drafter} untuk pemuatan ini. Pilih {drafter} di Pengaturan untuk memaksanya, dengan konteks yang lebih kecil.",
       drafterMoeSpill:
         "Sebagian expert model ini sudah berjalan dari RAM sistem, dan VRAM untuk drafter {drafter} akan memindahkan lebih banyak expert ke sana, sehingga decoding menjadi lebih lambat daripada tanpa drafter. Otomatis menonaktifkan {drafter} untuk pemuatan ini. Pilih {drafter} di Pengaturan untuk memaksanya.",
       runtimeError:

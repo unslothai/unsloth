@@ -370,7 +370,7 @@ def test_wsl_is_indistinguishable_from_linux_in_the_detector():
     # Only size memory: an RTX Spark, which no row here has, and what other programs hold on a card.
     known = {
         "hardware.py": {"_integrated_dedicated_gb", "linux_staying_bytes"},
-        "nvidia.py": {"wddm_free_bytes"},
+        "nvidia.py": {"wddm_hides_others"},
     }
     sizes = {}
     for name, functions in known.items():

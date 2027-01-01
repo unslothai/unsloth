@@ -646,34 +646,34 @@ export function usePersonalizationSync(enabled: boolean): void {
 
   useEffect(() => {
     if (!enabled || hydratedGeneration !== authGenerationRef.current) return;
-    const current = payload(
-      {
-        displayName,
-        nickname,
-        avatarDataUrl,
-        avatarShape,
-        showGreetingSloth,
-        greetingStyle,
-        greetingIcon,
-        greetingIconDataUrl,
-        greetingText,
-        greetingImageDataUrl,
-      },
-      theme,
-      palette,
-      customization,
-      language,
-    );
-    const currentSerialized = serialized(current);
     const replacedRevision =
       useAppearanceCustomStore.getState().replacedRevision;
-    if (
-      currentSerialized === lastSavedRef.current &&
-      replacedRevision === savedRevisionRef.current
-    ) {
-      return;
-    }
     const id = window.setTimeout(() => {
+      const current = payload(
+        {
+          displayName,
+          nickname,
+          avatarDataUrl,
+          avatarShape,
+          showGreetingSloth,
+          greetingStyle,
+          greetingIcon,
+          greetingIconDataUrl,
+          greetingText,
+          greetingImageDataUrl,
+        },
+        theme,
+        palette,
+        customization,
+        language,
+      );
+      const currentSerialized = serialized(current);
+      if (
+        currentSerialized === lastSavedRef.current &&
+        replacedRevision === savedRevisionRef.current
+      ) {
+        return;
+      }
       queuedSaveRef.current = {
         data: current,
         generation: authGenerationRef.current,

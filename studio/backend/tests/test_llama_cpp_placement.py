@@ -1923,7 +1923,12 @@ def test_pass_through_llama_server_settings_leave_the_sidecar_alone(
     assert backend.spec_fallback_reason is None
 
 
-def test_a_setting_llama_server_uses_anyway_keeps_autos_choice_about_the_sidecar(tmp_path):
+def test_a_setting_llama_server_uses_anyway_keeps_autos_choice_about_the_sidecar(
+    tmp_path, monkeypatch
+):
+    # The plan is for a graphics card; with a typed argument a Mac plans for its own memory.
+    monkeypatch.setattr(llama_cpp_module.sys, "platform", "linux")
+    monkeypatch.setattr("utils.hardware.is_apple_silicon", lambda: False)
     launches = []
     for name, extra_args in (("auto", None), ("typed", ["--flash-attn", "auto"])):
         (tmp_path / name).mkdir()
