@@ -990,6 +990,9 @@ class Unsloth{RLTrainer_name}(_Unsloth{RLTrainer_name}):
         from unsloth.import_fixes import naming_an_empty_dataset
         from unsloth._template_drops import counting_dropped_text
         with naming_an_empty_dataset(locals().get("train_dataset")), counting_dropped_text(locals().get("model")), noting_config_changes(args, _unsloth_config_given, locals().get("model")): super().__init__({RLTrainer_call_args}{RLTrainer_kwargs})
+        # TRL may have loaded the processor itself, or just replaced a missing pad token.
+        from unsloth.models._processor_fields import show_tokenizer_fields
+        show_tokenizer_fields(getattr(self, "processing_class", None))
         if __import__("os").environ.get("UNSLOTH_DEBUG_NONFINITE", "0") not in ("", "0"):
             try:
                 from unsloth.utils.nonfinite_debug import install_nonfinite_debug
