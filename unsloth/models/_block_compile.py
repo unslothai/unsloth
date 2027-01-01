@@ -5258,7 +5258,7 @@ def _enters_cuda_stream(layer):
 
 
 def _fetches_weights_inside(layer):
-    """compressed-tensors brings weights outside the card in from within each module, which breaks the block's graph."""
+    """compressed-tensors fetches weights outside the card inside each module, which breaks the graph."""
     return any(hasattr(module._parameters, "onload_device") for module in layer.modules())
 
 

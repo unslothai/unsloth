@@ -141,7 +141,6 @@ def test_the_hooks_keep_their_own_keys(frames):
 
 
 def test_a_compressed_tensors_layer_outside_the_card_runs_plain(monkeypatch):
-    """Compiled, each step with Qwen3-4B took 1.16x as long on a T4, and the first one half a minute more."""
     offload = pytest.importorskip("compressed_tensors.offload.module")
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(_HookedDecoderLayer, "forward", _HookedDecoderLayer.forward)
