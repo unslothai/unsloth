@@ -196,6 +196,11 @@ def main(argv = None) -> int:
         commands += shell_commands(path.read_text(encoding = "utf-8"))
     says = look_up(tool, sorted({url for command in commands for url in addresses(command)}))
     says.update(look_up(tool, [url for url, answer in says.items() if answer == "no answer"]))
+    print("::group::Looked up, with the first command line of each")
+    first = {url: command for command in reversed(commands) for url in addresses(command)}
+    for url in sorted(first):
+        print(f"{says.get(url)}  {url}  {' '.join(first[url].split())[:160]}")
+    print("::endgroup::")
     text, stopped = report(commands, says)
     print(text)
     if args.output_markdown:
