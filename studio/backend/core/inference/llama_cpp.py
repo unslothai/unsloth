@@ -9432,8 +9432,8 @@ def _windows_cuda_fit_extra_mib(
 
 _WINDOWS_PROMPT_FLOOR_ENV = "UNSLOTH_WINDOWS_PROMPT_FLOOR"
 # Most memory a prompt group took on top of the loaded model, which the reserve must hold (Qwen4, 16 and 24 GB cards).
-# Not for NemoChonk: on 16 GB its groups stayed half as large and it wrote 2% slower.
-_WINDOWS_PROMPT_GROUP_MIB = {"qwen4exp": 896}
+# NemoChonk on 24 GB only: on 16 GB its groups stayed half as large and it wrote 2% slower.
+_WINDOWS_PROMPT_GROUP_MIB = {"qwen4exp": 896, "nemochonk": 1280}
 
 
 def _windows_prompt_floor(
@@ -9453,6 +9453,7 @@ def _windows_prompt_floor(
         or probe is None
         or sys.platform != "win32"
         or probe[0] < _LM_GROW_FLOOR_MIN_TOTAL_MIB
+        or (arch == "nemochonk" and not 22 * 1024 < probe[0] <= 24 * 1024)
         or _moe_switch(_WINDOWS_PROMPT_FLOOR_ENV) == "off"
         or not _moe_cache_on(cmd, env)
         or _LM_GROW_FLOOR_ENV in env
@@ -28342,6 +28343,37 @@ _SMALL_MTP_STAND_DOWN_ENV_VARS = (
     "LLAMA_ARG_KV_UNIFIED",
     "LLAMA_ARG_NO_KV_UNIFIED",
 )
+
+
+def _nemochonk_set_by_hand(intent: "GgufLoadIntent", env: Mapping[str, str]) -> bool:
+    """The launches for cards shared with other programs were timed on Auto: a setting of the user's own, typed or
+    chosen in the panel, keeps its launch, also in the plan it is compared with."""
+    return bool(
+        args_that_plan(intent.extra_args)
+        or intent.n_ctx
+        or intent.n_batch
+        or intent.n_ubatch
+        or intent.cache_type_kv
+        or intent.spec_draft_n_max
+        or intent.spec_draft_cache_type
+        or not intent.n_parallel_from_default
+        or _normalized_load_mode(intent.load_mode)
+        or (_canonicalize_spec_mode(intent.speculative_type) or "auto") != "auto"
+        or any(
+            env.get(name)
+            for name in (
+                *_SMALL_MTP_STAND_DOWN_ENV_VARS,
+                "LLAMA_ARG_SPEC_TYPE",
+                "LLAMA_ARG_SPEC_DRAFT_N_UBATCH",
+                "LLAMA_KV_LEND",
+                _SHARE_COMPUTE_BUFFERS_ENV,
+                "LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB",
+                "LLAMA_MOE_LAYER_MAJOR_LEND_RETRY",
+                "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
+                "LLAMA_MTP_DRAFT_HEAD_EXTRA",
+            )
+        )
+    )
 
 
 def _small_mtp_stands_down(
@@ -56940,6 +56972,7 @@ class LlamaCppBackend:
                 _desktop_mib = _ctx_others_mib = 0
                 _ctx_lent = _lent_ubatch = _nemochonk_ub_kept = _nemochonk_one_24gb = False
                 self._nemochonk_ub_by_studio = False
+                self._nemochonk_by_hand = _nemochonk_set_by_hand(intent, os.environ)
                 _commit_fit_left_mib = 0
                 # {physical id: (commit gap MiB, commit free MiB)} this launch's --fit-target carries.
                 self._windows_commit_gap_plan = {}
@@ -76195,7 +76228,9 @@ class LlamaCppBackend:
                                 getattr(self, "_architecture", None),
                                 # A typed --fit-target keeps its launch, also where Auto's is tried in its place.
                                 None
-                                if is_vulkan_backend or self._as_auto_fit_target is not None
+                                if is_vulkan_backend
+                                or self._as_auto_fit_target is not None
+                                or (self._architecture == "nemochonk" and self._nemochonk_by_hand)
                                 else _windows_fit_probe,
                                 extra_args,
                             )

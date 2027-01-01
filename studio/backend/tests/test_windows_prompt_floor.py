@@ -71,6 +71,25 @@ def test_a_typed_fit_target_that_equals_autos_keeps_autos_launch(tmp_path):
     assert _fit_target(now[cell][2]) == "2048" and "ngram-mod" in now[cell][2]
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_nemochonk_gets_the_floor_on_a_24gb_card_that_auto_sizes_alone(tmp_path):
+    import _launch_plan_harness as harness
+
+    nemo = "nemochonk_95b_a7b_q4kxl"
+    cards = {**CARDS, "v24typed": {**CARDS["v24"], "extra_args": ["-ub", "1024"]}}
+    cards["v32"] = {**CARDS["v24"], "total_mib": 32607}
+    cells = [_cell(nemo, card) for card in ("v24", "v16", "v24typed", "v32")]
+    off = {**CUDA, lc._WINDOWS_PROMPT_FLOOR_ENV: "0"}
+    now, old = harness.plan_variants(tmp_path, [(cells, CUDA), (cells, off)], cards)
+    new, was = now[cells[0]], old[cells[0]]
+    assert new[0]["env_added"][FLOOR] == "1477" and FLOOR not in was[0]["env_added"]
+    assert float(_fit_target(new[2])) == max(2757, float(_fit_target(was[2])))
+    at = was[2].index("--fit-target")
+    assert new[2][: at + 1] + new[2][at + 2 :] == was[2][: at + 1] + was[2][at + 2 :]
+    for cell in cells[1:]:
+        assert now[cell][1:] == old[cell][1:] and FLOOR not in now[cell][0]["env_added"], cell
+
+
 def test_a_refused_launch_first_gives_back_the_room_for_prompts(tmp_path, monkeypatch, small_card):  # noqa: F811
     monkeypatch.setattr(lc, "_windows_prompt_floor", lambda *_a: (1344, 12000))
     beside = str(1024 + CUDA_FREE - 3000)
