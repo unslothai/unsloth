@@ -3732,6 +3732,8 @@ class _SdState:
     weights_prompt: bool = True
     processor_notice: Optional[str] = None
     engine_build: Optional[dict] = None
+    # The engine crashed and was started again once; another crash clears the load.
+    crash_restarted: bool = False
 
     def spawn_env(self) -> Optional[dict[str, str]]:
         return dict(self.child_env) or None
@@ -6955,7 +6957,7 @@ class SdCppDiffusionBackend:
                     and state.server is not None
                     and not state.server.is_alive()
                 )
-                if server_gone and not self._ended_for_job(state):
+                if server_gone and not self._starts_again(state):
                     self._state = None
                     self._retire_replicas_locked()
                     raise RuntimeError(DIFFUSION_NOT_LOADED_MSG)
@@ -7598,7 +7600,8 @@ class SdCppDiffusionBackend:
                                 if server is None:
                                     self._end_replacement(state.server)
                         if server is None:
-                            raise _with_low_vram_budget_hint(state, exc)
+                            exc = _with_low_vram_budget_hint(state, exc)
+                            raise self._with_restart_hint(state, exc)
                         old_server = state.server
                         state = replace(state, server = server)
                         if vram_budget is not None:
@@ -7857,6 +7860,17 @@ class SdCppDiffusionBackend:
         """Studio ended the server to stop a render: load stays, next request restarts it."""
         return getattr(state.server, "ended_for_job", False) is True
 
+    def _starts_again(self, state: _SdState) -> bool:
+        """The next request starts a dead server again: always after a stopped render, once after a crash."""
+        return self._ended_for_job(state) or not state.crash_restarted
+
+    def _with_restart_hint(self, state: _SdState, exc: Exception) -> Exception:
+        if isinstance(exc, SdCppCancelled) or state.server.is_alive():
+            return exc
+        if self._ended_for_job(state) or not self._starts_again(state):
+            return exc
+        return RuntimeError(f"{exc} {sd_cpp_args_mod.ENGINE_RESTARTS_HINT}")
+
     def _other_programs_changed(self, state: _SdState) -> bool:
         if state.mode != "server" or self._cpu_backend_forced or self._replicas is not None:
             return False
@@ -7868,6 +7882,12 @@ class SdCppDiffusionBackend:
             old_server = state.server
             if self._ended_for_job(state):
                 logger.info("sd-server was ended to stop a render; starting it again")
+            elif not old_server.is_alive():
+                logger.warning(
+                    "sd-server stopped unexpectedly; starting it again once for this load"
+                )
+                old_server.stop()
+                state = replace(state, crash_restarted = True)
             else:
                 logger.info(
                     "Other programs left too little or more room on the graphics card; starting sd-server again"
@@ -8514,7 +8534,7 @@ class SdCppDiffusionBackend:
             and state.server is not None
             and state.server is not self._replacing_server
             and not state.server.is_alive()
-            and not self._ended_for_job(state)
+            and not self._starts_again(state)
         ):
             with self._lock:
                 # Re-checked under lock: a generation stopping it for replacement marks it first.
@@ -8670,7 +8690,7 @@ class _SdCppReplicaLane(SdCppDiffusionBackend):
         super().__init__()
         self._state = state
 
-    def _ended_for_job(self, state: _SdState) -> bool:
+    def _starts_again(self, state: _SdState) -> bool:
         return False
 
     def _restart_server_on_cpu_backend(self, *_args: Any, **_kwargs: Any) -> Optional[SdCppServer]:

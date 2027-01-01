@@ -1001,6 +1001,9 @@ IMAGE_VRAM_RETRY_SCALE = 0.5
 
 
 # The Images page shows this text as is; it must match no failure marker.
+ENGINE_RESTARTS_HINT = (
+    "The image engine stopped unexpectedly and restarts by itself with your next image."
+)
 LOW_VRAM_BUDGET_HINT = (
     "The VRAM Budget setting leaves this render too little memory. Raise the VRAM Budget and load the model again, "
     "or lower the resolution."
