@@ -1040,7 +1040,7 @@ def _new_clock():
         "plain": {},
         "graphs": [],
         "beside": {},
-        "before": {"graphs": 0.0, "beside": 0.0},  # seconds these passes took before graphs
+        "before": {"graphs": [], "beside": []},  # seconds each of these passes took before graphs
         "replayed": False,
         "done": False,
     }
@@ -3496,7 +3496,7 @@ def training_pass_ended():
             if graphs:
                 if shape in clock["plain"]:
                     before = statistics.median(clock["plain"][shape])
-                    clock["before"][graphs] += before
+                    clock["before"][graphs].append(before)
                     if graphs == "graphs":
                         clock["graphs"].append(seconds / before)
                     else:
@@ -3511,10 +3511,18 @@ def training_pass_ended():
         return
     clock["done"] = True
     cut = len(replayed) // 6  # a busy host slows a pass now and then
-    share = statistics.fmean(sorted(replayed)[cut : len(replayed) - cut]) if replayed else 1.0
+    timed = sorted(zip(replayed, clock["before"]["graphs"]))[cut : len(replayed) - cut]
+    weights = [
+        before if beside else 1.0 for _, before in timed
+    ]  # losses are seconds, so are the savings then
+    share = (
+        math.fsum(of * w for (of, _), w in zip(timed, weights)) / math.fsum(weights)
+        if timed
+        else 1.0
+    )
     # Passes beside the graphs gain nothing, but the pool may leave the longest ones fewer kept layers.
     lost = max(0.0, sum(len(more) * statistics.median_low(more) for more in beside))
-    short, long = clock["before"]["graphs"], clock["before"]["beside"]
+    short, long = map(sum, clock["before"].values())
     steps = (share * short + long + lost) / (short + long)
     if share + lost / (short or 1.0) > _GAIN_SHARE:
         _graphs_off("no gain", _NO_GAIN_NOTE.format(steps))

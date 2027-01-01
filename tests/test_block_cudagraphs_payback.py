@@ -950,6 +950,12 @@ def test_what_the_long_batches_lose_counts_in_seconds(monkeypatch, room, beside,
     assert calls == ["graphs" if stays else "plain"] * 28
 
 
+def _judge(clock, passes):
+    clock["marks"].extend((shape, kind, 0.0, seconds) for shape, kind, seconds in passes)
+    clock["open"] = ("unseen", True, 0.0, bc._GRAPH_COSTS["compile"], bc._GRAPH_COSTS["graphs"])
+    bc.training_pass_ended()
+
+
 @pytest.mark.parametrize("slower, stays", [(1.0, True), (1.02, False)])
 @pytest.mark.parametrize("replays, same, longest", [(12, 12, 12), (2, 42, 4)])
 def test_only_the_longest_batches_lose_kept_layers(
@@ -961,10 +967,19 @@ def test_only_the_longest_batches_lose_kept_layers(
     clock = bc._CUDAGRAPH_STATE["auto"]["clock"]
     clock["plain"] = {"short": [0.1], "middle": [0.2], "long": [2.0]}
     passes = [("middle", "beside", 0.2)] * same + [("long", "beside", 2 * slower)] * longest
-    passes += [("short", "graphs", 0.07)] * replays
-    clock["marks"].extend((shape, kind, 0.0, seconds) for shape, kind, seconds in passes)
-    clock["open"] = ("unseen", True, 0.0, bc._GRAPH_COSTS["compile"], bc._GRAPH_COSTS["graphs"])
-    bc.training_pass_ended()
+    _judge(clock, passes + [("short", "graphs", 0.07)] * replays)
+    assert clock["done"] and bc._CUDAGRAPH_STATE["off"] == (None if stays else "no gain")
+
+
+@pytest.mark.parametrize("beside, stays", [(0, True), (36, False)])
+def test_savings_count_in_seconds_beside_losses(monkeypatch, beside, stays):
+    _fake_pool(monkeypatch)
+    monkeypatch.setattr(bc, "_gpu_mark", lambda device: 0.0)
+    monkeypatch.setattr(bc, "_gpu_seconds", lambda start, end: end - start)
+    clock = bc._CUDAGRAPH_STATE["auto"]["clock"]
+    clock["plain"] = {"short": [0.1], "middle": [1.0], "long": [2.0]}
+    passes = [("long", "beside", 2.01)] * beside
+    _judge(clock, passes + [("short", "graphs", 0.05), ("middle", "graphs", 1.0)] * 6)
     assert clock["done"] and bc._CUDAGRAPH_STATE["off"] == (None if stays else "no gain")
 
 
