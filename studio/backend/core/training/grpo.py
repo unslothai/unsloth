@@ -576,6 +576,22 @@ def _binomial(n: float, k: float) -> float:
     return float(value)
 
 
+def _exact_power(base, exponent):
+    """A float only for a root such as 2^{1/6}. A completion chooses these numbers, so their size is limited."""
+    if isinstance(base, float) or isinstance(exponent, float) or exponent.denominator != 1:
+        if base < 0:
+            raise ValueError("not a number")
+        value = float(base) ** float(exponent)
+        # A tiny power underflows, it is not 0.
+        if base and not value:
+            raise OverflowError("not a number")
+        return value
+    bits = max(base.numerator.bit_length(), base.denominator.bit_length())
+    if abs(exponent) * bits > 65536:
+        raise OverflowError("not a number")
+    return base ** int(exponent)
+
+
 class _RootExpression:
     """Reads a whole answer such as 2√2 + 4 or \\binom{16}{10}. ValueError for anything else in it."""
 
@@ -591,6 +607,11 @@ class _RootExpression:
         self.tokens.append((None, ""))
         self.at = self.depth = 0
         self.has_euler = ("euler", "e") in self.tokens
+        # Numbers, fractions and integer powers alone: no float rounds 3^{40} or overflows at 2^{2016}.
+        inexact = ("root", "pi", "euler", "ln")
+        self.exact = not any(
+            kind in inexact or text.endswith("binom") for kind, text in self.tokens
+        )
         self.strict_limits = self.has_euler or "ln" in text
 
     def take(self, *kinds):
@@ -644,16 +665,18 @@ class _RootExpression:
     def power(self) -> float:
         value = self.factor()
         if self.take("^"):
-            braced = self.take("{")
-            # e^{-1/2} and (1/e)^{1/e} need the whole exponent, not an integer.
-            if braced and self.has_euler and value > 0:
-                exponent = self.group("}")
+            braced = self.take("{", "(")
+            # e^{-1/2}, 2^{1/6} and (1/e)^{1/e} need the whole exponent, not an integer.
+            if braced and (value > 0 or self.exact):
+                exponent = self.group("}" if braced == "{" else ")")
             else:
                 sign = -1 if self.take("-") else 1
                 self.need("number")
                 exponent = sign * int(self.tokens[self.at - 1][1])
                 if braced:
-                    self.need("}")
+                    self.need("}" if braced == "{" else ")")
+            if self.exact:
+                return _exact_power(value, exponent)
             powered = math.exp(exponent) if value == math.e else value**exponent
             # e^{-9999} underflows, it is not 0.
             return math.nan if self.has_euler and value and not powered else powered
@@ -668,7 +691,7 @@ class _RootExpression:
         kind, text = self.tokens[self.at]
         self.at += 1
         if kind == "number":
-            return float(text)
+            return Fraction(text) if self.exact else float(text)
         if kind == "euler":
             return math.e
         if kind == "pi":
@@ -714,6 +737,48 @@ class _RootExpression:
 _LOG_WORD = _re.compile(r"(?<![a-z])(?:ln|ℓn|log(?:arithm)?)(?![a-z])", _re.I)
 
 
+def _without_math_marks(answer: str) -> str:
+    for left, right in (
+        ("$$", "$$"),
+        ("$", "$"),
+        (r"\(", r"\)"),
+        (r"\[", r"\]"),
+        (r"\boxed{", "}"),
+    ):
+        if answer.startswith(left) and answer.endswith(right):
+            answer = answer[len(left) : -len(right)].strip()
+    return answer.replace(r"\,", " ")
+
+
+_EQUALS = _re.compile(r"[:=]|####|\banswer is\b", _re.I)
+
+
+def _power_expression(text: str):
+    """The value of an answer that is an expression with a power, such as 2^{1/6}, (1/3)^{10} or 4 \\times 3^4.
+
+    None for an answer without a power or one that _trailing_power_of_ten reads, False if it cannot be read.
+    """
+    if "^" not in text and "**" not in text:
+        return None
+    lines = reversed(text.replace("\N{MINUS SIGN}", "-").splitlines())
+    answer = next((line for line in lines if any(map(str.isdecimal, line))), "")
+    answer = _EQUALS.split(answer)[-1].strip().strip("*` ").rstrip(".,")
+    if "^" not in answer and "**" not in answer:
+        return None
+    if len(answer) > 256:
+        return False
+    answer = _plain_math(answer)
+    if "^" not in answer and "**" not in answer:  # It was the power of a unit: 5 cm^2.
+        return None
+    if _trailing_power_of_ten(answer) is not None:
+        return None
+    answer = _THOUSANDS.sub(lambda m: m[0].replace(",", ""), _without_math_marks(answer))
+    try:
+        return _RootExpression(answer.replace("**", "^")).value()
+    except (ValueError, IndexError, ArithmeticError):
+        return False
+
+
 def _root_or_pi_number(
     text: str,
     euler_in_both: bool = False,
@@ -745,23 +810,13 @@ def _root_or_pi_number(
     answer = answer.strip().rstrip(".,").strip()
     if answer.endswith("</answer>"):
         answer = answer[:-9].rpartition("<answer>")[2].strip()
-    answer = _re.split(r"[:=]|####|\banswer is\b", answer, flags = _re.I)[-1].strip()
-    answer = answer.strip("*` ").rstrip(".,")
+    answer = _EQUALS.split(answer)[-1].strip().strip("*` ").rstrip(".,")
     has_log = log_in_both and _LOG_WORD.search(answer)
     if not has_log and not any(mark in answer for mark in markers) and not _EULER.search(answer):
         return parse_number(text)
     too_long = len(answer) > 256
     two_answers = not too_long and _EULER_OR_AND.search(answer)
-    for left, right in (
-        ("$$", "$$"),
-        ("$", "$"),
-        (r"\(", r"\)"),
-        (r"\[", r"\]"),
-        (r"\boxed{", "}"),
-    ):
-        if answer.startswith(left) and answer.endswith(right):
-            answer = answer[len(left) : -len(right)].strip()
-    answer = answer.replace(r"\,", " ")
+    answer = _without_math_marks(answer)
     if removed_unit:
         # "\pi/cm^2" has lost its divisor.
         answer = _re.sub(r"\{\s*\}$", "{1}", answer.rstrip("/ "))
@@ -871,10 +926,23 @@ def _power_values(reference: str, text: str):
         return None, None
     for i, side in enumerate((reference, text)):
         if values[i] is None:
-            number = _root_or_pi_number(side)
+            number = _power_expression(side)
+            if number is None or number is False:
+                number = _root_or_pi_number(side)
             values[i] = parse_number(side) if number is False else number
     if None in values:
         return None, None
+    return _comparable(values)
+
+
+def _fits_a_float(value) -> bool:
+    try:
+        return value is not None and math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _comparable(values):
     try:
         want, got = map(float, values)
     except OverflowError:
@@ -900,7 +968,16 @@ def _numeric_values(reference: str, text: str):
     got = _root_or_pi_number(text, both, logs)
     if want is False or got is False:
         return parse_number(reference), parse_number(text)
-    return want, got
+    expressions = _power_expression(reference), _power_expression(text)
+    # If the power of one side cannot be read, both keep the last number here too.
+    if expressions == (None, None) or any(value is False for value in expressions):
+        return want, got
+    if None in expressions and not any(map(_fits_a_float, expressions)):
+        # Words may describe a number that no float holds: "999 digits of 3" for (10^{999} - 1)/3.
+        other = (reference, text)[expressions.index(None)]
+        return (None, None) if _NUMBER.fullmatch(other.strip()) else (want, got)
+    values = [number if value is None else value for value, number in zip(expressions, (want, got))]
+    return (None, None) if None in values else _comparable(values)
 
 
 def _minus_before_currency(text: str, start: int) -> bool:
@@ -986,7 +1063,9 @@ def _uses_scientific_notation(text: str) -> bool:
         return True
     if "^" not in text and "**" not in text:
         return False
-    return _trailing_power_of_ten(text) is not None or _trailing_integer_power(text) is not None
+    if _trailing_power_of_ten(text) is not None or _trailing_integer_power(text) is not None:
+        return True
+    return _power_expression(text) not in (None, False)
 
 
 _COORDINATE = rf"(?:[+-]\s*)?(?:\d+\s*/\s*\d+|{_DECIMAL}|\\[dt]?frac\s*\{{\s*[+-]?\d+\s*\}}\s*\{{\s*\d+\s*\}})"
