@@ -122,17 +122,23 @@ def _start(script, args, env, folder, log):
         )
 
 
-@pytest.mark.parametrize("packing", [False, True])
-def test_a_loaded_gemma3_trains_as_one_process(tmp_path, packing):
+@pytest.mark.parametrize(
+    "family, packing",
+    [("gemma3_text", False), ("gemma3_text", True), ("gemma4", True), ("gpt_oss", False)],
+)
+def test_a_loaded_model_trains_as_one_process(tmp_path, family, packing):
     path = str(tmp_path / "model")
-    shared.checkpoint("gemma3_text", path)
+    _gpt_oss(path) if family == "gpt_oss" else shared.checkpoint(family, path)
     more = dict(
         trainer = "sft",
         start = _start,
-        args = {"packing": True, "max_length": 32} if packing else {},
+        args = dict(
+            {"packing": True, "max_length": 32} if packing else {},
+            router_aux_loss_coef = 0.0,  # context parallelism asks for that on a mixture of experts
+        ),
     )
     # The loader takes flex attention here, which has no backward on a CPU; the two ranks leave it by themselves.
-    plain = {"attn_implementation": "sdpa"}
+    plain = {"attn_implementation": "eager" if family == "gpt_oss" else "sdpa"}
     [one] = shared.train(str(tmp_path), "one", path, load = plain, **more)
     two = shared.train(str(tmp_path), "two", path, "cp=2", 2, load = {"device_map": "cpu"}, **more)
     print(
