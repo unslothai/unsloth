@@ -308,6 +308,7 @@ class InBackwardOptimizer(torch.optim.Optimizer):
         self.late_steps = 0
         self.deferred_steps = 0
         self._calls = {}
+        self._skipped = {}
         self._owners = {}
         self._shared = set()
         self._pending = []
@@ -473,6 +474,7 @@ class InBackwardOptimizer(torch.optim.Optimizer):
         self._cur_sq = {}
         self._prev_seen = {}
         self._calls = {}
+        self._skipped = {}
         self._pending = []
         self._pending_ids = set()
         self._pending_bytes = 0
@@ -526,13 +528,22 @@ class InBackwardOptimizer(torch.optim.Optimizer):
             if _compiling():
                 return
             opt = ref()
-            if opt is None or not opt._armed or _in_backward_pass() or _in_block_trial():
+            if opt is None or not opt._armed or _in_block_trial():
+                return
+            if _in_backward_pass():
+                if opt._skipped and module is opt._root() and torch.is_grad_enabled():
+                    # The backward repeats whole model calls with gradients (GradCache, a checkpoint around the
+                    # model): the calls without gradients were uses.
+                    for key, n in opt._skipped.items():
+                        opt._calls[key] = opt._calls.get(key, 0) + n
+                    opt._skipped = {}
                 return
             if module is opt._root():
                 opt._no_grad = not torch.is_grad_enabled()
-            if opt._no_grad or torch.is_inference_mode_enabled():
+            if torch.is_inference_mode_enabled():
                 return
-            opt._calls[id(module)] = opt._calls.get(id(module), 0) + 1
+            calls = opt._skipped if opt._no_grad else opt._calls
+            calls[id(module)] = calls.get(id(module), 0) + 1
 
         def leave(module, args, output):
             if _compiling():
@@ -591,6 +602,7 @@ class InBackwardOptimizer(torch.optim.Optimizer):
             self._refresh()
             # One armed region is one micro-batch: gradient accumulation must not count as module reuse.
             self._calls = {}
+            self._skipped = {}
         self._armed = True
         try:
             yield self
@@ -607,6 +619,7 @@ class InBackwardOptimizer(torch.optim.Optimizer):
         if not previous:
             self._refresh()
             self._calls = {}
+            self._skipped = {}
         self._armed, self._measuring = True, True
         ok = False
         try:
