@@ -195,7 +195,6 @@ def test_only_hooks_with_nothing_to_move_leave_a_compiled_call(frames, old_dynam
     }
     assert inside["self_attn"] == inside["self_attn.proj"] == (None, None, None)
     assert _forwards(layer) == before and all(map(all, before.values()))
-    # Another card, a key the layer's hook leaves to them, or a hook that was exchanged later: they stay.
     other.self_attn._hf_hook.execution_device = "cuda:1"
     other.norm._hf_hook.skip_keys = None
     M._note_idle_hooks([other])
@@ -237,7 +236,6 @@ def test_every_lora_of_a_split_model_is_still_added_first(frames, monkeypatch, r
     monkeypatch.setattr(torch, "compile", lambda fn, **kwargs: _COMPILE(fn, backend = backend))
 
     def outputs(split):
-        # No guard tells the two models apart: the second would run the graph of the first.
         torch._dynamo.reset()
         graphs.clear()
         torch.manual_seed(0)
@@ -259,7 +257,6 @@ def test_every_lora_of_a_split_model_is_still_added_first(frames, monkeypatch, r
             )
         hidden.float().sum().backward()
         assert [_forwards(layer) for layer in layers] == before
-        # Two per layer: the LoRA term, then the base product onto it.
         assert set(graphs) == {2}
         return hidden.detach(), x.grad
 

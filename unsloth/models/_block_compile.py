@@ -9196,7 +9196,6 @@ def _skipped_keys(hook):
 
 
 def _note_idle_hooks(layers):
-    """Lists the hooks inside each layer that have nothing left to move once the layer's own hook has run."""
     from packaging.version import Version
 
     # Older Dynamo guards on the identity of every hooked forward: each layer of a split model compiles its own graph.
@@ -9225,7 +9224,6 @@ _HOOK_SLOTS = ("forward", "_old_forward", "_hf_hook")
 
 
 def _take_idle_hooks_out(layer):
-    """The compiled call sees modules that were never hooked; _put_idle_hooks_back restores the hooked ones."""
     taken = []
     for module, hook in layer.__dict__.get("_unsloth_idle_hooks", ()):
         slots = module.__dict__
@@ -9236,7 +9234,7 @@ def _take_idle_hooks_out(layer):
             or plain is None
         ):
             continue
-        # All three go: PEFT layers add the LoRA first only if their base shows no hook, or a whole one.
+        # Pop all three together: PEFT adds LoRA first only if the base has no hook or a whole one.
         taken.append((slots, {name: slots.pop(name) for name in _HOOK_SLOTS}))
         if getattr(plain, "__func__", None) is not type(module).forward:
             slots["forward"] = plain
