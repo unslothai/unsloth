@@ -299,7 +299,6 @@ def ltx_table_rows(checkpoint_path: Path | str) -> int:
 
 
 def is_ltx23_checkpoint(checkpoint_path: Path | str) -> bool:
-    """True for 9-row LTX-2.3 modulation tables (2.0 has 6 rows); an unreadable header gives False."""
     return ltx_table_rows(checkpoint_path) == 9
 
 
