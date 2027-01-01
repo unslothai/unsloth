@@ -148,7 +148,7 @@ def _write_samples(files, folder):
         base += size
         if not windows:
             continue
-        array = _is_array(path)
+        array = is_array(path)
         sample = os.path.join(folder, f"{len(samples)}.json" + ("" if array else "l"))
         rows = (
             _sample_array(path, sum(end - start for start, end in windows))
@@ -186,14 +186,14 @@ def _sample_lines(path, windows):
 
 
 def _sample_array(path, size):
-    for text, row in _array_rows(path):
+    for text, row in array_rows(path):
         yield text
         size -= len(text)
         if size <= 0:
             break
 
 
-def _is_array(path):
+def is_array(path):
     with open(path, encoding = "utf-8-sig", errors = "replace") as file:
         head = file.read(1)
         while head.isspace():
@@ -230,7 +230,7 @@ def _row(path, text, where):
     return row
 
 
-def _array_rows(path):
+def array_rows(path):
     """One array can be as large as the dataset, so its rows are decoded one at a time."""
     decode = json.JSONDecoder().raw_decode
     count = 0
@@ -261,8 +261,8 @@ def _array_rows(path):
 
 def _file_rows(path, state):
     _check_state(path, state, os.stat(path))
-    if _is_array(path):
-        for number, (_, row) in enumerate(_array_rows(path), 1):
+    if is_array(path):
+        for number, (_, row) in enumerate(array_rows(path), 1):
             if number % _CHECK_ROWS == 0:
                 _check_state(path, state, os.stat(path))
             yield f"row {number}", row

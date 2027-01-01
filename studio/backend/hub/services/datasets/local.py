@@ -352,6 +352,24 @@ def _text_as_parts_preview(path: Path, preview_size: int):
     return Dataset.from_list([{key: row.get(key) for key in keys} for row in rows])
 
 
+# The loader reads a JSON array as a whole, which takes several times its size in RAM.
+_JSON_ARRAY_LOAD_MAX_BYTES = 256 * 1024 * 1024
+
+
+def _large_json_array_preview(path: Path, preview_size: int):
+    from itertools import islice
+
+    from datasets import Dataset
+
+    from utils.datasets.json_rows import text_as_parts, text_beside_parts
+    from utils.datasets.local_stream import array_rows
+
+    rows = [row for _, row in islice(array_rows(path), preview_size)]
+    text_as_parts(rows, text_beside_parts([rows]))
+    keys = dict.fromkeys(key for row in rows for key in row)
+    return Dataset.from_list([{key: row.get(key) for key in keys} for row in rows])
+
+
 def _stream_file_preview_slice(
     path: Path,
     preview_size: int,
@@ -370,6 +388,11 @@ def _stream_file_preview_slice(
             head = _jsonl_head(path, preview_size)
             if head is not None:
                 return (_jsonl_rows_dataset(*head, dates_as_written), None) if head[0] else None
+            from utils.datasets.local_stream import is_array
+
+            if path.stat().st_size > _JSON_ARRAY_LOAD_MAX_BYTES and is_array(path):
+                preview = _large_json_array_preview(path, preview_size)
+                return (preview, None) if len(preview) else None
         loader = "json"
     elif name.endswith((".csv", ".tsv")):
         loader = "csv"
