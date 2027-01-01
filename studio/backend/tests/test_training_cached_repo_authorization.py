@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import sys
+import shutil
 from pathlib import Path
 
 import pytest
@@ -157,6 +158,11 @@ def test_repos_that_share_one_stored_file_each_keep_their_own_name(cache_root, t
         link = tmp_path / name
         link.symlink_to(file)
         assert cached_repo_ref_for_path(link) == (f"org/{name}", "model")
+
+    stored = files[0].resolve()
+    assert cached_repo_ref_for_path(stored) == ("org/private", "model")
+    shutil.rmtree(cache_root / "models--org--private")
+    assert cached_repo_ref_for_path(stored) == ("org/public", "model")
 
 
 def test_a_repo_file_kept_outside_the_cache_needs_access_but_has_no_identity(cache_root, tmp_path):

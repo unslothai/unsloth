@@ -395,7 +395,9 @@ def _repo_blobs_of_stored_file(file: Path) -> list[Path]:
         lines = file.with_name(f"{file.name}.refs").read_text(encoding = "utf-8").splitlines()
     except (OSError, UnicodeError):
         return []
-    return [store.parent / line for line in lines]
+    blobs = [store.parent / line for line in lines]
+    # An entry can outlive its link: a forced download, or a repo folder deleted by hand.
+    return sorted(blobs, key = lambda blob: not same_existing_path(blob, file))
 
 
 def cached_repo_ref_for_path(path: Path | str) -> Optional[tuple[str, str]]:
