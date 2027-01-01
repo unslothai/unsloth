@@ -450,7 +450,8 @@ def test_remote_class_keeps_checkpoint_weights(tmp_path):
     cls = profile.model_class(config, True)
     model = cls.from_pretrained(str(tmp_path), config = config, trust_remote_code = True)
     assert torch.equal(model.proj.weight.detach(), weight)
-    assert cls.is_remote_code()
+    if hasattr(cls, "is_remote_code"):  # Transformers 5
+        assert cls.is_remote_code()
 
 
 def test_converted_config_keeps_token_fields(monkeypatch, tmp_path):
