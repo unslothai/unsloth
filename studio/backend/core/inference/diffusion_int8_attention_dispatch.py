@@ -101,7 +101,13 @@ _ROCM_CONSUMER_KLEIN = "Flux3Transformer2DModel"
 ROCM_CONSUMER_KLEIN_ENV = "UNSLOTH_DIFFUSION_INT8_ATTENTION_ROCM_CONSUMER_KLEIN"
 ROCM_AUTO_DITS: dict = {
     ("gfx1100", "linux"): frozenset({"Flux3Transformer2DModel", "QwenImage21Transformer2DModel"}),
-    ("gfx1200", "linux"): frozenset({"Flux3Transformer2DModel", "QwenImage21Transformer2DModel"}),
+    ("gfx1200", "linux"): frozenset(
+        {
+            "Flux3Transformer2DModel",
+            "QwenImage21Transformer2DModel",
+            "ZImageTransformer2DModel",
+        }
+    ),
     ("gfx1151", "linux"): frozenset(
         {
             "Krea2Transformer2DModel",

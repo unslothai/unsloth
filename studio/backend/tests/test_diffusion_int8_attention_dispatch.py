@@ -969,7 +969,11 @@ def test_a_clear_int8_win_settles_the_load_without_flash(monkeypatch):
 def test_rocm_auto_table_is_the_measured_one():
     assert D.ROCM_AUTO_DITS == {
         ("gfx1100", "linux"): {"QwenImage21Transformer2DModel", "Flux3Transformer2DModel"},
-        ("gfx1200", "linux"): {"QwenImage21Transformer2DModel", "Flux3Transformer2DModel"},
+        ("gfx1200", "linux"): {
+            "QwenImage21Transformer2DModel",
+            "Flux3Transformer2DModel",
+            "ZImageTransformer2DModel",
+        },
         ("gfx1151", "linux"): {
             "Krea2Transformer2DModel",
             "MOSSImageTransformer",
