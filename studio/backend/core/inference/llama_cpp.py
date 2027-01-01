@@ -8457,7 +8457,7 @@ _METAL_CONTEXT_PLAN = threading.local()
 
 
 def _plan_again_without_metal_context(load: Callable):
-    """A longer start on a Mac already gave up the drafter: if it fails, the plan without it still has its retries."""
+    """If a longer start on a Mac fails, the plan without it still has its retries."""
 
     @functools.wraps(load)
     def wrapped(
@@ -61519,8 +61519,8 @@ class LlamaCppBackend:
                             if _metal_plan:
                                 _vram_fit_ctx = _apple_measured_ceiling = None
                                 _metal_full_offload_pinned = False
+                                _METAL_CONTEXT_PLAN.used = True
                                 if _metal_plan.cache >= 0:
-                                    _METAL_CONTEXT_PLAN.used = True
                                     if _mtp_will_engage:
                                         _spec_dropped_no_vram = True
                                         _mtp_will_engage = _mtp_reserves_gpu = (

@@ -248,15 +248,17 @@ def test_split_is_last_and_must_fit_physical_memory():
     assert not choose(budget = 10000, split = lambda: 65536).split
 
 
-@pytest.mark.parametrize(
-    "typed, enabled, expected",
-    [(0, True, 8192), (0, False, 2048), (512, True, 512), (1792, True, 1792)],
-)
-def test_real_launch_respects_typed_context(tmp_path, monkeypatch, typed, enabled, expected):
+def _launch_beside_little_memory(
+    tmp_path,
+    monkeypatch,
+    typed,
+    pressure = 1,
+    launches = None,
+    starts = None,
+):
     from utils.hardware import hardware
 
-    monkeypatch.setattr(L, "_METAL_CONTEXT", enabled)
-    monkeypatch.setattr(L, "_apple_sysctl", lambda *a, **k: 1)
+    monkeypatch.setattr(L, "_apple_sysctl", lambda *a, **k: pressure)
     monkeypatch.setattr(hardware, "_metal_recommended_working_set_bytes", lambda: 16384 << 20)
     cls = L.LlamaCppBackend
     original = cls.probe_server_capabilities.__func__
@@ -275,7 +277,15 @@ def test_real_launch_respects_typed_context(tmp_path, monkeypatch, typed, enable
     backend = cls()
     backend._estimate_compute_buffer_bytes = lambda **kwargs: 1 << 20
     backend._host_ram_budget_mib = lambda: 13312
-    launch = guard._launch(
+    if starts is not None:
+        load = cls.load_model
+
+        def load_model(self, *args, **kwargs):
+            self._wait_for_health = lambda timeout, **_kw: starts(launches[-1])
+            return load(self, *args, **kwargs)
+
+        monkeypatch.setattr(cls, "load_model", load_model)
+    return guard._launch(
         tmp_path,
         monkeypatch,
         n_ctx = typed,
@@ -285,8 +295,32 @@ def test_real_launch_respects_typed_context(tmp_path, monkeypatch, typed, enable
         wired_bytes = 14835 << 20,
         weights_bytes = 11312 << 20,
         kv_per_token = 1024,
+        launches = launches,
     )
+
+
+@pytest.mark.parametrize(
+    "typed, enabled, expected",
+    [(0, True, 8192), (0, False, 2048), (512, True, 512), (1792, True, 1792)],
+)
+def test_real_launch_respects_typed_context(tmp_path, monkeypatch, typed, enabled, expected):
+    monkeypatch.setattr(L, "_METAL_CONTEXT", enabled)
+    launch = _launch_beside_little_memory(tmp_path, monkeypatch, typed)
     assert guard._ctx_values(launch["cmd"])[-1] == str(expected)
+
+
+@pytest.mark.parametrize("pressure", [1, 4])
+def test_a_failed_start_at_the_floor_falls_back_to_todays(tmp_path, monkeypatch, pressure):
+    launches = []
+    _launch_beside_little_memory(
+        tmp_path,
+        monkeypatch,
+        0,
+        pressure,
+        launches,
+        starts = lambda cmd: guard._ctx_values(cmd)[-1] == "2048",
+    )
+    assert [guard._ctx_values(cmd)[-1] for cmd in launches] == ["8192", "2048"]
 
 
 @pytest.mark.parametrize("ctx", [32768, 33024, 49152, 65536, 131072, 262144])
