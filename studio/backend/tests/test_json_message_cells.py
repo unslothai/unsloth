@@ -9,7 +9,12 @@ from datasets import Dataset
 from utils.datasets import format_dataset
 
 
-def _conversation(prompt, completion, mapping, streaming = False):
+def _conversation(
+    prompt,
+    completion,
+    mapping,
+    streaming = False,
+):
     data = Dataset.from_dict({"prompt": [prompt], "completion": [completion]})
     if streaming:
         data = data.to_iterable_dataset()
@@ -29,9 +34,10 @@ def test_json_chat_cells_keep_turn_boundaries(mapping, streaming):
         {"role": "user", "content": "And Italy?"},
     ]
     answer = [{"role": "assistant", "content": "Rome"}]
-    assert _conversation(
-        "  " + json.dumps(history), json.dumps(answer) + "\n", mapping, streaming
-    ) == history + answer
+    assert (
+        _conversation("  " + json.dumps(history), json.dumps(answer) + "\n", mapping, streaming)
+        == history + answer
+    )
 
 
 def test_json_sharegpt_with_plain_completion():
