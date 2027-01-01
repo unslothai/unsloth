@@ -356,6 +356,7 @@ from .diffusion_memory import (
     request_device_memory,
     ApuPoolReplan,
     scoped_allow_oversized_load,
+    HOST_RAM_REFUSAL_CODE,
     UNIFIED_OVERSIZE_REFUSAL_CODE,
     UnifiedMemoryShortfallError,
     unified_capacity_memory,
@@ -8580,6 +8581,10 @@ class DiffusionBackend:
                         local_files_only = bool(kwargs.get("local_files_only")),
                         hf_token = kwargs.get("hf_token"),
                     )
+                if build is None:
+                    hosted = {**kwargs, "base_repo": kwargs.get("base_repo") or kwargs["repo_id"]}
+                    if self._fp16_hosted_int8_source(fam, kwargs.get("hf_token"), hosted):
+                        build = TQ_INT8
             with diffusion_device_scope(ordinal):
                 memory = snapshot_device_memory(self._target_for_ordinal(fam, ordinal))
             if memory.backend != "cuda" or memory.memory_kind != "discrete_vram":
@@ -8608,12 +8613,13 @@ class DiffusionBackend:
                         local_encoder = (
                             Path(kwargs["repo_id"]).expanduser() / "text_encoder" / "config.json"
                         ).is_file(),
+                        reclaimable_host_mib = self._outgoing_host_mib(),
                     )
             if (
                 kwargs.get("transformer_prequant_path")
                 or (refusal := self._int8_ram_refusal(fam)) is None
             ):
-                return None
+                return self._small_host_ram_refusal(fam, kwargs)
             base, ordinal = kwargs.get("base_repo") or kwargs["repo_id"], kwargs.get("gpu_ordinal")
             asked = {
                 "memory_mode": kwargs.get("memory_mode"),
@@ -8655,6 +8661,81 @@ class DiffusionBackend:
         except Exception as exc:  # noqa: BLE001 - the load itself checks again
             logger.debug("diffusion.int8_ram: not answered (%r)", exc)
             return None
+
+    def _small_host_ram_refusal(self, fam: Any, kwargs: dict) -> Optional[str]:
+        """The small-host refusal once the 16-bit files are here: a card without bf16 converts them in RAM."""
+        from .diffusion_component_sizes import component_sizes
+        from .diffusion_small_host import StoredComponent, dtype_of_tag
+        from utils.host_memory import ram_for_a_load_mib
+
+        table = family_bf16_components_gb(fam, base := kwargs.get("base_repo") or kwargs["repo_id"])
+        if (
+            table is None
+            or getattr(fam, "denoiser_attr", "transformer") != "transformer"
+            or str(kwargs.get("transformer_quant") or TQ_AUTO).strip().lower() != TQ_AUTO
+            or kwargs.get("transformer_prequant_path")
+            or _has_active_lora(kwargs.get("loras"))
+            or not kwargs.get("memory_verdict", True)
+            or not small_host_download_first()
+        ):
+            return None
+        ordinal = kwargs.get("gpu_ordinal")
+        with media_plan_scope(), diffusion_device_scope(ordinal):
+            target = self._target_for_ordinal(fam, ordinal)
+        if small_host_ineligible(target.dtype, device = target.backend) is not None:
+            return None
+        total, free = host_ram_mib()
+        room = ram_for_a_load_mib(total, (free or 0) + self._outgoing_host_mib())
+
+        def refusal(stored: dict) -> Optional[str]:
+            return decide_small_host(
+                stored,
+                target.dtype,
+                device = target.backend,
+                host_total_mib = total,
+                host_available_mib = room,
+                spill_free_mib = spill_capacity_mib(),
+            ).refuse
+
+        mib = int(table[0] * 1000.0**3 / 2**20)
+        if refusal({"transformer": StoredComponent("transformer", mib, "bfloat16")}) is None:
+            return None
+        hosted = {**kwargs, "base_repo": base}
+        if self._fp16_hosted_int8_source(fam, kwargs.get("hf_token"), hosted) is not None:
+            return None
+        planned = kwargs.get("_pipeline_prequant_planned", "")
+        if planned == "":
+            planned = self._pipeline_planned_denoiser_scheme(
+                fam,
+                base = base,
+                kind = "pipeline",
+                repo_id = kwargs["repo_id"],
+                transformer_quant = kwargs.get("transformer_quant"),
+                speed_mode = kwargs.get("speed_mode"),
+                gpu_ordinal = ordinal,
+                fast_accum = kwargs.get("transformer_quant_fast_accum"),
+                local_files_only = bool(kwargs.get("local_files_only")),
+                hf_token = kwargs.get("hf_token"),
+            )
+        if planned is not None:
+            return None
+        sizes = component_sizes(
+            base,
+            components = INT8_DENOISER_NAMES,
+            allow_hub = not kwargs.get("local_files_only"),
+            cache_dir = hub_cache_dir(),
+            token = kwargs.get("hf_token"),
+        )
+        stored = {
+            name: StoredComponent(
+                name,
+                size.stored_bytes >> 20,
+                dtype_of_tag(max(size.bytes_by_dtype, key = lambda row: row[1])[0]),
+            )
+            for name, size in (sizes.components if sizes else {}).items()
+            if size.bytes_by_dtype
+        }
+        return refusal(stored) if stored else None
 
     def _hosted_prequant_reachable(self, fam: Any, scheme: Optional[str], kwargs: dict) -> bool:
         try:
@@ -11859,13 +11940,9 @@ class DiffusionBackend:
             logger.warning("diffusion.rocm_hosted_int8_plan_failed: %s", exc)
             return None
 
-    def _fp16_hosted_int8_plan_entry(
-        self,
-        fam: Any,
-        hf_token: Optional[str],
-        kwargs: dict[str, Any],
-        failures_out: Optional[list] = None,
-    ) -> Optional[tuple[str, str, int]]:
+    def _fp16_hosted_int8_source(
+        self, fam: Any, hf_token: Optional[str], kwargs: dict[str, Any]
+    ) -> Any:
         try:
             with diffusion_device_scope(kwargs.get("gpu_ordinal")):
                 target = self._target_for_ordinal(fam, kwargs.get("gpu_ordinal"))
@@ -11892,7 +11969,7 @@ class DiffusionBackend:
                     is None
                 ):
                     return None
-                source = fp16_card_hosted_int8_plan_source(
+                return fp16_card_hosted_int8_plan_source(
                     fam,
                     native_scheme,
                     target,
@@ -11901,8 +11978,21 @@ class DiffusionBackend:
                     cache_dir = hub_cache_dir(),
                     local_files_only = bool(kwargs.get("local_files_only")),
                 )
-            if source is None:
-                return None
+        except Exception as exc:  # noqa: BLE001 - unanswerable keeps the dense shards
+            logger.warning("diffusion.fp16_hosted_int8_plan_failed: %s", exc)
+            return None
+
+    def _fp16_hosted_int8_plan_entry(
+        self,
+        fam: Any,
+        hf_token: Optional[str],
+        kwargs: dict[str, Any],
+        failures_out: Optional[list] = None,
+    ) -> Optional[tuple[str, str, int]]:
+        source = self._fp16_hosted_int8_source(fam, hf_token, kwargs)
+        if source is None:
+            return None
+        try:
             return self._prequant_source_hub_entry(source, hf_token, failures_out, scheme = TQ_INT8)
         except Exception as exc:  # noqa: BLE001 - unanswerable keeps the dense shards in the plan
             logger.warning("diffusion.fp16_hosted_int8_plan_failed: %s", exc)
@@ -12657,6 +12747,7 @@ class DiffusionBackend:
                     "text_encoder_quant": text_encoder_quant,
                 },
             )
+        other_refusal = incompatible
         # A plan for training asks no verdict: that load is another one.
         if (
             kind == "pipeline"
@@ -12670,8 +12761,10 @@ class DiffusionBackend:
                     **load_kwargs,
                     "repo_id": repo_id,
                     "base_repo": base,
+                    "hf_token": hf_token,
                     "_pipeline_prequant_planned": pipeline_planned,
                     "text_encoder_quant": text_encoder_quant,
+                    "memory_verdict": memory_verdict,
                 },
             )
         memory_notices: list[str] = []
@@ -12957,7 +13050,8 @@ class DiffusionBackend:
                 weights = {name: _hub_file_size(repo, name, hf_token) for name in names}
                 required_total += sum(weights.values())
                 add_missing_entry(repo, names, weights)
-        incompatible_code: Optional[str] = None
+        ram_refused = incompatible is not None and other_refusal is None
+        incompatible_code = HOST_RAM_REFUSAL_CODE if ram_refused else None
         if incompatible is None and allow_device_probe and memory_verdict:
             incompatible = self.declared_footprint_shortfall(
                 fam,
@@ -14286,6 +14380,10 @@ class DiffusionBackend:
                 )
                 asked = {
                     "repo_id": repo_id,
+                    "base_repo": base,
+                    "hf_token": hf_token,
+                    "local_files_only": local_files_only,
+                    "speed_mode": speed_mode,
                     "gguf_filename": gguf_filename,
                     "gpu_ordinal": gpu_ordinal,
                     "memory_mode": memory_mode,
