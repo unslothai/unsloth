@@ -1989,7 +1989,7 @@ function VideoGenerator({
     };
   }, [presetFps, presetDurationOptions, familyFps, fpsOptions, defaultAudioFlowShift, defaultFlowShift, durationOptions, familyDefaultFrames, fps, resolutionPresets, startGuidance, startHeight, startSteps, startWidth, status?.defaults, status?.loaded]);
   const applyVideoPresetParams = useCallback(
-    (params: VideoGenerationPresetParams) => {
+    (params: VideoGenerationPresetParams, named?: boolean) => {
       restoredClip.current = null;
       restoredSizeRef.current = false;
       const size = heldVideoSize(params.width, params.height, sizeLimits);
@@ -2000,7 +2000,7 @@ function VideoGenerator({
       if (!statusKnown) setPendingPresetFps({ fps: rate });
       else if (rate != null) setPickedFps(rate);
       setResolutionIntent(size);
-      resolutionChosen.current = handSize.current === `${params.width}x${params.height}`;
+      resolutionChosen.current = named ?? handSize.current === `${params.width}x${params.height}`;
       sizeOfClip.current = null;
       handSize.current = null;
       const matched = videoSizeAspect(size[0], size[1], sizeLimits, ASPECT_RATIOS);
@@ -2010,9 +2010,10 @@ function VideoGenerator({
       // The stored length is rounded differently while no model is loaded.
       const sameLength = handLength.current && Math.abs(Number(handLength.current) - params.durationSeconds) < 0.25;
       if (params === videoDefaultRecipe) durationChosen.current = false;
-      else if (sameLength) durationChosen.current = true;
+      else if (named || sameLength) durationChosen.current = true;
       handLength.current = null;
       if (!durationChosen.current) storeHandLength("");
+      else if (named) storeHandLength(String(params.durationSeconds));
       setDurationIntentSeconds(params.durationSeconds);
       setNegativeChoice(negativeFromStored(params));
       if (params.negativePrompt) setNegativeOpen(true);
@@ -2060,7 +2061,7 @@ function VideoGenerator({
   });
   useEffect(() => {
     if (videoPresets.hydrated) storeHandSize(resolutionChosen.current ? `${videoSize[0]}x${videoSize[1]}` : "");
-  }, [sizePicked, storeHandSize, videoPresets.hydrated, videoSize]);
+  }, [sizePicked, storeHandSize, videoPresets.activePreset, videoPresets.hydrated, videoSize]);
   const claimVideoRecipe = videoPresets.claimRecipe;
   const videoFormClaimId = videoPresets.formClaimId;
   const formSettings = useRef<{ steps: number; guidance: number }>(VIDEO_DEFAULT_GEN);

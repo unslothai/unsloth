@@ -195,6 +195,29 @@ test("a length chosen by hand is still the user's when the page opens again", ()
   }
 });
 
+test("the size and the length of a preset of the user's own count as chosen, those of Default do not", () => {
+  const Default = { width: 832, height: 480, durationSeconds: 2 };
+  for (const named of [true, false]) {
+    const [resolutionChosen, durationChosen] = [{ current: !named }, { current: !named }];
+    let hand = "";
+    handler<(params: object, named?: boolean) => unknown>(PAGE, "applyVideoPresetParams", {
+      restoredClip: { current: null },
+      restoredSizeRef: { current: false },
+      resolutionChosen,
+      sizeOfClip: { current: null },
+      handSize: { current: null },
+      handLength: { current: null },
+      durationChosen,
+      storeHandLength: (length: string) => (hand = length),
+      heldVideoSize: (width: number, height: number) => [width, height],
+      presetDurationOptions: () => [],
+      videoSizeAspect: () => ({ key: "1:1", portrait: false }),
+      videoDefaultRecipe: Default,
+    })(named ? { width: 960, height: 544, durationSeconds: 5.2 } : Default, named);
+    assert.deepEqual([resolutionChosen.current, durationChosen.current, hand], [named, named, named ? "5.2" : ""]);
+  }
+});
+
 test("a restored clip names the LoRAs the loaded model does not hold", () => {
   const loaded = (baked_loras: string[]) => ({ loaded: true, baked_loras }) as never;
   assert.deepEqual(clipLorasNotLoaded(["style", "light"], loaded(["light"])), ["style"]);

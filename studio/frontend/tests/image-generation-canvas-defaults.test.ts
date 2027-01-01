@@ -11,7 +11,7 @@ import {
   sameSize,
   startSizeAfterPick,
 } from "../src/features/images/image-generation-defaults.ts";
-import { handler } from "./helpers/page-code.ts";
+import { effect, handler } from "./helpers/page-code.ts";
 
 const QWEN21 = "Qwen/Qwen-Image-2.1";
 
@@ -240,4 +240,106 @@ test("a picked model's own size replaces an automatic size, and only its saved s
   assert.deepEqual(pick(false, null, { repo, page: { ...DEFAULT_RESOLUTION, fromLoad: false } }), []);
   const source = readFileSync(new URL("../src/features/images/images-page.tsx", import.meta.url), "utf8");
   assert.match(source, /setHeight\(start\.height\);\s*const matched = matchAspect\(start\.width, start\.height\);\s*setAspect\(matched\.key\);/);
+});
+
+const IMAGES = "features/images/images-page.tsx";
+const WIDE = { width: 1344, height: 768 };
+
+/** The page's own size callbacks around one form; `hand` is what the last visit left behind. */
+function openImages(hand = "") {
+  const form = { ...DEFAULT_RESOLUTION } as { width: number; height: number };
+  const store = { hand };
+  const page: Record<string, unknown> = {
+    DEFAULT_RESOLUTION,
+    sameSize,
+    defaultSizeFor,
+    modelSelectionAction: "load",
+    quantRevert: { current: null },
+    restoredRecipe: { current: null },
+    pickRecipeSuperseded: { current: null },
+    pickDefaults: { current: null },
+    pickAwaitsSize: { current: false },
+    heldLoraRecipe: { current: null },
+    loadedStartSize: { current: null },
+    pageSize: { current: null },
+    sizeChosen: { current: false },
+    handSize: { current: hand },
+    formSize: { current: form },
+    formSettings: { current: { steps: 4, guidance: 1 } },
+    useImageWorkflowStore: { getState: () => ({ workflow: "create" }) },
+    matchAspect: () => ({ key: "1:1", portrait: false }),
+    setWidth: (width: number) => (form.width = width),
+    setHeight: (height: number) => (form.height = height),
+    pickKeepsRestored: () => false,
+    explicitFamily: () => null,
+    recommendedSettingsFor: () => null,
+    savedSettingsFor: () => null,
+    defaultsFor: () => ({ steps: 1, guidance: 0 }),
+    defaultsKeyFor: (repo: string) => repo,
+    loraPresetRecipe: () => null,
+    pickRecipe: (recipe: unknown) => recipe,
+    sameSettings: () => true,
+    storeHandSize: (size: string) => (store.hand = size),
+  };
+  page.chooseSize = handler(IMAGES, "chooseSize", page);
+  page.setPageSize = handler(IMAGES, "setPageSize", page);
+  const apply = handler<(params: object, named?: boolean) => void>(IMAGES, "applyImagePresetParams", page);
+  const pick = handler<(repo: string, family: string) => void>(IMAGES, "applyImageModelDefaults", page);
+  return {
+    store,
+    form,
+    page,
+    type: (size: typeof WIDE) => {
+      (page.chooseSize as () => void)();
+      Object.assign(form, size);
+    },
+    apply: (size: typeof WIDE, named?: boolean) => apply({ ...size, steps: 4, guidance: 1 }, named),
+    pick: () => {
+      pick("stabilityai/sdxl-turbo", "auto");
+      return [form.width, form.height];
+    },
+    remember: ({ hydrated = true, onTrial = false } = {}) =>
+      effect(IMAGES, "storeHandSize(", {
+        ...page,
+        ownSize: form,
+        imagePresets: { hydrated },
+        deferRecipeSave: () => onTrial,
+      })(),
+  };
+}
+
+test("a size out of a preset of the user's own stays when a model is picked, the size of Default does not", () => {
+  const own = openImages();
+  own.apply(WIDE, true);
+  assert.deepEqual(own.pick(), [1344, 768]);
+  const square = openImages();
+  square.apply(DEFAULT_RESOLUTION, true);
+  assert.deepEqual([square.page.pageSize, square.pick()], [{ current: null }, [1024, 1024]]);
+
+  const back = openImages();
+  back.type(WIDE);
+  back.apply(WIDE, false);
+  assert.deepEqual(back.pick(), [512, 512]);
+});
+
+test("a size chosen on the last visit stays when a model is picked, one that Studio set does not", () => {
+  const first = openImages();
+  first.type(WIDE);
+  first.remember({ hydrated: false });
+  assert.equal(first.store.hand, "", "nothing is written before the stored recipe is read");
+  first.remember();
+  assert.equal(first.store.hand, "1344x768");
+
+  const again = openImages(first.store.hand);
+  again.apply(WIDE);
+  again.remember();
+  assert.deepEqual([again.store.hand, again.pick()], ["1344x768", [1344, 768]]);
+
+  const other = openImages("1344x768");
+  other.apply({ width: 1360, height: 768 });
+  assert.deepEqual(other.pick(), [512, 512]);
+  other.remember({ onTrial: true });
+  assert.equal(other.store.hand, "1344x768", "a pick on trial stores nothing, as with the recipe");
+  other.remember();
+  assert.equal(other.store.hand, "");
 });

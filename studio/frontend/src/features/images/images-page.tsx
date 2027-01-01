@@ -2072,6 +2072,9 @@ export function ImagesPage({
   }, [width, height, aspect, portrait, sizeChange]);
   // Picking the shown size changes no state, so the effect above misses it.
   const sizeChosen = useRef(false);
+  // The size chosen on the last visit: the stored recipe does not say who set its size.
+  const [storedHandSize, storeHandSize] = usePersistedChoice("unsloth_image_hand_size", "");
+  const handSize = useRef(storedHandSize);
   const chooseSize = useCallback(() => {
     if (quantRevert.current) quantRevert.current.canvas = undefined;
     pageSize.current = null;
@@ -2730,15 +2733,17 @@ export function ImagesPage({
       description: "Run on is back to this computer.",
     });
   }, [active, busy, pickExternal, pickGone]);
-  const applyImagePresetParams = useCallback((params: ImageGenerationPresetParams) => {
+  const applyImagePresetParams = useCallback((params: ImageGenerationPresetParams, named?: boolean) => {
     restoredRecipe.current = null;
     setNegativeChoice(negativeFromStored(params));
     if (params.negativePrompt) setNegativeOpen(true);
+    const chosen = named ?? handSize.current === `${params.width}x${params.height}`;
     setPageSize(
-      sameSize(params, DEFAULT_RESOLUTION) && !loadedStartSize.current
+      !chosen && sameSize(params, DEFAULT_RESOLUTION) && !loadedStartSize.current
         ? { ...DEFAULT_RESOLUTION, fromLoad: false }
         : null,
     );
+    sizeChosen.current = chosen;
     setWidth(params.width);
     setHeight(params.height);
     setFittedLimits(null);
@@ -2783,6 +2788,10 @@ export function ImagesPage({
     applyParams: applyImagePresetParams,
     normalizeParams: normalizeImagePresetParams,
   });
+  useEffect(() => {
+    if (!imagePresets.hydrated || deferRecipeSave()) return;
+    storeHandSize(sizeChosen.current ? `${ownSize.width}x${ownSize.height}` : "");
+  }, [deferRecipeSave, imagePresets.activePreset, imagePresets.hydrated, ownSize.height, ownSize.width, sizeChange, storeHandSize]);
   const claimImageRecipe = imagePresets.claimRecipe;
   const formSettings = useRef(UNTOUCHED_SETTINGS);
   useLayoutEffect(() => {
@@ -4460,7 +4469,7 @@ export function ImagesPage({
       residentSeeded.current = true;
       if (imagePresets.storedRecipe) {
         const { width, height } = loadStartSize ?? localDefaultRecipe;
-        if (!sameSize(formSize.current, { width, height })) {
+        if (sizeChosen.current || !sameSize(formSize.current, { width, height })) {
           pageSize.current = null;
           sizeChosen.current = true;
         } else setPageSize({ width, height, fromLoad: loadStartSize !== null && !ownStartSize });
