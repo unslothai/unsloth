@@ -2061,12 +2061,14 @@ def test_server_generate_masks_large_seed(monkeypatch):
     assert all(s <= (1 << 63) - 1 for s in out["seeds"])
 
 
-def test_status_clears_when_server_died(monkeypatch):
+def test_status_clears_when_the_server_died_a_second_time(monkeypatch):
     b = SdCppDiffusionBackend()
     servers: list = []
     _run_server_load(monkeypatch, b, servers)
     assert b.status()["loaded"] is True
     servers[0].alive = False
+    assert b.status()["loaded"] is True
+    b._state = dataclasses.replace(b._state, crash_restarted = True)
     st = b.status()
     assert st["loaded"] is False
     assert b._state is None
@@ -4321,6 +4323,8 @@ def test_a_status_poll_during_the_respawn_keeps_the_replacement(monkeypatch, tmp
     assert b._state is not None and b._state.server is servers[1]
     assert not servers[1].stopped and b._replacing_server is None
     servers[1].stopped = True
+    assert b.status()["loaded"] is True
+    b._state = dataclasses.replace(b._state, crash_restarted = True)
     assert b.status()["loaded"] is False
 
 
