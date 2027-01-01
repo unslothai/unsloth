@@ -86,6 +86,60 @@ def test_rl_after_preference_training_equals_a_reloaded_model(algo, preference, 
     assert _largest_change(same_session, fresh_session) == 0.0
 
 
+def _refused(algo, trainer, output_dir):
+    import trl
+    from datasets import Dataset
+
+    config = dict(
+        output_dir = str(output_dir), report_to = "none", use_cpu = True, fp16 = False, bf16 = False
+    )
+    rows, more = trainer.train_dataset, {}
+    if algo in ("GRPO", "RLOO"):
+        config.update(per_device_train_batch_size = 2, num_generations = 2, reward_weights = [1.0, 1.0])
+        rows = Dataset.from_list([{"prompt": "Hi sun"}] * 4)
+        more["reward_funcs"] = [lambda completions, **kwargs: [0.0] * len(completions)]
+    else:
+        rows = rows.select([])
+    with pytest.raises(Exception, match = "reward|no rows|empty"):
+        getattr(trl, algo + "Trainer")(
+            model = trainer.accelerator.unwrap_model(trainer.model),
+            processing_class = trainer.processing_class,
+            args = getattr(trl, algo + "Config")(**config),
+            train_dataset = rows,
+            **more,
+        )
+
+
+@pytest.mark.parametrize("preference", ["DPOTrainer", "KTOTrainer"])
+@pytest.mark.parametrize("algo", ["GRPO", "RLOO", "DPO", "KTO"])
+def test_a_refused_trainer_leaves_the_reference_of_the_open_one(algo, preference, tmp_path):
+    import torch
+    import trl
+
+    if not _uses_ref_copy(preference):
+        pytest.skip(f"this TRL's {preference} never copies the adapter")
+    if algo == "RLOO" and "reward_weights" not in inspect.signature(trl.RLOOConfig).parameters:
+        pytest.skip("the RLOOTrainer of this TRL takes no reward weights")
+    _run(preference, tmp_path / "first")
+    trainer, _ = _run(
+        preference, tmp_path / "second", adapter = str(tmp_path / "first" / "checkpoint-4")
+    )
+    model = trainer.accelerator.unwrap_model(trainer.model)
+
+    def reference():
+        return {n: p.detach().clone() for n, p in model.named_parameters() if ".ref." in n}
+
+    before = reference()
+    assert before
+    _refused(algo, trainer, tmp_path / "refused")
+    after = reference()
+    assert before.keys() == after.keys()
+    assert all(torch.equal(before[n], after[n]) for n in before)
+    trainer.train()
+    _run_rl("GRPO", model, tmp_path / "accepted")
+    assert not reference()
+
+
 def _kept(model):
     from unsloth.models.rl_replacements import _unsloth_drop_trainer_reference
     _unsloth_drop_trainer_reference(model)

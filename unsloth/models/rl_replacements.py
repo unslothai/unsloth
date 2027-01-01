@@ -9,6 +9,7 @@ __all__ = [
     "RL_METRICS_CHANGES",
 ]
 
+import contextlib
 import os
 import re
 import torch
@@ -1305,8 +1306,24 @@ def _unsloth_drop_trainer_reference(model):
         model.delete_adapter("ref")
 
 
-def rl_trainer_drop_trainer_reference(call_args, extra_args):
-    return "_unsloth_drop_trainer_reference(model)\n" if "model" in call_args else ""
+@contextlib.contextmanager
+def trainer_reference_kept_if_refused(model, drop = False):
+    """A new trainer that raises leaves the reference copy of the open DPO / KTO trainer; drop: GRPO / RLOO."""
+    kept = {}
+    if getattr(model, "_unsloth_trainer_ref", False) and "ref" in model.peft_config:
+        kept = {n: p for n, p in model.named_parameters() if ".ref." in n or n.endswith(".ref")}
+    try:
+        yield
+    except BaseException:
+        # A DPO / KTO trainer makes its own copy before it checks its rows.
+        with torch.no_grad():
+            for name, param in model.named_parameters() if kept else ():
+                if name in kept and param is not kept[name] and param.shape == kept[name].shape:
+                    param.copy_(kept[name])
+                    model._unsloth_trainer_ref = True
+        raise
+    if drop:
+        _unsloth_drop_trainer_reference(model)
 
 
 def preference_trainer_private_reference_scores(function_name, function):
@@ -1441,9 +1458,6 @@ for _preference_trainer in ("dpo_trainer", "kto_trainer"):
     RL_FUNCTIONS[_preference_trainer].append(preference_trainer_complete_reference_adapter)
     RL_FUNCTIONS[_preference_trainer].append(preference_trainer_private_reference_scores)
     RL_PRE_ITEMS[_preference_trainer].append(inspect.getsource(_unsloth_complete_reference_adapter))
-for _rl_trainer in ("grpo_trainer", "rloo_trainer"):
-    RL_EXTRA_ARGS[_rl_trainer].append(rl_trainer_drop_trainer_reference)
-    RL_PRE_ITEMS[_rl_trainer].append(inspect.getsource(_unsloth_drop_trainer_reference))
 RL_FUNCTIONS["dpo_trainer"].append(dpo_trainer_vision_model_detection)
 RL_PRE_ITEMS["dpo_trainer"].append(inspect.getsource(_unsloth_dpo_is_vision_model))
 RL_FUNCTIONS["dpo_trainer"].append(dpo_trainer_prepare_dataset)
