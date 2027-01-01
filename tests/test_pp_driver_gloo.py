@@ -24,8 +24,10 @@ def test_pp2_preference_trainers_match_one_process(trainer, family, tmp_path):
     same_logs(two, one)
 
 
-def test_the_stages_vote_on_graphs_by_the_trainer_of_the_step(monkeypatch):
+@pytest.mark.parametrize("name", ["DPOTrainer", "GRPOTrainer"])
+def test_the_stages_vote_on_graphs_by_the_trainer_of_the_step(name, monkeypatch):
     """A run too short to compile its layers records no graphs either, and only its trainer knows that."""
+    from unsloth.models._block_compile import stages_replay_pairs
     from unsloth.models import int8_lora_stage, pp_driver, pp_env
 
     class Trainer:
@@ -37,8 +39,13 @@ def test_the_stages_vote_on_graphs_by_the_trainer_of_the_step(monkeypatch):
         ):
             return "loss"
 
+    Trainer.__name__ = name
     driver = SimpleNamespace(
-        is_driver = True, run = lambda step: step(), stats = {"steps": 0}, _scaler = lambda trainer: None
+        is_driver = True,
+        replays = stages_replay_pairs(Trainer()),
+        run = lambda step: step(),
+        stats = {"steps": 0},
+        _scaler = lambda trainer: None,
     )
     stage, trainer, asked = SimpleNamespace(), Trainer(), []
     stage.__dict__[pp_driver._DRIVER] = driver
@@ -47,7 +54,7 @@ def test_the_stages_vote_on_graphs_by_the_trainer_of_the_step(monkeypatch):
     monkeypatch.setattr(pp_env, "_note_trained", lambda stage: None)
     monkeypatch.setattr(pp_driver, "pipeline_step_begins", lambda *args: asked.append(args))
     assert pp_driver._driver_training_step(trainer, None, {}) == "loss"
-    assert asked == [(stage, trainer)]
+    assert asked == ([(stage, trainer)] if name == "DPOTrainer" else [])
 
 
 def test_pp2_small_batches_run_whole_unless_asked(tmp_path):

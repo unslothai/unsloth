@@ -1076,7 +1076,11 @@ def packed_row_bucket():
     """Bucket of the rows DPO / KTO pack inside the model; no padding in auto mode on several ranks."""
     if not (_PACKED_GRAPHS and graph_buckets_wanted() and _packed_rows_graphable_here()):
         return int
-    if _CUDAGRAPH_MODE == "auto" and _auto_world() > 1 and _pipeline_session() is None:
+    if (
+        _CUDAGRAPH_MODE == "auto"
+        and _auto_world() > 1
+        and not (_pipeline_session() and _pair_rows())
+    ):
         return int
     return graph_bucket_length
 
@@ -2781,7 +2785,7 @@ def _auto_ratio(device):
     if _AUTO_RATIO is not None:
         return _AUTO_RATIO
     if _pipeline_session():
-        return _PIPELINE_RATIO if _sft_rows() else _PIPELINE_RATIO_PAIRS
+        return _PIPELINE_RATIO_PAIRS if _pair_rows() else _PIPELINE_RATIO
     try:
         major = torch.cuda.get_device_capability(device)[0]
     except Exception:
@@ -3581,6 +3585,19 @@ def _sft_rows():
     return any(c.__name__.endswith("SFTTrainer") for c in type(trainer).__mro__)
 
 
+_PAIR_TRAINERS = ("DPOTrainer", "KTOTrainer", "ORPOTrainer", "CPOTrainer")
+
+
+def stages_replay_pairs(trainer):
+    """Trainers whose own step, run by the last stage, may replay graphs over the stages (GRPO's may not)."""
+    names = (c.__name__.lstrip("_").removeprefix("Unsloth") for c in type(trainer).__mro__)
+    return any(name in _PAIR_TRAINERS for name in names)
+
+
+def _pair_rows():
+    return stages_replay_pairs(_TRAINER[0]() if _TRAINER[0] is not None else None)
+
+
 def _dist_packed_refusal():
     """Why packed rows on several ranks get no graphs whatever their layout (None: they may)."""
     auto = _CUDAGRAPH_STATE["auto"]
@@ -3589,7 +3606,7 @@ def _dist_packed_refusal():
         return "distributed, not DDP"
     kind = session.get("kind", "DDP")
     # The last stage of a pipeline packs for all stages: the rows of DPO have a bucket length there, as in one process.
-    chosen = kind == "PP" or kind in ("DDP", "FSDP2") and _sft_rows()
+    chosen = kind in ("DDP", "FSDP2", "PP") and _sft_rows() or kind == "PP" and _pair_rows()
     if not _AUTO_DIST_PACKED or auto["moe"] or not chosen:
         return f"packed / padding-free rows under {kind}"
     return session["why"]
@@ -4243,8 +4260,9 @@ def _auto_observe(layer, hidden_states, args, kwargs):
         return "plain"
     if auto["decision"] != "on":
         _note_shape_use(layer, shape)
-    if not torch.is_grad_enabled() and _pipeline_session():
-        return "plain"  # the reference pass of DPO launches less: only what trains decides
+    if not torch.is_grad_enabled() and _pipeline_session() and _pair_rows():
+        # The reference pass launches less: only what trains decides. SFT's checkpointed layers run without gradients too.
+        return "plain"
     if auto["first"]() is layer:  # a new forward pass
         if auto["decision"] == "on":
             if session:

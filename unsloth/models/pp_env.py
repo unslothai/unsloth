@@ -2726,8 +2726,8 @@ def pp_trainer_setup(trainer):
     if needs is not None:
         from .pp_driver import install
 
-        install(trainer, stage)
-        trainer.__dict__["_unsloth_stages_share_batch"] = True
+        driver = install(trainer, stage)
+        trainer.__dict__["_unsloth_stages_share_batch"] = driver.replays
         how = f"{needs}: the last stage runs the trainer's step over all stages"
     else:
         how = "every step runs through the pipeline schedule"
