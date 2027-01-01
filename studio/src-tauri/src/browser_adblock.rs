@@ -93,6 +93,10 @@ const COSMETIC_ONLY: [&str; 8] = [
     "genericblock",
 ];
 
+// Fox News, TechCrunch and others cover the page with "Disable your adblocker" when this host is refused. The ad
+// servers that fill it stay refused.
+const BAIT: &str = "tpc.googlesyndication.com";
+
 const THIRD_PARTY: [&str; 2] = ["third-party", "3p"];
 const WHOLE_PAGE: [&str; 4] = ["popup", "document", "doc", "all"];
 
@@ -255,6 +259,7 @@ fn listed(lists: &[Option<List>], host: &str, pages: &Pages, on: [bool; 2]) -> b
             .flatten()
             .filter(|list| list.harmful == harmful);
         on[harmful as usize]
+            && (harmful || host != BAIT)
             && !of_kind.clone().any(|list| list.allowed.name(host, pages))
             && of_kind.any(|list| list.blocked.name(host, pages))
     })
@@ -497,6 +502,25 @@ mod tests {
         ];
         assert!(refused(&lists, "bad.example", &[]));
         assert!(!refused(&lists, "ads.example", &[]));
+    }
+
+    #[test]
+    fn the_server_sites_look_for_blockers_with_passes() {
+        let mut lists = [
+            Some(parse("||tpc.googlesyndication.com^\n", false)),
+            Some(parse("||googlesyndication.com^\n", true)),
+            None,
+        ];
+        assert!(!refused(&lists, BAIT, &["news.example"]));
+        assert!(refused(
+            &lists,
+            "pagead2.googlesyndication.com",
+            &["news.example"]
+        ));
+        let mut harmful = parse("||tpc.googlesyndication.com^\n", false);
+        harmful.harmful = true;
+        lists[2] = Some(harmful);
+        assert!(refused(&lists, BAIT, &["news.example"]));
     }
 
     #[test]
