@@ -4969,7 +4969,9 @@ def _pass_unquantized_through_compressed_tensors_dequantize():
                 mixed.append(key)
             elif f"{stem}weight_scale" not in input_dict:
                 plain[key] = input_dict[key]
-            elif _is_int8(input_dict[key]) or _scaled_in_blocks(input_dict[f"{stem}weight_scale"]):
+            elif _is_int8(input_dict[key]) or _scaled_in_blocks(
+                input_dict[key], input_dict[f"{stem}weight_scale"]
+            ):
                 # transformers up to 5.27 joins experts in packed 4 bits or in FP8 with a scale per row. INT8 ones are
                 # dropped and FP8 ones with a scale per block are multiplied as if it was one per row: both stop.
                 plain[key] = _scaled_experts(self, input_dict, stem, kwargs)
@@ -5004,9 +5006,11 @@ def _is_int8(value):
     return isinstance(first, torch.Tensor) and first.dtype == torch.int8
 
 
-def _scaled_in_blocks(scale):
-    first = scale[0] if isinstance(scale, (list, tuple)) and scale else scale
-    return getattr(first, "ndim", 0) == 2 and first.shape[1] > 1
+def _scaled_in_blocks(weight, scale):
+    weight, scale = (x[0] if isinstance(x, (list, tuple)) and x else x for x in (weight, scale))
+    if getattr(weight, "ndim", 0) != 2 or getattr(scale, "ndim", 0) != 2:
+        return False
+    return scale.shape[0] not in (1, weight.shape[0]) or scale.shape[1] != 1
 
 
 def _with_the_experts_scheme(op, input_dict, args, kwargs):

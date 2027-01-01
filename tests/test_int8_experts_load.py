@@ -28,14 +28,17 @@ def _int8(name, weight):
     return {name: codes, f"{name}_scale": scale.to(torch.bfloat16)}
 
 
-BLOCK = dict(num_bits = 8, type = "float", symmetric = True, strategy = "group", group_size = 8)
+BLOCK = dict(num_bits = 8, type = "float", symmetric = True, strategy = "block", block_structure = [8, 8])
+GROUPS = dict(
+    num_bits = 8, type = "float", symmetric = True, strategy = "group", group_size = 8, dynamic = True
+)
 
 
 def _fp8_block(name, weight):
-    blocks = weight.float().unflatten(1, (-1, BLOCK["group_size"]))
-    scale = blocks.abs().amax(2, keepdim = True) / 448
-    codes = (blocks / scale).flatten(1).to(torch.float8_e4m3fn)
-    return {name: codes, f"{name}_scale": scale[..., 0].to(torch.bfloat16)}
+    blocks = weight.float().unflatten(1, (-1, 8)).unflatten(0, (-1, 8))
+    scale = blocks.abs().amax((1, 3), keepdim = True) / 448
+    codes = (blocks / scale).flatten(2).flatten(0, 1).to(torch.float8_e4m3fn)
+    return {name: codes, f"{name}_scale": scale[:, 0, :, 0].to(torch.bfloat16)}
 
 
 def _pack(
@@ -52,7 +55,7 @@ def _pack(
     save_file(tensors, tmp_path / "model.safetensors", metadata = {"format": "pt"})
     block = codes is _fp8_block
     group = dict(targets = ["Linear"], weights = WEIGHTS, input_activations = INPUTS)
-    group |= dict(weights = BLOCK, input_activations = BLOCK | dict(dynamic = True)) if block else {}
+    group |= dict(weights = BLOCK, input_activations = GROUPS) if block else {}
     group |= {"format": scheme_format} if scheme_format else {}
     raw = json.loads((tmp_path / "config.json").read_text())
     raw["quantization_config"] = dict(
