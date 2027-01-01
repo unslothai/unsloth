@@ -538,8 +538,12 @@ def test_every_lend_row_keeps_the_shared_conditions():
         (lc._QWEN4_ARCHS, frozenset({"rocm"}), (15360, 17408)),
         (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (22528, 24576)),
         (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (14336, 17408)),
+        (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (24576, 30720)),
     ]
-    nemochonk_16gb = rows.pop()
+    nemochonk_32gb, nemochonk_16gb = rows.pop(), rows.pop()
+    assert nemochonk_32gb == dataclasses.replace(
+        nemochonk_16gb, when = lc._nemochonk_lends_32gb, free_mib = (24576, 30720)
+    )
     assert nemochonk_16gb.switch == SWITCH and nemochonk_16gb.value == "20480"
     assert nemochonk_16gb.single_gpu and nemochonk_16gb.drops == ((SHARE, "1"),)
     assert nemochonk_16gb.when is lc._nemochonk_lends_16gb

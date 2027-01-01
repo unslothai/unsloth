@@ -19416,6 +19416,7 @@ def _nemochonk_card12_fit_target_argv(
 # the grow floor 328. llama.cpp counts the drafter's 728 MiB compute buffer as shared with the model's, but beside the
 # expert cache it allocates both.
 _NEMOCHONK_CARD32_FIT_TARGET_MIB = 1170
+_NEMOCHONK_CARD32_PLANNED_MIB = 978
 
 
 def _nemochonk_card32_fit_target_argv(
@@ -19429,13 +19430,17 @@ def _nemochonk_card32_fit_target_argv(
         have = int(_last_flag_value(cmd, flags) or 0)
     except ValueError:
         return None
+    want = _NEMOCHONK_CARD32_FIT_TARGET_MIB
+    crashes, rest = divmod(have - _NEMOCHONK_CARD32_PLANNED_MIB, int(_GPU_OOM_HEADROOM_STEP_MIB))
+    if crashes > 0 and not rest:  # a start that ran out of memory plans with 1024 more each time
+        want += have - _NEMOCHONK_CARD32_PLANNED_MIB
     if (
         arch not in _NEMOCHONK_ARCHS
         or _moe_switch(_MEASURED_RESERVE_SWITCH) == "off"
         or len(total_mib or ()) != 1
         or not 30 * 1024 <= total_mib[0] <= 33 * 1024
-        or not 0 < have < _NEMOCHONK_CARD32_FIT_TARGET_MIB
-        or env.get(_SHARE_COMPUTE_BUFFERS_ENV) != "1"
+        or not 0 < have < want
+        or not (env.get(_SHARE_COMPUTE_BUFFERS_ENV) == "1" or _nemochonk_lends_32gb(cmd, env))
         or "draft-mtp" not in _accumulated_spec_types(cmd, env)
         or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) != "2048"
         or not _moe_cache_on(cmd, env)
@@ -19443,9 +19448,7 @@ def _nemochonk_card32_fit_target_argv(
     ):
         return None
     out = list(cmd)
-    out[max(i for i in range(len(out) - 1) if out[i] in flags) + 1] = str(
-        _NEMOCHONK_CARD32_FIT_TARGET_MIB
-    )
+    out[max(i for i in range(len(out) - 1) if out[i] in flags) + 1] = str(want)
     return out
 
 
@@ -20642,6 +20645,32 @@ def _nemochonk_lends_16gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+def _nemochonk_lends_32gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """RTX 5090, 487,424 tokens beside 20,224: short replies 1.03x and chats 1.16x at 27,088 MiB, 1.48x at 25,088."""
+    return (
+        _nemochonk_iq2_with_q8_drafter(cmd)
+        and _x86_64_linux()
+        and not _is_wsl()
+        and _kv_lend_launch(cmd, env)
+        and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == "2048"
+        and _draft_n_ubatch(cmd, env) == _NEMOCHONK_MTP_SLIM_DRAFT_UBATCH
+        and _extra_args_n_parallel(cmd, env) == 2
+        and _accumulated_spec_types(cmd, env) == {"draft-mtp"}
+        and fit_is_effectively_on(cmd, env)
+    )
+
+
+def _nemochonk_draft_head_32gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        _nemochonk_lends_32gb(cmd, env)
+        and _lends_kv(env)
+        and _argv_moe_cache_auto(cmd)
+        and _extra_args_spec_draft_n_max(cmd) == 2
+        and _last_flag_value(cmd, frozenset(_BATCH_FLAGS)) in (None, "2048")
+        and fit_target_margin_in(cmd, env) == _NEMOCHONK_CARD32_FIT_TARGET_MIB
+    )
+
+
 # Timed with one and two chats on a PC with 64 GB of RAM: 264 MiB of the card stay free at a full context.
 _NEMOCHONK_PROMPTS_MIN_RAM_MIB = 40 * 1024
 
@@ -20752,6 +20781,8 @@ _FREE_MIB_T4 = (14 * 1024, _KV_LEND_FREE_MIB_16[0])
 # A desktop on a 16 GB card: the free card's launch keeps its settings.
 _FREE_MIB_16_HELD = (14 * 1024, _KV_LEND_FREE_MIB_16[0])
 _FREE_MIB_16_HELD_AND_FREE = (_FREE_MIB_16_HELD[0], _KV_LEND_FREE_MIB_16[1])
+# Timed at 25,088 and 27,088: with more free memory the whole model and a longer context fit.
+_NEMOCHONK_LEND_FREE_MIB_32 = (24 * 1024, 30 * 1024)
 # Above the least free MiB timed (a desktop on the card), up to a card with nothing on it.
 _PROMPTS_FREE_MIB_8 = (7296, 8192)
 _PROMPTS_8GB_SETS = (
@@ -24171,6 +24202,18 @@ _PIN_OPT_INS = (
         sets = tuple(x for x in _KV_LEND_KEEP_SETS if x[0] != "LLAMA_KV_LEND_STEP"),
         markers = (_KV_LEND_FREE_KEEP_MARKER, _KV_LEND_KEEP_MARKER),
     ),
+    _PinOptIn(
+        "LLAMA_KV_LEND",
+        "UNSLOTH_KV_LEND",
+        _LLAMA_LIB_GLOBS,
+        _NEMOCHONK_ARCHS,
+        when = _nemochonk_lends_32gb,
+        value = str(_KV_LEND_CELLS),
+        free_mib = _NEMOCHONK_LEND_FREE_MIB_32,
+        drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
+        sets = tuple(x for x in _KV_LEND_KEEP_SETS if x[0] != "LLAMA_KV_LEND_STEP"),
+        markers = (_KV_LEND_FREE_KEEP_MARKER, _KV_LEND_KEEP_MARKER),
+    ),
     # Prompt groups borrow expert cache too: 16K prompts 1.17x. The floor keeps a group from asking for more than a
     # full context leaves.
     _PinOptIn(
@@ -24232,6 +24275,17 @@ _PIN_OPT_INS = (
         sets = (("LLAMA_MTP_DRAFT_HEAD_EXTRA", "512"),),
         markers = (b"LLAMA_MTP_DRAFT_HEAD_EXTRA",),
         free_mib = _FREE_MIB_16_HELD_AND_FREE,
+    ),
+    _PinOptIn(
+        "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
+        "UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD",
+        _LLAMA_LIB_GLOBS,
+        _NEMOCHONK_ARCHS,
+        when = _nemochonk_draft_head_32gb,
+        sets = (("LLAMA_MTP_DRAFT_HEAD_EXTRA", "512"),),
+        markers = (b"LLAMA_MTP_DRAFT_HEAD_EXTRA",),
+        free_mib = _NEMOCHONK_LEND_FREE_MIB_32,
+        cuda_sms = frozenset({120}),
     ),
     # Behind the lending rows: without lending and its reserve, a context-filling prompt left 134 MiB free.
     _PinOptIn(
@@ -52877,6 +52931,8 @@ class LlamaCppBackend:
                 _nemochonk_lends_16gb,
                 _nemochonk_prompts_lend_16gb,
                 _nemochonk_draft_head_16gb,
+                _nemochonk_lends_32gb,
+                _nemochonk_draft_head_32gb,
             )
             rows = tuple(r for r in rows if r.when not in lent)
         if (
@@ -53138,6 +53194,7 @@ class LlamaCppBackend:
                             _nemochonk_one_pass_prompts,
                             _nemochonk_draft_head_24gb,
                             _nemochonk_draft_head_16gb,
+                            _nemochonk_draft_head_32gb,
                         )
                     ),
                     architecture = _arch,

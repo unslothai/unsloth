@@ -203,6 +203,13 @@ def test_nemochonk_on_32gb_keeps_more_free(monkeypatch):
     ):
         assert raised(other) is None, other
     assert raised(cmd, share = "0") is None
+    monkeypatch.setattr(L, "_nemochonk_lends_32gb", lambda cmd, env: True)
+    assert raised(cmd, share = "0") == want
+    # A start that ran out of graphics memory plans with 1024 more: the reserve comes on top, once.
+    for planned, kept in (("2002", "2194"), ("3026", "3218")):
+        kept = [*_cmd(kept, spec = mtp), *more]
+        assert raised([*_cmd(planned, spec = mtp), *more]) == kept
+        assert raised(kept) is None
     assert raised(cmd, arch = "qwen4exp") is None
     assert raised(cmd, total = (24110,)) is None
     assert raised(cmd, total = (32110, 32110)) is None

@@ -78,9 +78,11 @@ ALL = (
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
+    "LLAMA_KV_LEND",
     "LLAMA_MOE_PROMPT_LEND",
     "LLAMA_MOE_LAYER_MAJOR_STRIDE",
     "LLAMA_PROMPT_ONE_PASS_MIN",
+    "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
     "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
     "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
     "LLAMA_MOE_LAYER_MAJOR_STRIDE",
@@ -1965,6 +1967,61 @@ def test_nemochonk_lends_and_drafts_with_the_short_head_on_16gb(tmp_path, monkey
     assert not lc._nemochonk_lends_16gb(plan, {"LLAMA_ARG_UBATCH": "1024"})
     assert not lc._nemochonk_lends_16gb([x for x in plan if x not in MTP], {})
     for change in ({"gpu_free_mib": (13000,)}, {"gpu_free_mib": (15700, 15700)}, {"n_gpus": 2}):
+        assert run(**change) == (False, False), change
+    monkeypatch.setattr(lc, "_is_wsl", lambda: True)
+    assert run() == (False, False)
+
+
+def test_nemochonk_lends_and_drafts_with_the_short_head_on_32gb(tmp_path, monkeypatch):
+    head, lend, share = (
+        "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
+        "LLAMA_KV_LEND",
+        "LLAMA_SHARE_COMPUTE_BUFFERS",
+    )
+    markers = (head, "LLAMA_MTP_DRAFT_HEAD_EXTRA", lend, "KV lend: a MoE cache of ")
+    markers += ("MoE cache kept (LLAMA_KV_LEND_KEEP)",)
+    binary = _build(tmp_path, {"libllama.so.1.1.1": markers})
+    model = "/m/NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf"
+    drafter = "/m/mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf"
+    plan = ["-m", model, "--model-draft", drafter, *MTP, *CACHE, "--parallel", "2"]
+    plan += ["-c", "487424", "--fit-target", "978", "--fit", "on", "--ubatch-size", "2048"]
+    plan += ["--spec-draft-n-ubatch", "256"]
+
+    def run(
+        extra = (),
+        total = (32109,),
+        **change,
+    ):
+        env = {share: "1"}
+        card = {"gpu_free_mib": (27088,), "cuda_sm": 120}
+        args = [*plan, *extra]
+        _run(binary, args, env = env, arch = "nemochonk", **{**card, **change})
+        assert env[share] == ("0" if lend in env else "1")
+        assert (env.get("LLAMA_KV_LEND_KEEP") == "2") == (lend in env)
+        again = lc._nemochonk_card32_fit_target_argv(args, env, "nemochonk", total)
+        if again:
+            assert "1170" in again
+            _run(binary, again, env = env, arch = "nemochonk", **{**card, **change})
+        return lend in env, head in env
+
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    monkeypatch.setattr(lc.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    assert run() == run(gpu_free_mib = (24704,)) == (True, True)
+    assert run(["--spec-draft-n-max", "4"]) == run(cuda_sm = 89) == (True, False)
+    for extra in (
+        ["-m", model.replace("IQ2_XXS", "Q4_K_XL")],
+        ["--model-draft", drafter.replace("Q8_0", "BF16")],
+        ["--spec-type", "ngram-mod"],
+        ["--spec-draft-n-ubatch", "512"],
+        ["--ubatch-size", "1024"],
+        ["--parallel", "1"],
+        ["-c", "32768"],
+        ["--moe-cache-mib", "0"],
+        ["--fit", "off"],
+    ):
+        assert run(extra) == (False, False), extra
+    for change in ({"gpu_free_mib": (31000,)}, {"gpu_free_mib": (27088, 27088)}, {"n_gpus": 2}):
         assert run(**change) == (False, False), change
     monkeypatch.setattr(lc, "_is_wsl", lambda: True)
     assert run() == (False, False)
