@@ -12036,15 +12036,25 @@ def _offload_model_for_quantize_subprocess(model):
     """Best-effort move off the GPU; pass the returned token to _restore_model_after_quantize_subprocess."""
     try:
         _has_xpu = hasattr(torch, "xpu") and torch.xpu.is_available()
-        if not ((torch.cuda.is_available() or _has_xpu) and hasattr(model, "parameters")):
+        # Probe NPU only when the original accelerators are absent, so a CUDA/XPU host never touches torch.npu.
+        _has_npu = (
+            not (torch.cuda.is_available() or _has_xpu)
+            and hasattr(torch, "npu")
+            and bool(torch.npu.is_available())
+        )
+        if not (
+            (torch.cuda.is_available() or _has_xpu or _has_npu) and hasattr(model, "parameters")
+        ):
             return None
         device_map = getattr(model, "hf_device_map", None)
         if device_map:
             targets = {str(v).lower() for v in device_map.values()}
             # A cpu spill is safe to move; with disk/meta, .to("cpu") would materialize the whole checkpoint.
-            if not all(t.isdigit() or t.startswith(("cuda", "xpu")) or t == "cpu" for t in targets):
+            if not all(
+                t.isdigit() or t.startswith(("cuda", "xpu", "npu")) or t == "cpu" for t in targets
+            ):
                 return None
-            if not any(t.isdigit() or t.startswith(("cuda", "xpu")) for t in targets):
+            if not any(t.isdigit() or t.startswith(("cuda", "xpu", "npu")) for t in targets):
                 return None
             from accelerate.hooks import remove_hook_from_submodules
 
@@ -12070,7 +12080,7 @@ def _offload_model_for_quantize_subprocess(model):
             return ("dispatch", dict(device_map))
         homes = _parameter_homes(model)
         devices = {str(d) for d in homes}
-        if len(devices) == 1 and next(iter(devices)).startswith(("cuda", "xpu")):
+        if len(devices) == 1 and next(iter(devices)).startswith(("cuda", "xpu", "npu")):
             device = homes[0]
             try:
                 _model_to_ram(model)
