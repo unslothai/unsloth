@@ -472,6 +472,11 @@ from utils.security.dataset_media import install as _guard_dataset_media
 _guard_dataset_media()
 del _guard_dataset_media
 
+from utils.security.postscript import install as _pictures_without_ghostscript
+
+_pictures_without_ghostscript()
+del _pictures_without_ghostscript
+
 # The studio bundles unsloth_zoo; declare unsloth present so its lazy imports pass the install guard.
 os.environ.setdefault("UNSLOTH_IS_PRESENT", "1")
 # `import unsloth` must still refuse GPU-less hosts; CPU training workers opt back in.

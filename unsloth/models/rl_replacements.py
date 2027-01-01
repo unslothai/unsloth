@@ -4866,13 +4866,13 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
 
     if trl_version >= Version("0.24.0"):
         string_to_find = "        rewards_per_func = self._calculate_rewards(inputs, prompts, completions, completion_ids_list)"
-        # TRL's VLM tool branch has no prompts_text; TRL 1.15 dropped completions_text, 1.21 prompts_text.
+        # With tools the rewards read the turns. TRL 1.15 dropped completions_text, 1.21 prompts_text.
         replacement_string = (
             "        _unsloth_reward_locals = locals()\n"
             "        prompts_text = _unsloth_reward_locals.get('prompts_text')\n"
-            "        if images is not None and prompts_text is None and not getattr(self, 'tools', None):\n"
-            "            prompts_text = self.processing_class.batch_decode(prompt_ids, skip_special_tokens=True)\n"
-            "        if images is not None and prompts_text is not None:\n"
+            "        if images is not None and not getattr(self, 'tools', None):\n"
+            "            if prompts_text is None:\n"
+            "                prompts_text = self.processing_class.batch_decode(prompt_ids, skip_special_tokens=True)\n"
             "            completions_text = _unsloth_reward_locals.get('completions_text')\n"
             "            if completions_text is None:\n"
             "                completions_text = self.processing_class.batch_decode(completion_ids, skip_special_tokens=True)\n"
@@ -5185,6 +5185,8 @@ RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__generate_and_score_completions
 def _unsloth_reward_completions(trainer, reward_func, completions):
     """With pictures the rewards get text, as user functions expect, but TRL's own ones index the messages."""
     messages = getattr(trainer, "_unsloth_reward_messages", None)
+    while isinstance(reward_func, functools.partial):  # one of TRL's with options of its own
+        reward_func = reward_func.func
     module = f"{getattr(reward_func, '__module__', '')}."
     return completions if messages is None or not module.startswith("trl.rewards.") else messages[1]
 
@@ -12619,6 +12621,11 @@ def gold_trainer_compute_loss(function_name, function):
     )
     if n != 1:
         return function
+    # TRL < 1.7 cuts every row at the longest prompt: shorter prompts lose their first answer tokens.
+    renamed = renamed.replace(
+        'prompt_lengths = inputs["prompts"].shape[1]',
+        'prompt_lengths = max(1, int((inputs["labels"] != -100).any(0).int().argmax()))',
+    )
     indent = re.search(r"^([ \t]*)def compute_loss\(", function, flags = re.MULTILINE).group(1)
     wrapper = textwrap.indent(
         "def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):\n"
@@ -12634,7 +12641,26 @@ def gold_trainer_compute_loss(function_name, function):
     return wrapper + "\n" + renamed
 
 
+def gold_trainer_on_policy_labels(function_name, function):
+    """TRL < 1.0 counts a left-padded prompt without its padding: a short prompt's tokens become labels."""
+    if (
+        function_name != "generate_on_policy_outputs"
+        or "prompt_lengths = prompt_mask.sum(dim=1)" not in function
+    ):
+        return function
+    return re.sub(
+        r"^([ \t]*)new_input_ids = generated_tokens\n",
+        r"\1if not self.use_transformers_paged:\n"
+        r'\1    prompt_lengths = torch.full_like(prompt_lengths, inputs["prompts"].shape[1])\n'
+        r"\g<0>",
+        function,
+        count = 1,
+        flags = re.MULTILINE,
+    )
+
+
 RL_FUNCTIONS["gold_trainer"].append(gold_trainer_compute_loss)
+RL_FUNCTIONS["gold_trainer"].append(gold_trainer_on_policy_labels)
 RL_PRE_ITEMS["gold_trainer"].append(inspect.getsource(_unsloth_gold_share))
 
 

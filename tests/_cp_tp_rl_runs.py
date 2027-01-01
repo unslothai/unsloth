@@ -562,7 +562,7 @@ def four_card_runs(arch):
         pytest.param(
             *run,
             id = "-".join(run),
-            marks = () if run in FOUR_CARD_RUNS_IN_CI else pytest.mark.slow,
+            marks = () if run in FOUR_CARD_RUNS_IN_CI else (pytest.mark.slow, pytest.mark.on_request),
         )
         for run in runs
     ]

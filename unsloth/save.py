@@ -7373,8 +7373,9 @@ def _gguf_failure_looks_like_disk(
     written, written_device = 0, None
     if partial_output:
         try:
-            _stat = os.stat(partial_output)
-            written, written_device = _stat.st_size, _stat.st_dev
+            written = os.stat(partial_output).st_size
+            # The folder's: on the overlay disk of a container a file can report another device.
+            written_device = os.stat(os.path.dirname(os.path.abspath(partial_output))).st_dev
         except OSError:
             written = 0
     for path in (save_directory, os.getcwd()):
