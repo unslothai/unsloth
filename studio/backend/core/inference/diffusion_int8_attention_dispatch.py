@@ -785,9 +785,7 @@ def _card_floor(
     env_force: bool,
 ) -> tuple:
     from . import diffusion_int8_attention as I8
-    from .diffusion_bg_compile import join_triton_key
 
-    join_triton_key()
     found = I8.verdict(device, dtype, heads, head_dim, run, name, timed = not forced)
     stand_in = (
         found.get("impl") == "triton"

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import logging
 import sys
 import threading
@@ -181,23 +182,38 @@ def key_thread(monkeypatch):
     bg.join_triton_key()
 
 
-def test_a_load_waits_for_the_key_the_page_began(key_thread, monkeypatch):
+@pytest.mark.parametrize("impl", ["triton", "cuda"])
+def test_a_load_waits_for_the_key_the_page_began(key_thread, monkeypatch, impl):
     torch = pytest.importorskip("torch")
     from core.inference import diffusion_int8_attention as I
-    from core.inference import diffusion_int8_attention_dispatch as D
 
     calls, began, go = key_thread
     assert bg.start_triton_key(LOG) is True and bg.start_triton_key(LOG) is False
     assert began.wait(10)
-    seen = []
+    monkeypatch.setattr(I, "_VERDICTS", {})
+    monkeypatch.setattr(I, "implementation", lambda index, head_dim: impl)
+    monkeypatch.setattr(torch.cuda, "device", lambda index: contextlib.nullcontext())
     monkeypatch.setattr(
-        I, "verdict", lambda *a, **k: seen.append(bg._triton_key_fn()()) or {"ok": False}
+        I, "_adopt_verdict", lambda *a: {"ok": True, "impl": impl, "key_was_ready": go.is_set()}
     )
-    asked = (torch.device("cuda", 0), torch.bfloat16, 24, 128, None, "native", False, False)
-    threading.Timer(0.2, go.set).start()
-    D._card_floor(*asked)
+    timer = threading.Timer(0.3, go.set)
+    timer.start()
+    found = I.verdict(torch.device("cuda", 0), torch.bfloat16, 24, 128)
+    assert found["key_was_ready"] is (impl == "triton")
+    timer.join()
     assert bg.warm_triton_key(LOG) is True
-    assert seen == ["k"] and calls == ["unsloth-triton-key"]
+    assert calls == ["unsloth-triton-key"]
+
+
+def test_a_thread_that_cannot_start_does_not_stop_a_load(key_thread, monkeypatch):
+    def refuse(self):
+        raise RuntimeError("can't start new thread")
+
+    with monkeypatch.context() as m:
+        m.setattr(threading.Thread, "start", refuse)
+        with pytest.raises(RuntimeError):
+            bg.start_triton_key(LOG)
+    bg.join_triton_key()
 
 
 def test_the_page_key_follows_the_switch(key_thread, monkeypatch):

@@ -146,10 +146,11 @@ def start_triton_key(logger: Any = None) -> bool:
     with _PREWARM_LOCK:
         if _TRITON_KEY_THREAD is not None:
             return False
-        _TRITON_KEY_THREAD = threading.Thread(
+        thread = threading.Thread(
             target = warm_triton_key, args = (logger,), name = "unsloth-triton-key", daemon = True
         )
-        _TRITON_KEY_THREAD.start()
+        thread.start()
+        _TRITON_KEY_THREAD = thread
     return True
 
 
