@@ -590,7 +590,7 @@ def comfy_resident_mib(
         return not divisible or not (out_f % divisible or in_f % divisible)
 
     def _names(key: str, shape: Any) -> list:
-        # Without the file's prefix, as the loader sees it: "diffusion_model" holds the excluded token "_mod".
+        # Loader names lack the prefix: with it, "diffusion_model" would match the excluded "_mod".
         names = [key.removeprefix("model.diffusion_model.")]
         if key_map is not None:
             try:
@@ -1479,7 +1479,6 @@ def load_comfy_prequant(
 
 
 def _take_layer(state: dict, layer: ComfyQuantLayer, grouped_packed: bool) -> tuple:
-    """(codes, scale, block extras or None, packed parts or None), popped from ``state``."""
     import torch
 
     from .diffusion_comfy_block import decode_layer
@@ -1514,7 +1513,6 @@ def _take_layer(state: dict, layer: ComfyQuantLayer, grouped_packed: bool) -> tu
         scale = state.pop(layer.name + ".weight_scale")
     if layer.packed_int4:
         codes = unpack_int4_rows(codes)
-    # int8 / fp8 / mxfp8 activations are quantized per call; only nvfp4 uses its static input_scale.
     input_scale = state.pop(layer.name + ".input_scale", None)
     extra = None
     if layer.format in BLOCK_SIZES:
@@ -1542,7 +1540,6 @@ def widen_component(
     dtype: Any,
     logger: Any = None,
 ) -> int:
-    """Gives ``state`` the plain ``dtype`` weights of the layers ``keep`` names, on the device they are on."""
     from .diffusion_single_file_converters import HostRamBudget, converted_host_bytes
 
     layers = (
@@ -1578,14 +1575,12 @@ def widen_component(
 
 
 def _widened_per_stored(layer: ComfyQuantLayer) -> float:
-    """Weights per stored element."""
     if layer.format == NVFP4 or layer.packed_int4:
         return 2
     return 8 / layer.packed_bits if layer.packed_bits else 1
 
 
 def scan_part(scan: ComfyQuantScan, keep: Any) -> ComfyQuantScan:
-    """The quantized layers of one component of a file that holds several."""
     return replace(scan, layers = {k: v for k, v in scan.layers.items() if keep(k + ".weight")})
 
 

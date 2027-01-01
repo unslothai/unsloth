@@ -2461,7 +2461,7 @@ def _assemble_ltx23_pipeline(
             install_gguf_mmap()
         state = load_single_file_checkpoint(str(checkpoint_path))
     if comfy_scan is not None:
-        # The DiT is the override; the text connectors run once per prompt, so they are kept as plain weights.
+        # The DiT is the override; connectors run once per prompt, so they stay plain weights.
         from .diffusion_comfy_quant import widen_component
         widen_component(
             state,

@@ -1562,7 +1562,6 @@ def _video_comfy_resident_mib(
 
     widened = None
     if name == "ltx-2":
-        # LTX-2.3: the loader widens the text connectors, whatever the DiT keeps.
         from .video_ltx2 import ltx23_is_dit_key
         widened = lambda key: not ltx23_is_dit_key(key)  # noqa: E731
     return comfy_resident_mib(
@@ -3805,7 +3804,7 @@ def _resolve_load_family_with_source(
     # A local file's header outranks its name (the name still picks 480p vs 720p).
     path = local_pick_file(repo_id, gguf_filename)
     if path is None and fam is None and gguf_filename:
-        path = _cached_checkpoint_file(repo_id, gguf_filename)  # no name says what it is
+        path = _cached_checkpoint_file(repo_id, gguf_filename)
     if path:
         path = str(path)
         file_fam = detect_video_family(os.path.basename(path))

@@ -57,7 +57,6 @@ def is_h3_comfy_name(filename: Optional[str]) -> bool:
 
 
 def is_h3_comfy_file(path: Optional[str]) -> bool:
-    """By the layers of a file on this PC, whatever its name; the quantization must be one that runs."""
     if not str(path or "").lower().endswith(".safetensors"):
         return False
     from .diffusion_content import inspect_checkpoint
@@ -74,7 +73,7 @@ def is_h3_comfy_file(path: Optional[str]) -> bool:
 
 @functools.lru_cache(maxsize = 1024)
 def _quantization_runs(_real: str, path: str, _size: int, _mtime_ns: int) -> bool:
-    """Cached: the scan opens the file once per quantized layer, and a folder list asks at every refresh."""
+    """Memoized per file version: the ``_``-prefixed args are cache keys only."""
     from .diffusion_comfy_quant import FP8_FORMATS, INT8_TENSORWISE, scan_comfy_quant
 
     scan = scan_comfy_quant(path)
@@ -92,7 +91,7 @@ def h3_comfy_task(filename: Optional[str]) -> str:
 
 
 def h3_comfy_fixed_task(filename: Optional[str]) -> Optional[str]:
-    """None where the name says neither task (their layers are the same): the load's own choice counts."""
+    """None if the name picks neither task (both share layers), so the load's own choice counts."""
     named = is_h3_comfy_name(filename) or "fl2va" in os.path.basename(str(filename or "")).lower()
     task = h3_comfy_task(filename)
     return task if named or task == "ref2va" else None

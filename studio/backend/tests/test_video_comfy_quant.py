@@ -164,7 +164,6 @@ def test_an_h3_file_is_known_by_its_layers(tmp_path, monkeypatch, fmt):
             .name
         )
 
-    # The name says neither task, so the load's own choice counts.
     assert {ask(task) for task in (None, "fl2va", "ref2va")} == {"minimax-h3"}
     _h3_file(folder / "mine_fl2va_q4.safetensors", fmt)
     with pytest.raises(ValueError, match = "fl2va partition"):

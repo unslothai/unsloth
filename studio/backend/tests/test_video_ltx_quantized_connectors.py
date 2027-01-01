@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Published LTX-2.3 / 2.5 files that quantize the text connectors beside the DiT."""
-
 from __future__ import annotations
 
 import types
@@ -27,7 +25,6 @@ FORMATS = [gi.ASYM_W4A8, gi.W6A8, "int8_tensorwise", "float8_e4m3fn"]
 
 
 def _quantized(name: str, weight, fmt: str) -> dict:
-    """The tensors a file holds for one quantized layer."""
     if fmt in gi.GROUPED_BITS:
         parts = gi.quantize_grouped(weight.float(), fmt, group_size = 16, rotation = 16)
         return {
@@ -142,7 +139,6 @@ def test_the_plan_counts_the_connectors_at_their_loaded_size(tmp_path, monkeypat
             cq.refuse_comfy_quant(path),
         )
 
-    # 1024 x 1024: half a MiB of 4-bit codes, 2 MiB of bf16.
     assert (mib("ltx-2"), mib("ltx-2.5")) == (3, 2)
 
 
@@ -162,7 +158,6 @@ def _rename_back(name: str) -> str:
 
 @pytest.fixture
 def published(monkeypatch, tmp_path):
-    """A tiny pipeline, and a file with its connectors in W4A8 as the published files name them."""
     pipe = tiny._tiny_ltx25([])
     config = {k: v for k, v in pipe.connectors.config.items() if not k.startswith("_")}
     monkeypatch.setattr(video_ltx2, "_CONNECTORS_CONFIG", config)
