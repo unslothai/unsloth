@@ -85,6 +85,11 @@ export const fa = {
     lensMagnify: "بزرگ‌نمایی",
     lensShrink: "کوچک‌نمایی",
   },
+  savedFile: {
+    copy: "یک نسخه در {folder} ذخیره شد",
+    named: "{name} در {folder} ذخیره شد",
+    many: "{count} فایل در {folder} ذخیره شد",
+  },
   linkMenu: {
     openInBrowser: "باز کردن در مرورگر Unsloth",
     openExternal: "باز کردن در مرورگر خارجی",
@@ -2869,9 +2874,7 @@ export const fa = {
       downloadingAllLogs: "در حال بسته‌بندی گزارش‌ها...",
       exportMaskedNote:
         "اطلاعات ورود در فایل‌های خروجی پوشانده شده‌اند. از گزارش‌های بسیار بزرگ فقط جدیدترین خطوط نگه داشته می‌شود و ممکن است برخی گزارش‌ها کاملاً کنار گذاشته شوند؛ EXPORT_WARNINGS.txt را در بایگانی ببینید.",
-      downloadedTo: "در {path} ذخیره شد",
       downloadedToBrowser: "دانلود شروع شد.",
-      showInFolder: "نمایش در پوشه",
       openLogsFolder: "باز کردن پوشهٔ گزارش‌ها",
       openLogsFolderFailed: "باز کردن پوشهٔ گزارش‌ها ممکن نشد.",
       exportFailed: "دانلود گزارش‌ها ممکن نشد.",
