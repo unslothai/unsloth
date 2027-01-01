@@ -69,10 +69,11 @@ const compiled = (file: string): string => {
   return code;
 };
 
-export async function audioPage({ here = [], opened = null, ahead = false, address = {}, sides = {} }: {
+export async function audioPage({ here = [], opened = null, ahead = false, curated = false, address = {}, sides = {} }: {
   here?: string[];
   opened?: string | null;
   ahead?: boolean;
+  curated?: boolean;
   address?: Record<string, unknown>;
   sides?: Record<string, string>;
 } = {}) {
@@ -293,7 +294,7 @@ export async function audioPage({ here = [], opened = null, ahead = false, addre
     const at = file ? file.replaceAll("\\", "/") : "";
     const own = file && audioStubs[at.slice(AUDIO.length + 1)];
     if (own) return own;
-    if (file && (file.startsWith(AUDIO) ? !DRAWN.test(at) || REAL_TSX.test(at) : /model-catalog\.ts$|dictation-models\.ts$/.test(at)))
+    if (file && (file.startsWith(AUDIO) ? !DRAWN.test(at) || REAL_TSX.test(at) : /model-catalog\.ts$|dictation-models\.ts$/.test(at) || (curated && at.endsWith("/host-artifact-policy.ts"))))
       return load(file);
     const key = file ?? name;
     if (!others.has(key)) others.set(key, plain());

@@ -217,3 +217,22 @@ test("Speech Undo brings back the language typed beside the style", async () => 
   await undoIt();
   assert.equal(options().panelValues["voice-design"].language, "French");
 });
+
+test("reusing a clip of the open model drops an earlier clip that waits for its model", async () => {
+  const [open, other] = [model("VoxCPM2"), model("PocketTTS")];
+  const page = await audioPage({ here: [open, other], opened: open, curated: true });
+  const again = (id: string, prompt: string, instructions: string) => page.act(() =>
+    page.find("SimplePage")[0].props.page.steps(null, { id: prompt, workflow: "speak", model: id, prompt, settings: { instructions } })
+      .find((one: { id: string }) => one.id === "again").run());
+  let found = () => {};
+  page.world.lookup = new Promise<void>((done) => (found = done));
+  await again(other, "Earlier clip.", "Shout.");
+  await page.act(() => page.world.actions.find(({ label }) => label === "Load it")!.onClick());
+  await again(open, "Doors open at eight.", "Speak slowly.");
+  await page.pick(other);
+  found();
+  await page.settle();
+  await page.act(() => page.world.loads.at(-1)!.finish());
+  assert.equal(page.world.open, other);
+  assert.deepEqual([readLastPrompt("audio"), readLastPrompt("audio:instructions")], ["Doors open at eight.", "Speak slowly."]);
+});

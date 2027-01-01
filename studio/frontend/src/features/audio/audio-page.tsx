@@ -1159,6 +1159,7 @@ export function AudioPage({
         !["story", "talk", "long"].includes(clip.role ?? "")
       ) {
         // The open model can apply the recipe now. Undo both text fields together.
+        setRemaking(null);
         takeOpenModel.current();
         restoreRecipe.current?.(clip, true);
         return focusText(target);
