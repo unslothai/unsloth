@@ -125,6 +125,35 @@ def test_a_caller_that_holds_the_training_lock_is_not_blocked(card, monkeypatch)
     assert card == []
 
 
+def test_a_load_without_a_helper_does_not_ask_torch(monkeypatch):
+    def asked():
+        raise AssertionError("asked torch")
+
+    monkeypatch.setattr(attn, "_PREBUILDS", {})
+    monkeypatch.setattr(attn, "_thread_compiling", asked)
+    attn.end_prebuild()
+
+
+def test_a_second_caller_waits_for_the_same_kernel(card, monkeypatch):
+    inside, go = threading.Event(), threading.Event()
+    monkeypatch.setattr(
+        attn, "_functions", lambda *a, **k: (card.append(1), inside.set(), go.wait(10))
+    )
+    attn.prebuild_beside_download(0, "ZImageTransformer2DModel", lambda: True)
+    helper = attn._PREBUILDS[0][0]
+    assert inside.wait(10)
+    callers = [threading.Thread(target = attn.end_prebuild, daemon = True) for _ in range(2)]
+    for caller in callers:
+        caller.start()
+        caller.join(0.3)
+        assert caller.is_alive()
+    go.set()
+    for thread in (*callers, helper):
+        thread.join(10)
+        assert not thread.is_alive()
+    assert card == [1] and attn._PREBUILDS == {}
+
+
 @pytest.mark.parametrize("off", ["family", "switch", "kernel", "radeon", "other kernel"])
 def test_where_it_starts_no_helper(card, monkeypatch, off):
     model = "ZImageTransformer2DModel"

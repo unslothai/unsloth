@@ -2159,13 +2159,18 @@ def prebuild_running(index: int) -> bool:
 
 def end_prebuild(index: Optional[int] = None) -> None:
     """Waits out the running kernel. Never joins the helper: its downloading() takes locks the caller may hold."""
-    if _thread_compiling():
+    if not _PREBUILDS or _thread_compiling():
         return
     with _PREBUILD_LOCK:
-        for i in [i for i in _PREBUILDS if index is None or i == index]:
-            _PREBUILDS.pop(i)[1].set()
+        held = {i: entry for i, entry in _PREBUILDS.items() if index is None or i == index}
+        for _thread, stop in held.values():
+            stop.set()
     with _PREBUILD_BUILDING:
         pass
+    with _PREBUILD_LOCK:
+        for i, entry in held.items():
+            if _PREBUILDS.get(i) is entry:
+                del _PREBUILDS[i]
 
 
 def _check(
