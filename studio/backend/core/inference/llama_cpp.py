@@ -22987,6 +22987,7 @@ def _lent_kv_returns_on_radeon(cmd: Sequence[str], env: Mapping[str, str]) -> bo
         sys.platform.startswith("linux")
         and not _is_wsl()
         and _kv_lend_carry_launch(cmd, env)
+        and env.get(_HIP_LENDABLE_ENV, "1") == "1"
         and _lib_reads_env(_llama_lib_dir(cmd[0]), _GGML_GPU_LIB_GLOBS["hip"], _HIP_LENDABLE_ENV)
     )
 

@@ -168,6 +168,8 @@ def test_qwen4_on_an_rx_9060_xt_gets_its_cache_back(tmp_path, monkeypatch):
     assert _radeon(tmp_path, waits = False) == LENDS
     own = {"LLAMA_KV_LEND_KEEP": "0"}
     assert _radeon(tmp_path, env = own) == {**LENDS, **own}
+    own = {"GGML_HIP_LENDABLE": "0"}  # without it the other three do nothing useful
+    assert _radeon(tmp_path, env = own) == {**LENDS, **own}
     for chip in ("gfx1201", "gfx1101", None):
         assert _radeon(tmp_path, chip = chip) == LENDS
     monkeypatch.setenv(SWITCH, "off")
