@@ -1276,32 +1276,34 @@ def _packed_rows_graphable_here():
 
 
 def _packed_rows_never_static(model):
-    """Transformers' own layers take the static layout of a packed graph only in some attention modes (_static_enabled).
-    Padding the others turns a row of one document into two, which compiles every layer again once graphs are off."""
-    auto = _CUDAGRAPH_STATE["auto"]
-    known = auto.get("never_static")
-    if known is None or known[0]() is not model:
-        layers = [
-            layer for layer, _ in _layers(model) if getattr(type(layer).forward, _MARK, False)
-        ]
-        known = auto["never_static"] = (
-            weakref.ref(model),
-            any(map(_never_takes_static_rows, layers)),
-        )
-    return known[1]
-
-
-def _never_takes_static_rows(layer):
-    module, attention = sys.modules.get(_PACKED_MODULE), getattr(layer, "self_attn", None)
-    original = getattr(type(layer).forward, "_unsloth_block_original", None)
-    if (
-        module is None
-        or attention is None
-        or getattr(original, "__module__", "").startswith("unsloth.models.")  # prepare_packed_block
-    ):
+    """True when a layer of Transformers' own cannot take the static layout of a packed graph (_static_enabled).
+    Padding turns a row of one document into two, which compiles every layer again once graphs are off."""
+    auto, module = _CUDAGRAPH_STATE["auto"], sys.modules.get(_PACKED_MODULE)
+    if module is None:
         return False
-    implementation = getattr(getattr(attention, "config", None), "_attn_implementation", None)
-    return not module._static_enabled(implementation, module._moe_block_static(layer, attention))
+    known, wrapped = auto.get("stock_layers"), len(_WRAPPED_CLASSES)
+    if known is None or known[0]() is not model or known[1] != wrapped:
+        known = auto["stock_layers"] = weakref.ref(model), wrapped, _stock_layer_configs(model)
+    # The mode is read for every batch: set_attn_implementation may change it.
+    return any(
+        config is None
+        or not module._static_enabled(getattr(config, "_attn_implementation", None), auto["moe"])
+        for config in known[2]
+    )
+
+
+def _stock_layer_configs(model):
+    """Attention configs of the compiled layers without a forward of ours; None for a layer without attention."""
+    configs = {}
+    for layer, _ in _layers(model):
+        original = getattr(type(layer).forward, "_unsloth_block_original", None)
+        if original is None or layer.__dict__.get("_unsloth_block_mode") == _OFF:
+            continue
+        if (getattr(original, "__module__", None) or "").startswith("unsloth.models."):
+            continue  # packed by prepare_packed_block
+        config = getattr(getattr(layer, "self_attn", None), "config", None)
+        configs[id(config)] = config
+    return list(configs.values())
 
 
 def _router_aux_loss_on(model, inputs):
