@@ -7054,6 +7054,7 @@ class _WholeMoeCtxPlan(Exception):
         super().__init__(today, off)
         self.today = today
         self.off = off
+        self.kept = False
 
     @property
     def cut_mib(self) -> int:
@@ -7067,6 +7068,7 @@ class _WholeMoeCtxPlan(Exception):
             or plan.drafter < self.today.drafter
         ):
             raise _WholeMoeCtxPlan(self.today, off = True)
+        self.kept = not self.off
 
 
 def _plan_again_below_whole_moe(load: Callable):
@@ -7076,20 +7078,42 @@ def _plan_again_below_whole_moe(load: Callable):
         intent: GgufLoadIntent,
         load_cancel_event: Optional[threading.Event] = None,
     ):
+        plans = _WHOLE_MOE_CTX_PLAN
+
+        def _cancelled() -> bool:
+            return bool(
+                self._cancel_event.is_set()
+                or (load_cancel_event is not None and load_cancel_event.is_set())
+            )
+
+        def _todays() -> Optional[_WholeMoeCtxPlan]:
+            """Today's launch, which has a second try, after the longer one did not start."""
+            failed = getattr(plans, "plan", None)
+            if failed is None or not failed.kept or _cancelled():
+                return None
+            return _WholeMoeCtxPlan(failed.today, off = True)
+
         with self._serial_load_lock:
             try:
                 while True:
                     try:
-                        return load(self, intent, load_cancel_event = load_cancel_event)
-                    except _WholeMoeCtxPlan as again:
-                        if self._cancel_event.is_set() or (
-                            load_cancel_event is not None and load_cancel_event.is_set()
-                        ):
+                        loaded = load(self, intent, load_cancel_event = load_cancel_event)
+                        again = None if loaded else _todays()
+                        if again is None:
+                            return loaded
+                    except _WholeMoeCtxPlan as exc:
+                        if _cancelled():
                             logger.info("Load cancelled while Auto compared two plans")
                             return False
-                        _WHOLE_MOE_CTX_PLAN.plan = again
+                        again = exc
+                    except (RuntimeError, OSError, ValueError) as exc:
+                        again = _todays()
+                        if again is None:
+                            raise
+                        logger.info("The longer context did not start: %s", exc)
+                    plans.plan = again
             finally:
-                _WHOLE_MOE_CTX_PLAN.plan = None
+                plans.plan = None
 
     return wrapped
 

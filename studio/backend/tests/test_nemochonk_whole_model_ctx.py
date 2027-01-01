@@ -74,6 +74,89 @@ def test_plans_at_most_three_times(reach, want):
     assert load(backend, None) is False
 
 
+@pytest.mark.parametrize("error", [None, RuntimeError("failed to allocate buffer for kv cache")])
+@pytest.mark.parametrize("cancel", [False, True])
+def test_a_longer_context_that_does_not_start_goes_back_to_todays_launch(error, cancel):
+    backend = SimpleNamespace(_serial_load_lock = threading.RLock(), _cancel_event = threading.Event())
+    cuts = []
+
+    @lc._plan_again_below_whole_moe
+    def load(
+        self,
+        intent,
+        load_cancel_event = None,
+    ):
+        plan = getattr(lc._WHOLE_MOE_CTX_PLAN, "plan", None)
+        cuts.append(plan.cut_mib if plan else 0)
+        if plan is None:
+            raise lc._WholeMoeCtxPlan(SHORT)
+        plan.settle(LONG if plan.cut_mib else SHORT, bool(plan.cut_mib))
+        if not plan.cut_mib:
+            return True
+        if cancel:
+            self._cancel_event.set()
+        if error:
+            raise error
+        return False
+
+    if cancel and error:
+        with pytest.raises(RuntimeError):
+            load(backend, None)
+    else:
+        assert load(backend, None) is not cancel
+    assert cuts == ([0, 512] if cancel else [0, 512, 0])
+    assert lc._WHOLE_MOE_CTX_PLAN.plan is None
+
+
+@pytest.mark.parametrize("result", [False, RuntimeError("no such file"), lc._OneCardPlan])
+def test_other_failures_are_not_tried_again(result):
+    backend = SimpleNamespace(_serial_load_lock = threading.RLock(), _cancel_event = threading.Event())
+    calls = []
+
+    @lc._plan_again_below_whole_moe
+    def load(
+        self,
+        intent,
+        load_cancel_event = None,
+    ):
+        calls.append(1)
+        plan = getattr(lc._WHOLE_MOE_CTX_PLAN, "plan", None)
+        if result is lc._OneCardPlan:
+            # Another planner's own signal goes through, also while the longer context is in use.
+            if plan is None:
+                raise lc._WholeMoeCtxPlan(SHORT)
+            plan.settle(LONG, True)
+            raise result.__new__(result)
+        if result:
+            raise result
+        return False
+
+    if result:
+        with pytest.raises(result if isinstance(result, type) else RuntimeError):
+            load(backend, None)
+    else:
+        assert load(backend, None) is False
+    assert len(calls) == (2 if result is lc._OneCardPlan else 1)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "Linux launch harness")
+def test_a_failed_longer_start_ends_in_the_whole_model(tmp_path):
+    card = {"total_mib": 65536, "free_mib": 53064, "cuda_card": ("NVIDIA RTX PRO 5500", "12.0")}
+    cell = "cuda-linux|nemochonk_95b_a7b_q4kxl|v64|g4|r128|"
+    cells = [cell + "good", cell + "failed"]
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    on, off = H.plan_variants(
+        tmp_path,
+        [(cells, {}, release), (cells, {SWITCH: "0"}, release)],
+        profiles = {"good": card, "failed": {**card, "first_start_fails": True}},
+    )
+    ctx = lambda argv: int(H.flag(argv, "-c", "--ctx-size"))
+    last = on[cell + "failed"]
+    assert ctx(on[cell + "good"][2]) >= 32768 > ctx(last[2])
+    assert last[2] == off[cell + "good"][2]
+    assert last[0]["env_added"] == off[cell + "good"][0]["env_added"]
+
+
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "Linux launch harness")
 def test_the_launch_is_the_one_with_less_free_memory(tmp_path):
     # UD-Q4_K_XL only just fits a 64 GB card here, as UD-IQ2_XXS does a 32 GB one.
