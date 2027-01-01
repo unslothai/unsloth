@@ -44,7 +44,6 @@ const adoptBlock = stripTypeScriptTypes(`const run = async () => {${runtimeHook.
 const keepsFrom = runtimeHook.indexOf("const { keepModelsLoaded, loadedModels: loadedNow, params: paramsNow } =");
 const keepsTo = runtimeHook.indexOf("try {", keepsFrom);
 assert.ok(keepsFrom !== -1 && keepsTo > keepsFrom, "the keep-or-replace block moved; follow it here");
-// The preflight and the decision behind it, as one run: what does this pick do to the loaded models?
 const keepBlock = stripTypeScriptTypes(
   `const run = async () => {${runtimeHook.slice(from, to)}${runtimeHook.slice(keepsFrom, keepsTo)}return { keepsOthers, touchesOnlySelected, switchingNote };};`,
 );
@@ -292,7 +291,6 @@ async function keeps({ pick, loaded, forceReload = true, keep = true, status, se
     useChatRuntimeStore: { getState: () => live },
     usePlatformStore: { getState: () => ({}) },
     servedCheckpoint,
-    // As the server answers: about the named model when it is loaded, else about the active one.
     getInferenceStatus: async (_signal: unknown, model: string) => {
       if (status === "none") throw new Error("offline");
       const named = loaded.find((m) => (m.checkpoint ?? m.id) === model) ?? primary;
@@ -349,12 +347,9 @@ test("new settings for a loaded model still replace that model", async () => {
   const path = "/hub/models--unsloth--gemma-4-E4B-it-GGUF/snapshots/abc";
   const one = { keepsOthers: false, touchesOnlySelected: false, switchingNote: "Switching models." };
   assert.deepEqual(await keeps({ pick: CHAT, loaded: [CHAT] }), one);
-  // Loaded by its id, picked by its folder; loaded by its folder, picked by its id.
   assert.deepEqual(await keeps({ pick: { ...CHAT, path }, loaded: [CHAT] }), one);
   assert.deepEqual(await keeps({ pick: { ...CHAT, path }, loaded: [{ ...CHAT, checkpoint: path }] }), one);
-  // Its quant is still being read.
   assert.deepEqual(await keeps({ pick: CHAT, loaded: [{ id: CHAT.id }], status: { active_model: null } }), one);
-  // A file dropped again, and Reload of the file that runs.
   const file = { id: "my-model.gguf", quant: null };
   assert.deepEqual(await keeps({ pick: { id: file.id, token: "new" }, loaded: [file] }), one);
   assert.deepEqual(await keeps({ pick: { id: file.id, token: "t" }, loaded: [file], selectedToken: "t" }), one);

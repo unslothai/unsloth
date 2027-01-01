@@ -1861,7 +1861,6 @@ export function useChatModelRuntime() {
       >;
       const { keepModelsLoaded, loadedModels: loadedNow, params: paramsNow } =
         useChatRuntimeStore.getState();
-      // Run settings and dropped files always ask for a fresh start, also of a model that is not loaded yet.
       const reloadsLoaded =
         forceReload &&
         (reopensNativeFile ||

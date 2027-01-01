@@ -71,7 +71,6 @@ export function residentModelMatchesPick(
   return residentModelIdMatches(status.active_model, pick.id, pick.loadPath);
 }
 
-/** Whether any loaded model is the pick, under its id or its load path. */
 export function pickIsLoaded(
   status: ResidentModelStatus | undefined,
   loaded: readonly { id: string; quant?: string | null; checkpoint?: string }[],
