@@ -182,7 +182,7 @@ def _diff(tmp_path, kind):
     return out
 
 
-_LAST_BIT = 1e-7
+_LAST_BIT = 1e-7  # of another process; a step moves a weight by up to 1e-3
 _CPU_FSDP2 = pytest.mark.skipif(
     tuple(int(x) for x in __import__("torch").__version__.split("+")[0].split(".")[:2]) < (2, 7),
     reason = "torch < 2.7: CPU FSDP2 all-gather fails ('Stream' object has no attribute 'record_event')",
