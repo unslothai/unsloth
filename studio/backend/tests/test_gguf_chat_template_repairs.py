@@ -12,6 +12,7 @@ BACKEND = Path(__file__).resolve().parent.parent
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
+import core._chat_template_repairs as template_repairs  # noqa: E402
 import core.inference.llama_cpp as llama_cpp  # noqa: E402
 
 PHI4_REASONING = (
@@ -93,6 +94,19 @@ def test_mistral_v3_keeps_the_system_message_after_a_tool_result():
     assert _render(repaired, chat).startswith("<s>[INST] Answer in French.\n\nWhat is 2+2?[/INST]")
     for prompt in (CHAT, CHAT[1:], CHAT[:2]):
         assert _render(repaired, prompt) == _render(MISTRAL_V3, prompt)
+
+
+def test_our_qwen36_copies_write_json_in_tool_calls(monkeypatch):
+    import hashlib
+
+    wrong = f"{{%- set args_value = {template_repairs._QWEN36_PYTHON_ARGUMENT} %}}"
+    assert _launched_with(wrong) is None
+    template_repairs.repaired_prompt_template.cache_clear()
+    ours = hashlib.sha256(wrong.encode()).hexdigest()
+    monkeypatch.setattr(template_repairs, "_QWEN36_SHA256", ours)
+    assert template_repairs._QWEN36_JSON_ARGUMENT in _launched_with(wrong)
+    # Any other text, as in Qwen3.5 and Ornith, writes True on purpose.
+    assert _launched_with(wrong + " ") is None
 
 
 def test_other_templates_are_not_touched():

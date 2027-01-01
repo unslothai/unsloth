@@ -3240,21 +3240,10 @@ def _redraw_request_strength(steps: int, strength: float) -> float:
     return (_redraw_steps(steps, strength) - 0.5) / max(1, int(steps))
 
 
-# The flow shift of Z-Image and Qwen-Image, whose Upscale keeps to the source at low strengths.
-_UPSCALE_START_SHIFT = 3.0
-
-
 def _upscale_sigmas(shift: Optional[float], steps: int, strength: float) -> Optional[list[float]]:
-    """FLUX.3 klein's shift of 16 starts even strength 0.35 at 0.91 noise, which redraws the picture.
-    Start at the noise level Z-Image has at the same strength, then follow the model's own schedule at
-    its own step spacing. None = the engine's levels already fit."""
-    if not shift or shift <= _UPSCALE_START_SHIFT or strength >= 1.0:
-        return None
-    start = _UPSCALE_START_SHIFT * strength / (1.0 + (_UPSCALE_START_SHIFT - 1.0) * strength)
-    share = start / (shift - (shift - 1.0) * start)
-    count = max(1, math.ceil(share * int(steps) - 1e-9))
-    left = [share * (count - i) / count for i in range(count)]
-    return [*(shift * u / (1.0 + (shift - 1.0) * u) for u in left), 0.0]
+    from core.inference.diffusion_hires import upscale_schedule
+    left = upscale_schedule(shift, steps, strength)
+    return left and [*(shift * u / (1.0 + (shift - 1.0) * u) for u in left), 0.0]
 
 
 def _png_data_url(image: Any) -> str:
@@ -6462,7 +6451,7 @@ class SdCppDiffusionBackend:
         model_kind: Optional[str] = None,
         base_repo: Optional[str] = None,
         hf_token: Optional[str] = None,
-        allow_network: bool = True,  # noqa: ARG002 -- signature parity; no speech probe here
+        allow_network: bool = True,
     ) -> None:
         """Runs before the GPU is taken, so a refusal never evicts the resident chat model."""
         if fam is None or not gguf_filename:
@@ -6471,7 +6460,9 @@ class SdCppDiffusionBackend:
             repo_id,
             gguf_filename,
             fam,
-            self._flux2_inner_dim(repo_id, gguf_filename, fam, hf_token),
+            self._flux2_inner_dim(
+                repo_id, gguf_filename, fam, hf_token, allow_network = allow_network
+            ),
         )
         fetch_repo = _fetch_repo_map(specs, hf_token)
         self._preflight_companion_repos(

@@ -3615,6 +3615,11 @@ def _run_mlx_training(
             **drop_vision_kwargs,
         )
 
+    # Zoo's MLX loader leaves the template of the Hub file as it is.
+    from core._chat_template_repairs import repair_mlx_tokenizer
+
+    repair_mlx_tokenizer(model, tokenizer, model_load_name)
+
     from utils.models.model_identity import restore_hf_cache_repo_identity
 
     restored_repo_id = restore_hf_cache_repo_identity(
@@ -3927,10 +3932,6 @@ def _run_mlx_training(
                 )
             if problem and is_vision_model(model_name, hf_token = hf_token):
                 raise ValueError(problem)
-            # The MLX loader leaves the template of the Hub file as it is.
-            from utils.datasets.chat_templates import with_loader_repairs
-
-            tokenizer = with_loader_repairs(tokenizer)
             from_recipe = format_type == "auto" and not custom_format_mapping and not hf_dataset
             if from_recipe:
                 custom_format_mapping = run_mapping(config.get("local_datasets"), dataset)

@@ -188,7 +188,10 @@ def test_an_edit_that_keeps_all_on_the_card_needs_no_system_memory(
         _edit(backend, pictures)
 
 
-def test_an_edit_that_overflows_a_large_card_goes_on_picture_by_picture(on_card, monkeypatch):
+@pytest.mark.parametrize("sizes, rows", [({"batch_size": 4}, [4]), ({"seeds": [1, 2, 3, 4]}, [2])])
+def test_an_edit_that_overflows_a_large_card_goes_on_picture_by_picture(
+    on_card, monkeypatch, sizes, rows
+):
     """The system memory of the second try is priced for one picture per call."""
     from core.inference import diffusion_q21_host_prefix as hp
 
@@ -208,8 +211,8 @@ def test_an_edit_that_overflows_a_large_card_goes_on_picture_by_picture(on_card,
         return call(self, **kwargs)
 
     monkeypatch.setattr(_Pipe, "__call__", functools.wraps(call)(full_once))
-    assert len(_edit(backend, 1, batch_size = 4)["images"]) == 4
-    assert pipe.rows == [4, 1, 1, 1, 1] and tries == [True] + [False] * 4
+    assert len(_edit(backend, 1, **{"batch_size": rows[0], **sizes})["images"]) == 4
+    assert pipe.rows == rows + [1] * 4 and tries == [True] + [False] * 4
 
 
 @pytest.mark.parametrize("card, pictures", [("10 GB", 1), ("16 GB", 2), ("24 GB", 4)])

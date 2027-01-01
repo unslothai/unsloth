@@ -11,6 +11,7 @@ import gc
 import functools
 import gzip
 import hashlib
+import importlib.util
 import itertools
 import json
 import os
@@ -2880,6 +2881,14 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                         **kw,
                     )
                     return
+                says = PROFILES[cell["profile"]].get("first_start_prints")
+                if says and "first_argv" not in caught:
+                    caught["first_argv"] = caught["argv"]
+                    kw = {k: v for k, v in kw.items() if k != "cwd"}
+                    super().__init__(
+                        [sys.executable, "-c", f"print({says!r}); raise SystemExit(1)"], *pa, **kw
+                    )
+                    return
                 if first_start and first_start.pop():
                     kw = {k: v for k, v in kw.items() if k != "cwd"}
                     super().__init__([sys.executable, "-c", "raise SystemExit(1)"], *pa, **kw)
@@ -2915,6 +2924,14 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             return True
 
         B._wait_for_health = _log_was_read
+    if PROFILES[cell["profile"]].get("first_start_prints"):
+
+        def _first_start_ends(self, *x, **k):
+            self._process.wait(30)
+            self._stdout_thread.join(30)
+            return False
+
+        B._wait_for_health = _first_start_ends
     if PROFILES[cell["profile"]].get("first_start_exits"):
 
         def _server_ended(self, *x, **k):
@@ -3387,6 +3404,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         torch_device = _torch_device(),
         env_removed = caught.get("env_removed"),
         droppable_load_mode = list(backend._fit_load_mode_flags),
+        first_argv = caught.get("first_argv"),
         retry_argv = caught.get("retry_argv"),
         retry_env_added = caught.get("retry_env_added"),
         retry_via_start = caught.get("retry_via_start"),
@@ -3533,6 +3551,16 @@ def needs_fork():
         pytest.skip(reason = "the launch-plan harness needs os.fork, which Windows does not have")
 
 
+def needs_torch_for_shared_memory(profiles):
+    """Studio asks PyTorch which NVIDIA chips share the PC's memory: without it these plan as ordinary cards."""
+    # Run as a program (test_launch_plan_guard.py) it plans every cell: there a skip is a crash.
+    if __name__ == "__main__" or importlib.util.find_spec("torch") is not None:
+        return
+    if any(p.get("integrated") for p in profiles):
+        import pytest
+        pytest.skip(reason = "launch plans of an NVIDIA chip with shared memory need PyTorch")
+
+
 def run_plans(
     runs,
     models_dir,
@@ -3544,6 +3572,7 @@ def run_plans(
     """Without a models_dir on disk the server plans its own models; the rows name models_dir either way."""
     needs_fork()
     every = {**PROFILES, **(profiles or {})}
+    needs_torch_for_shared_memory(every[c["profile"]] for cs, *_ in runs for c in cs)
     hides = {c["id"] for cs, *_ in runs for c in cs if every[c["profile"]].get("hide")}
     # Hiding files links the others, which outdates what a process remembers of their headers.
     if hides and not os.path.isdir(models_dir):
