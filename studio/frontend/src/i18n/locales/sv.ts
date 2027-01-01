@@ -3187,7 +3187,7 @@ export const sv = {
           "Hämta en GGUF som nämns i en API-begäran men ännu inte är hämtad. Då kan alla med API-nyckel använda diskutrymme och bandbredd.",
         idleUnload: "Automatisk avlastning vid inaktivitet",
         idleUnloadDescription:
-          "Frigör VRAM efter så många inaktiva sekunder. 0 behåller den inläst; minst 60.",
+          "Frigör VRAM efter så många inaktiva sekunder. Nästa meddelande läser in modellen igen. 0 behåller den inläst; minst 60.",
         idleSecondsAriaLabel:
           "Sekunder till automatisk avlastning vid inaktivitet",
         mediaEnable: "Byt bild- och videomodell enligt begäran",
@@ -3201,8 +3201,6 @@ export const sv = {
           "Sekunder till automatisk avlastning av bild och video vid inaktivitet",
         mediaIdlePaused:
           "Pausad när Behåll modellen i GPU-minnet är aktiverad.",
-        idleNeedsEnable: "Aktivera först Byt modell enligt begäran.",
-        idleActiveViaEnv: "Aktiv via UNSLOTH_MODEL_IDLE_TTL.",
         loadError:
           "Det gick inte att läsa in inställningarna för automatiskt modellbyte.",
         saveError:
@@ -3547,18 +3545,20 @@ export const sv = {
         descriptionCpu:
           "Lätt installation (GGUF). Ingen GPU som stöds hittades, så den fullständiga installationen lägger till träning på CPU:n.",
         action: "Uppgradera till fullständig installation",
+        enableFast: "Aktivera snabb generering",
         confirmTitle: "PyTorch behöver installeras",
         confirmDescription:
-          "Träning, export, video och snabb bildgenerering behöver PyTorch, som tar 5 GB diskutrymme.",
+          "4x snabbare video- och bildgenerering, träning och export behöver PyTorch, som tar 5 GB diskutrymme.",
         confirmDescriptionCpu:
           "Träning på den här datorns CPU behöver PyTorch, som tar 5 GB diskutrymme. Det går mycket långsammare än på ett grafikkort.",
         runCommand: "Avsluta Unsloth och kör sedan detta på datorn där det är installerat:",
         modelTitle: "Den här modellen behöver PyTorch",
-        modelDescription: "PyTorch tar 5 GB diskutrymme. GGUF-versionen fungerar utan.",
+        modelDescription:
+          "4x snabbare video- och bildgenerering, träning och export behöver PyTorch, som tar 5 GB diskutrymme. GGUF-versionen fungerar utan.",
         modelDescriptionNoGguf:
-          "PyTorch tar 5 GB diskutrymme. Den här modellen har ingen GGUF-version.",
+          "4x snabbare video- och bildgenerering, träning och export behöver PyTorch, som tar 5 GB diskutrymme. Den här modellen har ingen GGUF-version.",
         useGguf: "Använd GGUF",
-        installPyTorch: "Installera PyTorch",
+        install: "Installera",
         keywords:
           "full install upgrade installationstyp fullständig installation uppgradera endast chatt chat only gguf add training träning träna train fine-tune pytorch torch export video bildgenerering safetensors",
       },
@@ -4185,7 +4185,7 @@ export const sv = {
         keepResident: "Behåll modellen i GPU-minnet",
         keepResidentDescription: "Ligger kvar i VRAM mellan uppmaningar.",
         keepResidentHint:
-          "Lämna inte tillbaka vikterna till systemets RAM medan modellen är inläst. Stänger av automatisk avlastning vid inaktivitet och anger även --mlock när vikterna ligger i värddatorns RAM (enhetligt minne eller delvis GPU-avlastning), så att operativsystemet inte kan växla ut dem och läsa in dem igen vid nästa uppmaning.",
+          "Lämna inte tillbaka vikterna till systemets RAM medan modellen är inläst. Stänger av automatisk avlastning vid inaktivitet och anger även --mlock när vikterna ligger i värddatorns RAM (enhetligt minne eller delvis GPU-avlastning), så att operativsystemet inte kan växla ut dem och läsa in dem igen vid nästa uppmaning. Windows kan ändå flytta modellen till RAM när datorn går i strömsparläge.",
         noRamReserve: "Reservera inte system-RAM för modellen",
         noRamReserveDescription: "Minska värd-RAM som hålls för modellvikter.",
         noRamReserveHint:
@@ -6980,6 +6980,7 @@ export const sv = {
       descriptionPlaceholder: "{{char}} är en pensionerad fyrvaktare som …",
       greetings: "Hälsningar",
       greetingsHint: "Hur en ny chatt börjar.",
+      greetingsOpenWith: "Nya chattar börjar med ”{greeting}”. Pilarna under den växlar till de andra.",
       mainGreeting: "Huvud",
       alternateGreeting: "Alt {number}",
       addGreeting: "Lägg till en hälsning",
@@ -7826,6 +7827,7 @@ export const sv = {
         "{count} bifogas när en modell som kan läsa dem har lästs in.",
       openFilesFailed: "Det gick inte att öppna filerna",
       editImageFailed: "Det gick inte att öppna bilden för redigering",
+      notChatModel: "{name} är inte en chattmodell",
       speechModel: "{name} är en talmodell",
       speechModelDescription: "Välj den i modellmenyn på sidan Ljud.",
       noMediaLink:

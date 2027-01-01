@@ -3258,7 +3258,7 @@ export const id = {
           "Ambil GGUF yang disebutkan dalam permintaan API yang belum diunduh. Siapa pun yang memiliki kunci API kemudian dapat menggunakan disk dan bandwidth.",
         idleUnload: "Lepas otomatis saat tidak aktif",
         idleUnloadDescription:
-          "Bebaskan VRAM setelah sekian detik tidak aktif. 0 membuat model tetap dimuat, minimum 60.",
+          "Bebaskan VRAM setelah sekian detik tidak aktif. Pesan berikutnya memuat model lagi. 0 membuat model tetap dimuat, minimum 60.",
         idleSecondsAriaLabel: "Detik lepas otomatis saat tidak aktif",
         mediaEnable: "Ganti model gambar dan video sesuai permintaan",
         mediaEnableDescription:
@@ -3270,9 +3270,6 @@ export const id = {
         mediaIdleSecondsAriaLabel:
           "Detik lepas otomatis saat tidak aktif untuk gambar dan video",
         mediaIdlePaused: "Dijeda selama Simpan model di memori GPU aktif.",
-        idleNeedsEnable:
-          "Aktifkan Ganti model sesuai permintaan terlebih dahulu.",
-        idleActiveViaEnv: "Aktif melalui UNSLOTH_MODEL_IDLE_TTL.",
         loadError: "Gagal memuat pengaturan peralihan model otomatis.",
         saveError: "Gagal menyimpan pengaturan peralihan model otomatis.",
         idleError: "Masukkan 0 agar model tetap dimuat, atau minimal 60 detik.",
@@ -3610,18 +3607,20 @@ export const id = {
         descriptionCpu:
           "Instalasi ringan (GGUF). Tidak ditemukan GPU yang didukung, jadi instalasi lengkap menambahkan pelatihan di CPU.",
         action: "Tingkatkan ke instalasi lengkap",
+        enableFast: "Aktifkan Pembuatan Cepat",
         confirmTitle: "PyTorch perlu dipasang",
         confirmDescription:
-          "Pelatihan, ekspor, video, dan pembuatan gambar cepat memerlukan PyTorch, yang membutuhkan ruang disk 5 GB.",
+          "Pembuatan video dan gambar 4x lebih cepat, pelatihan, dan ekspor memerlukan PyTorch, yang membutuhkan ruang disk 5 GB.",
         confirmDescriptionCpu:
           "Pelatihan di CPU komputer ini memerlukan PyTorch, yang membutuhkan ruang disk 5 GB. Jauh lebih lambat daripada di kartu grafis.",
         runCommand: "Tutup Unsloth, lalu jalankan ini di komputer tempat Unsloth terinstal:",
         modelTitle: "Model ini memerlukan PyTorch",
-        modelDescription: "PyTorch memakai ruang disk 5 GB. Versi GGUF berjalan tanpa PyTorch.",
+        modelDescription:
+          "Pembuatan video dan gambar 4x lebih cepat, pelatihan, dan ekspor memerlukan PyTorch, yang membutuhkan ruang disk 5 GB. Versi GGUF berjalan tanpa PyTorch.",
         modelDescriptionNoGguf:
-          "PyTorch memakai ruang disk 5 GB. Model ini tidak punya versi GGUF.",
+          "Pembuatan video dan gambar 4x lebih cepat, pelatihan, dan ekspor memerlukan PyTorch, yang membutuhkan ruang disk 5 GB. Model ini tidak punya versi GGUF.",
         useGguf: "Gunakan GGUF",
-        installPyTorch: "Pasang PyTorch",
+        install: "Pasang",
         keywords:
           "full install upgrade install type chat only gguf add training train training fine-tune pytorch torch export video image generation safetensors instalasi lengkap tingkatkan pelatihan latih ekspor gambar",
       },
@@ -4263,7 +4262,7 @@ export const id = {
         keepResident: "Simpan model di memori GPU",
         keepResidentDescription: "Tetap di VRAM di antara prompt.",
         keepResidentHint:
-          "Jangan kembalikan bobot ke RAM sistem selama model tetap dimuat. Menonaktifkan lepas otomatis saat tidak aktif, dan saat bobot berada di RAM host (memori terpadu, atau offload GPU parsial), juga meneruskan --mlock agar OS tidak dapat memindahkannya ke swap lalu mengunggahnya ulang pada prompt berikutnya.",
+          "Jangan kembalikan bobot ke RAM sistem selama model tetap dimuat. Menonaktifkan lepas otomatis saat tidak aktif, dan saat bobot berada di RAM host (memori terpadu, atau offload GPU parsial), juga meneruskan --mlock agar OS tidak dapat memindahkannya ke swap lalu mengunggahnya ulang pada prompt berikutnya. Windows tetap dapat memindahkan model ke RAM saat PC tidur.",
         noRamReserve: "Jangan cadangkan RAM sistem untuk model",
         noRamReserveDescription:
           "Kurangi RAM host yang ditahan untuk bobot model.",
@@ -7107,6 +7106,7 @@ export const id = {
       descriptionPlaceholder: "{{char}} adalah penjaga mercusuar pensiunan yang...",
       greetings: "Sapaan",
       greetingsHint: "Cara chat baru dibuka.",
+      greetingsOpenWith: "Chat baru dibuka dengan “{greeting}”. Panah di bawahnya beralih ke sapaan lain.",
       mainGreeting: "Utama",
       alternateGreeting: "Alt {number}",
       addGreeting: "Tambahkan sapaan",
@@ -7968,6 +7968,7 @@ export const id = {
         "{count} akan dilampirkan setelah model yang dapat membacanya dimuat.",
       openFilesFailed: "Tidak dapat membuka file",
       editImageFailed: "Tidak dapat membuka gambar untuk diedit",
+      notChatModel: "{name} bukan model obrolan",
       speechModel: "{name} adalah model ucapan",
       speechModelDescription: "Pilih dari menu model di halaman Audio.",
       noMediaLink: "Server tidak mengembalikan tautan untuk memutar file ini.",

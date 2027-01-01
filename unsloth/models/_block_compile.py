@@ -227,6 +227,8 @@ def _note_recompile_limit(
 
 
 _RUNNING_BLOCK = [None]
+_RUNNING_SIZE = [None]  # its (batch, sequence length)
+_RUNNING_LAYER = [None]
 
 # Block: codes at the recompile limit. A checkpoint recompute must run each piece the way its forward ran.
 _FULL_BLOCKS = {}
@@ -325,6 +327,93 @@ def _forward_ran_compiled(piece):
     return False
 
 
+def _marks_of(obj, found):
+    if isinstance(obj, torch.Tensor):
+        marks = getattr(obj, "_dynamo_weak_dynamic_indices", None)
+        flag = getattr(obj, "_has_dynamo_dim_marking", None)
+        found.append((obj, None if marks is None else set(marks), flag))
+        if hasattr(obj, "__tensor_flatten__"):
+            for name in obj.__tensor_flatten__()[0]:
+                _marks_of(getattr(obj, name), found)
+    elif isinstance(obj, (tuple, list)):
+        for o in obj:
+            _marks_of(o, found)
+    elif isinstance(obj, (dict, UserDict)):
+        for o in obj.values():
+            _marks_of(o, found)
+
+
+def _is_block_frame(frame):
+    """The block's own frame, already marked. Sub-modules can share its code via a decorator, so match the class name."""
+    names = _BLOCK_CODES.get(frame.f_code)
+    if not names:
+        return False
+    values = frame.f_locals
+    args = values.get("args")
+    module = values.get("self", args[0] if isinstance(args, tuple) and args else None)
+    return type(module).__name__ in names
+
+
+def _tensors_in(values, own):
+    """The tensors a piece works on, without the weights and tables of its layer."""
+    for value in values:
+        if isinstance(value, torch.Tensor):
+            if id(value) not in own and not isinstance(value, torch.nn.Parameter):
+                yield value
+        elif isinstance(value, (tuple, list)):
+            yield from _tensors_in(value, own)
+        elif isinstance(value, dict):
+            yield from _tensors_in(value.values(), own)
+        elif isinstance(value, UserDict):
+            yield value
+
+
+@contextlib.contextmanager
+def _piece_marked_dynamic(frame):
+    """Marks batch and length in the inputs of a piece behind a graph break, which lack the block's own marks.
+
+    They come off after the compile: newer torch guards on them, and one left on a weight changes the recompute's graph."""
+    found = []
+    if _RUNNING_SIZE[0] is not None and not _is_block_frame(frame):
+        try:
+            batch, seq_len = _RUNNING_SIZE[0]
+            layer = _RUNNING_LAYER[0]
+            own = {id(t): t.shape for t in (*layer.parameters(), *layer.buffers())}
+            sizes = set().union(*own.values())  # weights that the piece unpacked have them too
+            named = dict(frame.f_locals)
+            inputs = list(_tensors_in(named.values(), own))
+            _marks_of(inputs, found)
+
+            def plain(size, is_input):
+                if size not in sizes:
+                    return inputs
+                return [t for t in inputs if not isinstance(t, torch.Tensor) or is_input(t)]
+
+            first = lambda t: t.dim() > 1 and t.shape[0] in (1, batch)
+            _mark_seq_dynamic(seq_len, plain(seq_len, first), batch)
+            if _DYNAMIC_BATCH and batch > 1:
+                _mark_batch_dynamic(batch, plain(batch, lambda t: seq_len in t.shape[1:]))
+            # Experts and MLPs work on [batch * length, width].
+            rows = batch * seq_len
+            _mark_batch_dynamic(rows, plain(rows, lambda t: t.grad_fn is not None))
+            for kwargs in (named, *(v for v in named.values() if type(v) is dict)):
+                _mark_packed_dynamic(kwargs, seq_len)
+        except Exception:
+            pass
+    try:
+        yield
+    finally:
+        for tensor, marks, flag in found:
+            for name, value in (
+                ("_dynamo_weak_dynamic_indices", marks),
+                ("_has_dynamo_dim_marking", flag),
+            ):
+                if value is not None:
+                    setattr(tensor, name, value)
+                elif hasattr(tensor, name):
+                    delattr(tensor, name)
+
+
 def _refuse_at_limit():
     """At the limit, run one frame and all it calls stock, once; Dynamo's own refusal is final for the code."""
     try:
@@ -354,7 +443,8 @@ def _refuse_at_limit():
 
             def at_limit(frame, *args, **kwargs):
                 if not refused(frame):
-                    result = callback(frame, *args, **kwargs)
+                    with _piece_marked_dynamic(frame):
+                        result = callback(frame, *args, **kwargs)
                     # Compiled, or a frame Dynamo runs stock for a reason of its own, or the first one at the limit.
                     if result.guarded_code is not None or not refused(frame):
                         return result
@@ -1097,7 +1187,12 @@ _BUCKET_PACKED_KEYS = (
 )
 
 
-def _padded_to_packed(inputs, ids, mask):
+def _padded_to_packed(
+    inputs,
+    ids,
+    mask,
+    ignore_index = -100,
+):
     if ids.shape[0] < 2 or inputs.get("shift_labels") is not None or mask.is_floating_point():
         return None
     batch, length = ids.shape
@@ -1130,7 +1225,9 @@ def _padded_to_packed(inputs, ids, mask):
             from unsloth.utils.packing import mask_packed_boundary_labels
         except Exception:
             return None
-        out["labels"] = mask_packed_boundary_labels(labels, out["packed_seq_lengths"])
+        out["labels"] = mask_packed_boundary_labels(
+            labels, out["packed_seq_lengths"], ignore_index = ignore_index
+        )
     return out
 
 
@@ -1197,6 +1294,7 @@ def bucket_training_inputs(
     inputs,
     training = None,
     pack_padded = False,
+    ignore_index = -100,
 ):
     """Pass pack_padded only if the trainer allows packing; training=True for train batches fetched in eval mode."""
     try:
@@ -1221,7 +1319,7 @@ def bucket_training_inputs(
             and tuple(mask.shape) == tuple(ids.shape)
             and not any(inputs.get(k) is not None for k in _BUCKET_PACKED_KEYS)
         ):
-            converted = _padded_to_packed(inputs, ids, mask)
+            converted = _padded_to_packed(inputs, ids, mask, ignore_index)
             if converted is not None:
                 BUCKET_STATS["converted"] += 1
                 inputs = converted
@@ -1297,7 +1395,7 @@ def bucket_training_inputs(
                 BUCKET_STATS["skipped"] += 1
                 return inputs
             if key in ("labels", "shift_labels"):
-                fill = -100
+                fill = ignore_index
             elif key == "input_ids":
                 pad = getattr(getattr(model, "config", None), "pad_token_id", None)
                 fill = pad if isinstance(pad, int) and pad >= 0 else 0
@@ -1355,6 +1453,17 @@ def bucket_training_inputs(
         return inputs
 
 
+def _added_label(trainer, batch):
+    from unsloth.models.fused_label_smoothing import ignore_index_in_force
+
+    labels = batch.get("labels") if isinstance(batch, Mapping) else None
+    index = ignore_index_in_force(trainer, labels)
+    # Trainer counts labels != -100 and hands that count to a custom loss: more of another label would change it.
+    if index != -100 and callable(getattr(trainer, "compute_loss_func", None)):
+        return None
+    return index
+
+
 class _BucketCollator:
     """Pads nothing in DataLoader workers, which hold a stale copy of the graph state."""
 
@@ -1377,6 +1486,10 @@ class _BucketCollator:
             return batch
         auto = _CUDAGRAPH_STATE["auto"]
         auto["collated"] = auto["decision"] == "on"
+        ignore_index = _added_label(trainer, batch)
+        if ignore_index is None:
+            BUCKET_STATS["kept"] += 1
+            return batch
         return bucket_training_inputs(
             getattr(trainer, "model", None),
             batch,
@@ -1384,6 +1497,7 @@ class _BucketCollator:
             # Set by the Unsloth SFT trainer from its packing verdict; other trainers never pack.
             pack_padded = getattr(getattr(trainer, "args", None), "_unsloth_pack_padded_ok", False)
             is True,
+            ignore_index = ignore_index,
         )
 
     def __getattr__(self, name):
@@ -2930,7 +3044,10 @@ def _forwards_left():
     trainer = _TRAINER[0]() if _TRAINER[0] is not None else None
     try:
         steps = int(trainer.state.max_steps) - int(trainer.state.global_step)
-        return steps * max(1, int(trainer.args.gradient_accumulation_steps)) if steps > 0 else None
+        merged = sys.modules.get("unsloth.models._merged_accumulation")
+        per_step = merged._calls_per_step(trainer) if merged is not None else None
+        per_step = per_step or int(trainer.args.gradient_accumulation_steps)
+        return steps * max(1, per_step) if steps > 0 else None
     except Exception:
         return None
 
@@ -7340,8 +7457,10 @@ def _wrap(
         inline_flag[0] = True
         _IN_BLOCK[0] = mode
         _IN_COMPILED_REGION[0] = True
-        running = _RUNNING_BLOCK[0]
-        _RUNNING_BLOCK[0] = cls.__name__
+        running = _RUNNING_BLOCK[0], _RUNNING_SIZE[0], _RUNNING_LAYER[0]
+        _RUNNING_BLOCK[0], _RUNNING_LAYER[0] = cls.__name__, self
+        sized = hidden_states.dim() == 3 and hidden_states.shape[1] > 1
+        _RUNNING_SIZE[0] = tuple(hidden_states.shape[:2]) if sized else None
         packed_module = sys.modules.get(_PACKED_MODULE)
         packed = getattr(packed_module, "IN_COMPILED_BLOCK", _NO_PACKED)
         packed_previous = packed[0]
@@ -7492,7 +7611,7 @@ def _wrap(
             inline_flag[0] = previous
             _IN_BLOCK[0] = _OFF
             _IN_COMPILED_REGION[0] = False
-            _RUNNING_BLOCK[0] = running
+            _RUNNING_BLOCK[0], _RUNNING_SIZE[0], _RUNNING_LAYER[0] = running
             packed[0] = packed_previous
 
     def _graphs_run(self, hidden_states, args, kwargs):
@@ -7996,12 +8115,21 @@ def _kept_bytes_per_layer(layer, experts, hidden_states):
     return tokens * top_k * (shape[1] + shape[2]) * hidden_states.element_size()
 
 
+def _experts_on(experts, device):
+    return getattr(experts._parameters.get("gate_up_proj"), "device", device) == device
+
+
 def _stores_kept_base(layer, device):
     for module in layer.modules():
         experts = _experts_of(module)
         if experts is not None and _keep_base_wanted(layer, experts):
-            return getattr(experts._parameters.get("gate_up_proj"), "device", device) == device
+            return _experts_on(experts, device)
     return False
+
+
+def _has_experts_on(layer, device):
+    found = next(filter(None, map(_experts_of, layer.modules())), None)
+    return found is not None and _experts_on(found, device)
 
 
 # Weak both ways: a layer must not keep its model's other layers (and their VRAM) alive.
@@ -8019,8 +8147,15 @@ def _block_peers(layer):
     return peers or [layer]
 
 
+try:
+    _KEEP_BASE_MIN_SHARE = float(os.environ.get("UNSLOTH_MOE_KEEP_BASE_MIN_SHARE", "0.5"))
+except ValueError:
+    _KEEP_BASE_MIN_SHARE = 0.5
+
+
 def _keep_base_pays(layer, experts, hidden_states):
-    """Keep-base drops old outputs past its budget, so only the last layers that fit reuse anything."""
+    """Only the last layers that fit the budget reuse anything. A second set of graphs for a few of them costs more
+    than it saves, so at least _KEEP_BASE_MIN_SHARE of this device's expert layers must fit."""
     if hidden_states is None or not torch.is_tensor(hidden_states) or hidden_states.dim() < 2:
         return True
     try:
@@ -8031,14 +8166,14 @@ def _keep_base_pays(layer, experts, hidden_states):
             return True
         fits = keep_base_budget_bytes(hidden_states.device) // per_layer
         peers = _block_peers(layer)
-        later = [
-            peer
-            for peer in peers[next(i for i, peer in enumerate(peers) if peer is layer) :]
-            if _stores_kept_base(peer, hidden_states.device)
-        ]
+        at = next(i for i, peer in enumerate(peers) if peer is layer)
+        stores = [_stores_kept_base(peer, hidden_states.device) for peer in peers]
+        with_experts = sum(_has_experts_on(peer, hidden_states.device) for peer in peers)
     except Exception:
         return True
-    return len(later) <= fits
+    return (
+        sum(stores[at:]) <= fits and min(fits, sum(stores)) >= _KEEP_BASE_MIN_SHARE * with_experts
+    )
 
 
 try:
@@ -8401,6 +8536,23 @@ def disable_block_compile(model):
             module.__dict__["_unsloth_block_mode"] = _OFF
             module.__dict__["_unsloth_block_disabled"] = True
     return count
+
+
+def pause_block_compile(model, on):
+    """Runs the wrapped blocks of `model` eager while `on`; off gives each its earlier mode back."""
+    for module in model.modules():
+        if not getattr(type(module).forward, _MARK, False):
+            continue
+        state = module.__dict__
+        if on and "_unsloth_block_paused" not in state:
+            state["_unsloth_block_paused"] = state.get("_unsloth_block_mode")
+            state["_unsloth_block_mode"] = _OFF
+        elif not on and "_unsloth_block_paused" in state:
+            mode = state.pop("_unsloth_block_paused")
+            if mode is None:
+                del state["_unsloth_block_mode"]
+            else:
+                state["_unsloth_block_mode"] = mode
 
 
 def pin_compile_on_one_rank():

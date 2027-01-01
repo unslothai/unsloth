@@ -583,7 +583,10 @@ def _hybrid_config_blocker(model) -> Optional[str]:
         for m in model.modules()
     ):
         # Experts run only when routed; unused ones stall DDP if find_unused_parameters is off.
-        return "sparse MoE layers with per-expert modules (transformers 4.x Qwen3-Next)"
+        return (
+            "sparse MoE layers with per-expert modules, as transformers 4 builds them (transformers 5 fuses them: "
+            "pip install -U transformers, or drop cp)"
+        )
     return None
 
 
@@ -1502,6 +1505,68 @@ class ContextParallelManager:
             self.full_attention_mask = None
             self._media_shard = None
 
+    def shard_decoder_batch(self, kwargs: dict) -> tuple:
+        names = ("input_ids", "attention_mask", "position_ids", "packed_seq_lengths")
+        batch = {name: kwargs.get(name) for name in names}
+        self._prepare_inputs(batch)
+        state = {
+            "positions": batch["position_ids"],
+            "bound": getattr(self, "position_bound", None),
+            "packed": batch["packed_seq_lengths"],
+        }
+        self._ulysses_shard(batch)
+        self._clear_real_tokens()
+        # Right padding only (checked): attention never reads the mask.
+        batch["attention_mask"] = self.full_attention_mask = None
+        rest = {k: v for k, v in kwargs.items() if k not in names}
+        if rest.get("ple_input_ids") is not None:
+            # Qwen4's multimodal class embeds first and hands its n-gram table the token ids apart.
+            local = batch["input_ids"].shape[1]
+            rest["ple_input_ids"] = self._own_shard(rest["ple_input_ids"], local)
+        return {**rest, **{k: v for k, v in batch.items() if v is not None}}, state
+
+    def _own_shard(self, rows, local):
+        rows = torch.nn.functional.pad(rows, (0, local * self.size - rows.shape[1]))
+        start = self.mesh.get_local_rank() * local
+        return rows[:, start : start + local].contiguous()
+
+    @contextlib.contextmanager
+    def stage_scope(self, state: dict, start: int, rows: int) -> Iterator[None]:
+        """Ulysses on for `rows` rows from `start` of shard_decoder_batch's call, forward or backward."""
+        global _ACTIVE_MANAGER
+        previous, _ACTIVE_MANAGER = _ACTIVE_MANAGER, self
+        self.packed_seq_lengths = state["packed"]
+        positions = state["positions"]
+        self.full_position_ids = (
+            positions if positions.shape[0] == 1 else positions[start : start + rows]
+        )
+        self.position_bound = state["bound"]
+        try:
+            yield
+        finally:
+            _ACTIVE_MANAGER = previous
+            self.packed_seq_lengths = self.full_position_ids = None
+
+    @contextlib.contextmanager
+    def stage_batch(
+        self,
+        inputs: dict,
+        rows: int,
+        real_tokens: Optional[str] = None,
+    ) -> Iterator[None]:
+        inputs.pop("packed_seq_lengths", None)
+        real = inputs.pop(real_tokens, None)
+        if real_tokens is not None and real is None:
+            real = inputs.get("attention_mask")
+            real = torch.ones_like(inputs["input_ids"]) if real is None else real
+        with self.apply(inputs):
+            if real is not None:
+                inputs[real_tokens] = self._own_shard(real, inputs["input_ids"].shape[1])
+            inputs.pop("attention_mask", None)
+            self.full_attention_mask = None
+            self.full_position_ids = self.full_position_ids[:rows].expand(rows, -1)
+            yield
+
     @contextlib.contextmanager
     def apply(self, inputs: dict) -> Iterator[None]:
         self._prepare_inputs(inputs)
@@ -1908,6 +1973,15 @@ def _composed_layout(size: int):
     return layout if layout is not None and layout.cp == size else None
 
 
+def _settle_and_check(layout, trainer_cls, model, config, backend, peft_config) -> None:
+    from .parallel_capabilities import check_layout, settle_pipeline_moe_defaults
+    if layout.pp <= 1:  # a pipeline settles in Trainer.__init__
+        settle_pipeline_moe_defaults(
+            layout, trainer_cls, model, config, cp_backend = backend, peft_config = peft_config
+        )
+    check_layout(layout, trainer_cls, model, config, cp_backend = backend, peft_config = peft_config)
+
+
 def _refuse_model_parallel_cp(
     size: int,
     model,
@@ -1924,7 +1998,6 @@ def _refuse_model_parallel_cp(
         import types
 
         from .fsdp2_launch import unsloth_fsdp2_native_requested
-        from .parallel_capabilities import check_layout
 
         try:
             world = int(os.environ.get("WORLD_SIZE", "1") or 1)
@@ -1947,18 +2020,14 @@ def _refuse_model_parallel_cp(
         )
         # A constructor kwarg overrides the config's value.
         backend = backend or getattr(config, "context_parallel_backend", None)
-        check_layout(alone, trainer_cls, model, config, cp_backend = backend, peft_config = peft_config)
+        _settle_and_check(alone, trainer_cls, model, config, backend, peft_config)
         return
 
     composable = all("UNSLOTH_" in a for a in axes)
     layout = _composed_layout(size) if composable else None
     if layout is not None:
-        from .parallel_capabilities import check_layout
-
         backend = backend or getattr(config, "context_parallel_backend", None) or layout.cp_backend
-        check_layout(
-            layout, trainer_cls, model, config, cp_backend = backend, peft_config = peft_config
-        )
+        _settle_and_check(layout, trainer_cls, model, config, backend, peft_config)
         return
     env_cp = str(os.environ.get("UNSLOTH_CP_SIZE", "")).strip()
     hint = ""
@@ -2088,12 +2157,28 @@ def _positional_config_to_keyword(
     return (), out
 
 
+def _pipeline_owns_cp() -> bool:
+    layout = _composed_layout(_env_cp_size())
+    return layout is not None and layout.pp > 1
+
+
+def _env_cp_size() -> int:
+    from .parallel_env import env_cp_size
+    return env_cp_size()
+
+
 def _inject_env_cp(config, kwargs, requested: int, trainer_name: str) -> int:
     """Moves the env cp size / backend into the trainer arguments; returns the cp size the trainer will get."""
     from .parallel_env import env_cp_backend, env_cp_size
 
     size = env_cp_size()
     backend = env_cp_backend()
+    if size > 1 and requested in (1, size) and _pipeline_owns_cp():
+        # The pipeline step cuts the rows itself (models/pp_env.py); the trainer runs as without context parallel.
+        kwargs.pop("context_parallel_size", None)
+        if (getattr(config, "context_parallel_size", None) or 1) > 1:
+            config.context_parallel_size = 1
+        return 1
     if config is not None and not _declares_cp_fields(config):
         # Unsloth's wrapper rebuilds plain TrainingArguments via to_dict(), dropping attributes set here: use kwargs.
         config = None
@@ -2259,11 +2344,15 @@ def _ngram_table_blocker(config) -> Optional[str]:
     return None
 
 
-def _ngram_tables_take_a_shard(model) -> bool:
-    """Whether every n-gram table layer gets the tokens before its shard."""
+def _ngram_tables_take_a_shard(model, stage = False) -> bool:
+    """Whether every n-gram table layer gets the tokens before its shard. A pipeline `stage` may hold none."""
     if any(is_deepseek_v41_text_model(m) for m in _modules(model)):
         return True
     tables = [m for m in _modules(model) if type(m).__name__.endswith("PLELayer")]
+    if stage and not tables:
+        config = getattr(model, "config", None)
+        text = getattr(config, "text_config", None) or config
+        return getattr(text, "model_type", None) in QWEN4_MODEL_TYPES
     return bool(tables) and all(is_ulysses_qwen4_table_layer(m) for m in tables)
 
 
@@ -2277,10 +2366,11 @@ def _check_cp_model(
     backend: str,
     allow_hybrids: bool = True,
     tp: int = 1,
+    stage: bool = False,
 ) -> None:
     model_config = getattr(model, "config", None)
     table = _ngram_table_blocker(model_config)
-    if table is not None and not _ngram_tables_take_a_shard(model):
+    if table is not None and not _ngram_tables_take_a_shard(model, stage):
         raise NotImplementedError(
             f"Unsloth: context parallelism does not support n-gram lookup tables ({table}): their hashes read "
             "the tokens before each position, which a sequence shard boundary would cut off."

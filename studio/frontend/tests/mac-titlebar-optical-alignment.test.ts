@@ -74,3 +74,13 @@ test("mac native chrome clearance stays fixed across interface scales", async ()
   assert.doesNotMatch(provider, /--studio-native-traffic-light-inset, 78px/);
   assert.match(provider, PORTALLED_NATIVE_TITLEBAR_PATTERN);
 });
+
+test("the browser tab bar makes room for the window's edge in a window, not in full screen", () => {
+  const app = readSrc("app/provider.tsx");
+  const mac = app.slice(app.indexOf("const MAC_NATIVE_CHROME_STYLE = {"), app.indexOf("const CUSTOM_CHROME_STYLE = {"));
+  assert.match(mac, /"--studio-window-edge": "1px"/);
+  assert.match(app, /nativeMacControlsHidden\s*\? \(\{\s*\.\.\.MAC_NATIVE_CHROME_STYLE,[^}]*"--studio-window-edge": "0px"/);
+  assert.equal(app.match(/--studio-window-edge/g)?.length, 2, "no other system has the edge");
+  const panel = readSrc("features/browser/browser-panel.tsx");
+  assert.match(panel, /\+1px-var\(--studio-window-edge,0px\)\)\] pt-\(--studio-window-edge\)/);
+});

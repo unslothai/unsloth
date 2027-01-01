@@ -137,6 +137,7 @@ from .diffusion_step_skip import (
 )
 from .diffusion_device import (
     physical_gpu_id_for_ordinal,
+    planned_mem_get_info,
     apply_cpu_render_threads,
     DiffusionDeviceTarget,
     apply_diffusion_device_ordinal,
@@ -244,6 +245,7 @@ from .diffusion_memory import (
 from .diffusion_torchao_patches import install_torchao_int_mm_patch
 from .media_decode_phase import decode_phase as _decode_phase
 from .media_decode_phase import denoise_phase as _denoise_phase
+from .media_plan import media_plan_scope
 from . import diffusion_bg_compile
 from . import media_load_ids
 from . import video_lora, video_lora_swap, video_sd_cpp
@@ -309,6 +311,8 @@ from .diffusion_transformer_quant import (
     normalize_transformer_quant,
     quantize_transformer,
     mark_source_precision,
+    stored_text_encoder_precision,
+    stored_transformer_precision,
     explicit_scheme_cached_ok,
     select_transformer_quant_scheme,
     stored_denoiser_precision,
@@ -380,6 +384,7 @@ from .diffusion_precision import (
     te_quant_unsupported_reason,
     torchao_quantize_importable,
 )
+from .diffusion_own_weights import own_weights_notice
 from .diffusion_precision_offers import (
     te_family_refusal,
     te_loads_its_own_file,
@@ -388,6 +393,7 @@ from .diffusion_precision_offers import (
 )
 from .family_name_match import model_identity
 from .video_families import (
+    default_negative_prompt_for,
     VIDEO_CANCELLED_MSG,
     VIDEO_GENERATION_BUSY_MSG,
     VIDEO_MODEL_CHANGED_MSG,
@@ -416,7 +422,7 @@ from .video_families import (
     validate_video_reference_conditioning,
     validate_video_fps,
     validate_video_request_shape,
-    video_custom_size_bounds,
+    video_family_limits,
     video_family_prequant_available,
     video_family_prequant_repo,
     video_family_prequant_resident_gb,
@@ -484,6 +490,7 @@ from utils.hardware import clear_gpu_cache, lost_card
 
 from core.inference.inference_gate import holds_inference, pauses_background_embedding
 from utils.keep_awake import keeps_system_awake
+from utils.hf_cache_settings import carry_media_hub_cache
 
 from core.inference.diffusion import hub_cache_dir
 
@@ -1236,6 +1243,17 @@ def _generation_defaults(state: Any) -> tuple[int, float]:
         turbo = _h3_turbo_recipe(fam, pipe)
         return (turbo.steps if turbo else default_steps), default_guidance
     return video_lora.recommended_params(pipe) or (default_steps, default_guidance)
+
+
+def _default_negative_prompt(state: Any) -> Optional[str]:
+    from .video_dmd import state_dmd_timesteps
+
+    fam = state.family
+    if not fam.supports_cfg or state_dmd_timesteps(state) is not None:
+        return None
+    return default_negative_prompt_for(
+        fam, state.gguf_filename, state.display_repo_id, state.repo_id, state.base_repo
+    )
 
 
 def _h3_turbo_recipe(fam: Any, pipe: Any) -> Any:
@@ -2555,7 +2573,7 @@ def h3_gguf_host_fit(
             # No room there is refused before this check.
             return _h3_processor_fit(refuse = False)
         if not torchless and (
-            target.device not in ("cuda", "mps") or forces_cpu_backend(target.device)
+            target.device not in ("cuda", "mps", "xpu") or forces_cpu_backend(target.device)
         ):
             return None
         card = selected_card_identity(gpu_ordinal)
@@ -2615,7 +2633,7 @@ def h3_gguf_host_fit(
             mappable = target.backend == "cuda" and gpu_offload_maps_weights(
                 binary, offload, to_install = True
             )
-        amd = target.backend not in ("cuda", "mps")
+        amd = target.backend not in ("cuda", "mps", "xpu")
         shares_ram = False
 
         def judge(te_bytes: int, ram_bytes: int) -> Any:
@@ -2668,6 +2686,11 @@ def h3_gguf_host_fit(
         # Without a usable GPU build the loader renders on the CPU; on a Mac the loader never checks for one.
         if not h3_gpu_build_expected(None if target.device == "mps" else binary, accelerator):
             return None
+        if target.backend == "xpu":
+            # Beside an Arc card, Vulkan may render on a Radeon, which can read the weights from the disk.
+            card = _h3_vulkan_card()
+            if card is None or card.amd:
+                return None
         if amd:
             card = target.device if gpu_ordinal is None else gpu_ordinal
             integrated = h3.h3_mapping_radeon_shares_ram(card)
@@ -3867,6 +3890,11 @@ class _VideoLoadState:
     load_notice: Optional[str] = field(default_factory = take_damaged_file_notice)
     processor_notice: Optional[str] = None
     engine_build: Optional[dict] = None
+    weights_notice: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        if self.weights_notice is None:
+            object.__setattr__(self, "weights_notice", own_weights_notice(self))
 
 
 @dataclass(frozen = True)
@@ -5595,7 +5623,7 @@ def _h3_signed_free_device_bytes(device: str) -> Optional[int]:
         from .diffusion_memory import _user_budget_reserve_mib, credit_page_cache
 
         # Windows ROCm over-reports free VRAM (#8403), hence the trusted reading.
-        free, total = credit_page_cache(*trusted_mem_get_info())
+        free, total = credit_page_cache(*planned_mem_get_info(trusted_mem_get_info))
         own = rocm_windows_apu_own_memory()
         if own is not None:
             free, total = min(free, own[0]), own[1]
@@ -5855,7 +5883,7 @@ def _h3_device_capacity_bytes(device: str) -> Optional[int]:
 
         from .diffusion_memory import _user_budget_reserve_mib
 
-        total = int(torch.cuda.mem_get_info()[1])
+        total = int(planned_mem_get_info(torch.cuda.mem_get_info)[1])
         return max(0, total - (_user_budget_reserve_mib(total >> 20) << 20))
     except Exception:  # noqa: BLE001 -- an unreadable card decides nothing
         return None
@@ -10961,7 +10989,7 @@ class VideoBackend:
             (transformer_cache, transformer_cache_threshold),
         )
         account_thread(
-            target = carry_load_budget(hub_replay.carry(self._run_load)),
+            target = carry_media_hub_cache(carry_load_budget(hub_replay.carry(self._run_load))),
             kwargs = dict(
                 repo_id = repo_id,
                 display_repo_id = display_repo_id,
@@ -11083,6 +11111,7 @@ class VideoBackend:
             logger.debug("dynamo import gate skipped: %r", exc)
         try:
             from .._gtx10_attention import attend_in_float32_on_gtx10
+            from .diffusion_slow_half import float32_where_half_is_slow
             from .._triton_guard import ensure_triton_builds
 
             if getattr(self._loading, "engine", None) != "sd_cpp":
@@ -11090,6 +11119,7 @@ class VideoBackend:
                     logger, kwargs.get("gpu_ordinal"), "video", replaces = self._state is not None
                 )
                 attend_in_float32_on_gtx10(kwargs.get("gpu_ordinal"), logger)
+                float32_where_half_is_slow(kwargs.get("gpu_ordinal"), logger)
             fam = _detect_load_family(
                 kwargs["repo_id"],
                 kwargs.get("gguf_filename"),
@@ -12861,7 +12891,7 @@ class VideoBackend:
             from .diffusion_te_prequant import te_base_equivalent
 
             canonical = getattr(fam, "base_repo", None)
-            if not canonical or not base or not te_base_equivalent(canonical, base):
+            if not canonical or not base or not te_base_equivalent(canonical, base, "text_encoder"):
                 return None
             if _h3_precision_pinned_dense(text_encoder_quant):
                 return None
@@ -13980,11 +14010,11 @@ class VideoBackend:
         siblings = list(info.siblings or [])
         ltx25_pack = is_ltx25_pack(s.rfilename for s in siblings)
         # LTX-2.5 and Cosmos3 also ship a modular_model_index.json; neither is H3's layout.
-        from .video_cosmos3 import NONE_COMPONENTS as COSMOS3_NONE_COMPONENTS, is_cosmos3_listing
+        from .diffusion_families import COSMOS3_UNUSED_COMPONENTS
+        from .video_cosmos3 import is_cosmos3_listing
 
         cosmos3 = is_cosmos3_listing(s.rfilename for s in siblings)
-        # Only None-passed components: diffusers' hub-id load demands every other listed weight.
-        cosmos3_unused = tuple(f"{c}/" for c in COSMOS3_NONE_COMPONENTS) if cosmos3 else ()
+        cosmos3_unused = tuple(f"{c}/" for c in COSMOS3_UNUSED_COMPONENTS) if cosmos3 else ()
         is_h3_modular = (
             not ltx25_pack
             and not cosmos3
@@ -14033,6 +14063,8 @@ class VideoBackend:
             if name.startswith("text_encoder/diffusion_pytorch_model"):
                 continue
             if cosmos3_unused and name.startswith(cosmos3_unused):
+                continue
+            if not ltx25_pack and name.startswith("latent_upsampler/"):
                 continue
             if ltx23 and "/" in name and not name.startswith(VideoBackend._LTX23_BASE_PREFIXES):
                 continue
@@ -14263,6 +14295,7 @@ class VideoBackend:
 
     @replans_on_linux_apu_pool
     @vram_budget_scope("video", load = True)
+    @media_plan_scope()
     def download_plan(
         self,
         repo_id: str,
@@ -15118,6 +15151,11 @@ class VideoBackend:
                 plan = dataclasses.replace(
                     plan, device_memory = dataclasses.replace(capacity, free_mib = None)
                 )
+                if kind == "gguf":
+                    from .mac_native_route import largest_video_gguf_gib_of
+                    largest = largest_video_gguf_gib_of(fam)
+                    if largest is not None and largest < checkpoint_bytes / 1024**3:
+                        plan.estimates["largest_gguf_gib"] = largest
                 companions = plan.estimates.get("companion_dense_mib")
                 if sys.platform.startswith("linux") and companions is not None:
                     # Also with no model listed: idle helpers and a stopped load are freed too.
@@ -15433,11 +15471,11 @@ class VideoBackend:
         cancel = cancel_event if cancel_event is not None else self._cancel_event
         asked_base, listed = base, False
         own_denoiser = kind != "pipeline" or skip_transformer_weights
-        if local_files_only or hub_reachability.hub_unreachable():
+
+        def _offline_copy() -> Optional[str]:
             from .diffusion_families import mirror_repo
             from .diffusion_offline_source import offline_base_snapshot
-
-            cached = offline_base_snapshot(
+            return offline_base_snapshot(
                 # A pinned commit belongs to one repo.
                 (fetch_repo,)
                 if revision and fetch_repo
@@ -15450,6 +15488,9 @@ class VideoBackend:
                 ),
                 revision = revision,
             )
+
+        if local_files_only or hub_reachability.hub_unreachable():
+            cached = _offline_copy()
             if cached or local_files_only:
                 return cached
         try:
@@ -15605,7 +15646,10 @@ class VideoBackend:
                 if whole is False or (listed and not whole):
                     raise
             logger.warning("video.predownload_fallback: %s", exc)
-            return None
+            from .diffusion_offline_source import loads_only_by_folder
+
+            cached = _offline_copy()
+            return cached if cached and loads_only_by_folder(cached) else None
 
     def _cache_bytes(self, repo_id: Optional[str]) -> int:
         """Walks the cache directory because scan_cache_dir skips in-flight *.incomplete blobs."""
@@ -17326,11 +17370,16 @@ class VideoBackend:
             if kind == "gguf":
                 from .diffusion_gguf_exact import install_exact_dequant
                 from .diffusion_gguf_lowbit import install_lowbit_iq
-                from .diffusion_gguf_mmap import install_gguf_mmap
+                from .diffusion_gguf_mmap import install_gguf_mmap, refuse_cast_without_ram
 
                 install_lowbit_iq(logger)
                 install_exact_dequant(logger)
                 install_gguf_mmap(logger)
+                from .video_ltx25_lowram import gguf_dit_dtype
+
+                refuse_cast_without_ram(
+                    checkpoint_path, gguf_dit_dtype(kind, dtype, lowram_target is not None)
+                )
                 sf_kwargs["quantization_config"] = diffusers.GGUFQuantizationConfig(
                     compute_dtype = dtype
                 )
@@ -18190,6 +18239,9 @@ class VideoBackend:
         from .video_wan_time_rows import install_for_pipe as install_wan_time_rows
 
         wan_frame_rows = install_wan_time_rows(pipe, logger)
+        if kind == "pipeline" and fam.name == "ltx-2":
+            from .video_ltx2 import ltx23_pipeline_identifier
+            variant_id = ltx23_pipeline_identifier(pipe, display_repo_id, repo_id)
         cache_request = normalize_transformer_cache(transformer_cache)
         cache_auto = transformer_cache is None or cache_request == TC_AUTO
         cache_auto_live = cache_auto and auto_step_cache_allowed(effective_speed)
@@ -22564,6 +22616,12 @@ class VideoBackend:
                             len(dmd_ts),
                         )
                     steps, guidance, negative_prompt = len(dmd_ts), 1.0, None
+                # None is "not named", an empty text is "none".
+                unnamed_negative = (
+                    _default_negative_prompt(state) if max(guidance, guidance_2 or 0) > 1 else None
+                )
+                if negative_prompt is None:
+                    negative_prompt = unnamed_negative
                 if isinstance(state.pipe, video_sd_cpp.NativeVideoRuntime):
                     return video_sd_cpp.generate(
                         self,
@@ -23434,6 +23492,9 @@ class VideoBackend:
                     kwargs["prompt"] = [prompt] + [rider.prompt for rider in riders]
                     row_seeds = [int(seed)] + [int(rider.seed) for rider in riders]
                     kwargs["generator"] = row_generators(row_seeds, generator_device)
+                    for rider in riders:
+                        if rider.negative_prompt is None:
+                            rider.negative_prompt = unnamed_negative
                     negatives = [negative_prompt] + [rider.negative_prompt for rider in riders]
                     if not fam.supports_cfg:
                         for rider in riders:
@@ -25460,6 +25521,8 @@ class VideoBackend:
                 else None
             ),
             "transformer_quant": state.transformer_quant,
+            "transformer_stored_precision": stored_transformer_precision(state.pipe),
+            "text_encoder_stored_precision": stored_text_encoder_precision(state.pipe),
             "precision_options": precision_options(
                 fam.name,
                 state.base_repo,
@@ -25525,20 +25588,10 @@ class VideoBackend:
             "defaults": {
                 "steps": default_steps,
                 "guidance": default_guidance,
+                "negative_prompt": _default_negative_prompt(state),
                 "fixed_recipe": state_dmd_timesteps(state) is not None,
                 "from_lora": _defaults_from_lora(fam, getattr(state, "pipe", None)),
-                "num_frames": fam.default_num_frames,
-                "fps": fam.default_fps,
-                "fps_range": list(fam.fps_range) if fam.fps_range else None,
-                "fps_choices": list(fam.fps_choices),
-                "min_num_frames": max(int(fam.frame_offset), int(fam.min_num_frames)),
-                "max_num_frames": fam.max_num_frames,
-                "frame_step": fam.frame_step,
-                "frame_offset": fam.frame_offset,
-                "duration_presets": list(fam.duration_presets),
-                "resolution_multiple": fam.resolution_multiple,
-                "resolution_presets": [list(p) for p in fam.resolution_presets],
-                **_custom_size_defaults(fam),
+                **video_family_limits(fam),
                 "canvas_short_edge": _keyframe_canvas(fam)[0],
                 "canvas_max_pixels": _keyframe_canvas(fam)[1],
                 "canvas_from_presets": video_family_uses_i2v_pipeline(fam),
@@ -25560,6 +25613,7 @@ class VideoBackend:
             "request_prefetch": request_prefetch_status(getattr(state, "pipe", None)),
             "resolved": resolved,
             "load_notice": getattr(state, "load_notice", None),
+            "weights_notice": getattr(state, "weights_notice", None),
             **({} if getattr(state, "engine", None) == "sd_cpp" else slower_status()),
             "processor_notice": getattr(state, "processor_notice", None),
             "engine_build": getattr(state, "engine_build", None),
@@ -25578,17 +25632,6 @@ def refuse_without_guardrail_access(
     refusal = guardrail_access_preflight(str(repo_id), hf_token, local_files_only = local_files_only)
     if refusal:
         raise ValueError(refusal)
-
-
-def _custom_size_defaults(fam: Any) -> dict[str, Any]:
-    bounds = video_custom_size_bounds(fam)
-    if bounds is None:
-        return {}
-    return {
-        "custom_size_min_pixels": bounds[0],
-        "custom_size_max_pixels": bounds[1],
-        "custom_size_max_aspect": bounds[2],
-    }
 
 
 def _ui_default_resolution(fam: Any) -> Optional[list[int]]:

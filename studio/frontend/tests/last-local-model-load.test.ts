@@ -41,13 +41,16 @@ globalThis.fetch = (async (_input: string, init?: RequestInit) => {
         ? body.loaded_at + (serverNow - body.client_now)
         : body.loaded_at;
     const current = backend.record;
+    const restoreId = current?.restoreId ?? null;
+    const beforeRestore = "restoreId" in body && body.restoreId !== restoreId;
     const beaten =
-      current &&
-      typeof current.loaded_at === "number" &&
-      typeof shifted === "number" &&
-      shifted < current.loaded_at;
+      beforeRestore ||
+      (current &&
+        typeof current.loaded_at === "number" &&
+        typeof shifted === "number" &&
+        shifted < current.loaded_at);
     if (!beaten) {
-      backend.record = { ...body, loaded_at: shifted };
+      backend.record = { ...body, loaded_at: shifted, restoreId };
       delete (backend.record as { client_now?: unknown }).client_now;
     }
     return {
@@ -203,3 +206,81 @@ test("an aborted read rejects rather than falling back", async () => {
   controller.abort();
   await assert.rejects(() => readLastLocalModelLoad(controller.signal));
 });
+
+for (const pendingSync of [false, true]) {
+  test(`restore ignores a newer ${pendingSync ? "pending" : "synced"} pre-restore choice`, async () => {
+    reset();
+    store.set(LEGACY_KEY, JSON.stringify({
+      id: "Beta", kind: "model", loadedAt: Date.now(), pendingSync,
+    }));
+    backend.record = {
+      id: "Alpha", kind: "model", loaded_at: Date.now() - 60_000, restoreId: "first",
+    };
+    assert.equal((await readLastLocalModelLoad())?.id, "Alpha");
+    assert.equal((await readLastLocalModelLoad())?.id, "Alpha");
+    assert.equal(puts.some((put) => put.id === "Beta"), false);
+    backend.status = 404;
+    assert.notEqual((await readLastLocalModelLoad())?.id, "Beta");
+  });
+}
+
+test("a second, empty restore clears the previous restore's pending model", async () => {
+  reset();
+  backend.record = { restoreId: "first" };
+  assert.equal(await readLastLocalModelLoad(), null);
+  backend.status = 503;
+  recordLastLocalModelLoad({ id: "Beta", kind: "model" });
+  assert.equal(legacy()?.restoreId, "first");
+  backend = { record: { restoreId: "second" } };
+  assert.equal(await readLastLocalModelLoad(), null);
+  backend.status = 404;
+  assert.equal(await readLastLocalModelLoad(), null);
+  assert.equal(puts.some((put) => put.id === "Beta"), false);
+});
+
+test("a new offline load after restore still wins and syncs despite clock skew", async () => {
+  reset();
+  serverSkewMs = 86_400_000;
+  backend.record = {
+    id: "Alpha", kind: "model", loaded_at: Date.now() + serverSkewMs - 60_000, restoreId: "first",
+  };
+  await readLastLocalModelLoad();
+  backend.status = 503;
+  recordLastLocalModelLoad({ id: "Beta", kind: "model" });
+  backend.status = 200;
+  assert.equal((await readLastLocalModelLoad())?.id, "Beta");
+  assert.equal(puts.at(-1)?.restoreId, "first");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(legacy()?.pendingSync, false);
+  assert.equal(legacy()?.restoreId, "first");
+});
+
+test("a delayed acknowledgement cannot mark a load from a new restore synced", async () => {
+  reset();
+  backend.record = { restoreId: "first" };
+  await readLastLocalModelLoad();
+  const loadedAt = Date.now();
+  recordLastLocalModelLoad({ id: "Beta", kind: "model", loadedAt });
+  store.set(LEGACY_KEY, JSON.stringify({ ...legacy(), restoreId: "second" }));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(legacy()?.restoreId, "second");
+  assert.equal(legacy()?.pendingSync, true);
+});
+
+for (const retry of [false, true]) {
+  test(`in a tab open since before a restore, a ${retry ? "retry loses" : "model picked by hand is kept"}`, async () => {
+    reset();
+    backend.record = { restoreId: "first" };
+    await readLastLocalModelLoad();
+    backend.record = {
+      id: "Alpha", kind: "model", loaded_at: Date.now() - 60_000, restoreId: "second",
+    };
+    recordLastLocalModelLoad({
+      id: "Beta", kind: "model", ...(retry ? { loadedAt: Date.now() - 1000 } : {}),
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(backend.record.id, retry ? "Alpha" : "Beta");
+    assert.equal((await readLastLocalModelLoad())?.id, retry ? "Alpha" : "Beta");
+    assert.equal(legacy()?.restoreId, "second");
+  });
+}

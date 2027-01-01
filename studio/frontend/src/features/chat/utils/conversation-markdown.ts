@@ -6,15 +6,13 @@ import {
   mcpServerFromProvenance,
   mcpToolFromProvenance,
 } from "./mcp-tool-name.ts";
-import { readableSourceMarks } from "../../../lib/source-marks.ts";
+import { numberedSourceMarks } from "../../../components/assistant-ui/citation-refs.ts";
 
 export type ConversationMarkdownMessage = {
   readonly role: string;
   readonly content: string;
 };
 
-export const CONVERSATION_MARKDOWN_FORMAT = "markdown";
-export const CONVERSATION_MARKDOWN_LABEL = "Markdown";
 export const CONVERSATION_MARKDOWN_EXTENSION = "md";
 export const CONVERSATION_MARKDOWN_MIME_TYPE = "text/markdown";
 export const CONVERSATION_MARKDOWN_FRAME_PREFIX = "<!-- unsloth-chat-v1:";
@@ -54,12 +52,12 @@ const GENERATED_AUDIO_PLACEHOLDER = "[generated audio omitted]";
 const INLINE_DATA_PLACEHOLDER = "[inline data omitted]";
 const LINE_BREAK_PATTERN = /[\r\n]/;
 const AUDIO_DATA_URI_PATTERN = /<audio-player\s+src="data:[^"]*"\s*\/>/g;
-// Match both ends, or quoted details in reasoning would spend this block's closer.
+// Match both ends, or details quoted in reasoning use up this block's closer.
 const DETAILS_TAG_PATTERN = /<(\/?)(details)((?:\s[^>]*)?)>/gi;
-// Best-effort closing of open HTML per message; not a security boundary.
+// Closes open HTML; not a security boundary.
 const FENCE_LINE_PATTERN = /^( {0,3})(`{3,}|~{3,})([\s\S]*)$/;
 const INDENTED_CODE_PATTERN = /^(?: {4}|\t)/;
-// No lookbehind: Safari < 16.4 cannot parse it.
+// No lookbehind: Safari < 16.4.
 const CODE_SPAN_PATTERN = /(^|[^`])(`+)(?!`)[\s\S]*?\2(?!`)/g;
 const TAG_OPEN_PATTERN = /^<(\/?)([A-Za-z][^\s/>]*)/;
 const BLOCKQUOTE_PATTERN = /^(?: {0,3}>)+/;
@@ -458,9 +456,15 @@ export function contentBlocksToMarkdownBlocks(
   normalizeToolResult: (result: unknown, toolName?: string) => unknown = (
     result,
   ) => result,
+  role?: unknown,
 ): ConversationMarkdownBlock[] {
+  // Only replies cite; what the user wrote or attached stays as it is.
+  const exportText = (text: string) => {
+    const kept = withoutGeneratedAudioBytes(text);
+    return role === "assistant" ? numberedSourceMarks(kept) : kept;
+  };
   if (typeof content === "string") {
-    return [{ kind: "text", text: readableSourceMarks(withoutGeneratedAudioBytes(content)) }];
+    return [{ kind: "text", text: exportText(content) }];
   }
   if (content == null) {
     return [];
@@ -474,7 +478,7 @@ export function contentBlocksToMarkdownBlocks(
     if (!part || typeof part !== "object") continue;
     const p = part as Record<string, unknown>;
     if (p.type === "text" && typeof p.text === "string") {
-      blocks.push({ kind: "text", text: readableSourceMarks(withoutGeneratedAudioBytes(p.text)) });
+      blocks.push({ kind: "text", text: exportText(p.text) });
     } else if (p.type === "reasoning" || p.type === "thinking") {
       const thinkText =
         typeof p.thinking === "string"
@@ -482,7 +486,7 @@ export function contentBlocksToMarkdownBlocks(
           : typeof p.text === "string"
             ? p.text
             : "";
-      if (thinkText) blocks.push({ kind: "thinking", text: thinkText });
+      if (thinkText) blocks.push({ kind: "thinking", text: exportText(thinkText) });
     } else if (p.type === "tool-call") {
       const toolName = typeof p.toolName === "string" ? p.toolName : "unknown";
       blocks.push({

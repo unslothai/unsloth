@@ -3126,7 +3126,7 @@ export const he = {
           "הורד קובץ GGUF המצוין בבקשת API שעדיין לא הורד. כל מי שיש לו מפתח API יוכל להשתמש בנפח הדיסק וברוחב הפס.",
         idleUnload: "פריקה אוטומטית בעת חוסר פעילות",
         idleUnloadDescription:
-          "פנה זיכרון VRAM לאחר מספר שניות ללא פעילות. 0 שומר אותו טעון, מינימום 60.",
+          "פנה זיכרון VRAM לאחר מספר שניות ללא פעילות. ההודעה הבאה טוענת את המודל מחדש. 0 שומר אותו טעון, מינימום 60.",
         idleSecondsAriaLabel: "שניות לפריקה אוטומטית בחוסר פעילות",
         mediaEnable: "החלף מודל תמונה ווידאו לפי בקשה",
         mediaEnableDescription:
@@ -3137,8 +3137,6 @@ export const he = {
         mediaIdleSecondsAriaLabel:
           "שניות לפריקה אוטומטית בחוסר פעילות של תמונה ווידאו",
         mediaIdlePaused: "מושהה כאשר 'שמור מודל בזיכרון GPU' מופעל.",
-        idleNeedsEnable: "הפעל תחילה את 'החלף מודל לפי בקשה'.",
-        idleActiveViaEnv: "מופעל דרך משתנה הסביבה UNSLOTH_MODEL_IDLE_TTL.",
         loadError: "טעינת הגדרות ההחלפה האוטומטית של מודלים נכשלה.",
         saveError: "שמירת הגדרות ההחלפה האוטומטית של מודלים נכשלה.",
         idleError: "הזן 0 כדי לשמור את המודל טעון, או לפחות 60 שניות.",
@@ -3466,17 +3464,20 @@ export const he = {
         descriptionCpu:
           "התקנה קלה (GGUF). לא נמצא GPU נתמך, ולכן ההתקנה המלאה מוסיפה אימון על ה-CPU.",
         action: "שדרג להתקנה מלאה",
+        enableFast: "הפעלת יצירה מהירה",
         confirmTitle: "צריך להתקין את PyTorch",
         confirmDescription:
-          "אימון, ייצוא, וידאו ויצירת תמונות מהירה דורשים PyTorch, שדורש 5 GB של שטח דיסק.",
+          "יצירת וידאו ותמונות מהירה פי 4, אימון וייצוא דורשים PyTorch, שדורש 5 GB של שטח דיסק.",
         confirmDescriptionCpu:
           "אימון על המעבד של המחשב הזה דורש PyTorch, שדורש 5 GB של שטח דיסק. הוא איטי בהרבה מאשר על כרטיס מסך.",
         runCommand: "סגרו את Unsloth ולאחר מכן הריצו את הפקודה הזו במחשב שבו הוא מותקן:",
         modelTitle: "המודל הזה דורש PyTorch",
-        modelDescription: "PyTorch תופס 5 GB של שטח דיסק. גרסת ה-GGUF פועלת בלעדיו.",
-        modelDescriptionNoGguf: "PyTorch תופס 5 GB של שטח דיסק. למודל הזה אין גרסת GGUF.",
+        modelDescription:
+          "יצירת וידאו ותמונות מהירה פי 4, אימון וייצוא דורשים PyTorch, שדורש 5 GB של שטח דיסק. גרסת ה-GGUF פועלת בלעדיו.",
+        modelDescriptionNoGguf:
+          "יצירת וידאו ותמונות מהירה פי 4, אימון וייצוא דורשים PyTorch, שדורש 5 GB של שטח דיסק. למודל הזה אין גרסת GGUF.",
         useGguf: "שימוש ב-GGUF",
-        installPyTorch: "התקנת PyTorch",
+        install: "התקנה",
         keywords:
           "full install upgrade סוג התקנה התקנה מלאה שדרוג צ'אט בלבד chat only gguf add training אימון train fine-tune pytorch torch ייצוא וידאו יצירת תמונות safetensors",
       },
@@ -4099,7 +4100,7 @@ export const he = {
         keepResident: "שמור מודל בזיכרון ה-GPU",
         keepResidentDescription: "הישאר ב-VRAM בין פרומפטים.",
         keepResidentHint:
-          "אל תחזיר את המשקולות ל-RAM של המערכת כל עוד המודל טעון. מכבה פריקה אוטומטית בחוסר פעילות, וכאשר המשקולות אכן יושבות ב-RAM של המחשב המארח (זיכרון מאוחד, או פריקה חלקית ל-GPU) מעביר גם --mlock כדי שמערכת ההפעלה לא תוציא אותן לדפדוף זיכרון ותצטרך להעלותן מחדש בפרומפט הבא.",
+          "אל תחזיר את המשקולות ל-RAM של המערכת כל עוד המודל טעון. מכבה פריקה אוטומטית בחוסר פעילות, וכאשר המשקולות אכן יושבות ב-RAM של המחשב המארח (זיכרון מאוחד, או פריקה חלקית ל-GPU) מעביר גם --mlock כדי שמערכת ההפעלה לא תוציא אותן לדפדוף זיכרון ותצטרך להעלותן מחדש בפרומפט הבא. Windows עדיין יכול להעביר את המודל ל-RAM כשהמחשב נכנס למצב שינה.",
         noRamReserve: "אל תשריין RAM של המערכת עבור המודל",
         noRamReserveDescription:
           "הפחת את זיכרון ה-RAM המארח המוחזק עבור משקולות המודל.",
@@ -6835,6 +6836,7 @@ export const he = {
       descriptionPlaceholder: "{{char}} הוא שומר מגדלור בגמלאות ש...",
       greetings: "ברכות פתיחה",
       greetingsHint: "איך צ'אט חדש נפתח.",
+      greetingsOpenWith: "צ'אטים חדשים נפתחים עם “{greeting}”. החצים שמתחתיה עוברים לברכות האחרות.",
       mainGreeting: "ראשית",
       alternateGreeting: "חלופה {number}",
       addGreeting: "הוסף ברכה",
@@ -7671,6 +7673,7 @@ export const he = {
       chatFilesWaiting: "{count} יצורפו לאחר טעינת מודל שיכול לקרוא אותם.",
       openFilesFailed: "לא ניתן לפתוח את הקבצים",
       editImageFailed: "לא ניתן לפתוח את התמונה לעריכה",
+      notChatModel: "{name} אינו מודל צ׳אט",
       speechModel: "{name} הוא מודל דיבור",
       speechModelDescription: "בחר אותו מתפריט המודלים בדף האודיו.",
       noMediaLink: "השרת לא החזיר קישור להפעלת קובץ זה.",

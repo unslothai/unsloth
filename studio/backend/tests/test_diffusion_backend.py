@@ -2781,10 +2781,10 @@ def _load_ideogram(backend, tmp_path):
 def test_ideogram_rejects_single_file_and_gguf_kinds(fake_runtime, tmp_path):
     backend = DiffusionBackend()
     write_whole(tmp_path / "model.gguf")
-    with pytest.raises(ValueError, match = "full diffusers pipeline"):
+    with pytest.raises(ValueError, match = "Pick the full repository"):
         _load_into(backend, tmp_path, base_repo = None, family_override = "ideogram-4")
     write_whole(tmp_path / "model.safetensors")
-    with pytest.raises(ValueError, match = "full diffusers pipeline"):
+    with pytest.raises(ValueError, match = "Pick the full repository"):
         _load_into(
             backend,
             tmp_path,
@@ -2812,6 +2812,40 @@ def test_generate_ideogram_custom_guidance_nulls_schedule(fake_runtime, tmp_path
     call = backend._state.pipe.last_kwargs
     assert call["guidance_scale"] == 5.0
     assert "guidance_schedule" in call and call["guidance_schedule"] is None
+
+
+def test_generate_hunyuanimage_guidance_reaches_its_guiders(fake_runtime, tmp_path, monkeypatch):
+    diffusers = sys.modules["diffusers"]
+    monkeypatch.setattr(diffusers, "__version__", "0.42.1", raising = False)
+    monkeypatch.setattr(diffusers, "HunyuanImagePipeline", _FakePipeline, raising = False)
+    monkeypatch.setattr(
+        diffusers, "HunyuanImageTransformer2DModel", _FakeTransformer, raising = False
+    )
+    _write_pipeline(tmp_path, "HunyuanImagePipeline")
+    backend = DiffusionBackend()
+    backend.load_pipeline(str(tmp_path), family_override = "hunyuanimage-2.1")
+    pipe = backend._state.pipe
+    # The values of the published guider files; the second one steers a prompt with quoted text.
+    pipe.guider = types.SimpleNamespace(guidance_scale = 3.5)
+    pipe.ocr_guider = types.SimpleNamespace(guidance_scale = 3.5)
+
+    def used(**request):
+        backend.generate(prompt = "a sloth", steps = 50, negative_prompt = "blur", **request)
+        scales = {pipe.guider.guidance_scale, pipe.ocr_guider.guidance_scale}
+        return scales, pipe.last_kwargs["negative_prompt"]
+
+    default = backend.status()["generation_defaults"]["guidance"]
+    assert used(guidance = default) == ({3.5}, "blur")
+    assert used(guidance = 6.0) == ({6.0}, "blur")
+    # As in the makers' code: no negative branch, also below 1.
+    assert used(guidance = 1.0) == ({1.0}, None)
+    assert used(guidance = 0.0) == ({1.0}, None)
+    assert used(guidance = default)[0] == {3.5}
+
+    # The distilled build has no guiders and reads the call's value.
+    pipe.guider = pipe.ocr_guider = None
+    backend.generate(prompt = "a sloth", steps = 8, guidance = 3.25)
+    assert pipe.last_kwargs["distilled_guidance_scale"] == 3.25
 
 
 def _load_lumina(backend, tmp_path):
@@ -6439,9 +6473,10 @@ def test_dense_quant_prefetch_needed_gates(fake_runtime, monkeypatch):
         is True
     )
     assert backend._dense_quant_prefetch_needed(fam, {"transformer_quant": "none"}) is False
-    assert (
-        backend._dense_quant_prefetch_needed(fam, {"transformer_quant": "fp8", "speed_mode": "off"})
-        is False
+    # Speed Off turns Auto off; the load still builds a named precision.
+    assert backend._dense_quant_prefetch_needed(fam, {"speed_mode": "off"}) is False
+    assert backend._dense_quant_prefetch_needed(
+        fam, {"transformer_quant": "fp8", "speed_mode": "off"}
     )
     monkeypatch.setattr(
         dmod, "resolve_dense_quant_candidate", lambda **kw: types.SimpleNamespace(prequant = True)
@@ -9355,7 +9390,7 @@ _H3_ENCODER_REPOS = {
 }
 
 
-def _h3_image_download_plan(monkeypatch, tmp_path, encoder_repos, te_request):
+def _h3_image_download_plan(monkeypatch, tmp_path, encoder_repos, te_request, **kwargs):
     index = tmp_path / "model_index.json"
     index.write_text(
         json.dumps(
@@ -9386,8 +9421,127 @@ def _h3_image_download_plan(monkeypatch, tmp_path, encoder_repos, te_request):
         raising = False,
     )
     return DiffusionBackend().download_plan(
-        "MiniMaxAI/MiniMax-H3-Image", model_kind = "pipeline", text_encoder_quant = te_request
+        "MiniMaxAI/MiniMax-H3-Image", model_kind = "pipeline", text_encoder_quant = te_request, **kwargs
     )
+
+
+def _two_cuda_cards(monkeypatch, capabilities):
+    """PyTorch's device bookkeeping (c10/cuda/CUDAFunctions.cpp); opening a context fails the test."""
+    import torch
+    from core.inference import diffusion_device as dd
+
+    cuda = types.SimpleNamespace(target = -1, asked = [])
+
+    def index(device):
+        got = (
+            torch.device(device).index
+            if isinstance(device, str)
+            else getattr(device, "index", device)
+        )
+        return max(cuda.target, 0) if got is None else got
+
+    def opened(*_a, **_k):
+        pytest.fail("a download plan opened a CUDA context")
+
+    def properties(device = None):
+        cuda.asked.append(index(device))
+        return types.SimpleNamespace(total_memory = 16 << 30, integrated = False, uuid = None)
+
+    def exchange(ordinal):
+        if ordinal != 0:
+            cuda.target = ordinal
+
+    def set_device(ordinal):
+        if ordinal != 0:
+            opened()
+        cuda.target = -1
+
+    for name, value in {
+        "is_available": lambda: True,
+        "current_device": lambda: max(cuda.target, 0),
+        "_maybe_exchange_device": exchange,
+        "set_device": set_device,
+        "device": opened,
+        "mem_get_info": opened,
+        "get_device_properties": properties,
+        "get_device_capability": lambda device = None: capabilities[index(device)],
+    }.items():
+        monkeypatch.setattr(torch.cuda, name, value, raising = False)
+    monkeypatch.setattr(torch.accelerator, "set_device_index", set_device)
+    monkeypatch.setattr(torch.version, "hip", None, raising = False)
+    monkeypatch.setattr(
+        "utils.hardware.hardware._context_free_cuda_memory_info", lambda i, total: total - (2 << 30)
+    )
+    monkeypatch.setattr(
+        DiffusionBackend,
+        "_target_for_ordinal",
+        lambda self, fam, ordinal: dd._cuda_or_rocm_target(torch, is_rocm = False, ordinal = ordinal),
+    )
+    return cuda
+
+
+def test_h3_preview_does_not_activate_the_selected_card(monkeypatch, tmp_path):
+    from core.inference import diffusion_minimax_h3_image as h3
+
+    cuda = _two_cuda_cards(monkeypatch, [(8, 9), (8, 6)])
+    monkeypatch.setenv(h3.HOST_BUDGET_ENV, "128")
+    monkeypatch.delenv(h3.VRAM_BUDGET_ENV, raising = False)
+    plan = _h3_image_download_plan(monkeypatch, tmp_path, _H3_ENCODER_REPOS, None, gpu_ordinal = 1)
+    assert plan["plan_failed"] is False
+    assert any(entry["repo_id"] == "unsloth/MiniMax-H3-FP8" for entry in plan["entries"])
+    assert set(cuda.asked) == {1}
+    assert cuda.target == -1
+
+
+def test_h3_image_is_refused_before_the_download_where_its_load_refuses_the_ram(
+    monkeypatch, tmp_path
+):
+    from core.inference import diffusion_memory
+    from core.inference.diffusion_families import detect_family
+
+    cuda = _two_cuda_cards(monkeypatch, [(8, 9), (8, 6)])
+
+    def asked(ram_gib, **kwargs):
+        monkeypatch.setattr(diffusion_memory, "_host_ram_capacity_mib", lambda: ram_gib * 1024)
+        plan = _h3_image_download_plan(
+            monkeypatch, tmp_path, _H3_ENCODER_REPOS, None, gpu_ordinal = 1, **kwargs
+        )
+        before_the_unload = DiffusionBackend().precision_refusal_before_unload(
+            detect_family("MiniMaxAI/MiniMax-H3-Image"),
+            "MiniMaxAI/MiniMax-H3-Image",
+            kind = "pipeline",
+            base_repo = None,
+            gguf_filename = None,
+            hf_token = None,
+            gpu_ordinal = 1,
+        )
+        return plan["incompatible_reason"], before_the_unload
+
+    said, before_the_unload = asked(12)
+    assert "this computer has 12.0 GB. Choose the GGUF instead." in said
+    assert before_the_unload == said
+    assert asked(32) == (None, None)
+    assert asked(12, memory_verdict = False)[0] is None
+    assert set(cuda.asked) == {1}
+
+
+def test_h3_preview_refuses_fp8_for_the_selected_card(monkeypatch):
+    from core.inference.media_plan import media_plan_scope
+
+    _two_cuda_cards(monkeypatch, [(8, 9), (8, 6)])
+    monkeypatch.setattr(
+        "core.inference.diffusion_precision.torchao_quantize_importable", lambda: True
+    )
+    request = dict(
+        model_kind = "pipeline",
+        transformer_quant = "fp8",
+        repo_id = "MiniMaxAI/MiniMax-H3-Image",
+    )
+    fam = detect_family("MiniMaxAI/MiniMax-H3-Image")
+    with media_plan_scope():
+        DiffusionBackend().assert_precision_available(fam, gpu_ordinal = 0, **request)
+        with pytest.raises(RuntimeError, match = "this card is 8.6"):
+            DiffusionBackend().assert_precision_available(fam, gpu_ordinal = 1, **request)
 
 
 @pytest.mark.parametrize("no_mirror", [False, True])
@@ -11419,6 +11573,8 @@ def test_download_plan_drops_a_repo_the_fallback_root_holds_whole(monkeypatch, t
         size = 7 * GB,
     )
 
+    # Not this machine's: a Mac with 7 GB refuses the model.
+    monkeypatch.setattr("core.inference.diffusion.snapshot_device_memory", _unified_snapshot(64))
     plan = _flux_download_plan()
 
     assert plan["entries"] == []
@@ -15659,6 +15815,62 @@ def test_qwen_true_cfg_gets_an_empty_negative_like_comfy(fake_runtime, tmp_path,
     assert backend._state.pipe.last_kwargs["negative_prompt"] == "blurry"
     backend.generate(prompt = "a sloth", steps = 4, guidance = 1.0)
     assert backend._state.pipe.last_kwargs["negative_prompt"] is None
+
+
+def test_a_guided_request_gets_the_models_text_unless_it_names_one(
+    fake_runtime, tmp_path, monkeypatch
+):
+    diffusers = sys.modules["diffusers"]
+    monkeypatch.setattr(diffusers, "ChromaPipeline", _FakePipeline, raising = False)
+    monkeypatch.setattr(diffusers, "ChromaTransformer2DModel", _FakeTransformer, raising = False)
+    _no_cache(monkeypatch)
+    backend = _loaded_backend(tmp_path, family_override = "chroma")
+    default = backend.status()["default_negative_prompt"]
+    assert default.startswith("This low quality greyscale")
+
+    def run(**asked):
+        out = backend.generate(prompt = "a sloth", steps = 4, **asked)
+        return out["negative_prompt"], backend._state.pipe.last_kwargs["negative_prompt"]
+
+    assert run(guidance = 3.5) == (default, default)
+    assert run(guidance = 3.5, negative_prompt = "rain") == ("rain", "rain")
+    assert run(guidance = 3.5, negative_prompt = "") == (None, None)
+    assert run(guidance = 1.0) == (None, None)
+
+
+def test_the_models_text_stays_with_the_workflows_that_have_it():
+    from core.inference.diffusion import _default_negative_prompt
+
+    def text(
+        family,
+        workflow,
+        name = None,
+    ):
+        state = types.SimpleNamespace(
+            family = detect_family("", family), repo_id = name, base_repo = None, gguf_filename = None
+        )
+        return bool(_default_negative_prompt(state, 4.0, workflow))
+
+    asked = ("txt2img", "img2img", "inpaint", "outpaint", "upscale", "edit", "controlnet", "hires")
+    kept = {
+        name: [w for w in asked if text(name[0], w, name[1])]
+        for name in (
+            ("sdxl", None),
+            ("chroma", None),
+            ("anima", None),
+            ("moss-image", None),
+            ("qwen-image", "Qwen/Qwen-Image-2512"),
+            ("qwen-image", "Qwen/Qwen-Image"),
+        )
+    }
+    assert list(kept.values()) == [
+        ["txt2img"],
+        ["txt2img"],
+        ["txt2img", "inpaint", "controlnet"],
+        ["txt2img", "edit", "controlnet"],
+        ["txt2img", "controlnet"],
+        [],
+    ]
 
 
 def test_guidance_scale_families_get_no_injected_negative(fake_runtime, tmp_path):

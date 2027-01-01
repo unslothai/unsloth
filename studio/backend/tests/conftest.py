@@ -122,6 +122,8 @@ os.environ.setdefault("UNSLOTH_STUDIO_DISABLE_DEVICE_PROBE", "1")
 os.environ.setdefault("UNSLOTH_NVIDIA_LIBRARY_PROBE", "0")
 os.environ.setdefault("UNSLOTH_VULKAN_DEVICE_PROBE", "0")
 os.environ.setdefault("UNSLOTH_SETTLE_DELAY_S", "0")
+# Placement tests plan for made-up cards; a Windows test machine has its own page file.
+os.environ.setdefault("UNSLOTH_DIFFUSION_WINDOWS_COMMIT_BLOCKS", "0")
 
 
 @pytest.fixture(scope = "session")
@@ -237,6 +239,11 @@ def _unsloth_zoo_installed() -> bool:
     except PackageNotFoundError:
         return False
     return True
+
+
+def pytest_make_parametrize_id(val, argname):
+    """pytest puts the test id into PYTEST_CURRENT_TEST, where Windows allows 32,767 characters."""
+    return argname if isinstance(val, (str, bytes)) and len(val) > 1000 else None
 
 
 @pytest.hookimpl(wrapper = True)
@@ -749,6 +756,23 @@ def _forget_load_budget_snapshots():
 
 
 @pytest.fixture(autouse = True)
+def _forget_gpu_residents():
+    """A model a test left on the GPU belongs to the owner, so another account's request gets a 404."""
+
+    def _forget():
+        arbiter = sys.modules.get("core.inference.gpu_arbiter")
+        if not hasattr(arbiter, "_media_need_rollback"):
+            return
+        arbiter._owner = arbiter._owner_account = arbiter._prior_account = None
+        for held in ("_residents", "_accounts", "_media_needs", "_media_need_rollback"):
+            getattr(arbiter, held).clear()
+
+    _forget()
+    yield
+    _forget()
+
+
+@pytest.fixture(autouse = True)
 def _forget_wsl2_pin_switches():
     def _forget():
         for module in _loaded_modules("core.inference.diffusion_memory\n"):
@@ -973,6 +997,29 @@ def _no_token_count_outlives_its_test(monkeypatch):
         # Twice: a call cancelled while it opens books its refund from the ledger thread.
         for _ in range(2):
             ledger.submit(lambda: None).result(timeout = 30)
+
+
+@pytest.fixture(autouse = True)
+def _no_encoder_kernel_check_outlives_its_test(monkeypatch):
+    """Its thread looks the check up when it starts, so a late one calls the stand-in of the next test."""
+    yield
+    if "core.inference.diffusion_te_fused" in sys.modules:
+        from .thread_drain import join_when_started
+        for thread in threading.enumerate():
+            if thread.name == "unsloth-te-kernels" and not join_when_started(thread, timeout = 60):
+                raise RuntimeError("a text encoder kernel check did not finish within 60s")
+
+
+@pytest.fixture(autouse = True)
+def _no_idle_gc_outlives_its_test():
+    """A media load collects garbage a moment later, which would stop a later test for a second."""
+    yield
+    settle = sys.modules.get("core.inference.diffusion_gc_settle")
+    if settle is not None and settle._STATE[0]:
+        with settle._LOCK:
+            settle._STATE[0] = False
+            if settle._HOLD[0] == 0:
+                settle._give_threshold_back_locked()
 
 
 @pytest.fixture(autouse = True)

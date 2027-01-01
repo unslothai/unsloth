@@ -2586,6 +2586,41 @@ def test_wan_ti2v_defaults_applied(fake_runtime):
     assert call["guidance_scale"] == 5.0
 
 
+def test_wan_runs_its_recommended_negative_prompt_unless_a_request_names_one(fake_runtime):
+    backend = VideoBackend()
+    backend.load_pipeline("Wan-AI/Wan2.2-TI2V-5B-Diffusers", model_kind = "pipeline")
+    default = backend.status()["defaults"]["negative_prompt"]
+    assert default.startswith("色调艳丽，过曝，静态") and default.endswith("背景人很多，倒着走")
+
+    def run(**asked):
+        clip = backend.generate(prompt = "a sloth", **asked)
+        return clip["negative_prompt"], backend._state.pipe.last_kwargs["negative_prompt"]
+
+    assert run() == (default, default)
+    assert run(negative_prompt = "rain") == ("rain", "rain")
+    # Empty means none: the text is not put back, and the record says so.
+    recorded, sent = run(negative_prompt = "")
+    assert recorded == "" and not sent
+    # At guidance 1 no negative prompt runs, so none is recorded.
+    assert run(guidance = 1.0) == (None, None)
+
+
+def test_wan_a14b_keeps_the_text_while_one_stage_is_guided(fake_runtime):
+    backend = VideoBackend()
+    backend.load_pipeline("Wan-AI/Wan2.2-T2V-A14B-Diffusers", model_kind = "pipeline")
+    clip = backend.generate(prompt = "a sloth", guidance = 1.0, guidance_2 = 3.0)
+    assert clip["negative_prompt"] == backend.status()["defaults"]["negative_prompt"]
+
+
+def test_a_family_without_a_recommended_text_sends_none(fake_runtime):
+    backend = VideoBackend()
+    backend.load_pipeline(
+        "hunyuanvideo-community/HunyuanVideo-1.5-Diffusers-480p_t2v", model_kind = "pipeline"
+    )
+    assert backend.status()["defaults"]["negative_prompt"] is None
+    assert backend.generate(prompt = "a sloth")["negative_prompt"] is None
+
+
 def test_wan_ti2v_does_not_thread_cfg2(fake_runtime):
     # WanPipeline raises if the single-DiT model is given guidance_scale_2.
     backend = VideoBackend()
@@ -3304,6 +3339,67 @@ def test_base_download_files_ltx23_keeps_only_shared_components():
     assert not any(
         n.startswith(("vae/", "connectors/", "latent_upsampler/", "transformer/")) for n in names
     )
+
+
+@pytest.mark.parametrize("kind", ["pipeline", "gguf"])
+@pytest.mark.parametrize("network", ["offline", "lost"])
+def test_ltx2_leaves_out_the_upsampler_and_still_loads_without_the_hub(
+    tmp_path, monkeypatch, kind, network
+):
+    import huggingface_hub
+    from core.inference import diffusion
+    from core.inference.diffusion_families import prefer_ungated_mirror
+    from core.inference.media_locality import _pipeline_components_present
+
+    index = {
+        "_class_name": "LTX2Pipeline",
+        "transformer": ["diffusers", "LTX2VideoTransformer3DModel"],
+        "vae": ["diffusers", "AutoencoderKLLTX2Video"],
+        "connectors": ["ltx2", "LTX2TextConnectors"],
+        "vocoder": ["ltx2", "LTX2Vocoder"],
+    }
+    names = [f"{part}/config.json" for part in index if part != "_class_name"]
+    names += [n.replace("config.json", "diffusion_pytorch_model.safetensors") for n in names]
+    unused = [
+        "latent_upsampler/config.json",
+        "latent_upsampler/diffusion_pytorch_model.safetensors",
+    ]
+    info = types.SimpleNamespace(
+        siblings = [_sibling(n, 1) for n in ("model_index.json", *names, *unused)]
+    )
+    planned = [n for n, _ in VideoBackend._base_download_files(info, kind)]
+    weights = {"transformer/diffusion_pytorch_model.safetensors"} if kind == "gguf" else set()
+    assert set(planned) == {"model_index.json", *names} - weights
+
+    monkeypatch.setattr(diffusion, "hub_cache_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_CACHE", str(tmp_path))
+    repo = prefer_ungated_mirror("Lightricks/LTX-2", None)
+    folder = tmp_path / f"models--{repo.replace('/', '--')}"
+    snapshot = folder / "snapshots" / ("a" * 40)
+    for name in planned:
+        (snapshot / name).parent.mkdir(parents = True, exist_ok = True)
+        (snapshot / name).write_text(json.dumps(index if name == "model_index.json" else {}))
+    (folder / "refs").mkdir()
+    (folder / "refs" / "main").write_text("a" * 40)
+
+    def _no_route(*_args, **_kwargs):
+        raise ConnectionError("no route to the Hub")
+
+    monkeypatch.setattr(huggingface_hub.HfApi, "model_info", _no_route)
+
+    def _found():
+        return VideoBackend()._predownload_base(
+            "Lightricks/LTX-2", None, kind, local_files_only = network == "offline"
+        )
+
+    assert _found() == str(snapshot)
+    assert _pipeline_components_present(snapshot) == (kind == "pipeline")
+    for part in ("connectors", "vocoder"):
+        weights = snapshot / part / "diffusion_pytorch_model.safetensors"
+        weights.rename(tmp_path / "held")
+        assert _found() is None
+        assert not _pipeline_components_present(snapshot)
+        (tmp_path / "held").rename(weights)
 
 
 def test_hv15_720p_repo_gets_720p_family_defaults():

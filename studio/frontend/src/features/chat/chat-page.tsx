@@ -150,7 +150,7 @@ import {
 import {
   CONVERSATION_MARKDOWN_FORMAT,
   CONVERSATION_MARKDOWN_LABEL,
-} from "./utils/conversation-markdown";
+} from "./utils/conversation-markdown-format";
 import {
   CONVERSATION_HTML_FORMAT,
   CONVERSATION_HTML_LABEL,
@@ -285,6 +285,7 @@ import {
   renameChatItem,
   useChatSidebarItems,
 } from "./hooks/use-chat-sidebar-items";
+import { provideModelReload } from "./hooks/use-gpu-memory-notice";
 import { onSidebarRowsDrawn } from "./hooks/use-sidebar-row-pages";
 import { usePinnedChatsStore } from "./stores/pinned-chats-store";
 import {
@@ -446,6 +447,7 @@ import { ExportFormatItems } from "./components/export-format-items";
 import { useModelDisplayNamesVersion } from "./model-display-names";
 import { syncThreadScroll, trackThreadScroll } from "./thread-scroll-flag";
 import { lazyWithoutSuspense, preloadWhenIdle } from "@/lib/lazy-without-suspense";
+import { isImeKey } from "@/lib/ime-key";
 
 // Not lazy(): a Suspense reveal can be held up to 300 ms, delaying the pane's first open.
 const BrowserPanel = lazyWithoutSuspense(() =>
@@ -2778,11 +2780,7 @@ function ProjectLanding({
                               setRenameDraft(event.target.value)
                             }
                             onKeyDown={(event) => {
-                              if (
-                                event.nativeEvent.isComposing ||
-                                event.keyCode === 229
-                              )
-                                return;
+                              if (isImeKey(event.nativeEvent)) return;
                               if (event.key === "Enter") {
                                 event.preventDefault();
                                 skipRenameBlurRef.current = true;
@@ -3117,7 +3115,7 @@ function connectionPreserveThinking(
   provider: ExternalProviderConfig | null | undefined,
   modelId: string | null | undefined,
 ) {
-  const supported = providerSupportsPreserveThinking(provider?.providerType);
+  const supported = providerSupportsPreserveThinking(provider?.providerType, modelId, provider);
   return {
     supportsPreserveThinking: supported,
     preserveThinking: resolvePreserveThinkingOnLoad({
@@ -4935,6 +4933,13 @@ export function ChatPage({
       activeModelIsDiffusion,
       handleCheckpointChange,
     ],
+  );
+  useEffect(
+    () =>
+      provideModelReload(() =>
+        handleReloadActiveModel(currentRuntimePerModelConfig({ includeMaxSeqLength: true })),
+      ),
+    [handleReloadActiveModel],
   );
   const handleLoadFailedModel = useCallback(
     (config: PerModelConfig, isDiffusion?: boolean) => {

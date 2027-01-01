@@ -11,14 +11,6 @@
   ],
   "entries": [
     {
-      "file": "scripts/prequant_probe.py",
-      "rule": "unsafe-deserialize",
-      "sink": "torch.load",
-      "digest": "a9e1e9849ae6234f",
-      "count": 1,
-      "reason": "Maintainer probe script, not shipped; CKPT is a constant path to a locally built checkpoint."
-    },
-    {
       "file": "studio/backend/core/_chat_template_repairs.py",
       "rule": "dynamic-import",
       "sink": "spec_from_file_location",
@@ -57,6 +49,14 @@
       "digest": "a332a4e1ffe5dbe0",
       "count": 1,
       "reason": "Loads the installed torchao package file it is stubbing around, located via find_spec."
+    },
+    {
+      "file": "studio/backend/core/_triton_guard.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "e8b208e1f7336f95",
+      "count": 1,
+      "reason": "Loads _triton_dual_issue.py from the installed unsloth package, located via find_spec."
     },
     {
       "file": "studio/backend/core/export/reap.py",
@@ -105,6 +105,14 @@
       "digest": "59e72c01edb14c86",
       "count": 1,
       "reason": "Iterates the fixed _UNREGISTERED_BLOCK_METADATA table of diffusers block classes."
+    },
+    {
+      "file": "studio/backend/core/inference/diffusion_compile_workers.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "8a43c55c018acccf",
+      "count": 1,
+      "reason": "Module name comes from _PRELOAD, a fixed tuple of torch and triton modules in this file, not from a model, request or download."
     },
     {
       "file": "studio/backend/core/inference/diffusion_digest_gates.py",
@@ -635,6 +643,14 @@
       "reason": "Every caller passes a fixed unsloth_zoo.hf_xet_health / unsloth_zoo.hf_xet_tuning name."
     },
     {
+      "file": "studio/backend/utils/large_file_maps.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "82518513c27d793b",
+      "count": 1,
+      "reason": "Loads models/_large_file_maps.py, a fixed name, from the installed unsloth package, located via find_spec."
+    },
+    {
       "file": "studio/backend/utils/lean_media_imports.py",
       "rule": "dynamic-import",
       "sink": "import_module",
@@ -961,6 +977,14 @@
       "digest": "8c9ff15e7eed9db1",
       "count": 1,
       "reason": "Loads unsloth's own hf cache helper from the installed package directory; the path is derived from __file__."
+    },
+    {
+      "file": "unsloth/_triton_dual_issue.py",
+      "rule": "dynamic-import",
+      "sink": "runpy.run_path",
+      "digest": "46a0ec96ed1daf96",
+      "count": 1,
+      "reason": "Runs torch_config.py from the installed unsloth_zoo package, located via find_spec."
     },
     {
       "file": "unsloth/_windows_full_speed.py",

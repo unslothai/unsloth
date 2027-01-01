@@ -6683,6 +6683,108 @@ def test_claude_code_thinking_off_reaches_generation_and_counting(monkeypatch, h
     assert counted and all(kwargs == template_kwargs for kwargs in counted)
 
 
+# The first and last lines of the request Claude Code 2.1.330 sends to compact a chat.
+_CLAUDE_CODE_SUMMARY = (
+    "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\n"
+    "- Tool calls will be REJECTED and will waste your only turn.\n\n"
+    "REMINDER: Do NOT call any tools. Respond with plain text only."
+)
+_READ_TOOL = {"name": "Read", "description": "Read a file", "input_schema": {"type": "object"}}
+
+
+@pytest.mark.parametrize(
+    "headers, content, fields, expected",
+    [
+        (_CLAUDE_CODE_UA, _CLAUDE_CODE_SUMMARY, {}, True),
+        (_CLAUDE_CODE_BETA, _CLAUDE_CODE_SUMMARY, {"tool_choice": {"type": "auto"}}, True),
+        (
+            _CLAUDE_CODE_UA,
+            [
+                {"type": "tool_result", "tool_use_id": "t1", "content": "file text"},
+                {"type": "text", "text": _CLAUDE_CODE_SUMMARY},
+                {"type": "text", "text": "<system-reminder>Today is Monday.</system-reminder>"},
+            ],
+            {},
+            True,
+        ),
+        (_CLAUDE_CODE_UA, "Read part_1.txt", {}, False),
+        (_CLAUDE_CODE_UA, f"What does this mean? {_CLAUDE_CODE_SUMMARY}", {}, False),
+        (_CLAUDE_CODE_UA, _CLAUDE_CODE_SUMMARY, {"tool_choice": {"type": "any"}}, False),
+        ({"user-agent": "Anthropic/Python 0.70.0"}, _CLAUDE_CODE_SUMMARY, {}, False),
+    ],
+    ids = ["text", "beta", "blocks", "normal", "quoted", "forced", "other_client"],
+)
+def test_only_a_claude_code_summary_request_is_recognized(headers, content, fields, expected):
+    from routes.inference import _claude_code_wants_summary
+    payload = _basic_payload(
+        messages = [{"role": "user", "content": content}], tools = [_READ_TOOL], **fields
+    )
+    assert _claude_code_wants_summary(payload, _HeaderRequest(headers)) is expected
+
+
+def test_an_earlier_summary_request_does_not_ban_calls_on_the_next_turn():
+    from routes.inference import _claude_code_wants_summary
+    payload = _basic_payload(
+        messages = [
+            {"role": "user", "content": _CLAUDE_CODE_SUMMARY},
+            {"role": "assistant", "content": "<summary>done</summary>"},
+            {"role": "user", "content": "Go on"},
+        ],
+        tools = [_READ_TOOL],
+    )
+    assert _claude_code_wants_summary(payload, _HeaderRequest(_CLAUDE_CODE_UA)) is False
+
+
+@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize(
+    "content, opener_ids, expected",
+    [
+        (_CLAUDE_CODE_SUMMARY, [10, 11], [[10, False], [11, False]]),
+        (_CLAUDE_CODE_SUMMARY, [], None),
+        ("Read part_1.txt", [10], None),
+    ],
+    ids = ["summary", "unknown_opener", "normal_turn"],
+)
+def test_a_claude_code_summary_bans_the_call_opener_and_keeps_its_tools(
+    monkeypatch, stream, content, opener_ids, expected
+):
+    import routes.inference as inf_mod
+
+    sent = []
+
+    class _Built(Exception):
+        pass
+
+    build = inf_mod._build_passthrough_payload
+
+    def _capture(*args, **kwargs):
+        body = build(*args, **kwargs)
+        if "logit_bias" in kwargs:
+            sent.append(body)
+            raise _Built
+        return body
+
+    monkeypatch.setattr(inf_mod, "_build_passthrough_payload", _capture)
+    _mock_backend(monkeypatch, tool_call_opener_ids = lambda: opener_ids)
+    with pytest.raises(_Built):
+        _drive(
+            inf_mod.anthropic_messages(
+                _basic_payload(
+                    messages = [{"role": "user", "content": content}],
+                    tools = [_READ_TOOL],
+                    stream = stream,
+                ),
+                request = _HeaderRequest(_CLAUDE_CODE_UA),
+                current_subject = "t",
+            )
+        )
+    [body] = sent
+    assert body.get("logit_bias") == expected
+    # The prompt must not change, or the server reads the whole chat again.
+    assert body["tool_choice"] == "auto"
+    assert [tool["function"]["name"] for tool in body["tools"]] == ["Read"]
+
+
 def test_the_anthropic_paths_promote_a_replayed_mcp_envelope():
     """Replayed MCP image envelopes must be promoted, or the model reads base64 as text."""
     import inspect

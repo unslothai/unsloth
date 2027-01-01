@@ -151,7 +151,7 @@ def pipeline_parallel_env_apply(model, layout):
     if layout.dp > 1 and not layout.fsdp2:
         from .tp_env import _broadcast_trainable
 
-        dp_mesh = layout.dp_mesh
+        dp_mesh = layout.data_mesh
         _broadcast_trainable(model, dp_mesh)  # DDP's start: dp rank 0's adapter on every replica
         stage.ddp_mesh = dp_mesh
         from .ep_native import ep_env_apply, ep_env_size
@@ -163,7 +163,43 @@ def pipeline_parallel_env_apply(model, layout):
             split = [None] * dist.get_world_size()
             dist.all_gather_object(split, stage.expert_parallel > 1)
             stage.shared_experts = any(split)
+    if layout.cp > 1:
+        _attach_context_parallel(stage, layout)
     return stage
+
+
+def _attach_context_parallel(stage, layout):
+    import torch.distributed as dist
+
+    from ..context_parallel import (
+        ContextParallelManager,
+        _check_cp_model,
+        resolve_cp_backend,
+    )
+    from ..nccl_env import apply_ulysses_graph_register_env
+    from .tp_env import _broadcast_trainable
+
+    backend = resolve_cp_backend(layout.cp_backend or "auto", layout.cp, stage.model, tp = layout.tp)
+    if backend != "ulysses" or layout.fsdp2:
+        raise NotImplementedError(
+            f"Unsloth: {layout.env_vars}: context parallel inside pipeline stages runs the ulysses backend with "
+            f"replicated data parallel ranks (UNSLOTH_FSDP2=0).{_hint()}"
+        )
+    error = None
+    try:
+        _check_cp_model(stage.model, layout.cp, backend, tp = layout.tp, stage = True)
+    except NotImplementedError as exc:
+        error = str(exc)
+    # One stage may hold a layer the others do not: every rank stops, or none.
+    errors = [None] * dist.get_world_size()
+    dist.all_gather_object(errors, error)
+    for error in filter(None, errors):
+        raise NotImplementedError(error)
+    apply_ulysses_graph_register_env(ulysses = True)
+    manager = ContextParallelManager(layout.cp, backend, layout = layout)
+    manager.attach_attention_hooks(stage.model)
+    _broadcast_trainable(stage.model, layout.cp_mesh)
+    stage.cp, stage.sync_mesh, stage.ctx.shards = manager, layout.dp_mesh, manager.group
 
 
 @functools.lru_cache(maxsize = None)
@@ -851,9 +887,7 @@ def _driver_blocker(layout, model):
             parts = _find_parts(model)
         except Exception:
             return None  # the split says what it cannot find
-        if parts.adapter is not None or callable(
-            getattr(type(parts.decoder), "pipeline_stage_forward", None)
-        ):
+        if parts.adapter is not None:
             return f"{type(parts.inner).__name__} (its stages run through a forward of their own)"
     return None
 
@@ -934,7 +968,7 @@ def _refuse_uncarried_router_aux_at_init(trainer_cls, args, model):
     """TRL >= 1.x sets the router aux loss later in __init__, so the stage forward re-checks."""
     if not isinstance(model, nn.Module):
         return
-    from ..parallel_capabilities import _trainer_kind
+    from ..parallel_capabilities import RL_TRAINERS, _trainer_kind
     from .pp_native import (
         _router_aux_coef_of,
         _text_config,
@@ -952,7 +986,7 @@ def _refuse_uncarried_router_aux_at_init(trainer_cls, args, model):
     on = bool(getattr(text, "output_router_logits", False))
     trl = (
         args is not None
-        and _trainer_kind(trainer_cls) in ("sft", "dpo", "grpo", "other_rl")
+        and _trainer_kind(trainer_cls) in ("sft", *RL_TRAINERS)
         and hasattr(args, "router_aux_loss_coef")
         and hasattr(text, "router_aux_loss_coef")
     )
@@ -978,7 +1012,7 @@ def _refuse_uncarried_router_aux_at_init(trainer_cls, args, model):
 
 def _router_aux_coef_at_init(trainer_cls, args, model):
     """TRL rewrites the router aux config in its __init__, after this check, from args.router_aux_loss_coef."""
-    from ..parallel_capabilities import _trainer_kind
+    from ..parallel_capabilities import RL_TRAINERS, _trainer_kind
     from .pp_native import _PP_MOE_AUX_FAMILIES
 
     if not isinstance(model, nn.Module):
@@ -991,7 +1025,7 @@ def _router_aux_coef_at_init(trainer_cls, args, model):
     coef = getattr(owner, "router_aux_loss_coef", getattr(text, "router_aux_loss_coef", 0)) or 0
     on = bool(getattr(text, "output_router_logits", False))
     if (
-        _trainer_kind(trainer_cls) in ("sft", "dpo", "grpo", "other_rl")
+        _trainer_kind(trainer_cls) in ("sft", *RL_TRAINERS)
         and args is not None
         and hasattr(args, "router_aux_loss_coef")
         and hasattr(text, "router_aux_loss_coef")
@@ -1264,8 +1298,11 @@ def _first_stage_batch(stage, input_ids, labels, extra, count):
     if getattr(stage, "num_stages", 1) <= 1 or not dist.is_available() or not dist.is_initialized():
         return input_ids, labels, extra, count
     tp_mesh = getattr(stage, "tp_mesh", None)
-    if tp_mesh is not None and tp_mesh.size() > 1:
-        group = tp_mesh.get_group()
+    cp = getattr(stage, "cp", None)
+    for mesh in (tp_mesh, None if cp is None else cp.mesh):
+        if mesh is None or mesh.size() <= 1:
+            continue
+        group = mesh.get_group()
         src = dist.get_process_group_ranks(group)[0]
         input_ids, labels, extra, count = _broadcast_batch(
             stage, src, group, input_ids, labels, extra, count
@@ -1573,6 +1610,7 @@ def _window_rows(
     train = True,
     one_step = False,
     pack = True,
+    alone = False,
 ):
     """Every dp replica must run the same schedule steps, so the plan is shared."""
     import torch.distributed as dist
@@ -1642,6 +1680,8 @@ def _window_rows(
         plan_lengths = [max(int(x), 1) for x in shared.tolist()]
     else:
         plan_lengths = lengths
+    seq = _dp_most(stage, window[0][0].shape[1]) if alone else None
+    one_step = one_step or (alone and plan_lengths[0] <= _ONE_FORM_TOKENS)
     if one_step:
         units = -(-len(plan_lengths) // per_mb)
         if cap is not None and units > max(cap, floor):
@@ -1660,10 +1700,28 @@ def _window_rows(
         # Planned from dp-shared lengths: a replica's i-th longest row is at most the shared i-th, so its rows fit.
         best = _pack_plan(plan_lengths, per_mb, p, floor, cap, launch, width)
         if best is not None and (
-            over or best[0] < _fold_cost(plan, plan_lengths, per_mb, p, launch)
+            over or _pack_pays(stage, best[0], plan_lengths, per_mb, plan, one_step, m0, seq)
         ):
             packed = (best[1], best[2], best[3][: len(rows)], floor)
     return rows, per_mb, plan, packed
+
+
+def _pack_pays(stage, packed, lengths, per_mb, plan, one_step, m0, seq):
+    """Short rows also pack on a tie: a run with two forms compiles its layers twice."""
+    p, launch = stage.num_stages, launch_tokens(stage)
+    cost = _fold_cost(plan, lengths, per_mb, p, launch)
+    # Batches without padding count as one form only once the run has packed one.
+    started = stage.__dict__.get("_unsloth_fold_stats", {}).get("packed")
+    one_form = (
+        (one_step or launch > 0)
+        and lengths[0] <= _ONE_FORM_TOKENS
+        and bool(started or lengths[-1] < (seq or lengths[0]))
+    )
+    if packed > cost or (packed == cost and not one_form):
+        return False
+    if seq is None:
+        return True
+    return packed * (1 if one_form else 1.1) <= (m0 + p - 1) * (per_mb * seq + launch)
 
 
 def _dp_most(stage, value):
@@ -1766,7 +1824,8 @@ def _packs_documents(stage):
     cached = stage.__dict__.get("_unsloth_pp_packs")
     if cached is None:
         try:
-            cached = bool(_attention_keeps_documents(stage))
+            # Under cp documents stay rows of their own: the schedule does not carry the lengths to split packed rows.
+            cached = stage.cp is None and bool(_attention_keeps_documents(stage))
         except Exception:
             cached = False
         import torch.distributed as dist
@@ -1794,6 +1853,8 @@ def _plain_rows(rows):
 
 
 _PACK_BUCKET = 32
+# Packed attention costs more on longer rows (6.7% of a step at 4 x 2048), more than one compile saves.
+_ONE_FORM_TOKENS = 1024
 
 
 def _bins_fit(lengths, m, capacity):
@@ -2106,6 +2167,37 @@ def _add_fold_reset(trainer):
         trainer.add_callback(_UnslothPPFoldReset())
 
 
+def _compile_long_runs(trainer, stage, state):
+    """Compiles the layers paused by settle_pipeline_moe_defaults when the steps ahead pay for it, on all ranks or none."""
+    least = trainer.__dict__["_unsloth_compile_from_steps"]
+    ahead = state.max_steps - state.global_step if state.max_steps > 0 else None  # None: unknown
+    pays = torch.tensor(int(ahead is None or ahead >= least), device = _comm_device(stage))
+    _dist().all_reduce(pays, op = _dist().ReduceOp.MIN)
+    if pays:
+        from ._block_compile import pause_block_compile
+
+        pause_block_compile(stage.model, False)
+        trainer.__dict__["_unsloth_compile_from_steps"] = (
+            0  # compiled now: a later train() keeps it
+        )
+        return
+    _print_rank0(
+        f"Unsloth: pipeline parallel trains these mixture-of-experts layers without torch.compile: compiling pays "
+        f"back after about {least} steps and this run has {ahead} ahead. UNSLOTH_BLOCK_COMPILE=1 compiles them anyway."
+    )
+
+
+def _add_compile_long_runs(trainer, stage):
+    from transformers import TrainerCallback
+    class _UnslothPPCompileLongRuns(TrainerCallback):
+        def on_train_begin(self, args, state, control, **kwargs):
+            if trainer.__dict__.get("_unsloth_compile_from_steps"):
+                _compile_long_runs(trainer, stage, state)
+
+    if trainer.__dict__.get("_unsloth_compile_from_steps"):
+        trainer.add_callback(_UnslothPPCompileLongRuns())
+
+
 def _add_tied_exchange(trainer, stage):
     from transformers import TrainerCallback
     class _UnslothPPTiedExchange(TrainerCallback):
@@ -2177,8 +2269,8 @@ def _pp_training_step(
             loss = sum(_pp_batch_step(self, model, stage, *entry, scaler) for entry in window)
         return loss.detach().to(self.args.device)
     if ga <= 1 and documents is None and _packs_alone(self, stage, input_ids, side, n):
-        plan = _window_rows(stage, [(input_ids, labels, side)])
-        if _packed_saves(stage, plan[3], *input_ids.shape):
+        plan = _window_rows(stage, [(input_ids, labels, side)], alone = True)
+        if plan[3] is not None:
             return (
                 _pp_window_step(self, model, stage, None, n, scaler, plan = plan)
                 .detach()
@@ -2198,18 +2290,6 @@ def _packs_alone(trainer, stage, input_ids, extra, n):
         return False
     may = input_ids.shape[0] > 1 and _foldable(trainer, stage, input_ids, extra, n, alone = True)
     return _dp_agree(stage, may and _packs_documents(stage), input_ids.shape[0])
-
-
-def _packed_saves(stage, packed, rows, seq):
-    """Packing must cost at least a tenth less, since padded rows repeat their step shapes."""
-    if packed is None:
-        return False
-    m, width, _, floor = packed
-    m0, pad0 = resolve_microbatches(stage, rows)
-    p = stage.num_stages
-    launch = launch_tokens(stage)
-    padded = (m0 + p - 1) * ((rows + pad0) // m0 * _dp_most(stage, seq) + launch)
-    return (max(m, floor) + p - 1) * (width + launch) * 1.1 <= padded
 
 
 def _batch_documents(trainer, stage, input_ids, labels, extra):
@@ -2544,8 +2624,9 @@ def pp_trainer_setup(trainer):
     accelerator.__dict__["_unsloth_pp_stage"] = stage
     accelerator.__dict__["gather"] = _dp_gather(accelerator, stage)
     accelerator.__dict__["clip_grad_norm_"] = _pp_clip(accelerator, stage)
-    if stage.ddp_mesh is not None and accelerator.__dict__.get(_DP_SYNC) is None:
-        accelerator.__dict__[_DP_SYNC] = {"mesh": stage.ddp_mesh, "synced": False}
+    sync_mesh = stage.ddp_mesh if stage.sync_mesh is None else stage.sync_mesh
+    if sync_mesh is not None and accelerator.__dict__.get(_DP_SYNC) is None:
+        accelerator.__dict__[_DP_SYNC] = {"mesh": sync_mesh, "synced": False}
         if stage.expert_parallel > 1:
             from .ep_native import _reset_keep_state
 
@@ -2569,11 +2650,13 @@ def pp_trainer_setup(trainer):
         trainer.__dict__[name] = types.MethodType(method, trainer)
     trainer.__dict__["_has_mixed_mesh_grads"] = lambda model: False
     _add_fold_reset(trainer)
+    _add_compile_long_runs(trainer, stage)
     from .fsdp2_native import _scaler_for_native
     from .tp_native import _SCALE_DIVISOR
 
     # Read by _utils._parallel_forced_scaler.
-    accelerator.__dict__[_SCALE_DIVISOR] = dp
+    divisor = dp if stage.sync_mesh is None else stage.sync_mesh.size()
+    accelerator.__dict__[_SCALE_DIVISOR] = divisor
     try:
         scaled = _scaler_for_native(trainer)
     except Exception:
@@ -2583,8 +2666,8 @@ def pp_trainer_setup(trainer):
         user = handler.to_kwargs() if handler is not None and hasattr(handler, "to_kwargs") else {}
         if "init_scale" not in user:
             accelerator.scaler._init_scale = (
-                2.0**16 / dp
-            )  # the loss scale grows with dp, never with pp
+                2.0**16 / divisor
+            )  # the loss scale grows with dp and cp, never with pp
     if stage.parts.tied and not trainer.__dict__.get("_unsloth_pp_tied_hooked"):
         make_optimizer = trainer.create_optimizer
 

@@ -130,7 +130,7 @@ import {
   readChatImageDataURL,
 } from "./image-normalize";
 import { modelIdsMatch } from "@/features/hub/lib/model-identity";
-import { CONVERSATION_MARKDOWN_LABEL } from "./utils/conversation-markdown";
+import { CONVERSATION_MARKDOWN_LABEL } from "./utils/conversation-markdown-format";
 import {
   CONVERSATION_HTML_LABEL,
   CONVERSATION_PDF_LABEL,
@@ -300,15 +300,13 @@ import {
   usePlusMenuPrefsStore,
 } from "./stores/plus-menu-prefs-store";
 import {
+  DEFAULT_GPU_PLACEMENT,
   resolveComparePlacement,
   shouldPinDiffusionPlacement,
 } from "./lib/gpu-placement";
 import {
   reconcilePersistedGpuIds,
   resolveToolsEnabledOnLoad,
-  persistGpuMemoryModeOnLoad,
-  readPersistedGpuMemoryMode,
-  GPU_LAYERS_AUTO,
   resolveSpeculativeSettingsForLoad,
   saveSpeculativeType,
   codeToolsOn,
@@ -1643,13 +1641,8 @@ export function SharedComposer({
       }
       // Snapshot at Send: the first load's echo rewrites the live store before model 2 loads.
       // The store may hold the loaded model's own Manual, which is not the other pane's.
-      const standingGpuMemoryMode = readPersistedGpuMemoryMode();
-      const standingManual = standingGpuMemoryMode === "manual";
       const compareLoadKnobs = {
-        gpuMemoryMode: standingGpuMemoryMode,
-        gpuLayers: standingManual ? store.gpuLayers : GPU_LAYERS_AUTO,
-        nCpuMoe: standingManual ? store.nCpuMoe : 0,
-        splitRatio: standingManual ? store.splitRatio : null,
+        ...DEFAULT_GPU_PLACEMENT,
         selectedGpuIds: store.selectedGpuIds,
         selectedGpuIndexKind: store.selectedGpuIndexKind,
       };
@@ -2057,9 +2050,6 @@ export function SharedComposer({
         // Persist speculative type only if it came from global settings, and never from MLX.
         if (ownConfig.speculativeType == null && !targetIsMlx) {
           saveSpeculativeType(effectiveSpeculativeType);
-        }
-        if (ownConfig.gpuMemoryMode !== "manual") {
-          persistGpuMemoryModeOnLoad(resp, effectiveGpuMemoryMode);
         }
         const compareOffload = offloadWarning(offloadCountsFrom(resp));
         if (compareOffload) {

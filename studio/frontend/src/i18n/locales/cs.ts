@@ -3265,7 +3265,7 @@ export const cs = {
           "Stáhnout GGUF uvedený v požadavku API, který ještě není stažený. Kdokoli s klíčem API pak může využívat disk a přenosovou kapacitu.",
         idleUnload: "Automatické uvolnění při nečinnosti",
         idleUnloadDescription:
-          "Uvolnit VRAM po tomto počtu sekund nečinnosti. 0 ponechá model načtený, minimum je 60.",
+          "Uvolnit VRAM po tomto počtu sekund nečinnosti. Další zpráva model znovu načte. 0 ponechá model načtený, minimum je 60.",
         idleSecondsAriaLabel:
           "Sekundy do automatického uvolnění při nečinnosti",
         mediaEnable: "Přepínat model obrázků a videa podle požadavku",
@@ -3279,9 +3279,6 @@ export const cs = {
           "Sekundy do automatického uvolnění modelů obrázků a videa při nečinnosti",
         mediaIdlePaused:
           "Pozastaveno, dokud je zapnutá možnost Ponechat model v paměti GPU.",
-        idleNeedsEnable:
-          "Nejprve zapněte možnost Přepínat model podle požadavku.",
-        idleActiveViaEnv: "Aktivní přes UNSLOTH_MODEL_IDLE_TTL.",
         loadError:
           "Nastavení automatického přepínání modelu se nepodařilo načíst.",
         saveError:
@@ -3627,18 +3624,20 @@ export const cs = {
         descriptionCpu:
           "Lehká instalace (GGUF). Nebyla nalezena podporovaná GPU, takže úplná instalace přidává trénování na CPU.",
         action: "Upgradovat na úplnou instalaci",
+        enableFast: "Zapnout rychlé generování",
         confirmTitle: "Je potřeba nainstalovat PyTorch",
         confirmDescription:
-          "Trénování, export, video a rychlé generování obrázků potřebují PyTorch, který zabere 5 GB místa na disku.",
+          "4x rychlejší generování videa a obrázků, trénování a export potřebují PyTorch, který zabere 5 GB místa na disku.",
         confirmDescriptionCpu:
           "Trénování na procesoru tohoto počítače potřebuje PyTorch, který zabere 5 GB místa na disku. Je mnohem pomalejší než na grafické kartě.",
         runCommand: "Ukončete Unsloth a pak na počítači, kde je nainstalovaný, spusťte:",
         modelTitle: "Tento model potřebuje PyTorch",
-        modelDescription: "PyTorch zabere 5 GB místa na disku. Verze GGUF funguje bez něj.",
+        modelDescription:
+          "4x rychlejší generování videa a obrázků, trénování a export potřebují PyTorch, který zabere 5 GB místa na disku. Verze GGUF funguje bez něj.",
         modelDescriptionNoGguf:
-          "PyTorch zabere 5 GB místa na disku. Tento model nemá verzi GGUF.",
+          "4x rychlejší generování videa a obrázků, trénování a export potřebují PyTorch, který zabere 5 GB místa na disku. Tento model nemá verzi GGUF.",
         useGguf: "Použít GGUF",
-        installPyTorch: "Nainstalovat PyTorch",
+        install: "Nainstalovat",
         keywords:
           "úplná instalace upgrade typ instalace pouze chat gguf přidat trénování trénovat doladění fine-tune pytorch torch export video generování obrázků safetensors full install training",
       },
@@ -4277,7 +4276,7 @@ export const cs = {
         keepResident: "Ponechat model v paměti GPU",
         keepResidentDescription: "Zůstat ve VRAM mezi prompty.",
         keepResidentHint:
-          "Dokud je model načtený, nevracet váhy do systémové RAM. Vypne automatické uvolnění při nečinnosti, a pokud váhy přece jen leží v RAM hostitele (sjednocená paměť nebo částečné přesunutí na GPU), předá také --mlock, aby je operační systém nemohl odstránkovat a při dalším promptu znovu nahrávat.",
+          "Dokud je model načtený, nevracet váhy do systémové RAM. Vypne automatické uvolnění při nečinnosti, a pokud váhy přece jen leží v RAM hostitele (sjednocená paměť nebo částečné přesunutí na GPU), předá také --mlock, aby je operační systém nemohl odstránkovat a při dalším promptu znovu nahrávat. Když počítač přejde do režimu spánku, může Windows model přesto přesunout do RAM.",
         noRamReserve: "Nerezervovat pro model systémovou RAM",
         noRamReserveDescription:
           "Omezit RAM hostitele vyhrazenou pro váhy modelu.",
@@ -7127,6 +7126,7 @@ export const cs = {
       descriptionPlaceholder: "{{char}} je bývalý strážce majáku, který...",
       greetings: "Pozdravy",
       greetingsHint: "Jak začíná nový chat.",
+      greetingsOpenWith: "Nové chaty začínají pozdravem „{greeting}“. Šipkami pod ním přepnete na ostatní.",
       mainGreeting: "Hlavní",
       alternateGreeting: "Alt. {number}",
       addGreeting: "Přidat pozdrav",
@@ -7991,6 +7991,7 @@ export const cs = {
         "Připojí se po načtení modelu, který je umí číst: {count}.",
       openFilesFailed: "Soubory se nepodařilo otevřít",
       editImageFailed: "Obrázek se nepodařilo otevřít k úpravám",
+      notChatModel: "{name} není chatovací model",
       speechModel: "{name} je řečový model",
       speechModelDescription: "Vyberte ho v nabídce modelů na stránce Zvuk.",
       noMediaLink: "Server nevrátil žádný odkaz pro přehrání tohoto souboru.",

@@ -539,16 +539,16 @@ def test_diffusion_load_paths_disable_tensor_parallel():
     assert autoload.count("tensor_parallel: effectiveTensorParallel") == 1
 
 
-def test_diffusion_load_keeps_the_standing_gpu_memory_mode():
+def test_diffusion_load_stays_in_the_default_gpu_memory_mode():
     apply = " ".join(_read("features/model-picker/model-config/apply-per-model-config.ts").split())
     assert (
-        "gpuMemoryMode: options.isDiffusion ? readPersistedGpuMemoryMode() : "
-        "(config.gpuMemoryMode ?? readPersistedGpuMemoryMode())," in apply
+        'gpuMemoryMode: options.isDiffusion ? "auto" : (config.gpuMemoryMode ?? "auto"),' in apply
     )
-    assert "gpuMemoryMode: config.gpuMemoryMode ?? readPersistedGpuMemoryMode()," not in apply
 
-    store = " ".join(_read("features/chat/stores/chat-runtime-store.ts").split())
-    assert "if (resp.is_gguf && !resp.is_diffusion) saveGpuMemoryMode(mode);" in store
+    # Nothing may store one model's mode for all models again (#28774).
+    store = _read("features/chat/stores/chat-runtime-store.ts")
+    assert "saveGpuMemoryMode" not in store
+    assert "readPersistedGpuMemoryMode" not in store
 
     page = " ".join(_read("features/model-picker/components/model-config-page.tsx").split())
     assert "withoutUnsupportedDiffusionSettings(committedConfig, gpuIndexKind)" in page
@@ -929,7 +929,7 @@ def test_fixed_layer_gguf_pins_displayed_context():
     src = _read("features/model-picker/components/model-config-page.tsx")
     assert re.search(
         r"const fixedLayerPin = fixedLayerContextPin\(\{[^}]*"
-        r"gpuMemoryMode: loadableConfig\.gpuMemoryMode \?\? gpuMemoryModeFallback,[^}]*"
+        r"gpuMemoryMode: loadableConfig\.gpuMemoryMode \?\? \"auto\",[^}]*"
         r"gpuLayers: loadableConfig\.gpuLayers,",
         src,
     )
@@ -940,7 +940,7 @@ def test_fixed_layer_pin_recomputed_after_committing_gpu_layers():
     src = _read("features/model-picker/components/model-config-page.tsx")
     assert re.search(
         r"const effectiveFixedLayerPin = fixedLayerContextPin\(\{[^}]*"
-        r"gpuMemoryMode: effectiveConfig\.gpuMemoryMode \?\? gpuMemoryModeFallback,[^}]*"
+        r"gpuMemoryMode: effectiveConfig\.gpuMemoryMode \?\? \"auto\",[^}]*"
         r"gpuLayers: effectiveConfig\.gpuLayers,",
         src,
     )

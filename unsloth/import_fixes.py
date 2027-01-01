@@ -2761,8 +2761,83 @@ def fix_transformers_tokenizer_config_host_paths():
         logger.info(f"Unsloth: Failed installing the tokenizer host path guard ({e})")
 
 
+_QWEN35_SPLIT_PATCH_FLAG = "_unsloth_qwen35_split"
+# Qwen3.5/3.6/3.8 share this vocab size; Qwen2 and Qwen3 have 151643.
+_QWEN35_VOCAB_SIZE = 248044
+_QWEN2_SPLIT = (
+    r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}"
+    r"| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+)
+_QWEN35_SPLIT = (
+    r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}"
+    r"| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+)
+
+
+def _use_qwen35_split(backend):
+    try:
+        if backend.pre_tokenizer is None:
+            return False
+        steps = json.loads(backend.pre_tokenizer.__getstate__()).get("pretokenizers") or []
+        if (
+            [step.get("type") for step in steps] != ["Split", "ByteLevel"]
+            or steps[0]["pattern"].get("Regex") != _QWEN2_SPLIT
+            or backend.get_vocab_size(with_added_tokens = False) != _QWEN35_VOCAB_SIZE
+        ):
+            return False
+        from tokenizers import Regex, pre_tokenizers
+
+        byte_level = {key: value for key, value in steps[1].items() if key != "type"}
+        backend.pre_tokenizer = pre_tokenizers.Sequence(
+            [
+                pre_tokenizers.Split(Regex(_QWEN35_SPLIT), "isolated"),
+                pre_tokenizers.ByteLevel(**byte_level),
+            ]
+        )
+    except Exception as e:
+        logger.info(f"Unsloth: Failed checking the tokenizer split ({e})")
+        return False
+    return True
+
+
+def fix_transformers_qwen35_split():
+    """Fix Qwen3.5+ repos whose tokenizer.json has Qwen2's split, as saved by transformers 5.6-5.17 (#21115)."""
+    try:
+        from transformers.tokenization_utils_base import PreTrainedTokenizerBase
+
+        current = PreTrainedTokenizerBase.__dict__["_from_pretrained"]
+        if not isinstance(current, classmethod):
+            return
+        original = current.__func__
+        if getattr(original, _QWEN35_SPLIT_PATCH_FLAG, False):
+            return
+    except Exception as e:
+        logger.info(f"Unsloth: Skipping the Qwen3.5 tokenizer split fix ({e})")
+        return
+
+    @functools.wraps(original)
+    def _from_pretrained(cls, *args, **kwargs):
+        tokenizer = original(cls, *args, **kwargs)
+        backend = getattr(tokenizer, "_tokenizer", None)
+        if backend is None or os.environ.get("UNSLOTH_DISABLE_TOKENIZER_JSON_REPAIR", "0") == "1":
+            return tokenizer
+        if _use_qwen35_split(backend):
+            logger.info(
+                f"Unsloth: {getattr(tokenizer, 'name_or_path', '')} ships Qwen2's tokenizer split, "
+                "using Qwen3.5's."
+            )
+        return tokenizer
+
+    setattr(_from_pretrained, _QWEN35_SPLIT_PATCH_FLAG, True)
+    try:
+        PreTrainedTokenizerBase._from_pretrained = classmethod(_from_pretrained)
+    except Exception as e:
+        logger.info(f"Unsloth: Failed installing the Qwen3.5 tokenizer split fix ({e})")
+
+
 def fix_transformers_tokenizer_config_vocab_file_override():
     """Before transformers 5.17.0, vocab paths in tokenizer_config.json override the files resolved in the repo."""
+    fix_transformers_qwen35_split()
     fix_transformers_tokenizer_config_host_paths()
     try:
         import transformers
@@ -12903,7 +12978,10 @@ def patch_peft_weight_converter_compatibility():
         return
 
     _patch_peft_moe_target_conversion(twc)
+    _patch_peft_weight_converter_init(twc)
 
+
+def _patch_peft_weight_converter_init(twc):
     if getattr(twc, "_unsloth_weight_converter_compat_patch", False):
         return
 
@@ -13196,6 +13274,651 @@ def _narrow_regex_leaf_targets(model, before, peft_config):
         peft_config.target_modules = narrowed
 
 
+_NUMBERED_EXPERT = re.compile(r"(.*\bexperts)\.(\d+)\.([^.]+)\.(lora_[AB])\.weight")
+_OLD_ROUTER = re.compile(r"(?:base_model\.model\.)?(.*\.gate)\.lora_A\.weight")
+_PEFT_PREFIX = "base_model.model."
+
+
+def _adapter_tensor_shapes(source, hub_kwargs):
+    subfolder = hub_kwargs.get("subfolder")
+    folder = os.path.join(source, subfolder) if subfolder else source
+    for file in ("adapter_model.safetensors", "adapter_model.bin"):
+        path = os.path.join(folder, file)
+        if not os.path.isfile(path):
+            if os.path.isdir(source):
+                continue
+            from huggingface_hub import hf_hub_download
+            try:
+                path = hf_hub_download(source, file, **hub_kwargs)
+            except Exception:
+                continue  # not this file, or no network: then the load itself reports it
+        if file.endswith(".bin"):
+            import torch
+            return {
+                name: tuple(tensor.shape)
+                for name, tensor in torch.load(path, map_location = "meta", weights_only = True).items()
+            }
+        from safetensors import safe_open
+
+        with safe_open(path, "pt") as f:
+            return {name: tuple(f.get_slice(name).get_shape()) for name in f.keys()}
+    return {}
+
+
+def _remember_adapter_source():
+    from peft.config import PeftConfigMixin
+
+    original = PeftConfigMixin.from_pretrained.__func__
+    if getattr(original, "_unsloth_adapter_source", False):
+        return
+
+    @functools.wraps(original)
+    def from_pretrained(
+        cls,
+        pretrained_model_name_or_path,
+        subfolder = None,
+        **kwargs,
+    ):
+        config = original(cls, pretrained_model_name_or_path, subfolder = subfolder, **kwargs)
+        try:
+            hub_kwargs = {**cls._split_kwargs(kwargs)[0], "subfolder": subfolder}
+            config._unsloth_adapter_source = (str(pretrained_model_name_or_path), hub_kwargs)
+        except Exception:
+            pass
+        return config
+
+    from_pretrained._unsloth_adapter_source = True
+    PeftConfigMixin.from_pretrained = classmethod(from_pretrained)
+
+
+def _expert_stacks(model):
+    stacks = {}
+    for name, module in model.named_modules():
+        name = name.replace(".base_layer", "")
+        if name.rpartition(".")[2] == "experts":
+            for key, weight in module.named_parameters(recurse = False):
+                if weight.dim() == 3 or hasattr(weight, "quant_state"):
+                    shape = (
+                        getattr(getattr(weight, "quant_state", None), "shape", None) or weight.shape
+                    )
+                    stacks.setdefault(name, {})[key] = tuple(shape)
+    return stacks
+
+
+def _routers(model):
+    return {
+        name.replace(".base_layer", "")
+        for name, module in model.named_modules()
+        if name.replace(".base_layer", "").endswith(".gate")
+        and "weight" in module._parameters
+        and not _is_lora_linear_target(module)
+    }
+
+
+def _layer_of(name):
+    return re.match(r"(.*?\.\d+\.|)", name.removeprefix(_PEFT_PREFIX))[0]
+
+
+def _drop_old_targets(peft_config, model, routers):
+    targets = peft_config.target_modules
+    if not isinstance(targets, str):
+        if len(targets or ()) > 1 and all(len(t) == 1 for t in targets):
+            raise RuntimeError(
+                f"Unsloth: load_adapter of Transformers {importlib_version('transformers')} read the target_modules "
+                "pattern of this LoRA as single letters. Open it with FastLanguageModel or PeftModel.from_pretrained."
+            )
+        live = [name for name, _ in model.named_modules() if name not in routers]
+        peft_config.target_modules = {
+            t for t in targets or () if any(name == t or name.endswith(f".{t}") for name in live)
+        }
+    elif routers:
+        names = sorted({re.split(r"\.\d+\.", name)[-1] for name in routers})
+        excluded = getattr(peft_config, "exclude_modules", None)
+        if isinstance(excluded, str):
+            names = "|".join([f"(?:{excluded})", *(rf".*\.{re.escape(name)}" for name in names)])
+        else:
+            names = sorted({*(excluded or ()), *names})
+        peft_config.exclude_modules = names
+
+
+def _numbered_expert_shapes(peft_config, model):
+    # Read once and dropped: it may hold a Hub token, and the config is pickled with the model.
+    source = vars(peft_config).pop("_unsloth_adapter_source", None)
+    if (
+        source is None
+        or getattr(peft_config, "target_parameters", None)
+        or not _expert_stacks(model)
+    ):
+        return {}, {}
+    from peft.tuners.tuners_utils import check_target_module_exists
+
+    in_any_layer = copy.copy(peft_config)
+    in_any_layer.layers_to_transform = None
+    routers = {n for n in _routers(model) if check_target_module_exists(in_any_layer, n)}
+    linears = {
+        name.replace(".base_layer", "")
+        for name, module in model.named_modules()
+        if _is_lora_linear_target(module)
+    }
+    blocks, trained = {}, {}
+    for name, shape in _adapter_tensor_shapes(*source).items():
+        match = _NUMBERED_EXPERT.fullmatch(name)
+        if match:
+            blocks.setdefault(match[1], {}).setdefault(int(match[2]), {})[name] = shape
+            continue
+        router = _OLD_ROUTER.fullmatch(name)
+        if router and router[1] not in linears:
+            trained[router[1]] = shape
+    if blocks or routers or trained:
+        _drop_old_targets(peft_config, model, routers)
+    return blocks, trained
+
+
+def _numbered_expert_lora(twc, peft_config, model):
+    blocks, routers = _numbered_expert_shapes(peft_config, model)
+    if not blocks and not routers:
+        return {}
+    if getattr(peft_config, "use_dora", False):
+        raise RuntimeError(
+            "Unsloth: This DoRA was saved with Transformers 4 and trains the MoE experts or routers. Transformers 5 "
+            "has no Linear layers for them, and PEFT has no DoRA for such weights. Use Transformers 4.57.6 for this "
+            "adapter."
+        )
+    stacks = _expert_stacks(model)
+
+    import torch
+    from peft.utils.other import get_pattern_key
+
+    def lookup(patterns, name, default):
+        return (patterns or {}).get(get_pattern_key((patterns or {}).keys(), name), default)
+
+    rslora = getattr(peft_config, "use_rslora", False)
+
+    def ranks_and_scales(saved):
+        out = {}
+        for name, (rank, *_) in saved.items():
+            if name.endswith(".lora_A.weight"):
+                module = name.removeprefix(_PEFT_PREFIX).removesuffix(".lora_A.weight")
+                alpha = lookup(peft_config.alpha_pattern, module, peft_config.lora_alpha)
+                out[module.rpartition(".")[2]] = rank, alpha / (rank**0.5 if rslora else rank)
+        return out
+
+    uneven = RuntimeError(
+        "Unsloth: This LoRA was saved with Transformers 4 and trains only some of the MoE experts of a layer, or "
+        "gives them different r or lora_alpha. Transformers 5 has one stack for all experts of a layer, which cannot "
+        "hold these updates. Use Transformers 4.57.6 for this adapter."
+    )
+    found = {}
+    live = _routers(model) if routers else ()
+    for old, shape in routers.items():
+        name = old
+        if old not in live:
+            (key,) = twc.convert_peft_adapter_state_dict_for_transformers(
+                model = model,
+                peft_config = peft_config,
+                adapter_state_dict = {
+                    f"{_PEFT_PREFIX}{old}.lora_A.weight": torch.empty(shape, device = "meta")
+                },
+            )
+            name = _OLD_ROUTER.fullmatch(key)[1]
+        if name in live:
+            alpha = lookup(peft_config.alpha_pattern, old, peft_config.lora_alpha)
+            found[name, "weight"] = shape[0], alpha
+        elif _layer_of(name) in {_layer_of(stack) for stack in stacks}:
+            raise RuntimeError(
+                f"Unsloth: This LoRA was saved with Transformers 4 and trains the MoE router `{old}`, which PEFT "
+                "cannot place in this model of Transformers 5: it would answer without that update. Use Transformers "
+                "4.57.6 for this adapter."
+            )
+    for experts in blocks.values():
+        saved = experts[min(experts)]
+        scales = ranks_and_scales(saved)
+        if any(ranks_and_scales(other) != scales for other in experts.values()):
+            raise uneven
+        from_down = {s for m, (_, s) in scales.items() if m in ("down_proj", "w2")}
+        from_both = [s for m, (_, s) in scales.items() if m not in ("down_proj", "w2")]
+        fused = any("gate_up_proj" in weights for weights in stacks.values())
+        if fused and from_both and (len(from_both) != 2 or len(set(from_both)) != 1):
+            raise RuntimeError(
+                "Unsloth: This LoRA was saved with Transformers 4 and trains only one of the experts' gate_proj and "
+                "up_proj, or both with different lora_alpha / r. Transformers 5 has one stack for the two, which "
+                "cannot hold these updates. Use Transformers 4.57.6 for this adapter."
+            )
+        converted = twc.convert_peft_adapter_state_dict_for_transformers(
+            model = model,
+            peft_config = peft_config,
+            adapter_state_dict = {k: torch.empty(v, device = "meta") for k, v in saved.items()},
+        )
+        for name, tensor in converted.items():
+            module, is_a, _ = name.removeprefix(_PEFT_PREFIX).partition(".lora_A.weight")
+            # PEFT nests the two stacks of a module: down_proj outside, gate_up_proj inside.
+            owner = module.removesuffix(".base_layer")
+            stack = "gate_up_proj" if module != owner else "down_proj"
+            scale = from_both[0] if module != owner and from_both else next(iter(from_down), None)
+            if is_a and scale is not None and stack in stacks.get(owner, ()):
+                shape = stacks[owner][stack]
+                if len(shape) == 3 and shape[0] != len(experts):
+                    raise uneven
+                rank = tensor.shape[0]
+                alpha = round(scale * (rank**0.5 if rslora else rank), 9)
+                found[owner, stack] = rank, int(alpha) if alpha == int(alpha) else alpha
+    return found
+
+
+def _retarget_numbered_experts(peft_config, model, found):
+    from peft.utils.other import get_pattern_key
+
+    every = {(owner, key) for owner, weights in _expert_stacks(model).items() for key in weights}
+    every |= {(router, "weight") for router in _routers(model)}
+    parameters = set(peft_config.target_parameters or ())
+    for stack in sorted({stack for _, stack in found}):
+        mine = {owner: value for (owner, key), value in found.items() if key == stack}
+        inside = {re.split(r"\.\d+\.", owner)[-1] for owner in mine}
+        short = f"{sorted(inside)[0]}.{stack}"
+        whole = len(mine) == sum(key == stack for _, key in every)
+        if whole and len(inside) == len(set(mine.values())) == 1:
+            targets = {short: (rf".*\.{re.escape(short)}", next(iter(mine.values())))}
+        else:
+            targets = {
+                f"{o}.{stack}": (re.escape(f"{o}.{stack}"), value) for o, value in mine.items()
+            }
+        # PEFT names a stack that all layers train by its last part alone.
+        parameters.update(t for t in targets if t != short or stack not in parameters)
+        for field, default, i in (("rank_pattern", "r", 0), ("alpha_pattern", "lora_alpha", 1)):
+            # A saved config sorts its patterns and the first match wins, so decide in that order.
+            patterns = dict(sorted((getattr(peft_config, field, None) or {}).items()))
+            fresh = {}
+            for target, (pattern, value) in targets.items():
+                name = target if target != short else f"{next(iter(mine))}.{stack}"
+                key = get_pattern_key(patterns.keys(), name)
+                if patterns.get(key, getattr(peft_config, default)) != value[i]:
+                    if target == short and key == rf".*\.{re.escape(stack)}":
+                        pattern = key
+                    elif get_pattern_key(sorted([*patterns, pattern]), name) != pattern:
+                        pattern = f"(){pattern}"  # matches the same and sorts before the others
+                    fresh[pattern] = value[i]
+            setattr(peft_config, field, dict(sorted({**patterns, **fresh}.items())))
+    peft_config.target_parameters = parameters
+    if getattr(peft_config, "lora_dropout", 0):
+        print(
+            "Unsloth: PEFT has no dropout for LoRA on MoE routers and stacked experts, so this adapter from Transformers 4 "
+            f"continues with lora_dropout = 0 (it was trained with {peft_config.lora_dropout})."
+        )
+        peft_config.lora_dropout = 0
+
+
+_UPGRADE_PEFT = "Run `pip install --upgrade peft` (0.20.0 or newer) and load it again, or use"
+
+
+def _peft_loads_numbered_experts():
+    return TrueVersion(importlib_version("peft")) >= TrueVersion("0.19.1")
+
+
+def _patch_peft_refuse_numbered_experts():
+    from peft.tuners.tuners_utils import BaseTuner
+
+    original = BaseTuner.inject_adapter
+    if _peft_loads_numbered_experts() or getattr(original, "_unsloth_numbered_experts", False):
+        return
+
+    # PEFT 0.19.0 drops the experts' LoRA, not the routers'.
+    holds_routers = TrueVersion(importlib_version("peft")) >= TrueVersion("0.19.0")
+
+    @functools.wraps(original)
+    def inject_adapter(self, model, adapter_name, *args, **kwargs):
+        config = self.peft_config[adapter_name]
+        source = getattr(config, "_unsloth_adapter_source", None)
+        blocks, routers = _numbered_expert_shapes(config, model)
+        if routers and not blocks and holds_routers:
+            config._unsloth_adapter_source = source
+        elif blocks or routers:
+            raise RuntimeError(
+                "Unsloth: This LoRA was saved with Transformers 4 and trains the MoE experts or routers "
+                f"({len(blocks) or len(routers)} layers). Transformers 5 has no Linear layers for them, and PEFT "
+                f"{importlib_version('peft')} would drop their updates. "
+                f"{_UPGRADE_PEFT} Transformers 4.57.6 for this adapter."
+            )
+        return original(self, model, adapter_name, *args, **kwargs)
+
+    inject_adapter._unsloth_numbered_experts = True
+    BaseTuner.inject_adapter = inject_adapter
+
+
+def _patch_peft_expert_updates_must_fit():
+    try:
+        import peft
+        from peft.utils import save_and_load
+    except ImportError:
+        return
+    original = save_and_load.set_peft_model_state_dict
+    if getattr(original, "_unsloth_expert_updates_must_fit", False):
+        return
+
+    def lost_experts(model, state_dict, unplaced):
+        stacks = _expert_stacks(model)
+        layers = {_layer_of(name) for name in stacks} & {_layer_of(name) for name in unplaced}
+        return [
+            name
+            for name, tensor in state_dict.items()
+            if ".lora_B." in name
+            and _NUMBERED_EXPERT.fullmatch(name)
+            and _layer_of(name) in layers
+            and bool(tensor.any())
+        ]
+
+    @functools.wraps(original)
+    def set_peft_model_state_dict(model, peft_model_state_dict, *args, **kwargs):
+        given = peft_model_state_dict
+        numbered = any(_NUMBERED_EXPERT.fullmatch(name) for name in given)
+        try:
+            result = original(model, given, *args, **kwargs)
+        except RuntimeError as error:
+            if not (numbered and "size mismatch" in str(error) and ".experts." in str(error)):
+                raise
+            raise RuntimeError(
+                "Unsloth: This LoRA was saved with Transformers 4, which has one LoRA per expert; the model in memory "
+                "has a LoRA of another shape on the stacked experts of Transformers 5. To train on, open the saved "
+                "folder with from_pretrained instead of get_peft_model and start the training without "
+                "resume_from_checkpoint, or resume with Transformers 4.57.6."
+            ) from error
+        unexpected = getattr(result, "unexpected_keys", None) or ()
+        unplaced = [k for k in unexpected if ".experts." in k]
+        lost = lost_experts(model, given, unplaced) if numbered and unplaced else []
+        # PEFT 0.19 does not rename the router's LoRA to its new path.
+        if any(".gate.lora_B." in k for k in unexpected) and any(
+            ".gate.lora_B." in k for k in result.missing_keys
+        ):
+            lost += [
+                k for k, t in given.items() if k.endswith(".gate.lora_B.weight") and bool(t.any())
+            ]
+        if lost:
+            old_peft = TrueVersion(importlib_version("peft")) < TrueVersion("0.20.0")
+            advice = _UPGRADE_PEFT if old_peft else "Use"
+            raise RuntimeError(
+                "Unsloth: This LoRA was saved with Transformers 4 and trained the MoE experts or routers, but "
+                f"{len(lost)} of its updates have no place in this model, for example "
+                f"`{lost[0].removeprefix(_PEFT_PREFIX)}`: it would answer without them. {advice} Transformers 4.57.6 "
+                "for this adapter."
+            )
+        return result
+
+    set_peft_model_state_dict._unsloth_expert_updates_must_fit = True
+    for module in (
+        save_and_load,
+        peft.utils,
+        peft.peft_model,
+        peft,
+        getattr(peft, "functional", None),
+    ):
+        if getattr(module, "set_peft_model_state_dict", None) is original:
+            module.set_peft_model_state_dict = set_peft_model_state_dict
+
+
+def patch_peft_numbered_expert_adapters():
+    if importlib.util.find_spec("peft") is None:
+        return
+    try:
+        if int(importlib_version("transformers").split(".")[0]) < 5:
+            return
+        if os.environ.get("UNSLOTH_CONVERT_OLD_EXPERT_LORA", "1") == "0":
+            return
+        _remember_adapter_source()
+        _patch_peft_refuse_numbered_experts()
+        _patch_peft_expert_updates_must_fit()
+    except (ImportError, AttributeError) as error:
+        logger.warning(
+            "Unsloth: could not prepare PEFT for LoRAs saved with Transformers 4: %s", error
+        )
+
+
+_WRAPPER_PARTS = frozenset(("model", "vision_model", "text_model", "language_model"))
+_NESTED_CODEC = re.compile(r"\b(encoder|decoder)\.(?=\1_transformer\b)")  # Mimi, in CSM, since 5.27
+_TOWER = re.compile(r"visi?on|visual|image|audio|speech")
+_ADAPTER_TENSOR = re.compile(r"(.+)\.(lora_(?:A|B|embedding_A|embedding_B|magnitude_vector))\b(.*)")
+
+
+def _layer_across_versions(name):
+    match = _ADAPTER_TENSOR.fullmatch(name)
+    path, tensor = (match[1], match[2] + match[3]) if match else (name, "")
+    path = _NESTED_CODEC.sub("", path.removeprefix(_PEFT_PREFIX))
+    parts = tuple(p for p in path.split(".") if p not in _WRAPPER_PARTS)
+    return bool(_TOWER.search(path)), parts, tensor
+
+
+def _renamed_adapter_layers(unplaced, unfilled, shapes):
+    ends = {}
+    for side, names in enumerate((unplaced, unfilled)):
+        for name in names:
+            ends.setdefault(_layer_across_versions(name), ([], []))[side].append(name)
+    return {
+        saved[0]: live[0]
+        for saved, live in ends.values()
+        if len(saved) == len(live) == 1 and shapes[0](saved[0]) == shapes[1](live[0])
+    }
+
+
+def _names_across_versions(name):
+    first, *rest = [p for p in name.split(".") if p not in ("model", "vision_model")] or [name]
+    for start in ([first], ["model", first]):
+        for wrapper in ([], ["model"], ["vision_model"]):
+            yield ".".join([*start, *wrapper, *rest])
+
+
+def _drop_excluded_layers(model, adapter_name, missing):
+    exclude = getattr(model.peft_config[adapter_name], "exclude_modules", None)
+    if not exclude:
+        return
+    fresh, dropped = {}, set()
+    for name in missing:
+        match = _ADAPTER_TENSOR.fullmatch(name)
+        if match and f"{match[3]}.".startswith(f".{adapter_name}."):
+            fresh.setdefault(match[1], []).append(name)
+    if not fresh:
+        return
+    if isinstance(exclude, str):
+        rules = [re.compile(exclude).fullmatch]
+    else:
+        rules = [lambda name, end = f".{entry}": f".{name}".endswith(end) for entry in exclude]
+    # A rule that fits a layer here was written for the names of this version.
+    here = [name.removeprefix(_PEFT_PREFIX) for name, _ in model.named_modules()]
+    rules = [rule for rule in rules if not any(map(rule, here))]
+    for path, tensors in fresh.items():
+        layer = model.get_submodule(path)
+        own = [n for n, _ in layer.named_parameters() if f".{adapter_name}" in n and "lora_" in n]
+        name = path.removeprefix(_PEFT_PREFIX)
+        if len(tensors) < len(own) or not any(
+            rule(other) for other in _names_across_versions(name) for rule in rules
+        ):
+            continue
+        dropped.update(tensors)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            layer.delete_adapter(adapter_name)
+        if not layer.lora_A and not layer.lora_embedding_A:
+            parent, _, child = path.rpartition(".")
+            setattr(model.get_submodule(parent), child, layer.get_base_layer())
+    missing[:] = [name for name in missing if name not in dropped]
+
+
+def _config_trains(config, name):
+    from peft.tuners.tuners_utils import check_target_module_exists
+
+    path, tensor, rest = _ADAPTER_TENSOR.fullmatch(name).groups()
+    if "magnitude" in tensor and not getattr(config, "use_dora", False):
+        return False
+    if rest.endswith("bias") and not getattr(config, "lora_bias", False):
+        return False
+    path = path.removeprefix(_PEFT_PREFIX)
+    stack = "." + path.replace(".base_layer", "")
+    for target in getattr(config, "target_parameters", None) or ():
+        owner = target.rpartition(".")[0]
+        if not owner or stack.endswith(f".{owner}"):
+            return True
+    return bool(config.target_modules) and bool(check_target_module_exists(config, path))
+
+
+def _turned_expert_factors(model, state_dict, error):
+    """PEFT 0.18 writes expert factors [in, out], newer PEFT [out, in]: W = B A in one is W^T = A^T B^T in the other."""
+    from unsloth_zoo.temporary_patches.moe_lora_factor_swap import swap_expert_lora_factors
+
+    turned = {}
+    for name in dict.fromkeys(re.findall(r"size mismatch for (\S+?)\.lora_[AB]\.", str(error))):
+        experts = model.get_submodule(name)
+        while hasattr(experts, "base_layer"):
+            experts = experts.base_layer
+        count = getattr(experts, "num_experts", None) or getattr(experts, "num_local_experts", None)
+        for prefix in (name, name.removeprefix(_PEFT_PREFIX)):
+            keys = [f"{prefix}.lora_{side}.weight" for side in "AB"]
+            if count and all(key in state_dict for key in keys):
+                turned.update(
+                    zip(keys, swap_expert_lora_factors(*(state_dict[key] for key in keys), count))
+                )
+                break
+    return {**state_dict, **turned} if turned else None
+
+
+def patch_peft_adapter_updates_must_fit():
+    if importlib.util.find_spec("peft") is None:
+        return
+    try:
+        import peft
+        from peft.utils import save_and_load
+    except ImportError:
+        return
+    original = save_and_load.set_peft_model_state_dict
+    if getattr(original, "_unsloth_updates_must_fit", False):
+        return
+
+    @functools.wraps(original)
+    def set_peft_model_state_dict(
+        model,
+        peft_model_state_dict,
+        adapter_name = "default",
+        *args,
+        **kwargs,
+    ):
+        given = peft_model_state_dict
+        try:
+            result = original(model, given, adapter_name, *args, **kwargs)
+        except RuntimeError as error:
+            try:
+                turned = _turned_expert_factors(model, given, error)
+                given = turned or given
+                result = original(model, given, adapter_name, *args, **kwargs) if turned else None
+            except Exception:
+                result = None
+            if result is None:
+                raise
+
+        def saved_name(name):
+            path, tensor, rest = _ADAPTER_TENSOR.fullmatch(name).groups()
+            rest = rest.removeprefix(f".{adapter_name}")
+            return f"{path}.{tensor}" + ("" if "magnitude" in tensor else rest)
+
+        def unplaced(result):
+            names = [
+                saved_name(name)
+                for name in getattr(result, "unexpected_keys", None) or ()
+                if _ADAPTER_TENSOR.fullmatch(name)
+            ]
+            same = {}  # Transformers 5 renames some before PEFT looks for their place
+            if not all(name in given or f"{_PEFT_PREFIX}{name}" in given for name in names):
+                for name in given:
+                    same.setdefault(_layer_across_versions(name), []).append(name)
+            saved = []
+            for name in names:
+                known = [n for n in (name, f"{_PEFT_PREFIX}{name}") if n in given][:1]
+                known = known or same.get(_layer_across_versions(name), ())
+                saved.extend(known if len(known) == 1 else ())
+            return saved
+
+        lost = unplaced(result)
+        if not hasattr(getattr(model, "config", None), "model_type"):
+            return result
+        if not lost:
+            _drop_excluded_layers(model, adapter_name, result.missing_keys)
+            return result
+        live = {
+            saved_name(name): name
+            for name in result.missing_keys
+            if (match := _ADAPTER_TENSOR.fullmatch(name))
+            and f"{match[3]}.".startswith(f".{adapter_name}.")
+        }
+        weights = model.state_dict(keep_vars = True) if live else {}
+        renamed = _renamed_adapter_layers(
+            lost, live, (lambda name: given[name].shape, lambda name: weights[live[name]].shape)
+        )
+        if renamed:
+            given = {renamed.get(k, k): v for k, v in given.items()}
+            result = original(model, given, adapter_name, *args, **kwargs)
+            lost = unplaced(result)
+        if lost:
+            layers = {_layer_across_versions(name)[:2] for name, _ in model.named_modules()}
+            lost = [
+                k
+                for k in lost
+                if "lora_A" not in k
+                and "lora_embedding_A" not in k
+                and _layer_across_versions(k)[:2] in layers
+                and _config_trains(model.peft_config[adapter_name], k)
+                and bool(given[k].any())
+            ]
+        if lost:
+            raise RuntimeError(
+                f"Unsloth: {len(lost)} trained updates of this LoRA have no place in the model, for example "
+                f"`{lost[0].removeprefix(_PEFT_PREFIX)}`. Transformers {importlib_version('transformers')} names or "
+                "builds these layers differently, and the model would answer and train without the updates. Load the "
+                "LoRA with the Transformers version it was trained with."
+            )
+        _drop_excluded_layers(model, adapter_name, result.missing_keys)
+        return result
+
+    set_peft_model_state_dict._unsloth_updates_must_fit = True
+    for module in (
+        save_and_load,
+        peft.utils,
+        peft.peft_model,
+        peft,
+        getattr(peft, "functional", None),
+    ):
+        if getattr(module, "set_peft_model_state_dict", None) is original:
+            module.set_peft_model_state_dict = set_peft_model_state_dict
+
+
+def fix_transformers_load_adapter_of_renamed_models():
+    """Transformers 5.4 and 5.5 stop with KeyError opening a LoRA of a model renamed since Transformers 4 (Gemma 3)."""
+    if importlib.util.find_spec("peft") is None:
+        return
+    try:
+        from transformers.integrations import peft as integration
+
+        families = integration._MODEL_TO_CONVERSION_PATTERN
+        targets = integration._MOE_TARGET_MODULE_MAPPING
+        convert = integration._convert_peft_config_moe
+        retarget = integration.patch_moe_parameter_targeting
+    except Exception:
+        return
+    if getattr(convert, "_unsloth_renamed_models", False):
+        return
+
+    @functools.wraps(convert)
+    def _convert_peft_config_moe(peft_config, model_type):
+        family = families.get(model_type)
+        if family is not None and family not in targets:
+            return peft_config
+        return convert(peft_config, model_type)
+
+    # This one changes PEFT's class for every later model in the process: only for a LoRA that has expert stacks.
+    @functools.wraps(retarget)
+    def patch_moe_parameter_targeting(model, peft_config):
+        if getattr(peft_config, "target_parameters", None):
+            retarget(model, peft_config)
+
+    _convert_peft_config_moe._unsloth_renamed_models = True
+    integration._convert_peft_config_moe = _convert_peft_config_moe
+    integration.patch_moe_parameter_targeting = patch_moe_parameter_targeting
+
+
 def _patch_peft_moe_keep_linear_targets(twc, *, preserve_parameter_targets = False):
     original_convert = getattr(twc, "convert_peft_config_for_transformers", None)
     if original_convert is None or getattr(
@@ -13205,11 +13928,16 @@ def _patch_peft_moe_keep_linear_targets(twc, *, preserve_parameter_targets = Fal
 
     @functools.wraps(original_convert)
     def convert_peft_config_for_transformers(peft_config, model, *args, **kwargs):
+        numbered = _numbered_expert_lora(twc, peft_config, model)
         # Resolved target_parameters already name the fused stacks; converting again widens them.
         if preserve_parameter_targets and getattr(peft_config, "target_parameters", None):
             return
+        if numbered:
+            return _retarget_numbered_experts(peft_config, model, numbered)
         before = getattr(peft_config, "target_modules", None)
         before = before if isinstance(before, str) or before is None else list(before)
+        if isinstance(before, str) and not hasattr(twc, "_resolve_string_target_modules"):
+            return  # PEFT 0.19 would turn the pattern into a set of its characters
         given = {
             key: copy.copy(getattr(peft_config, key, None))
             for key in ("target_modules", "target_parameters", "rank_pattern", "alpha_pattern")
@@ -16532,6 +17260,207 @@ def fix_transformers_init_of_integer_weights():
         functools.update_wrapper(skip_integers, init)
         skip_integers._unsloth_skips_integers = True
         TORCH_INIT_FUNCTIONS[name] = skip_integers
+
+
+def _load_only_renaming(source, target):
+    """Renames on load only: a later save of the base model must not undo it on the base's own names."""
+    from transformers.core_model_loading import WeightRenaming
+
+    class LoadOnlyRenaming(WeightRenaming):
+        def reverse_transform(self):
+            return WeightRenaming("(?!)", "")
+
+        def __reduce__(self):
+            return _load_only_renaming, (source, target)
+
+    return LoadOnlyRenaming(source, target)
+
+
+def fix_transformers_lora_of_a_bare_encoder():
+    """Transformers 5.0-5.5 lack the bare-encoder LoRA name, so lora_B stays zero; 5.6 adds the name."""
+    if importlib.util.find_spec("peft") is None:
+        return
+    try:
+        if not Version("5.0.0") <= Version(importlib_version("transformers")) < Version("5.6.0"):
+            return
+        from transformers.integrations import peft as integration
+
+        # Private before 5.4.
+        name = "build_peft_weight_mapping"
+        name = name if hasattr(integration, name) else f"_{name}"
+        build = getattr(integration, name)
+    except Exception:
+        return
+    if getattr(build, "_unsloth_bare_encoder", False):
+        return
+
+    @functools.wraps(build)
+    def build_peft_weight_mapping(*args, **kwargs):
+        mapping = build(*args, **kwargs)
+        if mapping:
+            # After the longer name, which it is the start of.
+            mapping.insert(1, _load_only_renaming("base_model.model.", ""))
+        return mapping
+
+    build_peft_weight_mapping._unsloth_bare_encoder = True
+    setattr(integration, name, build_peft_weight_mapping)
+
+
+@contextlib.contextmanager
+def _open_adapter_tensors(source):
+    """(names, shape of a name, tensor of a name) of an adapter file or a state dict."""
+    if isinstance(source, dict):
+        tensors = source
+    elif str(source).endswith(".safetensors"):
+        from safetensors import safe_open
+        with safe_open(str(source), framework = "pt") as file:
+            yield list(file.keys()), lambda n: tuple(file.get_slice(n).get_shape()), file.get_tensor
+        return
+    else:
+        import torch
+        tensors = torch.load(source, map_location = "cpu", weights_only = True)
+    yield list(tensors), lambda name: tuple(tensors[name].shape), tensors.__getitem__
+
+
+def fix_transformers_adapter_tensor_names():
+    """AutoModel on a LoRA folder skips DoRA magnitudes, and some versions also modules_to_save and token rows."""
+    if importlib.util.find_spec("peft") is None:
+        return
+    try:
+        if Version(importlib_version("transformers")) < Version("5.0.0"):
+            return
+        from transformers import PreTrainedModel
+        from transformers.integrations.peft import PeftAdapterMixin
+
+        original = PeftAdapterMixin.load_adapter
+        signature = inspect.signature(original)
+        load = inspect.getattr_static(PreTrainedModel, "_load_pretrained_model")
+        if not isinstance(load, staticmethod):  # 5.0.0, which Unsloth does not support
+            return
+        load_signature = inspect.signature(load.__func__)
+    except Exception:
+        return
+    if getattr(original, "_unsloth_adapter_tensor_names", False):
+        return
+
+    def hold_float_weights(model, copies, adapter):
+        """The copy of a bitsandbytes layer reads its weights as quantized, but the saved ones are float."""
+        import torch
+
+        bnb = sys.modules.get("bitsandbytes")
+        if bnb is None or adapter not in copies:
+            return
+        for path, layer in list(copies[adapter].named_modules(prefix = adapter)):
+            if not isinstance(layer, (bnb.nn.Linear4bit, bnb.nn.Linear8bitLt)):
+                continue
+            plain = torch.nn.Linear(
+                layer.in_features,
+                layer.out_features,
+                bias = layer.bias is not None,
+                device = layer.weight.device,
+                dtype = model.dtype,
+            )
+            if hasattr(layer, "_hf_hook"):
+                from accelerate.hooks import add_hook_to_module
+                add_hook_to_module(plain, layer._hf_hook)
+            parent, _, name = path.rpartition(".")
+            copies.get_submodule(parent)._modules[name] = plain
+
+    def add_names(model, adapter, mapping):
+        from peft.utils.other import AuxiliaryTrainingWrapper
+
+        # PEFT saves the magnitudes without the last part of their name.
+        names = [(rf"(lora_magnitude_vector\.{re.escape(adapter)})$", r"\1.weight")]
+        for name, module in model.named_modules():
+            if isinstance(module, AuxiliaryTrainingWrapper):
+                hold_float_weights(model, getattr(module, "modules_to_save", {}), adapter)
+                copies = module.adapter_state_dict_load_map(adapter)
+                names += [(f"{name}.{saved}", f"{name}.{live}") for saved, live in copies.items()]
+        known = {source for entry in mapping for source in getattr(entry, "source_patterns", ())}
+        for source, target in names:
+            entry = _load_only_renaming(source, target)
+            # Newer versions add the copies themselves.
+            if not known.intersection(entry.source_patterns):
+                mapping.append(entry)
+
+    def place_renamed_layers(model, adapter, given, info):
+        """A layer that another Transformers version names differently is both unexpected and missing."""
+        import torch
+
+        def saved_name(name):
+            match = _ADAPTER_TENSOR.fullmatch(name)
+            if match is None:
+                return None
+            path, tensor, rest = match.groups()
+            rest = "" if "magnitude" in tensor else rest.removeprefix(f".{adapter}")
+            return f"{path}.{tensor}{rest}"
+
+        unexpected = {_layer_across_versions(n) for n in map(saved_name, info.unexpected_keys) if n}
+        live = {
+            saved_name(name): name
+            for name in info.missing_keys
+            if (match := _ADAPTER_TENSOR.fullmatch(name))
+            and f"{match[3]}.".startswith(f".{adapter}.")
+        }
+        if not live:
+            return
+        placed = {}
+        weights = model.state_dict(keep_vars = True) if unexpected else {}
+        for source in [given.get("state_dict"), *(given.get("checkpoint_files") or ())]:
+            if not unexpected or not source:
+                continue
+            with _open_adapter_tensors(source) as (names, shape, read):
+                lost = [n for n in names if _layer_across_versions(n) in unexpected]
+                renamed = _renamed_adapter_layers(
+                    lost, live, (shape, lambda name: tuple(weights[live[name]].shape))
+                )
+                with torch.no_grad():
+                    for saved, name in renamed.items():
+                        weight = weights[live[name]]
+                        if weight.is_meta:  # offloaded, a copy would do nothing
+                            continue
+                        weight.copy_(read(saved))
+                        placed[live[name]] = _layer_across_versions(saved)
+        info.missing_keys = {name for name in info.missing_keys if name not in placed}
+        done = set(placed.values())
+        info.unexpected_keys = {
+            name
+            for name in info.unexpected_keys
+            if (saved := saved_name(name)) is None or _layer_across_versions(saved) not in done
+        }
+        missing = list(info.missing_keys)
+        _drop_excluded_layers(model, adapter, missing)
+        info.missing_keys = set(missing)
+
+    loading = threading.local()
+
+    # The names are known once the adapter is in the model, which is right before this call.
+    @functools.wraps(load.__func__)
+    def _load_pretrained_model(*args, **kwargs):
+        adapter = getattr(loading, "adapter", None)
+        if adapter is not None:
+            # Bound, since a wrapper around this one may pass load_config by position.
+            given = load_signature.bind(*args, **kwargs).arguments
+            mapping = getattr(given.get("load_config"), "weight_mapping", None)
+            if isinstance(mapping, list):
+                add_names(given["model"], adapter, mapping)
+        result = load.__func__(*args, **kwargs)
+        if adapter is not None:
+            place_renamed_layers(given["model"], adapter, given, result[0])
+        return result
+
+    @functools.wraps(original)
+    def load_adapter(self, *args, **kwargs):
+        given = signature.bind(self, *args, **kwargs).arguments
+        loading.adapter = given.get("adapter_name") or "default"
+        try:
+            return original(self, *args, **kwargs)
+        finally:
+            loading.adapter = None
+
+    PreTrainedModel._load_pretrained_model = staticmethod(_load_pretrained_model)
+    load_adapter._unsloth_adapter_tensor_names = True
+    PeftAdapterMixin.load_adapter = load_adapter
 
 
 def fix_compressed_tensors_kv_cache_in_training():

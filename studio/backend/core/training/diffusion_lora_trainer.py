@@ -572,6 +572,12 @@ def run_diffusion_lora_training(
                     torch.cuda.empty_cache()
         if sample_plan is not None and vae is not None:
             sample_vae = vae
+        if sample_plan is not None:
+            from core.inference.diffusion_families import detect_family, fast_build_steps
+            from core.inference.diffusion_file_recipe import apply_few_step_grid
+            apply_few_step_grid(
+                pipe, detect_family("sdxl"), fast_build_steps(cfg.base_model, family = "sdxl")
+            )
         # Separate RNG so the seeded loop draws match with or without the cache.
         variant_rng = random.Random(cfg.seed + 1)
 
@@ -1028,9 +1034,11 @@ def run_diffusion_training_process(*, event_queue: Any, stop_queue: Any, config:
     try:
         cfg = _config_from_dict(config).normalized()
         trainer = get_trainer(cfg.resolved_family)
+        from utils.large_file_maps import install as _open_files_larger_than_ram
         from utils.torch_native_fallback import install as _keep_torch_bmm_working
 
         _keep_torch_bmm_working()
+        _open_files_larger_than_ram()
         from core._gtx10_attention import attend_in_float32_on_gtx10
         from core._triton_guard import ensure_triton_builds
 

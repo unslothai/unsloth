@@ -15,6 +15,7 @@ from core.inference.media_model_index import (
     same_identity,
 )
 from loggers import get_logger
+from utils.scan_memo import in_scan_memo
 
 logger = get_logger(__name__)
 
@@ -67,6 +68,7 @@ def _runs_here(pick: MediaModelPick, family: Any) -> bool:
     return True
 
 
+@in_scan_memo
 def chat_image_models(workflows: frozenset[str] = DRAWS) -> list[ChatImageModel]:
     from core.inference.media_auto_switch import _prequant_base_as_repo
     from core.inference.media_locality import normalized_pick

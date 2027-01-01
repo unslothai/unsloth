@@ -60,6 +60,7 @@ from core.inference.mlx_diffusion_routing import mlx_capabilities
 from core.inference.diffusion_batched import SEED_MASK
 from loggers import get_logger
 from utils.account_context import account_thread, current_account_id
+from utils.hf_cache_settings import carry_media_hub_cache
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 
 logger = get_logger(__name__)
@@ -226,11 +227,11 @@ def text_encoder_resident_bytes(
     return int(bf16_bytes * (bits + _TE_GROUP_OVERHEAD_BITS) / 16) + int(retained_bytes)
 
 
-def working_set_bytes(ram_bytes: Optional[int] = None) -> int:
+def working_set_bytes(ram_bytes: Optional[int] = None, *, allow_import: bool = True) -> int:
     """Metal's recommendedMaxWorkingSetSize: what one process can keep resident before macOS pages it."""
     try:
         from utils.hardware.hardware import _metal_recommended_working_set_bytes
-        recommended = int(_metal_recommended_working_set_bytes() or 0)
+        recommended = int(_metal_recommended_working_set_bytes(allow_import = allow_import) or 0)
     except Exception:  # noqa: BLE001 -- unreadable: estimate from RAM below
         recommended = 0
     if recommended > 0:
@@ -1686,7 +1687,7 @@ class MlxDiffusionBackend:
                 repo_id = repo_id, base_repo = base, fetch_repo = _companion_mirror(base)
             )
             worker = account_thread(
-                target = hub_replay.carry(self._run_load),
+                target = carry_media_hub_cache(hub_replay.carry(self._run_load)),
                 kwargs = dict(
                     repo_id = repo_id,
                     display_repo_id = display_repo_id,
@@ -2101,6 +2102,9 @@ class MlxDiffusionBackend:
                 runtime = self._rt()
                 self._apply_loras(runtime, state, specs, cancel)
                 cfg = float(guidance or 0.0) if runtime.supports_guidance(state.model) else None
+                if negative_prompt is None and cfg and cfg > 1.0:
+                    from core.inference.diffusion import _default_negative_prompt
+                    negative_prompt = _default_negative_prompt(state)
                 images = []
                 seeds_out = []
                 per_image: list[dict[str, float]] = []
@@ -2381,9 +2385,13 @@ class MlxDiffusionBackend:
         from core.inference.diffusion_lora import lora_unavailable_reason
         from hub.utils.gguf import extract_quant_token
 
+        from .diffusion import file_generation_defaults
+
         conditioning = conditioning_capabilities(state.family, ["txt2img"])
         conditioning["reference_resolutions"] = []
         conditioning["notes"] = []
+        from core.inference.diffusion import _default_negative_prompt
+
         try:
             guided = bool(self._rt().supports_guidance(state.model))
         except Exception:  # noqa: BLE001
@@ -2402,6 +2410,7 @@ class MlxDiffusionBackend:
             "model_kind": "gguf",
             "gguf_filename": state.gguf_filename,
             "gguf_variant": extract_quant_token(state.gguf_filename),
+            **file_generation_defaults(state),
             "cpu_offload": False,
             "offload_policy": "none",
             # Decided per generation; this is the last one's.
@@ -2431,6 +2440,10 @@ class MlxDiffusionBackend:
             "supports_negative_prompt": guided,
             # CFG, and with it the negative prompt, engages only above guidance 1.
             "negative_prompt_min_guidance": 1.0 if guided else None,
+            "default_negative_prompt": _default_negative_prompt(state) if guided else None,
+            "default_negative_prompt_workflows": list(
+                state.family.default_negative_prompt_workflows
+            ),
             "supports_guidance": guided,
             "supports_live_preview": False,
             "prompt_hint": state.family.prompt_hint,
