@@ -3555,6 +3555,10 @@ _RESPAWN_REAP_GRACE_S = 1.0
 # Extra --fit-target per mid-session OOM; an identical respawn repeats the allocation (#16177).
 _GPU_OOM_HEADROOM_STEP_MIB = 1024.0
 _GPU_OOM_HEADROOM_MAX_STRIKES = 3
+# A restart that keeps less than this more free than the launch that crashed is planned again with more reserve.
+_GPU_OOM_KEEPS_MORE_MIB = 256
+_GPU_OOM_REPLAN_STEP_MIB = 512.0
+_GPU_OOM_REPLANS = 3
 _GPU_OOM_DEVICE_MARGIN_CAP_MIB = 16384.0
 _GPU_OOM_MAX_RESPAWNS_DEFAULT = 3
 _GPU_OOM_FALLBACK_MIN_CTX = 4096
@@ -6812,6 +6816,40 @@ def _retry_failed_auto_tensor_split(load: Callable):
     return wrapped
 
 
+class _OomReservePlan(Exception):
+    """Plan again with one more reserve step: this restart keeps too little more free than the crashed launch."""
+
+
+def _plan_again_after_gpu_oom(load: Callable):
+    @functools.wraps(load)
+    def wrapped(
+        self,
+        intent: GgufLoadIntent,
+        load_cancel_event: Optional[threading.Event] = None,
+    ):
+        if not self._gpu_oom_headroom_mib(intent):
+            return load(self, intent, load_cancel_event = load_cancel_event)
+        with self._serial_load_lock:
+            try:
+                # The last plan is the one without more reserve, and it starts as it is.
+                for step in (*range(_GPU_OOM_REPLANS + 1), None):
+                    self._gpu_oom_extra_steps = step or 0
+                    self._gpu_oom_checks_plan = step is not None
+                    try:
+                        return load(self, intent, load_cancel_event = load_cancel_event)
+                    except _OomReservePlan:
+                        if self._cancel_event.is_set() or (
+                            load_cancel_event is not None and load_cancel_event.is_set()
+                        ):
+                            logger.info("Load cancelled while Studio planned the restart")
+                            return False
+            finally:
+                self._gpu_oom_extra_steps = 0
+                self._gpu_oom_checks_plan = False
+
+    return wrapped
+
+
 class _AssumedLimitPlan(Exception):
     """Plan again within the assumed RAM share after an abort that logged no cause."""
 
@@ -8411,7 +8449,7 @@ def _plan_again_as_auto(load: Callable):
                 except _AsAutoPlan:
                     pass
                 except Exception as exc:
-                    if _cancelled() or isinstance(exc, _AssumedLimitPlan):
+                    if _cancelled() or isinstance(exc, (_AssumedLimitPlan, _OomReservePlan)):
                         raise
                     logger.info("Auto's launch for these values did not start: %s", exc)
                 if _cancelled():
@@ -9150,6 +9188,32 @@ _WINDOWS_WHOLE_CARD_ENV = "UNSLOTH_WINDOWS_WHOLE_CARD"
 _WINDOWS_SYSMEM_FIT_MARGIN_MIB = 2048.0
 _WINDOWS_SYSMEM_FIT_MARGIN_SMALL_MIB = _LLAMA_FIT_TARGET_DEFAULT_MIB
 _WINDOWS_SYSMEM_FIT_MARGIN_FULL_MIN_TOTAL_MIB = 15360.0
+
+
+def _fit_is_off(argv: Iterable[str], env: Mapping[str, str]) -> bool:
+    value = _last_flag_value(list(argv), frozenset({"--fit", "-fit"})) or env.get("LLAMA_ARG_FIT")
+    return str(value or "on").strip().lower() in ("off", "0", "false", "no")
+
+
+# What decides which weights a launch puts on which card.
+_PLACEMENT_FLAGS = (
+    frozenset({"-ngl", "--gpu-layers", "--n-gpu-layers"}),
+    frozenset({"-ncmoe", "--n-cpu-moe"}),
+    frozenset({"-ot", "--override-tensor"}),
+    frozenset({"-dev", "--device"}),
+    frozenset({"-ts", "--tensor-split"}),
+    frozenset({"-sm", "--split-mode"}),
+    frozenset({"--moe-cache-mib"}),
+)
+
+
+def _weights_placement(argv: Iterable[str], env: Mapping[str, str]) -> tuple:
+    argv = list(argv)
+    return (
+        *(_last_flag_value(argv, flags) for flags in _PLACEMENT_FLAGS),
+        bool({"--cpu-moe", "-cmoe"} & {_flag_name(a) for a in argv}),
+        env.get("CUDA_VISIBLE_DEVICES"),
+    )
 
 
 def _user_sized_fit(extra_args: Optional[Iterable[str]]) -> bool:
@@ -54369,6 +54433,7 @@ class LlamaCppBackend:
     @_with_gguf_load_marker
     @holds_inference
     @_retry_failed_auto_tensor_split
+    @_plan_again_after_gpu_oom
     @_plan_again_within_assumed_limit
     @_plan_again_as_auto
     @_plan_again_without_metal_context
@@ -75303,16 +75368,7 @@ class LlamaCppBackend:
                                 # Memory moved since the trial.
                                 _winner = _as_auto.again(tries = ())
                             if _winner is not None:
-                                self._close_attempt_log()
-                                _template = getattr(self, "_chat_template_file", None)
-                                self._chat_template_file = None
-                                for _path in (
-                                    self._llama_log_path,
-                                    None if _template is None else _template.name,
-                                ):
-                                    if _path is not None:
-                                        with contextlib.suppress(OSError):
-                                            os.unlink(_path)
+                                self._drop_attempt_files()
                                 if isinstance(_winner, _LentContextPlan):
                                     _say_held_lines(drop = True)
                                 elif _as_auto_open and _winner.now.floor_spec:
@@ -75331,6 +75387,17 @@ class LlamaCppBackend:
                                         _AS_AUTO_ENV,
                                     )
                                 raise _winner
+                        if (
+                            getattr(self, "_gpu_oom_checks_plan", False)
+                            and not label
+                            and not _spawn_attempt
+                            and not self._keeps_more_free_than_crashed(
+                                _spawn_argv, _attempt_env, extra_args
+                            )
+                        ):
+                            self._drop_attempt_files()
+                            _say_held_lines(drop = True)
+                            raise _OomReservePlan
                         _say_held_lines()
                         logger.info(
                             f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(_spawn_argv))}"
@@ -79636,6 +79703,16 @@ class LlamaCppBackend:
             self._planned_vram_mib = dict(getattr(self, "_pending_plan_mib", {}))
             return True
 
+    def _drop_attempt_files(self) -> None:
+        """Removes what a plan that never starts has written."""
+        self._close_attempt_log()
+        template = getattr(self, "_chat_template_file", None)
+        self._chat_template_file = None
+        for path in (self._llama_log_path, None if template is None else template.name):
+            if path is not None:
+                with contextlib.suppress(OSError):
+                    os.unlink(path)
+
     def _close_attempt_log(
         self,
         *,
@@ -83079,7 +83156,7 @@ class LlamaCppBackend:
                 hip_child = hip_child,
                 n_devices = n_devices,
                 oom_margins = oom_margins,
-                uniform_headroom_mib = recovery[2] if recovery else 0.0,
+                uniform_headroom_mib = recovery[2] + self._gpu_oom_extra_mib() if recovery else 0.0,
                 user_fit_target = user_fit,
             )
         except Exception as exc:
@@ -83249,6 +83326,12 @@ class LlamaCppBackend:
         device = self._note_gpu_oom_device(key, proc) if proc is not None else None
         # The crashed child's total context caps the recovery's Auto context.
         self._gpu_oom_crashed_ctx = getattr(self, "_kv_cache_context_total", None) or None
+        # The restart must differ from this launch and keep more free.
+        launched = getattr(self, "_process_env", None)
+        argv = getattr(self, "_launched_argv", None)
+        self._gpu_oom_crashed_launch = (
+            (list(argv), dict(launched[1])) if argv and launched is not None else None
+        )
         # A recovery adds no drafter model the crashed child lacked.
         self._gpu_oom_crashed_drafter = str(
             getattr(self, "_speculative_type", None) or ""
@@ -83277,7 +83360,112 @@ class LlamaCppBackend:
         prior = getattr(self, "_gpu_oom_strikes", None)
         if prior is None or intent is None or prior[0] != self._metal_oom_key(intent):
             return 0.0
-        return prior[1] * _GPU_OOM_HEADROOM_STEP_MIB
+        return prior[1] * _GPU_OOM_HEADROOM_STEP_MIB + self._gpu_oom_extra_mib()
+
+    def _gpu_oom_extra_mib(self) -> float:
+        return getattr(self, "_gpu_oom_extra_steps", 0) * _GPU_OOM_REPLAN_STEP_MIB
+
+    def _keeps_more_free_than_crashed(self, argv, env, user_args) -> bool:
+        """False for a restart that could run out of GPU memory like the launch that just did."""
+        crashed = getattr(self, "_gpu_oom_crashed_launch", None)
+        if crashed is None:
+            return True
+        try:
+            more = self._gpu_mib_kept_more(crashed, (argv, env), user_args)
+            if more is None:
+                more = 0 if self._same_gpu_launch(crashed, (argv, env)) else math.inf
+        except Exception as exc:  # noqa: BLE001 -- an unread launch starts as planned
+            logger.debug("restart not compared with the launch that crashed: %s", exc)
+            return True
+        if more >= _GPU_OOM_KEEPS_MORE_MIB:
+            return True
+        logger.info(
+            "The restart would keep only %d MiB more GPU memory free than the launch that ran out; planning it "
+            "again.",
+            max(0, more),
+        )
+        return False
+
+    @staticmethod
+    def _same_gpu_launch(crashed, launch) -> bool:
+        return all(
+            read(*crashed) == read(*launch)
+            for read in (
+                lambda argv, env: _argv_without_run_values(argv),
+                _effective_main_cache_types,
+                lambda argv, env: {
+                    k: v for k, v in env.items() if k.startswith(("GGML_", "LLAMA_", "CUDA_"))
+                },
+            )
+        )
+
+    def _gpu_mib_kept_more(self, crashed, launch, user_args) -> Optional[float]:
+        """MiB that ``launch`` leaves free beyond ``crashed``; None if only a comparison of the arguments can tell."""
+        fixed = [_fit_is_off(argv, env) for argv, env in (crashed, launch)]
+        if all(fixed):
+            if _weights_placement(*crashed) != _weights_placement(*launch):
+                return None
+            used = [self._fixed_launch_mib(argv, env) for argv, env in (crashed, launch)]
+            return None if None in used else used[0] - used[1]
+        if fixed[1] or fit_target_margin_in(user_args or (), os.environ) is not None:
+            return None
+        kept = [
+            _fit_target_entries(_last_flag_value(argv, _FIT_TARGET_FLAGS) or "", 1)
+            or [_LLAMA_FIT_TARGET_DEFAULT_MIB]
+            for argv, _env in (crashed, launch)
+        ]
+        if fixed[0]:
+            # A launch without the fitter is planned to leave the fitter's own default.
+            return min(kept[1]) - _LLAMA_FIT_TARGET_DEFAULT_MIB
+        if len(kept[0]) != len(kept[1]):
+            n = max(map(len, kept))
+            kept = [
+                k * n if len(k) == 1 else k + [_LLAMA_FIT_TARGET_DEFAULT_MIB] * (n - len(k))
+                for k in kept
+            ]
+        more = [now - before for before, now in zip(*kept)]
+        # Where the crash named its card, only that card keeps more.
+        return max(more) if getattr(self, "_gpu_oom_recovery", None) else min(more)
+
+    def _fixed_launch_mib(self, argv, env) -> Optional[float]:
+        """Estimated GPU MiB beside the model's own weights; None if the K/V cache cannot be sized."""
+        ctx = parse_ctx_override(argv) or self._context_length or 0
+        if ctx <= 0 or not self._can_estimate_kv():
+            return None
+        kv_type = min(_effective_main_cache_types(argv, env), key = _kv_bytes_per_elem)
+        flags = {_flag_name(a) for a in argv}
+        shape = dict(
+            n_parallel = _extra_args_n_parallel(argv, env) or 1,
+            n_ubatch = _extra_args_n_ubatch(argv, env, ctx) or _DEFAULT_LLAMA_N_UBATCH,
+            swa_full = "--swa-full" in flags,
+            kv_unified = _kv_unified_from_args(argv, env = env),
+        )
+        used = self._compute_buffer_ctx_bytes(ctx, cache_type_kv = kv_type, **shape)
+        used += self._estimate_compute_buffer_bytes(
+            n_ubatch = shape["n_ubatch"], n_parallel = shape["n_parallel"]
+        )
+        if not {"--no-kv-offload", "-nkvo"} & flags:
+            used += self._estimate_kv_cache_bytes(ctx, kv_type, **shape)
+        mmproj = _last_flag_value(argv, frozenset({"--mmproj", "-mm"}))
+        if mmproj and "--no-mmproj-offload" not in flags:
+            used += os.path.getsize(mmproj) * self._MMPROJ_VRAM_SAFETY
+        drafts = [t for t in _accumulated_spec_types(argv, env) if t.startswith("draft-")]
+        if drafts and _extra_args_draft_gpu_layers(argv, env) != "0":
+            head = _extra_args_mtp_draft_path(argv, env)
+            weights = os.path.getsize(head) if head else 0
+            depth = _int_or_zero(_last_flag_value(argv, frozenset({"--spec-draft-n-max"})))
+            used += (
+                self._estimate_mtp_overhead_bytes(
+                    ctx,
+                    spec_draft_n_max = depth,
+                    drafter_path = head,
+                    draft_weights_bytes = weights,
+                    mtp_keeps_target_ctx = "draft-mtp" in drafts,
+                    **{**shape, "n_ubatch": _draft_n_ubatch(argv, env) or shape["n_ubatch"]},
+                )
+                or weights
+            )
+        return used / 1024**2
 
     def _gpu_oom_ctx_cap(self, intent) -> Optional[int]:
         prior = getattr(self, "_gpu_oom_strikes", None)

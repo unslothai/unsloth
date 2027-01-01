@@ -2882,9 +2882,10 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                     kw = {k: v for k, v in kw.items() if k != "cwd"}
                     super().__init__([sys.executable, "-c", "raise SystemExit(1)"], *pa, **kw)
                     return
-                if PROFILES[cell["profile"]].get("server_runs"):
+                _prof = PROFILES[cell["profile"]]
+                if _prof.get("server_runs") or _prof.get("gpu_oom_restarts"):
                     kw = {k: v for k, v in kw.items() if k != "cwd"}
-                    log = PROFILES[cell["profile"]].get("server_log", "")
+                    log = _prof.get("server_log", "")
                     super().__init__(
                         [
                             sys.executable,
@@ -3333,15 +3334,26 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             return _begin(self)
 
         B._wait_for_vram_settle, B._begin_load_warnings = staticmethod(_waited), _next_pass
-    err = None
+    err, restarts = None, []
     try:
         backend.load_model(intent)
+        first = dict(caught)
+        # Each time the server runs out of GPU memory and Studio starts it again.
+        for _ in range(prof.get("gpu_oom_restarts", 0)):
+            backend._process.kill()
+            backend._process.wait()
+            backend._healthy = False
+            backend._note_gpu_oom_strike(intent, backend._process)
+            with L._automatic_recovery_load():
+                backend.load_model(intent)
+            restarts.append((caught["argv"], caught["env_added"]))
+        caught.update(first)
     except SystemExit:
         pass
     except Exception as e:  # noqa: BLE001
         err = repr(e)[:600]
     started = None
-    if prof.get("server_runs"):
+    if prof.get("server_runs") or restarts:
         started = dict(
             reused = backend.adopt_load_intent_if_matched(intent),
             requested_n_ctx = backend.requested_n_ctx,
@@ -3359,6 +3371,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         vram_waits = waits,
         cell = cell,
         argv = caught.get("argv"),
+        restarts = restarts,
         env_added = caught.get("env_added"),
         torch_device = _torch_device(),
         env_removed = caught.get("env_removed"),
