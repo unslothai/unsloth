@@ -168,7 +168,7 @@ def test_a_forward_is_pending_only_while_its_graph_can_still_run(
         mlp = mlp_class.forward
 
         def forward(self, x):
-            unused = x.sin().exp()  # its saved tensors are gone before any backward
+            unused = x.sin().exp()
             torch._dynamo.graph_break()
             del unused
             return mlp(self, x)

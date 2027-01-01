@@ -507,7 +507,6 @@ def _saved_tensors(call):
 
 
 def _awaits_backward(call):
-    """False once a backward used the call up: its record lives on until Python collects it."""
     needed = call.__dict__.get(_SAVED_AT_BACKWARD)
     if needed is None:
         needed = len(call.weak_holders) if any(call.is_recomputed.values()) else 1
