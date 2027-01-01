@@ -276,7 +276,6 @@ def test_unsupported_save_method_raises_not_implemented(tmp_path):
 
 
 def test_no_modules_fallback_refuses_an_unsupported_method(tmp_path):
-    """Without a modules.json only the full 16-bit model is written."""
     fn, _ = _extract(1)
     st = _FakeST(no_modules = True)
     with pytest.raises(NotImplementedError, match = "merged_16bit"):

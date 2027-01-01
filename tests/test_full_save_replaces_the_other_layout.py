@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""A full finetune saved twice into one folder, once as one file and once as several: the folder holds the last save."""
-
 import errno
 import os
 import subprocess

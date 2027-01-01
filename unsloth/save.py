@@ -10067,14 +10067,12 @@ def _restamp_index_total_size(save_directory, variant = None):
             f.write(json.dumps(index, indent = 2, sort_keys = True) + "\n")
 
 
-# Holds what a save moved aside. Uploads leave it out, here and in Studio.
 _WEIGHTS_BEFORE = "weights_before_this_save"
 
 
 @contextmanager
 def _replaces_the_other_layout(save_directory, variant = None):
-    """A loader takes one file before several, and safetensors before torch files. What an earlier save left under a name
-    that is read first would be loaded instead of this save, so it is moved aside, never deleted: it can be the user's."""
+    """Moves aside old files a loader would read before this save's; never deletes them, they can be the user's."""
     directory, infix = os.fspath(save_directory), f".{variant}" if variant else ""
     safe = (f"model{infix}.safetensors", f"model.safetensors.index{infix}.json")
     pickled = (f"pytorch_model{infix}.bin", f"pytorch_model.bin.index{infix}.json")
@@ -10109,7 +10107,6 @@ def _replaces_the_other_layout(save_directory, variant = None):
     for name in others:
         try:
             os.makedirs(target, exist_ok = True)
-            # One copy at most: a save in the old layout would have overwritten the file of this name as well.
             try:
                 os.replace(os.path.join(directory, name), os.path.join(target, name))
             except OSError as error:

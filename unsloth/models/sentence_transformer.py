@@ -486,8 +486,7 @@ def _encoder_folder_without_lora(self, save_directory):
 
 @contextlib.contextmanager
 def _encoder_saves_only_its_config(encoder):
-    """sentence-transformers saves every module. The merged save writes the encoder itself: a first copy of it, in the
-    dtype of the training, would cost its time and disk, and a loader takes that one file before the shards."""
+    """Writes only the config: a full copy would cost disk, and a loader would take it before the merged shards."""
 
     def save_pretrained(save_directory, *args, **kwargs):
         os.makedirs(save_directory, exist_ok = True)
@@ -3511,7 +3510,6 @@ class FastSentenceTransformer(FastModel):
                 return self.push_to_hub_merged(save_directory, tokenizer, save_method, **kwargs)
             save_method = _normalize_save_method(save_method)
             if self.no_modules and save_method not in ("merged_16bit", None):
-                # Without a modules.json only the full 16-bit model is known to load again.
                 raise NotImplementedError(
                     f"Unsloth: save_method = {save_method!r} is not supported "
                     f"for this SentenceTransformer: no modules.json was found, "
@@ -3533,7 +3531,6 @@ class FastSentenceTransformer(FastModel):
             if save_method is not None:
                 kwargs.setdefault("save_method", save_method)
             encoder_dir = _encoder_folder_without_lora(self, save_directory)
-            # Another format, or a variant, lands beside the encoder, which then has to be there in 16 bits or as it is.
             replaces_encoder = save_method in ("merged_16bit", None) and not kwargs.get("variant")
             with (
                 _encoder_saves_only_its_config(self[0].auto_model)
