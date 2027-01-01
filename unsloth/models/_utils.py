@@ -5476,6 +5476,10 @@ def _patch_trainer_marks_models(Trainer):
 
 _patch_trainer_marks_models(transformers.trainer.Trainer)
 
+from ._streamed_pictures import keep_streamed_pictures_whole as _keep_streamed_pictures_whole
+
+_keep_streamed_pictures_whole(transformers.trainer.Trainer)
+
 from ._ddp_defaults import patch_trainer_evaluation_before_train
 
 patch_trainer_evaluation_before_train(transformers.trainer.Trainer)
@@ -9353,7 +9357,9 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
         override = _trainer_init_value(trainer, init, args, kwargs, "optimizer_cls_and_kwargs")
         if isinstance(override, (tuple, list)) and override and isinstance(override[0], type):
             optimizer_cls = override[0]
-    settle_pipeline_moe_defaults(layout, type(trainer), model, training_args, trainer)
+    settle_pipeline_moe_defaults(
+        layout, type(trainer), model, training_args, trainer, cp_backend = backend
+    )
     check_layout(
         layout, type(trainer), model, training_args, cp_backend = backend, optimizer = optimizer_cls
     )
@@ -13585,11 +13591,12 @@ def _prepare_model_for_qat(
                 "QAT trains the base only.",
                 stacklevel = 2,
             )
+    from ._qat_round import honour_enabled, round_frozen_qat_weights
     from ._qat_weight_memo import install_qat_weight_memo
 
+    honour_enabled()
     install_qat_weight_memo(model)
     _record_qat_engagement(model, torchao_config, expert_stacks)
-    from ._qat_round import round_frozen_qat_weights
 
     # A distilling model's teacher is its 16-bit base: keep the base weights off the QAT grid.
     if getattr(model, "_unsloth_qat_distill", None) is None:

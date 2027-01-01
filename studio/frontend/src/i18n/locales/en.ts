@@ -1152,6 +1152,13 @@ export const en = {
       "Another Unsloth model, such as the voice model, is using the graphics card's memory. Unload it or run it on the CPU, then load the chat model again.",
     reloadDescription:
       "The graphics card's memory is free again, but part of the model is still in system RAM. Load the model again to get the full speed back.",
+    pictureTitle: "Pictures are slow now",
+    pictureDescription:
+      "Another program is using the graphics card's memory, so {mib} MiB are missing to read pictures there. Close it and the next picture is fast again.",
+    pictureOwnDescription:
+      "Another Unsloth model is using the graphics card's memory, so {mib} MiB are missing to read pictures there. Unload it and the next picture is fast again.",
+    pictureNoRoomDescription:
+      "The part of this model that reads pictures does not fit on the graphics card beside the model: {mib} MiB are missing. The processor reads them instead.",
   },
   // The chat header's "…" menu.
   chatMenu: {

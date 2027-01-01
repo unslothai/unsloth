@@ -1245,6 +1245,13 @@ export const id = {
       "Model Unsloth lain, misalnya model suara, sedang memakai memori kartu grafis. Keluarkan model itu dari memori atau jalankan di CPU, lalu muat ulang model obrolan.",
     reloadDescription:
       "Memori kartu grafis sudah kosong lagi, tetapi sebagian model masih berada di RAM sistem. Muat ulang model untuk mendapatkan kembali kecepatan penuh.",
+    pictureTitle: "Gambar sedang lambat",
+    pictureDescription:
+      "Program lain sedang memakai memori kartu grafis, sehingga kurang {mib} MiB untuk membaca gambar di sana. Tutup program itu dan gambar berikutnya akan cepat lagi.",
+    pictureOwnDescription:
+      "Model Unsloth lain sedang memakai memori kartu grafis, sehingga kurang {mib} MiB untuk membaca gambar di sana. Keluarkan model itu dari memori dan gambar berikutnya akan cepat lagi.",
+    pictureNoRoomDescription:
+      "Bagian model ini yang membaca gambar tidak muat di kartu grafis di samping modelnya: kurang {mib} MiB. Prosesor yang membacanya.",
   },
   chatMenu: {
     more: "Opsi chat",

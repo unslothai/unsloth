@@ -74,7 +74,7 @@ from core.inference import stt_ggml_sidecar as ggml
 out = io.BytesIO()
 with wave.open(out, "wb") as clip:
     clip.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
-    clip.writeframes(bytes(32000))
+    clip.writeframes(b"\\1\\0" * 16000)
 sidecar = ggml.GgmlSttSidecar()
 ggml.ensure_engine_available = lambda: "whisper-server"
 sidecar._ensure_model_downloaded = lambda model: None

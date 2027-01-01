@@ -1149,6 +1149,13 @@ export const ptBR = {
       "Outro modelo do Unsloth, como o modelo de voz, está usando a memória da placa de vídeo. Descarregue-o ou execute-o na CPU e carregue o modelo de chat novamente.",
     reloadDescription:
       "A memória da placa de vídeo está livre de novo, mas parte do modelo ainda está na RAM do sistema. Carregue o modelo novamente para recuperar toda a velocidade.",
+    pictureTitle: "As imagens estão lentas agora",
+    pictureDescription:
+      "Outro programa está usando a memória da placa de vídeo, e faltam {mib} MiB para ler imagens nela. Feche-o e a próxima imagem voltará a ser rápida.",
+    pictureOwnDescription:
+      "Outro modelo do Unsloth está usando a memória da placa de vídeo, e faltam {mib} MiB para ler imagens nela. Descarregue-o e a próxima imagem voltará a ser rápida.",
+    pictureNoRoomDescription:
+      "A parte deste modelo que lê imagens não cabe na placa de vídeo ao lado do modelo: faltam {mib} MiB. O processador lê as imagens.",
   },
   // The chat header's "…" menu.
   chatMenu: {

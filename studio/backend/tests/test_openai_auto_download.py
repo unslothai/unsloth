@@ -466,6 +466,16 @@ def test_insufficient_disk_never_downgrades_the_quant(hub, monkeypatch):
     assert hub["started"] == []
 
 
+def test_files_of_another_model_need_no_room(hub, monkeypatch):
+    needs = []
+    monkeypatch.setattr(
+        auto_dl, "_enough_disk", lambda need: (needs.append(need) or need < 1000, 0)
+    )
+    monkeypatch.setattr(auto_dl, "_shared_files", lambda *_args: {"x.gguf": needs[0] - 1})
+    assert _run("unsloth/x-GGUF:UD-Q4_K_XL").code == "model_downloading"
+    assert len(hub["started"]) == 1 and needs[1:] == [1]
+
+
 def test_second_model_waits_for_the_first(hub):
     assert _run("unsloth/first-GGUF").code == "model_downloading"
     refusal = _run("unsloth/second-GGUF")

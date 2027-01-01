@@ -384,6 +384,7 @@ from .diffusion_precision import (
     te_quant_unsupported_reason,
     torchao_quantize_importable,
 )
+from .diffusion_own_weights import own_weights_notice
 from .diffusion_precision_offers import (
     te_family_refusal,
     te_loads_its_own_file,
@@ -956,20 +957,36 @@ def _h3_refuse_host_short_load(
         if shortfall is not None:
             logger.error("video.h3_card: refusing load: %s", shortfall)
             raise RuntimeError(shortfall)
-        shortfall = _h3_preload_host_shortfall(target)
-        if shortfall is None:
-            shortfall = _h3_large_pc_shortfall(fam, target, **request)
-        else:
-            if _h3_unified_pool_holds_whole_set(fam, target, **request):
-                shortfall = _h3_preload_host_shortfall(target, whole_set_resident = True)
-            elif (released_gb := _h3_load_released_gb(fam, target, **request)) is not None:
-                from .gpu_residency import outgoing_server_host_bytes
-                shortfall = _h3_preload_host_shortfall(
-                    target, released_gb = released_gb, outgoing_bytes = outgoing_server_host_bytes()
-                )
+        shortfall = _h3_host_shortfall(fam, target, **request)
     if shortfall is not None:
         logger.error("video.h3_host_ram: refusing load: %s", shortfall)
         raise RuntimeError(shortfall)
+
+
+def _h3_host_shortfall(
+    fam: Any,
+    target: Any,
+    *,
+    whole_pc: bool = False,
+    **request: Any,
+) -> Optional[str]:
+    """``whole_pc``, for the offers: as if all the RAM and the whole card were free."""
+    shortfall = _h3_preload_host_shortfall(target, whole_pc = whole_pc)
+    if shortfall is None:
+        return None if whole_pc else _h3_large_pc_shortfall(fam, target, **request)
+    if _h3_unified_pool_holds_whole_set(fam, target, **request):
+        return _h3_preload_host_shortfall(target, whole_set_resident = True, whole_pc = whole_pc)
+    released_gb = _h3_load_released_gb(fam, target, whole_pc = whole_pc, **request)
+    if released_gb is None:
+        return shortfall
+    from .gpu_residency import outgoing_server_host_bytes
+
+    return _h3_preload_host_shortfall(
+        target,
+        released_gb = released_gb,
+        outgoing_bytes = 0 if whole_pc else outgoing_server_host_bytes(),
+        whole_pc = whole_pc,
+    )
 
 
 def assert_video_precision_available(
@@ -2074,7 +2091,13 @@ def _h3_default_clip_release_gb(
     return released(fam.ui_default_resolution) / 1e9
 
 
-def _h3_load_released_gb(fam: Any, target: Any, **request: Any) -> Optional[float]:
+def _h3_load_released_gb(
+    fam: Any,
+    target: Any,
+    *,
+    whole_pc: bool = False,
+    **request: Any,
+) -> Optional[float]:
     """Released GB sized on the card's total: the model loaded now is evicted first."""
     try:
         if not _h3_released_floor_applies(target.torch_device):
@@ -2085,6 +2108,8 @@ def _h3_load_released_gb(fam: Any, target: Any, **request: Any) -> Optional[floa
         card_gb = _h3_streamed_load_card_gb(fam, target, **request)
         if card_gb is None:
             return None
+        if whole_pc:
+            return _h3_kept_at_load_gb(card_gb)
         # Other programs stay on the card; a desktop's share is taken off later.
         staying_gb = (staying_programs_mib() << 20) / 1e9 - H3_RELEASED_CARD_OTHER_GB
         if staying_gb <= 0:
@@ -2572,7 +2597,7 @@ def h3_gguf_host_fit(
             # No room there is refused before this check.
             return _h3_processor_fit(refuse = False)
         if not torchless and (
-            target.device not in ("cuda", "mps") or forces_cpu_backend(target.device)
+            target.device not in ("cuda", "mps", "xpu") or forces_cpu_backend(target.device)
         ):
             return None
         card = selected_card_identity(gpu_ordinal)
@@ -2632,7 +2657,7 @@ def h3_gguf_host_fit(
             mappable = target.backend == "cuda" and gpu_offload_maps_weights(
                 binary, offload, to_install = True
             )
-        amd = target.backend not in ("cuda", "mps")
+        amd = target.backend not in ("cuda", "mps", "xpu")
         shares_ram = False
 
         def judge(te_bytes: int, ram_bytes: int) -> Any:
@@ -2685,6 +2710,11 @@ def h3_gguf_host_fit(
         # Without a usable GPU build the loader renders on the CPU; on a Mac the loader never checks for one.
         if not h3_gpu_build_expected(None if target.device == "mps" else binary, accelerator):
             return None
+        if target.backend == "xpu":
+            # Beside an Arc card, Vulkan may render on a Radeon, which can read the weights from the disk.
+            card = _h3_vulkan_card()
+            if card is None or card.amd:
+                return None
         if amd:
             card = target.device if gpu_ordinal is None else gpu_ordinal
             integrated = h3.h3_mapping_radeon_shares_ram(card)
@@ -3773,7 +3803,7 @@ def _ensure_mp4_encoder_available() -> None:
             or "Video generation needs the 'av' package (PyAV) to encode MP4s, and this install "
             "is missing it. Update Unsloth to restore it (in the desktop app: Settings, Check for "
             "updates; from a terminal: unsloth studio update). On a plain pip install: "
-            "pip install av"
+            'pip install "av!=19.2.0"'
         ) from exc
 
 
@@ -3884,6 +3914,11 @@ class _VideoLoadState:
     load_notice: Optional[str] = field(default_factory = take_damaged_file_notice)
     processor_notice: Optional[str] = None
     engine_build: Optional[dict] = None
+    weights_notice: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        if self.weights_notice is None:
+            object.__setattr__(self, "weights_notice", own_weights_notice(self))
 
 
 @dataclass(frozen = True)
@@ -12880,7 +12915,7 @@ class VideoBackend:
             from .diffusion_te_prequant import te_base_equivalent
 
             canonical = getattr(fam, "base_repo", None)
-            if not canonical or not base or not te_base_equivalent(canonical, base):
+            if not canonical or not base or not te_base_equivalent(canonical, base, "text_encoder"):
                 return None
             if _h3_precision_pinned_dense(text_encoder_quant):
                 return None
@@ -24690,6 +24725,10 @@ class VideoBackend:
                 except RuntimeError as exc:
                     if cancel.is_set():
                         raise SdCppCancelled("sd-server generation was cancelled.") from exc
+                    lift_room_limit = getattr(slot, "lift_room_limit", None)
+                    if lift_room_limit is not None and lift_room_limit(str(exc)):
+                        logger.warning("video.h3_native_room_limit: without it: %s", str(exc)[:300])
+                        continue
                     cap = (
                         _h3_retry_vram_cap(getattr(slot, "launched_flags", None), str(exc))
                         if retry_cap is None
@@ -25597,6 +25636,7 @@ class VideoBackend:
             "request_prefetch": request_prefetch_status(getattr(state, "pipe", None)),
             "resolved": resolved,
             "load_notice": getattr(state, "load_notice", None),
+            "weights_notice": getattr(state, "weights_notice", None),
             **({} if getattr(state, "engine", None) == "sd_cpp" else slower_status()),
             "processor_notice": getattr(state, "processor_notice", None),
             "engine_build": getattr(state, "engine_build", None),

@@ -1124,7 +1124,11 @@ def format_and_template_dataset(
         if vlm_structure["format"] == "vlm_messages_llava":
             try:
                 dataset = convert_llava_to_vlm_format(
-                    dataset, system_column = system_col, pictures = pictures
+                    dataset,
+                    system_column = system_col,
+                    tokenizer = tokenizer,
+                    pictures = pictures,
+                    left_out = left_out,
                 )
                 warnings.append(
                     "Converted from Llava format (image indices) to standard VLM format"
@@ -1364,6 +1368,8 @@ def format_and_template_dataset(
             require_own_message_images(
                 dataset, videos_checked = vlm_structure["format"] in ("vlm_messages", "video_text")
             )
+            if vlm_structure["format"] == "unknown" and vlm_structure.get("warning"):
+                raise ValueError(vlm_structure["warning"])
         except Exception as e:
             errors.append(f"Failed to read the images of VLM messages rows: {e}")
             return {
@@ -1378,7 +1384,11 @@ def format_and_template_dataset(
             }
 
         return {
-            "dataset": name_vision_turns(dataset, system_column = system_col),
+            "dataset": name_vision_turns(
+                dataset,
+                system_column = system_col,
+                own_pictures = vlm_structure["format"] == "vlm_messages_own_pictures",
+            ),
             "detected_format": vlm_structure["format"],
             "final_format": "vlm_messages",
             "chat_column": "messages",

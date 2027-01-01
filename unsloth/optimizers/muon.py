@@ -1923,6 +1923,10 @@ class UnslothMuon(torch.optim.Optimizer):
         self.__dict__["_unsloth_portable_groups"] = (origins, saved)
 
     def _load(self, state_dict):
+        # The graphs read the replaced momentum buffers and would keep them until the next step records new ones.
+        plans = self.__dict__.get("_muon_graphs", {})
+        for ids in list(plans):
+            _drop_plan(plans, ids)
         routes = [group.get("use_muon", False) for group in self.param_groups]
         # torch would widen the int8 codes to the weight dtype, so they are trimmed from its load.
         names = ("_optimizer_load_state_dict_pre_hooks", "_optimizer_load_state_dict_post_hooks")

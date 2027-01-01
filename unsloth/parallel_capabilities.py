@@ -747,7 +747,7 @@ class Cell:
     compile: Optional[str]
     note: str = ""
     min_torch: Optional[tuple] = None
-    long_runs: bool = False  # compiles only with compile_from_steps(trainer) steps ahead
+    long_runs: bool = False  # compiles only with compile_from_steps(trainer, layers) steps ahead
 
     def covers(self, query: Query) -> bool:
         if self.min_torch is not None and tuple(query.torch) < self.min_torch:
@@ -763,9 +763,10 @@ _GLOO = "tests/test_parallel_cp_compose_gloo.py::"
 BLOCK_COMPILE_TORCH = (2, 13)
 
 
-def compile_from_steps(trainer: str) -> int:
-    """Optimizer steps that pay back compiling under a pipeline; generation leaves a step little to gain."""
-    return 500 if trainer in ("grpo", "other_rl") else 150
+def compile_from_steps(trainer: str, layers: int) -> int:
+    """Optimizer steps that pay back compiling under a pipeline: each layer saves time, more layers compile no longer."""
+    saved = {"sft": 5000, "dpo": 10000, "kto": 10000, "orpo": 10000}.get(trainer, 15000)
+    return -(-saved // max(layers, 1))
 
 
 _UNSLOTH_GC = "Unsloth's checkpoint (path A and path B): " + _GLOO
@@ -2287,8 +2288,6 @@ _CP_MOE_DEFAULTS = (
 )
 _CP_MOE_ROUTER_LOSS = ("qwen3_moe", "qwen3_5_moe", "qwen4_moe", "qwen4_exp")
 _CP_MOE_FAMILIES = (*_CP_MOE_ROUTER_LOSS, "gemma4", "nemochonk", "deepseek_v41")
-# Compiled Qwen4 DPO hit CheckpointError under cp on one CPU setup: 4-bit DPO runs it eager only.
-_CP_MOE_BLOCK_DPO = tuple(f for f in _CP_MOE_FAMILIES if not f.startswith("qwen4"))
 _CP_MOE_CELLS = tuple(
     Cell(
         f"cp on MoE models, {'4-bit, ' if mode == 'qlora' else ''}{'/'.join(trainers)}{', packed rows' if packed else ''}"
@@ -2355,7 +2354,7 @@ _CP_MOE_CELLS = tuple(
         ),
         (
             "qlora",
-            ("sft", "grpo"),
+            ("sft", "dpo", "grpo"),
             _CP_MOE_FAMILIES,
             False,
             False,
@@ -2363,43 +2362,11 @@ _CP_MOE_CELLS = tuple(
         ),
         (
             "qlora",
-            ("dpo",),
-            _CP_MOE_FAMILIES,
-            False,
-            False,
-            {"eager": "*-eager-qlora"},
-        ),
-        (
-            "qlora",
-            ("dpo",),
-            _CP_MOE_BLOCK_DPO,
-            False,
-            False,
-            {"block": "*-block-qlora"},
-        ),
-        (
-            "qlora",
             ("sft", "dpo"),
             _CP_MOE_ROUTER_LOSS,
             False,
             True,
-            {"eager": "*-eager-qlora-router_loss"},
-        ),
-        (
-            "qlora",
-            ("sft",),
-            _CP_MOE_ROUTER_LOSS,
-            False,
-            True,
-            {"block": "*-block-qlora-router_loss"},
-        ),
-        (
-            "qlora",
-            ("dpo",),
-            ("qwen3_moe", "qwen3_5_moe"),
-            False,
-            True,
-            {"block": "*-block-qlora-router_loss"},
+            {"eager": "*-eager-qlora-router_loss", "block": "*-block-qlora-router_loss"},
         ),
         (
             "qlora",
@@ -2544,6 +2511,41 @@ _PP_MOE_LAYOUT_CELLS = tuple(
     and (families != ("deepseek_v41",) or mode == "qlora")
     and _pp_moe_compiled(how, families)
 )
+_MOE_FULL = "tests/test_moe_full_finetuning_*_gloo.py::test_two_cards_match_one_process"
+_MOE_FULL_CELLS = tuple(
+    Cell(
+        f"{axis} on MoE models, full finetuning, two cards, {compiled}{', router loss' if aux else ''}",
+        {
+            **_MOE_COMMON,
+            **_MOE_MODES[axis],
+            "trainer": ("sft", "dpo") if aux else ("sft", "dpo", "grpo"),
+            "family": tuple(
+                f for f in (_CP_MOE_ROUTER_LOSS if aux else _CP_MOE_FAMILIES) if f != "nemochonk"
+            ),
+            "multimodal": (False, True),
+            "mode": ("full",),
+            "expert_lora": (False, True),
+            "router_aux_loss": (aux,),
+            "memory": _WITH_UNSLOTH_GC if axis == "cp" else (*_WITH_UNSLOTH_GC, "unsloth_gc"),
+            "loss": ("standard", "fused_rl"),
+            "block_swap": (False,),
+            "compile": (compiled,),
+            "dp": _ONE,
+            axis: (2,),
+            **({"cp_backend": ("ulysses",)} if axis == "cp" else {}),
+        },
+        parity = f"{_MOE_FULL}[*-{case}]",
+        engagement = f"{_MOE_FULL}[*-{case}] ({'seq / cp tokens' if axis == 'cp' else 'each stage trains its own layers'})",
+        compile = "eager: no compiled region"
+        if compiled == "eager"
+        else f"{_MOE_FULL}[*-{case}] (graph breaks / recompiles <= one process)",
+        note = f"unsloth_checkpointing: {_MOE_FULL}[*-{case}]",
+        min_torch = None if compiled == "eager" else BLOCK_COMPILE_TORCH,
+    )
+    for axis, compiled in (("pp", "eager"), ("cp", "eager"), ("cp", "block"))
+    for aux in (False, True)
+    for case in (("pp2" if axis == "pp" else f"cp2-{compiled}") + "-router_loss" * aux,)
+)
 _PP_MOE_SHARED = "tests/test_moe_pp_composed_trainers_gloo.py::test_pp2_shared_with_tp_or_fsdp2_matches_one_process"
 _PP_MOE_SHARED_CELLS = tuple(
     Cell(
@@ -2602,6 +2604,7 @@ CELLS = (
     + _PP_MOE_LAYOUT_CELLS
     + _PP_MOE_CELLS
     + _PP_MOE_SHARED_CELLS
+    + _MOE_FULL_CELLS
     + _moe_cells()
     + (
         # Inkling-2-Mini's looped layers stay on one stage (Inkling2PipelineAdapter in models/inkling2.py).
@@ -2660,22 +2663,43 @@ CELLS = (
 )
 
 
+def _settled_cp_backend(
+    layout,
+    model,
+    args,
+    size,
+    cp_backend = None,
+):
+    from .context_parallel import packs_rows, resolve_cp_backend
+    if cp_backend not in (None, "auto"):
+        return cp_backend
+    return resolve_cp_backend(
+        "auto", size, model, tp = getattr(layout, "tp", 1), packed = packs_rows(args)
+    )
+
+
 def settle_pipeline_moe_defaults(
     layout,
     trainer_cls = None,
     model = None,
     args = None,
     trainer = None,
+    cp_backend = None,
+    peft_config = None,
 ) -> bool:
-    """Never turns gradient checkpointing off: a model that needs two cards would run out of memory."""
+    """Context parallel too. Never turns gradient checkpointing off: a model that needs two cards would run out of memory."""
     import os
 
-    if getattr(layout, "pp", 1) <= 1 or model is None:
+    pipeline, cp = getattr(layout, "pp", 1) > 1, getattr(layout, "cp", 1)
+    if not (pipeline or cp > 1) or model is None:
         return False
-    query = query_from(layout, trainer_cls, model, args)
+    backend = None if pipeline else _settled_cp_backend(layout, model, args, cp, cp_backend)
+    query = query_from(
+        layout, trainer_cls, model, args, cp_backend = backend, peft_config = peft_config
+    )
     if not query.moe:
         return False
-    if query.router_aux_loss and query.memory != "none":
+    if pipeline and query.router_aux_loss and query.memory != "none":
         # Must run before the split, which refuses reentrant checkpointing with the aux loss (its gradient would be lost).
         from .models.vision import ensure_router_aux_non_reentrant
         ensure_router_aux_non_reentrant(model)
@@ -2688,19 +2712,29 @@ def settle_pipeline_moe_defaults(
         return False
     status, cell = cell_status(query)
     if status == "supported":
-        if cell.long_runs and trainer is not None:
+        if pipeline and cell.long_runs and trainer is not None:
             # Until train() knows the steps ahead (pp_env._compile_long_runs).
             pause_block_compile(model, True)
-            trainer.__dict__["_unsloth_compile_from_steps"] = compile_from_steps(query.trainer)
+            from .models.pp_native import _text_config
+
+            layers = getattr(_text_config(model), "num_hidden_layers", None) or 1
+            trainer.__dict__["_unsloth_compile_from_steps"] = compile_from_steps(
+                query.trainer, layers
+            )
         return False
     if cell_status(dataclasses.replace(query, compile = "eager"))[0] != "supported":
         return False  # something else is unsupported too: check() names it
     layers = disable_block_compile(model)
     if int(os.environ.get("RANK", "0") or 0) == 0:
+        name, where, what = (
+            ("pipeline", "over several stages", "family it was tested on")
+            if pipeline
+            else ("context", "under this layout", "setup it was tested with")
+        )
         print(
-            f"Unsloth: pipeline parallel runs the {layers} decoder layers of this mixture-of-experts model without "
-            f"torch.compile (over several stages it needs torch {'.'.join(map(str, BLOCK_COMPILE_TORCH))} or newer and a "
-            "family it was tested on). Gradient checkpointing stays as you set it."
+            f"Unsloth: {name} parallel runs the {layers} decoder layers of this mixture-of-experts model without "
+            f"torch.compile ({where} it needs torch {'.'.join(map(str, BLOCK_COMPILE_TORCH))} or newer and a "
+            f"{what}). Gradient checkpointing stays as you set it."
         )
     return True
 
@@ -3576,11 +3610,8 @@ def check_layout(
 ):
     """`cells = False`: rules and feature declarations only, for when the model and trainer are not known yet."""
     size = cp if cp is not None else getattr(layout, "cp", 1)
-    if size > 1 and cp_backend in (None, "auto"):
-        from .context_parallel import packs_rows, resolve_cp_backend
-        cp_backend = resolve_cp_backend(
-            "auto", size, model, tp = getattr(layout, "tp", 1), packed = packs_rows(args)
-        )
+    if size > 1:
+        cp_backend = _settled_cp_backend(layout, model, args, size, cp_backend)
     check(
         query_from(layout, trainer_cls, model, args, cp, cp_backend, optimizer, peft_config),
         cells = cells,

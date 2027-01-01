@@ -154,11 +154,17 @@ export function cutFlat(data: Uint8ClampedArray, width: number, height: number):
 }
 
 /** The rule of the server's _ink_background, so the same logo gets the same backdrop everywhere. */
-export function lightInk(data: Uint8ClampedArray): boolean {
+export const lightInk = (data: Uint8ClampedArray): boolean => inkLuma(data) > 128;
+
+/** Mean brightness of what is drawn, 0 to 255. */
+export function inkLuma(data: Uint8ClampedArray): number {
   let sum = 0;
-  for (let i = 0; i < data.length; i += 4)
-    sum += (0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2] - 128) * data[i + 3];
-  return sum > 0;
+  let drawn = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    sum += (0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]) * data[i + 3];
+    drawn += data[i + 3];
+  }
+  return drawn > 0 ? sum / drawn : 0;
 }
 
 export function linesUp(edited: Uint8ClampedArray, original: Uint8ClampedArray): boolean {

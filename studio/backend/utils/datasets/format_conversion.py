@@ -11,6 +11,7 @@ from itertools import islice, repeat
 from numbers import Number
 
 from .cells import _SHAREGPT_ROLES, cell_text, content_text, system_cells
+from .chat_media import may_rename_parts, part_media, pictures_as_image_parts
 from .iterable import is_streaming_dataset
 from .vision_rows import THREADS_FROM, PictureKeeper, VisionRows, cell_reader
 from .remote_images import (
@@ -374,35 +375,55 @@ def _with_system_column(messages, system):
     return messages
 
 
-def _rename_vision_batch(column, system_column, batch):
+def _rename_vision_batch(column, system_column, rename_parts, batch):
     systems = batch.get(system_column) or [None] * len(batch[column])
+    chats = map(_rename_turns, batch[column])
+    if rename_parts:
+        chats = map(rename_parts, chats)
     return {
         **batch,
-        column: [
-            _with_system_column(_rename_turns(convo), system)
-            for convo, system in zip(batch[column], systems)
-        ],
+        column: [_with_system_column(convo, system) for convo, system in zip(chats, systems)],
     }
 
 
-def name_vision_turns(rows, system_column = None):
+def name_vision_turns(
+    rows,
+    system_column = None,
+    own_pictures = False,
+):
     first = next(iter(rows), None) or {}
     # The vision collator reads the same two columns in this order.
     column = next((name for name in ("messages", "conversations") if name in first), None)
-    if column is None or not (system_column in first or _may_rename_turns(rows, column)):
+    rename_parts = pictures_as_image_parts if own_pictures else None
+    if column is None or not (
+        system_column in first
+        or _may_rename_turns(rows, column)
+        or (rename_parts and may_rename_parts(rows, column))
+    ):
         return rows
 
     def _named(row):
         turns = _rename_turns(row.get(column))
+        if rename_parts:
+            turns = rename_parts(turns)
         return {column: _with_system_column(turns, row.get(system_column))}
 
     if isinstance(rows, list):
         stored = rows.as_stored() if isinstance(rows, VisionRows) else rows
         return type(rows)([{**row, **_named(row)} for row in stored])
     if is_streaming_dataset(rows):
-        return rows.map(_named, features = getattr(rows, "features", None))
+        from utils.account_context import current_account, run_as
+
+        account = current_account()
+
+        def _named_own(row):
+            run_as(account, require_own_message_images, [row])
+            return _named(row)
+
+        named = _named_own if own_pictures else _named
+        return rows.map(named, features = getattr(rows, "features", None))
     # Rename as rows are read: a list would hold every image, map would re-encode them. Only shown columns.
-    rename = functools.partial(_rename_vision_batch, column, system_column)
+    rename = functools.partial(_rename_vision_batch, column, system_column, rename_parts)
     return rows.with_transform(rename, columns = list(first))
 
 
@@ -1576,6 +1597,9 @@ def require_own_message_images(rows, videos_checked = False) -> None:
                 for part in content if isinstance(content, list) else []:
                     if not isinstance(part, dict):
                         continue
+                    found = part_media(part)
+                    if found and found[0] == "image":
+                        values.append(("image", found[1]))
                     checked = (
                         videos_checked and column == "messages" and part.get("type") == "video"
                     )
@@ -1756,6 +1780,57 @@ def _names_media(row, skip):
     return False
 
 
+_TOOLS_LEFT_OUT = (
+    "The chat template of this model does not take some of the tools or tool calls in this dataset, "
+    "so they are left out of training"
+)
+
+
+def _plain_turns(tokenizer, turns):
+    """Gemma 3 has no tool role, so tool results become user turns."""
+    from .chat_templates import accepted_tool_turns
+
+    plain = [{key: turn[key] for key in ("role", "content")} for turn in turns]
+    as_user = []
+    for turn in plain:
+        role, content = turn["role"], turn["content"]
+        if role == "function_call":
+            role = "assistant"
+        elif role not in ("system", "user", "assistant"):
+            role = "user"
+        if role == "user" and as_user and as_user[-1]["role"] == "user":
+            parts = as_user[-1]["content"]
+            if parts and content and parts[-1]["type"] == content[0]["type"] == "text":
+                text = f"{parts[-1]['text']}\n{content[0]['text']}"
+                parts[-1], content = {"type": "text", "text": text}, content[1:]
+            parts += content
+        else:
+            as_user.append({"role": role, "content": list(content)})
+    accepted = accepted_tool_turns(tokenizer, plain) or accepted_tool_turns(tokenizer, as_user)
+    return accepted[0] if accepted else plain
+
+
+def _vision_chat_row(new_messages, sample, system_column, tokenizer, notes):
+    from .chat_templates import _row_tools, accepted_tool_turns
+
+    messages = _with_system_column(new_messages, sample.get(system_column))
+    tools = _row_tools(sample.get("tools"))
+    if tokenizer is not None and (
+        tools
+        or any(
+            len(turn) > 2 or turn["role"] not in ("system", "user", "assistant")
+            for turn in messages
+        )
+    ):
+        accepted = accepted_tool_turns(tokenizer, messages, tools)
+        called = any(turn.get("tool_calls") for turn in messages)
+        if (tools and not (accepted and accepted[1]) or called and not accepted) and not notes:
+            notes.add(_TOOLS_LEFT_OUT)
+            logger.warning(_TOOLS_LEFT_OUT)
+        messages, tools = accepted or (_plain_turns(tokenizer, messages), None)
+    return {"messages": messages, **({"tools": tools} if tools else {})}
+
+
 def convert_sharegpt_with_images_to_vlm_format(
     dataset,
     image_column = "image",
@@ -1770,7 +1845,6 @@ def convert_sharegpt_with_images_to_vlm_format(
 ):
     from tqdm import tqdm
     from utils.account_context import current_account
-    from .chat_templates import _row_tools, accepted_tool_turns
     from .format_detection import is_text_chat
 
     account = current_account()
@@ -1848,6 +1922,7 @@ def convert_sharegpt_with_images_to_vlm_format(
     _reader = cell_reader(dataset, image_column, _resolve_image)
     empty_list_is_text = (messages_column, image_column) == ("messages", "images")
     marked = []
+    tool_notes = set()
 
     def _convert_single_sample(index, sample):
         image_data = [] if first_image is None else sample[image_column]
@@ -1921,22 +1996,10 @@ def convert_sharegpt_with_images_to_vlm_format(
                 {"type": "image", "image": image} for image in pil_images
             ]
 
-        messages = _with_system_column(new_messages, sample.get(system_column))
-        tools = _row_tools(sample.get("tools"))
-        if tokenizer is not None and (
-            tools
-            or any(
-                len(turn) > 2 or turn["role"] not in ("system", "user", "assistant")
-                for turn in messages
-            )
-        ):
-            plain = [{key: turn[key] for key in ("role", "content")} for turn in messages]
-            messages, tools = accepted_tool_turns(tokenizer, messages, tools) or (plain, None)
-        return {
-            "messages": messages,
-            **({"tools": tools} if tools else {}),
-            **({"images": pil_images} if placed and not marker_count else {}),
-        }
+        row = _vision_chat_row(new_messages, sample, system_column, tokenizer, tool_notes)
+        if placed and not marker_count:
+            row["images"] = pil_images
+        return row
 
     logger.info(f"🔄 Converting {total} samples from ShareGPT+image format...")
     converted_list = PictureKeeper()
@@ -2027,6 +2090,7 @@ def convert_sharegpt_with_images_to_vlm_format(
             notes.append(
                 f"Trained as text chats, as they have no image and no <image> mark: {len(unmarked_texts):,} of {total:,} rows"
             )
+        notes.extend(tool_notes)
         if notes:
             left_out.append(". ".join(notes))
 
@@ -2038,13 +2102,16 @@ def convert_sharegpt_with_images_to_vlm_format(
 def convert_llava_to_vlm_format(
     dataset,
     system_column = None,
+    tokenizer = None,
     pictures = None,
+    left_out = None,
 ):
     """Llava {'type': 'image', 'index': N} blocks plus an images list become inline PIL images."""
     from PIL import Image
     from utils.account_context import current_account
 
     account = current_account()
+    tool_notes = set()
 
     is_iterable = is_streaming_dataset(dataset)
     if is_iterable:
@@ -2078,18 +2145,14 @@ def convert_llava_to_vlm_format(
 
         new_messages = []
         for msg in messages:
-            new_content = []
-            message_content = msg["content"]
-
+            fields = _kept_turn_fields(msg) if len(msg) > 2 or "content" not in msg else {}
+            message_content = msg.get("content")
+            if message_content is None and fields:
+                message_content = []
             if isinstance(message_content, str):
-                new_messages.append(
-                    {
-                        "role": msg["role"],
-                        "content": [{"type": "text", "text": message_content}],
-                    }
-                )
-                continue
+                message_content = [{"type": "text", "text": message_content}]
 
+            new_content = []
             for item in message_content:
                 if item["type"] == "image":
                     img_idx = item.get("index")
@@ -2120,9 +2183,10 @@ def convert_llava_to_vlm_format(
                 elif item["type"] == "text":
                     new_content.append({"type": "text", "text": item.get("text", "")})
 
-            new_messages.append({"role": msg["role"], "content": new_content})
+            new_messages.append({"role": msg["role"], "content": new_content, **fields})
 
-        return {"messages": _with_system_column(new_messages, sample.get(system_column))}
+        named = _rename_turns(new_messages)
+        return _vision_chat_row(named, sample, system_column, tokenizer, tool_notes)
 
     if is_iterable:
         remove_columns = dataset.column_names or list(next(iter(dataset), {}))
@@ -2134,6 +2198,8 @@ def convert_llava_to_vlm_format(
             next(iter(converted_dataset), None)
         except Exception as exc:
             raise ValueError(f"Streaming Llava conversion failed on the first row: {exc}") from exc
+        if left_out is not None:
+            left_out.extend(tool_notes)
         logger.info("✅ Configured streaming Llava conversion")
         return converted_dataset
 
@@ -2153,5 +2219,7 @@ def convert_llava_to_vlm_format(
         keeper,
         lambda row: _decoded_bytes(row[1].get("images"), account, pictures),
     )
+    if left_out is not None:
+        left_out.extend(tool_notes)
     logger.info(f"✅ Converted {len(keeper)} samples")
     return keeper.finish()
