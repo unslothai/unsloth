@@ -1422,6 +1422,7 @@ export const tr = {
     cancel: "İptal",
     close: "Kapat",
     delete: "Sil",
+    remove: "Kaldır",
     discard: "At",
     done: "Bitti",
     error: "Hata",
@@ -6003,12 +6004,12 @@ export const tr = {
       streaming: {
         label: "Akışı etkinleştir",
         description:
-          "Hugging Face metin veri kümelerini indirmek yerine akış olarak alın.",
+          "Önce tüm verileri indirmek veya hazırlamak yerine, metin veri kümelerini eğitim sırasında Hugging Face'ten veya yerel dosyalardan okuyun.",
         unavailable: "Akış kullanılamıyor. Etkinleştirmek için:",
         completionsUnavailable: "Veri kümesi akışı etkinken kullanılamaz.",
         blockers: {
           source:
-            "Bir Hugging Face veri kümesi kullanın (yerel yükleme veya S3 kaynağı değil).",
+            "Bir Hugging Face veri kümesi veya yerel bir veri kümesi kullanın (S3 kaynağı değil).",
           maxSteps:
             "Maksimum Adım değerini 0'dan büyük ayarlayın — akış veri kümelerinin uzunluğu bilinmez.",
           trainOnCompletions:
@@ -6052,6 +6053,17 @@ export const tr = {
       endPlaceholder: "Son",
       clear: "Temizle",
       dropFileOrClick: "Dosyayı bırakın veya yüklemek için tıklayın",
+      addLocalLabel: "Yerel bir dosya veya klasör kullan",
+      dropOrChoose: "Dosya veya klasör bırakın ya da seçin",
+      inPlaceDetails:
+        "Bulunduğu yerde, kopyalanmadan ve boyutu ne olursa olsun kullanılır. PDF, DOCX ve TXT eğitime hazır veri kümeleri değildir; önce bunları Learning Recipes içinde dönüştürün.",
+      chooseFolder: "Klasör seç",
+      chooseTitle: "Veri kümesi seç",
+      chooseConfirm: "Seç",
+      chooseEvalFile: "Değerlendirme dosyası seç",
+      chooseLargeFile: "Kopyalamadan kullanmak için {file} dosyasını burada seçin.",
+      datasetAdded: "Veri kümesi eklendi",
+      usedInPlace: "{file} bulunduğu yerde kullanılıyor. Hiçbir şey kopyalanmadı.",
       uploadDetails: "Yükleme ayrıntıları",
       uploadDetailsTooltip:
         "Dosya başına en fazla {limit}. PDF, DOCX ve TXT eğitime hazır veri kümeleri değildir; bu nedenle önce bunları Öğrenme Tarifleri'nde dönüştürün.",

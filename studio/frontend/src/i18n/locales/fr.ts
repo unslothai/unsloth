@@ -1332,6 +1332,7 @@ export const fr = {
     cancel: "Annuler",
     close: "Fermer",
     delete: "Supprimer",
+    remove: "Supprimer",
     discard: "Abandonner",
     done: "Terminé",
     error: "Erreur",
@@ -5775,13 +5776,13 @@ export const fr = {
       streaming: {
         label: "Activer le streaming",
         description:
-          "Utilisez les jeux de données textuels de Hugging Face en streaming au lieu de les télécharger.",
+          "Lisez les jeux de données textuels de Hugging Face ou de fichiers locaux pendant l'entraînement, au lieu de télécharger ou de préparer d'abord toutes les données.",
         unavailable: "Streaming indisponible. Pour l'activer :",
         completionsUnavailable:
           "Indisponible lorsque le streaming du jeu de données est activé.",
         blockers: {
           source:
-            "Utilisez un jeu de données Hugging Face (pas un téléversement local ni une source S3).",
+            "Utilisez un jeu de données Hugging Face ou local (pas une source S3).",
           maxSteps:
             "Définissez le nombre max d'étapes > 0 : les jeux de données en streaming n'ont pas de longueur connue.",
           trainOnCompletions:
@@ -5828,6 +5829,17 @@ export const fr = {
       endPlaceholder: "Fin",
       clear: "Effacer",
       dropFileOrClick: "Déposez 1 fichier ici ou cliquez pour téléverser",
+      addLocalLabel: "Utiliser un fichier ou un dossier local",
+      dropOrChoose: "Déposez ou choisissez un fichier ou un dossier",
+      inPlaceDetails:
+        "Utilisé là où il se trouve, sans copie et quelle que soit sa taille. Les fichiers PDF, DOCX et TXT ne sont pas des jeux de données prêts pour l'entraînement : convertissez-les d'abord dans Learning Recipes.",
+      chooseFolder: "Choisir un dossier",
+      chooseTitle: "Choisir un jeu de données",
+      chooseConfirm: "Choisir",
+      chooseEvalFile: "Choisir un fichier d'évaluation",
+      chooseLargeFile: "Choisissez {file} ici pour l'utiliser sans copie.",
+      datasetAdded: "Jeu de données ajouté",
+      usedInPlace: "{file} est utilisé là où il se trouve. Rien n'a été copié.",
       uploadDetails: "Détails du téléversement",
       uploadDetailsTooltip:
         "Jusqu’à {limit} par fichier. Les fichiers PDF, DOCX et TXT ne sont pas des jeux de données prêts pour l’entraînement ; convertissez-les d’abord dans les Recettes.",

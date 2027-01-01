@@ -96,6 +96,7 @@ export interface DiffusionStatus {
   // UNSLOTH_DIFFUSION_ENGINE pin; a load's engine pick is ignored while set.
   engine_forced?: string | null;
   native_engine_eligible?: boolean;
+  workflows_on_other_engine?: string[];
   gguf_diffusers_allowed?: boolean;
   lora_via_native?: boolean;
   supports_lora?: boolean;
@@ -505,6 +506,7 @@ export interface ChatImageModel {
   gguf_filename: string | null;
   quant: string | null;
   loaded: boolean;
+  max_condition_images?: number | null;
 }
 
 export async function listChatImageModels(edits = false): Promise<ChatImageModel[]> {

@@ -76,6 +76,11 @@ MODELS = {
         "8078d149",
         ["Inkling-2-Mini-UD-IQ2_XXS.gguf"],
     ),
+    "inkling2_mini_q3kxl": (
+        "unsloth/Inkling-2-Mini-GGUF",
+        "8078d149",
+        ["Inkling-2-Mini-UD-Q3_K_XL.gguf"],
+    ),
     "qwen38_27b_q4kxl": (
         "unsloth/Qwen3.8-27B-GGUF",
         "4af51b35",

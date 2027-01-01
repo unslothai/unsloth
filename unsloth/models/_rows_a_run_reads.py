@@ -6,6 +6,7 @@
 import contextlib
 import copy
 import functools
+import hashlib
 import inspect
 import io
 import itertools
@@ -13,6 +14,7 @@ import logging
 import operator
 import os
 import random
+import sys
 import threading
 import unicodedata
 import warnings
@@ -21,10 +23,11 @@ import weakref
 import numpy as np
 import torch
 from datasets import Dataset
+from tokenizers.pre_tokenizers import ByteLevel
 
 __all__ = ["prepare_rows_on_request", "mask_rows_on_request"]
 
-_VERSION = 1  # of what is found in the texts: it stays on the disk
+_VERSION = 3
 _LARGEST_SHARE = 5
 _MOST_ROWS = 10_000
 # The next run of the script loses about 2 s: every row was on the disk. So the first one has to gain more.
@@ -41,6 +44,8 @@ _NORMALIZERS = (
     _SPACES,
     f'Sequence(normalizers=[Prepend(prepend="\u2581"), {_SPACES}])',
 )
+_SPACES_IN_BYTES = "\u0120\u010a\u0109\u010d"  # as a byte level vocabulary writes them
+_SPACES_IN_TOKENS = {*_SPACES_IN_BYTES, *"\u2581 \n\t\r"}
 _ROWS_IN_MEMORY = 500  # preparing more takes longer than finding them in the datasets cache
 _BYTES_TO_COUNT = 40_000_000  # about 5 s on two cores, once
 _DATA_METHODS = (
@@ -201,6 +206,18 @@ def _own_backend(backend):
     if repr(own.get_added_tokens_decoder()) != repr(added):
         return copy.deepcopy(backend)
     return own
+
+
+def _masking_code():
+    import unsloth_zoo.dataset_utils as zoo
+
+    names = {getattr(value, "__module__", None) for value in vars(zoo).values()}
+    names = sorted(n for n in names if isinstance(n, str) and n.startswith("unsloth_zoo."))
+    code = []
+    for name in names:
+        with open(sys.modules[name].__file__, "rb") as file:
+            code.append((name, hashlib.sha256(file.read()).hexdigest()))
+    return code, sorted(item for item in os.environ.items() if item[0].startswith("UNSLOTH_TRAIN_"))
 
 
 def _like(thing):
@@ -398,8 +415,14 @@ class _Preparation:
         longer = order[:more]
         found = self._kept_on_disk(texts.select(longer), count, texts._fingerprint, longer.tolist())
         tokens = found.data.column("tokens").to_numpy()
-        rows = self.some(order[np.argsort(-tokens, kind = "stable")[:4]])[0]
-        return max(longest, *map(len, rows["input_ids"]))
+        order, tokens = longer[np.argsort(-tokens, kind = "stable")], -np.sort(-tokens)
+        rows = self.some(order[:_FIRST_ROWS])[0]
+        longest = max(longest, *map(len, rows["input_ids"]))
+        # Preparing a row can add tokens, such as the one that ends it, to some of the rows only.
+        most = int(tokens[_FIRST_ROWS : _FIRST_ROWS + 1].max(initial = 0)) + _TOKENS_TO_SPARE
+        return (
+            longest if len(tokens) <= _FIRST_ROWS or most <= longest else min(most, limit or most)
+        )
 
     def rows_to_train_on(self):
         if self.kept is None:
@@ -458,8 +481,6 @@ class _SureAnswers:
     """Tells of each text if its tokens have an answer to train on: 1, 0, or -1 where only preparing it tells."""
 
     def __init__(self, preparation):
-        import unsloth_zoo as zoo
-
         own = _own_tokenizer(preparation.tokenizer)
         self.tokenizer = getattr(own, "tokenizer", own)
         self.masker, self.answer = preparation.masker, preparation.answer
@@ -472,8 +493,8 @@ class _SureAnswers:
         added = [] if backend.encode_special_tokens else backend.get_added_tokens_decoder().values()
         self.added = {token.content: token for token in added}
         self.added_sizes, self.ends = sorted({*map(len, self.added)}, reverse = True), {}
-        version = (_VERSION, zoo.__version__)
-        self.reads = (preparation.asked, self.limit, self.field, version)
+        self.joins = {}
+        self.reads = (preparation.asked, self.limit, self.field)
 
     def _token_at_the_end(self, word):
         """An added token there makes the rest of the word the same to the tokens after it."""
@@ -493,6 +514,40 @@ class _SureAnswers:
             splits &= not any(r.startswith(text) or text.startswith(r) for r in rests)
         self.ends[text] = splits
         return text if splits else None
+
+    def _joins_the_word(self, space):
+        """If a token can hold the end of the marker and two letters of the answer: "YES" then hides the marker, "Y" not.
+        2 if such a token can reach past the first word, else 1 or 0."""
+        if not space and self._token_at_the_end(self.answer):
+            return 0
+        if space not in self.joins:
+            marker = self.answer + space
+            in_bytes = ByteLevel(add_prefix_space = False, use_regex = False).pre_tokenize_str(marker)
+            # A vocabulary writes spaces in one of these three ways.
+            spellings = {
+                marker,
+                marker.replace(" ", "\u2581"),
+                "".join(part for part, _ in in_bytes),
+            }
+            ends = tuple({spelling[i:] for spelling in spellings for i in range(len(spelling))})
+
+            def joins(token):
+                words = [token[len(end) :] for end in ends if token.startswith(end)]
+                if words:
+                    words = [
+                        w
+                        for w in words
+                        if len(w) > 1 and w[0].isalnum() and w[0] not in _SPACES_IN_BYTES
+                    ]
+                else:
+                    words = [token.split(s, 1)[1] for s in spellings if s in token]
+                return max((1 if _SPACES_IN_TOKENS.isdisjoint(w) else 2 for w in words), default = 0)
+
+            # A quick look first: most tokens have none of them.
+            lasts = {spelling[-1] for spelling in spellings}
+            tokens = (token for token in self.tokenizer.get_vocab() if not lasts.isdisjoint(token))
+            self.joins[space] = max(map(joins, tokens), default = 0) if self.known else 1
+        return self.joins[space]
 
     def _most_tokens(self, text):
         """No text has more tokens than bytes, once it is normalized."""
@@ -536,7 +591,10 @@ class _SureAnswers:
             before = before[max(word.rfind(" "), word.rfind("\n")) + 1 :]
         answer = after.lstrip()
         if self.short and answer[:1].isalnum():
-            after = after[: len(after) - len(answer) + 1]
+            space = after[: len(after) - len(answer)]
+            joins = self._joins_the_word(space)
+            if joins < 2:
+                after = space + answer[: len(answer.split(None, 1)[0]) if joins else 1]
         return before + self.answer + after
 
     def __call__(self, batch):
@@ -979,7 +1037,7 @@ def _parts(arguments):
             given[i] = given[i] or getattr(owner, name, None)
     if not all(given):
         given = get_chat_template_parts(tokenizer)
-    return given[0].strip(), given[1].strip()
+    return given
 
 
 def mask_rows_on_request(mask, trainer, arguments):
@@ -1006,11 +1064,13 @@ def mask_rows_on_request(mask, trainer, arguments):
         return once.train_dataset
 
     try:
+        code = _masking_code()
         later = {**arguments, "tokenizer": _own_tokenizer(tokenizer)}
         own = _as_it_is_now(trainer)
         with _quiet():
             masker = mask(own, **{**later, "return_function": True})
-            parts = _parts(later)
+            given = _parts(later)
+            parts = [part.strip() for part in given]
         if not all(parts) or not _no_reasoning_to_leave_out(masker, preparation):
             return False
         rows, empty = preparation.masked(masker, mask_all, *parts).some(range(_FIRST_ROWS))
@@ -1028,8 +1088,12 @@ def mask_rows_on_request(mask, trainer, arguments):
         }:
             # What else the masker depends on: the key of the result that stays on the disk.
             own_ids = getattr(later["tokenizer"], "tokenizer", later["tokenizer"])
-            asked = [own_ids(part, add_special_tokens = False)["input_ids"] for part in parts]
-            asked += [arguments.get("force_match"), os.environ.get("UNSLOTH_TRAIN_ALL_ANSWERS")]
+            # The markers as they are: a newline more can match other rows.
+            asked = [own_ids(part, add_special_tokens = False)["input_ids"] for part in given]
+            asked += [given, code]
+            asked += [
+                arguments.get(x) for x in ("instruction_part", "response_part", "force_match")
+            ]
             # It can be another tokenizer than the trainer's, or have another template by now.
             asked += [getattr(own, "chat_template", None) for own in (later["tokenizer"], own_ids)]
             trainer.train_dataset = RowsOnRequest(

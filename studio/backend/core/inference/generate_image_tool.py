@@ -896,7 +896,7 @@ def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) 
     from core.inference.generation_ticket import GenerationTicket
     from core.inference.gpu_arbiter import DIFFUSION
     from core.inference.media_chat_tools import (
-        _workflows_after_swap,
+        edits_after_swap,
         media_chat_status,
         server_loop,
     )
@@ -927,7 +927,7 @@ def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) 
     if status is None:
         if not chat_media_swap.swap_enabled():
             return ERR_NOT_LOADED
-        if arguments.get("edit_image") and edit_workflow(_workflows_after_swap()) is None:
+        if arguments.get("edit_image") and not edits_after_swap():
             return CANNOT_EDIT
         if refusal := _gallery_refusal():
             return refusal
