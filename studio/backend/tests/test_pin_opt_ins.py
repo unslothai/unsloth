@@ -48,7 +48,7 @@ ALL = (
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
-    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 49,
+    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 50,
     "GGML_CPU_Q4K_ROUTE4",
     "GGML_ALLOC_NEMO_PAIR",
     "LLAMA_NEMOCHONK_LM_MIX",
@@ -71,6 +71,8 @@ ALL = (
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
+    "LLAMA_KV_LEND",
+    "LLAMA_PROMPT_ONE_PASS_MIN",
     "LLAMA_PROMPT_ONE_PASS_MIN",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
@@ -7086,6 +7088,7 @@ FLASHNEXT_LIBS = {
     **GRAPH_LIBS,
     "libllama.so.1.1.1": (POOL, "LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT"),
 }
+RTX5090 = {"sm": 120, "free": 32110, "ctx": "204800", "target": "978"}
 FLASHNEXT_24 = {
     POOL: "288",
     GRAPHS: "224",
@@ -7178,17 +7181,23 @@ def test_flashnext_keeps_room_for_long_prompts_on_24_gb(tmp_path, linux, monkeyp
         {"model": FLASHNEXT.replace("IQ1_S", "Q4_K_XL")},
         {"env": {"LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB": "128"}},
         {"env": {"LLAMA_MOE_PROMPT_CHAIN": "0"}},
+        {**RTX5090, "sm": 89},
+        {**RTX5090, "free": 29000},
+        {**RTX5090, "ctx": "262144"},
+        {**RTX5090, "target": "2048"},
+        {**RTX5090, "more": (*MTP, *LOCKED)},
     ],
 )
-def test_other_flashnext_launches_on_24_gb_stay(tmp_path, linux, monkeypatch, case):
+def test_other_flashnext_launches_stay(tmp_path, linux, monkeypatch, case):
     env, target = _flashnext_24(tmp_path, monkeypatch, **case)
     assert env == case.get("env", {}) and target == case.get("target", "736")
 
 
-def test_flashnext_on_24_gb_stays_under_wsl(tmp_path, linux, monkeypatch):
+@pytest.mark.parametrize("card", [{"target": "736"}, RTX5090])
+def test_flashnext_stays_under_wsl(tmp_path, linux, monkeypatch, card):
     monkeypatch.setattr(lc, "_is_wsl", lambda: True)
-    env, target = _flashnext_lends(tmp_path, monkeypatch)
-    assert target == "736"
+    env, target = _flashnext_lends(tmp_path, monkeypatch, **card)
+    assert target == card["target"]
     assert not {*FLASHNEXT_24, *FLASHNEXT_24_LENDS, *FLASHNEXT_24_ONE_PASS} & set(env)
 
 
@@ -7210,10 +7219,18 @@ def _flashnext_lends(
     return _flashnext_24(tmp_path, monkeypatch, more = more, libs = FLASHNEXT_LEND_LIBS, **kw)
 
 
-@pytest.mark.parametrize("free,ctx", [(24131, "152832"), (22000, "108544")])
-def test_flashnext_lends_chat_memory_on_24_gb(tmp_path, linux, monkeypatch, free, ctx):
+@pytest.mark.parametrize(
+    "card,target",
+    [
+        ({"free": 24131, "ctx": "152832"}, "864"),
+        ({"free": 22000, "ctx": "108544"}, "864"),
+        (RTX5090, "1074"),
+        ({**RTX5090, "free": 30200, "ctx": "192000"}, "1074"),
+    ],
+)
+def test_flashnext_lends_chat_memory(tmp_path, linux, monkeypatch, card, target):
     want = {**FLASHNEXT_24, **FLASHNEXT_24_LENDS, **FLASHNEXT_24_ONE_PASS}
-    assert _flashnext_lends(tmp_path, monkeypatch, free = free, ctx = ctx) == (want, "864")
+    assert _flashnext_lends(tmp_path, monkeypatch, **card) == (want, target)
 
 
 @pytest.mark.parametrize(
