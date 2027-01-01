@@ -40,6 +40,8 @@ try:
         keep_tables,
         make_room_with_tables,
         needed_tables,
+        note_steps_left,
+        was_too_short,
     )
 except ImportError:  # loaded by its path, without the package
 
@@ -47,6 +49,7 @@ except ImportError:  # loaded by its path, without the package
         return False
 
     bring_tables_back = keep_tables = make_room_with_tables = needed_tables = _no_tables
+    note_steps_left = was_too_short = _no_tables
 
 
 def _is_rocm_torch(torch):
@@ -1733,7 +1736,10 @@ def note_longest_int8_batch(trainer):
         owner = _fp8_lora_owner(model).__dict__
         owner["_unsloth_int8_lora_longest"] = (rows, seq_len)
         steps = getattr(getattr(trainer, "state", None), "max_steps", None)
-        owner["_unsloth_int8_lora_steps"] = steps if isinstance(steps, int) and steps > 0 else None
+        steps = steps if isinstance(steps, int) and steps > 0 else None
+        owner["_unsloth_int8_lora_steps"] = steps
+        done = getattr(getattr(trainer, "state", None), "global_step", None) or 0
+        note_steps_left(_fp8_lora_owner(model), steps and steps - done)
 
 
 def _nf4_int8_layers(model, bases):
@@ -1859,6 +1865,9 @@ def _settle_int8_lora_nf4(
     if not bases:
         return _stay(None)
     part, reserve, why = _plan_int8_lora_nf4(model, bases, inputs)
+    if was_too_short(owner):  # also too short for a base that is only partly in int8
+        print(f"Unsloth: the 4-bit base keeps its 4-bit kernels for this short run ({why}).")
+        return INT8_LORA_NF4_PENDING
     if not part:
         return _stay(why)
     if most is not None and len(part) > most:

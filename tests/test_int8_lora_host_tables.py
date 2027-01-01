@@ -144,3 +144,50 @@ def test_trainers_that_generate_keep_their_tables(pending, monkeypatch):
     trainer.model, trainer.args, trainer.state = model, types.SimpleNamespace(), None
     f8t.note_longest_int8_batch(trainer)
     assert f8t._fp8_lora_owner(model).__dict__[host_tables._KEEP]
+
+
+def _trainer(
+    model,
+    steps,
+    done = 0,
+):
+    trainer = types.SimpleNamespace(model = model, args = types.SimpleNamespace())
+    trainer.state = types.SimpleNamespace(max_steps = steps, global_step = done)
+    return trainer
+
+
+@pytest.mark.parametrize("steps, done", [(9, 0), (60, 55)])
+def test_a_run_too_short_to_win_stays_4bit_and_the_next_one_may_switch(settle, tables, steps, done):
+    model, card, calls = settle
+    model.max_seq_length = 2048
+    found = tables(card, 5)
+    card["vram"] = 2 * GIB
+    f8t.note_longest_int8_batch(_trainer(model, steps, done))
+    assert _mode(model) == f8t.INT8_LORA_NF4_PENDING
+    assert calls["enable"] == [] and card["moves"] == 0 and found[0].on_gpu
+
+    f8t.note_longest_int8_batch(_trainer(model, 60))
+    assert _mode(model) == f8t.INT8_LORA_NF4_ON and not found[0].on_gpu
+
+
+def test_a_short_run_that_fits_with_its_tables_switches_as_before(settle, tables):
+    model, card, _ = settle
+    model.max_seq_length = 2048
+    found = tables(card, 5)
+    f8t.note_longest_int8_batch(_trainer(model, 3))
+    assert _mode(model) == f8t.INT8_LORA_NF4_ON
+    assert card["moves"] == 0 and found[0].on_gpu
+
+
+def test_tables_that_do_not_fit_after_all_stay_in_host_ram(settle, tables, monkeypatch):
+    model, card, _ = settle
+    found = tables(card, 5)
+    card["vram"] = 2 * GIB
+    assert _mode(model) == f8t.INT8_LORA_NF4_ON
+
+    def full(device):
+        raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+
+    monkeypatch.setattr(found[0], "to", full, raising = False)
+    assert not host_tables.bring_tables_back(model, f8t._fp8_lora_owner(model))
+    assert not found[0].on_gpu
