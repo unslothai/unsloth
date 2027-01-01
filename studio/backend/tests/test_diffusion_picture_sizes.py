@@ -424,7 +424,7 @@ def test_a_lora_picture_does_not_wait_for_the_whole_compile(unet, monkeypatch, b
     pipe = _SdxlPipe(unet)
 
     def attach(state, loras, cancel):
-        pipe._unsloth_loras = tuple(loras or ())
+        pipe._unsloth_loras = tuple((name, name, weight) for name, weight in loras or ())
 
     monkeypatch.setattr(engine, "_apply_loras_with_tp_view", attach)
     engine._state = dmod._LoadState(

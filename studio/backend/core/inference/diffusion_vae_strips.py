@@ -14,6 +14,7 @@ from typing import Any, Optional
 from . import diffusion_vae_fused as fused
 from .rocm_bf16 import is_rocm_torch
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .stop_pacing import StopRequested, stop_if_asked
 
 STRIPS_ENV = "UNSLOTH_FLUX_VAE_STRIPS"
 FULL_MAP_ENV = "UNSLOTH_FLUX_VAE_FULL_MAP"
@@ -809,6 +810,7 @@ def _decode_one(decoder: Any, z: Any) -> Any:
     for up in decoder.up_blocks:
         h, hidden = _owned_cl(h), None
         for block in up.resnets:
+            stop_if_asked(block)
             h, hidden = _resnet(block, h, hidden, pending)
             pending = None
         del hidden
@@ -816,6 +818,7 @@ def _decode_one(decoder: Any, z: Any) -> Any:
             if pending is not None:
                 h = _owned_cl(h + pending.to(h.dtype).view(1, -1, 1, 1))
                 pending = None
+            stop_if_asked(up.upsamplers[0])
             h, pending = _upsample(up.upsamplers[0], h, defer)
     conv = decoder.conv_out
     _, _, hh, ww = h.shape
@@ -940,6 +943,8 @@ def full_map_decode(vae: Any, z: Any) -> Any:
     fold = not (failed or decoder.__dict__.get("_unsloth_vae_fold_failed", False))
     try:
         out = _full_map_run(decoder, z, portable = not kernels, fold = fold)
+    except StopRequested:
+        raise
     except Exception as exc:  # noqa: BLE001
         if fused._is_oom(exc):
             raise
@@ -1003,6 +1008,8 @@ def strips_verified(
         err, scale = _self_check_run(decoder, z)
         ok = err <= 0.05 * scale + 1e-3
         detail = f"max error {err:.3g} vs output scale {scale:.3g}"
+    except StopRequested:
+        raise
     except Exception as exc:  # noqa: BLE001
         if fused._is_oom(exc):
             return True  # no verdict under memory pressure: decode as before, check next time
@@ -1150,6 +1157,8 @@ def install(vae: Any, logger: Any = None) -> bool:
                 decoder.__dict__.get("_unsloth_vae_strips_calls", 0) + 1
             )
             return out
+        except StopRequested:
+            raise
         except Exception as exc:  # noqa: BLE001
             if fused._is_oom(exc):
                 raise  # the OOM retry above re-decodes in smaller tiles

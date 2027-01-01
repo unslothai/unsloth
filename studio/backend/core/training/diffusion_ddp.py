@@ -452,6 +452,9 @@ def worker_main() -> None:
             time.sleep(2)
 
     threading.Thread(target = _parent_watch, name = "diffusion-ddp-parent", daemon = True).start()
+    from utils.security.postscript import install as pictures_without_ghostscript
+
+    pictures_without_ghostscript()
     try:
         from utils.native_tls import activate_native_tls
         activate_native_tls()

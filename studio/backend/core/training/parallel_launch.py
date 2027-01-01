@@ -464,6 +464,9 @@ def rank_main(target: Callable[..., Any]) -> None:
         bind_current_process_to_parent_lifetime()
     except Exception:  # noqa: BLE001 -- the parent watch above still ends an orphaned rank
         pass
+    from utils.security.postscript import install as pictures_without_ghostscript
+
+    pictures_without_ghostscript()
     payload = json.loads(sys.stdin.buffer.read().decode("utf-8"))
     code = 0
     sink = _RankEvents(r)
