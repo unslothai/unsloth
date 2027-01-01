@@ -813,6 +813,8 @@ const buildKeyOf = (s: DiffusionStatus | null): string | null =>
         s.conditioning?.edit_output_resolution ?? "",
       ].join("|")
     : null;
+const openModelKey = (connectedId: string | null, s: DiffusionStatus | null): string | null =>
+  connectedId ? `connected:${connectedId}` : buildKeyOf(s);
 const onlyMaskedKeyOf = (s: DiffusionStatus): string => `${s.repo_id ?? ""}|${s.family ?? ""}`;
 // The load an import started under: model plus the engine and build, so a reload of the same repo on
 // another engine or quant counts as a change. Status carries no per-load id; an identical reload leaves
@@ -3573,7 +3575,8 @@ export function ImagesPage({
       setChosenDetail(null);
     }
     // The recorded size is the picture's own, so opening Reference must not raise it.
-    setSizeChange((cur) => ({ key: reopened === "reference" ? (buildKeyOf(status) ?? "") : (cur?.key ?? null) }));
+    const connectedId = connection ? connectedModelId(connection) : external && !comesHome ? externalModelId : null;
+    setSizeChange((cur) => ({ key: reopened === "reference" ? (openModelKey(connectedId, status) ?? "") : (cur?.key ?? null) }));
     if (reopened === "edit") showSnapback(typeof image.snapback === "boolean");
     if (shown.editSizing) setEditSizing(shown.editSizing);
     const control = controlnetFromRecipe(image.controlnet);
@@ -3628,7 +3631,7 @@ export function ImagesPage({
       toast.info(`This image was made with ${reloadModel}`, { description: recipeModelReloadNote(image, "image") });
     }
     return true;
-  }, [connectedImageModels, dropArriving, externalModelId, handleInitChange, restoreInputs, setDraftFirst, showSnapback, setSupported, setExternalModelId, loadedConditioning, changeSamplerChoice, chooseSize, samplerOptions.length, sdCaps, setEnhanceOverride, setPromptFor, setShiftValue, showFastCfg, setWorkflow, sizeLimits, status, supported, detailerReady, cfgIntervalSupported, showPrecisionOf]);
+  }, [connectedImageModels, dropArriving, external, externalModelId, handleInitChange, restoreInputs, setDraftFirst, showSnapback, setSupported, setExternalModelId, loadedConditioning, changeSamplerChoice, chooseSize, samplerOptions.length, sdCaps, setEnhanceOverride, setPromptFor, setShiftValue, showFastCfg, setWorkflow, sizeLimits, status, supported, detailerReady, cfgIntervalSupported, showPrecisionOf]);
 
   // Like dropping an image on ComfyUI: Unsloth's recipe first, else AUTOMATIC1111 / ComfyUI metadata.
   const importFileRef = useRef<HTMLInputElement>(null);
@@ -6250,7 +6253,7 @@ export function ImagesPage({
     external || status?.loaded ? `${sizeLimits.multiple}|${sizeLimits.maxSide}|${sizeLimits.maxPixels}` : null;
   const refit = limitsKey !== null && limitsKey !== fittedLimits;
   if (refit) setFittedLimits(limitsKey);
-  const openModel = external ? `connected:${externalModelId}` : buildKey;
+  const openModel = openModelKey(external && externalModelId, status);
   const resized = sizeForModel({ width, height, aspect, portrait }, sizeChange, {
     key: workflow === "reference" ? (openModel ?? sizeChange?.key ?? null) : null,
     refit,

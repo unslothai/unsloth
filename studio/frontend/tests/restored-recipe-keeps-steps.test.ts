@@ -165,7 +165,7 @@ function images() {
   Object.assign(form, restoredPrecisionOver(form));
   const page = openPage(
     "features/images/images-page.tsx",
-    /^(restoredRecipe|pickDefaults|samplerKeyOf|buildKeyOf|setStatusIfNewest|keepRestoredOn|heldLoraRecipe|pickRecipeSuperseded|revertPick|applyImagePresetParams|applyImageModelDefaults|restoreSettings|pollLoadProgress|prevLoraFamilyRef|bakedLorasFor|currentLoadAdvanced)$/,
+    /^(restoredRecipe|pickDefaults|samplerKeyOf|buildKeyOf|openModelKey|setStatusIfNewest|keepRestoredOn|heldLoraRecipe|pickRecipeSuperseded|revertPick|applyImagePresetParams|applyImageModelDefaults|restoreSettings|pollLoadProgress|prevLoraFamilyRef|bakedLorasFor|currentLoadAdvanced)$/,
     { familyLanded: "prevLoraFamilyRef.current = fam", otherModel: "[residentKey]", reseed: "handledFailedLoadReseed.current = failedLoadReseed" },
     form,
   );
@@ -343,7 +343,7 @@ test("Images: a restored Reference picture keeps its size on a model that raises
   const opened = (form: Scope) => {
     form.workflow = "reference";
     form.conditioning = form.status.conditioning;
-    openPage("features/images/images-page.tsx", /^(buildKeyOf|buildKey|openModel|resized)$/, {}, form, ["resized"]);
+    openPage("features/images/images-page.tsx", /^(buildKeyOf|openModelKey|openModel|resized)$/, {}, form, ["resized"]);
     return [form.width, form.height];
   };
   const picture = { ...image, workflow: "reference", width: 512, height: 512 };
@@ -356,6 +356,17 @@ test("Images: a restored Reference picture keeps its size on a model that raises
     assert.deepEqual(opened(form), [512, 512]);
     form.status = raising("org/third");
     assert.deepEqual(opened(form), [2048, 2048], "another model still raises it");
+  }
+  for (const [model_kind, via, picked] of [["connection", "restore", null], ["pipeline", "vary", "pc/qwen"], ["pipeline", "restore", "pc/qwen"]] as const) {
+    const { form, restore } = images();
+    Object.assign(form, {
+      status: raising(SDXL), recipeWorkflowTab: () => "reference", sizeForModel, sizeChange: null, refit: false,
+      externalModelId: picked, external: picked && {}, connectionForRestore: () => ({}), connectedModelId: () => "pc/qwen",
+      connectedConditioning: () => null, offeredWorkflows: () => null, isCloudRun: () => false,
+    });
+    restore({ ...picture, model_kind }, false, via);
+    form.external = form.externalModelId && {};
+    assert.deepEqual(opened(form), [512, 512], `${model_kind} ${via}`);
   }
 });
 
