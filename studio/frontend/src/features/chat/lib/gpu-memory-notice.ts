@@ -6,7 +6,11 @@ import { type ChatModelLoadedInput, chatModelLoaded } from "./chat-model-loaded.
 export const FIRST_CHECK_MS = 30_000;
 export const NEXT_CHECK_MS = 15_000;
 
-type RunningState = { runningByThreadId: Record<string, boolean> };
+type RunningState = {
+  runningByThreadId: Record<string, boolean>;
+  modelLoading?: boolean;
+  params?: { checkpoint?: string };
+};
 
 export type RunningStore = {
   getState(): RunningState;
@@ -52,6 +56,7 @@ export function watchGpuMemory(
   let turn = 0;
   let running = false;
   let watched = true;
+  let checkpoint: string | undefined;
   let toldFor: string | null = null;
   let toldCause: SqueezeCause = "other";
   let toldPicturesFor: number | null = null;
@@ -91,6 +96,9 @@ export function watchGpuMemory(
     timer = setTimeout(() => void check(own), ms);
   };
   const onChange = (state: RunningState) => {
+    // Another server may be one that the backend watches.
+    if (state.modelLoading || state.params?.checkpoint !== checkpoint) watched = true;
+    checkpoint = state.params?.checkpoint;
     const now = Object.values(state.runningByThreadId).some(Boolean);
     if (now === running) return;
     running = now;

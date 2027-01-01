@@ -232,6 +232,46 @@ test("slow pictures are told once per start of the server, with the missing memo
   assert.deepEqual(told, ["other 13", "no_room 13"]);
 });
 
+for (const [name, loaded] of [
+  ["another model", [{ params: { checkpoint: "pictures" } }]],
+  ["the same model again", [{ modelLoading: true }, { modelLoading: false }]],
+] as const) {
+  test(`${name} is asked for slow pictures after a model that is not watched`, async () => {
+    let state = { runningByThreadId: {}, modelLoading: false, params: { checkpoint: "text" } };
+    let listener: Listener = () => {};
+    let picture: SqueezeStatus["picture_memory"] = null;
+    const told: string[] = [];
+    const stop = watchGpuMemory(
+      {
+        getState: () => state,
+        subscribe: (next) => {
+          listener = next;
+          return () => {};
+        },
+      },
+      async () => ({ gpu_memory_squeezed: null, picture_memory: picture }),
+      () => told.push("squeezed"),
+      (cause, mib) => told.push(`${cause} ${mib}`),
+    );
+    const set = (next: object) => {
+      state = { ...state, ...next };
+      listener(state);
+    };
+    const reply = async () => {
+      for (const running of [true, false]) {
+        set({ runningByThreadId: { a: running } });
+        for (let i = 0; i < 5; i += 1) await Promise.resolve();
+      }
+    };
+    await reply();
+    for (const step of loaded) set(step);
+    picture = { missing_mib: 13, cause: "other", server: 7 };
+    await reply();
+    stop();
+    assert.deepEqual(told, ["other 13"]);
+  });
+}
+
 test("each picture text names the missing memory", () => {
   for (const text of [
     en.gpuMemoryNotice.pictureDescription,
