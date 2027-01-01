@@ -114,11 +114,29 @@ def held(thread_id: Optional[str], window: Optional[int]) -> Optional[dict[str, 
     return view["files"] if view and view["key"][0] == window else None
 
 
-def update(thread_id: str, window: Optional[int]) -> tuple[dict[str, str], str]:
-    """The files to show in the system prompt, and what to tell about changes since."""
+def _all_there(thread_id: str, noted: list[str]) -> bool:
+    """Whether the messages with the notes since the files were shown are still in the conversation: an
+    earlier message that was edited leaves them behind."""
+    from core.scheduled_tasks.scheduler import _shown_branch
+    from storage import studio_db
+
+    if not noted:
+        return True
+    shown = {message["id"] for message in _shown_branch(studio_db.list_chat_messages(thread_id))}
+    return shown.issuperset(noted)
+
+
+def update(
+    thread_id: str,
+    window: Optional[int],
+    message_id: Optional[str] = None,
+) -> tuple[dict[str, str], str]:
+    """The files to show in the system prompt, and what to tell with `message_id` about changes since."""
     views = store.get_state(STATE_KEY, {})
     view, now, note = views.pop(thread_id, None), workspace.shown_files(), ""
     key = [window, _compacted_at(thread_id)]
+    if view is not None and not _all_there(thread_id, view.get("noted") or []):
+        view = None
     if view is not None and view["key"] == key:
         if view["told"] == now:
             return view["files"], ""
@@ -127,6 +145,8 @@ def update(thread_id: str, window: Optional[int]) -> tuple[dict[str, str], str]:
             view = None
     if view is None or view["key"] != key or len(note) > NOTE_CHARS:
         view, note = {"key": key, "files": now}, ""
+    if note and message_id:
+        view["noted"] = [*(view.get("noted") or []), message_id]
     views[thread_id] = {**view, "told": now}
     store.set_state(STATE_KEY, dict(list(views.items())[-KEPT_CONVERSATIONS:]))
     if note:

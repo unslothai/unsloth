@@ -931,3 +931,27 @@ def test_sending_a_private_file_asks_first(ws, tmp_path, mode, asked):
         assert bool(rule("send_file", {"path": path})) == asked
     for path in (str(photo), ".env"):
         assert not rule("send_file", {"path": path})
+
+
+@pytest.mark.parametrize("edited", ["before the note", "the noted message", "after the note", None])
+def test_an_edit_that_drops_a_memory_note_shows_the_files_anew(edited):
+    workspace._write("MEMORY.md", "- Lives in London.\n")
+    thread = _thread([("user", "q0"), ("assistant", "a0"), ("user", "q1"), ("assistant", "a1")])
+    assert "London" in memory_view.update(thread, 65536, f"{thread}-0")[0]["MEMORY.md"]
+    workspace._write("MEMORY.md", "- Lives in Paris.\n")
+    files, note = memory_view.update(thread, 65536, f"{thread}-2")
+    assert "London" in files["MEMORY.md"] and "Paris" in note
+    parents = {"before the note": None, "the noted message": 1, "after the note": 3, None: 3}
+    parent = parents[edited]
+    message = {
+        "id": f"{thread}-new",
+        "threadId": thread,
+        "parentId": None if parent is None else f"{thread}-{parent}",
+        "role": "user",
+        "content": _say("changed"),
+        "createdAt": 10_000_000,
+    }
+    studio_db.sync_chat_messages(thread, [message], return_rows = False)
+    files, note = memory_view.update(thread, 65536, message["id"])
+    dropped = edited in ("before the note", "the noted message")
+    assert ("Paris" in files["MEMORY.md"]) == dropped and note == ""
