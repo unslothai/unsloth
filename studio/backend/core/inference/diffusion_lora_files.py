@@ -1156,6 +1156,9 @@ _FLUX2_NATIVE = re.compile(
 )
 
 
+_FLUX2_LAST_NORM = "diffusion_model.final_layer.adaLN_modulation."
+
+
 def _flux2_prefixed(key: str) -> str:
     name = key.removeprefix("base_model.model.")
     if _FLUX2_OWN.match(name):
@@ -1181,8 +1184,10 @@ def _flux2_names(path: str, family: Optional[str], layers: Optional[dict]) -> Op
         or any(k.endswith(".alpha") or ".lora_down." in k for k in native)
         # saved settings name the layers as the file does: diffusers finds none of them after it renamed the layers
         or (native and _rewrite_metadata(path))
+        or any(k.startswith(_FLUX2_LAST_NORM) for k in native)
     ):
         return None
+    import torch
     from diffusers.loaders.lora_conversion_utils import (
         _convert_non_diffusers_flux2_lora_to_diffusers,
     )
@@ -1195,6 +1200,10 @@ def _flux2_names(path: str, family: Optional[str], layers: Optional[dict]) -> Op
     converted = {k: state.pop(k) for k in list(state) if k.startswith("diffusion_model.")}
     if converted:
         converted = _convert_non_diffusers_flux2_lora_to_diffusers(converted)
+        # its loader of whole models swaps these halves, its LoRA converter does not
+        for key in ("transformer.norm_out.linear.lora_B.weight", "norm_out.linear.lora_B.weight"):
+            if key in converted:
+                converted[key] = torch.cat(converted[key].chunk(2)[::-1])
     twice = sorted(state.keys() & converted.keys())
     if twice:
         raise LoraFileError(f"LoRA key {twice[0]} names a layer another key already adapts")
@@ -1740,6 +1749,22 @@ def _drop_dropout(roots: Any, name: str) -> None:
                 drops[name] = torch.nn.Identity()
 
 
+def _own_factors(roots: Any, name: str) -> None:
+    """A split QKV file gives Q, K and V one matrix. Kept in RAM it stays one, and the next LoRA is written over it three times."""
+    seen: set = set()
+    for root in roots:
+        for layer in root.modules():
+            factors = getattr(layer, "lora_A", None)
+            if not hasattr(factors, "keys") or name not in factors:
+                continue
+            weight = getattr(factors[name], "weight", None)
+            if weight is None or weight.is_meta:
+                continue
+            if weight.data_ptr() in seen:
+                weight.data = weight.data.clone()
+            seen.add(weight.data_ptr())
+
+
 def load_adapter(pipe: Any, path: str, name: str, family: Optional[str]) -> None:
     from . import diffusion_lora_dora as dora
     from .damaged_files import damaged_file_reason
@@ -1750,6 +1775,7 @@ def load_adapter(pipe: Any, path: str, name: str, family: Optional[str]) -> None
         _load_adapter(pipe, path, name, family)
         roots = _lora_components(pipe)
         _drop_dropout(roots, name)
+        _own_factors(roots, name)
         if patched and dora.prepare(roots, name):
             _refresh_group_offload(roots)
     except LoraSelectionError:

@@ -205,6 +205,28 @@ def test_a_lora_named_like_a_method_of_a_module_is_traded_in_and_out():
     assert torch.equal(_picture(state), first) and _where(state) == where
 
 
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_lora_with_one_matrix_for_q_k_and_v_is_traded_for_one_with_three(files, stream):
+    """diffusers hands the three layers one tensor, which stays one in RAM."""
+    a, b = torch.randn(4, 32) * 0.1, torch.randn(96, 4) * 0.1
+    fused = {"lora_A": a.bfloat16(), "lora_B": b.bfloat16()}
+    split = {
+        f"transformer.{DOUBLE}to_{c}.{n}.weight": torch.randn(shape) * 0.1
+        for c in "qkv"
+        for n, shape in (("lora_A", (4, 32)), ("lora_B", (32, 4)))
+    }
+    save_file(
+        {f"diffusion_model.double_blocks.0.img_attn.qkv.{n}.weight": t for n, t in fused.items()},
+        str(files / "fused.safetensors"),
+    )
+    save_file(split, str(files / "split.safetensors"))
+    FILES["fused"] = FILES["split"] = (LAYERS[:3], 4, ())
+    state = _load([("fused", 1.0)], stream)
+    _apply(state, [("split", 1.0)])
+    assert diff._baked_lora_names(state.pipe) == ["split"]
+    assert torch.equal(_picture(state), _picture(_load([("split", 1.0)], stream)))
+
+
 def test_one_of_two_is_traded():
     state = _load([("one", 0.7), ("two", 1.0)])
     assert slot.count(state.pipe) == 2

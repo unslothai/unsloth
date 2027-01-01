@@ -778,6 +778,22 @@ def test_every_flux2_spelling_reaches_every_layer(tmp_path, family, lead, native
     _assert_changes(pipe, want)
 
 
+@pytest.mark.parametrize("lead", ["diffusion_model.", "base_model.model.", ""])
+@pytest.mark.parametrize("spelling", [("lora_A", "lora_B"), ("lora_down", "lora_up")])
+def test_a_native_flux2_file_gives_the_last_norm_its_halves_in_diffusers_order(
+    tmp_path, lead, spelling
+):
+    pipe, file, want = _flux2_file(lead, spelling, None, True)
+    layer = pipe.transformer.norm_out.linear
+    a, b = _pair(layer.in_features, layer.out_features, 77)
+    stem = f"{lead}final_layer.adaLN_modulation.1"
+    file[f"{stem}.{spelling[0]}.weight"], file[f"{stem}.{spelling[1]}.weight"] = a, b
+    shift, scale = (b @ a).chunk(2)
+    want["norm_out.linear"] = torch.cat((scale, shift))
+    lf.load_adapter(pipe, _save(tmp_path, file), "x", "flux.2-klein")
+    _assert_changes(pipe, want)
+
+
 def test_a_flux2_file_diffusers_reads_loads_by_path(tmp_path, monkeypatch):
     seen = []
     real = lf._load_lora_weights
