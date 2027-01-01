@@ -104,6 +104,77 @@ def test_strip_decode_matches_stock_fp32(torch_kernels, monkeypatch, cfg, size, 
     assert (out - ref).abs().max().item() < 2e-5
 
 
+@pytest.mark.parametrize("when", ["in the middle block", "between two strip stages"])
+@pytest.mark.parametrize("way", ["always on", "tile planner"])
+def test_a_stop_ends_the_strips_and_leaves_them_on(torch_kernels, monkeypatch, when, way):
+    from core.inference import diffusion_vae_tiling as vt
+    from core.inference.stop_pacing import StopRequested, stop_before_calls
+
+    monkeypatch.setattr(S, "_call_ok", lambda decoder, z: True)
+    monkeypatch.setattr(S, "worth_strips", lambda decoder, z: True)
+    monkeypatch.setattr(S, "_kernels_ok", lambda decoder, z: True)
+    monkeypatch.setattr(S, "_strips_reason", lambda vae, z: "test")
+    monkeypatch.setattr(S, "STRIP_ELEMS", 1 << 9)
+    vae = _vae(CONFIGS[0])
+    decoder, z = vae.decoder, torch.randn(1, 8, 9, 13)
+    if way == "always on":
+        monkeypatch.setattr(F, "runtime_ok", lambda: True)
+        monkeypatch.setattr(S, "_residual_kernel", lambda: object())
+        monkeypatch.setattr(S, "always_on", lambda device: True)
+        assert S.install(vae)
+        draw = lambda: decoder(z)  # noqa: E731
+    else:
+        monkeypatch.setenv(S.SELF_CHECK_ENV, "0")
+        monkeypatch.setattr(vt, "_free_mib", lambda v, latent: (1e6, 1.0))
+        monkeypatch.setattr(vt, "_stock_whole_first", lambda latent: False)
+        draw = lambda: vt.full_map_decode(vae, z, False)[0]  # noqa: E731
+    asked, stages, real = [], [], S._resnet
+
+    def check():
+        if asked:
+            raise StopRequested("stop")
+
+    def resnet(*args, **kwargs):
+        stages.append(1)
+        if when != "in the middle block":
+            asked.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(S, "_resnet", resnet)
+    with torch.no_grad():
+        want = draw()
+        whole = len(stages)
+        stages.clear(), asked.clear()
+        if when == "in the middle block":
+            first = decoder.mid_block.resnets[0].register_forward_hook(lambda *_a: asked.append(1))
+        blocks = [
+            m
+            for m in decoder.modules()
+            if "Block" in type(m).__name__ or "sample" in type(m).__name__
+        ]
+        with pytest.raises(StopRequested), stop_before_calls(blocks, check):
+            draw()
+        assert len(stages) == (0 if when == "in the middle block" else 1) < whole
+        if when == "in the middle block":
+            first.remove()
+        stages.clear()
+        assert torch.equal(draw(), want) and len(stages) == whole
+
+
+def test_a_stop_is_no_verdict_of_the_self_check(monkeypatch):
+    from core.inference.stop_pacing import StopRequested
+
+    def stopped(*_a):
+        raise StopRequested("stop")
+
+    monkeypatch.delenv(S.SELF_CHECK_ENV, raising = False)
+    monkeypatch.setattr(S, "_SELF_CHECK", {})
+    monkeypatch.setattr(S, "_self_check_run", stopped)
+    with pytest.raises(StopRequested):
+        S.strips_verified(_vae(CONFIGS[0]), torch.randn(1, 8, 4, 4))
+    assert S._SELF_CHECK == {}
+
+
 def test_halving_block_writes_inside_its_input(torch_kernels, monkeypatch):
     monkeypatch.setattr(S, "STRIP_ELEMS", 1 << 10)
     vae = _vae(CONFIGS[0])
