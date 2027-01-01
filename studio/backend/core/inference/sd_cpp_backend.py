@@ -6462,7 +6462,7 @@ class SdCppDiffusionBackend:
         model_kind: Optional[str] = None,
         base_repo: Optional[str] = None,
         hf_token: Optional[str] = None,
-        allow_network: bool = True,  # noqa: ARG002 -- signature parity; no speech probe here
+        allow_network: bool = True,
     ) -> None:
         """Runs before the GPU is taken, so a refusal never evicts the resident chat model."""
         if fam is None or not gguf_filename:
@@ -6471,7 +6471,9 @@ class SdCppDiffusionBackend:
             repo_id,
             gguf_filename,
             fam,
-            self._flux2_inner_dim(repo_id, gguf_filename, fam, hf_token),
+            self._flux2_inner_dim(
+                repo_id, gguf_filename, fam, hf_token, allow_network = allow_network
+            ),
         )
         fetch_repo = _fetch_repo_map(specs, hf_token)
         self._preflight_companion_repos(
