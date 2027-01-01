@@ -150,6 +150,29 @@ def test_a_picture_named_in_a_message_is_an_error():
         _refuse(VISION, datasets.Dataset.from_list([*rows, {**rows[0], "prompt": messages}]))
 
 
+@pytest.mark.parametrize("kind", ["parts", "image"])
+def test_a_stream_is_not_read_to_its_end(kind):
+    def chat(role):
+        return [{"role": role, "content": [{"type": "text", "text": "a"}]}]
+
+    row = {"prompt": "a", "chosen": "b", "rejected": "c"}
+    if kind == "parts":
+        row = {"prompt": chat("user"), "chosen": chat("assistant"), "rejected": chat("assistant")}
+    features = datasets.Dataset.from_list([row]).features
+    if kind == "image":
+        row["image"], features["image"] = None, datasets.Image()
+    read = [0]
+
+    def rows():
+        for _ in range(2000):
+            read[0] += 1
+            yield row
+
+    stream = datasets.IterableDataset.from_generator(rows, features = features)
+    _refuse(VISION, stream)
+    assert 0 < read[0] < 500
+
+
 def test_text_rows_and_text_models_still_train():
     _refuse(VISION, _rows([None, [], [None]]), None)
     _refuse(VISION, datasets.Dataset.from_list([{"prompt": "a", "chosen": "b"}]))

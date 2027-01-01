@@ -2,6 +2,7 @@
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
 import warnings
+from itertools import islice
 
 __all__ = ["refuse_unread_pictures", "warn_unread_pictures"]
 
@@ -13,7 +14,11 @@ _TEXT_COLLATORS = ("DataCollatorForLanguageModeling", "DataCollatorForSeq2Seq")
 
 
 def _batches(dataset, column):
-    for batch in dataset.select_columns([column]).with_format("arrow").iter(batch_size = 100):
+    batches = dataset.select_columns([column]).with_format("arrow").iter(batch_size = 100)
+    if not hasattr(dataset, "__len__"):
+        # A stream can be endless, and reading it downloads it: its first rows decide.
+        batches = islice(batches, 1)
+    for batch in batches:
         yield _flat(batch[column])
 
 
