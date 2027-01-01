@@ -347,7 +347,6 @@ function UsageReportView({
     0,
   );
   const model = report.models.find(({ id }) => id === opened);
-  // Tokens without a price are named beside it.
   const charged = chargedPart({ ...totals, totalTokens: totals.pricedTokens });
   const costSource = {
     all: "As charged by the provider",

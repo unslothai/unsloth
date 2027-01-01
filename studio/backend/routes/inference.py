@@ -9579,7 +9579,6 @@ def _flush_monitor_stream_tool_calls(
 
 
 def _monitor_research_handoff(monitor_id: Optional[str], event: Any) -> None:
-    """The report replaces this turn's reply, so no saved message carries its tokens."""
     if (
         isinstance(event, dict)
         and event.get("type") == "tool_end"

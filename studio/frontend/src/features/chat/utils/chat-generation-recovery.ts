@@ -240,7 +240,6 @@ export function usageCachedTokens(
   cloud: boolean,
 ): number {
   const counted = usage?.prompt_tokens_details?.cached_tokens ?? usage?.cache_read_input_tokens;
-  // A cloud reply's usage covers every tool step; timings cover only the last.
   const [first, second] = cloud ? [counted, lastStep] : [lastStep, counted];
   return typeof first === "number" ? first : typeof second === "number" ? second : 0;
 }

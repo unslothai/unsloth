@@ -12,7 +12,6 @@ from core.inference.provider_model_capabilities import MODELS_DEV_MODEL_LIST_SOU
 
 CUSTOM, CATALOG, BUILT_IN = "custom", "catalog", "builtin"
 
-# Local servers are left out: Ollama Cloud's prices are not a local Ollama's.
 _CATALOG_SOURCES = {
     **MODELS_DEV_MODEL_LIST_SOURCES,
     "openrouter": "openrouter",
@@ -24,7 +23,7 @@ _CATALOG_SOURCES = {
     "liquid": "liquid",
 }
 _SAME_PRICES = {"claude_agent": "anthropic", "openai_codex": "openai", "qwencloud": "qwen"}
-# The catalog has DeepSeek's off-peak price. https://api-docs.deepseek.com/quick_start/pricing
+# https://api-docs.deepseek.com/quick_start/pricing
 _PEAK_MULT = {"deepseek": 2.0}
 PEAK_HOURS_UTC = (1, 2, 3, 6, 7, 8, 9)
 DATE_SUFFIX = re.compile(r"-(\d{8}|\d{4}-\d{2}-\d{2})$")
@@ -36,8 +35,6 @@ def at_peak(at_ms: int) -> bool:
 
 
 class Rates(NamedTuple):
-    """USD per million tokens."""
-
     input: float
     output: float
     cache_read: float
@@ -57,7 +54,6 @@ class ModelPrice(NamedTuple):
         return reached[-1] if reached else self.base
 
     def instead(self, own: dict[str, float]) -> "ModelPrice":
-        """Your three numbers; long prompts, cache writes and fast mode keep their distance from them."""
         want = _rates(own)
 
         def moved(rates: Rates) -> Rates:
@@ -118,7 +114,6 @@ def _rates(price: dict[str, Any]) -> Rates:
         price["output"],
         price.get("cache_read", usd),
         price.get("cache_write", usd),
-        # Only Claude keeps a cache for an hour.
         usd * pricing.ANTHROPIC_CACHE_1H_WRITE_MULT,
     )
 

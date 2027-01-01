@@ -9,7 +9,6 @@ import math
 from contextlib import aclosing
 from typing import Any, AsyncIterator, Optional
 
-# Integers, so a tool loop can add them up like tokens.
 FIELD = "cost_nano_usd"
 _NANO = 1_000_000_000
 _XAI_TICKS_PER_NANO = 10
@@ -63,7 +62,6 @@ async def with_reported_cost(kind: str, lines: AsyncIterator[str]) -> AsyncItera
     read, charged = _READERS[kind], None
     async with aclosing(lines):
         async for line in lines:
-            # A non-streaming reply is one bare JSON line.
             prefix = "data: " if line.startswith("data:") else ""
             if (prefix or line.startswith("{")) and (
                 '"usage"' in line or '"provider_metadata"' in line
@@ -73,7 +71,6 @@ async def with_reported_cost(kind: str, lines: AsyncIterator[str]) -> AsyncItera
                 except ValueError:
                     chunk = None
                 if isinstance(chunk, dict):
-                    # Vercel names the charge on the finish chunk, before the usage one.
                     found = read(chunk)
                     charged = charged if found is None else found
                     if charged is not None and isinstance(chunk.get("usage"), dict):

@@ -1272,7 +1272,6 @@ def _merge_usage(totals: dict[str, Any], usage: Any) -> None:
         totals["largest_prompt_tokens"] = max(prompts)
     calls = [*usage_calls(totals), *usage_calls(usage)]
     if len(calls) > 1 and not all(len(call) > 5 for call in calls):
-        # Each call has its own price step, and one may lack a charge.
         totals["calls"] = calls
         totals.pop("cost_nano_usd", None)
         usage = {field: value for field, value in usage.items() if field != "cost_nano_usd"}

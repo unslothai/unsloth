@@ -58,7 +58,6 @@ class _Call(NamedTuple):
     hour_written: int
     output: int
     charged_nano: Optional[int] = None
-    # Rows from before calls were kept have only the sum and the largest prompt.
     largest: int = 0
 
 

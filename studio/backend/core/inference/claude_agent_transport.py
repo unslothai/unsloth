@@ -622,7 +622,6 @@ class ClaudeAgentTransport:
                             )
                         started = event.get("message") or {}
                         usage = dict(started.get("usage") or {})
-                        # "opus" has no price; the model behind it does.
                         self._served = started.get("model") or self._model
                         calls = []
                         finish_reason = None

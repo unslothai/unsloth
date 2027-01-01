@@ -135,7 +135,6 @@ def _insert_api_usage(receipt: ApiUsageReceipt) -> bool:
 
         # Kept with the receipt, so deleting the connection does not lose its name or price.
         provider = providers_db.get_provider(receipt.provider_id) or {}
-        # "opus" has no price; the model behind it does.
         if provider.get("provider_type") == "claude_agent" and receipt.served_model:
             receipt = replace(receipt, provider_model = receipt.served_model)
 
@@ -210,7 +209,7 @@ def hour_cache_writes(usage: dict[str, Any]) -> Any:
 
 
 def usage_calls(usage: dict[str, Any]) -> list[list[int]]:
-    """Per upstream call: prompt, cached, cache written, of it for an hour, output, then any charge."""
+    # [prompt, cached, cache written, of it for an hour, output, charge if reported]
     if isinstance(calls := usage.get("calls"), list):
         return calls
     details = usage.get("prompt_tokens_details")

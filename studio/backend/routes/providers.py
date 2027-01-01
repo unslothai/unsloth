@@ -1698,7 +1698,6 @@ async def get_model_catalog(_current_subject: str = Depends(get_current_subject)
         raise HTTPException(
             status_code = 503, detail = "The model catalog is unavailable offline."
         ) from None
-    # A retired model leaves models.dev, but its past usage still needs a price.
     for kind, known in ((cached or {}).get("prices") or {}).items():
         fresh["prices"][kind] = {**known, **fresh["prices"].get(kind, {})}
     _model_catalog_cache = fresh
