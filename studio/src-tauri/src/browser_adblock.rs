@@ -93,9 +93,9 @@ const COSMETIC_ONLY: [&str; 8] = [
     "genericblock",
 ];
 
-// Fox News, TechCrunch and others cover the page with "Disable your adblocker" when this host is refused. The ad
-// servers that fill it stay refused.
-const BAIT: &str = "tpc.googlesyndication.com";
+// Fox News, TechCrunch and others cover the page with "Disable your adblocker" when these hosts are refused. The ad
+// servers that fill them stay refused.
+const BAIT: [&str; 2] = ["tpc.googlesyndication.com", "img.3lift.com"];
 
 const THIRD_PARTY: [&str; 2] = ["third-party", "3p"];
 const WHOLE_PAGE: [&str; 4] = ["popup", "document", "doc", "all"];
@@ -259,7 +259,7 @@ fn listed(lists: &[Option<List>], host: &str, pages: &Pages, on: [bool; 2]) -> b
             .flatten()
             .filter(|list| list.harmful == harmful);
         on[harmful as usize]
-            && (harmful || host != BAIT)
+            && (harmful || !BAIT.contains(&host))
             && !of_kind.clone().any(|list| list.allowed.name(host, pages))
             && of_kind.any(|list| list.blocked.name(host, pages))
     })
@@ -505,22 +505,21 @@ mod tests {
     }
 
     #[test]
-    fn the_server_sites_look_for_blockers_with_passes() {
+    fn the_servers_sites_look_for_blockers_with_pass() {
+        let listed = "||tpc.googlesyndication.com^\n||3lift.com^\n";
         let mut lists = [
-            Some(parse("||tpc.googlesyndication.com^\n", false)),
+            Some(parse(listed, false)),
             Some(parse("||googlesyndication.com^\n", true)),
             None,
         ];
-        assert!(!refused(&lists, BAIT, &["news.example"]));
-        assert!(refused(
-            &lists,
-            "pagead2.googlesyndication.com",
-            &["news.example"]
-        ));
-        let mut harmful = parse("||tpc.googlesyndication.com^\n", false);
+        let page = ["news.example"];
+        assert!(BAIT.iter().all(|host| !refused(&lists, host, &page)));
+        assert!(refused(&lists, "pagead2.googlesyndication.com", &page));
+        assert!(refused(&lists, "tlx.3lift.com", &page));
+        let mut harmful = parse(listed, false);
         harmful.harmful = true;
         lists[2] = Some(harmful);
-        assert!(refused(&lists, BAIT, &["news.example"]));
+        assert!(BAIT.iter().all(|host| refused(&lists, host, &page)));
     }
 
     #[test]

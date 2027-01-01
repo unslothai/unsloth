@@ -81,9 +81,9 @@ _TIMEOUT_S = 30
 _RETRY_S = 5 * 60
 # The first page waits this long for lists that were never saved.
 _FIRST_LISTS_S = 2.5
-# Fox News, TechCrunch and others cover the page with "Disable your adblocker" when this host is refused. The ad
-# servers that fill it stay refused.
-_BAIT = "tpc.googlesyndication.com"
+# Fox News, TechCrunch and others cover the page with "Disable your adblocker" when these hosts are refused. The ad
+# servers that fill them stay refused.
+_BAIT = {"tpc.googlesyndication.com", "img.3lift.com"}
 
 _RULE = re.compile(r"(@@)?\|\|([a-z0-9-]+(?:\.[a-z0-9-]+)+)(\^|[/^][^$]+)(?:\$(.+))?")
 # Exceptions that only stop element hiding leave network blocking on.
@@ -193,7 +193,7 @@ class Blocklists:
         for source in SOURCES:
             for kept, read in zip(kinds[source.harmful], lists.get(source.file, ())):
                 kept.add(read)
-        kinds[False][1].everywhere.add(_BAIT)
+        kinds[False][1].everywhere |= _BAIT
         self.packed = {
             name: {
                 "all": pack(blocked.everywhere),

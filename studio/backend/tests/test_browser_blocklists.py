@@ -36,6 +36,7 @@ ADS = """[Adblock Plus 2.0]
 @@||player.ads.example/js/ima.js$script,domain=video.example
 @@||bad.example^
 ||tpc.googlesyndication.com^
+||3lift.com^
 """
 OTHER_SITES = "||counter.co.uk^\n||googlesyndication.com^\n"
 HARMFUL = "||bad.example^\n||worse.example^$all\n"
@@ -100,6 +101,7 @@ def test_keeps_the_rules_a_host_name_can_enforce():
         "doc.example",
         "203.0.113.9",
         "tpc.googlesyndication.com",
+        "3lift.com",
     }
     assert blocked.elsewhere == {"site.example"}
     assert {rule[0] for rule in blocked.scoped} == {"scoped.example", "everywhere-but.example"}
@@ -139,9 +141,10 @@ def test_rules_for_named_sites_hold_there_only(lists):
     assert "everywhere-but.example" not in _refused(lists, "https://news.example/", hosts)
 
 
-def test_the_host_sites_look_for_blockers_with_passes(lists):
-    hosts = ["tpc.googlesyndication.com", "pagead2.googlesyndication.com"]
-    assert _refused(lists, "https://news.example/", hosts) == ["pagead2.googlesyndication.com"]
+def test_the_hosts_sites_look_for_blockers_with_pass(lists):
+    refused = ["pagead2.googlesyndication.com", "tlx.3lift.com"]
+    hosts = ["tpc.googlesyndication.com", "img.3lift.com", *refused]
+    assert _refused(lists, "https://news.example/", hosts) == refused
 
 
 def test_each_switch_has_its_own_lists(lists):
