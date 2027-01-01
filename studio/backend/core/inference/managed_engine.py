@@ -609,11 +609,11 @@ def validate_model(
         else "auto",
     }
     if profile(engine)["platform"] == "metal":
-        # vllm-metal serves Qwen3.5 FP8 checkpoints as text only.
+        # vllm-metal serves FP8 and AWQ checkpoints as text only.
         options["is_vision"] = (
             options["is_vision"]
             and metadata.get("model_type") in _METAL_VISION_MODEL_TYPES
-            and quant.get("quant_method") != "fp8"
+            and quant.get("quant_method") not in ("fp8", "awq")
         )
         # vLLM 0.36.0 renders Qwen4 chats only with the repo's own tokenizer code; MLX conversions declare none.
         if "Qwen4MoeForConditionalGeneration" in (metadata.get("architectures") or ()):

@@ -202,9 +202,10 @@ def test_metal_reports_images_only_for_families_it_serves_them_for(metal, model_
     config = metal({"model_type": model_type, "vision_config": {"depth": 16}})
     config.is_vision = True
     assert managed_engine.validate_model(config)["is_vision"] is images
-    fp8 = {"quant_method": "fp8"}
-    metal({"model_type": model_type, "vision_config": {"depth": 16}, "quantization_config": fp8})
-    assert managed_engine.validate_model(config)["is_vision"] is False
+    for method in ("fp8", "awq"):
+        quant = {"quantization_config": {"quant_method": method}}
+        metal({"model_type": model_type, "vision_config": {"depth": 16}, **quant})
+        assert managed_engine.validate_model(config)["is_vision"] is False
 
 
 def test_metal_renders_qwen4_with_the_chat_template_when_the_repo_has_no_tokenizer_code(

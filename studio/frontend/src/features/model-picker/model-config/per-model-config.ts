@@ -199,13 +199,6 @@ export function isServedByMlx(
   return !NO_MLX_REASONS.has(chatOnlyReason ?? "");
 }
 
-/** vLLM and SGLang refuse a chat template override, and their template editor is read-only, so picking one drops an MLX template. */
-export function engineSelection(
-  engine: NonNullable<PerModelConfig["engine"]>,
-): Partial<PerModelConfig> {
-  return engine === "auto" ? { engine } : { engine, chatTemplateOverride: null };
-}
-
 /** Managed engines reject gguf_variant, which also carries MLX precision folders. */
 export function withoutManagedEngineForVariant(
   config: PerModelConfig,
