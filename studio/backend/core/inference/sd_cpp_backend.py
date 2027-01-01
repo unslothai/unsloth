@@ -7480,6 +7480,8 @@ class SdCppDiffusionBackend:
         seeds: list[int] = []
         redraw_fields = redraw.request_fields(int(steps)) if redraw is not None else {}
         redraw_sigmas = redraw.sigmas if redraw is not None else None
+        # Extend's reference is half its canvas: the tile of that canvas is large enough for it.
+        photo_refs = bool(ref_pngs) and redraw is None
 
         lora_payload: Optional[list[dict]] = None
         lora_stages: list[Path] = []
@@ -7578,7 +7580,7 @@ class SdCppDiffusionBackend:
                     ref_image_args = _request_ref_image_args(
                         state, ref_pngs, width, height, redrawing = redraw is not None
                     ),
-                    vae_tile = _vae_tile(state, state.server, out_w, out_h, bool(ref_pngs)),
+                    vae_tile = _vae_tile(state, state.server, out_w, out_h, photo_refs),
                     preview = SERVER_PREVIEW_MODE if show_preview else None,
                     **redraw_fields,
                 )
@@ -7617,7 +7619,7 @@ class SdCppDiffusionBackend:
                                     state = steps_only
                                     set_request_vae_tile(
                                         payload,
-                                        _vae_tile(state, server, out_w, out_h, bool(ref_pngs)),
+                                        _vae_tile(state, server, out_w, out_h, photo_refs),
                                     )
                         if server is None:
                             server, in_ram = self._restart_server_off_card(state, str(exc), cancel)

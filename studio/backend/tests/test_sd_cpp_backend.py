@@ -2901,6 +2901,21 @@ def test_flux3_klein_extend_keeps_the_mask_blur_the_user_set():
     assert out["images"][0].tobytes() == joined.tobytes()
 
 
+def test_flux3_klein_extend_decodes_with_the_tile_of_an_inpaint(monkeypatch):
+    monkeypatch.setattr("sys.platform", "linux")
+    for name in ("sd_cpp_vae_tile_size_in_pixels", "sd_cpp_vae_tiles_share_norm"):
+        monkeypatch.setattr(bk.sd_cpp_args_mod, name, lambda binary: True)
+    _canvas, _mask, job = _extend_job(left = 512, right = 512)
+    with _http_redraw_backend("flux.3-klein") as (b, bodies):
+        flags = ("--offload-to-cpu", "--vae-tiling", "--vae-tile-size", "1024")
+        b._state = bk.replace(b._state, device = "cuda", offload_flags = flags)
+        b.generate(**job)
+        b.generate(**{**job, "extending": False})
+    extend, inpaint = bodies
+    assert "ref_images" in extend and "ref_images" not in inpaint
+    assert extend["vae_tiling_params"] == inpaint["vae_tiling_params"]
+
+
 def test_a_small_flux3_reference_picture_keeps_its_engine_settings():
     b, server = _redraw_backend("flux.3-klein")
     small = _data_url(Image.new("RGB", (256, 256), (255, 0, 0)))
