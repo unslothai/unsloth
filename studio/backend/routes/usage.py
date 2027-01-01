@@ -7,7 +7,7 @@ from typing import Annotated, Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from auth.authentication import get_current_subject
 from core.inference.api_monitor import api_monitor
@@ -15,6 +15,7 @@ from routes import auth
 from routes.providers import cached_catalog_prices
 from storage.usage_report import save_model_price, usage_csv, usage_report
 from storage.profile_stats_db import MAX_TZ_OFFSET_MINUTES
+from utils.lazy_model import BaseModel
 
 # Keyless callers must not learn key names.
 router = APIRouter(
