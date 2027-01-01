@@ -15,6 +15,7 @@ import types
 import torch
 import torch.nn as nn
 
+from ._block_compile import pipeline_row_length, pipeline_step_begins, steps_left
 from .pp_pieces import forget_pieces, launch_tokens, plan_pieces, planned_pieces, planned_tokens
 
 __all__ = [
@@ -1700,13 +1701,13 @@ def _window_rows(
         # Planned from dp-shared lengths: a replica's i-th longest row is at most the shared i-th, so its rows fit.
         best = _pack_plan(plan_lengths, per_mb, p, floor, cap, launch, width)
         if best is not None and (
-            over or _pack_pays(stage, best[0], plan_lengths, per_mb, plan, one_step, m0, seq)
+            over or _pack_pays(stage, best, floor, plan_lengths, per_mb, plan, one_step, m0, seq)
         ):
             packed = (best[1], best[2], best[3][: len(rows)], floor)
     return rows, per_mb, plan, packed
 
 
-def _pack_pays(stage, packed, lengths, per_mb, plan, one_step, m0, seq):
+def _pack_pays(stage, best, floor, lengths, per_mb, plan, one_step, m0, seq):
     """Short rows also pack on a tie: a run with two forms compiles its layers twice."""
     p, launch = stage.num_stages, launch_tokens(stage)
     cost = _fold_cost(plan, lengths, per_mb, p, launch)
@@ -1717,6 +1718,9 @@ def _pack_pays(stage, packed, lengths, per_mb, plan, one_step, m0, seq):
         and lengths[0] <= _ONE_FORM_TOKENS
         and bool(started or lengths[-1] < (seq or lengths[0]))
     )
+    packed = best[0]
+    if one_form and lengths[0] < _ONE_FORM_TOKENS:  # rounding up to a bucket does not count
+        packed -= (max(best[1], floor) + p - 1) * (_PACK_BUCKET - 1)
     if packed > cost or (packed == cost and not one_form):
         return False
     if seq is None:
@@ -2007,6 +2011,26 @@ def _stack_group(
     return _pad_rows(input_ids, labels, extra, pad) if pad > 0 else (input_ids, labels, extra)
 
 
+def _to_graph_length(trainer, stage, input_ids, labels, extra, m):
+    length = input_ids.shape[1]
+    target = pipeline_row_length(length) if m == 1 else length
+    if target <= length:
+        return input_ids, labels, extra
+    limit = getattr(stage.model, "max_seq_length", None)
+    if (
+        (isinstance(limit, int) and 0 < limit < target)
+        or any(v.dim() != 2 or v.shape[1] != length for v in extra.values())
+        or _batch_length_matters(trainer, stage)
+    ):
+        return input_ids, labels, extra
+    if getattr(getattr(stage, "ctx", None), "moe", None) is not None and not (
+        {"attention_mask", _REAL_TOKENS} & set(extra)
+    ):
+        extra = {**extra, _REAL_TOKENS: torch.ones_like(input_ids)}  # no pad in the router loss
+    extra = {k: _fit(v, target, _FILL.get(k, 0)) for k, v in extra.items()}
+    return _fit(input_ids, target, 0), _fit(labels, target, -100), extra
+
+
 def _pp_window_step(
     self,
     model,
@@ -2052,6 +2076,8 @@ def _pp_window_step(
         ):
             if aux:
                 _refuse_split_router_aux(stage, max(m, floor))
+            if max(m, floor) == 1:
+                width = pipeline_row_length(width)
             input_ids, labels, extra = _stack_packed(rows, m, width, where, floor, moe)
             return run(input_ids, labels, extra, max(m, floor), scaler, scale)
     stats["schedule_steps"] += len(plan)
@@ -2072,6 +2098,7 @@ def _pp_window_step(
             if aux:
                 _refuse_split_router_aux(stage, m)
             input_ids, labels, extra = _stack_group(rows, start, end, m, per_mb, aux)
+            input_ids, labels, extra = _to_graph_length(self, stage, input_ids, labels, extra, m)
             loss = run(input_ids, labels, extra, m, scaler, scale)
             total = loss if total is None else total + loss
     return total
@@ -2170,7 +2197,7 @@ def _add_fold_reset(trainer):
 def _compile_long_runs(trainer, stage, state):
     """Compiles the layers paused by settle_pipeline_moe_defaults when the steps ahead pay for it, on all ranks or none."""
     least = trainer.__dict__["_unsloth_compile_from_steps"]
-    ahead = state.max_steps - state.global_step if state.max_steps > 0 else None  # None: unknown
+    ahead = steps_left(state)
     pays = torch.tensor(int(ahead is None or ahead >= least), device = _comm_device(stage))
     _dist().all_reduce(pays, op = _dist().ReduceOp.MIN)
     if pays:
@@ -2223,6 +2250,7 @@ def _pp_training_step(
     from .int8_lora_stage import settle
 
     settle(self, stage, inputs)
+    pipeline_step_begins(stage, self)
     _note_trained(stage)
     driver = stage.__dict__.get("_unsloth_pp_driver")
     if driver is not None and driver.keeper is not None:
@@ -2346,6 +2374,7 @@ def _pp_batch_step(self, model, stage, input_ids, labels, extra, n, documents, s
     ):
         _refuse_split_router_aux(stage, m)
         input_ids, labels, extra = _pad_rows(input_ids, labels, extra, pad)
+        input_ids, labels, extra = _to_graph_length(self, stage, input_ids, labels, extra, m)
         return run(input_ids, labels, extra, m, scaler, scale)
 
 
