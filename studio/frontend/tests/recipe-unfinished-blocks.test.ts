@@ -198,6 +198,14 @@ test("an unfinished schema transform keeps its text", () => {
   }
 });
 
+test("a restored unfinished schema transform without a template is reported", () => {
+  reopen({
+    recipe: { columns: [] },
+    ui: { unfinished: { processors: [{ id: "p", processor_type: "schema_transform", name: "out" }] } },
+  });
+  assert.ok(errorsNow().includes("Schema transform out template: required."));
+});
+
 test("a finished recipe is saved as before, without a second copy", () => {
   openWith(tools, { mcp_providers: [stdio] });
   store().addSeedNode("seed_github" as never, undefined, false);

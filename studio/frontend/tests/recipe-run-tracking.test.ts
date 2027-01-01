@@ -432,6 +432,17 @@ const gaussian = {
 } as const;
 const gaussianNode = { id: "a", type: "sampler", position: { x: 0, y: 0 }, data: {} } as never;
 
+test("a valid schema transform is included in the payload", () => {
+  const result = buildRecipePayload(
+    { a: gaussian }, [gaussianNode], [],
+    [{ ...buildDefaultSchemaTransform(), name: "out", template: '{"text":"{{ answer }}"}' }],
+  );
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(result.payload.recipe.processors, [
+    { processor_type: "schema_transform", name: "out", template: { text: "{{ answer }}" } },
+  ]);
+});
+
 test("preview and full run stop at preflight for an empty transform", async () => {
   for (const template of ["", "  \n "]) {
     resetJob();
