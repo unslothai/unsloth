@@ -2018,7 +2018,6 @@ def test_nemochonk_lends_and_drafts_with_the_short_head_on_16gb(tmp_path, monkey
     monkeypatch.setattr(lc, "_is_wsl", lambda: False)
     assert run() == run(["--load-mode", "none"]) == run(cuda_sm = 89) == (True, True)
     assert run(["-c", "65536"]) == run(["--parallel", "1"]) == (True, True)
-    assert run(["--parallel", "1", "--mmproj", "/m/mmproj-BF16.gguf"]) == (True, True)
     for extra in (
         ["--spec-draft-n-max", "4"],
         ["--spec-type", "ngram-mod"],

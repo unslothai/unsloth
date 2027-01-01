@@ -123,11 +123,6 @@ def test_nemochonk_on_16gb_keeps_more_free(monkeypatch):
     ctx += ["-m", "NemoChonk-UD-IQ2_XXS.gguf", "--model-draft", "mtp-NemoChonk-Q8_0.gguf"]
     base = {"cmd": [*_cmd(), *ctx], "env": LEND, "arch": "nemochonk", "free_mib": (15700,)}
     assert raised(**base) == [*_cmd("768"), *ctx, *small]
-    one, pictures = ["--parallel", "1"], ["--mmproj", "mmproj-BF16.gguf"]
-    for more, target in ((one, "768"), (pictures, "768"), ([*one, *pictures], "928")):
-        got = raised(**{**base, "cmd": [*_cmd(), *ctx, *more]})
-        assert got == [*_cmd(target), *ctx, *more, *small], more
-        assert raised(**{**base, "cmd": got}) is None
     for other in (
         {"cmd": raised(**base)},
         {"cmd": [*_cmd("1536"), *ctx]},

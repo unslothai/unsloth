@@ -130,14 +130,15 @@ def test_nemochonk_on_a_16gb_card_drafts_beside_the_expert_cache(tmp_path):
     assert harness.flag(argv, "-c") == harness.flag(before, "-c")
     text = new[cells["no pictures"]][2]
     assert "--mmproj" in argv and "--mmproj" not in text
-    assert abs(float(_fit_target(argv)) - 1884 - 224 - hidden) <= 1
-    assert abs(float(_fit_target(text)) - 1884 - hidden) <= 1
+    assert abs(float(_fit_target(argv)) - 2332 - hidden) <= 1 and _fit_target(text) == _fit_target(
+        argv
+    )
     again = retry[cells["timed"]][0]
     assert "--mmproj" not in again["retry_argv"] and "--model-draft" in again["retry_argv"]
     assert _fit_target(again["retry_argv"]) == _fit_target(text)
     assert harness.flag(again["retry_argv"], "--cache-ram") == harness.flag(text, "--cache-ram")
     assert again["retry_env_added"][FLOOR] == env[FLOOR]
-    assert abs(int(env[FLOOR]) - 636 - hidden) <= 1
+    assert abs(int(env[FLOOR]) - 892 - hidden) <= 1
     assert env["LLAMA_MOE_PROMPT_LEND_FLOOR_MIB"] == env[FLOOR]
     assert dict(lc._NEMOCHONK_WIN16_SETS).items() <= env.items()
     for card in list(cards)[2:]:

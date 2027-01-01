@@ -20278,13 +20278,6 @@ def _nemochonk_card24_fit_target_argv(
 
 # RTX 5080, context full: 512 left 147 MiB free, 768 alone 163, 768 with the drafter ubatch and the grow floor 305.
 _NEMOCHONK_CARD16_FIT_TARGET_MIB = 768
-# The picture encoder keeps about 110 MiB of the card after the first picture.
-_NEMOCHONK_CARD16_PICTURE_MIB = 160
-
-
-def _nemochonk_card16_target(cmd: Sequence[str], env: Mapping[str, str]) -> int:
-    pictures = "--mmproj" in cmd and _extra_args_n_parallel(cmd, env) == 1
-    return _NEMOCHONK_CARD16_FIT_TARGET_MIB + pictures * _NEMOCHONK_CARD16_PICTURE_MIB
 
 
 def _nemochonk_launch_pays(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -20362,15 +20355,15 @@ def _nemochonk_card16_fit_target_argv(
         return None
     out = list(cmd)
     out[max(i for i in range(len(out) - 1) if out[i] in flags) + 1] = str(
-        _nemochonk_card16_target(cmd, env)
+        _NEMOCHONK_CARD16_FIT_TARGET_MIB
     )
     return [*out, "--spec-draft-n-ubatch", _NEMOCHONK_CARD24_DRAFT_UBATCH]
 
 
-# On top of the memory CUDA does not count. RTX 5090 held at 16 GB, context full: 1,852 left 502 MiB free.
-_NEMOCHONK_WIN16_FIT_TARGET_MIB = 1884
-_NEMOCHONK_WIN16_PICTURE_MIB = 224
-_NEMOCHONK_WIN16_GROUP_FLOOR_MIB = 636
+# On top of the memory CUDA does not count. RTX 5090 held at 16 GB, context full: 1,884 and 636 left 295 to
+# 321 MiB free, 2,332 and 892 leave 626. Prompt groups take it, so a larger reserve alone (2,108) left only 405.
+_NEMOCHONK_WIN16_FIT_TARGET_MIB = 2332
+_NEMOCHONK_WIN16_GROUP_FLOOR_MIB = 892
 _NEMOCHONK_WIN16_FREE_MIB = (14336, 16384)
 _NEMOCHONK_WIN16_FILES = ("ud-iq2_xxs", "q8_0")
 _NEMOCHONK_WIN16_DRAFTS_ENV = "UNSLOTH_NEMOCHONK_WIN16_DRAFTS"
@@ -20450,10 +20443,9 @@ def _nemochonk_win16_launch(
     floor = str(_NEMOCHONK_WIN16_GROUP_FLOOR_MIB + uncounted_mib)
     flags = {_LM_GROW_FLOOR_ENV: floor, "LLAMA_MOE_PROMPT_LEND_FLOOR_MIB": floor}
     have = _single_device_fit_margin(cmd, None) or 0
-    want = _NEMOCHONK_WIN16_FIT_TARGET_MIB + uncounted_mib
-    if "--mmproj" in cmd:
-        want += _NEMOCHONK_WIN16_PICTURE_MIB
-    out = _fit_target_lowered_argv(cmd, -max(0, want - have))
+    out = _fit_target_lowered_argv(
+        cmd, -max(0, _NEMOCHONK_WIN16_FIT_TARGET_MIB + uncounted_mib - have)
+    )
     if _last_flag_value(out, _CACHE_RAM_FLAGS) is None and not env.get("LLAMA_ARG_CACHE_RAM"):
         out = [*out, "--cache-ram", "7168"]
     out_env = {**env, **dict(_NEMOCHONK_WIN16_SETS), **flags}
@@ -21949,11 +21941,7 @@ def _nemochonk_draft_head_16gb(cmd: Sequence[str], env: Mapping[str, str]) -> bo
         and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) in (None, "512")
         and _last_flag_value(cmd, frozenset(_BATCH_FLAGS)) in (None, "2048")
         and fit_is_effectively_on(cmd, env)
-        and fit_target_margin_in(cmd, env)
-        in (
-            _NEMOCHONK_CARD16_FIT_TARGET_MIB,
-            _NEMOCHONK_CARD16_FIT_TARGET_MIB + _NEMOCHONK_CARD16_PICTURE_MIB,
-        )
+        and fit_target_margin_in(cmd, env) == _NEMOCHONK_CARD16_FIT_TARGET_MIB
         and _lends_kv(env)
     )
 
