@@ -2275,7 +2275,7 @@ export function ImagesPage({
   const [sdChoice, setSdChoice] = useState<SdControlsChoice>(DEFAULT_SD_CONTROLS);
   // Set by Vary for the next Generate only: the seed to keep and the variation seed to slerp toward.
   const exactCaption = useRef<string | null>(null);
-  const varyOnce = useRef<{ seed: number; variationSeed: number; strength: number } | null>(null);
+  const varyOnce = useRef<{ seed: number; batchSize: number; variationSeed: number; strength: number } | null>(null);
   const oversizedLoadOnce = useRef(false);
   const lastLoadAttempt = useRef<{ overrideSent: boolean; retry: () => void } | null>(null);
   // Synced after render (handleLoadRef is written during render).
@@ -3524,7 +3524,7 @@ export function ImagesPage({
     chooseSize();
     setWidth(restored.width);
     setHeight(restored.height);
-    setBatchSize(image.batch_size ?? 1);
+    if (via !== "vary") setBatchSize(image.batch_size ?? 1);
     setShiftValue(shiftFromRecipe(image));
     const restoredFastCfgEnd = fastCfgEndFromRecipe(image);
     showFastCfg(restoredFastCfgEnd !== null);
@@ -6589,7 +6589,6 @@ export function ImagesPage({
       controlnetId, controlImage, controlType, controlStrength, draftFirst,
     } = form;
     const effectiveSteps = maxSteps === null ? form.steps : Math.min(form.steps, maxSteps);
-    const batchSize = Math.min(pickedBatchSize, maxBatch);
     const viewerEdit = explainedEdit(input?.viewerEdit, prompt, workflow);
     const initImage = viewerEdit?.marked ?? input?.image ?? null;
     const localizedMode = viewerEdit ? null : localizedModeFor(pickedLocalizedMode);
@@ -6605,6 +6604,7 @@ export function ImagesPage({
     exactCaption.current = null;
     const vary = sdCaps?.variation_seed ? varyOnce.current : null;
     varyOnce.current = null;
+    const batchSize = Math.min(vary?.batchSize ?? pickedBatchSize, maxBatch);
     // Vary, Compare and Queue land here too: none may run here for a computer that went away.
     if (computerProblem) {
       toast.error(computerProblem);
@@ -6784,8 +6784,10 @@ export function ImagesPage({
       if (h !== height) setHeight(h);
     }
 
-    const runs = Number.isFinite(count) && count >= 1 ? Math.floor(count) : 1;
-    if (!submitted && runs !== count) setCount(runs);
+    const formRuns = Number.isFinite(count) && count >= 1 ? Math.floor(count) : 1;
+    if (!submitted && formRuns !== count) setCount(formRuns);
+    // Vary repeats the image's own recipe once, whatever the form asks for.
+    const runs = vary ? 1 : formRuns;
     const compare = compareOnce.current;
     const runTotal = compare ? compare.cellCount : runs;
 
@@ -7036,7 +7038,7 @@ export function ImagesPage({
           };
           if (outcome === "unavailable") {
             void getPromptUpsamplerStatus(undefined, status?.family)
-              .then((upsampler) => tell(enhancementNotice(outcome, upsampler)))
+              .then((upsampler) => tell(enhancementNotice(outcome, upsampler, usesInit)))
               .catch(() => {});
           } else tell(enhancementNotice(outcome));
         }
@@ -7413,6 +7415,7 @@ export function ImagesPage({
       }
       varyOnce.current = {
         seed: image.seed,
+        batchSize: image.batch_size ?? 1,
         variationSeed: randomVariationSeed(),
         strength: sdCaps.vary_strength ?? FALLBACK_VARY_STRENGTH,
       };
@@ -9690,6 +9693,7 @@ export function ImagesPage({
                 {upsamplerCapability.supported && (
                   <EnhancePromptControls
                     enabled={enhanceOn}
+                    withImage={workflow !== "create"}
                     onEnabledChange={changeEnhancePrompt}
                     modelKey={`${status?.repo_id ?? ""}|${status?.gguf_filename ?? ""}|${loadEpoch}`}
                     unenhancedRuns={unenhancedRuns}
