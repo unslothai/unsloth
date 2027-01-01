@@ -400,7 +400,6 @@ def h3_card_renders_default_clip(
     *,
     rocm: bool = False,
 ) -> bool:
-    """By the price that the streamed INT8 model is asked before a clip, see the decode of ``_h3_sink_decode_vae_gb``."""
     if not rocm and total_gib < H3_12GB_TIER_GPU_GIB and h3_sink_decode_floor_enabled():
         return total_gib >= H3_8GB_TIER_GPU_GIB
     from .video_families import detect_video_family
@@ -748,9 +747,6 @@ def h3_diffusers_preload_host_shortfall(
     large_pc_small_plan: Optional[bool] = None,
     whole_pc: bool = False,
 ) -> Optional[str]:
-    """With released_gb only free RAM counts: so small a host is killed if others hold the rest.
-    ``large_pc_small_plan``: the plan by which a PC of 40 GB or more is judged; None: its total is enough.
-    ``whole_pc``: with all of its RAM free."""
     environ = os.environ if env is None else env
     if str(environ.get(H3_PRELOAD_HOST_RAM_ENV, "1")).strip().lower() in (
         "0",

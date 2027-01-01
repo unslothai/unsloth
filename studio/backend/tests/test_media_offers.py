@@ -147,9 +147,7 @@ def test_wan_5b_follows_what_the_size_of_the_card_makes_auto_fetch(card, gib, or
 
 @pytest.fixture
 def system(monkeypatch):
-    """The system that both MiniMax-H3 rules read, without changing it for the rest of the test run."""
     from utils.paths import path_utils
-
     def of(name):
         shown = types.SimpleNamespace(**vars(platform))
         shown.system = lambda: "Linux" if name == "WSL2" else name
@@ -162,7 +160,6 @@ def system(monkeypatch):
 
 @pytest.fixture
 def pc(monkeypatch, card, system):
-    """The offers of an RTX card of so many GB in a PC with so much RAM, on Linux if the test names no system."""
     monkeypatch.setattr(diffusion, "sdpa_subquadratic_confirmed", lambda *_a: True)
     system("Linux")
 
@@ -233,7 +230,6 @@ H3 = "minimaxai/minimax-h3"
 
 
 def _h3_load_refuses(monkeypatch, target):
-    """The load's own answer on a PC where nothing else runs."""
     total = video_minimax_h3.h3_host_total_bytes()
     monkeypatch.setattr(video_minimax_h3, "h3_host_capacity_bytes", lambda *_a: total)
     monkeypatch.setattr(video, "resolve_diffusion_device_target", lambda *_a, **_k: target)
@@ -254,7 +250,6 @@ def _h3_load_refuses(monkeypatch, target):
 def test_h3_leads_with_the_gguf_where_its_int8_load_refuses_the_ram(
     pc, monkeypatch, system, name, cards_that_load_with_32_gb, least_card
 ):
-    """``least_card``: a smaller one loads the model with enough RAM and then refuses the usual clip."""
     system(name)
     for ram_gib in (16, 24, 32, 48, 64):
         for gib in (6, 8, 10, 12, 16, 24, 32):
@@ -296,7 +291,6 @@ def test_h3_on_a_radeon_leads_with_what_its_load_accepts(
     target = _target("rocm")
     first = _offers(target)[H3][0][0]
     assert first == (FAST if loads else GGUF)
-    # None: it loads, and the card is too small for the usual clip.
     assert _h3_load_refuses(monkeypatch, target) is (loads is False)
 
 

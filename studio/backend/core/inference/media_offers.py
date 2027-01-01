@@ -425,7 +425,6 @@ def _h3_renders(target: Any) -> bool:
 
 
 def _gguf_suits_the_ram(model: _Model, target: Any, auto: Optional[str]) -> bool:
-    """The first offer cannot be loaded or makes no clip, or is read from the disk in every step and the GGUF hardly or not."""
     from . import diffusion_memory as memory
 
     name = getattr(model.family, "name", None)

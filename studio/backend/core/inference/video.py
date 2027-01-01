@@ -970,7 +970,6 @@ def _h3_host_shortfall(
     whole_pc: bool = False,
     **request: Any,
 ) -> Optional[str]:
-    """``whole_pc``: with all the RAM and the whole card free, as the offers ask. The load counts what is free now."""
     shortfall = _h3_preload_host_shortfall(target, whole_pc = whole_pc)
     if shortfall is None:
         return None if whole_pc else _h3_large_pc_shortfall(fam, target, **request)
