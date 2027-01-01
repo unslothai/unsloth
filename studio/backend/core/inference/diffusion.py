@@ -23750,13 +23750,13 @@ class DiffusionBackend:
                                 guard_kv_mib,
                                 1 + len(ref_extra),
                             )
-                    ref_sizes = [tuple(im.size) for im in ref_extra]
 
                     def _source_pixels(w: int, h: int) -> Optional[int]:
                         if not redrawing:
                             return None
                         return redraw_reference_pixels(w, h, extending)
 
+                    ref_sizes = [tuple(im.size) for im in ref_extra]
                     guard_condition_pixels = _guard_condition_pixels(
                         fam,
                         init_pil is not None,
