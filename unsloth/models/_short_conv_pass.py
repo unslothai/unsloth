@@ -97,31 +97,48 @@ def _rewrite(graph, node):
 
 
 class GroupedConvAsShiftedRows(CustomGraphPass):
+    """``wait``: a graph of one length is a little faster, so the first length keeps PyTorch's convolution."""
+
     replaced = 0
 
+    def __init__(self, wait = False):
+        super().__init__()
+        self.waits = wait
+        self.length = None
+
+    def see(self, hidden_states):
+        """Before each call of a waiting layer: the second row length ends the wait."""
+        length = hidden_states.shape[1] if hidden_states.dim() == 3 else self.length
+        if self.length is None:
+            self.length = length
+        elif length != self.length:
+            self.waits = False
+
     def __call__(self, graph):
+        if self.waits:
+            return
         for node in list(graph.nodes):
             if node.op == "call_function" and node.target == torch.nn.functional.conv1d:
                 type(self).replaced += bool(_rewrite(graph, node))
 
     def uuid(self):
-        return "unsloth_grouped_conv_as_shifted_rows_1"
+        # Part of Inductor's cache key: the two states build different graphs.
+        return f"unsloth_grouped_conv_as_shifted_rows_1{'_waits' if self.waits else ''}"
 
     def __repr__(self):
         return self.uuid()
 
     def __eq__(self, other):
-        return type(other) is type(self)
+        return type(other) is type(self) and other.uuid() == self.uuid()
 
     def __hash__(self):
-        return hash(self.uuid())
+        return hash(type(self))
 
 
 def shifted_rows_options(layers):
     """The compile options for a class whose layers hold a convolution of their own: none for every other class."""
-    if os.environ.get("UNSLOTH_CONV_AS_SHIFTED_ROWS", "1") == "0" or not any(
-        "conv" in name for layer in layers for name, _ in layer.named_parameters()
-    ):
+    names = [name for layer in layers for name, _ in layer.named_parameters() if "conv" in name]
+    if not names or os.environ.get("UNSLOTH_CONV_AS_SHIFTED_ROWS", "1") == "0":
         return {}
     try:
         import torch._inductor.config as config
@@ -129,4 +146,6 @@ def shifted_rows_options(layers):
         return {}
     if getattr(config, "pre_grad_custom_pass", False) is not None:
         return {}  # this torch has no such pass, or the user set one
-    return {"pre_grad_custom_pass": GroupedConvAsShiftedRows()}
+    # Linear attention takes up to two minutes to compile, a short convolution layer a few seconds.
+    wait = not any("linear_attn" in name for name in names)
+    return {"pre_grad_custom_pass": GroupedConvAsShiftedRows(wait)}

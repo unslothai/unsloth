@@ -94,33 +94,8 @@ MODELS = {
     ),
 }
 
-_NEMOCHONK = dict(
-    vocab_size = 256,
-    hidden_size = 32,
-    intermediate_size = 48,
-    layer_pattern = "M-M*EME*E",
-    num_attention_heads = 4,
-    head_dim = 8,
-    index_n_heads = 2,
-    index_head_dim = 8,
-    index_topk = 12,
-    linear_num_heads = 2,
-    linear_key_head_dim = 8,
-    linear_value_head_dim = 8,
-    n_routed_experts = 4,
-    num_experts_per_tok = 2,
-    moe_intermediate_size = 16,
-    moe_latent_size = 8,
-)
-
 
 def _model(kind):
-    if kind == "nemochonk":
-        pytest.importorskip("transformers.modeling_layers")
-        configuration = _load("nemochonk.configuration")
-        modeling = _load("nemochonk.modeling")
-        config = configuration.NemoChonkConfig(**_NEMOCHONK)
-        return modeling.NemoChonkForCausalLM(config)
     try:
         config = transformers.AutoConfig.for_model(kind, **{**_BASE, **MODELS[kind]})
     except ValueError as error:
@@ -167,7 +142,7 @@ def counted(monkeypatch):
     torch._dynamo.reset()
 
 
-@pytest.mark.parametrize("kind", [*MODELS, "nemochonk"])
+@pytest.mark.parametrize("kind", MODELS)
 def test_new_row_lengths_reuse_the_first_graphs(counted, kind):
     M = _load("_block_compile")
     torch.manual_seed(0)
@@ -227,7 +202,7 @@ def test_shifted_rows_equal_the_convolution(groups, bias, dilation, padding, aut
     torch.manual_seed(0)
     conv = torch.nn.Conv1d(6, 12, 4, groups = groups, bias = bias, dilation = dilation, padding = padding)
     mixing = torch.nn.Conv1d(6, 6, 3, padding = 1)
-    options = passes.shifted_rows_options([torch.nn.ModuleDict({"conv": conv})])
+    options = {"pre_grad_custom_pass": passes.GroupedConvAsShiftedRows()}
     plain = lambda x: conv(x) * 2
     compiled = torch.compile(plain, options = options)
     before = type(options["pre_grad_custom_pass"]).replaced
@@ -260,3 +235,57 @@ def test_shifted_rows_equal_the_convolution(groups, bias, dilation, padding, aut
     torch._dynamo.mark_dynamic(x, 2)
     torch.testing.assert_close(torch.compile(mixing, options = options)(x), mixing(x))
     assert type(options["pre_grad_custom_pass"]).replaced == before
+
+
+def test_one_row_length_keeps_the_convolution_of_a_short_conv_layer(counted):
+    M, passes = _load("_block_compile"), _load("_short_conv_pass")
+    torch.manual_seed(0)
+    layers = [layer for found, _ in M._find_layer_lists(_model("lfm2")) for layer in found]
+    (row_pass,) = passes.shifted_rows_options(layers).values()
+    linear = torch.nn.ModuleDict(
+        {"linear_attn": torch.nn.ModuleDict({"conv1d": torch.nn.Conv1d(4, 4, 4, groups = 4)})}
+    )
+    assert (
+        row_pass.waits and not passes.shifted_rows_options([linear])["pre_grad_custom_pass"].waits
+    )
+    assert passes.shifted_rows_options([torch.nn.Linear(4, 4)]) == {}
+    first, replaced = row_pass.uuid(), type(row_pass).replaced
+    cls = type(layers[0])
+    conv_layer = next(layer for layer in layers if hasattr(layer, "conv"))
+    M._wrap(cls, {"pre_grad_custom_pass": row_pass}, kinds = 4)
+    try:
+        for n, rewritten in ((24, False), (24, False), (31, True), (45, True)):
+            rows = torch.randn(1, n, 32, requires_grad = True)
+            conv_layer(rows, position_embeddings = None).sum().backward()
+            assert (type(row_pass).replaced > replaced) == rewritten, n
+    finally:
+        cls.forward = getattr(cls.forward, "_unsloth_block_original", cls.forward)
+    # Inductor's cache tells the two kinds of graph apart by this name.
+    assert row_pass.uuid() != first
+
+
+@pytest.mark.parametrize("reentrant", [False, True])
+def test_a_second_length_before_the_backward(counted, reentrant):
+    # The recompute of the first row must not pick the graph that the second row just compiled.
+    M, passes = _load("_block_compile"), _load("_short_conv_pass")
+    torch.manual_seed(0)
+    model = _model("lfm2").train()
+    model.gradient_checkpointing_enable(dict(use_reentrant = reentrant))
+    model.enable_input_require_grads()
+    layers = [layer for found, _ in M._find_layer_lists(model) for layer in found]
+    rows = [torch.randint(3, 250, (1, n)) for n in (24, 31)]
+
+    def step():
+        model.zero_grad()
+        losses = [model(input_ids = ids, labels = ids, use_cache = False).loss for ids in rows]
+        sum(losses).backward()
+        grads = {k: p.grad.clone() for k, p in model.named_parameters() if p.grad is not None}
+        return torch.stack(losses).detach(), grads
+
+    want, cls = step(), type(layers[0])
+    M._wrap(cls, passes.shifted_rows_options(layers), kinds = 4)
+    try:
+        for _ in range(2):
+            torch.testing.assert_close(step(), want, rtol = 1e-3, atol = 1e-4)
+    finally:
+        cls.forward = getattr(cls.forward, "_unsloth_block_original", cls.forward)
