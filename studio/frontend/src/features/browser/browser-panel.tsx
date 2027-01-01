@@ -790,7 +790,7 @@ function TabStrip({
                     activateTab(tab.id);
                 }}
                 className={cn(
-                  "group/tab relative flex h-[calc(32px*var(--ui-space-scale,1))] min-w-[calc(88px*var(--ui-space-scale,1))] w-60 max-w-60 shrink grow-0 cursor-pointer touch-none select-none items-center gap-1 rounded-full pl-2.5 pr-1.5 text-ui-13 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                  "group/tab relative flex h-[var(--studio-browser-tab-height,calc(32px*var(--ui-space-scale,1)))] min-w-[calc(88px*var(--ui-space-scale,1))] w-60 max-w-60 shrink grow-0 cursor-pointer touch-none select-none items-center gap-1 rounded-full pl-2.5 pr-1.5 text-ui-13 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                   active
                     ? "bg-[color-mix(in_oklab,var(--foreground)_calc(6%*var(--contrast-wash-gain,1)),transparent)] text-foreground dark:bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)]"
                     : "text-muted-foreground hover:bg-[color-mix(in_oklab,var(--foreground)_calc(4%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground",

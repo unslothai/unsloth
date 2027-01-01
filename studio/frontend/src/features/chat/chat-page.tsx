@@ -5755,7 +5755,7 @@ export function ChatPage({
             isMobile
               ? "pl-12"
               : pinned
-                ? "pl-2"
+                ? "pl-[var(--studio-chat-header-left-inset,calc(0.5rem*var(--ui-space-scale,1)))]"
                 : isTauri
                   ? "pl-[var(--studio-collapsed-chat-controls-inset,0.75rem)]"
                   : "pl-[calc(0.5rem*var(--ui-space-scale,1)+max(0px,var(--studio-mac-traffic-light-inset,0px)-var(--sidebar-width-icon,3rem)))]",

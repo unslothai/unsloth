@@ -68,9 +68,9 @@ test("the smaller logo and shared-size Search are web Studio only; desktop keeps
   assert.match(header, /className=\{usesDesktopTitlebar \? "size-4" : "size-icon"\}/);
 });
 
-test("New chat sits 11px below desktop branding and 5px below web branding", async () => {
+test("New chat sits 16px below branding on Windows and Linux, 11px on macOS and 5px on web", async () => {
   const source = APP_SIDEBAR;
-  assert.match(source, /usesDesktopTitlebar \? "pt-\[11px\]" : "pt-\[5px\]"/);
+  assert.match(source, /usesCustomTitlebar\s*\? "pt-\[16px\]"\s*: usesNativeMacTitlebar\s*\? "pt-\[11px\]"\s*: "pt-\[5px\]"/);
 });
 
 test("footer profile sits 11px above the sidebar edge", async () => {

@@ -56,8 +56,8 @@ test("desktop routes without page headers clear the titlebar", () => {
 test("custom-titlebar desktop headers clear both titlebar bands", () => {
   for (const pathname of ["/chat", "/images", "/video", "/audio"]) {
     assert.deepEqual(getToastOffsets(pathname, true, true), {
-      default: { top: 86, right: 12 },
-      mobile: { top: 86, right: 16 },
+      default: { top: 88, right: 12 },
+      mobile: { top: 88, right: 16 },
     });
   }
 });
@@ -116,8 +116,8 @@ test("the header offset follows the UI font size, the titlebar does not", () => 
     mobile: { top: 69, right: 16 },
   });
   assert.deepEqual(getToastOffsets("/chat", true, true, 20 / 15), {
-    default: { top: 103, right: 12 },
-    mobile: { top: 103, right: 16 },
+    default: { top: 105, right: 12 },
+    mobile: { top: 105, right: 16 },
   });
   assert.deepEqual(getToastOffsets("/settings", false, false, 20 / 15), {
     default: { top: 12, right: 12 },

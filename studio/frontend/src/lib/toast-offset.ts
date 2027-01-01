@@ -4,7 +4,8 @@
 const EDGE_OFFSET = 12;
 const MOBILE_EDGE_OFFSET = 16;
 const HEADER_TOP_OFFSET = 52;
-const DESKTOP_TITLEBAR_HEIGHT = 34;
+const MAC_TITLEBAR_HEIGHT = 34;
+const CUSTOM_TITLEBAR_HEIGHT = 36;
 
 export const CHAT_SETTINGS_INSET_VAR = "--studio-chat-settings-inset";
 export const BROWSER_PAGE_INSET_VAR = "--studio-browser-page-inset";
@@ -42,7 +43,9 @@ export function getToastOffsets(
     HEADER_ROUTES.has(pathname) || pathname.startsWith("/chat/");
   const titlebarOffset =
     isDesktopApp && (!hasPageHeader || usesCustomTitlebar)
-      ? DESKTOP_TITLEBAR_HEIGHT
+      ? usesCustomTitlebar
+        ? CUSTOM_TITLEBAR_HEIGHT
+        : MAC_TITLEBAR_HEIGHT
       : 0;
   const headerTopOffset = Math.round(HEADER_TOP_OFFSET * uiSpaceScale);
   const defaultTopOffset = hasPageHeader ? headerTopOffset : EDGE_OFFSET;

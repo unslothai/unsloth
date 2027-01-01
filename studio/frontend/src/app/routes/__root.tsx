@@ -41,6 +41,7 @@ import {
   useOpeningFolder,
 } from "@/features/chat/utils/open-folder-as-project";
 import { startLlamaCppAutoReload } from "@/features/chat/llama-cpp-auto-reload";
+import { NewProjectDialog } from "@/features/chat/components/lazy-project-dialogs";
 import { StopRunningChatsDialog } from "@/features/chat/components/stop-running-chats-dialog";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import {
@@ -64,6 +65,7 @@ import {
 import { ManagedEngineOfferDialog } from "@/features/model-picker/components/managed-engine-offer-dialog";
 import { SharedRunConfigLinkHandler } from "@/features/model-picker/sharing/link-handler";
 import { backfillModelOverrides } from "@/features/model-picker/api/migrate-model-overrides";
+import { checkForDesktopUpdate } from "@/lib/desktop-update-check";
 import { startPinsSync } from "@/lib/pins-mirror";
 import { usePersonalizationSync } from "@/features/profile";
 import { useDeviceSettingsSync } from "@/features/settings/hooks/use-device-settings-sync";
@@ -690,8 +692,12 @@ function RootLayout() {
   });
 
   const pickFolder = useDesktopFolderPick();
+  const [menuProjectOpen, setMenuProjectOpen] = useState(false);
   const openingFolder = useOpeningFolder();
   const sidebarMounted = useShortcutAvailable("toggleSidebar", hasAppMenus);
+  const sidePanelMounted = useShortcutAvailable("toggleSidePanel", hasAppMenus);
+  const browserTabMounted = useShortcutAvailable("newBrowserTab", hasAppMenus);
+  const logOutMounted = useShortcutAvailable("logOut", hasAppMenus);
   const findMounted = useShortcutAvailable("findInPage", hasAppMenus);
   const previousChatMounted = useShortcutAvailable("previousChat", hasAppMenus);
   const nextChatMounted = useShortcutAvailable("nextChat", hasAppMenus);
@@ -715,6 +721,18 @@ function RootLayout() {
     "new-temporary-chat": routeShortcutEnabled
       ? () => startNewChat({ incognito: true, standalone: true })
       : null,
+    "new-project": routeShortcutEnabled ? () => setMenuProjectOpen(true) : null,
+    "open-settings": isAuthFlowRoute
+      ? null
+      : () => useSettingsDialogStore.getState().openDialog(),
+    "check-for-updates":
+      !isAuthFlowRoute && settingsTabVisible("about", isOwner)
+        ? () => {
+            useSettingsDialogStore.getState().openDialog("about");
+            checkForDesktopUpdate();
+          }
+        : null,
+    "log-out": viaShortcut("logOut", logOutMounted),
     "open-folder":
       routeShortcutEnabled && pickFolder && !openingFolder
         ? () =>
@@ -727,6 +745,8 @@ function RootLayout() {
             })
         : null,
     "toggle-sidebar": viaShortcut("toggleSidebar", sidebarMounted),
+    "toggle-side-panel": viaShortcut("toggleSidePanel", sidePanelMounted),
+    "new-browser-tab": viaShortcut("newBrowserTab", browserTabMounted),
     "find": viaShortcut("findInPage", findMounted),
     "previous-chat": viaShortcut("previousChat", previousChatMounted),
     "next-chat": viaShortcut("nextChat", nextChatMounted),
@@ -820,6 +840,9 @@ function RootLayout() {
       {llmCompressorConsentDialog}
       {stopRunningChatsDialog}
       {imageViewer}
+      {hasAppMenus && (
+        <NewProjectDialog open={menuProjectOpen} onOpenChange={setMenuProjectOpen} />
+      )}
       {!hideNavbar && commandPalette}
       <HolidaySnow
         page={pathname === "/login" ? "login" : isChatRoute ? "chat" : null}

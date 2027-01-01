@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { TitlebarMenus } from "@/components/tauri/titlebar-menus";
 import {
   getViewportBackdropOpen,
   getViewportBackdropTone,
@@ -218,7 +219,7 @@ export function DesktopTitlebarNavigation({
     "inline-flex size-[30px] shrink-0 items-center justify-center rounded-[10px] text-nav-icon-idle dark:text-nav-fg-muted transition-colors hover:bg-nav-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
   const customTitlebar = shouldUseCustomWindowTitlebar();
   const iconClass = customTitlebar
-    ? "size-[18px]"
+    ? "size-4"
     : "size-icon !size-[calc(var(--icon-size)+1px)]";
 
   return (
@@ -545,7 +546,7 @@ export function WindowTitlebar({
           "modal-pe-live pointer-events-none absolute inset-x-0 top-0 z-[70] h-[var(--studio-custom-titlebar-height)] select-none text-foreground",
           showSidebarSurface && "bg-sidebar text-sidebar-foreground",
           fullscreen &&
-            "pointer-events-auto h-[34px] border-b border-sidebar-edge shadow-sm transition-transform duration-200 ease-out motion-reduce:transition-none",
+            "pointer-events-auto h-[36px] border-b border-sidebar-edge shadow-sm transition-transform duration-200 ease-out motion-reduce:transition-none",
           fullscreen && !showSidebarSurface && "bg-background",
           fullscreen &&
             !revealed &&
@@ -574,8 +575,7 @@ export function WindowTitlebar({
         {showSidebarSurface && (
           <div
             data-wallpaper-chrome-controls=""
-            // Aligns the glyph with the sidebar's icon column.
-            className="pointer-events-auto absolute left-0 top-0 flex h-full min-w-0 items-center pl-[calc(4.75*var(--spacing)-6px)]"
+            className="pointer-events-auto absolute left-0 top-0 flex h-full min-w-0 items-center pl-1"
             style={{ width: titlebarNavigationWidth }}
             onMouseDown={handleDragMouseDown}
             onDoubleClick={handleDragDoubleClick}
@@ -601,6 +601,7 @@ export function WindowTitlebar({
           onDoubleClick={handleDragDoubleClick}
           aria-hidden="true"
         />
+        {showSidebarSurface && <TitlebarMenus />}
         <div
           className={cn(
             // Window controls stay above the modal backdrop.

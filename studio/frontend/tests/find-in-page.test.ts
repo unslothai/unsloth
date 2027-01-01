@@ -1509,7 +1509,7 @@ test("toasts clear the bar while it is open", () => {
   assert.match(rule, TOAST_UNDER_FIND_BAR);
   assert.match(
     readSrc("app/provider.tsx"),
-    /const customTop = customTitlebarHidden \? "0px" : "34px";[\s\S]*set\("--studio-content-top-inset", usesCustomTitlebar \? customTop : null\);/,
+    /const customTop = customTitlebarHidden \? "0px" : "36px";[\s\S]*set\("--studio-content-top-inset", usesCustomTitlebar \? customTop : null\);/,
   );
 });
 

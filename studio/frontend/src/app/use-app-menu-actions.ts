@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { shouldUseCustomWindowTitlebar } from "@/components/tauri/window-titlebar";
 import { useKeyboardShortcutsStore } from "@/features/settings/stores/keyboard-shortcuts-store";
 import { isMacPlatform } from "@/features/settings/lib/keyboard-shortcuts";
 import { isTauri } from "@/lib/api-base";
-import { useEffect, useMemo, useRef } from "react";
-import { type AppMenuAction, menuAccelerators } from "./app-menu-chords";
+import { useEffect, useMemo } from "react";
+import { type AppMenuAction, menuAccelerators, menuShortcutLabels } from "./app-menu-chords";
+import { runAppMenuAction, setAppMenuHandlers, useAppMenuState } from "./app-menu-state";
 
 export type { AppMenuAction } from "./app-menu-chords";
 
-export const hasAppMenus = isTauri && isMacPlatform();
+/** macOS draws the menus natively; Windows and Linux draw them in the title bar. */
+const hasNativeMenus = isTauri && isMacPlatform();
+export const hasAppMenus = hasNativeMenus || shouldUseCustomWindowTitlebar();
 
 // Serialized, so the unmount disable never lands before the sync it follows.
 let syncQueue: Promise<unknown> = Promise.resolve();
@@ -27,38 +31,48 @@ export function useAppMenuActions(
   handlers: Record<AppMenuAction, (() => void) | null>,
   ready: boolean,
 ): void {
-  const latest = useRef<Partial<typeof handlers>>(handlers);
   useEffect(() => {
-    latest.current = ready ? handlers : {};
+    setAppMenuHandlers(ready ? handlers : {});
   });
   const enabled = ready
     ? (Object.keys(handlers) as AppMenuAction[]).filter((action) => handlers[action]).join(",")
     : "";
   const overrides = useKeyboardShortcutsStore((s) => s.overrides);
   const accelerators = useMemo(
-    () => (hasAppMenus ? JSON.stringify(menuAccelerators(overrides)) : "{}"),
+    () => (hasNativeMenus ? JSON.stringify(menuAccelerators(overrides)) : "{}"),
     [overrides],
   );
 
   useEffect(() => {
     if (!hasAppMenus) return;
-    sync(enabled ? enabled.split(",") : [], JSON.parse(accelerators));
+    const actions = enabled ? enabled.split(",") : [];
+    if (hasNativeMenus) sync(actions, JSON.parse(accelerators));
+    else useAppMenuState.setState({ enabled: actions });
   }, [enabled, accelerators]);
 
   useEffect(() => {
-    if (!hasAppMenus) return;
-    return () => sync([]);
-  }, []);
+    if (!hasAppMenus || hasNativeMenus) return;
+    useAppMenuState.setState({ labels: menuShortcutLabels(overrides) });
+  }, [overrides]);
 
   useEffect(() => {
     if (!hasAppMenus) return;
+    return () => {
+      setAppMenuHandlers({});
+      if (hasNativeMenus) sync([]);
+      else useAppMenuState.setState({ enabled: [] });
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!hasNativeMenus) return;
     let disposed = false;
     let unlisten: (() => void) | undefined;
     void import("@tauri-apps/api/event")
       .then(({ listen }) =>
-        listen<AppMenuAction>("app-menu-action", ({ payload }) =>
-          latest.current[payload]?.(),
-        ),
+        listen<AppMenuAction>("app-menu-action", ({ payload }) => {
+          runAppMenuAction(payload);
+        }),
       )
       .then((cleanup) => {
         if (disposed) cleanup();

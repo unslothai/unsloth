@@ -1,4 +1,5 @@
-//! The macOS File, View, Go and Help menus. The renderer enables only actions it can handle now.
+//! The macOS app, File, View, Go and Help menus. The renderer enables only actions it can handle now.
+//! Windows and Linux draw theirs in the title bar (titlebar-menus.tsx) and call the commands below.
 
 #[cfg(target_os = "macos")]
 use tauri::{menu::MenuItem, Manager};
@@ -16,6 +17,14 @@ enum Row {
 }
 
 #[cfg(target_os = "macos")]
+const APP_ROWS: &[Row] = &[
+    Row::Separator,
+    Row::Action("open-settings", "Settings\u{2026}", "CmdOrCtrl+,"),
+    Row::Action("check-for-updates", "Check for Updates\u{2026}", ""),
+    Row::Action("log-out", "Log Out", ""),
+];
+
+#[cfg(target_os = "macos")]
 const FILE_ROWS: &[Row] = &[
     Row::Action("new-chat", "New Chat", "CmdOrCtrl+N"),
     Row::Action(
@@ -23,6 +32,7 @@ const FILE_ROWS: &[Row] = &[
         "New Temporary Chat",
         "CmdOrCtrl+Shift+N",
     ),
+    Row::Action("new-project", "New Project\u{2026}", ""),
     Row::Separator,
     Row::Action("open-folder", "Open Folder\u{2026}", "CmdOrCtrl+O"),
     Row::Separator,
@@ -31,6 +41,8 @@ const FILE_ROWS: &[Row] = &[
 #[cfg(target_os = "macos")]
 const VIEW_ROWS: &[Row] = &[
     Row::Action("toggle-sidebar", "Toggle Sidebar", "CmdOrCtrl+B"),
+    Row::Action("toggle-side-panel", "Toggle Side Panel", "Ctrl+Alt+B"),
+    Row::Action("new-browser-tab", "New Browser Tab", "CmdOrCtrl+Shift+B"),
     Row::Separator,
     Row::Action("find", "Find", "CmdOrCtrl+F"),
     Row::Separator,
@@ -149,6 +161,17 @@ pub fn setup_app_menus(
     }
 
     let mut actions = Vec::new();
+    // Named after the app, so found by position: About stays first, the native rest follows ours.
+    if let Some(app_menu) = menu.items()?.first().and_then(|item| item.as_submenu()) {
+        let native = app_menu.items()?;
+        for item in native.iter().skip(1) {
+            app_menu.remove(item)?;
+        }
+        append_rows(app, app_menu, APP_ROWS, &mut actions)?;
+        for item in native.iter().skip(1) {
+            app_menu.append(item)?;
+        }
+    }
     for (title, rows) in [
         ("File", FILE_ROWS),
         ("View", VIEW_ROWS),
@@ -292,5 +315,57 @@ fn set_item_accelerator(
     entry.submenu.insert(&fresh, position)?;
     entry.item = fresh;
     entry.accelerator = None;
+    Ok(())
+}
+
+/// The same guarded confirmation path as the tray's Quit.
+#[cfg(not(target_os = "macos"))]
+#[tauri::command]
+pub fn quit_app(app: tauri::AppHandle) {
+    crate::request_quit(&app);
+}
+
+/// A page cannot paste for itself. This raises a real paste event, so images and files arrive too.
+#[cfg(not(target_os = "macos"))]
+#[tauri::command]
+pub fn paste_into_main_window(webview: tauri::Webview) -> Result<(), String> {
+    webview
+        .with_webview(|platform| {
+            if let Err(error) = platform_paste(&platform) {
+                log::warn!("Could not paste from the menu: {error}");
+            }
+        })
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(windows)]
+fn platform_paste(platform: &tauri::webview::PlatformWebview) -> windows_core::Result<()> {
+    use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
+    use windows_core::HSTRING;
+
+    let core = unsafe { platform.controller().CoreWebView2()? };
+    let method = HSTRING::from("Input.dispatchKeyEvent");
+    // The Paste key, not Ctrl+V: no shortcut can claim it, and only `commands` pastes.
+    for params in [
+        r#"{"type":"rawKeyDown","key":"Paste","code":"Paste","commands":["paste"]}"#,
+        r#"{"type":"keyUp","key":"Paste","code":"Paste"}"#,
+    ] {
+        let params = HSTRING::from(params);
+        let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|result, _| {
+            if let Err(error) = result {
+                log::warn!("Could not paste from the menu: {error}");
+            }
+            Ok(())
+        }));
+        unsafe { core.CallDevToolsProtocolMethod(&method, &params, &done)? };
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn platform_paste(platform: &tauri::webview::PlatformWebview) -> Result<(), String> {
+    use webkit2gtk::WebViewExt;
+
+    platform.inner().execute_editing_command("Paste");
     Ok(())
 }
