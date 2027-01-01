@@ -12,6 +12,12 @@ from .diffusion_hires import RULE_FLOW, steps_run, upscale_schedule
 
 DEFAULT_STRENGTH = {"img2img": 0.75, "inpaint": 0.8, "upscale": 0.35}
 
+# The page fills the new area with the stretched border; the user's words describe the scene, not this.
+EXTEND_TASK = (
+    "Replace the streaks at the edges with a natural continuation of the scene, as if the camera had "
+    "seen more of it. "
+)
+
 # One latent token is 16 x 16 pixels.
 TOKEN = 16
 
@@ -33,8 +39,8 @@ def mask_tokens(mask: Any) -> Any:
 
 
 def extend_reference_size(width: int, height: int) -> tuple[int, int]:
-    """Half the sides: at full size the model copies the stretched border, and takes twice as long."""
-    return tuple(max(TOKEN, round(side / 2 / TOKEN) * TOKEN) for side in (width, height))
+    """Half the sides: at full size the model copies the stretched border more often, and takes twice as long."""
+    return tuple(max(64, round(side / 2 / TOKEN) * TOKEN) for side in (width, height))
 
 
 def reference_pixels(width: int, height: int, extending: bool) -> int:
@@ -76,6 +82,10 @@ class Flux3Redraw:
         if not self.extending:
             return None
         return self.image.resize(extend_reference_size(*self.image.size), Image.LANCZOS)
+
+    def prompts(self, prompts: Any) -> list[str]:
+        """Without the task, the model takes a stretched border that fits the words for the picture."""
+        return [EXTEND_TASK + text for text in prompts] if self.extending else list(prompts)
 
     def _crop(self, padding: int) -> None:
         width, height = self.image.size

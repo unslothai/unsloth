@@ -220,17 +220,22 @@ def test_each_tool_runs_on_the_loaded_pipeline(flux3_backend, fields, workflow, 
 
 
 @pytest.mark.parametrize("family", ["flux.3-klein", "flux.3-klein-base"])
-def test_the_loaded_model_offers_what_the_model_list_promises(flux3_backend, family):
+def test_the_loaded_model_offers_what_the_model_list_promises(flux3_backend, family, monkeypatch):
+    from core.inference import diffusion_engine_router as router
     from core.inference.diffusion import possible_workflows
     from core.inference.diffusion_families import detect_family
 
     fam = detect_family("", override = family)
     object.__setattr__(flux3_backend._state, "family", fam)
     status = flux3_backend.status()
+    monkeypatch.setattr(router, "host_runs_gguf_native_only", lambda: False)
     for repo in (fam.base_repo, f"unsloth/{fam.base_repo.split('/')[-1]}-GGUF"):
         assert set(possible_workflows(repo)) == set(status["workflows"])
     assert {"img2img", "inpaint", "outpaint", "upscale"} < set(status["workflows"])
     assert status["supports_inpaint_only_masked"] is True
+    # Where only the native engine runs, the list names what that engine can do.
+    monkeypatch.setattr(router, "host_runs_gguf_native_only", lambda: True)
+    assert ("inpaint" in possible_workflows(fam.base_repo)) is fam.sd_cpp_init_image
 
 
 def test_only_extend_shows_the_picture_as_a_reference(distilled, monkeypatch):
@@ -246,8 +251,31 @@ def test_only_extend_shows_the_picture_as_a_reference(distilled, monkeypatch):
     drawn, _, _ = _draw(distilled, image = picture, strength = 1.0, mask_image = mask)
     extended, _, _ = _draw(distilled, image = picture, strength = 1.0, mask_image = mask, extending = True)
     _draw(distilled, image = picture, strength = 0.35, upscaling = True)
-    assert [im and im.size for im in seen] == [None, (48, 32), None]
+    assert [im and im.size for im in seen] == [None, (64, 64), None]
     assert not np.array_equal(drawn[0], extended[0])
+
+
+def test_extend_tells_the_model_its_task_and_keeps_the_users_words(distilled, monkeypatch):
+    picture, mask = _reference(9, (W, H)), _mask(64, 0, W, H)
+    asked = []
+    encode = type(distilled).encode_prompt
+
+    def encode_prompt(
+        self,
+        prompt = None,
+        **kwargs,
+    ):
+        asked.append(prompt)
+        return encode(self, prompt = prompt, **kwargs)
+
+    monkeypatch.setattr(type(distilled), "encode_prompt", encode_prompt)
+    common = dict(image = picture, strength = 1.0, mask_image = mask)
+    _draw(distilled, **common, extending = True)
+    _draw(distilled, **common)
+    assert asked == [redraw_mod.EXTEND_TASK + "a cup", "a cup"] or asked == [
+        [redraw_mod.EXTEND_TASK + "a cup"],
+        ["a cup"],
+    ]
 
 
 def test_the_memory_guard_prices_the_reference_a_redraw_has():

@@ -26905,7 +26905,19 @@ def possible_workflows(repo_id: str) -> Optional[list[str]]:
     if getattr(fam, "sd_cpp_init_image", False):
         redraws = ("img2img", "upscale", "inpaint", "outpaint")
         workflows += [w for w in redraws if w not in workflows]
+    elif getattr(fam, "redraws_itself", False) and _only_native_engine():
+        workflows = [w for w in workflows if w in _MAIN_PIPE_WORKFLOWS]
     return workflows
+
+
+def _only_native_engine() -> bool:
+    from .diffusion_engine_router import (
+        ENGINE_SD_CPP,
+        env_forced_engine,
+        host_runs_gguf_native_only,
+    )
+    from .torch_free import torch_absent
+    return env_forced_engine() == ENGINE_SD_CPP or torch_absent() or host_runs_gguf_native_only()
 
 
 def _resolve_base_repo(

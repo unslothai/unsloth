@@ -887,6 +887,8 @@ class _Flux3KleinPipelineMixin:
         prompts = prompt if isinstance(prompt, (list, tuple)) else [prompt]
         if any(not isinstance(p, str) for p in prompts):
             raise ValueError("FLUX.3 takes a text prompt (str) per image.")
+        if redraw is not None:
+            prompts = redraw.prompts(prompts)
         generators = generator if isinstance(generator, (list, tuple)) else None
         negatives = list(negative_prompt) if isinstance(negative_prompt, (list, tuple)) else None
         if len(prompts) > 1 or generators is not None:
