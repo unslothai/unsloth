@@ -358,6 +358,17 @@ export function BenchmarksPage(): ReactElement {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the resolved window
   }, [contextSweep, maxContext]);
   const [tab, setTab] = useState<BenchTab>("benchmark");
+  // The picker also appears on Config sweeps. Keep following the server through
+  // restoration even when switching tabs unmounts the llama-bench panel.
+  const refreshBench = useLlamaBenchStore((s) => s.refresh);
+  const pollMs = benched ? 1000 : tab === "llama-bench" ? 5000 : 0;
+  useEffect(() => {
+    if (!pollMs) return;
+    void refreshBench();
+    const timer = window.setInterval(() => void refreshBench(), pollMs);
+    return () => window.clearInterval(timer);
+  }, [refreshBench, pollMs]);
+
   const resultsRef = useRef<HTMLDivElement | null>(null);
   // Switching tabs keeps the scroll, and on a phone the results sit below the setup, so bring them
   // up. Beside the setup they are already in view, and scrolling would only push the title off.

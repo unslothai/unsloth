@@ -663,16 +663,8 @@ export function LlamaBenchTab({
   const locale = useLocale();
   const runs = useLlamaBenchStore((s) => s.runs);
   const shownId = useLlamaBenchStore((s) => s.shownId);
-  const refresh = useLlamaBenchStore((s) => s.refresh);
   const loadRuns = useLlamaBenchStore((s) => s.loadRuns);
   useEffect(() => void loadRuns(), [loadRuns]);
-  // Slower while idle: enough to notice a run started on another device.
-  useEffect(() => {
-    void refresh();
-    const timer = window.setInterval(() => void refresh(), busy ? 1000 : 5000);
-    return () => window.clearInterval(timer);
-  }, [refresh, busy]);
-
   // The error can also be a refused start, which has no log.
   const failedLog =
     job?.status === "error" && error?.startsWith(job.error ?? "llama-bench failed")
