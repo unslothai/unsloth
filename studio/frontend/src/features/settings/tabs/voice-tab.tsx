@@ -62,6 +62,7 @@ import { isTauri } from "@/lib/api-base";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { MicIcon } from "@/lib/mic-icon";
 import { toast } from "@/lib/toast";
+import { visibleInterval } from "@/lib/visible-interval";
 import {
   Search01Icon,
 } from "@hugeicons/core-free-icons";
@@ -120,6 +121,7 @@ import {
   type TtsEngine,
   useVoiceSettingsStore,
 } from "../stores/voice-settings-store";
+import { isImeKey } from "@/lib/ime-key";
 
 const STT_RUNTIME_NAMES = new Set(["whisper.cpp", "llama.cpp"]);
 /** Whisper medium and up: 5 s of speech took large-v3-turbo 25 s on four cores. */
@@ -342,7 +344,7 @@ function SttModelPicker({
             className="h-8 pl-8 text-sm"
             autoFocus={true}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && items.length > 0) {
+              if (event.key === "Enter" && items.length > 0 && !isImeKey(event.nativeEvent)) {
                 event.preventDefault();
                 void selectModel(items[0]);
               }
@@ -845,6 +847,7 @@ export function VoiceTab() {
       return;
     }
     let cancelled = false;
+    let stopPolling: (() => void) | undefined;
     void (async () => {
       // Only the first poll shows "checking" so polling does not flicker.
       setSttPhase((phase) => (phase === "idle" ? "checking" : phase));
@@ -950,10 +953,8 @@ export function VoiceTab() {
           setSttDevice(engineStatus.device);
           setSttYieldedGpu(engineStatus.yielded_gpu === true);
           setSttPhase("ready");
-          window.setTimeout(
-            () => {
-              if (!cancelled) setStatusNonce((n) => n + 1);
-            },
+          stopPolling = visibleInterval(
+            () => setStatusNonce((n) => n + 1),
             Math.max(
               1000,
               Math.min(engineStatus.keep_alive_seconds * 1000, 15_000),
@@ -970,6 +971,7 @@ export function VoiceTab() {
     })();
     return () => {
       cancelled = true;
+      stopPolling?.();
     };
   }, [
     isLocalEngine,

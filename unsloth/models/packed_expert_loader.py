@@ -708,6 +708,8 @@ def finalize_packed_experts(model) -> int:
             _fill(item, shards)
     # The merge converters were dropped above: a 16-bit export needs them back.
     model._unsloth_per_expert_checkpoint = True
+    if any(p.device.type == "cuda" for item in plan for p in item["module"].parameters()):
+        restore_expert_merges(model)
     names = {
         "nvfp4": "NVFP4",
         "nvfp4_modelopt": "ModelOpt NVFP4",
@@ -719,10 +721,21 @@ def finalize_packed_experts(model) -> int:
         print(f"Unsloth: decoded {2 * len(plan)} {kind} routed-expert stacks to 16 bit.")
     elif packed_experts_enabled():
         print(
-            f"Unsloth: kept {2 * len(plan)} {kind} routed-expert stacks packed ({PACKED_EXPERTS_ENV}=0 dequantizes "
-            "them to 16 bit)."
+            f"Unsloth: kept {2 * len(plan)} {kind} routed-expert stacks packed"
+            + (f": {plan[0]['why']}" if "why" in plan[0] else "")
+            + f" ({PACKED_EXPERTS_ENV}=0 dequantizes them to 16 bit)."
         )
     return len(plan)
+
+
+def restore_expert_merges(model) -> None:
+    base = model.get_base_model() if hasattr(model, "get_base_model") else model
+    conversions = vars(base).get("_weight_conversions")
+    if conversions is None or not getattr(base, "_unsloth_per_expert_checkpoint", False):
+        return
+    from .quantized_base_export import with_expert_merges
+
+    base._weight_conversions = with_expert_merges(base, conversions)
 
 
 def _offloads(device_map, names) -> bool:
@@ -811,6 +824,87 @@ def _transformers_release() -> tuple:
     return Version(transformers.__version__).release
 
 
+# RTX 5060 Ti: packed FP8 is as fast or faster with 128 experts per layer, 2 to 11% slower with Mixtral's 8.
+_FP8_ROWS_MIN_EXPERTS = 64
+_FREE_AFTER_LOADING = 0.2
+
+
+def _target_cards(device_map) -> list:
+    if isinstance(device_map, str):
+        return list(range(torch.cuda.device_count()))
+    cards = set()
+    for place in device_map.values() if isinstance(device_map, dict) else ():
+        try:
+            device = torch.device("cuda", place) if isinstance(place, int) else torch.device(place)
+        except (RuntimeError, TypeError, ValueError):
+            return []
+        if device.type != "cuda":
+            return []
+        cards.add(torch.cuda.current_device() if device.index is None else device.index)
+    return sorted(cards)
+
+
+def _sizes_in_16bit_and_packed(plan, model) -> tuple:
+    dense = sum(p.numel() * max(p.element_size(), 2) for p in model.parameters())
+    packed = dense
+    for item in plan:
+        for stack in item["stacks"]:
+            p = item["module"]._parameters[stack]
+            rows = p.shape[2] if item["transposed"] else p.shape[1]
+            packed += p.numel() + 4 * p.shape[0] * rows - p.numel() * max(p.element_size(), 2)
+    return dense, packed
+
+
+def _fp8_rows_stay_packed(plan, model, device_map) -> bool:
+    if (
+        not torch.cuda.is_available()
+        or not packed_experts_enabled()
+        or not _runs_row_scaled_fp8()
+        or not all(item["runs_packed"] for item in plan)
+    ):
+        return False
+    places = {str(v) for v in device_map.values()} if isinstance(device_map, dict) else set()
+    if os.environ.get(PACKED_EXPERTS_ENV, "").strip():
+        return not places & {"cpu", "disk", "meta"}
+    from ._utils import usable_cuda_bytes
+
+    cards = _target_cards(device_map)
+    if not cards or not all(_runs_fused_fp8(card) for card in cards):
+        return False
+    reasons = {
+        _fp8_experts_keep_16bit_reason(_zoo(), model, torch.device("cuda", c)) for c in cards
+    }
+    many = all(
+        len({idx for idx, _, _ in item["entries"]}) >= _FP8_ROWS_MIN_EXPERTS
+        and item["module"]._parameters[item["stacks"][0]].dtype
+        == torch.bfloat16  # the fused kernel's
+        for item in plan
+    )
+    free = sum(usable_cuda_bytes(card) for card in cards)
+    dense, packed = _sizes_in_16bit_and_packed(plan, model)
+    room = free * (1 - _FREE_AFTER_LOADING)
+    sizes = f"{packed / 2**30:.1f} GiB instead of {dense / 2**30:.1f}, {free / 2**30:.1f} free"
+    # An unmade device map may move packed experts off the card: leave them to transformers.
+    if isinstance(device_map, str) and packed > room:
+        return False
+    if (many and reasons == {None}) or dense > room:
+        plan[0]["why"] = f"the model needs {sizes}"
+        return True
+    print(
+        "Unsloth: loading the FP8 routed experts in 16 bit, which fits and is the faster choice here. "
+        f"{PACKED_EXPERTS_ENV}=1 keeps them packed (the model needs {sizes})."
+    )
+    return False
+
+
+def _runs_fused_fp8(card) -> bool:
+    try:
+        from unsloth_zoo.temporary_patches.moe_fp8_grouped import fp8_fused_enabled
+    except ImportError:
+        return False
+    return torch.version.hip is None and bool(fp8_fused_enabled(torch.device("cuda", card)))
+
+
 def _before_loading(
     quantizer,
     model,
@@ -838,7 +932,9 @@ def _before_loading(
     joins = _transformers_joins_experts(model, stack)
     formats = {item["fmt"] for item in plan}
     if joins and formats == {"fp8_row"}:
-        return
+        if not _fp8_rows_stay_packed(plan, model, device_map):
+            return
+        plan[0]["transformers_can"] = True
     # Mixtral's NVFP4 experts load right in 16-bit there, and train 16% faster than packed (RTX 3060).
     if formats == {"nvfp4"} and _renamed(plan[0]):
         if _transformers_joins_experts(model, stack, since = (5, 13)):
@@ -1005,6 +1101,50 @@ def _ask_quantizer_for_conversions():
     modeling_utils.get_model_conversion_mapping = get_model_conversion_mapping
 
 
+def _unpack_experts_an_automatic_map_offloads():
+    """max_memory or uneven cards: transformers makes the map after the choice, and can put layers on the CPU or disk."""
+    from transformers import modeling_utils
+
+    mapping = modeling_utils.get_model_conversion_mapping
+    placing = getattr(modeling_utils, "_get_device_map", None)
+    if placing is None:
+        return
+
+    def choice(model):
+        plan = model.__dict__.get(_PLAN_ATTR)
+        return plan[0] if plan and plan[0].get("transformers_can") else None
+
+    @functools.wraps(mapping)
+    def get_model_conversion_mapping(model, *args, **kwargs):
+        conversions = mapping(model, *args, **kwargs)
+        chosen = choice(model)
+        if chosen is not None:
+            again = lambda: modeling_utils.get_model_conversion_mapping(model, *args, **kwargs)
+            chosen["conversions"] = conversions, again
+        return conversions
+
+    @functools.wraps(placing)
+    def _get_device_map(model, device_map, max_memory, *args, **kwargs):
+        chosen = choice(model) if isinstance(device_map, str) else None
+        if chosen is None or "conversions" not in chosen:
+            return placing(model, device_map, max_memory, *args, **kwargs)
+        # transformers changes max_memory in place
+        budget = dict(max_memory) if isinstance(max_memory, dict) else max_memory
+        made = placing(model, device_map, budget, *args, **kwargs)
+        if _target_cards(made):
+            return made
+        conversions, again = chosen["conversions"]
+        _restore(model.__dict__.pop(_PLAN_ATTR), model)
+        conversions[:] = again()
+        print(
+            "Unsloth: the device_map offloads a part of the model, so transformers loads the routed experts in 16 bit."
+        )
+        return placing(model, device_map, max_memory, *args, **kwargs)
+
+    modeling_utils.get_model_conversion_mapping = get_model_conversion_mapping
+    modeling_utils._get_device_map = _get_device_map
+
+
 def _refuse_per_expert_files_on_transformers_4():
     """transformers 4 has fused experts for Qwen3-VL-MoE and joins no per-expert file: they stay random."""
     try:
@@ -1057,6 +1197,9 @@ def install_packed_expert_loading() -> bool:
         # transformers before 5.8 never asks the quantizer.
         update = lambda self, conversions, *args, **kwargs: conversions
         _ask_quantizer_for_conversions()
+
+    if _transformers_scales_experts():
+        _unpack_experts_an_automatic_map_offloads()
 
     def _process_model_before_weight_loading(self, model, **kwargs):
         result = before(self, model, **kwargs)

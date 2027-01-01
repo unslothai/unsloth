@@ -14,9 +14,12 @@ from . import gguf_lora_rows_cuda as G
 from . import nf4_experts_cuda as E
 from ..out_of_memory import out_of_memory_errors
 
-__all__ = ["grouped_rows", "takes", "MAX_ROWS", "STATS"]
+__all__ = ["grouped_rows", "takes", "MAX_ROWS", "READS_STRIDES", "STATS"]
 
 MAX_ROWS = 512
+READS_STRIDES = (
+    True  # grouped_rows takes a view [E, N, bytes]; unsloth_zoo copies it first without this
+)
 STATS = {"calls": 0, "refused": 0}
 _ENV = os.environ.get(
     "UNSLOTH_PACKED_EXPERTS_CUDA", "1"
@@ -226,6 +229,7 @@ extern "C" __global__ void packed_experts_rows(const int* __restrict__ counts, i
   rows[m] = make_int4(e, first, first + counts[e], 0);
 }
 
+// GAPS: apart and wide are the bytes from one expert to the next and from one of its rows to the next.
 // Up to S rows of one expert share a block. A lane takes 4 of every 16 of K and one row of each of WN groups of 8 of N.
 extern "C" __global__ void __launch_bounds__(SPLIT * 32) packed_experts(
     const u16* __restrict__ X, const u8* __restrict__ W, const signed char* __restrict__ grid, const int4* __restrict__ rows, const u16* __restrict__ add,
@@ -240,8 +244,13 @@ extern "C" __global__ void __launch_bounds__(SPLIT * 32) packed_experts(
   const int4 who = rows[m];
   if ((m - who.y) % S) return;
   const int team = min(S, who.z - m), first = blockIdx.x * WN * 8, units = K / 64;
+#if GAPS
+  const size_t line = wide;
+  const u8* expert = W + (size_t)who.x * apart;
+#else
   const size_t line = (size_t)(K / QK) * BS;
   const u8* expert = W + (size_t)who.x * N * line;
+#endif
 #if LUT
   for (int i = threadIdx.x; i < 256; i += SPLIT * 32) lut[i] = pair(LEVEL(i & 15), LEVEL(i >> 4));
   __syncthreads();
@@ -321,6 +330,7 @@ extern "C" __global__ void __launch_bounds__(SPLIT * 32) packed_experts(
 }
 """
 _SOURCE = C.MATRIX_OPS + E.HELPERS + G._DECODE + _BODY
+_GAPS = _SOURCE.replace("int M, int N, int K) {", "int M, int N, int K, int apart, int wide) {")
 _ROWS = [ctypes.c_void_p] * 2 + [ctypes.c_int] * 2
 _MAIN = [ctypes.c_void_p] * 6 + [ctypes.c_int] * 3
 
@@ -424,9 +434,14 @@ def _run(x, packed, kind, shape, counts, addend, out, config):
     (M, K), (n, N) = x.shape, shape[:2]
     if packed.data_ptr() & 15:
         return False
+    values, size = TYPES[kind]
+    # A half of a gate and up stack is read where it lies, between the rows of the other half. A kernel of its own: with
+    # both steps as arguments, whole stacks took up to 14% longer.
+    steps = () if packed.is_contiguous() else packed.stride()[:2]
+    if steps and ((steps[0] | steps[1]) & 15 or steps[0] >= 1 << 31):
+        return False
     wn, split, share = config or _config(M, K, kind, C.arch(x.device.index))
     index = x.device.index
-    values, size = TYPES[kind]
     defines = {
         "FLOATS": 1,
         "BF16": x.dtype is torch.bfloat16,
@@ -437,9 +452,11 @@ def _run(x, packed, kind, shape, counts, addend, out, config):
         "SPLIT": split,
         "S": share,
         "ACT": 1,
+        "GAPS": len(steps) > 0,
     }
-    first = E._ready(index, "packed_experts_rows", defines, _ROWS, 256, _SOURCE)
-    main = E._ready(index, "packed_experts", defines, _MAIN, 32 * split, _SOURCE)
+    source, kinds = (_GAPS, _MAIN + [ctypes.c_int] * 2) if steps else (_SOURCE, _MAIN)
+    first = E._ready(index, "packed_experts_rows", defines, _ROWS, 256, source)
+    main = E._ready(index, "packed_experts", defines, kinds, 32 * split, source)
     if first is None or main is None:
         return False
     rows = torch.empty((M, 4), dtype = torch.int32, device = x.device)
@@ -456,6 +473,7 @@ def _run(x, packed, kind, shape, counts, addend, out, config):
             M,
             N,
             K,
+            *steps,
         ),
         -(N // -(8 * wn)),
         M,
@@ -474,7 +492,8 @@ def grouped_rows(
     out,
     config = None,
 ):
-    """x [M, K] and addend [M, N] contiguous, counts int32 [E]; False: nothing ran."""
+    """x [M, K] and addend [M, N] contiguous, counts int32 [E]; packed [E, N, bytes] may be a strided view.
+    False: nothing ran."""
     try:
         with torch.cuda.device(x.device):
             done = _run(x, packed, kind, shape, counts, addend, out, config)

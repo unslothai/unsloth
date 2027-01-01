@@ -834,6 +834,8 @@ def decode_batch_used(model):
 
 _OOM_WARNED = False
 EAGER_REDOS = 0
+# True: the caller runs an out-of-memory generate again with fewer experts on the card, and its graphs with it.
+MORE_ROOM = [False]
 HELD = "_unsloth_decode_held"
 KEEP_CASTS = "_unsloth_decode_keep_casts"
 
@@ -858,8 +860,9 @@ def generate_with_fallback(
     except out_of_memory_errors():
         graphed = graphs and graphable(model)
         if (
+            MORE_ROOM[0]
             # Eager: redone only to free kept int8 GGUF LoRA codes.
-            not (graphed or _holds_gguf_int8_codes(model))
+            or not (graphed or _holds_gguf_int8_codes(model))
             or kwargs.get("streamer", None) is not None
             or kwargs.get("past_key_values", None) is not None
             # transformers 5.24 spells the caller cache cache=.

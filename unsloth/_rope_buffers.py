@@ -7,6 +7,9 @@
 def keep_rope_out_of_ddp(model):
     """Every rank keeps its own RoPE frequencies: DDP and FSDP1 copy rank 0's buffers by position, and transformers
     5.0 to 5.15 register one per layer type in set order, which differs per process."""
+    import os
+
+    skip_fixed = os.environ.get("UNSLOTH_DDP_SYNC_FROZEN", "0") != "1"
     ignored = list(getattr(model, "_ddp_params_and_buffers_to_ignore", None) or [])
     for module_name, module in model.named_modules():
         names = [n for n, _ in module.named_buffers(recurse = False) if n.endswith("inv_freq")]
@@ -14,6 +17,9 @@ def keep_rope_out_of_ddp(model):
             # FSDP1 reads no ignore list, and a later PEFT wrap renames the modules: a fixed order holds for both.
             for name in sorted(names):
                 module._buffers[name] = module._buffers.pop(name)
+        # Buffers that never change, listed even if this rank lacks one: DDP hangs when the ranks' lists differ.
+        if skip_fixed:
+            names += sorted(vars(module).get("_unsloth_fixed_buffers", ()))
         for name in names:
             fqn = f"{module_name}.{name}" if module_name else name
             if fqn not in ignored:
