@@ -98,6 +98,17 @@ def test_text_in_one_row_and_an_object_in_another(tmp_path):
     assert list(stream_local_files("json", [path])) == full == written
 
 
+@pytest.mark.parametrize("at", ["2024-01-02", "2024-01-02 03:04:05", "2024-01-02T03:04:05Z"])
+def test_dates_beside_a_column_of_mixed_types_match_the_full_load(tmp_path, at):
+    rows = [{"answer": answer, "created_at": at} for answer in ("x", 1, None)]
+    files = [_write(tmp_path, "a.jsonl", _lines(rows))]
+    try:
+        full = _full("json", files, tmp_path).to_list()
+    except datasets.exceptions.DatasetGenerationError:
+        pytest.skip("this datasets version cannot load a column of mixed types")
+    assert list(stream_local_files("json", files)) == full
+
+
 def test_a_json_array_is_decoded_row_by_row(tmp_path, monkeypatch):
     monkeypatch.setattr(local_stream, "_READ_CHARS", 7)
     rows = [{"a": f'"]}},[{{\\{i}é', "d": "2024-01-01", "n": {"x": [i, -1.5]}} for i in range(50)]

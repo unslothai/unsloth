@@ -7,6 +7,7 @@ import json
 import os
 import re
 import tempfile
+from datetime import datetime, timezone
 
 # JSON columns are typed from this much of the data, read in windows spread over all files.
 _SAMPLE_BYTES = 32 << 20
@@ -319,6 +320,8 @@ def _fit(value, feature, name):
         return value
     if isinstance(value, str) and kind in ("string", "large_string"):
         return value
+    if isinstance(value, str) and str(kind).startswith("timestamp"):
+        return _moment(value, name)
     if isinstance(value, bool):
         if kind == "bool":
             return value
@@ -327,3 +330,12 @@ def _fit(value, feature, name):
     elif isinstance(value, int) and kind == "int64" and -(1 << 63) <= value < 1 << 63:
         return value
     raise _Misfit(name)
+
+
+def _moment(text, name):
+    """A column of mixed types makes datasets parse the dates in the others, to UTC without a zone."""
+    try:
+        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        raise _Misfit(name) from None
+    return moment.astimezone(timezone.utc).replace(tzinfo = None) if moment.tzinfo else moment
