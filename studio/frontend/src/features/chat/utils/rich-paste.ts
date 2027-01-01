@@ -15,11 +15,11 @@ type Ctx = {
   buttons: "disclosure" | "all" | "none"; labels: boolean; scoped: boolean;
   table?: { needsPlainRows: boolean };
   math?: { converted: boolean };
-  task?: boolean;
+  hidden?: boolean;
 };
 
 const STRUCTURE =
-  /<a\s[^>]*\bhref|<(?:table|ul|ol|h[1-6]|blockquote|pre|strong|em|del|strike|s|b|i)[\s>]|font-weight:\s*(?:bold|[6-9]00)|font-style:\s*italic|text-decoration(?:-line)?\s*:[^:;"'<>]*\bline-through\b/i;
+  /<a\s[^>]*\bhref|<(?:table|ul|ol|h[1-6]|blockquote|pre|strong|em|del|strike|s|b|i)[\s>]|font-weight:\s*(?:bold|[6-9]00)|font-style:\s*italic|text-decoration(?:-line)?\s*:[^:;"'<>]*\bline-through\b|<input\b(?=[^>]*\bcheckbox\b)[^>]*\bdisabled\b/i;
 const SKIP = new Set([
   "SCRIPT", "STYLE", "HEAD", "TITLE", "META", "LINK", "NOSCRIPT", "TEMPLATE",
   "SVG", "SELECT", "TEXTAREA", "IMG", "PICTURE", "VIDEO",
@@ -154,10 +154,20 @@ function trimLineEnd(line: string): string {
   return line.slice(0, end);
 }
 
+const TASK = new RegExp(`(^|\\n)[ \\t\\u00a0]*([${STRIKE}${BOLD}${ITALIC}]*)([${DONE}${TODO}])(?:\\s+(?![\\s${DONE}${TODO}]))?`, "g");
+const BLANK_ENDS = new RegExp(`^\\s*${FENCE_OPEN}\\s+${FENCE_CLOSE}|${FENCE_OPEN}\\s+${FENCE_CLOSE}\\s*$`, "g");
+const STRAY_BOX = new RegExp(`[${DONE}${TODO}]`, "g");
+
+// Only at the start of a line. Tasks of a GitHub issue can arrive without their list.
+const taskMarkers = (item: string) =>
+  item
+    .replace(TASK, (_, start: string, marks: string, box: string) => `${start}[${box === DONE ? "x" : " "}] ${marks}`)
+    .replace(STRAY_BOX, "");
+
 function clean(text: string): string {
   const fences: string[] = [];
   // Trim per line: a `[ \t\u00a0]+ ` regex is quadratic on long space runs.
-  return text
+  return taskMarkers(text)
     .replace(FENCED, (block) => `${FENCE_OPEN}${fences.push(block) - 1}${FENCE_CLOSE}`)
     .split("\n")
     .map(trimLineEnd)
@@ -279,15 +289,6 @@ function preBlock(node: PasteNode): string {
   return `\n\n${FENCE_OPEN}${CODE_BLOCK}${fence}${lang}\n${body}\n${fence}${FENCE_CLOSE}\n\n`;
 }
 
-const TASK = new RegExp(`(^|\\n)[ \\t\\u00a0]*([${STRIKE}${BOLD}${ITALIC}]*)([${DONE}${TODO}])(?:\\s+(?![\\s${DONE}${TODO}]))?`, "g");
-const STRAY_BOX = new RegExp(`[${DONE}${TODO}]`, "g");
-
-// GitHub issues hold many tasks in one item, each on its own line.
-const taskMarkers = (item: string) =>
-  item
-    .replace(TASK, (_, start: string, marks: string, box: string) => `${start}[${box === DONE ? "x" : " "}] ${marks}`)
-    .replace(STRAY_BOX, "");
-
 function list(node: PasteNode, ctx: Ctx, ordered: boolean): string {
   const start = Number.parseInt(attr(node, "start"), 10);
   let index = Number.isNaN(start) ? 1 : start;
@@ -301,7 +302,10 @@ function list(node: PasteNode, ctx: Ctx, ordered: boolean): string {
     }
     const marker = ordered ? `${index++}.` : "-";
     let fenced = false;
-    const body = clean(taskMarkers(children(item, { ...resolve(item, ctx), task: true })))
+    // Google Docs keeps the state on the item itself, and its box is a picture.
+    const ticked = attr(item, "role") === "checkbox" ? attr(item, "aria-checked") : "";
+    const box = ticked === "true" ? DONE : ticked === "false" ? TODO : "";
+    const body = clean(box + children(item, resolve(item, ctx)).replace(BLANK_ENDS, ""))
       .split("\n")
       .filter((line) => {
         const keep = fenced || line.trim() !== "";
@@ -459,14 +463,14 @@ function convert(node: PasteNode, parent: Ctx): string {
   }
   if (SKIP.has(tag)) return "";
   const style = attr(node, "style").toLowerCase();
-  const hidden = node.getAttribute?.("hidden") != null || /display:\s*none|visibility:\s*hidden/.test(style);
+  const hidden = parent.hidden || node.getAttribute?.("hidden") != null || /display:\s*none|visibility:\s*hidden/.test(style);
   if (tag === "INPUT") {
     // An interactive checkbox's checked attribute can describe its initial state, not the current one.
-    const isTask = parent.task && !hidden && attr(node, "type").toLowerCase() === "checkbox" && node.getAttribute?.("disabled") != null;
+    const isTask = !hidden && attr(node, "type").toLowerCase() === "checkbox" && node.getAttribute?.("disabled") != null;
     if (!isTask) return "";
     return node.getAttribute?.("checked") != null ? DONE : TODO;
   }
-  const ctx = resolve(node, hidden && parent.task ? { ...parent, task: false } : parent);
+  const ctx = resolve(node, hidden ? { ...parent, hidden } : parent);
   switch (tag) {
     case "BR":
       return "\n";
@@ -530,6 +534,9 @@ function convert(node: PasteNode, parent: Ctx): string {
     case "UL":
     case "OL":
       return `\n\n${list(node, ctx, tag === "OL")}\n\n`;
+    // Firefox copies items without their list when the selection starts inside one.
+    case "LI":
+      return `\n${list({ nodeType: 1, nodeName: "UL", childNodes: [node], textContent: null }, ctx, false)}`;
     case "TABLE":
       return `\n\n${table(node, ctx)}\n\n`;
     case "SPAN": {

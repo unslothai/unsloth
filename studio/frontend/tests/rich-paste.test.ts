@@ -474,6 +474,31 @@ test("a task keeps its box inside a label or a crossed-out item, and with no tex
   assert.equal(htmlNodeToMarkdown(body), "- [ ] Call\n- [x] ~~Pay rent~~\n- [x]\n  [ ] Next");
 });
 
+test("tasks keep their boxes when only part of a list was selected and its tags stayed behind", () => {
+  const box = { type: "checkbox", disabled: "" };
+  const paste = (plain: string, ...parts: Child[]) =>
+    richPasteMarkdown(clipboard('<input type="checkbox" disabled="">', plain), () => el("body", ...parts));
+  const row = (label: string, attrs: Record<string, string>) => el("div", el("div", el("input", { ...box, ...attrs }), el("div", " ", label)));
+  assert.equal(paste("Pack\nBook", row("Pack", { checked: "" }), row("Book", {})), "[x] Pack\n\n[ ] Book");
+  assert.equal(
+    paste("Shirts\nSocks\nHat", el("li", " Shirts"), el("li", el("input", { ...box, checked: "" }), " Socks"), el("li", el("input", box), " Hat")),
+    "- Shirts\n- [x] Socks\n- [ ] Hat",
+  );
+});
+
+test("a Google Docs checklist keeps its boxes, nested tasks included", () => {
+  const task = (state: string, label: string, level = "1") => {
+    const item = el("li", { dir: "ltr", role: "checkbox", "aria-checked": state, "aria-level": level, style: "white-space:pre;" },
+      el("img", { alt: state === "true" ? "checked" : "unchecked", "aria-roledescription": "checkbox" }),
+      el("p", { role: "presentation" }, el("span", { style: "white-space:pre-wrap;" }, label)));
+    if (state === "true") item.style = { textDecorationLine: "line-through" };
+    return item;
+  };
+  const body = el("body", el("b", { style: "font-weight:normal;", id: "docs-internal-guid-1" }, el("ul",
+    task("true", "Passport"), task("false", "Charger"), el("ul", task("false", "Cable", "2")), el("li", el("p", "Plain")))));
+  assert.equal(htmlNodeToMarkdown(body), "- [x] ~~Passport~~\n- [ ] Charger\n  - [ ] Cable\n- Plain");
+});
+
 test("form controls and hidden or trailing inputs are not task markers", () => {
   const box = { type: "checkbox", disabled: "", checked: "" };
   const body = el("body", el("ol",
