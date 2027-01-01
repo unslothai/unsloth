@@ -20458,9 +20458,10 @@ def _nemochonk_card16_fit_target_argv(
     return [*out, "--spec-draft-n-ubatch", _NEMOCHONK_CARD24_DRAFT_UBATCH]
 
 
-# On top of the memory CUDA does not count. RTX 5090 held at 16 GB, context full: 1,852 left 502 MiB free.
-_NEMOCHONK_WIN16_FIT_TARGET_MIB = 1884
-_NEMOCHONK_WIN16_GROUP_FLOOR_MIB = 636
+# On top of the memory CUDA does not count. RTX 5090 held at 16 GB, context full: 1,884 and 636 left 295 to
+# 321 MiB free, 2,332 and 892 leave 626. Prompt groups take it, so a larger reserve alone (2,108) left only 405.
+_NEMOCHONK_WIN16_FIT_TARGET_MIB = 2332
+_NEMOCHONK_WIN16_GROUP_FLOOR_MIB = 892
 _NEMOCHONK_WIN16_FREE_MIB = (14336, 16384)
 _NEMOCHONK_WIN16_FILES = ("ud-iq2_xxs", "q8_0")
 _NEMOCHONK_WIN16_DRAFTS_ENV = "UNSLOTH_NEMOCHONK_WIN16_DRAFTS"
@@ -80498,13 +80499,18 @@ class LlamaCppBackend:
                                 if _detected_gpus and not _device_selection_is_cpu(cmd, env)
                                 else None
                             )
-                            if not self._start_llama_process(
-                                _cuda_own_context_argv(
-                                    _fit_target_lowered_argv(
-                                        cmd, _fit_withdrawn_mib - (_prompt_raise_mib or 0)
-                                    ),
-                                    _cuda_own_context_mib,
+                            _textonly_argv = _cuda_own_context_argv(
+                                _fit_target_lowered_argv(
+                                    cmd, _fit_withdrawn_mib - (_prompt_raise_mib or 0)
                                 ),
+                                _cuda_own_context_mib,
+                            )
+                            if _win16_uncounted:
+                                _textonly_argv, _ = _nemochonk_win16_launch(
+                                    _textonly_argv, _retry_env, _win16_uncounted
+                                )
+                            if not self._start_llama_process(
+                                _textonly_argv,
                                 _retry_env if _textonly_env is None else _textonly_env,
                                 child_gpu_physical_ids = _child_gpu_physical_ids,
                                 user_args = extra_args,
