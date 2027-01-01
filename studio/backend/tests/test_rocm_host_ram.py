@@ -117,8 +117,10 @@ def test_the_gguf_leads_where_only_it_loads(
     pc, no_hub, monkeypatch, arch, card_gib, ram_gib, gguf_first, full_first
 ):
     if card_gib > 8 and ram_gib == 16:
-        # The engine without PyTorch draws these where the card holds the denoiser.
-        gguf_first, full_first = (*gguf_first, KLEIN9, FLUX1), (FLUX3,)
+        # The engine without PyTorch draws these where the card holds the denoiser, and the text encoder after it.
+        gguf_first, full_first = (*gguf_first, KLEIN9), (FLUX1, FLUX3)
+        if card_gib > 12:
+            gguf_first, full_first = (*gguf_first, FLUX1), (FLUX3,)
     target = pc(ram_gib, arch, card_gib)
     assert (target.backend, target.dtype) == ("rocm", torch.float16)
     offers = _offers(target)
@@ -159,7 +161,8 @@ QWEN = "Qwen/Qwen-Image-2512"
 FLUX1_GGUF = "unsloth/FLUX.1-dev-GGUF"
 KLEIN9_GGUF = ("unsloth/FLUX.2-klein-9B-GGUF", "flux-2-klein-9b-Q4_K_M.gguf", KLEIN9)
 QWEN_GGUF = ("unsloth/Qwen-Image-2512-GGUF", "qwen-image-2512-Q4_K_M.gguf", QWEN)
-Q4_MIB = {KLEIN9: 5411, QWEN: 12683}
+FLUX1_PICK = (FLUX1_GGUF, "flux1-dev-Q4_K_M.gguf", FLUX1)
+Q4_MIB = {KLEIN9: 5411, QWEN: 12683, FLUX1: 7103}
 
 
 @pytest.fixture
@@ -198,13 +201,14 @@ def engine_of(monkeypatch):
     "gguf, ram_gib, card_gib, engine, first",
     [
         (KLEIN9_GGUF, 16, 12, "sd_cpp", GGUF),
-        (
-            KLEIN9_GGUF,
-            16,
-            8,
-            "diffusers",
-            FULL,
-        ),  # The card does not hold the denoiser: refused as before.
+        # Neither the denoiser nor the text encoder fits the card.
+        (KLEIN9_GGUF, 16, 8, "diffusers", FULL),
+        # For the decode the denoiser goes into RAM.
+        (KLEIN9_GGUF, 8, 12, "diffusers", FULL),
+        (QWEN_GGUF, 16, 16, "diffusers", FULL),
+        (FLUX1_PICK, 16, 16, "sd_cpp", GGUF),
+        # The card does not hold its text encoder, and the RAM not both.
+        (FLUX1_PICK, 16, 12, "diffusers", FULL),
         (KLEIN9_GGUF, 32, 12, "diffusers", GGUF),  # PyTorch has the RAM.
         (QWEN_GGUF, 32, 16, "sd_cpp", GGUF),
         (QWEN_GGUF, 32, 12, "diffusers", FULL),
@@ -352,7 +356,7 @@ def test_the_refusal_names_a_gguf_that_loads_here(
 ):
     """FLUX.1 is refused in both files. At 8 GB only the engine without PyTorch draws the small model."""
     monkeypatch.setenv("UNSLOTH_DIFFUSION_APU_NATIVE_WHEN_SHORT", switch)
-    pc(ram_gib)
+    pc(ram_gib, "gfx1031", 12)
     for repo, file in ((FLUX1, None), ("unsloth/FLUX.1-dev-GGUF", "flux1-dev-Q4_K_M.gguf")):
         _write(zimage_repo / "text_encoder_2/model.safetensors", {"d": ("BF16", 9083)})
         answer = DiffusionBackend()._rocm_ram_refusal(
@@ -362,7 +366,8 @@ def test_the_refusal_names_a_gguf_that_loads_here(
         )
         assert answer.startswith("Not enough system RAM to load this model")
         assert ("pick FLUX.2 klein 4B as GGUF" in answer) is named
-    assert "klein 4B" not in (_before() or "") or not named
+    # Z-Image: at 16 GB its own GGUF loads.
+    assert ("klein 4B" in (_before() or "")) is (named and ram_gib == 8)
 
 
 def test_the_download_plan_says_it(pc, zimage_repo, monkeypatch):

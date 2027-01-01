@@ -13,11 +13,10 @@ _OWN_RULE = ("flux.3", "minimax-h3-image", "ideogram-4")
 _GGUF_UNCHECKED = ("anima", "krea-2")
 # The smallest download that also edits pictures.
 _SMALL_MODEL = "black-forest-labs/FLUX.2-klein-4B"
-# The largest Q4_K_M file of our repositories per family: an offer knows no file yet.
+# The families that may leave PyTorch, with their largest Q4_K_M file: an offer knows no file yet.
 _Q4_MIB = {
     "flux.1": 7103,
     "flux.1-kontext": 7103,
-    "flux.2-dev": 19035,
     "flux.2-klein": 5635,
     "qwen-image": 12683,
     "qwen-image-edit": 12247,
@@ -25,7 +24,10 @@ _Q4_MIB = {
     "z-image": 3671,
 }
 _Q4_KLEIN_4B_MIB = 2483
+_KLEIN_9B_Q8_ENCODER_MIB = 8306
 _DESKTOP_MIB = 1024
+# The engine moves the denoiser into RAM for the decode. Held above it on a Radeon PRO W6800: 1,527 MiB (FLUX.2 klein 9B).
+_ENGINE_RAM_MIB = 1536
 
 
 def converts_in_ram(target: Any) -> bool:
@@ -114,16 +116,23 @@ def engine_draws(
 ) -> bool:
     """Whether the engine without PyTorch takes a GGUF that PyTorch refuses on this PC.
 
-    By the RAM of the PC, not the free RAM: the same file then gets the same engine at every load. The engine reads what
-    does not fit into RAM from the files, but the denoiser has to fit the card."""
+    By the RAM of the PC, not the free RAM: the same file then gets the same engine at every load. The denoiser has to
+    fit the card for the steps and the RAM for the decode, beside a text encoder that the card cannot hold."""
     from utils.host_memory import ram_for_a_load_mib
 
     from . import diffusion_memory as memory
-    from .diffusion_families import family_sd_cpp_supported
+    from .diffusion_families import family_sd_cpp_supported, sd_cpp_text_encoders_for
     from .diffusion_small_host import _capped, _host_ram_limit_mib
-    from .mac_native_route import _ENGINE_COMPUTE_MIB, _ENGINE_GPU_MARGIN_MIB, radeon_engine_allowed
+    from .mac_native_route import (
+        _ENGINE_COMPUTE_MIB,
+        _ENGINE_GPU_MARGIN_MIB,
+        _windows_encoder_mib,
+        radeon_engine_allowed,
+    )
 
-    if fam is None or not converts_in_ram(target) or not family_sd_cpp_supported(fam):
+    if fam is None or fam.name not in _Q4_MIB or not converts_in_ram(target):
+        return False
+    if not family_sd_cpp_supported(fam):
         return False
     total = _capped(memory._host_ram_capacity_mib(), _host_ram_limit_mib())
     asked = {"gguf": True, "total_mib": total, "room_mib": ram_for_a_load_mib(total)}
@@ -131,11 +140,16 @@ def engine_draws(
         return False
     if gguf_mib is None:
         klein_4b = fam.name == "flux.2-klein" and "9b" not in base.lower()
-        gguf_mib = _Q4_KLEIN_4B_MIB if klein_4b else _Q4_MIB.get(fam.name)
+        gguf_mib = _Q4_KLEIN_4B_MIB if klein_4b else _Q4_MIB[fam.name]
     card = memory.snapshot_device_memory(target).total_mib
-    if not gguf_mib or not card:
+    encoder = _windows_encoder_mib(fam, base)
+    if sd_cpp_text_encoders_for(fam, base)[0][1] == "Qwen3-8B-Q8_0.gguf":
+        encoder = _KLEIN_9B_Q8_ENCODER_MIB
+    if not card or encoder is None:
         return False
-    return gguf_mib + _ENGINE_COMPUTE_MIB + _ENGINE_GPU_MARGIN_MIB <= card - _DESKTOP_MIB
+    on_card = card - _DESKTOP_MIB - _ENGINE_COMPUTE_MIB - _ENGINE_GPU_MARGIN_MIB
+    in_ram = gguf_mib + _ENGINE_RAM_MIB + (encoder if encoder > on_card else 0)
+    return gguf_mib <= on_card and in_ram <= asked["room_mib"]
 
 
 def refusal_before_download(
