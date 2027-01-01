@@ -5,6 +5,7 @@
 
 import os
 import sys
+import types
 
 import pytest
 import torch
@@ -100,6 +101,24 @@ def test_copies_into_ram_use_few_threads(tmp_path, monkeypatch):
         assert set(used.values()) == {2} and torch.get_num_threads() == 2
     finally:
         torch.set_num_threads(before)
+
+
+@pytest.mark.parametrize(
+    "head, rest, want",
+    [
+        ("cuda:1", ["cuda:0", "cuda:1"], "cuda:1"),
+        (None, ["cpu", "cuda:0"], "cuda:0"),
+        ("cpu", ["cpu"], None),
+    ],
+)
+def test_the_scales_go_to_the_card_that_runs_the_layers_in_ram(head, rest, want):
+    weight = lambda place: types.SimpleNamespace(device = torch.device(place))
+    model = types.SimpleNamespace(
+        get_output_embeddings = lambda: head and types.SimpleNamespace(weight = weight(head)),
+        parameters = lambda: [weight(place) for place in rest],
+    )
+    card = pel._card_of_host_layers(model)
+    assert card == (torch.device(want) if want else None)
 
 
 def test_without_a_host_load_nothing_changes(tmp_path):

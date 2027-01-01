@@ -721,6 +721,13 @@ def _few_copy_threads():
         torch.set_num_threads(threads)
 
 
+def _card_of_host_layers(model):
+    """The output layer's card: with several GPUs, finish_block_swap_load runs the layers in RAM there."""
+    head = model.get_output_embeddings() if hasattr(model, "get_output_embeddings") else None
+    weights = (getattr(head, "weight", None), *model.parameters())
+    return next((w.device for w in weights if w is not None and w.device.type == "cuda"), None)
+
+
 def finalize_packed_experts(model) -> int:
     plan = model.__dict__.pop(_PLAN_ATTR, None)
     if not plan:
@@ -733,7 +740,7 @@ def finalize_packed_experts(model) -> int:
     shards = _Shards()
     swap = sys.modules.get("unsloth_zoo.block_swap")
     loads_to_host = getattr(swap, "loads_to_host", None)
-    card = next((p.device for p in model.parameters() if p.device.type == "cuda"), None)
+    card = _card_of_host_layers(model)
     hosted = False
     with torch.no_grad():
         for item in plan:
