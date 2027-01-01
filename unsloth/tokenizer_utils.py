@@ -595,10 +595,13 @@ def _fix_mistral_tools_chat_template(tokenizer):
 def _repair_chat_template(tokenizer):
     # Also fix the stored template: saves, exports and Dataset.map cache keys read it.
     from ._chat_template_repairs import repaired_model_template
+
+    # A processor has no name of its own.
+    name = getattr(getattr(tokenizer, "tokenizer", tokenizer), "name_or_path", None)
     for obj in _tokenizer_objects(tokenizer):
         template = getattr(obj, "chat_template", None)
         if isinstance(template, str):
-            new = repaired_model_template(template, getattr(obj, "name_or_path", None))
+            new = repaired_model_template(template, getattr(obj, "name_or_path", None) or name)
             if new != template:
                 obj.chat_template = new
     return tokenizer

@@ -6,7 +6,7 @@ import {
   MONITOR_DETAIL_METRICS,
   formatPower,
   formatTemperature,
-  gpuTelemetryRows,
+  gpuTelemetryByDevice,
   selectedDetailMetrics,
 } from "@/components/monitor-details";
 import { useTemperatureUnit } from "@/lib/temperature-unit";
@@ -89,6 +89,8 @@ import { MemoryShareBar } from "@/components/monitor-memory";
 import { displayedInferenceCards, poolSplit } from "@/components/monitor-share";
 import { useLoadedModels } from "@/features/loaded-models/use-loaded-models";
 import {
+  allCardsGpu,
+  extraVramCards,
   holdsModelsInVram,
   npuActive,
   npuCard,
@@ -361,9 +363,8 @@ export function ResourcesTab() {
   const [hfCacheLoaded, setHfCacheLoaded] = useState(false);
   const [cacheBrowserOpen, setCacheBrowserOpen] = useState(false);
   const [cacheSaving, setCacheSaving] = useState(false);
-  const displayedGpu = systemInfo.gpu?.available
-    ? systemInfo.gpu
-    : (systemInfo.inference_gpu ?? systemInfo.gpu);
+  const displayedGpu = useMemo(() => allCardsGpu(systemInfo), [systemInfo]);
+  const extraCards = extraVramCards(systemInfo);
   const separateInferenceGpu =
     systemInfo.gpu?.available &&
     systemInfo.inference_gpu &&
@@ -375,13 +376,9 @@ export function ResourcesTab() {
   const inferenceVramTotal = separateInferenceGpu
     ? aggregateGpuMemoryTotalGb(inferenceDisplay.usageDevices)
     : 0;
-  const telemetryByOrdinal = new Map(
-    displayedGpu?.available
-      ? gpuTelemetryRows(
-          displayedGpu.devices,
-          new Set(MONITOR_DETAIL_METRICS),
-        ).map((row) => [row.key, row])
-      : [],
+  const telemetryByDevice = gpuTelemetryByDevice(
+    displayedGpu?.available ? displayedGpu.devices : [],
+    new Set(MONITOR_DETAIL_METRICS),
   );
 
   useEffect(() => {
@@ -691,7 +688,7 @@ export function ResourcesTab() {
     showShare: showUnslothShare,
     showBreakdown: showModelBreakdown,
     modelsInVram: discreteVram,
-    inferenceCards: displayedInferenceCards(systemInfo.gpu, systemInfo.inference_gpu),
+    inferenceCards: displayedInferenceCards(systemInfo.gpu, systemInfo.inference_gpu, extraCards),
     processGb: !hostUnread && processMb !== undefined ? processMb / 1024 : null,
     ramUsedGb: metrics.ramUsed,
     ramTotalGb: metrics.ramTotal,
@@ -1140,7 +1137,7 @@ export function ResourcesTab() {
             const percentText = isFiniteNumber(percent)
               ? formatPercent(safePercent)
               : unknownLabel;
-            const telemetry = telemetryByOrdinal.get(`${ordinal ?? index}`);
+            const telemetry = telemetryByDevice.get(device);
             // Shared pool: used is every app's GPU allocation (AGX), free an available-RAM floor.
             const shared = device.shared_memory === true && !carveOut;
             const usedBySystem =
@@ -1181,12 +1178,20 @@ export function ResourcesTab() {
                 color: STORAGE_COLORS.free,
               },
             ];
+            const extra = extraCards.includes(device);
+            // Vulkan numbers its cards on its own, so the backend tells two "GPU 0" apart.
+            const cardBackend = extra
+              ? (device.index_kind === "vulkan"
+                  ? "vulkan"
+                  : (systemInfo.inference_gpu?.backend?.split("+")[0] ?? "")
+                ).toUpperCase()
+              : backendLabel;
             const deviceLabel =
               ordinal === undefined
-                ? backendLabel
+                ? cardBackend
                 : `${t("settings.resources.gpu.deviceWithIndex", {
                     index: ordinal,
-                  })}, ${backendLabel}`;
+                  })}, ${cardBackend}`;
             const telemetryParts = [
               telemetry?.loadPct != null
                 ? `${t("settings.resources.liveMonitor.gpuLoad")} ${formatPercent(telemetry.loadPct)}`
@@ -1200,7 +1205,7 @@ export function ResourcesTab() {
             ].filter((part): part is string => Boolean(part));
             return (
               <div
-                key={`${device.index ?? index}-${device.name ?? "gpu"}`}
+                key={`${extra ? "gguf-" : ""}${device.index ?? index}-${device.name ?? "gpu"}`}
                 data-settings-label={device.name ?? undefined}
                 className={cn(
                   "flex min-w-0 flex-wrap items-start justify-between gap-x-6 gap-y-3 py-6 max-[992px]:flex-col max-[992px]:items-stretch",

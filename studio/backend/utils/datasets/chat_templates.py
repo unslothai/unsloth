@@ -207,10 +207,11 @@ def with_loader_repairs(tokenizer):
             from core._chat_template_repairs import repaired_model_template
             template = getattr(tokenizer, "chat_template", None)
             if isinstance(template, str):
-                _set_chat_template(
-                    tokenizer,
-                    repaired_model_template(template, getattr(tokenizer, "name_or_path", None)),
+                # A processor has no name of its own.
+                name = getattr(tokenizer, "name_or_path", None) or getattr(
+                    getattr(tokenizer, "tokenizer", None), "name_or_path", None
                 )
+                _set_chat_template(tokenizer, repaired_model_template(template, name))
             return tokenizer
         from unsloth.tokenizer_utils import _apply_post_load_template_fixes
         return _apply_post_load_template_fixes(tokenizer)

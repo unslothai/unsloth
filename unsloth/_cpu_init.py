@@ -70,6 +70,11 @@ from .import_fixes import fix_transformers_awq_gptqmodel_meta_import
 fix_transformers_awq_gptqmodel_meta_import()
 del fix_transformers_awq_gptqmodel_meta_import
 
+from ._adapter_side_files import install as _install_adapter_side_files
+
+_install_adapter_side_files()
+del _install_adapter_side_files
+
 from .import_fixes import names_nemochonk, separate_avx2_compile_cache
 
 separate_avx2_compile_cache()
