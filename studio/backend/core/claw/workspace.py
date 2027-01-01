@@ -634,13 +634,17 @@ def job_dir(slug: str) -> Path:
     return path
 
 
+# The last one in the file: a goal can have a heading of this name too.
+_FOCUS = re.compile(r"^##[ \t]+Focus[ \t]*$", re.MULTILINE)
+
+
 def write_job_goal(
     slug: str,
     goal: str,
     focus: Optional[str] = None,
 ) -> None:
     path = job_dir(slug) / "JOB.md"
-    focus_text = (focus or "").strip() or "(none)"
+    focus_text = _FOCUS.sub("### Focus", (focus or "").strip()) or "(none)"
     _write_private(path, f"{goal.strip()}\n\n## Focus\n{focus_text}\n")
 
 
@@ -649,8 +653,10 @@ def read_job_goal(slug: str) -> tuple[str, str]:
         text = (job_dir(slug) / "JOB.md").read_text(encoding = "utf-8", errors = "replace")
     except OSError:
         return "", ""
-    match = re.search(r"^##\s+Focus\s*$", text, flags = re.MULTILINE)
-    if not match:
+    match = None
+    for match in _FOCUS.finditer(text):
+        pass
+    if match is None:
         return text.strip(), ""
     focus = text[match.end() :].strip()
     return text[: match.start()].strip(), "" if focus == "(none)" else focus

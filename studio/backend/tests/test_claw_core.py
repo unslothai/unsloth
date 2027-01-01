@@ -726,3 +726,12 @@ def test_two_jobs_deleted_in_one_second_are_both_thrown_away_for_good(monkeypatc
     monkeypatch.setattr(delivery, "FINISHED_KEEP_S", -60)
     delivery.prune_trash()
     assert list(trash.iterdir()) == []
+
+
+def test_a_goal_with_a_focus_heading_of_its_own_stays_whole():
+    goal = "# Train\n\n## Focus\nUse seed 7.\n\n## Data\nNever upload it."
+    workspace.write_job_goal("train", goal)
+    assert workspace.read_job_goal("train") == (goal, "")
+    for focus in ("the loss", "first\n## Focus\nsecond", ""):
+        workspace.set_job_focus("train", focus)
+        assert workspace.read_job_goal("train") == (goal, focus.replace("## F", "### F"))
