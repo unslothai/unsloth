@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Inductor compiles the backward of a convolution again for every row length (its output strides become guards).
-
-Short convolutions over the tokens (Gated DeltaNet, short-conv layers) have one filter per channel or small channel
-group, which is a sum of shifted rows: written that way, one graph serves every length.
-"""
+"""Inductor recompiles convolution backward per row length (output strides become guards); shifted rows avoid it."""
 
 import operator
 import os
@@ -23,7 +19,6 @@ _DEFAULTS = dict(bias = None, stride = 1, padding = 0, dilation = 1, groups = 1)
 
 
 def _single(value):
-    """The int of a 1-D setting, or None when it is not a plain int."""
     if isinstance(value, (tuple, list)) and len(value) == 1:
         value = value[0]
     return value if type(value) is int else None
@@ -43,7 +38,7 @@ def _rewrite(graph, node):
     stride, padding, dilation = (_single(args[key]) for key in ("stride", "padding", "dilation"))
     channels, kernel, groups = weight.shape[0], weight.shape[-1], args["groups"]
     if isinstance(groups, torch.fx.Node):
-        # An input once layers with other channel counts ran the same code: int() keeps this graph to its count.
+        # Shared with layers of other channel counts, groups is a graph input: int() pins this graph to its count.
         groups = _example(groups)
         groups = int(groups) if isinstance(groups, (int, torch.SymInt)) else None
     if (
@@ -54,7 +49,7 @@ def _rewrite(graph, node):
         or any(type(n) is not int for n in (channels, kernel, groups))
         or not (groups > 1 and 1 < kernel <= _MAX_KERNEL)
         or not all(t.is_floating_point() for t in (x, weight, out))
-        or type(x.shape[-1]) is int  # one length only: nothing to share
+        or type(x.shape[-1]) is int
     ):
         return False
     depthwise = groups == channels and weight.shape[1] == 1
@@ -107,7 +102,6 @@ class GroupedConvAsShiftedRows(CustomGraphPass):
         self.length = None
 
     def see(self, hidden_states):
-        """Before each call of a waiting layer: the second row length ends the wait."""
         length = hidden_states.shape[1] if hidden_states.dim() == 3 else self.length
         if self.length is None:
             self.length = length
@@ -136,7 +130,6 @@ class GroupedConvAsShiftedRows(CustomGraphPass):
 
 
 def shifted_rows_options(layers):
-    """The compile options for a class whose layers hold a convolution of their own: none for every other class."""
     names = [name for layer in layers for name, _ in layer.named_parameters() if "conv" in name]
     if not names or os.environ.get("UNSLOTH_CONV_AS_SHIFTED_ROWS", "1") == "0":
         return {}

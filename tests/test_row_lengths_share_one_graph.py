@@ -130,7 +130,7 @@ def counted(monkeypatch):
             return compile_fx(gm, example_inputs, config_patches = self.options)
 
     def compile_(fn = None, **kwargs):
-        if fn is None or "options" not in kwargs:  # not a decoder layer's own region
+        if fn is None or "options" not in kwargs:
             return real_compile(fn, **kwargs)
         kept = {k: v for k, v in kwargs.items() if k in ("isolate_recompiles", "recompile_limit")}
         backend = Counter(kwargs["options"] or {})
@@ -223,13 +223,12 @@ def test_shifted_rows_equal_the_convolution(groups, bias, dilation, padding, aut
             ]
         assert results["compiled"][0].dtype == results["eager"][0].dtype
         for exact, eager, got in zip(*results.values()):
-            # Half precision: no further from the exact numbers than PyTorch's own convolution.
+            # Half precision: error at most 1.5x that of PyTorch's own convolution.
             limit = 1.5 * (eager.float() - exact).abs().max().item() + 1e-5 * (
                 1 + exact.abs().max().item()
             )
             torch.testing.assert_close(got.float(), exact, rtol = 0, atol = limit)
     assert type(options["pre_grad_custom_pass"]).replaced > before
-    # A convolution that mixes all channels stays what it is.
     before = type(options["pre_grad_custom_pass"]).replaced
     x = torch.randn(2, 6, 24)
     torch._dynamo.mark_dynamic(x, 2)
@@ -260,7 +259,6 @@ def test_one_row_length_keeps_the_convolution_of_a_short_conv_layer(counted):
             assert (type(row_pass).replaced > replaced) == rewritten, n
     finally:
         cls.forward = getattr(cls.forward, "_unsloth_block_original", cls.forward)
-    # Inductor's cache tells the two kinds of graph apart by this name.
     assert row_pass.uuid() != first
 
 
