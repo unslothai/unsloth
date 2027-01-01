@@ -81,11 +81,12 @@ def _run(
     n_gpus = 1,
     free = FREE12,
     model = "m.gguf",
+    **kw,
 ):
     env = {} if env is None else env
     cmd = [binary, "-m", model, *args]
     done = lc._pin_opt_in_env(
-        cmd, env, architecture = arch, backend = backend, n_gpus = n_gpus, gpu_free_mib = free
+        cmd, env, architecture = arch, backend = backend, n_gpus = n_gpus, gpu_free_mib = free, **kw
     )
     return [d for d in done if d == ENV], env
 
@@ -104,6 +105,71 @@ def test_inkling_2_lends_on_16gb_cuda(tmp_path, arch):
     assert _run(binary, I16, arch = arch, free = FREE16)[1][ENV] == "20480"
     assert _run(binary, I16, arch = arch, free = FREE24) == ([], {})
     assert _run(binary, I16, arch = arch, backend = "rocm", free = FREE16) == ([], {})
+
+
+INKLING_SETS = {
+    "LLAMA_SHARE_COMPUTE_BUFFERS": "0",
+    "LLAMA_KV_LEND_KEEP": "2",
+    "LLAMA_KV_LEND_SHRINK": "1",
+    "LLAMA_KV_LEND_SHRINK_FIRST": "1",
+    "LLAMA_KV_LEND_STEP": "20480",
+}
+INKLING_Q3 = [
+    "-m", "Inkling-2-Mini-UD-Q3_K_XL.gguf", "-c", "152064", "--parallel", "2", "--kv-unified", "--fit", "on",
+    "--fit-target", "640",
+    "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--load-mode", "none", *CACHE,
+    "--spec-type", "draft-dspark", "--spec-draft-n-max", "2",
+]  # fmt: skip
+
+
+def test_inkling_2_lends_on_a_16gb_rtx_50_beside_a_desktop(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    binary = _build(tmp_path, kept = True)
+
+    def lent(
+        extra = (),
+        free = 14463,
+        arch = "inkling2_loop",
+        sm = 120,
+        link = 15.754,
+        **kw,
+    ):
+        kw |= {"cuda_sm": sm, "link_gbps": link}
+        return _run(binary, [*INKLING_Q3, *extra], arch = arch, free = (free,), **kw)[1]
+
+    want = {ENV: "40960", **INKLING_SETS}
+    assert lent() == {}  # a llama.cpp that frees the logits too soon
+    _repaired(binary)
+    assert lent(["--mmproj", "mmproj-F16.gguf", "--no-mmproj-offload"]) == want
+    assert lent() == lent(arch = "inkling2") == lent(["--ubatch-size", "512"]) == want
+    assert lent(free = 14337) == lent(free = 15360) == want
+    assert lent(["-c", "131073"]) == lent(["-c", "163840"]) == want
+    for extra in (
+        ["-m", "Inkling-2-Mini-UD-Q4_K_XL.gguf"], ["-c", "131072"], ["-c", "163841"], ["--parallel", "4"],
+        ["--parallel", "1"], ["--cache-type-v", "f16"], ["--no-kv-unified"], ["--fit", "off"],
+        ["--ubatch-size", "1024"], ["--spec-draft-n-max", "3"], ["--spec-type", "ngram-mod"],
+        ["--load-mode", "mmap"], ["--moe-cache-mib", "4096"], ["--fit-target", "1024"],
+    ):  # fmt: skip
+        assert lent(extra) == {}, extra
+    assert lent(sm = 89) == lent(sm = 86) == lent(free = 14336) == lent(link = 7.877) == {}
+    assert lent(backend = "rocm") == lent(n_gpus = 2) == {}
+    # A card with nothing on it: a context typed by the user lends as before.
+    assert lent(free = 15361)[ENV] == "20480"
+    # Switched on by hand, it still needs the card that was measured.
+    monkeypatch.setenv(SWITCH, "on")
+    assert lent() == want and lent(sm = 89).get(ENV) != "40960"
+    monkeypatch.setenv(SWITCH, "0")
+    assert lent() == {}
+    monkeypatch.delenv(SWITCH)
+    monkeypatch.setenv("UNSLOTH_MEASURED_RESERVE", "off")
+    assert lent() == {}
+    monkeypatch.delenv("UNSLOTH_MEASURED_RESERVE")
+    monkeypatch.setattr(lc, "_is_wsl", lambda: True)
+    assert lent() == {}
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: False)
+    assert lent() == {}
 
 
 @pytest.mark.parametrize(
@@ -612,6 +678,12 @@ def test_every_lending_plan_needs_the_growth_fix(tmp_path, monkeypatch, arch, ar
 
 def test_every_lend_row_keeps_the_shared_conditions():
     rows = [r for r in lc._PIN_OPT_INS if r.env == ENV]
+    inkling = rows.pop(next(i for i, r in enumerate(rows) if r.when is lc._inkling2_16gb_lends))
+    assert inkling.archs == lc._INKLING2_ARCHS and inkling.cuda_sms == {120}
+    assert inkling.switch == SWITCH and inkling.single_gpu and inkling.value == "40960"
+    assert inkling.free_mib == (14336, 15360) and dict(inkling.sets) == INKLING_SETS
+    assert inkling.drops == ((SHARE, "1"),)
+    assert inkling.markers == (lc._KV_LEND_FREE_KEEP_MARKER, lc._KV_LEND_KEEP_MARKER)
     ink12 = rows.pop(next(i for i, r in enumerate(rows) if r.when is lc._inkling2_12gb_lends))
     assert ink12.archs == lc._INKLING2_ARCHS and ink12.cuda_sms == {89, 120} and ink12.single_gpu
     assert (ink12.free_mib, ink12.value, ink12.switch) == ((11264, 12288), "20480", SWITCH)
