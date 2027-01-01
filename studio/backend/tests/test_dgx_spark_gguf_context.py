@@ -91,6 +91,33 @@ def test_gguf_fit_does_not_lose_the_pool_to_the_page_cache(monkeypatch):
     assert total_mib == 124609
 
 
+@pytest.mark.parametrize("cgroup_mib", [None, 16384])
+@pytest.mark.parametrize("available_mib", [118451, 200000])
+def test_a_spark_without_pytorch_gets_the_same_row(monkeypatch, available_mib, cgroup_mib):
+    import sys as _sys
+
+    from core.inference.llama_cpp import LlamaCppBackend
+    from utils import tegra
+    from utils.hardware import nvidia
+
+    for cache in ("_INTEGRATED_CUDA_IDS", "_INTEGRATED_CUDA_POOL_MIB"):
+        monkeypatch.setattr(LlamaCppBackend, cache, {})
+    with_torch = _spark_gpu_memory(monkeypatch, 29509, available_mib, cgroup_mib = cgroup_mib)
+
+    for cache in ("_INTEGRATED_CUDA_IDS", "_INTEGRATED_CUDA_POOL_MIB"):
+        monkeypatch.setattr(LlamaCppBackend, cache, {})
+    monkeypatch.setitem(_sys.modules, "torch", None)
+    monkeypatch.setattr(_sys, "platform", "linux")
+    monkeypatch.setattr(tegra, "is_tegra", lambda: False)
+    monkeypatch.setattr(nvidia, "query_rows", lambda *a, **k: [["0", "[N/A]", "[N/A]", "GPU-x"]])
+    monkeypatch.setattr(
+        nvidia,
+        "get_cuda_device_info",
+        lambda: [("0000:0f:00.0", True, SPARK_TOTAL_BYTES, "NVIDIA GB10")],
+    )
+    assert LlamaCppBackend._get_gpu_memory(for_llama_server = True) == with_torch
+
+
 def test_gguf_fit_keeps_the_host_reserve(monkeypatch):
     gpus = _spark_gpu_memory(monkeypatch, driver_free_mib = 4096, available_mib = 4096)
 

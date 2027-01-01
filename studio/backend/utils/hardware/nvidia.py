@@ -1024,8 +1024,12 @@ def cuda_device_info_or_torch(
         count = int(cuda.device_count()) if cuda is not None else None
     except Exception:
         count = None
-    if count is None or (
-        info is not None and len(info) == count and all(d is not None for d in info)
+    # A build without CUDA counts 0 cards whatever the host has.
+    blind = count == 0 and getattr(getattr(torch, "version", None), "cuda", "") is None
+    if (
+        count is None
+        or blind
+        or (info is not None and len(info) == count and all(d is not None for d in info))
     ):
         return info
     out = list(info) if info is not None and len(info) == count else [None] * count

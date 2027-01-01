@@ -36486,14 +36486,16 @@ class LlamaCppBackend:
 
     @staticmethod
     def _cuda_may_be_asked() -> bool:
-        """PyTorch sees a CUDA card, or is not there (an install for GGUF models only): then the driver alone knows."""
+        """PyTorch sees a CUDA card, or is absent or built without CUDA: then the driver alone knows."""
         try:
             torch = _torch_facts()
         except (ImportError, OSError):
             return sys.platform != "darwin"
         if LlamaCppBackend._torch_is_rocm(torch):
             return False  # ROCm reuses torch.cuda.*
-        return hasattr(torch, "cuda") and torch.cuda.is_available()
+        if hasattr(torch, "cuda") and torch.cuda.is_available():
+            return True
+        return sys.platform != "darwin" and getattr(torch.version, "cuda", "") is None
 
     @staticmethod
     def _integrated_cuda_gpu_ids() -> set[int]:
@@ -36830,8 +36832,7 @@ class LlamaCppBackend:
                 return bool(gpu_indices) and all(_i in integrated for _i in gpu_indices)
             visible = LlamaCppBackend._resolve_visible_physical_ids()
             if visible is None:
-                torch = _torch_facts()
-                visible = list(range(torch.cuda.device_count()))
+                visible = list(range(len(LlamaCppBackend._cuda_device_info() or ())))
             return bool(visible) and all(_i in integrated for _i in visible)
         except Exception:
             return False
@@ -39141,20 +39142,29 @@ class LlamaCppBackend:
 
     @staticmethod
     def _tegra_unified_memory_rows(gpu_ids: list[int]) -> list[tuple[int, int, int]]:
-        """Prices a Jetson GPU from system RAM (nvidia-smi [N/A], torch blind, #4862); for llama-server only."""
+        """Prices a Jetson (#4862) or a DGX Spark from system RAM: nvidia-smi says [N/A], torch is blind or absent."""
         from utils.tegra import is_tegra
 
+        pool_mib = None
         if not is_tegra():
-            return []
+            if sys.platform != "linux" or _GPU_MEMORY_SKIP_TORCH.get():
+                return []
+            pools = LlamaCppBackend._integrated_cuda_pool_total_mib()
+            if len(gpu_ids) != 1 or not pools.get(gpu_ids[0]):
+                return []
+            pool_mib = pools[gpu_ids[0]]
         avail = LlamaCppBackend._available_system_memory_mib()
         if avail is None:
             return []
+        avail = min(avail, pool_mib or avail)
         cgroup_mib = LlamaCppBackend._cgroup_available_memory_mib()
         total = (
             0
             if cgroup_mib is not None and cgroup_mib <= avail
-            else LlamaCppBackend._total_system_memory_mib() or 0
+            else pool_mib or LlamaCppBackend._total_system_memory_mib() or 0
         )
+        if pool_mib and cgroup_mib is not None:
+            avail = min(avail, cgroup_mib)
         free = _apply_igpu_host_reserve_mib(avail, True)
         LlamaCppBackend._GPU_IDS_ARE_PCI_INDICES = True
         # Torch never saw these, so record them as integrated or the pool is credited twice.
