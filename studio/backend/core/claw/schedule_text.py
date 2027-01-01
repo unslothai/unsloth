@@ -295,6 +295,10 @@ def _extended(s: str, tz: str, zone, now_ms: int) -> Optional[dict]:
         name = {"day": "daily", "week": "weekly", "month": "monthly"}[unit]
         schedule = parse_schedule_text(f"{name} {body[counted.end() :].strip()}", tz, now_ms)
         if every == 1:
+            if start:
+                raise ScheduleTextError(
+                    "A start date goes with a count above 1, e.g. 'every 2 weeks on mon 09:00'"
+                )
             return schedule
         today = datetime.fromtimestamp(now_ms / 1000, tz = timezone.utc).astimezone(zone).date()
         first = _full_date(start.group(1)) if start else today.isoformat()
