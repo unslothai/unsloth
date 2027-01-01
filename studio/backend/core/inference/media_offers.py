@@ -93,6 +93,16 @@ def _models() -> tuple[_Model, ...]:
     return tuple(found.values())
 
 
+def offered_ggufs(video: bool) -> tuple[str, ...]:
+    """Every GGUF repository that a model is offered with, also where the installed diffusers lacks its pipeline."""
+    from . import video_families as videos
+    from .media_catalog import _IMAGE_GGUFS
+
+    listed = [f.gguf_repo for f in videos._FAMILIES if f.gguf_repo] if video else _IMAGE_GGUFS
+    offered = [m.gguf for m in _models() if m.gguf and m.video is video]
+    return tuple(dict.fromkeys([*offered, *listed]))
+
+
 def _hosted(model: _Model, scheme: str) -> bool:
     """A file made from another base is refused by its header, so a family row counts for the family's own base."""
     base, fam = model.base.lower(), model.family
@@ -231,8 +241,12 @@ def _full_refused_on_cpu(model: _Model) -> bool:
     return (model.gguf or "").lower() in CPU_GGUF_ONLY_VIDEO_REPOS
 
 
-def _full_is_refused(model: _Model) -> bool:
-    """As the loads do: a full pipeline comes from us or from a repository that a family names."""
+def _full_is_refused(model: _Model, target: Any) -> bool:
+    """As the loads do: the device can run it, and it comes from us or from a repository that a family names."""
+    from .diffusion_families import pipeline_device_refused
+
+    if pipeline_device_refused(model.family, getattr(target, "device", None)):
+        return True
     if model.video:
         from .video import _is_trusted_video_repo
         return not _is_trusted_video_repo(model.base)
@@ -403,7 +417,13 @@ def _gguf_suits_the_ram(model: _Model, target: Any, auto: Optional[str]) -> bool
     from . import diffusion_memory as memory
 
     name = getattr(model.family, "name", None)
-    if not model.gguf or getattr(target, "backend", None) != "cuda":
+    if not model.gguf:
+        return False
+    if name == "minimax-h3-image":
+        from .diffusion_minimax_h3_image import ram_refusal
+        if ram_refusal(target) is not None:
+            return True
+    if getattr(target, "backend", None) != "cuda":
         return False
     if name == "minimax-h3":
         from .video_minimax_h3 import H3_RELEASED_LOAD_HOST_GB, h3_host_total_bytes
@@ -472,7 +492,7 @@ def _offer_rows(target: Any, native_gpu: bool) -> list[dict]:
                 auto = _auto_build(model, target) if on_a_card else None
                 short_of_ram = on_a_card and _gguf_suits_the_ram(model, target, auto)
                 offers = _order(model, target, auto, short_of_ram)
-                if FULL in offers and _full_is_refused(model):
+                if FULL in offers and _full_is_refused(model, target):
                     offers, auto = [kind for kind in offers if kind == GGUF], None
         except Exception:  # noqa: BLE001 -- a model without an answer keeps the list's own order
             continue

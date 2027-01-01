@@ -16,6 +16,7 @@ from typing import Any, BinaryIO, Callable, Dict, Iterator, Optional, Tuple
 
 from loggers import get_logger
 from utils.gguf_archs import llama_cpp_architectures
+from utils.paths.path_utils import left_unread_in_a_list
 from utils.scan_listing import scan_stat
 
 logger = get_logger(__name__)
@@ -74,6 +75,8 @@ def _cached(parse: Callable[..., Any], path: str, *args) -> Any:
     with _CACHE_LOCK:
         if key in _CACHE:
             return _CACHE[key]
+    if left_unread_in_a_list(path):
+        return None
     result = parse(path, *args)
     with _CACHE_LOCK:
         while len(_CACHE) >= _CACHE_MAX_ENTRIES:

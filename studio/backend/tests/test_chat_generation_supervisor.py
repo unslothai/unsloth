@@ -13,10 +13,7 @@ import pytest
 from starlette.requests import Request
 
 from core.inference import chat_generation_runs, llama_keepwarm, usage_cap
-from core.inference.chat_generation_runs import (
-    _EVENT_FLUSH_SECONDS,
-    ChatGenerationSupervisor,
-)
+from core.inference.chat_generation_runs import ChatGenerationSupervisor
 from models.inference import ChatCompletionRequest
 from routes import chat_generation_runs as run_routes
 from routes import inference
@@ -546,10 +543,10 @@ async def test_a_prefill_reporting_only_progress_renews_the_lease(durable_run, m
             sampled["events"] = [
                 e["payload"] for e in runs_db.list_events("run-1") if e["type"] == "chunk"
             ]
-            if len(sampled["events"]) >= 3:
+            sampled["progress"] = runs_db.get_progress("run-1")
+            if len(sampled["events"]) >= 3 and sampled["progress"][1]:
                 break
             await asyncio.sleep(0.01)
-        sampled["progress"] = runs_db.get_progress("run-1")
         released.set()
         yield f"data: {json.dumps({'choices': [{'delta': {'content': 'Hi'}, 'finish_reason': 'stop'}]})}\n\n"
         yield "data: [DONE]\n\n"
@@ -712,6 +709,7 @@ async def test_native_gguf_prefill_progress_holds_the_lease(
                     if comments == 2:
                         # Let read chunks land before the clock jumps, or they look like later progress.
                         await _await_chunk_payloads("run-1", chunks, 10.0)
+                        await asyncio.to_thread(runs_db.flush_events, "run-1")
                         now["ms"] += 21 * 60_000
                     elif comments == 5 and "reaped" not in sampled:
                         sampled["reaped"] = runs_db.reconcile_runs(stale_after_ms = 1_200_000)
@@ -909,8 +907,9 @@ async def test_multibyte_text_split_across_stream_pieces_stays_intact(durable_ru
     assert runs_db.get_run("run-1", "alice")["status"] == "completed"
 
 
-def test_event_flush_interval_is_one_display_frame():
-    assert _EVENT_FLUSH_SECONDS <= 1 / 60
+def test_text_is_shown_every_frame_and_written_every_second():
+    assert chat_generation_runs._EVENT_PUBLISH_SECONDS <= 1 / 60
+    assert chat_generation_runs._EVENT_FLUSH_SECONDS == 1
 
 
 @pytest.mark.asyncio
@@ -939,18 +938,18 @@ def _numbered_chunks(count):
     return [{"choices": [{"delta": {"content": f"t{i} "}}]} for i in range(count)]
 
 
-def _held_append(monkeypatch):
-    """Patch append_events so every commit blocks until `gate` is set. Returns (entered, gate)."""
+def _held_flush(monkeypatch):
     entered = threading.Event()
     gate = threading.Event()
-    original = runs_db.append_events
+    original = runs_db.flush_events
 
-    def held(run_id, worker_token, events):
+    def held(run_id):
         entered.set()
         assert gate.wait(10)
-        return original(run_id, worker_token, events)
+        return original(run_id)
 
-    monkeypatch.setattr(runs_db, "append_events", held)
+    monkeypatch.setattr(chat_generation_runs, "_EVENT_FLUSH_SECONDS", 0.0)
+    monkeypatch.setattr(runs_db, "flush_events", held)
     return entered, gate
 
 
@@ -974,7 +973,7 @@ async def test_a_slow_commit_does_not_stop_the_stream_being_read(durable_run, mo
         return SimpleNamespace(status_code = 200, body_iterator = body())
 
     monkeypatch.setattr(inference, "produce_openai_chat_completions", fake)
-    entered, gate = _held_append(monkeypatch)
+    entered, gate = _held_flush(monkeypatch)
     supervisor = ChatGenerationSupervisor(SimpleNamespace(state = SimpleNamespace()))
     task = asyncio.create_task(supervisor._produce("run-1"))
     try:
@@ -993,12 +992,12 @@ async def test_a_slow_commit_does_not_stop_the_stream_being_read(durable_run, mo
 async def test_slow_commits_batch_a_burst_instead_of_one_chunk_each(durable_run, monkeypatch):
     chunks = _numbered_chunks(400)
     calls = []
-    original = runs_db.append_events
+    original = runs_db.flush_events
 
-    def slow(run_id, worker_token, events):
-        calls.append(len(events))
+    def slow(run_id):
+        calls.append(run_id)
         time.sleep(0.04)
-        return original(run_id, worker_token, events)
+        return original(run_id)
 
     async def body():
         for chunk in chunks:
@@ -1009,7 +1008,8 @@ async def test_slow_commits_batch_a_burst_instead_of_one_chunk_each(durable_run,
         return SimpleNamespace(status_code = 200, body_iterator = body())
 
     monkeypatch.setattr(inference, "produce_openai_chat_completions", fake)
-    monkeypatch.setattr(runs_db, "append_events", slow)
+    monkeypatch.setattr(chat_generation_runs, "_EVENT_FLUSH_SECONDS", 0.0)
+    monkeypatch.setattr(runs_db, "flush_events", slow)
     supervisor = ChatGenerationSupervisor(SimpleNamespace(state = SimpleNamespace()))
     await supervisor._produce("run-1")
     stored = [e["payload"] for e in runs_db.list_events("run-1") if e["type"] == "chunk"]
@@ -1034,7 +1034,8 @@ async def test_a_failed_commit_keeps_its_events_and_fails_the_run(durable_run, m
         return SimpleNamespace(status_code = 200, body_iterator = body())
 
     monkeypatch.setattr(inference, "produce_openai_chat_completions", fake)
-    monkeypatch.setattr(runs_db, "append_events", broken)
+    monkeypatch.setattr(chat_generation_runs, "_EVENT_FLUSH_SECONDS", 0.0)
+    monkeypatch.setattr(runs_db, "flush_events", broken)
     supervisor = ChatGenerationSupervisor(SimpleNamespace(state = SimpleNamespace()))
     await supervisor._produce("run-1")
     run = runs_db.get_run("run-1", "alice")
@@ -1066,7 +1067,7 @@ async def test_cancel_during_a_commit_waits_for_it_before_settling(
         return SimpleNamespace(status_code = 200, body_iterator = body())
 
     monkeypatch.setattr(inference, "produce_openai_chat_completions", fake)
-    entered, gate = _held_append(monkeypatch)
+    entered, gate = _held_flush(monkeypatch)
     supervisor = ChatGenerationSupervisor(SimpleNamespace(state = SimpleNamespace()))
     loop = asyncio.get_running_loop()
     previous_handler = loop.get_exception_handler()

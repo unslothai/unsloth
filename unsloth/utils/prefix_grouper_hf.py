@@ -488,21 +488,99 @@ def torch_tree_chunk_gated_delta_rule(
     return torch.cat(outs, dim = 1), None
 
 
+# Variants for TRL's copies where fla's table is slower (None: time them all), measured on an RTX 3090, 4080 and 5080.
+_TRL_L2NORM = {
+    "l2norm_fwd_kernel": ({"BT": 64}, 4, 3),
+    "l2norm_bwd_kernel": ({"BT": 64}, 16, 3),
+}
+_TRL_PICKS = {
+    (8, 6): {
+        **_TRL_L2NORM,
+        "prepare_wy_repr_bwd_kernel": ({}, 4, 4),
+        "chunk_fwd_kernel_o": None,
+        "chunk_bwd_kernel_dv_local": ({}, 4, 3),
+    },
+    (8, 9): {
+        **_TRL_L2NORM,
+        "prepare_wy_repr_bwd_kernel": ({}, 4, 4),
+        "chunk_gated_delta_rule_fwd_kernel_h_blockdim64": ({"BV": 64}, 4, 2),
+        "chunk_gated_delta_rule_fwd_kkt_solve_kernel": ({"BK": 64}, 1, 3),
+    },
+    (12, 0): {**_TRL_L2NORM, "recompute_w_u_fwd_kernel": ({}, 4, 3)},
+}
+
+
+def _launch_card(operands):
+    device = next((v.device for v in operands if isinstance(v, torch.Tensor)), None)
+    return (
+        torch.cuda.get_device_capability(device) if getattr(device, "type", "") == "cuda" else None
+    )
+
+
+def _pick_per_card(tuner, name):
+    trl_prune = tuner.early_config_prune
+
+    def prune(configs, nargs, **kwargs):
+        configs = trl_prune(configs, nargs, **kwargs) if trl_prune else configs
+        call = {**(nargs or {}), **kwargs}
+        picks = _TRL_PICKS.get(_launch_card(call.values()), {})
+        # fla looks its table up by this name, after this prune.
+        tuner.kernel_name = f"tree_{name}" if name in picks else name
+        if (
+            picks.get(name) is None
+            or any(call.get(k, 128) != 128 for k in ("K", "V", "D"))
+            or os.environ.get("UNSLOTH_FLA_FULL_AUTOTUNE", "0") == "1"
+            or os.environ.get("UNSLOTH_FLA_AUTOTUNE_PRUNE", "1") == "0"
+        ):
+            return configs
+        return [
+            c for c in configs if (c.kwargs, c.num_warps, c.num_stages) == picks[name]
+        ] or configs
+
+    return prune
+
+
+def use_fla_autotuner(kernels):
+    """TRL's gated delta kernels are fla's: under fla's autotuner they take its measured configs, not compile all."""
+    try:
+        from ..import_fixes import _is_rocm_torch
+
+        if _is_rocm_torch(torch):
+            return kernels
+        from fla.ops.utils.cache import CachedAutotuner
+
+        plain = CachedAutotuner.__base__
+        for kernel in vars(kernels).values():
+            # @triton.heuristics can wrap the autotuner.
+            tuner = kernel if type(kernel) is plain else getattr(kernel, "fn", None)
+            if type(tuner) is plain and hasattr(tuner, "keys"):
+                name = tuner.fn.fn.__name__
+                tuner.kernel_name = name
+                tuner.early_config_prune = _pick_per_card(tuner, name)
+                tuner.__class__ = CachedAutotuner
+    except Exception:
+        pass
+    return kernels
+
+
 @functools.lru_cache(maxsize = None)
 def _trl_tree_ops():
     try:
         import inspect
 
+        from trl.kernels import tree_gated_delta_rule
         from trl.kernels.tree_gated_delta_rule import (
             tree_causal_conv1d,
             tree_chunk_gated_delta_rule,
         )
+
         first = [
             next(iter(inspect.signature(f).parameters))
             for f in (tree_causal_conv1d, tree_chunk_gated_delta_rule)
         ]
     except Exception:
         return None
+    use_fla_autotuner(tree_gated_delta_rule)
     # TRL < 1.19 takes (hidden_states, ..., tree, conv), not the stock op first: use the torch tree there.
     if first != ["conv", "chunk"]:
         return None

@@ -10,6 +10,7 @@ import {
   type PasteNode,
   richPasteMarkdown,
 } from "../src/features/chat/utils/rich-paste.ts";
+import { cpuNow } from "./helpers/cpu-clock.ts";
 
 type Child = PasteNode | string;
 function el(tag: string, attrs: Record<string, string> | Child = {}, ...kids: Child[]): PasteNode {
@@ -672,11 +673,11 @@ test("long whitespace runs convert in linear time", () => {
     el("body", el("table", el("tr", el("td", { style: "white-space:pre-wrap" }, run(" ")), el("td", run("\u00a0"))))),
     el("body", el("div", { style: "white-space:pre-wrap" }, el("b", "a\n\n".repeat(20_000)))),
   ];
-  const start = performance.now();
+  const start = cpuNow();
   for (const body of bodies) htmlNodeToMarkdown(body);
   const plain = run(" ");
   richPasteMarkdown({ types: ["text/html"], getData: (type: string) => (type === "text/html" ? "<b>x</b>" : plain) }, () => el("body", el("b", "q")));
-  assert.ok(performance.now() - start < 1000);
+  assert.ok(cpuNow() - start < 1000);
 });
 
 test("layout non-breaking spaces in preformatted spans become spaces", () => {

@@ -174,11 +174,7 @@ function readAuthToken(): string | null {
     : localStorage.getItem("unsloth_auth_token");
 }
 
-export async function fetchDeviceType(options?: {
-  force?: boolean;
-  detectHardware?: boolean;
-  confirmTorch?: boolean;
-}): Promise<DeviceType> {
+export async function fetchDeviceType(options?: HealthReadOptions): Promise<DeviceType> {
   const { fetched } = usePlatformStore.getState();
   if (fetched && !options?.force && !options?.detectHardware)
     return usePlatformStore.getState().deviceType;
@@ -251,7 +247,12 @@ function confirmTorchLater(): void {
   }, TORCH_CONFIRM_POLL_MS);
 }
 
-type HealthReadOptions = { force?: boolean; detectHardware?: boolean; confirmTorch?: boolean };
+type HealthReadOptions = {
+  force?: boolean;
+  detectHardware?: boolean;
+  confirmTorch?: boolean;
+  loadTorch?: boolean;
+};
 
 async function readHealth(
   options: HealthReadOptions | undefined,
@@ -280,7 +281,7 @@ async function readHealthOnce(
     // Only an authed, explicit visit may probe cold hardware.
     const healthUrl = apiUrl(
       options?.detectHardware && token
-        ? `/api/health?detect_hardware=true${options.confirmTorch ? "&confirm_torch=true" : ""}`
+        ? `/api/health?detect_hardware=true${options.confirmTorch ? "&confirm_torch=true" : ""}${options.loadTorch ? "&load_torch=true" : ""}`
         : "/api/health",
     );
     let sent = ++lastReadSent;
