@@ -397,14 +397,15 @@ def flux2_pick_mismatch(
     gguf_filename: Optional[str],
     base_repo: Optional[str],
     hf_token: Optional[str] = None,
+    allow_network: bool = True,
 ) -> Optional[str]:
     if not gguf_filename or not str(getattr(fam, "name", "")).startswith("flux.2"):
         return None
     want = flux2_base_inner_dim(base_repo)
     if want is None:
         return None
-    got = flux2_inner_dim_for_pick(repo_id, gguf_filename, hf_token)
-    if got is not None and got != want:
+    got = flux2_inner_dim_for_pick(repo_id, gguf_filename, hf_token, allow_network = allow_network)
+    if got not in (None, want) and allow_network:
         got = _revalidated_inner_dim(repo_id, gguf_filename, hf_token, got)
     return flux2_mismatch_reason(
         Path(str(gguf_filename)).name,
@@ -574,8 +575,9 @@ def assert_flux2_pick_compatible(
     gguf_filename: Optional[str],
     base_repo: Optional[str],
     hf_token: Optional[str] = None,
+    allow_network: bool = True,
 ) -> None:
-    reason = flux2_pick_mismatch(fam, repo_id, gguf_filename, base_repo, hf_token)
+    reason = flux2_pick_mismatch(fam, repo_id, gguf_filename, base_repo, hf_token, allow_network)
     if reason is not None:
         raise ValueError(reason)
 
