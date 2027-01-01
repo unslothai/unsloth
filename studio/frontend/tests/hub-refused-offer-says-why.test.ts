@@ -8,6 +8,7 @@ import test from "node:test";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 register("./helpers/settings-api-resolver.mjs", import.meta.url);
+const planRefusals = await import("../src/lib/plan-refusal.ts");
 const jsx = await import("react/jsx-runtime");
 
 const FAST = { kind: "fast_fp8", repoId: "org/model", loadKind: "pipeline", note: "8 bits." };
@@ -49,6 +50,7 @@ async function click(refusedKinds: string[], filename?: string) {
     },
     "@/lib/diffusion-pipeline-load-target": { diffusionStagingEntries: (entries: unknown) => entries },
     "@/lib/diffusion-route-pick": { diffusionFileKind: () => (filename ? "single_file" : "pipeline") },
+    "@/lib/plan-refusal": planRefusals,
     "@/lib/toast": { toast: { error: (_: string, more: { description: string }) => (said.error = more.description) } },
     "../stores/inventory-events": { useInventoryVersion: () => 1 },
     "../stores/hf-token-store": { useHfTokenStore: () => "" },

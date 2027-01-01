@@ -672,7 +672,7 @@ def test_mlx_export_push_to_a_reused_folder_does_not_upload_its_leftovers(
 
 
 @pytest.mark.parametrize("mlx", [True, False])
-def test_merged_push_leaves_out_the_adapter_the_save_moved_aside(tmp_path, monkeypatch, mlx):
+def test_merged_push_leaves_out_what_the_save_moved_aside(tmp_path, monkeypatch, mlx):
     calls: list[str] = []
     seen: dict = {}
     if mlx:
@@ -683,6 +683,7 @@ def test_merged_push_leaves_out_the_adapter_the_save_moved_aside(tmp_path, monke
         push = backend.export_merged_model
     export_dir = tmp_path / "export"
     moved = export_dir / "lora_adapter_before_merge"
+    before = export_dir / "weights_before_this_save"
     export_dir.mkdir()
     (export_dir / "adapter_config.json").write_text("{}")
     _age(export_dir)
@@ -696,6 +697,8 @@ def test_merged_push_leaves_out_the_adapter_the_save_moved_aside(tmp_path, monke
     ):
         moved.mkdir()
         os.replace(export_dir / "adapter_config.json", moved / "adapter_config.json")
+        before.mkdir()
+        (before / "model.safetensors").write_bytes(b"old")
         save(save_directory, tokenizer, save_method = save_method, token = token)
 
     backend.current_model.save_pretrained_merged = move_then_save
@@ -706,7 +709,7 @@ def test_merged_push_leaves_out_the_adapter_the_save_moved_aside(tmp_path, monke
     assert success is True, message
     assert backend.current_model.merges == ["merged_16bit"]
     assert "model.safetensors" in seen["uploaded"]
-    assert not [name for name in seen["uploaded"] if "adapter" in name]
+    assert not [name for name in seen["uploaded"] if "adapter" in name or "before" in name]
     assert (moved / "adapter_config.json").is_file()
 
 

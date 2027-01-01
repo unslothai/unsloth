@@ -3,7 +3,10 @@
 
 from __future__ import annotations
 
+import io
+import base64
 import pytest
+from PIL import Image
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -821,3 +824,68 @@ def test_headless_requests_never_build_the_live_previewer(monkeypatch):
     )
     assert resp.status_code == 200, resp.json()
     assert backend.previews == [(False, False)]
+
+
+def _real_png(width, height):
+    out = io.BytesIO()
+    Image.new("RGB", (width, height), (90, 120, 40)).save(out, format = "PNG")
+    return out.getvalue()
+
+
+class _EditCapableBackend(_FakeBackend):
+    def __init__(self, workflows = ("edit",)):
+        super().__init__()
+        self._workflows = list(workflows)
+
+    def status(self):
+        return {**super().status(), "workflows": list(self._workflows)}
+
+    def generate(self, **kwargs):
+        edit_extra = {
+            k: kwargs.pop(k)
+            for k in ("workflow", "init_image", "reference_images", "mask_image", "strength")
+            if k in kwargs
+        }
+        result = super().generate(**kwargs)
+        self.calls[-1].update(edit_extra)
+        return result
+
+
+def test_openai_image_edits_multipart_b64_and_image_array(monkeypatch):
+    backend = _EditCapableBackend(workflows = ("edit",))
+    monkeypatch.setattr(diffusion_module, "get_diffusion_backend", lambda: backend)
+    cli, store, _save = _make_client(backend)
+    monkeypatch.setattr(gallery_module, "save", _save)
+    monkeypatch.setattr(gallery_module, "image_b64", lambda i: "QUJD" if i in store else None)
+    resp = cli.post(
+        "/v1/images/edits",
+        data = {"prompt": "make it sunny", "size": "256x256", "response_format": "b64_json"},
+        files = [
+            ("image[]", ("first.png", _real_png(64, 96), "image/png")),
+            ("image[]", ("second.png", _real_png(32, 32), "image/png")),
+        ],
+    )
+    assert resp.status_code == 200, resp.json()
+    assert resp.json()["data"] == [{"b64_json": "QUJD"}]
+    call = backend.calls[0]
+    assert call["workflow"] == "edit"
+    assert base64.b64decode(call["init_image"]) == _real_png(64, 96)
+    assert [base64.b64decode(i) for i in call["reference_images"]] == [_real_png(32, 32)]
+
+
+def test_openai_image_edits_rejects_missing_image_and_non_edit_model(monkeypatch):
+    backend = _EditCapableBackend(workflows = ("txt2img",))
+    monkeypatch.setattr(diffusion_module, "get_diffusion_backend", lambda: backend)
+    cli, _store, _save = _make_client(backend)
+    missing = cli.post("/v1/images/edits", data = {"prompt": "edit"})
+    assert missing.status_code == 400
+    assert missing.json()["error"]["param"] == "image"
+
+    unsupported = cli.post(
+        "/v1/images/edits",
+        data = {"prompt": "edit", "response_format": "b64_json"},
+        files = [("image", ("pic.png", _real_png(64, 96), "image/png"))],
+    )
+    assert unsupported.status_code == 400
+    assert unsupported.json()["error"]["param"] == "model"
+    assert backend.calls == []

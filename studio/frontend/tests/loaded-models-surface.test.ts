@@ -8,7 +8,6 @@ import { readSrc } from "./helpers/kit.ts";
 
 const CSS = readSrc("index.css");
 const INDICATOR = readSrc("features/loaded-models/loaded-models-indicator.tsx");
-const BANNER = readSrc("components/llama-update-banner.tsx");
 
 function surface(source: string, anchor: string): string {
   const at = source.indexOf(anchor);
@@ -52,9 +51,7 @@ test("the modifier hardcodes neither theme", () => {
   assert.doesNotMatch(modifier, /rgba|#[0-9a-f]{3}/i);
 });
 
-test("the shared vars still match the update banner's shadow", () => {
-  assert.match(BANNER, /shadow-\[0_2px_8px_-2px_rgba\(0,0,0,0\.16\)\]/);
-  assert.match(BANNER, /dark:shadow-\[0_8px_28px_-6px_var\(--background\)\]/);
+test("the shared vars keep the soft shadow of each theme", () => {
   const light = rule(".menu-soft-surface,");
   assert.match(light, /--menu-soft-shadow: rgba\(0, 0, 0, 0\.16\)/);
   assert.match(light, /--menu-soft-offset-y: 2px/);

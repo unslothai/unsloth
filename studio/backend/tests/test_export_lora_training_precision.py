@@ -111,7 +111,8 @@ def test_export_of_an_older_runs_checkpoint_keeps_the_runs_training_precision(
 
 @pytest.mark.parametrize("background", [False, True])
 def test_checkpoints_of_a_4bit_run_record_it(tmp_path, monkeypatch, background):
-    core = pytest.importorskip("unsloth.models._async_checkpoint")
+    pytest.importorskip("unsloth_zoo")
+    from unsloth.models import _async_checkpoint as core
     import torch
     from core.training import trainer as trainer_mod
 

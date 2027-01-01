@@ -91,10 +91,11 @@ if (isTauri) {
     })
     .catch(() => undefined);
   watchCaptureRules((rules) => callNative("browser_capture_rules_set", { rules }));
-  const sendBlockAds = (enabled: boolean) => void callNative("browser_adblock_set", { enabled }).catch(() => undefined);
-  sendBlockAds(useBrowserPrefsStore.getState().blockAds);
+  const sendBlocking = ({ blockAds: enabled, blockHarmful: harmful }: { blockAds: boolean; blockHarmful: boolean }) =>
+    void callNative("browser_adblock_set", { enabled, harmful }).catch(() => undefined);
+  sendBlocking(useBrowserPrefsStore.getState());
   useBrowserPrefsStore.subscribe((state, previous) => {
-    if (state.blockAds !== previous.blockAds) sendBlockAds(state.blockAds);
+    if (state.blockAds !== previous.blockAds || state.blockHarmful !== previous.blockHarmful) sendBlocking(state);
   });
 }
 
