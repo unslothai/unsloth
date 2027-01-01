@@ -110,10 +110,9 @@ def test_an_update_that_skips_the_pass_tries_again(venv, monkeypatch, tmp_path) 
 def test_both_scripts_try_again_when_they_skip_the_pass(script) -> None:
     text = (REPO_ROOT / "studio" / script).read_text(encoding = "utf-8")
     skipped = text[text.index('step "python" "dependencies up to date"') :]
-    assert (
-        "--retry-security-floors"
-        in skipped[: skipped.index("\nfi\n" if script == "setup.sh" else "\n}\n")]
-    )
+    skipped = skipped[: skipped.index("\nfi\n" if script == "setup.sh" else "\n}\n")]
+    assert "--retry-security-floors" in skipped
+    assert "--add-missing-wheels" in skipped
 
 
 def test_the_limits_agree_with_the_versions_windows_gets() -> None:

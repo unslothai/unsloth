@@ -10,7 +10,9 @@ from transformers.modeling_utils import PreTrainedModel
 
 __all__ = [
     "converted_experts_format",
+    "pop_experts_format",
     "zoo_saves_mxfp4_dense",
+    "packed_stacks_by_parameter_name",
     "packed_experts_state_dict_hook",
     "packed_experts_load_pre_hook",
 ]
@@ -22,6 +24,13 @@ def converted_experts_format(path):
             return json.load(f).get("unsloth_experts_format")
     except Exception:
         return None
+
+
+def pop_experts_format(config):
+    # Own value only: the top config reads through to its text config. A stored None stays.
+    if vars(config).get("unsloth_experts_format") is None:
+        return None
+    return vars(config).pop("unsloth_experts_format", None)
 
 
 def zoo_saves_mxfp4_dense():
@@ -60,6 +69,44 @@ def packed_experts_state_dict_hook(module, state_dict, prefix, local_metadata):
     return state_dict
 
 
+def _packed_param(blocks, scales, dtype):
+    from unsloth_zoo.mxfp4_dequant import Mxfp4ExpertParam
+
+    param = Mxfp4ExpertParam(blocks, mxfp4_scales = scales, mxfp4_transposed = False, mxfp4_dtype = dtype)
+    param.ds_shape = param._original_shape
+    return param
+
+
+def _same_memory(a, b):
+    return b is not None and (a.device, a.shape, a.data_ptr()) == (b.device, b.shape, b.data_ptr())
+
+
+def packed_stacks_by_parameter_name(model, state_dict, swapped):
+    """unsloth_zoo's save patch decodes the module's stack under the parameter's name, not supplied blocks + scales.
+
+    A stack that is not the live one takes its place; the caller puts back the (module, name, param) in `swapped`."""
+    out = state_dict  # copied only for a rename: transformers 5 frees a supplied dict as it writes
+    for module_name, module in model.named_modules():
+        for name in ("gate_up", "down"):
+            stack = f"{module_name}.{name}" if module_name else name
+            param = module._parameters.get(f"{name}_proj")
+            if param is None or f"{stack}_blocks" not in out:
+                continue
+            if out is state_dict:
+                out = dict(state_dict)
+            blocks, scales = out.pop(f"{stack}_blocks"), out.pop(f"{stack}_scales", None)
+            live = _same_memory(blocks, param) and (
+                scales is None or _same_memory(scales, getattr(param, "mxfp4_scales", None))
+            )
+            # Fewer than 3 dimensions: the placeholder of a stack that offload_layers had moved out.
+            if not live and scales is not None and blocks.dim() > 2:
+                swapped.append((module, f"{name}_proj", param))
+                param = _packed_param(blocks, scales, getattr(param, "mxfp4_dtype", param.dtype))
+                module._parameters[f"{name}_proj"] = param
+            out[f"{stack}_proj"] = param
+    return out
+
+
 def packed_experts_load_pre_hook(module, state_dict, prefix, *args):
     # load_state_dict into a finalized stack needs one Mxfp4ExpertParam source.
     for name in ("gate_up", "down"):
@@ -71,13 +118,5 @@ def packed_experts_load_pre_hook(module, state_dict, prefix, *args):
             or scales not in state_dict
         ):
             continue
-        from unsloth_zoo.mxfp4_dequant import Mxfp4ExpertParam
-
-        loaded = Mxfp4ExpertParam(
-            state_dict.pop(blocks),
-            mxfp4_scales = state_dict.pop(scales),
-            mxfp4_transposed = False,
-            mxfp4_dtype = param.mxfp4_dtype,
-        )
-        loaded.ds_shape = loaded._original_shape
+        loaded = _packed_param(state_dict.pop(blocks), state_dict.pop(scales), param.mxfp4_dtype)
         state_dict[prefix + f"{name}_proj"] = loaded

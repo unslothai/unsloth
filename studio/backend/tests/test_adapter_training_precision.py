@@ -243,3 +243,35 @@ def test_gguf_run_records_its_base_file(tmp_path):
     cfg = json.loads((tmp_path / "adapter_config.json").read_text())
     assert cfg["unsloth_gguf_file"] == os.path.abspath(gguf)
     assert cfg["unsloth_training_method"] == "lora"
+
+
+@pytest.mark.parametrize(
+    "folder, own, run_base, expected",
+    [
+        ("checkpoint-2", {}, "org/dense", True),
+        ("checkpoint-2", {"unsloth_load_in_4bit": False}, "org/dense", False),
+        ("checkpoint-2", {}, "org/other", False),
+        ("exported", {}, "org/dense", False),
+        ("checkpoint-best", {}, "org/dense", False),
+    ],
+)
+def test_an_unmarked_checkpoint_loads_as_its_run_does(tmp_path, folder, own, run_base, expected):
+    from hub.services.models.common import _read_adapter_config
+    from routes.inference import _effective_load_in_4bit
+    from utils.models.checkpoints import with_run_precision
+
+    marks = {"unsloth_training_method": "qlora", "unsloth_load_in_4bit": True}
+    _adapter(tmp_path, {"base_model_name_or_path": run_base, **marks}, run_base)
+    (tmp_path / folder).mkdir()
+    base = {"base_model_name_or_path": "org/dense"}
+    mc = _adapter(tmp_path / folder, {**base, **own}, "org/dense")
+    assert _resolve_lora_4bit(mc, True) is _effective_load_in_4bit(mc, True) is expected
+    if expected:
+        read = with_run_precision(mc.path, _read_adapter_config(Path(mc.path)))
+        assert read == {**base, **marks}
+
+
+def test_a_checkpoint_that_names_no_base_takes_nothing(tmp_path):
+    from utils.models.checkpoints import with_run_precision
+    (tmp_path / "adapter_config.json").write_text(json.dumps({"unsloth_load_in_4bit": True}))
+    assert with_run_precision(tmp_path / "checkpoint-2", {"r": 8}) == {"r": 8}

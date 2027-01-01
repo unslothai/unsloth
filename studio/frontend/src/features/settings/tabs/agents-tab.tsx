@@ -52,6 +52,8 @@ import { Tick02Icon } from "@/lib/tick-icon";
 import { cn } from "@/lib/utils";
 import { ArrowUpRight01Icon } from "@hugeicons/core-free-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
+import { keepSame } from "@/lib/keep-same";
+import { visibleInterval } from "@/lib/visible-interval";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   useCallback,
@@ -879,7 +881,7 @@ export function AgentsTab() {
     try {
       const status = await getInferenceStatus();
       if (seq !== statusSeq.current) return;
-      setHealth(status);
+      setHealth((shown) => keepSame(shown, status));
       applyStatus(status);
       setStatusSettled(true);
     } catch {
@@ -890,10 +892,10 @@ export function AgentsTab() {
 
   useEffect(() => {
     void syncStatus();
-    const timer = window.setInterval(syncStatus, STATUS_POLL_MS);
+    const stopPolling = visibleInterval(syncStatus, STATUS_POLL_MS);
     return () => {
       ++statusSeq.current;
-      window.clearInterval(timer);
+      stopPolling();
     };
   }, [syncStatus]);
 

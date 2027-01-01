@@ -40,6 +40,30 @@ def test_which_adapters_live_in_the_projector(targets, kwargs, expected):
     assert not save_mod._trains_only_projector_parts(model.base_model.model)
 
 
+@pytest.mark.parametrize(
+    "targets, expected",
+    [(["encoder.proj"], True), (["encoder.proj", "language_model.proj"], False)],
+)
+def test_a_speech_tower_called_encoder_lives_there_too(targets, expected):
+    from types import SimpleNamespace
+
+    from peft import LoraConfig, get_peft_model
+
+    class Speech(torch.nn.ModuleDict):
+        get_decoder = get_input_embeddings = lambda self: self["language_model"]
+        get_output_embeddings = lambda self: None
+
+    parts = {
+        name: torch.nn.ModuleDict({"proj": torch.nn.Linear(4, 4)})
+        for name in ("encoder", "language_model")
+    }
+    model = get_peft_model(Speech(parts), LoraConfig(target_modules = targets))
+    model.get_base_model().config = SimpleNamespace(
+        get_text_config = lambda: "text", encoder_config = SimpleNamespace(model_type = "speech")
+    )
+    assert save_mod._trains_only_projector_parts(model) is expected
+
+
 @pytest.mark.parametrize("projector_works", [False, True])
 @pytest.mark.parametrize("needs_projector", [False, True])
 def test_no_gguf_without_the_lora(monkeypatch, tmp_path, needs_projector, projector_works):

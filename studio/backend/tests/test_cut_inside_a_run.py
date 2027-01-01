@@ -46,6 +46,9 @@ SWITCH = (
 )
 
 
+COMPACTED = "[Compacted to save room"
+
+
 def _text(text):
     return [{"type": "text", "text": text}]
 
@@ -439,12 +442,156 @@ def test_a_message_that_compacts_in_its_middle_is_read_once(chat, fits):
         _, report = chat.say(text)
         assert chat.payloads[first]["messages"][: len(before)] == before
         assert (report["boundary_messages"], report["boundary_exchanges"]) == saved
-    # Without the memory of this process the same part of the chat stays.
     turn_record._SENT.clear()
     llama_cpp._LIVE_TOOL_TURNS.clear()
-    _, report = chat.say("One more.")
-    assert not report["checkpoint_started"]
-    assert (report["boundary_messages"], report["boundary_exchanges"]) == saved
+    for again in (True, False):
+        assert chat.say("One more.")[1]["checkpoint_started"] == again
+
+
+@pytest.mark.parametrize("saved", [True, False])
+@pytest.mark.parametrize("template, thought", [(KEEPS, ""), (STRIPS, "I read on. ")])
+@pytest.mark.parametrize("calls", [0, 9])
+def test_a_run_that_fitted_is_cut_as_inside_it(chat, saved, template, thought, calls):
+    chat = chat(saved = saved, template = template, thought = thought)
+    _, report = chat.say("Read all files.", calls = 23 if not calls else 20)
+    assert not report
+    sent, report = chat.say("Make a commit. " + "x " * 800 * (not calls), calls = calls)
+    assert report["dropped_messages"]
+    kept = _results(_own(sent[-1]))
+    assert kept[0].startswith(COMPACTED) and "step 0-19 line" in "".join(kept) and len(kept) > 8
+    for text in ("Thanks.", "Bye."):
+        before = _own(sent[-1])
+        sent, report = chat.say(text)
+        assert _own(sent[0])[: len(before)] == before and not report.get("checkpoint_started")
+
+
+@pytest.mark.parametrize("told_by", ["the question", "the answer of the run"])
+def test_the_record_quotes_what_was_asked_since(chat, monkeypatch, told_by):
+    monkeypatch.setitem(globals(), "WINDOW", 4 * WINDOW)
+    chat = chat(saved = False)
+    wings = [
+        f"{a}{b}{c}{d}" for a in "bdfgk" for b in "aeiou" for c in "lrstv" for d in ("dor", "min")
+    ]
+    rows = [
+        f"The relay of the {wing} wing listens on port {4000 + i}." for i, wing in enumerate(wings)
+    ]
+
+    def output(command):
+        at = int(command.split("-")[1])
+        return "\n".join([command, *rows[at::88], "x" * 500, "end"])
+
+    chat.output = output
+    chat.say("Read all files.", calls = 88)
+    asked = f"Which port does the relay of the {wings[9]} wing listen on? "
+    if told_by != "the question":
+        chat.history[-1]["content"], asked = f"Left to do: the {wings[9]} wing.", "Go on. "
+    sent, report = chat.say(asked + "x " * 6000)
+    assert report["dropped_messages"] and rows[9] in _results(sent[0])[0]
+
+
+def test_a_finished_run_leaves_little_to_read_in_a_large_window(chat, monkeypatch):
+    monkeypatch.setitem(globals(), "WINDOW", 8 * WINDOW)
+    chat = chat()
+    chat.say("Read all files.", calls = 180)
+    sent, report = chat.say("Make a commit. " + "x " * 9000)
+    assert report["checkpoint_started"] and _results(_own(sent[0]))[0].startswith(COMPACTED)
+    assert 0 < report["prompt_tokens_after"] - 18000 // 3 - turn_record._RUN_TOKENS < 4096
+
+
+def test_a_run_that_still_fits_is_counted_once(chat, monkeypatch):
+    chat = chat(saved = False)
+    chat.say("Read all files.", calls = 15)
+    counted = []
+    monkeypatch.setattr(
+        chat.backend, "count_chat_tokens", lambda *a, **k: counted.append(1) or _tokens(*a)
+    )
+    _, report = chat.say("Thanks.")
+    assert not report and len(counted) == 1
+
+
+@pytest.mark.parametrize("saved", [True, False])
+def test_a_run_too_large_to_keep_is_not_brought_back(chat, saved):
+    chat = chat(saved = saved)
+    chat.output = lambda command: f"{command} line\n" * 480
+    chat.say("Read all files.", calls = 2)
+    sent, report = chat.say("Make a commit. " + "x " * 3000)
+    assert report["dropped_messages"] and not turn_record._SENT
+    before = _own(sent[-1])
+    assert _own(chat.say("Thanks.")[0][0])[: len(before)] == before
+
+
+def test_a_run_whose_calls_share_one_id_is_dropped_once(chat):
+    chat = chat(ids = "call_0")
+    chat.say("Read all files.", calls = 23)
+    sent, report = chat.say("Make a commit. " + "x " * 800)
+    assert report["checkpoint_started"]
+    before = _own(sent[-1])
+    sent, report = chat.say("Thanks.")
+    assert _own(sent[0])[: len(before)] == before and not report["checkpoint_started"]
+
+
+@pytest.mark.parametrize("finished", [True, False])
+def test_a_record_names_every_file_that_the_request_changed(finished):
+    def exchange(
+        at,
+        name,
+        path,
+        note,
+        result = "Edited.",
+    ):
+        call = {"id": f"c{at}", "function": {"name": name, "arguments": json.dumps({"path": path})}}
+        return [
+            {"role": "assistant", "content": note, "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": f"c{at}", "name": name, "content": result},
+        ]
+
+    rows = [
+        *exchange(0, "edit_file", "a.py", "a.py rounds twice."),
+        *exchange(1, "read_file", "b.py", "Now b.py."),
+        *exchange(2, "edit_file", "c.py", "c.py drops the last row."),
+        *exchange(3, "edit_file", "a.py", "It also needs an import."),
+        *exchange(4, "edit_file", "b.py", "b.py too.", "Error: no such text."),
+        *exchange(5, "read_file", "d.py", "Now d.py."),
+        *exchange(6, "edit_file", "d.py", "d.py leaks."),
+    ]
+    exchanges = turn_record._exchanges(rows)
+    notes = turn_record._Notes(exchanges[:-1], exchanges[-1:], False, finished = finished)
+    notes.name_changes(1000)
+    listed = [
+        "a.py: a.py rounds twice. It also needs an import.",
+        "c.py: c.py drops the last row.",
+        "d.py: d.py leaks.",
+    ]
+    assert notes.changed == listed
+    text = notes.texts(notes.listed(1000))[0]
+    head = "Every file that this request changed" + " until this list was made" * (not finished)
+    assert "\n".join([head + ":", *(f"- {line}" for line in listed)]) in text
+    notes.name_changes(21)
+    assert notes.changed == ["a.py", "c.py", "d.py"]
+    notes.name_changes(20)
+    assert notes.changed == ["(1 more, changed before these)", "c.py", "d.py"]
+
+
+def test_a_page_read_between_the_edits_hides_none_of_them():
+    rows = []
+    for at, (name, arguments) in enumerate(
+        [
+            ("web_search", {"url": "https://example.com/a"}),
+            ("edit_file", {"path": "a.py"}),
+            ("web_search", {"url": "https://example.com/a"}),
+            ("edit_file", {"path": "b.py"}),
+            ("web_search", {"url": "https://example.com/a"}),
+        ]
+    ):
+        call = {"id": f"c{at}", "function": {"name": name, "arguments": json.dumps(arguments)}}
+        rows += [
+            {"role": "assistant", "content": "", "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": f"c{at}", "name": name, "content": f"Row {at}."},
+        ]
+    notes = turn_record._Notes(turn_record._exchanges(rows), [], False)
+    assert notes.source_of == [2, 0, 2, 1, 2]
+    notes.name_changes(1000)
+    assert notes.changed == ["a.py", "b.py"]
 
 
 @pytest.mark.parametrize("window", [8180, 8225, 8765])
@@ -695,7 +842,7 @@ def test_after_a_restart_the_chat_compacts_as_before(chat):
 @pytest.mark.parametrize(
     "change", ["smaller window", "edited", "another server", "another request"]
 )
-def test_a_cut_that_no_longer_fits_the_chat_compacts_as_before(chat, change):
+def test_a_cut_that_no_longer_fits_the_chat_is_made_anew(chat, change):
     chat = chat()
     chat.say("Read all files.", calls = CALLS)
     if change == "smaller window":
@@ -712,7 +859,10 @@ def test_a_cut_that_no_longer_fits_the_chat_compacts_as_before(chat, change):
                 message["tool_call_id"] = "new-" + message["tool_call_id"]
     sent, report = chat.say("Make a commit.")
     assert report["checkpoint_started"]
-    assert len(_results(sent[0])) < 8
+    assert _results(_own(sent[0]))[0].startswith(COMPACTED)
+    before = _own(sent[-1])
+    sent, report = chat.say("Thanks.")
+    assert _own(sent[0])[: len(before)] == before and not report["checkpoint_started"]
 
 
 def test_a_compacted_search_is_not_reused_after_file_removal(monkeypatch):
