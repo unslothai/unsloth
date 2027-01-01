@@ -94,6 +94,7 @@ def resolve_nemochonk(
     local_files_only = None,
     tokenizer = False,
     full_finetuning = False,
+    fast_inference = False,
 ):
     name = str(model_name)
     if os.path.isdir(name):
@@ -119,6 +120,9 @@ def resolve_nemochonk(
     # Before the weights are downloaded and converted.
     if full_finetuning and _released_folder(name, ["params.json"], **hub) is not None:
         raise NotImplementedError(FULL_FINETUNING_REFUSED)
+    if fast_inference and _released_folder(name, ["params.json"], **hub) is not None:
+        from .._vllm_registry import raise_if_vllm_lacks
+        raise_if_vllm_lacks(["NemoChonkForCausalLM"], "NemoChonk")
     path = ensure_converted(model_name, **hub)
     if path != model_name:
         register_nemochonk()

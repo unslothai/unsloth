@@ -2533,6 +2533,7 @@ class FastLanguageModel(FastLlamaModel):
                 kwargs.get("cache_dir"),
                 kwargs.get("local_files_only"),
                 full_finetuning = full_finetuning,
+                fast_inference = fast_inference,
             )
             if resolved_name != model_name:
                 # The converted copy is a local folder: it has no hub revision and no 4-bit twin.
@@ -3574,6 +3575,7 @@ class FastModel(FastBaseModel):
                 kwargs.get("cache_dir"),
                 kwargs.get("local_files_only"),
                 full_finetuning = full_finetuning,
+                fast_inference = fast_inference,
             )
             if resolved_name != model_name:
                 model_name, revision, use_exact_model_name = resolved_name, None, True
@@ -4032,6 +4034,9 @@ class FastModel(FastBaseModel):
             )
             fast_inference = False
             _drop_vllm_engine_kwargs(kwargs)
+        if fast_inference and model_config is not None:
+            from ._vllm_registry import raise_if_vllm_cannot_load
+            raise_if_vllm_cannot_load(model_config)
         _vllm_old_gpu = _vllm_needs_newer_gpu(model_types) if fast_inference else None
         if _vllm_old_gpu is not None:
             print(
