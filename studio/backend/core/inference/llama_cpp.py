@@ -6822,13 +6822,22 @@ _GPU_OOM_REPLAN = threading.local()
 class _OomReservePlan(Exception):
     """Plan again with one more reserve step: this restart keeps too little more free than the crashed launch."""
 
-    def __init__(self, full_kv: bool = False):
-        super().__init__(full_kv)
-        self.full_kv = full_kv
+    def __init__(
+        self,
+        full_kv: bool = False,
+        slots: int = 0,
+        drafter: bool = False,
+    ):
+        super().__init__(full_kv, slots, drafter)
+        self.full_kv, self.slots, self.drafter = full_kv, slots, drafter
 
 
 def _full_kv(argv, env) -> bool:
     return all(_kv_bytes_per_elem(t) >= 2 for t in _effective_main_cache_types(argv, env))
+
+
+def _has_drafter(argv, env) -> bool:
+    return any(t.startswith("draft-") for t in _accumulated_spec_types(argv, env))
 
 
 def _plan_again_after_gpu_oom(load: Callable):
@@ -6843,25 +6852,36 @@ def _plan_again_after_gpu_oom(load: Callable):
         with self._serial_load_lock:
             try:
                 crashed = getattr(self, "_gpu_oom_crashed_launch", None)
-                full_kv = crashed is not None and _full_kv(*crashed)
+                full_kv, today = crashed is not None and _full_kv(*crashed), _OomReservePlan()
+                # The context gives way before the chats, and these before the drafter.
+                plans = [(0, False, False)]
+                for keeps in ((True, True), (False, True), (False, False)):
+                    plans += [(step, *keeps) for step in range(1, _GPU_OOM_REPLANS + 1)]
                 # The last plan is the one without more reserve, and it starts as it is.
-                for step in (*range(_GPU_OOM_REPLANS + 1), None):
+                for step, keeps_slots, keeps_drafter in (*plans, (None, False, False)):
+                    if keeps_slots and (today.slots < 2 or not intent.n_parallel_from_default):
+                        continue
+                    if keeps_drafter and not (keeps_slots or today.drafter):
+                        continue
                     self._gpu_oom_extra_steps = step or 0
                     self._gpu_oom_checks_plan = step is not None
+                    self._gpu_oom_keeps_slots = today.slots if keeps_slots else 0
+                    self._gpu_oom_keeps_drafter = keeps_drafter and today.drafter
                     # With more reserve the context gives way, not the 16-bit K/V: 8 bits are less exact.
                     _GPU_OOM_REPLAN.keeps_full_kv = bool(step and full_kv)
                     try:
                         return load(self, intent, load_cancel_event = load_cancel_event)
                     except _OomReservePlan as plan:
-                        full_kv = full_kv or plan.full_kv
+                        if not step:
+                            today, full_kv = plan, full_kv or plan.full_kv
                         if self._cancel_event.is_set() or (
                             load_cancel_event is not None and load_cancel_event.is_set()
                         ):
                             logger.info("Load cancelled while Studio planned the restart")
                             return False
             finally:
-                self._gpu_oom_extra_steps = 0
-                self._gpu_oom_checks_plan = False
+                self._gpu_oom_extra_steps = self._gpu_oom_keeps_slots = 0
+                self._gpu_oom_checks_plan = self._gpu_oom_keeps_drafter = False
                 _GPU_OOM_REPLAN.keeps_full_kv = False
 
     return wrapped
@@ -54556,6 +54576,9 @@ class LlamaCppBackend:
         _as_auto_ubatch_cap = _as_auto_try.ubatch_cap if _as_auto_trial else 0
         n_parallel = intent.n_parallel
         _slots_from_default = intent.n_parallel_from_default
+        _oom_slots_kept = getattr(self, "_gpu_oom_keeps_slots", 0)
+        if _oom_slots_kept and _slots_from_default:
+            n_parallel, _slots_from_default = _oom_slots_kept, False
         if _as_auto_trial and not _as_auto_try.own_settings:
             n_ctx = 0
             if not _as_auto_try.keep_kv:
@@ -63328,6 +63351,8 @@ class LlamaCppBackend:
                         # A trial plan may carry Studio's own slots as not default, so ask the intent too.
                         if (
                             not (_slots_from_default or intent.n_parallel_from_default)
+                            or _oom_slots_kept
+                            and self.n_moe_layers > 0
                             or _extra_args_n_parallel(extra_args, env = {}) is not None
                         ) and _moe_switch(_KEEP_SLOTS_ENV) != "off":
                             # Slots set by hand stay: what does not fit runs from RAM.
@@ -75420,13 +75445,23 @@ class LlamaCppBackend:
                             getattr(self, "_gpu_oom_checks_plan", False)
                             and not label
                             and not _spawn_attempt
-                            and not self._keeps_more_free_than_crashed(
-                                _spawn_argv, _attempt_env, extra_args
+                            and not (
+                                self._keeps_more_free_than_crashed(
+                                    _spawn_argv, _attempt_env, extra_args
+                                )
+                                and (
+                                    not self._gpu_oom_keeps_drafter
+                                    or _has_drafter(_spawn_argv, _attempt_env)
+                                )
                             )
                         ):
                             self._drop_attempt_files()
                             _say_held_lines(drop = True)
-                            raise _OomReservePlan(_full_kv(_spawn_argv, _attempt_env))
+                            raise _OomReservePlan(
+                                _full_kv(_spawn_argv, _attempt_env),
+                                _extra_args_n_parallel(_spawn_argv, _attempt_env) or 1,
+                                _has_drafter(_spawn_argv, _attempt_env),
+                            )
                         _say_held_lines()
                         logger.info(
                             f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(_spawn_argv))}"

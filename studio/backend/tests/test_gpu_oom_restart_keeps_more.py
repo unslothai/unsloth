@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
 
 import core.inference.llama_cpp as llama_cpp
@@ -202,6 +204,46 @@ def test_more_reserve_shortens_the_context_before_16_bit_kv_goes(tmp_path, kv):
     assert llama_cpp._kv_step_enabled()
 
 
+@pytest.mark.parametrize(
+    "chats, drafter, kept",
+    [
+        ({"n_parallel": 4, "n_parallel_from_default": True}, False, [(4, False)] * 3),
+        (
+            {"n_parallel": 4, "n_parallel_from_default": True},
+            True,
+            [(4, True)] * 3 + [(0, True)] * 3,
+        ),
+        ({"n_parallel": 1, "n_parallel_from_default": True}, True, [(0, True)] * 3),
+        ({"n_parallel": 4}, False, []),
+    ],
+    ids = ["chats", "both", "one-chat", "typed"],
+)
+def test_chats_go_after_the_context_and_the_drafter_last(tmp_path, chats, drafter, kept):
+    backend, intent, _plans = _special_backend(tmp_path, lambda _reserve: 1815)
+    intent = dataclasses.replace(intent, **chats)
+    _spawn(backend, intent)
+    backend._process.poll = lambda: 1
+    backend._healthy = False
+    backend._note_gpu_oom_strike(intent)
+    keeps_more, seen = backend._keeps_more_free_than_crashed, []
+    if drafter:
+        fit_target = backend._device_fit_target_argv
+        backend._device_fit_target_argv = lambda cmd, *a: fit_target(
+            [*cmd, "--spec-type", "draft-mtp"], *a
+        )
+
+    def note(*args):
+        seen.append((backend._gpu_oom_keeps_slots, backend._gpu_oom_keeps_drafter))
+        return keeps_more(*args)
+
+    backend._keeps_more_free_than_crashed = note
+    with llama_cpp._automatic_recovery_load():
+        _spawn(backend, intent)
+    # The last plan is not compared.
+    assert seen == [(0, False), *kept, *[(0, False)] * 3]
+    assert (backend._gpu_oom_keeps_slots, backend._gpu_oom_keeps_drafter) == (0, False)
+
+
 def test_a_cancelled_restart_plans_no_further(tmp_path):
     backend, intent, plans = _special_backend(tmp_path, lambda _reserve: 1815)
     _spawn(backend, intent)
@@ -274,3 +316,6 @@ def test_a_whole_model_moves_to_ram_instead_of_starting_as_it_crashed(tmp_path):
             ), cell
             assert keeps[1] or not keeps[0], cell
         assert int(H.flag(launches[2], "--fit-target")) >= 2048, cell
+    # The context gives way before the chats: the restart that crashed the same way again had three.
+    row = next(row for cell, (row, *_rest) in rows.items() if cell.endswith("|19700"))
+    assert [H.flag(argv, "--parallel") for argv, _env in row["restarts"]] == ["3", "2"]
