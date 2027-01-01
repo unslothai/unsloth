@@ -97,6 +97,7 @@ _INFERENCE_SUFFIXES = (
     # endswith avoids matching *-progress / */cancel.
     "/images/generate",
     "/images/generations",
+    "/images/edits",
     "/video/generate",
 )
 
@@ -107,6 +108,7 @@ _INFERENCE_EXACT_PATHS = frozenset({"/v1/videos", "/api/inference/videos"})
 _NON_LLM_SLOT_SUFFIXES = (
     "/images/generate",
     "/images/generations",
+    "/images/edits",
     "/video/generate",
     "/videos",
 )
