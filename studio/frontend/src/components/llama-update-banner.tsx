@@ -510,7 +510,7 @@ export function LlamaUpdateBanner({
       }
       data-testid="llama-update-banner"
     >
-      <div className="toast-surface relative flex max-h-[calc(100dvh_-_2rem_-_var(--studio-window-chrome-top,0px))] min-h-0 grow flex-col overflow-hidden rounded-2xl bg-white px-5 pb-4 pt-5 shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] dark:bg-card dark:shadow-[0_8px_28px_-6px_var(--background)]">
+      <div className="toast-surface relative flex max-h-[calc(100dvh_-_2rem_-_var(--studio-window-chrome-top,0px))] min-h-0 grow flex-col overflow-hidden rounded-2xl bg-white px-5 pb-4 pt-5 [box-shadow:var(--composer-shadow)] dark:bg-card">
         {applying ? null : (
           <button
             type="button"
@@ -700,7 +700,7 @@ function SkippedNotice({
       }}
       data-testid="llama-update-skipped"
     >
-      <div className="toast-surface relative flex items-center gap-1 rounded-[calc(var(--radius-lg)+2px)] bg-white py-2.5 pl-5 pr-[calc(44px*var(--ui-space-scale,1))] shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] dark:bg-card dark:shadow-[0_8px_28px_-6px_var(--background)]">
+      <div className="toast-surface relative flex items-center gap-1 rounded-[calc(var(--radius-lg)+2px)] bg-white py-2.5 pl-5 pr-[calc(44px*var(--ui-space-scale,1))] [box-shadow:var(--composer-shadow)] dark:bg-card">
         <output
           className="mr-2 block min-w-0 grow truncate text-ui-13 text-foreground"
           title={message}
