@@ -116,6 +116,23 @@ const SENTENCES: Record<string, string[]> = {
     "ئەڭ يېقىن پويىز ئىستانسىسى قەيەردە؟ مەن بىلەت سېتىۋالماقچىمەن.",
     "كۆپ رەھمەت سىزگە",
   ],
+  el: [
+    "Πού είναι ο πλησιέστερος σταθμός τρένου; Θέλω να αγοράσω ένα εισιτήριο.",
+    "Ευχαριστώ πολύ",
+  ],
+  hy: [
+    "Որտե՞ղ է մոտակա երկաթուղային կայարանը։ Ես ուզում եմ տոմս գնել։",
+    "Շնորհակալություն",
+  ],
+  ka: [
+    "სად არის უახლოესი მატარებლის სადგური? ბილეთის ყიდვა მინდა.",
+    "გმადლობთ",
+  ],
+  kn: ["ಹತ್ತಿರದ ರೈಲು ನಿಲ್ದಾಣ ಎಲ್ಲಿದೆ? ನಾನು ಟಿಕೆಟ್ ಖರೀದಿಸಬೇಕು.", "ಧನ್ಯವಾದಗಳು"],
+  ml: ["അടുത്തുള്ള റെയിൽവേ സ്റ്റേഷൻ എവിടെയാണ്? എനിക്ക് ഒരു ടിക്കറ്റ് വാങ്ങണം.", "നന്ദി"],
+  pa: ["ਸਭ ਤੋਂ ਨੇੜਲਾ ਰੇਲਵੇ ਸਟੇਸ਼ਨ ਕਿੱਥੇ ਹੈ? ਮੈਂ ਟਿਕਟ ਖਰੀਦਣੀ ਹੈ।", "ਧੰਨਵਾਦ"],
+  si: ["ළඟම ඇති දුම්රිය ස්ථානය කොහෙද? මට ටිකට් එකක් ගන්න ඕනේ.", "ස්තූතියි"],
+  lo: ["ສະຖານີລົດໄຟທີ່ໃກ້ທີ່ສຸດຢູ່ໃສ? ຂ້ອຍຢາກຊື້ປີ້.", "ຂອບໃຈ"],
   hmn: [
     "Lub chaw nres tsheb ciav hlau nyob qhov twg? Kuv xav yuav ib daim pib.",
     "Nyob zoo, ua tsaug ntau.",
@@ -200,6 +217,19 @@ test("decomposed accents and uppercase links read like any other text", () => {
     ),
     "de",
   );
+});
+
+test("a few Greek letters in other text do not make it Greek", () => {
+  assert.equal(
+    detectTranslateLanguage("The angle α and the angle β add up to π."),
+    "en",
+  );
+  assert.equal(detectTranslateLanguage("Δx"), null);
+});
+
+test("Lao and Thai are told apart", () => {
+  assert.equal(detectTranslateLanguage("ສະບາຍດີ"), "lo");
+  assert.equal(detectTranslateLanguage("สวัสดี"), "th");
 });
 
 test("only the start of a long text is read", () => {
