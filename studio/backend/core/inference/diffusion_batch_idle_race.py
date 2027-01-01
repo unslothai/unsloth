@@ -99,13 +99,12 @@ def step_ended() -> None:
 
 
 def decoding() -> bool:
-    """This idle render goes on to the decode: it has more steps left than it draws."""
     left = _STEPS_LEFT.get()
     return left is not None and len(left) > 1
 
 
 def picture_decoded() -> None:
-    """An idle render that decodes ends here: its picture is neither counted nor kept."""
+    """Ends an idle render at its decode: the picture is neither counted nor kept."""
     left = _STEPS_LEFT.get()
     if left is not None:
         left[0] = 0

@@ -6527,8 +6527,6 @@ DECODE_AFTER_LOAD_ENV = "UNSLOTH_DIFFUSION_DECODE_AFTER_LOAD"
 
 
 def _first_decode_builds(state: Any) -> bool:
-    """An install (no stored compile for this model) on one NVIDIA card, with a decoder that stays there and that a
-    request can stop between two blocks. Radeon cards are not measured."""
     raw = (os.environ.get(DECODE_AFTER_LOAD_ENV) or "").strip().lower()
     ctx = getattr(state, "compile_cache_ctx", None)
     if raw in ("0", "false", "no", "off") or ctx is None or getattr(ctx, "hit", True):
@@ -6541,12 +6539,12 @@ def _first_decode_builds(state: Any) -> bool:
     vae = getattr(state.pipe, "vae", None)
     if is_rocm_torch(torch) or not isinstance(vae, torch.nn.Module) or _has_offload_hook(vae):
         return False
-    # The stop hooks would be compiled into a compiled decoder: the first picture would compile it again.
+    # Stop hooks would make the first picture recompile a compiled decoder.
     if getattr(vae, "_unsloth_compiled_decode", False):
         return False
     if getattr(vae, "_unsloth_decode_blocks_bypassed", False) or not _decoder_blocks(vae):
         return False
-    # A step cache depends on the step count, and this pass draws only two steps.
+    # A step cache is tied to the step count; this pass draws two.
     if getattr(state, "transformer_cache", None) or _on_two_cards(state.pipe):
         return False
     return {p.device.type for p in vae.parameters()} == {"cuda"} and not page_read_ahead._busy()
@@ -6560,7 +6558,6 @@ def _first_picture_size(state: Any) -> int:
 
 
 def _decoder_blocks(vae: Any) -> list:
-    """By name, for every family's decoder: ResnetBlock2D, QwenImageResidualBlock, WanResample, DCUpBlock2d."""
     return [
         m
         for m in getattr(vae, "decoder", vae).modules()
@@ -6570,9 +6567,7 @@ def _decoder_blocks(vae: Any) -> list:
 
 @contextmanager
 def _decode_stops(vae: Any, cancel: Any):
-    """A request met by an idle pass's decode waits for one block of the decoder, not for the whole picture."""
     from .stop_pacing import stop_before_calls
-
     def check() -> None:
         if cancel.is_set():
             raise StopRequested(DIFFUSION_CANCELLED_MSG)
@@ -25873,7 +25868,6 @@ class DiffusionBackend:
         if transformer is None:
             return True
         compiles = state.after_load == "compile"
-        # After an install the decoder's kernels are missing too: 2.7 s of the first picture on an RTX 5060 Ti.
         decodes = compiles and _first_decode_builds(state)
         left = [3, "decode"] if decodes else [2 if compiles else 1]
         side = _first_picture_size(state) if decodes else 1024

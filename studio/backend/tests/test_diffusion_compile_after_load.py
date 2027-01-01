@@ -409,7 +409,6 @@ def test_one_step_warms_a_model_that_does_not_compile(engine):
 
 @pytest.fixture
 def install(engine, compiles, monkeypatch):
-    """The first load of an installation: compiled blocks, no stored compile, the decoder on the card."""
     import core.inference.diffusion as d
     from core.inference import rocm_bf16
 
@@ -439,7 +438,7 @@ def test_an_install_decodes_once_after_the_load(install):
     b, state = install.b, install.state
     assert b.after_load_pass(state) is True
     assert install.drawn() == [0, 1, "decode"] and install.released == [1]
-    assert state.generation_count == 0  # neither counted nor kept
+    assert state.generation_count == 0
     assert not idle.racing() and not idle.decoding() and not b._generate_lock.locked()
 
 
@@ -611,7 +610,7 @@ def test_the_picture_after_a_stopped_decode_is_the_same_and_its_memory_is_free(
     handles = [m.register_forward_hook(seen) for m in blocks]
     monkeypatch.setattr(b, "generate", generate)
     gc.collect()
-    gc.disable()  # the frames of the stop must not keep the decoder's tensors until a collection
+    gc.disable()
     try:
         assert b.after_load_pass(state) is False
         assert len(made) == stop_after and all(ref() is None for ref in made)
@@ -619,7 +618,7 @@ def test_the_picture_after_a_stopped_decode_is_the_same_and_its_memory_is_free(
         gc.enable()
         for handle in handles:
             handle.remove()
-    assert install.released == [1]  # the card's cache is handed back
+    assert install.released == [1]
     assert all(not m._forward_pre_hooks for m in vae.modules())
     with torch.no_grad():
         assert torch.equal(vae.decode(latents).sample, expected)
