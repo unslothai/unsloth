@@ -279,15 +279,34 @@ def _full_is_refused(model: _Model, target: Any) -> bool:
     return not _is_trusted_diffusion_repo(model.base)
 
 
+def _full_is_one_file(model: _Model) -> bool:
+    """LTX-2.3 and the split LTX-2.5 release: their repositories hold no Diffusers pipeline."""
+    from .video_families import ltx_pick_version
+    from .video_ltx25 import is_ltx25_single_file_base
+
+    if is_ltx25_single_file_base(model.base):
+        return True
+    return (ltx_pick_version(model.base) or ("",))[0] == "2.3"
+
+
 def _full_cannot_load(model: _Model, target: Any) -> bool:
     if not model.video:
         return False
     from .video import h3_fp16_host_shortfall, ltx25_fp16_host_shortfall
+    from .video_fp16_host import fp16_video_host_shortfall
 
     fam = model.family
     return bool(
         h3_fp16_host_shortfall(fam, target, model_kind = "pipeline")
         or ltx25_fp16_host_shortfall(fam, target, model_kind = "pipeline", **_ltx25_request(model))
+        # "none": the weights alone decide, and left to Auto the encoder is looked up on the Hub.
+        or fp16_video_host_shortfall(
+            fam,
+            target,
+            model_kind = "single_file" if _full_is_one_file(model) else "pipeline",
+            base = model.base,
+            text_encoder_quant = "none",
+        )
     )
 
 

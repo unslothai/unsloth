@@ -1073,6 +1073,16 @@ def assert_video_precision_available(
         if shortfall is not None:
             logger.error("video.ltx25_host_ram: refusing load: %s", shortfall)
             raise RuntimeError(shortfall)
+    _refuse_fp16_host_ram(
+        fam,
+        gpu_ordinal,
+        model_kind = model_kind,
+        checkpoint_repo = checkpoint_repo,
+        checkpoint_filename = checkpoint_filename,
+        base_repo = base_repo,
+        text_encoder_quant = text_encoder_quant,
+        speed_mode = speed_mode,
+    )
     if precision_fallback_allowed():
         return
     pinned = normalize_transformer_quant(transformer_quant)
@@ -1121,6 +1131,43 @@ def assert_video_precision_available(
             )
             if refusal is not None:
                 raise RuntimeError(refusal)
+
+
+def _refuse_fp16_host_ram(
+    fam: Any,
+    gpu_ordinal: Optional[int],
+    *,
+    model_kind: str,
+    checkpoint_repo: Optional[str],
+    base_repo: Optional[str],
+    **request: Any,
+) -> None:
+    """A card without bf16: the models whose 16-bit weights the load turns into float32 in RAM."""
+    if not fp16_promotes_to_fp32(fam) or model_kind not in ("pipeline", "single_file"):
+        return
+    from .video_fp16_host import fp16_video_host_shortfall
+
+    with diffusion_device_scope(gpu_ordinal):
+        target = (
+            resolve_diffusion_device_target()
+            if gpu_ordinal is None
+            else resolve_diffusion_device_target(ordinal = gpu_ordinal)
+        )
+        shortfall = fp16_video_host_shortfall(
+            fam,
+            target,
+            model_kind = model_kind,
+            checkpoint_repo = checkpoint_repo,
+            base = (
+                checkpoint_repo
+                if model_kind == "pipeline"
+                else resolve_video_base_repo(fam, base_repo, checkpoint_repo)
+            ),
+            **request,
+        )
+    if shortfall is not None:
+        logger.error("video.fp16_host_ram: refusing load: %s", shortfall)
+        raise RuntimeError(shortfall)
 
 
 def _moved_quant_refusal(pinned: str, placement: str) -> str:
