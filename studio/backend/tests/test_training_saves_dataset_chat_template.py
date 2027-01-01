@@ -17,7 +17,7 @@ from unittest.mock import MagicMock  # noqa: E402
 
 import jinja2  # noqa: E402
 import pytest  # noqa: E402
-from datasets import Dataset  # noqa: E402
+from datasets import Dataset, IterableDataset  # noqa: E402
 
 
 _STUBBED: list[str] = []
@@ -48,6 +48,7 @@ _stub_if_missing("trl", ("SFTTrainer", "SFTConfig"))
 
 from core.training import trainer as tmod  # noqa: E402
 from utils.datasets import format_and_template_dataset  # noqa: E402
+from utils.datasets.format_detection import without_columns_read_before_text  # noqa: E402
 
 for _name in reversed(_STUBBED):
     sys.modules.pop(_name, None)
@@ -107,6 +108,7 @@ def _train_with(
     format_type = "auto",
     with_eval = False,
     train_on_completions = False,
+    is_cpt = False,
 ):
     captured = {} if captured is None else captured
     monkeypatch.setattr(tmod, "SFTConfig", lambda **kwargs: kwargs, raising = False)
@@ -137,6 +139,7 @@ def _train_with(
             output_dir = str(tmp_path),
             eval_dataset = dataset_info["dataset"] if with_eval else None,
             train_on_completions = train_on_completions,
+            is_cpt = is_cpt,
         )
     assert captured, "SFTTrainer was never built, so this asserts nothing"
     assert captured["tokenizer"] is trainer.tokenizer
@@ -217,6 +220,15 @@ def test_a_model_with_its_own_template_keeps_it(trainer, tmp_path, monkeypatch):
             "raw",
             ["prompt", "completion"],
         ),
+        (
+            {
+                "text": ["A plain document."],
+                "prompt": [[{"role": "user", "content": "Hi"}]],
+                "completion": [[{"role": "assistant", "content": "Hello!"}]],
+            },
+            "raw",
+            ["prompt", "completion"],
+        ),
         ({"input_ids": [[1, 2, 3]], "labels": [[-100, 2, 3]], "text": ["Hi"]}, "auto", []),
         ({"text": ["A plain document."], "source": ["web"]}, "raw", []),
     ],
@@ -264,3 +276,51 @@ def test_a_pair_of_messages_reaches_the_sft_trainer_only_to_mask_its_history(
     for split in ("train_dataset", "eval_dataset"):
         assert "assistant\nBlue" in captured[split]["text"][0]
         assert ({"prompt", "completion"} <= set(captured[split].column_names)) is masks
+
+
+def test_continued_pretraining_trains_the_text_beside_a_pair(trainer, tmp_path, monkeypatch):
+    captured = {}
+    monkeypatch.setattr(
+        sys.modules["unsloth"], "UnslothTrainer", lambda **kw: captured.update(kw), raising = False
+    )
+    monkeypatch.setattr(
+        sys.modules["unsloth"], "UnslothTrainingArguments", lambda **kw: kw, raising = False
+    )
+    rows = {"text": ["A plain document."], "prompt": ["web"], "completion": ["page"]}
+    _train_with(
+        trainer,
+        Dataset.from_dict(rows),
+        tmp_path,
+        monkeypatch,
+        captured = captured,
+        format_type = "raw",
+        with_eval = True,
+        is_cpt = True,
+    )
+    assert captured["train_dataset"].column_names == ["text"]
+    assert captured["eval_dataset"].column_names == ["text"]
+
+
+_CHAT_PROMPT = [{"role": "user", "content": "Hi"}]
+_CHAT_ANSWER = [{"role": "assistant", "content": "Hello!"}]
+
+
+@pytest.mark.parametrize(
+    "pairs, kept",
+    [
+        ([(_CHAT_PROMPT, _CHAT_ANSWER), (_CHAT_PROMPT, "Hello!")], True),
+        ([(_CHAT_PROMPT, _CHAT_ANSWER), ("Hi", "Hello!")], False),
+        ([("Hi", "Hello!"), ("Hi", _CHAT_ANSWER)], False),
+        ([(_CHAT_PROMPT, _CHAT_ANSWER), ([], _CHAT_ANSWER)], False),
+        ([("Hi", None), (None, "Hello!")], False),
+    ],
+)
+def test_masking_keeps_a_pair_only_if_every_prompt_is_a_chat(pairs, kept):
+    def rows():
+        for prompt, completion in pairs:
+            yield {"text": "shown", "prompt": prompt, "completion": completion}
+
+    stream = IterableDataset.from_generator(rows)
+    columns = set(next(iter(without_columns_read_before_text(stream, True))))
+    assert columns == ({"text", "prompt", "completion"} if kept else {"text"})
+    assert set(next(iter(without_columns_read_before_text(stream, False)))) == {"text"}
