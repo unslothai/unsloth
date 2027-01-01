@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from typing import Any, Optional
 
@@ -92,6 +93,19 @@ def queued(thread_id: Optional[str], ids: list[str]) -> list[dict]:
             if os.path.isfile(file.get("path") or ""):
                 files[file["path"]] = file
     return list(files.values())
+
+
+def job_done(parts: list[dict]) -> Optional[dict]:
+    """What the run has reported already: the model sees its call and does not make it again."""
+    from core.claw.prompt import _call_arguments
+    from core.claw.tools import job_report
+
+    for part in parts:
+        if is_call(part) and part.get("toolName") == "job_done":
+            if str(part.get("result") or "").startswith("Recorded"):
+                args = json.loads(_call_arguments(part))
+                return job_report(args) if isinstance(args, dict) else None
+    return None
 
 
 def of_run(thread_id: Optional[str]) -> tuple[Optional[dict], list[dict], list[str]]:

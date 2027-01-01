@@ -785,15 +785,21 @@ def _bool(value: Any) -> bool:
     return str(value).strip().lower() in ("true", "yes", "1", "y", "on")
 
 
-def _job_done(context: ClawContext, args: dict) -> str:
-    notify = _bool(args.get("notify", False))
+def job_report(args: dict) -> dict:
+    """What a job_done call says."""
     message = str(_first(args, "message", "report", "text", "summary") or "").strip()
     state = _first(args, "state", "notes", "progress")
+    return {"notify": _bool(args.get("notify", False)), "message": message, "state": state}
+
+
+def _job_done(context: ClawContext, args: dict) -> str:
+    report = job_report(args)
+    notify, message, state = report["notify"], report["message"], report["state"]
     if notify and not message:
         return "Error: message is required when notify is true."
     if context.job_done is not None:
         return "job_done was already called for this run. Stop now."
-    context.job_done = {"notify": notify, "message": message, "state": state}
+    context.job_done = report
     if state is not None and context.job_slug:
         from core.claw import jobs
         try:

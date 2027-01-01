@@ -274,6 +274,7 @@ class JobRunner:
             context = claw.context(kind, job["slug"])
             context.thread_id, context.job_id = thread_id, job["id"]
             context.files += await asyncio.to_thread(carry.queued, thread_id, cut)
+            context.job_done = carry.job_done(before)
             orders = tasks if kind == "heartbeat" else workspace.read_job_goal(job["slug"])
             context.orders = "\n".join(orders)
             window = None

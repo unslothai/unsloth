@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -655,3 +656,48 @@ async def test_a_file_queued_before_a_failure_is_sent_with_the_later_reply(claw,
     await asyncio.sleep(0.3)
     assert attempts == [[], ["report.txt"]]
     assert len([s for s in fake.sent if s["method"] == "sendDocument"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_had_reported_before_it_failed_still_reports(claw, monkeypatch):
+    monkeypatch.setattr(runner, "RETRY_DELAYS_S", (0.05, 0.05))
+    service, script, fake = claw
+    run = _own_job("org/own-GGUF:Q4_K_M", deliver = "on_finding")
+    monkeypatch.setattr(scheduler, "_model_is_loaded", lambda model: True)
+    ready = {"ready": True, "loading": False, "model": "m", "context": 32768, "vision": False}
+
+    async def state(_model = None):
+        return ready
+
+    monkeypatch.setattr(service.models, "model_state", state)
+    report = {"notify": True, "message": "The disk is full.", "state": "seen"}
+    attempts = []
+
+    def reply(messages, context, thread):
+        attempts.append(context.job_done and context.job_done["message"])
+        if len(attempts) > 1:
+            return "All done."
+        result = tools.execute("job_done", report)
+        failure = TurnFailed("no_model", "Not now.")
+        part = {**_ran(result), "toolName": "job_done", "args": report}
+        failure.partial = [{**part, "argsText": json.dumps(report)}]
+        raise failure
+
+    script.reply = reply
+    _run_job(service, "own")
+    assert await _until(lambda: run().get("finishedAt"), 20)
+    assert attempts == [None, "The disk is full."]
+    assert (run()["outcome"], run()["message"]) == ("finding", "The disk is full.")
+    assert run()["delivered"]
+
+
+def test_only_a_report_that_was_accepted_counts():
+    def call(result):
+        report = {"notify": "true", "message": "Hi"}
+        return {**_ran(result), "toolName": "job_done", "args": report, "argsText": None}
+
+    assert (
+        carry.job_done([_ran("Recorded"), call("Error: message is required"), call(None)]) is None
+    )
+    found = carry.job_done([_ran(), call("Recorded. The run is complete; do not call more tools.")])
+    assert found == {"notify": True, "message": "Hi", "state": None}
