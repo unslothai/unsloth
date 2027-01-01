@@ -135,6 +135,23 @@ def test_a_server_stopped_while_the_request_was_failing_respawns_as_planned(monk
     assert loads == []
 
 
+@pytest.mark.parametrize("alive_for", [0.0, 2.0])
+def test_a_memory_crash_is_left_to_the_respawn_that_keeps_more_free(monkeypatch, alive_for):
+    proc = _Proc(-6, alive_for = alive_for)
+    b = _backend(proc, IDLE_TAIL + ["0.10.543.233 E CUDA error: out of memory"])
+    b._gpu_oom_process = proc
+    monkeypatch.setattr(b, "_server_socket_is_open", lambda: False)
+    loads, _ = _record_loads(monkeypatch, b)
+    respawned = threading.Event()
+    monkeypatch.setattr(b, "_respawn_if_dead", lambda: respawned.set() or True)
+    # A dead server: the caller respawns it. One that still ends: the recovery does.
+    recovers = b._maybe_recover_from_mtp_crash(RuntimeError("peer closed"))
+    assert recovers is bool(alive_for)
+    assert not recovers or respawned.wait(timeout = 10)
+    _settle(b)
+    assert loads == []
+
+
 @pytest.mark.parametrize("cut_by", ["drafter", "host_ram"])
 def test_the_crash_reload_keeps_the_served_context_and_slots(monkeypatch, cut_by):
     b = _backend(_Proc(-6))

@@ -83697,8 +83697,12 @@ class LlamaCppBackend:
         # Still serving: a transient error, so leave the caller its normal retry.
         if proc.poll() is None and self._server_socket_is_open():
             return False
-        # Stopped from outside, not crashed: the caller's respawn keeps MTP.
-        if not sidecar_oom and proc.poll() is not None and self._respawn_as_stopped(proc):
+        # Stopped from outside or out of GPU memory: the caller's respawn plans the restart and keeps MTP.
+        if (
+            not sidecar_oom
+            and proc.poll() is not None
+            and (self._respawn_as_stopped(proc) or self._died_of_gpu_oom(proc))
+        ):
             return False
         with self._mtp_runtime_fallback_lock:
             if self._mtp_runtime_fallback_in_progress:
@@ -83715,7 +83719,9 @@ class LlamaCppBackend:
                 if proc.poll() is None:
                     logger.debug("Generation error but llama-server is alive; keeping MTP.")
                     return
-                if not sidecar_oom and self._respawn_as_stopped(proc):
+                if not sidecar_oom and (
+                    self._respawn_as_stopped(proc) or self._died_of_gpu_oom(proc)
+                ):
                     # Release first: _respawn_if_dead defers to a reload in progress.
                     with self._mtp_runtime_fallback_lock:
                         self._mtp_runtime_fallback_in_progress = False
