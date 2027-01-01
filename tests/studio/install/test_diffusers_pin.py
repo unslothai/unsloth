@@ -508,8 +508,8 @@ def test_gitignore_covers_the_generated_snapshots():
 # Each floor is the earliest release with a win_arm64 wheel, per PyPI's file list.
 WIN_ARM64_FLOORS = [
     # av publishes cp311-abi3 plus a cp314t from 17.0.0. No release has a 3.13t wheel.
-    ("extras.txt", "av", "17.0.0"),
-    ("single-env/constraints.txt", "av", "17.0.0"),
+    ("extras.txt", "av", "17.0.0,<19.2"),
+    ("single-env/constraints.txt", "av", "17.0.0,<19.2"),
 ]
 
 
