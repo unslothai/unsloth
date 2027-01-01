@@ -20699,6 +20699,7 @@ class _PromptFreeFloor(NamedTuple):
     # 3% of the card, beside 512: what Studio plans and the row may raise
     planned_fit_targets: tuple = ()
     no_wsl: bool = False
+    by_hand_stays: bool = False
 
 
 # Without this wait the ROCm driver still counts freed memory for a few ms and the card fills up.
@@ -20790,6 +20791,8 @@ def _prompt_free_floor_launch(
     if row.linux_only and not _x86_64_linux():
         return False
     if row.no_wsl and _is_wsl():
+        return False
+    if row.by_hand_stays and not _FLASHNEXT_ENV.isdisjoint(os.environ):
         return False
     if row.pinned and not _argv_loads_pinned(cmd, env):
         return False
@@ -23688,17 +23691,56 @@ class _FlashnextCard(NamedTuple):
     planned: tuple  # 3% of the card, what Studio plans
     fit_target: int
     drafter: Optional[str] = "draft-mtp"
+    grow_floor: str = "304"
+    # MiB kept free while a long prompt borrows expert memory, and whether _FLASHNEXT_SHARED_SETS go with it
+    one_pass: tuple = (("576", False),)
+    # one of its variables set by hand leaves the whole launch alone
+    by_hand_stays: bool = False
 
 
 # A card that also shows the desktop has about 22,000 or 30,000 MiB.
-_FLASHNEXT_RTX40 = (89, (21 * 1024 + 256, _KV_LEND_FREE_MIB_24[1]), (96 * 1024, 160 * 1024))
+_FLASHNEXT_24 = ((21 * 1024 + 256, _KV_LEND_FREE_MIB_24[1]), (96 * 1024, 160 * 1024))
 _FLASHNEXT_CARDS = (
-    _FlashnextCard(*_FLASHNEXT_RTX40, "f16", ("736", "737"), 864),
-    _FlashnextCard(*_FLASHNEXT_RTX40, "q8_0", ("736", "737"), 864),
+    *(
+        _FlashnextCard(
+            89,
+            *_FLASHNEXT_24,
+            kv,
+            ("736", "737"),
+            864,
+            # A llama.cpp without the switch keeps its launch.
+            one_pass = (("704", True), ("576", False)),
+        )
+        for kv in ("f16", "q8_0")
+    ),
+    *(
+        _FlashnextCard(
+            86,
+            *_FLASHNEXT_24,
+            kv,
+            ("736", "737"),
+            928,
+            grow_floor = "336",
+            one_pass = (("704", True),),
+            by_hand_stays = True,
+        )
+        for kv in ("f16", "q8_0")
+    ),
     _FlashnextCard(120, (29 * 1024, 33 * 1024), (180 * 1024, 210 * 1024), "q8_0", ("978",), 1074),
-    # Studio plans no drafter here. An RTX 4080 kept only 215 MiB with this, so RTX 40 stays out.
-    _FlashnextCard(
-        120, _KV_LEND_FREE_MIB_16, (150 * 1024, 190 * 1024), "q8_0", ("512",), 672, None
+    # Studio plans no drafter here. On an RTX 4080 a fit target of 672 left 215 MiB and 736 left 251.
+    *(
+        _FlashnextCard(
+            sm,
+            _KV_LEND_FREE_MIB_16,
+            (150 * 1024, 190 * 1024),
+            "q8_0",
+            ("512",),
+            target,
+            None,
+            one_pass = (("576", True),),
+            by_hand_stays = sm == 89,
+        )
+        for sm, target in ((89, 800), (120, 672))
     ),
 )
 # llama.cpp adds prompt groups, each needing more memory, until this much is free (128 by default).
@@ -23870,7 +23912,10 @@ _PROMPT_FREE_FLOORS = (
     ),
     # Long prompts left 157 MiB free. RTX 4090, 149,742 tokens filled (2026-12-31): 289 MiB and prompts 1.12x to 1.16x;
     # with _FLASHNEXT_LEND_SETS and _FLASHNEXT_ONE_PASS_SETS 263 MiB, prompts 1.2x to 1.6x, writing 1.04x to 1.12x.
+    # b13749 left 252 to 266 MiB there, and 336 to 338 with LLAMA_MOE_PROMPT_LEND_FLOOR_MIB 704 instead of 576.
+    # RTX 3090, 148,942 tokens filled: 188 before, 384 MiB with all sets, prompts 1.09x to 1.41x, writing 1.00x to 1.09x.
     # RTX 5090, 201,567 tokens filled: 162 before, 474 MiB with all sets, prompts 1.17x to 1.65x, writing 1.01x to 1.08x.
+    # RTX 4080, 176,770 tokens filled: 87 before, 289 MiB with all sets, prompts 1.35x to 1.86x, writing 1.04x to 1.11x.
     # RTX 5070 Ti, 174,850 tokens filled: 119 before, 287 MiB with all sets, prompts 1.24x to 1.60x, writing 1.09x to 1.11x.
     *(
         _PromptFreeFloor(
@@ -23887,8 +23932,9 @@ _PROMPT_FREE_FLOORS = (
             planned_fit_targets = card.planned,
             # Windows programs share the card there: not measured.
             no_wsl = True,
+            by_hand_stays = card.by_hand_stays,
             sets = (
-                (_LM_GROW_FLOOR_ENV, "304"),
+                (_LM_GROW_FLOOR_ENV, card.grow_floor),
                 (_LM_LEND_RETRY_ENV, "1"),
                 ("LLAMA_MOE_PROMPT_CHAIN", "1"),
                 ("LLAMA_MOE_EXPERTS_AT", "1"),
@@ -24188,9 +24234,10 @@ _QWEN4_SPILL_PIN = _PinOptIn(
 )
 
 
-_FLASHNEXT_FREE_MIB = tuple(
-    dict.fromkeys((card.cuda_sm, card.free_mib) for card in _FLASHNEXT_CARDS)
+_FLASHNEXT_LENDERS = tuple(
+    {(card.cuda_sm, card.free_mib): card for card in _FLASHNEXT_CARDS}.values()
 )
+_PROMPT_LEND_FLOOR_ENV = "LLAMA_MOE_PROMPT_LEND_FLOOR_MIB"
 _KV_LEND_CELLS_FLASHNEXT = 20480
 _PROMPT_GROUP_SHARED_ENV = "LLAMA_SERVER_PROMPT_GROUP_SHARED"
 _FLASHNEXT_LEND_SETS = (
@@ -24203,11 +24250,22 @@ _FLASHNEXT_ONE_PASS_SETS = (
     ("LLAMA_MOE_PROMPT_LEND", "1"),
     (_LM_BATCH_ENV, "16384"),
     ("LLAMA_BATCH_CUTS_BALANCE", "0"),
-    ("LLAMA_MOE_PROMPT_LEND_FLOOR_MIB", "576"),
     ("LLAMA_MTP_HROWS_LEND", "1"),
 )
-# On 16 GB a chat that writes meanwhile would stop for 7 seconds, so it gets 4096 as before.
+# A chat that writes meanwhile would stop for 3.7 (RTX 4090) to 7 seconds (RTX 3090, 16 GB), so it gets 4096 as before.
 _FLASHNEXT_SHARED_SETS = ((_PROMPT_GROUP_SHARED_ENV, "4096"),)
+_FLASHNEXT_ENV = frozenset(
+    {
+        _LM_POOL_ENV,
+        _CUDA_GRAPH_RESERVE_ENV,
+        "LLAMA_KV_LEND",
+        "LLAMA_PROMPT_ONE_PASS_MIN",
+        _PROMPT_LEND_FLOOR_ENV,
+        *(name for row in _PROMPT_FREE_FLOORS if row.by_hand_stays for name, _ in row.sets),
+        *(name for name, _ in _FLASHNEXT_LEND_SETS),
+        *(name for name, _ in _FLASHNEXT_ONE_PASS_SETS + _FLASHNEXT_SHARED_SETS),
+    }
+)
 
 
 def _flashnext_room(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -24242,6 +24300,7 @@ def _flashnext_one_pass(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
             name in env
             for name in (
                 "LLAMA_ARG_BATCH",
+                _PROMPT_LEND_FLOOR_ENV,
                 *(name for name, _ in _FLASHNEXT_ONE_PASS_SETS + _FLASHNEXT_SHARED_SETS),
             )
         )
@@ -24254,6 +24313,7 @@ def _prompt_free_floor_argv(
     arch: Optional[str],
     free_mib: Optional[Sequence[int]],
     rocm: bool = False,
+    sm: Optional[Callable[[], Optional[int]]] = None,
 ) -> Optional[list[str]]:
     switch = _moe_switch(_PROMPT_FREE_FLOOR_SWITCH)
     if switch == "off" or len(free_mib or ()) != 1:
@@ -24270,9 +24330,13 @@ def _prompt_free_floor_argv(
             and arch in row.archs
             and (switch == "on" or row.free_mib[0] < free_mib[0] <= row.free_mib[1])
             and env.get("LLAMA_MOE_LAYER_MAJOR_POOL_MIB") == str(row.floor_mib)
+            # A floor set by hand comes without the rest of the row.
+            and not (row.name == _FLASHNEXT_QUANT and _LM_POOL_ENV in os.environ)
             and (not row.low_rest or env.get(_CUDA_GRAPH_RESERVE_ENV) == str(row.graph_reserve_mib))
             and _no_expert_cache_fits(cmd, env, row, free_mib[0])
             and _prompt_free_floor_launch(cmd, env, row = row)
+            # Only these rows have another target per card generation.
+            and (row.name != _FLASHNEXT_QUANT or sm is None or sm() in row.cuda_sms)
         ):
             out = list(cmd)
             flags = ("--fit-target", "-fitt")
@@ -25370,10 +25434,10 @@ _PIN_OPT_INS = (
             _QWEN4_ARCHS,
             when = _flashnext_lends,
             value = str(_KV_LEND_CELLS_FLASHNEXT),
-            free_mib = free,
+            free_mib = card.free_mib,
             drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
             sets = _FLASHNEXT_LEND_SETS,
-            cuda_sms = frozenset({sm}),
+            cuda_sms = frozenset({card.cuda_sm}),
             min_link_gbps = _PCIE_4_X16_GBPS,
             markers = (
                 _KV_LEND_FREE_KEEP_MARKER,
@@ -25381,7 +25445,7 @@ _PIN_OPT_INS = (
                 b"LLAMA_KV_LEND_REPLY_ROOM",
             ),
         )
-        for sm, free in _FLASHNEXT_FREE_MIB
+        for card in _FLASHNEXT_LENDERS
     ),
     *(
         _PinOptIn(
@@ -25391,9 +25455,9 @@ _PIN_OPT_INS = (
             _QWEN4_ARCHS,
             when = _flashnext_one_pass,
             value = "6144",
-            free_mib = free,
-            sets = _FLASHNEXT_ONE_PASS_SETS + shared,
-            cuda_sms = frozenset({sm}),
+            free_mib = card.free_mib,
+            sets = (*_FLASHNEXT_ONE_PASS_SETS, (_PROMPT_LEND_FLOOR_ENV, lend_floor), *shared),
+            cuda_sms = frozenset({card.cuda_sm}),
             min_link_gbps = _PCIE_4_X16_GBPS,
             markers = (
                 _PROMPT_LEND_REPAIRED_MARKER,
@@ -25401,8 +25465,9 @@ _PIN_OPT_INS = (
                 *(name.encode() for name, _ in shared),
             ),
         )
-        for sm, free in _FLASHNEXT_FREE_MIB
-        for shared in [_FLASHNEXT_SHARED_SETS if free == _KV_LEND_FREE_MIB_16 else ()]
+        for card in _FLASHNEXT_LENDERS
+        for lend_floor, slow in card.one_pass
+        for shared in [_FLASHNEXT_SHARED_SETS if slow else ()]
     ),
     # Lending alone reads 150K prompts 1% slower, so the build must also have LLAMA_MOE_PROMPT_CHAIN.
     _PinOptIn(
@@ -55410,7 +55475,9 @@ class LlamaCppBackend:
                 or _gemma_lend_fit_target_argv(cmd, env, arch, free_mib)
             )
             if raised is None and not self._typed_fit_target_stays(cmd, env):
-                raised = _prompt_free_floor_argv(cmd, env, arch, free_mib)
+                raised = _prompt_free_floor_argv(
+                    cmd, env, arch, free_mib, sm = lambda: self._single_cuda_gpu_sm(cards[0])
+                )
             raised = _qwen4_small_card_argv(raised or cmd, env, arch, total_mib) or raised
             if not self._typed_fit_target_stays(raised or cmd, env):
                 if not _card24_reserve_mib(
