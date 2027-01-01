@@ -294,6 +294,105 @@ def test_other_launches_on_rocm_keep_their_target(cmd, arch):
     assert L._gemma_rocm_fit_target_argv(cmd, {}, arch) is None
 
 
+def _card16(
+    ft = "512",
+    model = "NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf",
+    **kw,
+):
+    cmd = _cmd(ft, **{"cache": (), **kw})
+    cmd[2] = model
+    return cmd
+
+
+CARD16_ROOMS = {
+    "NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf": 1024,
+    "NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf": 1152,
+    "Qwen3.8-Flash-Next-UD-IQ1_S-00001-of-00003.gguf": 896,
+    "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf": 768,
+}
+
+
+@pytest.mark.parametrize(
+    "platform, hidden, more", [("linux", 0, 0), ("linux", 300, 300), ("win32", 0, 416)]
+)
+@pytest.mark.parametrize("model", CARD16_ROOMS)
+@pytest.mark.parametrize("have", ["512", "700"])
+@pytest.mark.parametrize("free", [(13313,), (16100,)])
+def test_a_16gb_radeon_keeps_room_for_full_chats(
+    monkeypatch, platform, hidden, more, model, have, free
+):
+    monkeypatch.setattr(sys, "platform", platform)
+    got = L._rocm_card16_fit_target_argv(_card16(have, model), {}, hidden, free)
+    small_draft = ["--spec-draft-n-ubatch", "256"] if "IQ2_XXS" in model else []
+    assert got == [*_card16(str(CARD16_ROOMS[model] + more), model), *small_draft]
+    assert L._rocm_card16_fit_target_argv(got, {}, hidden, free) is None
+
+
+def test_the_16gb_radeon_drafter_batch(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    plain = _card16(spec = ())
+    assert L._rocm_card16_fit_target_argv(plain, {}, 0, (16100,)) == _card16("1024", spec = ())
+    typed = [*_card16(), "--spec-draft-n-ubatch", "128"]
+    want = [*_card16("1024"), "--spec-draft-n-ubatch", "128"]
+    assert L._rocm_card16_fit_target_argv(typed, {}, 0, (16100,)) == want
+
+
+@pytest.mark.parametrize(
+    "cmd, free",
+    [
+        (_card16(model = "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"), (16100,)),
+        (_card16(model = "Qwen3.6-35B-A3B-UD-Q2_K_XL.gguf"), (16100,)),
+        (_card16("2048"), (16100,)),
+        (_card16(fit = "off"), (16100,)),
+        (_card16(), (13312,)),
+        (_card16(), (17409,)),
+        (_card16(), (16100, 16100)),
+        (_card16(), None),
+    ],
+)
+def test_other_radeon_launches_stay(cmd, free):
+    assert L._rocm_card16_fit_target_argv(cmd, {}, 0, free) is None
+
+
+def test_the_16gb_radeon_room_follows_the_measured_reserve_switch(monkeypatch):
+    monkeypatch.setenv(L._MEASURED_RESERVE_SWITCH, "0")
+    assert L._rocm_card16_fit_target_argv(_card16(), {}, 0, (16100,)) is None
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_a_typed_target_on_a_16gb_radeon_starts_as_before(tmp_path):
+    typed = {"extra_args": ("--fit-target", "512")}
+    arms = {"rxtyped": typed, "rxbefore": {**typed, "env": {L._MEASURED_RESERVE_SWITCH: "0"}}}
+    cell = "rocm-linux|qwen38_flash_next_q4kxl|v16|g4|r64|{}".format
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    ids = [cell(arm) for arm in arms]
+    plans = H.plan_variants(tmp_path, [(ids, {}, release)], {**H.PROFILES, **arms})[0]
+    now, before = (plans[cell(arm)][1] for arm in arms)
+    assert " ft=512 " in now and now.split(" env=")[0] == before.split(" env=")[0]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_16gb_radeon_launches_change_only_their_target(tmp_path):
+    arms = {"rxnew": {}, "rxoff": {"env": {L._MEASURED_RESERVE_SWITCH: "0"}}}
+    cell = "{}|{}|v16|g4|r64|{}".format
+    models = {
+        "nemochonk_95b_a7b_q4kxl": 1152,
+        "qwen38_flash_next_q4kxl": 896,
+        "qwen36_35b_a3b_q4kxl": 768,
+    }
+    groups = {"rocm-linux": 0, "rocm-win": 416}
+    ids = [cell(g, m, arm) for g in groups for m in models for arm in arms]
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    plans = H.plan_variants(tmp_path, [(ids, {}, release)], {**H.PROFILES, **arms})[0]
+    for group, hidden in groups.items():
+        for model, want in models.items():
+            new, off = (plans[cell(group, model, arm)][0]["argv"] for arm in arms)
+            assert H.flag(new, "--fit-target") == str(want + hidden), (group, model)
+            assert int(H.flag(off, "--fit-target")) < want + hidden, (group, model)
+            for name in ("-c", "--parallel", "--ubatch-size", "--spec-type", "--cache-type-k"):
+                assert H.flag(new, name) == H.flag(off, name), (group, model, name)
+
+
 QWEN4 = "cuda-linux|qwen4_35b_a3b_iq3xxs|v{}|g4|r32|auto"
 
 
@@ -635,6 +734,21 @@ def test_other_qwen4_launches_keep_the_planned_reserve(linux, cmd, env, arch, ca
     assert L._measured_reserve(cmd, env, arch, card) is None
 
 
+@pytest.mark.parametrize(
+    "ctx, reserve", [(32767, None), (65536, 768), (149760, 768), (163841, None)]
+)
+def test_experts_in_the_mapped_file_get_the_reserve_too(monkeypatch, linux, ctx, reserve):
+    monkeypatch.setattr(L, "_is_wsl", lambda: False)
+    cmd, env = _q11(ctx = str(ctx), load = "mmap"), {"LLAMA_MOE_CACHE_DEVICE": "0"}
+    row = L._measured_reserve(cmd, env, "qwen4exp", (12288,))
+    assert (row and (row.fit_target, row.grow_floor)) == (reserve and (reserve, 344))
+    assert L._measured_reserve(cmd, {}, "qwen4exp", (12288,)) is None
+    assert L._measured_reserve(cmd, env, "qwen4exp", (11264,)) is None
+    assert L._measured_reserve(cmd, {**env, "LLAMA_KV_LEND": "8192"}, "qwen4exp", (12288,)) is None
+    monkeypatch.setattr(L, "_is_wsl", lambda: True)
+    assert L._measured_reserve(cmd, env, "qwen4exp", (12288,)) is None
+
+
 @pytest.mark.parametrize("reads, floor", [(True, "288"), (False, None)])
 def test_the_floor_needs_a_build_that_reads_it(monkeypatch, linux, reads, floor):
     b = object.__new__(L.LlamaCppBackend)
@@ -656,8 +770,8 @@ def test_the_floor_needs_a_build_that_reads_it(monkeypatch, linux, reads, floor)
         (_card24(), {}, False, None),
         (_card24(), {FLOOR: "300"}, True, "300"),
         (_card24("1740"), {}, True, None),
-        (_card24(ubatch = "1536"), {}, True, None),
-        (_card24(ctx = "32768"), {}, True, None),
+        (_card24(ubatch = "1536"), {}, True, "448"),
+        (_card24(ctx = "32768"), {}, True, "448"),
     ],
 )
 def test_qwen4_on_24gb_groups_prompts_with_the_measured_floor(

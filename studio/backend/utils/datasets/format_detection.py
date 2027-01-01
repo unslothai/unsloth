@@ -6,6 +6,8 @@ from itertools import islice
 from typing import Optional
 
 from .cells import (
+    _NA_CELLS,
+    cell_text,
     letter_names_option,
     letter_needs_options,
     reading_columns,
@@ -14,6 +16,7 @@ from .cells import (
 )
 from .chat_media import chat_media, first_media_row
 from .raw_text import resolve_column_names
+from .vlm_processing import INSTRUCTION_COLUMNS
 
 
 def _keyword_in_column(keyword: str, col_name: str) -> bool:
@@ -624,6 +627,20 @@ def detect_custom_format_heuristic(dataset, skip = ()):
         for col in content_columns
         if col not in system_named and is_non_metadata_column(col) and has_keyword(col, user_words)
     ]
+    features = getattr(dataset, "features", None) or {}
+    answers = [
+        col
+        for col in assistant_potential
+        if _ANSWER_COLUMN.fullmatch(col)
+        and not hasattr(features.get(col), "int2str")
+        and sample[col] not in ([], {})
+        and cell_text(sample[col]).strip()
+    ]
+    options = option_columns(sample)
+    if answers and user_potential and not (options and _answer_names_option(rows, options)):
+        assistant_potential = [
+            col for col in assistant_potential if not has_keyword(col, ["explanation"])
+        ]
     assistant_candidates = []
     for col in assistant_potential:
         score = score_column(col, assistant_words, "assistant", len(assistant_potential))
@@ -1085,17 +1102,64 @@ _VIDEO_TEXT_KEYWORDS = (
     "response",
     "label",
 )
-# Same aliases as generate_smart_vlm_instruction.
-_VIDEO_QUESTION_KEYWORDS = (
-    "question",
-    "query",
-    "prompt",
-    "instruction",
-    "user_prompt",
-    "problem",
-    "input",
-    "inputs",
+_ANSWER_COLUMN = re.compile(
+    r"(?i)((multiple_choice|correct|final|gold|ground_truth|short)[ _-])?answers?"
+    r"|outputs?|responses?|completion|solution"
 )
+_CAPTION_WORDS = ("caption", "captions", "description", "text")
+
+
+def _names_hidden_option(sample, cell) -> bool:
+    options = next((v for k, v in sample.items() if k.lower() in ("options", "choices")), None)
+    if options is None:
+        options = [sample[column] for column in option_columns(sample)]
+    if isinstance(cell, (bool, list)) or not isinstance(options, list) or not options:
+        return False
+    answer = cell_text(cell).strip()
+    if answer in [cell_text(option).strip() for option in options]:
+        return False
+    if answer.isdecimal():
+        return int(answer) <= len(options)
+    question = next(
+        cell
+        for column, cell in sample.items()
+        if column.lower() in INSTRUCTION_COLUMNS and isinstance(cell, str) and cell.strip()
+    )
+    return letter_needs_options(question, options, answer)
+
+
+def _answers_beside(
+    sample,
+    text_column,
+    is_text = lambda column, cell: True,
+) -> list:
+    if not any(_keyword_in_column(word, text_column) for word in _CAPTION_WORDS) or not any(
+        column.lower() in INSTRUCTION_COLUMNS and isinstance(cell, str) and cell.strip()
+        for column, cell in sample.items()
+    ):
+        return []
+
+    def is_filled(column, cell):
+        if _is_image_value(cell) or _is_video_value(cell) or _names_hidden_option(sample, cell):
+            return False
+        if isinstance(cell, list):
+            return bool(cell) and isinstance(cell[0], str) and bool(cell[0].strip())
+        if isinstance(cell, str) and not is_text(column, cell) and cell in _NA_CELLS:
+            return False
+        return isinstance(cell, (str, int, float)) and bool(cell_text(cell).strip())
+
+    filled = [column for column, cell in sample.items() if is_filled(column, cell)]
+    answers = [column for column in filled if _ANSWER_COLUMN.fullmatch(column)]
+    if not answers and not _keyword_in_column("text", text_column):
+        # A CSV number in "label" is a class, not an answer.
+        answers = [
+            column
+            for column in filled
+            if column.lower() == "label"
+            and isinstance(sample[column], str)
+            and (is_text(column, sample[column]) or not sample[column].strip().isdecimal())
+        ]
+    return sorted(answers, key = lambda column: "answer" not in column.lower())
 
 
 def encoded_video(value):
@@ -1239,7 +1303,7 @@ def detect_video_columns(sample: dict) -> list:
     return columns
 
 
-def detect_video_structure(sample: dict):
+def detect_video_structure(sample: dict, is_text = lambda column, cell: True):
     if video_parts(sample.get("messages")):
         return {
             "format": "vlm_messages",
@@ -1266,7 +1330,11 @@ def detect_video_structure(sample: dict):
         return None
 
     text_col = _pick(_VIDEO_TEXT_KEYWORDS, scalars = True)
-    question_col = _pick(_VIDEO_QUESTION_KEYWORDS)
+    if text_col:
+        answers = _answers_beside(sample, text_col, is_text)
+        answers = [col for col in answers if not isinstance(sample[col], list)]
+        text_col = (answers or [text_col])[0]
+    question_col = _pick(INSTRUCTION_COLUMNS)
     return {
         "format": "video_text" if text_col else "unknown",
         "needs_conversion": True if text_col else None,
@@ -1559,7 +1627,8 @@ def detect_vlm_dataset_structure(dataset, pictures = None):
             "messages_column": None,
         }
 
-    video_structure = detect_video_structure(video_sample(dataset, sample))
+    is_text = text_cell_check(dataset)
+    video_structure = detect_video_structure(video_sample(dataset, sample), is_text)
     if video_structure is not None:
         return video_structure
 
@@ -1567,8 +1636,8 @@ def detect_vlm_dataset_structure(dataset, pictures = None):
     if picture_row is not None:
         sample = picture_row
 
-    column_names = set(sample.keys())
-    is_text = text_cell_check(dataset)
+    # In order, so that a tie has one winner in the check and in training.
+    column_names = list(sample)
 
     if "messages" in column_names:
         messages = sample["messages"]
@@ -1839,7 +1908,9 @@ def detect_vlm_dataset_structure(dataset, pictures = None):
 
         if candidates:
             candidates.sort(key = lambda x: x[1], reverse = True)
-            return candidates[0][0]
+            answers = _answers_beside(sample, candidates[0][0], is_text)
+            named = [col for col, _ in candidates if col in answers]
+            return (named or answers or [candidates[0][0]])[0]
 
         # `multiple_choice_answer` of VQAv2: a keyword match stops at an underscore.
         for col, value in sample.items():
