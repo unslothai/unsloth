@@ -20129,7 +20129,7 @@ def _qwen4_windows_desktop_prompts(cmd: Sequence[str], env: Mapping[str, str]) -
 
 
 def _qwen4_windows_24gb_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """Timed on an RTX 5090 at 22,400 and 23,564 MiB free."""
+    """Timed at 22,400 and 23,564 MiB free: RTX 5090 under Windows, RTX 4090 with this launch under Linux."""
     model = _model_file_name(_last_flag_value(cmd, frozenset({"-m", "--model"})))
     return (
         model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
@@ -20913,6 +20913,13 @@ def _argv_gguf_ints_match(
     from utils.models.gguf_metadata import read_gguf_ints  # noqa: PLC0415
 
     return read_gguf_ints(str(model), want) == want
+
+
+def _gemma4_e2b_or_e4b_on_gpu(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return not _args_keep_target_on_cpu(cmd, env) and any(
+        _argv_gguf_ints_match(cmd, env, {"gemma4.embedding_length": n_embd})
+        for n_embd in _GEMMA4V_CAUSAL_TEXT_N_EMBD
+    )
 
 
 # Leaves out a prompt pass whose checkpoint saves a later request at most this many tokens.
@@ -22435,6 +22442,14 @@ def _lends_kv(env: Mapping[str, str]) -> bool:
 
 def _kv_lend_carry_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _kv_lend_launch(cmd, env) and _lends_kv(env)
+
+
+def _inkling2_gives_back(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Not beside the prompt groups: never timed together, and the groups alone leave only 359 MiB free."""
+    groups = _inkling2_reads_in_groups(cmd, env) or (
+        _moe_switch("UNSLOTH_MOE_PROMPT_ONE_PASS") == "on" and _inkling2_prompt_groups(cmd, env)
+    )
+    return sys.platform.startswith("linux") and not groups and _kv_lend_carry_launch(cmd, env)
 
 
 def _kv_lend_draft_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -24645,7 +24660,7 @@ _PIN_OPT_INS = (
             when = _qwen4_windows_24gb_prompts,
             host = _x86_64_windows,
             free_mib = (21 * 1024, 24 * 1024),
-            cuda_sms = frozenset({120}),
+            cuda_sms = frozenset({89, 120}),
             min_link_gbps = _PCIE_4_X8_GBPS,
             markers = (b"LLAMA_MOE_EXPERTS_AT",),
         )
@@ -24969,6 +24984,17 @@ _PIN_OPT_INS = (
             min_link_gbps = _PCIE_4_X8_GBPS,
         )
         for free_mib, sms in _QWEN4_12GB_LEND_CARDS
+    ),
+    _PinOptIn(
+        _KV_LEND_KEEP_ENV,
+        "UNSLOTH_KV_LEND_KEEP",
+        _LLAMA_LIB_GLOBS,
+        _INKLING2_ARCHS,
+        value = _KV_LEND_KEEP_SETS[1][1],
+        when = _inkling2_gives_back,
+        free_mib = _KV_LEND_FREE_MIB_16,
+        sets = _KV_LEND_KEEP_SETS[2:4],
+        markers = (_KV_LEND_KEEP_MARKER,),
     ),
     # UD-Q4_K_XL has no room for this: its prompts took up to 1.3 times as long.
     _PinOptIn(
@@ -25559,6 +25585,20 @@ _PIN_OPT_INS = (
         when = _argv_fully_gpu_resident,
         host = _x86_64_linux_or_windows,
         hip_archs = frozenset({"gfx1151"}),
+    ),
+    # Value 2: E2B and E4B prompts use the matrix cores in the 32 KiB of shared memory AMD's Windows driver has; other cards ignore it.
+    # The marker leaves out builds before b13749-mix-44a481a that read 2 as their default, except b13729-mix-e7aa4c8.
+    _PinOptIn(
+        "GGML_VK_FA_DIRECT_512",
+        "UNSLOTH_VK_FA_DIRECT_512",
+        _GGML_VULKAN_LIB_GLOBS,
+        _GEMMA4_ARCHS,
+        backends = frozenset({"vulkan"}),
+        single_gpu = False,
+        when = _gemma4_e2b_or_e4b_on_gpu,
+        host = _x86_64_windows,
+        value = "2",
+        markers = (b"GGML_VK_ARGMAX_TOPK",),
     ),
     *_QWEN4_VK_PROMPT_PINS,
     # _plan_inkling2_hip_prompts asks the first and the last of these too.
