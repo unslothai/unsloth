@@ -62,12 +62,12 @@ try:
 except Exception:
     pass
 
-# Windows Ryzen AI with little RAM: make HIP return freed memory; must precede HIP init.
+# Windows Ryzen AI: make HIP return freed memory; must precede HIP init.
 try:
     from utils.rocm_pal_env import (
-        apply_windows_rocm_small_ram_default as _apply_windows_rocm_small_ram_default,
+        apply_windows_rocm_apu_cache_default as _apply_windows_rocm_apu_cache_default,
     )
-    _apply_windows_rocm_small_ram_default()
+    _apply_windows_rocm_apu_cache_default()
 except Exception:
     pass
 
