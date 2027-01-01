@@ -2627,7 +2627,7 @@ def gguf_expert_param_class():
             return [(t, half.contiguous()) for t, half in self._half_views(codes)]
 
         def _half_views(self, codes):
-            """The same where they lie, with the rows of the other half between; gguf_grouped_mm copies if it has to."""
+            """Strided views where the halves lie; gguf_grouped_mm copies if it has to."""
             half = codes.shape[1] // 2
             return [
                 (t, codes[:, i * half : (i + 1) * half, : _ref.row_bytes(t, self.packed_cols)])
