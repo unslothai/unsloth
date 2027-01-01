@@ -2850,10 +2850,8 @@ _MEMORY_NOTE = (
 def _card_memory(device):
     """(free, total) of the card, held to torch.cuda.set_per_process_memory_fraction: Studio's VRAM budget sets it."""
     free, total = torch.cuda.mem_get_info(device)
-    try:
-        fraction = float(torch.cuda.get_per_process_memory_fraction(device))
-    except Exception:
-        fraction = 1.0
+    limit = getattr(sys.modules.get("unsloth.models._utils"), "_memory_fraction", None)
+    fraction = 1.0 if limit is None else limit(device)
     if 0.0 < fraction < 1.0:
         total = int(total * fraction)
         free = max(0, min(free, total - torch.cuda.memory_reserved(device)))

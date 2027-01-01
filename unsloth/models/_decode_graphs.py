@@ -679,9 +679,15 @@ _WINDOWS_RESERVE_BYTES = 256 * 1024 * 1024 if sys.platform == "win32" else 0
 
 
 def _free_bytes(device):
-    free, _ = torch.cuda.mem_get_info(device)
+    free, total = torch.cuda.mem_get_info(device)
     allocated, reserved, _ = _allocator(device)
-    return max(0, free - _WINDOWS_RESERVE_BYTES) + reserved - allocated
+    free = max(0, free - _WINDOWS_RESERVE_BYTES) + reserved - allocated
+    limit = getattr(sys.modules.get("unsloth.models._utils"), "_memory_fraction", None)
+    fraction = 1.0 if limit is None else limit(device)
+    if 0.0 < fraction < 1.0:
+        # Studio's VRAM budget: PyTorch runs out of memory there, whatever the card still has.
+        free = min(free, max(0, int(total * fraction) - allocated))
+    return free
 
 
 def _empty_cache():

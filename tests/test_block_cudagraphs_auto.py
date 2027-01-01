@@ -162,12 +162,8 @@ def test_auto_keeps_graphs_off_when_gpu_bound(monkeypatch):
 def test_a_memory_budget_counts_as_the_whole_card(monkeypatch, budget_gb, ends):
     # Studio's VRAM budget caps PyTorch's allocator; the driver still reports 40 free GiB.
     layers, calls, _, _ = _harness(monkeypatch)
-    monkeypatch.setattr(
-        torch.cuda,
-        "get_per_process_memory_fraction",
-        lambda device = None: budget_gb / 80,
-        raising = False,
-    )
+    utils = types.SimpleNamespace(_memory_fraction = lambda device: budget_gb / 80)
+    monkeypatch.setitem(sys.modules, "unsloth.models._utils", utils)
     for _ in range(6):
         _step(layers, calls)
     auto = bc._CUDAGRAPH_STATE["auto"]

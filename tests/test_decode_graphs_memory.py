@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 import importlib.util
+import sys
 import types
 import warnings
 from pathlib import Path
@@ -864,3 +865,13 @@ def test_windows_keeps_a_reserve_of_the_free_memory(G, monkeypatch):
     assert G._free_bytes(CUDA0) == 800
     monkeypatch.setattr(G, "_WINDOWS_RESERVE_BYTES", 4000)
     assert G._free_bytes(CUDA0) == 200
+
+
+@pytest.mark.parametrize("fraction, left", [(1.0, 41), (0.25, 11), (0.05, 0)])
+def test_free_memory_ends_at_the_memory_budget(G, monkeypatch, fraction, left):
+    # GRPO rollouts run in the training process, where Studio's VRAM budget caps PyTorch.
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (40 * GB, 80 * GB))
+    G._allocator, G._WINDOWS_RESERVE_BYTES = lambda device: (9 * GB, 10 * GB, 10 * GB), 0
+    utils = types.SimpleNamespace(_memory_fraction = lambda device: fraction)
+    monkeypatch.setitem(sys.modules, "unsloth.models._utils", utils)
+    assert G._free_bytes(CUDA0) == left * GB
