@@ -144,6 +144,28 @@ def test_the_launch_keeps_65536(mac, change):
     assert mac.start() == 65536
 
 
+@pytest.mark.parametrize("error", [None, RuntimeError("out of memory")])
+def test_a_failed_start_goes_back_to_65536(mac, monkeypatch, error):
+    launches, load = [], lc.LlamaCppBackend.load_model
+
+    def healthy(*_args, **_kwargs):
+        if g._ctx_values(launches[-1])[-1] == "65536":
+            return True
+        if error:
+            raise error
+        return False
+
+    def load_model(self, *args, **kwargs):
+        self._wait_for_health = healthy
+        return load(self, *args, **kwargs)
+
+    monkeypatch.setattr(lc.LlamaCppBackend, "load_model", load_model)
+    assert mac.start(launches = launches) == 65536
+    got = [g._ctx_values(cmd)[-1] for cmd in launches]
+    assert (got[0], got[-1]) == ("262144", "65536") and len(got) <= 3, got
+    assert not lc._METAL_CONTEXT_PLAN.used and not lc._METAL_CONTEXT_PLAN.off
+
+
 def test_a_chosen_context_or_other_settings_are_left_alone(mac, monkeypatch):
     assert mac.start(n_ctx = 32768) == 32768
     assert mac.start(extra_args = ["--ubatch-size", "256"]) == 65536

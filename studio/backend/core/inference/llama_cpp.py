@@ -61525,6 +61525,7 @@ class LlamaCppBackend:
                                 effective_ctx = min(effective_ctx, _vram_fit_ctx)
                         if (
                             _METAL_LONG_CTX
+                            and not getattr(_METAL_CONTEXT_PLAN, "off", False)
                             and effective_ctx == _APPLE_AUTO_CTX
                             and _score_table_plan is None
                             and not explicit_ctx
@@ -61646,6 +61647,7 @@ class LlamaCppBackend:
                                         else effective_ctx
                                     )
                                     if effective_ctx > _APPLE_AUTO_CTX:
+                                        _METAL_CONTEXT_PLAN.used = True
                                         logger.info(
                                             "Auto context: %d tokens for all chats together, %d MiB of memory are free",
                                             effective_ctx,
