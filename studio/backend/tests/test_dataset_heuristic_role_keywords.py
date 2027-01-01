@@ -89,6 +89,27 @@ _CASES = [
 
 _ASSISTANT_LEFTOVER_CASES = [
     (
+        {"question": _MID, "answer": "8", "explanation": _LONG},
+        {"question": "user", "answer": "assistant"},
+    ),
+    (
+        {"question": _MID, "answer": "8", "explanation": "Two rows of four."},
+        {"question": "user", "answer": "assistant"},
+    ),
+    (
+        {"question": _MID, "answer": " ", "explanation": _LONG},
+        {"question": "user", "explanation": "assistant"},
+    ),
+    (
+        {"problem": _MID, "solution": _LONG, "answer": "8"},
+        {"problem": "user", "solution": "assistant"},
+    ),
+    (
+        # Without its options the letter says nothing.
+        {"question": _MID, "option_a": "x", "option_b": "y", "answer": "B", "explanation": _LONG},
+        {"question": "user", "explanation": "assistant"},
+    ),
+    (
         {"context": _LONG, "answer": _MID, "explanation": _MID},
         {"answer": "assistant", "context": "user"},
     ),
