@@ -405,3 +405,20 @@ def test_the_projector_goes_to_ram_before_layers_of_a_dense_model(tmp_path):
     assert (H.flag(again, "-ngl"), H.flag(again, "--fit")) == ("-1", "off")
     assert int(H.flag(again, "-c")) > 100_000
     assert H.flag(again, "--cache-type-k") is None
+
+
+def test_a_launch_that_lends_chat_memory_does_not_write_its_own_fit_target_again(tmp_path):
+    card = {"cuda_card": ("NVIDIA GeForce RTX 5060 Ti", "12.0"), "total_mib": 16311}
+    link = {"width": 8, "cpus": 32, "phys": 16}
+    profiles = {"5060": {**card, **link, "free_mib": 15_800, "gpu_oom_restarts": 1}}
+    cell = "cuda-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|5060"
+    (rows,) = H.plan_variants(
+        tmp_path, [([cell], {}, {"LAUNCH_PLAN_RELEASE": "1"})], profiles = profiles
+    )
+    row = rows[cell][0]
+    assert row["error"] is None
+    assert row["env_added"]["LLAMA_KV_LEND"] == "8192"
+    ((again, env),) = row["restarts"]
+    targets = [int(H.flag(a, "--fit-target").split(",")[0]) for a in (row["argv"], again)]
+    assert targets[1] >= targets[0] + 256
+    assert "LLAMA_KV_LEND" not in env

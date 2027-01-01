@@ -53743,7 +53743,8 @@ class LlamaCppBackend:
         ):
             # A target the user set is not raised; at 512 the grouped prompts leave less than 256 MiB free.
             rows = tuple(r for r in rows if r.when is not _gemma4_12gb_prompt_groups)
-        if margin is not None:
+        if margin is not None or self._gpu_oom_plans_again():
+            # They write their own fit target, also over the larger one of a restart after a memory crash.
             rows = tuple(
                 r
                 for r in rows
@@ -57445,9 +57446,7 @@ class LlamaCppBackend:
 
                     def _less_oom_reserve(cards: list) -> list:
                         # These placements count the whole card after a crash too; a plan made again must not.
-                        if _oom_try == _OomTry(checked = _oom_try.checked) or _user_sized_fit(
-                            extra_args
-                        ):
+                        if not self._gpu_oom_plans_again() or _user_sized_fit(extra_args):
                             return cards
                         return [(_idx, _free - _oom_headroom_mib) for _idx, _free in cards]
 
@@ -83527,6 +83526,11 @@ class LlamaCppBackend:
             # Never 0: the plan stays one after a crash.
             return max(1.0, wanted.reserve)
         return prior[1] * _GPU_OOM_HEADROOM_STEP_MIB + self._gpu_oom_extra_mib()
+
+    def _gpu_oom_plans_again(self) -> bool:
+        """Studio's own restart keeps too little more free, so this is one of the plans after it."""
+        wanted = getattr(self, "_gpu_oom_try", None)
+        return wanted is not None and wanted != _OomTry(checked = wanted.checked)
 
     def _gpu_oom_extra_mib(self) -> float:
         wanted = getattr(self, "_gpu_oom_try", None)
