@@ -22,6 +22,7 @@ from core.inference import diffusion_speed
 from core.inference import media_catalog, media_offers, video, video_families, video_minimax_h3
 from core.inference import diffusion_transformer_quant as tq
 from core.inference.diffusion_device import DiffusionDeviceTarget
+from test_video_routes import client as video_client  # noqa: F401
 
 _CATALOG = (
     Path(__file__).resolve().parents[2]
@@ -541,6 +542,29 @@ def test_ltx25_without_bf16_leads_with_what_its_load_accepts(
 )
 def test_ltx25_on_a_t4_by_the_ram(ltx_without_bf16, ram_gib, order):
     assert ltx_without_bf16(LTX, (7, 5), ram_gib)[0] == order
+
+
+def test_the_16_bit_row_of_ltx25_is_refused_with_its_reason(
+    ltx_without_bf16,
+    video_client,
+    monkeypatch,  # noqa: F811
+):
+    """As the download window asks for it: a 409 greys the row out, with this text."""
+    assert ltx_without_bf16(LTX, (7, 5), 51) == ([FAST, GGUF, FULL], ["int8"], False)
+    backend = video.VideoBackend()
+    planned = {"entries": [], "total_bytes": 0}
+    monkeypatch.setattr(backend, "download_plan", lambda *_a, **_k: planned)
+    monkeypatch.setattr(video, "get_video_backend", lambda: backend)
+
+    def plan(**precision):
+        return video_client.post(
+            "/api/inference/video/download-plan",
+            json = {"model_path": LTX, "model_kind": "pipeline", **precision},
+        )
+
+    full = plan(transformer_quant = "none", text_encoder_quant = "none")
+    assert full.status_code == 409 and "Not enough system RAM" in full.json()["detail"]
+    assert plan().status_code == 200
 
 
 @pytest.mark.parametrize(
