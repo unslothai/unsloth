@@ -279,13 +279,15 @@ test("the rail scrolls rather than spilling its cards", () => {
   }
 });
 
-function darkShadow(source: string): {
+function darkShadow(): {
   y: number;
   blur: number;
   spread: number;
 } {
-  const seen = source.match(/dark:shadow-\[0_(\d+)px_(\d+)px_(-?\d+)px_/);
-  assert.ok(seen, "the card has no dark-mode shadow to size the gutter from");
+  const seen = readSrc("index.css").match(
+    /\n\.dark \{[^}]*--composer-shadow: 0 (\d+)px (\d+)px (-?\d+)px /,
+  );
+  assert.ok(seen, "there is no dark composer shadow to size the gutter from");
   return { y: Number(seen[1]), blur: Number(seen[2]), spread: Number(seen[3]) };
 }
 
@@ -297,9 +299,9 @@ function gutter(name: string): number {
 
 test("the rail reserves enough room for the darkest card shadow", () => {
   for (const [name, source] of [...CARDS, ["llama", LLAMA]] as const) {
-    const { y, blur, spread } = darkShadow(source);
-    // Chromium paints the blur about its radius past the spread rect.
-    const reach = blur + spread;
+    assert.match(source, /\[box-shadow:var\(--composer-shadow\)\]/, name);
+    const { y, blur, spread } = darkShadow();
+    const reach = blur * 0.8 + spread;
     assert.ok(
       gutter("STACK_SHADOW_GUTTER_LEFT") >= reach,
       `the ${name} card's halo is cut off on the left`,

@@ -75,11 +75,20 @@ def _launch(
     return _flag(cmd, "--moe-cache-mib"), cmd
 
 
-@pytest.mark.parametrize("avail_gib, total_gib", [(13, 16), (10.5, 12.7), (11.3, 12.7)])
-def test_q4_on_a_16gb_pc_gets_the_cache(
-    tmp_path, _moe_cache_host, monkeypatch, avail_gib, total_gib
-):
-    value, cmd = _launch(tmp_path, monkeypatch, avail_gib = avail_gib, total_gib = total_gib)
+_RTX_4060_TI = {"sm": 89, "vram_mib": 16_022, "vram_total_mib": 16_380}
+
+
+@pytest.mark.parametrize(
+    "pc",
+    [
+        {"avail_gib": 13},
+        {"avail_gib": 10.5, "total_gib": 12.7},
+        {"avail_gib": 11.3, "total_gib": 12.7},
+        {**_RTX_4060_TI, "avail_gib": 12},
+    ],
+)
+def test_q4_on_a_16gb_pc_gets_the_cache(tmp_path, _moe_cache_host, monkeypatch, pc):
+    value, cmd = _launch(tmp_path, monkeypatch, **pc)
     assert value == "auto", cmd
     assert _launch.backend._moe_cache_ssd
     assert _flag(cmd, "--cache-ram") == "1024", cmd
@@ -98,7 +107,8 @@ def test_q4_on_a_16gb_pc_gets_the_cache(
         {"vram_mib": 19_900, "vram_total_mib": 20_470},
         {"vram_mib": 23_000, "vram_total_mib": 24_564},
         {"vram_mib": 12_500},
-        {"sm": 89},
+        {"sm": 89, "vram_mib": 7_800, "vram_total_mib": 8_188},
+        {"sm": 86},
         {"sm": 120, "vram_mib": 15_800, "vram_total_mib": 16_304},
         {"sm": None},
         {"wsl": True},
@@ -114,7 +124,8 @@ def test_q4_on_a_16gb_pc_gets_the_cache(
         "20gb-card",
         "24gb-card",
         "card-in-use",
-        "rtx40",
+        "rtx40-8gb",
+        "rtx30",
         "rtx50",
         "unknown-card",
         "wsl",
@@ -129,7 +140,7 @@ def test_todays_plan_stays(tmp_path, _moe_cache_host, monkeypatch, case):
 
 
 @pytest.mark.parametrize(
-    "case", [{"name": "Qwen4-35B-A3B-UD-Q5_K_XL.gguf"}, {"avail_gib": 9}, {"sm": 89}]
+    "case", [{"name": "Qwen4-35B-A3B-UD-Q5_K_XL.gguf"}, {"avail_gib": 9}, {"sm": 86}]
 )
 def test_the_switch_drops_the_limits(tmp_path, _moe_cache_host, monkeypatch, case):
     value, cmd = _launch(tmp_path, monkeypatch, switch = "on", **case)
@@ -268,3 +279,58 @@ def test_a_typed_cache_on_another_card_starts_as_before(
     cmd = [str(server), "-m", model, "--moe-cache-mib", "auto"]
     env = backend._pin_opt_in_spawn_env(cmd, {}, (0,)) or {}
     assert (env.get("LLAMA_MOE_CACHE_MAP_FIT") == "1") is want
+
+
+@pytest.mark.parametrize(
+    "case, want",
+    [
+        ({**_RTX_4060_TI, "avail_gib": 13.5}, False),
+        ({**_RTX_4060_TI, "avail_gib": 13.5, "switch": "on"}, True),
+        ({**_RTX_4060_TI, "avail_gib": 10.5}, True),
+        ({"avail_gib": 13.5}, True),
+    ],
+    ids = ["rtx40-keeps-its-drafter", "rtx40-switch", "rtx40-less-ram", "t4"],
+)
+def test_experts_that_fit_in_ram_need_no_cache(tmp_path, _moe_cache_host, monkeypatch, case, want):
+    model = {**_QWEN4_Q4, "size_gib": 31}
+    value, cmd = _launch(
+        tmp_path, monkeypatch, model = model, extra_args = ["-c", "8192"], total_gib = 16, **case
+    )
+    assert (value == "auto") is want, cmd
+    assert _launch.backend._moe_cache_ssd is want
+    if want:
+        assert _flag(cmd, "--ubatch-size") == "1024", cmd
+
+
+@pytest.mark.parametrize("sm, card_mib", [(75, (14_913, 15_360)), (89, (16_022, 16_380))])
+@pytest.mark.parametrize(
+    "planned, lib, env, want",
+    [
+        (True, b"LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB", {}, "288"),
+        (False, b"LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB", {}, None),
+        (True, b"LLAMA_MOE_CACHE_MAP_FIT", {}, None),
+        (
+            True,
+            b"LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB",
+            {"LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB": "0"},
+            "0",
+        ),
+    ],
+    ids = ["cache", "other-launch", "older-llama.cpp", "typed"],
+)
+def test_a_long_prompt_leaves_room_on_the_card(
+    tmp_path, monkeypatch, sm, card_mib, planned, lib, env, want
+):
+    (tmp_path / "libllama.so").write_bytes(b"\x7fELF\0" + lib + b"\0")
+    server = tmp_path / "llama-server"
+    server.write_bytes(b"\x7fELF")
+    backend = lc.LlamaCppBackend.__new__(lc.LlamaCppBackend)
+    backend._architecture = "qwen4exp"
+    backend._mtp_draft_gpu_backend = lambda _binary: "cuda"
+    backend._single_cuda_gpu_sm = lambda _gpu: sm
+    backend._detected_gpu_free_mib, backend._detected_gpu_total_mib = ((x,) for x in card_mib)
+    backend._moe_cache_ssd = planned
+    model = "/m/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+    cmd = [str(server), "-m", model, "--moe-cache-mib", "auto", "--fit-target", "512"]
+    got = {**env, **(backend._pin_opt_in_spawn_env(cmd, env, (0,)) or {})}
+    assert got.get("LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB") == want

@@ -529,6 +529,10 @@ def _sampled_rows(dataset, indices, key):
     wanted = [c for c in dict.fromkeys((key, "input_ids")) if c in columns]
     if not wanted:
         return None
+    rows_at = getattr(dataset, "_unsloth_rows_at", None)
+    rows = None if rows_at is None else rows_at(indices)
+    if rows is not None:
+        return list(rows.select_columns(wanted))
     return list(dataset.with_format(None).select_columns(wanted).select(indices))
 
 

@@ -860,13 +860,15 @@ def _is_padded(model):
         (["sdpa"], True, True),
         (["flex_attention"], False, True),
         (["flex_attention", "sdpa"], False, False),
-        ([None, "sdpa"], True, False),  # Qwen3.5 MoE: a linear attention layer has no static layout
+        ([None, "sdpa"], True, False),  # Qwen3.5 MoE: None = linear attention, no static layout
         (["unsloth"], False, True),
     ],
 )
 def test_a_row_is_padded_only_where_its_layers_can_record_it(monkeypatch, layers, moe, pads):
-    """Gemma 4, one row a batch: the pad was a second document, so every layer compiled again without it."""
     layers = [_stock_block(a, packs_itself = a == "unsloth") for a in layers]
+    if moe:
+        layers[0].experts = torch.nn.Module()
+    bc._set_block_peers(layers)
     model = _stock_model(monkeypatch, *layers)
     _compile_blocks(*layers)
     bc._CUDAGRAPH_STATE["auto"]["moe"] = moe
@@ -891,10 +893,27 @@ def test_padding_follows_layers_found_or_compiled_after_the_first_row(monkeypatc
     assert _is_padded(model)
     _compile_blocks(layer)
     assert not _is_padded(model)
-    # PEFT wraps the same layers in another model.
     wrapped = torch.nn.Module().train()
     wrapped.config, wrapped.layers = model.config, model.layers
     assert not _is_padded(wrapped)
+
+
+@pytest.mark.parametrize("mode", ["auto", "on"])
+@pytest.mark.parametrize("moe_loaded_last", [False, True])
+def test_padding_asks_the_model_of_the_row(monkeypatch, mode, moe_loaded_last):
+    monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", mode)
+    dense, moe = (
+        _stock_model(monkeypatch, _stock_block("sdpa"), _stock_block("sdpa")) for _ in "ab"
+    )
+    moe.layers[1].experts = torch.nn.Module()
+    for model in (dense, moe):
+        bc._set_block_peers(list(model.layers))
+        _compile_blocks(*model.layers)
+    bc._CUDAGRAPH_STATE["auto"]["moe"] = mode == "auto" and moe_loaded_last
+    bc._CUDAGRAPH_STATE["auto"]["decision"] = (
+        "on"  # before it no packed row of a MoE model is padded
+    )
+    assert [_is_padded(model) for model in (moe, dense, moe, dense)] == [True, False, True, False]
 
 
 def _tiny_text_model(model_type, **extra):
@@ -947,7 +966,6 @@ _LINEAR = dict(layer_types = ["linear_attention", "full_attention"])
 def test_rows_keep_their_length_only_where_transformers_layers_cannot_record(
     monkeypatch, model_type, extra, pads
 ):
-    """A kept row must be one that a layer refuses: it gets the packed arguments and no static layout."""
     monkeypatch.setitem(sys.modules, bc._PACKED_MODULE, hpa)
     monkeypatch.setitem(sys.modules, "unsloth.models._block_compile", bc)
     monkeypatch.setattr(bc, "_packed_rows_graphable_here", lambda: True)
@@ -956,7 +974,6 @@ def test_rows_keep_their_length_only_where_transformers_layers_cannot_record(
     layers = [layer for layer, _ in bc._layers(model)]
     assert len(layers) == 2
     bc._set_block_peers(layers)
-    bc._CUDAGRAPH_STATE["auto"]["moe"] = any(map(bc._moe_layer, layers))
     for cls in {type(layer) for layer in layers}:
         monkeypatch.setattr(cls, "forward", cls.forward)
     _compile_blocks(*{type(layer): layer for layer in layers}.values())

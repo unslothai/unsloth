@@ -1947,6 +1947,7 @@ def test_a_later_group_that_rolls_back_leaves_the_earlier_group_and_runs_the_res
     engine.layer_major_stats(reset = True)
     run = _train(mod, tmp_path, monkeypatch, "1", steps = 2, ga = 4)
     assert calls == [2, 2, 2, 2], calls
+    assert _LAST[0].__dict__["_unsloth_last_micro_step"] == 1
     assert engine.layer_major_stats()["windows"] == 2
     assert filed and not any(filed), filed
     _same(base, run)

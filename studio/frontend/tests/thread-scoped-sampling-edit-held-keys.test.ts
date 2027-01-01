@@ -570,6 +570,173 @@ test("a chat's saved slider wins over one moved while its settings could not be 
   assert.equal(threadRows.rows.get("A")?.topK, 42);
 });
 
+function pinPreset(w: World, name: string, values?: Record<string, number | string>) {
+  w.state().setParams(
+    { ...w.state().params, ...values } as never,
+    { fromPreset: true, pinsSampling: true, minPChoiceEdited: !!values } as never,
+  );
+  w.state().setActivePreset(name as never);
+  w.state().setActivePresetSource("custom" as never);
+}
+
+for (const startup of [true, false]) {
+  test(`a preset picked in ${startup ? "the startup draft" : "New chat"} stays with the chat on return`, async (t) => {
+    const w = await world(t);
+    w.load(GEMMA);
+    if (startup) w.state().setActiveThreadId("A" as never);
+    else w.moveTemperature(0.3);
+    const precise = { temperature: 0.15, topK: 12, topP: 0.5, minP: 0, presencePenalty: 0 };
+    pinPreset(w, "Precise", precise);
+    if (startup) {
+      w.newChat();
+      w.open("A");
+    } else sendFirst(w);
+    await w.drain();
+
+    const saved = threadRows.rows.get("A") as Record<string, unknown>;
+    for (const [key, value] of Object.entries(precise)) {
+      assert.equal(saved[key], value, key);
+      assert.equal(saved[`${key}Edited`], false, key);
+    }
+    w.newChat();
+    pinPreset(w, "Creative", { temperature: 1.33, topK: 77, topP: 0.93, minP: 0.1, presencePenalty: 1 });
+    sendFirst(w, "B");
+    await w.drain();
+    w.open("A");
+    for (const [key, value] of Object.entries(precise)) assert.equal(w.state().params[key], value, key);
+    w.load(LLAMA);
+    assert.equal(w.state().params.temperature, 0.15);
+  });
+}
+
+for (const [own, preset] of [["custom", "server-default"], ["server-default", "custom"]]) {
+  test(`a loading model's own ${own} Min P mode wins over the draft preset's at the same number`, async (t) => {
+    const w = await world(t);
+    w.load(QWEN);
+    w.state().setActivePresetSource("modified" as never, "minP" as never);
+    w.state().setParams({ ...w.state().params, minP: 0, minPMode: own } as never, { minPChoiceEdited: true } as never);
+    w.load(GEMMA);
+    w.state().resetDraftChatSettings();
+    pinPreset(w, "Precise", { minP: 0, minPMode: preset });
+    const end = startLoading(w, QWEN);
+    sendFirst(w);
+    end();
+    await w.drain();
+    assert.equal(w.state().params.minPMode, own);
+    assert.equal(threadRows.rows.get("A")?.minP, undefined);
+  });
+}
+
+for (const minPMode of ["custom", "server-default"]) {
+  test(`a draft's Min P left during a load keeps its ${minPMode} mode`, async (t) => {
+    const w = await world(t);
+    w.load(GEMMA);
+    w.state().setActivePresetSource("modified" as never, "minP" as never);
+    w.state().setParams({ ...w.state().params, minP: 0, minPMode } as never, { minPChoiceEdited: true } as never);
+    const end = startLoading(w, LLAMA);
+    sendFirst(w);
+    w.newChat();
+    end();
+    await w.drain();
+    assert.equal(threadRows.rows.get("A")?.minP, 0);
+    assert.equal(threadRows.rows.get("A")?.minPMode, minPMode);
+  });
+}
+
+test("saving the draft as a preset and editing one slider keeps the rest without marking them edited", async (t) => {
+  const w = await world(t);
+  w.load(GEMMA);
+  w.moveTemperature(0.15);
+  pinPreset(w, "Precise");
+  w.move("topK", 19);
+  sendFirst(w);
+  await w.drain();
+  const saved = threadRows.rows.get("A");
+  assert.equal(saved?.topK, 19);
+  assert.equal(saved?.topKEdited, true);
+  assert.equal(saved?.temperature, 0.15);
+  assert.equal(saved?.temperatureEdited, false);
+});
+
+test("a preset picked in an open chat is not kept by the next new chat", async (t) => {
+  const w = await world(t);
+  w.load(GEMMA);
+  pinPreset(w, "Precise", { temperature: 0.15 });
+  w.state().resetDraftChatSettings();
+  w.open("A");
+  pinPreset(w, "Precise", { temperature: 0.15 });
+  w.newChat();
+  sendFirst(w, "B");
+  await w.drain();
+  assert.equal(threadRows.rows.get("A")?.temperature, 0.15);
+  assert.equal(threadRows.rows.get("B")?.temperature, undefined);
+});
+
+test("choosing Default or abandoning a draft releases its preset for the next send", async (t) => {
+  const w = await world(t);
+  w.load(GEMMA);
+  pinPreset(w, "Precise", { temperature: 0.15 });
+  w.state().setParams(
+    applyPresetForProvider(w.state().params as never, BUILTIN_PRESETS[0], null) as never,
+    { minPChoiceEdited: true, fromPreset: true } as never,
+  );
+  w.state().setActivePreset("Default" as never);
+  w.state().setActivePresetSource("builtin-default" as never);
+  sendFirst(w);
+  await w.drain();
+  assert.equal(threadRows.rows.get("A")?.temperature, undefined);
+  w.newChat();
+  pinPreset(w, "Precise", { temperature: 0.15 });
+  w.state().resetDraftChatSettings();
+  sendFirst(w, "B");
+  await w.drain();
+  assert.equal(threadRows.rows.get("B")?.temperature, undefined);
+});
+
+const PRESET_LOADS: Record<string, { run: (w: World, pick: () => void) => void; saved?: number | null; topK?: number }> = {
+  "picked during a load and sent after it": {
+    run: (w, pick) => { const end = startLoading(w, LLAMA); pick(); end(); sendFirst(w); },
+  },
+  "picked and sent during a load": {
+    run: (w, pick) => { const end = startLoading(w, LLAMA); pick(); sendFirst(w); end(); },
+  },
+  "picked, then sent during a load that is stopped": {
+    run: (w, pick) => { pick(); const end = startLoading(w, LLAMA); sendFirst(w); end({ stopped: true }); },
+  },
+  "picked, then sent during a load and left before it ends": {
+    run: (w, pick) => { pick(); const end = startLoading(w, LLAMA); sendFirst(w); w.newChat(); end(); },
+  },
+  "picked and sent with no model loaded": {
+    run: (w, pick) => { w.state().clearCheckpoint(); pick(); sendFirst(w); w.load(LLAMA); },
+  },
+  "changed by one slider, then sent with no model loaded": {
+    run: (w, pick) => { w.state().clearCheckpoint(); pick(); w.move("topK", 19); sendFirst(w); w.load(LLAMA); },
+    topK: 19,
+  },
+  "replaced by the loading model's own value": {
+    run: (w, pick) => { rememberFor(w); pick(); const end = startLoading(w, QWEN); sendFirst(w); end(); },
+    saved: null,
+  },
+};
+const PRESET_SAMPLING = { temperature: 0.15, topP: 0.5, topK: 12, minP: 0.05, presencePenalty: 0.4 };
+for (const [name, { run, saved = 0.15, topK }] of Object.entries(PRESET_LOADS)) {
+  test(`a preset ${name}: the chat ${saved === null ? "follows the model" : "keeps it"}`, async (t) => {
+    const w = await world(t);
+    w.load(GEMMA);
+    run(w, () => pinPreset(w, "Precise", { ...PRESET_SAMPLING, minPMode: "server-default" }));
+    await w.drain();
+    const row = threadRows.rows.get("A") as Record<string, unknown>;
+    const kept = { ...PRESET_SAMPLING, ...(topK && { topK }) };
+    for (const [key, value] of Object.entries(kept)) {
+      assert.equal(row[key], saved === null ? undefined : value, key);
+      assert.equal(row[`${key}Edited`], saved === null ? undefined : key === "topK" && !!topK, key);
+    }
+    w.open("A");
+    assert.equal(w.state().params.temperature, saved ?? 0.8);
+    if (saved !== null) assert.equal(w.state().params.minPMode, "server-default");
+  });
+}
+
 test("abandoning a draft or choosing a preset leaves no slider edit for the next send", async (t) => {
   const w = await world(t);
   w.load(GEMMA);
