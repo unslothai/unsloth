@@ -183,6 +183,15 @@ def needs_tool_confirmation(
             permission_mode,
             lambda: _classify(is_high_risk, name, arguments, sandbox_level, python_analyses),
         )
+    if name == "terminal":
+        from core.inference import command_allowlist
+
+        # The user's list gates terminal calls before any mode check: allowed means no prompt.
+        # Its cache is per-process; Studio serves this installation from a single worker.
+        if command_allowlist.command_is_allowed(
+            arguments.get("command") if isinstance(arguments, dict) else None
+        ):
+            return False
     if permission_mode == "off":
         return off_mode_still_gates(name, sandbox_level, session_id) and _classify(
             is_high_risk, name, arguments, sandbox_level, python_analyses, session_id
