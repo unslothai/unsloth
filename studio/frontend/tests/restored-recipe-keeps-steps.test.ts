@@ -166,7 +166,7 @@ function images() {
   const page = openPage(
     "features/images/images-page.tsx",
     /^(restoredRecipe|pickDefaults|samplerKeyOf|buildKeyOf|openModelKey|setStatusIfNewest|keepRestoredOn|heldLoraRecipe|pickRecipeSuperseded|revertPick|applyImagePresetParams|applyImageModelDefaults|restoreSettings|pollLoadProgress|prevLoraFamilyRef|bakedLorasFor|currentLoadAdvanced)$/,
-    { familyLanded: "prevLoraFamilyRef.current = fam", otherModel: "[residentKey]", reseed: "handledFailedLoadReseed.current = failedLoadReseed" },
+    { familyLanded: "prevLoraFamilyRef.current = fam", lorasListed: "lorasRef.current = loras", otherModel: "[residentKey]", reseed: "handledFailedLoadReseed.current = failedLoadReseed" },
     form,
   );
   const values = () => ({ steps: form.steps, guidance: form.guidance });
@@ -178,6 +178,7 @@ function images() {
     loadOptions: page.currentLoadAdvanced,
     restore: page.restoreSettings,
     reseed: page.reseed,
+    lorasListed: page.lorasListed,
     pick(id: string, filename: string | null = null) {
       form.quantRevert.current ??= { prev: null, ...values() };
       page.applyImageModelDefaults(id, "auto", false, filename);
@@ -306,6 +307,8 @@ test("Images: the steps of a speed LoRA stay only while that LoRA can run", asyn
   for (const round of ["first", "the same model again"]) {
     page.pick(HUNYUAN);
     assert.deepEqual(await page.land(HUNYUAN, "hunyuan-image", false), own, round);
+    page.form.sortedLoras = [];
+    page.lorasListed();
   }
   page.pick(QWEN);
   assert.deepEqual(await page.land(QWEN, "qwen-image", true), FAST);

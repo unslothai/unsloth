@@ -2207,7 +2207,8 @@ export function ImagesPage({
   const sortedLorasRef = useRef(sortedLoras);
   useEffect(() => {
     lorasRef.current = loras;
-    sortedLorasRef.current = sortedLoras;
+    // A model without LoRAs empties the list; a selected LoRA still needs its steps on the way back.
+    if (sortedLoras.length > 0) sortedLorasRef.current = sortedLoras;
   }, [loras, sortedLoras]);
   const typedLoraId = useRef("");
   const applyLoraRecipe = (spec: { id: string }) => {
