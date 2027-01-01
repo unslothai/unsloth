@@ -9767,7 +9767,8 @@ _MLA_MTP_FAST_ARCHS = frozenset({"glm5next", "glm5-next"})
 _FAST_MTP_MIN_CTX = 65536
 # Max share of the target-only Auto context a drafter may take at one slot.
 _MTP_SLOT_CTX_TRIM = 0.10
-# From this context on, chats are not given up beside the drafter for the last 5% of the tokens.
+# From this context on, chats are not given up beside the drafter for the last 5% of the tokens. Not for Qwen4, which
+# would lose its larger micro-batch.
 _MTP_KEEP_SLOTS_CTX = 262144
 # Near-slot trim is Qwen3.8 only: Gemma-4 lost single-stream speed with 2 slots.
 _MTP_SLOT_NEAR_ENV = "UNSLOTH_MTP_SLOT_NEAR"
@@ -58344,6 +58345,7 @@ class LlamaCppBackend:
                             if (
                                 _slot_pick is not None
                                 and _qwen4_ctx_shrink
+                                and not self._is_qwen4_model(model_path)
                                 and _qwen4_ctx_shrink[1]
                                 >= max(
                                     _MTP_KEEP_SLOTS_CTX,
