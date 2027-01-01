@@ -992,6 +992,7 @@ def test_a_users_image_makes_the_pass_needless(engine):
     [
         ("gfx1151", "int8", {}, "compile"),
         ("gfx1100", "int8", {}, None),
+        ("gfx1201", "int8", {}, None),
         ("gfx1151", None, {}, None),  # bf16 compiles from its third image
         ("gfx1151", "int8", {"compiled": False}, None),
         ("gfx1151", "int8", {"resident": False}, None),
@@ -1018,7 +1019,7 @@ def test_strix_halo_int8_compiles_after_the_load(monkeypatch, arch, engaged, fac
     assert tq.rdna_compiles_after_load(target, engaged) is False
 
 
-@pytest.mark.parametrize("arch", ["gfx1200", "gfx1201"])
+@pytest.mark.parametrize("arch", ["gfx1200"])
 @pytest.mark.parametrize(
     "engaged, facts, mode",
     [
@@ -1031,7 +1032,7 @@ def test_strix_halo_int8_compiles_after_the_load(monkeypatch, arch, engaged, fac
         ("int8", {"background": True}, None),
     ],
 )
-def test_rx_9000_int8_traces_after_the_load(monkeypatch, arch, engaged, facts, mode):
+def test_rx_9060_int8_traces_after_the_load(monkeypatch, arch, engaged, facts, mode):
     from types import SimpleNamespace
 
     from core.inference import diffusion as d
@@ -1042,9 +1043,10 @@ def test_rx_9000_int8_traces_after_the_load(monkeypatch, arch, engaged, facts, m
     monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda t, i = None: arch)
     facts = {"compiled": True, "resident": True, "background": False, **facts}
     assert d._after_load_mode(SimpleNamespace(device = "cuda"), engaged, **facts) == mode
-    monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda t, i = None: "gfx1151")
     if facts.get("denoiser_resident"):
-        assert d._after_load_mode(SimpleNamespace(device = "cuda"), engaged, **facts) is None
+        for other in ("gfx1151", "gfx1201"):
+            monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda t, i = None, a = other: a)
+            assert d._after_load_mode(SimpleNamespace(device = "cuda"), engaged, **facts) is None
 
 
 @pytest.mark.parametrize(

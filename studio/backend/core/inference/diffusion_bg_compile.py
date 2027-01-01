@@ -2378,12 +2378,12 @@ def nvidia_traces_after_load(target: Any, engaged: Optional[str]) -> bool:
     return bool(engaged) and getattr(target, "device", None) == "cuda" and not _rocm_cuda(target)
 
 
-# Measured on an RX 9060 XT; an R9700 is the same generation.
-RADEON_TRACE_AFTER_LOAD_ARCHS = frozenset({"gfx1200", "gfx1201"})
+# Measured on an RX 9060 XT only; gfx1201 (RX 9070, R9700) was not run.
+RADEON_TRACE_AFTER_LOAD_ARCHS = frozenset({"gfx1200"})
 
 
 def radeon_traces_after_load(target: Any, engaged: Optional[str]) -> bool:
-    """RX 9000 cards: an INT8 denoiser on the card, also while the text encoder streams from RAM."""
+    """RX 9060 XT: an INT8 denoiser on the card, also while the text encoder streams from RAM."""
     from .diffusion_transformer_quant import TQ_INT8, _rocm_cuda
 
     if engaged != TQ_INT8 or not _rocm_cuda(target):
