@@ -17791,7 +17791,9 @@ def document_excerpt(document: str, conversation: list[dict], rag_scope: dict | 
         same = [
             i
             for i, (at, body) in enumerate(chunks)
-            if body and passage.endswith(body) and at.partition(" source=")[2] == place
+            if body.strip()
+            and passage.endswith(body.lstrip())
+            and at.partition(" source=")[2] == place
         ]
         if same:
             kept[max(same, key = lambda i: len(chunks[i][1]))] = passage

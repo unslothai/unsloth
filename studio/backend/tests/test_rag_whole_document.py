@@ -1798,3 +1798,32 @@ def test_an_excerpt_keeps_the_cited_numbers_and_one_copy_of_a_repeated_page(rag_
     assert excerpt == (
         '<chunk id="3" source="a.pdf">\nsame\n</chunk>\n\n<chunk id="8" source="a.pdf">\nshared\nlast\n</chunk>'
     )
+
+
+def test_a_shortened_word_file_keeps_passages_whose_shared_line_ends_in_spaces(
+    rag_conn, monkeypatch, tmp_path
+):
+    docx = pytest.importorskip("docx")
+    document = docx.Document()
+    for i in range(60):
+        document.add_paragraph(f"Person {i} works in the office in Porto.  ")
+    path = tmp_path / "roster.docx"
+    document.save(str(path))
+    chunks = chunking.chunk_pages(
+        parsers.parse(str(path)), max_tokens = 60, overlap = 15, count = lambda t: len(t) // 4
+    )
+    scope = store.thread_scope("t1")
+    store.create_document(
+        rag_conn, scope = scope, filename = "roster.docx", sha256 = "h1", document_id = "d1"
+    )
+    store.add_chunks(rag_conn, scope, "d1", chunks, [list(_VEC) for _ in chunks])
+    store.set_document_status(rag_conn, "d1", "completed", num_chunks = len(chunks))
+    whole, _ = tool.whole_document_context(scope_thread_id = "t1", max_tokens = 10**6)
+    ids = [row["id"] for row in rag_conn.execute("SELECT id FROM chunks ORDER BY chunk_index")]
+    hits = [SimpleNamespace(chunk_id = i, score = 1.0) for i in ids[3:6]]
+    found = tool._format(tool.store_rows(rag_conn, hits), hits)
+    monkeypatch.setattr(tool, "search_for_autoinject", lambda **_: found)
+    monkeypatch.setattr(tool, "whole_document_context", lambda **_: None)
+    excerpt = inf_tools.document_excerpt(whole, _convo(), {"thread_id": "t1"})
+    people = [re.findall(r"Person \d+", source["text"]) for source in found[1]]
+    assert re.findall(r"Person \d+", excerpt) == list(dict.fromkeys(sum(people, [])))
