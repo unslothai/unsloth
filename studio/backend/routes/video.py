@@ -4445,10 +4445,12 @@ async def _create_or_queue_chat_video(
     body: VideoJobCreateRequest,
     current_subject: str,
     hf_token: Optional[str] = None,
+    *,
+    reference: Optional[str] = None,
 ) -> VideoJob:
-    inputs = await _validated_video_inputs(body, None)
+    inputs = await _validated_video_inputs(body, reference)
     return await _create_or_queue_openai_video(
-        body, None, inputs, current_subject, hf_token, kind = "chat"
+        body, reference, inputs, current_subject, hf_token, kind = "chat"
     )
 
 
