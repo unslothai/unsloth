@@ -193,7 +193,8 @@ test("Enhance pairs both prompts from the draft without editing the next picture
     assert.deepEqual(generateForm, { prompt: "a town", negativeChoice: "animals, foxes" });
   }
   assert.equal((await enhance(DRAFT.model, { ...DRAFT, negative_prompt: null, guidance: 1 })).queued.negativeChoice, null);
-  assert.equal("negativeChoice" in (await enhance("org/other", { ...DRAFT, negative_prompt: "cars" })).queued, false);
+  const other = (await enhance("org/other", { ...DRAFT, negative_prompt: "cars" })).queued;
+  assert.deepEqual([other.negativeChoice, "steps" in other, "guidance" in other], ["cars", false, false]);
 });
 
 test("a restored draft asks for the draft again, not for a draft of it", () => {

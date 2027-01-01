@@ -8385,15 +8385,12 @@ export function ImagesPage({
       upscaleModel: null,
       count: 1,
       pickedBatchSize: 1,
-      ...(sameModel && {
-        steps: full.steps,
-        guidance: image.guidance,
-        // An automatic Create default must stay implicit when switching to Upscale.
-        negativeChoice: familyNegative && image.negative_prompt === familyNegative &&
-          negativeSource?.default_negative_prompt_workflows?.includes(image.workflow ?? "txt2img")
-          ? null
-          : negativeFromRecord(image.negative_prompt, image.guidance > 1),
-      }),
+      // An automatic Create default must stay implicit when switching to Upscale.
+      negativeChoice: familyNegative && image.negative_prompt === familyNegative &&
+        negativeSource?.default_negative_prompt_workflows?.includes(image.workflow ?? "txt2img")
+        ? null
+        : negativeFromRecord(image.negative_prompt, image.guidance > 1),
+      ...(sameModel && { steps: full.steps, guidance: image.guidance }),
       ...(sameModel && image.loras && !loraReloadFor(ownLoras) && { loras: ownLoras }),
     });
     exactCaption.current = image.enhanced_prompt?.trim() || image.prompt;
