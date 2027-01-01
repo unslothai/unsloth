@@ -616,6 +616,22 @@ def test_a_fastwan_file_renders_with_its_three_trained_steps(engine, pick):
         assert "--negative-prompt" not in sent and ("--init-img" in sent) is bool(asked)
 
 
+def test_only_the_fixed_wan_schedule_omits_the_motion_shift(engine):
+    fast = ("PatiPix/FastWan2.2-TI2V-5B-GGUF", "FastWan2.2-TI2V-5B-Q6_K.gguf")
+    size = dict(prompt = "a dog", width = 64, height = 64, num_frames = 5, seed = 42)
+    assert engine.load(fast)["defaults"]["flow_shift"] is None
+    # A request restored from an older clip may still send the shift.
+    clip = engine.backend.generate(**size, flow_shift = 17.5)
+    assert clip["flow_shift"] is None and clip["applied_flow_shift"] is None
+    sent = engine.argv()[-1]
+    assert "--flow-shift" not in sent and "--sigmas" in sent
+
+    assert engine.load(WAN5B)["defaults"]["flow_shift"] == 8.0
+    clip = engine.backend.generate(**size, flow_shift = 17.5)
+    assert clip["flow_shift"] == clip["applied_flow_shift"] == 17.5
+    assert _opts(engine.argv()[-1], "--flow-shift") == ["17.5"]
+
+
 def test_the_engine_gets_the_models_negative_prompt_unless_a_request_names_one(engine):
     default = engine.load(WAN5B)["defaults"]["negative_prompt"]
     assert default
