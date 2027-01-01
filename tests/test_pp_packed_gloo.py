@@ -13,6 +13,23 @@ MODES = {
 }
 
 
+def test_rows_that_share_one_row_of_positions_all_train(tmp_path):
+    """The batch of a user's own collator: no row after the first may be left out."""
+    pytest.importorskip("torch.distributed.pipelining")
+    pytest.importorskip("trl")
+    checkpoint("llama", str(tmp_path / "model"))
+    path = str(tmp_path / "model")
+    args = dict(padding_free = True, packing = False, per_device_train_batch_size = 8)
+    args.update(gradient_accumulation_steps = 1, router_aux_loss_coef = 0.0)
+    kw = dict(trainer = "sft", args = args, rows = 80, shared_positions = True, eval = True)
+    [one] = train(str(tmp_path), "one", path, **kw)
+    two = train(str(tmp_path), "two", path, "pp=2", 2, **kw)
+    for res in (one, *two):
+        assert all(s["position_ids"] == (1, 16) for s in res["seen"])
+        assert {s["input_ids"] for s in res["seen"]} == {(4, 16), (2, 16), (1, 16)}
+    same_training(two, one)
+
+
 @pytest.mark.parametrize("mode", list(MODES))
 @pytest.mark.parametrize("family", ["llama", "qwen3", "gemma3_text", "qwen3_moe", "qwen2_moe"])
 def test_pp2_packed_sft_matches_one_process(family, mode, tmp_path):

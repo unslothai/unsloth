@@ -244,7 +244,6 @@ _GENERIC_SAVE_STUBBED_HELPERS = frozenset(
         "_push_lfm3_audio_release_config",
         "_left_padding_side",
         "_restamp_index_total_size",
-        "_replaces_the_other_layout",
         # Decorator factory; _load strips decorators.
         "_model_parallel_refuses_save",
         "_untied_trained_vocab",
@@ -704,6 +703,8 @@ def _adapter_save_environment(monkeypatch):
         _refuse_mtp_variant = lambda model, variant: None,
         _attached_mtp_head = lambda model: None,
         _internal_mtp_save = contextlib.nullcontext,
+        _is_main_rank = lambda: True,
+        _move_aside_lora_adapter = lambda directory: None,
         _gguf_dense_load_saveable = contextlib.nullcontext,
         _save_mtp_head_beside_saved_adapters = lambda model, directory, started: None,
         time = types.SimpleNamespace(time = lambda: 0.0),
