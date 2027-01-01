@@ -15633,17 +15633,28 @@ def _mcp_verb_group(text: str) -> set[str]:
     return same | (_MCP_READ_VERBS if words & _MCP_READ_VERBS else set())
 
 
-def _mcp_clear_matches(specs: list[dict], query) -> list[str]:
-    """Nobody asked for this search, so one shared word is not enough: it takes two signs."""
-    ranked, exact = _mcp_ranked(specs, query)
-    if not ranked:
-        return []
-    from core.rag.store import _ARCHIVE_STOPWORDS, _TOKEN, _or_terms  # noqa: PLC0415
+# Function words that mark a query as likely non-English: the gate is lexical and English-oriented,
+# so such a query keeps today's ranking instead of being filtered (UP-2).
+_MCP_NON_ENGLISH_WORDS = frozenset(
+    """
+    un une des du de la le les pour avec dans est et en sur par ce cette mon ma mes votre vos je tu il elle
+    nous vous ils elles que qui quoi comment pourquoi ou quand el los las una unos unas del para por con y
+    como donde cuando der die das ein eine und mit fur von zu im ist wie was wo wann
+    """.split()
+)
 
+
+def _mcp_looks_non_english(query: str) -> bool:
+    if any(ch.isalpha() and ord(ch) > 127 for ch in query):
+        return True
+    words = re.findall(r"[a-z]+", query.casefold())
+    return any(word in _MCP_NON_ENGLISH_WORDS for word in words)
+
+
+def _mcp_query_nouns(query: str) -> list[str]:
+    from core.rag.store import _ARCHIVE_STOPWORDS, _TOKEN  # noqa: PLC0415
     text = query[:_MCP_SEARCH_QUERY_CHARS].lower()
-    verbs = _mcp_verb_group(text)
-    has_id = bool(_MCP_SEARCH_ID_RE.search(text))
-    nouns = [
+    return [
         w
         for w in dict.fromkeys(_TOKEN.findall(_MCP_SEARCH_ID_RE.sub(" ", text)))
         if len(w) > 1
@@ -15652,7 +15663,117 @@ def _mcp_clear_matches(specs: list[dict], query) -> list[str]:
         and w not in _MCP_READ_VERBS
         and w not in _MCP_VERB_SYNONYMS
     ][:80]
+
+
+def _mcp_app_tokens(spec: dict) -> set[str]:
+    app, _ = _mcp_app_and_lead(spec["function"].get("description") or "")
+    from core.rag.store import _ARCHIVE_STOPWORDS, _TOKEN  # noqa: PLC0415
+    return {
+        w
+        for w in _TOKEN.findall(app.casefold())
+        if len(w) >= 3 and w not in _ARCHIVE_STOPWORDS and w not in _MCP_CHAT_WORDS
+    }
+
+
+def _mcp_relevant(specs: list[dict], query, order: list[int], exact: int) -> list[int]:
+    """Keep ranked candidates with structural evidence of relevance (UP-2).
+
+    Evidence: exact tool name; the query names the server; two query nouns on the tool name;
+    a query noun on the name plus another on the description; an exact query verb plus a noun
+    on the name; a single content noun matching the name or description; an identifier plus a
+    name match; or every query noun matched. Non-English queries keep today's ranking.
+    """
+    if not order:
+        return []
+    if not isinstance(query, str) or not query.strip():
+        return order[:exact]
+    if _mcp_looks_non_english(query):
+        return list(order)
+    from core.rag.store import _ARCHIVE_STOPWORDS, _TOKEN, _or_terms  # noqa: PLC0415
+
+    text = query[:_MCP_SEARCH_QUERY_CHARS].lower()
+    nouns = _mcp_query_nouns(query)
+    if not nouns:
+        # A single content word such as "search" is a read verb and not a noun; keep its matches.
+        content = [
+            w
+            for w in dict.fromkeys(_TOKEN.findall(_MCP_SEARCH_ID_RE.sub(" ", text)))
+            if len(w) > 1 and w not in _ARCHIVE_STOPWORDS and w not in _MCP_CHAT_WORDS
+        ]
+        if len(content) != 1:
+            return order[:exact]
+        nouns = content
+    query_tokens = set(_TOKEN.findall(text))
+    verb_words = [
+        w
+        for w in dict.fromkeys(_TOKEN.findall(_MCP_SEARCH_ID_RE.sub(" ", text)))
+        if w in _MCP_VERB_WORDS
+    ][:80]
+    has_id = bool(_MCP_SEARCH_ID_RE.search(text))
+    name_hits: dict[int, set[str]] = {}
+    desc_hits: dict[int, set[str]] = {}
+    verb_hits: set[int] = set()
+    with _MCP_SEARCH_LOCK:
+        conn = _mcp_search_index(specs)
+        for noun in nouns:
+            term = _or_terms([noun])
+            if not term:
+                continue
+            for row in conn.execute("SELECT rowid FROM tool_names WHERE name MATCH ?", (term,)):
+                name_hits.setdefault(row[0], set()).add(noun)
+            for row in conn.execute("SELECT rowid FROM tool_text WHERE tool_text MATCH ?", (term,)):
+                desc_hits.setdefault(row[0], set()).add(noun)
+        for verb in verb_words:
+            term = _or_terms([verb])
+            if not term:
+                continue
+            for row in conn.execute("SELECT rowid FROM tool_names WHERE name MATCH ?", (term,)):
+                verb_hits.add(row[0])
+    kept: list[int] = []
+    for place, i in enumerate(order):
+        if place < exact:
+            kept.append(i)
+            continue
+        nh = name_hits.get(i, set())
+        dh = desc_hits.get(i, set())
+        if _mcp_app_tokens(specs[i]) & query_tokens:
+            kept.append(i)
+        elif len(nh) >= 2 or (nh and len(nh | dh) >= 2) or (nh and i in verb_hits):
+            kept.append(i)
+        elif len(nouns) == 1 and (nh or dh):
+            kept.append(i)
+        elif (has_id and nh) or (dh and len(nh | dh) == len(nouns)):
+            kept.append(i)
+    return kept
+
+
+def _mcp_scope_servers(specs: list[dict]) -> list[str]:
+    """Display names of the in-scope servers, from the catalog the model already receives."""
+    names = []
+    for spec in specs:
+        app, _ = _mcp_app_and_lead(spec["function"].get("description") or "")
+        app = app.strip()
+        if app and app not in names:
+            names.append(app)
+    return sorted(names, key = str.casefold)[:20]
+
+
+def _mcp_clear_matches(specs: list[dict], query) -> list[str]:
+    """Nobody asked for this search, so one shared word is not enough: it takes two signs."""
+    ranked, exact = _mcp_ranked(specs, query)
+    if not ranked:
+        return []
+    ranked = _mcp_relevant(specs, query, ranked, exact)
+    if not ranked:
+        return []
+    from core.rag.store import _or_terms  # noqa: PLC0415
+
+    text = query[:_MCP_SEARCH_QUERY_CHARS].lower()
+    verbs = _mcp_verb_group(text)
+    has_id = bool(_MCP_SEARCH_ID_RE.search(text))
+    nouns = _mcp_query_nouns(query)
     signs = dict.fromkeys(ranked, 0)
+    name_or_app: set[int] = set()
     with _MCP_SEARCH_LOCK:
         conn = _mcp_search_index(specs)
         for noun in nouns:
@@ -15674,14 +15795,20 @@ def _mcp_clear_matches(specs: list[dict], query) -> list[str]:
             for i in signs:
                 if i in app:
                     signs[i] += 1 + pointed
-                elif i in named or i in subject:
+                    name_or_app.add(i)
+                elif i in named:
+                    signs[i] += 1
+                    name_or_app.add(i)
+                elif i in subject:
                     signs[i] += 1
     chosen = []
     for place, i in enumerate(ranked):
         tool_words = set(
             re.split(r"[_\-.\s]+", _mcp_raw_tool_name(specs[i]["function"]["name"]).casefold())
         )
-        if place < exact or (signs[i] and signs[i] + bool(verbs & tool_words) + has_id >= 2):
+        if place < exact or (
+            i in name_or_app and signs[i] and signs[i] + bool(verbs & tool_words) + has_id >= 2
+        ):
             chosen.append(specs[i]["function"]["name"])
     return chosen[:_MCP_TOOL_PRELOAD]
 
@@ -15975,6 +16102,7 @@ _MCP_VERB_SYNONYMS: dict[str, tuple[str, ...]] = {
     for verb in group
     for form in _verb_forms(verb)
 }
+_MCP_VERB_WORDS = frozenset(v for group in _MCP_VERB_GROUPS for v in group) | _MCP_READ_VERBS
 
 
 def _mcp_ranked(specs: list[dict], query) -> tuple[list[int], int]:
@@ -16064,6 +16192,7 @@ def _mcp_search_matches(arguments) -> tuple[list[dict], list[dict]]:
     arguments = arguments if isinstance(arguments, dict) else {}
     specs = _cached_mcp_catalog()
     order, exact = _mcp_ranked(specs, arguments.get("query"))
+    order = _mcp_relevant(specs, arguments.get("query"), order, exact)
     picked = [specs[i] for i in order[: max(_mcp_search_limit(arguments.get("limit")), exact)]]
     fitted = []
     for spec in picked:
@@ -16090,9 +16219,13 @@ def _mcp_tool_search(arguments) -> str:
         names = ", ".join(spec["function"]["name"] for spec in too_large)
         return f"Error: the matching MCP tools ({names}) are too large for this model's context window."
     if not found:
+        servers = _mcp_scope_servers(_cached_mcp_catalog())
+        scope = f" MCP servers in scope in this chat: {', '.join(servers)}." if servers else ""
         return (
-            f"No MCP tool matched '{query.strip()}'. Try other keywords, or one of the tool names "
-            f"listed in the {MCP_TOOL_SEARCH_NAME} description."
+            f"No MCP tool matched '{query.strip()}'.{scope} If you expected a server that is not "
+            "listed, it is not available in this chat — tell the user which layer to check (global "
+            "MCP settings, the project MCP allowlist, or this chat's MCP selection) instead of "
+            "substituting another tool."
         )
     return _mcp_search_result(found)
 
