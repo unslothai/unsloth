@@ -217,6 +217,16 @@ def test_h3_leads_with_the_gguf_where_its_int8_load_refuses_the_ram(pc):
     assert pc(12, 32)["minimaxai/minimax-h3"][0] == FAST
 
 
+@pytest.mark.parametrize("locks_part", [True, False])
+def test_h3_image_leads_with_the_gguf_where_no_layout_of_its_load_fits_the_ram(pc, locks_part):
+    model = "minimaxai/minimax-h3-image"
+    for gib in (8, 12):
+        assert pc(gib, 16, locks_part)[model] == [GGUF, FAST, FULL]
+        assert pc(gib, 32, locks_part)[model] == [FAST, GGUF, FULL]
+    assert pc(16, 16, False)[model] == [GGUF, FAST, FULL]
+    assert pc(24, 16, False)[model] == [FAST, GGUF, FULL]
+
+
 def test_the_order_stays_where_the_ram_or_the_card_holds_the_first_build(pc):
     plenty = pc(12, 512)
     assert plenty["qwen/qwen-image-edit-2511"] == [FULL, GGUF]
@@ -320,6 +330,20 @@ def test_a_radeon_that_streams_a_video_model_fetches_our_int8_file(
     monkeypatch.setattr(diffusion_memory, "snapshot_device_memory", lambda _t: memory)
     monkeypatch.setattr(video, "_video_rocm_hosted_scheme", lambda *_a, **_k: "int8")
     assert _offers(_target("rocm"))["lightricks/ltx-2.5-diffusers"] == (order, False)
+
+
+def test_an_arc_card_is_offered_only_the_h3_image_file_that_it_runs(monkeypatch):
+    from core.inference.diffusion_device import diffusion_device_target_from_torch_device
+
+    monkeypatch.delenv("UNSLOTH_H3_IMAGE_ALLOW_ANY_DEVICE", raising = False)
+    target = diffusion_device_target_from_torch_device("xpu", torch.bfloat16)
+    assert diffusion_minimax_h3_image.h3_image_device_refusal(target.device)
+    offers = _offers(target)
+    assert offers["minimaxai/minimax-h3-image"] == ([GGUF], False)
+    assert offers["qwen/qwen-image-2.1"] == ([FULL, GGUF], False)
+    assert FULL in offers["minimaxai/minimax-h3"][0]
+    monkeypatch.setenv("UNSLOTH_H3_IMAGE_ALLOW_ANY_DEVICE", "1")
+    assert FULL in _offers(target)["minimaxai/minimax-h3-image"][0]
 
 
 def test_without_a_card_only_what_the_load_accepts_is_offered(monkeypatch):

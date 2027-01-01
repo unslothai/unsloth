@@ -30,7 +30,7 @@ export function useDuplicateTrainingRun() {
     setPending(true);
     const revision = useTrainingConfigStore.getState().userEditRevision;
     try {
-      const detail = await getTrainingRun(runId);
+      const detail = await getTrainingRun(runId, undefined, { metrics: false });
       if (isTrainingStartPending(useTrainingRuntimeStore.getState())) {
         return;
       }

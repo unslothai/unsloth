@@ -42,6 +42,8 @@ LAYOUTS = {
     "pp2": (2, {"UNSLOTH_PP_SIZE": "2"}),
     "ep2": (2, {"UNSLOTH_PARALLEL": "ep=2"}),
     "fsdp2": (2, {"UNSLOTH_FSDP2": "1"}),
+    "dp2tp2": (4, {"UNSLOTH_PARALLEL": "dp=2,tp=2"}),
+    "cp2tp2": (4, {"UNSLOTH_PARALLEL": "cp=2,tp=2"}),
 }
 
 
@@ -75,6 +77,12 @@ def _case(
     aux = False,
     adapter_name = "default",
     modules_to_save = None,
+    data_seed = 1,
+    save_only_model = False,
+    lora = None,
+    full = False,
+    best = None,
+    lost = None,
 ):
     error = _import_checkout_unsloth()
     if error is not None:
@@ -110,7 +118,13 @@ def _case(
 
         setattr(portable_resume, attr, counted)
 
-    class SequentialTrainer(transformers.Trainer):
+    parallel = os.environ.get("UNSLOTH_PARALLEL", "")
+    base_trainer = transformers.Trainer
+    if "cp=" in parallel:
+        trl = pytest.importorskip("trl")
+        base_trainer = trl.SFTTrainer
+
+    class SequentialTrainer(base_trainer):
         def _get_train_sampler(self, *args, **kwargs):
             return torch.utils.data.SequentialSampler(self.train_dataset)
 
@@ -149,7 +163,9 @@ def _case(
         vocab = 64
     else:
         load = tp_env.tensor_parallel_env_load(
-            lambda name, load_in_4bit = True: AutoModelForCausalLM.from_pretrained(
+            lambda name,
+            load_in_4bit = True,
+            full_finetuning = False: AutoModelForCausalLM.from_pretrained(
                 name, torch_dtype = torch.float32, attn_implementation = "eager"
             )
         )
@@ -161,6 +177,7 @@ def _case(
                 target_modules = "all-linear",
                 init_lora_weights = False,
                 modules_to_save = modules_to_save,
+                **(lora or {}),
             )
 
             def peft(m):
@@ -175,26 +192,52 @@ def _case(
                                     p.fill_(0.25)
                 return m
 
+            if full:
+                return load(ckpt, load_in_4bit = False, full_finetuning = True)
             return tp_env.tensor_parallel_env_peft(peft)(load(ckpt, load_in_4bit = False))
 
         vocab = 1000
-    g = torch.Generator().manual_seed(1)
+    g = torch.Generator().manual_seed(data_seed)
     data = _Rows(list(torch.randint(1, vocab, (_STEPS * _BATCH, 9), generator = g)))
     # Expert parallel and FSDP2 ranks read their own rows; tp / pp ranks read the same rows.
-    data_parallel = "UNSLOTH_PARALLEL" in os.environ or "UNSLOTH_FSDP2" in os.environ
-    bs = _BATCH // world if data_parallel else _BATCH
+    data_parallel = "UNSLOTH_FSDP2" in os.environ or "ep=" in parallel or "dp=" in parallel
+    bs = _BATCH // 2 if data_parallel else _BATCH
+    extra, sft = {}, {}
+    if "cp=" in parallel:
+        import datasets
+
+        ids = [row.tolist() for row in data.ids]
+        data = datasets.Dataset.from_dict({"input_ids": ids, "labels": ids})
+        from tokenizers import Tokenizer, models
+
+        tokenizer = transformers.PreTrainedTokenizerFast(
+            tokenizer_object = Tokenizer(models.WordLevel({"<s>": 0}, unk_token = "<s>")),
+            pad_token = "<s>",
+            eos_token = "<s>",
+        )
+        extra = {"data_collator": transformers.default_data_collator, "processing_class": tokenizer}
+        sft = {"cls": trl.SFTConfig, "dataset_kwargs": {"skip_prepare_dataset": True}}
     args = _trainer_args(
         os.path.join(tmp, out),
         bs,
+        **sft,
         optim = optim,
         max_steps = _STEPS,
         gradient_accumulation_steps = 1,
         adam_epsilon = _ADAM_EPS,
         save_strategy = "steps",
         save_steps = _SAVE_AT,
+        save_only_model = save_only_model,
     )
-    trainer = SequentialTrainer(model = fresh(), args = args, train_dataset = data, callbacks = [Grads()])
+    trainer = SequentialTrainer(
+        model = fresh(), args = args, train_dataset = data, callbacks = [Grads()], **extra
+    )
+    if lost is not None and rank == 1:
+        os.remove(lost)
     trainer.train(resume_from_checkpoint = resume_from)
+    if best is not None:
+        trainer.state.best_model_checkpoint = best
+        trainer._load_best_model()
     final = os.path.join(tmp, out, "final")
     trainer.save_model(final)  # save_model is collective.
     import torch.distributed as dist
@@ -226,7 +269,7 @@ def _case(
             os.path.join(
                 final,
                 "" if adapter_name == "default" else adapter_name,
-                "adapter_model.safetensors",
+                "model.safetensors" if full else "adapter_model.safetensors",
             )
         ),
         "calls": calls,
@@ -468,6 +511,106 @@ def _without_optimizer(tmp, src, name):
         elif os.path.exists(path):
             os.remove(path)
     return dst
+
+
+@pytest.mark.parametrize("later", ["one", "one_weights_only", "same_layout"])
+@pytest.mark.parametrize("layout", ["tp2", "pp2", "ep2", "fsdp2"])
+def test_rank_files_of_an_older_run_in_the_same_folder_are_not_resumed(
+    layout, later, refs, monkeypatch
+):
+    if layout == "fsdp2":
+        if later != "one":
+            pytest.skip("the sharded optimizer has no weights to compare with")
+        monkeypatch.setenv("UNSLOTH_FSDP2_DCP_OPTIM", "1")
+    _needs_pipelining([layout])
+    family = _family_of([layout])
+    tmp, ckpt, ref = refs(family)
+    run = dict(ckpt = ckpt, family = family)
+    if not os.path.isdir(os.path.join(tmp, "other")):
+        run["whole"] = _run(tmp, "one", out = "other", data_seed = 7, **run)
+        torch.save(run.pop("whole"), os.path.join(tmp, "other.pt"))
+    want = torch.load(os.path.join(tmp, "other.pt"), weights_only = False)
+    out = f"reused_{layout}_{later}"
+    folder = os.path.join(tmp, out, f"checkpoint-{_SAVE_AT}")
+    _run(tmp, layout, out = out, **run)
+    ranks = {"ep2": "unsloth_ep", "fsdp2": "optimizer_dcp"}.get(layout, "unsloth_tp")
+    assert os.path.isdir(os.path.join(folder, ranks)), os.listdir(folder)
+    _run(
+        tmp,
+        layout if later == "same_layout" else "one",
+        out = out,
+        data_seed = 7,
+        save_only_model = later == "one_weights_only",
+        **run,
+    )
+    assert os.path.isdir(os.path.join(folder, ranks)), os.listdir(folder)
+    if later == "one":
+        alone = _run(tmp, "one", out = f"{out}_one", data_seed = 7, resume_from = folder, **run)
+        _close(alone, want, f"one over {layout}")
+        best = _run(tmp, layout, out = f"{out}_best", resume_from = folder, best = folder, **run)
+        from safetensors.torch import load_file
+
+        for key, value in load_file(os.path.join(folder, "adapter_model.safetensors")).items():
+            assert torch.equal(best["adapter"][key], value), key
+    got = _run(tmp, layout, out = f"{out}_resumed", data_seed = 7, resume_from = folder, **run)
+    if later == "one_weights_only":
+        assert got["calls"]["weights"] == 1, got["calls"]
+        assert got["losses"][2] == pytest.approx(want["losses"][2], rel = 1e-5)
+        return
+    if layout != "fsdp2":
+        assert got["calls"]["weights"] == (0 if later == "same_layout" else 1), got["calls"]
+    _close(got, want, f"{layout} over {later}", grads = False)
+    assert got["losses"][2] != pytest.approx(ref["losses"][2], rel = 1e-5)
+
+
+_ONE_RUN = {
+    "pp2": ("pp2", "llama", {}),
+    "dp2tp2": ("dp2tp2", "llama", {}),
+    "cp2tp2": ("cp2tp2", "llama", {}),
+    "dora": ("tp2", "llama", {"lora": {"use_dora": True}}),
+    "rslora_head": ("tp2", "llama", {"lora": {"use_rslora": True}, "modules_to_save": ["lm_head"]}),
+    "bf16_files": ("tp2", "llama", {}),
+    "full": ("tp2", "llama", {"full": True}),
+    "full_bf16_files": ("tp2", "llama", {"full": True}),
+    "experts": ("tp2", "olmoe", {}),
+    "experts_only": ("ep2", "olmoe", {"lora": {"target_modules": []}}),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_ONE_RUN))
+def test_a_checkpoint_of_one_run_resumes_from_its_rank_files(case, refs):
+    layout, family, options = _ONE_RUN[case]
+    _needs_pipelining([layout])
+    tmp, ckpt, _ = refs(family)
+    run = dict(ckpt = ckpt, family = family, **options)
+    want = _run(tmp, layout, out = f"one_run_{case}", **run)
+    folder = os.path.join(tmp, f"one_run_{case}", f"checkpoint-{_SAVE_AT}")
+    if case.endswith("bf16_files"):
+        from safetensors.torch import load_file, save_file
+
+        name = "model.safetensors" if "full" in options else "adapter_model.safetensors"
+        path = os.path.join(folder, name)
+        files = {k: v.to(torch.bfloat16) for k, v in load_file(path).items()}
+        save_file(files, path, metadata = {"format": "pt"})
+    got = _run(tmp, layout, out = f"one_run_{case}_resumed", resume_from = folder, **run)
+    assert got["calls"] == {"weights": 0, "optimizer": 0, "named": 0}, got["calls"]
+    assert got["losses"][2:] == want["losses"][2:], (got["losses"], want["losses"])
+    for key, value in want["adapter"].items():
+        assert torch.equal(got["adapter"][key], value), key
+
+
+@pytest.mark.parametrize("layout", ["tp2", "ep2"])
+def test_a_rank_without_its_file_and_a_rank_that_compares_agree(layout, refs):
+    """MoE expert LoRA: reading the folder's adapter must not vote while the other rank votes."""
+    _needs_pipelining([layout])
+    tmp, ckpt, ref = refs("olmoe")
+    run = dict(ckpt = ckpt, family = "olmoe")
+    _run(tmp, layout, out = f"lost_{layout}", **run)
+    folder = os.path.join(tmp, f"lost_{layout}", f"checkpoint-{_SAVE_AT}")
+    lost = os.path.join(folder, "unsloth_" + layout[:2], "rank00001.pt")
+    got = _run(tmp, layout, out = f"lost_{layout}_resumed", resume_from = folder, lost = lost, **run)
+    assert got["calls"]["weights"] == 1 and got["calls"]["optimizer"] == 1, got["calls"]
+    _close(got, ref, f"{layout} without rank 1's file", grads = False)
 
 
 def test_eight_bit_resume_between_tensor_parallel_and_one_process(refs):

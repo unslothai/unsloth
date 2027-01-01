@@ -542,6 +542,40 @@ def test_activate_transformers_version_or_warn_silent_on_success(monkeypatch):
     assert warnings_logged == [], "should not warn when activation succeeds"
 
 
+@pytest.mark.parametrize(
+    "overrides, kept",
+    [
+        ({}, ["text"]),
+        ({"train_on_completions": False}, ["text"]),
+        ({"dataset_final_format": "raw_text"}, ["text"]),
+        ({"is_vlm": True}, ["text", "prompt", "completion"]),
+    ],
+)
+def test_mlx_trainer_gets_the_text_without_the_pair_beside_it(overrides, kept):
+    from datasets import Dataset
+
+    tree = ast.parse(textwrap.dedent(inspect.getsource(_worker._run_mlx_training)))
+    block = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.If)
+        and ast.unparse(node.test) == "not is_vlm"
+        and "without_columns_read_before_text(" in ast.unparse(node)
+    )
+    rows = Dataset.from_dict({"text": ["shown"], "prompt": ["Hi"], "completion": ["Hello!"]})
+    namespace = {
+        "config": {"train_on_completions": overrides.get("train_on_completions", True)},
+        "format_type": "auto",
+        "dataset_final_format": overrides.get("dataset_final_format", "chatml_conversations"),
+        "is_vlm": overrides.get("is_vlm", False),
+        "dataset": rows,
+        "eval_dataset": rows,
+    }
+    exec(compile(ast.Module(body = [block], type_ignores = []), "<pair>", "exec"), namespace)
+    assert namespace["dataset"].column_names == kept
+    assert namespace["eval_dataset"].column_names == kept
+
+
 def _masking_block():
     """The whole `if train_on_completions ...:` block from _run_mlx_training."""
     tree = ast.parse(textwrap.dedent(inspect.getsource(_worker._run_mlx_training)))
@@ -584,12 +618,15 @@ def test_masking_uses_the_formatter_selected_dataset_template():
 def _run_masking(
     model_name = "org/unmapped",
     detect = None,
+    kept = 10,
+    rows = 10,
     **overrides,
 ):
     """Lifts the real masking block out of _run_mlx_training, which only runs on Apple Silicon."""
     block = compile(ast.Module(body = [_masking_block()], type_ignores = []), "<masking>", "exec")
     events = []
     trainer = types.SimpleNamespace(processing_class = types.SimpleNamespace(), tokenizer = None)
+    trainer.train_dataset = range(kept)
     zoo = types.ModuleType("unsloth_zoo")
     zoo.__path__ = []
     datasets = types.ModuleType("unsloth_zoo.dataset_utils")
@@ -608,6 +645,10 @@ def _run_masking(
             "dataset_template": overrides.pop("dataset_template", None),
             "model_name": model_name,
             "trainer": trainer,
+            "dataset": range(rows),
+            "is_vlm": overrides.pop("is_vlm", False),
+            "dataset_streaming": overrides.pop("dataset_streaming", False),
+            "_set_schedule": lambda count: events.append(("schedule", {"rows": count})) or (1, 0),
             "train_on_responses_only": lambda t, **_kw: t,
             "_send": lambda event_type, **kw: events.append((event_type, kw)),
         }
@@ -691,6 +732,26 @@ def test_odd_model_names_do_not_break_the_warning(model_name):
     events, applied = _run_masking(model_name = model_name, detect = _detect_fails)
 
     assert applied is False and len(_warnings(events)) == 1
+
+
+@pytest.mark.parametrize(
+    "rows,overrides,counted",
+    [
+        (13, {}, [10]),
+        (10, {}, []),
+        (13, {"is_vlm": True}, []),
+        (13, {"dataset_streaming": True}, []),
+    ],
+    ids = ["chats-dropped", "all-kept", "vision", "streaming"],
+)
+@needs_masking_helper
+def test_an_epoch_is_a_pass_over_the_chats_that_are_left(rows, overrides, counted):
+    events, applied = _run_masking(
+        detect = lambda _p: ("<|user|>", "<|assistant|>"), kept = 10, rows = rows, **overrides
+    )
+
+    assert applied is True
+    assert [kwargs["rows"] for kind, kwargs in events if kind == "schedule"] == counted
 
 
 class _FakeRankTrainer:

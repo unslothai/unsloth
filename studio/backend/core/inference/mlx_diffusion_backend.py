@@ -60,6 +60,7 @@ from core.inference.mlx_diffusion_routing import mlx_capabilities
 from core.inference.diffusion_batched import SEED_MASK
 from loggers import get_logger
 from utils.account_context import account_thread, current_account_id
+from utils.hf_cache_settings import carry_media_hub_cache
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 
 logger = get_logger(__name__)
@@ -1686,7 +1687,7 @@ class MlxDiffusionBackend:
                 repo_id = repo_id, base_repo = base, fetch_repo = _companion_mirror(base)
             )
             worker = account_thread(
-                target = hub_replay.carry(self._run_load),
+                target = carry_media_hub_cache(hub_replay.carry(self._run_load)),
                 kwargs = dict(
                     repo_id = repo_id,
                     display_repo_id = display_repo_id,

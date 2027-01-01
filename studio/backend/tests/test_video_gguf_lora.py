@@ -322,9 +322,9 @@ def test_a_lora_of_another_model_ends_the_plan(monkeypatch, layer, fits):
     """The page plans before it downloads: the header alone refuses it."""
     from core.inference import diffusion_lora
 
-    keys = [f"{layer}.lora_{side}.weight" for side in ("down", "up")]
+    shapes = {f"{layer}.lora_{side}.weight": [1] for side in ("down", "up")}
     monkeypatch.setattr(diffusion_lora, "lora_sources", lambda *a, **k: [("some/repo", "x")])
-    monkeypatch.setattr(diffusion_lora, "lora_file_keys", lambda *a, **k: keys)
+    monkeypatch.setattr(diffusion_lora, "lora_file_shapes", lambda *a, **k: shapes)
     with pytest.raises(_Planned if fits else ValueError, match = None if fits else "different model"):
         _plan(monkeypatch)
 
@@ -578,9 +578,9 @@ def test_the_row_padding_wrapper_and_a_packed_wan_layer(tmp_path):
 def test_a_lora_of_another_model_ends_a_wan_plan(monkeypatch, layer, fits):
     from core.inference import diffusion_lora
 
-    keys = [f"{layer}.lora_{side}.weight" for side in ("down", "up")]
+    shapes = {f"{layer}.lora_{side}.weight": [1] for side in ("down", "up")}
     monkeypatch.setattr(diffusion_lora, "lora_sources", lambda *a, **k: [("some/repo", "x")])
-    monkeypatch.setattr(diffusion_lora, "lora_file_keys", lambda *a, **k: keys)
+    monkeypatch.setattr(diffusion_lora, "lora_file_shapes", lambda *a, **k: shapes)
     with pytest.raises(_Planned if fits else ValueError, match = None if fits else "different model"):
         _plan(
             monkeypatch,
