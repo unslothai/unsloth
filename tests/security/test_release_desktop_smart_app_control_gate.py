@@ -59,7 +59,7 @@ def test_each_installer_has_a_spare_machine_and_three_use_the_app():
     legs = machines["strategy"]["matrix"]["include"]
     assert [leg["machine"] for leg in legs] == list(range(1, len(legs) + 1))
     for name in SIGNED:
-        assert sum(name in leg["installers"].split() for leg in legs) >= 2, name
+        assert sum(name in leg["installers"].split() for leg in legs) == 3, name
     # The app used is the one of the ARM64 installer: these machines are ARM64.
     assert {leg["installers"] for leg in legs if leg["use"]} == {"windows-arm64"}
     fetch = _step(machines, "Fetch the signed Windows installers")["run"]
@@ -78,7 +78,9 @@ def test_each_installer_has_a_spare_machine_and_three_use_the_app():
     first = _step(machines, "Hand the answer over")
     second = _step(machines, "Hand the result of the real use over")
     assert names.index(first["name"]) < names.index(use["name"]) < names.index(second["name"])
-    assert first["if"] == second["if"] == "always()"
+    assert first["if"] == "always()"
+    # A report of a machine that never uses the app would count as one that is done with it.
+    assert second["if"] == "always() && matrix.use"
     assert first["with"]["name"].startswith(sac.STARTS)
     assert second["with"]["name"].startswith(sac.USE)
     # A failed upload would lose a detection, so it gets a second try.
@@ -422,11 +424,11 @@ def _part(names, **report):
     return data.getvalue()
 
 
-FIVE = ["--machines", "5"]
+SIX = ["--machines", "6"]
 OTHERS = [INSTALLERS[0], INSTALLERS[2]]
 
 
-def _five(others = (300, 320), **report):
+def _six(others = (300, 320, 340), **report):
     uploads = [(60 * n, f"sac-verdict-{n}", _part([ARM64])) for n in (1, 2, 3)]
     uploads += [(390 + 30 * n, f"sac-use-{n}", _part([ARM64], use = _use())) for n in (1, 2, 3)]
     return uploads + [
@@ -435,24 +437,24 @@ def _five(others = (300, 320), **report):
 
 
 def test_the_verdict_puts_the_parts_together(tmp_path, monkeypatch, capsys):
-    assert _run(tmp_path, monkeypatch, _five(), *FIVE) == (0, 480)
+    assert _run(tmp_path, monkeypatch, _six(), *SIX) == (0, 480)
     out = capsys.readouterr().out
-    assert "::warning" not in out and "5 of 5 Windows 11 machines" in out
+    assert "::warning" not in out and "6 of 6 Windows 11 machines" in out
     assert all(f"| {name} | yes |" in out for name in INSTALLERS)
     assert "set up and used on 3 of 3 machines" in out
 
 
 def test_the_grace_time_starts_only_when_every_installer_has_an_answer(tmp_path, monkeypatch):
-    assert _run(tmp_path, monkeypatch, _five(others = (690,)), *FIVE) == (0, 930)
+    assert _run(tmp_path, monkeypatch, _six(others = (690,)), *SIX) == (0, 930)
 
 
 def test_a_refused_combined_installer_is_found_by_the_other_machines(tmp_path, monkeypatch):
-    uploads = _five(refused = [INSTALLERS[0]])
-    assert _run(tmp_path, monkeypatch, uploads, *FIVE) == (1, 300)
+    uploads = _six(refused = [INSTALLERS[0]])
+    assert _run(tmp_path, monkeypatch, uploads, *SIX) == (1, 300)
 
 
 def test_an_installer_nobody_could_check_is_named(tmp_path, monkeypatch, capsys):
-    assert _run(tmp_path, monkeypatch, _five(proven = False), *FIVE) == (0, 480)
+    assert _run(tmp_path, monkeypatch, _six(proven = False), *SIX) == (0, 480)
     out = capsys.readouterr().out
     for name in OTHERS:
         assert f"::warning::No machine could tell what Smart App Control does with {name}." in out
