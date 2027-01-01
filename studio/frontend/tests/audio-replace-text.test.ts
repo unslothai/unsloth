@@ -196,3 +196,24 @@ test("Use again from Create a voice speaks with the open model and lets Undo bri
   await page.act(() => page.world.actions.pop()?.onClick());
   assert.deepEqual([readLastPrompt("audio"), readLastPrompt("audio:instructions")], ["Original script.", "Read warmly."]);
 });
+
+test("Speech Undo brings back the language typed beside the style", async () => {
+  const id = model("VoxCPM2");
+  const page = await audioPage({ here: [id], opened: id });
+  const options = () => page.find("ToolOptions")[0].props;
+  const mine = { instructions: "Read warmly.", language: "German" };
+  await page.type("Guten Morgen.");
+  await page.act(() => options().onPanel("voice-design", mine));
+  const again = () => page.act(() => page.find("SimplePage")[0].props.page.steps(null, {
+    id: "c", workflow: "speak", model: id, prompt: "Doors open at eight.", settings: { instructions: "Speak slowly.", language: "English" },
+  }).find((one: { id: string }) => one.id === "again").run());
+  const undoIt = () => page.act(() => page.world.actions.pop()?.onClick());
+  await again();
+  assert.equal(options().panelValues["voice-design"].language, "English");
+  await undoIt();
+  assert.deepEqual(options().panelValues["voice-design"], mine);
+  await again();
+  await page.act(() => options().onPanel("voice-design", { language: "French" }));
+  await undoIt();
+  assert.equal(options().panelValues["voice-design"].language, "French");
+});

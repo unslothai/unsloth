@@ -826,6 +826,7 @@ export function AudioPage({
     handleToolValueChange,
     toolBlocker,
     setAudioInstructions,
+    audioLanguage,
     setAudioLanguage,
     advancedOptionSpecs,
     toolOptions,
@@ -2439,6 +2440,7 @@ export function AudioPage({
               const key = toolValueKey(clip.model, "speak", panel);
               if (store.toolValues[key] === used) store.setToolValue(key, toolValues[panel]);
             }
+            setAudioLanguage((now) => (now === recipe.language ? audioLanguage : now));
           },
         },
         {
