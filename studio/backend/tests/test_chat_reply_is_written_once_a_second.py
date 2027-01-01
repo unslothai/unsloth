@@ -266,6 +266,41 @@ def test_half_an_emoji_in_an_error_or_a_chat_is_stored(live, run):
     assert stored["requestPayload"]["messages"] == messages
 
 
+@pytest.mark.parametrize("old_row", [False, True])
+def test_a_page_can_save_a_reply_with_half_an_emoji_again(live, run, old_row):
+    live.publish([("chunk", _chunk("cut \ud83d"))])
+    done = runs_db.finish_run("run-1", worker_token = run, status = "completed")
+    stored = studio_db.get_chat_message("thread-1", "assistant-1")
+    message = {
+        **stored,
+        "threadId": "thread-1",
+        "content": [{"type": "text", "text": "cut \ud83d"}],
+        "metadata": {
+            **stored["metadata"],
+            "generationSeq": done["lastEventSeq"],
+            "generationStatus": "completed",
+            "generationSettled": True,
+            "note": "cut \ud83d",
+        },
+    }
+    saved = studio_db.upsert_chat_message(message)
+    assert saved["content"] == [{"type": "text", "text": "cut \ufffd"}]
+    if old_row:
+        conn = studio_db.get_connection()
+        try:
+            conn.execute(
+                "UPDATE chat_messages SET content_json=?, metadata_json=? WHERE id='assistant-1'",
+                (json.dumps(message["content"]), json.dumps(message["metadata"])),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    for again in (saved, message):
+        assert studio_db.upsert_chat_message(again)["content"] == saved["content"]
+        studio_db.sync_chat_messages("thread-1", [again])
+        assert studio_db.get_chat_message("thread-1", "assistant-1")["content"] == saved["content"]
+
+
 def test_every_follower_gets_every_event_once_while_writes_and_a_stop_run(live, run):
     count, errors, seen = 1500, [], {}
 

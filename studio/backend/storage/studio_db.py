@@ -2783,14 +2783,16 @@ def json_text(value, **kwargs) -> str:
     return text
 
 
-def load_json(text: str):
-    """Without half emojis: one would fail every answer that holds it, the export of all chats too."""
-    data = json.loads(text)
-    if "\\ud" not in text:
-        return data
+def _whole_data(data):
     plain = json.dumps(data, ensure_ascii = False)
     whole = valid_unicode(plain)
     return data if whole is plain else json.loads(whole)
+
+
+def load_json(text: str):
+    """Without half emojis: one would fail every answer that holds it, the export of all chats too."""
+    data = json.loads(text)
+    return _whole_data(data) if "\\ud" in text else data
 
 
 def _json_loads(value: str | None, fallback):
@@ -5042,11 +5044,11 @@ def _research_message_would_change(
 
     # created_at compared too, or a re-upsert could reorder the research prompt/response pair.
     return (
-        canon(message.get("content", [])) != canon(json.loads(row["content_json"] or "[]"))
+        canon(message.get("content", [])) != canon(load_json(row["content_json"] or "[]"))
         or canon(message.get("metadata"))
-        != canon(json.loads(row["metadata_json"]) if row["metadata_json"] else None)
+        != canon(load_json(row["metadata_json"]) if row["metadata_json"] else None)
         or canon(message.get("attachments"))
-        != canon(json.loads(row["attachments_json"]) if row["attachments_json"] else None)
+        != canon(load_json(row["attachments_json"]) if row["attachments_json"] else None)
         or parent_changed
         or str(message.get("role")) != str(row["role"])
         or int(message.get("createdAt", row["created_at"])) != int(row["created_at"])
@@ -5061,7 +5063,7 @@ _GENERATION_STATUS_RANK = {"queued": 0, "running": 1, "cancelling": 2}
 def _equals_stored_json(value, stored_json: str) -> bool:
     # Writers store default json.dumps, so equal strings mean equal values; else compare key-order-blind.
     return json.dumps(value) == stored_json or json.dumps(value, sort_keys = True) == json.dumps(
-        json.loads(stored_json), sort_keys = True
+        load_json(stored_json), sort_keys = True
     )
 
 
@@ -5092,7 +5094,7 @@ def _safe_generation_assistant_update(
         return False
 
     incoming = message.get("metadata")
-    stored = json.loads(row["metadata_json"]) if row["metadata_json"] else {}
+    stored = load_json(row["metadata_json"]) if row["metadata_json"] else {}
     if not isinstance(incoming, dict) or not isinstance(stored, dict):
         return False
     if incoming.get("serverManaged") is not True:
@@ -5291,7 +5293,7 @@ def _detach_terminal_generation_for_edit(
     ):
         return False
     stored_attachments = (
-        json.loads(stored["attachments_json"]) if stored["attachments_json"] else None
+        load_json(stored["attachments_json"]) if stored["attachments_json"] else None
     )
     if json.dumps(message.get("attachments"), sort_keys = True) != json.dumps(
         stored_attachments, sort_keys = True
@@ -5697,6 +5699,7 @@ def upsert_chat_message(
     expected_research_attempt: int | None = None,
 ) -> dict | None:
     _flush_shown_text([message])
+    message = _whole_data(message)
     conn = get_connection()
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -5801,11 +5804,6 @@ def upsert_chat_message(
             if reconciled.get("attachments") is not None
             else None
         )
-        metadata_json = (
-            json.dumps(reconciled.get("metadata"))
-            if reconciled.get("metadata") is not None
-            else None
-        )
         conn.execute(
             """
             INSERT INTO chat_messages
@@ -5827,7 +5825,9 @@ def upsert_chat_message(
                 reconciled["role"],
                 content_json,
                 attachments_json,
-                metadata_json,
+                json.dumps(reconciled.get("metadata"))
+                if reconciled.get("metadata") is not None
+                else None,
                 int(reconciled["createdAt"]),
             ),
         )
@@ -5845,13 +5845,6 @@ def upsert_chat_message(
         _mark_chat_attachment_inventory_clean(conn)
         _probe_chat_revisions(conn, message["threadId"], end = True)
         conn.commit()
-        for key, text in (
-            ("content", content_json),
-            ("attachments", attachments_json),
-            ("metadata", metadata_json),
-        ):
-            if text is not None and "\\ud" in text:
-                reconciled = {**reconciled, key: load_json(text)}
         return reconciled
     except Exception:
         conn.rollback()
@@ -5973,6 +5966,7 @@ def sync_chat_messages(
 ) -> Optional[list[dict]]:
     """The thread's rows after the write, or None with return_rows=False (skips re-reading them)."""
     _flush_shown_text(messages)
+    messages = _whole_data(messages)
     conn = get_connection()
     try:
         conn.execute("BEGIN IMMEDIATE")
