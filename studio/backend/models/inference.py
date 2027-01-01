@@ -27,6 +27,7 @@ from pydantic import (
     model_serializer,
     model_validator,
 )
+from pydantic_core import PydanticCustomError
 
 from core.inference.audio_cpp_models import FILE_OPTIONS
 from core.inference.engine_specs import EngineChoice, EngineName
@@ -7946,6 +7947,17 @@ class DiffusionInferenceInfoResponse(BaseModel):
     families: List[DiffusionInferenceInfo] = Field(default_factory = list)
 
 
+_PHOTO_FIELDS = (
+    "image",
+    "images",
+    "image[]",
+    "init_image",
+    "reference_images",
+    "mask",
+    "mask_image",
+)
+
+
 class ImageGenerationRequest(BaseModel):
     """OpenAI ``CreateImageRequest`` for ``POST /v1/images/generations``.
 
@@ -8030,6 +8042,16 @@ class ImageGenerationRequest(BaseModel):
         "per generation on a dense build), at their load weights; none for a load that named none, and "
         "none on the native sd.cpp and MLX engines. An empty list renders without any.",
     )
+
+    @model_validator(mode = "before")
+    @classmethod
+    def _photos_go_to_the_edits_address(cls, data):
+        # Dropped without a word, the answer would be a new picture that has nothing to do with the photo.
+        if isinstance(data, dict) and any(data.get(name) for name in _PHOTO_FIELDS):
+            from core.inference.openai_image_edits import SEND_TO_EDITS_MSG, holds_photo
+            if any(holds_photo(data.get(name)) for name in _PHOTO_FIELDS):
+                raise PydanticCustomError("photo_not_supported", SEND_TO_EDITS_MSG)
+        return data
 
     @model_validator(mode = "before")
     @classmethod

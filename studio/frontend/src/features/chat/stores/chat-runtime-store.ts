@@ -1372,8 +1372,11 @@ export function threadScopedOverride<K extends ThreadScopedSettingKey>(
   return activeThreadScopedSettings?.[key];
 }
 
-/** Values of sliders moved before the first message: also the defaults, but the chat keeps them. */
-const draftSamplingEdits = new Map<keyof typeof THREAD_SAMPLING_EDIT_MARKERS, number>();
+/** Sliders moved and custom presets picked before the first message: also the defaults, but the chat keeps them. */
+const draftSamplingEdits = new Map<
+  keyof typeof THREAD_SAMPLING_EDIT_MARKERS,
+  { value: number; fromPreset: boolean }
+>();
 /** Set when the edited draft had an id (the first one after a launch): reopening it keeps its edits. */
 let draftEditsThreadId: string | null = null;
 const explicitlyEditedThreadFields = new Set<string>();
@@ -2636,15 +2639,19 @@ function holdDraftSamplingEdits(saved: ThreadScopedSettings | null): void {
   const modelToCome = state.modelLoading || !state.params.checkpoint;
   const itsOwn = modelToCome ? modelMemory(state, modelOnPage(state)) : {};
   const held: typeof heldThreadScopedEdits = [];
-  for (const [key, value] of draftSamplingEdits) {
-    const edited = state.presetEditedKeys.includes(key);
+  for (const [key, { value, fromPreset }] of draftSamplingEdits) {
+    const edited = !fromPreset && state.presetEditedKeys.includes(key);
+    const outlastsLoad = state.activePresetSource === "custom" || state.presetEditedKeys.includes(key);
     // Replaced since, or about to be by the model to come.
     if (state.params[key] !== value || (itsOwn[key] ?? value) !== value) continue;
-    if (saved?.[key] !== undefined || (modelToCome && !edited)) continue;
+    if (key === "minP" && (itsOwn.minPMode ?? state.params.minPMode) !== state.params.minPMode) continue;
+    if (saved?.[key] !== undefined || (modelToCome && !outlastsLoad)) continue;
     held.push(
       { field: THREAD_SAMPLING_EDIT_MARKERS[key], writeGlobal: null, value: edited },
       { field: key, writeGlobal: null, value },
     );
+    // Saved without its mode, a Min P reads as custom.
+    if (key === "minP") held.push({ field: "minPMode", writeGlobal: null, value: state.params.minPMode });
   }
   // First, as edits made since the send are newer.
   heldThreadScopedEdits.unshift(...held);
@@ -3895,6 +3902,8 @@ type ChatRuntimeStore = {
       migrateOwnedGlobalQwenDefaults?: boolean;
       fromPreset?: boolean;
       pinsSampling?: boolean;
+      /** From Compare: updates a preset the draft picked, but picks none for it. */
+      syncPresetDefaults?: boolean;
     },
   ) => void;
   setCustomPresets: (presets: Preset[]) => void;
@@ -6367,8 +6376,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         ? restoreThreadScopedParams(nextParams)
         : nextParams;
       if (!replayed && options?.fromThinkingMode !== true && !threadCapturesSampling()) {
-        for (const key of draftSamplingEdits.keys()) {
-          if (effective[key] !== state.params[key]) draftSamplingEdits.set(key, effective[key]);
+        for (const [key, edit] of draftSamplingEdits) {
+          if (effective[key] !== state.params[key]) edit.value = effective[key];
         }
       }
       const changedParams = getChangedInferenceParams(
@@ -6393,7 +6402,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       if (fromModelDefaults && hasReceivedLimit(state, nextParams.checkpoint)) {
         delete sharedParams.maxTokens;
       }
-      if (options?.pinsSampling === true && options?.persist !== false) {
+      const pinsSampling = options?.pinsSampling === true && options.persist !== false;
+      if (pinsSampling) {
         for (const key of RECOMMENDED_SAMPLING_KEYS) captureThreadScopedEdit(key);
       }
       const fromPreset = options?.fromPreset === true;
@@ -6404,7 +6414,18 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         receivedTokenLimit = null;
       }
       if (fromPreset) {
+        const picked = !options.syncPresetDefaults;
+        const draftKeeps = pinsSampling && !threadCapturesSampling() &&
+          (picked || [...draftSamplingEdits.values()].some((edit) => edit.fromPreset));
         draftSamplingEdits.clear();
+        if (draftKeeps) {
+          if (picked) draftEditsThreadId = settingsChatId();
+          for (const key of RECOMMENDED_SAMPLING_KEYS) {
+            if (isThreadScopedParamKey(key)) {
+              draftSamplingEdits.set(key, { value: effective[key], fromPreset: true });
+            }
+          }
+        }
         deferredPreset = null;
         presetForgottenKeys = presetPickForgetsKeys(state.params);
       }
@@ -6513,7 +6534,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       }
     } else if (editedKey && isThreadScopedParamKey(editedKey)) {
       // The setParams that follows records the new value.
-      draftSamplingEdits.set(editedKey, get().params[editedKey]);
+      draftSamplingEdits.set(editedKey, { value: get().params[editedKey], fromPreset: false });
       draftEditsThreadId = threadId;
     }
     const heldKey = chatKey ? undefined : editedKey;

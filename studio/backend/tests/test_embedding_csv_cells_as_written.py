@@ -172,19 +172,26 @@ def test_embedding_csv_score_column_still_reaches_the_trainer_as_numbers(run_emb
 
 
 def test_embedding_csv_label_columns_parse_like_pandas(run_embedding):
-    dataset, _ = run_embedding("s1,s2,label,score\naa,bb,True, 0.5\ncc,dd,False,0.25 \n")
-
+    dataset, _ = run_embedding("s1,s2,label\naa,bb,True\ncc,dd,False\n")
+    assert dataset["label"][:] == [1.0, 0.0]
+    dataset, warnings = run_embedding("s1,s2,label,score\naa,bb,True, 0.5\ncc,dd,False,0.25 \n")
     assert dataset.to_list() == [
-        {"s1": "aa", "s2": "bb", "label": 1.0, "score": 0.5},
-        {"s1": "cc", "s2": "dd", "label": 0.0, "score": 0.25},
+        {"s1": "aa", "s2": "bb", "score": 0.5},
+        {"s1": "cc", "s2": "dd", "score": 0.25},
     ]
+    assert warnings == ["Training uses the columns s1, s2, score. Not used: label."]
 
 
 def test_embedding_csv_with_no_text_left_fails_instead_of_training_nothing(run_embedding):
     run_embedding(
-        "s1,s2,\naa,bb,\ncc,dd,\n",
+        "s1,s2\naa,\ncc,\n",
         error = "Failed to load dataset: All 2 rows have an empty text cell.",
     )
+
+
+def test_embedding_csv_with_a_comma_at_the_end_of_each_line_trains(run_embedding):
+    dataset, _ = run_embedding("s1,s2,\naa,bb,\ncc,dd,\n")
+    assert dataset.to_list() == [{"s1": "aa", "s2": "bb"}, {"s1": "cc", "s2": "dd"}]
 
 
 def test_embedding_csv_slice_counts_rows_of_the_file(run_embedding):
