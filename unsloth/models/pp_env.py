@@ -520,12 +520,19 @@ def _apply_adapter_state(root, state):
     if state is None:
         return
     from peft.tuners.tuners_utils import BaseTunerLayer
+    from peft.utils.other import AuxiliaryTrainingWrapper
 
     disabled, active = state
+    names = [active] if isinstance(active, str) else list(active)
     for module in root.modules():
         if isinstance(module, BaseTunerLayer):
             module._disable_adapters = disabled
             module._active_adapter = active
+        elif isinstance(module, AuxiliaryTrainingWrapper):
+            # modules_to_save and trained tokens: the embeddings of the first stage follow the last one, too.
+            known = module._get_available_adapters()
+            module._disable_adapters = disabled
+            module._active_adapter = [name for name in names if name in known]
 
 
 def _note_trained(stage):

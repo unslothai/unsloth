@@ -103,7 +103,7 @@ assert not towers or type(model).__name__.endswith("ForConditionalGeneration"), 
 if not cfg.get("full"):
     model = FastLanguageModel.get_peft_model(
         model, r = 4, lora_alpha = 8, lora_dropout = 0, bias = "none", random_state = 3407,
-        target_modules = cfg["targets"].split(","), **gc,
+        target_modules = cfg["targets"].split(","), **cfg.get("peft", {}), **gc,
     )
 for name, p in model.named_parameters():
     if any(part in name for part in cfg.get("freeze", ())):
