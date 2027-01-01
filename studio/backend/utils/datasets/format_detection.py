@@ -3,6 +3,7 @@
 
 import re
 from itertools import islice
+from typing import Optional
 
 from .cells import (
     letter_names_option,
@@ -1487,7 +1488,7 @@ def _decoded_start(text) -> bytes:
         return b""
 
 
-def _picture_problem(value) -> str | None:
+def _picture_problem(value) -> Optional[str]:
     if _is_decoded_image_value(value) or isinstance(value, (bytes, bytearray)):
         return None
     if not isinstance(value, str):

@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+from typing import Optional
+
 _KINDS = {
     "image": "image",
     "image_url": "image",
@@ -165,7 +167,7 @@ def _left_out(kind, where, seen) -> str:
     )
 
 
-def left_out_media(dataset, name = "dataset") -> str | None:
+def left_out_media(dataset, name = "dataset") -> Optional[str]:
     found = first_media_row(dataset)
     if found is None:
         return None
