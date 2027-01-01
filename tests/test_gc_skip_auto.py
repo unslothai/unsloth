@@ -1416,6 +1416,28 @@ def test_a_full_card_drops_as_many_layers_beside_graphs_as_without(monkeypatch, 
     assert kept // 2 <= planner.count_for(1, 16) < kept
 
 
+@pytest.mark.parametrize("writers", [0, 1])
+def test_kept_layers_beside_one_that_always_recomputes_do_not_use_the_pool(monkeypatch, writers):
+    """Gemma 3n's K/V writers stay checkpointed, so its kept layers run without graphs."""
+    monkeypatch.setattr(
+        _FakeLayer, "self_attn", property(lambda self: self.__dict__.get("attn")), raising = False
+    )
+    install = _FakeModel.__init__
+
+    def _with_writers(self, *args, **kwargs):
+        install(self, *args, **kwargs)
+        for layer in list(self.model.layers)[:writers]:
+            layer.__dict__["attn"] = type("Attention", (), {"store_full_length_kv": True})()
+
+    monkeypatch.setattr(_FakeModel, "__init__", _with_writers)
+    model, planner, graphs = _planned_beside_graphs(monkeypatch, 12)
+    graphs.kept_layers_replay = lambda tokens, room = None: True
+    alone = planner.count_for(1, 16)
+    assert alone == planner.sizing["eligible"] == 8 - writers
+    graphs.held[0] = 5 << 30
+    assert (planner.count_for(1, 16) == alone) is not bool(writers)
+
+
 def test_graph_memory_of_the_driver_is_not_another_process(monkeypatch):
     model, planner, graphs = _planned_beside_graphs(monkeypatch, 14)
     gib, used = 1 << 30, [0]

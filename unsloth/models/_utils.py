@@ -15244,6 +15244,7 @@ class _AutoCheckpointSkip:
                 batch = self.layer_batch,
                 exponent = self._seq_exponent(),
                 eligible = len(self._eligible()),
+                mixed = self._some_always_recompute(),
                 margin = margin,
                 cap = cap,
                 target = (batch, max_seq),
@@ -15711,6 +15712,14 @@ class _AutoCheckpointSkip:
             and not _stores_shared_kv(layer)
         ]
 
+    def _some_always_recompute(self):
+        eligible = set(self._eligible())
+        return any(
+            getattr(layer, "gradient_checkpointing", False)
+            for i, layer in enumerate(self.layers)
+            if i not in eligible
+        )
+
     def _pp_step_rows(self):
         """Activation rows this stage holds at once in its latest schedule step; None when unknown."""
         if self.pp_pass is not None:
@@ -16082,7 +16091,8 @@ class _AutoCheckpointSkip:
         import sys
 
         pool, driver = self._graph_bytes()
-        if pool and count >= self.sizing["eligible"]:
+        # Beside a layer that always recomputes (Gemma 3n's K/V writers), kept layers run without graphs.
+        if pool and count >= self.sizing["eligible"] and not self.sizing["mixed"]:
             graphs = sys.modules["unsloth.models._block_compile"]
             if graphs.kept_layers_replay(int(batch) * int(seq), self.pool_room()):
                 pool = 0
