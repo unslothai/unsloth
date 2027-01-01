@@ -83,10 +83,11 @@ ALL = (
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
+    "LLAMA_KV_LEND",
     "LLAMA_MOE_PROMPT_LEND",
     "LLAMA_MOE_LAYER_MAJOR_STRIDE",
     "LLAMA_PROMPT_ONE_PASS_MIN",
-    *("LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",) * 3,
+    *("LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",) * 4,
     "LLAMA_MOE_LAYER_MAJOR_STRIDE",
     "LLAMA_GRAPH_SMALL_CACHE_MOE",
     "LLAMA_KV_LEND_DRAFT",
@@ -2112,6 +2113,10 @@ def test_nemochonk_draft_head_on_the_measured_24gb_launch(tmp_path, monkeypatch)
     assert run() and run(["-c", "284416"], gpu_free_mib = (24130,))
     for slots in ("1", "3", "4"):
         assert run(["--parallel", slots])
+    # Other programs on the card: the shorter context of Auto.
+    for free, ctx, on in ((17408, "77312", False), (17424, "77568", True), (22528, "234496", True)):
+        assert run(["-c", ctx], gpu_free_mib = (free,)) is on, free
+    assert not run(["-c", "65536"], gpu_free_mib = (20480,))
     # "on" must not reach what was not timed either.
     for value in (None, "on"):
         if value:
@@ -2165,7 +2170,11 @@ def test_nemochonk_draft_head_stays_off_where_studio_lowers_the_micro_batch_of_a
     for lowered in (False, True):
         backend._nemochonk_ub_by_studio = lowered
         backend._pin_opt_in_spawn_env(cmd, {}, (0,))
-    for when in (lc._nemochonk_draft_head_24gb, lc._nemochonk_gives_back_24gb):
+    for when in (
+        lc._nemochonk_draft_head_24gb,
+        lc._nemochonk_draft_head_24gb_held,
+        lc._nemochonk_gives_back_24gb,
+    ):
         assert [any(r.when is when for r in rows) for rows in seen] == [True, False]
 
 

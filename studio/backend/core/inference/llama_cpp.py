@@ -19432,18 +19432,29 @@ _NEMOCHONK_CARD24_GROW_FLOOR_MIB = 304
 _NEMOCHONK_CARD24_UBATCH = 1024
 
 
+def _nemochonk_card24_room(
+    free_mib: int, model_path: Optional[str], drafter: Optional[str]
+) -> bool:
+    """Free MiB of the 24 GB launch. Less than 22 GiB, with a desktop on the card, was timed with these files only."""
+    timed = "ud-iq2_xxs" in _model_file_name(model_path) and "q8_0" in _model_file_name(drafter)
+    low = (_FREE_MIB_24_HELD if timed else _KV_LEND_FREE_MIB_24)[0]
+    return low < free_mib <= _KV_LEND_FREE_MIB_24[1]
+
+
 def _nemochonk_card24_lends(
     architecture: Optional[str],
     detected_gpus,
     total_by_idx: Optional[Mapping[int, float]],
     ctx: Optional[int],
+    model_path: Optional[str] = None,
+    drafter_path: Optional[str] = None,
 ) -> bool:
     return bool(
         architecture in _NEMOCHONK_ARCHS
         and _x86_64_linux()
         and not _is_wsl()
         and len(detected_gpus or ()) == 1
-        and _KV_LEND_FREE_MIB_24[0] < detected_gpus[0][1] <= _KV_LEND_FREE_MIB_24[1]
+        and _nemochonk_card24_room(detected_gpus[0][1], model_path, drafter_path)
         and 0 < ((total_by_idx or {}).get(detected_gpus[0][0]) or 0) <= 24 * 1024
         and (ctx or 0) >= 2 * _KV_LEND_CELLS
     )
@@ -19470,7 +19481,11 @@ def _nemochonk_card24_fit_target_argv(
         or have <= 0
         or free_mib is None
         or len(free_mib) != 1
-        or not _KV_LEND_FREE_MIB_24[0] < free_mib[0] <= _KV_LEND_FREE_MIB_24[1]
+        or not _nemochonk_card24_room(
+            free_mib[0],
+            _last_flag_value(cmd, frozenset({"-m", "--model"})),
+            _last_flag_value(cmd, _LOCAL_DRAFT_FLAGS),
+        )
         or "draft-mtp" not in _accumulated_spec_types(cmd, env)
         or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) != "1024"
         or _draft_n_ubatch(cmd, env) is not None
@@ -20851,7 +20866,22 @@ def _nemochonk_draft_head_16gb(cmd: Sequence[str], env: Mapping[str, str]) -> bo
     )
 
 
-def _nemochonk_draft_head_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+def _nemochonk_lends_24gb_held(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        _nemochonk_iq2_with_q8_drafter(cmd)
+        and _x86_64_linux()
+        and not _is_wsl()
+        and _kv_lend_launch(cmd, env)
+        and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == str(_NEMOCHONK_CARD24_UBATCH)
+        and "draft-mtp" in _accumulated_spec_types(cmd, env)
+    )
+
+
+def _nemochonk_draft_head_24gb(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    min_ctx: int = _NEMOCHONK_DRAFT_HEAD_24GB_MIN_CTX,
+) -> bool:
     ctx = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or ""
     return (
         _nemochonk_iq2_with_q8_drafter(cmd)
@@ -20863,11 +20893,16 @@ def _nemochonk_draft_head_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bo
         and _last_flag_value(cmd, frozenset(_BATCH_FLAGS)) in (None, "2048")
         and _effective_main_cache_types(cmd, env) == ("f16", "f16")
         and ctx.isdigit()
-        and int(ctx) >= _NEMOCHONK_DRAFT_HEAD_24GB_MIN_CTX
+        and int(ctx) >= min_ctx
         and fit_is_effectively_on(cmd, env)
         and fit_target_margin_in(cmd, env) == _NEMOCHONK_CARD24_FIT_TARGET_MIB
         and _lends_kv(env)
     )
+
+
+def _nemochonk_draft_head_24gb_held(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    # Auto's context for two chats at 17,408 MiB free.
+    return _nemochonk_draft_head_24gb(cmd, env, 77_312)
 
 
 def _nemochonk_gives_back_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -20919,6 +20954,8 @@ _KV_LEND_FREE_MIB_10 = (8704, 10 * 1024)
 _KV_LEND_FREE_MIB_8 = (6656, 8192)
 _KV_LEND_FREE_MIB_16 = (15 * 1024, 17 * 1024)
 _KV_LEND_FREE_MIB_24 = (22 * 1024, 24 * 1024)
+# A desktop on a 24 GB card: timed on an RTX 4090 at 17,408, 20,480 and 22,400 MiB free.
+_FREE_MIB_24_HELD = (17 * 1024, _KV_LEND_FREE_MIB_24[0])
 _QWEN4_4090_FREE_MIB = (20992, _KV_LEND_FREE_MIB_24[1])
 _FREE_MIB_16_DESKTOP = (14848, _KV_LEND_FREE_MIB_16[0])
 # RTX 40, whose launch is the same down to here: a smaller expert cache, the same --fit-target. Timed at 11,916 MiB free
@@ -24635,6 +24672,18 @@ _PIN_OPT_INS = (
         "UNSLOTH_KV_LEND",
         _LLAMA_LIB_GLOBS,
         _NEMOCHONK_ARCHS,
+        when = _nemochonk_lends_24gb_held,
+        value = str(_KV_LEND_CELLS),
+        free_mib = _FREE_MIB_24_HELD,
+        drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
+        sets = ((_SHARE_COMPUTE_BUFFERS_ENV, "0"),),
+        markers = (_KV_LEND_FREE_KEEP_MARKER,),
+    ),
+    _PinOptIn(
+        "LLAMA_KV_LEND",
+        "UNSLOTH_KV_LEND",
+        _LLAMA_LIB_GLOBS,
+        _NEMOCHONK_ARCHS,
         when = _nemochonk_lends_16gb,
         value = str(_KV_LEND_CELLS),
         free_mib = _FREE_MIB_16_HELD_AND_FREE,
@@ -24690,6 +24739,20 @@ _PIN_OPT_INS = (
         sets = (("LLAMA_MTP_DRAFT_HEAD_EXTRA", "512"),),
         markers = (b"LLAMA_MTP_DRAFT_HEAD_EXTRA",),
         free_mib = _KV_LEND_FREE_MIB_24,
+        cuda_sms = frozenset({89}),
+        cuda_name = "NVIDIA GeForce RTX 4090",
+        measured_card_only = True,
+    ),
+    _PinOptIn(
+        "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
+        "UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD",
+        _LLAMA_LIB_GLOBS,
+        _NEMOCHONK_ARCHS,
+        when = _nemochonk_draft_head_24gb_held,
+        host = lambda: _x86_64_linux() and not _is_wsl(),
+        sets = (("LLAMA_MTP_DRAFT_HEAD_EXTRA", "512"),),
+        markers = (b"LLAMA_MTP_DRAFT_HEAD_EXTRA",),
+        free_mib = _FREE_MIB_24_HELD,
         cuda_sms = frozenset({89}),
         cuda_name = "NVIDIA GeForce RTX 4090",
         measured_card_only = True,
@@ -53478,7 +53541,11 @@ class LlamaCppBackend:
             rows = tuple(r for r in rows if r.when not in autos_f16)
         if getattr(self, "_nemochonk_ub_by_studio", False):
             # Not timed with a context set by hand at Studio's smaller micro-batch.
-            untimed = (_nemochonk_draft_head_24gb, _nemochonk_gives_back_24gb)
+            untimed = (
+                _nemochonk_draft_head_24gb,
+                _nemochonk_draft_head_24gb_held,
+                _nemochonk_gives_back_24gb,
+            )
             rows = tuple(r for r in rows if r.when not in untimed)
         margin = self._user_fit_target_margin(cmd, user_args, _pin_backend)
         if _arch in _NEMOCHONK_ARCHS and self._nemochonk_card16_room_by_user(user_args):
@@ -53486,6 +53553,8 @@ class LlamaCppBackend:
                 _nemochonk_lends_16gb,
                 _nemochonk_prompts_lend_16gb,
                 _nemochonk_draft_head_16gb,
+                _nemochonk_lends_24gb_held,
+                _nemochonk_draft_head_24gb_held,
             )
             rows = tuple(r for r in rows if r.when not in lent)
         if (
@@ -53752,6 +53821,7 @@ class LlamaCppBackend:
                         in (
                             _nemochonk_one_pass_prompts,
                             _nemochonk_draft_head_24gb,
+                            _nemochonk_draft_head_24gb_held,
                             _nemochonk_gives_back_24gb,
                             _nemochonk_draft_head_16gb,
                         )
@@ -64143,6 +64213,8 @@ class LlamaCppBackend:
                             _detected_gpus,
                             total_by_idx,
                             effective_ctx,
+                            model_path,
+                            _mtp_draft_for_budget,
                         )
                         and not getattr(_LENT_CONTEXT_PLAN, "no_nemochonk", False)
                         and not _AS_AUTO_PLAN.no_nemochonk
