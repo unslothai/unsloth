@@ -410,7 +410,16 @@ def name_vision_turns(
         stored = rows.as_stored() if isinstance(rows, VisionRows) else rows
         return type(rows)([{**row, **_named(row)} for row in stored])
     if is_streaming_dataset(rows):
-        return rows.map(_named, features = getattr(rows, "features", None))
+        from utils.account_context import current_account, run_as
+
+        account = current_account()
+
+        def _named_own(row):
+            run_as(account, require_own_message_images, [row])
+            return _named(row)
+
+        named = _named_own if own_pictures else _named
+        return rows.map(named, features = getattr(rows, "features", None))
     # Rename as rows are read: a list would hold every image, map would re-encode them. Only shown columns.
     rename = functools.partial(_rename_vision_batch, column, system_column, rename_parts)
     return rows.with_transform(rename, columns = list(first))

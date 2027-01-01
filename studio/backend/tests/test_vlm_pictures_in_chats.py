@@ -7,7 +7,7 @@ import json
 import os
 
 import pytest
-from datasets import Dataset, load_dataset
+from datasets import Dataset, IterableDataset, load_dataset
 from PIL import Image
 
 from hub.schemas.datasets import CheckFormatRequest
@@ -98,6 +98,14 @@ def test_a_tool_call_without_content_has_no_parts():
     assert turn["content"] == [] and turn["tool_calls"] == [call]
 
 
+@pytest.mark.parametrize("kind", PARTS)
+def test_streamed_pictures_keep_their_data(kind):
+    rows = Dataset.from_list([_row(i, PARTS[kind](i)) for i in range(4)]).to_iterable_dataset()
+    info = _format(rows)
+    assert info["success"], info["errors"]
+    assert [_shades(row) for row in info["dataset"]] == [[0], [1], [2], [3]]
+
+
 @pytest.mark.parametrize("column", ["messages", "conversations"])
 def test_the_mac_trainer_gets_the_pictures_beside_the_turns(column):
     from core.training.worker import _adapt_for_mlx_vlm
@@ -116,9 +124,9 @@ def _upload(tmp_name, rows):
     if path.suffix == ".parquet":
         Dataset.from_list(rows).to_parquet(str(path))
     elif path.suffix == ".json":
-        path.write_text(json.dumps(rows, indent = 1))
+        path.write_text(json.dumps(rows, indent = 1), encoding = "utf-8")
     else:
-        path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding = "utf-8")
     return path
 
 
@@ -267,6 +275,15 @@ def test_an_account_cannot_reach_the_file_of_another_in_a_late_row(tmp_path, mon
     assert not info["success"] and "not readable by this account" in info["errors"][0]
     assert _format(rows)["success"]
 
+    def stream():
+        yield from rows
+
+    info = run_as(
+        AccountContext("a" * 32, "alice"), _format, IterableDataset.from_generator(stream)
+    )
+    with pytest.raises(ValueError, match = "not readable by this account"):
+        list(info["dataset"])
+
 
 @pytest.mark.parametrize("managed", [False, True])
 def test_the_collator_gets_the_opt_in_for_private_links_only_without_accounts(monkeypatch, managed):
@@ -312,17 +329,17 @@ def test_a_picture_is_found_at_any_place_of_a_file(tmp_path, monkeypatch, window
     lines = [json.dumps(_row(i)) for i in range(6700)]
     lines.insert(6650, json.dumps({"n": 1, **_row(0, {"type": "image"})}))
     lines.append(json.dumps({"n": 2, **_row(1, part)}))
-    path.write_text("\n".join(lines))
+    path.write_text("\n".join(lines), encoding = "utf-8")
     assert path.stat().st_size > 1 << 20
     assert chat_media.first_media_line(path)["n"] == 2
     assert max(sizes[1:]) <= max(window, 1 << 20)
-    path.write_text("\n".join(lines[:6650]))
+    path.write_text("\n".join(lines[:6650]), encoding = "utf-8")
     assert chat_media.first_media_line(path) is None
 
 
 def test_a_line_that_is_too_long_to_parse_is_left_to_the_run(tmp_path, monkeypatch):
     path = tmp_path / "rows.json"
-    path.write_text(json.dumps([_row(i, PARTS["image"](i)) for i in range(50)]))
+    path.write_text(json.dumps([_row(i, PARTS["image"](i)) for i in range(50)]), encoding = "utf-8")
     assert chat_media.first_media_line(path)
     monkeypatch.setattr(chat_media, "ARRAY_MAX_BYTES", 2000)
     assert chat_media.first_media_line(path) is None
