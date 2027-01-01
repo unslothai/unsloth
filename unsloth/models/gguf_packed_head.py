@@ -79,15 +79,15 @@ _KERNEL_DECODE_ARCHS = ("gfx1151", "gfx1200", "gfx1201")
 
 
 @functools.cache
-def _kernel_decode_measured(device):
+def _kernel_decode_measured(device, ggml_type):
     if device.type != "cuda":
         return False
     arch = str(getattr(torch.cuda.get_device_properties(device), "gcnArchName", "") or "")
     arch = arch.split(":")[0].strip().lower()
-    return arch in _KERNEL_DECODE_ARCHS and _gp._zoo_unpacks_well(device)
+    return arch in _KERNEL_DECODE_ARCHS and _gp._zoo_unpacks_well(device, ggml_type)
 
 
-def _head_ops(packed):
+def _head_ops(packed, ggml_type):
     """Before torch 2.14, so on every ROCm torch, gguf_ops() unpacks blocks with PyTorch operations. The kernel gives the
     same bits, 2.5 to 24 times faster on Radeon. UNSLOTH_GGUF_HEAD_KERNEL=0 brings the PyTorch operations back."""
     ops = _gp.gguf_ops()
@@ -98,7 +98,7 @@ def _head_ops(packed):
         not in ("0", "false", "no", "off")
         and os.environ.get("UNSLOTH_GGUF_KERNELS", "auto").strip().lower() in ("auto", "")
         and (
-            _kernel_decode_measured(packed.device)
+            _kernel_decode_measured(packed.device, int(ggml_type))
             if _gp._ON_ROCM
             else _gp._nvidia_kernels_launch(packed.device)
         )
@@ -153,7 +153,7 @@ def _chunked_logits(head, x):
         y = _gp._packed_matmul(x2, packed, head.ggml_type, (V, H), None, None, False)
         return y.view(*x.shape[:-1], V)
     out = x2.new_empty((x2.shape[0], V))
-    step, ops = _vocab_step(H), _head_ops(packed)
+    step, ops = _vocab_step(H), _head_ops(packed, head.ggml_type)
     for start in range(0, V, step):
         stop = min(V, start + step)
         out[:, start:stop] = _gp._packed_matmul(
@@ -167,7 +167,7 @@ def _chunked_grad_input(head, grad):
     V, H = head.out_features, head.in_features
     packed = head._parameters["weight_packed"]
     out = None
-    step, ops = _vocab_step(H), _head_ops(packed)
+    step, ops = _vocab_step(H), _head_ops(packed, head.ggml_type)
     for start in range(0, V, step):
         stop = min(V, start + step)
         part = _gp._packed_matmul(
@@ -222,7 +222,7 @@ class UnslothGGUFOutputHead(_gp.UnslothGGUFLinear):
         dtype = None,
     ):
         packed = self._parameters["weight_packed"][start:stop]
-        return _head_ops(packed).dequantize(
+        return _head_ops(packed, self.ggml_type).dequantize(
             packed, self.ggml_type, (stop - start, self.in_features), dtype or self.compute_dtype
         )
 
@@ -233,7 +233,7 @@ class UnslothGGUFOutputHead(_gp.UnslothGGUFLinear):
     ):
         packed = self._parameters["weight_packed"]
         rows = packed.index_select(0, index.to(packed.device))
-        return _head_ops(rows).dequantize(
+        return _head_ops(rows, self.ggml_type).dequantize(
             rows, self.ggml_type, (rows.shape[0], self.in_features), dtype or self.compute_dtype
         )
 

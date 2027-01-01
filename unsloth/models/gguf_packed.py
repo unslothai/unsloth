@@ -138,7 +138,7 @@ def _resolve_ops(eager = False):
 
     def _zoo_decodes(ggml_type, packed):
         if eager and not forced and _ON_ROCM and packed.is_cuda:
-            return _zoo_unpacks_well(packed.device) and _zoo_has(ggml_type, packed)
+            return _zoo_unpacks_well(packed.device, ggml_type) and _zoo_has(ggml_type, packed)
         return _zoo_has(ggml_type, packed)
 
     def dequantize(
@@ -272,6 +272,8 @@ _ON_ROCM = getattr(torch.version, "hip", None) is not None
 
 # Radeon chips where prompts and evaluation of GGUF models were timed.
 _TIMED_RADEON = ("gfx1151", "gfx1200", "gfx1201")
+# Without Triton: chips and formats (Q8_0, Q4_K, Q6_K) that unpack faster in pieces. Q5_K lost 1 to 2%.
+_FASTER_IN_PIECES = {"gfx1151": (8, 12, 14)}
 
 
 @functools.cache
@@ -288,7 +290,7 @@ def _zoo_unpacks_with_triton(device):
 
 @functools.cache
 def _zoo_unpacks_in_pieces():
-    """A newer zoo unpacks with _ref in pieces when Triton cannot run: as fast, and the peak is lower."""
+    """A newer zoo unpacks with _ref in pieces when Triton cannot run: the peak is lower."""
     try:
         from unsloth_zoo.gguf_kernels import ops
     except ImportError:
@@ -296,16 +298,25 @@ def _zoo_unpacks_in_pieces():
     return hasattr(ops, "_unpack_in_pieces")
 
 
-def _zoo_unpacks_well(device):
-    return _zoo_unpacks_in_pieces() or _zoo_unpacks_with_triton(device)
+def _radeon_chip(device):
+    if not _ON_ROCM or device.type != "cuda":
+        return ""
+    arch = str(getattr(torch.cuda.get_device_properties(device), "gcnArchName", "") or "")
+    return arch.split(":")[0].strip().lower()
+
+
+@functools.cache
+def _faster_in_pieces(device, ggml_type):
+    return ggml_type in _FASTER_IN_PIECES.get(_radeon_chip(device), ()) and _zoo_unpacks_in_pieces()
+
+
+def _zoo_unpacks_well(device, ggml_type):
+    return _zoo_unpacks_with_triton(device) or _faster_in_pieces(device, int(ggml_type))
 
 
 @functools.cache
 def _timed_radeon(device):
-    if not _ON_ROCM or device.type != "cuda":
-        return False
-    arch = str(getattr(torch.cuda.get_device_properties(device), "gcnArchName", "") or "")
-    return arch.split(":")[0].strip().lower() in _TIMED_RADEON
+    return _radeon_chip(device) in _TIMED_RADEON
 
 
 @functools.cache
@@ -313,11 +324,12 @@ def _nvidia_kernels_launch(device):
     return not _ON_ROCM and device.type == "cuda" and _zoo_unpacks_with_triton(device)
 
 
-def _inference_ops(device):
+def _inference_ops(device, ggml_type):
     """Before torch 2.14 the kernels cannot be traced, and gguf_ops() is the slower reference: eager code need not follow it."""
     ops = gguf_ops()
     if ops.name == "reference" and (
-        _nvidia_kernels_launch(device) or (_timed_radeon(device) and _zoo_unpacks_well(device))
+        _nvidia_kernels_launch(device)
+        or (_timed_radeon(device) and _zoo_unpacks_well(device, ggml_type))
     ):
         return gguf_eager_ops()
     return ops
@@ -388,7 +400,7 @@ def _cached_matmul(
             inverse,
             bias,
             transposed,
-            _inference_ops(packed.device),
+            _inference_ops(packed.device, ggml_type),
         )
     if bias is not None and bias.dtype != x.dtype:
         bias = bias.to(x.dtype)
@@ -407,7 +419,7 @@ def _cached_weight(packed, ggml_type, shape, dtype, inverse, rows):
         return _effective_weight(packed, ggml_type, shape, dtype, inverse)
     if not compiling and torch.is_inference_mode_enabled():
         return _effective_weight(
-            packed, ggml_type, shape, dtype, inverse, _inference_ops(packed.device)
+            packed, ggml_type, shape, dtype, inverse, _inference_ops(packed.device, ggml_type)
         )
     args = (packed, int(ggml_type), [int(n) for n in shape], dtype, inverse, rows)
     if compiling:

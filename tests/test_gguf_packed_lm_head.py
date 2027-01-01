@@ -360,11 +360,11 @@ def test_radeon_unpacks_the_head_with_the_kernel(
     monkeypatch.setattr(gp, "gguf_ops", lambda: reference)
     monkeypatch.setattr(gp, "gguf_eager_ops", lambda: SimpleNamespace(dequantize = dequantize))
     monkeypatch.setattr(gp, "_ON_ROCM", rocm)
-    monkeypatch.setattr(gp, "_zoo_unpacks_well", lambda device: triton)
+    monkeypatch.setattr(gp, "_zoo_unpacks_well", lambda device, ggml_type: triton)
     properties = SimpleNamespace(gcnArchName = f"{arch}:sramecc-:xnack-")
     monkeypatch.setattr(torch.cuda, "get_device_properties", lambda device: properties)
-    measured = gph._kernel_decode_measured.__wrapped__(torch.device("cuda", 0))
-    monkeypatch.setattr(gph, "_kernel_decode_measured", lambda device: measured)
+    measured = gph._kernel_decode_measured.__wrapped__(torch.device("cuda", 0), head.ggml_type)
+    monkeypatch.setattr(gph, "_kernel_decode_measured", lambda device, ggml_type: measured)
     monkeypatch.delenv("UNSLOTH_GGUF_KERNELS", raising = False)
     if env is not None:
         monkeypatch.setenv("UNSLOTH_GGUF_HEAD_KERNEL", env)
@@ -383,6 +383,22 @@ def test_radeon_unpacks_the_head_with_the_kernel(
         gph._kernel_decode.cache_clear()
 
 
+@pytest.mark.parametrize("arch", ["gfx1151", "gfx1201"])
+@pytest.mark.parametrize("ggml_type", [8, 12, 13, 14, 15])
+def test_a_radeon_head_without_triton_takes_the_pieces_only_where_they_were_faster(
+    monkeypatch, arch, ggml_type
+):
+    monkeypatch.setattr(gp, "_ON_ROCM", True)
+    monkeypatch.setattr(gp, "_zoo_unpacks_with_triton", lambda device: False)
+    monkeypatch.setattr(gp, "_zoo_unpacks_in_pieces", lambda: True)
+    monkeypatch.setattr(gp, "_faster_in_pieces", gp._faster_in_pieces.__wrapped__)
+    monkeypatch.setattr(
+        torch.cuda, "get_device_properties", lambda device: SimpleNamespace(gcnArchName = arch)
+    )
+    measured = gph._kernel_decode_measured.__wrapped__(torch.device("cuda", 0), ggml_type)
+    assert measured is (arch == "gfx1151" and ggml_type in (8, 12, 14))
+
+
 def test_eager_cuda_head_uses_kernel_when_the_decode_cannot_be_traced(monkeypatch):
     reference, eager = SimpleNamespace(name = "reference"), object()
     monkeypatch.setattr(gp, "_ON_ROCM", False)
@@ -392,17 +408,17 @@ def test_eager_cuda_head_uses_kernel_when_the_decode_cannot_be_traced(monkeypatc
     monkeypatch.delenv("UNSLOTH_GGUF_KERNELS", raising = False)
     monkeypatch.delenv("UNSLOTH_GGUF_HEAD_KERNEL", raising = False)
     cuda = SimpleNamespace(device = torch.device("cuda", 0))
-    assert gph._head_ops(torch.empty(1, device = "cpu")) is reference
-    assert gph._head_ops(cuda) is eager
+    assert gph._head_ops(torch.empty(1, device = "cpu"), 8) is reference
+    assert gph._head_ops(cuda, 8) is eager
     monkeypatch.setenv("UNSLOTH_GGUF_HEAD_KERNEL", "0")
-    assert gph._head_ops(cuda) is reference
+    assert gph._head_ops(cuda, 8) is reference
     monkeypatch.delenv("UNSLOTH_GGUF_HEAD_KERNEL")
     monkeypatch.setenv("UNSLOTH_GGUF_KERNELS", "reference")
-    assert gph._head_ops(cuda) is reference
+    assert gph._head_ops(cuda, 8) is reference
     monkeypatch.delenv("UNSLOTH_GGUF_KERNELS")
     monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
-    assert gph._head_ops(cuda) is reference
+    assert gph._head_ops(cuda, 8) is reference
     monkeypatch.setattr(torch.compiler, "is_compiling", lambda: False)
-    assert gph._head_ops(cuda) is eager
+    assert gph._head_ops(cuda, 8) is eager
     monkeypatch.setattr(gp, "_nvidia_kernels_launch", lambda device: False)
-    assert gph._head_ops(cuda) is reference
+    assert gph._head_ops(cuda, 8) is reference
