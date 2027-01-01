@@ -8275,6 +8275,7 @@ def _draft_ctx_floor_hit(
     file_bytes: float,
     detected_gpus,
     total_by_idx: Optional[Mapping[int, float]],
+    typed: bool = False,
 ) -> bool:
     """Whether a drafted Auto launch with this context is planned again without the drafter."""
     if not 0 < ctx < _NEMOCHONK_SMALL_CARD_DRAFT_CTX:
@@ -8282,7 +8283,8 @@ def _draft_ctx_floor_hit(
     if ctx < _DRAFTER_TRIM_CTX_FLOOR:
         return True
     if (
-        architecture != "nemochonk"
+        typed
+        or architecture != "nemochonk"
         or not 0 < file_bytes <= _SPILL_MTP_CACHE_12GB_MAX_BYTES
         or len(detected_gpus or ()) != 1
         or not _x86_64_linux()
@@ -8364,6 +8366,9 @@ def _plan_again_as_auto(load: Callable):
                 # Under half as much again, the drafter's speed is worth more than the context.
                 least = plan.own.ctx + (plan.own.ctx + 1) // 2
                 first = _AsAutoTry(own_settings = True, floor_spec = "off", floor_min = least)
+                if plan.own.ctx >= _DRAFTER_TRIM_CTX_FLOOR:
+                    # Timed with this micro-batch. A larger one leaves an empty 8 GB card only 33,024 tokens.
+                    first = first._replace(ubatch_cap = _DEFAULT_LLAMA_N_UBATCH)
                 plan = plan.again(tries = (first, *plan.tries))
             try:
                 while plan.now is not None and not _cancelled():
@@ -19450,6 +19455,44 @@ def _nemochonk_card12_fit_target_argv(
     out = list(cmd)
     out[max(i for i in range(len(out) - 1) if out[i] in flags) + 1] = str(
         _NEMOCHONK_CARD12_FIT_TARGET_MIB
+    )
+    return out
+
+
+# 5,900 MiB free, 191,744 tokens full and then a picture: 512 left 248 MiB.
+_NEMOCHONK_SMALL_CARD_FIT_TARGET_MIB = 640
+
+
+def _nemochonk_small_card_fit_target_argv(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    arch: Optional[str],
+    total_mib: Optional[Sequence[int]],
+) -> Optional[list[str]]:
+    """For the long context that a 6 or 8 GB card gets without the drafter."""
+    flags = frozenset({"--fit-target", "-fitt"})
+    try:
+        have = int(_last_flag_value(cmd, flags) or 0)
+    except ValueError:
+        return None
+    if (
+        arch not in _NEMOCHONK_ARCHS
+        or _moe_switch(_MEASURED_RESERVE_SWITCH) == "off"
+        or not _x86_64_linux()
+        or _is_wsl()
+        or not 0 < have < _NEMOCHONK_SMALL_CARD_FIT_TARGET_MIB
+        or total_mib is None
+        or len(total_mib) != 1
+        or not _NEMOCHONK_SMALL_CARD_MIB[0] <= total_mib[0] <= _NEMOCHONK_SMALL_CARD_MIB[1]
+        or (parse_ctx_override(cmd) or 0) < _NEMOCHONK_SMALL_CARD_DRAFT_CTX
+        or any(t.startswith("draft-") for t in _accumulated_spec_types(cmd, env))
+        or _moe_cache_on(cmd, env)
+        or not fit_is_effectively_on(cmd, env)
+    ):
+        return None
+    out = list(cmd)
+    out[max(i for i in range(len(out) - 1) if out[i] in flags) + 1] = str(
+        _NEMOCHONK_SMALL_CARD_FIT_TARGET_MIB
     )
     return out
 
@@ -53523,6 +53566,7 @@ class LlamaCppBackend:
                     if getattr(self, "_spill_cache_12gb", False)
                     else None
                 )
+                or _nemochonk_small_card_fit_target_argv(cmd, env, arch, total_mib)
                 or _gemma_lend_fit_target_argv(cmd, env, arch, free_mib)
             )
             if raised is None and not self._typed_fit_target_stays(cmd, env):
@@ -74347,6 +74391,8 @@ class LlamaCppBackend:
                             gguf_size,
                             _detected_gpus,
                             total_by_idx,
+                            # A reserve or micro-batch set by hand keeps its launch.
+                            bool(args_that_plan(extra_args) or intent.n_batch or intent.n_ubatch),
                         )
                         if (
                             (_as_auto_trial or _as_auto_open or _nemochonk_again)

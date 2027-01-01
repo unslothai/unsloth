@@ -229,6 +229,8 @@ def test_real_plan_drops_only_autos_drafter_and_is_reused(tmp_path):
         ({"ctx": 8192}, True),
         ({"ctx": 8192, "architecture": "qwen4exp"}, True),
         ({"ctx": 0}, False),
+        ({"typed": True}, False),
+        ({"typed": True, "ctx": 8192}, True),
         # An 8 GB card with more memory free: 8-bit K/V, a little more context.
         ({"ctx": 36864}, True),
         ({"ctx": 49152}, False),
@@ -280,3 +282,26 @@ def test_a_marked_launch_is_planned_without_its_drafter(switch, monkeypatch, mar
         return state.plan.now.floor_spec
 
     assert load(backend, AUTO) == want
+
+
+@pytest.mark.parametrize(
+    "change, want",
+    [
+        ({}, "640"),
+        ({"spec": "draft-mtp"}, None),
+        ({"ctx": "32768"}, None),
+        ({"target": "768"}, None),
+        ({"cache": ["--moe-cache-mib", "auto"]}, None),
+        ({"total": [10240]}, None),
+        ({"arch": "qwen4exp"}, None),
+    ],
+)
+def test_the_long_context_of_a_small_card_leaves_room_for_a_picture(monkeypatch, change, want):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    now = {"spec": "ngram-mod", "ctx": "165120", "target": "512", "cache": [], "total": [8192]}
+    now |= {"arch": "nemochonk", **change}
+    cmd = ["llama-server", "-c", now["ctx"], "--fit", "on", "--fit-target", now["target"]]
+    cmd += ["--spec-type", now["spec"], *now["cache"]]
+    out = lc._nemochonk_small_card_fit_target_argv(cmd, {}, now["arch"], now["total"])
+    assert (out and out[out.index("--fit-target") + 1]) == want
