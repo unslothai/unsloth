@@ -289,6 +289,7 @@ def test_a_new_triton_builds_the_kernels_again_under_every_name(monkeypatch, tmp
 
     monkeypatch.setattr(metadata, "version", version)
     monkeypatch.setenv("TRITON_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda d: (8, 9))
     job = {"name": "x", "config": {}, "dtype": "bf16", "shape": [1], "device": 0}
     installed[dist] = "3.7.0"
     before = prebuild._marker_path(job)
