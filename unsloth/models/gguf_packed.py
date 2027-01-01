@@ -136,13 +136,18 @@ def _resolve_ops(eager = False):
         # Off CUDA the zoo decode is an opaque custom op that torch.compile cannot fuse, so auto uses the reference.
         return (forced or packed.is_cuda) and (zoo_types is None or int(ggml_type) in zoo_types)
 
+    def _zoo_decodes(ggml_type, packed):
+        if eager and not forced and _ON_ROCM and packed.is_cuda:
+            return _zoo_unpacks_with_triton(packed.device) and _zoo_has(ggml_type, packed)
+        return _zoo_has(ggml_type, packed)
+
     def dequantize(
         packed,
         ggml_type,
         shape,
         dtype = torch.float32,
     ):
-        if _zoo_has(ggml_type, packed):
+        if _zoo_decodes(ggml_type, packed):
             return zoo_kernels.dequantize_gguf(packed, ggml_type, tuple(shape), dtype)
         return _ref.dequantize_gguf(packed, ggml_type, shape, dtype)
 
@@ -153,7 +158,7 @@ def _resolve_ops(eager = False):
         shape,
         bias = None,
     ):
-        if _zoo_has(ggml_type, packed):
+        if _zoo_decodes(ggml_type, packed):
             # The zoo's dequantize + F.linear path rejects a bias whose dtype differs from x.
             if bias is not None and bias.dtype != x.dtype:
                 bias = bias.to(x.dtype)
@@ -161,7 +166,7 @@ def _resolve_ops(eager = False):
         return _reference_linear(x, packed, ggml_type, shape, bias)
 
     def linear_backward_input(grad_output, packed, ggml_type, shape):
-        if _zoo_has(ggml_type, packed):
+        if _zoo_decodes(ggml_type, packed):
             return zoo_kernels.gguf_linear_backward_input(
                 grad_output, packed, ggml_type, tuple(shape)
             )
@@ -270,6 +275,18 @@ _TIMED_RADEON = ("gfx1151", "gfx1200", "gfx1201")
 
 
 @functools.cache
+def _zoo_unpacks_with_triton(device):
+    """Without Triton the zoo unpacks with PyTorch operations: same bits as _ref, but slower."""
+    if os.environ.get("UNSLOTH_GGUF_TRITON", "1").strip().lower() in ("0", "false", "no", "off"):
+        return False
+    try:
+        from unsloth_zoo.gguf_kernels import gguf_kernels_available
+    except ImportError:
+        return False
+    return bool(gguf_kernels_available(device))
+
+
+@functools.cache
 def _timed_radeon(device):
     if not _ON_ROCM or device.type != "cuda":
         return False
@@ -279,20 +296,16 @@ def _timed_radeon(device):
 
 @functools.cache
 def _nvidia_kernels_launch(device):
-    """Without Triton the zoo unpacks with PyTorch operations of its own: same bits, but slower than _ref and with more memory."""
-    if _ON_ROCM or device.type != "cuda":
-        return False
-    try:
-        from unsloth_zoo.gguf_kernels import gguf_kernels_available
-    except ImportError:
-        return False
-    return gguf_kernels_available(device)
+    return not _ON_ROCM and device.type == "cuda" and _zoo_unpacks_with_triton(device)
 
 
 def _inference_ops(device):
     """Before torch 2.14 the kernels cannot be traced, and gguf_ops() is the slower reference: eager code need not follow it."""
     ops = gguf_ops()
-    if ops.name == "reference" and (_timed_radeon(device) or _nvidia_kernels_launch(device)):
+    if ops.name == "reference" and (
+        _nvidia_kernels_launch(device)
+        or (_timed_radeon(device) and _zoo_unpacks_with_triton(device))
+    ):
         return gguf_eager_ops()
     return ops
 

@@ -35,6 +35,11 @@ def _pair(
     return [f"{layer}.{down}.weight", f"{layer}.{up}.weight"]
 
 
+@pytest.fixture(autouse = True)
+def _healthy_diffusers(healthy_diffusers):
+    pass
+
+
 @pytest.fixture
 def pick(monkeypatch, tmp_path):
     """Picks a file with these tensor names for a model; ``reads`` counts header reads of a Hub file."""
@@ -286,7 +291,7 @@ def test_other_layers_and_shapes_are_left_to_the_load():
 
 @pytest.mark.parametrize("offline", [False, True])
 def test_the_loaded_wan_model_stays_when_the_lora_is_of_another_size(
-    monkeypatch, tmp_path, offline, healthy_diffusers
+    monkeypatch, tmp_path, offline
 ):
     class _TakenDown(Exception):
         pass

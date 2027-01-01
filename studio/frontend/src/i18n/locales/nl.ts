@@ -507,9 +507,15 @@ export const nl = {
       "Als je een link in een nieuw tabblad opent met ⌘ of Ctrl, wordt deze weergegeven in plaats van op de achtergrond geopend.",
     switchToNewTabsNative:
       "In de desktopapp worden nieuwe tabbladen altijd op de voorgrond geopend.",
-    blockAdsSetting: "Advertenties blokkeren",
+    blockAdsSetting: "Advertenties en trackers blokkeren",
     blockAdsSettingDescription:
-      "Pagina's slaan bekende advertentie-, pop-up- en omleidingsservers over (EasyList). Zet dit uit als een site niet werkt.",
+      "Pagina's in de ingebouwde browser slaan bekende advertentie-, tracking- en pop-upservers over. Zet dit uit als een site niet werkt.",
+    blockHarmfulSetting: "Schadelijke sites blokkeren",
+    blockHarmfulSettingDescription:
+      "Pagina's in de ingebouwde browser kunnen geen servers bereiken die bekendstaan om malware of valse inlogpagina's.",
+    blockHarmfulOffTitle: "Blokkeren van schadelijke sites uitzetten?",
+    blockHarmfulOffDescription:
+      "Pagina's in de ingebouwde browser kunnen dan laden van servers die bekendstaan om malware of valse inlogpagina's.",
     defaultZoomSetting: "Standaardzoom",
     defaultZoomSettingDescription:
       "Hoe groot pagina's worden weergegeven als ze openen. Als je de zoom van een pagina opnieuw instelt, wordt deze waarde weer gebruikt.",
@@ -2723,6 +2729,7 @@ export const nl = {
     },
     sandbox: {
       title: "Beveiliging",
+      turnOff: "Uitzetten",
       description:
         "Of toolaanroepen voor Python en Terminal op deze computer in een OS-sandbox worden uitgevoerd.",
       docs: "Documentatie",
@@ -2831,6 +2838,23 @@ export const nl = {
       trustedFoldersAdd: "Map toevoegen",
       trustedFoldersChooseTitle: "Kies een vertrouwde map",
       trustedFoldersInvalidPathError: "Mappen waarvan het pad regeleinden of voorloop- of volgspaties bevat, kunnen niet worden toegevoegd.",
+      modelChecks: {
+        title: "Modelcontroles",
+        gguf: {
+          label: "GGUF-chatsjablonen controleren",
+          description: "Zoekt voordat een GGUF laadt naar opdrachten die in de chatsjabloon verborgen zijn en naar bestanden die achter de gewichten verborgen zijn.",
+          offTitle: "GGUF-controle uitzetten?",
+          offDescription: "Verdachte GGUF-bestanden worden dan zonder waarschuwing geladen. Een schadelijke chatsjabloon kan een model opdrachten laten uitvoeren via zijn tools.",
+        },
+        remoteCode: {
+          label: "Eigen modelcode controleren",
+          description: "Scant de Python-code die sommige safetensors-modellen nodig hebben (trust_remote_code) voordat die kan draaien.",
+          offTitle: "Controle van eigen code uitzetten?",
+          offDescription: "Schadelijke code wordt dan niet meer gemeld of geblokkeerd en kan op deze computer alles doen wat u kunt. Unsloth vraagt het nog steeds voordat het de code van een model uitvoert.",
+        },
+        loadError: "Kon de modelcontroles niet laden.",
+        saveError: "Kon de modelcontroles niet opslaan.",
+      },
       network: {
         title: "Netwerk",
         modeLabel: "Wat het model mag bereiken",
@@ -8345,6 +8369,7 @@ export const nl = {
     filesIntro: "Python-bestanden die op je computer kunnen worden uitgevoerd als je doorgaat:",
     nothingFlagged:
       "Onze automatische scanner heeft geen verdachte bestanden gevonden, maar controleer het zelf nog even.",
+    notChecked: "Deze code is niet gecontroleerd, omdat de controle van eigen code uit staat in Instellingen > Beveiliging.",
     unscannedTitle: "Modelbestanden konden niet worden gescand",
     unscannedBody: "{model} bevat pickle-gewichten, die bij het laden code kunnen uitvoeren, en er is geen malwarescan voor beschikbaar. Het kan daarom niet worden geladen. {note}",
     unscannedIntro: "Bestanden die niet konden worden gescand:",

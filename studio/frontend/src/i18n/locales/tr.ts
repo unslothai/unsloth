@@ -505,9 +505,15 @@ export const tr = {
       "Bir bağlantıyı ⌘ veya Ctrl ile yeni sekmede açtığınızda, arka planda açmak yerine onu gösterir.",
     switchToNewTabsNative:
       "Masaüstü uygulamasında sayfalar yeni sekmeleri her zaman önde açar.",
-    blockAdsSetting: "Reklamları engelle",
+    blockAdsSetting: "Reklamları ve izleyicileri engelle",
     blockAdsSettingDescription:
-      "Sayfalar bilinen reklam, açılır pencere ve yönlendirme sunucularını atlar (EasyList). Bir site çalışmazsa kapatın.",
+      "Yerleşik tarayıcıdaki sayfalar bilinen reklam, izleyici ve açılır pencere sunucularını atlar. Bir site çalışmazsa kapatın.",
+    blockHarmfulSetting: "Zararlı siteleri engelle",
+    blockHarmfulSettingDescription:
+      "Yerleşik tarayıcıdaki sayfalar, kötü amaçlı yazılım veya sahte giriş sayfalarıyla bilinen sunuculara erişemez.",
+    blockHarmfulOffTitle: "Zararlı site engelleme kapatılsın mı?",
+    blockHarmfulOffDescription:
+      "Bu durumda yerleşik tarayıcıdaki sayfalar, kötü amaçlı yazılım veya sahte giriş sayfalarıyla bilinen sunuculardan yüklenebilir.",
     defaultZoomSetting: "Varsayılan yakınlaştırma",
     defaultZoomSettingDescription:
       "Sayfaların açıldığında ne kadar büyük görüneceği. Bir sayfanın yakınlaştırmasını sıfırlamak bu değere döndürür.",
@@ -2702,6 +2708,7 @@ export const tr = {
     },
     sandbox: {
       title: "Güvenlik",
+      turnOff: "Kapat",
       description:
         "Python ve Terminal araç çağrılarının bu bilgisayarda bir işletim sistemi korumalı alanında çalışıp çalışmayacağı.",
       docs: "Belgeler",
@@ -2809,6 +2816,23 @@ export const tr = {
       trustedFoldersAdd: "Klasör ekle",
       trustedFoldersChooseTitle: "Güvenilen bir klasör seçin",
       trustedFoldersInvalidPathError: "Yolunda satır sonu veya başında ya da sonunda boşluk bulunan klasörler eklenemez.",
+      modelChecks: {
+        title: "Model denetimleri",
+        gguf: {
+          label: "GGUF sohbet şablonlarını denetle",
+          description: "Bir GGUF yüklenmeden önce sohbet şablonunda gizlenmiş komutları ve ağırlıklarının arkasına gizlenmiş dosyaları arar.",
+          offTitle: "GGUF denetimi kapatılsın mı?",
+          offDescription: "İşaretlenen GGUF dosyaları bu durumda uyarı olmadan yüklenir. Zararlı bir sohbet şablonu, modelin araçlarıyla komut çalıştırmasına yol açabilir.",
+        },
+        remoteCode: {
+          label: "Modellerin özel kodunu denetle",
+          description: "Bazı safetensors modellerinin ihtiyaç duyduğu Python kodunu (trust_remote_code) çalışmadan önce tarar.",
+          offTitle: "Özel kod denetimi kapatılsın mı?",
+          offDescription: "Zararlı kod artık işaretlenmez veya engellenmez ve bu bilgisayarda sizin yapabildiğiniz her şeyi yapabilir. Unsloth bir modelin kodunu çalıştırmadan önce yine de sorar.",
+        },
+        loadError: "Model denetimleri yüklenemedi.",
+        saveError: "Model denetimleri kaydedilemedi.",
+      },
       network: {
         title: "Ağ",
         modeLabel: "Modelin erişebilecekleri",
@@ -8284,6 +8308,7 @@ export const tr = {
     filesIntro: "Devam ederseniz bilgisayarınızda çalışabilecek Python dosyaları:",
     nothingFlagged:
       "Otomatik tarayıcımız endişe verici bir dosya işaretlemedi, ancak lütfen yine de kontrol edin.",
+    notChecked: "Ayarlar > Güvenlik bölümünde özel kod denetimi kapalı olduğu için bu kod denetlenmedi.",
     unscannedTitle: "Model dosyaları taranamadı",
     unscannedBody: "{model}, yüklenirken kod çalıştırabilen pickle ağırlıkları içeriyor ve bunlar için kötü amaçlı yazılım taraması yok, bu yüzden yüklenemiyor. {note}",
     unscannedIntro: "Taranamayan dosyalar:",

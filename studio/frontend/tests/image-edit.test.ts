@@ -482,7 +482,7 @@ const offerStubs = Object.fromEntries(
 
 test("an offered model says in one short line whether it fits, in every language", () => {
   const offer = readSrc("features/images/edit-bar/edit-offer.tsx");
-  assert.match(offer, /className=\{refused \? "text-balance" : "min-w-0 truncate"\}/);
+  assert.match(offer, /className=\{wraps \? "text-balance" : "min-w-0 truncate"\}/);
   const locales = readdirSync(new URL("../src/i18n/locales/", import.meta.url));
   const lines = locales.flatMap((file) => /fitsWithMemory: "(.*)"/.exec(readSrc(`i18n/locales/${file}`))?.[1] ?? []);
   assert.ok(lines.length > 20 && lines.includes("Fits but a little slower"));
