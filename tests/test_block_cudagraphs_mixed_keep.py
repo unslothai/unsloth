@@ -388,12 +388,15 @@ def test_idle_memory_leaves_out_the_pool(monkeypatch):
         dict(device = 0, segment_pool_id = (0, 0), total_size = 4 * gib),
         dict(device = 1, segment_pool_id = (0, 7), total_size = gib),
     ]
-    moved, reads = dict(allocated = 3, freed = 0), []
+    moved, reads = dict(allocated = 3 * gib, freed = 0), []
     cuda = dict(
         is_available = lambda: True,
         current_device = lambda: 0,
         memory_snapshot = lambda: reads.append(1) or segments,
-        memory_stats_as_nested_dict = lambda card: {"segment": {"all": dict(moved)}},
+        memory_stats_as_nested_dict = lambda card: {
+            "segment": {"all": dict(allocated = 1, freed = 0)},  # expandable segments grow in place
+            "reserved_bytes": {"all": dict(moved)},
+        },
         mem_get_info = lambda device = None: (gib, 12 * gib),
         memory_reserved = lambda device = None: 9 * gib,
         memory_allocated = lambda device = None: 7 * gib // 2,
@@ -416,13 +419,13 @@ def test_idle_memory_leaves_out_the_pool(monkeypatch):
     segments[0]["total_size"] = 0
     assert bc.graph_pool_bytes(0) == 5 * gib
     bc._GRAPH_COSTS["graphs"] += 1
-    assert bc.graph_pool_bytes(0) == 5 * gib and len(reads) == 1  # no segment came or went
+    assert bc.graph_pool_bytes(0) == 5 * gib and len(reads) == 1  # no memory came or went
     bc._GRAPH_COSTS["graphs"] += 1
-    moved["freed"] += 1
+    moved["freed"] += 5 * gib
     assert bc.graph_pool_bytes(0) == 0 == bc.graph_driver_bytes(0) and len(reads) == 2
     state["outside"] = {0: gib // 2, 1: gib // 2}
     segments[0]["total_size"] = 5 * gib
-    moved["allocated"] += 1
+    moved["allocated"] += 5 * gib
     bc._GRAPH_COSTS["graphs"] += 1
     assert (bc.graph_pool_bytes(0), bc.graph_driver_bytes(0)) == (5 * gib, 3 * gib // 2)
 

@@ -952,3 +952,50 @@ def test_a_pass_is_timed_from_its_last_forward(monkeypatch):
     assert [round(s, 3) for shape in times.values() for s in shape] == [0.1] * len(
         times[(2, 128, 8)]
     )
+
+
+@pytest.mark.parametrize(
+    "lengths",
+    [
+        [128, 256, 384, 512],
+        [512, 512, 512, 256, 512, 512, 512, 128],  # most rows are cut at one length
+        [512] * 15 + [128],
+        [512] * 12 + [384],
+    ],
+)
+@pytest.mark.parametrize("gpu", [0.0, 0.3])
+def test_launch_bound_passes_get_graphs_whatever_their_lengths(monkeypatch, lengths, gpu):
+    """A pass takes 0.1 s whatever its length, or the GPU needs more than that for the long rows."""
+    out, _, _ = _clocked_run(
+        monkeypatch,
+        lengths * 5,
+        lambda tokens, graphs: max(0.05 if graphs else 0.1, tokens * gpu * 1e-3) + tokens * 1e-6,
+        launch = (1.5e-3, 0.33e-3),
+        steps = 1600,
+        compile_s = 11.0,
+    )
+    if gpu:
+        assert out[-1] == {"plain"}
+    else:
+        assert out.index({"graphs"}) <= bc._LENGTHS_PASSES + 4 and out[-1] == {"graphs"}
+
+
+def test_a_region_that_shares_the_tree_keeps_a_forced_pool(monkeypatch, capsys):
+    monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "on")
+    monkeypatch.setitem(bc._COMPILE_OPTIONS, "triton.cudagraphs", True)
+    layers, calls = _blocks(monkeypatch)
+    resets = _fake_pool(monkeypatch)
+    _run(layers, calls, [128] * 4)
+    manager = _tree_manager()
+    manager.id_to_compile_id[0] = object()  # not recorded by the blocks
+    bc._CUDAGRAPH_STATE["managers"][0] = manager
+    monkeypatch.setattr(bc, "graph_pool_bytes", lambda device = None: 10 << 30)
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device = None: 12 << 30)
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device = None: 2 << 30)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda card = None: (12 << 30, 80 << 30))
+    trainer = _Trainer(400)
+    trainer.model = torch.nn.ModuleList([type(layers[0])() for _ in layers]).train()
+    capsys.readouterr()
+    bc.install_bucket_collator(trainer)
+    assert bc._CUDAGRAPH_STATE["off"] is None and bc._CUDAGRAPH_STATE["release"] is None
+    assert not resets and "graphs are off" not in "".join(capsys.readouterr())

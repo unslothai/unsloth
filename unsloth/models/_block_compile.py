@@ -7,6 +7,7 @@ import contextlib
 import functools
 import importlib
 import inspect
+import itertools
 import math
 import os
 import re
@@ -2941,9 +2942,10 @@ def _outside_torch(card):
 
 
 def _segments_moved(card):
-    """Counts up with each allocator segment that comes or goes: without one no pool changed its size."""
-    segments = torch.cuda.memory_stats_as_nested_dict(card)["segment"]["all"]
-    return segments["allocated"], segments["freed"]
+    """Counts up with the memory the allocator takes or returns: without that no pool changed its size. Expandable
+    segments grow in place, so their number says nothing."""
+    reserved = torch.cuda.memory_stats_as_nested_dict(card)["reserved_bytes"]["all"]
+    return reserved["allocated"], reserved["freed"]
 
 
 def _pool_sizes(state):
@@ -3365,7 +3367,10 @@ def _shape_gain(shape):
             each = _GRAPH_SECONDS[_FAST_RECORD]
     saved = blocks * _CUDAGRAPH_STATE["auto"].get("saving", 0.0)
     if _lengths_alone(_CUDAGRAPH_STATE["auto"]):
-        saved = min(saved, _seconds_beyond_gpu())
+        fixed, whole = _seconds_beyond_gpu()
+        saved = min(saved, fixed)
+        if saved < (1 - _GAIN_SHARE) * whole:
+            saved = 0.0  # training_pass_ended() would turn the graphs off again
     # Two of the uses are the warmup and the capture.
     gain = max(0.0, uses - 2) * saved
     return gain, (_graphs_per_block(layer) if moe else 2) * blocks * each * _ranks_waiting()
@@ -3489,14 +3494,20 @@ def _plain_passes_missing(auto, needed = _GAIN_PLAIN):
 
 
 def _seconds_beyond_gpu():
-    """Seconds of a training pass that do not grow with its tokens: GPU time does, launches do not. A launch timed
-    beside other work on the host looks longer than in the passes themselves."""
+    """(seconds of a training pass that do not grow with its tokens, seconds of the whole pass): GPU time grows with
+    them, launches do not. A launch timed beside other work on the host looks longer than in the passes themselves."""
     plain = _CUDAGRAPH_STATE["auto"]["clock"]["plain"]
-    passes = [(math.prod(shape[:2]), s) for shape, times in plain.items() for s in times]
-    if not passes:
-        return math.inf
-    token = min(s / tokens for tokens, s in passes)
-    return statistics.median(s - token * tokens for tokens, s in passes)
+    passes = sorted((math.prod(shape[:2]), s) for shape, times in plain.items() for s in times)
+    slopes = [
+        (long - short) / (more - few)
+        for (few, short), (more, long) in itertools.combinations(passes, 2)
+        if more >= 1.5 * few  # lengths that are closer differ by less than two equal passes do
+    ]
+    if not slopes:
+        return math.inf, 0.0
+    token = max(0.0, statistics.median(slopes))
+    fixed = statistics.median(s - token * tokens for tokens, s in passes)
+    return fixed, statistics.median(s for _, s in passes)
 
 
 def _auto_restart_probe(auto):
@@ -3555,13 +3566,17 @@ def _pool_of_another_model():
     return not blocks or not all(map(_room_for_a_second_pool, state["managers"]))
 
 
+def _pool_can_go():
+    """Another compiled region in the same tree keeps the pool, and so does a backward that is still to come."""
+    state = _CUDAGRAPH_STATE
+    return _pool_release_verdict(list(state["managers"].values()), state["ours"]) == "ok"
+
+
 def _pool_is_spent():
     """Earlier runs left more shapes in the pool than one run may record, or another model's; it can be freed."""
-    state = _CUDAGRAPH_STATE
-    shapes = state["shapes"]
-    return (
-        len(shapes) > max(map(_shape_cap, shapes), default = 0) or _pool_of_another_model()
-    ) and _pool_release_verdict(list(state["managers"].values()), state["ours"]) == "ok"
+    shapes = _CUDAGRAPH_STATE["shapes"]
+    full = len(shapes) > max(map(_shape_cap, shapes), default = 0)
+    return (full or _pool_of_another_model()) and _pool_can_go()
 
 
 def _auto_new_run():
@@ -3571,7 +3586,8 @@ def _auto_new_run():
     off = state["off"]
     alone = _auto_world() <= 1
     if _CUDAGRAPH_MODE == "on" and alone and off is None and _pool_of_another_model():
-        _graphs_on_again()
+        if _pool_can_go():
+            _graphs_on_again()
     if _CUDAGRAPH_MODE != "auto" or auto["ddp"]:
         return
     if not alone:

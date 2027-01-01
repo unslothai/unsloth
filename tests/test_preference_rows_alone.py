@@ -275,7 +275,9 @@ def test_two_retries_leave_metrics_and_random_state_of_one_step(retrying, monkey
     give_back = iter(["kept", None])
     monkeypatch.setitem(ns, "_give_back_after_oom", lambda *a: next(give_back))
     if graphs:
-        held = types.SimpleNamespace(drop_graphs_after_oom = lambda: True)
+        held = types.SimpleNamespace(
+            drop_graphs_after_oom = lambda: True, training_pass_ended = lambda: None
+        )
         monkeypatch.setitem(sys.modules, "unsloth.models._block_compile", held)
         monkeypatch.setitem(ns, "_graphs_stay", lambda planner: True)
         monkeypatch.setitem(ns, "_graphs_after_oom", lambda *a: "graphs")
