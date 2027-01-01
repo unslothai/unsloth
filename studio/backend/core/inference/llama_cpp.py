@@ -14901,6 +14901,8 @@ _GEMMA26_VK_ROOM_MIB = 32
 _QWEN4_WHOLE_ROOM_ENV = "UNSLOTH_QWEN4_WHOLE_ROOM"
 # With pictures this much more, up to this much in all.
 _QWEN4_WHOLE_ROOM_MIB, _QWEN4_WHOLE_FREE_MIB = 192, 1172
+# Without pictures on the card: 246 MiB stayed free on a 24 GB card.
+_QWEN4_WHOLE_TEXT_FREE_MIB = 800
 
 
 def _gemma_shared_assistant(path, caps, args, env) -> bool:
@@ -22741,7 +22743,9 @@ def _inkling2_gives_back(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     groups = _inkling2_reads_in_groups(cmd, env) or (
         _moe_switch("UNSLOTH_MOE_PROMPT_ONE_PASS") == "on" and _inkling2_prompt_groups(cmd, env)
     )
-    return sys.platform.startswith("linux") and not groups and _kv_lend_carry_launch(cmd, env)
+    # Not measured on Windows and WSL2.
+    linux = sys.platform.startswith("linux") and not _is_wsl()
+    return linux and not groups and _kv_lend_carry_launch(cmd, env)
 
 
 def _kv_lend_draft_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -66373,7 +66377,7 @@ class LlamaCppBackend:
                             )
                             effective_ctx = max_available_ctx = _vram_fit_ctx = _draft_steps * 256
 
-                    _room_mib, _room_env, _room_for = 0, "", ""
+                    _room_mib, _room_env, _room_for, _room_floor = 0, "", "", 0
                     if (
                         not use_fit
                         and not explicit_ctx
@@ -66401,17 +66405,22 @@ class LlamaCppBackend:
                             _room_for = "the drafter's copy of the K/V cache"
                         elif (
                             self._architecture in _QWEN4_ARCHS
-                            and mmproj_size
-                            and not _mmproj_cpu_pinned
                             and self._mtp_draft_gpu_backend(binary) == "cuda"
                             and _moe_switch(_QWEN4_WHOLE_ROOM_ENV) != "off"
                         ):
                             _left = gpus[0][1] - _gpu_usable(gpus[0], _pin_fraction)
                             _room_mib = math.ceil(
                                 min(_QWEN4_WHOLE_ROOM_MIB, _QWEN4_WHOLE_FREE_MIB - _left)
+                                if mmproj_size and not _mmproj_cpu_pinned
+                                else _QWEN4_WHOLE_TEXT_FREE_MIB - _left
                             )
                             _room_env = _QWEN4_WHOLE_ROOM_ENV
                             _room_for = "other programs"
+                            # Below 131,072 tokens Auto would pick another launch (encoder in RAM, chats, K/V bits).
+                            # At _QWEN4_PROJECTIONS_CTX and below Linux turns on a kernel that holds more than the room.
+                            _room_floor = 131072
+                            if sys.platform != "win32" and effective_ctx > _QWEN4_PROJECTIONS_CTX:
+                                _room_floor = (_QWEN4_PROJECTIONS_CTX // 256 + 1) * 256
                     if _room_mib > 0:
 
                         def _held(ctx: int) -> int:
@@ -66424,9 +66433,8 @@ class LlamaCppBackend:
                             )
 
                         _room_ctx = effective_ctx
-                        # Below 131,072 tokens Auto would pick another launch (encoder in RAM, chats, K/V bits).
                         while (
-                            _room_ctx > 131072
+                            _room_ctx > _room_floor
                             and _held(effective_ctx) - _held(_room_ctx) < _room_mib * 1024**2
                         ):
                             _room_ctx -= 256
@@ -66435,7 +66443,7 @@ class LlamaCppBackend:
                             "(%s=0 turns it off).",
                             effective_ctx,
                             _room_ctx,
-                            _room_mib,
+                            (_held(effective_ctx) - _held(_room_ctx)) // 1024**2,
                             _room_for,
                             _room_env,
                         )
