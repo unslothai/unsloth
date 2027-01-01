@@ -2652,7 +2652,9 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     psutil.virtual_memory = lambda: vm(
         ram, avail, 100.0 * (1 - avail / ram), ram - avail, avail, 0, 0, 0, 0, 0, 0
     )
-    psutil.cpu_count = lambda logical = True: cpus if logical else phys
+    # "phys" counts the fast cores; "cores" all of them, where some are slower.
+    cores_all = PROFILES[cell["profile"]].get("cores", phys)
+    psutil.cpu_count = lambda logical = True: cpus if logical else cores_all
     os.cpu_count = lambda: cpus
     if hasattr(os, "sched_getaffinity"):
         os.sched_getaffinity = lambda *_: set(range(cpus))

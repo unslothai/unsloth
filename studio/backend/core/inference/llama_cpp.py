@@ -13584,6 +13584,30 @@ def _dflash_spill_chain_batch(cmd: Sequence[str], env: Mapping[str, str]) -> lis
     return ["--batch-size", str(_DFLASH_SPILL_CHAIN_BATCH)]
 
 
+def _dflash_spill_chain_threads() -> list[str]:
+    """More threads where a processor has fast and slow cores: the layers in RAM are then written 1.2x as fast.
+
+    All real cores but two: with every one of them (or hyper-threads) long prompts got slower, 0.99x and 0.89x.
+    """
+    if (
+        not _x86_64_linux()
+        or _is_wsl()
+        or _cpu_restricted()
+        or not _env_switch(os.environ, _HYBRID_CPU_THREADS_ENV, True)
+    ):
+        return []
+    try:
+        import psutil
+        cores, logical = psutil.cpu_count(logical = False) or 0, os.cpu_count() or 0
+        fast = _linux_math_core_count(halved = False) or cores
+    except Exception:  # noqa: BLE001
+        return []
+    # Timed with 8 fast and 12 slow cores, and a second thread on the fast ones.
+    if not (_DFLASH_SPILL_CHAIN_MIN_CORES <= fast <= cores - fast and logical >= cores + fast):
+        return []
+    return ["--threads", str(cores - 2)]
+
+
 def _dflash_spill_chain_env(env: Mapping[str, str]) -> Optional[dict]:
     """Keeps the host weight prefetch in a spilled ngram-mod + DFlash2 launch."""
     if any(str(k).upper() == _SCHED_PREFETCH_HEADROOM_ENV for k in env):
@@ -76130,6 +76154,19 @@ class LlamaCppBackend:
                 _prompt_group_pair: list = []
                 _kv_resident_pair: list = []
                 _spill_chain_batch_pair: list = []
+                _spill_chain_threads = (
+                    _dflash_spill_chain_threads()
+                    if self._dflash_spill_chain_plan
+                    and not launch_set_by_hand(
+                        # The context Auto has here too.
+                        replace(intent, n_ctx = 0)
+                        if intent.n_ctx == _REASONING_SLOT_CTX_FLOOR
+                        else intent,
+                        os.environ,
+                        own = {"n_parallel": 1, "cache_type_kv": "f16"},
+                    )
+                    else []
+                )
 
                 def _tensor_crash_loads_layer() -> bool:
                     # A crash reload calls load_model without the route's layer fallback; Auto brings its own.
@@ -76534,6 +76571,8 @@ class LlamaCppBackend:
                             if self._dflash_spill_chain_plan and not _spawn_cpu_only
                             else []
                         )
+                        if _spill_chain_batch_pair:
+                            _spill_chain_batch_pair += _spill_chain_threads
                         run_cmd = [*run_cmd, *_spill_chain_batch_pair]
                         if _prompt_group_pair:
                             run_cmd = _without_subsequence(run_cmd, _prompt_group_pair)
