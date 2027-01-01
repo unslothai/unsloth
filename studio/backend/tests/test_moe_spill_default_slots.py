@@ -52,6 +52,7 @@ def _spilled(
     env = None,
 ):
     monkeypatch.delenv(ENV, raising = False)
+    monkeypatch.setattr("utils.hardware.is_apple_silicon", lambda: False)
     for k, v in (env or {}).items():
         monkeypatch.setenv(k, v)
     backend, gguf, _sidecar = placement._spilled_moe_backend(

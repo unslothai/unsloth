@@ -115,7 +115,7 @@ test("the VRAM split counts only models known to sit on the reported GPUs", () =
   assert.deepEqual(modelShares(entries).map((model) => model.id), ["gpu", "other"]);
   for (const file of ["components/floating-monitor.tsx", "features/settings/tabs/resources-tab.tsx"]) {
     const src = readSrc(file);
-    assert.match(src, /displayedInferenceCards\(\s*systemInfo\.gpu,\s*systemInfo\.inference_gpu,?\s*\)/);
+    assert.match(src, /displayedInferenceCards\(\s*systemInfo\.gpu,\s*systemInfo\.inference_gpu(?:,\s*extraCards)?,?\s*\)/);
   }
   assert.match(readSrc("components/monitor-share.ts"), /noModels: showBreakdown && input\.entries\.length === 0/);
 });

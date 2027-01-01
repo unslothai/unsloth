@@ -78,6 +78,10 @@ def _plan(plans, arm, cid):
     )
 
 
+def _without(argv, *flags):
+    return [a for i, a in enumerate(argv) if a not in flags and (not i or argv[i - 1] not in flags)]
+
+
 def test_no_plan_loses_anything(plans):
     changed = 0
     for cid in plans["off"]:
@@ -110,8 +114,16 @@ def test_a_shorter_context_keeps_the_roomier_card(plans):
 @pytest.mark.parametrize("model", [GEMMA, MUSE])
 def test_a_model_on_one_card_gets_the_one_card_plan(plans, model):
     alone, two = (_plan(plans, "on", model % p) for p in ("rtx4090", "rtx4090+gtx1660"))
-    assert two.card == "0"
-    assert two.argv == alone.argv and two.env == alone.env
+    assert two.card == "0" and two.env == alone.env
+    if model == MUSE:
+        # The measured drafter reserve is for a lone card: only the context and the RAM caches follow it.
+        assert int(H.flag(two.argv, "-c")) < int(H.flag(alone.argv, "-c"))
+        sized = [_without(plan.argv, "-c", "--cache-ram", "--preempt-ram") for plan in (alone, two)]
+        assert sized[0] == sized[1]
+    else:
+        # Studio picks a BF16 projector when any card is as old as a GTX 1660.
+        assert _without(two.argv, "--mmproj") == _without(alone.argv, "--mmproj")
+        assert two.keeps == alone.keeps
 
 
 def test_a_second_card_no_longer_costs_muse_its_drafter(plans):

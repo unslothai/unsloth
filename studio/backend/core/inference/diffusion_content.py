@@ -707,12 +707,12 @@ def resolve_family_with_content(
 
 def assert_local_pick_is_dit(repo_id: Optional[str], filename: Optional[str], page: str) -> None:
     """ValueError when a LOCAL pick is not this page's diffusion model. Header-only, before any load."""
-    from .damaged_files import damaged_file_reason
+    from .damaged_files import damaged_denoiser_reason
 
     path = local_pick_file(repo_id, filename)
     if not path:
         return
-    message = refusal_for(path, page) or damaged_file_reason(path)
+    message = refusal_for(path, page) or damaged_denoiser_reason(path)
     if message:
         raise ValueError(message)
 

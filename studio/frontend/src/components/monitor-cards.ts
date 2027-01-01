@@ -118,6 +118,26 @@ export function ggufOnlyCards(system: GpuInventories | null | undefined): GpuDev
   return inference.devices;
 }
 
+export function extraVramCards(system: GpuInventories | null | undefined): GpuDevice[] {
+  return ggufOnlyCards(system).filter((device) => !sharesHostMemoryDevice(device));
+}
+
+export function allCardsGpu(system: GpuInventories | null | undefined): SystemGpuInfo | null {
+  const shown = displayedGpu(system);
+  const extra = extraVramCards(system);
+  if (!shown || extra.length === 0) return shown;
+  const aggregate = shown.vram_used_gb_aggregate;
+  const extraUsedGb = resolveGpuVramUsedGb({ devices: extra });
+  return {
+    ...shown,
+    devices: [...shown.devices, ...extra],
+    vram_used_gb_aggregate:
+      Number.isFinite(aggregate) && extraUsedGb !== null
+        ? (aggregate as number) + extraUsedGb
+        : null,
+  };
+}
+
 export interface MonitorGpu {
   key: string;
   device: GpuDevice;
