@@ -6,11 +6,16 @@
 import sys
 
 import pytest
+import torch
 from tests.pp_gloo_train import checkpoint, same_training, train
 
 pytestmark = [
     pytest.mark.timeout(900),
     pytest.mark.skipif(sys.platform == "win32", reason = "torchrun needs libuv, absent on Windows"),
+    pytest.mark.skipif(
+        tuple(int(x) for x in torch.__version__.split(".")[:2]) < (2, 10),
+        reason = "pipeline parallelism needs torch >= 2.10",
+    ),
 ]
 
 
