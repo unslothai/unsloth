@@ -5732,13 +5732,13 @@ export const ptBR = {
       streaming: {
         label: "Ativar streaming",
         description:
-          "Use datasets de texto do Hugging Face em streaming em vez de baixá-los.",
+          "Leia datasets de texto do Hugging Face ou de arquivos locais durante o treinamento, em vez de baixar ou preparar todos os dados primeiro.",
         unavailable: "Streaming indisponível. Para ativar:",
         completionsUnavailable:
           "Indisponível enquanto o streaming do dataset estiver ativado.",
         blockers: {
           source:
-            "Use um dataset do Hugging Face (não um upload local nem uma origem S3).",
+            "Use um dataset do Hugging Face ou local (não uma origem S3).",
           maxSteps:
             "Defina Passos Máximos > 0 — datasets em streaming não têm comprimento conhecido.",
           trainOnCompletions:

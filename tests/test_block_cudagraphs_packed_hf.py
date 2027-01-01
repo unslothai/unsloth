@@ -871,6 +871,10 @@ def test_a_row_is_padded_only_where_its_layers_can_record_it(monkeypatch, layers
     bc._set_block_peers(layers)
     model = _stock_model(monkeypatch, *layers)
     _compile_blocks(*layers)
+    bc._CUDAGRAPH_STATE["auto"]["moe"] = moe
+    if moe:  # watched without padding until the verdict
+        assert not _is_padded(model)
+        bc._CUDAGRAPH_STATE["auto"]["decision"] = "on"
     assert [_is_padded(model) for _ in range(2)] == [pads, pads]
 
 
@@ -906,6 +910,9 @@ def test_padding_asks_the_model_of_the_row(monkeypatch, mode, moe_loaded_last):
         bc._set_block_peers(list(model.layers))
         _compile_blocks(*model.layers)
     bc._CUDAGRAPH_STATE["auto"]["moe"] = mode == "auto" and moe_loaded_last
+    bc._CUDAGRAPH_STATE["auto"]["decision"] = (
+        "on"  # before it no packed row of a MoE model is padded
+    )
     assert [_is_padded(model) for model in (moe, dense, moe, dense)] == [True, False, True, False]
 
 
@@ -970,6 +977,7 @@ def test_rows_keep_their_length_only_where_transformers_layers_cannot_record(
     for cls in {type(layer) for layer in layers}:
         monkeypatch.setattr(cls, "forward", cls.forward)
     _compile_blocks(*{type(layer): layer for layer in layers}.values())
+    bc._CUDAGRAPH_STATE["auto"]["decision"] = "on"
     assert _is_padded(model) == pads
 
     refused = []

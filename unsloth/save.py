@@ -3659,6 +3659,11 @@ def save_to_gguf(
     if n_cpus is None:
         n_cpus = 1
     n_cpus *= 2
+    from ._cpu_thread_limit import cpu_limit
+
+    thread_limit = cpu_limit()
+    if thread_limit is not None:
+        n_cpus = thread_limit
 
     if not is_gpt_oss:
         base_gguf = initial_files[0]
@@ -3851,7 +3856,7 @@ def save_to_gguf(
                 print(
                     f"Unsloth: [2] Converting GGUF {first_conversion_dtype} into {quant_method}. This might take 10 minutes..."
                 )
-                quantized_files.append(_quantize_one(quant_method))
+                quantized_files.append(_quantize_one(quant_method, thread_limit))
 
         made = {**already_made, **dict(zip(methods_to_quantize, quantized_files))}
         quantized_files = [made[m] for m in second_pass_methods]
@@ -8271,8 +8276,9 @@ def _lora_gguf_split_kv_b_adapter(adapter_dir, config, out_dir):
     path = os.path.join(adapter_dir, "adapter_model.safetensors")
     weights = load_file(path, device = "cpu")
     renames = {".self_attn.forget_gate.f_a_proj.": ".self_attn.f_a_proj.",
-               ".self_attn.forget_gate.f_b_proj.": ".self_attn.f_b_proj."}  # fmt: skip
-    if not any(".kv_b_proj." in k or ".forget_gate." in k for k in weights):
+               ".self_attn.forget_gate.f_b_proj.": ".self_attn.f_b_proj.",
+               ".indexer.selector.": ".indexer."}  # fmt: skip
+    if not any(x in k for k in weights for x in (".kv_b_proj.", *renames)):
         return adapter_dir
     out = {}
     for key, value in weights.items():
