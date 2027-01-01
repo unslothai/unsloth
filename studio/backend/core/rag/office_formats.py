@@ -888,16 +888,14 @@ def _chart_lines(root: ET.Element) -> list[str]:
     categories = labels or shared_x
     names = [name for name, _, _, _ in series_data]
     values = [points for _, _, points, _ in series_data]
-    if any(names) and len(names) > 1:
+    if len(names) == 1 and names[0]:
+        lines.append(names[0])
+    elif any(names):
         lines.append(_row(["", *names]).lstrip(" |"))
     for idx in sorted(set(categories) | {i for points in values for i in points}):
         line = _row([categories.get(idx, ""), *(points.get(idx, "") for points in values)])
         if line:
             lines.append(line)
-    if any(names) and len(names) == 1:
-        lines.insert(len(lines) - len(categories), names[0]) if categories else lines.append(
-            names[0]
-        )
     return lines
 
 
