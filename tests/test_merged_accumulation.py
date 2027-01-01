@@ -1553,7 +1553,7 @@ def test_a_chain_of_packed_gguf_layers_keeps_its_kernel(monkeypatch, tokens, int
     monkeypatch.setattr(merge, "_router_loss_on", lambda *a: False)
     for sample in group:
         sample["labels"] = sample["input_ids"]
-    merge._run_group(None, inner, None, group, {"pad": 0}, 1, (), {})
+    merge._run_group(types.SimpleNamespace(), inner, None, group, {"pad": 0}, 1, (), {})
     assert apart == seen[0] == [int8] * 6
     assert seen[1] == seen[2] == [True] * 6
     assert int8_lora.JOINED == [1]
