@@ -9,7 +9,7 @@ __all__ = [
     "RL_METRICS_CHANGES",
 ]
 
-import contextlib
+import functools
 import os
 import re
 import torch
@@ -1306,24 +1306,94 @@ def _unsloth_drop_trainer_reference(model):
         model.delete_adapter("ref")
 
 
-@contextlib.contextmanager
-def trainer_reference_kept_if_refused(model, drop = False):
-    """A new trainer that raises leaves the reference copy of the open DPO / KTO trainer; drop: GRPO / RLOO."""
-    kept = {}
-    if getattr(model, "_unsloth_trainer_ref", False) and "ref" in model.peft_config:
-        kept = {n: p for n, p in model.named_parameters() if ".ref." in n or n.endswith(".ref")}
-    try:
-        yield
-    except BaseException:
-        # A DPO / KTO trainer makes its own copy before it checks its rows.
-        with torch.no_grad():
-            for name, param in model.named_parameters() if kept else ():
-                if name in kept and param is not kept[name] and param.shape == kept[name].shape:
-                    param.copy_(kept[name])
-                    model._unsloth_trainer_ref = True
-        raise
-    if drop:
-        _unsloth_drop_trainer_reference(model)
+def _adapter_owners(model):
+    yield model
+    yield model.base_model
+    for module in model.modules():
+        if isinstance(getattr(module, "adapter_layer_names", None), (tuple, list)):
+            yield module
+
+
+def _adapter_containers(model):
+    """(owner, attribute, container) of what PEFT keys by adapter name; adapter_layer_names misses DoRA's variants."""
+    for owner in _adapter_owners(model):
+        # Not the module's own tables: a layer can be called "ref".
+        fields = [(k, v) for k, v in vars(owner).items() if isinstance(v, (dict, set))]
+        for name, value in fields:
+            if name not in ("_modules", "_parameters", "_buffers"):
+                yield owner, name, value
+        for name, value in owner._modules.items():
+            if hasattr(type(value), "keys"):  # ModuleDict, ParameterDict, PEFT's BufferDict
+                yield owner, name, value
+
+
+def _remember_model(model):
+    """Returns what puts the adapters, requires_grad and training mode back. Local: no rank waits for another."""
+    if not isinstance(model, torch.nn.Module):
+        return lambda: None
+    modes = [(module, module.training) for module in model.modules()]
+
+    def restore_modes():
+        for module, training in modes:
+            module.training = training
+
+    if not hasattr(model, "peft_config") or not hasattr(model, "delete_adapter"):
+        return restore_modes
+    kept = {
+        (id(owner), name): None if isinstance(values, set) else values["ref"]
+        for owner, name, values in _adapter_containers(model)
+        if "ref" in values
+    }
+    fields = [
+        (owner, name, vars(owner)[name])
+        for owner in _adapter_owners(model)
+        for name in ("active_adapter", "_active_adapter", "_disable_adapters")
+        if name in vars(owner)
+    ]
+    for name in ("_unsloth_trainer_ref", "_unsloth_copied_ref"):
+        fields.append((model, name, getattr(model, name, False)))
+    grads = [(param, param.requires_grad) for param in model.parameters()]
+
+    def restore():
+        for owner, name, values in list(_adapter_containers(model)):
+            if (id(owner), name) not in kept:
+                if "ref" in values:
+                    values.remove("ref") if isinstance(values, set) else values.__delitem__("ref")
+            elif isinstance(values, set):
+                values.add("ref")
+            else:
+                values["ref"] = kept[id(owner), name]
+        for owner, name, value in fields:
+            setattr(owner, name, value)
+        for param, requires_grad in grads:
+            if param.requires_grad != requires_grad:
+                param.requires_grad_(requires_grad)
+        restore_modes()
+
+    return restore
+
+
+def refused_trainer_leaves_model(drop = False):
+    """For a trainer's __init__: if it raises, the model is as before. drop: GRPO / RLOO, which use no "ref"."""
+
+    def decorate(init):
+        place = list(inspect.signature(init).parameters).index("model") - 1
+
+        @functools.wraps(init)
+        def __init__(self, *args, **kwargs):
+            model = args[place] if len(args) > place else kwargs.get("model")
+            restore = _remember_model(model)
+            try:
+                if drop:
+                    _unsloth_drop_trainer_reference(model)
+                init(self, *args, **kwargs)
+            except BaseException:
+                restore()
+                raise
+
+        return __init__
+
+    return decorate
 
 
 def preference_trainer_private_reference_scores(function_name, function):
