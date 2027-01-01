@@ -19412,8 +19412,9 @@ def _nemochonk_card12_fit_target_argv(
     return out
 
 
-# RTX 5090, 487,424 tokens: 978 left 167 MiB with both chats full and a picture read before. llama.cpp counts the
-# drafter's 728 MiB compute buffer as shared with the model's, but beside the expert cache it allocates both.
+# RTX 5090, 487,424 tokens, both chats full and a picture read before: 978 left 167 MiB free, 1170 alone 178, 1170 with
+# the grow floor 328. llama.cpp counts the drafter's 728 MiB compute buffer as shared with the model's, but beside the
+# expert cache it allocates both.
 _NEMOCHONK_CARD32_FIT_TARGET_MIB = 1170
 
 
@@ -53118,6 +53119,9 @@ class LlamaCppBackend:
             )
             or getattr(self, "_spill_cache_12gb", False)
             and _nemochonk_card12_fit_target_argv(cmd, _env)
+            or _nemochonk_card32_fit_target_argv(
+                cmd, _env, _arch, getattr(self, "_detected_gpu_total_mib", None)
+            )
         )
         if nemochonk:
             floor = _NEMOCHONK_CARD24_GROW_FLOOR_MIB
