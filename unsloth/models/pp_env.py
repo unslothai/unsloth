@@ -355,7 +355,6 @@ def _live_ids(stage):
 
 
 def _host_ids(stage):
-    """Ids of kept weights the load left in host RAM (Qwen4's n-gram table): a replica keeps them there too."""
     return stage.__dict__.get("_unsloth_host_ids", frozenset())
 
 

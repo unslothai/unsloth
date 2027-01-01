@@ -2510,7 +2510,6 @@ _PP_MOE_LAYOUT_CELLS = tuple(
     and (families != ("deepseek_v41",) or mode == "qlora")
     and _pp_moe_compiled(how, families)
 )
-# NemoChonk is left out: its 4-bit experts cannot be trained.
 _MOE_FULL = "tests/test_moe_full_finetuning_*_gloo.py::test_two_cards_match_one_process"
 _MOE_FULL_CELLS = tuple(
     Cell(

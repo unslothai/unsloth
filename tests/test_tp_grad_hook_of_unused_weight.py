@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A compiled layer returns None as the gradient of a weight its forward did not use (Qwen4 has such norms), and
-autograd hands that None to the weight's hooks. In eager mode the hook does not run at all."""
-
 import pytest
 import torch
 

@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Weights the loader keeps in host RAM (Qwen4's n-gram table) train under the layouts that cut the model. NCCL carries
-no CPU tensors, so whatever sends such a weight or its gradient stages it on the GPU. gloo hides a miss, hence the
-stand-in."""
+"""Host-RAM weights (Qwen4's n-gram table) must be staged on the GPU for NCCL; gloo hides the miss, hence the stand-in."""
 
 import types
 
@@ -36,7 +34,6 @@ def _stage(
     device,
     kept = (),
 ):
-    # Two stages on paper, so the exchange runs in one process.
     return types.SimpleNamespace(
         model = model, group = group, num_stages = 2, _global_ranks = [0, 0], device = device, _kept = kept
     )
@@ -56,7 +53,6 @@ def _all_from_stage_0(monkeypatch):
 
 @pytest.fixture
 def nccl_like(one_rank, monkeypatch):
-    """Two ranks on paper whose collectives refuse every tensor that was not staged; ops record what they carried."""
     import torch.distributed as dist
 
     group, on_card, carried = one_rank("gloo"), [], []
@@ -89,7 +85,6 @@ def nccl_like(one_rank, monkeypatch):
         lambda tensor, device, op: slices(tensor, torch.device("cpu"), lambda t: op(stage(t))),
     )
     monkeypatch.setattr(tp_native, "_on_wire", lambda t, group: stage(t.clone()), raising = False)
-    # Receive buffers made from a staged tensor lie on the GPU too.
     empty_like = torch.empty_like
     monkeypatch.setattr(
         torch,
@@ -188,7 +183,6 @@ def test_the_stand_in_refuses_what_nccl_refuses(nccl_like):
 
 
 def test_a_replica_leaves_host_weights_in_host_ram():
-    # meta stands in for the GPU; the live linear cannot come back from it, so the offload skips it.
     table, live = torch.nn.Embedding(8, 4), torch.nn.Linear(4, 4, device = "meta")
     table.register_buffer("scale", torch.ones(1))
     layer = torch.nn.ModuleDict(
@@ -199,7 +193,7 @@ def test_a_replica_leaves_host_weights_in_host_ram():
     layer["far"] = torch.nn.Identity()
     stage = _stage(live, None, torch.device("meta"), [(None, None, layer, None)])
     pp_env.offload_kept(stage)
-    layer["far"] = far  # tensors the offload brought to the CPU
+    layer["far"] = far
     assert pp_env._kept_bytes(stage) == sum(b.nbytes for b in far.buffers())
     pp_env._move(layer, stage.device, pp_env._host_ids(stage))
     assert table.weight is host[0] and table.scale is host[1]

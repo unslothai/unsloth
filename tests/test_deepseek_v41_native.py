@@ -899,7 +899,7 @@ def test_savers_find_the_arguments_of_save_pretrained_by_name(tmp_path, monkeypa
     model = _tiny_model()
 
     @functools.wraps(model.save_pretrained)
-    def wrapper(*args, **kwargs):  # as the expert parallel and draft head savers do
+    def wrapper(*args, **kwargs):
         return type(model).save_pretrained(model, *args, **kwargs)
 
     stock = list(inspect.signature(PreTrainedModel.save_pretrained).parameters)[1:]

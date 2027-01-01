@@ -390,7 +390,7 @@ def check_pp_run(reference, arch, kind, axes, world, replicas, **run):
     elif replicas > 1:
         alone = dict(run, args = dict(run["args"], gradient_accumulation_steps = replicas))
     tmp, one = reference(kind, arch, rows, **alone)
-    full = bool(run.get("full"))  # refused with compiled layers under pp
+    full = bool(run.get("full"))
     for compiled in (False,) if full else moe_layer_modes(arch):
         ranks = run_worker(tmp, kind, 4, arch, world, axes, compile = compiled, **run)
         _check_pp_ranks(ranks, one, (axes, arch, kind), compiled, full)
@@ -507,7 +507,7 @@ def check_full_finetuning(reference, arch, kind, run):
         except RuntimeError as too_old:
             pytest.skip(reason = str(too_old))
         if kind == "dpo" and "precompute_ref_log_probs" in trl.DPOConfig.__dataclass_fields__:
-            args["precompute_ref_log_probs"] = True  # pp has no second model for the reference
+            args["precompute_ref_log_probs"] = True
         check_pp_run(reference, arch, kind, "pp=2", 2, 1, full = True, args = args)
         return
     if arch.startswith("mm:qwen") and kind == "sft" and _trl_below_1():

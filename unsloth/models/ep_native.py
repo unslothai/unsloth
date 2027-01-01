@@ -1446,7 +1446,7 @@ def _apply_expert_parallel(model, mesh, preflight):
             frozen = not p.requires_grad
             if frozen:
                 p.requires_grad_(True)
-            # None: from a compiled layer whose forward did not use this weight.
+            # None: a compiled layer's forward did not use this weight.
             p.register_hook(lambda g, scale = scale: None if g is None else g / scale)
             if frozen:
                 p.requires_grad_(False)

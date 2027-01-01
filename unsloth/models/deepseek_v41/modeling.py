@@ -1967,8 +1967,7 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
                 c.unsloth_experts_format = value
             _ENGRAM_FULL_SAVE[0] -= 1
 
-    # Savers bind by name, so set __wrapped__: functools.wraps would copy Zoo's save-patch marks,
-    # and a __signature__ would leak `self` into wrappers of the bound method.
+    # Set __wrapped__ by hand: functools.wraps would copy Zoo's save-patch marks and a __signature__ would leak `self`.
     save_pretrained.__wrapped__ = PreTrainedModel.save_pretrained
 
     @classmethod

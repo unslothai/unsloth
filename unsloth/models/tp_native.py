@@ -2725,7 +2725,6 @@ def _all_reduce(tensor, group):
 
 
 def _sum_over_tp(group):
-    """Gradient hook. A compiled layer hands None to a weight its forward did not use, on every rank alike."""
     return lambda g: None if g is None else _all_reduce(g, group)
 
 
@@ -4765,7 +4764,6 @@ def _collective(tensor, group, op):
 
 
 def _on_wire(tensor, group):
-    """`tensor`, on the GPU if `group` cannot carry host tensors: for gathers, whose result is a new tensor."""
     if tensor.device.type != "cpu":
         return tensor
     return tensor.to(_flag_device(group))
@@ -6873,7 +6871,7 @@ def _full(
         return tensor
     mesh_type = tensor.device_mesh.device_type
     if tensor.to_local().device.type == "cpu" and mesh_type != "cpu":
-        tensor = tensor.to(mesh_type)  # NCCL gathers no shard that is kept in host RAM
+        tensor = tensor.to(mesh_type)  # NCCL gathers no host-RAM shard
     if tensor.dtype in _FP8_BYTE_DTYPES:
         # Float8 codes travel as bytes: gloo has no float8 collectives.
         DTensor = _dtensor_api()[0]
