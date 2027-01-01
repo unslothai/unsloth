@@ -71,3 +71,12 @@ def test_a_spark_drafts_seven_with_the_timed_files_only(monkeypatch):
     assert n(caps = {}) == n(caps = {0: 101}) == n(caps = {0: 121, 1: 89}) == 5
     assert n(spilled = True) == 3
     assert n(env = "0") == 5
+
+
+def test_a_spark_drafts_seven_only_where_the_context_was_not_cut():
+    room = lc._ctx_leaves_room_for_drafts
+    assert (
+        room(0, 1048576, 1048576) and room(32768, 32768, 1048576) and room(262144, 262144, 1048576)
+    )
+    assert not room(0, 1048320, 1048576) and not room(0, None, 1048576) and not room(0, 4096, None)
+    assert not room(262145, 262400, 1048576) and not room(1048576, 1048576, 1048576)

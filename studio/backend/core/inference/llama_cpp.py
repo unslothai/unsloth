@@ -12070,7 +12070,7 @@ _DFLASH_DRAFT_N_MAX_FALLBACK = 3
 _DFLASH_DRAFT_N_MAX_RESIDENT_MUSE = {"cuda": 7, "rocm": 7, "apu": 7, "metal": 7}
 # RTX Spark on Windows, UD-Q4_K_XL: 7 wrote 1.035x at temperature 0 and 1.060x at 0.7 against 5, 10 was slower.
 _DFLASH_DRAFT_N_MAX_MUSE_SPARK = 7
-# A longer typed context can leave no room for the memory of the deeper drafts, and DFlash would go.
+# The launch is planned with 5, so it keeps its context and its chats. 7 are used where that plan leaves room.
 _DFLASH_MUSE_SPARK_TYPED_CTX_MAX = 262144
 _DFLASH_MUSE_DEEP_ENV = "UNSLOTH_MUSE_DFLASH_DEEP"
 # Qwen4 only: a positive integer here replaces the class default, never an explicit depth.
@@ -12620,6 +12620,15 @@ def _dflash_default_draft_n_max(
             n = _DFLASH_DRAFT_N_MAX_FIXED_QWEN4_CUDA
     block = _dflash_block_size(path)
     return max(1, min(n, block - 1)) if block and block > 1 else n
+
+
+def _ctx_leaves_room_for_drafts(
+    typed_ctx: int, launch_ctx: Optional[int], model_ctx: Optional[int]
+) -> bool:
+    """A typed context of at most 262,144 tokens, or the longest one of the model in Auto: nothing was cut for memory."""
+    if typed_ctx > 0:
+        return typed_ctx <= _DFLASH_MUSE_SPARK_TYPED_CTX_MAX
+    return 0 < (model_ctx or 0) <= (launch_ctx or 0)
 
 
 def _dflash_adaptive_ok(caps: Optional[Mapping[str, Any]], slots: int) -> bool:
@@ -32402,7 +32411,6 @@ class LlamaCppBackend:
             getattr(self, "_architecture", None) == "muse-glimmer"
             and "ud-q4_k_xl" in _model_file_name(model_path)
             and "q4_k_m" in _model_file_name(draft_path)
-            and not getattr(self, "_typed_ctx_for_spark", 0) > _DFLASH_MUSE_SPARK_TYPED_CTX_MAX
             and _arm64_windows_or_linux()
             and set(self._cuda_compute_caps().values()) == {121}
         )
@@ -54399,7 +54407,6 @@ class LlamaCppBackend:
 
                 ctx_override = parse_ctx_override(extra_args)
                 requested_ctx = resolve_requested_ctx(extra_args, n_ctx)
-                self._typed_ctx_for_spark = requested_ctx
                 # Taken before any fit shrinks the context, so pricing and launch share one depth.
                 _qwen4_planned_ctx = (
                     requested_ctx if requested_ctx > 0 else (self._context_length or 0)
@@ -56121,7 +56128,6 @@ class LlamaCppBackend:
                                 spilled = False,
                                 qwen4 = self._is_qwen4_model(model_path),
                                 muse = getattr(self, "_architecture", None) == "muse-glimmer",
-                                muse_spark = self._muse_on_spark(model_path, mtp_draft_path),
                                 adaptive = bool(
                                     (self.probe_server_capabilities(binary) or {}).get(
                                         "supports_spec_draft_adaptive"
@@ -68183,6 +68189,9 @@ class LlamaCppBackend:
                 )
                 spec_flags = self._build_speculative_flags(
                     planned_ctx = _qwen4_planned_ctx,
+                    room_for_deeper_drafts = _ctx_leaves_room_for_drafts(
+                        requested_ctx, effective_ctx, self._context_length
+                    ),
                     n_parallel = _extra_args_n_parallel(_spec_args, os.environ) or n_parallel,
                     split_across_gpus = _spec_split_gpus > 1 and not is_vulkan_backend,
                     spilled = _spec_target_spilled
@@ -75880,6 +75889,7 @@ class LlamaCppBackend:
         spilled: bool = False,
         target_spilled: Optional[bool] = None,
         planned_ctx: Optional[int] = None,
+        room_for_deeper_drafts: bool = False,
         n_parallel: int = 1,
         auto_ngram_match: Optional[int] = None,
     ) -> List[str]:
@@ -76058,7 +76068,8 @@ class LlamaCppBackend:
                     split = split_across_gpus,
                     qwen4 = self._is_qwen4_model(model_path),
                     muse = getattr(self, "_architecture", None) == "muse-glimmer",
-                    muse_spark = self._muse_on_spark(model_path, dflash_draft_path),
+                    muse_spark = room_for_deeper_drafts
+                    and self._muse_on_spark(model_path, dflash_draft_path),
                     adaptive = _dflash_adaptive_ok(caps, n_parallel),
                 )
             if (
