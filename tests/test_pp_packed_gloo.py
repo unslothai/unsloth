@@ -17,15 +17,17 @@ def test_rows_that_share_one_row_of_positions_all_train(tmp_path):
     """The batch of a user's own collator: no row after the first may be left out."""
     pytest.importorskip("torch.distributed.pipelining")
     pytest.importorskip("trl")
-    path = checkpoint("llama", str(tmp_path / "model"))
+    checkpoint("llama", str(tmp_path / "model"))
     path = str(tmp_path / "model")
     args = dict(padding_free = True, packing = False, per_device_train_batch_size = 8)
     args.update(gradient_accumulation_steps = 1, router_aux_loss_coef = 0.0)
-    kw = dict(trainer = "sft", args = args, rows = 80, shared_positions = True)
+    kw = dict(trainer = "sft", args = args, rows = 80, shared_positions = True, eval = True)
     [one] = train(str(tmp_path), "one", path, **kw)
     two = train(str(tmp_path), "two", path, "pp=2", 2, **kw)
     for res in (one, *two):
-        assert all(s["input_ids"] == (4, 16) and s["position_ids"] == (1, 16) for s in res["seen"])
+        assert all(s["position_ids"] == (1, 16) for s in res["seen"])
+        # Training has 4 rows per batch, evaluation 2 and then 1.
+        assert {s["input_ids"] for s in res["seen"]} == {(4, 16), (2, 16), (1, 16)}
     same_training(two, one)
 
 
