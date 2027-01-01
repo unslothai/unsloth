@@ -19428,6 +19428,25 @@ _NEMOCHONK_CARD24_DRAFT_UBATCH = "256"
 _NEMOCHONK_CARD24_FIT_TARGET_MIB = 1815
 _NEMOCHONK_CARD24_PLANNED_MIB = 736
 _NEMOCHONK_CARD24_GROW_FLOOR_MIB = 304
+# Measured on an RTX 4090: 2048 leaves too little VRAM free at 131,072 ctx; 1536 cuts Auto's context.
+_NEMOCHONK_CARD24_UBATCH = 1024
+
+
+def _nemochonk_card24_lends(
+    architecture: Optional[str],
+    detected_gpus,
+    total_by_idx: Optional[Mapping[int, float]],
+    ctx: Optional[int],
+) -> bool:
+    return bool(
+        architecture in _NEMOCHONK_ARCHS
+        and _x86_64_linux()
+        and not _is_wsl()
+        and len(detected_gpus or ()) == 1
+        and _KV_LEND_FREE_MIB_24[0] < detected_gpus[0][1] <= _KV_LEND_FREE_MIB_24[1]
+        and 0 < ((total_by_idx or {}).get(detected_gpus[0][0]) or 0) <= 24 * 1024
+        and (ctx or 0) >= 2 * _KV_LEND_CELLS
+    )
 
 
 def _nemochonk_card24_fit_target_argv(
@@ -19477,10 +19496,18 @@ def _nemochonk_launch_pays(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 
 def _nemochonk_plan_again(
-    cmd: Sequence[str], env: Mapping[str, str], ub_kept: bool, own_cache_ram: bool
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    ub_kept: bool,
+    own_cache_ram: bool,
+    one_chat_24gb: bool = False,
 ) -> Optional[_LentContextPlan]:
     plans = getattr(_LENT_CONTEXT_PLAN, "nemochonk_plans", None)
-    if ub_kept and not _nemochonk_launch_pays(cmd, env):
+    # Without both, the long context of one chat wrote 0.97x and copied 0.93x (RTX 4090).
+    bare = one_chat_24gb and not all(
+        env.get(name, "0") != "0" for name in ("LLAMA_MTP_DRAFT_HEAD_NEMOCHONK", _KV_LEND_KEEP_ENV)
+    )
+    if ub_kept and (bare or not _nemochonk_launch_pays(cmd, env)):
         return _LentContextPlan(nemochonk = _FORMER_LAUNCH)
     if own_cache_ram or plans is None or not (ub_kept or plans.longer):
         return None
@@ -20825,13 +20852,12 @@ def _nemochonk_draft_head_16gb(cmd: Sequence[str], env: Mapping[str, str]) -> bo
 
 
 def _nemochonk_draft_head_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """Only the launch that was timed: what Auto picks for UD-IQ2_XXS with the Q8_0 drafter and two chats."""
     ctx = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or ""
     return (
         _nemochonk_iq2_with_q8_drafter(cmd)
         and _nemochonk_draft_head_plan(cmd, env)
         and _accumulated_spec_types(cmd, env) == {"draft-mtp"}
-        and _extra_args_n_parallel(cmd, env) == 2
+        and _extra_args_n_parallel(cmd, env) in (1, 2, 3, 4)
         and _extra_args_spec_draft_n_max(cmd) == 2
         and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == "1024"
         and _last_flag_value(cmd, frozenset(_BATCH_FLAGS)) in (None, "2048")
@@ -20842,6 +20868,10 @@ def _nemochonk_draft_head_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bo
         and fit_target_margin_in(cmd, env) == _NEMOCHONK_CARD24_FIT_TARGET_MIB
         and _lends_kv(env)
     )
+
+
+def _nemochonk_gives_back_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return _nemochonk_draft_head_24gb(cmd, env) and _extra_args_n_parallel(cmd, env) == 1
 
 
 def _nemochonk_iq2_on_gpu(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -25125,6 +25155,21 @@ _PIN_OPT_INS = (
             min_link_gbps = _PCIE_4_X8_GBPS,
         )
         for free_mib, sms in _QWEN4_12GB_LEND_CARDS
+    ),
+    _PinOptIn(
+        _KV_LEND_KEEP_ENV,
+        "UNSLOTH_KV_LEND_KEEP",
+        _LLAMA_LIB_GLOBS,
+        _NEMOCHONK_ARCHS,
+        value = _KV_LEND_KEEP_SETS[1][1],
+        when = _nemochonk_gives_back_24gb,
+        host = lambda: _x86_64_linux() and not _is_wsl(),
+        sets = _KV_LEND_KEEP_SETS[2:4],
+        markers = (_KV_LEND_KEEP_MARKER,),
+        free_mib = _KV_LEND_FREE_MIB_24,
+        cuda_sms = frozenset({89}),
+        cuda_name = "NVIDIA GeForce RTX 4090",
+        measured_card_only = True,
     ),
     _PinOptIn(
         _KV_LEND_KEEP_ENV,
@@ -53270,6 +53315,10 @@ class LlamaCppBackend:
             rows = tuple(
                 r for r in rows if r.when is not _idle_chats_with_autos_f16_stay_on_the_card
             )
+        if getattr(self, "_nemochonk_ub_by_studio", False):
+            # Not timed with a context set by hand at Studio's smaller micro-batch.
+            untimed = (_nemochonk_draft_head_24gb, _nemochonk_gives_back_24gb)
+            rows = tuple(r for r in rows if r.when not in untimed)
         margin = self._user_fit_target_margin(cmd, user_args, _pin_backend)
         if _arch in _NEMOCHONK_ARCHS and self._nemochonk_card16_room_by_user(user_args):
             lent = (
@@ -53539,6 +53588,7 @@ class LlamaCppBackend:
                         in (
                             _nemochonk_one_pass_prompts,
                             _nemochonk_draft_head_24gb,
+                            _nemochonk_gives_back_24gb,
                             _nemochonk_draft_head_16gb,
                         )
                     ),
@@ -56082,7 +56132,8 @@ class LlamaCppBackend:
                 _commit_cut_mib = self._commit_cut_fit_mib = 0
                 self._commit_cut_card = False
                 _desktop_mib = _ctx_others_mib = 0
-                _ctx_lent = _lent_ubatch = _nemochonk_ub_kept = False
+                _ctx_lent = _lent_ubatch = _nemochonk_ub_kept = _nemochonk_one_24gb = False
+                self._nemochonk_ub_by_studio = False
                 _commit_fit_left_mib = 0
                 # {physical id: (commit gap MiB, commit free MiB)} this launch's --fit-target carries.
                 self._windows_commit_gap_plan = {}
@@ -63913,6 +63964,38 @@ class LlamaCppBackend:
                     ):
                         _nemochonk_ub_kept = _spill_n_ubatch != n_ubatch
                         _spill_n_batch, _spill_n_ubatch = n_batch, n_ubatch
+                    if (
+                        (_spill_n_ubatch or 0) > _NEMOCHONK_CARD24_UBATCH
+                        # On Auto, two and more chats already end at this size.
+                        and (explicit_ctx or n_parallel == 1)
+                        and _as_auto_ubatch_cap <= _NEMOCHONK_CARD24_UBATCH
+                        and (intent.n_ubatch or _NEMOCHONK_CARD24_UBATCH)
+                        == _NEMOCHONK_CARD24_UBATCH
+                        and _mtp_will_engage
+                        and _moe_switch("UNSLOTH_KV_LEND") != "off"
+                        and _spill_cache_cap_load_ok(load_mode, extra_args, os.environ)
+                        and _nemochonk_card24_lends(
+                            getattr(self, "_architecture", None),
+                            _detected_gpus,
+                            total_by_idx,
+                            effective_ctx,
+                        )
+                        and not getattr(_LENT_CONTEXT_PLAN, "no_nemochonk", False)
+                        and not _AS_AUTO_PLAN.no_nemochonk
+                    ):
+                        _spill_n_ubatch = _NEMOCHONK_CARD24_UBATCH
+                        _nemochonk_ub_kept = True
+                        # intent.n_ctx: also set when Auto's launch is tried for a context set by hand.
+                        _nemochonk_one_24gb = not explicit_ctx and not intent.n_ctx
+                        _typed_args = (
+                            *(intent.extra_args or ()),
+                            *((_as_auto_try.extra_args or ()) if _as_auto_trial else ()),
+                        )
+                        self._nemochonk_ub_by_studio = bool(
+                            explicit_ctx
+                            and not intent.n_ubatch
+                            and _last_flag_value(_typed_args, frozenset(_UBATCH_FLAGS)) is None
+                        )
                     _spill_n_batch, _spill_n_ubatch = _raise_up_to(
                         _as_auto_ubatch_cap, (_spill_n_batch, _spill_n_ubatch), (n_batch, n_ubatch)
                     )
@@ -74980,7 +75063,11 @@ class LlamaCppBackend:
                         _nemochonk_again = None
                         if not label and not _spawn_attempt:
                             _nemochonk_again = _nemochonk_plan_again(
-                                _spawn_argv, _attempt_env, _nemochonk_ub_kept, _own_cache_ram
+                                _spawn_argv,
+                                _attempt_env,
+                                _nemochonk_ub_kept,
+                                _own_cache_ram,
+                                _nemochonk_one_24gb,
                             )
                         if (
                             (_as_auto_trial or _as_auto_open or _nemochonk_again)

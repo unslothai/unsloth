@@ -1402,3 +1402,74 @@ def test_radeon_link_counts_the_slowest_bridge(tmp_path):
     assert read(host("igpu", ("8.0", 1), gib = 1, root = "b")) == pytest.approx(31.5, abs = 0.1)
     host("two", ("16.0", 16))
     assert read(host("two", ("8.0", 1), root = "b")) is None
+
+
+def test_nemochonk_keeps_the_small_ubatch_where_a_24gb_card_lends(monkeypatch):
+    lends = L._nemochonk_card24_lends
+    card = ([(0, 23736)], {0: 24564})
+    monkeypatch.setattr(L, "_x86_64_linux", lambda: True)
+    monkeypatch.setattr(L, "_is_wsl", lambda: False)
+    assert lends("nemochonk", *card, 131072) is True
+    assert lends("nemochonk", *card, 40960) is True
+    for other in (
+        ("qwen4exp", *card, 131072),
+        ("nemochonk", *card, 32768),
+        ("nemochonk", *card, None),
+        ("nemochonk", [(0, 22000)], {0: 24564}, 131072),
+        ("nemochonk", [(0, 23736)], {0: 32607}, 131072),
+        ("nemochonk", [(0, 23736), (1, 23736)], {0: 24564, 1: 24564}, 131072),
+        ("nemochonk", [], {}, 131072),
+    ):
+        assert lends(*other) is False, other
+    monkeypatch.setattr(L, "_x86_64_linux", lambda: False)
+    assert lends("nemochonk", *card, 131072) is False
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_nemochonk_keeps_its_cache_on_a_pc_whose_free_ram_barely_holds_the_file(tmp_path):
+    name = "nemochonk_95b_a7b_q4kxl"
+    card = {"cuda_card": ("NVIDIA GeForce RTX 4090", "8.9"), "total_mib": 24564, "free_mib": 23736}
+    arms = {
+        f"{off}{gb}": {
+            **card,
+            "ram_mib": 130000,
+            "avail_mib": gb * 1024,
+            "n_parallel": 1,
+            "ctx": 131072,
+        }
+        | ({"env": {"UNSLOTH_KV_LEND": "0"}} if off else {})
+        for gb in range(40, 72, 2)
+        for off in ("", "off")
+    }
+    cells = [f"cuda-linux|{name}|v24|g4|r64|{arm}" for arm in arms]
+    got = H.plan_variants(tmp_path, [(cells, {})], arms)[0]
+    plan = {cid.rsplit("|", 1)[1]: row for cid, row in got.items()}
+    for gb in range(40, 72, 2):
+        now, before = plan[str(gb)], plan[f"off{gb}"]
+        cache = [H.flag(p[2], "--moe-cache-mib") for p in (now, before)]
+        assert cache[0] or not cache[1], gb
+        if H.flag(now[2], "--ubatch-size") != H.flag(before[2], "--ubatch-size"):
+            assert now[0]["env_added"].get("LLAMA_KV_LEND") == "20480", gb
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_nemochonk_with_a_context_set_by_hand_gets_the_measured_24gb_launch(tmp_path):
+    cell = "cuda-linux|nemochonk_95b_a7b_q4kxl|v24|g4|r128|hand"
+    profile = {
+        "cuda_card": ("NVIDIA GeForce RTX 4090", "8.9"),
+        "total_mib": 24564,
+        "free_mib": 23736,
+        "ram_mib": 130172,
+        "avail_mib": 114688,
+        "ctx": 200000,
+        "n_parallel": 1,
+    }
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    own = cell.replace("|hand", "|hand2048")
+    profiles = {"hand": profile, "hand2048": {**profile, "n_ubatch": 2048}}
+    [plan] = H.plan_variants(tmp_path, [([cell, own], {}, release)], profiles = profiles)
+    assert H.flag(plan[own][2], "--ubatch-size", "-ub") == "2048"
+    argv = plan[cell][2].split() if isinstance(plan[cell][2], str) else list(plan[cell][2])
+    value = lambda flag: argv[argv.index(flag) + 1]  # noqa: E731
+    assert (value("-c"), value("--ubatch-size")) == ("200000", "1024")
+    assert (value("--fit-target"), value("--spec-draft-n-ubatch")) == ("1815", "256")
