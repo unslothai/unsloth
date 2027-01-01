@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+"""Float32 products for float16 tensors on Turing cards without tensor cores."""
+
 from __future__ import annotations
 
 import logging
@@ -285,7 +287,7 @@ def _baddbmm_(
 
 
 def _wide_mask(mask):
-    """Float32 copy padded to 16-column rows, as the kernel demands; heads sharing a mask share it."""
+    """Float32 copy with rows padded to a multiple of 16 columns, as the kernel demands; heads sharing a mask share it."""
     if mask is None:
         return None
     columns = mask.shape[-1]
