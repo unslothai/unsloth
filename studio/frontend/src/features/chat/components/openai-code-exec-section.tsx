@@ -36,6 +36,7 @@ import {
 } from "../utils/chat-history-storage";
 import { RefreshGlyph } from "@/lib/refresh-icon";
 import { PlusSignIcon } from "@hugeicons/core-free-icons";
+import { isImeKey } from "@/lib/ime-key";
 
 const DEFAULT_TTL_MINUTES = 20;
 const TTL_MIN = 1;
@@ -498,6 +499,7 @@ export function OpenAICodeExecSection({
             value={createName}
             onChange={(e) => setCreateName(e.target.value)}
             onKeyDown={(e) => {
+              if (isImeKey(e.nativeEvent)) return;
               if (e.key === "Enter") {
                 e.preventDefault();
                 if (createName.trim() && !creating && hasCredential) {

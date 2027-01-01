@@ -23,10 +23,15 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "_shared"))
 
 import test_ep_packed_experts_gloo as packed_ep  # noqa: E402
+from _nvfp4_fixtures import fp8_channel_tensors  # noqa: E402
 
 E, H, I = 4, 64, 32
 STACKS = ("gate_up_proj", "down_proj")
-PRESET = {"nvfp4": ("NVFP4A16", "nvfp4-pack-quantized"), "mxfp8": ("MXFP8A16", "mxfp8-quantized")}
+PRESET = {
+    "nvfp4": ("NVFP4A16", "nvfp4-pack-quantized"),
+    "mxfp8": ("MXFP8A16", "mxfp8-quantized"),
+    "fp8_row": ("FP8_DYNAMIC", "float-quantized"),
+}
 
 
 def _write_checkpoint(path, fmt):
@@ -59,6 +64,9 @@ def _write_checkpoint(path, fmt):
                     state[f"{key}.weight_packed"] = q.data[0].contiguous()
                     state[f"{key}.weight_scale"] = q.packed_scales[0].view(torch.float8_e4m3fn)
                     state[f"{key}.weight_global_scale"] = q.packed_global[0].reshape(1).clone()
+                elif fmt == "fp8_row":
+                    codes, scale = fp8_channel_tensors(w)
+                    state[f"{key}.weight"], state[f"{key}.weight_scale"] = codes, scale
                 else:
                     q = pe.quantize_experts_mxfp8(w[None])
                     state[f"{key}.weight"] = q.data[0].view(torch.float8_e4m3fn).contiguous()
@@ -149,6 +157,7 @@ def _case_load(
     packed_ep._zoo_backend()
     tpn, epn, loader = packed_ep._modules()
     assert loader.install_packed_expert_loading()
+    loader._fp8_rows_stay_packed = lambda *args: True
     mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("ep",))["ep"]
     ckpt = os.path.join(tmp, "ckpt")
     if rank == 0:
@@ -264,7 +273,8 @@ def _check(results, packed = True):
             "stats"
         ]
         if packed:
-            assert r["types"] in (["Nvfp4ExpertParam"], ["Mxfp8ExpertParam"]), r["types"]
+            types = (["Nvfp4ExpertParam"], ["Mxfp8ExpertParam"], ["Fp8BlockExpertParam"])
+            assert r["types"] in types, r["types"]
             assert r["logical"] == [(E,)], r[
                 "logical"
             ]  # PEFT sizes the expert LoRA for every expert
@@ -276,7 +286,7 @@ def _check(results, packed = True):
         assert "apply_expert_parallel" in r["unapplied_forward"], r["unapplied_forward"]
         assert r["lora_equal"]
         (got_loss, got, engaged), (want_loss, want, want_engaged) = r["sharded"], r["full"]
-        if packed:
+        if packed and r["types"] != ["Fp8BlockExpertParam"]:  # its products are counted elsewhere
             assert engaged > 0 and want_engaged > 0, (engaged, want_engaged)
         assert got_loss == want_loss, (got_loss, want_loss)
         assert set(got) == set(want) and any(".experts." in k and "lora_" in k for k in got)
@@ -338,7 +348,7 @@ def _spawn(
         return out
 
 
-@pytest.mark.parametrize("fmt", ("nvfp4", "mxfp8"))
+@pytest.mark.parametrize("fmt", ("nvfp4", "mxfp8", "fp8_row"))
 def test_ep_packed_checkpoint_reads_only_local_experts_and_matches_full_load(fmt):
     _check(_spawn("_case_load", fmt = fmt), packed = True)
 

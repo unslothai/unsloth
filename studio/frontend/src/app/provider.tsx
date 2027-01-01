@@ -24,7 +24,7 @@ import {
   forgetMeasuredVerdict,
   usePlatformStore,
 } from "@/config/env";
-import { routeNeedsHardware } from "@/config/hardware-verdict";
+import { routeLoadsTorch, routeNeedsHardware } from "@/config/hardware-verdict";
 import { getTauriAuthFailure, tauriAutoAuth } from "@/features/auth";
 import { resyncInferenceStatusAfterServerModelChange } from "@/features/chat/hooks/resync-inference-status-lazy";
 import { DeepLinkHandler } from "@/features/deep-links";
@@ -1030,6 +1030,7 @@ function TauriWrapper({ children }: { children: ReactNode }) {
       // The open page's beforeLoad will not rerun, so it asks for detection here.
       detectHardware: routeNeedsHardware(pathnameRef.current),
       confirmTorch: true,
+      loadTorch: routeLoadsTorch(pathnameRef.current),
     }).catch(() => undefined);
   }, [status, desktopAuthReady]);
 

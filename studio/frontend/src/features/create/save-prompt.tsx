@@ -10,7 +10,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import type { PromptKind } from "@/features/chat/api/prompts-api";
+import type { PromptEntry, PromptKind } from "@/features/chat/api/prompts-api";
 import type { LibraryItem } from "@/features/library";
 import { BookmarkIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
@@ -26,9 +26,16 @@ export function SavePromptButton({
   text,
   kind,
   item,
+  savedEntry,
   className,
-}: { text: string; kind: PromptKind; item?: LibraryItem; className?: string }) {
-  const { saved, toggle } = useSavedPrompt(text, item);
+}: {
+  text: string;
+  kind: PromptKind;
+  item?: LibraryItem;
+  savedEntry?: PromptEntry;
+  className?: string;
+}) {
+  const { saved, toggle } = useSavedPrompt(text, item, savedEntry);
   const loaded = useSavedPrompts((s) => s.loaded);
   useEffect(() => {
     if (!loaded) void useSavedPrompts.getState().load();

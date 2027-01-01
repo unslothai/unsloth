@@ -10,6 +10,7 @@ import io
 import json
 import sys
 import tarfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -28,6 +29,10 @@ def _blob(name: str) -> bytes:
     return f"bytes of {name}".encode()
 
 
+def _days_ago(days: float) -> str:
+    return (datetime.now(timezone.utc) - timedelta(days = days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def _release(tag: str, names: dict[str, str], **overrides) -> dict:
     assets = []
     for name in names.values():
@@ -37,10 +42,11 @@ def _release(tag: str, names: dict[str, str], **overrides) -> dict:
             "browser_download_url": f"https://example.invalid/{name}",
             "size": len(data),
             "digest": "sha256:" + hashlib.sha256(data).hexdigest(),
+            "updated_at": _days_ago(4),
         }
         asset.update(overrides.get(name, {}))
         assets.append(asset)
-    return {"tag_name": tag, "assets": assets}
+    return {"tag_name": tag, "published_at": _days_ago(4), "assets": assets}
 
 
 def _hasher(url: str, needs = None) -> tuple:
@@ -265,3 +271,47 @@ def test_a_digest_mismatch_is_refused_even_when_glibc_would_skip_it():
     hasher = _needs_by_version({tag[1:]: {"GLIBC": (2, 43)}})
     with pytest.raises(RuntimeError, match = "GitHub publishes"):
         up.update_pins(pins, lambda repo: [release], hasher, only = "lemonade")
+
+
+def _aged(release: dict, published, asset) -> dict:
+    assets = [{**a, "updated_at": asset} for a in release["assets"][:1]] + release["assets"][1:]
+    return {**release, "published_at": published, "assets": assets}
+
+
+@pytest.mark.parametrize(
+    "published, asset, moves",
+    [
+        (_days_ago(3.1), _days_ago(3.1), True),
+        (_days_ago(2.9), _days_ago(2.9), False),
+        # Files of an old release replaced a moment ago.
+        (_days_ago(30), _days_ago(0.1), False),
+        (None, _days_ago(30), False),
+        (_days_ago(30), None, False),
+    ],
+)
+def test_a_release_moves_the_pin_after_three_days_without_a_change(published, asset, moves):
+    pins, waiting = lp.load_pins(), []
+    release = _aged(_releases("v1.0.0", NEW_FLM)("ROCm/FastFlowLM")[0], published, asset)
+    new, changes = up.update_pins(
+        pins, lambda _repo: [release], _hasher, only = "fastflowlm", waiting = waiting
+    )
+    assert bool(changes) is moves and (new != pins) is moves
+    assert waiting == ([] if moves else [f"fastflowlm {NEW_FLM}"])
+
+
+def test_an_older_new_release_is_taken_while_the_newest_waits(monkeypatch, capsys):
+    major = up.version_key(NEW_FLM)[0]
+    old, young = f"v{major}.0.1", f"v{major}.0.2"
+    releases = [
+        _releases("v1.0.0", old)("ROCm/FastFlowLM")[0],
+        _aged(_releases("v1.0.0", young)("ROCm/FastFlowLM")[0], _days_ago(1), _days_ago(1)),
+    ]
+    pins = lp.load_pins()
+    assert up.update_pins(pins, lambda _repo: releases, _hasher, only = "fastflowlm")[1] == [
+        f"fastflowlm: {pins['fastflowlm']['version']} -> {old}"
+    ]
+    monkeypatch.setattr(up, "fetch_stable_releases", lambda _repo: releases[1:])
+    monkeypatch.setattr(up, "hash_asset", _hasher)
+    assert up.main(["--only", "fastflowlm"]) == 0
+    assert f"fastflowlm {young} waits" in capsys.readouterr().out
+    assert up.main(["--only", "fastflowlm", "--check", "--min-age-days", "0"]) == 1

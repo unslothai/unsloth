@@ -27,8 +27,14 @@ from .diffusion_content import ROLE_LORA, inspect_checkpoint
 from .diffusion_families import DIFFUSION_CANCELLED_MSG
 from .sd_cpp_args import strip_lora_tags
 from .sd_cpp_lora_copies import KeptLoraCopies, file_identity
-from utils.paths.path_utils import is_appledouble_metadata, names_own_place
+from utils.paths.path_utils import (
+    file_contents_available_locally,
+    is_appledouble_metadata,
+    left_unread_in_a_list,
+    names_own_place,
+)
 from utils.scan_listing import is_unlisted
+from utils.scan_memo import in_scan_memo
 
 _ALL_EXTS = (".safetensors", ".gguf")
 # Sidecar kind marking the weight beside it as an image LoRA, not model weights.
@@ -368,6 +374,12 @@ def _pinned_sidecar(weight_path: Path) -> Optional[dict]:
     return data if isinstance(data, dict) else None
 
 
+def _scan_folder_id(path: Path, real: str) -> str:
+    # Keyed on the path, not scan order, so saved recipes never drift to another folder's same-named file.
+    return f"{path.stem}-{hashlib.sha1(os.fsencode(real)).hexdigest()[:8]}"
+
+
+@in_scan_memo
 def _scan_local() -> list[LoraCatalogEntry]:
     root_dir = loras_dir()
     allows = _account_allows()
@@ -385,8 +397,7 @@ def _scan_local() -> list[LoraCatalogEntry]:
             if key in seen or not is_image_lora_file(p) or not allows(p):
                 continue
             seen.add(key)
-            # Keyed on the path, not scan order, so saved recipes never drift to another folder's same-named file.
-            entry_id = f"{p.stem}-{hashlib.sha1(os.fsencode(key)).hexdigest()[:8]}"
+            entry_id = _scan_folder_id(p, key)
             if entry_id in used:
                 continue
             used.add(entry_id)
@@ -434,6 +445,8 @@ def _same_ends(
     b: Path,
     n: int = 1 << 16,
 ) -> bool:
+    if left_unread_in_a_list(a) or left_unread_in_a_list(b):
+        return False
     try:
         with _open_pinned(a) as fa, _open_pinned(b) as fb:
             if fa.read(n) != fb.read(n):
@@ -535,6 +548,22 @@ def _catalog_by_id() -> dict[str, LoraCatalogEntry]:
     return {e.id: e for e in (list(_CURATED) + _scan_local())}
 
 
+def unlisted_local_lora(lora_id: str) -> Optional[LoraCatalogEntry]:
+    """A chosen LoRA that is only online, so no list could tell what it is: reads that one file."""
+    allows = _account_allows()
+    for root in _scan_folder_roots():
+        for p in _weight_files(root):
+            if (
+                lora_id.startswith(p.stem)
+                and not file_contents_available_locally(p)
+                and _scan_folder_id(p, os.path.normcase(os.path.realpath(p))) == lora_id
+                and allows(p)
+                and is_image_lora_file(p)
+            ):
+                return next((e for e in _scan_local() if e.id == lora_id), None)
+    return None
+
+
 def recommended_scheduler(lora_ids: Any) -> tuple[tuple[str, Any], ...]:
     curated = {e.id: e for e in _CURATED if e.recommended_scheduler}
     for lora_id in lora_ids or ():
@@ -566,6 +595,7 @@ def export_local_lora(lora_id: str, dest_dir: Path) -> Path:
     import shutil
 
     entry = next((e for e in _scan_local() if e.id == lora_id), None)
+    entry = entry or unlisted_local_lora(lora_id)
     if entry is None or not entry.local_path:
         raise FileNotFoundError(f"no local image LoRA named '{lora_id}'")
     src = Path(entry.local_path)
@@ -683,6 +713,8 @@ def _lora_source(
 ) -> LoraCatalogEntry:
     """Select the same adapter files for a preview and a load, without fetching weights."""
     entry = catalog.get(spec_id)
+    if entry is None and "/" not in spec_id:
+        entry = unlisted_local_lora(spec_id)
     if entry is not None:
         req_fam = (family or "").strip().lower()
         if entry.families and req_fam and req_fam not in {f.lower() for f in entry.families}:
@@ -1432,10 +1464,32 @@ def _is_not_a_flux1_layer(key: str, info: dict) -> bool:
     return bool(_FLUX1_ATTENTION_RE.fullmatch(down[1])) and info["shape"][1] != width
 
 
+# The three FLUX generations share block names and widths. Only layers that one of them does not have count.
+_OTHER_FLUX_LAYER_RE = {
+    "flux.1": re.compile(
+        r"(?:content_|txt_)?mode_blocks\."
+        r"|single_blocks[._]\d+[._](?:attn_out|[qkv]_proj|mlp_in|mlp_out)\."
+        r"|single_transformer_blocks\.\d+\.(?:attn\.to_out|ff)\."
+    ),
+    "flux.2": re.compile(
+        r"double_blocks\.(?:(?:[89]|\d\d)\.|\d\.(?:processor|(?:img|txt)_mod)\.)"
+        r"|single_blocks\.\d+\.(?:modulation|attn_out|[qkv]_proj|mlp_in|mlp_out)\."
+    ),
+    "flux.3": re.compile(
+        r"(?:double_blocks|transformer_blocks)\."
+        r"|single_(?:transformer_)?blocks\.(?:(?:2[89]|[3-9]\d)\."
+        r"|\d+\.(?:linear[12]|modulation|proj_mlp|proj_out|norm\.linear|attn\.to_qkv_mlp_proj)\.)"
+    ),
+}
+
+
 def _is_for_another_model(header: dict, family: Optional[str]) -> bool:
     from .diffusion_lora_files import _strip
 
     fam = _native_lora_family(family)
+    foreign = _OTHER_FLUX_LAYER_RE.get(fam)
+    if foreign and any(foreign.match(_strip(native_lora_key(key, family))) for key in header):
+        return True
     if fam == "flux.1":
         return any(_is_not_a_flux1_layer(key, info) for key, info in header.items())
     width = _NATIVE_LORA_WIDTH.get(fam)

@@ -284,6 +284,47 @@ def test_the_cached_probe_is_pinned_to_the_active_cache_root(monkeypatch):
     assert seen == ["/live-root"], seen
 
 
+def test_the_free_room_is_read_where_the_download_goes(tmp_path, monkeypatch):
+    import shutil
+    from types import SimpleNamespace
+
+    import core.inference.diffusion_auto_policy as ap
+    from huggingface_hub import constants
+    from utils.hf_cache_settings import media_hub_cache
+
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir()
+    new.mkdir()
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(old))
+    monkeypatch.setattr(
+        shutil,
+        "disk_usage",
+        lambda path: SimpleNamespace(free = {str(old): 12, str(new): 24}[str(path)] << 30),
+    )
+    with media_hub_cache(new / "hub"):
+        assert ap._hf_cache_free_mib() == 24 * 1024
+
+
+def test_a_hosted_file_is_given_up_on_a_small_disk_only_for_something_smaller(monkeypatch):
+    import core.inference.diffusion_auto_policy as ap
+    import core.inference.diffusion_prequant as pq
+
+    _patch_selector(monkeypatch, scheme = "int8")
+    monkeypatch.setattr(pq, "usable_prequant_source", lambda *a, **k: object())
+    monkeypatch.setattr(pq, "prequant_checkpoint_cached", lambda *a, **k: False)
+    monkeypatch.setattr(ap, "_hf_cache_free_mib", lambda: 8 * 1024)
+
+    def ask(family, **kwargs):
+        return resolve_dense_quant_candidate(
+            fam = _fam(family), target = object(), requested = "auto", **kwargs
+        )
+
+    assert ask("z-image", other_on_disk = lambda: False).prequant
+    assert ask("z-image", other_on_disk = lambda: True) is None
+    assert ask("z-image") is None
+    assert ask("ideogram-4", other_on_disk = lambda: False) is None
+
+
 def test_candidate_disk_gate_unprobeable_disk_passes(monkeypatch):
     import core.inference.diffusion_auto_policy as ap
 

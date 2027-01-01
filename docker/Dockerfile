@@ -80,7 +80,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Isolated prefix; never touch the system Python (PEP 668 externally-managed).
 # The venv bootstraps pip via ensurepip and gets uv a few lines below.
 ENV VENV=/opt/unsloth-venv
-RUN python -m venv ${VENV} && ${VENV}/bin/pip install -U "pip>=26.2.2" wheel setuptools "certifi>=2026.10.19"
+# Every PyPI install goes through uv_wait.py: only packages public for 3 days. An install with
+# --index-url never reads PyPI, and vendor indexes leave many files undated, so it does not wait.
+# uv pinned exactly (same as Dockerfile.rocm): a new uv value flag fails the shim selfcheck.
+COPY uv_wait.py /usr/local/bin/uv_wait.py
+RUN python -m venv ${VENV} && ${VENV}/bin/pip install "uv==0.13.17" \
+ && uv_wait.py -- ${VENV}/bin/uv pip install --python ${VENV}/bin/python \
+        -U "pip>=26.2.2" wheel setuptools "certifi>=2026.10.19"
 
 # Unified install: torch + triton + bitsandbytes + unsloth + unsloth_zoo in a
 # SINGLE uv pass. Mandatory -- splitting it lets bnb's transitive `cuda-toolkit`
@@ -102,7 +108,6 @@ RUN python -m venv ${VENV} && ${VENV}/bin/pip install -U "pip>=26.2.2" wheel set
 # Ampere/Ada/Hopper users can `pip install flash-attn` at deploy time.
 ARG UNSLOTH_REF=main
 ARG UNSLOTH_ZOO_REF=main
-# uv pinned exactly (same as Dockerfile.rocm): a new uv value flag fails the shim selfcheck.
 RUN set -eux \
  && case "${TARGETARCH:-amd64}" in \
         amd64) UNSLOTH_EXTRA="huggingface"; XFORMERS_PIN="xformers==0.0.35" ;; \
@@ -110,8 +115,7 @@ RUN set -eux \
         *)     echo "ERROR: unsupported TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; \
     esac \
  && echo ">> TARGETARCH=${TARGETARCH:-amd64}, unsloth extra=[${UNSLOTH_EXTRA}], xformers=[${XFORMERS_PIN}]" \
- && ${VENV}/bin/pip install "uv==0.13.17" \
- && ${VENV}/bin/uv pip install \
+ && uv_wait.py -- ${VENV}/bin/uv pip install \
         --python ${VENV}/bin/python \
         --index-strategy unsafe-best-match \
         --extra-index-url https://download.pytorch.org/whl/cu128 \
@@ -154,7 +158,7 @@ RUN set -eux \
         #    `import unsloth`; upgrade numpy back to a self-consistent release.
         # 3: vLLM pins numba 0.61.2 (refuses numpy>=2.3); lift numba to one
         #    supporting numpy 2.4 (0.65 imports cleanly, vllm still imports).
-        { ${VENV}/bin/uv pip install \
+        { uv_wait.py -- ${VENV}/bin/uv pip install \
             --python ${VENV}/bin/python \
             --pre \
             --index-strategy unsafe-best-match \
@@ -162,10 +166,10 @@ RUN set -eux \
             --extra-index-url https://download.pytorch.org/whl/cu128 \
             "torch==2.11.0" \
             "vllm==${VLLM_VERSION}" \
-       && ${VENV}/bin/uv pip install \
+       && uv_wait.py -- ${VENV}/bin/uv pip install \
             --python ${VENV}/bin/python \
             --upgrade "numpy>=2.4" \
-       && ${VENV}/bin/uv pip install \
+       && uv_wait.py -- ${VENV}/bin/uv pip install \
             --python ${VENV}/bin/python \
             --upgrade "numba>=0.62" \
        && ${VENV}/bin/python -c "import vllm; print('vllm', vllm.__version__)" \
@@ -196,7 +200,7 @@ RUN set -eux \
                 # restore the numpy/numba floor it may have moved. arm64 staging CI
                 # re-verifies `import unsloth` after this.
                 ${VENV}/bin/uv pip uninstall --python ${VENV}/bin/python vllm || true; \
-                ${VENV}/bin/uv pip install --python ${VENV}/bin/python \
+                uv_wait.py -- ${VENV}/bin/uv pip install --python ${VENV}/bin/python \
                     --upgrade "numpy>=2.4" "numba>=0.62"; \
                 ${VENV}/bin/python -c "import numpy.testing, numba; print('numpy/numba restored')"; \
             else \
@@ -225,7 +229,7 @@ RUN set -eux \
 #   ftfy         Oute TTS text normalisation
 # decord is separate below (no aarch64 wheel). Pinned (==) for reproducible
 # rebuilds. The resolve must NOT move torch/numpy/numba (asserted below).
-RUN ${VENV}/bin/uv pip install \
+RUN uv_wait.py -- ${VENV}/bin/uv pip install \
         --python ${VENV}/bin/python \
         "jupyterlab==4.6.4" "notebook==7.6.3" "ipywidgets==8.1.8" "matplotlib==3.11.0" \
         "soundfile==0.14.0" "evaluate==0.4.6" "jiwer==4.0.0" "tensorboard==2.20.0" \
@@ -236,9 +240,9 @@ RUN ${VENV}/bin/uv pip install \
 # decord (ERNIE-VL video decode) has wheels only for x86_64. Installed alone:
 # HARD on amd64 (a missing wheel is a real regression), fail-soft elsewhere.
 RUN if [ "${TARGETARCH:-amd64}" = "amd64" ]; then \
-        ${VENV}/bin/uv pip install --python ${VENV}/bin/python "decord==0.6.0"; \
+        uv_wait.py -- ${VENV}/bin/uv pip install --python ${VENV}/bin/python "decord==0.6.0"; \
     else \
-        ${VENV}/bin/uv pip install --python ${VENV}/bin/python "decord==0.6.0" \
+        uv_wait.py -- ${VENV}/bin/uv pip install --python ${VENV}/bin/python "decord==0.6.0" \
         || echo ">> decord skipped (no matching wheel for ${TARGETARCH:-}); ERNIE-VL video decode unavailable"; \
     fi
 
@@ -251,7 +255,7 @@ RUN set -eux \
         --python ${VENV}/bin/python \
         --index-url https://download.pytorch.org/whl/cu128 \
         "torchcodec==0.11.0" \
-   && ${VENV}/bin/uv pip install --python ${VENV}/bin/python nvidia-npp-cu12; } \
+   && uv_wait.py -- ${VENV}/bin/uv pip install --python ${VENV}/bin/python nvidia-npp-cu12; } \
  || echo ">> torchcodec bake skipped (no matching wheel for ${TARGETARCH:-amd64})"
 
 # transformers SIDECARS for per-notebook version activation (see
@@ -287,7 +291,7 @@ RUN set -eux \
  && KEPT="" \
  && for TFV in 4.57.6 5.3.0 5.5.0 5.10.2; do \
         SCRATCH="$(mktemp -d)"; \
-        if ! ${VENV}/bin/uv pip install --python ${VENV}/bin/python \
+        if ! uv_wait.py -- ${VENV}/bin/uv pip install --python ${VENV}/bin/python \
                 --target "$SCRATCH" "transformers[kernels,hub-kernels]==${TFV}" >/dev/null 2>&1; then \
             echo ">> sidecar resolve failed for ${TFV}; skipping"; rm -rf "$SCRATCH"; continue; \
         fi; \
@@ -296,7 +300,7 @@ RUN set -eux \
         HFV="$(pin huggingface_hub)"; TKV="$(pin tokenizers)"; SFV="$(pin safetensors)"; KNV="$(pin kernels)"; \
         rm -rf "$SCRATCH"; \
         DEST="${VENV}/tf-sidecars/t_$(echo "${TFV}" | tr . _)"; \
-        ${VENV}/bin/uv pip install --python ${VENV}/bin/python --target "$DEST" --no-deps \
+        uv_wait.py -- ${VENV}/bin/uv pip install --python ${VENV}/bin/python --target "$DEST" --no-deps \
             "transformers==${TFV}" \
             ${HFV:+"huggingface_hub==${HFV}"} \
             ${TKV:+"tokenizers==${TKV}"} \
@@ -550,7 +554,8 @@ RUN /opt/unsloth-venv/bin/python /tmp/fetch_llama_prebuilt.py \
 # only, and nvidia-cublas-cu12 has no unsuffixed twin. Pin the major so a future
 # CUDA 14 cannot install over a 13 bundle; the unresolved-library check below is
 # what proves the right wheel landed.
-RUN set -eux \
+RUN --mount=type=bind,source=uv_wait.py,target=/tmp/uv_wait.py \
+    set -eux \
  && CUDA_SO=/opt/unsloth/llama.cpp/libggml-cuda.so \
  && if [ -f "$CUDA_SO" ]; then \
         want="$(ldd "$CUDA_SO" | sed -n 's/^[[:space:]]*\(libcublas\.so\.[0-9]*\)[[:space:]]*=> not found$/\1/p' | head -n1)"; \
@@ -562,7 +567,8 @@ RUN set -eux \
                 pkg="nvidia-cublas-cu${major}"; \
             fi; \
             echo ">> $want missing, installing ${pkg}"; \
-            /opt/unsloth-venv/bin/uv pip install --python /opt/unsloth-venv/bin/python \
+            python3 /tmp/uv_wait.py -- \
+                /opt/unsloth-venv/bin/uv pip install --python /opt/unsloth-venv/bin/python \
                 "${pkg}"; \
             ldconfig; \
         fi; \
