@@ -34,6 +34,7 @@ ALL = (
     "GGML_CUDA_MMQ_FEW_MULTI",
     "LLAMA_SPEC_TREE_N",
     "LLAMA_SPEC_TREE_N",
+    "LLAMA_SPEC_TREE_N",
     "LLAMA_MOE_CACHE_INGRAPH_MAPPED",
     "LLAMA_MOE_CACHE_MAP_FIT",
     "LLAMA_DEV_TOPK_NUCLEUS",
@@ -48,7 +49,7 @@ ALL = (
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
-    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 50,
+    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 51,
     "GGML_CPU_Q4K_ROUTE4",
     "GGML_ALLOC_NEMO_PAIR",
     "LLAMA_NEMOCHONK_LM_MIX",
@@ -72,8 +73,9 @@ ALL = (
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
-    "LLAMA_PROMPT_ONE_PASS_MIN",
-    "LLAMA_PROMPT_ONE_PASS_MIN",
+    "LLAMA_KV_LEND",
+    "LLAMA_KV_LEND",
+    *("LLAMA_PROMPT_ONE_PASS_MIN",) * 3,
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
@@ -282,6 +284,15 @@ ALL = (
         "GGML_CUDA_MIXER_STREAM_PAD",
     )
     * 3,
+    "GGML_CUDA_Q8_1_ONCE",
+    "GGML_CUDA_HC_PRE_FINE",
+    "GGML_CUDA_MOE_STEP_TAIL",
+    "GGML_CUDA_QSA_INDEX_STEP",
+    "GGML_CUDA_QSA_STEP_SELECT",
+    "GGML_CUDA_MIXER_STREAM_PAD",
+    "LLAMA_RS_PENDING_FIRST",
+    "GGML_CUDA_GET_ROWS_JOIN",
+    "GGML_CUDA_HC_STEP_FUSE",  # RTX 30, 48 GB
     "GGML_CUDA_Q8_1_ONCE",
     "GGML_CUDA_HC_PRE_FINE",
     "GGML_CUDA_MOE_STEP_TAIL",
@@ -857,8 +868,52 @@ def test_muse_tree_needs_both_libraries_and_the_measured_draft(tmp_path, x86, mo
         folder = tmp_path / str(i)
         folder.mkdir()
         assert _run(_build(folder, dict(libs)), args, **card) == off
+    rtx50 = {
+        **card,
+        "cuda_sm": 120,
+        "cuda_name": "NVIDIA GeForce RTX 5090",
+        "gpu_free_mib": [31261],
+    }
+    alone = args.copy()
+    alone[alone.index("--parallel") + 1] = "1"
+    alone[alone.index("--spec-draft-n-ubatch") + 1] = "64"
+    alone.remove("--kv-unified")
+    want = ([tree], {tree: "32", compact: "1"})
+    assert _run(repaired, alone, **rtx50) == want
+    assert _run(binary, alone, **rtx50) == off
+    assert _run(repaired, args, **rtx50) == want
+    pictures = ["--mmproj", "mmproj-Muse-Glimmer-1.5-30B-BF16.gguf"]
+    assert _run(repaired, args + pictures, **rtx50) == want
+    assert _run(repaired, alone + pictures, **rtx50) == off
+    for name in ("LLAMA_ARG_MMPROJ", "LLAMA_ARG_MMPROJ_URL"):
+        done, env = _run(repaired, alone, env = {name: pictures[1]}, **rtx50)
+        assert tree not in done and tree not in env
+    two = args.copy()
+    two[two.index("--parallel") + 1] = "2"
+    two[two.index("--spec-draft-n-ubatch") + 1] = "64"
+    assert _run(repaired, two, **rtx50) == off
+    for change in (
+        dict(gpu_free_mib = [23851]),
+        dict(gpu_free_mib = None),
+        dict(cuda_sm = 121),
+        dict(cuda_name = "NVIDIA RTX PRO 4500 Blackwell"),
+        dict(n_gpus = 2),
+        dict(weights_on_cpu = True),
+    ):
+        assert _run(repaired, alone, **{**rtx50, **change}) == off
+    for extra in (["--spec-draft-n-max", "10"], ["--fit", "on"], ["--cache-type-k", "q8_0"]):
+        assert _run(repaired, alone + extra, **rtx50) == off
+    typed = [arg.removeprefix("ngram-mod,") for arg in alone]
+    assert "draft-dflash" in typed and _run(repaired, typed, **rtx50) == off
+    with monkeypatch.context() as windows:
+        windows.setattr(lc.sys, "platform", "win32")
+        assert _run(repaired, alone, **rtx50) == off
+    with monkeypatch.context() as wsl:
+        wsl.setattr(lc, "_is_wsl", lambda: True)
+        assert _run(repaired, args, **rtx50) == off
     monkeypatch.setenv("UNSLOTH_MUSE_DFLASH_TREE", "off")
     assert _run(binary, args, **card) == off
+    assert _run(repaired, alone, **rtx50) == off
 
 
 def test_muse_dflash2_gets_mmq_few_multi(tmp_path):
@@ -6226,6 +6281,7 @@ STEP_FILES = (
     ({*STEP, *QSA}, {86}, lc._QWEN4_Q8_24GB_FREE_MIB, {QWEN4_Q4}),
     ({*lc._QWEN4_STEP_EXPERT_KERNELS}, {86, 89}, None, QWEN4_FILES),
     (RTX50, {120}, lc._QWEN4_STEP_RTX50_FREE_MIB, {QWEN4_Q4, QWEN4_IQ3}),
+    (RTX50 | {"GGML_CUDA_HC_STEP_FUSE"}, {86}, lc._QWEN4_STEP_48GB_FREE_MIB, {QWEN4_Q4}),
 )
 
 
@@ -7188,6 +7244,13 @@ FLASHNEXT_LIBS = {
     "libllama.so.1.1.1": (POOL, "LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT"),
 }
 RTX5090 = {"sm": 120, "free": 32110, "ctx": "204800", "target": "978"}
+RTX5080 = {
+    "sm": 120,
+    "free": 15841,
+    "ctx": "177920",
+    "target": "512",
+    "more": (*Q8, *LOCKED, "--kv-unified"),
+}
 FLASHNEXT_24 = {
     POOL: "288",
     GRAPHS: "224",
@@ -7215,6 +7278,7 @@ FLASHNEXT_24_ONE_PASS = {
     "LLAMA_MOE_PROMPT_LEND_FLOOR_MIB": "576",
     "LLAMA_MTP_HROWS_LEND": "1",
 }
+SHARED_GROUP = "LLAMA_SERVER_PROMPT_GROUP_SHARED"
 FLASHNEXT_LEND_LIBS = {
     **GRAPH_LIBS,
     "libllama.so.1.1.1": (
@@ -7223,6 +7287,7 @@ FLASHNEXT_LEND_LIBS = {
         "LLAMA_KV_LEND_REPLY_ROOM",
         "LLAMA_PROMPT_ONE_PASS_MIN",
         "LLAMA_MTP_HROWS_LEND",
+        SHARED_GROUP,
         lc._KV_LEND_FREE_KEEP_MARKER.decode(),
         lc._KV_LEND_KEEP_MARKER.decode(),
         lc._PROMPT_LEND_REPAIRED_MARKER.decode(),
@@ -7292,12 +7357,44 @@ def test_other_flashnext_launches_stay(tmp_path, linux, monkeypatch, case):
     assert env == case.get("env", {}) and target == case.get("target", "736")
 
 
-@pytest.mark.parametrize("card", [{"target": "736"}, RTX5090])
+@pytest.mark.parametrize("card", [RTX5080, {**RTX5080, "free": 15600, "ctx": "163840"}])
+@pytest.mark.parametrize("old", [False, True])
+def test_flashnext_lends_chat_memory_on_16_gb(tmp_path, linux, monkeypatch, card, old):
+    want = {**FLASHNEXT_24, **FLASHNEXT_24_LENDS}
+    if old:
+        marks = [m for m in FLASHNEXT_LEND_LIBS["libllama.so.1.1.1"] if m != SHARED_GROUP]
+        monkeypatch.setitem(FLASHNEXT_LEND_LIBS, "libllama.so.1.1.1", marks)
+    else:
+        want |= {**FLASHNEXT_24_ONE_PASS, SHARED_GROUP: "4096"}
+    assert _flashnext_lends(tmp_path, monkeypatch, **card) == (want, "672")
+
+
+FLASHNEXT_ROOM = {*FLASHNEXT_24, *FLASHNEXT_24_LENDS, *FLASHNEXT_24_ONE_PASS} - {POOL, GRAPHS}
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"sm": 86},
+        {"sm": 89},
+        {"free": 17500},
+        {"ctx": "131072"},
+        {"target": "1024"},
+        {"more": LOCKED},
+        {"more": (*Q8, *MTP, *LOCKED)},
+    ],
+)
+def test_other_flashnext_launches_on_16_gb_stay(tmp_path, linux, monkeypatch, case):
+    env, target = _flashnext_lends(tmp_path, monkeypatch, **{**RTX5080, **case})
+    assert not FLASHNEXT_ROOM & set(env) and target == case.get("target", "512")
+
+
+@pytest.mark.parametrize("card", [{"target": "736"}, RTX5090, RTX5080])
 def test_flashnext_stays_under_wsl(tmp_path, linux, monkeypatch, card):
     monkeypatch.setattr(lc, "_is_wsl", lambda: True)
     env, target = _flashnext_lends(tmp_path, monkeypatch, **card)
     assert target == card["target"]
-    assert not {*FLASHNEXT_24, *FLASHNEXT_24_LENDS, *FLASHNEXT_24_ONE_PASS} & set(env)
+    assert not FLASHNEXT_ROOM & set(env)
 
 
 @pytest.mark.parametrize(

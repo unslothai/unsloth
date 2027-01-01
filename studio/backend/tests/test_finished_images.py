@@ -832,3 +832,134 @@ def test_the_one_picture_program_hands_over_what_it_has(monkeypatch):
     finished.wait()
     assert saved_before == [0, 1, 2]
     assert [seed for _, seed, _ in saved] == [7, 8] and result["seeds"] == [7, 8, 9]
+
+
+class _TooLargeOnce(_CountingPipe):
+    """The third picture runs out of memory until the chat model is gone."""
+
+    def __init__(self):
+        super().__init__(max_images = 1)
+        self.seeds = []
+        self.chat_loaded = True
+
+    def __call__(self, **kwargs):
+        generator = kwargs["generator"]
+        if isinstance(generator, list) and len(generator) > 1:
+            return super().__call__(**kwargs)
+        self.seeds.append((generator[0] if isinstance(generator, list) else generator).manual)
+        if self.chat_loaded and len(self.seeds) == 3:
+            raise RuntimeError("CUDA out of memory. Tried to allocate 2.00 GiB")
+        return super().__call__(**kwargs)
+
+
+@pytest.fixture
+def beside_a_chat(fake_runtime, tmp_path, monkeypatch):  # noqa: F811
+    from core.inference import gpu_residency
+
+    backend = _load_zimage_backend(tmp_path)
+    pipe = _TooLargeOnce()
+    object.__setattr__(backend._state, "pipe", pipe)
+    asked = []
+
+    def unload(owner, stop):
+        asked.append(owner)
+        pipe.chat_loaded = False
+        return True
+
+    monkeypatch.setattr(gpu_residency, "unload_chat_for_media", unload)
+    return backend, pipe, asked
+
+
+@pytest.mark.parametrize("seed", [7, None])
+def test_pictures_saved_before_the_chat_model_made_room_are_not_saved_again(
+    beside_a_chat, monkeypatch, seed
+):
+    backend, pipe, asked = beside_a_chat
+    resolve, drawn = diffusion_module.resolve_batch_jobs, iter((500, 900))
+    monkeypatch.setattr(
+        diffusion_module,
+        "resolve_batch_jobs",
+        lambda **kwargs: resolve(**{**kwargs, "draw_seed": lambda: next(drawn)}),
+    )
+    result, offers, _ = _collect(lambda: backend.generate(prompt = "p", seed = seed, batch_size = 4))
+    assert asked == ["diffusion"]
+    first = pipe.seeds[0]
+    assert seed in (None, first)
+    seeds = [first + i for i in range(4)]
+    # The second try draws every picture again, each from the seed it had.
+    assert pipe.seeds == seeds[:3] + seeds
+    assert [index for indices, _seeds in offers for index in indices] == [0, 1, 2]
+    assert all(seen == seeds[: len(seen)] for _indices, seen in offers)
+    assert len(result["images"]) == 4 and result["seeds"] == seeds
+    assert backend._active_generate_cancel is None
+
+
+def test_the_gallery_and_the_answer_hold_each_picture_once_after_a_restart(client, monkeypatch):  # noqa: F811
+    from core.inference import gpu_residency
+
+    run = _Run(client, monkeypatch)
+    draw, tries = run._generate, []
+
+    def once_too_large(_engine, **kwargs):
+        tries.append(1)
+        if len(tries) > 1:
+            return draw(**kwargs)
+        offer = fi.FinishedImages.offer
+
+        def then_fail(finished, images, describe):
+            offer(finished, images, describe)
+            if len(images) == 2:
+                raise RuntimeError("CUDA out of memory")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(fi.FinishedImages, "offer", then_fail)
+            return draw(**kwargs)
+
+    backend = diffusion_module.get_diffusion_backend()
+    render = gpu_residency.chat_makes_room("diffusion")(once_too_large)
+    backend.hear_stop_between_tries = lambda _stop: lambda: None
+    monkeypatch.setattr(backend, "generate", lambda **kwargs: render(backend, **kwargs))
+    monkeypatch.setattr(gpu_residency, "unload_chat_for_media", lambda *_a: True)
+    for _ in range(6):
+        run.finish_image()
+    response = run.start().join()
+
+    assert response.status_code == 200 and len(tries) == 2
+    images = response.json()["images"]
+    assert [image["batch_index"] for image in images] == [0, 1, 2, 3]
+    assert [image["seed"] for image in images] == [7, 8, 9, 10]
+    assert sorted(run.saves) == [0, 1, 2, 3]
+    assert set(run.gallery()) == {image["id"] for image in images}
+
+
+@pytest.mark.parametrize("own_ticket", [True, False])
+@pytest.mark.parametrize("unloaded", [True, False])
+def test_a_stop_while_the_chat_model_makes_room_ends_the_pictures(
+    beside_a_chat, monkeypatch, own_ticket, unloaded
+):
+    from core.inference import gpu_residency
+    from core.inference.generation_ticket import GenerationTicket, generation_ticket
+
+    backend, pipe, _asked = beside_a_chat
+    ticket = GenerationTicket()
+    heard = []
+
+    def unload(_owner, stop):
+        heard.append(ticket.stop() if own_ticket else backend.cancel_generate())
+        assert stop.is_set()
+        pipe.chat_loaded = False
+        return unloaded
+
+    monkeypatch.setattr(gpu_residency, "unload_chat_for_media", unload)
+
+    def render():
+        if not own_ticket:
+            return backend.generate(prompt = "p", seeds = [1, 2, 3, 4])
+        with generation_ticket(ticket):
+            return backend.generate(prompt = "p", seeds = [1, 2, 3, 4])
+
+    with pytest.raises(RuntimeError, match = DIFFUSION_CANCELLED_MSG):
+        render()
+    assert heard == [True]
+    assert pipe.seeds == [1, 2, 3]
+    assert backend._active_generate_cancel is None

@@ -529,9 +529,11 @@ def test_every_lend_row_keeps_the_shared_conditions():
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (15360, 17408)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (14336, 15360)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (15360, 17408)),
+        (lc._QWEN4_ARCHS, frozenset({"cuda"}), (15360, 17408)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (14336, 15360)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (21760, 24576)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (29696, 33792)),
+        (lc._QWEN4_ARCHS, frozenset({"cuda"}), (15360, 17408)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (22528, 24576)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (7168, 8192)),
         (lc._INKLING2_ARCHS, frozenset({"cuda"}), (6656, 8192)),
@@ -543,15 +545,24 @@ def test_every_lend_row_keeps_the_shared_conditions():
         (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (14336, 17408)),
         (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (24576, 30720)),
     ]
+    slow = rows.pop(8)
+    assert slow.switch == SWITCH and slow.value == "8192" and slow.single_gpu
+    assert slow.when is lc._qwen4_16gb_can_lend_slow and slow.cuda_sms == {120}
+    assert slow.drops == ((SHARE, "1"),) and slow.sets == lc._QWEN4_16GB_LEND_SLOW_SETS
+    one_pass = next(r for r in lc._PIN_OPT_INS if r.when is lc._qwen4_one_pass_prompts)
+    for name in ("free_mib", "cuda_sms", "min_link_gbps", "max_link_gbps", "table_in_ram"):
+        assert getattr(slow, name) == getattr(one_pass, name), name
+    assert (one_pass.env, one_pass.value) in slow.sets and set(one_pass.sets) <= set(slow.sets)
     flashnext = rows.pop(10)
     assert flashnext.when is lc._flashnext_lends and flashnext.cuda_sms == {89}
     assert flashnext.switch == SWITCH and flashnext.value == "20480" and flashnext.single_gpu
     assert flashnext.drops == ((SHARE, "1"),) and flashnext.min_link_gbps == 31.0
     assert flashnext.sets == (*lc._KV_LEND_KEEP_SETS, ("LLAMA_KV_LEND_REPLY_ROOM", "1024"))
-    rtx5090 = rows.pop(10)
-    assert rtx5090 == dataclasses.replace(
-        flashnext, free_mib = rtx5090.free_mib, cuda_sms = frozenset({120})
-    )
+    for _ in range(2):
+        rtx50 = rows.pop(10)
+        assert rtx50 == dataclasses.replace(
+            flashnext, free_mib = rtx50.free_mib, cuda_sms = frozenset({120})
+        )
     nemochonk_32gb, nemochonk_16gb = rows.pop(), rows.pop()
     assert nemochonk_32gb == dataclasses.replace(
         nemochonk_16gb, when = lc._nemochonk_lends_32gb, free_mib = (24576, 30720)

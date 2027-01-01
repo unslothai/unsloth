@@ -15478,6 +15478,7 @@ class _AutoCheckpointSkip:
                 if planner.sizing is not None and planner.applied != planner.planned:
                     planner._apply(planner.planned)
 
+        _seen._unsloth_only_looks = True  # hooks_that_step_wait lets it run
         self.handles.append(hook(_seen))
         self.foreign = _foreign_cuda_bytes(device) - self._graph_bytes()[1]
         self.shared_host = _shares_host_memory(device)

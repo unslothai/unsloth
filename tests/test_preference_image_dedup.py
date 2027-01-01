@@ -171,8 +171,10 @@ def _dpo_batch(key, proc):
         "pixel_values": cat["pixel_values"],
     }
     if "token_type_ids" in collated:
-        kwargs["token_type_ids"] = torch.cat(
-            (collated["token_type_ids"], collated["token_type_ids"]), dim = 0
+        prompt = torch.cat((collated["token_type_ids"], collated["token_type_ids"]), dim = 0)
+        # Prompt only: this TRL pads it over the completion before the forward.
+        kwargs["token_type_ids"] = torch.nn.functional.pad(
+            prompt, (0, input_ids.shape[1] - prompt.shape[1])
         )
     elif hasattr(proc, "image_token_id") or getattr(proc, "image_token", None):
         image_id = getattr(proc, "image_token_id", None)
