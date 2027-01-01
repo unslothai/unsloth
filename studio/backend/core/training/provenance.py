@@ -716,7 +716,7 @@ def streamed_dataset_revision(config: dict[str, Any]) -> Optional[str]:
 
 
 def _dataset_reason(config: dict[str, Any]) -> str:
-    if config.get("dataset_streaming"):
+    if config.get("dataset_streaming") and not config.get("local_datasets"):
         return "dataset_streaming_unattested"
     if config.get("s3_config") or config.get("dataset_source") == "s3":
         return "dataset_s3_mutable"

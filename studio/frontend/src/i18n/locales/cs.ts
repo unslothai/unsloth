@@ -6025,13 +6025,13 @@ export const cs = {
       streaming: {
         label: "Zapnout streamování",
         description:
-          "Streamovat textové datové sady z Hugging Face místo jejich stahování.",
+          "Číst textové datové sady z Hugging Face nebo místních souborů během trénování místo stažení nebo přípravy všech dat předem.",
         unavailable: "Streamování není k dispozici. Chcete-li ho zapnout:",
         completionsUnavailable:
           "Není k dispozici, když je zapnuté streamování datové sady.",
         blockers: {
           source:
-            "Použijte datovou sadu z Hugging Face (ne místní nahraný soubor ani zdroj S3).",
+            "Použijte datovou sadu z Hugging Face nebo místní datovou sadu (ne zdroj S3).",
           maxSteps:
             "Nastavte Maximum kroků > 0 – streamované datové sady nemají známou délku.",
           trainOnCompletions: "Vypněte „Pouze odpovědi asistenta“.",

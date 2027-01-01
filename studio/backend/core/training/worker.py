@@ -3485,22 +3485,26 @@ def _run_mlx_training(
         from utils.datasets.audio_decode import ensure_audio_decoding
         ensure_audio_decoding()
     hf_dataset = config.get("hf_dataset", "")
-    dataset_streaming = bool(hf_dataset and config.get("dataset_streaming"))
+    dataset_streaming = bool(config.get("dataset_streaming") and not config.get("s3_config"))
     config["_dataset_loaded_from_exact_snapshot"] = False
 
     def _load_local(file_paths, splits = ("train",)):
+        from utils.datasets.local_stream import stream_local_files, stream_saved_dataset
         from utils.datasets.saved import load_saved_dataset
 
         if len(file_paths) == 1:
             saved = load_saved_dataset(_resolve_mlx_local_dataset_path(file_paths[0]), splits)
             if saved is not None:
-                return saved
+                return stream_saved_dataset(saved) if dataset_streaming else saved
         all_files = _resolve_mlx_local_dataset_files(file_paths, splits)
         if not all_files:
             raise ValueError("No local dataset files found")
         from utils.datasets.cells import csv_as_text_kwargs
 
         loader = _mlx_local_dataset_loader_for_files(all_files)
+        if dataset_streaming:
+            _send("status", status_message = "Streaming local files...")
+            return stream_local_files(loader, all_files)
         return load_dataset(
             loader,
             data_files = all_files,
@@ -3548,12 +3552,14 @@ def _run_mlx_training(
     else:
         raise ValueError("No dataset specified")
 
-    from core.training.eval_dataset import evaluation_enabled
+    from core.training.eval_dataset import STREAMING_EVAL_MAX_SAMPLES, evaluation_enabled
 
     eval_enabled = evaluation_enabled(config.get("eval_steps"))
     if eval_enabled and not hf_dataset and config.get("local_eval_datasets"):
         from utils.paths import EVAL_SPLITS
         eval_dataset = _load_local(config["local_eval_datasets"], EVAL_SPLITS)
+        if dataset_streaming:
+            eval_dataset = eval_dataset.take(STREAMING_EVAL_MAX_SAMPLES)
 
     if _is_stop_requested():
         _send(
