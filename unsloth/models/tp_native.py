@@ -8683,24 +8683,22 @@ def _block_fp8_quantization(config):
 
 
 def _checkpoint_load_bytes(name, kwargs):
-    """Bytes of a whole load: the files' size, and as much again for 16-bit tensors that load as float32."""
+    """Bytes a whole load needs: the files' size, and as much again for 16-bit tensors that load as float32."""
     import math
     import os
 
     index = _checkpoint_index(name, kwargs)
     total = sum(os.path.getsize(p) for p in set(index.values()))
-    if kwargs.get("dtype", kwargs.get("torch_dtype")) not in (torch.float32, "float32"):
-        return total
-    from safetensors import safe_open
-
-    for path in set(index.values()):
-        with safe_open(path, framework = "pt", device = "cpu") as f:
-            pieces = [f.get_slice(k) for k in f.keys()]
-            total += sum(
-                2 * math.prod(p.get_shape())
-                for p in pieces
-                if str(p.get_dtype()).upper() in ("F16", "BF16")
-            )
+    if kwargs.get("dtype", kwargs.get("torch_dtype")) in (torch.float32, "float32"):
+        from safetensors import safe_open
+        for path in set(index.values()):
+            with safe_open(path, framework = "pt", device = "cpu") as f:
+                pieces = [f.get_slice(k) for k in f.keys()]
+                total += sum(
+                    2 * math.prod(p.get_shape())
+                    for p in pieces
+                    if str(p.get_dtype()).upper() in ("F16", "BF16")
+                )
     return total
 
 
@@ -8717,6 +8715,10 @@ def _whole_load_exceeds_device(
     if nbytes is None:
         try:
             nbytes = _checkpoint_load_bytes(name, kwargs)
+            if any(".experts.0." in key for key in _checkpoint_index(name, kwargs)):
+                nbytes += (
+                    nbytes // 4
+                )  # room to merge the experts, stored one by one, into one tensor
         except Exception:
             nbytes = 0
     free = getattr(torch, device.type).mem_get_info(device)[0]
