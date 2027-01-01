@@ -12349,9 +12349,9 @@ _DFLASH_DRAFT_N_MAX_SPLIT = 3
 _DFLASH_DRAFT_N_MAX_FALLBACK = 3
 # On Strix Halo (Vulkan) 3 beat 7, so Vulkan is left to the fallback.
 _DFLASH_DRAFT_N_MAX_RESIDENT_MUSE = {"cuda": 7, "rocm": 7, "apu": 7, "metal": 7}
-# RTX Spark on Windows, UD-Q4_K_XL: 7 wrote 1.035x at temperature 0 and 1.060x at 0.7 against 5, 10 was slower.
+# RTX Spark on Windows, UD-Q4_K_XL: 7 beat 5 (1.035x at temperature 0, 1.060x at 0.7); 10 was slower.
 _DFLASH_DRAFT_N_MAX_MUSE_SPARK = 7
-# The launch is planned with 5, so it keeps its context and its chats. 7 are used where that plan leaves room.
+# The launch is planned with 5 to keep its context and chats; 7 only where that plan leaves room.
 _DFLASH_MUSE_SPARK_TYPED_CTX_MAX = 262144
 _DFLASH_MUSE_DEEP_ENV = "UNSLOTH_MUSE_DFLASH_DEEP"
 # Qwen4 only: a positive integer here replaces the class default, never an explicit depth.
@@ -12906,7 +12906,6 @@ def _dflash_default_draft_n_max(
 def _ctx_leaves_room_for_drafts(
     typed_ctx: int, launch_ctx: Optional[int], model_ctx: Optional[int]
 ) -> bool:
-    """A typed context of at most 262,144 tokens, or the longest one of the model in Auto: nothing was cut for memory."""
     if typed_ctx > 0:
         return typed_ctx <= _DFLASH_MUSE_SPARK_TYPED_CTX_MAX
     return 0 < (model_ctx or 0) <= (launch_ctx or 0)
@@ -20595,7 +20594,6 @@ def _nemochonk_draft_head_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bo
 
 
 def _nemochonk_iq2_on_gpu(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """UD-IQ2_XXS whole on the GPU with the Q8_0 drafter and two drafts, as timed on an R9700 and an RTX Spark."""
     model, draft = (
         _model_file_name(_last_flag_value(cmd, flags))
         for flags in (frozenset({"-m", "--model"}), _LOCAL_DRAFT_FLAGS)
@@ -24128,7 +24126,6 @@ _PIN_OPT_INS = (
         cuda_name = "NVIDIA GeForce RTX 4090",
         measured_card_only = True,
     ),
-    # RTX Spark on Windows: writing 1.09 to 1.11x. The DGX Spark has the same chip and launch, and was not timed.
     _PinOptIn(
         "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
         "UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD",
@@ -33087,7 +33084,6 @@ class LlamaCppBackend:
         return "apu" if kind == "unified" and self._amd_apu_wants_unified_memory() else kind
 
     def _muse_on_spark(self, model_path: Optional[str], draft_path: Optional[str]) -> bool:
-        """Muse Glimmer UD-Q4_K_XL with the Q4_K_M drafter on the Spark chip (GB10, N1X), as timed on an RTX Spark."""
         return (
             getattr(self, "_architecture", None) == "muse-glimmer"
             and "ud-q4_k_xl" in _model_file_name(model_path)

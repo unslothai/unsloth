@@ -2158,7 +2158,6 @@ def test_nemochonk_draft_head_on_a_spark_that_holds_the_model(tmp_path, monkeypa
     for system, machine in (("win32", "ARM64"), ("linux", "aarch64")):
         host(system, machine)
         assert _run(binary, whole, **spark) == given
-        # "on" must not reach what was not timed either.
         for value in ("auto", "on"):
             monkeypatch.setenv("UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD", value)
             for args in (
