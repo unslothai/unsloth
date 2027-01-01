@@ -2530,6 +2530,10 @@ def _hide_sidecars(
             as_name = _renamed(name)
             if not _hidden(name) and not os.path.exists(os.path.join(target, as_name)):
                 os.link(os.path.join(here, name), os.path.join(target, as_name))
+    for more in prof.get("more_files", ()):  # of another model of the same runs
+        target = os.path.join(dst, os.path.basename(more))
+        if not os.path.exists(target):
+            os.link(os.path.join(models_dir, more), target)
     q8 = os.path.join(dst, "mmproj-Q8_0.gguf")
     if prof.get("q8_mmproj") and not os.path.exists(q8):
         from _sparse_file import extend_sparse

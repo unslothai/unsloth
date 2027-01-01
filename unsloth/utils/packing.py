@@ -443,9 +443,17 @@ class _RepeatOnOneThread(TorchFunctionMode):
         return func(*args, **(kwargs or {}))
 
 
+# The mode costs every torch call of a batch a few microseconds, and PyTorch for Linux gains nothing from it.
+_OPENMP_THREADS_SPIN = sys.platform != "linux"
+
+
+def _quiet_cpu_threads():
+    return _RepeatOnOneThread() if _OPENMP_THREADS_SPIN else contextlib.nullcontext()
+
+
 # Functions of the module, since a spawned dataloader worker gets the collator pickled.
 def _collate_with_lengths(collator, torch_call, sequence_lengths_key, examples: Sequence[dict]):
-    with _RepeatOnOneThread():
+    with _quiet_cpu_threads():
         batch = torch_call(examples)
     if examples and isinstance(examples[0], dict):
         seq_lengths: list[int] = []
@@ -483,7 +491,7 @@ def _collate_padding_free(collator, torch_call, examples: Sequence[dict]):
                 collated[index] = {**example, "seq_lengths": lengths}
             seq_lengths.extend(lengths)
 
-    with _RepeatOnOneThread():
+    with _quiet_cpu_threads():
         batch = torch_call(collated)
     if seq_lengths:
         batch["packed_seq_lengths"] = torch.tensor(

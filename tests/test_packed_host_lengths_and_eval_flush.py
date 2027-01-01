@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 import inspect
+import sys
 
 import pytest
 
@@ -181,19 +182,22 @@ def _rows(packed, *lengths):
     return [{"input_ids": list(range(1, n + 1)), **extra} for n, extra in lengths]
 
 
+def _batch(packed, collator, rows):
+    if packed:
+        return packing._collate_with_lengths(collator, collator.torch_call, "seq_lengths", rows)
+    return packing._collate_padding_free(collator, collator.torch_call, rows)
+
+
 @pytest.mark.parametrize("packed", [False, True])
-def test_batches_wake_no_cpu_threads(packed):
+def test_batches_wake_no_cpu_threads(packed, monkeypatch):
     """One torch.repeat_interleave per batch keeps every core busy on Windows, where the threads spin after it."""
+    if sys.platform == "linux":
+        monkeypatch.setattr(packing, "_OPENMP_THREADS_SPIN", True)
     collator, rows = _padding_free_collator(), _rows(packed, 2, 5, 1)
     want = collator.torch_call(rows)
 
-    def batch():
-        if packed:
-            return packing._collate_with_lengths(collator, collator.torch_call, "seq_lengths", rows)
-        return packing._collate_padding_free(collator, collator.torch_call, rows)
-
     with _SeenOps() as seen:
-        got = batch()
+        got = _batch(packed, collator, rows)
     assert not [f for f in seen.names if "repeat_interleave" in f]
     for name in want.keys() & got.keys():
         if isinstance(want[name], torch.Tensor):
@@ -218,3 +222,18 @@ def test_only_repeats_of_plain_cpu_rows_are_replaced():
         got = repeats()
     for a, b in zip(got, want):
         assert torch.equal(a, b) and a.dtype == b.dtype
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux gains nothing from the function mode")
+@pytest.mark.parametrize("packed", [False, True])
+def test_linux_batches_run_without_a_function_mode(packed, monkeypatch):
+    collator, depths = _padding_free_collator(), []
+    original = type(collator).torch_call
+
+    def torch_call(self, examples):
+        depths.append(torch._C._len_torch_function_stack())
+        return original(self, examples)
+
+    monkeypatch.setattr(type(collator), "torch_call", torch_call)
+    _batch(packed, collator, _rows(packed, 2, 5))
+    assert depths == [0]
