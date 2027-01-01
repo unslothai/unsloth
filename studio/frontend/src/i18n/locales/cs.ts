@@ -506,9 +506,15 @@ export const cs = {
       "Když otevřete odkaz na nové kartě pomocí ⌘ nebo Ctrl, zobrazí se ihned místo otevření na pozadí.",
     switchToNewTabsNative:
       "Stránky v desktopové aplikaci vždy otevírají nové karty v popředí.",
-    blockAdsSetting: "Blokovat reklamy",
+    blockAdsSetting: "Blokovat reklamy a sledování",
     blockAdsSettingDescription:
-      "Stránky vynechají známé servery reklam, vyskakovacích oken a přesměrování (EasyList). Vypněte, pokud web nefunguje.",
+      "Stránky ve vestavěném prohlížeči vynechají známé servery reklam, sledování a vyskakovacích oken. Vypněte, pokud web nefunguje.",
+    blockHarmfulSetting: "Blokovat škodlivé weby",
+    blockHarmfulSettingDescription:
+      "Stránky ve vestavěném prohlížeči se nedostanou na servery známé malwarem nebo falešnými přihlašovacími stránkami.",
+    blockHarmfulOffTitle: "Vypnout blokování škodlivých webů?",
+    blockHarmfulOffDescription:
+      "Stránky ve vestavěném prohlížeči by pak mohly načítat ze serverů známých malwarem nebo falešnými přihlašovacími stránkami.",
     defaultZoomSetting: "Výchozí přiblížení",
     defaultZoomSettingDescription:
       "Jak velké se stránky zobrazí při otevření. Obnovení přiblížení stránky se vrátí na tuto hodnotu.",
@@ -2707,6 +2713,7 @@ export const cs = {
     },
     sandbox: {
       title: "Zabezpečení",
+      turnOff: "Vypnout",
       description:
         "Zda se volání nástrojů Python a Terminál v tomto počítači spouštějí v sandboxu operačního systému.",
       docs: "Dokumentace",
@@ -2817,6 +2824,23 @@ export const cs = {
       trustedFoldersAdd: "Přidat složku",
       trustedFoldersChooseTitle: "Vybrat důvěryhodnou složku",
       trustedFoldersInvalidPathError: "Složky, jejichž cesta obsahuje zalomení řádku nebo úvodní či koncové mezery, nelze přidat.",
+      modelChecks: {
+        title: "Kontroly modelů",
+        gguf: {
+          label: "Kontrolovat šablony chatu v GGUF",
+          description: "Před načtením souboru GGUF hledá příkazy skryté v šabloně chatu a soubory skryté za jeho váhami.",
+          offTitle: "Vypnout kontrolu GGUF?",
+          offDescription: "Označené soubory GGUF by se pak načetly bez varování. Škodlivá šablona chatu může model přimět spouštět příkazy pomocí jeho nástrojů.",
+        },
+        remoteCode: {
+          label: "Kontrolovat vlastní kód modelů",
+          description: "Prohledá kód v Pythonu, který některé modely safetensors potřebují (trust_remote_code), než se může spustit.",
+          offTitle: "Vypnout kontrolu vlastního kódu?",
+          offDescription: "Škodlivý kód by už nebyl označen ani zablokován a na tomto počítači může udělat vše, co vy. Unsloth se před spuštěním kódu modelu stále zeptá.",
+        },
+        loadError: "Kontroly modelů se nepodařilo načíst.",
+        saveError: "Kontroly modelů se nepodařilo uložit.",
+      },
       network: {
         title: "Síť",
         modeLabel: "K čemu se model smí připojit",
@@ -8310,6 +8334,7 @@ export const cs = {
     filesIntro: "Soubory Pythonu, které se mohou na vašem počítači spustit, pokud budete pokračovat:",
     nothingFlagged:
       "Náš automatický skener neoznačil žádné znepokojivé soubory, přesto to prosím ověřte.",
+    notChecked: "Tento kód nebyl zkontrolován, protože kontrola vlastního kódu je vypnutá v Nastavení > Zabezpečení.",
     unscannedTitle: "Soubory modelu se nepodařilo zkontrolovat",
     unscannedBody: "{model} obsahuje váhy pickle, které mohou při načtení spustit kód, a kontrola malwaru pro ně není k dispozici, takže jej nelze načíst. {note}",
     unscannedIntro: "Soubory, které se nepodařilo zkontrolovat:",

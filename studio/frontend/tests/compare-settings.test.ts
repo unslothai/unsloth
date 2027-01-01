@@ -490,6 +490,34 @@ test("a preset saved in a Compare is listed everywhere and moves only chats that
   assert.notEqual(page.shown()[0], FRENCH);
 });
 
+for (const { picked, moved } of [{ picked: true }, { picked: false }, { picked: false, moved: true }]) {
+  test(`a preset updated from Compare ${picked ? "stays with the draft that picked it" : `is not pinned to a draft ${moved ? "whose slider was put back" : "left untouched"}`}`, async () => {
+    const page = await start();
+    makeCreative(page);
+    page.newChat().setActiveThreadId("draft");
+    page.pick("Creative");
+    if (!picked) page.newChat().resetDraftChatSettings();
+    if (moved) {
+      const { temperature } = page.newChat().params;
+      page.newChat().setActivePresetSource("modified", "temperature");
+      page.newChat().setParams({ ...page.newChat().params, temperature: 1.9 });
+      page.newChat().setActivePresetSource("custom", "temperature");
+      page.newChat().setParams({ ...page.newChat().params, temperature });
+    }
+    page.newChat().setActiveThreadId(null);
+    page.openCompare();
+    page.heat(0.4);
+    page.save("Creative");
+    page.closeCompare();
+    assert.equal(page.shown()[1], 0.4);
+    page.newChat().setActiveThreadId("draft");
+    toChat(page, "draft");
+    await settle();
+    assert.equal(row("draft").temperature, picked ? 0.4 : undefined);
+    assert.equal(row("draft").topP, picked ? page.newChat().params.topP : undefined);
+  });
+}
+
 test("Reset in a Compare gives each model its recommendation, whatever New chat holds", async () => {
   const page = await start();
   page.heat(1.4);

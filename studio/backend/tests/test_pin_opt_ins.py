@@ -83,10 +83,11 @@ ALL = (
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
+    "LLAMA_KV_LEND",
     "LLAMA_MOE_PROMPT_LEND",
     "LLAMA_MOE_LAYER_MAJOR_STRIDE",
     "LLAMA_PROMPT_ONE_PASS_MIN",
-    *("LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",) * 3,
+    *("LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",) * 4,
     "LLAMA_MOE_LAYER_MAJOR_STRIDE",
     "LLAMA_GRAPH_SMALL_CACHE_MOE",
     "LLAMA_KV_LEND_DRAFT",
@@ -97,11 +98,10 @@ ALL = (
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_PROMPT_CHAIN",
+    "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_EXPERTS_AT",
-    "LLAMA_MOE_EXPERTS_AT",
-    "LLAMA_MOE_PROMPT_CHAIN_LAYER",
-    "LLAMA_MOE_PROMPT_JOIN",
+    *("LLAMA_MOE_EXPERTS_AT", "LLAMA_MOE_PROMPT_CHAIN_LAYER", "LLAMA_MOE_PROMPT_JOIN") * 2,
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_PROMPT_CHAIN",
@@ -272,7 +272,7 @@ ALL = (
         "LLAMA_RS_PENDING_FIRST",
         "GGML_CUDA_GET_ROWS_JOIN",
     )
-    * 4,
+    * 5,
     "GGML_CUDA_MOE_STEP_TAIL",
     "GGML_CUDA_MOE_MISS_STREAM",
     "GGML_CUDA_HC_PRE_FINE",
@@ -281,7 +281,7 @@ ALL = (
         "GGML_CUDA_QSA_STEP_SELECT",
         "GGML_CUDA_MIXER_STREAM_PAD",
     )
-    * 2,
+    * 3,
     "GGML_CUDA_Q8_1_ONCE",
     "GGML_CUDA_HC_PRE_FINE",
     "GGML_CUDA_MOE_STEP_TAIL",
@@ -1981,6 +1981,99 @@ def test_nemochonk_lends_and_drafts_with_the_short_head_on_16gb(tmp_path, monkey
         assert run(**change) == (False, False), change
     monkeypatch.setattr(lc, "_is_wsl", lambda: True)
     assert run() == (False, False)
+
+
+def test_nemochonk_lends_and_drafts_with_the_short_head_on_32gb(tmp_path, monkeypatch):
+    head, lend, share = (
+        "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
+        "LLAMA_KV_LEND",
+        "LLAMA_SHARE_COMPUTE_BUFFERS",
+    )
+    markers = (head, "LLAMA_MTP_DRAFT_HEAD_EXTRA", lend, "KV lend: a MoE cache of ")
+    markers += ("MoE cache kept (LLAMA_KV_LEND_KEEP)",)
+    binary = _build(tmp_path, {"libllama.so.1.1.1": markers})
+    model = "/m/NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf"
+    drafter = "/m/mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf"
+    plan = ["-m", model, "--model-draft", drafter, *MTP, *CACHE, "--parallel", "2"]
+    plan += ["-c", "487424", "--fit-target", "978", "--fit", "on", "--ubatch-size", "2048"]
+    plan += ["--spec-draft-n-ubatch", "256"]
+
+    def run(
+        extra = (),
+        total = (32109,),
+        **change,
+    ):
+        env = {share: "1"}
+        card = {"gpu_free_mib": (27088,), "cuda_sm": 120}
+        args = [*plan, *extra]
+        _run(binary, args, env = env, arch = "nemochonk", **{**card, **change})
+        assert env[share] == ("0" if lend in env else "1")
+        assert (env.get("LLAMA_KV_LEND_KEEP") == "2") == (lend in env)
+        again = lc._nemochonk_card32_fit_target_argv(args, env, "nemochonk", total)
+        if again:
+            assert "1170" in again
+            _run(binary, again, env = env, arch = "nemochonk", **{**card, **change})
+        return lend in env, head in env
+
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    monkeypatch.setattr(lc.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    assert run() == run(gpu_free_mib = (24704,)) == (True, True)
+    assert run(["--spec-draft-n-max", "4"]) == run(cuda_sm = 89) == (True, False)
+    for extra in (
+        ["-m", model.replace("IQ2_XXS", "Q4_K_XL")],
+        ["--model-draft", drafter.replace("Q8_0", "BF16")],
+        ["--spec-type", "ngram-mod"],
+        ["--spec-draft-n-ubatch", "512"],
+        ["--ubatch-size", "1024"],
+        ["--parallel", "1"],
+        ["-c", "32768"],
+        ["--moe-cache-mib", "0"],
+        ["--fit", "off"],
+    ):
+        assert run(extra) == (False, False), extra
+    for change in ({"gpu_free_mib": (31000,)}, {"gpu_free_mib": (27088, 27088)}, {"n_gpus": 2}):
+        assert run(**change) == (False, False), change
+    monkeypatch.setattr(lc, "_is_wsl", lambda: True)
+    assert run() == (False, False)
+
+
+@pytest.mark.parametrize(
+    "total, planned, kept",
+    [
+        (32607, 978, 1170),
+        (32760, 982, 1170),
+        (32760, 2006, 2194),
+        (34000, 1020, None),
+        (40536, 1024, None),
+    ],
+)
+def test_nemochonk_lends_only_with_the_reserve_of_a_32gb_card(
+    tmp_path, linux, monkeypatch, total, planned, kept
+):
+    head, floor = "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK", lc._LM_GROW_FLOOR_ENV
+    reads = (LEND, floor, head, "LLAMA_MTP_DRAFT_HEAD_EXTRA", *KEPT_LOGS)
+    b = object.__new__(lc.LlamaCppBackend)
+    b._architecture = "nemochonk"
+    b._detected_gpu_free_mib, b._detected_gpu_total_mib = (27088,), (total,)
+    b._mtp_draft_gpu_backend = lambda binary: "cuda"
+    b._single_cuda_gpu_sm = lambda gpu: 120
+    monkeypatch.delenv("LLAMA_ARG_FIT_TARGET", raising = False)
+    cmd = [_build(tmp_path, {"libllama.so.1.1.1": reads})]
+    cmd += ["-m", "/m/NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf"]
+    cmd += ["--model-draft", "/m/mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf", *MTP, *CACHE]
+    cmd += ["--parallel", "2", "-c", "487424", "--fit", "on", "--fit-target", str(planned)]
+    cmd += ["--ubatch-size", "2048", "--spec-draft-n-ubatch", "256"]
+    base = {"LLAMA_SHARE_COMPUTE_BUFFERS": "1"}
+    env = b._pin_opt_in_spawn_env(cmd, base, (0,), user_args = ()) or base
+    argv = b._cache_fit_target_spawn_argv(cmd, env, (0,), ())
+    assert argv[argv.index("--fit-target") + 1] == str(kept or planned)
+    assert (LEND in env, env.get(floor)) == ((True, "304") if kept else (False, None))
+    assert (head in env) == (kept == 1170)
+    for typed in ("8192", "20480"):
+        monkeypatch.setenv(LEND, typed)
+        env = b._pin_opt_in_spawn_env(cmd, {**base, LEND: typed}, (0,), user_args = ()) or {}
+        assert head not in env
 
 
 def test_nemochonk_prompts_use_the_lent_memory_where_that_was_timed(tmp_path, monkeypatch):
@@ -6130,6 +6223,7 @@ STEP_FILES = (
     (STEP, {89}, (11136, 22528), {QWEN4_Q4, QWEN4_IQ3}),
     (STEP, {86}, lc._KV_LEND_FREE_MIB, QWEN4_FILES - {QWEN4_IQ3}),
     ({*STEP, *QSA}, {86}, lc._KV_LEND_FREE_MIB_24, {QWEN4_Q4}),
+    ({*STEP, *QSA}, {86}, lc._QWEN4_Q8_24GB_FREE_MIB, {QWEN4_Q4}),
     ({*lc._QWEN4_STEP_EXPERT_KERNELS}, {86, 89}, None, QWEN4_FILES),
     (RTX50, {120}, lc._QWEN4_STEP_RTX50_FREE_MIB, {QWEN4_Q4, QWEN4_IQ3}),
 )
@@ -6144,14 +6238,17 @@ def test_each_row_of_the_qwen4_step_kernels_names_its_files(tmp_path, x86):
     for ubatch in ("1024", "1536", "2048"):
         launches.append([*CACHED, "--ubatch-size", ubatch, "--load-mode", "none"])
     launches.append([*launches[-1], "-c", "157184", "--fit-target", "1344"])
+    q8 = ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--parallel", "2", "--fit", "on"]
+    launches = [(args, env) for args in launches]
+    launches.append(([*launches[-1][0], *q8], {k: v for k, v in env.items() if k != LEND}))
     kernels, found = set().union(*(row[0] for row in STEP_FILES)), []
     for row in lc._PIN_OPT_INS:
         if row.env in kernels and row.cuda_sms:
             files = {
                 quant
                 for quant in QWEN4_FILES
-                for args in launches
-                if row.when([binary, "-m", f"/m/Qwen4-35B-A3B-{quant}.gguf", *args], env)
+                for args, given in launches
+                if row.when([binary, "-m", f"/m/Qwen4-35B-A3B-{quant}.gguf", *args], given)
             }
             found.append((row.env, {*row.cuda_sms}, row.free_mib, files))
     want = [(name, *rest) for names, *rest in STEP_FILES for name in names]
