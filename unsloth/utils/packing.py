@@ -928,6 +928,37 @@ def first_packed_batch_diff(model, rows, targets, row_logps):
     return diff
 
 
+@contextlib.contextmanager
+def hooks_that_step_wait(params):
+    """Layerwise GaLore / APOLLO, LOMO and Unsloth's own in-backward optimizers step from hooks on the
+    weights: in the backward pass of a check those hooks only free the gradient."""
+
+    def free(p):
+        p.grad = None
+
+    waiting, handles = [], []
+    try:
+        for p in params:
+            for name, stand_in in (
+                ("_post_accumulate_grad_hooks", free),
+                ("_backward_hooks", lambda grad: None),
+            ):
+                hooks = getattr(p, name, None) or {}
+                for key, hook in list(hooks.items()):
+                    if not getattr(hook, "_unsloth_only_looks", False):
+                        waiting.append((hooks, key, hook))
+                        hooks[key] = stand_in
+                        if stand_in is not free:
+                            handles.append(p.register_post_accumulate_grad_hook(free))
+        yield
+    finally:
+        for handle in handles:
+            handle.remove()
+        for hooks, key, hook in waiting:
+            if key in hooks:
+                hooks[key] = hook
+
+
 def packed_texts_stay_apart(
     model,
     input_ids,
@@ -967,7 +998,8 @@ def packed_texts_stay_apart(
                 ).logits[0]
             generator = torch.Generator(device = states.device).manual_seed(3407)
             direction = torch.randn(states.shape[-1], device = states.device, generator = generator)
-            (states.float() @ direction)[scored[text]].sum().backward()
+            with hooks_that_step_wait(p for p, _ in trained):
+                (states.float() @ direction)[scored[text]].sum().backward()
             grad = embedded[0].grad
         if grad is None or not bool(grad.isfinite().all()):
             return False
