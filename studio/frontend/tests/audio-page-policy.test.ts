@@ -44,12 +44,13 @@ import {
 } from "../src/features/audio/stt-artifacts.ts";
 
 import { readSrc } from "./helpers/kit.ts";
+import { loose } from "./helpers/loose-stubs.ts";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
 import { readAudioWorkspaceSource } from "./helpers/audio-workspace.ts";
 
 const audioPageSource = readAudioWorkspaceSource();
 const audioSourceCard = readSrc("features/audio/hooks/use-audio-source.ts");
 const audioSourceInput = readSrc("features/audio/simple/source-box.tsx");
-const chatApiSource = readSrc("features/chat/api/chat-api.ts");
 
 test("a clip goes on being made while other tools are opened; other work holds the page", () => {
   assert.equal(canTransitionAudioMode(null), true);
@@ -396,10 +397,43 @@ test("leaving Audio cancels an owned TTS load without touching a pre-request pro
     // Cancel under the target actually sent: a pinned directory does not map back from the display id.
     /const pending = pendingTtsLoad\.current;[\s\S]*pending\.controller\.abort\(\);[\s\S]*if \(pending\.requestStarted\)[\s\S]*unloadModel\(\{[\s\S]*model_path: pending\.loadTarget,[\s\S]*cancel_load_request_id: pending\.loadRequestId/,
   );
-  assert.match(
-    chatApiSource,
-    /if \(options\?\.signal\?\.aborted\)[\s\S]*options\?\.onRequestStart\?\.\(\);[\s\S]*authFetch\("\/api\/inference\/load", \{[\s\S]*signal: options\?\.signal/,
+});
+
+test("cancelling during preparation skips start, otherwise start precedes the chosen transport", async () => {
+  const events: string[] = [];
+  const controller = new AbortController();
+  const transport = (name: string) => async (url: RequestInfo | URL, init?: RequestInit) => {
+    events.push(name);
+    assert.equal(url, "/api/inference/load");
+    assert.equal(init?.method, "POST");
+    assert.equal(init.signal, controller.signal);
+    return Response.json({ status: "loaded", model: "voice" });
+  };
+  const { loadModel } = loadWithStubs<typeof import("../src/features/chat/api/chat-api.ts")>(
+    new URL("../src/features/chat/api/chat-api.ts", import.meta.url),
+    loose({
+      "@/features/auth": { authFetch: transport("default") },
+      "@/features/hf-auth": { prepareHfTokenForUse: async () => ({ proceed: true }) },
+      "@/lib/model-lifecycle-events": { withModelLoadNotice: (_r: string, _m: string, run: () => unknown) => run() },
+      "../lib/load-request": { wireLoadRequest: (payload: unknown) => payload },
+    }),
   );
+  const payload = { model_path: "voice", hf_token: null, max_seq_length: 512, load_in_4bit: false, is_lora: false };
+  const onRequestStart = () => events.push("start");
+  const cancelled = new AbortController();
+  const pending = loadModel(payload, { signal: cancelled.signal, onRequestStart });
+  cancelled.abort();
+  await assert.rejects(pending, { name: "AbortError" });
+  assert.equal(events.length, 0);
+
+  const beforeRequest = async () => {
+    await Promise.resolve();
+    events.push("ready");
+  };
+  const options = { signal: controller.signal, beforeRequest, onRequestStart };
+  await loadModel(payload, options);
+  await loadModel(payload, { ...options, request: transport("selected") });
+  assert.deepEqual(events, ["ready", "start", "default", "ready", "start", "selected"]);
 });
 
 test("Record is offered only where the browser can capture audio", () => {
