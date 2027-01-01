@@ -307,6 +307,8 @@ def test_a_projector_that_costs_chats_stays_in_ram(tmp_path):
     profiles = {
         "one": {**card, "free_mib": 26_500},
         "two": {**card, "free_mib": 27_000},
+        # Started again after a crash for lack of video memory: not the launch that crashed.
+        "crashed": {**card, "free_mib": 27_000, "oom_headroom_mib": 1024},
         "four": {**card, "free_mib": 28_500},
         "typed_chats": {**card, "free_mib": 26_500, "n_parallel": 1},
         "typed_two": {**card, "free_mib": 27_100, "extra_args": ["-np", "2"]},

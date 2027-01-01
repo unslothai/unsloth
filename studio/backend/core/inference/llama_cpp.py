@@ -69775,6 +69775,8 @@ class LlamaCppBackend:
                         and _this_plan.drafter
                         and _this_plan.slots < _AS_AUTO_DEFAULT_SLOTS
                         and _this_plan.ctx >= _KV_STEP_AUTO_TARGET_CTX
+                        # After a crash for lack of video memory it could be the launch that crashed.
+                        and not _oom_headroom_mib
                     )
                     if _projector_plan is not None:
                         _projector_plan.settle(
