@@ -133,6 +133,8 @@ def mac(tmp_path, monkeypatch):
 
 def test_the_launch_gets_the_longer_context(mac):
     assert mac.start() == 262144
+    # Arguments that plan nothing do not switch it off.
+    assert mac.start(extra_args = ["--metrics"]) == 262144
 
 
 @pytest.mark.parametrize(

@@ -61535,7 +61535,7 @@ class LlamaCppBackend:
                             and not explicit_ctx
                             and intent.n_ctx == 0
                             and ctx_override is None
-                            and not extra_args
+                            and not args_that_plan(extra_args)
                             and not any(k.startswith("LLAMA_ARG_") for k in os.environ)
                             and not intent.gguf_lora_path
                             and _vram_fit_ctx
