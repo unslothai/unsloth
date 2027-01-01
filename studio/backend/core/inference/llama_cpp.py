@@ -53969,7 +53969,6 @@ class LlamaCppBackend:
             or typed not in (None, _QWEN4_16GB_LEND_FIT_TARGET_MIB)
             or _extra_args_set_any_flag(user_args, {"--image-max-tokens", "--cache-ram", "-cram"})
         ):
-            # A target the user set is not raised.
             rows = tuple(r for r in rows if r.when is not _qwen4_16gb_can_lend_slow)
         # A larger card with only as much left was not timed.
         card_mib = max(getattr(self, "_detected_gpu_total_mib", None) or (0,))

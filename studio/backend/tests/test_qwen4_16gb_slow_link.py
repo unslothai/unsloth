@@ -85,7 +85,7 @@ STAYS = {
     "panel_drafts": (3, _card(depth = 3)),
     "panel_four_chats": (3, _card(n_parallel = 4)),
     "two_cards": (3, _card(second_gpu = "NVIDIA GeForce RTX 3060|12288|12020|8.6")),
-    # A variable set by hand, also with the value that the new launch has.
+    # Hand-set variables block lending, even at the launch's own values.
     **{
         f"env_{name}": (3, _card(env = {name: value}))
         for name, value in (
