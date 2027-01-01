@@ -1651,10 +1651,18 @@ def pipeline_class_from_index(path: Optional[str]) -> Optional[str]:
 
 
 def detect_family_by_pipeline_index(path: Optional[str]) -> Optional[DiffusionFamily]:
-    fam = detect_family_by_pipeline_class(pipeline_class_from_index(path))
+    name = pipeline_class_from_index(path)
+    fam = detect_family_by_pipeline_class(name) or _family_of_pipeline_variant(name)
     if fam is None or _index_family_ruled_out(fam, path):
         return None
     return fam
+
+
+def _family_of_pipeline_variant(name: Optional[str]) -> Optional[DiffusionFamily]:
+    for fam in _FAMILIES:
+        if name and name in (row[1] for row in fam.pipeline_class_variants):
+            return replace(fam, pipeline_class = name, inpaint_pipeline_class = None)
+    return None
 
 
 def _index_family_ruled_out(fam: DiffusionFamily, path: Optional[str]) -> bool:
@@ -1679,6 +1687,9 @@ def detect_family_for_pick(
     fam = None
     if not override:
         fam = detect_family_by_pipeline_index(repo_id)
+        if fam is not None and gguf_filename:
+            # The file has a denoiser of its own: the folder's class says nothing about it.
+            fam = detect_family_by_pipeline_class(fam.pipeline_class)
         if fam is None and pipeline_index_contradicts_name(repo_id):
             return None
     if fam is None:
@@ -2114,6 +2125,7 @@ _GENERATION_DEFAULTS: tuple[tuple[str, int, float], ...] = (
     ("krea2-base", 52, 3.5),
     # flux1-krea goes before "krea", the no-CFG row for distilled Krea 2 Turbo and other non-Raw krea ids.
     ("flux1-krea", 20, 3.5),
+    ("flux-krea", 20, 3.5),
     ("krea", 8, 0.0),
     ("flux.1-schnell", 4, 0.0),
     ("flux1-schnell", 4, 0.0),
@@ -2176,6 +2188,7 @@ _GENERATION_DEFAULTS: tuple[tuple[str, int, float], ...] = (
     ("sd_xl_turbo", 1, 0.0),
     ("stable-diffusion-xl", 25, 7.0),
     ("sdxl", 25, 7.0),
+    ("sd_xl_base", 25, 7.0),
     # Must precede the base repo key.
     (ANIMA_TURBO_KEY, 10, 1.0),
     # Keyed by base repo: a bare "anima" would match Animagine XL (SDXL) files.
@@ -2193,7 +2206,7 @@ _NATIVE_SIZES: tuple[tuple[str, int, int], ...] = (
 )
 # These embed guidance rather than run CFG, so a fast build keeps the row's value.
 _EMBEDDED_GUIDANCE_KEYS = ("flux.1", "flux1", "kontext", "flux.2-dev", "hunyuanimage")
-_CFG_OFF_AT_ZERO_KEYS = ("z-image", "krea", "sdxl", "stable-diffusion-xl", "hidream")
+_CFG_OFF_AT_ZERO_KEYS = ("z-image", "krea", "sdxl", "sd_xl", "stable-diffusion-xl", "hidream")
 
 
 def _first_variant(rows: Any, identifiers: tuple[Optional[str], ...]) -> Optional[tuple]:
@@ -2293,14 +2306,35 @@ def transformer_variant_differs_from_base(
     return base_row is not None and _first_variant(rows, identifiers) not in (None, base_row)
 
 
+@lru_cache(maxsize = 1)
+def _row_families() -> dict[str, str]:
+    named = {key: detect_family(key) for key, _steps, _guidance in _GENERATION_DEFAULTS}
+    found = {key: fam.name for key, fam in named.items() if fam is not None}
+    found.update({"flux-krea": "flux.1", "qwenimage21turbo": "qwen-image-2.1"})
+    for fam in _FAMILIES:
+        row = _generation_defaults_row(fam.name)
+        if row is not None:
+            found.setdefault(row[0], fam.name)
+    return found
+
+
 @lru_cache(maxsize = 512)
-def _generation_defaults_row(*identifiers: Optional[str]) -> Optional[tuple[str, int, float]]:
+def _generation_defaults_row(
+    *identifiers: Optional[str], family: Optional[str] = None
+) -> Optional[tuple[str, int, float]]:
     for identifier in identifiers:
         needle = model_identity(identifier).lower()
         for row in _GENERATION_DEFAULTS:
-            if name_key_in(row[0], needle):
+            if name_key_in(row[0], needle) and (
+                family is None or _row_families().get(row[0], family) == family
+            ):
                 return row
     return None
+
+
+def names_another_family(family: Optional[str], *identifiers: Optional[str]) -> bool:
+    row = _generation_defaults_row(*identifiers)
+    return row is not None and family is not None and _row_families().get(row[0], family) != family
 
 
 def fast_guidance(row: tuple[str, int, float]) -> Optional[float]:
@@ -2333,18 +2367,28 @@ def _fast_steps(identifiers: tuple[Optional[str], ...]) -> Optional[int]:
     return fast_name_steps("image", names, _names_model)
 
 
-def named_generation_params(*identifiers: Optional[str]) -> Optional[tuple[int, float]]:
-    row = _generation_defaults_row(*identifiers)
+def fast_build_steps(
+    *identifiers: Optional[str],
+    family: Optional[str] = None,
+    loaded: Any = None,
+) -> Optional[int]:
+    row = recipe_of_loaded_model(loaded, *identifiers, family = family) or _generation_defaults_row(
+        *identifiers, family = family
+    )
+    if row is not None and fast_guidance(row) is None:
+        return None
+    return _fast_steps(identifiers)
+
+
+def named_generation_params(
+    *identifiers: Optional[str], family: Optional[str] = None
+) -> Optional[tuple[int, float]]:
+    row = _generation_defaults_row(*identifiers, family = family)
     if row is None:
         return None
     guidance = fast_guidance(row)
     steps = None if guidance is None else _fast_steps(identifiers)
     return (row[1], row[2]) if steps is None else (steps, guidance)
-
-
-def _unnamed_generation_params(*identifiers: Optional[str]) -> tuple[int, float]:
-    steps, guidance = _GENERATION_DEFAULT_FALLBACK
-    return _fast_steps(identifiers) or steps, guidance
 
 
 def anima_turbo_named(filename: Optional[str], repo_id: Optional[str] = None) -> bool:
@@ -2370,19 +2414,43 @@ def krea2_sd_cpp_flow_shift(width: int, height: int) -> float:
     return tokens * slope + (0.5 - slope * 256)
 
 
-def default_generation_params(*identifiers: Optional[str]) -> tuple[int, float]:
-    return named_generation_params(*identifiers) or _unnamed_generation_params(*identifiers)
+def default_generation_params(
+    *identifiers: Optional[str],
+    family: Optional[str] = None,
+    loaded: Any = None,
+) -> tuple[int, float]:
+    return generation_params_with_grid(None, *identifiers, family = family, loaded = loaded)
+
+
+def recipe_of_loaded_model(
+    loaded: Any,
+    *identifiers: Optional[str],
+    family: Optional[str] = None,
+) -> Optional[tuple[str, int, float]]:
+    own = _generation_defaults_row(loaded.repo) if loaded is not None else None
+    named = _generation_defaults_row(*identifiers, family = family) if own is not None else None
+    if named is None:
+        return own
+    plain = _generation_defaults_row(family)
+    return own if loaded.sure and plain is not None and named[1:] == plain[1:] else None
 
 
 def generation_params_with_grid(
-    grid: Optional[tuple[float, ...]], *identifiers: Optional[str]
+    grid: Optional[tuple[float, ...]],
+    *identifiers: Optional[str],
+    family: Optional[str] = None,
+    loaded: Any = None,
 ) -> tuple[int, float]:
-    named = named_generation_params(*identifiers)
+    own = recipe_of_loaded_model(loaded, *identifiers, family = family)
+    named = named_generation_params(*identifiers, family = family) if own is None else None
     if named is not None:
         return named
-    if grid:
-        return len(grid), _GENERATION_DEFAULT_FALLBACK[1]
-    return _unnamed_generation_params(*identifiers)
+    steps, guidance = _GENERATION_DEFAULT_FALLBACK if own is None else own[1:]
+    fast = len(grid) if grid else _fast_steps(identifiers)
+    if fast and own is not None:
+        distilled = fast_guidance(own)
+        guidance = guidance if distilled is None else distilled
+    return fast or steps, guidance
 
 
 def family_prequant_repo(
@@ -2402,6 +2470,10 @@ def family_prequant_repo(
             return None
         base = named.lower()
     if base:
+        from .diffusion_own_weights import keeps_own_weights
+
+        if keeps_own_weights(base_repo, named or getattr(fam, "base_repo", None)):
+            return None
         for entry_base, entry_scheme, repo_id in fam.prequant_variant_repos:
             if entry_base == base and entry_scheme == scheme:
                 return repo_id
@@ -2515,10 +2587,15 @@ _CALLER_SUPPLIED_COMPONENTS = {"HiDreamImagePipeline": frozenset({"text_encoder_
 _UNLOADED_COMPONENTS = {
     "Cosmos3OmniPipeline": COSMOS3_UNUSED_COMPONENTS,
     "Cosmos3OmniDiffusersPipeline": COSMOS3_UNUSED_COMPONENTS,
+    # LTX-2 has no use for it; LTX-2.5 loads it apart from the pipeline.
+    "LTX2Pipeline": frozenset({"latent_upsampler"}),
 }
 _IN_TREE_PORT_LIBRARIES = {
     ("pipeline_moss_image", "MOSSImageTransformer"): "diffusers",
     ("pipeline_moss_image", "MOSSImageScheduler"): "diffusers",
+    ("ltx2", "LTX2TextConnectors"): "diffusers",
+    ("ltx2", "LTX2Vocoder"): "diffusers",
+    ("ltx2", "LTX2VocoderWithBWE"): "diffusers",
 }
 # The load uses variant=None, which cannot open *.fp16.safetensors.
 _LOCAL_PIPELINE_WEIGHT_FORMATS = (

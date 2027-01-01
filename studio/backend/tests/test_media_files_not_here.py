@@ -11,6 +11,7 @@ import core.inference.diffusion as diffusion_module
 import core.inference.gpu_arbiter as gpu_arbiter
 import core.inference.video as video_module
 from test_diffusion_routes import _FakeBackend, client as image_client  # noqa: F401
+from test_video_routes import _ample_cpu_host_ram  # noqa: F401 -- fixture
 from test_video_routes import _FakeBackend as _FakeVideo, client as video_client  # noqa: F401
 
 KLEIN, WAN = "unsloth/FLUX.2-klein-4B", "Wan-AI/Wan2.2-T2V-A14B-Diffusers"

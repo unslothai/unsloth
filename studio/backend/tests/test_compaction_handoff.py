@@ -96,7 +96,9 @@ def test_local_checkpoint_handoff_is_opt_in(monkeypatch, enabled):
         context_overflow = "truncate_oldest",
         permission_mode = "off",
         max_tool_iterations = 4,
+        lora = [{"id": 0, "scale": 0.0}],
     )
+    assert all(payload["lora"] == [{"id": 0, "scale": 0.0}] for payload in payloads)
     assert len(calls) == 2
     assert len(payloads) == 3 + enabled
     assert ("Fact 7" in json.dumps(payloads[-1]["messages"])) == enabled

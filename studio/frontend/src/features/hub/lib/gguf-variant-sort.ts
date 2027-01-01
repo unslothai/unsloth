@@ -26,12 +26,12 @@ export function ggufVariantDownloadSizeBytes(
 
 type GgufVariantTransfer = Pick<
   GgufVariantDetail,
-  "download_size_bytes" | "size_bytes" | "download_remaining_bytes" | "partial"
+  "download_size_bytes" | "size_bytes" | "download_remaining_bytes" | "partial" | "downloaded"
 >;
 
 export function ggufVariantTransferBytes(variant: GgufVariantTransfer): number {
   const total = ggufVariantDownloadSizeBytes(variant);
-  if (!variant.partial) return total;
+  if (variant.downloaded && !variant.partial) return total;
   const remaining = variant.download_remaining_bytes;
   return typeof remaining === "number" && remaining >= 0 ? remaining : total;
 }

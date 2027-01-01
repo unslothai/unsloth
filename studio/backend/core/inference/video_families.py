@@ -1282,6 +1282,9 @@ def video_family_prequant_repo(
         return None
     base = _prequant_base_key(base_repo)
     if base:
+        from .diffusion_own_weights import keeps_own_weights
+        if keeps_own_weights(base_repo, getattr(fam, "base_repo", None)):
+            return None
         for entry in getattr(fam, "prequant_variant_repos", ()) or ():
             if not isinstance(entry, (tuple, list)) or len(entry) != 3:
                 continue
@@ -1398,6 +1401,28 @@ def video_custom_size_bounds(fam: VideoFamily) -> Optional[tuple[int, int, float
     areas = [w * h for w, h in presets]
     max_aspect = max([CUSTOM_VIDEO_MAX_ASPECT] + [max(w, h) / min(w, h) for w, h in presets])
     return min(min(areas), max(areas) // 2), max(areas), max_aspect
+
+
+def video_family_limits(fam: VideoFamily) -> dict:
+    """What validate_video_request_shape takes, as the status and the model lists show it."""
+    limits = {
+        "num_frames": fam.default_num_frames,
+        "fps": fam.default_fps,
+        "fps_range": list(fam.fps_range) if fam.fps_range else None,
+        "fps_choices": list(fam.fps_choices),
+        "min_num_frames": max(int(fam.frame_offset), int(fam.min_num_frames)),
+        "max_num_frames": fam.max_num_frames,
+        "frame_step": fam.frame_step,
+        "frame_offset": fam.frame_offset,
+        "duration_presets": list(fam.duration_presets),
+        "resolution_multiple": fam.resolution_multiple,
+        "resolution_presets": [list(p) for p in fam.resolution_presets],
+    }
+    bounds = video_custom_size_bounds(fam)
+    if bounds is not None:
+        for name, bound in zip(("min_pixels", "max_pixels", "max_aspect"), bounds):
+            limits[f"custom_size_{name}"] = bound
+    return limits
 
 
 class VideoShapeError(ValueError):
@@ -1733,6 +1758,7 @@ _VIDEO_GENERATION_DEFAULTS: tuple[tuple[str, int, float], ...] = (
     ("ltx", 40, 4.0),
     ("a14b", 20, 3.5),
     ("wan2.2-14b", 20, 3.5),
+    ("wan2.2-t2v", 20, 3.5),
     ("wan2.1-t2v-14b", 20, 6.0),
     ("wan2.1-14b", 20, 6.0),
     ("wan21-t2v-14b", 20, 6.0),
@@ -1752,6 +1778,12 @@ _NAME_SEGMENT_DEFAULT_KEYS = frozenset(
 _FAMILY_SCOPED_DEFAULT_KEYS = {"pdd": "minimax-h3"}
 
 
+def _family_recipe(family: Optional[str]) -> Optional[tuple[int, float]]:
+    return next(
+        ((fam.default_steps, fam.default_guidance) for fam in _FAMILIES if fam.name == family), None
+    )
+
+
 @functools.lru_cache(maxsize = 512)
 def default_video_generation_params(
     *identifiers: Optional[str],
@@ -1761,12 +1793,14 @@ def default_video_generation_params(
     if family == LTX25_FAMILY:
         return LTX25_DEV_DEFAULTS if ltx25_is_dev(*identifiers) else LTX25_DISTILLED_DEFAULTS
     variant = video_generation_variant(*identifiers, family = family)
-    if variant == "ltx" and _ltx_named_version(*identifiers) == "2.3":
+    if variant == "ltx" and ltx_named_version(*identifiers) == "2.3":
         recipe = LTX23_DEV_DEFAULTS
     else:
         recipe = next(
             (row[1:] for row in _VIDEO_GENERATION_DEFAULTS if row[0] == variant), fallback
         )
+        if variant is not None and recipe[0] >= FULL_LENGTH_STEPS:
+            recipe = _family_recipe(family) or recipe
     if variant is not None and recipe[0] < FULL_LENGTH_STEPS:
         return recipe
     steps = fast_name_steps("video", identifiers, _names_video_model)
@@ -1793,7 +1827,7 @@ _LTX25_DEV = re.compile(r"(?<![a-z0-9])(?:dev|full|sft)(?![a-z0-9])|transformer_
 _LTX25_DISTILLED = re.compile(r"(?<![a-z0-9])distill")
 
 
-def _ltx_named_version(*identifiers: Optional[str]) -> Optional[str]:
+def ltx_named_version(*identifiers: Optional[str]) -> Optional[str]:
     """The pick comes before its base repo, and a file name before the folders it lies in."""
     for identifier in identifiers:
         for segment in reversed(re.split(r"[\\/]", model_identity(identifier))):
@@ -1804,7 +1838,7 @@ def _ltx_named_version(*identifiers: Optional[str]) -> Optional[str]:
 
 
 def default_negative_prompt_for(fam: Any, *identifiers: Optional[str]) -> Optional[str]:
-    if fam.name == "ltx-2" and _ltx_named_version(*identifiers) == "2.3":
+    if fam.name == "ltx-2" and ltx_named_version(*identifiers) == "2.3":
         return _LTX23_NEGATIVE_PROMPT
     return getattr(fam, "default_negative_prompt", None)
 

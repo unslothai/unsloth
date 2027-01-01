@@ -47,6 +47,7 @@ from auth.authentication import (
     request_admitted_without_credential,
 )
 from core.inference import hub_replay
+from core.inference.media_folder import load_folder as media_load_folder, plan_in_best_folder
 from core.inference.media_plan import media_plan_route, media_plan_scope
 from core.inference.model_ids import model_changed_msg, public_model_id
 from hub.dependencies import get_hf_token
@@ -225,7 +226,9 @@ def _plan_video_files(
 @hub_replay.replays_plan("video")
 @media_plan_route
 async def video_download_plan(
-    request: VideoLoadRequest, current_subject: str = Depends(get_current_subject)
+    request: VideoLoadRequest,
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
 ):
     """The repos + files this pick needs, so the frontend stages them through the Hub
     download manager instead of the load downloading inline. Mirrors /images/download-plan."""
@@ -341,12 +344,17 @@ async def video_download_plan(
                 False,
             )
         plan = await asyncio.to_thread(
-            _plan_video_files,
+            plan_in_best_folder,
+            functools.partial(
+                _plan_video_files,
+                request,
+                backend,
+                kind,
+                gpu_ordinal,
+                allow_device_probe = not training,
+            ),
             request,
-            backend,
-            kind,
-            gpu_ordinal,
-            allow_device_probe = not training,
+            via_api_key,
         )
         if fam is not None:
             from core.inference.video_minimax_h3 import is_h3_native
@@ -361,6 +369,8 @@ async def video_download_plan(
             )
             from core.inference.diffusion_transformer_quant import plan_precision_options
 
+            from core.inference.video_families import video_family_limits
+
             plan_target = None
             if not training and gpu_ordinal is not None:
                 try:
@@ -374,7 +384,9 @@ async def video_download_plan(
             plan_base = request.model_path if kind == "pipeline" else request.base_repo
             plan = {
                 **plan,
-                "precision_options": plan_precision_options(
+                "video_limits": video_family_limits(fam),
+                "precision_options": await asyncio.to_thread(
+                    plan_precision_options,
                     getattr(fam, "name", None),
                     model_kind = kind,
                     repo_id = request.model_path,
@@ -430,8 +442,10 @@ async def load_video_model(
     from core.inference.chat_swap_kv import preparing_load
 
     try:
-        with preparing_load("video", request.load_token), hub_replay.load_request("video", request):
-            loaded = await load_video_model_gated(request, current_subject, user_initiated = True)
+        with preparing_load("video", request.load_token):
+            folder = await asyncio.to_thread(media_load_folder, request, via_api_key)
+            with folder, hub_replay.load_request("video", request):
+                loaded = await load_video_model_gated(request, current_subject, user_initiated = True)
     except HTTPException as exc:
         # Raising loads skip the wrappers; the inner loader redacts native paths, not inventory handles.
         exc.detail = raised_inventory_detail(exc.detail, via_api_key = via_api_key)
@@ -2220,11 +2234,12 @@ async def export_gallery_video(
     )
 
 
-@router.post("/video/read-settings", response_model = VideoFileSettings)
+@router.post(
+    "/video/read-settings", response_model = VideoFileSettings, response_model_exclude_unset = True
+)
 async def read_video_settings(
     request: Request, current_subject: str = Depends(get_current_subject)
 ):
-    """The Unsloth or ComfyUI settings in an MP4, MOV or WebM; null if there are none or it is unreadable. Nothing is kept."""
     from core.inference.video_metadata import read_settings
 
     try:
@@ -2241,10 +2256,13 @@ async def read_video_settings(
             )
         if (upload.size or 0) > LIBRARY_UPLOAD_MAX_BYTES:
             raise HTTPException(status_code = 413, detail = "The video file is too large.")
-        settings, source = await asyncio.to_thread(read_settings, upload.file)
+        settings, source, notes = await asyncio.to_thread(read_settings, upload.file)
     finally:
         await form.close()
-    return VideoFileSettings(settings = settings, source = source)
+    found = VideoFileSettings(settings = settings, source = source)
+    if notes:
+        found.notes = notes
+    return found
 
 
 class VideoJoinRequest(BaseModel):
@@ -3015,7 +3033,7 @@ def _audio_ref_data_url(ref) -> str:
 
     from core.inference import audio_inputs
 
-    source = audio_inputs.resolve_source(ref.model_dump(exclude_none = True))
+    source = audio_inputs.resolve_voice(ref.model_dump(exclude_none = True))
     # Stored audio can reach 200 MB, so size it before reading it into memory.
     if source.path.stat().st_size > _VIDEO_REFERENCE_AUDIO_MAX_BYTES:
         raise audio_inputs.AudioInputError(

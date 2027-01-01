@@ -122,6 +122,8 @@ os.environ.setdefault("UNSLOTH_STUDIO_DISABLE_DEVICE_PROBE", "1")
 os.environ.setdefault("UNSLOTH_NVIDIA_LIBRARY_PROBE", "0")
 os.environ.setdefault("UNSLOTH_VULKAN_DEVICE_PROBE", "0")
 os.environ.setdefault("UNSLOTH_SETTLE_DELAY_S", "0")
+# Placement tests plan for made-up cards; a Windows test machine has its own page file.
+os.environ.setdefault("UNSLOTH_DIFFUSION_WINDOWS_COMMIT_BLOCKS", "0")
 
 
 @pytest.fixture(scope = "session")
@@ -237,6 +239,11 @@ def _unsloth_zoo_installed() -> bool:
     except PackageNotFoundError:
         return False
     return True
+
+
+def pytest_make_parametrize_id(val, argname):
+    """pytest puts the test id into PYTEST_CURRENT_TEST, where Windows allows 32,767 characters."""
+    return argname if isinstance(val, (str, bytes)) and len(val) > 1000 else None
 
 
 @pytest.hookimpl(wrapper = True)
@@ -742,6 +749,23 @@ def _forget_load_budget_snapshots():
     def _forget():
         for module in _loaded_modules("core.inference.diffusion_memory\n"):
             getattr(module, "_LOAD_BUDGET_FRACTIONS", {}).clear()
+
+    _forget()
+    yield
+    _forget()
+
+
+@pytest.fixture(autouse = True)
+def _forget_gpu_residents():
+    """A model a test left on the GPU belongs to the owner, so another account's request gets a 404."""
+
+    def _forget():
+        arbiter = sys.modules.get("core.inference.gpu_arbiter")
+        if not hasattr(arbiter, "_media_need_rollback"):
+            return
+        arbiter._owner = arbiter._owner_account = arbiter._prior_account = None
+        for held in ("_residents", "_accounts", "_media_needs", "_media_need_rollback"):
+            getattr(arbiter, held).clear()
 
     _forget()
     yield

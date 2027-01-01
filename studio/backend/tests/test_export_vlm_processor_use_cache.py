@@ -107,3 +107,30 @@ def test_restore_use_cache_tolerates_an_old_zoo(monkeypatch):
     mod = _export_mod(monkeypatch)
     monkeypatch.setitem(sys.modules, "unsloth_zoo.training_utils", types.ModuleType("x"))
     mod._restore_use_cache(object())
+
+
+def test_the_runs_own_processor_is_read_with_the_base_class(monkeypatch):
+    mod = _export_mod(monkeypatch)
+
+    class Processor(_Processor):
+        source = "org/vlm"
+
+        @classmethod
+        def from_pretrained(cls, source, **kw):
+            own = cls()
+            own.source = source
+            return own
+
+    class AutoProcessor:
+        @staticmethod
+        def from_pretrained(source, **kw):
+            if source == "run":
+                raise ValueError("Unrecognized model")
+            return Processor()
+
+    monkeypatch.setitem(
+        sys.modules, "transformers", types.SimpleNamespace(AutoProcessor = AutoProcessor)
+    )
+    tok = _Tokenizer()
+    out = mod._with_base_processor(tok, "run", "org/vlm")
+    assert (out.source, out.tokenizer, out.chat_template) == ("run", tok, "{{ trained }}")
