@@ -141,12 +141,46 @@ def repaired_chat_template(template):
     return template
 
 
+# Our first Qwen3.6 copies write True and None in a tool call, where Qwen writes true and null. `preserve_thinking` is
+# not in Qwen3.5, which writes True on purpose.
+_QWEN36_PYTHON_ARGUMENT = (
+    "args_value | tojson | safe if args_value is mapping or "
+    "(args_value is sequence and args_value is not string) else args_value | string"
+)
+_QWEN36_JSON_ARGUMENT = (
+    "args_value | string if args_value is string else args_value | tojson | safe"
+)
+# GLM-5.3-Flash was online for a few hours with the template of a model that sees no pictures.
+_GLM53_FLASH = re.compile(r"glm-5\.3-flash", re.IGNORECASE)
+_GLM53_FLASH_SEES_NOTHING = re.compile(
+    r"\{%- elif item is mapping and item\.type in \['image', 'image_url', 'video', [^]]*\] -%\}\s*"
+    r"\{%- set media_type = [^%]*%\}\s*\{\{- \"<reminder>You are unable to process this [^}]*\}\}\s*(?=\{%- endif -%\})"
+)
+_GLM53_FLASH_MEDIA = (
+    "{%- elif item is mapping and item.type in ['image', 'image_url'] -%}"
+    "{{- '<|begin_of_image|><|image|><|end_of_image|>' -}}"
+    "{%- elif item is mapping and item.type in ['video', 'video_url'] -%}"
+    "{{- '<|begin_of_video|><|video|><|end_of_video|>' -}}"
+    "{%- elif item is mapping and item.type in ['audio', 'audio_url', 'input_audio'] -%}"
+    "{{- '<|begin_of_audio|><|end_of_audio|>' -}}"
+)
+
+
 _QWEN3_INSTRUCT_2507 = re.compile(r"qwen3-.*instruct-2507", re.IGNORECASE)
 
 
 def repaired_model_template(template, name_or_path):
-    """Also the repair that depends on the model: Qwen3 Instruct 2507 never thinks."""
+    """Also the repairs that depend on the model: Qwen3 Instruct 2507 never thinks."""
     template = repaired_chat_template(template)
+    if "preserve_thinking" in template:
+        template = template.replace(_QWEN36_PYTHON_ARGUMENT, _QWEN36_JSON_ARGUMENT)
+    if _GLM53_FLASH.search(str(name_or_path or "")):
+        template = _GLM53_FLASH_SEES_NOTHING.sub(lambda _: _GLM53_FLASH_MEDIA, template)
+        # Earlier answers keep their reasoning unless the caller passes clear_thinking = True.
+        template = template.replace(
+            "(clear_thinking is defined and not clear_thinking)",
+            "(clear_thinking is not defined or not clear_thinking)",
+        )
     if _QWEN3_INSTRUCT_2507.search(str(name_or_path or "")):
         template = template.replace(
             "{%- if loop.last or (not loop.last and reasoning_content) %}",
