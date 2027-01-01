@@ -150,6 +150,8 @@ def test_an_h3_file_is_known_by_its_layers(tmp_path, monkeypatch, fmt):
 
     monkeypatch.setattr(vid, "refuse_cpu_dense_video_pick", lambda *a, **k: None)
     monkeypatch.setattr(vid.video_sd_cpp, "refuse_without_torch", lambda *a, **k: None)
+    # The layers name the model; the installed diffusers is checked elsewhere.
+    monkeypatch.setattr(vid, "_assert_diffusers_has", lambda _fam: None)
     path = _h3_file(tmp_path / "h3" / "Some_h3_8step_q4.safetensors", fmt)
     assert not h3c.is_h3_comfy_name(path) and h3c.is_h3_comfy_file(path)
     folder = tmp_path / "h3"

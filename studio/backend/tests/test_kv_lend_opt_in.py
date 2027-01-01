@@ -125,6 +125,99 @@ def test_inkling_2_lends_on_8gb_cuda(tmp_path, free, on):
     assert run(old, mapped) == run(new, mapped) == run(new, [*mapped, "--mlock"]) == {}
 
 
+INK12 = [
+    "-c",
+    "155904",
+    "--parallel",
+    "1",
+    "--ubatch-size",
+    "2048",
+    "--fit",
+    "on",
+    "--load-mode",
+    "none",
+]
+INK12 += ["--spec-type", "ngram-mod", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", *CACHE]
+
+
+def _but(flag, value):
+    args = [*INK12]
+    args[args.index(flag) + 1] = value
+    return args
+
+
+def _ink12(
+    binary,
+    args = INK12,
+    model = "Inkling-2-Mini-UD-Q3_K_XL.gguf",
+    **kw,
+):
+    launch = {
+        "backend": "cuda",
+        "n_gpus": 1,
+        "gpu_free_mib": (11741,),
+        "cuda_sm": 120,
+        "link_gbps": 15.754,
+        **kw,
+    }
+    env = dict(launch.pop("env", {}))
+    done = lc._pin_opt_in_env(
+        [binary, "-m", model, *args], env, architecture = "inkling2_loop", **launch
+    )
+    return env if ENV in done else {}
+
+
+def test_inkling_2_lends_on_a_12gb_rtx_40_or_50(tmp_path, linux, monkeypatch):
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    (tmp_path / "old").mkdir()
+    (tmp_path / "new").mkdir()
+    old, new = _build(tmp_path / "old", kept = True), _repaired(_build(tmp_path / "new", kept = True))
+    lent = {ENV: "20480", **dict(lc._KV_LEND_KEEP_SETS)}
+    assert _ink12(new) == _ink12(new, cuda_sm = 89) == lent and _ink12(old) == {}
+    free = {mib: _ink12(new, gpu_free_mib = (mib,)) for mib in (11264, 11265, 12288, 12289)}
+    assert free == {11264: {}, 11265: lent, 12288: lent, 12289: {}}
+    ctx = {n: _ink12(new, _but("-c", n)) for n in ("131071", "131072", "163840", "163841")}
+    assert ctx == {"131071": {}, "131072": lent, "163840": lent, "163841": {}}
+    # Not timed: another card, two cards, Radeon.
+    for other in (
+        {"cuda_sm": 86},
+        {"cuda_sm": None},
+        {"n_gpus": 2},
+        {"backend": "rocm"},
+        {"link_gbps": 7.877},
+        {"link_gbps": None},
+    ):
+        assert _ink12(new, **other) == {}, other
+    assert _ink12(new, model = "Inkling-2-Mini-UD-Q4_K_XL.gguf") == {}
+    for flag, value in (
+        ("--parallel", "2"),
+        ("--ubatch-size", "1024"),
+        ("--cache-type-k", "f16"),
+        ("--cache-type-v", "f16"),
+        ("--load-mode", "mmap"),
+        ("--spec-type", "ngram-mod,draft-dflash"),
+    ):
+        assert _ink12(new, _but(flag, value)) == {}, (flag, value)
+    # A lending setting of the user's own stays alone.
+    assert _ink12(new, env = {f"{ENV}_STEP": "4096"}) == {}
+
+
+@pytest.mark.parametrize("name", ["_x86_64_linux", "_is_wsl"])
+def test_inkling_2_on_12gb_lends_on_native_linux_only(tmp_path, linux, monkeypatch, name):
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    binary = _repaired(_build(tmp_path, kept = True))
+    assert _ink12(binary)
+    monkeypatch.setattr(lc, name, lambda: name == "_is_wsl")
+    assert _ink12(binary) == {}
+
+
+def test_inkling_2_on_12gb_keeps_its_switch(tmp_path, linux, monkeypatch):
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    binary = _repaired(_build(tmp_path, kept = True))
+    monkeypatch.setenv(SWITCH, "off")
+    assert _ink12(binary) == {}
+
+
 @pytest.mark.parametrize("arch", ["qwen4exp", "nemochonk", "qwen35moe", "qwen3moe", None])
 def test_unmeasured_archs_are_left_alone(tmp_path, arch):
     done, env = _run(_build(tmp_path), G12, arch = arch)
@@ -519,6 +612,10 @@ def test_every_lending_plan_needs_the_growth_fix(tmp_path, monkeypatch, arch, ar
 
 def test_every_lend_row_keeps_the_shared_conditions():
     rows = [r for r in lc._PIN_OPT_INS if r.env == ENV]
+    ink12 = rows.pop(next(i for i, r in enumerate(rows) if r.when is lc._inkling2_12gb_lends))
+    assert ink12.archs == lc._INKLING2_ARCHS and ink12.cuda_sms == {89, 120} and ink12.single_gpu
+    assert (ink12.free_mib, ink12.value, ink12.switch) == ((11264, 12288), "20480", SWITCH)
+    assert ink12.sets == lc._KV_LEND_KEEP_SETS and ink12.drops == ((SHARE, "1"),)
     assert [(r.archs, r.backends, r.free_mib) for r in rows] == [
         (lc._GEMMA4_ARCHS, frozenset({"cuda"}), (10240, 13312)),
         (lc._GEMMA4_ARCHS, frozenset({"cuda"}), (10240, 13312)),

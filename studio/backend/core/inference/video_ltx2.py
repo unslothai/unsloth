@@ -251,7 +251,7 @@ def read_checkpoint_header(checkpoint_path: Path | str) -> dict[str, tuple[int, 
 
 
 # Keyed by file identity and stamps, so an edited or replaced file is re-read.
-_LTX23_VERDICTS: dict[tuple, bool] = {}
+_LTX23_VERDICTS: dict[tuple, int] = {}
 _LTX23_VERDICTS_LOCK = threading.Lock()
 _LTX23_VERDICTS_MAX = 256
 
@@ -272,30 +272,34 @@ def _checkpoint_stamp(checkpoint_path: Path | str) -> Optional[tuple]:
         return None
 
 
-def is_ltx23_checkpoint(checkpoint_path: Path | str) -> bool:
-    """True for 9-row LTX-2.3 modulation tables (2.0 has 6 rows); an unreadable header gives False."""
+def ltx_table_rows(checkpoint_path: Path | str) -> int:
+    """Rows of the modulation table: 9 in LTX-2.3 and 2.5, 6 in LTX-2; 0 where the header does not tell."""
     stamp = _checkpoint_stamp(checkpoint_path)
     if stamp is not None:
         with _LTX23_VERDICTS_LOCK:
-            verdict = _LTX23_VERDICTS.get(stamp)
-        if verdict is not None:
-            return verdict
+            rows = _LTX23_VERDICTS.get(stamp)
+        if rows is not None:
+            return rows
     try:
         header = read_checkpoint_header(checkpoint_path)
     except Exception as exc:  # noqa: BLE001
         logger.warning("video.ltx2_header_probe_failed: %s", exc)
-        return False
-    verdict = False
+        return 0
+    rows = 0
     for name, shape in header.items():
         if name.endswith("transformer_blocks.0.scale_shift_table"):
-            verdict = 9 in shape
+            rows = next((n for n in (9, 6) if n in shape), 0)
             break
     if stamp is not None:
         with _LTX23_VERDICTS_LOCK:
             if len(_LTX23_VERDICTS) >= _LTX23_VERDICTS_MAX:
                 _LTX23_VERDICTS.clear()
-            _LTX23_VERDICTS[stamp] = verdict
-    return verdict
+            _LTX23_VERDICTS[stamp] = rows
+    return rows
+
+
+def is_ltx23_checkpoint(checkpoint_path: Path | str) -> bool:
+    return ltx_table_rows(checkpoint_path) == 9
 
 
 def assert_not_ltx25_checkpoint(checkpoint_path: Path | str) -> None:

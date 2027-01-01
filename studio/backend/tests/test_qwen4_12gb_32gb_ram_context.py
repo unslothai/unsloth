@@ -24,6 +24,19 @@ CELL = "cuda-linux|qwen4_35b_a3b_{}|v12|g4|r32|{}".format
 
 
 # The same card just below the limit starts a context set by hand as before.
+# 12 GB RTX 40 cards read prompts in groups of 6,144 tokens, but only in Studio's own launch.
+RTX_40 = {"cuda_card": ("NVIDIA GeForce RTX 4070", "8.9"), "total_mib": 12282, "free_mib": 11600}
+GROUPED = {"timed": {}, "super": {"cuda_card": ("NVIDIA GeForce RTX 4070 SUPER", "8.9")}}
+GROUPED["on"] = {"ctx": 65536, "env": {"UNSLOTH_MOE_PROMPT_JOIN": "on"}}
+UNGROUPED = {
+    "panel": {"ctx": 65536},
+    "argument": {"extra_args": ["--ubatch-size", "1536"]},
+    "variable": {"env": {"LLAMA_ARG_N_PARALLEL": "1"}},
+    "desktop": {"free_mib": 11000},
+    "in_wsl": {"wsl": True},
+    "rtx30": {"cuda_card": ("NVIDIA GeForce RTX 3060", "8.6")},
+    "rtx50": {"cuda_card": ("NVIDIA GeForce RTX 5070", "12.0")},
+}
 TYPED = {"ctx": {"ctx": 32768}, "arg": {"extra_args": ["-c", "32768"]}, "ctx48": {"ctx": 49152}}
 
 
@@ -35,6 +48,7 @@ def plans(tmp_path_factory):
         for free in (10240, 10800, 11519):
             profiles[f"{name}_{free}"] = {"free_mib": free, "avail_mib": 30720, **more}
     profiles["auto_10240"] = {"free_mib": 10240, "avail_mib": 30720}
+    profiles.update({k: {**RTX_40, **more} for k, more in {**GROUPED, **UNGROUPED}.items()})
     ids = [CELL("q4kxl", k) for k in profiles]
     ids += [CELL("iq3xxs", k) for k in ("desk", "full")]
     release = {"LAUNCH_PLAN_RELEASE": "1"}
@@ -69,3 +83,15 @@ def test_a_typed_32768_keeps_eight_bits_and_the_drafter(plans, name):
             want = H.flag(plans[CELL("q4kxl", "auto_10240")][0]["argv"], flag)
             assert H.flag(plan["argv"], flag) == want, (free, flag)
         assert "LLAMA_KV_LEND" not in plan["env_added"], free
+
+
+def test_only_studio_s_own_launch_on_a_12_gb_rtx_40_groups_its_prompts(plans):
+    def group(name):
+        env = plans[CELL("q4kxl", name)][0]["env_added"]
+        return env.get("LLAMA_MOE_PROMPT_JOIN"), env.get("LLAMA_MOE_LAYER_MAJOR_BATCH")
+
+    assert {k: group(k) for k in GROUPED} == dict.fromkeys(GROUPED, ("2", "6144"))
+    assert {k: group(k) for k in UNGROUPED} == dict.fromkeys(UNGROUPED, (None, None))
+    timed, panel = (plans[CELL("q4kxl", k)][0]["argv"] for k in ("timed", "panel"))
+    for flag in ("-c", "--ubatch-size", "--batch-size", "--fit-target", "--spec-draft-n-max"):
+        assert H.flag(timed, flag) == H.flag(panel, flag), flag
