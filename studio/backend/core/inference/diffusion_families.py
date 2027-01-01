@@ -3271,21 +3271,20 @@ def _picked_text_encoder_quant() -> Optional[str]:
 
 # 9B's 16-bit encoder (15.3 GiB) never stays in these Macs' GPU memory; 4B keeps BF16 (Q8_0 changes its pictures more).
 _SMALL_MAC_MIB = 34 * 1024
+# Nor in the RAM of a PC with 16 GB, where the engine reads it from the disk for every new prompt.
+_SMALL_PC_MIB = 18 * 1024
 
 
-def _small_mac_text_encoder_quant(encoders: tuple[tuple[str, str, str], ...]) -> Optional[str]:
+def _small_computer_text_encoder_quant(encoders: tuple[tuple[str, str, str], ...]) -> Optional[str]:
     if encoders is not _FLUX2_KLEIN_9B_SD_CPP_TEXT_ENCODERS:
         return None
+    from .diffusion_small_host import host_ram_mib
     from .sd_cpp_args import apple_silicon_machine
 
-    if not apple_silicon_machine():
+    total, _free = host_ram_mib()
+    if total is None or total > (_SMALL_MAC_MIB if apple_silicon_machine() else _SMALL_PC_MIB):
         return None
-    from .diffusion_memory import _system_memory_mib
-
-    total, _free = _system_memory_mib()
-    if total is None or total > _SMALL_MAC_MIB:
-        return None
-    # A Mac that already has only the complete 16-bit file keeps it: no download, same pictures for the same seed.
+    # A computer that already has only the complete 16-bit file keeps it: no download, same pictures for the same seed.
     from .diffusion import DiffusionBackend
 
     repo, large, _kind = encoders[0]
@@ -3482,7 +3481,7 @@ def sd_cpp_text_encoders_for(
         ):
             encoders = _FLUX2_KLEIN_9B_SD_CPP_TEXT_ENCODERS
     return _with_text_encoder_quant(
-        encoders, sd_cpp_text_encoder_quant() or _small_mac_text_encoder_quant(encoders)
+        encoders, sd_cpp_text_encoder_quant() or _small_computer_text_encoder_quant(encoders)
     )
 
 
