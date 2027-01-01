@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 
 MAC_NATIVE_WHEN_SHORT_ENV = "UNSLOTH_DIFFUSION_MAC_NATIVE_WHEN_SHORT"
 APU_NATIVE_WHEN_SHORT_ENV = "UNSLOTH_DIFFUSION_APU_NATIVE_WHEN_SHORT"
+WINDOWS_NATIVE_WHEN_SHORT_ENV = "UNSLOTH_DIFFUSION_WINDOWS_NATIVE_WHEN_SHORT"
 
 # Mirrors sd.cpp's auto-fit (src/core/backend_fit.cpp).
 _ENGINE_COMPUTE_MIB = 2048
@@ -190,6 +191,22 @@ def _published_base(fam: DiffusionFamily, base_repo: str) -> bool:
     return base in {k.lower() for k in known}
 
 
+def memory_is_picked(request: Any) -> bool:
+    from core.inference.diffusion_memory import MEMORY_MODE_AUTO, normalize_memory_mode
+    mode = normalize_memory_mode(getattr(request, "memory_mode", None))
+    return mode not in (None, MEMORY_MODE_AUTO) or bool(getattr(request, "cpu_offload", False))
+
+
+def _windows_engine_instead(repo_id: str, gguf_filename: str, gpu_ordinal: Optional[int]) -> bool:
+    from core.inference.diffusion_memory import snapshot_device_memory
+    from core.inference.diffusion_windows_room import engine_instead
+
+    memory = snapshot_device_memory(resolve_diffusion_device_target(ordinal = gpu_ordinal))
+    return memory.memory_kind == "discrete_vram" and engine_instead(
+        repo_id, gguf_filename, memory.total_mib
+    )
+
+
 def gguf_outgrows_torch(
     fam: Optional[DiffusionFamily],
     repo_id: str,
@@ -203,6 +220,7 @@ def gguf_outgrows_torch(
     allow_oversized: bool = False,
     allow_network: bool = True,
     gpu_ordinal: Optional[int] = None,
+    memory_picked: bool = False,
 ) -> bool:
     """load_blocker names an option only PyTorch honours; allow_oversized is the user's Load anyway."""
     from core.inference.diffusion_memory import _unified_oversize_env, apu_memory_at_best
@@ -213,9 +231,11 @@ def gguf_outgrows_torch(
         return False
     try:
         target = resolve_diffusion_device_target()
-        switch = {"mps": MAC_NATIVE_WHEN_SHORT_ENV, "rocm": APU_NATIVE_WHEN_SHORT_ENV}.get(
-            target.backend
-        )
+        switch = {
+            "mps": MAC_NATIVE_WHEN_SHORT_ENV,
+            "rocm": APU_NATIVE_WHEN_SHORT_ENV,
+            "cuda": WINDOWS_NATIVE_WHEN_SHORT_ENV if sys.platform == "win32" else None,
+        }.get(target.backend)
         if switch is None or not family_sd_cpp_supported(fam):
             return False
         if os.environ.get(switch, "").strip().lower() in ("0", "false", "no", "off"):
@@ -230,6 +250,10 @@ def gguf_outgrows_torch(
                 engine = "sd_cpp", family = fam.name, model_kind = "gguf", transformer_quant = None
             ):
                 return False
+        if target.backend == "cuda":
+            return not memory_picked and _windows_engine_instead(
+                repo_id, gguf_filename, gpu_ordinal
+            )
         size = _gguf_bytes(repo_id, gguf_filename, hf_token, allow_network)
         base = resolve_base_repo(fam, base_repo or named_variant_base(fam, repo_id, gguf_filename))
         if not (base_repo or "").strip():

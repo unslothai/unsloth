@@ -59889,7 +59889,7 @@ async def _outgrows_torch_kwarg(
     allow_network: bool = True,
     gpu_ordinal: Optional[int] = None,
 ) -> dict[str, bool]:
-    from core.inference.mac_native_route import gguf_outgrows_torch
+    from core.inference.mac_native_route import gguf_outgrows_torch, memory_is_picked
     outgrows = await asyncio.to_thread(
         gguf_outgrows_torch,
         fam,
@@ -59903,6 +59903,7 @@ async def _outgrows_torch_kwarg(
         allow_oversized = bool(request.allow_oversized_load),
         allow_network = allow_network,
         gpu_ordinal = gpu_ordinal,
+        memory_picked = memory_is_picked(request),
     )
     return {"outgrows_torch": True} if outgrows else {}
 

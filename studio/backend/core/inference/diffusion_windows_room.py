@@ -55,16 +55,27 @@ _SMALLER = {
 _WINDOWS_MIB = 3_072
 
 
+# The picture engine without PyTorch, Q4_K_M: the lowest limit that it was seen to draw with, up to this card.
+_ENGINE_DRAWS: dict[str, tuple[int, int]] = {
+    "flux.2-klein-4b": (_CARD_12_GB, 14_900),
+    "z-image-turbo": (_CARD_12_GB, 14_900),
+}
+
+
 def _leaf(repo: Any) -> str:
     from .media_offers import _leaf as leaf
     return leaf(str(repo or ""))
+
+
+def _rows(repo: Any) -> tuple[_Measured, ...]:
+    return _MODELS[_leaf(repo)][1]
 
 
 def asked_about(kind: str, asked: dict) -> bool:
     """A measured model on Windows with the settings of the measurement."""
     if sys.platform != "win32" or _leaf(asked.get("repo_id")) not in _MODELS:
         return False
-    if kind == "gguf" and not re.search(r"q4_k_m\.gguf$", str(asked.get("gguf_filename")), re.I):
+    if kind == "gguf" and not _is_q4_k_m(asked.get("gguf_filename")):
         return False
     from .diffusion_memory import MEMORY_MODE_AUTO, normalize_memory_mode
     from .diffusion_precision import normalize_te_quant
@@ -79,6 +90,21 @@ def asked_about(kind: str, asked: dict) -> bool:
         and normalize_te_quant(asked.get("text_encoder_quant")) is None
         and (kind == "pipeline" or _is_auto(asked.get("transformer_quant")))
     )
+
+
+def _is_q4_k_m(filename: Any) -> bool:
+    return re.search(r"q4_k_m\.gguf$", str(filename), re.I) is not None
+
+
+def engine_instead(repo_id: str, gguf_filename: str, card_mib: Optional[int]) -> bool:
+    """In PyTorch this GGUF can end the server here, and the engine without PyTorch was seen to draw with less."""
+    drew = _ENGINE_DRAWS.get(_leaf(repo_id))
+    if drew is None or not card_mib or card_mib > drew[0] or not _is_q4_k_m(gguf_filename):
+        return False
+    if not any(answer(repo_id, "gguf", card_mib)):
+        return False
+    limit = _limit_mib()
+    return limit is not None and limit[0] >= drew[1]
 
 
 def _is_auto(quant: Any) -> bool:
