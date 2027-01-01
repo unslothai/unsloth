@@ -32,11 +32,11 @@ CASES = {
     ("cuda-linux", "q4kxl", "v48", "6000"): 0,
 }
 
-# Without pictures Auto keeps its context.
+# Without pictures only 24 GB on Linux had less than 256 MiB left.
 NO_PICTURES = {
     ("cuda-linux", "q4kxl", "v32", "5090"): 0,
     ("cuda-win", "q4kxl", "v32", "5090"): 0,
-    ("cuda-linux", "iq3xxs", "v24", "4090"): 0,
+    ("cuda-linux", "iq3xxs", "v24", "4090"): 10,
     ("cuda-win", "iq3xxs", "v24", "4090"): 0,
 }
 
@@ -85,10 +85,12 @@ def test_qwen4_whole_on_the_card_leaves_room_for_other_programs(tmp_path):
 def test_a_second_card_does_not_cost_the_launch_of_the_best_one(tmp_path):
     """Studio plans for both cards and for the best one, which the room makes shorter."""
     pairs = ("rtx4090+gtx1660", "rtx4090+rtx3090")
-    ids = [CELL("cuda-linux", "iq3xxs", "v24", p) for p in pairs]
+    profiles = dict(H.PROFILES)
+    profiles.update((p + "_text", {**H.PROFILES[p], "disable_vision": True}) for p in pairs)
+    ids = [CELL("cuda-linux", "iq3xxs", "v24", p + kind) for p in pairs for kind in ("", "_text")]
     release = {"LAUNCH_PLAN_RELEASE": "1"}
     runs = [(ids, {SWITCH: value}, release) for value in ("1", "0")]
-    on, off = H.plan_variants(tmp_path, runs, H.PROFILES)
+    on, off = H.plan_variants(tmp_path, runs, profiles)
     for i in ids:
         new, old = on[i][0], off[i][0]
         assert int(H.flag(new["argv"], "-c")) < int(H.flag(old["argv"], "-c")), i
