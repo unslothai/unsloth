@@ -113,3 +113,46 @@ def test_the_projector_in_ram_keeps_less_room_but_not_none(tmp_path):
     assert "--no-mmproj-offload" in argv
     # 180,480 with the usual 3% of the card free, 737 MiB.
     assert int(H.flag(argv, "-c")) == 177920
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_the_room_does_not_move_the_projector_with_a_kv_type_by_hand(tmp_path):
+    """2,560 tokens less made the encoder in RAM look not worth it, and the context fell from 173,056 to 128,768."""
+    by_hand = {
+        "panel": {"kv": "f16"},
+        "variable": {"env": {"LLAMA_ARG_CACHE_TYPE_K": "f16", "LLAMA_ARG_CACHE_TYPE_V": "f16"}},
+    }
+    arms = {"auto": {**RTX_4090, "free_mib": 22300}}
+    for free in (22100, 22220, 22300, 22360):
+        arms.update(
+            (f"{how}{free}", {**RTX_4090, "free_mib": free, **v}) for how, v in by_hand.items()
+        )
+    cells = {name: CELL("cuda-linux", "iq3xxs", "v24", name) for name in arms}
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    on, off = (
+        {name: run[cell][0]["argv"] for name, cell in cells.items()}
+        for run in H.plan_variants(
+            tmp_path, [([*cells.values()], {SWITCH: v}, release) for v in ("1", "0")], arms
+        )
+    )
+    for name in arms:
+        new, old = int(H.flag(on[name], "-c")), int(H.flag(off[name], "-c"))
+        assert new == (old if name == "auto" else old - 2560), name
+        assert ("--no-mmproj-offload" in on[name]) == (name != "auto"), name
+        assert ("--no-mmproj-offload" in off[name]) == (name != "auto"), name
+
+
+@pytest.mark.parametrize("gave, stays", [(0, False), (2560, True)])
+def test_settle_counts_the_room_back(gave, stays):
+    import core.inference.llama_cpp as lc
+
+    today = lc._one_card.Plan(slots = 1, drafter = True, ctx = 126_464, full_kv = True, gpu_projector = True)
+    plan = lc._ProjectorInRamPlan(today, older_rule = True)
+    in_ram = today._replace(ctx = 168_192, gpu_projector = False)
+    if stays:
+        plan.settle(in_ram, False, room_gave = gave)
+        # A restart after a crash starts from this launch, as it did before the room.
+        assert plan.by_older_rule
+    else:
+        with pytest.raises(lc._ProjectorInRamPlan):
+            plan.settle(in_ram, False, room_gave = gave)
