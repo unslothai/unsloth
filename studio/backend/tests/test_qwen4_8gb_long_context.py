@@ -84,6 +84,7 @@ SAME = {
     ),
 }
 OWN_LEND = {
+    "typed_own_room": _card(ctx = 131072, env = {"LLAMA_KV_LEND_REPLY_ROOM": "2048"}),
     "typed_own_lend": _card(ctx = 131072, n_ubatch = 1024, env = {"LLAMA_KV_LEND": "4096"}),
     "typed_rtx30_own_lend": _card(
         "NVIDIA GeForce RTX 3070",
@@ -106,6 +107,8 @@ OFF = (
     {"LLAMA_KV_LEND": "0"},
     {"LLAMA_KV_LEND": "4096"},
     {"LLAMA_KV_LEND_KEEP": "0"},
+    {"LLAMA_KV_LEND_REPLY_ROOM": "2048"},
+    {"LLAMA_KV_LEND_STEP": "4096"},
 )
 
 
@@ -145,7 +148,7 @@ def test_every_other_launch_stays(plans, name):
 
 
 @pytest.mark.parametrize("name", OWN_LEND)
-def test_an_own_lent_size_keeps_the_usual_reserve_and_floor(plans, name):
+def test_an_own_lending_value_keeps_the_usual_reserve_and_floor(plans, name):
     on, off = plans[0][name]
     assert on[2] == off[2] and on[0]["env_added"] == off[0]["env_added"]
     assert H.flag(on[2], "--fit-target") == "768"
