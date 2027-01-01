@@ -23,7 +23,8 @@ const {
 const BACKEND = new URL("../../backend/", import.meta.url);
 
 function frozensetLiterals(source: string, name: string): string[] {
-  const start = source.indexOf(name);
+  // The definition, not a use further up.
+  const start = source.search(new RegExp(`^${name}\\b[^=\\n]*=`, "m"));
   assert.ok(start >= 0, `${name} is gone from the backend; update this test`);
   const open = source.indexOf("frozenset(", start);
   assert.ok(open >= 0, `${name} is no longer a frozenset literal`);
