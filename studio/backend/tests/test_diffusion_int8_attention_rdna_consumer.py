@@ -39,14 +39,12 @@ def test_consumer_rdna_runs_the_gfx1201_head_dim_128_config(monkeypatch, arch):
 
 KLEIN = "Flux3Transformer2DModel"
 ZIMAGE = "ZImageTransformer2DModel"
-# Z-Image is measured on gfx1200 only.
 AUTO = {"gfx1200": frozenset({Q21, KLEIN, ZIMAGE}), "gfx1100": frozenset({Q21, KLEIN})}
 
 
 @pytest.mark.parametrize("arch", ["gfx1200", "gfx1100"])
 def test_consumer_rdna_linux_auto_races_only_the_measured_models(arch):
     assert D.ROCM_AUTO_DITS[(arch, "linux")] == AUTO[arch]
-    # Krea-2 is unmeasured.
     assert "Krea2Transformer2DModel" not in D.ROCM_AUTO_DITS[(arch, "linux")]
     assert (arch, "win32") not in D.ROCM_AUTO_DITS
 
