@@ -713,3 +713,16 @@ def test_the_files_a_job_makes_are_listed(ws):
         (ws / name).write_text("x")
     listed = [name for name in (*made, *hidden, "MEMORY.md") if workspace.made_by_agent(name)]
     assert listed == list(made)
+
+
+def test_two_jobs_deleted_in_one_second_are_both_thrown_away_for_good(monkeypatch):
+    trash = workspace.home() / "jobs" / ".trash"
+    for goal in ("one", "two"):
+        workspace.write_job_goal("news", goal)
+        workspace.remove_job_files("news")
+    assert len(list(trash.iterdir())) == 2 and not (workspace.home() / "jobs" / "news").exists()
+    delivery.prune_trash()
+    assert len(list(trash.iterdir())) == 2
+    monkeypatch.setattr(delivery, "FINISHED_KEEP_S", -60)
+    delivery.prune_trash()
+    assert list(trash.iterdir()) == []

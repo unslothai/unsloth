@@ -716,7 +716,8 @@ def remove_job_files(slug: str) -> None:
     trash = home() / "jobs" / ".trash"
     trash.mkdir(exist_ok = True)
     stamp = datetime.now().strftime("%Y%m%d%H%M%S")
-    target = trash / f"{slug}-{stamp}-{uuid.uuid4().hex[:6]}"
+    # The time comes last: prune_trash reads it there.
+    target = trash / f"{slug}-{uuid.uuid4().hex[:6]}-{stamp}"
     try:
         os.replace(directory, target)
     except OSError:
