@@ -332,6 +332,7 @@ def _refresh() -> None:
                 quick, slow = wait(asked, timeout = _FIRST_LISTS_S)
                 if any(done.result() for done in quick):
                     _publish()
+                _ready.set()
                 if any([done.result() for done in as_completed(slow)]):
                     _publish()
     except Exception as error:
