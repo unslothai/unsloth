@@ -610,6 +610,7 @@ class _SureAnswers:
                 continue
             end = start + len(self.answer)
             head, seen = text[:end], end + self.room
+            # After an empty first answer, a later one must not speak for the row: it may be cut off, or empty too.
             markers = self.answer, end, seen + len(self.answer)
             stop = text.find(*markers)
             if stop >= 0 and self._most_tokens(text[:seen]) <= self.limit:
