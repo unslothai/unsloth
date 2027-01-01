@@ -9789,8 +9789,16 @@ def _metal_short_context(
                 return _MetalContext(goal, n, quant, copies, _LLAMA_CACHE_RAM_DEFAULT_MIB)
             if n > 1 and need <= limit and not any(p(goal) <= limit for _, _, p, _, _ in layouts):
                 # A second live chat beats the last few hundred MiB of saved chats, unless an earlier layout fits.
-                return saved(goal, n, quant, copies, n * size, need)
+                plan = saved(goal, n, quant, copies, n * size, need)
+                if plan.checkpoints or not copies:
+                    return plan
             layouts.append((n, quant, price, copies, n * size))
+
+    # Without a rewind point the turn after a long thinking reply reads the whole chat again: fewer chats or Q8 first.
+    for n, quant, price, copies, per in layouts:
+        plan = saved(goal, n, quant, copies, per, price(goal)) if price(goal) <= limit else None
+        if plan and plan.checkpoints:
+            return plan
 
     for n, quant, price, copies, per in layouts:
         lo = max(floor, (best.ctx if best else current) + 1)
@@ -9799,11 +9807,14 @@ def _metal_short_context(
         if price(goal) <= limit:
             return saved(goal, n, quant, copies, per, price(goal))
         lo, hi = (lo + 255) // 256, goal // 256
-        if lo > hi or price(lo * 256) > limit:
+        room = min(budget, host - _CACHE_RAM_MIN_USEFUL_MIB - math.ceil(per)) if copies else limit
+        if price(lo * 256) > room and not (best and best.checkpoints):
+            room = limit
+        if lo > hi or price(lo * 256) > room:
             continue
         while lo < hi:
             mid = (lo + hi + 1) // 2
-            if price(mid * 256) <= limit:
+            if price(mid * 256) <= room:
                 lo = mid
             else:
                 hi = mid - 1

@@ -179,11 +179,14 @@ def test_selection_order_and_reserves():
     assert choose(budget = 12200, host = 20600).slots == 1
     one = choose(budget = 12200, host = 13000)
     assert (one.ctx, one.slots, one.q8) == (32768, 1, False)
+    # Four chats at Q8 fit, but without a rewind point, so two.
     plan = choose()
+    assert (plan.ctx, plan.slots, plan.q8, plan.checkpoints) == (32768, 2, True, 2)
+    plan = choose(host = 12100)
     assert (plan.ctx, plan.slots, plan.q8) == (32768, 4, True)
-    assert plan.cache >= 256 and plan.checkpoints < 2
-    assert 11424 + plan.cache + plan.checkpoints * 400 <= 12000
-    for host, cache, copies in ((12464, 640, 1), (12463, 639, 1), (12900, 676, 2), (12000, 576, 0)):
+    assert plan.cache >= 256 and plan.checkpoints == 1
+    assert 11424 + plan.cache + plan.checkpoints * 400 <= 12100
+    for host, cache, copies in ((12464, 640, 1), (12463, 639, 1), (12900, 676, 2), (12080, 256, 1)):
         plan = choose(host = host)
         assert (plan.cache, plan.checkpoints) == (cache, copies), host
     small = lambda n, q: (lambda c: 10000 + 100 * n + c / (32 if q else 16), 24, 25)
@@ -200,6 +203,41 @@ def test_selection_order_and_reserves():
     assert choose(ceiling = 4096).ctx == 4096
     assert choose(current = 65536) is None
     assert choose(budget = 10).ctx == 8192
+
+
+# Gemma 4 12B: MiB at 32,768 tokens per chat count and K/V type; a snapshot of one chat takes 320 (Q8: 170).
+def _gemma_12b(n, q):
+    need = {1: (8927, 8349), 2: (9320, 8593), 4: (10108, 9080)}[n][q]
+    return (lambda c: need - (32768 - c) * (0.02 if q else 0.04)), 2, 170 if q else 320
+
+
+@pytest.mark.parametrize(
+    "host, want",
+    [
+        (10700, (32768, 2, False, 1, 740)),  # one snapshot per chat fits beside two chats
+        (10035, (32768, 1, False, 2, 468)),
+        (9477, (32768, 2, True, 1, 544)),
+    ],
+)
+def test_a_longer_start_keeps_a_rewind_point(host, want):
+    plan = choose(current = 3328, budget = 9400, host = host, layout = _gemma_12b)
+    assert plan[:5] == want
+    # A model that never goes back to a snapshot keeps its second chat.
+    plain = lambda n, q: (_gemma_12b(n, q)[0], 0, 320)
+    plan = choose(current = 3328, budget = 9400, host = host, layout = plain)
+    assert (plan.slots, plan.q8) == ((1 if host < 9577 else 2), False)
+
+
+def test_a_shorter_start_keeps_a_rewind_point_for_a_few_hundred_tokens():
+    layout = lambda n, q: (lambda c: 5000 + c / 64, copies, 12)
+    copies = 0
+    full = choose(slots = 1, budget = 9000, host = 5550, layout = layout, q8 = False)
+    copies = 5
+    plan = choose(slots = 1, budget = 9000, host = 5550, layout = layout, q8 = False)
+    assert full.ctx - 1024 <= plan.ctx < full.ctx and plan.checkpoints == 1
+    # Never below the floor for it.
+    plan = choose(slots = 1, budget = 9000, host = 5384, layout = layout, q8 = False)
+    assert (plan.ctx, plan.checkpoints) == (8192, 0)
 
 
 def test_q8_needs_a_metal_kernel():
