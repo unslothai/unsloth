@@ -60,7 +60,6 @@ type DeepPartial<T> = T extends readonly unknown[]
 export type PersonalizationUpdate = Pick<Personalization, "version"> &
   DeepPartial<Pick<Personalization, "profile" | "appearance">>;
 
-/** The server will never accept this data, so sending it again cannot help. */
 export class PersonalizationRejectedError extends Error {}
 
 const REJECTED_STATUSES = [400, 413, 422];

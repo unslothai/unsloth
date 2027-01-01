@@ -89,7 +89,6 @@ const LINKED_CUSTOMIZATION_KEYS = [
   ["uiFont", "headingFont", "chatFont", "codeFont", "importedFonts"],
   ["sidebarNav", "sidebarNavAuto"],
 ] as const satisfies readonly (readonly (keyof AppearanceCustomization)[])[];
-// Fields that are sent together are kept together.
 const UNSENT_GROUPS: readonly (readonly string[])[] = [
   GREETING_KEYS.map((key) => `profile.${key}`),
   ["appearance.palette", "appearance.restorePalette"],
@@ -262,7 +261,6 @@ function editedNames(before: LiveSettings, now: LiveSettings): string[] {
       ? []
       : changedNames("customization", before.customization, now.customization)),
   ];
-  // A theme import picks the whole look, even values it did not change.
   if (before.replacedRevision !== now.replacedRevision) {
     names.push("appearance.palette");
     for (const key of Object.keys(now.customization)) {
@@ -468,7 +466,7 @@ export function usePersonalizationSync(enabled: boolean): void {
   const retryTimerRef = useRef(0);
   const retryPushRef = useRef<() => void>(() => undefined);
 
-  // After an account switch, this page's values must not reach the next account.
+  // This page's values must not reach the next account.
   const switchedAccount = useCallback(
     () => accountTransitionPending() || !sameBrowserAccount(accountRef.current),
     [],
@@ -601,7 +599,6 @@ export function usePersonalizationSync(enabled: boolean): void {
       setHydratedGeneration(generation);
       markPersonalizationHydrated(true);
     };
-    // Nothing is saved until this succeeds, so one failed request must not end it.
     const loadUntilDone = async () => {
       for (let failures = 0; !cancelled; failures += 1) {
         try {
@@ -619,7 +616,7 @@ export function usePersonalizationSync(enabled: boolean): void {
         const remote = await loadUntilDone();
         if (!remote || cancelled || switchedAccount()) return;
         noteEdits();
-        // Edits the server never got, from this load or an earlier session, beat its copy.
+        // Edits the server never got beat its copy.
         const unsent = new Set([...readUnsent(), ...unsentRef.current]);
         unsentRef.current = unsent;
         if (remote.saved) {

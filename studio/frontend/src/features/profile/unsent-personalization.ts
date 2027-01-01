@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Names only, as "section.field": the values are already in each setting's own store. */
+/** Names only, as "section.field". */
 export const UNSENT_PERSONALIZATION_KEY = "unsloth_unsent_personalization";
 
 export function readUnsent(): string[] {
@@ -26,7 +26,7 @@ export function addUnsent(names: readonly string[]): void {
       JSON.stringify([...stored, ...names.filter((name) => !stored.has(name))]),
     );
   } catch {
-    // The edit is still sent this session.
+    // ignore
   }
 }
 
