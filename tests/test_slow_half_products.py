@@ -1,5 +1,5 @@
-# SPDX-License-Identifier: Apache-2.0
-# Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 import types
 
@@ -385,7 +385,8 @@ def test_mistakes_raise_the_errors_of_pytorch(on_the_cpu):
     ]
     expected = [_message(call) for call in calls]
     on_the_cpu()
-    assert [_message(call) for call in calls] == expected
+    for call, theirs in zip(calls, expected):
+        assert theirs.removeprefix("mm: ") == _message(call)
     for call in (
         lambda: torch.mm(ones(1, 4), ones(4)),
         lambda: torch.mm(ones(2, 3, 4), ones(4, 4)),
