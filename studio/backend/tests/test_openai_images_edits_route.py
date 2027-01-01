@@ -154,6 +154,13 @@ def test_the_gallery_keeps_the_real_size_and_no_name_from_the_request(
     assert (record["width"], record["height"]) == _matched(KLEIN)
     assert (record["workflow"], record["reference_image_count"]) == ("reference", None)
     assert not list(tmp_path.parent.rglob("evil*"))
+    # Restore on the Images page needs the photos.
+    kept = image_gallery.source_image(record["id"], "init")
+    assert kept.read_bytes() == _png()
+    two = _files(_png(), _png((400, 400)))
+    assert _edit(client, two, output_format = "webp").status_code == 200
+    pair = image_gallery.list_images()[0]
+    assert image_gallery.source_image(pair["id"], "references-0").read_bytes() == _png((400, 400))
 
 
 def test_a_mask_reaches_each_model_the_way_it_reads_one(serve, tmp_path):
@@ -194,6 +201,8 @@ def test_a_mask_on_the_native_engine_keeps_the_size_of_the_photo(serve, tmp_path
     client = serve(_native(tmp_path, NATIVE["flux.3-klein"], server = True))
     response = _edit(client, _files(_png(), mask = _mask()), response_format = "b64_json")
     assert _size(response) == PORTRAIT
+    (record,) = image_gallery.list_images()
+    assert image_gallery.source_image(record["id"], "mask") is not None
 
 
 def test_what_cannot_be_done_is_said_before_the_model_runs(serve, fake_runtime, tmp_path):

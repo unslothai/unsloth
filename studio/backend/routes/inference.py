@@ -66506,7 +66506,7 @@ async def _generate_openai_images(
     *,
     edit: Any = None,
 ):
-    from core.inference import image_gallery
+    from core.inference import image_gallery, image_sources
     from core.inference.diffusion_engine_router import get_active_diffusion_engine
     from core.inference.gpu_arbiter import DIFFUSION
     from core.inference import openai_image_edits
@@ -66744,6 +66744,19 @@ async def _generate_openai_images(
             )
         return saves
 
+    def _gallery_records() -> Iterator[dict]:
+        with image_sources.saving():
+            if edit is not None:
+                marks = edit_kwargs.get("localized_edit")
+                recipe["sources"] = image_sources.record(
+                    image_gallery.gallery_dir(),
+                    init_image = edit.photos[0],
+                    mask_image = edit_kwargs.get("mask_image"),
+                    marks = marks.image if marks else None,
+                    reference_images = edit.photos[1:],
+                )
+            yield from image_gallery.save_many(_gallery_saves())
+
     def _persist() -> list[ImageGenerationData]:
         try:
             return _saved()
@@ -66760,7 +66773,7 @@ async def _generate_openai_images(
         items: list[ImageGenerationData] = []
         _yield_to_next_render(backend)
         with image_gallery.keep_written_bytes() as written:
-            for record in image_gallery.save_many(_gallery_saves()):
+            for record in _gallery_records():
                 if want_b64:
                     png = written.pop(record["id"], None)
                     encoded = (
@@ -66782,7 +66795,7 @@ async def _generate_openai_images(
         _diffusion_persist_active += 1
         try:
             with account_access.media_generation("diffusion"):
-                await asyncio.to_thread(lambda: list(image_gallery.save_many(_gallery_saves())))
+                await asyncio.to_thread(lambda: list(_gallery_records()))
         except Exception as exc:  # noqa: BLE001 (the client already has its image)
             logger.error("openai_images.persist_failed: %s", exc)
         finally:

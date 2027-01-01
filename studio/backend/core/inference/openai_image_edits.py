@@ -49,9 +49,15 @@ class Edit:
         """Why this model cannot do it, before it is loaded. None also for a family known only then."""
         from core.inference.diffusion import _family_workflows
         from core.inference.diffusion_conditioning import conditioning_capabilities
-        from core.inference.media_locality import detected_image_family, normalized_pick
+        from core.inference.media_locality import (
+            detected_image_family,
+            normalized_pick,
+            predicted_engine,
+        )
+        from core.inference.sd_cpp_engine import ENGINE_SD_CPP
 
-        fam = detected_image_family(normalized_pick(pick))
+        found = normalized_pick(pick)
+        fam = detected_image_family(found)
         if fam is None:
             return None
         workflows = _family_workflows(fam)
@@ -59,11 +65,9 @@ class Edit:
             return None if edit_workflow(workflows) else CANNOT_EDIT_MSG.format(model = pick.model_id)
         localized = conditioning_capabilities(fam, workflows)["localized_edit_modes"]
         # sd.cpp can inpaint with some families that have no PyTorch pipeline for it.
-        if (
-            "inpaint" in workflows
-            or "mask" in localized
-            or getattr(fam, "sd_cpp_init_image", False)
-        ):
+        if "inpaint" in workflows or "mask" in localized:
+            return None
+        if fam.sd_cpp_init_image and predicted_engine(found, fam) == ENGINE_SD_CPP:
             return None
         return NO_MASK_MSG.format(model = pick.model_id)
 
