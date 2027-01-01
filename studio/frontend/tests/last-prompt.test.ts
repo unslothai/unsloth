@@ -233,3 +233,20 @@ test("text typed just before another account signs in is not written back", asyn
     }, localStorage)();
   }
 });
+
+test("text that is stored while the switch still deletes databases does not stay", async () => {
+  const { browser, localStorage } = accountBrowser("alice");
+  await withPageStorage(async () => {
+    const page = openPage({ create: "" });
+    await page.shown();
+    await page.show({ create: "alice's words" });
+    const switched = transitionBrowserAccount("bob", "/images", () => {}, browser, () => Promise.resolve());
+    const { deleteDatabase } = browser.indexedDB;
+    browser.indexedDB.deleteDatabase = (name) => {
+      page.hide();
+      return deleteDatabase(name);
+    };
+    await switched;
+    assert.equal(draft("create"), "never saved");
+  }, localStorage)();
+});
