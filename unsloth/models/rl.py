@@ -949,11 +949,12 @@ pass
 
 {RLTrainer_extras}
 
+from unsloth.models.rl_replacements import refused_trainer_leaves_model
 class Unsloth{RLTrainer_name}(_Unsloth{RLTrainer_name}):
     """
     {__RLTrainer_doc__}
     """
-    def __init__({RLTrainer_arguments},
+{RLTrainer_decorator}    def __init__({RLTrainer_arguments},
         **kwargs
     ):
         if args is None: args = Unsloth{RLConfig_name}()
@@ -4154,6 +4155,10 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                 "from unsloth.trainer import _route_vision_assistant_only_loss\n"
                 "data_collator = _route_vision_assistant_only_loss(args, data_collator, model, __tokenizer, train_dataset, "
                 "eval_dataset if 'eval_dataset' in locals() else None)\n"
+                "from unsloth._unread_pictures import warn_unread_pictures\n"
+                "if (formatting_func if 'formatting_func' in locals() else None) is None:\n"
+                "    warn_unread_pictures(model, data_collator, train_dataset, "
+                "eval_dataset if 'eval_dataset' in locals() else None)\n"
             )
         data_collator_check += (
             "from unsloth_zoo.vision_utils import UnslothVisionDataCollator\n"
@@ -4885,6 +4890,10 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         if trainer_file == "sft_trainer"
         else "        args = config_for_trainer(args, locals().get('model'))\n",
         RLTrainer_extra_args = RLTrainer_extra_args,
+        RLTrainer_decorator = "    @refused_trainer_leaves_model(drop = "
+        f"{trainer_file in ('grpo_trainer', 'rloo_trainer')})\n"
+        if "model" in inspect.signature(RLTrainer.__init__).parameters
+        else "",
         RLTrainer_call_args = RLTrainer_call_args,
         RLTrainer_kwargs = ",**kwargs"[1 if RLTrainer_call_args.endswith(",") else 0 :],
         RLConfig_name = RLConfig_name,

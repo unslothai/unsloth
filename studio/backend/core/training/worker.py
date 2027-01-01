@@ -2695,7 +2695,7 @@ def _adapt_for_mlx_vlm(
         images = []
         videos = []
         messages = []
-        for msg in item.get("messages", []):
+        for msg in item.get("messages", item.get("conversations", [])):
             content = msg.get("content", "")
             if isinstance(content, list):
                 new_content = []
@@ -3917,6 +3917,16 @@ def _run_mlx_training(
 
         elif format_type:
             _send("status", status_message = f"Formatting dataset ({format_type})...")
+            from utils.datasets.chat_media import left_out_media
+            from utils.models import is_vision_model
+
+            problem = None
+            if format_type != "raw":
+                problem = left_out_media(dataset) or left_out_media(
+                    eval_dataset, "evaluation dataset"
+                )
+            if problem and is_vision_model(model_name, hf_token = hf_token):
+                raise ValueError(problem)
             # The MLX loader leaves the template of the Hub file as it is.
             from utils.datasets.chat_templates import with_loader_repairs
 
@@ -4654,6 +4664,10 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
     guard_hub_data_files()
     guard_dataset_media()
     allow_dataset_repos(config.get("hf_dataset"))
+
+    from utils.datasets.remote_images import drop_refused_opt_in
+
+    drop_refused_opt_in()
 
     if not config.get("allow_ambient", True):
         from hub.utils.hf_tokens import apply_token_to_child_env, hf_token_arg, is_anonymous
