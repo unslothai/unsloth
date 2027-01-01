@@ -911,8 +911,10 @@ def test_batches_too_long_for_graphs_do_not_count_as_passes_with_them(
     if kept < 28:
         assert not clock["beside"] and len(clock["graphs"]) == bc._GAIN_PASSES
         return
-    assert len(clock["beside"]) > len(clock["graphs"]) > 2
-    assert all(round(share, 6) == beside for share in clock["beside"])
+    assert sum(map(len, clock["beside"].values())) > len(clock["graphs"]) > 2
+    for shape, more in clock["beside"].items():
+        before = 0.1 + shape[0] * shape[1] * 1e-6
+        assert all(round(seconds / before, 6) == round(beside - 1, 6) for seconds in more)
 
 
 @pytest.mark.parametrize(
@@ -949,14 +951,18 @@ def test_what_the_long_batches_lose_counts_in_seconds(monkeypatch, room, beside,
 
 
 @pytest.mark.parametrize("slower, stays", [(1.0, True), (1.02, False)])
-def test_a_slower_long_batch_weighs_more_than_an_unchanged_short_one(monkeypatch, slower, stays):
+@pytest.mark.parametrize("replays, same, longest", [(12, 12, 12), (2, 42, 4)])
+def test_only_the_longest_batches_lose_kept_layers(
+    monkeypatch, replays, same, longest, slower, stays
+):
     _fake_pool(monkeypatch)
     monkeypatch.setattr(bc, "_gpu_mark", lambda device: 0.0)
     monkeypatch.setattr(bc, "_gpu_seconds", lambda start, end: end - start)
     clock = bc._CUDAGRAPH_STATE["auto"]["clock"]
     clock["plain"] = {"short": [0.1], "middle": [0.2], "long": [2.0]}
-    passes = [("short", "graphs", 0.07), ("middle", "beside", 0.2), ("long", "beside", 2 * slower)]
-    clock["marks"].extend((shape, kind, 0.0, seconds) for shape, kind, seconds in passes * 12)
+    passes = [("middle", "beside", 0.2)] * same + [("long", "beside", 2 * slower)] * longest
+    passes += [("short", "graphs", 0.07)] * replays
+    clock["marks"].extend((shape, kind, 0.0, seconds) for shape, kind, seconds in passes)
     clock["open"] = ("unseen", True, 0.0, bc._GRAPH_COSTS["compile"], bc._GRAPH_COSTS["graphs"])
     bc.training_pass_ended()
     assert clock["done"] and bc._CUDAGRAPH_STATE["off"] == (None if stays else "no gain")
