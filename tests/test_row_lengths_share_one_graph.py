@@ -13,8 +13,8 @@ torch = pytest.importorskip("torch")
 transformers = pytest.importorskip("transformers")
 
 needs_pass = pytest.mark.skipif(
-    sys.platform != "linux" or tuple(int(n) for n in torch.__version__.split(".")[:2]) < (2, 8),
-    reason = "needs a C++ compiler, and torch 2.8: older versions keep PyTorch's convolution",
+    sys.platform != "linux" or tuple(int(n) for n in torch.__version__.split(".")[:2]) < (2, 9),
+    reason = "needs a C++ compiler, and torch 2.9: older versions keep PyTorch's convolution",
 )
 
 _ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "unsloth")
@@ -144,6 +144,10 @@ def counted(monkeypatch):
 @needs_pass
 @pytest.mark.parametrize("kind", MODELS)
 def test_new_row_lengths_reuse_the_first_graphs(counted, kind):
+    if kind == "qwen3_next" and torch.__version__.startswith(("2.10.", "2.11.")):
+        pytest.skip(
+            "this torch writes C++ that does not compile for it, with PyTorch's convolution too"
+        )
     M = _load("_block_compile")
     torch.manual_seed(0)
     model = _model(kind).train()
@@ -293,11 +297,11 @@ def test_a_second_length_before_the_backward(counted, reentrant):
         cls.forward = getattr(cls.forward, "_unsloth_block_original", cls.forward)
 
 
-@pytest.mark.parametrize("version", [None, "2.7.1+cu126", "2.8.0", "2.14.1+cu130"])
-def test_torch_before_2_8_keeps_its_options(monkeypatch, version):
+@pytest.mark.parametrize(
+    "version,rows", [("2.7.1+cu126", 0), ("2.8.0", 0), ("2.9.0", 1), ("2.14.1+cu130", 1)]
+)
+def test_older_torch_keeps_its_options(monkeypatch, version, rows):
     passes = _load("_short_conv_pass")
-    if version is not None:
-        monkeypatch.setattr(torch, "__version__", version)
-    rows = tuple(int(n) for n in torch.__version__.split(".")[:2]) >= (2, 8)
+    monkeypatch.setattr(torch, "__version__", version)
     layer = torch.nn.ModuleDict({"conv": torch.nn.Conv1d(4, 4, 4, groups = 4)})
     assert list(passes.shifted_rows_options([layer])) == ["pre_grad_custom_pass"] * rows

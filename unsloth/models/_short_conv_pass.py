@@ -15,6 +15,8 @@ except ImportError:
     CustomGraphPass = object
 
 _MAX_KERNEL = 8
+# Inductor 2.7 cannot build the linear-attention backward in this form (KeyError); 2.8 is untested on a GPU.
+_MIN_TORCH = Version("2.9")
 _PARAMS = ("input", "weight", "bias", "stride", "padding", "dilation", "groups")
 _DEFAULTS = dict(bias = None, stride = 1, padding = 0, dilation = 1, groups = 1)
 
@@ -132,8 +134,8 @@ def shifted_rows_options(layers):
     names = [name for layer in layers for name, _ in layer.named_parameters() if "conv" in name]
     if not names or os.environ.get("UNSLOTH_CONV_AS_SHIFTED_ROWS", "1") == "0":
         return {}
-    if Version(torch.__version__.split("+")[0]) < Version("2.8"):
-        return {}  # Inductor 2.7 cannot build the linear-attention backward in this form (KeyError)
+    if Version(torch.__version__.split("+")[0]) < _MIN_TORCH:
+        return {}
     try:
         import torch._inductor.config as config
     except Exception:
