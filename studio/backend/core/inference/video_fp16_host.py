@@ -21,7 +21,7 @@ _PACKED_SHARE = 0.8
 
 
 def _dense_file_gb(fam: Any, repo: Optional[str], filename: Optional[str]) -> float:
-    """Float32 GB of a 16-bit checkpoint. 0 for a packed one: it stays packed, and maybe in its file."""
+    """Float32 GB of a 16-bit checkpoint. 0 for a packed one and for a float32 one, which stay in their file."""
     from .diffusion_comfy_quant import _read_header
     from .video_cpu_host import _checkpoint_size
 
@@ -30,7 +30,7 @@ def _dense_file_gb(fam: Any, repo: Optional[str], filename: Optional[str]) -> fl
     size, local = _checkpoint_size(repo, filename)
     if local is not None:
         header, _base = _read_header(local)
-        width = {"F64": 0.5, "F32": 1.0, "F16": 2.0, "BF16": 2.0}
+        width = {"F64": 0.5, "F16": 2.0, "BF16": 2.0}
         total = 0.0
         for key, entry in header.items():
             if key == "__metadata__":
@@ -38,12 +38,13 @@ def _dense_file_gb(fam: Any, repo: Optional[str], filename: Optional[str]) -> fl
             if entry["dtype"] not in _PLAIN_DTYPES or key.endswith(".comfy_quant"):
                 return 0.0
             first, last = entry["data_offsets"]
-            total += (last - first) * width.get(entry["dtype"], 1.0)
+            total += (last - first) * width.get(entry["dtype"], 0.0)
         return total / 1e9
     denoiser = float(fam.bf16_components_gb[0])
     if not size:
         return denoiser * 2.0
-    return size * 2.0 / 1e9 if size / 1e9 >= denoiser * _PACKED_SHARE else 0.0
+    sixteen_bit = denoiser * _PACKED_SHARE <= size / 1e9 < denoiser * 2.0 * _PACKED_SHARE
+    return size * 2.0 / 1e9 if sixteen_bit else 0.0
 
 
 def _float32_need(
@@ -57,9 +58,8 @@ def _float32_need(
     text_encoder_quant: Optional[str],
     speed_mode: Optional[str],
 ) -> Optional[tuple[float, float]]:
-    """(GB in all, GB of the text encoder) that the load holds in RAM, without its working memory."""
+    """(GB in all, GB of the text encoder) that the load converts in RAM: weights mapped from a file are not counted."""
     from . import video
-    from .diffusion_precision import normalize_te_quant
 
     denoiser, encoder, other = (float(gb) for gb in fam.bf16_components_gb)
     if model_kind == "single_file":
@@ -68,22 +68,23 @@ def _float32_need(
         dense = denoiser * 2.0
     else:
         return None  # another repository may hold a smaller denoiser
-    scheme, auto, dropped = video.settle_video_te_quant(
-        fam, text_encoder_quant, base = base, speed_mode = speed_mode, target = target
+    te_gb = (
+        0.0  # LTX-2: the released float32 encoder and the hosted fp8 one both stay in their files
     )
     if fam.name == "ltx-2.5":
-        from .video_ltx25 import ltx25_te_host_gb
+        from .video_ltx25_lowram import te_mapped_and_anon_gb
+
+        scheme = video.settle_video_te_quant(
+            fam, text_encoder_quant, base = base, speed_mode = speed_mode, target = target
+        )[0]
         other -= _LTX25_CONNECTORS_IN_FILE_GB
-        te_gb = ltx25_te_host_gb(scheme, base, bf16_gb = encoder, scale = 2.0)
-    else:
-        if model_kind == "single_file":
-            other = 0.0  # the file holds the decoders and the connectors too
-        # The released encoder is stored in float32 and stays in its file.
-        te_gb = encoder / 2.0 if normalize_te_quant(scheme) and not (auto and dropped) else 0.0
+        te_gb = te_mapped_and_anon_gb(scheme, base, bf16_gb = encoder)[1]
+    elif model_kind == "single_file":
+        other = 0.0  # the file holds the decoders and the connectors too
     return dense + other * 2.0 + te_gb, te_gb
 
 
-def _instead(fam: Any, target: Any, model_kind: str, total_mib: int) -> str:
+def _instead(fam: Any, target: Any, model_kind: str) -> str:
     gguf = getattr(fam, "gguf_repo", None)
     options = [f"the GGUF from {gguf}"] if gguf else []
     if fam.name == "ltx-2.5" and model_kind == "single_file":
@@ -148,7 +149,7 @@ def fp16_video_host_shortfall(
         return (
             f"Not enough system RAM to load this model: {getattr(fam, 'label', None) or fam.name} on this GPU (no "
             f"native bfloat16) loads in float32, which needs about {need_mib / 1024:.1f} GB of host memory{encoder} "
-            f"and {total_mib / 1024:.1f} GB is available. {_instead(fam, target, model_kind, total_mib)} a bfloat16 "
+            f"and {total_mib / 1024:.1f} GB is available. {_instead(fam, target, model_kind)} a bfloat16 "
             f"GPU (NVIDIA Ampere or newer), or set {HOST_RAM_CHECK_ENV}=0 to try anyway."
         )
     except Exception:  # noqa: BLE001 -- a probe must never refuse a load it cannot size

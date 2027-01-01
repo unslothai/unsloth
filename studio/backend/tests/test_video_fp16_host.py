@@ -29,6 +29,7 @@ SIZES = {
     "ltx-2.3-22b-distilled-fp8.safetensors": 29.53,
     "ltx-2-19b-distilled.safetensors": 43.29,
     "mixed.safetensors": 24.0,
+    "float32.safetensors": 92.3,
 }
 
 
@@ -92,7 +93,7 @@ def plan(monkeypatch):
             "Lightricks/LTX-2.3",
             "ltx-2.3-22b-distilled.safetensors",
             (12.7, 31, 63),
-            (126,),
+            (94, 126),
         ),
         ("ltx-2", "Lightricks/LTX-2", "ltx-2-19b-distilled.safetensors", (31, 63), (94, 126)),
         ("ltx-2", "Lightricks/LTX-2", None, (31, 63), (94, 126)),
@@ -114,6 +115,7 @@ def test_a_float32_load_larger_than_the_ram_is_refused_in_the_plan(
     [
         ("ltx-2", "Lightricks/LTX-2.3-fp8", "ltx-2.3-22b-distilled-fp8.safetensors"),
         ("ltx-2", "someone/ltx-2.3", "mixed.safetensors"),
+        ("ltx-2", "someone/ltx-2.3", "float32.safetensors"),
         ("ltx-2.5", "unsloth/LTX-2.5-GGUF", "ltx-2.5-22b-distilled-Q4_K_M.gguf"),
         ("ltx-2", "unsloth/LTX-2.3-GGUF", "ltx-2.3-22b-distilled-Q4_K_M.gguf"),
         ("ltx-2", "someone/my-ltx-2-fp8", None),
@@ -152,7 +154,7 @@ def test_the_message_names_what_this_computer_can_load(plan):
     assert "GGUF" not in plan("cosmos3-nano", "nvidia/Cosmos3-Nano", 31)
 
 
-@pytest.mark.parametrize("dtype, refused", [("BF16", True), ("F32", True), ("F8_E4M3", False)])
+@pytest.mark.parametrize("dtype, refused", [("BF16", True), ("F32", False), ("F8_E4M3", False)])
 def test_a_file_on_this_computer_is_judged_by_its_header(plan, tmp_path, dtype, refused):
     width = {"BF16": 2, "F32": 4, "F8_E4M3": 1}[dtype]
     size = 19_000_000_000 * width
@@ -169,6 +171,12 @@ def test_a_file_on_this_computer_is_judged_by_its_header(plan, tmp_path, dtype, 
     message = plan("ltx-2", str(tmp_path), 63, "ltx-2.3-mine.safetensors")
     assert bool(message) is refused
     if refused:
-        assert (
-            f"about {(76 + 12.2) / 1.073741824:.1f} GB" in message
-        )  # the same float32 size from both
+        assert f"about {76 / 1.073741824:.1f} GB" in message
+
+
+def test_the_int8_encoder_file_stays_mapped_beside_a_packed_denoiser(plan):
+    request = dict(
+        base_repo = FAMILIES["ltx-2.5"].base_repo, filename = "ltx-2.5-mine-int8.safetensors"
+    )
+    assert plan("ltx-2.5", "someone/ltx-2.5", 15.5, **request) is None
+    assert plan("ltx-2.5", "someone/ltx-2.5", 31, text_encoder_quant = "none", **request)
