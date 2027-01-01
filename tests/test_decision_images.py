@@ -104,6 +104,10 @@ def test_image_rows_require_a_processor(processor, row):
 
 @pytest.fixture
 def model():
+    from transformers.models.auto.configuration_auto import CONFIG_MAPPING_NAMES
+
+    if "qwen3_5" not in CONFIG_MAPPING_NAMES:
+        pytest.skip("this transformers has no Qwen3.5")
     config = AutoConfig.from_pretrained("Qwen/Qwen3.5-0.8B")
     text = config.text_config
     text.hidden_size, text.intermediate_size, text.num_hidden_layers = 64, 128, 2
