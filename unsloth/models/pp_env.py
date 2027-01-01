@@ -15,6 +15,7 @@ import types
 import torch
 import torch.nn as nn
 
+from ._block_compile import pipeline_row_length, pipeline_step_begins, steps_left
 from .pp_pieces import forget_pieces, launch_tokens, plan_pieces, planned_pieces, planned_tokens
 
 __all__ = [
@@ -354,8 +355,20 @@ def _live_ids(stage):
     return out
 
 
+def _host_ids(stage):
+    return stage.__dict__.get("_unsloth_host_ids", frozenset())
+
+
 def offload_kept(stage):
     """Moves the kept modules to the CPU; tensors this stage still uses (tied weights) stay."""
+    if "_unsloth_host_ids" not in stage.__dict__ and stage.device.type != "cpu":
+        # Before the first move: afterwards every kept weight is in host RAM.
+        stage.__dict__["_unsloth_host_ids"] = {
+            id(t)
+            for _, _, module, _ in stage._kept or ()
+            for t in list(module.parameters()) + list(module.buffers())
+            if t.device.type == "cpu"
+        }
     live = _live_ids(stage)
     for _, _, module, _ in stage._kept or ():
         _move(module, torch.device("cpu"), live)
@@ -366,7 +379,7 @@ def _tensor_bytes(t):
 
 
 def _kept_bytes(stage):
-    seen, total = set(), 0
+    seen, total = set(_host_ids(stage)), 0
     for _, _, module, _ in stage._kept or ():
         for t in list(module.parameters()) + list(module.buffers()):
             if id(t) in seen:
@@ -470,7 +483,7 @@ def gather_replica(
     owned = _trained_names(stage)
     adapters = _adapter_state(stage.model)
     for container, key, module, _ in stage._kept:
-        _move(module, device, set())
+        _move(module, device, _host_ids(stage))
         # Detached while the caller set the mode (model.eval() before generate): follow the root's mode.
         module.train(stage.model.training)
         # PEFT adapter switches made while these modules were detached did not reach them.
@@ -531,6 +544,8 @@ def _sync_trained(stage, owned):
     dist = _dist()
     if dist is None or stage.num_stages == 1:
         return
+    from .tp_native import _collective
+
     names = [None] * stage.num_stages
     dist.all_gather_object(names, owned, group = stage.group)
     owner = {}
@@ -544,7 +559,8 @@ def _sync_trained(stage, owned):
                 continue
             data = param.data
             work = data if data.is_contiguous() else data.contiguous()
-            dist.broadcast(work, src = stage._global_ranks[src], group = stage.group)
+            root = stage._global_ranks[src]
+            _collective(work, stage.group, lambda t: dist.broadcast(t, src = root, group = stage.group))
             if work is not data:
                 data.copy_(work)
 
@@ -1700,13 +1716,13 @@ def _window_rows(
         # Planned from dp-shared lengths: a replica's i-th longest row is at most the shared i-th, so its rows fit.
         best = _pack_plan(plan_lengths, per_mb, p, floor, cap, launch, width)
         if best is not None and (
-            over or _pack_pays(stage, best[0], plan_lengths, per_mb, plan, one_step, m0, seq)
+            over or _pack_pays(stage, best, floor, plan_lengths, per_mb, plan, one_step, m0, seq)
         ):
             packed = (best[1], best[2], best[3][: len(rows)], floor)
     return rows, per_mb, plan, packed
 
 
-def _pack_pays(stage, packed, lengths, per_mb, plan, one_step, m0, seq):
+def _pack_pays(stage, best, floor, lengths, per_mb, plan, one_step, m0, seq):
     """Short rows also pack on a tie: a run with two forms compiles its layers twice."""
     p, launch = stage.num_stages, launch_tokens(stage)
     cost = _fold_cost(plan, lengths, per_mb, p, launch)
@@ -1717,6 +1733,9 @@ def _pack_pays(stage, packed, lengths, per_mb, plan, one_step, m0, seq):
         and lengths[0] <= _ONE_FORM_TOKENS
         and bool(started or lengths[-1] < (seq or lengths[0]))
     )
+    packed = best[0]
+    if one_form and lengths[0] < _ONE_FORM_TOKENS:  # rounding up to a bucket does not count
+        packed -= (max(best[1], floor) + p - 1) * (_PACK_BUCKET - 1)
     if packed > cost or (packed == cost and not one_form):
         return False
     if seq is None:
@@ -2007,6 +2026,26 @@ def _stack_group(
     return _pad_rows(input_ids, labels, extra, pad) if pad > 0 else (input_ids, labels, extra)
 
 
+def _to_graph_length(trainer, stage, input_ids, labels, extra, m):
+    length = input_ids.shape[1]
+    target = pipeline_row_length(length) if m == 1 else length
+    if target <= length:
+        return input_ids, labels, extra
+    limit = getattr(stage.model, "max_seq_length", None)
+    if (
+        (isinstance(limit, int) and 0 < limit < target)
+        or any(v.dim() != 2 or v.shape[1] != length for v in extra.values())
+        or _batch_length_matters(trainer, stage)
+    ):
+        return input_ids, labels, extra
+    if getattr(getattr(stage, "ctx", None), "moe", None) is not None and not (
+        {"attention_mask", _REAL_TOKENS} & set(extra)
+    ):
+        extra = {**extra, _REAL_TOKENS: torch.ones_like(input_ids)}  # no pad in the router loss
+    extra = {k: _fit(v, target, _FILL.get(k, 0)) for k, v in extra.items()}
+    return _fit(input_ids, target, 0), _fit(labels, target, -100), extra
+
+
 def _pp_window_step(
     self,
     model,
@@ -2052,6 +2091,8 @@ def _pp_window_step(
         ):
             if aux:
                 _refuse_split_router_aux(stage, max(m, floor))
+            if max(m, floor) == 1:
+                width = pipeline_row_length(width)
             input_ids, labels, extra = _stack_packed(rows, m, width, where, floor, moe)
             return run(input_ids, labels, extra, max(m, floor), scaler, scale)
     stats["schedule_steps"] += len(plan)
@@ -2072,6 +2113,7 @@ def _pp_window_step(
             if aux:
                 _refuse_split_router_aux(stage, m)
             input_ids, labels, extra = _stack_group(rows, start, end, m, per_mb, aux)
+            input_ids, labels, extra = _to_graph_length(self, stage, input_ids, labels, extra, m)
             loss = run(input_ids, labels, extra, m, scaler, scale)
             total = loss if total is None else total + loss
     return total
@@ -2167,6 +2209,37 @@ def _add_fold_reset(trainer):
         trainer.add_callback(_UnslothPPFoldReset())
 
 
+def _compile_long_runs(trainer, stage, state):
+    """Compiles the layers paused by settle_pipeline_moe_defaults when the steps ahead pay for it, on all ranks or none."""
+    least = trainer.__dict__["_unsloth_compile_from_steps"]
+    ahead = steps_left(state)
+    pays = torch.tensor(int(ahead is None or ahead >= least), device = _comm_device(stage))
+    _dist().all_reduce(pays, op = _dist().ReduceOp.MIN)
+    if pays:
+        from ._block_compile import pause_block_compile
+
+        pause_block_compile(stage.model, False)
+        trainer.__dict__["_unsloth_compile_from_steps"] = (
+            0  # compiled now: a later train() keeps it
+        )
+        return
+    _print_rank0(
+        f"Unsloth: pipeline parallel trains these mixture-of-experts layers without torch.compile: compiling pays "
+        f"back after about {least} steps and this run has {ahead} ahead. UNSLOTH_BLOCK_COMPILE=1 compiles them anyway."
+    )
+
+
+def _add_compile_long_runs(trainer, stage):
+    from transformers import TrainerCallback
+    class _UnslothPPCompileLongRuns(TrainerCallback):
+        def on_train_begin(self, args, state, control, **kwargs):
+            if trainer.__dict__.get("_unsloth_compile_from_steps"):
+                _compile_long_runs(trainer, stage, state)
+
+    if trainer.__dict__.get("_unsloth_compile_from_steps"):
+        trainer.add_callback(_UnslothPPCompileLongRuns())
+
+
 def _add_tied_exchange(trainer, stage):
     from transformers import TrainerCallback
     class _UnslothPPTiedExchange(TrainerCallback):
@@ -2192,6 +2265,7 @@ def _pp_training_step(
     from .int8_lora_stage import settle
 
     settle(self, stage, inputs)
+    pipeline_step_begins(stage, self)
     _note_trained(stage)
     driver = stage.__dict__.get("_unsloth_pp_driver")
     if driver is not None and driver.keeper is not None:
@@ -2315,6 +2389,7 @@ def _pp_batch_step(self, model, stage, input_ids, labels, extra, n, documents, s
     ):
         _refuse_split_router_aux(stage, m)
         input_ids, labels, extra = _pad_rows(input_ids, labels, extra, pad)
+        input_ids, labels, extra = _to_graph_length(self, stage, input_ids, labels, extra, m)
         return run(input_ids, labels, extra, m, scaler, scale)
 
 
@@ -2619,6 +2694,7 @@ def pp_trainer_setup(trainer):
         trainer.__dict__[name] = types.MethodType(method, trainer)
     trainer.__dict__["_has_mixed_mesh_grads"] = lambda model: False
     _add_fold_reset(trainer)
+    _add_compile_long_runs(trainer, stage)
     from .fsdp2_native import _scaler_for_native
     from .tp_native import _SCALE_DIVISOR
 

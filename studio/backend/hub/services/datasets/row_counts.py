@@ -166,11 +166,33 @@ def start_hub_split_rows(
 def _count_jsonl_lines(path: Path) -> Optional[int]:
     if path.stat().st_size > LINE_SCAN_MAX_BYTES:
         return None
-    rows = 0
+    rows = _count_lines_by_block(path)
+    if rows is None:
+        with open(path, "rb") as handle:
+            rows = sum(1 for line in handle if line.strip())
+    return rows
+
+
+def _count_lines_by_block(path: Path) -> Optional[int]:
+    import numpy as np
+
+    spaces = np.frombuffer(b" \t\n\r\x0b\x0c", np.uint8)
+    rows, at_start = 0, True
     with open(path, "rb") as handle:
-        for line in handle:
-            if line.strip():
-                rows += 1
+        while block := handle.read(1 << 20):
+            data = np.frombuffer(block, np.uint8)
+            starts = np.flatnonzero(data == 10) + 1
+            if at_start:
+                starts = np.concatenate([[0], starts])
+            at_start = block.endswith(b"\n")
+            starts = starts[starts < len(data)]
+            blank = np.isin(data[starts], spaces)
+            rows += len(starts)
+            for start in starts[blank].tolist():
+                end = block.find(b"\n", start)
+                if end < 0:
+                    return None
+                rows -= not block[start:end].strip()
     return rows
 
 

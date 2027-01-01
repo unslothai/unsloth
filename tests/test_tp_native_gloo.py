@@ -338,21 +338,23 @@ def _qlora_model(
     nested,
     seed = 0,
     blocksize = 64,
+    **sizes,
 ):
     from peft import LoraConfig, get_peft_model
 
-    model = _quantize_layers(build(LLAMA, QLORA_SIZES, lora = False, seed = seed), nested, blocksize)
+    sizes = {**QLORA_SIZES, **sizes}
+    model = _quantize_layers(build(LLAMA, sizes, lora = False, seed = seed), nested, blocksize)
     torch.manual_seed(seed + 1)
     config = LoraConfig(r = 4, lora_alpha = 8, target_modules = "all-linear", init_lora_weights = False)
     # train(): eval-mode CPU Linear4bit repacks for a CPU gemm that rounds differently.
     return get_peft_model(model, config).train()
 
 
-def _case_qlora(rank, world, tmp, nested):
+def _case_qlora(rank, world, tmp, nested, **sizes):
     import bitsandbytes as bnb
     from torch.distributed.device_mesh import init_device_mesh
 
-    ref, model = _qlora_model(nested), _qlora_model(nested)
+    ref, model = _qlora_model(nested, **sizes), _qlora_model(nested, **sizes)
     full = {
         n: bnb.functional.dequantize_4bit(m.weight.data, m.weight.quant_state)
         for n, m in model.named_modules()
@@ -381,6 +383,8 @@ def _case_qlora(rank, world, tmp, nested):
         "ref": _train(ref, ids, 3, torch.nn.utils.clip_grad_norm_),
         "tp": _train(model, ids, 3, tpn.tp_clip_grad_norm_),
         "shard_err": shard_err,
+        "whole": [r.path for r in model._unsloth_tp_plan.whole_mlps],
+        "sharded": [r.kind for r in model._unsloth_tp_plan.regions],
     }
 
 
@@ -421,6 +425,18 @@ def _case_mlp_dropout(rank, world, tmp, quantized):
         out[name] = _train(m, ids, 2, clip)
     out["widths"] = widths
     return out
+
+
+def _case_mlp_dropout_rank_seeds(rank, world, tmp, intermediate_size):
+    from torch.distributed.device_mesh import init_device_mesh
+
+    model = _add_mlp_dropout(_qlora_model(False, intermediate_size = intermediate_size))
+    torch.manual_seed(rank)
+    tpn.apply_tensor_parallel(
+        model, init_device_mesh("cpu", (world,), mesh_dim_names = ("tp",))["tp"]
+    )
+    logits, grads, _, norms = _train(model, _batch(model), 2, tpn.tp_clip_grad_norm_)
+    return {"logits": logits, "grads": grads, "norms": norms}
 
 
 def _case_qlora_misaligned(rank, world, tmp):
@@ -761,7 +777,12 @@ class _Rows(torch.utils.data.Dataset):
         return {"input_ids": self.ids[i], "labels": self.ids[i]}
 
 
-def _trainer_args(tmp, bs, **overrides):
+def _trainer_args(
+    tmp,
+    bs,
+    cls = None,
+    **overrides,
+):
     import transformers
 
     kwargs = dict(
@@ -785,7 +806,7 @@ def _trainer_args(tmp, bs, **overrides):
         disable_tqdm = True,
     )
     kwargs.update(overrides)
-    return transformers.TrainingArguments(**kwargs)
+    return (cls or transformers.TrainingArguments)(**kwargs)
 
 
 def _case_trainer(
@@ -1187,7 +1208,7 @@ def _case_load_best(rank, world, tmp, dp, lora):
         "cached": "_unsloth_tp_resume" in trainer.__dict__,
         "evals": [h["eval_loss"] for h in trainer.state.log_history if "eval_loss" in h],
         "refused": refused,
-        "mapped": len(mapped),
+        "mapped": [os.path.basename(path) for path in mapped],
     }
 
 
@@ -1436,6 +1457,7 @@ CASES = {
     "qlora": _case_qlora,
     "qlora_misaligned": _case_qlora_misaligned,
     "mlp_dropout": _case_mlp_dropout,
+    "mlp_dropout_rank_seeds": _case_mlp_dropout_rank_seeds,
     "sharded_load": _case_sharded_load,
     "sharded_lora_init": _case_sharded_lora_init,
     "tp_fsdp2": _case_tp_fsdp2,
@@ -1574,10 +1596,15 @@ def test_tp2_adapter_save_keeps_requested_embeddings():
     assert any("embed_tokens" in key for key in results[0]["saved_tp"])
 
 
-@pytest.mark.parametrize("nested", [False, True])
-def test_tp2_qlora_matches_one_process(nested):
-    results = _spawn("qlora", 2, nested = nested)
+# 192: half of it, 96, would split a 4-bit block of 64 (Gemma 4 26B: 2112 / 2), so every rank keeps the MLPs whole.
+@pytest.mark.parametrize(
+    "nested, intermediate_size", [(False, 256), (True, 256), (False, 192), (True, 192)]
+)
+def test_tp2_qlora_matches_one_process(nested, intermediate_size):
+    results = _spawn("qlora", 2, nested = nested, intermediate_size = intermediate_size)
     for res in results:
+        assert "attention" in res["sharded"]
+        assert bool(res["whole"]) == (intermediate_size == 192) == ("mlp" not in res["sharded"])
         ref_logits, ref_grads, ref_losses, ref_norms = res["ref"]
         logits, grads, losses, norms = res["tp"]
         assert res["shard_err"] == 0.0
@@ -1605,6 +1632,12 @@ def test_tp2_mlp_dropout_between_column_and_row_matches_one_process(quantized):
             torch.testing.assert_close(grads[name], ref_grads[name], rtol = 1e-4, atol = 1e-6, msg = name)
         assert losses == pytest.approx(ref_losses, rel = 1e-5, abs = 1e-6)
         assert norms == pytest.approx(ref_norms, rel = 1e-5)
+
+
+@pytest.mark.parametrize("intermediate_size", [256, 192], ids = ["cut", "whole"])
+def test_tp2_mlp_dropout_draws_one_mask_on_every_rank(intermediate_size):
+    first, second = _spawn("mlp_dropout_rank_seeds", 2, intermediate_size = intermediate_size)
+    torch.testing.assert_close(first, second, rtol = 0, atol = 0)
 
 
 def test_tp4_gqa_matches_one_process():
@@ -2076,7 +2109,7 @@ def test_trainer_load_best_model_at_end_restores_every_rank(dp, lora):
         assert any(not torch.equal(res["final"][n], last[n]) for n in last), rank
         assert res["optimizer_steps"] == [4] and not res["cached"], (rank, res["optimizer_steps"])
         assert "save_only_model" in (res["refused"] or ""), res["refused"]
-        assert res["mapped"] == 1, (rank, res["mapped"])
+        assert res["mapped"] == [f"rank{rank:05d}.pt", "optimizer.pt"], (rank, res["mapped"])
 
 
 def test_a_rank_that_finished_is_not_failed_by_an_abort_in_teardown():

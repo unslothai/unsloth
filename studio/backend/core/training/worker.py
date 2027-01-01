@@ -2678,6 +2678,9 @@ def _mlx_training_size(model, processor, resize):
     )
 
 
+_TURN_FIELD_FORMATS = ("sharegpt_with_images", "vlm_messages_llava")
+
+
 def _adapt_for_mlx_vlm(
     items,
     resize = None,
@@ -2692,7 +2695,7 @@ def _adapt_for_mlx_vlm(
         images = []
         videos = []
         messages = []
-        for msg in item.get("messages", []):
+        for msg in item.get("messages", item.get("conversations", [])):
             content = msg.get("content", "")
             if isinstance(content, list):
                 new_content = []
@@ -2951,6 +2954,17 @@ def _resolve_mlx_local_dataset_files(
         all_files.append(str(file_path_obj))
 
     return all_files
+
+
+def _mlx_pictures_beside(
+    hf_dataset,
+    file_paths,
+    splits: tuple[str, ...] = ("train",),
+):
+    from utils.datasets.own_pictures import own_pictures
+    if hf_dataset or not file_paths:
+        return None
+    return own_pictures(_resolve_mlx_local_dataset_files(file_paths, splits))
 
 
 def _mlx_local_dataset_loader_for_files(files: list[str]) -> str:
@@ -3841,7 +3855,10 @@ def _run_mlx_training(
                 custom_format_mapping = custom_format_mapping,
                 progress_callback = _fmt_progress,
                 seed = mlx_max_train_rows_seed,
+                pictures = _mlx_pictures_beside(hf_dataset, config.get("local_datasets")),
             )
+            if vlm_info.get("dropped_rows_warning"):
+                _send("warning", message = vlm_info["dropped_rows_warning"])
             if vlm_info.get("success"):
                 vision_image_layout = (
                     _mlx_vlm_resized_image_layout(tokenizer)
@@ -3853,13 +3870,15 @@ def _run_mlx_training(
                     resize = vision_image_size,
                     image_layout = vision_image_layout,
                     hub = clip_hub,
-                    turn_fields = vlm_info.get("detected_format") == "sharegpt_with_images",
+                    turn_fields = vlm_info.get("detected_format") in _TURN_FIELD_FORMATS,
                     fit = _mlx_training_size(model, tokenizer, vision_image_size),
                 )
             else:
                 errors = vlm_info.get("errors", [])
                 raise ValueError(f"VLM dataset format conversion failed: {'; '.join(errors)}")
             if eval_dataset is not None:
+                from utils.paths import EVAL_SPLITS
+
                 ev_info = format_and_template_dataset(
                     eval_dataset,
                     model_name = model_name,
@@ -3870,7 +3889,12 @@ def _run_mlx_training(
                     dataset_revision = config.get("dataset_revision"),
                     custom_format_mapping = custom_format_mapping,
                     seed = mlx_max_train_rows_seed,
+                    pictures = _mlx_pictures_beside(
+                        hf_dataset, config.get("local_eval_datasets"), EVAL_SPLITS
+                    ),
                 )
+                if ev_info.get("dropped_rows_warning"):
+                    _send("warning", message = f"Eval dataset: {ev_info['dropped_rows_warning']}")
                 if ev_info.get("success"):
                     vision_image_layout = (
                         _mlx_vlm_resized_image_layout(tokenizer)
@@ -3882,7 +3906,7 @@ def _run_mlx_training(
                         resize = vision_image_size,
                         image_layout = vision_image_layout,
                         hub = clip_hub,
-                        turn_fields = ev_info.get("detected_format") == "sharegpt_with_images",
+                        turn_fields = ev_info.get("detected_format") in _TURN_FIELD_FORMATS,
                         fit = _mlx_training_size(model, tokenizer, vision_image_size),
                     )
                 else:
@@ -3893,6 +3917,16 @@ def _run_mlx_training(
 
         elif format_type:
             _send("status", status_message = f"Formatting dataset ({format_type})...")
+            from utils.datasets.chat_media import left_out_media
+            from utils.models import is_vision_model
+
+            problem = None
+            if format_type != "raw":
+                problem = left_out_media(dataset) or left_out_media(
+                    eval_dataset, "evaluation dataset"
+                )
+            if problem and is_vision_model(model_name, hf_token = hf_token):
+                raise ValueError(problem)
             # The MLX loader leaves the template of the Hub file as it is.
             from utils.datasets.chat_templates import with_loader_repairs
 
@@ -4003,6 +4037,14 @@ def _run_mlx_training(
         eval_dataset = prepare_pretokenized_dataset(
             eval_dataset, max_seq_length = None, vocab_size = _mlx_vocab_size(model), mlx = True
         )
+
+    if not is_vlm:
+        from utils.datasets.format_detection import without_columns_read_before_text
+
+        raw = format_type == "raw" or dataset_final_format == "raw_text"
+        masks = not raw and config.get("train_on_completions", False)
+        dataset = without_columns_read_before_text(dataset, masks)
+        eval_dataset = without_columns_read_before_text(eval_dataset, masks)
 
     requested_max_steps = config.get("max_steps", 0) or 0
     num_epochs = config.get("num_epochs", 3)
@@ -4622,6 +4664,10 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
     guard_hub_data_files()
     guard_dataset_media()
     allow_dataset_repos(config.get("hf_dataset"))
+
+    from utils.datasets.remote_images import drop_refused_opt_in
+
+    drop_refused_opt_in()
 
     if not config.get("allow_ambient", True):
         from hub.utils.hf_tokens import apply_token_to_child_env, hf_token_arg, is_anonymous
@@ -6254,6 +6300,8 @@ def _write_mlx_stop_checkpoint(trainer, optimizer, output_dir) -> bool:
         return False
     try:
         ckpt_dir.mkdir(parents = True, exist_ok = True)
+        import json
+
         from unsloth_zoo.mlx.utils import (
             save_optimizer_state,
             save_trainable_adapters,
@@ -6262,13 +6310,17 @@ def _write_mlx_stop_checkpoint(trainer, optimizer, output_dir) -> bool:
 
         save_trainable_adapters(trainer.model, str(ckpt_dir))
         save_optimizer_state(optimizer, str(ckpt_dir))
-        save_trainer_state(
-            {
-                "global_step": step,
-                "train_loss_history": list(getattr(trainer, "_train_loss_history", [])),
-            },
-            str(ckpt_dir),
-        )
+        state = {
+            "global_step": step,
+            "train_loss_history": list(getattr(trainer, "_train_loss_history", [])),
+        }
+        stopped_state = getattr(trainer, "stopped_state", None) or {}
+        if stopped_state.get("global_step") == step:
+            try:
+                state = json.loads(json.dumps(stopped_state, default = lambda value: value.tolist()))
+            except Exception:
+                logger.warning("The stop checkpoint has no best-model state", exc_info = True)
+        save_trainer_state(state, str(ckpt_dir))
         logger.info("Saved stop checkpoint to %s", ckpt_dir)
     except Exception:
         logger.exception("Failed to write stop checkpoint under %s", output_dir)

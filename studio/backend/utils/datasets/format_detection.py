@@ -3,6 +3,7 @@
 
 import re
 from itertools import islice
+from typing import Optional
 
 from .cells import (
     letter_names_option,
@@ -11,6 +12,8 @@ from .cells import (
     typed_csv_columns,
     wrapped_messages,
 )
+from .chat_media import chat_media, first_media_row
+from .raw_text import resolve_column_names
 
 
 def _keyword_in_column(keyword: str, col_name: str) -> bool:
@@ -146,6 +149,22 @@ def has_message_prompt_completion(dataset) -> bool:
     return bool(rows) and _has_message_prompt_completion(
         rows, _get_dataset_column_names(dataset, rows[0]), unwrap = True
     )
+
+
+def without_columns_read_before_text(dataset, answers_only):
+    """Drop the prompt/completion pair that SFT trainers read before "text", unless masking and every prompt is
+    a chat (which tells the answer from the history). `messages` always stays, or TRL adds a second BOS."""
+    if dataset is None:
+        return dataset
+    columns = resolve_column_names(dataset)
+    if "text" not in columns or "input_ids" in columns:
+        return dataset
+    if answers_only and {"prompt", "completion"} <= set(columns):
+        prompts = [row.get("prompt") for row in _sample_dataset_rows(dataset)]
+        if prompts and all(isinstance(p, list) and p and isinstance(p[0], dict) for p in prompts):
+            return dataset
+    unused = [c for c in ("prompt", "completion", "chosen", "rejected") if c in columns]
+    return dataset.remove_columns(unused) if unused else dataset
 
 
 def _detect_conversation_column(
@@ -842,6 +861,12 @@ def detect_multimodal_dataset(dataset):
             multimodal_columns.append(col_name)
             modality_types.add("image")
 
+    in_chats = _kinds_in_chats(dataset, sample)
+    for col_name, kinds in in_chats.items():
+        if "image" in kinds and col_name not in multimodal_columns:
+            multimodal_columns.append(col_name)
+            modality_types.add("image")
+
     for col_name in column_names:
         for keyword in audio_keywords:
             if _keyword_in_column(keyword, col_name):
@@ -871,9 +896,8 @@ def detect_multimodal_dataset(dataset):
         multimodal_columns += video_columns
         modality_types.add("video")
 
-    is_audio = len(audio_columns) > 0
     detected_text_col = detected_speaker_col = None
-    if is_audio:
+    if audio_columns:
         detected_text_col = first_column_named(column_names, *AUDIO_TEXT_COLUMNS)
         detected_speaker_col = first_column_named(column_names, SPEAKER_COLUMNS)
 
@@ -882,12 +906,32 @@ def detect_multimodal_dataset(dataset):
         "is_video": bool(video_columns),
         "multimodal_columns": multimodal_columns,
         "modality_types": list(modality_types),
-        "is_audio": is_audio,
+        "is_audio": bool(audio_columns) or any("audio" in kinds for kinds in in_chats.values()),
         "audio_columns": audio_columns,
         "detected_audio_column": audio_columns[0] if audio_columns else None,
         "detected_text_column": detected_text_col,
         "detected_speaker_column": detected_speaker_col,
     }
+
+
+def _kinds_in_chats(
+    dataset,
+    sample,
+    rows = 10,
+) -> dict:
+    """A first chat of plain text says nothing about the next ones."""
+    chats = [
+        col
+        for col, value in sample.items()
+        if isinstance(value, list) and (not value or isinstance(value[0], dict))
+    ]
+    found = {}
+    for row in islice(dataset, rows) if chats else ():
+        for col in chats:
+            kinds = {kind for kind, _ in chat_media(row.get(col))}
+            if kinds:
+                found.setdefault(col, set()).update(kinds)
+    return found
 
 
 # A file-name column names documents as often as images: only its value decides.
@@ -1426,7 +1470,81 @@ def _find_image_chat(rows):
     return None
 
 
-def detect_vlm_dataset_structure(dataset):
+def _is_own_picture(name, pictures):
+    try:
+        own = pictures.open(name) if pictures is not None else None
+    except (OSError, ValueError):
+        return False
+    if own is not None:
+        own.close()
+    return own is not None
+
+
+def _decoded_start(text) -> bytes:
+    import base64
+    try:
+        return base64.b64decode(text[:64], validate = True)
+    except ValueError:
+        return b""
+
+
+def _picture_problem(value) -> Optional[str]:
+    if _is_decoded_image_value(value) or isinstance(value, (bytes, bytearray)):
+        return None
+    if not isinstance(value, str):
+        return "data that is not a picture"
+    if value.startswith("data:image") and "base64," in value[:100]:
+        return None
+    path = value
+    if value.startswith("file://"):
+        from .format_conversion import _file_uri_path
+        path = _file_uri_path(value)
+    if value.startswith(("http://", "https://")) or _names_local_image(path):
+        return None
+    if len(value) > 100 and _has_image_header(_decoded_start(value)):
+        return None
+    shown = value if len(value) <= 60 else value[:60] + "..."
+    return f"'{shown}', which is no file that Studio can read"
+
+
+def _detect_pictures_in_chats(dataset, sample):
+    chat_col = next((col for col in ("messages", "conversations") if col in sample), None)
+    if chat_col is None or sample.get("images") is not None:
+        return None
+    rows = list(islice(dataset, 32))
+    if not any(kind == "image" for row in rows for kind, _ in chat_media(row.get(chat_col))):
+        later = first_media_row(dataset)
+        rows = [later[1]] if later else []
+    # The collator takes an images column instead of the pictures in the turns.
+    if any(row.get("images") is not None for row in rows):
+        return None
+    media = [found for row in rows for found in chat_media(row.get(chat_col))]
+    pictures = [value for kind, value in media if kind == "image"]
+    if not pictures:
+        return None
+    found = {
+        "format": "vlm_messages_own_pictures",
+        "needs_conversion": False,
+        "messages_column": chat_col,
+        "image_column": None,
+        "text_column": None,
+    }
+    problem = next(filter(None, map(_picture_problem, pictures)), None)
+    if problem:
+        found["format"], found["needs_conversion"] = "unknown", None
+        found["warning"] = (
+            f"The chats in '{chat_col}' name a picture that cannot be used: {problem}. Put the picture itself "
+            "into the file as data:image/png;base64,... or use a link (https://...) or the full path of a file."
+        )
+    elif any(isinstance(v, str) and v.startswith(("http://", "https://")) for v in pictures):
+        found["warning"] = (
+            f"The chats in '{chat_col}' hold links to pictures. They are downloaded during training, which can "
+            "be slow, and a link that does not answer stops the run."
+        )
+    return found
+
+
+def detect_vlm_dataset_structure(dataset, pictures = None):
     # Imported here: this module is also loaded on its own by file path.
     from .cells import text_cell_check
 
@@ -1526,6 +1644,10 @@ def detect_vlm_dataset_structure(dataset):
                 "text_column": None,
                 "messages_column": chat_col,
             }
+
+    own_pictures = _detect_pictures_in_chats(dataset, sample)
+    if own_pictures:
+        return own_pictures
 
     image_chat = _find_image_chat(islice(dataset, 32))
     if not image_chat and picture_row is not None:
@@ -1629,7 +1751,7 @@ def detect_vlm_dataset_structure(dataset):
         if not sample_value.startswith(("http://", "https://")):
             if is_network_share(sample_value) and not private_sources_allowed():
                 return False
-            return os.path.exists(sample_value)
+            return _is_own_picture(sample_value, pictures) or os.path.exists(sample_value)
         if private_sources_allowed():
             # Still probe, so a broken column loses to a working one.
             try:

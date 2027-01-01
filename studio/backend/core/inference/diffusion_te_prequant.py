@@ -736,9 +736,16 @@ _TE_EQUIVALENT_BASES: tuple[frozenset[str], ...] = (
 )
 
 
-def te_base_equivalent(ckpt_base: str, base: str) -> bool:
+def te_base_equivalent(
+    ckpt_base: str,
+    base: str,
+    component: Optional[str] = None,
+) -> bool:
     if _same_base_model(ckpt_base, base):
-        return True
+        if component is None:
+            return True
+        from .diffusion_own_weights import keeps_own_weights
+        return not keeps_own_weights(base, ckpt_base, component)
     # Groups hold upstream ids, so normalise mirrors and retired full copies first.
     from .diffusion_families import canonical_base, retired_full_copy_base
 
@@ -1276,7 +1283,11 @@ def te_prequant_sources_for_base(
         selected_base = standalone.get(component) or base
         if auto_local and component not in standalone:
             continue
-        if checkpoint_base and selected_base and te_base_equivalent(checkpoint_base, selected_base):
+        if (
+            checkpoint_base
+            and selected_base
+            and te_base_equivalent(checkpoint_base, selected_base, component)
+        ):
             if (
                 getattr(fam, "name", None) == "qwen-image-2.1"
                 and component == "text_encoder"
@@ -2173,7 +2184,7 @@ def _local_te_path(
 
 def hosted_text_encoder_cached(fam: Any, base: str, component: str) -> bool:
     view = te_variant_family_view(fam, base)
-    if not te_base_equivalent(str(getattr(view, "base_repo", "") or ""), base):
+    if not te_base_equivalent(str(getattr(view, "base_repo", "") or ""), base, component):
         return False
     sources = (resolve_te_prequant_source(view, component, s) for s in ("fp8", "int8"))
     return any(
