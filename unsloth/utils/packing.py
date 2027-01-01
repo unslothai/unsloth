@@ -502,6 +502,29 @@ def _collate_padding_free(collator, torch_call, examples: Sequence[dict]):
     return batch
 
 
+def _collate_one_row_per_example(padded, packed, examples: Sequence[dict]):
+    # Rows that are already packed need their document boundaries, which only the packed batch has.
+    if any(isinstance(e, Mapping) and e.get("seq_lengths") is not None for e in examples):
+        return packed(examples)
+    return type(padded).torch_call(padded, examples)
+
+
+def one_row_per_example(collator):
+    """A padded copy of a text collator that Unsloth made padding-free, or None for any other collator."""
+    attributes = getattr(collator, "__dict__", {})
+    wrapped = ("_unsloth_padding_free_lengths_wrapped", "_unsloth_packing_wrapped")
+    if not getattr(collator, "padding_free", False) or not any(map(attributes.get, wrapped)):
+        return None
+    padded = copy.copy(collator)
+    for name in wrapped:
+        padded.__dict__.pop(name, None)
+    padded.padding_free = False
+    if hasattr(padded, "return_position_ids"):
+        padded.return_position_ids = False
+    padded.torch_call = partial(_collate_one_row_per_example, padded, collator)
+    return padded
+
+
 def enable_sample_packing(
     model,
     trainer,
