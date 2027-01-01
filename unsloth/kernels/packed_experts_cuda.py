@@ -22,6 +22,7 @@ READS_STRIDES = (
 )
 STATS = {"calls": 0, "refused": 0}
 WIDE_WARPS = 4  # of a block of the types in UNITS: smaller blocks fill a card only half
+WIDE_PAIRS = 48  # up to so many rows at most two share a block: a few blocks with four of them leave a card idle
 _ENV = os.environ.get(
     "UNSLOTH_PACKED_EXPERTS_CUDA", "1"
 )  # 0: off, all: also cards and sizes that were not timed
@@ -629,6 +630,8 @@ def _run(x, packed, kind, shape, counts, addend, out, config):
     wn, split, share = config or _config(M, K, kind, C.arch(x.device.index))
     if kind in UNITS:
         wn = max(1, WIDE_WARPS // split)
+        if config is None and M <= WIDE_PAIRS:
+            share = min(share, 2)
     index = x.device.index
     defines = {
         "FLOATS": 1,
