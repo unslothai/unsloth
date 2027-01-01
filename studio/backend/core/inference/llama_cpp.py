@@ -750,6 +750,7 @@ from core.tool_healing import (
 from utils.native_path_leases import child_env_without_native_path_secret
 from utils.child_stdio import utf8_child_env
 from utils.cpu_threads import _cpu_quota
+from hub.utils.common_store import link_files_for_a_load, unlink_stored_files
 from utils.download_capacity import download_free_bytes
 from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
 from utils.prebuilt.runtime_libs import oneapi_lib_dirs as _oneapi_lib_dirs
@@ -21260,6 +21261,7 @@ def _qwen4_16gb_radeon_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bo
 
 # PCIe 3 x8 and 4 x4 are 7.88 GB/s, PCIe 3 x16 and 4 x8 15.75.
 _SLOW_LINK_MAX_GBPS = 9.0
+_MOE_CPU_MISS_MID_LINK_CORES = 14  # PCIe 4 x8 and PCIe 3 x16
 # Batch 16384 left 175 MiB VRAM free. llama.cpp's defaults for the last two (1, 400) changed replies and left 223 MiB.
 _ONE_PASS_SETS = (
     ("LLAMA_SERVER_CKPT_INCALL", "1"),
@@ -25675,18 +25677,26 @@ _PIN_OPT_INS = (
             ),
         )
     ),
-    # Measured speed: 0.83x on 4 real cores, level on 6 behind PCIe 4 x8.
-    _PinOptIn(
-        _LLAMA_MOE_CPU_MISS_ENV,
-        _MOE_CPU_MISS_SWITCH_ENV,
-        _LLAMA_LIB_GLOBS,
-        _QWEN4_ARCHS,
-        when = _qwen4_cpu_misses,
-        host = _cpu_free_for_moe_misses,
-        free_mib = _KV_LEND_FREE_MIB_16,
-        sets = ((_LLAMA_MOE_CPU_POOL_PROMOTE_ENV, _MOE_CPU_MISS_PROMOTE),),
-        cuda_sms = frozenset({120}),
-        max_link_gbps = _SLOW_LINK_MAX_GBPS,
+    # Writing 1.17x behind PCIe 3 x8 (RTX 5060 Ti, RTX 4060 Ti), 1.05x behind PCIe 3 x16 with 14 real cores (RTX 5080).
+    # 0.83x on 4 real cores; behind PCIe 4 x8 level on 6.
+    *(
+        _PinOptIn(
+            _LLAMA_MOE_CPU_MISS_ENV,
+            _MOE_CPU_MISS_SWITCH_ENV,
+            _LLAMA_LIB_GLOBS,
+            _QWEN4_ARCHS,
+            when = _qwen4_cpu_misses,
+            host = lambda cores = cores: _cpu_free_for_moe_misses(cores),
+            free_mib = _KV_LEND_FREE_MIB_16,
+            sets = ((_LLAMA_MOE_CPU_POOL_PROMOTE_ENV, _MOE_CPU_MISS_PROMOTE),),
+            cuda_sms = sms,
+            max_link_gbps = link,
+        )
+        for sms, link, cores in (
+            (frozenset({89, 120}), _SLOW_LINK_MAX_GBPS, _MOE_CPU_MISS_MIN_CORES),
+            # Lending covers RTX 50 at this link.
+            (frozenset({89}), _QWEN4_16GB_LEND_LINK_GBPS[1], _MOE_CPU_MISS_MID_LINK_CORES),
+        )
     ),
     # Timed on an RTX 3060 behind PCIe 3 x16 with 6 real cores, on top of the switches it requires.
     _PinOptIn(
@@ -48273,6 +48283,7 @@ class LlamaCppBackend:
                 return cached_main
 
         all_gguf_files = [gguf_filename] + gguf_extra_shards
+        linked: list[Path] = []
         try:
             from huggingface_hub import get_paths_info, try_to_load_from_cache
 
@@ -48283,6 +48294,7 @@ class LlamaCppBackend:
 
             # Count only bytes still to download, or cached large models fail on low disk.
             already_cached_bytes = 0
+            not_cached = set(all_gguf_files)
             offline = hf_env_offline()
             # Offline split sets are reusable only when every shard shares a snapshot.
             split_needs_refetch = bool(offline and not force and gguf_extra_shards)
@@ -48315,12 +48327,20 @@ class LlamaCppBackend:
                             on_disk = 0
                         if on_disk >= p.size:
                             already_cached_bytes += p.size
+                            not_cached.discard(p.path)
 
             total_download_bytes = max(0, total_bytes - already_cached_bytes)
 
             if total_download_bytes > 0:
                 Path(download_cache_dir).mkdir(parents = True, exist_ok = True)
                 free_bytes = download_free_bytes(download_cache_dir)
+                if total_download_bytes > free_bytes and not force:
+                    linked, here = link_files_for_a_load(
+                        hf_repo, not_cached, Path(download_cache_dir), hf_token
+                    )
+                    total_download_bytes -= here
+                    if total_download_bytes > free_bytes:
+                        unlink_stored_files(linked, Path(download_cache_dir))
 
                 total_gb = total_download_bytes / 1e9
                 free_gb = free_bytes / 1e9
@@ -48411,6 +48431,7 @@ class LlamaCppBackend:
                     cache_dir = download_cache_dir,
                 )
         except Exception as e:
+            unlink_stored_files(linked, Path(download_cache_dir))
             if isinstance(e, GgufDownloadCancelled):
                 raise
             if isinstance(e, RuntimeError) and "Cancelled" in str(e):
@@ -48892,7 +48913,12 @@ class LlamaCppBackend:
             return cached
         Path(cache_dir).mkdir(parents = True, exist_ok = True)
         free_bytes = download_free_bytes(cache_dir)
+        linked, here = [], 0
         if table.size_bytes > free_bytes:
+            linked, here = link_files_for_a_load(
+                hf_repo, [table.filename], Path(cache_dir), hf_token
+            )
+        if table.size_bytes > free_bytes and not here:
             raise RuntimeError(
                 f"Not enough disk space to download the {table.precision} Engram table "
                 f"({table.size_bytes / 1e9:.1f} GB needed, {free_bytes / 1e9:.1f} GB free "
@@ -48915,6 +48941,7 @@ class LlamaCppBackend:
                 cache_dir = cache_dir,
             )
         except Exception as e:
+            unlink_stored_files(linked, Path(cache_dir))
             if isinstance(e, GgufDownloadCancelled):
                 raise
             if isinstance(e, RuntimeError) and "Cancelled" in str(e):
@@ -63307,8 +63334,36 @@ class LlamaCppBackend:
                         def _raise_keeps_cache(after: Optional[float]) -> bool:
                             if (
                                 after is None
-                                or n_parallel != 1
-                                or not getattr(self, "_inkling2_one_slot", False)
+                                # A drafter given up for the cache is lost for nothing if the raise then costs the cache.
+                                or not (
+                                    _gemma_mtp_dropped_for_cache
+                                    # One chat keeps the cache with less, or with lent chat memory.
+                                    and not (
+                                        n_parallel == 1
+                                        and (
+                                            (
+                                                self._moe_cache_less_share_admits(model_path, after)
+                                                and (
+                                                    self._planned_gpus_host_link(_detected_gpus)
+                                                    or 0.0
+                                                )
+                                                >= _MOE_CACHE_LESS_MIN_LINK_GBPS
+                                            )
+                                            or _gemma_small_card_lends(
+                                                getattr(self, "_architecture", None),
+                                                binary,
+                                                [free for _, free in _detected_gpus or ()],
+                                                effective_ctx,
+                                                lambda: self._planned_gpus_host_link(
+                                                    _detected_gpus
+                                                ),
+                                            )
+                                        )
+                                    )
+                                )
+                                and not (
+                                    n_parallel == 1 and getattr(self, "_inkling2_one_slot", False)
+                                )
                             ):
                                 return True
                             _admits = functools.partial(
