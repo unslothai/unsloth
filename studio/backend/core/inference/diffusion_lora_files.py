@@ -1749,22 +1749,6 @@ def _drop_dropout(roots: Any, name: str) -> None:
                 drops[name] = torch.nn.Identity()
 
 
-def _own_factors(roots: Any, name: str) -> None:
-    """A split QKV file gives Q, K and V one matrix. Kept in RAM it stays one, and the next LoRA is written over it three times."""
-    seen: set = set()
-    for root in roots:
-        for layer in root.modules():
-            factors = getattr(layer, "lora_A", None)
-            if not hasattr(factors, "keys") or name not in factors:
-                continue
-            weight = getattr(factors[name], "weight", None)
-            if weight is None or weight.is_meta:
-                continue
-            if weight.data_ptr() in seen:
-                weight.data = weight.data.clone()
-            seen.add(weight.data_ptr())
-
-
 def load_adapter(pipe: Any, path: str, name: str, family: Optional[str]) -> None:
     from . import diffusion_lora_dora as dora
     from .damaged_files import damaged_file_reason
@@ -1775,7 +1759,6 @@ def load_adapter(pipe: Any, path: str, name: str, family: Optional[str]) -> None
         _load_adapter(pipe, path, name, family)
         roots = _lora_components(pipe)
         _drop_dropout(roots, name)
-        _own_factors(roots, name)
         if patched and dora.prepare(roots, name):
             _refresh_group_offload(roots)
     except LoraSelectionError:
