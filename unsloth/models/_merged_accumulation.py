@@ -908,6 +908,8 @@ def _apart_again(trainer, state, step, model):
             except Exception:
                 pass
     trainer.__dict__.update(step["counters"])
+    # No gradients are held: the out-of-memory retry may treat the next micro-batch as the step's first.
+    trainer.__dict__.pop("_unsloth_last_micro_step", None)
 
 
 def _checkpoint_buffers_again():

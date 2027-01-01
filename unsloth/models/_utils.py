@@ -16249,7 +16249,7 @@ def _give_back_after_oom(trainer, planner, marks):
     return "less" if again else "kept" if kept else "cached"
 
 
-def _copied_layers_after_oom(trainer, marks):
+def _copied_layers_after_oom(trainer, marks, earlier):
     """offload_layers copied host RAM layers into memory that was free in shorter steps: this one needs it."""
     import sys
 
@@ -16258,28 +16258,40 @@ def _copied_layers_after_oom(trainer, marks):
         swapper is None
         or not swapper.__dict__.get("_host_promoted")
         or not callable(getattr(swapper, "demote_host_promotions", None))
+        or _step_runs_once(trainer)
     ):
         return None
     joined = sys.modules.get("unsloth.models._merged_accumulation")
     if joined is not None and joined.runs_joined(trainer):
         # Micro-batches joined for speed: they run apart again, and the copies fit beside those.
         return None
-    if marks is None or _step_runs_once(trainer) or not _drop_partial_grads(trainer.model, marks):
-        return None
+    freed = "layers"
+    if marks is None or not _drop_partial_grads(trainer.model, marks):
+        if earlier is None:
+            return None
+        # This micro-batch may have added to the gradients of the ones before it: all of them run again.
+        _drop_partial_grads(trainer.model, {})
+        freed = "step"
     _checkpoint_calls_start_over(recount = True)
-    return "layers"
+    return freed
 
 
-def _copied_layer_marks(trainer):
-    """The gradients held before a later micro-batch, where no kept layers have noted them."""
+def _note_micro_batch(trainer, call, state, first):
+    """While layers are copied: what it takes to run this accumulation step again. References only."""
+    held = trainer.__dict__
+    micro_batches = (
+        getattr(getattr(trainer, "args", None), "gradient_accumulation_steps", None) or 1
+    )
+    earlier = held.pop("_unsloth_earlier_micro_batches", None)
+    if first:
+        earlier = (state, [])
+    if earlier is None or len(earlier[1]) + 1 >= micro_batches:
+        return
     _, swapper = _host_promotion_swapper(trainer)
     if swapper is None or not swapper.__dict__.get("_host_promoted"):
-        return None
-    return {
-        id(p): (p.grad, None if p.grad is None else p.grad._version)
-        for p in trainer.model.parameters()
-        if p.requires_grad
-    }
+        return
+    earlier[1].append(call)
+    held["_unsloth_earlier_micro_batches"] = earlier
 
 
 def _copied_layers_to_ram(trainer, inputs):
@@ -16436,11 +16448,13 @@ def _before_oom_retry(
             "Running this step again on the packed blocks, and training on that way: less memory, slower steps. "
             "UNSLOTH_GGUF_LORA_INT8 = 0 always trains on the packed blocks, = 1 always on int8."
         )
-    elif freed == "layers":
+    elif freed in ("layers", "step"):
         moved, nbytes, again = _copied_layers_to_ram(trainer, inputs)
         note = (
             f"Out of memory: this step needs the GPU memory of the {moved} host RAM layers ({nbytes / 2**30:.2f} GiB) "
-            "that offload_layers had copied there. Running it again with them in host RAM"
+            "that offload_layers had copied there. Running it again"
+            + (" from its first micro-batch" if freed == "step" else "")
+            + " with them in host RAM"
             + (", then copying as many as still fit. " if again else ", where they stay. ")
             + "UNSLOTH_OFFLOAD_HOST_TO_VRAM = 0 never copies them."
         )
@@ -16478,11 +16492,12 @@ def _retry_step_on_oom(training_step):
         step = getattr(getattr(self, "state", None), "global_step", None)
         if step is not None and self.__dict__.get("_unsloth_last_micro_step") != step:
             self.__dict__["_unsloth_last_micro_step"] = step
+            self.__dict__.pop("_unsloth_earlier_micro_batches", None)
             marks = {}
         else:
             marks = None if planner is None else planner.grad_marks()
-        layer_marks = _copied_layer_marks(self) if marks is None else None
         state, freed = _step_state(self), None
+        first, began, again = marks == {}, state, ()
         varlen_pack = sys.modules.get("unsloth.models.varlen_pack")
         if varlen_pack is not None:
             adds = marks != {} and not _step_runs_once(self)
@@ -16493,23 +16508,31 @@ def _retry_step_on_oom(training_step):
         try:
             while True:
                 try:
+                    for earlier_args, earlier_kwargs in again:
+                        training_step(self, *earlier_args, **earlier_kwargs)
                     loss = training_step(self, *args, **kwargs)
                     finished = True
+                    _note_micro_batch(self, (args, kwargs), began, first)
                     return loss
                 except out_of_memory_errors():
                     if varlen_pack is not None:
                         marks = varlen_pack.restore_held_grads(self, marks)
                     if freed == "rows":
                         raise
-                    freed = None if freed else _give_back_after_oom(self, planner, marks)
-                    freed = freed or _copied_layers_after_oom(
-                        self, layer_marks if marks is None else marks
+                    earlier = self.__dict__.get("_unsloth_earlier_micro_batches")
+                    freed = (
+                        None
+                        if freed and freed != "step"
+                        else _give_back_after_oom(self, planner, marks)
                     )
+                    freed = freed or _copied_layers_after_oom(self, marks, earlier)
                     freed = freed or _gguf_int8_after_oom(self, marks)
                     freed = freed or _rows_alone_after_oom(self, marks, state)
                     if freed is None:
                         raise
                 # Outside the handler: the traceback, and with it the aborted graph, is gone.
+                if freed == "step":
+                    marks, (state, again) = {}, earlier
                 inputs = args[1] if len(args) > 1 else kwargs.get("inputs")
                 _before_oom_retry(self, state, freed, inputs)
                 state = _step_state(self)

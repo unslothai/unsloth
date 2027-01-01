@@ -39,7 +39,7 @@ NAMES = (
     "_retry_step_on_oom",
     "_give_back_after_oom",
     "_copied_layers_after_oom",
-    "_copied_layer_marks",
+    "_note_micro_batch",
     "_copied_layers_to_ram",
     "_host_promotion_swapper",
     "_input_tokens",
@@ -1277,23 +1277,71 @@ def test_a_longer_batch_sends_the_copied_layers_back_to_ram_and_runs_again(capsy
     assert plan["done"] and "where they stay" in capsys.readouterr().out
 
 
-def test_copied_layers_go_back_in_a_later_micro_batch_too():
+def _accumulates(
+    ns,
+    where,
+    fails_at,
+    micro_batches = 3,
+    copied = 3,
+    dropout = 0.0,
+):
+    """One accumulation step; micro-batch `fails_at` finds the card full while layers are copied."""
+    import types
+
+    swap = _Swap(copied)
+    model, trainer, step = _longer_batch(ns, where, swap)
+    trainer.args = types.SimpleNamespace(gradient_accumulation_steps = micro_batches)
+    for layer in model.model.layers:
+        layer.self_attn.attention_dropout = dropout
+    ran, inner = [], trainer._full
+
+    def full(*a):
+        if len(ran) == fails_at + 1:
+            inner(*a)
+
+    trainer._full, trainer._metrics = full, {"train": {"loss": []}}
+
+    def training_step(self, ids):
+        ran.append(int(ids[0, 0]))
+        self._metrics["train"]["loss"].append(ran[-1])
+        return type(self).training_step(self, ids)
+
+    run = ns["_retry_step_on_oom"](training_step)
+    batches = [
+        torch.randint(0, 128, (2, 16), generator = torch.Generator().manual_seed(i))
+        for i in range(micro_batches)
+    ]
+    torch.manual_seed(5)
+    losses = [run(trainer, ids) for ids in batches]
+    grads = {n: p.grad for n, p in model.named_parameters()}
+    return swap, trainer, ran, [int(b[0, 0]) for b in batches], losses, grads
+
+
+@pytest.mark.parametrize("fails_at", [1, 2])
+@pytest.mark.parametrize("where", ["forward", "backward"])
+def test_a_later_micro_batch_runs_the_whole_accumulation_step_again(capsys, where, fails_at):
     ns, found = _load()
-    ids = torch.randint(0, 128, (2, 16), generator = torch.Generator().manual_seed(1))
-    for where in ("forward", "backward"):
-        swap = _Swap()
-        model, trainer, step = _longer_batch(ns, where, swap)
-        trainer._unsloth_last_micro_step = 8
-        model(input_ids = ids, labels = ids).loss.backward()
-        if where == "backward":
-            # Part of it is added to the held gradients already: nothing can undo that.
-            with pytest.raises(torch.cuda.OutOfMemoryError):
-                step(ids)
-            assert trainer.steps == 1 and swap.calls == []
-            continue
-        loss = step(ids)
-        grads = {n: p.grad for n, p in model.named_parameters()}
-        _assert_same_step((loss, grads), _reference_grads(ids, 2))
+    swap, trainer, ran, ids, losses, grads = _accumulates(ns, where, fails_at, dropout = 0.5)
+    assert ran == ids[: fails_at + 1] * 2 + ids[fails_at + 1 :] and swap.calls == ["reset", 3]
+    assert trainer._metrics["train"]["loss"] == ids
+    assert "from its first micro-batch" in capsys.readouterr().out
+    assert "_unsloth_earlier_micro_batches" not in trainer.__dict__
+    # The same losses, gradients and random draws as a step with enough memory.
+    _, _, ran, _, expected, reference = _accumulates(ns, where, 9, copied = 0, dropout = 0.5)
+    assert ran == ids
+    torch.testing.assert_close(losses, expected)
+    _assert_same_step((losses[-1], grads), (expected[-1], reference))
+
+
+def test_steps_with_enough_memory_change_nothing(monkeypatch):
+    ns, found = _load()
+    for name in ("_copied_layers_after_oom", "_copied_layers_to_ram", "_before_oom_retry"):
+        monkeypatch.setitem(ns, name, lambda *_, name = name: pytest.fail(name))
+    before = dict(_Swap()._unsloth_measured_promotion)
+    swap, trainer, ran, ids, _, _ = _accumulates(ns, "forward", 9)
+    assert ran == ids and swap.calls == [] and swap._unsloth_measured_promotion == before
+    assert swap._host_promoted == [0, 1, 2] and swap._unsloth_host_promotion_keep == 1 << 30
+    assert "_unsloth_earlier_micro_batches" not in trainer.__dict__
 
 
 @pytest.mark.parametrize("case", ["no copies", "GRPOTrainer", "joined", "still full"])
