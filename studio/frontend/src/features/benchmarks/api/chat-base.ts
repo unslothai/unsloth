@@ -275,22 +275,27 @@ export function loadedModelKey(path: string, variant: string | null | undefined)
  * Chat's sheet takes the loaded model's settings when Chat reads the status. Benchmarks does the
  * same, for a tab opened here and for a model reloaded elsewhere. Unsaved edits stay.
  */
-export async function adoptLoadedModel(status: InferenceStatusResponse): Promise<void> {
+export async function adoptLoadedModel(
+  status: InferenceStatusResponse,
+  isCurrent?: () => boolean,
+): Promise<boolean> {
   // Saved settings first, or hydrating them later would overwrite the model's.
   await useChatRuntimeStore.getState().hydratePersistedSettings();
+  if (isCurrent && !isCurrent()) return false;
   requireBenchmarkAccount();
   const s = useChatRuntimeStore.getState();
   const checkpoint = s.params.checkpoint;
   const id = resolveInferenceCheckpointId(status);
   const variant = status.gguf_variant ?? null;
-  if (!id || status.loading?.length || isSpeechOnlyStatus(status)) return;
-  if (isExternalModelId(checkpoint)) return;
+  if (!id || status.loading?.length || isSpeechOnlyStatus(status)) return true;
+  if (isExternalModelId(checkpoint)) return true;
   if (id !== checkpoint || variant !== (s.activeGgufVariant ?? null)) s.setCheckpoint(id, variant);
   applyActiveModelStatusToStore(status, {
     previousCheckpoint: checkpoint,
     previousGgufVariant: s.activeGgufVariant,
     adoptingExistingServerModel: checkpoint === "",
   });
+  return true;
 }
 
 /** Slots the server was asked for that chat no longer has: a refreshed tab blanks an unsaved count.

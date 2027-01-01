@@ -7,6 +7,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   type InferenceStatusResponse,
   fetchGgufStagedMetadata,
+  useChatRuntimeStore,
 } from "@/features/chat";
 import { benchmarkFetch } from "./lib/benchmark-account";
 import { BenchmarkPage } from "@/features/benchmark/benchmark-page";
@@ -51,13 +52,25 @@ function useLoadedModel(paused: boolean): InferenceStatusResponse | null {
   useEffect(() => {
     if (paused) return;
     const controller = new AbortController();
-    const read = () =>
-      getChatModelStatus(controller.signal)
+    let issued = 0;
+    let latest = 0;
+    const read = () => {
+      const poll = ++issued;
+      const { params: { checkpoint }, activeGgufVariant } = useChatRuntimeStore.getState();
+      const current = () => {
+        const state = useChatRuntimeStore.getState();
+        return !controller.signal.aborted && poll >= latest && !state.modelLoading &&
+          checkpoint === state.params.checkpoint && activeGgufVariant === state.activeGgufVariant;
+      };
+      return getChatModelStatus(controller.signal)
         .then(async (next) => {
-          await adoptLoadedModel(next);
-          if (!controller.signal.aborted) setStatus(next);
+          if (!current()) return;
+          latest = poll;
+          const accepted = await adoptLoadedModel(next, current);
+          if (accepted && !controller.signal.aborted && poll === latest) setStatus(next);
         })
         .catch(() => undefined);
+    };
     void read();
     const timer = window.setInterval(read, 5000);
     return () => {
