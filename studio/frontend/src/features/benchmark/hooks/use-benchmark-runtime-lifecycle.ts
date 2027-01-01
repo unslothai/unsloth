@@ -19,7 +19,6 @@ const STREAM_RECONNECT_DELAY_MS = 600;
 export function useBenchmarkRuntimeLifecycle(): void {
   useEffect(() => {
     let disposed = false;
-    let openingStream = false;
     let streamController: AbortController | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -50,7 +49,6 @@ export function useBenchmarkRuntimeLifecycle(): void {
       if (
         disposed ||
         !benchmarkAccountActive() ||
-        openingStream ||
         streamController ||
         !isPanelActive()
       ) {
@@ -58,7 +56,6 @@ export function useBenchmarkRuntimeLifecycle(): void {
       }
 
       clearReconnect();
-      openingStream = true;
       const controller = new AbortController();
       streamController = controller;
 
@@ -66,8 +63,9 @@ export function useBenchmarkRuntimeLifecycle(): void {
         await streamBenchmarkLogs({
           signal: controller.signal,
           since: store.getState().lastSeq,
-          onOpen: () => store.getState().setConnected(true),
+          onOpen: () => { if (!controller.signal.aborted) store.getState().setConnected(true); },
           onEvent: (event) => {
+            if (controller.signal.aborted) return;
             if (benchmarkAccountActive() && event.event === "log" && event.entry) {
               store.getState().appendLog(event.entry, event.id ?? undefined);
             }
@@ -76,7 +74,6 @@ export function useBenchmarkRuntimeLifecycle(): void {
       } catch {
         // fetch-level failure: fall through to the reconnect below.
       } finally {
-        openingStream = false;
         if (streamController === controller) {
           streamController = null;
         }
@@ -118,16 +115,14 @@ export function useBenchmarkRuntimeLifecycle(): void {
       }
     };
 
-    let prevActive = isPanelActive();
-    const unsubscribe = store.subscribe((state) => {
+    const unsubscribe = store.subscribe((state, previous) => {
       const active = state.isRunning || state.phase !== "idle";
-      if (active === prevActive) return;
-      prevActive = active;
-      if (active) {
-        void ensureStream();
-      } else {
-        stopStream();
-      }
+      const wasActive = previous.isRunning || previous.phase !== "idle";
+      if (active === wasActive && state.runId === previous.runId) return;
+      // A peer can start again without an intervening idle poll. Replay its own
+      // buffer from the start instead of keeping the previous stream's cursor.
+      if (wasActive) stopStream();
+      if (active) void ensureStream();
     });
 
     // Signed out, nothing could stop the run, and the next account would see its log.

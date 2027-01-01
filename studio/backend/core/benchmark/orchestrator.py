@@ -306,11 +306,14 @@ class BenchmarkOrchestrator:
                     self._prior_outcome = None
                     self._op_seq -= 1
 
-    def cancel(self) -> bool:
+    def cancel(self, run_token: Optional[str] = None) -> bool:
         """False without a run to stop, or once its scores are in and only being stored."""
         # Same lock as run()'s submit, so a Stop lands either before it (nothing submitted) or
         # after it (the worker is recorded and drains).
         with self._lock:
+            # A Stop (or a retry of it) can arrive after the next run has started.
+            if run_token is not None and run_token != self._run_token:
+                return False
             if not self._active or self._scored:
                 return False
             self._cancel_requested = True

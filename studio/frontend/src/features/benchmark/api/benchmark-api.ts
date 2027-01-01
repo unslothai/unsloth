@@ -103,8 +103,9 @@ export async function runBenchmark(params: BenchmarkRunParams): Promise<Benchmar
   return parseJson<BenchmarkOperationResponse>(response);
 }
 
-export async function cancelBenchmark(): Promise<BenchmarkOperationResponse> {
-  const response = await benchmarkFetch("/api/benchmarks/evals/cancel", { method: "POST" });
+export async function cancelBenchmark(runToken?: string | null): Promise<BenchmarkOperationResponse> {
+  const query = runToken == null ? "" : `?run_token=${encodeURIComponent(runToken)}`;
+  const response = await benchmarkFetch(`/api/benchmarks/evals/cancel${query}`, { method: "POST" });
   return parseJson<BenchmarkOperationResponse>(response);
 }
 

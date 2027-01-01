@@ -255,6 +255,10 @@ test("a late active poll cannot resurrect a run after a newer terminal poll", as
   let release!: () => void;
   let calls = 0;
   let close!: () => void;
+  type Stream = typeof import("../src/features/benchmark/api/benchmark-api.ts").streamBenchmarkLogs;
+  const streams: Parameters<Stream>[0][] = [];
+  const messages: string[] = [];
+  store.setState({ appendLog: (entry) => { messages.push(entry.line); } });
   const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
   Object.defineProperty(globalThis, "window", { value: new EventTarget(), configurable: true });
   t.after(() => {
@@ -271,7 +275,10 @@ test("a late active poll cannot resurrect a run after a newer terminal poll", as
     "@/lib/toast": {},
     "../stores/benchmark-runtime-store": { useBenchmarkRuntimeStore: store },
     "../api/benchmark-api": {
-      streamBenchmarkLogs: () => new Promise(() => {}),
+      streamBenchmarkLogs: (options: Parameters<Stream>[0]) => {
+        streams.push(options);
+        return new Promise(() => {});
+      },
       getBenchmarkStatus: async () => {
         if (++calls === 2) return { ...active, is_benchmark_active: false, last_op_status: "success" };
         await new Promise<void>((done) => { release = done; });
@@ -287,4 +294,66 @@ test("a late active poll cannot resurrect a run after a newer terminal poll", as
   await new Promise((r) => setImmediate(r));
   assert.equal(store.getState().phase, "success");
   assert.equal(store.getState().isRunning, false);
+  store.getState().applyBackendStatus({ ...active, run_token: "new" });
+  assert.equal(streams.length, 2);
+  assert.equal(streams[0].signal.aborted, true);
+  for (const [i, stream] of streams.entries()) {
+    stream.onEvent({ event: "log", id: i, entry: { stream: "stdout", line: String(i), ts: null } });
+  }
+  assert.deepEqual(messages, ["1"]);
+});
+
+test("Stop targets the submitted or observed eval even when another starts before delivery", async () => {
+  const tokens: string[] = [];
+  let finish!: (response: object) => void;
+  const store = await setup({
+    runBenchmark: () => new Promise((resolve) => { finish = resolve; }),
+    cancelBenchmark: async (token: string) => {
+      tokens.push(token);
+      return { success: true, details: { cancelled: true } };
+    },
+  });
+  const run = store.getState().run("m.gguf");
+  await until(() => !!finish);
+  await store.getState().requestCancel();
+  finish({ success: false, details: { cancelled: true } });
+  await run;
+  store.getState().applyBackendStatus({ is_benchmark_active: true, run_token: "peer" });
+  await store.getState().requestCancel();
+  assert.deepEqual(tokens, ["ours", "peer"]);
+});
+
+test("an observed eval does not inherit another run's failure, progress or log", async () => {
+  const store = await setup({});
+  const { applyBackendStatus } = store.getState();
+  applyBackendStatus({ is_benchmark_active: true, run_token: "first" });
+  store.setState({
+    stage: "Scoring", progressPercent: 88,
+    logLines: [{ stream: "stdout", line: "first" }] as never,
+  });
+  applyBackendStatus({ is_benchmark_active: false, last_op_status: "error", last_op_error: "Failed" });
+  applyBackendStatus({ is_benchmark_active: true, run_token: "next" });
+  const current = store.getState();
+  assert.deepEqual([current.stage, current.progressPercent, current.logLines], [null, 0, []]);
+  applyBackendStatus({ is_benchmark_active: false, last_op_status: "success", run_token: "next" });
+  assert.equal(store.getState().phase, "success");
+  assert.equal(store.getState().error, null);
+});
+
+test("a delayed Stop response cannot clear the pending Stop on the next run", async () => {
+  let release!: () => void;
+  const store = await setup({
+    cancelBenchmark: async (token: string) => {
+      if (token === "first") await new Promise<void>((resolve) => { release = resolve; });
+      return { success: true, details: { cancelled: token === "next" } };
+    },
+  });
+  const { applyBackendStatus, requestCancel } = store.getState();
+  applyBackendStatus({ is_benchmark_active: true, run_token: "first" });
+  const late = requestCancel();
+  applyBackendStatus({ is_benchmark_active: true, run_token: "next" });
+  await requestCancel();
+  release();
+  await late;
+  assert.equal(store.getState().cancelRequested, true);
 });

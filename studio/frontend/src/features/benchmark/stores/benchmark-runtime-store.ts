@@ -183,14 +183,13 @@ export const useBenchmarkRuntimeStore = create<BenchmarkRuntimeStore>()((set, ge
         (!state.isRunning || token !== state.observedRunToken)
       ) {
         return {
+          ...initialState,
           ...base,
+          runsVersion: state.runsVersion,
           isRunning: true,
           phase: "running" as const,
           runId: state.runId + 1,
           observedRunToken: token,
-          cancelRequested: false,
-          task: null,
-          model: null,
           startedAt: Date.now(),
         };
       }
@@ -234,12 +233,12 @@ export const useBenchmarkRuntimeStore = create<BenchmarkRuntimeStore>()((set, ge
 
   requestCancel: async () => {
     if (!benchmarkAccountActive() || !get().isRunning) return;
-    const { runId, ownsRun } = get();
+    const { runId, ownsRun, observedRunToken } = get();
     set({ cancelRequested: true });
     // A Stop can reach the server before the run it is for, which would then start anyway.
     do {
       try {
-        if ((await cancelBenchmark()).details?.cancelled) return;
+        if ((await cancelBenchmark(observedRunToken)).details?.cancelled) return;
       } catch {
         // the stream/status poll will observe the terminal state instead
       }
@@ -265,10 +264,11 @@ export const useBenchmarkRuntimeStore = create<BenchmarkRuntimeStore>()((set, ge
       return;
     }
     const runId = get().runId + 1;
+    const runToken = createNavigationNonce();
 
     set({
       runId,
-      observedRunToken: null,
+      observedRunToken: runToken,
       isRunning: true,
       ownsRun: true,
       task: task ?? "mmlu",
@@ -321,7 +321,7 @@ export const useBenchmarkRuntimeStore = create<BenchmarkRuntimeStore>()((set, ge
         batch_size: extraParams?.batch_size ?? "auto",
         num_fewshot: extraParams?.num_fewshot ?? null,
         max_tokens: extraParams?.max_tokens ?? null,
-        run_token: createNavigationNonce(),
+        run_token: runToken,
       };
       await runRecoverableOp(apiParams.run_token, () => runBenchmark(apiParams));
       if (!isCurrent()) return;

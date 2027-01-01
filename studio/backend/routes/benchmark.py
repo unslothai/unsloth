@@ -667,7 +667,10 @@ async def run_benchmark(
 
 
 @router.post("/cancel", response_model = BenchmarkOperationResponse)
-async def cancel_benchmark(current_subject: str = Depends(get_current_subject)):
+async def cancel_benchmark(
+    current_subject: str = Depends(get_current_subject),
+    run_token: Optional[str] = None,
+):
     """Cancel the in-flight benchmark."""
     try:
         backend = get_benchmark_backend()
@@ -677,7 +680,7 @@ async def cancel_benchmark(current_subject: str = Depends(get_current_subject)):
                 message = "No active benchmark to cancel",
                 details = {"cancelled": False},
             )
-        was_active = backend.cancel()
+        was_active = backend.cancel(run_token)
         return BenchmarkOperationResponse(
             success = True,
             message = "Benchmark cancelled" if was_active else "No active benchmark to cancel",

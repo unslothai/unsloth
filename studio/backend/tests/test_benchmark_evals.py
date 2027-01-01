@@ -1855,3 +1855,25 @@ def test_copa_history_recovers_only_matching_questions(monkeypatch, tmp_path):
     path.write_text(json.dumps({"samples": {"copa": raw}}))
     assert questions() == ["It froze because", "It rained therefore", "cause"]
     assert [r["question"] for r in studio_db.get_benchmark_samples(run)] == old
+
+
+def test_late_stop_does_not_cancel_a_replacement_eval(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from auth.authentication import get_current_subject
+
+    backend = _orchestrator(monkeypatch, lambda params: {})
+    monkeypatch.setattr(benchmark_routes, "get_benchmark_backend", lambda: backend)
+    app = FastAPI()
+    app.dependency_overrides[get_current_subject] = lambda: "unsloth"
+    app.include_router(benchmark_routes.router)
+    client = TestClient(app)
+
+    assert backend.try_begin(run_token = "first") is not None
+    assert client.post("/cancel?run_token=first").json()["details"]["cancelled"]
+    assert backend.try_begin(run_token = "next") is not None
+    assert not client.post("/cancel?run_token=first").json()["details"]["cancelled"]
+    assert backend.is_active()
+    assert client.post("/cancel?run_token=next").json()["details"]["cancelled"]
+    assert backend.try_begin() is not None
+    assert client.post("/cancel").json()["details"]["cancelled"]
