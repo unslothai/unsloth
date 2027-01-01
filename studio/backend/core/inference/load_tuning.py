@@ -129,3 +129,17 @@ GEMMA_PAIR = TimedSetup(
 GEMMA_PAIR_UBATCH = 896
 # A 2048 batch would force a third 256-token pass through the host experts.
 GEMMA_PAIR_BATCH = 2 * GEMMA_PAIR_UBATCH
+
+# One chat with lent chat memory. Studio plans a 2048 micro-batch here, but its expert cache looks too small without
+# the lent part. The experts of a prompt go over the link once per 4096 tokens instead of 512. Timed on an RTX 4060:
+# 8K to 60K prompts 1.8x to 2.2x, writing the same (2027-01-01, llama.cpp b13749). Other 8 GB cards get the same plan.
+INKLING_8GB = TimedSetup(
+    architecture = "inkling2_loop",
+    quant = "ud-q3_k_xl",
+    switch = "UNSLOTH_INKLING_8GB_UBATCH",
+    backend = "cuda",
+    linux_x86 = True,
+    card = re.compile(r"\brtx (30(60 ti|70|70 ti)|[45]060( ti)?)$"),
+    free_mib = (7424, 8192),
+    min_link_gbps = PCIE_4_X8_GBPS,
+)

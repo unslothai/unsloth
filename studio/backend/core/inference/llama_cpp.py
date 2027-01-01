@@ -21616,6 +21616,26 @@ _INKLING2_GROUPS_SETS = (
 _PROMPT_LEND_REPAIRED_MARKER = b"LLAMA_MOE_PROMPT_CHAIN_MOVED"
 
 
+def _inkling2_8gb_prompt_groups(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """One chat on a card where the micro-batch was raised by ``load_tuning.INKLING_8GB``."""
+    return (
+        load_tuning.INKLING_8GB.quant
+        in _model_file_name(_last_flag_value(cmd, frozenset({"-m", "--model"})))
+        and _extra_args_n_parallel(cmd, env) == 1
+        and not _args_run_a_draft_context(cmd, env)
+        and _lends_kv(env)
+        and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == str(_MOE_SPILL_N_UBATCH)
+        # A launch with a typed micro-batch has no fit target.
+        and _last_flag_value(cmd, frozenset({"--fit-target", "-fitt"})) is not None
+        and _last_flag_value(cmd, frozenset(_BATCH_FLAGS)) is None
+        and _argv_moe_cache_auto(cmd)
+        and _argv_loads_pinned(cmd, env)
+        and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
+        and _moe_switch(_MOE_GROUPS_ENV) != "off"
+        and not any(k in env for k in ("LLAMA_ARG_BATCH", *(k for k, _ in _INKLING2_GROUPS_SETS)))
+    )
+
+
 def _inkling2_prompt_groups(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return (
         _is_measured_file(last_flag_text(cmd, ("-m", "--model")), _INKLING_HIP_W1_MODEL)
@@ -24764,6 +24784,21 @@ _PIN_OPT_INS = (
         cuda_sms = frozenset({120}),
         max_link_gbps = _SLOW_LINK_MAX_GBPS,
         table_in_ram = True,
+    ),
+    # Timed on an RTX 4060: the experts of a prompt are uploaded once per 4096 tokens.
+    _PinOptIn(
+        _INKLING2_GROUPS_SETS[0][0],
+        "UNSLOTH_INKLING_8GB_PROMPT_GROUPS",
+        _LLAMA_LIB_GLOBS,
+        _INKLING2_ARCHS,
+        when = _inkling2_8gb_prompt_groups,
+        host = lambda: _x86_64_linux() and not _is_wsl(),
+        free_mib = load_tuning.INKLING_8GB.free_mib,
+        sets = _INKLING2_GROUPS_SETS[1:],
+        markers = (_PROMPT_LEND_REPAIRED_MARKER,),
+        cuda_sms = frozenset({86, 89, 120}),
+        measured_card_only = True,
+        min_link_gbps = _PCIE_4_X8_GBPS,
     ),
     # Timed for prompts of 12000+ tokens on an RTX 5060 Ti at PCIe 4.0 x8.
     _PinOptIn(
@@ -70056,6 +70091,21 @@ class LlamaCppBackend:
                                 or (_moe_share - (_raise_borrows if _raise_rides_cache else 0.0))
                                 * _moe_expert_bytes
                                 >= _INKLING_CACHE_MIN_MARGIN * self._moe_cache_min_bytes(model_path)
+                                # The chat memory that the cache borrows is not in that share.
+                                or not explicit_ctx
+                                and not intent.cache_type_kv
+                                and not args_that_plan(intent.extra_args)
+                                and not _user_named_batch
+                                and _moe_switch("UNSLOTH_KV_LEND") != "off"
+                                and not _is_wsl()
+                                and self._timed_on(
+                                    load_tuning.INKLING_8GB,
+                                    model_path = model_path,
+                                    detected_gpus = _detected_gpus,
+                                    gpu_indices = gpu_indices,
+                                    tensor_parallel = tensor_parallel,
+                                    binary = binary,
+                                )
                             )
                         )
                     ):
