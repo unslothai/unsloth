@@ -3703,6 +3703,13 @@ def _offline_quantize_to_fp8(
         if nested_names:
             _merge_key_mapping(load_kwargs, nested_names)
         auto_model = classifier or (AutoModelForImageTextToText if is_vlm else AutoModelForCausalLM)
+        # A model only the text class knows although its config has a vision part, as DeepSeek-V4.1's.
+        if (
+            auto_model is AutoModelForImageTextToText
+            and type(config) not in auto_model._model_mapping
+            and type(config) in AutoModelForCausalLM._model_mapping
+        ):
+            auto_model = AutoModelForCausalLM
         auto_processor = AutoProcessor if is_vlm else AutoTokenizer
         skips = None
         if fp8_mode == "block" or classifier is not None:

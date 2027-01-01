@@ -83,3 +83,29 @@ def test_half_a_tokenizer_is_not_published(source):
     with pytest.raises((OSError, ValueError, KeyError)):
         loader_utils._offline_quantize_to_fp8(str(source), "row")
     assert not list((source.parent / "copies").iterdir())
+
+
+def test_a_vision_config_only_the_text_class_knows(monkeypatch, tmp_path):
+    """DeepSeek-V4.1's config has a vision part, but only AutoModelForCausalLM knows the model."""
+    import transformers
+
+    class Config(transformers.LlamaConfig):
+        model_type = "text_class_only"
+        vision_config = {}
+
+    class Model(transformers.LlamaForCausalLM):
+        config_class = Config
+
+    class Chosen(Exception):
+        pass
+
+    def chosen(*args, **kwargs):
+        raise Chosen
+
+    transformers.AutoConfig.register("text_class_only", Config, exist_ok = True)
+    transformers.AutoModelForCausalLM.register(Config, Model, exist_ok = True)
+    Config(architectures = ["Model"]).save_pretrained(tmp_path)
+    monkeypatch.setattr(loader_utils, "_private_fp8_cache_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(Model, "from_pretrained", chosen)
+    with pytest.raises(Chosen):
+        loader_utils._offline_quantize_to_fp8(str(tmp_path), "row")
