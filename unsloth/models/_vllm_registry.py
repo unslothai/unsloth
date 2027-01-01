@@ -4,19 +4,28 @@
 """Asks the installed vLLM which architectures it has, before a fast_inference load downloads or converts weights."""
 
 
-def _vllm_architectures():
+def _vllm_architectures(plugins = False):
     """None when vLLM cannot be asked."""
     try:
+        # First, as in every vLLM load: it sets what flashinfer and vLLM read at import.
+        import unsloth_zoo.vllm_utils  # noqa: F401
         from vllm.model_executor.models.registry import ModelRegistry
+
+        if plugins:  # They can register models; the engine loads them too late for us.
+            from vllm.plugins import load_general_plugins
+            load_general_plugins()
         return set(ModelRegistry.get_supported_archs())
     except Exception:
         return None
 
 
 def raise_if_vllm_lacks(architectures, name = None):
-    known = _vllm_architectures()
-    if not known or not architectures or known.intersection(architectures):
+    if not architectures:
         return
+    for plugins in (False, True):
+        known = _vllm_architectures(plugins)
+        if not known or known.intersection(architectures):
+            return
     from importlib.metadata import version
 
     raise NotImplementedError(

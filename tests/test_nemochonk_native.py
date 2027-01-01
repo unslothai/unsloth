@@ -839,7 +839,7 @@ def test_full_finetuning_is_refused_before_the_weights_are_read(checkpoint, monk
 
 def _fake_vllm(monkeypatch, architectures):
     from unsloth.models import _vllm_registry
-    monkeypatch.setattr(_vllm_registry, "_vllm_architectures", lambda: architectures)
+    monkeypatch.setattr(_vllm_registry, "_vllm_architectures", lambda plugins = False: architectures)
     monkeypatch.setattr("importlib.metadata.version", lambda name: "0.36.0")
 
 
@@ -862,6 +862,78 @@ def test_fast_inference_is_refused_before_converting_while_vllm_lacks_the_model(
     _fake_vllm(monkeypatch, None)
     resolve_nemochonk(checkpoint[0], fast_inference = True)
     assert len(converted) == 3
+
+
+@pytest.mark.parametrize("loader", ["FastLanguageModel", "FastModel"])
+def test_the_loaders_ask_vllm_only_when_it_will_be_used(checkpoint, tmp_path, monkeypatch, loader):
+    import importlib.util
+    from unsloth.models import loader as loaders
+    from unsloth.models.nemochonk import convert
+
+    class Converting(Exception):
+        pass
+
+    def ensure_converted(name, **kwargs):
+        raise Converting
+
+    monkeypatch.setattr(convert, "ensure_converted", ensure_converted)
+    adapter = tmp_path / "adapter"
+    adapter.mkdir()
+    (adapter / "adapter_config.json").write_text(
+        json.dumps(
+            dict(peft_type = "LORA", base_model_name_or_path = checkpoint[0], task_type = "CAUSAL_LM")
+        )
+    )
+    _fake_vllm(monkeypatch, {"LlamaForCausalLM"})
+    find_spec, installed = importlib.util.find_spec, [True]
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name, *a: installed[0] or None if name == "vllm" else find_spec(name, *a),
+    )
+    card = ["NVIDIA A100"]
+    monkeypatch.setattr(loaders, "DEVICE_TYPE", "cuda")
+    monkeypatch.setattr(loaders, "DEVICE_TYPE_TORCH", "cuda")
+    monkeypatch.setattr(loaders, "DEVICE_COUNT", 1)
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a: card[0])
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a: (8, 0))
+    monkeypatch.setattr(loaders, "bnb_shim_vllm_blocked", lambda *a: False)
+
+    def load_it(path):
+        getattr(loaders, loader).from_pretrained(path, load_in_4bit = False, fast_inference = True)
+
+    for path in (checkpoint[0], str(adapter)):
+        with pytest.raises(NotImplementedError, match = "has no NemoChonk; set fast_inference"):
+            load_it(path)
+    card[0] = "NVIDIA GB10"  # DGX Spark falls back to Unsloth inference
+    with pytest.raises(Converting):
+        load_it(checkpoint[0])
+    card[0], installed[0] = "NVIDIA A100", False
+    with pytest.raises(ImportError, match = "vLLM"):
+        load_it(checkpoint[0])
+
+
+def test_a_model_that_a_vllm_plugin_registers_is_not_refused(monkeypatch):
+    from types import ModuleType, SimpleNamespace
+    from unsloth.models._vllm_registry import raise_if_vllm_lacks
+
+    known, loads = {"LlamaForCausalLM"}, []
+    registry = ModuleType("vllm.model_executor.models.registry")
+    registry.ModelRegistry = SimpleNamespace(get_supported_archs = known.copy)
+    plugins = ModuleType("vllm.plugins")
+    plugins.load_general_plugins = lambda: (loads.append(1), known.add("Mine"))
+    for name in ("vllm", "vllm.model_executor", "vllm.model_executor.models"):
+        monkeypatch.setitem(sys.modules, name, ModuleType(name))
+    zoo = ModuleType("unsloth_zoo.vllm_utils")
+    for module in (registry, plugins, zoo):
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+    monkeypatch.setattr("importlib.metadata.version", lambda name: "0.36.0")
+    raise_if_vllm_lacks(["LlamaForCausalLM"])
+    assert loads == []
+    raise_if_vllm_lacks(["Mine"])
+    assert loads == [1]
+    with pytest.raises(NotImplementedError, match = "has no Theirs"):
+        raise_if_vllm_lacks(["Theirs"])
 
 
 def test_fast_inference_is_refused_for_a_class_neither_vllm_nor_transformers_has(
