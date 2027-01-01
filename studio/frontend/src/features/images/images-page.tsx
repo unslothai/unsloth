@@ -267,9 +267,11 @@ import { useVideoDeployStore } from "@/features/video/video-deploy-store";
 import {
   PICTURE_TOOLS,
   offeredWorkflows,
+  blockedToolHint,
   missingToolNotice,
   toolForModel,
   toolForPicture,
+  workflowTabsFor,
   WORKFLOW_PLACEHOLDERS,
   EXAMPLE_SLOTS,
   WORKFLOW_SLOTS,
@@ -2207,7 +2209,8 @@ export function ImagesPage({
   const sortedLorasRef = useRef(sortedLoras);
   useEffect(() => {
     lorasRef.current = loras;
-    sortedLorasRef.current = sortedLoras;
+    // A model without LoRAs empties the list; a selected LoRA still needs its steps on the way back.
+    if (sortedLoras.length > 0) sortedLorasRef.current = sortedLoras;
   }, [loras, sortedLoras]);
   const typedLoraId = useRef("");
   const applyLoraRecipe = (spec: { id: string }) => {
@@ -2379,6 +2382,10 @@ export function ImagesPage({
   // Background tabs clamp setInterval, so returning fires one immediate poll.
   const genVisibilityListener = useRef<(() => void) | null>(null);
   const [status, setStatus] = useState<DiffusionStatus | null>(null);
+  const otherEngineTools = useMemo(
+    () => workflowTabsFor((!external && status?.workflows_on_other_engine) || []),
+    [external, status?.workflows_on_other_engine],
+  );
   const { showPrecisionOf, precisionFor, residentPrecision, reseedPrecision, restoredModel } = useRestoredPrecision(
     { transformerQuant, textEncoderQuant },
     (choice) => {
@@ -2942,15 +2949,7 @@ export function ImagesPage({
     }
     const fam = status?.family ?? null;
     const prev = prevLoraFamilyRef.current;
-    const held = heldLoraRecipe.current;
-    heldLoraRecipe.current = null;
-    if (prev != null && prev !== fam) {
-      setLoras([]);
-      if (held) {
-        setSteps((cur) => (cur === held.preset.steps ? held.model.steps : cur));
-        setGuidance((cur) => (cur === held.preset.guidance ? held.model.guidance : cur));
-      }
-    }
+    if (prev != null && prev !== fam) setLoras([]);
     prevLoraFamilyRef.current = fam;
     const deploy = pendingDeploy.current;
     if (deploy) {
@@ -4129,14 +4128,18 @@ export function ImagesPage({
         );
         pickDefaults.current = null;
         if (restoredRecipe.current?.step === "passed") restoredRecipe.current = null;
-        if (loadedRecipe && !pickRecipeSuperseded.current?.()) {
-          if (heldLoraRecipe.current) heldLoraRecipe.current.model = loadedRecipe;
-          else {
-            setSteps((cur) => (cur === picked.steps ? loadedRecipe.steps : cur));
-            setGuidance((cur) => (cur === picked.guidance ? loadedRecipe.guidance : cur));
-            const waiting = pendingRecalledGeneration.current?.form;
-            if (waiting) waiting.atPress = withModelDefaults(waiting.atPress, picked, loadedRecipe);
-          }
+        const held = heldLoraRecipe.current;
+        heldLoraRecipe.current = null;
+        const lastFamily = prevLoraFamilyRef.current;
+        const keepsLoras =
+          loaded.supports_lora && lorasRef.current.length > 0 && (lastFamily == null || lastFamily === loaded.family);
+        const shown = held?.preset ?? picked;
+        const own = held && keepsLoras ? null : (loadedRecipe ?? held?.model);
+        if (own && !pickRecipeSuperseded.current?.()) {
+          setSteps((cur) => (cur === shown.steps ? own.steps : cur));
+          setGuidance((cur) => (cur === shown.guidance ? own.guidance : cur));
+          const waiting = pendingRecalledGeneration.current?.form;
+          if (waiting) waiting.atPress = withModelDefaults(waiting.atPress, shown, own);
         }
         const awaitsSize = pickAwaitsSize.current;
         pickAwaitsSize.current = false;
@@ -4888,7 +4891,7 @@ export function ImagesPage({
   const applyEditSource = useCallback(
     (dataUrl: string, galleryId?: string, tool?: ImageEditTool, instruction = "", references?: string[]) => {
       if (tool && !isWorkflowEnabled(tool, supported)) {
-        toast.info("The loaded model cannot do this. Pick another model.");
+        toast.info(blockedToolHint(tool, otherEngineTools));
         return false;
       }
       const target = tool ?? PICTURE_TOOLS.find((id) => isWorkflowEnabled(id, supported));
@@ -4932,7 +4935,7 @@ export function ImagesPage({
       }
       return true;
     },
-    [supported, setWorkflow, setPromptFor, handleInitChange, showSource, arriving.slots, dropArriving],
+    [supported, otherEngineTools, setWorkflow, setPromptFor, handleInitChange, showSource, arriving.slots, dropArriving],
   );
   const pendingLibraryEdit = useImageEditHandoffStore((s) => s.pending);
   // Held until workflows are known, or a later snap to Create drops the source.
@@ -7218,7 +7221,15 @@ export function ImagesPage({
   const noModel = status !== null && !status.loaded && !external && !rememberedModel && busy === null;
   const upscaled = workflow === "upscale" && sourceDims ? upscaledSize(sourceDims, upscaleFactor) : null;
   const needsPaint = workflow === "inpaint" && Boolean(initImage) && !maskImage;
-  const toolProblem = missingToolNotice(workflow, supported);
+  const toolOnOtherEngine = otherEngineTools.includes(workflow);
+  const toolProblem = missingToolNotice(workflow, supported, toolOnOtherEngine);
+  const engineSetting = useRef<HTMLDivElement>(null);
+  const openEngineSetting = () => {
+    const view = useCreateView.getState();
+    view.setPanelOpen(true);
+    view.setAdvancedOpen(true);
+    requestAnimationFrame(() => engineSetting.current?.scrollIntoView({ block: "center" }));
+  };
   const gateInput = {
     busy,
     presetsHydrated: imagePresets.hydrated,
@@ -7659,22 +7670,24 @@ export function ImagesPage({
       badge={<ResolvedBadge status={status} controlKey="family_override" />}
     />
       {!external && engineSelectVisible(status) && (
-        <PanelSelect
-          label="Engine"
-          hint={
-            status?.gguf_diffusers_allowed === false
-              ? needsPyTorch
-                ? ENGINE_HINT_NO_PYTORCH
-                : ENGINE_HINT_CPU_ONLY
-              : status?.engine_forced
-                ? `${ENGINE_HINT} The server pins UNSLOTH_DIFFUSION_ENGINE=${status.engine_forced}, which wins over this choice.`
-                : ENGINE_HINT
-          }
-          badge={<ResolvedBadge status={status} controlKey="engine" />}
-          value={hostEngineChoice(engineChoice, status) ?? "auto"}
-          onChange={(v) => setEngineChoice(v as EngineChoice)}
-          options={engineOptionsFor(status)}
-        />
+        <div ref={engineSetting} className="min-w-0">
+          <PanelSelect
+            label="Engine"
+            hint={
+              status?.gguf_diffusers_allowed === false
+                ? needsPyTorch
+                  ? ENGINE_HINT_NO_PYTORCH
+                  : ENGINE_HINT_CPU_ONLY
+                : status?.engine_forced
+                  ? `${ENGINE_HINT} The server pins UNSLOTH_DIFFUSION_ENGINE=${status.engine_forced}, which wins over this choice.`
+                  : ENGINE_HINT
+            }
+            badge={<ResolvedBadge status={status} controlKey="engine" />}
+            value={hostEngineChoice(engineChoice, status) ?? "auto"}
+            onChange={(v) => setEngineChoice(v as EngineChoice)}
+            options={engineOptionsFor(status)}
+          />
+        </div>
       )}
       <PanelSelect
         label="When you pick a model"
@@ -7941,7 +7954,8 @@ export function ImagesPage({
     label,
     icon,
     hint,
-    blocked: isWorkflowEnabled(id, supported) ? undefined : "The loaded model cannot do this. Pick another model.",
+    blocked: isWorkflowEnabled(id, supported) ? undefined : blockedToolHint(id, otherEngineTools),
+    fix: otherEngineTools.includes(id) ? { label: "Open settings", onClick: openEngineSetting } : undefined,
   })),
   ];
   const [stageExample, setStageExample] = useState<{ id: string; key: string; dataUrl: string } | null>(null);
@@ -9090,7 +9104,7 @@ export function ImagesPage({
                   {generateButton.notice && !loadingThere ? (
                     <p role="status" data-testid="images-generate-notice" title={generateButton.notice} className={COMPOSER_NOTE}>
                       {generateButton.notice === toolProblem ? (
-                        <button type="button" className="cursor-pointer text-right underline underline-offset-2" onClick={() => setSelectorOpen(true)}>
+                        <button type="button" className="cursor-pointer text-right underline underline-offset-2" onClick={toolOnOtherEngine ? openEngineSetting : () => setSelectorOpen(true)}>
                           {toolProblem}
                         </button>
                       ) : (

@@ -125,6 +125,19 @@ def steps_run(num_inference_steps: int, strength: float, rule: str) -> int:
     return n - t_start
 
 
+_UPSCALE_START_SHIFT = 3.0
+
+
+def upscale_schedule(shift: Optional[float], steps: int, strength: float) -> Optional[list[float]]:
+    """Pre-shift levels from Z-Image's noise at this strength (shift 3); FLUX.3's shift of 16 would redraw the picture."""
+    if not shift or shift <= _UPSCALE_START_SHIFT or strength >= 1.0:
+        return None
+    start = _UPSCALE_START_SHIFT * strength / (1.0 + (_UPSCALE_START_SHIFT - 1.0) * strength)
+    share = start / (shift - (shift - 1.0) * start)
+    count = max(1, math.ceil(share * int(steps) - 1e-9))
+    return [share * (count - i) / count for i in range(count)]
+
+
 def min_inference_steps(steps: int, strength: float, rule: str) -> int:
     n = max(1, int(steps))
     s = float(strength)
@@ -216,7 +229,10 @@ def unavailable_reason(family: Any) -> Optional[str]:
     if family is None or getattr(family, "edit", False):
         return None
     if not getattr(family, "img2img_pipeline_class", None):
-        return f"Hires fix needs an image-to-image path, which {getattr(family, 'name', 'this model')} does not have yet."
+        name = getattr(family, "name", "this model")
+        if getattr(family, "redraws_itself", False):
+            return f"Hires fix is not available for {name}. Use Upscale on the finished picture."
+        return f"Hires fix needs an image-to-image path, which {name} does not have yet."
     return None
 
 

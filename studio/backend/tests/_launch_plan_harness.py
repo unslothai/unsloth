@@ -11,6 +11,7 @@ import gc
 import functools
 import gzip
 import hashlib
+import importlib.util
 import itertools
 import json
 import os
@@ -2711,8 +2712,10 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                 i: CARD_SPEEDS[n] for i, n in enumerate((_r1[0][3], _h2[0])) if n in CARD_SPEEDS
             }
             os.environ["CUDA_VISIBLE_DEVICES"] = ""
-            B._active_gpu_visibility_mask = staticmethod(lambda: None)
-            B._visible_devices_mask = staticmethod(lambda *_: None)
+            # A profile with its own mask keeps Studio's readers: a mask they cannot read hides every card.
+            if "CUDA_VISIBLE_DEVICES" not in PROFILES[cell["profile"]].get("env", {}):
+                B._active_gpu_visibility_mask = staticmethod(lambda: None)
+                B._visible_devices_mask = staticmethod(lambda *_: None)
     else:
         NV._query_cuda_device_info = lambda *x, **k: []
         NV.get_cuda_free_mib = lambda *x, **k: []
@@ -3550,6 +3553,16 @@ def needs_fork():
         pytest.skip(reason = "the launch-plan harness needs os.fork, which Windows does not have")
 
 
+def needs_torch_for_shared_memory(profiles):
+    """Studio asks PyTorch which NVIDIA chips share the PC's memory: without it these plan as ordinary cards."""
+    # Run as a program (test_launch_plan_guard.py) it plans every cell: there a skip is a crash.
+    if __name__ == "__main__" or importlib.util.find_spec("torch") is not None:
+        return
+    if any(p.get("integrated") for p in profiles):
+        import pytest
+        pytest.skip(reason = "launch plans of an NVIDIA chip with shared memory need PyTorch")
+
+
 def run_plans(
     runs,
     models_dir,
@@ -3561,6 +3574,7 @@ def run_plans(
     """Without a models_dir on disk the server plans its own models; the rows name models_dir either way."""
     needs_fork()
     every = {**PROFILES, **(profiles or {})}
+    needs_torch_for_shared_memory(every[c["profile"]] for cs, *_ in runs for c in cs)
     hides = {c["id"] for cs, *_ in runs for c in cs if every[c["profile"]].get("hide")}
     # Hiding files links the others, which outdates what a process remembers of their headers.
     if hides and not os.path.isdir(models_dir):

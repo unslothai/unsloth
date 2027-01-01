@@ -31,6 +31,7 @@ from utils.paths.storage_roots import (
     ensure_dir,
     legacy_hf_cache_dir,
     hf_default_cache_dir,
+    linked_dataset,
     lmstudio_model_dirs,
     ollama_model_dirs,
     omlx_model_dirs,
@@ -249,6 +250,9 @@ def resolve_dataset_path(path_value: str) -> Path:
                 return root / path
             except ValueError:
                 continue
+        linked = linked_dataset(path)
+        if linked is not None:
+            return linked
         raise ValueError(f"dataset path must be relative or under a dataset root: {raw!r}")
 
     parts = [part for part in Path(normalized).parts if part not in ("", ".")]

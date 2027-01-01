@@ -114,15 +114,24 @@ _ACTIVE_SIZE_RE = _re.compile(r"(?:^|[-_/])a(\d+\.?\d*)\s*([bm])(?:$|[-_/])", _r
 _EFFECTIVE_SIZE_RE = _re.compile(r"(?:^|[-_/])e(\d+\.?\d*)\s*([bm])(?:$|[-_/])", _re.IGNORECASE)
 
 
-def extract_model_size_b(model_id: str) -> float | None:
+def _first_size_b(model_id: str, patterns: tuple) -> float | None:
     mid = (model_id or "").lower()
-    # First match wins, in priority order: active > effective > total.
-    for pattern in (_ACTIVE_SIZE_RE, _EFFECTIVE_SIZE_RE, _MODEL_SIZE_RE):
+    for pattern in patterns:
         m = pattern.search(mid)
         if m:
             val = float(m.group(1))
             return val / 1000.0 if m.group(2).lower() == "m" else val
     return None
+
+
+def extract_model_size_b(model_id: str) -> float | None:
+    return _first_size_b(model_id, (_ACTIVE_SIZE_RE, _EFFECTIVE_SIZE_RE, _MODEL_SIZE_RE))
+
+
+def extract_model_total_size_b(model_id: str) -> float | None:
+    if _ACTIVE_SIZE_RE.search(model_id or ""):
+        return _first_size_b(model_id, (_MODEL_SIZE_RE, _ACTIVE_SIZE_RE))
+    return extract_model_size_b(model_id)
 
 
 # The canonical YAML file name derives from the first listed name.

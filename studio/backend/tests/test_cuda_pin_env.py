@@ -900,6 +900,7 @@ SHARE_CMD = [*QWEN4_CMD, "--moe-cache-cpu-share", "0.75"]
 @pytest.fixture
 def _linux(monkeypatch):
     monkeypatch.setattr(lc.sys, "platform", "linux")
+    monkeypatch.setattr(lc, "_moe_cpu_pool_workers", lambda: None)
 
 
 @pytest.mark.usefixtures("_linux")
@@ -963,6 +964,51 @@ def test_expert_pin_only_with_our_pool():
     # No pool from Studio, no pin setting: the user's own pool and launches without a share stay as they are.
     assert _pin(SHARE_CMD, {"LLAMA_MOE_CPU_POOL": "1"}, cpu_share = True) is None
     assert "GGML_CPU_EXPERT_PIN" not in (_pin(QWEN4_CMD, qwen4 = True) or {})
+
+
+@pytest.mark.parametrize(
+    "cores, logical, fast, allowed, workers",
+    [
+        (4, 4, 4, None, 1),
+        (6, 6, 6, None, 3),
+        (8, 8, 8, None, 5),
+        # Cores that are slower do no work: Core Ultra 5 225, 5 245K and 7 265K.
+        (10, 10, 6, None, 6),
+        (14, 14, 6, None, 6),
+        (20, 20, 8, None, 8),
+        (24, 24, 24, None, 8),
+        # A second thread for each core, or for the fast ones.
+        (8, 16, 8, None, None),
+        (24, 32, 8, None, None),
+        # A container or an affinity mask with fewer CPUs.
+        (8, 8, 8, 4, None),
+        (None, 8, None, None, None),
+    ],
+)
+def test_workers_leave_cores_free_without_hyper_threading(
+    monkeypatch, cores, logical, fast, allowed, workers
+):
+    import psutil
+
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    monkeypatch.setattr(psutil, "cpu_count", lambda logical = True: cores)
+    monkeypatch.setattr(lc.os, "cpu_count", lambda: logical)
+    monkeypatch.setattr(lc.os, "sched_getaffinity", lambda _pid: {0}, raising = False)
+    monkeypatch.setattr(lc, "_restricted_cpu_count", lambda *_a: allowed)
+    monkeypatch.setattr(lc, "_moe_cpu_miss_physical_cores", lambda: fast)
+    assert lc._moe_cpu_pool_workers() == workers
+    number = {} if workers is None else {"LLAMA_MOE_CPU_POOL_THREADS": str(workers)}
+    assert _pin(SHARE_CMD, cpu_share = True) == {**POOL, **number}
+    # A number, the workers or the switch set by hand, and launches without workers, get none.
+    mine = {"LLAMA_MOE_CPU_POOL_THREADS": "4"}
+    assert _pin(SHARE_CMD, dict(mine), cpu_share = True) == {**POOL, **mine}
+    assert _pin(SHARE_CMD, {"LLAMA_MOE_CPU_POOL": "1"}, cpu_share = True) is None
+    assert _pin(SHARE_CMD, cpu_share = True, switch = {"UNSLOTH_MOE_CPU_POOL": "0"}) is None
+    assert _pin(SHARE_CMD) is None
+    # CPU misses turned on by hand: as without this rule.
+    assert "LLAMA_MOE_CPU_POOL_THREADS" not in _pin(
+        SHARE_CMD, {"LLAMA_MOE_CPU_MISS": "1"}, cpu_share = True
+    )
 
 
 @pytest.mark.parametrize("backend", ["rocm", "vulkan", "metal", "sycl", "unified"])
@@ -1310,6 +1356,7 @@ PROMOTE = "LLAMA_MOE_CPU_POOL_PROMOTE"
 @pytest.fixture
 def miss_lib(tmp_path, monkeypatch):
     monkeypatch.setattr(lc.sys, "platform", "linux")
+    monkeypatch.setattr(lc, "_moe_cpu_pool_workers", lambda: None)
     (tmp_path / "libllama.so").write_bytes(b"\0LLAMA_MOE_CPU_MISS\0")
     return tmp_path
 

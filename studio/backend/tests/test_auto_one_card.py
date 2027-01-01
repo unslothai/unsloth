@@ -121,7 +121,9 @@ def test_a_model_on_one_card_gets_the_one_card_plan(plans, model):
         sized = [_without(plan.argv, "-c", "--cache-ram", "--preempt-ram") for plan in (alone, two)]
         assert sized[0] == sized[1]
     else:
-        assert two.argv == alone.argv
+        # Studio picks a BF16 projector when any card is as old as a GTX 1660.
+        assert _without(two.argv, "--mmproj") == _without(alone.argv, "--mmproj")
+        assert two.keeps == alone.keeps
 
 
 def test_a_second_card_no_longer_costs_muse_its_drafter(plans):

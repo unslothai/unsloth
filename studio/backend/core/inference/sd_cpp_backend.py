@@ -2698,6 +2698,10 @@ def _integrated_radeon_prefers_vulkan(accelerator: Optional[str], card: Optional
         return False
 
 
+def _vulkan_was_only_faster() -> bool:
+    return _integrated_radeon_prefers_vulkan("rocm", None) and not windows_rocm_build_skipped()
+
+
 def _old_card_was_picked(card: Optional[str]) -> bool:
     return bool(card) and card.endswith(_NO_CUDA_BUILD)
 
@@ -3240,21 +3244,10 @@ def _redraw_request_strength(steps: int, strength: float) -> float:
     return (_redraw_steps(steps, strength) - 0.5) / max(1, int(steps))
 
 
-# The flow shift of Z-Image and Qwen-Image, whose Upscale keeps to the source at low strengths.
-_UPSCALE_START_SHIFT = 3.0
-
-
 def _upscale_sigmas(shift: Optional[float], steps: int, strength: float) -> Optional[list[float]]:
-    """FLUX.3 klein's shift of 16 starts even strength 0.35 at 0.91 noise, which redraws the picture.
-    Start at the noise level Z-Image has at the same strength, then follow the model's own schedule at
-    its own step spacing. None = the engine's levels already fit."""
-    if not shift or shift <= _UPSCALE_START_SHIFT or strength >= 1.0:
-        return None
-    start = _UPSCALE_START_SHIFT * strength / (1.0 + (_UPSCALE_START_SHIFT - 1.0) * strength)
-    share = start / (shift - (shift - 1.0) * start)
-    count = max(1, math.ceil(share * int(steps) - 1e-9))
-    left = [share * (count - i) / count for i in range(count)]
-    return [*(shift * u / (1.0 + (shift - 1.0) * u) for u in left), 0.0]
+    from core.inference.diffusion_hires import upscale_schedule
+    left = upscale_schedule(shift, steps, strength)
+    return left and [*(shift * u / (1.0 + (shift - 1.0) * u) for u in left), 0.0]
 
 
 def _png_data_url(image: Any) -> str:
@@ -3483,6 +3476,10 @@ def _install_down_the_ladder(_install: Callable[..., Any], accelerator: str) -> 
             if not known:
                 _note_refused_build(klass, str(exc))
             nxt = fallback_accelerator_for(klass)
+            if klass == "vulkan" and "rocm" not in tried and _vulkan_was_only_faster():
+                nxt = "rocm"
+            elif nxt and _accelerator_class_of(nxt) in tried:
+                nxt = fallback_accelerator_for(nxt)
             logger.warning(
                 "sd_cpp.unrunnable_build: %s; %s",
                 exc,
@@ -5949,13 +5946,19 @@ class SdCppDiffusionBackend:
             replica_memo: dict[tuple, Any] = {}
 
             def _same_cards_without_torch() -> Any:
-                if gpu_explicit or not automatic_memory or "--offload-to-cpu" not in offload:
+                on_card = tuple(offload[:3]) == _CUDA_RESIDENT_START
+                if gpu_explicit or not automatic_memory:
+                    return None
+                if not on_card and "--offload-to-cpu" not in offload:
                     return None
 
                 def same_plan(card: int) -> bool:
+                    binary = _running()[1]
                     own = _offload_vae_flags(
-                        OFFLOAD_MODEL, files, _running()[1], device, card, family = fam.name
+                        OFFLOAD_MODEL, files, binary, device, card, family = fam.name
                     )
+                    if on_card:
+                        own = _cuda_resident_flags(own, files, binary, fam.name, card) or ()
                     return sd_cpp_replicas.plan_covers(own, offload)
 
                 try:
