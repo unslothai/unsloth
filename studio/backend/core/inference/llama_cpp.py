@@ -24902,7 +24902,7 @@ _PIN_OPT_INS = (
         free_mib = _WHOLE_ON_32GB_FREE_MIB,
         hip_archs = frozenset({"gfx1201"}),
     ),
-    # The third draft only where the drafter is at least 80% sure of it. Against always 3: new text 1.05x, copied text 1.00x.
+    # The third draft only where the drafter gives all three together at least 80%. Against always 3: new text 1.05x, copied text 1.00x.
     _PinOptIn(
         _MTP_THIRD_DRAFT_ENV,
         "UNSLOTH_MTP_THIRD_DRAFT",
