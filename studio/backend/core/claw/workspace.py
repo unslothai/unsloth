@@ -169,12 +169,18 @@ def learned(
 
 
 def _read(name: str) -> str:
+    return _read_if_there(name) or ""
+
+
+def _read_if_there(name: str) -> Optional[str]:
     try:
         data = read_file(name, 1 << 20)
     except OSError:
-        return ""
+        return None
+    if data is None:
+        return None
     # Saved with Windows line ends: the same text for the model, which edit_file finds either way.
-    return (data or b"").decode("utf-8", "replace").replace("\r\n", "\n")
+    return data.decode("utf-8", "replace").replace("\r\n", "\n")
 
 
 def _write(name: str, text: str) -> None:
@@ -239,10 +245,10 @@ def _shares(sizes: dict[str, int], budget: int) -> dict[str, int]:
     return shares
 
 
-def _approved(name: str) -> str:
+def _approved(name: str) -> Optional[str]:
     from core.claw import rules
     text = rules.approved(name)
-    return _read(name) if text is None else text
+    return _read_if_there(name) if text is None else text
 
 
 def memory_files() -> dict[str, str]:
@@ -250,7 +256,7 @@ def memory_files() -> dict[str, str]:
     if not store.get_state(PROJECT_STATE_KEY):
         return {}
     texts = {name: _approved(name) for name in TEMPLATES}
-    return {name: text for name, text in texts.items() if text}
+    return {name: text for name, text in texts.items() if text is not None}
 
 
 _restoring = threading.Lock()
@@ -275,7 +281,7 @@ def take_restored() -> None:
 
 
 def shown_files() -> dict[str, str]:
-    return {name: _approved(name) for name in (*dict(PERSONA_FILES), MEMORY_FILE)}
+    return {name: _approved(name) or "" for name in (*dict(PERSONA_FILES), MEMORY_FILE)}
 
 
 def persona_sections(
@@ -535,7 +541,7 @@ def edit_note(path: str) -> str:
 
 
 def identity_name() -> Optional[str]:
-    for line in _approved("IDENTITY.md").splitlines():
+    for line in (_approved("IDENTITY.md") or "").splitlines():
         match = re.match(r"^\s*[-*]?\s*\**name\**\s*:\s*(.+?)\s*$", line, flags = re.IGNORECASE)
         if match and match.group(1).strip("*_ "):
             return match.group(1).strip("*_ ")[:60]

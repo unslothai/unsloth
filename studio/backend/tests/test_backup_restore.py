@@ -2212,22 +2212,23 @@ def test_the_agent_remembers_on_another_computer(root, tmp_path, monkeypatch):
     assert not (there / "notes.txt").exists()
 
 
-def test_restoring_here_replaces_the_memory_and_keeps_what_was_there(root, monkeypatch):
+@pytest.mark.parametrize("then", ["- then\n", ""])
+def test_restoring_here_replaces_the_memory_and_keeps_what_was_there(root, monkeypatch, then):
     from core.claw import workspace
 
     _setting("saved")
     old = _back_up(root)
-    _agent(root, monkeypatch, MEMORY = "- then\n")
+    _agent(root, monkeypatch, MEMORY = then)
     made = _back_up(root)
     workspace._write("MEMORY.md", "- now\n")
     restore.stage(made)
     assert _restart()["ok"]
     workspace.take_restored()
-    assert workspace._read("MEMORY.md") == "- then\n"
+    assert workspace._read("MEMORY.md") == then
     kept = root / "claw" / "memory-before-restore"
     assert [(p.name, p.read_text()) for p in kept.iterdir()] == [("MEMORY.md", "- now\n")]
     workspace.take_restored()
-    assert workspace._read("MEMORY.md") == "- then\n"
+    assert workspace._read("MEMORY.md") == then
     monkeypatch.setattr(archive, "FORMAT_VERSION", 3)
     assert archive.inspect(old)
     with pytest.raises(BackupError, match = "Update Unsloth"):

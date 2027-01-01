@@ -346,6 +346,11 @@ def test_job_done_writes_state_once(ws):
         assert context.job_done == {**done, "notify": False}
         assert store.get_job("watch")["state"] == "Checked up to 1e9."
         assert "already called" in tools.execute("job_done", {"notify": True, "message": "x"})
+        # None given keeps the state, an empty one clears it.
+        for given, left in (({}, "Checked up to 1e9."), ({"state": ""}, "")):
+            context.job_done = None
+            tools.execute("job_done", {"notify": False, "message": "", **given})
+            assert store.get_job("watch")["state"] == left
 
 
 def test_history_messages_merge_owner_turns_and_replay_tools_verbatim():

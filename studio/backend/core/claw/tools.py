@@ -788,7 +788,9 @@ def _bool(value: Any) -> bool:
 def job_report(args: dict) -> dict:
     """What a job_done call says."""
     message = str(_first(args, "message", "report", "text", "summary") or "").strip()
-    state = _first(args, "state", "notes", "progress")
+    # An empty state clears the earlier one; none given keeps it.
+    given = (args.get(key) for key in ("state", "notes", "progress"))
+    state = next((value for value in given if value not in (None, [])), None)
     return {"notify": _bool(args.get("notify", False)), "message": message, "state": state}
 
 
