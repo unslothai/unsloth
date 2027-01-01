@@ -418,8 +418,11 @@ def review_gguf(
     own_template: Optional[str] = None,
     label: Optional[str] = None,
 ) -> Optional[GgufReview]:
+    from utils.model_check_settings import GGUF_CHECK, model_check_enabled
     from utils.models.model_config import colocated_split_shards
 
+    if not model_check_enabled(GGUF_CHECK):
+        return None
     try:
         shards = [str(p) for p in colocated_split_shards(Path(path))[0]] or [path]
     except Exception:  # noqa: BLE001

@@ -2667,6 +2667,23 @@ export const de = {
       trustedFoldersAdd: "Ordner hinzufügen",
       trustedFoldersChooseTitle: "Vertrauenswürdigen Ordner auswählen",
       trustedFoldersInvalidPathError: "Ordner, deren Pfade Zeilenumbrüche oder führende bzw. nachgestellte Leerzeichen enthalten, können nicht hinzugefügt werden.",
+      modelChecks: {
+        title: "Modellprüfungen",
+        gguf: {
+          label: "GGUF-Chatvorlagen prüfen",
+          description: "Sucht vor dem Laden einer GGUF-Datei nach Befehlen in ihrer Chatvorlage und nach Dateien, die hinter ihren Gewichten versteckt sind.",
+          offTitle: "GGUF-Prüfung ausschalten?",
+          offDescription: "Auffällige GGUF-Dateien würden dann ohne Warnung geladen. Eine schädliche Chatvorlage kann ein Modell dazu bringen, über seine Tools Befehle auszuführen.",
+        },
+        remoteCode: {
+          label: "Eigenen Modellcode prüfen",
+          description: "Prüft den Python-Code, den manche Safetensors-Modelle brauchen (trust_remote_code), bevor er laufen darf.",
+          offTitle: "Prüfung von eigenem Code ausschalten?",
+          offDescription: "Schädlicher Code würde nicht mehr erkannt oder blockiert, und er kann auf diesem Computer alles tun, was Sie können. Unsloth fragt weiterhin, bevor es den Code eines Modells ausführt.",
+        },
+        loadError: "Die Modellprüfungen konnten nicht geladen werden.",
+        saveError: "Die Modellprüfungen konnten nicht gespeichert werden.",
+      },
       network: {
         title: "Netzwerk",
         modeLabel: "Was das Modell erreichen darf",
@@ -7981,6 +7998,7 @@ export const de = {
     filesIntro: "Python-Dateien, die auf Ihrem Computer ausgeführt werden können, wenn Sie fortfahren:",
     nothingFlagged:
       "Unser automatischer Scanner hat keine bedenklichen Dateien gefunden, aber bitte prüfen Sie es selbst noch einmal.",
+    notChecked: "Dieser Code wurde nicht geprüft, weil die Prüfung von eigenem Code unter Einstellungen > Sicherheit ausgeschaltet ist.",
     unscannedTitle: "Modelldateien konnten nicht geprüft werden",
     unscannedBody: "{model} enthält Pickle-Gewichte, die beim Laden Code ausführen können, und für sie ist kein Malware-Scan verfügbar. Das Modell kann daher nicht geladen werden. {note}",
     unscannedIntro: "Dateien, die nicht geprüft werden konnten:",

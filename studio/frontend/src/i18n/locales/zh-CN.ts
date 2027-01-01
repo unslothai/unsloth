@@ -2635,6 +2635,23 @@ export const zhCN = {
       trustedFoldersAdd: "添加文件夹",
       trustedFoldersChooseTitle: "选择受信任的文件夹",
       trustedFoldersInvalidPathError: "无法添加路径中包含换行符或首尾空格的文件夹。",
+      modelChecks: {
+        title: "模型检查",
+        gguf: {
+          label: "检查 GGUF 聊天模板",
+          description: "在加载 GGUF 之前，查找其聊天模板中隐藏的命令以及权重之后隐藏的文件。",
+          offTitle: "要关闭 GGUF 检查吗？",
+          offDescription: "被标记的 GGUF 文件将会直接加载而不发出警告。有害的聊天模板可能让模型通过其工具运行命令。",
+        },
+        remoteCode: {
+          label: "检查模型的自定义代码",
+          description: "在部分 safetensors 模型所需的 Python 代码（trust_remote_code）运行之前对其进行扫描。",
+          offTitle: "要关闭自定义代码检查吗？",
+          offDescription: "有害代码将不再被标记或阻止，而它可以在这台电脑上做任何您能做的事。Unsloth 在运行模型的代码之前仍会询问。",
+        },
+        loadError: "无法加载模型检查设置。",
+        saveError: "无法保存模型检查设置。",
+      },
       network: {
         title: "网络",
         modeLabel: "模型可以访问的范围",
@@ -7766,6 +7783,7 @@ export const zhCN = {
     filesIntro: "继续后可能在您的计算机上运行的 Python 文件：",
     nothingFlagged:
       "我们的自动扫描器未标记任何可疑文件，但请再次确认。",
+    notChecked: "此代码未经检查，因为自定义代码检查已在“设置 > 安全”中关闭。",
     unscannedTitle: "无法扫描模型文件",
     unscannedBody: "{model} 包含 pickle 权重,这类文件在加载时可能运行代码,而且没有可用的恶意软件扫描结果,因此无法加载。{note}",
     unscannedIntro: "无法扫描的文件:",

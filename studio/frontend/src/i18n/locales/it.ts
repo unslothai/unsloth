@@ -2405,6 +2405,23 @@ export const it = {
       trustedFoldersAdd: "Aggiungi cartella",
       trustedFoldersChooseTitle: "Scegli una cartella attendibile",
       trustedFoldersInvalidPathError: "Non è possibile aggiungere cartelle il cui percorso contiene interruzioni di riga o spazi iniziali o finali.",
+      modelChecks: {
+        title: "Controlli dei modelli",
+        gguf: {
+          label: "Controlla i modelli di chat GGUF",
+          description: "Prima di caricare un GGUF, cerca comandi nascosti nel suo modello di chat e file nascosti dietro i suoi pesi.",
+          offTitle: "Disattivare il controllo GGUF?",
+          offDescription: "I file GGUF segnalati verrebbero quindi caricati senza avviso. Un modello di chat dannoso può far eseguire comandi a un modello tramite i suoi strumenti.",
+        },
+        remoteCode: {
+          label: "Controlla il codice personalizzato dei modelli",
+          description: "Analizza il codice Python di cui alcuni modelli safetensors hanno bisogno (trust_remote_code) prima che possa essere eseguito.",
+          offTitle: "Disattivare il controllo del codice personalizzato?",
+          offDescription: "Il codice dannoso non verrebbe più segnalato o bloccato e può fare su questo computer tutto ciò che puoi fare tu. Unsloth chiede comunque prima di eseguire il codice di un modello.",
+        },
+        loadError: "Impossibile caricare i controlli dei modelli.",
+        saveError: "Impossibile salvare i controlli dei modelli.",
+      },
       network: {
         title: "Rete",
         modeLabel: "Cosa può raggiungere il modello",
@@ -7972,6 +7989,7 @@ export const it = {
     filesIntro: "File Python che possono essere eseguiti sul tuo computer se continui:",
     nothingFlagged:
       "Il nostro scanner automatico non ha segnalato file preoccupanti, ma ti consigliamo di verificare comunque.",
+    notChecked: "Questo codice non è stato controllato, perché il controllo del codice personalizzato è disattivato in Impostazioni > Sicurezza.",
     unscannedTitle: "Impossibile analizzare i file del modello",
     unscannedBody: "{model} include pesi pickle, che possono eseguire codice al caricamento, e per essi non è disponibile alcuna scansione antimalware, quindi non può essere caricato. {note}",
     unscannedIntro: "File che non è stato possibile analizzare:",

@@ -2811,6 +2811,23 @@ export const tr = {
       trustedFoldersAdd: "Klasör ekle",
       trustedFoldersChooseTitle: "Güvenilen bir klasör seçin",
       trustedFoldersInvalidPathError: "Yolunda satır sonu veya başında ya da sonunda boşluk bulunan klasörler eklenemez.",
+      modelChecks: {
+        title: "Model denetimleri",
+        gguf: {
+          label: "GGUF sohbet şablonlarını denetle",
+          description: "Bir GGUF yüklenmeden önce sohbet şablonunda gizlenmiş komutları ve ağırlıklarının arkasına gizlenmiş dosyaları arar.",
+          offTitle: "GGUF denetimi kapatılsın mı?",
+          offDescription: "İşaretlenen GGUF dosyaları bu durumda uyarı olmadan yüklenir. Zararlı bir sohbet şablonu, modelin araçlarıyla komut çalıştırmasına yol açabilir.",
+        },
+        remoteCode: {
+          label: "Modellerin özel kodunu denetle",
+          description: "Bazı safetensors modellerinin ihtiyaç duyduğu Python kodunu (trust_remote_code) çalışmadan önce tarar.",
+          offTitle: "Özel kod denetimi kapatılsın mı?",
+          offDescription: "Zararlı kod artık işaretlenmez veya engellenmez ve bu bilgisayarda sizin yapabildiğiniz her şeyi yapabilir. Unsloth bir modelin kodunu çalıştırmadan önce yine de sorar.",
+        },
+        loadError: "Model denetimleri yüklenemedi.",
+        saveError: "Model denetimleri kaydedilemedi.",
+      },
       network: {
         title: "Ağ",
         modeLabel: "Modelin erişebilecekleri",
@@ -8288,6 +8305,7 @@ export const tr = {
     filesIntro: "Devam ederseniz bilgisayarınızda çalışabilecek Python dosyaları:",
     nothingFlagged:
       "Otomatik tarayıcımız endişe verici bir dosya işaretlemedi, ancak lütfen yine de kontrol edin.",
+    notChecked: "Ayarlar > Güvenlik bölümünde özel kod denetimi kapalı olduğu için bu kod denetlenmedi.",
     unscannedTitle: "Model dosyaları taranamadı",
     unscannedBody: "{model}, yüklenirken kod çalıştırabilen pickle ağırlıkları içeriyor ve bunlar için kötü amaçlı yazılım taraması yok, bu yüzden yüklenemiyor. {note}",
     unscannedIntro: "Taranamayan dosyalar:",

@@ -2755,6 +2755,23 @@ export const sv = {
       trustedFoldersAdd: "Lägg till mapp",
       trustedFoldersChooseTitle: "Välj en betrodd mapp",
       trustedFoldersInvalidPathError: "Mappar vars sökväg innehåller radbrytningar eller inledande eller avslutande mellanslag kan inte läggas till.",
+      modelChecks: {
+        title: "Modellkontroller",
+        gguf: {
+          label: "Kontrollera GGUF-chattmallar",
+          description: "Letar innan en GGUF läses in efter kommandon som är dolda i chattmallen och filer som är dolda bakom vikterna.",
+          offTitle: "Stänga av GGUF-kontrollen?",
+          offDescription: "Flaggade GGUF-filer läses då in utan varning. En skadlig chattmall kan få en modell att köra kommandon med sina verktyg.",
+        },
+        remoteCode: {
+          label: "Kontrollera modellers egen kod",
+          description: "Söker igenom Python-koden som vissa safetensors-modeller behöver (trust_remote_code) innan den kan köras.",
+          offTitle: "Stänga av kontrollen av egen kod?",
+          offDescription: "Skadlig kod flaggas eller blockeras då inte längre, och den kan göra allt på den här datorn som du kan. Unsloth frågar fortfarande innan en modells kod körs.",
+        },
+        loadError: "Det gick inte att läsa in modellkontrollerna.",
+        saveError: "Det gick inte att spara modellkontrollerna.",
+      },
       network: {
         title: "Nätverk",
         modeLabel: "Vad modellen får nå",
@@ -8137,6 +8154,7 @@ export const sv = {
     filesIntro: "Python-filer som kan köras på din dator om du fortsätter:",
     nothingFlagged:
       "Vår automatiska skanner flaggade inga oroande filer, men dubbelkolla ändå.",
+    notChecked: "Den här koden har inte kontrollerats, eftersom kontrollen av egen kod är avstängd i Inställningar > Säkerhet.",
     unscannedTitle: "Modellfilerna kunde inte genomsökas",
     unscannedBody: "{model} innehåller pickle-vikter, som kan köra kod när de läses in, och ingen genomsökning efter skadlig kod finns tillgänglig för dem, så modellen kan inte läsas in. {note}",
     unscannedIntro: "Filer som inte kunde genomsökas:",

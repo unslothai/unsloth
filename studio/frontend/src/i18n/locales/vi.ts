@@ -2818,6 +2818,23 @@ export const vi = {
       trustedFoldersAdd: "Thêm thư mục",
       trustedFoldersChooseTitle: "Chọn thư mục tin cậy",
       trustedFoldersInvalidPathError: "Không thể thêm các thư mục có đường dẫn chứa ký tự xuống dòng hoặc khoảng trắng ở đầu hoặc cuối.",
+      modelChecks: {
+        title: "Kiểm tra mô hình",
+        gguf: {
+          label: "Kiểm tra mẫu trò chuyện GGUF",
+          description: "Trước khi tải GGUF, tìm các lệnh ẩn trong mẫu trò chuyện và các tệp ẩn phía sau trọng số.",
+          offTitle: "Tắt kiểm tra GGUF?",
+          offDescription: "Khi đó, các tệp GGUF bị gắn cờ sẽ được tải mà không có cảnh báo. Mẫu trò chuyện độc hại có thể khiến mô hình chạy lệnh qua các công cụ của nó.",
+        },
+        remoteCode: {
+          label: "Kiểm tra mã tùy chỉnh của mô hình",
+          description: "Quét mã Python mà một số mô hình safetensors cần (trust_remote_code) trước khi mã có thể chạy.",
+          offTitle: "Tắt kiểm tra mã tùy chỉnh?",
+          offDescription: "Mã độc hại sẽ không còn bị gắn cờ hoặc chặn, và nó có thể làm mọi việc mà bạn làm được trên máy tính này. Unsloth vẫn hỏi trước khi chạy mã của mô hình.",
+        },
+        loadError: "Không thể tải phần kiểm tra mô hình.",
+        saveError: "Không thể lưu phần kiểm tra mô hình.",
+      },
       network: {
         title: "Mạng",
         modeLabel: "Những gì mô hình được truy cập",
@@ -8292,6 +8309,7 @@ export const vi = {
     filesIntro: "Các tệp Python có thể chạy trên máy tính của bạn nếu bạn tiếp tục:",
     nothingFlagged:
       "Trình quét tự động của chúng tôi không phát hiện tệp đáng lo ngại nào, nhưng vui lòng kiểm tra lại.",
+    notChecked: "Mã này chưa được kiểm tra vì kiểm tra mã tùy chỉnh đang tắt trong Cài đặt > Bảo mật.",
     unscannedTitle: "Không thể quét các tệp mô hình",
     unscannedBody: "{model} có trọng số pickle, loại tệp có thể chạy mã khi tải, và không có kết quả quét phần mềm độc hại cho chúng nên không thể tải. {note}",
     unscannedIntro: "Các tệp không thể quét:",

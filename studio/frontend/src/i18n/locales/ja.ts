@@ -2641,6 +2641,23 @@ export const ja = {
       trustedFoldersAdd: "フォルダーを追加",
       trustedFoldersChooseTitle: "信頼済みフォルダーを選択",
       trustedFoldersInvalidPathError: "パスに改行や先頭・末尾の空白を含むフォルダーは追加できません。",
+      modelChecks: {
+        title: "モデルのチェック",
+        gguf: {
+          label: "GGUF のチャットテンプレートをチェック",
+          description: "GGUF を読み込む前に、チャットテンプレートに隠されたコマンドと、重みの後ろに隠されたファイルを探します。",
+          offTitle: "GGUF のチェックをオフにしますか？",
+          offDescription: "検出対象の GGUF ファイルも警告なしで読み込まれるようになります。有害なチャットテンプレートは、モデルにツール経由でコマンドを実行させることがあります。",
+        },
+        remoteCode: {
+          label: "モデルのカスタムコードをチェック",
+          description: "一部の safetensors モデルが必要とする Python コード（trust_remote_code）を、実行前にスキャンします。",
+          offTitle: "カスタムコードのチェックをオフにしますか？",
+          offDescription: "有害なコードが検出もブロックもされなくなり、そのコードはこのコンピューターであなたと同じことをすべて実行できます。モデルのコードを実行する前に、Unsloth は引き続き確認します。",
+        },
+        loadError: "モデルのチェックを読み込めませんでした。",
+        saveError: "モデルのチェックを保存できませんでした。",
+      },
       network: {
         title: "ネットワーク",
         modeLabel: "モデルが接続できる範囲",
@@ -7822,6 +7839,7 @@ export const ja = {
     filesIntro: "続行した場合にお使いのコンピューターで実行される可能性がある Python ファイル:",
     nothingFlagged:
       "自動スキャナーは懸念のあるファイルを検出しませんでしたが、念のためご自身でも確認してください。",
+    notChecked: "設定 > セキュリティでカスタムコードのチェックがオフのため、このコードはチェックされていません。",
     unscannedTitle: "モデルファイルをスキャンできませんでした",
     unscannedBody: "{model} には読み込み時にコードを実行できる pickle 重みが含まれており、マルウェアスキャンの結果もないため読み込めません。{note}",
     unscannedIntro: "スキャンできなかったファイル:",

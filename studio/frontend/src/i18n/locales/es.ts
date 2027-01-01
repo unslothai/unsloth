@@ -2664,6 +2664,23 @@ export const es = {
       trustedFoldersAdd: "Añadir carpeta",
       trustedFoldersChooseTitle: "Elegir una carpeta de confianza",
       trustedFoldersInvalidPathError: "No se pueden añadir carpetas cuyas rutas contengan saltos de línea o espacios al principio o al final.",
+      modelChecks: {
+        title: "Comprobaciones de modelos",
+        gguf: {
+          label: "Comprobar plantillas de chat GGUF",
+          description: "Antes de cargar un GGUF, busca comandos ocultos en su plantilla de chat y archivos ocultos detrás de sus pesos.",
+          offTitle: "¿Desactivar la comprobación de GGUF?",
+          offDescription: "Los archivos GGUF sospechosos se cargarían sin aviso. Una plantilla de chat dañina puede hacer que un modelo ejecute comandos con sus herramientas.",
+        },
+        remoteCode: {
+          label: "Comprobar el código propio de los modelos",
+          description: "Analiza el código Python que necesitan algunos modelos safetensors (trust_remote_code) antes de que pueda ejecutarse.",
+          offTitle: "¿Desactivar la comprobación de código propio?",
+          offDescription: "El código dañino ya no se detectaría ni se bloquearía, y puede hacer en este ordenador todo lo que puedes hacer tú. Unsloth seguirá preguntando antes de ejecutar el código de un modelo.",
+        },
+        loadError: "No se pudieron cargar las comprobaciones de modelos.",
+        saveError: "No se pudieron guardar las comprobaciones de modelos.",
+      },
       network: {
         title: "Red",
         modeLabel: "Lo que el modelo puede alcanzar",
@@ -7978,6 +7995,7 @@ export const es = {
     filesIntro: "Archivos de Python que pueden ejecutarse en tu ordenador si continúas:",
     nothingFlagged:
       "Nuestro analizador automático no detectó archivos preocupantes, pero compruébalo tú también.",
+    notChecked: "Este código no se comprobó porque la comprobación de código propio está desactivada en Ajustes > Seguridad.",
     unscannedTitle: "No se pudieron analizar los archivos del modelo",
     unscannedBody: "{model} incluye pesos pickle, que pueden ejecutar código al cargarse, y no hay ningún análisis de malware disponible para ellos, por lo que no se puede cargar. {note}",
     unscannedIntro: "Archivos que no se pudieron analizar:",

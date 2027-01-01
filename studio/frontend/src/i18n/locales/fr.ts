@@ -2668,6 +2668,23 @@ export const fr = {
       trustedFoldersAdd: "Ajouter un dossier",
       trustedFoldersChooseTitle: "Choisir un dossier de confiance",
       trustedFoldersInvalidPathError: "Les dossiers dont le chemin contient des sauts de ligne ou des espaces au début ou à la fin ne peuvent pas être ajoutés.",
+      modelChecks: {
+        title: "Vérifications des modèles",
+        gguf: {
+          label: "Vérifier les modèles de chat GGUF",
+          description: "Avant le chargement d'un GGUF, recherche des commandes cachées dans son modèle de chat et des fichiers cachés derrière ses poids.",
+          offTitle: "Désactiver la vérification GGUF ?",
+          offDescription: "Les fichiers GGUF signalés se chargeraient alors sans avertissement. Un modèle de chat malveillant peut amener un modèle à exécuter des commandes avec ses outils.",
+        },
+        remoteCode: {
+          label: "Vérifier le code personnalisé des modèles",
+          description: "Analyse le code Python dont certains modèles safetensors ont besoin (trust_remote_code) avant qu'il puisse s'exécuter.",
+          offTitle: "Désactiver la vérification du code personnalisé ?",
+          offDescription: "Le code malveillant ne serait plus signalé ni bloqué, et il peut faire sur cet ordinateur tout ce que vous pouvez faire. Unsloth demande toujours avant d'exécuter le code d'un modèle.",
+        },
+        loadError: "Impossible de charger les vérifications des modèles.",
+        saveError: "Impossible d'enregistrer les vérifications des modèles.",
+      },
       network: {
         title: "Réseau",
         modeLabel: "Ce que le modèle peut atteindre",
@@ -7993,6 +8010,7 @@ export const fr = {
     filesIntro: "Fichiers Python pouvant s'exécuter sur votre ordinateur si vous continuez :",
     nothingFlagged:
       "Notre analyseur automatique n'a signalé aucun fichier préoccupant, mais vérifiez quand même.",
+    notChecked: "Ce code n'a pas été vérifié, car la vérification du code personnalisé est désactivée dans Paramètres > Sécurité.",
     unscannedTitle: "Impossible d'analyser les fichiers du modèle",
     unscannedBody: "{model} contient des poids pickle, qui peuvent exécuter du code au chargement, et aucune analyse antimalware n'est disponible pour eux : il ne peut donc pas être chargé. {note}",
     unscannedIntro: "Fichiers qui n'ont pas pu être analysés :",

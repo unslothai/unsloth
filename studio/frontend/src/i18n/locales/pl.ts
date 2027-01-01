@@ -2830,6 +2830,23 @@ export const pl = {
       trustedFoldersAdd: "Dodaj folder",
       trustedFoldersChooseTitle: "Wybierz zaufany folder",
       trustedFoldersInvalidPathError: "Nie można dodać folderów, których ścieżka zawiera znaki nowej linii lub spacje na początku albo na końcu.",
+      modelChecks: {
+        title: "Kontrole modeli",
+        gguf: {
+          label: "Sprawdzaj szablony czatu GGUF",
+          description: "Przed wczytaniem pliku GGUF szuka poleceń ukrytych w szablonie czatu i plików ukrytych za wagami.",
+          offTitle: "Wyłączyć kontrolę GGUF?",
+          offDescription: "Oznaczone pliki GGUF będą wtedy wczytywane bez ostrzeżenia. Szkodliwy szablon czatu może skłonić model do uruchamiania poleceń za pomocą narzędzi.",
+        },
+        remoteCode: {
+          label: "Sprawdzaj własny kod modeli",
+          description: "Skanuje kod Pythona, którego potrzebują niektóre modele safetensors (trust_remote_code), zanim będzie mógł się uruchomić.",
+          offTitle: "Wyłączyć kontrolę własnego kodu?",
+          offDescription: "Szkodliwy kod nie będzie już oznaczany ani blokowany, a na tym komputerze może zrobić wszystko to, co Ty. Unsloth nadal pyta, zanim uruchomi kod modelu.",
+        },
+        loadError: "Nie udało się wczytać kontroli modeli.",
+        saveError: "Nie udało się zapisać kontroli modeli.",
+      },
       network: {
         title: "Sieć",
         modeLabel: "Do czego model może mieć dostęp",
@@ -8345,6 +8362,7 @@ export const pl = {
     filesIntro: "Pliki Pythona, które mogą zostać uruchomione na Twoim komputerze, jeśli będziesz kontynuować:",
     nothingFlagged:
       "Nasz automatyczny skaner nie wykrył niepokojących plików, ale sprawdź to jeszcze raz.",
+    notChecked: "Ten kod nie został sprawdzony, ponieważ kontrola własnego kodu jest wyłączona w Ustawienia > Bezpieczeństwo.",
     unscannedTitle: "Nie można przeskanować plików modelu",
     unscannedBody: "{model} zawiera wagi pickle, które mogą uruchamiać kod podczas ładowania, a skanowanie pod kątem złośliwego oprogramowania jest dla nich niedostępne, więc nie można go załadować. {note}",
     unscannedIntro: "Pliki, których nie można przeskanować:",

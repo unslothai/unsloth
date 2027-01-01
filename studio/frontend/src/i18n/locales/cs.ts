@@ -2819,6 +2819,23 @@ export const cs = {
       trustedFoldersAdd: "Přidat složku",
       trustedFoldersChooseTitle: "Vybrat důvěryhodnou složku",
       trustedFoldersInvalidPathError: "Složky, jejichž cesta obsahuje zalomení řádku nebo úvodní či koncové mezery, nelze přidat.",
+      modelChecks: {
+        title: "Kontroly modelů",
+        gguf: {
+          label: "Kontrolovat šablony chatu v GGUF",
+          description: "Před načtením souboru GGUF hledá příkazy skryté v šabloně chatu a soubory skryté za jeho váhami.",
+          offTitle: "Vypnout kontrolu GGUF?",
+          offDescription: "Označené soubory GGUF by se pak načetly bez varování. Škodlivá šablona chatu může model přimět spouštět příkazy pomocí jeho nástrojů.",
+        },
+        remoteCode: {
+          label: "Kontrolovat vlastní kód modelů",
+          description: "Prohledá kód v Pythonu, který některé modely safetensors potřebují (trust_remote_code), než se může spustit.",
+          offTitle: "Vypnout kontrolu vlastního kódu?",
+          offDescription: "Škodlivý kód by už nebyl označen ani zablokován a na tomto počítači může udělat vše, co vy. Unsloth se před spuštěním kódu modelu stále zeptá.",
+        },
+        loadError: "Kontroly modelů se nepodařilo načíst.",
+        saveError: "Kontroly modelů se nepodařilo uložit.",
+      },
       network: {
         title: "Síť",
         modeLabel: "K čemu se model smí připojit",
@@ -8314,6 +8331,7 @@ export const cs = {
     filesIntro: "Soubory Pythonu, které se mohou na vašem počítači spustit, pokud budete pokračovat:",
     nothingFlagged:
       "Náš automatický skener neoznačil žádné znepokojivé soubory, přesto to prosím ověřte.",
+    notChecked: "Tento kód nebyl zkontrolován, protože kontrola vlastního kódu je vypnutá v Nastavení > Zabezpečení.",
     unscannedTitle: "Soubory modelu se nepodařilo zkontrolovat",
     unscannedBody: "{model} obsahuje váhy pickle, které mohou při načtení spustit kód, a kontrola malwaru pro ně není k dispozici, takže jej nelze načíst. {note}",
     unscannedIntro: "Soubory, které se nepodařilo zkontrolovat:",

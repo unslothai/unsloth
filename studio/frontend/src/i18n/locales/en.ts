@@ -2663,6 +2663,23 @@ export const en = {
       trustedFoldersAdd: "Add folder",
       trustedFoldersChooseTitle: "Choose a trusted folder",
       trustedFoldersInvalidPathError: "Folders whose paths contain line breaks or leading or trailing spaces cannot be added.",
+      modelChecks: {
+        title: "Model checks",
+        gguf: {
+          label: "Check GGUF chat templates",
+          description: "Before a GGUF loads, looks for commands hidden in its chat template and for files hidden behind its weights.",
+          offTitle: "Turn off the GGUF check?",
+          offDescription: "Flagged GGUF files would then load without a warning. A harmful chat template can make a model run commands through its tools.",
+        },
+        remoteCode: {
+          label: "Check custom model code",
+          description: "Scans the Python code that some safetensors models need (trust_remote_code) before it can run.",
+          offTitle: "Turn off the custom code check?",
+          offDescription: "Harmful code would no longer be flagged or blocked, and it can do anything on this computer that you can. Unsloth still asks before it runs a model's code.",
+        },
+        loadError: "Could not load the model checks.",
+        saveError: "Could not save the model checks.",
+      },
       network: {
         title: "Network",
         modeLabel: "Website access",
@@ -7961,6 +7978,7 @@ export const en = {
     filesIntro: "Python files that can run on your computer if you continue:",
     nothingFlagged:
       "Our automatic scanner did not flag any worrying files, but please double check.",
+    notChecked: "This code was not checked, because the custom code check is off in Settings > Security.",
     unscannedTitle: "Model files could not be scanned",
     unscannedBody: "{model} ships pickle weights, which can run code when they load, and no malware scan is available for them, so it cannot be loaded. {note}",
     unscannedIntro: "Files that could not be scanned:",

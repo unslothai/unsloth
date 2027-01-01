@@ -2639,6 +2639,23 @@ export const ko = {
       trustedFoldersAdd: "폴더 추가",
       trustedFoldersChooseTitle: "신뢰할 수 있는 폴더 선택",
       trustedFoldersInvalidPathError: "경로에 줄바꿈이나 앞뒤 공백이 포함된 폴더는 추가할 수 없습니다.",
+      modelChecks: {
+        title: "모델 검사",
+        gguf: {
+          label: "GGUF 채팅 템플릿 검사",
+          description: "GGUF를 불러오기 전에 채팅 템플릿에 숨겨진 명령과 가중치 뒤에 숨겨진 파일을 찾습니다.",
+          offTitle: "GGUF 검사를 끌까요?",
+          offDescription: "그러면 의심스러운 GGUF 파일도 경고 없이 불러옵니다. 유해한 채팅 템플릿은 모델이 도구로 명령을 실행하게 할 수 있습니다.",
+        },
+        remoteCode: {
+          label: "모델의 사용자 지정 코드 검사",
+          description: "일부 safetensors 모델에 필요한 Python 코드(trust_remote_code)를 실행되기 전에 검사합니다.",
+          offTitle: "사용자 지정 코드 검사를 끌까요?",
+          offDescription: "유해한 코드가 더 이상 표시되거나 차단되지 않으며, 그 코드는 이 컴퓨터에서 사용자가 할 수 있는 모든 일을 할 수 있습니다. Unsloth는 모델의 코드를 실행하기 전에 계속 묻습니다.",
+        },
+        loadError: "모델 검사를 불러올 수 없습니다.",
+        saveError: "모델 검사를 저장할 수 없습니다.",
+      },
       network: {
         title: "네트워크",
         modeLabel: "모델이 접속할 수 있는 범위",
@@ -7858,6 +7875,7 @@ export const ko = {
     filesIntro: "계속하면 컴퓨터에서 실행될 수 있는 Python 파일:",
     nothingFlagged:
       "자동 검사기가 우려되는 파일을 발견하지 않았지만, 한 번 더 확인하세요.",
+    notChecked: "설정 > 보안에서 사용자 지정 코드 검사가 꺼져 있어 이 코드는 검사되지 않았습니다.",
     unscannedTitle: "모델 파일을 스캔할 수 없습니다",
     unscannedBody: "{model}에는 로드할 때 코드를 실행할 수 있는 pickle 가중치가 있고 사용할 수 있는 악성코드 스캔 결과가 없어 로드할 수 없습니다. {note}",
     unscannedIntro: "스캔할 수 없는 파일:",
