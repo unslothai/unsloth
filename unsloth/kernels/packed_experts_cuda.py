@@ -21,7 +21,7 @@ READS_STRIDES = (
     True  # grouped_rows takes a view [E, N, bytes]; unsloth_zoo copies it first without this
 )
 STATS = {"calls": 0, "refused": 0}
-WIDE_GROUPS = 1
+WIDE_WARPS = 4  # of a block of the types in UNITS: smaller blocks fill a card only half
 _ENV = os.environ.get(
     "UNSLOTH_PACKED_EXPERTS_CUDA", "1"
 )  # 0: off, all: also cards and sizes that were not timed
@@ -314,7 +314,7 @@ template <int T> __device__ __forceinline__ void sums_of(const u16* X, const u8*
     Wide w;
     fetch(line, u, w);
 #if Q2_K
-    float less[4][T];
+    float less[4][T];  // the second group first: the order in which the compiler fuses the sum of four products below
 #endif
 #pragma unroll
     for (int g = 0; g < 4; g++) {
@@ -365,7 +365,8 @@ template <int T> __device__ __forceinline__ void sums_of(const u16* X, const u8*
             acc[2 * h + f][s] = fmaf(sum, w.s[g], acc[2 * h + f][s]);
 #if Q2_K
             const float all = low_half(x) + high_half(x) + low_half(y) + high_half(y);
-            less[2 * h + f][s] = g ? fmaf(all, w.o[g], less[2 * h + f][s]) : all * w.o[0];
+            float& l = less[2 * h + f][s];
+            l = g == 0 ? all : g == 1 ? fmaf(l, w.o[0], all * w.o[1]) : fmaf(all, w.o[g], l);
 #endif
           }
         }
@@ -627,7 +628,7 @@ def _run(x, packed, kind, shape, counts, addend, out, config):
         return False
     wn, split, share = config or _config(M, K, kind, C.arch(x.device.index))
     if kind in UNITS:
-        wn = WIDE_GROUPS
+        wn = max(1, WIDE_WARPS // split)
     index = x.device.index
     defines = {
         "FLOATS": 1,
