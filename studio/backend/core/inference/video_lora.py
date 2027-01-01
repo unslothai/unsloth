@@ -551,7 +551,7 @@ def _other_wan_size(name: str, shapes: Any, family: Optional[str]) -> Optional[s
 LTX_19B, LTX_22B = "LTX-2 (19B)", "LTX-2.3 or 2.5 (22B)"
 _LTX_VIDEO = "LTX-Video, the model before LTX-2"
 _LTX_19B_REPOS = frozenset({"lightricks/ltx-2", "unsloth/ltx-2-fp8", "unsloth/ltx-2-gguf"})
-# (layer, its factor, {size: the model}): LTX-2 and 2.3 / 2.5 have the same blocks and differ in these layers.
+# Layers where LTX-2 and 2.3 / 2.5 differ; their blocks are the same.
 _LTX_MARKS = tuple(
     (re.compile(layer), suffixes, models)
     for layer, suffixes, models in (
@@ -710,8 +710,7 @@ def refuse_unusable_loras(
     task: Optional[str] = None,
     ltx: Optional[str] = None,
 ) -> tuple:
-    """Before the model is fetched. Returns the headers read; one the Hub did not give is left to the load.
-    ``ltx``: see ltx_size."""
+    """Runs before the model is fetched; a Hub error that is not a refusal is left to the load."""
     from .diffusion_lora import lora_refusal
     from .video_gguf_lora import WAN_FAMILIES
 

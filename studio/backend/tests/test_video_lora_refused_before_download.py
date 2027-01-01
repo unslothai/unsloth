@@ -324,7 +324,6 @@ def test_the_loaded_wan_model_stays_when_the_lora_is_of_another_size(
 LTXS = {"Lightricks/LTX-2": "19B", LTX: "22B", "Lightricks/LTX-2.5-Diffusers": "22B"}
 GATE, PROMPT = "transformer_blocks.0.attn2.to_gate_logits", "prompt_adaln_single.linear"
 CONNECTOR = "video_embeddings_connector.transformer_1d_blocks.1.attn1.to_q"
-# {layer: (columns of its A, rows of its B, the model that has it in this size)}
 LTX_LAYERS = [
     (GATE, 4096, 32, "22B"),
     ("lora_unet_transformer_blocks_0_audio_attn1_to_gate_logits", 2048, 32, "22B"),
@@ -376,7 +375,7 @@ def test_a_lora_of_another_ltx_size_ends_the_plan(
     "layers",
     [
         [("transformer_blocks.0.attn1.to_k", 2048, 2048)],
-        # LTX-Video 13B has LTX-2's width; its time embedding has the size of LTX-2 (19B).
+        # LTX-Video 13B has the 22B width but the 19B time-embedding size.
         [SHARED, ("adaln_single.linear", 4096, 24576), ("caption_projection.linear_1", 4096, 4096)],
     ],
 )
@@ -391,7 +390,6 @@ def test_a_lora_of_the_model_before_ltx2_ends_the_plan(pick, repo, layers):
     [
         (("unsloth/LTX-2.3-GGUF", "ltx-2.3-22b-dev-Q4_K_M.gguf"), video_lora.LTX_22B),
         (("unsloth/LTX-2-GGUF", "ltx-2-19b-dev-Q4_K_M.gguf"), video_lora.LTX_19B),
-        # Many files of 2.3 are named after LTX-2.
         (("someone/LTX-2-GGUF", "ltx2-22b-Q4_K_M.gguf"), None),
         (("someone/my-clips", "model.gguf"), None),
     ],
