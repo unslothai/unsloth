@@ -85,6 +85,11 @@ export const cs = {
     lensMagnify: "Zvětšit",
     lensShrink: "Zmenšit",
   },
+  savedFile: {
+    copy: "Kopie uložena do složky {folder}",
+    named: "{name} uloženo do složky {folder}",
+    many: "Uložené soubory ve složce {folder}: {count}",
+  },
   linkMenu: {
     openInBrowser: "Otevřít v prohlížeči Unsloth",
     openExternal: "Otevřít v externím prohlížeči",
@@ -501,9 +506,15 @@ export const cs = {
       "Když otevřete odkaz na nové kartě pomocí ⌘ nebo Ctrl, zobrazí se ihned místo otevření na pozadí.",
     switchToNewTabsNative:
       "Stránky v desktopové aplikaci vždy otevírají nové karty v popředí.",
-    blockAdsSetting: "Blokovat reklamy",
+    blockAdsSetting: "Blokovat reklamy a sledování",
     blockAdsSettingDescription:
-      "Stránky vynechají známé servery reklam, vyskakovacích oken a přesměrování (EasyList). Vypněte, pokud web nefunguje.",
+      "Stránky ve vestavěném prohlížeči vynechají známé servery reklam, sledování a vyskakovacích oken. Vypněte, pokud web nefunguje.",
+    blockHarmfulSetting: "Blokovat škodlivé weby",
+    blockHarmfulSettingDescription:
+      "Stránky ve vestavěném prohlížeči se nedostanou na servery známé malwarem nebo falešnými přihlašovacími stránkami.",
+    blockHarmfulOffTitle: "Vypnout blokování škodlivých webů?",
+    blockHarmfulOffDescription:
+      "Stránky ve vestavěném prohlížeči by pak mohly načítat ze serverů známých malwarem nebo falešnými přihlašovacími stránkami.",
     defaultZoomSetting: "Výchozí přiblížení",
     defaultZoomSettingDescription:
       "Jak velké se stránky zobrazí při otevření. Obnovení přiblížení stránky se vrátí na tuto hodnotu.",
@@ -1417,6 +1428,7 @@ export const cs = {
     cancel: "Zrušit",
     close: "Zavřít",
     delete: "Smazat",
+    remove: "Odebrat",
     discard: "Zahodit",
     done: "Hotovo",
     error: "Chyba",
@@ -2702,6 +2714,7 @@ export const cs = {
     },
     sandbox: {
       title: "Zabezpečení",
+      turnOff: "Vypnout",
       description:
         "Zda se volání nástrojů Python a Terminál v tomto počítači spouštějí v sandboxu operačního systému.",
       docs: "Dokumentace",
@@ -2812,6 +2825,23 @@ export const cs = {
       trustedFoldersAdd: "Přidat složku",
       trustedFoldersChooseTitle: "Vybrat důvěryhodnou složku",
       trustedFoldersInvalidPathError: "Složky, jejichž cesta obsahuje zalomení řádku nebo úvodní či koncové mezery, nelze přidat.",
+      modelChecks: {
+        title: "Kontroly modelů",
+        gguf: {
+          label: "Kontrolovat šablony chatu v GGUF",
+          description: "Před načtením souboru GGUF hledá příkazy skryté v šabloně chatu a soubory skryté za jeho váhami.",
+          offTitle: "Vypnout kontrolu GGUF?",
+          offDescription: "Označené soubory GGUF by se pak načetly bez varování. Škodlivá šablona chatu může model přimět spouštět příkazy pomocí jeho nástrojů.",
+        },
+        remoteCode: {
+          label: "Kontrolovat vlastní kód modelů",
+          description: "Prohledá kód v Pythonu, který některé modely safetensors potřebují (trust_remote_code), než se může spustit.",
+          offTitle: "Vypnout kontrolu vlastního kódu?",
+          offDescription: "Škodlivý kód by už nebyl označen ani zablokován a na tomto počítači může udělat vše, co vy. Unsloth se před spuštěním kódu modelu stále zeptá.",
+        },
+        loadError: "Kontroly modelů se nepodařilo načíst.",
+        saveError: "Kontroly modelů se nepodařilo uložit.",
+      },
       network: {
         title: "Síť",
         modeLabel: "K čemu se model smí připojit",
@@ -2887,9 +2917,7 @@ export const cs = {
       downloadingAllLogs: "Balení protokolů...",
       exportMaskedNote:
         "Přihlašovací údaje jsou v exportovaných souborech maskovány. U velmi velkých protokolů se zachovají jen nejnovější řádky a některé protokoly mohou být zcela vynechány; podrobnosti najdete v souboru EXPORT_WARNINGS.txt v archivu.",
-      downloadedTo: "Uloženo do {path}",
       downloadedToBrowser: "Stahování bylo zahájeno.",
-      showInFolder: "Zobrazit ve složce",
       openLogsFolder: "Otevřít složku protokolů",
       openLogsFolderFailed: "Složku protokolů se nepodařilo otevřít.",
       exportFailed: "Protokoly se nepodařilo stáhnout.",
@@ -5997,13 +6025,13 @@ export const cs = {
       streaming: {
         label: "Zapnout streamování",
         description:
-          "Streamovat textové datové sady z Hugging Face místo jejich stahování.",
+          "Číst textové datové sady z Hugging Face nebo místních souborů během trénování místo stažení nebo přípravy všech dat předem.",
         unavailable: "Streamování není k dispozici. Chcete-li ho zapnout:",
         completionsUnavailable:
           "Není k dispozici, když je zapnuté streamování datové sady.",
         blockers: {
           source:
-            "Použijte datovou sadu z Hugging Face (ne místní nahraný soubor ani zdroj S3).",
+            "Použijte datovou sadu z Hugging Face nebo místní datovou sadu (ne zdroj S3).",
           maxSteps:
             "Nastavte Maximum kroků > 0 – streamované datové sady nemají známou délku.",
           trainOnCompletions: "Vypněte „Pouze odpovědi asistenta“.",
@@ -6047,6 +6075,17 @@ export const cs = {
       endPlaceholder: "Konec",
       clear: "Vymazat",
       dropFileOrClick: "Přetáhněte soubor sem nebo klikněte a nahrajte ho",
+      addLocalLabel: "Použít místní soubor nebo složku",
+      dropOrChoose: "Přetáhněte nebo vyberte soubor či složku",
+      inPlaceDetails:
+        "Použije se tam, kde je, bez kopírování a bez ohledu na velikost. PDF, DOCX a TXT nejsou datové sady připravené k trénování, proto je nejprve převeďte v Learning Recipes.",
+      chooseFolder: "Vybrat složku",
+      chooseTitle: "Vyberte datovou sadu",
+      chooseConfirm: "Vybrat",
+      chooseEvalFile: "Vybrat soubor pro vyhodnocení",
+      chooseLargeFile: "Vyberte zde {file}, aby se použil bez kopírování.",
+      datasetAdded: "Datová sada přidána",
+      usedInPlace: "{file} se používá tam, kde je. Nic se nekopírovalo.",
       uploadDetails: "Podrobnosti nahrávání",
       uploadDetailsTooltip:
         "Nejvýše {limit} na soubor. PDF, DOCX a TXT nejsou datové sady připravené k trénování, proto je nejprve převeďte v Learning Recipes.",
@@ -8307,6 +8346,7 @@ export const cs = {
     filesIntro: "Soubory Pythonu, které se mohou na vašem počítači spustit, pokud budete pokračovat:",
     nothingFlagged:
       "Náš automatický skener neoznačil žádné znepokojivé soubory, přesto to prosím ověřte.",
+    notChecked: "Tento kód nebyl zkontrolován, protože kontrola vlastního kódu je vypnutá v Nastavení > Zabezpečení.",
     unscannedTitle: "Soubory modelu se nepodařilo zkontrolovat",
     unscannedBody: "{model} obsahuje váhy pickle, které mohou při načtení spustit kód, a kontrola malwaru pro ně není k dispozici, takže jej nelze načíst. {note}",
     unscannedIntro: "Soubory, které se nepodařilo zkontrolovat:",
@@ -8989,7 +9029,7 @@ export const cs = {
       mtpPartialOffload:
         "Se zapnutým MTP by část tohoto modelu musela běžet na CPU, kde stav navíc, který MTP potřebuje, stojí víc, než kolik návrhy ušetří. Automatický režim ho proto pro toto načtení vypnul. Uvolněte na GPU místo pro všechny vrstvy, a MTP se vrátí, nebo ho vynuťte volbou MTP v Nastavení.",
       drafterNoVram:
-        "Tento model se do VRAM vejde, ale jeho návrhový model {drafter} ne. Automatický režim proto zachoval kontextové okno a {drafter} pro toto načtení vypnul. Chcete-li ho vynutit za cenu menšího kontextu, zvolte {drafter} v Nastavení.",
+        "Ve VRAM není vedle tohoto modelu a jeho kontextu místo pro návrhový model {drafter}. Automatický režim proto zachoval kontextové okno a {drafter} pro toto načtení vypnul. Chcete-li ho vynutit za cenu menšího kontextu, zvolte {drafter} v Nastavení.",
       drafterMoeSpill:
         "Část expertů tohoto modelu už běží ze systémové RAM a VRAM pro návrhový model {drafter} by jich tam přesunula ještě víc, takže by dekódování bylo pomalejší než bez něj. Automatický režim {drafter} pro toto načtení vypnul. Chcete-li ho vynutit, zvolte {drafter} v Nastavení.",
       runtimeError:

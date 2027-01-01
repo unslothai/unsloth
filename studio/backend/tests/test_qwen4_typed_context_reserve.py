@@ -40,9 +40,11 @@ def test_a_typed_long_context_gets_the_larger_reserve_and_the_floor(tmp_path, qu
             }
             cells[gb, ctx] = f"cuda-linux|qwen4_35b_a3b_{quant}|v{gb}|g4|r64|{name}"
     ids = list(cells.values())
+    # An 8 GB card that lends its chat memory has a room of its own.
+    short = {"UNSLOTH_QWEN4_8GB_LONG_CONTEXT": "off"}
     on, off = H.plan_variants(
         tmp_path,
-        [(ids, {}, RELEASE), (ids, {"UNSLOTH_MEASURED_RESERVE": "0"}, RELEASE)],
+        [(ids, short, RELEASE), (ids, {**short, "UNSLOTH_MEASURED_RESERVE": "0"}, RELEASE)],
         profiles,
     )
     raised = 0

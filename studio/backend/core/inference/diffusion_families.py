@@ -136,6 +136,7 @@ class DiffusionFamily:
     single_file_loadable: bool = True
     img2img_pipeline_class: Optional[str] = None
     inpaint_pipeline_class: Optional[str] = None
+    redraws_itself: bool = False
     controlnet_pipeline_class: Optional[str] = None
     controlnet_model_class: Optional[str] = None
     # False for FLUX.2, which scales >1MP inputs to ~1MP, so it cannot drive outpaint.
@@ -683,6 +684,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         batched_forward = True,
         reference = True,
         reference_edit = True,
+        redraws_itself = True,
         max_condition_images = 10,
         dimension_multiple = 16,
         condition_pixel_weight = 0.11,
@@ -746,6 +748,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         batched_forward = True,
         reference = True,
         reference_edit = True,
+        redraws_itself = True,
         max_condition_images = 10,
         dimension_multiple = 16,
         condition_pixel_weight = 0.11,
@@ -3621,9 +3624,9 @@ def _checkpoint_tensor_names(path) -> Optional[list[str]]:
         if name.lower().endswith(".gguf"):
             from gguf import GGUFReader
             return [t.name for t in GGUFReader(name, "r").tensors]
-        from safetensors import safe_open
+        from .prequant_safetensors import open_tensors
 
-        with safe_open(name, "pt") as handle:
+        with open_tensors(name) as handle:
             return list(handle.keys())
     except Exception:  # noqa: BLE001 -- fail open: the loader reports its own error
         return None
@@ -3641,8 +3644,8 @@ def _checkpoint_comfy_declared(path) -> bool:
     if not name.lower().endswith(".safetensors"):
         return False
     try:
-        from safetensors import safe_open
-        with safe_open(name, "pt") as handle:
+        from .prequant_safetensors import open_tensors
+        with open_tensors(name) as handle:
             return flux3_comfy_declared(list(handle.keys()), handle.metadata())
     except Exception:  # noqa: BLE001 -- fail open: the loader reports its own error
         return False

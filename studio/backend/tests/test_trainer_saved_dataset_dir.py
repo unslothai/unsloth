@@ -192,13 +192,18 @@ def test_the_mlx_worker_evaluates_on_the_held_out_split(tmp_path):
     import inspect
 
     from core.training import worker
-    from datasets import Dataset, DatasetDict
+    from datasets import Dataset, DatasetDict, IterableDataset
     from utils.paths import EVAL_SPLITS
 
     # The function around _load_local only runs on Apple Silicon.
     tree = ast.parse(inspect.getsource(worker._run_mlx_training))
     load_local = next(n for n in ast.walk(tree) if getattr(n, "name", None) == "_load_local")
-    namespace = dict(vars(worker))
+    statuses = []
+    namespace = {
+        **vars(worker),
+        "dataset_streaming": False,
+        "_send": lambda _kind, status_message: statuses.append(status_message),
+    }
     exec(compile(ast.Module([load_local], []), "<mlx>", "exec"), namespace)
 
     saved = str(tmp_path / "saved")
@@ -207,6 +212,16 @@ def test_the_mlx_worker_evaluates_on_the_held_out_split(tmp_path):
     )
     assert len(namespace["_load_local"]([saved])) == 3
     assert len(namespace["_load_local"]([saved], EVAL_SPLITS)) == 1
+
+    namespace["dataset_streaming"] = True
+    rows = tmp_path / "rows.jsonl"
+    rows.write_text("".join(json.dumps(row) + "\n" for row in _ROWS))
+    for path in (saved, str(rows)):
+        loaded = namespace["_load_local"]([path])
+        assert isinstance(loaded, IterableDataset)
+        assert list(loaded) == _ROWS
+    assert len(list(namespace["_load_local"]([saved], EVAL_SPLITS))) == 1
+    assert statuses == ["Streaming local files..."]
 
 
 def test_a_saved_to_disk_eval_folder_loads_as_saved(trainer, tmp_path):

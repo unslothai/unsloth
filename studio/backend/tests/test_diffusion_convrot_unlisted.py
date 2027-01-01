@@ -469,6 +469,15 @@ def test_a_broken_timer_is_no_kept_loss(monkeypatch, _saved, stock):
     assert "unlisted_slower" not in cq._verdict_entry(0)
 
 
+def test_a_start_after_a_loss_builds_no_kernels_ahead(monkeypatch, _saved):
+    slow = {"h16": 30.0, "stock": 20.0}
+    assert _start(monkeypatch, slow)[0] == (True, True)
+    assert _start(monkeypatch, slow)[0] == (False, False)
+    monkeypatch.setattr(cq, "unlisted_mode", lambda: "force")
+    _new_process(monkeypatch)
+    assert cq.rotq_probes_pending(0) and cq.producer_probe_pending(0)
+
+
 def test_a_loss_counts_only_against_the_same_stock_side(monkeypatch, _saved):
     _start(monkeypatch, {"h16": 30.0, "stock": 20.0})
     assert cq._unlisted_slower(0, None) and not cq._unlisted_slower(0, object())

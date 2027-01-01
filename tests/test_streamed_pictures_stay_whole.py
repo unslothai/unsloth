@@ -146,6 +146,34 @@ def test_streamed_batches_equal_those_of_the_whole_dataset(tmp_path, which, coll
     assert streamed.accelerator.dataloader_config.dispatch_batches is None
 
 
+@pytest.mark.parametrize("collator", [DataCollatorForVisionThings, PicksOne, Wrapped])
+def test_pictures_are_seen_through_the_wrapper_of_the_length_buckets(tmp_path, collator):
+    class Buckets:
+        def __init__(self, inner):
+            self.inner = inner
+
+        def __call__(self, rows):
+            return self.inner(rows)
+
+    assert not streamed_pictures._reads_pictures(Buckets(TextCollator()))
+    loader = make(Buckets(collator()), tmp_path).get_train_dataloader()
+    assert [len(batch["pixel_values"]) for batch in read(loader)] == [2 * PATCHES + 1] * (ROWS // 2)
+
+
+def test_a_wrapper_that_holds_itself_is_read_once():
+    loop = Wrapped()
+    loop.inner = loop
+    assert not streamed_pictures._reads_pictures(loop)
+
+
+def test_a_proxy_that_makes_up_every_attribute_ends():
+    class Proxy:
+        def __getattr__(self, name):
+            return Proxy()
+
+    assert not streamed_pictures._reads_pictures(Proxy())
+
+
 def test_asking_for_dispatch_is_refused_with_a_message(tmp_path, caplog):
     trainer = make(DataCollatorForVisionThings(), tmp_path, dispatch = True)
     with caplog.at_level("WARNING", logger = "unsloth"):

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import ast
 import multiprocessing.process
 import os
 import signal
@@ -250,12 +251,88 @@ def test_a_fork_frees_other_threads_cached_scalers_in_the_parent(monkeypatch):
     try:
         assert cached.wait(5), "the worker never cached its scaler"
         pl._suspend_native_caches()
+        pl._resume_native_caches_in_parent()
         assert freed_in == [os.getpid()]
     finally:
-        pl._resume_native_caches_in_parent()
         stop.set()
         worker.join(5)
     assert type(frame._thread_local) is threading.local
+
+
+def test_every_fork_frees_the_scalers_of_a_pyav_that_keeps_its_own_cache(monkeypatch):
+    """PyAV 19.2 reads the cache from native code, so what the module names is not what it uses."""
+    import threading
+
+    cache = _fake_pyav_frame(monkeypatch)._thread_local
+    freed = []
+
+    class Scaler:
+        def __del__(self):
+            freed.append(1)
+
+    convert, converted, stop = threading.Event(), threading.Event(), threading.Event()
+
+    def video_worker():
+        while not stop.is_set():
+            if convert.wait(0.05) and not stop.is_set():
+                convert.clear()
+                cache.reformatter = Scaler()
+                converted.set()
+
+    worker = threading.Thread(target = video_worker, daemon = True)
+    worker.start()
+    try:
+        for forks in (1, 2, 3):
+            converted.clear()
+            convert.set()
+            assert converted.wait(5), "the worker never cached its scaler"
+            pl._suspend_native_caches()
+            pl._resume_native_caches_in_parent()
+            assert len(freed) == forks
+    finally:
+        stop.set()
+        worker.join(5)
+
+
+def test_scalers_stay_alive_until_the_fork_returned(monkeypatch):
+    """Freeing one before the fork releases the GIL, and a converting thread caches the next."""
+    cache = _fake_pyav_frame(monkeypatch)._thread_local
+
+    class Scaler:
+        def __del__(self):
+            cache.reformatter = "cached before the fork"
+
+    cache.reformatter = Scaler()
+    try:
+        pl._suspend_native_caches()
+        assert not hasattr(cache, "reformatter")
+    finally:
+        pl._resume_native_caches_in_parent()
+    assert cache.reformatter == "cached before the fork"
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason = "os.fork is POSIX-only")
+def test_a_forked_child_never_frees_an_inherited_scaler():
+    probe = (
+        "import os, sys, threading, types\n"
+        f"sys.path.insert(0, {str(_BACKEND)!r})\n"
+        "import utils.process_lifetime\n"
+        "frame = sys.modules['av.video.frame'] = types.ModuleType('av.video.frame')\n"
+        "cache = frame._thread_local = threading.local()\n"
+        "class Scaler:\n"
+        "    def __del__(self, write = os.write, getpid = os.getpid, parent = os.getpid()):\n"
+        "        write(1, b'parent ' if getpid() == parent else b'child ')\n"
+        "cache.reformatter = Scaler()\n"
+        "pid = os.fork()\n"
+        "if pid == 0:\n"
+        "    grandchild = os.fork()\n"
+        "    if grandchild:\n"
+        "        os.waitpid(grandchild, 0)\n"
+        "    sys.exit(0)\n"
+        "assert os.waitpid(pid, 0)[1] == 0\n"
+    )
+    out = subprocess.run([sys.executable, "-c", probe], capture_output = True, text = True, timeout = 60)
+    assert out.stdout.split() == ["parent"], out.stdout + out.stderr
 
 
 def test_nothing_is_cached_into_a_fork_while_the_old_scalers_are_freed(monkeypatch):
@@ -986,3 +1063,26 @@ def test_an_embedder_on_the_gpu_keeps_no_fork_waiting():
     model.device = type("Device", (), {"type": "cuda"})()
     embeddings._let_forks_wait(model)
     assert "forward" not in vars(model)
+
+
+@pytest.mark.parametrize(
+    "name", ["audio_cpp_server", "stt_ggml_sidecar", "stt_mtmd_sidecar", "llama_cpp"]
+)
+def test_the_model_servers_start_on_the_lasting_thread(name):
+    """Forked anywhere else, a loaded server ends with the thread that served the load."""
+    tree = ast.parse((_BACKEND / "core" / "inference" / f"{name}.py").read_text(encoding = "utf-8"))
+
+    def calls(root, wanted):
+        return [
+            n
+            for n in ast.walk(root)
+            if isinstance(n, ast.Call) and getattr(n.func, "id", "").lstrip("_") == wanted
+        ]
+
+    lasting = {
+        id(n)
+        for spawn in calls(tree, "spawn_on_lifetime_thread")
+        for n in calls(spawn, "child_popen_kwargs")
+    }
+    starts = calls(tree, "child_popen_kwargs")
+    assert starts and not [n.lineno for n in starts if id(n) not in lasting]

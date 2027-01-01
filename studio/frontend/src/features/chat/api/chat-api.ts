@@ -2452,6 +2452,7 @@ export interface BrowseFoldersResponse {
   entries: BrowseEntry[];
   suggestions: string[];
   places?: BrowsePlace[];
+  files?: { name: string; size_bytes: number }[];
   truncated?: boolean;
   model_files_here?: number;
 }
@@ -2478,11 +2479,13 @@ export async function browseFolders(
   showHidden = false,
   signal?: AbortSignal,
   modelHints = true,
+  files: readonly string[] = [],
 ): Promise<BrowseFoldersResponse> {
   const params = new URLSearchParams();
   if (path !== undefined && path !== null) params.set("path", path);
   if (showHidden) params.set("show_hidden", "true");
   if (!modelHints) params.set("model_hints", "false");
+  if (files.length > 0) params.set("files", files.join(","));
   const qs = params.toString();
   const response = await authFetch(
     `/api/models/browse-folders${qs ? `?${qs}` : ""}`,

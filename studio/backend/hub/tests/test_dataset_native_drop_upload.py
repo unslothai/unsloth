@@ -14,6 +14,7 @@ import pytest
 from fastapi import HTTPException
 
 from hub.services.datasets import local
+from hub.utils.paths import resolve_dataset_path
 import utils.native_path_leases as leases
 
 SECRET = b"d" * 32
@@ -47,14 +48,14 @@ def _sign(
         "operation": operation,
         "canonical_path": str(path),
         "path_kind": path_kind,
-        "path_type": "file",
+        "path_type": "directory" if path.is_dir() else "file",
         "source_kind": "drop",
         "token_id_hash": hashlib.sha256(b"dataset_token").hexdigest(),
         "issued_at_ms": now_ms,
         "expires_at_ms": now_ms + 120_000,
         "nonce": os.urandom(16).hex(),
         "display_label": path.name,
-        "size_bytes": stat.st_size,
+        "size_bytes": None if path.is_dir() else stat.st_size,
         "modified_ms": int(stat.st_mtime_ns // 1_000_000),
     }
     payload_b64 = _b64(json.dumps(payload).encode("utf-8"))
@@ -66,37 +67,57 @@ def _sign(
     return f"{payload_b64}.{_b64(signature)}"
 
 
-def test_signed_dataset_drop_is_copied_to_upload_storage(monkeypatch, tmp_path):
-    source = tmp_path / "train.jsonl"
-    source.write_text('{"text":"hello"}\n', encoding = "utf-8")
-    upload_root = tmp_path / "uploads"
-    monkeypatch.setattr(local, "DATASET_UPLOAD_DIR", upload_root)
-
-    response = local._native_upload_dataset_response(_sign(source))
-
-    stored_path = Path(response.stored_path)
-    assert response.filename == source.name
-    assert stored_path.parent == upload_root
-    assert stored_path.read_bytes() == source.read_bytes()
-    assert stored_path.resolve() != source.resolve()
+def _copies(tmp_path):
+    uploads = tmp_path / "uploads"
+    return sorted(uploads.iterdir()) if uploads.exists() else []
 
 
-def test_async_dataset_drop_offloads_native_copy(monkeypatch, tmp_path):
+def test_a_dropped_dataset_trains_where_it_is(monkeypatch, tmp_path):
     source = tmp_path / "train.jsonl"
     source.write_text('{"text":"hello"}\n', encoding = "utf-8")
     monkeypatch.setattr(local, "DATASET_UPLOAD_DIR", tmp_path / "uploads")
-    offloaded = []
-
-    async def run_offloaded(function, *args):
-        offloaded.append(function)
-        return function(*args)
-
-    monkeypatch.setattr(local.asyncio, "to_thread", run_offloaded)
+    monkeypatch.setattr(local, "get_upload_limit_mb", lambda: 0)
 
     response = asyncio.run(local.upload_dataset_response(None, _sign(source)))
 
+    assert Path(response.stored_path).samefile(source) and response.filename == source.name
+    assert not _copies(tmp_path)
+    assert resolve_dataset_path(response.stored_path).samefile(source)
+
+
+def test_a_dropped_folder_trains_where_it_is(tmp_path):
+    folder = tmp_path / "rows"
+    folder.mkdir()
+    with pytest.raises(HTTPException) as empty:
+        local._native_upload_dataset_response(_sign(folder))
+    assert empty.value.status_code == 400 and ".parquet" in empty.value.detail
+    (folder / "a.jsonl").write_text('{"text":"hello"}\n', encoding = "utf-8")
+    response = local._native_upload_dataset_response(_sign(folder))
+    assert Path(response.stored_path).samefile(folder)
+
+
+def test_a_managed_account_still_gets_a_copy(monkeypatch, tmp_path):
+    source = tmp_path / "train.jsonl"
+    source.write_text('{"text":"hello"}\n', encoding = "utf-8")
+    monkeypatch.setattr(local, "DATASET_UPLOAD_DIR", tmp_path / "uploads")
+    monkeypatch.setattr(local, "is_owner_context", lambda: False)
+
+    response = local._native_upload_dataset_response(_sign(source))
+
+    assert [Path(response.stored_path)] == _copies(tmp_path)
     assert Path(response.stored_path).read_bytes() == source.read_bytes()
-    assert offloaded == [local._native_upload_dataset_response]
+
+
+def test_a_file_to_convert_is_only_read(monkeypatch, tmp_path):
+    source = tmp_path / "train.csv"
+    source.write_text("a;b\n1;2\n", encoding = "utf-8")
+    monkeypatch.setattr(local, "DATASET_UPLOAD_DIR", tmp_path / "uploads")
+
+    response = local._native_upload_dataset_response(_sign(source), csv_delimiter = ";")
+
+    assert source.read_text(encoding = "utf-8") == "a;b\n1;2\n"
+    assert [Path(response.stored_path)] == _copies(tmp_path)
+    assert Path(response.stored_path).read_text(encoding = "utf-8").split() == ["a,b", "1,2"]
 
 
 @pytest.mark.parametrize(

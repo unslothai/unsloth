@@ -56,8 +56,45 @@ def is_h3_comfy_name(filename: Optional[str]) -> bool:
     )
 
 
+def is_h3_comfy_file(path: Optional[str]) -> bool:
+    if not str(path or "").lower().endswith(".safetensors"):
+        return False
+    from .diffusion_content import inspect_checkpoint
+
+    info = inspect_checkpoint(str(path))
+    if info.family != "minimax-h3" or info.layout != "comfy":
+        return False
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    return _quantization_runs(os.path.realpath(path), str(path), st.st_size, st.st_mtime_ns)
+
+
+@functools.lru_cache(maxsize = 1024)
+def _quantization_runs(_real: str, path: str, _size: int, _mtime_ns: int) -> bool:
+    """Memoized per file version: the ``_``-prefixed args are cache keys only."""
+    from .diffusion_comfy_quant import FP8_FORMATS, INT8_TENSORWISE, scan_comfy_quant
+
+    scan = scan_comfy_quant(path)
+    return scan is None or (
+        not scan.problems
+        and all(
+            layer.format in (INT8_TENSORWISE, *FP8_FORMATS) and not layer.packed_int4
+            for layer in scan.layers.values()
+        )
+    )
+
+
 def h3_comfy_task(filename: Optional[str]) -> str:
     return "ref2va" if "ref2va" in os.path.basename(str(filename or "")).lower() else "fl2va"
+
+
+def h3_comfy_fixed_task(filename: Optional[str]) -> Optional[str]:
+    """None if the name picks neither task (both share layers), so the load's own choice counts."""
+    named = is_h3_comfy_name(filename) or "fl2va" in os.path.basename(str(filename or "")).lower()
+    task = h3_comfy_task(filename)
+    return task if named or task == "ref2va" else None
 
 
 def h3_comfy_key_map(key: str, shape: Any) -> list:

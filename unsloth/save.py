@@ -105,6 +105,7 @@ from .models._utils import (
     map_through_disk,
     is_bfloat16_supported,
 )
+from ._saved_layouts import _WEIGHTS_BEFORE, _replaces_the_other_layout
 from ._lora_gguf_converter import LORA_CONVERTER_RUNNER as _LORA_CONVERTER_RUNNER
 from .lora_server import is_lora_server, save_lora_server, warn_expert_lora_servers
 from .models.mistral_format import raise_if_merging_mistral_format_view
@@ -136,6 +137,13 @@ from pathlib import Path
 from peft import PeftModelForCausalLM, PeftModel
 from peft.tuners.tuners_utils import BaseTuner, BaseTunerLayer
 from peft.utils.other import AuxiliaryTrainingWrapper
+from ._adapter_side_files import (
+    MTP_HEAD_FILES,
+    install as _install_adapter_side_files,
+    loaded_from as _loaded_from,
+)
+
+_install_adapter_side_files()
 
 
 def _unload_changes_base(tuner):
@@ -1611,9 +1619,10 @@ def _save_mtp_head_beside_adapter(model, save_directory):
         return None
     if head is None:
         # A reused folder's earlier head would be re-attached to this unrelated adapter on load.
-        stale = os.path.join(save_directory, "mtp_head.safetensors")
-        if os.path.isfile(stale):
-            os.remove(stale)
+        for name in MTP_HEAD_FILES:
+            stale = os.path.join(save_directory, name)
+            if os.path.isfile(stale) and not _loaded_from(model, save_directory, name):
+                os.remove(stale)
         return None
     from unsloth_zoo.speculative.stitch import save_mtp_head
 
@@ -2322,6 +2331,12 @@ def unsloth_save_model(
                 model, save_pretrained_settings["save_directory"], started
             )
         else:
+            # A model with a LoRA was written as a LoRA here, which has to stay.
+            has_lora = isinstance(model, PeftModel) or getattr(
+                model, "_hf_peft_config_loaded", False
+            )
+            if not push_to_hub and not has_lora and _is_main_rank():
+                _move_aside_lora_adapter(save_pretrained_settings["save_directory"])
             _stitch_mtp_head(model, save_pretrained_settings["save_directory"])
 
         if push_to_hub and hasattr(model, "config"):
@@ -2616,6 +2631,8 @@ def unsloth_save_model(
             save_pretrained_settings["save_directory"] = new_save_directory
             save_pretrained_settings["push_to_hub"] = False
             internal_model.save_pretrained(**save_pretrained_settings)
+            if _is_main_rank() and not getattr(internal_model, "_hf_peft_config_loaded", False):
+                _move_aside_lora_adapter(new_save_directory)
 
             filenames = os.listdir(new_save_directory)
 
@@ -2628,11 +2645,18 @@ def unsloth_save_model(
                 repo_id = new_save_directory,
                 repo_type = "model",
                 commit_message = "(Trained with Unsloth)",
-                ignore_patterns = "*.md",
+                ignore_patterns = ["*.md", f"{_WEIGHTS_BEFORE}/*"],
             )
         else:
             with _internal_mtp_save():
                 internal_model.save_pretrained(**save_pretrained_settings)
+            if (
+                not save_pretrained_settings["push_to_hub"]
+                and is_main_process
+                and _is_main_rank()
+                and not getattr(internal_model, "_hf_peft_config_loaded", False)
+            ):
+                _move_aside_lora_adapter(save_pretrained_settings["save_directory"])
     finally:
         for owner, quantizer in _detached_quantizers:
             owner.hf_quantizer = quantizer
@@ -6806,7 +6830,12 @@ def unsloth_save_pretrained_gguf(
                         if quantized_format is not None or bnb_weights or torchao_weights
                         else nullcontext()
                     )
-                    with _internal_mtp_save(), _gguf_dense_load_saveable(self), _dense:
+                    with (
+                        _internal_mtp_save(),
+                        _gguf_dense_load_saveable(self),
+                        _dense,
+                        _replaces_the_other_layout(save_directory),
+                    ):
                         self.save_pretrained(save_directory, state_dict = state_dict)
                     _stitch_mtp_head(self, save_directory)
                     if tokenizer is not None:
@@ -7024,7 +7053,9 @@ def _move_aside_lora_adapter(save_directory):
     for name in _LORA_ADAPTER_FILES + (
         ADAPTER_GGUF_RECORD,
         ADAPTER_BASE_RECORD,
+        "frozen_tables.json",
         "mtp_head.safetensors",
+        "mtp_head.json",
     ):
         source = os.path.join(directory, name)
         if os.path.isfile(source):
@@ -7367,8 +7398,9 @@ def _gguf_failure_looks_like_disk(
     written, written_device = 0, None
     if partial_output:
         try:
-            _stat = os.stat(partial_output)
-            written, written_device = _stat.st_size, _stat.st_dev
+            written = os.stat(partial_output).st_size
+            # The folder's: on the overlay disk of a container a file can report another device.
+            written_device = os.stat(os.path.dirname(os.path.abspath(partial_output))).st_dev
         except OSError:
             written = 0
     for path in (save_directory, os.getcwd()):
@@ -8239,8 +8271,9 @@ def _lora_gguf_split_kv_b_adapter(adapter_dir, config, out_dir):
     path = os.path.join(adapter_dir, "adapter_model.safetensors")
     weights = load_file(path, device = "cpu")
     renames = {".self_attn.forget_gate.f_a_proj.": ".self_attn.f_a_proj.",
-               ".self_attn.forget_gate.f_b_proj.": ".self_attn.f_b_proj."}  # fmt: skip
-    if not any(".kv_b_proj." in k or ".forget_gate." in k for k in weights):
+               ".self_attn.forget_gate.f_b_proj.": ".self_attn.f_b_proj.",
+               ".indexer.selector.": ".indexer."}  # fmt: skip
+    if not any(x in k for k in weights for x in (".kv_b_proj.", *renames)):
         return adapter_dir
     out = {}
     for key, value in weights.items():
@@ -10398,7 +10431,10 @@ def unsloth_generic_save(
 
         print(f"Unsloth: Saving full fine-tuned model to '{save_directory}' ...")
         with _internal_mtp_save(), _gguf_dense_load_saveable(model), _dense:
-            with _cast_shards if _cast_shards is not None else nullcontext():
+            with (
+                _cast_shards if _cast_shards is not None else nullcontext(),
+                _replaces_the_other_layout(save_directory, variant),
+            ):
                 model.save_pretrained(save_directory, **_save_kwargs)
             if _cast_shards is not None and not _cast_shards.engaged:
                 # This transformers wrote through another function, uncast: write it again eagerly.
@@ -10412,7 +10448,8 @@ def unsloth_generic_save(
                     _save_kwargs["state_dict"] = _cast_state_dict_16bit(
                         model, _uncast_state_dict, _target_dtype
                     )
-                model.save_pretrained(save_directory, **_save_kwargs)
+                with _replaces_the_other_layout(save_directory, variant):
+                    model.save_pretrained(save_directory, **_save_kwargs)
             elif _cast_shards is not None:
                 _restamp_index_total_size(save_directory, variant)
         _uncast_state_dict = None
@@ -11328,7 +11365,10 @@ def _unsloth_save_torchao_with_attached_config(
         if push_to_hub:
             _push_torchao_model(model, tokenizer, save_directory, token, private)
         else:
-            model.save_pretrained(save_directory, safe_serialization = safe_serialization)
+            with _replaces_the_other_layout(save_directory):
+                model.save_pretrained(save_directory, safe_serialization = safe_serialization)
+            if _is_main_rank() and not getattr(model, "_hf_peft_config_loaded", False):
+                _move_aside_lora_adapter(save_directory)
             tokenizer.save_pretrained(save_directory)
 
 
@@ -11742,9 +11782,12 @@ def _unsloth_save_torchao_with_given_config(
                     quantized_model, tokenizer, torchao_save_directory, token, private
                 )
             else:
-                quantized_model.save_pretrained(
-                    torchao_save_directory, safe_serialization = safe_serialization
-                )
+                with _replaces_the_other_layout(torchao_save_directory):
+                    quantized_model.save_pretrained(
+                        torchao_save_directory, safe_serialization = safe_serialization
+                    )
+                if _is_main_rank():
+                    _move_aside_lora_adapter(torchao_save_directory)
                 tokenizer.save_pretrained(torchao_save_directory, token = token)
 
         finally:
@@ -12358,7 +12401,8 @@ def _unsloth_save_compressed_tensors(
         error_file = os.path.join(lora_tmp, "error.txt")
         env["UNSLOTH_EXPORT_ERROR_FILE"] = error_file
         try:
-            _run_compressed_quantize(cmd, env, local_dir, out_dir, needs_calibration)
+            with _replaces_the_other_layout(out_dir, variant):
+                _run_compressed_quantize(cmd, env, local_dir, out_dir, needs_calibration)
         except subprocess.CalledProcessError as e:
             raise RuntimeError(_compressed_quantize_error(scheme, e.returncode, error_file))
 
@@ -12377,6 +12421,8 @@ def _unsloth_save_compressed_tensors(
             raise RuntimeError(
                 f"Unsloth: {scheme} export failed - no quantization_config written to {cfg_path}"
             )
+        if _is_main_rank():
+            _move_aside_lora_adapter(out_dir)
 
         if push_to_hub:
             print(f"Unsloth: Uploading {scheme} checkpoint to '{repo_id}' ...")
@@ -12646,7 +12692,8 @@ def _unsloth_save_torchao(
                 )
         staged_tokenizer = auto_processor.from_pretrained(staging, trust_remote_code = tok_trust)
 
-        quantized_model.save_pretrained(out_dir, safe_serialization = safe_serialization)
+        with _replaces_the_other_layout(out_dir):
+            quantized_model.save_pretrained(out_dir, safe_serialization = safe_serialization)
         staged_tokenizer.save_pretrained(out_dir)
         if tokenizer is not None:
             _restore_source_tokenizer_class(
@@ -12666,6 +12713,8 @@ def _unsloth_save_torchao(
                 f"Unsloth: torchao {kind} export failed - no quantization_config written to "
                 f"{cfg_path}"
             )
+        if _is_main_rank():
+            _move_aside_lora_adapter(out_dir)
 
         if push_to_hub:
             print(f"Unsloth: Uploading torchao {kind} checkpoint to '{repo_id}' ...")

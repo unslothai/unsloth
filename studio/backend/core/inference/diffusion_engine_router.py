@@ -1621,6 +1621,15 @@ def engine_choice_status(status: dict[str, Any]) -> dict[str, Any]:
     if native_eligible:
         # Only when eligible: on an idle poll this would import torch for every open chat page.
         out["gguf_diffusers_allowed"] = not host_runs_gguf_native_only()
+        if (
+            runs_native
+            and out["gguf_diffusers_allowed"]
+            and out["engine_forced"] != ENGINE_SD_CPP
+            and not torch_absent()
+        ):
+            from .diffusion import _family_workflows
+            have = status.get("workflows") or ()
+            out["workflows_on_other_engine"] = [w for w in _family_workflows(fam) if w not in have]
     if status.get("loaded") and status.get("engine"):
         resolved = dict(status.get("resolved") or {})
         resolved["engine"] = _engine_resolved(status.get("engine"))

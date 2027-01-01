@@ -2698,6 +2698,10 @@ def _integrated_radeon_prefers_vulkan(accelerator: Optional[str], card: Optional
         return False
 
 
+def _vulkan_was_only_faster() -> bool:
+    return _integrated_radeon_prefers_vulkan("rocm", None) and not windows_rocm_build_skipped()
+
+
 def _old_card_was_picked(card: Optional[str]) -> bool:
     return bool(card) and card.endswith(_NO_CUDA_BUILD)
 
@@ -3240,21 +3244,10 @@ def _redraw_request_strength(steps: int, strength: float) -> float:
     return (_redraw_steps(steps, strength) - 0.5) / max(1, int(steps))
 
 
-# The flow shift of Z-Image and Qwen-Image, whose Upscale keeps to the source at low strengths.
-_UPSCALE_START_SHIFT = 3.0
-
-
 def _upscale_sigmas(shift: Optional[float], steps: int, strength: float) -> Optional[list[float]]:
-    """FLUX.3 klein's shift of 16 starts even strength 0.35 at 0.91 noise, which redraws the picture.
-    Start at the noise level Z-Image has at the same strength, then follow the model's own schedule at
-    its own step spacing. None = the engine's levels already fit."""
-    if not shift or shift <= _UPSCALE_START_SHIFT or strength >= 1.0:
-        return None
-    start = _UPSCALE_START_SHIFT * strength / (1.0 + (_UPSCALE_START_SHIFT - 1.0) * strength)
-    share = start / (shift - (shift - 1.0) * start)
-    count = max(1, math.ceil(share * int(steps) - 1e-9))
-    left = [share * (count - i) / count for i in range(count)]
-    return [*(shift * u / (1.0 + (shift - 1.0) * u) for u in left), 0.0]
+    from core.inference.diffusion_hires import upscale_schedule
+    left = upscale_schedule(shift, steps, strength)
+    return left and [*(shift * u / (1.0 + (shift - 1.0) * u) for u in left), 0.0]
 
 
 def _png_data_url(image: Any) -> str:
@@ -3483,6 +3476,10 @@ def _install_down_the_ladder(_install: Callable[..., Any], accelerator: str) -> 
             if not known:
                 _note_refused_build(klass, str(exc))
             nxt = fallback_accelerator_for(klass)
+            if klass == "vulkan" and "rocm" not in tried and _vulkan_was_only_faster():
+                nxt = "rocm"
+            elif nxt and _accelerator_class_of(nxt) in tried:
+                nxt = fallback_accelerator_for(nxt)
             logger.warning(
                 "sd_cpp.unrunnable_build: %s; %s",
                 exc,
@@ -3703,6 +3700,8 @@ class _SdState:
     # The VRAM Budget this load began with, and the --max-vram it gives this server when lowered.
     vram_fraction: Optional[float] = None
     vram_cap: Optional[str] = None
+    # False once sd.cpp refused a picture under the limit for other programs' memory: Windows then pages.
+    limit_to_room: bool = True
     threads: Optional[int] = None
     sampling_method: Optional[str] = None
     flow_shift: Optional[float] = None
@@ -3913,7 +3912,44 @@ def _shared_gpu_vram_cap(binary: Optional[str], flags: Sequence[str]) -> Optiona
     return cap
 
 
+def _order_size(
+    width: Optional[int],
+    height: Optional[int],
+    batch_size: int,
+    *,
+    kind: tuple,
+    redraw: Optional[str],
+    references: Sequence[str],
+    scale: float,
+    loras: Any,
+) -> Optional[tuple[tuple, int, int]]:
+    import base64
+    import io
+
+    from PIL import Image
+
+    def pixels(data: str) -> int:
+        raw = data.partition(",")[2] if data.startswith("data:") else data
+        with Image.open(io.BytesIO(base64.b64decode(raw))) as head:
+            return head.width * head.height
+
+    try:
+        size = max((width or 0) * (height or 0), pixels(redraw) if redraw else 0)
+        kind = (*kind, redraw is not None, tuple(sorted(name for name, _weight in loras or ())))
+        return kind, int(size * scale * scale) * max(1, batch_size), sum(map(pixels, references))
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _without_shared_gpu_cap(state: Any, error_text: str) -> Any:
+    room_cap = getattr(state.server, "room_cap", None)
+    if room_cap and not state.vram_budget and sd_cpp_args_mod.is_vram_refusal_text(error_text):
+        logger.warning(
+            "sd_cpp.other_programs: the picture does not fit in --max-vram %s; retrying without the limit. Details: %s",
+            room_cap,
+            error_text[:300],
+        )
+        return replace(state, limit_to_room = False)
     if state.device != "vulkan" or not state.vram_cap or state.vram_budget:
         return None
     if not sd_cpp_args_mod.is_vram_refusal_text(error_text):
@@ -5837,13 +5873,19 @@ class SdCppDiffusionBackend:
             replica_memo: dict[tuple, Any] = {}
 
             def _same_cards_without_torch() -> Any:
-                if gpu_explicit or not automatic_memory or "--offload-to-cpu" not in offload:
+                on_card = tuple(offload[:3]) == _CUDA_RESIDENT_START
+                if gpu_explicit or not automatic_memory:
+                    return None
+                if not on_card and "--offload-to-cpu" not in offload:
                     return None
 
                 def same_plan(card: int) -> bool:
+                    binary = _running()[1]
                     own = _offload_vae_flags(
-                        OFFLOAD_MODEL, files, _running()[1], device, card, family = fam.name
+                        OFFLOAD_MODEL, files, binary, device, card, family = fam.name
                     )
+                    if on_card:
+                        own = _cuda_resident_flags(own, files, binary, fam.name, card) or ()
                     return sd_cpp_replicas.plan_covers(own, offload)
 
                 try:
@@ -6423,7 +6465,7 @@ class SdCppDiffusionBackend:
         model_kind: Optional[str] = None,
         base_repo: Optional[str] = None,
         hf_token: Optional[str] = None,
-        allow_network: bool = True,  # noqa: ARG002 -- signature parity; no speech probe here
+        allow_network: bool = True,
     ) -> None:
         """Runs before the GPU is taken, so a refusal never evicts the resident chat model."""
         if fam is None or not gguf_filename:
@@ -6432,7 +6474,9 @@ class SdCppDiffusionBackend:
             repo_id,
             gguf_filename,
             fam,
-            self._flux2_inner_dim(repo_id, gguf_filename, fam, hf_token),
+            self._flux2_inner_dim(
+                repo_id, gguf_filename, fam, hf_token, allow_network = allow_network
+            ),
         )
         fetch_repo = _fetch_repo_map(specs, hf_token)
         self._preflight_companion_repos(
@@ -6930,7 +6974,23 @@ class SdCppDiffusionBackend:
                 self._gen = _batch_gen((int(steps),), batch_size)
             try:
                 redraw: Optional[_NativeRedraw] = None
+                if getattr(state.server, "watches_room", False) is True:
+                    state.server.order = _order_size(
+                        width,
+                        height,
+                        batch_size,
+                        kind = (workflow, mask_image is not None, extending, live_preview),
+                        redraw = init_image if redrawing else None,
+                        references = [
+                            *([init_image] if conditioned else []),
+                            *(reference_images or []),
+                        ],
+                        scale = max(1.0, float(upscale or 1)) * (hires.scale if hires else 1.0),
+                        loras = loras,
+                    )
                 if server_gone:
+                    state = self._restart_after_stop(state, cancel)
+                elif self._other_programs_changed(state):
                     state = self._restart_after_stop(state, cancel)
                 ref_pngs: list[bytes] = []
                 edit_only = bool(getattr(state.family, "edit", False))
@@ -7516,7 +7576,11 @@ class SdCppDiffusionBackend:
                                 state, str(exc), cancel
                             )
                             if server is not None:
-                                state = replace(state, vram_cap = None)
+                                state = replace(
+                                    state,
+                                    vram_cap = None,
+                                    limit_to_room = server.limit_to_room,
+                                )
                         if server is None and not vram_restarted:
                             server, vram_budget = self._restart_server_with_vram_headroom(
                                 state, str(exc), cancel
@@ -7658,6 +7722,8 @@ class SdCppDiffusionBackend:
         watcher = threading.Thread(target = _watch, name = "sd-server-replacement-cancel", daemon = True)
         watcher.start()
         failed = False
+        server.limit_to_room = state.limit_to_room
+        server.order = getattr(state.server, "order", None)
         try:
             server.start(state.files, **start_kwargs, **_family_start_kwargs(state.family))
             _server_previews(server)
@@ -7791,10 +7857,22 @@ class SdCppDiffusionBackend:
         """Studio ended the server to stop a render: load stays, next request restarts it."""
         return getattr(state.server, "ended_for_job", False) is True
 
+    def _other_programs_changed(self, state: _SdState) -> bool:
+        if state.mode != "server" or self._cpu_backend_forced or self._replicas is not None:
+            return False
+        changed = getattr(state.server, "room_changed", None)
+        return changed is not None and changed() is True
+
     def _restart_after_stop(self, state: _SdState, cancel: threading.Event) -> _SdState:
         if self._begin_replacement(state):
-            logger.info("sd-server was ended to stop a render; starting it again")
             old_server = state.server
+            if self._ended_for_job(state):
+                logger.info("sd-server was ended to stop a render; starting it again")
+            else:
+                logger.info(
+                    "Other programs left too little or more room on the graphics card; starting sd-server again"
+                )
+                old_server.stop()
             server = SdCppServer(old_server.binary)
             with self._lock:
                 self._pending_server = server
@@ -8602,6 +8680,14 @@ class _SdCppReplicaLane(SdCppDiffusionBackend):
         self, *_args: Any, **_kwargs: Any
     ) -> Optional[SdCppServer]:
         return None
+
+    def _restart_server_without_shared_gpu_cap(
+        self, *_args: Any, **_kwargs: Any
+    ) -> Optional[SdCppServer]:
+        return None
+
+    def _other_programs_changed(self, state: _SdState) -> bool:
+        return False
 
     def _chat_made_room(self, *_args: Any, **_kwargs: Any) -> bool:
         return False

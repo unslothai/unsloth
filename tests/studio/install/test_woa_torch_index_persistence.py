@@ -1390,7 +1390,8 @@ class TestAFreeThreadedInterpreterIsPreflightedForAv:
 
     def test_the_constraint_that_makes_this_matter_is_still_there(self):
         assert (
-            'av>=17.0.0; sys_platform == "win32" and platform_machine == "ARM64"' in CONSTRAINTS_SRC
+            'av>=17.0.0,!=19.2.0; sys_platform == "win32" and platform_machine == "ARM64"'
+            in CONSTRAINTS_SRC
         )
 
     @staticmethod

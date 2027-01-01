@@ -61,6 +61,7 @@ def _generic_save():
         threading = __import__("threading"),
         nullcontext = contextlib.nullcontext,
         contextmanager = contextlib.contextmanager,
+        _replaces_the_other_layout = lambda folder, variant = None: contextlib.nullcontext(),
         PeftModel = type("PeftModel", (), {}),
         PreTrainedTokenizerBase = type("Tokenizer", (), {}),
         ProcessorMixin = type("Processor", (), {}),

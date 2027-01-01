@@ -23,6 +23,7 @@ from ..device_type import DEVICE_TYPE, distributed_launch
 from ..import_fixes import _unmask_rows_attending_to_nothing
 from ..models._utils import *
 from ..models._utils import _BF16_BY_DEVICE, _BF16_LACKING_DEVICES
+from .._gtx10_attention import float32_if_it_fits, runs_in_half
 from ..context_parallel import get_cp_manager
 from .ulysses import ulysses_attention
 from .rocm_sdpa_check import rocm_sdpa_verdict  # noqa: F401  (re-exported)
@@ -2210,21 +2211,25 @@ if (
             compute_lse: bool,
         ) -> tuple[torch.Tensor, torch.Tensor]:
             groups = query.shape[2] // key.shape[2]
-            out, lse = torch.ops.aten._efficient_attention_forward(
-                query,
-                _expand_kv(key, groups),
-                _expand_kv(value, groups),
-                None,
-                cu_seqlens,
-                cu_seqlens,
-                max_seqlen,
-                max_seqlen,
-                0.0,
-                1,  # causal from the top left of each document
-                compute_lse,
-                scale = scale,
-            )[:2]
-            return out.contiguous(), lse.contiguous()
+
+            def run(dtype):
+                out, lse = torch.ops.aten._efficient_attention_forward(
+                    query.to(dtype),
+                    _expand_kv(key.to(dtype), groups),
+                    _expand_kv(value.to(dtype), groups),
+                    None,
+                    cu_seqlens,
+                    cu_seqlens,
+                    max_seqlen,
+                    max_seqlen,
+                    0.0,
+                    1,  # causal from the top left of each document
+                    compute_lse,
+                    scale = scale,
+                )[:2]
+                return out.to(query.dtype).contiguous(), lse.contiguous()
+
+            return float32_if_it_fits(run, True) if runs_in_half(query) else run(query.dtype)
 
         @_packed_efficient_fwd.register_fake
         def _packed_efficient_fwd_fake(
@@ -2254,31 +2259,37 @@ if (
             # No dropout: the philox seed / offset are never read.
             seed = torch.zeros((), dtype = torch.int64)
             groups = query.shape[2] // key.shape[2]
-            grads = torch.ops.aten._efficient_attention_backward(
-                grad.contiguous(),
-                query,
-                _expand_kv(key, groups),
-                _expand_kv(value, groups),
-                None,
-                out,
-                cu_seqlens,
-                cu_seqlens,
-                max_seqlen,
-                max_seqlen,
-                lse,
-                0.0,
-                seed,
-                seed,
-                1,
-                False,
-                scale = scale,
-            )
-            dq, dk, dv = grads[:3]
-            if groups > 1:
-                # fp32 sum over each kv head's query group, as autograd reduces an expand.
-                shape = (*key.shape[:3], groups, key.shape[3])
-                dk, dv = (g.view(shape).sum(3, dtype = torch.float32).to(key.dtype) for g in (dk, dv))
-            return dq.contiguous(), dk.contiguous(), dv.contiguous()
+
+            def run(dtype):
+                grads = torch.ops.aten._efficient_attention_backward(
+                    grad.to(dtype).contiguous(),
+                    query.to(dtype),
+                    _expand_kv(key.to(dtype), groups),
+                    _expand_kv(value.to(dtype), groups),
+                    None,
+                    out.to(dtype),
+                    cu_seqlens,
+                    cu_seqlens,
+                    max_seqlen,
+                    max_seqlen,
+                    lse,
+                    0.0,
+                    seed,
+                    seed,
+                    1,
+                    False,
+                    scale = scale,
+                )
+                dq, dk, dv = grads[:3]
+                if groups > 1:
+                    # fp32 sum over each kv head's query group, as autograd reduces an expand.
+                    shape = (*key.shape[:3], groups, key.shape[3])
+                    dk, dv = (
+                        g.view(shape).sum(3, dtype = torch.float32).to(query.dtype) for g in (dk, dv)
+                    )
+                return tuple(g.to(query.dtype).contiguous() for g in (dq, dk, dv))
+
+            return float32_if_it_fits(run, True) if runs_in_half(query) else run(query.dtype)
 
         @_packed_efficient_bwd.register_fake
         def _packed_efficient_bwd_fake(

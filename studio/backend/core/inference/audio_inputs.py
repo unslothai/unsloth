@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import contextlib
+import filecmp
 import hashlib
 import json
 import math
@@ -562,6 +563,27 @@ def _find_by_sha(directory: Path, sha: str) -> Optional[tuple[str, dict[str, Any
     return None
 
 
+# Windows refuses to replace or read a record that another upload is replacing.
+_same_sound_lock = threading.Lock()
+
+
+def _find_same_sound(directory: Path, sha: str, wav: Path) -> Optional[tuple[str, dict[str, Any]]]:
+    """Another live record of this upload with the very same sound. Saved transcripts play by its id."""
+    for sidecar in directory.glob("*.json"):
+        meta = _read_sidecar(sidecar)
+        if meta is None or meta.get("sha256") != sha or sidecar.stem == wav.stem:
+            continue
+        try:
+            same = filecmp.cmp(wav, directory / f"{sidecar.stem}.wav", shallow = False)
+        except OSError:
+            continue
+        # Read again: it may have been deleted or kept by a transcript meanwhile.
+        meta = _read_sidecar(sidecar) if same else None
+        if meta is not None and not _expired(meta):
+            return sidecar.stem, meta
+    return None
+
+
 def _finish_upload(
     directory: Path,
     tmp: Path,
@@ -589,6 +611,19 @@ def _finish_upload(
             os.replace(tmp, wav)
             info = prepared
         now = _now()
+        with _same_sound_lock:
+            stored = _find_same_sound(directory, sha, wav)
+            if stored is not None:
+                # Read before the sound kept the picture's clock, which changes nothing in this file.
+                stored_id, meta = stored
+                meta.update(gaps = _voice_gaps(info), touched_at = now)
+                # Without it the next upload only compares again.
+                with contextlib.suppress(OSError):
+                    _write_json(_sidecar(directory, stored_id), meta)
+        if stored is not None:
+            with contextlib.suppress(OSError):
+                wav.unlink()
+            return _record(stored_id, meta), False
         meta = {
             "name": name,
             **info,

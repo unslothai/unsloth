@@ -45,6 +45,7 @@ def _backend(
     backend = LlamaCppBackend.__new__(LlamaCppBackend)
     backend._n_experts = 64
     monkeypatch.setattr(lc.sys, "platform", "win32")
+    monkeypatch.setattr("utils.hardware.is_apple_silicon", lambda: False)
     monkeypatch.setattr(LlamaCppBackend, "_sysmem_fallback_risk", staticmethod(lambda *a: True))
     backend._sched_commit_fits = True
     monkeypatch.setattr(LlamaCppBackend, "_other_sized_cache_mib", lambda self: 0)

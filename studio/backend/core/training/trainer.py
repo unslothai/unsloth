@@ -847,6 +847,7 @@ class UnslothTrainer:
         self.is_audio = False
         self.is_audio_vlm = False
         self._model_accepts_audio_input = False
+        self._reads_media = False
         self._audio_type = None
         self._name_speaker_zero = False
         self.diffusion_lm_profile = None
@@ -903,7 +904,7 @@ class UnslothTrainer:
         cache_original_tokenizer(self.gguf_file, hf_token)
         self._audio_type, self._audio_type_known = None, True
         self.is_audio = self.is_audio_vlm = self.is_vlm = False
-        self._model_accepts_audio_input = False
+        self._model_accepts_audio_input = self._reads_media = False
         self._cuda_audio_used = False
         self.diffusion_lm_profile = None
         tokenizer = load_gguf_tokenizer_if_missing(folder, name, local_files_only = True)
@@ -1080,6 +1081,7 @@ class UnslothTrainer:
             else False
         )
         self.is_vlm = not self.is_audio_vlm and vision and is_dataset_image
+        self._reads_media = vision or getattr(self, "_model_accepts_audio_input", False)
         self._detect_diffusion_lm(lookup_name, hf_token, local_files_only, model_revision)
 
         logger.info(
@@ -2046,6 +2048,7 @@ class UnslothTrainer:
                 else False
             )
             self.is_vlm = not self.is_audio_vlm and vision and is_dataset_image
+            self._reads_media = vision or getattr(self, "_model_accepts_audio_input", False)
             # Only a definitive no (not an unreadable config) takes the multimodal class.
             audio_vlm_multimodal = False
             if self.is_audio_vlm and not vision:
@@ -3702,6 +3705,13 @@ class UnslothTrainer:
             return "parquet"
         raise ValueError(f"Unsupported dataset format: {files[0]}")
 
+    @staticmethod
+    def _stream_local(saved, files: list[str]):
+        from utils.datasets.local_stream import stream_local_files, stream_saved_dataset
+        if saved is not None:
+            return stream_saved_dataset(saved)
+        return stream_local_files(UnslothTrainer._loader_for_files(files), files)
+
     def load_and_format_dataset(
         self,
         dataset_source: Optional[str],
@@ -3812,6 +3822,31 @@ class UnslothTrainer:
                 raw_text_column.setdefault(split_name, result.source_column)
                 return result.dataset
 
+            def _slice_stream(stream):
+                if dataset_slice_start is not None and dataset_slice_start > 0:
+                    stream = stream.skip(dataset_slice_start)
+
+                if dataset_slice_end is not None:
+                    slice_start = dataset_slice_start or 0
+                    take_count = dataset_slice_end - slice_start + 1
+                    if take_count <= 0:
+                        raise ValueError(
+                            "Train Split End must be greater than or equal to Train Split Start."
+                        )
+                    stream = stream.take(take_count)
+                    logger.warning(
+                        f"Streaming slice requested up to {take_count} rows "
+                        f"[{slice_start}, {dataset_slice_end}]; actual yield "
+                        f"may be smaller if the dataset has fewer rows."
+                    )
+                    if take_count == 1:
+                        logger.warning(
+                            "Dataset slice resolves to a single row "
+                            f"(start == end == {slice_start}); training on 1 "
+                            "sample is likely unintended."
+                        )
+                return stream
+
             # S3 datasets download to a local temp dir, then use the local-file path below.
             if s3_config and not local_datasets:
                 from core.training.s3_dataset import prepare_s3_dataset_download
@@ -3831,11 +3866,16 @@ class UnslothTrainer:
                 # Use Arrow-backed load_dataset(): an in-memory Dataset.from_list() has no cache and forces num_proc=1.
                 saved = self._load_saved_dataset(local_datasets)
                 all_files = [] if saved is not None else self._resolve_local_files(local_datasets)
-                if saved is not None:
+                if dataset_streaming:
+                    self._update_progress(status_message = "Streaming local files...")
+                    dataset = _slice_stream(self._stream_local(saved, all_files))
+                    pictures = own_pictures(all_files)
+                    logger.info("Loaded local files in streaming mode\n")
+                elif saved is not None:
                     dataset = saved
                     logger.info(f"Loaded {len(dataset)} samples from a saved dataset folder\n")
 
-                if all_files:
+                if all_files and not dataset_streaming:
                     loader = self._loader_for_files(all_files)
                     dataset = load_dataset(
                         loader,
@@ -3862,13 +3902,22 @@ class UnslothTrainer:
                         if eval_saved is not None
                         else self._resolve_local_files(local_eval_datasets, EVAL_SPLITS)
                     )
-                    if eval_saved is not None:
+                    if dataset_streaming:
+                        eval_dataset = self._stream_local(eval_saved, eval_all_files).take(
+                            STREAMING_EVAL_MAX_SAMPLES
+                        )
+                        eval_pictures = own_pictures(eval_all_files)
+                        has_separate_eval_source = True
+                        logger.info(
+                            f"Streaming local eval files, up to {STREAMING_EVAL_MAX_SAMPLES} samples\n"
+                        )
+                    elif eval_saved is not None:
                         eval_dataset = eval_saved
                         has_separate_eval_source = True
                         logger.info(
                             f"Loaded {len(eval_dataset)} eval samples from a saved dataset folder\n"
                         )
-                    if eval_all_files:
+                    if eval_all_files and not dataset_streaming:
                         eval_loader = self._loader_for_files(eval_all_files)
                         eval_dataset = load_dataset(
                             eval_loader,
@@ -3896,30 +3945,7 @@ class UnslothTrainer:
                     self._update_progress(status_message = f"Streaming dataset: {dataset_source}...")
                     dataset = load_dataset(**load_kwargs, streaming = True)
 
-                    if dataset_slice_start is not None and dataset_slice_start > 0:
-                        dataset = dataset.skip(dataset_slice_start)
-
-                    if dataset_slice_end is not None:
-                        slice_start = dataset_slice_start or 0
-                        take_count = dataset_slice_end - slice_start + 1
-                        if take_count <= 0:
-                            raise ValueError(
-                                "Train Split End must be greater than or equal to Train Split Start."
-                            )
-                        dataset = dataset.take(take_count)
-                        # take(N) yields at most N -- a shorter source silently gives fewer rows.
-                        logger.warning(
-                            f"Streaming slice requested up to {take_count} rows "
-                            f"[{slice_start}, {dataset_slice_end}]; actual yield "
-                            f"may be smaller if the dataset has fewer rows."
-                        )
-                        if take_count == 1:
-                            # start == end is valid but yields a single training row, almost always user error.
-                            logger.warning(
-                                "Dataset slice resolves to a single row "
-                                f"(start == end == {slice_start}); training on 1 "
-                                "sample is likely unintended."
-                            )
+                    dataset = _slice_stream(dataset)
 
                     logger.info(
                         f"Loaded Hugging Face dataset in streaming mode: {dataset_source}\n"
@@ -4329,6 +4355,14 @@ class UnslothTrainer:
                     "audio_dac",
                 )
 
+            if not (self.is_vlm or self.is_audio_vlm or raw_text_mode) and getattr(
+                self, "_reads_media", False
+            ):
+                from utils.datasets.chat_media import refuse_left_out_media
+                dataset = refuse_left_out_media(dataset)
+                if eval_dataset is not None:
+                    eval_dataset = refuse_left_out_media(eval_dataset, "evaluation dataset")
+
             if grpo is not None:
                 return self._prepare_grpo_dataset(
                     dataset,
@@ -4441,11 +4475,9 @@ class UnslothTrainer:
             detected = dataset_info.get("detected_format", "unknown")
             final_ds = dataset_info.get("dataset")
             final_n = len(final_ds) if hasattr(final_ds, "__len__") else "?"
-            self._update_progress(
-                status_message = f"Dataset ready ({final_n:,} samples, {detected} format)"
-                if isinstance(final_n, int)
-                else f"Dataset ready ({final_n} samples, {detected} format)"
-            )
+            count = f"{final_n:,}" if isinstance(final_n, int) else final_n
+            named = "" if "_" in detected else f", {detected} format"
+            self._update_progress(status_message = f"Dataset ready ({count} samples{named})")
             logger.info(f"Dataset formatted successfully ({final_n} samples, {detected})\n")
 
             if has_separate_eval_source and eval_dataset is not None:

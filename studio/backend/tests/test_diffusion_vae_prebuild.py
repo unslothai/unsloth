@@ -274,6 +274,29 @@ def test_the_video_marker_follows_the_triton_cache_key_env(monkeypatch, tmp_path
     assert a != b and a.startswith(str(tmp_path)) and b.startswith(str(tmp_path))
 
 
+@pytest.mark.parametrize("dist", ["triton", "triton-windows", "triton-rocm"])
+def test_a_new_triton_builds_the_kernels_again_under_every_name(monkeypatch, tmp_path, dist):
+    import importlib.metadata as metadata
+
+    real, installed = metadata.version, {}
+
+    def version(name):
+        if not name.startswith(("triton", "pytorch-triton")):
+            return real(name)
+        if name not in installed:
+            raise metadata.PackageNotFoundError(name)
+        return installed[name]
+
+    monkeypatch.setattr(metadata, "version", version)
+    monkeypatch.setenv("TRITON_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda d: (8, 9))
+    job = {"name": "x", "config": {}, "dtype": "bf16", "shape": [1], "device": 0}
+    installed[dist] = "3.7.0"
+    before = prebuild._marker_path(job)
+    installed[dist] = "3.8.0"
+    assert before and prebuild._marker_path(job) != before
+
+
 def test_legacy_triton_cache_dir_honours_triton_home(monkeypatch, tmp_path):
     import builtins
 

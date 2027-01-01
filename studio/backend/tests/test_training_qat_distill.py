@@ -13,6 +13,8 @@ from pydantic import ValidationError
 from core.training.training import _build_training_worker_config
 from models.training import TrainingStartRequest
 
+from ._stub_unsloth import stubbed_unsloth
+
 
 def _request(**kwargs) -> TrainingStartRequest:
     kwargs.setdefault("training_type", "LoRA/QLoRA")
@@ -24,7 +26,8 @@ def _request(**kwargs) -> TrainingStartRequest:
 
 
 def _trainer(qat = None, distill = None):
-    from core.training.trainer import UnslothTrainer
+    with stubbed_unsloth():
+        from core.training.trainer import UnslothTrainer
 
     t = UnslothTrainer.__new__(UnslothTrainer)
     t.lora_base_precision = "default"

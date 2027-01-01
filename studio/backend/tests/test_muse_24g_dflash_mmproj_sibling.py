@@ -48,15 +48,30 @@ IN_RAM = {
     "gap_high": {"free_mib": LOW - 1},
     "gap_mid": {"free_mib": 21_000},
     "gap_low": {"free_mib": 20_100},
-    "gap_open_chat": {"free_mib": 21_000, "open_chat_tokens": 195_000},
+    "gap_open_chat": {"free_mib": 22_200, "open_chat_tokens": 195_000},
+}
+LONGER = {
+    "empty_low": {"free_mib": 23_400},
+    "empty_mid": {"free_mib": 23_800},
+    "empty_high": {"free_mib": 24_200},
+    "empty_four_chats": {"free_mib": 23_800, "n_parallel": 4},
+    "empty_long_chat": {"free_mib": 23_600, "open_chat_tokens": 195_000},
 }
 AS_BEFORE = {
     "gap_below": {"free_mib": lc._DFLASH_MMPROJ_IN_RAM_FREE_MIB[0] - 1},
     "above_with_pictures_on_the_card": {"free_mib": HIGH + 1, **VISIT_OFF},
     "gap_typed": {"free_mib": 21_000, "ctx": 150_016},
+    "gap_four_chats": {"free_mib": 21_000, "n_parallel": 4},
     "gap_little_ram": {"free_mib": 21_000, "avail_mib": 6_000},
     "gap_pictures_on_the_cpu": {"free_mib": 21_000, **VISIT_OFF},
-    "drafter_beside_the_large_projector": {"free_mib": 23_600},
+    "empty_pictures_on_the_card": {"free_mib": 23_600, **VISIT_OFF},
+    "empty_little_ram": {"free_mib": 23_600, "avail_mib": 6_000},
+    "empty_f16": {"free_mib": 23_600, "kv": "f16"},
+    "empty_typed": {"free_mib": 23_600, "ctx": 150_016},
+    "empty_one_chat": {"free_mib": 23_600, "n_parallel": 1},
+    "empty_typed_drafter": {"free_mib": 24_200, "extra_args": ["--spec-type", "draft-dflash"]},
+    "four_chats_with_pictures_on_the_card": {"n_parallel": 4, **VISIT_OFF},
+    "empty_rtx3090": {**RTX3090, "free_mib": 24_000},
     "rtx3090": RTX3090,
     "rtx3090_gap": {**RTX3090, "free_mib": 21_000},
     "typed_long": {"ctx": 262_144},
@@ -89,6 +104,7 @@ AS_BEFORE = {
 COMPARED = {
     "gap_too_short": {"free_mib": 20_010},
     "gap_long_chat": {"free_mib": 20_100, "open_chat_tokens": 190_000},
+    "gap_chat_needs_the_context": {"free_mib": 21_000, "open_chat_tokens": 195_000},
     "f16_in_env": {
         "env": {
             "LLAMA_ARG_CACHE_TYPE_K": "f16",
@@ -112,7 +128,7 @@ def plans(tmp_path_factory):
         "cuda_card": ("NVIDIA GeForce RTX 4090", "8.9"),
     }
     profiles, cells = {}, {}
-    for name, change in {**WITH_DRAFTER, **IN_RAM, **AS_BEFORE, "windows": {}}.items():
+    for name, change in {**WITH_DRAFTER, **IN_RAM, **LONGER, **AS_BEFORE, "windows": {}}.items():
         profiles[f"muse24_{name}"] = {**card, **change}
         system = "win" if name == "windows" else "linux"
         cells[name] = f"cuda-{system}|muse_glimmer_q4kxl|v24|g4|r64|muse24_{name}"
@@ -149,8 +165,25 @@ def test_the_projector_waits_in_ram_for_the_drafter(plans, name):
     assert projector == before
     assert H.flag(argv, "--parallel") == H.flag(old_argv, "--parallel") == "4"
     assert H.flag(argv, "--spec-type") == "ngram-mod,draft-dflash"
+    # No launch pays for the drafter with K/V bits: Muse is less exact with 8-bit K/V.
+    full_kv = name not in ("ram_no_small_projector", "ram_large_projector")
+    assert H.flag(old_argv, "--cache-type-k") == (None if full_kv else "q8_0")
+    assert H.flag(argv, "--cache-type-k") is None
     ctx, before = (int(H.flag(a, "-c")) for a in (argv, old_argv))
-    assert ctx >= max(160_000, before)
+    if full_kv:
+        assert before > ctx >= max(65_536, IN_RAM[name].get("open_chat_tokens", 0) + 32_768)
+    else:
+        assert ctx >= max(160_000, before)
+
+
+@pytest.mark.parametrize("name", LONGER)
+def test_a_free_card_gets_more_context_beside_the_drafter(plans, name):
+    (_, summary, argv), (_, _, old_argv) = plans[name]
+    assert "--model-draft" in argv and "--model-draft" in old_argv
+    assert "--no-mmproj-offload" in argv and "LLAMA_MMPROJ_VISIT=1" in summary
+    assert H.flag(argv, "--parallel") == H.flag(old_argv, "--parallel") == "4"
+    assert H.flag(argv, "--cache-type-k") == H.flag(old_argv, "--cache-type-k")
+    assert int(H.flag(argv, "-c")) > 1.5 * int(H.flag(old_argv, "-c"))
 
 
 @pytest.mark.parametrize("name", [*AS_BEFORE, "windows"])
@@ -164,6 +197,19 @@ def test_every_other_launch_stays_as_it_was(plans, name):
         assert "--model-draft" not in argv
     if name == "long_chat":
         assert int(H.flag(argv, "-c")) > 195_000
+
+
+def test_more_context_leaves_a_gib_for_the_saved_chats():
+    from core.inference.auto_one_card import Plan
+    today, longer = Plan(202752, 4, True, True, True), Plan(349440, 4, True, True, False)
+    for before, after, starts in ((2635, 1841, True), (1635, 841, False), (900, 900, True)):
+        again = lc._SmallMmprojPlan(today, in_ram = True, cache_mib = before)
+        if starts:
+            again.settle(longer, None, after)
+            continue
+        with pytest.raises(lc._SmallMmprojPlan) as back:
+            again.settle(longer, None, after)
+        assert not back.value.on
 
 
 def test_the_chat_length_reaches_the_plan():
@@ -219,6 +265,9 @@ def test_large_pictures_keep_their_detail(tmp_path):
             "hide": SMALL,
             "extra_args": ["--fit-target", "1024"],
         },
+        "empty": {**card, "free_mib": 24_000},
+        # It has the drafter with 16-bit K/V: no 8-bit K/V for the room that large pictures need.
+        "empty_large_file_only": {**card, "free_mib": 24_000, "hide": SMALL},
     }
     cells = {k: f"cuda-linux|muse_glimmer_q4kxl|v24|g4|r64|{k}" for k in profiles}
     release = {"LAUNCH_PLAN_RELEASE": "1"}
@@ -236,18 +285,26 @@ def test_large_pictures_keep_their_detail(tmp_path):
         ("high", "2048"),
         ("large_file_only", "4096"),
         ("typed", "1500"),
-        ("typed_large", "4096"),
         ("off", None),
         ("large_file_only_margin", None),
+        ("empty", "2048"),
     ):
         argv, old_argv = on[cells[name]][2], off[cells[name]][2]
         assert "--no-mmproj-offload" in argv and "--no-mmproj-offload" not in old_argv, name
         for a in (argv, old_argv):
             assert H.flag(a, "--image-max-tokens") == tokens, name
-        assert int(H.flag(argv, "-c")) > int(H.flag(old_argv, "-c")), name
+        assert H.flag(argv, "--cache-type-k") is None and "--model-draft" in argv, name
     ctx = {name: int(H.flag(on[cell][2], "-c")) for name, cell in cells.items()}
-    assert ctx["typed_large"] < ctx["typed"] == ctx["mid"]
+    assert ctx["typed"] == ctx["mid"]
+    # The room for larger pictures would leave the drafter less than 0.6 of the context.
+    assert on[cells["typed_large"]][2] == off[cells["typed_large"]][2]
     assert ctx["large_file_only"] < ctx["large_file_only_margin"]
+    cell = cells["empty_large_file_only"]
+    argv = on[cell][2]
+    for f in ("-c", "--image-max-tokens"):
+        assert H.flag(argv, f) == H.flag(off[cell][2], f)
+    assert H.flag(argv, "--image-max-tokens") == "2048"
+    assert "--model-draft" in argv and not H.flag(argv, "--cache-type-k")
 
 
 def test_pictures_read_on_the_card_from_ram_keep_2048_tokens(tmp_path):

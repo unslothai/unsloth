@@ -529,22 +529,58 @@ def test_every_lend_row_keeps_the_shared_conditions():
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (15360, 17408)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (14336, 15360)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (15360, 17408)),
+        (lc._QWEN4_ARCHS, frozenset({"cuda"}), (15360, 17408)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (14336, 15360)),
+        (lc._QWEN4_ARCHS, frozenset({"cuda"}), (21760, 24576)),
+        (lc._QWEN4_ARCHS, frozenset({"cuda"}), (21760, 24576)),
+        (lc._QWEN4_ARCHS, frozenset({"cuda"}), (29696, 33792)),
+        (lc._QWEN4_ARCHS, frozenset({"cuda"}), (15360, 17408)),
+        (lc._QWEN4_ARCHS, frozenset({"cuda"}), (15360, 17408)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (22528, 24576)),
+        (lc._QWEN4_ARCHS, frozenset({"cuda"}), (7168, 8192)),
         (lc._INKLING2_ARCHS, frozenset({"cuda"}), (6656, 8192)),
         (lc._INKLING2_ARCHS, frozenset({"cuda"}), (6656, 8192)),
         (lc._QWEN4_ARCHS, frozenset({"rocm"}), (15360, 17408)),
         (lc._QWEN4_ARCHS, frozenset({"rocm"}), (15360, 17408)),
         (lc._QWEN4_ARCHS, frozenset({"rocm"}), (15360, 17408)),
         (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (22528, 24576)),
+        (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (17408, 22528)),
         (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (14336, 17408)),
+        (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (24576, 30720)),
     ]
-    nemochonk_16gb = rows.pop()
+    slow = rows.pop(8)
+    assert slow.switch == SWITCH and slow.value == "8192" and slow.single_gpu
+    assert slow.when is lc._qwen4_16gb_can_lend_slow and slow.cuda_sms == {120}
+    assert slow.drops == ((SHARE, "1"),) and slow.sets == lc._QWEN4_16GB_LEND_SLOW_SETS
+    one_pass = next(r for r in lc._PIN_OPT_INS if r.when is lc._qwen4_one_pass_prompts)
+    for name in ("free_mib", "cuda_sms", "min_link_gbps", "max_link_gbps", "table_in_ram"):
+        assert getattr(slow, name) == getattr(one_pass, name), name
+    assert (one_pass.env, one_pass.value) in slow.sets and set(one_pass.sets) <= set(slow.sets)
+    flashnext = rows.pop(10)
+    assert flashnext.when is lc._flashnext_lends and flashnext.cuda_sms == {89}
+    assert flashnext.switch == SWITCH and flashnext.value == "20480" and flashnext.single_gpu
+    assert flashnext.drops == ((SHARE, "1"),) and flashnext.min_link_gbps == 31.0
+    assert flashnext.sets == (*lc._KV_LEND_KEEP_SETS, ("LLAMA_KV_LEND_REPLY_ROOM", "1024"))
+    for sm in (86, 120, 89, 120):
+        other = rows.pop(10)
+        assert other == dataclasses.replace(
+            flashnext, free_mib = other.free_mib, cuda_sms = frozenset({sm})
+        )
+    nemochonk_32gb, nemochonk_16gb = rows.pop(), rows.pop()
+    assert nemochonk_32gb == dataclasses.replace(
+        nemochonk_16gb, when = lc._nemochonk_lends_32gb, free_mib = (24576, 30720)
+    )
     assert nemochonk_16gb.switch == SWITCH and nemochonk_16gb.value == "20480"
     assert nemochonk_16gb.single_gpu and nemochonk_16gb.drops == ((SHARE, "1"),)
     assert nemochonk_16gb.when is lc._nemochonk_lends_16gb
     assert nemochonk_16gb.sets == lc._KV_LEND_KEEP_SETS[:-1]
     assert nemochonk_16gb.markers == (lc._KV_LEND_FREE_KEEP_MARKER, lc._KV_LEND_KEEP_MARKER)
+    small = rows.pop(11)
+    assert small.when is lc._qwen4_8gb_lends and small.cuda_sms == {89, 120}
+    nemochonk_held = rows.pop()
+    assert nemochonk_held == dataclasses.replace(
+        rows[-1], free_mib = (17408, 22528), when = lc._nemochonk_lends_24gb_held
+    )
     windows, q4_k_m = rows.pop(14), rows.pop(14)
     assert windows == dataclasses.replace(rows[13], when = lc._kv_lend_windows_q4_k_m_launch)
     assert q4_k_m.when is lc._kv_lend_q4_k_m_launch and q4_k_m.hip_archs == {"gfx1200"}
@@ -566,7 +602,7 @@ def test_every_lend_row_keeps_the_shared_conditions():
     assert fast.min_link_gbps > q4_rtx50.max_link_gbps == held.max_link_gbps
     assert (fast.drops, fast.value) == (q4_rtx50.drops, q4_rtx50.value)
     rtx30 = rows.pop(6)
-    assert rtx30.switch == SWITCH and rtx30.cuda_sms == {86} and rtx30.value == "8192"
+    assert rtx30.switch == SWITCH and rtx30.cuda_sms == {86} and rtx30.value == "40960"
     assert rtx30.single_gpu and rtx30.drops == ((SHARE, "1"),)
     assert rtx30.sets == (*lc._KV_LEND_KEEP_SETS, ("LLAMA_KV_LEND_REPLY_ROOM", "1024"))
     when = {
@@ -837,3 +873,20 @@ def test_the_longer_context_of_one_chat_gives_way_for_saved_chats():
     assert _planned((37120, 0), longer(0))[0] == (291072, 0)
     assert _planned((131072, 3000), lambda _limit: (131072, 500))[0] == (131072, 3000)
     assert _planned((37120, 0), longer(0), own_cache_ram = True) == ((291072, 0), [291072])
+
+
+def test_one_chat_on_a_24gb_card_keeps_its_launch_without_the_short_drafter_head():
+    cmd = ["llama-server", "-c", "441344", "--moe-cache-mib", "auto"]
+    lends = {"LLAMA_KV_LEND": "20480"}
+    head, back = {"LLAMA_MTP_DRAFT_HEAD_NEMOCHONK": "1"}, {"LLAMA_KV_LEND_KEEP": "2"}
+    for parts, stays in (
+        ({}, False),
+        (head, False),
+        (back, False),
+        ({**head, "LLAMA_KV_LEND_KEEP": "0"}, False),
+        ({**head, **back}, True),
+    ):
+        again = lc._nemochonk_plan_again(cmd, {**lends, **parts}, True, False, True)
+        assert (again is None) is stays, parts
+        assert lc._nemochonk_plan_again(cmd, {**lends, **parts}, True, False) is None
+    assert again is None
