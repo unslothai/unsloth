@@ -5885,13 +5885,19 @@ class SdCppDiffusionBackend:
             replica_memo: dict[tuple, Any] = {}
 
             def _same_cards_without_torch() -> Any:
-                if gpu_explicit or not automatic_memory or "--offload-to-cpu" not in offload:
+                on_card = tuple(offload[:3]) == _CUDA_RESIDENT_START
+                if gpu_explicit or not automatic_memory:
+                    return None
+                if not on_card and "--offload-to-cpu" not in offload:
                     return None
 
                 def same_plan(card: int) -> bool:
+                    binary = _running()[1]
                     own = _offload_vae_flags(
-                        OFFLOAD_MODEL, files, _running()[1], device, card, family = fam.name
+                        OFFLOAD_MODEL, files, binary, device, card, family = fam.name
                     )
+                    if on_card:
+                        own = _cuda_resident_flags(own, files, binary, fam.name, card) or ()
                     return sd_cpp_replicas.plan_covers(own, offload)
 
                 try:
