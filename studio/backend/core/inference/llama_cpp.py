@@ -14792,6 +14792,11 @@ _GEMMA12_CARD_MIB = (11 * 1024, 12.5 * 1024)
 # Gemma-4-26B with one long chat and its drafter on a 24 GB Vulkan card.
 _GEMMA26_VK_ROOM_ENV = "UNSLOTH_GEMMA26_VK_ROOM"
 _GEMMA26_VK_ROOM_MIB = 32
+# Qwen4 whole on an NVIDIA card with 16-bit K/V. The driver, the graphs and the first pictures take 550 to 750
+# MiB of what the plan leaves free: 176 MiB stayed free on an RTX 4090 and 231 on an RTX 5090.
+_QWEN4_WHOLE_ROOM_ENV = "UNSLOTH_QWEN4_WHOLE_ROOM"
+# With pictures this much more, up to this much in all.
+_QWEN4_WHOLE_ROOM_MIB, _QWEN4_WHOLE_FREE_MIB = 192, 1172
 
 
 def _gemma_shared_assistant(path, caps, args, env) -> bool:
@@ -54284,6 +54289,7 @@ class LlamaCppBackend:
                     return False
                 return True
 
+            _room_gave = 0  # context that _room_mib below takes
             _one_card_plan = getattr(_ONE_CARD_PLAN, "plan", None)
             _spill_edge_plan = getattr(_SPILL_EDGE_PLAN, "plan", None)
             _spill_edge_weights_only = (
@@ -65829,47 +65835,73 @@ class LlamaCppBackend:
                             )
                             effective_ctx = max_available_ctx = _vram_fit_ctx = _draft_steps * 256
 
-                    # The drafter reads the target's K/V through a Vulkan backend of its own, which keeps a second
-                    # copy of it. With 151,296 tokens full and four pictures only 233 MiB of 24 GB stayed free.
+                    _room_mib, _room_env, _room_for = 0, "", ""
                     if (
-                        _moe_switch(_GEMMA26_VK_ROOM_ENV) != "off"
-                        and is_vulkan_backend
-                        and self._architecture == "gemma4"
-                        and "gemma-4-26b" in _model_file_name(model_path)
-                        and cache_type_kv in (None, "f16")  # q8_0 leaves 821 MiB free
-                        and not use_fit
+                        not use_fit
                         and not explicit_ctx
                         and not args_that_plan(extra_args)
+                        and cache_type_kv in (None, "f16")
                         and n_parallel == 1
                         and len(gpus) == 1
-                        and 23 * 1024 <= (total_by_idx.get(gpus[0][0]) or 0) <= 25 * 1024
                         and _mtp_will_engage
                         and _mtp_reserves_gpu
-                        and 131072 <= effective_ctx == _vram_fit_ctx
+                        and 131072 <= effective_ctx <= (_vram_fit_ctx or 0)
                         and effective_ctx < original_ctx
                     ):
+                        if (
+                            is_vulkan_backend
+                            and effective_ctx == _vram_fit_ctx
+                            and self._architecture == "gemma4"
+                            and "gemma-4-26b" in _model_file_name(model_path)
+                            and 23 * 1024 <= (total_by_idx.get(gpus[0][0]) or 0) <= 25 * 1024
+                            and _moe_switch(_GEMMA26_VK_ROOM_ENV) != "off"
+                        ):
+                            # The drafter reads the target's K/V through a Vulkan backend of its own, which keeps a
+                            # second copy of it. With 151,296 tokens full and four pictures only 233 MiB of 24 GB
+                            # stayed free.
+                            _room_mib, _room_env = _GEMMA26_VK_ROOM_MIB, _GEMMA26_VK_ROOM_ENV
+                            _room_for = "the drafter's copy of the K/V cache"
+                        elif (
+                            self._architecture in _QWEN4_ARCHS
+                            and mmproj_size
+                            and not _mmproj_cpu_pinned
+                            and self._mtp_draft_gpu_backend(binary) == "cuda"
+                            and _moe_switch(_QWEN4_WHOLE_ROOM_ENV) != "off"
+                        ):
+                            _left = gpus[0][1] - _gpu_usable(gpus[0], _pin_fraction)
+                            _room_mib = math.ceil(
+                                min(_QWEN4_WHOLE_ROOM_MIB, _QWEN4_WHOLE_FREE_MIB - _left)
+                            )
+                            _room_env = _QWEN4_WHOLE_ROOM_ENV
+                            _room_for = "other programs"
+                    if _room_mib > 0:
 
                         def _held(ctx: int) -> int:
                             return (
                                 _kv_bytes(ctx)
                                 + _cc_bytes(ctx)
                                 + _mtp_bytes(ctx, n_parallel, _effective_ubatch)
-                                + ctx * 4096  # the drafter's copy: one layer, f16
+                                # Gemma's drafter copies one layer, f16.
+                                + (ctx * 4096 if is_vulkan_backend else 0)
                             )
 
                         _room_ctx = effective_ctx
+                        # Below 131,072 tokens Auto would pick another launch (encoder in RAM, chats, K/V bits).
                         while (
-                            _held(effective_ctx) - _held(_room_ctx) < _GEMMA26_VK_ROOM_MIB * 1024**2
+                            _room_ctx > 131072
+                            and _held(effective_ctx) - _held(_room_ctx) < _room_mib * 1024**2
                         ):
                             _room_ctx -= 256
                         logger.info(
-                            "Auto context %d -> %d: %d MiB more of the card stay free for the drafter's copy of "
-                            "the K/V cache (%s=0 turns it off).",
+                            "Auto context %d -> %d: %d MiB more of the card stay free for %s "
+                            "(%s=0 turns it off).",
                             effective_ctx,
                             _room_ctx,
-                            _GEMMA26_VK_ROOM_MIB,
-                            _GEMMA26_VK_ROOM_ENV,
+                            _room_mib,
+                            _room_for,
+                            _room_env,
                         )
+                        _room_gave = effective_ctx - _room_ctx
                         effective_ctx = max_available_ctx = _vram_fit_ctx = _room_ctx
 
                     _mtp_reserve_bytes = (
@@ -69316,7 +69348,11 @@ class LlamaCppBackend:
                     elif _moe_edge_spilled or _moe_edge_early:
                         raise _MoeEdgePlan()
                     if _one_card_plan is not None:
-                        _one_card_plan.settle(None if use_fit else _this_plan)
+                        _one_card_plan.settle(
+                            None
+                            if use_fit
+                            else _this_plan._replace(ctx = _this_plan.ctx + _room_gave)
+                        )
                         if _auto_pool:
                             gpu_ids = None  # From here Auto's choice again: a failed start may use the other cards.
                     elif not use_fit and len(gpu_indices or ()) == 1 and len(_detected_gpus) > 1:
