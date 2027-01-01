@@ -14584,7 +14584,7 @@ class _AutoCheckpointSkip:
         self.trainer = None
         self.oom_seen = False
         self.recompute_next = False
-        self.given_shape = self.plan_shape = self.longest_seen = None
+        self.given_shape = self.plan_shape = self.longest_seen = self.sizing_at_start = None
         self.whole = 1
         self.measured_cells = {}  # batch x tokens of each layer's measured call
         self.layer_rows = 1
@@ -15246,6 +15246,7 @@ class _AutoCheckpointSkip:
                 full_shape = None,
                 corrected = full is None,
             )
+            self.sizing_at_start = dict(self.sizing)
             self.peak_seen = self._reserved_peak(device)
             # Record the planning forward too, or a count that kept every eligible layer would survive its own peak.
             shape = getattr(self, "plan_shape", None)
@@ -15463,7 +15464,8 @@ class _AutoCheckpointSkip:
             if grown > margin and getattr(planner, "shared_host", False):
                 # Growth here is any program's host RAM, not a GPU co-tenant: shrink the budget, keep re-sizing.
                 planner.foreign += grown
-                planner.sizing["usable"] = max(0, planner.sizing["usable"] - grown)
+                for sizing in (planner.sizing, planner.sizing_at_start):
+                    sizing["usable"] = max(0, sizing["usable"] - grown)
                 planner.planned = min(planner.planned, planner.count_for(*planner.sizing["target"]))
                 if planner.applied > planner.planned:
                     planner._apply(planner.planned)
@@ -15647,6 +15649,17 @@ class _AutoCheckpointSkip:
     def step_aborted(self):
         self.backward_seen, self.cut_short = True, False
         self.peak_seen = self._reserved_peak(getattr(self, "device", None))
+
+    def graphs_are_gone(self):
+        """They took the room, so count as before them. The failed step itself recomputes every layer."""
+        if self.sizing is None:
+            return
+        self.sizing = {**self.sizing_at_start, "stepped": self.sizing.get("stepped", False)}
+        self.planned = self.count_for(*self.sizing["target"])
+        self.oom_seen, self.recompute_next = False, True
+        self._apply(0)
+        self.forward_count = 0
+        self._recount_offload()
 
     def checkpoint_all(self):
         """After a second failure nothing is kept. True while layers will be kept again."""
@@ -16441,8 +16454,11 @@ def _before_oom_retry(trainer, state, freed):
     torch.cuda.empty_cache()
     _restore_step_state(trainer, state)
     if freed == "graphs":
-        sys.modules["unsloth.models._block_compile"].drop_graphs_after_oom()
+        dropped = sys.modules["unsloth.models._block_compile"].drop_graphs_after_oom()
         torch.cuda.empty_cache()
+        planner = getattr(trainer.model, "_unsloth_auto_skip", None)
+        if dropped and isinstance(planner, _AutoCheckpointSkip):
+            planner.graphs_are_gone()
         return
     if freed == "rows":
         if trainer.__dict__.get("_unsloth_rows_alone_said", False):
