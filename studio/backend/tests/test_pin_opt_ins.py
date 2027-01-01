@@ -313,6 +313,7 @@ ALL = (
     "LLAMA_MTP_DRAFT_HEAD_TYPE",
     "LLAMA_MOE_CPU_MISS",
     "LLAMA_MOE_CPU_MISS",
+    "LLAMA_MOE_CPU_POOL",
     "LLAMA_MOE_CPU_MISS",
     "LLAMA_SHARE_ENCODER_BUFFERS",
     "LLAMA_MMPROJ_VISIT",
@@ -7044,6 +7045,83 @@ def test_cpu_misses_switch(tmp_path, linux, monkeypatch):
     monkeypatch.delenv("UNSLOTH_MOE_CACHE_CPU_SHARE")
     monkeypatch.setenv("UNSLOTH_MOE_CPU_MISS", "on")
     assert _cpu_misses(tmp_path, monkeypatch, backend = "rocm") is None
+
+
+MISS_POOL, MISS_WORKERS = "LLAMA_MOE_CPU_POOL", "LLAMA_MOE_CPU_POOL_THREADS"
+
+
+def _miss_workers(
+    tmp_path,
+    monkeypatch,
+    *,
+    cores = 16,
+    fast = None,
+    allowed = None,
+    lends = True,
+    args = (),
+    **kw,
+):
+    monkeypatch.setattr(lc, "_halved_p_cores", lambda: fast)
+    monkeypatch.setattr(lc, "_qwen4_16gb_lends", lambda cmd, env: lends)
+    (at := tmp_path / str(len([*tmp_path.iterdir()]))).mkdir()
+    binary = _build(at, kw.pop("libs", {"libllama.so.1.1.1": (MISS, MISS_POOL, MISS_WORKERS)}))
+    monkeypatch.setattr(lc, "_moe_cpu_miss_physical_cores", lambda: cores)
+    monkeypatch.setattr(lc.os, "cpu_count", lambda: 2 * cores)
+    monkeypatch.setattr(lc.os, "sched_getaffinity", lambda pid: range(2 * cores), raising = False)
+    monkeypatch.setattr(lc, "_restricted_cpu_count", lambda mask, n: allowed)
+    kw = {
+        "arch": "qwen4exp",
+        "gpu_free_mib": (15750,),
+        "link_gbps": PCIE_3_X8,
+        "cuda_sm": 120,
+        **kw,
+    }
+    kw["env"] = {MISS: "1", **kw.get("env", {})}  # set by another row or by hand
+    _, env = _run(binary, [*_from_ram("1024"), *MTP, *args], **kw)
+    return env.get(MISS), env.get(MISS_POOL), env.get(MISS_WORKERS)
+
+
+@pytest.mark.parametrize("cores", [12, 16, 64])
+def test_cpu_misses_get_their_own_workers(tmp_path, linux, x86, monkeypatch, cores):
+    assert _miss_workers(tmp_path, monkeypatch, cores = cores) == ("1", "1", "8")
+
+
+@pytest.mark.parametrize(
+    "case, kept",
+    [
+        ({"fast": 8}, None),  # fast and slow cores
+        ({"lends": False}, None),
+        ({"cuda_sm": 89}, None),
+        ({"libs": {"libllama.so.1.1.1": (MISS, PROMOTE)}}, None),
+        ({"libs": {"libllama.so.1.1.1": (MISS, MISS_POOL)}}, None),
+        ({"env": {MISS_POOL: "0"}}, "0"),
+        ({"env": {MISS_WORKERS: "4"}}, None),
+        ({"env": {"LLAMA_ARG_THREADS": "16"}}, None),
+        ({"args": ("--threads", "16")}, None),
+        ({"allowed": 12}, None),
+        ({"cores": 10}, None),
+        ({"link_gbps": PCIE_3_X16}, None),
+        ({"link_gbps": None}, None),
+        ({"gpu_free_mib": (12000,)}, None),
+        ({"gpu_free_mib": (24100,)}, None),
+        ({"n_gpus": 2}, None),
+    ],
+)
+def test_cpu_misses_keep_the_threads_of_the_chat_elsewhere(
+    tmp_path, linux, x86, monkeypatch, case, kept
+):
+    miss, pool, _ = _miss_workers(tmp_path, monkeypatch, **case)
+    assert (miss, pool) == ("1", kept)
+
+
+def test_miss_workers_need_cpu_misses_and_have_a_switch(tmp_path, linux, x86, monkeypatch):
+    with monkeypatch.context() as m:
+        m.setattr(lc, "_is_wsl", lambda: True)
+        assert _miss_workers(tmp_path, monkeypatch)[1:] == (None, None)
+    assert _miss_workers(tmp_path, monkeypatch, env = {MISS: "0"})[1:] == (None, None)
+    for value in ("off", "0"):
+        monkeypatch.setenv("UNSLOTH_MOE_CPU_POOL", value)
+        assert _miss_workers(tmp_path, monkeypatch) == ("1", None, None)
 
 
 PCIE_4_X8, PCIE_5_X8 = 15.75, 31.5
