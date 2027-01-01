@@ -29,7 +29,6 @@ def _rule(
     step = 1382,
     **change,
 ):
-    """Gemma 4 26B with its projector on a quiet Mac, amounts from Studio's own plan."""
     available = gib * 1024 - 5120
     args = dict(
         ceiling = 262144,
@@ -56,7 +55,7 @@ def test_other_open_programs_make_it_shorter():
 
 
 def test_the_drafter_and_the_work_memory_are_counted():
-    # 262,144 tokens took 10,383 MiB more than 65,536 on an M5 Max. Studio's price of the KV cache alone is 4,146.
+    # Measured: 262,144 tokens took 10,383 MiB more than 65,536.
     reserve = 0.2 * 128 * 1024
     need = 15226 + 3072 + 3 * 3712 + 2048 + 10816
     assert 3 * lc._APPLE_LONG_CTX[GEMMA][2] >= 10383
@@ -86,7 +85,6 @@ def test_a_mac_without_room_or_an_unmeasured_model_keeps_65536(change):
 
 @pytest.fixture
 def mac(tmp_path, monkeypatch):
-    """The real load_model on a Mac with 128 GB, up to the start of llama-server."""
     state = dict(pressure = 1, total = 128 * GIB, available = 120 * GIB, layers = 40)
     monkeypatch.setattr(
         psutil,
@@ -133,7 +131,6 @@ def mac(tmp_path, monkeypatch):
 
 def test_the_launch_gets_the_longer_context(mac):
     assert mac.start() == 262144
-    # Arguments that plan nothing do not switch it off.
     assert mac.start(extra_args = ["--metrics"]) == 262144
     assert mac.start(extra_args = ["--cache-ram", "65536"]) == 65536
     assert mac.start(extra_args = ["-cram", "-1"]) == 65536

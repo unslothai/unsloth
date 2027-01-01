@@ -9774,12 +9774,9 @@ def _apple_auto_ctx_cap(qwen4_measured: bool) -> int:
     return _APPLE_AUTO_CTX
 
 
-# UNSLOTH_METAL_LONG_CTX=0 keeps every Mac at 65,536 tokens for all chats together.
 _METAL_LONG_CTX = os.environ.get("UNSLOTH_METAL_LONG_CTX") != "0"
 
-# (architecture, layers, drafter): smallest Mac in GiB for 131,072 and for 262,144 tokens (0: never), then in MiB what every
-# further 65,536 tokens take on Metal (KV cache and work memory of both models) and the work memory at 65,536 that the price of
-# the load leaves out. Each one was filled once on an M5 Max.
+# (architecture, layers, drafter): GiB for 131,072 and 262,144 (0: never), MiB per further 65,536, unpriced work MiB. Filled on an M5 Max.
 _APPLE_LONG_CTX = {
     ("gemma4", 30, "mtp"): (48, 64, 3712, 3072),
     ("nemochonk", 40, "none"): (64, 64, 896, 0),
@@ -9797,9 +9794,8 @@ def _apple_long_ctx(
     host: float,
     pressure: Optional[int],
 ) -> int:
-    """The context for all chats of an Auto load: 65,536 tokens, or two or four times that where the Mac has the room. In MiB."""
     first, four, step, unpriced = _APPLE_LONG_CTX.get(profile, (0, 0, 0, 0))
-    # A level above 1 means that macOS is short of memory now. Used swap does not: macOS leaves old pages there for days.
+    # Pressure above 1 means macOS is short of memory now; used swap does not, as macOS keeps old pages there for days.
     if not first or total < first * 1024 or pressure != 1 or min(available, budget) <= 0:
         return _APPLE_AUTO_CTX
     base = price(_APPLE_AUTO_CTX)
@@ -61527,7 +61523,6 @@ class LlamaCppBackend:
                             ):
                                 max_available_ctx = _vram_fit_ctx
                                 effective_ctx = min(effective_ctx, _vram_fit_ctx)
-                        # Only a load with no setting of its own, and only one whose whole memory Studio has priced.
                         if (
                             _METAL_LONG_CTX
                             and effective_ctx == _APPLE_AUTO_CTX
