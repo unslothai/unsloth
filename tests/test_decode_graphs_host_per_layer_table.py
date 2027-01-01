@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import importlib
 import inspect
 import os
 import sys
@@ -199,9 +200,9 @@ def test_any_other_weight_in_host_ram_decodes_eagerly(host, request, monkeypatch
 
 @pytest.mark.parametrize("placeholder", [False, True])
 def test_input_embedding_and_table_in_host_ram(host, gemma4, monkeypatch, placeholder):
-    if "llm_input_ids is None:\n                pad" not in inspect.getsource(
-        type(gemma4.model).forward
-    ):
+    # The module's file, not the live method: that may be a patched one.
+    modeling = importlib.import_module("transformers.models.gemma4.modeling_gemma4")
+    if "llm_input_ids is None:\n                pad" not in inspect.getsource(modeling):
         pytest.skip("this transformers reads a row of the input embedding on the device of the ids")
     force = gemma4.config.image_token_id if placeholder else None
     head = gemma4.get_output_embeddings()
