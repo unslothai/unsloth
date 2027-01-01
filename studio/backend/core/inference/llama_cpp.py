@@ -12070,6 +12070,8 @@ _DFLASH_DRAFT_N_MAX_FALLBACK = 3
 _DFLASH_DRAFT_N_MAX_RESIDENT_MUSE = {"cuda": 7, "rocm": 7, "apu": 7, "metal": 7}
 # RTX Spark on Windows, UD-Q4_K_XL: 7 wrote 1.035x at temperature 0 and 1.060x at 0.7 against 5, 10 was slower.
 _DFLASH_DRAFT_N_MAX_MUSE_SPARK = 7
+# A longer typed context can leave no room for the memory of the deeper drafts, and DFlash would go.
+_DFLASH_MUSE_SPARK_TYPED_CTX_MAX = 262144
 _DFLASH_MUSE_DEEP_ENV = "UNSLOTH_MUSE_DFLASH_DEEP"
 # Qwen4 only: a positive integer here replaces the class default, never an explicit depth.
 _DFLASH_DRAFT_N_MAX_ENV = "UNSLOTH_DFLASH_DRAFT_N_MAX"
@@ -32400,6 +32402,7 @@ class LlamaCppBackend:
             getattr(self, "_architecture", None) == "muse-glimmer"
             and "ud-q4_k_xl" in _model_file_name(model_path)
             and "q4_k_m" in _model_file_name(draft_path)
+            and not getattr(self, "_typed_ctx_for_spark", 0) > _DFLASH_MUSE_SPARK_TYPED_CTX_MAX
             and _arm64_windows_or_linux()
             and set(self._cuda_compute_caps().values()) == {121}
         )
@@ -54396,6 +54399,7 @@ class LlamaCppBackend:
 
                 ctx_override = parse_ctx_override(extra_args)
                 requested_ctx = resolve_requested_ctx(extra_args, n_ctx)
+                self._typed_ctx_for_spark = requested_ctx
                 # Taken before any fit shrinks the context, so pricing and launch share one depth.
                 _qwen4_planned_ctx = (
                     requested_ctx if requested_ctx > 0 else (self._context_length or 0)
