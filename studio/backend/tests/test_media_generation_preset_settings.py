@@ -740,3 +740,16 @@ def test_save_does_not_replace_a_preset_from_another_window(monkeypatch, kind):
     # The explicit Overwrite button can still replace a preset.
     assert client.put(url + "/custom", json = second).status_code == 200
     assert client.get(url).json()["customPresets"][0]["params"]["steps"] == 20
+
+
+def test_save_replaces_an_unreadable_preset_only_when_asked_again(monkeypatch):
+    newer = {"name": "Cover", "params": "from a later version"}
+    client = _client(monkeypatch, {"image_generation_presets": {"customPresets": [newer]}})
+    url = "/api/settings/generation-presets/image"
+    mine = {"name": "Cover", "params": {"steps": 20}}
+    refused = client.put(url + "/custom?create_only=true", json = mine)
+    assert refused.status_code == 409
+    assert "Save again to replace it" in refused.json()["detail"]
+    assert client.get(url).json()["customPresets"] == []
+    assert client.put(url + "/custom", json = mine).status_code == 200
+    assert [row["params"]["steps"] for row in client.get(url).json()["customPresets"]] == [20]

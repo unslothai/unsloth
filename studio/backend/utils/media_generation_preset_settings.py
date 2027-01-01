@@ -88,11 +88,14 @@ def upsert_media_generation_preset(
                 index += 1
             name = f"Default {index}"
         elif create_only:
-            # Save did not offer Overwrite. Check on every retry, allowing a replay of the same PUT.
+            # An equal preset is a replay of the same PUT.
             for item in presets:
                 if item.get("name") == name and item != preset:
                     raise ValueError(
-                        "A preset with this name already exists. Choose another name or reload to see it."
+                        "A preset with this name already exists. Overwrite it or choose another name."
+                        if is_readable(item)
+                        else "A preset with this name exists but cannot be read by this version. "
+                        "Save again to replace it, or choose another name."
                     )
         readable = [item for item in presets if is_readable(item)]
         replacing = any(item.get("name") == name for item in readable)
