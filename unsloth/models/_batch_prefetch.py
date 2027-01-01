@@ -41,8 +41,8 @@ def _mode():
 
 
 def _steps_stay_on_the_card(trainer):
-    """False when a step computes in RAM, which wants its CPU threads awake: AdamW there, or a weight that is not on
-    the GPU. Asked at the first batch, when the optimizer is made."""
+    """False when a step computes in RAM, where a shorter wait has no proven gain: AdamW there, or a weight that is not
+    on the GPU. Asked at the first batch, when the optimizer is made."""
     from ..optimizers.cpu_offload_step import cpu_optimizer_step_enabled
 
     if cpu_optimizer_step_enabled() or _on_cpu(trainer):
