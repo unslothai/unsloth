@@ -2663,17 +2663,13 @@ def _te_quant_for_supplied_encoders(requested: Optional[str]) -> Optional[str]:
 
 
 def _hub_file_size(repo_id: str, filename: str, hf_token: Optional[str]) -> int:
-    # get_paths_info takes no timeout.
-    if hub_reachability.hub_unreachable():
-        return 0
+    # Not get_paths_info: it takes no timeout.
     try:
         from huggingface_hub import HfApi
-        for info in HfApi().get_paths_info(repo_id, [filename], token = hf_token):
-            hub_reachability.note_hub_success()
-            return int(getattr(info, "size", 0) or 0)
-        hub_reachability.note_hub_success()
-    except Exception as exc:  # noqa: BLE001 - a size is a progress-bar hint, never a refusal
-        hub_reachability.note_hub_failure(exc)
+        info = hub_reachability.model_info(HfApi(), repo_id, files_metadata = True, token = hf_token)
+        return next((int(s.size or 0) for s in info.siblings if s.rfilename == filename), 0)
+    except Exception as exc:  # noqa: BLE001 - a size is a hint, never a refusal
+        logger.debug("diffusion: no size for %s/%s (%s)", repo_id, filename, exc)
     return 0
 
 
@@ -26103,6 +26099,20 @@ class DiffusionBackend:
             "preview": gen.preview,
             "preview_seq": gen.preview_seq,
         }
+
+    def hear_stop_between_tries(self, stop: threading.Event) -> Callable[[], None]:
+        with self._generation_cancel_lock:
+            if self._active_generate_cancel is None:
+                self._active_generate_cancel = stop
+                self._active_generate_account = current_account_id()
+
+        def release() -> None:
+            with self._generation_cancel_lock:
+                if self._active_generate_cancel is stop:
+                    self._active_generate_cancel = None
+                    self._active_generate_account = None
+
+        return release
 
     def cancel_generate(self, expected_account: Optional[str] = None) -> bool:
         """Stop at the next step callback, or after a running VAE encode or decode; False when nothing runs."""

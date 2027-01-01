@@ -10,9 +10,10 @@ import functools
 import os
 import sys
 import threading
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from contextvars import ContextVar
 from types import SimpleNamespace
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Iterator, Optional
 
 from core.inference import gpu_arbiter as arb
 from loggers import get_logger
@@ -2147,12 +2148,51 @@ def _retried_smaller_elsewhere(kwargs: dict) -> bool:
     from core.inference.diffusion_batched import oom_split_blocked
     from core.inference.diffusion_bg_compile import auxiliary
 
-    if kwargs.get("_batch") is not None or kwargs.get("_hires_pass") is not None:
+    # A clip open to others but joined by none has no caller that splits it.
+    if getattr(kwargs.get("_batch"), "riders", None) or kwargs.get("_hires_pass") is not None:
         return True
     return racing() or oom_split_blocked() or auxiliary() or _comparing_speed.get()
 
 
 _comparing_speed: ContextVar[bool] = ContextVar("gpu_residency_comparing_speed", default = False)
+
+
+@contextmanager
+def _stop_still_heard(engine: Any, owner: str, kwargs: dict) -> Iterator[Any]:
+    """Between two tries no render is registered, so a Stop would find nothing to stop."""
+    if owner == arb.VIDEO:
+        if kwargs.get("cancel_event") is None:
+            kwargs["cancel_event"] = threading.Event()
+        stop, ticket = kwargs["cancel_event"], nullcontext()
+    else:
+        from core.inference import generation_ticket as tickets
+
+        running = tickets.current() or tickets.GenerationTicket()
+
+        class Stop(tickets.TicketStopEvent):
+            def is_set(self) -> bool:
+                return super().is_set() or running.cancelled()
+
+        stop, ticket = Stop(running), tickets.generation_ticket(running)
+    release = engine.hear_stop_between_tries(stop)
+    try:
+        with ticket:
+            yield stop
+    finally:
+        release()
+
+
+def _cancelled_message(owner: str) -> str:
+    from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
+    from core.inference.video_families import VIDEO_CANCELLED_MSG
+    return VIDEO_CANCELLED_MSG if owner == arb.VIDEO else DIFFUSION_CANCELLED_MSG
+
+
+def _same_seed_again(kwargs: dict, exc: BaseException) -> None:
+    """Pictures already saved keep their seeds, so the rest must follow from the same one."""
+    seeds = (getattr(exc, "_unsloth_finished_images", None) or {}).get("seeds")
+    if seeds and kwargs.get("seed") is None and kwargs.get("seeds") is None:
+        kwargs["seed"] = seeds[0]
 
 
 def chat_makes_room(owner: str):
@@ -2164,27 +2204,36 @@ def chat_makes_room(owner: str):
             try:
                 return render(self, *args, **kwargs)
             except Exception as exc:  # noqa: BLE001 - raised again unless the chat model made room
-                cancel = kwargs.get("cancel_event")
-                if (
-                    not _short_of_card_memory(exc)
-                    or _retried_smaller_elsewhere(kwargs)
-                    or (cancel is not None and cancel.is_set())
-                    or not unload_chat_for_media(owner, cancel)
-                ):
+                if not _short_of_card_memory(exc) or _retried_smaller_elsewhere(kwargs):
                     raise
-                reason = str(exc)[:300]
+                heard = ExitStack()
+                stop = heard.enter_context(_stop_still_heard(self, owner, kwargs))
+                try:
+                    made_room = False
+                    with suppress(RuntimeError):  # a Stop while it waits for the lock
+                        made_room = not stop.is_set() and unload_chat_for_media(owner, stop)
+                    if stop.is_set():
+                        raise RuntimeError(_cancelled_message(owner)) from None
+                    if not made_room:
+                        raise
+                    _same_seed_again(kwargs, exc)
+                    reason = str(exc)[:300]
+                except BaseException:
+                    heard.close()
+                    raise
             # Outside the handler, so the first try's tensors are freed.
-            logger.warning(
-                "The %s ran out of graphics memory beside a chat model; the chat model was unloaded and the %s "
-                "starts again. Details: %s",
-                _MEDIA_KIND[owner],
-                _MEDIA_KIND[owner],
-                reason,
-            )
-            from utils.hardware import clear_gpu_cache
+            with heard:
+                logger.warning(
+                    "The %s ran out of graphics memory beside a chat model; the chat model was unloaded and "
+                    "the %s starts again. Details: %s",
+                    _MEDIA_KIND[owner],
+                    _MEDIA_KIND[owner],
+                    reason,
+                )
+                from utils.hardware import clear_gpu_cache
 
-            clear_gpu_cache()
-            return render(self, *args, **kwargs)
+                clear_gpu_cache()
+                return render(self, *args, **kwargs)
 
         return wrapper
 

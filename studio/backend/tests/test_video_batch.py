@@ -1891,3 +1891,63 @@ def test_unload_during_a_clip_frees_both_wan_experts(monkeypatch, step):
         go_on.set()
         torn_down.set()
         gc.enable()
+
+
+def _too_large_beside_a_chat(backend, monkeypatch, unload):
+    """The transformer runs out of memory until ``unload`` took the chat model away."""
+    from core.inference import gpu_residency
+
+    chat = {"loaded": True}
+
+    def forward(*_a, **_k):
+        if chat["loaded"]:
+            raise RuntimeError("CUDA out of memory. Tried to allocate 2.00 GiB")
+
+    def make_room(owner, stop):
+        assert owner == "video"
+        chat["loaded"] = False
+        return unload(stop)
+
+    backend._state.pipe.transformer.register_forward_pre_hook(forward)
+    monkeypatch.setattr(gpu_residency, "unload_chat_for_media", make_room)
+
+
+@pytest.mark.parametrize("batch_open", [True, False])
+def test_a_clip_alone_starts_again_once_the_chat_model_made_room(monkeypatch, saved, batch_open):
+    backend = _backend(monkeypatch)
+    _solo(backend, "a red fox", 11, "plain")
+    asked = []
+    _too_large_beside_a_chat(backend, monkeypatch, lambda _stop: asked.append(1) or True)
+    if batch_open:
+        _batch(backend, [("a red fox", 11, "again")])
+    else:
+        _solo(backend, "a red fox", 11, "again")
+    assert asked == [1]
+    assert set(saved) == {"plain", "again"}
+    _assert_same_clip(saved, "again", "plain")
+    assert backend._active_generate_cancel is None
+
+
+@pytest.mark.parametrize("batch_open", [True, False])
+@pytest.mark.parametrize("unloaded", [True, False])
+def test_a_stop_while_the_chat_model_makes_room_ends_the_clip(
+    monkeypatch, saved, batch_open, unloaded
+):
+    backend = _backend(monkeypatch)
+    heard = []
+
+    def stop_now(stop):
+        account = video_module.current_account_id()
+        heard.append(backend.cancel_generate(expected_video_id = "stopped", expected_account = account))
+        assert stop.is_set()
+        return unloaded
+
+    _too_large_beside_a_chat(backend, monkeypatch, stop_now)
+    if batch_open:
+        _batch(backend, [("a red fox", 11, "stopped")])
+    else:
+        _solo(backend, "a red fox", 11, "stopped")
+    assert heard == [True]
+    assert saved == {}
+    assert backend._gen["error"] == VIDEO_CANCELLED_MSG
+    assert backend._active_generate_cancel is None

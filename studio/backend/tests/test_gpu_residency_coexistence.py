@@ -556,7 +556,8 @@ class TestChatMakesRoom(_ArbiterResetMixin, unittest.TestCase):
             patch("state.active_generations.count", return_value = running),
             patch("utils.hardware.clear_gpu_cache"),
         ):
-            return render(object(), **kwargs)
+            engine = SimpleNamespace(hear_stop_between_tries = lambda _stop: lambda: None)
+            return render(engine, **kwargs)
 
     def test_the_idle_chat_model_goes_and_the_render_starts_once_more(self):
         from core.inference.diffusion_memory import ImageActivationShortfallError
@@ -568,7 +569,8 @@ class TestChatMakesRoom(_ArbiterResetMixin, unittest.TestCase):
         ):
             self.tries, self.evicted = [], []
             self.assertEqual(self._render(error, seed = 1), "clip")
-            self.assertEqual((self.evicted, self.tries), ([arb.CHAT], [{"seed": 1}] * 2))
+            self.assertEqual(self.evicted, [arb.CHAT])
+            self.assertEqual([t["seed"] for t in self.tries], [1, 1])
 
     def test_a_second_failure_is_shown(self):
         short = lambda: RuntimeError("CUDA out of memory")
@@ -587,12 +589,55 @@ class TestChatMakesRoom(_ArbiterResetMixin, unittest.TestCase):
             (RuntimeError("CUDA out of memory"), {"policy": "off"}),
             (RuntimeError("CUDA out of memory"), {"running": 1}),
             (RuntimeError("CUDA out of memory"), {"cancel_event": stopped}),
-            (RuntimeError("CUDA out of memory"), {"_batch": object()}),
+            (RuntimeError("CUDA out of memory"), {"_batch": SimpleNamespace(riders = ["a clip"])}),
         ):
             with self.subTest(kwargs), self.assertRaises(type(error)):
                 self.tries = []
                 self._render(error, **kwargs)
             self.assertEqual((self.evicted, len(self.tries)), ([], 1))
+
+    def test_a_stop_while_waiting_for_the_lock_is_a_stop_of_its_own_kind(self):
+        import threading
+        from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
+        from core.inference.video_families import VIDEO_CANCELLED_MSG
+
+        stop = threading.Event()
+
+        def given_up(_cancel):
+            stop.set()
+            raise RuntimeError(DIFFUSION_CANCELLED_MSG)
+
+        with (
+            patch.object(gr, "_lock_unless_cancelled", given_up),
+            self.assertRaisesRegex(RuntimeError, VIDEO_CANCELLED_MSG),
+        ):
+            self._render(RuntimeError("CUDA out of memory"), cancel_event = stop)
+        self.assertEqual((self.evicted, len(self.tries)), ([], 1))
+
+    def test_a_slow_or_refused_hub_costs_one_short_wait(self):
+        """Counts the calls: each must carry a time limit, and a Hub that gave no answer is not asked again."""
+        import requests
+        from huggingface_hub import HfApi
+        from core.inference import hub_reachability
+
+        limits = []
+
+        def silent(_api, _repo, **kwargs):
+            limits.append(kwargs.get("timeout"))
+            raise requests.exceptions.ReadTimeout("no answer")
+
+        request = _video_request("unsloth/Wan2.2-TI2V-5B-GGUF", "not-there-Q4_K_M.gguf")
+        with (
+            patch.dict(hub_reachability._UNREACHABLE, clear = True),
+            patch.object(HfApi, "model_info", silent),
+            patch.object(HfApi, "get_paths_info", side_effect = AssertionError("no time limit")),
+            patch.object(gr, "_cached_pick", return_value = None),
+            patch("core.inference.diffusion_component_sizes.hub_disabled", return_value = False),
+            _parent_ids((0,)),
+        ):
+            for _ in range(2):
+                self.assertIsNone(gr.media_load_need_mib(arb.VIDEO, request, 0))
+        self.assertEqual(limits, [hub_reachability.METADATA_TIMEOUT_SECONDS])
 
     def test_both_engines_start_again(self):
         from core.inference.video import VideoBackend

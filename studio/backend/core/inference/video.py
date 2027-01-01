@@ -25207,6 +25207,18 @@ class VideoBackend:
             self._gen = {"active": False}
             return True
 
+    def hear_stop_between_tries(self, stop: Any) -> Callable[[], None]:
+        with self._lock:
+            if self._active_generate_cancel is None:
+                self._active_generate_cancel = stop
+
+        def release() -> None:
+            with self._lock:
+                if self._active_generate_cancel is stop:
+                    self._active_generate_cancel = None
+
+        return release
+
     def cancel_generate(
         self,
         expected_video_id: Optional[str] = None,
