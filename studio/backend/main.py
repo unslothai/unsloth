@@ -62,12 +62,12 @@ try:
 except Exception:
     pass
 
-# Windows Ryzen AI with little RAM: make HIP return freed memory; must precede HIP init.
+# Windows Ryzen AI: make HIP return freed memory; must precede HIP init.
 try:
     from utils.rocm_pal_env import (
-        apply_windows_rocm_small_ram_default as _apply_windows_rocm_small_ram_default,
+        apply_windows_rocm_apu_cache_default as _apply_windows_rocm_apu_cache_default,
     )
-    _apply_windows_rocm_small_ram_default()
+    _apply_windows_rocm_apu_cache_default()
 except Exception:
     pass
 
@@ -2698,6 +2698,7 @@ async def health_check(
     request: Request,
     detect_hardware: bool = False,
     confirm_torch: bool = False,
+    load_torch: bool = False,
 ):
     """Liveness plus launcher capability bits; host fingerprint gated on authentication.
 
@@ -2714,7 +2715,7 @@ async def health_check(
             raise HTTPException(status_code = 401, detail = "Authentication required")
         _hardware_detection_requested = True
         if confirm_torch:
-            _hw_module.confirm_torch_in_background()
+            _hw_module.confirm_torch_in_background(load_torch)
     await _await_hardware_detection(_HEALTH_DETECT_BUDGET_S)
     snapshot = _hardware_snapshot()
     mlx_repairing = _superseded_by_mlx_repair(snapshot)
