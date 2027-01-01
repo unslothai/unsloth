@@ -668,8 +668,7 @@ async def run_benchmark(
 
 @router.post("/cancel", response_model = BenchmarkOperationResponse)
 async def cancel_benchmark(
-    current_subject: str = Depends(get_current_subject),
-    run_token: Optional[str] = None,
+    current_subject: str = Depends(get_current_subject), run_token: Optional[str] = None
 ):
     """Cancel the in-flight benchmark."""
     try:

@@ -22470,7 +22470,6 @@ async def load_model(
         holder = headers.get("X-Unsloth-Bench-Lease")
         if holder and headers.get("X-Unsloth-Bench-Close") == "1":
             from routes.benchmarks import release_lease
-
             release_lease(holder, current_subject)
 
 
