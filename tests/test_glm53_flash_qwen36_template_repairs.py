@@ -174,7 +174,7 @@ class _Wrapper:
         setattr(self._tokenizer, name, value)
 
 
-def _mlx_from_pretrained(tokenizer):
+def _mlx_from_pretrained(model, tokenizer):
     """Unsloth's Mac loader on top of a fake FastMLXModel."""
     import ast
     import inspect
@@ -186,7 +186,7 @@ def _mlx_from_pretrained(tokenizer):
     tree = ast.parse(Path(unsloth.__file__).read_text(encoding = "utf-8"))
     name = "_mlx_from_pretrained"
     node = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == name)
-    fake = types.SimpleNamespace(from_pretrained = lambda model_name, **kwargs: ("m", tokenizer))
+    fake = types.SimpleNamespace(from_pretrained = lambda model_name, **kwargs: (model, tokenizer))
     namespace = {
         "__name__": "unsloth",
         "__package__": "unsloth",
@@ -199,23 +199,26 @@ def _mlx_from_pretrained(tokenizer):
     return namespace[name]
 
 
-@pytest.mark.parametrize("kind", ["wrapper", "processor", "tokenizer"])
-def test_the_mac_loader_repairs_the_template(kind, lora_folder):
+@pytest.mark.parametrize("kind", ["wrapper", "processor", "tokenizer", "text load"])
+@pytest.mark.parametrize("model", ["glm", "glm lora", "qwen"])
+def test_the_mac_loader_repairs_the_stored_template(model, kind, lora_folder):
+    """Saves and exports write the stored one; rendering alone already repairs Qwen3.6."""
     from types import SimpleNamespace
 
-    wrong = _template("glm wrong")
+    wrong = _template(f"{model[:4].strip()} wrong")
+    name = {"glm": GLM, "glm lora": lora_folder, "qwen": QWEN}[model]
     # Zoo gives the tokenizer of a LoRA the name of its base.
-    for name in (GLM, lora_folder):
-        inner = SimpleNamespace(chat_template = wrong, name_or_path = GLM)
-        tokenizer = {
-            "wrapper": lambda: _Wrapper(inner),
-            "processor": lambda: SimpleNamespace(chat_template = wrong, tokenizer = inner),
-            "tokenizer": lambda: inner,
-        }[kind]()
-        _, loaded = _mlx_from_pretrained(tokenizer)(name)
-        assert loaded is tokenizer
-        expected = repaired_model_template(wrong, name)
-        assert tokenizer.chat_template == inner.chat_template == expected != wrong
+    inner = SimpleNamespace(chat_template = wrong, name_or_path = QWEN if model == "qwen" else GLM)
+    processor = SimpleNamespace(chat_template = wrong, tokenizer = inner)
+    tokenizer = {"wrapper": _Wrapper(inner), "processor": processor}.get(kind, inner)
+    loaded = SimpleNamespace(**({"_processor": processor} if kind == "text load" else {}))
+
+    assert _mlx_from_pretrained(loaded, tokenizer)(name) == (loaded, tokenizer)
+    expected = repaired_model_template(wrong, name)
+    assert tokenizer.chat_template == inner.chat_template == expected != wrong
+    if kind == "text load":
+        assert processor.chat_template == expected
+
     inner.chat_template = wrong
-    _mlx_from_pretrained(inner)(model_name = GLM, fix_tokenizer = False)
+    _mlx_from_pretrained(loaded, inner)(model_name = name, fix_tokenizer = False)
     assert inner.chat_template == wrong

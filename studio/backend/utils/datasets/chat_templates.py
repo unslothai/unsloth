@@ -199,10 +199,8 @@ def allow_null_thinking(tokenizer):
         )
 
 
-def with_loader_repairs(tokenizer, name = None):
-    """Rows are rendered before the model loads, so this first tokenizer needs what Unsloth's loaders repair later.
-
-    `name`: what was loaded. A Mac gives the tokenizer of a LoRA the name of its base model."""
+def with_loader_repairs(tokenizer):
+    """Rows are rendered before the model loads, so this first tokenizer needs what Unsloth's loaders repair later."""
     try:
         if _is_mlx_runtime():
             # tokenizer_utils needs TRL and PEFT, which a Mac does not have.
@@ -210,10 +208,8 @@ def with_loader_repairs(tokenizer, name = None):
             template = getattr(tokenizer, "chat_template", None)
             if isinstance(template, str):
                 # A processor has no name of its own.
-                name = (
-                    name
-                    or getattr(tokenizer, "name_or_path", None)
-                    or getattr(getattr(tokenizer, "tokenizer", None), "name_or_path", None)
+                name = getattr(tokenizer, "name_or_path", None) or getattr(
+                    getattr(tokenizer, "tokenizer", None), "name_or_path", None
                 )
                 _set_chat_template(tokenizer, repaired_model_template(template, name))
             return tokenizer

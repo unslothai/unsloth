@@ -215,13 +215,15 @@ def repaired_model_template(template, name_or_path):
     return template
 
 
-def repair_mlx_tokenizer(tokenizer, name):
+def repair_mlx_tokenizer(model, tokenizer, name):
     """For Macs: tokenizer_utils needs TRL and PEFT. `name` is what was loaded: a LoRA's tokenizer has its base's name."""
-    # mlx-lm's wrapper or a processor, and the tokenizer inside.
-    inner = getattr(tokenizer, "_tokenizer", None) or getattr(tokenizer, "tokenizer", None)
-    for obj in (tokenizer, inner):
-        template = getattr(obj, "chat_template", None)
-        if isinstance(template, str):
-            repaired = repaired_model_template(template, name)
-            if repaired != template:
-                obj.chat_template = repaired
+    # A text load returns only the tokenizer, but saves write the processor.
+    for owner in (tokenizer, getattr(model, "_processor", None)):
+        # mlx-lm's wrapper or a processor, and the tokenizer inside.
+        inner = getattr(owner, "_tokenizer", None) or getattr(owner, "tokenizer", None)
+        for obj in (owner, inner):
+            template = getattr(obj, "chat_template", None)
+            if isinstance(template, str):
+                repaired = repaired_model_template(template, name)
+                if repaired != template:
+                    obj.chat_template = repaired

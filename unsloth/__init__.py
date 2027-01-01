@@ -590,7 +590,7 @@ if _IS_MLX:
         model, tokenizer = FastMLXModel.from_pretrained(*args, **kwargs)
         if kwargs.get("fix_tokenizer", True):
             from ._chat_template_repairs import repair_mlx_tokenizer
-            repair_mlx_tokenizer(tokenizer, args[0] if args else kwargs.get("model_name"))
+            repair_mlx_tokenizer(model, tokenizer, args[0] if args else kwargs.get("model_name"))
         try:
             from unsloth_zoo.mlx import vllm_utils
         except ImportError:  # a zoo build older than vllm-metal support keeps MLX generation
