@@ -78,18 +78,16 @@ def _parts(heads: int, one_head: int, limit: int) -> list:
 
 
 def _one_head(query: Any, key: Any, value: Any, dim: int) -> int:
-    # The result has a row per query, which outnumber the values by far in a cross attention.
     out = query.numel() // max(1, query.shape[-1]) * value.shape[-1]
     return 4 * (query.numel() + key.numel() + value.numel() + out) // max(1, query.shape[dim])
 
 
 def _mask_as(mask: Any, dtype: Any) -> Any:
-    """In `dtype`, where a finite float32 value must not become an infinity: a row of those alone has a result."""
+    """In `dtype`, finite negative values stay finite, so a row of them alone still has a result."""
     if mask is None or not mask.is_floating_point() or mask.dtype == dtype:
         return mask
     cast = mask.to(dtype)
     if dtype == torch.float16:
-        # In place, as the card is full here.
         cast.clamp_(min = torch.finfo(dtype).min).masked_fill_(mask == -torch.inf, -torch.inf)
     return cast
 
@@ -106,8 +104,6 @@ def float32_if_it_fits(run: Any, fall_back: bool) -> Any:
 
 
 class _Float32Attention(torch.autograd.Function):
-    """Keeps Q, K, V and the mask as they came and computes each part again in backward, so no float32 copy waits for it."""
-
     @staticmethod
     def forward(ctx, attend, parts, dim, mask, query, key, value):
         # Saved, the mask cannot be changed in place unnoticed. Autograd refuses one made in inference mode.
@@ -245,7 +241,6 @@ def wrap(stock: Any) -> Any:
 
         def attend(q, k, v, mask, part):
             few = mask[..., part, :, :] if per_head else mask
-            # Cast here, or every layer keeps a float32 copy until its backward.
             return stock(q, k, v, **{**kwargs, "attn_mask": _mask_as(few, q.dtype)})
 
         same = query.dim() == key.dim() == value.dim() == 4

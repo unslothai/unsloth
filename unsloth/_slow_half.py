@@ -457,7 +457,7 @@ def _convolution(input, weight, padding, stride, dilation, *rest):
 
 def _convolution_backward(grad, input, weight, *rest):
     half = grad.dtype == input.dtype == weight.dtype == HALF and input.device.index in SLOW
-    if half and weight.shape[1] > 1:  # as in _convolution
+    if half and weight.shape[1] > 1:
         try:
             # No name for the float32 gradients: it would keep them alive during the retry.
             found = tuple(

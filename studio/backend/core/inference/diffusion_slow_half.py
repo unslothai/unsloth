@@ -89,7 +89,6 @@ def _takes(torch: Any, x: Any, *others: Any) -> bool:
 
 
 def _full_card(error: Any) -> bool:
-    """cuBLAS reports a full card in words of its own."""
     from .._gtx10_attention import shared_module
     return shared_module().is_out_of_memory(error)
 

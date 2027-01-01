@@ -562,5 +562,5 @@ def test_the_backward_of_a_batch_too_large_for_the_kernel_is_split(monkeypatch, 
     for a, b in zip(split[: 3 + masked], whole):
         assert torch.equal(a, b) and a.dtype == b.dtype and a.stride() == b.stride()
     sizes.clear()
-    call(0.1)  # its seeds cannot be split: the kernel refuses it
+    call(0.1)
     assert sizes == [{7}]
