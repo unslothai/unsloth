@@ -289,10 +289,16 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
       ) => {
         set((state) => {
           const patch = typeof update === "function" ? update(state) : update;
-          const invariantPatch = datasetSourceInvariantPatch({
-            datasetSource: patch.datasetSource ?? state.datasetSource,
-            datasetStreaming: patch.datasetStreaming ?? state.datasetStreaming,
-          });
+          const datasetSource = patch.datasetSource ?? state.datasetSource;
+          const invariantPatch =
+            datasetSource !== state.datasetSource &&
+            patch.datasetStreaming === undefined
+              ? { datasetStreaming: false }
+              : datasetSourceInvariantPatch({
+                  datasetSource,
+                  datasetStreaming:
+                    patch.datasetStreaming ?? state.datasetStreaming,
+                });
           const normalizedPatch = { ...patch, ...invariantPatch };
           if (trainingConfigPatchTouchesModelDefaults(normalizedPatch)) {
             _modelDefaultsEditGeneration += 1;
@@ -744,7 +750,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             const restoreStreaming =
               !isDecision &&
               settingsBeforeDecision?.datasetStreaming === true &&
-              nextStreamingState.datasetSource === "huggingface" &&
+              nextStreamingState.datasetSource !== "s3" &&
               nextStreamingState.maxSteps > 0;
 
             const appliedDefaults = { ...patch, ...cptOverrides };
@@ -791,10 +797,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                 ? {
                     ...streamingCompatiblePatch(nextStreamingState),
                     datasetStreaming: true,
-                    isDatasetImage: null,
-                    datasetTotalRows: null,
-                    isDatasetAudio: false,
-                    datasetCheckFailed: false,
+                    ...streamingRecheckPatch(),
                   }
                 : {}),
               trainingMethodProvenance: {
@@ -1131,6 +1134,16 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             });
           });
       };
+
+      const streamingRecheckPatch = (): Partial<TrainingConfigState> =>
+        get().datasetSource === "huggingface"
+          ? {
+              isDatasetImage: null,
+              datasetTotalRows: null,
+              isDatasetAudio: false,
+              datasetCheckFailed: false,
+            }
+          : {};
 
       const recheckSelectedDatasetForStreamingMode = (
         datasetStreaming: boolean,
@@ -1681,7 +1694,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
         },
         setDatasetStreaming: (datasetStreaming) => {
           const state = get();
-          if (datasetStreaming && state.datasetSource !== "huggingface") {
+          if (datasetStreaming && state.datasetSource === "s3") {
             if (state.datasetStreaming) {
               set({ datasetStreaming: false });
             }
@@ -1695,14 +1708,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             setUserEdit({
               datasetStreaming: false,
               ...resolveTrainingToggleDefaults({ ...state, datasetStreaming: false }),
-              ...(changed
-                ? {
-                    isDatasetImage: null,
-                    datasetTotalRows: null,
-                    isDatasetAudio: false,
-                    datasetCheckFailed: false,
-                  }
-                : {}),
+              ...(changed ? streamingRecheckPatch() : {}),
             });
             if (changed) {
               recheckSelectedDatasetForStreamingMode(false);
@@ -1730,10 +1736,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             trainOnCompletions: false,
             trainOnCompletionsDefaultPendingFor: null,
             evalSteps: dropsEval ? 0 : state.evalSteps,
-            isDatasetImage: null,
-            datasetTotalRows: null,
-            isDatasetAudio: false,
-            datasetCheckFailed: false,
+            ...streamingRecheckPatch(),
           });
           recheckSelectedDatasetForStreamingMode(true);
 

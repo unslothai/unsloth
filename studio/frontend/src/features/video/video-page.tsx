@@ -1183,7 +1183,7 @@ type PickRevert = {
   appliedGuidance?: number;
   modelSeeded?: boolean;
   familySeeded?: boolean;
-  size?: { former: [number, number]; applied: [number, number]; showFormer: () => void };
+  size?: { former: [number, number]; chosen: boolean; applied: [number, number]; showFormer: () => void };
 };
 // Compared by identity, so each load releases only its own.
 type LoadHold = { notice: string };
@@ -1989,7 +1989,7 @@ function VideoGenerator({
     };
   }, [presetFps, presetDurationOptions, familyFps, fpsOptions, defaultAudioFlowShift, defaultFlowShift, durationOptions, familyDefaultFrames, fps, resolutionPresets, startGuidance, startHeight, startSteps, startWidth, status?.defaults, status?.loaded]);
   const applyVideoPresetParams = useCallback(
-    (params: VideoGenerationPresetParams) => {
+    (params: VideoGenerationPresetParams, named?: boolean) => {
       restoredClip.current = null;
       restoredSizeRef.current = false;
       const size = heldVideoSize(params.width, params.height, sizeLimits);
@@ -2000,7 +2000,7 @@ function VideoGenerator({
       if (!statusKnown) setPendingPresetFps({ fps: rate });
       else if (rate != null) setPickedFps(rate);
       setResolutionIntent(size);
-      resolutionChosen.current = handSize.current === `${params.width}x${params.height}`;
+      resolutionChosen.current = named ?? handSize.current === `${params.width}x${params.height}`;
       sizeOfClip.current = null;
       handSize.current = null;
       const matched = videoSizeAspect(size[0], size[1], sizeLimits, ASPECT_RATIOS);
@@ -2010,9 +2010,10 @@ function VideoGenerator({
       // The stored length is rounded differently while no model is loaded.
       const sameLength = handLength.current && Math.abs(Number(handLength.current) - params.durationSeconds) < 0.25;
       if (params === videoDefaultRecipe) durationChosen.current = false;
-      else if (sameLength) durationChosen.current = true;
+      else if (named || sameLength) durationChosen.current = true;
       handLength.current = null;
       if (!durationChosen.current) storeHandLength("");
+      else if (named) storeHandLength(String(params.durationSeconds));
       setDurationIntentSeconds(params.durationSeconds);
       setNegativeChoice(negativeFromStored(params));
       if (params.negativePrompt) setNegativeOpen(true);
@@ -2060,7 +2061,7 @@ function VideoGenerator({
   });
   useEffect(() => {
     if (videoPresets.hydrated) storeHandSize(resolutionChosen.current ? `${videoSize[0]}x${videoSize[1]}` : "");
-  }, [sizePicked, storeHandSize, videoPresets.hydrated, videoSize]);
+  }, [sizePicked, storeHandSize, videoPresets.activePreset, videoPresets.hydrated, videoSize]);
   const claimVideoRecipe = videoPresets.claimRecipe;
   const videoFormClaimId = videoPresets.formClaimId;
   const formSettings = useRef<{ steps: number; guidance: number }>(VIDEO_DEFAULT_GEN);
@@ -2109,11 +2110,19 @@ function VideoGenerator({
       setGuidance(recommended.guidance);
       const savedSize: [number, number] | null =
         saved?.width && saved.height ? [saved.width, saved.height] : null;
+      const chosen = resolutionChosen.current;
       if (savedSize) {
         if (revert) {
           const former = revert.size?.former ?? resolutionIntentRef.current;
-          revert.size = { former, applied: savedSize, showFormer: () => showResolution(former) };
+          const formerChosen = revert.size?.chosen ?? chosen;
+          const showFormer = () => {
+            resolutionChosen.current = formerChosen;
+            showResolution(former);
+          };
+          revert.size = { former, chosen: formerChosen, applied: savedSize, showFormer };
         }
+        // The next model does not inherit this model's size.
+        resolutionChosen.current = false;
         showResolution(savedSize);
       }
       if (revert) {
@@ -2128,13 +2137,16 @@ function VideoGenerator({
         ...(savedSize && { width: savedSize[0], height: savedSize[1] }),
       };
       const untouched =
-        sameSettings(formSettings.current, VIDEO_DEFAULT_GEN) && !(savedSize && resolutionChosen.current);
+        sameSettings(formSettings.current, VIDEO_DEFAULT_GEN) && !(savedSize && chosen);
       if (sameSettings(before, after) || untouched) return;
       announceModelSettings("video", model, after, () => {
         claimVideoRecipe().commit();
         setSteps(before.steps);
         setGuidance(before.guidance);
-        if (savedSize) showResolution([width, height]);
+        if (savedSize) {
+          resolutionChosen.current = chosen;
+          showResolution([width, height]);
+        }
       });
     },
     [claimVideoRecipe, familyOverride, showResolution, videoFormClaimId],
@@ -6184,6 +6196,7 @@ function VideoGenerator({
                     setGuidance(recipe.guidance);
                     if (recipe.source === "saved" && recipe.width && recipe.height) {
                       applySize(recipe.width, recipe.height);
+                      resolutionChosen.current = false;
                     }
                   }}
                 />

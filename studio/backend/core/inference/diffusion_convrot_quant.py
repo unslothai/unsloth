@@ -1843,6 +1843,10 @@ def _unlisted_slower(index: int, stock_quant: Any) -> bool:
     return _verdict_entry(index).get("unlisted_slower") == ("quant" if stock_quant else "rotation")
 
 
+def _unlisted_lost(index: int) -> bool:
+    return unlisted_mode() != "force" and bool(_verdict_entry(index).get("unlisted_slower"))
+
+
 def _verdict_store(index: int, update: dict) -> None:
     slot = _verdict_slot(index)
     if slot is None:
@@ -2116,6 +2120,7 @@ def rotq_probes_pending(index: int) -> bool:
         index not in _ROTQ_DEVICE
         and _verdict_load(index) is None
         and _unlisted_verdict(index) is None
+        and not _unlisted_lost(index)
     )
 
 
@@ -2123,6 +2128,8 @@ def producer_probe_pending(index: int) -> bool:
     if index in _PRODUCER_DEVICE:
         return False
     stored = _verdict_load(index) or _unlisted_verdict(index)
+    if not stored and _unlisted_lost(index):
+        return False
     return not (isinstance(stored, dict) and isinstance(stored.get("producer"), bool))
 
 

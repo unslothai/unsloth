@@ -379,12 +379,36 @@
       "reason": "Module name comes from _DIFFUSERS_LOADERS, a fixed tuple in this file, not from a model, request or download."
     },
     {
+      "file": "studio/backend/core/inference/sglang_server.py",
+      "rule": "dynamic-import",
+      "sink": "runpy.run_path",
+      "digest": "fb26d3c6fbe4b9c6",
+      "count": 1,
+      "reason": "Runs Studio's own utils/security/postscript.py, a fixed path beside this file."
+    },
+    {
       "file": "studio/backend/core/inference/skills.py",
       "rule": "unsafe-deserialize",
       "sink": "yaml.load",
       "digest": "df424636e7148b98",
       "count": 2,
       "reason": "Loader is _FrontmatterLoader, a yaml.SafeLoader subclass that only adds a merge-key pair budget; no Python object construction."
+    },
+    {
+      "file": "studio/backend/core/inference/tabbyapi_server.py",
+      "rule": "dynamic-import",
+      "sink": "runpy.run_path",
+      "digest": "7f81f9dc9d238644",
+      "count": 1,
+      "reason": "Entry shim: the path of TabbyAPI's main.py comes from the argv Studio itself builds to launch it."
+    },
+    {
+      "file": "studio/backend/core/inference/tabbyapi_server.py",
+      "rule": "dynamic-import",
+      "sink": "runpy.run_path",
+      "digest": "fb26d3c6fbe4b9c6",
+      "count": 1,
+      "reason": "Runs Studio's own utils/security/postscript.py, a fixed path beside this file."
     },
     {
       "file": "studio/backend/core/inference/video_cosmos3.py",
@@ -417,6 +441,14 @@
       "digest": "5cd71e75e7e18334",
       "count": 1,
       "reason": "Entry shim: the module comes from the argv Studio itself builds to launch vLLM's server."
+    },
+    {
+      "file": "studio/backend/core/inference/vllm_server.py",
+      "rule": "dynamic-import",
+      "sink": "runpy.run_path",
+      "digest": "fb26d3c6fbe4b9c6",
+      "count": 1,
+      "reason": "Runs Studio's own utils/security/postscript.py, a fixed path beside this file."
     },
     {
       "file": "studio/backend/core/inference/worker.py",

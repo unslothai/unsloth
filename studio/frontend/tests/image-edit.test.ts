@@ -135,6 +135,7 @@ const models = loadWithStubs<{
   editModels: (status: object | null, downloaded: object[], connected: object[]) => Model[];
   editRequest: (model: Model, ask: object) => Record<string, unknown>;
   maxReferences: (model: object) => number;
+  checkReferences: (model: object, count: number) => void;
 }>(new URL("../src/features/images/edit-bar/edit-models.ts", import.meta.url), {
   react: {},
   "../api": {},
@@ -148,7 +149,7 @@ const models = loadWithStubs<{
   "@/i18n": { translate: (key: string) => key },
   "@/lib/loaded-media-name": mediaNames,
 });
-const { editModels, editRequest, maxReferences } = models;
+const { checkReferences, editModels, editRequest, maxReferences } = models;
 const status = { loaded: true, repo_id: "u/klein", gguf_filename: "q4.gguf", family: "flux.3-klein", workflows: ["txt2img", "edit"] };
 const onDisk = { name: "u/klein", model_path: "u/klein", gguf_filename: "q4.gguf", loaded: true };
 const hosted = { provider_id: "p1", provider_name: "OpenAI", id: "gpt-image", label: "GPT Image", max_inputs: 16, choices: [] };
@@ -397,6 +398,22 @@ test("a model on another computer takes the extra pictures it takes there", () =
   assert.equal(maxReferences(klein(["txt2img", "edit"])), 0);
 });
 
+test("a downloaded model takes as many extra pictures before its load as after it", () => {
+  const extra = (most?: number | null) => maxReferences(editModels(null, [{ ...onDisk, max_condition_images: most }], [])[0]);
+  assert.deepEqual([extra(1), extra(3), extra(10)], [0, 2, 9]);
+  assert.deepEqual([extra(null), extra()], [3, 3], "a server that does not say");
+
+  const [kontext] = editModels(null, [{ ...onDisk, max_condition_images: 1 }], []);
+  checkReferences(kontext, 0);
+  assert.throws(() => checkReferences(kontext, 1), /noReferences/);
+  const [edit2511] = editModels(null, [{ ...onDisk, max_condition_images: 3 }], []);
+  checkReferences(edit2511, 2);
+  assert.throws(() => checkReferences(edit2511, 3), /referenceLimit/);
+  const send = /const sendWith = [\s\S]*?\n {2}};/.exec(readSrc("features/images/edit-bar/image-edit-bar.tsx"))?.[0] ?? "";
+  const [checked, started] = [send.indexOf("checkReferences(model, urls.length)"), send.indexOf("startEdit(")];
+  assert.ok(checked > 0 && checked < started, "said before the model loads");
+});
+
 test("an erase leaves the clear parts of a picture clear", () => {
   const source = Uint8ClampedArray.from([9, 9, 9, 255, 0, 0, 0, 0, 40, 50, 60, 128, 7, 7, 7, 255]);
   const patched = Uint8ClampedArray.from([9, 9, 9, 255, 255, 255, 255, 255, 147, 152, 157, 255, 80, 80, 80, 255]);
@@ -482,7 +499,7 @@ const offerStubs = Object.fromEntries(
 
 test("an offered model says in one short line whether it fits, in every language", () => {
   const offer = readSrc("features/images/edit-bar/edit-offer.tsx");
-  assert.match(offer, /className=\{refused \? "text-balance" : "min-w-0 truncate"\}/);
+  assert.match(offer, /className=\{wraps \? "text-balance" : "min-w-0 truncate"\}/);
   const locales = readdirSync(new URL("../src/i18n/locales/", import.meta.url));
   const lines = locales.flatMap((file) => /fitsWithMemory: "(.*)"/.exec(readSrc(`i18n/locales/${file}`))?.[1] ?? []);
   assert.ok(lines.length > 20 && lines.includes("Fits but a little slower"));

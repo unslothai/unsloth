@@ -52,7 +52,7 @@ import { LineBox } from "@/components/ui/line-box";
 
 type LoadState =
   | { status: "loading" }
-  | { status: "error"; message: string; botCheck: boolean; resubmit?: boolean; sizeLimit?: number | null }
+  | { status: "error"; message: string; botCheck: boolean; resubmit?: boolean; sizeLimit?: number | null; harmful?: boolean }
   | { status: "ready"; page: BrowserPage };
 
 const resubmits = new WeakSet<BrowserEntry>();
@@ -257,6 +257,7 @@ function PageError({
   botCheck = false,
   resubmit = false,
   sizeLimit = null,
+  harmful = false,
   onRetry,
 }: {
   url: string;
@@ -264,6 +265,7 @@ function PageError({
   botCheck?: boolean;
   resubmit?: boolean;
   sizeLimit?: number | null;
+  harmful?: boolean;
   onRetry: () => void;
 }) {
   const t = useT();
@@ -278,6 +280,8 @@ function PageError({
       <p className="text-sm text-muted-foreground">
         {resubmit
           ? t("browser.error.resubmit")
+          : harmful
+            ? t("browser.blockHarmfulSettingDescription")
           : tooLarge
             ? t("browser.error.tooLargeDescription", { host: hostOf(url), limit: formatSize(sizeLimit, locale) })
           : botCheck && !isTauri
@@ -304,16 +308,18 @@ function PageError({
                 host: hostOf(url),
               })}
       </p>
-      {message && !tooLarge ? (
+      {message && !tooLarge && !harmful ? (
         <LineBox as="p" className="break-all bg-muted/60 px-3 py-2 font-mono text-xs text-muted-foreground">{message}</LineBox>
       ) : null}
       <div className="mt-1 flex gap-2">
         <Button type="button" variant={elsewhere ? "ghost" : "outline"} size="sm" onClick={onRetry}>
           {t("browser.error.retry")}
         </Button>
-        <Button type="button" variant={elsewhere ? "dark" : "ghost"} size="sm" onClick={() => openExternalLink(url)}>
-          {t("browser.openExternal")}
-        </Button>
+        {harmful ? null : (
+          <Button type="button" variant={elsewhere ? "dark" : "ghost"} size="sm" onClick={() => openExternalLink(url)}>
+            {t("browser.openExternal")}
+          </Button>
+        )}
       </div>
     </div>
   );
@@ -392,7 +398,8 @@ function WebPage({
     updateTab(tab.id, { loading: true });
     // Read now: a slow download can outlast the agent's run.
     const agentRuleAtStart = agentDownloadRule(tab.id, entry.from ?? url, url);
-    fetchBrowserPage({ url, method, body, errorPage: true, initiator: entry.from }, controller.signal)
+    const { blockAds, blockHarmful } = useBrowserPrefsStore.getState();
+    fetchBrowserPage({ url, method, body, errorPage: true, initiator: entry.from, blocking: { blockAds, blockHarmful } }, controller.signal)
       .then((page) => {
         cachePage(entry, page);
         setState({ status: "ready", page });
@@ -414,6 +421,7 @@ function WebPage({
           message: error instanceof Error ? error.message : String(error),
           botCheck: error instanceof BrowserFetchError && error.botCheck,
           sizeLimit: error instanceof BrowserFetchError ? error.sizeLimit : null,
+          harmful: error instanceof BrowserFetchError && error.harmful,
         });
         updateTab(tab.id, { loading: false, title: hostOf(url), pageError: true });
       });
@@ -440,6 +448,7 @@ function WebPage({
         botCheck={state.botCheck}
         resubmit={state.resubmit}
         sizeLimit={state.sizeLimit}
+        harmful={state.harmful}
         onRetry={() => {
           if (state.resubmit) resubmits.add(entry);
           reload(tab.id);
@@ -468,6 +477,7 @@ function WebPage({
       ownBase={page.ownBase === true}
       anyOrigin={page.anyOrigin === true}
       siteCookies={page.siteCookies === true}
+      block={page.block}
       refresh={page.refresh}
       title={tab.title || hostOf(page.url)}
       tabId={tab.id}

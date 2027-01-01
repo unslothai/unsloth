@@ -923,6 +923,24 @@ export const InventoryRow = memo(function InventoryRow({
           onDeleted: onChange,
         } : undefined}
       />
+    ) : isDataset && row.kind === "local" && row.datasetSource === "linked" ? (
+      <ModelRowMenu
+        ariaLabel={`More options for ${title}`}
+        buttonClassName="pointer-events-auto hub-modal-pe-guard size-6 rounded-full opacity-0 transition-opacity group-hover/row:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 [@media(pointer:coarse)]:opacity-100"
+        del={{
+          title: "Remove dataset from Unsloth?",
+          description: (
+            <>
+              <span className="break-all font-mono text-xs">{row.path}</span>{" "}
+              leaves the list. The file stays where it is.
+            </>
+          ),
+          successMessage: `Removed ${title}`,
+          keepsFiles: true,
+          onConfirm: () => deleteUploadedDataset(row.id),
+          onDeleted: onChange,
+        }}
+      />
     ) : isDataset && row.kind === "local" && row.datasetSource === "upload" ? (
       <ModelRowMenu
         ariaLabel={`More options for ${title}`}

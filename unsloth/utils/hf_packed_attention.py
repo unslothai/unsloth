@@ -566,6 +566,7 @@ def _efficient_varlen(
         query,
         key,
         value,
+        mask = None,
         part = None,
     ):
         return _EfficientVarlenAttention.apply(

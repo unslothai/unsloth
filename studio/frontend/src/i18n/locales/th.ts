@@ -1375,6 +1375,7 @@ export const th = {
     cancel: "ยกเลิก",
     close: "ปิด",
     delete: "ลบ",
+    remove: "ลบ",
     discard: "ละทิ้ง",
     done: "เสร็จสิ้น",
     error: "ข้อผิดพลาด",
@@ -5813,11 +5814,11 @@ export const th = {
       streamingInfoAriaLabel: "ข้อมูลการสตรีมชุดข้อมูล",
       streaming: {
         label: "เปิดใช้การสตรีม",
-        description: "สตรีมชุดข้อมูลข้อความจาก Hugging Face แทนการดาวน์โหลด",
+        description: "อ่านชุดข้อมูลข้อความจาก Hugging Face หรือไฟล์ในเครื่องระหว่างการเทรน แทนการดาวน์โหลดหรือเตรียมข้อมูลทั้งหมดก่อน",
         unavailable: "ไม่สามารถใช้การสตรีมได้ หากต้องการเปิดใช้:",
         completionsUnavailable: "ใช้ไม่ได้ขณะที่เปิดใช้การสตรีมชุดข้อมูล",
         blockers: {
-          source: "ใช้ชุดข้อมูล Hugging Face (ไม่ใช่ไฟล์ที่อัปโหลดจากเครื่องหรือแหล่ง S3)",
+          source: "ใช้ชุดข้อมูล Hugging Face หรือชุดข้อมูลในเครื่อง (ไม่ใช่แหล่ง S3)",
           maxSteps: "ตั้งค่าสเต็ปสูงสุด > 0 — ชุดข้อมูลแบบสตรีมไม่มีความยาวที่ทราบแน่นอน",
           trainOnCompletions: "ปิด “เฉพาะคำตอบของผู้ช่วย”",
           evalSplit:
@@ -5854,6 +5855,17 @@ export const th = {
       endPlaceholder: "สิ้นสุด",
       clear: "ล้าง",
       dropFileOrClick: "วางไฟล์หรือคลิกเพื่ออัปโหลด",
+      addLocalLabel: "ใช้ไฟล์หรือโฟลเดอร์ในเครื่อง",
+      dropOrChoose: "วางหรือเลือกไฟล์หรือโฟลเดอร์",
+      inPlaceDetails:
+        "ใช้งานจากตำแหน่งเดิมโดยไม่คัดลอก ไม่ว่าจะมีขนาดเท่าใด PDF, DOCX และ TXT ไม่ใช่ชุดข้อมูลที่พร้อมฝึก ให้แปลงใน Learning Recipes ก่อน",
+      chooseFolder: "เลือกโฟลเดอร์",
+      chooseTitle: "เลือกชุดข้อมูล",
+      chooseConfirm: "เลือก",
+      chooseEvalFile: "เลือกไฟล์ประเมินผล",
+      chooseLargeFile: "เลือก {file} ที่นี่เพื่อใช้งานโดยไม่ต้องคัดลอก",
+      datasetAdded: "เพิ่มชุดข้อมูลแล้ว",
+      usedInPlace: "ใช้ {file} จากตำแหน่งเดิม ไม่มีการคัดลอกใดๆ",
       uploadDetails: "รายละเอียดการอัปโหลด",
       uploadDetailsTooltip:
         "สูงสุด {limit} ต่อไฟล์ PDF, DOCX และ TXT ไม่ใช่ชุดข้อมูลที่พร้อมเทรน จึงต้องแปลงใน Learning Recipes ก่อน",
