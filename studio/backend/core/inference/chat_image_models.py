@@ -15,7 +15,7 @@ from core.inference.media_model_index import (
     same_identity,
 )
 from loggers import get_logger
-from utils.scan_memo import in_scan_memo
+from utils.scan_memo import in_scan_memo, memoized
 
 logger = get_logger(__name__)
 
@@ -69,7 +69,7 @@ def _runs_here(pick: MediaModelPick, family: Any, workflows: frozenset[str]) -> 
         engine = predicted_engine(pick, family)
         refuse_diffusers_without_torch(family, kind, engine)
         if workflows == EDITS:
-            return can_edit(engine, family)
+            return memoized((can_edit, engine, family.name), lambda: can_edit(engine, family))
     except (ValueError, RuntimeError):
         return False
     except Exception as exc:  # noqa: BLE001

@@ -596,11 +596,38 @@ def test_a_swap_is_not_made_for_an_edit_its_engine_cannot_do(
     monkeypatch.setattr(swap, "named_image_model", lambda: file)
     monkeypatch.setattr(swap, "resolve_swap_pick", lambda name: pick)
     monkeypatch.setattr(diffusion_engine_router, "native_binary_installed", lambda **_: True)
-    engine = "sd_cpp" if native else "diffusers"
-    monkeypatch.setattr(media_locality, "predicted_engine", lambda *a, **k: engine)
+    predicted = "sd_cpp" if native else "diffusers"
+    monkeypatch.setattr(
+        media_locality, "predicted_engine", lambda *a, engine = None, **k: engine or predicted
+    )
     chosen = swap.request_image_build.set(build)
     try:
         assert media_chat_tools.edits_after_swap() is edits
+        # The only downloaded model is swapped in without being named.
+        monkeypatch.setattr(swap, "named_image_model", lambda: None)
+        monkeypatch.setattr(swap, "default_image_model", lambda: file)
+        assert media_chat_tools.edits_after_swap() is edits
+    finally:
+        swap.request_image_build.reset(chosen)
+
+
+def test_an_engine_chosen_by_hand_does_not_speak_for_a_file_it_cannot_open(monkeypatch):
+    from core.inference import diffusion_engine_router
+    from core.inference.media_model_index import MediaModelPick
+
+    repo = "black-forest-labs/FLUX.2-klein-4B"
+    picks = {
+        "pipeline": MediaModelPick(repo, repo, None, "pipeline"),
+        "file": MediaModelPick(repo, repo, "flux-2-klein-4b.safetensors", "single_file"),
+    }
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_CPU_GGUF_DIFFUSERS_FALLBACK", "1")
+    monkeypatch.setattr(swap, "resolve_swap_pick", picks.get)
+    monkeypatch.setattr(diffusion_engine_router, "native_binary_installed", lambda **_: True)
+    chosen = swap.request_image_build.set("sd_cpp")
+    try:
+        for name in picks:
+            monkeypatch.setattr(swap, "named_image_model", lambda: name)
+            assert media_chat_tools.edits_after_swap() is True
     finally:
         swap.request_image_build.reset(chosen)
 
