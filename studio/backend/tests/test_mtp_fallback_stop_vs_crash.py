@@ -9,7 +9,7 @@ import time
 import pytest
 from dataclasses import replace
 
-from core.inference.llama_cpp import GgufLoadIntent, LlamaCppBackend
+from core.inference.llama_cpp import GgufLoadIntent, LlamaCppBackend, _ReloadWithoutDrafter
 
 IDLE_TAIL = ["39.33.587.864 I srv  update_slots: all slots are idle"] * 3
 
@@ -169,6 +169,56 @@ def test_memory_crashes_end_up_dropping_a_drafter_from_the_extra_args(
     _settle(b)
     (restart,) = loads
     assert tuple(restart.extra_args) == (extras if extras_kept else ("--top-k", "5"))
+
+
+@pytest.mark.parametrize("starts", [True, False])
+def test_a_memory_crash_gives_up_the_drafter_or_context_not_both(monkeypatch, starts):
+    proc = _Proc(-6)
+    b = _backend(proc)
+    b._gpu_oom_process = proc
+    crashed = b._last_load_intent
+    loads, _ = _record_loads(monkeypatch, b)
+    records, headroom = b.load_model, []
+
+    def load_model(intent):
+        headroom.append(b._gpu_oom_headroom_mib(intent))
+        if b._gpu_oom_can_drop_drafter:
+            raise _ReloadWithoutDrafter(["llama-server", "-c", "41472"], {}, 0)
+        return starts and records(intent)
+
+    monkeypatch.setattr(b, "load_model", load_model)
+    assert b._maybe_recover_from_mtp_crash() is False
+    assert b._respawn_if_dead() is starts
+    assert headroom[0] > 0 and headroom[1] == headroom[0]
+    assert b._gpu_oom_can_drop_drafter is False
+    if not starts:
+        assert b._gpu_oom_strikes == (b._metal_oom_key(crashed), 1)
+        return
+    (restart,) = loads
+    assert (restart.speculative_type, restart.n_ctx, restart.n_parallel) == ("off", 104192, 1)
+    assert restart.max_seq_length_auto_derived is True
+    assert b.asked_n_ctx == 1048576 and b._slots_cut_for_drafter is True
+    assert b._spec_fallback_reason == "runtime_error"
+
+
+@pytest.mark.parametrize(
+    "restart, costs",
+    [
+        # Gemma 4 26B UD-Q2_K_XL, RTX 4090, 15,400 MiB free: the plan without this rule.
+        (["-c", "41472", "--parallel", "4", "--kv-unified"], True),
+        (["-c", "150000", "--parallel", "1"], True),
+        (["-c", "187392", "--parallel", "4", "--kv-unified"], False),
+        (["-c", "50688", "--spec-type", "draft-mtp"], False),
+        (["-c", "200000", "--parallel", "4"], True),
+    ],
+)
+def test_a_restart_that_costs_the_drafter_and_context(restart, costs):
+    b = LlamaCppBackend()
+    b._gpu_oom_crashed_launch = (
+        ["llama-server", "-c", "187392", "--parallel", "1", "--spec-type", "draft-mtp"],
+        {},
+    )
+    assert b._gpu_oom_costs_drafter_and_context(["llama-server", *restart], {}) is costs
 
 
 @pytest.mark.parametrize("cut_by", ["drafter", "host_ram"])
