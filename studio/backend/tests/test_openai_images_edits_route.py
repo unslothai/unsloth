@@ -12,7 +12,7 @@ import json
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import EpsImagePlugin, Image
 from starlette.datastructures import FormData
 
 from auth.authentication import get_current_subject
@@ -22,6 +22,7 @@ from core.inference import (
     media_keepwarm,
     openai_image_edits,
 )
+from core.inference.diffusion import decode_b64_image
 from hub.services.models import account_access
 from routes import inference as routes
 from utils.api_errors import install_api_error_handlers
@@ -189,6 +190,12 @@ def test_a_mask_reaches_each_model_the_way_it_reads_one(serve, tmp_path):
     assert client.calls == []
 
 
+def test_a_mask_on_the_native_engine_keeps_the_size_of_the_photo(serve, tmp_path):
+    client = serve(_native(tmp_path, NATIVE["flux.3-klein"], server = True))
+    response = _edit(client, _files(_png(), mask = _mask()), response_format = "b64_json")
+    assert _size(response) == PORTRAIT
+
+
 def test_what_cannot_be_done_is_said_before_the_model_runs(serve, fake_runtime, tmp_path):
     client = serve(_pytorch(tmp_path, KLEIN))
     photo = _files(_png())
@@ -202,7 +209,9 @@ def test_what_cannot_be_done_is_said_before_the_model_runs(serve, fake_runtime, 
         ("size", "100x100"),
         ("n", "11"),
     ):
-        _refusal(_edit(client, photo, **{param: value}), param if param != "n" else None)
+        _refusal(_edit(client, photo, **{param: value}), param)
+    twice = _refusal(_edit(client, photo, reference_images = "AAAA"), "reference_images")
+    assert twice == "Send every photo as image, and the mask as mask."
     for image in ({"file_id": "file-1"}, {"image_url": "https://example.com/a.png"}):
         body = {"prompt": "p", "images": [image]}
         assert "as a file or a data URL" in _refusal(
@@ -212,6 +221,9 @@ def test_what_cannot_be_done_is_said_before_the_model_runs(serve, fake_runtime, 
     # Accepted without effect: apps send these by themselves.
     common = dict(quality = "high", moderation = "low", input_fidelity = "high", background = "auto")
     assert _edit(client, photo, user = "u", **common).status_code == 200
+    # A form's empty field is an omitted one.
+    empty = dict(n = "", size = "", seed = "", steps = "", loras = "", mask = "", init_image = "")
+    assert _edit(client, photo, **empty).status_code == 200
 
 
 def test_openais_streaming_example(serve, fake_runtime, tmp_path):
@@ -270,6 +282,21 @@ def test_a_photo_over_the_byte_limit_is_refused(serve, fake_runtime, tmp_path, m
     client = serve(_pytorch(tmp_path, KLEIN))
     monkeypatch.setattr(openai_image_edits, "MAX_PHOTO_BYTES", 100)
     assert "too large" in _refusal(_edit(client, _files(_png())), "image")
+    body = {"prompt": "p", "image": "A" * 200}
+    assert "too large" in _refusal(client.post("/v1/images/edits", json = body), "image")
+
+
+def test_an_eps_photo_never_starts_ghostscript(serve, fake_runtime, tmp_path, monkeypatch):
+    started = []
+    monkeypatch.setattr(EpsImagePlugin, "gs_binary", "gs")
+    monkeypatch.setattr("subprocess.check_call", lambda cmd, *a, **k: started.append(cmd))
+    eps = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 64 64\n{ } loop\n%%EOF\n"
+    client = serve(_pytorch(tmp_path, KLEIN))
+    assert "EPS" in _refusal(_edit(client, _files(eps)), "image")
+    assert "EPS" in _refusal(_edit(client, _files(_png(), mask = eps)), "mask")
+    with pytest.raises(ValueError, match = "EPS"):
+        decode_b64_image(base64.b64encode(eps).decode())
+    assert started == [] and client.calls == []
 
 
 def test_the_engines_own_refusal_reaches_the_caller(serve, fake_runtime, tmp_path):
@@ -278,6 +305,13 @@ def test_the_engines_own_refusal_reaches_the_caller(serve, fake_runtime, tmp_pat
     assert "4" in message and "failed" not in message
     client = serve(_pytorch(tmp_path, Z_IMAGE))
     assert "cannot edit photos" in _refusal(_edit(client, _files(_png())), "model")
+
+
+@pytest.mark.parametrize("empty", [None, "", [], [""], [None], {"image_url": ""}])
+def test_generations_takes_an_empty_photo_field_as_none(serve, fake_runtime, tmp_path, empty):
+    client = serve(_pytorch(tmp_path, KLEIN))
+    body = {"prompt": "p", "size": "512x512", "image": empty, "images": empty, "mask": empty}
+    assert client.post("/v1/images/generations", json = body).status_code == 200
 
 
 @pytest.mark.parametrize("field", ["image", "images", "init_image", "reference_images", "mask"])

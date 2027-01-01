@@ -1925,6 +1925,12 @@ def refuse_oversized_image(w: int, h: int, max_side: int, max_pixels: Optional[i
         raise ValueError(f"Image is too large ({w}x{h}); maximum is {max_pixels:,} source pixels.")
 
 
+def refuse_postscript(image: Any) -> None:
+    if image.format == "EPS":
+        # Pillow would run the program inside it through Ghostscript.
+        raise ValueError("EPS pictures are not supported. Send a PNG, JPEG or WebP.")
+
+
 def decode_b64_image_sized(
     data: str,
     *,
@@ -1947,6 +1953,7 @@ def decode_b64_image_sized(
         raise ValueError(f"Invalid base64 image data: {exc}") from exc
     try:
         img = Image.open(io.BytesIO(blob))
+        refuse_postscript(img)
         # Reject from the header before img.load() so a huge-dimension file cannot spike memory
         w, h = img.size
         refuse_oversized_image(w, h, max_side, max_pixels)

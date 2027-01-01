@@ -8048,8 +8048,9 @@ class ImageGenerationRequest(BaseModel):
     def _photos_go_to_the_edits_address(cls, data):
         # Dropped without a word, the answer would be a new picture that has nothing to do with the photo.
         if isinstance(data, dict) and any(data.get(name) for name in _PHOTO_FIELDS):
-            from core.inference.openai_image_edits import SEND_TO_EDITS_MSG
-            raise PydanticCustomError("photo_not_supported", SEND_TO_EDITS_MSG)
+            from core.inference.openai_image_edits import SEND_TO_EDITS_MSG, holds_photo
+            if any(holds_photo(data.get(name)) for name in _PHOTO_FIELDS):
+                raise PydanticCustomError("photo_not_supported", SEND_TO_EDITS_MSG)
         return data
 
     @model_validator(mode = "before")

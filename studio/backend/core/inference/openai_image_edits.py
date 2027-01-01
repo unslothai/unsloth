@@ -68,6 +68,14 @@ class Edit:
         return NO_MASK_MSG.format(model = pick.model_id)
 
 
+def holds_photo(value: Any, depth: int = 3) -> bool:
+    """False for what a client sends when it has none: null, "", [], [""], {"image_url": ""}."""
+    if depth and isinstance(value, (dict, list, tuple)):
+        inner = value.values() if isinstance(value, dict) else value
+        return any(holds_photo(v, depth - 1) for v in inner)
+    return bool(value.strip() if isinstance(value, str) else value)
+
+
 async def read_request(request: Any) -> tuple[dict[str, Any], Edit]:
     """The plain fields, and the photos as base64. Files never reach a path named by the request."""
     kind = (request.headers.get("content-type") or "").lower()
@@ -89,7 +97,12 @@ async def read_request(request: Any) -> tuple[dict[str, Any], Edit]:
         ) from None
     try:
         photos = [v for k, v in form.multi_items() if k in ("image", "image[]")]
-        fields = {k: v for k, v in form.items() if isinstance(v, str)}
+        # An empty form field is an omitted one; an empty negative_prompt means none.
+        fields = {
+            k: v
+            for k, v in form.items()
+            if isinstance(v, str) and (v.strip() or k == "negative_prompt")
+        }
         if isinstance(fields.get("loras"), str):
             fields["loras"] = _json_field(fields["loras"], "loras")
         return await _read(fields, photos, form.get("mask"))
@@ -99,7 +112,7 @@ async def read_request(request: Any) -> tuple[dict[str, Any], Edit]:
 
 
 async def _read(fields: Mapping[str, Any], photos: list, mask: Any) -> tuple[dict[str, Any], Edit]:
-    photos = [p for p in photos if p not in (None, "")]
+    photos = [p for p in photos if holds_photo(p)]
     if not photos:
         raise EditRequestError("Send at least one photo as image.", "image")
     if len(photos) > MAX_PHOTOS:
@@ -107,7 +120,7 @@ async def _read(fields: Mapping[str, Any], photos: list, mask: Any) -> tuple[dic
     _refuse_unsupported(fields)
     fields = {k: v for k, v in fields.items() if k not in ("image", "image[]", "images", "mask")}
     encoded = tuple([await _base64_photo(p, "image") for p in photos])
-    if mask in (None, ""):
+    if not holds_photo(mask):
         return fields, Edit(encoded)
     painted = await asyncio.to_thread(_white_mask, await _base64_photo(mask, "mask"))
     return fields, Edit(encoded, painted)
@@ -122,6 +135,9 @@ def _json_field(text: str, name: str) -> Any:
 
 
 def _refuse_unsupported(fields: Mapping[str, Any]) -> None:
+    for name in ("init_image", "reference_images", "mask_image"):
+        if holds_photo(fields.get(name)):
+            raise EditRequestError("Send every photo as image, and the mask as mask.", name)
     if str(fields.get("background") or "").lower() == "transparent":
         raise EditRequestError("A transparent background is not supported.", "background")
     if str(fields.get("output_format") or "").lower() in ("gif", "svg"):
@@ -136,6 +152,8 @@ async def _base64_photo(value: Any, param: str) -> str:
     elif isinstance(value, str) and not value.strip().lower().startswith(("http:", "https:")):
         text = value.strip()
         text = text.partition(",")[2] if text.lower().startswith("data:") else text
+        if len(text) > MAX_PHOTO_BYTES // 3 * 4 + 4:
+            raise _too_large(param)
         try:
             data = await asyncio.to_thread(base64.b64decode, text)
         except (binascii.Error, ValueError):
@@ -143,16 +161,20 @@ async def _base64_photo(value: Any, param: str) -> str:
     else:
         raise EditRequestError(_AS_FILE_MSG, param)
     if len(data) > MAX_PHOTO_BYTES:
-        limit = MAX_PHOTO_BYTES // (1024 * 1024)
-        raise EditRequestError(f"The {param} is too large; the limit is {limit} MB.", param)
+        raise _too_large(param)
     return await asyncio.to_thread(_checked, data, param)
+
+
+def _too_large(param: str) -> EditRequestError:
+    limit = MAX_PHOTO_BYTES // (1024 * 1024)
+    return EditRequestError(f"The {param} is too large; the limit is {limit} MB.", param)
 
 
 def _checked(data: bytes, param: str) -> str:
     """Reads the header only, so a wrong or huge picture is refused before a model is switched."""
     from PIL import Image
 
-    from core.inference.diffusion import refuse_oversized_image
+    from core.inference.diffusion import refuse_oversized_image, refuse_postscript
 
     try:
         with Image.open(io.BytesIO(data)) as image:
@@ -160,6 +182,7 @@ def _checked(data: bytes, param: str) -> str:
     except Exception:  # noqa: BLE001 - PIL raises many kinds; its text names a memory address
         raise EditRequestError(f"The {param} is not a picture Studio can read.", param) from None
     try:
+        refuse_postscript(image)
         refuse_oversized_image(*size, 4096, None)
     except ValueError as exc:
         raise EditRequestError(str(exc), param) from None

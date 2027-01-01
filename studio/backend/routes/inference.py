@@ -65910,7 +65910,7 @@ async def openai_image_edits(
     plus ``prompt`` and the fields of /v1/images/generations. Without ``size``, or with "auto", the
     picture keeps the shape of the first photo. ``mask`` is a picture whose transparent part is
     changed; the result then has the size of the photo. quality, moderation, input_fidelity,
-    background and user are accepted and have no effect."""
+    background, user and strength are accepted and have no effect."""
     from fastapi.exceptions import RequestValidationError
 
     from core.inference import openai_image_edits
@@ -65928,7 +65928,9 @@ async def openai_image_edits(
     except openai_image_edits.EditRequestError as exc:
         raise _image_edit_refusal(exc) from None
     except ValidationError as exc:
-        raise RequestValidationError(exc.errors()) from None
+        # The error handler reads the field's name behind "body".
+        errors = [{**error, "loc": ("body", *error["loc"])} for error in exc.errors()]
+        raise RequestValidationError(errors) from None
     width, height = _validate_openai_image_request(body, request)
     if body.width is None and body.height is None and body.size.strip().lower() in ("", "auto"):
         width = height = None
