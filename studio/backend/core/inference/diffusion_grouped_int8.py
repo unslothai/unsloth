@@ -370,8 +370,8 @@ _FUSED: dict = {}
 _RACE_MARGIN = 0.02
 # NVIDIA (major, minor) where the tuned int8 GEMM was faster than the dense one at every published layer size, with
 # the card idle and busy. The race times an idle card, where a launch takes as long as a small layer: it picked dense
-# there at some starts and int8 at others, and the two do not give the same picture.
-_INT8_ALWAYS = frozenset({(12, 0)})
+# for some small layers, on an RTX 5090 at some starts only, and the two do not give the same picture.
+_INT8_ALWAYS = frozenset({(8, 6), (12, 0)})
 _NO_DENSE: dict = {}
 
 

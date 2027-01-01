@@ -695,7 +695,11 @@ def test_dense_is_not_raced_where_int8_was_faster_at_every_size(monkeypatch):
     layer = _cpu_layer()
     x = torch.randn(32, 512, dtype = torch.bfloat16)
     layer._tuned, layer._rotq, layer._fused_ok = True, True, False
-    assert _race_on(monkeypatch, layer, x, (12, 0)) == ("int8", set())  # one route: nothing to time
+    for card in ((8, 6), (12, 0)):
+        assert _race_on(monkeypatch, layer, x, card) == (
+            "int8",
+            set(),
+        )  # one route: nothing to time
     both = {"int8", "dense"}
     assert _race_on(monkeypatch, layer, x, (8, 9)) == ("dense", both)  # not measured: still raced
     assert _race_on(monkeypatch, layer, x, (12, 0), rocm = True) == ("dense", both)
