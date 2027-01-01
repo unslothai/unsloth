@@ -7226,8 +7226,7 @@ export function ImagesPage({
   const needsPaint = workflow === "inpaint" && Boolean(initImage) && !maskImage;
   const toolOnOtherEngine = otherEngineTools.includes(workflow);
   const toolProblem = missingToolNotice(workflow, supported, toolOnOtherEngine);
-  const solveToolProblem = () => {
-    if (!toolOnOtherEngine) return setSelectorOpen(true);
+  const openEngineSetting = () => {
     const view = useCreateView.getState();
     view.setPanelOpen(true);
     view.setAdvancedOpen(true);
@@ -7955,6 +7954,7 @@ export function ImagesPage({
     icon,
     hint,
     blocked: isWorkflowEnabled(id, supported) ? undefined : blockedToolHint(id, otherEngineTools),
+    fix: otherEngineTools.includes(id) ? { label: "Open settings", onClick: openEngineSetting } : undefined,
   })),
   ];
   const [stageExample, setStageExample] = useState<{ id: string; key: string; dataUrl: string } | null>(null);
@@ -9103,7 +9103,7 @@ export function ImagesPage({
                   {generateButton.notice && !loadingThere ? (
                     <p role="status" data-testid="images-generate-notice" title={generateButton.notice} className={COMPOSER_NOTE}>
                       {generateButton.notice === toolProblem ? (
-                        <button type="button" className="cursor-pointer text-right underline underline-offset-2" onClick={solveToolProblem}>
+                        <button type="button" className="cursor-pointer text-right underline underline-offset-2" onClick={toolOnOtherEngine ? openEngineSetting : () => setSelectorOpen(true)}>
                           {toolProblem}
                         </button>
                       ) : (
