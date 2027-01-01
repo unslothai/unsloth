@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, urlparse
 from playwright.sync_api import (
     Error as PlaywrightError,
     TimeoutError as PlaywrightTimeoutError,
+    expect,
     sync_playwright,
 )
 
@@ -274,6 +275,38 @@ def open_on_device(page) -> None:
     page.wait_for_function("() => /cached-gguf-0000/.test(document.body.innerText)", timeout = 60_000)
 
 
+def check_translate_picker(page, api: MockApi) -> None:
+    # The same model can be added through two different connections.
+    api.bodies["/api/providers/registry"] = []
+    api.bodies["/api/providers/"] = [
+        {
+            "id": name,
+            "display_name": name,
+            "provider_type": "custom",
+            "base_url": f"https://{name}.example.com/v1",
+            "is_enabled": True,
+            "has_api_key": True,
+            "models": ["org/translator"],
+            "available_models": ["org/translator", "catalog-only"],
+        }
+        for name in ("north", "south")
+    ]
+    page.goto(f"{BASE}/translate", timeout = 120_000)
+    trigger = page.get_by_role("button", name = re.compile(r"^Translation model:"))
+    trigger.click()
+    rows = page.get_by_role("menuitemradio").filter(has_text = "org/translator")
+    for name in ("north", "south"):
+        expect(rows).to_have_count(2)
+        row = rows.filter(has_text = name)
+        row.click()
+        trigger.click()
+        expect(row).to_be_checked()
+        selected = page.evaluate("JSON.parse(localStorage.getItem('unsloth_translate_prefs'))")
+        assert selected["customModel"]["id"] == f"external::{name}::org%2Ftranslator"
+    expect(rows).to_have_count(2)
+    expect(page.get_by_role("menu")).not_to_contain_text("catalog-only")
+
+
 def main() -> int:
     proc = None
     try:
@@ -382,6 +415,8 @@ def main() -> int:
                 page.get_by_role("menuitem").first.wait_for(timeout = 10_000)
                 page.keyboard.press("Escape")
                 page.wait_for_timeout(300)
+
+                check_translate_picker(page, api)
             finally:
                 browser.close()
         # Unmocked endpoints answer 404.
