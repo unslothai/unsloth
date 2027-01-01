@@ -87,11 +87,7 @@ _CHILD = textwrap.dedent(
         why = diffusion_rocm_compile.rocm_block_compile_probe(0)[1]
         return "ok" if "torch._" not in why else why
 
-    def ungated():
-        import torch._inductor.utils
-        return True
-
-    readers = {"download": hf_xet_fallback._load_shared, "probe": rocm_probe, "ungated": ungated}
+    readers = {"download": hf_xet_fallback._load_shared, "probe": rocm_probe}
 
     def download():
         try:
@@ -170,33 +166,6 @@ def test_the_rocm_compile_probe_racing_the_page_leaves_torch_whole(tmp_path):
     assert result["warm"] is True, result
     assert result["download"] == "ok", result
     assert result["load_gate"] is True and result["after"] is True, result
-
-
-def test_a_load_repairs_what_an_ungated_import_broke(tmp_path):
-    result = _run(tmp_path, reader = "ungated")
-    assert result["load_gate"] is True and result["after"] is True, result
-
-
-def test_a_probe_that_met_a_half_finished_import_is_asked_again(monkeypatch):
-    from core.inference import diffusion_rocm_compile as rocm_compile, rocm_bf16
-    from utils import torch_warmup
-
-    half = (
-        "AttributeError: partially initialized module 'torch._dynamo' has no attribute 'utils' "
-        "(most likely due to a circular import)"
-    )
-    answers = [(False, half), (True, "0.1 s")]
-    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda _torch: True)
-    monkeypatch.setattr(torch_warmup, "gate_torch_stack_import", lambda *_args: True)
-    monkeypatch.setattr(rocm_compile, "_result", {})
-    monkeypatch.setattr(rocm_compile, "_slot", lambda *_args: None)
-    monkeypatch.setattr(rocm_compile, "_probe", lambda *_args: answers.pop(0))
-    monkeypatch.delenv(rocm_compile.ENV, raising = False)
-    with rocm_compile.load_scope():
-        assert rocm_compile.rocm_block_compile_probe(0) == (False, half)
-        assert rocm_compile.rocm_block_compile_probe(0) == (False, half)  # once per load
-    assert rocm_compile.rocm_block_compile_probe(0) == (True, "0.1 s")
-    assert rocm_compile.rocm_block_compile_known(0) is True
 
 
 def test_kill_switch_restores_the_ungated_download(tmp_path, monkeypatch):

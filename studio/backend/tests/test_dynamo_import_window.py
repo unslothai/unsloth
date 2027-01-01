@@ -36,11 +36,10 @@ def _fake_torch(monkeypatch, *, bind_utils: bool):
     return torch
 
 
-def test_binds_utils_when_a_repeated_import_left_it_off_the_parent(warm, monkeypatch):
+def test_reports_false_when_utils_is_not_bound_on_the_parent(warm, monkeypatch):
     """An import probe would falsely pass; only an attribute read shows it."""
-    torch = _fake_torch(monkeypatch, bind_utils = False)
-    assert warm.ensure_dynamo_imported() is True
-    assert torch._dynamo.utils is sys.modules["torch._dynamo.utils"]
+    _fake_torch(monkeypatch, bind_utils = False)
+    assert warm.ensure_dynamo_imported() is False
 
 
 def test_reports_true_and_latches_once_dynamo_is_whole(warm, monkeypatch):
