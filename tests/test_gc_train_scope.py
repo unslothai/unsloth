@@ -14,6 +14,7 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _SCOPE_PATH = os.path.join(_ROOT, "unsloth", "models", "_gc_train_scope.py")
 _UTILS_PATH = os.path.join(_ROOT, "unsloth", "models", "_utils.py")
 
+# Python 3.12 counts ~375 objects of its own as frozen after any full collection.
 _IMMORTAL = 2048 if sys.version_info[:2] == (3, 12) else 0
 
 
