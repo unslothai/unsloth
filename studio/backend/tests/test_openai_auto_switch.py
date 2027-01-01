@@ -3069,13 +3069,87 @@ def test_index_excludes_hidden_models(tmp_path, monkeypatch):
     assert resolver.resolve_local_gguf("ggml-org/models") is None
 
 
-def test_idle_disabled_when_auto_switch_off(monkeypatch):
+def test_a_ttl_saved_before_the_settings_were_separate_needs_auto_switch(monkeypatch):
     store = {settings.AUTO_UNLOAD_IDLE_SETTING_KEY: 60}
     monkeypatch.setattr(settings, "_cached_setting", lambda k, d = None: store.get(k, d))
     monkeypatch.setattr(settings, "get_openai_auto_switch_enabled", lambda: False)
     assert settings.get_auto_unload_idle_seconds() == 0
+    assert settings.get_stored_auto_unload_idle_seconds() == 0
+    assert settings.idle_unload_is_configured() is False
     monkeypatch.setattr(settings, "get_openai_auto_switch_enabled", lambda: True)
     assert settings.get_auto_unload_idle_seconds() == 60
+
+
+def test_a_saved_idle_ttl_works_with_auto_switch_off(monkeypatch):
+    store = {settings.AUTO_UNLOAD_IDLE_SETTING_KEY: 60}
+    monkeypatch.setattr(db, "upsert_app_settings", lambda m: store.update(m))
+    monkeypatch.setattr(settings, "_cached_setting", lambda k, d = None: store.get(k, d))
+
+    def save(**fields):
+        payload = settings_route.OpenAIAutoSwitchPayload(**fields)
+        resp = settings_route.update_openai_auto_switch(payload, "tester")
+        assert resp.idle_unload_active is (settings.get_auto_unload_idle_seconds() > 0)
+        assert settings.idle_unload_is_configured() is resp.idle_unload_active
+        return resp.auto_unload_idle_seconds
+
+    assert save(enabled = False) == 0
+    assert save(auto_unload_idle_seconds = 600) == 600
+    assert store[settings.OPENAI_AUTO_SWITCH_SETTING_KEY] is False
+    assert save(enabled = True) == 600
+    assert save(enabled = False) == 600
+    assert save(auto_unload_idle_seconds = 0) == 0
+
+
+def test_idle_unload_leaves_the_switch_off_for_a_loaded_model(monkeypatch):
+    backend, rec = _wired(
+        monkeypatch,
+        _FakeBackend("unsloth/A-GGUF"),
+        ("unsloth/B-GGUF", None, "unsloth/B-GGUF"),
+        enabled = False,
+    )
+    monkeypatch.setattr(settings, "idle_unload_is_configured", lambda: True)
+    with pytest.raises(HTTPException) as excinfo:
+        _run_hook("unsloth/B-GGUF")
+    assert excinfo.value.status_code == 404
+    assert "Switch model by request" in str(excinfo.value.detail)
+    _run_hook("unsloth/A-GGUF")
+    _run_hook(inference_route._RELOAD_ONLY_MODEL)
+    assert rec.calls == []
+
+
+def test_work_without_a_request_holds_off_idle_unload(monkeypatch):
+    monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: _FakeBackend("m"))
+    monkeypatch.setattr(kw, "_inflight", 0)
+    monkeypatch.setattr(kw, "_pending", 0)
+    monkeypatch.setattr(kw, "_last_active", time.monotonic() - 3600)
+    attended = kw.attended_stamp()
+    assert kw._is_idle(60)
+    with inference_route._direct_llama_request():
+        assert not kw._is_idle(60)
+        assert not kw.inference_in_flight()
+    assert not kw._is_idle(60)
+    assert kw._is_idle(0)
+    assert kw.attended_stamp() == attended
+
+
+@pytest.mark.parametrize(
+    "requested, configured, resident, restores",
+    [
+        ("org/A-GGUF", True, None, True),
+        ("org/A-GGUF:Q4_K_M", True, None, True),
+        ("org/A-GGUF:Q8_0", True, None, False),
+        ("org/B-GGUF", True, None, False),
+        ("org/A-GGUF", False, None, False),
+        ("org/A-GGUF", True, "org/B-GGUF", False),
+    ],
+)
+def test_which_model_an_idle_unload_brings_back(
+    monkeypatch, requested, configured, resident, restores
+):
+    monkeypatch.setattr(kw, "_last_unloaded_model", ("/cache/snap/A", "Q4_K_M", "org/A-GGUF"))
+    monkeypatch.setattr(settings, "idle_unload_is_configured", lambda: configured)
+    monkeypatch.setattr(inference_route, "_loaded_slot_ident", lambda: resident)
+    assert inference_route._idle_unload_will_restore(requested) is restores
 
 
 def test_count_tokens_is_tracked_as_inference_path():
@@ -5645,7 +5719,7 @@ def test_env_idle_ttl_standalone_when_no_stored_value(monkeypatch):
     assert settings.get_stored_auto_unload_idle_seconds() == 600
 
 
-def test_stored_idle_value_overrides_env_and_stays_gated(monkeypatch):
+def test_stored_idle_value_overrides_env(monkeypatch):
     store = {settings.AUTO_UNLOAD_IDLE_SETTING_KEY: 90}
     monkeypatch.setattr(settings, "_cached_setting", lambda k, d = None: store.get(k, d))
     monkeypatch.setenv("UNSLOTH_MODEL_IDLE_TTL", "600")
@@ -5685,6 +5759,20 @@ def test_env_idle_standalone_reloads_freed_model_with_auto_switch_off(monkeypatc
     assert len(rec.calls) == 1
     assert rec.calls[0].model_path == "/cache/snap/A"
     assert rec.calls[0].gguf_variant == "Q4_K_M"
+
+
+@pytest.mark.parametrize("name", [None, "org/A-GGUF"])
+def test_a_model_idle_unload_freed_comes_back_under_its_own_name(monkeypatch, name):
+    path = "/models/A-Q4_K_M.gguf"
+    backend, rec = _wired(monkeypatch, _FakeBackend(None), None, enabled = False)
+    monkeypatch.setattr(settings, "idle_unload_is_configured", lambda: True)
+    monkeypatch.setattr(kw, "_inflight", 0)
+    monkeypatch.setattr(
+        kw, "_last_unloaded_model", kw._loaded_identity(_FakeBackend(path, None, name))
+    )
+    _run_hook(inference_route._RELOAD_ONLY_MODEL)
+    assert [call.model_path for call in rec.calls] == [path]
+    assert backend._openai_advertised_id == name
 
 
 def test_no_stash_reload_when_idle_off_and_auto_switch_off(monkeypatch):

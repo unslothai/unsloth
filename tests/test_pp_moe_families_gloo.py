@@ -9,8 +9,10 @@ import pytest
 import torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_pp_moe_checkpoint_gloo import CASES, _close, _train  # noqa: E402
+from pp_gloo_train import MOE, moe_layer_modes  # noqa: E402
+from test_pp_moe_checkpoint_gloo import CASES, _checkpoint, _close, _train  # noqa: E402
 
+pytestmark = pytest.mark.timeout(900)
 FAMILIES = (
     "qwen3_5_moe",
     "qwen4_exp",
@@ -192,7 +194,7 @@ def test_pp2_moe_family_matches_one_process(family, case, tmp_path):
 
 
 @pytest.mark.parametrize("mode", ["padding_free", "packing"])
-@pytest.mark.parametrize("family", [f for f in FAMILIES if f != "nemochonk"])
+@pytest.mark.parametrize("family", [*MOE, *(f for f in FAMILIES if f != "nemochonk")])
 def test_pp2_moe_family_packed_rows_match_one_process(family, mode, tmp_path):
     pytest.importorskip("torch.distributed.pipelining")
     pytest.importorskip(f"transformers.models.{family}")
@@ -200,16 +202,16 @@ def test_pp2_moe_family_packed_rows_match_one_process(family, mode, tmp_path):
     if "router_aux_loss_coef" not in getattr(trl.SFTConfig, "__dataclass_fields__", {}):
         pytest.skip("this TRL's SFTConfig has no router_aux_loss_coef")
     path = str(tmp_path / "model")
-    _save(family, path)
+    (_checkpoint if family in MOE else _save)(family, path)
     args = {
         "padding_free": dict(padding_free = True, packing = False, per_device_train_batch_size = 12),
         "packing": dict(packing = True, per_device_train_batch_size = 2, max_length = 48),
     }[mode]
-    wrapper = str(int(family not in TEXT_MODELS))
+    wrapper = str(int(family not in (*TEXT_MODELS, *MOE)))
     extra = dict(TEST_WRAPPER = wrapper, TEST_ROWS = "80", TEST_ARGS = json.dumps(args))
     if family == "gemma4":
         extra["TEST_DTYPE"] = "float64"
-    packs = family in ("gemma4", "muse_spark")
+    packs = family in ("gemma4", "muse_spark", *MOE)
     aux = not packs and mode == "padding_free"
     case = CASES["lora_experts"]
     [one] = _train(str(tmp_path), "one", 1, path, case, aux, **extra)
@@ -222,13 +224,21 @@ def test_pp2_moe_family_packed_rows_match_one_process(family, mode, tmp_path):
         assert padded["loss"] == pytest.approx(one["loss"], abs = 5e-5)
         _close(padded["grads"][0], one["grads"][0], 5e-5)
         extra["TEST_ARGS"] = json.dumps(args)
-    two = _train(str(tmp_path), "two", 2, path, case, aux, **extra)
-    for rank, res in enumerate(two):
-        assert f"stage {rank}" in res["stage"] and res["seen"] == one["seen"]
-        assert not packs or res["fold"]["windows"] == 4, res["fold"]
-        assert res["loss"] == pytest.approx(one["loss"], abs = 5e-5)
-    _close_grads(two, one, family)
-    _close({**two[0]["weights"], **two[1]["weights"]}, one["weights"], 5e-3)
+    for compiled in moe_layer_modes():
+        if compiled:
+            extra.update(TEST_BLOCK_COMPILE = "1", TEST_OFFLOAD_HOOKS = "1", UNSLOTH_BLOCK_COMPILE = "1")
+        two = _train(str(tmp_path), f"two{int(compiled)}", 2, path, case, aux, **extra)
+        for rank, res in enumerate(two):
+            assert f"stage {rank}" in res["stage"] and res["seen"] == one["seen"]
+            blocks = res["blocks"].values()
+            assert any(b["compiled"] for b in blocks) == compiled, res["blocks"]
+            assert not any(
+                b["fallback"] + b["recompile_limit"] + b["compile_error"] for b in blocks
+            )
+            assert not packs or res["fold"]["windows"] == 4, res["fold"]
+            assert res["loss"] == pytest.approx(one["loss"], abs = 5e-5)
+        _close_grads(two, one, family)
+        _close({**two[0]["weights"], **two[1]["weights"]}, one["weights"], 5e-3)
 
 
 @pytest.mark.parametrize("family", FAMILIES)

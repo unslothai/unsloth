@@ -24,6 +24,7 @@ from typing import Optional
 import torch
 import torch.nn as nn
 
+from ._block_compile import pipeline_schedule_step
 from .pp_schedules import (
     SCHEDULE_NAMES,
     allow_split_backward,
@@ -1239,6 +1240,8 @@ def _statistics_match_transformers(
         reference = getattr(sys.modules.get(module), "load_balancing_loss_func", None)
     if not callable(reference):
         return False
+    # Unwrapped: Zoo's Qwen3-MoE holds it in torch.compile, whose CPU build can fail on a machine with cards.
+    reference = inspect.unwrap(reference)
     g = torch.Generator().manual_seed(0)
     logits = tuple(torch.randn(6, num_experts, generator = g) for _ in range(3))
     mask = torch.tensor([[1, 1, 1], [1, 0, 0]])
@@ -2526,6 +2529,7 @@ class _PPStageModule(nn.Module):
         finally:
             ctx.active = False
             ctx.past = ctx.router_logits = None
+            decoder.__dict__.pop("_unsloth_stage_past", None)
             if hook is not None:
                 hook.remove()
             ctx.stage_input = ctx.ple_input = ctx.ple_output = None
@@ -3353,7 +3357,10 @@ class PipelineParallel:
         # torch >= 2.12 clears FSDP2 grads on a schedule's first step: keep accumulated ones and add them back.
         kept = self._take_fsdp_grads() if fresh and self.dp_mesh is not None else None
         try:
-            with split_backward_scope(getattr(self, "split_backward", False)):
+            with (
+                split_backward_scope(getattr(self, "split_backward", False)),
+                pipeline_schedule_step(self, m),
+            ):
                 schedule.step(*args, target = target, return_outputs = False, **step_kwargs)
         finally:
             self._scaler = None
@@ -3700,21 +3707,31 @@ class PipelineParallel:
         """Last stage's grad moves to the first, which alone steps the weight (random rounding would part two copies)."""
         import torch.distributed as dist
 
+        from .tp_native import _collective
+
         weight = self._tied_weight()
         if weight is None or self._tied_grad_sent:
             return
         self._tied_grad_sent = True
         if self.is_first:
             other = torch.empty_like(weight)
-            dist.recv(other, self._global_ranks[-1], self.group)
+            _collective(
+                other, self.group, lambda t: dist.recv(t, self._global_ranks[-1], self.group)
+            )
             weight.grad = other if weight.grad is None else weight.grad.add_(other)
         else:
             grad = torch.zeros_like(weight) if weight.grad is None else weight.grad
-            dist.send(grad.contiguous(), self._global_ranks[0], self.group)
+            _collective(
+                grad.contiguous(),
+                self.group,
+                lambda t: dist.send(t, self._global_ranks[0], self.group),
+            )
             weight.grad = None
 
     def send_tied_weight(self):
         import torch.distributed as dist
+
+        from .tp_native import _collective
 
         self._tied_grad_sent = False
         weight = self._tied_weight()
@@ -3722,10 +3739,16 @@ class PipelineParallel:
             return
         with torch.no_grad():
             if self.is_first:
-                dist.send(weight.detach().contiguous(), self._global_ranks[-1], self.group)
+                _collective(
+                    weight.detach().contiguous(),
+                    self.group,
+                    lambda t: dist.send(t, self._global_ranks[-1], self.group),
+                )
             else:
                 new = torch.empty_like(weight)
-                dist.recv(new, self._global_ranks[0], self.group)
+                _collective(
+                    new, self.group, lambda t: dist.recv(t, self._global_ranks[0], self.group)
+                )
                 weight.copy_(new)
 
     def clip_grad_norm_(
@@ -4258,6 +4281,8 @@ def _sync_trainable(
     """Broadcast trainables from `src`; those in `owners` ({id: pp ranks}) only among owners: others may hold zeros."""
     import torch.distributed as dist
 
+    from .tp_native import _collective
+
     me = dist.get_rank(group) if owners is not None else None
     with torch.no_grad():
         for param in model.parameters():
@@ -4265,7 +4290,7 @@ def _sync_trainable(
                 continue
             held = owners.get(id(param)) if owners is not None else None
             if held is None:
-                dist.broadcast(param.data, src = src, group = group)
+                _collective(param.data, group, lambda t: dist.broadcast(t, src = src, group = group))
                 continue
             if len(held) < 2:
                 continue
@@ -4276,7 +4301,8 @@ def _sync_trainable(
                 if me in held
                 else torch.empty(param.shape, dtype = param.dtype, device = param.device)
             )
-            dist.broadcast(buf, src = dist.get_global_rank(group, root), group = group)
+            root = dist.get_global_rank(group, root)
+            _collective(buf, group, lambda t: dist.broadcast(t, src = root, group = group))
 
 
 def _stage_device(module):

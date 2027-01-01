@@ -11,6 +11,7 @@ import http.client
 import importlib.util
 import json
 import os
+import platform
 import stat
 import random
 import re
@@ -1790,6 +1791,25 @@ def parse_macos_version(value: str | None) -> tuple[int, int] | None:
     if not match:
         return None
     return int(match.group(1)), int(match.group(2) or 0)
+
+
+_GLIBC_MIN_OS = re.compile(r"glibc-(\d+)\.(\d+)")
+
+
+def glibc_below(min_os: str | None) -> str | None:
+    if not sys.platform.startswith("linux") or not isinstance(min_os, str):
+        return None
+    floor = _GLIBC_MIN_OS.fullmatch(min_os.strip())
+    if not floor:
+        return None
+    name, version = platform.libc_ver()
+    try:
+        parsed = tuple(int(x) for x in version.split(".")[:2])
+    except ValueError:
+        return None
+    if name != "glibc" or len(parsed) != 2 or parsed >= (int(floor.group(1)), int(floor.group(2))):
+        return None
+    return version
 
 
 def normalize_compute_cap(value: Any) -> str | None:

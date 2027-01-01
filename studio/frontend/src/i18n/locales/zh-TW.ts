@@ -1193,6 +1193,13 @@ export const zhTW = {
       "另一個 Unsloth 模型（例如語音模型）正在使用顯示卡記憶體。請卸載它或讓它在 CPU 上執行，然後重新載入聊天模型。",
     reloadDescription:
       "顯示卡記憶體已重新釋出，但模型的一部分仍在系統記憶體中。重新載入模型即可恢復全速。",
+    pictureTitle: "現在讀取圖片較慢",
+    pictureDescription:
+      "另一個程式正在占用顯示卡記憶體，在顯示卡上讀取圖片還缺 {mib} MiB。關閉該程式後，下一張圖片就會恢復正常速度。",
+    pictureOwnDescription:
+      "另一個 Unsloth 模型正在占用顯示卡記憶體，在顯示卡上讀取圖片還缺 {mib} MiB。卸載它後，下一張圖片就會恢復正常速度。",
+    pictureNoRoomDescription:
+      "此模型讀取圖片的部分無法與模型一起放入顯示卡：還缺 {mib} MiB。圖片改由處理器讀取。",
   },
   chatMenu: {
     more: "聊天選項",
@@ -3125,7 +3132,7 @@ export const zhTW = {
           "下載 API 請求中指定、但尚未下載的 GGUF。如此一來，任何擁有 API 金鑰的人都能使用磁碟空間與頻寬。",
         idleUnload: "閒置時自動卸載",
         idleUnloadDescription:
-          "閒置達指定秒數後釋放 VRAM。0 表示保持載入，最小值為 60。",
+          "閒置達指定秒數後釋放 VRAM。下一則訊息會重新載入模型。0 表示保持載入，最小值為 60。",
         idleSecondsAriaLabel: "閒置自動卸載秒數",
         mediaEnable: "依請求切換圖片與影片模型",
         mediaEnableDescription:
@@ -3135,8 +3142,6 @@ export const zhTW = {
           "閒置達指定秒數後卸載圖片與影片模型以釋放 VRAM。與聊天模型切換分開設定。0 表示保持載入，最小值為 60。",
         mediaIdleSecondsAriaLabel: "圖片與影片閒置自動卸載秒數",
         mediaIdlePaused: "「將模型保留在 GPU 記憶體中」開啟時暫停。",
-        idleNeedsEnable: "請先開啟「依請求切換模型」。",
-        idleActiveViaEnv: "已透過 UNSLOTH_MODEL_IDLE_TTL 啟用。",
         loadError: "無法載入模型自動切換設定。",
         saveError: "無法儲存模型自動切換設定。",
         idleError: "輸入 0 以保持模型載入，或輸入至少 60 秒。",
@@ -4096,7 +4101,7 @@ export const zhTW = {
         keepResident: "將模型保留在 GPU 記憶體中",
         keepResidentDescription: "在提示詞之間持續保留在 VRAM 中。",
         keepResidentHint:
-          "模型保持載入期間，不會將權重交還給系統 RAM。這會關閉閒置自動卸載；若權重確實位於主機 RAM 中（統一記憶體或部分 GPU 卸載），還會傳入 --mlock，讓作業系統無法將其分頁置換出去，並在您下次送出提示詞時重新上傳。",
+          "模型保持載入期間，不會將權重交還給系統 RAM。這會關閉閒置自動卸載；若權重確實位於主機 RAM 中（統一記憶體或部分 GPU 卸載），還會傳入 --mlock，讓作業系統無法將其分頁置換出去，並在您下次送出提示詞時重新上傳。但電腦進入睡眠時，Windows 仍可能將模型移到 RAM。",
         noRamReserve: "不為模型保留系統 RAM",
         noRamReserveDescription: "減少為模型權重保留的主機 RAM。",
         noRamReserveHint:
@@ -6804,6 +6809,7 @@ export const zhTW = {
       descriptionPlaceholder: "{{char}} 是一位退休的燈塔看守人，他...",
       greetings: "開場白",
       greetingsHint: "新聊天的開場方式。",
+      greetingsOpenWith: "新聊天會以「{greeting}」開場。使用其下方的箭頭可切換到其他開場白。",
       mainGreeting: "主要",
       alternateGreeting: "替代 {number}",
       addGreeting: "新增開場白",

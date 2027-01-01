@@ -52,6 +52,7 @@ def test_the_kernel_equals_the_loop_in_the_interpreter():
 
 
 def test_the_rest_of_the_step_equals_the_module():
+    from unsloth.models.deepseek_v41 import _fused_streams as fused
     from unsloth.models.deepseek_v41 import modeling
     from unsloth.models.deepseek_v41.configuration import DeepseekV41TextConfig
 
@@ -75,7 +76,7 @@ def test_the_rest_of_the_step_equals_the_module():
             comb = comb / (comb.sum(-2, keepdim = True) + eps)
         return comb
 
-    for got, want in zip(modeling._mixing_in_one_kernel(hc, x, rounds), hc(x)):
+    for got, want in zip(fused._mixing_in_one_kernel(hc, x, rounds), hc(x)):
         assert torch.equal(got, want)
 
 
@@ -88,6 +89,7 @@ def test_an_offloaded_layer_leaves_the_kernel_to_the_others(monkeypatch):
 
     from accelerate.hooks import attach_align_device_hook
 
+    from unsloth.models.deepseek_v41 import _fused_streams as fused
     from unsloth.models.deepseek_v41 import modeling
     from unsloth.models.deepseek_v41.configuration import DeepseekV41TextConfig
 
@@ -117,14 +119,14 @@ def test_an_offloaded_layer_leaves_the_kernel_to_the_others(monkeypatch):
             comb = comb / (comb.sum(-2, keepdim = True) + eps)
         return comb
 
-    monkeypatch.setattr(modeling, "_MIXING_ROUNDS", {"kernel": rounds, "failed": False})
+    monkeypatch.setattr(fused, "_MIXING_ROUNDS", {"kernel": rounds, "failed": False})
     monkeypatch.setattr(torch.cuda, "device", lambda device: contextlib.nullcontext())
     monkeypatch.setattr(torch.version, "hip", None)
     for hc, expected in zip(chain, want):
-        for got, value in zip(modeling._token_mixing(hc, x.as_subclass(_OnCard)), expected):
+        for got, value in zip(fused._token_mixing(hc, x.as_subclass(_OnCard)), expected):
             assert torch.equal(got.as_subclass(torch.Tensor), value)
     assert len(launches) == 3
-    assert not modeling._MIXING_ROUNDS["failed"]
+    assert not fused._MIXING_ROUNDS["failed"]
 
 
 @pytest.mark.skipif(
@@ -132,6 +134,7 @@ def test_an_offloaded_layer_leaves_the_kernel_to_the_others(monkeypatch):
     reason = "NVIDIA card",
 )
 def test_on_a_card():
+    from unsloth.models.deepseek_v41 import _fused_streams as fused
     from unsloth.models.deepseek_v41 import modeling
     from unsloth.models.deepseek_v41._mixing_kernel import mixing_rounds
 
@@ -142,4 +145,4 @@ def test_on_a_card():
         want = want / (want.sum(-1, keepdim = True) + 1e-6)
         want = want / (want.sum(-2, keepdim = True) + 1e-6)
     assert (mixing_rounds(comb, 20, 1e-6).double() - want).abs().max() < 1e-6
-    assert not modeling._MIXING_ROUNDS["failed"]
+    assert not fused._MIXING_ROUNDS["failed"]

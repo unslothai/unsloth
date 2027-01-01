@@ -1252,6 +1252,13 @@ export const es419 = {
       "Otro modelo de Unsloth, por ejemplo el de voz, está usando la memoria de la tarjeta gráfica. Quítalo de la memoria o ejecútalo en la CPU y vuelve a cargar el modelo de chat.",
     reloadDescription:
       "La memoria de la tarjeta gráfica está libre otra vez, pero parte del modelo sigue en la RAM del sistema. Vuelve a cargar el modelo para recuperar toda la velocidad.",
+    pictureTitle: "Las imágenes están lentas ahora",
+    pictureDescription:
+      "Otro programa está usando la memoria de la tarjeta gráfica y faltan {mib} MiB para leer imágenes en ella. Ciérralo y la próxima imagen volverá a ser rápida.",
+    pictureOwnDescription:
+      "Otro modelo de Unsloth está usando la memoria de la tarjeta gráfica y faltan {mib} MiB para leer imágenes en ella. Quítalo de la memoria y la próxima imagen volverá a ser rápida.",
+    pictureNoRoomDescription:
+      "La parte de este modelo que lee imágenes no cabe en la tarjeta gráfica junto al modelo: faltan {mib} MiB. Las lee el procesador.",
   },
   chatMenu: {
     more: "Opciones del chat",
@@ -3279,7 +3286,7 @@ export const es419 = {
           "Descarga un GGUF que se indique en una solicitud de la API y que aún no esté descargado. Así, cualquiera con una clave de API puede consumir disco y ancho de banda.",
         idleUnload: "Liberar automáticamente por inactividad",
         idleUnloadDescription:
-          "Libera la VRAM después de esta cantidad de segundos de inactividad. El valor 0 mantiene el modelo cargado; el mínimo es 60.",
+          "Libera la VRAM después de esta cantidad de segundos de inactividad. El siguiente mensaje vuelve a cargar el modelo. El valor 0 mantiene el modelo cargado; el mínimo es 60.",
         idleSecondsAriaLabel:
           "Segundos de inactividad antes de liberar el modelo",
         mediaEnable: "Cambiar de modelo de imagen y video según la solicitud",
@@ -3293,9 +3300,6 @@ export const es419 = {
           "Segundos de inactividad antes de liberar los modelos de imagen y video",
         mediaIdlePaused:
           "En pausa mientras “Mantener el modelo en la memoria de GPU” está activado.",
-        idleNeedsEnable:
-          "Primero activa “Cambiar de modelo según la solicitud”.",
-        idleActiveViaEnv: "Activo mediante UNSLOTH_MODEL_IDLE_TTL.",
         loadError:
           "No se pudo cargar la configuración de cambio automático de modelo.",
         saveError:
@@ -4303,7 +4307,7 @@ export const es419 = {
         keepResident: "Mantener el modelo en la memoria de GPU",
         keepResidentDescription: "Permanece en la VRAM entre prompts.",
         keepResidentHint:
-          "No devuelve los pesos a la RAM del sistema mientras el modelo siga cargado. Desactiva la liberación automática por inactividad y, cuando los pesos sí están en la RAM del host (memoria unificada o carga parcial en la GPU), también pasa --mlock para que el sistema operativo no pueda paginarlos y volver a subirlos en tu siguiente prompt.",
+          "No devuelve los pesos a la RAM del sistema mientras el modelo siga cargado. Desactiva la liberación automática por inactividad y, cuando los pesos sí están en la RAM del host (memoria unificada o carga parcial en la GPU), también pasa --mlock para que el sistema operativo no pueda paginarlos y volver a subirlos en tu siguiente prompt. Aun así, Windows puede mover el modelo a la RAM cuando la PC entra en suspensión.",
         noRamReserve: "No reservar RAM del sistema para el modelo",
         noRamReserveDescription:
           "Reduce la RAM del host que ocupan los pesos del modelo.",
@@ -7194,6 +7198,7 @@ export const es419 = {
       descriptionPlaceholder: "{{char}} es un farero jubilado que...",
       greetings: "Saludos",
       greetingsHint: "Cómo empieza un chat nuevo.",
+      greetingsOpenWith: "Los chats nuevos empiezan con “{greeting}”. Las flechas de abajo cambian a los demás.",
       mainGreeting: "Principal",
       alternateGreeting: "Alt. {number}",
       addGreeting: "Agregar un saludo",

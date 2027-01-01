@@ -1149,6 +1149,13 @@ export const ptBR = {
       "Outro modelo do Unsloth, como o modelo de voz, está usando a memória da placa de vídeo. Descarregue-o ou execute-o na CPU e carregue o modelo de chat novamente.",
     reloadDescription:
       "A memória da placa de vídeo está livre de novo, mas parte do modelo ainda está na RAM do sistema. Carregue o modelo novamente para recuperar toda a velocidade.",
+    pictureTitle: "As imagens estão lentas agora",
+    pictureDescription:
+      "Outro programa está usando a memória da placa de vídeo, e faltam {mib} MiB para ler imagens nela. Feche-o e a próxima imagem voltará a ser rápida.",
+    pictureOwnDescription:
+      "Outro modelo do Unsloth está usando a memória da placa de vídeo, e faltam {mib} MiB para ler imagens nela. Descarregue-o e a próxima imagem voltará a ser rápida.",
+    pictureNoRoomDescription:
+      "A parte deste modelo que lê imagens não cabe na placa de vídeo ao lado do modelo: faltam {mib} MiB. O processador lê as imagens.",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -3084,7 +3091,7 @@ export const ptBR = {
           "Carrega, antes de responder, um modelo baixado indicado em uma requisição da API. Desativado por padrão.",
         idleUnload: "Descarregamento automático por inatividade",
         idleUnloadDescription:
-          "Libera a VRAM após esta quantidade de segundos de inatividade. 0 mantém o modelo carregado; o mínimo é 60.",
+          "Libera a VRAM após esta quantidade de segundos de inatividade. A próxima mensagem carrega o modelo de novo. 0 mantém o modelo carregado; o mínimo é 60.",
         idleSecondsAriaLabel:
           "Segundos até o descarregamento automático por inatividade",
         mediaEnable: "Trocar de modelo de imagem e vídeo por requisição",
@@ -3098,8 +3105,6 @@ export const ptBR = {
           "Segundos até o descarregamento automático por inatividade de imagem e vídeo",
         mediaIdlePaused:
           "Pausado enquanto “Manter o modelo na memória da GPU” estiver ativado.",
-        idleNeedsEnable: "Primeiro, ative Trocar de modelo por requisição.",
-        idleActiveViaEnv: "Ativo por meio de UNSLOTH_MODEL_IDLE_TTL.",
         loadError: "Falha ao carregar as configurações de troca automática de modelo.",
         saveError: "Falha ao salvar as configurações de troca automática de modelo.",
         idleError: "Insira 0 para manter o modelo carregado, ou pelo menos 60 segundos.",
@@ -4065,7 +4070,7 @@ export const ptBR = {
         title: "Carregamento do modelo",
         keepResident: "Manter o modelo na memória da GPU",
         keepResidentDescription: "Permanece na VRAM entre os prompts.",
-        keepResidentHint: "Não devolve os pesos à RAM do sistema enquanto o modelo continuar carregado. Desativa a descarga automática por inatividade e, quando os pesos de fato ficam na RAM do host (memória unificada ou offload parcial para a GPU), também passa --mlock, para que o sistema operacional não os pagine e os reenvie no próximo prompt.",
+        keepResidentHint: "Não devolve os pesos à RAM do sistema enquanto o modelo continuar carregado. Desativa a descarga automática por inatividade e, quando os pesos de fato ficam na RAM do host (memória unificada ou offload parcial para a GPU), também passa --mlock, para que o sistema operacional não os pagine e os reenvie no próximo prompt. Mesmo assim, o Windows pode mover o modelo para a RAM quando o PC entra em suspensão.",
         noRamReserve: "Não reservar RAM do sistema para o modelo",
         noRamReserveDescription: "Reduz a RAM ocupada pelos pesos do modelo.",
         noRamReserveHint: "Ignora o carregamento mapeado em memória nas versões compatíveis do Windows quando o modelo está totalmente descarregado na GPU, para que suas páginas não fiquem residentes. Caso contrário, mantém o carregamento mapeado em memória. Buffers de CPU necessários ainda podem usar RAM. Remove --no-mmap e --mlock.",
@@ -6806,6 +6811,7 @@ export const ptBR = {
       descriptionPlaceholder: "{{char}} é um faroleiro aposentado que...",
       greetings: "Saudações",
       greetingsHint: "Como um novo chat começa.",
+      greetingsOpenWith: "Novos chats começam com “{greeting}”. As setas abaixo alternam para as outras.",
       mainGreeting: "Principal",
       alternateGreeting: "Alt. {number}",
       addGreeting: "Adicionar saudação",
