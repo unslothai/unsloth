@@ -15865,6 +15865,13 @@ _GEMMA4_UBATCH_ENV = "UNSLOTH_GEMMA4_UBATCH"
 _NEMOCHONK_RESIDENT_N_UBATCH = 2048
 _GEMMA4_RESIDENT_N_UBATCH = 2048
 _GEMMA4_RESIDENT_MIN_EXPERTS = 64
+# Gemma-4-26B alone on a 24 GB RTX 30 or 40: timed there with every chat at the full context.
+_GEMMA4_SPARE_UBATCH_SMS = frozenset({86, 89})
+_GEMMA4_SPARE_UBATCH_CARD_MIB = (22 * 1024, 25 * 1024)
+# Left free on top of the plan's own reserve, so that no other program is pushed out.
+_GEMMA4_SPARE_UBATCH_LEFT_MIB = 512
+# A saved chat takes 7% more RAM then; with less RAM free the prompt cache would hold fewer.
+_GEMMA4_SPARE_UBATCH_RAM_MIB = 16 * 1024
 
 
 def _resident_moe_ubatch_ext_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
@@ -63241,6 +63248,29 @@ class LlamaCppBackend:
                             and self._integrated_cuda_selection_is_all_shared(gpu_indices),
                         )
                     )
+                    # Only memory that no context, chat, K/V bit, drafter or picture could use.
+                    _res_spare_only = bool(
+                        not is_vulkan_backend
+                        and _moe_switch(_RESIDENT_MOE_UBATCH_EXT_ENV) == "auto"
+                        and _is_gemma4_resident_moe(_res_arch, _res_n_experts)
+                        and sys.platform == "linux"
+                        and not _is_wsl()
+                        and gpu_memory_mode != "manual"
+                        and len(gpus or ()) == len(_detected_gpus or ()) == 1
+                        and self._mtp_draft_gpu_backend(binary) == "cuda"
+                        and self._single_cuda_gpu_sm(gpus[0][0]) in _GEMMA4_SPARE_UBATCH_SMS
+                        and _GEMMA4_SPARE_UBATCH_CARD_MIB[0]
+                        <= (total_by_idx.get(gpus[0][0]) or 0)
+                        <= _GEMMA4_SPARE_UBATCH_CARD_MIB[1]
+                        and (explicit_ctx or 0 < (self._context_length or 0) <= effective_ctx)
+                        and (not _slots_from_default or n_parallel >= _AS_AUTO_DEFAULT_SLOTS)
+                        and (cache_type_kv or _kv_bytes_per_elem(_scratch_cache_type_kv) == 2.0)
+                        and _mtp_will_engage
+                        and not _draft_on_cpu
+                        and not _mmproj_cpu_pinned
+                        and (self._host_ram_budget_mib() or 0) >= _GEMMA4_SPARE_UBATCH_RAM_MIB
+                    )
+                    _res_ext_default = _res_ext_default or _res_spare_only
                     _, _res_label, _res_env = _resident_moe_ubatch_entry(
                         _res_arch, n_experts = _res_n_experts, ext_default = _res_ext_default
                     ) or (None, "MoE", None)
@@ -63484,7 +63514,10 @@ class LlamaCppBackend:
                                 _res_on
                                 and ctx > 0
                                 and self._can_estimate_kv()
-                                and _res_need_mib + _res_graph_room_mib <= _res_budget_mib
+                                and _res_need_mib
+                                + _res_graph_room_mib
+                                + (_GEMMA4_SPARE_UBATCH_LEFT_MIB if _res_spare_only else 0)
+                                <= _res_budget_mib
                                 and _res_free_mib - _res_need_mib
                                 >= _RESIDENT_MOE_UBATCH_MIN_FREE_MIB
                                 and _res_each_card_fits
@@ -64007,7 +64040,9 @@ class LlamaCppBackend:
                                 logger.info(
                                     "%s on GPU: the raise is admitted %s.",
                                     _res_label,
-                                    f"by default on this integrated GPU ({_RESIDENT_MOE_UBATCH_EXT_ENV}=0 "
+                                    f"by default in memory that is left over ({_res_env}=0 turns it off)"
+                                    if _res_spare_only
+                                    else f"by default on this integrated GPU ({_RESIDENT_MOE_UBATCH_EXT_ENV}=0 "
                                     "turns it off)"
                                     if _res_ext_default
                                     else f"by {_RESIDENT_MOE_UBATCH_EXT_ENV}=1",

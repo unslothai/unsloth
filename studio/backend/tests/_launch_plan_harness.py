@@ -2842,9 +2842,11 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
 
     caught = {}
     base_env = dict(os.environ)
-    # LAUNCH_PLAN_TEXTONLY_RETRY: 1 forces the text-only retry; "nodraft" also fails its drafter.
+    # LAUNCH_PLAN_TEXTONLY_RETRY: 1 forces the text-only retry; "nodraft" also fails its drafter;
+    # "buffers" fails the first start for lack of memory for the compute buffers.
     nodraft_mode = os.environ.get("LAUNCH_PLAN_TEXTONLY_RETRY") == "nodraft"
-    retry_mode = nodraft_mode or os.environ.get("LAUNCH_PLAN_TEXTONLY_RETRY") == "1"
+    buffers_mode = os.environ.get("LAUNCH_PLAN_TEXTONLY_RETRY") == "buffers"
+    retry_mode = nodraft_mode or buffers_mode or os.environ.get("LAUNCH_PLAN_TEXTONLY_RETRY") == "1"
     in_start = []
     first_start = [True] if PROFILES[cell["profile"]].get("first_start_fails") else []
 
@@ -2866,7 +2868,9 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                 if pre:
                     caught["retry_via_start"] = bool(in_start)
                 fail = None
-                if not pre and retry_mode and "--mmproj" in args:
+                if not pre and buffers_mode:
+                    fail = "graph_reserve: failed to allocate compute buffers"
+                elif not pre and retry_mode and "--mmproj" in args:
                     fail = "clip: unknown projector type"
                 elif pre == "retry_" and nodraft_mode:
                     fail = "loading draft model\\nfailed to create llama_context"
