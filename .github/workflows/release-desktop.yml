@@ -1672,6 +1672,12 @@ jobs:
           compression-level: 0
           retention-days: 1
 
+  # The public `curl | sh` install, so nothing waits for it.
+  mac-install-command:
+    name: Check the Mac install command
+    needs: [prepare-version]
+    uses: ./.github/workflows/mac-install-command-check.yml
+
   # Files go to a third party, so this job holds no signing or release credentials.
   virustotal-windows:
     name: Check Windows installers on VirusTotal
