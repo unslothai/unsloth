@@ -72,7 +72,6 @@ export function watchGpuMemory(
     if (status) {
       const pictures = status.picture_memory;
       watched = typeof status.gpu_memory_squeezed === "boolean" || Boolean(pictures);
-      // Once per start of the server.
       if (pictures && pictures.missing_mib > 0 && toldPicturesFor !== (pictures.server ?? 0)) {
         toldPicturesFor = pictures.server ?? 0;
         notifyPictures(pictures.cause ?? "no_room", pictures.missing_mib);
@@ -96,7 +95,6 @@ export function watchGpuMemory(
     timer = setTimeout(() => void check(own), ms);
   };
   const onChange = (state: RunningState) => {
-    // Another server may be one that the backend watches.
     if (state.modelLoading || state.params?.checkpoint !== checkpoint) watched = true;
     checkpoint = state.params?.checkpoint;
     const now = Object.values(state.runningByThreadId).some(Boolean);

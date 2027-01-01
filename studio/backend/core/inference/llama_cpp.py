@@ -77399,7 +77399,6 @@ class LlamaCppBackend:
 
     @property
     def picture_memory(self) -> Optional[dict]:
-        """Set while the CPU reads pictures for lack of GPU memory; empty while they are read on the GPU."""
         watch = getattr(self, "_picture_memory_watch", None)
         if watch is None or watch.proc is not self._process or not self.is_loaded:
             return None

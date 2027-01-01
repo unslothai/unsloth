@@ -13,7 +13,6 @@ from core.inference.llama_cpp import LlamaCppBackend
 from models.inference import InferenceStatusResponse
 
 MIB = 1024 * 1024
-# RTX 5080, Muse Glimmer, 12-31: the encoder missed the card by 13 MiB and each picture took 68 s.
 NO_ROOM = (
     "0.26.389.474 W mtmd_visit_encode: encoding on the CPU, no room: needs 258.89 + 112.01 MiB of CUDA0, "
     "255.00 MiB of the text model, 742.19 MiB free (said once, each picture tries the device again)"
@@ -52,11 +51,9 @@ def test_the_missing_memory_is_what_the_server_lacked():
     [
         (_use(700), _use(1200), "other"),
         (_use(700, own = 100), _use(700, own = 900), "own"),
-        # The same programs as at the start, or the server itself grew: nobody else is to blame.
         (_use(700), _use(700), "no_room"),
         (_use(700), _use(705, server = 14_400), "no_room"),
         (_use(1200), _use(700), "no_room"),
-        # Neither alone took the missing 13 MiB.
         (_use(700), _use(710, own = 10), "no_room"),
         (None, _use(1200), "no_room"),
         (_use(700), None, "no_room"),
@@ -104,7 +101,6 @@ def test_linux_reading_splits_the_card_by_process(monkeypatch):
     monkeypatch.setattr(pm, "_nvidia_smi_rows", lambda query, gpu_ids: rows[query])
     monkeypatch.setattr(gms, "_own_pids", lambda: {7, 8})
     use = pm.read_card_use(7, [0])
-    # The browser draws and is in no list of compute programs: the rest of the card is its share.
     assert (use.others_dedicated, use.own_dedicated) == (1_700 * MIB, 300 * MIB)
     assert pm.read_card_use(99, [0]) is None
     assert pm.read_card_use(7, [0, 1]) is None

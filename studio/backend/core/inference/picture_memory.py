@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Says why the CPU reads pictures although the vision projector, which waits in system RAM, should visit the GPU."""
-
 from __future__ import annotations
 
 import math
@@ -30,7 +28,6 @@ _NO_ROOM = re.compile(
 
 
 def missing_mib(line: str, env: Mapping[str, str]) -> Optional[int]:
-    """What llama-server's own check lacked, or None where the picture failed for another reason."""
     found = _NO_ROOM.search(line)
     if found is None:
         return None
@@ -124,7 +121,6 @@ class PictureMemoryWatch:
         return self
 
     def cause(self, missing: int) -> str:
-        """Another program only if the memory it took since the start is what is missing now."""
         base, now = self._base, self._read()
         if base is None or now is None:
             return "no_room"
