@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 """Colab and Kaggle: the model's own tokenizer is read from the files its download has just put on disk."""
 
+import importlib.metadata
 import json
 import os
 import subprocess
@@ -31,6 +32,9 @@ HOSTS = {
     ],
 )
 def loads(request, tmp_path_factory):
+    # The worker writes tokenizer.model with it. On Windows `import unsloth` blocks the import in this process.
+    if not any(importlib.metadata.distributions(name = "sentencepiece")):
+        pytest.skip("needs sentencepiece")
     env = {k: v for k, v in os.environ.items() if not k.startswith(("COLAB_", "KAGGLE_"))}
     env.pop("UNSLOTH_IS_KAGGLE", None)
     env["UNSLOTH_DISABLE_SENTENCEPIECE"] = (

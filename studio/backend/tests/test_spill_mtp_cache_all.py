@@ -123,11 +123,14 @@ IQ2_XXS, Q2_K_XL = 26_760_020_512, 36_550 * 1024**2
         ({"avail_mib": None}, False),
         ({"detected_gpus": [(0, 11800), (1, 11800)]}, False),
         ({"total_by_idx": {0: 11264}}, False),
+        ({"total_by_idx": {0: 10240}}, True),
+        ({"total_by_idx": {0: 10240}, "file_bytes": Q2_K_XL}, False),
+        ({"total_by_idx": {0: 8192}}, False),
         ({"total_by_idx": {0: 12288}}, True),
         ({"total_by_idx": {0: 24564}}, False),
     ],
 )
-def test_a_12gb_card_takes_the_cache_in_the_measured_launch(monkeypatch, change, expected):
+def test_a_10_or_12gb_card_takes_the_cache_in_the_measured_launch(monkeypatch, change, expected):
     monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
     monkeypatch.setattr(lc, "_is_wsl", lambda: False)
     base = {
@@ -243,6 +246,36 @@ def test_a_12gb_card_keeps_the_drafter_where_the_cache_would_be_too_small(tmp_pa
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_a_launch_with_the_cache_that_does_not_start_gets_its_drafter_back(tmp_path):
+    # The fixture is UD-Q4_K_XL: count it as the smaller file that was timed.
+    card = {
+        "cuda_card": ("NVIDIA GeForce RTX 3080", "8.6"),
+        "total_mib": 10240,
+        "free_mib": 9872,
+        "ram_mib": 130172,
+        "avail_mib": 114688,
+        "constants": {
+            "_SPILL_MTP_CACHE_12GB_MAX_BYTES": 2**40,
+            "_SPILL_MTP_CACHE_12GB_LEAST_BYTES": 1,
+        },
+    }
+    profiles = {
+        "starts": card,
+        "exits": {**card, "first_start_exits": True},
+        "drafter": {**card, "constants": {}},
+    }
+    cell = "cuda-linux|nemochonk_95b_a7b_q4kxl|v10|g4|r128|"
+    (rows,) = H.plan_variants(
+        tmp_path,
+        [([cell + name for name in profiles], {}, {"LAUNCH_PLAN_RELEASE": "1"})],
+        profiles = profiles,
+    )
+    starts, exits, drafter = (rows[cell + name][2] for name in profiles)
+    assert "--moe-cache-mib" in starts and "--model-draft" not in starts
+    assert "--moe-cache-mib" not in exits and exits == drafter
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 def test_the_12gb_rules_leave_the_switch_alone_on_a_10gb_card(tmp_path):
     """Switch on: the 12 GB launch's least cache size once kept the drafter here, at 32,768 tokens."""
     cell = "cuda-linux|nemochonk_95b_a7b_q4kxl|v10|g4|r64|f9300"
@@ -262,3 +295,26 @@ def test_the_12gb_rules_leave_the_switch_alone_on_a_10gb_card(tmp_path):
     argv = plan[cell][2]
     assert "--model-draft" not in argv
     assert int(H.flag(argv, "-c", "--ctx-size")) > 150_000
+
+
+@pytest.mark.parametrize(
+    "total_mib, file_bytes, least_mib",
+    [
+        (10240, IQ2_XXS, 3350),
+        # Another file keeps the general rule when the switch is on: nothing else was timed on 10 GB.
+        (10240, Q2_K_XL, None),
+        (11264, IQ2_XXS, None),
+        (12288, IQ2_XXS, 3350),
+        (12288, Q2_K_XL, 4300),
+    ],
+)
+def test_the_least_cache_is_the_one_timed_on_the_card(
+    monkeypatch, total_mib, file_bytes, least_mib
+):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    card = ("nemochonk", [(0, total_mib - 400)], {0: total_mib}, file_bytes)
+    least = lc._spill_mtp_cache_12gb_card(*card)
+    assert least == (least_mib and least_mib * 1024**2)
+    monkeypatch.setenv(lc._SPILL_MTP_CACHE_ALL_ENV, "1")
+    assert lc._spill_mtp_cache_12gb_card(*card) == (least if total_mib > 11776 else None)
