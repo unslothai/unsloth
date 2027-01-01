@@ -142,6 +142,19 @@ def choose_padding_without_flash(
     return False, "no flash attention on Windows"
 
 
+def _is_sft_trainer(trainer):
+    """SFTTrainer as TRL or Unsloth names it, or a user's subclass. Not TRL's own trainers built on it (GKD, GOLD)."""
+    for cls in type(trainer).__mro__:
+        if cls.__module__.startswith(("trl.", "Unsloth")):
+            return cls.__name__.lstrip("_").removeprefix("Unsloth") == "SFTTrainer"
+    return False
+
+
+def _on_several_cards(model):
+    """Unsloth sets n_gpu to 1, so a model split by its device map shows only in its weights."""
+    return len({p.device for p in model.parameters() if p.device.type == "cuda"}) > 1
+
+
 def packed_blocks_repay_without_flash(trainer):
     """True: the steps left in this run repay compiling its padding-free rows on native Windows."""
     import torch
@@ -163,9 +176,10 @@ def packed_blocks_repay_without_flash(trainer):
     return (
         left >= needed
         and not getattr(args, "packing", False)  # not measured
-        and any(c.__name__ == "SFTTrainer" for c in type(trainer).__mro__)  # the one measured
+        and _is_sft_trainer(trainer)  # the one measured
         and config is not None
         and not _is_moe(config)
+        and not _on_several_cards(trainer.model)
         and torch.cuda.get_device_capability() in _NO_FLASH_CAPABILITIES
     )
 
@@ -361,6 +375,8 @@ def _decide(model, config, train_dataset, processing_class, formatting_func):
     device = next((p.device for p in model.parameters() if p.device.type == "cuda"), None)
     capability = torch.cuda.get_device_capability(device)
     if windows:
+        if _on_several_cards(model):
+            return True, "Windows: model on several GPUs"
         return choose_padding_without_flash(
             bs, real_tokens, padded_tokens, total_microbatches, capability
         )

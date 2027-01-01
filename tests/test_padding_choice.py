@@ -380,3 +380,5 @@ def test_windows_asks_for_flash_attention_and_the_length_of_the_run(
     rows = pytest.importorskip("datasets").Dataset.from_list([{"input_ids": [1] * 200}] * 8)
     use_pf, why = pc.decide_auto_padding_free(model, args, rows, None)
     assert use_pf is not padded, why
+    monkeypatch.setattr(pc, "_on_several_cards", lambda model: True)
+    assert pc.decide_auto_padding_free(model, args, rows, None)[0] is True
