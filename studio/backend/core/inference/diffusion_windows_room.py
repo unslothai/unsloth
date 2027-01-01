@@ -58,10 +58,11 @@ _WINDOWS_MIB = 3_072
 
 # Q4_K_M in PyTorch: (card up to, highest limit without a picture).
 _NO_PICTURE = {
-    "flux.2-klein-4b": ((_CARD_16_GB, 20_914),),
+    "flux.2-klein-4b": ((_CARD_16_GB, 18_914),),
     "z-image-turbo": ((11_264, 17_600), (_CARD_16_GB, 19_091)),
 }
-_NO_PICTURE_SPEED_OFF = {"flux.2-klein-4b": 18_914}
+# Studio loads the INT8 file for a Q4_K_M pick once it is on disk: the most that a start at a tight limit took.
+_INT8_TAKES_MIB = {"flux.2-klein-4b": 22_626, "z-image-turbo": 21_134}
 _ENGINE_DRAWS_MIB = 8_900
 
 
@@ -100,19 +101,37 @@ def _engine_is_there() -> bool:
     return windows_engine_allowed()
 
 
+def _gguf_fails(leaf: str, card_mib: Optional[int]) -> int:
+    rows = _NO_PICTURE.get(leaf, ()) if card_mib else ()
+    return next((mib for card, mib in rows if card_mib <= card), 0)
+
+
+def int8_is_too_big(repo_id: str, gguf_filename: Any, card_mib: Optional[int]) -> bool:
+    """The INT8 file in place of a Q4_K_M pick would end the server."""
+    leaf = _leaf(repo_id)
+    if not _gguf_fails(leaf, card_mib) or not _is_q4_k_m(gguf_filename):
+        return False
+    try:
+        limit = _limit_mib()
+        return limit is not None and limit[2] + _own_mib() <= _INT8_TAKES_MIB[leaf]
+    except Exception:  # noqa: BLE001 - a need that cannot be read changes nothing
+        return False
+
+
 def engine_instead(
     repo_id: str,
     gguf_filename: str,
     card_mib: Optional[int],
-    speed_off: bool = False,
+    int8_here: bool = False,
 ) -> bool:
     """PyTorch was seen to draw nothing with the memory that is free now."""
     leaf = _leaf(repo_id)
-    fails = next((mib for card, mib in _NO_PICTURE.get(leaf, ()) if (card_mib or 0) <= card), None)
-    if fails is None or not card_mib or not _is_q4_k_m(gguf_filename):
+    fails = _gguf_fails(leaf, card_mib)
+    if not fails or not _is_q4_k_m(gguf_filename):
         return False
-    if speed_off:
-        fails = _NO_PICTURE_SPEED_OFF.get(leaf, fails)
+    # Z-Image draws from its GGUF there, klein was only seen to end.
+    if int8_here and leaf == "flux.2-klein-4b":
+        fails = _INT8_TAKES_MIB[leaf]
     if (limit := _limit_mib()) is None:
         return False
     return _ENGINE_DRAWS_MIB <= limit[2] + _own_mib() <= fails
@@ -193,8 +212,7 @@ def answer(
     lacks = row.draws + (others if now else _WINDOWS_MIB) - total
     close = "Close other programs, or enlarge" if now else "Enlarge"
     smaller, needs = _SMALLER.get((leaf, build), ("", 0))
-    gguf = next((mib for card, mib in _NO_PICTURE[leaf] if card_mib <= card), 0)
-    if build == "int8" and room <= gguf and _engine_is_there():
+    if build == "int8" and room <= _gguf_fails(leaf, card_mib) and _engine_is_there():
         smaller, needs = "pick the GGUF build Q4_K_M", _ENGINE_DRAWS_MIB
     smaller = f", or {smaller}" if smaller and needs <= room < total else ""
     why = (

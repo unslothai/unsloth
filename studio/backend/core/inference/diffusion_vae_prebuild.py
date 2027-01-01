@@ -22,6 +22,8 @@ _MIN_FREE_BYTES = 6 * 1024**3
 _CHILD_TIMEOUT_S = 180.0
 # Card-wide VRAM a video prebuild child holds, with margin.
 _CHILD_BYTES = 3 * 1024**3
+# Windows: what RAM plus page file must back beside a loaded model, the first picture and then the child.
+_MIN_COMMIT_BYTES = _MIN_FREE_BYTES + _CHILD_BYTES
 # Live children -> (owner, device): an image unload must not cancel a video load's child, nor the reverse.
 _LIVE: dict = {}
 _LIVE_LOCK = threading.Lock()
@@ -29,6 +31,14 @@ _LIVE_LOCK = threading.Lock()
 
 def enabled() -> bool:
     return (os.environ.get(_ENV) or "").strip().lower() not in _FALSE
+
+
+def _commit_is_short(needs: int) -> bool:
+    """On Windows the child's memory counts against RAM plus page file, and a server that lacks them ends."""
+    from .diffusion_memory import _windows_commit_room_for_blocks_mib
+
+    room = _windows_commit_room_for_blocks_mib()
+    return room is not None and room << 20 < needs
 
 
 def _jsonable(value: Any) -> Any:
@@ -240,6 +250,10 @@ def _spawn(
 
     # The shutdown sweep may already have run, so a child started now would outlive the server.
     if is_process_shutting_down():
+        return False
+    if _commit_is_short(_MIN_COMMIT_BYTES):
+        if logger is not None:
+            logger.info("diffusion.vae_prebuild: skipped (RAM plus page file are short)")
         return False
     ctx = mp.get_context("spawn")
     with native_path_secret_removed_for_child_start():

@@ -488,6 +488,7 @@ from .diffusion_gguf_exact import install_exact_dequant
 from . import diffusion_dense_short_sums as dense_short_sums
 from . import diffusion_gguf_int8 as gguf_int8
 from .diffusion_gguf_lowbit import install_lowbit_iq
+from .diffusion_windows_room import int8_is_too_big
 from .diffusion_gguf_mmap import install_gguf_mmap, refuse_cast_without_ram
 from .diffusion_attention import (
     annotate_attention_resolved,
@@ -14841,6 +14842,17 @@ class DiffusionBackend:
                             f"the hosted pre-quant checkpoint in {uncached_prequant} is not "
                             "cached, and an auto quant never downloads a second transformer for "
                             "a GGUF pick"
+                        )
+                    elif int8_is_too_big(
+                        repo_id, gguf_filename, getattr(plan.device_memory, "total_mib", None)
+                    ):
+                        dense_declined = True
+                        transformer_quant_decline = (
+                            "RAM plus page file cannot hold the pre-quantised int8 checkpoint"
+                        )
+                        logger.info(
+                            "diffusion.transformer_quant_declined: %s; loading the GGUF",
+                            transformer_quant_decline,
                         )
                     # Decline: dense would pull un-prefetched transformer/ under the load lock (a cached prequant is exempt).
                     elif (

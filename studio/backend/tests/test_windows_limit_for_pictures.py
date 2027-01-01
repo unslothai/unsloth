@@ -228,7 +228,8 @@ def test_before_the_load_other_programs_count_too(pc, monkeypatch):
     "build, others, smaller",
     [
         ("int8", 4_000, "or pick the GGUF build Q4_K_M and set Speed to Off."),
-        ("int8", 6_000, "or pick the GGUF build Q4_K_M."),
+        ("int8", 6_000, None),
+        ("int8", 6_500, "or pick the GGUF build Q4_K_M."),
         (None, 1_000, "or set Precision to INT8."),
         (None, 3_000, None),
     ],
@@ -362,9 +363,9 @@ def engine(monkeypatch):
 @pytest.mark.parametrize(
     "pick, card_mib, fails",
     [
-        (KLEIN_GGUF, 8_188, 20_914),
-        (KLEIN_GGUF, 12_282, 20_914),
-        (KLEIN_GGUF, 16_376, 20_914),
+        (KLEIN_GGUF, 8_188, 22_626),
+        (KLEIN_GGUF, 12_282, 22_626),
+        (KLEIN_GGUF, 16_376, 22_626),
         (ZIMAGE_GGUF, 8_188, 17_600),
         (ZIMAGE_GGUF, 10_240, 17_600),
         (ZIMAGE_GGUF, 12_282, 19_091),
@@ -385,9 +386,9 @@ def test_a_gguf_that_draws_nothing_in_pytorch_takes_the_other_engine(
 
 
 def test_what_other_programs_hold_counts(pc, engine):
-    pc(24_000, others = 3_000)
+    pc(24_000, others = 1_300)
     assert engine() == "diffusers"
-    pc(24_000, others = 3_500)
+    pc(24_000, others = 1_400)
     assert engine() == "sd_cpp"
 
 
@@ -418,6 +419,32 @@ def test_without_the_engine_pytorch_still_gets_the_load(pc, engine, monkeypatch)
     monkeypatch.setattr(router, "native_binary_installed", lambda **_: False)
     monkeypatch.setattr(router, "_install_allowed", lambda: False)
     assert engine() == "diffusers"
+
+
+def test_without_the_int8_file_pytorch_runs_the_gguf_itself(pc, engine, monkeypatch):
+    from core.inference import diffusion as dmod
+
+    monkeypatch.setattr(dmod, "_uncached_prequant_repo", lambda *_a, **_k: "a hosted repo")
+    pc(20_914, others = 0)
+    assert engine() == "diffusers"
+    pc(18_914, others = 0)
+    assert engine() == "sd_cpp"
+
+
+def test_the_int8_file_does_not_replace_a_gguf_where_it_would_end_the_server(pc):
+    for pick, takes in ((KLEIN_GGUF, 22_626), (ZIMAGE_GGUF, 21_134)):
+        for limit, card, answer in (
+            (takes, 8_188, True),
+            (takes, 16_376, True),
+            (takes + 1, 8_188, False),
+            (takes, 24_564, False),
+            (takes, None, False),
+        ):
+            pc(limit, others = 0)
+            assert diffusion_windows_room.int8_is_too_big(*pick, card) is answer
+        assert not diffusion_windows_room.int8_is_too_big(pick[0], "a-Q8_0.gguf", 8_188)
+    pc(18_000, platform = "linux")
+    assert not diffusion_windows_room.int8_is_too_big(*KLEIN_GGUF, 8_188)
 
 
 def test_speed_off_keeps_pytorch_where_it_was_seen_to_draw(pc, engine):

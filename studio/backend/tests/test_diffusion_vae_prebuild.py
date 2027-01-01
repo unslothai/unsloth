@@ -178,6 +178,28 @@ def test_video_kick_never_raises(monkeypatch, tmp_path):
     assert prebuild.maybe_kick_video(types.SimpleNamespace()) is False
 
 
+@pytest.mark.parametrize("room_mib, starts", [(None, True), (9_216, True), (9_215, False)])
+def test_no_child_where_ram_plus_page_file_cannot_hold_it(monkeypatch, room_mib, starts):
+    import multiprocessing as mp
+
+    from core.inference import diffusion_memory as mem
+
+    class Started(Exception):
+        pass
+
+    def start(_method):
+        raise Started
+
+    monkeypatch.setattr(mem, "_windows_commit_room_for_blocks_mib", lambda: room_mib)
+    monkeypatch.setattr(mp, "get_context", start)
+    job = {"name": "AutoencoderKLFlux2", "device": 0}
+    if starts:
+        with pytest.raises(Started):
+            prebuild._spawn(job, None)
+    else:
+        assert prebuild._spawn(job, None) is False
+
+
 def test_a_quit_during_the_load_never_starts_the_child(monkeypatch):
     import multiprocessing as mp
 

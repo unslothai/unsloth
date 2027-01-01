@@ -214,17 +214,27 @@ def windows_engine_allowed() -> bool:
 
 
 def _windows_engine_instead(
-    repo_id: str, gguf_filename: str, gpu_ordinal: Optional[int], speed_mode: Optional[str]
+    fam: DiffusionFamily,
+    repo_id: str,
+    gguf_filename: str,
+    gpu_ordinal: Optional[int],
+    speed_mode: Optional[str],
 ) -> bool:
+    from core.inference.diffusion import _uncached_prequant_repo
     from core.inference.diffusion_memory import snapshot_device_memory
     from core.inference.diffusion_windows_room import engine_instead
 
-    memory = snapshot_device_memory(resolve_diffusion_device_target(ordinal = gpu_ordinal))
+    target = resolve_diffusion_device_target(ordinal = gpu_ordinal)
+    memory = snapshot_device_memory(target)
+    # Speed Off runs the GGUF itself.
+    int8_here = str(speed_mode or "").strip().lower() != "off" and not _uncached_prequant_repo(
+        fam, target, "int8", base_repo = None, prequant_path = None, online = False
+    )
     return memory.memory_kind == "discrete_vram" and engine_instead(
         repo_id,
         gguf_filename,
         memory.total_mib,
-        speed_off = str(speed_mode or "").strip().lower() == "off",
+        int8_here = int8_here,
     )
 
 
@@ -274,7 +284,7 @@ def gguf_outgrows_torch(
                 return False
         if target.backend == "cuda":
             return not memory_picked and _windows_engine_instead(
-                repo_id, gguf_filename, gpu_ordinal, speed_mode
+                fam, repo_id, gguf_filename, gpu_ordinal, speed_mode
             )
         size = _gguf_bytes(repo_id, gguf_filename, hf_token, allow_network)
         base = resolve_base_repo(fam, base_repo or named_variant_base(fam, repo_id, gguf_filename))

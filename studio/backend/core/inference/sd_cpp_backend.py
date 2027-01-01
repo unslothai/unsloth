@@ -4434,7 +4434,9 @@ def _commit_saving_flags(
         elif not flags:
             if (ram := host_ram_mib()[1]) is None:
                 return ()
-            needs = windows_room.own_placement_needs(weights, free, ram)
+            needs = windows_room.own_placement_needs(
+                weights, free, ram, windows_room.STUDIO_ON_CARD_MIB.get(device, 0)
+            )
         else:
             return ()
         needs += windows_room.ENGINE_MIB[device]

@@ -10,6 +10,12 @@ from typing import Any, NamedTuple, Optional, Sequence
 # MiB beside the weights at 1024x1024, measured on an RTX 5090 and a Radeon 8060S.
 ENGINE_MIB = {"cuda": 2_360, "vulkan": 1_000}
 _PICTURE_MIB = 1_024
+# All parts on the card: the least it drew with, more than an offloaded picture.
+_RESIDENT_PICTURE_MIB = 1_712
+# What Studio's own CUDA context takes from the free memory that it reads: the engine was seen to fill that too.
+STUDIO_ON_CARD_MIB = {"cuda": 448}
+# Equal starts differ by 38 MiB, and the rule was up to 55 MiB below a measured peak.
+_MARGIN_MIB = 64
 _SPARE_MIB = 256
 # sd.cpp src/core/backend_fit.cpp
 _FIT_CARD_MIB = 512
@@ -45,7 +51,12 @@ def weights_of(files: Any, family: Optional[str]) -> Weights:
     )
 
 
-def own_placement_needs(w: Weights, card_mib: int, ram_mib: int) -> int:
+def own_placement_needs(
+    w: Weights,
+    card_mib: int,
+    ram_mib: int,
+    studio_mib: int = 0,
+) -> int:
     """The engine places each part on the card, else in RAM, else on disk."""
     card = max(0, card_mib - _FIT_CARD_MIB)
     ram = max(0, ram_mib - max(2_048, ram_mib // 10))
@@ -64,19 +75,19 @@ def own_placement_needs(w: Weights, card_mib: int, ram_mib: int) -> int:
             held += read
     on_card = w.denoiser + max(w.encoder_read, w.vae_read + w.decode)
     if not off_card:
-        on_card += w.vae + _PICTURE_MIB
-    return held + min(card, on_card)
+        on_card += w.vae + _RESIDENT_PICTURE_MIB
+    return held + min(card + studio_mib, on_card) + _MARGIN_MIB
 
 
 def offload_needs(w: Weights, flags: Sequence[str]) -> int:
     """Weights wait in RAM or in their files and pass through the card one part at a time."""
     encoder = 0 if "--clip-on-cpu" in flags else w.encoder_read
     held = 0 if "--mmap" in flags else w.denoiser + w.encoder_read + w.vae_read
-    return held + max(encoder, w.denoiser + _PICTURE_MIB, w.vae_read + w.decode)
+    return held + max(encoder, w.denoiser + _PICTURE_MIB, w.vae_read + w.decode) + _SPARE_MIB
 
 
 def resident_needs(w: Weights) -> int:
-    return w.denoiser + w.encoder_read + w.vae + _PICTURE_MIB
+    return w.denoiser + w.encoder_read + w.vae + _RESIDENT_PICTURE_MIB + _MARGIN_MIB
 
 
 def smallest(w: Weights, flags: Sequence[str], room_mib: int) -> tuple[str, ...]:
