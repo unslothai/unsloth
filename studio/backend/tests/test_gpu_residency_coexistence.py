@@ -684,18 +684,25 @@ class TestCanLoadAlongside(_ArbiterResetMixin, unittest.TestCase):
         """Z-Image Q4: 11.4 GB of weights, 6.8 GB of room to draw. 0.9 GB is the desktop's."""
         weights, room, desktop = int(11.4 * 1024), int(6.8 * 1024), 0.9
         picture = _need({0: weights + room}, weights = weights, headroom = room, kind = "image")
-        keeps = patch(
-            "core.inference.diffusion_memory.plan_keeps_transformer_resident", return_value = True
-        )
-        for chat_gb, stays in ((3.5, True), (4.5, False)):
-            with self.subTest(chat_gb), keeps, _parent_ids((0,)):
+        picture.companion_mib, picture.text_encoder_mib = int(7.7 * 1024), int(7.5 * 1024)
+        for platform, chat_gb, stays in (
+            ("linux", 3.5, True),
+            ("linux", 4.5, False),
+            ("win32", 2.5, True),
+            ("win32", 3.5, False),
+        ):
+            with (
+                self.subTest(platform = platform, chat_gb = chat_gb),
+                patch("sys.platform", platform),
+                _parent_ids((0,)),
+            ):
                 arb._residents, arb._media_needs = {}, {}
                 used = _util((0, 24.0, desktop + chat_gb))
                 first_chat = self._check(picture, owner = arb.DIFFUSION, util = used)
                 self._resident(arb.DIFFUSION, {0}, picture)
                 used = _util((0, 24.0, desktop + 11.4))
                 first_picture = self._check({0: int(chat_gb * 1024)}, owner = arb.CHAT, util = used)
-            self.assertEqual((first_chat[0], first_picture[0]), (stays, stays))
+                self.assertEqual((first_chat[0], first_picture[0]), (stays, stays))
 
     def test_one_short_gpu_fails_the_whole_load(self):
         util = _util((0, 80.0, 20.0), (1, 24.0, 20.0))

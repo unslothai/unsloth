@@ -1581,16 +1581,17 @@ def _ordinal_for_physical(gpu: int) -> int:
         return gpu
 
 
-def _fit_margin_mib(kind: Optional[str], row: dict) -> int:
+def _fit_margin_mib(need_mib: dict, row: dict) -> int:
     """On a card of its own, what the model's own loader keeps free when it is alone there."""
     total = row.get("total_mib")
     if not total or row.get("metal") or row.get("apu_pool"):
         return FIT_MARGIN_MIB
-    if kind == "video":
+    kind, windows = getattr(need_mib, "kind", None), sys.platform == "win32"
+    # A full card on Windows spills into shared memory without an error.
+    if kind == "video" or (windows and kind == "image" and not getattr(need_mib, "streams", False)):
         from core.inference.diffusion_memory import discrete_reserve_mib
         return max(FIT_MARGIN_MIB, discrete_reserve_mib(total))
-    if kind is None and sys.platform == "win32":
-        # A full card spills into shared memory without an error.
+    if kind is None and windows:
         from core.inference.llama_cpp import _windows_sysmem_fit_margin_mib
         return max(FIT_MARGIN_MIB, int(_windows_sysmem_fit_margin_mib(total)))
     return FIT_MARGIN_MIB
@@ -1630,7 +1631,7 @@ def can_load_alongside(owner: str, need_mib: Optional[dict]) -> tuple[bool, dict
         if own is not None and gpu in own:
             free += _weights_on_card_mib(owner, own, gpu)
         info["need_mib"][gpu], info["free_mib"][gpu] = int(mib), max(free, 0)
-        short = mib + _fit_margin_mib(kind, row) - free
+        short = mib + _fit_margin_mib(need_mib, row) - free
         if kind in ("image", "video") and row.get("apu_pool"):
             from core.inference.diffusion_memory import (
                 DEFAULT_BASE_OVERHEAD_MIB,
