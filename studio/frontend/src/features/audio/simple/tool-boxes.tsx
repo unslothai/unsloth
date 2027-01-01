@@ -391,8 +391,7 @@ export function EditBox({
           const previous = last && (!draft.transcriptFor || draft.transcriptFor === last.id) ? last : null;
           return (next) => {
             replacedSource.current = null;
-            if (!previous) return adoptEditSource(next);
-            if (previous.kind === next.kind && previous.id === next.id) {
+            if (previous?.kind === next.kind && previous.id === next.id) {
               draft.setSource(next);
               return;
             }

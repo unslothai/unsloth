@@ -238,3 +238,23 @@ test("history restores a manually typed original without treating a reused recip
   await step("word", first);
   assert.equal(page.world.actions.length, 0);
 });
+
+test("history offers no Undo for words whose recording was removed", async () => {
+  const { audioPage } = await import("./helpers/audio-page.ts");
+  const page = await audioPage();
+  const edit = page.edits.getState;
+  const again = () =>
+    page.act(() => page.find("SimplePage")[0].props.page.steps({}, {
+      id: "c", workflow: "edit", source_clip_id: "b", duration_s: 4, model: "m",
+      settings: { original_text: "Tuesday" }, prompt: "Wednesday",
+    }).find((one: { id: string }) => one.id === "again").run());
+  for (const removed of [false, true]) {
+    edit().setSource({ kind: "clip", id: "a", name: "A", durationS: 4 });
+    edit().setTranscript("Friday", "a", "manual");
+    if (removed) edit().setSource(null);
+    await again();
+    assert.equal(edit().transcript, "Tuesday");
+    assert.equal(page.world.actions.length, removed ? 0 : 1);
+    page.world.actions.splice(0);
+  }
+});

@@ -93,6 +93,7 @@ export function replaceEditDraft(replace: () => void, state = useAudioEditStore.
     useAudioEditStore.setState({ undo: state.undo });
     return;
   }
+  if (!before.source) return;
   const words = before.edited.trim();
   // Reused recordings also set editedTouched to keep transcription from replacing their words.
   const correction =
