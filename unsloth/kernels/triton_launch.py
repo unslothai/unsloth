@@ -116,7 +116,8 @@ def launch(
     same = None,
     **options,
 ):
-    """device_index must be current. `same`, if given, must determine constexprs, options and args[n_tensors:]."""
+    """device_index must be current; returns the entry relaunch() takes, or None (always on ROCm).
+    `same`, if given, must determine constexprs, options and args[n_tensors:]."""
     global _ENABLED
     if _ENABLED and not _hooks_set():
         tensors = tuple(map(_tensor_key, args[:n_tensors]))

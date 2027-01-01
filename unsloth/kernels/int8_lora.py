@@ -1357,6 +1357,7 @@ _TMA_FIELDS = {}
 
 
 def _tma_descriptor(t, block):
+    """TensorDescriptor.from_tensor(t, block); from the second time on without Triton's slow checks of dtype and block."""
     strides, shape = t.stride(), t.shape
     known = _TMA_FIELDS.get((t.dtype, block))
     if known is None:
