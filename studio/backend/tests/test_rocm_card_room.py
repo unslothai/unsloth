@@ -597,6 +597,20 @@ def test_a_timing_run_does_not_stream_layers(fake_runtime, tmp_path, monkeypatch
     assert not asked
 
 
+def test_the_work_after_a_load_leaves_the_limit_for_the_first_picture(
+    fake_runtime, tmp_path, monkeypatch
+):
+    from core.inference import diffusion as D
+
+    backend, pipe, asked = _streaming_backend(tmp_path, monkeypatch, 1)
+    with D.batch_idle_race.idle_render([1]), pytest.raises(RuntimeError, match = "out of memory"):
+        backend.generate(prompt = "p", seed = 7)
+    assert not asked and pipe.seeds == [[7]]
+    pipe.failures = 2
+    assert backend.generate(prompt = "p", seed = 8)["seeds"] == [8]
+    assert asked == ["card"] and pipe.seeds == [[7], [8], [8]]
+
+
 def test_a_stop_while_layers_are_released_ends_the_picture(fake_runtime, tmp_path, monkeypatch):
     backend, pipe, _ = _streaming_backend(tmp_path, monkeypatch, 9, whole = False)
     calls = []
