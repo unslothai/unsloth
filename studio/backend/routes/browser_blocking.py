@@ -81,14 +81,18 @@ BROWSER_BLOCKING_JS = r"""
           if (answer === undefined) answers.set(host, (answer = listed(host)));
           return answer;
         };
+        // One refused candidate refuses the set: the others are the same picture in other sizes.
+        const refusesAny = (srcset) => srcset.split(/[\s,]+/).some(refuses);
         // Nothing is there, so the element gets the error event of a request that failed. Frames would show that error.
         const nowhere = (tag) => (/^i?frame$/i.test(tag) ? "about:blank" : "blob:null/blocked");
-        const cleanTag = (tag, name) => tag.replace(/([\s"'/](?:src|href)\s*=\s*)("[^"]*"|'[^']*'|[^\s>]+)/gi, (whole, start, value) => {
+        const cleanTag = (tag, name) => tag.replace(/([\s"'/](src|href|srcset)\s*=\s*)("[^"]*"|'[^']*'|[^\s>]+)/gi, (whole, start, attribute, value) => {
           const quote = /^["']/.test(value) ? value[0] : "";
-          return refuses(quote ? value.slice(1, -1) : value) ? start + quote + nowhere(name) + quote : whole;
+          const refused = attribute.toLowerCase() === "srcset" ? refusesAny : refuses;
+          return refused(quote ? value.slice(1, -1) : value) ? start + quote + nowhere(name) + quote : whole;
         });
         return {
           refuses,
+          refusesAny,
           nowhere,
           clean: (html) => html.replace(/<(script|img|iframe|frame|link|source|video|audio|embed|input)\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi, cleanTag),
         };
@@ -98,31 +102,33 @@ BROWSER_BLOCKING_JS = r"""
 # In the page's bootstrap, before any script of the page.
 BROWSER_BLOCKED_ELEMENTS_JS = r"""
         if (blocking) {
-          const loads = { script: "src", img: "src", iframe: "src", link: "href", source: "src", video: "src", audio: "src", embed: "src" };
+          const loads = { script: ["src"], img: ["src", "srcset"], iframe: ["src"], link: ["href"], source: ["src", "srcset"], video: ["src"], audio: ["src"], embed: ["src"] };
           // What the page set, which it may read back.
-          const asked = new WeakMap();
-          const guarded = (element, value) => {
+          const asked = { src: new WeakMap(), href: new WeakMap(), srcset: new WeakMap() };
+          const guarded = (element, name, value) => {
             const text = String(value);
-            asked.delete(element);
-            if (!blocking.refuses(text)) return value;
-            asked.set(element, text);
+            asked[name].delete(element);
+            if (!(name === "srcset" ? blocking.refusesAny(text) : blocking.refuses(text))) return value;
+            asked[name].set(element, text);
             return blocking.nowhere(element.localName);
           };
           for (const [type, name] of [
             [HTMLScriptElement, "src"], [HTMLImageElement, "src"], [HTMLIFrameElement, "src"], [HTMLLinkElement, "href"],
             [HTMLSourceElement, "src"], [HTMLMediaElement, "src"], [HTMLEmbedElement, "src"],
+            [HTMLImageElement, "srcset"], [HTMLSourceElement, "srcset"],
           ]) {
             const native = Object.getOwnPropertyDescriptor(type.prototype, name);
             if (!native?.set) continue;
             Object.defineProperty(type.prototype, name, {
               ...native,
-              get() { return asked.get(this) ?? native.get.call(this); },
-              set(value) { native.set.call(this, guarded(this, value)); },
+              get() { return asked[name].get(this) ?? native.get.call(this); },
+              set(value) { native.set.call(this, guarded(this, name, value)); },
             });
           }
           const setAttribute = Element.prototype.setAttribute;
           Element.prototype.setAttribute = function (name, value) {
-            return setAttribute.call(this, name, loads[this.localName] === String(name).toLowerCase() ? guarded(this, value) : value);
+            const attribute = String(name).toLowerCase();
+            return setAttribute.call(this, name, loads[this.localName]?.includes(attribute) ? guarded(this, attribute, value) : value);
           };
           for (const name of ["write", "writeln"]) {
             const native = Document.prototype[name];

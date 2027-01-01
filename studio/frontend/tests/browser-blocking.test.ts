@@ -39,8 +39,8 @@ function page() {
       this.markup += value;
     }
   }
-  const loading = (name: string) =>
-    class extends Element {
+  const loading = (name: string, from: typeof Element = Element) =>
+    class extends from {
       get [name]() {
         return this.attributes[name] ?? "";
       }
@@ -70,14 +70,14 @@ function page() {
     }
   }
   const types = {
-    HTMLScriptElement: loading("src"), HTMLImageElement: loading("src"), HTMLIFrameElement: loading("src"), HTMLLinkElement: loading("href"),
-    HTMLSourceElement: loading("src"), HTMLMediaElement: loading("src"), HTMLEmbedElement: loading("src"),
+    HTMLScriptElement: loading("src"), HTMLImageElement: loading("srcset", loading("src")), HTMLIFrameElement: loading("src"), HTMLLinkElement: loading("href"),
+    HTMLSourceElement: loading("srcset", loading("src")), HTMLMediaElement: loading("src"), HTMLEmbedElement: loading("src"),
   };
   const refuses = (url: string) => url.includes("//ads.example/");
   const nowhere = (tag: string) => (tag === "iframe" ? "about:blank" : "blob:null/blocked");
   const window = { WebSocket };
   runInNewContext(source, {
-    blocking: { refuses, nowhere, clean: (html: string) => html.replaceAll("//ads.example/", "//gone/") },
+    blocking: { refuses, refusesAny: refuses, nowhere, clean: (html: string) => html.replaceAll("//ads.example/", "//gone/") },
     window, Element, Document, Navigator, ...types, WeakMap, Object, String, Proxy, Reflect,
   });
   return { Element, Document, Navigator, window, sent, ...types };
@@ -94,6 +94,13 @@ test("an element a script makes does not load from a listed host, and reads back
   script.src = "https://cdn.example/app.js";
   assert.equal(script.attributes.src, "https://cdn.example/app.js");
   assert.equal(script.src, "https://cdn.example/app.js");
+  const image = new p.HTMLImageElement("img") as unknown as { src: string; srcset: string; attributes: Record<string, unknown>; setAttribute(name: string, value: string): void };
+  image.src = "/own.png";
+  image.srcset = `${AD} 2x`;
+  assert.deepEqual(image.attributes, { src: "/own.png", srcset: "blob:null/blocked" });
+  assert.deepEqual([image.src, image.srcset], ["/own.png", `${AD} 2x`]);
+  image.setAttribute("srcset", "/b.png 2x");
+  assert.equal(image.srcset, "/b.png 2x");
   const frame = new p.HTMLIFrameElement("iframe");
   frame.setAttribute("SRC", AD);
   assert.equal(frame.attributes.src, "about:blank");

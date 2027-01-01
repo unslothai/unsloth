@@ -179,6 +179,8 @@ def test_html_is_cleaned_before_it_is_parsed(lists):
         '<a href="https://ads.example/">stays a link</a>'
         '<img data-src="https://ads.example/lazy.png" src="/own.png">'
         '<script src="https://ok.ads.example/a.js"></script>'
+        '<img src="/own.png" srcset="/own.png 1x,https://ads.example/a.png 2x">'
+        '<source srcset="https://cdn.example/w_2,q_9/a.png 1x, /b.png 2x">'
     )
     cleaned = _run(
         "console.log(JSON.stringify(blocker(data.cfg).clean(data.html)))",
@@ -192,6 +194,8 @@ def test_html_is_cleaned_before_it_is_parsed(lists):
         '<a href="https://ads.example/">stays a link</a>'
         '<img data-src="https://ads.example/lazy.png" src="/own.png">'
         '<script src="https://ok.ads.example/a.js"></script>'
+        '<img src="/own.png" srcset="blob:null/blocked">'
+        '<source srcset="https://cdn.example/w_2,q_9/a.png 1x, /b.png 2x">'
     )
 
 
