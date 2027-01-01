@@ -6004,13 +6004,13 @@ export const vi = {
       streaming: {
         label: "Bật truyền trực tuyến",
         description:
-          "Truyền trực tuyến tập dữ liệu văn bản Hugging Face thay vì tải xuống.",
+          "Đọc tập dữ liệu văn bản từ Hugging Face hoặc tệp cục bộ trong khi huấn luyện, thay vì tải xuống hay chuẩn bị toàn bộ dữ liệu trước.",
         unavailable: "Không thể truyền trực tuyến. Để bật:",
         completionsUnavailable:
           "Không khả dụng khi đang bật truyền trực tuyến tập dữ liệu.",
         blockers: {
           source:
-            "Dùng tập dữ liệu Hugging Face (không phải tệp tải lên cục bộ hay nguồn S3).",
+            "Dùng tập dữ liệu Hugging Face hoặc cục bộ (không phải nguồn S3).",
           maxSteps:
             "Đặt Số bước tối đa > 0 — tập dữ liệu truyền trực tuyến không có độ dài xác định.",
           trainOnCompletions: "Tắt “Chỉ phần trả lời của trợ lý”.",

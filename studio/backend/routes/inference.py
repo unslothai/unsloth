@@ -64168,6 +64168,7 @@ async def chat_image_model_list(
                 if model.pick.model_kind == "gguf"
                 else None,
                 loaded = resident_is_pick(status, model.pick.model_id, model.pick),
+                max_condition_images = model.max_condition_images,
             )
             for model in chat_image_models(EDITS if edits else DRAWS)
         ]

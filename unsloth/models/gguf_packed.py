@@ -1644,6 +1644,8 @@ def offload_prepared_gguf_packed(layers):
 @contextlib.contextmanager
 def gguf_offload_planner_view(model):
     """The block-swap planner skips layers whose first frozen weight is off the GPU: show a stride-0 device view."""
+    from ._int8_lora_offload import planner_view
+
     held = []
     try:
         if _GGUF_OFFLOADED_LAYERS:
@@ -1658,7 +1660,8 @@ def gguf_offload_planner_view(model):
                         packed.shape
                     )
                 held.append((packed, host))
-        yield
+        with planner_view(model):
+            yield
     finally:
         with torch.no_grad():
             for packed, host in held:
@@ -8185,6 +8188,7 @@ def _release_tensors(name, value, model_type):
     if model_type == "glm5_next_text":
         name = re.sub(r"\.(attn|ffn)_hc\.(fn|base|scale)$", r".hc_\1_\2", name)
         name = name.replace(".self_attn.forget_gate.", ".self_attn.")
+        name = name.replace(".indexer.selector.", ".indexer.")
         if name.endswith(".self_attn.conv1d.weight"):
             prefix = name[: -len("conv1d.weight")]
             return [(f"{prefix}{p}_conv1d.weight", v) for p, v in zip("qkv", value.chunk(3))]

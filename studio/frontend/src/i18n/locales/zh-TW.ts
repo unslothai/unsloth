@@ -5757,11 +5757,11 @@ export const zhTW = {
       streamingInfoAriaLabel: "資料集串流資訊",
       streaming: {
         label: "啟用串流",
-        description: "以串流方式讀取 Hugging Face 文字資料集，而不下載。",
+        description: "在訓練時讀取 Hugging Face 或本機檔案中的文字資料集，而不先下載或準備全部資料。",
         unavailable: "無法使用串流。若要啟用：",
         completionsUnavailable: "啟用資料集串流時無法使用。",
         blockers: {
-          source: "使用 Hugging Face 資料集（而非本機上傳或 S3 來源）。",
+          source: "使用 Hugging Face 或本機資料集（而非 S3 來源）。",
           maxSteps: "將「最大步數」設為大於 0：串流資料集的長度未知。",
           trainOnCompletions: "關閉「僅訓練助理回覆」。",
           evalSplit:

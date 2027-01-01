@@ -91,7 +91,7 @@ def test_mlx_step_callback_counts_a_bounded_run_over_the_whole_dataset():
     assert progress[0]["epoch"] == 0.5
 
 
-def test_mlx_training_streams_only_a_streamed_hf_dataset():
+def test_mlx_training_streams_only_a_streamed_dataset():
     """A sized dataset must keep the eager path, or zoo cannot end an epoch on an optimizer step."""
     assigned = [
         ast.unparse(n.value)
@@ -99,7 +99,7 @@ def test_mlx_training_streams_only_a_streamed_hf_dataset():
         if isinstance(n, ast.Assign)
         and any(isinstance(t, ast.Name) and t.id == "dataset_streaming" for t in n.targets)
     ]
-    assert assigned == ["bool(hf_dataset and config.get('dataset_streaming'))"]
+    assert assigned == ["bool(config.get('dataset_streaming') and (not config.get('s3_config')))"]
     keyword_values = [
         ast.unparse(n.value)
         for n in ast.walk(_TREE)

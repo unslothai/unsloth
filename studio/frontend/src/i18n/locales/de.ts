@@ -5769,13 +5769,13 @@ export const de = {
       streaming: {
         label: "Streaming aktivieren",
         description:
-          "Hugging-Face-Textdatensätze streamen, statt sie herunterzuladen.",
+          "Textdatensätze von Hugging Face oder aus lokalen Dateien während des Trainings lesen, statt zuerst alle Daten herunterzuladen oder vorzubereiten.",
         unavailable: "Streaming nicht verfügbar. So aktivieren Sie es:",
         completionsUnavailable:
           "Nicht verfügbar, solange Datensatz-Streaming aktiviert ist.",
         blockers: {
           source:
-            "Verwenden Sie einen Hugging-Face-Datensatz (keinen lokalen Upload und keine S3-Quelle).",
+            "Verwenden Sie einen Hugging-Face-Datensatz oder einen lokalen Datensatz (keine S3-Quelle).",
           maxSteps:
             "Setzen Sie Max. Schritte > 0 – Streaming-Datensätze haben keine bekannte Länge.",
           trainOnCompletions:

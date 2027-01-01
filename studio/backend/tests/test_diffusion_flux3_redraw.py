@@ -239,6 +239,20 @@ def test_the_loaded_model_offers_what_the_model_list_promises(flux3_backend, fam
     assert ("inpaint" in possible_workflows(fam.base_repo)) is fam.sd_cpp_init_image
 
 
+@pytest.mark.parametrize("only_native", [True, False])
+def test_the_model_list_promises_no_reference_that_the_native_engine_lacks(
+    monkeypatch, only_native
+):
+    from core.inference import diffusion_engine_router as router
+    from core.inference.diffusion import possible_workflows
+
+    monkeypatch.setattr(router, "host_runs_gguf_native_only", lambda: only_native)
+    klein_2 = possible_workflows("unsloth/FLUX.2-klein-4B-GGUF")
+    assert "txt2img" in klein_2 and ("reference" in klein_2) is not only_native
+    for repo in ("unsloth/flux-3-image-klein-GGUF", "unsloth/Qwen-Image-2.1-GGUF"):
+        assert {"edit", "reference"} < set(possible_workflows(repo))
+
+
 def test_only_extend_shows_the_picture_as_a_reference(distilled, monkeypatch):
     picture, mask = _reference(9, (W, H)), _mask(64, 0, W, H)
     seen = []

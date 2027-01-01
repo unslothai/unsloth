@@ -7292,6 +7292,10 @@ class ChatImageModelRow(BaseModel):
     gguf_filename: Optional[str] = None
     quant: Optional[str] = None
     loaded: bool = False
+    max_condition_images: Optional[int] = Field(
+        None,
+        description = "Most pictures of one edit, the picture to change included. Only with edits=true.",
+    )
 
 
 class ConnectedImageChoice(BaseModel):

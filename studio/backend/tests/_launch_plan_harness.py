@@ -2652,7 +2652,9 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     psutil.virtual_memory = lambda: vm(
         ram, avail, 100.0 * (1 - avail / ram), ram - avail, avail, 0, 0, 0, 0, 0, 0
     )
-    psutil.cpu_count = lambda logical = True: cpus if logical else phys
+    # "phys" counts the fast cores; "cores" all of them, where some are slower.
+    cores_all = PROFILES[cell["profile"]].get("cores", phys)
+    psutil.cpu_count = lambda logical = True: cpus if logical else cores_all
     os.cpu_count = lambda: cpus
     if hasattr(os, "sched_getaffinity"):
         os.sched_getaffinity = lambda *_: set(range(cpus))
@@ -2712,8 +2714,10 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                 i: CARD_SPEEDS[n] for i, n in enumerate((_r1[0][3], _h2[0])) if n in CARD_SPEEDS
             }
             os.environ["CUDA_VISIBLE_DEVICES"] = ""
-            B._active_gpu_visibility_mask = staticmethod(lambda: None)
-            B._visible_devices_mask = staticmethod(lambda *_: None)
+            # A profile with its own mask keeps Studio's readers: a mask they cannot read hides every card.
+            if "CUDA_VISIBLE_DEVICES" not in PROFILES[cell["profile"]].get("env", {}):
+                B._active_gpu_visibility_mask = staticmethod(lambda: None)
+                B._visible_devices_mask = staticmethod(lambda *_: None)
     else:
         NV._query_cuda_device_info = lambda *x, **k: []
         NV.get_cuda_free_mib = lambda *x, **k: []

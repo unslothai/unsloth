@@ -5899,13 +5899,13 @@ export const sv = {
       streaming: {
         label: "Aktivera strömning",
         description:
-          "Strömma Hugging Face-textdatauppsättningar i stället för att hämta dem.",
+          "Läs textdatauppsättningar från Hugging Face eller lokala filer under träningen, i stället för att först hämta eller förbereda alla data.",
         unavailable: "Strömning är inte tillgängligt. Så här aktiverar du det:",
         completionsUnavailable:
           "Inte tillgängligt när strömning av datauppsättning är aktiverad.",
         blockers: {
           source:
-            "Använd en Hugging Face-datauppsättning (inte en lokal uppladdning eller S3-källa).",
+            "Använd en Hugging Face-datauppsättning eller en lokal datauppsättning (inte en S3-källa).",
           maxSteps:
             "Ange Maxsteg > 0 – strömmande datauppsättningar har ingen känd längd.",
           trainOnCompletions: "Stäng av ”Endast assistentslutföranden”.",

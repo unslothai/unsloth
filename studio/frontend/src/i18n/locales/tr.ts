@@ -6004,12 +6004,12 @@ export const tr = {
       streaming: {
         label: "Akışı etkinleştir",
         description:
-          "Hugging Face metin veri kümelerini indirmek yerine akış olarak alın.",
+          "Önce tüm verileri indirmek veya hazırlamak yerine, metin veri kümelerini eğitim sırasında Hugging Face'ten veya yerel dosyalardan okuyun.",
         unavailable: "Akış kullanılamıyor. Etkinleştirmek için:",
         completionsUnavailable: "Veri kümesi akışı etkinken kullanılamaz.",
         blockers: {
           source:
-            "Bir Hugging Face veri kümesi kullanın (yerel yükleme veya S3 kaynağı değil).",
+            "Bir Hugging Face veri kümesi veya yerel bir veri kümesi kullanın (S3 kaynağı değil).",
           maxSteps:
             "Maksimum Adım değerini 0'dan büyük ayarlayın — akış veri kümelerinin uzunluğu bilinmez.",
           trainOnCompletions:

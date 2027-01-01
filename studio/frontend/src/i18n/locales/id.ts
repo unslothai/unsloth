@@ -6004,13 +6004,13 @@ export const id = {
       streaming: {
         label: "Aktifkan streaming",
         description:
-          "Streaming dataset teks Hugging Face alih-alih mengunduhnya.",
+          "Baca dataset teks dari Hugging Face atau file lokal selama pelatihan, alih-alih mengunduh atau menyiapkan semua data terlebih dahulu.",
         unavailable: "Streaming tidak tersedia. Untuk mengaktifkan:",
         completionsUnavailable:
           "Tidak tersedia saat streaming dataset diaktifkan.",
         blockers: {
           source:
-            "Gunakan dataset Hugging Face (bukan unggahan lokal atau sumber S3).",
+            "Gunakan dataset Hugging Face atau dataset lokal (bukan sumber S3).",
           maxSteps:
             "Atur Langkah Maks > 0 — dataset streaming tidak memiliki panjang yang diketahui.",
           trainOnCompletions: 'Nonaktifkan "Hanya completion asisten".',
