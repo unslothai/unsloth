@@ -83,3 +83,38 @@ def test_values_set_by_hand_stay(tmp_path):
     binary = _build(tmp_path)
     assert _env(binary, env = {"LLAMA_KV_LEND_KEEP": "0"}) == {**LENDS, "LLAMA_KV_LEND_KEEP": "0"}
     assert _env(binary, env = {"LLAMA_KV_LEND": "0"}) == {"LLAMA_KV_LEND": "0"}
+
+
+@pytest.mark.parametrize("link, switch", [(15.752, None), (31.5, "on")])
+def test_prompt_groups_keep_the_launch_they_were_timed_in(tmp_path, monkeypatch, link, switch):
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    for name in ("UNSLOTH_MOE_GROUPS", "UNSLOTH_MOE_PROMPT_ONE_PASS"):
+        monkeypatch.delenv(name, raising = False)
+    binary = _build(tmp_path)
+    with open(tmp_path / "libllama.so", "ab") as lib:
+        lib.write(b"LLAMA_PROMPT_ONE_PASS_MIN\0" + lc._PROMPT_LEND_REPAIRED_MARKER + b"\0")
+
+    def launch(chats, gbps):
+        env = {}
+        cmd = [binary, "-m", "Inkling-2-Mini-UD-Q4_K_XL.gguf", "-c", "207360", "--parallel", chats]
+        cmd += ["--moe-cache-mib", "auto", "--load-mode", "none", "--ubatch-size", "2048"]
+        cmd += ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+        lc._pin_opt_in_env(
+            cmd,
+            env,
+            architecture = "inkling2",
+            backend = "cuda",
+            n_gpus = 1,
+            gpu_free_mib = FREE16,
+            cuda_sm = 120,
+            link_gbps = gbps,
+        )
+        return "LLAMA_PROMPT_ONE_PASS_MIN" in env, "LLAMA_KV_LEND_KEEP" in env
+
+    assert launch("2", 31.5) == (False, True)
+    if switch:
+        monkeypatch.setenv("UNSLOTH_MOE_PROMPT_ONE_PASS", switch)
+    assert launch("2", link) == (True, False)
+    assert launch("1", link) == (False, True)

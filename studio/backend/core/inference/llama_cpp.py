@@ -22290,6 +22290,14 @@ def _kv_lend_carry_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _kv_lend_launch(cmd, env) and _lends_kv(env)
 
 
+def _inkling2_gives_back(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Not beside the prompt groups: never timed together, and the groups alone leave only 359 MiB free."""
+    groups = _inkling2_reads_in_groups(cmd, env) or (
+        _moe_switch("UNSLOTH_MOE_PROMPT_ONE_PASS") == "on" and _inkling2_prompt_groups(cmd, env)
+    )
+    return not groups and _kv_lend_carry_launch(cmd, env)
+
+
 def _kv_lend_draft_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return (
         sys.platform.startswith("linux")
@@ -24706,7 +24714,7 @@ _PIN_OPT_INS = (
         _LLAMA_LIB_GLOBS,
         _INKLING2_ARCHS,
         value = _KV_LEND_KEEP_SETS[1][1],
-        when = _kv_lend_carry_launch,
+        when = _inkling2_gives_back,
         free_mib = _KV_LEND_FREE_MIB_16,
         sets = _KV_LEND_KEEP_SETS[2:4],
         markers = (_KV_LEND_KEEP_MARKER,),
