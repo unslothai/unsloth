@@ -139,10 +139,10 @@ def test_a_short_prompt_beside_a_long_one_keeps_its_whole_answer():
 def test_generate_labels_only_the_answers_of_left_padded_prompts():
     source = inspect.getsource(gold.GOLDTrainer.generate_on_policy_outputs)
     ns = dict(vars(gold))
-    exec("class T:\n" + rl.gold_trainer_on_policy_labels("generate_on_policy_outputs", source), ns)
-    trainer = ns["T"]()
+    patched = rl.gold_trainer_on_policy_labels("generate_on_policy_outputs", source)
+    exec("class T(GOLDTrainer):\n" + patched, ns)
+    trainer = object.__new__(ns["T"])
     trainer.use_transformers_paged = False
-    trainer._build_sequence_batch = getattr(gold.GOLDTrainer, "_build_sequence_batch", None)
     trainer.processing_class = types.SimpleNamespace(
         pad_token_id = 0, decode = lambda ids, **kwargs: list(ids)
     )
@@ -152,7 +152,8 @@ def test_generate_labels_only_the_answers_of_left_padded_prompts():
         generate = lambda **kwargs: types.SimpleNamespace(sequences = written)
     )
     inputs = {"prompts": prompts, "prompt_attention_mask": (prompts != 0).long()}
-    _, _, labels, asked, answers = trainer.generate_on_policy_outputs(model, inputs, None)
+    config = types.SimpleNamespace(eos_token_id = None)
+    _, _, labels, asked, answers = trainer.generate_on_policy_outputs(model, inputs, config)
     assert labels.tolist() == [[-100] * 4 + [6, 7], [-100] * 4 + [8, 9]]
     assert asked == [[5], [1, 2, 3, 4]] and answers == [[6, 7], [8, 9]]
 
