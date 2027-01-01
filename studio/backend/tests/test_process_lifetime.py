@@ -258,6 +258,41 @@ def test_a_fork_frees_other_threads_cached_scalers_in_the_parent(monkeypatch):
     assert type(frame._thread_local) is threading.local
 
 
+def test_every_fork_frees_the_scalers_of_a_pyav_that_keeps_its_own_cache(monkeypatch):
+    """PyAV 19.2 reads the cache from native code, so what the module names is not what it uses."""
+    import threading
+
+    cache = _fake_pyav_frame(monkeypatch)._thread_local
+    freed = []
+
+    class Scaler:
+        def __del__(self):
+            freed.append(1)
+
+    convert, converted, stop = threading.Event(), threading.Event(), threading.Event()
+
+    def video_worker():
+        while not stop.is_set():
+            if convert.wait(0.05) and not stop.is_set():
+                convert.clear()
+                cache.reformatter = Scaler()
+                converted.set()
+
+    worker = threading.Thread(target = video_worker, daemon = True)
+    worker.start()
+    try:
+        for forks in (1, 2, 3):
+            converted.clear()
+            convert.set()
+            assert converted.wait(5), "the worker never cached its scaler"
+            pl._suspend_native_caches()
+            pl._resume_native_caches_in_parent()
+            assert len(freed) == forks
+    finally:
+        stop.set()
+        worker.join(5)
+
+
 def test_nothing_is_cached_into_a_fork_while_the_old_scalers_are_freed(monkeypatch):
     """Freeing a scaler releases the GIL, so another thread can cache one before the fork."""
     frame = _fake_pyav_frame(monkeypatch)

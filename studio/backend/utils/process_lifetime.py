@@ -9,6 +9,7 @@ import sys
 import contextlib
 import contextvars
 import functools
+import gc
 import importlib
 import logging
 import threading
@@ -321,28 +322,44 @@ class _UncachedReformatters(threading.local):
 
 
 _forks_in_flight = 0
+_thread_scalers: Optional[threading.local] = None
+
+
+def _free_cached_scalers(cache: threading.local) -> None:
+    """Free every thread's scaler. PyAV 19.2+ keeps its own reference to the cache, so replacing it in
+    the module frees nothing there."""
+    for per_thread in gc.get_referents(cache):
+        if isinstance(per_thread, dict):
+            for values in list(per_thread.values()):
+                if isinstance(values, dict):
+                    values.pop("reformatter", None)
 
 
 def _suspend_native_caches() -> None:
     """A forked child would hang waiting on FFmpeg scaler threads it lacks."""
-    global _forks_in_flight
+    global _forks_in_flight, _thread_scalers
     _forks_in_flight += 1
     try:
         frame = sys.modules.get("av.video.frame")
         cache = getattr(frame, "_thread_local", None)
         if isinstance(cache, threading.local) and not isinstance(cache, _UncachedReformatters):
+            _thread_scalers = cache
             frame._thread_local = _UncachedReformatters()
+        if _thread_scalers is not None:
+            _free_cached_scalers(_thread_scalers)
     except Exception:  # noqa: BLE001 - a fork hook must not get in the fork's way
         pass
 
 
 def _resume_native_caches() -> None:
+    global _thread_scalers
     try:
         frame = sys.modules.get("av.video.frame")
         if isinstance(getattr(frame, "_thread_local", None), _UncachedReformatters):
-            frame._thread_local = threading.local()
+            frame._thread_local = _thread_scalers or threading.local()
     except Exception:  # noqa: BLE001
         pass
+    _thread_scalers = None
 
 
 def _resume_native_caches_in_parent() -> None:
