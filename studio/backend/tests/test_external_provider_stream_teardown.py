@@ -47,7 +47,12 @@ class _AcloseRaisesReadErrorStream(httpx.AsyncByteStream):
 class _PostDoneReadResetStream(httpx.AsyncByteStream):
     """Simulates WinError 10054 TCP reset on the read following data: [DONE] (or mid-stream)."""
 
-    def __init__(self, chunks: list[bytes], *, message: str = "") -> None:
+    def __init__(
+        self,
+        chunks: list[bytes],
+        *,
+        message: str = "",
+    ) -> None:
         self._chunks = chunks
         self._message = message
 
@@ -178,15 +183,12 @@ def test_vllm_midstream_read_error_before_done_still_emits_502(monkeypatch):
     lines = _drive(run())
     assert any("partial" in line for line in lines), lines
     assert any(
-        '"status_code": 502' in line or '"status": 502' in line or "502" in line
-        for line in lines
+        '"status_code": 502' in line or '"status": 502' in line or "502" in line for line in lines
     ), lines
 
 
 @pytest.mark.parametrize("mode", ["aclose", "post_completed"])
-def test_openai_responses_aclose_and_post_completed_read_error_do_not_emit_502(
-    monkeypatch, mode
-):
+def test_openai_responses_aclose_and_post_completed_read_error_do_not_emit_502(monkeypatch, mode):
     payload = [
         b'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"ok"}\n\n',
         b'event: response.completed\ndata: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":5,"output_tokens":2}}}\n\n',
