@@ -1512,10 +1512,9 @@ def _decoder_config_first(snapshot_download, files: list[str]):
 
         early = threading.Thread(target = fetch, name = "decoder-config-first", daemon = True)
         early.start()
-        try:
-            return snapshot_download(**kwargs)
-        finally:
-            early.join(5)
+        path = snapshot_download(**kwargs)
+        early.join(5)  # a stopped or failed download does not wait for it
+        return path
 
     return transfer
 

@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 
 import pytest
 
@@ -107,3 +108,21 @@ def test_a_failed_early_fetch_changes_nothing(monkeypatch, broken):
     assert transfer(**kwargs) == "path"
     assert done == [kwargs]
     assert asked == [("a/b", CONFIG, {"revision": _COMMIT, "token": "t"})]
+
+
+def test_a_stopped_download_does_not_wait_for_the_early_fetch(monkeypatch):
+    import huggingface_hub
+
+    release = threading.Event()
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", lambda *a, **k: release.wait(30))
+
+    def stopped(**kwargs):
+        sys.exit(130)
+
+    began = time.monotonic()
+    try:
+        with pytest.raises(SystemExit):
+            hf_download._decoder_config_first(stopped, [CONFIG])(repo_id = "a/b", revision = _COMMIT)
+        assert time.monotonic() - began < 3
+    finally:
+        release.set()
