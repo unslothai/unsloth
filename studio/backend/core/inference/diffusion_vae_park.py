@@ -16,7 +16,6 @@ PARK_ENV = "UNSLOTH_DIFFUSION_EDIT_VAE_PARK"
 LAYER = "edit_vae_park"
 # Never a scalar _unsloth_* attr: those key the reference latent cache and would make it miss.
 _STATE_ATTR = "_unsloth_vae_park"
-# A park that frees less than this share of the VAE gives no credit again.
 _MIN_FREED_SHARE = 0.9
 
 STATS = {
@@ -99,7 +98,7 @@ def _parkable_bytes(vae: Any, device: Any) -> int:
         key = storage.data_ptr()
         if key in owner:
             if owner[key] is not tensor:
-                return 0  # two tensors over one storage: separate copies would split them
+                return 0  # separate copies would split a shared storage
             continue
         if (
             tensor.storage_offset() != 0
@@ -206,7 +205,6 @@ class _Park:
 
         t0 = time.perf_counter()
         cuda = self.device.type == "cuda"
-        before = torch.cuda.memory_allocated(self.device) if cuda else 0
         with torch.no_grad():
             try:
                 hosts = _host_copies(self.vae)
@@ -219,6 +217,11 @@ class _Park:
                         exc,
                     )
                 return
+            # Unparking can reuse the same addresses, so invalidate before swapping storage.
+            from .diffusion_vae_canvas import forget_moved
+
+            forget_moved(self.vae)
+            before = torch.cuda.memory_allocated(self.device) if cuda else 0
             done: dict = {}
             parked = []
             for _module, _kind, _name, tensor in _slots(self.vae):

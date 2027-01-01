@@ -25,13 +25,31 @@ def _extract(pattern: str, source: str) -> str:
     return match.group(0)
 
 
+def _posix_reporter() -> str:
+    source = INSTALL_SH.read_text(encoding = "utf-8")
+    return "\n".join(
+        _extract(block, source)
+        for block in (
+            r"^_warn_if_unsloth_stayed_behind\(\) \{.*?^\}",
+            r"^_installed_package_version_exit=0.*?^fi.*?^fi",
+        )
+    )
+
+
+def _windows_reporter() -> str:
+    source = INSTALL_PS1.read_text(encoding = "utf-8")
+    return "\n".join(
+        _extract(block, source)
+        for block in (
+            r"^    function Write-UnslothStayedBehind \{.*?^    \}",
+            r"^    \$installedPackageVersion = .*?^    if .*?^    \} else \{.*?^    \}",
+        )
+    )
+
+
 @pytest.mark.skipif(shutil.which("sh") is None, reason = "POSIX shell is unavailable")
 def test_posix_installer_reports_installed_distribution_version():
-    source = INSTALL_SH.read_text(encoding = "utf-8")
-    reporter = _extract(
-        r"^_installed_package_version_exit=0.*?^fi.*?^fi",
-        source,
-    )
+    reporter = _posix_reporter()
     result = subprocess.run(
         [
             "sh",
@@ -53,11 +71,7 @@ def test_posix_installer_reports_installed_distribution_version():
 
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason = "PowerShell is unavailable")
 def test_windows_version_reporter_uses_distribution_metadata():
-    source = INSTALL_PS1.read_text(encoding = "utf-8")
-    reporter = _extract(
-        r"    \$installedPackageVersion = .*?^    if .*?^    \} else \{.*?^    \}",
-        source,
-    )
+    reporter = _windows_reporter()
     # run_pwsh: a startup abort prints no version line and would read as bad metadata parsing.
     result = run_pwsh(
         [
@@ -167,10 +181,7 @@ REPORT_CASES = [
 def test_posix_installer_reports_previous_version(previous, suffix):
     current = version("pytest")
     previous = current if previous is None else previous
-    reporter = _extract(
-        r"^_installed_package_version_exit=0.*?^fi.*?^fi",
-        INSTALL_SH.read_text(encoding = "utf-8"),
-    )
+    reporter = _posix_reporter()
     result = subprocess.run(
         [
             "sh",
@@ -196,10 +207,7 @@ def test_posix_installer_reports_previous_version(previous, suffix):
 def test_windows_installer_reports_previous_version(previous, suffix):
     current = version("pytest")
     previous = current if previous is None else previous
-    reporter = _extract(
-        r"    \$installedPackageVersion = .*?^    if .*?^    \} else \{.*?^    \}",
-        INSTALL_PS1.read_text(encoding = "utf-8"),
-    )
+    reporter = _windows_reporter()
     result = run_pwsh(
         [
             "pwsh",

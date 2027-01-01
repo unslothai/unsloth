@@ -97,8 +97,9 @@ def _plan(
     metadata = HYBRID,
     gpus = 1,
     slot_scaled_compute = True,
+    from_default = True,
 ):
-    """vram_mib may be per card; slot_scaled_compute False uses the real compute estimator."""
+    """vram_mib may be per card; slot_scaled_compute False uses the real compute estimator. Only default slots are cut."""
     cards = list(vram_mib) if isinstance(vram_mib, (tuple, list)) else [vram_mib] * gpus
     memory = [(i, mib, mib) for i, mib in enumerate(cards)]
     backend, gguf = _backend(tmp_path, vulkan = False, memory = memory)
@@ -119,7 +120,14 @@ def _plan(
         "supports_kv_unified": True,
         "supports_fit_ctx": True,
     }
-    launched = _launch(backend, gguf, speculative_type = spec, n_ctx = n_ctx, n_parallel = n_parallel)
+    launched = _launch(
+        backend,
+        gguf,
+        speculative_type = spec,
+        n_ctx = n_ctx,
+        n_parallel = n_parallel,
+        n_parallel_from_default = from_default,
+    )
     cmd = launched["cmd"]
 
     def flag(name, default = None):
@@ -258,7 +266,12 @@ class TestAutoSpeculationStillDecidesBeforeTheReduction:
         assert (got["slots"], got["ctx"], got["spec"]) == (1, 18_944, "ngram-mod")
 
     @pytest.mark.parametrize("asked", [4, 8])
-    def test_a_reduced_request_still_carries_the_drafter_it_admitted(self, tmp_path, asked):
+    def test_a_reduced_request_still_carries_the_drafter_it_admitted(
+        self, tmp_path, monkeypatch, asked
+    ):
+        default = _plan(tmp_path, weights_mib = 10_200, n_parallel = asked, spec = "auto")
+        assert (default["slots"], default["ctx"], default["spec"]) == (1, 18_944, "ngram-mod")
+        monkeypatch.setattr(llama_cpp, "_draft_ctx_floor_enabled", lambda: False)
         got = _plan(tmp_path, weights_mib = 10_200, n_parallel = asked, spec = "auto")
         assert (got["slots"], got["spec"]) == (1, "draft-mtp")
         assert got["ctx"] == 9_984

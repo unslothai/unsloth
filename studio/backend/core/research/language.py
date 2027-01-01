@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Callable
 
 _MAX_OWN_WORDS_CHARS = 600
 _URL = re.compile(r"https?://\S+", re.IGNORECASE)
@@ -15,6 +16,10 @@ _LATIN_WORD = re.compile(r"[A-Za-z\u00c0-\u024f\u1e00-\u1eff]+")
 _SENTENCE_END = re.compile(r"[.!?:\n\"]+")
 # No opening mark inside, so unmatched ones do not make it quadratic.
 _QUOTE = re.compile(r'"[^"]*"|“[^“”]*”|„[^„“”]*[“”]|«[^«»]*»')
+_OUTPUT_LABEL = re.compile(
+    r"\b(?:heading|title|subject(?: line)?|headline|caption|label)s?(?: (?:it|of|called|named))?\s*:?\s*$",
+    re.IGNORECASE,
+)
 _ONLY_ENGLISH_WORDS = frozenset(
     "could does have how it please should that the their these they this those what where which why "
     "with would you your".split()
@@ -152,16 +157,52 @@ def _is_own_english_request(message: str, question: str) -> bool:
     )
 
 
+def request_turns(
+    message: str,
+    earlier: list[dict[str, str]],
+    asks_back: Callable[[str], bool] | None = None,
+) -> list[str]:
+    said = [message]
+    for turn in reversed(earlier):
+        if not said[0].isascii() or len(_words("\n".join(said))) >= 4:
+            break
+        if turn["role"] == "user":
+            said.insert(0, turn["content"])
+        elif asks_back and not asks_back(turn["content"]):
+            break
+    return said
+
+
+def own_request(message: str) -> str:
+    def label_or_placeholder(quote: re.Match[str]) -> str:
+        if len(quote.group().split()) <= 3 or _OUTPUT_LABEL.search(
+            message, max(0, quote.start() - 48), quote.start()
+        ):
+            return quote.group()
+        return '"..."'
+
+    said = _QUOTE.sub(label_or_placeholder, message)
+    lines = [line for line in said.splitlines() if line.strip()]
+    return said if len(lines) <= 2 and len(said) <= _MAX_OWN_WORDS_CHARS else ""
+
+
+def is_all_english(message: str, question: str) -> bool:
+    words = _words(message)
+    if len(words) < 4 and not re.search(
+        r"\b(?:words?|sentences?|paragraphs?|bullets?|lines?|headings?|email|table|list|briefly)\b",
+        message,
+        re.IGNORECASE,
+    ):
+        return False
+    sentences = _SENTENCE_END.split(_URL.sub(" ", message))
+    return all(_is_english(part, question) for part in sentences if _WORD.search(part))
+
+
 def own_words(message: str, question: str, earlier: list[dict[str, str]]) -> str:
     """What the user wrote, cut to show its language, or "" when it is English or names English."""
     if _is_own_english_request(message, question) and _is_english(message, question):
         return ""
-    said = message
-    for turn in reversed(earlier):
-        if len(_words(said)) >= 4 or not said.isascii():
-            break
-        if turn["role"] == "user":
-            said = f"{turn['content']}\n{said}"
+    said = "\n".join(request_turns(message, earlier))
     if names_english(said) or _is_english(said, question):
         return ""
     half = _MAX_OWN_WORDS_CHARS // 2

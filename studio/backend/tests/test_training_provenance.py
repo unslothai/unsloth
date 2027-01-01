@@ -189,6 +189,119 @@ def test_exact_direct_snapshots_produce_complete_resumable_provenance(tmp_path):
     assert resource_provenance_allows_resume(persisted) is True
 
 
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_a_cpu_qlora_run_that_loaded_16bit_weights_can_be_resumed(tmp_path, wrapped):
+    """Without a GPU, QLoRA loads 16-bit weights when they fit in RAM: History had no Resume button."""
+    path = _model_snapshot(tmp_path, "org/model", "model-commit")
+    config = {
+        "model_name": "org/model",
+        "load_in_4bit": True,
+        "device_backend": "cpu",
+        "model_snapshot_path": str(path),
+    }
+    model = SimpleNamespace(_unsloth_cpu_4bit_skipped = "fits_in_ram")
+    event = build_worker_provenance_event(
+        config,
+        SimpleNamespace(base_model = SimpleNamespace(model = model)) if wrapped else model,
+        model_load_target = str(path),
+        model_load_in_4bit = True,
+        dataset_loaded_from_exact_snapshot = False,
+    )
+    assert event["model"]["load_mode"] == "unquantized"
+
+    persisted = {**config, **normalize_worker_provenance_event(event, config)}
+    assert resource_provenance_allows_resume(persisted) is True
+    # The resume loads the same 16-bit weights, also with less free RAM.
+    assert persisted["load_in_4bit"] is False
+
+
+@pytest.mark.parametrize(
+    "model, device, load_mode",
+    [
+        # A CPU run that kept 4-bit weights stays one.
+        (
+            SimpleNamespace(_unsloth_cpu_4bit_skipped = None, is_loaded_in_4bit = True),
+            "cpu",
+            "runtime_4bit",
+        ),
+        # Nothing says what this one loaded.
+        (SimpleNamespace(), "cpu", None),
+        # A GPU never loads 16-bit weights instead.
+        (SimpleNamespace(_unsloth_cpu_4bit_skipped = "fits_in_ram"), "cuda", None),
+    ],
+)
+def test_other_4bit_requests_keep_their_load_mode(tmp_path, model, device, load_mode):
+    path = _model_snapshot(tmp_path, "org/model", "model-commit")
+    config = {
+        "model_name": "org/model",
+        "load_in_4bit": True,
+        "device_backend": device,
+        "model_snapshot_path": str(path),
+    }
+    event = build_worker_provenance_event(
+        config,
+        model,
+        model_load_target = str(path),
+        model_load_in_4bit = True,
+        dataset_loaded_from_exact_snapshot = False,
+    )
+    persisted = {**config, **normalize_worker_provenance_event(event, config)}
+    assert persisted["load_in_4bit"] is True
+    assert persisted[RESOURCE_PROVENANCE_KEY]["model_load_mode"] == load_mode
+    assert resource_provenance_allows_resume(persisted) is (load_mode is not None)
+
+
+def test_a_cpu_load_that_does_not_say_it_skipped_4bit_stays_refused(tmp_path):
+    """An embedding worker or the latest Transformers also reports 16-bit weights for a 4-bit request."""
+    path = _model_snapshot(tmp_path, "org/model", "model-commit")
+    config = {
+        "model_name": "org/model",
+        "load_in_4bit": True,
+        "device_backend": "cpu",
+        "model_snapshot_path": str(path),
+    }
+    event = build_worker_provenance_event(
+        config,
+        SimpleNamespace(),
+        model_load_target = str(path),
+        model_load_in_4bit = False,
+        dataset_loaded_from_exact_snapshot = False,
+    )
+    assert event["model"] == {
+        "status": "attested",
+        "repo_id": "org/model",
+        "snapshot_path": str(path),
+        "load_mode": "unquantized",
+    }
+    persisted = {**config, **normalize_worker_provenance_event(event, config)}
+    assert persisted["load_in_4bit"] is True
+    assert resource_provenance_allows_resume(persisted) is False
+
+
+def test_an_embedding_run_started_as_qlora_can_be_resumed(tmp_path):
+    """Its worker loads no model in 4-bit, so a recorded 4-bit load contradicted what it attested."""
+    from core.training.training import _build_training_worker_config
+
+    model = _model_snapshot(tmp_path, "org/encoder", "model-commit")
+    values = {
+        "model_name": "org/encoder",
+        "model_snapshot_path": str(model),
+        "actual_model_repo_id": "org/encoder",
+        "is_embedding": True,
+        "load_in_4bit": True,
+    }
+    config = _build_training_worker_config(values)
+    event = build_worker_provenance_event(
+        config,
+        SimpleNamespace(),
+        model_load_target = str(model),
+        model_load_in_4bit = False,
+        dataset_loaded_from_exact_snapshot = False,
+    )
+    persisted = {**config, **normalize_worker_provenance_event(event, config)}
+    assert resource_provenance_allows_resume(persisted) is True
+
+
 def test_a_4bit_run_declares_that_the_latest_sidecar_would_strand_it(tmp_path):
     """The upgrade gate must decide from stored config, since a sidecar install cannot be undone."""
     config, event, model, _dataset = _complete_event(tmp_path, load_in_4bit = True)
@@ -339,6 +452,56 @@ def test_resume_route_restores_attested_actual_model_repo(tmp_path):
     assert actual_repo_id == "org/actual-4bit"
     assert request.model_snapshot_path == str(actual)
     assert request.dataset_snapshot_path == str(dataset)
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_vision_target_policy_survives_repeated_resume(legacy):
+    from core.training.training import _build_training_worker_config, _sanitize_db_config
+    from models.training import TrainingStartRequest
+
+    route = _load_training_route()
+    request = TrainingStartRequest(
+        model_name = "org/model",
+        training_type = "LoRA/QLoRA",
+        format_type = "vision",
+        is_dataset_image = True,
+        hf_dataset = "org/data",
+    )
+    stored = _sanitize_db_config(_build_training_worker_config(request.model_dump()))
+    assert stored["auto_vision_targets"] is True
+    if legacy:
+        del stored["auto_vision_targets"]
+    for _ in range(2):
+        *_, overrides = route._prepare_resume_resource_provenance(request, {"config_json": stored})
+        values = {**request.model_dump(), **overrides, "resume_from_checkpoint": "checkpoint-5"}
+        stored = _sanitize_db_config(_build_training_worker_config(values))
+        assert stored["auto_vision_targets"] is not legacy
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_audio_holdout_survives_repeated_resume(legacy):
+    from core.training.training import _build_training_worker_config, _sanitize_db_config
+    from models.training import TrainingStartRequest
+
+    route = _load_training_route()
+    request = TrainingStartRequest(
+        model_name = "org/model",
+        training_type = "LoRA/QLoRA",
+        format_type = "auto",
+        is_dataset_audio = True,
+        hf_dataset = "org/data",
+        eval_split = "train",
+        eval_steps = 0.1,
+    )
+    stored = _sanitize_db_config(_build_training_worker_config(request.model_dump()))
+    assert stored["audio_holdout"] is True
+    if legacy:
+        del stored["audio_holdout"]
+    for _ in range(2):
+        *_, overrides = route._prepare_resume_resource_provenance(request, {"config_json": stored})
+        values = {**request.model_dump(), **overrides, "resume_from_checkpoint": "checkpoint-5"}
+        stored = _sanitize_db_config(_build_training_worker_config(values))
+        assert stored["audio_holdout"] is not legacy
 
 
 def test_4bit_attestation_rejects_full_precision_selected_snapshot(tmp_path):
@@ -1391,6 +1554,28 @@ def test_pending_current_hub_pins_are_not_treated_as_attested(tmp_path):
     }
 
     assert resource_provenance_allows_resume(config) is False
+
+
+@pytest.mark.parametrize("exact", [True, False])
+def test_a_resume_that_dies_while_loading_can_be_resumed_again(tmp_path, exact):
+    from core.training.provenance import initialize_resource_provenance
+
+    config = {
+        "model_name": "org/model",
+        "actual_model_repo_id": "org/model",
+        "model_snapshot_path": str(_model_snapshot(tmp_path, "org/model", "model-commit")),
+        "hf_dataset": "org/dataset",
+        "dataset_snapshot_path": str(_dataset_snapshot(tmp_path, "org/dataset", "dataset-commit")),
+        "load_in_4bit": False,
+        "resume_from_checkpoint": "/outputs/run/checkpoint-4",
+        "resume_model_load_mode": "unquantized",
+        "require_exact_model_resource": exact,
+        "require_exact_dataset_resource": exact,
+    }
+
+    initialize_resource_provenance(config)
+
+    assert resource_provenance_allows_resume(config) is exact
 
 
 def test_stop_and_save_before_attestation_allows_resume(monkeypatch):

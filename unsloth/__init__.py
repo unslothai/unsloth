@@ -15,10 +15,20 @@ from ._import_metadata_cache import install as _install_metadata_cache
 _metadata_cache_token = _install_metadata_cache(sys.modules.get(__name__))
 del _install_metadata_cache
 
+from ._import_stats import install as _install_import_stats
+
+_import_stats_token = _install_import_stats(sys.modules.get(__name__))
+del _install_import_stats
+
 from ._import_transformers_index import install as _install_transformers_index
 
 _install_transformers_index()
 del _install_transformers_index
+
+from ._triton_key import install as _install_triton_key
+
+_install_triton_key()
+del _install_triton_key
 
 _trl_modules_loaded_before = frozenset(x for x in sys.modules if x.startswith("trl."))
 _import_runs = True  # until all is imported; read by models._lazy_trainers
@@ -98,12 +108,10 @@ del _apply_nccl_default_env
 # Before CUDA starts, when NVIDIA's driver reads it.
 from ._cuda_build_threads import (
     build_gpu_code_on_several_threads as _build_gpu_code_on_several_threads,
-    patch_gpu_code_instead_of_rebuilding as _patch_gpu_code_instead_of_rebuilding,
 )
 
 _build_gpu_code_on_several_threads()
-_patch_gpu_code_instead_of_rebuilding()
-del _build_gpu_code_on_several_threads, _patch_gpu_code_instead_of_rebuilding
+del _build_gpu_code_on_several_threads
 
 # UNSLOTH_PARALLEL="dp=..,tp=..,pp=..,cp=.." -> UNSLOTH_TP_SIZE / UNSLOTH_PP_SIZE / UNSLOTH_CP_SIZE / UNSLOTH_FSDP2,
 # before anything below reads those. A conflict with a variable set by hand raises here, on every rank.
@@ -368,6 +376,14 @@ if _IS_MLX:
     except Exception:
         pass
     try:
+        from ._config_versions import (
+            fix_transformers_configs_of_other_versions as _fix_config_versions,
+        )
+        _fix_config_versions()
+        del _fix_config_versions
+    except Exception:
+        pass
+    try:
         # Same reason: MLX loads hub configs and saves tokenizers through transformers too.
         from .import_fixes import (
             fix_transformers_untrusted_config_fields as _fix_untrusted_config,
@@ -384,6 +400,14 @@ if _IS_MLX:
     except Exception:
         pass
     try:
+        from ._tokenizer_conversion import (
+            fix_transformers_repeated_tokenizer_conversion as _fix_tokenizer_conversion,
+        )
+        _fix_tokenizer_conversion()
+        del _fix_tokenizer_conversion
+    except Exception:
+        pass
+    try:
         from .import_fixes import fix_gemma4_string_tool_arguments as _fix_gemma4_tool_args
         _fix_gemma4_tool_args()
         del _fix_gemma4_tool_args
@@ -393,12 +417,14 @@ if _IS_MLX:
         # MLX can load hub checkpoints through transformers too; a no-op where its quantizers are absent.
         from .import_fixes import (
             fix_transformers_quantizer_unquantized_converters as _fix_unquantized_converters,
+            fix_transformers_4_global_scale_cast as _fix_global_scale_cast,
             fix_transformers_awq_gptqmodel_meta_import as _fix_awq_import,
         )
 
         _fix_unquantized_converters()
+        _fix_global_scale_cast()
         _fix_awq_import()
-        del _fix_unquantized_converters, _fix_awq_import
+        del _fix_unquantized_converters, _fix_global_scale_cast, _fix_awq_import
     except Exception:
         pass
     try:
@@ -562,6 +588,9 @@ if _IS_MLX:
             elif kwargs.get("dtype") is None:
                 kwargs["dtype"] = "float16"
         model, tokenizer = FastMLXModel.from_pretrained(*args, **kwargs)
+        if kwargs.get("fix_tokenizer", True):
+            from ._chat_template_repairs import repair_mlx_tokenizer
+            repair_mlx_tokenizer(model, tokenizer, args[0] if args else kwargs.get("model_name"))
         try:
             from unsloth_zoo.mlx import vllm_utils
         except ImportError:  # a zoo build older than vllm-metal support keeps MLX generation
@@ -580,6 +609,10 @@ if _IS_MLX:
             vllm_utils.attach_vllm_engine(model, engine)
             model.load_lora = _types.MethodType(vllm_utils.load_lora, model)
         return model, tokenizer
+
+    from ._no_network import loads_without_network
+
+    _mlx_from_pretrained = loads_without_network(_mlx_from_pretrained)
 
     class FastLanguageModel:
         @staticmethod
@@ -640,7 +673,8 @@ if _IS_MLX:
             import re
             import mlx.core as mx
 
-            info = mx.device_info() if hasattr(mx, "device_info") else mx.metal.device_info()
+            # Name the GPU: with a CPU default device a bare call describes the CPU.
+            info = mx.device_info(mx.gpu) if hasattr(mx, "device_info") else mx.metal.device_info()
             # Family over name (VMs report "Apple Paravirtual device"); matches zoo's _apple_bf16_supported.
             match = re.fullmatch(r"applegpu_g(\d+)[a-z]", str(info.get("architecture", "") or ""))
             if match:
@@ -672,7 +706,7 @@ if _IS_MLX:
         """Return MLX device stats, peak memory, and total memory in GiB."""
         import mlx.core as mx
 
-        info = mx.device_info()
+        info = mx.device_info(mx.gpu)
         total = info.get("memory_size") or info.get("max_recommended_working_set_size") or 0
         stats = _UnslothDeviceStats(info.get("device_name", "Apple GPU"), total)
         max_memory = _bytes_to_gb(total) or 1.0
@@ -1596,6 +1630,10 @@ if _IS_MLX:
             if name == "DataCollatorForLanguageModeling":
                 # Plain causal padding is fine; MLM masking changes semantics.
                 return not bool(getattr(collator, "mlm", False))
+            if not klass.__module__.startswith("transformers.") and (
+                {"__call__", "torch_call", "numpy_call"} & set(vars(klass))
+            ):
+                return False
         return False
 
     _MLX_VISION_COLLATOR_FORWARDED_KWARGS = frozenset(
@@ -2283,7 +2321,7 @@ if _IS_MLX:
                 "optimizers",
                 "peft_config",
             ),
-            ("reward_funcs", "reward_processing_classes"),
+            ("reward_funcs", "reward_processing_classes", "teacher_model"),
             True,
         ),
         (
@@ -2486,6 +2524,14 @@ else:
 
     # Both backends: the CPU path never runs _gpu_init.
     try:
+        from ._tokenizer_conversion import (
+            fix_transformers_repeated_tokenizer_conversion as _fix_tokenizer_conversion,
+        )
+        _fix_tokenizer_conversion()
+        del _fix_tokenizer_conversion
+    except Exception:
+        pass
+    try:
         from .import_fixes import fix_transformers_deepseek_v41_native as _fix_dsv41
         _fix_dsv41()
         del _fix_dsv41
@@ -2503,6 +2549,24 @@ else:
         )
         _fix_mistral_tokenizer()
         del _fix_mistral_tokenizer
+    except Exception:
+        pass
+    try:
+        from .import_fixes import fix_transformers_lora_of_a_bare_encoder as _fix_encoder_lora
+        _fix_encoder_lora()
+        del _fix_encoder_lora
+    except Exception:
+        pass
+    try:
+        from .import_fixes import fix_transformers_adapter_tensor_names as _fix_adapter_names
+        _fix_adapter_names()
+        del _fix_adapter_names
+    except Exception:
+        pass
+    try:
+        from ._saved_layouts import install as _install_saved_layouts
+        _install_saved_layouts()
+        del _install_saved_layouts
     except Exception:
         pass
     try:
@@ -2652,6 +2716,13 @@ try:
 except Exception:
     pass
 
+try:
+    from .import_fixes import fix_transformers_sentencepiece_protobuf as _fix_sentencepiece_protobuf
+    _fix_sentencepiece_protobuf()
+    del _fix_sentencepiece_protobuf
+except Exception:
+    pass
+
 # GPU backend only: the CPU backend (and MLX) never loads unsloth.kernels, and sets no compile cache tag.
 if not globals().get("_IS_CPU_BACKEND", True):
     try:
@@ -2676,6 +2747,11 @@ if not globals().get("_IS_CPU_BACKEND", True):
         del _require_marker
     except Exception:
         pass
+
+from ._import_stats import uninstall as _uninstall_import_stats
+
+_uninstall_import_stats(_import_stats_token)
+del _uninstall_import_stats, _import_stats_token
 
 from ._import_metadata_cache import uninstall as _uninstall_metadata_cache
 

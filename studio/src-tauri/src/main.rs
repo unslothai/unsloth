@@ -29,6 +29,8 @@ mod desktop_updater;
 mod diagnostics;
 mod elevated_file_picker;
 #[cfg(target_os = "linux")]
+mod frame_memory;
+#[cfg(target_os = "linux")]
 mod gdk_refresh_rate;
 mod gpu_rendering;
 mod install;
@@ -57,6 +59,7 @@ mod preflight;
 mod process;
 mod process_identity;
 mod renderer_recovery;
+mod saved_files;
 mod shell_path;
 mod spellcheck_language;
 mod staged_update;
@@ -135,6 +138,9 @@ static TRAY_ICON_SHOWN: AtomicBool = AtomicBool::new(false);
 /// Stored apart from the OS entry, since uninstallers and cleaners can silently delete the Windows Run value.
 const LAUNCH_AT_LOGIN_PREFERENCE: OnOffPreference =
     OnOffPreference::new("launch-at-login-v1", "launch-at-login");
+
+const LAUNCH_AT_LOGIN_RESTORED: OnOffPreference =
+    OnOffPreference::new("launch-at-login-restored-v1", "restored launch-at-login");
 
 struct CloseToTrayState(AtomicBool);
 
@@ -367,9 +373,14 @@ fn store_launch_at_login_preference(app: &tauri::AppHandle, enabled: bool) {
             if let Err(error) = LAUNCH_AT_LOGIN_PREFERENCE.write(&dir, enabled) {
                 warn!("Could not record the launch-at-login preference: {error}");
             }
+            clear_launch_at_login_restored(&dir);
         }
         Err(error) => warn!("Could not determine app configuration directory: {error}"),
     }
+}
+
+fn clear_launch_at_login_restored(config_dir: &Path) {
+    let _ = fs::remove_file(LAUNCH_AT_LOGIN_RESTORED.path(config_dir));
 }
 
 fn stored_launch_at_login_preference(app: &tauri::AppHandle) -> Option<bool> {
@@ -586,6 +597,28 @@ fn harden_autostart_entry(app: &tauri::AppHandle) {
     rewrite_macos_launch_agent(app);
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_run_value_is_current(value: &str, exe: &str) -> bool {
+    quoted_windows_run_command(&format!("{exe} {}", AUTOSTART_ARGS.join(" "))).as_deref()
+        == Some(value)
+}
+
+/// False while enable() can still clear a value an older elevated build left in HKLM.
+#[cfg(windows)]
+fn windows_autostart_entry_is_current(name: &str, exe: &str) -> bool {
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE};
+    use winreg::RegKey;
+
+    let run_value = |hive, access| {
+        RegKey::predef(hive)
+            .open_subkey_with_flags(r"Software\Microsoft\Windows\CurrentVersion\Run", access)
+            .and_then(|run| run.get_value::<String, _>(name))
+    };
+    run_value(HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE | KEY_SET_VALUE).is_err()
+        && run_value(HKEY_CURRENT_USER, KEY_QUERY_VALUE)
+            .is_ok_and(|value| windows_run_value_is_current(&value, exe))
+}
+
 /// auto-launch writes the Run value unquoted, breaking spaced paths. None if already quoted.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn quoted_windows_run_command(value: &str) -> Option<String> {
@@ -639,6 +672,25 @@ fn should_restore_autostart_entry(
     stored == Some(true) && !entry_present && !disabled
 }
 
+/// Restores once: rewriting an entry deleted again looks like malware, so turn the setting off.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn restore_autostart_entry_once(config_dir: &Path) -> bool {
+    if LAUNCH_AT_LOGIN_RESTORED.read(config_dir) == Some(true) {
+        info!("The \"Run Unsloth at login\" entry was deleted again; turning the setting off.");
+        if let Err(error) = LAUNCH_AT_LOGIN_PREFERENCE.write(config_dir, false) {
+            warn!("Could not record the launch-at-login preference: {error}");
+        }
+        clear_launch_at_login_restored(config_dir);
+        return false;
+    }
+    if let Err(error) = LAUNCH_AT_LOGIN_RESTORED.write(config_dir, true) {
+        warn!("Could not record the restored launch-at-login entry: {error}");
+        return false;
+    }
+    info!("The \"Run Unsloth at login\" entry is gone but was last set to on; restoring it.");
+    true
+}
+
 /// Unreadable registry reads as present and disabled, which restores nothing.
 #[cfg(windows)]
 fn windows_autostart_entry_state(app: &tauri::AppHandle) -> (bool, bool) {
@@ -670,17 +722,11 @@ fn restore_missing_autostart_entry(app: &tauri::AppHandle) -> bool {
     #[cfg(windows)]
     {
         let (present, disabled) = windows_autostart_entry_state(app);
-        let restore = should_restore_autostart_entry(
-            stored_launch_at_login_preference(app),
-            present,
-            disabled,
-        );
-        if restore {
-            info!(
-                "The \"Run Unsloth at login\" entry is gone but was last set to on; restoring it."
-            );
-        }
-        restore
+        should_restore_autostart_entry(stored_launch_at_login_preference(app), present, disabled)
+            && app
+                .path()
+                .app_config_dir()
+                .is_ok_and(|dir| restore_autostart_entry_once(&dir))
     }
     #[cfg(not(windows))]
     {
@@ -844,6 +890,18 @@ fn reconcile_autostart_entry(app: &tauri::AppHandle) {
         // Adopt an entry made before a record was kept, so its deletion can be undone.
         if stored_launch_at_login_preference(app).is_none() {
             store_launch_at_login_preference(app, true);
+        }
+        #[cfg(windows)]
+        {
+            if let Ok(dir) = app.path().app_config_dir() {
+                clear_launch_at_login_restored(&dir);
+            }
+            let name = &app.package_info().name;
+            if std::env::current_exe().is_ok_and(|exe| {
+                windows_autostart_entry_is_current(name, &exe.display().to_string())
+            }) {
+                return;
+            }
         }
     } else if !restore_missing_autostart_entry(app) {
         return;
@@ -1246,58 +1304,60 @@ fn install_is_active(app: &tauri::AppHandle) -> bool {
     install::is_install_running(&state)
 }
 
-fn confirm_quit_during_training(app: &tauri::AppHandle) -> bool {
+fn confirm_warning(
+    app: &tauri::AppHandle,
+    title: &str,
+    message: &str,
+    proceed: &str,
+    keep: &str,
+) -> bool {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
+    app.dialog()
+        .message(message)
+        .kind(MessageDialogKind::Warning)
+        .title(title)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            proceed.to_string(),
+            keep.to_string(),
+        ))
+        .blocking_show()
+}
+
+fn confirm_quit_during_training(app: &tauri::AppHandle) -> bool {
     if !training_is_active(app) {
         return true;
     }
-    app.dialog()
-        .message(
-            "Training is starting or still running. Quitting now can stop the \
-             run and lose progress since the last checkpoint.",
-        )
-        .kind(MessageDialogKind::Warning)
-        .title("Training in progress")
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "Quit anyway".to_string(),
-            "Keep training".to_string(),
-        ))
-        .blocking_show()
+    confirm_warning(
+        app,
+        "Training in progress",
+        "Training is starting or still running. Quitting now can stop the \
+         run and lose progress since the last checkpoint.",
+        "Quit anyway",
+        "Keep training",
+    )
 }
 
 fn confirm_update_during_training(app: &tauri::AppHandle) -> bool {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-
-    app.dialog()
-        .message(
-            "Training is starting or still running. Updating now stops the \
-             run and loses progress since the last checkpoint.",
-        )
-        .kind(MessageDialogKind::Warning)
-        .title("Training in progress")
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "Update anyway".to_string(),
-            "Keep training".to_string(),
-        ))
-        .blocking_show()
+    confirm_warning(
+        app,
+        "Training in progress",
+        "Training is starting or still running. Updating now stops the \
+         run and loses progress since the last checkpoint.",
+        "Update anyway",
+        "Keep training",
+    )
 }
 
 fn confirm_update_during_downloads(app: &tauri::AppHandle) -> bool {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-
-    app.dialog()
-        .message(
-            "Downloads are still running. Updating now stops the backend and \
-             cancels the downloads in progress.",
-        )
-        .kind(MessageDialogKind::Warning)
-        .title("Downloads in progress")
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "Update anyway".to_string(),
-            "Keep downloading".to_string(),
-        ))
-        .blocking_show()
+    confirm_warning(
+        app,
+        "Downloads in progress",
+        "Downloads are still running. Updating now stops the backend and \
+         cancels the downloads in progress.",
+        "Update anyway",
+        "Keep downloading",
+    )
 }
 
 /// renderer-owned downloads, shell updates and unsaved transcripts must also protect native quit.
@@ -1345,106 +1405,78 @@ fn current_renderer_activity(app: &tauri::AppHandle) -> RendererActivity {
 }
 
 fn confirm_quit_with_unsaved_transcript(app: &tauri::AppHandle) -> bool {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-
     if !current_renderer_activity(app).unsaved_transcript {
         return true;
     }
-    app.dialog()
-        .message("A transcript could not be saved. Download a copy before quitting to keep it.")
-        .kind(MessageDialogKind::Warning)
-        .title("Unsaved transcript")
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "Quit anyway".to_string(),
-            "Keep open".to_string(),
-        ))
-        .blocking_show()
+    confirm_warning(
+        app,
+        "Unsaved transcript",
+        "A transcript could not be saved. Download a copy before quitting to keep it.",
+        "Quit anyway",
+        "Keep open",
+    )
 }
 
 fn confirm_quit_during_shell_update(app: &tauri::AppHandle) -> bool {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-
     if !current_renderer_activity(app).shell_update {
         return true;
     }
-    app.dialog()
-        .message(
-            "The app update is still installing. Quitting now interrupts the \
-             installer part-way and can leave the app half-updated.",
-        )
-        .kind(MessageDialogKind::Warning)
-        .title("Update in progress")
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "Quit anyway".to_string(),
-            "Keep updating".to_string(),
-        ))
-        .blocking_show()
+    confirm_warning(
+        app,
+        "Update in progress",
+        "The app update is still installing. Quitting now interrupts the \
+         installer part-way and can leave the app half-updated.",
+        "Quit anyway",
+        "Keep updating",
+    )
 }
 
 fn confirm_quit_during_downloads(app: &tauri::AppHandle) -> bool {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-
     if !current_renderer_activity(app).downloads {
         return true;
     }
-    app.dialog()
-        .message(
-            "Downloads are still running. Quitting now stops the backend and \
-             cancels the downloads in progress.",
-        )
-        .kind(MessageDialogKind::Warning)
-        .title("Downloads in progress")
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "Quit anyway".to_string(),
-            "Keep downloading".to_string(),
-        ))
-        .blocking_show()
+    confirm_warning(
+        app,
+        "Downloads in progress",
+        "Downloads are still running. Quitting now stops the backend and \
+         cancels the downloads in progress.",
+        "Quit anyway",
+        "Keep downloading",
+    )
 }
 
 /// Cleanup SIGTERMs the installer, breaking the venv. Never call from RunEvent::Exit: no dialogs there.
 fn confirm_quit_during_install(app: &tauri::AppHandle) -> bool {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-
     if !install_is_active(app) {
         return true;
     }
-    app.dialog()
-        .message(
-            "Unsloth is still installing. Quitting now stops it part-way and \
-             leaves the installation incomplete, so it will need to be repaired before \
-             it can start.",
-        )
-        .kind(MessageDialogKind::Warning)
-        .title("Installation in progress")
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "Quit anyway".to_string(),
-            "Keep installing".to_string(),
-        ))
-        .blocking_show()
+    confirm_warning(
+        app,
+        "Installation in progress",
+        "Unsloth is still installing. Quitting now stops it part-way and \
+         leaves the installation incomplete, so it will need to be repaired before \
+         it can start.",
+        "Quit anyway",
+        "Keep installing",
+    )
 }
 
 fn confirm_quit_during_update(app: &tauri::AppHandle) -> bool {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-
     let Some(update_state) = app.try_state::<update::UpdateState>() else {
         return true;
     };
     if !update::is_update_running(&update_state) {
         return true;
     }
-    app.dialog()
-        .message(
-            "Unsloth is still updating. Quitting now stops it part-way and \
-             leaves the installation incomplete, so it will need to be repaired before \
-             it can start.",
-        )
-        .kind(MessageDialogKind::Warning)
-        .title("Update in progress")
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "Quit anyway".to_string(),
-            "Keep updating".to_string(),
-        ))
-        .blocking_show()
+    confirm_warning(
+        app,
+        "Update in progress",
+        "Unsloth is still updating. Quitting now stops it part-way and \
+         leaves the installation incomplete, so it will need to be repaired before \
+         it can start.",
+        "Quit anyway",
+        "Keep updating",
+    )
 }
 
 /// Let a later exit run cleanup again after a cancelled or failed installer spent the guard.
@@ -2304,7 +2336,7 @@ fn extend_csp_with_hf_endpoints<R: tauri::Runtime>(context: &mut tauri::Context<
 fn main() {
     // AppRun's host-stack probe: answer and exit before anything else loads or logs.
     #[cfg(target_os = "linux")]
-    if let Some(code) = appimage_webkit::run_probe() {
+    if let Some(code) = appimage_webkit::run_probe().or_else(appimage_webkit::run_plugin_list) {
         std::process::exit(code);
     }
     #[cfg(target_os = "linux")]
@@ -2344,11 +2376,12 @@ fn main() {
     let mut gpu_fallback_active = gpu_child.fallback.is_some();
     #[cfg(target_os = "linux")]
     let webkit_rendering =
-        linux_webkit::configure_renderer(gpu_setting, |webkit_version, wayland_session| {
+        linux_webkit::configure_renderer(gpu_setting, |webkit_version, wayland_session, shm| {
             let key = gpu_rendering::HostKey {
                 webkit_version,
                 nvidia_driver: linux_webkit::nvidia_driver_version_line(),
                 wayland_session,
+                shared_memory: shm,
             };
             if let Some(dir) = config_dir.as_deref() {
                 match gpu_rendering::check_unsafe_flag(dir, &key) {
@@ -2372,6 +2405,7 @@ fn main() {
                 webkit_version: webkit_rendering.webkit_version,
                 nvidia_driver: linux_webkit::nvidia_driver_version_line(),
                 wayland_session: webkit_rendering.wayland_session,
+                shared_memory: webkit_rendering.shared_memory_host,
             };
             let log_path = tauri_log_path();
             let log = |line: &str| append_supervisor_log(log_path.as_deref(), line);
@@ -2420,10 +2454,12 @@ fn main() {
         gpu_setting,
         gpu_fallback_active,
         webkit_rendering.env_override,
+        // Shared-memory hosts never take the GPU path the warning is about.
         gpu_rendering::old_webkit_warning(
             webkit_rendering.webkit_version,
             webkit_rendering.wayland_session,
-        ),
+        )
+        .filter(|_| !webkit_rendering.shared_memory_host),
         linux_webkit::old_nvidia_driver_warning(
             webkit_rendering.nvidia_driver_branch,
             webkit_rendering.wayland_session,
@@ -2577,6 +2613,7 @@ fn main() {
         .manage(elevated_file_picker::ElevatedPickRegistry::default())
         .manage(native_file_dialogs::ChatImportBatchRegistry::default())
         .manage(native_file_dialogs::NativeSaveRegistry::default())
+        .manage(saved_files::SavedFiles::default())
         .manage(browser_webview::new_browser_views())
         .manage(browser_webview::new_browser_capture_rules())
         .manage(browser_downloads::new_browser_downloads())
@@ -2682,6 +2719,8 @@ fn main() {
             native_file_dialogs::pick_native_download_directory,
             native_file_dialogs::save_native_file_in_directory,
             native_file_dialogs::release_native_download_directory,
+            saved_files::saved_file_reveal,
+            saved_files::saved_file_open,
             native_file_dialogs::download_logs_to_downloads,
             native_file_dialogs::pick_native_chat_import,
             native_file_dialogs::read_native_chat_import_chunk,
@@ -2697,8 +2736,10 @@ fn main() {
             native_intents::register_native_dataset_path,
             native_intents::read_native_attachment_file,
             native_intents::pick_native_model,
+            native_intents::pick_native_dataset,
             native_intents::pick_hugging_face_cache_dir,
             native_intents::pick_native_model_folder,
+            native_intents::pick_native_working_folder,
             native_intents::pick_native_document_folder,
             native_intents::consume_native_path_token,
             native_intents::register_artifact_path,
@@ -2781,8 +2822,9 @@ fn main() {
             if let Err(error) = desktop_backend_owner::ensure_installed_studio_root_id() {
                 warn!("Desktop backend ownership id unavailable: {error}");
             }
-            // After the staged-update reconcile, so the preflight's `-h` overlaps the webview load.
-            preflight::start_launch_cli_probe();
+            preflight::start_launch_cli_probe(commands::start_backend_at_launch(
+                app.handle().clone(),
+            ));
             #[cfg(any(target_os = "linux", all(debug_assertions, windows)))]
             {
                 use tauri_plugin_deep_link::DeepLinkExt;
@@ -2795,7 +2837,13 @@ fn main() {
             #[cfg(target_os = "linux")]
             setup_linux_media_permissions(app)?;
             #[cfg(target_os = "linux")]
+            appimage_webkit::list_plugins_in_background();
+            #[cfg(target_os = "linux")]
             keep_resizable_across_first_configure(app)?;
+            #[cfg(target_os = "linux")]
+            if let Some(Ok(window)) = app.get_webview_window("main").map(|w| w.gtk_window()) {
+                frame_memory::reuse_frames(&window);
+            }
             #[cfg(all(windows, not(debug_assertions)))]
             setup_windows_browser_guards(app)?;
             #[cfg(any(target_os = "linux", windows))]
@@ -3241,6 +3289,40 @@ media-src 'self' https:"
     }
 
     #[test]
+    fn a_deleted_entry_is_restored_once_and_then_stays_off() {
+        let dir = tempfile::tempdir().unwrap();
+        LAUNCH_AT_LOGIN_PREFERENCE.write(dir.path(), true).unwrap();
+
+        assert!(restore_autostart_entry_once(dir.path()));
+        assert_eq!(LAUNCH_AT_LOGIN_PREFERENCE.read(dir.path()), Some(true));
+
+        assert!(!restore_autostart_entry_once(dir.path()));
+        assert_eq!(LAUNCH_AT_LOGIN_PREFERENCE.read(dir.path()), Some(false));
+        assert_eq!(LAUNCH_AT_LOGIN_RESTORED.read(dir.path()), None);
+    }
+
+    #[test]
+    fn a_restored_entry_that_stayed_can_be_restored_again() {
+        let dir = tempfile::tempdir().unwrap();
+        LAUNCH_AT_LOGIN_PREFERENCE.write(dir.path(), true).unwrap();
+
+        assert!(restore_autostart_entry_once(dir.path()));
+        clear_launch_at_login_restored(dir.path());
+        assert!(restore_autostart_entry_once(dir.path()));
+        assert_eq!(LAUNCH_AT_LOGIN_PREFERENCE.read(dir.path()), Some(true));
+    }
+
+    #[test]
+    fn only_the_quoted_command_of_this_app_counts_as_current() {
+        let exe = r"C:\Users\A B\AppData\Local\Unsloth\unsloth.exe";
+
+        assert!(windows_run_value_is_current(&format!("\"{exe}\" --hidden"), exe));
+        assert!(!windows_run_value_is_current(&format!("{exe} --hidden"), exe));
+        assert!(!windows_run_value_is_current(&format!("\"{exe}\""), exe));
+        assert!(!windows_run_value_is_current(r#""C:\Old\unsloth.exe" --hidden"#, exe));
+    }
+
+    #[test]
     fn startup_approved_bytes_are_read_from_the_state_byte() {
         assert!(!startup_approved_disabled(&[
             0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
@@ -3307,7 +3389,13 @@ media-src 'self' https:"
             enable_windows_autostart(&name, &exe).unwrap();
             assert!(has(HKEY_CURRENT_USER, &name));
             assert!(!has(HKEY_LOCAL_MACHINE, &name));
+            assert!(!windows_autostart_entry_is_current(&name, &exe));
         }
+        RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey_with_flags(RUN, KEY_SET_VALUE)
+            .and_then(|run| run.set_value(&name, &format!("\"{exe}\" --hidden")))
+            .unwrap();
+        assert!(windows_autostart_entry_is_current(&name, &exe));
         let launcher = windows_autostart_builder(&name, &exe).build().unwrap();
         launcher.disable().unwrap();
         assert!(!has(HKEY_CURRENT_USER, &name));

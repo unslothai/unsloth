@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+import types
 
 import pytest
 
@@ -73,6 +74,61 @@ def _inductor_error():
     return InductorError(subprocess.CalledProcessError(1, ["clang-cl.exe", "hip_utils.c"]), None)
 
 
+def _no_triton_error(name):
+    from torch._inductor import exc
+
+    kind = getattr(exc, name, None)
+    if kind is None:
+        pytest.skip(f"this torch has no {name}")
+    if name == "TritonMissing":
+        return kind(None)
+    card = types.SimpleNamespace(name = "NVIDIA GeForce GTX 1080 Ti", major = 6, minor = 1)
+    return kind(card, None)
+
+
+@pytest.mark.parametrize("name", ["GPUTooOldForTriton", "TritonMissing"])
+def test_a_gguf_layer_runs_eager_where_triton_cannot(monkeypatch, name):
+    from core.inference import diffusion_gguf_exact as ex
+
+    error = _no_triton_error(name)
+    qtype = gguf_utils.gguf.GGMLQuantizationType.Q4_K
+    raw = torch.randint(0, 200, (4, 144), dtype = torch.uint8, generator = torch.manual_seed(0))
+    raw[:, :4] = torch.tensor([0, 60, 0, 60], dtype = torch.uint8)
+    layer = gguf_utils.GGUFLinear(256, 4, bias = False, compute_dtype = torch.float16)
+    layer.weight = gguf_utils.GGUFParameter(raw, quant_type = qtype)
+    x = torch.ones(2, 256, dtype = torch.float16) / 1024
+    want = layer(x)
+    assert torch.isfinite(want).all() and want.abs().max() > 0
+
+    gc.install_compiled_dequant()
+    gc.uninstall_all()
+    calls = []
+
+    def compile_on_an_old_card(fn, **kwargs):
+        def compiled(*args, **kw):
+            calls.append(fn)
+            raise error
+
+        return compiled
+
+    monkeypatch.setattr(torch, "compile", compile_on_an_old_card)
+    ex.install_exact_dequant()
+    assert gc.install_compiled_dequant() is True
+    first = layer(x)
+    assert calls, "the compiled path was not taken"
+    tried = len(calls)
+    assert torch.equal(layer(x), first)
+    assert len(calls) == tried
+    assert torch.allclose(first, want, rtol = 1e-2)
+    assert gc.compile_error().startswith(name)
+
+
+@pytest.mark.parametrize("name", ["GPUTooOldForTriton", "TritonMissing"])
+def test_every_compile_guard_knows_that_triton_cannot_run(name):
+    from core.inference import diffusion_speed
+    assert diffusion_speed.is_compile_failure(_no_triton_error(name))
+
+
 def test_compile_failure_falls_back_to_eager():
     calls: list = []
 
@@ -133,6 +189,31 @@ def test_non_compile_errors_still_raise(exc):
     guarded = gc._guard(compiled, lambda t: t, None)
     with pytest.raises(type(exc)):
         guarded(torch.ones(1))
+
+
+def test_a_card_too_old_for_triton_leaves_the_compile_to_the_others(monkeypatch):
+    from core import _triton_guard
+
+    monkeypatch.setattr(
+        _triton_guard, "card_below_triton", lambda index = None: "GTX 1080" if index == 1 else None
+    )
+    calls: list = []
+
+    class Packed:
+        def __init__(self, index):
+            self.device = torch.device("cuda", index)
+
+    def compiled(t):
+        calls.append(("compiled", t.device.index))
+        if t.device.index == 1:
+            raise _no_triton_error("GPUTooOldForTriton")
+
+    guarded = gc._guard(
+        compiled, lambda t: calls.append(("eager", t.device.index)), logging.getLogger("t")
+    )
+    for index in (0, 1, 1, 0):
+        guarded(Packed(index))
+    assert calls == [("compiled", 0), ("compiled", 1), ("eager", 1), ("eager", 1), ("compiled", 0)]
 
 
 def test_installed_dequant_survives_a_failing_compile(monkeypatch):

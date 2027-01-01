@@ -52,7 +52,9 @@ def parse_header(
     arch_only: bool = False,
 ) -> tuple[Optional[str], dict[str, int]]:
     """A quant type gguf predates is sized from the next tensor offset or file_size, like the launch scanner."""
-    from gguf.constants import GGML_QUANT_SIZES
+    from utils.native_parts import gguf_constants
+
+    sizes = gguf_constants().GGML_QUANT_SIZES
 
     pos = 0
 
@@ -134,7 +136,7 @@ def parse_header(
         offsets.append(offset)
         if name not in _WANTED:
             continue
-        block = GGML_QUANT_SIZES.get(ggml_type)
+        block = sizes.get(ggml_type)
         if block is None:
             unsized.append((name.decode("utf-8", "replace"), offset))
             continue

@@ -13,6 +13,7 @@ import threading as _threading
 from typing import Any, Callable, Optional
 
 from core._torchao_stub import is_stubbed, torch_is_rocm
+from .diffusion_load_stop import raise_if_load_stopped
 from .diffusion_native_quant import (
     int8_act_disabled,
     int8_act_requested,
@@ -258,6 +259,7 @@ def quantize_streamed_weight_only(
         else:
             wrap_small_m_linears(transformer, names)
     except Exception as exc:  # noqa: BLE001 - optimisation only: the rest of the build stands
+        raise_if_load_stopped()
         _warn(logger, f"{scheme}:streamed weight-only", exc)
         return ()
     try:
@@ -316,6 +318,7 @@ def apply_fp8_weight_only(
             or not any(token in fqn for token in tokens)
         ):
             continue
+        raise_if_load_stopped()
         with torch.no_grad():
             dense = weight.dequantize().contiguous()
         module.weight = torch.nn.Parameter(dense, requires_grad = False)
@@ -620,7 +623,7 @@ _AUTO_LADDER: tuple[tuple[tuple[int, int], tuple[str, ...]], ...] = (
         (TQ_INT8, TQ_FP8, TQ_MXFP8),
     ),  # Blackwell sm_100+
     ((8, 9), (TQ_INT8, TQ_FP8)),  # Ada sm_89 / Hopper sm_90
-    ((8, 0), (TQ_INT8,)),  # Ampere sm_80 / sm_86
+    ((8, 0), (TQ_INT8,)),
 )
 # Blackwell Ultra (sm_103 only, matched exactly): its tensor cores drop nearly all dense INT8 throughput.
 _SM103_CAP = (10, 3)
@@ -978,6 +981,7 @@ def plan_precision_options(
     target: Any = None,
     offload: Optional[bool] = None,
     modular: bool = False,
+    refusal: Optional[Callable[[str], Optional[str]]] = None,
 ) -> Optional[dict[str, Optional[str]]]:
     if not family:
         return None
@@ -995,6 +999,7 @@ def plan_precision_options(
             model_kind = model_kind,
             offload = offload,
             modular = modular,
+            refusal = refusal,
         )
     except Exception:  # noqa: BLE001 -- a plan never fails over its precision hints
         return None
@@ -1010,6 +1015,7 @@ def precision_options(
     model_kind: Optional[str] = "pipeline",
     offload: Optional[bool] = None,
     modular: bool = False,
+    refusal: Optional[Callable[[str], Optional[str]]] = None,
 ) -> dict[str, Optional[str]]:
     """Never raises or starts CUDA; None if an explicit request may pass or nvfp4 is only switched off."""
     options: dict[str, Optional[str]] = {scheme: None for scheme in TQ_SCHEMES}
@@ -1045,6 +1051,8 @@ def precision_options(
                 options[scheme] = (
                     f"{scheme.upper()} failed this GPU's kernel probe: the GEMM this scheme needs did not run here"
                 )
+            if options[scheme] is None and refusal is not None:
+                options[scheme] = refusal(scheme)
         except Exception:  # noqa: BLE001 -- an unanswerable lookup rules nothing out
             options[scheme] = None
     return options
@@ -1064,6 +1072,8 @@ def torchao_unavailable_reason() -> Optional[str]:
         reason = "this platform ships a torchao stub whose quantize_ is a no-op"
     else:
         try:
+            from utils.torch_warmup import gate_torchao_import
+            gate_torchao_import()
             from torchao.quantization import quantize_  # noqa: F401
         except Exception as exc:  # noqa: BLE001 - any import failure means the same thing here
             import logging
@@ -1220,6 +1230,31 @@ def mark_source_precision(module: Any, precision: str) -> Any:
     except Exception:  # noqa: BLE001 -- a marker must never fail the load it describes
         pass
     return module
+
+
+def _bnb_precision(module: Any) -> Optional[str]:
+    for flag, label in (("is_loaded_in_4bit", "bnb-4bit"), ("is_loaded_in_8bit", "bnb-8bit")):
+        if getattr(module, flag, False) is True:
+            return label
+    return None
+
+
+def stored_text_encoder_precision(pipe: Any) -> Optional[str]:
+    """As stored_transformer_precision, for the largest text encoder that is pre-quantized."""
+    names = ("text_encoder_3", "text_encoder_2", "text_encoder")
+    found = (_bnb_precision(getattr(pipe, name, None)) for name in names)
+    return next((label for label in found if label), None)
+
+
+def stored_transformer_precision(pipe: Any) -> Optional[str]:
+    """The precision a pre-quantized checkpoint was published in; its compute dtype does not say."""
+    for _, module in denoiser_modules(pipe):
+        if label := _bnb_precision(module):
+            return label
+        marked = getattr(module, SOURCE_PRECISION_ATTR, None)
+        if isinstance(marked, str):
+            return marked
+    return None
 
 
 _NARROW_STORED_DTYPES: dict[str, str] = {
@@ -1707,7 +1742,7 @@ def rdna_auto_w8a8_reason(target: Any, family: Optional[str]) -> Optional[str]:
 _FAMILY_RDNA_EXPLICIT_W8A8: dict[str, str] = _profile_table("rdna_explicit_w8a8", quant = True)
 
 RDNA_EXPLICIT_W8A8_ARCHS = frozenset({"gfx1151"})
-RDNA_EXPLICIT_W8A8_FAMILY_ARCHS = {"krea-2": frozenset({"gfx1201"})}
+RDNA_EXPLICIT_W8A8_FAMILY_ARCHS = {"krea-2": frozenset({"gfx1200", "gfx1201"})}
 RDNA_EXPLICIT_W8A8_COMPILED_ONLY = frozenset({"krea-2", "z-image"})
 # Quantise these on the card from host-resident dense shards: the fp32 rotation is far too slow on the host.
 RDNA_W8A8_QUANT_ON_CARD = frozenset({"krea-2", "z-image"})
@@ -2538,7 +2573,6 @@ def _smoke_probe(
     unproven_ok: bool = False,
 ) -> bool:
     """Half the input is zero rows: fp8 scale 0 gives NaN unless activation_value_lb floors it."""
-    # Keyed by CARD: on a heterogeneous host one GPU's verdict must not stand for another.
     key = (scheme, _smoke_cache_device_key(device))
     if key in _SMOKE_CACHE:
         return _SMOKE_CACHE[key]
@@ -2553,6 +2587,9 @@ def _smoke_probe(
 def _run_smoke_probe(scheme: str, device: str) -> Optional[bool]:
     try:
         import torch
+        from utils.torch_warmup import gate_torchao_import
+
+        gate_torchao_import()
         from torchao.quantization import quantize_
 
         lin = torch.nn.Linear(512, 512, bias = False).to(device = device, dtype = torch.bfloat16)
@@ -2716,7 +2753,7 @@ def make_filter_fn(
     require_divisible: int = 0,
     require_dtype: Any = None,
 ):
-    """A non-bf16 Linear aborts the whole quantise pass; an unaligned one crashes the first matmul later."""
+    """A non-bf16 Linear aborts the whole quantise pass; an unaligned one crashes the first matmul."""
 
     def filter_fn(module: Any, fqn: str = "") -> bool:
         try:
@@ -2748,6 +2785,7 @@ def make_filter_fn(
             weight = getattr(module, "weight", None)
             if weight is None or linear_compute_dtype(module) != require_dtype:
                 return False
+        raise_if_load_stopped()
         return True
 
     return filter_fn
@@ -2874,6 +2912,7 @@ def quantize_transformer(
             pass
         return scheme
     except Exception as exc:  # noqa: BLE001 - leave the transformer dense -> GGUF fallback
+        raise_if_load_stopped()
         _warn(logger, scheme, exc)
         return None
 
@@ -2943,6 +2982,7 @@ def _quantize_native(
             pass
         return scheme
     except Exception as exc:  # noqa: BLE001 - a partial swap is reported by transformer_is_quantised
+        raise_if_load_stopped()
         _warn(logger, f"{scheme} (weight-only)", exc)
         return None
 
@@ -2967,6 +3007,7 @@ def _hop_device(device: Any) -> Any:
 def _hop_each(modules: list, work: Any, fn: Callable[[Any], None]) -> None:
     if work is None:
         for module in modules:
+            raise_if_load_stopped()
             fn(module)
         return
 
@@ -3031,12 +3072,11 @@ def _hop_loop(modules: list, fn: Callable[[Any], None], _up: Callable[[Any], Any
             pending = (modules[0], pool.submit(_up, modules[0])) if modules else None
             for i, module in enumerate(modules):
                 home = pending[1].result()
-                pending = (
-                    (modules[i + 1], pool.submit(_up, modules[i + 1]))
-                    if i + 1 < len(modules)
-                    else None
-                )
+                pending = None
                 try:
+                    raise_if_load_stopped()
+                    if i + 1 < len(modules):
+                        pending = (modules[i + 1], pool.submit(_up, modules[i + 1]))
                     fn(module)
                 finally:
                     if home is not None:
@@ -3051,6 +3091,123 @@ def _hop_loop(modules: list, fn: Callable[[Any], None], _up: Callable[[Any], Any
                     pending[0].to(home)
 
 
+def _runtime_leftovers(
+    transformer: Any, scheme: str, family: Optional[str], baked_excludes: Any, min_features: int
+) -> tuple[tuple, list]:
+    runtime = runtime_quant_tokens_for_scheme(scheme, family)
+    if not runtime or not isinstance(baked_excludes, (list, tuple)):
+        return (), []
+    tokens = tuple(t for t in runtime if t in baked_excludes)
+    if not tokens:
+        return (), []
+    import torch
+
+    from .diffusion_quant_pad import is_quantized_linear
+
+    keep = make_filter_fn(
+        min_features,
+        exclude_name_tokens = exclude_tokens_for_scheme(scheme, family) + ("lora_",),
+        require_bf16 = True,
+    )
+    return tokens, [
+        (name, module)
+        for name, module in transformer.named_modules()
+        if isinstance(module, torch.nn.Linear)
+        and any(tok in name.lower() for tok in tokens)
+        and not is_quantized_linear(module)
+        and keep(module, name)
+    ]
+
+
+# What the rest of a load and a first picture take beside the copies.
+_RUNTIME_QUANT_RESERVE_MIB = 4096
+# Below this the kernel ends the server: with it, a load that got through before is never refused.
+_RUNTIME_QUANT_LAST_MIB = 1024
+
+
+def runtime_quant_ram_mib(family: Optional[str]) -> int:
+    """Free memory a load of the family's hosted INT8 file needs when the card does not hold the denoiser, 0 if unknown."""
+    if not int8_text_stream_enabled():
+        return 0
+    copies = _profile_table("int8_ram_copies_mib").get(str(family or "").strip().lower(), 0)
+    return copies + _RUNTIME_QUANT_RESERVE_MIB if copies else 0
+
+
+def _runtime_quant_copies_mib(
+    transformer: Any,
+    scheme: str,
+    family: Optional[str],
+    baked_excludes: Any,
+    min_features: int = DEFAULT_MIN_LINEAR_FEATURES,
+    device: str = "cpu",
+) -> tuple[int, int]:
+    """MiB of the 8-bit copies of (the layers used in every step, the modulation layers)."""
+
+    def _mib(names: Any) -> int:
+        weights = [transformer.get_submodule(name).weight for name in names]
+        return sum(w.numel() for w in weights if w.device.type == device) >> 20
+
+    leftovers = _runtime_leftovers(transformer, scheme, family, baked_excludes, min_features)[1]
+    layout = streamed_weight_only_layout(scheme, family)
+    modulation = (
+        _modulation_fqns(
+            transformer, tuple(layout["weight_only_name_tokens"]), min_features, quantized = False
+        )
+        if layout
+        else ()
+    )
+    return _mib(name for name, _module in leftovers), _mib(modulation)
+
+
+# Set on a denoiser whose modulation layers stay 16 bit in the file: read once per picture, never copied to RAM.
+MODULATION_IN_FILE_ATTR = "_unsloth_modulation_in_file"
+
+
+def modulation_stays_in_file(
+    transformer: Any,
+    scheme: str,
+    family: Optional[str],
+    baked_excludes: Any,
+    *,
+    min_features: int = DEFAULT_MIN_LINEAR_FEATURES,
+    logger: Any = None,
+) -> bool:
+    """Whether the free RAM is too small for the 8-bit copies of all layers, so that the modulation is left out.
+
+    Until they are converted, the layers are clean pages of the file, which cost nothing. MemoryError when RAM and swap
+    together do not hold the copies."""
+    from .diffusion_adaln_precompute import MODE_OFF, mode
+    from .diffusion_memory import linux_host_room_mib
+
+    copies, modulation = _runtime_quant_copies_mib(
+        transformer, scheme, family, baked_excludes, min_features
+    )
+    room = linux_host_room_mib() if copies or modulation else None
+    if room is None or room[0] >= copies + modulation + _RUNTIME_QUANT_RESERVE_MIB:
+        return False
+    import torch
+
+    in_file = bool(modulation) and mode() != MODE_OFF
+    # Blocks spread over several cards hold their modulation there, and in 8 bit they need half the room.
+    if torch.cuda.device_count() > 1:
+        in_file = in_file and sum(room) < copies + modulation + _RUNTIME_QUANT_LAST_MIB
+    need = copies + (
+        _RUNTIME_QUANT_RESERVE_MIB if in_file else modulation + _RUNTIME_QUANT_LAST_MIB
+    )
+    if sum(room) < need:
+        raise MemoryError(
+            f"it needs {need / 1024:.1f} GB of free system memory and {sum(room) / 1024:.1f} GB are free with swap; a "
+            "GGUF build of the model needs less"
+        )
+    if logger is not None and room[0] < need:
+        logger.info(
+            "diffusion.transformer_quant: %d MiB of RAM are free, the 8-bit copies need %d: the swap is used, slowly",
+            room[0],
+            need,
+        )
+    return in_file
+
+
 def quantize_runtime_leftovers(
     transformer: Any,
     scheme: str,
@@ -3061,34 +3218,13 @@ def quantize_runtime_leftovers(
     device: Any = None,
     logger: Any = None,
 ) -> int:
-    runtime = runtime_quant_tokens_for_scheme(scheme, family)
-    if not runtime or not isinstance(baked_excludes, (list, tuple)):
-        return 0
-    tokens = tuple(t for t in runtime if t in baked_excludes)
-    if not tokens:
+    tokens, targets = _runtime_leftovers(transformer, scheme, family, baked_excludes, min_features)
+    if not targets:
         return 0
     import time
 
-    import torch
     from torchao.quantization import quantize_
 
-    from .diffusion_quant_pad import is_quantized_linear
-
-    keep = make_filter_fn(
-        min_features,
-        exclude_name_tokens = exclude_tokens_for_scheme(scheme, family) + ("lora_",),
-        require_bf16 = True,
-    )
-    targets = [
-        (name, module)
-        for name, module in transformer.named_modules()
-        if isinstance(module, torch.nn.Linear)
-        and any(tok in name.lower() for tok in tokens)
-        and not is_quantized_linear(module)
-        and keep(module, name)
-    ]
-    if not targets:
-        return 0
     config = _make_quant_config(scheme)
     t0 = time.perf_counter()
     _hop_each(

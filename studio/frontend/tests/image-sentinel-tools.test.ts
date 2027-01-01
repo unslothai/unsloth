@@ -58,12 +58,13 @@ test("the adapter slices the image envelope only for the tools that emit it", ()
 });
 
 test("the media chat tools emit the file envelope, and generate_image the image one", () => {
-  assert.deepEqual([...MEDIA_CHAT_TOOLS].sort(), ["generate_image", "generate_video"]);
+  assert.deepEqual([...MEDIA_CHAT_TOOLS].sort(), ["edit_picture", "generate_image", "generate_video"]);
   for (const tool of MEDIA_CHAT_TOOLS) {
     assert.ok(SANDBOX_FILE_TOOLS.has(tool), `${tool} replays as its text, not the wrapper`);
     assert.ok(!SANDBOX_RUN_TOOLS.has(tool), `${tool} runs no code`);
   }
   assert.ok(IMAGE_SENTINEL_TOOLS.has("generate_image"));
+  assert.ok(IMAGE_SENTINEL_TOOLS.has("edit_picture"));
   assert.ok(!IMAGE_SENTINEL_TOOLS.has("generate_video"));
   assert.ok(
     hasCreatedFiles("generate_video", {

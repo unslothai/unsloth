@@ -365,7 +365,8 @@ export function TrainModelSelector({
       if (
         classifyUnslothSupport({
           modelId: row.repoId ?? row.loadId,
-          pipelineTag: row.pipelineTag,
+          // A copy without its model card has no tag, only the task read from its files.
+          pipelineTag: row.pipelineTag ?? row.task,
           tags: row.tags,
           libraryName: row.libraryName,
           quantMethod: row.quantMethod,
@@ -387,7 +388,7 @@ export function TrainModelSelector({
       if (
         classifyUnslothSupport({
           modelId: row.repoId,
-          pipelineTag: row.pipelineTag,
+          pipelineTag: row.pipelineTag ?? row.task,
           tags: row.tags,
           libraryName: row.libraryName,
           quantMethod: row.quantMethod,
@@ -713,7 +714,10 @@ export function TrainModelSelector({
           validationLocal?.capabilities ??
           null,
         pipelineTag:
-          validationCached?.pipelineTag ?? validationLocal?.pipelineTag,
+          validationCached?.pipelineTag ??
+          validationCached?.task ??
+          validationLocal?.pipelineTag ??
+          validationLocal?.task,
         tags: validationCached?.tags ?? validationLocal?.tags,
         libraryName:
           validationCached?.libraryName ?? validationLocal?.libraryName,

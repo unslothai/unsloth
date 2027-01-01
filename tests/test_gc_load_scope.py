@@ -89,7 +89,7 @@ def test_nested_loads_freeze_once(scope, monkeypatch):
 
     assert load() == 0
     assert calls == {"freeze": 1, "unfreeze": 1}
-    assert after_inner[0] > 0 and after_inner[1] > 0
+    assert min(after_inner[0], after_inner[1]) > scope._PERMANENT_FLOOR
     assert not scope._heap_frozen()
 
 
@@ -122,7 +122,7 @@ def test_freeze_inside_load_is_kept(scope):
         keep.extend([object()] for _ in range(1000))
         gc.freeze()
         inner = gc.get_freeze_count()
-    assert inner > 0 and gc.get_freeze_count() > inner // 2
+    assert inner > scope._PERMANENT_FLOOR and gc.get_freeze_count() > inner // 2
 
 
 def test_objects_dying_while_frozen_still_unfreeze(scope):
@@ -354,16 +354,20 @@ def test_fla_routing_inside_load_leaves_heap_unfrozen(scope, monkeypatch):
     assert not scope._heap_frozen()
 
 
-def _decorators(tree, class_name):
+def _decorators(
+    tree,
+    class_name,
+    method = "from_pretrained",
+):
     for node in tree.body:
         if isinstance(node, ast.ClassDef) and node.name == class_name:
             for item in node.body:
-                if isinstance(item, ast.FunctionDef) and item.name == "from_pretrained":
+                if isinstance(item, ast.FunctionDef) and item.name == method:
                     return [
                         d.id if isinstance(d, ast.Name) else ast.unparse(d)
                         for d in item.decorator_list
                     ]
-    raise AssertionError(f"{class_name}.from_pretrained not found")
+    raise AssertionError(f"{class_name}.{method} not found")
 
 
 @pytest.mark.parametrize("class_name", ["FastLanguageModel", "FastModel"])
@@ -371,5 +375,18 @@ def test_from_pretrained_runs_inside_scope(class_name):
     with open(_LOADER_PATH, encoding = "utf-8") as f:
         tree = ast.parse(f.read())
     decorators = _decorators(tree, class_name)
-    # Outermost after staticmethod, so every other load wrapper runs on the frozen heap.
-    assert decorators[:2] == ["staticmethod", "gc_freeze_during_load"], decorators
+    # Only the no-network check is further out: it may load twice and collects garbage in between, on a
+    # heap that is not frozen. Every other load wrapper runs on the frozen heap.
+    assert decorators[0] == "staticmethod", decorators
+    assert decorators[1].startswith("loads_without_network"), decorators
+    assert decorators[2] == "gc_freeze_during_load", decorators
+
+
+@pytest.mark.parametrize(
+    "file_name, class_name", [("llama.py", "FastLlamaModel"), ("vision.py", "FastBaseModel")]
+)
+def test_adapter_setup_runs_inside_scope(file_name, class_name):
+    with open(os.path.join(os.path.dirname(_SCOPE_PATH), file_name), encoding = "utf-8") as f:
+        tree = ast.parse(f.read())
+    decorators = _decorators(tree, class_name, "get_peft_model")
+    assert decorators[:2] == ["staticmethod", "gc_freeze_during_peft"], decorators

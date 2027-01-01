@@ -62,7 +62,7 @@ def upstream():
 def client(owner_auth, upstream, monkeypatch):
     from routes import inference, settings
 
-    async def local_catalog(quant_pins = False):
+    async def local_catalog(quant_pins = False, stale_ok = False):
         return [{"id": "local", "object": "model", "loaded": True}]
 
     monkeypatch.setattr(inference, "_openai_catalog_objects", local_catalog)

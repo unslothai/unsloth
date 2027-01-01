@@ -6,6 +6,7 @@ import { setImmediate } from "node:timers/promises";
 import test from "node:test";
 import type { ThreadMessage } from "@assistant-ui/react";
 
+import * as jsonValues from "../src/features/chat/utils/json-values.ts";
 import * as messageOrder from "../src/features/chat/utils/message-order.ts";
 import * as contextUsageReasoning from "../src/features/chat/utils/context-usage-reasoning.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
@@ -135,6 +136,7 @@ function harness() {
           return world.stored;
         },
       },
+      "./json-values": jsonValues,
       "./message-order": messageOrder,
     },
   );

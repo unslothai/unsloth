@@ -711,6 +711,40 @@ def test_a_warm_caption_cache_never_starts_the_encoder_worker(tiny_trainer, tmp_
     assert losses(second) == losses(first)
 
 
+@pytest.mark.parametrize("gfx11", [True, False])
+def test_captions_a_wrong_pytorch_may_have_made_are_not_trained_on(
+    tiny_trainer, tmp_path, monkeypatch, gfx11
+):
+    from core import _rocm_wide_head_sdpa as wide
+
+    def losses(events):
+        return [
+            e["loss"] for e in events if e.get("type") == "progress" and e.get("loss") is not None
+        ]
+
+    cache = str(tmp_path / "cond_cache")
+    right = losses(tiny_trainer.run("right", cond_cache_dir = "off"))
+    encode = _FakeClient.encode
+
+    def wrong_encode(*args, **kwargs):
+        embeds, mask = encode(*args, **kwargs)
+        return embeds.flip(-1), mask
+
+    with monkeypatch.context() as before:
+        before.setattr(wide, "linux_host_may_have_gfx11", lambda: False)
+        before.setattr(_FakeClient, "encode", wrong_encode)
+        wrong = losses(tiny_trainer.run("wrong", cond_cache_dir = cache))
+    assert wrong != right and all(torch.isfinite(torch.tensor(wrong)))
+
+    monkeypatch.setattr(wide, "linux_host_may_have_gfx11", lambda: gfx11)
+    started = len(tiny_trainer.clients)
+    after = losses(tiny_trainer.run("after", cond_cache_dir = cache))
+    assert len(tiny_trainer.clients) - started == int(gfx11)
+    assert after == (right if gfx11 else wrong)
+    tiny_trainer.run("again", cond_cache_dir = cache)
+    assert len(tiny_trainer.clients) - started == int(gfx11)
+
+
 def test_resuming_onto_another_dit_is_refused(tiny_trainer, tmp_path, monkeypatch):
     """Dev and distilled DiT weights have identical shapes."""
     from core.training.diffusion_checkpoint import ResumeError

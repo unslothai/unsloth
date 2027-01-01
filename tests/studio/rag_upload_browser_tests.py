@@ -79,9 +79,9 @@ def _snapshot(page, requests):
 
 
 def _wait_for_page(page, errors):
-    """Ends at the first page error: 30 s for each case used up the job's time, and the error was never shown."""
+    """Fails on the first page error, before timeouts use up the job's time."""
     deadline = time.monotonic() + 30
-    while not page.evaluate("Boolean(document.querySelector('#state'))"):
+    while not page.evaluate("Boolean(window.simReady)"):
         assert not errors, f"The page did not start: {errors}"
         assert time.monotonic() < deadline, "The page did not start within 30 s"
         page.wait_for_timeout(50)
@@ -185,7 +185,7 @@ def duplicate_running(page):
 
 
 def _failure_is_told_after_leaving(page):
-    """The upload goes on after its page is left; its failed job is told once, without holding a stream open."""
+    """The upload outlives its page; failure is told once, holding no stream open."""
     request("/__release", {})
     page.evaluate("window.pending")
     page.wait_for_function("window.errors.length>0", timeout = 30000)
@@ -263,7 +263,7 @@ def concurrent_same_content(page):
 
 def materialize(page):
     page.goto(BASE + "/?empty")
-    page.wait_for_selector("#state")
+    _wait_for_page(page, [])
     page.evaluate("window.sim.materialize()")
     complete(page)
 

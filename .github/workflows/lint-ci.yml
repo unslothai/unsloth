@@ -15,6 +15,10 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
   source-lint:
     name: Source lint (Python + shell + YAML + JSON + safety nets)
@@ -115,6 +119,21 @@ jobs:
             run: |
               python scripts/lint_no_parallel_clamp.py --self-test
               python scripts/lint_no_parallel_clamp.py
+
+          - name: Studio's copies of Unsloth's torchao fixes are equal
+            run: |
+              python scripts/lint_studio_copies.py --self-test
+              python scripts/lint_studio_copies.py
+
+          - name: Files that Studio's backend tests name start Backend CI
+            run: |
+              python scripts/lint_backend_test_paths.py --self-test
+              python scripts/lint_backend_test_paths.py
+
+          - name: Names that tests import from other test files exist
+            run: |
+              python scripts/lint_test_imports.py --self-test
+              python scripts/lint_test_imports.py
 
           - name: No duplicate TypeScript import bindings
             # A duplicate import fails tsc with TS2300 (#8470), and CI does not run eslint.
@@ -328,8 +347,7 @@ jobs:
             # Non-blocking until install.sh's hand-rolled patterns are cleaned up.
             continue-on-error: true
             run: |
-              # SC1090: installers source runtime paths shellcheck cannot resolve.
-              # SC2034 fires on the export-only assignments in install.sh.
+              # SC1090: installers source runtime paths; SC2034: install.sh's export-only assignments.
               shellcheck -e SC1090,SC2034 $(git ls-files '*.sh')
 
           - name: ruff format drift (informational)
@@ -420,6 +438,15 @@ jobs:
           python scripts/lint_duplicate_definitions.py \
             --before "$MERGE_BASE" --after "$HEAD_SHA" "${CHANGED[@]}"
 
+      - name: Comment share of changed files (warning only)
+        # Names files that this change puts (further) over the comment limit of their area.
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          python scripts/comment_share.py --self-test
+          git fetch --no-tags --deepen=1 origin "$GITHUB_SHA"
+          python scripts/comment_share.py --changed-since HEAD^1
 
       - name: Collect the absorbed suites
         if: always()

@@ -72,7 +72,7 @@ def work(tmp_path_factory):
         ("loaded", "ep=2,tp=2", 4, 2),
         ("loaded-qlora", "ep=2,tp=2", 4, 2),
         ("plain", "ep=2,dp=4,tp=2", 8, 4),
-        # Without clipping, expert replicas are summed only right before the optimizer step.
+        # Unclipped, expert replicas are summed only just before the optimizer step.
         ("noclip", "ep=2,dp=4,tp=2", 8, 4),
     ],
     ids = [
@@ -113,7 +113,7 @@ def test_matches_one_process(work, mode, layout, world, dp):
     if "qlora" in mode:
         _close_adapter(work, "whole-qlora", f"{layout}-{mode}")
     else:
-        _same_adapter(work, f"one{dp}-{whole}", f"{layout}-{mode}", 5e-4)
+        _same_adapter(work, f"one{dp}-{whole}", f"{layout}-{mode}")
 
 
 def test_a_head_split_by_vocabulary_is_saved_whole(work):
@@ -154,6 +154,8 @@ def test_multimodal_families_match_one_process(work, family, mode):
     if "qlora" in mode:
         pytest.importorskip("bitsandbytes")
     _wrapper_fixture(work, family, wide = True)
+    if family == "gemma4" and "qlora" in mode:
+        mode += "-fp32"  # in bfloat16 rounding alone moves the losses of the small Gemma 4 by up to 1e-2
     kwargs = dict(mode = mode, family = family)
     if "qlora" in mode:
         one = _run(work, f"{family}-fsdp-{mode}", 2, "fsdp=1", **kwargs)[0]
@@ -161,16 +163,12 @@ def test_multimodal_families_match_one_process(work, family, mode):
         one = _run(work, f"{family}-one-{mode}", 1, accumulate = 2, **kwargs)[0]
     ranks = _run(work, f"{family}-{mode}", 4, "ep=2,tp=2", **kwargs)
     assert all(r["experts"] or r["frozen"] for r in ranks)
-    # 4-bit experts compute in bfloat16: rounding moves the later losses of the small Gemma 4.
-    rounding = family == "gemma4" and "qlora" in mode
     for r in ranks:
-        assert r["loss"][0] == pytest.approx(one["loss"][0], abs = 5e-4 if rounding else 1e-4)
-        assert r["loss"] == pytest.approx(one["loss"], abs = 1e-2 if rounding else 2e-4)
+        assert r["loss"][0] == pytest.approx(one["loss"][0], abs = 1e-4)
+        assert r["loss"] == pytest.approx(one["loss"], abs = 2e-4)
     if "qlora" not in mode:
         assert all(r["norm"][0] == pytest.approx(one["norm"][0], rel = 1e-3) for r in ranks)
-        _same_adapter(
-            work, f"{family}-one-{mode}", f"{family}-{mode}", 2e-3
-        )  # AdamW scales up rounding noise
+        _same_adapter(work, f"{family}-one-{mode}", f"{family}-{mode}")
 
 
 @pytest.mark.parametrize(
@@ -190,7 +188,7 @@ def test_checkpoint_resumes_on_other_layouts(work, name, world, layout, accumula
     saved = work / "ep=2,tp=2-plain" / "checkpoint-2"
     resumed = _run(work, f"resumed-{name}", world, layout, accumulate, resume = saved, **kwargs)[0]
     assert resumed["loss"][-2:] == pytest.approx(one["loss"][-2:], abs = 2e-4)
-    _same_adapter(work, "one2-plain", f"resumed-{name}", 5e-4)
+    _same_adapter(work, "one2-plain", f"resumed-{name}")
 
 
 @pytest.mark.parametrize(
@@ -198,7 +196,7 @@ def test_checkpoint_resumes_on_other_layouts(work, name, world, layout, accumula
     [
         ("ep=2,tp=2,cp=2", "8", "both tp=2 and cp=2"),
         ("ep=2,tp=2,fsdp=1", "4", "both tp=2 and fsdp=1"),
-        ("ep=2,pp=2,tp=2", "8", "cannot be combined with pp=2"),
+        ("ep=2,pp=2,tp=2", "8", "both tp=2 and pp=2"),
         ("ep=4,tp=2", "4", "must divide the number of ranks"),
         ("ep=2,tp=3", "4", "must divide the number of ranks"),
     ],
@@ -241,7 +239,7 @@ def test_a_token_part_and_its_inverse():
 
 
 def test_experts_that_are_the_layers_own_child_are_left_to_expert_parallel(monkeypatch):
-    """A GPU load cut these experts for expert parallel; tensor parallel skips them."""
+    """A GPU load already cut these for EP."""
     torch = pytest.importorskip("torch")
     from unsloth.models import tp_native as tpn
 

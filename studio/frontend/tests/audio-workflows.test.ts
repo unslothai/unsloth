@@ -14,10 +14,8 @@ const {
   audioWorkflowTab,
   clipWorkflow,
   isAudioWorkflowId,
-  loadedModelRunsWorkflow,
   MUSIC_AUDIO_TYPES,
   slotForWorkflow,
-  workflowForLoadedModel,
 } = await import("../src/features/audio/workflows.ts");
 
 test("the Audio page offers Speak, Clone, Edit, Convert, Music, Separate and Transcribe in that order", () => {
@@ -25,16 +23,10 @@ test("the Audio page offers Speak, Clone, Edit, Convert, Music, Separate and Tra
     AUDIO_WORKFLOWS.map((tab) => tab.id),
     ["speak", "clone", "edit", "convert", "music", "separate", "transcribe"],
   );
-  assert.equal(audioWorkflowTab("separate").heading, "Separate audio");
-  assert.equal(audioWorkflowTab("speak").heading, "Text to Speech");
-  assert.equal(audioWorkflowTab("clone").heading, "Clone a voice");
-  assert.equal(audioWorkflowTab("edit").heading, "Edit speech");
-  assert.equal(audioWorkflowTab("edit").label, "Edit");
-  assert.equal(audioWorkflowTab("convert").heading, "Convert voice");
-  assert.equal(audioWorkflowTab("convert").label, "Convert");
-  assert.equal(audioWorkflowTab("convert").hint, "Make a recording sound like another voice");
-  assert.equal(audioWorkflowTab("music").heading, "Create music");
-  assert.equal(audioWorkflowTab("transcribe").heading, "Transcribe");
+  assert.deepEqual(
+    AUDIO_WORKFLOWS.map((tab) => tab.label),
+    ["Speech", "Copied voice", "Edit words", "Change voice", "Music", "Clean & split", "Transcribe"],
+  );
 });
 
 test("Speak, Clone and Music share the main slot; only Transcribe uses the sidecar", () => {
@@ -93,47 +85,4 @@ test("the music audio types match the backend's list", () => {
     ),
   );
   assert.deepEqual(names, new Set(MUSIC_AUDIO_TYPES));
-});
-
-test("a loaded model keeps the open page when it can run it, else opens its own", () => {
-  assert.equal(
-    workflowForLoadedModel({ current: "clone", audioWorkflows: ["speak", "clone"], music: false }),
-    "clone",
-  );
-  assert.equal(
-    workflowForLoadedModel({ current: "speak", audioWorkflows: ["clone"], music: false }),
-    "clone",
-  );
-  assert.equal(
-    workflowForLoadedModel({ current: "speak", audioWorkflows: ["separate"], music: false }),
-    "separate",
-  );
-  assert.equal(
-    workflowForLoadedModel({ current: "speak", audioWorkflows: ["transcribe"], music: true }),
-    "music",
-  );
-  assert.equal(workflowForLoadedModel({ current: "clone", audioWorkflows: null, music: false }), "speak");
-  assert.equal(workflowForLoadedModel({ current: "speak", audioWorkflows: [], music: true }), "music");
-});
-
-test("only a model that lists Clone can run the Clone page", () => {
-  assert.equal(loadedModelRunsWorkflow({ workflow: "clone", audioWorkflows: ["speak"], music: false }), false);
-  assert.equal(loadedModelRunsWorkflow({ workflow: "clone", audioWorkflows: ["speak", "clone"], music: false }), true);
-  assert.equal(loadedModelRunsWorkflow({ workflow: "speak", audioWorkflows: ["clone"], music: false }), false);
-  assert.equal(loadedModelRunsWorkflow({ workflow: "clone", audioWorkflows: undefined, music: false }), false);
-  assert.equal(loadedModelRunsWorkflow({ workflow: "music", audioWorkflows: undefined, music: true }), true);
-});
-
-test("a convert-only model opens Convert and runs nothing else", () => {
-  assert.equal(
-    workflowForLoadedModel({ current: "speak", audioWorkflows: ["convert"], music: false }),
-    "convert",
-  );
-  assert.equal(
-    workflowForLoadedModel({ current: "convert", audioWorkflows: ["clone", "convert"], music: false }),
-    "convert",
-  );
-  assert.equal(loadedModelRunsWorkflow({ workflow: "convert", audioWorkflows: ["convert"], music: false }), true);
-  assert.equal(loadedModelRunsWorkflow({ workflow: "speak", audioWorkflows: ["convert"], music: false }), false);
-  assert.equal(loadedModelRunsWorkflow({ workflow: "convert", audioWorkflows: ["clone"], music: false }), false);
 });

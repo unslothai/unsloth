@@ -520,6 +520,7 @@ def test_the_copy_and_its_prompt_cache_share_one_ram_reading(
     _copy_kept_within(backend, cmd, _rocm_cache_env, avail_mib)
 
 
+@pytest.mark.usefixtures("one_plan_per_load")
 def test_an_unread_ram_budget_keeps_the_planned_prompt_cache(
     tmp_path, _rocm_cache_env, monkeypatch
 ):
@@ -715,6 +716,9 @@ def _stub_windows_commit(
     monkeypatch.setattr(lc, "_windows_host_commit_headroom_mib", lambda: commit_mib)
     monkeypatch.setattr(lc, "_windows_pagefile_state", lambda: None)
     monkeypatch.setattr(LlamaCppBackend, "_windows_launch_commit_bytes", launch_commit)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_spare_page_file_drive", lambda self, cmd, *a, **k: (cmd, [])
+    )
     return priced_argv
 
 
@@ -1057,6 +1061,7 @@ def test_the_cuda_pageable_truth_table(monkeypatch):
 def test_vulkan_keeps_its_mapped_cache_plan(monkeypatch):
     # Vulkan has no batched device copy, so the gate leaves its plan alone.
     monkeypatch.setenv(lc._MOE_CACHE_PAGEABLE_ENV, "off")
+    monkeypatch.setattr("utils.hardware.is_apple_silicon", lambda: False)
     backend = LlamaCppBackend()
     assert backend._moe_cache_pageable_admits(
         "/x", rocm = False, is_vulkan_backend = True, host_expert_bytes = 20 * GIB, growth_bytes = 0
@@ -1160,6 +1165,9 @@ def test_the_registered_experts_count_only_where_hip_registers_them(monkeypatch,
     assert _registered_cap(monkeypatch, **{"avail_mib": 28 * 1024, **case}) == 8192
 
 
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason = "only ROCm on Linux registers the experts"
+)
 @pytest.mark.parametrize("switch", [None, "0"])
 def test_the_prompt_cache_gives_way_to_the_registered_experts(
     tmp_path, _rocm_cache_env, monkeypatch, switch

@@ -6,11 +6,14 @@ deps are lazy so importing never fails on a missing one."""
 
 from __future__ import annotations
 
+import calendar
 import codecs
 import contextlib
 import functools
 import io
+import itertools
 import logging
+import math
 import os
 import posixpath
 import re
@@ -18,8 +21,10 @@ import secrets
 import struct
 import sys
 import threading
+import traceback
+import unicodedata
 import zipfile
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from html.parser import HTMLParser
 
@@ -38,6 +43,18 @@ def mupdf_serialized(fn):
             return fn(*args, **kwargs)
 
     return locked
+
+
+def open_document(path: str):
+    """Clear a failed open's frames: PyMuPDF 1.28 holds the file while the error lives; Windows blocks replacing it."""
+    import pymupdf
+    try:
+        return pymupdf.open(path)
+    except Exception as exc:
+        for error in (exc, exc.__cause__):
+            if error is not None:
+                traceback.clear_frames(error.__traceback__)
+        raise
 
 
 def mupdf_isolated(failed = None, seconds: float | None = None):
@@ -105,7 +122,19 @@ _HTML_BLOCK_TAGS = frozenset(
     " td text textarea th title tr ul xmp".split()
 )
 _HTML_PRE_TAGS = frozenset(("listing", "plaintext", "pre", "textarea", "xmp"))
-_HTML_BOX_TAGS = frozenset(("button", "img", "input", "select"))
+_HTML_BOX_TAGS = frozenset(("button", "img", "select"))
+# Firefox displays month and week as text, like unknown types.
+_HTML_OTHER_INPUT_TYPES = frozenset(
+    "button color file hidden image password range reset submit".split()
+)
+_HTML_DATE = r"([0-9]{4,})-(0[1-9]|1[0-2])-([0-9]{2})"
+_HTML_TIME = r"(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9](?:\.[0-9]{1,3})?)?"
+_HTML_INPUT_FORMS = {
+    "number": re.compile(r"-?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"),
+    "date": re.compile(_HTML_DATE),
+    "time": re.compile(_HTML_TIME),
+    "datetime-local": re.compile(f"{_HTML_DATE}[T ]{_HTML_TIME}"),
+}
 _HTML_ROW_GROUPS = frozenset(("thead", "tbody", "tfoot"))
 _HTML_RAW_TEXT = frozenset("iframe noembed noframes plaintext textarea title xmp".split())
 _HTML_LIST_TAGS = frozenset(("dir", "menu", "ol", "ul"))
@@ -193,6 +222,23 @@ class _HtmlTable:
         self.nested = nested
         self.row: list[list | None] | None = None
         self.spans: list[int] = []
+
+
+def _html_input_visible(kind: str, value: str) -> bool:
+    pattern = _HTML_INPUT_FORMS.get(kind)
+    if pattern is None:
+        return kind not in _HTML_OTHER_INPUT_TYPES
+    match = pattern.fullmatch(value)
+    if not match:
+        return False
+    if kind == "number":
+        return math.isfinite(float(value))
+    if kind == "time":
+        return True
+    year, month, day = match.groups()
+    # Leap years repeat every 400 years; don't parse an unbounded integer.
+    last_day = calendar.monthrange(int(year[-4:]), int(month))[1]
+    return bool(year.strip("0")) and 1 <= int(day) <= last_day
 
 
 def _html_int(value) -> int | None:
@@ -506,8 +552,17 @@ class _Stripper(HTMLParser):
                 self._lists[-1][2].append(item)
                 self._label = f"\ue000{self.nonce}.{len(self.labels)}\ue001 "
                 self.labels.append("")
-        elif tag == "input" and (dict(attrs).get("type") or "").lower() in ("checkbox", "radio"):
-            self.handle_data(" ☒ " if "checked" in dict(attrs) else " ☐ ")
+        elif tag == "input" and not self._skip:
+            # HTML keeps the first occurrence of a duplicate attribute.
+            input_attrs = dict(reversed(attrs))
+            input_type = (input_attrs.get("type") or "text").lower()
+            if input_type in ("checkbox", "radio"):
+                self.handle_data(" ☒ " if "checked" in input_attrs else " ☐ ")
+            elif (value := input_attrs.get("value")) and _html_input_visible(input_type, value):
+                value = value.replace("\r", "").replace("\n", "")
+                self.handle_data(f" {value} ")
+            elif not self._pre:
+                self._line.append(" ")
         elif tag in _HTML_BOX_TAGS and not self._skip and not self._pre:
             self._line.append(" ")
         elif tag == "tspan" and not self._skip and any(k in ("x", "y") for k, _ in attrs):
@@ -684,19 +739,19 @@ _SCAN_IMAGE_MIN_PIXELS = 1_000_000
 def _image_covers_a_corner(doc, number: int) -> bool:
     """pymupdf4llm's render of a scan-sized image in a sampled corner holds the GIL."""
     try:
-        import fitz
+        import pymupdf
 
         page = doc[number]
         r = page.rect
         # 1pt slack: the render clip rounds outward to whole pixels.
         corners = [
-            fitz.Rect(x - 1, y - 1, x + 11, y + 11)
+            pymupdf.Rect(x - 1, y - 1, x + 11, y + 11)
             for x in (r.x0, r.x1 - 10)
             for y in (r.y0, r.y1 - 10)
         ]
         # Image boxes are unrotated; the probe clips page.rect, which is rotated.
         boxes = [
-            fitz.Rect(info["bbox"]) * page.rotation_matrix
+            pymupdf.Rect(info["bbox"]) * page.rotation_matrix
             for info in page.get_image_info()
             if info["width"] * info["height"] >= _SCAN_IMAGE_MIN_PIXELS
         ]
@@ -715,7 +770,7 @@ def _table_guard_enabled(pymupdf4llm) -> bool:
     try:
         import inspect
 
-        import fitz
+        import pymupdf
 
         to_markdown = pymupdf4llm.to_markdown
         params = inspect.signature(to_markdown).parameters
@@ -723,16 +778,25 @@ def _table_guard_enabled(pymupdf4llm) -> bool:
             to_markdown.__module__ == "pymupdf4llm.helpers.pymupdf_rag"
             and params["table_strategy"].default == "lines_strict"
             and "hdr_info" in params
-            and fitz.__version__ in _TABLE_GUARD_PYMUPDF
-            and getattr(fitz, "_get_layout", None) is None
+            and pymupdf.__version__ in _TABLE_GUARD_PYMUPDF
+            and getattr(pymupdf, "_get_layout", None) is None
         )
+    except Exception:
+        return False
+
+
+def _reads_pages_apart() -> bool:
+    """Only checked releases: a page's Markdown needs the file's font sizes, but no other page's."""
+    try:
+        import pymupdf4llm
+        return pymupdf4llm.VERSION == _DRAWINGS_PYMUPDF4LLM and _table_guard_enabled(pymupdf4llm)
     except Exception:
         return False
 
 
 def _graphics_bboxes(rects: list) -> list:
     """make_edges' clean_graphics clusters (before its has-text check), copied verbatim."""
-    import fitz
+    import pymupdf
 
     snap_x = snap_y = _TABLE_SNAP
 
@@ -751,7 +815,7 @@ def _graphics_bboxes(rects: list) -> list:
             return True
         return False
 
-    prects = sorted(set(fitz.Rect(r) for r in rects), key = lambda r: (r.y1, r.x0))
+    prects = sorted(set(pymupdf.Rect(r) for r in rects), key = lambda r: (r.y1, r.x0))
     boxes = []
     while prects:
         prect0 = prects[0]
@@ -951,7 +1015,7 @@ def _pdf_markdown(
 
 
 def _pdf_form_field_lines(page) -> list[str]:
-    import fitz
+    import pymupdf
 
     try:
         widgets = list(page.widgets())
@@ -971,18 +1035,18 @@ def _pdf_form_field_lines(page) -> list[str]:
             for part in (value if isinstance(value, list) else [value])
             if isinstance(part, str)
         )
-        radio = widget.field_type == fitz.PDF_WIDGET_TYPE_RADIOBUTTON
+        radio = widget.field_type == pymupdf.PDF_WIDGET_TYPE_RADIOBUTTON
         # Kids of one field share /V; the widget's own /AS says which is ticked.
-        unchecked = (radio or widget.field_type == fitz.PDF_WIDGET_TYPE_CHECKBOX) and (
+        unchecked = (radio or widget.field_type == pymupdf.PDF_WIDGET_TYPE_CHECKBOX) and (
             value == "Off" or page.parent.xref_get_key(widget.xref, "AS") == ("name", "/Off")
         )
         password = (
-            widget.field_type == fitz.PDF_WIDGET_TYPE_TEXT
-            and widget.field_flags & fitz.PDF_TX_FIELD_IS_PASSWORD
+            widget.field_type == pymupdf.PDF_WIDGET_TYPE_TEXT
+            and widget.field_flags & pymupdf.PDF_TX_FIELD_IS_PASSWORD
         )
         _, flags = page.parent.xref_get_key(widget.xref, "F")
         hidden = widget.field_display in (1, 3) or (
-            flags.isdigit() and int(flags) & fitz.PDF_ANNOT_IS_INVISIBLE
+            flags.isdigit() and int(flags) & pymupdf.PDF_ANNOT_IS_INVISIBLE
         )
         if not widget.field_name or not value.strip() or unchecked or password or hidden:
             continue
@@ -993,6 +1057,272 @@ def _pdf_form_field_lines(page) -> list[str]:
             label = f"{tooltip} ({widget.field_name})"
         fields[widget.field_name] = f"{label}: {value}"
     return list(fields.values())
+
+
+# Chrome draws a right-to-left line from left to right. MuPDF then puts the letters of each word in reading
+# order but not the words (reverse_bidi_line in its stext-device.c; pymupdf/PyMuPDF#5296, no flag for it).
+_RTL_WORD = re.compile(
+    "[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc\U00010800-\U00010fff\U0001e800-\U0001efff]+"
+)
+_BRACKETS = str.maketrans("()[]{}<>«»‹›", ")(][}{><»«›‹")
+# These patterns run on a line whose right-to-left letters are all written as alef.
+_ALEF = "\u05d0"
+_LTR_LETTER = rf"[^\W\d_{_ALEF}]"
+# After Arabic letters a sign or a dash is not part of a number (UAX #9, rules W2 and W4).
+_HEBREW_NUMBER = r"[-+\u2212±#$€£₪]?\d+(?:[-+\u2212±.,:/°′\u00a0\u066b\u066c]\d+)*[%٪‰°′″]*"
+_ARABIC_NUMBER = r"\d+(?:[.,:/\u00a0\u066b\u066c]\d+)*"
+_PHRASE_CHAR = rf"(?:(?!\s[,;\u060c]\S)[^{_ALEF}])"
+_IN_PHRASE = f"{_PHRASE_CHAR}*"
+# Bounded, or a long row of dots is read again from each of them.
+_LETTER_AHEAD = rf"(?={_PHRASE_CHAR}{{0,200}}?{_LTR_LETTER})"
+_HEBREW_PIECES, _ARABIC_PIECES = (
+    re.compile(
+        rf"{_LETTER_AHEAD}(?:{number}|{_LTR_LETTER})"
+        rf"(?:{_IN_PHRASE}(?:{number}|{_LTR_LETTER}))?|{number}|.",
+        re.DOTALL,
+    )
+    for number in (_HEBREW_NUMBER, _ARABIC_NUMBER)
+)
+_CLOSING = re.compile(r"[^\w\s()\[\]{}]*[)\]}]")
+_RTL_WORDS = re.compile(rf"{_ALEF}(?:(?:(?![,;]\s|{_LTR_LETTER}).)*{_ALEF})?", re.DOTALL)
+
+
+@dataclass(slots = True)
+class _Glyph:
+    text: str
+    left: float
+    right: float
+    size: float
+    added: bool = False  # a space MuPDF put into a gap
+
+    @property
+    def thin(self) -> bool:
+        return self.right - self.left < 0.01 * self.size
+
+    @property
+    def middle(self) -> float:
+        return (self.left + self.right) / 2
+
+    @property
+    def bidi(self) -> str:
+        if "\ufc5e" <= self.text[0] <= "\ufc63" or "\ufe70" <= self.text[0] <= "\ufe7f":
+            return "NSM"  # vowel marks with a code of their own, listed as letters
+        return unicodedata.bidirectional(self.text[0])
+
+    @property
+    def rtl(self) -> bool:
+        return self.bidi in ("R", "AL")
+
+
+def _stands_after(left: _Glyph, right: _Glyph) -> bool:
+    return right.left > left.right - 0.1 * right.size
+
+
+def _rtl_glyphs(line: dict) -> list[_Glyph]:
+    dx, dy = line["dir"]
+    chars = []
+    for span in line["spans"]:
+        for char in span["chars"]:
+            x0, y0, x1, y1 = char["bbox"]
+            left, right = sorted((x0 * dx + y0 * dy, x1 * dx + y1 * dy))
+            added = bool(char.get("synthetic"))
+            chars.append(_Glyph(char["c"], left, right, span["size"] or 1, added))
+
+    def at_edge(char: _Glyph, after: _Glyph) -> bool:
+        return abs(char.left - after.right) < 0.02 * char.size
+
+    # Chrome's /ActualText swaps the names of a vowel mark's glyph and its letter's glyph.
+    named = any(char.bidi == "NSM" and not char.thin for char in chars)
+    # The other characters of a ligature (lam-alef) have no width and stand at its right edge; MuPDF
+    # turned them around as well. Nastaliq fonts have letters without a width, which stand anywhere.
+    ligatures = named or all(
+        at_edge(char, after)
+        for char, after in zip(chars, chars[1:])
+        if char.rtl and char.thin and after.bidi != "NSM"
+    )
+
+    glyphs: list[_Glyph] = []
+    strays: list[tuple[_Glyph, int]] = []
+
+    def attach(rest: list[_Glyph]) -> None:
+        for char in rest:
+            mark = char.bidi == "NSM"
+            if glyphs and glyphs[-1].rtl and (mark or at_edge(char, glyphs[-1])):
+                glyphs[-1].text += char.text
+            elif mark:
+                strays.append((char, len(glyphs)))
+            else:
+                glyphs.append(char)
+
+    thin: list[_Glyph] = []
+    index = 0
+    while index < len(chars):
+        char = chars[index]
+        index += 1
+        mark = char.bidi == "NSM"
+        if char.thin and (mark or char.rtl):
+            thin.append(char)
+            continue
+        start = len(thin)
+        if mark or (char.rtl and ligatures):
+            while start and at_edge(thin[start - 1], char):
+                start -= 1
+        if mark:
+            near = [c for c in thin[-1:] + chars[index : index + 1] if c.rtl and c.thin]
+            letter = min(near, key = lambda c: abs(c.left - char.middle), default = None)
+            if letter and thin and letter is thin[-1]:
+                thin.pop()
+                start = min(start, len(thin))
+            elif letter:
+                index += 1
+            char.text = (letter.text if letter else "") + char.text
+        else:
+            while not named and start < len(thin) and thin[start].bidi == "NSM":
+                start += 1
+        attach(thin[:start])
+        char.text += "".join(c.text for c in reversed(thin[start:]))
+        thin = []
+        glyphs.append(char)
+    attach(thin)
+    for mark, place in strays:
+        word = list(itertools.takewhile(lambda g: g.rtl, glyphs[place:]))
+        if word:
+            nearest = min(word, key = lambda g: abs(g.middle - mark.left))
+            nearest.text += mark.text
+    for number in re.finditer(_ARABIC_NUMBER, "".join(g.text[0] for g in glyphs)):
+        if glyphs[number.start()].left > glyphs[number.end() - 1].left:
+            glyphs[slice(*number.span())] = glyphs[slice(*number.span())][::-1]
+    words: list[_Glyph] = []
+    for glyph in glyphs:
+        last = words[-1] if words else None
+        if (
+            last
+            and last.rtl
+            and glyph.rtl
+            and not _stands_after(last, glyph)
+            and last.left - glyph.right < 0.15 * glyph.size
+        ):
+            last.text += glyph.text
+            last.left, last.right = min(last.left, glyph.left), max(last.right, glyph.right)
+        else:
+            words.append(glyph)
+    return words
+
+
+def _split_at_gaps(glyphs: list[_Glyph]) -> list[list[_Glyph]]:
+    runs: list[list[_Glyph]] = []
+    last = None
+    for glyph in sorted((g for g in glyphs if not g.added), key = lambda g: g.left + g.right):
+        gap = 0
+        if last and not last.text.isspace() and not glyph.text.isspace():
+            gap = (glyph.left - last.right) / glyph.size
+        if not last or gap > 0.8:
+            runs.append([])
+        elif gap > 0.15:
+            runs[-1].append(_Glyph(" ", last.right, glyph.left, glyph.size, True))
+        runs[-1].append(glyph)
+        last = glyph
+    order = {id(g): n for n, g in enumerate(glyphs)}
+    return sorted(runs, key = lambda run: min(order.get(id(g), len(order)) for g in run))
+
+
+def _drawn_from_left(glyphs: list[_Glyph]) -> bool:
+    last = None
+    for glyph in glyphs:
+        if glyph.rtl:
+            if last and _stands_after(last, glyph):
+                return True
+            last = glyph
+        elif glyph.text[0].isalpha():
+            last = None
+    return False
+
+
+def _read_run(run: list[_Glyph], rtl_line: bool, mirror: bool) -> str:
+    line = "".join(_ALEF if g.rtl else g.text[0] for g in run)
+    pattern = _ARABIC_PIECES if any(g.bidi == "AL" for g in run) else _HEBREW_PIECES
+    spans = [(0, len(run))] if rtl_line else [m.span() for m in _RTL_WORDS.finditer(line)]
+    text = []
+    done = 0
+    for start, end in spans:
+        text += [g.text for g in run[done:start]]
+        pieces = []
+        while start < end:
+            stop = pattern.match(line, start, end).end()
+            # A bracket opened in a left-to-right phrase is closed in it (UAX #9, rule N0).
+            unclosed = sum((c in "([{") - (c in ")]}") for c in line[start:stop])
+            while stop - start > 1 and unclosed > 0 and (close := _CLOSING.match(line, stop, end)):
+                stop = close.end()
+                unclosed -= 1
+            piece = "".join(g.text for g in run[start:stop])
+            pieces.append(piece.translate(_BRACKETS) if mirror and len(piece) == 1 else piece)
+            start = stop
+        text += reversed(pieces)
+        done = end
+    return "".join(text + [g.text for g in run[done:]])
+
+
+def _rtl_reading_order(page, text: str) -> str:
+    import pymupdf
+
+    if not _RTL_WORD.search(text):
+        return text
+    rows = text.split("\n")
+    blocks = page.get_text("rawdict", flags = pymupdf.TEXTFLAGS_TEXT)["blocks"]
+    lines = [line for block in blocks for line in block.get("lines", [])]
+    if len(rows) != len(lines) + 1:
+        return text
+    edges = []
+    split = {}
+    drawn = False
+    for number, line in enumerate(lines):
+        dx, dy = line["dir"]
+        if _RTL_WORD.search(rows[number]) and max(abs(dx), abs(dy)) > 0.99:
+            glyphs = _rtl_glyphs(line)
+            rows[number] = "".join(g.text for g in glyphs)
+            split[number] = _split_at_gaps(glyphs)
+            drawn = drawn or _drawn_from_left(glyphs)
+            edges += [(run[0].left, run[-1].right) for run in split[number]]
+        else:
+            x0, y0, x1, y1 = line["bbox"]
+            edges.append(sorted((x0 * dx + y0 * dy, x1 * dx + y1 * dy)))
+    if not drawn:
+        return "\n".join(rows)
+
+    def more_rtl(chars: str) -> bool:
+        rtl = sum(unicodedata.bidirectional(c) in ("R", "AL") for c in chars)
+        return 2 * rtl > sum(c.isalpha() for c in chars)
+
+    rtl_page = more_rtl(text)
+    lefts, rights = map(sorted, zip(*edges))
+
+    def aligned(sides: list[float], side: float) -> int:
+        return bisect_left(sides, side + 1) - bisect_right(sides, side - 1)
+
+    def is_rtl_line(run: list[_Glyph]) -> bool:
+        mostly_rtl = more_rtl("".join(g.text for g in run))
+        if mostly_rtl and rtl_page:
+            return True
+        left, right = run[0].left, run[-1].right
+        lean = aligned(rights, right) - aligned(lefts, left)
+        if lean:
+            return lean > 0
+        return (rtl_page or mostly_rtl) and left - lefts[0] > rights[-1] - right
+
+    split = {number: [(run, is_rtl_line(run)) for run in runs] for number, runs in split.items()}
+
+    def read(mirror: bool) -> dict[int, str]:
+        return {
+            number: "\n".join(_read_run(run, rtl_line, mirror) for run, rtl_line in runs)
+            for number, runs in split.items()
+        }
+
+    read_rows = read(mirror = False)
+    brackets = "\n".join(read_rows.values())
+    away, facing = r"[)\]}][^()\[\]{}]*[(\[{]", r"[(\[{][^()\[\]{}]*[)\]}]"
+    if len(re.findall(away, brackets)) > len(re.findall(facing, brackets)):
+        read_rows = read(mirror = True)
+    return "\n".join(read_rows.get(number, row) for number, row in enumerate(rows))
 
 
 # The pymupdf4llm release _lines_beside_tables_kept was checked against.
@@ -1009,7 +1339,7 @@ def _covered(box, areas) -> bool:
 
 
 def _spans_outside_cells(textpage, tables, boxes) -> dict[tuple[int, int], list[dict]]:
-    import fitz
+    import pymupdf
 
     # A cell prints characters it half covers; an external header prints all it touches.
     cells = [(cell, 0.5) for t in tables for cell in t.cells]
@@ -1031,8 +1361,10 @@ def _spans_outside_cells(textpage, tables, boxes) -> dict[tuple[int, int], list[
                     in_cells |= held and not char["c"].isspace()
                     text += " " if held else char["c"]
                 for match in re.finditer(r"\S+", text):
-                    rects = [fitz.Rect(char["bbox"]) for char in chars[slice(*match.span())]]
-                    words.append((span, match.group(), functools.reduce(fitz.Rect.__or__, rects)))
+                    rects = [pymupdf.Rect(char["bbox"]) for char in chars[slice(*match.span())]]
+                    words.append(
+                        (span, match.group(), functools.reduce(pymupdf.Rect.__or__, rects))
+                    )
             if in_cells:
                 # Words left between two cells are scraps; keep only what lies past the table.
                 words = [word for word in words if not _covered(word[2], boxes)]
@@ -1312,10 +1644,41 @@ def _amounts_beside_names(
     return {name.key: sorted(amounts, key = lambda l: l.left) for name, amounts in moved.items()}
 
 
+# MuPDF 1.28 breaks a line at superscripts and formula parts; column_boxes() repeats its pieces.
+class _WholeLines:
+    def __init__(self, textpage):
+        self._textpage = textpage
+
+    def extractDICT(self):
+        page = self._textpage.extractDICT()
+        blocks = []
+        for block in page["blocks"]:
+            if blocks and _continues_line(blocks[-1], block):
+                (a, b, c, d), (e, f, g, h) = blocks[-1]["bbox"], block["bbox"]
+                blocks[-1]["bbox"] = (min(a, e), min(b, f), max(c, g), max(d, h))
+                blocks[-1]["lines"].extend(block["lines"])
+            else:
+                blocks.append(block)
+        page["blocks"] = blocks
+        return page
+
+
+def _continues_line(block: dict, following: dict) -> bool:
+    if not block.get("lines") or not following.get("lines"):
+        return False
+    last, first = block["lines"][-1], following["lines"][0]
+    if any(abs(1 - line["dir"][0]) > 1e-3 for line in (last, first)):
+        return False
+    (left, top, right, bottom), (x0, y0, _x1, y1) = last["bbox"], first["bbox"]
+    height = min(bottom - top, y1 - y0)
+    return min(bottom, y1) - max(top, y0) > height / 2 and left < x0 <= right + height
+
+
 # pymupdf4llm drops every line touching a table, though the table prints only its cells.
 @contextlib.contextmanager
 def _lines_beside_tables_kept():
     try:
+        import pymupdf
         from pymupdf4llm import VERSION
         from pymupdf4llm.helpers import pymupdf_rag
     except Exception:
@@ -1333,8 +1696,14 @@ def _lines_beside_tables_kept():
             self.outside_cells, self.printed, self.amounts = None, set(), None
             self.text_boxes = None
 
-    def recorded_boxes(*args, **kwargs):
-        page.text_boxes = column_boxes(*args, **kwargs)
+    def recorded_boxes(
+        *args,
+        textpage = None,
+        **kwargs,
+    ):
+        if textpage is not None and pymupdf.mupdf_version_tuple >= (1, 28):
+            textpage = _WholeLines(textpage)
+        page.text_boxes = column_boxes(*args, textpage = textpage, **kwargs)
         return page.text_boxes
 
     def area_of(key, box):
@@ -1408,12 +1777,63 @@ def _pdf(
     plain: frozenset[int] = frozenset()
     while True:
         try:
-            return _read_pdf(source, want_images, max_pages, first_page, plain)
+            return _read_pdf_together(source, want_images, max_pages, first_page, plain)
         except pdf_worker.PdfStopped as exc:
             if plain is None or exc.page in plain:
                 raise
             logger.warning("read again as plain text: %s", exc)
             plain = None if exc.page is None or len(plain) == 3 else plain | {exc.page}
+
+
+# With fewer pages for each, starting another reader costs more than it saves.
+_PAGES_PER_READER = 10
+# A file this small has no text worth a second reader.
+_ONE_READER_BYTES = 50_000
+
+
+def _read_pdf_together(
+    source: str | bytes,
+    want_images: bool,
+    max_pages: int | None,
+    first_page: int,
+    plain: frozenset[int] | None,
+) -> tuple[list[Page], list[ParsedImage], int]:
+    """_read_pdf(), with a long file's pages shared between the readers to spare."""
+    whole = (source, want_images, max_pages, first_page, plain)
+    short = 2 * _PAGES_PER_READER - 1
+    try:
+        size = len(source) if isinstance(source, bytes) else os.path.getsize(source)
+    except OSError:
+        size = 0
+    if (
+        plain is None
+        or size < _ONE_READER_BYTES
+        or (max_pages is not None and max_pages <= short)
+        or not config.PDF_MARKDOWN
+        or not pdf_worker.spare_readers()
+    ):
+        return _read_pdf(*whole)
+    with pdf_worker.place_for_file():
+        total = _read_pdf(*whole, longest = short)
+        if not isinstance(total, int):
+            return total
+        pages = len(range(total)[first_page:][:max_pages])
+        with pdf_worker.spare_places(pages // _PAGES_PER_READER - 1) as spare:
+            # Every reader takes pages from the whole file: pages with slow tables often follow each other.
+            parts = spare and pdf_worker.call_together(
+                _read_pdf_part, [(*whole, (number, 1 + spare)) for number in range(1 + spare)]
+            )
+        if not parts:
+            return _read_pdf(*whole)
+    return (
+        sorted((page for part in parts for page in part[0]), key = lambda page: page.page_number),
+        sorted((image for part in parts for image in part[1]), key = lambda image: image.page_number),
+        total,
+    )
+
+
+def _read_pdf_part(source, want_images, max_pages, first_page, plain, part):
+    return _read_pdf(source, want_images, max_pages, first_page, plain, part = part)
 
 
 @mupdf_isolated()
@@ -1424,19 +1844,31 @@ def _read_pdf(
     max_pages: int | None,
     first_page: int,
     plain: frozenset[int] | None,
-) -> tuple[list[Page], list[ParsedImage], int]:
-    import fitz
+    *,
+    longest: int | None = None,
+    part: tuple[int, int] | None = None,
+) -> tuple[list[Page], list[ParsedImage], int] | int:
+    """Only the page count when more than ``longest`` pages are to be read and can be read in parts.
+
+    ``part`` (0, 3) is every third of these pages; it raises without Markdown: other parts have theirs."""
+    import pymupdf
 
     pages: list[Page] = []
     images: list[ParsedImage] = []
     doc = (
-        fitz.open(stream = source, filetype = "pdf") if isinstance(source, bytes) else fitz.open(source)
+        pymupdf.open(stream = source, filetype = "pdf")
+        if isinstance(source, bytes)
+        else open_document(source)
     )
     try:
         if doc.needs_pass:
             raise ValueError("encrypted PDF requires a password")
         total_pages = doc.page_count
         page_numbers = range(total_pages)[first_page:][:max_pages]
+        if longest is not None and len(page_numbers) > longest and _reads_pages_apart():
+            return total_pages
+        if part:
+            page_numbers = page_numbers[part[0] :: part[1]]
         # Read before pymupdf4llm, which bakes the widgets into page content.
         form_fields = (
             {n: _pdf_form_field_lines(doc[n]) for n in page_numbers} if doc.is_form_pdf else {}
@@ -1445,16 +1877,25 @@ def _read_pdf(
             md = None
         elif plain:
             md = _pdf_markdown(doc, page_numbers, plain)
-        elif max_pages is None and not first_page:
+        elif max_pages is None and not first_page and not part:
             md = _pdf_markdown(doc)
         else:
             md = _pdf_markdown(doc, page_numbers)
+        if part and md is None:
+            raise ValueError("no Markdown for these pages")
         for i, page_number in enumerate(page_numbers):
             page = doc[page_number]
-            plain = page.get_text("text") or ""
+            drawn = plain = page.get_text("text") or ""
+            try:
+                plain = _rtl_reading_order(page, drawn)
+            except Exception:  # noqa: BLE001 - never let word order break ingestion
+                logger.warning("right-to-left text of a PDF page keeps its order", exc_info = True)
             candidate = md[i] if md else ""
+            # pymupdf4llm sorts a line's spans from left to right, whatever order they are read in.
             if (
                 candidate
+                and plain == drawn
+                and _RTL_WORD.findall(candidate) == _RTL_WORD.findall(plain)
                 and not _markdown_corrupted(candidate)
                 and not _markdown_incomplete(candidate, plain)
             ):
@@ -1465,11 +1906,11 @@ def _read_pdf(
             images_on_page = page.get_image_info()
             needs_ocr = bool(images_on_page) and not plain.strip()
             for info in images_on_page:
-                image_rect = fitz.Rect(info["bbox"]) & page.rect
+                image_rect = pymupdf.Rect(info["bbox"]) & page.rect
                 if image_rect.get_area() < page.rect.get_area() * 0.5:
                     continue
                 # A selectable header/footer does not make the scanned body readable.
-                body = fitz.Rect(
+                body = pymupdf.Rect(
                     image_rect.x0,
                     image_rect.y0 + image_rect.height * 0.1,
                     image_rect.x1,
@@ -1518,8 +1959,7 @@ def parse_pdf_bytes(
 
 @mupdf_isolated()
 def mupdf_document_text(path: str) -> str:
-    import pymupdf
-    with pymupdf.open(path) as doc:
+    with open_document(path) as doc:
         # A tall page keeps paragraphs from splitting at page breaks.
         doc.layout(width = 1000, height = 100000, fontsize = 11)
         paragraphs = [

@@ -111,8 +111,6 @@ def test_pdfs_with_mupdf_errors_indexed_together_do_not_crash_the_process(tmp_pa
 def test_linked_folder_workers_never_have_two_pdfs_open_at_once(
     rag_home, stub_embeddings, monkeypatch
 ):
-    import fitz
-
     source = rag_home / "source"
     source.mkdir()
     for i in range(3):
@@ -143,7 +141,6 @@ def test_linked_folder_workers_never_have_two_pdfs_open_at_once(
         return doc
 
     monkeypatch.setattr(pymupdf, "open", tracked_open)
-    monkeypatch.setattr(fitz, "open", tracked_open)
 
     folder = folder_sync.create_folder(
         scope_type = "knowledge_base", scope_id = "kb-1", path = str(source), name = "Manuals"

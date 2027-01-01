@@ -96,8 +96,9 @@ def test_launch_lines(tmp_path):
     for cell in SAME:
         assert off[cell][2] == on[cell][2], cell
         assert off[cell][0]["env_added"] == on[cell][0]["env_added"], cell
-    for cell, ctx in ((LONG, "131072"), *((cell, "32768") for cell in SHORT)):
+    for cell, ctx in ((LONG, "131072"), (SHORT[0], "65536"), (SHORT[1], "32768")):
         want = list(off[cell][2])
+        want[want.index("-c") + 1] = ctx  # with the drafter a 32 GB PC gets 65,536
         want[want.index("--fit-target") + 1] = str(lc._QWEN4_SMALL_CACHE_FIT_TARGET_MIB)
         at = want.index("--spec-type")
         assert want[at + 1] == "none", cell
@@ -110,3 +111,39 @@ def test_launch_lines(tmp_path):
         assert [a for a in got if a not in ("--batch-size", "3072")] == want, cell
     room = {k: on[LONG][0]["env_added"].get(k) for k in lc._QWEN4_PROMPT_ROOM}
     assert room == lc._QWEN4_PROMPT_ROOM
+
+
+BETWEEN = {
+    f"{free}x{width}": {
+        "cuda_card": ["NVIDIA GeForce RTX 5070", "12.0"],
+        "total_mib": 12227,
+        "free_mib": free,
+        "width": width,
+    }
+    for free, width in ((10950, 16), (11050, 16), (11350, 16), (11050, 8))
+}
+BETWEEN["own_threads"] = {**BETWEEN["11050x16"], "extra_args": ["--threads", "4"]}
+BETWEEN["own_fit_target"] = {**BETWEEN["11050x16"], "env": {"LLAMA_ARG_FIT_TARGET": "1024"}}
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_more_free_memory_keeps_the_micro_batch(tmp_path):
+    cells = [_cell(f"v12|g4|r64|{name}") for name in BETWEEN]
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    off, on = H.plan_variants(
+        tmp_path, [(cells, OFF, release), (cells, {}, release)], profiles = BETWEEN
+    )
+
+    def launch(plans, name):
+        cmd = plans[_cell(f"v12|g4|r64|{name}")][2]
+        return tuple(H.flag(cmd, f) for f in ("--ubatch-size", "--spec-type", "-c"))
+
+    full = str(lc._QWEN4_MTP_LINK_FLOOR_UBATCH)
+    below = launch(on, "10950x16")
+    assert below == (full, "draft-mtp", "131072")
+    assert launch(on, "11050x16") == launch(on, "11350x16") == below
+    assert launch(off, "11050x16")[0] != full
+    assert launch(on, "11050x8") == launch(off, "11050x8")
+    for name in ("own_threads", "own_fit_target"):
+        assert launch(on, name) == launch(off, name), name
+        assert launch(on, name)[1] == "draft-mtp", name

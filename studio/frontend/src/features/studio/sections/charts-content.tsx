@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { type ReactElement, useEffect, useMemo } from "react";
+import { type ReactElement, useEffect, useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
+import { createRowAppender, stepsOf } from "./charts/append-rows";
 import { useChartPreferencesStore } from "./charts/chart-preferences-store";
 import { EvalLossChartCard } from "./charts/eval-loss-chart-card";
 import { GradNormChartCard } from "./charts/grad-norm-chart-card";
@@ -19,7 +20,7 @@ import {
   buildYDomain,
   clamp,
   compressSeries,
-  ema,
+  compressedEma,
   toLog1p,
 } from "./charts/utils";
 
@@ -67,27 +68,45 @@ const REWARD_NAME_KEYS: Record<string, TranslationKey> = {
   xml_format: "studio.params.grpoRewardXmlFormat",
 };
 
-/** Chart rows for one GRPO metric family; per-reward keys get a CSS-safe prefix. */
-function rlChartRows(
-  history: readonly RlMetricPoint[],
+function rlRows(
   pick: (point: RlMetricPoint) => Record<string, number | undefined>,
-): Record<string, number>[] {
-  const rows: Record<string, number>[] = [];
-  for (const point of history) {
-    const row: Record<string, number> = { step: point.step };
-    let any = false;
-    for (const [key, value] of Object.entries(pick(point))) {
-      if (typeof value === "number" && Number.isFinite(value)) {
-        row[key] = value;
-        any = true;
+) {
+  return () =>
+    createRowAppender((point: RlMetricPoint) => {
+      const row: Record<string, number> = { step: point.step };
+      let any = false;
+      for (const [key, value] of Object.entries(pick(point))) {
+        if (typeof value === "number" && Number.isFinite(value)) {
+          row[key] = value;
+          any = true;
+        }
       }
-    }
-    if (any) {
-      rows.push(row);
-    }
-  }
-  return rows;
+      return any ? row : null;
+    });
 }
+
+const rewardFamily = rlRows((point) => ({
+  reward: point.reward,
+  eval_reward: point.eval_reward,
+  ...Object.fromEntries(
+    Object.entries(point.rewards ?? {}).map(([name, value]) => [
+      `r_${name}`,
+      value,
+    ]),
+  ),
+}));
+const klFamily = rlRows((point) => ({ kl: point.kl }));
+const lengthFamily = rlRows((point) => ({
+  completion_length: point.completion_length,
+}));
+const preferenceFamily = rlRows((point) => ({
+  chosen_reward: point.chosen_reward,
+  rejected_reward: point.rejected_reward,
+  reward_margin: point.reward_margin,
+}));
+const accuracyFamily = rlRows((point) => ({
+  reward_accuracy: point.reward_accuracy,
+}));
 
 export function ChartsContent({
   metrics,
@@ -131,15 +150,9 @@ export function ChartsContent({
     })),
   );
 
-  const smoothedData = useMemo(
-    () =>
-      metrics.lossHistory.length > 0 ? ema(metrics.lossHistory, smoothing) : [],
-    [metrics.lossHistory, smoothing],
-  );
-
   const reducedLossData = useMemo(
-    () => compressSeries(smoothedData, MAX_RENDER_POINTS),
-    [smoothedData],
+    () => compressedEma(metrics.lossHistory, smoothing, MAX_RENDER_POINTS),
+    [metrics.lossHistory, smoothing],
   );
   const reducedGradNormData = useMemo(
     () => compressSeries(metrics.gradNormHistory, MAX_RENDER_POINTS),
@@ -154,19 +167,11 @@ export function ChartsContent({
     [metrics.evalLossHistory],
   );
 
-  const allSteps = useMemo(() => {
-    const set = new Set<number>();
-    for (const point of metrics.lossHistory) {
-      set.add(point.step);
-    }
-    for (const point of metrics.gradNormHistory) {
-      set.add(point.step);
-    }
-    for (const point of metrics.lrHistory) {
-      set.add(point.step);
-    }
-    return Array.from(set).sort((a, b) => a - b);
-  }, [metrics.gradNormHistory, metrics.lossHistory, metrics.lrHistory]);
+  const allSteps = useMemo(
+    () =>
+      stepsOf(metrics.lossHistory, metrics.gradNormHistory, metrics.lrHistory),
+    [metrics.gradNormHistory, metrics.lossHistory, metrics.lrHistory],
+  );
 
   useEffect(() => {
     setAvailableSteps(allSteps.length);
@@ -318,6 +323,7 @@ export function ChartsContent({
       : 0;
   const avgDisplay = lossScale === "log" ? toLog1p(avgRaw) : avgRaw;
 
+  // A string: a step without a new reward keeps the same lines.
   const rewardNames = useMemo(() => {
     const names = new Set<string>();
     for (const point of rlHistory) {
@@ -325,59 +331,103 @@ export function ChartsContent({
         names.add(name);
       }
     }
-    return [...names];
+    return JSON.stringify([...names]);
   }, [rlHistory]);
+  const [appendRewards] = useState(rewardFamily);
+  const [appendKl] = useState(klFamily);
+  const [appendLengths] = useState(lengthFamily);
+  const [appendPreferences] = useState(preferenceFamily);
+  const [appendAccuracy] = useState(accuracyFamily);
   const rewardRows = useMemo(
-    () =>
-      rlChartRows(rlHistory, (point) => ({
-        reward: point.reward,
-        eval_reward: point.eval_reward,
-        ...Object.fromEntries(
-          Object.entries(point.rewards ?? {}).map(([name, value]) => [
-            `r_${name}`,
-            value,
-          ]),
-        ),
-      })),
-    [rlHistory],
+    () => appendRewards(rlHistory),
+    [appendRewards, rlHistory],
   );
   const hasEvalReward = useMemo(
     () => rlHistory.some((point) => typeof point.eval_reward === "number"),
     [rlHistory],
   );
-  const klRows = useMemo(
-    () => rlChartRows(rlHistory, (point) => ({ kl: point.kl })),
-    [rlHistory],
-  );
+  const klRows = useMemo(() => appendKl(rlHistory), [appendKl, rlHistory]);
   const lengthRows = useMemo(
-    () =>
-      rlChartRows(rlHistory, (point) => ({
-        completion_length: point.completion_length,
-      })),
-    [rlHistory],
+    () => appendLengths(rlHistory),
+    [appendLengths, rlHistory],
   );
   const preferenceRows = useMemo(
-    () =>
-      rlChartRows(rlHistory, (point) => ({
-        chosen_reward: point.chosen_reward,
-        rejected_reward: point.rejected_reward,
-        reward_margin: point.reward_margin,
-      })),
-    [rlHistory],
+    () => appendPreferences(rlHistory),
+    [appendPreferences, rlHistory],
   );
   const accuracyRows = useMemo(
-    () =>
-      rlChartRows(rlHistory, (point) => ({
-        reward_accuracy: point.reward_accuracy,
-      })),
-    [rlHistory],
+    () => appendAccuracy(rlHistory),
+    [appendAccuracy, rlHistory],
   );
-  const rewardLabel = (name: string): string => {
-    const base = name.replace(DUPLICATE_SUFFIX, "");
-    const key = REWARD_NAME_KEYS[base];
-    const suffix = name.slice(base.length).replace("_", " ");
-    return key ? `${t(key)}${suffix}` : name;
-  };
+  const rewardLines = useMemo(() => {
+    const rewardLabel = (name: string): string => {
+      const base = name.replace(DUPLICATE_SUFFIX, "");
+      const key = REWARD_NAME_KEYS[base];
+      const suffix = name.slice(base.length).replace("_", " ");
+      return key ? `${t(key)}${suffix}` : name;
+    };
+    return [
+      { key: "reward", label: t("studio.charts.grpoReward"), color: "#0ea5e9" },
+      ...(hasEvalReward
+        ? [
+            {
+              key: "eval_reward",
+              label: t("studio.charts.grpoEvalReward"),
+              color: "#f97316",
+            },
+          ]
+        : []),
+      ...(JSON.parse(rewardNames) as string[]).map((name, index) => ({
+        key: `r_${name}`,
+        label: rewardLabel(name),
+        color: REWARD_COLORS[index % REWARD_COLORS.length],
+      })),
+    ];
+  }, [hasEvalReward, rewardNames, t]);
+  const preferenceLines = useMemo(
+    () => [
+      {
+        key: "chosen_reward",
+        label: t("studio.charts.preferenceChosen"),
+        color: "#10b981",
+      },
+      {
+        key: "rejected_reward",
+        label: t("studio.charts.preferenceRejected"),
+        color: "#ef4444",
+      },
+      {
+        key: "reward_margin",
+        label: t("studio.charts.preferenceMargin"),
+        color: "#0ea5e9",
+      },
+    ],
+    [t],
+  );
+  const accuracyLines = useMemo(
+    () => [
+      {
+        key: "reward_accuracy",
+        label: t("studio.charts.preferenceAccuracy"),
+        color: "#f59e0b",
+      },
+    ],
+    [t],
+  );
+  const klLines = useMemo(
+    () => [{ key: "kl", label: t("studio.charts.grpoKl"), color: "#a855f7" }],
+    [t],
+  );
+  const lengthLines = useMemo(
+    () => [
+      {
+        key: "completion_length",
+        label: t("studio.charts.grpoCompletionLength"),
+        color: "#64748b",
+      },
+    ],
+    [t],
+  );
 
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
@@ -421,23 +471,7 @@ export function ChartsContent({
           data={rewardRows}
           visibleStepDomain={visibleStepDomain}
           xAxisTicks={xAxisTicks}
-          lines={[
-            { key: "reward", label: t("studio.charts.grpoReward"), color: "#0ea5e9" },
-            ...(hasEvalReward
-              ? [
-                  {
-                    key: "eval_reward",
-                    label: t("studio.charts.grpoEvalReward"),
-                    color: "#f97316",
-                  },
-                ]
-              : []),
-            ...rewardNames.map((name, index) => ({
-              key: `r_${name}`,
-              label: rewardLabel(name),
-              color: REWARD_COLORS[index % REWARD_COLORS.length],
-            })),
-          ]}
+          lines={rewardLines}
         />
       )}
       {preferenceRows.length > 0 && (
@@ -447,23 +481,7 @@ export function ChartsContent({
           data={preferenceRows}
           visibleStepDomain={visibleStepDomain}
           xAxisTicks={xAxisTicks}
-          lines={[
-            {
-              key: "chosen_reward",
-              label: t("studio.charts.preferenceChosen"),
-              color: "#10b981",
-            },
-            {
-              key: "rejected_reward",
-              label: t("studio.charts.preferenceRejected"),
-              color: "#ef4444",
-            },
-            {
-              key: "reward_margin",
-              label: t("studio.charts.preferenceMargin"),
-              color: "#0ea5e9",
-            },
-          ]}
+          lines={preferenceLines}
         />
       )}
       {accuracyRows.length > 0 && (
@@ -473,13 +491,7 @@ export function ChartsContent({
           data={accuracyRows}
           visibleStepDomain={visibleStepDomain}
           xAxisTicks={xAxisTicks}
-          lines={[
-            {
-              key: "reward_accuracy",
-              label: t("studio.charts.preferenceAccuracy"),
-              color: "#f59e0b",
-            },
-          ]}
+          lines={accuracyLines}
         />
       )}
       {klRows.length > 0 && (
@@ -488,7 +500,7 @@ export function ChartsContent({
           data={klRows}
           visibleStepDomain={visibleStepDomain}
           xAxisTicks={xAxisTicks}
-          lines={[{ key: "kl", label: t("studio.charts.grpoKl"), color: "#a855f7" }]}
+          lines={klLines}
         />
       )}
       {lengthRows.length > 0 && (
@@ -497,13 +509,7 @@ export function ChartsContent({
           data={lengthRows}
           visibleStepDomain={visibleStepDomain}
           xAxisTicks={xAxisTicks}
-          lines={[
-            {
-              key: "completion_length",
-              label: t("studio.charts.grpoCompletionLength"),
-              color: "#64748b",
-            },
-          ]}
+          lines={lengthLines}
         />
       )}
     </div>

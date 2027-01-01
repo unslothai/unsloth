@@ -3,6 +3,7 @@
 
 
 import functools
+import hashlib
 import os
 import re
 import shutil
@@ -27,6 +28,7 @@ from core.project_files import (
     _worktree_args,
     relative_parts,
 )
+from utils.log_redaction import redact_url_logins
 
 LOCAL_SECONDS = 120.0
 CHECKOUT_SECONDS = 600.0
@@ -316,7 +318,7 @@ def _run(
 
 
 def _redact(text: str) -> str:
-    return re.sub(r"(\w+://)[^/\s@]+@", r"\1", text)
+    return redact_url_logins(text)
 
 
 _REFUSALS = (
@@ -365,6 +367,8 @@ def _refusal(text: str) -> GitRefused:
             elif code == "remote_rules":
                 said = re.findall(r"^remote:[ \t]*(\S.*?)\s*$", text, re.MULTILINE)
                 text = "\n".join(said[:4]) or text[text.index("[remote rejected]") :]
+            elif code == "auth" and re.search(r"'https://github\.com['/]", text, re.I):
+                code = "sign_in"
             return GitRefused(code, text[-2000:], paths)
     return GitRefused("failed", text[-2000:])
 
@@ -504,6 +508,7 @@ class _Status:
     behind: int
     files: dict
     new: set
+    before: dict
 
 
 def _status(repo: Repo) -> _Status:
@@ -517,7 +522,7 @@ def _status(repo: Repo) -> _Status:
         "--untracked-files=all",
         "--ignore-submodules=dirty",
     ).out.decode("utf-8", "surrogateescape")
-    found = _Status(None, None, None, 0, 0, {}, set())
+    found = _Status(None, None, None, 0, 0, {}, set(), {})
     for line in out.split("\0"):
         kind, _, rest = line.partition(" ")
         if kind == "#":
@@ -535,11 +540,14 @@ def _status(repo: Repo) -> _Status:
                 if rest not in found.files:
                     found.new.add(rest)
                 found.files[rest] = "untracked"
+                found.before.setdefault(rest, "")
         elif kind == "1":
             fields = rest.split(" ", 7)
             found.files[fields[7]] = project_files.change_status(fields[0].replace(".", " "))
             if fields[2] == "000000":
                 found.new.add(fields[7])
+            if fields[1].startswith("N"):
+                found.before[fields[7]] = " ".join(fields[2:3] + fields[4:6])
         elif kind == "u":
             found.files[rest.split(" ", 9)[9]] = "conflicted"
     return found
@@ -562,8 +570,9 @@ def _hidden(path: str) -> bool:
 
 def _left_out(repo: Repo, status: _Status) -> tuple[list[str], list[str], list[str]]:
     large, secret = [], []
-    for path in status.new:
-        if status.files[path] == "deleted" or _hidden(path):
+    # Unsorted: cut at the same place as the changes list, so none on it is missed.
+    for path in status.files:
+        if path not in status.new or status.files[path] == "deleted" or _hidden(path):
             continue
         if _SECRET.fullmatch(path.rpartition("/")[2]):
             secret.append(path)
@@ -577,7 +586,43 @@ def _left_out(repo: Repo, status: _Status) -> tuple[list[str], list[str], list[s
         fields = _run(repo, *args, "HEAD", "--").out.decode("utf-8", "surrogateescape").split("\0")
         left = {*large, *secret}
         sources = [old for old, new in zip(fields[1::3], fields[2::3]) if new in left]
-    return sorted(large), sorted(secret), sources
+    return large, secret, sources
+
+
+def _stamps(repo: Repo, status: _Status) -> dict[str, str]:
+    """A file with the same stamp as before still has the same uncommitted diff."""
+
+    @functools.lru_cache(maxsize = None)
+    def on_disk(path: str) -> str:
+        try:
+            now = os.lstat(os.path.join(repo.root, path))
+        except OSError:
+            return "gone"
+        return f"{now.st_mode} {now.st_size} {now.st_mtime_ns} {now.st_ctime_ns} {now.st_ino}"
+
+    # Deleted and new files decide renames; attributes and settings change how files compare.
+    renames = [
+        f"{path} {was}" for path, was in status.before.items() if status.files[path] == "deleted"
+    ]
+    if renames:
+        renames += [on_disk(path) for path in status.new if status.files[path] != "untracked"]
+    shared = [
+        on_disk(".gitattributes"),
+        *(on_disk(os.path.join(repo.common, name)) for name in ("info/attributes", "config")),
+    ]
+    stamps = {}
+    for path, was in list(status.before.items())[: project_files.CHANGES_MAX]:
+        parts = [status.files[path], was, on_disk(path), *shared]
+        parts += [
+            on_disk(f"{path[:at]}/.gitattributes") for at, mark in enumerate(path) if mark == "/"
+        ]
+        if path in status.new:
+            parts += renames
+        found = hashlib.blake2b(_packed(parts), digest_size = 8).hexdigest()
+        with suppress(UnicodeEncodeError):
+            path.encode()
+            stamps[path] = found
+    return stamps
 
 
 def _expect(repo: Repo, status: _Status, head: Optional[str]) -> None:
@@ -791,6 +836,7 @@ def state(root: str) -> dict:
         "identity": identity,
         "worktree": repo.linked,
         "last": last,
+        "stamps": _stamps(repo, status),
     }
 
 

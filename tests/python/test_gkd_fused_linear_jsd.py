@@ -125,6 +125,12 @@ def _trl_reference(
     return want, torch.autograd.grad(want, params)
 
 
+def _assert_close(got, want, reference_dtype):
+    # TRL 1.21 scores the reference in float32, older releases in the float64 of the tiny models.
+    rtol, atol = (1e-6, 1e-9) if reference_dtype == torch.float64 else (1e-4, 1e-7)
+    torch.testing.assert_close(got.double(), want.double(), rtol = rtol, atol = atol)
+
+
 @pytest.mark.parametrize("beta", [0.0, 0.5, 1.0])
 @pytest.mark.parametrize("shift", ["prompt", "shift"])
 @pytest.mark.parametrize("trainable_head", [False, True])
@@ -147,9 +153,9 @@ def test_gkd_reaches_fused_op_and_matches_trl(beta, shift, trainable_head, monke
     assert trainer._unsloth_gkd_fused_calls == 1
     params = [p for p in student.parameters() if p.requires_grad]
     got_grads = torch.autograd.grad(got, params)
-    torch.testing.assert_close(got.double(), want, rtol = 1e-6, atol = 1e-9)
+    _assert_close(got, want, want.dtype)
     for g, w in zip(got_grads, want_grads):
-        torch.testing.assert_close(g, w, rtol = 1e-6, atol = 1e-9)
+        _assert_close(g, w, want.dtype)
 
 
 def test_kill_switch_restores_trl(monkeypatch):
@@ -193,7 +199,7 @@ def test_grad_scaler_scale_reaches_the_op(enabled, monkeypatch):
     want, want_grads = _trl_reference(student, teacher, inputs, 0.5, "prompt")
     grads = torch.autograd.grad(got, [student.embed, student.mix])
     for g, w in zip(grads, want_grads):
-        torch.testing.assert_close(g, w, rtol = 1e-6, atol = 1e-9)
+        _assert_close(g, w, want.dtype)
 
 
 def test_generated_items_import_the_fused_op():

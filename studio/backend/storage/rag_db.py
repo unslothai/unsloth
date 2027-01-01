@@ -3,7 +3,9 @@
 
 """Connections load sqlite-vec and raise RagExtensionUnavailable on failure, never at import."""
 
+import importlib.util
 import logging
+import os
 import re
 import sqlite3
 import threading
@@ -16,14 +18,22 @@ logger = logging.getLogger(__name__)
 from storage import sqlite_gate
 from utils.paths import rag_db_path, ensure_dir
 
-# Optional dep imported unconditionally: import must never crash this module.
-try:
-    import sqlite_vec
-    RAG_AVAILABLE = True
-except Exception as exc:  # noqa: BLE001 - any import failure disables RAG
-    sqlite_vec = None
-    RAG_AVAILABLE = False
-    logger.warning("RAG unavailable: sqlite-vec could not be imported (%s)", exc)
+
+class _SqliteVec:
+    """Not imported: the package loads NumPy, which its SQLite extension does not need."""
+
+    def __init__(self, folder: str) -> None:
+        self._library = os.path.join(folder, "vec0")
+
+    def load(self, conn: sqlite3.Connection) -> None:
+        conn.load_extension(self._library)
+
+
+_spec = importlib.util.find_spec("sqlite_vec")
+RAG_AVAILABLE = _spec is not None and _spec.origin is not None
+sqlite_vec = _SqliteVec(os.path.dirname(_spec.origin)) if RAG_AVAILABLE else None
+if not RAG_AVAILABLE:
+    logger.warning("RAG unavailable: sqlite-vec is not installed")
 
 _RAG_UNAVAILABLE_MSG = "RAG unavailable: sqlite-vec extension could not be loaded"
 
@@ -82,6 +92,7 @@ def rag_available() -> bool:
 
 def _ensure_schema(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA journal_mode=WAL")
+    sqlite_gate.apply_wal_synchronous(conn)
     conn.executescript(
         """
         CREATE TABLE IF NOT EXISTS knowledge_bases (
@@ -158,6 +169,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             name TEXT NOT NULL,
             root_device INTEGER,
             root_inode INTEGER,
+            root_stable_identity TEXT,
             delete_remove_index INTEGER,
             auto_sync INTEGER NOT NULL DEFAULT 1,
             status TEXT NOT NULL DEFAULT 'pending',
@@ -211,6 +223,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             checked INTEGER NOT NULL DEFAULT 0,
             error TEXT,
             successor_kind TEXT,
+            periodic INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL,
             started_at TEXT,
             completed_at TEXT
@@ -265,6 +278,8 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     # Not backfilled: created_at cannot recover order within a compaction epoch.
     if "archive_ordinal" not in cols:
         conn.execute("ALTER TABLE documents ADD COLUMN archive_ordinal INTEGER")
+    if "unread_pages" not in cols:
+        conn.execute("ALTER TABLE documents ADD COLUMN unread_pages TEXT")
     chunk_cols = {r[1] for r in conn.execute("PRAGMA table_info(chunks)").fetchall()}
     if "page_char_start" not in chunk_cols:
         conn.execute("ALTER TABLE chunks ADD COLUMN page_char_start INTEGER")
@@ -346,11 +361,18 @@ def ensure_linked_folder_columns(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE linked_folder_sync_jobs ADD COLUMN checked INTEGER NOT NULL DEFAULT 0"
         )
+    # 1 while only the rescan timer wants the job; 0 once a user asked for it
+    if job_cols and "periodic" not in job_cols:
+        conn.execute(
+            "ALTER TABLE linked_folder_sync_jobs ADD COLUMN periodic INTEGER NOT NULL DEFAULT 0"
+        )
     folder_cols = {r[1] for r in conn.execute("PRAGMA table_info(linked_folders)").fetchall()}
     if folder_cols and "withheld_paths" not in folder_cols:
         conn.execute("ALTER TABLE linked_folders ADD COLUMN withheld_paths TEXT")
     if folder_cols and "failed_files" not in folder_cols:
         conn.execute("ALTER TABLE linked_folders ADD COLUMN failed_files TEXT")
+    if folder_cols and "root_stable_identity" not in folder_cols:
+        conn.execute("ALTER TABLE linked_folders ADD COLUMN root_stable_identity TEXT")
     if folder_cols and "scan_report" not in folder_cols:
         conn.execute("ALTER TABLE linked_folders ADD COLUMN scan_report TEXT")
     if folder_cols and "last_change_at" not in folder_cols:

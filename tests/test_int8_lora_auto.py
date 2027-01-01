@@ -182,6 +182,30 @@ def test_ddp_counts_the_masters_of_every_local_rank(ddp, monkeypatch):
 
 
 @pytest.mark.parametrize(
+    "name, cap, hidden",
+    [
+        ("NVIDIA L40S", (8, 9), 4096),
+        ("NVIDIA H100 80GB HBM3", (9, 0), 4096),
+        ("NVIDIA B200", (10, 0), 4096),
+        ("NVIDIA A100-SXM4-80GB", (8, 0), 2048),
+        ("NVIDIA GeForce RTX 5090", (12, 1), 4096),
+    ],
+)
+def test_int8_by_name_over_stages_runs_on_cards_the_automatic_choice_skips(
+    ddp, monkeypatch, name, cap, hidden
+):
+    ddp.update(name = name, cap = cap)
+    model = _model(hidden = hidden)
+    assert f8t.int8_lora_auto_reason(model, stage = True) is not None
+    assert f8t.int8_lora_auto_reason(model, stage = True, asked = True) is None
+    ddp["vram"] = 64 << 20
+    assert "free GPU memory" in f8t.int8_lora_auto_reason(model, stage = True, asked = True)
+    ddp["vram"] = 24 * GIB
+    monkeypatch.setattr(f8t, "int8_lora_unavailable", lambda gpu, device = None: "no kernels")
+    assert f8t.int8_lora_auto_reason(model, stage = True, asked = True) == "no kernels"
+
+
+@pytest.mark.parametrize(
     "key", ["ACCELERATE_USE_FSDP", "ACCELERATE_USE_DEEPSPEED", "UNSLOTH_FSDP2"]
 )
 def test_sharded_backends_stay_16bit(ddp, monkeypatch, key):
@@ -540,8 +564,35 @@ def test_per_block_block_swap_keeps_the_automatic_int8_base_off(geforce, capsys)
     assert f8t.int8_lora_from_env(model) is None
     out = capsys.readouterr().out
     assert "automatic int8 LoRA base is off" in out and "UNSLOTH_LORA_BASE_INT8=1" in out
+    assert "training stays in 16 bit" in out
     wrapper = types.SimpleNamespace(base_model = types.SimpleNamespace(model = model))
     assert f8t.int8_lora_auto_reason(wrapper) == f8t.INT8_LORA_AUTO_PER_BLOCK_SWAP
+
+
+@pytest.mark.parametrize("unavailable", [None, "Triton is not installed"])
+@pytest.mark.parametrize("kwargs", [{}, {"qat_scheme": "int4"}, {"full_finetuning": True}])
+@pytest.mark.parametrize("parallel", [False, True])
+@pytest.mark.parametrize(
+    "model_kwargs",
+    [{}, {"dtype": torch.float16}, {"dtype": torch.float32}, {"quantized": True}],
+    ids = ["bf16", "fp16", "fp32", "quantized"],
+)
+def test_the_per_block_line_shows_only_where_the_variable_turns_int8_on(
+    geforce, monkeypatch, capsys, model_kwargs, parallel, kwargs, unavailable
+):
+    monkeypatch.setattr(f8t, "int8_lora_unavailable", lambda *a, **k: unavailable)
+    monkeypatch.setattr(f8t, "_parallel_layout_requested", lambda: parallel)
+    model = _per_block_swapped(_model(**model_kwargs))
+    assert f8t.int8_lora_from_env(model, **kwargs) is None
+    lines = capsys.readouterr().out.count("turns it on anyway")
+    monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8", "1")
+    assert lines == (f8t.int8_lora_from_env(model, **kwargs) == f8t.INT8_LORA_RECIPE)
+
+
+def test_the_per_block_line_is_printed_by_the_first_process_only(geforce, monkeypatch, capsys):
+    monkeypatch.setenv("RANK", "1")
+    assert f8t.int8_lora_from_env(_per_block_swapped(_model())) is None
+    assert capsys.readouterr().out == ""
 
 
 def test_single_buffer_block_swap_keeps_the_automatic_int8_decision(geforce):

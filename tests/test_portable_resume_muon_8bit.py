@@ -67,7 +67,7 @@ def test_parallel_save_converts_8bit_momentum():
     state, why = portable._local_state(opt)
     assert why is None, why
     for p in model.parameters():
-        entry = state[p]
+        entry = state[p].dense()
         assert not {"momentum_q", "momentum_absmax", "momentum_8bit_index"} & set(entry)
         assert entry["momentum_buffer"].dtype == torch.float32
         assert torch.equal(entry["momentum_buffer"], _decoded(opt, p))

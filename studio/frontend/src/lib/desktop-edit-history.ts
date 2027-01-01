@@ -36,7 +36,7 @@ export function editHistoryCommand(
   return null;
 }
 
-// WebKit undo is page wide and could rewind another field.
+// WebKit undo is page wide and may rewind another field.
 export function isEditableTarget(target: EventTarget | null): boolean {
   const el = target as HTMLInputElement | null;
   if (!el || typeof el.tagName !== "string") return false;

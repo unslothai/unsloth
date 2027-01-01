@@ -62,6 +62,32 @@ def test_a_large_enough_cache_keeps_every_checkpoint():
     assert L._hybrid_keep_budget(1651, None, CKPT, STATE) == (1651, None)
 
 
+@pytest.mark.parametrize(
+    "cache, shorter, kept", [(700, True, "1"), (700, False, None), (100, True, None)]
+)
+def test_a_cache_too_small_for_the_whole_context_can_still_keep_shorter_chats(
+    monkeypatch, cache, shorter, kept
+):
+    monkeypatch.setattr(L, "_lib_reads_env", lambda *_a, **_k: True)
+    monkeypatch.setattr(L, "_llama_lib_dir", lambda *_a: "")
+    backend = L.LlamaCppBackend.__new__(L.LlamaCppBackend)
+    backend._sized_cache_ram_flags = ["--cache-ram", str(cache)]
+    backend._moe_cache_cache_ram_swap = False
+    backend._rollback_state_bytes = lambda _n: CKPT
+    cmd, env = ["llama-server", "--parallel", "1", "--cache-ram", str(cache)], {}
+    backend._apply_hybrid_keep(
+        cmd,
+        env,
+        binary = "llama-server",
+        n_parallel = 1,
+        one_chat_bytes = 10 * STATE,
+        checkpoints = 29,
+        checkpoint_flags = (),
+        shorter_chats = shorter,
+    )
+    assert env.get(KEEP) == kept and cmd[-1] == str(cache)
+
+
 def _cell(
     model,
     ram,

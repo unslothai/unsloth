@@ -21,6 +21,7 @@ const {
   completeChat,
   getApiMonitor,
   getApiMonitorEntry,
+  endingAtTokenLimit,
   streamChatCompletions,
   StreamInterruptedError: Interrupted,
 } = loadWithStubs<ChatApi>(new URL("../src/features/chat/api/chat-api.ts", import.meta.url), {
@@ -368,6 +369,34 @@ test("a broken monitor poll rejects before the overlay merges it, then polling r
   assert.deepEqual(await getApiMonitor(), empty);
 });
 
+test("entries the server calls unchanged come from the last answer", async () => {
+  const entries = [{ id: "a", endpoint: "/v1/chat" }];
+  const rest = { status: "ready", active_requests: 0 };
+  nextResponse = () =>
+    Response.json({ ...rest, entries, entries_token: "t1", entries_unchanged: false });
+  assert.deepEqual(await getApiMonitor(), { ...rest, entries });
+
+  nextResponse = () =>
+    Response.json({ ...rest, status: "idle", entries: [], entries_token: "t1", entries_unchanged: true });
+  const second = await getApiMonitor(60, 5);
+  assert.deepEqual(second, { ...rest, status: "idle", entries });
+  assert.equal(fetched.at(-1)?.url, "/api/inference/monitor?window_seconds=60&since=5&known=t1");
+
+  const answers: ((body: object) => void)[] = [];
+  nextResponse = () =>
+    new Promise((resolve) => answers.push((body) => resolve(Response.json(body))));
+  const early = getApiMonitor();
+  const late = getApiMonitor();
+  const other = [{ id: "b", endpoint: "/v1/chat" }];
+  answers[1]({ ...rest, entries: other, entries_token: "t2", entries_unchanged: false });
+  assert.deepEqual((await late).entries, other);
+  answers[0]({ ...rest, entries: [], entries_token: "t1", entries_unchanged: true });
+  assert.deepEqual((await early).entries, entries);
+
+  nextResponse = () => Response.json({ ...rest, entries: [] });
+  assert.deepEqual((await getApiMonitor()).entries, []);
+});
+
 test("a broken monitor detail read rejects before the page caches it", async () => {
   for (const body of ["", "null", '{"id":"a","prom', "{}"]) {
     nextResponse = () => new Response(body);
@@ -377,4 +406,32 @@ test("a broken monitor detail read rejects before the page caches it", async () 
   const valid = { id: "a", endpoint: "/v1/chat", prompt: "hi" };
   nextResponse = () => Response.json(valid);
   assert.deepEqual(await getApiMonitorEntry("a"), valid);
+});
+
+test("a refusal at the token limit ends a chat reply with a notice, any other 429 with an error", async () => {
+  const read = async (response: Response, wrap = endingAtTokenLimit) => {
+    nextResponse = () => response;
+    const chunks: unknown[] = [];
+    for await (const chunk of wrap(
+      streamChatCompletions(
+        {} as Parameters<typeof streamChatCompletions>[0],
+        new AbortController().signal,
+      ),
+    )) {
+      chunks.push(chunk);
+    }
+    return chunks;
+  };
+  const refusal = (code: string) =>
+    JSON.stringify({ error: { message: "Too much", type: "rate_limit_error", code } });
+  const before = (code: string, wrap?: typeof endingAtTokenLimit) =>
+    read(new Response(refusal(code), { status: 429 }), wrap);
+  const during = (code: string, wrap?: typeof endingAtTokenLimit) =>
+    read(new Response(`data: ${refusal(code)}\n\ndata: [DONE]\n\n`), wrap);
+
+  for (const refuse of [before, during]) {
+    assert.deepEqual(await refuse("token_limit_reached"), [{ token_limit: true }]);
+    await assert.rejects(refuse("rate_limit_exceeded"));
+    await assert.rejects(refuse("token_limit_reached", (chunks) => chunks as never));
+  }
 });

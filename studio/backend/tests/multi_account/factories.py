@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import functools
 import hashlib
 import json
 import os
 import sqlite3
 import subprocess
+import tempfile
 from contextlib import closing
 from pathlib import Path
 
@@ -191,6 +193,12 @@ CORE_FACTORIES = {
         "chat", {"title": EDITED}, fragment = EDITED
     ),
     "routes.chat_history:GET:/threads/{thread_id}/messages": Factory("chat", fragment = SENTINEL),
+    "routes.chat_history:POST:/threads/{thread_id}/messages:after": Factory(
+        "chat", {"after": "", "pageBytes": 1_000_000}
+    ),
+    "routes.chat_history:POST:/threads/{thread_id}/messages:changed": Factory(
+        "chat", {"known": {}, "pageBytes": 1_000_000}, fragment = SENTINEL
+    ),
     "routes.chat_history:GET:/threads/{thread_id}/messages/{message_id}": Factory(
         "chat", fragment = SENTINEL
     ),
@@ -201,6 +209,9 @@ CORE_FACTORIES = {
         "chat", {"messages": [MESSAGE]}, fragment = SENTINEL
     ),
     "routes.chat_history:GET:/projects/{project_id}": Factory("project", fragment = SENTINEL),
+    "routes.chat_history:GET:/projects/{project_id}/instructions": Factory(
+        "project", fragment = '"source":"text"'
+    ),
     "routes.chat_history:GET:/projects/{project_id}/files": Factory("project"),
     "routes.chat_history:GET:/projects/{project_id}/files/search": Factory(
         "project", query = {"q": "notes"}
@@ -306,9 +317,10 @@ FACTORIES = merge(CORE_FACTORIES, *(domain.FACTORIES for domain in DOMAINS))
 SKIPPED = merge(*(domain.SKIPPED for domain in DOMAINS))
 
 
-def initialize_workspaces(accounts: dict) -> None:
-    for account in accounts.values():
-        path = run_as(account, workspace_root) / "studio.db"
+@functools.cache
+def _empty_studio_db() -> bytes:
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "studio.db"
         seed_studio_db(path, populated = False)
         with closing(sqlite3.connect(path)) as conn:
             conn.executescript("""
@@ -318,6 +330,16 @@ def initialize_workspaces(accounts: dict) -> None:
                     use_oauth INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
                 );
             """)
+        assert not path.with_name("studio.db-wal").exists()
+        return path.read_bytes()
+
+
+def initialize_workspaces(accounts: dict) -> None:
+    for account in accounts.values():
+        path = run_as(account, workspace_root) / "studio.db"
+        path.parent.mkdir(parents = True, exist_ok = True)
+        assert not path.exists()
+        path.write_bytes(_empty_studio_db())
 
 
 def seed_resource(

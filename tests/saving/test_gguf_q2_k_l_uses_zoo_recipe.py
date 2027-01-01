@@ -37,9 +37,10 @@ def _fake_quantizer(tmp_path):
 
 
 def _read_argv(log):
-    lines = log.read_text().splitlines()
-    assert len(lines) == 1, lines
-    return json.loads(lines[0])
+    # A save first reads which options the quantizer knows.
+    runs = [run for run in map(json.loads, log.read_text().splitlines()) if run != ["--help"]]
+    assert len(runs) == 1, runs
+    return runs[0]
 
 
 def _flags(argv):

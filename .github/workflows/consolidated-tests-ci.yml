@@ -31,6 +31,10 @@ on:
       - '.github/actions/core-cpu-setup/**'
       - '.github/scripts/core_ci_plan.py'
       - '.github/scripts/pytest_file_shard.py'
+      - '.github/scripts/distributed_ci_plan.py'
+      - '.github/scripts/zoo_ci_plan.py'
+      - '.github/scripts/zoo_files.py'
+      - '.github/scripts/zoo_ran_record.py'
   push:
     branches: [main]
     paths:
@@ -57,6 +61,10 @@ on:
       - '.github/actions/core-cpu-setup/**'
       - '.github/scripts/core_ci_plan.py'
       - '.github/scripts/pytest_file_shard.py'
+      - '.github/scripts/distributed_ci_plan.py'
+      - '.github/scripts/zoo_ci_plan.py'
+      - '.github/scripts/zoo_files.py'
+      - '.github/scripts/zoo_ran_record.py'
   # Nightly full run, in its own concurrency group so merges cannot replace it.
   schedule:
     - cron: '11 3 * * *'
@@ -75,6 +83,10 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
   resolve-zoo-ref:
     # Resolve the zoo ref once so both Core halves test the same commit.
@@ -84,7 +96,11 @@ jobs:
     outputs:
       sha: ${{ steps.resolve.outputs.sha }}
       exclude: ${{ steps.legs.outputs.exclude }}
-      zoo_suite: ${{ steps.zoo.outputs.run }}
+      # true: the full shards. affected: only what zoo_inside and zoo_jobs name. false: nothing.
+      zoo_suite: ${{ steps.affected.outputs.zoo_suite || steps.zoo.outputs.run }}
+      zoo_inside: ${{ steps.affected.outputs.inside || '{}' }}
+      zoo_jobs: ${{ steps.affected.outputs.jobs || '[]' }}
+      llama_cpp: ${{ steps.zoo.outputs.llama_cpp }}
     steps:
       - name: Resolve
         id: resolve
@@ -95,42 +111,30 @@ jobs:
           if printf '%s' "$REF" | grep -Eq '^[0-9a-f]{40}$'; then
             sha="$REF"
           else
-            # Query exact refs and pick one, so sha never contains a newline that breaks GITHUB_OUTPUT.
             resolve_ref() {
-              local ref="$1" out want line uniq found
+              local ref="$1" out want line
               out="$(git ls-remote https://github.com/unslothai/unsloth-zoo \
-                "refs/heads/$ref" "refs/tags/$ref^{}" "refs/tags/$ref" "$ref")" || return 1
-              for want in "refs/heads/$ref" "refs/tags/$ref^{}" "refs/tags/$ref"; do
+                "refs/heads/$ref" "refs/tags/$ref^{}" "refs/tags/$ref" "$ref^{}" "$ref")" || return 1
+              for want in "refs/heads/$ref" "refs/tags/$ref^{}" "refs/tags/$ref" \
+                  "$ref^{}" "$ref" "refs/$ref^{}" "refs/$ref"; do
                 line="$(printf '%s\n' "$out" | awk -v w="$want" '$2 == w { print $1; exit }')"
                 if [ -n "$line" ]; then
                   printf '%s\n' "$line"
                   return 0
                 fi
               done
-              uniq="$(printf '%s\n' "$out" | awk 'NF { print $1 }' | sort -u)"
-              found="$(printf '%s\n' "$uniq" | grep -c . || true)"
-              # No match is retryable; multiple matches are not.
-              if [ "$found" -eq 0 ]; then
-                return 1
-              fi
-              if [ "$found" -ne 1 ]; then
-                return 2
-              fi
-              printf '%s\n' "$uniq"
+              return 1
             }
             sha=""
             for attempt in 1 2 3; do
               if sha="$(resolve_ref "$REF")"; then
-                if [ -n "$sha" ]; then break; fi
-              elif [ "$?" -eq 2 ]; then
-                echo "::error::unsloth_zoo ref '$REF' matches more than one commit on the remote"
-                exit 1
+                break
               fi
               if [ "$attempt" -eq 3 ]; then
                 break
               fi
               delay=$((5 * attempt))
-              echo "::warning::ls-remote failed (attempt $attempt/3), retrying in ${delay}s..."
+              echo "::warning::ls-remote resolved nothing (attempt $attempt/3), retrying in ${delay}s..."
               sleep "$delay"
             done
           fi
@@ -168,6 +172,32 @@ jobs:
           run="$(python3 .github/scripts/core_ci_plan.py --zoo-suite "$EVENT")"
           echo "run=$run" >> "$GITHUB_OUTPUT"
           echo "unsloth_zoo suite: $run"
+          llama_cpp="$(python3 .github/scripts/core_ci_plan.py --llama-cpp "$EVENT")"
+          echo "llama_cpp=$llama_cpp" >> "$GITHUB_OUTPUT"
+          affected="$(python3 .github/scripts/core_ci_plan.py --zoo-affected "$EVENT")"
+          echo "affected=$affected" >> "$GITHUB_OUTPUT"
+
+      # A pull request that changes unsloth/ alone runs the test files the nightly saw run or read what it changes.
+      - name: Newest record of what each unsloth_zoo test runs
+        if: steps.zoo.outputs.affected == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: zoo-ran
+          key: zoo-ran-none
+          restore-keys: zoo-ran-
+
+      - name: Test files of unsloth_zoo the change can affect
+        id: affected
+        if: steps.zoo.outputs.affected == 'true'
+        env:
+          SHA: ${{ steps.resolve.outputs.sha }}
+          EXCLUDE: ${{ steps.legs.outputs.exclude }}
+        run: |
+          # Any failure leaves the answer empty or "true": the full suite runs. The timeout fires before the job's.
+          git init -q "$RUNNER_TEMP/unsloth-zoo"
+          git -C "$RUNNER_TEMP/unsloth-zoo" fetch -q --depth=1 https://github.com/unslothai/unsloth-zoo "$SHA" &&
+            git -C "$RUNNER_TEMP/unsloth-zoo" checkout -q FETCH_HEAD || echo "::warning::could not fetch unsloth_zoo"
+          timeout 150 python3 .github/scripts/zoo_ci_plan.py plan zoo-ran "$RUNNER_TEMP/unsloth-zoo" "$EXCLUDE" | tee -a "$GITHUB_OUTPUT"
 
   consolidated:
     needs: resolve-zoo-ref
@@ -237,33 +267,6 @@ jobs:
         env:
           EXCLUDE: ${{ needs.resolve-zoo-ref.outputs.exclude }}
         run: python .github/scripts/core_ci_plan.py --check "$EXCLUDE"
-
-      - name: Sanity — collection only (both repos)
-        run: |
-          set -euxo pipefail
-          python -m pytest --collect-only -q \
-            tests/saving/test_save_shell_injection.py \
-            tests/saving/test_patch_saving_none_tokenizer.py \
-            tests/saving/test_fix_sentencepiece_gguf_robustness.py \
-            tests/saving/test_fix_sentencepiece_tokenizer_guard.py \
-            tests/saving/test_compressed_export_schemes.py \
-            tests/saving/test_export_api_surface.py \
-            tests/saving/test_openvino_export.py \
-            tests/saving/test_export_dispatch.py \
-            tests/saving/test_ollama_modelfile_trained_template.py \
-            tests/saving/test_imatrix_export.py \
-            tests/saving/test_gguf_single_pass_export.py \
-            tests/saving/test_offline_gguf_vlm_tokenizer_7481.py \
-            tests/saving/test_is_vlm_detection.py \
-            tests/saving/test_save_method_lora_routing.py \
-            tests/saving/test_push_to_hub_lora_gguf_revision.py \
-            tests/utils/test_attention_masks.py \
-            tests/utils/test_packing.py \
-            tests/utils/test_trunc_normal_patch.py \
-            tests/utils/test_q_galore.py \
-            tests/python/test_fast_language_model_text_only.py
-          # Run from the zoo checkout: this repo's tests/ package would shadow the zoo's `tests`.
-          (cd "$RUNNER_TEMP/unsloth-zoo" && python -m pytest --collect-only -q tests/)
 
       - name: import_fixes drift detectors (18 tests, HARD GATE)
         # Drift detectors for unsloth/import_fixes.py; a drift must fail, never skip.
@@ -2077,6 +2080,38 @@ jobs:
           python -m pytest -q --tb=short -s tests/_moe_coverage_shim.py
           rm -f tests/_moe_coverage_shim.py
 
+      - name: unsloth_zoo tests this change can affect (CPU)
+        # A short selection runs here, where its environment is installed already.
+        if: ${{ !cancelled() && fromJSON(needs.resolve-zoo-ref.outputs.zoo_inside || '{}')[matrix.combo.id] }}
+        env:
+          PYTEST_TIMEOUT: 300
+          ZOO_FILES: ${{ fromJSON(needs.resolve-zoo-ref.outputs.zoo_inside || '{}')[matrix.combo.id] }}
+        working-directory: ${{ runner.temp }}/unsloth-zoo
+        run: python "$GITHUB_WORKSPACE/.github/scripts/zoo_files.py" $ZOO_FILES
+
+      - name: unsloth_zoo — test_apply_fused_lm_head (when the zoo job does not run)
+        if: >-
+          ${{ !cancelled() && needs.resolve-zoo-ref.outputs.zoo_suite == 'affected'
+          && !contains(needs.resolve-zoo-ref.outputs.zoo_jobs, format('"{0}"', matrix.combo.id)) }}
+        run: &fused_lm_head |
+          set -euxo pipefail
+          cat > tests/_zoo_apply_fused_lm_head_shim.py <<'PY'
+          # Auto-generated by .github/workflows/consolidated-tests-ci.yml.
+          # Wraps unsloth_zoo.compiler.test_apply_fused_lm_head so that
+          # tests/conftest.py's GPU-spoof harness applies before the import.
+          # _zoo_aggressive_cuda_spoof extends conftest's harness with deeper
+          # patches (see tests/_zoo_aggressive_cuda_spoof.py).
+          import sys, pathlib
+          sys.path.insert(0, str(pathlib.Path(__file__).parent))
+          import _zoo_aggressive_cuda_spoof as _spoof
+          _spoof.apply()
+          from unsloth_zoo.compiler import test_apply_fused_lm_head as _zoo_test
+          def test_zoo_apply_fused_lm_head_runs():
+              _zoo_test()
+          PY
+          python -m pytest -q --tb=short tests/_zoo_apply_fused_lm_head_shim.py
+          rm -f tests/_zoo_apply_fused_lm_head_shim.py
+
       - name: Models load on the CPU on a machine without Triton (HARD GATE)
         # Last, because it removes Triton for good. Every test runs in full: a skip here would hide the guard.
         if: ${{ !cancelled() && matrix.combo.id == 'pyproject' }}
@@ -2102,8 +2137,7 @@ jobs:
           echo "Consolidated job done. Coverage:"
           echo "  - 24 unsloth Bucket-A tests under tests/saving/ + tests/utils/"
           echo "  - 168 dataset_num_proc worker-bound guards (#2693)"
-          echo "  - the unsloth_zoo suite + test_apply_fused_lm_head run in the"
-          echo "    sibling 'Core zoo' job, on the same three combos"
+          echo "  - unsloth_zoo: the sibling 'Core zoo' job, or the tests this change can affect above"
 
       - name: Save the pip cache
         if: always()
@@ -2116,13 +2150,15 @@ jobs:
   # The zoo suite in its own job over the same combos, to shorten the critical path.
   consolidated-zoo:
     needs: resolve-zoo-ref
-    # An empty answer (an error) runs it.
-    if: needs.resolve-zoo-ref.outputs.zoo_suite != 'false'
+    # An empty answer (an error) runs it. Where the nightly records, recorded-zoo runs the same files.
+    if: >-
+      needs.resolve-zoo-ref.outputs.zoo_suite != 'false' && needs.resolve-zoo-ref.outputs.zoo_suite != 'affected'
+      && github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
     # Must match consolidated's matrix; test_zoo_suite_parallel_isolation.py enforces it.
     strategy:
       fail-fast: false
       matrix:
-        combo:
+        combo: &zoo_combos
           - id: t4576-trl0latest
             label: "HF=4.57.6 + TRL<1"
             transformers_spec: "transformers==4.57.6"
@@ -2145,7 +2181,7 @@ jobs:
     runs-on: ubuntu-24.04
     # ubuntu-24.04 mixes fast and slow runner generations; a tighter cap cancelled healthy cells.
     timeout-minutes: 65
-    env:
+    env: &zoo_env
       UNSLOTH_ZOO_REF: ${{ needs.resolve-zoo-ref.outputs.sha }}
       MATRIX_COMBO_ID: ${{ matrix.combo.id }}
       # Must match consolidated's env; test_zoo_suite_parallel_isolation.py enforces it.
@@ -2153,7 +2189,7 @@ jobs:
       PYTHONPATH: ${{ github.workspace }}/studio
       UNSLOTH_COMPILE_DISABLE: '1'
       UNSLOTH_IS_PRESENT: '1'
-    steps:
+    steps: &zoo_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
@@ -2206,7 +2242,32 @@ jobs:
           # A pyproject change (new dependency pins) starts a fresh cache instead of growing the old one.
           restore-keys: zoo-inductor-v2-${{ matrix.combo.id }}-s${{ matrix.shard }}-${{ steps.inductor-stack.outputs.stack }}-${{ hashFiles('pyproject.toml') }}-
 
+      - name: Record what each test file runs
+        if: matrix.record
+        run: |
+          site="$(python -c 'import site; print(site.getsitepackages()[0])')"
+          cp tests/_shared/ran_record.py .github/scripts/zoo_ran_record.py "$site/"
+          echo "import ran_record; ran_record.start('/tmp/unsloth_ran', '$GITHUB_WORKSPACE')" > "$site/zz_ran_record.pth"
+          echo "PYTEST_ADDOPTS=-p zoo_ran_record" >> "$GITHUB_ENV"
+
+      - name: unsloth_zoo @ ${{ env.UNSLOTH_ZOO_REF }} — tests this change can affect (CPU)
+        if: matrix.files
+        env:
+          PYTEST_TIMEOUT: 300
+          ZOO_FILES: ${{ matrix.files }}
+        working-directory: ${{ runner.temp }}/unsloth-zoo
+        run: python "$GITHUB_WORKSPACE/.github/scripts/zoo_files.py" $ZOO_FILES
+
+      # In a shared process a value kept from an earlier file hides what the next file needs from the record.
+      - name: unsloth_zoo @ ${{ env.UNSLOTH_ZOO_REF }} — every test file in a process of its own, recorded (CPU)
+        if: matrix.record
+        env:
+          PYTEST_TIMEOUT: 300
+        working-directory: ${{ runner.temp }}/unsloth-zoo
+        run: python "$GITHUB_WORKSPACE/.github/scripts/zoo_files.py" --shard ${{ matrix.shard }}/3
+
       - name: unsloth_zoo @ ${{ env.UNSLOTH_ZOO_REF }} — full pytest (CPU)
+        if: ${{ !matrix.files && !matrix.record }}
         # PYTEST_TIMEOUT applies to every pytest run in this step, so a hung test is named before the job cap.
         env:
           PYTEST_TIMEOUT: 300
@@ -2253,6 +2314,25 @@ jobs:
           python -m pytest -q -rs --tb=short $mlx_group || _keep "$?" "the mlx group"
           exit "$rc"
 
+      - name: Pack the record
+        if: ${{ !cancelled() && matrix.record }}
+        env:
+          PYTEST_ADDOPTS: ''
+        run: |
+          out="/tmp/unsloth_ran_packed/${{ matrix.combo.id }}"
+          mkdir -p /tmp/unsloth_ran "$out"
+          python -S tests/_shared/ran_record.py pack /tmp/unsloth_ran main "" "$out/${{ matrix.shard }}.json.gz"
+          python -S -c "import importlib.metadata as m, json, sys; sys.path += sys.argv[1:]; print(json.dumps({p: m.version(p) for p in ('transformers', 'trl')}))" \
+            "$(python -c 'import site; print(site.getsitepackages()[0])')" > "$out/${{ matrix.shard }}.versions.json"
+
+      - name: Hand the record to the job that joins them
+        if: ${{ !cancelled() && matrix.record }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: zoo-ran-${{ matrix.combo.id }}-${{ matrix.shard }}
+          path: /tmp/unsloth_ran_packed
+          retention-days: 1
+
       - name: Save the Inductor cache
         # Pushes only: a dispatch can pin a candidate unsloth_zoo_ref, and PRs would then restore its kernels.
         if: >-
@@ -2268,24 +2348,7 @@ jobs:
       - name: unsloth_zoo — test_apply_fused_lm_head (lives in compiler.py)
         if: matrix.shard == 1
         # The shim in tests/ gets conftest.py's GPU spoof: gpt_oss reads mem_get_info at import.
-        run: |
-          set -euxo pipefail
-          cat > tests/_zoo_apply_fused_lm_head_shim.py <<'PY'
-          # Auto-generated by .github/workflows/consolidated-tests-ci.yml.
-          # Wraps unsloth_zoo.compiler.test_apply_fused_lm_head so that
-          # tests/conftest.py's GPU-spoof harness applies before the import.
-          # _zoo_aggressive_cuda_spoof extends conftest's harness with deeper
-          # patches (see tests/_zoo_aggressive_cuda_spoof.py).
-          import sys, pathlib
-          sys.path.insert(0, str(pathlib.Path(__file__).parent))
-          import _zoo_aggressive_cuda_spoof as _spoof
-          _spoof.apply()
-          from unsloth_zoo.compiler import test_apply_fused_lm_head as _zoo_test
-          def test_zoo_apply_fused_lm_head_runs():
-              _zoo_test()
-          PY
-          python -m pytest -q --tb=short tests/_zoo_apply_fused_lm_head_shim.py
-          rm -f tests/_zoo_apply_fused_lm_head_shim.py
+        run: *fused_lm_head
 
       - name: Summary
         if: always()
@@ -2298,13 +2361,78 @@ jobs:
           pip show unsloth_zoo
           echo "::endgroup::"
           echo "Core zoo job done. Coverage:"
-          echo "  - unsloth_zoo @ ${UNSLOTH_ZOO_REF} pytest tests/, shard ${{ matrix.shard }}/2 (GPU-only cases deselected)"
+          echo "  - unsloth_zoo @ ${UNSLOTH_ZOO_REF} pytest tests/, ${{ matrix.part || format('shard {0}/{1}', matrix.shard, matrix.record && 3 || 2) }} (GPU-only cases deselected)"
           echo "  - unsloth_zoo.compiler.test_apply_fused_lm_head"
+
+  # What a change can affect, when that is too long for the Core jobs, and the full shards of a setup without a record.
+  affected-zoo:
+    needs: resolve-zoo-ref
+    if: needs.resolve-zoo-ref.outputs.zoo_suite == 'affected' && needs.resolve-zoo-ref.outputs.zoo_jobs != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.resolve-zoo-ref.outputs.zoo_jobs || '[]') }}
+    name: "Core zoo (${{ matrix.combo.label }}, ${{ matrix.part }})"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    env: *zoo_env
+    steps: *zoo_steps
+
+  # The nightly's full suite, a process per file: three shards, as a file cannot use what an earlier one compiled.
+  recorded-zoo:
+    needs: resolve-zoo-ref
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        combo: *zoo_combos
+        shard: [1, 2, 3]
+        record: [true]
+        exclude: ${{ fromJSON(needs.resolve-zoo-ref.outputs.exclude) }}
+    name: "Core zoo (${{ matrix.combo.label }}, ${{ matrix.shard }}/3)"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    env: *zoo_env
+    steps: *zoo_steps
+
+  # Joins the shards' records for the pull requests that follow (a pull request reads only main's caches).
+  zoo-record:
+    name: Record what each unsloth_zoo test runs
+    needs: [resolve-zoo-ref, recorded-zoo]
+    if: ${{ !cancelled() && needs.recorded-zoo.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: zoo-ran-*
+          path: parts
+          merge-multiple: true
+
+      - name: Join the shards' records
+        env:
+          SHA: ${{ needs.resolve-zoo-ref.outputs.sha }}
+        run: |
+          set -euo pipefail
+          git init -q "$RUNNER_TEMP/unsloth-zoo"
+          git -C "$RUNNER_TEMP/unsloth-zoo" fetch -q --depth=1 https://github.com/unslothai/unsloth-zoo "$SHA"
+          git -C "$RUNNER_TEMP/unsloth-zoo" checkout -q FETCH_HEAD
+          python3 .github/scripts/zoo_ci_plan.py merge parts "$RUNNER_TEMP/unsloth-zoo" zoo-ran
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        if: github.ref == 'refs/heads/main' && (inputs.unsloth_zoo_ref || 'main') == 'main'
+        with:
+          path: zoo-ran
+          key: zoo-ran-${{ github.run_id }}-${{ github.run_attempt }}
 
   llama-cpp-smoke:
     # Outside the matrix: the result does not depend on the HF stack version.
     needs: resolve-zoo-ref
-    if: needs.resolve-zoo-ref.outputs.zoo_suite != 'false'
+    if: needs.resolve-zoo-ref.outputs.llama_cpp != 'false'
     name: llama.cpp build + smoke
     runs-on: ubuntu-24.04
     timeout-minutes: 25

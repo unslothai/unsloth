@@ -20,15 +20,14 @@ PREFETCH_DEPTH_ENV = "UNSLOTH_DIFFUSION_PREFETCH_DEPTH"
 CROSS_FORWARD_ENV = "UNSLOTH_DIFFUSION_PREFETCH_CROSS_FORWARD"
 # "0": pins always count on top of the host copies they replace
 PIN_REPLACES_HOST_ENV = "UNSLOTH_DIFFUSION_PIN_REPLACES_HOST"
-# "0": a streamed list's first forward records its order instead of prefetching in list order
+# "0": a streamed list's first forward only records its order, not prefetching in list order
 SEED_LIST_ORDER_ENV = "UNSLOTH_DIFFUSION_SEED_LIST_ORDER"
-# "0": a block_level streamed module's first forward records its order instead of prefetching in block order
+# "0": a block_level module's first forward only records its order, not prefetching in block order
 SEED_GROUP_ORDER_ENV = "UNSLOTH_DIFFUSION_SEED_GROUP_ORDER"
 # "0": checkpoint pages a streamed member's pinned copies replaced stay mapped until their tensors die
 PIN_RELEASE_MAPPED_ENV = "UNSLOTH_DIFFUSION_PIN_RELEASE_MAPPED"
 # "0": a background pin keeps copied checkpoint pages in the page cache; "1": drops them on any Linux host
 PIN_DROP_PAGES_ENV = "UNSLOTH_DIFFUSION_PIN_DROP_PAGES"
-# Groups carried while the last streamed block still runs.
 TAIL_CARRY_GROUPS = 1
 DEFAULT_PREFETCH_DEPTH = 2
 MAX_PREFETCH_DEPTH = 8
@@ -343,7 +342,6 @@ def seed_group_order_enabled() -> bool:
     )
 
 
-# Per thread: the prefetcher whose forward began last (detects interleaved prefetchers).
 _LAST_BEGUN = threading.local()
 
 
@@ -440,7 +438,7 @@ def _go() -> Any:
 
 
 def _group_tensors(group: Any) -> list:
-    """In the order diffusers' stream onload moves them: module params, module buffers, then the group's."""
+    """In diffusers' stream onload order: module params, module buffers, then the group's."""
     out: list = []
     seen: set = set()
     for module in getattr(group, "modules", None) or ():
@@ -519,7 +517,7 @@ def _generic_to_device(src: Any, device: Any) -> Any:
 
 
 def _to_device(src: Any, device: Any) -> Any:
-    """torchao <= 0.17 int8 payloads drop non_blocking in to(), so they are moved directly."""
+    """torchao <= 0.17 int8 payloads drop non_blocking in to(), so move them directly."""
     if _generic_to_copy_drops_non_blocking(type(src)):
         return _generic_to_device(src, device)
     name = type(src).__name__
@@ -658,16 +656,43 @@ def _detach_from_slot(group: Any, buffers: list) -> None:
 
 
 def _pin_or_pageable(src: Any) -> Any:
-    """WSL2 may refuse to pin more: fall back to a slower pageable copy."""
     if src.is_pinned():
         return src
     try:
         return src.pin_memory()
     except RuntimeError as exc:
-        from .diffusion_memory import wsl2_pin_refused
-        if not wsl2_pin_refused(exc):
+        from .diffusion_memory import pin_refused
+        if not pin_refused(exc):
             raise
         return src
+
+
+def _staged_leaves(src: Any) -> tuple[list, int]:
+    """(leaves that cross the staging slots, bytes of the others that get a page-locked copy of their own)."""
+    from .diffusion_memory import _gguf_parameter
+    from .diffusion_staging_slots import takes
+
+    leaves = [x.as_tensor() if _gguf_parameter(x) else x for x in _plain_leaves(src)]
+    through = [x for x in leaves if takes(x)]
+    rest = sum(x.numel() * x.element_size() for x in leaves if not takes(x) and not x.is_pinned())
+    return through, rest
+
+
+def _staged_to_device(src: Any, device: Any, upload: Any) -> Any:
+    """``_to_device`` for a source in ordinary RAM; ``upload`` copies the plain leaves the slots take."""
+    from .diffusion_memory import _gguf_parameter
+    from .diffusion_staging_slots import takes
+
+    if _inner(src):
+        names, ctx = src.__tensor_flatten__()
+        inner = {n: _staged_to_device(getattr(src, n), device, upload) for n in names}
+        made = type(src).__tensor_unflatten__(inner, ctx, src.size(), src.stride())
+        return _to_device(made, device)
+    if _gguf_parameter(src) and takes(src.as_tensor()):
+        return type(src)(upload(src.as_tensor()), quant_type = src.quant_type)
+    if takes(src):
+        return upload(src)
+    return _to_device(_pin_or_pageable(src), device)
 
 
 def _group_nbytes(group: Any) -> int:
@@ -764,7 +789,7 @@ class GroupPrefetcher:
             return False
         occupant = self.by_id.get(owner)
         if occupant is not None and self.ready.get(owner) is not None:
-            # copied ahead but not yet run (the order changed): drop it, it is copied again when reached
+            # copied ahead but not yet run (the order changed): drop it, it is recopied when reached
             self._release(occupant, self.ready.pop(owner))
             return True
         self.stats["slot_fallbacks"] = self.stats.get("slot_fallbacks", 0) + 1
@@ -796,9 +821,18 @@ class GroupPrefetcher:
         tensors = _group_tensors(group)
         pinned = [cpu[t].is_pinned() for t in tensors]
         staged = 0
+        slots = None
+        through = [False] * len(tensors)
         if not all(pinned) and not getattr(self, "capturing", False):
             from .diffusion_memory import _storage_nbytes
-            staged = sum(sum(_storage_nbytes(cpu[t])) for t, p in zip(tensors, pinned) if not p)
+
+            slots = self._staging_slots() if where is None else None
+            for i, t in enumerate(tensors):
+                if pinned[i]:
+                    continue
+                leaves, rest = _staged_leaves(cpu[t]) if slots is not None else ([], 0)
+                through[i] = bool(leaves)
+                staged += rest if through[i] else sum(_storage_nbytes(cpu[t]))
             self._bound_staging(staged)
         # compiled blocks guard on dispatch keys: inference-mode copies would recompile every block (FLUX.1)
         touched = 0
@@ -808,6 +842,16 @@ class GroupPrefetcher:
                 buffers = self._views_for(group, where) if where is not None else None
                 for i, t in enumerate(tensors):
                     src = cpu[t]
+                    if through[i]:
+                        buf = _staged_to_device(
+                            src,
+                            self.device,
+                            lambda leaf: slots.upload(leaf, self.device, stream, self.window),
+                        )
+                        touched = i + 1
+                        _point_at(t, buf, is_torchao(t), swap)
+                        del buf
+                        continue
                     if not pinned[i]:
                         if getattr(self, "capturing", False):
                             raise RuntimeError("a streamed group's host copy is not pinned")
@@ -817,7 +861,7 @@ class GroupPrefetcher:
                         touched = i + 1
                         _point_at(t, buffers[i], is_torchao(t), swap)
                         continue
-                    # not swap_tensors: it refuses a weight a compile traced (its fake-mode memo holds a weakref to it)
+                    # Not swap_tensors: it refuses a compile-traced weight (its fake-mode memo holds a weakref to it)
                     buf = _to_device(src, self.device)
                     touched = i + 1
                     _point_at(t, buf, is_torchao(t), swap)
@@ -848,13 +892,22 @@ class GroupPrefetcher:
         self.stats["copies"] += 1
         return True
 
+    def _staging_slots(self) -> Any:
+        from .diffusion_staging_slots import shared_slots, staging_slots_enabled
+
+        if not staging_slots_enabled():
+            return None
+        if self.__dict__.get("slots") is None:
+            self.slots = shared_slots()
+        return self.slots
+
     def _staging(self) -> deque:
         if "staged" not in self.__dict__:
             self.staged, self.staged_bytes = deque(), 0
         return self.staged
 
     def _bound_staging(self, nbytes: int) -> None:
-        """Drop landed copies, then wait on the oldest until `nbytes` fits; all are already queued, so waits end."""
+        """All staged copies are already queued, so waiting on the oldest always ends."""
         staged = self._staging()
         while staged and staged[0][0].query():
             self.staged_bytes -= staged.popleft()[1]
@@ -872,7 +925,9 @@ class GroupPrefetcher:
             if self.on_order and self.pos < len(self.order) and self.order[self.pos] == gid:
                 self.pos += 1
             else:
-                self.on_order = False  # off the recorded order: no prefetch this forward, the next one re-records
+                self.on_order = (
+                    False  # off the recorded order: no prefetch this forward, the next re-records
+                )
         if gid not in self.ready:
             self._issue(group)
             if self.active and self.order:
@@ -947,11 +1002,11 @@ class GroupPrefetcher:
                 compute.wait_event(event)
             self.inflight_bytes -= self.nbytes.get(gid, 0)
             if group is not None and getattr(self, "slot_of", None) and self._holds_slot(group):
-                # made resident while it sat in a slot: give it its own copy before the slot is refilled
+                # made resident while in a slot: give it its own copy before the slot is refilled
                 compute = compute or self._compute()
                 with torch.cuda.stream(compute):
                     _detach_from_slot(group, self.slot_buffers[gid])
-                # the slot is refilled only after the compute that read it, and this clone, are done
+                # the slot is refilled only after the compute that read it, and this clone, finish
                 done = torch.cuda.Event()
                 done.record(compute)
                 group.stream.wait_event(done)
@@ -1010,7 +1065,7 @@ class GroupPrefetcher:
         )
 
     def _carry(self, ahead: int) -> None:
-        """Carry at most TAIL_CARRY_GROUPS while the last block runs: a second group lifts the peak."""
+        """Carrying a second group while the last block runs lifts the peak."""
         carried = self.__dict__.setdefault("carried", set())
         running = any(gid not in carried for gid in self.ready)
         limit = min(self.depth, TAIL_CARRY_GROUPS) if running else self.depth
@@ -1126,7 +1181,7 @@ class GroupPrefetcher:
         return where is not None and self.slot_owner.get(where) == id(group)
 
     def enable_slots(self, logger: Any = None) -> int:
-        """Fixed slots keep copy offsets stable for graph replay; the top-level group stays fresh."""
+        """Fixed slots keep copy offsets stable for graph replay."""
         if self.slot_of:
             return self.slot_bytes_planned >> 20
         if not self.active:
@@ -1147,7 +1202,7 @@ class GroupPrefetcher:
             size = max(size, need)
         if not members:
             return 0
-        # Size for the built depth, not a memory-tight request's: requests never resize a ring, so depth 1 would stick.
+        # Size for the built depth, not a memory-tight request's: requests never resize a ring.
         base_depth = int(getattr(self, "_unsloth_base_depth", self.depth))
         if base_depth != self.depth:
             self.depth = base_depth
@@ -1190,7 +1245,7 @@ class GroupPrefetcher:
             raw = torch.empty(self.slot_size, dtype = torch.uint8, device = self.device)
         self.slot_raw[where] = raw
         self.slot_bytes += self.slot_size
-        bump_placement_epoch()  # a whole-step graph keys its recorded copies on the ring's addresses
+        bump_placement_epoch()  # a whole-step graph keys recorded copies on the ring's addresses
         return raw
 
     def materialize_slots(self) -> None:
@@ -1222,7 +1277,7 @@ class GroupPrefetcher:
                 return
             self._drop_slots_at_end = False
             self.disable_slots()
-            # Return the ring's segments to the device, not just to the cache.
+            # Return the ring's segments to the device, not just the cache.
             flush_now_locked(clear_cublas = True)
 
     def disable_slots(self) -> None:
@@ -1363,7 +1418,7 @@ def _adopt_top_group(
     logger: Any = None,
     device: Any = None,
 ) -> Optional[Any]:
-    """Give a torchao top-level group (synchronous in diffusers) pinned copies and the copy stream; None if unchanged."""
+    """Pin and stream a torchao top-level group (diffusers onloads it synchronously); None if unchanged."""
     import torch
 
     from .diffusion_memory import (
@@ -1421,8 +1476,8 @@ def _adopt_top_group(
         try:
             copy = to_cpu(src, False)
         except RuntimeError as exc:
-            from .diffusion_memory import wsl2_pin_refused
-            if not wsl2_pin_refused(exc, logger):
+            from .diffusion_memory import pin_refused
+            if not pin_refused(exc, logger):
                 raise
             return None
         if not copy.is_pinned():
@@ -1459,7 +1514,7 @@ def seeded_group_order(
     groups: list,
     top: Any = None,
 ) -> list:
-    """Empty unless the non-`top` groups match the only block list one to one, in order; else the forward records it."""
+    """Empty unless the non-`top` groups match the only block list one to one, in order."""
     import torch
 
     lists = [
@@ -1490,7 +1545,7 @@ def install_group_prefetch(
     depth: Optional[int] = None,
     carry: bool = True,
 ) -> int:
-    """`carry = False` copies nothing for a next forward: an encoder's copies would sit on the card while denoising."""
+    """`carry = False` skips next-forward copies: an encoder's would sit on the card while denoising."""
     if not async_prefetch_enabled():
         return 0
     top = None
@@ -1526,7 +1581,7 @@ def install_group_prefetch(
                 return "record_stream off"
             return None
 
-        # All or nothing: a group left to diffusers would onload itself unfenced once the chain is cut.
+        # All or nothing: a group left to diffusers would onload unfenced once the chain is cut.
         refused = (
             next((r for r in map(_refusal, groups) if r), None) if groups else "no stream groups"
         )
@@ -1636,11 +1691,13 @@ def match_skipped_order(module: Any, skipped: list, *, skipping: bool) -> None:
     pf = module_prefetcher(module)
     if pf is None or not pf.active or pf.seen or pf.pos or not pf.order:
         return
+    from .diffusion_lora_placement import group_modules
+
     inside = {id(m) for block in skipped for m in block.modules()}
     ids = {
         gid
         for gid, group in pf.by_id.items()
-        if getattr(group, "modules", None) and all(id(m) in inside for m in group.modules)
+        if (mods := group_modules(group)) and all(id(m) in inside for m in mods)
     }
     if not ids:
         return
@@ -2057,7 +2114,7 @@ def stream_module_list(
         kept_bytes = sum(int(_group_nbytes(reuse[id(b)])) for b in streamed if id(b) in reuse)
         budget = _pin_budget_mib()
         replaced = need if replaces_counted and pin_replaces_host_enabled() else 0
-        # Empty the cache after each forward only if the pin fits `max_pin_bytes` just through the replaced-host credit.
+        # Empty the cache per forward only if the pin fits `max_pin_bytes` just via the replaced-host credit.
         release_after_forward = bool(
             release_after_forward
             and replaced
@@ -2095,7 +2152,7 @@ def stream_module_list(
     try:
         from .diffusion_memory import install_group_offload_buffer_restore
 
-        # diffusers restores only parameters: buffer weights would otherwise stay on the device.
+        # diffusers restores only parameters, so buffer weights would stay on the device.
         install_group_offload_buffer_restore()
         from .diffusion_pinned_arena import packable_bytes, pinned_arena_for_group_offload
 

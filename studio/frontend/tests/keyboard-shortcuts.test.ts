@@ -322,15 +322,11 @@ test("the private-window chord is reserved and carries no default", () => {
 test("the workspace chords land where the guard lets them", async () => {
   assert.match(
     SRC__ROOT,
-    /const chatOnlyMeasured = usePlatformStore\(\n\s*\(s\) => s\.isChatOnly\(\) && !s\.capabilitiesUnknown\(\),/,
-  );
-  assert.match(
-    SRC__ROOT,
     /const trainBlocked = usePlatformStore\(\n\s*\(s\) => s\.isTrainUnavailable\(\) && !s\.capabilitiesUnknown\(\),/,
   );
   assert.match(
     SRC__ROOT,
-    /const routeShortcutEnabled = !isAuthFlowRoute && !settingsDialogOpen;/,
+    /const routeShortcutEnabled = !isAuthFlowRoute && !settingsDialogOpen && !usageDialogOpen;/,
   );
   assert.match(
     SRC__ROOT,
@@ -338,17 +334,8 @@ test("the workspace chords land where the guard lets them", async () => {
   );
   assert.match(
     SRC__ROOT,
-    /const videoDisabled =\n\s*videoNavHint\(chatOnlyMeasured, chatOnlyReason, videoCpuOptIn, cpuTraining\) !== undefined;/,
+    /useShortcut\("switchToVideo", goTo\("\/video"\), \{\n\s*enabled: routeShortcutEnabled,/,
   );
-  assert.match(
-    SRC__ROOT,
-    /useShortcut\("switchToVideo", goTo\("\/video"\), \{\n\s*enabled: routeShortcutEnabled && !videoDisabled,/,
-  );
-  assert.match(
-    APP_SIDEBAR,
-    /const videoDisabledHint = videoNavHint\(chatOnlyMeasured, chatOnlyReason, videoCpuOptIn, cpuTraining\);/,
-  );
-  assert.match(APP_SIDEBAR, /disabled: videoDisabled,/);
 
   for (const [id, path] of [
     ["switchToProjects", "/projects"],
@@ -1187,7 +1174,8 @@ test("every sidebar chat rename opens the dialog", () => {
     /onDoubleClick=\{\(event\) => \{[\s\S]*?openRenameChat\(item\);/,
   );
   assert.match(APP_SIDEBAR, /function openRenameChat\(item: SidebarItem\) \{/);
-  assert.match(APP_SIDEBAR, /open=\{renamingTarget !== null\}/);
+  assert.match(APP_SIDEBAR, /<RenameDialog\n\s*target=\{renamingTarget\}/);
+  assert.match(APP_SIDEBAR, /open=\{target !== null\}/);
   assert.doesNotMatch(APP_SIDEBAR, /isRenamingThis|handleInlineRename|renamingTarget\.inline/);
   assert.ok(APP_SIDEBAR.includes('t("shell.dialog.renameChat.title")'));
   assert.match(
@@ -1467,6 +1455,7 @@ test("every action has a useShortcut call site", async () => {
     "../src/features/browser/browser-panel.tsx",
     "../src/features/browser/browser-toggle.tsx",
     "../src/features/chat/workspace-surfaces.tsx",
+    "../src/features/audio/simple/tool-jump.tsx",
   ];
   const sources = await Promise.all(
     files.map((file) => readFile(new URL(file, import.meta.url), "utf8")),

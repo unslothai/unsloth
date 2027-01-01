@@ -8,8 +8,11 @@ import asyncio
 import dataclasses
 import importlib.util
 import json
+import math
+import os
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
@@ -21,7 +24,11 @@ _BACKEND = Path(__file__).resolve().parent.parent
 if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
-from core.training.training import _optimizer_overrides, _tensorboard_overrides  # noqa: E402
+from core.training.training import (  # noqa: E402
+    _optimizer_overrides,
+    _tensorboard_overrides,
+    apply_save_strategy,
+)
 from models.training import TrainingStartRequest  # noqa: E402
 
 _TRAINER = _BACKEND / "core" / "training" / "trainer.py"
@@ -127,6 +134,79 @@ def test_prompt_chosen_rejected_text_columns_become_chat_pairs():
     ]
     assert row["chosen"] == [{"role": "assistant", "content": "4"}]
     assert row["rejected"] == [{"role": "assistant", "content": "5"}]
+
+
+@pytest.mark.parametrize("method", ["dpo", "orpo", "kto"])
+def test_preference_reads_the_better_reply_from_accepted(method):
+    rows = _dataset(
+        [
+            {"instruction": "Translate.", "input": "Hello", "accepted": "Salut", "rejected": "Bye"},
+            {"instruction": "", "input": "2 + 2?", "accepted": "4", "rejected": "5"},
+        ]
+    )
+    build = _pref().build_preference_dataset
+    mapped, columns = build(rows, method)
+    assert columns["chosen"] == "accepted" and columns["rejected"] == "rejected"
+    assert list(mapped) == list(build(rows.rename_column("accepted", "chosen"), method)[0])
+    assert mapped[0]["prompt"] == [{"role": "user", "content": "Translate.\n\nHello"}]
+    ready, _, errors = _prepare_for_training(rows, {"method": method})
+    assert errors == [None] and list(ready[0]["dataset"]) == list(mapped)
+
+
+@pytest.mark.parametrize("method", ["dpo", "orpo", "kto"])
+@pytest.mark.parametrize("value", [True, 3, 0.5, "label", datetime(2026, 1, 1), [True, False]])
+def test_preference_accepted_without_replies_is_not_the_better_reply(value, method):
+    from datasets import ClassLabel
+
+    pref = _pref()
+    build = pref.build_preference_dataset
+    rows = _dataset([{"prompt": "q", "completion": "a", "accepted": value, "rejected": "no"}])
+    if value == "label":
+        rows = rows.cast_column("accepted", ClassLabel(names = ["other", "label"]))
+    wanted = "label_column" if method == "kto" else "chosen_column"
+    with pytest.raises(pref.PreferenceConfigError, match = wanted):
+        build(rows, method)
+    for name in ("chosen", "chosen_response", "response_chosen"):
+        assert build(rows.add_column(name, ["yes"]), method)[1]["chosen"] == name
+    best = build(rows.add_column("best", ["yes"]), method, {"chosen_column": "best"})
+    assert best[1]["chosen"] == "best"
+
+
+def test_preference_names_before_accepted_still_win():
+    rows = _dataset([{"prompt": "q", "accepted": "a", "rejected": "no"}])
+    build = _pref().build_preference_dataset
+    for name in ("chosen", "chosen_response", "response_chosen"):
+        mapped, columns = build(rows.add_column(name, ["yes"]), "dpo")
+        assert columns["chosen"] == name and mapped[0]["chosen"][0]["content"] == "yes"
+
+
+def test_preference_accepted_as_chat_messages():
+    turns = [{"role": "user", "content": "q"}, {"role": "assistant", "content": "yes"}]
+    rows = _dataset([{"accepted": turns, "rejected": [turns[0], {**turns[1], "content": "no"}]}])
+    row = _pref().build_preference_dataset(rows, "dpo")[0][0]
+    assert row["prompt"] == turns[:1] and row["chosen"] == turns[1:]
+
+
+@pytest.mark.parametrize("known", [{"features": None}, {}])
+def test_preference_accepted_of_a_dataset_without_features(known):
+    rows = _dataset([{"prompt": "q", "accepted": "yes", "rejected": "no"}])
+
+    class Bare(SimpleNamespace):
+        def __len__(self):
+            return len(rows)
+
+    bare = Bare(column_names = rows.column_names, map = rows.map, **known)
+    mapped, columns = _pref().build_preference_dataset(bare, "dpo")
+    assert columns["chosen"] == "accepted" and mapped[0]["chosen"][0]["content"] == "yes"
+
+
+def test_kto_reads_accepted_as_the_label_only_when_picked():
+    pref = _pref()
+    rows = _dataset([{"prompt": "q", "completion": "a", "accepted": True}])
+    with pytest.raises(pref.PreferenceConfigError, match = "label_column"):
+        pref.build_preference_dataset(rows, "kto")
+    mapped, _ = pref.build_preference_dataset(rows, "kto", {"label_column": "accepted"})
+    assert mapped[0]["label"] is True
 
 
 def test_preference_prompt_keeps_the_alpaca_input():
@@ -367,7 +447,8 @@ def test_system_turn_or_whitespace_keeps_multi_turn_completions(prompt, opening)
     good = more + [{"role": "assistant", "content": "8"}]
     bad = more + [{"role": "assistant", "content": "10"}]
     pair = _dataset([{"prompt": prompt, "chosen": opening + good, "rejected": opening + bad}])
-    prompt_turns = [_QUESTION] if isinstance(prompt, str) else prompt
+    held = [_SYSTEM] * (opening[0] == _SYSTEM)
+    prompt_turns = [*held, _QUESTION] if isinstance(prompt, str) else prompt
     for method in ("dpo", "orpo"):
         assert build(pair, method)[0][0] == {
             "prompt": prompt_turns,
@@ -376,7 +457,58 @@ def test_system_turn_or_whitespace_keeps_multi_turn_completions(prompt, opening)
         }
     assert list(build(pair, "kto")[0]["completion"]) == [good, bad]
     labelled = _dataset([{"prompt": prompt, "completion": opening + good, "label": True}])
-    assert build(labelled, "kto")[0][0]["completion"] == good
+    row = build(labelled, "kto")[0][0]
+    assert (row["prompt"], row["completion"]) == (prompt_turns, good)
+
+
+_FOUR, _FIVE = ({"role": "assistant", "content": text} for text in ("4", "5"))
+
+
+def _orca_rows(count = 1):
+    return [
+        {
+            "prompt": f"{i}+2?",
+            "chosen": [_SYSTEM, dict(_QUESTION, content = f"{i}+2?"), _FOUR],
+            "rejected": [_SYSTEM, dict(_QUESTION, content = f"{i}+2?"), _FIVE],
+        }
+        for i in range(2, 2 + count)
+    ]
+
+
+@pytest.mark.parametrize("method", ["dpo", "orpo", "kto"])
+def test_system_turn_that_only_the_responses_hold_is_trained_on(method):
+    build = _pref().build_preference_dataset
+    (row,) = _orca_rows()
+
+    def prompts(**changed):
+        settings = {"system_prompt": changed.pop("configured", None)}
+        rows, _ = build(_dataset([{**row, **changed}]), method, settings)
+        assert all(turns == [_FOUR] or turns == [_FIVE] for r in rows for turns in _replies(r))
+        return [r["prompt"] for r in rows]
+
+    count = 2 if method == "kto" else 1
+    other = [dict(_SYSTEM, content = "Explain."), _QUESTION, _FIVE]
+    assert prompts() == [[_SYSTEM, _QUESTION]] * count
+    assert prompts(prompt = [_QUESTION]) == [[_SYSTEM, _QUESTION]] * count
+    assert prompts(rejected = "5") == [[_SYSTEM, _QUESTION]] * count
+    earlier = dict(_QUESTION, content = "Hello")
+    for opening in ([_GREETING, _QUESTION], [earlier, _GREETING, _QUESTION], []):
+        held = {
+            k: [_SYSTEM, *opening, turn] for k, turn in (("chosen", _FOUR), ("rejected", _FIVE))
+        }
+        assert prompts(**held) == [[_SYSTEM, _QUESTION]] * count
+    assert prompts(rejected = [_FIVE]) == [[_SYSTEM, _QUESTION]] * count
+    assert prompts(rejected = [other[0], _FIVE]) == [[_QUESTION]] * count
+    assert prompts(rejected = other) == [[_QUESTION]] * count
+    assert prompts(rejected = other[1:]) == [[_QUESTION]] * count
+    named = [[dict(_SYSTEM, content = "Be polite."), _QUESTION]] * count
+    assert prompts(configured = "Be polite.") == named
+    assert prompts(system = "Be polite.") == named
+    assert prompts(prompt = named[0]) == named
+
+
+def _replies(row):
+    return [row[key] for key in ("chosen", "rejected", "completion") if key in row]
 
 
 @pytest.mark.parametrize("system", [[_SYSTEM], []])
@@ -412,7 +544,7 @@ def test_system_turn_before_an_alpaca_instruction_keeps_multi_turn_completions(a
     chosen = [_SYSTEM, {"role": "user", "content": asked + "\n"}, *more]
     rejected = [_SYSTEM, _GREETING, {"role": "user", "content": asked}, answer]
     pair = build(_dataset([{**row, "chosen": chosen, "rejected": rejected}]), "dpo")[0][0]
-    assert pair["prompt"] == [{"role": "user", "content": "Translate.\n\nGood day"}]
+    assert pair["prompt"] == [_SYSTEM, {"role": "user", "content": "Translate.\n\nGood day"}]
     assert (pair["chosen"], pair["rejected"]) == (more, [answer])
     labelled = _dataset([{**row, "output": chosen, "label": True}])
     assert build(labelled, "kto")[0][0]["completion"] == more
@@ -972,6 +1104,9 @@ def test_tool_calls_survive_map_workers_and_a_failing_trainer(tmp_path):
             fn_kwargs = {"tokenizer": tokenizer},
             num_proc = num_proc,
             load_from_cache_file = False,
+            # In a cache file the second run would overwrite the first one's: one shard instead of
+            # two, and an error on Windows, where the first result still has the file open.
+            keep_in_memory = True,
         )
 
     with pytest.raises(RuntimeError, match = "constructor"):
@@ -979,6 +1114,7 @@ def test_tool_calls_survive_map_workers_and_a_failing_trainer(tmp_path):
             wrapped = Hasher.hash(tokenizer)
             one, two = render(), render(num_proc = 2)
             raise RuntimeError("constructor")
+    assert two.data.column("text").num_chunks == 2, "one piece from each worker"
     assert one["text"][:] == two["text"][:] == [f"f{{'x': {i}}}" for i in range(4)]
     assert one._fingerprint == two._fingerprint
     # A cache written without the calls is never reused, and the next run hashes the same.
@@ -1346,6 +1482,24 @@ def test_kto_completion_and_label_columns():
     assert mapped[1]["completion"] == [{"role": "assistant", "content": "bad answer"}]
 
 
+@pytest.mark.parametrize(
+    "settings, expected",
+    [
+        (
+            {"chosen_column": "chosen", "rejected_column": "rejected"},
+            [("win", True), ("lose", False)],
+        ),
+        ({"rejected_column": "rejected"}, [("win", True), ("lose", False)]),
+        ({"completion_column": "answer", "label_column": "label"}, [("metadata", True)]),
+        ({}, [("metadata", True)]),
+    ],
+)
+def test_kto_column_selection_with_both_formats(settings, expected):
+    row = dict(prompt = "q", chosen = "win", rejected = "lose", answer = "metadata", label = True)
+    mapped, _ = _pref().build_preference_dataset(_dataset([row]), "kto", settings)
+    assert [(r["completion"][0]["content"], r["label"]) for r in mapped] == expected
+
+
 def test_kto_label_values():
     pref = _pref()
     assert [pref.label_value(v) for v in (True, False, 1, 0, 1.0, "Yes", " bad ")] == [
@@ -1389,6 +1543,30 @@ def test_kto_splits_paired_rows_into_desirable_and_undesirable():
         ),
         ("dpo", [{"chosen": "a", "rejected": "b"}], {}, "set preference.prompt_column"),
         ("dpo", [{"prompt": "q", "chosen": "", "rejected": "b"}], {}, "is empty"),
+        (
+            "kto",
+            [{"prompt": "q", "chosen": "win", "answer": "a", "label": True}],
+            {"rejected_column": "chosen"},
+            "must differ",
+        ),
+        (
+            "kto",
+            [{"prompt": "q", "chosen": "win", "answer": "a", "label": True}],
+            {"chosen_column": "chosen"},
+            "rejected_column",
+        ),
+        (
+            "kto",
+            [{"prompt": "q", "chosen": "win", "rejected": "lose", "label": True}],
+            {"label_column": "label"},
+            "completion_column",
+        ),
+        (
+            "kto",
+            [{"prompt": "q", "chosen": "win", "rejected": "lose", "label": True}],
+            {"chosen_column": "chosen", "label_column": "label"},
+            "Clear either chosen_column",
+        ),
         ("kto", [{"prompt": "q", "completion": "a"}], {}, "KTO needs a completion column"),
         ("kto", [{"prompt": "q", "completion": "a", "label": "maybe"}], {}, "must be true / false"),
         (
@@ -1490,8 +1668,8 @@ def test_empty_rows_are_left_out_of_a_local_file_with_chosen_columns(tmp_path):
     ]
 
 
-@pytest.mark.parametrize("usable", [0, 2])
-def test_the_run_says_how_many_rows_it_left_out(usable):
+def _prepare_for_training(dataset, settings):
+    """The step of the training worker: (what it hands to the trainer, warnings, errors)."""
     pref = _pref()
     method = _function(_tree(_TRAINER), "_prepare_preference_dataset")
     namespace = {
@@ -1507,14 +1685,28 @@ def test_the_run_says_how_many_rows_it_left_out(usable):
         _record_warning = warnings.append,
         _update_progress = lambda error = None, **kw: errors.append(error),
     )
+    ready = namespace["_prepare_preference_dataset"](host, dataset, settings)
+    return ready, warnings, errors
+
+
+@pytest.mark.parametrize("usable", [0, 2])
+def test_the_run_says_how_many_rows_it_left_out(usable):
     rows = [{"prompt": "q", "chosen": "a", "rejected": "b"}] * usable
     rows += [{"prompt": "q", "chosen": "a", "rejected": ""}] * 3
-    ready = namespace["_prepare_preference_dataset"](host, _dataset(rows), {"method": "kto"})
+    ready, warnings, errors = _prepare_for_training(_dataset(rows), {"method": "kto"})
     if usable:
         assert len(ready[0]["dataset"]) == 4 and errors == [None]
         assert warnings == ["Skipped 3 of 5 rows: the prompt or a response is empty."]
     else:
         assert ready is None and "empty in every row" in errors[0]
+
+
+@pytest.mark.parametrize("method", ["dpo", "orpo", "kto"])
+def test_the_run_trains_on_the_system_turn_of_every_orca_pair(method):
+    ready, warnings, errors = _prepare_for_training(_dataset(_orca_rows(5)), {"method": method})
+    rows = ready[0]["dataset"]
+    assert len(rows) == (10 if method == "kto" else 5) and warnings == [] and errors == [None]
+    assert all(row["prompt"][0] == _SYSTEM and len(row["prompt"]) == 2 for row in rows)
 
 
 def test_hh_transcripts_become_chat_pairs():
@@ -1929,6 +2121,7 @@ def _preference_trainer_harness(
     *,
     trl_fields = None,
     experimental_orpo = False,
+    dropped_rows = 0,
 ):
     """Runs UnslothTrainer._train_preference with TRL and Unsloth replaced by recorders."""
     from utils.datasets.chat_templates import allow_null_thinking
@@ -1962,6 +2155,7 @@ def _preference_trainer_harness(
     class FakeTrainer:
         def __init__(self, **kwargs):
             recorded["trainer"] = kwargs
+            self.train_dataset = kwargs["train_dataset"][dropped_rows:]
             recorded["rendered"] = kwargs["processing_class"].apply_chat_template(
                 [{"role": "assistant", "tool_calls": [_call("f", '{"x": 1}')], "name": None}]
             )
@@ -2039,7 +2233,8 @@ def _preference_trainer_harness(
         "is_bfloat16_supported": lambda: True,
         "_build_report_targets": lambda args: "none",
         "_hf_stdout_progress_disabled": lambda: True,
-        "apply_save_strategy": lambda args, steps, limit: args.update(save_strategy = "no"),
+        "apply_save_strategy": apply_save_strategy,
+        "math": math,
         "_optimizer_overrides": _optimizer_overrides,
         "_tensorboard_overrides": _tensorboard_overrides,
         "checked_resume_checkpoint": lambda path: path,
@@ -2047,14 +2242,23 @@ def _preference_trainer_harness(
         "_parallel_launch": SimpleNamespace(is_main_rank = lambda: True),
         "os": __import__("os"),
     }
-    helper = [
+    helpers = [
         n
         for n in _tree(_TRAINER).body
-        if isinstance(n, ast.FunctionDef) and n.name == "_preference_trainer_classes"
+        if isinstance(n, ast.FunctionDef)
+        and n.name
+        in ("_preference_trainer_classes", "_set_wandb_env", "_warmup_args", "_base_training_args")
     ]
-    methods = _trainer_methods("_train_preference")
+    methods = _trainer_methods(
+        "_train_preference",
+        "_begin_run",
+        "_use_training_template",
+        "_rl_training_args",
+        "_run_trainer",
+        "_fail_run",
+    )
     module = ast.Module(
-        body = helper
+        body = helpers
         + [ast.ClassDef(name = "Base", bases = [], keywords = [], body = methods, decorator_list = [])],
         type_ignores = [],
     )
@@ -2065,6 +2269,22 @@ def _preference_trainer_harness(
         features = {"chosen": [{"tool_calls": []}]}
 
     return host_cls(), Rows([{"chosen": [], "rejected": []}] * 10), recorded, finalized
+
+
+@pytest.mark.parametrize("dropped_rows, total_steps", [(0, 3), (2, 2)])
+def test_total_steps_count_the_rows_the_trainer_kept(
+    monkeypatch, tmp_path, dropped_rows, total_steps
+):
+    host, dataset, _, _ = _preference_trainer_harness(monkeypatch, dropped_rows = dropped_rows)
+    host._train_preference(
+        dataset,
+        preference = {"method": "dpo"},
+        output_dir = str(tmp_path),
+        batch_size = 2,
+        gradient_accumulation_steps = 2,
+        num_epochs = 1,
+    )
+    assert {p["total_steps"] for p in host.progress if p.get("total_steps")} == {total_steps}
 
 
 def test_train_preference_builds_dpo_with_an_adapter_disabled_reference(monkeypatch, tmp_path):
@@ -2097,6 +2317,25 @@ def test_train_preference_builds_dpo_with_an_adapter_disabled_reference(monkeypa
     assert finalized == [(str(tmp_path), "DPO")]
     assert any(p.get("total_steps") == 3 for p in host.progress)
     assert not any(p.get("error") for p in host.progress)
+
+
+def test_train_preference_hands_the_wandb_project_to_the_callback_without_a_token(
+    monkeypatch, tmp_path
+):
+    host, dataset, recorded, _ = _preference_trainer_harness(monkeypatch)
+    inits = []
+    monkeypatch.setitem(sys.modules, "wandb", SimpleNamespace(init = lambda **kw: inits.append(kw)))
+    monkeypatch.setenv("WANDB_PROJECT", "from-env")
+    host._train_preference(
+        dataset,
+        preference = {"method": "dpo"},
+        output_dir = str(tmp_path),
+        enable_wandb = True,
+        wandb_project = "dpo-proj",
+    )
+    assert inits == []
+    assert os.environ["WANDB_PROJECT"] == "dpo-proj"
+    assert "config" in recorded
 
 
 def test_train_preference_orpo_has_no_reference_and_finds_the_experimental_trainer(

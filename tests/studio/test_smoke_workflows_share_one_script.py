@@ -12,7 +12,7 @@ SCRIPT = REPO / ".github" / "scripts" / "studio_smoke" / "multi_turn_chat.py"
 LEGS = (
     "studio-inference-smoke.yml",
     "studio-mac-ui-smoke.yml",
-    "studio-windows-inference-smoke.yml",
+    "studio-windows-ui-smoke.yml",
 )
 
 
@@ -28,6 +28,30 @@ def script():
     sys.modules["multi_turn_chat"] = module
     spec.loader.exec_module(module)
     return module
+
+
+class _DateSetting:
+    """Stands in for Studio's /api/settings/current-date-prompt."""
+
+    def __init__(self, enabled: bool = True):
+        self.enabled = enabled
+
+    def __call__(
+        self,
+        path,
+        body = None,
+    ):
+        assert path == "/api/settings/current-date-prompt", path
+        if body is not None:
+            self.enabled = body["enabled"]
+        return {"enabled": self.enabled}
+
+
+@pytest.fixture(autouse = True)
+def date_setting(script, monkeypatch):
+    setting = _DateSetting()
+    monkeypatch.setattr(script, "_studio", setting)
+    return setting
 
 
 def test_every_leg_runs_the_shared_script():
@@ -83,7 +107,7 @@ def test_history_grounding_is_still_checked(script):
 
 
 def test_grounding_is_asserted_on_a_turn_a_270m_model_can_carry(script):
-    """Grounding is on the last turn: a 270M model's turn 2 may not restate the earlier answer."""
+    """On the last turn: a 270M model's turn 2 may not restate the answer."""
     macos = ["58 + 27 = 95", "You haven't provided the previous question.", "paris", "paris"]
     script.check("macos", macos, list(macos))
 
@@ -188,3 +212,26 @@ def test_the_probe_refuses_a_backend_that_cannot_be_reproducible(script, monkeyp
 
     _with({"speculative_type": "off", "parallel_slots": 1})
     assert script.main() == 0
+
+
+@pytest.mark.parametrize("before", [True, False])
+@pytest.mark.parametrize("last_turn", ["paris", "Okay, I'm ready."])
+def test_the_answers_do_not_depend_on_the_day(script, monkeypatch, date_setting, before, last_turn):
+    """The date stays out of the prompt; the setting comes back after a failure too."""
+    date_setting.enabled = before
+    seen = []
+
+    def runner():
+        seen.append(date_setting.enabled)
+        return ["58 + 27 = 95", "the answer was 95", "paris", last_turn]
+
+    monkeypatch.setattr(script, "assert_reproducible_backend", lambda: None)
+    monkeypatch.setattr(script, "run_openai", runner)
+    monkeypatch.setattr(script, "run_anthropic", runner)
+    if last_turn == "paris":
+        assert script.main() == 0
+    else:
+        with pytest.raises(AssertionError, match = "history reached the model"):
+            script.main()
+    assert seen and not any(seen), "Studio still told the model the date"
+    assert date_setting.enabled is before

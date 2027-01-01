@@ -14,6 +14,7 @@ import functools
 import inspect
 import importlib.util
 import json
+import os
 import random
 import sys
 import tempfile
@@ -40,6 +41,7 @@ from unsloth._decision_common import (
     _calibrate_clef,
     _checkpoint_folder,
     _clef_question,
+    _count_unused,
     _fit_temperatures,
     _internal,
     _is_plain_lm,
@@ -58,6 +60,7 @@ from unsloth._decision_common import (
     _served_temperatures,
     _target,
     _target_for,
+    _tell_unused,
     is_clef_checkpoint,
 )
 
@@ -121,7 +124,12 @@ def _decision_clef_items(
                     validate(name, question)
                 clef_question = _clef_question(question)
                 keys = options(clef_question)
-                target, label = _target_for(clef_question["type"], keys, _parsed(gold[name]))
+                target, label = _target_for(
+                    clef_question["type"],
+                    keys,
+                    _parsed(gold[name]),
+                    _count_unused(report, index, name),
+                )
             except (TypeError, ValueError, KeyError) as exc:
                 skip(index, str(exc) or "is not a valid question", name)
                 continue
@@ -174,6 +182,7 @@ def _decision_dataset(
         name = None,
     ):
         report["skipped"] += 1
+        report.get("unused", {}).pop((index, str(name)), None)
         where = f"row {index + 1}" if name is None else f'row {index + 1}: "{name}"'
         skips.setdefault(reason, [0, f"{where} {reason}"])[0] += 1
 
@@ -200,7 +209,9 @@ def _decision_dataset(
                 if validate is not None:
                     validate(name, question)
                 internal = _internal(question, name)
-                target, label = _target(internal, _parsed(gold[name]))
+                target, label = _target(
+                    internal, _parsed(gold[name]), _count_unused(report, index, name)
+                )
                 ids, markers = common.build_sequence(
                     tokenizer, state, internal, max_len, head_max_len
                 )
@@ -224,6 +235,7 @@ def _decision_dataset(
         # The most common reason, shown with the first decision it applied to.
         count, example = max(skips.values(), key = lambda skipped: skipped[0])
         report["reason"] = example if count == 1 else f"{example} (and {count - 1:,} more like it)"
+    _tell_unused(report)
     # Over max_seq_length the end of the state is cut, never questions or options.
     report["truncated"] = sum(len(item["input_ids"]) >= max_len for item in items)
     if report["truncated"]:
@@ -436,6 +448,8 @@ def _decision_save_gguf(
     **kwargs,
 ) -> dict:
     """GGUF for llama.cpp's decision server in <save_directory>/gguf, from a temporary merged save."""
+    from unsloth.disk_utils import gguf_folder_name
+
     gguf = _decision_gguf()
     # Fail before the merge when llama.cpp cannot convert.
     gguf._converter_dir(print_output)
@@ -445,8 +459,10 @@ def _decision_save_gguf(
     prefix = gguf._temp_prefix(".unsloth-merged-")
     with (
         gguf._exit_on_sigterm(),
-        tempfile.TemporaryDirectory(prefix = prefix, dir = output) as merged,
+        tempfile.TemporaryDirectory(prefix = prefix, dir = output) as temp,
     ):
+        merged = os.path.join(temp, gguf_folder_name(output.resolve().name))
+        os.mkdir(merged)
         self.save_pretrained_merged(merged, tokenizer)
         return gguf.export_decision_gguf(
             merged,

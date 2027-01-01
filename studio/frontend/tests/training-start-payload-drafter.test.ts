@@ -166,7 +166,7 @@ test("Start and the API example pass the CPU verdict the drafter section reads",
   const start = readSrc("features/training/lib/start-fresh-training-run.ts");
   assert.match(
     start,
-    /buildTrainingStartPayload\(\s*attempt\.config,\s*hfToken,\s*getCachedSystemInfo\(\),\s*usePlatformStore\.getState\(\)\.isCpuTrainingHost\(\),\s*\)/,
+    /buildTrainingStartPayload\(\s*attempt\.config,\s*hfToken,\s*getCachedSystemInfo\(\),\s*usePlatformStore\.getState\(\)\.isCpuTrainingHost\(\),\s*usePlatformStore\.getState\(\)\.deviceType === "mac",\s*\)/,
   );
   assert.match(
     readSrc("features/studio/training-api-button.tsx"),

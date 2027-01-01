@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
 import ast
+import gc
 import importlib.util
 import inspect
 import itertools
@@ -8,6 +9,7 @@ import os
 import sys
 import textwrap
 import types
+import weakref
 from pathlib import Path
 
 import pytest
@@ -409,6 +411,103 @@ def test_mlx_vlm_adapter_applies_chw_layout_to_message_images():
     assert adapted[0]["messages"][0]["content"][0] == {"type": "image"}
 
 
+class _SizedZoo:
+    """The part of unsloth_zoo.mlx.utils that _mlx_training_size needs."""
+
+    def __init__(self):
+        self.asked, self.left = [], []
+
+    def _resolve_vlm_image_size(self, image_size, config, processor):
+        self.asked.append((image_size, config, processor))
+        return 64
+
+    def _vlm_rows_at_training_size(self, size):
+        def fit(read):
+            row = read()
+            pictures = row["images"] if isinstance(row["images"], list) else [row["images"]]
+            small = [picture.resize((size, size)) for picture in pictures]
+            self.left.extend(weakref.ref(picture) for picture in pictures)
+            row["images"] = small if isinstance(row["images"], list) else small[0]
+            return row
+
+        return fit
+
+
+def _use_zoo(monkeypatch, utils):
+    for name in ("unsloth_zoo", "unsloth_zoo.mlx"):
+        package = types.ModuleType(name)
+        package.__path__ = []
+        monkeypatch.setitem(sys.modules, name, package)
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.mlx.utils", utils)
+
+
+def test_mlx_training_size_is_the_size_of_the_trainer(monkeypatch):
+    zoo = _SizedZoo()
+    _use_zoo(monkeypatch, zoo)
+    model = types.SimpleNamespace(_config = {"model_type": "qwen3_5"})
+    processor = types.SimpleNamespace(image_processor = object())
+
+    assert callable(_worker._mlx_training_size(model, processor, None))
+    assert zoo.asked == [(None, model._config, processor)]
+    assert _worker._mlx_training_size(model, processor, 512) is None
+    assert _worker._mlx_training_size(model, types.SimpleNamespace(), None) is None
+    _use_zoo(monkeypatch, types.SimpleNamespace(_resolve_vlm_image_size = None))
+    assert _worker._mlx_training_size(model, processor, None) is None
+
+
+def _decoded_rows(kind):
+    from PIL import Image
+    from utils.datasets.vision_rows import VisionRows
+
+    def picture(index):
+        return Image.new("RGB", (200, 100 + index), (index, 0, 0))
+
+    if kind == "dataset":
+        datasets = pytest.importorskip("datasets")
+        turn = {"role": "user", "content": [{"type": "image"}]}
+        return datasets.Dataset.from_dict(
+            {"messages": [[turn]] * 3, "images": [[picture(i)] for i in range(3)]}
+        ).cast_column("images", datasets.Sequence(datasets.Image()))
+    rows = [
+        {
+            "messages": [
+                {"role": "user", "content": [{"type": "image", "image": picture(i)}]},
+                {"role": "assistant", "content": [{"type": "text", "text": str(i)}]},
+            ]
+        }
+        for i in range(3)
+    ]
+    return VisionRows(rows) if kind == "vision rows" else rows
+
+
+@pytest.mark.parametrize("kind", ["list", "vision rows", "dataset"])
+def test_mlx_adapter_keeps_no_original_picture_at_training_size(monkeypatch, kind):
+    zoo = _SizedZoo()
+    _use_zoo(monkeypatch, zoo)
+    model = types.SimpleNamespace(_config = {})
+    fit = _worker._mlx_training_size(model, types.SimpleNamespace(image_processor = object()), None)
+    rows = _decoded_rows(kind)
+    gc.disable()
+    try:
+        if kind != "dataset":
+            # What a broken picture's error leaves behind.
+            cycle = [list(rows)]
+            cycle.append(cycle)
+            del cycle
+        small = _adapt_for_mlx_vlm(rows, fit = fit)
+    finally:
+        gc.enable()
+    plain = _adapt_for_mlx_vlm(_decoded_rows(kind))
+
+    assert len(zoo.left) == 3 and not any(picture() for picture in zoo.left)
+    assert [row["messages"] for row in small] == [row["messages"] for row in plain]
+    for got, wanted in zip(small, plain):
+        got, wanted = (
+            row["images"][0] if kind == "dataset" else row["images"] for row in (got, wanted)
+        )
+        assert got.tobytes() == wanted.resize((64, 64)).tobytes()
+
+
 def test_activate_transformers_version_or_warn_logs_on_failure(monkeypatch):
     """The MLX fast-path activation must log failures; a bare except Exception: pass hid broken venvs."""
     warnings_logged = []
@@ -441,6 +540,40 @@ def test_activate_transformers_version_or_warn_silent_on_success(monkeypatch):
     _worker._activate_transformers_version_or_warn("meta-llama/Llama-3-8B")
 
     assert warnings_logged == [], "should not warn when activation succeeds"
+
+
+@pytest.mark.parametrize(
+    "overrides, kept",
+    [
+        ({}, ["text"]),
+        ({"train_on_completions": False}, ["text"]),
+        ({"dataset_final_format": "raw_text"}, ["text"]),
+        ({"is_vlm": True}, ["text", "prompt", "completion"]),
+    ],
+)
+def test_mlx_trainer_gets_the_text_without_the_pair_beside_it(overrides, kept):
+    from datasets import Dataset
+
+    tree = ast.parse(textwrap.dedent(inspect.getsource(_worker._run_mlx_training)))
+    block = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.If)
+        and ast.unparse(node.test) == "not is_vlm"
+        and "without_columns_read_before_text(" in ast.unparse(node)
+    )
+    rows = Dataset.from_dict({"text": ["shown"], "prompt": ["Hi"], "completion": ["Hello!"]})
+    namespace = {
+        "config": {"train_on_completions": overrides.get("train_on_completions", True)},
+        "format_type": "auto",
+        "dataset_final_format": overrides.get("dataset_final_format", "chatml_conversations"),
+        "is_vlm": overrides.get("is_vlm", False),
+        "dataset": rows,
+        "eval_dataset": rows,
+    }
+    exec(compile(ast.Module(body = [block], type_ignores = []), "<pair>", "exec"), namespace)
+    assert namespace["dataset"].column_names == kept
+    assert namespace["eval_dataset"].column_names == kept
 
 
 def _masking_block():
@@ -485,12 +618,15 @@ def test_masking_uses_the_formatter_selected_dataset_template():
 def _run_masking(
     model_name = "org/unmapped",
     detect = None,
+    kept = 10,
+    rows = 10,
     **overrides,
 ):
     """Lifts the real masking block out of _run_mlx_training, which only runs on Apple Silicon."""
     block = compile(ast.Module(body = [_masking_block()], type_ignores = []), "<masking>", "exec")
     events = []
     trainer = types.SimpleNamespace(processing_class = types.SimpleNamespace(), tokenizer = None)
+    trainer.train_dataset = range(kept)
     zoo = types.ModuleType("unsloth_zoo")
     zoo.__path__ = []
     datasets = types.ModuleType("unsloth_zoo.dataset_utils")
@@ -509,6 +645,10 @@ def _run_masking(
             "dataset_template": overrides.pop("dataset_template", None),
             "model_name": model_name,
             "trainer": trainer,
+            "dataset": range(rows),
+            "is_vlm": overrides.pop("is_vlm", False),
+            "dataset_streaming": overrides.pop("dataset_streaming", False),
+            "_set_schedule": lambda count: events.append(("schedule", {"rows": count})) or (1, 0),
             "train_on_responses_only": lambda t, **_kw: t,
             "_send": lambda event_type, **kw: events.append((event_type, kw)),
         }
@@ -592,6 +732,26 @@ def test_odd_model_names_do_not_break_the_warning(model_name):
     events, applied = _run_masking(model_name = model_name, detect = _detect_fails)
 
     assert applied is False and len(_warnings(events)) == 1
+
+
+@pytest.mark.parametrize(
+    "rows,overrides,counted",
+    [
+        (13, {}, [10]),
+        (10, {}, []),
+        (13, {"is_vlm": True}, []),
+        (13, {"dataset_streaming": True}, []),
+    ],
+    ids = ["chats-dropped", "all-kept", "vision", "streaming"],
+)
+@needs_masking_helper
+def test_an_epoch_is_a_pass_over_the_chats_that_are_left(rows, overrides, counted):
+    events, applied = _run_masking(
+        detect = lambda _p: ("<|user|>", "<|assistant|>"), kept = 10, rows = rows, **overrides
+    )
+
+    assert applied is True
+    assert [kwargs["rows"] for kind, kwargs in events if kind == "schedule"] == counted
 
 
 class _FakeRankTrainer:
@@ -1068,6 +1228,7 @@ def test_mlx_audio_dataset_formats_both_splits_as_audio_rows(image_col):
         "is_vlm": True,
         "dataset": "train",
         "eval_dataset": "eval",
+        "model": object(),
         "tokenizer": "processor",
         "custom_format_mapping": None,
         "_send": lambda *_a, **_kw: None,

@@ -280,7 +280,8 @@ class TestStepTotals:
         "flags,total",
         [
             ({}, 19),
-            ({"NO_TORCH": True}, 17),
+            # One less than Windows: Linux without PyTorch has no triton kernels step.
+            ({"NO_TORCH": True}, 16),
             ({"IS_MACOS": True, "IS_MAC_ARM": True}, 18),
             (
                 {"IS_MACOS": True, "IS_MAC_ARM": True, "NO_TORCH": True},

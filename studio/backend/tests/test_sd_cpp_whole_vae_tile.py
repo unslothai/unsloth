@@ -272,7 +272,12 @@ def test_the_small_tile_also_serves_macs_and_references(shared_norm, monkeypatch
     engine = SimpleNamespace(binary = "shared")
     monkeypatch.setattr(sys, "platform", "linux")
     assert backend_mod._vae_tile(state, engine, 1536, 640) == (1536, 640, None)
-    assert backend_mod._vae_tile(state, engine, 1536, 1536, True) == (1536, 560, 0.12857)
+    # A reference photo stays whole in the tile of the load, strips would cut it.
+    assert backend_mod._vae_tile(state, engine, 1536, 1536, True) is None
+    assert backend_mod._vae_tile(state, engine, 1536, 640, True) is None
+    # A smaller tile cuts it anyway: strips are the better cut there.
+    room = SimpleNamespace(**{**vars(state), "offload_flags": (*FLAGS, "512")})
+    assert backend_mod._vae_tile(room, engine, 1024, 1024, True) == (1024, 256, 0.25)
     monkeypatch.setattr(sys, "platform", "darwin")
     assert backend_mod._vae_tile(state, engine, 1536, 1536) == (1536, 560, 0.12857)
     # It fits, but its price on Metal is not known.
@@ -352,6 +357,22 @@ def test_the_cpu_price_needs_direct_conv(
     else:
         monkeypatch.delenv("UNSLOTH_SD_CPP_CONV_DIRECT", raising = False)
     assert backend_mod._cpu_vae_tile_size(None, "new", "flux.3-klein") == want
+
+
+@pytest.mark.parametrize("family", ["flux.2-klein", "z-image", "qwen-image-2.1"])
+@pytest.mark.parametrize("env, want", [(None, 2048), ("0", 1024)])
+def test_without_direct_conv_the_cpu_decodes_no_larger_tile(
+    pixel_tiles, monkeypatch, family, env, want
+):
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(backend_mod, "_offload_host_spare_mib", lambda files: 24000)
+    monkeypatch.setattr(backend_mod, "binary_accelerator", lambda binary: "vulkan")
+    monkeypatch.setattr(args_mod, "sd_cpp_supports_conv_direct_mode", lambda binary: True)
+    if env:
+        monkeypatch.setenv("UNSLOTH_SD_CPP_CONV_DIRECT", env)
+    else:
+        monkeypatch.delenv("UNSLOTH_SD_CPP_CONV_DIRECT", raising = False)
+    assert backend_mod._cpu_vae_tile_size(None, "new", family) == want
 
 
 @pytest.mark.parametrize("family", ["qwen-image-2.1"])
@@ -483,6 +504,10 @@ def test_a_load_passes_its_family_to_the_tile_choice(tmp_path, monkeypatch, fami
     monkeypatch.setattr(diffusion_small_host, "host_ram_mib", lambda: (total, 60000))
     monkeypatch.setattr(diffusion_small_host, "host_commit_mib", lambda: None)
     monkeypatch.setattr(args_mod, "sd_cpp_vae_tile_size_in_pixels", lambda b: True)
+    monkeypatch.setattr(args_mod, "sd_cpp_supports_conv_direct_mode", lambda b: True)
+    monkeypatch.setattr(
+        sys, "platform", "linux"
+    )  # a Mac has no direct convolution on the processor
     monkeypatch.delenv(CPU_VAE_TILE_ENV, raising = False)
     monkeypatch.setattr(backend_mod, "_installed_accelerator_of", lambda binary: "vulkan")
     monkeypatch.setattr(backend_mod, "_unmeasured_card_free_mib", lambda *a: (None, None))

@@ -13,12 +13,22 @@ import re
 import stat
 import threading
 import time
-from collections import OrderedDict
+from functools import lru_cache
+from itertools import islice
 from pathlib import Path
-from typing import List, NamedTuple, Optional
+from typing import Collection, Iterable, List, NamedTuple, Optional
 
 from loggers import get_logger
-from utils.scan_memo import in_scan_memo
+from utils.scan_listing import (
+    ScanEntry,
+    folder_entries,
+    scan_exists,
+    scan_is_dir,
+    scan_resolve,
+    scan_stat,
+    tree_entries,
+)
+from utils.scan_memo import in_scan_memo, memoized
 
 from hub.schemas.inventory import LocalModelInfo, LocalModelListResponse, ModelFormat
 from hub.storage.scan_folders import (
@@ -28,6 +38,7 @@ from hub.storage.scan_folders import (
 )
 from hub.utils import download_manifest, gguf, inventory_scan as hf_cache_scan
 from hub.utils import partial_verdict_cache
+from hub.utils.companion_assets import forget_local_folders
 from hub.utils.host_paths import scrub_paths, short_path_for_log
 from hub.utils.paths import (
     hermes_model_dirs,
@@ -55,6 +66,7 @@ from utils.paths.scan_folder_health import (
     record_scan_slow,
     refresh_failed_scan_folders,
 )
+from utils.paths.storage_roots import share_outside_account
 
 logger = get_logger(__name__)
 _MAX_MODELS_PER_CUSTOM_FOLDER = 200
@@ -104,9 +116,9 @@ _gguf_variant_state_summary = model_common._gguf_variant_state_summary
 _is_diffusers_pipeline_dir = model_common._is_diffusers_pipeline_dir
 
 
-def _prequant_stands_in(model_id: str) -> bool:
-    from core.inference.diffusion_prequant import cached_prequant_stands_in
-    return cached_prequant_stands_in(model_id)
+def _prequant_stands_in(model_id: str, snapshot: Optional[Path]) -> bool:
+    from core.inference.diffusion_prequant import cached_hosted_files_are_the_model
+    return cached_hosted_files_are_the_model(model_id, snapshot)
 
 
 def _account_access():
@@ -144,14 +156,14 @@ def _has_immediate_model_weight(
     path: Path, *, probe_limit: int = _MODEL_SIGNAL_PROBE_LIMIT
 ) -> bool:
     try:
-        for index, entry in enumerate(path.iterdir(), start = 1):
-            if index > probe_limit:
-                break
-            try:
-                if entry.is_file() and _is_immediate_model_weight_file(entry):
-                    return True
-            except OSError:
-                continue
+        # Not folder_entries(): a folder that is no model can be huge.
+        with os.scandir(path) as entries:
+            for entry in map(ScanEntry, islice(entries, probe_limit)):
+                try:
+                    if _is_immediate_model_weight_file(entry.path) and entry.is_file():
+                        return True
+                except OSError:
+                    continue
     except OSError:
         return False
     return False
@@ -161,7 +173,7 @@ def _has_immediate_model_signal(
     path: Path, *, probe_limit: int = _MODEL_SIGNAL_PROBE_LIMIT
 ) -> bool:
     try:
-        if (path / "config.json").exists() or (path / "adapter_config.json").exists():
+        if scan_exists(path / "config.json") or scan_exists(path / "adapter_config.json"):
             return True
     except OSError:
         return False
@@ -176,7 +188,7 @@ def _is_model_directory_for_scan(path: Path, *, entry_limit: int | None) -> bool
     if entry_limit is None:
         return _is_model_directory(path)
     try:
-        has_config = has_checkpoint_config(path) or (path / "adapter_config.json").exists()
+        has_config = has_checkpoint_config(path) or scan_exists(path / "adapter_config.json")
     except OSError:
         return False
     return has_config and _has_immediate_model_weight(path)
@@ -246,55 +258,36 @@ def nested_scan_roots(folder_path: Path) -> list[Path]:
 
 _SHARD_EVIDENCE_RE = re.compile(r"-\d+-of-\d+\.|\.index\.json$", re.IGNORECASE)
 _PAYLOAD_SUFFIXES = (".safetensors", ".gguf", *model_common._LOCAL_CHECKPOINT_EXTENSIONS)
-_PAYLOAD_VERDICT_CACHE_MAX = 4096
-_payload_verdicts: "OrderedDict[str, tuple[tuple, bool]]" = OrderedDict()
-_payload_verdicts_lock = threading.Lock()
 
 
-def _payload_evidence(scan_path: Path) -> tuple[bool, bool, tuple]:
-    """Returns (weights could be torn, quants could be torn, fingerprint of every file)."""
+def _payload_evidence(scan_path: Path) -> tuple[bool, bool]:
     weights = quants = False
-    fingerprint = []
-    for dirpath, _dirnames, filenames in os.walk(scan_path):
-        for name in filenames:
-            path = os.path.join(dirpath, name)
-            try:
-                st = os.stat(path)
-                entry = (path, st.st_size, st.st_mtime_ns, st.st_ino)
-                empty = st.st_size <= 0
-            except OSError:
-                entry = (path, -1, -1, -1)
-                empty = True
-            fingerprint.append(entry)
-            lower = name.lower()
-            torn = _SHARD_EVIDENCE_RE.search(name) is not None or (
-                empty and lower.endswith(_PAYLOAD_SUFFIXES)
-            )
-            if torn:
-                if lower.endswith(".gguf"):
-                    quants = True
-                else:
-                    weights = True
-    return weights, quants, tuple(sorted(fingerprint))
+    for entry in tree_entries(scan_path):
+        name = entry.name.lower()
+        torn = _SHARD_EVIDENCE_RE.search(name) is not None
+        if not torn and not name.endswith(_PAYLOAD_SUFFIXES):
+            continue
+        try:
+            if entry.is_dir():
+                continue
+            torn = torn or entry.stat().st_size <= 0
+        except OSError:
+            torn = True
+        if torn:
+            if name.endswith(".gguf"):
+                quants = True
+            else:
+                weights = True
+    return weights, quants
 
 
-def _weights_complete(scan_path: Path, fingerprint: tuple) -> bool:
-    # Verdict depends only on files; quants aren't cached: their judge also reads account scan folders.
-    key = os.path.abspath(scan_path)
-    with _payload_verdicts_lock:
-        hit = _payload_verdicts.get(key)
-        if hit is not None and hit[0] == fingerprint:
-            _payload_verdicts.move_to_end(key)
-            return hit[1]
-    complete = hf_cache_scan.snapshot_holds_a_complete_payload(scan_path, quants = False)
-    if not complete:
-        complete = _mlx_has_complete_index_free_shards(scan_path)
-    with _payload_verdicts_lock:
-        _payload_verdicts[key] = (fingerprint, complete)
-        _payload_verdicts.move_to_end(key)
-        while len(_payload_verdicts) > _PAYLOAD_VERDICT_CACHE_MAX:
-            _payload_verdicts.popitem(last = False)
-    return complete
+def _weights_complete(scan_path: Path) -> bool:
+    # Scan-only: stats miss an index rewritten at equal size and time, and files behind a linked folder.
+    return memoized(
+        ("weights_complete", os.path.abspath(scan_path)),
+        lambda: hf_cache_scan.snapshot_holds_a_complete_payload(scan_path, quants = False)
+        or _mlx_has_complete_index_free_shards(scan_path),
+    )
 
 
 def _mlx_has_complete_index_free_shards(path: Path) -> bool:
@@ -358,15 +351,13 @@ def _apply_payload_partial(scan_path: Path, rows: List[LocalModelInfo]) -> List[
         if split_set_is_loadable(scan_path):
             return rows
         return _apply_format_aware_partial(rows, snapshot_partial = False, gguf_partial = True)
-    if not scan_path.is_dir():
+    if not scan_is_dir(scan_path):
         return rows
     judged = {row.model_format for row in rows} - {"unknown"}
     if not judged:
         return rows
-    weights, quants, fingerprint = _payload_evidence(scan_path)
-    snapshot_partial = (
-        weights and bool(judged - {"gguf"}) and not _weights_complete(scan_path, fingerprint)
-    )
+    weights, quants = _payload_evidence(scan_path)
+    snapshot_partial = weights and bool(judged - {"gguf"}) and not _weights_complete(scan_path)
     gguf_partial = quants and "gguf" in judged and not _a_gguf_build_loads(scan_path)
     if not snapshot_partial and not gguf_partial:
         return rows
@@ -492,7 +483,7 @@ def loose_diffusion_checkpoint_rows(
     from hub.utils.comfy_models import loose_diffusion_checkpoints
 
     rows: List[LocalModelInfo] = []
-    for path in loose_diffusion_checkpoints(folder, entry_limit = entry_limit):
+    for path in loose_diffusion_checkpoints(folder, entry_limit = entry_limit, unsupported = True):
         if limit is not None and len(rows) >= limit:
             break
         try:
@@ -517,7 +508,9 @@ def _an_older_snapshot_holds_a_gguf(path: Path) -> bool:
     """A newer snapshot with only a drafter or mmproj must not hide an older whole GGUF."""
     repo_dir = path.parent.parent if path.parent.name == "snapshots" else path
     try:
-        snapshots = [entry for entry in (repo_dir / "snapshots").iterdir() if entry.is_dir()]
+        snapshots = [
+            entry.path for entry in folder_entries(repo_dir / "snapshots") if entry.is_dir()
+        ]
     except OSError:
         return False
     return any(
@@ -564,10 +557,8 @@ def _safe_is_dir(path: Path) -> bool:
 def _hf_repo_dir_has_content(repo_dir: Path) -> bool:
     blobs_dir = repo_dir / "blobs"
     try:
-        if blobs_dir.is_dir():
-            for entry in blobs_dir.iterdir():
-                if entry.is_file() or entry.is_symlink():
-                    return True
+        if any(entry.is_file() or entry.is_symlink() for entry in folder_entries(blobs_dir)):
+            return True
     except OSError:
         pass
     return _hf_snapshots_hold_files(repo_dir)
@@ -659,6 +650,9 @@ _HF_METADATA_ONLY_FILENAMES = frozenset(
         "feature_extractor_config.json",
         "generation_config.json",
         "merges.txt",
+        "model_index.json",
+        "modular_model_index.json",
+        "modules.json",
         "params.json",
         "preprocessor_config.json",
         "processor_config.json",
@@ -788,24 +782,34 @@ def _scan_hf_cache(
             )
         newest = hf_cache_scan.resolve_hf_cache_realpath(repo_dir)
         if stranded:
-            resolved = str(stranded.resolve())
+            resolved = str(scan_resolve(stranded))
         elif newest:
             resolved = str(hf_cache_scan.main_or_newest_checkpoint(repo_dir, Path(newest)))
         else:
             resolved = None
         scan_path = Path(resolved) if resolved else repo_dir
-        load_path = repo_dir if active_cache else scan_path
-        rows = _classify_local_path(
-            scan_path,
-            "hf_cache",
-            load_path = load_path,
-            display_name = model_id.split("/")[-1],
-            model_id = model_id,
-            updated_at = updated_at,
-            partial = False,
-            active_cache = active_cache,
+        kept = (
+            hf_cache_scan.kept_copy_snapshot(model_id, repo_dir, scan_path, variant_state)
+            if resolved and not stranded
+            else None
         )
-        # External tools cache tokenizers and configs only: neither installed nor interrupted downloads.
+        for candidate in filter(None, (scan_path, kept)):
+            candidate_load_path = repo_dir if active_cache else candidate
+            rows = _classify_local_path(
+                candidate,
+                "hf_cache",
+                load_path = candidate_load_path,
+                display_name = model_id.split("/")[-1],
+                model_id = model_id,
+                updated_at = updated_at,
+                partial = False,
+                active_cache = active_cache,
+            )
+            scan_path, load_path = candidate, candidate_load_path
+            # Other weights in the newest snapshot keep their row.
+            if any(row.model_format not in ("gguf", "unknown") for row in rows):
+                break
+        # Model pickers can cache configs and module lists before any download starts.
         if (
             len(rows) == 1
             and rows[0].partial
@@ -813,6 +817,7 @@ def _scan_hf_cache(
             and not gguf_partial
             and not has_gguf_variant_state
             and _hf_cache_contains_only_metadata(repo_dir)
+            and not (active_cache and _prequant_stands_in(model_id, scan_path))
         ):
             continue
         if not rows:
@@ -874,14 +879,34 @@ def _scan_hf_cache(
             snapshot_partial_resumable = snapshot_partial_resumable,
         )
         rows = _precision_folder_rows(model_id, repo_dir, rows)
+        for row in rows:
+            row._scan_unfinished = snapshot_partial or gguf_partial
+            row._scan_gguf_unfinished = gguf_partial and has_gguf_variant_state
         # Denoiser-less pipeline: partial so no picker loads it, flagged so the Hub offers no Continue.
         latest_snapshot = hf_cache_scan.latest_snapshot_dir(repo_dir)
+        no_denoiser = not snapshot_partial and hf_cache_scan.snapshot_pipeline_missing_denoiser(
+            latest_snapshot
+        )
+        # A cached FP8/INT8 denoiser serves only loads by repo id, which needs the active cache.
+        denoiser_absent = no_denoiser and not (
+            active_cache and _prequant_stands_in(model_id, latest_snapshot)
+        )
+        if no_denoiser and not denoiser_absent:
+            rows = [
+                row.model_copy(
+                    update = {
+                        "model_format": "safetensors",
+                        "runtime": model_common._runtime_for_format("safetensors"),
+                        "inventory_id": _local_inventory_id(row.source, "safetensors", model_id),
+                        "partial": False,
+                    }
+                )
+                if row.model_format == "unknown"
+                else row
+                for row in rows
+            ]
         if not snapshot_partial and (
-            (
-                hf_cache_scan.snapshot_pipeline_missing_denoiser(latest_snapshot)
-                # A cached FP8/INT8 denoiser serves only loads by repo id, which needs the active cache.
-                and not (active_cache and _prequant_stands_in(model_id))
-            )
+            denoiser_absent
             or hf_cache_scan.snapshot_is_encoder_companion(model_id, repo_dir, latest_snapshot)
         ):
             # Some denoiser shards on disk means a torn download: partial, but not flagged.
@@ -902,6 +927,11 @@ def _scan_hf_cache(
             updated_at = updated_at,
             active_cache = active_cache,
         )
+        if not snapshot_partial and not gguf_partial:
+            for row in rows:
+                row._scan_holds_parts = row.companion_prefetch or (
+                    row.partial and row.model_format == "unknown"
+                )
         found.extend(rows)
     return found
 
@@ -1151,6 +1181,8 @@ def _resolve_allowed_models_dir(models_dir: str, allowed_roots: list[Path]) -> P
     if not models_dir or not models_dir.strip():
         raise ValueError("Directory not allowed")
 
+    if share_outside_account(models_dir, *allowed_roots):
+        raise ValueError("Directory not allowed")
     requested = Path(os.path.realpath(os.path.expanduser(normalize_path(models_dir.strip()))))
     if any(path_is_same_or_child(requested, root) for root in allowed_roots):
         return requested
@@ -1160,6 +1192,8 @@ def _resolve_allowed_models_dir(models_dir: str, allowed_roots: list[Path]) -> P
 
 def _inventory_path_identity(raw_path: str) -> str:
     raw = raw_path.strip()
+    if share_outside_account(raw):
+        return os.path.normcase(raw)
     try:
         normalized = normalize_path(raw)
         return os.path.normcase(os.path.realpath(os.path.expanduser(normalized)))
@@ -1464,7 +1498,14 @@ def _collect_models_from_default_sources(
         known_hf_caches,
         omlx_dirs,
     ) = sources
-    local_models = _scan_source("models directory", _scan_models_dir, models_root)
+    # LM Studio and oMLX list the files of their own folder; splitting it here would list them twice.
+    root_identity = _inventory_physical_identity(str(models_root))
+    native = {_inventory_physical_identity(str(d)) for d in (*lm_dirs, *omlx_dirs)}
+    local_models = _scan_source(
+        "models directory",
+        _scan_models_dir if root_identity in native else _scan_plain_models_dir,
+        models_root,
+    )
     hf_sources = []
     seen_hf: set[str] = set()
     for label, cache_dir, active in (
@@ -1566,6 +1607,11 @@ def _collect_models_from_default_sources(
         local_models += _scan_source("Hermes", scan_hermes_dir, hermes_dir)
 
     hermes_identities = {_inventory_physical_identity(str(d)) for d in hermes_dirs}
+    listed_natively = frozenset(
+        _inventory_physical_identity(row.path)
+        for row in (local_models if custom_sources else ())
+        if row.model_format == "gguf" and row.source in ("models_dir", "lmstudio", "omlx")
+    )
 
     def scan_folder(folder_path: Path, hf_caches, recursive: bool) -> List[LocalModelInfo]:
         nested_roots = tuple(nested_scan_roots(folder_path)) if recursive else ()
@@ -1576,6 +1622,7 @@ def _collect_models_from_default_sources(
             active_hub_cache = hf_cache_dir,
             nested_roots = nested_roots,
             materialize_ollama_links = materialize_ollama_links,
+            listed_natively = listed_natively,
         )
         if _inventory_physical_identity(str(folder_path)) in hermes_identities:
             # Hermes downloads come from the Hermes scan; walking would list them twice.
@@ -1652,6 +1699,152 @@ def _scan_nested_roots(
     return found
 
 
+@lru_cache(maxsize = 1)
+def _encoder_names() -> tuple[str, ...]:
+    from core.inference import diffusion_families, video_sd_cpp
+
+    entries = [*diffusion_families._FLUX2_KLEIN_9B_SD_CPP_TEXT_ENCODERS, video_sd_cpp._LTX23_TE[1:]]
+    for family in diffusion_families._FAMILIES:
+        entries += family.sd_cpp_text_encoders
+    names = {_bare_gguf_name(entry[1]) for entry in entries if entry[1].lower().endswith(".gguf")}
+    return tuple(sorted(names - {"", "mmproj"}))
+
+
+def _bare_gguf_name(name: str) -> str:
+    leaf = name.replace("\\", "/").rsplit("/", 1)[-1]
+    return re.sub(r"[^a-z0-9]", "", (gguf.gguf_checkpoint_family(leaf) or leaf).lower())
+
+
+_COMPANION_NAME = re.compile(r"t5|clip|encoder|vae|mmproj", re.IGNORECASE)
+
+
+def _is_chat_model_beside_media(path: Path, task: Optional[str]) -> bool:
+    return (
+        task == "text-generation"
+        and not _COMPANION_NAME.search(path.name)
+        and not _bare_gguf_name(path.name).startswith(_encoder_names())
+    )
+
+
+def _holds_several_models(
+    files: list[Path],
+    root: Path,
+    media_only: bool = False,
+) -> bool:
+    if gguf.should_group_local_gguf_files([path.name for path in files]):
+        return False
+    from utils.models.model_config import detect_gguf_model
+
+    # Without the companions no loader picks (a big-endian copy, a drafter).
+    files = [f for f in files if detect_gguf_model(str(f), model_root = str(root)) is not None]
+    if not files or gguf.should_group_local_gguf_files([path.name for path in files]):
+        return False
+    from core.inference.video_moe_pair import moe_expert_pair
+
+    from hub.services.models import catalog_classification
+
+    media: set[str] = set()
+    chat = False
+    for path in files:
+        task = catalog_classification._gguf_path_task(path)
+        if task not in catalog_classification._LOADABLE_MEDIA_GGUF_TASKS:
+            chat = chat or _is_chat_model_beside_media(path, task)
+            continue
+        # The high and low noise files of Wan 2.2 are one model.
+        media.add((moe_expert_pair(path.name) or (path.name,))[0])
+        if not gguf.should_group_local_gguf_files(sorted(media)):
+            return True
+    return chat if media else not media_only
+
+
+def _with_loose_checkpoints(
+    rows: List[LocalModelInfo],
+    skipped_dirs: Collection[str],
+    known: Iterable[LocalModelInfo] = (),
+) -> List[LocalModelInfo]:
+    out, listed = list(rows), {row.path for row in (*rows, *known)}
+    for row in rows:
+        path = Path(row.path)
+        if (
+            row.partial
+            or row.source not in ("models_dir", "lmstudio")
+            or path.suffix.lower() in (".gguf", ".safetensors")
+            or os.path.normcase(os.path.realpath(path)) in skipped_dirs
+            or not _safe_is_dir(path)
+        ):
+            continue
+        if row.model_format != "gguf" and _is_single_checkpoint_dir(path):
+            continue
+        for file in loose_diffusion_checkpoint_rows(path, entry_limit = _MAX_CUSTOM_FOLDER_ENTRIES):
+            if (
+                file.size_bytes
+                and file.path not in listed
+                and len(out) < _MAX_MODELS_PER_CUSTOM_FOLDER
+            ):
+                listed.add(file.path)
+                out.append(file)
+    return out
+
+
+def _scan_plain_models_dir(folder: Path) -> List[LocalModelInfo]:
+    rows = _scan_models_dir(folder)
+    found = _with_loose_checkpoints(rows, ())
+    # The row of a folder shown by its files alone would be a second, unloadable one.
+    shown = {Path(row.path).parent for row in found[len(rows) :]}
+    return _split_folders_of_several_models(
+        [row for row in found if row.model_format != "unknown" or Path(row.path) not in shown],
+        folder,
+        # API clients load a folder of chat models by the folder's name.
+        media_only = True,
+    )
+
+
+def _split_folders_of_several_models(
+    rows: List[LocalModelInfo],
+    root: Path,
+    listed_natively: frozenset[str] = frozenset(),
+    media_only: bool = False,
+) -> List[LocalModelInfo]:
+    """A folder row shows one task, so a video model beside an image model would be on no page."""
+    listed = {row.path for row in rows}
+    total = len(rows)
+    out: List[LocalModelInfo] = []
+    for row in rows:
+        path = Path(row.path)
+        ggufs = (
+            model_common._main_gguf_files(path)
+            if row.model_format == "gguf"
+            and not row.partial
+            and row.source in ("models_dir", "lmstudio")
+            and _safe_is_dir(path)
+            else []
+        )
+        # Past the cap the files would be cut off; the folder row reaches them all.
+        room = _MAX_MODELS_PER_CUSTOM_FOLDER - total
+        if (
+            not 1 < len(ggufs) <= room
+            or not _holds_several_models(ggufs, root, media_only)
+            # Its native row stays, so file rows would list the models twice.
+            or _inventory_physical_identity(row.path) in listed_natively
+        ):
+            out.append(row)
+            continue
+        files = [
+            file
+            for file in _scan_models_dir(path, entry_limit = _MAX_CUSTOM_FOLDER_ENTRIES)
+            if file.model_format == "gguf" and file.path != row.path
+        ]
+        new = [file for file in files if file.path not in listed]
+        # The entry limit can cut the scan short; new also counts the folder's own subfolders.
+        if {str(file) for file in ggufs} - {file.path for file in files} or len(new) > room:
+            out.append(row)
+            continue
+        total += len(new)
+        listed.update(file.path for file in new)
+        out.extend(new)
+    return out
+
+
 def _scan_custom_folder(
     folder_path: Path,
     *,
@@ -1660,6 +1853,7 @@ def _scan_custom_folder(
     active_hub_cache: Optional[Path] = None,
     nested_roots: tuple[Path, ...] = (),
     materialize_ollama_links: bool = False,
+    listed_natively: frozenset[str] = frozenset(),
 ) -> List[LocalModelInfo]:
     from utils.models.model_config import detect_gguf_model
 
@@ -1695,48 +1889,52 @@ def _scan_custom_folder(
             not role_dirs or os.path.normcase(os.path.realpath(m.path)) not in role_dirs
         )
 
+    found = (
+        _scan_models_dir(
+            folder_path,
+            limit = _MAX_MODELS_PER_CUSTOM_FOLDER,
+            entry_limit = _MAX_CUSTOM_FOLDER_ENTRIES,
+        )
+        + _merge_artifact_mirror_roots(
+            [
+                (
+                    cache_dir,
+                    _scan_hf_cache(
+                        cache_dir,
+                        entry_limit = _MAX_CUSTOM_FOLDER_ENTRIES,
+                        active_cache = False,
+                        discovered = discovered,
+                        variant_states = variant_states,
+                        active_hub_cache = active_hub_cache,
+                    ),
+                )
+                for cache_dir, discovered in hf_caches
+            ]
+        )
+        + _scan_lmstudio_dir(folder_path, entry_limit = _MAX_CUSTOM_FOLDER_ENTRIES)
+    )
     generic = [
         m
-        for m in (
-            _scan_models_dir(
-                folder_path,
-                limit = _MAX_MODELS_PER_CUSTOM_FOLDER,
-                entry_limit = _MAX_CUSTOM_FOLDER_ENTRIES,
-            )
-            # Merge caches so an artifact mirror split across them is one GGUF row.
-            + _merge_artifact_mirror_roots(
-                [
-                    (
-                        cache_dir,
-                        _scan_hf_cache(
-                            cache_dir,
-                            entry_limit = _MAX_CUSTOM_FOLDER_ENTRIES,
-                            active_cache = False,
-                            discovered = discovered,
-                            variant_states = variant_states,
-                            active_hub_cache = active_hub_cache,
-                        ),
-                    )
-                    for cache_dir, discovered in hf_caches
-                ]
-            )
-            + _scan_lmstudio_dir(folder_path, entry_limit = _MAX_CUSTOM_FOLDER_ENTRIES)
-        )
+        for m in _with_loose_checkpoints(found, role_dirs)
         if _is_listed(m)
         if not any(p in (".studio_links", "ollama_links") for p in Path(m.path).parts)
     ]
     if nested_roots:
         generic += [
             m
-            for m in _scan_nested_roots(
-                nested_roots,
-                seen = {_scan_row_key(m) for m in generic},
-                active_hub_cache = active_hub_cache,
+            for m in _with_loose_checkpoints(
+                _scan_nested_roots(
+                    nested_roots,
+                    seen = {_scan_row_key(m) for m in generic},
+                    active_hub_cache = active_hub_cache,
+                ),
+                role_dirs,
+                known = generic,
             )
             if _is_listed(m)
         ]
     selectable = []
-    for model in generic:
+    for model in _split_folders_of_several_models(generic, folder_path, listed_natively):
         if model.model_format != "gguf" or model.partial:
             selectable.append(model)
             continue
@@ -1999,11 +2197,97 @@ async def list_unsloth_models_response() -> LocalModelListResponse:
     return await _account_local_response(response)
 
 
+def _parts_with_their_model(models: List[LocalModelInfo]) -> List[LocalModelInfo]:
+    if not any(getattr(row, "_scan_holds_parts", False) for row in models):
+        return models
+    try:
+        from hub.services.models.catalog_classification import _LOADABLE_MEDIA_GGUF_TASKS
+        from hub.utils.companion_assets import _hosted_component_table
+        from hub.utils.model_part_repos import PartRepos
+
+        hosted = _hosted_component_table()
+
+        def holds_parts(row: LocalModelInfo) -> bool:
+            return (
+                getattr(row, "_scan_holds_parts", False)
+                and not row.one_file_ready
+                and (row.model_id or "").strip().lower() in hosted
+            )
+
+        if not any(map(holds_parts, models)):
+            return models
+        parts = PartRepos(hf_cache_scan.all_hf_cache_scans())
+        listed = [
+            row
+            for row in models
+            if row.source == "hf_cache"
+            and row.model_id
+            and not row.companion_prefetch
+            and not holds_parts(row)
+        ]
+        names = {row.model_id for row in listed}
+        media = {row.model_id for row in listed if row.task in _LOADABLE_MEDIA_GGUF_TASKS}
+        needed = parts.needed(media)
+        kept = []
+        for row in models:
+            if holds_parts(row):
+                key = row.model_id.strip().lower()
+                if key in needed and parts.belongs_to(row.model_id, names, media = media):
+                    continue
+                if not row.companion_prefetch:
+                    if not parts.has_weights(row.model_id):
+                        continue
+                    alone = parts.alone(row.model_id)
+                    row = row.model_copy(
+                        update = {
+                            "part_of": alone.part_of or None,
+                            "missing_parts": list(alone.missing) or row.missing_parts,
+                        }
+                    )
+            kept.append(row)
+        return kept
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Could not match part repositories to their models: %s", scrub_paths(e))
+        return models
+
+
 async def _account_local_response(response):
-    if not _account_access().managed_account():
-        return response
-    models = await asyncio.to_thread(_account_access().filter_model_rows, response.models)
-    return response.model_copy(update = {"models": models})
+    models = response.models
+    if _account_access().managed_account():
+        models = await asyncio.to_thread(_account_access().filter_model_rows, models)
+    models = await asyncio.to_thread(_parts_with_their_model, models)
+    models = _one_file_rows_by_their_model(models)
+    return response if models is response.models else response.model_copy(update = {"models": models})
+
+
+def _one_file_rows_by_their_model(models: List[LocalModelInfo]) -> List[LocalModelInfo]:
+    def renamed(row: LocalModelInfo) -> bool:
+        model = getattr(row, "_scan_one_file_of", None)
+        return bool(model) and model.lower() != (row.model_id or "").lower()
+
+    if not any(map(renamed, models)):
+        return models
+    listed: dict[str, bool] = {}
+    for row in models:
+        if row.source == "hf_cache" and row.active_cache and row.model_id:
+            key = row.model_id.lower()
+            listed[key] = listed.get(key, False) or not row.partial or row.one_file_ready
+    found = []
+    for row in models:
+        model = row._scan_one_file_of if renamed(row) else None
+        if model and (
+            model.lower() not in listed or (row.one_file_ready and not listed[model.lower()])
+        ):
+            row = row.model_copy(
+                update = {
+                    "id": model if row.id == row.model_id else row.id,
+                    "load_id": model if row.load_id == row.model_id else row.load_id,
+                    "model_id": model,
+                    "display_name": model.split("/")[-1],
+                }
+            )
+        found.append(row)
+    return found
 
 
 @in_scan_memo
@@ -2025,15 +2309,27 @@ async def list_local_models_response(
             for model in response.models:
                 task, audio_type = catalog_classification._local_model_classification(model)
                 workflows = catalog_classification.local_audio_workflows(model, audio_type)
+                try:
+                    family, problem = catalog_classification.local_media_facts(model, task)
+                except Exception as e:  # noqa: BLE001
+                    logger.warning("Could not read a local media model: %s", scrub_paths(e))
+                    family = problem = None
                 models.append(
                     model.model_copy(
                         update = {
                             "task": task,
                             "audio_type": audio_type,
+                            "audio_tools": catalog_classification.local_audio_tools(model, task),
+                            "media_family": family,
+                            "problem": problem,
                             **({"audio_workflows": workflows} if workflows else {}),
                         }
                     )
                 )
+            try:
+                models = _with_one_file_sizes(models)
+            except Exception as e:  # noqa: BLE001
+                logger.warning("Could not size the one-file models: %s", scrub_paths(e))
             return response.model_copy(update = {"models": models})
         except Exception as e:  # noqa: BLE001 -- classification never breaks the listing
             logger.warning("Could not classify local model tasks: %s", scrub_paths(e))
@@ -2051,9 +2347,13 @@ async def list_local_models_response(
         # The to_thread await lets a mutation land after the check above.
         if hf_cache_scan.hf_cache_scans_epoch() != expected_epoch:
             raise _LocalCacheChanged(response)
+        if models_dir == "./models":
+            from hub.services.models import own_model_files
+            own_model_files.remember(classified.models, custom_folders, started)
         return classified
 
     superseded: Optional[LocalModelListResponse] = None
+    started = time.monotonic()
     deadline = time.monotonic() + _CUSTOM_FOLDER_SCAN_TIMEOUT_MAX_S
     for _attempt in range(_LOCAL_INVENTORY_MAX_ATTEMPTS):
         deadline_token = _listing_deadline.set(deadline)
@@ -2093,6 +2393,44 @@ async def list_local_models_response(
 
     logger.warning("Local inventory kept racing cache invalidations; serving the last scan")
     return await _account_local_response(await asyncio.to_thread(classify, superseded))
+
+
+def _with_one_file_sizes(models: List[LocalModelInfo]) -> List[LocalModelInfo]:
+    from hub.services.models.catalog_classification import _LOADABLE_MEDIA_GGUF_TASKS
+
+    def may_be_one_file(row: LocalModelInfo) -> bool:
+        return (
+            row.source == "hf_cache"
+            and row.model_format == "unknown"
+            and bool(row.model_id)
+            and row.task in _LOADABLE_MEDIA_GGUF_TASKS
+            and not row.companion_prefetch
+        )
+
+    if not any(map(may_be_one_file, models)):
+        return models
+    from hub.utils.model_files_here import ModelFilesHere, one_file_model_id
+
+    files_here = ModelFilesHere(hf_cache_scan.all_hf_cache_scans())
+    found = []
+    for row in models:
+        repo = files_here.holds(row.model_id, row.path) if may_be_one_file(row) else None
+        if repo is not None:
+            own, elsewhere, missing = files_here.one_file_model(row.model_id, repo)
+            # An unfinished file beside a whole model belongs to something else.
+            named = missing is not None and (bool(missing) or not row._scan_unfinished)
+            row = row.model_copy(
+                update = {
+                    "total_size_bytes": own + elsewhere if elsewhere else None,
+                    "elsewhere_size_bytes": elsewhere or None,
+                    "one_file_ready": missing == () and not row._scan_unfinished,
+                    "missing_parts": [] if row._scan_unfinished else list(missing or ()),
+                }
+            )
+            if named and not row._scan_gguf_unfinished and row.active_cache:
+                row._scan_one_file_of = one_file_model_id(row.model_id)
+        found.append(row)
+    return found
 
 
 def get_models_folder_response() -> dict:
@@ -2168,8 +2506,11 @@ def register_launch_scan_folders(raw: Optional[str] = None) -> list[str]:
 
 
 def remove_scan_folder_response(folder_id: int) -> dict:
+    path = next((f["path"] for f in list_scan_folders() if f["id"] == folder_id), None)
     removed = remove_scan_folder(folder_id)
     if removed:
+        if path:
+            forget_local_folders(path)
         logger.info("Scan folder removed: id=%s", folder_id)
         from core.inference.local_model_resolver import invalidate_index, warm_index_soon
 

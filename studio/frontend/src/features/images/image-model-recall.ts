@@ -5,9 +5,13 @@ import { explicitFamily } from "../model-picker/components/model-selector/family
 
 export interface RememberedImageModel {
   repoId: string;
+  displayRepoId?: string;
   kind: "gguf" | "single_file" | "pipeline";
   filename?: string;
   familyOverride?: string;
+  // What the last load reported for the model, not what the form held.
+  generationDefaults?: { steps: number; guidance: number };
+  defaultSize?: { width: number; height: number };
   // Status names only basenames, so a recall must carry the paths.
   textEncoderFiles?: string[];
   vaeFile?: string;
@@ -89,6 +93,13 @@ export function readImageModel(): RememberedImageModel | null {
     )
       return null;
     const family = explicitFamily(value.familyOverride);
+    const { steps, guidance } = value.generationDefaults ?? {};
+    const { width, height } = value.defaultSize ?? {};
+    const validDefaults =
+      Number.isInteger(steps) && steps > 0 && steps <= 100 &&
+      Number.isFinite(guidance) && guidance >= 0 && guidance <= 20;
+    // The bounds of a saved preset. A bad value is dropped, the model stays.
+    const validSide = (side: number) => Number.isInteger(side) && side >= 256 && side <= 6272 && side % 16 === 0;
     const encoders = Array.isArray(value.textEncoderFiles)
       ? value.textEncoderFiles.filter(
           (f: unknown): f is string => typeof f === "string" && f.length > 0,
@@ -97,10 +108,15 @@ export function readImageModel(): RememberedImageModel | null {
     return {
       repoId: value.repoId,
       kind: value.kind,
+      ...(typeof value.displayRepoId === "string" && value.displayRepoId
+        ? { displayRepoId: value.displayRepoId }
+        : {}),
       ...(typeof value.filename === "string"
         ? { filename: value.filename }
         : {}),
       ...(family ? { familyOverride: family } : {}),
+      ...(validDefaults ? { generationDefaults: { steps, guidance } } : {}),
+      ...(validSide(width) && validSide(height) ? { defaultSize: { width, height } } : {}),
       ...(encoders.length > 0 ? { textEncoderFiles: encoders } : {}),
       ...(typeof value.vaeFile === "string" && value.vaeFile
         ? { vaeFile: value.vaeFile }
@@ -398,6 +414,11 @@ function readPendingImageLoad(): PendingImageLoad | null {
   } catch {
     return null;
   }
+}
+
+/** Another window or device loaded the model the status names now; `own`: this page did. */
+export function loadedElsewhere(seen: string | null, now: string | null | undefined, own: boolean): boolean {
+  return Boolean(seen && now && seen !== now && !own);
 }
 
 export function finishedLoadTarget<T extends ImageModelKey & { fieldFiles?: ImageComponentFiles }>(

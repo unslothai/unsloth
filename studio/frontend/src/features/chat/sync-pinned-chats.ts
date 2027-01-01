@@ -29,7 +29,6 @@ function scope(): string {
     : getApiBase() || window.location.origin;
   let mark = localStorage.getItem(AUTH_SESSION_MARK_KEY);
   if (!mark) {
-    // Set now: a mark added later strands the journal.
     mark = createNavigationNonce();
     localStorage.setItem(AUTH_SESSION_MARK_KEY, mark);
   }
@@ -62,7 +61,12 @@ function createRuntime(sessionScope: string) {
     readPending: journal.readPending,
     writePending: journal.writePending,
     isRetryable: isRetryablePinError,
-    publish: (pinnedIds) => usePinnedChatsStore.setState({ pinnedIds }),
+    publish: (pinnedIds) => {
+      // Read again on every return to the window: the same pins must not redraw the sidebar.
+      const shown = usePinnedChatsStore.getState().pinnedIds;
+      const same = shown.length === pinnedIds.length && shown.every((id, at) => id === pinnedIds[at]);
+      if (!same) usePinnedChatsStore.setState({ pinnedIds });
+    },
     onError: (error, editLost) => {
       if (!shouldReportPinSyncFailure(error, editLost)) return;
       toast.error("Could not sync pinned chats. Try again when connected.", {

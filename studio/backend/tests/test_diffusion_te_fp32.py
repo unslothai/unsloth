@@ -686,6 +686,7 @@ def _offload(enc, how):
     if how == "whole module":
         pytest.importorskip("accelerate").cpu_offload_with_hook(enc, "cpu")
         return
+    pytest.importorskip("diffusers")
     from core.inference.diffusion_memory import _offload_groups, _stream_companion_unpinned
 
     assert _stream_companion_unpinned(enc, "cpu")
@@ -1117,3 +1118,39 @@ def test_the_encode_runs_without_the_speed_profiles_fp16_accumulation(fp16_gemm,
     finally:
         matmul.allow_fp16_accumulation = before
     assert seen and not any(seen)
+
+
+def _prepared(monkeypatch, *answers):
+    from core.inference import diffusion_te_fused as fused
+
+    left = list(answers)
+
+    def check(config, device):
+        answer = left.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(fused, "check", check)
+    state = types.SimpleNamespace(logger = None, checked = False, worker = None)
+    fused.prepare(None, state, "cpu")
+    fused.ready(state)
+    return state, len(left)
+
+
+@pytest.mark.parametrize("name", ["_DeadlockError", "ImportError"])
+def test_a_race_in_tritons_imports_is_asked_again_once(monkeypatch, name):
+    import importlib._bootstrap as bootstrap
+
+    error = getattr(bootstrap, name, None) or ImportError
+    state, left = _prepared(monkeypatch, error("met"), True)
+    assert state.checked is True and left == 0
+    state, left = _prepared(monkeypatch, error("met"), error("met"), True)
+    assert state.checked is False and left == 1
+    state, left = _prepared(monkeypatch, error("met"), False)
+    assert state.checked is False and state.check_error is None
+
+
+def test_a_check_that_fails_otherwise_is_not_asked_again(monkeypatch):
+    state, left = _prepared(monkeypatch, RuntimeError("no kernel"), True)
+    assert state.checked is False and left == 1

@@ -208,7 +208,8 @@ def _run_cpu_fallback_load(
     cleanups = []
 
     def _prepare_cpu_fallback(_binary, failed_cmd, _env, _server_caps, **_kwargs):
-        fallback_sources.append(list(failed_cmd))
+        if not llama_cpp._AS_AUTO_PLAN.silent:
+            fallback_sources.append(list(failed_cmd))
         if cancel_in_prepare:
             backend._cancel_event.set()
         available = (
@@ -1109,17 +1110,12 @@ def test_a_replay_request_needs_the_same_bar_as_the_crash_path(monkeypatch, tmp_
 
 def test_a_cancelled_load_never_spawns_the_cpu_replay(monkeypatch, tmp_path):
     """An /unload racing the crash must not leave a CPU server behind."""
-    sink = {}
-    with pytest.raises(Exception):
-        _run_cpu_fallback_load(
-            monkeypatch,
-            tmp_path,
-            returncodes = [-11, -11, None],
-            cancel_after = 1,
-            sink = sink,
-        )
+    _backend, loaded, launches, fallback_sources = _run_cpu_fallback_load(
+        monkeypatch, tmp_path, returncodes = [-11, -11, None], cancel_after = 1
+    )
 
-    assert sink["fallback_sources"] == []
+    assert loaded is False, "a cancelled load is no failed one"
+    assert len(launches) == 1 and fallback_sources == []
 
 
 def test_the_exit_handler_removes_the_runtime_after_the_kill():

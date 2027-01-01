@@ -17,8 +17,12 @@ logger = logging.getLogger(__name__)
 TENSOR_SPLIT_FALLBACK_ENV = "UNSLOTH_TENSOR_SPLIT_FALLBACK"
 
 
+class DamagedModelFile(RuntimeError):
+    """No other split loads a damaged file."""
+
+
 class TensorSplitRefused(RuntimeError):
-    """A tensor split could not run and the layer-split fallback is switched off."""
+    """Tensor split could not run; layer-split fallback is off."""
 
 
 def tensor_split_fallback_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
@@ -48,7 +52,11 @@ async def load_with_tensor_fallback(
     try:
         success = await attempt_load(requested_tensor, extra_args)
     except Exception as exc:
-        if not tensor_requested or not fallback or isinstance(exc, TensorSplitRefused):
+        if (
+            not tensor_requested
+            or not fallback
+            or isinstance(exc, (TensorSplitRefused, DamagedModelFile))
+        ):
             raise
         logger.warning("Tensor-parallel load raised for '%s': %s", label, exc)
         success = False
@@ -66,7 +74,7 @@ async def load_with_tensor_fallback(
         "(this model may not support tensor parallelism)",
         label,
     )
-    # Force --split-mode layer (CLI beats env) so LLAMA_ARG_SPLIT_MODE=tensor cannot re-crash it.
+    # CLI beats env: LLAMA_ARG_SPLIT_MODE=tensor cannot re-crash it.
     layer_extras = strip_split_mode_only(extra_args) or []
     success = await attempt_load(False, [*layer_extras, "--split-mode", "layer"])
     if success and on_fallback is not None:

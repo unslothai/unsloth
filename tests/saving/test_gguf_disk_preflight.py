@@ -4,6 +4,7 @@
 import contextlib
 import math
 import os
+import types
 
 import pytest
 
@@ -99,6 +100,8 @@ def stub_sizing(monkeypatch):
     monkeypatch.setattr(S, "kaggle_tmp_redirect", fake_redirect)
     # Charge the cache with the export wherever the host keeps it (Windows runner: D: vs C:).
     monkeypatch.setattr(S, "_hub_cache_directory", lambda: None)
+    monkeypatch.setattr(S, "IS_KAGGLE_ENVIRONMENT", False)
+    monkeypatch.setattr(S, "IS_COLAB_ENVIRONMENT", False)
     monkeypatch.delenv("UNSLOTH_DISK_PREFLIGHT", raising = False)
     monkeypatch.delenv("UNSLOTH_PREWARM_HUB_CACHE", raising = False)
 
@@ -594,6 +597,37 @@ class TestTheRecipesIgnoredModulesStay16Bit:
         assert sized[0] > _merge_preflight_ask(
             10 * GB + _sibling_bytes(10 * GB, 2 * GB, 8), 10 * GB
         )
+
+    @pytest.mark.parametrize("save_method, bits, kept", [("nvfp4", 4, 3), ("nvfp4a16", 4, 2)])
+    def test_layers_that_calibration_skips_are_priced_in_16_bits(
+        self, sized, save_method, bits, kept
+    ):
+        embeddings = _embedding(1024**3)
+        attn = _FakeModule(parameters = [_FakeParameter(1024**3 // 2)])
+        layers = _FakeModule(children = {"3": _FakeModule(children = {"cross_attn": attn})})
+        config = _Config(model_type = "mllama")
+        config.text_config = types.SimpleNamespace(cross_attention_layers = [3])
+        model = _ShapedModel(
+            children = {
+                "model": _FakeModule(children = {"embed_tokens": embeddings, "layers": layers}),
+            },
+            config = config,
+            input_embeddings = embeddings,
+        )
+        S._preflight_merge_disk(model, "model", save_method)
+        expected = 10 * GB + _sibling_bytes(10 * GB, kept * GB, bits)
+        assert sized == [_merge_preflight_ask(expected, 10 * GB)]
+
+    def test_a_part_beside_the_text_model_is_priced_in_16_bits(self):
+        import torch
+
+        with torch.device("meta"):
+            model = torch.nn.ModuleDict(
+                {name: torch.nn.Linear(8, 4, bias = False) for name in ("text", "other")}
+            )
+        model.config = types.SimpleNamespace(vision_config = object())
+        model.get_decoder = lambda: model["text"]
+        assert S._unquantized_parameter_bytes(model, S._compressed_ignore_patterns(model)) == 64
 
     def test_the_vision_tower_is_counted_once(self):
         model = self._vlm()
@@ -1463,6 +1497,8 @@ class TestTheGgufSiblingIsMeasuredToo:
             else False,
         )
         monkeypatch.setattr(S, "_shares_filesystem", lambda left, right: False)
+        monkeypatch.setattr(S, "IS_KAGGLE_ENVIRONMENT", False)
+        monkeypatch.setattr(S, "IS_COLAB_ENVIRONMENT", False)
         monkeypatch.delenv("UNSLOTH_DISK_PREFLIGHT", raising = False)
         monkeypatch.delenv("UNSLOTH_PREWARM_HUB_CACHE", raising = False)
         return state
@@ -1902,6 +1938,23 @@ class TestIgnoredModulesAreSizedFromLogicalShapes:
         )
         assert S._unquantized_parameter_bytes(model) == 2 * GB
         assert logical, "the embedding weight was measured without the helper"
+
+    def test_a_head_trained_in_full_is_counted_once(self, logical):
+        trained = _embedding(1 * GB)
+        copies = _NamedModule(children = {"default": _NamedModule([trained.weight])})
+        original = _NamedModule([_FakeParameter(1 * GB)])
+        head = _NamedModule(children = {"original_module": original, "modules_to_save": copies})
+        model = _ShapedModel(
+            children = {
+                "base_model": _NamedModule(
+                    children = {"model": _NamedModule(children = {"lm_head": head})},
+                ),
+            },
+            config = _Config(),
+            output_embeddings = trained,
+        )
+        patterns = S._compressed_ignore_patterns(model)
+        assert S._unquantized_parameter_bytes(model, patterns) == 2 * GB
 
     def test_a_module_that_cannot_name_its_parameters_still_counts(self, logical):
         model = _ShapedModel(

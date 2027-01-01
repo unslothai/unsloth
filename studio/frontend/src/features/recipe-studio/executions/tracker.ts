@@ -88,8 +88,7 @@ function normalizeCompletedProgress(input: {
   return { progress, columnProgress };
 }
 
-// One tracker per job for the life of the page: opening the recipe again must not add an event
-// stream and two polls to the ones that are still running.
+// One tracker per job, even if its recipe is reopened.
 const trackedJobs = new Map<string, Promise<TrackRecipeExecutionResult>>();
 
 export function trackRecipeExecution(
@@ -186,7 +185,8 @@ async function followRecipeJob({
             typeof event.payload.artifact_path === "string"
               ? event.payload.artifact_path
               : latestExecution.artifact_path,
-          error: null,
+          error:
+            typeof event.payload.error === "string" ? event.payload.error : null,
         };
         onUpsert(latestExecution);
         wakePollSleep?.();
@@ -249,8 +249,11 @@ async function followRecipeJob({
       }
       const mappedStatus = mapJobStatus(status.status);
       lastStatus = mappedStatus;
-      latestExecution = applyExecutionStatusSnapshot(latestExecution, status);
-      onUpsert(latestExecution);
+      const updated = applyExecutionStatusSnapshot(latestExecution, status);
+      if (updated !== latestExecution) {
+        latestExecution = updated;
+        onUpsert(latestExecution);
+      }
 
       done = isTerminalStatus(mappedStatus);
       if (!done && Date.now() - lastDatasetPollAt >= 2500) {
@@ -310,8 +313,7 @@ async function followRecipeJob({
   }
 
   if (lastStatus === "completed") {
-    // One read is final: the usage lines precede job.completed on the job's one queue, and the
-    // manager applies each event under the lock that this read takes.
+    // One read is final: usage precedes job.completed on one queue, applied under the lock this read takes.
     try {
       const finalStatus = await getRecipeJobStatus(jobId);
       latestExecution = applyExecutionStatusSnapshot(

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""``datasets``: the training datasets Unsloth Studio has, and getting more."""
+"""The ``datasets`` tool."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from pydantic import Field
 
 from studio_mcp.caller import Caller, current_caller
 from studio_mcp.gate import MAX_REQUEST_BYTES
-from studio_mcp.inputs import ImageInput, decode_base64, resolve_image
+from studio_mcp.inputs import SKIP_BLANK_IMAGES, ImageInput, decode_base64, resolve_image
 from studio_mcp.outputs import (
     CachedDataset,
     DatasetDownload,
@@ -57,7 +57,7 @@ async def _dataset_id(caller: Caller, name: str) -> str:
 def _upload_file(
     filename: Optional[str], data_base64: Optional[str], rows: Optional[list[dict[str, Any]]]
 ) -> tuple[str, bytes]:
-    """The upload's file name and bytes, refused before any call the route would refuse."""
+    """File name and bytes, checked before any call."""
     if (data_base64 is None) == (rows is None):
         raise ToolError("upload needs exactly one of data_base64 (with filename) or rows.")
     if rows is not None:
@@ -98,6 +98,7 @@ async def datasets(
     images: Annotated[
         Optional[list[ImageInput]],
         Field(max_length = 64, description = "upload_images: PNG, JPEG or WebP images to add."),
+        SKIP_BLANK_IMAGES,
     ] = None,
     captions: Annotated[
         Optional[list[str]],
@@ -105,14 +106,14 @@ async def datasets(
     ] = None,
 ) -> DatasetsResult:
     """Training datasets.
-    "list": datasets uploaded to Unsloth Studio and Hugging Face datasets already downloaded.
+    "list": uploaded datasets and downloaded Hugging Face datasets.
     "check_format" (``name``: a Hub repo id, or a listed or uploaded dataset's id or ref): the detected format, columns and a suggested column mapping.
     "download" (``repo_id``): start downloading a Hub dataset; "status" (``repo_id``): how that download is going.
     "upload": save a .csv, .json, .jsonl or .parquet file sent as ``data_base64`` with its ``filename``, or ``rows`` as JSONL.
     <<start_training: Put a listed or uploaded dataset's ``ref`` in start_training's config.local_datasets.>>
     "upload_images" (``name``, ``images``, optional ``captions``): add captioned images to the image dataset ``name``, creating it if needed.
     <<start_training: Pass that ``name`` as config.data_dir to start_training kind "diffusion".>>
-    A ref lasts until Unsloth Studio restarts; after a restart, list or upload again for a new one.
+    A ref lasts until Unsloth Studio restarts; then list or upload again.
     ``hf_token`` is for gated datasets."""
     caller = current_caller()
     if hf_token:

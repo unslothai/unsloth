@@ -35,7 +35,12 @@ def other_owner(owner: str) -> str:
 def load_takes_the_gpu() -> bool:
     try:
         from core.inference.diffusion_device import resolve_diffusion_device_target
-        return resolve_diffusion_device_target().device != "cpu"
+
+        if resolve_diffusion_device_target().device != "cpu":
+            return True
+        from core.inference.diffusion_engine_router import native_engine_on_gpu_beside_cpu_torch
+
+        return native_engine_on_gpu_beside_cpu_torch()
     except Exception:  # noqa: BLE001 -- assume the handoff, which is the careful direction
         return True
 
@@ -46,17 +51,17 @@ def chat_busy(count_pending: bool = True) -> bool:
     except Exception:  # noqa: BLE001 -- no chat stack means no chat work
         return False
     try:
-        # Chat's counter covers media requests too, and none of those is using chat.
+        # Chat's counter includes media requests, all non-chat.
         parked = switcher_count()
         counted = other_inference_request_count(
             current_request_counted = True, include_pending = count_pending
         )
         from core.inference.load_policy import parent_chat_counted
 
-        # A tools call's chat waits on this switch, so it must not block it.
+        # A tools call's chat awaits this switch, so must not block it.
         if parent_chat_counted():
             counted -= 1
-        # Parked requests are counted once: a request parked on a switch lock is a waiter inside its own switch.
+        # Count parked requests once: each waits inside its own switch.
         return max(0, counted - max(0, parked - 1)) > 0
     except Exception:  # noqa: BLE001
         return False
@@ -96,7 +101,7 @@ async def drain(
     kind: str = "image",
     openai_errors: bool = True,
 ) -> bool:
-    """Queued waiters are discounted, else two requests for one absent model each wait the other out."""
+    """Discount queued requests, else two for one absent model deadlock."""
     from core.inference.media_keepwarm import other_request_count
 
     cross_owner = await asyncio.to_thread(load_takes_the_gpu)

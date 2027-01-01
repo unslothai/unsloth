@@ -34,6 +34,7 @@ from core.inference import diffusion_small_host as sh  # noqa: E402
 from core.inference import host_pinning  # noqa: E402
 from core.inference import pinned_file_read  # noqa: E402
 from core.inference import rocm_bf16  # noqa: E402
+from core.inference import video_minimax_h3_residency  # noqa: E402
 from core.inference import video_minimax_h3_te as te  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "Linux only")
@@ -422,6 +423,32 @@ def test_mapped_layers_are_read_from_the_file_and_the_states_stay_equal(env):
     _close(encoder)
 
 
+def test_a_radeon_card_reads_ahead_too(env, monkeypatch):
+    """An RX 9060 XT in a 32 GB PC wrote 7 to 9 GB to swap per new prompt while the page cache took the encoder."""
+    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda _torch: True)
+    monkeypatch.setattr(mem, "is_rocm_torch", lambda _torch: True)
+    monkeypatch.setattr(video_minimax_h3_residency, "_small_radeon_pc", lambda: True)
+    empty, pinned = torch.empty, []
+
+    def on_a_card(
+        *size,
+        pin_memory = False,
+        **kwargs,
+    ):
+        pinned.extend(size if pin_memory else ())
+        return empty(*size, **kwargs)
+
+    monkeypatch.setattr(torch, "empty", on_a_card)
+    ref = env.build_reference()
+    encoder, reader = env.build_streamed()
+    assert reader is not None
+    assert torch.equal(_text_hidden(encoder, [1, 3, 5]), _text_hidden(ref, [1, 3, 5]))
+    assert env.reads and all(done for _way, _ptr, _size, done in env.reads)
+    # its own page-locked memory, not the NVIDIA way of registering it
+    assert pinned == [te_read._ring_bytes()] and not env.buffers
+    _close(encoder)
+
+
 def test_a_prompt_leaves_the_page_cache_to_the_denoiser(env, monkeypatch):
     """With 32 GB of RAM some denoiser blocks are not pinned: each step reads those the page cache lost."""
     encoder, _reader = env.build_streamed()
@@ -540,7 +567,7 @@ def test_layers_that_move_between_two_prompts_are_followed(env, monkeypatch):
 
     total = 32 * 1024
     monkeypatch.setattr(
-        sh, "host_ram_mib", lambda: (total, sh.encoder_resident_keep_mib(total) + 4)
+        sh, "host_ram_mib", lambda keep_mib = 0: (total, sh.encoder_resident_keep_mib(total) + 4)
     )
     assert te.top_up_h3_te_resident(encoder) > 0
     assert torch.equal(_text_hidden(encoder, [3, 12, 15]), _text_hidden(ref, [3, 12, 15]))
@@ -571,7 +598,7 @@ def test_stop_then_another_prompt_then_unload(env):
     assert not _reader_threads() and ring() is None
 
 
-@pytest.mark.parametrize("why", ["switch", "all_cached", "all_resident", "rocm", "wsl2"])
+@pytest.mark.parametrize("why", ["switch", "all_cached", "all_resident", "other_radeon", "wsl2"])
 def test_everywhere_else_the_layers_are_copied_as_before(env, monkeypatch, why):
     room = {}
     if why == "switch":
@@ -580,7 +607,7 @@ def test_everywhere_else_the_layers_are_copied_as_before(env, monkeypatch, why):
         room["cached_mib"] = 512
     elif why == "all_resident":
         room["resident_mib"] = 512
-    elif why == "rocm":
+    elif why == "other_radeon":  # RX 7000, a 32 GB card or a PC with more RAM
         monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda _torch: True)
     elif why == "wsl2":
         monkeypatch.setattr(te_read, "wanted", lambda _device: False)
@@ -605,3 +632,46 @@ def test_the_load_installs_it_last_and_the_unload_closes_it():
     assert source.index("close_h3_te_read_ahead(getattr(state") < source.index(
         "stop_background_pins(getattr(state"
     )
+
+
+def test_waiting_prompts_share_the_pass_that_reads_from_the_file(env, monkeypatch):
+    from core.inference import diffusion_minimax_h3_image as image
+    from core.inference import video_minimax_h3_shared_encode as shared
+
+    prompts = {"one": [1, 2, 3, 4, 3], "two": [20, 21, 63], "three": [5, 6, 5, 30]}
+    monkeypatch.setattr(shared, "_queued", lambda: ["two", "three"])
+    monkeypatch.setattr(
+        image,
+        "qwen3vl_hidden_state",
+        lambda encoder, _processor, ids, _vision, **_kw: _text_hidden(encoder, ids),
+    )
+    ref = env.build_reference()
+    encoder, reader = env.build_streamed()
+    assert reader is not None
+    mapped = set()
+    for layer in encoder.model.language_model.layers[:LAYERS]:
+        mapped |= _mapped_ptrs_for_layer(layer, env.path)
+    first = _text_hidden(encoder, [9])  # records the prefetch order
+    assert torch.equal(first, _text_hidden(ref, [9]))
+
+    env.reads.clear()
+    together = shared._QueuedPrompts(
+        lambda text, **_kw: {"input_ids": prompts[text]}, lambda _ids: False
+    )
+    kept = {}
+    with torch.inference_mode(), together.beside(encoder, None, LAYERS, torch.device("cpu")):
+        assert [peer.prompt for peer in together.peers] == ["two", "three"]
+        own = _text_hidden(encoder, prompts["one"])
+    peers = {tuple(peer.ids): peer.prompt for peer in together.peers}
+    together.keep(
+        torch.device("cpu"),
+        torch.bfloat16,
+        lambda ids, embeds: kept.setdefault(peers[tuple(ids)], embeds.clone()) is not None,
+    )
+    assert torch.equal(own, _text_hidden(ref, prompts["one"]))
+    for name in ("two", "three"):
+        assert torch.equal(kept[name], _text_hidden(ref, prompts[name]))
+    starts = [ptr for _m, ptr, _size, ok in env.reads if ok and ptr in mapped]
+    assert len(starts) > 100 and len(starts) == len(set(starts)), "one read per weight"
+    assert torch.equal(_text_hidden(encoder, prompts["two"]), kept["two"])
+    _close(encoder)

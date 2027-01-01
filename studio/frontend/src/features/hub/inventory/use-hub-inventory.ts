@@ -587,10 +587,7 @@ export function useHubInventory(
           title: ds.label || ds.id,
           source: "custom" as const,
           sourceLabel: localDatasetSourceLabel(ds.source),
-          datasetSource:
-            ds.source === "recipe" || ds.source === "upload"
-              ? ds.source
-              : undefined,
+          datasetSource: ds.source,
           path: ds.path,
           isGguf: false,
           loadId: ds.id,

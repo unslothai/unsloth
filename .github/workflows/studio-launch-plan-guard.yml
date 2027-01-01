@@ -37,6 +37,10 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
   launch-plan:
     name: launch plan matrix
@@ -65,10 +69,14 @@ jobs:
         working-directory: studio/backend
         run: python -m pytest tests/test_launch_plan_guard.py -v --tb=short -p no:cacheprovider
 
-  # Red: the newest release starts models differently from golden.txt. Renew both with make_release.py and _launch_plan_harness.py --regen.
+  # Red = launches moved from golden.txt. Release: make_release.py. Files: NEWER_FILES, make_fixtures.py --add. Then _launch_plan_harness.py --regen.
   newest-release:
-    name: launch plans with the newest llama.cpp release
+    name: launch plans with the newest ${{ matrix.newest }}
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        newest: [llama.cpp release, model files]
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -90,11 +98,16 @@ jobs:
             'torch>=2.4,<2.15'
 
       - name: Read the newest release
+        if: matrix.newest == 'llama.cpp release'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           python studio/backend/tests/fixtures/launch_plan/make_release.py
           git diff --stat -- studio/backend/tests/fixtures/launch_plan/release.json
+
+      - name: Read the newest model files
+        if: matrix.newest == 'model files'
+        run: python studio/backend/tests/fixtures/launch_plan/make_fixtures.py --newest
 
       - name: Golden launch table
         working-directory: studio/backend

@@ -68,6 +68,16 @@ function getRestoreFromCptPatch(
   };
 }
 
+/** The rate a GRPO or Preference run starts from: model recipes only carry one for LoRA. */
+export function objectiveLearningRate(
+  method: TrainingMethod,
+): number | undefined {
+  if (method === "grpo") {
+    return LR_DEFAULT_GRPO;
+  }
+  return method === "preference" ? LR_DEFAULT_PREFERENCE : undefined;
+}
+
 function resolveTrainingMethodLearningRate(
   prevMethod: TrainingMethod,
   nextMethod: TrainingMethod,
@@ -86,11 +96,9 @@ function resolveTrainingMethodLearningRate(
   if (nextMethod === "cpt") {
     return LR_DEFAULT_CPT;
   }
-  if (nextMethod === "grpo") {
-    return LR_DEFAULT_GRPO;
-  }
-  if (nextMethod === "preference") {
-    return LR_DEFAULT_PREFERENCE;
+  const objectiveRate = objectiveLearningRate(nextMethod);
+  if (objectiveRate !== undefined) {
+    return objectiveRate;
   }
   if (
     (wasCpt || prevMethod === "grpo" || prevMethod === "preference") &&

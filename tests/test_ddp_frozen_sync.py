@@ -22,8 +22,7 @@ CASES = [
 ]
 
 
-@pytest.fixture(scope = "module")
-def ranks():
+def _spawn(target, *args):
     import torch.multiprocessing as mp
 
     from tests._rendezvous_port import free_port
@@ -31,17 +30,20 @@ def ranks():
     ctx = mp.get_context("spawn")
     queue = ctx.Queue()
     port = free_port()
-    procs = [
-        ctx.Process(target = worker.run_rank, args = (rank, port, queue, CASES)) for rank in range(2)
-    ]
+    procs = [ctx.Process(target = target, args = (rank, port, queue, *args)) for rank in range(2)]
     for p in procs:
         p.start()
     results = dict(queue.get(timeout = 600) for _ in procs)
     for p in procs:
         p.join(60)
-    for rank, out in results.items():
+    for out in results.values():
         assert "error" not in out, out["error"]
     return results
+
+
+@pytest.fixture(scope = "module")
+def ranks():
+    return _spawn(worker.run_rank, CASES)
 
 
 def test_lora_frozen_weights_are_not_broadcast(ranks):
@@ -61,3 +63,75 @@ def test_dynamo_does_not_split_graphs_at_ddp_buckets(ranks):
         assert ranks[rank]["peft"]["optimize_ddp"] is False
         assert ranks[rank]["full"]["optimize_ddp"] is False
         assert ranks[rank]["graph_split"]["optimize_ddp"] is True
+
+
+def test_new_trainer_reduces_a_reactivated_adapter(monkeypatch):
+    from types import SimpleNamespace
+
+    import torch
+
+    peft = pytest.importorskip("peft")
+    monkeypatch.delenv("UNSLOTH_DDP_SYNC_FROZEN", raising = False)
+    defaults = worker.load_defaults()
+    config = peft.LoraConfig(r = 2, target_modules = ["1"])
+    model = peft.get_peft_model(worker.build(0, False), config)
+    model.add_adapter("other", config)
+    keep = "base_model.model.0.weight"
+    model._ddp_params_and_buffers_to_ignore = [keep]
+    accelerator = SimpleNamespace(ddp_handler = None)
+    monkeypatch.setattr(torch._dynamo.config, "optimize_ddp", False)
+    for adapter in ("default", "other", "default"):
+        model.set_adapter(adapter)
+        model.get_parameter(keep).requires_grad_(adapter == "other")
+        defaults._prepare_ddp_handler(accelerator, model)
+        ignored = set(model._ddp_params_and_buffers_to_ignore)
+        assert keep in ignored
+        for name, p in model.named_parameters():
+            if ".lora_" in name:
+                assert (name in ignored) == (not p.requires_grad)
+                if p.requires_grad:
+                    assert not getattr(p, "_ddp_ignored", False)
+
+
+def test_every_trainer_averages_its_adapter_text_and_tower():
+    pytest.importorskip("peft")
+    results = _spawn(worker.run_second_trainer)[0]
+    assert len(results) == 11
+    for case, (gap, largest) in results.items():
+        assert largest > 0, case
+        assert gap == 0, (case, results)
+
+
+def _switched(monkeypatch, edit = lambda model: None):
+    from types import SimpleNamespace
+
+    import torch
+
+    peft = pytest.importorskip("peft")
+    monkeypatch.delenv("UNSLOTH_DDP_SYNC_FROZEN", raising = False)
+    monkeypatch.setattr(torch._dynamo.config, "optimize_ddp", False)
+    defaults = worker.load_defaults()
+    config = peft.LoraConfig(r = 2, target_modules = ["1"])
+    model = peft.get_peft_model(worker.build(0, False), config)
+    model.add_adapter("other", config)
+    accelerator = SimpleNamespace(ddp_handler = None)
+    defaults._prepare_ddp_handler(accelerator, model)
+    edit(model)
+    model.set_adapter("other")
+    defaults._prepare_ddp_handler(accelerator, model)
+    return set(model._ddp_params_and_buffers_to_ignore)
+
+
+USER = "base_model.model.1.lora_B.other.weight"
+
+
+@pytest.mark.parametrize("replace", [False, True])
+def test_a_name_the_user_excludes_between_trainers_stays(monkeypatch, replace):
+    def edit(model):
+        ours = [] if replace else list(model._ddp_params_and_buffers_to_ignore)
+        model._ddp_params_and_buffers_to_ignore = ours + [USER]
+
+    ignored = _switched(monkeypatch, edit)
+    assert USER in ignored
+    assert USER.replace("lora_B", "lora_A") not in ignored
+    assert USER not in _switched(monkeypatch)

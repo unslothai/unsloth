@@ -392,6 +392,52 @@ def test_a_baked_lora_keeps_the_dense_path(monkeypatch):
     assert _settle(backend, loras = [("adapter", 0.0)]) == "fp8"
 
 
+@pytest.mark.parametrize("asked", [None, "int8"])
+@pytest.mark.parametrize(
+    "free_gib, on_disk, seeded", [(8, False, True), (8, True, False), (40, False, True)]
+)
+def test_a_small_disk_never_swaps_the_hosted_file_for_the_larger_release(
+    monkeypatch, asked, free_gib, on_disk, seeded
+):
+    import core.inference.diffusion_auto_policy as policy
+    import core.inference.diffusion_transformer_quant as quant
+
+    backend = _settle_backend(monkeypatch, scheme = "int8")
+    monkeypatch.setattr(dmod, "resolve_dense_quant_candidate", policy.resolve_dense_quant_candidate)
+    monkeypatch.setattr(quant, "dense_transformer_supported", lambda _t: True)
+    monkeypatch.setattr(quant, "select_transformer_quant_scheme", lambda *_a, **_k: "int8")
+    monkeypatch.setattr(pqmod, "usable_prequant_source", lambda *_a, **_k: object())
+    monkeypatch.setattr(pqmod, "prequant_checkpoint_cached", lambda *_a, **_k: False)
+    monkeypatch.setattr(policy, "_hf_cache_free_mib", lambda: free_gib * 1024)
+    monkeypatch.setattr(backend, "_released_transformer_on_disk", lambda *_a: on_disk)
+    assert _settle(backend, transformer_quant = asked) == ("int8" if seeded else None)
+
+
+@pytest.mark.parametrize("cached, picked", [("fp8", "fp8"), (None, "int8")])
+def test_a_small_disk_loads_the_hosted_file_it_already_has(monkeypatch, cached, picked):
+    import core.inference.diffusion_auto_policy as policy
+    import core.inference.diffusion_transformer_quant as quant
+
+    backend = _settle_backend(monkeypatch, scheme = "int8")
+    monkeypatch.setattr(dmod, "resolve_dense_quant_candidate", policy.resolve_dense_quant_candidate)
+    monkeypatch.setattr(quant, "dense_transformer_supported", lambda _t: True)
+    monkeypatch.setattr(
+        quant, "select_transformer_quant_scheme", lambda _target, requested, **_k: requested
+    )
+    monkeypatch.setattr(quant, "auto_scheme_candidates", lambda *_a, **_k: ("int8", "fp8"))
+    monkeypatch.setattr(
+        pqmod,
+        "usable_prequant_source",
+        lambda _fam, scheme, **_k: types.SimpleNamespace(kind = "repo", scheme = scheme),
+    )
+    monkeypatch.setattr(
+        pqmod, "prequant_checkpoint_cached", lambda source, **_k: source.scheme == cached
+    )
+    monkeypatch.setattr(policy, "_hf_cache_free_mib", lambda: 8 * 1024)
+    monkeypatch.setattr(backend, "_released_transformer_on_disk", lambda *_a: False)
+    assert _settle(backend) == picked
+
+
 LORA = [("adapter", 0.8)]
 
 
@@ -948,7 +994,7 @@ def fake_runtime(monkeypatch, safe_torch_swap):
     torch.float32 = "float32"
     torch.cuda = types.SimpleNamespace(is_available = lambda: False)
     torch.backends = types.SimpleNamespace(mps = None)
-    torch.inference_mode = lambda: contextlib.nullcontext()
+    torch.inference_mode = lambda mode = True: contextlib.nullcontext()
 
     diffusers = types.ModuleType("diffusers")
     diffusers.ZImagePipeline = _FakePipeline
@@ -1697,6 +1743,19 @@ def test_an_offline_uncompilable_pick_keeps_a_cached_seed_without_released_shard
     assert _settle(backend, local_files_only = True) is None
 
 
+def test_released_transformer_cached_knows_the_flux3_manifest(tmp_path, monkeypatch):
+    snapshot = tmp_path / "models--unsloth--flux-3-image-klein" / "snapshots" / ("a" * 40)
+    (snapshot / "transformer").mkdir(parents = True)
+    (snapshot / "transformer" / "diffusion_pytorch_model.safetensors").write_bytes(b"x")
+    monkeypatch.setattr(
+        DiffusionBackend, "_hub_cache_repo_dirs", staticmethod(lambda _r: [tmp_path])
+    )
+    monkeypatch.setattr(DiffusionBackend, "_live_snapshot_dir", staticmethod(lambda _d: snapshot))
+    assert not DiffusionBackend._released_transformer_cached("unsloth/flux-3-image-klein")
+    (snapshot / "modular_model_index.json").write_text("{}")
+    assert DiffusionBackend._released_transformer_cached("unsloth/flux-3-image-klein")
+
+
 def test_released_transformer_cached_reads_the_transformer_folder(tmp_path):
     (tmp_path / "vae").mkdir()
     (tmp_path / "vae" / "diffusion_pytorch_model.safetensors").write_bytes(b"x")
@@ -2355,3 +2414,60 @@ def test_an_explicit_int8_on_turing_still_fails_closed_when_it_declines(fake_run
             _pipeline_prequant_planned = None,
             _pipeline_prequant_skipped = (),
         )
+
+
+@needs_torchao
+@pytest.mark.parametrize(
+    "folder, hosted",
+    [
+        (None, True),
+        ("models--Tongyi-MAI--Z-Image-Turbo", False),
+        ("models--unsloth--Z-Image-Turbo", False),
+        ("models--someone--Other", True),
+    ],
+)
+def test_a_load_from_a_pinned_snapshot_plans_no_hosted_file_it_would_refuse(
+    monkeypatch, hub, folder, hosted
+):
+    monkeypatch.setattr(
+        pqmod,
+        "hosted_prequant_refusal",
+        lambda *_a, base = None, **_k: None if pqmod._same_base_model(Z_IMAGE_REPO, base) else "base",
+    )
+    backend = _plan_backend(monkeypatch, planned = "fp8")
+    encoder_bases = []
+    monkeypatch.setattr(
+        DiffusionBackend,
+        "_te_prequant_plan_files",
+        lambda *_a, base_repo = None, **_k: encoder_bases.append(base_repo) or {},
+    )
+    pinned = folder and f"/old/hub/{folder}/snapshots/{'c' * 40}"
+    plan = backend.download_plan(Z_IMAGE_REPO, model_kind = "pipeline", pinned_path = pinned)
+    entries = {entry["repo_id"]: entry for entry in plan["entries"]}
+    assert (PREQUANT_REPO in entries) is hosted
+    assert encoder_bases == [Z_IMAGE_REPO if hosted else pinned]
+
+
+@needs_torchao
+@pytest.mark.parametrize("pinned", [False, True])
+def test_a_gguf_plan_asks_the_released_weights_rule_with_the_hub_base(monkeypatch, hub, pinned):
+    backend = _plan_backend(monkeypatch, planned = None)
+    asked = []
+    monkeypatch.setattr(
+        dmod,
+        "_gguf_keeps_its_weights_reason",
+        lambda fam, **pick: asked.append(pick) or "a fine-tune",
+    )
+    pick = dict(repo_id = "a/Z-Image-Turbo-Art", gguf_filename = "z_image_turbo-Q4_K.gguf")
+    snapshot = f"/old/hub/models--a--Z-Image-Turbo-Art/snapshots/{'c' * 40}"
+    plan = backend.download_plan(
+        pick["repo_id"],
+        gguf_filename = pick["gguf_filename"],
+        model_kind = "gguf",
+        base_repo = Z_IMAGE_REPO,
+        pinned_path = snapshot if pinned else None,
+    )
+    assert asked
+    for got in asked:
+        assert {**got, **pick, "base_repo": Z_IMAGE_REPO} == got
+    assert PREQUANT_REPO not in {entry["repo_id"] for entry in plan["entries"]}

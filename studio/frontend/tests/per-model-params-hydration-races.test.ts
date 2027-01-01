@@ -9,12 +9,12 @@ import test from "node:test";
 
 import { installLocalStorageFake } from "./helpers/kit.ts";
 
-const { store: localStorageFake } = installLocalStorageFake();
+const { store: localStorageFake, fireWindowEvent } = installLocalStorageFake();
 localStorageFake.set("unsloth_chat_settings_imported_to_studio_db", "true");
 register("./store-settings-resolver.mjs", import.meta.url);
 
-const { settingsHttp } = await import("./helpers/store-stubs/settings-http.ts");
-const { useChatRuntimeStore } = await import(
+const { deepMerge, settingsHttp } = await import("./helpers/store-stubs/settings-http.ts");
+const { CROSS_WINDOW_EDIT_KEY, flushPendingChatSettings, latestModelPick, useChatRuntimeStore } = await import(
   "../src/features/chat/stores/chat-runtime-store.ts"
 );
 const { mergeBackendRecommendedInference } = await import(
@@ -99,7 +99,7 @@ test("a model that loaded mid-flight keeps its own context", async () => {
 });
 
 test("a pre-hydration edit survives on an install that has no model map", async () => {
-  // Legacy settings carry only inferenceParams, with no entry to replay.
+  // Legacy settings carry only inferenceParams, no entry to replay.
   settingsHttp.settings = { inferenceParams: { temperature: 0.55 } };
   reset({ checkpoint: A });
   settingsHttp.hold();
@@ -221,4 +221,108 @@ test("a model left before hydration on Max inherits Max, not its window", async 
     useChatRuntimeStore.getState().paramsByModel[A]?.maxTokens,
     REMEMBERED_MAX_TOKENS_MAX,
   );
+});
+
+test("what Chat files for a model it leaves does not count as picked for that model", () => {
+  const [left, next] = ["unsloth/left", "unsloth/next"];
+  reset({ checkpoint: left, systemPrompt: "for all chats" }, { settingsHydrated: true });
+  const chat = () => useChatRuntimeStore.getState();
+  chat().setCheckpoint(next, null);
+  assert.equal(chat().paramsByModel[left].systemPrompt, "for all chats");
+  assert.equal(latestModelPick([left], "systemPrompt"), undefined);
+
+  chat().setCheckpoint(left, null);
+  chat().setParams({ ...chat().params, systemPrompt: "for this model", temperature: 1.1 });
+  assert.equal(chat().paramsByModel[left].temperature, 1.1);
+  assert.ok(latestModelPick([left], "temperature"));
+  assert.equal(chat().paramsByModel[left].systemPrompt, "for this model");
+  const prompt = latestModelPick([left], "systemPrompt");
+  assert.ok(prompt);
+  assert.equal(latestModelPick([left], "maxTokens"), undefined);
+
+  chat().setRememberParamsPerModel(false);
+  chat().setParams({ ...chat().params, maxTokens: 512 });
+  assert.equal(latestModelPick([left], "maxTokens"), undefined);
+  chat().setRememberedParamsForModel(left, { maxTokens: 512 });
+  assert.ok(latestModelPick([left], "maxTokens")!.serial > prompt.serial);
+});
+
+test("turning memory back on snapshots the global prompt without a new model pick", () => {
+  const id = "org/remember";
+  reset({ checkpoint: id }, { settingsHydrated: true });
+  const chat = useChatRuntimeStore.getState;
+  chat().setRememberedParamsForModel(id, { systemPrompt: "picked" });
+  const before = latestModelPick([id], "systemPrompt");
+  chat().setRememberParamsPerModel(false);
+  chat().setParams({ ...chat().params, systemPrompt: "global" });
+  chat().setRememberParamsPerModel(true);
+  assert.equal(chat().paramsByModel[id].systemPrompt, "global");
+  assert.equal(latestModelPick([id], "systemPrompt"), before);
+});
+
+test("a delayed snapshot edit cannot outrank a newer repo pick", () => {
+  const repo = "org/repo", snapshot = "/cache/snapshot";
+  reset({ checkpoint: repo }, { settingsHydrated: true });
+  const chat = useChatRuntimeStore.getState;
+  const delayed = JSON.stringify({
+    key: "inferenceParams", checkpoint: snapshot, revision: 100, nonce: 0.3,
+    raw: JSON.stringify({ systemPrompt: "older" }),
+  });
+  localStorageFake.set(CROSS_WINDOW_EDIT_KEY, delayed);
+  chat().setParams({ ...chat().params, systemPrompt: "newer" });
+  fireWindowEvent("storage", { key: CROSS_WINDOW_EDIT_KEY, newValue: delayed });
+  assert.equal(chat().paramsByModel[snapshot].systemPrompt, "older");
+  assert.equal(chat().paramsByModel[repo].systemPrompt, "newer");
+  assert.equal(latestModelPick([repo, snapshot], "systemPrompt")?.id, repo);
+  assert.equal(latestModelPick([snapshot, repo], "systemPrompt")?.id, repo);
+});
+
+test("Back to Auto forgets only the saved Min P even while loading settings", async () => {
+  const id = "org/auto-min-p";
+  const custom = { minP: 0.8, minPMode: "custom" as const, topK: 31 };
+  settingsHttp.settings = { rememberParamsPerModel: true, inferenceParamsByModel: { [id]: custom } };
+  reset({ checkpoint: id, ...custom }, { paramsByModel: { [id]: custom }, loadedSampling: { minP: 0.03 } });
+  settingsHttp.hold();
+  const chat = useChatRuntimeStore.getState;
+  const hydrating = chat().hydratePersistedSettings();
+  chat().setRememberedParamsForModel(id, { minPMode: "server-default" });
+  settingsHttp.release?.();
+  await hydrating;
+  assert.equal(chat().paramsByModel[id].minP, undefined);
+  assert.equal(chat().paramsByModel[id].minPMode, "server-default");
+  assert.equal(chat().paramsByModel[id].topK, 31);
+  assert.equal(chat().params.minP, 0.03);
+  await flushPendingChatSettings();
+  const saved = settingsHttp.puts.reduce(deepMerge, settingsHttp.settings);
+  assert.deepEqual((saved.inferenceParamsByModel as Record<string, unknown>)[id], {
+    minPMode: "server-default", topK: 31,
+  });
+});
+
+test("Back to Auto supersedes a delayed custom Min P from another window", () => {
+  const id = "org/min-p-window";
+  reset({ checkpoint: id, minP: 0.8, minPMode: "custom" }, { settingsHydrated: true, loadedSampling: { minP: 0 } });
+  const delayed = JSON.stringify({
+    key: "inferenceParams", checkpoint: id, revision: 101, nonce: 0.3,
+    raw: JSON.stringify({ minP: 0.7, minPMode: "custom", topK: 45 }),
+  });
+  localStorageFake.set(CROSS_WINDOW_EDIT_KEY, delayed);
+  const chat = useChatRuntimeStore.getState;
+  chat().setRememberedParamsForModel(id, { minPMode: "server-default" });
+  fireWindowEvent("storage", { key: CROSS_WINDOW_EDIT_KEY, newValue: delayed });
+  assert.equal(chat().params.minP, 0);
+  assert.deepEqual(chat().paramsByModel[id], { minPMode: "server-default", topK: 45 });
+});
+
+test("Auto uses the quant Chat is serving when the save completes", () => {
+  const id = "unsloth/Qwen3.5-9B-GGUF";
+  const chat = useChatRuntimeStore.getState;
+  for (const [activeGgufVariant, expected] of [["Q4_K_M", 0], ["UD-IQ1_S", 0.01]] as const) {
+    reset({ checkpoint: id, minP: 0.8, minPMode: "custom" }, {
+      settingsHydrated: true, supportsReasoning: true, activeGgufVariant, loadedSampling: { minP: 0 },
+    });
+    chat().setRememberedParamsForModel(id, { minPMode: "server-default" });
+    assert.equal(chat().params.minP, expected);
+    assert.equal(chat().paramsByModel[id].minP, undefined);
+  }
 });

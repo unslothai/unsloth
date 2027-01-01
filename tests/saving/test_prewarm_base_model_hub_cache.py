@@ -6,8 +6,11 @@
 from __future__ import annotations
 
 import ast
+import importlib.util
 import json
+import math
 import os
+import re
 import types
 from pathlib import Path
 
@@ -66,6 +69,8 @@ def _build_env(
     fp8_sibling = None,
     sibling_source = None,
     index_weight_map = None,
+    in_cache = (),
+    files_of_one_save = None,
 ):
     shards = (
         shards
@@ -78,6 +83,8 @@ def _build_env(
     if base_source is None:
         base_source = ("unsloth/gemma-4-31b-it", False, None, False, None)
 
+    listed = []
+
     class _FS:
         def __init__(self, token = None):
             pass
@@ -86,7 +93,9 @@ def _build_env(
             self,
             repo,
             detail = True,
+            revision = None,
         ):
+            listed.append(revision)
             return [{"name": f"{repo}/{n}", "size": s} for n, s in shards]
 
     class _LocalMiss(Exception):
@@ -107,6 +116,8 @@ def _build_env(
         ):
             if filename == "model.safetensors.index.json":
                 return str(_idx_path)
+            if filename in in_cache:
+                return str(tmp_path / filename)
             raise _LocalMiss("not cached")
 
         hf_hub_download.exc = None
@@ -135,6 +146,8 @@ def _build_env(
         determine_base_model_source = determine_base_model_source,
         _resolve_fp8_16bit_sibling = resolve_fp8_16bit_sibling,
     )
+    if files_of_one_save is not None:
+        zoo_module._files_of_one_save = files_of_one_save
     _live = (
         (hub_cache if hub_cache is not None else str(cache_dir))
         if live_hub_cache == "__same__"
@@ -152,6 +165,10 @@ def _build_env(
     prints = []
     namespace = {
         "os": os,
+        "math": math,
+        "_MERGE_FREE_SPACE_RESERVE": 0.95,
+        "_shares_filesystem": lambda cache, export: True,
+        "model_16bit_bytes": lambda model: 42 * 10**9,
         "shutil": fake_shutil,
         "PeftModel": _FakePeftModel,
         "get_model_name": lambda name, load_in_4bit: name.removesuffix("-bnb-4bit"),
@@ -169,6 +186,7 @@ def _build_env(
         determine_base_model_source = determine_base_model_source,
         resolve_fp8_16bit_sibling = resolve_fp8_16bit_sibling,
         prints = prints,
+        listed = listed,
     )
     return namespace["_prewarm_base_model_hub_cache"], stubs
 
@@ -186,6 +204,20 @@ def test_downloads_base_into_hub_cache(monkeypatch, tmp_path):
     assert "local_dir" not in kwargs
     assert "model-00001-of-00002.safetensors" in kwargs["allow_patterns"]
     assert "model.safetensors.index.json" in kwargs["allow_patterns"]
+
+
+@pytest.mark.parametrize("loaded", ["unsloth/gemma-4-31b-it", "unsloth/gemma-4-31b-it-bnb-4bit"])
+@pytest.mark.parametrize("cached", [False, True])
+def test_caches_the_revision_the_model_was_loaded_from(monkeypatch, tmp_path, loaded, cached):
+    # A 4-bit repo and its 16-bit base do not share commits.
+    fn, stubs = _build_env(monkeypatch, tmp_path, cached = cached)
+    model = _FakePeftModel(loaded)
+    model.config._commit_hash = "f" * 40
+    fn(model, save_method = "merged_16bit")
+    expected = None if loaded.endswith("-bnb-4bit") else "f" * 40
+    calls = stubs.hf_hub_download.calls + stubs.snapshot_download.calls
+    assert stubs.listed == [expected] and calls
+    assert {kwargs["revision"] for _, kwargs in calls} == {expected}
 
 
 def test_skips_download_when_already_cached(monkeypatch, tmp_path):
@@ -436,3 +468,179 @@ def test_prewarm_keeps_all_shards_when_index_matches(monkeypatch, tmp_path):
     allow = stubs.snapshot_download.calls[0][1]["allow_patterns"]
     assert "model-00001-of-00002.safetensors" in allow
     assert "model-00002-of-00002.safetensors" in allow
+
+
+def _zoo_rule():
+    spec = importlib.util.find_spec("unsloth_zoo")
+    if spec is None or spec.origin is None:
+        pytest.skip(reason = "needs unsloth_zoo, whose merge picks the files")
+    source = (Path(spec.origin).parent / "saving_utils.py").read_text(encoding = "utf-8")
+    nodes = [
+        node
+        for node in ast.parse(source).body
+        if getattr(node, "name", None) == "_files_of_one_save"
+        or (isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) == "_ONE_SAVE")
+    ]
+    if len(nodes) != 2:
+        pytest.skip(reason = "this unsloth_zoo always merges the files the index names")
+    namespace = {"re": re}
+    exec(compile(ast.Module(nodes, []), "saving_utils.py", "exec"), namespace)
+    return namespace["_files_of_one_save"]
+
+
+_GB = 1024**3
+_SINGLE = "model.safetensors"
+_SHARDS = ["model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors"]
+_INDEX = dict(zip(("a.weight", "b.weight"), _SHARDS))
+
+
+def _prewarmed(
+    monkeypatch,
+    tmp_path,
+    files,
+    model = None,
+    **kwargs,
+):
+    sizes = [(name, 10 * _GB) for name in files]
+    fn, stubs = _build_env(monkeypatch, tmp_path, shards = sizes, **kwargs)
+    fn(model or _FakePeftModel(), save_method = "merged_16bit")
+    calls = stubs.snapshot_download.calls
+    names = calls[0][1]["allow_patterns"] if calls else []
+    return sorted(name for name in names if name.endswith(".safetensors")), stubs
+
+
+@pytest.mark.parametrize("quant_type", [None, "fp8", "mxfp4"])
+@pytest.mark.parametrize(
+    "files, index, expected",
+    [
+        ([_SINGLE, *_SHARDS], _INDEX, [_SINGLE]),
+        ([_SINGLE, *_SHARDS], {}, [_SINGLE]),
+        ([_SINGLE, "model.fp16.safetensors"], {}, [_SINGLE]),
+        ([_SINGLE, "extra.safetensors"], {}, ["extra.safetensors", _SINGLE]),
+        (
+            [_SINGLE, "extra.safetensors"],
+            {"a": _SINGLE, "b": "extra.safetensors"},
+            ["extra.safetensors", _SINGLE],
+        ),
+        ([_SINGLE, *_SHARDS], {"a": _SINGLE}, [_SINGLE]),
+        (_SHARDS, _INDEX, _SHARDS),
+    ],
+)
+def test_prewarm_takes_the_files_the_merge_reads(
+    monkeypatch, tmp_path, files, index, expected, quant_type
+):
+    names, _ = _prewarmed(
+        monkeypatch,
+        tmp_path,
+        files,
+        index_weight_map = index,
+        base_source = ("ns/both", False, None, quant_type is not None, quant_type),
+        files_of_one_save = _zoo_rule(),
+    )
+    assert names == expected
+
+
+@pytest.mark.parametrize("loaded_with", ["vllm", "variant", "config"])
+def test_prewarm_follows_the_index_when_the_load_did(monkeypatch, tmp_path, loaded_with):
+    model = _FakePeftModel()
+    if loaded_with == "vllm":
+        model.vllm_engine = object()
+    elif loaded_with == "variant":
+        model._unsloth_hub_variant = "fp16"
+    else:
+        model.config.transformers_weights = "model.safetensors.index.json"
+    names, _ = _prewarmed(
+        monkeypatch,
+        tmp_path,
+        [_SINGLE, *_SHARDS],
+        model,
+        index_weight_map = _INDEX,
+        files_of_one_save = _zoo_rule(),
+    )
+    assert names == _SHARDS
+
+
+def test_prewarm_follows_the_index_with_an_older_zoo(monkeypatch, tmp_path):
+    names, _ = _prewarmed(monkeypatch, tmp_path, [_SINGLE, *_SHARDS], index_weight_map = _INDEX)
+    assert names == _SHARDS
+
+
+def test_a_cached_single_file_needs_no_download_and_no_disk(monkeypatch, tmp_path):
+    names, stubs = _prewarmed(
+        monkeypatch,
+        tmp_path,
+        [_SINGLE, *_SHARDS],
+        index_weight_map = _INDEX,
+        in_cache = [_SINGLE],
+        free_bytes = 0,
+        files_of_one_save = _zoo_rule(),
+    )
+    assert names == [] and stubs.prints == []
+
+
+def test_the_disk_check_counts_only_the_single_file(monkeypatch, tmp_path):
+    # Twice 10 GB fits, twice 30 GB does not.
+    names, _ = _prewarmed(
+        monkeypatch,
+        tmp_path,
+        [_SINGLE, *_SHARDS],
+        index_weight_map = _INDEX,
+        free_bytes = 25 * _GB,
+        files_of_one_save = _zoo_rule(),
+    )
+    assert names == [_SINGLE]
+
+
+_MXFP4 = (True, "mxfp4")
+
+
+@pytest.mark.parametrize(
+    "free, kind, dtype, other_disk, push, cached",
+    [
+        (50, _MXFP4, None, False, False, 0),
+        (60, _MXFP4, None, False, False, 0),
+        (70, _MXFP4, None, False, False, 1),
+        (50, _MXFP4, None, True, False, 1),
+        (50, _MXFP4, None, False, True, 1),
+        (50, (False, None), None, False, False, 0),
+        (70, (False, None), None, False, False, 1),
+        (70, (True, "fp8"), None, False, False, 0),
+        (80, (True, "fp8"), None, False, False, 1),
+        (100, _MXFP4, "float32", False, False, 0),
+        (140, _MXFP4, "float32", False, False, 1),
+    ],
+)
+def test_the_export_gets_the_disk_before_the_cache(
+    monkeypatch, tmp_path, free, kind, dtype, other_disk, push, cached
+):
+    fn, stubs = _build_env(
+        monkeypatch,
+        tmp_path,
+        shards = [(f"model-{i:05}-of-00003.safetensors", 4_600_000_000) for i in (1, 2, 3)],
+        free_bytes = free * 10**9,
+        base_source = ("unsloth/gpt-oss-20b", False, None, *kind),
+    )
+    fn.__globals__["_shares_filesystem"] = lambda cache, export: not other_disk
+    call = next(
+        node
+        for node in ast.walk(ast.parse(_extract_function("unsloth_generic_save")))
+        if isinstance(node, ast.Call)
+        and getattr(node.func, "id", None) == "_prewarm_base_model_hub_cache"
+    )
+    names = dict(model = _FakePeftModel(), token = None, save_method = "merged_16bit")
+    names.update(save_directory = str(tmp_path / "export"), push_to_hub = push, dtype = dtype)
+    names["_requests_float32"] = lambda dtype: dtype == "float32"
+    names["_prewarm_base_model_hub_cache"] = fn
+    eval(compile(ast.Expression(call), str(_SAVE_PY), "eval"), names)
+    assert len(stubs.snapshot_download.calls) == cached
+
+
+def test_a_16bit_original_keeps_the_old_rule(monkeypatch, tmp_path):
+    fn, stubs = _build_env(
+        monkeypatch,
+        tmp_path,
+        shards = [("model.safetensors", 41 * 10**9)],
+        free_bytes = 83 * 10**9,
+    )
+    fn(_FakePeftModel(), save_method = "merged_16bit", save_directory = str(tmp_path / "export"))
+    assert len(stubs.snapshot_download.calls) == 1

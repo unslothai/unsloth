@@ -2,6 +2,8 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 export const REMOTE_HISTORY_POLL_MS = 4_000;
+/** The server answers 400 above this many ids (`_REVISION_THREADS_MAX`). */
+const REVISION_IDS_PER_REQUEST = 50;
 
 export type RemoteHistoryRevision = {
   revision: number;
@@ -10,7 +12,7 @@ export type RemoteHistoryRevision = {
 
 export type RemoteHistoryWatcher = {
   threadId?: () => string | null | undefined;
-  /** False defers the change (a run here, an open edit). */
+  /** False defers the change. */
   isIdle?: () => boolean;
   /** False keeps the change pending. */
   onThreadChanged?: () => Promise<boolean> | undefined;
@@ -54,6 +56,29 @@ function advance(steps: OwnSteps | undefined, from: number): number {
   return at;
 }
 
+async function fetchRevisions(
+  fetchRevision: RemoteHistorySyncDeps["fetchRevision"],
+  ids: readonly string[],
+): Promise<RemoteHistoryRevision | null> {
+  const requests: ReturnType<typeof fetchRevision>[] = [];
+  let at = 0;
+  do {
+    requests.push(fetchRevision(ids.slice(at, at + REVISION_IDS_PER_REQUEST)));
+    at += REVISION_IDS_PER_REQUEST;
+  } while (at < ids.length);
+  // No prototype: a chat id may be "__proto__".
+  const merged: RemoteHistoryRevision = {
+    revision: 0,
+    threads: Object.create(null),
+  };
+  for (const part of await Promise.all(requests)) {
+    if (part === null) return null;
+    merged.revision = Math.max(merged.revision, part.revision);
+    Object.assign(merged.threads, part.threads);
+  }
+  return merged;
+}
+
 export function createRemoteHistorySync(
   deps: RemoteHistorySyncDeps,
 ): RemoteHistorySync {
@@ -63,7 +88,7 @@ export function createRemoteHistorySync(
       threadId: string | null;
       revision: number | null;
       reading?: number;
-      // Own writes skip the re-read only once a re-read has synced: a baseline may hold writes the view lacks.
+      // Own writes skip re-reads only after sync: baselines may hold unseen writes.
       synced?: boolean;
     }
   >();
@@ -71,7 +96,7 @@ export function createRemoteHistorySync(
   let historySynced = false;
   const historySteps: OwnSteps = new Map();
   const threadSteps = new Map<string, OwnSteps>();
-  // A poll sent before an own write may return counters already passed.
+  // Polls sent before an own write may return counters already passed.
   let ownWrites = 0;
   let inFlight: Promise<void> | null = null;
   let unsupported = false;
@@ -85,7 +110,7 @@ export function createRemoteHistorySync(
     const writesAtSend = ownWrites;
     let result: RemoteHistoryRevision | null;
     try {
-      result = await deps.fetchRevision([...ids]);
+      result = await fetchRevisions(deps.fetchRevision, [...ids]);
     } catch {
       return;
     }
@@ -102,7 +127,7 @@ export function createRemoteHistorySync(
       historyRevision !== null &&
       result.revision < historyRevision
     ) {
-      // Stale snapshot: an own write already moved past it.
+      // Stale: an own write passed it.
     } else {
       if (historyRevision !== null && result.revision !== historyRevision) {
         historySynced = true;
@@ -140,7 +165,7 @@ export function createRemoteHistorySync(
         synced: seen.synced,
       });
       const applied = watcher.onThreadChanged?.();
-      // Not awaited: a hung read must not stall sidebar polls.
+      // No await: hung reads must not stall sidebar polls.
       void applied
         ?.catch(() => false)
         .then((ok) => {

@@ -55,6 +55,7 @@ const show = (message: string, options?: ToastOptions) =>
   toasts.push({ message, options });
 
 const stubs: Record<string, unknown> = {
+  "@/features/library/audio-playback": { pausePlayback: () => {} },
   "@/lib/format-fastapi-error": {
     formatApiErrorBody: (body: { detail?: string }) => body.detail,
   },
@@ -63,6 +64,7 @@ const stubs: Record<string, unknown> = {
     withModelLoadNotice: (_k: string, _m: string, run: () => unknown) => run(),
   },
   "../../audio/audio-cpp-catalog": { isAudioCppFolderId: () => false },
+  "@/config/env": { usePlatformStore: { getState: () => ({ wavDictation: false }) } },
   "@/features/auth": {
     authFetch: async (url: string, { body, headers }: Record<string, never>) => {
       if (url.includes("/stt/load")) return load();

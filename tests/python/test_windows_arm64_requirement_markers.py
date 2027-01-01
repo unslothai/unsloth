@@ -115,11 +115,19 @@ ALL_SOURCES: list[tuple[str, list[Requirement]]] = [(p.name, _rows(p)) for p in 
 per_source = pytest.mark.parametrize("label,reqs", ALL_SOURCES, ids = [s[0] for s in ALL_SOURCES])
 
 
+def _one_pin_within_the_other_rows(live) -> bool:
+    """Installers apply every constraint, so an exact version may sit on top of a floor that allows it."""
+    pins = [s.version for r in live for s in r.specifier if s.operator == "=="]
+    return len(pins) == 1 and all(r.specifier.contains(pins[0], prereleases = True) for r in live)
+
+
 @per_source
 def test_split_rows_never_overlap(label, reqs):
     for name, group in _multi_row_groups(reqs):
         for plat, py, env in ENVS:
             live = _live(group, env)
+            if label == "constraints.txt" and _one_pin_within_the_other_rows(live):
+                continue
             assert len(live) <= 1, (
                 f"{label}: {name} has {len(live)} live rows on "
                 f"{plat[0]}/{plat[2]}/py{py}: {[str(r) for r in live]}"
@@ -171,14 +179,14 @@ def test_no_row_is_dead_on_arrival(label, reqs):
 # Checked per source: studio.txt and pyproject[studio] mirror, so a global check hides a lost row.
 WOA_ROWS_BY_SOURCE = {
     "extras.txt": {"av": "split", "soxr": "dropped"},
-    "no-torch-runtime.txt": {"pymupdf": "split", "sqlite-vec": "dropped"},
+    "no-torch-runtime.txt": {"sqlite-vec": "dropped"},
     "constraints.txt": {
         "av": "split",
         "pandas": "split",
         "pyarrow": "split",
     },
-    "studio.txt": {"pandas": "split", "pymupdf": "split"},
-    "pyproject[studio]": {"pandas": "split", "pymupdf": "split"},
+    "studio.txt": {"pandas": "split"},
+    "pyproject[studio]": {"pandas": "split"},
     "pyproject[triton]": {"triton-windows": "split"},
     "pyproject[windows]": {"xformers": "dropped"},
 }
@@ -334,6 +342,15 @@ def test_x64_python_on_an_arm64_pc_gets_the_x64_pandas_and_pyarrow(
             ), "no version fits both"
     names = lambda some: sorted(r.name for r in some if r.name not in ("pandas", "pyarrow"))
     assert names(rows) == names(_rows(REQ_FILES[2])) and len(temps) == (2 if pinned else 0)
+
+
+def test_studio_takes_the_fixed_pyarrow_where_it_has_a_wheel():
+    # PyArrow before 26.0.1 bundles the old Brotli decoder.
+    for plat, py, env in ENVS:
+        pins = [str(r.specifier) for r in _live(_rows(REQ_FILES[2]), env) if r.name == "pyarrow"]
+        fixed = plat[0] != "win32" and tuple(map(int, py.split("."))) >= (3, 11)
+        if plat != WOA:
+            assert pins == ["==26.0.1" if fixed else "==23.0.1"], (plat, py)
 
 
 def test_pip_install_unsloth_takes_a_pyarrow_windows_knows():

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import types
 from pathlib import Path
 
@@ -322,3 +323,74 @@ def test_warm_hardware_and_h3_image_seed_miopen_db_before_first_conv(monkeypatch
     )
     assert h3_speed._rocm_miopen_immediate("cuda", None) is True
     assert events == [("seed", "cuda"), "imm"]
+
+
+@pytest.fixture
+def signing(env, monkeypatch):
+    from core.inference import diffusion_speed
+    from utils import code_integrity, wheel_utils
+
+    calls = []
+    monkeypatch.setattr(diffusion_speed, "_enable_miopen_immediate", lambda _logger: True)
+    monkeypatch.setattr(md.sys, "platform", "win32")
+    monkeypatch.setattr(md, "_SIGNING", {})
+    monkeypatch.setattr(md, "_WARM", {"started": False, "thread": None})
+    monkeypatch.setattr(code_integrity, "smart_app_control_is_on", lambda: True)
+    monkeypatch.setattr(
+        wheel_utils, "use_signed_copies", lambda _python, package: calls.append(package)
+    )
+    monkeypatch.setattr(md, "_warm_conv", lambda _device: calls.append("conv"))
+    return calls
+
+
+def test_the_conv_library_is_signed_before_the_first_conv(env, signing):
+    _ship(env / "shipped")
+    assert md.warm_ahead()
+    md.join_conv_warmup()
+    md.start_conv_warmup()
+    assert signing == ["rocm_sdk_device_gfx1151", "conv"]
+
+
+def test_a_card_without_a_measured_db_gets_the_signed_conv_library_too(env, signing, monkeypatch):
+    monkeypatch.setattr(md, "_arch", lambda device = None: "gfx1201")
+    assert not md.warm_ahead()
+    md._SIGNING["gfx1201"].join()
+    assert signing == ["rocm_sdk_device_gfx1201"]
+
+
+def test_the_card_the_load_picks_is_signed_too(env, signing, monkeypatch):
+    archs = {None: "gfx1036", "cuda:1": "gfx1101"}
+    monkeypatch.setattr(md, "_arch", lambda device = None: archs[device])
+    for device in (None, "cuda:1", "cuda:1"):
+        md.warm_ahead(device)
+    for thread in threading.enumerate():
+        if thread.name == "unsloth-miopen-sign":
+            thread.join()
+    assert sorted(signing) == ["rocm_sdk_device_gfx1036", "rocm_sdk_device_gfx1101"]
+
+
+@pytest.mark.parametrize("case", ["guard off", "not ROCm", "Linux"])
+def test_no_signed_conv_library_where_nothing_refuses_it(env, signing, monkeypatch, case):
+    from utils import code_integrity
+
+    if case == "guard off":
+        monkeypatch.setattr(code_integrity, "smart_app_control_is_on", lambda: False)
+    elif case == "not ROCm":
+        monkeypatch.setattr(md, "is_rocm_torch", lambda _t: False)
+    else:
+        monkeypatch.setattr(md.sys, "platform", "linux")
+    md.warm_ahead()
+    assert md._SIGNING == {} and signing == []
+
+
+def test_a_slow_download_does_not_hold_up_the_first_conv(env, signing, monkeypatch):
+    from utils import wheel_utils
+
+    done = threading.Event()
+    monkeypatch.setattr(md, "SIGN_WAIT_S", 0.01)
+    monkeypatch.setattr(wheel_utils, "use_signed_copies", lambda *_a: done.wait(20))
+    _ship(env / "shipped")
+    assert md.warm_ahead()
+    md.join_conv_warmup()
+    assert signing == ["conv"] and md._SIGNING["gfx1151"].is_alive()
+    done.set()

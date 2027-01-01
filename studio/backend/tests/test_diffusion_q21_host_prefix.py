@@ -27,6 +27,12 @@ CARDS = {"8 GB": 8_188, "10 GB": 10_240, "12 GB": 12_282, "16 GB": 16_376, "24 G
 REF = 1024 * 1024
 
 
+@pytest.fixture(autouse = True)
+def _plain_reading(monkeypatch):
+    """The tests set the free memory themselves; a limit of the machine that runs them must not replace it."""
+    monkeypatch.setenv(dm.PIN_CREDIT_MAPPED_ENV, "0")
+
+
 def _active(pipe):
     try:
         from core.inference.diffusion_q21_host_prefix import active
@@ -164,6 +170,49 @@ def test_pictures_the_card_has_room_for_are_not_refused(on_card, card, pictures)
     backend = on_card(CARDS[card])
     assert len(_edit(backend, pictures)["images"]) == 1
     assert backend._state.pipe.stores == [True]
+
+
+@pytest.mark.parametrize(
+    "card_mib, pictures, fits",
+    [(14_000, 3, False), (16_000, 3, True), (19_000, 5, False), (21_000, 5, True)],
+)
+def test_an_edit_that_keeps_all_on_the_card_needs_no_system_memory(
+    on_card, card_mib, pictures, fits
+):
+    backend = on_card(card_mib, ram = 2_000)
+    if fits:
+        _edit(backend, pictures)
+        assert backend._state.pipe.stores == [True]
+        return
+    with pytest.raises(dm.ImageActivationShortfallError, match = "of free system memory"):
+        _edit(backend, pictures)
+
+
+@pytest.mark.parametrize("sizes, rows", [({"batch_size": 4}, [4]), ({"seeds": [1, 2, 3, 4]}, [2])])
+def test_an_edit_that_overflows_a_large_card_goes_on_picture_by_picture(
+    on_card, monkeypatch, sizes, rows
+):
+    """The system memory of the second try is priced for one picture per call."""
+    from core.inference import diffusion_q21_host_prefix as hp
+
+    backend = on_card(48 * 1024)
+    pipe = backend._state.pipe
+    call, tries = _Pipe.__call__, []
+
+    def full_once(self, **kwargs):
+        store = self.transformer.__dict__[hp._ACTIVE_ATTR]
+        tries.append(store.whole)
+        if len(tries) == 1:
+            entry = types.SimpleNamespace(k = torch.zeros(1, 4), v = torch.zeros(1, 4))
+            assert store.keeps(entry)
+            several = isinstance(kwargs["prompt"], list)
+            self.rows.append(len(kwargs["prompt"]) if several else kwargs["num_images_per_prompt"])
+            raise torch.OutOfMemoryError("CUDA out of memory")
+        return call(self, **kwargs)
+
+    monkeypatch.setattr(_Pipe, "__call__", functools.wraps(call)(full_once))
+    assert len(_edit(backend, 1, **{"batch_size": rows[0], **sizes})["images"]) == 4
+    assert pipe.rows == rows + [1] * 4 and tries == [True] + [False] * 4
 
 
 @pytest.mark.parametrize("card, pictures", [("10 GB", 1), ("16 GB", 2), ("24 GB", 4)])
@@ -402,6 +451,18 @@ def test_the_refusal_stays_when_the_store_has_no_place(on_card, monkeypatch, why
         _edit(backend, 2)
     assert ("7.5 GB of free system memory" in str(refusal.value)) == (why == "little system memory")
     assert backend._state.pipe.stores == []
+
+
+def test_other_programs_on_a_windows_card_never_refuse_an_edit(on_card, monkeypatch):
+    backend = on_card(CARDS["16 GB"], ram = 2_000)
+    full = lambda target, **kw: DeviceMemory(  # noqa: E731
+        "cuda", "cuda", "discrete_vram", CARDS["8 GB"] - 1_000, CARDS["16 GB"]
+    )
+    monkeypatch.setattr(diff, "reclaimable_snapshot_device_memory", full)
+    with pytest.raises(dm.ImageActivationShortfallError):
+        _edit(backend, 2)
+    monkeypatch.setattr("utils.hardware.other_programs_bytes", lambda *_a: 8 << 30)
+    _edit(backend, 2)
 
 
 def _cached_steps(

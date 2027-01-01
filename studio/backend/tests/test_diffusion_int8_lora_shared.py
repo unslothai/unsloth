@@ -10,6 +10,9 @@ peft = pytest.importorskip("peft")
 
 from core.inference import diffusion_int8_gemm as gemm  # noqa: E402
 from core.inference import diffusion_zimage_fused as zf  # noqa: E402
+from core.inference.diffusion_torchao_patches import install_peft_torchao_dispatch_guard  # noqa: E402
+
+install_peft_torchao_dispatch_guard()
 
 
 class _Two(torch.nn.Module):

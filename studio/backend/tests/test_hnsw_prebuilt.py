@@ -16,6 +16,7 @@ _PATH = Path(__file__).resolve().parents[2] / "install_hnsw_prebuilt.py"
 _spec = importlib.util.spec_from_file_location("install_hnsw_prebuilt", _PATH)
 hp = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(hp)
+_RUN_FIRST = hp._run_first
 
 
 def test_the_requirements_pin_every_wheel_of_both_packages_by_hash():
@@ -249,6 +250,67 @@ def test_a_recent_failure_is_not_retried_until_it_ages_or_is_forced(
     monkeypatch.setattr(hp.time, "time", lambda: failed_at + hp.FAILED_RETRY_S + 1)
     assert hp.ensure("py")["status"] in ("ready", "already")
     assert hp.read_marker(str(tmp_path))["result"] == "ok"
+
+
+# What uv 0.14 and pip end with; pip says "No matching distribution" without a network too.
+_UV_NO_DNS = """error: Request failed after 3 retries in 5.9s
+  cause: error sending request for url (https://pypi.org/simple/usearch/)
+  cause: failed to lookup address information: Name or service not known"""
+_UV_503 = """error: Request failed after 3 retries in 10.0s
+  cause: HTTP status server error (503 Service Unavailable)"""
+_UV_NO_WHEEL = """error: No solution found when resolving dependencies
+  cause: Because usearch was not found in the package registry"""
+_PIP_NO_WHEEL = "ERROR: No matching distribution found for usearch==2.26.6"
+_PIP_NO_DNS = f"""WARNING: Retrying (Retry(total=0)) after connection broken by 'NameResolutionError': /simple/usearch/
+{_PIP_NO_WHEEL}"""
+
+_UV_CUT = """error: Failed to download `usearch==2.26.6`
+  cause: error decoding response body
+  cause: end of file before message length reached"""
+_PIP_CUT = """error: incomplete-download
+note: This is an issue with network connectivity, not pip.
+hint: Use --resume-retries to configure resume attempt limit."""
+_NO_PIP = "/bin/python: No module named pip"
+
+
+@pytest.mark.parametrize(
+    "uv, pip, status, wait",
+    [
+        (_UV_NO_DNS, _PIP_NO_DNS, "failed", 300),
+        (_UV_503, _PIP_NO_WHEEL, "failed", 300),
+        (None, _PIP_NO_DNS, "failed", 300),
+        (_UV_CUT, _NO_PIP, "failed", 300),
+        (_NO_PIP, _PIP_CUT, "failed", 300),
+        (_UV_NO_WHEEL, _PIP_NO_WHEEL, "unsupported", 7 * 86400),
+    ],
+    ids = [
+        "no name resolution",
+        "index answers 503",
+        "uv timed out",
+        "uv download cut",
+        "pip download cut",
+        "no wheel",
+    ],
+)
+def test_a_network_fault_is_tried_again_soon(flow, monkeypatch, uv, pip, status, wait):
+    said, clock, ran = {"uv": uv, "python": pip}, [1e9], []
+
+    def run(cmd, timeout):
+        ran.append(cmd[0])
+        if said[cmd[0]] is None:
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        return subprocess.CompletedProcess(cmd, 1, "", said[cmd[0]])
+
+    monkeypatch.setattr(hp, "_run_first", _RUN_FIRST)
+    monkeypatch.setattr(hp, "_pip_cmd", lambda *_args: [["uv"], ["python"]])
+    monkeypatch.setattr(hp, "_run", run)
+    monkeypatch.setattr(hp.time, "time", lambda: clock[0])
+    assert hp.ensure("py")["status"] == status
+    clock[0] += wait - 1
+    assert hp.ensure("py")["status"] == "failed" and ran == ["uv", "python"]
+    clock[0] += 2
+    hp.ensure("py")
+    assert ran == ["uv", "python"] * 2
 
 
 def test_force_retries_a_recent_failure(flow, tmp_path):

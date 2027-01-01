@@ -1,59 +1,42 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import {
+  accountTransitionPending,
+  BROWSER_ACCOUNT_KEY,
+  sameBrowserAccount,
+} from "./account-transition.ts";
+import { isBackendDownForDesktopUpdate } from "./desktop-update-activity.ts";
+
 export type PinList = "pinned" | "connected" | "embedding";
+type Pins = readonly string[] | null;
 
 const URL = "/api/settings/pinned-models";
+const POLL_INTERVAL_MS = 30_000;
 const STORAGE_KEYS: Record<PinList, string> = {
   pinned: "unsloth_pinned_models",
   connected: "unsloth_pinned_connected_models",
   embedding: "unsloth_embedding_pins",
 };
+const LISTS = Object.keys(STORAGE_KEYS) as PinList[];
+// The list both sides had after the last sync. What differs from it is unsent, reloads included.
+const baseKey = (list: PinList) => `unsloth_pins_synced:${list}`;
 
 const restorers: Partial<Record<PinList, () => void>> = {};
-// Writes wait for hydration so an empty list cannot overwrite the account's pins.
-let hydrated = false;
-let pending: Partial<Record<PinList, string[]>> = {};
-let queue: Promise<void> = Promise.resolve();
+let started = false;
+let running: Promise<void> | null = null;
+// What storage refused to keep, so its edits still reach the server.
+const unsaved = new Map<string, readonly string[]>();
 
-async function request(init?: RequestInit): Promise<Response> {
-  // Lazy so stores import where there is no auth module.
-  const { authFetch } = await import("@/features/auth");
-  return authFetch(URL, init);
-}
+const samePins = (a: Pins, b: Pins): boolean =>
+  a === b || (a !== null && b !== null && a.length === b.length &&
+    a.every((id, i) => id === b[i]));
 
-function send(body: Partial<Record<PinList, string[]>>): void {
-  queue = queue
-    .then(async () => {
-      const res = await request({
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      if (!res.ok) console.warn(`Saving pinned models failed (${res.status})`);
-    })
-    .catch((error: unknown) =>
-      console.warn("Saving pinned models failed", error),
-    );
-}
-
-export function onPinsRestored(list: PinList, restore: () => void): void {
-  restorers[list] = restore;
-}
-
-export function mirrorPins(list: PinList, ids: readonly string[]): void {
-  if (!hydrated) {
-    pending[list] = [...ids];
-    return;
-  }
-  send({ [list]: [...ids] });
-}
-
-function readLocal(key: string): string[] | null {
+function read(key: string): Pins {
+  const held = unsaved.get(key);
+  if (held) return held;
   try {
-    const raw = localStorage.getItem(key);
-    if (raw === null) return null;
-    const parsed: unknown = JSON.parse(raw);
+    const parsed: unknown = JSON.parse(localStorage.getItem(key) ?? "null");
     return Array.isArray(parsed)
       ? parsed.filter((v): v is string => typeof v === "string")
       : null;
@@ -62,44 +45,147 @@ function readLocal(key: string): string[] | null {
   }
 }
 
-export async function hydratePins(): Promise<void> {
-  if (hydrated) return;
-  let server: Partial<Record<PinList, string[] | null>>;
+function save(key: string, pins: readonly string[], previous?: Pins): boolean {
+  if (previous && !unsaved.has(key) && samePins(previous, pins)) return true;
   try {
-    const res = await request();
-    if (!res.ok) return;
-    server = await res.json();
+    localStorage.setItem(key, JSON.stringify(pins));
+    unsaved.delete(key);
+    return true;
   } catch {
-    return;
+    unsaved.set(key, pins);
+    return false;
   }
-  const seed: Partial<Record<PinList, string[]>> = {};
-  for (const list of Object.keys(STORAGE_KEYS) as PinList[]) {
-    const key = STORAGE_KEYS[list];
-    const local = readLocal(key);
-    const remote = server[list];
-    if (local === null && Array.isArray(remote) && !(list in pending)) {
-      try {
-        localStorage.setItem(key, JSON.stringify(remote));
-      } catch {
-        continue;
-      }
-      restorers[list]?.();
-    } else if (local !== null && remote == null) {
-      seed[list] = local;
-    }
-  }
-  hydrated = true;
-  const body = { ...seed, ...pending };
-  pending = {};
-  if (Object.keys(body).length > 0) send(body);
 }
 
-export function pinsMirrorSettledForTests(): Promise<void> {
-  return queue;
+/** Saves the list first: a stored base newer than its list would read as removals. */
+function saveSynced(
+  list: PinList,
+  pins: readonly string[],
+  base: readonly string[],
+  previousPins: Pins,
+  previousBase: Pins,
+): boolean {
+  if (save(STORAGE_KEYS[list], pins, previousPins)) {
+    save(baseKey(list), base, previousBase);
+    return true;
+  }
+  unsaved.set(baseKey(list), base);
+  return false;
+}
+
+/** False while the browser refuses to store the list, until a later write or sync stores it. */
+export function pinsStored(list: PinList): boolean {
+  return !unsaved.has(STORAGE_KEYS[list]);
+}
+
+async function request(init?: RequestInit): Promise<Response> {
+  // Lazy so stores import where there is no auth module.
+  const { authFetch } = await import("@/features/auth");
+  return authFetch(URL, init);
+}
+
+export function onPinsRestored(list: PinList, restore: () => void): void {
+  restorers[list] = restore;
+}
+
+export function mirrorPins(list: PinList, pins: readonly string[]): boolean {
+  const saved = save(STORAGE_KEYS[list], pins);
+  if (!saved) unsaved.set(baseKey(list), read(baseKey(list)) ?? []);
+  if (started) void syncPins();
+  return saved;
+}
+
+async function runSync(): Promise<void> {
+  const account = localStorage.getItem(BROWSER_ACCOUNT_KEY);
+  for (let again = true; again; ) {
+    again = false;
+    const sent = LISTS.map((list) => ({
+      list,
+      pins: read(STORAGE_KEYS[list]),
+      base: read(baseKey(list)),
+    }));
+    const changes = sent.flatMap(({ list, pins, base }) =>
+      pins && !samePins(pins, base ?? [])
+        ? [[list, { base: base ?? [], pins }]]
+        : [],
+    );
+    let server: Partial<Record<PinList, Pins>>;
+    try {
+      const res = await request(
+        changes.length > 0
+          ? {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(Object.fromEntries(changes)),
+            }
+          : undefined,
+      );
+      if (!res.ok) return;
+      server = await res.json();
+    } catch {
+      return;
+    }
+    if (accountTransitionPending() || !sameBrowserAccount(account, localStorage))
+      return;
+    // Another tab synced meanwhile, so this reply may be older than what it stored.
+    if (sent.some(({ list, base }) => !samePins(read(baseKey(list)), base))) {
+      again = true;
+      continue;
+    }
+    for (const { list, pins, base } of sent) {
+      const remote = server[list];
+      const now = read(STORAGE_KEYS[list]);
+      const edited = !samePins(now, pins);
+      if (!remote) {
+        // A server that lost the list gets it back once there is no base.
+        if (base !== null) {
+          unsaved.delete(baseKey(list));
+          localStorage.removeItem(baseKey(list));
+        }
+        again ||= edited || base !== null;
+      } else if (edited) {
+        // The reply covers only what was sent.
+        if (now && pins) saveSynced(list, now, pins, now, base);
+        again = true;
+      } else if (saveSynced(list, remote, remote, now, base)) {
+        if (!samePins(pins, remote)) restorers[list]?.();
+      } else {
+        // The page still shows its own list, so that is what later edits start from.
+        saveSynced(list, pins ?? [], pins ?? [], now, base);
+      }
+    }
+  }
+}
+
+/** Sends unsent edits, then takes the account's lists. A failure keeps the edits for the next call. */
+export function syncPins(): Promise<void> {
+  started = true;
+  running ??= runSync().finally(() => {
+    running = null;
+  });
+  return running;
+}
+
+export function startPinsSync(): () => void {
+  const sync = () => {
+    if (document.visibilityState !== "visible") return;
+    if (!isBackendDownForDesktopUpdate()) void syncPins();
+  };
+  const timer = window.setInterval(sync, POLL_INTERVAL_MS);
+  window.addEventListener("focus", sync);
+  window.addEventListener("online", sync);
+  document.addEventListener("visibilitychange", sync);
+  sync();
+  return () => {
+    window.clearInterval(timer);
+    window.removeEventListener("focus", sync);
+    window.removeEventListener("online", sync);
+    document.removeEventListener("visibilitychange", sync);
+  };
 }
 
 export function resetPinsMirrorForTests(): void {
-  hydrated = false;
-  pending = {};
-  queue = Promise.resolve();
+  started = false;
+  running = null;
+  unsaved.clear();
 }

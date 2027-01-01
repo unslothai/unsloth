@@ -11,7 +11,7 @@ export const Route = createRoute({
   getParentRoute: () => rootRoute,
   path: "/",
   beforeLoad: async ({ location }) => {
-    // /?q= is the search-engine URL.
+    // /?q= is a search-engine URL.
     const q = queryParam(location.search);
     await requireAuth(q);
     const to = getPostAuthRoute();

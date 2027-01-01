@@ -108,11 +108,10 @@ def test_a_private_save_into_a_public_repo_is_refused(hub, cls, args, kwargs):
     [(PUBLIC, None), (PUBLIC, False), (PRIVATE, True), (MISSING, True), (MISSING, None)],
 )
 @pytest.mark.parametrize("cls", [_Model, _Forwarding])
-def test_other_saves_still_upload(hub, capsys, cls, repo, private):
+def test_other_saves_still_upload(hub, cls, repo, private):
     model = _patched(cls)
     model.save_pretrained("out", push_to_hub = True, repo_id = repo, private = private)
     assert model.uploads == [repo]
-    assert "Could not confirm" not in capsys.readouterr().out
 
 
 def test_a_local_save_never_asks_the_hub(monkeypatch):
@@ -143,7 +142,7 @@ def test_other_tokenizer_pushes_still_upload(hub, repo, private):
     assert tokenizer.uploads == [repo]
 
 
-def test_a_404_for_an_unresolved_name_is_reported(monkeypatch, capsys):
+def test_a_404_for_an_unresolved_name_stops_a_private_push(monkeypatch):
     def not_found(self, repo_id, **kwargs):
         raise RepositoryNotFoundError("404", response = SimpleNamespace(headers = {}, request = None))
 
@@ -153,9 +152,11 @@ def test_a_404_for_an_unresolved_name_is_reported(monkeypatch, capsys):
     monkeypatch.setattr(huggingface_hub.HfApi, "repo_info", not_found)
     monkeypatch.setattr(huggingface_hub, "whoami", rate_limited)
     model = _patched(_Model)
-    model.save_pretrained("public", push_to_hub = True, private = True)
+    with pytest.raises(RuntimeError, match = "did not say whether 'public' is private"):
+        model.save_pretrained("public", push_to_hub = True, private = True)
+    assert model.uploads == []
+    model.save_pretrained("public", push_to_hub = True)
     assert model.uploads == ["public"]
-    assert "Could not confirm the visibility of public" in capsys.readouterr().out
 
 
 @pytest.fixture

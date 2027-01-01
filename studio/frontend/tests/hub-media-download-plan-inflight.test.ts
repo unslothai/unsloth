@@ -33,7 +33,7 @@ globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
     });
   })) as typeof fetch;
 
-const { inFlightMediaDownloadPlan } = await import(
+const { inFlightMediaDownloadPlan, keptMediaDownloadPlan } = await import(
   "../src/features/hub/lib/media-download-plan.ts"
 );
 const { resolveCompanionBytes } = await import(
@@ -42,30 +42,22 @@ const { resolveCompanionBytes } = await import(
 
 const REPO = "org/model-GGUF";
 const body = (filename = "m-Q8_0.gguf") => ({
-  // biome-ignore lint/style/useNamingConvention: API schema
   model_path: REPO,
-  // biome-ignore lint/style/useNamingConvention: API schema
   gguf_filename: filename,
-  // biome-ignore lint/style/useNamingConvention: API schema
   model_kind: "gguf" as const,
-  // biome-ignore lint/style/useNamingConvention: API schema
   hf_token: "hf_x",
 });
 const plan = (extra: Record<string, unknown> = {}) => ({
   entries: [
     {
-      // biome-ignore lint/style/useNamingConvention: API schema
       repo_id: "org/base",
       files: ["enc.safetensors"],
       bytes: 9,
-      // biome-ignore lint/style/useNamingConvention: API schema
       gguf_filename: null,
       checkpoint: false,
     },
   ],
-  // biome-ignore lint/style/useNamingConvention: API schema
   total_bytes: 9,
-  // biome-ignore lint/style/useNamingConvention: API schema
   checkpoint_bytes: 4,
   ...extra,
 });
@@ -78,7 +70,7 @@ test("identical concurrent plans share one request and one answer", async () => 
   await tick();
   assert.equal(requests.length, 1);
   assert.match(requests[0].url, /\/api\/inference\/images\/download-plan$/);
-  assert.deepEqual(requests[0].body, body());
+  assert.deepEqual(requests[0].body, { ...body(), download_dir: "" });
   requests[0].settle(200, plan());
   const [a, b] = await Promise.all([first, second]);
   assert.deepEqual(a, plan());
@@ -163,7 +155,6 @@ test("a plan still pending past the share window is not joined", async () => {
 
 test("each caller keeps its own handling of a shared answer", async () => {
   requests.length = 0;
-  // biome-ignore lint/style/useNamingConvention: API schema
   const failed = plan({ plan_failed: true });
   const companion = resolveCompanionBytes(
     "images",
@@ -186,6 +177,48 @@ test("each caller keeps its own handling of a shared answer", async () => {
   assert.equal(await bytes, 9);
 });
 
+test("a list asks each plan once, until the installed files change", async () => {
+  requests.length = 0;
+  const first = keptMediaDownloadPlan("images", body(), 7);
+  await tick();
+  requests[0].settle(200, plan());
+  assert.deepEqual(await first, plan());
+  assert.equal(keptMediaDownloadPlan("images", body(), 7), first);
+  await tick();
+  assert.equal(requests.length, 1);
+  const after = keptMediaDownloadPlan("images", body(), 8);
+  await tick();
+  assert.equal(requests.length, 2);
+  requests[1].settle(200, plan());
+  await after;
+});
+
+test("a list does not repeat a refused or unfinished plan for a minute", async () => {
+  const realNow = Date.now;
+  const start = realNow();
+  try {
+    for (const [status, answer] of [[400, { detail: "gated" }], [200, plan({ plan_failed: true })]] as const) {
+      Date.now = () => start;
+      requests.length = 0;
+      const ask = () => keptMediaDownloadPlan("images", body(`m-${status}.gguf`), 9).catch(() => null);
+      const first = ask();
+      await tick();
+      requests[0].settle(status, answer);
+      await first;
+      await ask();
+      assert.equal(requests.length, 1);
+      Date.now = () => start + 60_001;
+      const again = ask();
+      await tick();
+      assert.equal(requests.length, 2);
+      requests[1].settle(200, plan());
+      await again;
+    }
+  } finally {
+    Date.now = realNow;
+  }
+});
+
 test("both Hub plan callers go through the shared request without new resets", () => {
   const companion = readSrc("features/hub/hooks/use-media-companion-bytes.ts");
   assert.match(
@@ -198,6 +231,6 @@ test("both Hub plan callers go through the shared request without new resets", (
   );
   assert.match(assets, /await inFlightMediaDownloadPlan\(/);
   assert.match(assets, /promise: fetchPlan\(inventoryVersion\)/);
-  assert.match(assets, /\}, \[repoId, filename, token, runtime\]\);/);
+  assert.match(assets, /\}, \[repoId, token, runtime\]\);/);
   assert.doesNotMatch(assets, /getDiffusionDownloadPlan|getVideoDownloadPlan/);
 });

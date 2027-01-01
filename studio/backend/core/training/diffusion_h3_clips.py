@@ -191,8 +191,14 @@ def discover_clip_caption_pairs(
 
 def open_clip(av: Any, path: str | os.PathLike[str]) -> Any:
     from utils.media_playlist import refuse_playlist
+    from utils.media_tracks import UNREADABLE_PICTURE, UnreadableTrack, readable
+
     refuse_playlist(path)
-    return av.open(str(path), container_options = {"protocol_whitelist": "file"})
+    container = av.open(str(path), container_options = {"protocol_whitelist": "file"})
+    if container.streams.video and not readable(container.streams.video[0]):
+        container.close()
+        raise UnreadableTrack(f"{Path(path).name}: {UNREADABLE_PICTURE}")
+    return container
 
 
 @frame_threads_first
@@ -266,8 +272,7 @@ def decode_clip(
     return np.stack(frames), waveform
 
 
-def display_rotation_degrees(frame: Any, stream: Any) -> int:
-    """PyAV ignores the display matrix, so portrait phone clips would cache sideways."""
+def _display_turn(frame: Any, stream: Any) -> tuple[int, bool]:
     import math
     import struct
 
@@ -285,23 +290,31 @@ def display_rotation_degrees(frame: Any, stream: Any) -> int:
     if matrix is None:
         try:
             tag = (stream.metadata or {}).get("rotate")
-            return int(float(tag)) % 360 if tag is not None else 0
+            return (int(float(tag)) % 360 if tag is not None else 0), False
         except Exception:  # noqa: BLE001 -- an unparsable tag is not a decode failure
-            return 0
+            return 0, False
     try:
         conv = lambda v: v / (1 << 16)  # noqa: E731
         scale_x = math.hypot(conv(matrix[0]), conv(matrix[3]))
         scale_y = math.hypot(conv(matrix[1]), conv(matrix[4]))
         if not scale_x or not scale_y:
-            return 0
+            return 0, False
         degrees = -math.degrees(math.atan2(conv(matrix[1]) / scale_y, conv(matrix[0]) / scale_x))
     except Exception:  # noqa: BLE001 -- a degenerate matrix means "no rotation", not a failure
-        return 0
+        return 0, False
     theta = int(-round(degrees)) % 360
     # A left-right mirror alone also reads as 180 here; turning it would show the clip upside down.
     if theta == 180 and matrix[4] > 0:
-        return 0
-    return theta if theta in (90, 180, 270) else 0
+        return 0, True
+    return (theta if theta in (90, 180, 270) else 0), False
+
+
+def display_rotation_degrees(frame: Any, stream: Any) -> int:
+    return _display_turn(frame, stream)[0]
+
+
+def only_mirrored(frame: Any, stream: Any) -> bool:
+    return _display_turn(frame, stream)[1]
 
 
 def apply_display_rotation(image: Any, theta: int, Image: Any) -> Any:
@@ -331,10 +344,27 @@ def _decode_clip_audio(path: Any, target_samples: int, av: Any, np: Any) -> Any:
     chunks = []
     have = 0
     from core.inference.audio_inputs import default_audio_stream
+    from utils.media_tracks import CLOCK_SLACK_SECONDS, PictureClock, UnreadableTrack
 
     with open_clip(av, path) as container:
+        try:
+            track = default_audio_stream(container)
+        except UnreadableTrack as exc:
+            raise UnreadableTrack(f"{Path(path).name}: {exc}") from exc
+        clock = PictureClock(container)
+        early = None
         # Decoding past the training window can fail on unused damage.
-        for frame in container.decode(default_audio_stream(container)):
+        for frame in container.decode(track):
+            missing = clock.missing(frame, have / H3_AUDIO_SAMPLING_RATE)
+            if early is None:
+                early = 0
+                if clock.picture is not None and clock.picture - clock.start > CLOCK_SLACK_SECONDS:
+                    early = round((clock.picture - clock.start) * H3_AUDIO_SAMPLING_RATE)
+                    target_samples += early
+            if missing:
+                gap = min(round(missing * H3_AUDIO_SAMPLING_RATE), target_samples - have)
+                chunks.append(np.zeros((gap, H3_AUDIO_CHANNELS), dtype = "float32"))
+                have += gap
             for resampled in resampler.resample(frame):
                 block = resampled.to_ndarray().reshape(-1, H3_AUDIO_CHANNELS)
                 chunks.append(block)
@@ -347,7 +377,8 @@ def _decode_clip_audio(path: Any, target_samples: int, av: Any, np: Any) -> Any:
                 chunks.append(resampled.to_ndarray().reshape(-1, H3_AUDIO_CHANNELS))
     if not chunks:
         raise ValueError(f"{Path(path).name} decoded to no audio samples.")
-    samples = np.concatenate(chunks, axis = 0).astype("float32")[:target_samples]
+    samples = np.concatenate(chunks, axis = 0).astype("float32")[early:target_samples]
+    target_samples -= early
     if samples.shape[0] < target_samples:
         missing = target_samples - samples.shape[0]
         if missing > _MAX_AUDIO_PAD_FRACTION * target_samples:

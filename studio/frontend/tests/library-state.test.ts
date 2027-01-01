@@ -5,11 +5,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type * as NativeFilesModule from "../src/lib/native-files.ts";
+import type { LibraryExample } from "../src/features/library/api.ts";
 import * as fflate from "fflate";
 import * as zustand from "zustand";
 import * as zustandMiddleware from "zustand/middleware";
 import { keepUnchanged } from "../src/lib/keep-unchanged.ts";
 import { readLimitedBlob } from "../src/lib/read-limited-blob.ts";
+import { settleEach, takeTurns } from "../src/lib/settle-each.ts";
 
 import { installLocalStorageFake } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
@@ -76,6 +78,7 @@ function loadApi(session: { epoch: number }, authFetch: (url: string, init?: Req
     updateLibraryFolder: (id: string, patch: { name?: string }) => Promise<void>;
     fetchLibraryBlob: (item: object, type: string, maxBytes?: number) => Promise<Blob>;
     LibraryFileTooLarge: new () => Error;
+    libraryExampleFile: (example: LibraryExample, budget: number) => Promise<File>;
   }>(new URL("../src/features/library/api.ts", import.meta.url), {
     "@/features/auth": {
       authFetch,
@@ -184,6 +187,7 @@ test("the next account's edit does not wait behind one the account that left nev
 
 type Item = { id: string; name: string; favorite: boolean; folderId: string | null };
 
+const galleryNotices: string[] = [];
 const unpinned: string[] = [];
 
 function loadStore(
@@ -202,6 +206,7 @@ function loadStore(
         refresh: () => Promise<void>;
         removeItem: (id: string, fingerprint?: string) => Promise<void>;
         patchItem: (id: string, patch: Partial<Item>) => Promise<void>;
+        keepBeside: (id: string, from: string) => void;
       }>
     >;
   }>(new URL("../src/features/library/store.ts", import.meta.url), {
@@ -222,9 +227,11 @@ function loadStore(
       },
     },
     "@/i18n": { translate: (key: string) => key },
-    "@/lib/gallery-flags": { notifyGalleryChanged: () => {} },
+    "@/lib/gallery-flags": { notifyGalleryChanged: (kind: string) => galleryNotices.push(kind) },
     "@/lib/keep-unchanged": { keepUnchanged },
+    "@/lib/settle-each": { settleEach, takeTurns },
     "./api": { errorMessage: String, ...api },
+    "./audio-playback": { stopLibraryAudio: () => {}, stopLibraryAudioOf: () => {} },
     "./favorites-store": {
       useLibraryFavoritesStore: {
         getState: () => ({
@@ -245,6 +252,115 @@ function loadStore(
 }
 
 const item = (id: string, name = id): Item => ({ id, name, favorite: false, folderId: null });
+
+async function bigLibrary(count: number, session = { epoch: 0 }) {
+  const ids = Array.from({ length: count }, (_, i) => `${i % 3 ? "image" : "video"}:${i}`);
+  const sent: string[] = [];
+  let open = 0;
+  let peak = 0;
+  const request = async (id: string) => {
+    sent.push(id);
+    open += 1;
+    peak = Math.max(peak, open);
+    await new Promise((resolve) => setTimeout(resolve));
+    open -= 1;
+    return [id];
+  };
+  const store = loadStore(
+    {
+      getLibrary: async () => ({ items: ids.map((id) => item(id)), folders: [] }),
+      deleteLibraryItem: request,
+      updateLibraryItem: request,
+    },
+    [],
+    session,
+  );
+  await store.getState().refresh();
+  galleryNotices.length = 0;
+  return { ids, store, sent, peak: () => peak };
+}
+
+test("a delete of thousands leaves the screen at once and is sent a few requests at a time", async () => {
+  const { ids, store, sent, peak } = await bigLibrary(1500);
+  const done = Promise.allSettled(ids.map((id) => store.getState().removeItem(id)));
+  assert.equal(store.getState().items.length, 0);
+  const results = await done;
+  assert.ok(results.every(({ status }) => status === "fulfilled"));
+  assert.deepEqual(sent, ids);
+  assert.ok(peak() <= 16, `${peak()} at once: a browser drops requests past about a thousand`);
+  assert.deepEqual(galleryNotices.sort(), ["images", "videos"]);
+});
+
+test("a move of thousands shows at once and is sent a few requests at a time", async () => {
+  const { ids, store, sent, peak } = await bigLibrary(300);
+  const done = Promise.all(ids.map((id) => store.getState().patchItem(id, { folderId: "trip" })));
+  assert.ok(store.getState().items.every(({ folderId }) => folderId === "trip"));
+  await done;
+  assert.deepEqual(sent, ids);
+  assert.ok(peak() <= 16, `${peak()} at once`);
+  assert.deepEqual(galleryNotices, []);
+});
+
+test("one failed delete of many brings only that file back and still tells the galleries", async () => {
+  const kept = "image:1";
+  let gone: string[] = [];
+  const ids = Array.from({ length: 40 }, (_, i) => `image:${i}`);
+  const store = loadStore({
+    getLibrary: async () => ({
+      items: ids.filter((id) => !gone.includes(id)).map((id) => item(id)),
+      folders: [],
+    }),
+    deleteLibraryItem: async (id: string) => {
+      if (id === kept) throw new Error("in use");
+      gone = [...gone, id];
+      return [id];
+    },
+  });
+  await store.getState().refresh();
+  galleryNotices.length = 0;
+  const results = await Promise.allSettled(ids.map((id) => store.getState().removeItem(id)));
+  assert.deepEqual(
+    results.flatMap(({ status }, i) => (status === "rejected" ? [ids[i]] : [])),
+    [kept],
+  );
+  assert.deepEqual(store.getState().items.map(({ id }) => id), [kept]);
+  assert.deepEqual(galleryNotices, ["images"]);
+});
+
+test("a delete still waiting at sign-out is never sent for the next account", async () => {
+  const session = { epoch: 0 };
+  const { ids, store, sent } = await bigLibrary(100, session);
+  const done = Promise.allSettled(ids.map((id) => store.getState().removeItem(id)));
+  await Promise.resolve();
+  const before = sent.length;
+  assert.ok(before < ids.length);
+  session.epoch += 1;
+  fireWindowEvent(SIGNED_OUT, {});
+  await store.getState().refresh();
+  const results = await done;
+  assert.equal(sent.length, before);
+  assert.equal(results.filter(({ status }) => status === "rejected").length, ids.length - before);
+  assert.equal(store.getState().items.length, ids.length);
+  assert.deepEqual(galleryNotices, []);
+});
+
+test("an edit is filed in the folder of the picture it was made from", async () => {
+  const filed: unknown[] = [];
+  const store = loadStore({
+    getLibrary: async () => ({
+      items: [{ ...item("image:a"), folderId: "trip" }, { ...item("upload:b"), folderId: "trip" }, item("image:c"), item("image:1"), item("image:2"), item("image:3")],
+      folders: [],
+    }),
+    updateLibraryItem: async (id: string, patch: object) => filed.push([id, patch]),
+  });
+  await store.getState().refresh();
+  const { keepBeside } = store.getState();
+  keepBeside("image:1", "a");
+  keepBeside("image:2", "upload:b");
+  keepBeside("image:3", "c");
+  await new Promise((resolve) => setTimeout(resolve));
+  assert.deepEqual(filed, [["image:1", { folderId: "trip" }], ["image:2", { folderId: "trip" }]]);
+});
 
 test("a failed edit is undone locally when the refresh meant to undo it fails too", async () => {
   let online = true;
@@ -336,6 +452,7 @@ test("undoing a mirrored star leaves a newer toggle of it alone", () => {
     zustand,
     "@/features/auth": { AUTH_SESSION_CLEARED_EVENT: SIGNED_OUT },
     "@/i18n": { translate: (key: string) => key },
+    "@/lib/settle-each": { settleEach },
     "@/lib/toast": { toast: {} },
     "./api": {},
   });
@@ -489,8 +606,9 @@ test("a chat attachment is not deleted when an open chat could not drop it after
 });
 
 const cancelledDownload = new Error("Save cancelled");
+const cat = { id: "cat", name: "Cat", bytes: 2, src: "data:image/webp,ab" };
 
-function loadDownloads(
+function loadActions(
   fflate: object,
   saved: (File | Blob)[],
   fileNames: object,
@@ -502,11 +620,20 @@ function loadDownloads(
     nativeFiles?: Partial<typeof NativeFilesModule>;
     downloadUrl?: (item: { id: string }) => Promise<string>;
     errors?: unknown[];
+    handoff?: (files: File[]) => void;
   } = {},
 ) {
   const toast = Object.assign(() => {}, { loading: () => 0, dismiss: () => {}, error: (...args: unknown[]) => options.errors?.push(args) });
   return loadWithStubs<{
-    downloadLibraryItems: (items: { id?: string; name: string; sizeBytes: number | null; textOnly?: boolean }[]) => Promise<void>;
+    chatAboutItems: (
+      navigate: () => void,
+      items: ({ name: string; sizeBytes: number } | LibraryExample)[],
+    ) => Promise<void>;
+    downloadLibraryItems: (
+      items: { id?: string; name: string; sizeBytes: number | null; textOnly?: boolean }[],
+      examples?: LibraryExample[],
+      readerFor?: (item: { name: string }) => ((item: { name: string }) => Promise<File>) | undefined,
+    ) => Promise<void>;
   }>(new URL("../src/features/library/actions.ts", import.meta.url), {
     fflate,
     "@/config/env": { usePlatformStore: { getState: () => ({ deviceType: "linux" }) } },
@@ -520,8 +647,10 @@ function loadDownloads(
     "@/lib/api-base": { isTauri: options.native ?? false },
     "@/lib/image-fit": {},
     "@/stores/image-edit-handoff": {},
+    "@/stores/video-start-handoff": {},
     "@/lib/native-files": {
       downloadFile: options.save ?? (async (f: File | Blob) => saved.push(f)),
+      downloadUrl: async (_url: string, name: string) => saved.push(file(name)),
       downloadUrlStreaming: async (_url: string, name: string) => {
         const save = options.save ?? (async (f: File | Blob) => saved.push(f));
         return save(file(name));
@@ -532,6 +661,7 @@ function loadDownloads(
     "@/lib/toast": { toast },
     "@/lib/video-utils": {},
     "./api": {
+      ...loadApi(session, () => assert.fail("unexpected API request")),
       errorMessage: String,
       libraryDownloadUrl: options.downloadUrl ?? (async (i: { id: string }) => `/download/${i.id}`),
       libraryItemFile: async (i: { name: string }) => {
@@ -539,11 +669,14 @@ function loadDownloads(
         return file(i.name);
       },
     },
-    "./file-kind": {},
+    "./file-kind": { fileKind: () => "image" },
     "./file-name": { hasOwnFile: () => true, libraryFileName: (i: { name: string }) => i.name, ...fileNames },
     "./chat-handoff-store": {},
-    "./start-chat": {},
-  }).downloadLibraryItems;
+    "./start-chat": {
+      MAX_IMAGE_OR_TEXT_BYTES: 20 * 1024 * 1024,
+      startLibraryChat: (_navigate: unknown, { files }: { files: File[] }) => options.handoff?.(files),
+    },
+  });
 }
 
 test("an attachment deleted as another account signs in is not dropped from its chats", async () => {
@@ -616,6 +749,101 @@ test("a zip whose last file is read as another account signs in is not saved", a
   assert.deepEqual(saved, []);
 });
 
+test("a browser bundles examples and uploads together with unique names", async () => {
+  const saved: Blob[] = [];
+  const download = loadDownloads(fflate, saved, { uniqueFileNames });
+  await download([{ name: "cat.webp", sizeBytes: 1 }], [cat, cat]);
+  assert.equal(saved.length, 1);
+  const archive = fflate.unzipSync(new Uint8Array(await saved[0].arrayBuffer()));
+  assert.deepEqual(Object.keys(archive), ["cat.webp", "cat (2).webp", "cat (3).webp"]);
+  assert.deepEqual(Object.values(archive).map((value) => new TextDecoder().decode(value)), ["x", "ab", "ab"]);
+});
+
+test("examples alone form one zip at the limit and save directly above it", async () => {
+  const saved: File[] = [];
+  const download = loadDownloads(fflate, saved, { uniqueFileNames });
+  const large = { ...cat, id: "large", bytes: 256 * 1024 * 1024 - 2, src: "data:image/webp,x" };
+  await download([], [large, cat]);
+  assert.equal(saved.length, 1);
+  assert.equal(saved.pop()?.type, "application/zip");
+  await download([], [large, { ...cat, bytes: 3 }]);
+  assert.deepEqual(names(saved), ["large.webp", "cat.webp"]);
+});
+
+test("a growing example stops at the remaining ZIP budget", async () => {
+  const api = loadApi({ epoch: 0 }, () => assert.fail("unexpected API request"));
+  await assert.rejects(api.libraryExampleFile(cat, 1), api.LibraryFileTooLarge);
+  assert.equal((await api.libraryExampleFile(cat, 2)).size, 2);
+});
+
+test("an example stays a picture when the server does not know its type", async () => {
+  const api = loadApi({ epoch: 0 }, () => assert.fail("unexpected API request"));
+  const file = await api.libraryExampleFile({ ...cat, src: "data:application/octet-stream,ab" }, 2);
+  assert.equal(file.type, "image/webp");
+});
+
+test("an example over the combined limit leaves an existing uploads zip intact", async () => {
+  const saved: File[] = [];
+  const download = loadDownloads(fflate, saved, { uniqueFileNames });
+  const item = { name: "a.txt", sizeBytes: 128 * 1024 * 1024 };
+  await download([item, item], [cat]);
+  assert.equal(saved.length, 2);
+  assert.equal(saved[0].type, "application/zip");
+  assert.equal(saved[1].name, "cat.webp");
+});
+
+test("single, native and over-budget examples keep direct downloads", async () => {
+  for (const [native, sizeBytes] of [[false, 0], [true, 1], [false, null], [false, 256 * 1024 * 1024]] as const) {
+    const saved: File[] = [];
+    const download = loadDownloads(fflate, saved, { uniqueFileNames }, undefined, undefined, { native });
+    await download(sizeBytes === 0 ? [] : [{ name: "note.txt", sizeBytes }], [cat]);
+    assert.deepEqual(names(saved), sizeBytes === 0 ? ["cat.webp"] : ["note.txt", "cat.webp"]);
+  }
+});
+
+test("a page's own copies are what is saved, alone, zipped and in the desktop app", async () => {
+  const read = async ({ name }: { name: string }) => new File(["stamped"], name);
+  const two = [{ name: "a.png", sizeBytes: 1 }, { name: "b.png", sizeBytes: 1 }];
+  for (const native of [false, true]) {
+    const saved: Blob[] = [];
+    const stored: string[] = [];
+    const download = loadDownloads(fflate, saved, { uniqueFileNames }, undefined, (name) => stored.push(name), { native });
+    await download(two.slice(0, 1), [], () => read);
+    assert.equal(await saved[0].text(), "stamped");
+    await download(two, [cat], () => read);
+    assert.equal(saved.length, 2, "one archive");
+    const archive = fflate.unzipSync(new Uint8Array(await saved[1].arrayBuffer()));
+    assert.deepEqual(Object.values(archive).map((bytes) => new TextDecoder().decode(bytes)), ["stamped", "stamped", "ab"]);
+    assert.deepEqual(stored, []);
+  }
+});
+
+test("the desktop app streams what a page does not change and stays quiet when its archive is cancelled", async () => {
+  const clip = { id: "clip", name: "clip.mp4", sizeBytes: 1 };
+  const picture = { id: "a", name: "a.png", sizeBytes: 1 };
+  const readerFor = ({ name }: { name: string }) =>
+    name.endsWith(".png") ? async () => new File(["stamped"], name) : undefined;
+  const saved: File[] = [];
+  const read: string[] = [];
+  const picked: string[] = [];
+  const errors: unknown[] = [];
+  const nativeFiles = {
+    pickNativeDownloadDirectory: async () => "folder",
+    downloadUrlInDirectory: async (_token: string, _url: string, name: string) => void picked.push(name),
+    releaseNativeDownloadDirectory: async () => {},
+  };
+  const download = loadDownloads(fflate, saved, { uniqueFileNames }, undefined, (name) => read.push(name), { native: true, nativeFiles });
+  await download([clip], [], readerFor);
+  await download([clip, clip], [], readerFor);
+  assert.deepEqual([names(saved), picked, read], [["clip.mp4"], ["1-clip.mp4", "2-clip.mp4"], []]);
+
+  const save = async () => {
+    throw cancelledDownload;
+  };
+  await loadDownloads(fflate, saved, { uniqueFileNames }, undefined, undefined, { native: true, save, errors })([picture, picture], [], readerFor);
+  assert.deepEqual(errors, []);
+});
+
 test("a file named __proto__ is kept in a zipped download", async () => {
   const saved: Blob[] = [];
   const downloadLibraryItems = loadDownloads(fflate, saved, { uniqueFileNames });
@@ -685,7 +913,7 @@ test("cancelling the directory picker stops a batch without fetching or saving i
   let lookups = 0;
   const download = loadDownloads({}, [], {}, undefined, undefined, {
     native: true,
-    nativeFiles,
+    nativeFiles: { ...nativeFiles, downloadUrl: async () => { calls.push("example"); return undefined; } },
     errors,
     downloadUrl: async () => {
       lookups += 1;
@@ -695,7 +923,7 @@ test("cancelling the directory picker stops a batch without fetching or saving i
   await download([
     { id: "image:first", name: "first.png", sizeBytes: 1 },
     { id: "image:second", name: "second.png", sizeBytes: 1 },
-  ]);
+  ], [cat]);
   assert.deepEqual(calls, ["pick_native_download_directory"]);
   assert.equal(lookups, 0);
   assert.deepEqual(errors, []);
@@ -819,4 +1047,23 @@ test("cancelling a sequential export stops it and a later retry still saves ever
   cancel = false;
   await download(files);
   assert.deepEqual(names(saved), ["first.txt", "second.txt"]);
+});
+
+function loadDownloads(...args: Parameters<typeof loadActions>) {
+  return loadActions(...args).downloadLibraryItems;
+}
+
+test("Start chat reads selected examples alongside uploads under the same file limit", async () => {
+  const chats: string[][] = [];
+  const { chatAboutItems } = loadActions({}, [], {}, undefined, undefined, {
+    handoff: (files) => chats.push(files.map((file) => file.name)),
+  });
+  const upload = { name: "sunset.jpg", sizeBytes: 2 };
+  await chatAboutItems(() => {}, [upload, cat]);
+  await chatAboutItems(() => {}, [cat]);
+  await chatAboutItems(() => {}, [upload, { ...cat, bytes: 21 * 1024 * 1024 }]);
+  assert.deepEqual(chats, [["sunset.jpg", "cat.webp"], ["cat.webp"], ["sunset.jpg"]]);
+  const examples = Array.from({ length: 10 }, (_, i) => ({ ...cat, id: String(i) }));
+  await chatAboutItems(() => {}, [upload, ...examples]);
+  assert.deepEqual(chats[3], ["sunset.jpg", ...examples.slice(0, 9).map((e) => e.id + ".webp")]);
 });

@@ -250,6 +250,7 @@ class TestValidateTranslatesManualNgl(unittest.TestCase):
 @pytest.mark.parametrize("mode", ["auto", "manual"])
 def test_validate_preserves_gpu_layer_keyword_intent(flag, value, layers, mode):
     route = _load_route_module("inf_route_ngl_keywords")
+    route._gpu_card_count = lambda *_a, **_k: 2
     args = [flag, value]
     seen = TestValidateTranslatesManualNgl()._validate(
         route,
@@ -279,6 +280,7 @@ def test_load_normalizes_gpu_layer_keywords_before_model_work(monkeypatch, value
         return None
 
     monkeypatch.setattr(route, "_resolve_model_identifier_for_request", capture)
+    monkeypatch.setattr(route, "_gpu_card_count", lambda *_a, **_k: 2)
     monkeypatch.setattr(route, "_lease_ollama_model_ref", no_ollama_lease)
     monkeypatch.setattr(route, "_as_ollama_manifest_request", lambda request: request)
     monkeypatch.setattr(route, "_as_local_scan_folder_request", lambda request, owner: request)

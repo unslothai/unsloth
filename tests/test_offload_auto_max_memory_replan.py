@@ -10,6 +10,7 @@ pytest.importorskip("peft")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_offload_auto_adapter_replan as base  # noqa: E402
+from source_segments import top_level_code
 
 CAP_NAMES = (
     "remember_offload_max_memory",
@@ -48,14 +49,11 @@ def _harness(layer_bytes, free_after_load):
         ),
         device = torch.device,
     )
-    tree = ast.parse(base.SRC)
-    for node in tree.body:
-        if isinstance(node, ast.FunctionDef) and node.name in CAP_NAMES:
-            exec(ast.get_source_segment(base.SRC, node), ns)
+    for _, code in top_level_code(base.SRC, CAP_NAMES):
+        exec(code, ns)
     # Re-exec the functions that name the helpers, so they bind the faked torch.
-    for node in tree.body:
-        if isinstance(node, ast.FunctionDef) and node.name in base.NAMES:
-            exec(ast.get_source_segment(base.SRC, node), ns)
+    for _, code in top_level_code(base.SRC, base.NAMES):
+        exec(code, ns)
     return ns, state
 
 
@@ -160,15 +158,14 @@ def _embedding_check(
     import torch
 
     ns = {"_OFFLOAD_EMBEDDING_AUTO": "auto"}
-    tree = ast.parse(base.SRC)
-    for node in tree.body:
-        if isinstance(node, ast.FunctionDef) and node.name in CAP_NAMES + (
-            "_wrapper_chain",
-            "_host_embedding_saves_nothing",
-            "offload_embedding_if_tight",
-            "embedding_tight_at_load",
-        ):
-            exec(ast.get_source_segment(base.SRC, node), ns)
+    names = CAP_NAMES + (
+        "_wrapper_chain",
+        "_host_embedding_saves_nothing",
+        "offload_embedding_if_tight",
+        "embedding_tight_at_load",
+    )
+    for _, code in top_level_code(base.SRC, names):
+        exec(code, ns)
     moved = []
     ns.update(
         torch = types.SimpleNamespace(
@@ -181,6 +178,7 @@ def _embedding_check(
             ),
             device = torch.device,
         ),
+        cuda_mem_get_info = lambda device = None: (card_free, CARD),
         _shares_host_memory = lambda device: shared,
         estimate_training_reserve_bytes = object(),
         usable_cuda_bytes = lambda device: card_free if fraction_free is None else fraction_free,

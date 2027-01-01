@@ -12,6 +12,8 @@ from core.inference import diffusion_memory as mem
 from core.inference.diffusion import DiffusionBackend, _LoadingState
 from utils.hardware import hardware as hw
 
+from ._whole_model_files import write_whole  # noqa: E402
+
 _DETECTED = (
     "IS_ROCM",
     "DEVICE",
@@ -160,7 +162,7 @@ def test_a_load_that_fails_after_its_pins_started_returns_the_locked_ram(
     import gc
     import weakref
 
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     copies: list = []
     alive_at_release: list = []
 
@@ -211,7 +213,7 @@ def test_inner_cleanup_is_left_to_the_requesting_caller_on_rocm(
 ):
     from core.inference import diffusion_failed_load_cleanup as flc
 
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     cleared: list = []
     monkeypatch.setattr(dmod, "clear_gpu_cache", lambda: cleared.append(1))
 

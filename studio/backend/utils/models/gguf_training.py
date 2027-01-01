@@ -60,7 +60,9 @@ def gguf_training_platform_block() -> Optional[str]:
 def gguf_training_block_reason(gguf_path: str | os.PathLike) -> Optional[str]:
     from utils.models.gguf_metadata import read_gguf_general_metadata
 
-    meta = read_gguf_general_metadata(os.fspath(gguf_path))
+    meta = read_gguf_general_metadata(
+        os.fspath(gguf_path), keys = frozenset({"general.architecture", "general.type"})
+    )
     if meta is None:
         return "This GGUF file could not be read."
     kind = (meta.get("general.type") or "model").strip().lower()
@@ -159,8 +161,10 @@ def find_in_hf_cache(
         or not filename
     ):
         return None
+    from utils.paths.path_utils import names_own_place
+
     rel = Path(filename)
-    if rel.is_absolute() or ".." in rel.parts:
+    if names_own_place(rel) or ".." in rel.parts:
         return None
     from utils.models.model_config import _iter_hf_cache_snapshots
 

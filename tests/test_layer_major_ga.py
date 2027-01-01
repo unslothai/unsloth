@@ -45,8 +45,7 @@ def ga(monkeypatch):
     assert mod.run_layer_major is engine.run_layer_major
     # Loading by path breaks a relative import; windows must not be sized against the host's GPU.
     monkeypatch.setattr(mod, "_usable_cuda_bytes", lambda device: 1 << 40)
-    # Patch transformers.Trainer itself, as Unsloth does; monkeypatch restores what was there. From the plain
-    # methods: on a Trainer that an earlier test patched, the patch takes its work as done and `mod` never runs.
+    # From plain methods: an already patched Trainer would skip `mod`.
     for name in ("__init__", "training_step", "get_batch_samples", "train"):
         plain = inspect.unwrap(getattr(transformers.Trainer, name))
         if plain.__name__ == "_unsloth_get_batch_samples":
@@ -1833,6 +1832,41 @@ def test_steps_whose_inputs_do_not_fit_together_window_over_groups(
     _same(base, run)
 
 
+@pytest.mark.parametrize("window_s, windows", [(1.3, 3), (0.5, 8)])
+def test_auto_times_groups_that_leave_a_micro_batch_over(
+    ga, tmp_path, monkeypatch, capsys, window_s, windows
+):
+    mod, engine = ga
+    _needs_rng_plans(mod)
+    base = _train(mod, tmp_path, monkeypatch, "0", steps = 10, ga = 3)
+    real = mod._fits
+    monkeypatch.setattr(
+        mod,
+        "_fits",
+        lambda model, layers, samples, peak = None, router = False: (
+            real(model, layers, samples, peak, router) if len(samples) <= 2 else (False, "too long")
+        ),
+    )
+    clock = [0.0]
+
+    def perf_counter():
+        state = _LAST[0].__dict__.get("_unsloth_layer_major_timing") if _LAST else None
+        begins = sys._getframe(1).f_code.co_name == "_timing_step_begin"
+        if not begins and state is not None and state["calls"] == state["n"]:
+            clock[0] += window_s if state["kind"] == "win" else 1.0
+        return clock[0]
+
+    monkeypatch.setattr(mod, "time", types.SimpleNamespace(perf_counter = perf_counter))
+    engine.layer_major_stats(reset = True)
+    capsys.readouterr()
+    run = _train(mod, tmp_path, monkeypatch, "auto", steps = 10, ga = 3, stall = 50.0)
+    out = capsys.readouterr().out
+    assert "groups of 2 micro-batches" in out
+    assert engine.layer_major_stats()["windows"] == windows, out
+    assert ("layer-major steps took" in out) == (window_s > 1.0), out
+    _same(base, run)
+
+
 def test_groups_with_dropout_continue_the_generators_bitwise(ga, tmp_path, monkeypatch):
     mod, engine = ga
     _needs_rng_plans(mod)
@@ -1913,6 +1947,7 @@ def test_a_later_group_that_rolls_back_leaves_the_earlier_group_and_runs_the_res
     engine.layer_major_stats(reset = True)
     run = _train(mod, tmp_path, monkeypatch, "1", steps = 2, ga = 4)
     assert calls == [2, 2, 2, 2], calls
+    assert _LAST[0].__dict__["_unsloth_last_micro_step"] == 1
     assert engine.layer_major_stats()["windows"] == 2
     assert filed and not any(filed), filed
     _same(base, run)

@@ -17,7 +17,7 @@ export function onNativeViewsClosed(listener: () => void): void {
 export async function clearNativeBrowsingData(): Promise<void> {
   if (!isTauri) return;
   const { invoke } = await import("@tauri-apps/api/core");
-  // A failed probe must fail clearing.
+  // Probe errors must fail clearing.
   if (!(await invoke<boolean>("browser_view_supported"))) return;
   clearing = true;
   try {

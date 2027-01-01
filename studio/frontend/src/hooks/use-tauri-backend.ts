@@ -124,6 +124,12 @@ function externalConflictMessage(preflight: DesktopPreflightResult) {
     : "An Unsloth server for this install is already running from a terminal. Stop that server, or run `unsloth studio update` from that terminal before using the desktop app.";
 }
 
+interface RepairOptions {
+  forceInstaller?: boolean;
+  fullInstall?: boolean;
+  preflightReason?: string | null;
+}
+
 export function useTauriBackend(shellReady = false) {
   const [status, setStatus] = useState<BackendStatus>("checking");
   const statusRef = useRef<BackendStatus>(status);
@@ -210,6 +216,7 @@ export function useTauriBackend(shellReady = false) {
   const elevationResumeRef = useRef<"install" | "repair" | null>(null);
   const chatOnlyRef = useRef(false);
   const forcedRepairRef = useRef(false);
+  const fullInstallRef = useRef(false);
   const repairReasonRef = useRef<string | null>(null);
   const allowHeldRuntimeRepairRef = useRef(false);
   const preflightInFlightRef = useRef(false);
@@ -470,8 +477,8 @@ export function useTauriBackend(shellReady = false) {
     startingRef.current = false;
   }
 
-  // forceInstaller (set only by manual repair) skips `studio update`, which would keep a CPU-only PyTorch.
-  async function startRepair(options?: { forceInstaller?: boolean; preflightReason?: string | null }) {
+  // forceInstaller (manual repair only) skips `studio update`, which would keep a CPU-only PyTorch.
+  async function startRepair(options?: RepairOptions) {
     if (repairInFlightRef.current) return;
     repairInFlightRef.current = true;
     let ownsRepair = true;
@@ -488,11 +495,13 @@ export function useTauriBackend(shellReady = false) {
   }
 
   async function runRepair(
-    options?: { forceInstaller?: boolean; preflightReason?: string | null },
+    options?: RepairOptions,
     releaseRepair: () => void = () => {},
   ) {
     const forceInstaller = options?.forceInstaller ?? false;
     forcedRepairRef.current = forceInstaller;
+    const fullInstall = options?.fullInstall ?? false;
+    fullInstallRef.current = fullInstall;
     repairReasonRef.current = options?.preflightReason ?? null;
     elevationResumeRef.current = null;
     setCurrentStepIndex(-1);
@@ -508,7 +517,7 @@ export function useTauriBackend(shellReady = false) {
 
     const { invoke } = await import("@tauri-apps/api/core");
     try {
-      await invoke("start_managed_repair", { forceInstaller });
+      await invoke("start_managed_repair", { forceInstaller, fullInstall });
       recordRuntimeRepair(repairReasonRef.current);
       // Otherwise Export stays disabled after Repair adds PyTorch.
       invalidateHardwareInfo();
@@ -664,12 +673,18 @@ export function useTauriBackend(shellReady = false) {
     stopManagedEnvironmentWait();
     seenStepsRef.current.clear();
     if (resumeForcedRepair) {
-      void startRepair({ forceInstaller: true });
+      void startRepair({ forceInstaller: true, fullInstall: fullInstallRef.current });
       return;
     }
     allowHeldRuntimeRepairRef.current = true;
     checkInstallAndStart();
   }, []);
+
+  // The installer has put the old environment back, so a failed upgrade need not end in Retry.
+  const keepCurrentInstall = useCallback(() => {
+    forcedRepairRef.current = false;
+    retry();
+  }, [retry]);
 
   const retryInstall = useCallback(async () => {
     const resume = elevationResumeRef.current;
@@ -692,7 +707,10 @@ export function useTauriBackend(shellReady = false) {
     setBackendStatus("not-installed");
   }, []);
 
+  const approvingElevationRef = useRef(false);
   const approveElevation = useCallback(async () => {
+    if (approvingElevationRef.current) return;
+    approvingElevationRef.current = true;
     const resume = elevationResumeRef.current ?? "install";
     try {
       const { invoke } = await import("@tauri-apps/api/core");
@@ -703,6 +721,7 @@ export function useTauriBackend(shellReady = false) {
       if (resume === "repair") {
         await startRepair({
           forceInstaller: forcedRepairRef.current,
+          fullInstall: fullInstallRef.current,
           preflightReason: repairReasonRef.current,
         });
       } else {
@@ -710,6 +729,8 @@ export function useTauriBackend(shellReady = false) {
       }
     } catch (e) {
       setBackendError(String(e), resume === "repair" ? "repair-error" : "install-error");
+    } finally {
+      approvingElevationRef.current = false;
     }
   }, [elevationPackages]);
 
@@ -910,7 +931,7 @@ export function useTauriBackend(shellReady = false) {
     externalServerPort,
     currentStepIndex, progressDetail, startupMessage, elevationPackages,
     startServer, stopServer, startInstall, stopAttachedServerAndUpdate, takeUpdateIntent,
-    retry, retryInstall, approveElevation, copyDiagnostics,
+    retry, keepCurrentInstall, retryInstall, approveElevation, copyDiagnostics,
     startRepair,
   };
 }

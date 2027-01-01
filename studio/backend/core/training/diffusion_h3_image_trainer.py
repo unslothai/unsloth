@@ -14,6 +14,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Optional
 
+from core.inference.diffusion_fast_load import mapped_upload
 from core.training.diffusion_gc_budget import (
     OUT_OF_MEMORY,
     BudgetedSteps,
@@ -188,10 +189,12 @@ def load_picture(path: str, resolution: int):
     """Float [1, H, W, 3] in [0, 1], cover-resized and centre-cropped onto its canvas."""
     import numpy as np
     import torch
-    from PIL import Image, ImageOps
+    from PIL import Image
+    from core.inference.mcp_images import flattened_rgb
+    from utils.upright import open_upright
 
-    with Image.open(path) as im:
-        image = ImageOps.exif_transpose(im).convert("RGB")
+    with open_upright(path) as im:
+        image = flattened_rgb(im, background = (255, 255, 255))
     w, h = canvas_for(image.width, image.height, resolution)
     scale = max(w / image.width, h / image.height)
     sw, sh = max(w, math.ceil(image.width * scale)), max(h, math.ceil(image.height * scale))
@@ -511,7 +514,8 @@ def _free_gb(device) -> Optional[float]:
     import torch
     try:
         if device == "cuda":
-            free, _total = torch.cuda.mem_get_info()
+            from core.inference.diffusion_memory import cuda_mem_get_info
+            free, _total = cuda_mem_get_info()
             return free / 1024**3
         if device == "xpu":
             props = torch.xpu.get_device_properties()
@@ -564,13 +568,30 @@ def _open_h3_image_cache(
         return None
 
 
+def _flattened_key(path: str) -> tuple[str, ...]:
+    from PIL import Image
+
+    from core.inference.mcp_images import flatten_background
+
+    try:
+        with Image.open(path) as im:
+            changed = im.mode.startswith("I;16") or flatten_background(im) is not None
+    except Exception:  # noqa: BLE001 -- load_picture raises the real error
+        return ()
+    return ("flat",) if changed else ()
+
+
 def _picture_key(pcache, path: str, resolution: int) -> Optional[str]:
     """The canvas follows from the picture's bytes and the resolution, so the key needs only those."""
     if pcache is None:
         return None
     try:
         return pcache.entry_key(
-            "h3img", _H3_IMAGE_LATENT_CACHE_VERSION, str(path), f"r{int(resolution)}"
+            "h3img",
+            _H3_IMAGE_LATENT_CACHE_VERSION,
+            str(path),
+            f"r{int(resolution)}",
+            *_flattened_key(path),
         )
     except OSError:
         # load_picture raises the real error for an unreadable picture.
@@ -613,7 +634,8 @@ def _prepare_h3_image_conditioning(
     if missing:
         with isolated_sampling(device, False):
             encoder, tokenizer, processor = load_text_encoder(cfg, root)
-            encoder.to(device)
+            with mapped_upload([encoder], device):
+                encoder.to(device)
             # The load can change the revision or fall back to bf16: drop hits served under another namespace.
             if pcache is not None:
                 fresh = _open_h3_image_cache(
@@ -655,7 +677,8 @@ def _prepare_h3_image_conditioning(
             vae = h3i.load_h3_image_vae(root)
     cache = []
     if len(entries) < len(paths):
-        vae.to(device)
+        with mapped_upload([vae], device):
+            vae.to(device)
     for i, path in enumerate(paths):
         entry = entries.get(i)
         if entry is None:
@@ -837,7 +860,8 @@ def _train(cfg, pairs, rng, device, on_event, _check_stop, _save_on_stop):
                 transformer, layout, x.to(compute_dtype), _embeds(prompt), text_embeds, float(t), k
             )
             x = sched.step(v.to(compute_dtype).float(), t, x)[0]
-        vae.to(device)
+        with mapped_upload([vae], device):
+            vae.to(device)
         try:
             lmean = torch.tensor(vae.config.latents_mean, device = device).view(1, -1, 1, 1)
             lstd = torch.tensor(vae.config.latents_std, device = device).view(1, -1, 1, 1)

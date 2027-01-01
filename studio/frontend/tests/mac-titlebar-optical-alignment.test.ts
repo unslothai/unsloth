@@ -31,11 +31,10 @@ test("mac titlebar navigation shifts buttons with centered glyphs", async () => 
 });
 
 test("mac chat and media headers share the lowered control row", async () => {
-  const [provider, chat, images, video] = await Promise.all([
+  const [provider, chat, media] = await Promise.all([
     atDefaultUiScale(readSrc("app/provider.tsx")),
     atDefaultUiScale(readSrc("features/chat/chat-page.tsx")),
-    atDefaultUiScale(readSrc("features/images/images-page.tsx")),
-    atDefaultUiScale(readSrc("features/video/video-page.tsx")),
+    atDefaultUiScale(readSrc("features/create/create.css")),
   ]);
 
   const macStyle = provider.match(
@@ -43,9 +42,10 @@ test("mac chat and media headers share the lowered control row", async () => {
   )?.[0];
   assert.ok(macStyle);
   assert.match(macStyle, /"--studio-chat-header-padding-top": "7px"/);
-  for (const page of [chat, images, video]) {
+  for (const page of [chat, media]) {
     assert.match(page, /var\(--studio-chat-header-padding-top,/);
   }
+  assert.match(media, /:has\(\[data-create-header="shared"\]\) \{\s*--create-air: 0px;/);
 });
 
 // Assert the fallback is built from the same constant; retyped values diverge at other zooms.
@@ -73,4 +73,14 @@ test("mac native chrome clearance stays fixed across interface scales", async ()
   assert.doesNotMatch(provider, /--studio-native-titlebar-height, 34px/);
   assert.doesNotMatch(provider, /--studio-native-traffic-light-inset, 78px/);
   assert.match(provider, PORTALLED_NATIVE_TITLEBAR_PATTERN);
+});
+
+test("the browser tab bar makes room for the window's edge in a window, not in full screen", () => {
+  const app = readSrc("app/provider.tsx");
+  const mac = app.slice(app.indexOf("const MAC_NATIVE_CHROME_STYLE = {"), app.indexOf("const CUSTOM_CHROME_STYLE = {"));
+  assert.match(mac, /"--studio-window-edge": "1px"/);
+  assert.match(app, /nativeMacControlsHidden\s*\? \(\{\s*\.\.\.MAC_NATIVE_CHROME_STYLE,[^}]*"--studio-window-edge": "0px"/);
+  assert.equal(app.match(/--studio-window-edge/g)?.length, 2, "no other system has the edge");
+  const panel = readSrc("features/browser/browser-panel.tsx");
+  assert.match(panel, /\+1px-var\(--studio-window-edge,0px\)\)\] pt-\(--studio-window-edge\)/);
 });

@@ -13,6 +13,7 @@ import { writeBranchHead } from "@/features/chat/utils/branch-head";
 import { useT } from "@/i18n";
 import { errorMessage } from "@/lib/error-message";
 import { createNavigationNonce } from "@/lib/navigation-nonce";
+import { isTauri } from "@/lib/api-base";
 import { downloadBlobStreaming, isDownloadCancelled } from "@/lib/native-files";
 import { openFilePicker } from "@/lib/open-file-picker";
 import { toast } from "@/lib/toast";
@@ -64,7 +65,7 @@ async function characterChatInput(characterIds: string[]) {
   // Not the selected model: that can still be the one of the saved chat being left.
   const { modelId, ggufVariant } = runtime.newChatModel;
   const newChat = { ...runtime, activeGgufVariant: ggufVariant, params: { ...runtime.params, checkpoint: modelId } };
-  const connection = parseExternalModelId(ownAnsweringModel(cast[0], newChat) ?? modelId);
+  const connection = parseExternalModelId(ownAnsweringModel(cast[0], newChat)?.id ?? modelId);
   const provider = useExternalProvidersStore.getState().providers.find(({ id }) => id === connection?.providerId);
   return {
     characterIds,
@@ -188,7 +189,7 @@ export async function exportCharacter(character: Character, format: "png" | "jso
   try {
     const { blob, filename } = await charactersApi.exportCharacter(character.id, format);
     await downloadBlobStreaming(blob, filename);
-    toast.success(t("characters.exported", { name: filename }));
+    if (!isTauri) toast.success(t("characters.exported", { name: filename }));
   } catch (error) {
     if (isDownloadCancelled(error)) return;
     toast.error(t("characters.exportFailed"), { description: errorMessage(error) });
@@ -248,6 +249,8 @@ export async function makePersonaFromCharacter(character: Character, t: T): Prom
         "{{user}}",
         "{{char}}",
       ),
+      isDefault: true,
+      characterId: character.id,
     });
     if (!sameSession()) return;
     const store = useCharactersStore.getState();

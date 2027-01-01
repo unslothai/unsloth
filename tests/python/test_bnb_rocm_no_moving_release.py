@@ -55,21 +55,19 @@ def test_install_sh_forces_a_reinstall_only_over_the_moving_release(tmp_path, di
         )
         if direct_url:
             (info / "direct_url.json").write_text('{"url": "%s"}' % direct_url)
-    log = tmp_path / "pip.log"
-    shim = tmp_path / "python"
-    shim.write_text(
-        f'#!/bin/sh\n[ "$1" = -m ] && {{ echo "$@" >> "{log}"; exit 0; }}\n'
-        f'exec "{env_dir}/bin/python" "$@"\n'
-    )
-    shim.chmod(0o755)
+    log = tmp_path / "uv.log"
     sh = (ROOT / "install.sh").read_text(encoding = "utf-8")
     body = re.search(r"^_install_bnb_rocm\(\) \{.*?^\}", sh, re.S | re.M).group(0)
     spec = re.search(r"^_BNB_ROCM_PYPI_FALLBACK=.*$", sh, re.M).group(0)
     script = (
         "substep() { :; }; _warn_bnb_no_rocm_binary() { :; }\n"
-        f'run_install_cmd() {{ shift; "$@"; }}\n{spec}\n{body}\n_install_bnb_rocm label "{shim}"\n'
+        f'uv() {{ echo "$@" >> "{log}"; }}\n'
+        f'run_install_cmd() {{ shift; "$@"; }}\n{spec}\n{body}\n_install_bnb_rocm label "{env_dir}/bin/python"\n'
     )
     subprocess.run(["bash", "-eu", "-c", script], check = True)
-    installs = [line for line in log.read_text().splitlines() if " install " in line]
-    assert len(installs) == 1 and installs[0].endswith("--no-deps bitsandbytes>=0.50.2")
-    assert ("--force-reinstall" in installs[0]) is forced
+    # uv, whose cache a second run of the installer finds: pip fetched 50 MB each time.
+    installs = log.read_text().splitlines()
+    assert len(installs) == 1 and installs[0].startswith("pip install ")
+    assert installs[0].endswith("--no-deps bitsandbytes>=0.50.2")
+    assert ("--reinstall-package=bitsandbytes" in installs[0]) is forced
+    assert "--no-cache" not in installs[0]

@@ -11,6 +11,7 @@ import ntpath
 import os
 import platform
 import re
+import sqlite3
 import stat as stat_module
 import sys
 import threading
@@ -20,7 +21,13 @@ import tempfile
 
 from loggers import get_logger
 from utils.account_context import current_account, is_owner_context
-from utils.paths.path_utils import drop_appledouble_metadata, host_normalize_path
+from utils.paths.path_utils import (
+    drop_appledouble_metadata,
+    host_normalize_path,
+    is_network_or_device_path,
+    is_path_within,
+    names_own_place,
+)
 from utils.paths.private_tmp import private_tmp_dir, private_tmp_path
 from utils.scan_memo import memoized
 
@@ -81,7 +88,7 @@ _recorded_master_lock = threading.Lock()
 
 
 def _studio_root_without_master() -> Path:
-    """Excludes the master root, so the note reader never recurses into studio_root()."""
+    """Excludes the master root so the note reader never recurses into studio_root()."""
     override = (os.environ.get("UNSLOTH_STUDIO_HOME") or "").strip()
     if not override:
         override = (os.environ.get("STUDIO_HOME") or "").strip()
@@ -232,7 +239,6 @@ def llama_slot_cache_root() -> Path:
 
 
 def vulkan_kernel_cache_root() -> Path:
-    """Dir llama-server keeps its translated Vulkan shaders in, for the next start."""
     return cache_root() / "vulkan-kernels"
 
 
@@ -338,7 +344,6 @@ def _windows_documents_dir() -> Path | None:
             winreg.HKEY_CURRENT_USER,
             r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
         ) as key:
-            # "Personal" is Documents.
             value, kind = winreg.QueryValueEx(key, "Personal")
     except OSError:
         return None
@@ -413,7 +418,7 @@ def _mkdir(path: Path) -> Path:
 
 
 class RetiredAccountError(RuntimeError):
-    """Raised for a write to an account whose private roots are retired."""
+    """Raised on writes to an account with retired roots."""
 
 
 root_retirement_lock = threading.RLock()
@@ -504,7 +509,6 @@ def _existing_dirs(candidates: Iterable[str | Path], *, resolve: bool) -> list[P
 
 
 def _lmstudio_downloads_folder() -> str:
-    """LM Studio may write a BOM."""
     settings_path = Path.home() / ".lmstudio" / "settings.json"
     if not settings_path.is_file():
         return ""
@@ -566,7 +570,7 @@ def _hermes_root() -> Path:
 
 
 def hermes_model_dirs() -> list[Path]:
-    """Also scans the native home, since `unsloth start hermes` points HERMES_HOME at a throwaway dir."""
+    """Also scans the native home, as `unsloth start hermes` points HERMES_HOME at a throwaway dir."""
     return _existing_dirs(
         [_hermes_root() / "models", _hermes_native_home() / "models"],
         resolve = False,
@@ -605,7 +609,7 @@ def _omlx_configured_dirs(base: Path) -> list[str]:
 
 
 def omlx_model_dirs() -> list[Path]:
-    """Drops the LM Studio folder to avoid a double scan, but keeps HF cache roots."""
+    """Drops the LM Studio folder to avoid double scans, but keeps HF cache roots."""
     base = _omlx_base_path()
     env_dirs = [d.strip() for d in os.environ.get("OMLX_MODEL_DIR", "").split(",") if d.strip()]
     candidates: list[str | Path] = env_dirs or _omlx_configured_dirs(base) or [base / "models"]
@@ -666,7 +670,7 @@ def _portable_cache_defaults(root: Path) -> dict[str, str]:
 
 
 def _triton_cache_defaults(root: Path) -> dict[str, str]:
-    """Pins these, not TRITON_HOME, which would also move ~/.triton/override and silently drop kernel overrides."""
+    """Not TRITON_HOME: it would also move ~/.triton/override, silently dropping kernel overrides."""
     if (os.environ.get("TRITON_HOME") or "").strip():
         return {}
     return {
@@ -820,7 +824,7 @@ def _torch_version_fields() -> dict[str, str]:
 
 
 def _torch_accelerator_tag(fields: dict[str, str]) -> str:
-    """Unlike cpp_extension's 'cpu' when version.cuda is unset, tags ROCm/XPU; hip first, as torch main does."""
+    """Tags ROCm/XPU too; hip first, as torch main does."""
     for field, prefix in (("hip", "rocm"), ("cuda", "cu"), ("xpu", "xpu")):
         value = fields.get(field)
         if not value or value == "None":
@@ -863,7 +867,7 @@ _TOOLCHAIN_PATH_KEYS = frozenset(
 
 
 def _usable_dir(value: str) -> bool:
-    """Write probe: a read-only dir passes makedirs(exist_ok) yet fails every later write."""
+    """Write probe: a read-only dir passes makedirs(exist_ok) yet fails later writes."""
     try:
         if not Path(value).is_dir():
             return False
@@ -993,7 +997,7 @@ def parseable_cache_fallback(key: str, intended: str) -> str | None:
 
 
 def _use_studio_uv_tools() -> None:
-    """Keyed on installer-made uv/ and python/; default root gets python/ only if uv's Python dir was unwritable (#22156)."""
+    """Keyed on installer-made uv/ and python/; default root has python/ only if uv's Python dir was unwritable (#22156)."""
     root = studio_root()
     uv_dir = root / "uv"
     if (uv_dir / ("uv.exe" if os.name == "nt" else "uv")).is_file():
@@ -1031,9 +1035,8 @@ def _setup_cache_env() -> None:
     for key, value in defaults.items():
         # Blank counts as unset: KEY= would put an empty entry on sys.path.
         inherited = (os.environ.get(key) or "").strip()
-        # Inherited values win unless C++ builders can't parse them; refused at use time, as Windows persists stale ones.
+        # Inherited values win unless C++ builders can't parse them; checked at use, as Windows persists stale ones.
         if inherited and _toolchain_unsafe(key, inherited):
-            # Seeded from the default so healed and clean installs share one directory.
             fallback = parseable_cache_fallback(key, value)
             logger.debug(
                 "refusing inherited %s=%s: the C++ builders cannot paste it into a command line "
@@ -1078,7 +1081,7 @@ def _setup_cache_env() -> None:
                 except FileExistsError:
                     created = False
                 if key == "UNSLOTH_COMPILE_LOCATION" and created:
-                    # The marker licenses cleanup rmtree, so write it only when this call made the dir.
+                    # The marker licenses cleanup rmtree: write it only if this call made the dir.
                     from utils.cache_cleanup import CACHE_MARKER
                     (Path(value) / CACHE_MARKER).touch(exist_ok = True)
             except (OSError, ImportError):
@@ -1140,7 +1143,21 @@ def _is_absolute_user_path(path: Path) -> bool:
     return path.is_absolute() and PurePosixPath(expanded).is_absolute()
 
 
+def share_outside_account(path, *also_allowed) -> bool:
+    """Judged by text: realpath() alone makes Windows sign in to the share's host (NTLM)."""
+    if is_owner_context() or not is_network_or_device_path(path):
+        return False
+    roots = (workspace_root(), project_workspaces_root(), tmp_root(), *also_allowed)
+    return not any(
+        is_path_within(path, spelling, allow_root = True, pathmod = os.path)
+        for root in roots
+        for spelling in (root, os.path.realpath(root))
+    )
+
+
 def _assert_contained(resolved: Path, root: Path) -> None:
+    if share_outside_account(resolved):
+        raise ValueError(f"path escapes the account workspace: {resolved!s}")
     try:
         resolved_real = Path(os.path.realpath(resolved))
         root_real = Path(os.path.realpath(root))
@@ -1157,6 +1174,8 @@ def _assert_contained(resolved: Path, root: Path) -> None:
 def within_account(path: Path) -> bool:
     if is_owner_context():
         return True
+    if share_outside_account(path):
+        return False
     try:
         real = Path(os.path.realpath(path))
     except OSError:
@@ -1186,7 +1205,7 @@ def resolve_under_root(
     root: Path,
     strip_prefixes: tuple[str, ...] = (),
 ) -> Path:
-    """Absolute paths are accepted only if under root, so re-resolving is idempotent."""
+    """Absolute paths only if under root, so re-resolving is idempotent."""
     if not path_value or not str(path_value).strip():
         return root
 
@@ -1209,7 +1228,7 @@ def resolve_under_root(
 
 
 def default_run_dir_name(model_name: str) -> str:
-    # Local paths collapse to their last component so a source cannot escape outputs_root.
+    # Local paths keep only their last component, so none escapes outputs_root.
     raw = str(model_name or "").strip()
     is_path = (
         "\\" in raw
@@ -1239,7 +1258,7 @@ def resolve_export_dir(path_value: str | None = None) -> Path:
 
 
 def resolve_export_write_dir(path_value: str | None = None) -> Path:
-    """An absolute path passes unchanged so a save can target another drive."""
+    """An absolute path passes unchanged, to save to another drive."""
     if not path_value or not str(path_value).strip():
         return exports_root()
     raw = str(path_value).strip()
@@ -1307,13 +1326,28 @@ def dataset_files_in_dir(directory: Path, splits: tuple[str, ...] = TRAIN_SPLITS
 
 
 def _refuse_network_share_dataset(raw: str) -> None:
-    """Refuse before realpath(): that alone makes Windows sign in to the share's host (NTLM)."""
+    """Refuse before realpath(): it makes Windows sign in to the share's host (NTLM)."""
     from utils.datasets.remote_images import is_network_share
     if is_network_share(raw) and not any(
         is_network_share(str(root))
         for root in (datasets_root(), dataset_uploads_root(), recipe_datasets_root())
     ):
         raise ValueError(f"dataset path must be relative or under a dataset root: {raw!r}")
+
+
+def linked_dataset(path: Path) -> Path | None:
+    if not is_owner_context() or not path.is_absolute():
+        return None
+    from storage.studio_db import list_linked_datasets
+
+    try:
+        linked = [row["path"] for row in list_linked_datasets()]
+        real = os.path.realpath(path)
+    except (OSError, sqlite3.Error):
+        return None
+    if any(is_path_within(real, root, allow_root = True) for root in linked):
+        return Path(real)
+    return None
 
 
 def resolve_dataset_path(path_value: str) -> Path:
@@ -1324,13 +1358,20 @@ def resolve_dataset_path(path_value: str) -> Path:
     path = Path(raw).expanduser()
     if ".." in path.parts:
         raise ValueError(f"dataset path may not contain '..' segments: {raw!r}")
-    if path.is_absolute():
+    if names_own_place(path):
+        # "D:name" depends on the working directory, so no root applies.
         for root_fn in (datasets_root, dataset_uploads_root, recipe_datasets_root):
+            if not path.root:
+                break
             try:
-                _assert_contained(path, root_fn())
-                return require_within_account(path)
+                candidate = root_fn() / path
+                _assert_contained(candidate, root_fn())
+                return require_within_account(candidate)
             except ValueError:
                 continue
+        linked = linked_dataset(path)
+        if linked is not None:
+            return linked
         raise ValueError(f"dataset path must be relative or under a dataset root: {raw!r}")
 
     parts = [part for part in Path(raw).parts if part not in ("", ".")]

@@ -62,3 +62,27 @@ def test_signed_plugin_dir_precedes_every_plugin_use(template: str, form: str) -
 def test_includes_come_after_the_signed_plugin_dir(template: str, form: str) -> None:
     mui = _line_of(template, "!include MUI2.nsh")
     assert _signed_dir_lines(template)[form] < mui
+
+
+def test_the_unsigned_language_plugin_is_packed_only_with_the_language_question(
+    template: str,
+) -> None:
+    lines = [line.strip() for line in template.splitlines()]
+    guard = '!if "${DISPLAYLANGUAGESELECTOR}" == "true"'
+    for macro in (
+        "!insertmacro MUI_RESERVEFILE_LANGDLL",
+        "!insertmacro MUI_LANGDLL_DISPLAY",
+        "!insertmacro MUI_UNGETLANGUAGE",
+    ):
+        assert lines.count(macro) == 1
+        at = lines.index(macro)
+        assert (lines[at - 1], lines[at + 1]) == (guard, "!endif"), macro
+
+
+def test_the_webview2_setup_runs_from_the_folder_that_nsis_deletes(template: str) -> None:
+    code = [line for line in template.splitlines() if not line.strip().startswith((";", "#"))]
+    assert not [line for line in code if "$TEMP" in line]
+    section = template[template.index("Section WebView2") :]
+    assert section.index("InitPluginsDir") < section.index("$PLUGINSDIR\\MicrosoftEdge")
+    # Quoted: the folder can hold a space, and Windows would try the part before it first.
+    assert """ExecWait '"$6" ${WEBVIEW2INSTALLERARGS} /install' $1""" in section

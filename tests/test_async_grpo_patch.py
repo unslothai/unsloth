@@ -25,6 +25,7 @@ NAMES = (
     "_without_instance_bound_methods",
     "_packed_seq_lengths_from_position_ids",
     "_is_unsloth_fast_backbone",
+    "_async_grpo_tree_paths",
     "_async_grpo_tree_segment_parents",
     "_forward_tree_unrolled",
     "_unsloth_async_grpo_lm_head",
@@ -837,10 +838,12 @@ def test_trl_118_rollout_worker_keeps_the_in_process_server_url(fake_trl):
         assert trainer.rollout_worker.config.vllm_server_base_url == server.url
         assert trainer.rollout_worker.config.max_concurrent_rollouts == 512
     external = _Trl118Config("o", vllm_server_base_url = "http://gpu-box:8000")
+    external.temperature = 1.0
     trainer = mod.AsyncGRPOTrainer(
         _fast_inference_peft(CausalLM(FastBackbone())), None, args = external
     )
-    assert trainer.rollout_worker.config is external
+    external.temperature = 0.25
+    assert vars(trainer.rollout_worker.config) == {**vars(external), "temperature": 1.0}
 
 
 def test_top_k_and_top_p_refused_when_trl_replays_sampling_masks(fast_inference_trl):

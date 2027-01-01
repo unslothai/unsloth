@@ -10,7 +10,7 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from pydantic import Field
 from starlette.datastructures import UploadFile
 
 from auth.authentication import get_current_subject
@@ -21,6 +21,7 @@ from core.inference.video_restyle import RestyleBusy, RestyleError
 from hub.services.models import account_access
 from state import active_generations
 from utils.account_context import account_thread, current_account_id
+from utils.lazy_model import BaseModel
 from utils.multi_model_settings import get_multi_model_mode
 from utils.upload_limits import VIDEO_RESTYLE_UPLOAD_MAX_BYTES
 

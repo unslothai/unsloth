@@ -945,3 +945,49 @@ def test_auto_renders_an_ungated_batch_size_one_clip_at_a_time(monkeypatch, save
         frames, audio = _clip(saved, video_id)
         solo_frames, solo_audio = _clip(saved, f"solo-{video_id}")
         assert np.array_equal(frames, solo_frames) and np.array_equal(audio, solo_audio)
+
+
+def test_a_gguf_with_a_flat_keyframe_row_loads_and_draws_the_same_clip(tmp_path, monkeypatch):
+    """Some releases store this [1, width] row flat: they load, and draw the same clip."""
+    gguf = pytest.importorskip("gguf")
+    import numpy as np
+    from core.inference.video_ltx25 import load_ltx25_transformer
+
+    backend = _backend(monkeypatch, [])
+    pipe = backend._state.pipe
+    model = pipe.transformer
+    model.register_to_config(use_keyframes_abs_pos_embedding = True)
+    model.save_config(tmp_path / "transformer")
+    marker = "keyframes_abs_pos_embedding"
+    width = model.config.num_attention_heads * model.config.attention_head_dim
+    row = np.arange(width, dtype = np.float32).reshape(1, width)
+    clips = []
+    for flat in (False, True):
+        path = tmp_path / f"ltx-2.5-distilled-{flat}.gguf"
+        writer = gguf.GGUFWriter(str(path), "ltxv")
+        writer.add_tensor(marker, row.ravel() if flat else row)
+        for name, value in model.state_dict().items():
+            array = value.cpu().numpy().copy()
+            if name == "caption_projection.linear_1.weight":
+                kind = gguf.GGMLQuantizationType.Q8_0
+                writer.add_tensor(name, gguf.quants.quantize(array, kind), raw_dtype = kind)
+            else:
+                writer.add_tensor(name, array)
+        writer.write_header_to_file()
+        writer.write_kv_data_to_file()
+        writer.write_tensors_to_file()
+        writer.close()
+        pipe.transformer = load_ltx25_transformer(
+            path,
+            base_repo = str(tmp_path),
+            torch_dtype = model.dtype,
+            is_gguf = True,
+            hf_token = None,
+            local_files_only = True,
+        )
+        actual = pipe.transformer.keyframes_abs_pos_embedding.detach().numpy()
+        np.testing.assert_array_equal(actual, row)
+        result = backend.generate(prompt = "a train", seed = 11, **_SHAPE)
+        clips.append(pickle.loads(result["mp4_bytes"]))
+    for before, after in zip(*clips):
+        np.testing.assert_array_equal(before, after)

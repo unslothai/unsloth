@@ -1,17 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Bounded async HTTP bridge for the orchestrator's synchronous generator API."""
-
 import asyncio
 import json
 import queue
 import re
 import threading
+from contextlib import aclosing
 
 import httpx
 
 from .http_stream import closing_response_lines
+from .inference_gate import gated_async_client
+from .llama_cpp import _local_ssl_context
 
 
 class EngineHTTPError(RuntimeError):
@@ -93,29 +94,34 @@ def engine_request_timeout():
     return httpx.Timeout(_DEFAULT_FIRST_TOKEN_TIMEOUT_S if value is None else value, connect = 5)
 
 
-def stream_chat_events(base_url, headers, payload, cancelled):
-    timeout = engine_request_timeout()
-    items = queue.Queue(maxsize = 64)
-    done = threading.Event()
-    stopped = threading.Event()
-    control = {}
-    errors = []
+def engine_client():
+    return gated_async_client(
+        trust_env = False, timeout = engine_request_timeout(), verify = _local_ssl_context()
+    )
 
-    async def consume():
-        control["loop"] = asyncio.get_running_loop()
-        control["task"] = asyncio.current_task()
-        if stopped.is_set() or cancelled():
-            return
-        async with httpx.AsyncClient(trust_env = False, timeout = timeout) as client:
+
+async def _close_when(cancelled, client):
+    while not cancelled():
+        await asyncio.sleep(0.1)
+    await client.aclose()
+
+
+async def chat_events(base_url, headers, payload, cancelled):
+    if cancelled():
+        return
+    async with aclosing(engine_client()) as client:
+        watcher = asyncio.create_task(_close_when(cancelled, client))
+        try:
             async with client.stream(
                 "POST", base_url + "/v1/chat/completions", headers = headers, json = payload
             ) as response:
                 if response.status_code != 200:
                     await response.aread()
                     raise EngineHTTPError(response.status_code, response.text)
-                lines = closing_response_lines(response)
-                try:
+                async with aclosing(closing_response_lines(response)) as lines:
                     async for line in lines:
+                        if cancelled():
+                            return
                         if not line.startswith("data:"):
                             continue
                         data = line[5:].strip()
@@ -126,13 +132,35 @@ def stream_chat_events(base_url, headers, payload, cancelled):
                         event = json.loads(data)
                         if not isinstance(event, dict):
                             raise RuntimeError("Engine returned an invalid stream event.")
-                        while items.full():
-                            if stopped.is_set() or cancelled():
-                                return
-                            await asyncio.sleep(0.02)
-                        items.put_nowait(event)
-                finally:
-                    await lines.aclose()
+                        yield event
+        except Exception:
+            if not cancelled():
+                raise
+        finally:
+            watcher.cancel()
+
+
+def stream_chat_events(base_url, headers, payload, cancelled):
+    items = queue.Queue(maxsize = 64)
+    done = threading.Event()
+    stopped = threading.Event()
+    control = {}
+    errors = []
+
+    async def consume():
+        control["loop"] = asyncio.get_running_loop()
+        control["task"] = asyncio.current_task()
+
+        def ended():
+            return stopped.is_set() or cancelled()
+
+        async with aclosing(chat_events(base_url, headers, payload, ended)) as events:
+            async for event in events:
+                while items.full():
+                    if ended():
+                        return
+                    await asyncio.sleep(0.02)
+                items.put_nowait(event)
 
     def run():
         try:

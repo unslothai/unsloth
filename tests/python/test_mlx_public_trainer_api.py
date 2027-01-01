@@ -1067,6 +1067,35 @@ def test_mlx_trainer_rejects_custom_data_collator():
         )
 
 
+def test_mlx_trainer_rejects_a_collator_that_makes_its_own_batches():
+    unsloth = _import_mlx_unsloth()
+    from transformers import DataCollatorForSeq2Seq, DataCollatorWithFlattening
+
+    class Same(DataCollatorForSeq2Seq):
+        pass
+
+    class Own(DataCollatorForSeq2Seq):
+        def __call__(
+            self,
+            features,
+            return_tensors = None,
+        ):
+            return super().__call__(features, return_tensors)
+
+    def trainer(collator):
+        return unsloth.UnslothTrainer(
+            model = _DummyModel(),
+            tokenizer = None,
+            train_dataset = [],
+            data_collator = collator,
+        )
+
+    for collator in (DataCollatorForSeq2Seq(None), Same(None), DataCollatorWithFlattening()):
+        assert trainer(collator) is not None
+    with pytest.raises(NotImplementedError, match = "data_collator"):
+        trainer(Own(None))
+
+
 def test_mlx_trainer_allows_text_completion_only_loss():
     unsloth = _import_mlx_unsloth()
 

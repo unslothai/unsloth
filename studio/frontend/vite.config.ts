@@ -11,22 +11,18 @@ import { childSelectorOrder } from "./vite-plugin-child-selectors";
 import { englishSplit } from "./vite-plugin-english-split";
 import { groupStateKeys } from "./vite-plugin-group-state";
 import { hasAnchorOrder } from "./vite-plugin-has-anchor";
+import { hasSelectorsApart, indexedSelectors } from "./vite-plugin-indexed-selectors";
 import { katexWoff2Only } from "./vite-plugin-katex-woff2";
 import { localeCatalogPreload } from "./vite-plugin-locale-preload";
 import { pdfData } from "./vite-plugin-pdf-data";
+import { plainTreeWalk } from "./vite-plugin-plain-tree-walk";
 import { preloadNonceInHead } from "./vite-plugin-preload-nonce";
 import { selectViewportStyle } from "./vite-plugin-select-style";
 import { joinStartFiles } from "./vite-plugin-start-files";
 import { viewportMediaGate } from "./vite-plugin-viewport-media";
 import { previewRuntime } from "./vite-preview-runtime.ts";
 
-// assistant-ui's tap re-rendered every message client on each streamed token (O(messages) per
-// token); the stand-in skips unchanged children (src/lib/assistant-ui-tap-resources.ts). Not a
-// resolve alias: on the dev server that also sends the app's own `@assistant-ui/tap` import to
-// tap's raw files, a second copy beside the one prebundled into assistant-ui, and the thread never
-// renders. The build resolves the stand-in with this plugin; on the dev server the dependency
-// optimizer does, for assistant-ui's imports and for the app's `@assistant-ui/tap` entry, so both
-// share the one prebundled copy.
+// Not an alias: in dev, a second tap copy loads and threads never render.
 const TAP_STAND_IN = new Map([
   ["@assistant-ui/tap", path.resolve(__dirname, "./src/lib/assistant-ui-tap.ts")],
   ["@assistant-ui/tap/react", path.resolve(__dirname, "./src/lib/assistant-ui-tap-react.ts")],
@@ -66,8 +62,8 @@ function smokeModuleDelay(): Plugin {
 export default defineConfig({
   cacheDir: process.env.VITE_TEST_CACHE_DIR || "node_modules/.vite",
   worker: { format: "es" },
-  plugins: [react(), tailwindcss(), childSelectorOrder(), hasAnchorOrder(), viewportMediaGate(), groupStateKeys(), selectViewportStyle(), { ...assistantUiTapStandIn(), apply: "build", enforce: "pre" }, smokeModuleDelay(), previewRuntime(), joinStartFiles(), chatPagePreload(), localeCatalogPreload(), englishSplit(), pdfData(), katexWoff2Only(), preloadNonceInHead()],
-  // Stops ancestor PostCSS configs leaking in.
+  plugins: [react(), tailwindcss(), childSelectorOrder(), hasAnchorOrder(), indexedSelectors(), viewportMediaGate(), hasSelectorsApart(), groupStateKeys(), selectViewportStyle(), { ...assistantUiTapStandIn(), apply: "build", enforce: "pre" }, smokeModuleDelay(), previewRuntime(), joinStartFiles(), chatPagePreload(), localeCatalogPreload(), englishSplit(), pdfData(), plainTreeWalk(), katexWoff2Only(), preloadNonceInHead()],
+  // Blocks ancestor PostCSS configs.
   css: {
     postcss: {
       plugins: [],
@@ -137,7 +133,7 @@ export default defineConfig({
       include: [/node_modules/, /@dagrejs\/dagre/, /@dagrejs\/graphlib/],
     },
     rolldownOptions: {
-      // import() of a static import splits extra startup chunks.
+      // import() of a static import adds startup chunks.
       onLog(level, log, handler) {
         if (log.code === "INEFFECTIVE_DYNAMIC_IMPORT") {
           throw new Error(log.message);

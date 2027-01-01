@@ -212,6 +212,8 @@ def test_a_driver_that_will_not_answer_is_left_alone(monkeypatch):
 @pytest.mark.parametrize("memory_mode", [None, "auto", "fast", "balanced", "low_vram"])
 @pytest.mark.parametrize("cpu_offload", [False, True])
 def test_no_offload_request_can_talk_a_shared_pool_into_it(monkeypatch, memory_mode, cpu_offload):
+    monkeypatch.setattr(memory_mod, "_cgroup_available_memory_mib", lambda: None)
+    monkeypatch.setattr(memory_mod, "_cgroup_memory_limit_mib", lambda: None)
     backend = DiffusionBackend()
     monkeypatch.setattr(backend, "_target_for_ordinal", lambda *_a, **_k: _target())
     monkeypatch.setattr(

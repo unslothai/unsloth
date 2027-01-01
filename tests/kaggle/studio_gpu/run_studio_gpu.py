@@ -457,6 +457,7 @@ class Payload:
             "environment": self.environment(),
             "config": {
                 "chat_model": self.args.chat_model,
+                "mtp_model": self.args.mtp_model,
                 "chat_variant": self.args.chat_variant,
                 "train_model": self.args.train_model,
                 "max_steps": self.args.max_steps,
@@ -786,19 +787,32 @@ class Payload:
                 detail["failures"].append(f"/v1/chat/completions returned HTTP {code}")
             elif not text.strip():
                 detail["failures"].append("the model on the GPU returned empty content")
-
-            spec = detail.get("spec_decoding") or {}
-            if "MTP" in (self.args.chat_model or "").upper() and spec.get("drafter_kind") != "mtp":
-                detail["failures"].append(
-                    f"--chat-model is {self.args.chat_model}, which was chosen to "
-                    f"exercise multi-token prediction, and Unsloth reports "
-                    f"spec_drafter_kind={spec.get('drafter_kind')!r} "
-                    f"(fallback_reason={spec.get('fallback_reason')!r}, "
-                    f"llama_cpp_supports_mtp={spec.get('supports_mtp')!r}). The "
-                    f"model served ordinary decoding, so nothing here covers the "
-                    f"MTP path and pointing at the MTP repo bought nothing"
-                )
         return self.record("gpu_inference", not detail["failures"], detail)
+
+    def assert_mtp_drafter(self) -> bool:
+        model = self.args.mtp_model
+        detail = self.load_model(model, variant = self.args.chat_variant, label = "mtp")
+        spec = detail["spec_decoding"]
+        if not detail["failures"] and spec.get("drafter_kind") != "mtp":
+            detail["failures"].append(
+                f"--mtp-model is {model}, which has an MTP head, and Unsloth reports "
+                f"spec_drafter_kind={spec.get('drafter_kind')!r} "
+                f"(fallback_reason={spec.get('fallback_reason')!r}, "
+                f"llama_cpp_supports_mtp={spec.get('supports_mtp')!r}), so nothing here "
+                f"covers the MTP path. Below 3B Auto leaves the MTP head out on purpose"
+            )
+        if not detail["failures"]:
+            code, payload = self.chat([{"role": "user", "content": "Count from 1 to 20."}])
+            text = ""
+            if code == 200 and isinstance(payload, dict):
+                choices = payload.get("choices") or [{}]
+                text = (choices[0].get("message") or {}).get("content") or ""
+            detail["generated"] = text[:200]
+            if code != 200:
+                detail["failures"].append(f"/v1/chat/completions returned HTTP {code}")
+            elif not text.strip():
+                detail["failures"].append("the model with the MTP drafter returned empty content")
+        return self.record("mtp_drafter", not detail["failures"], detail)
 
     def assert_server_flags(self) -> bool:
         failures: list[str] = []
@@ -2356,6 +2370,7 @@ class Payload:
     def execute_legs(self) -> int:
         available = {
             "auto_tensor_split": self.assert_auto_tensor_split,
+            "mtp_drafter": self.assert_mtp_drafter,
             "gpu_inference": self.assert_gpu_inference,
             "tool_calling": self.assert_tool_calling,
             "code_execution": self.assert_code_execution,
@@ -2407,6 +2422,9 @@ class Payload:
         self.assert_api_key()
 
         self.assert_tabs()
+
+        # Before GPU inference, which loads the chat model that the checks after it use.
+        self.assert_mtp_drafter()
 
         gpu_ok = self.assert_gpu_inference()
         if gpu_ok:
@@ -2552,6 +2570,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     ap.add_argument("--chat-model", default = "unsloth/Qwen3.5-2B-MTP-GGUF")
     ap.add_argument("--chat-variant", default = "UD-Q4_K_XL")
+    # At least 3B: below that Auto drops the MTP head, so the drafter check would fail.
+    ap.add_argument("--mtp-model", default = "unsloth/Qwen3.5-4B-MTP-GGUF")
     ap.add_argument("--train-model", default = "unsloth/Qwen3.5-2B")
     ap.add_argument("--max-steps", type = int, default = 8)
     ap.add_argument("--quantization", default = "q8_0")

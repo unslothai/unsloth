@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-import importlib.util, os, types
+import contextlib, gc, importlib.util, os, types, weakref
 
 import pytest
 import torch
@@ -17,7 +17,7 @@ GIB = 2**30
 
 @pytest.fixture
 def mod(monkeypatch):
-    monkeypatch.setenv("UNSLOTH_DECODE_EXPERT_CACHE", "1")  # unset: only Linux with an NVIDIA card
+    monkeypatch.setenv("UNSLOTH_DECODE_EXPERT_CACHE", "1")  # unset: only with an NVIDIA card
     spec = importlib.util.spec_from_file_location("decode_promote_under_test", PATH)
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
@@ -27,7 +27,9 @@ def mod(monkeypatch):
     monkeypatch.setattr(m, "_replayable", lambda kwargs: kwargs.get("streamer") is None)
     # Stubbed: only the models of the Llama decode loop have cache rows.
     monkeypatch.setattr(m, "_cache_rows", lambda *args: None, raising = False)
-    monkeypatch.setattr(m, "_eager_redos", lambda: 0, raising = False)
+    monkeypatch.setattr(m, "_eager_redos", lambda generic = True: 0, raising = False)
+    monkeypatch.setattr(m, "_more_room_later", contextlib.nullcontext, raising = False)
+    monkeypatch.setattr(m, "_drop_graphs", lambda model: None, raising = False)
     cuda = types.SimpleNamespace(free = 4 * GIB, allocated = 10 * GIB, calls = [])
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: cuda.calls.append("empty_cache"))
@@ -756,7 +758,7 @@ def test_one_repeated_generate_is_enough_to_plan_for_the_full_cache(mod, monkeyp
     # The decode graphs' fallback repeats a generate by itself: the next one must not fail again.
     sw = _LiftSwapper(layers = 8)
     model, log, redos = _Model(sw), _Log(sw), []
-    monkeypatch.setattr(mod, "_eager_redos", lambda: len(redos))
+    monkeypatch.setattr(mod, "_eager_redos", lambda generic = True: len(redos))
     monkeypatch.setattr(mod, "_cache_rows", lambda *args: (0, 10**6, 0))
     monkeypatch.setattr(mod, "_held_rows", lambda model: 0)
     run = _host_generate(log)
@@ -871,14 +873,233 @@ def test_routed_experts_are_read_until_training_when_the_layers_do_not_all_fit(m
     )
 
 
+class _LendingSwapper(_ExpertSwapper):
+    def lift_experts(
+        self,
+        budgets,
+        lend = False,
+    ):
+        n = super().lift_experts(budgets)
+        if n:
+            self._experts.asked, self._experts.calls = lend, []
+            self._experts.lending = lambda on, calls = self._experts.calls: calls.append(on)
+            self._experts.rest = lambda calls = self._experts.calls: calls.append("rest")
+        return n
+
+
+@pytest.mark.parametrize("rows, new, on", [(4, 256, True), (2, 256, False), (4, 63, False)])
+def test_long_generates_of_several_rows_borrow_the_layers_on_the_card(mod, rows, new, on):
+    sw = _LendingSwapper(layers = 12)
+    model = _Model(sw)
+    seen = []
+    gen = mod.generate_with_decode_promote(lambda self, *a, **k: seen.append(sw._experts) or "x")
+    gen(model, input_ids = torch.zeros(rows, 10, dtype = torch.long), max_new_tokens = new)
+    assert seen[0].asked is on and seen[0].calls == [on] + ["rest"] * on
+    gen(model, input_ids = torch.zeros(1, 10, dtype = torch.long), max_new_tokens = 256)
+    assert seen[1] is seen[0] and seen[0].calls[-1] is False
+
+
+@pytest.mark.parametrize(
+    "rows, top_k, experts, lends",
+    [
+        (4, 4, 64, False),
+        (5, 4, 64, True),
+        (16, 8, 128, True),
+        (17, 8, 128, False),
+        (32, 8, None, True),
+    ],
+)
+def test_no_copies_of_experts_no_step_can_read_in_place(
+    mod, monkeypatch, rows, top_k, experts, lends
+):
+    routed = pytest.importorskip("unsloth_zoo.temporary_patches.moe_routed")
+    pytest.importorskip("unsloth_zoo.offloaded_experts")
+    monkeypatch.setattr(routed, "nf4_slot_limit", lambda count: count)
+    sw = _LendingSwapper(layers = 12)
+    model = _Model(sw)
+    text = types.SimpleNamespace(num_local_experts = experts, num_experts_per_tok = top_k)
+    model.config.text_config = types.SimpleNamespace(**{**vars(model.config), **vars(text)})
+    gen = mod.generate_with_decode_promote(lambda self, *a, **k: "tokens")
+    gen(model, input_ids = torch.zeros(rows, 10, dtype = torch.long), max_new_tokens = 256)
+    assert sw._experts.asked is lends and sw._experts.calls[0] is lends
+
+
+def test_a_generate_in_the_range_gets_its_loan_after_one_outside_it(mod, monkeypatch):
+    routed = pytest.importorskip("unsloth_zoo.temporary_patches.moe_routed")
+    pytest.importorskip("unsloth_zoo.offloaded_experts")
+    monkeypatch.setattr(routed, "nf4_slot_limit", lambda count: count)
+    sw = _LendingSwapper(layers = 12)
+    model = _Model(sw)
+    model.config.num_experts, model.config.num_experts_per_tok = 64, 4
+    seen = []
+    gen = mod.generate_with_decode_promote(lambda self, *a, **k: seen.append(sw._experts) or "x")
+    for rows in (4, 4, 8, 4, 8):
+        gen(model, input_ids = torch.zeros(rows, 10, dtype = torch.long), max_new_tokens = 256)
+    assert [e.asked for e in seen] == [False, False, True, True, True]
+    assert seen[0] is seen[1] and seen[2] is seen[3] is seen[4]
+    assert seen[4].calls == [True, "rest", False, True, "rest"]
+
+
+@pytest.mark.parametrize("name", ["num_experts", "num_local_experts", "num_experts_per_tok"])
+def test_sizes_that_differ_by_layer_keep_the_old_way(mod, name):
+    pytest.importorskip("transformers.integrations.heterogeneity")
+    pytest.importorskip("unsloth_zoo.offloaded_experts")
+    from transformers import Qwen3MoeConfig
+
+    sizes = dict(num_hidden_layers = 4, num_experts = 64, num_experts_per_tok = 4)
+    same = types.SimpleNamespace(config = Qwen3MoeConfig(**sizes))
+    assert not mod._reads_in_place(same, 4, {})
+    mixed = Qwen3MoeConfig(**sizes, per_layer_config = {1: {name: 32}})
+    assert mod._reads_in_place(types.SimpleNamespace(config = mixed), 4, {})
+
+
+@pytest.mark.parametrize("top_k, experts", [(4, 64), (8, 128), (10, 512)])
+def test_a_chain_of_layers_is_lent_exactly_when_the_reader_leaves_experts_in_place(
+    mod, monkeypatch, top_k, experts
+):
+    routed = pytest.importorskip("unsloth_zoo.temporary_patches.moe_routed")
+    offloaded = pytest.importorskip("unsloth_zoo.offloaded_experts")
+    if not hasattr(offloaded.OffloadedExperts, "_placed_tables"):
+        pytest.skip("this unsloth_zoo reads no experts in place")
+    monkeypatch.setattr(
+        routed, "prepare_stacked_nf4", lambda m: {k: {"w": m[k]} for k in ("gate_up", "down")}
+    )
+    monkeypatch.setattr(routed, "placed_nf4", lambda state, table: state)
+    monkeypatch.setenv("UNSLOTH_MOE_ROUTED_KERNEL", "1")
+    layers = []
+    for _ in range(12):
+        m = {k: torch.zeros(1) for k in ("gate_up", "down")}
+        e = types.SimpleNamespace(module = m, experts = experts, params = list(m.values()))
+        e.source, e.home = [object(), object()], "cpu"
+        layers.append([e])
+    reader = types.SimpleNamespace(layers = layers, tables = {})
+    config = types.SimpleNamespace(num_experts = experts, num_experts_per_tok = top_k)
+    model, placed = types.SimpleNamespace(config = config), 0
+    for rows in range(1, 80):
+        tables = offloaded.OffloadedExperts._placed_tables(reader, rows * top_k)
+        assert mod._reads_in_place(model, rows, {}) is (tables is not None)
+        placed += len(tables or ()) == len(layers)
+    assert 0 < placed < 79
+
+
+@pytest.mark.parametrize("why", ["disk", "cards"])
+def test_disk_layers_and_several_cards_do_not_borrow(mod, why):
+    sw = _LendingSwapper(layers = 12)
+    if why == "disk":
+        sw.blocks[3].disk = object()
+    else:
+        sw.blocks[3].home = torch.device("cuda", 1)
+    seen = []
+    gen = mod.generate_with_decode_promote(lambda self, *a, **k: seen.append(sw._experts) or "x")
+    gen(_Model(sw), input_ids = torch.zeros(4, 10, dtype = torch.long), max_new_tokens = 256)
+    assert seen[0].asked is False and seen[0].calls == [False]
+
+
+def test_the_ram_of_borrowed_layers_goes_back_before_the_next_generate(mod):
+    sw = _LendingSwapper(layers = 12)
+    model, seen = _Model(sw), []
+    gen = mod.generate_with_decode_promote(lambda self, *a, **k: seen.append(sw._experts) or "x")
+    ids = torch.zeros(4, 10, dtype = torch.long)
+    gen(model, input_ids = ids, max_new_tokens = 256)
+    sw.lent_ram_is_needed = lambda: False
+    gen(model, input_ids = ids, max_new_tokens = 256)
+    sw.lent_ram_is_needed = lambda: len(seen) == 2
+    gen(model, input_ids = ids, max_new_tokens = 256)
+    assert seen[1] is seen[0] and seen[2] is not seen[1]
+
+
+def test_borrowed_layers_come_back_after_an_error_and_an_interrupt(mod):
+    sw = _LendingSwapper(layers = 12)
+    model, calls = _Model(sw), []
+
+    def generate(self, *args, **kwargs):
+        calls.append(sw._experts.calls)
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        mod.generate_with_decode_promote(generate)(
+            model, input_ids = torch.zeros(4, 10, dtype = torch.long), max_new_tokens = 256
+        )
+    assert calls[0] == [True, "rest"]
+
+
+@pytest.mark.parametrize("keyword", [False, True])
+def test_an_export_after_a_generate_reads_whole_layers(monkeypatch, keyword):
+    from unsloth import save
+
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    sw, seen = _ExpertSwapper(layers = 12), []
+    sw.lift_experts({})
+    model = _Model(sw)
+    export = save._model_parallel_refuses_save("save_pretrained_merged")(
+        lambda model: seen.append(sw._experts)
+    )
+    export(model = model) if keyword else export(model)
+    assert seen == [None]
+
+
+def _tiny_llama():
+    from transformers import LlamaConfig, LlamaForCausalLM
+    from unsloth.save import patch_saving_functions
+
+    config = LlamaConfig(
+        vocab_size = 8,
+        hidden_size = 8,
+        intermediate_size = 8,
+        num_hidden_layers = 1,
+        num_attention_heads = 1,
+    )
+    return patch_saving_functions(LlamaForCausalLM(config))
+
+
+def test_save_pretrained_of_a_whole_model_after_a_generate_reads_whole_layers(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    model = _tiny_llama()
+    model._unsloth_block_swap = sw = _ExpertSwapper(layers = 12)
+    sw.lift_experts({})
+    model.save_pretrained(tmp_path)
+    assert sw._experts is None
+
+
+@pytest.mark.parametrize("method", ["save_pretrained", "push_to_hub"])
+def test_a_tensor_parallel_save_has_whole_layers_before_the_gather(monkeypatch, method):
+    from unsloth import save
+    from unsloth.models import tp_replica
+
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    model, seen = _tiny_llama(), []
+    model._unsloth_block_swap = sw = _ExpertSwapper(layers = 12)
+    sw.lift_experts({})
+    monkeypatch.setattr(save, "_is_unsloth_tensor_parallel", lambda model: True)
+    monkeypatch.setattr(tp_replica, "collective_applies", lambda model: True)
+    monkeypatch.setattr(tp_replica, "tp_collective", lambda *a, **k: seen.append(sw._experts))
+    getattr(model, method)("name")
+    assert seen == [None]
+
+
+def test_save_pretrained_says_what_to_do_with_offloaded_gguf_experts(tmp_path):
+    model = _tiny_llama()
+    weight = torch.nn.Parameter(torch.empty(0), requires_grad = False)
+    weight.packed_format = "gguf"
+    model.experts = weight
+    with pytest.raises(ValueError, match = "Use save_pretrained_merged"):
+        model.save_pretrained(tmp_path)
+    assert not any(tmp_path.iterdir())
+
+
 @pytest.mark.parametrize(
     "platform, hip, value, on",
     [
         ("linux", None, None, True),
         ("linux", None, "0", False),
         ("linux", "7.2", None, False),
-        ("win32", None, None, False),
-        ("win32", None, "1", True),
+        ("win32", None, None, True),
+        ("win32", None, "0", False),
+        ("win32", "7.2", None, False),
+        ("win32", "7.2", "1", True),
+        ("darwin", None, None, False),
         ("linux", "7.2", "1", True),
     ],
 )
@@ -926,20 +1147,381 @@ def test_a_larger_generate_takes_the_cache_first(mod, monkeypatch):
     assert dropped == [1] and sw._experts is reader
 
 
-def test_a_generate_that_runs_out_of_memory_beside_the_experts_runs_again_without_them(mod):
+@pytest.mark.parametrize("free, back", [(3, True), (2, False)])
+def test_all_layers_return_when_a_smaller_generate_follows_a_large_one(
+    mod, monkeypatch, free, back
+):
     sw = _ExpertSwapper(layers = 12)
-    model, seen = _Model(sw), []
+    model, usable = _Model(sw), mod._usable_bytes
+    gen = mod.generate_with_decode_promote(lambda self, *a, **k: "tokens")
+    ids = torch.zeros(1, 10, dtype = torch.long)
+    gen(model, input_ids = ids, max_new_tokens = 32)
+    reader = sw._experts
+    rows = types.SimpleNamespace(numel = lambda: GIB // 4, itemsize = 1)
+    layer = types.SimpleNamespace(experts = 8, row_bytes = [GIB // 16], cache = [rows])
+    reader.layers, reader.scratch_stacks = [[layer]] * 12, {"cuda": 1}
+    need = int(mod._floor_bytes(sw) * mod._MARGIN)
+    monkeypatch.setattr(
+        mod,
+        "_usable_bytes",
+        lambda *a: usable(*a) + 2 * GIB if sw._experts is None else free * GIB + need,
+    )
+    gen(model, input_ids = ids, max_new_tokens = 32)
+    assert sw.lifted is back and sw._experts is (None if back else reader)
+
+
+class _CountingSwapper(_ExpertSwapper):
+    fragmented = False
+
+    def __init__(self):
+        super().__init__(layers = 12)
+        self.copied = 0
+
+    def lift(self, budgets):
+        if self.fragmented:
+            self.copied += self.per
+            return 0, 0
+        host, nbytes = super().lift(budgets)
+        self.copied += nbytes
+        return host, nbytes
+
+    def lift_experts(self, budgets):
+        made = super().lift_experts(budgets)
+        if made:
+            rows = types.SimpleNamespace(numel = lambda: 5 * GIB // 24, itemsize = 1)
+            layer = types.SimpleNamespace(experts = 8, row_bytes = [GIB // 16], cache = [rows])
+            self._experts.layers, self._experts.scratch_stacks = [[layer]] * 12, {"cuda": 1}
+        return made
+
+    def usable(self, *args):
+        return int((2 if self.lifted else 5 if self._experts else 7) * GIB)
+
+
+@pytest.fixture
+def alternating(mod, monkeypatch):
+    sw, clock = _CountingSwapper(), [0.0]
+    monkeypatch.setattr(mod, "_usable_bytes", sw.usable)
+    monkeypatch.setattr(mod, "_kv_bytes", lambda model, rows, tokens: rows * GIB)
+    now = lambda: clock[0] + sw.copied / (6 * GIB)
+    monkeypatch.setattr(mod, "time", types.SimpleNamespace(perf_counter = now))
+    model, lasts = _Model(sw), [0.0]
 
     def generate(self, *args, **kwargs):
-        seen.append(sw._experts is not None)
-        if seen[-1]:
+        clock[0] += lasts[0]
+        return "tokens"
+
+    gen = mod.generate_with_decode_promote(generate)
+
+    def run(rows, seconds = 0.5):
+        lasts[0] = seconds
+        gen(model, input_ids = torch.zeros(rows, 10, dtype = torch.long), max_new_tokens = 32)
+        return sw.lifted and all(sw.card)
+
+    run.sw, run.model = sw, model
+    return run
+
+
+def test_alternating_large_and_small_generates_copy_the_layers_once(alternating):
+    assert [alternating(rows) for rows in (4, 1) * 5] == [False, True] + [False] * 8
+    assert alternating.sw.copied == 6 * GIB
+
+
+def test_all_layers_stay_for_the_small_generates_after_a_return(alternating):
+    assert [alternating(rows) for rows in (4, 1, 1, 1, 1)] == [False] + [True] * 4
+    assert alternating.sw.copied == 6 * GIB
+
+
+def test_layers_return_again_once_small_generates_pay_for_the_copy(alternating):
+    for rows in (4, 1, 4):
+        alternating(rows)
+    assert [alternating(1, 3.0), alternating(4), alternating(1, 3.0)] == [False] * 3
+    assert [alternating(1, 3.0), alternating(1), alternating(1)] == [False, True, True]
+    assert alternating.sw.copied == 12 * GIB
+
+
+def test_a_return_that_fails_is_not_tried_at_every_generate(alternating):
+    alternating(4)
+    alternating.sw.fragmented = True
+    first = alternating.sw._experts
+    alternating(1)
+    second = alternating.sw._experts
+    assert second is not None and second is not first
+    alternating(1)
+    assert alternating.sw._experts is second
+
+
+@pytest.mark.parametrize("failures", [1, 2])
+def test_a_generate_that_runs_out_of_memory_beside_the_experts_keeps_fewer_of_them(
+    mod, monkeypatch, failures
+):
+    sw = _ExpertSwapper(layers = 12)
+    model, seen, asked, dropped = _Model(sw), [], [], []
+    monkeypatch.setattr(
+        mod, "_more_room_later", lambda on: asked.append(on) or contextlib.nullcontext()
+    )
+    monkeypatch.setattr(mod, "_drop_graphs", dropped.append)
+    monkeypatch.setattr(mod, "_rng_state", lambda device: "start")
+    states = []
+    monkeypatch.setattr(mod, "_set_rng_state", states.append)
+
+    def generate(self, *args, **kwargs):
+        seen.append(None if sw._experts is None else sw._experts.spare("cuda"))
+        if len(seen) <= failures:
             raise torch.OutOfMemoryError("card full")
         return "tokens"
 
     gen = mod.generate_with_decode_promote(generate)
     ids = torch.zeros(1, 10, dtype = torch.long)
     assert gen(model, input_ids = ids, max_new_tokens = 32) == "tokens"
-    assert seen == [True, False] and sw._experts is None
+    # Each time with more memory left free, at last with whole layers.
+    assert seen[1] < seen[0] and (seen[2:] == [None]) is (failures == 2)
+    assert asked == [True, False] and dropped == [model]
+    assert states == ["start"] * failures and mod._DISABLED[0] is (failures == 2)
+
+
+@pytest.mark.parametrize(
+    "tokens, takes, kept, rows",
+    [(32, 1.5, 1.75, 2), (32, 0.1, None, 2), (4, 1.5, 1.25, 2), (32, 1.5, 1.75, 4)],
+    ids = [
+        "what it took and a little more",
+        "never under the small reserve",
+        "too few tokens to tell",
+        "borrowed stacks are back before the count",
+    ],
+)
+def test_the_next_generate_leaves_free_what_the_last_one_took_beside_the_experts(
+    mod, monkeypatch, tokens, takes, kept, rows
+):
+    sw = _LendingSwapper(layers = 12)
+    model, free, room = _Model(sw), [0], []
+    monkeypatch.setattr(mod, "_card_free", lambda device: free[0])
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device = None: 0)
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device = None: 0)
+    monkeypatch.setattr(mod, "_kv_bytes", lambda model, rows, length: rows * length * 1024)
+    monkeypatch.setattr(
+        mod,
+        "_expert_cache_room",
+        lambda model, rows, prompt_len, new_tokens, floor: room.append(floor) or (lambda device: 0),
+    )
+    hooks = []
+    model.register_forward_hook = lambda hook: hooks.append(hook) or types.SimpleNamespace(
+        remove = lambda: None
+    )
+
+    def generate(self, input_ids, **kwargs):
+        experts, device = sw._experts, sw._experts.spare.__self__.device
+        experts.slots, experts.per_slot, experts.stats = {device: 10}, {device: GIB // 10}, {}
+        experts.first = types.SimpleNamespace(experts = 8, spill = [])
+        experts.rest = lambda: experts.slots.update({device: 0})
+        free[0] = 4 * GIB
+        experts.spare(device)
+        for i in range(tokens):
+            free[0] = 3 * GIB - int(takes * GIB * min(1, (i + 1) / 16)) - rows * i * 1024
+            hooks[-1](self, None, None)
+        return torch.zeros(rows, input_ids.shape[-1] + tokens)
+
+    gen = mod.generate_with_decode_promote(generate)
+    for _ in range(2):
+        gen(model, input_ids = torch.zeros(rows, 10, dtype = torch.long), max_new_tokens = 64)
+        model.train()
+    assert room[0] == mod._FLOOR_BYTES
+    want = mod._HOST_FLOOR_BYTES if kept is None else kept * GIB
+    assert abs(room[1] - want) < GIB // 1000
+    mod._after_out_of_memory(sw)
+    assert mod._beside_floor(sw, rows) == 2 * mod._FLOOR_BYTES
+
+
+@pytest.mark.parametrize("held", [None, "streamer", "past_key_values", "stopping_criteria"])
+def test_a_repeated_generate_samples_the_same_tokens_and_keeps_nothing(mod, monkeypatch, held):
+    from transformers import DynamicCache, LlamaConfig, LlamaForCausalLM, StoppingCriteriaList
+    from unsloth.models import _decode_graphs, _decode_promote as real
+
+    for name in ("_drop_graphs", "_more_room_later", "_replayable"):
+        monkeypatch.setattr(mod, name, getattr(real, name))
+    torch.manual_seed(0)
+    config = LlamaConfig(
+        vocab_size = 64, hidden_size = 16, intermediate_size = 16, num_hidden_layers = 2,
+        num_attention_heads = 2, num_key_value_heads = 2, eos_token_id = None, pad_token_id = 0,
+    )  # fmt: skip
+    model = LlamaForCausalLM(config).eval()
+    ids = torch.randint(1, 64, (2, 6))
+    options = dict(input_ids = ids, max_new_tokens = 16, do_sample = True)
+    torch.manual_seed(1)
+    want = model.generate(**options)
+
+    model._unsloth_block_swap = _ExpertSwapper(layers = 12)
+    calls, failed, forward = [0], [], model.model.forward
+
+    def fails_once(*args, **kwargs):
+        calls[0] += 1
+        out = forward(*args, **kwargs)
+        if calls[0] == 6:
+            failed.append(weakref.ref(out.last_hidden_state))
+            raise torch.OutOfMemoryError("card full")
+        return out
+
+    model.model.forward = fails_once
+    generate = lambda self, **kwargs: _decode_graphs.generate_with_fallback(
+        self, type(self).generate.__get__(self), False, (), kwargs
+    )
+    caller = {
+        "streamer": types.SimpleNamespace(put = lambda value: None, end = lambda: None),
+        "past_key_values": DynamicCache(),
+        "stopping_criteria": StoppingCriteriaList([lambda ids, scores, **kwargs: False]),
+    }
+    if held is not None:
+        options[held] = caller[held]
+    if held == "streamer":
+        options["input_ids"] = ids[:1]
+    torch.manual_seed(1)
+    run = mod.generate_with_decode_promote(generate)
+    if held is None:
+        assert torch.equal(run(model, **options), want) and calls[0] == 6 + 16
+    else:
+        with pytest.raises(torch.OutOfMemoryError):
+            run(model, **options)
+        assert calls[0] == 6
+    gc.collect()
+    assert failed[0]() is None and not model._forward_hooks
+    assert _decode_graphs.MORE_ROOM == [False]
+
+
+@pytest.mark.parametrize("rows", [2, 4], ids = ["own", "borrowed"])
+def test_every_layer_of_a_chain_keeps_its_cached_experts_in_later_rounds(mod, monkeypatch, rows):
+    offloaded = pytest.importorskip("unsloth_zoo.offloaded_experts")
+    if not hasattr(offloaded.OffloadedExperts, "rest"):
+        pytest.skip("this unsloth_zoo borrows no layers")
+    import numpy as np
+
+    # The real reader in host RAM, with every size 1,024 times smaller.
+    for name in ("_FLOOR_BYTES", "_HOST_FLOOR_BYTES", "_BESIDE_SPARE"):
+        monkeypatch.setattr(mod, name, getattr(mod, name) // 1024)
+    monkeypatch.setattr(mod, "_kv_bytes", lambda *args: 0)
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device = None: 0)
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device = None: 0)
+    cpu, card, taken, rounds = torch.device("cpu"), 4 * GIB // 1024, [0], []
+
+    def reader():
+        experts = offloaded.OffloadedExperts.__new__(offloaded.OffloadedExperts)
+        experts.__dict__.update(
+            np = np, blocks = [], stacks = [], lent = [], streams = {}, whole_bytes = {}, views = [],
+            tables = {}, scratch_stacks = {}, borrowed = False, cached = False, top_k = 0,
+            prompt_peak = 0, slots = {cpu: 0}, layers = [], stats = {"bytes": 0},
+        )  # fmt: skip
+        for _ in range(12):
+            e = offloaded._Layer()
+            e.module, e.experts, e.row_bytes, e.home = torch.nn.Identity(), 256, [2048], cpu
+            e.lent, e.slot, e.cache, e.spill = False, np.full(256, -1), [], []
+            e.owner = np.full(0, -1)
+            experts.layers.append([e])
+        experts.first = experts.layers[0][0]
+        experts._placed_tables = lambda routes: []
+        return experts
+
+    class Swapper(_ExpertSwapper):
+        def lift_experts(
+            self,
+            budgets,
+            lend = False,
+        ):
+            if self._experts is None:
+                self._experts = reader()
+            return len(self.card)
+
+    def free(*args):
+        held = [t for (e,) in sw._experts.layers for t in e.cache] if sw._experts else []
+        return card - sum(t.numel() * t.itemsize for t in held) - taken[0]
+
+    monkeypatch.setattr(mod, "_card_free", free)
+    monkeypatch.setattr(mod, "_usable_bytes", free)
+
+    def generate(self, input_ids, **kwargs):
+        taken[0] = 0
+        sw._experts.make_cache(routes = 32)
+        assert sw._experts.borrowed is (rows == 4)
+        for i in range(32):
+            taken[0] = min(i, 16) * 2**16
+            self(torch.zeros(1, 2))
+        rounds.append([len(e.owner) for (e,) in sw._experts.layers])
+        taken[0] = 0
+        return torch.zeros(rows, 10 + 32)
+
+    sw = Swapper(layers = 12)
+    model = _Model(sw)
+    gen = mod.generate_with_decode_promote(generate)
+    for _ in range(3):
+        gen(model, input_ids = torch.zeros(rows, 10, dtype = torch.long), max_new_tokens = 64)
+        model.train()
+    assert min(rounds[0]) > 64 and min(rounds[1]) >= min(rounds[0]) and rounds[2] == rounds[1]
+
+
+def test_layers_on_disk_always_keep_the_large_reserve(mod):
+    sw = _ExpertSwapper(layers = 12)
+    sw._disk_tier = object()
+    for taken in (0, 4 * GIB):
+        sw.__dict__[mod._BESIDE] = {2: taken}
+        assert mod._beside_floor(sw, 2) == mod._FLOOR_BYTES
+
+
+@pytest.mark.parametrize("why", ["experts in host RAM", "experts on disk", "no expert cache"])
+def test_a_generic_redo_plans_only_the_cache_of_experts_in_host_ram(mod, monkeypatch, why):
+    sw = _Swapper() if why == "no expert cache" else _ExpertSwapper(layers = 12)
+    if why == "experts on disk":
+        sw._disk_tier = object()
+    redos = [0]
+    monkeypatch.setattr(mod, "_eager_redos", lambda generic = True: redos[0] if generic else 0)
+
+    def generate(self, *args, **kwargs):
+        redos[0] += 1
+        return "tokens"
+
+    ids = torch.zeros(1, 10, dtype = torch.long)
+    mod.generate_with_decode_promote(generate)(_Model(sw), input_ids = ids, max_new_tokens = 32)
+    assert not mod._DISABLED[0]
+    assert ("_unsloth_decode_floor" in sw.__dict__) is (why == "experts in host RAM")
+
+
+def test_the_first_reserve_is_small_for_one_row_and_larger_for_more(mod):
+    sw = _HostSwapper(layers = 4)
+    # The first answer of a chat keeps the cache it had, several rows leave room for recording their graphs.
+    assert mod._beside_floor(sw, 1) == mod._HOST_FLOOR_BYTES
+    assert mod._beside_floor(sw, 8) == mod._FLOOR_BYTES
+    mod._after_out_of_memory(sw)
+    assert mod._beside_floor(sw, 1) == mod._beside_floor(sw, 8) == 2 * mod._FLOOR_BYTES
+    # Once measured, only the bytes taken count.
+    sw.__dict__[mod._BESIDE] = {1: GIB, 8: GIB // 8}
+    assert mod._beside_floor(sw, 1) == GIB + mod._BESIDE_SPARE
+    assert mod._beside_floor(sw, 8) == mod._HOST_FLOOR_BYTES
+    assert mod._beside_floor(sw, 4) == 2 * mod._FLOOR_BYTES
+
+
+def test_the_redo_of_the_generic_decode_graphs_counts_too(monkeypatch):
+    from unsloth.models import _decode_graphs, _decode_promote, _generic_decode_graphs
+
+    before = _decode_promote._eager_redos()
+    monkeypatch.setattr(
+        _generic_decode_graphs, "EAGER_REDOS", _generic_decode_graphs.EAGER_REDOS + 1
+    )
+    monkeypatch.setattr(_decode_graphs, "EAGER_REDOS", _decode_graphs.EAGER_REDOS + 1)
+    assert _decode_promote._eager_redos() == before + 2
+
+
+def test_an_error_the_caller_retries_with_more_room_is_not_redone_eagerly():
+    from unsloth.models import _decode_graphs, _decode_promote, _generic_decode_graphs as generic
+
+    model, calls = torch.nn.Linear(2, 2), []
+
+    def generate(*args, **kwargs):
+        calls.append(1)
+        raise torch.OutOfMemoryError("card full")
+
+    assert generic.redoable(model, {}, graphed = True)
+    with _decode_promote._more_room_later(True):
+        assert not generic.redoable(model, {}, graphed = True)
+        with pytest.raises(torch.OutOfMemoryError):
+            _decode_graphs.generate_with_fallback(model, generate, True, (), {})
+    assert calls == [1] and _decode_graphs.MORE_ROOM == [False]
+    _decode_promote._drop_graphs(model)  # nothing recorded: nothing to do
 
 
 def test_a_model_that_runs_its_experts_past_their_module_generates_again_with_whole_layers(
@@ -1088,3 +1670,35 @@ def test_experts_on_several_cards_keep_the_first_step_eager(monkeypatch):
         for _ in range(2):  # the first forward is the prefill
             assert GG.decode_step(model, lambda **k: None, {"input_ids": ids}) is None
     assert any("several cards" in reason for reason in GG.stats(model)["refusals"])
+
+
+@pytest.mark.parametrize(
+    "steps, room, enabled, expected",
+    [(64, 26, "1", True), (4, 26, "1", False), (64, 80, "1", False), (64, 26, "0", False)],
+)
+def test_park_for_busy_expert_cache(mod, monkeypatch, steps, room, enabled, expected):
+    sw = _ExpertSwapper(layers = 36)
+    model, asked = _Model(sw), []
+    unit = 36 * 1703936
+    monkeypatch.setenv("UNSLOTH_PARK_FOR_EXPERT_CACHE", enabled)
+    monkeypatch.setattr(mod, "_expert_cache_room", lambda *a: lambda d: room * unit)
+    sw._unsloth_make_room = lambda n, **kw: asked.append((n, kw["max_bytes"]))
+    monkeypatch.setattr(_Experts, "cached", False, raising = False)
+    monkeypatch.setattr(_Experts, "first", types.SimpleNamespace(experts = 256), raising = False)
+    monkeypatch.setattr(_Experts, "layers", [[_Experts.first]], raising = False)
+    monkeypatch.setattr(_Experts, "per_slot", {"cuda": unit}, raising = False)
+    monkeypatch.setattr(_Experts, "stats", {"bytes": 0}, raising = False)
+
+    def generate(self, **kwargs):
+        sw._experts.stats["bytes"] += (256 + steps * 12) * unit
+        return "tokens"
+
+    gen = mod.generate_with_decode_promote(generate)
+    for i in range(2):
+        assert not asked
+        assert (
+            gen(model, input_ids = torch.zeros(4, 128, dtype = torch.long), max_new_tokens = 128)
+            == "tokens"
+        )
+        mod.demote_for_training(model)
+    assert asked == ([(16 * unit, steps * unit)] if expected else [])

@@ -195,7 +195,7 @@ export function AssistantSettingsPage({ characterId }: { characterId: string }) 
             <AssistantToolSettings {...props} />
           </SettingsSection>
           <SettingsSection title={t("characters.assistants.settingsContext")}>
-            <AssistantContextSettings {...props} />
+            <AssistantContextSettings {...props} name={character.name} />
           </SettingsSection>
           <SettingsSection title={t("characters.assistants.settingsSampling")}>
             <AssistantSamplingSettings {...props} />

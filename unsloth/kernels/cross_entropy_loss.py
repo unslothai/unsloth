@@ -12,9 +12,10 @@ from .utils import (
     triton_tanh,
     triton_cast,
     torch_gpu_device,
-    is_cdna,
+    _hip_warp_settings_at,
     max_num_warps,
 )
+from ..device_type import is_hip
 from .rope_embedding import _eviction_hints_ok
 from ..rocm_build import is_rocm_torch
 from transformers.models.llama.modeling_llama import logger
@@ -71,6 +72,10 @@ def _cross_entropy_forward(
     mask = col_offsets < VOCAB_SIZE
 
     label_idx = tl.load(labels_ptr).to(tl.int32)
+    if label_idx == -100:
+        tl.store(loss_ptr, 0.0)
+        tl.store(logsumexp_ptr, 0.0)
+        return
     logits = tl.load(logits_ptr + col_offsets, mask = mask, other = -float("inf")).to(tl.float32)
 
     # Cohere logit scaling t * x; Gemma 2 softcapping t * tanh(1/t * x).
@@ -83,21 +88,17 @@ def _cross_entropy_forward(
         logits = tl.where(mask, logits, -float("inf"))
 
     c = tl.max(logits, 0)
-    # The sum skips the label (col_offsets never equals -100), which is added back below.
     sum_others = tl.sum(tl.where(col_offsets == label_idx, 0.0, tl.exp(logits - c)), 0)
     logsumexp = c + tl.log(sum_others)
 
-    if label_idx != -100:
-        x = tl.load(logits_ptr + label_idx).to(tl.float32)
-        if DO_LOGIT_SCALING:
-            x = LOGIT_SCALE * x
-        if DO_SOFTCAPPING:
-            x = SOFTCAP * triton_tanh(x / SOFTCAP)
-        # lse - x rounds to 0 past a ~16.6 nat margin in fp32 (softmax collapse, arXiv 2610.31642).
-        loss = _softplus(logsumexp - x)
-        logsumexp = c + tl.log(sum_others + tl.exp(x - c))
-    else:
-        loss = 0.0
+    x = tl.load(logits_ptr + label_idx).to(tl.float32)
+    if DO_LOGIT_SCALING:
+        x = LOGIT_SCALE * x
+    if DO_SOFTCAPPING:
+        x = SOFTCAP * triton_tanh(x / SOFTCAP)
+    # lse - x rounds to 0 past a ~16.6 nat margin in fp32 (softmax collapse, arXiv 2610.31642).
+    loss = _softplus(logsumexp - x)
+    logsumexp = c + tl.log(sum_others + tl.exp(x - c))
     tl.store(logsumexp_ptr, logsumexp)
     tl.store(loss_ptr, loss)
 
@@ -142,7 +143,7 @@ def _chunked_forward_config_at(device_type, index, vocab_size):
         config = _CHUNKED_FORWARD_CONFIGS.get(capability)
         if config is not None and (config[2] is None or vocab_size <= config[2]):
             return config[0], config[1]
-    return MAX_FUSED_SIZE, max_num_warps()
+    return MAX_FUSED_SIZE, max_num_warps(index)
 
 
 def _chunked_forward_config(device, vocab_size):
@@ -181,6 +182,12 @@ def _chunked_cross_entropy_forward(
     mask = col_offsets < VOCAB_SIZE
 
     label_idx = tl.load(labels_ptr).to(tl.int32)
+    if label_idx == -100:
+        if chunk_idx == 0:
+            tl.store(loss_ptr, 0.0)
+        tl.store(logsumexp_ptr, 0.0)
+        tl.store(logsumexp_others_ptr, 0.0)
+        return
     logits = tl.load(
         logits_ptr + col_offsets, mask = mask, other = -float("inf"), eviction_policy = EVICT
     ).to(tl.float32)
@@ -216,16 +223,12 @@ def _chunked_cross_entropy_forward(
 
     if chunk_idx == 0:
         # logsumexp(chunked_logsumexp) - x, with the -x done separately.
-        if label_idx != -100:
-            x = tl.load(logits_ptr + label_idx).to(tl.float32)
-            if DO_LOGIT_SCALING:
-                x = LOGIT_SCALE * x
-            if DO_SOFTCAPPING:
-                x = SOFTCAP * triton_tanh(x / SOFTCAP)
-            loss = -1.0 * x
-        else:
-            loss = 0.0
-        tl.store(loss_ptr, loss)
+        x = tl.load(logits_ptr + label_idx).to(tl.float32)
+        if DO_LOGIT_SCALING:
+            x = LOGIT_SCALE * x
+        if DO_SOFTCAPPING:
+            x = SOFTCAP * triton_tanh(x / SOFTCAP)
+        tl.store(loss_ptr, -1.0 * x)
     tl.store(logsumexp_ptr, logsumexp)
 
 
@@ -265,11 +268,10 @@ def _cross_entropy_backward(
     col_offsets = block_idx * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)
     mask = col_offsets < VOCAB_SIZE
     label_idx = tl.load(labels_ptr + row_idx).to(tl.int32)
-
-    if label_idx != -100:
-        dloss = tl.load(dloss_ptr)
-    else:
-        dloss = 0.0
+    if label_idx == -100:
+        tl.store(dlogits_ptr + col_offsets, 0.0, mask = mask)
+        return
+    dloss = tl.load(dloss_ptr)
 
     x = tl.load(logits_ptr + col_offsets, mask = mask, other = -float("inf")).to(tl.float32)
 
@@ -357,9 +359,12 @@ class Fast_CrossEntropyLoss(torch.autograd.Function):
         num_warps: int
         if n_chunks == 1:
             BLOCK_SIZE, num_warps = calculate_settings(vocab_size)
-            if is_cdna():
-                num_warps = num_warps // 2
-            num_warps = min(num_warps, max_num_warps())
+            if is_hip():
+                cdna, limit = _hip_warp_settings_at(device.index)
+                if cdna:
+                    num_warps = num_warps // 2
+                if num_warps > limit:
+                    num_warps = limit
             logsumexp = torch.empty(n_rows, dtype = torch.float32, device = device)
 
             with torch_gpu_device(device):

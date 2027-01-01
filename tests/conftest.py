@@ -3,9 +3,9 @@
 
 from __future__ import annotations
 
-# Must run before torch is imported.
-import importlib.util as _ilu  # noqa: E402
-import pathlib as _pathlib  # noqa: E402
+# Before torch.
+import importlib.util as _ilu
+import pathlib as _pathlib
 
 _iso = _pathlib.Path(__file__).resolve()
 for _up in _iso.parents:
@@ -23,10 +23,10 @@ if _amx.is_file():
     _spec.loader.exec_module(_mod)
     _mod.install()
 
-# Before torch import, or each xdist worker's OpenMP pool spans the machine.
-import os as _os  # noqa: E402
+# Before torch: caps each xdist worker's OpenMP pool.
+import os as _os
 
-# GPU-less runners must refuse `import unsloth`.
+# GPU-less runners must refuse unsloth.
 _os.environ.setdefault("UNSLOTH_DISABLE_CPU_FALLBACK", "1")
 
 _share_path = _iso.parent / "_shared" / "xdist_cpu_share.py"
@@ -36,13 +36,13 @@ if _share_path.is_file():
     _spec.loader.exec_module(_mod)
     _mod.apply(_os.environ)
 
-import sys as _sys  # noqa: E402
+import sys as _sys
 
 _shared_dir = _iso.parent / "_shared"
 if _shared_dir.is_dir() and str(_shared_dir) not in _sys.path:
     _sys.path.insert(0, str(_shared_dir))
 
-from torch_config_guard import install_monkeypatch_fix  # noqa: E402
+from torch_config_guard import install_monkeypatch_fix
 
 install_monkeypatch_fix()
 
@@ -55,6 +55,11 @@ import warnings
 
 import pytest
 
+# Imported under both names.
+pytest.register_assert_rewrite("tests._cp_tp_rl_runs", "_cp_tp_rl_runs")
+
+# Else model loads hit Hugging Face's limit of 500 requests in 5 minutes.
+os.environ.setdefault("UNSLOTH_DISABLE_STATISTICS", "1")
 os.environ.setdefault("UNSLOTH_NVIDIA_LIBRARY_PROBE", "0")
 os.environ.setdefault("UNSLOTH_VULKAN_DEVICE_PROBE", "0")
 os.environ.setdefault("RAG_VEC_ANN_AUTO_INSTALL", "0")
@@ -68,6 +73,11 @@ def _tests_package_origin() -> str | None:
     import importlib.machinery
     spec = importlib.machinery.PathFinder.find_spec("tests", list(sys.path))
     return getattr(spec, "origin", None)
+
+
+def pytest_make_parametrize_id(val, argname):
+    """pytest puts the test id into PYTEST_CURRENT_TEST, where Windows allows 32,767 characters."""
+    return argname if isinstance(val, (str, bytes)) and len(val) > 1000 else None
 
 
 @pytest.hookimpl(tryfirst = True)
@@ -127,6 +137,18 @@ def pytest_runtest_teardown(item, nextitem):
     ):
         return result
     sys.path[:] = [p for p in sys.path if p in before]
+
+
+_DYNAMO_RULES = [None]
+
+
+@pytest.fixture(autouse = True)
+def _dynamo_rules_come_from_the_real_torch():
+    """Built under a mocked torch function, the rules keep the mock as a torch op for every later test."""
+    rules = getattr(sys.modules.get("torch._dynamo.trace_rules"), "get_torch_obj_rule_map", None)
+    if hasattr(rules, "cache_clear") and rules() is not _DYNAMO_RULES[0]:
+        rules.cache_clear()
+        _DYNAMO_RULES[0] = rules()
 
 
 @pytest.fixture(autouse = True)
@@ -189,7 +211,7 @@ _MAIN_TORCH_THREADS: list = []
 
 @pytest.fixture(autouse = True)
 def _main_torch_threads_reasserted():
-    """More threads than a flex_attention kernel was compiled for overrun the heap."""
+    """Threads above a flex_attention kernel's compiled count overrun the heap."""
     torch = sys.modules.get("torch")
     if torch is None or not hasattr(torch, "get_num_threads"):
         yield
@@ -204,14 +226,14 @@ def _main_torch_threads_reasserted():
         )
     yield
     count, set_num_threads = _MAIN_TORCH_THREADS
-    # Only on a leak: set_num_threads starts threads gloo tests fork.
+    # Only on a leak: it starts threads gloo tests fork.
     if set_num_threads is not None and (
         torch.get_num_threads() != count or _fresh_thread_torch_threads(torch) != count
     ):
         set_num_threads(count)
 
 
-_Thread = threading.Thread  # Bound now: tests may patch threading.Thread.
+_Thread = threading.Thread  # Tests may patch threading.Thread.
 
 
 def _fresh_thread_torch_threads(torch) -> int:
@@ -224,7 +246,7 @@ def _fresh_thread_torch_threads(torch) -> int:
 
 @pytest.fixture(autouse = True)
 def _fresh_parallel_layout():
-    """Only if already imported."""
+    """If already imported."""
     tp_env = sys.modules.get("unsloth.models.tp_env")
     if tp_env is not None:
         tp_env._reset_env_layout()
@@ -237,15 +259,33 @@ def _fresh_new_mapper_cache():
         loader_utils._NEW_MAPPER_CACHE["entry"] = None
 
 
+# On Apple Silicon unsloth_zoo stubs bitsandbytes and triton: a test that needs the real one skips.
+_pytest_importorskip = pytest.importorskip
+
+
+def _importorskip(modname, *args, **kwargs):
+    module = _pytest_importorskip(modname, *args, **kwargs)
+    package = sys.modules.get(modname.partition(".")[0])
+    if getattr(module, "IS_UNSLOTH_STUB", False) is True or getattr(
+        package, "__name__", ""
+    ).startswith("unsloth_zoo.stubs."):
+        pytest.skip(f"{modname} is unsloth_zoo's stub", allow_module_level = True)
+    return module
+
+
+pytest.importorskip = _importorskip
+
+
 @pytest.fixture(autouse = True)
 def _fresh_bitsandbytes_overrides():
     optimizer = sys.modules.get("bitsandbytes.optim.optimizer")
+    if getattr(optimizer, "IS_UNSLOTH_STUB", False):
+        return
     manager = getattr(getattr(optimizer, "GlobalOptimManager", None), "_instance", None)
     if manager is not None:
         manager.initialize()
 
 
-# Written once per process by an import of unsloth or a kernel module, which a later test does not run again.
 _ENV_SET_BY_IMPORTS = {
     "UNSLOTH_BNB_ROCM_VERSION_SOURCE",
     "UNSLOTH_FORCE_SINGLE_COMPILE_WORKER",
@@ -255,7 +295,6 @@ _ENV_SET_BY_IMPORTS = {
     "UNSLOTH_PATCHED",
     "UNSLOTH_TRITON_LIBHIP",
 }
-# Unsloth itself writes these at each load or training start: put back like the others, but no fault of the test.
 _ENV_SET_BY_LOADS = {
     "UNSLOTH_FORCE_FLOAT32",
     "UNSLOTH_MIXED_PRECISION",
@@ -269,15 +308,13 @@ def _unsloth_env() -> dict:
     return {
         name: value
         for name, value in os.environ.items()
-        if name.startswith("UNSLOTH_") and name not in _ENV_SET_BY_IMPORTS
+        if name.startswith(("UNSLOTH_", "ACCELERATE_")) and name not in _ENV_SET_BY_IMPORTS
     }
 
 
 @pytest.fixture(autouse = True)
 def _a_test_leaves_no_unsloth_env(request):
-    """Undo what a test, or a load in it, wrote around monkeypatch, and name the test: a left UNSLOTH_TP_SIZE=2
-    fails every later GRPO test of the process. Autouse fixtures start by name: `_a` comes before those that take
-    monkeypatch, so this ends after monkeypatch has put back its own."""
+    """Named `_a` to tear down after monkeypatch."""
     before = _unsloth_env()
     yield
     after = _unsloth_env()
@@ -287,10 +324,19 @@ def _a_test_leaves_no_unsloth_env(request):
             os.environ[name] = before[name]
         else:
             del os.environ[name]
-    named = [name for name in changed if name not in _ENV_SET_BY_LOADS]
+    # Transformers 4's TrainingArguments leaves ACCELERATE_MIXED_PRECISION = bf16 for every later trainer.
+    named = [n for n in changed if n not in _ENV_SET_BY_LOADS and not n.startswith("ACCELERATE_")]
     if named:
         left = ", ".join(f"{name}={after.get(name)}" for name in named)
         warnings.warn(f"{request.node.nodeid} left {left} (restored)", stacklevel = 1)
+
+
+@pytest.fixture
+def own_unsloth_import():
+    """For a test that imports unsloth again."""
+    from module_identity_guard import kept_unsloth_modules
+    with kept_unsloth_modules():
+        yield
 
 
 _DEVICE_ROUTE_ENV = (
@@ -301,7 +347,10 @@ _DEVICE_ROUTE_ENV = (
     "CUDA_VISIBLE_DEVICES",
     "ZE_AFFINITY_MASK",
 )
-_DEVICE_ROUTE_AT_START = {name: os.environ.get(name) for name in _DEVICE_ROUTE_ENV}
+
+
+def _device_route() -> dict:
+    return {name: os.environ.get(name) for name in _DEVICE_ROUTE_ENV}
 
 
 def device_route_changes(
@@ -309,9 +358,7 @@ def device_route_changes(
     after: dict,
     platform = sys.platform,
 ) -> list[str]:
-    def hides_on_windows(
-        name,
-    ):  # `import unsloth` turns "" into "-1" there: no GPU, before and after
+    def hides_on_windows(name):  # `import unsloth` turns "" into "-1" on Windows
         return (
             platform == "win32"
             and name == "CUDA_VISIBLE_DEVICES"
@@ -327,15 +374,14 @@ def device_route_changes(
 
 @pytest.hookimpl(hookwrapper = True)
 def pytest_make_collect_report(collector):
+    before = _device_route()  # a conftest.py below may have set one by now
     outcome = yield
     if not isinstance(collector, pytest.Module):
         return
-    changed = device_route_changes(
-        _DEVICE_ROUTE_AT_START, {name: os.environ.get(name) for name in _DEVICE_ROUTE_ENV}
-    )
+    changed = device_route_changes(before, _device_route())
     if not changed:
         return
-    for name, value in _DEVICE_ROUTE_AT_START.items():
+    for name, value in before.items():
         if value is None:
             os.environ.pop(name, None)
         else:
@@ -349,8 +395,19 @@ def pytest_make_collect_report(collector):
     )
 
 
+def skip_on_request_runs(config, items):
+    """CI passes an -m of its own, which replaces the `not slow` of pyproject.toml."""
+    expression = config.getoption("markexpr")
+    if "slow" in expression or "on_request" in expression:
+        return
+    for item in items:
+        if item.get_closest_marker("on_request"):
+            item.add_marker(pytest.mark.skip(reason = "on request: -m 'slow or not slow'"))
+
+
 @pytest.hookimpl(trylast = True)
 def pytest_collection_modifyitems(config, items):
+    skip_on_request_runs(config, items)
     from shard_split import select
     from xdist_group_check import check
 
@@ -358,8 +415,31 @@ def pytest_collection_modifyitems(config, items):
     check(config, items)
 
 
+class _ScansEachFolderOnce:
+    """pytest scans a folder again for each file named in it: 426 names out of 2,700 files took minutes."""
+
+    @pytest.hookimpl(wrapper = True, optionalhook = True)
+    def pytest_collect_directory(self, path, parent):
+        folder = yield
+        if folder is not None:
+            scan, found = folder.collect, []
+
+            def collect():
+                if not found:
+                    found.append(list(scan()))
+                return found[0]
+
+            folder.collect = collect
+        return folder
+
+
+def pytest_configure(config):
+    # A conftest.py's own hook is not called for the folder it is in.
+    config.pluginmanager.register(_ScansEachFolderOnce(), "scans_each_folder_once")
+
+
 def _has_real_accelerator() -> bool:
-    """Call before any spoof; a test reads this AST for the name."""
+    """Call before spoofs; a test reads this AST for the name."""
     from real_accelerator import has_real_accelerator
     return has_real_accelerator()
 
@@ -465,9 +545,9 @@ def _install_device_type_stub(name: str) -> None:
 
 
 def _preimport_bitsandbytes() -> None:
-    """Import before the CUDA spoof on CPU-only torch."""
+    """Must precede CPU torch's CUDA spoof."""
     try:
-        import bitsandbytes  # noqa: F401
+        import bitsandbytes
     except Exception:
         pass
 
@@ -491,6 +571,45 @@ def _apply_upstream_import_fixes_for_tests() -> None:
 _apply_upstream_import_fixes_for_tests()
 
 
+def _avx2_gets_its_own_compile_cache() -> None:
+    """Loops cached for AVX512 skip elements on AVX2. Only Unsloth's CPU path asks for this; the tests load the GPU path."""
+    fixes = sys.modules.get("unsloth.import_fixes")
+    if fixes is not None:
+        fixes.separate_avx2_compile_cache()
+
+
+_avx2_gets_its_own_compile_cache()
+
+
+def _torchao_lost_a_class_of_peft() -> bool:
+    if "unsloth.import_fixes" not in sys.modules or not importlib.util.find_spec("torchao"):
+        return False
+    try:
+        return bool(sys.modules["unsloth.import_fixes"]._peft_torchao_tensor_subclasses()[1])
+    except Exception:
+        return False
+
+
+def _spawned_processes_get_the_fixes() -> None:
+    """`import unsloth` repairs this process only, and many spawned ranks load single files of it."""
+    fixes = []
+    shim = sys.modules.get("unsloth.bnb_shim")
+    if shim is not None and shim.is_active():
+        fixes.append("bitsandbytes")
+    if _torchao_lost_a_class_of_peft():
+        fixes.append("peft_torchao")
+    if fixes:
+        os.environ["TEST_RANK_FIXES"] = ",".join(fixes)
+        path = [
+            str(_pathlib.Path(__file__).resolve().parent / "_spawned_ranks"),
+            os.environ.get("PYTHONPATH"),
+        ]
+        os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, path))
+
+
+_spawned_processes_get_the_fixes()
+
+
 @pytest.fixture(scope = "session")
 def _kernel_lock_dir(tmp_path_factory):
     return str(tmp_path_factory.mktemp("kernel-locks"))
@@ -498,7 +617,7 @@ def _kernel_lock_dir(tmp_path_factory):
 
 @pytest.fixture(autouse = True)
 def _isolated_kernel_install_locks(monkeypatch, _kernel_lock_dir):
-    # Never take the real install lock.
+    # Not the real install lock.
     monkeypatch.setenv("UNSLOTH_KERNEL_LOCK_DIR", _kernel_lock_dir)
 
 

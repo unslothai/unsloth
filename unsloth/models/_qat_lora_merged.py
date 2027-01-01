@@ -14,6 +14,9 @@ import weakref
 import torch
 import torch.nn.functional as F
 
+from ..kernels.fast_lora import tokens_mm
+from ..out_of_memory import out_of_memory_errors
+
 __all__ = [
     "resolve_qat_lora_mode",
     "qat_lora_merged_weight",
@@ -363,7 +366,7 @@ def _fused_tail(
             )
         else:
             out = qat_int4.int4_residual(merged, W, group_size, quantized = quantized)
-    except torch.OutOfMemoryError:
+    except out_of_memory_errors():
         raise
     except Exception as exc:
         if type(exc).__module__.startswith("torch._dynamo"):
@@ -567,7 +570,7 @@ def _cached(kind, key, W, A, B, scale, compute_fn):
             return out.clone()
         _CACHE_STATE["skips"] += 1
         return out
-    except torch.OutOfMemoryError:
+    except out_of_memory_errors():
         _CACHE_STATE["off"] = True
         # Drop this frame's references too, or the weight-sized buffers the cache held stay alive.
         entry = None
@@ -771,7 +774,7 @@ class _MergedAdapterGrad(torch.autograd.Function):
         if ctx.scale != 1:
             g = g * ctx.scale
         dz = (g @ weight).view_as(z) if ctx.needs_input_grad[1] else None
-        dw = g.t() @ z.reshape(-1, z.shape[-1]) if ctx.needs_input_grad[2] else None
+        dw = tokens_mm(g.t(), z.reshape(-1, z.shape[-1])) if ctx.needs_input_grad[2] else None
         return grad, dz, dw, None
 
 

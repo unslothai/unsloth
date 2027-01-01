@@ -4,7 +4,6 @@
 import {
   GPU_LAYERS_AUTO,
   normalizeSpeculativeType,
-  readPersistedGpuMemoryMode,
   readPersistedSpeculativeType,
   reconcilePersistedGpuSelection,
   useChatRuntimeStore,
@@ -117,10 +116,7 @@ export function applyPerModelConfigToRuntime(
       ? null
       : normalizeEngramPrecision(config.engramPrecision),
     chatTemplateOverride: cleanTemplate(config.chatTemplateOverride),
-    // Diffusion keeps the persisted GPU mode: its "auto" would overwrite the user's Manual.
-    gpuMemoryMode: options.isDiffusion
-      ? readPersistedGpuMemoryMode()
-      : (config.gpuMemoryMode ?? readPersistedGpuMemoryMode()),
+    gpuMemoryMode: options.isDiffusion ? "auto" : (config.gpuMemoryMode ?? "auto"),
     gpuLayers: config.gpuLayers ?? GPU_LAYERS_AUTO,
     nCpuMoe: config.nCpuMoe ?? 0,
     splitRatio: options.isDiffusion

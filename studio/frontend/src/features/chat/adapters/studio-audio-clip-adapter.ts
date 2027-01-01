@@ -138,7 +138,6 @@ export function listenForAudioClip(
       const resumed = recorder;
       const active = resumed ?? new PcmRecorder(stream);
       recorder = active;
-      // The pre-check assumes 16 kHz; a device-rate fallback needs more room.
       if (maxBytes < active.bytesFor(1)) {
         active.discard();
         recorder = null;

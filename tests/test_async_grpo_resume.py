@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
 
+import heapq
 import importlib.util
 import itertools
 import os
@@ -110,7 +111,8 @@ def _run(
 
     def base_inner_loop(self, *args, **kwargs):
         start = self.rollout_worker._loop_kwargs["dataset_start_index"]
-        for a in arrivals:
+        # A worker never generates a prompt before its cursor, which TRL >= 1.21 moves past dropped groups.
+        for a in (a for a in arrivals if a >= start):
             for _ in range(NUM_GENERATIONS):
                 self._feed.put(_sample(a - start))
         try:
@@ -174,9 +176,10 @@ def test_resume_after_hole_trains_each_group_once(tmp_path, monkeypatch, patched
     assert duplicates == []
     assert sorted(runs) == list(range(8))
     assert consumed == 8
-    assert t3._rollout_dataset.queue.skipped_rows == 5 * NUM_GENERATIONS
+    skipped = 0 if _trl_records_consumed_groups() else 5
     dataset = t3._rollout_dataset
-    assert dataset.consumed_tokens == 6 * NUM_GENERATIONS * TOKENS
+    assert getattr(dataset.queue, "skipped_rows", 0) == skipped * NUM_GENERATIONS
+    assert dataset.consumed_tokens == (skipped + 1) * NUM_GENERATIONS * TOKENS
     assert dataset.token_allowance.value == dataset.consumed_tokens + dataset.lookahead_tokens
 
 
@@ -284,6 +287,7 @@ def _run_with_worker(
     n_groups,
     step,
     dataset = None,
+    loop_cls = None,
 ):
     trainer = object.__new__(Trainer)
     trained_abs = []
@@ -316,7 +320,7 @@ def _run_with_worker(
         state = types.SimpleNamespace(global_step = step),
         rollout_worker = types.SimpleNamespace(
             _loop_kwargs = {"dataset_start_index": 0, "dataset": dataset},
-            _loop_cls = _CountingLoop,
+            _loop_cls = loop_cls or _CountingLoop,
             _process = None,
             update_model_version = lambda v: None,
             stop = lambda: None,
@@ -441,3 +445,74 @@ def test_custom_filter_prompt_keeps_the_queue_only_skip():
     assert worker._loop_cls is _UserFilterLoop
     worker._loop_cls = _CountingLoop
     assert resume._skip_before_generation(types.SimpleNamespace(rollout_worker = worker), {1})
+
+
+def test_skipped_groups_never_leave_a_queue_that_is_drained_without_waiting():
+    trainer = types.SimpleNamespace(
+        _unsloth_resume_skip = {1, 2},
+        rollout_worker = types.SimpleNamespace(_loop_kwargs = {"dataset_start_index": 0}),
+    )
+    dataset = types.SimpleNamespace(
+        consumed_tokens = 0,
+        lookahead_tokens = 10,
+        token_allowance = types.SimpleNamespace(value = 0),
+    )
+    feed = queue.Queue()
+    for group in (0, 1, 2, 3):
+        feed.put(types.SimpleNamespace(group_id = group, model_version = 0, input_ids = [0] * TOKENS))
+    rollouts = resume._SkipConsumedQueue(feed, trainer, dataset)
+    # The read of TRL 1.21's RolloutQueueDataset.__iter__.
+    pending, dropped, seq = [], set(), itertools.count()
+    while True:
+        try:
+            item = rollouts.get_nowait() if pending else rollouts.get(timeout = 0.01)
+        except queue.Empty:
+            break
+        if isinstance(item, int):
+            dropped.add(item)
+        else:
+            heapq.heappush(pending, (item.model_version, next(seq), item))
+    assert [item.group_id for _, _, item in pending] == [0, 3]
+    assert dropped == {1, 2}
+    assert dataset.consumed_tokens == 2 * TOKENS
+
+
+def _trl_records_consumed_groups():
+    import inspect
+    return "consumed_groups" in inspect.signature(async_module.AsyncRolloutLoop.__init__).parameters
+
+
+@pytest.mark.parametrize("patched", [False, True], ids = ["trl", "unsloth"])
+def test_which_side_repeats_groups_after_a_resume(tmp_path, monkeypatch, patched):
+    # The rollout worker's own loop decides what is generated again: TRL <= 1.20 repeats, TRL 1.21 does not.
+    Trainer = _trainer_class(patched)
+    _, first, ckpt, _ = _run(Trainer, tmp_path, monkeypatch, [1, 2, 3, 4, 5], step = 1)
+    _, second, consumed = _run_with_worker(Trainer, tmp_path, monkeypatch, ckpt, n_groups = 8, step = 2)
+    repeated = sorted(set(first) & set(second))
+    print(f"TRL {__import__('trl').__version__} patched={patched} repeated {repeated}")
+    assert repeated == ([] if patched or _trl_records_consumed_groups() else [1, 2, 3, 4, 5])
+    assert consumed == 8
+
+
+class _KeepAllLoop(_CountingLoop):
+    def filter_prompt(self, row_index, row, epoch):
+        return True
+
+
+@pytest.mark.parametrize("loop_cls", [_CountingLoop, _KeepAllLoop])
+def test_a_checkpoint_from_trl_1_20_trains_each_group_once(tmp_path, monkeypatch, loop_cls):
+    import json
+
+    Trainer = _trainer_class(True)
+    _, first, ckpt, _ = _run(Trainer, tmp_path, monkeypatch, [1, 2, 3, 4, 5], step = 1)
+    path = os.path.join(ckpt, "rollout_state.json")
+    with open(path) as f:
+        state = json.load(f)
+    state.pop("consumed_groups", None)  # TRL 1.20 writes none
+    with open(path, "w") as f:
+        json.dump(state, f)
+    _, second, consumed = _run_with_worker(
+        Trainer, tmp_path, monkeypatch, ckpt, n_groups = 8, step = 2, loop_cls = loop_cls
+    )
+    assert sorted(first + second) == list(range(8))
+    assert consumed == 8

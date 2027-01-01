@@ -7,6 +7,7 @@ import builtins
 import contextlib
 import contextvars
 import copy
+import functools
 import json
 import os
 import subprocess
@@ -104,7 +105,10 @@ def mlx_inference_patches(monkeypatch, native_vlm_generation_context):
     module.inference_scopes = _stub_inference_scopes(module)
     module.__getattr__ = _neutral_zoo_helper
     monkeypatch.setitem(sys.modules, "unsloth_zoo.mlx.inference", module)
-    return module
+    _Undecided.used.clear()
+    yield module
+    used = sorted(set(_Undecided.used))
+    assert not used, f"this test used zoo's {used}: choose their answers in NEUTRAL_PLAIN_HELPERS"
 
 
 def _neutral_scope(
@@ -208,8 +212,100 @@ NEUTRAL_PLAIN_HELPERS = {
 PRIVATE_SCOPES = {"_defer_gdn_replay": _neutral_scope, "_on_stream": _neutral_scope}
 
 
+def _own_nodes(function):
+    """The function's own body, without what nested functions and classes hold."""
+    pending = list(function.body)
+    while pending:
+        node = pending.pop()
+        yield node
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            pending.extend(ast.iter_child_nodes(node))
+
+
+class _Undecided:
+    """A zoo name whose answer a person must pick: it imports, but any use of it fails the test."""
+
+    used: "list[str]" = []
+
+    def __init__(self, name):
+        object.__setattr__(self, "name", name)
+
+    def _use(self, *_args, **_kwargs):
+        self.used.append(self.name)
+        raise NotImplementedError(f"the stand-in has no answer for zoo's {self.name}")
+
+    def __getattr__(self, attribute):
+        if attribute.startswith("__"):
+            raise AttributeError(attribute)
+        self._use()
+
+
+# Python looks these up on the class, and one that is missing raises a TypeError that nobody records.
+for _operator in (
+    "call setattr delattr bool hash enter exit iter next len contains getitem setitem delitem "
+    "instancecheck subclasscheck index int float round eq ne lt le gt ge neg pos abs invert "
+    "add sub mul matmul truediv floordiv mod divmod pow lshift rshift and or xor "
+    "radd rsub rmul rmatmul rtruediv rfloordiv rmod rdivmod rpow rlshift rrshift rand ror rxor"
+).split():
+    setattr(_Undecided, f"__{_operator}__", _Undecided._use)
+
+
+def _names_bound(node):
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return [node.name]
+    if isinstance(node, (ast.Import, ast.ImportFrom)):
+        return [alias.asname or alias.name.split(".")[0] for alias in node.names]
+    targets = node.targets if isinstance(node, ast.Assign) else [getattr(node, "target", None)]
+    return [t.id for t in targets if isinstance(t, ast.Name)]
+
+
+@functools.lru_cache(maxsize = 4)
+def _zoo_private_answers(inference_py):
+    """Answers for zoo's private names: a scope, None where zoo itself returns it, or a plain constant.
+    Every other name is _Undecided."""
+    tree = ast.parse(Path(inference_py).read_text(encoding = "utf-8"))
+    answers = {
+        name: _Undecided(name)
+        for node in _own_nodes(tree)
+        for name in _names_bound(node)
+        if name.startswith("_") and not name.startswith("__")
+    }
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant):
+            answers.update((n, node.value.value) for n in _names_bound(node) if n in answers)
+        if not isinstance(node, ast.FunctionDef) or not node.name.startswith("_"):
+            continue
+        if any(ast.unparse(d).endswith("contextmanager") for d in node.decorator_list):
+            answers[node.name] = _neutral_scope
+        elif any(
+            isinstance(n, ast.Return)
+            and (n.value is None or (isinstance(n.value, ast.Constant) and n.value.value is None))
+            for n in _own_nodes(node)
+        ):
+            answers[node.name] = _no_replay
+    return answers
+
+
+def _zoo_mlx_folder():
+    import importlib.util
+
+    spec = importlib.util.find_spec("unsloth_zoo")
+    if spec is None or not spec.submodule_search_locations:
+        return None
+    return Path(next(iter(spec.submodule_search_locations))) / "mlx"
+
+
+def _zoo_answers():
+    folder = _zoo_mlx_folder()
+    if folder is None or not (folder / "inference.py").is_file():
+        return {}
+    return _zoo_private_answers(str(folder / "inference.py"))
+
+
 def _neutral_zoo_helper(name):
     """fused_*, inference_scopes and warm_inference raise, so a test that deletes one still sees it missing."""
+    if name.startswith("_") and not name.startswith("__") and name in _zoo_answers():
+        return _zoo_answers()[name]
     if (
         name.startswith("_")
         or name.startswith("fused_")
@@ -910,12 +1006,9 @@ def test_a_registry_or_scope_that_fails_to_enter_keeps_the_request_native(
 
 
 def _zoo_inference_imports():
-    import importlib.util
-
-    spec = importlib.util.find_spec("unsloth_zoo")
-    if spec is None or not spec.submodule_search_locations:
+    root = _zoo_mlx_folder()
+    if root is None:
         pytest.skip("unsloth_zoo source is not available")
-    root = Path(next(iter(spec.submodule_search_locations))) / "mlx"
     names = set()
     for path in sorted(root.glob("*.py")):
         for node in ast.walk(ast.parse(path.read_text(encoding = "utf-8"))):
@@ -952,6 +1045,75 @@ def test_an_unknown_zoo_helper_is_neutral_but_a_deleted_fusion_stays_missing(
     assert not hasattr(mlx_inference_patches, "_private")
 
 
+def test_a_private_zoo_helper_is_answered_only_where_its_source_settles_the_answer(tmp_path):
+    source = tmp_path / "inference.py"
+    source.write_text(
+        "@contextlib.contextmanager\ndef _scope(model):\n    yield model\n"
+        "def _declines(x):\n    if x:\n        return None\n    return x\n"
+        "def _always(x):\n    def inner():\n        return None\n    return inner\n"
+        "def _checks(x):\n    return False\n"
+        "_TABLE = {}\n_ROWS = 17\n_UNSET = None\n"
+        "class _Request:\n    pass\n"
+        "try:\n    _fast = make()\nexcept Exception:\n    _fast = None\n",
+        encoding = "utf-8",
+    )
+    answers = dict(_zoo_private_answers(str(source)))
+    undecided = {name for name, answer in answers.items() if isinstance(answer, _Undecided)}
+    assert undecided == {"_always", "_checks", "_TABLE", "_Request", "_fast"}
+    assert {name: answers[name] for name in answers.keys() - undecided} == {
+        "_scope": _neutral_scope,
+        "_declines": _no_replay,
+        "_ROWS": 17,
+        "_UNSET": None,
+    }
+
+
+def _enter(scope):
+    with scope:
+        pass
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        lambda x: x(),
+        lambda x: x.lane,
+        lambda x: setattr(x, "lane", 1),
+        lambda x: bool(x),
+        lambda x: 3 >= x,
+        lambda x: 1 + x,
+        lambda x: x == 3,
+        lambda x: isinstance(3, x),
+        lambda x: x["key"],
+        lambda x: list(x),
+        lambda x: _enter(x),
+        lambda x: issubclass(int, x),
+        lambda x: 1 | x,
+        lambda x: -x,
+        lambda x: {}.get(x),
+    ],
+)
+def test_a_zoo_name_without_an_answer_imports_but_no_use_of_it_goes_unseen(use):
+    name = _Undecided("_new_in_zoo")
+    with pytest.raises(NotImplementedError, match = "_new_in_zoo"):
+        use(name)
+    # The fixture reads this list, so a use that Studio's fallback swallows fails the test too.
+    assert _Undecided.used == ["_new_in_zoo"]
+    _Undecided.used.clear()
+
+
+def test_the_answers_read_from_zoo_agree_with_the_ones_chosen_by_hand():
+    root = _zoo_mlx_folder()
+    if root is None:
+        pytest.skip("unsloth_zoo source is not available")
+    read = _zoo_private_answers(str(root / "inference.py"))
+    chosen = {**PLAIN_HELPERS, **NEUTRAL_PLAIN_HELPERS, **PRIVATE_SCOPES}
+    settled = [n for n, a in read.items() if a is _neutral_scope or a is _no_replay]
+    assert {n: read[n] for n in settled if n in chosen} == {
+        n: chosen[n] for n in settled if n in chosen
+    }
+
+
 @pytest.mark.parametrize(
     "args, kwargs",
     [((), {}), ((object(),), {}), ((object(), True), {}), ((object(),), {"int8_prefill": False})],
@@ -965,13 +1127,8 @@ def test_every_stub_scope_takes_any_arguments_and_yields_the_model(
 
 
 def test_the_stub_accepts_every_call_zoo_makes_to_an_inference_helper(mlx_inference_patches):
-    import importlib.util
-
-    spec = importlib.util.find_spec("unsloth_zoo")
-    if spec is None or not spec.submodule_search_locations:
-        pytest.skip("unsloth_zoo source is not available")
     imported = _zoo_inference_imports()
-    root = Path(next(iter(spec.submodule_search_locations))) / "mlx"
+    root = _zoo_mlx_folder()
     calls = []
     for path in sorted(root.glob("*.py")):
         for node in ast.walk(ast.parse(path.read_text(encoding = "utf-8"))):
@@ -987,7 +1144,10 @@ def test_the_stub_accepts_every_call_zoo_makes_to_an_inference_helper(mlx_infere
         args = [object() for _ in call.args]
         kwargs = {kw.arg: object() for kw in call.keywords if kw.arg}
         helper = getattr(mlx_inference_patches, call.func.id)
-        if call.func.id in PLAIN_HELPERS or call.func.id in NEUTRAL_PLAIN_HELPERS:
+        if isinstance(helper, _Undecided):
+            continue
+        plain = call.func.id in PLAIN_HELPERS or call.func.id in NEUTRAL_PLAIN_HELPERS
+        if plain or helper is _no_replay:
             helper(*args, **kwargs)
             continue
         with helper(*args, **kwargs):
@@ -1007,16 +1167,13 @@ def _without_docstring(body):
 
 
 def test_each_plain_helper_stub_matches_zoos_body():
-    import importlib.util
     import inspect
     import textwrap
 
-    spec = importlib.util.find_spec("unsloth_zoo")
-    if spec is None or not spec.submodule_search_locations:
+    root = _zoo_mlx_folder()
+    if root is None:
         pytest.skip("unsloth_zoo source is not available")
-    source = (Path(next(iter(spec.submodule_search_locations))) / "mlx" / "inference.py").read_text(
-        encoding = "utf-8"
-    )
+    source = (root / "inference.py").read_text(encoding = "utf-8")
     zoo = {n.name: n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef)}
     for name, helper in PLAIN_HELPERS.items():
         if name not in zoo:
@@ -1414,10 +1571,21 @@ def test_mlx_load_offloads_what_unsloth_zoo_applies_and_says_why_not(monkeypatch
         patch.setattr(
             mlx_speculative,
             "resolve_speculation",
-            lambda mode, *a, **k: mlx_speculative.SpecResolution(mode),
+            lambda mode, *a, **k: mlx_speculative.SpecResolution(
+                mode, (mlx_speculative.DrafterSource("mtp", "/head", True),)
+            ),
         )
         patch.setattr(mlx_speculative, "build_draft", lambda *a, **k: (None, None, None, None))
-        load(None, None)
+        patch.setattr(mlx_inference, "_fast_verify_zoo", lambda: object())
+        patch.setattr(mlx_inference, "mlx_expected_fast_verify", lambda d, requested: requested)
+        patch.setattr(mlx_inference, "_settle_fast_verify", lambda status, *a: status)
+        patch.setattr(
+            mlx_inference,
+            "_fast_verify_status",
+            lambda asked, model: {"requested": asked, "active": asked, "reason": ""},
+        )
+        load(None, None, {"fast_verify": True})
+        assert planned.pop(-2)[1]["drafter"] == ("/head", True, True)
     assert planned[-1][1]["vision"] is True
     load("off", None, {"max_seq_length": 8192})
     assert pick("ple", "context", "max_ctx") == (None, 8192, 8192)
@@ -1527,6 +1695,7 @@ def test_an_auto_drafter_gets_offload_room_only_within_the_cap_where_it_then_fit
             {
                 "load_in_4bit": False,
                 "kv_bits": None,
+                "fast_verify": None,
                 "costless": True,
                 "baseline": {"offload": (0.5, 0.5), "prefill_chunk": 8192},
                 "offload": (0.5, 0.53),
@@ -1542,12 +1711,56 @@ def test_an_auto_drafter_gets_offload_room_only_within_the_cap_where_it_then_fit
     assert asked[-1][4] == {
         "load_in_4bit": False,
         "kv_bits": None,
+        "fast_verify": None,
         "offload": (None, 1.0),
         "prefill_chunk": None,
         "reserve": False,
     }
     fits.update(on = None)
     assert resolve(False) == ((None, 1.0, None), None)
+
+
+@pytest.mark.parametrize(
+    "requested, reason, settled",
+    [
+        (True, "", (True,)),
+        (True, "no_eligible_projections", (True,)),
+        (True, "no_lane_kernel", (False,)),
+        (False, "", (False,)),
+        (None, "", ()),
+    ],
+)
+def test_offload_makes_room_for_the_drafter_the_fast_verify_load_holds(
+    monkeypatch, requested, reason, settled
+):
+    from core.inference import mlx_inference as mi
+
+    planned, fits = [], []
+    monkeypatch.setattr(mi, "_fast_verify_zoo", lambda: object())
+    monkeypatch.setattr(mi, "mlx_fast_verify_checkpoint_status", lambda d: (not reason, reason))
+    monkeypatch.setattr(mi, "mlx_checkpoint_window", lambda d: 32768)
+    monkeypatch.setattr(
+        mi,
+        "mlx_resolve_offload",
+        lambda d, knobs, drafter = None, **_: planned.append(drafter)
+        or (None, 0.5 if drafter else 0.48, 8192),
+    )
+    monkeypatch.setattr(
+        mi, "mlx_drafter_fit", lambda *a, **kw: fits.append(kw["fast_verify"]) or (True, None)
+    )
+    for auto in (True, False):
+        mi.mlx_resolve_drafter_offload(
+            "/snap",
+            ("auto", "auto"),
+            ("/head", True),
+            auto = auto,
+            fast_verify = requested,
+            pinned = None,
+            load_in_4bit = False,
+        )
+    priced = ("/head", True, *settled)
+    assert planned == [priced, None, priced]
+    assert fits == [settled[0] if settled else None] * 2
 
 
 def test_an_auto_load_fits_its_drafter_against_the_target_only_plan(monkeypatch, tmp_path):
@@ -2279,6 +2492,33 @@ def test_vlm_iterator_restores_each_callers_stream_and_closes_on_generation_stre
     assert mx.default_stream(mx.gpu) == original
     assert seen == [generation] * (2 if ending == "close" else 3)
     assert closed == [generation]
+
+
+@pytest.mark.parametrize("ending", ["length", "stop", "close"])
+def test_vlm_iterator_pauses_between_the_last_response_and_cleanup(monkeypatch, ending):
+    from core.inference import mlx_inference
+
+    events = []
+
+    def responses():
+        try:
+            yield SimpleNamespace(text = "first", finish_reason = None)
+            yield SimpleNamespace(
+                text = "last", finish_reason = "stop" if ending == "close" else ending
+            )
+        finally:
+            events.append("cleanup")
+
+    monkeypatch.setattr(
+        mlx_inference, "time", SimpleNamespace(sleep = lambda s: events.append(f"pause {s}"))
+    )
+    with contextlib.closing(mlx_inference._iter_vlm_responses(responses())) as iterator:
+        for response in iterator:
+            events.append(response.text)
+            if ending == "close" and response.finish_reason:
+                break
+    pause = [] if ending == "close" else ["pause 0.001"]
+    assert events == ["first", "last", *pause, "cleanup"]
 
 
 @pytest.mark.parametrize("feature", FUSIONS)
@@ -4583,8 +4823,8 @@ def _byte_tokenizer(kind):
 def test_mlx_logprob_bytes_rebuild_a_split_character(monkeypatch, kind):
     from core.inference import mlx_inference
 
+    tokenizer = _byte_tokenizer(kind)  # Transformers looks for mlx while it loads
     _install_fake_mlx(monkeypatch)
-    tokenizer = _byte_tokenizer(kind)
     text = "x\U0001f60d\u00e9x"
     ids = tokenizer.encode(text, add_special_tokens = False)
     pieces = [mlx_inference._token_bytes_text(tokenizer, i) for i in ids]
@@ -5176,6 +5416,145 @@ def test_mlx_vlm_resume_keeps_the_boundary_an_edited_turn_extends():
         (list(range(4)), False),
         (edited, True),
     ]
+
+
+def test_mlx_a_chat_that_is_read_again_quickly_is_not_saved(tmp_path, monkeypatch):
+    from core.inference import mlx_inference
+
+    monkeypatch.setattr(
+        mlx_inference, "save_resume_cache", lambda path, *a: open(path, "wb").close()
+    )
+    monkeypatch.setattr(mlx_inference, "cache_entries_nbytes", lambda entries: 1)
+    monkeypatch.setattr(mlx_inference.MLXInferenceBackend, "_resume_fingerprint", lambda self: "f")
+
+    def backend(**chats):
+        loaded = mlx_inference.MLXInferenceBackend()
+        loaded.active_model_name = "org/m"
+        loaded._prompt_cache_history, loaded._vlm_snapshot_store = (
+            SimpleNamespace(
+                _newest = None,
+                _newest_key = None,
+                resume_entries = lambda include_held, n = n: (
+                    [("k", range(n), [], False)] if n else []
+                ),
+            )
+            for n in (chats.get("text", 0), chats.get("vlm", 0))
+        )
+        return loaded
+
+    def saved(loaded):
+        manifest = loaded.save_prompt_cache_for_resume(str(tmp_path))
+        return manifest and [slot["store"] for slot in manifest["slots"]]
+
+    def read(loaded, tokens, speed):
+        loaded.last_generation_stats = mlx_inference._build_generation_stats(tokens, speed, 5, 50.0)
+
+    loaded = backend(text = 15000)
+    assert saved(loaded) == ["text"]
+    read(loaded, 40, 100.0)
+    assert saved(loaded) == ["text"]
+    read(loaded, 4000, 1000.0)
+    read(loaded, 600, 100.0)
+    assert saved(loaded) is None
+    loaded.last_generation_stats = None
+    assert saved(loaded) is None
+    monkeypatch.setenv("UNSLOTH_SLOT_SAVE_MIN_READ_SECONDS", "0")
+    assert saved(loaded) == ["text"]
+    monkeypatch.delenv("UNSLOTH_SLOT_SAVE_MIN_READ_SECONDS")
+
+    both = backend(text = 15000, vlm = 25000)
+    read(both, 4000, 1000.0)
+    assert saved(both) == ["vlm"]
+
+    again = backend(vlm = 15000)
+    again.restore_prompt_cache_for_resume(
+        {"engine": "mlx", "fingerprint": "f", "prompt_speed": both._prompt_speed}
+    )
+    assert saved(again) is None
+
+
+def test_mlx_a_restored_save_serves_again_while_little_came_after_it(tmp_path, monkeypatch):
+    from core.inference import mlx_inference
+
+    saves = {}
+
+    def save(path, key, tokens, entries):
+        open(path, "wb").close()
+        saves[path] = (key, list(tokens), [])
+
+    monkeypatch.setattr(mlx_inference, "save_resume_cache", save)
+    monkeypatch.setattr(mlx_inference, "load_resume_cache", lambda path: saves[path])
+    monkeypatch.setattr(mlx_inference, "cache_entries_nbytes", lambda entries: 1)
+    monkeypatch.setattr(mlx_inference.MLXInferenceBackend, "_resume_fingerprint", lambda self: "f")
+
+    class Store:
+        _newest = _newest_key = None
+
+        def __init__(self):
+            self.items = []
+
+        def resume_entries(self, include_held = True):
+            return self.items
+
+        def insert(self, key, tokens, entries):
+            self.items = [(key, tokens, entries, False)]
+
+    def loaded(manifest = None):
+        backend = mlx_inference.MLXInferenceBackend()
+        backend.active_model_name = "org/m"
+        backend._prompt_cache_history = Store()
+        if manifest is not None:
+            assert backend.restore_prompt_cache_for_resume(manifest) == 1
+        return backend
+
+    def write(backend, name):
+        directory = tmp_path / name
+        directory.mkdir()
+        return backend.save_prompt_cache_for_resume(str(directory))
+
+    chat = list(range(50000))
+    backend = loaded()
+    backend.last_generation_stats = mlx_inference._build_generation_stats(4000, 1000.0, 5, 50.0)
+    backend._prompt_cache_history.insert("k", chat, [])
+    first = write(backend, "a")
+    assert first["dir"] == str(tmp_path / "a") and len(saves) == 1
+
+    backend = loaded({**first, "origin": "idle", "identity": ("m",)})
+    assert write(backend, "b") == {**first, "prompt_speed": (4000, 1000.0)}
+    backend = loaded(first)
+    backend._prompt_cache_history.insert("k", [*chat, *range(15000)], [])
+    assert write(backend, "c")["dir"] == first["dir"] and len(saves) == 1
+    assert write(backend, "c2")["dir"] == str(tmp_path / "c2")
+
+    backend = loaded(first)
+    monkeypatch.setattr(backend, "_resume_fingerprint", lambda: "g")
+    assert write(backend, "c3")["dir"] == str(tmp_path / "c3")
+
+    os.makedirs(first["dir"], exist_ok = True)
+    old = os.path.join(first["dir"], first["slots"][0]["filename"])
+    with open(old, "wb") as file:
+        file.write(b"x" * 4096)
+    backend = loaded(first)
+    backend._prompt_cache_history.insert("k", [*chat, *range(25000)], [])
+    usage = SimpleNamespace(free = (1 << 30) - 2048)
+    with monkeypatch.context() as patch:
+        patch.setattr(mlx_inference.shutil, "disk_usage", lambda path: usage)
+        assert write(backend, "c4")["dir"] == str(tmp_path / "c4")
+
+    for tokens, key in (
+        ([*chat, *range(25000)], "k"),
+        ([*chat[:25000], *range(26000)], "k"),
+        ([*chat, 1], "other"),
+    ):
+        for path in list(saves):
+            os.makedirs(os.path.dirname(path), exist_ok = True)
+        backend = loaded(first)
+        backend._prompt_cache_history.insert(key, tokens, [])
+        manifest = write(backend, f"d{len(saves)}")
+        assert manifest["dir"] != first["dir"] and not os.path.exists(first["dir"])
+
+    backend = loaded(first)
+    assert write(backend, "gone")["dir"] == str(tmp_path / "gone")
 
 
 def test_mlx_prompt_cache_resume_keys_on_the_weights_the_load_read(tmp_path, monkeypatch):
@@ -8618,7 +8997,9 @@ def test_an_mlx_count_merges_memory_into_the_normalized_developer_turn(monkeypat
     from core import chat_memory
 
     monkeypatch.setattr(
-        chat_memory, "context", lambda *_: {"text": "Remembered preference: concise answers"}
+        chat_memory,
+        "context",
+        lambda *_, persist = False: {"text": "Remembered preference: concise answers"},
     )
     backend = _RenderRecordingBackend()
     _count_route(
@@ -11038,174 +11419,6 @@ def test_a_batched_vision_row_keeps_to_the_context_budget(monkeypatch):
         plan()
 
 
-try:
-    import mlx.core as _mx
-    _METAL = _mx.metal.is_available()
-except Exception:
-    _METAL = False
-
-metal_only = pytest.mark.skipif(not _METAL, reason = "requires Apple Silicon Metal")
-
-BATCH_MODEL = "mlx-community/SmolLM2-135M-Instruct"
-BATCH_PROMPT = [{"role": "user", "content": "Name a colour and explain why."}]
-BATCH_VLM_MODEL = "mlx-community/Qwen3.5-0.8B-4bit"
-
-
-@pytest.fixture(scope = "module")
-def batch_backend(allow_outbound_network):
-    from core.inference.mlx_inference import MLXInferenceBackend
-
-    loaded = MLXInferenceBackend()
-    with allow_outbound_network():
-        loaded.load_model(BATCH_MODEL)
-    return loaded
-
-
-@pytest.fixture(scope = "module")
-def batch_vlm_backend(allow_outbound_network):
-    from core.inference.mlx_inference import MLXInferenceBackend
-
-    loaded = MLXInferenceBackend()
-    with allow_outbound_network():
-        loaded.load_model(SimpleNamespace(identifier = BATCH_VLM_MODEL, is_vision = True))
-    return loaded
-
-
-def _batch_request(**overrides):
-    base = dict(messages = BATCH_PROMPT, max_new_tokens = 24, temperature = 0.9)
-    base.update(overrides)
-    return base
-
-
-def _drain_batch(backend, requests, **kwargs):
-    replies: dict[int, list[str]] = {row: [] for row in range(len(requests))}
-    finished = []
-    for row, snapshot in backend.generate_chat_batch(requests, **kwargs):
-        if snapshot is None:
-            finished.append(row)
-        else:
-            replies[row].append(snapshot)
-    assert sorted(finished) == sorted(replies), "every row must report completion once"
-    return replies, list(backend.last_batch_generation_stats)
-
-
-@metal_only
-def test_a_batch_costs_one_forward_per_token_not_one_per_reply(batch_backend):
-    model = batch_backend._model
-    original = type(model).__call__
-    calls = {"n": 0}
-
-    def counted(self, *args, **kwargs):
-        calls["n"] += 1
-        return original(self, *args, **kwargs)
-
-    type(model).__call__ = counted
-    try:
-        _replies, stats = _drain_batch(
-            batch_backend, [_batch_request(seed = 200 + i) for i in range(4)]
-        )
-    finally:
-        type(model).__call__ = original
-
-    generated = sum(entry["usage"]["completion_tokens"] for entry in stats)
-    assert generated >= 4 * 20
-    assert (
-        calls["n"] < generated / 2
-    ), f"{calls['n']} forwards for {generated} tokens across 4 replies"
-
-
-@metal_only
-def test_an_out_of_range_logit_bias_id_cannot_corrupt_a_batch(batch_backend):
-    """MLX does no bounds checking on the gather these processors do."""
-    plain = _batch_request(seed = 21)
-    stray = _batch_request(seed = 21, logit_bias = {10**9: 5.0, -4: 3.0})
-    _first, _ = _drain_batch(batch_backend, [plain, plain])
-    opener = batch_backend._tokenizer.encode(_first[0][-1])[0]
-    real = _batch_request(seed = 21, logit_bias = {int(opener): -100.0})
-
-    replies, stats = _drain_batch(batch_backend, [plain, stray, stray, real])
-    assert all(entry["usage"]["completion_tokens"] > 0 for entry in stats)
-    assert replies[1] == replies[0]
-    assert replies[2] == replies[0]
-    assert replies[3] != replies[0]
-
-
-DRAFTING_MODEL = "Qwen/Qwen3.5-0.8B"
-CITY_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "city": {"type": "string"},
-        "country": {"type": "string"},
-        "landmarks": {"type": "array", "items": {"type": "string"}},
-    },
-    "required": ["city", "country", "landmarks"],
-    "additionalProperties": False,
-}
-
-
-@pytest.fixture(scope = "module")
-def drafting_backend(allow_outbound_network):
-    from core.inference.mlx_inference import MLXInferenceBackend
-
-    loaded = MLXInferenceBackend()
-    with allow_outbound_network():
-        loaded.load_model(DRAFTING_MODEL, speculative_type = "mtp")
-    assert loaded._speculative_draft is not None and loaded._speculative_draft.drafter is not None
-    return loaded
-
-
-def _drafted_reply(backend, drafted, **request):
-    held = backend._speculative_draft
-    backend._speculative_draft = held if drafted else None
-    # A drafted reply resumed from a snapshot can round a tie differently, so prefill each.
-    backend._release_vlm_snapshots()
-    try:
-        text = ""
-        for text in backend.generate_chat_response(**request):
-            pass
-    finally:
-        backend._speculative_draft = held
-    return text, backend.last_generation_stats["timings"]
-
-
-def _is_city(text):
-    city = json.loads(text)
-    return (
-        set(city) == set(CITY_SCHEMA["properties"])
-        and isinstance(city["city"], str)
-        and isinstance(city["country"], str)
-        and isinstance(city["landmarks"], list)
-        and all(isinstance(landmark, str) for landmark in city["landmarks"])
-    )
-
-
-@metal_only
-def test_a_drafted_constrained_reply_is_the_plain_constrained_reply(drafting_backend):
-    from unsloth_zoo.mlx import speculative
-
-    if not hasattr(speculative._Row, "settle"):
-        pytest.skip("this unsloth-zoo decodes a constrained reply without drafting")
-    request = dict(
-        messages = [
-            {"role": "user", "content": "Describe Paris as JSON with three famous landmarks."}
-        ],
-        response_format = {"type": "json_schema", "schema": CITY_SCHEMA},
-        enable_thinking = False,
-        max_new_tokens = 96,
-    )
-    greedy = dict(request, temperature = 0.0, top_p = 1.0, top_k = 0)
-    drafted, timings = _drafted_reply(drafting_backend, True, **greedy)
-    plain, plain_timings = _drafted_reply(drafting_backend, False, **greedy)
-    assert timings["draft_n_accepted"] > 0
-    assert drafted == plain and timings["predicted_n"] == plain_timings["predicted_n"]
-    assert _is_city(drafted)
-    for seed in (1, 2):
-        sampled, timings = _drafted_reply(
-            drafting_backend, True, **request, temperature = 0.8, top_p = 0.95, top_k = 0, seed = seed
-        )
-        assert timings["draft_n_accepted"] > 0 and _is_city(sampled)
-
-
 def test_a_row_keeps_a_settling_failure_rather_than_raising_it_through_the_batch():
     from core.inference import mlx_inference
 
@@ -11236,53 +11449,6 @@ def test_a_repeated_token_is_charged_the_penalty_it_earned():
     charged = processor(tokens, logits)
     assert abs(float(charged[0, 5]) + 300.0) < 0.5, float(charged[0, 5])
     assert float(charged[0, 4]) == 0.0
-
-
-@metal_only
-def test_a_loaded_vision_model_says_a_batch_would_leave_its_window_behind(batch_vlm_backend):
-    stored = batch_vlm_backend.models[batch_vlm_backend.active_model_name]
-
-    assert stored["context_unbounded_when_batched"] is True
-
-
-@metal_only
-def test_a_vision_reply_stopped_partway_reports_the_tokens_it_actually_used(batch_vlm_backend):
-    import threading
-
-    from PIL import Image
-
-    def rows():
-        return [
-            dict(
-                messages = [{"role": "user", "content": "Describe this in detail."}],
-                image = Image.new("RGB", (64, 64), (12, 200, 60)),
-                max_new_tokens = 64,
-                temperature = 0.0,
-            )
-            for _ in range(2)
-        ]
-
-    _replies, whole = _drain_batch(batch_vlm_backend, rows())
-
-    cancel = threading.Event()
-    delivered: dict[int, list[str]] = {0: [], 1: []}
-    for row, snapshot in batch_vlm_backend.generate_chat_batch(rows(), cancel_event = cancel):
-        if snapshot is not None:
-            delivered[row].append(snapshot)
-            if all(len(seen) >= 3 for seen in delivered.values()):
-                cancel.set()
-
-    cut_short = batch_vlm_backend.last_batch_generation_stats
-    assert all(delivered.values()), "nothing was delivered before the batch was cancelled"
-    for row, seen in delivered.items():
-        usage, entire = cut_short[row]["usage"], whole[row]["usage"]
-        assert (
-            usage["prompt_tokens"] == entire["prompt_tokens"]
-        ), "a stopped row read a different prompt than the same row read whole"
-        assert len(seen) <= usage["completion_tokens"] < entire["completion_tokens"], (
-            f"row {row} delivered {len(seen)} snapshots and reported "
-            f"{usage['completion_tokens']} of {entire['completion_tokens']} tokens"
-        )
 
 
 import numpy as np  # noqa: E402
@@ -11469,6 +11635,121 @@ def test_a_gbnf_grammar_constrains_the_reply_after_any_reasoning(tiny_tokenizer,
     assert first <= legal and brace not in legal
 
 
+_MUSE_THOUGHT = " to=self<|message|>why {}\n<|eom|><|start|>assistant"
+
+
+@pytest.mark.parametrize(
+    "text, extracted, accepted",
+    [
+        ("{reply}", True, True),
+        ("{reply}", False, True),
+        ("{thought}{reply}", True, True),
+        ("{thought}" * 4 + "{reply}", True, True),
+        ("{thought}" * 5 + "{reply}", True, False),
+        ("{thought}{reply}", False, False),
+        ("{thought}{document}", True, False),
+        ("{document}", True, False),
+        (" to=web<|message|>{document}", True, False),
+        (" to=user<|message|>why", True, False),
+    ],
+)
+@pytest.mark.parametrize("raw_grammar", [False, True])
+def test_a_reply_whose_header_the_model_writes_keeps_it_before_the_document(
+    text, extracted, accepted, raw_grammar
+):
+    from core.inference.chat_template_helpers import make_reasoning_normalizer
+    from core.inference.native_tool_tokens import NativeToolTokenDecoder, reasoning_control_tokens
+
+    tokenizer = _char_tokenizer(
+        "<|start|>",
+        "<|message|>",
+        "<|eom|>",
+        "<|eot|>",
+        markers_are_special = True,
+        extra_chars = "=<|>\u0120\u010a",
+    )
+    fmt = {"type": gc.GRAMMAR_FORMAT_TYPE, "grammar": 'root ::= "{" "}"'}
+    document = "{}" if raw_grammar else '{"a":1}'
+    constraint = build_constraint(
+        fmt if raw_grammar else JSON_SCHEMA_FORMAT,
+        tokenizer,
+        "<|start|>user<|message|>q<|eot|><|start|>assistant",
+        reasoning_markers = ("self", "user"),
+        reasoning_is_extracted = extracted,
+        reply_keeps_special_tokens = True,
+    )
+    assert constraint.allows_reasoning
+    kept = reasoning_control_tokens(("self", "user"))
+    constraint.decoded_dropping(
+        NativeToolTokenDecoder(tokenizer, preserved_tokens = kept).dropped_ids()
+    )
+    text = text.replace("{reply}", " to=user<|message|>{document}")
+    text = text.replace("{thought}", _MUSE_THOUGHT).replace("{document}", document)
+
+    def _accepts():
+        for token_id in tokenizer.encode(text, add_special_tokens = False):
+            if token_id not in _allowed(constraint, len(tokenizer)):
+                return False
+            constraint.advance(token_id)
+        return tokenizer.eos_token_id in _allowed(constraint, len(tokenizer))
+
+    assert _accepts() is accepted
+    if accepted:
+        parser = make_reasoning_normalizer(("self", "user"))
+        thoughts = "<think>why {}\n</think>" * text.count("to=self")
+        assert parser.feed(text) + parser.finish() == thoughts + document
+
+
+def test_a_thought_before_a_written_header_is_bounded_and_cannot_spell_its_own_end(monkeypatch):
+    monkeypatch.setattr(gc, "_PRELUDE_MAX_TOKENS", 20)
+    framing = ("<|start|>", "<|message|>", "<|eom|>")
+    tokenizer = _char_tokenizer(*framing, markers_are_special = True, extra_chars = "=<|/>?\u0120")
+    width, close = len(tokenizer), tokenizer.convert_tokens_to_ids("<|eom|>")
+
+    def _allowed_after(thought):
+        constraint = build_constraint(
+            JSON_SCHEMA_FORMAT,
+            tokenizer,
+            "<|start|>assistant",
+            reasoning_markers = ("self", "user"),
+            reasoning_is_extracted = True,
+            reply_keeps_special_tokens = True,
+        )
+        header = tokenizer.encode(" to=self<|message|>", add_special_tokens = False)
+        for token_id in [*header, *tokenizer.convert_tokens_to_ids(list(thought))]:
+            assert token_id in _allowed(constraint, width)
+            constraint.advance(token_id)
+        return _allowed(constraint, width)
+
+    assert _allowed_after("why?" * 5) == {close}
+    for spelled in ("<|eom|", "<|eot|", "to=user<|message|", "</think"):
+        legal = _allowed_after(spelled)
+        assert close in legal and tokenizer.convert_tokens_to_ids(">") not in legal
+
+
+@pytest.mark.parametrize(
+    "prompt, markers, keeps",
+    [
+        ("<|start|>assistant to=user<|message|>", ("self", "user"), True),
+        ("<|start|>assistant", ("<think>", "</think>"), True),
+        ("<|start|>assistant", ("self", "user"), False),
+    ],
+    ids = ["header-in-prompt", "other-protocol", "framing-dropped"],
+)
+def test_only_a_reply_that_writes_its_own_header_gets_one(prompt, markers, keeps):
+    tokenizer = _char_tokenizer("<|start|>", "<|message|>", "<|eom|>", markers_are_special = True)
+    constraint = build_constraint(
+        JSON_SCHEMA_FORMAT,
+        tokenizer,
+        prompt,
+        reasoning_markers = markers,
+        reasoning_is_extracted = True,
+        reply_keeps_special_tokens = keeps,
+    )
+    assert not constraint.allows_reasoning
+    assert constraint._grammar == constraint_spec_from_response_format(JSON_SCHEMA_FORMAT).grammar
+
+
 def _constraint_accepts(response_format, text, partial):
     tokenizer = _char_tokenizer("<t>", extra_chars = "&$#/<>TZ\\\u010a")
     constraint = build_constraint(response_format, tokenizer, "chat\n")
@@ -11610,6 +11891,8 @@ def test_a_document_only_reply_matches_its_stops_in_any_text_it_spells():
     assert thought(SimpleNamespace(allows_reasoning = False), "<think>") is None
     assert thought(SimpleNamespace(allows_reasoning = True), "<think>")[2]
     assert thought(None, "<think>")[2]
+    # An unguided reply may never write the reply header, so only its thought is skipped.
+    assert thought(None, "", ("self", "user")) == ("to=self<|message|>", "<|eom|>", False)
 
 
 def test_reasoning_cannot_spell_the_closer_as_text_and_forge_the_document_boundary():
@@ -14300,6 +14583,9 @@ def _constrained_vlm_reply(
     allows_reasoning,
     markers,
     specials = (),
+    prompt = "user: hi\nassistant: <think>\n",
+    stop = None,
+    batched = False,
 ):
     from core.inference import mlx_inference
     from core.inference.mlx_inference import MLXInferenceBackend
@@ -14312,7 +14598,7 @@ def _constrained_vlm_reply(
     monkeypatch.setitem(sys.modules, "mlx_vlm", mlx_vlm)
     monkeypatch.setattr(
         "core.inference.chat_template_helpers.apply_chat_template_for_generation",
-        lambda *_a, **_k: "user: hi\nassistant: <think>\n",
+        lambda *_a, **_k: prompt,
     )
     monkeypatch.setattr(
         mlx_inference, "_temporary_mlx_adapter_state", lambda *_a, **_k: contextlib.nullcontext()
@@ -14337,8 +14623,16 @@ def _constrained_vlm_reply(
     backend._processor = SimpleNamespace(chat_template = "template", all_special_tokens = specials)
     backend._is_vlm = True
     backend._reads_vision = True
+    options = {"response_format": {"type": "json_object"}, "stop": stop}
+    if batched:
+        monkeypatch.setattr(backend, "_count_prompt_tokens", lambda *_a, **_k: 1)
+        row = mlx_inference._row_kwargs(options)
+        plan = backend._plan_vlm_row(
+            [{"role": "user", "content": "hi"}], None, **row, decodes_ids = True
+        )
+        return [snapshot for piece in pieces for snapshot in plan.stream.feed(text = piece)]
     args = ([{"role": "user", "content": "hi"}], [], 0.7, 0.9, 40, 0.01, 64, 1.0, None)
-    return list(backend._generate_vlm(*args, response_format = {"type": "json_object"}))
+    return list(backend._generate_vlm(*args, **options))
 
 
 def test_a_document_only_vlm_reply_is_not_rewritten_by_the_reasoning_normalizer(monkeypatch):
@@ -14361,6 +14655,72 @@ def test_an_allowed_vlm_reasoning_block_keeps_its_opener_when_the_closer_is_spec
         specials = ("</think>",),
     )
     assert snapshots[-1] == '<think>\nx</think>{"a":1}'
+
+
+def test_a_document_keeps_text_that_spells_a_block_end(monkeypatch):
+    pytest.importorskip("llguidance")
+    wrapper = pytest.importorskip("mlx_lm.tokenizer_utils").TokenizerWrapper
+    from .test_mlx_incremental_decode import _byte_level, _Resp, _text_backend
+
+    tokenizer = _byte_level()
+    framing = ["<|start|>", "<|message|>", "<|eom|>", "<|eot|>"]
+    tokenizer.add_special_tokens({"additional_special_tokens": framing})
+    document = '{"value":"a <|eom|> b <|eot|>"}'
+    ids = tokenizer.encode(" to=user<|message|>", add_special_tokens = False)
+    ids += tokenizer.encode(document, add_special_tokens = False, split_special_tokens = True)
+    backend = _text_backend(monkeypatch, tokenizer, ids)
+    backend._tokenizer = wrapper(tokenizer)
+    rendered = SimpleNamespace(
+        prompt = "<|start|>assistant", reasoning_channel_markers = ("self", "user")
+    )
+    monkeypatch.setattr(backend, "_render_text_prompt", lambda *_a, **_k: rendered)
+    messages = [{"role": "user", "content": "Return the requested value."}]
+    options = dict(
+        temperature = 0.0,
+        top_p = 1.0,
+        top_k = 0,
+        min_p = 0.0,
+        max_new_tokens = len(ids),
+        repetition_penalty = 1.0,
+        response_format = {"type": "json_object"},
+    )
+    single = list(backend._generate_text(messages, cancel_event = None, **options))
+    plan = backend._plan_text_row(messages, **options)
+    batch = [
+        snapshot
+        for token in ids
+        for snapshot in plan.stream.feed(token = token, text = plan.streamed.feed(_Resp("", token)))
+    ]
+    batch += plan.stream.flush(plan.streamed.finish(plan.stream.sampled))
+    assert single[-1] == batch[-1] == document
+
+
+@pytest.mark.parametrize("batched", [False, True])
+def test_a_vlm_document_keeps_text_that_spells_a_block_end(monkeypatch, batched):
+    document = ['{"a":"b <|e', 'om|> c <|eot|>"}']
+    snapshots = _constrained_vlm_reply(
+        monkeypatch,
+        [" to=user", "<|message|>", *document],
+        allows_reasoning = True,
+        markers = ("self", "user"),
+        prompt = "<|start|>assistant",
+        batched = batched,
+    )
+    assert snapshots[-1] == "".join(document)
+
+
+@pytest.mark.parametrize("thoughts", [0, 1, 2])
+def test_stops_match_only_the_document_after_a_written_header(monkeypatch, thoughts):
+    thought = [" to=self", "<|message|>", "a\n\nb", "<|eom|>", "<|start|>", "assistant"]
+    snapshots = _constrained_vlm_reply(
+        monkeypatch,
+        [*thought * thoughts, " to=user", "<|message|>", '{"a":', '"user"}'],
+        allows_reasoning = True,
+        markers = ("self", "user"),
+        prompt = "<|start|>assistant",
+        stop = ["\n\n", "assistant", "user"],
+    )
+    assert snapshots[-1] == "<think>a\n\nb</think>" * thoughts + '{"a":"'
 
 
 def test_the_text_grammar_is_told_a_closer_survives_whenever_the_prefill_is(monkeypatch):

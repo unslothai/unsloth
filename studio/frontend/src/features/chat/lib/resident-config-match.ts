@@ -22,7 +22,7 @@ import {
 
 import type { InferenceStatusResponse } from "../types/api";
 import { isGgufEngine, isManagedEngineId, isStackEngine } from "../../../lib/managed-engine.ts";
-import { isCpuFallbackReason } from "./gpu-placement";
+import { isCpuFallbackReason, plannedGpuMemoryMode } from "./gpu-placement";
 
 type ResidentRuntime = Pick<
   InferenceStatusResponse,
@@ -57,6 +57,7 @@ type ResidentRuntime = Pick<
   | "reasoning_budget_message"
   | "requested_reasoning_budget"
   | "requested_reasoning_budget_message"
+  | "reasoning_budget_without_reload"
   | "requested_cache_ram"
   | "tensor_parallel"
   | "disable_vision"
@@ -102,7 +103,7 @@ export type StandingConfigDefaults = {
   gpuMemoryMode: "auto" | "manual";
   gpuLayers: number;
   nCpuMoe: number;
-  /** Compare reconciled ids: physical and Vulkan numbering differ. */
+  /** Reconcile ids first: physical and Vulkan numbering differ. */
   reconcileGpuIds: (
     ids: number[] | null,
     savedIndexKind: GpuIndexKind | null | undefined,
@@ -187,7 +188,7 @@ export function residentSpeculativeNeedsRepair(
     return false;
   }
   if (status.spec_fallback_reason === "drafter_not_found") {
-    // The backend retries this only with no gguf_path, so a standalone file dedupes.
+    // Backend retries this only with no gguf_path, so a standalone file dedupes.
     if (sendsGgufPath) {
       return false;
     }
@@ -201,7 +202,7 @@ export function residentSpeculativeNeedsRepair(
       return false;
     }
   }
-  // Only an explicit false settles it; older backends omit the field.
+  // Only false settles it; older backends omit the field.
   return !(
     BINARY_SPEC_FALLBACKS.has(status.spec_fallback_reason ?? "") &&
     status.spec_fallback_binary_changed === false
@@ -211,7 +212,18 @@ export function residentSpeculativeNeedsRepair(
 const requestedGpuMemoryMode = (
   config: PerModelConfig,
   standing: StandingConfigDefaults,
-): "auto" | "manual" => config.gpuMemoryMode ?? standing.gpuMemoryMode;
+): "auto" | "manual" => {
+  const mode = config.gpuMemoryMode ?? standing.gpuMemoryMode;
+  // The load refuses unreadable layers, so the mode is taken as given.
+  if (parseGpuLayersOverride(config.llamaExtraArgs).kind === "invalid") return mode;
+  const layers = manualGpuLayers(config, standing);
+  if (mode !== "manual" || layers >= 0) return mode;
+  return plannedGpuMemoryMode(
+    mode,
+    layers,
+    standing.reconcileGpuIds(config.selectedGpuIds ?? null, config.selectedGpuIndexKind),
+  );
+};
 
 const cleanTemplate = (value: string | null | undefined): string | null =>
   value?.trim() ? value : null;
@@ -270,7 +282,7 @@ const SETTING_CHECKS: SettingCheck[] = [
       (c.mlxExpertOffload ?? null) === normalizeMlxOffload(s.mlx_offload?.experts?.requested),
   },
   {
-    // An unset mode resolves to the standing preference the load sends.
+    // Unset resolves to the standing preference, as the load sends.
     mlxComparable: true,
     pinned: () => true,
     agrees: (c, s, standing) => {
@@ -352,7 +364,7 @@ const SETTING_CHECKS: SettingCheck[] = [
         (s.requested_cache_ram ?? null),
   },
   {
-    // Status echoes the effective budget, so env-shaped servers read as a reload (safe side).
+    // Status echoes the effective budget: env-set servers may read as a reload.
     chatOnly: true,
     mlxComparable: true,
     pinned: () => true,
@@ -407,8 +419,10 @@ const SETTING_CHECKS: SettingCheck[] = [
     chatOnly: true,
     pinned: (c) => c.llamaExtraArgs !== undefined,
     agrees: (c, s, standing) =>
+      // A Manual load drops its offload flags; one planned as Default keeps them.
       sameList(
-        requestedGpuMemoryMode(c, standing) === "manual"
+        (c.gpuMemoryMode ?? standing.gpuMemoryMode) === "manual" &&
+          (s.gpu_memory_mode ?? "manual") === "manual"
           ? stripManagedOffloadFlags(c.llamaExtraArgs)
           : c.llamaExtraArgs,
         s.requested_llama_extra_args,
@@ -419,8 +433,19 @@ const SETTING_CHECKS: SettingCheck[] = [
     ggufPlacement: true,
     pinned: () => true,
     agrees: (c, s, standing) =>
-      (c.gpuMemoryMode ?? standing.gpuMemoryMode) ===
-      (s.gpu_memory_mode ?? standing.gpuMemoryMode),
+      requestedGpuMemoryMode(c, standing) ===
+        plannedGpuMemoryMode(
+          s.gpu_memory_mode ?? standing.gpuMemoryMode,
+          s.gpu_layers ?? standing.gpuLayers,
+          s.requested_gpu_ids,
+        ) &&
+      // A Manual load without its own arguments drops the offload flags of the running model.
+      (c.llamaExtraArgs !== undefined ||
+        (c.gpuMemoryMode ?? standing.gpuMemoryMode) !== "manual" ||
+        sameList(
+          stripManagedOffloadFlags(s.requested_llama_extra_args),
+          s.requested_llama_extra_args,
+        )),
   },
   {
     placement: true,
@@ -455,7 +480,7 @@ const SETTING_CHECKS: SettingCheck[] = [
       if (picks.some((pick) => sameGpuPlacement(pick, s.requested_gpu_ids))) {
         return true;
       }
-      // Fitting may narrow to a subset, so either pool matches.
+      // Fitting may narrow the pick, so either pool matches.
       return (
         Boolean(s.gpu_ids?.length) &&
         picks.some((pick) => sameGpuPlacement(pick, s.gpu_ids))
@@ -500,16 +525,22 @@ const SETTING_CHECKS: SettingCheck[] = [
   },
 ];
 
+function manualGpuLayers(
+  config: PerModelConfig,
+  standing: StandingConfigDefaults,
+): number {
+  const override = parseGpuLayersOverride(config.llamaExtraArgs);
+  return override.kind === "value"
+    ? override.layers
+    : (config.gpuLayers ?? standing.gpuLayers);
+}
+
 function requestedGpuLayers(
   config: PerModelConfig,
   standing: StandingConfigDefaults,
 ): number {
-  const override =
-    requestedGpuMemoryMode(config, standing) === "manual"
-      ? parseGpuLayersOverride(config.llamaExtraArgs)
-      : { kind: "absent" as const };
-  return override.kind === "value"
-    ? override.layers
+  return requestedGpuMemoryMode(config, standing) === "manual"
+    ? manualGpuLayers(config, standing)
     : (config.gpuLayers ?? standing.gpuLayers);
 }
 
@@ -547,7 +578,6 @@ function cpuFallbackPlacementPreserved(
   );
 }
 
-/** Whether the resident load runs these settings (maxSeqLength aside); biased to report differences. */
 export function residentRuntimeMatchesConfig(
   status: ResidentRuntime,
   config: PerModelConfig | null | undefined,
@@ -626,3 +656,18 @@ export function residentRuntimeMatchesConfig(
   );
 }
 
+export function takesOnlyNewReasoningBudget<Status extends ResidentRuntime>(
+  status: Status,
+  config: PerModelConfig,
+  matches: (status: Status) => boolean,
+): boolean {
+  return (
+    status.reasoning_budget_without_reload === true &&
+    !matches(status) &&
+    matches({
+      ...status,
+      requested_reasoning_budget: config.reasoningBudget ?? -1,
+      requested_reasoning_budget_message: config.reasoningBudgetMessage ?? "",
+    })
+  );
+}

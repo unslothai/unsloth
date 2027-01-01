@@ -13,6 +13,8 @@ import weakref
 import torch
 
 from .flash_impl import active_flash_impl
+from .._gtx10_attention import in_float32, runs_in_half
+from ..out_of_memory import is_out_of_memory, out_of_memory_errors
 
 __all__ = ["enable_hf_packed_attention", "HF_PACKED_ATTENTION_STATS"]
 
@@ -325,7 +327,7 @@ def _efficient_varlen_matches(device, dtype, head_dim, n_heads, n_kv_heads, wind
                 bool((got.float() - want).abs().max() <= 0.02 * want.abs().max() + 1e-3)
                 for got, want in zip(gots, wants)
             )
-        except torch.OutOfMemoryError:
+        except out_of_memory_errors():
             return False  # Not cached: no verdict on the kernel.
         except RuntimeError as exc:
             if _ACCELERATOR_ERROR is not None and isinstance(exc, _ACCELERATOR_ERROR):
@@ -431,15 +433,52 @@ def _large_head_takes(query, key, value, dropout, window, kwargs) -> bool:
     )
 
 
-def _large_head_varlen(query, key, value, cu_seqlens, scale):
+def _large_head_varlen(
+    query,
+    key,
+    value,
+    cu_seqlens,
+    scale,
+    window = None,
+):
     """Q (1, H, T, D), K / V (1, H_kv, T, D) -> (1, T, H, D): row r attends its document's start to r."""
     rows = torch.arange(query.shape[2], device = query.device, dtype = torch.int32)
     starts = cu_seqlens.to(device = query.device, dtype = torch.int32)
     lo = starts[(torch.searchsorted(starts, rows, right = True) - 1).clamp_min(0)]
+    if window is not None:
+        lo = torch.maximum(lo, rows - (window - 1))
     return (
         sys.modules[_LH_MODULE]
         .large_head_attention(query, key, value, lo[None], rows[None], scale)
         .contiguous()
+    )
+
+
+_TILED_ROWS_MIN = 32
+
+
+def _tiled_rows_eager(device_index, dtype, head_dim):
+    from ..kernels.rocm_attention import packed_rows_ready
+    return packed_rows_ready(device_index, dtype, head_dim)
+
+
+def _tiled_rows(query) -> bool:
+    """Radeon: Unsloth's kernels read only each row's own document, torch scores the whole packed row."""
+    return torch.version.hip is not None and _tiled_rows_probe(
+        query.device.index, query.dtype, int(query.shape[-1])
+    )
+
+
+def _tiled_layer(attention, hidden_states, kwargs, dtype, head_dim, n_heads) -> bool:
+    """The same question for a layer about to run compiled, before its Q / K / V exist."""
+    total = hidden_states.shape[1]
+    return (
+        torch.version.hip is not None
+        and attention.config._attn_implementation == "sdpa"
+        and total >= _TILED_ROWS_MIN
+        and total * n_heads * head_dim < 2**31
+        and not _eager_varlen_rejects(attention, kwargs, head_dim)
+        and _tiled_rows_eager(hidden_states.device.index, dtype, head_dim)
     )
 
 
@@ -523,32 +562,58 @@ def _efficient_varlen(
         # The kernel needs a unit stride on the head dim; a refusal would turn the route off for good.
         return x if x.stride(-1) == 1 else x.contiguous()
 
-    return _EfficientVarlenAttention.apply(
-        heads_last(query),
-        heads_last(key),
-        heads_last(value),
-        cu_seqlens.to(torch.int32),
-        int(max_seqlen),
-        float(scale),
-        window,
-        causal,
-    )
+    def attend(
+        query,
+        key,
+        value,
+        mask = None,
+        part = None,
+    ):
+        return _EfficientVarlenAttention.apply(
+            query,
+            key,
+            value,
+            cu_seqlens.to(torch.int32),
+            int(max_seqlen),
+            float(scale),
+            window,
+            causal,
+        )
+
+    query, key, value = heads_last(query), heads_last(key), heads_last(value)
+    if runs_in_half(query):
+        split = query.shape[2] == key.shape[2]
+        return in_float32(attend, query, key, value, 2 if split else 0, split)
+    return attend(query, key, value)
 
 
 _SDPA_MATH = []
 
 
-def _sdpa_requested(query, key) -> bool:
+def _sdpa_requested(
+    query,
+    key,
+    tiled = False,
+) -> bool:
     """True when deterministic mode or the SDPA backend settings ask for SDPA itself, so no varlen kernel may run."""
     return _sdpa_policy_requested(
-        query.device, query.dtype, query.shape[-1], query.shape[1], key.shape[1]
+        query.device, query.dtype, query.shape[-1], query.shape[1], key.shape[1], tiled
     )
 
 
-def _sdpa_policy_requested(device, dtype, head_dim, n_heads, n_kv_heads) -> bool:
+def _sdpa_policy_requested(
+    device,
+    dtype,
+    head_dim,
+    n_heads,
+    n_kv_heads,
+    tiled = False,
+) -> bool:
     """Reads process state, so never call it while tracing."""
     if torch.are_deterministic_algorithms_enabled():
         return True
+    if tiled:  # torch takes its math path for shapes its own kernels lack, ours have them
+        return not torch.backends.cuda.flash_sdp_enabled()
     if not _SDPA_MATH:
         from torch.nn.attention import SDPBackend
         from .attention_dispatch import _sdpa_backend_state
@@ -733,6 +798,9 @@ def _sdpa_packed_varlen(
     # Before any counter while tracing: Dynamo would guard on it and recompile every forward.
     if block_varlen is not None and torch.compiler.is_compiling() and not _disabled():
         window = _static_window(module, query, key, value, dropout, is_causal, kwargs)
+        if window is not _NO_WINDOW and _tiled_rows(query):
+            scale = query.shape[-1] ** -0.5 if scaling is None else scaling
+            return _large_head_varlen(query, key, value, block_varlen[0], scale, window), None
         if (
             window is not _NO_WINDOW
             and query.shape[-1] <= 256
@@ -801,7 +869,15 @@ def _sdpa_packed_varlen(
     efficient = large_head = False
     window = _static_window(module, query, key, value, dropout, is_causal, kwargs)
     if window is not _NO_WINDOW:
-        if head_dim > 256:
+        if (
+            torch.version.hip is not None
+            and q_len >= _TILED_ROWS_MIN
+            and q_len * n_heads * head_dim < 2**31
+            and not _sdpa_requested(query, key, True)
+            and _tiled_rows(query)
+        ):
+            large_head = efficient = True
+        elif head_dim > 256:
             large_head = _large_head_takes(query, key, value, dropout, window, kwargs)
             efficient = large_head or _efficient_varlen_takes(query, window, key.shape[1])
         elif _efficient_before_flash_takes(module, query, key, window, kwargs):
@@ -858,11 +934,11 @@ def _sdpa_packed_varlen(
     _, cu_seqlens, max_seqlen = seq_info
     if large_head:
         HF_PACKED_ATTENTION_STATS["large_head"] += 1
-        return _large_head_varlen(query, key, value, cu_seqlens, scale), None
+        return _large_head_varlen(query, key, value, cu_seqlens, scale, window), None
     if efficient:
         try:
             out = _efficient_varlen(query, key, value, cu_seqlens, max_seqlen, scale, window)
-        except torch.OutOfMemoryError:
+        except out_of_memory_errors():
             raise
         except RuntimeError as exc:
             # A CUDA fault is not a refusal: let it surface.
@@ -903,7 +979,7 @@ def _sdpa_packed_varlen(
                     seq_info,
                     groups,
                 )
-        except torch.OutOfMemoryError:
+        except out_of_memory_errors():
             raise
         except RuntimeError as exc:
             if _ACCELERATOR_ERROR is not None and isinstance(exc, _ACCELERATOR_ERROR):
@@ -1028,6 +1104,7 @@ def _constant_probe(fn):
 
 # Baked in at trace time. Not an lru_cache: Dynamo traces those via __wrapped__ (fake tensors).
 _leaves_block = _constant_probe(_leaves_block_eager)
+_tiled_rows_probe = _constant_probe(_tiled_rows_eager)
 
 _VARLEN_IN_GRAPH = {}
 
@@ -1044,7 +1121,14 @@ def _varlen_in_graph_eager(
     # impl is the FA4 / FA3 behind torch's flash op when probed; each needs its own cached answer.
     key = (device_index, dtype, head_dim, n_heads, n_kv_heads, window, impl)
     if key not in _VARLEN_IN_GRAPH:
-        _VARLEN_IN_GRAPH[key] = _varlen_in_graph_probe(*key[:-1])
+        from .attention_dispatch import _wait_for_memory, _waits_for_memory
+
+        if _waits_for_memory("graph", key):
+            return False
+        ok = _varlen_in_graph_probe(*key[:-1])
+        if ok is None:
+            return _wait_for_memory("graph", key)
+        _VARLEN_IN_GRAPH[key] = ok
     return _VARLEN_IN_GRAPH[key]
 
 
@@ -1088,8 +1172,8 @@ def _varlen_in_graph_probe(device_index, dtype, head_dim, n_heads, n_kv_heads, w
             out = _flash_varlen(query, key, key, cu_seqlens, 9, 1.0, window)
             out.float().sum().backward()
             return _flash_meta_matches(query, key, cu_seqlens, 9, window)
-        except Exception:
-            return False
+        except Exception as error:
+            return None if is_out_of_memory(error) else False
 
 
 def _flash_meta_matches(
@@ -1219,13 +1303,13 @@ def _block_varlen_prepare(
     ):
         return None
     window = _sliding_window(attention, kwargs)
-    if (
-        window is _NO_WINDOW
-        or _torch_varlen(hidden_states.device) is None
-        or not _hip_window_ok(hidden_states.device, window)
-    ):
+    if window is _NO_WINDOW:
         return None
-    from .attention_dispatch import _VARLEN_INT32_GUARD_DISABLED, _varlen_backward_overflows_int32
+    from .attention_dispatch import (
+        _VARLEN_INT32_GUARD_DISABLED,
+        _varlen_backward_overflows_int32,
+        _waits_for_memory,
+    )
     from .packing import get_packed_info_from_kwargs
 
     total = hidden_states.shape[1]
@@ -1238,14 +1322,24 @@ def _block_varlen_prepare(
     if dtype == torch.float32:
         dtype = _autocast_dtype(hidden_states.device.type) or dtype
         dtype = dtype if dtype in (torch.float16, torch.bfloat16, torch.float32) else torch.float32
-    policy_args = (hidden_states.device, dtype, head_dim, n_heads, n_kv_heads)
+    tiled = _tiled_layer(attention, hidden_states, kwargs, dtype, head_dim, n_heads)
+    if not tiled and (
+        _torch_varlen(hidden_states.device) is None
+        or not _hip_window_ok(hidden_states.device, window)
+    ):
+        return None
+    policy_args = (hidden_states.device, dtype, head_dim, n_heads, n_kv_heads, tiled)
     wants_sdpa = _sdpa_policy_requested(*policy_args)
     if policy is not None:
         policy.append((policy_args, wants_sdpa))
     if wants_sdpa:
         return None
-    if not _VARLEN_INT32_GUARD_DISABLED and _varlen_backward_overflows_int32(
-        kwargs["packed_seq_lengths"].numel(), total, n_heads, head_dim
+    if (
+        not tiled
+        and not _VARLEN_INT32_GUARD_DISABLED
+        and _varlen_backward_overflows_int32(
+            kwargs["packed_seq_lengths"].numel(), total, n_heads, head_dim
+        )
     ):
         from .packing import _host_segment_lengths
 
@@ -1273,21 +1367,18 @@ def _block_varlen_prepare(
             return None
     elif not _mask_is_block_causal(kwargs.get("attention_mask"), seq_info[1], total, window):
         return None
+    shape = (
+        hidden_states.device.index, dtype, head_dim, n_heads, n_kv_heads, window, active_flash_impl(),
+    )  # fmt: skip
     if (
-        torch.version.hip is not None
+        not tiled
         and dtype in (torch.float16, torch.bfloat16)
         and head_dim <= 256
-        and not _varlen_in_graph(
-            hidden_states.device.index,
-            dtype,
-            head_dim,
-            n_heads,
-            n_kv_heads,
-            window,
-            active_flash_impl(),
-        )
+        and not _varlen_in_graph(*shape)
+        and (torch.version.hip is not None or _waits_for_memory("graph", shape))
     ):
         # ROCm builds whose flash varlen mismatches its fake kernel cannot trace it, so the eager wrapper runs it.
+        # So too on out of memory: tracing now would keep the slow path in the compiled block.
         return None if _eager_varlen_rejects(attention, kwargs, head_dim) else _LEAVE_BLOCK
     _, cu_seqlens, max_seqlen = seq_info
     static = _static_row_ok(

@@ -8,6 +8,32 @@ export function moeCpuOffloadApplies(gpuLayers: number): boolean {
   return gpuLayers > 0;
 }
 
+let cardCount = 0;
+let plansAutoLayers = true;
+
+/** Mirrors _gpu_card_count: an integrated GPU beside a discrete one is not used. */
+export function noteGpuCards(
+  devices:
+    | readonly { shared_memory?: boolean; unified_memory?: boolean }[]
+    | null
+    | undefined,
+  plansManualAutoLayers = true,
+): void {
+  plansAutoLayers = plansManualAutoLayers;
+  if (!devices?.length) return;
+  const discrete = devices.filter((d) => !d.shared_memory && !d.unified_memory);
+  cardCount = discrete.length || devices.length;
+}
+
+export function plannedGpuMemoryMode(
+  mode: "auto" | "manual",
+  gpuLayers: number,
+  gpuIds?: readonly number[] | null,
+): "auto" | "manual" {
+  if (mode !== "manual" || gpuLayers >= 0 || !plansAutoLayers) return mode;
+  return (gpuIds?.length || cardCount) > 1 ? mode : "auto";
+}
+
 /** 0, as undefined means resident nCpuMoe. */
 export function gpuLayersPatch(gpuLayers: number): {
   gpuLayers: number;
@@ -18,6 +44,13 @@ export function gpuLayersPatch(gpuLayers: number): {
   if (gpuLayers === 0) return { gpuLayers, nCpuMoe: 0 };
   return { gpuLayers };
 }
+
+export const DEFAULT_GPU_PLACEMENT: {
+  gpuMemoryMode: "auto" | "manual";
+  gpuLayers: number;
+  nCpuMoe: number;
+  splitRatio: number[] | null;
+} = { gpuMemoryMode: "auto", gpuLayers: GPU_LAYERS_AUTO, nCpuMoe: 0, splitRatio: null };
 
 export const CPU_FALLBACK_REASONS = [
   "vulkan_startup_crash",

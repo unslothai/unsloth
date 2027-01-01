@@ -9,12 +9,12 @@ import asyncio
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel
 
 from auth.authentication import get_current_subject
 from hub.dependencies import get_hf_token
 from utils.client_ip import client_ip
 from utils.hf_token_validation import validate_hf_token
+from utils.lazy_model import BaseModel
 
 
 router = APIRouter()

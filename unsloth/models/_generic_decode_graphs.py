@@ -20,6 +20,7 @@ import weakref
 import torch
 
 from .._module_walk import walk_modules
+from ..out_of_memory import is_out_of_memory
 from . import _decode_graphs as G
 from . import _kv_cache as KV
 from ._cache_kwarg import get_cache_kwarg, output_cache
@@ -550,9 +551,7 @@ def wanted(model):
 
 
 def _slower_on_rocm(model):
-    """Where a replay is not measured or saves nothing. R9700: only gpt-oss 4-bit (short calls 5% slower). Ryzen AI Max:
-    experts (Gemma 4 26B 0 to 5%) and Qwen3.5 (up to 18% slower on Windows, where a replayed sort takes 10 times as long).
-    An RX 9000 on Windows is not measured, so it follows the Ryzen."""
+    """Where a ROCm replay is unmeasured or saves nothing; RX 9000 on Windows follows the Ryzen AI Max."""
     index = (
         model.device.index or 0
     )  # this model's card: another card in the machine may be a measured one
@@ -728,7 +727,9 @@ def set_rng_state(saved):
 
 def redoable(model, kwargs, graphed):
     """Eager calls are redone only when int8 GGUF LoRA codes are held, which the redo can free."""
-    return replayable(kwargs) and (graphed or G._holds_gguf_int8_codes(model))
+    return (
+        not G.MORE_ROOM[0] and replayable(kwargs) and (graphed or G._holds_gguf_int8_codes(model))
+    )
 
 
 def redo_eagerly(model, graphed = True):
@@ -903,6 +904,8 @@ class _State:
         self.active = False
         self.unreplayed = 0
         self.call_stop = None
+        # G._wait_for_memory: the generate() calls left before a recording is tried again.
+        self.no_memory = {}
         self.ring_layers = []
         self.ring_mask_ok = True
 
@@ -919,6 +922,7 @@ class _State:
         self.fingerprint = None
         self.validated.clear()
         self.refused.clear()
+        self.no_memory.clear()
 
     def drop_kept(self):
         kept, self.kept, self.kept_bsz, self.kept_len = self.kept, None, None, None
@@ -956,13 +960,21 @@ def begin(
     state.recheck = True
     state.forwards = 0
     state.moved = None
-    state.key_captures.clear()
     state.step = 0
     state.check = _new_check()
     state.active = True
     state.unreplayed = 0
     state.call_stop = None
     state.call_eager = None
+    wait = state.no_memory.get(False)
+    if wait is not None:
+        wait[1] -= 1
+        if wait[1] > 0:
+            state.call_stop = "waiting after out of memory"
+        elif wait[1] < 0 and state.key_captures:
+            # The last call recorded and did not run out again.
+            state.no_memory.clear()
+    state.key_captures.clear()
     _unrotate_layers(state)
     state.ring_mask_ok = not attentions and (
         caller_mask is None or (isinstance(caller_mask, torch.Tensor) and caller_mask.dim() == 2)
@@ -2825,6 +2837,16 @@ def _reset_rng_capture(cards):
         pass
 
 
+def _stop_for_memory(state, reason):
+    """Not refused: a later call may fit. A card that stays full is asked after 1, 2, 4 ... 64 calls."""
+    sig = state.cache_sig
+    state.clear()
+    state.cache_sig = sig
+    state.call_stop = reason
+    state.refusals[reason] += 1
+    G._wait_for_memory(state, False)
+
+
 def _capture(state, key, forward, kwargs, leaves, cache):
     """Runs this step eagerly (warm-up, its outputs are returned), then captures it."""
     if len(state.graphs) >= G.MAX_GRAPHS:
@@ -2849,18 +2871,13 @@ def _capture(state, key, forward, kwargs, leaves, cache):
         it = iter([buffer.expand(leaf.shape) for buffer, leaf in zip(buffers, leaves)])
         static_kwargs = {k: _build(v, it, cache) for k, v in kwargs.items()}
     except Exception as error:
-        if isinstance(error, torch.cuda.OutOfMemoryError):
-            # Not refused: the next call may fit.
-            reason = "capture setup failed: out of memory"
-            sig = state.cache_sig
-            state.clear()
-            state.cache_sig = sig
-            state.call_stop = reason
+        if is_out_of_memory(error):
+            _stop_for_memory(state, "capture setup failed: out of memory")
         else:
             reason = f"capture setup failed: {type(error).__name__}"
             state.pool = None
             state.refused[key] = reason
-        state.refusals[reason] += 1
+            state.refusals[reason] += 1
         setup_failed = True
     else:
         setup_failed = False
@@ -2914,16 +2931,11 @@ def _capture(state, key, forward, kwargs, leaves, cache):
     except Exception as error:
         if graph is None:
             raise
-        if isinstance(error, torch.cuda.OutOfMemoryError):
-            # Not refused: the next call may fit.
+        if is_out_of_memory(error):
             reason = "capture failed: out of memory"
             if len(state.capture_errors) < 4:
                 state.capture_errors.append((reason, _where(error)))
-            sig = state.cache_sig
-            state.clear()
-            state.cache_sig = sig
-            state.call_stop = reason
-            state.refusals[reason] += 1
+            _stop_for_memory(state, reason)
             # The RNG reset allocates: run it after the error, whose traceback holds the failed graph, is gone.
             oom_cards = _capture_cards(error)
         else:

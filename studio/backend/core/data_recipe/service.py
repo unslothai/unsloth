@@ -490,6 +490,49 @@ def _apply_data_designer_seed_uri_quote_patch() -> None:
     setattr(SeedReader, "_unsloth_seed_uri_quote_patch_applied", True)
 
 
+def _apply_data_designer_seed_brotli_patch() -> None:
+    from data_designer.engine.resources.seed_reader import SeedReader  # pyright: ignore[reportMissingImports]
+    from utils.security.parquet_brotli import check_duckdb_source
+
+    if getattr(SeedReader, "_unsloth_seed_brotli_patch_applied", False):
+        return
+
+    original_connection = SeedReader._get_duckdb_connection
+    original_size = SeedReader.get_seed_dataset_size
+    original_create = SeedReader.create_batch_reader
+
+    def _check_once(self: Any) -> int | None:
+        connection = self._get_duckdb_connection()
+        if getattr(self, "_unsloth_brotli_checked", None) is connection:
+            return None
+        rows = check_duckdb_source(connection, self.get_dataset_uri())
+        self._unsloth_brotli_checked = connection
+        return rows
+
+    @functools.wraps(original_connection)
+    def _patched_connection(self: Any) -> Any:
+        fresh = getattr(self, "_duckdb_conn", None) is None
+        connection = original_connection(self)
+        if fresh:
+            connection.execute("SET parquet_metadata_cache = true")
+        return connection
+
+    @functools.wraps(original_size)
+    def _patched_size(self: Any) -> int:
+        rows = _check_once(self)
+        return original_size(self) if rows is None else rows
+
+    @functools.wraps(original_create)
+    def _patched_create(self: Any, *args: Any, **kwargs: Any) -> Any:
+        _check_once(self)
+        return original_create(self, *args, **kwargs)
+
+    SeedReader._get_duckdb_connection = _patched_connection
+    SeedReader.get_seed_dataset_size = _patched_size
+    SeedReader.create_batch_reader = _patched_create
+    setattr(SeedReader, "_unsloth_seed_brotli_patch_applied", True)
+
+
 def _ignore_sqlfluff_inline_config(*_args: Any, **_kwargs: Any) -> None:
     return None
 
@@ -934,6 +977,7 @@ def create_data_designer(recipe: dict[str, Any], *, artifact_path: str | None = 
     _apply_data_designer_template_cache_patch()
     _apply_data_designer_mixed_type_parquet_patch()
     _apply_data_designer_seed_uri_quote_patch()
+    _apply_data_designer_seed_brotli_patch()
     _apply_data_designer_sql_inline_config_patch()
     _apply_data_designer_python_validator_path_patch()
     _apply_data_designer_local_image_route_patch()

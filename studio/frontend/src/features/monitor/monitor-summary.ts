@@ -8,6 +8,8 @@ import type { ApiMonitorResponse } from "../chat/types/api.ts";
 import {
   type LiveCounters,
   formatTokens,
+  lastReply,
+  monitorModels,
   recentRequests,
   requestTotals,
 } from "./live-history.ts";
@@ -38,26 +40,29 @@ export function monitorSummary({
   counters,
   gpus,
   at,
+  showModels = false,
 }: {
   api: ApiMonitorResponse | null;
   system: SystemInfoResponse | null;
   counters: LiveCounters | null;
   gpus: readonly GpuDevice[];
   at: Date;
+  showModels?: boolean;
 }): string {
   const lines = [
     `Unsloth Monitor, ${at.toISOString().replace("T", " ").slice(0, 19)} UTC`,
   ];
-  if (api?.active_model) {
+  if (showModels) {
+    lines.push("- All models");
+  }
+  for (const { model, context_length: context } of monitorModels(api)) {
     lines.push(
-      `- Model: ${api.active_model}${api.context_length ? ` (${formatTokens(api.context_length)} context)` : ""}`,
+      `- Model: ${model}${context ? ` (${formatTokens(context)} context)` : ""}`,
     );
   }
   const entries = recentRequests(api, Number.POSITIVE_INFINITY);
   const totals = requestTotals(entries);
-  const last = entries.find(
-    (entry) => entry.status === "completed" && entry.tok_per_sec != null,
-  );
+  const last = lastReply(entries, (entry) => entry.tok_per_sec != null);
   if (last) {
     const parts = [
       `${last.tok_per_sec?.toFixed(1)} tok/s generation`,
@@ -68,7 +73,8 @@ export function monitorSummary({
         ? `${Math.round(last.ttft_ms)} ms to first token`
         : null,
     ].filter(Boolean);
-    lines.push(`- Last reply: ${parts.join(", ")}`);
+    const model = showModels && last.model ? ` (${last.model})` : "";
+    lines.push(`- Last reply${model}: ${parts.join(", ")}`);
   }
   if (totals.finished > 1 && totals.outputRate != null) {
     lines.push(

@@ -21,11 +21,14 @@ from .hardware import (
     cpu_frequency_mhz,
     npu_load_percent,
     get_visible_gpu_utilization,
+    device_free_vram_gb,
     rocm_windows_apu_card_bytes,
     rocm_windows_apu_free_bytes,
     rocm_windows_apu_own_free_bytes,
     rocm_windows_apu_own_memory,
     rocm_windows_free_is_untrusted,
+    linux_staying_bytes,
+    other_programs_bytes,
     trusted_mem_get_info,
     get_backend_visible_gpu_info,
     get_vulkan_inference_gpu_info,
@@ -78,6 +81,10 @@ def video_capability() -> dict:
     return _hardware.video_capability()
 
 
+def restyle_capability() -> dict:
+    return _hardware.restyle_capability()
+
+
 def amd_driver_warning_report() -> dict:
     return _hardware.amd_driver_warning_report()
 
@@ -98,6 +105,7 @@ __all__ = [
     "get_device",
     "export_capability",
     "video_capability",
+    "restyle_capability",
     "amd_driver_warning_report",
     "is_apple_silicon",
     "clear_gpu_cache",
@@ -109,11 +117,14 @@ __all__ = [
     "cpu_frequency_mhz",
     "npu_load_percent",
     "get_visible_gpu_utilization",
+    "device_free_vram_gb",
     "rocm_windows_apu_card_bytes",
     "rocm_windows_apu_free_bytes",
     "rocm_windows_apu_own_free_bytes",
     "rocm_windows_apu_own_memory",
     "rocm_windows_free_is_untrusted",
+    "linux_staying_bytes",
+    "other_programs_bytes",
     "trusted_mem_get_info",
     "get_backend_visible_gpu_info",
     "get_vulkan_inference_gpu_info",

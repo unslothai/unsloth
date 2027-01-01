@@ -17,6 +17,8 @@ import time
 
 from filelock import FileLock
 
+from utils.log_redaction import redact_url_logins
+from utils.mlx_repair import uv_install_line
 from utils.s3_runtime import _INSTALL_ENV_KEYS, _find_uv
 from utils.subprocess_compat import windows_hidden_subprocess_kwargs
 from utils.utils import hf_env_offline
@@ -25,11 +27,7 @@ SDK_PACKAGE = "claude-agent-sdk"
 SDK_REQUIREMENT = f"{SDK_PACKAGE}==0.2.178"
 # Every wheel bundles a ~150 MB Claude Code CLI that Studio never runs, so only the sdist is allowed.
 SDK_SOURCE_ONLY = ("--no-binary", SDK_PACKAGE)
-MANUAL_COMMAND = (
-    f'uv pip install --python "{sys.executable}" --no-binary {SDK_PACKAGE} "{SDK_REQUIREMENT}"'
-)
 _INSTALL_SECONDS = 300
-_URL_USERINFO = re.compile(r"(\b[a-z][a-z0-9+.-]*://)[^/\s@'\"]+@", re.IGNORECASE)
 logger = logging.getLogger(__name__)
 
 
@@ -37,8 +35,12 @@ class ClaudeAgentSdkUnavailable(RuntimeError):
     pass
 
 
+def manual_command() -> str:
+    return uv_install_line(*SDK_SOURCE_ONLY, SDK_REQUIREMENT)
+
+
 def _failure(reason: str) -> ClaudeAgentSdkUnavailable:
-    return ClaudeAgentSdkUnavailable(f"{reason} Install it by hand with: {MANUAL_COMMAND}")
+    return ClaudeAgentSdkUnavailable(f"{reason} Install it by hand with: {manual_command()}")
 
 
 def _import_sdk():
@@ -58,7 +60,7 @@ def _installer_reason(exc: subprocess.CalledProcessError) -> str:
         output = output.decode("utf-8", "replace")
     lines = [line.strip() for line in output.splitlines() if line.strip()]
     # Installer output can carry proxy credentials in URLs.
-    tail = _URL_USERINFO.sub(r"\1", " ".join(lines[-3:]))[-500:]
+    tail = redact_url_logins(" ".join(lines[-3:]))[-500:]
     return (
         f"The installer failed: {tail}"
         if tail

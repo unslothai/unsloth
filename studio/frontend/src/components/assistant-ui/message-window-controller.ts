@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Detaching the portal target keeps React state.
 export const REACH = 2000;
 const FIND_FLAG = "data-find-bar-open";
 const MEDIA = "iframe, video, audio, canvas, textarea, [contenteditable=true]";
@@ -16,7 +15,7 @@ type Row = {
   text: HTMLElement;
   saved: Array<[string, string, string]> | null;
   frozen: Array<[string, string, string]> | null;
-  // Cached: media or a wide reply keeps the body connected; reset on row return, body change or column resize.
+  // Cached: media or a wide reply keeps the body connected; reset on row return, body change, column resize.
   kept: boolean;
   watch: MutationObserver | null;
 };
@@ -117,7 +116,7 @@ class MessageWindowController {
     // Clip while height is frozen; release restores the original overflow.
     if (freeze) {
       const style = row.root.style;
-      // A row re-parked mid-drag already carries its original overflow in the snapshot.
+      // A row re-parked mid-drag already has its original overflow saved.
       row.frozen = row.saved.some(([name]) => name === "overflow")
         ? row.saved
         : [...row.saved, ["overflow", style.getPropertyValue("overflow"), style.getPropertyPriority("overflow")]];
@@ -275,7 +274,7 @@ class MessageWindowController {
     return changed;
   }
 
-  // A frame requested on scroll runs before paint, so a jump that outruns IO is restored before it is seen.
+  // A scroll frame runs before paint, so jumps that outrun IO are restored unseen.
   private schedule = () => {
     if (!this.tick) this.tick = requestAnimationFrame(this.update);
   };

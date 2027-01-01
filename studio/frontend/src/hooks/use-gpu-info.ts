@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { normalizeDenseQuantSchemes } from "@/lib/dense-quant-schemes";
 import type { MediaCard } from "@/lib/media-load-cards";
+import { type MediaOffers, mediaAnswerOfPc, normalizeMediaOffers } from "@/lib/media-offers";
 import {
   type ReportedOffloadFitTier,
   normalizeReportedOffloadFitTiers,
 } from "@/lib/offload-fit-tiers";
+import { extraVramCards } from "../components/monitor-cards";
 import {
   type GpuIndexKind,
   type PinnableGpuContext,
@@ -21,6 +23,7 @@ import {
 import {
   gpuMemoryTotalsGb,
   gpuSharedHostMemoryGb,
+  largestCardMemoryGb,
   sharesHostMemory,
   sharesHostMemoryDevice,
   systemRamAvailableOutsideSharedPoolGb,
@@ -51,7 +54,11 @@ export interface GpuInfo {
   denseQuantSupported: boolean;
   denseQuantSchemes: readonly string[];
   slowMediaRows?: Readonly<Record<string, boolean>>;
+  mediaOffers?: MediaOffers | null;
+  mediaGgufMaxGb?: Readonly<Record<string, number>>;
   mediaCards?: readonly MediaCard[];
+  imageGgufVulkan?: boolean;
+  largestCardMemoryGb?: number;
   nvfp4Diffusion: boolean;
   checkpointQuantFormats: readonly string[];
   checkpointQuantDequantOnly?: readonly string[];
@@ -65,11 +72,13 @@ export interface GpuInfo {
   memorySharedGb: number;
   dedicatedMemoryTotalGb: number;
   maxDeviceMemoryGb: number;
-  /** Lowest visible ordinal's card, where bare "cuda" diffusion lands. */
+  /** Lowest visible ordinal: where bare "cuda" diffusion lands. */
   loadDeviceMemoryGb: number;
   loadDeviceSharedMemory: boolean;
   loadDeviceSharesHostMemory: boolean;
   deviceCount: number;
+  ggufOnlyCount?: number;
+  ggufOnlyVramGb?: number;
   cpuCore: number;
   cpuThread: number;
   systemRamAvailableGb: number;
@@ -124,7 +133,7 @@ function appleUnifiedLoadBudgetGb(
     const usedGb = finiteNonNegative(device.vram_used_gb);
     freeGb = freeGb !== null && usedGb !== null ? freeGb + usedGb : null;
   }
-  // Floored to 0.25 GiB so drifting free memory does not re-render pickers.
+  // Floored to 0.25 GiB so pickers don't re-render on drift.
   return (
     Math.floor(
       Math.min(workingSetGb, freeGb ?? workingSetGb) *
@@ -134,10 +143,23 @@ function appleUnifiedLoadBudgetGb(
   );
 }
 
-/** vram_used_gb is system-wide on shared pools, so no unload is credited. */
+function dedicatedPoolFreeGb(devices: readonly GpuDevice[], afterUnload: boolean): number | null {
+  let poolGb = 0;
+  for (const device of devices) {
+    const freeGb = finiteNonNegative(device.vram_free_gb);
+    const usedGb = finiteNonNegative(device.vram_used_gb);
+    if (device.vram_dedicated_gb == null || freeGb === null || usedGb === null) return null;
+    poolGb += afterUnload ? freeGb + usedGb : freeGb;
+  }
+  return poolGb;
+}
+
+/** vram_used_gb is system-wide on shared pools, so only a dedicated part credits an unload. */
 function sharedPoolLoadBudgetGb(
   data: SystemInfoResponse | null,
   totals: { dedicated: number; shared: number; total: number },
+  devices: readonly GpuDevice[],
+  afterUnload: boolean,
 ): number {
   const freeGb = finiteNonNegative(data?.memory?.available_gb);
   const reserveGb = Math.max(
@@ -146,6 +168,7 @@ function sharedPoolLoadBudgetGb(
   );
   const usableGb = Math.min(
     totals.total,
+    dedicatedPoolFreeGb(devices, afterUnload) ?? totals.total,
     totals.dedicated + (freeGb ?? totals.shared) - reserveGb,
   );
   return Math.max(0, Math.floor(usableGb * 4) / 4);
@@ -199,20 +222,41 @@ function mediaCardsOf(
         denseQuantSupported: runs.dense_quant_supported === true,
         denseQuantSchemes: normalizeDenseQuantSchemes(runs.dense_quant_schemes),
         slowMediaRows: runs.slow_media_rows,
+        mediaOffers: normalizeMediaOffers(runs.media_offers),
       },
     };
   });
+}
+
+/** A chip that shares the computer's memory has no memory of its own: the free RAM stays its budget. */
+function mediaInventory(data: SystemInfoResponse | null) {
+  if (!data?.native_media_gpu || data.gpu?.available) return data?.gpu;
+  const inventory = data.inference_gpu;
+  const cards = (inventory?.devices ?? []).filter((device) => !sharesHostMemoryDevice(device));
+  return inventory && cards.length > 0 ? { ...inventory, devices: cards } : data.gpu;
+}
+
+function mediaPcOf(data: SystemInfoResponse): string {
+  const cards = data.gpu?.devices?.length ? data.gpu.devices : (data.inference_gpu?.devices ?? []);
+  return JSON.stringify([data.platform, ...cards.map((card) => card.name)]);
 }
 
 function toGpuInfo(
   data: SystemInfoResponse | null,
   source: "gpu" | "inference_gpu" = "gpu",
 ): GpuInfo {
+  const media = data && mediaAnswerOfPc(data.media_offers, data.slow_media_rows, mediaPcOf(data));
+  const ggufOnly = extraVramCards(data);
   const base = {
+    ggufOnlyCount: ggufOnly.length,
+    ggufOnlyVramGb: gpuMemoryTotalsGb(ggufOnly).total,
     backend: data?.device_backend ?? "",
+    imageGgufVulkan: data?.image_gguf_vulkan === true,
     denseQuantSupported: data?.dense_quant_supported === true,
     denseQuantSchemes: normalizeDenseQuantSchemes(data?.dense_quant_schemes),
-    slowMediaRows: data?.slow_media_rows,
+    slowMediaRows: media?.slowRows,
+    mediaOffers: media?.offers,
+    mediaGgufMaxGb: data?.media_gguf_max_gb,
     nvfp4Diffusion: data?.nvfp4_diffusion === true,
     checkpointQuantFormats: normalizeDenseQuantSchemes(
       data?.checkpoint_quant_formats,
@@ -236,7 +280,7 @@ function toGpuInfo(
     systemRamTotalGb: data?.memory?.total_gb ?? 0,
   };
   const gpuData =
-    source === "inference_gpu" ? (data?.inference_gpu ?? data?.gpu) : data?.gpu;
+    source === "inference_gpu" ? (data?.inference_gpu ?? data?.gpu) : mediaInventory(data);
   const devices = gpuData?.devices ?? [];
   if (!gpuData?.available || !devices.length) {
     return { ...DEFAULT_GPU, ...base, budgetKnown: data !== null };
@@ -250,7 +294,7 @@ function toGpuInfo(
   const loadDevice = pickLoadDevice(runnable);
   const appleHost =
     data?.device_backend === "mlx" || gpuData.backend === "metal";
-  // A Linux APU's BIOS carve-out reads as dedicated, but the OS still lives in the pool.
+  // A Linux APU's carve-out reads as dedicated, but the OS lives in the pool.
   const sharedPool =
     !appleHost &&
     memoryTotals.shared > 0 &&
@@ -259,9 +303,9 @@ function toGpuInfo(
     appleHost
       ? appleUnifiedLoadBudgetGb(data, gpuData.backend, devices, afterUnload)
       : sharedPool
-        ? sharedPoolLoadBudgetGb(data, memoryTotals)
+        ? sharedPoolLoadBudgetGb(data, memoryTotals, runnable, afterUnload)
         : null;
-  // Use raw rows: folding first would collapse multi-socket pools.
+  // Raw rows: folding first would collapse multi-socket pools.
   const sharedHostPoolGb = gpuSharedHostMemoryGb(runnable);
   return {
     ...base,
@@ -282,6 +326,7 @@ function toGpuInfo(
       (max, d) => Math.max(max, d.memory_total_gb ?? 0),
       0,
     ),
+    largestCardMemoryGb: largestCardMemoryGb(runnable),
     loadDeviceMemoryGb: loadDevice?.memory_total_gb ?? 0,
     loadDeviceSharedMemory: loadDevice?.shared_memory === true,
     loadDeviceSharesHostMemory: sharesHostMemory({
@@ -321,6 +366,7 @@ function toGpuDevices(
         ...deviceFreeMemory(d),
         sharedMemory: d.shared_memory === true,
         sharedMemoryHostBackedGb: d.shared_memory_host_backed_gb,
+        dedicatedMemoryReported: d.vram_dedicated_gb != null,
         unifiedMemory: d.unified_memory === true,
         pinnable: picksAccepted && d.index_kind === "vulkan",
         diffusionPinnable: false,
@@ -342,16 +388,22 @@ function toGpuDevices(
         ...deviceFreeMemory(d),
         sharedMemory: d.shared_memory === true,
         sharedMemoryHostBackedGb: d.shared_memory_host_backed_gb,
+        dedicatedMemoryReported: d.vram_dedicated_gb != null,
         unifiedMemory: d.unified_memory === true,
         pinnable: true,
         diffusionPinnable: false,
       }));
   }
-  // An absent gguf_gpu_ids_supported means pinnable.
   const pinnableBackend = data?.gpu?.gguf_gpu_ids_supported !== false;
+  const inventory = forDiffusion ? mediaInventory(data) : data?.gpu;
+  const nativeOnly = inventory !== data?.gpu;
   const diffusionBackend =
-    data?.device_backend === "cuda" || data?.device_backend === "rocm";
-  return (data?.gpu?.devices ?? [])
+    data?.device_backend === "cuda" ||
+    data?.device_backend === "rocm" ||
+    (nativeOnly &&
+      inventory?.backend === "cuda" &&
+      inventory.gguf_gpu_ids_supported === true);
+  return (inventory?.devices ?? [])
     .filter((d) => typeof d.index === "number")
     .map((d) => ({
       index: d.index as number,
@@ -366,6 +418,7 @@ function toGpuDevices(
       ...deviceFreeMemory(d),
       sharedMemory: d.shared_memory === true,
       sharedMemoryHostBackedGb: d.shared_memory_host_backed_gb,
+      dedicatedMemoryReported: d.vram_dedicated_gb != null,
       pcieLinkWidth: d.pcie_link_width,
       pcieLinkGen: d.pcie_link_gen,
       unifiedMemory: d.unified_memory === true,
@@ -379,6 +432,7 @@ function toGpuDevices(
       diffusionPinnable:
         diffusionBackend &&
         (d.index_kind === "physical" || d.index_kind === "cuda_device"),
+      ...(nativeOnly ? { nativeOnly } : {}),
     }));
 }
 
@@ -393,7 +447,7 @@ function sameSchemes(
   );
 }
 
-/** Consumers memoise on array identity, so keep it when unchanged. */
+/** Keep array identity: consumers memoise on it. */
 export function withStableSchemes(current: GpuInfo, fresh: GpuInfo): GpuInfo {
   const keepCards =
     current.mediaCards !== fresh.mediaCards &&
@@ -449,7 +503,7 @@ function useGpuInfoSource(
   );
   useEffect(() => {
     if (!enabled) return;
-    // No early return on cachedSystem: a consumer mounting as the cache fills would stay default.
+    // No early return on cachedSystem: consumers mounting as it fills would stay default.
     let cancelled = false;
     const sync = (data: SystemInfoResponse) => {
       if (cancelled) return;
@@ -484,8 +538,17 @@ export function useInferenceGpuInfo(enabled = true): GpuInfo {
 }
 
 export function isEngineGpuDevice(device: SystemGpuDevice): boolean {
-  return device.diffusionPinnable;
+  return device.diffusionPinnable && !device.nativeOnly;
 }
+
+export function takesVramBudget(device: SystemGpuDevice): boolean {
+  return !device.nativeOnly || device.diffusionPinnable;
+}
+
+export const NATIVE_GPU_HINT =
+  "Which card this model loads on. Auto takes the first card. Picking a card keeps the model on that card.";
+export const NATIVE_IMAGE_GPU_HINT =
+  "Which card this model loads on. Auto takes the first card, and for several pictures at once may also use a second equal NVIDIA card. Picking a card keeps the model on that card.";
 
 export function defaultEngineGpuIds(): number[] {
   const first = toGpuDevices(getCachedSystemInfo(), true).find(
@@ -505,7 +568,7 @@ export function useGpuDevices(forDiffusion = false): SystemGpuDevice[] {
     const sync = (data: SystemInfoResponse | null) => {
       if (cancelled) return;
       const next = toGpuDevices(data, forDiffusion);
-      // Compare by value, or the 3s Vulkan retry would re-render forever.
+      // Compare by value, or the 3s Vulkan retry re-renders forever.
       const serialized = JSON.stringify(next);
       if (serialized === lastSerialized) return;
       lastSerialized = serialized;
@@ -523,13 +586,27 @@ export function useGpuDevices(forDiffusion = false): SystemGpuDevice[] {
   return devices;
 }
 
+const cardOf = ({ index, indexKind, name, memoryTotalGb }: SystemGpuDevice) =>
+  [index, indexKind, name, memoryTotalGb].join("|");
+
+export function steadyGpuChoices(
+  held: SystemGpuDevice[],
+  devices: SystemGpuDevice[],
+): SystemGpuDevice[] {
+  const context = pinnableGpuContext(devices, true);
+  const now = (context.ids?.length ?? 0) > 1 ? (context.devices ?? []) : [];
+  return now.length === held.length &&
+    now.every((device, at) => cardOf(device) === cardOf(held[at]))
+    ? held
+    : now;
+}
+
 export function useDiffusionGpuChoices(): SystemGpuDevice[] {
   const devices = useGpuDevices(true);
-  // Memoized: fresh arrays made the GGUF picker re-POST download plans every poll.
-  return useMemo(() => {
-    const context = pinnableGpuContext(devices, true);
-    return (context.ids?.length ?? 0) > 1 ? (context.devices ?? []) : [];
-  }, [devices]);
+  const [held, setHeld] = useState<SystemGpuDevice[]>([]);
+  const choices = steadyGpuChoices(held, devices);
+  if (choices !== held) setHeld(choices);
+  return choices;
 }
 
 export function gpuDeviceCacheReady(): boolean {
@@ -580,7 +657,7 @@ export function reconcileCachedGpuSelection(
   forDiffusion = false,
   forGguf = false,
 ): ReconciledGpuSelection {
-  // An explicit GGUF pick skips the loader's arch gate, so drop unrunnable cards.
+  // A GGUF pick skips the loader's arch gate: drop unrunnable cards.
   const context = cachedPinnableGpuContext(forDiffusion, undefined, forGguf);
   return reconcileGpuSelection(
     ids,

@@ -78,15 +78,15 @@ export function isSttModelLanguageCompatible(
 
 export type DictationEngine = "browser" | "model" | "custom";
 
-/** "model" attaches audio for an audio-input model, else falls back to "asr". */
+/** "model" attaches audio for an audio-input model, else uses "asr". */
 export type MicTarget = "asr" | "model";
 
-export type SttDevice = "auto" | "cpu";
+export type SttDevice = "auto" | "cpu" | "gpu";
 
 export const DEFAULT_STT_DEVICE: SttDevice = "auto";
 
 function normalizeSttDevice(value: unknown): SttDevice {
-  return value === "cpu" ? "cpu" : DEFAULT_STT_DEVICE;
+  return value === "cpu" || value === "gpu" ? value : DEFAULT_STT_DEVICE;
 }
 
 export type TtsEngine = "system" | "studio" | "custom";
@@ -115,7 +115,7 @@ export interface VoiceSettingsState {
   sttDevice: SttDevice;
   setSttDevice: (value: SttDevice) => void;
 
-  /** Qwen3-ASR context: zero fits each recording; a positive value is a fixed limit. */
+  /** Qwen3-ASR context: zero fits each recording; positive is a fixed limit. */
   sttContextLength: number;
   setSttContextLength: (value: number) => void;
 
@@ -189,7 +189,7 @@ const quotaSafeLocalStorage = {
       localStorage.setItem(key, value);
       return;
     } catch {
-      // Quota exceeded: trim dictation history, oldest first, and retry.
+      // Over quota: trim oldest dictation history; retry.
     }
     let parsed: { state?: { recentDictations?: RecentDictation[] } };
     try {
@@ -200,7 +200,7 @@ const quotaSafeLocalStorage = {
     const state = parsed.state;
     const recents = state?.recentDictations;
     if (!state || !Array.isArray(recents)) return;
-    // Halve down to empty: another store may have consumed the quota.
+    // Halve to empty: another store may have used the quota.
     let keep = Math.min(QUOTA_TRIM_KEEP, recents.length);
     for (;;) {
       keep = keep >= recents.length ? Math.floor(recents.length / 2) : keep;
@@ -474,6 +474,28 @@ if (typeof window !== "undefined") {
   });
 }
 
+export function resetVoicePreferences(): void {
+  // Another window may have added or cleared history since our last storage event.
+  const { name, version } = useVoiceSettingsStore.persist.getOptions();
+  if (!name) return;
+  const raw = localStorage.getItem(name);
+  if (raw === null) return;
+
+  let saved: { state?: { recentDictations?: unknown } } | null;
+  try {
+    saved = JSON.parse(raw);
+  } catch {
+    saved = null;
+  }
+  const recentDictations = normalizeRecentDictations(saved?.state?.recentDictations);
+  if (!recentDictations.length) {
+    localStorage.removeItem(name);
+    return;
+  }
+  // Replace in one write so other windows never see the history disappear.
+  localStorage.setItem(name, JSON.stringify({ state: { recentDictations }, version }));
+}
+
 function asString(value: unknown, fallback: string): string {
   return typeof value === "string" && value ? value : fallback;
 }
@@ -606,7 +628,7 @@ export function applyDictationDictionary(
         `(^|[^\\p{L}\\p{N}])(${pattern})(?![\\p{L}\\p{N}])`,
         "giu",
       );
-      // Callback form avoids $-pattern expansion.
+      // Callback avoids $-pattern expansion.
       result = result.replace(regex, (_match, prefix) => `${prefix}${trimmed}`);
     } catch {
       // Skip entries that produce an invalid pattern.

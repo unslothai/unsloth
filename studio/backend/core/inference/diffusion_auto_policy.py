@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from .diffusion_fp16_variant import is_fp16_twin, shadowed_twins
 
@@ -71,7 +71,7 @@ _FAMILY_BF16_GB: dict[str, tuple[float, float, float]] = {
     "ideogram-4.6": (18.6, 16.3, 0.2),
 }
 
-# Hub download bytes over bf16-resident bytes, for the free-disk gate; absent means bf16.
+# Hub download bytes over bf16-resident bytes; absent means bf16.
 _FAMILY_HUB_DOWNLOAD_FACTOR: dict[str, float] = {
     "z-image": 2.0,
     "lumina-2": 2.0,
@@ -201,7 +201,7 @@ def base_repo_bf16_components_gb(base_repo: Optional[str]) -> Optional[tuple[flo
 def family_bf16_components_gb(
     fam: Any, base_repo: Optional[str] = None
 ) -> Optional[tuple[float, float, float]]:
-    """Transformer, text encoder, VAE bf16 sizes in GB; None when no size is known for them."""
+    """bf16 GB of transformer, text encoder, VAE; None when unknown."""
     override = base_repo_bf16_components_gb(base_repo)
     if override is not None:
         return override
@@ -263,21 +263,20 @@ def estimate_dense_quant(
     )
 
 
+def free_disk_bytes(folder: Any) -> int:
+    import shutil
+
+    probe = str(folder)
+    while not os.path.isdir(probe) and os.path.dirname(probe) != probe:
+        probe = os.path.dirname(probe)
+    return int(shutil.disk_usage(probe).free)
+
+
 def _hf_cache_free_mib() -> Optional[int]:
     try:
-        import shutil
-
-        try:
-            from huggingface_hub.constants import HF_HUB_CACHE as cache_dir
-        except Exception:  # noqa: BLE001 -- hub missing/old: probe the conventional path
-            cache_dir = os.path.join(os.path.expanduser("~"), ".cache", "huggingface")
-        probe = str(cache_dir)
-        while probe and not os.path.isdir(probe):
-            parent = os.path.dirname(probe)
-            if parent == probe:
-                break
-            probe = parent
-        return int(shutil.disk_usage(probe).free // (1024 * 1024))
+        # Not huggingface_hub's constant: it is fixed when Studio starts.
+        from utils.hf_cache_settings import active_hf_hub_cache
+        return free_disk_bytes(active_hf_hub_cache()) // (1024 * 1024)
     except Exception:  # noqa: BLE001 -- disk probing must never sink the candidate
         return None
 
@@ -304,8 +303,10 @@ def resolve_dense_quant_candidate(
     base_repo: Optional[str] = None,
     prequant_path: Optional[str] = None,
     force_dense: bool = False,
+    other_on_disk: Optional[Callable[[], bool]] = None,
     logger: Optional[logging.Logger] = None,
 ) -> Optional[DenseQuantEstimate]:
+    """``other_on_disk``: given when other full or hosted weights, not a GGUF, load instead of a declined candidate."""
     from .diffusion_transformer_quant import (
         dense_transformer_supported,
         normalize_transformer_quant,
@@ -366,7 +367,16 @@ def resolve_dense_quant_candidate(
             else estimate.download_transformer_mib
         )
         free_mib = _hf_cache_free_mib()
-        if free_mib is not None and free_mib < needed_mib + 10 * 1024:
+        smallest = (
+            other_on_disk is not None
+            and estimate.prequant
+            and needed_mib < estimate.download_transformer_mib
+        )
+        if (
+            free_mib is not None
+            and free_mib < needed_mib + 10 * 1024
+            and not (smallest and not other_on_disk())
+        ):
             if logger is not None:
                 logger.info(
                     "diffusion.auto_policy: skipping dense %s (~%d MiB download, "
@@ -393,13 +403,13 @@ def precision_refusal_message(
     requested: str,
     reason: str,
     *,
-    off_label: str,
+    off_label: Optional[str],
     auto_available: bool = True,
 ) -> str:
-    """text_encoder_quant has no auto mode, so never suggest Auto for it."""
+    """text_encoder_quant has no auto mode, so never suggest Auto for it. No ``off_label``: Off may not run either."""
     remedy = (
-        "Set Precision (Advanced settings) to Auto to let the backend pick the fastest one this host can run, "
-        f"or {off_label}."
+        "Set Precision (Advanced settings) to Auto to let the backend pick the fastest one this host can run"
+        + (f", or {off_label}." if off_label else ".")
         if auto_available
         else f"{off_label[:1].upper()}{off_label[1:]}."
     )

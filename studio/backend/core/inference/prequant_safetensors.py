@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import types
 from typing import Any, Iterable, Optional
 
 SAFETENSORS_SUFFIX = ".safetensors"
@@ -417,7 +418,14 @@ _ST_DTYPES = {
 _MAX_HEADER_BYTES = 100_000_000
 
 
-def _mapped_tensors(path: str) -> tuple:
+def _no_repeats(pairs: list) -> dict:
+    out = dict(pairs)
+    if len(out) != len(pairs):
+        raise ValueError("a name appears twice in the safetensors header")
+    return out
+
+
+def _mapped_tensors(path: str, *, end_bytes: int = 0) -> tuple:
     import struct
 
     import torch
@@ -430,21 +438,23 @@ def _mapped_tensors(path: str) -> tuple:
         (length,) = struct.unpack("<Q", head)
         if length <= 0 or length > _MAX_HEADER_BYTES or 8 + length > size:
             raise ValueError(f"{path} has a corrupt safetensors header")
-        header = json.loads(fh.read(length))
+        header = json.loads(fh.read(length), object_pairs_hook = _no_repeats)
     if not isinstance(header, dict):
         raise ValueError(f"{path} has a corrupt safetensors header")
     metadata = header.pop("__metadata__", None) or {}
+    if not isinstance(metadata, dict) or not all(isinstance(v, str) for v in metadata.values()):
+        raise ValueError(f"{path} has a corrupt safetensors header")
     base = 8 + length
     entries = []
     for name, info in header.items():
         try:
             dtype = getattr(torch, _ST_DTYPES[info["dtype"]])
-            start, end = (int(v) for v in info["data_offsets"])
+            start, end = info["data_offsets"]
             shape = list(info["shape"])
         except Exception:  # noqa: BLE001 - unknown dtype (on this torch) or a malformed entry
             raise ValueError(f"{path}: unreadable tensor entry {name!r}") from None
-        if not all(isinstance(d, int) and not isinstance(d, bool) and d >= 0 for d in shape):
-            raise ValueError(f"{path}: tensor {name!r} has an invalid shape")
+        if not all(type(d) is int and d >= 0 for d in (*shape, start, end)):
+            raise ValueError(f"{path}: tensor {name!r} has an invalid shape or place")
         count = 1
         for d in shape:
             count *= d
@@ -458,7 +468,7 @@ def _mapped_tensors(path: str) -> tuple:
         if start != cursor:
             raise ValueError(f"{path}: tensor {name!r} overlaps another or leaves a gap")
         cursor = end
-    if cursor != size - base:
+    if not 0 <= size - base - cursor <= end_bytes:
         raise ValueError(f"{path}: the data section does not match its header")
     storage = (
         torch.UntypedStorage.from_file(path, shared = False, nbytes = size) if size > base else None
@@ -475,6 +485,64 @@ def _mapped_tensors(path: str) -> tuple:
             raw = torch.empty(0, dtype = torch.uint8).set_(storage, offset, (end - start,))
             tensors[name] = raw.clone().view(dtype).reshape(shape)
     return dict(metadata), tensors
+
+
+class _MappedFile:
+    def __init__(self, path: str, end_bytes: int) -> None:
+        self._metadata, self._tensors = _mapped_tensors(path, end_bytes = end_bytes)
+        from .damaged_files import _safetensors_bytes
+        self.end_bytes = os.path.getsize(path) - _safetensors_bytes(path)
+
+    def __enter__(self) -> "_MappedFile":
+        return self
+
+    def __exit__(self, *_exc: Any) -> None:
+        self._tensors = {}
+
+    def keys(self) -> list:
+        return list(self._tensors)
+
+    def metadata(self) -> dict:
+        return self._metadata
+
+    def get_tensor(self, name: str) -> Any:
+        return self._tensors[name]
+
+    def get_slice(self, name: str) -> Any:
+        shape = list(self._tensors[name].shape)
+        return types.SimpleNamespace(get_shape = lambda: shape)
+
+
+def open_tensors(path: str) -> Any:
+    from safetensors import safe_open
+    try:
+        return safe_open(path, framework = "pt", device = "cpu")
+    except Exception:  # noqa: BLE001
+        from .damaged_files import MAX_END_BYTES, has_end_bytes
+
+        if not has_end_bytes(path):
+            raise
+        opened = _MappedFile(path, MAX_END_BYTES)
+        from loggers import get_logger
+
+        get_logger(__name__).info(
+            "safetensors.end_bytes: %s has %d bytes after its last tensor, left out",
+            os.path.basename(path),
+            opened.end_bytes,
+        )
+        return opened
+
+
+def load_tensors(path: str) -> dict:
+    from safetensors.torch import load_file
+    try:
+        return load_file(path)
+    except Exception:  # noqa: BLE001
+        from .damaged_files import has_end_bytes
+        if not has_end_bytes(path):
+            raise
+    with open_tensors(path) as handle:
+        return {key: handle.get_tensor(key) for key in handle.keys()}
 
 
 def load_prequant_safetensors(

@@ -24,7 +24,9 @@ function RadixRoot({ asChild, children, onValueChange, onValueCommit, ...props }
 
 let scrolled: (event: Props) => void = () => {};
 Object.assign(globalThis, {
-  document: { addEventListener: (_type: string, listener: typeof scrolled) => (scrolled = listener) },
+  window: new EventTarget(),
+  document: { addEventListener: (type: string, listener: typeof scrolled) => type === "scroll" && (scrolled = listener) },
+  requestAnimationFrame: () => 0,
 });
 
 let redraw: () => void = () => {};
@@ -41,6 +43,9 @@ const shared: Props = {
   "radix-ui": { Slider: { ...names, Root: RadixRoot, Track: "Track", Range: "Range", Thumb: "Thumb" } },
   get "@/hooks/use-touch-slide"() {
     return loadWithStubs(src("hooks/use-touch-slide.ts"), shared);
+  },
+  get "@/hooks/use-paced-commit"() {
+    return loadWithStubs(src("hooks/use-paced-commit.ts"), shared);
   },
 };
 

@@ -3,6 +3,7 @@
 
 """The registry refuses float8_training under pp before the split, and lets tp and cp run it. CPU only."""
 
+import dataclasses
 import types
 
 import pytest
@@ -83,7 +84,7 @@ def _float8_full():
 
 
 def _float8_subclass():
-    # torchao's own conversion, so the model has no Unsloth markers.
+    # torchao's own conversion, so no Unsloth markers.
     from torchao.float8 import Float8LinearConfig, convert_to_float8_training
     from torchao.float8.float8_linear import Float8Linear
 
@@ -135,7 +136,7 @@ def test_low_precision_training_is_refused_under_pp_before_the_split(kind, layou
 
 @pytest.mark.parametrize("stored", ["compressed-tensors", "fp8", "gguf"])
 def test_a_model_stored_in_low_precision_trains_under_pp_and_the_refusal_says_so(stored):
-    """The pp rule is about float8_training, which converts a 16-bit model; a quantized file is another mode."""
+    """The pp rule covers float8_training only; a quantized file is another mode."""
     model = _lora(_model())
     model.config.quantization_config = {"quant_method": stored}
     assert caps.query_from(None, None, model).mode == "qlora"
@@ -165,6 +166,40 @@ def test_low_precision_training_with_dp_tp_or_cp_is_not_refused(kind):
             types.SimpleNamespace(packing = False),
             cp_backend = "ulysses",
         )
+
+
+@pytest.mark.parametrize("kind", sorted(BUILDERS))
+def test_a_moe_model_under_cp_runs_on_a_low_precision_base_with_lora_only(kind):
+    query = dataclasses.replace(
+        caps.query_from(None, None, BUILDERS[kind]()),
+        trainer = "sft",
+        family = "qwen3_moe",
+        moe = True,
+        cp = 2,
+        cp_backend = "ulysses",
+        torch = (2, 14),
+        compile = "eager",
+        memory = "none",
+        kernels = False,
+        loss = "standard",
+    )
+    assert query.mode == "fp8"
+    if "lora" in kind:
+        for experts in (False, True):
+            for aux in (False, True):
+                caps.check(dataclasses.replace(query, expert_lora = experts, router_aux_loss = aux))
+        return
+    with pytest.raises(NotImplementedError, match = "it runs with LoRA instead of full finetuning"):
+        caps.check(query)
+
+
+def test_a_refused_int8_moe_layout_names_the_16_bit_base_that_runs():
+    query = caps.Query(
+        trainer = "sft", family = "mixtral", moe = True, mode = "fp8", cp = 2, cp_backend = "ulysses"
+    )
+    query = dataclasses.replace(query, torch = (2, 14), attention = "eager")
+    with pytest.raises(NotImplementedError, match = "it runs with a 16-bit base"):
+        caps.check(query)
 
 
 def test_a_float8_request_that_converted_nothing_trains_in_16_bit_and_is_not_refused():

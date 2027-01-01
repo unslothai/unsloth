@@ -26,7 +26,11 @@ def _read(path: Path) -> str:
 
 
 TRIGGER_LABEL_CLASSES = frozenset({"font-heading", "text-ui-16", "whitespace-nowrap"})
-TRIGGER_NAME_SPAN = '<span className="min-w-0 truncate">{triggerTitle}</span>'
+# Whatever the tooltip shows, the name itself is cut short inside the label.
+TRIGGER_NAME_SPAN = re.compile(
+    r'<span\b[^<>]*\bclassName="(?=[^"]*\bmin-w-0\b)(?=[^"]*\btruncate\b)[^"]*"[^<>]*>'
+    r"\s*\{triggerTitle\}\s*</span>"
+)
 
 
 SIDEBAR_ACCOUNT_CLASSES = frozenset(
@@ -45,7 +49,7 @@ def test_model_selector_trigger_label_uses_leading_tight():
     src = _read(MODEL_SELECTOR)
     matches = _class_lists(src, TRIGGER_LABEL_CLASSES)
     assert matches, "could not find ModelSelectorTrigger model-name span"
-    assert TRIGGER_NAME_SPAN in src, "the model name no longer truncates inside the label"
+    assert TRIGGER_NAME_SPAN.search(src), "the model name no longer truncates inside the label"
     for cls in matches:
         assert "leading-tight" in cls.split(), f"expected leading-tight, got: {cls}"
         assert (

@@ -24,7 +24,7 @@ import {
   forgetMeasuredVerdict,
   usePlatformStore,
 } from "@/config/env";
-import { routeNeedsHardware } from "@/config/hardware-verdict";
+import { routeLoadsTorch, routeNeedsHardware } from "@/config/hardware-verdict";
 import { getTauriAuthFailure, tauriAutoAuth } from "@/features/auth";
 import { resyncInferenceStatusAfterServerModelChange } from "@/features/chat/hooks/resync-inference-status-lazy";
 import { DeepLinkHandler } from "@/features/deep-links";
@@ -72,6 +72,7 @@ import {
 } from "@/lib/desktop-fullscreen";
 import { followDesktopUpdateScreen } from "@/lib/desktop-update-activity";
 import { installDismissClickStreakGuard } from "@/lib/dismiss-click-streak";
+import { listenForSavedFiles } from "@/lib/saved-file-toast";
 import { useDocumentFlag } from "@/lib/document-flag";
 import { refreshWindowChromeTop } from "@/lib/window-chrome";
 import {
@@ -82,7 +83,7 @@ import {
   insetPastChatSettings,
 } from "@/lib/toast-offset";
 import { Z_LAYER } from "@/lib/z-layers";
-import { useRouterState } from "@tanstack/react-router";
+import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { setDesktopShellReady, setUpdatePopupOpen } from "./desktop-shell-ready";
 import {
   measureThinScrollbar,
@@ -449,7 +450,7 @@ async function applyAppWindowLayout(
   if (!isCurrent()) return;
 
   const win = windowModule.getCurrentWindow();
-  // Setup can create plugin state, so a dedicated marker records app layout initialization.
+  // Setup can create plugin state, so app layout init has its own marker.
   const [hasInitializedAppLayout, hasSavedState] = await Promise.all([
     invoke<boolean>("has_initialized_app_window_layout"),
     invoke<boolean>("has_saved_window_state"),
@@ -576,7 +577,6 @@ function TauriUpdateLayer({
   appContent: ReactNode;
 }) {
   const hookUpdate = useTauriUpdate(externalServerPort);
-  // When attached, Update stops that server first, except for manual Linux packages.
   const takesOver =
     externalServerPort !== null &&
     hookUpdate.updatePolicyMode !== "manual_linux_package";
@@ -689,6 +689,8 @@ const WEB_UPDATE_HIDDEN_ROUTES = new Set([
 const MAC_NATIVE_CHROME_STYLE = {
   "--studio-titlebar-height": "0px",
   "--studio-mac-titlebar-height": NATIVE_MAC_TITLEBAR_HEIGHT_VAR,
+  // macOS draws over the top pixel.
+  "--studio-window-edge": "1px",
   "--studio-desktop-titlebar-height": NATIVE_MAC_TITLEBAR_HEIGHT_VAR,
   "--studio-titlebar-navigation-margin-top": "4px",
   "--studio-titlebar-navigation-offset-y": "2px",
@@ -740,7 +742,7 @@ const CUSTOM_CHROME_FULLSCREEN_STYLE = {
   "--studio-window-control-inset": "0px",
 } as CSSProperties;
 
-// Mirrored onto <html>: overlays portalled into document.body cannot read wrapper styles.
+// Mirrored on <html> for overlays portalled into document.body.
 function DesktopChromeVarsEffect({
   usesCustomTitlebar,
   usesNativeMacTitlebar,
@@ -811,6 +813,7 @@ function TauriWrapper({ children }: { children: ReactNode }) {
     closing,
     startInstall,
     retry,
+    keepCurrentInstall,
     retryInstall,
     approveElevation,
     copyDiagnostics,
@@ -823,11 +826,18 @@ function TauriWrapper({ children }: { children: ReactNode }) {
   const startRepairRef = useRef(startRepair);
   startRepairRef.current = startRepair;
   const [upgradingToFull, setUpgradingToFull] = useState(false);
+  const openAfterUpgradeRef = useRef<string | null>(null);
   const repairController = useMemo(
     () => ({
       repairInstall: () => {
-        setUpgradingToFull(usePlatformStore.getState().chatOnlyReason === "no_torch");
+        openAfterUpgradeRef.current = null;
+        setUpgradingToFull(false);
         return startRepairRef.current({ forceInstaller: true });
+      },
+      upgradeToFull: (openAfter?: string) => {
+        openAfterUpgradeRef.current = openAfter ?? null;
+        setUpgradingToFull(true);
+        return startRepairRef.current({ forceInstaller: true, fullInstall: true });
       },
       isExternalServer,
     }),
@@ -841,6 +851,13 @@ function TauriWrapper({ children }: { children: ReactNode }) {
   const [desktopAuthRetry, setDesktopAuthRetry] = useState(0);
   const [nativeMacControlsHidden, setNativeMacControlsHidden] = useState(false);
   const canMountApp = status === "running" && desktopAuthReady;
+  const navigate = useNavigate();
+  useEffect(() => {
+    const openAfter = openAfterUpgradeRef.current;
+    if (!canMountApp || !openAfter) return;
+    openAfterUpgradeRef.current = null;
+    void navigate({ to: openAfter });
+  }, [canMountApp, navigate]);
   useEffect(() => {
     if (!isTauri) return;
     setDesktopShellReady(canMountApp && appShellReady);
@@ -1013,6 +1030,8 @@ function TauriWrapper({ children }: { children: ReactNode }) {
       force: true,
       // The open page's beforeLoad will not rerun, so it asks for detection here.
       detectHardware: routeNeedsHardware(pathnameRef.current),
+      confirmTorch: true,
+      loadTorch: routeLoadsTorch(pathnameRef.current),
     }).catch(() => undefined);
   }, [status, desktopAuthReady]);
 
@@ -1123,6 +1142,11 @@ function TauriWrapper({ children }: { children: ReactNode }) {
             upgradingToFull={upgradingToFull}
             onInstall={startInstall}
             onRetry={retry}
+            onKeepCurrent={() => {
+              openAfterUpgradeRef.current = null;
+              setUpgradingToFull(false);
+              keepCurrentInstall();
+            }}
             onRetryInstall={retryInstall}
             onApproveElevation={approveElevation}
             onStartServer={retry}
@@ -1164,6 +1188,7 @@ function TauriWrapper({ children }: { children: ReactNode }) {
               ? ({
                   ...MAC_NATIVE_CHROME_STYLE,
                   "--studio-mac-traffic-light-inset": "6px",
+                  "--studio-window-edge": "0px",
                 } as CSSProperties)
               : MAC_NATIVE_CHROME_STYLE
           }
@@ -1298,6 +1323,7 @@ export function AppProvider({ children }: AppProviderProps) {
     dismissStartToasts();
   }, [pathname]);
   useEffect(() => installDismissClickStreakGuard(), []);
+  useEffect(() => listenForSavedFiles(), []);
   return (
     <MotionConfig reducedMotion={REDUCED_MOTION_MAP[reduceMotion]}>
       <TooltipProvider>

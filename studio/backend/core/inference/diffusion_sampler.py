@@ -123,16 +123,19 @@ def sampler_options(scheduler: Any, flow_solvers: bool = False) -> list[dict[str
         flow = _flow_options(scheduler)
         if flow:
             return flow
-    # A DPM / UniPC scheduler driving a flow model lists the epsilon samplers as compatible too.
+    # A DPM / UniPC scheduler driving a flow model lists the epsilon samplers as compatible.
     if (
         scheduler is None
         or config.get("use_flow_sigmas")
         or config.get("prediction_type") == "flow_prediction"
     ):
         return []
+    # Diffusers' Euler a cannot step a model that predicts the picture.
+    left_out = "euler_a" if config.get("prediction_type") == "sample" else None
     return [
         {"id": sid, "label": label, "schedule_types": list(types)}
         for sid, label, types in _options_for(type(scheduler))
+        if sid != left_out
     ]
 
 

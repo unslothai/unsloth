@@ -17,8 +17,10 @@ import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 from typing import Callable
 
+from utils.code_integrity import smart_app_control_is_on
 from utils.native_path_leases import child_env_without_native_path_secret
 from utils.child_stdio import utf8_child_env
 from utils.subprocess_compat import windows_hidden_subprocess_kwargs
@@ -414,7 +416,7 @@ def pinned_source_build_supported(env: dict[str, str] | None) -> bool:
     try:
         major, minor = (int(part) for part in str((env or {}).get("torch_mm") or "").split(".")[:2])
     except ValueError:
-        return True  # Unknown torch: let the build decide.
+        return True
     return (major, minor) <= PINNED_SOURCE_BUILD_MAX_TORCH
 
 
@@ -452,7 +454,7 @@ PYTORCH_WHEEL_INDEX_BASE_URL = "https://download.pytorch.org/whl"
 
 
 def pytorch_wheel_index_base_url() -> str:
-    """Read per call, for air-gapped installs; install_python_stack.py, install.sh and setup.ps1 honour the mirror too."""
+    """Read per call; install_python_stack.py, install.sh and setup.ps1 honour the mirror too."""
     return (os.environ.get("UNSLOTH_PYTORCH_MIRROR") or PYTORCH_WHEEL_INDEX_BASE_URL).rstrip("/")
 
 
@@ -737,7 +739,7 @@ def _uv_env_flag_set(name: str) -> bool:
 
 
 def _uv_static_metadata_config(wheel_url: str, config_dir: str) -> bool:
-    """Gives uv the wheel metadata so a rangeless GitHub asset downloads once (astral-sh/uv#18998)."""
+    """Gives uv wheel metadata so a rangeless GitHub asset downloads once (astral-sh/uv#18998)."""
     if os.environ.get("UV_CONFIG_FILE") or _uv_env_flag_set("UV_NO_CONFIG"):
         return False
     if any(os.environ.get(name) for name in _UV_PROJECT_DIR_ENV) or _uv_project_config_found():
@@ -784,6 +786,24 @@ def package_installs_offline_env() -> bool:
     )
 
 
+def use_signed_copies(python_executable: str, wheel_url: str) -> None:
+    """Gets signed copies of the package's libraries, as Smart App Control refuses unsigned ones; wheel_url may also be a bare package name."""
+    if not smart_app_control_is_on():
+        return
+    client = Path(__file__).resolve().parents[3] / "unsloth" / "_windows_signed_files.py"
+    package = urllib.parse.unquote(wheel_url).rsplit("/", 1)[-1].partition("-")[0]
+    try:
+        subprocess.run(
+            [python_executable, "-I", str(client), package],
+            env = utf8_child_env(child_env_without_native_path_secret()),
+            stdout = subprocess.DEVNULL,
+            stderr = subprocess.DEVNULL,
+            **windows_hidden_subprocess_kwargs(),
+        )
+    except OSError:
+        pass
+
+
 def install_wheel(
     wheel_url: str,
     *,
@@ -827,6 +847,7 @@ def install_wheel(
                 shutil.rmtree(config_dir, ignore_errors = True)
         attempts.append(("uv", result))
         if result.returncode == 0:
+            use_signed_copies(python_executable, wheel_url)
             return attempts
         # uv refused the network under UV_OFFLINE; pip has no such switch.
         if uv_offline():
@@ -846,6 +867,8 @@ def install_wheel(
         env = utf8_child_env(child_env_without_native_path_secret()),
     )
     attempts.append(("pip", result))
+    if result.returncode == 0:
+        use_signed_copies(python_executable, wheel_url)
     return attempts
 
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""``generate_video``: starts a video job; get_job follows it."""
-
 from __future__ import annotations
 
 import json
@@ -15,8 +13,11 @@ from pydantic import Field
 from studio_mcp import video_queue
 from studio_mcp.caller import current_caller
 from studio_mcp.inputs import (
+    SKIP_BLANK_AUDIOS,
+    SKIP_BLANK_IMAGES,
     AudioInput,
     ImageInput,
+    OptionalImageInput,
     audio_ref,
     data_url,
     resolve_image,
@@ -38,7 +39,7 @@ TOO_MANY_IMAGE_BYTES = (
 
 
 def _refuse_large_audio(caller: Any, audio: AudioInput) -> None:
-    """Refuse audio over the video cap before audio_ref reads and stores it."""
+    """Refuse audio over the cap before audio_ref stores it."""
     size = None
     if audio.path is not None and caller.reads_host_files:
         try:
@@ -66,10 +67,10 @@ async def generate_video(
         ),
     ] = None,
     size: Optional[str] = None,
-    first_frame: Optional[ImageInput] = None,
+    first_frame: OptionalImageInput = None,
     model: Optional[str] = None,
     last_frame: Annotated[
-        Optional[ImageInput],
+        OptionalImageInput,
         Field(description = "Image the clip ends on (studio_status video.supports_last_frame)."),
     ] = None,
     reference_images: Annotated[
@@ -78,6 +79,7 @@ async def generate_video(
             max_length = 9,
             description = "Up to 9 subject, style or scene references, called <Picture 1>, <Picture 2>, ... in the prompt (studio_status video.references).",
         ),
+        SKIP_BLANK_IMAGES,
     ] = None,
     reference_audios: Annotated[
         Optional[list[AudioInput]],
@@ -85,9 +87,13 @@ async def generate_video(
             max_length = 3,
             description = "Up to 3 voice or score references of up to 24 MB each, called <Audio 1>, ... in the prompt; they need reference_images.",
         ),
+        SKIP_BLANK_AUDIOS,
     ] = None,
     negative_prompt: Annotated[
-        Optional[str], Field(description = "What the video should avoid.")
+        Optional[str],
+        Field(
+            description = "What the video should avoid; left out, the text the model's makers recommend, empty for none."
+        ),
     ] = None,
     seed: Annotated[
         Optional[int],
@@ -118,15 +124,9 @@ async def generate_video(
         Field(ge = 1, le = 120, description = "Playback frame rate; left out, the model's default."),
     ] = None,
 ) -> VideoJobRef:
-    """Start a video with the video model loaded in Unsloth Studio (<<load_model: load_model(kind="video") first | the user loads one on the Video page, or name one in ``model``>>) and return its job at once.
-    Follow it with get_job(kind="video", id=..., wait_s=50) until it is completed, which returns a thumbnail and the video's URL.
-    Unsloth Studio renders one video at a time: a call made while one runs is queued and rendered after it, so start every shot at once.
-    ``seconds`` is a number or a string and ``size`` is "WIDTHxHEIGHT" from studio_status video.size_presets; leave them out to use the model's defaults.
-    ``model`` names a video model for Unsloth Studio to switch to when its automatic model switching is on; otherwise the loaded model runs.
-    ``first_frame`` starts the video from an image and ``last_frame`` ends it on one, where the model takes it.
-    ``reference_images`` and ``reference_audios`` condition a references model (studio_status video.references).
-    The job carries the ``seed`` it used; pass it again with the same settings to repeat a take.
-    studio_status video.prompt_hint says how the loaded model reads prompts."""
+    """Start a video with the loaded video model (<<load_model: load_model(kind="video") first | the user loads one on the Video page, or name one in ``model``>>); follow it with get_job(kind="video", id=..., wait_s=50).
+    Videos are queued: start every shot at once. ``size``: "WIDTHxHEIGHT" from studio_status video.size_presets, or before a load list_models(source="catalog"); video.prompt_hint says how to write prompts.
+    ``first_frame`` and ``last_frame``: the images it starts and ends on. ``reference_images`` and ``reference_audios``: for a references model. The same ``seed`` and settings repeat a take."""
     caller = current_caller()
     if isinstance(seconds, str) and seconds.strip().lower() in ("", "auto"):
         seconds = None
@@ -144,7 +144,7 @@ async def generate_video(
             fps = fps,
         ),
     }
-    if reference_audios and not reference_images and first_frame is None:
+    if reference_audios and not reference_images:
         raise ToolError("reference_audios need a reference image to go with: add reference_images.")
     if seconds is not None and num_frames is not None:
         raise ToolError("Send seconds or num_frames, not both.")
@@ -166,6 +166,9 @@ async def generate_video(
             if budget < 0:
                 raise ToolError(TOO_MANY_IMAGE_BYTES)
             body[key] = data_url(data, mime)
+    if first_frame is not None:
+        # Else MiniMax-H3 loaded for references takes the picture as a subject.
+        body["input_reference_is_first_frame"] = True
     if reference_images:
         body["reference_images"] = await resolve_images(
             caller,

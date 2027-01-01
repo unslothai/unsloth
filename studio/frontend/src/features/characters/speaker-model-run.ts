@@ -18,7 +18,7 @@ import { getLocale, translate } from "@/i18n";
 import { createNavigationNonce } from "@/lib/navigation-nonce";
 import { toast } from "@/lib/toast";
 import type { CharacterTurn } from "./chat-runtime";
-import { routeSpeakerModel, speakerModelLabel, speakerModelOf } from "./speaker-model";
+import { markSpeakerModelFailed, routeSpeakerModel, speakerModelLabel, speakerModelOf } from "./speaker-model";
 import type { CharacterModel, CharacterReplyMeta } from "./types";
 
 type ChatRuntime = ReturnType<typeof useChatRuntimeStore.getState>;
@@ -27,8 +27,10 @@ export type SpeakerModelRun = {
   runtime: ChatRuntime;
   meta?: Pick<CharacterReplyMeta, "model" | "modelFallback">;
   chatModel?: { checkpoint: string; variant: string | null };
-  /** The slot name the status check confirmed; the store's copy can be stale. */
+  matchedAssignment?: boolean;
+  /** Slot name the status check confirmed; the store's may be stale. */
   served?: string;
+  status?: InferenceStatusResponse;
 };
 
 /** Read fresh: the store's copy only updates while a chat page polls. */
@@ -60,6 +62,7 @@ export function withSpeakerStatus(runtime: ChatRuntime, checkpoint: string, stat
     loadedIsMlx: context.loadedIsMlx,
     loadedIsMultimodal: isMultimodalResponse(status),
     loadedVisionDisabledByUser: status.vision_disabled_by_user ?? false,
+    loadedVisionNeedsGpu: status.vision_needs_gpu ?? false,
     mmprojFallbackReason: status.mmproj_fallback_reason ?? null,
     models: mergeQueuedModelCapabilities(runtime.models, checkpoint, {
       isVision: status.is_vision ?? false,
@@ -152,12 +155,13 @@ function noticeFallback(turn: CharacterTurn, name: string, model: string): void 
   });
 }
 
-// `chatThinking`: the chat's own choice, before its model's limits (Kimi K2 cannot search and think).
+// chatThinking: the chat's choice before model limits (Kimi K2 can't search and think).
 export async function speakerModelRun(
   turn: CharacterTurn,
   runtime: ChatRuntime,
   signal: AbortSignal,
   chatThinking = runtime.reasoningEnabled,
+  announceFallback = true,
 ): Promise<SpeakerModelRun> {
   const restoreChat = () =>
     restoreDisplacedChatModel(
@@ -172,7 +176,7 @@ export async function speakerModelRun(
   const speaker = turn.cast.find((character) => character.id === turn.speaker.speakerId);
   const chosen = speakerModelOf(speaker);
   const own = chosen?.model ?? null;
-  // A preferred model is only a hint the composer already suggests, so a miss stays quiet.
+  // A preferred model is only a composer hint, so a miss stays quiet.
   const quiet = !turn.cast.some((character) => speakerModelOf(character)?.preferred === false);
   const names = new Map(runtime.models.map((model) => [model.id, model.name]));
   const chatCheckpoint = runtime.params.checkpoint;
@@ -203,7 +207,7 @@ export async function speakerModelRun(
   const chatModel = { checkpoint: chatCheckpoint, variant: runtime.activeGgufVariant ?? null };
   if (route.kind === "chat") {
     await restoreChat();
-    return quiet ? { runtime } : { runtime, meta: { model: chatLabel } };
+    return quiet ? { runtime } : { runtime, meta: { model: chatLabel }, matchedAssignment: chosen?.preferred === false };
   }
   if (route.kind === "external") {
     return {
@@ -217,16 +221,19 @@ export async function speakerModelRun(
     const status = await getInferenceStatus(signal, served).catch(() => null);
     signal.throwIfAborted();
     if (status && servesModel(status, route.checkpoint, route.variant)) {
+      markSpeakerModelFailed(own, false);
       return {
         runtime: withSpeakerStatus({ ...runtime, reasoningEnabled: chatThinking }, route.checkpoint, status),
         meta: { model: speakerModelLabel(own, names) },
         chatModel,
         served,
+        status,
       };
     }
   }
   await restoreChat();
   if (quiet || chosen?.preferred) return quiet ? { runtime } : { runtime, meta: { model: chatLabel } };
-  noticeFallback(turn, speaker?.name ?? "", speakerModelLabel(own, names));
+  markSpeakerModelFailed(own, true);
+  if (announceFallback) noticeFallback(turn, speaker?.name ?? "", speakerModelLabel(own, names));
   return { runtime, meta: { model: chatLabel, modelFallback: true } };
 }

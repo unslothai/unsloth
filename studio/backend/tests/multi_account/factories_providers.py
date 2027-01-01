@@ -470,6 +470,11 @@ _SPEECH_MODELS_REASON = (
     "a saved key would send the lookup to api.openai.com, so the keyless connection's 400 "
     "shows the caller reached alice's row; every other caller is refused before that"
 )
+_SERVER_MODELS_REASON = (
+    "only the installation owner manages a server's models, so both managed accounts are refused "
+    "before any lookup and the owner does not find alice's connection"
+)
+_SERVER_MODELS_OWNER_ONLY = "Only the installation owner can manage a server's models."
 
 FACTORIES = {
     "routes.providers:PUT:/{provider_id}": Factory(
@@ -498,6 +503,32 @@ FACTORIES = {
         reason = _SPEECH_MODELS_REASON,
     ),
     "routes.providers:GET:/{provider_id}/voices": Factory("prov-provider", fragment = '"id":"alloy"'),
+    "routes.providers:GET:/{provider_id}/server-models": Factory(
+        "prov-provider",
+        right = (403,),
+        wrong = (403,),
+        fragment = _SERVER_MODELS_OWNER_ONLY,
+        absent = SENTINEL,
+        reason = _SERVER_MODELS_REASON,
+    ),
+    "routes.providers:POST:/{provider_id}/server-models/load": Factory(
+        "prov-provider",
+        {"model": WINDOW_MODEL},
+        right = (403,),
+        wrong = (403,),
+        fragment = _SERVER_MODELS_OWNER_ONLY,
+        absent = SENTINEL,
+        reason = _SERVER_MODELS_REASON,
+    ),
+    "routes.providers:POST:/{provider_id}/server-models/unload": Factory(
+        "prov-provider",
+        {"model": WINDOW_MODEL},
+        right = (403,),
+        wrong = (403,),
+        fragment = _SERVER_MODELS_OWNER_ONLY,
+        absent = SENTINEL,
+        reason = _SERVER_MODELS_REASON,
+    ),
     "routes.openai_codex_auth:GET:/{provider_id}/codex/usage": Factory(
         "prov-codex-provider", fragment = '"windows":[]'
     ),
@@ -640,9 +671,20 @@ FACTORIES = {
         self_expected = (400,),
         reason = _ACCOUNTS_SELF_REASON,
     ),
+    "routes.accounts:PUT:/{account_id}/permissions": Factory(
+        "prov-account",
+        {"permissions": {"mcp": False}},
+        owner = (200,),
+        right = (403,),
+        wrong = (403,),
+        self_expected = (400,),
+        reason = _ACCOUNTS_SELF_REASON,
+    ),
 }
 
 SKIPPED = {
+    "routes.backup:DELETE:/{name}": "owner-only backup files; test_backup_routes.py covers access",
+    "routes.backup:POST:/{name}/restore": "owner-only backup files; test_backup_routes.py covers access",
     "routes.openai_codex_auth:POST:/{provider_id}/oauth/flows/{flow_id}/complete": (
         "completing a flow exchanges the pasted authorization code with auth.openai.com"
     ),

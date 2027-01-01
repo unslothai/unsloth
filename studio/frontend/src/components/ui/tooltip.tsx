@@ -19,7 +19,7 @@ import {
   subscribeModalLayer,
 } from "@/components/ui/tooltip-modal-layer";
 import { resolveTooltipOpen } from "@/components/ui/tooltip-open-state";
-import { isTouchClick, opensPopup } from "@/components/ui/touch-click";
+import { actsOnClick, isTouchClick, opensPopup } from "@/components/ui/touch-click";
 import { roundIfSingleLine } from "@/lib/tooltip-pill";
 import { cn } from "@/lib/utils";
 
@@ -108,7 +108,7 @@ function Tooltip({
   ...props
 }: React.ComponentProps<typeof TooltipPrimitive.Root>) {
   const isControlled = controlledOpen !== undefined;
-  // `open={undefined}` would re-expose Radix's stale `true`.
+  // `open={undefined}` would re-expose Radix's old `true`.
   const [hoverOpen, setHoverOpen] = useState(false);
   const [clickOpen, setClickOpen] = useState(false);
   const [dismissedUntilOwnerResets, setDismissedUntilOwnerResets] =
@@ -220,12 +220,13 @@ function TooltipTrigger({
     (e: React.MouseEvent<HTMLButtonElement>) => {
       // onClick first: a wrapped Radix trigger skips defaultPrevented clicks.
       onClick?.(e);
-      // preventDefault would cancel a wrapped popover trigger's later open.
+      // preventDefault would cancel a popover open, submit, link or menu item.
       if (
         disableClickToggle ||
         !toggle ||
         !isTouchClick(e) ||
-        opensPopup(e.currentTarget)
+        opensPopup(e.currentTarget) ||
+        actsOnClick(e.currentTarget)
       )
         return;
       // Stops Radix's close-on-click undoing the tap toggle.

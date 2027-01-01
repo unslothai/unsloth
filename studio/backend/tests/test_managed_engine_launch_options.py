@@ -311,8 +311,11 @@ def test_strata_launches_with_the_draft_layer_and_parallel_requests_picked(
 
 
 def test_strata_options_reach_only_strata_and_only_when_set(tmp_path, monkeypatch):
+    from asyncio import run
     from core.inference.engine_specs import SERVER_ENGINES
     from core.inference.managed_engine import validate_model
+    from models.inference import LoadRequest
+    from routes.inference import _managed_engine_options
 
     monkeypatch.setattr(SERVER_ENGINES["strata"], "check_model", lambda *_: None)
 
@@ -330,6 +333,8 @@ def test_strata_options_reach_only_strata_and_only_when_set(tmp_path, monkeypatc
     assert options["mtp"] == "auto" and "parallel_requests" not in options
     options = validate_model(config, engine = "strata", mtp = "off", parallel_requests = 4)
     assert (options["mtp"], options["parallel_requests"]) == ("off", 4)
+    request = LoadRequest(engine = "strata", model_path = "org/m-GGUF", strata_local_only = True)
+    assert run(_managed_engine_options(request, config, None))["strata_local_only"] is True
     options = validate_model(_config(tmp_path), engine = "vllm", mtp = "off", parallel_requests = 4)
     assert not {"mtp", "parallel_requests"} & set(options)
 

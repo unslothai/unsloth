@@ -1294,7 +1294,11 @@ def test_runtime_reason_names_what_the_install_lacks(monkeypatch):
     monkeypatch.setattr(
         importlib.util, "find_spec", lambda name, *a: None if name == "torch" else real(name, *a)
     )
-    expected = "Python 3.10" if sys.version_info < (3, 10) else "PyTorch"
+    expected = (
+        "Python 3.10"
+        if sys.version_info < (3, 10)
+        else "The Decision API needs PyTorch, which this install does not have. Upgrade to the full install"
+    )
     assert expected in _REAL_UNAVAILABLE_REASON()
 
 

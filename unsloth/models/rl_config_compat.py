@@ -3,6 +3,7 @@
 """Drops or renames config arguments the installed TRL rejects. Stdlib only: generated cache files import it."""
 
 import dataclasses
+import functools
 import inspect
 
 __all__ = [
@@ -312,3 +313,35 @@ def filter_config_init_kwargs(
             )
 
     return forwarded
+
+
+_CHOSEN_EVAL_BATCH = "_unsloth_eval_batch_is_chosen"
+
+
+def track_chosen_eval_batch(config_class):
+    """Notes on each config whether an eval batch of 8 is a choice: plain TRL configs hold an untouched 8."""
+    init = config_class.__init__
+    # A signature that defaults to 8 too says nothing about the caller.
+    if _init_default(config_class, "per_device_eval_batch_size") in (_MISSING, 8):
+        return
+
+    @functools.wraps(init)
+    def __init__(self, *args, **kwargs):
+        init(self, *args, **kwargs)
+        # HfArgumentParser, dataclasses.replace and to_dict() pass 100+ fields, untouched 8 included.
+        self.__dict__[_CHOSEN_EVAL_BATCH] = len(args) + len(kwargs) < 50
+
+    config_class.__init__ = __init__
+
+
+def keeps_chosen_eval_batch(args, model, group):
+    from ._utils import _is_unsloth_tensor_parallel, _unsloth_env_size
+    return (
+        getattr(args, _CHOSEN_EVAL_BATCH, False)
+        # Its retry after running out of memory lowers only the training batch.
+        and not getattr(args, "auto_find_batch_size", False)
+        and args.per_device_eval_batch_size * args.world_size % group == 0
+        # Tensor parallel ranks share their rows; UNSLOTH_TP_SIZE splits the model only later.
+        and not _is_unsloth_tensor_parallel(model)
+        and _unsloth_env_size("UNSLOTH_TP_SIZE") <= 1
+    )

@@ -22,6 +22,8 @@ import {
   configKey,
   getBuiltinVariantName,
   hydratedParams,
+  storeChangedRecipe,
+  storedByUntouchedPage,
 } from "./preset-policy";
 import type {
   MediaGenerationKind,
@@ -43,19 +45,27 @@ export interface MediaGenerationPresetsOptions<Params extends object> {
   kind: MediaGenerationKind;
   defaultParams: Params;
   currentParams: Params;
-  applyParams: (params: Params) => Params;
+  keptParams?: Params;
+  // named: a preset the user picked (false: Default); undefined: the recipe of the last visit.
+  applyParams: (params: Params, named?: boolean) => Params;
   normalizeParams?: (params: Params) => unknown;
   // false: reopening loads the active named preset, not unsaved edits.
   restoreWorkingParams?: boolean;
+  untouchedIsFresh?: boolean;
+  // An unconfirmed pick can temporarily replace the recipe on the form.
+  deferRecipeSave?: () => boolean;
 }
 
 export function useMediaGenerationPresets<Params extends object>({
   kind,
   defaultParams,
   currentParams,
+  keptParams = currentParams,
   applyParams,
   normalizeParams,
   restoreWorkingParams = true,
+  untouchedIsFresh = false,
+  deferRecipeSave,
 }: MediaGenerationPresetsOptions<Params>) {
   const paramsKey = useCallback(
     (params: Params) =>
@@ -78,6 +88,7 @@ export function useMediaGenerationPresets<Params extends object>({
     hydrationSource === "saved" ||
     hydrationSource === "claimed";
   const currentParamsRef = useRef(currentParams);
+  const emptyParams = useRef(currentParams);
   const latestSettingsRef = useRef<MediaGenerationPresetState<Params> | null>(
     null,
   );
@@ -90,6 +101,7 @@ export function useMediaGenerationPresets<Params extends object>({
   // Bumped by every form takeover so late writes do not move a newer selection.
   const formClaim = useRef(0);
   const committedRecipeClaim = useRef(0);
+  const unlistedName = useRef<string | null>(null);
   const defaultParamsRef = useRef(defaultParams);
   const applyParamsRef = useRef(applyParams);
   const paramsKeyRef = useRef(paramsKey);
@@ -185,7 +197,7 @@ export function useMediaGenerationPresets<Params extends object>({
         if (cancelled) {
           return;
         }
-        if (!settings.saved) {
+        if (!settings.saved || (untouchedIsFresh && storedByUntouchedPage(settings, emptyParams.current))) {
           hydrateLocalSettings("fresh", settings.customPresets ?? []);
           return;
         }
@@ -202,7 +214,7 @@ export function useMediaGenerationPresets<Params extends object>({
     return () => {
       cancelled = true;
     };
-  }, [hydrateLocalSettings, hydrateSavedSettings, kind]);
+  }, [hydrateLocalSettings, hydrateSavedSettings, kind, untouchedIsFresh]);
 
   // A failed load gives ownership back unless a newer form action superseded the pick.
   const claimRecipe = useCallback(() => {
@@ -257,35 +269,41 @@ export function useMediaGenerationPresets<Params extends object>({
 
   const settings = useMemo<MediaGenerationPresetState<Params>>(
     () => ({
-      currentParams,
+      currentParams: keptParams,
       activePreset,
     }),
-    [activePreset, currentParams],
+    [activePreset, keptParams],
   );
   useLayoutEffect(() => {
-    latestSettingsRef.current = settings;
-  }, [settings]);
+    // The unload flush must use the same snapshot as the timed save.
+    if (!deferRecipeSave?.()) latestSettingsRef.current = settings;
+  }, [deferRecipeSave, settings]);
 
   // One write at a time, or an older snapshot could land last and win.
-  const queueWrite = useCallback((write: () => Promise<unknown>) => {
-    inflightWriteRef.current = inflightWriteRef.current
-      .catch(() => undefined)
-      .then(write);
-  }, []);
+  const storedRef = useRef<string | null>(null);
+  const queueWrite = useCallback(
+    (recipe: MediaGenerationPresetState<Params>, send: () => Promise<{ saved: boolean } | void>) => {
+      const write = () => storeChangedRecipe(storedRef, recipe, send);
+      inflightWriteRef.current = inflightWriteRef.current
+        .catch(() => undefined)
+        .then(write);
+    },
+    [],
+  );
 
   useEffect(() => {
-    if (!presetsReady) {
+    if (!presetsReady || deferRecipeSave?.()) {
       return;
     }
     const timer = window.setTimeout(() => {
-      queueWrite(() =>
+      queueWrite(settings, () =>
         saveMediaGenerationPresetSettings(kind, settings).catch(() => {
           toast.error(`Could not save ${kind} presets`);
         }),
       );
     }, 400);
     return () => window.clearTimeout(timer);
-  }, [kind, presetsReady, queueWrite, settings]);
+  }, [deferRecipeSave, kind, presetsReady, queueWrite, settings]);
 
   useEffect(() => {
     if (!presetsReady) {
@@ -294,7 +312,7 @@ export function useMediaGenerationPresets<Params extends object>({
     const flush = () => {
       const latest = latestSettingsRef.current;
       if (latest) {
-        queueWrite(() =>
+        queueWrite(latest, () =>
           saveMediaGenerationPresetSettings(kind, latest, true).catch(
             () => undefined,
           ),
@@ -321,7 +339,7 @@ export function useMediaGenerationPresets<Params extends object>({
         return;
       }
       claimForm(formClaim);
-      baselineParamsRef.current = applyParamsRef.current(preset.params);
+      baselineParamsRef.current = applyParamsRef.current(preset.params, name !== DEFAULT_PRESET_NAME);
       setActivePreset(preset.name);
     },
     [customPresets, presetsReady],
@@ -341,7 +359,7 @@ export function useMediaGenerationPresets<Params extends object>({
         DEFAULT_PRESET_NAME,
         ...customPresets.map((preset) => preset.name),
       ]);
-      const name =
+      let name =
         trimmed === DEFAULT_PRESET_NAME
           ? getBuiltinVariantName(usedNames)
           : trimmed;
@@ -354,14 +372,29 @@ export function useMediaGenerationPresets<Params extends object>({
         name,
         params: currentParamsRef.current,
       };
+      const replacing = overwriting || unlistedName.current === name;
+      unlistedName.current = null;
       const previousClaim = formClaim.current;
       const claim = claimForm(formClaim);
       try {
-        await upsertMediaGenerationPreset(kind, preset);
+        const copy = trimmed === DEFAULT_PRESET_NAME;
+        const saved = await upsertMediaGenerationPreset(kind, preset, copy, !copy && !replacing);
+        if (saved.name) {
+          name = saved.name;
+          preset.name = name;
+        }
       } catch (error) {
         // A refused write took nothing over, so release its claim.
         if (formClaim.current === claim) formClaim.current = previousClaim;
         toast.error(refusalMessage(error, `Could not save ${kind} preset`));
+        if (error instanceof PresetWriteRefused) {
+          const stored = await getMediaGenerationPresetSettings<Params>(kind).catch(() => null);
+          const listed = stored?.customPresets;
+          if (listed) {
+            setCustomPresets(listed);
+            if (listed.length < 100 && !listed.some((row) => row.name === name)) unlistedName.current = name;
+          }
+        }
         return null;
       }
       setCustomPresets((current) => [
@@ -386,7 +419,7 @@ export function useMediaGenerationPresets<Params extends object>({
         paramsKeyRef.current(currentParamsRef.current) ===
           paramsKeyRef.current(paramsBeforeDelete);
       baselineParamsRef.current = formUnchanged
-        ? applyParamsRef.current(defaultParamsRef.current)
+        ? applyParamsRef.current(defaultParamsRef.current, false)
         : defaultParamsRef.current;
       setActivePreset(DEFAULT_PRESET_NAME);
     },

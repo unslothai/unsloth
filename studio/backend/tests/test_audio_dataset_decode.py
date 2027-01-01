@@ -30,7 +30,7 @@ def _wav_bytes(samples = 1600, sampling_rate = 16000):
 
 
 def _stock_audio():
-    """Unpatched Audio: `import unsloth` may have replaced the imported class's methods."""
+    """`import unsloth` may have patched the imported Audio's methods."""
     from datasets.features import audio
 
     spec = importlib.util.spec_from_file_location("datasets.features._stock_audio", audio.__file__)
@@ -234,6 +234,7 @@ def test_an_m4a_path_decodes_through_pyav(broken_torchcodec, tmp_path):
 def test_an_undecodable_row_names_both_decoders(broken_torchcodec):
     from datasets import Audio, Dataset
 
+    pytest.importorskip("av")  # without PyAV soundfile's own error is raised
     audio_decode.ensure_audio_decoding()
     ds = Dataset.from_dict({"audio": [{"path": "junk.bin", "bytes": b"not audio at all"}]})
     ds = ds.cast_column("audio", Audio())
@@ -443,7 +444,7 @@ def test_the_audio_trainer_paths_install_the_decoder():
 def test_a_concurrent_first_install_captures_the_original_encode_once(
     monkeypatch, broken_torchcodec
 ):
-    """Concurrent first installs must capture the original encode once, or the shim recurses."""
+    """Concurrent installs must capture the original encode once, or the shim recurses."""
     import threading
 
     from datasets.features.audio import Audio
@@ -487,7 +488,6 @@ def test_a_multi_repo_mapping_picks_the_token_of_the_source_repo():
 
 
 def test_a_chained_url_is_keyed_on_the_repo_it_actually_fetches():
-    """Streaming shards arrive as zip://inner::https://outer chains."""
     from datasets import config
 
     tokens = {"org/first": "token-first", "org/second": "token-second"}

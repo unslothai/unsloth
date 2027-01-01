@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { isImeKey } from "@/lib/ime-key";
 import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useT } from "@/i18n";
 import { TrashIcon } from "@/lib/hugeicons-derived";
+import { onceOnDoubleClick } from "@/lib/repeated-click";
 import {
   PlusSignIcon,
 } from "@hugeicons/core-free-icons";
@@ -92,7 +94,7 @@ export function DictationDictionaryView({ onBack }: { onBack: () => void }) {
               data-remove-index={index}
               // Prevent blur on an empty input, which would splice this row and delete the next.
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() => removeDictionaryEntry(index)}
+              onClick={onceOnDoubleClick(() => removeDictionaryEntry(index))}
               aria-label={t("settings.voice.dictionary.removeEntryAria", {
                 index: index + 1,
               })}
@@ -106,7 +108,7 @@ export function DictationDictionaryView({ onBack }: { onBack: () => void }) {
             value={newEntry}
             onChange={(e) => setNewEntry(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter") {
+              if (e.key === "Enter" && !isImeKey(e.nativeEvent)) {
                 e.preventDefault();
                 handleAddEntry();
               }

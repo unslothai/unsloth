@@ -8,9 +8,14 @@ import { readSrc } from "./helpers/kit.ts";
 
 const source = readSrc("features/video/video-page.tsx");
 
-test("only a non-hub pick skips the plan, so a cached hub pick still gets one", () => {
+test("only a whole model of one's own skips the plan, so a cached hub pick and a file of one's own still get one", () => {
   // A curated artifact on disk is still source "hub"; H3 repos can be half downloaded.
-  assert.match(source, /if \(source !== "hub"\) return handleLoadRef\.current\(repoId, opts, advanced\);/);
+  assert.match(
+    source,
+    /if \(source !== "hub" && \(source !== "local" \|\| opts\.kind === "pipeline"\)\) \{\s*return handleLoadRef\.current\(repoId, opts, advanced\);/,
+  );
+  assert.equal(source.match(/void loadOrStage\(dir, opts, meta\.source, token\)/g)?.length, 2);
+  assert.doesNotMatch(source, /handleLoad\(dir,/);
   assert.doesNotMatch(source, /if \(isDownloaded !== false\) return handleLoadRef\.current/);
   const choose = source.slice(
     source.indexOf("const chooseH3Task = useCallback("),

@@ -6,6 +6,7 @@ import test from "node:test";
 
 import ts from "./helpers/typescript.mjs";
 
+import { type RagSource, pickedKbIds } from "../src/features/chat/utils/rag-source.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const THREAD = readSrc("components/assistant-ui/thread.tsx");
@@ -121,7 +122,7 @@ test("no project scope is opened where RAG cannot run", () => {
     THREAD_DOCUMENTS_BAR,
     /const watchedProjectId = ragUnavailable \? null : \(threadProjectId \?\? null\);\s*const projectId =\s*ragEnabled && ragSource\.type === "kb" \? null : watchedProjectId;/,
   );
-  // A project is watched beside an active KB too: retrieval adds the project there (#9485).
+  // A project is watched beside a KB too: retrieval adds it there (#9485).
   assert.match(
     THREAD_DOCUMENTS_BAR,
     /watchedProjectId \? \{ type: "project", projectId: watchedProjectId \} : null/,
@@ -160,13 +161,16 @@ test("the composer reads indexing from the hooks, not the listed rows", () => {
   assert.match(USE_RAG_DOCUMENTS, /noteProjectWork\(uploadingProjectId, 1\)/);
   assert.match(USE_RAG_DOCUMENTS, /noteProjectWork\(uploadingProjectId, -1\)/);
   assert.match(USE_RAG_DOCUMENTS, /workElsewhere > 0 \|\|/);
-  // Tied to the job, not the component: leaving the Sources tab does not stop the sync.
-  assert.match(USE_LINKED_FOLDERS, /watchProjectFolderJob\(scopeId, initial\.id\)/);
+  // Leaving Sources does not stop the sync. A job seen with files left holds at once, not after another read.
+  assert.match(
+    USE_LINKED_FOLDERS,
+    /watchProjectFolderJob\(scopeId, initial\.id, \{\s*background,\s*holdUntilRead: !initial\.background \|\| folderJobHasWorkLeft\(initial\),\s*\}\)/,
+  );
   assert.match(RAG_API, /noteProjectWork\(projectId, 1\)/);
   assert.match(RAG_API, /noteProjectWork\(projectId, -1\)/);
   assert.match(
     THREAD_DOCUMENTS_BAR,
-    /const hasIndexing =\s*threadIndexing \|\|\s*threadListLoading \|\|\s*projectIndexing \|\|\s*projectListLoading \|\|\s*kbIndexing \|\|\s*kbListLoading;/,
+    /const hasIndexing =\s*threadIndexing \|\|\s*threadListLoading \|\|\s*projectIndexing \|\|\s*projectListLoading \|\|\s*kbIndexing \|\|\s*kbListLoading \|\|\s*busyKbs\.length > 0 \|\|\s*besideIndexing \|\|\s*besideListLoading;/,
   );
 });
 
@@ -393,11 +397,11 @@ test("dropping the scope clears the flags no request will", () => {
   );
 });
 
-// The probe caches for 30s, so the watcher must drop it before releasing a send.
+// The probe caches for 30s: drop it before releasing a send.
 test("a folder job drops the cached answer before the gate", () => {
   assert.match(
     RAG_API,
-    /announceProjectSourcesUpdated\(projectId\);\s*noteProjectWork\(projectId, -1\);/,
+    /if \(!hold\) announceProjectSourcesUpdated\(projectId\);\s*noteProjectWork\(projectId, hold \? 1 : -1\);/,
   );
 });
 
@@ -491,7 +495,7 @@ test("a failed reconciling refresh is retried before the gate drops", () => {
   assert.match(USE_RAG_DOCUMENTS, /if \(refreshSeq\.current !== requestId\) return true;/);
 });
 
-// The backend starts the job before answering, so the gate is taken before the request.
+// The backend starts the job before answering, so take the gate before the request.
 test("a folder mutation takes the gate before its request", () => {
   assert.match(
     USE_LINKED_FOLDERS,
@@ -517,23 +521,23 @@ test("a folder mutation takes the gate before its request", () => {
 test("a project composer picks up a folder sync already running", () => {
   assert.match(
     RAG_API,
-    /export async function reconcileProjectFolderJobs\(\s*projectId: string,\s*\): Promise<void>/,
+    /export async function reconcileProjectFolderJobs\(\s*projectId: string,[\s\S]{0,80}?\): Promise<void>/,
   );
   assert.match(
     RAG_API,
-    /if \(folder\.activeJobId\) \{\s*watchProjectFolderJob\(projectId, folder\.activeJobId\);/,
+    /if \(folder\.activeJobId\) \{\s*watchProjectFolderJob\(projectId, folder\.activeJobId, \{\s*background: Boolean\(folder\.lastSyncedAt\),\s*holdUntilRead: lookup\.holds,\s*\}\);/,
   );
   assert.match(
     RAG_API,
-    /if \(\(folderReconcileNotBefore\.get\(projectId\) \?\? 0\) > now\) return;[\s\S]{0,400}?folderReconcileNotBefore\.set\(projectId, now \+ FOLDER_RECONCILE_MIN_GAP_MS\);/,
+    /if \(\(folderReconcileNotBefore\.get\(projectId\) \?\? 0\) > now\) \{\s*return quiet \? undefined : joinFolderLookup\(projectId\);[\s\S]{0,400}?folderReconcileNotBefore\.set\(projectId, now \+ FOLDER_RECONCILE_MIN_GAP_MS\);/,
   );
   assert.match(RAG_API, /folderReconcileNotBefore\.delete\(projectId\);/);
 
   assert.match(USE_RAG_DOCUMENTS, /void reconcileProjectFolderJobs\(workScopeId\);/);
-  // The backend schedules auto-sync jobs on its own timer, so one mount-time look misses later ones.
+  // Backend auto-sync starts jobs on a timer; one look at mount misses later ones.
   assert.match(
     USE_RAG_DOCUMENTS,
-    /const reconcile = setInterval\(\(\) => \{\s*void reconcileProjectFolderJobs\(workScopeId\);\s*\}, FOLDER_RECONCILE_INTERVAL_MS\);/,
+    /const reconcile = setInterval\(\(\) => \{\s*void reconcileProjectFolderJobs\(workScopeId, \{ quiet: true \}\);\s*\}, FOLDER_RECONCILE_INTERVAL_MS\);/,
   );
   // The lookup takes a lease before its first await, so the listener must register first.
   assert.match(
@@ -573,11 +577,11 @@ test("a background prompt queue checks the project it will send to", () => {
   // An upload has no row until it lands.
   assert.match(
     THREAD,
-    /if \(projectWorkCount\(projectId\) > 0\) \{\s*return true;/,
+    /if \(projectWorkCount\(projectId\) > 0\) waiting = true;/,
   );
   assert.match(
     THREAD,
-    /const projectDocuments = await listProjectDocuments\(projectId\);\s*return projectDocuments\.some\(indexingDocument\);/,
+    /return waitsFor\(await listProjectDocuments\(projectId\)\) \|\| waiting;/,
   );
 });
 
@@ -591,7 +595,6 @@ test("a queue in a chat with no row still waits on its project", () => {
     THREAD,
     /const queueProjectId = item\.target\.getQueueProjectId\(\);\s*const projectId = threadId\s*\?\s*await resolveProjectId\(threadId, undefined, \{\s*rethrowReadFailure: true,\s*composerProjectId: queueProjectId,\s*\}\)\s*:\s*queueProjectId;/,
   );
-  assert.match(THREAD, /if \(threadId && item\.target\.usesThreadDocuments\) \{/);
 });
 
 test("unlinking a folder announces for the project it was for", () => {
@@ -644,7 +647,7 @@ test("a knowledge-base queue still waits on project sources", () => {
   assert.doesNotMatch(THREAD, /usesKnowledgeBase/);
   assert.match(
     CHAT_ADAPTER,
-    /ragEnabled && ragSource\.type === "kb"\s*\? \{ kb_id: ragSource\.kbId \}\s*: ragEnabled && resolvedThreadId\s*\? \{ thread_id: resolvedThreadId \}\s*: \{\}\),\s*\.\.\.\(projectRagEnabled && ragProjectId\s*\? \{ project_id: ragProjectId \}/,
+    /ragEnabled && ragSource\.type === "kb"\s*\? kbRagScope\(ragSource\)\s*: ragEnabled && resolvedThreadId\s*\? \{ thread_id: resolvedThreadId, main_thread_id: mainThreadId \}\s*: \{\}\),\s*\.\.\.\(projectRagEnabled && ragProjectId\s*\? \{ project_id: ragProjectId \}/,
   );
 });
 
@@ -727,28 +730,57 @@ test("a queued prompt waits on the knowledge base it was queued with", async () 
     resolveProjectId: async () => null,
     useRagAvailabilityStore: { getState: () => ({ isUnavailable: () => false }) },
   });
-  const queued = (knowledgeBaseId: string | null) =>
+  const queued = (...knowledgeBaseIds: string[]) =>
     probe({
       target: {
         isIndexing: () => false,
         getDocumentThreadId: () => "thread",
         getQueueProjectId: () => null,
         usesThreadDocuments: false,
-        knowledgeBaseId,
+        knowledgeBaseIds,
       },
     });
 
   rows = [{ id: "doc", status: "running" }];
   assert.equal(await queued("kb-x"), true);
-  assert.equal(await queued(null), false);
+  assert.equal(await queued(), false);
   assert.deepEqual(listed, ["kb-x"]);
   rows = [{ id: "doc", status: "failed" }];
   assert.equal(await queued("kb-x"), false);
+  assert.equal(await queued("kb-x", "kb-y"), false);
+  assert.equal(listed.at(-1), "kb-y", "every picked knowledge base is asked");
   uploads = 1;
   assert.equal(await queued("kb-x"), true, "an upload has no row yet");
   uploads = 0;
   gone = true;
   assert.equal(await queued("kb-x"), false, "a knowledge base the server will not list is not waited on");
+});
+
+test("a queued prompt knows when a document it waited for fails", async () => {
+  let rows: Row[] = [{ id: "old", status: "failed" }, { id: "doc", status: "running" }];
+  const probe = threadFunction<(item: unknown) => Promise<boolean>>("targetHasIndexingDocuments", {
+    knowledgeBaseUploadCount: () => 0,
+    projectWorkCount: () => 0,
+    listThreadDocuments: async () => [],
+    listProjectDocuments: async () => rows.map((row) => ({ ...row, filename: `${row.id}.pdf` })),
+    indexingDocument: (doc: Row) => doc.status === "pending" || doc.status === "running",
+    resolveProjectId: async () => "project",
+    useRagAvailabilityStore: { getState: () => ({ isUnavailable: () => false }) },
+  });
+  const item: { target: unknown; failedDocument?: { id: string; filename: string } } = {
+    target: {
+      isIndexing: () => false,
+      getDocumentThreadId: () => "thread",
+      getQueueProjectId: () => null,
+      usesThreadDocuments: true,
+      knowledgeBaseIds: [],
+    },
+  };
+  assert.equal(await probe(item), true);
+  assert.equal(item.failedDocument, undefined, "an old failure holds nothing");
+  rows = rows.map((row) => ({ ...row, status: "failed" }));
+  assert.equal(await probe(item), false);
+  assert.deepEqual(item.failedDocument, { id: "doc", filename: "doc.pdf" });
 });
 
 test("a queued prompt waits for the files its chat is still sent", async () => {
@@ -769,19 +801,49 @@ test("a queued prompt waits for the files its chat is still sent", async () => {
   assert.equal(await probe({ target }), true, "the files on their way have no row yet");
 });
 
+test("a prompt queued in a side chat waits for the main chat's files too", async () => {
+  let status = "running";
+  const probe = threadFunction<(item: unknown) => Promise<boolean>>("targetHasIndexingDocuments", {
+    knowledgeBaseUploadCount: () => 0,
+    listThreadDocuments: async (id: string) => (id === "main" ? [{ id: "doc", status }] : []),
+    indexingDocument: (doc: Row) => doc.status === "pending" || doc.status === "running",
+    resolveProjectId: async () => null,
+    useRagAvailabilityStore: { getState: () => ({ isUnavailable: () => false }) },
+  });
+  const target = {
+    isIndexing: () => false,
+    getDocumentThreadId: () => "side",
+    getBesideThreadId: () => "main",
+    getQueueProjectId: () => null,
+    usesThreadDocuments: true,
+    knowledgeBaseIds: [],
+  };
+  for (const own of ["side", null]) {
+    const queued = { ...target, getDocumentThreadId: () => own };
+    status = "running";
+    assert.equal(await probe({ target: queued }), true, `own id ${own}`);
+    assert.equal(await probe({ target: { ...queued, usesThreadDocuments: false } }), false);
+    status = "completed";
+    assert.equal(await probe({ target: queued }), false);
+  }
+});
+
 test("live indexing holds a queued prompt only for the knowledge base it was queued with", () => {
-  let chat: { ragEnabled: boolean; ragSource: { type: string; kbId?: string } } = {
+  let chat: { ragEnabled: boolean; ragSource: RagSource } = {
     ragEnabled: true,
     ragSource: { type: "kb", kbId: "kb-b" },
   };
-  const covers = threadFunction<(kbId: string | null) => boolean>(
-    "liveIndexingCoversKnowledgeBase",
-    { useChatRuntimeStore: { getState: () => chat } },
+  const covers = threadFunction<(kbIds: string[]) => boolean>(
+    "liveIndexingCoversKnowledgeBases",
+    { pickedKbIds, useChatRuntimeStore: { getState: () => chat } },
   );
-  assert.equal(covers("kb-b"), true);
-  assert.equal(covers("kb-a"), false);
-  assert.equal(covers(null), false);
+  assert.equal(covers(["kb-b"]), true);
+  assert.equal(covers(["kb-a"]), false);
+  assert.equal(covers([]), false);
+  chat = { ragEnabled: true, ragSource: { type: "kb", kbId: "kb-b", moreKbIds: ["kb-c"] } };
+  assert.equal(covers(["kb-b"]), false);
+  assert.equal(covers(["kb-a", "kb-b", "kb-c"]), true);
   chat = { ragEnabled: true, ragSource: { type: "thread" } };
-  assert.equal(covers("kb-a"), true);
-  assert.match(THREAD, /liveIndexingCoversKnowledgeBase\(knowledgeBaseIdAtQueueStart\) &&\s*indexingActiveRef\.current/);
+  assert.equal(covers(["kb-a"]), true);
+  assert.match(THREAD, /liveIndexingCoversKnowledgeBases\(knowledgeBaseIdsAtQueueStart\) &&\s*indexingActiveRef\.current/);
 });

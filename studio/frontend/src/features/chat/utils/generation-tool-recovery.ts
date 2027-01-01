@@ -17,6 +17,7 @@ import {
   mergedToolCallArgumentsText,
   toolCallArgumentsText,
 } from "../tool-call-arguments";
+import { type PaidPicture, paidPictureFrom } from "../paid-picture";
 import type { CarriedPart } from "./chat-generation-recovery";
 import {
   newDeepResearchHandoff,
@@ -27,6 +28,7 @@ import {
   parseSourcesFromResult,
 } from "./document-citation-source";
 import { mergeGoogleNativeParts } from "./google-native-parts";
+import { type NetworkRequest, parseNetworkRequest } from "./network-request";
 import { extractMcpUiEnvelope } from "../mcp-apps/mcp-ui";
 import {
   providerCompactionPart,
@@ -132,7 +134,7 @@ function recoveredToolResult(
   return text;
 }
 
-/** Both calls must be idempotent: a card can be re-raised from the seed and its frame. */
+/** Calls must be idempotent: seed and frame can re-raise a card. */
 export type RecoveredToolConfirmations = {
   register: (
     partId: string,
@@ -140,8 +142,11 @@ export type RecoveredToolConfirmations = {
     sessionId: string,
     toolName?: string,
     mcpConnection?: string,
+    quoted?: boolean,
+    paidPicture?: PaidPicture,
   ) => void;
   resolve: (partId: string) => void;
+  network?: (partId: string, request: NetworkRequest | null, requestId?: string) => void;
 };
 
 export function createGenerationToolRecovery(
@@ -155,7 +160,7 @@ export function createGenerationToolRecovery(
   const pending = new Map<string, CarriedPart>();
   /** The store is shared: only resolve cards armed here. */
   const armed = new Set<string>();
-  /** Approved calls are never re-armed: a seeded check can predate the frame. */
+  /** Never re-arm approved calls: a seeded check can predate the frame. */
   const approved = new Set<string>();
   const armApproval = (
     entry: CarriedPart,
@@ -179,6 +184,8 @@ export function createGenerationToolRecovery(
         sessionId,
         typeof part?.toolName === "string" ? part.toolName : undefined,
         typeof part?.mcpConnection === "string" ? part.mcpConnection : undefined,
+        part?.quotedCall === true,
+        paidPictureFrom(part?.paidPicture),
       );
     }
   };
@@ -195,7 +202,7 @@ export function createGenerationToolRecovery(
     armed.clear();
   };
   const researchHandoff = newDeepResearchHandoff();
-  /** `apply` replaces cards, so object identity implies same sources. */
+  /** `apply` replaces cards, so same object means same sources. */
   const parsedSources = new WeakMap<
     object,
     { result: unknown; sources: ReturnType<typeof parseSourcesFromResult> }
@@ -215,7 +222,7 @@ export function createGenerationToolRecovery(
     parsedSources.set(card, { result: card.result, sources });
     return sources;
   };
-  // Drop rebuildable sources; withSources re-appends them.
+  // withSources re-adds dropped sources.
   const rebuildableSourceIds = new Set(
     carried.flatMap(({ part }) => {
       const card = searchCard(part);
@@ -244,7 +251,7 @@ export function createGenerationToolRecovery(
     const part = record(entry.part);
     return part?.type === "tool-call" && part.result === undefined;
   });
-  // Id-less cards need one slot each, else all but the last stay running forever.
+  // Id-less cards need one slot each, or all but the last run forever.
   let savedIdless = 0;
   for (const entry of savedPending) {
     const id = record(entry.part)?.backendToolCallId;
@@ -269,7 +276,7 @@ export function createGenerationToolRecovery(
         }
         if (!pending) continue;
       }
-      // Re-read: tool_end can fold this card during the await.
+      // tool_end can fold this card during the await.
       if (record(entry.part)?.result !== undefined) continue;
       armApproval(entry, approvalId, session);
     }
@@ -342,6 +349,17 @@ export function createGenerationToolRecovery(
   ) => {
     const chunk = record(payload);
     const event = record(chunk?._toolEvent) ?? chunk;
+    if (event?.type === "tool_output" && event.network_request !== undefined) {
+      const callId = typeof event.tool_call_id === "string" ? event.tool_call_id : "";
+      const partId = record(
+        ((callId ? pending.get(callId) : undefined) ?? findSavedEntry(callId, undefined))?.part,
+      )?.toolCallId;
+      const request = parseNetworkRequest(event.network_request);
+      if (typeof partId === "string" && partId && request !== undefined) {
+        toolConfirmations?.network?.(partId, request, record(event.network_request)?.id as string);
+      }
+      return;
+    }
     if (
       event?.type !== "tool_start" &&
       event?.type !== "tool_end" &&
@@ -500,7 +518,7 @@ export function createGenerationToolRecovery(
         backendToolCallId: backendId,
         generationToolCallId: `${runId}:${seq}`,
         ...(typeof event.approval_id === "string" && event.approval_id
-          ? { toolApprovalId: event.approval_id, mcpConnection: event.mcp_connection }
+          ? { toolApprovalId: event.approval_id, mcpConnection: event.mcp_connection, paidPicture: event.paid_picture, ...(event.quoted_call === true ? { quotedCall: true } : {}) }
           : {}),
         toolName,
         args,
@@ -539,7 +557,7 @@ export function createGenerationToolRecovery(
         event,
         part.toolName,
         sessionId,
-        // A card replayed after it was saved has its row already.
+        // A card replayed after being saved already has its row.
         [...history, { content: carried.filter((card) => card !== entry).map((card) => card.part) }],
         unmarkedFolder,
       ),
@@ -558,10 +576,12 @@ export function createGenerationToolRecovery(
       }
     }
     disarmApproval(entry);
+    const endedPartId = record(entry.part)?.toolCallId;
+    if (typeof endedPartId === "string") toolConfirmations?.network?.(endedPartId, null);
     if (backendId) completed.set(backendId, entry);
     else lastIdless = entry;
   };
-  // Rebuild sources per occurrence, not per url; recovery misses the live yield.
+  // Rebuild sources per occurrence, not url; recovery misses the live yield.
   const withSources = <TPart>(parts: TPart[]): TPart[] => {
     const out: TPart[] = [...parts];
     for (const { part } of carried) {

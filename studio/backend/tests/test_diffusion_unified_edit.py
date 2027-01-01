@@ -17,6 +17,7 @@ from core.inference.diffusion import DiffusionBackend, _compile_shape_dims
 from core.inference.diffusion_families import detect_family, default_generation_params
 from core.inference.diffusion_memory import estimate_image_runtime_mib
 
+from ._whole_model_files import write_whole
 from .test_diffusion_backend import (  # noqa: F401
     _FakeImage,
     _FakePipe,
@@ -88,7 +89,7 @@ def backend21(fake_runtime, tmp_path):
 
     diffusers.QwenImage21Pipeline = _Fake21Pipeline
     diffusers.QwenImage21Transformer2DModel = _FakeTransformer
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     backend = DiffusionBackend()
     _load_into(backend, tmp_path, family_override = "qwen-image-2.1")
     return backend
@@ -102,7 +103,7 @@ def _flux2(fake_runtime, tmp_path):
     diffusers.Flux2KleinPipeline = _FakePipeline
     diffusers.Flux2KleinInpaintPipeline = _FakeInpaintPipeline
     diffusers.Flux2Transformer2DModel = _FakeTransformer
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     backend = DiffusionBackend()
     _load_into(backend, tmp_path, family_override = "flux.2-klein")
     return backend
@@ -134,7 +135,10 @@ def test_edit_only_and_reference_families_keep_their_contracts():
         "black-forest-labs/flux-3-image-klein-base",
     ):
         flux3 = detect_family(repo)
-        assert _family_workflows(flux3) == ["txt2img", "reference", "edit"]
+        workflows = _family_workflows(flux3)
+        assert workflows[:3] == ["txt2img", "reference", "edit"]
+        # The same pipeline also redraws a picture.
+        assert set(workflows[3:]) == {"img2img", "inpaint", "outpaint", "upscale"}
         c = cond.conditioning_capabilities(flux3, _family_workflows(flux3))
         assert c["unified_edit"] is True and c["localized_edit_modes"] == []
         assert c["multi_image_edit"] is False and c["max_condition_images"] == 10
@@ -233,8 +237,8 @@ def test_omitted_size_matches_image_1_not_the_last_reference(backend21):
         reference_images = [_png(size = (100, 400))],
     )
     call = backend21._state.pipe.last_kwargs
-    # 3:2 at the 1024 area on the 32 px grid, as upstream's calculate_dimensions rounds it.
-    assert (call["width"], call["height"]) == (1248, 832)
+    # 3:2 at the processor's 512 area; 1024 rounds to the 32 px grid as upstream's calculate_dimensions does.
+    assert (call["width"], call["height"]) == (640, 416)
     assert cond.match_source_size(detect_family("Qwen/Qwen-Image-2.1"), (300, 200), 1024) == (
         1248,
         832,
@@ -246,7 +250,7 @@ def test_unified_edit_registers_the_requested_shape_not_the_source(backend21):
     src = Image.new("RGBA", (96, 64))
     assert _compile_shape_dims("edit", src, 1024, 768, fam) == (1024, 768)
     kontext = detect_family("black-forest-labs/FLUX.1-Kontext-dev")
-    assert _compile_shape_dims("edit", src, 1024, 768, kontext) == (1248, 832)
+    assert _compile_shape_dims("edit", src, 1024, 768, kontext) == (1024, 768)
 
 
 @pytest.mark.parametrize("extras,ok", [(0, True), (3, True), (9, True), (10, False)])

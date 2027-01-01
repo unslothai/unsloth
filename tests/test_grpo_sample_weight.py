@@ -6,7 +6,9 @@
 from __future__ import annotations
 
 import ast
+import importlib.util
 import inspect
+import sys
 import warnings
 from collections import defaultdict
 from pathlib import Path
@@ -16,6 +18,19 @@ import pytest
 import torch
 
 SOURCE = Path(__file__).resolve().parents[1] / "unsloth" / "models" / "rl_replacements.py"
+
+
+@pytest.fixture(autouse = True)
+def _load_subclass_loss(monkeypatch):
+    # Importing the entire models package requires Triton, even for CPU tests.
+    name = "unsloth.models._grpo_subclass_loss"
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(
+            name, SOURCE.with_name("_grpo_subclass_loss.py")
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        monkeypatch.setitem(sys.modules, name, module)
 
 
 def _load():
@@ -95,7 +110,7 @@ def _oracle(rpf, mask, new, old, adv, exclude, prompt):
     keep = []
     for g in groups:
         g = g[~torch.isnan(g)]
-        keep.append(not exclude or len(g) < 2 or float(g.std()) > 1e-6)
+        keep.append(not exclude or (len(g) > 1 and float(g.std()) > 1e-6))
     per_row = (_per_token(new, old, adv) * mask).sum(-1).view(-1, G)
     tokens = mask.sum(-1).double().view(-1, G).sum(-1)
     kept = [i for i, k in enumerate(keep) if k]
@@ -212,6 +227,10 @@ def test_off_eval_and_unsupported_loss_types_return_none(monkeypatch):
                 is None
             )
         assert caught
+    monkeypatch.setenv("UNSLOTH_GRPO_LOSS_AGGREGATION", "")
+    edited = _trainer("dapo", lengths)
+    edited.loss_type, edited.args.loss_type = "dapo", "grpo"
+    assert sample_weight(edited, "train", rpf, mask, None, slice(0, 16)) is not None
     monkeypatch.setenv("UNSLOTH_GRPO_LOSS_AGGREGATION", "sequence")
     with pytest.raises(ValueError):
         sample_weight(_trainer("dapo", lengths), "train", rpf, mask, None, slice(0, 16))
@@ -273,7 +292,9 @@ def test_exclusion_follows_normalize_then_sum(monkeypatch):
 
 
 @pytest.mark.parametrize("trl_version", [None, "1.5.1", "1.6.0"])
-def test_group_with_one_scored_completion_is_kept(monkeypatch, trl_version):
+def test_group_with_one_scored_completion_is_dropped_where_trl_gives_it_no_advantage(
+    monkeypatch, trl_version
+):
     trl = pytest.importorskip("trl")
     from packaging.version import Version
 
@@ -284,11 +305,15 @@ def test_group_with_one_scored_completion_is_kept(monkeypatch, trl_version):
     rpf[0] = torch.tensor([1.0, 0.0])
     rpf[G:] = torch.tensor([[0.0, 1.0], [1.0, 1.0], [2.0, 1.0], [0.0, 0.0]])
     trainer = _trainer("dapo", None)
-    # TRL < 1.6 scores unscored rows 0, so normalize_then_sum excludes this group.
+    # TRL < 1.6 scores unscored rows 0, which gives this group variance.
     trainer.multi_objective_aggregation = "sum_then_normalize"
-    assert _kept_groups(trainer, rpf, monkeypatch) == [True, True]
+    assert _kept_groups(trainer, rpf, monkeypatch) == [not masks_unscorable, True]
     trainer.multi_objective_aggregation = "normalize_then_sum"
-    assert _kept_groups(trainer, rpf, monkeypatch) == [masks_unscorable, True]
+    assert _kept_groups(trainer, rpf, monkeypatch) == [False, True]
+    rpf[0] = torch.nan
+    for aggregation in ("sum_then_normalize", "normalize_then_sum"):
+        trainer.multi_objective_aggregation = aggregation
+        assert _kept_groups(trainer, rpf, monkeypatch) == [False, True]
 
 
 def test_unscored_completion_counts_as_zero_on_trl_before_1_6(monkeypatch):
@@ -404,6 +429,23 @@ def test_trl_normalize_then_sum_anchor_matches_installed_trl():
     if "normalize_then_sum" not in text:
         pytest.skip("this TRL has no multi_objective_aggregation")
     assert text.count("reward_k = (grouped - mean_k) / (std_k + 1e-4)\n") == 1
+
+
+@pytest.mark.parametrize("aggregation", ["", "prompt"])
+def test_sum_then_normalize_excludes_flat_decimal_rewards(monkeypatch, aggregation):
+    monkeypatch.setenv("UNSLOTH_GRPO_ZERO_VARIANCE_EXCLUDE", "1")
+    monkeypatch.setenv("UNSLOTH_GRPO_LOSS_AGGREGATION", aggregation)
+    rpf = torch.full((16, 1), 0.3, dtype = torch.float32)
+    rpf[8::2] = 0.3000001
+    mask = torch.ones(16, 3, dtype = torch.long)
+    trainer = _trainer("dapo", mask.sum(1).float())
+    trainer.num_generations = 8
+    trainer.reward_weights = torch.ones(1)
+    trainer.multi_objective_aggregation = "sum_then_normalize"
+    w = sample_weight(trainer, "train", rpf, mask, None, slice(None))
+    assert torch.equal(w[:8], torch.zeros(8))
+    assert torch.equal(w[8:], torch.full((8,), 1 / 24))
+    assert trainer._metrics["train"]["frac_reward_zero_std_excluded"] == [0.5]
 
 
 def test_constant_objective_with_a_missing_reward_is_excluded(monkeypatch):

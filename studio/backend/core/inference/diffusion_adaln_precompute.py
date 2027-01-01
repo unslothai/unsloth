@@ -20,6 +20,7 @@ from .diffusion_load_stop import raise_if_load_stopped
 ENV = "UNSLOTH_DIFFUSION_ADALN_PRECOMPUTE"
 VERIFY_ENV = "UNSLOTH_DIFFUSION_ADALN_VERIFY"
 TABLE_MB_ENV = "UNSLOTH_DIFFUSION_ADALN_TABLE_MB"
+LORA_ENV = "UNSLOTH_DIFFUSION_ADALN_LORA"
 _DEFAULT_TABLE_MB = 1024
 STATE_ATTR = "_unsloth_adaln"
 
@@ -695,6 +696,7 @@ def decline_reason(
     offloaded: bool,
     requested: Optional[str] = None,
     split: bool = False,
+    loras: bool = True,
 ) -> Optional[str]:
     m = requested or mode()
     if m == MODE_OFF:
@@ -708,9 +710,34 @@ def decline_reason(
         return f"{type(model).__name__} has no per-block modulation adapter"
     if m == MODE_AUTO and not offloaded:
         return "auto: the denoiser is resident (set UNSLOTH_DIFFUSION_ADALN_PRECOMPUTE=1 to force)"
-    if getattr(model, "peft_config", None):
+    if loras and getattr(model, "peft_config", None):
         return "LoRA adapters are attached"
     return None
+
+
+def _fixed_loras(model: Any, pipe: Any) -> bool:
+    """A quantized load keeps its adapter layers until reload: only their weights change, and those stay live."""
+    if pipe is None or not getattr(pipe, "_unsloth_loras_baked", False):
+        return False
+    from .diffusion_lora_quant_merge import merged
+    from .diffusion_transformer_quant import transformer_is_quantised
+
+    if merged(pipe) or not transformer_is_quantised(model):
+        return False
+    # an adapter on the time embedder changes every row
+    return not any(
+        "base_layer" in m._modules for m in getattr(model, "time_text_embed", model).modules()
+    )
+
+
+def _below_adapters(site: tuple) -> tuple:
+    name, parent, attr, kind = site
+    mod = parent._modules.get(attr)
+    while mod is not None and mod._modules.get("base_layer") is not None:
+        if any((getattr(mod, "use_dora", None) or {}).values()):
+            break  # DoRA reads the base weight
+        name, parent, attr, mod = f"{name}.base_layer", mod, "base_layer", mod.base_layer
+    return name, parent, attr, kind
 
 
 def _pipe_loras(pipe: Any) -> bool:
@@ -745,9 +772,16 @@ def install(
     logger: Any = None,
     requested: Optional[str] = None,
     split: bool = False,
+    resident: bool = False,
 ) -> bool:
-    reason = decline_reason(model, offloaded = offloaded, requested = requested, split = split)
-    if reason is None and pipe is not None and _pipe_loras(pipe):
+    """resident: the denoiser stays on the card, so LoRA modulation layers would move over (6 GiB) per prompt."""
+    fixed = (
+        not resident and os.environ.get(LORA_ENV, "").strip() != "0" and _fixed_loras(model, pipe)
+    )
+    reason = decline_reason(
+        model, offloaded = offloaded, requested = requested, split = split, loras = not fixed
+    )
+    if reason is None and pipe is not None and not fixed and _pipe_loras(pipe):
         reason = "LoRA adapters are baked into this load"
     if reason is None and pipe is not None and _small_host(pipe):
         reason = "the small-host route keeps the denoiser memory-mapped or int8 off pinned memory"
@@ -766,11 +800,15 @@ def install(
             )
         return False
 
+    if fixed:
+        sites = [_below_adapters(site) for site in sites]
+
     # NVFP4 per-step protected layers and hook-bound layers stay live (a row would ignore the step's mode).
     def _stays_live(mod: Any) -> bool:
         return (
             _hook_bound(mod)
             or _bnb_int8(mod)
+            or mod._modules.get("base_layer") is not None
             or any(getattr(m, "protect", None) is not None for m in mod.modules())
         )
 
@@ -790,19 +828,30 @@ def install(
             return False
     stands = []
     moved = 0
-    pin = _host_pinner(
-        [
-            parent._modules[attr] if attr in parent._modules else getattr(parent, attr)
-            for _n, parent, attr, _k in sites
-        ]
+    from .diffusion_transformer_quant import MODULATION_IN_FILE_ATTR
+
+    pin = (
+        _pageable
+        if getattr(model, MODULATION_IN_FILE_ATTR, False)
+        else _host_pinner(
+            [
+                parent._modules[attr] if attr in parent._modules else getattr(parent, attr)
+                for _n, parent, attr, _k in sites
+            ]
+        )
     )
-    for name, parent, attr, kind in sites:
-        raise_if_load_stopped()
-        orig = parent._modules[attr] if attr in parent._modules else getattr(parent, attr)
-        moved += _to_host(orig, pin)
-        stand = AdaLNTable(orig, name, kind)
-        parent._modules[attr] = stand
-        stands.append(stand)
+    try:
+        for name, parent, attr, kind in sites:
+            raise_if_load_stopped()
+            orig = parent._modules[attr] if attr in parent._modules else getattr(parent, attr)
+            moved += _to_host(orig, pin)
+            stand = AdaLNTable(orig, name, kind)
+            parent._modules[attr] = stand
+            stands.append(stand)
+    except BaseException:
+        for (_name, parent, attr, _kind), stand in zip(sites, stands):
+            parent._modules[attr] = stand._unsloth_orig
+        raise
     st = _State(model, adapter, sites, stands, pipe)
     st.host_bytes = moved
     try:
@@ -854,9 +903,17 @@ def _group_host_copy(go: Any, t: Any, low_cpu_mem_usage: bool) -> Any:
     """``ModuleGroup._to_cpu``; diffusers 0.36 (the Python < 3.10 pin) inlines it in ``_init_cpu_param_dict``."""
     to_cpu = getattr(go.ModuleGroup, "_to_cpu", None)
     if to_cpu is not None:
-        return to_cpu(t, low_cpu_mem_usage)
+        try:
+            return to_cpu(t, low_cpu_mem_usage)
+        except RuntimeError as exc:
+            from .diffusion_memory import pin_refused
+            if low_cpu_mem_usage or not pin_refused(exc):
+                raise
+            return to_cpu(t, True)
+    from .diffusion_offload_prefetch import _pin_or_pageable
+
     host = t.data.cpu()
-    return host if low_cpu_mem_usage else host.pin_memory()
+    return host if low_cpu_mem_usage else _pin_or_pageable(host)
 
 
 def _rebuild_streamed(model: Any, restored: list) -> set:
@@ -883,6 +940,9 @@ def _rebuild_streamed(model: Any, restored: list) -> set:
                 owner.setdefault(id(sub), group)
     owned: set = set()
     touched: dict = {}
+    from .diffusion_transformer_quant import MODULATION_IN_FILE_ATTR
+
+    in_file = bool(getattr(model, MODULATION_IN_FILE_ATTR, False))
     for orig in restored:
         group = owner.get(id(orig))
         if group is None:
@@ -897,7 +957,7 @@ def _rebuild_streamed(model: Any, restored: list) -> set:
         for t in list(orig.parameters()) + list(orig.buffers()):
             if getattr(group, "stream", None) is not None:
                 group.cpu_param_dict[t] = _group_host_copy(
-                    go, t, bool(getattr(group, "low_cpu_mem_usage", False))
+                    go, t, in_file or bool(getattr(group, "low_cpu_mem_usage", False))
                 )
             if isinstance(top_host, dict) and t not in top_host:
                 # onload uploads the install-time host copy

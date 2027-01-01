@@ -5,10 +5,11 @@
 
 from pathlib import Path, PureWindowsPath
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import Field, field_validator
 from typing import Annotated, List, Optional, Literal, Dict, Any, Union
 
 from models.inference import resolve_inventory_handle
+from utils.lazy_model import BaseModel
 
 
 def _validate_save_directory(value: str) -> str:
@@ -189,9 +190,11 @@ class DecisionExportInfo(BaseModel):
 
 
 class DiffusionLmExportInfo(BaseModel):
-    """Export limits for a text-diffusion LM checkpoint (LLaDA, Dream, SDAR, DiffusionGemma, ...)."""
+    """Export limits for a text-diffusion LM (LLaDA, Dream, SDAR, DiffusionGemma, ...) or embedding checkpoint."""
 
-    profile: str = Field(..., description = "Text-diffusion family of the checkpoint's base model")
+    profile: str = Field(
+        ..., description = "Text-diffusion family of the checkpoint's base model, or 'embedding'"
+    )
     disabled_methods: List[str] = Field(
         default_factory = list, description = "Export methods this checkpoint cannot use"
     )

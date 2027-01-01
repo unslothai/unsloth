@@ -264,6 +264,10 @@ def test_rename_favorite_and_folders_are_an_overlay(client):
     assert _items(client)[0][image]["folderId"] is None
     response = client.patch("/api/library/items", json = {"id": image, "folderId": "nope"})
     assert response.status_code == 404
+    for gone in ("upload:gone", "image:gone"):
+        response = client.patch("/api/library/items", json = {"id": gone, "folderId": folder})
+        assert (response.status_code, response.json()["detail"]) == (404, "Item not found")
+        assert gone not in library_db.list_entries()
     inner = _folder(client, "Inner", folder)
     child = _folder(client, "Child", inner)
     for parent in (inner, folder):
@@ -700,6 +704,102 @@ def test_listed_images_are_sized_in_the_folder_in_use_after_listing(client, monk
     assert _items(client)[0][f"image:{image}"]["sizeBytes"] == 3
 
 
+def test_a_picture_says_what_it_was_made_from(client, monkeypatch):
+    from PIL import Image
+
+    from core.inference import image_gallery
+
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items,))
+    first = _gallery_image("A boat")
+    meta = {"prompt": "Red sail", "width": 4, "height": 4, "steps": 1, "guidance": 1, "seed": 1}
+    sources = {"init": {"id": first, "key": "0" * 64 + ".png"}}
+    edit = image_gallery.save(
+        Image.new("RGB", (4, 4)), {**meta, "created_at": 2, "sources": sources}
+    )["id"]
+    extended = image_gallery.save(
+        Image.new("RGB", (4, 4)), {**meta, "created_at": 3, "workflow": "outpaint"}
+    )["id"]
+    media = {key: item["media"] for key, item in _items(client)[0].items()}
+    assert not media[f"image:{first}"]["edited"]
+    assert (media[f"image:{edit}"]["edited"], media[f"image:{edit}"]["sourceId"]) == (True, first)
+    assert media[f"image:{extended}"]["edited"] and not media[f"image:{extended}"]["sourceId"]
+    assert [media[f"image:{i}"]["hasOriginal"] for i in (first, edit, extended)] == [
+        False,
+        True,
+        False,
+    ]
+
+
+@pytest.mark.parametrize("path", ["/api/library", "/api/library/favorites"])
+def test_what_was_pinned_is_a_favorite_from_the_first_listing(client, monkeypatch, path):
+    from core.inference import gallery_flags, image_gallery
+
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items,))
+    pinned, other = _gallery_image("A boat"), _gallery_image("A pier")
+    (image_gallery.gallery_dir() / ".flags.json").write_text(
+        json.dumps({"version": 1, "items": {pinned: {"pinned_at": 5.0}}}), encoding = "utf-8"
+    )
+    body = client.get(path).json()
+    favorites = body.get("ids") or [i["id"] for i in body["items"] if i["favorite"]]
+    assert favorites == [f"image:{pinned}"] and other
+    assert gallery_flags.read(image_gallery.gallery_dir()) == {}
+    client.patch("/api/library/items", json = {"id": f"image:{pinned}", "favorite": False})
+    assert client.get("/api/library/favorites").json()["ids"] == []
+
+
+def test_a_prompt_the_listing_shortens_is_there_in_full(client, monkeypatch):
+    monkeypatch.setattr(library, "_SOURCES", (library._audio_items,))
+    script = "First line.\n\n" + "word " * 200
+    whole, short = _gallery_audio(script), _gallery_audio("Hello")
+    items = _items(client)[0]
+    listed = items[f"audio:{whole}"]["media"]
+    assert listed["promptCut"] and len(listed["prompt"]) == 500 and "\n" not in listed["prompt"]
+    assert items[f"audio:{short}"]["media"]["promptCut"] is False
+    url = "/api/library/items/prompt"
+    assert client.get(url, params = {"id": f"audio:{whole}"}).json() == {"prompt": script.strip()}
+    for missing in ("audio:gone", "upload:x", "nonsense"):
+        assert client.get(url, params = {"id": missing}).status_code == 404
+
+
+def test_shortened_prompts_are_keyed_by_the_whole_text(client, monkeypatch):
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items,))
+    start = "word " * 100
+    prompts = [start + "red", start + "blue", "  " + start + "blue\n", start + "yellow"]
+    ids = [_gallery_image(prompt) for prompt in prompts]
+    items = _items(client)[0]
+    media = [items[f"image:{id}"]["media"] for id in ids]
+    assert all(row["prompt"] == start and row["promptCut"] for row in media)
+    red, blue, repeat, yellow = [row["promptKey"] for row in media]
+    assert blue == repeat and len({red, blue, yellow}) == 3
+
+
+@pytest.mark.parametrize("length, keyed", [(499, False), (500, True)])
+def test_a_prompt_as_long_as_the_cut_is_keyed(length, keyed):
+    assert ("promptKey" in library._media_details({"prompt": "x" * length})) is keyed
+
+
+def test_half_an_emoji_does_not_hide_the_gallery():
+    assert library._media_details({"prompt": "x" * 500 + "\ud83d"})["promptKey"]
+
+
+def test_bookmarks_match_whole_prompts_with_spacing_collapsed(client, monkeypatch):
+    from routes import prompts
+
+    client.app.include_router(prompts.router, prefix = "/api/prompts")
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items,))
+    line = "word " * 100 + "blue"
+    multi = line.replace(" ", "\n", 1)
+    first, second = _gallery_image(line), _gallery_image(multi)
+    items = _items(client)[0]
+    plain, wrapped = [items[f"image:{id}"]["media"] for id in (first, second)]
+    assert plain["promptKey"] == wrapped["promptKey"]
+    url = "/api/prompts/entries"
+    entry = {"id": "p", "name": "Blue", "text": multi, "createdAt": 1, "updatedAt": 1}
+    saved = client.put(f"{url}/p", json = entry).json()
+    assert saved["promptKey"] == plain["promptKey"]
+    assert client.get(url).json()["entries"] == [saved]
+
+
 def test_generated_audio_and_video_are_listed_and_deleted(client, monkeypatch):
     import routes.video as video_routes
     from core.inference import audio_gallery, video_gallery
@@ -714,6 +814,21 @@ def test_generated_audio_and_video_are_listed_and_deleted(client, monkeypatch):
     assert (item["source"], item["createdAt"]) == ("generated", 1_700_000_000_000)
     item = items[f"video:{video}"]
     assert (item["name"], item["contentType"]) == ("A calm sea.mp4", "video/mp4")
+    assert item["media"].pop("orderAt") > 0
+    assert item["media"] == {
+        "width": 1,
+        "height": 1,
+        "durationS": 1,
+        "prompt": "A calm sea",
+        "promptCut": False,
+        "hasOriginal": False,
+        "draft": False,
+        "edited": False,
+        "workflow": None,
+        "sourceId": None,
+        "continuedFrom": None,
+        "joined": False,
+    }
     assert (item["archived"], items[f"video:{shelved}"]["archived"]) == (False, True)
     assert _delete(client, f"audio:{audio}") == 200
     assert audio_gallery.audio_path(audio) is None
@@ -811,11 +926,18 @@ def test_a_chat_copy_the_model_changed_is_its_own_file(client, monkeypatch):
     assert Path(copy).read_bytes() == b"edited by the model"
 
 
-def _count_calls(monkeypatch, module, name):
+def _count_calls(
+    monkeypatch,
+    module,
+    name,
+    caller = None,
+):
+    """caller: count only calls from this module, not those of a background thread."""
     real, calls = getattr(module, name), []
 
     def counted(*args, **kwargs):
-        calls.append(args)
+        if caller is None or sys._getframe(1).f_globals["__name__"] == caller.__name__:
+            calls.append(args)
         return real(*args, **kwargs)
 
     monkeypatch.setattr(module, name, counted)
@@ -850,9 +972,10 @@ def test_a_listing_checks_the_chats_of_all_pictures_with_one_read(client, monkey
 
     monkeypatch.setattr(library, "_SOURCES", (library._image_items, library._sandbox_items))
     _chat_image("One")
-    opened = _count_calls(monkeypatch, studio_db, "get_connection")
+    opened = _count_calls(monkeypatch, studio_db, "get_connection", caller = library)
     assert len(_items(client)[0]) == 1
     for_one = len(opened)
+    assert for_one
     for index in range(4):
         _chat_image(f"More {index}", thread = f"t-more-{index}")
     library.invalidate_listing()
@@ -1137,6 +1260,101 @@ def test_deleting_a_chat_image_in_the_library_deletes_the_chat_copy(client, monk
     assert _delete(client, f"image:{image}") == 200
     assert not os.path.exists(copy)
     assert _media_ids(client) == []
+
+
+def test_moving_or_deleting_many_pictures_looks_up_each_chats_folder_once(client, monkeypatch):
+    from core.inference import tools
+
+    monkeypatch.setattr(library, "_FRESH_SECONDS", 0.0)
+    images = [f"image:{_gallery_image(f'picture {index}')}" for index in range(6)]
+    for index in range(10):
+        _sandbox_chat("notes.txt", b"mine", thread = f"t-many-{index}")
+    folder = _folder(client, "F", None)
+    looked_up = _count_calls(monkeypatch, tools, "managed_workdir")
+    for image in images:
+        _patch(client, id = image, folderId = folder)
+        assert _delete(client, image) == 200
+    assert len(looked_up) == 10
+
+
+@pytest.mark.parametrize("fresh", [0.0, 3.0])
+@pytest.mark.parametrize("own_root", [False, True])
+def test_a_chat_copy_made_between_two_changes_is_never_missed(
+    client, monkeypatch, tmp_path, fresh, own_root
+):
+    import shutil
+
+    from core.inference import image_gallery, tools
+    from storage import studio_db
+
+    if own_root:
+        monkeypatch.setenv("UNSLOTH_STUDIO_SANDBOX_HOME", str(tmp_path / "mine"))
+    monkeypatch.setattr(library, "_FRESH_SECONDS", fresh)
+    image = _gallery_image("A red cat")
+    name = library.chat_copy_name("image", image)
+    copies = []
+
+    def chat(thread):
+        row = {"id": thread, "title": "T", "modelType": "base", "modelId": "m", "createdAt": 1}
+        studio_db.upsert_chat_thread(row)
+
+    def copied(session, directory):
+        shutil.copyfile(image_gallery.image_path(image), os.path.join(directory, name))
+        copies.append(f"sandbox:{session}:{name}")
+        assert set(library.overlay_ids(f"image:{image}")) == {f"image:{image}", *copies}
+
+    for thread in ("t-with", "t-without", "t-outside", "t-taken"):
+        chat(thread)
+    first = tools.get_sandbox_workdir("t-with")
+    taken = Path(tools.sandbox_root(), "t-taken")
+    taken.mkdir()
+    (taken / tools._SANDBOX_MARKER).write_text("another")
+    assert library.overlay_ids(f"image:{image}") == [f"image:{image}"]
+
+    copied("t-with", first)
+    copied("t-without", tools.get_sandbox_workdir("t-without"))
+    copied("t-taken", tools.get_sandbox_workdir("t-taken"))
+    chat("t-new")
+    copied("t-new", tools.get_sandbox_workdir("t-new"))
+    # Made by another process, which this one has no record of.
+    outside = Path(tools.sandbox_root(), "t-outside")
+    outside.mkdir()
+    (outside / tools._SANDBOX_MARKER).write_text("t-outside")
+    copied("t-outside", outside)
+    studio_db.upsert_chat_project({"id": "p-lib", "name": "P", "createdAt": 1, "updatedAt": 1})
+    copied("project-p-lib", tools.get_sandbox_workdir("project-p-lib"))
+
+    os.rename(first, f"{first}-moved")
+    copies.remove(f"sandbox:t-with:{name}")
+    assert set(library.overlay_ids(f"image:{image}")) == {f"image:{image}", *copies}
+    assert _delete(client, f"image:{image}") == 200
+    assert not list(Path(tools.sandbox_root()).glob(f"t-[!w]*/{name}"))
+
+
+@pytest.mark.parametrize("action", ["move", "delete"])
+def test_a_folder_that_stopped_being_the_chats_keeps_its_file(client, monkeypatch, action):
+    import shutil
+
+    from core.inference import image_gallery, tools
+
+    monkeypatch.setattr(library, "_FRESH_SECONDS", 0.0)
+    image = _gallery_image("A red cat")
+    name = library.chat_copy_name("image", image)
+    _sandbox_chat("notes.txt", b"mine", thread = "t-marker")
+    # As after a restart: the marker alone says whose folder it is.
+    tools._workdirs.clear()
+    tools._claimed_here.clear()
+    workdir = Path(tools.managed_workdir("t-marker"))
+    shutil.copyfile(image_gallery.image_path(image), workdir / name)
+    copy_id = f"sandbox:t-marker:{name}"
+    assert copy_id in library.overlay_ids(f"image:{image}")
+
+    (workdir / tools._SANDBOX_MARKER).write_text("another")
+    if action == "move":
+        assert library.overlay_ids(f"image:{image}") == [f"image:{image}"]
+    else:
+        assert _delete(client, f"image:{image}") == 200
+        assert (workdir / name).exists()
 
 
 def test_the_images_page_delete_and_clear_leave_the_chat_copy(client, monkeypatch):
@@ -1570,6 +1788,9 @@ def test_separated_stems_are_named_by_stem_and_carry_their_run(client, monkeypat
         "model": "htdemucs",
         "mode": None,
         "variation": None,
+        "voiceName": None,
+        "style": None,
+        "sourceClipId": None,
     }
     assert items[upload]["audio"] is None
 
@@ -1639,6 +1860,36 @@ def test_storage_counts_what_the_audio_page_keeps_outside_its_clips(client, monk
         if path.is_file() and listed not in path.name
     )
     assert body["unlistedBytes"] == {"audio": hidden + 1000 + 500}
+
+
+def test_storage_counts_images_kept_with_an_edit(client, monkeypatch):
+    from core.inference import image_gallery, image_sources
+
+    monkeypatch.setattr(library, "_SOURCES", ())
+    assert "image" not in client.get("/api/library").json()["unlistedBytes"]
+    kept = image_gallery.gallery_dir() / image_sources.SOURCES_DIR
+    kept.mkdir(parents = True)
+    (kept / ("a" * 64)).write_bytes(b"x" * 700)
+    assert client.get("/api/library").json()["unlistedBytes"]["image"] == 700
+
+
+def test_an_unchanged_listing_is_not_sent_again_and_a_changed_one_is_packed(client, monkeypatch):
+    _upload(client, *((f"note-{n}.txt", b"words", "text/plain") for n in range(20)))
+    plain = client.get("/api/library", headers = {"Accept-Encoding": "identity"})
+    packed = client.get("/api/library", headers = {"Accept-Encoding": "gzip, br"})
+    assert "content-encoding" not in plain.headers and packed.headers["content-encoding"] == "gzip"
+    assert packed.json() == {**plain.json(), "disk": packed.json()["disk"]}
+    assert int(packed.headers["content-length"]) < int(plain.headers["content-length"]) / 2
+    assert packed.headers["cache-control"] == "no-store"
+
+    asked = {"If-None-Match": packed.headers["etag"]}
+    disk = library.disk_usage()
+    monkeypatch.setattr(library, "disk_usage", lambda: {**disk, "freeBytes": 5})
+    same = client.get("/api/library", headers = asked)
+    assert (same.status_code, same.content) == (304, b"")
+    _upload(client, ("new.txt", b"new", "text/plain"))
+    changed = client.get("/api/library", headers = asked)
+    assert changed.status_code == 200 and len(changed.json()["items"]) == 21
 
 
 def test_the_listing_reports_the_library_disk_and_the_sources_on_it(client, monkeypatch):
@@ -3070,6 +3321,23 @@ def test_a_move_across_drives_merges_skips_and_waits(client, tmp_path, monkeypat
     assert _files(old) == [] and _videos() == new.resolve()
 
 
+def test_a_save_that_finishes_right_after_a_pass_is_moved_too(client, tmp_path, monkeypatch):
+    old = _videos()
+    (old / ".late.mp4.tmp").write_text("late")
+    real, passes = library._move_entries, []
+
+    def move_then_finish(source, *args, **kwargs):
+        real(source, *args, **kwargs)
+        passes.append(source)
+        if len(passes) == 2:  # the first pass of the settle window
+            os.replace(old / ".late.mp4.tmp", old / "late.mp4")
+
+    monkeypatch.setattr(library, "_move_entries", move_then_finish)
+    new = tmp_path / "videos"
+    assert _move(client, "videos", str(new)).status_code == 200
+    assert _files(new) == ["late.mp4"] and _files(old) == []
+
+
 def test_an_upload_finishing_during_a_move_lands_in_the_new_folder(client, tmp_path):
     [note] = _upload(client, ("plan.md", b"# plan", "text/markdown"))
     new = tmp_path / "uploads"
@@ -3859,6 +4127,63 @@ def test_thumbnails_are_cached_by_version_and_attachments_have_them_too(client, 
     assert _thumbnail(client, "attachment:m:a").status_code == 404
 
 
+def _kept(client, item_id, *tags):
+    return client.get(
+        "/api/library/items/thumbnail",
+        params = {"id": item_id},
+        headers = {"If-None-Match": ", ".join(tags)},
+    )
+
+
+def test_a_kept_thumbnail_is_confirmed_without_decoding_it_again(client, monkeypatch):
+    import storage.studio_db as studio_db
+
+    data = base64.b64encode(_png(120, 90, "RGB")).decode("ascii")
+    content = [{"type": "image", "image": f"data:image/png;base64,{data}"}]
+    stored = {("m", "a"): {"type": "image", "contentType": "image/png", "content": content}}
+    monkeypatch.setattr(studio_db, "get_chat_attachment", lambda *ids: stored.get(ids))
+    [image] = _upload(client, ("a.png", _png(40, 30, "RGB"), "image/png"))
+    first = {item_id: _thumbnail(client, item_id) for item_id in (image, "attachment:m:a")}
+    tags = {item_id: response.headers["etag"] for item_id, response in first.items()}
+    assert len(set(tags.values())) == 2
+
+    library._THUMBNAILS.forget()
+    calls = []
+    real = library._decode
+    monkeypatch.setattr(library, "_decode", lambda *args: calls.append(args) or real(*args))
+    for item_id, tag in tags.items():
+        kept = _kept(client, item_id, '"other"', tag)
+        assert (kept.status_code, kept.content) == (304, b"")
+        for name in ("etag", "cache-control", "vary", "x-content-type-options"):
+            assert kept.headers[name] == first[item_id].headers[name]
+    assert calls == []
+    monkeypatch.setattr(library, "_account_key", lambda: "/another/studio.db")
+    assert _thumbnail(client, image).headers["etag"] == tags[image]
+    for tag in (tags["attachment:m:a"], '"other"', "", "*"):
+        sent = _kept(client, image, tag)
+        assert (sent.status_code, sent.content) == (200, first[image].content)
+
+    library.upload_path(_ref(image)).write_bytes(_png(30, 20, "RGB"))
+    changed = _kept(client, image, tags[image])
+    assert changed.status_code == 200 and changed.headers["etag"] != tags[image]
+    monkeypatch.setattr(library, "_THUMBNAIL_WIDTH", 320)
+    assert _kept(client, image, changed.headers["etag"]).status_code == 200
+
+
+def test_a_kept_thumbnail_is_not_confirmed_once_its_item_is_gone(client):
+    [image] = _upload(client, ("a.png", _png(40, 30, "RGB"), "image/png"))
+    tag = _thumbnail(client, image).headers["etag"]
+    assert _kept(client, image, tag).status_code == 304
+    assert _delete(client, image) == 200
+    assert _kept(client, image, tag).status_code == 404
+    assert (
+        _app(None)
+        .get("/api/library/items/thumbnail", params = {"id": image}, headers = {"If-None-Match": tag})
+        .status_code
+        == 401
+    )
+
+
 def _mint(client, item_id):
     return client.get("/api/library/items/stream-url", params = {"id": item_id})
 
@@ -3895,7 +4220,9 @@ def test_a_long_audio_item_gets_its_bars_from_the_server(client):
     def peaks(item_id):
         return client.get("/api/library/items/peaks", params = {"id": item_id})
 
-    bars = peaks(song).json()["peaks"]
+    answer = peaks(song).json()
+    assert answer["seconds"] == 3.0
+    bars = answer["peaks"]
     assert len(bars) == 240
     assert bars[120] == 1.0 and set(bars[:120] + bars[121:]) == {0.25}
     assert peaks(note).status_code == 404
@@ -4069,6 +4396,15 @@ def test_a_stream_link_reads_only_its_own_accounts_item(client, two_accounts):
     assert response.status_code == 404 and b"bob" not in response.content
     assert _stream(theirs_id, sign(alice, mine_id)).status_code == 401
     assert _stream(mine_id, sign(OWNER, mine_id)).status_code == 404
+
+
+def test_one_accounts_kept_thumbnail_is_not_confirmed_to_another(two_accounts, monkeypatch):
+    monkeypatch.setattr(library, "_attachment_media", lambda _ref: ("image/png", _png(8, 8, "RGB")))
+    alice, bob = two_accounts
+    with _account_client(alice) as as_alice, _account_client(bob) as as_bob:
+        tag = _thumbnail(as_alice, "attachment:m:a").headers["etag"]
+        assert _kept(as_alice, "attachment:m:a", tag).status_code == 304
+        assert _kept(as_bob, "attachment:m:a", tag).status_code == 200
 
 
 @pytest.mark.parametrize("in_project", [False, True])

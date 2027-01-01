@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import types
+
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -100,6 +102,77 @@ def test_strip_decode_matches_stock_fp32(torch_kernels, monkeypatch, cfg, size, 
         out = S._decode_one(vae.decoder, z.clone())
     assert out.shape == ref.shape
     assert (out - ref).abs().max().item() < 2e-5
+
+
+@pytest.mark.parametrize("when", ["in the middle block", "between two strip stages"])
+@pytest.mark.parametrize("way", ["always on", "tile planner"])
+def test_a_stop_ends_the_strips_and_leaves_them_on(torch_kernels, monkeypatch, when, way):
+    from core.inference import diffusion_vae_tiling as vt
+    from core.inference.stop_pacing import StopRequested, stop_before_calls
+
+    monkeypatch.setattr(S, "_call_ok", lambda decoder, z: True)
+    monkeypatch.setattr(S, "worth_strips", lambda decoder, z: True)
+    monkeypatch.setattr(S, "_kernels_ok", lambda decoder, z: True)
+    monkeypatch.setattr(S, "_strips_reason", lambda vae, z: "test")
+    monkeypatch.setattr(S, "STRIP_ELEMS", 1 << 9)
+    vae = _vae(CONFIGS[0])
+    decoder, z = vae.decoder, torch.randn(1, 8, 9, 13)
+    if way == "always on":
+        monkeypatch.setattr(F, "runtime_ok", lambda: True)
+        monkeypatch.setattr(S, "_residual_kernel", lambda: object())
+        monkeypatch.setattr(S, "always_on", lambda device: True)
+        assert S.install(vae)
+        draw = lambda: decoder(z)  # noqa: E731
+    else:
+        monkeypatch.setenv(S.SELF_CHECK_ENV, "0")
+        monkeypatch.setattr(vt, "_free_mib", lambda v, latent: (1e6, 1.0))
+        monkeypatch.setattr(vt, "_stock_whole_first", lambda latent: False)
+        draw = lambda: vt.full_map_decode(vae, z, False)[0]  # noqa: E731
+    asked, stages, real = [], [], S._resnet
+
+    def check():
+        if asked:
+            raise StopRequested("stop")
+
+    def resnet(*args, **kwargs):
+        stages.append(1)
+        if when != "in the middle block":
+            asked.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(S, "_resnet", resnet)
+    with torch.no_grad():
+        want = draw()
+        whole = len(stages)
+        stages.clear(), asked.clear()
+        if when == "in the middle block":
+            first = decoder.mid_block.resnets[0].register_forward_hook(lambda *_a: asked.append(1))
+        blocks = [
+            m
+            for m in decoder.modules()
+            if "Block" in type(m).__name__ or "sample" in type(m).__name__
+        ]
+        with pytest.raises(StopRequested), stop_before_calls(blocks, check):
+            draw()
+        assert len(stages) == (0 if when == "in the middle block" else 1) < whole
+        if when == "in the middle block":
+            first.remove()
+        stages.clear()
+        assert torch.equal(draw(), want) and len(stages) == whole
+
+
+def test_a_stop_is_no_verdict_of_the_self_check(monkeypatch):
+    from core.inference.stop_pacing import StopRequested
+
+    def stopped(*_a):
+        raise StopRequested("stop")
+
+    monkeypatch.delenv(S.SELF_CHECK_ENV, raising = False)
+    monkeypatch.setattr(S, "_SELF_CHECK", {})
+    monkeypatch.setattr(S, "_self_check_run", stopped)
+    with pytest.raises(StopRequested):
+        S.strips_verified(_vae(CONFIGS[0]), torch.randn(1, 8, 4, 4))
+    assert S._SELF_CHECK == {}
 
 
 def test_halving_block_writes_inside_its_input(torch_kernels, monkeypatch):
@@ -226,6 +299,105 @@ def test_auto_policy_by_card_and_free_vram(monkeypatch):
     assert not S.fused_would_not_fit(vae, z)
     monkeypatch.setattr(vt, "_free_mib", lambda v, zz: None)
     assert not S.fused_would_not_fit(vae, z)
+
+
+@pytest.fixture
+def planned_decode(monkeypatch, torch_kernels):
+    from core.inference import diffusion_vae_tiling as vt
+
+    monkeypatch.delenv(S.STRIPS_ENV, raising = False)
+    vae = _vae(CONFIGS[0])
+    type_name = type(vae).__name__
+    assert type_name in S.STRIP_VAES
+    monkeypatch.setattr(F, "runtime_ok", lambda: True)
+    monkeypatch.setattr(S, "_residual_kernel", lambda: object())
+    monkeypatch.setattr(S, "always_on", lambda device: False)
+    monkeypatch.setattr(S, "_call_ok", lambda d, z: True)
+    monkeypatch.setattr(S, "worth_strips", lambda d, z: True)
+    free, strips, lines = [0.0], [], []
+    monkeypatch.setattr(vt, "_free_mib", lambda v, z: (free[0], 1.0))
+    monkeypatch.setattr(S, "_decode_one", lambda d, z: strips.append(1) or z)
+    logger = types.SimpleNamespace(
+        info = lambda m, *a: lines.append(m % a), warning = lambda m, *a: lines.append(m % a)
+    )
+    assert S.install(vae, logger)
+    z = torch.randn(1, vae.config.latent_channels, 16, 16)
+
+    def decode(free_mib):
+        free[0], before = free_mib, len(strips)
+        with torch.no_grad():
+            vae.decoder(z)
+        return "strips" if len(strips) > before else "one pass"
+
+    return types.SimpleNamespace(vae = vae, decode = decode, lines = lines)
+
+
+def test_a_tight_plan_always_decodes_in_strips(planned_decode):
+    planned_decode.vae.__dict__["_unsloth_vae_plan_tight"] = True
+    assert [planned_decode.decode(f) for f in (10.0, 5000.0, 10.0)] == ["strips"] * 3
+    said = [m for m in planned_decode.lines if " decodes " in m]
+    assert said == [
+        "diffusion.vae_strips: AutoencoderKLFlux2 decodes in row strips "
+        "(the plan streams part of the denoiser)"
+    ]
+
+
+def test_a_roomy_plan_still_takes_strips_when_the_card_is_full(planned_decode):
+    S.set_planned_tight(planned_decode.vae, False)
+    assert [planned_decode.decode(f) for f in (5000.0, 10.0)] == ["one pass", "strips"]
+    said = [m.split(" decodes ")[1] for m in planned_decode.lines if " decodes " in m]
+    assert said == [
+        "in one pass",
+        "in row strips (the one-pass decode does not fit the free memory)",
+    ]
+
+
+@pytest.mark.parametrize("resident, tight", [(4958, True), (6144, False)])
+def test_the_applied_plan_says_whether_the_decode_is_tight(monkeypatch, resident, tight):
+    from core.inference import diffusion_memory as dm
+
+    monkeypatch.setattr(dm, "_apply_streaming_offload", lambda *a, **k: None)
+    pipe = types.SimpleNamespace(vae = _vae(CONFIGS[0]), transformer = torch.nn.Linear(2, 2))
+    plan = dm.MemoryPlan(
+        requested_mode = "auto",
+        offload_policy = dm.OFFLOAD_STREAMING,
+        vae_tiling = False,
+        vae_slicing = False,
+        device_memory = dm.DeviceMemory("cuda", "cuda", "vram", 7687, 11908),
+        estimates = {"loaded_transformer_mib": 6144},
+        resident_transformer_mib = resident,
+    )
+    dm.apply_memory_plan(pipe, plan, device = "cuda")
+    assert pipe.vae.__dict__["_unsloth_vae_plan_tight"] is tight
+
+
+def test_a_setup_oom_that_streams_the_denoiser_makes_the_decode_tight(monkeypatch):
+    from core.inference import diffusion_memory as dm
+
+    calls = []
+
+    def group_offload(pipe, *a, **k):
+        calls.append(pipe.vae.__dict__["_unsloth_vae_plan_tight"])
+        if len(calls) == 1:
+            dm._set_group_offload_failure(pipe, torch.OutOfMemoryError("CUDA out of memory"))
+            return False
+        return True
+
+    monkeypatch.setattr(dm, "_apply_group_offload", group_offload)
+    pipe = types.SimpleNamespace(vae = _vae(CONFIGS[0]), transformer = torch.nn.Linear(2, 2))
+    plan = dm.MemoryPlan(
+        requested_mode = "auto",
+        offload_policy = dm.OFFLOAD_GROUP,
+        vae_tiling = False,
+        vae_slicing = False,
+        device_memory = dm.DeviceMemory("cuda", "cuda", "vram", 11000, 11908),
+        estimates = {"loaded_transformer_mib": 6144},
+        stream_text_encoders = True,
+        stream_transformer = False,
+    )
+    dm.apply_memory_plan(pipe, plan, device = "cuda")
+    assert calls == [False, False]
+    assert pipe.vae.__dict__["_unsloth_vae_plan_tight"] is True
 
 
 def test_kernel_names_resolve_from_module_globals():

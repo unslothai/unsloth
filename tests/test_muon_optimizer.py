@@ -3,7 +3,9 @@
 
 import copy
 import importlib.util
+import multiprocessing
 import os
+import sys
 import types
 
 import pytest
@@ -11,6 +13,14 @@ import torch
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _OPT = os.path.join(_ROOT, "unsloth", "optimizers")
+
+
+if multiprocessing.current_process().name != "MainProcess":
+    # A worker has no conftest: `import unsloth` would look for a GPU.
+    for _name in ("unsloth", "unsloth.optimizers"):
+        sys.modules.setdefault(_name, types.ModuleType(_name)).__path__ = [
+            os.path.join(_ROOT, *_name.split("."))
+        ]
 
 
 def _load(name, filename):

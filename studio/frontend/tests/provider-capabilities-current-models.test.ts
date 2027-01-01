@@ -17,6 +17,7 @@ const {
   getExternalMaxOutputTokens,
   getExternalReasoningCapabilities,
   getProviderCapabilities,
+  limitSamplingTemperature,
   kimiSearchExcludesThinking,
   providerHostsCodeExecution,
   providerModelReplaysReasoning,
@@ -688,13 +689,11 @@ test("Kimi K3 always thinks at a low/high/max effort and leaves k2.x as they wer
 });
 
 test("a saved Search choice survives selecting or reloading Kimi K3", () => {
-  const page = readFileSync(
-    path.join(path.dirname(fileURLToPath(import.meta.url)), "../src/features/chat/chat-page.tsx"),
-    "utf8",
-  );
-  assert.doesNotMatch(page, /const isKimi = \w+\?\.providerType === "kimi"/);
-  // Both sites key on the helper; an automatic adoption skips the fresh-pick reset.
-  assert.equal(page.match(/const isKimi =\s*!(?:adopted|meta\?\.adoptOnly) &&\s*kimiSearchExcludesThinking\(/g)?.length, 2);
+  const chat = path.join(path.dirname(fileURLToPath(import.meta.url)), "../src/features/chat");
+  const page = readFileSync(path.join(chat, "chat-page.tsx"), "utf8");
+  const capabilities = readFileSync(path.join(chat, "lib/external-model-capabilities.ts"), "utf8");
+  assert.doesNotMatch(page, /isKimi|=== "kimi"/);
+  assert.match(capabilities, /const isFreshKimiPick =\s*!keepsChoices && kimiSearchExcludesThinking\(/);
 });
 
 test("a fresh load starts at the model's own effort default when it is offered", () => {
@@ -707,4 +706,24 @@ test("a fresh load starts at the model's own effort default when it is offered",
   assert.equal(reasoningEffortOnLoad("low", qwen4, "high", false), "low");
   assert.equal(reasoningEffortOnLoad("medium", qwen4, "high", false), "high");
   assert.equal(reasoningEffortOnLoad("medium", ["low", "medium", "xhigh"], "high", true), "medium");
+});
+
+test("Run settings omit the sampling parameters removed by the connection", () => {
+  for (const type of ["azure", "nvidia", "xai", "perplexity"]) {
+    const caps = getProviderCapabilities(type);
+    assert.equal(caps?.presencePenalty, false, type);
+    assert.equal(caps?.temperature, type !== "azure", type);
+    assert.equal(caps?.topP, type !== "azure", type);
+  }
+  assert.equal(getProviderCapabilities("vllm")?.presencePenalty, true);
+});
+
+test("NIM limits preset temperatures without changing them on other connections", () => {
+  const nim = getProviderCapabilities("nvidia");
+  assert.equal(nim?.maxTemperature, 1);
+  assert.equal(limitSamplingTemperature(1.55, nim), 1);
+  assert.equal(limitSamplingTemperature(0.7, nim), 0.7);
+  for (const type of ["xai", "perplexity", "vllm", null]) {
+    assert.equal(limitSamplingTemperature(1.55, getProviderCapabilities(type)), 1.55);
+  }
 });

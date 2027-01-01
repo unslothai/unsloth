@@ -5,26 +5,34 @@ from __future__ import annotations
 
 import weakref
 from core.training.account_jobs import account_is_retired, account_key, job_accounts
-from utils.account_context import arun_as, current_account, run_as
+from utils.account_context import arun_as, current_account, current_account_id, run_as
 import asyncio
+import contextlib
+import hashlib
 import json
 import math
 import os
 import re
 import sqlite3
 import string
+import sys
+import tempfile
 import threading
 import time
 import uuid
+from collections import Counter
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
-from typing import Any, AsyncIterator, Callable, NamedTuple
+from functools import partial
+from itertools import groupby, zip_longest
+from typing import Any, AsyncIterator, Callable, Iterable, NamedTuple
 
 import httpx
 
 from auth import storage as auth_storage
 from core.characters.cards import assistant_config
+from core.inference.api_monitor import REPLY_SAVED_HEADER
 from core.inference.external_provider import _SERVED_WINDOW_PROVIDERS, ExternalProviderClient
 from core.inference.llama_admission import llama_admission_config_from_env
 from core.inference.marco_reasoning import is_marco_deepresearch
@@ -49,8 +57,13 @@ from core.inference.tools import (
     is_high_risk_tool_call,
     mcp_search_tools,
     mcp_thread_scope,
+    rag_autoinject_reaches_retrieval,
 )
-from core.inference.web_access_policy import check_url_access, website_policy_prompt
+from core.inference.web_access_policy import (
+    check_url_access,
+    hostname_allowed,
+    website_policy_prompt,
+)
 from core.research.parsing import (
     _closing_fence,
     _MAX_PREVIEW_LABELS,
@@ -74,7 +87,13 @@ from core.research.citations import (
     _trim_url_tail,
     _validate_report,
 )
-from core.research.language import names_english, own_words
+from core.research.language import (
+    is_all_english,
+    names_english,
+    own_request,
+    own_words,
+    request_turns,
+)
 from core.research.redaction import _sanitize_public_query, _shield_untrusted
 from core.research.prompts import (
     _AGENT_SYSTEM_PROMPT,
@@ -83,22 +102,28 @@ from core.research.prompts import (
     _MARCO_REPORT_GRAMMAR,
     _MARCO_REPORT_INSTRUCTION,
     _NO_REPLY_PROMPT,
+    _OWN_REQUEST_PROMPT,
     _PAGE_PART_LABEL,
     _READ_ON_MARK,
     _READ_ON_PROMPT,
     _REPORT_BOUNDARY_MARKER,
     _REPORT_SYSTEM_PROMPT,
     _SYNTHESIS_AUDIT_SYSTEM_PROMPT,
+    _WISHES_PROMPT,
     _planner_response_format,
     _planner_system_prompt,
     _system_prompt_with_instructions,
 )
 from loggers import get_logger
+from state import network_requests
 from state.tool_policy import get_tool_policy, tools_off_message
 from storage import characters_db, credential_secrets, providers_db
 from storage import research_runs_db as db
+from storage.api_usage_db import cache_writes, hour_cache_writes, note_app_usage
 from storage.studio_db import (
     get_chat_message,
+    get_chat_project,
+    get_chat_thread,
     is_sqlite_busy_error,
     list_chat_messages,
     upsert_chat_message,
@@ -113,7 +138,7 @@ from utils.host_policy import (
 logger = get_logger(__name__)
 _served_context_lengths: dict[tuple[Any, Any], int] = {}
 _URL_BLOCK = re.compile(
-    r"Title:\s*(?P<title>[^\n]*)\nURL:\s*(?P<url>https?://[^\s]+)\nSnippet:\s*(?P<snippet>.*?)(?=\n\n---|\Z)",
+    r"Title:\s*(?P<title>[^\n]*)\nURL:\s*(?P<url>https?://[^\s]+)\nSnippet:[ \t]*(?P<snippet>.*?)(?=\n\n---|\Z)",
     re.DOTALL,
 )
 _ATTACHMENT_WRAPPER_LINE = re.compile(
@@ -129,9 +154,14 @@ _OPENAI_RESPONSES_FIXED_SAMPLING_MODEL = re.compile(
     r"o\d+(?:[-.]|$)|codex-mini(?:[-.]|$))"
 )
 _OPENAI_NON_REASONING_CHAT_ALIAS = re.compile(r"-chat(?:-latest)?$")
+_EDIT_RECEIPT = re.compile(r"Edited \./([^\r\n]+) \([1-9]\d* replacements?\)(?:\n|$)")
 # RFC 3986 bars unencoded []{}|\^; typographic quotes and CJK punctuation end a URL in prose.
 _QUESTION_URL = re.compile(
     r"https?://[^\s<>\"`\x00\[\]{}|\\^\u00ab\u00bb\u2018-\u201f\u3000-\u303f\uff00-\uffef]+",
+    re.IGNORECASE,
+)
+_LINK_MARKUP = re.compile(
+    r"^\s*\d+[.)]\s|\[(?:\\.|[^\[\]\\])*\]\(https?://\S+(?:\s+(?:\"[^\"]*\"|'[^']*'))?\)",
     re.IGNORECASE,
 )
 _QUESTION_URL_PAIRS = {('"', '"'), ("`", "`"), ("<", ">")}
@@ -142,7 +172,13 @@ _MAX_CONTEXT_PROMPT_COST = 144_000
 _MAX_CONTEXT_CHARS = 12_000
 _MAX_CONTEXT_MESSAGE_CHARS = 4_000
 _MAX_ATTACHMENT_CHARS = 12_000
+_MAX_MADE_FILES = 5
+_MAX_MADE_FILES_CHARS = 48_000
+_CHAT_FILES_SECONDS = 5
 _MAX_STEP_RESULT_CHARS = 12_000
+_MAX_PASSAGE_CHARS = 4_000
+_MAX_SEARCH_PASSAGES_CHARS = 6_000
+_MORE_PASSAGES_CHARS = 10_500
 _MAX_SYNTHESIS_EVIDENCE_CHARS = 32_000
 _LONG_EVIDENCE_ABOVE_TOKENS = 32_768
 # The synthesis prompt must fit context or it is silently truncated.
@@ -154,9 +190,6 @@ _SYNTHESIS_EVIDENCE_CHARS_PER_TOKEN = 3.0
 _SPARSE_CHARS = string.ascii_letters + " "
 # So do the letters of embedded base64.
 _ENCODED_RUN = re.compile(r"[A-Za-z0-9+/=_-]{64,}")
-_RESEARCH_STATE = re.compile(
-    r"(<untrusted_research_state_json>\n).*?(\n</untrusted_research_state_json>)", re.DOTALL
-)
 _MAX_WHOLE_INSTRUCTIONS_CHARS = 32_000
 _SYNTHESIS_CONTEXT_RESERVE_TOKENS = 4_096
 _SYNTHESIS_MAX_TOKENS = 16_384
@@ -369,8 +402,41 @@ def _extract_text(message: dict) -> str:
     return message_text_with_pastes(message).strip()
 
 
+def _linked_pages(*texts: str) -> list[str]:
+    return list(
+        dict.fromkeys(
+            _question_url(text, match)
+            for text in dict.fromkeys(texts)
+            for match in _QUESTION_URL.finditer(text)
+        )
+    )
+
+
+def _is_link_entry(line: str) -> bool:
+    beside = _QUESTION_URL.sub("", _LINK_MARKUP.sub("", line))
+    return len(_linked_pages(line)) == 1 and not re.search(r"[^\W_]", beside)
+
+
+def _is_link_list(text: str) -> bool:
+    return all(_is_link_entry(line) for line in text.splitlines() if line.strip())
+
+
 def _typed_text(message: dict) -> str:
     return content_to_text(message.get("content")).strip()
+
+
+def _agreed_site(account_id: str, run: dict, refused: list[str], host: str) -> bool:
+    if network_requests.granted(account_id, run["threadId"], host, "clicked"):
+        return True
+    config = run["config"]
+    if "namedSites" in config and not config.get("viaApiKey"):
+        policy = config.get("websitePolicy") or {}
+        if host.removeprefix("www.") in config["namedSites"] or (
+            policy.get("allowedDomains") and hostname_allowed(host, policy)
+        ):
+            return True
+    refused.append(host)
+    return False
 
 
 def _research_question_context(
@@ -425,15 +491,38 @@ def _research_question_context(
     return question, json.dumps(turns, ensure_ascii = False), user_text
 
 
-def _language_prompt(run: dict, question: str, output: str) -> str:
+def _language_prompt(
+    run: dict,
+    question: str,
+    output: str,
+    *,
+    report: bool = False,
+) -> str:
     # A small model ignores "answer in English" when it plans a request in another language.
-    if names_english(str(run["config"].get("instructions") or "")):
+    english = names_english(str(run["config"].get("instructions") or ""))
+    wishes = report and not run["config"].get("pastedText")
+    if english and not wishes:
         return ""
-    _, earlier, typed = _research_question_context(
+    _, context, typed = _research_question_context(
         run["threadId"], run["userMessageId"], "", _typed_text
     )
-    words = own_words(typed, question, json.loads(earlier)) if typed else ""
-    return _LANGUAGE_PROMPT.format(words = _shield_untrusted(words), output = output) if words else ""
+    if not typed:
+        return ""
+    earlier = json.loads(context)
+    words = "" if english else own_words(typed, question, earlier)
+    prompt = _LANGUAGE_PROMPT.format(words = _shield_untrusted(words), output = output) if words else ""
+    if not wishes:
+        return prompt
+    turns = request_turns(typed, [] if "?" in typed else earlier, _asks_back)
+    asked = [own_request(turn) for turn in turns]
+    if not all(asked):
+        return prompt
+    if words or typed == question:
+        return prompt + _WISHES_PROMPT if asked == turns else prompt
+    said = "\n".join(asked)
+    if not is_all_english(said, question):
+        return ""
+    return _OWN_REQUEST_PROMPT.format(words = _shield_untrusted(said)) + _WISHES_PROMPT
 
 
 def _cut_messages(context: str) -> str:
@@ -489,24 +578,221 @@ def _trim_conversation(context: str, limit: int) -> str:
     return json.dumps(turns, ensure_ascii = False)
 
 
-def _research_attachments(thread_id: str, user_message_id: str, question: str) -> dict[str, str]:
+def _chat_file(
+    thread_id: str,
+    session: str,
+    name: str,
+    label: str,
+    original: str = "",
+) -> str | None:
+    from core.chat_originals import MAX_BYTES
+    from core.inference import file_history
+    from core.library import _open_regular
+    from core.rag import parsers
+    from routes.inference import _contained_sandbox_path
+
+    try:
+        if name.startswith(("/", "\\")):
+            return None
+        name = name.replace(os.sep, "/")
+        folder, path = _contained_sandbox_path(session, name)
+        if os.path.relpath(path, folder).replace(os.sep, "/") != name:
+            return None
+        with _open_regular(path) as source:
+            data = source.read(MAX_BYTES + 1)
+        digest = hashlib.sha256(data).hexdigest()
+        history = file_history.store()
+        shared = session != thread_id or name in history.others_texts(thread_id, session)
+        own = history.last_wrote if shared else history.no_other_chat_wrote
+        if len(data) > MAX_BYTES or digest == original or not own(thread_id, folder, name, digest):
+            return None
+        with tempfile.TemporaryDirectory() as spare:
+            copy = os.path.join(spare, os.path.basename(path))
+            with open(copy, "wb") as target:
+                target.write(data)
+            text = "\n\n".join(page.text for page in parsers.parse_for_chat(copy)).strip()
+    except Exception:
+        logger.debug("research.chat_file_unreadable", exc_info = True)
+        return None
+    return f"<attachment name={label}>\n{text}\n</attachment>" if text else ""
+
+
+def _moved_name(thread_id: str, copies: dict, session: str, name: str) -> str:
+    from core.inference.moved_chats import _history
+    own = _history("moved_files", thread_id, session).get(name, ("", None))[1]
+    return copies.get(own, "") if own else ""
+
+
+def _saved_names(
+    thread_id: str, copies: dict, reply: dict, session: str, project: dict
+) -> list[tuple[str, ...]]:
+    from core.inference.tools import _ATTACHMENTS_DIR
+    from core.rag.config import DOCUMENT_UPLOAD_EXTS, SUPPORTED_UPLOAD_EXTS
+    from core.rag.conversation_archive import _sandbox_wrapper
+
+    kinds = SUPPORTED_UPLOAD_EXTS | DOCUMENT_UPLOAD_EXTS | {".csv", ".tsv"}
+    content = reply.get("content")
+    names: list[tuple[str, ...]] = []
+    for part in reversed(content if isinstance(content, list) else []):
+        result = part.get("result") if isinstance(part, dict) else None
+        if not _sandbox_wrapper(result, part.get("toolName")):
+            continue
+        saved = [file["name"] for file in result.get("files") or []]
+        if part["toolName"] == "edit_file" and (edit := _EDIT_RECEIPT.match(result["text"])):
+            saved.append(edit[1])
+        ran_in = result["sessionId"], result.get("folder", project.get("unmarkedFolder"))
+        here = ran_in == (session, project.get("folder"))
+        for name in saved:
+            if ran_in[0] != session:
+                moved = _moved_name(thread_id, copies, ran_in[0], name)
+            else:
+                moved = copies.get(name, "")
+            candidates = (name, moved) if here and name != moved else (moved,)
+            choices = tuple(
+                path
+                for path in candidates
+                if os.path.splitext(path)[1].lower() in kinds
+                and not path.startswith(_ATTACHMENTS_DIR)
+            )
+            if choices and choices not in names:
+                names.append(choices)
+                if len(names) == _MAX_MADE_FILES:
+                    return names
+    return names
+
+
+def _message_attachments(message: dict):
+    attachments = message.get("attachments")
+    if message.get("role") == "user" and isinstance(attachments, (list, tuple)):
+        for index, item in enumerate(attachments):
+            if isinstance(item, dict):
+                yield (message["id"], str(item.get("id") or index)), item
+
+
+def _read_chat_files(
+    thread_id: str, user_message_id: str, changed: dict[tuple[str, str], str], made: dict[str, str]
+) -> None:
+    from core.chat_originals import attachment_sha256
+    from core.inference.moved_chats import _history
+    from core.inference.tools import project_session_id, sandbox_attachment_path
+    from core.scheduled_tasks.scheduler import _message_pictures
+
+    until = time.monotonic() + _CHAT_FILES_SECONDS
+    project = get_chat_project((get_chat_thread(thread_id) or {}).get("projectId") or "") or {}
+    session = project_session_id(project["id"]) if project else thread_id
+    moved = _history("moved_files", thread_id, session).items()
+    copies = {name: copy for copy, (_digest, name) in moved}
+    by_id = {message["id"]: message for message in list_chat_messages(thread_id)}
+    branch: list[dict] = []
+    message = by_id.pop(user_message_id, None)
+    while message is not None:
+        branch.append(message)
+        message = by_id.pop(message.get("parentId"), None)
+    read: set[str] = set()
+    for key, attachment in (pair for message in branch for pair in _message_attachments(message)):
+        original = attachment_sha256(attachment)
+        if original is None:
+            continue
+        path = sandbox_attachment_path(original, str(attachment.get("name") or ""))
+        place = attachment.get("projectPlace")
+        there, own = (
+            (place.get("sessionId"), place.get("file")) if isinstance(place, dict) else ("", "")
+        )
+        there, _, folder = str(there or "").partition("@")
+        elsewhere = there == session and folder not in ("", str(project.get("folder")))
+        if (
+            there
+            and not elsewhere
+            and not content_to_text(attachment.get("content")).startswith("<document_annotations ")
+        ):
+            name = own if there == session else _moved_name(thread_id, copies, there, own)
+        else:
+            name = copies.get(path, path)
+        if name and time.monotonic() < until:
+            text = _chat_file(thread_id, session, name, os.path.basename(path), original)
+            if text is not None:
+                changed[key] = text
+                read.add(name)
+    if len(branch) < 2 or any(map(_message_pictures, branch[:3])):
+        return
+    for choices in _saved_names(thread_id, copies, branch[1], session, project):
+        for name in choices:
+            if name in read or time.monotonic() >= until:
+                break
+            text = _chat_file(thread_id, session, name, name)
+            if text is not None:
+                if text:
+                    made[text] = name
+                break
+
+
+def _research_attachments(
+    thread_id: str, user_message_id: str, question: str, changed: dict[tuple[str, str], str]
+) -> dict[str, str]:
     by_id = {str(message["id"]): message for message in list_chat_messages(thread_id)}
     texts: list[tuple[str, str]] = []
     seen: set[str] = set()
     message = by_id.get(user_message_id)
     while message is not None and str(message["id"]) not in seen:
         seen.add(str(message["id"]))
-        attachments = message.get("attachments")
-        if message.get("role") == "user" and isinstance(attachments, (list, tuple)):
-            for attachment in reversed(attachments):
-                if not isinstance(attachment, dict):
-                    continue
-                text = content_to_text(attachment.get("content")).strip()
-                if text and (pasted_text_body(text) or text) not in question:
-                    texts.append((text, str(attachment.get("name") or "attachment")))
+        for key, attachment in reversed(list(_message_attachments(message))):
+            text = (
+                changed[key]
+                if key in changed
+                else content_to_text(attachment.get("content")).strip()
+            )
+            if text and (pasted_text_body(text) or text) not in question:
+                texts.append((text, str(attachment.get("name") or "attachment")))
         parent_id = message.get("parentId")
         message = by_id.get(parent_id) if isinstance(parent_id, str) else None
-    return dict(reversed(texts))
+    grouped = {}
+    for text, name in reversed(texts):
+        names = grouped.setdefault(text, [])
+        if name not in names:
+            names.append(name)
+    return {text: ", ".join(names) for text, names in grouped.items()}
+
+
+def _thread_documents(
+    run: dict, question: str
+) -> tuple[dict[str, list[dict]], dict[str, tuple[str, int]]]:
+    from core.rag import config, store
+    from core.rag.tool import whole_document_context
+    from storage import rag_db
+
+    scope = run["config"]["ragScope"]
+    thread_id = scope.get("thread_id")
+    if thread_id != run["threadId"] or scope.get("autoinject") == "off":
+        return {}, {}
+    asked = [{"role": "user", "content": question}]
+    if config.WHOLE_DOC_MAX_TOKENS <= 0 or not rag_autoinject_reaches_retrieval(asked, scope)[1]:
+        return {}, {}
+    limit = config.WHOLE_DOC_MAX_TOKENS
+    if config.WHOLE_DOC_FILLS_CONTEXT and not _external_provider_run(_run_inference_request(run)):
+        limit = sys.maxsize
+    whole = whole_document_context(scope_thread_id = thread_id, max_tokens = limit)
+    if not whole:
+        conn = rag_db.get_connection()
+        try:
+            files = store.list_documents(conn, store.thread_scope(thread_id))
+        finally:
+            conn.close()
+        return {}, {
+            doc["id"]: (doc["filename"], doc["num_chunks"])
+            for doc in reversed(files)
+            if doc["status"] == "completed" and doc["num_chunks"]
+        }
+    documents: dict[str, list[dict]] = {}
+    inventory = {}
+    for doc_id, passages in groupby(whole[1], lambda source: source["documentId"]):
+        sources = list(passages)
+        inventory[doc_id] = sources[0]["filename"], len(sources)
+        pages = []
+        for _, chunks in groupby(sources, _document_source_citation):
+            page = list(chunks)
+            pages.append({**page[0], "text": "\n".join(chunk["text"] for chunk in page)})
+        documents[doc_id] = pages
+    return documents, inventory
 
 
 def _research_pictures(run: dict) -> list[dict]:
@@ -526,11 +812,14 @@ def _research_pictures(run: dict) -> list[dict]:
 
 
 def _kept_slot(run: dict) -> Any:
+    return _slot_of(_run_inference_request(run).get("model") or run["config"].get("model"))
+
+
+def _slot_of(model: str | None) -> Any:
     # As chat routes the run's requests; None is the primary.
     from core.inference import model_slots
     from routes.inference import _loaded_satisfies
 
-    model = _run_inference_request(run).get("model") or run["config"].get("model")
     kept = model_slots.visible()
     return model_slots.serving_slot(model, kept, _loaded_satisfies) if model and kept else None
 
@@ -638,7 +927,7 @@ def _saved_connection_client(run: dict) -> ExternalProviderClient | None:
     client = ExternalProviderClient(
         provider_type = provider["provider_type"],
         base_url = validate_provider_base_url(provider["base_url"]),
-        api_key = credential_secrets.get_provider_api_key(provider_id) or "",
+        api_key = credential_secrets.resolve_provider_api_key(provider_id, None),
         api_type = provider.get("api_type", "chat_completions"),
         **({"extra_headers": headers} if headers else {}),
     )
@@ -726,6 +1015,34 @@ def _estimate_prompt_tokens(messages: list[dict]) -> int:
     return max(1, tokens + len(messages) * 4)
 
 
+def _local_prompt_tokens(messages: list[dict], inference: dict[str, Any] | None) -> int | None:
+    """Blocks: call it off the event loop."""
+    if _external_provider_run(inference):
+        return None
+    texts, pictures = [], 0
+    for message in messages:
+        content = message.get("content")
+        if isinstance(content, list):
+            parts = [part for part in content if isinstance(part, dict)]
+            pictures += sum(_picture_tokens(p) for p in parts if p.get("type") == "image_url")
+            content = "".join(p["text"] for p in parts if isinstance(p.get("text"), str))
+        texts.append({**message, "content": content})
+
+    def count() -> int:
+        from routes.inference import get_llama_cpp_backend
+        llama = get_llama_cpp_backend()
+        return llama.count_chat_tokens(texts) if llama.is_loaded else 0
+
+    try:
+        from core.inference import model_slots
+        tokens = model_slots.in_slot(_slot_of((inference or {}).get("model")), count)
+        if isinstance(tokens, int) and tokens > 0:
+            return tokens + pictures
+    except Exception:
+        logger.debug("research.tokenizer_unavailable", exc_info = True)
+    return None
+
+
 def _clamp_max_tokens_for_context(
     requested: int,
     messages: list[dict],
@@ -736,8 +1053,10 @@ def _clamp_max_tokens_for_context(
     ctx = context_length if context_length is not None else _loaded_context_length(inference)
     if not ctx:
         return requested
-    available = max(1, ctx - _estimate_prompt_tokens(messages))
-    return max(1, min(requested, available))
+    used = _estimate_prompt_tokens(messages)
+    if used + requested > ctx:
+        used = _local_prompt_tokens(messages, inference) or used
+    return max(1, min(requested, ctx - used))
 
 
 def _resolve_max_tokens(
@@ -844,19 +1163,31 @@ def _custom_responses_rejects_sampling(inference: dict[str, Any]) -> bool:
     return _OPENAI_RESPONSES_FIXED_SAMPLING_MODEL.match(model) is not None
 
 
-def _normalize_completion_usage(raw: Any) -> dict[str, int] | None:
+def _normalize_completion_usage(raw: Any) -> dict[str, Any] | None:
     if not isinstance(raw, dict):
         return None
-    usage: dict[str, int] = {}
+    usage: dict[str, Any] = {}
     for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
         value = raw.get(key)
         if isinstance(value, (int, float)):
             usage[key] = int(value)
+    details = raw.get("prompt_tokens_details")
+    cached = details.get("cached_tokens") if isinstance(details, dict) else None
+    if cached is None:
+        cached = raw.get("cache_read_input_tokens")
+    if usage and isinstance(cached, (int, float)) and cached:
+        usage["cached_tokens"] = int(cached)
+    if usage and (written := cache_writes(raw)):
+        usage["cache_creation_input_tokens"] = written
+        if hour := hour_cache_writes(raw):
+            usage["cache_creation"] = {"ephemeral_1h_input_tokens": hour}
+    if usage and raw.get("speed") == "fast":
+        usage["speed"] = "fast"
     return usage or None
 
 
 def _completion_hit_context_wall(
-    usage: dict[str, int] | None,
+    usage: dict[str, Any] | None,
     *,
     requested_max_tokens: int,
     context_length: int | None = None,
@@ -874,7 +1205,7 @@ def _completion_hit_context_wall(
 
 
 def _synthesis_length_limit_error(
-    usage: dict[str, int] | None,
+    usage: dict[str, Any] | None,
     *,
     requested_max_tokens: int,
     inference: dict[str, Any] | None = None,
@@ -909,6 +1240,12 @@ async def _response_format_unsupported(response: httpx.Response) -> bool:
         # Code and param alone also match audio and tool-loop refusals, which no re-send fixes.
         and _NO_GRAMMAR_ENGINE_DETAIL in str(error.get("message") or "")
     )
+
+
+async def _stop_at_token_limit(response: httpx.Response) -> None:
+    if response.status_code == 429 and response.headers.get("x-should-retry") == "false":
+        await response.aread()
+        raise RuntimeError(response.json()["error"]["message"])
 
 
 async def _model_unloaded(response: httpx.Response) -> str | None:
@@ -1212,8 +1549,90 @@ def _newest_evidence(text: str, limit: int) -> str:
     return prefix + text[len(prefix) - limit :] if limit > len(prefix) else ""
 
 
+class _Evidence(str):
+    full_notes: frozenset[int] = frozenset()
+    complete: frozenset[tuple[str, str]] = frozenset()
+    included: frozenset[tuple[str, str]] = frozenset()
+
+
+def _passage_id(hit: dict) -> tuple[str, str]:
+    return str(hit.get("documentId") or ""), str(hit.get("chunkId") or hit.get("snippet"))
+
+
+def _best_passages(searches: list[list[dict]], limit: int) -> _Evidence:
+    text = "### Passages found, best matches first\nKnowledge base:\n"
+    seen: set[tuple[str, str]] = set()
+    complete, included = set(), set()
+    ranges = {}
+
+    def uncovered(source):
+        snippet = source.get("snippet") or ""
+        start, end = source.get("start"), source.get("end")
+        page = source.get("sourcePage")
+        if (
+            not source.get("documentId")
+            or not all(type(v) is int for v in (page, start, end))
+            or start < 0
+            or end - start != len(snippet)
+            or source.get("text")
+        ):
+            return source, None
+        key = source["documentId"], page
+        left, right = start, end
+        for a, b, text in ranges.get(key, ()):
+            lo, hi = max(a, left), min(b, right)
+            if lo >= hi or text[lo - a : hi - a] != snippet[lo - start : hi - start]:
+                continue
+            if left == lo:
+                left = hi
+            elif right == hi:
+                right = lo
+        return {**source, "snippet": snippet[left - start : right - start]}, (
+            key,
+            start,
+            end,
+            snippet,
+        )
+
+    # Scores only compare within one search, so each search's best hit goes in before any second.
+    for hits in zip_longest(*searches):
+        found = {_passage_id(hit): hit for hit in filter(None, hits)}
+        fresh = [key for key in found if key not in seen]
+        seen.update(found)
+        for index, key in enumerate(fresh):
+            room = max(0, limit - len(text) - 2 * (len(fresh) - index))
+            if not room:
+                break
+            source, interval = uncovered(found[key])
+            if interval and not source["snippet"].strip():
+                complete.add(key)
+                continue
+            passage = _passages_text([source])
+            costs = [len(passage), *(len(_passages_text([found[k]])) for k in fresh[index + 1 :])]
+            most = _water_fill(costs, room)[0]
+            header = _passages_text([{**source, "text": "", "snippet": ""}])
+            if most < len(passage) and most <= len(header) + len("\n[Evidence truncated]"):
+                continue
+            shown = _truncate_evidence(passage, most)
+            if not shown[len(header) :].removesuffix("\n[Evidence truncated]").strip():
+                continue
+            included.add(key)
+            text += shown + "\n\n"
+            if most >= len(passage) and not passage.rstrip().endswith("[Evidence truncated]"):
+                complete.add(key)
+                if interval:
+                    page_key, *record = interval
+                    ranges.setdefault(page_key, []).append(record)
+    result = _Evidence(text[: max(0, limit)].rstrip())
+    result.complete = frozenset(complete)
+    result.included = frozenset(included)
+    return result
+
+
 def _bounded_synthesis_evidence(
-    notes: list[str | tuple[str, ...]], max_chars: int = _MAX_SYNTHESIS_EVIDENCE_CHARS
+    notes: list[str | tuple[str, ...]],
+    max_chars: int = _MAX_SYNTHESIS_EVIDENCE_CHARS,
+    more_passages: int = 0,
 ) -> str:
     if not notes:
         return "(none)"
@@ -1228,21 +1647,39 @@ def _bounded_synthesis_evidence(
         for note in notes
     ]
     limits = _water_fill([len(text) for text in texts], available)
-    bounded = []
+    bounded, searches, passage_room = [], [], more_passages
     for note, text, limit in zip(notes, texts, limits):
         parts = [] if isinstance(note, str) else list(note[1:])
         room = limit - len(text) + sum(map(len, parts))
-        if len(text) <= limit or not parts or room <= 0:
+        if not parts or room <= 0:
             bounded.append(_truncate_evidence(text, limit))
             continue
         part_limits = _water_fill([len(part) for part in parts], room)
-        bounded.append(
-            f"{note[0]}\n"
-            + separator.join(
-                _truncate_evidence(part, part_limit) for part, part_limit in zip(parts, part_limits)
-            )
+        cut = [_truncate_evidence(part, most) for part, most in zip(parts, part_limits)]
+        sources = getattr(parts[-1], "sources", ())
+        if passages := [source for source in sources if source.get("kind") != "mcp"]:
+            apps = _mcp_evidence([source for source in sources if source.get("kind") == "mcp"])
+            room = len(separator) + len(cut.pop())
+            if apps:
+                kept = _water_fill([len(parts[-1]) - len(apps), len(apps)], room)[1]
+                cut.append(_truncate_evidence(apps.lstrip(), kept))
+                room -= kept
+            passage_room += room
+            searches.append(passages)
+        bounded.append(f"{note[0]}\n" + separator.join(cut))
+    if not searches:
+        result = _Evidence(separator.join(bounded)[:max_chars])
+        result.full_notes = frozenset(
+            i for i, (text, size) in enumerate(zip(texts, limits)) if len(text) <= size
         )
-    return separator.join(bounded)[:max_chars]
+        return result
+    remaining = max_chars + more_passages - len(separator.join(bounded)) - len(separator)
+    passages = _best_passages(searches, min(remaining, passage_room - len(separator)))
+    bounded.append(passages)
+    result = _Evidence(separator.join(bounded)[: max_chars + more_passages])
+    result.complete = passages.complete
+    result.included = passages.included
+    return result
 
 
 def _prompt_cost(text: str) -> int:
@@ -1250,13 +1687,43 @@ def _prompt_cost(text: str) -> int:
     return 3 * len(text) - 2 * sum(map(text.count, _SPARSE_CHARS))
 
 
-def _fit_attachments(attachments: list[str] | list[tuple[str, ...]], room: int, floor: int) -> str:
+def _document_cost(text, inference):
+    tokens = _local_prompt_tokens([{"role": "user", "content": text}], inference)
+    if tokens:
+        return math.ceil(tokens * _SYNTHESIS_EVIDENCE_CHARS_PER_TOKEN)
+    return _prompt_cost(text)
+
+
+def _fit_attachments(
+    attachments: list[str] | list[tuple[str, ...]],
+    room: int,
+    floor: int,
+    passage_room: float = math.inf,
+) -> str:
     limit = max(room, floor)
     while True:
         fitted = _bounded_synthesis_evidence(attachments, limit)
         if limit <= floor or (cost := _prompt_cost(fitted)) <= room:
-            return fitted
+            break
         limit = max(floor, len(fitted) * room * 99 // (cost * 100))
+    if not any(isinstance(note, tuple) and isinstance(note[-1], _Passages) for note in attachments):
+        return fitted
+    most = room if room > floor else passage_room
+    if most <= 0:
+        return fitted
+    high = _MORE_PASSAGES_CHARS
+    if room <= floor:
+        high = min(high, floor - len(fitted))
+    low, more = 0, high
+    while low < high:
+        candidate = _bounded_synthesis_evidence(attachments, limit, more)
+        if _prompt_cost(candidate) <= most:
+            fitted = candidate
+            low = more
+        else:
+            high = more - 1
+        more = (low + high + 1) // 2
+    return fitted
 
 
 def _fit_synthesis_context(
@@ -1265,6 +1732,8 @@ def _fit_synthesis_context(
     fixed_chars: int = 0,
     inference: dict[str, Any] | None = None,
     room: int = 0,
+    fixed_cost: int = 0,
+    expand: bool = True,
 ) -> tuple[str, list[str]]:
     """Shares the budget by priority; an oversized JSON block becomes {}, keeping JSON valid."""
     total_budget = _synthesis_evidence_budget(fixed_chars, inference)
@@ -1283,9 +1752,15 @@ def _fit_synthesis_context(
             remaining_payload_budget -= extra_chars
         else:
             serialized_payloads.append(placeholder)
-    evidence_budget = max(0, total_budget - sum(map(len, serialized_payloads)))
-    room -= sum(map(_prompt_cost, serialized_payloads))
-    return _fit_attachments(notes, room, evidence_budget), serialized_payloads
+    payload_chars = sum(map(len, serialized_payloads))
+    payload_cost = sum(map(_prompt_cost, serialized_payloads))
+    evidence_budget = max(0, total_budget - payload_chars)
+    room -= payload_cost
+    # Prose costs fewer tokens than estimated: the reserve counts half, the rest two thirds.
+    window = _prompt_char_budget(_SYNTHESIS_CONTEXT_RESERVE_TOKENS // 2, inference)
+    beside = max(fixed_chars + payload_chars, (fixed_cost + payload_cost) * 2 // 3)
+    passage_room = (math.inf if window is None else window - beside) if expand else 0
+    return _fit_attachments(notes, room, evidence_budget, passage_room), serialized_payloads
 
 
 def _with_pictures(
@@ -1294,11 +1769,12 @@ def _with_pictures(
     notes: list[str | tuple[str, ...]],
     evidence: str,
     window: int | None,
-) -> list[dict]:
+    render,
+) -> tuple[list[dict], str]:
     system, prompt = messages
     fixed = len(system["content"])
     # The steps saw no picture, and a small model believes their notes that it is missing.
-    words = _RESEARCH_STATE.sub(r"\1{}\2", prompt["content"], count = 1)
+    words = render(evidence, pictured = True)
     room = math.inf
     if window is not None:
         room = max(window, fixed + len(prompt["content"])) - fixed - len(words) + len(evidence)
@@ -1311,12 +1787,13 @@ def _with_pictures(
         shown.insert(0, picture)
         used = cost
     if not shown:
-        return messages
+        return messages, evidence
     if room - used < len(evidence):
         shorter = _bounded_synthesis_evidence(notes, room - used)
-        words = words.replace(_shield_untrusted(evidence), _shield_untrusted(shorter), 1)
+        evidence = shorter
+        words = render(shorter, pictured = True)
     # Gemma 4 can miss a picture that comes after the text.
-    return [system, {**prompt, "content": [*shown, {"type": "text", "text": words}]}]
+    return [system, {**prompt, "content": [*shown, {"type": "text", "text": words}]}], evidence
 
 
 def _page_part(
@@ -1405,11 +1882,47 @@ def _split_rag_result(result: str) -> tuple[str, list[dict[str, Any]]]:
                 "documentId": candidate.get("documentId"),
                 "filename": str(candidate.get("filename") or "Document")[:500],
                 "page": candidate.get("page"),
+                "sourcePage": candidate.get("sourcePage"),
+                "start": candidate.get("start"),
+                "end": candidate.get("end"),
                 "score": candidate.get("score"),
-                "snippet": _truncate_evidence(str(candidate.get("text") or ""), 2000),
+                "snippet": _truncate_evidence(str(candidate.get("text") or ""), _MAX_PASSAGE_CHARS),
             }
         )
     return text.rstrip(), sources
+
+
+def _passages_text(sources: list[dict]) -> str:
+    return "\n\n".join(
+        f"Document: {source.get('filename') or 'Document'}"
+        f"{', page ' + str(source.get('page')) if source.get('page') is not None else ''}\n"
+        f"{source.get('text') or source.get('snippet') or ''}"
+        for source in sources
+    )
+
+
+def _unlisted_citations(sources: list[dict], catalog: str) -> str:
+    citations = dict.fromkeys(map(_document_source_citation, sources))
+    return "\n".join(citation for citation in citations if citation not in catalog)
+
+
+def _fit_document(
+    sources: list[dict], text: str, room: int, catalog: str
+) -> tuple[str, list[dict]]:
+    fitted, read = "", []
+    for _ in range(2):
+        fitted = _fit_attachments(
+            [text], room - _prompt_cost(_unlisted_citations(read, catalog)), 0
+        )
+        remaining = len(fitted.removesuffix("\n[Evidence truncated]"))
+        read = []
+        for source in sources:
+            remaining -= len(_passages_text([{**source, "text": ""}]))
+            if remaining <= 0:
+                break
+            read.append({**source, "text": source["text"][:remaining]})
+            remaining -= len(source["text"]) + 2
+    return fitted, read
 
 
 def _mcp_evidence(sources: list[dict]) -> str:
@@ -1422,6 +1935,27 @@ def _mcp_evidence(sources: list[dict]) -> str:
         for source in sources
     )
     return f"\n\nMCP tools:\n{text}"
+
+
+class _Passages(str):
+    sources: list[dict]
+
+
+def _with_sources(text: str, sources: list[dict]) -> _Passages:
+    part = _Passages(text)
+    part.sources = sources
+    return part
+
+
+def _without_document(note: str | tuple[str, ...], doc_id: str) -> str | tuple[str, ...]:
+    sources = getattr(note[-1], "sources", ())
+    kept = [source for source in sources if source.get("documentId") != doc_id]
+    if len(kept) == len(sources):
+        return note
+    passages = _passages_text([source for source in kept if source.get("kind") != "mcp"])
+    apps = _mcp_evidence([source for source in kept if source.get("kind") == "mcp"])
+    text = f"Knowledge base:\n{_truncate_evidence(passages, _MAX_SEARCH_PASSAGES_CHARS)}{apps}"
+    return (*note[:-1], _with_sources(text, kept)) if kept else note[:-1]
 
 
 def _question_url(question: str, match: re.Match) -> str:
@@ -1497,19 +2031,41 @@ def _as_literal_markdown(text: str) -> str:
     return f"{fence}{pad}{text}{pad}{fence}"
 
 
-def _with_partly_read_note(report: str, sources: list[dict], unread: dict, *files: str) -> str:
+def _with_partly_read_note(
+    report: str,
+    sources: list[dict],
+    unread: dict,
+    *files: str,
+    searched: Iterable[str] = (),
+) -> str:
     links = [
         f"[{_citation_title(source, source['url'])}]({_escape_link_destination(source['url'])})"
         for source in sources
         if source["url"] in unread
     ]
-    partly_read = ", ".join([*map(_as_literal_markdown, files), *links])
-    if not (report and partly_read):
+    notes = [
+        f"*{lead}, because of length: {', '.join(names)}*"
+        for lead, names in (
+            ("Read only in part", [*map(_as_literal_markdown, files), *links]),
+            ("Only searched, not read in full", [*map(_as_literal_markdown, searched)]),
+        )
+        if names
+    ]
+    if not (report and notes):
         return report
     # A report cut off inside a code block would swallow the note.
     if fence := _closing_fence(report):
         report += f"\n{fence}"
-    return f"{report}\n\n*Read only in part, because of length: {partly_read}*"
+    return "\n\n".join([report, *notes])
+
+
+def _with_not_opened_note(report: str, sites: list[str]) -> str:
+    if not (report and sites):
+        return report
+    if fence := _closing_fence(report):
+        report += f"\n{fence}"
+    names = ", ".join(map(_as_literal_markdown, dict.fromkeys(sites)))
+    return f"{report}\n\n*Not opened, because of Settings > Security > Website access: {names}*"
 
 
 def _report_under_notice(report: str, lead: str, notice: str) -> str:
@@ -1523,6 +2079,40 @@ class _ReportDraft(NamedTuple):
     text: str
     whole: bool
     reason: str = ""
+
+
+def _report_usage(run: dict, usage: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not usage:
+        return None
+    inference = _run_inference_request(run)
+    provider_id = inference.get("providerId")
+    saved = providers_db.get_provider(provider_id) if provider_id else None
+    return {
+        # Prefer the served id, as chat replies do: a request can name a route, a path or a quant.
+        "modelId": usage.get("model") or inference.get("externalModel") or inference.get("model"),
+        "promptTokens": usage.get("prompt_tokens"),
+        "completionTokens": usage.get("completion_tokens"),
+        "totalTokens": usage.get("total_tokens"),
+        "cachedTokens": usage.get("cached_tokens"),
+        "cacheWriteTokens": cache_writes(usage),
+        "cacheWriteHourTokens": hour_cache_writes(usage),
+        "speed": usage.get("speed"),
+        "providerId": provider_id,
+        "providerName": (saved or {}).get("display_name"),
+        "providerType": inference.get("providerType"),
+    }
+
+
+def _count_undelivered(run: dict, usage: dict[str, Any] | None) -> None:
+    """The report keeps the usage of one call only."""
+    if spent := _report_usage(run, usage):
+        cached = {"cached_tokens": usage.get("cached_tokens")}
+        note_app_usage(
+            "research",
+            spent["modelId"],
+            {**usage, "prompt_tokens_details": cached},
+            spent["providerId"],
+        )
 
 
 def _update_assistant(
@@ -1610,12 +2200,14 @@ class ResearchSupervisor:
     def __init__(
         self,
         app: Any,
-        poll_seconds: float = 0.5,
+        poll_seconds: float = 5.0,
     ) -> None:
         _supervisors.add(self)
         self.job_account = None
         self.app = app
         self.poll_seconds = poll_seconds
+        self._wake: asyncio.Event | None = None
+        self._wake_loop: asyncio.AbstractEventLoop | None = None
         self.worker_id = uuid.uuid4().hex
         self._stopping = asyncio.Event()
         self._task: asyncio.Task | None = None
@@ -1647,10 +2239,17 @@ class ResearchSupervisor:
                 await asyncio.to_thread(run_as, account, db.release_worker_leases, self.worker_id)
 
     def wake(self) -> None:
-        pass
+        if self._wake_loop is not None:
+            with contextlib.suppress(RuntimeError):
+                self._wake_loop.call_soon_threadsafe(self._wake.set)
+
+    async def _wait_for_wake(self, seconds: float) -> None:
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(self._wake.wait(), timeout = seconds)
 
     def cancel(self, run_id: str) -> None:
         self._cancel_events.setdefault(account_key(run_id), threading.Event()).set()
+        self.wake()
 
     def _cancel_event(self, run_id: str) -> threading.Event:
         return self._cancel_events.setdefault(account_key(run_id), threading.Event())
@@ -1672,6 +2271,22 @@ class ResearchSupervisor:
         if self._cancel_event(run_id).is_set():
             raise RunCancelled()
 
+    async def _while_active(self, run_id: str, count: Callable, *args: Any, **kwargs: Any) -> Any:
+        """A blocking count in a thread; Stop ends the wait, not the count."""
+        cancel = self._cancel_event(run_id)
+        counting = asyncio.create_task(asyncio.to_thread(count, *args, **kwargs))
+        try:
+            while not counting.done():
+                await asyncio.wait({counting}, timeout = 0.2)
+                if cancel.is_set():
+                    raise RunCancelled()
+                if not counting.done():
+                    await self._check_active(run_id)
+            return counting.result()
+        finally:
+            if not counting.done():
+                counting.cancel()
+
     async def _auto_scrape_sources(
         self,
         run: dict,
@@ -1683,6 +2298,9 @@ class ResearchSupervisor:
         tool_timeout: int,
         website_policy: dict | None,
         unread: dict[str, tuple[int, int]] | None = None,
+        agreed_site: Callable[[list[str], str], bool] | None = None,
+        not_opened: list[str] | None = None,
+        opened: list[str] | None = None,
     ) -> tuple[str, list[str]]:
         cap = max(0, min(limit, _AUTO_SCRAPE_TOP_K))
         if cap <= 0:
@@ -1698,6 +2316,7 @@ class ResearchSupervisor:
             return "", []
         cancel_event = self._cancel_event(run["id"])
         page_outs: list[dict] = [{} for _ in targets]
+        refusals: list[list[str]] = [[] for _ in targets]
         results = await asyncio.gather(
             *(
                 asyncio.to_thread(
@@ -1708,19 +2327,24 @@ class ResearchSupervisor:
                     timeout = tool_timeout,
                     website_policy = website_policy,
                     page_out = page_out,
+                    agreed_site = agreed_site and partial(agreed_site, refused),
                 )
-                for source, page_out in zip(targets, page_outs)
+                for source, page_out, refused in zip(targets, page_outs, refusals)
             ),
             return_exceptions = True,
         )
         pages = []
         fetched = []
         partly_read = {}
-        for source, result, page_out in zip(targets, results, page_outs):
+        for source, result, page_out, refused in zip(targets, results, page_outs, refusals):
             if isinstance(result, BaseException) or not isinstance(result, str):
                 continue
+            if opened is not None and page_out.get("read") and page_out.get("host"):
+                opened.append(page_out["host"])
             body = strip_result_for_model(result, "web_search")
             if is_tool_error(body) and not page_out.get("read"):
+                if not_opened is not None:
+                    not_opened.extend(refused)
                 continue
             body, read_to, total = _page_part(body)
             body = _clean_scraped_text(body)
@@ -1839,7 +2463,12 @@ class ResearchSupervisor:
         return _report_under_notice(draft.text, "Incomplete report.", reason)
 
     async def _finish_terminal(
-        self, run_id: str, status: str, error: str | None, report: str
+        self,
+        run_id: str,
+        status: str,
+        error: str | None,
+        report: str,
+        report_usage: dict[str, Any] | None = None,
     ) -> str | None:
         """Raises rather than overwrite an expired lease."""
         deadline = time.monotonic() + _TERMINAL_WRITE_DEADLINE_SECONDS
@@ -1852,6 +2481,7 @@ class ResearchSupervisor:
                     status,
                     error,
                     {"report": report} if report else None,
+                    report_usage = report_usage,
                 )
             except sqlite3.OperationalError as exc:
                 if not is_sqlite_busy_error(exc) or time.monotonic() >= deadline:
@@ -1903,14 +2533,18 @@ class ResearchSupervisor:
         self.note_server_address(getattr(request, "scope", {}).get("server"))
 
     async def _loop(self) -> None:
+        self._wake = asyncio.Event()
+        self._wake_loop = asyncio.get_running_loop()
         while not self._stopping.is_set():
+            # Cleared before looking, so a wake during this pass is not lost.
+            self._wake.clear()
             try:
                 if self._server_port() is None:
-                    await asyncio.sleep(self.poll_seconds)
+                    await self._wait_for_wake(min(self.poll_seconds, 0.5))
                     continue
                 account, run = await asyncio.to_thread(self._claim_account_run)
                 if run is None:
-                    await asyncio.sleep(self.poll_seconds)
+                    await self._wait_for_wake(self.poll_seconds)
                     continue
                 self.job_account = account
                 try:
@@ -2126,7 +2760,7 @@ class ResearchSupervisor:
         enable_thinking: bool | None = None,
         preview_labels: bool = False,
         on_partial: Callable[[str, str, str | None], None] | None = None,
-    ) -> tuple[str, str, str | None, dict[str, int] | None]:
+    ) -> tuple[str, str, str | None, dict[str, Any] | None]:
         config = run["config"]
         inference = config.get("inferenceRequest") or {}
         model = inference.get("model") or config.get("model") or ""
@@ -2241,7 +2875,8 @@ class ResearchSupervisor:
         pending_reasoning_offset = 0
         last_progress_flush = asyncio.get_running_loop().time()
         finish_reason: str | None = None
-        usage: dict[str, int] | None = None
+        usage: dict[str, Any] | None = None
+        response_model = ""
         semantic_output_at: float | None = None
         first_output_deadline: float | None = None
         emitted_labels = 0
@@ -2363,7 +2998,9 @@ class ResearchSupervisor:
                                     _synthesis_max_tokens, inference, model_timeout
                                 ),
                             )
-                        payload["max_tokens"] = _resolve_max_tokens(
+                        payload["max_tokens"] = await self._while_active(
+                            run["id"],
+                            _resolve_max_tokens,
                             max_tokens,
                             inference,
                             messages,
@@ -2375,6 +3012,11 @@ class ResearchSupervisor:
                             headers = {
                                 "Authorization": f"Bearer {token}",
                                 "X-Unsloth-Require-Text": "1",
+                                **(
+                                    {REPLY_SAVED_HEADER: "1"}
+                                    if phase in ("synthesis", "synthesis_recovery")
+                                    else {}
+                                ),
                             },
                         )
                         try:
@@ -2404,11 +3046,10 @@ class ResearchSupervisor:
                                 response = None
                                 await self._check_active(run["id"])
                                 continue
-                            unloaded = (
-                                await _model_unloaded(exc.response)
-                                if isinstance(exc, httpx.HTTPStatusError)
-                                else None
-                            )
+                            unloaded = None
+                            if isinstance(exc, httpx.HTTPStatusError):
+                                await _stop_at_token_limit(exc.response)
+                                unloaded = await _model_unloaded(exc.response)
                             rate_limited = (
                                 isinstance(exc, httpx.HTTPStatusError)
                                 and exc.response.status_code == 429
@@ -2518,6 +3159,12 @@ class ResearchSupervisor:
                             )
                             if normalized_usage is not None:
                                 usage = normalized_usage
+                                # Older llama-server builds report cache hits only here.
+                                timings = chunk.get("timings")
+                                if isinstance(timings, dict) and timings.get("cache_n"):
+                                    usage.setdefault("cached_tokens", int(timings["cache_n"]))
+                            if isinstance(chunk.get("model"), str) and chunk["model"]:
+                                response_model = chunk["model"]
                             choice = chunk.get("choices", [{}])[0]
                             delta = choice.get("delta", {})
                             if isinstance(choice.get("finish_reason"), str):
@@ -2583,6 +3230,8 @@ class ResearchSupervisor:
                                 exc_info = True,
                             )
             await flush_progress()
+            if usage and response_model:
+                usage = {**usage, "model": response_model}
             return report, reasoning, finish_reason, usage
         # The flush below would fail without writing for these.
         except (RunCancelled, LeaseLost):
@@ -2935,18 +3584,51 @@ class ResearchSupervisor:
             run["userMessageId"],
             str(run["config"].get("question") or ""),
         )
+        agreed_site = partial(_agreed_site, current_account_id(), run)
+        not_opened: list[str] = []
+        opened: set[str] = set()
+        changed: dict[tuple[str, str], str] = {}
+        made: dict[str, str] = {}
+        if not _external_provider_run(_run_inference_request(run)):
+            from core.rag.pdf_worker import stop_when
+
+            cancelled = self._cancel_event(run["id"])
+            finished = threading.Event()
+            reading = asyncio.to_thread(
+                _read_chat_files, run["threadId"], run["userMessageId"], changed, made
+            )
+            try:
+                with stop_when(lambda: finished.is_set() or cancelled.is_set()):
+                    await asyncio.wait_for(reading, _CHAT_FILES_SECONDS)
+            except Exception:
+                logger.debug("research.chat_files_unreadable run_id=%s", run["id"], exc_info = True)
+            finally:
+                finished.set()
+            changed, made = dict(changed), dict(made)
         attachments = await asyncio.to_thread(
-            _research_attachments, run["threadId"], run["userMessageId"], question
+            _research_attachments, run["threadId"], run["userMessageId"], question, changed
         )
         question_urls = [
             url
-            for url in dict.fromkeys(
-                _question_url(text, match)
-                for text in dict.fromkeys((user_text, question))
-                for match in _QUESTION_URL.finditer(text)
-            )
+            for url in _linked_pages(user_text, question)
             if check_url_access(url, website_policy)[0]
         ]
+        explicit = set(question_urls)
+        if question_urls:
+            message = await asyncio.to_thread(
+                get_chat_message, run["threadId"], run["userMessageId"]
+            )
+            typed = _typed_text(message or {})
+            for paste in run["config"].get("inlinePastes") or ():
+                if not _is_link_list(paste):
+                    typed = typed.replace(paste, " ")
+            if typed.strip() and typed != user_text:
+                for _, attachment in _message_attachments(message):
+                    body = pasted_text_body(content_to_text(attachment.get("content")))
+                    if body and _is_link_list(body):
+                        typed += "\n" + body
+                explicit = set(_linked_pages(typed, question if question != user_text else ""))
+                question_urls.sort(key = lambda url: url not in explicit)
         reset = db.prepare_execution_resume if resuming else db.reset_execution_steps
         written = await asyncio.to_thread(reset, run["id"], self.worker_id)
         await self._check_worker_write(run["id"], written)
@@ -2971,6 +3653,8 @@ class ResearchSupervisor:
             for url, (read_to, total) in (result.get("partlyRead") or {}).items():
                 fetched.add((url, 0))
                 _mark_page_read(unread, url, read_to, total)
+            not_opened.extend(result.get("notOpened") or ())
+            opened.update(result.get("opened") or ())
             if step.get("status") != "completed":
                 step_error = _preferred_step_error(step_error, str(result.get("error") or ""))
                 continue
@@ -3023,11 +3707,8 @@ class ResearchSupervisor:
                     document_source_keys.add(source_key)
                     document_sources.append({**source, "stepPosition": step["position"]})
                 accepted_rag_sources.append(source)
-            rag_evidence = "\n".join(
-                f"{item.get('filename') or 'Document'}: "
-                f"{item.get('text') or item.get('snippet') or ''}"
-                for item in accepted_rag_sources
-                if item.get("kind") != "mcp"
+            rag_evidence = _passages_text(
+                [item for item in accepted_rag_sources if item.get("kind") != "mcp"]
             )
             mcp_evidence = _mcp_evidence(
                 [item for item in accepted_rag_sources if item.get("kind") == "mcp"]
@@ -3035,17 +3716,18 @@ class ResearchSupervisor:
             # unscraped searches save no excerpt, so completed steps may resume without evidence.
             if web_evidence or rag_evidence or mcp_evidence:
                 completed_steps += 1
+            rag_part = _with_sources(
+                f"Knowledge base:\n{_truncate_evidence(rag_evidence, _MAX_SEARCH_PASSAGES_CHARS)}"
+                f"{mcp_evidence}",
+                accepted_rag_sources,
+            )
             title = str(step.get("title") or "Recovered research step")
             heading = f"### {title} ({action})\nInput: {argument}"
             if action == "fetch":
                 _add_page_note(notes, page_notes, argument, heading, f"Result:\n{web_evidence}")
             else:
                 notes.append(
-                    (
-                        heading,
-                        f"Result:\n{web_evidence}",
-                        f"Knowledge base:\n{rag_evidence}{mcp_evidence}",
-                    )
+                    (heading, f"Result:\n{web_evidence}", rag_part)
                     if rag_evidence or mcp_evidence
                     else f"{heading}\nResult:\n{web_evidence}"
                 )
@@ -3060,15 +3742,16 @@ class ResearchSupervisor:
         )
         for position in range(start_position, max_steps):
             await self._check_active(run["id"])
+            pending = _unused_seed_actions(run["plan"], used_queries)
+            reserved = min(len(pending), max(1, max_steps // 3))
             linked_url = (
-                next(
-                    (url for url in question_urls if (url, 0) not in fetched),
-                    None,
-                )
+                next((url for url in question_urls if (url, 0) not in fetched), None)
                 if len(sources) < max_sources
                 else None
             )
-            if linked_url is not None:
+            if linked_url and linked_url not in explicit and max_steps - position <= reserved:
+                action = pending[0]
+            elif linked_url is not None:
                 action = {"action": "fetch", "title": "Reading the linked page", "url": linked_url}
             else:
                 read_on_marks = {
@@ -3210,9 +3893,8 @@ class ResearchSupervisor:
             # Never past the unread part: a skipped gap would lead back to a start already fetched.
             start = min(start, read_to)
             # A repeated fetch reads on only while every planned search still has a step.
-            planned = len(_unused_seed_actions(run["plan"], used_queries))
             seen = action["action"] == "fetch" and (start < read_to or (argument, start) in fetched)
-            if seen and max_steps - position > planned:
+            if seen and max_steps - position > len(pending):
                 start = read_to
                 seen = (argument, start) in fetched
             if seen or (action["action"] == "search" and argument in used_queries):
@@ -3252,6 +3934,8 @@ class ResearchSupervisor:
             mcp_sources = []
             page_part: dict[str, Any] = {}
             page_out: dict[str, Any] = {}
+            refused: list[str] = []
+            read_hosts: list[str] = []
             if action["action"] == "fetch":
                 fetched.add((argument, start))
                 page_part = {"start": start} if start else {}
@@ -3264,7 +3948,12 @@ class ResearchSupervisor:
                     website_policy = website_policy,
                     page_chars = _MAX_STEP_RESULT_CHARS,
                     page_out = page_out,
+                    agreed_site = partial(agreed_site, refused),
                 )
+                if page_out.get("read"):
+                    refused.clear()
+                    if page_out.get("host"):
+                        read_hosts.append(page_out["host"])
                 rag_result = ""
             else:
                 used_queries.add(argument)
@@ -3338,12 +4027,7 @@ class ResearchSupervisor:
                     document_sources.append({**source, "stepPosition": position})
                 accepted_rag_sources.append(source)
             if accepted_rag_sources:
-                rag_result = "\n\n".join(
-                    f"Document: {source.get('filename') or 'Document'}"
-                    f"{', page ' + str(source.get('page')) if source.get('page') is not None else ''}\n"
-                    f"{source.get('text') or source.get('snippet') or ''}"
-                    for source in accepted_rag_sources
-                )
+                rag_result = _passages_text(accepted_rag_sources)
             elif rag_sources:
                 # Uncataloged chunks lose citations; text-only replies with no chunks are kept.
                 rag_result = ""
@@ -3430,6 +4114,9 @@ class ResearchSupervisor:
                     tool_timeout = tool_timeout,
                     website_policy = website_policy,
                     unread = unread,
+                    agreed_site = agreed_site,
+                    not_opened = refused,
+                    opened = read_hosts,
                 )
                 fetched.update((url, 0) for url in scraped_urls)
                 partly_read = {url: unread[url] for url in scraped_urls if url in unread}
@@ -3445,7 +4132,10 @@ class ResearchSupervisor:
             )
             heading = f"### {action['title']} ({action['action']})\nInput: {argument}"
             web_part = f"Result:\n{result}"
-            rag_part = f"Knowledge base:\n{_truncate_evidence(rag_result, 6000)}{mcp_evidence}"
+            rag_part = _with_sources(
+                f"Knowledge base:\n{_truncate_evidence(rag_result, _MAX_SEARCH_PASSAGES_CHARS)}{mcp_evidence}",
+                rag_sources,
+            )
             # Text-only knowledge replies stay behind web results, so they are cut first.
             if action["action"] == "fetch" and not step_failed:
                 _add_page_note(notes, page_notes, argument, heading, web_part)
@@ -3475,10 +4165,14 @@ class ResearchSupervisor:
                     else {}
                 ),
                 **page_part,
+                **({"notOpened": refused} if refused else {}),
+                **({"opened": read_hosts} if read_hosts else {}),
                 **({"researchState": research_state} if research_state else {}),
                 # tool_failed too: a tool error that RAG rescued still records why.
                 **({"error": clean_result[:500]} if tool_failed or step_failed else {}),
             }
+            not_opened.extend(refused)
+            opened.update(read_hosts)
             await self._check_active(run["id"])
             written = await asyncio.to_thread(
                 db.upsert_execution_step,
@@ -3510,15 +4204,38 @@ class ResearchSupervisor:
         await self._check_active(run["id"])
         no_evidence = f"No research step gathered any evidence. {step_error}".rstrip()
         pictures = await asyncio.to_thread(_research_pictures, run)
+        documents: dict[str, list[dict]] = {}
+        inventory = {}
+        if (run["config"].get("ragScope") or {}).get("thread_id"):
+            try:
+                documents, inventory = await asyncio.to_thread(_thread_documents, run, question)
+            except Exception:
+                logger.warning("research.documents_unreadable run_id=%s", run["id"], exc_info = True)
+        inline = {}
+        pastes = run["config"].get("inlinePastes")
+        if pastes and not _external_provider_run(_run_inference_request(run)):
+            for text in pastes:
+                if text and text in user_text and not any(text in body for body in attachments):
+                    inline[text] = "Pasted text"
+                    if text not in question:
+                        attachments[text] = "Pasted text"
         attachments_are_only_evidence = pictures_are_only_evidence = False
+        documents_are_only_evidence = False
         if not completed_steps and not sources and not document_sources:
             # Not deduplicated: a paste already inlined in the question is still user material.
             attached = await asyncio.to_thread(
-                _research_attachments, run["threadId"], run["userMessageId"], ""
+                _research_attachments, run["threadId"], run["userMessageId"], "", changed
             )
+            attached.update(inline)
             readable = [t for t in attached if _ATTACHMENT_WRAPPER_LINE.sub("", t).strip()]
+            if not readable and made:
+                readable = [t for t in made if _ATTACHMENT_WRAPPER_LINE.sub("", t).strip()]
+                attachments.update({text: made[text] for text in readable})
+                made.clear()
             if readable:
                 attachments_are_only_evidence = all(text in attachments for text in readable)
+            elif documents:
+                documents_are_only_evidence = True
             elif pictures and await asyncio.to_thread(_run_reads_pictures, run):
                 pictures_are_only_evidence = True
             else:
@@ -3579,12 +4296,11 @@ class ResearchSupervisor:
             document_source_catalog,
             _cut_messages(conversation_context),
             json.dumps(research_state, ensure_ascii = False),
-            _bounded_synthesis_evidence(notes),
         ]
         window = _prompt_char_budget(
             synthesis_max_tokens,
             _run_inference_request(run),
-            published = await _published_context_length(run) if attachments else None,
+            published = await _published_context_length(run) if attachments or documents else None,
         )
         # The audit is written after attachments are fitted, then joins them in the report prompt.
         audit_room = int(_SYNTHESIS_AUDIT_MAX_TOKENS * _SYNTHESIS_EVIDENCE_CHARS_PER_TOKEN)
@@ -3601,12 +4317,12 @@ class ResearchSupervisor:
             )
             // 2,
         )
+        file_room = note_cost = 0
+        if attachments or documents:
+            file_room = (window or 0) - audit_room - sum(map(_prompt_cost, beside_attachments))
+            note_cost = _prompt_cost(_bounded_synthesis_evidence(notes))
         attachment_text = (
-            _fit_attachments(
-                list(attachments),
-                (window or 0) - audit_room - sum(map(_prompt_cost, beside_attachments)),
-                attachment_floor,
-            )
+            _fit_attachments(list(attachments), file_room - note_cost, attachment_floor)
             if attachments
             else ""
         )
@@ -3618,6 +4334,105 @@ class ResearchSupervisor:
                 raise ValueError(no_evidence)
             pictures_are_only_evidence = True
 
+        found_notes, found_catalog = notes, document_source_catalog
+        texts, read_whole, cut_file, documents_cost = [], [], (), 0
+        if documents:
+            if window is None and _external_provider_run(_run_inference_request(run)):
+                file_room = math.inf
+            used = _prompt_cost(attachment_text)
+            retrieved = {source.get("documentId") for source in document_sources}
+            for doc_id, pages in sorted(
+                documents.items(), key = lambda pair: len(_passages_text(pair[1]))
+            ):
+                text = _passages_text(pages)
+                candidate, candidate_cost = notes, note_cost
+                if doc_id in retrieved:
+                    candidate = [_without_document(note, doc_id) for note in notes]
+                    candidate_cost = _prompt_cost(_bounded_synthesis_evidence(candidate))
+                more = _unlisted_citations(pages, found_catalog)
+                cost = await self._while_active(
+                    run["id"], _document_cost, text + more, _run_inference_request(run)
+                )
+                if used + cost <= max(file_room - candidate_cost, attachment_floor):
+                    notes, note_cost = candidate, candidate_cost
+                    used += cost
+                    documents_cost += cost
+                    texts.append(text)
+                    read_whole += pages
+            if documents_are_only_evidence and not texts:
+                shortest = min(documents.values(), key = lambda pages: len(_passages_text(pages)))
+                document_room = max(file_room - note_cost, attachment_floor) - used
+                fitted, read_whole = _fit_document(
+                    shortest, _passages_text(shortest), int(document_room), found_catalog
+                )
+                texts = [fitted] if read_whole else []
+                cut_file = (shortest[0]["filename"],)
+        documents_block = "\n\n".join(filter(None, texts))
+        if documents_are_only_evidence and not documents_block:
+            raise ValueError(no_evidence)
+        if documents_block:
+            if more := _unlisted_citations(read_whole, found_catalog):
+                document_source_catalog = f"{found_catalog}\nCitations: {more}".lstrip()
+            documents_block = _shield_untrusted(
+                f"\n\n### The user's documents\nKnowledge base:\n{documents_block}"
+            )
+        # Budgets count a space as one unit, so this stands in for files the tokenizer priced lower.
+        documents_charge = (
+            " " * documents_cost if 0 < documents_cost < len(documents_block) else documents_block
+        )
+
+        made_text = made_block = ""
+
+        def _render(evidence: str, *, pictured: bool = False) -> str:
+            state = "{}" if pictured else state_json
+            audit = (
+                f"<untrusted_synthesis_audit_json>\n{_shield_untrusted(audit_json)}\n"
+                f"</untrusted_synthesis_audit_json>\n\n"
+                if audit_json is not None
+                else ""
+            )
+            return (
+                f"<conversation_context_json>\n{_shield_untrusted(context_json)}\n"
+                f"</conversation_context_json>\n\n"
+                f"<research_question>\n{_shield_untrusted(question)}\n</research_question>\n\n"
+                f"{attachments_block}{made_block}"
+                f"<approved_plan>\n{_shield_untrusted(plan_json)}\n</approved_plan>\n\n"
+                f"<source_catalog>\n{_shield_untrusted(source_catalog) or '(no web sources gathered)'}\n"
+                f"</source_catalog>\n\n"
+                f"{_document_catalog_block(evidence)}"
+                f"<untrusted_research_state_json>\n{_shield_untrusted(state)}\n"
+                f"</untrusted_research_state_json>\n\n{audit}"
+                f"<untrusted_evidence>\n{_shield_untrusted(evidence)}{documents_block}\n"
+                f"</untrusted_evidence>{language_prompt}"
+            )
+
+        def _messages(system_text: str, evidence: str) -> list[dict]:
+            nonlocal made_text, made_block
+            made_block = ""
+            system = {"role": "system", "content": system_text}
+            user = {"role": "user", "content": _render(evidence)}
+            if not made:
+                return [system, user]
+            prompt = "" if attachments else _ATTACHMENTS_PROMPT
+            charged = user["content"].replace(documents_block, documents_charge, 1)
+            used = "".join((system["content"], prompt, charged))
+            chars = 3 * len(used) - 2 * len(used.encode("ascii", "ignore"))
+            room = max(
+                min((window or 0) - _prompt_cost(used), _MAX_MADE_FILES_CHARS),
+                _trimmable_budget(total_budget, chars, _MAX_ATTACHMENT_CHARS),
+            )
+            made_text = _fit_attachments(
+                [("Files saved in this chat, as they are now:", *made)], room, 0
+            )
+            if len(made_text) < min(_MIN_SYNTHESIS_EVIDENCE_CHARS, sum(map(len, made))):
+                return [system, user]
+            made_block = (
+                f"<user_attachments>\n{_shield_untrusted(made_text)}\n</user_attachments>\n\n"
+            )
+            system["content"] += prompt
+            user["content"] = _render(evidence)
+            return [system, user]
+
         def _attachments_block() -> str:
             if not attachment_text:
                 return ""
@@ -3627,9 +4442,28 @@ class ResearchSupervisor:
 
         attachments_block = _attachments_block()
 
-        def _shorten_attachments(messages: list[dict]) -> bool:
+        def _shorten_attachments(messages: list[dict], evidence: str) -> bool:
             """Some scripts, rate limits and slow machines need less than the window."""
-            nonlocal attachment_text, attachments_block
+            nonlocal attachment_text, attachments_block, made_block
+            if made_block:
+                logger.warning("research.made_files_dropped run_id=%s", run["id"], exc_info = True)
+                made.clear()
+                made_block = ""
+                messages[1]["content"] = _render(evidence)
+                return True
+            if documents_are_only_evidence and len(read_whole) > 1:
+                nonlocal documents_block, documents_charge, cut_file
+                half = len(read_whole) // 2
+                last, dropped = read_whole[half - 1 : half + 1]
+                del read_whole[half:]
+                split = last["documentId"] == dropped["documentId"]
+                cut_file = (last["filename"],) if split else ()
+                documents_block = _shield_untrusted(
+                    "\n\n### The user's documents\nKnowledge base:\n" + _passages_text(read_whole)
+                )
+                documents_charge = documents_charge[: len(documents_block)]
+                messages[1]["content"] = _render(evidence)
+                return True
             if attachment_floor <= 0 or len(attachment_text) <= attachment_floor:
                 return False
             logger.warning(
@@ -3638,39 +4472,100 @@ class ResearchSupervisor:
                 len(attachment_text),
                 exc_info = True,
             )
-            whole = attachments_block
             attachment_text = _bounded_synthesis_evidence(list(attachments), attachment_floor)
             attachments_block = _attachments_block()
-            messages[1]["content"] = messages[1]["content"].replace(whole, attachments_block, 1)
+            messages[1]["content"] = _render(evidence)
             return True
+
+        def _present(evidence: str) -> list[dict]:
+            included = getattr(evidence, "included", ())
+            return [
+                source
+                for source in document_sources
+                if source.get("kind") == "mcp" or _passage_id(source) in included
+            ] + read_whole
+
+        def _document_catalog_block(evidence: str) -> str:
+            whole = set(map(_document_source_citation, read_whole))
+            room, listed = len(found_catalog), []
+            for citation in dict.fromkeys(map(_document_source_citation, _present(evidence))):
+                if citation not in whole:
+                    room -= len(citation) + 1
+                    if room < 0:
+                        continue
+                listed.append(citation)
+            entries = _shield_untrusted("\n".join(listed))
+            return (
+                f"<document_source_catalog>\n{entries or '(no document sources gathered)'}\n"
+                f"</document_source_catalog>\n\n"
+            )
+
+        def _drop_documents(
+            messages: list[dict], evidence: str, payloads: list[dict], scaffold: str
+        ) -> str:
+            nonlocal notes, documents_block, documents_charge, document_source_catalog
+            logger.warning("research.documents_dropped run_id=%s", run["id"], exc_info = True)
+            fixed = (
+                len(scaffold)
+                - len(documents_charge)
+                - len(document_source_catalog)
+                + len(found_catalog)
+            )
+            fitted, _ = _fit_synthesis_context(
+                found_notes,
+                payloads,
+                fixed,
+                _run_inference_request(run),
+                expand = False,
+            )
+            document_source_catalog = found_catalog
+            notes, documents_block, documents_charge = found_notes, "", ""
+            read_whole.clear()
+            messages[1]["content"] = _render(fitted)
+            return fitted
+
+        def _shorten_evidence(
+            messages: list[dict],
+            evidence: str,
+            payloads: list[dict],
+            scaffold: str,
+            refused: Exception | None = None,
+        ) -> str:
+            shorter, _ = _fit_synthesis_context(
+                notes, payloads, len(scaffold), _run_inference_request(run), expand = False
+            )
+            if len(shorter) >= len(evidence):
+                return evidence
+            logger.warning(
+                "research.evidence_shortened run_id=%s chars=%s",
+                run["id"],
+                len(evidence),
+                exc_info = refused,
+            )
+            messages[1]["content"] = _render(shorter)
+            return shorter
 
         async def _stream_with_pictures(messages: list[dict], evidence: str, **kwargs: Any):
             from core.inference.orchestrator import routed_slot
             from core.scheduled_tasks.scheduler import serving_model_reads_pictures
 
+            nonlocal included_evidence
+            included_evidence = evidence
             while pictures:
                 routed = routed_slot.set(await asyncio.to_thread(_kept_slot, run))
                 try:
                     if not serving_model_reads_pictures():
                         break
-                    cancel = self._cancel_event(run["id"])
-                    count = asyncio.create_task(
-                        asyncio.to_thread(_count_pictures, pictures, cancel)
+                    await self._while_active(
+                        run["id"], _count_pictures, pictures, self._cancel_event(run["id"])
                     )
-                    try:
-                        while not count.done():
-                            await asyncio.wait({count}, timeout = 0.2)
-                            if cancel.is_set():
-                                raise RunCancelled()
-                            if not count.done():
-                                await self._check_active(run["id"])
-                        count.result()
-                    finally:
-                        if not count.done():
-                            count.cancel()
                     # Re-read: the model can be loaded or changed between audit and report.
                     loaded = _prompt_char_budget(synthesis_max_tokens, _run_inference_request(run))
-                    shown = _with_pictures(messages, pictures, notes, evidence, loaded)
+                    if loaded is not None:
+                        loaded += len(documents_block) - len(documents_charge)
+                    shown, included_evidence = _with_pictures(
+                        messages, pictures, notes, evidence, loaded, _render
+                    )
                     if shown is messages:
                         break
                     return await self._stream_completion(run, shown, **kwargs)
@@ -3688,61 +4583,37 @@ class ResearchSupervisor:
                 await self._check_active(run["id"])
             if pictures_are_only_evidence and kwargs["phase"] != "synthesis_audit":
                 raise ValueError(no_evidence)
+            included_evidence = evidence
             return await self._stream_completion(run, messages, **kwargs)
 
-        audit_scaffold_chars = (
-            len(audit_system)
-            + len(attachments_block)
-            + len(question)
-            + len(plan_json)
-            + len(source_catalog)
-            + len(document_source_catalog)
+        audit_scaffold = (
+            audit_system
+            + attachments_block
+            + documents_charge
+            + question
+            + plan_json
+            + source_catalog
+            + document_source_catalog
         )
         audit_evidence_text, [audit_state_json] = _fit_synthesis_context(
             notes,
             [research_state],
-            audit_scaffold_chars,
+            len(audit_scaffold),
             _run_inference_request(run),
+            fixed_cost = _prompt_cost(audit_scaffold),
         )
         audit_conversation_context = _fit_conversation_context(
             conversation_context,
             _trimmable_budget(
                 total_budget,
-                audit_scaffold_chars + len(audit_evidence_text) + len(audit_state_json),
+                len(audit_scaffold) + len(audit_evidence_text) + len(audit_state_json),
                 _MAX_CONTEXT_PROMPT_COST,
             ),
         )
-        audit_messages = [
-            {
-                "role": "system",
-                "content": audit_system,
-            },
-            {
-                "role": "user",
-                "content": (
-                    f"<conversation_context_json>\n"
-                    f"{_shield_untrusted(audit_conversation_context)}\n"
-                    f"</conversation_context_json>\n\n"
-                    f"<research_question>\n{_shield_untrusted(question)}\n"
-                    f"</research_question>\n\n"
-                    f"{attachments_block}"
-                    f"<approved_plan>\n"
-                    f"{_shield_untrusted(plan_json)}\n"
-                    f"</approved_plan>\n\n"
-                    f"<source_catalog>\n"
-                    f"{_shield_untrusted(source_catalog) or '(no web sources gathered)'}\n"
-                    f"</source_catalog>\n\n"
-                    f"<document_source_catalog>\n"
-                    f"{_shield_untrusted(document_source_catalog) or '(no document sources gathered)'}\n"
-                    f"</document_source_catalog>\n\n"
-                    f"<untrusted_research_state_json>\n"
-                    f"{_shield_untrusted(audit_state_json)}\n"
-                    f"</untrusted_research_state_json>\n\n"
-                    f"<untrusted_evidence>\n{_shield_untrusted(audit_evidence_text)}\n"
-                    f"</untrusted_evidence>"
-                ),
-            },
-        ]
+        context_json, state_json = audit_conversation_context, audit_state_json
+        audit_json, language_prompt = None, ""
+        included_evidence = audit_evidence_text
+        audit_messages = _messages(audit_system, audit_evidence_text)
         while True:
             try:
                 (
@@ -3762,9 +4633,20 @@ class ResearchSupervisor:
                 break
             except (RunCancelled, LeaseLost):
                 raise
-            except Exception:
-                if not _shorten_attachments(audit_messages):
-                    raise
+            except Exception as exc:
+                if documents_block and not documents_are_only_evidence:
+                    audit_evidence_text = _drop_documents(
+                        audit_messages, audit_evidence_text, [research_state], audit_scaffold
+                    )
+                else:
+                    refused_evidence = audit_evidence_text
+                    audit_evidence_text = _shorten_evidence(
+                        audit_messages, refused_evidence, [research_state], audit_scaffold, exc
+                    )
+                    if audit_evidence_text == refused_evidence and not _shorten_attachments(
+                        audit_messages, audit_evidence_text
+                    ):
+                        raise
             await self._check_active(run["id"])
         synthesis_audit: dict[str, Any] = {}
         for candidate in (audit_response, audit_reasoning):
@@ -3774,36 +4656,28 @@ class ResearchSupervisor:
                 synthesis_audit = _normalize_synthesis_audit(
                     _parse_json_object(candidate),
                     {source["url"] for source in sources},
-                    _allowed_document_citations(document_sources),
+                    _allowed_document_citations(_present(included_evidence)),
                 )
                 if synthesis_audit:
                     break
             except (ValueError, json.JSONDecodeError):
                 continue
         language_prompt = await asyncio.to_thread(
-            _language_prompt, run, question, "the whole report"
+            _language_prompt, run, question, "the whole report", report = True
         )
-        report_scaffold_chars = (
-            len(report_system)
-            + len(language_prompt)
-            + len(attachments_block)
-            + len(question)
-            + len(plan_json)
-            + len(source_catalog)
-            + len(document_source_catalog)
-        )
-        evidence_room = (
-            _prompt_char_budget(synthesis_max_tokens, _run_inference_request(run)) or 0
-        ) - _prompt_cost(
+        report_scaffold = (
             report_system
             + language_prompt
             + attachments_block
+            + documents_charge
             + question
             + plan_json
             + source_catalog
             + document_source_catalog
-            + conversation_context
         )
+        evidence_room = (
+            _prompt_char_budget(synthesis_max_tokens, _run_inference_request(run)) or 0
+        ) - _prompt_cost(report_scaffold + conversation_context)
         if (
             _loaded_context_length(_run_inference_request(run)) or 0
         ) <= _LONG_EVIDENCE_ABOVE_TOKENS:
@@ -3811,9 +4685,10 @@ class ResearchSupervisor:
         evidence_text, [synthesis_audit_json, synthesis_state_json] = _fit_synthesis_context(
             notes,
             [synthesis_audit, research_state],
-            report_scaffold_chars,
+            len(report_scaffold),
             _run_inference_request(run),
             evidence_room,
+            _prompt_cost(report_scaffold),
         )
         beside_history = [
             report_system,
@@ -3830,12 +4705,12 @@ class ResearchSupervisor:
         if window is not None:
             # Files were fitted by cost; for the rest, 3 bytes of UTF-8 are about one token.
             beside_bytes = sum(len(part.encode("utf-8", "replace")) for part in beside_history)
-            report_room = window - _prompt_cost(attachments_block) - beside_bytes
+            report_room = window - _prompt_cost(attachments_block + documents_charge) - beside_bytes
         synthesis_conversation_context = _fit_conversation_context(
             conversation_context,
             _trimmable_budget(
                 total_budget,
-                report_scaffold_chars
+                len(report_scaffold)
                 + len(evidence_text)
                 + len(synthesis_audit_json)
                 + len(synthesis_state_json),
@@ -3843,69 +4718,46 @@ class ResearchSupervisor:
             ),
             report_room,
         )
-        synthesis_messages = [
-            {
-                "role": "system",
-                "content": report_system,
-            },
-            {
-                "role": "user",
-                "content": (
-                    f"<conversation_context_json>\n"
-                    f"{_shield_untrusted(synthesis_conversation_context)}\n"
-                    f"</conversation_context_json>\n\n"
-                    f"<research_question>\n{_shield_untrusted(question)}\n"
-                    f"</research_question>\n\n"
-                    f"{attachments_block}"
-                    f"<approved_plan>\n{_shield_untrusted(plan_json)}\n"
-                    f"</approved_plan>\n\n"
-                    f"<source_catalog>\n{_shield_untrusted(source_catalog) or '(no web sources gathered)'}\n"
-                    f"</source_catalog>\n\n"
-                    f"<document_source_catalog>\n"
-                    f"{_shield_untrusted(document_source_catalog) or '(no document sources gathered)'}\n"
-                    f"</document_source_catalog>\n\n"
-                    f"<untrusted_research_state_json>\n"
-                    f"{_shield_untrusted(synthesis_state_json)}\n"
-                    f"</untrusted_research_state_json>\n\n"
-                    f"<untrusted_synthesis_audit_json>\n"
-                    f"{_shield_untrusted(synthesis_audit_json)}\n"
-                    f"</untrusted_synthesis_audit_json>\n\n"
-                    f"<untrusted_evidence>\n{_shield_untrusted(evidence_text)}\n"
-                    f"</untrusted_evidence>"
-                    f"{language_prompt}"
-                ),
-            },
-        ]
-
-        def _shorten_evidence(refused: Exception | None = None) -> bool:
-            nonlocal evidence_text
-            shorter, _ = _fit_synthesis_context(
-                notes,
-                [synthesis_audit, research_state],
-                report_scaffold_chars,
-                _run_inference_request(run),
-            )
-            if len(shorter) >= len(evidence_text):
-                return False
-            logger.warning(
-                "research.evidence_shortened run_id=%s chars=%s",
-                run["id"],
-                len(evidence_text),
-                exc_info = refused,
-            )
-            synthesis_messages[1]["content"] = synthesis_messages[1]["content"].replace(
-                _shield_untrusted(evidence_text), _shield_untrusted(shorter), 1
-            )
-            evidence_text = shorter
-            return True
+        context_json, state_json = synthesis_conversation_context, synthesis_state_json
+        audit_json = synthesis_audit_json
+        included_evidence = evidence_text
+        synthesis_messages = _messages(report_system, evidence_text)
 
         def _delivered(draft: str) -> str:
             """What the reader would get: a model out of budget pads with citations validation drops."""
+            read_ids = {source["documentId"] for source in read_whole}
+            covered = Counter(
+                source.get("documentId")
+                for source in document_sources
+                if source.get("documentId") in inventory
+                and source.get("documentId") not in read_ids
+                and (snippet := (source.get("snippet") or "").rstrip())
+                and not snippet.endswith("[Evidence truncated]")
+                and _passage_id(source) in getattr(included_evidence, "complete", ())
+            )
             return _with_partly_read_note(
-                _validate_report(draft, sources, document_sources),
+                _with_not_opened_note(
+                    _validate_report(draft, sources, _present(included_evidence)),
+                    [site for site in not_opened if site not in opened],
+                ),
                 sources,
                 unread,
-                *(name for text, name in attachments.items() if text not in attachment_text),
+                *(
+                    name
+                    for i, name in enumerate(attachments.values())
+                    if i not in getattr(attachment_text, "full_notes", ())
+                ),
+                *cut_file,
+                *(
+                    name
+                    for text, name in made.items()
+                    if made_block and text not in made_text and os.path.basename(name) in draft
+                ),
+                searched = [
+                    name
+                    for doc_id, (name, count) in inventory.items()
+                    if doc_id not in read_ids and covered[doc_id] < count
+                ],
             )
 
         def _keep_draft(
@@ -3966,8 +4818,26 @@ class ResearchSupervisor:
                         exc_info = True,
                     )
                     synthesis_max_tokens = _SYNTHESIS_MAX_TOKENS
-                elif not (_shorten_evidence(exc) or _shorten_attachments(synthesis_messages)):
-                    raise
+                elif documents_block and not documents_are_only_evidence:
+                    evidence_text = _drop_documents(
+                        synthesis_messages,
+                        evidence_text,
+                        [synthesis_audit, research_state],
+                        report_scaffold,
+                    )
+                else:
+                    refused_evidence = evidence_text
+                    evidence_text = _shorten_evidence(
+                        synthesis_messages,
+                        refused_evidence,
+                        [synthesis_audit, research_state],
+                        report_scaffold,
+                        exc,
+                    )
+                    if evidence_text == refused_evidence and not _shorten_attachments(
+                        synthesis_messages, evidence_text
+                    ):
+                        raise
             await self._check_active(run["id"])
         asked_back = (
             follows_assistant and synthesis_finish_reason != "length" and _asks_back(report)
@@ -3984,12 +4854,18 @@ class ResearchSupervisor:
                 inference = _run_inference_request(run),
             ):
                 # A request that fits can still leave no room for the report.
-                _shorten_evidence()
+                evidence_text = _shorten_evidence(
+                    synthesis_messages,
+                    evidence_text,
+                    [synthesis_audit, research_state],
+                    report_scaffold,
+                )
             recovery_reason = (
                 "exhausted its output budget"
                 if synthesis_finish_reason == "length"
                 else "did not return a safely identifiable final report"
             )
+            prior_evidence = included_evidence
             recovery_messages = [
                 {
                     **synthesis_messages[0],
@@ -4003,7 +4879,9 @@ class ResearchSupervisor:
                 },
                 synthesis_messages[1],
             ]
-            recovery_max_tokens = _resolve_max_tokens(
+            recovery_max_tokens = await self._while_active(
+                run["id"],
+                _resolve_max_tokens,
                 synthesis_max_tokens,
                 _run_inference_request(run),
                 recovery_messages,
@@ -4039,7 +4917,10 @@ class ResearchSupervisor:
             recovered = _select_synthesis_report(recovered_report, recovery_reasoning)
             # An asked-back draft may be a whole report that ends in a question, so only a longer retry replaces it.
             comparable_recovered = _delivered(recovered)
+            recovery_evidence = included_evidence
+            included_evidence = prior_evidence
             comparable_report = _delivered(report)
+            included_evidence = recovery_evidence
             recovered_whole = (
                 bool(comparable_recovered)
                 and recovery_finish_reason in _NATURAL_FINISH_REASONS
@@ -4047,12 +4928,17 @@ class ResearchSupervisor:
             )
             take_recovery = recovered_whole or len(comparable_recovered) >= len(comparable_report)
             requested_max_tokens = recovery_max_tokens
+            discarded = synthesis_usage if take_recovery else recovery_usage
+            await asyncio.to_thread(_count_undelivered, run, discarded)
             if take_recovery:
                 report = recovered
                 synthesis_finish_reason = recovery_finish_reason
                 synthesis_usage = recovery_usage
             else:
-                requested_max_tokens = _resolve_max_tokens(
+                included_evidence = prior_evidence
+                requested_max_tokens = await self._while_active(
+                    run["id"],
+                    _resolve_max_tokens,
                     synthesis_max_tokens,
                     _run_inference_request(run),
                     synthesis_messages,
@@ -4067,6 +4953,7 @@ class ResearchSupervisor:
                 ).rstrip(".")
         delivered = _delivered(report)
         if not delivered:
+            await asyncio.to_thread(_count_undelivered, run, synthesis_usage)
             raise ValueError(
                 "Local model returned no safely identifiable final report. Disable thinking or "
                 "use a compatible chat template and retry."
@@ -4084,6 +4971,19 @@ class ResearchSupervisor:
         if not renewed:
             await self._check_active(run["id"])
             raise LeaseLost()
+        listed = {(source.get("documentId"), source.get("page")) for source in document_sources}
+        shown = [page for page in read_whole if _document_source_citation(page) in report]
+        named = {source.get("documentId") for source in [*document_sources, *shown]}
+        for _, pages in groupby(read_whole, lambda page: page["documentId"]):
+            first = next(pages)
+            if first["documentId"] not in named:
+                shown.append(first)
+        for source in shown:
+            if (source["documentId"], source["page"]) not in listed:
+                written = await asyncio.to_thread(
+                    db.upsert_document_source, run["id"], 0, source, self.worker_id
+                )
+                await self._check_worker_write(run["id"], written)
         await asyncio.to_thread(
             _update_assistant,
             run,
@@ -4093,7 +4993,10 @@ class ResearchSupervisor:
             reasoning,
             self.worker_id,
         )
-        actual_status = await self._finish_terminal(run["id"], "completed", None, report)
+        report_usage = await asyncio.to_thread(_report_usage, run, synthesis_usage)
+        actual_status = await self._finish_terminal(
+            run["id"], "completed", None, report, report_usage
+        )
         if actual_status is None:
             raise LeaseLost()
         run = await asyncio.to_thread(db.get_run, run["id"])

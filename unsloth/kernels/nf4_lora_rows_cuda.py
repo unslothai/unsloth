@@ -6,12 +6,14 @@ import ctypes
 import functools
 import math
 import os
+import sys
 import threading
 
 import torch
 
 from ..rocm_build import is_rocm_torch
 from . import cuda_runtime as C
+from ..out_of_memory import out_of_memory_errors
 
 __all__ = ["nf4_lora_rows", "nf4_lora_linear", "nf4_base_linear", "takes", "MAX_ROWS", "STATS"]
 
@@ -20,15 +22,17 @@ MAX_RANK = 64
 STATS = {"calls": 0, "refused": 0}  # refused: 4-bit decode calls with LoRA left to the slower route
 _ENV = os.environ.get("UNSLOTH_NF4_LORA_ROWS_CUDA", "1")
 # Most rows per compute capability where whole steps were timed: (with LoRA, the base alone).
-_ROWS = {75: (32, 0), 86: (32, 0), 89: (32, 0), 120: (32, 0)}
-# Fewest rows, where one row is not faster than base and LoRA one by one over a whole step.
-_LEAST = {75: 2, 120: 2}
+_ROWS = {75: (32, 64), 80: (32, 32), 86: (32, 64), 89: (32, 64), 120: (32, 64)}
+# Fewest rows, in the same pairs: with fewer, base and LoRA one by one, or bitsandbytes, are as fast.
+_LEAST = {75: (2, 2), 80: (2, 2), 86: (1, 1), 89: (1, 3), 120: (2, 2)}
 _FAILED = []
 _KERNELS = {}
 _LAUNCHING = (
     threading.Lock()
 )  # setting a launch's values and launching is more than one step of Python
 _TAKES = {}
+_CURRENT_STREAM = getattr(torch._C, "_cuda_getCurrentStream", None)
+_CURRENT_DEVICE = getattr(torch._C, "_cuda_getDevice", None)
 
 _BODY = r"""
 #define LEVEL (BF16 ? 1.4367135f : 1.3661925f)
@@ -280,13 +284,29 @@ def _balanced(rows, blocks, N, K, rank_tiles, processors):
     return best[1]
 
 
+def _stand_in():
+    """Without the bitsandbytes package our stand-in answers to its name."""
+    return bool(getattr(sys.modules.get("bitsandbytes"), "__unsloth_shim__", False))
+
+
+def _many_rows(rows):
+    """T4 without bitsandbytes, the base alone, 33 to 128 rows: up to 64 rows share an unpacked weight.
+    Heights 5, 6 and 8 only: fewer kernels."""
+    tall = -(rows // (rows // -8))
+    return (4 if tall == 5 else 2), 4, 0, 0, tall + (tall == 7)
+
+
 @functools.lru_cache(maxsize = 4096)
 def _layout(M, N, K, rank_tiles, capability, processors):
     """((column tiles, splits of K, read ahead, X @ A before, tiles of 8 rows), blocks of rows) for one shape."""
     rows = -(M // -8)
     blocks = -(rows // -4)
-    if capability >= 80:
+    if capability == 80 and rows > 8 and rank_tiles == 0:
+        config = 2, 8, 0, 0, -(rows // -blocks)  # A100: fewer, taller blocks than _balanced takes
+    elif capability >= 80:
         config = _balanced(rows, blocks, N, K, rank_tiles, processors)
+    elif 4 < rows <= 16 and rank_tiles == 0 and K > 1024 and _stand_in():
+        config = _many_rows(rows)
     else:
         config = *_config(N, K), -(rows // -blocks)
     tiles, split, ahead, before, tall = config
@@ -363,7 +383,7 @@ class _Arguments:
         ]
 
     def __call__(self, stream):
-        code = self.launch(
+        arguments = (
             self.function,
             self.blocks,
             self.rows,
@@ -376,7 +396,21 @@ class _Arguments:
             self.pointers,
             None,
         )
-        C.check(code, "cuLaunchKernel")
+        code = self.launch(*arguments)
+        if code:
+            C.launch_failed(code, self.launch, arguments)
+
+
+_STREAMS = {}
+
+
+def _stream():
+    """Cached stream handle: torch builds a Stream object per call, slower than a launch."""
+    key = _CURRENT_STREAM(_CURRENT_DEVICE())
+    handle = _STREAMS.get(key)
+    if handle is None:
+        handle = _STREAMS[key] = torch.cuda.current_stream().cuda_stream
+    return handle
 
 
 class _Launch:
@@ -388,9 +422,12 @@ class _Launch:
         self.main, self.low, self.scratch = main, low, scratch
 
     def __call__(self, x, out, stride, step, M, blocks):
-        current = torch.cuda.current_stream()
-        stream = current.cuda_stream
         low, slots = self.low, self.main.slots
+        if low is None:
+            stream = _stream()
+        else:
+            current = torch.cuda.current_stream()
+            stream = current.cuda_stream
         with _LAUNCHING:
             if low is not None:
                 last = getattr(self.scratch, "_unsloth_stream", current)
@@ -508,12 +545,14 @@ def takes(
     lora = True,
 ):
     """Whether this many rows run in one launch on card `index`: base and LoRA, or the base alone."""
-    return _least_rows(index) <= rows <= _most_rows(index, lora)
+    return _least_rows(index, lora) <= rows <= _most_rows(index, lora)
 
 
 @functools.lru_cache(maxsize = None)
-def _least_rows(index):
-    return 1 if _ENV == "all" or not torch.version.cuda else _LEAST.get(C.arch(index), 1)
+def _least_rows(index, lora):
+    if _ENV == "all" or not torch.version.cuda:
+        return 1
+    return _LEAST.get(C.arch(index), (1, 1))[0 if lora else 1]
 
 
 def _most_rows(index, lora):
@@ -526,7 +565,10 @@ def _most_rows(index, lora):
             elif _ENV.isdigit() and int(_ENV) > 1:
                 rows = min(int(_ENV), MAX_ROWS)
             else:
-                rows = _ROWS.get(C.arch(index), (0, 0))[0 if lora else 1]
+                arch = C.arch(index)
+                rows = _ROWS.get(arch, (0, 0))[0 if lora else 1]
+                if arch == 80 and not lora and _stand_in():
+                    rows = 0  # timed beside the package only
         _TAKES[index, lora] = rows
     return 0 if _FAILED else rows
 
@@ -661,7 +703,10 @@ def nf4_lora_linear(
     ):
         return None
     M = X.shape[0]
-    tensors = _tensors(quant_state)
+    try:
+        tensors = _tensors(quant_state)
+    except AttributeError:  # state2 as a list, from an older bitsandbytes
+        return None
     N, K = (int(n) for n in quant_state.shape)
     rank_tiles = 0 if A is None else -(A.shape[0] // -16)
     arch = C.arch(device.index)
@@ -680,7 +725,7 @@ def nf4_lora_linear(
     if plan is None or plan[0] != key or any(a is not b for a, b in zip(plan[1], tensors)):
         try:
             launch = _checked(X, config, W, quant_state, A, B, scale, bias)
-        except torch.OutOfMemoryError:
+        except out_of_memory_errors():
             raise
         except Exception as error:
             _failed(error)
@@ -719,6 +764,26 @@ def nf4_base_linear(
 ):
     """X [M, K] @ dequant(W).T for M <= MAX_ROWS, or None; vLLM adds the LoRA, so it decides where it pays."""
     return nf4_lora_linear(X, W, quant_state, None, None, 0.0, out = out, base_only = True)
+
+
+def base_plan(M, quant_state, device, dtype, address, bias_address, tensors):
+    """(launch, M, blocks) of the last nf4_base_linear with M rows, for calls that change only X; or None.
+    Another thread may have put its own launch there since."""
+    N, K = (int(n) for n in quant_state.shape)
+    arch = C.arch(device.index)
+    if M == 1 and arch >= 80:
+        config, blocks = _one_row(N, K), 1
+    else:
+        config, blocks = _layout(M, N, K, 0, arch, C.processors(device.index))
+    plan = quant_state.__dict__.get("_unsloth_lora_rows", {}).get((config, 0))
+    if (
+        plan is None
+        or plan[2] is None
+        or plan[0] != (dtype, address, None, None, bias_address, 0.0, 0)
+        or any(a is not b for a, b in zip(plan[1], tensors))
+    ):
+        return None
+    return plan[2], M, blocks
 
 
 def _failed(error):

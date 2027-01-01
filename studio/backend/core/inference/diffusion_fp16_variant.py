@@ -35,6 +35,16 @@ def is_fp16_dtype(dtype: Any) -> bool:
     return str(dtype) in ("torch.float16", "float16")
 
 
+# SDXL's fp16 files hold the same model at half the download, and a bf16 load rounds the fp32 files anyway.
+_BF16_TWIN_FAMILIES = frozenset({"sdxl"})
+
+
+def load_takes_twins(family: Any, dtype: Any) -> bool:
+    if is_fp16_dtype(dtype):
+        return True
+    return str(dtype) in ("torch.bfloat16", "bfloat16") and family in _BF16_TWIN_FAMILIES
+
+
 def is_fp16_twin(rfilename: str) -> bool:
     return bool(_TWIN_SINGLE_RE.match(str(rfilename).rsplit("/", 1)[-1]))
 
@@ -206,6 +216,7 @@ __all__ = [
     "is_default_weight",
     "is_fp16_dtype",
     "is_fp16_twin",
+    "load_takes_twins",
     "local_fp16_variant",
     "plan_fp16_twins",
     "read_model_index",

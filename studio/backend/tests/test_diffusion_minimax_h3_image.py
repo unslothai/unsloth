@@ -112,6 +112,12 @@ def test_a_resident_load_frees_pages_again_once_its_files_are_read(h3i, release,
     plan = pipe._unsloth_h3_plan
     mib = lambda gb: round(gb * 1e9 / 2**20)  # noqa: E731
     assert plan.placement == h3i.PLACE_RESIDENT
+    dit = {
+        (type(m).__name__, False)
+        for m in (pipe.transformer, pipe.transformer.transformer_blocks[0])
+    }
+    assert dit & set(events)
+    events[:] = [event for event in events if event not in dit]
     assert events[1:] == [
         (type(te).__name__, True),
         mib(plan.vae_gb + h3i.activation_gb(2048, 2048)),
@@ -860,6 +866,31 @@ def test_family_routing_and_defaults():
         vf.unsupported_video_checkpoint_reason("MiniMaxAI/MiniMax-H3-Image") or ""
     )
     assert vf.detect_video_family("MiniMaxAI/MiniMax-H3").name == "minimax-h3"
+
+
+@pytest.mark.parametrize("choice", ["static", "fbcache", None])
+def test_backend_reports_unsupported_step_cache(h3i, release, monkeypatch, choice):
+    from core.inference import diffusion_attention
+    from core.inference.diffusion import DiffusionBackend
+    from models.inference import DiffusionStatusResponse
+
+    monkeypatch.setattr(diffusion_attention, "_SDPA_PROBE_CACHE", {})
+    monkeypatch.setenv(h3i.ALLOW_ANY_DEVICE_ENV, "1")
+    root, _ref, te = release
+    te.save_pretrained(str(root / "text_encoder"))
+    backend = DiffusionBackend()
+    try:
+        backend.load_pipeline(str(root), model_kind = "pipeline", transformer_cache = choice)
+        status = DiffusionStatusResponse.model_validate(backend.status())
+        assert status.transformer_cache is None
+        if choice is None:
+            assert "transformer_cache" not in status.resolved
+        else:
+            entry = status.resolved["transformer_cache"]
+            assert entry.requested == choice and entry.value == "off"
+            assert entry.status == "unsupported" and entry.source == "explicit"
+    finally:
+        backend.unload()
 
 
 def test_backend_loads_and_generates(h3i, release, tmp_path, monkeypatch):

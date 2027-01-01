@@ -6,6 +6,7 @@ import { Switch } from "@/components/ui/switch";
 import { useApiMonitorOverlayStore } from "@/features/api-monitor/overlay-store";
 import { getApiMonitor } from "@/features/chat/api/chat-api";
 import type { ApiMonitorResponse } from "@/features/chat/types/api";
+import { monitorModels } from "@/features/monitor/live-history";
 import { useLocale, useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { ActivityIcon } from "@hugeicons/core-free-icons";
@@ -86,7 +87,9 @@ export function MonitorLink({
                     active: active.toLocaleString(locale),
                     recent: recent.toLocaleString(locale),
                     model:
-                      data.active_model ??
+                      monitorModels(data)
+                        .map(({ model }) => model)
+                        .join(", ") ||
                       t("settings.resources.liveMonitor.noModelLoaded"),
                   })}
             </span>

@@ -18,12 +18,16 @@ import subprocess
 import threading
 import time
 import uuid
+import wave
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Iterable, Iterator, Optional
 
 from loggers import get_logger
 from utils.audio_resampler import AudioResampler
+from core.inference.torch_free import torch_absent, torch_required_for
+from utils.code_integrity import refused_library_message
+from utils.media_tracks import PictureClock, UnreadableTrack
 
 logger = get_logger(__name__)
 
@@ -42,6 +46,7 @@ _HF_COMMIT_SHA = re.compile(r"^[0-9a-f]{40}$")
 # Bounds decoded PCM length against crafted uploads exhausting memory.
 _MAX_AUDIO_SECONDS = 30 * 60
 _TARGET_SAMPLE_RATE = 16000
+_LONG_SILENCE_SECONDS = 10
 _STT_WINDOW_SECONDS = 30
 _STT_WINDOW_SILENCE_LOOKBACK_SECONDS = 3
 _STT_ENERGY_FRAME_SECONDS = 0.02
@@ -176,6 +181,15 @@ def _downloaded_file_bytes(
 class SttUnavailableError(RuntimeError):
     """The STT backend (PyTorch/Transformers or PyAV) is not installed."""
 
+    http_status = 501
+
+
+class SttTorchRequiredError(SttUnavailableError):
+    http_status = 400
+
+    def __init__(self) -> None:
+        super().__init__(torch_required_for("Speech-to-text with Transformers"))
+
 
 class SttLoadCancelledError(RuntimeError):
     """An in-flight STT model load was cancelled for training."""
@@ -269,7 +283,7 @@ def normalize_whisper_language(language: Optional[str]) -> Optional[str]:
     if not normalized or normalized == "auto":
         return None
     primary = normalized.split("-", 1)[0]
-    return _WHISPER_LANGUAGE_ALIASES.get(primary, primary)
+    return _WHISPER_LANGUAGE_ALIASES.get(primary) or _LANGUAGE_CODES_BY_NAME.get(primary, primary)
 
 
 # Whisper code -> Qwen3-ASR prompt name (config.support_languages; audio.cpp qwen3_asr/assets.cpp).
@@ -305,6 +319,24 @@ QWEN3_ASR_LANGUAGE_NAMES = {
     "yue": "Cantonese",
     "zh": "Chinese",
 }
+
+_LANGUAGE_CODES_BY_NAME = {
+    name: code
+    for code, name in (
+        entry.split(maxsplit = 1)
+        for entry in """
+        af afrikaans, am amharic, as assamese, az azerbaijani, ba bashkir, be belarusian, bg bulgarian,
+        bn bengali, bo tibetan, br breton, bs bosnian, ca catalan, cy welsh, et estonian, eu basque,
+        fo faroese, gl galician, gu gujarati, ha hausa, haw hawaiian, he hebrew, hr croatian,
+        ht haitian creole, hy armenian, is icelandic, jw javanese, ka georgian, kk kazakh, km khmer,
+        kn kannada, la latin, lb luxembourgish, ln lingala, lo lao, lt lithuanian, lv latvian,
+        mg malagasy, mi maori, ml malayalam, mn mongolian, mr marathi, mt maltese, my myanmar,
+        ne nepali, nn nynorsk, no norwegian, oc occitan, pa punjabi, ps pashto, sa sanskrit, sd sindhi,
+        si sinhala, sk slovak, sl slovenian, sn shona, so somali, sq albanian, sr serbian, su sundanese,
+        sw swahili, ta tamil, te telugu, tg tajik, tk turkmen, tl tagalog, tt tatar, uk ukrainian,
+        ur urdu, uz uzbek, yi yiddish, yo yoruba""".split(",")
+    )
+} | {name.lower(): code for code, name in QWEN3_ASR_LANGUAGE_NAMES.items()}
 
 
 def _stt_quiet_window_end(decoded_audio, start: int, window: int) -> Optional[int]:
@@ -342,7 +374,16 @@ def _known_whisper_languages() -> Optional[frozenset[str]]:
     return frozenset(LANGUAGES)
 
 
+def refuse_download_without_torch(model: Optional[str]) -> None:
+    """Only where the checkpoint could never run: on a Mac a custom id may be MLX, which needs no PyTorch."""
+    from core.inference.stt_mlx import mlx_stt_available
+    if torch_absent() and (resolve_model_id(model) in STT_MODELS or not mlx_stt_available()):
+        raise SttTorchRequiredError()
+
+
 def ensure_stt_available(*, mlx: bool = False) -> None:
+    if not mlx and torch_absent():
+        raise SttTorchRequiredError()
     try:
         import av  # noqa: F401
         if mlx:
@@ -355,7 +396,8 @@ def ensure_stt_available(*, mlx: bool = False) -> None:
     except Exception as exc:
         packages = "MLX Audio, Transformers, and PyAV" if mlx else "PyTorch, Transformers, and PyAV"
         raise SttUnavailableError(
-            f"Speech-to-text needs {packages}. Run `unsloth studio update` to install them."
+            refused_library_message(exc, "Speech-to-text")
+            or f"Speech-to-text needs {packages}. Run `unsloth studio update` to install them."
         ) from exc
 
 
@@ -1267,7 +1309,26 @@ def _av_open(av, source, **extra):
         return av.open(source, mode = "r", format = None, **extra)
 
 
-def _decode_audio_bounded(audio: bytes, cancel_event = None):
+def plain_wav(audio: bytes) -> Optional[memoryview]:
+    try:
+        with wave.open(io.BytesIO(audio)) as clip:
+            layout = (clip.getnchannels(), clip.getsampwidth(), clip.getframerate())
+            if (
+                layout != (1, 2, _TARGET_SAMPLE_RATE)
+                or not 0 < clip.getnframes() <= _MAX_AUDIO_SECONDS * _TARGET_SAMPLE_RATE
+            ):
+                return None
+            pcm = clip.readframes(clip.getnframes())
+    except (EOFError, RuntimeError, ValueError, wave.Error):
+        return None
+    return memoryview(pcm).cast("h") if pcm and len(pcm) % 2 == 0 else None
+
+
+def _decode_audio_bounded(
+    audio: bytes,
+    cancel_event = None,
+    keep_clock: bool = True,
+):
     """Caps samples frame by frame, since a small compressed upload can expand far past the cap."""
     try:
         import av
@@ -1275,26 +1336,30 @@ def _decode_audio_bounded(audio: bytes, cancel_event = None):
         from av.error import FFmpegError, InvalidDataError
     except ImportError as exc:
         raise SttUnavailableError(
-            "Speech-to-text needs the PyAV package to decode audio. "
+            refused_library_message(exc, "Speech-to-text")
+            or "Speech-to-text needs the PyAV package to decode audio. "
             "Run `unsloth studio update` to install it."
         ) from exc
     from core.inference.audio_inputs import default_audio_stream
     from utils.media_playlist import refuse_playlist
 
     max_samples = _MAX_AUDIO_SECONDS * _TARGET_SAMPLE_RATE
-    sample_count = 0
+    sample_count = silence = 0
     raw_buffer = io.BytesIO()
     resampler = fifo = source = None
 
-    def write_frame(frame) -> None:
+    def add(count: int, pcm = None) -> None:
         nonlocal sample_count
-        array = frame.to_ndarray()
-        sample_count += array.size
+        sample_count += count
         if sample_count > max_samples:
             max_minutes = _MAX_AUDIO_SECONDS // 60
             unit = "minute" if max_minutes == 1 else "minutes"
             raise SttAudioTooLongError(f"Audio must be {max_minutes} {unit} or shorter.")
-        raw_buffer.write(array)
+        raw_buffer.write(bytes(count * 2) if pcm is None else pcm)
+
+    def write_frame(frame) -> None:
+        array = frame.to_ndarray()
+        add(array.size, array)
 
     def drain() -> None:
         if fifo.samples > 0:
@@ -1309,6 +1374,8 @@ def _decode_audio_bounded(audio: bytes, cancel_event = None):
             if not container.streams.audio:
                 raise SttAudioDecodeError("Could not decode the audio.")
             try:
+                video = keep_clock and getattr(container.streams, "video", ())
+                clock = PictureClock(container) if video else None
                 for packet in container.demux(default_audio_stream(container)):
                     if cancel_event is not None and cancel_event.is_set():
                         raise SttTranscriptionCancelledError("Transcription cancelled.")
@@ -1317,10 +1384,23 @@ def _decode_audio_bounded(audio: bytes, cancel_event = None):
                     except InvalidDataError:
                         continue
                     for frame in frames:
+                        due = 0
+                        if clock is not None:
+                            written = sample_count / _TARGET_SAMPLE_RATE
+                            if fifo is not None:
+                                written += fifo.samples / source[2]
+                            if missing := clock.missing(frame, written):
+                                due = round((written + missing) * _TARGET_SAMPLE_RATE)
                         frame.pts = None
-                        if (frame.format.name, frame.layout.name, frame.sample_rate) != source:
+                        if (
+                            due
+                            or (frame.format.name, frame.layout.name, frame.sample_rate) != source
+                        ):
                             if fifo is not None:
                                 drain()
+                            if due > sample_count:
+                                silence += due - sample_count
+                                add(due - sample_count)
                             source = (frame.format.name, frame.layout.name, frame.sample_rate)
                             resampler = AudioResampler(
                                 av,
@@ -1341,8 +1421,15 @@ def _decode_audio_bounded(audio: bytes, cancel_event = None):
                 logger.info("STT decode stopped early: %s", exc)
             if fifo is not None:
                 drain()
-    except (SttAudioDecodeError, SttAudioTooLongError, SttTranscriptionCancelledError):
+    except SttAudioTooLongError:
+        if not silence:
+            raise
+        # The pauses of a video must not refuse sound that fits without them.
+        return _decode_audio_bounded(audio, cancel_event, keep_clock = False)
+    except (SttAudioDecodeError, SttTranscriptionCancelledError):
         raise
+    except UnreadableTrack as exc:
+        raise SttAudioDecodeError(str(exc)) from exc
     except (FFmpegError, ValueError, RuntimeError) as exc:
         raise SttAudioDecodeError("Could not decode the audio.") from exc
     finally:
@@ -1355,12 +1442,57 @@ def _decode_audio_bounded(audio: bytes, cancel_event = None):
     return decoded
 
 
+def pcm_blocks(samples) -> Iterator[bytes]:
+    """Without NumPy: dictation of a WAV starts without it."""
+    data = memoryview(samples)
+    size = _TARGET_SAMPLE_RATE // 100 * data.itemsize
+    data = data.cast("B")
+    for start in range(0, len(data), size):
+        yield bytes(data[start : start + size])
+
+
+def is_silent(samples) -> bool:
+    """Digital silence only: speech models write words for it, but the quietest recording is not zero."""
+    return not any(block.strip(b"\0") for block in pcm_blocks(samples))
+
+
+def sounding_parts(blocks: Iterable[bytes], rate: int, total: int) -> list[tuple[int, int]]:
+    step, long = rate // 100, _LONG_SILENCE_SECONDS * 100
+    parts = []
+    first = last = None
+    for index, block in enumerate(blocks):
+        if not block.strip(b"\0"):
+            continue
+        if last is None:
+            first = 0 if index < long else index
+        elif index - last > long:
+            parts.append((first * step, (last + 1) * step))
+            first = index
+        last = index
+    if last is not None:
+        end = (last + 1) * step
+        parts.append((first * step, end if total - end >= long * step else total))
+    return parts
+
+
+def without_long_silence(samples):
+    parts = sounding_parts(pcm_blocks(samples), _TARGET_SAMPLE_RATE, len(samples))
+    if parts == [(0, len(samples))]:
+        return samples
+    if isinstance(samples, memoryview):
+        return memoryview(b"".join(samples[a:b] for a, b in parts)).cast(samples.format)
+    import numpy as np
+
+    return np.concatenate([samples[a:b] for a, b in parts] or [samples[:0]])
+
+
 class WhisperSttSidecar:
     def __init__(self, keep_alive_seconds: float = STT_KEEP_ALIVE_SECONDS) -> None:
         self._engine = None
         self._model_id: Optional[str] = None
         self._device: Optional[str] = None
         self._device_preference: Optional[str] = None
+        self.yielded_gpu = False
         self._lock = threading.RLock()
         self._load_state_lock = threading.Lock()
         self._loading = False
@@ -1473,6 +1605,7 @@ class WhisperSttSidecar:
             self._model_id = None
             self._device = None
             self._device_preference = None
+            self.yielded_gpu = False
             self._survivor = False
         else:
             self._survivor = True
@@ -1606,6 +1739,7 @@ class WhisperSttSidecar:
         from core.inference.audio_device import (
             audio_device_forces_cpu,
             normalize_audio_device,
+            stt_auto_yields_gpu,
             stt_device_default,
         )
 
@@ -1633,6 +1767,7 @@ class WhisperSttSidecar:
             cancel_event = self._begin_load(request_cancel_event)
             candidate = None
             device: Optional[str] = None
+            yields = False
             resident_released = False
             self._start_survivor = None
             try:
@@ -1669,6 +1804,10 @@ class WhisperSttSidecar:
                         "memory. Try again shortly."
                     )
                 resident_released = True
+                if device != "cpu" and not cached.is_mlx:
+                    yields = stt_auto_yields_gpu(preference, snapshot_path)
+                    if yields:
+                        device, dtype = _pick_device("cpu")
                 logger.info("Loading STT model %s (%s) on %s", model_id, snapshot_path, device)
 
                 def not_downloaded(cause: BaseException) -> SttModelNotDownloadedError:
@@ -1729,6 +1868,7 @@ class WhisperSttSidecar:
                     self._model_id = model_id
                     self._device = device
                     self._device_preference = preference
+                    self.yielded_gpu = yields
                     self._survivor = False
                     self._load_cancel_event = None
                     self._load_owner_cancel_event = None
@@ -1805,8 +1945,11 @@ class WhisperSttSidecar:
                     # Whisper's long-form seek: keep only finished segments and resume where the last one ended.
                     window_generate_kwargs["return_timestamps"] = True
             segment = decoded_audio[start:end]
-            pcm = np.ascontiguousarray(segment, dtype = np.float32).tobytes()
-            text, consumed = engine.transcribe_window(pcm, window_generate_kwargs, cancel_event)
+            if is_silent(segment):
+                text, consumed = "", len(segment)
+            else:
+                pcm = np.ascontiguousarray(segment, dtype = np.float32).tobytes()
+                text, consumed = engine.transcribe_window(pcm, window_generate_kwargs, cancel_event)
             parts.append(text)
             start += consumed
             if on_progress is not None:
@@ -1830,6 +1973,8 @@ class WhisperSttSidecar:
         cancel_event: Optional[threading.Event] = None,
         on_progress = None,
         task: str = "transcribe",
+        *,
+        preloaded: bool = False,
     ) -> dict:
         if cancel_event is not None and cancel_event.is_set():
             raise SttTranscriptionCancelledError("Transcription cancelled.")
@@ -1875,6 +2020,8 @@ class WhisperSttSidecar:
         if fast:
             generate_kwargs["num_beams"] = 1
         with self._lock:
+            if preloaded and self.loaded_model != model_id:
+                raise SttModelBusyError("The voice model changed. Try this recording again.")
             try:
                 if on_progress is not None:
                     text = self._transcribe_decoded(

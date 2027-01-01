@@ -3,6 +3,7 @@
 
 import { useTimeFormat, withTimeFormat } from "@/lib/time-format";
 import { useAppShellReadySignal } from "@/components/app-readiness";
+import { FieldHint } from "@/components/field-hint";
 import { SectionBox } from "@/components/section-box";
 import { SegmentedControl } from "@/components/segmented-control";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -43,11 +44,6 @@ import {
   TabsList,
   TabsTrigger,
 } from "@/components/ui/tabs";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
 import { usePlatformStore } from "@/config/env";
 import { prepareHfTokenForUse } from "@/features/hf-auth";
 import { hfApiToken, useHfTokenStore, useHubModelSearch } from "@/features/hub";
@@ -154,6 +150,7 @@ const SEARCH_INPUT_REASONS = new Set([
   "input-clear",
 ]);
 
+const NO_QUANTS: string[] = [];
 // Q8_0 falls back to F16 per tensor for dims not divisible by 32; no "auto".
 const LORA_GGUF_OUTTYPES = ["q8_0", "f16", "bf16", "f32"] as const;
 
@@ -233,12 +230,13 @@ export function ExportPage() {
     const s = useExportRuntimeStore.getState();
     return isExportPanelActive(s) && s.summary ? s.summary.method : null;
   });
-  const [quantLevels, setQuantLevels] = useState<string[]>(() => {
+  const [pickedQuants, setQuantLevels] = useState<string[]>(() => {
     const s = useExportRuntimeStore.getState();
     return isExportPanelActive(s) && s.summary?.method === "gguf"
       ? s.summary.quantLevels
       : [];
   });
+  const quantLevels = exportMethod === "gguf" ? pickedQuants : NO_QUANTS;
   const [useImatrix, setUseImatrix] = useState(false);
   const [npuQ4nx, setNpuQ4nx] = useState(false);
   const [reapSettings, setReapSettings] = useState<ReapSettings>(
@@ -796,13 +794,6 @@ export function ExportPage() {
   useEffect(() => {
     localModelInputRef.current = localModelInput;
   }, [localModelInput]);
-
-  const handleMethodChange = (method: ExportMethod) => {
-    setExportMethod(method);
-    if (method !== "gguf") {
-      setQuantLevels([]);
-    }
-  };
 
   const estimateMethod =
     exportMethod === "gguf" && ggufTarget === "lora" && effectiveIsAdapter
@@ -1390,31 +1381,11 @@ export function ExportPage() {
                             >
                               <label className={FIELD_LABEL}>
                                 Checkpoint
-                                <Tooltip disableHoverableContent={false}>
-                                  <TooltipTrigger asChild={true}>
-                                    <button
-                                      type="button"
-                                      className="text-foreground/70 hover:text-foreground"
-                                    >
-                                      <HugeiconsIcon
-                                        icon={InformationCircleIcon}
-                                        className="size-3"
-                                      />
-                                    </button>
-                                  </TooltipTrigger>
-                                  <TooltipContent>
-                                    Choose a saved checkpoint to export. Lower loss
-                                    generally means better quality.{" "}
-                                    <a
-                                      href="https://unsloth.ai/docs/basics/inference-and-deployment"
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="text-primary underline"
-                                    >
-                                      Read more
-                                    </a>
-                                  </TooltipContent>
-                                </Tooltip>
+                                <FieldHint
+                                  text="Choose a saved checkpoint to export. Lower loss generally means better quality."
+                                  label="Checkpoint"
+                                  docsHref="https://unsloth.ai/docs/basics/inference-and-deployment"
+                                />
                               </label>
                               <Select
                                 value={checkpoint ?? ""}
@@ -1732,13 +1703,13 @@ export function ExportPage() {
                           <FullInstallDialog
                             open={fullInstallOpen}
                             onOpenChange={setFullInstallOpen}
-                            onConfirm={() => void fullInstall.repairInstall()}
+                            onConfirm={() => void fullInstall.upgradeToFull()}
                           />
                         )}
 
                         <MethodPicker
                           value={exportMethod}
-                          onChange={handleMethodChange}
+                          onChange={setExportMethod}
                           disabledMethods={
                             adapterExportOnly &&
                             effectiveIsAdapter &&
@@ -2405,13 +2376,13 @@ export function ExportPage() {
                       cta={
                         showPanel ? undefined : (
                           <Button
+                            variant="dark"
                             size="lg"
                             data-tour="export-cta"
                             disabled={!canExport}
                             onClick={handleOpenPanel}
                             className={cn(
-                              "w-full justify-center rounded-full text-ui-13p5 font-semibold tracking-tight",
-                              "bg-action text-background shadow-sm hover:opacity-90",
+                              "w-full justify-center rounded-full text-ui-13p5 font-semibold tracking-tight shadow-sm",
                               "disabled:bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)] disabled:text-muted-foreground disabled:shadow-none dark:disabled:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]",
                             )}
                           >

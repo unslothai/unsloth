@@ -377,6 +377,86 @@ def test_release_reloads_unchanged_weights_from_the_source_file(
     releaser.close()
 
 
+@pytest.mark.parametrize("from_source", [True, False])
+def test_a_reload_through_the_ring_gives_the_same_encoder(
+    snapshot_root, tmp_path, monkeypatch, from_source
+):
+    from core.inference import diffusion_fast_load
+
+    monkeypatch.delenv(te_release.SOURCE_REUSE_ENV, raising = False)
+    copied = []
+
+    def ring(tensors, device):
+        copied.extend(tensors)
+        return [t.clone() for t in tensors]
+
+    monkeypatch.setattr(diffusion_fast_load, "mapped_tensors_to_device", ring)
+    monkeypatch.setattr(te_release, "_on_cuda", lambda device: True)
+    pipe = _pipe("cpu")
+    if from_source:
+        source = _save_source(pipe.text_encoder, tmp_path / "te.safetensors")
+        setattr(pipe.text_encoder, te_release.WEIGHT_FILES_ATTR, (str(source),))
+    ids = torch.arange(8)
+    with torch.no_grad():
+        before = pipe.text_encoder(ids)
+        releaser = te_release.TextEncoderReleaser([("text_encoder", pipe.text_encoder)])
+        assert releaser.release() > 0
+        assert torch.equal(before, pipe.text_encoder(ids))
+    assert bool(releaser._from_source) is from_source and releaser.reloads == 1
+    assert len(copied) == len(releaser._slots)
+    releaser.close()
+
+
+@pytest.mark.parametrize(
+    "platform, shared, reader, backend",
+    [
+        ("linux", True, "", {"backend": "pread"}),
+        ("linux", True, "mmap", {}),
+        ("linux", False, "", {}),
+        ("win32", True, "", {}),
+    ],
+)
+def test_only_a_linux_shared_memory_chip_reads_the_snapshot_into_memory(
+    monkeypatch, platform, shared, reader, backend
+):
+    from core.inference import host_pinning, safetensors_pread
+
+    monkeypatch.setenv(safetensors_pread.PREAD_ENV, reader)
+    monkeypatch.setattr(safetensors_pread.sys, "platform", platform)
+    monkeypatch.setattr(host_pinning, "cuda_is_integrated", lambda device = None: shared)
+    monkeypatch.setattr(safetensors_pread, "_supports_backend", lambda _open: True)
+    assert safetensors_pread.shared_memory_backend() == backend
+
+
+def test_only_a_shared_memory_chip_copies_through_the_ring(monkeypatch):
+    from core.inference import diffusion_fast_load as fast
+
+    calls = []
+    monkeypatch.setattr(
+        fast, "_ring_copy", lambda tensors, device: calls.append(len(tensors)) or tensors
+    )
+    monkeypatch.setattr(fast, "_all_in_page_table", lambda tensors: [False] * len(tensors))
+    monkeypatch.setattr(fast, "_mapped_only_ring", lambda device: False)
+    assert fast.mapped_tensors_to_device([torch.ones(2)], "cuda") is None
+    monkeypatch.setattr(fast, "_mapped_only_ring", lambda device: True)
+    assert len(fast.mapped_tensors_to_device([torch.ones(2)], "cuda")) == 1
+    assert calls == [1]
+
+    def unreadable(_tensors):
+        raise PermissionError("pagemap")
+
+    monkeypatch.setattr(fast.sys, "platform", "linux")
+    monkeypatch.setattr(fast, "_all_in_page_table", unreadable)
+    assert len(fast.mapped_tensors_to_device([torch.ones(2)], "cuda")) == 1
+    assert calls == [1, 1]
+
+    def broken(*_a):
+        raise RuntimeError("no pinned memory")
+
+    monkeypatch.setattr(fast, "_ring_copy", broken)
+    assert fast.mapped_tensors_to_device([torch.ones(2)], "cuda") is None
+
+
 def test_release_snapshots_only_the_tensors_that_differ_from_the_source(
     snapshot_root, tmp_path, monkeypatch
 ):
@@ -487,3 +567,27 @@ def test_tiny_qwen_image_21_pipeline_renders_the_same_with_release(snapshot_root
     assert torch.equal(first, reference[0])
     assert torch.equal(second, reference[1])
     releaser.close()
+
+
+@pytest.mark.skipif(not os.path.exists("/proc/self/pagemap"), reason = "Linux only")
+@pytest.mark.usefixtures("readable_pagemap")
+def test_pages_that_this_process_holds_skip_the_ring(tmp_path, monkeypatch):
+    from core.inference import diffusion_fast_load as fast
+    from safetensors import safe_open
+    from safetensors.torch import save_file
+
+    path = tmp_path / "w.safetensors"
+    save_file({"w": torch.arange(1 << 20, dtype = torch.float32)}, str(path))
+    ring = []
+    monkeypatch.setattr(fast, "_mapped_only_ring", lambda device: True)
+    monkeypatch.setattr(fast.sys, "platform", "linux")
+    monkeypatch.setattr(fast, "_ring_copy", lambda ts, device: ring.append(len(ts)) or list(ts))
+    with safe_open(str(path), framework = "pt", device = "cpu") as handle:
+        view = handle.get_tensor("w")
+        assert fast._all_in_page_table([view, torch.empty(0)]) == [False, True]
+        fast.mapped_tensors_to_device([view], "cpu")
+        total = float(view.sum())
+        assert fast._all_in_page_table([view]) == [True]
+        copy = fast.mapped_tensors_to_device([view], "cpu")[0]
+    assert ring == [1, 0]
+    assert float(copy.sum()) == total

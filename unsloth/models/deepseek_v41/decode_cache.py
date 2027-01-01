@@ -128,6 +128,7 @@ class _Rows:
 class DeepseekV41Cache:
     is_compileable = False
     is_linear = (False,)  # what transformers asks of each layer of a cache it continues
+    is_croppable = False
 
     def __init__(self, lengths, columns, window, context_ids):
         self.lengths = lengths  # [b] tokens held per row

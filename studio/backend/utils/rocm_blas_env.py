@@ -1,12 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""HIPBLASLT_TENSILE_LIBPATH files only fit their own build."""
-
 from __future__ import annotations
 
 import importlib.util
 import os
+import sys
 import threading
 from typing import Any, MutableMapping, Optional, Sequence
 
@@ -22,12 +21,11 @@ def strip_torch_blas_env(env: MutableMapping[str, str]) -> None:
 
 
 _PROTECT_LOCK = threading.Lock()
-_PROTECTED: list = []  # [unsloth_zoo's answer], once asked
-_SETTING: dict = {}  # its environment variables; importing unsloth_zoo later removes them
+_PROTECTED: list = []
+_SETTING: dict = {}  # its env vars; unsloth_zoo can remove them
 
 
 def _gemm_tables_module() -> Optional[Any]:
-    """unsloth_zoo's rocm_gemm_tables.py by path (importing the package takes seconds), or None without it."""
     spec = importlib.util.find_spec("unsloth_zoo")
     for folder in (spec.submodule_search_locations or ()) if spec is not None else ():
         path = os.path.join(folder, "rocm_gemm_tables.py")
@@ -39,9 +37,23 @@ def _gemm_tables_module() -> Optional[Any]:
     return None
 
 
+def _card_was_used(torch: Any) -> bool:
+    cuda = torch.cuda
+    return bool(cuda.is_initialized()) and any(
+        cuda.max_memory_allocated(i) for i in range(int(cuda.device_count()))
+    )
+
+
+def _hand_to_unsloth_zoo(tables: Any) -> None:
+    """Its import would run a matmul to see if the tables came too late; on a full card that ends the process.
+    The setting stays, as weights can be on the card before the first matmul reads it."""
+    tables.protect = lambda *_a, **_k: "tables"
+    tables.check_late = lambda *_a, **_k: None
+    sys.modules.setdefault("unsloth_zoo.rocm_gemm_tables", tables)
+
+
 def protect_torch_matmuls(torch: Any) -> Optional[str]:
-    """Call before this process multiplies on a Radeon: ROCm reads the setting once, at the first product, and
-    unsloth_zoo (which sets it when imported) may come later or never. Asked once per process; never raises."""
+    """Call before this process's first Radeon matmul: ROCm reads the setting only once; never raises."""
     if _PROTECTED:
         return _PROTECTED[0]
     with _PROTECT_LOCK:
@@ -58,6 +70,12 @@ def protect_torch_matmuls(torch: Any) -> Optional[str]:
                     if how in ("tables", "rocblas"):
                         names = (HIPBLASLT_LIBPATH_ENV, "ROCBLAS_USE_HIPBLASLT")
                         _SETTING.update({k: os.environ[k] for k in names if k in os.environ})
+                    if (
+                        how == "tables"
+                        and "unsloth_zoo" not in sys.modules
+                        and not _card_was_used(torch)
+                    ):
+                        _hand_to_unsloth_zoo(tables)
         except Exception as exc:  # noqa: BLE001 - the matmuls run as they did before
             logger.warning("ROCm matmul kernels left as they are: %r", exc)
         _PROTECTED.append(how)
@@ -65,12 +83,11 @@ def protect_torch_matmuls(torch: Any) -> Optional[str]:
 
 
 def add_torch_matmul_env(env: MutableMapping[str, str]) -> None:
-    """The same setting for a child that uses this PyTorch and does not call ``protect_torch_matmuls`` itself."""
     for name, value in _SETTING.items():
         env.setdefault(name, value)
 
 
-# hipBLASLt before rocm-libraries#16097 may botch RX 9000 16-bit math; its waits date a build, not prove a fix.
+# hipBLASLt before rocm-libraries#16097 may botch RX 9000 16-bit math; waits only date a build.
 _RX9000_ARCHS = ("gfx1200", "gfx1201")
 _S_WAIT_ALU = b"\x88\xbf"
 

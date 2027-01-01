@@ -51,9 +51,9 @@ def test_a_repeated_history_is_normalized_once_with_the_same_result(monkeypatch)
     calls = []
     original = inf._llama_image_data_url
 
-    def spy(raw):
+    def spy(raw, *kept):
         calls.append(len(raw))
-        return original(raw)
+        return original(raw, *kept)
 
     monkeypatch.setattr(inf, "_llama_image_data_url", spy)
     for turn in range(3):
@@ -67,9 +67,9 @@ def test_a_payload_that_fails_is_tried_again_and_still_rejected(monkeypatch):
     calls = []
     original = inf._llama_image_data_url
 
-    def spy(raw):
+    def spy(raw, *kept):
         calls.append(1)
-        return original(raw)
+        return original(raw, *kept)
 
     monkeypatch.setattr(inf, "_llama_image_data_url", spy)
     bad = base64.b64encode(b"not an image").decode("ascii")

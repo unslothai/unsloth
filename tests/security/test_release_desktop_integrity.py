@@ -74,9 +74,9 @@ if [ "$1" = "api" ]; then
   fi
   if [ "$status" = "200" ]; then
     if [ "$TARGET_HAS_DESKTOP_ASSETS" = "1" ]; then
-      printf '{"tag_name":"%s","draft":false,"assets":[{"name":"latest.json"}]}\n' "$DESKTOP_RELEASE_TAG"
+      printf '{"tag_name":"%s","draft":false,"prerelease":%s,"assets":[{"name":"latest.json"}]}\n' "$DESKTOP_RELEASE_TAG" "${TARGET_PRERELEASE:-false}"
     else
-      printf '{"tag_name":"%s","draft":false,"assets":[]}\n' "$DESKTOP_RELEASE_TAG"
+      printf '{"tag_name":"%s","draft":false,"prerelease":%s,"assets":[]}\n' "$DESKTOP_RELEASE_TAG" "${TARGET_PRERELEASE:-false}"
     fi
     exit 0
   fi
@@ -587,12 +587,147 @@ def test_a_validation_only_run_touches_nothing_public():
         assert names.index(upload) < names.index(mutating[2])
 
 
-def test_the_guard_rejects_a_prerelease_target_before_anything_is_built():
-    workflow = _workflow()
-    guard = _step(workflow, "prepare-version", "Guard against republishing an existing version")
-    assert "is a prerelease" in guard["run"]
-    state = _step(workflow, "publish-release", "Validate versioned release state")
-    assert "is a prerelease" in state["run"]
+def test_a_prerelease_target_passes_both_release_guards(tmp_path):
+    for index, (job, name) in enumerate(
+        (
+            ("prepare-version", "Guard against republishing an existing version"),
+            ("publish-release", "Validate versioned release state"),
+        )
+    ):
+        for has_assets in (False, True):
+            case_dir = tmp_path / f"case-{index}-{has_assets}"
+            case_dir.mkdir()
+            result, _ = _run_step(
+                _workflow(),
+                job,
+                name,
+                case_dir,
+                target_has_desktop_assets = has_assets,
+                extra_env = {"DESKTOP_RELEASE_NOTES": "notes", "TARGET_PRERELEASE": "true"},
+            )
+            assert result.returncode == int(has_assets), (name, result.stderr)
+            assert ("Refusing to republish" in result.stderr) is has_assets
+
+
+DESKTOP_ASSETS = (
+    "latest.json",
+    "Unsloth-Desktop-MacOS.dmg",
+    "Unsloth-Desktop-Linux.AppImage",
+    "Unsloth-Desktop-Ubuntu.deb",
+    "Unsloth-Desktop-Ubuntu-ARM64.deb",
+    "Unsloth-Desktop-Windows.exe",
+    "Unsloth-Desktop-Windows-x64.exe",
+    "Unsloth-Desktop-Windows-ARM64.exe",
+)
+
+
+def _run_promotion(
+    tmp_path,
+    *,
+    prerelease,
+    assets = DESKTOP_ASSETS,
+    latest = "v0.1.49-beta",
+    flag_at_upload = None,
+):
+    """Run the real step against a gh whose latest only moves for a normal release."""
+    target = {
+        "id": 7,
+        "tag_name": RELEASE_TAG,
+        "draft": False,
+        "prerelease": prerelease,
+        "assets": [{"name": name} for name in assets],
+    }
+    (tmp_path / "target.json").write_text(json.dumps(target), encoding = "utf-8")
+    (tmp_path / "current.json").write_text(json.dumps({"tag_name": latest}), encoding = "utf-8")
+    # The copy an earlier step saved, which may hold an outdated prerelease flag.
+    stale = target | {"prerelease": prerelease if flag_at_upload is None else flag_at_upload}
+    (tmp_path / "source-release.json").write_text(json.dumps(stale), encoding = "utf-8")
+
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    gh = fake_bin / "gh"
+    gh.write_text(
+        """#!/bin/sh
+printf 'gh %s\\n' "$*" >> "$COMMAND_LOG"
+case "$*" in
+  *"--method PATCH"*)
+    if grep -q '"prerelease": true' "$RUNNER_TEMP/target.json"; then
+      echo "HTTP 422: cannot mark a prerelease latest" >&2; exit 1
+    fi
+    cp "$RUNNER_TEMP/target.json" "$RUNNER_TEMP/current.json" ;;
+  *releases/tags/*) cat "$RUNNER_TEMP/target.json" ;;
+  *releases/latest*) cat "$RUNNER_TEMP/current.json" ;;
+  *) echo "unmodelled gh call: $*" >&2; exit 2 ;;
+esac
+""",
+        encoding = "utf-8",
+    )
+    gh.chmod(0o755)
+    log = tmp_path / "commands.log"
+    log.write_text("", encoding = "utf-8")
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            _step(_workflow(), "publish-release", "Promote normal release to GitHub latest")["run"],
+        ],
+        cwd = tmp_path,
+        env = os.environ
+        | {
+            "COMMAND_LOG": str(log),
+            "DESKTOP_RELEASE_TAG": RELEASE_TAG,
+            "GITHUB_REPOSITORY": "unslothai/unsloth",
+            "PATH": f"{fake_bin}:{os.environ['PATH']}",
+            "RUNNER_TEMP": str(tmp_path),
+        },
+        text = True,
+        capture_output = True,
+        check = False,
+    )
+    now_latest = json.loads((tmp_path / "current.json").read_text(encoding = "utf-8"))["tag_name"]
+    return result, now_latest, "--method PATCH" in log.read_text(encoding = "utf-8")
+
+
+def test_a_normal_release_is_promoted_to_latest(tmp_path):
+    result, latest, patched = _run_promotion(tmp_path, prerelease = False)
+    assert result.returncode == 0, result.stderr
+    assert (latest, patched) == (RELEASE_TAG, True)
+
+
+def test_a_prerelease_is_published_without_touching_latest(tmp_path):
+    result, latest, patched = _run_promotion(tmp_path, prerelease = True)
+    assert result.returncode == 0, result.stderr
+    assert (latest, patched) == ("v0.1.49-beta", False)
+    assert "is a prerelease" in result.stdout
+
+
+def test_the_promotion_follows_the_current_prerelease_flag(tmp_path):
+    for prerelease in (False, True):
+        case_dir = tmp_path / str(prerelease)
+        case_dir.mkdir()
+        result, latest, _ = _run_promotion(
+            case_dir, prerelease = prerelease, flag_at_upload = not prerelease
+        )
+        assert result.returncode == 0, result.stderr
+        assert latest == ("v0.1.49-beta" if prerelease else RELEASE_TAG)
+
+
+def test_a_release_missing_an_asset_fails_before_latest_moves(tmp_path):
+    for prerelease in (False, True):
+        case_dir = tmp_path / str(prerelease)
+        case_dir.mkdir()
+        result, latest, patched = _run_promotion(
+            case_dir, prerelease = prerelease, assets = DESKTOP_ASSETS[:-1]
+        )
+        assert result.returncode == 1
+        assert "Unsloth-Desktop-Windows-ARM64.exe" in result.stderr
+        assert (latest, patched) == ("v0.1.49-beta", False)
+
+
+def test_a_newer_latest_is_not_replaced(tmp_path):
+    result, latest, patched = _run_promotion(tmp_path, prerelease = False, latest = "v0.1.51-beta")
+    assert result.returncode == 1
+    assert (latest, patched) == ("v0.1.51-beta", False)
 
 
 def test_the_build_uses_the_release_tag_not_the_dispatch_ref():

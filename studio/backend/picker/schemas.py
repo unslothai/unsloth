@@ -3,9 +3,11 @@
 
 from typing import Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import Field, field_validator
 
-# Mirrors the frontend cap, since MaxBodyMiddleware caps only the whole body.
+from utils.lazy_model import BaseModel
+
+# Mirrors the frontend cap; MaxBodyMiddleware caps only the whole body.
 MAX_CHAT_TEMPLATE_BYTES = 512 * 1024
 
 

@@ -66,8 +66,9 @@ def test_every_file_pins_one_exact_pymupdf_per_platform(platform):
     assert len(set(pins.values())) == 1, (platform, pins)
 
 
-def test_win_arm64_stays_on_the_release_that_has_its_wheel():
-    # No 1.27.x or 2.0 win_arm64 wheel exists.
+@pytest.mark.parametrize("platform", sorted(PLATFORMS))
+def test_every_platform_gets_the_release_with_a_win_arm64_wheel(platform):
+    # No 1.27.x or 2.0 win_arm64 wheel exists, and Windows x64 has signed copies of 1.28.2.
     for source, lines in _requirement_files():
-        (requirement,) = _pymupdf_for(lines, PLATFORMS["win_arm64"])
+        (requirement,) = _pymupdf_for(lines, PLATFORMS[platform])
         assert str(requirement.specifier) == "==1.28.2", (source, str(requirement))

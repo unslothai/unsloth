@@ -16,6 +16,7 @@ import tempfile
 import types
 
 import pytest
+from own_thread_clock import patch_own_clock
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 STACK_PATH = REPO_ROOT / "studio" / "install_python_stack.py"
@@ -704,7 +705,42 @@ def test_the_shipped_triton_requirement_still_parses() -> None:
     )
     assert parsed is not None
     url, revision, subdirectory = parsed
-    assert url.startswith("https://") and revision and subdirectory
+    assert url.startswith("https://") and subdirectory
+    # A branch of another project would let any later push to it reach every install.
+    assert re.fullmatch(r"[0-9a-f]{40}", revision)
+
+
+def test_a_build_from_the_branch_at_the_pinned_commit_is_kept(tmp_path, monkeypatch) -> None:
+    commit = "0123456789abcdef0123456789abcdef01234567"
+    req = tmp_path / "t.txt"
+    req.write_text(
+        f"triton_kernels @ git+https://example.invalid/triton.git@{commit}"
+        "#subdirectory=python/triton_kernels\n",
+        encoding = "utf-8",
+    )
+
+    def _recorded(commit_id):
+        payload = {
+            "url": "https://example.invalid/triton.git",
+            "subdirectory": "python/triton_kernels",
+            "vcs_info": {
+                "vcs": "git",
+                "requested_revision": "release/3.6.x",
+                "commit_id": commit_id,
+            },
+        }
+        return lambda _name: types.SimpleNamespace(read_text = lambda _file: json.dumps(payload))
+
+    def _no_network(*_args, **_kwargs):
+        raise AssertionError("a pinned commit must not ask the remote")
+
+    import importlib.metadata
+
+    monkeypatch.setattr(stack, "_git_remote_commit", _no_network)
+    monkeypatch.setattr(importlib.metadata, "distribution", _recorded(commit))
+    assert stack._direct_reference_is_installed(req, "triton_kernels") is True
+    monkeypatch.setattr(importlib.metadata, "distribution", _recorded("f" * 40))
+    assert stack._direct_reference_is_installed(req, "triton_kernels") is False
 
 
 def test_a_plugin_digest_is_stable_and_content_addressed(tmp_path) -> None:
@@ -1267,7 +1303,10 @@ def test_neither_helper_leaves_single_env_on_sys_path(monkeypatch, tmp_path, fn)
 def test_the_metadata_patch_still_runs_whenever_data_designer_did() -> None:
     """Fresh installs must not gate on the pending scan, which reads data-designer's METADATA."""
     source = STACK_PATH.read_text(encoding = "utf-8")
-    assert "_finalize_ran = _dd_ran or _patch_metadata_is_pending()" in source
+    (gate,) = re.findall(r"^    _finalize_ran = (.+)$", source, re.MULTILINE)
+    reasons = gate.split(" or ")
+    assert reasons[0] == "_dd_ran", "the pending scan must not come before it"
+    assert {"_full_deps_requested()", "_patch_metadata_is_pending()"} <= set(reasons)
 
 
 def test_pip_check_is_gated_on_this_pass_having_changed_something() -> None:
@@ -1652,7 +1691,7 @@ def test_a_budget_overrun_fails_closed(monkeypatch, tmp_path) -> None:
     req.write_text("alpha\n", encoding = "utf-8")
     index = _closure_index(alpha = ("1.0", []))
     clock = iter([0.0, 100.0, 200.0])
-    monkeypatch.setattr(stack.install_manifest.time, "monotonic", lambda: next(clock))
+    patch_own_clock(monkeypatch, stack.install_manifest.time, "monotonic", lambda: next(clock))
     assert (
         stack.install_manifest.unsatisfied_closure_requirement(req, index, budget_seconds = 1.0)
         == "<closure audit timed out>"

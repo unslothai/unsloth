@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+/** Lower often draws nothing new; near 1 the thing outgrows the mask and is cut off at its edge. */
+export const INPAINT_STRENGTH = 0.8;
+
 // Default mask options send nothing.
 export const MASK_BLUR_DEFAULT = 0;
 export const MASK_BLUR_MAX = 64;
@@ -74,4 +77,22 @@ export function inpaintOptionsNotApplied(
       ? settings.inpaint_padding
       : INPAINT_PADDING_DEFAULT;
   return [`inpaint area only masked (padding ${padding})`];
+}
+
+export interface ExtendCanvas {
+  percent: number;
+  left: boolean;
+  right: boolean;
+  top: boolean;
+  bottom: boolean;
+}
+
+// A downloaded PNG may have been made on another version of Studio.
+export function extendCanvasOf(value: unknown): ExtendCanvas | undefined {
+  if (!value || typeof value !== "object") return;
+  const { percent, top, bottom, left, right } = value as Partial<ExtendCanvas>;
+  if (typeof percent !== "number" || !(percent >= 10 && percent <= 100 && percent % 5 === 0)) return;
+  if (typeof top !== "boolean" || typeof bottom !== "boolean" ||
+      typeof left !== "boolean" || typeof right !== "boolean") return;
+  if (top || bottom || left || right) return { percent, top, bottom, left, right };
 }

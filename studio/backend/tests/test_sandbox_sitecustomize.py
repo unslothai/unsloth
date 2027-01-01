@@ -914,3 +914,37 @@ def test_a_chart_that_cannot_be_drawn_leaves_the_code_running(monkeypatch, tmp_p
     images, text, _ = _pictures(monkeypatch, tmp_path, code)
     assert images == []
     assert "could not save the chart" in text and "went on" in text
+
+
+@pytest.mark.parametrize("show", ["print(table)", "table"])
+def test_a_wide_table_keeps_all_its_columns(monkeypatch, tmp_path, show):
+    pytest.importorskip("pandas")
+    from core.inference import tools
+    from core.inference.tool_loop_controller import strip_result_for_model
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_SANDBOX_HOME", str(tmp_path / "sandbox"))
+    monkeypatch.setattr(tools, "_workdirs", {})
+    code = f"import pandas as pd\ntable = pd.DataFrame([range(12)]).add_prefix('column number ')\n{show}"
+    result = tools._python_exec(code, session_id = "table", timeout = 120)
+    assert strip_result_for_model(result, "python").count("column number") == 12
+
+
+@pytest.mark.parametrize(
+    "before, after, options",
+    [
+        ("", "pd.set_option('display.width', 90, 'display.max_columns', 3)", "90 3"),
+        (
+            "import builtins, types; builtins.get_ipython = lambda: types.SimpleNamespace(kernel = 1)",
+            "",
+            "80 20",
+        ),
+        ("import sys; sys.modules['pytest'] = sys", "", "80 0"),
+    ],
+)
+def test_other_table_settings_stay(tmp_path, before, after, options):
+    pytest.importorskip("pandas")
+    code = (
+        f"{before}\nimport importlib, pandas as pd\n{after}\nimportlib.reload(pd)\n"
+        "print(pd.get_option('display.width'), pd.get_option('display.max_columns'))"
+    )
+    assert _child(code, tmp_path) == options

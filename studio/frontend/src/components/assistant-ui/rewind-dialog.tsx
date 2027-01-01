@@ -27,6 +27,7 @@ import {
   isThreadIncognito,
   type RewindMode,
   type RewindResult,
+  rereadProject,
   rewindChangedCount,
   rewindChatThread,
   rewindPickerEntries,
@@ -47,6 +48,9 @@ type DryRun =
 
 const errorMessage = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
+
+const restoreFiles = (...args: Parameters<typeof rewindChatThread>) =>
+  rewindChatThread(...args).finally(rereadProject);
 
 function toastRestoreResult(
   t: Translate,
@@ -78,7 +82,7 @@ function toastRestoreResult(
           action: {
             label: t("rewind.undo"),
             onClick: () => {
-              rewindChatThread(remoteId, {
+              restoreFiles(remoteId, {
                 turn_ids: [undoTurnId],
                 dry_run: false,
               }).then(
@@ -278,7 +282,7 @@ const RewindChoices: FC<{
     if (rewindTouchesFiles(chosen) && remoteId) {
       setBusy(true);
       try {
-        const restored = await rewindChatThread(remoteId, {
+        const restored = await restoreFiles(remoteId, {
           turn_ids: turnIds,
           hidden_turn_ids: hiddenTurnIds,
           dry_run: false,

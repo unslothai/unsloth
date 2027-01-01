@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
@@ -16,6 +17,7 @@ from typing import Any, Optional
 from .diffusion_te_embed_host import merge_tied_token_tables
 from .rocm_bf16 import is_rocm_torch
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .diffusion_load_stop import raise_if_load_stopped
 
 SMALL_HOST_ENV = "UNSLOTH_DIFFUSION_SMALL_HOST"
 HOST_RAM_CHECK_ENV = "UNSLOTH_DIFFUSION_HOST_RAM_CHECK"
@@ -27,7 +29,7 @@ _MIB = 1024 * 1024
 _STREAM_MIN_MIB = 512
 _HOST_RESERVE_MIN_MIB = 3072
 _HOST_RESERVE_FRACTION = 0.10
-# Shared with fp8_storage_wanted, so the single-file refusal never refuses a widened load that rule chose.
+# Shared with fp8_storage_wanted, so single-file refusal never refuses a widened load that rule chose.
 FP8_STORAGE_HOST_RESERVE_MIB = 4096
 # fp16 T5 keeps wo in fp32 (_keep_in_fp32_modules), so it loads larger than stored.
 _CONVERT_MARGIN = 1.15
@@ -78,7 +80,7 @@ def spill_disabled() -> bool:
     return _env(SPILL_ENV) in ("0", "off", "false", "no")
 
 
-# A first load fetches the weights before the host-RAM decision, which reads their headers.
+# A first load fetches weights before the host-RAM decision, which reads their headers.
 DOWNLOAD_FIRST_ENV = "UNSLOTH_DIFFUSION_SMALL_HOST_DOWNLOAD_FIRST"
 
 
@@ -204,6 +206,10 @@ def spill_bytes_for(numels: list) -> int:
 _ST_DTYPES = {"BF16": "bfloat16", "F16": "float16", "F32": "float32"}
 
 
+def dtype_of_tag(tag: str) -> str:
+    return _ST_DTYPES.get(str(tag), str(tag).lower())
+
+
 def _safetensors_bytes_by_dtype(path: Path, keep: tuple[str, ...] = ()) -> dict[str, int]:
     return _header_sizes(path, keep)[0]
 
@@ -222,7 +228,7 @@ def _header_sizes(path: Path, keep: tuple[str, ...] = ()) -> tuple[dict[str, int
             continue
         try:
             start, end = meta["data_offsets"]
-            key = _ST_DTYPES.get(str(meta.get("dtype")), str(meta.get("dtype")).lower())
+            key = dtype_of_tag(meta.get("dtype"))
             out[key] = out.get(key, 0) + int(end) - int(start)
             if keep and any(f".{k}." in f".{name}." for k in keep):
                 out["kept"] = out.get("kept", 0) + int(end) - int(start)
@@ -243,7 +249,7 @@ class StoredComponent:
     name: str
     mib: int
     dtype: str
-    # Stored MiB of _keep_in_fp32_modules tensors, which convert to fp32 on the host even on the route.
+    # Stored MiB of _keep_in_fp32_modules tensors.
     kept_fp32_mib: int = 0
     library: str = ""
     # largest embedding (text encoders), converted on the host
@@ -267,7 +273,7 @@ def _keep_fp32_from_config(sub: Path) -> tuple[str, ...]:
 
 def _weight_files(sub: Path) -> list[Path]:
     files = sorted(sub.glob("*.safetensors"))
-    # from_pretrained does not read a model.fp16.safetensors variant next to model.safetensors.
+    # from_pretrained does not read a model.fp16.safetensors variant beside model.safetensors.
     plain = [f for f in files if "." not in f.name[: -len(".safetensors")]]
     return plain or files
 
@@ -364,7 +370,7 @@ def stored_components(snapshot: Any) -> dict[str, StoredComponent]:
 def small_host_components(
     stored: dict[str, StoredComponent], supplied: Any = ()
 ) -> dict[str, StoredComponent]:
-    """The small-host decision and the float16 encoder pick must both call this, to price the same set."""
+    """The small-host decision and the float16 encoder pick must call this to price the same set."""
     skip = set(supplied or ())
     return {name: comp for name, comp in stored.items() if name not in skip}
 
@@ -397,10 +403,13 @@ def _capped(value: Optional[int], limit: int) -> Optional[int]:
     return limit if value is None else min(value, limit)
 
 
-def host_ram_mib() -> tuple[Optional[int], Optional[int]]:
-    from .diffusion_memory import _available_system_memory_mib, _host_ram_capacity_mib
+def host_ram_mib(keep_mib: int = 0) -> tuple[Optional[int], Optional[int]]:
+    """Total and free RAM; ``keep_mib``: mapped weights that stay in use, which a container limit counts as used."""
+    from .diffusion_memory import _allocatable_host_memory_mib, _host_ram_capacity_mib
+
     limit = _host_ram_limit_mib()
-    return _capped(_host_ram_capacity_mib(), limit), _capped(_available_system_memory_mib(), limit)
+    free = _allocatable_host_memory_mib(keep_mib)
+    return _capped(_host_ram_capacity_mib(), limit), _capped(free, limit)
 
 
 def host_commit_mib() -> Optional[int]:
@@ -573,11 +582,11 @@ def decide_small_host(
     if not converted:
         return SmallHostDecision(False, "no large bf16 component to convert")
     dense = _dense_mib(converted, compute)
-    # Encoders stay memory-mapped except fp32-kept layers and a token embedding widened to float32.
+    # Encoders stay memory-mapped, T5's fp32 layers too, except a token embedding widened to float32.
     route = sum(
         c.mib // _itemsize(c.dtype)
         if n in INT8_DENOISER_NAMES and not dense_denoiser
-        else c.kept_fp32_mib * 4 // _itemsize(c.dtype) + _widened_embed_mib(c, compute)
+        else _widened_embed_mib(c, compute)
         if n.startswith("text_encoder")
         else c.kept_fp32_mib * 4 // _itemsize(c.dtype)
         if n in INT8_DENOISER_NAMES
@@ -724,10 +733,27 @@ def _widened_embed_mib(comp: StoredComponent, compute: str) -> int:
     return comp.embed_mib * _itemsize(compute) // _itemsize(comp.dtype)
 
 
-def _refusal(need: int, reserve: int, available: Optional[int], what: str) -> str:
-    return (
+def _refusal(
+    need: int,
+    reserve: int,
+    available: Optional[int],
+    what: str,
+    total: Optional[int] = None,
+    instead: Optional[str] = None,
+) -> str:
+    """With ``total``, a need above all the RAM says so: closing other applications would not help there."""
+    needs = (
         f"Not enough system RAM to load this model: {what} needs about {(need + reserve) / 1024:.1f} GB "
-        f"of host memory and {((available or 0)) / 1024:.1f} GB is available. Close other applications, "
+        f"of host memory and"
+    )
+    if total and need + reserve > int(total):
+        advice = instead or "Pick a smaller or GGUF model"
+        return (
+            f"{needs} this computer has {int(total) / 1024:.1f} GB. {advice}, or set "
+            f"{HOST_RAM_CHECK_ENV}=0 to try anyway."
+        )
+    return (
+        f"{needs} {((available or 0)) / 1024:.1f} GB is available. Close other applications, "
         f"pick a smaller or GGUF model, or set {HOST_RAM_CHECK_ENV}=0 to try anyway."
     )
 
@@ -744,11 +770,11 @@ def torch_dtype_map(decision: SmallHostDecision, compute_dtype: Any) -> Any:
 
 
 INT8_ACT_ENV = "UNSLOTH_DIFFUSION_SMALL_HOST_INT8_ACT"
-# Families whose W8A8 quality was checked by LPIPS against a bf16 reference.
+# Families with W8A8 quality checked by LPIPS against a bf16 reference.
 INT8_ACT_FAMILIES = frozenset({"qwen-image", "qwen-image-edit", "krea-2"})
-# Activations too outlier-heavy for a plain W8A8: ConvRot (block Hadamard) on weights and inputs.
+# Activations too outlier-heavy for plain W8A8: ConvRot (block Hadamard) on weights and inputs.
 INT8_ACT_ROTATED_FAMILIES = frozenset({"krea-2"})
-# Prompt layers that stay weight-only: int8 inputs there added most of the error.
+# Prompt layers kept weight-only: int8 inputs there added most of the error.
 INT8_ACT_WEIGHT_ONLY: dict[str, tuple[str, ...]] = {"krea-2": ("text_fusion.", "txt_in.")}
 # torch._int_mm: rows M > 16, K and N multiples of 8.
 _INT8_ACT_MIN_ROWS = 17
@@ -831,12 +857,12 @@ def int8_act_device_ok(device: Any) -> bool:
 
 
 def enable_int8_act_(module: Any) -> int:
-    """Enables W8A8, but the per-call gate still applies; returns the count."""
+    """Enables W8A8 (the per-call gate still applies); returns the count."""
     if int8_act_disabled() or _INT8_CLS is None:
         return 0
     count = 0
     linears = [sub for sub in module.modules() if isinstance(sub, _INT8_CLS)]
-    # a rotated build leaves some Linears weight-only on purpose
+    # rotated builds keep some Linears weight-only by design
     rotated = any(sub.rot_group for sub in linears)
     for sub in linears:
         if rotated and not sub.rot_group:
@@ -1062,6 +1088,7 @@ def cast_resident_(
     keep = _keep_fp32_patterns(module)
     with torch.no_grad():
         for mname, sub in module.named_modules():
+            raise_if_load_stopped()
             want = torch.float32 if keep and any(k in mname for k in keep) else compute_dtype
             for pname, p in list(sub.named_parameters(recurse = False)):
                 dt = want if p.dtype in sources else p.dtype
@@ -1123,6 +1150,48 @@ def _mapped_cast_hook_class() -> Any:
     return MappedCastHook
 
 
+def _map_kept_linear_(layer: Any) -> None:
+    """T5 casts its input to ``wo.weight.dtype``: that read finds float32 while the bf16 weight stays in its file."""
+    import torch
+    from diffusers.hooks import HookRegistry
+
+    class KeptCastHook(_mapped_cast_hook_class()):
+        def new_forward(self, module: Any, x: Any) -> Any:
+            if x.dtype is not self.compute_dtype:
+                raise RuntimeError(f"a float32 layer of the text encoder was handed {x.dtype}")
+            weight = module._parameters["weight"]
+            return torch.nn.functional.linear(x, weight.to(x.dtype))
+
+    HookRegistry.check_if_exists_or_initialize(layer).register_hook(
+        KeptCastHook(layer.weight.dtype, torch.float32, False), "layerwise_casting"
+    )
+    layer.__dict__["weight"] = torch.empty(0, dtype = torch.float32)
+    layer._unsloth_mmap_streamed = True
+
+
+_WEIGHT_DTYPE_READ = re.compile(r"\bself\.([\w.\[\]]+)\.weight\.dtype\b")
+
+
+def _weight_dtype_reads(cls: type) -> set[str]:
+    """Child layers whose ``weight.dtype`` this class's own code reads, so before the child's cast hook runs."""
+    found: set[str] = set()
+    for base in cls.__mro__:
+        if base.__module__.partition(".")[0] in ("torch", "builtins"):
+            continue
+        for fn in vars(base).values():
+            fn = inspect.unwrap(fn) if inspect.isfunction(fn) else None
+            if fn is None or not {"weight", "dtype"} <= set(fn.__code__.co_names):
+                continue
+            try:
+                source = inspect.getsource(fn)
+            except (OSError, TypeError):
+                continue
+            found.update(
+                re.sub(r"\[(\w+)\]", r".\1", p) for p in _WEIGHT_DTYPE_READ.findall(source)
+            )
+    return found
+
+
 def prepare_streamed_encoder_(
     module: Any,
     compute_dtype: Any,
@@ -1145,10 +1214,14 @@ def prepare_streamed_encoder_(
     def _want(mname: str) -> Any:
         return torch.float32 if _kept(mname) else compute_dtype
 
-    def _convert(sub: Any, want: Any) -> None:
+    def _convert(
+        sub: Any,
+        want: Any,
+        every: bool = False,
+    ) -> None:
         # fp32 buffers (RoPE ``inv_freq``) stay fp32, as in the dense load
         for pname, p in list(sub.named_parameters(recurse = False)):
-            if p.dtype in sources and p.dtype != want:
+            if (p.dtype in sources or (every and p.is_floating_point())) and p.dtype != want:
                 p.data = p.data.to(want)
         for bname, b in list(sub.named_buffers(recurse = False)):
             if b is not None and b.dtype == torch.bfloat16 and b.dtype != want:
@@ -1175,22 +1248,34 @@ def prepare_streamed_encoder_(
             host_table = None
     else:
         host_table = None
+    # Qwen3-VL's ``pos_embed``, Gemma 4's ``input_proj``, Z-Image's timestep Linear: bf16 inputs would meet fp16 weights (#16375)
+    reads = {cls: _weight_dtype_reads(cls) for cls in {type(sub) for sub in module.modules()}}
+    read_early = {
+        f"{mname}.{path}".lstrip(".")
+        for mname, sub in module.named_modules()
+        for path in reads[type(sub)]
+    }
     streamed = 0
     with torch.no_grad():
         for mname, sub in module.named_modules():
             want = _want(mname)
+            if (
+                keep_mapping
+                and type(sub) is torch.nn.Linear
+                and _kept(mname)
+                and mname != first_owner
+                and sub.bias is None
+                and sub.weight.dtype == torch.bfloat16
+            ):
+                streamed += sub.weight.numel() * sub.weight.element_size()
+                _map_kept_linear_(sub)
+                continue
             # kept-fp32 Linears convert now: T5 casts its input to ``wo.weight.dtype`` before the hook runs
             if (
                 type(sub) in streamable
                 and not _kept(mname)
                 and mname != first_owner
-                # Z-Image casts the timestep to this weight's dtype before the Linear hook runs.
-                and not (
-                    mname == "t_embedder.mlp.0"
-                    and type(module).__name__ == "ZImageTransformer2DModel"
-                    and not keep_mapping
-                    and _env("UNSLOTH_ZIMAGE_MAPPED_TIMESTEP") not in ("0", "off", "false", "no")
-                )
+                and mname not in read_early
                 and sub.weight.dtype != want
             ):
                 storage = sub.weight.dtype
@@ -1209,7 +1294,8 @@ def prepare_streamed_encoder_(
                     )
                 sub._unsloth_mmap_streamed = True
                 continue
-            _convert(sub, want)
+            # fp8 files hold these layers in fp8
+            _convert(sub, want, every = mname in read_early and type(sub) in streamable)
     if keep_mapping:
         if not _host_token_table_(module) and host_table is not None:
             _convert(host_table[1], _want(host_table[0]))
@@ -1264,7 +1350,7 @@ def _host_token_table_(module: Any) -> int:
 
 
 def _host_resident_first_layer_(module: Any) -> int:
-    """Give the first decoder layer a host copy: every encode starts there, so it must not wait on the file."""
+    """Host copy of the first decoder layer: every encode starts there, so it must not wait on the file."""
     import torch
 
     from .diffusion_te_truncate import _find_stack
@@ -1327,8 +1413,10 @@ def encoder_resident_mode() -> Optional[bool]:
     return None
 
 
-def encoder_resident_keep_mib(host_total_mib: Optional[int]) -> int:
-    return host_reserve_mib(host_total_mib) + _ENCODER_RESIDENT_RUNTIME_MIB
+def encoder_resident_keep_mib(
+    host_total_mib: Optional[int], runtime_mib: int = _ENCODER_RESIDENT_RUNTIME_MIB
+) -> int:
+    return host_reserve_mib(host_total_mib) + int(runtime_mib)
 
 
 def encoder_resident_share_mib(
@@ -1338,12 +1426,13 @@ def encoder_resident_share_mib(
     host_available_mib: Optional[int],
     host_commit_mib: Optional[int] = None,
     min_share_mib: int = 0,
+    runtime_mib: int = _ENCODER_RESIDENT_RUNTIME_MIB,
 ) -> tuple[int, str]:
     if streamed_mib <= 0:
         return 0, "no memory-mapped encoder weights"
     if host_available_mib is None:
         return 0, "host RAM unreadable"
-    keep = encoder_resident_keep_mib(host_total_mib)
+    keep = encoder_resident_keep_mib(host_total_mib, runtime_mib)
     room = int(host_available_mib) - keep
     if host_commit_mib is not None:
         room = min(room, int(host_commit_mib) - keep)
@@ -1369,7 +1458,7 @@ def decide_encoder_resident(
     host_commit_mib: Optional[int] = None,
     int8_spill: bool = False,
 ) -> tuple[bool, str]:
-    """``host_available_mib`` is read after placement, so it already excludes the int8 DiT."""
+    """``host_available_mib`` is read after placement, so already excludes the int8 DiT."""
     mode = encoder_resident_mode()
     if streamed_mib <= 0:
         return False, "no memory-mapped encoder weights"
@@ -1411,7 +1500,8 @@ def materialize_streamed_encoder_(module: Any, cancel_check: Any = None) -> int:
             fresh = torch.empty_like(t, memory_format = torch.contiguous_format)
             fresh.copy_(t)
             if kind == "p":
-                getattr(sub, name).data = fresh
+                # not getattr: a float32 layer kept in its file shows a float32 stand-in there
+                sub._parameters[name].data = fresh
             else:
                 sub._buffers[name] = fresh
             copied += int(t.numel()) * int(t.element_size())
@@ -1475,9 +1565,9 @@ def _prefetch_budget_bytes(device: Any) -> int:
     try:
         import torch
 
-        from .diffusion_memory import user_budget_reserve_bytes
+        from .diffusion_memory import cuda_mem_get_info, user_budget_reserve_bytes
 
-        free, total = torch.cuda.mem_get_info(device)
+        free, total = cuda_mem_get_info(device)
         reserve = user_budget_reserve_bytes(device, total)
         free = max(0, int(free) - reserve)
         if reserve > 0 and free < _PREFETCH_MIN_BYTES:
@@ -1545,7 +1635,7 @@ class _EncoderPrefetcher:
     def _ensure_stage(self) -> None:
         import torch
         if not self.stage:
-            # inference_mode is thread-local: the worker cannot write inference tensors made on the forward thread.
+            # inference_mode is thread-local: the worker cannot write the forward thread's inference tensors.
             with torch.inference_mode(False):
                 self.stage = [
                     torch.empty(_STAGE_SLOT_BYTES, dtype = torch.uint8, pin_memory = True)
@@ -1554,7 +1644,7 @@ class _EncoderPrefetcher:
             self.stage_events = [None] * _STAGE_SLOTS
 
     def _copy_group(self, group: Any) -> tuple:
-        # Held through the slot event so the other thread cannot reuse a slot in between.
+        # Held through the slot event so the other thread cannot reuse a slot early.
         with self.copy_lock:
             return self._copy_group_locked(group)
 
@@ -1712,7 +1802,7 @@ class _EncoderPrefetcher:
         self._side_stream().wait_stream(torch.cuda.current_stream(self.device))
 
     def end(self, aborted: bool = False) -> None:
-        """``aborted``: the encode raised, so the layers it reached are no order to prefetch by."""
+        """``aborted``: the encode raised, so the layers it reached are no prefetch order."""
         if not self.active:
             return
         self.active = False

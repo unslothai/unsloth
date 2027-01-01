@@ -250,6 +250,20 @@ def test_only_the_shapes_of_the_load_are_timed(monkeypatch, card, timed):
     assert set(table[pre.provenance_key(CKEY)]["unchecked"]) == {SKEY2}
 
 
+@pytest.mark.parametrize("restart", [True, False])
+def test_a_picture_after_a_video_leaves_no_unchecked_point(monkeypatch, card, timed, restart):
+    _ship(card, _doc(OTHER_BUILD, race = {SKEY: dict(SEED_HIT), SKEY2: dict(SEED_HIT)}))
+    table: dict = {}
+    _load(monkeypatch, table)
+    _video_load(0, [_rec()])
+    if restart:
+        _restart(monkeypatch)
+    _image_load(0, [_rec(), _rec(n = 96)])
+    assert table[CKEY][SKEY] == SEED_HIT
+    assert table[CKEY][SKEY2] == {"512": None, "4224": 8, "16384": g8._CUT_UNSEEN}
+    assert table[pre.provenance_key(CKEY)]["unchecked"] == {SKEY2: ["4224"]}
+
+
 def test_a_check_that_fails_races_as_without_a_table(monkeypatch, card, timed):
     _ship(card, _doc(OTHER_BUILD))
     raced = _load(monkeypatch, {})
@@ -367,3 +381,39 @@ def test_how_a_seeded_winner_is_timed(monkeypatch, m, short, paired, keep, how):
     )
     assert pre._keeps(m, None, None) is keep
     assert asked == {"short": ["short"], "paired": ["paired"], "both": ["short", "paired"]}[how]
+
+
+@pytest.mark.parametrize("name", [p.name for p in sorted(SHIPPED_DIR.glob("*.json"))])
+@pytest.mark.parametrize("known", [True, False])
+def test_a_windows_library_with_the_same_kernels_takes_the_tables(
+    monkeypatch, card, tmp_path, name, known
+):
+    doc = json.loads((SHIPPED_DIR / name).read_text(encoding = "utf-8"))
+    digest = g8._sources_digest
+    _card_key(monkeypatch, doc, *pre._build(doc["key"]))
+    lib = tmp_path / "unsloth_i8gemm.dll"
+    lib.write_bytes(b"the Windows library")
+    if known:
+        monkeypatch.setitem(pre._SAME_KERNELS, pre._file_digest(str(lib)), doc["library"])
+    monkeypatch.setattr(cut, "library_path", lambda: str(lib))
+    monkeypatch.setattr(g8, "_sources_digest", digest)
+    monkeypatch.setattr(pre, "_DIR", SHIPPED_DIR)
+    monkeypatch.setattr(pre, "_mem_gib", lambda index: doc["card"]["mem_gib"])
+    pre.tables.cache_clear()
+    table: dict = {}
+    monkeypatch.setattr(g8, "_cut_cache_read", lambda: table)
+    monkeypatch.setattr(g8, "_cut_cache_write", lambda t: None)
+    monkeypatch.setattr(g8, "cutlass_wanted", lambda cap: True)
+    ckey = g8._cut_cache_key(0)
+    assert digest(str(lib)) in ckey
+    assert pre.seed(0, image_load = True) == (len(doc["race"]) if known else 0)
+    if known:
+        kept = table[pre.provenance_key(ckey)]
+        assert kept["table"] == name and kept["unchecked"]
+
+
+def test_the_known_windows_library_is_the_shipped_version():
+    from utils.wheel_utils import I8GEMM_VERSION
+    assert (
+        I8GEMM_VERSION in pre._SAME_KERNELS.values()
+    ), "a new kernel library: compare the machine code of its Windows and Linux files, then name its sha256"

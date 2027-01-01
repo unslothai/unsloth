@@ -12,6 +12,8 @@ import re
 import sys
 import threading
 import time
+from bisect import bisect_left
+from collections.abc import Sequence
 from contextvars import copy_context
 from datetime import datetime, timezone
 from pathlib import Path
@@ -139,12 +141,16 @@ def _from_arrow(rows, warn: Callable[[str], None]) -> list[dict]:
 
 
 def _local_files(paths: list[str], splits: tuple[str, ...] = ("train",)) -> list[Path]:
+    from utils.datasets.saved import saved_split_folder
     from utils.paths import dataset_files_in_dir, datasets_root
 
     files: list[Path] = []
     for entry in paths:
         path = Path(entry if os.path.isabs(entry) else os.path.join(str(datasets_root()), entry))
-        files.extend(dataset_files_in_dir(path, splits) if path.is_dir() else [path])
+        if saved := saved_split_folder(path, splits):
+            files.append(saved)
+        else:
+            files.extend(dataset_files_in_dir(path, splits) if path.is_dir() else [path])
     return files
 
 
@@ -153,25 +159,38 @@ def _bad_json(path: Path, line: int, exc: json.JSONDecodeError) -> ValueError:
     return ValueError(f"Invalid JSON at {name}:{line}: {exc.msg}")
 
 
+def _pick(rows, indices: Sequence[int]):
+    if len(indices) == len(rows):
+        return rows
+    # A list: select rejects an empty range that starts at the row count.
+    return [rows[i] for i in indices] if isinstance(rows, list) else rows.select(list(indices))
+
+
 def _read_local_rows(
     paths: list[str],
     load_dataset,
     warn: Callable[[str], None],
     splits: tuple[str, ...] = ("train",),
+    pick: Callable[[int], Sequence[int]] = range,
 ) -> list[dict]:
     from utils.datasets.cells import csv_as_text_kwargs
+    from utils.datasets.saved import load_saved_dataset
 
     files = _local_files(paths, splits)
     if not files:
         raise ValueError("No local dataset files found")
-    rows: list[dict] = []
+    parts: list = []
     for path in files:
+        if path.is_dir():
+            parts.append(load_saved_dataset(path))
+            continue
         suffix = path.suffix.lower()
         if suffix in (".json", ".jsonl"):
             # Read directly: Arrow would merge every question's criteria keys into one struct.
             text = path.read_text(encoding = "utf-8-sig")
             if not text.strip():
                 continue
+            rows: list = []
             try:
                 data = json.loads(text)
                 rows.extend(data if isinstance(data, list) else [data])
@@ -187,6 +206,7 @@ def _read_local_rows(
                         rows.append(json.loads(line))
                     except json.JSONDecodeError as bad_line:
                         raise _bad_json(path, number, bad_line) from None
+            parts.append([row for row in rows if isinstance(row, dict)])
         elif suffix in (".csv", ".parquet"):
             dataset = load_dataset(
                 suffix[1:],
@@ -194,10 +214,20 @@ def _read_local_rows(
                 split = "train",
                 **csv_as_text_kwargs([str(path)]),
             )
-            rows.extend(_from_arrow(dataset, warn))
+            parts.append(dataset)
         else:
             raise ValueError(f"Unsupported local dataset format: {path.name}")
-    return [row for row in rows if isinstance(row, dict)]
+    picked = pick(sum(map(len, parts)))
+    found: list[dict] = []
+    first = 0
+    for part in parts:
+        last = first + len(part)
+        here = [i - first for i in picked[bisect_left(picked, first) : bisect_left(picked, last)]]
+        first = last
+        if here:
+            part = _pick(part, here)
+            found.extend(part if isinstance(part, list) else _from_arrow(part, warn))
+    return found
 
 
 def _hold_audio(rows: list[dict], downloaded: frozenset[str]) -> None:
@@ -221,11 +251,11 @@ def _held_clip(clip, downloaded: frozenset[str]):
     return clip
 
 
-def _eval_sample(rows, seed: int):
+def _eval_picks(total: int, seed: int) -> Sequence[int]:
     # Every row holds at least one decision, so EVAL_MAX rows can fill the eval set.
-    if len(rows) <= EVAL_MAX:
-        return rows
-    return [rows[i] for i in sorted(random.Random(seed).sample(range(len(rows)), EVAL_MAX))]
+    if total <= EVAL_MAX:
+        return range(total)
+    return sorted(random.Random(seed).sample(range(total), EVAL_MAX))
 
 
 def _load_rows(
@@ -248,9 +278,14 @@ def _load_rows(
     evaluate = evaluation_enabled(config.get("eval_steps"))
     seed = config["random_seed"]
     eval_rows = None
+
+    def in_slice(total: int) -> range:
+        start, end = config.get("dataset_slice_start"), config.get("dataset_slice_end")
+        return range(total)[start or 0 : (total if end is None else end + 1)]
+
     # Local files, then S3, then the Hub: the order the route's cached-dataset check relies on.
     if config.get("local_datasets"):
-        rows = _read_local_rows(config["local_datasets"], load_dataset, warn)
+        rows = _read_local_rows(config["local_datasets"], load_dataset, warn, pick = in_slice)
     elif config.get("s3_config"):
         status("Downloading dataset from S3...")
         try:
@@ -258,12 +293,13 @@ def _load_rows(
         except S3DownloadCancelled:
             raise _Stopped("Training cancelled") from None
         try:
-            rows = _read_local_rows(download.files, load_dataset, warn)
-            _hold_audio(_sliced(rows, config), download.audio_paths)
+            rows = _read_local_rows(download.files, load_dataset, warn, pick = in_slice)
+            _hold_audio(rows, download.audio_paths)
         finally:
             download.cleanup()
     elif config.get("hf_dataset"):
-        rows = _from_arrow(_load_embedding_hf_dataset(config, load_dataset, status), warn)
+        dataset = _load_embedding_hf_dataset(config, load_dataset, status)
+        rows = _from_arrow(_pick(dataset, in_slice(len(dataset))), warn)
         check_stop()
         eval_split = config.get("eval_split") if evaluate else None
         if eval_split and eval_split == (config.get("train_split") or "train"):
@@ -279,9 +315,8 @@ def _load_rows(
                 "dataset_slice_start": None,
                 "dataset_slice_end": None,
             }
-            eval_rows = _from_arrow(
-                _eval_sample(_load_embedding_hf_dataset(held, load_dataset, status), seed), warn
-            )
+            held_rows = _load_embedding_hf_dataset(held, load_dataset, status)
+            eval_rows = _from_arrow(_pick(held_rows, _eval_picks(len(held_rows), seed)), warn)
     else:
         raise ValueError("No dataset specified for decision training.")
     check_stop()
@@ -298,12 +333,16 @@ def _load_rows(
             "held out for evaluation instead."
         )
     elif evaluate and config.get("local_eval_datasets"):
-        eval_rows = _eval_sample(
-            _read_local_rows(config["local_eval_datasets"], load_dataset, warn, EVAL_SPLITS), seed
+        eval_rows = _read_local_rows(
+            config["local_eval_datasets"],
+            load_dataset,
+            warn,
+            EVAL_SPLITS,
+            pick = lambda total: _eval_picks(total, seed),
         )
 
     check_stop()
-    return _sliced(rows, config), eval_rows
+    return rows, eval_rows
 
 
 class _DecisionRows:
@@ -444,13 +483,6 @@ class _ProgressRows(list):
         self._report(len(self))
 
 
-def _sliced(rows: list, config: dict) -> list:
-    start, end = config.get("dataset_slice_start"), config.get("dataset_slice_end")
-    if start is None and end is None:
-        return rows
-    return rows[start or 0 : (len(rows) if end is None else end + 1)]
-
-
 def _is_mlx() -> bool:
     from utils.hardware import hardware
     return hardware.DEVICE == hardware.DeviceType.MLX
@@ -582,9 +614,12 @@ def run_decision_training(event_queue: Any, stop_queue: Any, config: dict) -> No
 
 def _run(event_queue: Any, stop_queue: Any, config: dict, output_dir: str) -> None:
     from core.import_guards import ensure_real_packages
+    from utils.security.dataset_media import restore_after_unsloth_import
 
     ensure_real_packages("unsloth_zoo", "unsloth")
     from unsloth import DecisionTrainer, FastDecisionModel, is_bfloat16_supported
+
+    restore_after_unsloth_import()
 
     import torch
     from huggingface_hub.errors import LocalEntryNotFoundError
@@ -597,6 +632,7 @@ def _run(event_queue: Any, stop_queue: Any, config: dict, output_dir: str) -> No
     from core.training.trainer import (
         _drop_hf_stdout_callbacks,
         _hf_stdout_progress_disabled,
+        _set_wandb_env,
         normalize_gradient_checkpointing,
     )
     from core.training.training import _optimizer_overrides
@@ -801,9 +837,8 @@ def _run(event_queue: Any, stop_queue: Any, config: dict, output_dir: str) -> No
         try:
             import wandb
 
-            if config.get("wandb_token"):
-                os.environ["WANDB_API_KEY"] = config["wandb_token"]
-            wandb.init(project = config.get("wandb_project") or "unsloth-training")
+            _set_wandb_env(config)
+            wandb.init(project = os.environ["WANDB_PROJECT"])
             report_to.append("wandb")
         except Exception as exc:
             warn(f"Weights & Biases logging is off: {exc}")

@@ -46,6 +46,8 @@ __all__ = [
     "_served_temperatures",
     "_calibrate_clef",
     "_served_lengths",
+    "_count_unused",
+    "_tell_unused",
 ]
 
 import functools
@@ -104,12 +106,18 @@ def _refuse_private_push_to_public_repo(repo_id, private, api) -> None:
     # Torch-free twin of save._refuse_private_push_to_public_repo for the MLX pushes, which cannot import save.py.
     if not private:
         return
+    is_private = error = None
     try:
         is_private = getattr(api.repo_info(repo_id = repo_id, repo_type = "model"), "private", None)
     except Exception as exc:
-        print(f"Unsloth: Could not confirm the visibility of {repo_id} ({exc}); continuing.")
-        return
-    if is_private is False:
+        error = exc
+    if is_private is None:
+        raise RuntimeError(
+            f"Unsloth: private=True was requested, but the Hugging Face Hub did not say whether {repo_id!r} is "
+            "private. Stopping the upload so private weights are not published. Check your connection and token, "
+            "then try again."
+        ) from error
+    if not is_private:
         raise RuntimeError(
             f"Unsloth: private=True was requested but the Hugging Face repo {repo_id!r} already exists and is "
             "public. Refusing to upload so private weights are not published. Make the repo private on the Hub, "
@@ -306,6 +314,18 @@ def _report_json_text_states(
         )
 
 
+def _turn_upright(image):
+    try:
+        from unsloth_zoo.image_orientation import turn_upright
+    except ImportError:  # an older unsloth_zoo
+        from PIL import ImageOps
+        try:
+            return ImageOps.exif_transpose(image) or image
+        except Exception:
+            return image
+    return turn_upright(image)
+
+
 def _row_images(row: dict) -> list:
     # A row's "images": PIL images, data URLs, or the {"bytes": ..., "path": ...} an undecoded image column holds.
     images = _parsed(row.get("images"))
@@ -331,7 +351,9 @@ def _row_images(row: dict) -> list:
             # A nullable image column holds an empty struct where a row has no image.
             try:
                 image = (
-                    Image.open(io.BytesIO(data) if data is not None else image["path"])
+                    _turn_upright(
+                        Image.open(io.BytesIO(data) if data is not None else image["path"])
+                    )
                     if data is not None or image.get("path")
                     else None
                 )
@@ -431,15 +453,28 @@ def _label(kind: str, label):
     return str(label).strip().lower() if kind == "noul" else str(label)
 
 
-def _target(internal: dict, gold) -> tuple:
-    return _target_for(internal["t"], _option_keys(internal), gold)
+def _target(
+    internal: dict,
+    gold,
+    unused: Optional[Callable] = None,
+) -> tuple:
+    return _target_for(internal["t"], _option_keys(internal), gold, unused)
 
 
-def _target_for(kind: str, keys: list, gold) -> tuple:
+def _target_for(
+    kind: str,
+    keys: list,
+    gold,
+    unused: Optional[Callable] = None,
+) -> tuple:
     if not isinstance(gold, dict):
         gold = {"label": gold}
     label = _label(kind, gold.get("label"))
     probabilities = gold.get("probabilities")
+    if isinstance(probabilities, dict) and None in probabilities.values():
+        # An Arrow struct gives every row the options of all rows, as None.
+        probabilities = {k: v for k, v in probabilities.items() if v is not None} or None
+    given = probabilities
     if kind == "noul" and not isinstance(probabilities, dict):
         noul = gold.get("noul")
         probabilities = {"true": noul} if isinstance(noul, (int, float)) else None
@@ -459,8 +494,25 @@ def _target_for(kind: str, keys: list, gold) -> tuple:
             target = [value / total for value in target]
             return target, keys.index(label) if label in keys else target.index(max(target))
     if label in keys:
+        if unused and isinstance(given, (dict, list)) and given:
+            unused()
         return [1.0 if key == label else 0.0 for key in keys], keys.index(label)
     raise DecisionDataError("gold has no usable label or probabilities")
+
+
+def _count_unused(report: dict, index: int, name) -> Callable:
+    return lambda: report.setdefault("unused", {}).update({(index, str(name)): None})
+
+
+def _tell_unused(report: dict) -> None:
+    unused = report.pop("unused", None)
+    if unused:
+        index, name = next(iter(unused))
+        print(
+            f"Unsloth: the probabilities of {len(unused):,} decisions could not be used "
+            f'(row {index + 1}: "{name}"), so they train on their label alone. '
+            "Give the question's own options numbers, at least one above 0."
+        )
 
 
 def _clef_question(question) -> dict:

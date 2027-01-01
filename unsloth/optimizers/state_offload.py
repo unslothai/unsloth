@@ -11,6 +11,14 @@ import os
 import torch
 
 try:
+    from ..out_of_memory import out_of_memory_errors
+except ImportError:  # loaded by its path, without the package
+
+    def out_of_memory_errors():
+        return torch.cuda.OutOfMemoryError
+
+
+try:
     from ..rocm_build import is_rocm_torch
 except ImportError:
     import importlib.util as _importlib_util
@@ -816,6 +824,11 @@ class _StateOffloader:
             free, total = torch.cuda.mem_get_info(device)
         except Exception:
             return None
+        try:
+            from .._windows_commit import spare_gpu_bytes
+            free = spare_gpu_bytes(free, device)
+        except ImportError:  # this file loaded on its own
+            pass
         reserved = torch.cuda.memory_reserved(device)
         peak = torch.cuda.max_memory_reserved(device)
         try:
@@ -1191,7 +1204,7 @@ class _StateOffloader:
         """The staging ring, or None (serial copies) if its one contiguous block hits OOM (fragmentation)."""
         try:
             return _Ring(device, capacity, self._streams(device))
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             self.ring_oom_fallbacks += 1
             return None
 
@@ -1260,7 +1273,7 @@ class _StateOffloader:
         return sequence.segments.get(param) if sequence is not None else None
 
     def _only_own_step_hooks(self):
-        """Ranges only when no other step hooks: data-parallel sync / idle-expert hooks must run once per weight."""
+        """Ranges only when no other step hooks: idle-expert hooks must run once per weight."""
         return all(
             getattr(h, "__self__", None) is self
             for name in ("_optimizer_step_pre_hooks", "_optimizer_step_post_hooks")

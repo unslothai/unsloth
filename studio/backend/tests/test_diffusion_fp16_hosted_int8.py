@@ -572,3 +572,19 @@ def test_flux2_klein_4b_auto_plan_and_native_safetensors_read(turing, monkeypatc
 
     monkeypatch.setenv("UNSLOTH_FP16_CARD_HOSTED_INT8_FLUX2_KLEIN", "0")
     assert backend._dit_prequant_plan_source(fam, "pipeline", None, kwargs) is None
+
+
+def test_a_pinned_snapshot_reads_no_hosted_file_so_none_is_planned(turing, monkeypatch):
+    from core.inference import diffusion_denoiser_prequant as DP
+    from core.inference import diffusion_prequant as PQ
+    from core.inference.diffusion_families import pinned_copy_of
+
+    source = types.SimpleNamespace(kind = "repo", location = "unsloth/Qwen-Image-2.1-FP8")
+    monkeypatch.setattr(DP, "denoiser_prequant_source", lambda *a, **k: source)
+    monkeypatch.setattr(RH, "rocm_convrot_source", lambda s: s)
+    monkeypatch.setattr(PQ, "hosted_prequant_refusal", lambda *a, **k: None)
+    pinned = "/old/hub/models--unsloth--Qwen-Image-2.1/snapshots/" + "a" * 40
+    assert pinned_copy_of(pinned, QWEN21[0]) == pinned
+    assert pinned_copy_of(pinned, QWEN21_TURBO) is None and pinned_copy_of(None, QWEN21[0]) is None
+    planned = lambda base: FH.fp16_card_hosted_int8_plan_source(_fam(), "int8", T4, base = base)  # noqa: E731
+    assert planned(QWEN21[0]) is source and planned(pinned) is None

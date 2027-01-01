@@ -364,7 +364,7 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
           setUpdateProgress(100);
           return;
         }
-        // A reload leaves the native download running, and a second one is refused.
+        // A reload leaves the native download running; a second is refused.
         if (!bundle.downloading) break;
         if (Date.now() >= waitUntil) break;
         if (!unlisten) {
@@ -522,7 +522,6 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
   }
 
   async function retryUpdate() {
-    updatingRef.current = false;
     await runInstall(true);
   }
 
@@ -546,9 +545,11 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
   }
 
   async function skipAndRestart() {
+    if (updatingRef.current) return;
+    updatingRef.current = true;
     const skippedError = error;
-    if (!(await crashCleanupReady())) return;
     try {
+      if (!(await crashCleanupReady())) return;
       const { invoke } = await import("@tauri-apps/api/core");
       await invoke("start_server", { port: 8888 });
       if (skippedError) {
@@ -565,6 +566,8 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
       retainFailure(msg, phaseRef.current ?? "backend");
       setError(msg);
       updateStatus("error");
+    } finally {
+      updatingRef.current = false;
     }
   }
 

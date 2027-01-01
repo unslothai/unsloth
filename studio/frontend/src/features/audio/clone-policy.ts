@@ -37,14 +37,6 @@ export const QWEN3_LANGUAGE_NAMES = [
   "Italian",
 ] as const;
 
-const SPEAKER_LINE = /^\s*Speaker\s*\d+\s*:/im;
-
-export function formatVibeVoiceScript(text: string): string {
-  const trimmed = text.trim();
-  if (!trimmed || SPEAKER_LINE.test(trimmed)) return trimmed;
-  return `Speaker 1: ${trimmed}`;
-}
-
 /** Order matters: it is the runtime's vector order. */
 export const INDEX_TTS2_EMOTIONS = [
   { key: "happy", label: "Happy" },
@@ -94,13 +86,13 @@ export function cloneBlocker(
   if (input.referenceExpired) {
     return {
       kind: "reference-expired",
-      reason: "This reference expired.",
+      reason: "That recording is no longer kept here.",
     };
   }
   if (input.referenceBusy) {
     return {
       kind: "reference-busy",
-      reason: "Waiting for the reference to finish uploading.",
+      reason: "Waiting for the recording to finish uploading.",
     };
   }
   if (input.referenceError) {
@@ -143,20 +135,4 @@ export function shouldAutoTranscribeReference(input: {
     input.sttReady &&
     input.referenceId !== input.doneFor
   );
-}
-
-const seconds = (value: number) =>
-  `${Number(value.toFixed(1)).toLocaleString("en-US")} s`;
-
-export function referenceLengthHint(
-  durationS: number | null,
-  ideal: readonly [number, number],
-): string | null {
-  if (durationS === null || !Number.isFinite(durationS)) return null;
-  const [low, high] = ideal;
-  if (durationS < low)
-    return `${seconds(durationS)}. ${low} to ${high} s of one clear voice clones best.`;
-  if (durationS > high)
-    return `Longer than needed; ${low} to ${high} s works best.`;
-  return null;
 }

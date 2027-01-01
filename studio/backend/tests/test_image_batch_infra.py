@@ -195,7 +195,7 @@ def _engine(**state):
 
     engine = DiffusionBackend()
     base = dict(
-        family = types.SimpleNamespace(name = "flux.2-klein"),
+        family = types.SimpleNamespace(name = "flux.2-klein", uses_negative_prompt = False),
         pipe = None,
         speed_optims = (),
         speed_mode = "off",

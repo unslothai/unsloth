@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from own_thread_clock import patch_own_clock
 
 from auth.authentication import authenticated_via_api_key, get_current_subject
 from core.inference import skills, tools
@@ -72,7 +73,7 @@ def test_enabled_skill_cache_is_fresh_after_slow_discovery(monkeypatch):
 
     clock = iter((10.0, 12.0, 12.5))
     monkeypatch.setattr(skills, "enabled_skills", discover)
-    monkeypatch.setattr(inference_routes.time, "monotonic", lambda: next(clock))
+    patch_own_clock(monkeypatch, inference_routes.time, "monotonic", lambda: next(clock))
     monkeypatch.setattr(inference_routes, "_AGENT_SKILLS_CACHE", {})
 
     assert inference_routes._enabled_agent_skills() == [{"name": "cached"}]
@@ -2057,6 +2058,107 @@ def test_only_the_owners_enabled_skills_are_readable_by_tools(isolated_skills, m
     assert [Path(folder).name for folder in skills.enabled_skill_folders()] == ["used"]
     monkeypatch.setattr(account_context, "via_api_key_context", lambda: True)
     assert skills.enabled_skill_folders() == ()
+
+
+@pytest.fixture
+def data_folder(linkable_tmp_path, monkeypatch):
+    from core.inference import tool_path_approval
+
+    data = Path(os.path.realpath(linkable_tmp_path)) / "data"
+    (data / "auth").mkdir(parents = True)
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(data))
+    monkeypatch.setenv("UNSLOTH_STUDIO_SKILLS_HOME", str(data / "skills"))
+    monkeypatch.setattr(skills, "studio_root", lambda: data)
+    monkeypatch.setattr(tool_path_approval, "_studio_db_exists", lambda: True)
+    monkeypatch.setattr(tool_path_approval, "_silent_roots_cache", None)
+    yield data
+    tool_path_approval.forget_silent_roots()
+
+
+def _script_skill(root):
+    (root / "scripts").mkdir(parents = True)
+    (root / "SKILL.md").write_text(
+        f"---\nname: {root.name}\ndescription: Works.\n---\nRun `python scripts/run.py`.\n",
+        encoding = "utf-8",
+    )
+    (root / "scripts" / "run.py").write_text("print(1)\n", encoding = "utf-8")
+    return root
+
+
+def _readable_skills():
+    from core.inference import os_sandbox
+    return os_sandbox.trusted_tool_folder_roots()
+
+
+def test_a_skill_in_the_data_folder_runs_its_scripts(data_folder):
+    root = _script_skill(data_folder / "skills" / "report")
+    script = root / "scripts" / "run.py"
+    text = skills.read_skill_instructions("report")
+    assert f"Skill folder: {root}" in text and f"`python {script}`" in text
+    for command, asks in (
+        (f"python {script.as_posix()}", False),
+        (f"echo x >> {script.as_posix()}", True),
+        (f"cat {root.as_posix()}/../../auth/auth.db", True),
+        (f"ls {data_folder.as_posix()}", True),
+        (f"ls {root.parent.as_posix()}", True),
+    ):
+        assert tools.is_high_risk_tool_call("terminal", {"command": command}) is asks, command
+
+
+def test_a_skill_in_the_data_folder_is_readable_only_while_it_is_on(data_folder, monkeypatch):
+    from utils import account_context
+
+    root = _script_skill(data_folder / "skills" / "report")
+    assert _readable_skills() == (str(root),)
+    skills.set_skill_enabled("report", False)
+    assert _readable_skills() == ()
+    skills.set_skill_enabled("report", True)
+    root.rename(root.with_name("renamed"))
+    assert _readable_skills() == ()
+    root.with_name("renamed").rename(root)
+    (root / ".env").write_text("KEY=1\n", encoding = "utf-8")
+    assert _readable_skills() == ()
+    (root / ".env").unlink()
+    assert _readable_skills() == (str(root),)
+    monkeypatch.setattr(account_context, "via_api_key_context", lambda: True)
+    assert _readable_skills() == ()
+
+
+def test_only_skills_may_lie_in_the_data_folder(data_folder):
+    from core.inference import os_sandbox
+
+    root = _script_skill(data_folder / "skills" / "report")
+    folders = [str(path) for path in (data_folder, data_folder / "auth", root.parent, root)]
+    assert os_sandbox.grantable_trusted_roots(folders) == ()
+    assert os_sandbox._grantable_read_roots(folders) == ()
+
+
+@pytest.mark.parametrize("parent", ["", "outputs"])
+def test_only_the_skills_directory_in_studio_data_is_for_skills(data_folder, monkeypatch, parent):
+    root = _script_skill(data_folder / parent / "report")
+    monkeypatch.setenv("UNSLOTH_STUDIO_SKILLS_HOME", str(root.parent))
+    assert "report" in [record["name"] for record in skills.enabled_skills()]
+    assert _readable_skills() == ()
+
+
+def test_a_linked_skill_cannot_stand_for_studios_own_folders(data_folder):
+    outputs = _script_skill(data_folder / "outputs")
+    (data_folder / "skills").mkdir()
+    try:
+        (data_folder / "skills" / "outputs").symlink_to(outputs, target_is_directory = True)
+    except OSError:
+        pytest.skip(reason = "this volume does not allow symlinks here")
+    assert skills.list_skills()[0]["enabled"] is True
+    assert _readable_skills() == ()
+
+
+def test_a_skill_that_holds_the_data_folder_is_not_readable(data_folder, monkeypatch):
+    root = _script_skill(data_folder.parent / "report")
+    monkeypatch.setenv("UNSLOTH_STUDIO_SKILLS_HOME", str(root.parent))
+    assert _readable_skills() == (str(root),)
+    for data in (root, root / "data"):
+        monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(data))
+        assert _readable_skills() == ()
 
 
 def test_create_skill_updates_only_when_asked(isolated_skills, monkeypatch):

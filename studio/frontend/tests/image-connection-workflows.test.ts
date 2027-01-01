@@ -4,10 +4,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { CONNECTION_WORKFLOWS, WORKFLOW_TABS } from "../src/features/images/workflows.ts";
-import { readSrc } from "./helpers/kit.ts";
-
-const PAGE = readSrc("features/images/images-page.tsx");
+import { generateGate } from "../src/features/images/lib/generate-gate.ts";
+import { CONNECTION_WORKFLOWS, WORKFLOW_TABS, blockedToolHint, missingToolNotice, offeredWorkflows } from "../src/features/images/workflows.ts";
 
 test("a connection offers Create and Edit, and no other image workflow", () => {
   assert.deepEqual([...CONNECTION_WORKFLOWS], ["create", "edit"]);
@@ -15,7 +13,35 @@ test("a connection offers Create and Edit, and no other image workflow", () => {
   assert.deepEqual(off, ["transform", "inpaint", "extend", "upscale", "reference"]);
 });
 
-test("the Images page publishes that list while a connection is selected", () => {
-  assert.match(PAGE, /if \(external\) \{\s+setSupported\(\[\.\.\.CONNECTION_WORKFLOWS\]\);\s+return;/);
-  assert.match(PAGE, /!unifiedEditActive && !\(external && workflow === "edit"\) && sizeControls/);
+test("the tabs follow the run target: a provider, another computer, the loaded model, or none yet", () => {
+  const loaded = ["txt2img", "inpaint", "outpaint"];
+  assert.deepEqual(offeredWorkflows({ workflows: null }, loaded), ["create", "edit"]);
+  assert.deepEqual(offeredWorkflows({ workflows: ["txt2img", "upscale"] }, loaded), ["create", "upscale"]);
+  assert.deepEqual(offeredWorkflows(null, loaded), ["create", "inpaint", "extend"]);
+  assert.equal(offeredWorkflows(null, null), null);
+});
+
+test("a tool the model lacks holds Generate and Queue and says why, but not while busy", () => {
+  assert.equal(missingToolNotice("upscale", ["create", "upscale"]), null);
+  const toolProblem = missingToolNotice("upscale", ["create", "edit"]);
+  assert.equal(toolProblem, "Upscale needs another model");
+  assert.equal(missingToolNotice("upscale", ["create"], true), "Upscale needs another engine: Advanced, Engine");
+  assert.equal(missingToolNotice("create", ["create"], true), null);
+  assert.match(blockedToolHint("inpaint", ["inpaint"]), /another engine/);
+  assert.match(blockedToolHint("edit", ["inpaint"]), /another model/);
+  const gate = (busy: string | null) =>
+    generateGate({
+      busy,
+      presetsHydrated: true,
+      loaded: true,
+      canRecallModel: false,
+      external: false,
+      switching: false,
+      loraReload: "reload",
+      queueWaiting: true,
+      canQueue: true,
+      toolProblem,
+    });
+  assert.deepEqual(gate(null), { disabled: true, action: "generate", label: "Generate", notice: toolProblem });
+  assert.equal(gate("loading").notice, null);
 });

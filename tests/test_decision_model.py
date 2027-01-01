@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import contextlib
 import copy
 import json
 import math
@@ -56,6 +57,14 @@ QUESTIONS = {
         "criteria": ["calm", "annoyed", "angry"],
     },
 }
+
+
+@pytest.fixture(autouse = True)
+def _no_denormal_numbers():
+    """The tiny Qwen3.5 decays its states below 1e-38, where a CPU multiplies 10 times slower."""
+    torch.set_flush_denormal(True)
+    yield
+    torch.set_flush_denormal(False)
 
 
 def _row(i):
@@ -193,6 +202,14 @@ def test_gold_labels_and_probabilities():
     assert _target(noul, {"probabilities": {"true": 0.3}}) == ([pytest.approx(0.7), 0.3], 0)
     assert _target(noul, {"noul": 0.8}) == ([pytest.approx(0.2), 0.8], 1)
     assert _target(team, {"probabilities": {"outage": 3, "billing": 1}}) == ([0.75, 0.25], 0)
+    padded = {"outage": 3, "billing": 1, "login": None}
+    assert _target(team, {"label": "billing", "probabilities": padded}) == ([0.75, 0.25], 1)
+    assert _target(team, {"probabilities": padded}) == ([0.75, 0.25], 0)
+    half = {"probabilities": {"true": 0.3, "false": None}}
+    assert _target(noul, half) == ([pytest.approx(0.7), 0.3], 0)
+    empty = {"noul": 0.8, "label": "true", "probabilities": {"true": None, "false": None}}
+    assert _target(noul, empty) == ([pytest.approx(0.2), 0.8], 1)
+    assert _target(team, {"probabilities": {"outage": 0, "billing": 1}}) == ([0.0, 1.0], 1)
     for label in (True, "TRUE", "True", " true"):
         assert _target(noul, label) == ([0.0, 1.0], 1)
     for label in (2, 2.0, "2", "2.0"):
@@ -210,6 +227,22 @@ def test_gold_labels_and_probabilities():
     for internal, gold in unusable:
         with pytest.raises(DecisionDataError):
             _target(internal, gold)
+
+
+def test_probabilities_that_cannot_be_used_are_counted():
+    team = laya.agent.Agent._to_internal(QUESTIONS["team"])
+    unused = []
+
+    def target(probabilities):
+        gold = {"label": "billing", "probabilities": probabilities}
+        return _target(team, gold, lambda: unused.append(probabilities))
+
+    for fine in ({"outage": 1, "login": None}, {"outage": None}, {}, None):
+        target(fine)
+    assert unused == []
+    bad = [{"outage": "high"}, {"outage": 0, "billing": 0}, {"login": 1.0}, [0.9, 0.1]]
+    assert [target(probabilities) for probabilities in bad] == [([0.0, 1.0], 1)] * 4
+    assert unused == bad
 
 
 def test_temperature_fit_finds_the_temperature_of_the_soft_gold():
@@ -326,6 +359,31 @@ def test_lora_freezes_a_16_bit_encoder_and_trains_the_head_in_fp32(checkpoint):
     assert targets == {"Wqkv", "Wo", "Wi"}
     with pytest.raises(RuntimeError, match = "already added LoRA"):
         FastDecisionModel.get_peft_model(model)
+
+
+def test_lora_trains_a_new_token_of_the_encoder(checkpoint, tmp_path):
+    from safetensors.torch import load_file
+    from unsloth import add_new_tokens
+
+    model, tokenizer = FastDecisionModel.from_pretrained(
+        str(checkpoint), use_gradient_checkpointing = False
+    )
+    word = WORDS[0] + "zz"
+    add_new_tokens(model.encoder, tokenizer, [word])
+    token = tokenizer.convert_tokens_to_ids(word)
+    before = model.encoder.get_input_embeddings().weight[token].detach().clone()
+    model = FastDecisionModel.get_peft_model(model, r = 4, lora_alpha = 4)
+    rows = [{**_row(i), "state": f"{word} {_row(i)['state']}"} for i in range(16)]
+    items, _ = FastDecisionModel.build_dataset(rows, tokenizer, model)
+    DecisionTrainer(
+        model = model, args = _args(tmp_path), train_dataset = items, tokenizer = tokenizer
+    ).train()
+    table = model.encoder.get_input_embeddings().weight
+    assert table.dtype == torch.float32 and not torch.equal(table[token].cpu(), before.cpu())
+    model.save_pretrained_merged(tmp_path / "out")
+    saved = load_file(str(tmp_path / "out" / "model.safetensors"))
+    saved = next(v for k, v in saved.items() if k.endswith("tok_embeddings.weight"))
+    torch.testing.assert_close(saved[token], table[token].detach().cpu().half())
 
 
 def test_lora_init_leaves_the_rng_unless_random_state_is_set(checkpoint):
@@ -959,6 +1017,13 @@ def test_push_to_hub_merged_uploads_a_complete_checkpoint(checkpoint, monkeypatc
             pushed["private"] = private
             return types.SimpleNamespace(repo_id = f"me/{repo_id}")
 
+        def repo_info(
+            self,
+            repo_id,
+            repo_type = None,
+        ):
+            return types.SimpleNamespace(private = pushed["private"])
+
         def upload_folder(self, folder_path, repo_id, **kwargs):
             pushed["repo_id"] = repo_id
             pushed["complete"] = decision.is_decision_checkpoint(folder_path)
@@ -1098,7 +1163,11 @@ def _clef_reference():
 def clef_checkpoint(tmp_path):
     import shutil
 
+    import transformers
     from safetensors.torch import save_file
+
+    if not hasattr(transformers, "Qwen3_5ForConditionalGeneration"):
+        pytest.skip("this transformers has no Qwen3.5")
     from transformers import AutoProcessor, Qwen3_5ForConditionalGeneration
 
     from unsloth.models.clef import JointSchemaHead
@@ -1501,19 +1570,28 @@ def _chosen_kernel(layer, forward, global_name, attr):
     return getattr(top, "__module__", None)
 
 
-def test_ordinal_weight_is_independent_of_microbatch_layout(tmp_path):
-    from transformers import default_data_collator
-
+@pytest.mark.parametrize(
+    "records",
+    [((0,), (1,), (2,), (3,)), ((0,), (2,), (1, 4, 5), (3, 4, 5))],
+    ids = ["one question each", "one or three questions"],
+)
+def test_step_is_independent_of_microbatch_layout(tmp_path, records):
     class ToyDecisionModel(torch.nn.Module):
         def __init__(self):
             super().__init__()
             self.encoder = torch.nn.Linear(3, 3, bias = False)
             self.encoder.config = types.SimpleNamespace(_attn_implementation = "eager")
+            self.encoder.disable_adapter = contextlib.nullcontext
             self.head = torch.nn.Linear(3, 3, bias = False)
 
-        def forward(self, input_ids, marker_mask):
-            features = torch.nn.functional.one_hot(input_ids.flatten(), 3).float()
-            return self.head(self.encoder(features)), None
+        def forward(
+            self,
+            input_ids,
+            marker_mask,
+            head = None,
+        ):
+            features = torch.nn.functional.one_hot(input_ids, 3).float()
+            return (head or self.head)(self.encoder(features)), None
 
     class SequentialDecisionTrainer(DecisionTrainer):
         def _get_train_sampler(self, train_dataset = None):
@@ -1524,15 +1602,7 @@ def test_ordinal_weight_is_independent_of_microbatch_layout(tmp_path):
     def train(batch_size, order):
         torch.manual_seed(17)
         model = ToyDecisionModel()
-        dataset = [
-            {
-                "input_ids": torch.tensor([i % 3]),
-                "marker_mask": torch.ones(3, dtype = torch.bool),
-                "target": torch.nn.functional.one_hot(torch.tensor(i // 2), 3).float(),
-                "ordinal": torch.tensor(i < 2),
-            }
-            for i in order
-        ]
+        questions = [torch.tensor(records[i]) for i in order]
         trainer = SequentialDecisionTrainer(
             model = model,
             args = _args(
@@ -1543,36 +1613,101 @@ def test_ordinal_weight_is_independent_of_microbatch_layout(tmp_path):
                 max_steps = 1,
                 max_grad_norm = 0.0,
             ),
-            data_collator = default_data_collator,
-            train_dataset = dataset,
+            data_collator = lambda items: {
+                k: torch.cat([item[k] for item in items]) for k in items[0]
+            },
+            train_dataset = [
+                {
+                    "input_ids": q % 3,
+                    "marker_mask": torch.ones(len(q), 3, dtype = torch.bool),
+                    "target": torch.nn.functional.one_hot(q // 2, 3).float(),
+                    "ordinal": q < 2,
+                }
+                for q in questions
+            ],
+            label_smoothing = 0.1,
+            brier_weight = 0.5,
             ordinal_weight = 1.0,
             optimizers = (torch.optim.SGD(model.parameters(), lr = 0.1), None),
         )
+        trainer._reference_head, trainer.kl_weight = torch.nn.Linear(3, 3, bias = False), 1.0
         loss = trainer.train().training_loss
         return loss, model.state_dict()
 
     expected_loss, expected_weights = train(4, (0, 1, 2, 3))
-    for order in ((0, 2, 1, 3), (0, 1, 2, 3)):
-        loss, weights = train(2, order)
+    for batch_size, order in ((2, (0, 2, 1, 3)), (2, (0, 1, 2, 3)), (1, (0, 1, 2, 3))):
+        loss, weights = train(batch_size, order)
         assert loss == pytest.approx(expected_loss, rel = 1e-6)
         torch.testing.assert_close(weights, expected_weights, rtol = 1e-6, atol = 1e-7)
 
 
-@pytest.mark.parametrize("across_devices, expected", [(True, 5 / 4), (False, 2 / 2)])
-def test_ordinal_normalizer_counts_score_rows_on_every_rank(monkeypatch, across_devices, expected):
+@pytest.mark.parametrize(
+    "across_devices, scores, questions", [(True, 5 / 4, 9 / 4), (False, 2 / 2, 4 / 2)]
+)
+def test_normalizers_count_score_rows_and_questions_on_every_rank(
+    monkeypatch, across_devices, scores, questions
+):
     trainer = DecisionTrainer.__new__(DecisionTrainer)
     trainer.ordinal_weight = 1.0
     trainer.args = types.SimpleNamespace(average_tokens_across_devices = across_devices)
     trainer.accelerator = types.SimpleNamespace(
-        num_processes = 2, gather = lambda t: torch.cat([t, torch.tensor([3])])
+        num_processes = 2, gather = lambda t: torch.cat([t, torch.tensor([[5, 3]])])
     )
-    local = [{"ordinal": torch.tensor([True, True, False])}, {"ordinal": torch.tensor([False])}]
+    local = [
+        {"target": torch.zeros(3, 2), "ordinal": torch.tensor([True, True, False])},
+        {"target": torch.zeros(1, 2), "ordinal": torch.tensor([False])},
+    ]
     monkeypatch.setattr(
         decision.Trainer, "get_batch_samples", lambda self, it, n, device: (local, None)
     )
     batches, _ = trainer.get_batch_samples(iter(()), 2, torch.device("cpu"))
-    for batch in batches:
-        assert batch["_unsloth_ordinal_normalizer"].item() == pytest.approx(expected)
+    assert trainer._step_normalizers.tolist() == pytest.approx([questions, scores])
+    assert [set(batch) for batch in batches] == [{"target", "ordinal"}] * 2
+
+
+@pytest.mark.parametrize("should_save", [True, False])
+def test_only_the_saving_process_writes_a_clef_checkpoint(monkeypatch, tmp_path, should_save):
+    trainer = DecisionTrainer.__new__(DecisionTrainer)
+    trainer.args = types.SimpleNamespace(output_dir = str(tmp_path), should_save = should_save)
+    trainer.model = types.SimpleNamespace(is_clef = True, encoder = types.SimpleNamespace())
+    trainer.processing_class = object()
+    saves = []
+    monkeypatch.setattr(decision, "_save_clef", lambda *args, **kwargs: saves.append(args[1]))
+    trainer._save(str(tmp_path))
+    assert saves == [tmp_path] * should_save
+    assert (tmp_path / "training_args.bin").is_file() == should_save
+
+
+def test_every_process_that_saves_a_full_finetuned_clef_writes_its_weights(monkeypatch, tmp_path):
+    transformers = pytest.importorskip("transformers")
+    config = transformers.LlamaConfig(
+        vocab_size = 8,
+        hidden_size = 8,
+        intermediate_size = 8,
+        num_hidden_layers = 1,
+        num_attention_heads = 1,
+        num_key_value_heads = 1,
+    )
+    encoder = transformers.LlamaForCausalLM(config)
+    if hasattr(encoder, "should_save_on_this_rank"):
+        # What transformers 5 answers on rank 1.
+        monkeypatch.setattr(type(encoder), "should_save_on_this_rank", lambda self, main: False)
+    model = types.SimpleNamespace(encoder = encoder, _backbone = lambda: encoder)
+
+    class Tokenizer(list):
+        def save_pretrained(self, folder):
+            pass
+
+    monkeypatch.setattr(decision, "_clef_head_weights", lambda *a: ({}, {}))
+    monkeypatch.setattr(decision, "_write_clef_head", lambda *a: None)
+    monkeypatch.setattr(torch.distributed, "is_initialized", lambda: True)
+    monkeypatch.setattr(torch.distributed, "get_rank", lambda *a: 1)
+    # Rank 0 was here first.
+    (tmp_path / "model.safetensors").write_bytes(b"rank 0")
+    decision._save_clef(model, tmp_path, Tokenizer(), exact = True)
+    assert (tmp_path / "config.json").is_file()
+    assert (tmp_path / "model.safetensors").stat().st_size > 6
+    assert "should_save_on_this_rank" not in encoder.__dict__
 
 
 def test_decision_loss_recipe_terms():
@@ -2223,3 +2358,77 @@ def test_short_data_compiles_static_buckets_and_long_data_dynamic(
     assert all(layer._compiled_call_impl is None for layer in layers)
     assert model._unsloth_pad_multiple == 0
     assert torch._dynamo.config.recompile_limit == limit
+
+
+@pytest.mark.parametrize("hub_strategy", ["every_save", "checkpoint", "end"])
+@pytest.mark.parametrize("full_finetuning", [False, True])
+def test_push_to_hub_uploads_a_model_that_loads(
+    checkpoint, tmp_path, monkeypatch, full_finetuning, hub_strategy
+):
+    import shutil
+    from concurrent.futures import Future
+
+    import transformers.trainer as trainer_module
+
+    uploads = []
+
+    def upload_folder(
+        folder_path,
+        ignore_patterns = (),
+        path_in_repo = None,
+        **kwargs,
+    ):
+        folder = tmp_path / f"hub-{len(uploads)}-{path_in_repo}"
+        shutil.copytree(folder_path, folder, ignore = shutil.ignore_patterns(*ignore_patterns))
+        uploads.append((path_in_repo, folder))
+        done = Future()
+        done.set_result(None)
+        return done
+
+    hub = types.SimpleNamespace(
+        create_repo = lambda repo_id, **kwargs: types.SimpleNamespace(repo_id = repo_id),
+        upload_folder = upload_folder,
+    )
+    if hasattr(trainer_module, "hf_api"):
+        monkeypatch.setattr(trainer_module, "hf_api", lambda: hub)
+    else:
+        monkeypatch.setattr(trainer_module, "create_repo", hub.create_repo)
+        monkeypatch.setattr(trainer_module, "upload_folder", upload_folder)
+
+    model, tokenizer = FastDecisionModel.from_pretrained(
+        str(checkpoint), full_finetuning = full_finetuning
+    )
+    if not full_finetuning:
+        model = FastDecisionModel.get_peft_model(model, r = 4, lora_alpha = 4)
+    items, _ = FastDecisionModel.build_dataset([_row(i) for i in range(8)], tokenizer, model)
+
+    def trainer(steps):
+        return DecisionTrainer(
+            model = model,
+            processing_class = tokenizer,
+            train_dataset = items,
+            args = _args(
+                tmp_path,
+                max_steps = steps,
+                save_strategy = "steps",
+                save_steps = 1,
+                push_to_hub = True,
+                hub_model_id = "user/decisions",
+                hub_strategy = hub_strategy,
+            ),
+        )
+
+    first = trainer(2)
+    first.train()
+    during = {"every_save": [None] * 2, "checkpoint": [None, "last-checkpoint"] * 2, "end": []}
+    assert [path for path, _ in uploads] == during[hub_strategy]
+    first.push_to_hub()
+    assert len(uploads) == len(during[hub_strategy]) + 1 and not hasattr(model, "config")
+    want = decision._logits(model, items, tokenizer.pad_token_id)
+    reloaded, _ = FastDecisionModel.from_pretrained(str(uploads[-1][1]))
+    for a, b in zip(decision._logits(reloaded, items, tokenizer.pad_token_id), want):
+        torch.testing.assert_close(a, b, atol = 5e-3, rtol = 5e-3)
+    if hub_strategy == "checkpoint":
+        saved = tmp_path / "run" / "checkpoint-2" / "model.safetensors"
+        assert (uploads[3][1] / saved.name).read_bytes() == saved.read_bytes()
+        trainer(3).train(resume_from_checkpoint = str(uploads[3][1]))

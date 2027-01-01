@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import threading
 from typing import Any, Optional
@@ -371,6 +372,25 @@ def install(
             "dynamic" if sources else "unbacked",
         )
     return True
+
+
+def hook_ids(transformer: Any) -> frozenset:
+    return frozenset(h.id for h in getattr(transformer, "_unsloth_dynamic_text", None) or ())
+
+
+@contextlib.contextmanager
+def around_calls(transformer: Any):
+    pre, post = getattr(transformer, "_unsloth_dynamic_text", None) or (None, None)
+    enter = None if pre is None else transformer._forward_pre_hooks.get(pre.id)
+    leave = None if post is None else transformer._forward_hooks.get(post.id)
+    if enter is None or leave is None:
+        yield
+        return
+    enter(transformer, ())
+    try:
+        yield
+    finally:
+        leave(transformer, (), None)
 
 
 def uninstall(transformer: Any) -> None:

@@ -59,6 +59,8 @@ import base64 as _b64
 from io import BytesIO as _BytesIO
 from types import SimpleNamespace
 
+from ._loop_probe import LoopProbe
+
 
 def _chunk(finish_reason = None, **delta):
     """One OpenAI streaming chunk carrying ``delta`` on its single choice."""
@@ -2212,25 +2214,25 @@ class TestAnthropicToolNonStreaming:
     def test_complete_response_build_keeps_event_loop_responsive(self, helper, event):
         loop_thread = threading.current_thread()
         generator_threads = []
+        probe = LoopProbe()
 
         def _run_gen():
             generator_threads.append(threading.current_thread())
-            time.sleep(0.08)
+            probe.block()
             yield event
 
         async def _run():
             task = asyncio.create_task(helper(_connected_request(), _run_gen, "msg_1", "m"))
-            await asyncio.sleep(0)
-            heartbeat_ticks = 0
-            while not task.done():
-                heartbeat_ticks += 1
-                await asyncio.sleep(0.005)
-            return await task, heartbeat_ticks
+            ticker = asyncio.create_task(probe.tick())
+            try:
+                return await task
+            finally:
+                ticker.cancel()
 
-        response, heartbeat_ticks = asyncio.run(_run())
+        response = asyncio.run(_run())
 
         assert response.status_code == 200
-        assert heartbeat_ticks > 0
+        assert probe.loop_stayed_free
         assert len(generator_threads) == 1
         assert generator_threads[0] is not loop_thread
 
@@ -2238,11 +2240,12 @@ class TestAnthropicToolNonStreaming:
         import routes.inference as inf_mod
 
         reduction_threads = []
+        probe = LoopProbe()
         real_strip = inf_mod._strip_tool_xml_for_display
 
         def _slow_strip(*args, **kwargs):
             reduction_threads.append(threading.current_thread())
-            time.sleep(0.08)
+            probe.block()
             return real_strip(*args, **kwargs)
 
         monkeypatch.setattr(inf_mod, "_strip_tool_xml_for_display", _slow_strip)
@@ -2255,17 +2258,16 @@ class TestAnthropicToolNonStreaming:
             task = asyncio.create_task(
                 _anthropic_tool_non_streaming(_connected_request(), _run_gen, "msg_1", "m")
             )
-            await asyncio.sleep(0)
-            heartbeat_ticks = 0
-            while not task.done():
-                heartbeat_ticks += 1
-                await asyncio.sleep(0.005)
-            return await task, heartbeat_ticks
+            ticker = asyncio.create_task(probe.tick())
+            try:
+                return await task
+            finally:
+                ticker.cancel()
 
-        response, heartbeat_ticks = asyncio.run(_run())
+        response = asyncio.run(_run())
 
         assert response.status_code == 200
-        assert heartbeat_ticks > 0
+        assert probe.loop_stayed_free
         assert len(reduction_threads) == 1
         assert reduction_threads[0] is not threading.current_thread()
         assert reduction_threads[0].daemon is True
@@ -6679,6 +6681,108 @@ def test_claude_code_thinking_off_reaches_generation_and_counting(monkeypatch, h
     assert kwargs["reasoning_effort"] is None
     template_kwargs = None if expected is None else {"enable_thinking": False}
     assert counted and all(kwargs == template_kwargs for kwargs in counted)
+
+
+# The first and last lines of the request Claude Code 2.1.330 sends to compact a chat.
+_CLAUDE_CODE_SUMMARY = (
+    "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\n"
+    "- Tool calls will be REJECTED and will waste your only turn.\n\n"
+    "REMINDER: Do NOT call any tools. Respond with plain text only."
+)
+_READ_TOOL = {"name": "Read", "description": "Read a file", "input_schema": {"type": "object"}}
+
+
+@pytest.mark.parametrize(
+    "headers, content, fields, expected",
+    [
+        (_CLAUDE_CODE_UA, _CLAUDE_CODE_SUMMARY, {}, True),
+        (_CLAUDE_CODE_BETA, _CLAUDE_CODE_SUMMARY, {"tool_choice": {"type": "auto"}}, True),
+        (
+            _CLAUDE_CODE_UA,
+            [
+                {"type": "tool_result", "tool_use_id": "t1", "content": "file text"},
+                {"type": "text", "text": _CLAUDE_CODE_SUMMARY},
+                {"type": "text", "text": "<system-reminder>Today is Monday.</system-reminder>"},
+            ],
+            {},
+            True,
+        ),
+        (_CLAUDE_CODE_UA, "Read part_1.txt", {}, False),
+        (_CLAUDE_CODE_UA, f"What does this mean? {_CLAUDE_CODE_SUMMARY}", {}, False),
+        (_CLAUDE_CODE_UA, _CLAUDE_CODE_SUMMARY, {"tool_choice": {"type": "any"}}, False),
+        ({"user-agent": "Anthropic/Python 0.70.0"}, _CLAUDE_CODE_SUMMARY, {}, False),
+    ],
+    ids = ["text", "beta", "blocks", "normal", "quoted", "forced", "other_client"],
+)
+def test_only_a_claude_code_summary_request_is_recognized(headers, content, fields, expected):
+    from routes.inference import _claude_code_wants_summary
+    payload = _basic_payload(
+        messages = [{"role": "user", "content": content}], tools = [_READ_TOOL], **fields
+    )
+    assert _claude_code_wants_summary(payload, _HeaderRequest(headers)) is expected
+
+
+def test_an_earlier_summary_request_does_not_ban_calls_on_the_next_turn():
+    from routes.inference import _claude_code_wants_summary
+    payload = _basic_payload(
+        messages = [
+            {"role": "user", "content": _CLAUDE_CODE_SUMMARY},
+            {"role": "assistant", "content": "<summary>done</summary>"},
+            {"role": "user", "content": "Go on"},
+        ],
+        tools = [_READ_TOOL],
+    )
+    assert _claude_code_wants_summary(payload, _HeaderRequest(_CLAUDE_CODE_UA)) is False
+
+
+@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize(
+    "content, opener_ids, expected",
+    [
+        (_CLAUDE_CODE_SUMMARY, [10, 11], [[10, False], [11, False]]),
+        (_CLAUDE_CODE_SUMMARY, [], None),
+        ("Read part_1.txt", [10], None),
+    ],
+    ids = ["summary", "unknown_opener", "normal_turn"],
+)
+def test_a_claude_code_summary_bans_the_call_opener_and_keeps_its_tools(
+    monkeypatch, stream, content, opener_ids, expected
+):
+    import routes.inference as inf_mod
+
+    sent = []
+
+    class _Built(Exception):
+        pass
+
+    build = inf_mod._build_passthrough_payload
+
+    def _capture(*args, **kwargs):
+        body = build(*args, **kwargs)
+        if "logit_bias" in kwargs:
+            sent.append(body)
+            raise _Built
+        return body
+
+    monkeypatch.setattr(inf_mod, "_build_passthrough_payload", _capture)
+    _mock_backend(monkeypatch, tool_call_opener_ids = lambda: opener_ids)
+    with pytest.raises(_Built):
+        _drive(
+            inf_mod.anthropic_messages(
+                _basic_payload(
+                    messages = [{"role": "user", "content": content}],
+                    tools = [_READ_TOOL],
+                    stream = stream,
+                ),
+                request = _HeaderRequest(_CLAUDE_CODE_UA),
+                current_subject = "t",
+            )
+        )
+    [body] = sent
+    assert body.get("logit_bias") == expected
+    # The prompt must not change, or the server reads the whole chat again.
+    assert body["tool_choice"] == "auto"
+    assert [tool["function"]["name"] for tool in body["tools"]] == ["Read"]
 
 
 def test_the_anthropic_paths_promote_a_replayed_mcp_envelope():

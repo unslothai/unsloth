@@ -172,7 +172,7 @@ def test_only_masked_refused_when_pipeline_lacks_padding_mask_crop(backend, monk
 
 
 def test_mask_blur_feathers_the_render_into_the_source(backend, monkeypatch):
-    # The pipeline binarizes mask_image, so blur reaches the picture only through the overlay.
+    # The pipeline binarizes mask_image, so blur reaches the picture only via the overlay.
     cls = diffusers.StableDiffusionXLInpaintPipeline
     original = cls.__call__
     raw = []
@@ -188,7 +188,11 @@ def test_mask_blur_feathers_the_render_into_the_source(backend, monkeypatch):
     _, img = _render(backend, mask_blur = 8)
     src = np.asarray(_source(), dtype = np.float64)
     assert int(np.abs(img[:8, :8] - src[:8, :8]).max()) <= 2
-    assert int(np.abs(ref[:8, :8] - src[:8, :8]).max()) > 2
+    assert int(np.abs(raw[0][:8, :8] - src[:8, :8]).max()) > 2
+    # Beyond the 24 px strip around the mask at (40, 48, 72, 80).
+    beyond = np.ones((SIZE, SIZE), bool)
+    beyond[22:106, 14:98] = False
+    assert np.array_equal(ref[beyond], src[beyond])
     m = (np.asarray(_mask().filter(ImageFilter.GaussianBlur(8)), dtype = np.float64) / 255.0)[
         ..., None
     ]

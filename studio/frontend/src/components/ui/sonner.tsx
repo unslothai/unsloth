@@ -9,9 +9,63 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useTheme } from "@/features/settings/stores/theme-store";
+import { subscribeLocale, translate } from "@/i18n";
 import { createLoadingToastIcon } from "@/lib/toast";
 import { cornerInsetScope } from "@/lib/toast-offset";
 import { Toaster as Sonner, type ToasterProps } from "sonner";
+
+const stylePx = (element: HTMLElement, name: string) =>
+  Number.parseFloat(element.style.getPropertyValue(name)) || 0;
+
+// Sonner places toasts from heights it measures only when their content changes, not on a tap.
+function shiftToasts(list: HTMLElement): void {
+  let top = 0;
+  for (const toast of list.querySelectorAll<HTMLElement>("[data-sonner-toast]")) {
+    if (toast.dataset.removed === "true") continue;
+    const shift = `${top - stylePx(toast, "--offset")}px`;
+    if (toast.style.getPropertyValue("--toast-shift") !== shift) {
+      toast.style.setProperty("--toast-shift", shift);
+    }
+    top += toast.getBoundingClientRect().height + stylePx(list, "--gap");
+  }
+}
+
+function toggleFullTextOnTap(scope: HTMLElement): () => void {
+  const toggle = (toast: HTMLElement) => {
+    toast.dataset.fullText = String(toast.dataset.fullText !== "true");
+  };
+  const onKeyDown = (event: KeyboardEvent) => {
+    const target = event.target as HTMLElement | null;
+    if (event.key === "Enter" && target?.matches?.("[data-sonner-toast]")) toggle(target);
+  };
+  const onClick = (event: MouseEvent) => {
+    const target = event.target as Element | null;
+    const toast = target?.closest?.<HTMLElement>("[data-sonner-toast]");
+    if (!(target && toast)) return;
+    if (target.closest("a,button")) return;
+    if (window.getSelection()?.toString()) return;
+    toggle(toast);
+  };
+  const changed = new MutationObserver(() => {
+    if (!scope.querySelector("[data-full-text]")) return;
+    for (const list of scope.querySelectorAll<HTMLElement>("[data-sonner-toaster]")) {
+      shiftToasts(list);
+    }
+  });
+  changed.observe(scope, {
+    subtree: true,
+    childList: true,
+    characterData: true,
+    attributeFilter: ["style", "data-full-text"],
+  });
+  scope.addEventListener("click", onClick);
+  scope.addEventListener("keydown", onKeyDown);
+  return () => {
+    changed.disconnect();
+    scope.removeEventListener("click", onClick);
+    scope.removeEventListener("keydown", onKeyDown);
+  };
+}
 
 // Sonner's setPointerCapture blocks selecting toast text.
 const handleToastPointerDownCapture = (
@@ -28,7 +82,25 @@ const handleToastPointerDownCapture = (
   event.stopPropagation();
 };
 
-function markMultilineToasts(scope: HTMLElement): () => void {
+// Sonner shares one close label across toasts and reuses the button on completion.
+function labelLoadControls(scope: HTMLElement): void {
+  for (const close of scope.querySelectorAll<HTMLButtonElement>("[data-close-button]")) {
+    const toast = close.closest(".chat-model-load-toast");
+    if (toast?.querySelector("[data-cancel]")) {
+      const hide = translate("common.hide");
+      if (close.title === hide) continue;
+      close.dataset.hideLabel ??= close.getAttribute("aria-label") ?? "";
+      close.setAttribute("aria-label", hide);
+      close.title = hide;
+    } else if (close.dataset.hideLabel !== undefined) {
+      close.setAttribute("aria-label", close.dataset.hideLabel);
+      delete close.dataset.hideLabel;
+      close.removeAttribute("title");
+    }
+  }
+}
+
+function watchToasts(scope: HTMLElement): () => void {
   const sized = new ResizeObserver((entries) => {
     for (const { target } of entries) {
       const toast = target.closest("[data-sonner-toast]");
@@ -49,6 +121,7 @@ function markMultilineToasts(scope: HTMLElement): () => void {
         observed.delete(content);
       }
     }
+    labelLoadControls(scope);
     for (const content of scope.querySelectorAll("[data-sonner-toast] [data-content]")) {
       if (!observed.has(content)) {
         sized.observe(content);
@@ -57,9 +130,11 @@ function markMultilineToasts(scope: HTMLElement): () => void {
     }
   };
   watch();
+  const unsubscribe = subscribeLocale(() => labelLoadControls(scope));
   const added = new MutationObserver(watch);
   added.observe(scope, { childList: true, subtree: true });
   return () => {
+    unsubscribe();
     added.disconnect();
     sized.disconnect();
     observed.clear();
@@ -69,10 +144,12 @@ function markMultilineToasts(scope: HTMLElement): () => void {
 function toasterScope(element: HTMLDivElement | null) {
   if (!element) return undefined;
   const releaseInsets = cornerInsetScope(element);
-  const releaseLines = markMultilineToasts(element);
+  const releaseToasts = watchToasts(element);
+  const releaseTap = toggleFullTextOnTap(element);
   return () => {
     releaseInsets?.();
-    releaseLines();
+    releaseToasts();
+    releaseTap();
   };
 }
 
@@ -88,6 +165,8 @@ const Toaster = ({ ...props }: ToasterProps) => {
     >
       <Sonner
         theme={resolved}
+        // Studio never sets a direction; left out, Sonner reads the page's styles at every draw.
+        dir="ltr"
         className="toaster group"
         duration={5000}
         icons={{
@@ -123,7 +202,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
         }}
         style={
           {
-            "--normal-bg": "var(--popover)",
+            "--normal-bg": "#ffffff",
             "--normal-text": "var(--popover-foreground)",
             "--normal-border": "transparent",
             "--border-radius": "calc(var(--radius-lg) + 2px)",

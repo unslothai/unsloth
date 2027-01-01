@@ -18,6 +18,7 @@ from core.rag import config, embeddings
 from core.rag import embed_llama_server as mod
 from core.rag.embeddings import EmbedderTimeoutError  # noqa: E402
 from core.rag.embed_llama_server import LlamaServerBackend
+from core.rag.reranker import _RerankServer
 
 # A sibling test may put this directory on sys.path and import this file top-level.
 try:
@@ -221,6 +222,25 @@ def test_build_env_cpu_hides_gpus():
 
     assert env["CUDA_VISIBLE_DEVICES"] == hidden_cuda()
     assert env["LLAMA_SET_ROWS"] == "1"
+
+
+@pytest.mark.parametrize("server", [LlamaServerBackend, _RerankServer])
+def test_cpu_server_threads_sleep_while_waiting(monkeypatch, server):
+    monkeypatch.delenv("OMP_WAIT_POLICY", raising = False)
+    env = server()._build_env("/bin/llama-server", use_gpu = False)
+    assert env["OMP_WAIT_POLICY"] == "PASSIVE"
+
+
+def test_cpu_server_keeps_the_users_wait_policy(monkeypatch):
+    monkeypatch.setenv("OMP_WAIT_POLICY", "ACTIVE")
+    env = LlamaServerBackend()._build_env("/bin/llama-server", use_gpu = False)
+    assert env["OMP_WAIT_POLICY"] == "ACTIVE"
+
+
+def test_gpu_server_keeps_the_default_waiting(monkeypatch):
+    monkeypatch.delenv("OMP_WAIT_POLICY", raising = False)
+    env = LlamaServerBackend()._build_env("/bin/llama-server", use_gpu = True)
+    assert "OMP_WAIT_POLICY" not in env
 
 
 def test_build_env_gpu_inherits_devices(monkeypatch):
@@ -1012,7 +1032,7 @@ class TestTheEmbeddingLoaderChangesAreMacOsOnly:
         monkeypatch.setattr(mod.subprocess, "run", fake_run)
         __import__("utils.binary_scan", fromlist = ["clear"]).clear()
         mod.LlamaServerBackend._help_text("/opt/mine/llama-server")
-        assert seen.get("env") is None
+        assert seen["env"] == mod.child_env_without_native_path_secret()
 
     def test_the_help_probe_gets_the_loader_environment_on_mac(self, monkeypatch, tmp_path):
         binary = tmp_path / "llama-server"

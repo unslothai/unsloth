@@ -135,7 +135,7 @@ def _import(
     assert (
         not warnings or f"Triton cannot {'load' if refused else 'build its C helper'}" in p.stderr
     )
-    if refused:
+    if refused and warnings:
         assert "Windows Smart App Control blocked" in p.stderr
     return json.loads(line[0][2:]), warnings
 
@@ -178,11 +178,9 @@ def test_gptqmodel_imported_first_hears_of_it(tmp_path, works):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "the refusal is simulated")
-@pytest.mark.parametrize("refused", ["libtriton", "cuda_utils"])
-def test_import_with_a_refused_triton(tmp_path, refused):
-    """Smart App Control blocks Triton itself, or the helper Triton compiled on this computer."""
+def test_import_with_a_refused_triton(tmp_path):
     pytest.importorskip("triton")
-    state, warnings = _import(tmp_path, works = False, refused = refused)
+    state, warnings = _import(tmp_path, works = False, refused = "libtriton")
     assert state == {
         "off": True,
         "from": ["unsloth._triton_off"],
@@ -193,6 +191,16 @@ def test_import_with_a_refused_triton(tmp_path, refused):
         "told": "1",
     }
     assert warnings == 1
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "the refusal is simulated")
+def test_import_with_a_refused_helper(tmp_path):
+    """Smart App Control blocks the helper Triton compiled on this computer: Triton goes on with the one in Python."""
+    pytest.importorskip("triton")
+    state, warnings = _import(tmp_path, works = False, refused = "cuda_utils")
+    assert not state["off"] and not state["hidden"] and state["zoo"] and state["torch"]
+    assert "unsloth._triton_off" not in state["from"] and state["told"] is None
+    assert warnings == 0
 
 
 def test_a_refusal_of_the_starting_process_is_not_asked_again(tmp_path):

@@ -18,6 +18,7 @@ import shutil
 import math
 import threading
 import time
+import weakref
 from pathlib import Path
 from typing import Optional
 
@@ -38,6 +39,7 @@ _admitted_inference = 0
 _preview_swap_generation = 0
 # Catches requests captured after the generation bump but before the swap ends.
 _preview_swap_inflight = 0
+_background_use = 0
 _last_active = time.monotonic()
 # Just below the clock, so a use in the same tick still changes the stamp.
 STARTED_AT = math.nextafter(_last_active, float("-inf"))
@@ -53,7 +55,7 @@ _last_unloaded_intent = None
 _kv_resume = None
 _unload_kv: list = []
 _loaded_by = None
-# Process-wide, not per-loop: the backend slot is shared across every event loop.
+# Process-wide: every event loop shares the backend slot.
 _lifecycle_lock = threading.Lock()
 
 
@@ -64,7 +66,7 @@ _load_lock = threading.Lock()
 async def _unload_gate(
     cancel_event: threading.Event | None = None, lock: threading.Lock = _lifecycle_lock
 ):
-    # Non-blocking polling keeps the wait off the loop, and a cancel never leaks the gate.
+    # Polling keeps the wait off the loop, and a cancel never leaks the gate.
     acquired = False
     try:
         while not lock.acquire(blocking = False):
@@ -95,7 +97,7 @@ _INFERENCE_SUFFIXES = (
     # endswith avoids matching *-progress / */cancel.
     "/images/generate",
     "/images/generations",
-    # Covers only the brief accept; video runs as a background job.
+    "/images/edits",
     "/video/generate",
 )
 
@@ -106,6 +108,7 @@ _INFERENCE_EXACT_PATHS = frozenset({"/v1/videos", "/api/inference/videos"})
 _NON_LLM_SLOT_SUFFIXES = (
     "/images/generate",
     "/images/generations",
+    "/images/edits",
     "/video/generate",
     "/videos",
 )
@@ -190,7 +193,7 @@ class InferenceActivityReservation:
                 self._state = "started"
 
     def start_admitted(self) -> None:
-        """For work already past the unload gate: skips it, as waiting on it again could deadlock a swap."""
+        """For work already past the unload gate: skips it, as waiting again could deadlock a swap."""
         with self._state_lock:
             if self._state != "pending":
                 return
@@ -220,7 +223,25 @@ def _note_untracked_end(is_preview: bool = False) -> None:
 
 def _is_idle(ttl_seconds: float) -> bool:
     with _lock:
-        return _inflight == 0 and _pending == 0 and (time.monotonic() - _last_active) >= ttl_seconds
+        return (
+            _inflight == 0
+            and _pending == 0
+            and _background_use == 0
+            and (time.monotonic() - _last_active) >= ttl_seconds
+        )
+
+
+@contextlib.contextmanager
+def background_model_use():
+    global _background_use, _last_active
+    with _lock:
+        _background_use += 1
+    try:
+        yield
+    finally:
+        with _lock:
+            _background_use -= 1
+            _last_active = time.monotonic()
 
 
 def idle_for(seconds: float) -> bool:
@@ -288,7 +309,7 @@ def _preview_swap_gen() -> int:
 
 
 def note_preview_swap_begin() -> None:
-    """Marks a preview swap: call before taking the lifecycle gate, and end the swap after the gate releases."""
+    """Call before taking the lifecycle gate; end the swap after the gate releases."""
     global _preview_swap_inflight
     with _lock:
         _preview_swap_inflight += 1
@@ -328,7 +349,6 @@ def _claim_non_preview_slot() -> None:
         logger.debug("preview-slot claim on completion failed: %s", exc)
 
 
-# Set by routes that will not touch llama.cpp, such as an external proxy.
 _UNTRACKED_SCOPE_KEY = "_unsloth_keepwarm_untracked"
 
 _TRACKED_SCOPE_KEY = "_unsloth_keepwarm_tracked"
@@ -350,7 +370,7 @@ def mark_response_failed(scope) -> None:
         scope[_RESPONSE_FAILED_SCOPE_KEY] = True
 
 
-# Middleware shares the streaming body's task, so the contextvar reaches those generators.
+# Reaches streaming generators: middleware shares the body's task.
 _current_response_scope: contextvars.ContextVar = contextvars.ContextVar(
     "_unsloth_current_response_scope", default = None
 )
@@ -433,7 +453,7 @@ def _note_admitted_end() -> None:
 
 
 def untrack_admitted_inference(scope) -> None:
-    """The marker is popped so the middleware's finally cannot decrement twice."""
+    """Pops the marker so the middleware's finally cannot decrement twice."""
     if not isinstance(scope, dict) or not scope.pop(_ADMITTED_SCOPE_KEY, False):
         return
     _note_admitted_end()
@@ -584,7 +604,7 @@ def _delete_resume_files(manifest) -> None:
             with contextlib.suppress(OSError):
                 (base / str(entry.get("filename"))).unlink()
         if manifest.get("engine") == "mlx":
-            # Each MLX save has a directory of its own; llama-server's is shared.
+            # Each MLX save has its own directory; llama-server's is shared.
             with contextlib.suppress(OSError):
                 base.rmdir()
     except Exception:
@@ -624,18 +644,49 @@ def _resume_bytes(manifest) -> int:
     return total
 
 
+_kv_holders: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+
+
+def _held_kv_bytes() -> int:
+    return sum(holder.held_kv_bytes() for holder in list(_kv_holders))
+
+
+def _drop_held_kv(origin: Optional[str] = None) -> None:
+    for holder, saved_by in list(_kv_holders.items()):
+        if origin in (None, saved_by):
+            holder.drop_held_kv()
+
+
+def kept_kv_bytes() -> int:
+    with _lock:
+        return (
+            _resume_bytes(_kv_resume or {}) + sum(map(_resume_bytes, _unload_kv)) + _held_kv_bytes()
+        )
+
+
 def _trim_unload_kv(stale: list, *, keep_newest: bool) -> None:
     """Caller holds _lock."""
     global _kv_resume
-    from core.inference.llama_cpp import _SLOT_SAVE_MAX_BYTES
+    from core.inference.llama_cpp import _free_disk_bytes, _slot_save_cap
 
-    def _kept_bytes() -> int:
-        resume = _resume_bytes(_kv_resume) if _kv_resume else 0
-        return resume + sum(map(_resume_bytes, _unload_kv))
-
-    while len(_unload_kv) > (1 if keep_newest else 0) and _kept_bytes() > _SLOT_SAVE_MAX_BYTES:
-        stale.append(_unload_kv.pop(0))
-    if keep_newest and _kv_resume is not None and _kept_bytes() > _SLOT_SAVE_MAX_BYTES:
+    held = _held_kv_bytes()
+    if len(_unload_kv) + int(_kv_resume is not None) <= 1 and not held:
+        return
+    newest = _unload_kv[-1] if keep_newest else _kv_resume
+    free = _free_disk_bytes((newest or {}).get("dir") or ".")
+    sizes = list(map(_resume_bytes, _unload_kv))
+    total = _resume_bytes(_kv_resume or {}) + sum(sizes) + held
+    cap = _slot_save_cap(None if free is None else free + total)
+    if held and total > cap:
+        _drop_held_kv()
+        total -= held
+    drop = 0
+    while drop < len(sizes) - int(keep_newest) and total > cap:
+        total -= sizes[drop]
+        drop += 1
+    stale.extend(_unload_kv[:drop])
+    del _unload_kv[:drop]
+    if keep_newest and _kv_resume is not None and total > cap:
         stale.append(_kv_resume)
         _kv_resume = None
 
@@ -684,12 +735,18 @@ def purge_kv_resume(*, origin: Optional[str] = None) -> None:
         _delete_resume_files(resume)
     for manifest in unloaded:
         _delete_resume_files(manifest)
+    _drop_held_kv(origin)
+
+
+def _hold_kv(backend, manifest) -> None:
+    if hasattr(backend, "drop_held_kv"):
+        _kv_holders[backend] = manifest.get("origin")
 
 
 def restore_kv_resume(backend, manifest) -> None:
     try:
         if manifest.get("engine") == "mlx":
-            # The worker checks that the load matches the save.
+            _hold_kv(backend, manifest)
             restore = getattr(backend, "restore_prompt_cache_for_resume", None)
             if callable(restore) and restore(manifest):
                 logger.info("Restored the saved MLX prompt cache onto the reloaded model")
@@ -711,6 +768,7 @@ def restore_kv_resume(backend, manifest) -> None:
                 same_gguf = callable(fingerprint) and manifest.get("launch") == fingerprint()
         if same_gguf and binary and binary == getattr(backend, "_slot_save_binary", None):
             logger.info("Restoring saved slot KV onto the reloaded model")
+            _hold_kv(backend, manifest)
             backend.restore_slots_for_resume(manifest)
     except Exception as exc:
         logger.debug("slot restore after reload failed: %s", exc)
@@ -802,7 +860,7 @@ class LlamaKeepWarmMiddleware:
             try:
                 await media_keepwarm.begin_request(media_owner)
             except BaseException:
-                # a client that disconnects while waiting on this gate never reaches _finish
+                # A disconnect while waiting on this gate never reaches _finish
                 if chat_tracked:
                     _note_untracked_end(is_preview)
                 raise
@@ -845,7 +903,6 @@ class LlamaKeepWarmMiddleware:
             if code in (401, 403):
                 _note_untracked_end(is_preview)
                 return
-            # Rejected public preview POSTs must not refresh the idle timer.
             if is_preview and not (isinstance(code, int) and 200 <= code < 300):
                 _note_untracked_end(is_preview)
                 return
@@ -907,7 +964,11 @@ def launch_to_replay(backend = None):
     if not backend.is_loaded or launch is None:
         return None
     intent = getattr(backend, "last_load_intent", None)
-    return {"kwargs": launch, "cpu_fallback": bool(getattr(intent, "cpu_fallback", False))}
+    return {
+        "kwargs": launch,
+        "cpu_fallback": bool(getattr(intent, "cpu_fallback", False)),
+        "settings_key": getattr(backend, "replay_settings_key", None),
+    }
 
 
 def stash_for_reload(identity, launch = None) -> None:
@@ -990,7 +1051,7 @@ async def idle_unload_loop(poll_seconds: float = 15.0) -> None:
                 if current != seen_model:
                     seen_model = current
                     if current is not None:
-                        # Whoever loaded it already stamped whether it was attended.
+                        # The loader already stamped whether it was attended.
                         _note_activity(attended = False)
                         _set_last_unloaded(None)
                 if resident is not None and await asyncio.to_thread(_user_pinned, resident):
@@ -1020,7 +1081,7 @@ async def idle_unload_loop(poll_seconds: float = 15.0) -> None:
                     if manifest and not await asyncio.to_thread(get_auto_unload_keep_kv):
                         _delete_resume_files(manifest)
                         manifest = None
-                    # A request may register _pending during the off-loop setting read; recheck.
+                    # A request may register _pending during the off-loop read.
                     if not _is_idle(ttl):
                         if manifest:
                             _delete_resume_files(manifest)
@@ -1044,7 +1105,7 @@ async def idle_unload_loop(poll_seconds: float = 15.0) -> None:
                         logger.info("Idle auto-unload: saved chat KV for restore on reload")
                     elif manifest:
                         _delete_resume_files(manifest)
-                    # After the stash, so a failed release never loses the reload identity.
+                    # After the stash, so a failed release keeps the reload identity.
                     try:
                         from hub.services.models.account_access import clear_resident
                         from routes.inference import release_chat_gpu_claim

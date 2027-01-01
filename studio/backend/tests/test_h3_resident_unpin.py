@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+import sys
 
 import pytest
 
@@ -202,7 +203,7 @@ def test_the_conditioner_top_up_copies_only_what_is_still_mapped(monkeypatch):
 
     holder = _TE()
     holder.model = torch.nn.Module()
-    monkeypatch.setattr(diffusion_small_host, "host_ram_mib", lambda: (65536, 65536))
+    monkeypatch.setattr(diffusion_small_host, "host_ram_mib", lambda keep_mib = 0: (65536, 65536))
     monkeypatch.setattr(diffusion_small_host, "host_commit_mib", lambda: None)
     monkeypatch.setattr(te, "_H3_TE_RESIDENT_MIN_MIB", 0)
     assert te.top_up_h3_te_resident(holder) == 0  # not managed by a load yet
@@ -272,3 +273,41 @@ def test_a_rebuild_restores_the_load_reserve_not_just_the_floor(monkeypatch):
     r.fit(0)
     need_mib = r.block_bytes[0] >> 20
     assert asked == [(need_mib + 7982 - 5000) << 20]  # the 2 GiB floor alone would ask for nothing
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "madvise and /proc are Linux only")
+@pytest.mark.parametrize("small_radeon", [True, False])
+@pytest.mark.usefixtures("readable_pagemap")
+def test_the_file_pages_of_a_block_on_the_card_leave_ram(tmp_path, monkeypatch, small_radeon):
+    from core.inference import video_minimax_h3_residency as res
+
+    monkeypatch.setattr(res, "_small_radeon_pc", lambda: small_radeon)
+    size = 1 << 20
+    want = torch.randint(-128, 128, (3 * size,), dtype = torch.int8)
+    path = tmp_path / "blocks.bin"
+    path.write_bytes(want.numpy().tobytes())
+    flat = torch.from_file(str(path), shared = False, size = want.numel(), dtype = torch.int8)
+    parts = [flat[i * size : (i + 1) * size] for i in range(3)]
+    r = _residency(3)
+    for g, part in zip(r.blocks, parts):
+        weight = torch.nn.Parameter(part, requires_grad = False)
+        g.modules = [torch.nn.Module()]
+        g.modules[0].weight = weight
+        g.cpu_param_dict = {weight: part}
+        int(part.sum())  # the copy to the card reads the pages
+    r.block_bytes = [size] * 3
+
+    def in_ram(part):
+        import mmap
+
+        first, last = part.data_ptr() // mmap.PAGESIZE, (part.data_ptr() + size) // mmap.PAGESIZE
+        with open("/proc/self/pagemap", "rb", buffering = 0) as pagemap:
+            pagemap.seek(first * 8)
+            raw = memoryview(pagemap.read((last - first) * 8)).cast("Q")
+        return sum(entry >> 63 for entry in raw)
+
+    r.fit(2 * size, initial = True)
+    assert [g.where for g in r.blocks] == ["cuda", "cuda", "cpu"]
+    left = [in_ram(part) for part in parts]
+    assert all(left) if not small_radeon else not any(left[:2]) and left[2]
+    assert torch.equal(flat, want)

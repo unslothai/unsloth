@@ -11,7 +11,7 @@ register("./helpers/toast-resolver.mjs", import.meta.url);
 
 const { calls } = await import("./helpers/toast-stub.mjs");
 const { createPickToast } = await import("../src/lib/diffusion-pick-toast.ts");
-const { stagedDownloadLabel, stagedDownloadRepoId } = await import("../src/lib/diffusion-pipeline-load-target.ts");
+const { askedModelName, stagedDownloadLabel, stagedDownloadRepoId } = await import("../src/lib/diffusion-pipeline-load-target.ts");
 const { IMAGE_CATALOG, VIDEO_CATALOG, downloadRepoIdFor } = await import(
   "../src/features/model-picker/components/model-selector/model-catalog.ts"
 );
@@ -119,25 +119,32 @@ test("companion-only progress names the selected model even when the largest fil
 test("a plan's repo renames the pick toast, and later phases keep it", () => {
   calls.length = 0;
   const pick = createPickToast({
-    describe: (phase, _progress, modelName) => `${phase}:${modelName}`,
+    describe: (phase, modelName) => `${phase}:${modelName}`,
   });
   const id = pick.show(FLUX3);
-  pick.setPhase(id, "downloading", 1, FLUX3_FP8);
-  pick.progress({ downloadedBytes: 1, totalBytes: 2, plan: 1 });
+  pick.setPhase(id, "downloading", FLUX3_FP8);
   pick.setPhase(id, "waiting");
-  const described = (calls as { options?: { description?: unknown } }[]).map((c) => c.options?.description);
-  assert.deepEqual(described, [`preparing:${FLUX3}`, `downloading:${FLUX3_FP8}`, `downloading:${FLUX3_FP8}`, `waiting:${FLUX3_FP8}`]);
+  const described = (calls as { options?: { description?: unknown } }[]).flatMap((c) => c.options?.description ?? []);
+  assert.deepEqual(described, [`preparing:${FLUX3}`, `waiting:${FLUX3_FP8}`]);
 });
 
 test("both pages name the pick toast for the downloaded repo, not the picked id", () => {
   for (const [page, catalog] of [
-    ["features/images/images-page.tsx", "IMAGE_CATALOG"],
-    ["features/video/video-page.tsx", "VIDEO_CATALOG"],
+    ["features/images/images-page.tsx", "image"],
+    ["features/video/video-page.tsx", "video"],
   ]) {
     const src = readSrc(page);
-    assert.match(src, new RegExp(`pickToast\\.show\\(downloadRepoIdFor\\(opts\\.displayRepoId \\?\\? repoId, ${catalog}\\)\\)`), page);
+    assert.match(src, new RegExp(`pickToast\\.show\\(downloadRepoIdFor\\(askedModelName\\(repoId, opts, source\\), currentMediaCatalog\\(\\)\\.${catalog}\\)\\)`), page);
     assert.doesNotMatch(src, /pickToast\.show\(opts\.displayRepoId \?\? repoId\)/, page);
     const label = page.includes("images/") ? "stagedDownloadLabel" : "stagedDownloadRepoId";
     assert.ok(src.includes(`${label}(entries, opts.displayRepoId ?? repoId)`), page);
   }
+});
+
+test("a download question names a file of one's own by its name, not by its folder's path", () => {
+  const file = { filename: "wan2.1-t2v-1.3b-Q8_0.gguf" };
+  assert.equal(askedModelName("/home/me/models", file, "local"), "wan2.1-t2v-1.3b-Q8_0.gguf");
+  assert.equal(askedModelName("C:\\models\\my-klein\\", {}, "local"), "my-klein");
+  assert.equal(askedModelName("unsloth/Wan2.2-GGUF", file, "hub"), "unsloth/Wan2.2-GGUF");
+  assert.equal(askedModelName("/cache/snapshots/a", { displayRepoId: "org/model" }, "local"), "org/model");
 });
