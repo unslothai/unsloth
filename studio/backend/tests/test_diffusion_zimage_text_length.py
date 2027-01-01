@@ -3,6 +3,7 @@
 
 """A Z-Image prompt over 512 tokens keeps its end, up to 1024 tokens and inside the model's rotary table."""
 
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -141,9 +142,24 @@ def test_mac_engine_widens_its_window_per_prompt(monkeypatch):
     assert seen == [608, 512, 608, 992, 512]
 
 
+def _real_diffusers():
+    """The installed diffusers. conftest's ``healthy_diffusers`` stand-in imports too, but has no classes to build."""
+    required = os.environ.get("UNSLOTH_TINY_Z_IMAGE_REQUIRE") == "1"
+    try:
+        import diffusers
+    except ImportError:
+        if required:
+            raise
+        pytest.skip("diffusers is not installed")
+    if diffusers.__spec__ is None:
+        assert not required, "diffusers is not installed, only its stand-in"
+        pytest.skip("diffusers is not installed, only its stand-in")
+    return diffusers
+
+
 def _save_tiny_z_image(tmp_path):
     torch = pytest.importorskip("torch")
-    diffusers = pytest.importorskip("diffusers")
+    diffusers = _real_diffusers()
     if torch.cuda.is_available() or torch.backends.mps.is_available():
         pytest.skip(reason = "the tiny pipeline compares token ids on the CPU path only")
     from transformers import Qwen3Config, Qwen3Model

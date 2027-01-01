@@ -280,6 +280,12 @@ class TestMaxBodyMiddleware:
             assert VIDEO_INPUT_REFERENCE_JSON_MAX_BYTES > (
                 4 * ((VIDEO_INPUT_REFERENCE_MAX_BYTES + 2) // 3)
             )
+        # Photos go to Starlette's temporary files, not into a buffer kept for the whole render.
+        for path in ("/v1/images/edits", "/api/inference/images/edits"):
+            assert path in main_module._BODY_UPLOAD_PASSTHROUGH_EXACT_PATHS, path
+            assert path in main_module._CHUNKED_UPLOAD_EXACT_PATHS, path
+            limit = main_module._get_upload_passthrough_request_max_bytes(path)
+            assert limit == main_module.default_request_body_limit_bytes(), path
         assert "/v1/videos/video_abc" not in main_module._BODY_UPLOAD_PASSTHROUGH_EXACT_PATHS
         assert main_module._get_request_body_max_bytes("/v1/videos/video_abc") == (
             main_module.default_request_body_limit_bytes()
@@ -1979,9 +1985,9 @@ def test_a_withheld_body_is_not_counted_as_running_inference(main_module, health
                 if (
                     credential
                     and "Content-Length" in framing
-                    and path in main_module._VIDEO_MULTIPART_UPLOAD_PATHS
+                    and path in main_module._CHUNKED_UPLOAD_EXACT_PATHS
                 ):
-                    # The videos route reads its body after auth, so only credentialed clients can hold it counted.
+                    # These routes read their body after auth, so only credentialed clients can hold them counted.
                     continue
                 headers = {"Content-Type": "application/json", **framing, **credential}
                 assert asyncio.run(counted_while_withheld(path, headers)) == 0, (path, headers)

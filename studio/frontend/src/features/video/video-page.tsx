@@ -2399,8 +2399,7 @@ function VideoGenerator({
   const saveAs = async (video: GalleryVideo, format: VideoExportFormat) => {
     const toastId = format === "mp4" ? null : toast.loading(`Converting to ${format.toUpperCase()}…`);
     try {
-      const savedFileName = await downloadVideo(await fetchGalleryVideoSignedUrl(video.id), video, format);
-      if (savedFileName !== undefined) toast.success("Video saved", { description: savedFileName });
+      await downloadVideo(await fetchGalleryVideoSignedUrl(video.id), video, format);
     } catch (err) {
       if (isDownloadCancelled(err)) return;
       toast.error("Could not save video", { description: err instanceof Error ? err.message : undefined });

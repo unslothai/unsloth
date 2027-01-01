@@ -86,6 +86,11 @@ export const de = {
     lensShrink: "Verkleinern",
   },
 
+  savedFile: {
+    copy: "Kopie in {folder} gespeichert",
+    named: "{name} in {folder} gespeichert",
+    many: "{count} Dateien in {folder} gespeichert",
+  },
   linkMenu: {
     openInBrowser: "Im Unsloth-Browser öffnen",
     openExternal: "Im externen Browser öffnen",
@@ -478,9 +483,15 @@ export const de = {
     switchToNewTabsSetting: "Sofort zu neuen Tabs wechseln",
     switchToNewTabsSettingDescription: "Wenn du einen Link mit ⌘ oder Strg in einem neuen Tab öffnest, wird er angezeigt statt im Hintergrund geöffnet.",
     switchToNewTabsNative: "Seiten in der Desktop-App öffnen neue Tabs immer im Vordergrund.",
-    blockAdsSetting: "Werbung blockieren",
+    blockAdsSetting: "Werbung und Tracker blockieren",
     blockAdsSettingDescription:
-      "Seiten überspringen bekannte Werbe-, Pop-up- und Weiterleitungsserver (EasyList). Ausschalten, wenn eine Website nicht funktioniert.",
+      "Seiten im integrierten Browser überspringen bekannte Werbe-, Tracking- und Pop-up-Server. Ausschalten, wenn eine Website nicht funktioniert.",
+    blockHarmfulSetting: "Schädliche Websites blockieren",
+    blockHarmfulSettingDescription:
+      "Seiten im integrierten Browser erreichen keine Server, die für Malware oder gefälschte Anmeldeseiten bekannt sind.",
+    blockHarmfulOffTitle: "Blockieren schädlicher Websites ausschalten?",
+    blockHarmfulOffDescription:
+      "Seiten im integrierten Browser könnten dann von Servern laden, die für Malware oder gefälschte Anmeldeseiten bekannt sind.",
     defaultZoomSetting: "Standardzoom",
     defaultZoomSettingDescription: "Wie groß Seiten beim Öffnen erscheinen. Das Zurücksetzen des Zooms einer Seite kehrt hierzu zurück.",
     newTabPageTitle: "Neuer-Tab-Seite",
@@ -2573,6 +2584,7 @@ export const de = {
     },
     sandbox: {
       title: "Sicherheit",
+      turnOff: "Ausschalten",
       description: "Ob Python- und Terminal-Tool-Aufrufe auf diesem Computer in einer OS-Sandbox laufen.",
       docs: "Dokumentation",
       docsLabel: "Sandbox-Dokumentation öffnen",
@@ -2660,6 +2672,23 @@ export const de = {
       trustedFoldersAdd: "Ordner hinzufügen",
       trustedFoldersChooseTitle: "Vertrauenswürdigen Ordner auswählen",
       trustedFoldersInvalidPathError: "Ordner, deren Pfade Zeilenumbrüche oder führende bzw. nachgestellte Leerzeichen enthalten, können nicht hinzugefügt werden.",
+      modelChecks: {
+        title: "Modellprüfungen",
+        gguf: {
+          label: "GGUF-Chatvorlagen prüfen",
+          description: "Sucht vor dem Laden einer GGUF-Datei nach Befehlen in ihrer Chatvorlage und nach Dateien, die hinter ihren Gewichten versteckt sind.",
+          offTitle: "GGUF-Prüfung ausschalten?",
+          offDescription: "Auffällige GGUF-Dateien würden dann ohne Warnung geladen. Eine schädliche Chatvorlage kann ein Modell dazu bringen, über seine Tools Befehle auszuführen.",
+        },
+        remoteCode: {
+          label: "Eigenen Modellcode prüfen",
+          description: "Prüft den Python-Code, den manche Safetensors-Modelle brauchen (trust_remote_code), bevor er laufen darf.",
+          offTitle: "Prüfung von eigenem Code ausschalten?",
+          offDescription: "Schädlicher Code würde nicht mehr erkannt oder blockiert, und er kann auf diesem Computer alles tun, was Sie können. Unsloth fragt weiterhin, bevor es den Code eines Modells ausführt.",
+        },
+        loadError: "Die Modellprüfungen konnten nicht geladen werden.",
+        saveError: "Die Modellprüfungen konnten nicht gespeichert werden.",
+      },
       network: {
         title: "Netzwerk",
         modeLabel: "Was das Modell erreichen darf",
@@ -2727,9 +2756,7 @@ export const de = {
       downloadAllLogs: "Alle Protokolle herunterladen (.zip)",
       downloadingAllLogs: "Protokolle werden gepackt...",
       exportMaskedNote: "In den exportierten Dateien werden Zugangsdaten maskiert. Sehr große Logs behalten nur ihre neuesten Zeilen, und einzelne Logs können ganz fehlen; siehe EXPORT_WARNINGS.txt im Archiv.",
-      downloadedTo: "Gespeichert unter {path}",
       downloadedToBrowser: "Download gestartet.",
-      showInFolder: "Im Ordner anzeigen",
       openLogsFolder: "Protokollordner öffnen",
       openLogsFolderFailed: "Der Protokollordner konnte nicht geöffnet werden.",
       exportFailed: "Die Protokolle konnten nicht heruntergeladen werden.",
@@ -7974,6 +8001,7 @@ export const de = {
     filesIntro: "Python-Dateien, die auf Ihrem Computer ausgeführt werden können, wenn Sie fortfahren:",
     nothingFlagged:
       "Unser automatischer Scanner hat keine bedenklichen Dateien gefunden, aber bitte prüfen Sie es selbst noch einmal.",
+    notChecked: "Dieser Code wurde nicht geprüft, weil die Prüfung von eigenem Code unter Einstellungen > Sicherheit ausgeschaltet ist.",
     unscannedTitle: "Modelldateien konnten nicht geprüft werden",
     unscannedBody: "{model} enthält Pickle-Gewichte, die beim Laden Code ausführen können, und für sie ist kein Malware-Scan verfügbar. Das Modell kann daher nicht geladen werden. {note}",
     unscannedIntro: "Dateien, die nicht geprüft werden konnten:",
