@@ -96,12 +96,10 @@ export function scriptSiteRule(url: string, permissions: AgentPermissions): { si
   }));
 }
 
-/** Null when a rule can't name the host (IPv6, a single word). */
 export function localSiteRule(url: string, permissions: AgentPermissions): { site: string; rule: SiteRule } | null {
   return hostRule(url, permissions, (rule) => ({ ...rule, browsing: "allow" }));
 }
 
-/** Never the default, which was chosen with public sites in mind. */
 export function siteAlwaysAllowed(url: string, permissions: AgentPermissions): boolean {
   const { rule, site } = ruleFor(url, permissions);
   return site !== null && rule.browsing === "allow";

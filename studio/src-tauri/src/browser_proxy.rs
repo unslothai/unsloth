@@ -529,7 +529,6 @@ fn public_host(host: &str) -> Result<Host<String>, Refusal> {
     Ok(parsed)
 }
 
-/// A local origin the user granted, dialled as written and never via a system proxy.
 async fn granted_addresses(
     origin: Option<&url::Origin>,
     host: &str,
@@ -910,7 +909,7 @@ async fn serve(client: TcpStream, proxies: Proxies) {
     serve_with_local(client, proxies, None).await;
 }
 
-/// An address this machine cannot bind belongs to another device; recheck each connection as interfaces change.
+/// Rechecked per connection, as interfaces change.
 pub(crate) fn remote_ip(ip: IpAddr) -> bool {
     matches!(
         std::net::UdpSocket::bind(SocketAddr::new(ip, 0)),

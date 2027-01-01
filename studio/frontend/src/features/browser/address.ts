@@ -75,7 +75,7 @@ export function isLoopbackUrl(url: string): boolean {
 
 const LAN_SUFFIX = /\.(?:local|internal|lan|home|home\.arpa|corp|intranet)$/;
 
-/** Mirrors `is_lan_host` in browser_webview.rs, whose proxy checks what the name resolves to. */
+/** Mirrors `is_lan_host` in browser_webview.rs. */
 function isLanName(host: string): boolean {
   if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".")) return false;
   return !host.includes(".") || LAN_SUFFIX.test(host);

@@ -461,7 +461,6 @@ const ASSIGNED_PORTS: u16 = 32768;
 
 const STUDIO_ADDRESS: &str = "this address is Unsloth's own";
 
-/// Names are judged as written; the proxy checks what they resolve to on every connection.
 pub(crate) fn is_lan_host<S: AsRef<str>>(host: &url::Host<S>) -> bool {
     match host {
         url::Host::Ipv4(ip) => is_lan_ip(IpAddr::V4(*ip)),
@@ -582,7 +581,6 @@ pub(crate) fn host_is_private(host: &url::Host<&str>) -> bool {
 
 fn is_local_name(domain: &str) -> bool {
     let domain = domain.trim_end_matches('.').to_ascii_lowercase();
-    // A dotless name only resolves locally.
     !domain.contains('.')
         || [
             "localhost",

@@ -56,7 +56,7 @@ export function reopenClosedTab(): void {
   void grantBeforeOpening(tab.id, entry.url).catch(() => undefined);
 }
 
-/** Call as the tab is made: `localAccessReady` holds its page back until the grant lands. */
+/** `localAccessReady` holds the page back until the grant lands. */
 export function grantBeforeOpening(tabId: string, url: string): Promise<void> {
   const granted = grantLocalOrigin(tabId, url);
   const settled = granted.catch(() => undefined).then(() => void granting.delete(tabId));

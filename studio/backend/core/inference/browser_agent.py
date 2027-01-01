@@ -534,7 +534,6 @@ def _is_lan_ip(host: str) -> bool:
 
 
 def _is_lan_name(host: str) -> bool:
-    """Judged as written; the desktop panel checks what it resolves to."""
     host = host.lower()
     if not re.fullmatch(r"[a-z0-9_-]+(\.[a-z0-9_-]+)*", host) or f".{host}".endswith(".localhost"):
         return False

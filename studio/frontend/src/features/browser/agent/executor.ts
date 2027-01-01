@@ -1134,7 +1134,6 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
 async function navigateTo(address: string, action: BrowserAction, context: Run): Promise<Result> {
   const url = redirectEnd(address);
   const ungranted = localOriginOf(url) !== null && !grantedLocalTab(url, context.session.chat);
-  // Full access already lets the model reach the network from the terminal.
   if (ungranted && !(useNativeBrowser.getState().enabled && (context.fullAccess === true || localSiteAllowed(url)))) {
     const { host } = new URL(url);
     const location = isPrivateLanUrl(url) ? "on the user's private network" : "on the user's computer";
