@@ -47,6 +47,7 @@ if _zoo_train_on_responses_only is None:
 else:
     import functools as _functools
     import inspect as _inspect
+    import sys as _sys
 
     _ZOO_RESPONSES_ONLY_SIGNATURE = _inspect.signature(_zoo_train_on_responses_only)
 
@@ -79,6 +80,11 @@ else:
         ):
             arguments["num_proc"] = int(arguments["num_proc"])
         trainer = arguments.pop("trainer", None)
+        rows_on_request = _sys.modules.get("unsloth.models._rows_a_run_reads")
+        if rows_on_request is not None and rows_on_request.mask_rows_on_request(
+            _zoo_train_on_responses_only, trainer, arguments
+        ):
+            return trainer
         return _zoo_train_on_responses_only(trainer, **arguments)
 
 # Order of unsloth_zoo sft_prepare_dataset: prompt/completion, then "text", then "messages".
