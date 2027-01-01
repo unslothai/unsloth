@@ -13,7 +13,7 @@ import { playApprovalChime } from "./approval-chime.ts";
 
 let sequence = 0;
 
-function sendApprovalNotification(): void {
+function sendApprovalNotification(stillWanted: () => boolean): void {
   sequence += 1;
   const title = translate("notifications.approvalNeeded");
   const body = translate("notifications.approvalNeededBody");
@@ -23,6 +23,7 @@ function sendApprovalNotification(): void {
       title,
       body,
       requestPermission: false,
+      stillWanted,
     }).catch(() => undefined);
     return;
   }
@@ -46,9 +47,15 @@ function sendApprovalNotification(): void {
 }
 
 /** One or more calls just settled: chime if on, and notify if on while in the background. */
-export function alertApprovalNeeded(background: boolean): void {
+export function alertApprovalNeeded(
+  stillWaiting: () => boolean,
+  inBackground: () => boolean,
+): void {
+  if (!stillWaiting()) return;
   const { chimeWhenApprovalNeeded, notifyWhenApprovalNeeded } =
     useChatPreferencesStore.getState();
-  if (chimeWhenApprovalNeeded) playApprovalChime();
-  if (notifyWhenApprovalNeeded && background) sendApprovalNotification();
+  if (chimeWhenApprovalNeeded) void playApprovalChime(stillWaiting);
+  if (notifyWhenApprovalNeeded && inBackground()) {
+    sendApprovalNotification(() => stillWaiting() && inBackground());
+  }
 }

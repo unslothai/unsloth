@@ -29,7 +29,7 @@ function audioContextConstructor(): AudioContextConstructor | null {
 }
 
 /** Play the approval chime. Also the preview when its switch turns on. */
-export async function playApprovalChime(): Promise<void> {
+export async function playApprovalChime(stillWanted = () => true): Promise<void> {
   const Context = audioContextConstructor();
   if (!Context) return;
   try {
@@ -47,7 +47,8 @@ export async function playApprovalChime(): Promise<void> {
       if (chime !== chimes) return;
       // Once unlocked, waking the device after our own suspend can be slow
       // (especially on WebKit) even when autoplay is allowed.
-      if (!ownSuspend && Date.now() - requestedAt > MAX_UNLOCK_DELAY_MS) {
+      const late = !ownSuspend && Date.now() - requestedAt > MAX_UNLOCK_DELAY_MS;
+      if (late || !stillWanted()) {
         await context.suspend();
         return;
       }

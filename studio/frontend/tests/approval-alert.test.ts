@@ -17,6 +17,9 @@ register("./helpers/notification-resolver.mjs", import.meta.url);
 
 const WAITING = new URL("../src/features/chat/utils/approval-waiting.ts", import.meta.url).href;
 const CHIME = new URL("../src/features/chat/utils/approval-chime.ts", import.meta.url).href;
+const TRANSITION = new URL("../src/lib/account-transition.ts", import.meta.url).href;
+const NATIVE = new URL("../src/lib/native-notifications.ts", import.meta.url).href;
+const KEY = "unsloth_chat_preferences";
 const STORE = new URL("../src/features/chat/stores/chat-preferences-store.ts", import.meta.url).href;
 
 type Env = {
@@ -90,11 +93,15 @@ async function load(env: Env) {
   const audio: Audio = { notes: 0, suspends: 0, ends: [] };
   const storage = memoryStorage();
   define("localStorage", storage);
+  const listeners: ((event: object) => void)[] = [];
+  const fire = (event: object) => listeners.forEach((listener) => listener(event));
   const windowStub: Record<string, unknown> = {
-    location: { protocol: tauri ? "tauri:" : "http:" },
+    location: { protocol: tauri ? "tauri:" : "http:", reload() {} },
     localStorage: storage,
     focus() {},
-    addEventListener() {},
+    addEventListener: (type: string, listener: (event: object) => void) => {
+      if (type === "storage") listeners.push(listener);
+    },
     AudioContext: audioContextStub(audio),
   };
   if (tauri) windowStub.__TAURI_INTERNALS__ = {};
@@ -130,7 +137,8 @@ async function load(env: Env) {
   });
   const waiting = await import(`${WAITING}?bust=${generation}`);
   const chimeModule = await import(`${CHIME}?bust=${generation}`);
-  return { waiting, chimeModule, control, created, audio, page };
+  const transition = await import(`${TRANSITION}?bust=${generation}`);
+  return { waiting, chimeModule, control, created, audio, page, store, storage, transition, fire };
 }
 
 mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
@@ -153,13 +161,49 @@ function park(waiting: Awaited<ReturnType<typeof load>>["waiting"], ids: string[
 }
 
 test("both alerts are off by default, including installs that never saw them", async () => {
+  // Before load(): this also covers a browser without storage.
   const { useChatPreferencesStore } = await import(`${STORE}?bust=defaults`);
   const initial = useChatPreferencesStore.getInitialState();
   assert.equal(initial.notifyWhenApprovalNeeded, false);
   assert.equal(initial.chimeWhenApprovalNeeded, false);
-  const source = readSrc("features/chat/stores/chat-preferences-store.ts");
-  assert.match(source, /notifyWhenApprovalNeeded: saved\?\.notifyWhenApprovalNeeded === true/);
-  assert.match(source, /chimeWhenApprovalNeeded: saved\?\.chimeWhenApprovalNeeded === true/);
+  const { storage, fire, store } = await load({});
+  olderTabSaves(storage, { showReplyTimes: true });
+  fire({ key: KEY });
+  const upgraded = store.useChatPreferencesStore.getState();
+  assert.deepEqual([upgraded.notifyWhenApprovalNeeded, upgraded.chimeWhenApprovalNeeded], [false, false]);
+});
+
+/** What a tab from before these settings leaves: everything it knows, and not them. */
+function olderTabSaves(storage: Storage, change: object) {
+  const saved = JSON.parse(storage.getItem(KEY)!);
+  delete saved.state.notifyWhenApprovalNeeded;
+  delete saved.state.chimeWhenApprovalNeeded;
+  storage.setItem(KEY, JSON.stringify({ ...saved, state: { ...saved.state, ...change } }));
+}
+
+test("a setting changed in an older tab keeps both alerts on, a reload included", async () => {
+  const { store, storage, fire } = await load({ notify: true, chime: true });
+  olderTabSaves(storage, { showReplyTimes: true });
+  fire({ key: KEY });
+  const on = ["notifyWhenApprovalNeeded", "chimeWhenApprovalNeeded", "showReplyTimes"];
+  const state = store.useChatPreferencesStore.getState();
+  assert.deepEqual(on.map((key) => state[key]), [true, true, true]);
+  const stored = JSON.parse(storage.getItem(KEY)!).state;
+  assert.deepEqual(on.map((key) => stored[key]), [true, true, true]);
+  // A tab that knows the switch can still turn it off.
+  storage.setItem(KEY, JSON.stringify({ state: { ...stored, chimeWhenApprovalNeeded: false }, version: 1 }));
+  fire({ key: KEY });
+  assert.equal(store.useChatPreferencesStore.getState().chimeWhenApprovalNeeded, false);
+});
+
+test("an account switch in another tab never gets this account's alerts", async () => {
+  const { transition, storage, fire } = await load({ notify: true, chime: true });
+  transition.installAccountTransitionListener(window);
+  fire({ key: transition.BROWSER_ACCOUNT_FENCE_KEY, newValue: "account:bob-id:bob" });
+  olderTabSaves(storage, { showReplyTimes: true });
+  const bobs = storage.getItem(KEY);
+  fire({ key: KEY });
+  assert.equal(storage.getItem(KEY), bobs);
 });
 
 test("Desktop: a call left waiting in the background sends one native notification", async () => {
@@ -273,7 +317,7 @@ test("a browser agent question alerts like a tool call, and each source's sync k
   assert.equal(waiting.useApprovalWaitingStore.getState().threadIds.size, 0);
 });
 
-function blockPlayback(audio: Audio, initialState = "suspended") {
+function blockPlayback(audio: Audio, initialState = "suspended", onResume = () => {}) {
   let unblock!: () => void;
   const blocked = new Promise<void>((resolve) => {
     unblock = resolve;
@@ -286,6 +330,7 @@ function blockPlayback(audio: Audio, initialState = "suspended") {
         await super.suspend();
       }
       async resume() {
+        onResume();
         await blocked;
         this.state = "running";
       }
@@ -304,6 +349,35 @@ test("a blocked approval never queues notes for the next user interaction", asyn
   await pending;
   assert.equal(audio.notes, 0);
   assert.equal(audio.suspends, 1);
+});
+
+test("a call answered while the audio wakes plays nothing, and one still waiting does", async () => {
+  for (const [answered, notes] of [[true, 0], [false, 2]] as const) {
+    const { waiting, audio } = await load({ chime: true });
+    let waking = false;
+    const unblock = blockPlayback(audio, "suspended", () => (waking = true));
+    park(waiting, ["a"]);
+    mock.timers.tick(waiting.APPROVAL_SETTLE_MS);
+    await until(() => waking);
+    if (answered) waiting.syncApprovalWaiting({});
+    unblock();
+    await until(() => audio.notes > 0, answered);
+    assert.equal(audio.notes, notes);
+    waiting.syncApprovalWaiting({});
+  }
+});
+
+test("a native notification no longer wanted once it could be sent is not sent", async () => {
+  const { control } = await load({});
+  const { notifyNative } = await import(`${NATIVE}?bust=${generation}`);
+  let wanted = true;
+  const sending = notifyNative({ key: "k", title: "T", stillWanted: () => wanted });
+  wanted = false;
+  await sending;
+  assert.equal(control.sent.length, 0);
+  // Not counted as sent either.
+  await notifyNative({ key: "k", title: "T", stillWanted: () => true });
+  assert.equal(control.sent.length, 1);
 });
 
 test("only the fresh chime plays when a new approval unlocks audio", async () => {

@@ -135,9 +135,8 @@ function alertApprovalNeeded(keys: readonly string[]): void {
   }
   void import("./approval-alert.ts")
     .then((alert) => {
-      // A first load can be slow: the calls may have been answered, or the user come back, meanwhile.
-      if (!keys.some((key) => settled.has(key))) return;
-      alert.alertApprovalNeeded(windowIsInBackground());
+      // This load, waking the audio and the native send can all be slow: each asks again.
+      alert.alertApprovalNeeded(() => keys.some((key) => settled.has(key)), windowIsInBackground);
     })
     .catch(() => undefined);
 }
