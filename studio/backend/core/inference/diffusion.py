@@ -27110,12 +27110,22 @@ def possible_workflows(repo_id: str) -> Optional[list[str]]:
     if fam is None:
         return None
     workflows = _state_workflows(types.SimpleNamespace(family = fam, repo_id = repo_id))
+    if _native_cannot_edit(fam):
+        workflows = [w for w in workflows if w not in ("edit", "reference")]
     if getattr(fam, "sd_cpp_init_image", False):
         redraws = ("img2img", "upscale", "inpaint", "outpaint")
         workflows += [w for w in redraws if w not in workflows]
     elif getattr(fam, "redraws_itself", False) and _only_native_engine():
         workflows = [w for w in workflows if w in _MAIN_PIPE_WORKFLOWS]
     return workflows
+
+
+def _native_cannot_edit(fam: DiffusionFamily) -> bool:
+    from .diffusion_engine_router import ENGINE_SD_CPP, family_sd_cpp_supported
+    from .openai_image_edits import can_edit
+    return (
+        family_sd_cpp_supported(fam) and _only_native_engine() and not can_edit(ENGINE_SD_CPP, fam)
+    )
 
 
 def _only_native_engine() -> bool:
