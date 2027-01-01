@@ -42,6 +42,18 @@ def _same(got, want):
         torch.testing.assert_close(a, b, rtol = 0, atol = 0)
 
 
+def _same_to_bf16_rounding(got, want):
+    """Without AVX512, oneDNN adds up a bf16 product in another order than the compiled one: gradients differ by up to
+    2.9e-3 (AVX2), as much as the eager ones of an AVX2 and an AVX512 processor do. Half a bf16 step is 2**-8."""
+    if torch.backends.cpu.get_cpu_capability() == "AVX512":
+        return _same(got, want)
+    _same(got[:1], want[:1])
+    assert len(got) == len(want)
+    for a, b in zip(got, want):
+        assert a.dtype == b.dtype and a.isfinite().all()
+        assert (a.float() - b.float()).norm() <= 2**-8 * b.float().norm()
+
+
 class ReadsStride(torch.autograd.Function):
     @staticmethod
     @torch.amp.custom_fwd(device_type = "cpu")
@@ -263,7 +275,7 @@ def test_the_real_ngram_layers_compile_on_the_int8_base(monkeypatch, compiled, m
     run = lambda fn: _grads(lambda x, *rest: fn(x), leaves)
     want = run(block)
     assert len(used) == 2 and want[0].dtype == torch.bfloat16
-    _same(run(compiled(block)), want)
+    _same_to_bf16_rounding(run(compiled(block)), want)
     assert contexts.ABANDONED["traces"] == 0
 
 
