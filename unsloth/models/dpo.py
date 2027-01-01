@@ -524,34 +524,44 @@ def unsloth_fused_dpo_concatenated_forward(
     output = {}
     args = trainer.args
     loss_type = trainer.loss_type
-
-    if use_weighting:
-        with torch.no_grad():
-            per_token_logps_adjusted = per_token_logps - log_sum_sq_probs
-            all_weights = (per_token_logps_adjusted * loss_mask).sum(-1) / loss_mask.sum(-1)
-            chosen_weights = all_weights[:num_examples]
-            rejected_weights = all_weights[num_examples:]
-            output["policy_weights"] = torch.clamp(
-                torch.exp(chosen_weights + rejected_weights), max = 1
-            )
-
-    if getattr(args, "rpo_alpha", None) is not None or "sft" in loss_type:
-        # Mask by completion, not token id: legacy TRL's ``ignore_index = 0`` dropped real id-0 tokens.
-        keep = loss_mask[:num_examples, :-1]
-        output["nll_loss"] = -(unrolled_logps[:num_examples, :-1] * keep).sum() / keep.sum()
-
-    if "ipo" in loss_type:
-        all_logps = all_logps / loss_mask.sum(-1)
-
+    need_nll = getattr(args, "rpo_alpha", None) is not None or "sft" in loss_type
     ld_alpha = getattr(args, "ld_alpha", None)
-    if ld_alpha is not None and not is_ref_model:
-        # LD positions count from the first completion token (TRL 1.x), not absolute position.
+    need_ld = ld_alpha is not None and not is_ref_model
+
+    if use_weighting or need_nll or "ipo" in loss_type or need_ld:
         if padding_free:
             comp_mask = loss_mask.new_zeros(attention_mask.shape)
             comp_mask[attention_mask.bool()] = torch.roll(loss_mask, shifts = 1, dims = 1)[0]
         else:
             comp_mask = torch.roll(loss_mask, shifts = 1, dims = 1)
         comp_mask = comp_mask[:, 1:]
+
+    if use_weighting:
+        with torch.no_grad():
+            # Align logps with log_sum_sq_probs before rolling (TRL 1.x / WPO Eq. 2).
+            adjusted = (unrolled_logps - log_sum_sq_probs).masked_fill(~loss_mask, 0)
+            adjusted = torch.roll(adjusted, shifts = 1, dims = 1)
+            if padding_free:
+                adjusted_ = adjusted.new_zeros(attention_mask.shape)
+                adjusted_[attention_mask.bool()] = adjusted
+                adjusted = adjusted_
+            all_weights = adjusted[:, 1:].sum(-1) / comp_mask.sum(-1)
+            chosen_weights = all_weights[:num_examples]
+            rejected_weights = all_weights[num_examples:]
+            output["policy_weights"] = torch.clamp(
+                torch.exp(chosen_weights + rejected_weights), max = 1
+            )
+
+    if need_nll:
+        # Mask by completion, not token id: legacy TRL's ``ignore_index = 0`` dropped real id-0 tokens.
+        keep = comp_mask[:num_examples]
+        output["nll_loss"] = -(per_token_logps[:num_examples, 1:] * keep).sum() / keep.sum()
+
+    if "ipo" in loss_type:
+        all_logps = all_logps / comp_mask.sum(-1)
+
+    if need_ld:
+        # LD positions count from the first completion token (TRL 1.x), not absolute position.
         comp_pos = comp_mask.cumsum(dim = 1)
         comp_lens = comp_mask.sum(dim = 1)
         public_lengths = torch.minimum(comp_lens[:num_examples], comp_lens[num_examples:])
