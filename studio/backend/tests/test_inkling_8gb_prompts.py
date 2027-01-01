@@ -50,6 +50,9 @@ SAME = {
     "typed_batch": ("cuda-linux|" + Q3, _card(extra_args = ["-b", "4096"])),
     "typed_kv": ("cuda-linux|" + Q3, _card(extra_args = ["--cache-type-k", "q8_0"])),
     "after_a_crash": ("cuda-linux|" + Q3, _card(oom_headroom_mib = 1024)),
+    "lends_nothing": ("cuda-linux|" + Q3, _card(env = {"LLAMA_KV_LEND": "0"})),
+    "shares_buffers": ("cuda-linux|" + Q3, _card(env = {"LLAMA_SHARE_COMPUTE_BUFFERS": "1"})),
+    "build_without_lending": ("cuda-linux|" + Q3, _card(lib_without = ["LLAMA_KV_LEND"])),
     "two_chats": ("cuda-linux|" + Q3, _card(n_parallel = 2)),
 }
 

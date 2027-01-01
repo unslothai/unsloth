@@ -21616,6 +21616,21 @@ _INKLING2_GROUPS_SETS = (
 _PROMPT_LEND_REPAIRED_MARKER = b"LLAMA_MOE_PROMPT_CHAIN_MOVED"
 
 
+def _inkling2_8gb_lends(binary: Optional[str]) -> bool:
+    """Whether the expert cache gets the unused chat memory: without it, a 2048 micro-batch can cost the cache."""
+    if (
+        not binary
+        or _moe_switch("UNSLOTH_KV_LEND") == "off"
+        or "LLAMA_KV_LEND" in os.environ
+        or os.environ.get(_SHARE_COMPUTE_BUFFERS_ENV) == "1"
+    ):
+        return False
+    libs = _llama_lib_dir(binary)
+    return _lib_reads_env(libs, _LLAMA_LIB_GLOBS, "LLAMA_KV_LEND") and _lib_has_bytes(
+        libs, _LLAMA_LIB_GLOBS, _KV_LEND_FREE_KEEP_MARKER
+    )
+
+
 def _inkling2_8gb_prompt_groups(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     """One chat on a card where the micro-batch was raised by ``load_tuning.INKLING_8GB``."""
     return (
@@ -70096,7 +70111,6 @@ class LlamaCppBackend:
                                 and not intent.cache_type_kv
                                 and not args_that_plan(intent.extra_args)
                                 and not _user_named_batch
-                                and _moe_switch("UNSLOTH_KV_LEND") != "off"
                                 and not _is_wsl()
                                 and self._timed_on(
                                     load_tuning.INKLING_8GB,
@@ -70106,6 +70120,7 @@ class LlamaCppBackend:
                                     tensor_parallel = tensor_parallel,
                                     binary = binary,
                                 )
+                                and _inkling2_8gb_lends(binary)
                             )
                         )
                     ):
