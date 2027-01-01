@@ -352,7 +352,6 @@ def _text_as_parts_preview(path: Path, preview_size: int):
     return Dataset.from_list([{key: row.get(key) for key in keys} for row in rows])
 
 
-# The loader reads a JSON array as a whole, which takes several times its size in RAM.
 _JSON_ARRAY_LOAD_MAX_BYTES = 256 * 1024 * 1024
 
 

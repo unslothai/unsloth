@@ -3834,14 +3834,12 @@ class UnslothTrainer:
                             "Train Split End must be greater than or equal to Train Split Start."
                         )
                     stream = stream.take(take_count)
-                    # take(N) yields at most N -- a shorter source silently gives fewer rows.
                     logger.warning(
                         f"Streaming slice requested up to {take_count} rows "
                         f"[{slice_start}, {dataset_slice_end}]; actual yield "
                         f"may be smaller if the dataset has fewer rows."
                     )
                     if take_count == 1:
-                        # start == end is valid but yields a single training row, almost always user error.
                         logger.warning(
                             "Dataset slice resolves to a single row "
                             f"(start == end == {slice_start}); training on 1 "

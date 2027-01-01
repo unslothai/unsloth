@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A streamed local file must give the rows a full load of it gives, without a copy on disk."""
-
 from __future__ import annotations
 
 import datetime
@@ -91,7 +89,6 @@ def test_text_in_one_row_and_an_object_in_another(tmp_path):
     try:
         full = list(_full("json", [path], tmp_path))
     except datasets.exceptions.DatasetGenerationError:
-        # Older datasets have no type for this, so neither load may make one up.
         with pytest.raises(datasets.exceptions.DatasetGenerationError):
             stream_local_files("json", [path])
         return
@@ -183,7 +180,6 @@ def test_files_keep_their_order_and_pickle(tmp_path):
     rows = list(stream)
     assert rows == list(_full("json", files, tmp_path))
     assert [row["n"] for row in rows] == [1, 2, 3, 4]
-    # Spawned data loader workers get the dataset pickled, and a resume skips rows.
     assert list(pickle.loads(pickle.dumps(stream))) == rows
     assert list(stream.skip(1).take(2)) == rows[1:3]
 
@@ -303,7 +299,6 @@ def test_streaming_writes_no_copy(tmp_path, monkeypatch):
     assert list(temp.iterdir()) == []
 
 
-# The trainer's whole load path.
 from test_csv_cells_as_written import trainer  # noqa: E402, F401
 
 

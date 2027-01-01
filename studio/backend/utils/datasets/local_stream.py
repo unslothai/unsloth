@@ -1,15 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Reads local dataset files while training, without an Arrow copy, as the rows a full load gives."""
-
 import json
 import os
 import re
 import tempfile
 from datetime import datetime, timezone
 
-# JSON columns are typed from this much of the data, read in windows spread over all files.
 _SAMPLE_BYTES = 32 << 20
 _SAMPLE_WINDOWS = 64
 _READ_CHARS = 1 << 20
@@ -59,7 +56,7 @@ def _unchanged_batch(batch, states):
 
 
 def _stream_parquet(files, states):
-    """datasets reads many row groups ahead, which can be most of a file."""
+    """Not datasets' parquet streaming: it reads many row groups ahead, which can be most of a file."""
     import pyarrow.parquet as pq
     from datasets import DatasetInfo, Features, IterableDataset, NamedSplit
     from datasets.iterable_dataset import ArrowExamplesIterable
@@ -112,7 +109,6 @@ def _check_state(path, state, stat):
 
 
 def _columns_and_places(files):
-    """The columns a full load of a sample finds, so both kinds of load read a row alike."""
     from utils.datasets.cache_safe import load_dataset_cache_safe
     from utils.datasets.json_rows import file_text_beside_parts, parses_text
 
@@ -203,7 +199,6 @@ def is_array(path):
 
 
 def _name(path):
-    # Uploads are stored as <32 hex digits>_<name>.
     return re.sub(r"^[0-9a-f]{32}_", "", os.path.basename(path))
 
 
@@ -232,7 +227,6 @@ def _row(path, text, where):
 
 
 def array_rows(path):
-    """One array can be as large as the dataset, so its rows are decoded one at a time."""
     decode = json.JSONDecoder().raw_decode
     count = 0
     with open(path, encoding = "utf-8-sig") as file:
@@ -301,13 +295,11 @@ class _Misfit(Exception):
 
 
 def _fit(value, feature, name):
-    """Arrow's view of one value: missing keys are None, and whole numbers among floats are floats."""
     if value is None:
         return None
     if isinstance(feature, dict):
         if isinstance(value, dict):
             filled = {key: _fit(value.get(key), item, key) for key, item in feature.items()}
-            # A key inside an object that the sample never showed stays as written.
             return filled if value.keys() <= feature.keys() else {**value, **filled}
         raise _Misfit(name)
     item = feature[0] if isinstance(feature, list) else getattr(feature, "feature", None)

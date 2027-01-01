@@ -2976,7 +2976,6 @@ async def _admit_training_request(
         if evaluation_enabled(request.eval_steps):
             train_split = request.train_split or "train"
             if request.local_datasets:
-                # A folder can hold a train and an eval split, one file cannot.
                 if not request.local_eval_datasets or any(
                     path in request.local_datasets and os.path.isfile(path)
                     for path in request.local_eval_datasets

@@ -1135,7 +1135,6 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           });
       };
 
-      // A local file is read the same way in both modes, so its last check still holds.
       const streamingRecheckPatch = (): Partial<TrainingConfigState> =>
         get().datasetSource === "huggingface"
           ? {
