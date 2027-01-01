@@ -4229,13 +4229,6 @@ def _pipeline_local_reason(layers, device):
     return _auto_platform_reason()
 
 
-def pipeline_pass_trains(stage, trains):
-    """The last stage announces each pass over the stages: False for one without a backward, like DPO's reference."""
-    session = _AUTO_DDP_SESSIONS.get(stage)
-    if session is not None:
-        session["reads"] = not trains
-
-
 def _pipeline_low_memory(device):
     """The first step runs unpadded and shows its peak: a stage near its limit then refuses for all (_auto_decide's rule)."""
     try:
@@ -4325,8 +4318,13 @@ def pipeline_step_begins(stage, trainer = None):
 
 
 @contextlib.contextmanager
-def pipeline_schedule_step(stage, micro_batches):
-    """With several micro-batches under way a block runs again before its backward: graphs would overwrite."""
+def pipeline_schedule_step(
+    stage,
+    micro_batches,
+    trains = True,
+):
+    """With several micro-batches under way a block runs again before its backward: graphs would overwrite.
+    `trains` is False for a pass without a backward, like DPO's reference."""
     session = _AUTO_DDP_SESSIONS.get(stage)
     if session is not None:
         session["ran"] = True
@@ -4339,10 +4337,12 @@ def pipeline_schedule_step(stage, micro_batches):
         yield
         return
     session["active"] += 1
+    session["reads"] = not trains
     try:
         yield
     finally:
         session["active"] -= 1
+        session["reads"] = False
 
 
 _NOT_OURS = object()
@@ -4606,8 +4606,8 @@ def _auto_observe(layer, hidden_states, args, kwargs):
     if session and session.get("reads"):
         return "plain"  # the reference pass of DPO launches less: only what trains decides
     if not torch.is_grad_enabled() and _pipeline_session() and _pair_rows():
-        # Checkpointed layers are not timed with pairs yet: then no padding for graphs either.
-        if auto["first"]() is layer:
+        # Checkpointed layers are not timed with pairs: no padding either, unless the plan may still keep them.
+        if auto["first"]() is layer and not auto["passes"] and not _keep_plan_unsettled():
             _auto_ddp_veto(auto, "pairs with checkpointed layers over several stages")
         return "plain"
     if auto["first"]() is layer:  # a new forward pass
