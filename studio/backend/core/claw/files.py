@@ -65,6 +65,18 @@ def describe_file(relative: str, data: bytes, mime: Optional[str]) -> dict:
     return info
 
 
+def is_inlined(file: dict) -> bool:
+    return str(file.get("note") or "").startswith("<attachment ")
+
+
+def saved_note(file: dict) -> str:
+    """In place of the text of a file that does not fit."""
+    return (
+        f"[Text file received, saved as {file.get('path')} ({(file.get('bytes') or 0) / 1024:.0f} KB). Its text "
+        "does not fit here: search or read it in parts with terminal or python.]"
+    )
+
+
 def _is_text(name: str, data: bytes, mime: str) -> bool:
     if mime.startswith("text/") or mime in (
         "application/json",

@@ -16,6 +16,7 @@ LAST_REPLY_SHARE = 0.25
 REPLY_END_TOKENS = 500
 AWAY_SHARE = 0.12
 JOB_TEXT_SHARE = 0.15
+FILES_SHARE = 0.3
 FIXED_MEMORY_FROM = 32768
 STUDIO_GUIDANCE_TOKENS = 320
 
@@ -114,6 +115,11 @@ def away_chars(window: Optional[int]) -> int:
 
 def job_bytes(window: Optional[int], cap: int) -> int:
     return min(cap, int(room(window) * JOB_TEXT_SHARE * 3.6)) if window else cap
+
+
+def files_tokens(window: int) -> int:
+    """For the text of all files that the owner attached to one turn."""
+    return int(room(window) * FILES_SHARE)
 
 
 def memory_tokens(window: int, used: int) -> int:

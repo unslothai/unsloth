@@ -6,9 +6,9 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime, timezone as dt_timezone
-from typing import Any, Optional, Sequence
+from typing import Any, Iterable, Optional, Sequence
 
-from core.claw import fit, store, workspace
+from core.claw import files, fit, store, workspace
 
 PREAMBLE = """You are the owner's personal assistant, running on their own computer through Unsloth. The owner talks to you in the Agent window in Unsloth, and from their phone through Telegram when it is connected.
 
@@ -208,10 +208,12 @@ def strip_tool_notes(text: str) -> str:
     return text.strip()
 
 
-def user_text(message: dict) -> str:
+def user_text(message: dict, left_out: Iterable[dict] = ()) -> str:
     meta = (message.get("metadata") or {}).get("claw") or {}
     prefix = meta.get("prefix") or ""
     body = meta.get("modelText") or _text_of(message.get("content"))
+    for file in left_out:
+        body = body.replace(file["note"], files.saved_note(file), 1)
     body = f"{prefix}\n{body}".strip() if prefix else body
     return "\n\n".join([*(meta.get("notes") or {}).values(), body])
 
@@ -340,6 +342,34 @@ def _while_away(reports: list[tuple[dict, str]], limit: int) -> str:
     return "\n\n".join(reversed(kept))
 
 
+def _files_left_out(branch: list[dict], window: Optional[int]) -> dict[str, list[dict]]:
+    """By message: the attached texts that do not fit with the others of their turn, the longest first. Telegram
+    sends each file as a message of its own, and the newest turn is never cut to fit."""
+    out: dict[str, list[dict]] = {}
+    turn: list[tuple[int, str, dict]] = []
+
+    def close() -> None:
+        left = fit.files_tokens(window)
+        for size, message_id, file in sorted(turn, key = lambda item: item[0]):
+            if size <= left:
+                left -= size
+            else:
+                out.setdefault(message_id, []).append(file)
+        turn.clear()
+
+    for message in branch if window else ():
+        meta = (message.get("metadata") or {}).get("claw") or {}
+        if message.get("role") == "user":
+            for file in meta.get("files") or []:
+                if files.is_inlined(file):
+                    turn.append((fit.tokens(file["note"]), message["id"], file))
+        elif message.get("role") == "assistant" and not isinstance(meta.get("delivery"), dict):
+            close()
+    if window:
+        close()
+    return out
+
+
 def history_messages(
     thread_id: str,
     *,
@@ -353,6 +383,7 @@ def history_messages(
     turns: list[dict] = []
     counter = [0]
     away: list[tuple[dict, str]] = []
+    left_out = _files_left_out(branch, window)
     for message in branch:
         role = message.get("role")
         delivery = ((message.get("metadata") or {}).get("claw") or {}).get("delivery")
@@ -362,7 +393,7 @@ def history_messages(
                 away.append((delivery, text))
             continue
         if role == "user":
-            text = user_text(message)
+            text = user_text(message, left_out.get(message["id"], ()))
             if not text:
                 continue
             if away:

@@ -23,6 +23,7 @@ from core.claw import config as claw_config
 from core.claw import (
     conversation,
     delivery,
+    fit,
     history,
     jobs,
     memory_view,
@@ -840,3 +841,24 @@ def test_a_task_added_while_another_is_ticked_off_stays(monkeypatch):
         said.append(pool.submit(workspace.heartbeat_done, "old task"))
         assert not [one for one in said if one.result().startswith("Error")]
     assert workspace.heartbeat_tasks() == ["new task"]
+
+
+def _attached(*names, size = 10 * 1024):
+    found = [claw_files.describe_file(name, b"word " * (size // 5), "text/plain") for name in names]
+    text = "\n\n".join(["Summarize these.", *(file["note"] for file in found)])
+    return ("user", "Summarize these.", {"claw": {"modelText": text, "files": found}})
+
+
+@pytest.mark.parametrize("separate", [False, True])
+@pytest.mark.parametrize("window, inlined", [(8192, 0), (32768, 2), (None, 10)])
+def test_attached_texts_fit_the_window_together(window, inlined, separate):
+    names = [f"inbox/{n}.txt" for n in range(10)]
+    rows = [_attached(name) for name in names] if separate else [_attached(*names)]
+    thread = _thread([*rows, ("assistant", "Done."), _attached("inbox/small.txt", size = 500)])
+    asked, _, later = prompt.history_messages(thread, window = window)
+    assert asked["content"].count("<attachment ") == inlined
+    assert all(name in asked["content"] for name in names)
+    assert asked["content"].count("does not fit here") == 10 - inlined
+    assert "<attachment " in later["content"] and "does not fit" not in later["content"]
+    if window:
+        assert fit.tokens(asked["content"]) < fit.room(window) * 0.45
