@@ -91,6 +91,8 @@ interface BenchmarksState {
 let controller: AbortController | null = null;
 // Set before the lease round trip, so a second Run click in it doesn't race for its own lease.
 let starting = false;
+// Only the latest list request may publish, minus rows deleted since it started.
+let pendingList: Set<string> | null = null;
 
 /** Saves collapse to one in flight plus one pending, so a fast sweep never queues a save per token. */
 function makeSaver(): {
@@ -173,14 +175,20 @@ export const useBenchmarksStore = create<BenchmarksState>()(
             : [...s.disabled, label],
         })),
       refreshRuns: async () => {
+        const deleted = new Set<string>();
+        pendingList = deleted;
         try {
           const runs = await listBenchRuns();
-          set({ runs, runsLoaded: true });
+          if (pendingList !== deleted) return;
+          set({ runs: runs.filter((r) => !deleted.has(r.id)), runsLoaded: true });
         } catch (err) {
+          if (pendingList !== deleted) return;
           set({
             runsLoaded: true,
             error: err instanceof Error ? err.message : String(err),
           });
+        } finally {
+          if (pendingList === deleted) pendingList = null;
         }
       },
       selectRun: async (id) => {
@@ -188,8 +196,10 @@ export const useBenchmarksStore = create<BenchmarksState>()(
         if (!id || get().loaded[id]) return;
         try {
           const run = await getBenchRun(id);
+          if (!get().runs.some((r) => r.id === id)) return;
           set((s) => ({ loaded: { ...s.loaded, [id]: run } }));
         } catch (err) {
+          if (!get().runs.some((r) => r.id === id)) return;
           set({ error: err instanceof Error ? err.message : String(err) });
         }
       },
@@ -209,6 +219,7 @@ export const useBenchmarksStore = create<BenchmarksState>()(
           set({ error });
           return;
         }
+        pendingList?.add(id);
         set((s) => {
           const loaded = { ...s.loaded };
           delete loaded[id];
