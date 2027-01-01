@@ -16,6 +16,7 @@ import { ChipInput } from "@/components/chip-input";
 import { CollapsibleSectionTriggerButton } from "../shared/collapsible-section-trigger";
 import { FieldLabel } from "../shared/field-label";
 import { NameField } from "../shared/name-field";
+import { isImeKey } from "@/lib/ime-key";
 
 type CategoryDialogProps = {
   config: SamplerConfig;
@@ -183,7 +184,7 @@ export function CategoryDialog({
                 value={conditionDraft}
                 onChange={(event) => setConditionDraft(event.target.value)}
                 onKeyDown={(event) => {
-                  if (event.key === "Enter") {
+                  if (event.key === "Enter" && !isImeKey(event.nativeEvent)) {
                     event.preventDefault();
                     handleAddCondition();
                   }

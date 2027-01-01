@@ -1202,6 +1202,13 @@ export const sv = {
       "En annan Unsloth-modell, till exempel röstmodellen, använder grafikkortets minne. Ta bort den ur minnet eller kör den på processorn och ladda sedan chattmodellen igen.",
     reloadDescription:
       "Grafikkortets minne är ledigt igen, men en del av modellen ligger kvar i arbetsminnet. Ladda modellen igen för att få tillbaka full hastighet.",
+    pictureTitle: "Bilder är långsamma just nu",
+    pictureDescription:
+      "Ett annat program använder grafikkortets minne, så det saknas {mib} MiB för att läsa bilder där. Stäng det så går nästa bild snabbt igen.",
+    pictureOwnDescription:
+      "En annan Unsloth-modell använder grafikkortets minne, så det saknas {mib} MiB för att läsa bilder där. Ta bort den ur minnet så går nästa bild snabbt igen.",
+    pictureNoRoomDescription:
+      "Den del av modellen som läser bilder får inte plats på grafikkortet bredvid modellen: {mib} MiB saknas. Processorn läser dem i stället.",
   },
   chatMenu: {
     more: "Chattalternativ",

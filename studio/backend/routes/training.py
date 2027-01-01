@@ -2355,6 +2355,7 @@ async def token_preview(
     from core.training.training import should_use_mlx_training_backend
     from routes.models import _require_model_access_or_caller_token
     from utils.account_context import current_account_id
+    from utils.datasets.recipe_columns import run_mapping
     from hub.utils.hf_tokens import recording_a_request_token_fetch
     from utils.models.unsloth_mirror import unsloth_public_mirror
     from utils.paths import is_local_path
@@ -2382,6 +2383,9 @@ async def token_preview(
         if gguf_file is not None:
             _ensure_token_preview_gguf_sidecar(gguf_file)
         rows = None if request.text is not None else _token_preview_rows(request, hf_token)
+        mapping = request.custom_format_mapping
+        if rows and not mapping and request.format_type == "auto":
+            mapping = run_mapping([request.dataset_name], rows)
         payload = {
             "rows": rows,
             "text": request.text,
@@ -2389,7 +2393,7 @@ async def token_preview(
             "alpaca_serialization": request.alpaca_serialization,
             "dataset_name": request.dataset_name,
             "format_type": request.format_type,
-            "custom_format_mapping": request.custom_format_mapping,
+            "custom_format_mapping": mapping,
             "raw_text": request.is_cpt or request.format_type == "raw",
             "is_cpt": request.is_cpt,
             # The trainer never masks audio models or DeepSeek OCR.
@@ -5565,10 +5569,13 @@ async def upload_diffusion_dataset(
     name: str = Form(...),
     files: list[UploadFile] = File(...),
     create_only: bool = Form(False),
+    replace_captions: bool = Form(True),
     current_subject: str = Depends(get_current_subject),
     _interlock: None = Depends(diffusion_dataset_interlock),
 ):
-    """repeat uploads accumulate in one Unsloth dataset folder; pass its name as ``data_dir`` to /diffusion/start."""
+    """repeat uploads accumulate in one Unsloth dataset folder; pass its name as ``data_dir`` to /diffusion/start.
+
+    With ``replace_captions=false`` a caption file that would overwrite a different one is refused with 409."""
     _require_diffusion_dataset_mutable()
     cleaned = _clean_diffusion_dataset_name(name)
     if cleaned.casefold() in _reserved_diffusion_dataset_names():
@@ -5588,7 +5595,13 @@ async def upload_diffusion_dataset(
             ),
         )
     return await _run_holding_import_lock(
-        _lock, _store_diffusion_dataset_upload, folder, cleaned, files, create_only
+        _lock,
+        _store_diffusion_dataset_upload,
+        folder,
+        cleaned,
+        files,
+        create_only,
+        replace_captions,
     )
 
 
@@ -5630,11 +5643,41 @@ def _read_upload_chunk(f: UploadFile, cancelled: "threading.Event") -> bytes:
     return f.file.read(1024 * 1024)
 
 
+def _caption_text(path: Path) -> Optional[str]:
+    try:
+        return path.read_text(encoding = "utf-8-sig").strip()
+    except (OSError, UnicodeError):
+        return None
+
+
+def _overwritten_captions(folder: Path, staged: list[tuple[Path, Path]]) -> list[str]:
+    if not any(dest.suffix in _DIFFUSION_DATASET_TEXT_EXTS for _tmp, dest in staged):
+        return []
+    folds_case = _dataset_folder_is_case_insensitive(folder)
+
+    def key(name: str) -> str:
+        name = canonical_caption_file_name(name)
+        return name.casefold() if folds_case else name
+
+    held: dict[str, Path] = {}
+    for p in folder.iterdir():
+        if p.suffix.lower() in _DIFFUSION_DATASET_TEXT_EXTS and p.is_file():
+            if key(p.name) not in held or p.name == canonical_caption_file_name(p.name):
+                held[key(p.name)] = p
+    out = []
+    for tmp, dest in staged:
+        old = held.get(key(dest.name))
+        if old is not None and ((text := _caption_text(old)) is None or text != _caption_text(tmp)):
+            out.append(old.name)
+    return out
+
+
 def _store_diffusion_dataset_upload(
     folder: Path,
     cleaned: str,
     files: list[UploadFile],
     create_only: bool,
+    replace_captions: bool,
     _lock: "threading.Lock",
     cancelled: "threading.Event",
 ) -> "DiffusionDatasetUploadResponse":
@@ -5798,6 +5841,17 @@ def _store_diffusion_dataset_upload(
                 if Path(filename).suffix.lower() in _DIFFUSION_DATASET_IMAGE_EXTS:
                     _validate_uploaded_training_image(tmp, filename)
                 uploaded += 1
+            overwritten = [] if replace_captions else _overwritten_captions(folder, staged)
+            if overwritten:
+                more = f" and {len(overwritten) - 3} more" if len(overwritten) > 3 else ""
+                raise HTTPException(
+                    status_code = 409,
+                    detail = (
+                        f"'{folder.name}' already has another caption in "
+                        f"{', '.join(overwritten[:3])}{more}. Nothing was uploaded. Leave these "
+                        "files out to keep the captions, or send replace_captions=true to overwrite them."
+                    ),
+                )
             # Re-check: /diffusion/start may have reserved the slot while we streamed.
             _require_diffusion_dataset_mutable()
             backups: list[tuple[Path, Optional[Path]]] = []
@@ -6063,10 +6117,20 @@ async def list_diffusion_dataset_images(
         meta = _load_metadata_captions(folder)
         sidecars = caption_sidecar_index(folder)
         records: list[DiffusionDatasetImageRecord] = []
+        captions: list[str] = []
         for p in drop_appledouble_metadata(sorted(folder.iterdir())):
-            if p.is_file() and p.suffix.lower() in _DIFFUSION_DATASET_MEDIA_EXTS:
+            ext = p.suffix.lower()
+            if ext in _DIFFUSION_DATASET_MEDIA_EXTS and p.is_file():
                 records.append(_image_record(folder, p, meta, sidecars))
-        return DiffusionDatasetImagesResponse(name = folder.name, path = str(folder), images = records)
+            elif ext in _DIFFUSION_DATASET_TEXT_EXTS and p.is_file():
+                captions.append(p.name)
+        return DiffusionDatasetImagesResponse(
+            name = folder.name,
+            path = str(folder),
+            images = records,
+            caption_files = captions,
+            metadata_names = list(meta),
+        )
 
     return await asyncio.to_thread(scan)
 

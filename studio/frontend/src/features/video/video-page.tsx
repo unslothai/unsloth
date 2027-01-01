@@ -412,6 +412,7 @@ import {
 } from "@/lib/native-files";
 import { createMediaLoadToast } from "@/lib/media-load-toast";
 import { type RunProgress, createRunProgress, useRunProgress } from "@/lib/run-progress";
+import { remainingSeed } from "@/lib/remaining-seed";
 import { showSlowerNotice } from "@/lib/slower-notice-toast";
 import { toast } from "@/lib/toast";
 import { ejectWithToast } from "@/lib/media-eject";
@@ -1200,6 +1201,7 @@ type VideoLoadAdvanced = Pick<
   | "gpu_ids"
   | "allow_oversized_load"
   | "local_files_only"
+  | "download_dir"
 >;
 
 function VideoGate({ children }: { children: ReactNode }) {
@@ -1823,6 +1825,25 @@ function VideoGenerator({
     forgetClip();
     forgetReferences();
   }, [forgetEndFrame, forgetClip, forgetReferences]);
+  const chosen = useRef({ heldStart, firstFrame, lastFrame, continuationClip });
+  chosen.current = { heldStart, firstFrame, lastFrame, continuationClip };
+  const openCreate = useCallback(() => {
+    const before = chosen.current;
+    const start = continued.current?.dataUrl === before.firstFrame ? continued.current : null;
+    setPicking(null);
+    forgetAside();
+    setHeldStart(null);
+    setFirstFrame(null);
+    setLastFrame(null);
+    setContinuationClip(null);
+    if (!Object.values(before).some(Boolean)) return null;
+    return () => {
+      if (Object.values(chosen.current).some(Boolean)) return;
+      setHeldStart(before.heldStart ?? start ?? (before.firstFrame ? { dataUrl: before.firstFrame } : null));
+      setLastFrame(before.lastFrame);
+      setContinuationClip(before.continuationClip);
+    };
+  }, [forgetAside, setFirstFrame, setLastFrame]);
   const canvasClip = canvasKeyframe ? null : supportsContinuation ? (continuationClip?.dataUrl ?? null) : null;
   const canvasSource = canvasKeyframe ?? canvasClip;
   useEffect(() => {
@@ -2504,7 +2525,7 @@ function VideoGenerator({
   const importSettings = useCallback(
     async (file: File) => {
       try {
-        const { settings } = await readVideoSettings(file);
+        const { settings, notes = [] } = await readVideoSettings(file);
         if (!settings) {
           toast.error("No settings found in this video", {
             description: "Clips made in Unsloth or ComfyUI keep theirs, unless another app has saved them again.",
@@ -2512,6 +2533,9 @@ function VideoGenerator({
           return;
         }
         restoreSettings(settings);
+        if (notes.length > 0) {
+          toast.warning("Some settings in this clip were not applied", { description: `Not applied: ${notes.join(", ")}.` });
+        }
       } catch (error) {
         toast.error("Could not read the video", {
           description: error instanceof Error ? error.message : undefined,
@@ -2706,6 +2730,12 @@ function VideoGenerator({
           });
         }
         showSlowerNotice("Videos take longer on this computer", loaded);
+        if (loaded.weights_notice) {
+          toast.warning("The model's own files are used", {
+            description: loaded.weights_notice,
+            duration: 15000,
+          });
+        }
         if (loaded.processor_notice) {
           toast.warning("Graphics card not used", {
             description: loaded.processor_notice,
@@ -2782,8 +2812,17 @@ function VideoGenerator({
     }
   }, []);
 
+  // After a pause of the tab the clips report in any order.
+  const sessionSeedOf = useRef({ at: "", place: -1 });
+  const orderedClips = useRef<string[]>([]);
   const showNewClip = useCallback((clip: GalleryVideo) => {
-    if (typeof clip.seed === "number") setSessionSeed(clip.seed);
+    const last = sessionSeedOf.current;
+    // Clips rendered as one batch share `created_at`.
+    const place = orderedClips.current.indexOf(clip.id);
+    if (typeof clip.seed === "number" && (clip.created_at === last.at ? place >= last.place : clip.created_at > last.at)) {
+      sessionSeedOf.current = { at: clip.created_at, place };
+      setSessionSeed(clip.seed);
+    }
     notifyGalleryChanged("videos");
   }, []);
   const { clips: moreClips, add: addMoreClip, keepLate: keepLateClip, takeNext: takeNextClip, cancel: cancelMoreClip, cancelAll: cancelAllMoreClips, tryAgain: tryClipAgain } = useMoreClips({
@@ -3229,6 +3268,8 @@ function VideoGenerator({
           gpu_ids: advanced.gpu_ids,
           allow_oversized_load: advanced.allow_oversized_load,
           local_files_only: advanced.local_files_only,
+          download_dir: advanced.download_dir,
+          same_folder: advanced.download_dir === undefined || undefined,
         });
         const answer = await startRequest;
         pendingEvicted.current = evictedSlotsFrom(answer);
@@ -3482,6 +3523,7 @@ function VideoGenerator({
             duration: 20_000,
           });
         }
+        advanced = { ...advanced, download_dir: plan.download_dir ?? "" };
         if (plan.plan_failed) advanced = { ...advanced, local_files_only: true };
         if (!incompatible && plan.entries.length > 0) {
           const entries = diffusionStagingEntries(plan.entries, repoId, opts);
@@ -4099,13 +4141,19 @@ function VideoGenerator({
       }
       setPageMode("create");
       const trigger = args.trigger.trim();
-      if (trigger) {
-        setPrompt(trigger);
-        if (prompt.trim() && prompt !== trigger)
-          toast("Your text was replaced", {
-            action: { label: "Undo", onClick: () => setPrompt((now) => (now === trigger ? prompt : now)) },
-          });
-      }
+      const textReplaced = Boolean(trigger && prompt.trim() && prompt !== trigger);
+      if (trigger) setPrompt(trigger);
+      const bringBack = openCreate();
+      if (textReplaced || bringBack)
+        toast(bringBack ? "Create opened without your picture or clip" : "Your text was replaced", {
+          action: {
+            label: "Undo",
+            onClick: () => {
+              if (textReplaced) setPrompt((now) => (now === trigger ? prompt : now));
+              bringBack?.();
+            },
+          },
+        });
       beginPick();
       const token = pickGuard.claim();
       setFamilyOverride("auto");
@@ -4139,6 +4187,7 @@ function VideoGenerator({
       guidance,
       leaveCloud,
       loadOrStage,
+      openCreate,
       pickGuard,
       prompt,
       quant,
@@ -4434,7 +4483,9 @@ function VideoGenerator({
       const sent = requestToSend(named, unanswered.current);
       unanswered.current = null;
       try {
-        return await sendClip(sent, (clip) => generateVideo(clip, hosted ? null : status?.model_ref));
+        const answer = await sendClip(sent, (clip) => generateVideo(clip, hosted ? null : status?.model_ref));
+        if (answer.video_id) orderedClips.current.push(answer.video_id);
+        return answer;
       } catch (err) {
         if (isUnanswered(err)) unanswered.current = sent;
         throw err;
@@ -4450,7 +4501,10 @@ function VideoGenerator({
     if (!adding) runsStopped.current = false;
     const showRefusal = (err: unknown, taken = 0) => {
       const rest = partlyTaken(runs, taken);
-      if (rest) setRuns(runs - taken);
+      if (rest) {
+        setRuns(runs - taken);
+        if (!hosted || hosted.supports_seed) setSeed((now) => remainingSeed(now, seed, seeds[taken]));
+      }
       if (isUnanswered(err)) {
         toast.error("Studio did not answer, so this clip may or may not have started", {
           description: [
@@ -4905,14 +4959,7 @@ function VideoGenerator({
     onPick: (id: string) => {
       if (id === "restyle") setPageMode(id);
       else if (id === "animate" || id === "continue") setPicking(id);
-      else {
-        setPicking(null);
-        forgetAside();
-        setHeldStart(null);
-        setFirstFrame(null);
-        setLastFrame(null);
-        setContinuationClip(null);
-      }
+      else openCreate();
     },
     tools: [
       { id: "create", label: "Create", icon: FlimSlateIcon, hint: "Generate videos from prompts" },

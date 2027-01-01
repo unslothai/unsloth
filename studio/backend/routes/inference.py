@@ -102,7 +102,7 @@ from utils.lazy_model import BaseModel
 # Model size extraction (shared with core/inference/llama_cpp.py)
 from utils.models import extract_model_size_b as _extract_model_size_b
 from utils.models.model_config import _ACTIVE_SIZE_RE, gguf_source_name
-from utils.models.checkpoints import is_full_finetune_output
+from utils.models.checkpoints import is_full_finetune_output, with_run_precision
 
 from utils.api_errors import (
     ANTHROPIC_TYPE_BY_STATUS,
@@ -158,6 +158,7 @@ from core.inference.context_window import (
     truncate_oldest_messages as _truncate_oldest_messages,
 )
 from core.inference.llama_tool_schema import llama_grammar_tools
+from core.inference.media_folder import load_folder as media_load_folder, plan_in_best_folder
 from core.inference.media_plan import media_plan_route, media_plan_scope
 from core.inference.memory_contract import (
     build_memory_estimate,
@@ -4046,6 +4047,7 @@ from models.inference import (
     LoadProgressResponse,
     UnloadResponse,
     InferenceStatusResponse,
+    PictureMemory,
     LlamaFlagCatalogResponse,
     ChatCompletionRequest,
     ChatCountTokensRequest,
@@ -5903,16 +5905,52 @@ def _reject_confirm_gate_without_channel(
     )
 
 
-def _mark_claude_code_thinking(payload, request) -> None:
-    """Claude Code omits `thinking` when thinking is off on a model id it does not know."""
+def _from_claude_code(request) -> bool:
     headers = getattr(request, "headers", None)
     if headers is None:
-        return
+        return False
     betas = (beta.strip() for beta in headers.get("anthropic-beta", "").split(","))
-    if headers.get("user-agent", "").startswith("claude-cli/") or any(
+    return headers.get("user-agent", "").startswith("claude-cli/") or any(
         beta.startswith("claude-code-") for beta in betas
-    ):
+    )
+
+
+def _mark_claude_code_thinking(payload, request) -> None:
+    """Claude Code omits `thinking` when thinking is off on a model id it does not know."""
+    if _from_claude_code(request):
         payload._omitted_thinking_is_off = True
+
+
+# How Claude Code opens the message that asks for a compaction summary.
+_CLAUDE_CODE_SUMMARY_LEAD = "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools."
+
+
+def _claude_code_wants_summary(payload, request) -> bool:
+    """Claude Code compacts with its tools still attached, and a tool call there fails the compaction."""
+    choice = payload.tool_choice
+    if isinstance(choice, dict) and choice.get("type") not in (None, "auto"):
+        return False
+    if not payload.messages or not _from_claude_code(request):
+        return False
+    last = payload.messages[-1]
+    if last.role != "user":
+        return False
+    if isinstance(last.content, str):
+        texts = [last.content]
+    else:
+        texts = [getattr(block, "text", None) for block in last.content]
+    return any(
+        isinstance(text, str) and text.lstrip().startswith(_CLAUDE_CODE_SUMMARY_LEAD)
+        for text in texts
+    )
+
+
+async def _summary_logit_bias(llama_backend, payload, request) -> Optional[list]:
+    """Bans the call openers rather than sending tool_choice none, which leaves the call in the text."""
+    lookup = getattr(llama_backend, "tool_call_opener_ids", None)
+    if lookup is None or not _claude_code_wants_summary(payload, request):
+        return None
+    return [[token_id, False] for token_id in await asyncio.to_thread(lookup)] or None
 
 
 def _anthropic_reasoning_args(payload) -> dict:
@@ -6530,7 +6568,13 @@ class _LlamaUpstream:
         body,
         path: Optional[str] = None,
     ):
-        from core.inference.llama_cpp import with_current_reasoning_budget
+        from core.inference.llama_cpp import (
+            with_cache_of_its_side,
+            with_current_reasoning_budget,
+        )
+
+        if (path or self._path).endswith("/completions"):
+            body = with_cache_of_its_side(self._backend, body)
         if (path or self._path) != "/v1/chat/completions":
             return body
         return with_current_reasoning_budget(self._backend, body)
@@ -16261,6 +16305,7 @@ def _effective_load_in_4bit(config: ModelConfig, requested: bool) -> bool:
             adapter_cfg = json.load(f)
         if not isinstance(adapter_cfg, dict):
             return load_in_4bit
+        adapter_cfg = with_run_precision(config.path, adapter_cfg)
     except Exception as e:
         logger.warning(f"Could not read adapter_config.json: {e}")
         return load_in_4bit
@@ -28008,6 +28053,11 @@ async def get_status(current_subject: str, model: Optional[str] = None):
                         response.gpu_memory_squeeze_cause = model_slots.in_slot(
                             other, _slot_memory_squeeze_cause
                         )
+                    shown = response.picture_memory
+                    if shown is None or not shown.missing_mib:
+                        pictures = model_slots.in_slot(other, _slot_picture_memory)
+                        if pictures or (shown is None and pictures is not None):
+                            response.picture_memory = PictureMemory(**pictures)
                 for e in entries:
                     # By checkpoint: two local files can share a label.
                     key = (checkpoints.get(e["id"]) or e["id"], quant.get(e["id"]))
@@ -28134,6 +28184,10 @@ def _slot_memory_squeezed() -> Optional[bool]:
 
 def _slot_memory_squeeze_cause() -> Optional[str]:
     return getattr(get_llama_cpp_backend(), "gpu_memory_squeeze_cause", None)
+
+
+def _slot_picture_memory() -> Optional[dict]:
+    return getattr(get_llama_cpp_backend(), "picture_memory", None)
 
 
 def _slot_entries_and_checkpoints() -> "tuple[list[dict], dict[str, str], dict[str, str]]":
@@ -28332,6 +28386,7 @@ async def _slot_status(current_subject: str):
                 memory_warning = _status_load_warning(llama_backend),
                 gpu_memory_squeezed = _slot_memory_squeezed(),
                 gpu_memory_squeeze_cause = _slot_memory_squeeze_cause(),
+                picture_memory = _slot_picture_memory(),
                 loading = _loading,
                 # A GGUF load unloads only the ACTIVE model; registry-cached ones stay in VRAM.
                 loaded = ([_display_model_id] if _display_model_id else [])
@@ -28812,6 +28867,7 @@ async def _generate_tts_wav(
         from core.inference.chat_template_helpers import tts_voice_options
 
         _apply_builtin_voice(payload, voice, tts_voice_options(audio_type))
+        base_fields = _gguf_base_model_fields(payload.use_adapter, llama_backend)
         gen = lambda: llama_backend.generate_audio_response(
             text = text,
             audio_type = llama_backend._audio_type,
@@ -28829,6 +28885,7 @@ async def _generate_tts_wav(
             cancel_event = _audio_cancel,
             stats_holder = stats_holder,
             audio_options = payload.audio_options,
+            **base_fields,
         )
     else:
         backend = await asyncio.to_thread(get_inference_backend)
@@ -29041,6 +29098,9 @@ async def audio_download_plan(
             request.model_path,
             request.hf_token,
         )
+        from hub.utils.shared_files import less_shared_files
+
+        plan = await asyncio.to_thread(less_shared_files, plan, request.hf_token)
         return DiffusionDownloadPlanResponse(**plan)
     except (ValueError, FileNotFoundError) as exc:
         raise HTTPException(status_code = 400, detail = redact_native_paths(str(exc))) from exc
@@ -29877,7 +29937,8 @@ async def _run_audio_convert(
             continue
         try:
             resolved[role] = await asyncio.to_thread(
-                audio_inputs.resolve_source, ref.model_dump(exclude_none = True)
+                audio_inputs.resolve_voice if role == "target" else audio_inputs.resolve_source,
+                ref.model_dump(exclude_none = True),
             )
         except audio_inputs.AudioInputError as exc:
             # Names the side so the page marks only the card that expired.
@@ -31106,9 +31167,9 @@ async def openai_audio_transcriptions(
             if path is not None:
                 await asyncio.to_thread(path.unlink, True)
         text = str(result.get("text", ""))
-        # OpenAI's schema requires a language: null fails validation in official clients.
+        # OpenAI's schema requires a language: null fails validation in official clients. Silence has "".
         detected = str(result.get("language") or (language if has_language else "")).strip()
-        if fmt == "verbose_json" and not detected:
+        if fmt == "verbose_json" and not detected and text:
             raise HTTPException(
                 status_code = 501,
                 detail = "This model did not report the language of the audio. Send the "
@@ -40372,6 +40433,7 @@ async def produce_openai_chat_completions(
     normalized_stop = _normalize_stop_sequences(payload.stop)
 
     if using_gguf:
+        gguf_base_fields = _gguf_base_model_fields(payload.use_adapter, llama_backend)
         if "audio" in (payload.modalities or ()):
             raise HTTPException(status_code = 400, detail = "The loaded model cannot answer in speech.")
         # Never expose the absolute .gguf path.
@@ -41637,6 +41699,7 @@ async def produce_openai_chat_completions(
                 )
                 yield from llama_backend.generate_chat_completion_with_tools(
                     mcp_match_exchange = _gguf_mcp_exchange,
+                    **gguf_base_fields,
                     reasoning_provenance = _gguf_think_prov,
                     live_permissions = gguf_live_permissions,
                     instruction_anchor_ids = skill_instruction_ids,
@@ -42614,6 +42677,7 @@ async def produce_openai_chat_completions(
             _seed = _choice_seed(payload.seed, choice_index, negative_is_random = True)
             return llama_backend.generate_chat_completion(
                 reasoning_provenance = _gguf_think_prov,
+                **gguf_base_fields,
                 messages = gguf_messages,
                 image_b64 = image_b64,
                 temperature = payload.temperature,
@@ -48178,6 +48242,7 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
         from routes.managed_engine_chat import managed_engine_completions
         return await managed_engine_completions(request, current_subject, engine_backend, body)
     _raise_ignored_completions_params(body)
+    body.update(_gguf_base_model_fields(body.get("use_adapter"), llama_backend))
 
     # No claim here: middleware claims on 2xx, and llama-server may still reject a valid body.
 
@@ -55709,6 +55774,9 @@ async def anthropic_messages(
 
     if client_tools or response_format is not None:
         openai_tools = openai_client_tools if client_tools else []
+        logit_bias = (
+            await _summary_logit_bias(llama_backend, payload, request) if client_tools else None
+        )
 
         if payload.stream:
             return await _admitted_anthropic(
@@ -55738,6 +55806,7 @@ async def anthropic_messages(
                     parse_think = _think_parsing_expected(llama_backend, payload),
                     context_overflow = _overflow_truncation_policy(payload),
                     payload = payload,
+                    logit_bias = logit_bias,
                     **_reasoning_args,
                 )
             )
@@ -55767,6 +55836,7 @@ async def anthropic_messages(
                 parse_think = _think_parsing_expected(llama_backend, payload),
                 context_overflow = _overflow_truncation_policy(payload),
                 payload = payload,
+                logit_bias = logit_bias,
                 **_reasoning_args,
                 monitor_id = monitor_id,
             )
@@ -56984,6 +57054,7 @@ async def _anthropic_passthrough_stream(
     thinking_budget_tokens = None,
     context_overflow = None,
     payload = None,
+    logit_bias = None,
 ):
     body = _build_passthrough_payload(
         openai_messages,
@@ -56998,6 +57069,7 @@ async def _anthropic_passthrough_stream(
         min_p = min_p,
         repetition_penalty = repetition_penalty,
         presence_penalty = presence_penalty,
+        logit_bias = logit_bias,
         seed = seed,
         tool_choice = tool_choice,
         response_format = response_format,
@@ -57443,6 +57515,7 @@ async def _anthropic_passthrough_non_streaming(
     thinking_budget_tokens = None,
     context_overflow = None,
     payload = None,
+    logit_bias = None,
     monitor_id = None,
 ):
     body = _build_passthrough_payload(
@@ -57458,6 +57531,7 @@ async def _anthropic_passthrough_non_streaming(
         min_p = min_p,
         repetition_penalty = repetition_penalty,
         presence_penalty = presence_penalty,
+        logit_bias = logit_bias,
         seed = seed,
         tool_choice = tool_choice,
         response_format = response_format,
@@ -58121,6 +58195,14 @@ def _response_format_beside_tools(payload, tools):
     return _extract_response_format(payload)
 
 
+def _gguf_base_model_fields(use_adapter, llama_backend) -> dict:
+    from core.inference.llama_cpp import base_model_fields
+    try:
+        return base_model_fields(llama_backend, use_adapter)
+    except ValueError as exc:
+        raise HTTPException(status_code = 400, detail = str(exc)) from exc
+
+
 def _build_openai_passthrough_body(
     payload,
     backend_ctx = None,
@@ -58183,6 +58265,7 @@ def _build_openai_passthrough_body(
     )
     # A GBNF constrains from token one, so with a pre-opened think block output is reasoning_content.
     body.update(_raw_grammar_fields(payload))
+    body.update(_gguf_base_model_fields(getattr(payload, "use_adapter", None), llama_backend))
     if _continue_final_message(payload, thought = True):
         # llama-server rejects both flags set true.
         body["continue_final_message"] = True
@@ -59940,7 +60023,9 @@ def _plan_image_files(
 @hub_replay.replays_plan("image")
 @media_plan_route
 async def diffusion_download_plan(
-    request: DiffusionLoadRequest, current_subject: str = Depends(get_current_subject)
+    request: DiffusionLoadRequest,
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
 ):
     """The repos + files this pick needs, so the frontend can stage them through the Hub
     download manager (one mechanism, one panel) instead of the loader downloading inline.
@@ -60085,7 +60170,17 @@ async def diffusion_download_plan(
                     transformer_prequant_path = request.transformer_prequant_path,
                 )
         plan = await asyncio.to_thread(
-            _plan_image_files, request, planner, kind, gpu_ordinal, memory_verdict = not training
+            plan_in_best_folder,
+            functools.partial(
+                _plan_image_files,
+                request,
+                planner,
+                kind,
+                gpu_ordinal,
+                memory_verdict = not training,
+            ),
+            request,
+            via_api_key,
         )
         if fam is not None and planner is backend:
             from utils.torch_warmup import warm_media_imports_on_page_open
@@ -60218,8 +60313,12 @@ async def load_diffusion_model(
     from core.inference.chat_swap_kv import preparing_load
 
     try:
-        with preparing_load("image", request.load_token), hub_replay.load_request("image", request):
-            loaded = await load_diffusion_model_gated(request, current_subject, user_initiated = True)
+        with preparing_load("image", request.load_token):
+            folder = await asyncio.to_thread(media_load_folder, request, via_api_key)
+            with folder, hub_replay.load_request("image", request):
+                loaded = await load_diffusion_model_gated(
+                    request, current_subject, user_initiated = True
+                )
     except HTTPException as exc:
         # A raising load skips both wrappers, and the inner loader doesn't know inventory handles.
         exc.detail = raised_inventory_detail(exc.detail, via_api_key = via_api_key)
@@ -63483,10 +63582,15 @@ async def transcribe_audio_input(
     }
 
     def _prepare() -> bytes:
-        source = audio_inputs.resolve_source(ref)
         if body.purpose == "convert":
+            source = audio_inputs.resolve_source(ref)
             cap = CONVERT_SOURCE_MAX_SECONDS
         else:
+            source = (
+                audio_inputs.resolve_source(ref)
+                if body.purpose == "edit"
+                else audio_inputs.resolve_voice(ref)
+            )
             cap = None if source.kind == "voice" else audio_inputs.REFERENCE_MAX_SECONDS
         path = audio_inputs.prepared_path(source, 16000, max_seconds = cap)
         return path.read_bytes()
@@ -63626,7 +63730,7 @@ async def create_audio_voice(
     from core.inference import audio_inputs, audio_voices
 
     def _create() -> dict:
-        source = audio_inputs.resolve_source(body.source.model_dump(exclude_none = True))
+        source = audio_inputs.resolve_voice(body.source.model_dump(exclude_none = True))
         return audio_voices.create(source.path, body.model_dump(exclude = {"source"}))
 
     try:

@@ -151,6 +151,7 @@ function loadApi(calls: { path: string; init?: RequestInit }[], reply: () => unk
         },
       },
       "@/lib/api-base": { apiUrl: (path: string) => path },
+      "@/lib/download-folder": { requestPlan: () => assert.fail("no plan here") },
       "@/lib/format-fastapi-error": { readFastApiError: async () => "" },
       "@/lib/multi-model-refusal": { parseLoadJson: async () => ({}) },
       "@/lib/unified-memory-load-refusal": { withAllowOversizedLoad: (body: unknown) => body },

@@ -42,6 +42,7 @@ __all__ = [
     "ep_sync_expert_grads",
 ]
 
+_EP_WHOLE = "_unsloth_ep_all_experts"
 _EP = "_unsloth_ep"  # on each expert parameter: its gather layout; on the model: the mesh
 _EP_ENV = "UNSLOTH_EP_SIZE"
 _EP_REP = "_unsloth_ep_replicas"  # on the model: the replica mesh (ep < world), or None
@@ -1085,6 +1086,9 @@ def _ep_experts_forward(shard, prior):
     tpn = _tpn()
 
     def forward(*args, **kwargs):
+        if shard.block.__dict__.get(_EP_WHOLE):
+            shard.calls += 1
+            return prior(*args, **kwargs)
         call = tpn._expert_call_args(args, kwargs)
         if call is None:
             raise RuntimeError(
@@ -1655,7 +1659,11 @@ def _replicas(model):
 def _gpt_oss_block_forward(block):
     """Always router -> experts: zoo's 1-token eval decode reads the stacks, which hold only this rank's experts."""
 
+    whole = block.forward
+
     def forward(hidden_states):
+        if block.__dict__.get(_EP_WHOLE):
+            return whole(hidden_states)
         batch_size, sequence_length, hidden_dim = hidden_states.shape
         flat = hidden_states.reshape(-1, hidden_dim)
         router_out = block.router(flat)
@@ -1689,7 +1697,9 @@ def _guard_bypass(block, shard):
         module.__dict__["_unsloth_ep_calls"] = shard.calls
 
     def post(module, args, output):
-        if shard.calls == module.__dict__.get("_unsloth_ep_calls"):
+        if not module.__dict__.get(_EP_WHOLE) and shard.calls == module.__dict__.get(
+            "_unsloth_ep_calls"
+        ):
             raise RuntimeError(_bypass_message(module, shard))
 
     inner = block.forward
@@ -1710,13 +1720,13 @@ def _guard_bypass(block, shard):
 
 
 def _sync_generate(level):
-    """Every experts call is collective, so finished ranks must keep running forwards until all are done."""
+    """With split experts every experts call is collective: finished ranks keep running forwards until all are done."""
     prior = level.generate
 
     @functools.wraps(prior)
     def generate(*args, **kwargs):
-        kwargs.setdefault("synced_gpus", True)
-        return prior(*args, **kwargs)
+        from . import ep_rollout
+        return ep_rollout.generate(level, prior, args, kwargs)
 
     generate._unsloth_ep_generate = True
     level.generate = generate
@@ -2012,8 +2022,12 @@ def _gather_expert(
             return None
     if byte_dtype is not None:
         parts = [t.view(byte_dtype) for t in parts]
-    per_rank = E_pad // ep
-    pieces = [t.unflatten(dim, (groups, per_rank, per)) for t in parts]
+    return _join_shards(parts, getattr(p, _EP))
+
+
+def _join_shards(parts, layout):
+    dim, groups, per, E, E_pad, ep = layout
+    pieces = [t.unflatten(dim, (groups, E_pad // ep, per)) for t in parts]
     full = torch.cat(pieces, dim = dim + 1).flatten(dim, dim + 2)
     return _tpn()._trim_expert_pad(full, dim, groups, E, E_pad, per)
 
@@ -2384,6 +2398,10 @@ class EPLayoutChanged(ValueError):
 
 class _EPMissingRankState(FileNotFoundError, EPLayoutChanged):
     pass
+
+
+class _EPOlderRun(EPLayoutChanged):
+    reason = None
 
 
 def _read_rank_state(model, directory):
@@ -2784,6 +2802,7 @@ def ep_trainer_setup(trainer):
     from . import portable_resume
 
     from ._reference_marker import mark_base_reference, refuse_other_reference
+    from ._stale_rank_files import older_run_line, older_run_reason, older_run_refusal
 
     def ep_save_optimizer_and_scheduler(output_dir):
         mark_base_reference(trainer, output_dir)
@@ -2806,6 +2825,11 @@ def ep_trainer_setup(trainer):
         try:
             payload = _read_rank_state(model, checkpoint)
             _check_rank_weights(model, checkpoint, payload)
+            reason = older_run_reason(model, checkpoint, _CKPT_DIR, payload["weights"])
+            if reason is not None:
+                error = _EPOlderRun(older_run_refusal(checkpoint, _CKPT_DIR, reason))
+                error.reason = reason
+                return None, error
             return payload, None
         except Exception as exc:
             # Voted on, never raised: raising here would leave the peers waiting in the vote.
@@ -2833,7 +2857,9 @@ def ep_trainer_setup(trainer):
                 error is None or isinstance(error, EPLayoutChanged)
             ) and portable_resume.portable_available(checkpoint, model):
                 _tpn()._print_rank0(
-                    f"Unsloth: {checkpoint} was written on another parallel layout; resuming from its 1-GPU "
+                    older_run_line(checkpoint, _CKPT_DIR, error.reason)
+                    if isinstance(error, _EPOlderRun)
+                    else f"Unsloth: {checkpoint} was written on another parallel layout; resuming from its 1-GPU "
                     "adapter and optimizer state, resharded."
                 )
                 resume_mode[checkpoint] = "portable"

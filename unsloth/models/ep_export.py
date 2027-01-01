@@ -137,10 +137,18 @@ def _whole_packed(param, group, ep, device, keep):
     return new
 
 
-def _whole(param, module, group, ep, device, keep):
+def _whole(
+    param,
+    module,
+    group,
+    ep,
+    device,
+    keep,
+    everyone = False,
+):
     layout = getattr(param, epn._EP)
     if layout[0] != "4bit":
-        full = epn._gather_expert(param, group, dst = 0)
+        full = epn._gather_expert(param, group, dst = None if everyone else 0)
         if not keep:
             return None
         return torch.nn.Parameter(full.to(device), requires_grad = param.requires_grad)
@@ -153,7 +161,15 @@ def _whole(param, module, group, ep, device, keep):
     return new
 
 
-def _swap_in(items, group, ep, device, keep, swaps):
+def _swap_in(
+    items,
+    group,
+    ep,
+    device,
+    keep,
+    swaps,
+    everyone = False,
+):
     """This rank's error, or None. Every gather is agreed on first, so no rank waits in one that another left."""
     error = None
     for param, owners in items:
@@ -165,7 +181,7 @@ def _swap_in(items, group, ep, device, keep, swaps):
         if _any_failed(error, group):
             break
         try:
-            new = _whole(param, owners[0][0], group, ep, device, keep)
+            new = _whole(param, owners[0][0], group, ep, device, keep, everyone)
         except Exception as exc:
             error = exc
             continue
@@ -202,10 +218,12 @@ def _without_layout(model):
 @contextlib.contextmanager
 def _whole_experts(model, what):
     import torch.distributed as dist
+    from . import ep_rollout
 
     mesh = epn._mesh(model)
     group, ep, keep = mesh.get_group(), mesh.size(), dist.get_rank() == 0
     items, swaps, error = _expert_items(model), [], None
+    ep_rollout.drop_kept(model)
     device = _pick_device(model, items, ep, keep)
     if device is None:
         raise RuntimeError(

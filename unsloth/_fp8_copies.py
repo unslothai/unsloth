@@ -12,6 +12,7 @@ import time
 SOURCE_FILE = "unsloth_fp8_source.json"  # must match _fp8_adapter.FP8_SOURCE_FILE
 IN_USE_FILE = ".in_use"
 PARTIAL = ".partial-"
+CLASSIFIER = "-classifier"
 TEXT_ONLY = "text"
 _DAY = 24 * 60 * 60
 _HELD = {}
@@ -176,6 +177,11 @@ def _source(folder):
         return None
 
 
+def _without_head_mark(name):
+    """The copies of a classifier with and without its trained head are both in use."""
+    return name.replace(CLASSIFIER, "")
+
+
 def remove_replaced(folder, prefix):
     if os.environ.get("UNSLOTH_FP8_KEEP_OLD_COPIES", "0") == "1":
         return []
@@ -187,7 +193,7 @@ def remove_replaced(folder, prefix):
     for entry in _folders(root):
         if (
             os.path.dirname(entry.path) == parent
-            and entry.name != os.path.basename(folder)
+            and _without_head_mark(entry.name) != _without_head_mark(os.path.basename(folder))
             and not _is_partial(entry.name)
             and entry.name.startswith(prefix)
             and _source(entry.path) == source
