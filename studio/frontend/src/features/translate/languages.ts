@@ -6,7 +6,7 @@ export type TranslateLanguage = {
   name: string;
   /** BCP 47 tag for Intl.DisplayNames, if not `code`. */
   intl?: string;
-  /** Not in Hy-MT2: only offered with a chat model. */
+  /** Not offered with Hy-MT, only with a chat model. */
   chatOnly?: true;
 };
 
@@ -50,6 +50,10 @@ export const TRANSLATE_LANGUAGES: readonly TranslateLanguage[] = [
   { code: "kk", name: "Kazakh" },
   { code: "mn", name: "Mongolian" },
   { code: "ug", name: "Uyghur" },
+  // Added by Hy-MT3.
+  { code: "ro", name: "Romanian" },
+  { code: "bg", name: "Bulgarian" },
+  { code: "sr", name: "Serbian" },
   { code: "hmn", name: "Hmong", chatOnly: true },
   { code: "am", name: "Amharic", chatOnly: true },
   { code: "sw", name: "Swahili", chatOnly: true },
