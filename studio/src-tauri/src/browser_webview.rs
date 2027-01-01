@@ -942,7 +942,6 @@ pub(crate) fn view<R: Runtime>(app: &AppHandle<R>, tab_id: &str) -> Result<Webvi
         .ok_or_else(|| "no such tab".into())
 }
 
-/// The hosts of the pages open in the panel's tabs.
 pub(crate) fn open_hosts<R: Runtime>(app: &AppHandle<R>) -> Vec<String> {
     let Some(state) = app.try_state::<BrowserViews>() else {
         return Vec::new();

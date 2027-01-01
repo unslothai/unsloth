@@ -2,7 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 //! Ad, tracker and malware hosts from public lists, enforced by `browser_proxy` for every page request.
-//! Lists only ever name hosts to refuse: nothing in them runs in a page.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -18,7 +17,6 @@ struct Source {
     url: &'static str,
     /// Fewer means the download was not the list (a captive portal, say).
     min_hosts: usize,
-    /// The list's own `Expires`.
     max_age: Duration,
     /// Its hosts are also sites people open, so they are refused on other sites' pages only.
     third_party: bool,
@@ -77,7 +75,6 @@ const SOURCES: [Source; 6] = [
         harmful: true,
     },
 ];
-// Far above the largest list (EasyList, 2 MB).
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 const RETRY: Duration = Duration::from_secs(5 * 60);
 // Pages wait this long for the first lists, so a first launch blocks from its first request.
@@ -99,7 +96,6 @@ const COSMETIC_ONLY: [&str; 8] = [
 const THIRD_PARTY: [&str; 2] = ["third-party", "3p"];
 const WHOLE_PAGE: [&str; 4] = ["popup", "document", "doc", "all"];
 
-/// Where a rule holds: `$third-party`, and the sites of `$domain=`.
 #[derive(Default, PartialEq)]
 struct Scope {
     third_party: bool,
@@ -126,7 +122,7 @@ struct Pages<'a> {
     opening: bool,
 }
 
-/// Whether ads and trackers, and whether harmful hosts are refused.
+/// Indexed by `harmful`.
 static ON: [AtomicBool; 2] = [AtomicBool::new(true), AtomicBool::new(true)];
 static LISTS: RwLock<[Option<List>; SOURCES.len()]> = RwLock::new([const { None }; SOURCES.len()]);
 static FIRST_LIST_BY: Mutex<Option<Instant>> = Mutex::new(None);
@@ -138,8 +134,8 @@ fn settled() -> &'static watch::Sender<usize> {
     SETTLED.get_or_init(|| watch::channel(SOURCES.len()).0)
 }
 
-/// Only `||host^` rules (and `@@` exceptions), the ones a host name alone can enforce. An exception for one
-/// file on named sites (a video player's ad script, say) lets the whole host pass on those sites.
+/// Only rules a host name alone can enforce. An exception for one file on named sites (a video player's ad
+/// script, say) lets the whole host pass there.
 fn parse(text: &str, third_party: bool) -> List {
     static RULE: OnceLock<regex::Regex> = OnceLock::new();
     let rule = RULE.get_or_init(|| {

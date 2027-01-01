@@ -16,7 +16,6 @@ import { useT } from "@/i18n";
 import { type ReactNode, useState } from "react";
 import { SettingsRow } from "./settings-row";
 
-/** A protection: turning it off asks first, turning it on does not. */
 export function ProtectionSwitchRow({
   label,
   description,

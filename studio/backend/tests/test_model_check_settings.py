@@ -95,7 +95,6 @@ def test_custom_code_still_asks_but_is_not_judged_while_its_check_is_off(store, 
     set_model_check_enabled(REMOTE_CODE_CHECK, False)
     decision = _decide(model)
     payload = decision.response_payload()
-    # has_remote_code opens the dialog, which names the files and says that nothing was checked.
     assert decision.has_remote_code and not decision.blocked and decision.approvable
     assert decision.code_sources[0]["files"] == ["modeling_x.py"]
     assert payload["scanned"] is False and payload["findings"] == []

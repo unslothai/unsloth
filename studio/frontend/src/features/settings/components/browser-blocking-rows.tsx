@@ -7,7 +7,6 @@ import { useT } from "@/i18n";
 import { ProtectionSwitchRow } from "./protection-switch-row";
 import { SettingsRow } from "./settings-row";
 
-/** Only the desktop app's own browser can refuse servers. On the Browser and the Security page. */
 export function BrowserBlockingRows() {
   const t = useT();
   const native = useNativeBrowser((state) => state.enabled);
