@@ -57,6 +57,7 @@ export type RecipePayload = {
     seed_drop_columns?: string[];
     seed_preview_rows?: Record<string, unknown>[];
     seed_total_rows?: number;
+    hf_seed_selection?: { subset?: string; split?: string };
     local_file_name?: string;
     unstructured_upload_uid?: string;
     unstructured_file_ids?: string[];
