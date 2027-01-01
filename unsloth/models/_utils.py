@@ -14583,6 +14583,7 @@ class _AutoCheckpointSkip:
         self.retries = None
         self.trainer = None
         self.oom_seen = False
+        self.beside_graphs = False
         self.recompute_next = False
         self.given_shape = self.plan_shape = self.longest_seen = self.sizing_at_start = None
         self.whole = 1
@@ -15650,13 +15651,18 @@ class _AutoCheckpointSkip:
         self.backward_seen, self.cut_short = True, False
         self.peak_seen = self._reserved_peak(getattr(self, "device", None))
 
-    def graphs_are_gone(self):
-        """They took the room, so count as before them. The failed step itself recomputes every layer."""
-        if self.sizing is None:
-            return
+    def _plan_without_graphs(self):
+        """They took the room and are gone: count as before them."""
         self.sizing = {**self.sizing_at_start, "stepped": self.sizing.get("stepped", False)}
         self.planned = self.count_for(*self.sizing["target"])
-        self.oom_seen, self.recompute_next = False, True
+        self.oom_seen = self.beside_graphs = False
+
+    def graphs_given_back(self):
+        """After an out of memory: the failed step itself recomputes every layer."""
+        if self.sizing is None:
+            return
+        self._plan_without_graphs()
+        self.recompute_next = True
         self._apply(0)
         self.forward_count = 0
         self._recount_offload()
@@ -16201,6 +16207,9 @@ class _AutoCheckpointSkip:
             return
         self.backward_seen = False
         self.forwards += 1
+        beside, self.beside_graphs = self.beside_graphs, self._graph_bytes()[0] > 0
+        if beside and not self.beside_graphs and self.oom_seen:
+            self._plan_without_graphs()  # given up for another reason, after they had cost kept layers
         self._fit_to_peak()
         shape = self._input_shape(args, kwargs)
         if shape is not None:
@@ -16458,7 +16467,7 @@ def _before_oom_retry(trainer, state, freed):
         torch.cuda.empty_cache()
         planner = getattr(trainer.model, "_unsloth_auto_skip", None)
         if dropped and isinstance(planner, _AutoCheckpointSkip):
-            planner.graphs_are_gone()
+            planner.graphs_given_back()
         return
     if freed == "rows":
         if trainer.__dict__.get("_unsloth_rows_alone_said", False):

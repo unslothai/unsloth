@@ -1357,27 +1357,33 @@ def test_a_longest_batch_that_never_fits_leaves_the_pool_to_the_ones_that_come(m
     assert planner.pool_room() < 16
 
 
-def test_layers_are_kept_again_once_the_graphs_are_given_back(monkeypatch):
+@pytest.mark.parametrize("why", ["out of memory", "too many lengths"])
+def test_layers_are_kept_again_once_the_graphs_are_gone(monkeypatch, why):
     model, planner, graphs = _planned_beside_graphs(monkeypatch, 12)
     before = planner.count_for(1, 16)
-    assert before > 0
+
+    def step():
+        planner.backward_seen = True
+        model(torch.zeros(1, 16))
+        return planner.last_forward[1]
+
+    def gone():
+        graphs.held[0] = graphs.driver[0] = 0
+        return True
+
     graphs.held[0], graphs.driver[0] = 6 << 30, 1 << 30
-    assert planner.count_for(1, 16) < before
+    assert step() < before
     planner.checkpoint_all()  # the first failure: fewer layers
-    trainer = type("SFTTrainer", (), {})()
-    trainer.model = model
-    graphs.drop_graphs_after_oom = (
-        lambda: (graphs.held.__setitem__(0, 0), graphs.driver.__setitem__(0, 0)) and True
-    )
-    ns = planner.checkpoint_all.__func__.__globals__
-    ns["_before_oom_retry"](trainer, ns["_step_state"](trainer), "graphs")
-    assert planner.applied == 0 and not planner.oom_seen
-    planner.backward_seen = True
-    model(torch.zeros(1, 16))
-    assert planner.last_forward[1] == 0  # the same step again
-    planner.backward_seen = True
-    model(torch.zeros(1, 16))
-    assert planner.last_forward[1] == planner.applied == before
+    assert step() == 0 and step() < before
+    if why == "out of memory":
+        trainer = type("SFTTrainer", (), {})()
+        trainer.model, graphs.drop_graphs_after_oom = model, gone
+        ns = planner.checkpoint_all.__func__.__globals__
+        ns["_before_oom_retry"](trainer, ns["_step_state"](trainer), "graphs")
+        assert step() == 0  # the failed step again
+    else:
+        gone()
+    assert step() == planner.applied == before and not planner.oom_seen
 
 
 def test_graphs_of_an_earlier_run_are_taken_off_the_plan_once(monkeypatch):
