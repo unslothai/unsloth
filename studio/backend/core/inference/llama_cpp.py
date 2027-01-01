@@ -14130,6 +14130,8 @@ _SCORE_TABLE_ARCHS = frozenset({"nemochonk"})
 _SCORE_TABLE_ENV = "UNSLOTH_SHARED_MEMORY_MASKS"
 _SCORE_TABLE_MIN_CTX = 131072
 _SCORE_TABLE_TRIES = 5
+# Per model. Up to this size the reserves of the plan hold the scores on a Mac: measured on an M5 Max up to 524,288 tokens.
+_METAL_SCORES_IN_RESERVE_BYTES = 1024**3
 
 
 def _unified_fit_margin_mib(pool_mib: float, env: Optional[Mapping[str, str]] = None) -> float:
@@ -57096,6 +57098,13 @@ class LlamaCppBackend:
 
                     _count_scores = _score_table_plan is not None and _score_table_plan.counted
 
+                    # Macs: added to the price of the context, without a second plan.
+                    _mac_scores = (
+                        self._architecture in _SCORE_TABLE_ARCHS
+                        and _moe_switch(_SCORE_TABLE_ENV) != "off"
+                        and self._apple_metal_memory_budget_bytes() > 0
+                    )
+
                     def _shared_host_room() -> Optional[int]:
                         ids = _planned_card_ids()
                         if not ids or not set(ids) <= _unified_margin_ids:
@@ -57112,6 +57121,10 @@ class LlamaCppBackend:
                         ubatch: Optional[int],
                         drafter: bool = False,
                     ) -> int:
+                        if _mac_scores:
+                            # macOS can keep the host copy outside of Metal's limit.
+                            gpu, _ = self._score_table_bytes(ctx, ubatch, planned_flash_attn)
+                            return max(0, gpu - _METAL_SCORES_IN_RESERVE_BYTES)
                         room = _shared_host_room() if _count_scores and ctx > 0 else None
                         if room is None:
                             return 0

@@ -1926,3 +1926,34 @@ class TestOneWiredReadingPerLoad:
         assert spawned.count("sysctl") == 1
         LlamaCppBackend._apple_metal_wired_headroom_bytes()
         assert spawned.count("sysctl") == 2
+
+
+def _nemochonk(
+    tmp_path,
+    monkeypatch,
+    n_ctx,
+    architecture = "nemochonk",
+):
+    backend = LlamaCppBackend()
+    backend._architecture = architecture
+    return _ctx_values(
+        _launch(
+            tmp_path,
+            monkeypatch,
+            n_ctx = n_ctx,
+            backend = backend,
+            real_fit = True,
+            budget_bytes = 13 * 1024**3 // 2,
+            native = 1048576,
+        )["cmd"]
+    )[-1]
+
+
+def test_a_long_nemochonk_context_counts_the_scores_of_the_indexer(tmp_path, monkeypatch):
+    """At 1,048,576 tokens: 1 GiB of chat memory and 2 GiB of scores, of which the reserves of the plan hold 1."""
+    assert _nemochonk(tmp_path, monkeypatch, 1048576, "llama") == "1048576"
+    assert _nemochonk(tmp_path, monkeypatch, 524288) == "524288"
+    with pytest.raises(RuntimeError, match = "does not fit in this Mac's unified memory"):
+        _nemochonk(tmp_path, monkeypatch, 1048576)
+    monkeypatch.setenv("UNSLOTH_SHARED_MEMORY_MASKS", "off")
+    assert _nemochonk(tmp_path, monkeypatch, 1048576) == "1048576"
