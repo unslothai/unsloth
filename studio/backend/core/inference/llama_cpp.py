@@ -20655,8 +20655,7 @@ _KV_LEND_KEEP_MARKER = b"MoE cache kept (LLAMA_KV_LEND_KEEP)"
 # Marker first present in the build that saves the logits before it frees them (unslothai/llama.cpp#929).
 _KV_LEND_SAMPLED_MARKER = b"LLAMA_KV_LEND_DRAFT"
 _KV_LEND_KEEP_CELLS = 8192
-# RTX 3090: every growth reserves the graphs again, 0.1 to 0.2 s. From 8,192 cells the first 8K prompt of a chat took
-# 1.04x as long as without lending, from 40,960 it takes 0.93x. A short chat writes as fast with both.
+# RTX 3090: each growth reserves the graphs again (0.1 to 0.2 s), so a first 8K prompt from 8,192 cells lost to no lending.
 _QWEN4_24GB_LEND_CELLS = "40960"
 _KV_LEND_KEEP_SETS = (
     (_SHARE_COMPUTE_BUFFERS_ENV, "0"),
