@@ -36485,6 +36485,17 @@ class LlamaCppBackend:
         return nvidia.cuda_device_info_or_torch()
 
     @staticmethod
+    def _cuda_may_be_asked() -> bool:
+        """PyTorch sees a CUDA card, or is not there (an install for GGUF models only): then the driver alone knows."""
+        try:
+            torch = _torch_facts()
+        except (ImportError, OSError):
+            return sys.platform != "darwin"
+        if LlamaCppBackend._torch_is_rocm(torch):
+            return False  # ROCm reuses torch.cuda.*
+        return hasattr(torch, "cuda") and torch.cuda.is_available()
+
+    @staticmethod
     def _integrated_cuda_gpu_ids() -> set[int]:
         cached = LlamaCppBackend._INTEGRATED_CUDA_IDS.get(
             LlamaCppBackend._integrated_cuda_mask_key()
@@ -36492,11 +36503,7 @@ class LlamaCppBackend:
         if cached is not None:
             return set(cached)
         try:
-            torch = _torch_facts()
-
-            if LlamaCppBackend._torch_is_rocm(torch):
-                return set()
-            if not (hasattr(torch, "cuda") and torch.cuda.is_available()):
+            if not LlamaCppBackend._cuda_may_be_asked():
                 return set()
             info = LlamaCppBackend._cuda_device_info()
             if info is None:
@@ -36901,12 +36908,8 @@ class LlamaCppBackend:
     ) -> bool:
         """True iff every selected NVIDIA GPU name matches pattern; need_torch=False also works without CUDA torch."""
         try:
-            if need_torch:
-                torch = _torch_facts()
-                if getattr(torch.version, "hip", None) is not None:
-                    return False  # ROCm reuses torch.cuda.*; not a CUDA part
-                if not (hasattr(torch, "cuda") and torch.cuda.is_available()):
-                    return False
+            if need_torch and not LlamaCppBackend._cuda_may_be_asked():
+                return False
             info = LlamaCppBackend._cuda_device_info() or []
 
             physical_ids = LlamaCppBackend._resolve_visible_physical_ids()

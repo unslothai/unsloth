@@ -78,6 +78,19 @@ def test_metadata_lookups_never_initialise_torch_cuda(host):
     assert len(host.queries) == 1
 
 
+def test_without_pytorch_the_driver_names_the_shared_card(host, monkeypatch):
+    """An install for GGUF models only on a Spark: its card would count as one with its own memory."""
+    monkeypatch.setitem(sys.modules, "torch", None)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert LlamaCppBackend._integrated_cuda_gpu_ids() == set() and host.queries == []
+    assert not LlamaCppBackend._is_datacenter_gpu([0])
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert LlamaCppBackend._is_datacenter_gpu([0]) and not LlamaCppBackend._is_datacenter_gpu([6])
+    assert LlamaCppBackend._integrated_cuda_gpu_ids() == {6}
+    assert LlamaCppBackend._integrated_cuda_pool_total_mib() == {6: 120 * 1024}
+    assert len(host.queries) == 1
+
+
 def _torch_cannot_answer_either(host, count):
     def _raise(ordinal):
         raise RuntimeError("no properties")
