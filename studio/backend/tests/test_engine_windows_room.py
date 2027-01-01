@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""On Windows the card's memory counts against RAM plus page file: the picture engine's Auto placement needs it twice."""
+"""The picture engine on a Windows PC with little RAM plus page file."""
 
 import threading
 import types
@@ -119,7 +119,7 @@ def test_with_enough_room_nothing_changes(pc):
 
 
 def test_weights_in_ram_count_beside_the_card(pc):
-    # 10.3 GB of weights and 6 GB on the card: free RAM holds the weights, RAM plus page file not both.
+    # 10.3 GB of weights and 6 GB on the card.
     assert pc(15_000)(OFFLOAD) == (*OFFLOAD, "--mmap")
     assert pc(12_000, 16)(OFFLOAD[1:]) == (*OFFLOAD, "--mmap")
 

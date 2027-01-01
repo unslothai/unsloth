@@ -61,7 +61,7 @@ _NO_PICTURE = {
     "flux.2-klein-4b": ((_CARD_16_GB, 18_914),),
     "z-image-turbo": ((11_264, 17_600), (_CARD_16_GB, 19_091)),
 }
-# Studio loads the INT8 file for a Q4_K_M pick once it is on disk: the most that a start at a tight limit took.
+# The most that a tight start took with the INT8 file, which replaces a Q4_K_M pick once it is on disk.
 _INT8_TAKES_MIB = {"flux.2-klein-4b": 22_626, "z-image-turbo": 21_134}
 _ENGINE_DRAWS_MIB = 8_900
 
@@ -107,7 +107,6 @@ def _gguf_fails(leaf: str, card_mib: Optional[int]) -> int:
 
 
 def int8_is_too_big(repo_id: str, gguf_filename: Any, card_mib: Optional[int]) -> bool:
-    """The INT8 file in place of a Q4_K_M pick would end the server."""
     leaf = _leaf(repo_id)
     if not _gguf_fails(leaf, card_mib) or not _is_q4_k_m(gguf_filename):
         return False
@@ -124,12 +123,11 @@ def engine_instead(
     card_mib: Optional[int],
     int8_here: bool = False,
 ) -> bool:
-    """PyTorch was seen to draw nothing with the memory that is free now."""
     leaf = _leaf(repo_id)
     fails = _gguf_fails(leaf, card_mib)
     if not fails or not _is_q4_k_m(gguf_filename):
         return False
-    # Z-Image draws from its GGUF there, klein was only seen to end.
+    # Only klein was seen to end there.
     if int8_here and leaf == "flux.2-klein-4b":
         fails = _INT8_TAKES_MIB[leaf]
     if (limit := _limit_mib()) is None:

@@ -1140,7 +1140,7 @@ def select_and_activate_engine(
         # Before lora_guard, so a CPU-only GGUF gets the actionable reason.
         raise ValueError(cpu_gguf_refusal(reason))
     lora_guard(choice)
-    # On an NVIDIA card PyTorch may still draw, and refuses by itself where it was seen to fail.
+    # CUDA: PyTorch may still draw.
     outgrows_torch = outgrows_torch and backend != "cuda"
     if requested == ENGINE_SD_CPP or outgrows_torch or native_gguf_only(fam, model_kind):
         # Refuse before anything unloads rather than silently fall back to diffusers.
