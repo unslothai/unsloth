@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 import torch
 import transformers
-from datasets import Audio, Dataset, Features, Value
+from datasets import Audio, Dataset
 
 from utils.datasets.audio_rows import ArrowRows
 
@@ -277,10 +277,12 @@ def test_csm_copies_a_selection_only_for_raw_clips(csm_trainer, monkeypatch, raw
     columns = {"text": ["a", "b", "c"], "source": ["ann", "bob", "cy"]}
     if raw:
         columns["audio"] = [{"array": [0.0], "sampling_rate": 24000}] * 3
-        features = None
     else:
         columns["audio"] = ["a.wav", "b.wav", "c.wav"]
-        features = Features(text = Value("string"), source = Value("string"), audio = Audio())
+    dataset = Dataset.from_dict(columns)
+    if not raw:
+        # A cast only relabels the paths; building the column as Audio() needs torchcodec.
+        dataset = dataset.cast_column("audio", Audio())
     cast = []
 
     def cast_column(self, *args, **kwargs):
@@ -290,7 +292,7 @@ def test_csm_copies_a_selection_only_for_raw_clips(csm_trainer, monkeypatch, raw
     monkeypatch.setattr(Dataset, "cast_column", cast_column)
     with pytest.raises(InterruptedError):
         t._preprocess_csm_dataset(
-            Dataset.from_dict(columns, features = features).select([2, 0]),
+            dataset.select([2, 0]),
             {"audio": "audio", "text": "text"},
         )
     assert cast[0].data.num_rows == rows_cast
