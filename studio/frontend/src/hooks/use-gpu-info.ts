@@ -77,7 +77,6 @@ export interface GpuInfo {
   loadDeviceSharedMemory: boolean;
   loadDeviceSharesHostMemory: boolean;
   deviceCount: number;
-  /** Cards beside PyTorch's that only llama.cpp can use. */
   ggufOnlyCount?: number;
   ggufOnlyVramGb?: number;
   cpuCore: number;

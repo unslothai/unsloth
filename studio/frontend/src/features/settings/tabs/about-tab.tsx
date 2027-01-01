@@ -171,7 +171,7 @@ export function AboutTab() {
   const defaultShell = deviceType === "windows" ? "windows" : "unix";
   const hardware = useHardwareInfo();
   const systemInfo = useSystemInfo();
-  // /api/system/hardware lists PyTorch's cards only.
+  // /api/system/hardware lists PyTorch's cards (llama.cpp's only if PyTorch has none).
   const hw = {
     ...hardware,
     gpus: [

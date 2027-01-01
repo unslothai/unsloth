@@ -51,8 +51,7 @@ export interface InferenceCards {
   otherBackend: boolean;
 }
 
-/** Null: residentOnGpu alone places models; cuda+vulkan counts as another card.
- * `added`: the inference cards the caller shows beside systemGpu's. */
+/** Null: residentOnGpu alone places models. `added`: inference cards shown beside systemGpu's. */
 export function displayedInferenceCards(
   systemGpu: GpuInventory | null | undefined,
   inferenceGpu: GpuInventory | null | undefined,

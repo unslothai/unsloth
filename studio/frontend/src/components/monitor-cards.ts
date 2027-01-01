@@ -118,12 +118,10 @@ export function ggufOnlyCards(system: GpuInventories | null | undefined): GpuDev
   return inference.devices;
 }
 
-/** The llama.cpp-only cards with memory of their own: a chip that borrows RAM is no extra VRAM. */
 export function extraVramCards(system: GpuInventories | null | undefined): GpuDevice[] {
   return ggufOnlyCards(system).filter((device) => !sharesHostMemoryDevice(device));
 }
 
-/** displayedGpu with every card that holds models, for totals and lists. */
 export function allCardsGpu(system: GpuInventories | null | undefined): SystemGpuInfo | null {
   const shown = displayedGpu(system);
   const extra = extraVramCards(system);

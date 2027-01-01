@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Settings > System left out a card that only llama.cpp can use, such as a Radeon beside an NVIDIA card (#29449).
-
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as cards from "../src/components/monitor-cards.ts";
@@ -101,7 +99,6 @@ test("a card only llama.cpp can use counts in the VRAM tile and gets its own row
   const shown = await settingsSystem(mixed, [MODEL]);
   assert.match(shown.tile ?? "", /^vram93%29\.8 GiB \/ 32 GiB/);
   assert.equal(shown.cards.length, 2);
-  // Both are card 0 of their backend: each keeps its own name and readings.
   assert.match(shown.cards[0], /RTX 3050.*deviceWithIndex 0, CUDA.*7\.1 GiB 8 GiB.*31%.*51°C/);
   assert.match(shown.cards[1], /RX 7900 XTX.*deviceWithIndex 0, VULKAN.*22\.7 GiB 24 GiB.*88%.*64°C/);
   assert.equal(shown.models, 28);
@@ -125,7 +122,6 @@ test("a usage known only for the whole PC is added up, and an unread card leaves
   assert.deepEqual([total({ ...radeon, vram_used_gb: 3 }), total({ ...radeon, vram_used_gb: undefined })], [10, null]);
 });
 
-// These read the same before the change.
 test("PCs without such a card keep their rows and total", async () => {
   const second = { ...rtx3050, index: 1, visible_ordinal: 1, vram_used_gb: 2, vram_free_gb: 6 } as GpuDevice;
   const shared = (name: string, extra: object): GpuDevice =>
