@@ -452,3 +452,54 @@ async def test_a_turn_runs_on_the_chosen_model_only_once_it_is_loaded(monkeypatc
     monkeypatch.setattr(scheduler, "_model_is_loaded", lambda model: loaded)
     keeper = ModelKeeper(SimpleNamespace(config = {"model": "unsloth/a"}))
     assert keeper.turn_model() == ("unsloth/a" if loaded else None)
+
+
+@pytest.mark.parametrize("gguf", [True, False])
+@pytest.mark.parametrize("then", [None, CLOUD])
+async def test_a_pick_that_does_not_load_leaves_the_earlier_model_loaded(
+    studio, monkeypatch, gguf, then
+):
+    identity, launch = (CURRENT, "Q4"), {"kwargs": {"ctx": 4096}}
+    backend = SimpleNamespace(active_model_name = None if gguf else CURRENT)
+    replayed, stashed = [], []
+    started, go_on = asyncio.Event(), asyncio.Event()
+
+    def serve(model):
+        studio.model = model
+        backend.active_model_name = None if gguf else model
+
+    async def load(_keeper, model, *_):
+        studio.loads.append(model)
+        if model == CURRENT:
+            serve(CURRENT)
+            return True, ""
+        # It makes room before it turns out that it does not fit.
+        serve(None)
+        started.set()
+        await go_on.wait()
+        return False, "Not enough memory."
+
+    async def reload(_keeper, model):
+        replayed.append((model, stashed[-1]))
+        serve(CURRENT)
+        return True, ""
+
+    await studio.restart(CURRENT, CURRENT)
+    monkeypatch.setattr(ModelKeeper, "load_model", load)
+    monkeypatch.setattr(ModelKeeper, "reload_model", reload)
+    monkeypatch.setattr(ModelKeeper, "model_state", lambda _keeper, _model = None: studio.state())
+    monkeypatch.setattr(
+        keepwarm, "loaded_identity", lambda: identity if studio.model and gguf else None
+    )
+    monkeypatch.setattr(keepwarm, "launch_to_replay", lambda: launch)
+    monkeypatch.setattr(keepwarm, "stash_for_reload", lambda *kept: stashed.append(kept))
+    monkeypatch.setattr(inference, "_peek_inference_backend", lambda: backend)
+    await studio.pick(FIRST)
+    await asyncio.wait_for(started.wait(), 10)
+    if then:
+        await studio.pick(then)
+    go_on.set()
+    assert await _until(lambda: studio.service.models.pick_task.done())
+    assert studio.model == CURRENT and studio.saved() == (then or CURRENT)
+    assert replayed == ([(None, (identity, launch))] if gguf else [])
+    assert studio.loads == ([FIRST] if gguf else [FIRST, CURRENT])

@@ -276,10 +276,12 @@ class ModelKeeper:
         claw = self.claw
         while self.picked and claw.running and claw.lane.turn_active and not self.pick_wanted:
             await asyncio.sleep(0.5)
+        kept: Optional[tuple] = None
         while claw.running and (model := self.picked):
             cancel = threading.Event()
             self.pick_load = (model, cancel)
             replaced = await asyncio.to_thread(_resident)
+            kept = await asyncio.to_thread(_loaded_now) or kept
             try:
                 ok, detail = await self.load_model(model, cancel)
             except Exception as exc:
@@ -296,8 +298,10 @@ class ModelKeeper:
                 await self._wait_for_generations(model)
                 continue
             if not ok:
+                await self._load_back(kept)
                 await self._pick_failed(model, detail)
             else:
+                kept = None
                 await claw.studio.clear("model")
                 await self._tell_replaced(model, replaced)
             if self.picked == model:
@@ -306,7 +310,28 @@ class ModelKeeper:
                 if ok and claw.config.get("model") == model:
                     self._answer(True)
             claw.emit("model", model_state = "ready" if ok else "none")
+        if claw.running:
+            # The choice moved on to a connection while a load went on, and that load did not end well.
+            await self._load_back(kept)
         self.pick_wanted = False
+
+    async def _load_back(self, kept: Optional[tuple]) -> None:
+        """A load that did not end well can have unloaded the model it was to replace, which Chat uses too."""
+        if kept is None:
+            return
+        state = await self.model_state(kept[0])
+        if state.get("loading") or await asyncio.to_thread(_loaded_now):
+            return
+        from core.inference.llama_keepwarm import stash_for_reload
+
+        name, identity, launch = kept
+        if identity:
+            stash_for_reload(identity, launch)
+            ok, detail = await self.reload_model(None)
+        else:
+            ok, detail = await self.load_model(name)
+        if not ok:
+            logger.warning("claw: could not load %s back: %s", name, detail)
 
     async def _tell_replaced(self, model: str, replaced: Optional[str]) -> None:
         if not replaced or same_model(replaced, model) or same_model(replaced, self.fallback):
@@ -703,6 +728,22 @@ def _reason(detail: Optional[str]) -> str:
     )
     text = re.split(r"(?<=[a-z0-9'\")])\.\s+(?=[A-Z])", " ".join(text.split()), maxsplit = 1)[0]
     return text.strip().rstrip(".")[:300] or "no reason given"
+
+
+def _loaded_now() -> Optional[tuple]:
+    """The local model that is there and what loads it again as it was: (name, identity, launch)."""
+    from core.inference.llama_keepwarm import launch_to_replay, loaded_identity
+    from routes.inference import _peek_inference_backend
+
+    try:
+        if name := _resident():
+            return name, loaded_identity(), launch_to_replay()
+        # No GGUF: loaded back by its name.
+        name = getattr(_peek_inference_backend(), "active_model_name", None)
+        return (name, None, None) if name else None
+    except Exception:
+        logger.debug("claw: could not read what is loaded", exc_info = True)
+        return None
 
 
 def _resident() -> Optional[str]:
