@@ -82,6 +82,8 @@ def test_rows_for_trls_own_vision_collator_stay_quiet(key):
         assert _warned(VISION, None, train, _rows(PICTURE)) == []
     # On a Mac, unsloth.models would put the GPU trainer over the MLX one.
     assert "unsloth.models" in before or "unsloth.models" not in sys.modules
+    collator = DataCollatorForSeq2Seq.__new__(DataCollatorForSeq2Seq)
+    assert len(_warned(VISION, collator, stored)) == 1
     # TRL looks at the training rows alone, and takes no vision collator for videos.
     assert len(_warned(VISION, None, _rows(), stored)) == 1
     videos = _rows({"type": "video"}).add_column("videos", [["a.mp4"]])
