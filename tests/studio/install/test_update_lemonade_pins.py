@@ -288,6 +288,7 @@ def _aged(release: dict, published, asset) -> dict:
         (None, _days_ago(30), False),
         (_days_ago(30), None, False),
     ],
+    ids = ["old", "too-young", "files-replaced", "no-release-date", "no-file-date"],
 )
 def test_a_release_moves_the_pin_after_three_days_without_a_change(published, asset, moves):
     pins, waiting = lp.load_pins(), []
