@@ -228,7 +228,7 @@ def test_before_the_load_other_programs_count_too(pc, monkeypatch):
     "build, others, smaller",
     [
         ("int8", 4_000, "or pick the GGUF build Q4_K_M and set Speed to Off."),
-        ("int8", 6_000, None),
+        ("int8", 6_000, "or pick the GGUF build Q4_K_M."),
         (None, 1_000, "or set Precision to INT8."),
         (None, 3_000, None),
     ],
@@ -236,9 +236,14 @@ def test_before_the_load_other_programs_count_too(pc, monkeypatch):
 def test_a_smaller_build_is_named_only_where_it_was_seen_to_draw(
     pc, monkeypatch, build, others, smaller
 ):
+    from core.inference import mac_native_route as route
+
     pc(16_000, pagefile = 9_000, others = others)
+    monkeypatch.setattr(route, "windows_engine_allowed", lambda: True)
     said = _load_time(monkeypatch, build)
     assert said.endswith(smaller or "Virtual memory).")
+    monkeypatch.setattr(route, "windows_engine_allowed", lambda: False)
+    assert not _load_time(monkeypatch, build).endswith("or pick the GGUF build Q4_K_M.")
 
 
 def test_memory_of_a_model_that_just_left_is_not_taken_for_other_programs(pc, monkeypatch):
@@ -354,21 +359,36 @@ def engine(monkeypatch):
     return ask
 
 
-def _draws(pick):
-    return next(r.draws for r in diffusion_windows_room._rows(pick[0]) if r.build == "gguf")
-
-
-@pytest.mark.parametrize("pick", [KLEIN_GGUF, ZIMAGE_GGUF])
-def test_a_gguf_that_can_end_the_server_in_pytorch_takes_the_other_engine(pc, engine, pick):
-    need = diffusion_windows_room._ENGINE_DRAWS[diffusion_windows_room._leaf(pick[0])][1]
-    for total, takes in (
-        (need - 1, "diffusers"),
-        (need, "sd_cpp"),
-        (_draws(pick) - 1, "sd_cpp"),
-        (_draws(pick), "diffusers"),
+@pytest.mark.parametrize(
+    "pick, card_mib, fails",
+    [
+        (KLEIN_GGUF, 8_188, 20_914),
+        (KLEIN_GGUF, 12_282, 20_914),
+        (KLEIN_GGUF, 16_376, 20_914),
+        (ZIMAGE_GGUF, 8_188, 17_600),
+        (ZIMAGE_GGUF, 10_240, 17_600),
+        (ZIMAGE_GGUF, 12_282, 19_091),
+        (ZIMAGE_GGUF, 16_376, 19_091),
+    ],
+)
+def test_a_gguf_that_draws_nothing_in_pytorch_takes_the_other_engine(
+    pc, engine, pick, card_mib, fails
+):
+    for limit, takes in (
+        (8_899, "diffusers"),
+        (8_900, "sd_cpp"),
+        (fails, "sd_cpp"),
+        (fails + 1, "diffusers"),
     ):
-        pc(total)
-        assert engine(pick) == takes, total
+        pc(limit, others = 0)
+        assert engine(pick, card_mib) == takes, limit
+
+
+def test_what_other_programs_hold_counts(pc, engine):
+    pc(24_000, others = 3_000)
+    assert engine() == "diffusers"
+    pc(24_000, others = 3_500)
+    assert engine() == "sd_cpp"
 
 
 def test_a_page_file_that_can_grow_keeps_pytorch(pc, engine):
@@ -401,8 +421,8 @@ def test_without_the_engine_pytorch_still_gets_the_load(pc, engine, monkeypatch)
 
 
 def test_speed_off_keeps_pytorch_where_it_was_seen_to_draw(pc, engine):
-    pc(20_914)
+    pc(20_914, others = 0)
     assert engine() == "sd_cpp"
     assert engine(speed_mode = "off") == "diffusers"
-    pc(20_913)
+    pc(18_914, others = 0)
     assert engine(speed_mode = "off") == "sd_cpp"

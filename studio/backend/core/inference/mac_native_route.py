@@ -197,6 +197,22 @@ def memory_is_picked(request: Any) -> bool:
     return mode not in (None, MEMORY_MODE_AUTO) or bool(getattr(request, "cpu_offload", False))
 
 
+def windows_engine_allowed() -> bool:
+    """A GGUF that PyTorch cannot hold on Windows goes to the native engine: it is there, or Studio may fetch it."""
+    from core.inference import diffusion_engine_router as router
+
+    if os.environ.get(WINDOWS_NATIVE_WHEN_SHORT_ENV, "").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return False
+    return _native_engine_allowed() and (
+        router._install_allowed() or router.native_binary_installed()
+    )
+
+
 def _windows_engine_instead(
     repo_id: str, gguf_filename: str, gpu_ordinal: Optional[int], speed_mode: Optional[str]
 ) -> bool:

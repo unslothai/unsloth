@@ -12,6 +12,7 @@ import time
 from typing import Any, NamedTuple, Optional
 
 _CARD_12_GB = 12_800
+_CARD_16_GB = 16_400
 
 
 class _Measured(NamedTuple):
@@ -51,26 +52,23 @@ _SMALLER = {
         20_914,
     ),
 }
-# The same GGUFs in PyTorch with Speed set to Off, where that draws with less.
-_DRAWS_WITH_SPEED_OFF = {"flux.2-klein-4b": 20_914}
 # Windows itself, for the size of the page file that is asked for.
 _WINDOWS_MIB = 3_072
 
 
-# The picture engine without PyTorch, Q4_K_M: the lowest limit that it was seen to draw with, up to this card.
-_ENGINE_DRAWS: dict[str, tuple[int, int]] = {
-    "flux.2-klein-4b": (_CARD_12_GB, 14_900),
-    "z-image-turbo": (_CARD_12_GB, 14_900),
+# Q4_K_M in PyTorch: (card up to, highest limit at which no picture came out). With Speed set to Off klein drew with less.
+_NO_PICTURE = {
+    "flux.2-klein-4b": ((_CARD_16_GB, 20_914),),
+    "z-image-turbo": ((11_264, 17_600), (_CARD_16_GB, 19_091)),
 }
+_NO_PICTURE_SPEED_OFF = {"flux.2-klein-4b": 18_914}
+# The engine without PyTorch drew both of them at this limit.
+_ENGINE_DRAWS_MIB = 8_900
 
 
 def _leaf(repo: Any) -> str:
     from .media_offers import _leaf as leaf
     return leaf(str(repo or ""))
-
-
-def _rows(repo: Any) -> tuple[_Measured, ...]:
-    return _MODELS[_leaf(repo)][1]
 
 
 def asked_about(kind: str, asked: dict) -> bool:
@@ -98,22 +96,27 @@ def _is_q4_k_m(filename: Any) -> bool:
     return re.search(r"q4_k_m\.gguf$", str(filename), re.I) is not None
 
 
+def _engine_is_there() -> bool:
+    from .mac_native_route import windows_engine_allowed
+    return windows_engine_allowed()
+
+
 def engine_instead(
     repo_id: str,
     gguf_filename: str,
     card_mib: Optional[int],
     speed_off: bool = False,
 ) -> bool:
-    """In PyTorch this GGUF can end the server here, and the engine without PyTorch was seen to draw with less."""
-    drew = _ENGINE_DRAWS.get(_leaf(repo_id))
-    if drew is None or not card_mib or card_mib > drew[0] or not _is_q4_k_m(gguf_filename):
+    """This GGUF draws nothing in PyTorch with the memory that is free now, and the engine without PyTorch does."""
+    leaf = _leaf(repo_id)
+    fails = next((mib for card, mib in _NO_PICTURE.get(leaf, ()) if (card_mib or 0) <= card), None)
+    if fails is None or not card_mib or not _is_q4_k_m(gguf_filename):
         return False
-    if not any(answer(repo_id, "gguf", card_mib)):
+    if speed_off:
+        fails = _NO_PICTURE_SPEED_OFF.get(leaf, fails)
+    if (limit := _limit_mib()) is None:
         return False
-    limit = _limit_mib()
-    if limit is None or limit[0] < drew[1]:
-        return False
-    return not speed_off or limit[0] < _DRAWS_WITH_SPEED_OFF.get(_leaf(repo_id), limit[0] + 1)
+    return _ENGINE_DRAWS_MIB <= limit[2] + _own_mib() <= fails
 
 
 def _is_auto(quant: Any) -> bool:
@@ -191,6 +194,9 @@ def answer(
     lacks = row.draws + (others if now else _WINDOWS_MIB) - total
     close = "Close other programs, or enlarge" if now else "Enlarge"
     smaller, needs = _SMALLER.get((leaf, build), ("", 0))
+    gguf = next((mib for card, mib in _NO_PICTURE[leaf] if card_mib <= card), 0)
+    if build == "int8" and room <= gguf and _engine_is_there():
+        smaller, needs = "pick the GGUF build Q4_K_M", _ENGINE_DRAWS_MIB
     smaller = f", or {smaller}" if smaller and needs <= room < total else ""
     why = (
         f"it needs about {_gb(row.draws)} of RAM plus page file, which on Windows also back the memory of the graphics "
