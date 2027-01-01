@@ -335,7 +335,10 @@ _DEVICE_ROUTE_ENV = (
     "CUDA_VISIBLE_DEVICES",
     "ZE_AFFINITY_MASK",
 )
-_DEVICE_ROUTE_AT_START = {name: os.environ.get(name) for name in _DEVICE_ROUTE_ENV}
+
+
+def _device_route() -> dict:
+    return {name: os.environ.get(name) for name in _DEVICE_ROUTE_ENV}
 
 
 def device_route_changes(
@@ -359,15 +362,14 @@ def device_route_changes(
 
 @pytest.hookimpl(hookwrapper = True)
 def pytest_make_collect_report(collector):
+    before = _device_route()  # a conftest.py below may have set one by now
     outcome = yield
     if not isinstance(collector, pytest.Module):
         return
-    changed = device_route_changes(
-        _DEVICE_ROUTE_AT_START, {name: os.environ.get(name) for name in _DEVICE_ROUTE_ENV}
-    )
+    changed = device_route_changes(before, _device_route())
     if not changed:
         return
-    for name, value in _DEVICE_ROUTE_AT_START.items():
+    for name, value in before.items():
         if value is None:
             os.environ.pop(name, None)
         else:
@@ -544,6 +546,16 @@ def _apply_upstream_import_fixes_for_tests() -> None:
 
 
 _apply_upstream_import_fixes_for_tests()
+
+
+def _avx2_gets_its_own_compile_cache() -> None:
+    """Loops cached for AVX512 skip elements on AVX2. Only Unsloth's CPU path asks for this; the tests load the GPU path."""
+    fixes = sys.modules.get("unsloth.import_fixes")
+    if fixes is not None:
+        fixes.separate_avx2_compile_cache()
+
+
+_avx2_gets_its_own_compile_cache()
 
 
 def _torchao_lost_a_class_of_peft() -> bool:
