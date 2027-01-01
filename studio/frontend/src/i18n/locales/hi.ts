@@ -86,6 +86,11 @@ export const hi = {
     lensShrink: "छोटा करें",
   },
 
+  savedFile: {
+    copy: "{folder} में कॉपी सेव हुई",
+    named: "{name} को {folder} में सेव किया गया",
+    many: "{count} फ़ाइलें {folder} में सेव हुईं",
+  },
   linkMenu: {
     openInBrowser: "Unsloth ब्राउज़र में खोलें",
     openExternal: "बाहरी ब्राउज़र में खोलें",
@@ -2720,9 +2725,7 @@ export const hi = {
       downloadAllLogs: "सभी लॉग डाउनलोड करें (.zip)",
       downloadingAllLogs: "लॉग पैक किए जा रहे हैं...",
       exportMaskedNote: "निर्यात की गई फ़ाइलों में क्रेडेंशियल छिपा दिए जाते हैं। बहुत बड़े लॉग केवल अपनी सबसे हाल की पंक्तियाँ रखते हैं, और कुछ लॉग पूरी तरह छूट सकते हैं; संग्रह में EXPORT_WARNINGS.txt देखें।",
-      downloadedTo: "{path} में सहेजा गया",
       downloadedToBrowser: "डाउनलोड शुरू हो गया।",
-      showInFolder: "फ़ोल्डर में दिखाएँ",
       openLogsFolder: "लॉग फ़ोल्डर खोलें",
       openLogsFolderFailed: "लॉग फ़ोल्डर नहीं खोला जा सका।",
       exportFailed: "लॉग डाउनलोड नहीं किए जा सके।",

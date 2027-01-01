@@ -85,6 +85,11 @@ export const pl = {
     lensMagnify: "Powiększ",
     lensShrink: "Pomniejsz",
   },
+  savedFile: {
+    copy: "Zapisano kopię w folderze {folder}",
+    named: "Zapisano {name} w folderze {folder}",
+    many: "Pliki zapisane w folderze {folder}: {count}",
+  },
   linkMenu: {
     openInBrowser: "Otwórz w przeglądarce Unsloth",
     openExternal: "Otwórz w zewnętrznej przeglądarce",
@@ -2898,9 +2903,7 @@ export const pl = {
       downloadingAllLogs: "Pakowanie dzienników...",
       exportMaskedNote:
         "Poświadczenia są maskowane w eksportowanych plikach. Bardzo duże dzienniki zachowują tylko najnowsze wiersze, a niektóre dzienniki mogą zostać całkowicie pominięte; zobacz EXPORT_WARNINGS.txt w archiwum.",
-      downloadedTo: "Zapisano w {path}",
       downloadedToBrowser: "Rozpoczęto pobieranie.",
-      showInFolder: "Pokaż w folderze",
       openLogsFolder: "Otwórz folder dzienników",
       openLogsFolderFailed: "Nie udało się otworzyć folderu dzienników.",
       exportFailed: "Nie udało się pobrać dzienników.",

@@ -86,6 +86,11 @@ export const ko = {
     lensShrink: "축소",
   },
 
+  savedFile: {
+    copy: "{folder}에 사본을 저장했습니다",
+    named: "{name} 파일을 {folder}에 저장했습니다",
+    many: "파일 {count}개를 {folder}에 저장했습니다",
+  },
   linkMenu: {
     openInBrowser: "Unsloth 브라우저에서 열기",
     openExternal: "외부 브라우저에서 열기",
@@ -2699,9 +2704,7 @@ export const ko = {
       downloadAllLogs: "모든 로그 다운로드 (.zip)",
       downloadingAllLogs: "로그를 묶는 중...",
       exportMaskedNote: "내보낸 파일에서는 자격 증명이 가려집니다. 매우 큰 로그는 가장 최근 줄만 남으며, 일부 로그는 아예 빠질 수 있습니다. 아카이브의 EXPORT_WARNINGS.txt를 확인하세요.",
-      downloadedTo: "{path}에 저장했습니다",
       downloadedToBrowser: "다운로드를 시작했습니다.",
-      showInFolder: "폴더에서 보기",
       openLogsFolder: "로그 폴더 열기",
       openLogsFolderFailed: "로그 폴더를 열 수 없습니다.",
       exportFailed: "로그를 다운로드할 수 없습니다.",

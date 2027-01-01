@@ -86,6 +86,11 @@ export const fr = {
     lensShrink: "Réduire",
   },
 
+  savedFile: {
+    copy: "Copie enregistrée dans {folder}",
+    named: "{name} enregistré dans {folder}",
+    many: "{count} fichiers enregistrés dans {folder}",
+  },
   linkMenu: {
     openInBrowser: "Ouvrir dans le navigateur Unsloth",
     openExternal: "Ouvrir dans le navigateur externe",
@@ -2728,9 +2733,7 @@ export const fr = {
       downloadAllLogs: "Télécharger tous les journaux (.zip)",
       downloadingAllLogs: "Préparation de l'archive...",
       exportMaskedNote: "Les identifiants sont masqués dans les fichiers exportés. Les journaux très volumineux ne conservent que leurs lignes les plus récentes, et certains peuvent être omis entièrement ; voir EXPORT_WARNINGS.txt dans l'archive.",
-      downloadedTo: "Enregistré dans {path}",
       downloadedToBrowser: "Téléchargement lancé.",
-      showInFolder: "Afficher dans le dossier",
       openLogsFolder: "Ouvrir le dossier des journaux",
       openLogsFolderFailed: "Le dossier des journaux n'a pas pu être ouvert.",
       exportFailed: "Les journaux n'ont pas pu être téléchargés.",
