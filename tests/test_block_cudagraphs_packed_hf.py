@@ -808,3 +808,50 @@ def test_flex_row_outside_the_bucket_layout_runs_varlen(monkeypatch, case, taken
     if taken:
         assert varlen[0].tolist() == [0, *torch.tensor(lengths).cumsum(0).tolist()]
         assert varlen[1].numel() == max(lengths) and not hpa.block_varlen_static(varlen)
+
+
+def _packed_row(total = 100):
+    ids = torch.arange(total)[None]
+    lengths = torch.tensor([total], dtype = torch.int32)
+    return dict(input_ids = ids, labels = ids, position_ids = ids, packed_seq_lengths = lengths)
+
+
+@pytest.mark.parametrize(
+    "layers, moe, pads",
+    [
+        (["sdpa"], False, False),
+        (["sdpa"], True, True),
+        (["flex_attention"], False, True),
+        (["flex_attention", "sdpa"], False, False),
+        (["unsloth"], False, True),
+    ],
+)
+def test_a_row_is_padded_only_where_its_layers_can_record_it(monkeypatch, layers, moe, pads):
+    """Gemma 4, one row a batch: the pad was a second document, so every layer compiled again without it."""
+    monkeypatch.setitem(sys.modules, bc._PACKED_MODULE, hpa)
+    monkeypatch.setattr(bc, "_packed_rows_graphable_here", lambda: True)
+    monkeypatch.setattr(torch, "compile", lambda fn, **k: fn)
+
+    def block(attention):
+        def forward(self, hidden_states, **kwargs):
+            return hidden_states
+
+        if attention == "unsloth":
+            forward.__module__ = "unsloth.models.llama"
+        cls = type(f"{attention}DecoderLayer", (torch.nn.Module,), {"forward": forward})
+        bc._wrap(cls, dict(bc._COMPILE_OPTIONS))
+        layer = cls()
+        layer.self_attn = torch.nn.Module()
+        layer.self_attn.config = types.SimpleNamespace(_attn_implementation = attention)
+        if moe:
+            layer.experts = torch.nn.Linear(1, 1)
+        return layer
+
+    model = torch.nn.Module().train()
+    model.config = types.SimpleNamespace(pad_token_id = 7)
+    found = [(block(attention), True) for attention in layers]
+    monkeypatch.setattr(bc, "_layers", lambda m: found if m is model else [])
+    for _ in range(2):
+        out = bc.bucket_training_inputs(model, _packed_row())
+        assert out["input_ids"].shape == (1, 112 if pads else 100)
+        assert out["packed_seq_lengths"].tolist() == ([100, 12] if pads else [100])

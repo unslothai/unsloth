@@ -1275,6 +1275,35 @@ def _packed_rows_graphable_here():
         return True
 
 
+def _packed_rows_never_static(model):
+    """Transformers' own layers take the static layout of a packed graph only in some attention modes (_static_enabled).
+    Padding the others turns a row of one document into two, which compiles every layer again once graphs are off."""
+    auto = _CUDAGRAPH_STATE["auto"]
+    known = auto.get("never_static")
+    if known is None or known[0]() is not model:
+        layers = [
+            layer for layer, _ in _layers(model) if getattr(type(layer).forward, _MARK, False)
+        ]
+        known = auto["never_static"] = (
+            weakref.ref(model),
+            any(map(_never_takes_static_rows, layers)),
+        )
+    return known[1]
+
+
+def _never_takes_static_rows(layer):
+    module, attention = sys.modules.get(_PACKED_MODULE), getattr(layer, "self_attn", None)
+    original = getattr(type(layer).forward, "_unsloth_block_original", None)
+    if (
+        module is None
+        or attention is None
+        or getattr(original, "__module__", "").startswith("unsloth.models.")  # prepare_packed_block
+    ):
+        return False
+    implementation = getattr(getattr(attention, "config", None), "_attn_implementation", None)
+    return not module._static_enabled(implementation, module._moe_block_static(layer, attention))
+
+
 def _router_aux_loss_on(model, inputs):
     """TRL sets output_router_logits in compute_loss, after bucketing, so aux_loss_enabled is the earlier signal."""
     trainer = _TRAINER[0]() if _TRAINER[0] is not None else None
@@ -1372,7 +1401,7 @@ def bucket_training_inputs(
             # These rows never get graphs (_auto_observe): padding would only add tokens.
             BUCKET_STATS["kept"] += 1
             return inputs
-        if packed and not _packed_rows_graphable_here():
+        if packed and (not _packed_rows_graphable_here() or _packed_rows_never_static(model)):
             BUCKET_STATS["kept"] += 1
             return inputs
         router_real = None
