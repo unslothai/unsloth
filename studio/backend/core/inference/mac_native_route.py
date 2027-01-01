@@ -214,13 +214,14 @@ def windows_engine_allowed() -> bool:
 
 
 def _windows_engine_instead(repo_id: str, gguf_filename: str, gpu_ordinal: Optional[int]) -> bool:
-    from core.inference.diffusion_memory import snapshot_device_memory
+    from core.inference.diffusion_memory import _cuda_memory_reading
     from core.inference.diffusion_windows_room import engine_instead
 
-    memory = snapshot_device_memory(resolve_diffusion_device_target(ordinal = gpu_ordinal))
-    return memory.memory_kind == "discrete_vram" and engine_instead(
-        repo_id, gguf_filename, memory.total_mib
-    )
+    def card_mib() -> Optional[int]:
+        _free, total, kind, _basis = _cuda_memory_reading("cuda", ordinal = gpu_ordinal)
+        return total if kind == "discrete_vram" else None
+
+    return engine_instead(repo_id, gguf_filename, card_mib)
 
 
 def gguf_outgrows_torch(

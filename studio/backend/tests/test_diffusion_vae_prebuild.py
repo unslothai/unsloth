@@ -199,7 +199,7 @@ def test_no_child_where_ram_plus_page_file_cannot_hold_it(monkeypatch, owner, ro
     def start(_method):
         raise Started
 
-    monkeypatch.setattr(mem, "_windows_commit_room_for_blocks_mib", lambda: room_mib)
+    monkeypatch.setattr(mem, "_windows_commit_room_read_mib", lambda: room_mib)
     monkeypatch.setattr(mp, "get_context", start)
     job = {"name": "AutoencoderKLFlux2", "device": 0, "owner": owner}
     if starts:

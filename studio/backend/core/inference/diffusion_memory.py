@@ -6933,6 +6933,15 @@ def _windows_commit_room_for_blocks_mib() -> Optional[int]:
     return _commit_room_mib()
 
 
+def _windows_commit_room_read_mib() -> Optional[int]:
+    """None also where a page file was not read: it may still grow."""
+    from .llama_cpp import _windows_pagefile_state
+
+    room = _windows_commit_room_for_blocks_mib()
+    pagefile = None if room is None else _windows_pagefile_state()
+    return None if pagefile is None or pagefile.partly_unread else room
+
+
 def _windows_commit_short_mib(card_mib: int) -> int:
     """MiB that RAM plus page file lack for a placement: Windows charges them for the card's memory too (#16015).
 

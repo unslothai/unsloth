@@ -37,11 +37,12 @@ def pc(monkeypatch):
         mappable = True,
         cards = 1,
         igpu = False,
+        gpu = "NVIDIA GeForce RTX 5070",
     ):
         dit, te, vae = SIZES[family]
         sizes = {"dit": dit, "te": te, "vae": vae}
         monkeypatch.setattr(sd_cpp_multigpu, "file_mib", lambda path: sizes.get(path, 0))
-        monkeypatch.setattr(dm, "_windows_commit_room_for_blocks_mib", lambda: room)
+        monkeypatch.setattr(dm, "_windows_commit_room_read_mib", lambda: room)
         monkeypatch.setattr(diffusion_small_host, "host_ram_mib", lambda *_a: (64_000, ram))
         monkeypatch.setattr(diffusion_small_host, "host_commit_mib", lambda: None)
         monkeypatch.setattr("utils.hardware.get_parent_visible_gpu_ids", lambda: [*range(cards)])
@@ -50,7 +51,7 @@ def pc(monkeypatch):
             "_unmeasured_card_free_mib",
             lambda *_a: (CARD[card] - CONTEXT, card * 1024),
         )
-        row = {"free_mib": CARD[card], "is_igpu": igpu}
+        row = {"free_mib": CARD[card], "is_igpu": igpu, "name": gpu}
         monkeypatch.setattr(sd_cpp_backend, "_vulkan_card_row", lambda *_a: row)
         monkeypatch.setattr(sd_cpp_backend, "_picked_vulkan_device", lambda *_a: None)
         monkeypatch.setattr(sd_cpp_backend, "_vulkan_chip_flags", lambda *_a: ())
@@ -137,9 +138,9 @@ def test_every_other_load_keeps_its_flags(pc, monkeypatch):
     assert pc(9_000, cards = 2)() == ()
     assert pc(9_000, cards = 2)(ordinal = 0) != ()
     flags = pc(9_000)
-    monkeypatch.setattr(dm, "_windows_commit_room_for_blocks_mib", lambda: None)
+    monkeypatch.setattr(dm, "_windows_commit_room_read_mib", lambda: None)
     assert flags() == ()
-    monkeypatch.setattr(dm, "_windows_commit_room_for_blocks_mib", lambda: 9_000)
+    monkeypatch.setattr(dm, "_windows_commit_room_read_mib", lambda: 9_000)
     monkeypatch.setattr(sd_cpp_backend, "_unmeasured_card_free_mib", lambda *_a: (None, None))
     assert flags() == ()
 
@@ -190,3 +191,54 @@ def test_the_need_matches_the_measured_peak_on_the_vulkan_build(pc):
         (windows_room.offload_needs(weights, on_cpu), 4_195),
     ):
         assert 0 <= windows_room.ENGINE_MIB["vulkan"] + needs - peak < 600
+
+
+@pytest.mark.parametrize("gpu", ["AMD Radeon RX 9070", "Intel(R) Arc(TM) B580 Graphics", ""])
+def test_the_rule_is_for_nvidia_cards_only(pc, gpu):
+    assert pc(9_000)(device = "vulkan") != ()
+    assert pc(9_000, gpu = gpu)(device = "vulkan") == ()
+
+
+def test_a_radeon_that_pytorch_calls_cuda_keeps_its_flags(pc, monkeypatch):
+    from utils.hardware import hardware
+
+    flags = pc(9_000)
+    monkeypatch.setattr(hardware, "IS_ROCM", True)
+    assert flags() == ()
+
+
+@pytest.mark.parametrize("family", SIZES)
+def test_with_enough_room_the_card_is_not_even_read(pc, monkeypatch, family):
+    flags = pc(45_000, family = family)
+
+    def read(*_a):
+        raise AssertionError("the card was read")
+
+    monkeypatch.setattr(sd_cpp_backend, "_unmeasured_card_free_mib", read)
+    monkeypatch.setattr(sd_cpp_backend, "_vulkan_card_row", read)
+    warned = []
+    monkeypatch.setattr(sd_cpp_backend.logger, "debug", lambda *a: warned.append(a))
+    assert flags() == () and flags(device = "vulkan") == () and not warned
+
+
+@pytest.mark.parametrize("family", SIZES)
+def test_no_placement_needs_more_than_the_most(pc, family):
+    pc(0, 12, family)
+    files = types.SimpleNamespace(diffusion_model = "dit", llm = "te", vae = "vae")
+    weights = windows_room.weights_of(files, family)
+    needs = [windows_room.resident_needs(weights), windows_room.offload_needs(weights, OFFLOAD)]
+    for card in range(0, 40_000, 500):
+        needs += [
+            windows_room.own_placement_needs(weights, card, r) for r in (4_000, 16_000, 64_000)
+        ]
+    assert max(needs) <= windows_room.most(weights)
+
+
+@pytest.mark.parametrize("state, read", [((8_000, False), 20_000), ((0, True), None), (None, None)])
+def test_a_page_file_that_was_not_read_may_still_grow(monkeypatch, state, read):
+    from core.inference import llama_cpp
+
+    pagefile = state and llama_cpp._WindowsPagefile("custom", *state)
+    monkeypatch.setattr(dm, "_windows_commit_room_for_blocks_mib", lambda: 20_000)
+    monkeypatch.setattr(llama_cpp, "_windows_pagefile_state", lambda: pagefile)
+    assert dm._windows_commit_room_read_mib() == read

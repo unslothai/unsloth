@@ -341,12 +341,16 @@ def engine(monkeypatch):
         engine = None,
         **options,
     ):
-        fam = _fake_card(monkeypatch, pick[0], card_mib)
+        fam = _fake_card(monkeypatch, pick[0], 12_282)
         target = DiffusionBackend()._target_for_ordinal(fam, None)
         for module in (router, route):
             monkeypatch.setattr(module, "resolve_diffusion_device_target", lambda **_: target)
-        card = dm.DeviceMemory("cuda", "cuda", memory, card_mib - 500, card_mib)
-        monkeypatch.setattr(dm, "snapshot_device_memory", lambda _target: card)
+        cards = card_mib if isinstance(card_mib, dict) else {None: card_mib}
+        monkeypatch.setattr(
+            dm,
+            "_cuda_memory_reading",
+            lambda _backend, ordinal = None: (1_000, cards[ordinal], memory, None),
+        )
         outgrows = route.gguf_outgrows_torch(fam, *pick, model_kind = "gguf", **options)
         return router.predict_engine(
             fam,
@@ -407,4 +411,16 @@ def test_without_the_engine_pytorch_still_gets_the_load(pc, engine, monkeypatch)
     pc(20_000)
     monkeypatch.setattr(router, "native_binary_installed", lambda **_: False)
     monkeypatch.setattr(router, "_install_allowed", lambda: False)
+    assert engine() == "diffusers"
+
+
+def test_the_picked_card_decides(pc, engine):
+    pc(20_000)
+    cards = {0: 32_607, 1: 12_282}
+    assert engine(card_mib = cards, gpu_ordinal = 1) == "sd_cpp"
+    assert engine(card_mib = cards, gpu_ordinal = 0) == "diffusers"
+
+
+def test_a_page_file_that_was_not_read_keeps_pytorch(pc, engine):
+    pc(20_000, unread = True)
     assert engine() == "diffusers"

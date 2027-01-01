@@ -78,6 +78,11 @@ def resident_needs(w: Weights) -> int:
     return w.denoiser + w.encoder + w.vae + w.decode
 
 
+def most(w: Weights) -> int:
+    """No placement needs more."""
+    return 2 * (w.denoiser + w.encoder + w.vae) + w.decode + _PICTURE_MIB
+
+
 def smallest(w: Weights, flags: Sequence[str], room_mib: int) -> tuple[str, ...]:
     out = tuple(flags)
     if "--mmap" not in out:

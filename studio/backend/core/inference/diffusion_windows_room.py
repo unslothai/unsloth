@@ -9,7 +9,7 @@ import math
 import re
 import sys
 import time
-from typing import Any, NamedTuple, Optional
+from typing import Any, Callable, NamedTuple, Optional
 
 _CARD_12_GB = 12_800
 _CARD_16_GB = 16_400
@@ -96,12 +96,16 @@ def _engine_is_there() -> bool:
     return windows_engine_allowed()
 
 
-def engine_instead(repo_id: str, gguf_filename: str, card_mib: Optional[int]) -> bool:
+def engine_instead(
+    repo_id: str, gguf_filename: str, read_card_mib: Callable[[], Optional[int]]
+) -> bool:
     draws = _PYTORCH_DRAWS_MIB.get(_leaf(repo_id))
-    if draws is None or not _is_q4_k_m(gguf_filename) or not 0 < (card_mib or 0) <= _CARD_16_GB:
+    if draws is None or not _is_q4_k_m(gguf_filename):
         return False
     limit = _limit_mib()
-    return limit is not None and _ENGINE_DRAWS_MIB <= limit[2] + _own_mib() < draws
+    if limit is None or not _ENGINE_DRAWS_MIB <= limit[2] + _own_mib() < draws:
+        return False
+    return 0 < (read_card_mib() or 0) <= _CARD_16_GB
 
 
 def _is_auto(quant: Any) -> bool:
