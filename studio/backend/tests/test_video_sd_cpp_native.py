@@ -895,6 +895,26 @@ def test_a_server_short_of_memory_restarts_with_the_weights_in_ram_and_stays_so(
     assert ["--offload-to-cpu" in a for a in starts] == [False, True] and served.cli_runs() == 0
 
 
+def test_a_clip_refused_beside_other_programs_runs_without_the_limit(served, monkeypatch):
+    from core.inference.sd_cpp_server import SdCppServer
+    from test_sd_cpp_backend import _VRAM_REFUSAL
+
+    real, limits = SdCppServer.vid_gen, []
+
+    def vid_gen(self, *args, **kwargs):
+        limits.append(self.limit_to_room)
+        if self.limit_to_room:
+            self.room_cap = "6.00"
+            raise RuntimeError(_VRAM_REFUSAL)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(SdCppServer, "vid_gen", vid_gen)
+    served.load(WAN5B)
+    assert _clip(served)["num_frames"] == 5
+    assert limits == [True, False] and served.cli_runs() == 0
+    assert not any("--offload-to-cpu" in e[1] for e in served.seen("start"))
+
+
 GIB = 1024
 LTX25_MIB = {"distilled": 13351, "gemma4": 25016, "video-vae": 1384, "audio-vae": 344}
 A14B_MIB = {"HighNoise": 9203, "LowNoise": 9203, "umt5": 5760, "wan_2.1_vae": 242}
