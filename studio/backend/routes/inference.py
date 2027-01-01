@@ -47187,6 +47187,28 @@ class _CatalogRows(list):
         self.catalog = catalog
 
 
+def _unloaded_gguf_override_context(load_id: str, variant: Optional[str]) -> Optional[int]:
+    """The context a saved launch override will load an unloaded GGUF with, or None.
+
+    The effective window only exists once the model is resident; the saved max_seq_length
+    override is what a request will launch it with, so clients can size their context
+    before the first load (#23596).
+    """
+    try:
+        from utils.openai_auto_switch_settings import (
+            resolve_fit_max_seq_length,
+            resolve_override_for_load,
+        )
+
+        _key, override = resolve_override_for_load(load_id, None, variant)
+        if not override:
+            return None
+        return _positive_int_or_none(resolve_fit_max_seq_length(override, is_gguf = True))
+    except Exception as exc:  # noqa: BLE001 - a listing never fails for one saved override
+        logger.debug("auto-switch: saved context override lookup failed for %s: %s", load_id, exc)
+        return None
+
+
 async def _openai_catalog_objects(quant_pins: bool = False, stale_ok: bool = False) -> list[dict]:
     """Ids are public, never absolute paths; quant_pins adds <id>:<quant> rows; stale_ok is for listings only."""
     _created = int(time.time())
@@ -47237,6 +47259,14 @@ async def _openai_catalog_objects(quant_pins: bool = False, stale_ok: bool = Fal
             obj["quant"] = quants[0]
         if is_gguf and not loaded:
             native = getattr(info, "_scan_native_context_length", None)
+            # The saved launch override is the window a request will load this model with, so
+            # advertise it instead of leaving clients to size their context from the native
+            # ceiling (#23596). Emitted BEFORE native_context_length / max_context_length on
+            # purpose: clients such as Hermes pick the first window key in payload order
+            # (NousResearch/hermes-agent#175140).
+            saved_context = _unloaded_gguf_override_context(cid, quants[0] if quants else None)
+            if saved_context is not None:
+                obj["context_length"] = saved_context
             if native is not None:
                 # Clients such as Hermes read max_context_length before load (#23596).
                 obj["native_context_length"] = obj["max_context_length"] = native
