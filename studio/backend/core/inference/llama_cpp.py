@@ -53361,7 +53361,9 @@ class LlamaCppBackend:
                 _nemochonk_draft_head_32gb,
             )
             rows = tuple(r for r in rows if r.when not in lent)
-        if not _one_32gb_card(getattr(self, "_detected_gpu_total_mib", None)):
+        if _arch in _NEMOCHONK_ARCHS and not _one_32gb_card(
+            getattr(self, "_detected_gpu_total_mib", None)
+        ):
             # Larger cards with as much free memory do not get the reserve that lending was timed with.
             lent = (_nemochonk_lends_32gb, _nemochonk_draft_head_32gb)
             rows = tuple(r for r in rows if r.when not in lent)
