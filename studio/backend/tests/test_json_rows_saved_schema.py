@@ -77,7 +77,7 @@ def test_a_changed_file_gets_its_own_schema(tmp_path, load, same_size):
     )
     os.utime(path, ns = (stat.st_atime_ns, stat.st_mtime_ns))
     assert (path.stat().st_size == stat.st_size) is same_size
-    features = json_rows._saved_features([str(path)], str(tmp_path / "cache"))
+    features, _ = json_rows._saved_features([str(path)], str(tmp_path / "cache"))
     assert list(features) == ["when", "m" if same_size else "other"]
 
 

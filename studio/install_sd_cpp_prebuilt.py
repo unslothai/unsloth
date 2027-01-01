@@ -14,6 +14,7 @@ import shutil
 import stat
 import sys
 import tarfile
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -36,35 +37,35 @@ else:
 DEFAULT_REPO = "unslothai/stable-diffusion.cpp"
 UPSTREAM_FALLBACK_REPO = "leejet/stable-diffusion.cpp"
 # UNSLOTH_SD_CPP_TAG overrides. The base needs every family's sd_cpp_*_marker, as some hosts use upstream.
-DEFAULT_TAG = "master-982-0518b34-ufd67052"
+DEFAULT_TAG = "master-982-0518b34-u948c5de"
 
 # sha256 pins let DEFAULT_TAG install without the releases API; refresh them with the tag.
 PINNED_RELEASE_ASSETS: dict[str, dict[str, str]] = {
     DEFAULT_TAG: {
-        "sd-master-982-0518b34-ufd67052-bin-Darwin-macOS-arm64.zip": "546970f5c5b20f4c336f8fd6bffda09a493a940e6715c5b92ce0617a5550cb13",
-        "sd-master-982-0518b34-ufd67052-bin-Darwin-macOS-x86_64.zip": "9c39316c90421b56b260fc26ee667dcb2a3723e9c11ca7311e34857cd6146fb7",
-        "sd-master-982-0518b34-ufd67052-bin-Linux-Ubuntu-22.04-x86_64-cuda12.zip": "db9d78f9cc5d59c725344dbe4da07352f0a88f39c5894d4a0a6387cb6bedda54",
-        "sd-master-982-0518b34-ufd67052-bin-Linux-Ubuntu-22.04-x86_64-cuda13.zip": "e3b2c661a9cdf8d8b19155e29e77383fc94b314cd6c34553768cdc0889f7997c",
-        "sd-master-982-0518b34-ufd67052-bin-Linux-Ubuntu-22.04-x86_64-vulkan.zip": "21b483d531aedfa2a27c523588c11cf98ec8000b565e1f1535efdfc0322a3138",
-        "sd-master-982-0518b34-ufd67052-bin-Linux-Ubuntu-22.04-x86_64.zip": "904dbadd435404ae5cea10fa79979afca0b8ccdb2baf8a4f8e1f69590a5f3921",
-        "sd-master-982-0518b34-ufd67052-bin-Linux-Ubuntu-24.04-aarch64-cuda13.zip": "43e4c7be2bee1a60afc3d97a4aa7af1df024b9707ab2397477e95df5cee37b0b",
-        "sd-master-982-0518b34-ufd67052-bin-Linux-Ubuntu-24.04-aarch64.zip": "02b2dcbc4978df63d9ea886cf35720012ecc21b77d410fe690ed1d13bb06386c",
-        "sd-master-982-0518b34-ufd67052-bin-win-cpu-arm64.zip": "ff0025fd309a35b4022e10b4ec21c97dc35ffa1c9e202c30c36d8686c97e610f",
-        "sd-master-982-0518b34-ufd67052-bin-win-cpu-x64.zip": "7076a09c246ff50b7f1ef81bad5b60fb42f879f618bff36ed96d68eb58dbefde",
-        "sd-master-982-0518b34-ufd67052-bin-win-cuda12-x64.zip": "6a1cf453a83415f786ca94bdcb901d2ea73b3ccb563521ccd24e937405f1b8dc",
-        "sd-master-982-0518b34-ufd67052-bin-win-cuda13-x64.zip": "929d53607830313ede307372c05c89e5294828a933dd964613b7b4428d815aca",
-        "sd-master-982-0518b34-ufd67052-bin-win-vulkan-arm64.zip": "304be1e3e0a92a1158fe21c809a8a9e2d31d82bd702615efa88e3db43e13c4ef",
-        "sd-master-982-0518b34-ufd67052-bin-win-vulkan-x64.zip": "43a2a52cd7f56897135ba017c76a9fc7670fb70ca7ffea069b7f97609f225530",
-        "sd-master-982-0518b34-ufd67052-linux-x64-cuda12-newer.tar.gz": "d1d80534e815cf1c4cde51ac333b57eb13085d3f00bfc0debc8a6ee8315c56b4",
-        "sd-master-982-0518b34-ufd67052-linux-x64-cuda12-older.tar.gz": "4fcf8cf50c73aaaa983cdf10f3d4819694ccd3d8035000099be3323287b64d0c",
-        "sd-master-982-0518b34-ufd67052-linux-x64-cuda13-newer.tar.gz": "e91af9235511b9c6475ef044271488166ef2847445ff688c00363cfccd052b9b",
-        "sd-master-982-0518b34-ufd67052-linux-x64-cuda13-older.tar.gz": "45862bb006c20196b43058156c207fcac0581a404409bf2921cb5b80c2744fab",
-        "sd-master-982-0518b34-ufd67052-windows-x64-cuda12-newer.zip": "64e58a11efb66a85ae25f0fc298a5ae2e1f7892a815f4d0f6ceffbbe41573d89",
-        "sd-master-982-0518b34-ufd67052-windows-x64-cuda12-older.zip": "7a47d468bfb31ef712d523b909e3cad3ffa988362bd7ab444cbac2af5b3ec1f0",
-        "sd-master-982-0518b34-ufd67052-windows-x64-cuda13-newer.zip": "9bfae1d4df71ad509833980a0166511e46f5cd40eab1fc8f85ce450d33887df6",
-        "sd-master-982-0518b34-ufd67052-windows-x64-cuda13-older.zip": "2fbc9b30c0c20a4290affaa3c4504381edaea54ca83add197570b953578bc5c2",
-        "sd-prebuilt-manifest.json": "a0df77c6d24be24a49a7f075ee7817ae1a41d21ab698adc27c1ff477a4cc6367",
-        "sd-prebuilt-sha256.json": "37b9778171feaad38328f9991c7990a5010752f3d33cf36f8f0597601e68fcff",
+        "sd-master-982-0518b34-u948c5de-bin-Darwin-macOS-arm64.zip": "ac79738dd5a10d27129b4f779ccdb4c0c86bccf2fd05886b5598ca5f10f87917",
+        "sd-master-982-0518b34-u948c5de-bin-Darwin-macOS-x86_64.zip": "2f435ff51145d7d8de011e28b3f661b64445e0b9cb0c3ac51f3eab042d19218d",
+        "sd-master-982-0518b34-u948c5de-bin-Linux-Ubuntu-22.04-x86_64-cuda12.zip": "5fd229e8916893c6b3927af398493007a97f841e305fb90a3a96b6a4c1e83291",
+        "sd-master-982-0518b34-u948c5de-bin-Linux-Ubuntu-22.04-x86_64-cuda13.zip": "f6844069e0bc005f8e9a454de3c04b5b028e48221360731cce4d81692bcf135f",
+        "sd-master-982-0518b34-u948c5de-bin-Linux-Ubuntu-22.04-x86_64-vulkan.zip": "2cc0c00b2423db7f6598af5a0e5334cac7d238dceeb4480efad9cd4d7dd1e8b6",
+        "sd-master-982-0518b34-u948c5de-bin-Linux-Ubuntu-22.04-x86_64.zip": "49f4a8c8669c95e1e2130aafe0db5deae2cc22388eff8b2b068c8a2cafc85e13",
+        "sd-master-982-0518b34-u948c5de-bin-Linux-Ubuntu-24.04-aarch64-cuda13.zip": "860c5cfd6f54157c7bc05ff6f4c60db825bdf2b82637d2a16b5bb508a0a213ae",
+        "sd-master-982-0518b34-u948c5de-bin-Linux-Ubuntu-24.04-aarch64.zip": "48e7304f92860a16e4a921945a7aac732142b9654c5b9ff70c888a5c7b139fca",
+        "sd-master-982-0518b34-u948c5de-bin-win-cpu-arm64.zip": "bce1f95960df5316611694cba88d839bc54c7f8ae7aeb52b4e597af228f52be1",
+        "sd-master-982-0518b34-u948c5de-bin-win-cpu-x64.zip": "767e8ada849779adb067d1e1ac33768ed1c226954d63aae000ac6a33014a10b8",
+        "sd-master-982-0518b34-u948c5de-bin-win-cuda12-x64.zip": "31736525ad07adcfc445e826b81db9a0adc39cf8cc2ae6262c3c9d97ddc27ffa",
+        "sd-master-982-0518b34-u948c5de-bin-win-cuda13-x64.zip": "8b7afd70a3ef35cb9b8954dbb3b4d352d64f24cc05cdbd461b7876a0565a8f1a",
+        "sd-master-982-0518b34-u948c5de-bin-win-vulkan-arm64.zip": "47c6889f38d25fb3dbeb025b55d57f95222bca41a495da18b6bc766b39b4f7d6",
+        "sd-master-982-0518b34-u948c5de-bin-win-vulkan-x64.zip": "c1086b11c0abf225b510e537754e29aa5fcab9eb80c3d31ab066a57a1cb2d0d8",
+        "sd-master-982-0518b34-u948c5de-linux-x64-cuda12-newer.tar.gz": "d1a2efcb0176a978ce539483619362cc487533faed2eeac66f224f36d7046f3f",
+        "sd-master-982-0518b34-u948c5de-linux-x64-cuda12-older.tar.gz": "093d938b408a79575855687f68f01550b7c4f1399d6991f9d25ea23506c62ad1",
+        "sd-master-982-0518b34-u948c5de-linux-x64-cuda13-newer.tar.gz": "b6b5068adb60678140b7f7363bbb6ac00c5406dd66d02ffe0aa9b0747c12682d",
+        "sd-master-982-0518b34-u948c5de-linux-x64-cuda13-older.tar.gz": "f85797f0fdfb6e71ffb135aea55f3d981af9f4b0ace29225199a05bea22d595c",
+        "sd-master-982-0518b34-u948c5de-windows-x64-cuda12-newer.zip": "470e765048fc79da5bf3efda56320d64fcbb02f7d638ad336dbf18d7d64aeebf",
+        "sd-master-982-0518b34-u948c5de-windows-x64-cuda12-older.zip": "7b282800a45cb2467aeb72613a5ba5114c8754e4f2f986a13f2a6ab695b5ec8a",
+        "sd-master-982-0518b34-u948c5de-windows-x64-cuda13-newer.zip": "87829767fca5b223c8d295c043d8660c0217583f63588700122b6bb813acc991",
+        "sd-master-982-0518b34-u948c5de-windows-x64-cuda13-older.zip": "82aaf4ffad9385ef4b6832af8366e1a687b6e8990d5d041cf718cbeab97b9eb8",
+        "sd-prebuilt-manifest.json": "e14da8b73a5b6bbc451f852101eb2968d39ad52c722fbbd0d52e18cd95640438",
+        "sd-prebuilt-sha256.json": "3c2659c0672c75f8bd322ae04ec79259924aed4fd340e9600f8b3924c4efcb2c",
     },
 }
 
@@ -143,6 +144,7 @@ def _write_install_record(
     ships_server: Optional[bool] = None,
     asset: Optional[str] = None,
     cuda_sms: Optional[list[str]] = None,
+    slim: Optional[dict] = None,
 ) -> None:
     klass = accelerator_class(accelerator)
     # The requested pin; a fallback tag never equals it.
@@ -150,6 +152,10 @@ def _write_install_record(
     if cuda_sms:
         rec["asset"] = asset
         rec["cuda_sms"] = list(cuda_sms)
+    rec.update(slim or {})
+    refused = _refused_slim(root)
+    if refused:
+        rec["slim_refused"] = refused
     if ships_server is not None:
         rec["ships_server"] = ships_server
         _INSTALLED_SHIPS_SERVER_MEMO[str(root)] = ships_server
@@ -186,6 +192,8 @@ def _pinned_tag() -> Optional[str]:
 
 def install_is_stale(root: Path) -> bool:
     """True for another pin or a CUDA bundle no usable GPU matches; unknown is not stale."""
+    if _full_package_requested() and read_install_record(root).get("install_kind") == "slim":
+        return True
     return _pin_is_stale(root) or _cuda_coverage_is_stale(root)
 
 
@@ -205,8 +213,9 @@ def _cuda_coverage_is_stale(root: Path) -> bool:
     _physical, visible = host_cuda_sms()
     missing = [sm for sm in visible if sm not in {str(v) for v in sms}]
     if missing:
+        lacks = "is not used on" if rec.get("install_kind") == "slim" else "has no kernels for"
         print(
-            f"sd-cli: installed {rec.get('asset') or 'CUDA bundle'} has no kernels for sm_{',sm_'.join(missing)}; "
+            f"sd-cli: installed {rec.get('asset') or 'CUDA bundle'} {lacks} sm_{',sm_'.join(missing)}; "
             "reinstalling for this GPU",
             flush = True,
         )
@@ -605,22 +614,31 @@ def _fetch_manifest(release: dict, *, timeout: float = 30.0) -> Optional[dict]:
     )
     if asset is None or not asset.get("browser_download_url"):
         return None
-    req = urllib.request.Request(
-        asset["browser_download_url"], headers = {"User-Agent": "unsloth-sd-cpp-installer"}
-    )
     try:
-        with urllib.request.urlopen(req, timeout = timeout) as resp:  # noqa: S310
-            data = resp.read(_MANIFEST_MAX_BYTES + 1)
-        if len(data) > _MANIFEST_MAX_BYTES:
-            raise ValueError("manifest too large")
-        algo, _, want = (asset.get("digest") or "").partition(":")
-        if algo.lower() == "sha256" and want and hashlib.sha256(data).hexdigest() != want.lower():
-            raise ValueError("sha256 mismatch")
-        payload = json.loads(data.decode("utf-8"))
-        return payload if isinstance(payload, dict) else None
+        return _read_manifest(
+            asset["browser_download_url"], timeout = timeout, digest = asset.get("digest")
+        )
     except Exception as exc:  # noqa: BLE001 -- any manifest failure -> the pre-split pick
         print(f"sd-cli: {SD_MANIFEST_ASSET} unusable ({exc}); picking by asset name", flush = True)
         return None
+
+
+def _read_manifest(
+    url: str,
+    *,
+    timeout: float,
+    digest: Optional[str] = None,
+) -> Optional[dict]:
+    req = urllib.request.Request(url, headers = {"User-Agent": "unsloth-sd-cpp-installer"})
+    with urllib.request.urlopen(req, timeout = timeout) as resp:  # noqa: S310
+        data = resp.read(_MANIFEST_MAX_BYTES + 1)
+    if len(data) > _MANIFEST_MAX_BYTES:
+        raise ValueError("manifest too large")
+    algo, _, want = (digest or "").partition(":")
+    if algo.lower() == "sha256" and want and hashlib.sha256(data).hexdigest() != want.lower():
+        raise ValueError("sha256 mismatch")
+    payload = json.loads(data.decode("utf-8"))
+    return payload if isinstance(payload, dict) else None
 
 
 _SELECTED_CUDA_SMS: dict[str, list[str]] = {}
@@ -1145,6 +1163,7 @@ def _safe_extractall(zf: zipfile.ZipFile, target: Path) -> None:
     for dest, _ in written:
         if dest.is_symlink():
             dest.unlink()
+    _set_shared_files_aside(base, [dest for dest, _ in written])
     zf.extractall(target, members = plain)
     for dest, link_target, member in links:
         # Re-resolved here: an earlier member can turn this parent into a link outside base.
@@ -1367,25 +1386,34 @@ def _windows_error_mode_suppressed():
     return windows_loader_error_boxes_suppressed(0x0001 | 0x0002 | 0x8000)
 
 
-def probe_binary_starts(binary: Path, *, timeout: float = 30.0) -> Optional[str]:
+def _run_probe(
+    binary: Path,
+    arg: str,
+    env: dict,
+    timeout: float = 30.0,
+) -> Any:
     import subprocess
 
     kwargs: dict = {}
     if sys.platform == "win32":
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    with _windows_error_mode_suppressed():
+        return subprocess.run(
+            [str(binary), arg],
+            capture_output = True,
+            text = True,
+            encoding = "utf-8",
+            errors = "replace",
+            timeout = timeout,
+            env = env,
+            stdin = subprocess.DEVNULL,
+            **kwargs,
+        )
+
+
+def probe_binary_starts(binary: Path, *, timeout: float = 30.0) -> Optional[str]:
     try:
-        with _windows_error_mode_suppressed():
-            proc = subprocess.run(
-                [str(binary), "--help"],
-                capture_output = True,
-                text = True,
-                encoding = "utf-8",
-                errors = "replace",
-                timeout = timeout,
-                env = _probe_env(binary),
-                stdin = subprocess.DEVNULL,
-                **kwargs,
-            )
+        proc = _run_probe(binary, "--help", _probe_env(binary), timeout)
     except Exception:  # noqa: BLE001 -- not exec-able / timeout: no verdict either way
         return None
     return loader_refusal(proc.returncode, (proc.stdout or "") + (proc.stderr or ""))
@@ -1444,6 +1472,8 @@ def _remove_stale_leftovers(target: Path) -> None:
     """Removes day-old leftovers; installs share no lock file, so age is the only guard."""
     cutoff = time.time() - _STALE_LEFTOVER_SECONDS
     found = list(target.parent.glob(".sd-cpp-verify-*"))
+    old = re.compile(re.escape(f".{target.name}.old-") + r"\d+")
+    found += [p for p in target.parent.glob(f".{target.name}.old-*") if old.fullmatch(p.name)]
     found += [p for pattern in ("*.zip", "*.tar.gz") for p in target.glob(pattern)]
     for path in found:
         try:
@@ -1460,8 +1490,6 @@ def _remove_stale_leftovers(target: Path) -> None:
 def _verify_bundle_starts(
     archive: Path, target: Path, *, accelerator: str, chosen: str, tag: Optional[str]
 ) -> None:
-    import tempfile
-
     names = _binary_names()
     refusal: Optional[tuple[str, str]] = None
     scratch: Optional[Path] = None
@@ -1640,6 +1668,285 @@ def _resolve_with_fallback(
     return primary, None, None
 
 
+class SlimRefused(RuntimeError):
+    """The slim package does not run here."""
+
+
+# llama.cpp's CPU ggml files stay out: the package's own are built for its text encoders.
+_SHARED_GGML_RE = re.compile(r"(?:lib)?ggml(?:-base|-cuda)?\.|libomp", re.IGNORECASE)
+_CPU_GGML_RE = re.compile(r"(?:lib)?ggml-cpu", re.IGNORECASE)
+_SLIM_MANIFESTS: dict[str, Optional[dict]] = {}
+_REFUSED_SLIM: dict[str, str] = {}
+
+
+def _whisper() -> Any:
+    if __package__:
+        from . import install_whisper_prebuilt as whisper
+    else:
+        import install_whisper_prebuilt as whisper  # type: ignore[no-redef]
+    return whisper
+
+
+def _full_package_requested() -> bool:
+    return (os.environ.get("UNSLOTH_SD_CPP_PACKAGE") or "").strip().lower() == "full"
+
+
+def slim_fits(accelerator: str, repo: str) -> bool:
+    user_picked = ("UNSLOTH_SD_CPP_REPO", "UNSLOTH_SD_CPP_TAG", _CUDA_SMS_ENV)
+    return (
+        accelerator_class(accelerator) == "cuda"
+        and platform.system().lower() in _MANIFEST_OS
+        and repo == DEFAULT_REPO
+        and not any(name in os.environ for name in user_picked)
+        and not _full_package_requested()
+    )
+
+
+def _slim_manifest(tag: str) -> Optional[dict]:
+    if tag not in _SLIM_MANIFESTS:
+        url = _core.release_asset_download_url(DEFAULT_REPO, tag, SD_MANIFEST_ASSET)
+        try:
+            _SLIM_MANIFESTS[tag] = _read_manifest(url, timeout = 10)
+        except Exception:  # noqa: BLE001
+            _SLIM_MANIFESTS[tag] = None
+    return _SLIM_MANIFESTS[tag]
+
+
+def _refused_slim(target: Path) -> Optional[str]:
+    return _REFUSED_SLIM.get(str(target)) or read_install_record(target).get("slim_refused")
+
+
+def _remember_refused_slim(target: Path, tag: str) -> None:
+    _REFUSED_SLIM[str(target)] = tag
+    record = read_install_record(target)
+    if not record or str(target) in _INSTALLED_ACCELERATOR_MEMO:
+        return
+    try:
+        (target / INSTALL_RECORD).write_text(
+            json.dumps({**record, "slim_refused": tag}), encoding = "utf-8"
+        )
+    except OSError:
+        pass
+
+
+def _try_slim(
+    target: Path,
+    full_tag: str,
+    cuda_major: Optional[str],
+    check_cancelled: Optional[Callable[[], None]],
+) -> Optional[Path]:
+    tag = ""
+    try:
+        llama = _llama_installer()
+        runtime = llama.load_prebuilt_metadata(llama.default_managed_llama_dir()) or {}
+        tree, line = runtime.get("ggml_tree"), runtime.get("runtime_line")
+        if not tree or not line:
+            raise RuntimeError("no CUDA package of llama.cpp is installed")
+        if cuda_major and line != f"cuda{cuda_major}":
+            raise RuntimeError(f"llama.cpp uses {line}, not CUDA {cuda_major}")
+        tag = f"{full_tag}-slim-{tree[:12]}"
+        if _refused_slim(target) == tag:
+            raise RuntimeError("the small one did not run here before")
+        manifest = _slim_manifest(tag)
+        if manifest is None:
+            raise RuntimeError("there is no small one for the installed llama.cpp")
+        artifact, sms = _slim_artifact(manifest, tree, line, runtime.get("supported_sms"))
+        notes: list[str] = []
+        whisper = _whisper()
+        paired = whisper.slim_pairing_for_artifact(
+            {**artifact, "asset": artifact["name"]},
+            whisper.host_from_llama(_detected_host()),
+            "cuda",
+            note = notes.append,
+        )
+        if paired is None:
+            raise RuntimeError(notes[-1].partition("skipped: ")[2])
+        return _install_slim(target, full_tag, tag, artifact, paired, sms, check_cancelled)
+    except Exception as exc:  # noqa: BLE001
+        if isinstance(exc, SlimRefused):
+            _remember_refused_slim(target, tag)
+        if check_cancelled is not None:
+            check_cancelled()
+        print(f"sd-cli: using the full package: {exc}", flush = True)
+        return None
+
+
+def _slim_artifact(
+    manifest: dict, tree: str, line: str, llama_sms: Optional[list]
+) -> tuple[dict, list[str]]:
+    system = _MANIFEST_OS.get(platform.system().lower())
+    arch = _MANIFEST_ARCH.get(platform.machine().lower())
+    _physical, visible = host_cuda_sms()
+    if not visible:
+        raise RuntimeError("the graphics card could not be read")
+    why = f"the small one is not made for this PC and {line}"
+    for row in manifest.get("assets") or []:
+        if not (
+            row.get("install_kind") == "slim"
+            and row.get("requires_ggml_tree") == tree
+            and row.get("runtime_line") == line
+            and (row.get("os"), row.get("arch")) == (system, arch)
+        ):
+            continue
+        sms = _core.normalize_compute_caps(row.get("fast_sms") or [])
+        if llama_sms:
+            sms = [sm for sm in sms if sm in _core.normalize_compute_caps(llama_sms)]
+        if not set(visible) <= set(sms):
+            why = "the small one is not known to be as fast on this graphics card"
+        elif _core.glibc_below(row.get("min_os")):
+            why = f"the small one needs {row['min_os']}"
+        elif not _core.valid_sha256(row.get("sha256")):
+            why = "the small one has no checksum"
+        else:
+            return row, sms
+    raise RuntimeError(why)
+
+
+def _install_slim(
+    target: Path,
+    full_tag: str,
+    tag: str,
+    artifact: dict,
+    paired: tuple[Path, str],
+    sms: list[str],
+    check_cancelled: Optional[Callable[[], None]],
+) -> Path:
+    name = artifact["name"]
+    real = Path(os.path.realpath(target))
+    real.parent.mkdir(parents = True, exist_ok = True)
+    _remove_stale_leftovers(real)
+    staging = Path(tempfile.mkdtemp(prefix = ".sd-cpp-verify-", dir = real.parent))
+    try:
+        archive = staging / ("slim.tar.gz" if name.endswith(".tar.gz") else "slim.zip")
+        print(f"downloading {name} -> {archive}", flush = True)
+        url = _core.release_asset_download_url(DEFAULT_REPO, tag, name)
+        _download(url, archive, check_cancelled = check_cancelled)
+        _verify_sha256(archive, f"sha256:{artifact['sha256']}")
+        if archive.name.endswith(".tar.gz"):
+            _tar_gz_to_zip(archive, staging / "slim.zip")
+            archive = staging / "slim.zip"
+        tree = staging / "tree"
+        tree.mkdir()
+        with zipfile.ZipFile(archive) as zf:
+            _safe_extractall(zf, tree)
+        cli, server = _locate_sd_cli(tree), _locate_sd_server(tree)
+        if cli is None or server is None:
+            raise RuntimeError(f"{name} lacks sd-cli or sd-server")
+        linked = _link_llama_ggml(paired[0], cli.parent, artifact["requires_ggml_sonames"])
+        if sys.platform != "win32":
+            _make_executable(cli)
+            _make_executable(server)
+        _check_slim_runs(cli, server)
+        (tree / OWNERSHIP_MARKER).touch()
+        if real.is_dir():
+            _keep_other_files(real, tree)
+        if check_cancelled is not None:
+            check_cancelled()
+        _core.swap_into_place(tree, real)
+    finally:
+        shutil.rmtree(staging, ignore_errors = True)
+    _write_install_record(
+        target,
+        accelerator = "cuda",
+        repo = DEFAULT_REPO,
+        tag = full_tag,
+        ships_server = True,
+        asset = name,
+        cuda_sms = sms,
+        slim = {
+            "install_kind": "slim",
+            "slim_release_tag": tag,
+            "requires_ggml_tree": artifact["requires_ggml_tree"],
+            "llama_release_tag": paired[1],
+            "linked_libraries": linked,
+        },
+    )
+    installed = target / cli.relative_to(tree)
+    print(f"installed sd-cli -> {installed} on the ggml of llama.cpp {paired[1]}", flush = True)
+    return installed
+
+
+def _link_llama_ggml(llama_bin: Path, dest: Path, required: Sequence[str]) -> list[str]:
+    whisper = _whisper()
+    linked = []
+    for source in sorted(p for p in llama_bin.iterdir() if p.is_file()):
+        name = source.name
+        if _CPU_GGML_RE.match(name) or os.path.lexists(dest / name):
+            continue
+        if name in required or (_SHARED_GGML_RE.match(name) and _LIBRARY_RE.search(name)):
+            whisper._link_or_copy(source, dest / name)
+            linked.append(name)
+    return linked
+
+
+def _studio_env(binary: Path) -> dict:
+    """What Studio starts the program with, so the install check finds the same CUDA runtime."""
+    backend = os.path.join(os.path.dirname(os.path.abspath(__file__)), "backend")
+    if backend not in sys.path:
+        sys.path.append(backend)
+    from core.inference.sd_cpp_engine import runtime_env
+
+    return runtime_env(str(binary))
+
+
+def _check_slim_runs(cli: Path, server: Path) -> None:
+    env = _studio_env(cli)
+    try:
+        started = _run_probe(server, "--help", env)
+        listed = _run_probe(cli, "--list-devices", env)
+    except Exception as exc:  # noqa: BLE001
+        raise SlimRefused(f"the small one does not start ({exc})") from exc
+    for proc in (started, listed):
+        why = loader_refusal(proc.returncode, (proc.stdout or "") + (proc.stderr or ""))
+        code = proc.returncode
+        # As Studio's own check, else each start would install it again.
+        if not why and (code < 0 or code in (126, 127) or code >= 0xC0000000):
+            why = f"exit code {code}"
+        if why:
+            raise SlimRefused(f"the small one does not start ({why})")
+    devices = {line.split("\t")[0].rstrip("0123456789") for line in listed.stdout.splitlines()}
+    if listed.returncode or not {"CUDA", "CPU"} <= devices:
+        raise SlimRefused("the small one does not find the graphics card and the processor")
+
+
+def _keep_other_files(old: Path, tree: Path) -> None:
+    replaced = {*_binary_names(), INSTALL_RECORD}
+
+    def skip(folder: str, names: list[str]) -> list[str]:
+        here = tree / os.path.relpath(folder, old)
+        out = []
+        for name in names:
+            path = os.path.join(folder, name)
+            if os.path.isdir(path) and not os.path.islink(path):
+                gone = os.path.lexists(here / name) and not (here / name).is_dir()
+            else:
+                gone = (
+                    name in replaced
+                    or bool(_LIBRARY_RE.search(name))
+                    or os.path.lexists(here / name)
+                )
+            if gone:
+                out.append(name)
+        return out
+
+    def link(source: str, dest: str) -> None:
+        _whisper()._link_or_copy(Path(source), Path(dest))
+
+    shutil.copytree(old, tree, symlinks = True, ignore = skip, copy_function = link, dirs_exist_ok = True)
+
+
+def _set_shared_files_aside(base: Path, paths: Sequence[Path]) -> None:
+    """Hard links to llama.cpp's files: move them aside rather than write in place."""
+    shared = [p for p in dict.fromkeys(paths) if p.is_file() and p.stat().st_nlink > 1]
+    if not shared:
+        return
+    # Windows refuses to delete a DLL that a running llama.cpp has loaded, but not to move it.
+    aside = Path(tempfile.mkdtemp(prefix = ".sd-cpp-verify-", dir = base.parent))
+    for i, path in enumerate(shared):
+        os.replace(path, aside / f"{i}-{path.name}")
+    shutil.rmtree(aside, ignore_errors = True)
+
+
 def install(
     *,
     install_dir: Optional[Path] = None,
@@ -1669,6 +1976,10 @@ def install(
             f"location (pass a different --install-dir / set the Unsloth sd.cpp install dir)."
         )
     used_repo, release, chosen = _resolve_with_fallback(accelerator, token, cuda_major)
+    if release is not None and chosen and slim_fits(accelerator, used_repo):
+        slim = _try_slim(target, release.get("tag_name"), cuda_major, check_cancelled)
+        if slim is not None:
+            return slim
 
     if release is None or not chosen:
         raise RuntimeError(

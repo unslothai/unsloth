@@ -484,6 +484,25 @@ def _encoder_folder_without_lora(self, save_directory):
     return encoder_dir
 
 
+@contextlib.contextmanager
+def _encoder_saves_only_its_config(encoder):
+    """Writes only the config: a full copy would cost disk, and a loader would take it before the merged shards."""
+
+    def save_pretrained(save_directory, *args, **kwargs):
+        os.makedirs(save_directory, exist_ok = True)
+        encoder.config.save_pretrained(save_directory)
+
+    own = encoder.__dict__.get("save_pretrained")
+    encoder.__dict__["save_pretrained"] = save_pretrained
+    try:
+        yield
+    finally:
+        if own is None:
+            del encoder.__dict__["save_pretrained"]
+        else:
+            encoder.__dict__["save_pretrained"] = own
+
+
 def _remove_lora_files(folder):
     """Drop LoRA files beside merged weights: Transformers 5 re-applies them, Transformers 4 may load the base."""
     from ..save import _LORA_ADAPTER_FILES, _is_main_rank
@@ -1788,8 +1807,13 @@ class FastSentenceTransformer(FastModel):
                     return tokenizer
                 return original_tokenizer_from_pretrained(*args, **kwargs)
 
+            trained_length = None
+
             def return_existing_processor(*args, **kwargs):
+                nonlocal trained_length
                 if is_requested_model_name(args, kwargs):
+                    # Sentence Transformers 6 hands the saved length to the tokenizer instead of keeping it.
+                    trained_length = kwargs.get("model_max_length")
                     return tokenizer
                 return original_processor_from_pretrained(*args, **kwargs)
 
@@ -1904,6 +1928,12 @@ class FastSentenceTransformer(FastModel):
                 max_seq_length = tokenizer.model_max_length
             else:
                 max_seq_length = 512
+
+            # Cap the default at the trained length: the decoder's context may far exceed it.
+            if has_modules_json:
+                length = trained_length or getattr(transformer_module, "max_seq_length", None)
+                if type(length) is int and length > 0:
+                    max_seq_length = min(length, max_seq_length or length)
 
         transformer_module.max_seq_length = max_seq_length
         config_keys = list(getattr(transformer_module, "config_keys", []) or [])
@@ -3480,12 +3510,10 @@ class FastSentenceTransformer(FastModel):
                 return self.push_to_hub_merged(save_directory, tokenizer, save_method, **kwargs)
             save_method = _normalize_save_method(save_method)
             if self.no_modules and save_method not in ("merged_16bit", None):
-                # The no_modules branch below always merges, so "lora" would write full weights for an adapter request.
                 raise NotImplementedError(
                     f"Unsloth: save_method = {save_method!r} is not supported "
                     f"for this SentenceTransformer: no modules.json was found, "
-                    f"so Unsloth falls back to merge_and_unload, which can only "
-                    f"produce 'merged_16bit'."
+                    f"so only 'merged_16bit' is."
                 )
             # Imported here to avoid an import cycle (tests/test_cold_import_order.py).
             from ..save import _is_adapter_save_method
@@ -3503,32 +3531,20 @@ class FastSentenceTransformer(FastModel):
             if save_method is not None:
                 kwargs.setdefault("save_method", save_method)
             encoder_dir = _encoder_folder_without_lora(self, save_directory)
-            self.save_pretrained(save_directory)
+            replaces_encoder = save_method in ("merged_16bit", None) and not kwargs.get("variant")
+            with (
+                _encoder_saves_only_its_config(self[0].auto_model)
+                if replaces_encoder
+                else contextlib.nullcontext()
+            ):
+                self.save_pretrained(save_directory)
             _remove_lora_files(encoder_dir)
 
             if tokenizer is None:
                 tokenizer = kwargs.pop("tokenizer", self.tokenizer)
             else:
                 kwargs.pop("tokenizer", None)
-            if self.no_modules:
-                print("Unsloth: No modules detected. Using standard merge_and_unload for saving...")
-                safe_kwargs = kwargs.copy()
-                unsloth_args = [
-                    "save_method",
-                    "temporary_location",
-                    "maximum_memory_usage",
-                ]
-                for k in unsloth_args:
-                    safe_kwargs.pop(k, None)
-
-                merged_model = self[0].auto_model.merge_and_unload()
-                merged_model.save_pretrained(encoder_dir, **safe_kwargs)
-                if tokenizer is not None:
-                    tokenizer.save_pretrained(encoder_dir)
-            else:
-                self[0].auto_model.save_pretrained_merged(
-                    encoder_dir, tokenizer = tokenizer, **kwargs
-                )
+            self[0].auto_model.save_pretrained_merged(encoder_dir, tokenizer = tokenizer, **kwargs)
 
             try:
                 FastSentenceTransformer._add_unsloth_branding(save_directory)

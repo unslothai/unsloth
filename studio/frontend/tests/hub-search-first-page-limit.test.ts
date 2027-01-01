@@ -127,7 +127,7 @@ function load(hub: ReturnType<typeof fakeHub>) {
       getHfEndpoint: () => "https://huggingface.co",
       useHfEndpoint: () => "https://huggingface.co",
     },
-    "@huggingface/hub": { listModels, modelInfo },
+    "@/lib/hf-hub-client": { listModels, modelInfo },
     "../lib/hf-cache": {
       cachedModelInfo: modelInfo,
       primeCacheFromListing: () => {},
@@ -179,7 +179,7 @@ function load(hub: ReturnType<typeof fakeHub>) {
     at("use-hub-dataset-search.ts"),
     {
       ...stubs,
-      "@huggingface/hub": { listDatasets },
+      "@/lib/hf-hub-client": { listDatasets },
       "../lib/dataset-filters": datasetFilters,
       "./use-hub-model-search": mod,
     },

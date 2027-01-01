@@ -3,7 +3,7 @@
 
 import { getHfEndpoint, useHfEndpoint } from "@/lib/hf-endpoint";
 import type { HubModelType } from "../types";
-import { listDatasets } from "@huggingface/hub";
+import { listDatasets } from "@/lib/hf-hub-client";
 import { datasetModalities, datasetSizeBucket } from "../lib/dataset-filters";
 import { useCallback, useMemo } from "react";
 
@@ -214,20 +214,13 @@ const CURATED_EMPTY_QUERY_DATASET_IDS: Partial<Record<HubModelType, string[]>> =
     "unsloth/LaTeX_OCR",
     "unsloth/llava-instruct-mix-vsft-mini",
     "unsloth/Radiology_mini",
-    "AI4Math/MathVista",
-    "AI4Math/MathVerse",
     "ChongyanChen/VQAonline",
-    "lmms-lab/VQAv2",
     "hezarai/parsynth-ocr-200k",
   ],
   audio: [
-    "MrDragonFox/Elise",
-    "keithito/lj_speech",
     "parler-tts/mls_eng_10k",
-    "parler-tts/libritts-r-filtered-speaker-descriptions",
     "openslr/librispeech_asr",
     "MikhailT/hifi-tts",
-    "mozilla-foundation/common_voice_17_0",
     "facebook/voxpopuli",
     "speechcolab/gigaspeech",
     "kth-tmh/vctk",

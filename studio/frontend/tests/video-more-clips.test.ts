@@ -198,3 +198,43 @@ test("an idle record that keeps a deleted clip's id is not that clip any more", 
   }
   assert.equal(reading.kind, "gone");
 });
+
+test("a round that brings nothing new leaves the waiting clips alone", async (t) => {
+  let queued = job("a", "queued");
+  let sets = 0;
+  const counting = {
+    ...react,
+    useState: (init: unknown) => {
+      const [value, set] = react.useState(init);
+      return [value, (next: unknown) => ((sets += 1), set(next))];
+    },
+  };
+  const { useMoreClips } = loadWithStubs<typeof import("../src/features/video/use-more-clips.ts")>(
+    new URL("../src/features/video/use-more-clips.ts", import.meta.url),
+    {
+      react: counting,
+      "./more-clips": moreClips,
+      "./video-queue": { ...videoQueue, VIDEO_QUEUE_POLL_MS: 1 },
+      "./api": { getVideoQueue: async () => [queued], getVideoGenerateProgress: async () => progress({}) },
+    },
+  );
+  let hook!: ReturnType<typeof useMoreClips>;
+  const view = open(() => {
+    hook = useMoreClips({ onCompleted: () => undefined, onFailed: () => undefined, onLate: () => undefined });
+    return null;
+  });
+  t.after(() => view.close());
+  const rounds = async () => {
+    sets = 0;
+    await new Promise((done) => setTimeout(done, 40));
+    await view.settle();
+    return sets;
+  };
+  await view.settle();
+  hook.add("a", "a fox", { position: 2, etaSeconds: 90 });
+  await view.settle();
+  assert.equal(await rounds(), 0);
+  queued = { ...queued, queue_position: 1, eta_seconds: 60 };
+  assert.equal(await rounds(), 1);
+  assert.deepEqual([hook.clips[0].position, hook.clips[0].etaSeconds], [1, 60]);
+});

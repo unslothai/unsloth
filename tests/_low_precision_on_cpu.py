@@ -6,7 +6,7 @@ import sys
 
 import torch
 
-CALLS = {"fp8": 0, "int8": 0}
+CALLS = {"fp8": 0, "int8": 0, "fp8_lora": 0}
 
 
 def _to_float8_tensors(model):
@@ -62,12 +62,17 @@ def loader(load, kind):
         if load_in_fp8:
             _to_float8_tensors(model)
         if float8_training:
-            assert float8_training == "int8_lora", float8_training
-            float8.mark_fp8_lora(model, float8.INT8_LORA_RECIPE)
+            recipes = {"int8_lora": float8.INT8_LORA_RECIPE, "fp8_lora": float8.FP8_LORA_RECIPE}
+            float8.mark_fp8_lora(model, recipes[float8_training])
         return model, tokenizer
 
     wrapped = onthefly_quant.onthefly_lowbit_load(tp_env.tensor_parallel_env_load(from_pretrained))
-    return wrapped, dict(load_in_fp8 = True) if kind == "fp8" else dict(load_in_8bit = "int8")
+    asked = {
+        "fp8": dict(load_in_fp8 = True),
+        "int8": dict(load_in_8bit = "int8"),
+        "fp8_lora": dict(float8_training = "fp8_lora"),
+    }
+    return wrapped, asked[kind]
 
 
 def before_training(model, kind):
@@ -87,5 +92,18 @@ def before_training(model, kind):
             return product(*args, **kwargs)
 
         int8_lora.int8_lora_fwd = counted
+        return len(float8_training.enable_fp8_lora(model, allow_cpu = True))
+    if kind == "fp8_lora":
+        from unsloth.kernels import fp8_lora
+        from unsloth.models import float8_training
+
+        def rows(a, b, scale_a, scale_b, dtype, fast_accum):
+            CALLS["fp8_lora"] += 1
+            return ((a.float() * scale_a) @ (b.float() * scale_b)).to(dtype)
+
+        fp8_lora._MIN_ROWS = 0
+        fp8_lora._scaling_for = lambda device: "row"
+        fp8_lora._rowwise_ok = lambda dtype, device: True
+        fp8_lora._rowwise_scaled_mm = rows
         return len(float8_training.enable_fp8_lora(model, allow_cpu = True))
     return sum(type(p).__name__ == "Float8Tensor" for p in model.parameters())

@@ -68,6 +68,7 @@ import { FIND_SKIP_ATTRIBUTE, requestFind } from "@/features/find-in-page";
 import { registerZoomScope } from "@/features/interface-zoom";
 import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { useLocale, useT } from "@/i18n";
+import { isImeKey } from "@/lib/ime-key";
 import { isTauri } from "@/lib/api-base";
 import { ChevronDownStandardIcon, ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { asPng, copyToClipboard, copyToClipboardFrom } from "@/lib/copy-to-clipboard";
@@ -530,6 +531,7 @@ function TabRenameInput({ tab, title }: { tab: BrowserTab; title: string }) {
       onBlur={(event) => finish(event.currentTarget.value)}
       onKeyDown={(event) => {
         event.stopPropagation();
+        if (isImeKey(event.nativeEvent)) return;
         if (event.key === "Enter") finish(event.currentTarget.value);
         else if (event.key === "Escape") finish(null);
       }}

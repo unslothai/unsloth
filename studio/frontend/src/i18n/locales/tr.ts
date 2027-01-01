@@ -1240,6 +1240,13 @@ export const tr = {
       "Ses modeli gibi başka bir Unsloth modeli ekran kartının belleğini kullanıyor. Onu bellekten kaldırın veya CPU'da çalıştırın, ardından sohbet modelini yeniden yükleyin.",
     reloadDescription:
       "Ekran kartının belleği yeniden boş, ancak modelin bir kısmı hâlâ sistem RAM'inde. Tam hıza dönmek için modeli yeniden yükleyin.",
+    pictureTitle: "Resimler şu anda yavaş",
+    pictureDescription:
+      "Başka bir program ekran kartının belleğini kullanıyor; resimleri orada okumak için {mib} MiB eksik. O programı kapatın, sonraki resim yine hızlı olur.",
+    pictureOwnDescription:
+      "Başka bir Unsloth modeli ekran kartının belleğini kullanıyor; resimleri orada okumak için {mib} MiB eksik. Onu bellekten kaldırın, sonraki resim yine hızlı olur.",
+    pictureNoRoomDescription:
+      "Bu modelin resimleri okuyan bölümü, modelin yanında ekran kartına sığmıyor: {mib} MiB eksik. Resimleri işlemci okuyor.",
   },
   chatMenu: {
     more: "Sohbet seçenekleri",
@@ -3253,7 +3260,7 @@ export const tr = {
           "Bir API isteğinde adı geçen ve henüz indirilmemiş bir GGUF'yi indirin. Bu durumda API anahtarı olan herkes disk alanını ve bant genişliğini kullanabilir.",
         idleUnload: "Boştayken otomatik bellekten kaldır",
         idleUnloadDescription:
-          "Bu kadar saniye boşta kaldıktan sonra VRAM'i boşaltın. 0 modeli yüklü tutar, en az 60.",
+          "Bu kadar saniye boşta kaldıktan sonra VRAM'i boşaltın. Sonraki mesaj modeli yeniden yükler. 0 modeli yüklü tutar, en az 60.",
         idleSecondsAriaLabel:
           "Boştayken otomatik bellekten kaldırma süresi (saniye)",
         mediaEnable: "Görüntü ve video modelini isteğe göre değiştir",
@@ -3266,8 +3273,6 @@ export const tr = {
         mediaIdleSecondsAriaLabel:
           "Görüntü ve video için boştayken otomatik bellekten kaldırma süresi (saniye)",
         mediaIdlePaused: "Modeli GPU belleğinde tut açıkken duraklatılır.",
-        idleNeedsEnable: "Önce Modeli isteğe göre değiştir seçeneğini açın.",
-        idleActiveViaEnv: "UNSLOTH_MODEL_IDLE_TTL aracılığıyla etkin.",
         loadError: "Otomatik model değiştirme ayarları yüklenemedi.",
         saveError: "Otomatik model değiştirme ayarları kaydedilemedi.",
         idleError: "Modeli yüklü tutmak için 0 veya en az 60 saniye girin.",
@@ -4259,7 +4264,7 @@ export const tr = {
         keepResident: "Modeli GPU belleğinde tut",
         keepResidentDescription: "İstemler arasında VRAM'de kalır.",
         keepResidentHint:
-          "Model yüklü kaldığı sürece ağırlıkları sistem RAM'ine geri vermez. Boşta otomatik bellekten kaldırmayı kapatır; ağırlıklar ana bilgisayar RAM'inde bulunduğunda (birleşik bellek veya kısmi GPU aktarımı) işletim sisteminin bunları disk belleğine atıp bir sonraki isteminizde yeniden yüklememesi için --mlock seçeneğini de iletir.",
+          "Model yüklü kaldığı sürece ağırlıkları sistem RAM'ine geri vermez. Boşta otomatik bellekten kaldırmayı kapatır; ağırlıklar ana bilgisayar RAM'inde bulunduğunda (birleşik bellek veya kısmi GPU aktarımı) işletim sisteminin bunları disk belleğine atıp bir sonraki isteminizde yeniden yüklememesi için --mlock seçeneğini de iletir. Bilgisayar uyku moduna geçtiğinde Windows yine de modeli RAM'e taşıyabilir.",
         noRamReserve: "Model için sistem RAM'i ayırma",
         noRamReserveDescription:
           "Model ağırlıkları için tutulan ana bilgisayar RAM'ini azaltın.",

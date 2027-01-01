@@ -1256,6 +1256,13 @@ export const nl = {
       "Een ander Unsloth-model, zoals het spraakmodel, gebruikt het geheugen van de videokaart. Haal het uit het geheugen of voer het uit op de CPU en laad daarna het chatmodel opnieuw.",
     reloadDescription:
       "Het geheugen van de videokaart is weer vrij, maar een deel van het model staat nog in het werkgeheugen. Laad het model opnieuw om de volle snelheid terug te krijgen.",
+    pictureTitle: "Afbeeldingen zijn nu traag",
+    pictureDescription:
+      "Een ander programma gebruikt het geheugen van de videokaart, waardoor er {mib} MiB ontbreekt om daar afbeeldingen te lezen. Sluit het en de volgende afbeelding gaat weer snel.",
+    pictureOwnDescription:
+      "Een ander Unsloth-model gebruikt het geheugen van de videokaart, waardoor er {mib} MiB ontbreekt om daar afbeeldingen te lezen. Haal het uit het geheugen en de volgende afbeelding gaat weer snel.",
+    pictureNoRoomDescription:
+      "Het deel van dit model dat afbeeldingen leest, past niet naast het model op de videokaart: er ontbreekt {mib} MiB. De processor leest ze nu.",
   },
   chatMenu: {
     more: "Chatopties",
@@ -3285,7 +3292,7 @@ export const nl = {
           "Een GGUF ophalen die in een API-verzoek wordt genoemd en nog niet is gedownload. Iedereen met een API-sleutel kan dan schijfruimte en bandbreedte gebruiken.",
         idleUnload: "Automatisch ontladen bij inactiviteit",
         idleUnloadDescription:
-          "VRAM vrijmaken na dit aantal seconden inactiviteit. 0 houdt het model geladen, minimaal 60.",
+          "VRAM vrijmaken na dit aantal seconden inactiviteit. Het volgende bericht laadt het model opnieuw. 0 houdt het model geladen, minimaal 60.",
         idleSecondsAriaLabel:
           "Seconden tot automatisch ontladen bij inactiviteit",
         mediaEnable: "Afbeeldings- en videomodel wisselen per verzoek",
@@ -3299,8 +3306,6 @@ export const nl = {
           "Seconden tot automatisch ontladen bij inactiviteit voor afbeelding en video",
         mediaIdlePaused:
           "Gepauzeerd zolang Model in GPU-geheugen houden aan staat.",
-        idleNeedsEnable: "Schakel eerst Model wisselen per verzoek in.",
-        idleActiveViaEnv: "Actief via UNSLOTH_MODEL_IDLE_TTL.",
         loadError:
           "Kan de instellingen voor automatisch van model wisselen niet laden.",
         saveError:
@@ -4302,7 +4307,7 @@ export const nl = {
         keepResident: "Model in GPU-geheugen houden",
         keepResidentDescription: "Tussen prompts in VRAM blijven.",
         keepResidentHint:
-          "De gewichten niet teruggeven aan het systeem-RAM zolang het model geladen blijft. Schakelt automatisch ontladen bij inactiviteit uit, en wanneer de gewichten wel in het host-RAM staan (unified memory of een gedeeltelijke GPU-offload), wordt ook --mlock doorgegeven, zodat het besturingssysteem ze niet kan wegschrijven en bij je volgende prompt opnieuw hoeft te uploaden.",
+          "De gewichten niet teruggeven aan het systeem-RAM zolang het model geladen blijft. Schakelt automatisch ontladen bij inactiviteit uit, en wanneer de gewichten wel in het host-RAM staan (unified memory of een gedeeltelijke GPU-offload), wordt ook --mlock doorgegeven, zodat het besturingssysteem ze niet kan wegschrijven en bij je volgende prompt opnieuw hoeft te uploaden. Windows kan het model nog steeds naar het RAM verplaatsen als de pc in slaapstand gaat.",
         noRamReserve: "Geen systeem-RAM reserveren voor het model",
         noRamReserveDescription:
           "Minder host-RAM vasthouden voor modelgewichten.",

@@ -25,7 +25,11 @@ import core.inference.diffusion_prequant_cache as quant_cache  # noqa: E402
 import core.inference.gpu_arbiter as gpu_arbiter  # noqa: E402
 import core.inference.video as V  # noqa: E402
 import core.inference.video_families as video_families  # noqa: E402
-from test_video_routes import _FakeBackend, client as video_client  # noqa: E402, F401
+from test_video_routes import (  # noqa: E402, F401
+    _ample_cpu_host_ram,
+    _FakeBackend,
+    client as video_client,
+)
 
 A14B, WAN21 = "Wan-AI/Wan2.2-T2V-A14B-Diffusers", "Wan-AI/Wan2.1-T2V-14B-Diffusers"
 COMMIT = "b" * 40
@@ -565,6 +569,75 @@ def test_the_stored_floors_are_the_measured_ones(tmp_path, family):
         assert stored == pytest.approx(
             V._measured_floor_mib(fam, folder, memory = memory, **asked), rel = 0.01
         )
+
+
+@pytest.mark.parametrize("kind", ["pipeline", "gguf"])
+@pytest.mark.parametrize(
+    "family, card, too_small",
+    [
+        ("wan2.2-ti2v-5b", 6, True),
+        ("wan2.2-ti2v-5b", 8, False),
+        ("wan2.2-t2v-a14b", 4, True),
+        ("wan2.2-t2v-a14b", 6, False),
+        # Needs 5.6 GiB as a GGUF: a 6 GB card that runs nothing else has them.
+        ("ltx-2.5", 6, False),
+    ],
+)
+def test_a_card_smaller_than_the_least_of_a_model_is_refused_also_for_its_gguf(
+    pc, tmp_path, family, card, too_small, kind
+):
+    pc.card, pc.card_free = card, 1  # What else uses the card now can be closed.
+    fam = next(f for f in video_families._FAMILIES if f.name == family)
+    reason = V._card_never_holds(
+        fam,
+        _config_folder(tmp_path, family),
+        kind = kind,
+        transformer_quant = None,
+        base = None,
+        text_encoder_quant = None,
+        speed_mode = None,
+        memory_mode = None,
+        loras_active = False,
+        gpu_ordinal = None,
+        wait = False,
+    )
+    assert (reason is not None) is too_small
+    assert not too_small or CARD_REFUSAL in reason
+
+
+def test_an_encoder_read_to_its_last_layer_counts_all_of_them(tmp_path):
+    from core.inference.planned_card_floor import least_pipeline
+
+    small = {"d_model": 32, "d_kv": 8, "d_ff": 64, "num_layers": 2, "num_heads": 4}
+    index = {
+        "text_encoder": ["transformers", "UMT5EncoderModel"],
+        "text_encoder_2": ["transformers", "Qwen2Model"],
+    }
+    configs = {
+        "text_encoder": {"model_type": "umt5", "vocab_size": 64, **small},
+        "text_encoder_2": {
+            "model_type": "qwen2",
+            "vocab_size": 64,
+            "hidden_size": 32,
+            "intermediate_size": 64,
+            "num_hidden_layers": 2,
+            "num_attention_heads": 4,
+            "num_key_value_heads": 4,
+        },
+    }
+    for name, config in configs.items():
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "config.json").write_text(json.dumps(config))
+    (tmp_path / "model_index.json").write_text(json.dumps(index))
+    pipe = least_pipeline(
+        tmp_path, kind = "pipeline", torch_dtype = torch.bfloat16, dense_denoiser = False, unused = ()
+    )
+    for name, per_value in {"text_encoder": 0.5, "text_encoder_2": 0}.items():
+        linears = [m for m in pipe.components[name].modules() if isinstance(m, torch.nn.Linear)]
+        assert linears
+        for layer in linears:
+            counted = getattr(layer.weight, memory_module.CARD_BYTES_ATTR)
+            assert counted == max(1, int(layer.weight.numel() * per_value)), name
 
 
 def test_every_class_of_a_released_model_reads_the_same_from_its_source():

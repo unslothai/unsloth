@@ -11,6 +11,7 @@ import {
   readStory,
   storyWayFor,
 } from "../src/features/audio/story/story-text.ts";
+import { cpuNow } from "./helpers/cpu-clock.ts";
 
 const said = (story: Story) =>
   story.chapters.flatMap(({ paragraphs }) =>
@@ -248,9 +249,9 @@ test("a book is read at once", () => {
   const book = Array.from({ length: 6000 }, (_, i) =>
     i % 2 ? `"And a reply to it, number ${i}."` : `"Line ${i} is here," said ${i % 4 ? "Iris" : "Walter"}. "It goes on for a while."`,
   ).join("\n\n");
-  const started = performance.now();
+  const started = cpuNow();
   assert.equal(readStory(book).cast.length, 3);
-  assert.ok(performance.now() - started < 2000);
+  assert.ok(cpuNow() - started < 2000);
 });
 
 test("documents lose the lines that belong to their pages", () => {

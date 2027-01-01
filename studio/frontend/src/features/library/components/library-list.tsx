@@ -186,15 +186,18 @@ interface ItemRowProps {
   favoriteMarks: boolean;
 }
 
-function ItemRow({ order, ...row }: ItemRowProps & { order: number }) {
+const ItemRow = memo(function ItemRow({
+  order,
+  ...row
+}: ItemRowProps & { order: number; day: string }) {
   const placeholder = useRef<HTMLDivElement>(null);
-  if (useBuilt(placeholder, order) === "built") return <BuiltItemRow {...row} day={currentDay()} />;
+  if (useBuilt(placeholder, order) === "built") return <BuiltItemRow {...row} />;
   return (
     <div ref={placeholder} className="py-2">
       <div className="size-9" />
     </div>
   );
-}
+});
 
 const BuiltItemRow = memo(function BuiltItemRow({
   item,
@@ -203,7 +206,7 @@ const BuiltItemRow = memo(function BuiltItemRow({
   onToggle,
   activity,
   favoriteMarks,
-}: ItemRowProps & { /** A row drawn yesterday is dated again. */ day: string }) {
+}: ItemRowProps & { day: string }) {
   const t = useT();
   const actions = useLibraryActions();
   const target = useMemo<LibraryTarget>(() => ({ kind: "item", item }), [item]);
@@ -307,6 +310,7 @@ export function LibraryList({
   ];
   const allSelected = targets.length > 0 && targets.every((t) => selection.has(targetKey(t)));
   const selecting = selection.size > 0;
+  const day = currentDay();
 
   return (
     <div>
@@ -379,6 +383,7 @@ export function LibraryList({
             activity={lastUsed(item.updatedAt, item.openedAt)}
             favoriteMarks={favoriteMarks}
             order={index}
+            day={day}
           />
         ))}
       </div>

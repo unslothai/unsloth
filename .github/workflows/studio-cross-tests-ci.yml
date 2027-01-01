@@ -192,7 +192,7 @@ jobs:
           pip install unsloth_zoo "$(grep -m1 -E '^trl==' requirements/extras-no-deps.txt)"
           python -m pytest -q --tb=short --timeout=330 tests/test_decision_training.py tests/test_early_stopping.py \
             tests/test_drafter_effective_labels.py \
-            tests/test_training_offload_optimizer_async_checkpoint.py::test_progress_callback_overrides_on_save_only_for_gguf
+            tests/test_training_offload_optimizer_async_checkpoint.py
 
       - name: Backend tests that need unsloth_zoo
         if: '!cancelled()'
@@ -210,6 +210,7 @@ jobs:
             tests/test_dataset_preview_role_aliases.py \
             tests/test_token_preview.py \
             tests/test_token_preview_gguf.py \
+            tests/test_first_tokenizer_repairs.py \
             tests/test_inkling2_studio_training.py \
             tests/test_gguf_training_pricing.py \
             tests/test_hf_xet_fallback.py \
@@ -217,7 +218,8 @@ jobs:
             tests/test_drafter_training.py \
             tests/test_training_fp8_lora_gemm_stats.py \
             tests/test_load_download_repos_mapper.py \
-            tests/test_vram_estimation_gpt_oss.py
+            tests/test_vram_estimation_gpt_oss.py \
+            tests/test_export_lora_training_precision.py
 
       - name: Studio vs Core parity on tiny models
         if: '!cancelled()'

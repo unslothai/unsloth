@@ -7,6 +7,7 @@
 !smoke_test.py
 !smoke_test_rocm.py
 !fetch_llama_prebuilt.py
+!uv_wait.py
 !supervisord.conf
 !studio_launch.sh
 !studio_launch_rocm.sh
