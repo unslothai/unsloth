@@ -184,7 +184,12 @@ def test_a_lora_that_transformers_added_stays(tmp_path, method):
     from peft import LoraConfig
 
     model = _model(0.5)
-    model.add_adapter(LoraConfig(r = 2, target_modules = ["q_proj"]))
+    try:
+        model.add_adapter(LoraConfig(r = 2, target_modules = ["q_proj"]))
+    except ValueError as error:
+        if "PEFT" not in str(error):
+            raise
+        pytest.skip(str(error))  # Transformers 5.27 asks for PEFT 0.22 here
     tokenizer = types.SimpleNamespace(
         save_pretrained = lambda *args, **kwargs: None, padding_side = "right"
     )
