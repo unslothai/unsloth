@@ -28,6 +28,7 @@ jobs:
     permissions:
       contents: write
       issues: write
+      pull-requests: read
     env:
       BRANCH: ci/node-pins
       PINS: studio/node_prebuilt_pins.json
