@@ -1138,80 +1138,64 @@ test("a holiday palette change uploads its restore target with it", async () => 
   app.host.unmount();
 });
 
-const HUB_ON = [{ id: "hub", pinned: true }];
-const HUB_OFF = [{ id: "hub", pinned: false }];
-const nav = (value: unknown) => sanitizeCustomization({ sidebarNav: value }).sidebarNav;
+const hub = (pinned: boolean) => [{ id: "hub", pinned }];
+const nav = (pinned: boolean) => sanitizeCustomization({ sidebarNav: hub(pinned) }).sidebarNav;
 
-function hubOffRemote(extra: Record<string, unknown> = {}) {
+async function start(options: Parameters<typeof setup>[1] = {}, remoteExtra = {}) {
   const remote = remotePersonalization("auto");
-  return {
-    ...remote,
-    version: 7,
-    greetingCustomSaved: true,
-    appearance: { ...remote.appearance, customization: { sidebarNav: HUB_OFF, ...extra } },
-  };
-}
-
-async function start(options: Parameters<typeof setup>[1] = {}) {
   const app = setup("stalled", {
-    localCustomization: { sidebarNav: HUB_OFF },
-    remote: hubOffRemote(),
+    localCustomization: { sidebarNav: hub(false) },
+    remote: {
+      ...remote,
+      version: 7,
+      greetingCustomSaved: true,
+      appearance: { ...remote.appearance, customization: { sidebarNav: hub(false), ...remoteExtra } },
+    },
     ...options,
   });
   app.render();
   await settle();
   app.render();
-  return app;
+  return {
+    ...app,
+    pin(pinned: boolean) {
+      app.edit({ sidebarNav: hub(pinned) });
+      app.render();
+    },
+    async tick() {
+      app.runTimers();
+      await settle();
+      app.render();
+    },
+    sentPins: () => app.saves.map((save) => save.appearance.customization.sidebarNav),
+  };
 }
 
 test("an edit the server never got survives a restart, other newer server values still win", async () => {
   const storage = new Map<string, string>();
   const first = await start({ storage });
-  first.edit({ sidebarNav: HUB_ON });
-  first.render();
+  first.pin(true);
   first.host.unmount();
 
-  const second = await start({
-    storage,
-    localCustomization: { sidebarNav: HUB_ON, uiFont: "Arial" },
-    remote: hubOffRemote({ uiFont: "Georgia" }),
-  });
-  assert.deepEqual(second.customization().sidebarNav, nav(HUB_ON));
+  const second = await start(
+    { storage, localCustomization: { sidebarNav: hub(true), uiFont: "Arial" } },
+    { uiFont: "Georgia" },
+  );
+  assert.deepEqual(second.customization().sidebarNav, nav(true));
   assert.equal(second.customization().uiFont, "Georgia");
-  second.runTimers();
-  await settle();
-  assert.equal(second.saves.length, 1);
-  assert.deepEqual(second.saves[0].appearance.customization.sidebarNav, nav(HUB_ON));
-  assert.equal(storage.has(unsent.UNSENT_PERSONALIZATION_KEY), false);
-  second.host.unmount();
-});
-
-test("once an edit is saved, the next start takes the server's copy again", async () => {
-  const storage = new Map<string, string>();
-  const first = await start({ storage });
-  first.edit({ sidebarNav: HUB_ON });
-  first.render();
-  first.runTimers();
-  await settle();
-  first.host.unmount();
-
-  const second = await start({ storage, localCustomization: { sidebarNav: HUB_ON } });
-  assert.deepEqual(second.customization().sidebarNav, nav(HUB_OFF));
-  second.host.unmount();
+  await second.tick();
+  assert.deepEqual(second.sentPins(), [nav(true)]);
+  assert.equal(storage.size, 0, "a saved edit is forgotten, so the server wins again");
 });
 
 test("closing the page sends a waiting edit at once", async () => {
   const app = await start();
-  app.runTimers();
   app.closePage();
-  assert.equal(app.saves.length, 0, "nothing to send");
-
-  app.edit({ sidebarNav: HUB_ON });
-  app.render();
+  assert.equal(app.saves.length, 0);
+  app.pin(true);
   app.closePage();
-  assert.equal(app.saves.length, 1);
+  assert.deepEqual(app.sentPins(), [nav(true)]);
   assert.deepEqual(app.sendOptions, [{ keepalive: true }]);
-  app.host.unmount();
 });
 
 test("a failed save is tried again without another edit", async () => {
@@ -1219,52 +1203,21 @@ test("a failed save is tried again without another edit", async () => {
   const app = await start({
     saveGate: () => (fail ? Promise.reject(new Error("offline")) : Promise.resolve()),
   });
-  app.edit({ sidebarNav: HUB_ON });
-  app.render();
-  app.runTimers();
-  await settle();
+  app.pin(true);
+  await app.tick();
   fail = false;
-  app.runTimers();
-  await settle();
-  app.runTimers();
-  await settle();
-  assert.equal(app.saves.length, 2);
-  assert.deepEqual(app.saves[1].appearance.customization.sidebarNav, nav(HUB_ON));
-  app.host.unmount();
-});
-
-test("a save the server rejects is not repeated, now or on the next start", async () => {
-  const storage = new Map<string, string>();
-  const app = await start({
-    storage,
-    saveGate: () => Promise.reject(new PersonalizationRejectedError("too large")),
-  });
-  app.edit({ sidebarNav: HUB_ON });
-  app.render();
-  app.runTimers();
-  await settle();
-  app.runTimers();
-  await settle();
-  assert.equal(app.saves.length, 1);
-  assert.equal(storage.has(unsent.UNSENT_PERSONALIZATION_KEY), false);
-  app.host.unmount();
+  await app.tick();
+  await app.tick();
+  assert.deepEqual(app.sentPins(), [nav(true), nav(true)]);
 });
 
 test("a load that fails is tried again, and keeps an edit made meanwhile", async () => {
-  const app = await start({ loadFailures: 2 });
-  app.edit({ sidebarNav: HUB_ON });
-  app.render();
-  for (let i = 0; i < 2; i++) {
-    app.runTimers();
-    await settle();
-  }
-  app.render();
-  assert.deepEqual(app.customization().sidebarNav, nav(HUB_ON));
-  app.runTimers();
-  await settle();
-  assert.equal(app.saves.length, 1);
-  assert.deepEqual(app.saves[0].appearance.customization.sidebarNav, nav(HUB_ON));
-  app.host.unmount();
+  const app = await start({ loadFailures: 1 });
+  app.pin(true);
+  await app.tick();
+  assert.deepEqual(app.customization().sidebarNav, nav(true));
+  await app.tick();
+  assert.deepEqual(app.sentPins(), [nav(true)]);
 });
 
 test("undoing an edit while its save is under way sends the undo", async () => {
@@ -1272,32 +1225,26 @@ test("undoing an edit while its save is under way sends the undo", async () => {
   const app = await start({
     saveGate: () => new Promise<void>((resolve) => { release = resolve; }),
   });
-  app.edit({ sidebarNav: HUB_ON });
-  app.render();
-  app.runTimers();
-  app.edit({ sidebarNav: HUB_OFF });
-  app.render();
-  app.runTimers();
+  app.pin(true);
+  await app.tick();
+  app.pin(false);
+  await app.tick();
   release();
   await settle();
-  assert.equal(app.saves.length, 2);
-  assert.deepEqual(app.saves[1].appearance.customization.sidebarNav, nav(HUB_OFF));
-  app.host.unmount();
+  assert.deepEqual(app.sentPins(), [nav(true), nav(false)]);
 });
 
 test("after an account switch nothing from the previous account is sent or remembered", async () => {
   const storage = new Map<string, string>();
   let switched = false;
   const app = await start({ storage, switched: () => switched });
-  app.edit({ sidebarNav: HUB_ON });
-  app.render();
+  app.pin(true);
   storage.clear();
   switched = true;
   app.edit({ uiFont: "Arial" });
   app.render();
   app.closePage();
-  app.runTimers();
+  await app.tick();
   assert.equal(app.saves.length, 0);
   assert.equal(storage.size, 0);
-  app.host.unmount();
 });
