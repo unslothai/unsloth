@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Windows: sd.cpp reads the free memory of an NVIDIA card without what other programs hold on it."""
 
 import base64
 import ctypes
@@ -22,10 +21,8 @@ from utils.paths import path_utils
 
 MIB = 1024 * 1024
 TOTAL = 32_607
-BLIND = (
-    30_991  # what the engine printed on an RTX 5090 in every run, with and without other programs
-)
-EMPTY = 31_261  # really free there with the engine started and nothing else but the desktop
+BLIND = 30_991
+EMPTY = 31_261
 
 
 class _Nvml:
@@ -72,7 +69,6 @@ def card(monkeypatch, request):
 
 @pytest.fixture
 def server(monkeypatch):
-    """A server whose process only prints sd.cpp's plan; ``launches`` are the extra arguments of each start."""
     server = srv.SdCppServer("/x/sd-server")
     server.launches, server.kills, server.plan = [], [], {"CUDA0": BLIND}
     server.backends = {"CUDA0"}
@@ -92,7 +88,6 @@ def _start(server, **kwargs):
     return server.launches
 
 
-# The desktop and a browser hold 0.3 to 1.5 GB, of which EMPTY has 0.5 GB already.
 @pytest.mark.parametrize("held", [0, 500, 1000, BLIND - EMPTY + 1200])
 def test_a_desktop_changes_nothing(card, server, held):
     card.free[0] = EMPTY - held
@@ -113,7 +108,6 @@ def test_the_limit_is_what_is_really_free_less_the_engines_own_reserve(card, ser
     "free, cap", [(EMPTY, None), (EMPTY - 1400, None), (12_969, "12.16"), (3_000, "2.42")]
 )
 def test_weights_in_ram_without_a_plan_line(card, server, free, cap):
-    """``--offload-to-cpu``, the usual start without PyTorch: sd.cpp prints no plan."""
     server.plan = {}
     card.free[0] = free
     assert _start(server, offload = ["--offload-to-cpu"])[1:] == (
@@ -168,7 +162,6 @@ def test_each_card_gets_its_own_number(card, server, monkeypatch):
     card.free = {0: EMPTY, 1: 9_000}
     server.plan = {"CUDA0": BLIND, "CUDA1": BLIND}
     assert _start(server)[-1] == ["--max-vram", "CUDA0=8.28,CUDA1=29.76"]
-    # A replica's mask names one card.
     server.plan = {"CUDA0": BLIND}
     server.launches.clear()
     assert _start(server, env = {"CUDA_VISIBLE_DEVICES": "1"}) == [[]]
@@ -200,11 +193,10 @@ def _draw(
     order = SQUARE,
     fails = False,
 ):
-    """One order: the check before it, sd.cpp's lines at its peak, what it keeps. True = a new start is wanted."""
     server.order = order
     changed = server.room_changed()
     if changed:
-        card.free[0], card.held = card.free[0] + card.held, 0  # the old engine is gone first
+        card.free[0], card.held = card.free[0] + card.held, 0
         server.start(SdCppModelFiles(diffusion_model = "m.gguf"))
     others = card.free[0] + card.held
 
@@ -228,7 +220,6 @@ def _draw(
 
 @pytest.fixture
 def drawn(card, server, monkeypatch):
-    """Two pictures on an empty card; the engine takes 12,000 MiB and keeps 12,000."""
     card.held = 0
     _start(server)
     draw = functools.partial(_draw, card, server, monkeypatch)
@@ -247,7 +238,7 @@ def test_chat_model_that_comes_and_goes_beside_a_model_that_fits(card, server, d
 
 
 def test_chat_model_beside_a_model_that_does_not_fit_any_more(card, server, drawn):
-    card.free[0] -= 19_000  # 12,261 MiB are left for an engine that takes 12,000 and needs 512 more
+    card.free[0] -= 19_000
     assert drawn(takes = 11_500, keeps = 11_500)
     assert server.room_cap == "11.47"
 
@@ -297,13 +288,12 @@ def test_before_the_first_picture_every_change_counts(card, server, monkeypatch)
     card.free[0] = 19_000
     draw = functools.partial(_draw, card, server, monkeypatch, takes = 6_000)
     assert draw(fails = True)
-    card.free[0] = EMPTY  # the picture before was stopped: nobody knows what the model needs
+    card.free[0] = EMPTY
     assert draw()
     assert server.launches[-1] == []
 
 
 def test_a_program_that_came_during_an_order_counts_for_the_next(card, server, drawn):
-    # The engine itself keeps the same 12,000 MiB; the rest is a game that started meanwhile.
     assert not drawn(takes = 12_000 + 19_000, keeps = 12_000 + 19_000)
     card.held = 12_000
     assert drawn(takes = 11_000)

@@ -926,7 +926,6 @@ _engine_cards: dict[tuple[Optional[str], int], tuple[str, int]] = {}
 
 
 def _engine_card(ordinal: int, mask: Optional[str]) -> Optional[tuple[str, int]]:
-    """The card that a program started with this CUDA_VISIBLE_DEVICES (None: ours) calls ``ordinal``."""
     key = (mask, ordinal)
     if key in _engine_cards:
         return _engine_cards[key]
@@ -959,7 +958,6 @@ def _engine_card(ordinal: int, mask: Optional[str]) -> Optional[tuple[str, int]]
 
 
 def wddm_engine_memory_mib(device: str, mask: Optional[str] = None) -> Optional[tuple[int, int]]:
-    """(free, total) MiB of the whole card that sd.cpp calls ``device`` (CUDA0); None outside WDDM or when unknown."""
     if not wddm_hides_others() or not device[4:].isdigit():
         return None
     card = _engine_card(int(device[4:]), mask)

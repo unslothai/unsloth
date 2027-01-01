@@ -78,27 +78,21 @@ _AUTO_FIT_DEVICE_FREE_RE = re.compile(
     r"^\[I\]\s+(\S+)\s.*\bfree\s+([0-9]+)\s*MiB,\s*budget\s+[0-9]+\s*MiB\b"
 )
 
-# What sd.cpp keeps of the free memory it reads. Its buffers come to about this much more than its budget (RTX 5090).
 _ENGINE_KEEPS_MIB = 512
-# Short by up to this much is the desktop and a browser (up to about 1.5 GB held): sd.cpp plans alone, as before.
+# Short by up to this much is the desktop and a browser: sd.cpp then plans alone, as before.
 _DESKTOP_SHORT_MIB = 1200
 # With the weights in RAM sd.cpp prints no plan: CUDA then counts this much of an empty card as not free (RTX 5090).
 _CUDA_KEEPS_BACK_MIB = 1616
 _BACKEND_RE = re.compile(r"\bInitializing backend: (CUDA\d+)\b")
-# Between two orders, a smaller change of the free memory is not worth reading the weights again.
 _ROOM_CHANGED_MIB = 2048
 _ROOM_SETTLE_S = 0.25
-# A driver that does not answer must not hold up a picture. The first reading may have to ask nvidia-smi.
 _ROOM_READ_S = 1.0
 _ROOM_FIRST_READ_S = 30.0
-# Lines that sd.cpp prints while a part of the model and its buffers are on the card.
 _ON_CARD_RE = re.compile(
     r"\bcompute buffer size: .*\(VRAM\)|\bprepared params backend buffers \(.*, VRAM\)|\|\s*\d+/\d+ - "
 )
-# "[V] qwen3vl using 51 segments": the limit is too small for this part in one piece.
 _GRAPH_CUT_RE = re.compile(r"\busing (?:[2-9]|\d{2,}) segments\b")
 
-# Auto-fit line per module: "... -> compute MTL0, params MTL0" (or cpu, disk).
 _AUTO_FIT_MODULE_RE = re.compile(r"-> compute (\S+), params (\S+)")
 
 # Short of RAM, a CPU decode drops the model first; the next request reads it from disk again.
@@ -184,16 +178,12 @@ class SdCppServer:
         self._resident_params_vram_gb: Optional[float] = None
         self._planned_free_vram_mib: dict[str, int] = {}
         self._cuda_devices: set[str] = set()
-        # Free MiB as sd.cpp reads them, by its device name.
         self._engine_reads_mib: dict[str, int] = {}
-        # Windows: False starts sd.cpp without a limit for what other programs hold.
         self.limit_to_room = True
-        # The --max-vram that this start got for other programs.
         self.room_cap: Optional[str] = None
         self._budgets_in_use: Optional[dict[str, int]] = None
         self._room_mib: dict[str, int] = {}
         self._idle_free_mib: dict[str, int] = {}
-        # (kind, pixels, pixels of its input images) of the order that runs next; None = unknown.
         self.order: Optional[tuple[Any, int, int]] = None
         self._forget_orders()
         self._card_mask: Optional[str] = None
@@ -325,14 +315,12 @@ class SdCppServer:
             launch(extra_args = extra_args)
             cap = self._cap_for_other_programs([*(offload or []), *(extra_args or [])])
             if cap is not None:
-                # No weights are read yet: they come with the first render.
                 self._kill_locked()
                 self.lora_copies = KeptLoraCopies()  # the first process closed its own
                 launch(extra_args = [*(extra_args or []), "--max-vram", cap])
                 self.room_cap = cap
 
     def _read_free_mib(self, timeout: float = _ROOM_READ_S) -> dict[str, int]:
-        """Free MiB on the whole card, by sd.cpp's device name; empty when unknown or not needed."""
         from utils.hardware.nvidia import wddm_engine_memory_mib, wddm_hides_others
 
         planned, mask = self._planned_free_vram_mib, self._card_mask
@@ -346,7 +334,7 @@ class SdCppServer:
         def read() -> None:
             try:
                 found.append({name: wddm_engine_memory_mib(name, mask) for name in names})
-            except Exception as exc:  # noqa: BLE001 - an unreadable card keeps sd.cpp's own plan
+            except Exception as exc:  # noqa: BLE001
                 logger.debug("sd_cpp.other_programs: %s", exc)
 
         self._room_reader = threading.Thread(target = read, daemon = True, name = "sd-cpp-card-memory")
@@ -360,7 +348,6 @@ class SdCppServer:
         return {name: free for name, (free, _total) in cards.items()}
 
     def _room_budgets(self, room: dict[str, int]) -> Optional[dict[str, int]]:
-        """MiB per card that sd.cpp may plan with, or None where its own plan fits."""
         reads = self._engine_reads_mib
         if all(free >= reads[name] - _DESKTOP_SHORT_MIB for name, free in room.items()):
             return None
@@ -371,7 +358,6 @@ class SdCppServer:
         }
 
     def _cap_for_other_programs(self, flags: list[str]) -> Optional[str]:
-        """``--max-vram`` where other programs hold card memory that sd.cpp does not see (NVIDIA under WDDM)."""
         if not self.limit_to_room or "--max-vram" in flags or not explicit_vram_budget_enabled():
             return None
         try:
@@ -383,7 +369,7 @@ class SdCppServer:
                 again = self._read_free_mib()
                 room = {name: max(free, again.get(name, 0)) for name, free in room.items()}
                 budgets = self._room_budgets(room)
-        except Exception as exc:  # noqa: BLE001 -- an unreadable card keeps sd.cpp's own plan
+        except Exception as exc:  # noqa: BLE001
             logger.debug("sd_cpp.other_programs: %s", exc)
             return None
         self._room_mib = room
@@ -414,7 +400,6 @@ class SdCppServer:
 
     def _forget_orders(self) -> None:
         self._orders_done: list[tuple[Any, int, int]] = []
-        # The most that an order took of each card, and the lowest free reading of the running one.
         self._peak_mib: dict[str, int] = {}
         self._low_free_mib: dict[str, int] = {}
         self._graph_was_cut = False
@@ -431,7 +416,6 @@ class SdCppServer:
                 self._low_free_mib[name] = min(free, self._low_free_mib.get(name, free))
 
     def _order_is_known(self) -> bool:
-        """Whether an order of this kind and at least this size has run on this engine."""
         if self.order is None:
             return False
         kind, *size = self.order
@@ -441,12 +425,11 @@ class SdCppServer:
         )
 
     def _note_order(self, finished: bool) -> None:
-        """After an order: what it took, and the free memory from which the next change is counted."""
         if not self._room_mib:
             return
         try:
             idle = self._read_free_mib()
-        except Exception:  # noqa: BLE001 - the next order goes by the older reading
+        except Exception:  # noqa: BLE001
             idle = {}
         low, self._low_free_mib = self._low_free_mib, {}
         if idle.keys() != self._room_mib.keys():
@@ -476,7 +459,6 @@ class SdCppServer:
         )
 
     def room_changed(self) -> bool:
-        """Whether a new start pays, as other programs took or gave back card memory since the last order."""
         if not self.watches_room:
             return False
         try:
@@ -545,7 +527,7 @@ class SdCppServer:
             native_speed = native_speed,
             threads = threads,
             scratch_dir = self._scratch_dir,
-            verbose = True,  # sd-server prints the per-step sampling lines we parse
+            verbose = True,
             extra_args = list(extra_args or []),
             accelerator = binary_accelerator(self.binary),
             rng = rng,
@@ -579,7 +561,6 @@ class SdCppServer:
 
         # Spawn in the drain thread: PR_SET_PDEATHSIG is bound to the creating thread on Linux.
         def _own_process() -> None:
-            # Nothing in _graceful_shutdown unloads this engine, so gate every spawn on shutdown.
             if is_process_shutting_down():
                 self._spawn_error = RuntimeError("Unsloth is shutting down; not starting sd-server")
                 spawned.set()
@@ -596,7 +577,7 @@ class SdCppServer:
                     **windows_hidden_subprocess_kwargs(),
                     **child_popen_kwargs(),
                 )
-            except Exception as exc:  # noqa: BLE001 -- surface the spawn failure to start()
+            except Exception as exc:  # noqa: BLE001
                 self._spawn_error = exc
                 spawned.set()
                 return
@@ -609,9 +590,9 @@ class SdCppServer:
                 try:
                     proc.kill()
                     proc.wait(timeout = 5)
-                except Exception:  # noqa: BLE001 - the reap is best-effort
+                except Exception:  # noqa: BLE001
                     pass
-                # Keep the record if kill/wait raised: it is the last thing that could reap the child.
+                # Forget the pid only once the child is gone: the record is the last thing that could reap it.
                 if proc.poll() is not None:
                     forget_pid(proc.pid)
                 else:

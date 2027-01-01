@@ -2257,7 +2257,7 @@ def cuda_mem_get_info(device: Any = None) -> tuple[int, int]:
 def cuda_mem_get_info_beside_others(device: Any = None) -> tuple[int, int]:
     """``cuda_mem_get_info`` less what other programs hold where WDDM hides it. To place weights, never to refuse."""
     free, total = cuda_mem_get_info(device)
-    # A plan's reading is the whole card's already, and asking PyTorch would open the card.
+    # A plan's reading is the whole card's already: nothing more to subtract.
     others = 0 if cuda_media_plan() else other_programs_mib(device)
     return max(0, int(free) - (others << 20)), int(total)
 

@@ -261,7 +261,6 @@ def test_minimax_h3_image_moves_to_ram_beside_other_programs_and_is_not_refused(
     alone = h3i.plan_placement(host_gb = 200.0, **args)
     beside = h3i.plan_placement(host_gb = 200.0, others_gb = 30.0, **args)
     assert alone.placement != h3i.PLACE_STREAM and beside.placement == h3i.PLACE_STREAM
-    # Too little RAM to stream: the load goes on as if it were alone, and Windows makes the room.
     tight = h3i.plan_placement(host_gb = 18.0, **args)
     assert h3i.plan_placement(host_gb = 18.0, others_gb = 30.0, **args).placement == tight.placement
     with pytest.raises(RuntimeError):

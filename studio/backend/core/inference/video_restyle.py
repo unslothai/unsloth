@@ -841,7 +841,6 @@ class RestyleRunner:
             except RuntimeError as exc:
                 from core.inference.sd_cpp_args import is_vram_refusal_text, metal_te_cpu_rung
 
-                # Refused under the limit for other programs' memory: once more without it, Windows then pages.
                 limited = bool(getattr(server, "room_cap", None)) and is_vram_refusal_text(str(exc))
                 # The text encoder on Metal hit an op ggml-metal cannot run: once more with it on the CPU.
                 if self._cancel.is_set() or not (

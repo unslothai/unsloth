@@ -2010,7 +2010,6 @@ def _choose_layout(
 
 
 def plan_placement(*, others_gb: float = 0.0, **kwargs: Any) -> H3ImagePlan:
-    """``others_gb``: card memory of other programs, which moves more of the model to RAM but refuses nothing."""
     vram_gb = kwargs.get("vram_gb")
     if others_gb > 0 and vram_gb is not None:
         try:
@@ -5169,7 +5168,6 @@ def device_budgets(device: Any) -> tuple[Optional[float], Optional[float]]:
 
 
 def other_programs_gb(device: Any) -> float:
-    """What ``device_budgets`` misses: card memory of other programs under WDDM."""
     import torch
 
     from .diffusion_memory import cuda_media_plan, other_programs_mib

@@ -3392,7 +3392,6 @@ class H3NativeServerSlot:
             return True
 
     def lift_room_limit(self, error: str) -> bool:
-        """A clip refused under the limit for other programs' memory: once more without it, Windows then pages."""
         from .sd_cpp_args import is_vram_refusal_text
 
         if not getattr(self._server, "room_cap", None) or not is_vram_refusal_text(error):

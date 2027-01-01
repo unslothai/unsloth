@@ -3926,7 +3926,6 @@ def _order_size(
     scale: float,
     loras: Any,
 ) -> Optional[tuple[tuple, int, int]]:
-    """(kind, pixels, pixels of the reference images) of an order, for what it takes of the card; None = unknown."""
     import base64
     import io
 
@@ -3941,7 +3940,7 @@ def _order_size(
         size = max((width or 0) * (height or 0), pixels(redraw) if redraw else 0)
         kind = (*kind, redraw is not None, tuple(sorted(name for name, _weight in loras or ())))
         return kind, int(size * scale * scale) * max(1, batch_size), sum(map(pixels, references))
-    except Exception:  # noqa: BLE001 - an unreadable image is refused further on
+    except Exception:  # noqa: BLE001
         return None
 
 
