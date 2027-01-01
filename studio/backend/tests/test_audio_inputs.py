@@ -12,6 +12,7 @@ import os
 import sys
 import time
 import wave
+from pathlib import Path
 from urllib.parse import quote
 
 import av
@@ -673,6 +674,99 @@ def test_uploads_never_push_out_a_transcripts_recording(monkeypatch):
     third = save(800.0, kept = True)
     audio_inputs.sweep()
     assert here(first, second, third) == [False, True, True]
+
+
+@pytest.fixture
+def transcribed(monkeypatch):
+    """Saves a recording the way Transcribe does: upload, working copy, transcript."""
+    clock = [time.time()]
+    monkeypatch.setattr(audio_inputs, "_now", lambda: clock[0])
+
+    def save(
+        seconds,
+        freq = 300.0,
+        copy = True,
+    ):
+        clock[0] += 10
+        recording = _save(encode("wav", "pcm_s16le", 48000, "stereo", seconds, freq))["id"]
+        source = audio_inputs.resolve_source({"input_id": recording})
+        working = audio_inputs.prepared_path(source, 16000) if copy else None
+        if working:
+            os.utime(working, (clock[0], clock[0]))
+        clock[0] += 10
+        audio_inputs.hold(recording, True)
+        return source.path, working
+
+    save.clock = clock
+    return save
+
+
+def _bytes(*paths):
+    return sum(path.stat().st_size for path in paths)
+
+
+def test_a_saved_recording_stays_when_only_a_working_copy_is_too_much(transcribed):
+    first, first_copy = transcribed(0.5, 300.0)
+    second, second_copy = transcribed(0.5, 400.0)
+    memo, _ = transcribed(0.1, 500.0, copy = False)
+    cap = _bytes(first, second, second_copy, memo)
+    assert audio_inputs.sweep(byte_cap = cap) == 0
+    assert first.exists() and second.exists() and memo.exists()
+    assert not first_copy.exists() and second_copy.exists()
+    source = audio_inputs.resolve_source({"input_id": first.stem})
+    assert audio_inputs.prepared_path(source, 16000) == first_copy and first_copy.is_file()
+
+    # Both originals alone: the copy of the newer recording goes too.
+    assert audio_inputs.sweep(byte_cap = _bytes(first, second, memo)) == 0
+    assert first.exists() and second.exists() and not second_copy.exists()
+
+
+def test_recordings_that_do_not_fit_by_themselves_still_lose_the_oldest(transcribed):
+    first, first_copy = transcribed(0.5, 300.0)
+    second, second_copy = transcribed(0.5, 400.0)
+    assert audio_inputs.sweep(byte_cap = _bytes(first, second) - 1) == 1
+    assert not first.exists() and not first_copy.exists()
+    assert second.exists() and second_copy.exists(), "no copy is given up for nothing"
+
+
+def test_making_room_never_costs_a_smaller_recording_that_fits(transcribed):
+    small, _ = transcribed(0.25, 300.0, copy = False)
+    big, _ = transcribed(1.0, 400.0)
+    newest, _ = transcribed(0.5, 500.0, copy = False)
+    assert audio_inputs.sweep(byte_cap = _bytes(newest, big)) == 1
+    assert small.exists() and newest.exists() and not big.exists()
+
+
+def test_a_working_copy_that_a_run_reads_is_not_taken(transcribed):
+    first, first_copy = transcribed(0.5, 300.0)
+    second, second_copy = transcribed(0.5, 400.0)
+    clock = transcribed.clock
+    clock[0] += 60
+    os.utime(first_copy, (clock[0], clock[0]))  # Translate starts on the older recording
+    clock[0] += 60
+    cap = _bytes(first, second) + 1000
+    assert audio_inputs.sweep(byte_cap = cap) == 0
+    assert first.exists() and first_copy.exists() and second.exists()
+    assert not second_copy.exists()
+    clock[0] += audio_inputs._IN_USE_SECONDS + 60
+    assert audio_inputs.sweep(byte_cap = cap) == 0
+    assert first.exists() and not first_copy.exists() and second.exists()
+
+
+def test_a_working_copy_that_windows_will_not_delete_costs_no_recording(transcribed, monkeypatch):
+    first, first_copy = transcribed(0.5, 300.0)
+    second, second_copy = transcribed(0.5, 400.0)
+    real = Path.unlink
+
+    def unlink(path, *args, **kwargs):
+        if path == first_copy:
+            raise PermissionError("The process cannot access the file")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    assert audio_inputs.sweep(byte_cap = _bytes(first, second, second_copy)) == 0
+    assert first.exists() and first_copy.exists() and second.exists()
+    assert not second_copy.exists()
 
 
 def test_a_kept_recording_lets_go_of_its_working_copy_after_a_day(monkeypatch):

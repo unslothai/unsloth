@@ -53,6 +53,8 @@ MAX_RATE = 48000
 _NAME_MAX = 255
 _STALE_TMP_SECONDS = 60 * 60
 _IN_USE_SECONDS = 60 * 60
+# Between "this working copy is there" and its new time, the sweep must not take it.
+_COPY_LOCK = threading.Lock()
 
 
 def transcribe_max_seconds() -> int:
@@ -145,6 +147,13 @@ def _read_sidecar(path: Path) -> Optional[dict[str, Any]]:
 def _touched(meta: dict[str, Any]) -> float:
     try:
         return float(meta.get("touched_at") or meta.get("created_at_epoch") or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _seconds(meta: dict[str, Any]) -> float:
+    try:
+        return max(0.0, float(meta["duration_s"]))
     except (TypeError, ValueError):
         return 0.0
 
@@ -705,6 +714,69 @@ def _mtime(path: Path) -> float:
         return 0.0
 
 
+@dataclass
+class _Recording:
+    """An input that a saved transcript plays."""
+
+    id: str
+    bytes: int
+    copies: list[Path]
+    # A working copy used after this time may still be read by a run.
+    used_since: float
+
+    def in_use(self, copy: Path) -> bool:
+        return _mtime(copy) > self.used_since
+
+    def size(self) -> int:
+        return self.bytes + sum(map(_size, self.copies))
+
+    def least(self) -> int:
+        return self.bytes + sum(_size(c) for c in self.copies if self.in_use(c))
+
+    def drop_copy(self, copy: Path) -> int:
+        """The bytes this freed. Windows refuses a file that is open."""
+        with _COPY_LOCK:
+            size = _size(copy)
+            if self.in_use(copy):
+                return 0
+            try:
+                copy.unlink(missing_ok = True)
+            except OSError:
+                return 0
+        return size
+
+
+def _sweep_recordings(
+    directory: Path, recordings: list[_Recording], byte_cap: int, keep: Optional[str]
+) -> tuple[int, int]:
+    """(removed, bytes left), newest first. A working copy can be made again, a recording cannot."""
+    stay: list[_Recording] = []
+    over: list[_Recording] = []
+    total = 0
+    for recording in recordings:
+        size = recording.size()
+        if total and total + size > byte_cap and recording.id != keep:
+            over.append(recording)
+            continue
+        stay.append(recording)
+        total += size
+    removed = 0
+    least = sum(recording.least() for recording in stay)
+    for recording in over:
+        used = any(map(recording.in_use, recording.copies))
+        if used or least + recording.least() <= byte_cap:
+            stay.append(recording)
+            least += recording.least()
+            total += recording.size()
+        else:
+            removed += _remove(directory, recording.id)
+    for recording in reversed(stay):
+        for copy in recording.copies:
+            if total > byte_cap:
+                total -= recording.drop_copy(copy)
+    return removed, total
+
+
 def sweep(
     *,
     keep: Optional[str] = None,
@@ -717,7 +789,8 @@ def sweep(
         directory = inputs_dir()
         now = _now()
         removed = 0
-        live: list[tuple[bool, float, str, int]] = []
+        live: list[tuple[float, str, int]] = []
+        recordings: list[tuple[float, _Recording]] = []
         derived = _derived_index(directory)
         for sidecar in directory.glob("*.json"):
             input_id = sidecar.stem
@@ -734,17 +807,25 @@ def sweep(
                     if _mtime(copy) + ttl <= now:
                         with contextlib.suppress(OSError):
                             copy.unlink(missing_ok = True)
-            size = _size(directory / f"{input_id}.wav") + sum(map(_size, copies))
-            live.append((kept, _touched(meta), input_id, size))
+            touched, size = _touched(meta), _size(directory / f"{input_id}.wav")
+            if kept:
+                # Saving the transcript set the time, so an older copy has done its work.
+                longest_run = _IN_USE_SECONDS + _seconds(meta)
+                used_since = max(touched, now - longest_run)
+                recordings.append((touched, _Recording(input_id, size, copies, used_since)))
+            else:
+                live.append((touched, input_id, size + sum(map(_size, copies))))
+        recordings.sort(key = lambda row: (row[0], row[1].id), reverse = True)
+        gone, held = _sweep_recordings(directory, [r for _, r in recordings], byte_cap, keep)
+        removed += gone
         live.sort(reverse = True)
-        running = {True: 0, False: 0}
-        for kept, touched, input_id, size in live:
-            alone = kept or now - touched < _IN_USE_SECONDS
-            used = running[kept] if alone else sum(running.values())
-            if running[kept] and used + size > byte_cap and input_id != keep:
+        running = 0
+        for touched, input_id, size in live:
+            used = running if now - touched < _IN_USE_SECONDS else running + held
+            if running and used + size > byte_cap and input_id != keep:
                 removed += _remove(directory, input_id)
                 continue
-            running[kept] += size
+            running += size
         for path in directory.iterdir():
             name = path.name
             age = now - _mtime(path)
@@ -865,9 +946,10 @@ def prepared_path(
     layout = "stereo" if stereo else "mono"
     stem = source.path.stem if source.kind == "input" else f"{prefix}{source.id}"
     dst = inputs_dir() / f"{stem}.{int(rate)}.{layout}{cap}.wav"
-    if dst.is_file() and _mtime(dst) >= _mtime(source.path):
-        os.utime(dst)
-        return dst
+    with _COPY_LOCK:
+        if dst.is_file() and _mtime(dst) >= _mtime(source.path):
+            os.utime(dst)
+            return dst
     transcode(
         source.path,
         dst,
