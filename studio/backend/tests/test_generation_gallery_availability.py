@@ -192,6 +192,23 @@ def test_a_connected_providers_picture_is_refused_before_it_is_paid(page, pictur
     assert not orders
 
 
+def test_the_chat_tool_is_refused_before_it_swaps_the_chat_model_out(pictures, monkeypatch):
+    from core.inference import chat_media_swap, generate_image_tool, media_chat_tools
+
+    swaps = []
+    monkeypatch.setattr(media_chat_tools, "media_chat_status", lambda _task: None)
+    monkeypatch.setattr(media_chat_tools, "server_loop", object)
+    monkeypatch.setattr(chat_media_swap, "swap_enabled", lambda: True)
+    monkeypatch.setattr(
+        generate_image_tool, "_run_with_swap", lambda *_args: swaps.append(1) or "drawn"
+    )
+    pictures.leave()
+    said = generate_image_tool.run_generate_image({"prompt": "a sloth"}, workdir = "")
+    assert said.startswith("Error: The Images folder") and not swaps
+    pictures.come_back()
+    assert generate_image_tool.run_generate_image({"prompt": "a sloth"}, workdir = "") == "drawn"
+
+
 def test_missing_videos_folder_is_refused_before_a_model_switch(
     client, backend, movies, monkeypatch
 ):  # noqa: F811
