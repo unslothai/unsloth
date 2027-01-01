@@ -25,6 +25,7 @@ def test_mode_and_depth_come_from_the_built_flags():
 def test_extras_depth_wins_over_the_built_one():
     flags = ["--spec-type", "draft-mtp", "--spec-draft-n-max", "2"]
     assert _served_spec(flags, ["--draft-max=4"]) == ("draft-mtp", 4)
+    assert _served_spec(flags, ["--spec-draft-n-max", "0"]) == ("draft-mtp", 0)
 
 
 def test_auto_falling_back_to_ngram_reports_ngram():

@@ -12739,7 +12739,9 @@ def _served_spec(
     kind = mode(extra_args) or mode(spec_flags)
     if not kind or not any(t in kind for t in ("draft", "mtp")):
         return kind, None
-    depth = _extra_args_spec_draft_n_max(extra_args) or _extra_args_spec_draft_n_max(spec_flags)
+    depth = _extra_args_spec_draft_n_max(extra_args)
+    if depth is None:
+        depth = _extra_args_spec_draft_n_max(spec_flags)
     return kind, depth
 
 
