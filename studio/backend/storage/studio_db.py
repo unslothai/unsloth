@@ -2783,18 +2783,14 @@ def json_text(value, **kwargs) -> str:
     return text
 
 
-# One literal start: searching a long chat stays cheaper than reading it.
-_HALF_EMOJI = re.compile(
-    r"\\ud(?:[89ab][0-9a-f]{2}(?!\\ud[c-f])|(?<!\\ud[89ab][0-9a-f]{2}\\ud)[c-f])"
-)
-
-
 def load_json(text: str):
     """Without half emojis: one would fail every answer that holds it, the export of all chats too."""
     data = json.loads(text)
-    if _HALF_EMOJI.search(text) is None:
+    if "\\ud" not in text:
         return data
-    return json.loads(valid_unicode(json.dumps(data, ensure_ascii = False)))
+    plain = json.dumps(data, ensure_ascii = False)
+    whole = valid_unicode(plain)
+    return data if whole is plain else json.loads(whole)
 
 
 def _json_loads(value: str | None, fallback):
@@ -5854,7 +5850,7 @@ def upsert_chat_message(
             ("attachments", attachments_json),
             ("metadata", metadata_json),
         ):
-            if text is not None and _HALF_EMOJI.search(text) is not None:
+            if text is not None and "\\ud" in text:
                 reconciled = {**reconciled, key: load_json(text)}
         return reconciled
     except Exception:
