@@ -159,7 +159,6 @@ _ROWS = [{"input_ids": [5, 6]}, {"input_ids": [7, 8, 9]}]
 
 @pytest.fixture(params = ["enable_padding_free_metadata", "enable_sample_packing"])
 def _text_trainer(request):
-    """A trainer whose TRL text collator one of Unsloth's automatic choices made padding-free."""
     import unsloth
 
     if getattr(unsloth, "DEVICE_TYPE", None) == "mlx":
@@ -197,7 +196,6 @@ def test_predict_gets_one_row_per_text(_text_trainer):
     assert batch.keys() == plain.keys()
     assert all(torch.equal(batch[name], plain[name]) for name in plain)
 
-    # Training goes on with its own collator, in packed batches.
     assert _text_trainer.data_collator is trained
     after = trained(_ROWS)
     assert after["input_ids"].tolist() == [[5, 6, 7, 8, 9]]
@@ -208,7 +206,6 @@ def test_predict_gets_one_row_per_text(_text_trainer):
 def test_only_evaluation_that_needs_logits_is_padded(_text_trainer):
     packed = _text_trainer.data_collator
     assert _text_trainer.get_eval_dataloader(_ROWS) is packed
-    # Metrics given after the trainer was built, which a notebook does to try one.
     _text_trainer.compute_metrics = lambda prediction: {}
     assert _text_trainer.get_eval_dataloader(_ROWS)(_ROWS)["input_ids"].shape == (2, 3)
     _text_trainer.args.prediction_loss_only = True

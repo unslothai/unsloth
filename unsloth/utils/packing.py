@@ -510,7 +510,6 @@ def _collate_one_row_per_example(padded, packed, examples: Sequence[dict]):
 
 
 def one_row_per_example(collator):
-    """A padded copy of a text collator that Unsloth made padding-free, or None for any other collator."""
     attributes = getattr(collator, "__dict__", {})
     wrapped = ("_unsloth_padding_free_lengths_wrapped", "_unsloth_packing_wrapped")
     if not getattr(collator, "padding_free", False) or not any(map(attributes.get, wrapped)):

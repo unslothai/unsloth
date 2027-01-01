@@ -398,7 +398,6 @@ def _unpacked_for_evaluation(trainer):
                 unpacked._padding_free = False
             else:
                 unpacked = one_row_per_example(packed)
-                # A loss needs no row per text, so loss-only evaluation keeps its faster packed batches.
                 if (
                     unpacked is None
                     or trainer.args.prediction_loss_only
@@ -2872,7 +2871,6 @@ def _patch_sft_trainer_auto_packing(trl_module):
             setattr(trainer_args, "padding_free", False)
 
         collator = getattr(self, "data_collator", None)
-        # TRL's text collator also has `padding_free`; only the automatic packing below unpacks its evaluation.
         if isinstance(collator, UnslothVisionDataCollator) and collator.padding_free:
             reason = _collator_packing_conflict(self, eval_logits_wanted, forward_rejects_packing)
             if reason is None:
