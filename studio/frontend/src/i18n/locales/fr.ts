@@ -5776,13 +5776,13 @@ export const fr = {
       streaming: {
         label: "Activer le streaming",
         description:
-          "Utilisez les jeux de données textuels de Hugging Face en streaming au lieu de les télécharger.",
+          "Lisez les jeux de données textuels de Hugging Face ou de fichiers locaux pendant l'entraînement, au lieu de télécharger ou de préparer d'abord toutes les données.",
         unavailable: "Streaming indisponible. Pour l'activer :",
         completionsUnavailable:
           "Indisponible lorsque le streaming du jeu de données est activé.",
         blockers: {
           source:
-            "Utilisez un jeu de données Hugging Face (pas un téléversement local ni une source S3).",
+            "Utilisez un jeu de données Hugging Face ou local (pas une source S3).",
           maxSteps:
             "Définissez le nombre max d'étapes > 0 : les jeux de données en streaming n'ont pas de longueur connue.",
           trainOnCompletions:

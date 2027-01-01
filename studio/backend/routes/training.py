@@ -2943,10 +2943,15 @@ async def _admit_training_request(
     _validate_training_platform(request)
 
     if request.dataset_streaming:
-        if not request.hf_dataset:
+        if request.s3_config is not None:
             raise HTTPException(
                 status_code = 400,
-                detail = "dataset_streaming requires hf_dataset; streaming is not supported for local datasets.",
+                detail = "dataset_streaming is not supported with S3 datasets; remove s3_config.",
+            )
+        if bool(request.hf_dataset) == bool(request.local_datasets):
+            raise HTTPException(
+                status_code = 400,
+                detail = "dataset_streaming requires either hf_dataset or local_datasets.",
             )
         if request.is_dataset_image or request.is_dataset_audio:
             raise HTTPException(
@@ -2970,28 +2975,21 @@ async def _admit_training_request(
             )
         if evaluation_enabled(request.eval_steps):
             train_split = request.train_split or "train"
-            if not request.eval_split or request.eval_split == train_split:
+            if request.local_datasets:
+                # A folder can hold a train and an eval split, one file cannot.
+                if not request.local_eval_datasets or any(
+                    path in request.local_datasets and os.path.isfile(path)
+                    for path in request.local_eval_datasets
+                ):
+                    raise HTTPException(
+                        status_code = 422,
+                        detail = "dataset_streaming with evaluation requires separate local_eval_datasets.",
+                    )
+            elif not request.eval_split or request.eval_split == train_split:
                 raise HTTPException(
                     status_code = 422,
                     detail = "dataset_streaming with evaluation requires a separate eval_split.",
                 )
-        # HF's loader cannot stream local datasets or S3 sources.
-        if request.local_datasets:
-            raise HTTPException(
-                status_code = 400,
-                detail = (
-                    "dataset_streaming is HF-only; remove local_datasets / S3 source. "
-                    "Streaming is not supported with local file paths."
-                ),
-            )
-        if request.s3_config is not None:
-            raise HTTPException(
-                status_code = 400,
-                detail = (
-                    "dataset_streaming is HF-only; remove local_datasets / S3 source. "
-                    "Streaming is not supported with S3 datasets."
-                ),
-            )
         if request.dataset_known_cached or request.dataset_local_path:
             raise HTTPException(
                 status_code = 422,

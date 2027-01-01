@@ -128,6 +128,20 @@ def test_mlx_streams_a_hub_dataset(tmp_path):
     assert any("Streaming dataset" in s for s in events.statuses())
 
 
+def test_mlx_streams_a_local_dataset(tmp_path):
+    rows = _rows(tmp_path)
+    evals = tmp_path / "eval.jsonl"
+    evals.write_bytes(rows.read_bytes())
+    events, _ = _train(
+        tmp_path,
+        "stream_local",
+        local_eval_datasets = [str(evals)],
+        eval_steps = 0.5,
+        dataset_streaming = True,
+    )
+    assert any("Streaming local files" in s for s in events.statuses())
+
+
 def _chats(tmp_path, cut):
     """10 chats that fit, and `cut` more whose answer starts past the maximum length."""
     path = tmp_path / f"chats_{cut}.jsonl"

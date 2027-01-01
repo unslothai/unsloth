@@ -6056,13 +6056,13 @@ export const pl = {
       streaming: {
         label: "Włącz strumieniowanie",
         description:
-          "Strumieniuj tekstowe zbiory danych Hugging Face zamiast je pobierać.",
+          "Odczytuj tekstowe zbiory danych z Hugging Face lub plików lokalnych podczas treningu, zamiast najpierw pobierać lub przygotowywać wszystkie dane.",
         unavailable: "Strumieniowanie niedostępne. Aby je włączyć:",
         completionsUnavailable:
           "Niedostępne, gdy włączone jest strumieniowanie zbioru danych.",
         blockers: {
           source:
-            "Użyj zbioru danych Hugging Face (a nie przesłanego pliku lokalnego ani źródła S3).",
+            "Użyj zbioru danych Hugging Face lub lokalnego (a nie źródła S3).",
           maxSteps:
             "Ustaw Maks. liczba kroków > 0 — strumieniowane zbiory danych nie mają znanej długości.",
           trainOnCompletions: "Wyłącz „Tylko odpowiedzi asystenta”.",

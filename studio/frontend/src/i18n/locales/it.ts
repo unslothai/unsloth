@@ -5850,13 +5850,13 @@ export const it = {
       streaming: {
         label: "Attiva lo streaming",
         description:
-          "Esegui lo streaming dei dataset di testo di Hugging Face invece di scaricarli.",
+          "Leggi i dataset di testo da Hugging Face o da file locali durante l'addestramento, invece di scaricare o preparare prima tutti i dati.",
         unavailable: "Streaming non disponibile. Per attivarlo:",
         completionsUnavailable:
           "Non disponibile mentre lo streaming del dataset è attivo.",
         blockers: {
           source:
-            "Usa un dataset Hugging Face, non un caricamento locale o un'origine S3.",
+            "Usa un dataset Hugging Face o locale, non un'origine S3.",
           maxSteps:
             "Imposta Step massimi > 0: la lunghezza dei dataset in streaming non è nota.",
           trainOnCompletions: 'Disattiva "Solo completamenti dell’assistente".',

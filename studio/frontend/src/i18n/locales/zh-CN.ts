@@ -5600,12 +5600,12 @@ export const zhCN = {
       streaming: {
         label: "启用流式传输",
         description:
-          "以流式方式读取 Hugging Face 文本数据集，而不是先将其下载。",
+          "在训练时读取 Hugging Face 或本地文件中的文本数据集，而不是先下载或准备全部数据。",
         unavailable: "无法使用流式传输。若要启用：",
         completionsUnavailable: "启用数据集流式传输时不可用。",
         blockers: {
           source:
-            "请使用 Hugging Face 数据集（不能是本地上传或 S3 来源）。",
+            "请使用 Hugging Face 或本地数据集（不能是 S3 来源）。",
           maxSteps: "将最大步数设为大于 0——流式数据集的长度未知。",
           trainOnCompletions: "关闭“仅助手回复”。",
           evalSplit:

@@ -6056,13 +6056,13 @@ export const nl = {
       streaming: {
         label: "Streamen inschakelen",
         description:
-          "Hugging Face-tekstdatasets streamen in plaats van ze te downloaden.",
+          "Lees tekstdatasets van Hugging Face of uit lokale bestanden tijdens het trainen, in plaats van eerst alle gegevens te downloaden of voor te bereiden.",
         unavailable: "Streamen niet beschikbaar. Zo schakel je het in:",
         completionsUnavailable:
           "Niet beschikbaar terwijl het streamen van datasets is ingeschakeld.",
         blockers: {
           source:
-            "Gebruik een Hugging Face-dataset (geen lokale upload of S3-bron).",
+            "Gebruik een Hugging Face-dataset of een lokale dataset (geen S3-bron).",
           maxSteps:
             "Stel Max. stappen > 0 in — gestreamde datasets hebben geen bekende lengte.",
           trainOnCompletions: "Schakel “Alleen assistentaanvullingen” uit.",

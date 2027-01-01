@@ -5648,13 +5648,13 @@ export const ja = {
       streaming: {
         label: "ストリーミングを有効化",
         description:
-          "Hugging Face のテキストデータセットをダウンロードせずにストリーミングします。",
+          "Hugging Face またはローカルファイルのテキストデータセットを、先にすべてダウンロードまたは準備するのではなく、トレーニング中に読み込みます。",
         unavailable: "ストリーミングを利用できません。有効にするには:",
         completionsUnavailable:
           "データセットのストリーミングが有効な間は利用できません。",
         blockers: {
           source:
-            "Hugging Face データセットを使用してください（ローカルアップロードや S3 ソースは使用できません）。",
+            "Hugging Face またはローカルのデータセットを使用してください（S3 ソースは使用できません）。",
           maxSteps:
             "最大ステップ数を 0 より大きく設定してください。ストリーミングデータセットの長さは事前に分かりません。",
           trainOnCompletions:

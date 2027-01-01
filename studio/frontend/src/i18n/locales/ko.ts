@@ -5665,13 +5665,13 @@ export const ko = {
       streaming: {
         label: "스트리밍 활성화",
         description:
-          "Hugging Face 텍스트 데이터셋을 다운로드하지 않고 스트리밍합니다.",
+          "모든 데이터를 먼저 다운로드하거나 준비하는 대신 학습하는 동안 Hugging Face 또는 로컬 파일의 텍스트 데이터셋을 읽습니다.",
         unavailable: "스트리밍을 사용할 수 없습니다. 활성화하려면:",
         completionsUnavailable:
           "데이터셋 스트리밍이 활성화된 동안에는 사용할 수 없습니다.",
         blockers: {
           source:
-            "Hugging Face 데이터셋을 사용하세요(로컬 업로드 또는 S3 소스는 사용할 수 없음).",
+            "Hugging Face 또는 로컬 데이터셋을 사용하세요(S3 소스는 사용할 수 없음).",
           maxSteps:
             "최대 스텝을 0보다 크게 설정하세요. 스트리밍 데이터셋은 길이를 미리 알 수 없습니다.",
           trainOnCompletions: '"어시스턴트 응답만"을 끄세요.',

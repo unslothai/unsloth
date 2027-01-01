@@ -6075,13 +6075,13 @@ export const es419 = {
       streaming: {
         label: "Activar streaming",
         description:
-          "Transmite conjuntos de datos de texto de Hugging Face en lugar de descargarlos.",
+          "Lee conjuntos de datos de texto de Hugging Face o de archivos locales durante el entrenamiento, en lugar de descargar o preparar primero todos los datos.",
         unavailable: "Streaming no disponible. Para activarlo:",
         completionsUnavailable:
           "No disponible mientras el streaming del conjunto de datos esté activado.",
         blockers: {
           source:
-            "Usa un conjunto de datos de Hugging Face (no una subida local ni un origen de S3).",
+            "Usa un conjunto de datos de Hugging Face o local (no un origen de S3).",
           maxSteps:
             "Establece Pasos máximos > 0: los conjuntos de datos en streaming no tienen una longitud conocida.",
           trainOnCompletions: 'Desactiva "Solo respuestas del asistente".',
