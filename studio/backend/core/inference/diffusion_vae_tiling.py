@@ -24,6 +24,7 @@ from .diffusion_vae_oom import free_first as oom_free_first
 from .diffusion_vae_oom import releasable_mib
 from .rocm_bf16 import is_rocm_torch
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .stop_pacing import StopRequested
 
 WIDE_TILES_ENV = "UNSLOTH_DIFFUSION_VAE_WIDE_TILES"
 
@@ -888,6 +889,8 @@ def full_map_decode(
         try:
             dec = _stock_whole(vae, z)
             need = stock_need
+        except StopRequested:
+            raise
         except Exception as exc:  # noqa: BLE001 - the strips, then the tiles, are the fallback
             _clear_partial(vae, z)
             if not _is_oom(exc) or need > FREE_FRACTION * free[0]:
@@ -904,6 +907,8 @@ def full_map_decode(
                 )
                 return None
             dec = strips.full_map_decode(vae, z)
+        except StopRequested:
+            raise
         except Exception as exc:  # noqa: BLE001 - the tiles are the fallback
             _clear_partial(vae, z)
             _log_full_map_once(

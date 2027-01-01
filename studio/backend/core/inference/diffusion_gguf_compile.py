@@ -127,16 +127,24 @@ def install_compiled_dequant(logger: Any = None) -> bool:
         return False
 
 
+def _card_too_old(card: Any) -> bool:
+    from .._triton_guard import card_below_triton  # noqa: PLC0415
+    return getattr(card, "type", None) == "cuda" and card_below_triton(card.index) is not None
+
+
 def _guard(compiled: Any, eager: Any, logger: Any) -> Any:
     """A lazy compile can fail on the first generation, so fall back to eager."""
     failed: list = []
+    old_cards: set = set()
 
     from . import diffusion_compile_config  # noqa: PLC0415
 
     @functools.wraps(eager)
     def guarded(*args: Any, **kwargs: Any) -> Any:
         from .diffusion_bg_compile import eager_forced  # noqa: PLC0415
-        if not failed and not eager_forced():
+
+        card = getattr(args[0], "device", None) if args else None
+        if not failed and card not in old_cards and not eager_forced():
             # On torch 2.12+ the load's knob writes may not reach this context.
             diffusion_compile_config.apply()
             try:
@@ -146,6 +154,10 @@ def _guard(compiled: Any, eager: Any, logger: Any) -> Any:
 
                 if not is_compile_failure(exc):
                     raise
+                if _card_too_old(card):  # the other cards of this PC keep the compiled function
+                    old_cards.add(card)
+                    exc.__traceback__ = None
+                    return eager(*args, **kwargs)
                 global _compile_error
                 failed.append(type(exc).__name__)
                 _compile_error = (
