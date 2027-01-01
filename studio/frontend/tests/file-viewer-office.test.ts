@@ -393,6 +393,21 @@ test("xlsx: decodes escaped text in shared, inline and cached formula strings", 
   }
 });
 
+test("xlsx: keeps superscript exponents in shared and inline strings", async () => {
+  const sup = '<rPr><vertAlign val="superscript"/></rPr>';
+  const rich = `<r><t>1</t></r><r>${sup}<t>st</t></r>
+    <r><t> 10</t></r><r>${sup}<t>-</t></r><r>${sup}<t>_x0033_</t></r>
+    <r><t> m</t></r><r>${sup}<t>2</t></r>`;
+  const [sheet] = await readXlsx(workbook(
+    `<worksheet xmlns="${MAIN}"><sheetData><row r="1">
+      <c r="A1" t="s"><v>0</v></c>
+      <c r="B1" t="inlineStr"><is>${rich}</is></c>
+    </row></sheetData></worksheet>`,
+    { "xl/sharedStrings.xml": strToU8(`<sst xmlns="${MAIN}"><si>${rich}</si></sst>`) },
+  ));
+  assert.deepEqual(sheet?.rows[0]?.map((cell) => cell?.text), ["1st 10^-3 m^2", "1st 10^-3 m^2"]);
+});
+
 test("xlsx: decodes rich text runs independently", async () => {
   const rich = "<r><t>_x00</t></r><r><t>0D_</t></r><r><t>_x000A_end</t></r>";
   const [sheet] = await readXlsx(workbook(

@@ -633,6 +633,18 @@ def test_xlsx_decodes_escaped_cell_strings(tmp_path, strict, encoded, expected):
     ]
 
 
+def test_xlsx_keeps_superscript_exponents(tmp_path):
+    sup = '<rPr><vertAlign val="superscript"/></rPr>'
+    runs = (
+        f"<r><t>1</t></r><r>{sup}<t>st</t></r>"
+        f"<r><t> 10</t></r><r>{sup}<t>-</t></r><r>{sup}<t>_x0033_</t></r>"
+        f"<r><t> m</t></r><r>{sup}<t>2</t></r>"
+    )
+    path = _xlsx_strings(tmp_path / "rich.xlsx", runs, "cached")
+    expected = "1st 10^-3 m^2"
+    assert _text(path) == f"Sheet: Text\n{expected} | {expected} | cached | 42 | #VALUE!"
+
+
 def test_xlsx_decodes_each_run_before_joining_surrogate_pairs(tmp_path):
     runs = (
         "<r><t>_x00</t></r><r><t>0D_</t></r>"

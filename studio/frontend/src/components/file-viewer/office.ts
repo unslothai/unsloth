@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { raiseSuperscript } from "../../features/chat/superscript.ts";
 import { docxMathText } from "../../lib/office-math.ts";
 import { Inflate, type Unzipped, inflateSync, strFromU8, unzipSync } from "fflate";
 import { savedSystemLanguages } from "../../i18n/system-languages.ts";
@@ -939,13 +940,43 @@ function decodeXstring(text: string): string {
   );
 }
 
-function stringText(xmlText: string): string {
+function runText(xml: string): string {
   let out = "";
-  for (const match of flattenMarkup(xmlText).replace(PHONETIC, "").matchAll(TEXT_RUN)) {
+  for (const match of xml.matchAll(TEXT_RUN)) {
     out += decodeXstring(decodeXml(match[1]!.slice(0, MAX_CELL_BYTES)));
     if (out.length >= MAX_CELL_TEXT) return out.slice(0, MAX_CELL_TEXT);
   }
   return out;
+}
+
+const RUN_OPEN = openTag("r");
+const RUN_CLOSE = closeTag("r");
+const VERTICAL_ALIGN = /<(?:[\w.-]+:)?vertAlign(?=[\s/>])([^>]*)>/;
+
+function stringText(xmlText: string): string {
+  const xml = flattenMarkup(xmlText).replace(PHONETIC, "");
+  if (!xml.includes("vertAlign") || !VERTICAL_ALIGN.test(xml)) return runText(xml);
+
+  let out = "";
+  let raised = "";
+  const flush = () => {
+    if (raised) out += /^\s/.test(raised) ? raised : raiseSuperscript(out, raised);
+    raised = "";
+  };
+  for (const [, run] of elements(xml, RUN_OPEN, RUN_CLOSE)) {
+    const text = runText(run);
+    if (!text) continue;
+    const align = VERTICAL_ALIGN.exec(run);
+    if (align && attribute(align[1]!, "val") === "superscript") {
+      raised += text;
+    } else {
+      flush();
+      out += text;
+    }
+    if (out.length + raised.length >= MAX_CELL_TEXT) break;
+  }
+  flush();
+  return out.slice(0, MAX_CELL_TEXT);
 }
 
 const isTrue = (value: string | null) => value === "1" || value === "true";
