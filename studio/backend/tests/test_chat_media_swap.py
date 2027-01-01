@@ -1031,7 +1031,8 @@ def test_network_path_is_never_probed(monkeypatch):
     image = swap.StudioImage("unsloth", render = None)
     with pytest.raises(swap.SwapUnavailable):
         asyncio.run(image.prepare("\\\\host\\share\\model"))
-    assert probed == []
+    # The search for a downloaded model also reads the model cache of this PC.
+    assert not [p for p in probed if str(p).startswith("\\\\")]
 
 
 @pytest.mark.parametrize("stopped", [False, True])

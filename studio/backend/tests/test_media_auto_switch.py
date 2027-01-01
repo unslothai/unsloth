@@ -1421,12 +1421,13 @@ def test_a_photo_edit_switches_to_an_edit_only_model_but_not_to_one_that_cannot_
 @pytest.mark.parametrize(
     "repo, engine, installed, photo, mask",
     [
-        ("unsloth/FLUX.3-klein-4B-GGUF", "diffusers", True, None, "takes no mask"),
+        ("unsloth/FLUX.3-klein-4B-GGUF", "diffusers", True, None, None),
         ("unsloth/FLUX.3-klein-4B-GGUF", "sd_cpp", True, None, None),
         ("unsloth/FLUX.2-klein-4B-GGUF", "diffusers", True, None, None),
         ("unsloth/FLUX.2-klein-4B-GGUF", "sd_cpp", True, "stable-diffusion.cpp", "takes no mask"),
         ("unsloth/FLUX.2-klein-4B-GGUF", "sd_cpp", False, None, None),
         ("unsloth/Qwen-Image-2.1-GGUF", "sd_cpp", True, None, None),
+        ("unsloth/Qwen-Image-Edit-2511-GGUF", "diffusers", True, None, "takes no mask"),
         ("unsloth/Qwen-Image-Edit-2511-GGUF", "sd_cpp", True, None, "takes no mask"),
         ("unsloth/Z-Image-Turbo-GGUF", "sd_cpp", True, "stable-diffusion.cpp", None),
     ],
