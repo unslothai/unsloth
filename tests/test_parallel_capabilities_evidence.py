@@ -809,6 +809,16 @@ def test_deepseek_v41_rl_over_stages_runs_dpo_and_grpo_without_another_layout(mo
             caps.check(dataclasses.replace(query, trainer = trainer))
 
 
+def test_the_table_calls_deepseek_v41_eager_where_its_layers_never_compile():
+    from unsloth.models._block_compile import _SKIP
+
+    assert "DeepseekV41DecoderLayer" in _SKIP
+    block = [c for c in caps.CELLS if c.match.get("compile") == ("block",)]
+    ours = [c for c in block if "deepseek_v41" in c.match.get("family", ())]
+    assert ours and all("deepseek_v41 layers run eager" in c.compile for c in ours)
+    assert not any("run eager" in (c.compile or "") for c in caps.CELLS if c not in ours)
+
+
 @pytest.mark.parametrize("trainer", ["sft", "dpo", "grpo"])
 @pytest.mark.parametrize("family", ["qwen3_moe", "qwen4_exp", "gemma4", "deepseek_v41"])
 @pytest.mark.parametrize(

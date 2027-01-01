@@ -41,7 +41,7 @@ function textOf(content: unknown): string[] {
   });
 }
 
-function toolText(part: unknown): string {
+function toolText(part: unknown, outputChars = MAX_TOOL_OUTPUT_CHARS): string {
   const detail = toolDetail(part);
   if (!detail) return "";
   const { toolName } = part as { toolName: string };
@@ -49,7 +49,7 @@ function toolText(part: unknown): string {
     ? ` ${cutMiddle(detail.input.text, MAX_TOOL_INPUT_CHARS)}`
     : "";
   const output = detail.output
-    ? `\nOutput: ${cutMiddle(detail.output, MAX_TOOL_OUTPUT_CHARS)}`
+    ? `\nOutput: ${cutMiddle(detail.output, outputChars)}`
     : "";
   return `(Used ${toolName}:${input}${output})`;
 }
@@ -87,8 +87,8 @@ const joined = (texts: string[]) => texts.filter(Boolean).join("\n\n");
 const filesText = ({ attachments = [] }: MessageLike, fileChars = MAX_ATTACHMENT_CHARS) =>
   joined(attachments.filter((file) => !picturesIn(file).length).map((file) => attachmentText(file, fileChars)));
 
-const typedText = ({ content }: MessageLike) =>
-  joined(content.map((part) => textOf([part])[0] ?? toolText(part))).trimEnd();
+const typedText = ({ content }: MessageLike, outputChars?: number) =>
+  joined(content.map((part) => textOf([part])[0] ?? toolText(part, outputChars))).trimEnd();
 
 const messageText = (message: MessageLike) =>
   joined([filesText(message), typedText(message)]).trim();
@@ -124,7 +124,7 @@ const speaks = ({ role }: MessageLike) =>
 export function tokensAtMost(text: string): number {
   let tokens = text.length;
   for (const [run, latin = "", cyrillic = "", rare = "", spaces = ""] of text.matchAll(
-    / ?([a-z]+)| ?([\u0400-\u04ff]+)|([\u0530-\u058f\u0700-\u08ff\u0980-\u0dff\u0e80-\u1dff\u2070-\u22ff\ud800-\udfff]+)|( +)/g,
+    / ?([a-z]+)| ?([\u0400-\u04ff]+)|([\u0530-\u058f\u0700-\u08ff\u0980-\u0dff\u0e80-\u1dff\u2070-\u22ff\u2581-\u2587\u2800-\u28ff\ud800-\udfff]+)|( +)/g,
   ))
     tokens += Math.max(1, latin.length / (latin.length < 10 && /[eiouy]/.test(latin) ? 4 : 2), cyrillic.length / 2, rare.length * 2, spaces.length / 16) - run.length;
   return tokens;
@@ -151,7 +151,6 @@ export function withLongerFiles(
   let best = context;
   let low = 0;
   const longest = Math.max(low, ...messages.flatMap(({ attachments = [] }) => attachments.map((file) => fileText(file).length)));
-  if (!longest) return context;
   let high = Math.floor(Math.min(longest, tokens * 8));
   let chars = high;
   do {
@@ -160,6 +159,13 @@ export function withLongerFiles(
     else high = chars;
     chars = Math.floor((low + high) / 2);
   } while (high - low > 200);
+  const length = (history: SideChatMessage[]) => history.reduce((sum, { content }) => sum + content.length, 0);
+  const most = length(best) + SIDE_CHAT_HISTORY_CHARS;
+  // Coarse steps: a cut that moves with every side question makes the model read everything after it again.
+  for (let output = SIDE_CHAT_HISTORY_CHARS / 2; output > MAX_TOOL_OUTPUT_CHARS; output = Math.floor(output * 0.8)) {
+    const history = sideChatHistory(messages, undefined, low, output);
+    if (length(history) <= most && sentTokens(sideChatTurns(history, seesPictures)) <= tokens) return history;
+  }
   return best;
 }
 
@@ -167,6 +173,7 @@ export function sideChatHistory(
   messages: readonly MessageLike[],
   budget = SIDE_CHAT_HISTORY_CHARS,
   fileChars?: number,
+  outputChars?: number,
 ): SideChatMessage[] {
   const kept: SideChatMessage[] = [];
   const lengthened = (message: MessageLike, usual: string) =>
@@ -187,7 +194,9 @@ export function sideChatHistory(
     if (!fits && left < MIN_PIECE_CHARS) break;
     const usual = cutMiddle(whole, Math.max(left - names, 0));
     left -= usual.length + names;
-    const text = lengthened(message, usual);
+    // Once a turn itself was cut, its results stay short.
+    const longerResults = outputChars && !message.attachments?.length && usual === messageText(message);
+    const text = longerResults ? typedText(message, outputChars).trim() : lengthened(message, usual);
     const turn = sideMessage(message, text);
     const next = kept[0];
     // Strict chat templates want user and assistant to alternate.
