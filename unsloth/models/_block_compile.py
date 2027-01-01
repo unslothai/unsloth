@@ -1676,7 +1676,7 @@ def _mixed_keep_plain(layer):
 
 _PACKED_STOCK_NOTE = (
     "Unsloth: packed / padding-free rows run each transformer block uncompiled; only unpacked "
-    "batches use the compiled blocks. Without flash varlen (T4, V100), UNSLOTH_PACKED_BLOCK_EFFICIENT=1 "
+    "batches use the compiled blocks. Without flash varlen (T4, V100, Windows), UNSLOTH_PACKED_BLOCK_EFFICIENT=1 "
     "compiles them too (faster on small models; can raise peak memory)."
 )
 
@@ -5255,6 +5255,11 @@ def _enters_cuda_stream(layer):
         if fn is None:
             return False
     return False
+
+
+def _fetches_weights_inside(layer):
+    """compressed-tensors fetches weights outside the card inside each module, which breaks the graph."""
+    return any(hasattr(module._parameters, "onload_device") for module in layer.modules())
 
 
 def _enabled():
@@ -9309,6 +9314,10 @@ def patch_block_compile(model):
         if not legacy and not ssm and _is_ssm_layer(layer):
             layer.__dict__["_unsloth_block_mode"] = _OFF
             _count_layer(layer, "skipped", "SSM layer (UNSLOTH_BLOCK_COMPILE_SSM=1 compiles it)")
+            continue
+        if _fetches_weights_inside(layer):
+            layer.__dict__["_unsloth_block_mode"] = _OFF
+            _count_layer(layer, "skipped", "compressed-tensors layer outside the card")
             continue
         compiled_layers.append(layer)
     classes = []

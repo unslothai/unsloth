@@ -13,6 +13,8 @@ __all__ = [
     "padding_choice_mode",
     "estimate_microbatch_tokens",
     "choose_padding",
+    "choose_padding_without_flash",
+    "packed_blocks_repay_without_flash",
     "decide_auto_padding_free",
 ]
 
@@ -33,6 +35,17 @@ _SAVED_S_PER_MICROBATCH = 0.04  # host time block compile saved per micro batch 
 _EXTRA_COMPILE_S_16BIT = 25.0
 _EXTRA_COMPILE_S_4BIT = 100.0
 _REPAY_FACTOR = 2.0
+# PyTorch for Windows has no flash attention, so padding-free rows run uncompiled blocks there. Micro batches from
+# which padded rows end a run sooner, 1.5x the worst measured cell.
+_NO_FLASH_MIN_MICROBATCHES = 500
+_NO_FLASH_CAPABILITIES = ((8, 6), (8, 9), (12, 0))  # RTX 3060, 4060 Ti, 5090
+_NO_FLASH_MAX_BATCH = 2
+_NO_FLASH_MAX_PADDING = 1.5  # padded tokens per real token: at 1.76 an RTX 3060 already lost
+_NO_FLASH_MAX_TOKENS = 512  # padded tokens per micro batch, the longest measured
+# Compiled padding-free rows there: batches of 4 or more repaid the compile within 143 micro batches, smaller ones
+# within 934. The longest row measured, a batch of 8, had about 2800 tokens.
+_NO_FLASH_MIN_MICROBATCHES_PACKED = {1: 1400, 4: 400}  # from this batch size on
+_NO_FLASH_MAX_PACKED_TOKENS = 3072
 _SAMPLE_ROWS = 512
 _SIM_BATCHES = 256
 
@@ -103,6 +116,91 @@ def choose_padding(
             gpu_s,
         )
     return False, f"host bound (padded micro batch ~{gpu_s * 1e3:.0f} ms of GPU work)", gpu_s
+
+
+def choose_padding_without_flash(
+    batch_size,
+    real_tokens,
+    padded_tokens,
+    total_microbatches = None,
+    capability = None,
+):
+    """choose_padding for native Windows on NVIDIA."""
+    if tuple(capability or ()) not in _NO_FLASH_CAPABILITIES:
+        return True, "Windows: this GPU is not measured"
+    if (
+        batch_size > _NO_FLASH_MAX_BATCH
+        or padded_tokens > _NO_FLASH_MAX_TOKENS
+        or padded_tokens > _NO_FLASH_MAX_PADDING * real_tokens
+    ):
+        return (
+            True,
+            f"Windows: padding costs too much ({padded_tokens:.0f} for {real_tokens:.0f} tokens)",
+        )
+    if total_microbatches is None or total_microbatches < _NO_FLASH_MIN_MICROBATCHES:
+        return True, f"Windows: run too short to repay the block compile ({total_microbatches})"
+    return False, "no flash attention on Windows"
+
+
+def _is_sft_trainer(trainer):
+    """SFTTrainer as TRL or Unsloth names it, or a user's subclass. Not TRL's own trainers built on it (GKD, GOLD)."""
+    for cls in type(trainer).__mro__:
+        if cls.__module__.startswith(("trl.", "Unsloth")):
+            return cls.__name__.lstrip("_").removeprefix("Unsloth") == "SFTTrainer"
+    return False
+
+
+def _on_several_cards(model):
+    """Unsloth sets n_gpu to 1, so a model split by its device map shows only in its weights."""
+    return len({p.device for p in model.parameters() if p.device.type == "cuda"}) > 1
+
+
+def _room_for_padded_rows(model, device):
+    """Padded rows take more memory, and a full card on Windows spills into slow shared memory instead of stopping."""
+    import torch
+    try:
+        from ..models._block_compile import _AUTO_FREE_FRACTION, _AUTO_FREE_GB
+        from ..models._utils import usable_cuda_bytes
+
+        margin = max(
+            _AUTO_FREE_GB * 2**30, _AUTO_FREE_FRACTION * torch.cuda.mem_get_info(device)[1]
+        )
+        # Gradients and two optimizer states come with the first step.
+        trained = 3 * sum(
+            p.numel() * p.element_size() for p in model.parameters() if p.requires_grad
+        )
+        return usable_cuda_bytes(device) >= torch.cuda.memory_allocated(device) + trained + margin
+    except Exception:
+        return False
+
+
+def packed_blocks_repay_without_flash(trainer):
+    """True: the steps left in this run repay compiling its padding-free rows on native Windows."""
+    import torch
+
+    if (
+        sys.platform != "win32"
+        or getattr(torch.version, "hip", None)
+        or not torch.cuda.is_available()
+        or torch.backends.cuda.is_flash_attention_available()
+        or int(os.environ.get("WORLD_SIZE", "1") or 1) > 1
+        or getattr(trainer.args, "n_gpu", 1) > 1
+    ):
+        return False
+    args, state = trainer.args, trainer.state
+    batch = args.per_device_train_batch_size
+    needed = _NO_FLASH_MIN_MICROBATCHES_PACKED[4 if batch >= 4 else 1]
+    left = (state.max_steps - state.global_step) * args.gradient_accumulation_steps
+    config = getattr(trainer.model, "config", None)
+    return (
+        left >= needed
+        and not getattr(args, "packing", False)  # not measured
+        and _is_sft_trainer(trainer)  # the one measured
+        and config is not None
+        and not _is_moe(config)
+        and not _on_several_cards(trainer.model)
+        and torch.cuda.get_device_capability() in _NO_FLASH_CAPABILITIES
+    )
 
 
 def _sample_indices(
@@ -268,10 +366,11 @@ def _decide(model, config, train_dataset, processing_class, formatting_func):
     # ROCm needs its own check: torch.cuda.is_available() is True there.
     if getattr(torch.version, "hip", None):
         return True, "ROCm / HIP device (not measured)"
-    if sys.platform == "win32":
-        return True, "Windows (not measured)"
     if not torch.cuda.is_available() or not getattr(torch.version, "cuda", None):
         return True, "not an NVIDIA CUDA device"
+    windows = sys.platform == "win32"
+    if windows and torch.backends.cuda.is_flash_attention_available():
+        return True, "Windows (not measured)"
     if int(os.environ.get("WORLD_SIZE", "1") or 1) > 1:
         return True, "distributed run"
     model_config = getattr(model, "config", None)
@@ -286,26 +385,36 @@ def _decide(model, config, train_dataset, processing_class, formatting_func):
     est = estimate_microbatch_tokens(lengths, bs, _effective_max_length(model, config))
     if est is None:
         return True, "dataset lengths unknown"
-    _, padded_tokens, padded_pairs = est
+    real_tokens, padded_tokens, padded_pairs = est
+    try:
+        n_rows = len(train_dataset)
+    except Exception:
+        n_rows = None
+    total_microbatches = _total_microbatches(config, n_rows)
+    device = next((p.device for p in model.parameters() if p.device.type == "cuda"), None)
+    capability = torch.cuda.get_device_capability(device)
+    if windows:
+        if _on_several_cards(model):
+            return True, "Windows: model on several GPUs"
+        use_pf, reason = choose_padding_without_flash(
+            bs, real_tokens, padded_tokens, total_microbatches, capability
+        )
+        if not use_pf and not _room_for_padded_rows(model, device):
+            return True, "Windows: little or unknown free GPU memory"
+        return use_pf, reason
     from .mfu import count_attention_flops_per_pair, count_linear_flops_per_token, get_peak_tflops
 
     linear, _ = count_linear_flops_per_token(model, gradient_checkpointing = True)
     attention = count_attention_flops_per_pair(model_config, gradient_checkpointing = True)
     dtype = torch.bfloat16 if getattr(config, "bf16", False) else torch.float16
-    device = next((p.device for p in model.parameters() if p.device.type == "cuda"), None)
     peak = get_peak_tflops(device, dtype)
-    capability = torch.cuda.get_device_capability(device)
-    try:
-        n_rows = len(train_dataset)
-    except Exception:
-        n_rows = None
     use_pf, reason, _ = choose_padding(
         linear,
         attention,
         padded_tokens,
         padded_pairs,
         peak,
-        total_microbatches = _total_microbatches(config, n_rows),
+        total_microbatches = total_microbatches,
         load_in_4bit = _is_4bit(model),
         capability = capability,
     )
