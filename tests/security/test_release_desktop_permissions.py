@@ -130,37 +130,26 @@ def test_windows_installer_starts_with_the_matrix_and_gates_on_both_windows_legs
     assert installer["needs"] == ["prepare-version"]
     assert installer["permissions"] == {"contents": "read", "actions": "read"}
 
-    wait = next(
-        step for step in installer["steps"] if step.get("name") == "Wait for the Windows builds"
-    )
-    assert wait["shell"] == "bash"
-    wait_run = wait["run"]
+    steps = {step.get("name"): step for step in installer["steps"]}
+    fetch = steps["Fetch the two signed native installers"]
+    assert fetch["shell"] == "bash"
+    script, _minutes, folder, *files = fetch["run"].split()
+    assert script == ".github/scripts/fetch-release-files.sh" and folder == "native"
     windows_legs = {
-        f"Build {entry['label']}"
+        entry["artifact"]: f"Build {entry['label']}"
         for entry in build["strategy"]["matrix"]["include"]
         if entry["platform"] == "windows-latest"
     }
-    assert windows_legs == {"Build Windows (x64)", "Build Windows (ARM64)"}
-    for leg in windows_legs:
-        assert f"'{leg}'" in wait_run, leg
-    assert "refusing to package, these build jobs did not succeed" in wait_run
-    assert "refusing to package without confirming they ran" in wait_run
-
-    loop_body = _poll_loop_body(wait_run)
-    assert "actions/runs/${GITHUB_RUN_ID}/jobs" in loop_body, wait_run
-    assert re.search(r'!=\s*"completed"', loop_body), wait_run
-    assert re.search(r'!=\s*"success"', loop_body), wait_run
-    assert re.search(r"^\s*sleep\b", loop_body, re.MULTILINE), wait_run
-    assert re.search(r"^\s*break\b", loop_body, re.MULTILINE), wait_run
-
-    names = [step.get("name") for step in installer["steps"]]
-    download = next(
-        index
-        for index, step in enumerate(installer["steps"])
-        if step.get("uses", "").startswith("actions/download-artifact@")
+    assert set(windows_legs.values()) == {"Build Windows (x64)", "Build Windows (ARM64)"}
+    assert set(files) == set(windows_legs)
+    # Tested in test_release_desktop_parallel_checks.py: it stops when a job failed or never started.
+    source = (WORKFLOW.parents[1] / "scripts" / "fetch-release-files.sh").read_text(
+        encoding = "utf-8"
     )
-    assert names.index("Wait for the Windows builds") < download, names
-    assert names.index("Wait for the Windows builds") < names.index(
+    for name, leg in windows_legs.items():
+        assert f"{name}) job='{leg}'" in source, leg
+    names = list(steps)
+    assert names.index("Fetch the two signed native installers") < names.index(
         "Package and sign both architectures"
     )
 
