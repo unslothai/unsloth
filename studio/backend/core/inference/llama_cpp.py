@@ -8189,6 +8189,7 @@ def _trial_backend(backend):
         _LONGER_CTX_PLAN,
         _SPILL_EDGE_PLAN,
         _LENT_CONTEXT_PLAN,
+        _METAL_CONTEXT_PLAN,
         _COMMIT_PLAN,
     )
     saved = [dict(vars(plans)) for plans in inner]
@@ -8417,6 +8418,48 @@ class _LentContextPlan(Exception):
     def __init__(self, ubatch: bool = False):
         super().__init__(ubatch)
         self.ubatch = ubatch
+
+
+_METAL_CONTEXT_PLAN = threading.local()
+
+
+def _plan_again_without_metal_context(load: Callable):
+    """A longer start on a Mac already gave up the drafter: if it fails, the plan without it still has its retries."""
+
+    @functools.wraps(load)
+    def wrapped(
+        self,
+        intent: GgufLoadIntent,
+        load_cancel_event: Optional[threading.Event] = None,
+    ):
+        plans = _METAL_CONTEXT_PLAN
+
+        def _again() -> bool:
+            return bool(
+                getattr(plans, "used", False)
+                and not self._cancel_event.is_set()
+                and not (load_cancel_event is not None and load_cancel_event.is_set())
+            )
+
+        with self._serial_load_lock:
+            plans.used = plans.off = False
+            try:
+                try:
+                    loaded = load(self, intent, load_cancel_event = load_cancel_event)
+                    if loaded or not _again():
+                        return loaded
+                except (_AsAutoPlan, _AsAutoFacts, _AssumedLimitPlan):
+                    raise
+                except Exception as exc:
+                    if not _again():
+                        raise
+                    logger.info("The longer Metal context did not start: %s", exc)
+                plans.used, plans.off = False, True
+                return load(self, intent, load_cancel_event = load_cancel_event)
+            finally:
+                plans.used = plans.off = False
+
+    return wrapped
 
 
 _LENT_CONTEXT_PLAN = threading.local()
@@ -53105,6 +53148,7 @@ class LlamaCppBackend:
     @_retry_failed_auto_tensor_split
     @_plan_again_within_assumed_limit
     @_plan_again_as_auto
+    @_plan_again_without_metal_context
     @_plan_again_with_score_table
     @_plan_again_with_least_ctx
     @_plan_again_with_projector_in_ram
@@ -61213,6 +61257,9 @@ class LlamaCppBackend:
                         # still uses the measured (possibly sub-8192) ceiling above.
                         if (
                             _METAL_CONTEXT
+                            and not getattr(_METAL_CONTEXT_PLAN, "off", False)
+                            # Typed values are compared with Auto's plan as it was.
+                            and not _as_auto_trial
                             and 0 < effective_ctx < _METAL_CONTEXT_EDGE
                             and not explicit_ctx
                             and intent.n_ctx == 0
@@ -61391,6 +61438,7 @@ class LlamaCppBackend:
                                 _vram_fit_ctx = _apple_measured_ceiling = None
                                 _metal_full_offload_pinned = False
                                 if _metal_plan.cache >= 0:
+                                    _METAL_CONTEXT_PLAN.used = True
                                     if _mtp_will_engage:
                                         _spec_dropped_no_vram = True
                                         _mtp_will_engage = _mtp_reserves_gpu = (

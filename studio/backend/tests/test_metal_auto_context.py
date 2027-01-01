@@ -4,7 +4,9 @@
 """Fast Metal Auto regressions. No GPU, binary, model download or model-sized allocation."""
 
 import sys
+import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -278,3 +280,44 @@ def test_a_long_start_is_never_replanned_even_in_the_split_trial(ctx):
         pytest.fail("Keep the original context, chats, drafter and both cache types")
 
     assert choose(current = ctx, ceiling = 262144, layout = unexpected, split = unexpected) is None
+
+
+@pytest.mark.parametrize(
+    "first, longer, cancelled, plans",
+    [
+        (RuntimeError("out of memory"), True, False, ["longer", "today"]),
+        (False, True, False, ["longer", "today"]),
+        (True, True, False, ["longer"]),
+        (RuntimeError("out of memory"), False, False, ["today"]),
+        (RuntimeError("out of memory"), True, True, ["longer"]),
+        (L._AsAutoFacts(None), True, False, ["longer"]),
+    ],
+)
+def test_a_failed_longer_start_falls_back_to_todays(first, longer, cancelled, plans):
+    backend = SimpleNamespace(_serial_load_lock = threading.RLock(), _cancel_event = threading.Event())
+    seen = []
+
+    @L._plan_again_without_metal_context
+    def load(
+        self,
+        intent,
+        load_cancel_event = None,
+    ):
+        state = L._METAL_CONTEXT_PLAN
+        state.used = longer and not state.off
+        seen.append("longer" if state.used else "today")
+        if state.off:
+            return True
+        if cancelled:
+            self._cancel_event.set()
+        if isinstance(first, Exception):
+            raise first
+        return first
+
+    if len(plans) == 1 and isinstance(first, Exception):
+        with pytest.raises(type(first)):
+            load(backend, None)
+    else:
+        assert load(backend, None) is True
+    assert seen == plans
+    assert not L._METAL_CONTEXT_PLAN.used and not L._METAL_CONTEXT_PLAN.off
