@@ -2272,6 +2272,21 @@ def test_nemochonk_draft_head_stays_off_where_studio_lowers_the_micro_batch_of_a
         assert [any(r.when is when for r in rows) for rows in seen] == [True, False]
 
 
+def test_nemochonk_on_a_shared_24gb_card_leaves_a_launch_set_by_hand_alone(monkeypatch):
+    seen = []
+    monkeypatch.setattr(lc, "_pin_opt_in_env", lambda *a, rows, **kw: seen.append(rows) or [])
+    backend = lc.LlamaCppBackend()
+    backend._architecture = "nemochonk"
+    backend._detected_gpu_total_mib = (24564,)
+    for by_hand in (False, True):
+        backend._nemochonk_by_hand = by_hand
+        backend._pin_opt_in_spawn_env(["llama-server", "-m", "/m/Nemo-UD-IQ2_XXS.gguf"], {}, (0,))
+    held = (lc._nemochonk_lends_24gb_held, lc._nemochonk_draft_head_24gb_held)
+    for when, stays in (*((w, False) for w in held), (lc._nemochonk_draft_head_24gb, True)):
+        assert [any(r.when is when for r in rows) for rows in seen] == [True, stays]
+    assert backend._nemochonk_held_total_mib() is None
+
+
 def test_nemochonk_gives_the_context_memory_back_on_the_measured_24gb_launch(tmp_path, monkeypatch):
     keep, shrink, first = (
         "LLAMA_KV_LEND_KEEP",
