@@ -26177,6 +26177,8 @@ def _spill_mtp_cache_12gb_card(
         return None
     total = (total_by_idx or {}).get(detected_gpus[0][0]) or 0
     small, large = (lo <= total <= hi for lo, hi in _SPILL_MTP_CACHE_12GB_CARDS)
+    if small and _moe_switch(_SPILL_MTP_CACHE_ALL_ENV) == "on":
+        return None  # The switch alone gives the cache on less free memory too, with more context.
     if file_bytes <= _SPILL_MTP_CACHE_12GB_MAX_BYTES:
         return _SPILL_MTP_CACHE_12GB_LEAST_BYTES if small or large else None
     return _SPILL_MTP_CACHE_12GB_LARGE_FILE_LEAST_BYTES if large else None

@@ -286,3 +286,5 @@ def test_the_least_cache_is_the_one_timed_on_the_card(
     card = ("nemochonk", [(0, total_mib - 400)], {0: total_mib}, file_bytes)
     least = lc._spill_mtp_cache_12gb_card(*card)
     assert least == (least_mib and least_mib * 1024**2)
+    monkeypatch.setenv(lc._SPILL_MTP_CACHE_ALL_ENV, "1")
+    assert lc._spill_mtp_cache_12gb_card(*card) == (least if total_mib > 11776 else None)
