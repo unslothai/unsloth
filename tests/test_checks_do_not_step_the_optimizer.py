@@ -53,7 +53,7 @@ def _lomo(model):
 
 def _auto_fit(model):
     optimizer = InBackwardOptimizer(torch.optim.AdamW(model.parameters(), lr = 0.1))
-    optimizer._armed = True  # as inside a training step
+    optimizer._armed = True
     return optimizer.step
 
 
@@ -66,7 +66,6 @@ def _packing_check():
     ids = torch.randint(3, 200, (1, 40))
 
     def check():
-        # A plain attention mask: the texts do see each other, which is not the point here.
         assert packed_texts_stay_apart(model, ids, [25, 15]) in (True, False)
 
     def loss():
