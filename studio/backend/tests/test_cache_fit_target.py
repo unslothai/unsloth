@@ -945,7 +945,10 @@ def test_qwen4_without_a_drafter_on_8_gb_keeps_416_mib_free(tmp_path):
     cell = "cuda-linux|qwen4_35b_a3b_q4kxl|v08|g4|r64|"
     release = {"LAUNCH_PLAN_RELEASE": "1"}
     ids = [cell + p for p in ("x8", "x8_off", "x8_512", "x8_864")]
-    plans = H.plan_variants(tmp_path, [(ids, {}, release)], profiles)[0]
+    short = {
+        "UNSLOTH_QWEN4_8GB_LONG_CONTEXT": "off"
+    }  # the longer context: test_qwen4_8gb_64k_context.py
+    plans = H.plan_variants(tmp_path, [(ids, short, release)], profiles)[0]
     auto, off, old, new = (
         (
             H.normalize(plans[i][0]["argv"], None),
