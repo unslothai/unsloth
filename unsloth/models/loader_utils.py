@@ -6956,9 +6956,8 @@ def _freeze_layers_on_disk(model):
 
 def _prepare_compressed_tensors_model(model, full_finetuning = False):
     _read_packed_layers_in_their_own_dtype(model)
-    _tag_compressed_tensors_modules(
-        model
-    )  # A layer unpacked next adds its name to the saved ignore list.
+    # Must run before unpacking, which reads the layer names recorded here for the saved ignore list.
+    _tag_compressed_tensors_modules(model)
     offloaded = _unpack_offloaded_compressed_tensors(model)
     # Routed FP8 / NVFP4 weights are frozen, so full finetuning always takes the decompressed bf16 weights.
     if full_finetuning:
