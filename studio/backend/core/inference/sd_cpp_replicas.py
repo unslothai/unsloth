@@ -857,7 +857,7 @@ class ReplicaPool:
         from .sd_cpp_multigpu import card_limit_mib
 
         state = self.state
-        # Without --offload-to-cpu every weight goes on the card: the rule of the load again, as a game may run there now.
+        # As at load: without --offload-to-cpu every weight goes on the card, and a game may be using it now.
         if _cuda_resident(state) and not _cuda_resident_flags(
             ("--offload-to-cpu", *state.offload_flags),
             state.files,

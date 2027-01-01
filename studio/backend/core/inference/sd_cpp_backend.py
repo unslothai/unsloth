@@ -2699,7 +2699,6 @@ def _integrated_radeon_prefers_vulkan(accelerator: Optional[str], card: Optional
 
 
 def _vulkan_was_only_faster() -> bool:
-    """The ROCm build runs here too, so it comes before the processor."""
     return _integrated_radeon_prefers_vulkan("rocm", None) and not windows_rocm_build_skipped()
 
 

@@ -1200,7 +1200,7 @@ def _flux2_names(path: str, family: Optional[str], layers: Optional[dict]) -> Op
     converted = {k: state.pop(k) for k in list(state) if k.startswith("diffusion_model.")}
     if converted:
         converted = _convert_non_diffusers_flux2_lora_to_diffusers(converted)
-        # its loader of whole models swaps these halves, its LoRA converter does not
+        # diffusers' whole-model loader swaps these halves; its LoRA converter does not.
         for key in ("transformer.norm_out.linear.lora_B.weight", "norm_out.linear.lora_B.weight"):
             if key in converted:
                 converted[key] = torch.cat(converted[key].chunk(2)[::-1])
