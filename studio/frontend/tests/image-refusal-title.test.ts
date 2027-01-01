@@ -142,3 +142,72 @@ test("a check that failed keeps its title", async () => {
   // Some files could not be listed, and the model is refused all the same.
   assert.deepEqual(await pick({ ...plan, plan_failed: true, incompatible_reason: CARD }), ["This model cannot run on this PC", CARD]);
 });
+
+/** What the Edit bar says under the first model it offers. */
+async function offered(answer: object | Error) {
+  const states: unknown[] = [];
+  let slot = 0;
+  const effects: (() => unknown)[] = [];
+  const { EditModelOffers } = loadWithStubs<{ EditModelOffers: (props: object) => StubElement }>(
+    new URL("../src/features/images/edit-bar/edit-offer.tsx", import.meta.url),
+    {
+      "react/jsx-runtime": stubJsxRuntime(),
+      react: {
+        useEffect: (run: () => unknown) => effects.push(run),
+        useMemo: (make: () => unknown) => make(),
+        useRef: (current: unknown) => ({ current }),
+        useState: (init: unknown) => {
+          const at = slot++;
+          if (!(at in states)) states[at] = init;
+          return [states[at], (next: unknown) => (states[at] = typeof next === "function" ? next(states[at]) : next)];
+        },
+      },
+      "@hugeicons/core-free-icons": ui,
+      "@hugeicons/react": ui,
+      "@/components/ui/button": ui,
+      "@/components/ui/dropdown-menu": ui,
+      "@/components/ui/info-hint": ui,
+      "@/features/hub/download-manager": { formatDownloadBytes: String },
+      "@/features/hub/stores/hf-token-store": { getHfToken: () => "", hfApiToken: () => undefined },
+      "@/features/media-catalog/use-media-catalog": { currentMediaCatalog: () => ({}), useImageCatalog: () => [] },
+      "@/features/media-catalog/use-starter-cards": {
+        useStarterCards: () => [{ entry: { id: "m", workflow: "edit" }, option: { id: "org/model", meta: {} } }],
+      },
+      "@/features/model-picker/components/model-selector/model-catalog": { loadSpecFor: () => null },
+      "@/hooks/use-host-class": { useHostClass: () => "" },
+      "@/i18n": { useT: () => (key: string) => key },
+      "@/lib/loaded-media-name": { mediaModelName: () => ({ name: "Model" }) },
+      "@/lib/diffusion-pipeline-load-target": { diffusionStagingEntries },
+      "@/lib/plan-refusal": planRefusals,
+      "../api": {
+        getDiffusionDownloadPlan: async () => {
+          if (answer instanceof Error) throw answer;
+          return answer;
+        },
+      },
+      "../examples/fox-watercolor.webp": {},
+      "../examples/fox.webp": {},
+      "../lib/model-note": {},
+      "./edit-download": { plannedBody: (body: object) => body },
+      "./edit-offer.css": {},
+    },
+  );
+  const shown = () => {
+    slot = 0;
+    return textOf(EditModelOffers({ title: "Title", models: [], onGet: () => undefined }), "p");
+  };
+  shown();
+  for (const run of effects) run();
+  await new Promise((done) => setTimeout(done, 0));
+  return shown().replace("Title", "");
+}
+
+test("the Edit bar gives the reason of a refusal, and blames the connection only for a failed check", async () => {
+  assert.equal(await offered({ ...plan, incompatible_reason: CARD }), CARD);
+  assert.equal(await offered(new LoadRequestError(CARD, 409, {})), CARD);
+  assert.equal(await offered({ ...plan, plan_failed: true, incompatible_reason: CARD }), CARD);
+  const failed = "imageEdit.sizeUnknown";
+  assert.equal(await offered({ ...plan, plan_failed: true }), failed);
+  assert.equal(await offered(new LoadRequestError("Bad gateway", 502, {})), failed);
+  assert.equal(await offered(new Error("Failed to fetch")), failed);
+});

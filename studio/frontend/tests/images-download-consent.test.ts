@@ -28,8 +28,9 @@ import { readSrc } from "./helpers/kit.ts";
 
 register("./helpers/settings-api-resolver.mjs", import.meta.url);
 const { HOST_RAM_REFUSAL } = await import("../src/features/media-catalog/refused-build.ts");
-const { LoadRequestError, isFilesNotHereRefusal, isLoadCancelled, loadRequestError } = await import("../src/lib/multi-model-refusal.ts");
+const { LoadRequestError, failureMessage, isFilesNotHereRefusal, isLoadCancelled, loadRequestError } = await import("../src/lib/multi-model-refusal.ts");
 const { planRefusal, refusalTitle } = await import("../src/lib/plan-refusal.ts");
+const { PRECISION_REFUSAL_TITLE, isPrecisionRefusal } = await import("../src/lib/resolved-precision.ts");
 
 type Consent = Parameters<ReturnType<typeof useImageDownloadConsent>["requestConsent"]>[0];
 type Settings = Partial<DiffusionLoadRequest>;
@@ -156,6 +157,9 @@ function setup(
     HOST_RAM_REFUSAL,
     planRefusal,
     refusalTitle,
+    failureMessage,
+    isPrecisionRefusal,
+    PRECISION_REFUSAL_TITLE,
     shouldOfferLoadAnyway: () => false,
     readAllowOversizedLoad: () => false,
     reportLoadFailure: (_error: unknown, message: string) => errors.push(message),
@@ -409,6 +413,10 @@ test("a refused Download only plan passes its error on, so a refused LoRA select
   const cannotRun = setup({}, { downloadOnly: true, planError: new LoadRequestError("FP8 needs a graphics card.", 409, {}) });
   await cannotRun.run(repo, gguf);
   assert.deepEqual(cannotRun.errors, ["This file cannot run on this PC"]);
+  const setting = "transformer_quant='int8' could not be used: this pick runs on the native engine.";
+  const precision = setup({}, { downloadOnly: true, planError: new LoadRequestError(setting, 409, {}) });
+  await precision.run(repo, gguf);
+  assert.deepEqual(precision.errors, ["Requested precision is not available"]);
   // A load that falls back to cached files keeps the selection: the load itself decides.
   const cachedLoad = setup({}, { planError: true });
   await cachedLoad.run(repo, gguf);

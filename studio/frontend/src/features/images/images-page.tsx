@@ -5446,7 +5446,10 @@ export function ImagesPage({
         }
         if (downloadOnly) {
           const refusal = planRefusal(error);
-          toast.error(refusal ? refusalTitle(refusal, opts.filename !== undefined) : "Could not plan the download", {
+          const title = isPrecisionRefusal(failureMessage(error))
+            ? PRECISION_REFUSAL_TITLE
+            : refusal ? refusalTitle(refusal, opts.filename !== undefined) : "Could not plan the download";
+          toast.error(title, {
             description: error instanceof Error ? error.message : "Try selecting the model again.",
           });
           dropRefusedLoras(error);

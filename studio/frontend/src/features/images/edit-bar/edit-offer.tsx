@@ -18,6 +18,7 @@ import { useHostClass } from "@/hooks/use-host-class";
 import { useT } from "@/i18n";
 import { type MediaName, mediaModelName } from "@/lib/loaded-media-name";
 import { diffusionStagingEntries } from "@/lib/diffusion-pipeline-load-target";
+import { planRefusal } from "@/lib/plan-refusal";
 import { type DiffusionDownloadPlan, type DiffusionLoadRequest, getDiffusionDownloadPlan } from "../api";
 import foxWatercolor from "../examples/fox-watercolor.webp";
 import fox from "../examples/fox.webp";
@@ -76,6 +77,12 @@ function BeforeAfter() {
 
 type Plan = DiffusionDownloadPlan | null;
 
+/** A 409 is the server's refusal, with its reason. Null when the check itself failed. */
+function refusedPlan(error: unknown): Plan {
+  const refusal = planRefusal(error);
+  return refusal && { entries: [], total_bytes: 0, ...refusal };
+}
+
 function useOfferPlans(cards: readonly StarterCard[]): ReadonlyMap<string, Plan> {
   const [plans, setPlans] = useState<ReadonlyMap<string, Plan>>(new Map());
   const asked = useRef(new Set<string>());
@@ -92,8 +99,10 @@ function useOfferPlans(cards: readonly StarterCard[]): ReadonlyMap<string, Plan>
       if (asked.current.has(key)) continue;
       asked.current.add(key);
       void getDiffusionDownloadPlan(loadBody(option))
-        .catch(() => null)
-        .then((plan) => live.current && setPlans((known) => new Map(known).set(key, plan?.plan_failed ? null : plan)));
+        .catch(refusedPlan)
+        .then((plan) =>
+          live.current && setPlans((known) => new Map(known).set(key, plan?.plan_failed && !plan.incompatible_reason ? null : plan)),
+        );
     }
   }, [cards]);
   return plans;
