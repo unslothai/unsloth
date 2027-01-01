@@ -16570,12 +16570,26 @@ def mcp_server_notes(tools, *, compact: bool = False) -> str:
         name.split("__", 2)[1] for name in names if name.startswith(MCP_TOOL_PREFIX)
     )
     notes, room = [], COMPACT_MCP_NOTES_CHARS if compact else MAX_MCP_NOTES_CHARS
+    oversized = []
     for key in keys:
         display, text = _MCP_SERVER_NOTES.get((current_account_id(), key), ("", ""))
-        note = f"- {display}: {' '.join(text.split())}"
-        if text and len(note) <= room:
+        if not text:
+            continue
+        prefix = f"- {display}: "
+        text = " ".join(text.split())
+        note = prefix + text
+        if len(note) <= room:
             notes.append(note)
             room -= len(note)
+        else:
+            oversized.append((prefix, text))
+    # Keep the complete notes that fit, then use leftover room for one marked excerpt.
+    marker = " [cut]"
+    for prefix, text in oversized:
+        limit = room - len(prefix) - len(marker)
+        if limit > 0:
+            notes.append(prefix + text[:limit].rstrip() + marker)
+            break
     if not notes:
         return ""
     return (
