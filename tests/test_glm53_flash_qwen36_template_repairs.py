@@ -137,12 +137,13 @@ def test_qwen35_and_ornith_write_python_values_as_trained():
 def test_a_processor_is_repaired_by_the_name_of_its_tokenizer():
     from types import SimpleNamespace
 
-    from unsloth.tokenizer_utils import _repair_chat_template
+    # A Mac has no PEFT.
+    tokenizer_utils = pytest.importorskip("unsloth.tokenizer_utils", exc_type = ImportError)
 
     wrong = _template("glm wrong")
     inner = SimpleNamespace(chat_template = wrong, name_or_path = GLM)
     processor = SimpleNamespace(chat_template = wrong, tokenizer = inner)
-    _repair_chat_template(processor)
+    tokenizer_utils._repair_chat_template(processor)
     assert processor.chat_template == inner.chat_template != wrong
 
 
