@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+"""Inductor recompiles convolution backward per row length (output strides become guards); shifted rows avoid it."""
+
 import operator
 import os
 
@@ -37,6 +39,7 @@ def _rewrite(graph, node):
     stride, padding, dilation = (_single(args[key]) for key in ("stride", "padding", "dilation"))
     channels, kernel, groups = weight.shape[0], weight.shape[-1], args["groups"]
     if isinstance(groups, torch.fx.Node):
+        # Shared with layers of other channel counts, groups is a graph input: int() pins this graph to its count.
         groups = _example(groups)
         groups = int(groups) if isinstance(groups, (int, torch.SymInt)) else None
     if (
@@ -112,6 +115,7 @@ class GroupedConvAsShiftedRows(CustomGraphPass):
                 type(self).replaced += bool(_rewrite(graph, node))
 
     def uuid(self):
+        # Part of Inductor's cache key: the two states build different graphs.
         return f"unsloth_grouped_conv_as_shifted_rows_1{'_waits' if self.waits else ''}"
 
     def __repr__(self):
