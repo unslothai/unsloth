@@ -2783,6 +2783,7 @@ def _flex_block_mask_call(
 
 _AUTO_WARMUP_PASSES = 2
 _AUTO_MEASURE_CALLS = 4
+_AUTO_COMPILE_PASSES = 8  # a step of many micro-batches is timed from here on
 _AUTO_SLEEP_CYCLES = 20_000_000  # ~10-15 ms: the block's launches queue behind it
 _AUTO_RATIO_SM80 = 1.0
 _AUTO_RATIO_OLDER = 1.2
@@ -3379,7 +3380,9 @@ def _run_pays_for_graphs():
 
 
 def _auto_restart_probe(auto):
-    learned = "detail saving launch careful shapes note pending late collated wary tokens worth"
+    learned = (
+        "detail saving launch careful shapes note pending late collated wary tokens worth step"
+    )
     for key in learned.split():
         auto.pop(key, None)
     auto.update(first = None, shape = None, device = None, passes = 0, decision = None)
@@ -4166,6 +4169,16 @@ def _auto_block_device(hidden_states):
     return hidden_states.device
 
 
+def _still_compiling(auto):
+    """In the first step: launches beside the compiler look up to 5 times slower, as if graphs paid."""
+    trainer = _TRAINER[0]() if _TRAINER[0] is not None else None
+    step = getattr(getattr(trainer, "state", None), "global_step", None)
+    first = auto.setdefault("step", step)
+    if step is None or auto["ddp"]:  # several ranks time the same pass
+        return False
+    return step == first and auto["passes"] <= _AUTO_COMPILE_PASSES
+
+
 def _auto_observe(layer, hidden_states, args, kwargs):
     """Returns "graphs", "plain", or "measure" (plain, timed)."""
     auto = _CUDAGRAPH_STATE["auto"]
@@ -4257,7 +4270,11 @@ def _auto_observe(layer, hidden_states, args, kwargs):
         auto["packed_recompute"] = _packed_kwargs(kwargs) and _in_nonreentrant_checkpoint()
         if auto.get("detail") and auto["decision"] is None:
             _auto_settle(auto)
-    if auto["passes"] > _AUTO_WARMUP_PASSES and len(auto["host"]) < _AUTO_MEASURE_CALLS:
+    if (
+        auto["passes"] > _AUTO_WARMUP_PASSES
+        and len(auto["host"]) < _AUTO_MEASURE_CALLS
+        and not _still_compiling(auto)
+    ):
         if auto["moe"] and not _moe_layer(layer):
             return "plain"
         return "measure"

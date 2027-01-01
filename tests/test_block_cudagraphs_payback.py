@@ -121,11 +121,12 @@ def test_long_run_records_and_short_run_stays_plain(monkeypatch, checkpoint):
 
 
 def test_compile_time_counts_against_a_short_run(monkeypatch):
-    _trainer(monkeypatch, 400)
+    trainer = _trainer(monkeypatch, 400)
     bc._GRAPH_COSTS["compile"] = 5.0
     layers, calls = _blocks(monkeypatch)
     for _ in range(5):
         _step(layers, calls)
+        trainer.state.global_step += 1
     assert bc._CUDAGRAPH_STATE["auto"]["why"] == bc._SHORT_RUN_WHY
 
 
@@ -133,11 +134,12 @@ def test_a_warm_compile_cache_does_not_hide_the_cost_of_another_region(monkeypat
     # 2 blocks save 2.4 ms a pass: 1.9 s over 800, less than the 2000 launches of 2 ms a new region takes.
     for steps, expected in ((800, "off"), (4000, "on")):
         monkeypatch.setattr(bc, "_CUDAGRAPH_STATE", bc._new_cudagraph_state())
-        _trainer(monkeypatch, steps)
+        trainer = _trainer(monkeypatch, steps)
         bc._GRAPH_COSTS["compile"] = 0.5
         layers, calls = _blocks(monkeypatch)
         for _ in range(5):
             _step(layers, calls)
+            trainer.state.global_step += 1
         assert bc._CUDAGRAPH_STATE["auto"]["phase"] == expected
 
 
@@ -289,10 +291,11 @@ def test_blocks_are_counted_as_layers_when_a_shape_starts_at_the_last_layer():
 
 def test_payback_zero_records_every_shape(monkeypatch):
     monkeypatch.setattr(bc, "_SHAPE_PAYBACK", 0.0)
-    _trainer(monkeypatch, 5)
+    trainer = _trainer(monkeypatch, 5)
     layers, calls = _blocks(monkeypatch)
     for _ in range(6):
         out = _step(layers, calls)
+        trainer.state.global_step += 1
     assert out == {"graphs"}
 
 
@@ -528,6 +531,32 @@ def test_a_failed_graph_stays_off(monkeypatch, why):
     assert _run(layers, calls, [128] * 8)[-1] == {"plain"}
 
 
+@pytest.mark.parametrize(
+    "blocks, first_step, later, verdict",
+    [
+        # Milliseconds (launch, GPU) per layer on an RTX 3080 Ti, 60 steps of 4 micro-batches.
+        (36, (11.45, 2.53), (2.43, 2.53), "off"),  # Qwen3 4B Instruct
+        (24, (12.41, 3.09), (12.41, 3.09), "on"),  # Qwen3.5 2B Vision
+    ],
+)
+def test_launches_beside_the_compiler_do_not_turn_graphs_on(
+    monkeypatch, blocks, first_step, later, verdict
+):
+    layers, calls = _blocks(monkeypatch, n = blocks)
+    trainer = _Trainer(60)
+    trainer.args.gradient_accumulation_steps = 4
+    bc.install_bucket_collator(trainer)
+    now = lambda: later if trainer.state.global_step else first_step
+    monkeypatch.setattr(
+        bc, "_auto_time", lambda call, device: (call(), now()[0] / 1e3, now()[1] / 1e3)
+    )
+    for _ in range(3):
+        for _ in range(4):
+            _step(layers, calls)
+        trainer.state.global_step += 1
+    assert bc._CUDAGRAPH_STATE["auto"]["phase"] == verdict
+
+
 def test_the_same_shape_twice_starts_with_graphs(monkeypatch):
     layers, calls = _blocks(monkeypatch)
     _run(layers, calls, [128] * 8)
@@ -599,6 +628,7 @@ def test_no_compiled_block_outlives_its_pool(monkeypatch, next_run, checkpoint, 
                 assert len(resets) == run
             for _ in range(8):
                 _step(layers, calls, checkpoint = checkpoint)
+                trainer.state.global_step += 1
             # Forward (and recompute) of every layer in the chain.
             assert calls == ["graphs"] * (4 + 4 * checkpoint), run
             if next_run == "graphs off":
@@ -653,6 +683,7 @@ def test_the_pool_of_another_model_makes_room(monkeypatch, first_model, free_gb,
     assert bc._CUDAGRAPH_STATE["off"] is None
     for _ in range(8):
         _step(second, calls)
+        trainer.state.global_step += 1
     assert calls == ["graphs"] * len(second)
     if first:
         _step(first[1], calls)
