@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import contextlib
 import contextvars
 import functools
 import math
+import sys
 import types
 
 import torch
@@ -26,6 +28,74 @@ _PARAM_WRAPPER_MERGE = {}
 _FINAL_MERGE = contextvars.ContextVar("_unsloth_final_lora_merge", default = None)
 _MODEL_DTYPE = contextvars.ContextVar("_unsloth_lora_merge_dtype", default = None)
 _HALF = (torch.float16, torch.bfloat16)
+
+
+@contextlib.contextmanager
+def onloaded_tensors(base):
+    """compressed-tensors >= 0.19 hands out copies of an offloaded layer's tensors. Inside, `base` holds one set of
+    copies; changes to them reach the layer only through the store this yields (None: not such a layer)."""
+    # Not imported: without it there are no such layers.
+    cache = sys.modules.get("compressed_tensors.offload.cache.base")
+    store = base._parameters
+    if cache is None or not isinstance(store, cache.OffloadCache):
+        yield None
+        return
+    base._parameters = {name: store[name] for name in store}
+    try:
+        yield store
+    finally:
+        base._parameters = store
+
+
+@contextlib.contextmanager
+def _writes_offloaded_tensors(layer):
+    base, before = layer.get_base_layer(), list(getattr(layer, "merged_adapters", ()))
+    with onloaded_tensors(base) as store:
+        try:
+            yield
+        finally:  # an error in a second adapter leaves the first one merged
+            if store is not None and list(getattr(layer, "merged_adapters", ())) != before:
+                _store_tensors(store, base._parameters)
+
+
+def _store_tensors(store, tensors):
+    kept = store.offloaded_values
+    for name in [name for name in store if name not in tensors]:
+        del (kept if kept[name] is None else store)[name]  # a None has no file to remove
+    for name, tensor in tensors.items():
+        old = kept.get(name)
+        if old is not None and tensor is not None and old.dtype != tensor.dtype:
+            del store[name]  # an update keeps the old dtype
+        store[name] = tensor
+
+
+def _write_back(call):
+    @functools.wraps(call)
+    def wrapper(self, *args, **kwargs):
+        with _writes_offloaded_tensors(self):
+            return call(self, *args, **kwargs)
+
+    wrapper._unsloth_writes_back = True
+    return wrapper
+
+
+def _patch_onload_layer():
+    """PEFT merges and unmerges the layers of every tuner (VeRA, LoHa, IA3, ...) inside onload_layer."""
+    from peft.tuners import tuners_utils
+
+    original = tuners_utils.onload_layer
+
+    @contextlib.contextmanager
+    @functools.wraps(original)
+    def onload_layer(layer):
+        other_tuner = isinstance(layer, tuners_utils.BaseTunerLayer) and not hasattr(
+            type(layer).merge, "_unsloth_writes_back"
+        )
+        with original(layer):
+            with _writes_offloaded_tensors(layer) if other_tuner else contextlib.nullcontext():
+                yield
+
+    tuners_utils.onload_layer = onload_layer
 
 
 def _fp8():
@@ -173,6 +243,81 @@ def _float32_stack(experts, name):
         return None
     experts._parameters[name] = nn.Parameter(weight, requires_grad = False)
     return param, dtype
+
+
+_PART_ELEMENTS = 1 << 24
+
+
+@torch.no_grad()
+def _merge_stack_in_parts(wrapper, experts, name, key, adapters, safe_merge):
+    from ._qat_lora_merged_experts import (
+        _delta_shape,
+        _delta_slice,
+        _sliceable_delta,
+        is_lora_merged_expert_stack,
+    )
+    from .lora_rounding import (
+        _SAMPLE_ROWS,
+        chance_16bit,
+        nearest_keeps_16bit,
+    )
+
+    param = experts._parameters.get(name)
+    if (
+        type(param) is not nn.Parameter
+        or type(param.data) is not torch.Tensor
+        or param.dtype not in _HALF
+        or param.dim() != 3
+        or param.device.type == "meta"
+        or getattr(param, "quant_state", None) is not None
+        or getattr(param, "packed_format", None) is not None
+        or hasattr(param, "mxfp4_scales")
+        or is_lora_merged_expert_stack(experts, name)
+        or not _is_plain_lora(wrapper, adapters)
+        or "get_delta_weight" in vars(wrapper)
+        or not _sliceable_delta(wrapper)
+        or any(_delta_shape(wrapper, a) != tuple(param.shape) for a in adapters)
+    ):
+        return False
+    base, dtype = param.data, param.dtype
+    experts_count, rows, cols = base.shape
+    step = max(1, _PART_ELEMENTS // (rows * cols))
+
+    def merged_parts():
+        for start in range(0, experts_count, step):
+            part = base[start : start + step].float()
+            for adapter in adapters:
+                part += _delta_slice(wrapper, adapter, start, start + len(part), torch.float32)
+            yield start, part
+
+    def keep(start, part):
+        if chance:
+            part = chance_16bit(part.flatten(0, 1), dtype, key, first_row = start * rows)
+            part = part.view(-1, rows, cols)
+        out[start : start + step] = part
+
+    # Same rows as `sample_rows` on the whole stack; the first part's rows foretell the rounding.
+    out = torch.empty_like(base, memory_format = torch.contiguous_format)
+    every = max(1, experts_count * rows // _SAMPLE_ROWS)
+    before, after = [], []
+    for start, part in merged_parts():
+        picked = slice(-start * rows % every, None, every)
+        before.append(base[start : start + step].flatten(0, 1)[picked].float())
+        after.append(part.flatten(0, 1)[picked].clone())  # a view would keep the whole part alive
+        if start == 0:
+            chance = not nearest_keeps_16bit(before[0], after[0], dtype)
+        keep(start, part)
+    if chance == nearest_keeps_16bit(torch.cat(before), torch.cat(after), dtype):
+        chance = not chance
+        for start, part in merged_parts():
+            keep(start, part)
+    if safe_merge and not all(torch.isfinite(expert).all() for expert in out):
+        raise ValueError(
+            f"NaNs detected in the merged weights. The adapters {adapters} seem to be broken"
+        )
+    experts._parameters[name] = nn.Parameter(out, requires_grad = False)
+    wrapper.merged_adapters.extend(adapters)
+    return True
 
 
 def _restore_fp8_stack(experts, name):
@@ -390,6 +535,7 @@ def _mark_dense_in_quant_config(model, names):
 def _patch_param_wrapper():
     try:
         from peft.tuners.lora.layer import ParamWrapper
+        from peft.tuners.tuners_utils import check_adapters_to_merge
     except ImportError:  # PEFT before 0.17
         return
     original_merge, original_unmerge = ParamWrapper.merge, ParamWrapper.unmerge
@@ -401,6 +547,18 @@ def _patch_param_wrapper():
         from .lora_rounding import keep_lora_enabled, round_16bit, sample_rows
 
         experts, name = self.get_base_layer(), self.parameter_name
+        names = _FINAL_MERGE.get()
+        if names is not None and keep_lora_enabled():
+            safe_merge = kwargs.get("safe_merge", args[0] if args else False)
+            wanted = kwargs.get("adapter_names", args[1] if len(args) > 1 else None)
+            wanted = [a for a in check_adapters_to_merge(self, wanted) if a in self.lora_A]
+            key = f"{names.get(id(self), '')}.{name}"
+            try:
+                if _merge_stack_in_parts(self, experts, name, key, wanted, safe_merge):
+                    return None
+            except Exception as error:
+                if not _no_room(error):
+                    raise
         # Float32, so that base + LoRA is rounded once.
         fp8 = _densify_fp8_stack(experts, name, torch.float32)
         previous, dtype = None, None
@@ -417,7 +575,6 @@ def _patch_param_wrapper():
             else:
                 experts._parameters[name] = previous
 
-        names = _FINAL_MERGE.get()
         merged_before, out_of_memory = list(self.merged_adapters), False
         try:
             before = sample_rows(experts._parameters[name].data.flatten(0, 1)).clone()
@@ -459,13 +616,14 @@ def _patch_param_wrapper():
             _restore_fp8_stack(self.get_base_layer(), self.parameter_name)
         return result
 
-    _PARAM_WRAPPER_MERGE["merge"] = merge
-    ParamWrapper.merge, ParamWrapper.unmerge = merge, unmerge
+    ParamWrapper.merge, ParamWrapper.unmerge = _write_back(merge), _write_back(unmerge)
+    _PARAM_WRAPPER_MERGE["merge"] = ParamWrapper.merge
 
 
 def patch_peft_lora_merge() -> bool:
     try:
-        from peft.tuners.lora.layer import Linear as LoraLinear, LoraLayer
+        from peft.tuners.lora.layer import Embedding, Linear as LoraLinear, LoraLayer, _ConvNd
+        from peft.tuners.trainable_tokens.layer import TrainableTokensLayer
         from peft.tuners.tuners_utils import BaseTuner
     except Exception:
         return False
@@ -599,8 +757,10 @@ def patch_peft_lora_merge() -> bool:
         fn._unsloth_lora_merge_patched = True
     _patch_bnb_merge()
     _patch_param_wrapper()
-    LoraLinear.merge = merge
-    LoraLinear.unmerge = unmerge
+    LoraLinear.merge, LoraLinear.unmerge = _write_back(merge), _write_back(unmerge)
+    for cls in (Embedding, _ConvNd, TrainableTokensLayer):
+        cls.merge, cls.unmerge = _write_back(cls.merge), _write_back(cls.unmerge)
+    _patch_onload_layer()
     BaseTuner._unload_and_optionally_merge = _unload_and_optionally_merge
     BaseTuner.merge_adapter = merge_adapter
     return True

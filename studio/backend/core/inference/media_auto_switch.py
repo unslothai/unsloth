@@ -51,6 +51,7 @@ from core.inference.media_switch_locks import (
     switch_lock,
 )
 from loggers import get_logger
+from utils.hf_cache_settings import media_hub_cache
 
 logger = get_logger(__name__)
 
@@ -144,19 +145,32 @@ def _single_file_row(name: str) -> Optional[MediaModelPick]:
 
 
 def _prequant_base_as_repo(pick: MediaModelPick) -> MediaModelPick:
-    """A Fast FP8/INT8 base snapshot has no denoiser and fails a local-path load, so load it by repo id."""
+    """A Fast FP8/INT8 base has no denoiser and fails a local-path load, so load it by the repo id of its model."""
     if pick.gguf_filename or pick.model_kind not in (None, "pipeline"):
         return pick
     try:
         from pathlib import Path
 
-        from core.inference.diffusion_prequant import cached_prequant_stands_in
+        from core.inference.diffusion_prequant import (
+            cached_hosted_files_are_the_model,
+            cached_prequant_stands_in,
+        )
         from hub.utils.inventory_scan import snapshot_pipeline_missing_denoiser
 
-        if snapshot_pipeline_missing_denoiser(Path(pick.model_path)) and cached_prequant_stands_in(
-            pick.model_id
-        ):
-            return MediaModelPick(pick.model_id, pick.model_id, None, "pipeline")
+        if not snapshot_pipeline_missing_denoiser(Path(pick.model_path)):
+            return pick
+        model = _full_model_name(DIFFUSION, pick.model_id)
+        hosted = model != pick.model_id
+        if hosted and os.environ.get("UNSLOTH_DIFFUSION_NO_MIRROR", "").strip():
+            hosted, model = False, pick.model_id
+        for hub_cache in dict.fromkeys((None, pick.hub_cache)):
+            with media_hub_cache(hub_cache):
+                if (
+                    cached_hosted_files_are_the_model(pick.model_id, pick.model_path)
+                    if hosted
+                    else cached_prequant_stands_in(pick.model_id)
+                ):
+                    return MediaModelPick(model, model, None, "pipeline", hub_cache = hub_cache)
     except Exception as exc:  # noqa: BLE001 -- a failed probe keeps the pick as resolved
         logger.debug("media auto-switch: prequant probe for %s failed: %s", pick.model_id, exc)
     return pick
@@ -259,6 +273,16 @@ async def _await_loaded(
         await asyncio.sleep(POLL_S)
 
 
+def _reads_the_picks_folder(start: Callable[..., Any]) -> Callable[..., Any]:
+    @functools.wraps(start)
+    async def wrapper(owner: str, pick: MediaModelPick, *args: Any, **kwargs: Any) -> None:
+        with media_hub_cache(pick.reads_from):
+            await start(owner, pick, *args, **kwargs)
+
+    return wrapper
+
+
+@_reads_the_picks_folder
 async def _start_load(
     owner: str,
     pick: MediaModelPick,
@@ -268,6 +292,7 @@ async def _start_load(
     text_encoder_quant: Optional[str] = None,
     loras: Optional[list[dict]] = None,
     picked: Optional[dict] = None,
+    engine: Optional[str] = None,
 ) -> None:
     """``picked``: a person chose this image model; takes load_token and refuse_if_busy."""
     from core.inference.diffusion_families import retired_copy_loads_from_disk
@@ -298,6 +323,7 @@ async def _start_load(
                 text_encoder_quant = text_encoder_quant,
                 hf_token = hf_token,
                 loras = loras,
+                engine = engine,
                 **(
                     {"load_token": picked["load_token"], "local_files_only": True} if picked else {}
                 ),

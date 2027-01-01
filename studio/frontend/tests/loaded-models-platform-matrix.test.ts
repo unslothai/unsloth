@@ -212,7 +212,7 @@ test("video precision prefers the transformer quant over the dtype", () => {
       transformer_quant: "fp8",
     }),
   );
-  assert.equal(rows[0].detail, "wan · FP8 · cuda");
+  assert.equal(rows[0].detail, "wan · Fast FP8 · cuda");
   assert.equal(rows[0].kind, "video");
 });
 

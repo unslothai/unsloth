@@ -106,6 +106,77 @@ def test_nemochonk_on_24gb_keeps_more_free(monkeypatch):
     assert raised(**base) is None
 
 
+def test_nemochonk_on_16gb_keeps_more_free(monkeypatch):
+    monkeypatch.setattr(L, "_x86_64_linux", lambda: True)
+    monkeypatch.setattr(L, "_is_wsl", lambda: False)
+    raised = L._nemochonk_card16_fit_target_argv
+    ctx, small = ["-c", "286720"], ("--spec-draft-n-ubatch", "256")
+    ctx += ["-m", "NemoChonk-UD-IQ2_XXS.gguf", "--model-draft", "mtp-NemoChonk-Q8_0.gguf"]
+    base = {"cmd": [*_cmd(), *ctx], "env": LEND, "arch": "nemochonk", "free_mib": (15700,)}
+    assert raised(**base) == [*_cmd("768"), *ctx, *small]
+    for other in (
+        {"cmd": raised(**base)},
+        {"cmd": [*_cmd("1536"), *ctx]},
+        {"cmd": [*_cmd(), *ctx, "--spec-draft-n-ubatch", "512"]},
+        {"cmd": [*_cmd(), *ctx, "-c", "32768"]},
+        {"cmd": [*_cmd(), *ctx, "--ubatch-size", "1024"]},
+        {"cmd": [*_cmd(), *ctx, "-m", "NemoChonk-UD-Q4_K_XL.gguf"]},
+        {"cmd": [*_cmd(spec = ()), *ctx]},
+        {"cmd": [*_cmd(cache = ()), *ctx]},
+        {"cmd": [*_cmd(fit = "off"), *ctx]},
+        {"env": {}},
+        {"arch": "qwen4exp"},
+        {"free_mib": (12000,)},
+        {"free_mib": (24100,)},
+        {"free_mib": (15700, 15700)},
+        {"free_mib": None},
+    ):
+        assert raised(**{**base, **other}) is None, other
+    monkeypatch.setenv("UNSLOTH_MEASURED_RESERVE", "0")
+    assert raised(**base) is None
+    monkeypatch.delenv("UNSLOTH_MEASURED_RESERVE")
+    monkeypatch.setattr(L, "_is_wsl", lambda: True)
+    assert raised(**base) is None
+
+
+def test_one_nemochonk_chat_on_16gb_keeps_its_context_where_the_card_lends(monkeypatch):
+    monkeypatch.setattr(L, "_x86_64_linux", lambda: True)
+    monkeypatch.setattr(L, "_is_wsl", lambda: False)
+    base = ("nemochonk", [(0, 15700)], 286720, "Nemo-UD-IQ2_XXS.gguf", "mtp-Nemo-Q8_0.gguf")
+    assert L._nemochonk_card16_lends(*base)
+    for at, other in (
+        (0, "qwen4exp"),
+        (1, [(0, 12000)]),
+        (1, [(0, 24000)]),
+        (1, [(0, 15700), (1, 15700)]),
+        (2, 32768),
+        (3, "Nemo-UD-Q4_K_XL.gguf"),
+        (4, "mtp-Nemo-BF16.gguf"),
+        (4, None),
+    ):
+        assert not L._nemochonk_card16_lends(*base[:at], other, *base[at + 1 :]), other
+
+
+def test_nemochonk_on_12gb_keeps_more_free(monkeypatch):
+    raised = L._nemochonk_card12_fit_target_argv
+    more = ("--ubatch-size", "1024", "--load-mode", "none")
+    cmd = [*_cmd(spec = ()), *more]
+    assert raised(cmd, {}) == [*_cmd("768", spec = ()), *more]
+    for other in (
+        raised(cmd, {}),
+        # A start that failed asks for 1024 more: that is enough.
+        [*_cmd("1536", spec = ()), *more],
+        [*_cmd(), *more],
+        [*cmd, "--ubatch-size", "512"],
+        [*cmd, "--load-mode", "mmap"],
+        [*_cmd(spec = (), cache = ()), *more],
+        [*_cmd(spec = (), fit = "off"), *more],
+    ):
+        assert raised(other, {}) is None, other
+    monkeypatch.setenv("UNSLOTH_MEASURED_RESERVE", "0")
+    assert raised(cmd, {}) is None
+
+
 @pytest.mark.parametrize("have", ["512", "992"])
 def test_lending_on_rocm_raises_the_target_once(have):
     assert L._rocm_lend_fit_target_argv(_cmd(have), LEND, "qwen4exp") == _cmd("1120")
@@ -869,7 +940,9 @@ def test_qwen4_q4_on_a_16_gb_r9700_uploads_beside_the_kernels_with_its_limits_on
     plans = H.plan_variants(tmp_path, [(ids, {}, release)], {**H.PROFILES, **cards})[0]
     rows = {id_: plans[id_][0] for id_ in ids}
     got = {id_: [row["env_added"].get(x) for x in switches] for id_, row in rows.items()}
-    assert got == {id_: ["1"] * 3 if id_ == ids[0] else [None] * 3 for id_ in ids}
+    # With 32 GB of RAM the model file stays mapped and the switches are set too.
+    wanted = (ids[0], cell("q4kxl", 32, "new"))
+    assert got == {id_: ["1"] * 3 if id_ in wanted else [None] * 3 for id_ in ids}
     new, off = rows[ids[0]], rows[ids[1]]
     assert H.normalize(new["argv"], None) == H.normalize(off["argv"], None)
 
@@ -1078,10 +1151,11 @@ def test_a_radeon_card_keeps_room_whatever_is_free_on_it(tmp_path):
         if "gemma4" in cid:
             assert target >= 880 and grow in env, (cid, target)
         else:
-            assert target >= 832 and (pool in env or target >= 1093), (cid, target)
+            lowest = 760 if int(cid.rsplit("|f", 1)[1]) <= 5056 else 832
+            assert target >= lowest and (pool in env or target >= 1093), (cid, target)
             bare = env.get("LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX") == "0"
             groups = 320 if H.flag(argv, "--ubatch-size") in (None, "512") else 384
-            least = (240 if env.get(grow) == "32" else groups) if bare else 416
+            least = (240 if env.get(grow) in ("32", "112") else groups) if bare else 416
             assert int(env.get(pool, 416)) >= least, cid
     assert cached > 300
     for new, old in plain:
@@ -1109,11 +1183,21 @@ def test_qwen4_with_a_typed_context_keeps_more_room_on_a_free_16gb_radeon_card(t
         for n in ("864", "2048")
         for arm in arms
     }
+    arms |= {f"small{ctx}": {**arms["small"], "ctx": ctx} for ctx in (40960, 65536)}
+    arms |= {f"small_edge{ctx}": {**arms["small"], "ctx": ctx} for ctx in (59136, 59392)}
+    q8 = ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+    arms["small_kv_arg"] = {**arms["small65536"], "extra_args": [*q8, "--no-kv-offload"]}
+    arms["small_kv_env"] = {
+        **arms["small65536"],
+        "extra_args": q8,
+        "env": {"LLAMA_ARG_KV_OFFLOAD": "0"},
+    }
     typed768 = {**arms["env2048typed32768"], "extra_args": ["--fit-target", "768"]}
     ids = [
         f"rocm-linux|qwen4_35b_a3b_{quant}|v16|g4|r32|{arm}"
         for quant in ("q4kxl", "iq3xxs")
         for arm in arms
+        if quant == "q4kxl" or not arm.startswith(("small4", "small6", "small_"))
     ]
     own = [f"rocm-linux|qwen4_35b_a3b_{quant}|v16|g4|r32|own" for quant in ("q4kxl", "iq3xxs")]
     release = {"LAUNCH_PLAN_RELEASE": "1"}
@@ -1129,9 +1213,11 @@ def test_qwen4_with_a_typed_context_keeps_more_room_on_a_free_16gb_radeon_card(t
             env.get("LLAMA_MOE_LAYER_MAJOR_POOL_MIB"),
             env.get("LLAMA_MOE_CACHE_DEVICE"),
         )
-        small = ("864", "320", "1") if "iq3" in cid else ("912", "240", "1")
+        small = ("864", "320", "1") if "iq3" in cid else ("760", "240", "1")
+        if cid.endswith(("small40960", "edge59136", "kv_arg", "kv_env")):
+            small = ("896", "240", "1")
         typed = ("1120" if "LLAMA_KV_LEND" in env else "1152", "384", "1")
-        assert have == (small if cid.endswith("small") else typed), cid
+        assert have == (small if "small" in cid.rsplit("|", 1)[1] else typed), cid
 
 
 def test_a_renamed_qwen4_file_keeps_its_room_on_a_radeon_card(tmp_path, monkeypatch, linux):
@@ -1172,7 +1258,7 @@ def test_a_renamed_qwen4_file_keeps_its_room_on_a_radeon_card(tmp_path, monkeypa
     ]
     for launch in ({}, {"free": 6500}, {"free": 15900, "kv": "f16"}, {"free": 9000, "kv": "f16"}):
         want = target(plain, **launch)
-        assert want in ("912", "848", "1152", "1024"), launch
+        assert want in ("912", "896", "1152", "1024"), launch
         assert [target(path, **launch) for path in renamed] == [want] * 2, launch
     for path in (
         model("Flash.gguf", name = "Qwen4-Flash-Next"),

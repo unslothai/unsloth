@@ -13,7 +13,9 @@ import dataclasses
 import functools
 import inspect
 import math
+import os
 import re
+import sys
 import textwrap
 import types
 import weakref
@@ -309,6 +311,8 @@ class TPPlan:
     moe_sharded: list = dataclasses.field(default_factory = list)
     expert_parallel: int = 0
     moe_expert_parallel: list = dataclasses.field(default_factory = list)
+    # MLPs whose row cut would split 4-bit blocks (Gemma 4 26B: 2112 / 2): whole on every rank.
+    whole_mlps: list = dataclasses.field(default_factory = list)
 
     @property
     def replicated_moe(self):
@@ -487,7 +491,7 @@ def _refuse_latent(layers, text):
         name + "."
         for name, module in layers.named_modules()
         if name.rsplit(".", 1)[-1] in _ATTN_NAMES
-        and (_is_mla(module) or _is_latent_mqa(module, text))
+        and (_is_mla(module) or _is_latent_mqa(module, text) or _is_nemochonk_attention(module))
     ]
     for name, _ in layers.named_modules():
         if name.rsplit(".", 1)[-1] in _MLA_NAMES and not any(name.startswith(p) for p in known):
@@ -665,7 +669,7 @@ def derive_tp_plan(
         ):
             raise ValueError(f"Unsloth: unknown tensor parallel style '{style}' for '{key}'.")
     text = _text_config(model)
-    regions, replicated, seen, moe = [], 0, {}, []
+    regions, whole, replicated, seen, moe = [], [], 0, {}, []
     for index, layer in enumerate(layers):
         found = 0
         for child_name, child in layer.named_children():
@@ -698,9 +702,16 @@ def derive_tp_plan(
             if kind == "attention" and _is_inkling2_attention(child):
                 regions.append(_inkling2_attention_region(path, child, compiled, user, tp_size))
                 continue
-            regions.append(_region(path, child, kind, compiled, text, tp_size))
+            if kind == "attention" and _is_nemochonk_attention(child):
+                regions.append(_nemochonk_attention_region(path, child, compiled, user, tp_size))
+                continue
+            region = _region(path, child, kind, compiled, text, tp_size)
+            split = kind == "mlp" and _cuts_4bit_blocks(region, tp_size)
+            (whole if split else regions).append(region)
         # A pipeline parallel pass-through (a layer another stage owns) is not a replicated layer.
         replicated += found == 0 and "_pp_index" not in layer.__dict__
+    if not regions:
+        regions, whole = whole, []  # nothing else to cut: apply_tensor_parallel names the blocks
     if not regions:
         raise ValueError(
             "Unsloth: tensor parallelism found no attention / MLP modules to shard in the decoder layers."
@@ -718,6 +729,7 @@ def derive_tp_plan(
         source = source,
         replicated_layers = replicated,
         moe_blocks = moe,
+        whole_mlps = whole,
     )
 
 
@@ -1194,6 +1206,91 @@ _INKLING2_ATTENTION_CHILDREN = (
     "sink_proj",
     "relative_position_bias",
 )
+
+
+def _is_nemochonk_attention(module):
+    return type(module).__name__ in ("NemoChonkLinearAttention", "NemoChonkSparseAttention")
+
+
+def _refuse_fixed_plan(path, module, compiled, user, what):
+    if not (user and compiled):
+        return
+    names = {name for name, _ in (*module.named_modules(), *module.named_parameters()) if name}
+    paths = [path, *(f"{path}.{name}" for name in names)]
+    hit = sorted({key for key, regex, _ in compiled for p in paths if regex.search(p)})
+    if hit:
+        raise ValueError(
+            f"Unsloth: tensor parallelism shards the {what} attention '{path}' by heads with a fixed rule; "
+            f"drop {hit[:3]} from the plan."
+        )
+
+
+def _nemochonk_attention_region(path, module, compiled, user, tp):
+    """Both token mixers by heads. Sparse: every rank keeps the one key / value head and the frozen indexer whole,
+    so all pick the same keys. Linear: convolution, decay and state are per head."""
+    _refuse_fixed_plan(path, module, compiled, user, "NemoChonk")
+    heads, children = module.heads, module._modules
+    _check_divisible("the number of heads", heads, tp, path)
+    child_params, head_params, replicated = [], [], []
+    if "indexer" in children:
+        width, kv_heads = module.head_dim, 1
+        columns = {"q_proj": heads * width}
+        whole = {"k_proj": width, "v_proj": width}
+        replicated.append(("indexer", module.indexer))
+        own = set()
+    else:
+        width, kv_heads, dk, r = module.dv, heads, module.dk, module.updates
+        whole = {}
+        columns = {
+            "q_proj": heads * dk,
+            "k_proj": heads * r * dk,
+            "v_proj": heads * r * width,
+            "output_gate": heads * width,
+            "decay_proj": heads,
+            "beta_proj": heads * r,
+        }
+        conv = (columns["q_proj"], columns["k_proj"], columns["v_proj"])
+        head_params = ["decay_log", "decay_bias"]
+        child_params = [
+            (module, "qkv_conv", conv),
+            (module.o_norm, "weight", (heads * width,)),
+        ]
+        own = {"qkv_conv", *head_params}
+    known = {*columns, *whole, "o_proj", "o_norm", "indexer"}
+    extra = sorted((set(children) - known) | (set(module._parameters) ^ own))
+    if extra:
+        raise ValueError(f"Unsloth: tensor parallelism has no rule for {extra} of '{path}'.")
+    projs = []
+    sizes = (
+        *((name, COLWISE, out) for name, out in columns.items()),
+        *((name, KV_REPLICATED, out) for name, out in whole.items()),
+        ("o_proj", ROWWISE, heads * width),
+    )
+    for name, style, size in sizes:
+        out_features, in_features = _logical_shape(*_weight(children[name]))
+        if size != (in_features if style == ROWWISE else out_features):
+            raise ValueError(
+                f"Unsloth: '{path}.{name}' is {out_features} x {in_features}, not {size} wide over its heads."
+            )
+        projs.append(_Proj(name, children[name], style, (out_features,)))
+    local_attrs = [(module, {"heads": heads // tp})]
+    if "o_norm" in children:
+        local_attrs.append((module.o_norm, {"groups": heads // tp}))
+    return _Region(
+        path,
+        module,
+        "attention",
+        projs,
+        [],
+        replicated = replicated,
+        heads = heads,
+        kv_heads = kv_heads,
+        head_dim = width,
+        kv_replicated = bool(whole),
+        head_params = head_params,
+        child_params = child_params,
+        local_attrs = local_attrs,
+    )
 
 
 def _is_inkling2_attention(module):
@@ -1675,6 +1772,8 @@ def _replicate_grad(grad):
 
 
 def _is_params4bit(t):
+    if type(t) in (torch.Tensor, nn.Parameter):
+        return False  # walking the bases of these two breaks a compiled block
     return any(cls.__name__ == "Params4bit" for cls in type(t).__mro__)
 
 
@@ -2528,6 +2627,20 @@ def _set_dtensor(
     return param
 
 
+def _cuts_4bit_blocks(region, tp):
+    """Whether an even cut of this MLP leaves a rank part of a 4-bit block (_check_params4bit refuses it)."""
+    for proj in region.projs:
+        weight, base = _weight(proj.module)
+        # By class: the model sharded_loading plans on has no quant_state yet.
+        if not any(c.__name__ == "Linear4bit" for c in type(base).__mro__):
+            continue
+        in_features = int(base.in_features)
+        block = getattr(getattr(weight, "quant_state", None), "blocksize", None) or 64
+        if in_features % block or (proj.style == ROWWISE and (in_features // tp) % block):
+            return True
+    return False
+
+
 def _check_params4bit(path, weight, style, tp):
     state = weight.quant_state
     blocksize = state.blocksize
@@ -2630,6 +2743,11 @@ def _all_reduce(tensor, group):
     out = funcol.all_reduce(tensor.contiguous(), "sum", group)
     wait = getattr(out, "wait", None)
     return wait() if callable(wait) else out
+
+
+def _sum_over_tp(group):
+    # None: a compiled layer whose forward did not use this weight.
+    return lambda g: None if g is None else _all_reduce(g, group)
 
 
 class _CopyToTP(torch.autograd.Function):
@@ -3860,6 +3978,102 @@ def _mixed_dtype_linear(x, W, bias):
     return _FrozenUpcastLinear.apply(x, W, bias)
 
 
+_TP_LORA_FIRST = os.environ.get("UNSLOTH_LORA_FIRST_PEFT", "1") != "0"
+
+
+class _Shard:
+    """A plain class: a SimpleNamespace here breaks compiled blocks."""
+
+    bias = None
+
+
+def _tp_lora_first(self, base, W, x, bias, rows):
+    utils = sys.modules.get("unsloth.kernels.utils")
+    lora_A = self._modules.get("lora_A")
+    if (
+        not _TP_LORA_FIRST
+        or not getattr(utils, "LORA_FUSED_PASSES", True)
+        or lora_A is None
+        or base._modules.get("weight_fake_quantizer") is not None
+        or getattr(self, "disable_adapters", True)
+        or getattr(self, "merged", False)
+        or x.dim() < 2
+        or not (self.training or x.shape[-2] > 1)
+    ):
+        return None
+    compiling = torch.compiler.is_compiling()
+    if compiling and _TP_LORA_NO_COMPILED_ADDMM:
+        return None
+    adapters = [a for a in _active_adapter(self) or () if a in lora_A]
+    magnitudes = self._modules.get("lora_magnitude_vector") or ()
+    if not adapters or any(a in magnitudes for a in adapters):
+        return None
+    autocast = torch.is_autocast_enabled(x.device.type)
+    dtype = torch.get_autocast_dtype(x.device.type) if autocast else x.dtype
+    if dtype is not torch.bfloat16:
+        return None
+    x2 = x.reshape(-1, x.shape[-1]).to(dtype)
+    local, packed = _local_base(base), False
+    if local is not None:
+        packed = True
+        local.training = self.training
+        add = getattr(local, "_unsloth_lora_add", None)
+        add = None if add is None else add(x2)
+    elif "_unsloth_tp_packed4" in base.__dict__:
+        packed = True
+        shard = _Shard()
+        shard.weight_packed, shard.weight_scale = _packed4_operands(base)
+        shard.in_features = shard.weight_packed.shape[1] * 2
+        shard.compute_dtype = getattr(base, "compute_dtype", None)
+        if base.__dict__["_unsloth_tp_packed4"][0] == "nvfp4":
+            shard.weight_global_scale = _frozen_local(base.weight_global_scale)
+            shard._unsloth_nvfp4_dtype = base.__dict__.get("_unsloth_nvfp4_dtype", torch.bfloat16)
+        add = getattr(type(base), "_unsloth_lora_add", None)
+        add = None if add is None else add(shard, x2)
+    elif "_unsloth_tp_fp8" in base.__dict__:
+        return None
+    elif _is_params4bit(W):
+        from ..kernels.bnb_override import _nf4_lora_add
+
+        packed = True
+        shard = _Shard()
+        shard.weight = W
+        shard.compute_dtype = getattr(base, "compute_dtype", None)
+        shard.compute_type_is_set = getattr(base, "compute_type_is_set", False)
+        if compiling and x.dtype is torch.float32 is shard.compute_dtype:
+            x2 = x.reshape(-1, x.shape[-1])  # multiplied in float32, as on one GPU
+        add = _nf4_lora_add(shard, x2)
+    elif (
+        _is_float8_linear(base)
+        or W.requires_grad
+        or W.dim() != 2
+        or type(W) not in (torch.Tensor, nn.Parameter)
+        or not (W.dtype is dtype or (autocast and W.dtype is torch.float32))
+    ):
+        return None
+    if packed and add is None:
+        return None
+    delta = None if bias is None else bias.to(dtype)
+    for adapter in adapters:
+        A = _local(lora_A[adapter].weight).to(dtype)
+        B = _local(self.lora_B[adapter].weight)
+        if rows is not None:
+            B = _kv_rows(B, rows)
+        xA = _lora_dropout(self, adapter, x).to(dtype) @ A.t()
+        xA, Bt = xA.reshape(-1, xA.shape[-1]), B.to(dtype).t()
+        if delta is None:
+            delta = torch.addmm(xA.new_zeros(1), xA, Bt, alpha = self.scaling[adapter], beta = 0)
+        else:
+            delta = torch.addmm(delta, xA, Bt, alpha = self.scaling[adapter])
+    if packed:
+        out = add(delta)
+    elif compiling:
+        out = torch.addmm(delta, x2, W.to(dtype).t())
+    else:
+        out = delta.addmm_(x2, W.to(dtype).t())
+    return out.view(*x.shape[:-1], out.shape[-1])
+
+
 def _tp_projection_compute(self, x):
     weight, base = _weight(self)
     W = _fake_quantized(base, _local(weight))
@@ -3876,6 +4090,9 @@ def _tp_projection_compute(self, x):
     input_dtype = x.dtype
     if base.__dict__.get("_unsloth_tp_grouped"):
         return _tp_grouped_compute(self, base, x, W, bias)
+    first = _tp_lora_first(self, base, W, x, bias, rows)
+    if first is not None:
+        return first
     local = _local_base(base)
     if local is not None:
         local.training = self.training
@@ -4503,10 +4720,12 @@ def _refuse_cached_forward(module):
         )
         if past is None and index is not None and len(args) > index:
             past = args[index]
+        # The cache is asked last: it may hold its length on the GPU, and reading it breaks a CUDA graph being recorded.
         if (
-            _cache_in_use(past)
+            past is not None
             and not _replica_in(module)
             and "_unsloth_pp_driver" not in module.__dict__  # its stages keep their shards' caches
+            and _cache_in_use(past)
         ):
             raise RuntimeError(
                 "Unsloth: cached decoding (past_key_values) is not supported on a tensor parallel model in "
@@ -4559,11 +4778,17 @@ _HOST_SLICE_BYTES = 256 << 20
 
 def _collective(tensor, group, op):
     """NCCL carries no CPU tensors: a weight in host RAM (or its gradient) visits the GPU in slices."""
-    device = _flag_device(group)
-    if tensor.device.type != "cpu" or device.type == "cpu":
+    device = _flag_device(group) if tensor.device.type == "cpu" else tensor.device
+    if device == tensor.device:
         op(tensor)
     else:
         _collective_in_slices(tensor, device, op)
+
+
+def _on_wire(tensor, group):
+    if tensor.device.type != "cpu":
+        return tensor
+    return tensor.to(_flag_device(group))
 
 
 def _collective_in_slices(tensor, device, op):
@@ -4603,18 +4828,17 @@ def _set_local_heads(module, region, tp):
         kv_heads = heads  # one key / value head per local query head
     else:
         kv_heads = 1 if region.kv_replicated else region.kv_heads // tp
-    # What tp_replica puts back while a whole replica is gathered.
-    module.__dict__["_unsloth_tp_saved_attrs"] = {
-        name: module.__dict__.get(name, _MISSING)
-        for name in (
-            "num_heads",
-            "num_key_value_heads",
-            "num_attention_heads",
-            "num_kv_heads",
-            "num_key_value_groups",
-            "config",
-        )
-    }
+    # What tp_replica puts back while a whole replica is gathered; region.local_attrs are in already.
+    saved = module.__dict__.setdefault("_unsloth_tp_saved_attrs", {})
+    for name in (
+        "num_heads",
+        "num_key_value_heads",
+        "num_attention_heads",
+        "num_kv_heads",
+        "num_key_value_groups",
+        "config",
+    ):
+        saved.setdefault(name, module.__dict__.get(name, _MISSING))
     module._unsloth_tp_heads = heads
     module._unsloth_tp_kv_heads = kv_heads
     for name, value, always in (
@@ -6040,7 +6264,7 @@ def apply_tensor_parallel(
             if p.requires_grad and id(p) not in hooked_norms:
                 hooked_norms.add(id(p))
                 # Each rank normalizes its own heads with the shared weight: the grad is a partial sum.
-                p.register_hook(lambda g, group = group: _all_reduce(g, group))
+                p.register_hook(_sum_over_tp(group))
         for norm, features, weight_first in region.wide_norms:
             norm.__dict__["_unsloth_tp_wide_norm"] = {
                 "group": group,
@@ -6089,6 +6313,7 @@ def apply_tensor_parallel(
         if region.head_params or region.child_params:
             # always_call drops the views on a raising forward too, such as a checkpoint early stop.
             module.register_forward_hook(_region_views_cleanup_hook, always_call = True)
+    dropout_regions += sum(_region_dropout_p(region.module, model) for region in tp_plan.whole_mlps)
     if tp > 1 and (dropout_regions or _has_lora_dropout(model)):
         # Dropout masks come from each rank's own RNG in lockstep: start every tp rank from rank 0's state.
         _sync_rng(group, dist_rank0 = _global_rank0(group))
@@ -6137,6 +6362,7 @@ def apply_tensor_parallel(
                 else ""
             )
             + _kv_replicated_note(tp_plan)
+            + _whole_mlp_note(tp_plan)
             + _moe_note(tp_plan)
             + "."
         )
@@ -6200,6 +6426,15 @@ def _kv_replicated_note(tp_plan):
     return (
         f", key / value heads replicated in {len(regions)} attention regions (num_key_value_heads = "
         f"{'/'.join(map(str, kv))}, tp {tp_plan.tp_size})"
+    )
+
+
+def _whole_mlp_note(tp_plan):
+    if not tp_plan.whole_mlps:
+        return ""
+    return (
+        f", {len(tp_plan.whole_mlps)} MLPs whole on every rank ({tp_plan.whole_mlps[0].path}: a cut over "
+        f"{tp_plan.tp_size} ranks would split its 4-bit blocks)"
     )
 
 
@@ -6652,6 +6887,7 @@ def _clip_over_world(params, max_norm, eps):
         else:
             sq = _square_sum(g) / world  # the same on every rank
         total = sq if total is None else total + sq
+    total = _on_wire(total, None)
     dist.all_reduce(total)
     total = total.sqrt()
     _scale_grads_(params, total, max_norm, eps)
@@ -6666,6 +6902,9 @@ def _full(
     """The whole tensor (collective over its mesh), fused / packed parts back in their original order."""
     if not _is_dtensor(tensor):
         return tensor
+    mesh_type = tensor.device_mesh.device_type
+    if tensor.to_local().device.type == "cpu" and mesh_type != "cpu":
+        tensor = tensor.to(mesh_type)  # NCCL gathers no host-RAM shard
     if tensor.dtype in _FP8_BYTE_DTYPES:
         # Float8 codes travel as bytes: gloo has no float8 collectives.
         DTensor = _dtensor_api()[0]
@@ -8490,6 +8729,51 @@ def _block_fp8_quantization(config):
     return False
 
 
+_LISTED_EXPERT = re.compile(r"(.*\.experts)\.\d+\.")
+
+
+def _whole_load_bytes(name, kwargs):
+    """(bytes the weights load with, more bytes while transformers 5 stacks one layer's separately stored experts)"""
+    import collections
+    import os
+
+    from ..import_fixes import _is_transformers_5
+
+    index = _checkpoint_index(name, kwargs)
+    paths = set(index.values())
+    total = sum(os.path.getsize(p) for p in paths)
+    wide = kwargs.get("dtype", kwargs.get("torch_dtype")) in (torch.float32, "float32")
+    listed = any(".experts.0." in key for key in index) and _is_transformers_5()
+    if not wide and not listed:
+        return total, 0
+    from safetensors import safe_open
+
+    grown, layers, packed = 0, collections.Counter(), False
+    try:
+        for path in paths:
+            with safe_open(path, framework = "pt", device = "cpu") as f:
+                for key in f.keys():
+                    piece = f.get_slice(key)
+                    stored = str(piece.get_dtype()).upper()
+                    packed |= stored.startswith(("U8", "I8", "F8", "F4"))
+                    half = stored in ("F16", "BF16")
+                    if not half and not (wide and stored == "F32"):
+                        continue
+                    nbytes = math.prod(piece.get_shape()) * (4 if wide else 2)
+                    if wide and half:
+                        grown += nbytes // 2
+                    expert = _LISTED_EXPERT.match(key) if listed else None
+                    if expert:
+                        layers[expert[1]] += nbytes
+    except Exception:
+        return total, 0
+    return total + grown, 0 if packed else max(layers.values(), default = 0)
+
+
+def _checkpoint_load_bytes(name, kwargs):
+    return _whole_load_bytes(name, kwargs)[0]
+
+
 def _whole_load_exceeds_device(
     name,
     kwargs,
@@ -8498,17 +8782,16 @@ def _whole_load_exceeds_device(
     nbytes = None,
 ):
     """Collective over `mesh`: every rank must call it, and all get the same answer."""
-    import os
-
     if device.type not in _ACCELERATOR_TYPES:
         return False
+    merge = 0
     if nbytes is None:
         try:
-            nbytes = sum(os.path.getsize(p) for p in set(_checkpoint_index(name, kwargs).values()))
+            nbytes, merge = _whole_load_bytes(name, kwargs)
         except Exception:
             nbytes = 0
     free = getattr(torch, device.type).mem_get_info(device)[0]
-    flag = torch.tensor([int(nbytes > 0.9 * free)], device = device)
+    flag = torch.tensor([int(nbytes > 0.9 * free or nbytes + merge > free)], device = device)
     import torch.distributed as dist
 
     dist.all_reduce(flag, op = dist.ReduceOp.MAX, group = mesh.get_group())
@@ -9077,7 +9360,8 @@ def _tp_length_grouped_sampler_class(base):
     if cls is None:
 
         def set_epoch(self, epoch):
-            self.epoch = int(epoch)
+            # Never back: Accelerate < 1.15 sends set_epoch(0) late.
+            self.epoch = max(int(epoch), self.epoch)
 
         def __iter__(self):
             self.generator = torch.Generator().manual_seed(self.seed + self.epoch)
@@ -9118,9 +9402,9 @@ def _tp_forward_set_epoch(data_loader):
     rebalance = getattr(trainer_pt_utils, "BatchRebalanceSampler", None)
     targets, monotone = [], True
     for x in (inner, getattr(inner, "sampler", None)):
-        if getattr(type(x), "_unsloth_tp_epoch_seeded", False) or (
-            rebalance is not None and type(x) is rebalance
-        ):
+        if getattr(type(x), "_unsloth_tp_epoch_seeded", False):
+            targets.append(x.set_epoch)
+        elif rebalance is not None and type(x) is rebalance:
             targets.append(x.set_epoch)
             monotone = False
         elif _tp_repeat_sampler_hook(x) is not None:
@@ -9306,6 +9590,11 @@ def _tp_repeated_rows(data_loader, dp_size, split_batches):
     )
 
 
+def _cp_trainer_sizes_the_rows(trainer):
+    from .pp_native import is_pipeline_parallel
+    return _env_data_layout() is not None and not is_pipeline_parallel(trainer.model)
+
+
 def _tp_own_rollouts(trainer):
     rollout = getattr(trainer, "rollout_func", None)
     if rollout is not None:
@@ -9325,7 +9614,7 @@ def _tp_refuse_split_groups(trainer, dp_size):
         or not num_generations
         or not steps
         or _tp_own_rollouts(trainer)
-        or _env_data_layout() is not None
+        or _cp_trainer_sizes_the_rows(trainer)
     ):
         return
     rows = (getattr(trainer, "_train_batch_size", None) or args.per_device_train_batch_size) * steps
@@ -9354,7 +9643,7 @@ def _tp_grpo_eval_batch(
             c.__name__.endswith(("GRPOTrainer", "RLOOTrainer")) for c in type(trainer).__mro__
         )
         or _tp_own_rollouts(trainer)  # also vLLM's, until _tp_share_vllm ran
-        or _env_data_layout() is not None
+        or _cp_trainer_sizes_the_rows(trainer)
     ):
         return
     generations = (
@@ -10296,12 +10585,21 @@ def _tp_resume_payload(self, checkpoint):
                     "its rank file would load another rank's rows, and the checkpoint has no 1-GPU optimizer.pt "
                     "to reshard from. Resume with the device mesh it was saved with."
                 )
+    from ._stale_rank_files import older_run_line, older_run_reason, older_run_refusal
+
+    older = None
+    if error is None:
+        older = older_run_reason(self.model, checkpoint, _CKPT_DIR, payload["trainables"])
+        if older is not None:
+            error = RuntimeError(older_run_refusal(checkpoint, _CKPT_DIR, older))
     from .portable_resume import _agree, portable_available
 
     if not _agree(error is None):
         if portable_available(checkpoint, self.model):
             _print_rank0(
-                f"Unsloth: {checkpoint} was written on another parallel layout; resuming from its 1-GPU adapter "
+                older_run_line(checkpoint, _CKPT_DIR, older)
+                if older is not None
+                else f"Unsloth: {checkpoint} was written on another parallel layout; resuming from its 1-GPU adapter "
                 "and optimizer state, resharded."
             )
             self.__dict__["_unsloth_tp_resume"] = (checkpoint, _PORTABLE)
@@ -10338,9 +10636,11 @@ def _tp_load_from_checkpoint(
     _release_inference_replica(self.model, target)
     payload = _tp_resume_payload(self, resume_from_checkpoint)
     if payload is _PORTABLE:
-        from .portable_resume import portable_load_weights
+        from .portable_resume import portable_load_weights, rescored_reference
 
-        n = portable_load_weights(target, resume_from_checkpoint)
+        best = self.__dict__.get("_unsloth_tp_best_load")
+        with contextlib.nullcontext() if best else rescored_reference(self):
+            n = portable_load_weights(target, resume_from_checkpoint)
         _print_rank0(
             f"Unsloth: parallel resume: every rank took its slices of {n} trainable tensors from "
             f"{resume_from_checkpoint}'s 1-GPU adapter."
@@ -10354,6 +10654,9 @@ def _tp_load_from_checkpoint(
             if p.requires_grad and p is not copy:
                 local = p._local_tensor if _is_dtensor(p) else p
                 local.copy_(payload["trainables"][name].to(local.device))
+    if not self.__dict__.get("_unsloth_tp_best_load"):
+        from .portable_resume import restore_reference_adapter
+        restore_reference_adapter(self, resume_from_checkpoint)
     _print_rank0(
         f"Unsloth: tensor parallel resume: every rank restored its local shards from {resume_from_checkpoint}."
     )
@@ -10434,6 +10737,9 @@ def _tp_load_optimizer_and_scheduler(self, checkpoint, *args, **kwargs):
         from .portable_resume import remap_scheduler_state
         state = local if local is not None else _resume_torch_load(path)
         self.lr_scheduler.load_state_dict(remap_scheduler_state(self.optimizer, state))
+    from .portable_resume import load_entropy_control
+
+    load_entropy_control(self, checkpoint)
     self.__dict__.pop("_unsloth_tp_resume", None)
     return None
 
@@ -10545,7 +10851,8 @@ def _forward_weights_router_aux(owner):
                 break
             if fn not in seen:
                 seen.append(fn)
-                if "unsloth_ga_scale_aux_loss" in code.co_names:
+                # Without a GPU Zoo's forward is a closure: the name is in co_freevars.
+                if "unsloth_ga_scale_aux_loss" in code.co_names + code.co_freevars:
                     return True
                 scope = getattr(fn, "__globals__", None) or {}
                 if depth > 0:

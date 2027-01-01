@@ -6,7 +6,6 @@ from __future__ import annotations
 import errno
 import os
 import re
-import shutil
 import stat as stat_module
 import sys
 from pathlib import Path, PureWindowsPath
@@ -712,12 +711,14 @@ def purge_repo_cache_dirs(
     *,
     root: Optional[Path] = None,
 ) -> bool:
+    from hub.utils.common_store import remove_repo_dir
+
     removed = False
     for entry in iter_destructive_repo_cache_dirs(repo_type, repo_id, root = root):
         try:
             if entry.is_symlink() or not entry.is_dir():
                 continue
-            shutil.rmtree(entry)
+            remove_repo_dir(entry)
             removed = True
         except FileNotFoundError:
             continue

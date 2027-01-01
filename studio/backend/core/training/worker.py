@@ -270,6 +270,11 @@ FORCED_16BIT_WARNING = (
     "This uses more VRAM than a 4-bit load."
 )
 
+EMBEDDING_LORA_WARNING = (
+    "QLoRA is not available for embedding models, so this run trains with LoRA. "
+    "This uses more VRAM than a 4-bit load."
+)
+
 
 def _effective_training_load_in_4bit(
     config: dict, model_load_target: str, hf_token: str | None
@@ -956,8 +961,9 @@ def _apply_diffusion_lm_overrides(trainer, config: dict) -> None:
 
 
 _NOTHING_TO_TRAIN = (
-    "Nothing to train: select at least one layer family (finetune_language_layers or "
-    "finetune_vision_layers) and at least one module type (finetune_attention_modules or "
+    "Nothing to train: select at least one layer family (finetune_language_layers, "
+    "finetune_vision_layers, or finetune_audio_layers for audio data) and at least one module type "
+    "(finetune_attention_modules or "
     "finetune_mlp_modules)."
 )
 
@@ -982,6 +988,24 @@ def _requests_all_linear(config: dict) -> bool:
     return False
 
 
+def _embedding_target_modules(config: dict, model):
+    """PEFT expands only the string "all-linear"; beside other names the names win, as for text models."""
+    from core.training.trainer import _STUDIO_DEFAULT_TARGETS
+
+    if _requests_all_linear(config):
+        return "all-linear"
+    targets = config.get("target_modules")
+    if not isinstance(targets, str):
+        targets = [module for module in targets or () if module != "all-linear"]
+    if targets and (isinstance(targets, str) or set(targets) != set(_STUDIO_DEFAULT_TARGETS)):
+        return targets
+    # Nobody picked these names, and BERT models such as bge-small call their layers differently.
+    leaves = {name.rpartition(".")[2] for name, _ in model.named_modules()}
+    if leaves.isdisjoint(_STUDIO_DEFAULT_TARGETS):
+        return "all-linear"
+    return targets or ["q_proj", "k_proj", "v_proj", "o_proj"]
+
+
 def _check_finetune_targets_after_detect(trainer, config: dict) -> None:
     """Runs after pre_detect, which settles the branch, and before any weights load."""
     if config.get("training_type", "LoRA/QLoRA") != "LoRA/QLoRA":
@@ -991,6 +1015,10 @@ def _check_finetune_targets_after_detect(trainer, config: dict) -> None:
     if _requests_all_linear(config):
         return  # get_peft_model turns all selectors on for this keyword.
     vision, language, attention, mlp = _finetune_selectors(config)
+    audio = config.get("finetune_audio_layers")
+    if audio is not None and getattr(trainer, "is_audio_vlm", False):
+        # Without images a vision tower gets no gradient.
+        vision = bool(audio or (vision and config.get("is_dataset_image")))
     # Mirror get_peft_regex's two guards: one layer family AND one module type.
     if not (vision or language) or not (attention or mlp):
         raise ValueError(_NOTHING_TO_TRAIN)
@@ -2637,20 +2665,37 @@ def _mlx_audio_rows(
     return rows, image_col
 
 
+def _mlx_training_size(model, processor, resize):
+    """fit(read) is the row that read() returns, with its pictures at the size MLXTrainer uses."""
+    if resize is not None or getattr(processor, "image_processor", None) is None:
+        return None
+    try:
+        from unsloth_zoo.mlx.utils import _resolve_vlm_image_size, _vlm_rows_at_training_size
+    except ImportError:  # an older unsloth-zoo
+        return None
+    return _vlm_rows_at_training_size(
+        _resolve_vlm_image_size(None, getattr(model, "_config", {}), processor)
+    )
+
+
+_TURN_FIELD_FORMATS = ("sharegpt_with_images", "vlm_messages_llava")
+
+
 def _adapt_for_mlx_vlm(
     items,
     resize = None,
     image_layout = None,
     hub = None,
     turn_fields = False,
+    fit = None,
 ):
-    """mlx-vlm needs images at top level, not in message content; turn_fields keeps tool calls and reasoning, for turns the chat template tried."""
-    adapted = []
-    for item in items:
+    """mlx-vlm needs images at top level, not in message content; turn_fields keeps tool calls and reasoning, for turns the chat template tried. With fit, a list gives its rows away."""
+
+    def adapt(item):
         images = []
         videos = []
         messages = []
-        for msg in item.get("messages", []):
+        for msg in item.get("messages", item.get("conversations", [])):
             content = msg.get("content", "")
             if isinstance(content, list):
                 new_content = []
@@ -2722,8 +2767,20 @@ def _adapt_for_mlx_vlm(
                 'every {"type": "video"} part needs a clip in the same message '
                 "or a video in the row's video column."
             )
-        adapted.append(out)
-    return adapted
+        return out
+
+    if fit is None or not hasattr(items, "__getitem__"):
+        return [adapt(item) for item in items]
+
+    def taken(index):
+        item = items[index]
+        if isinstance(items, list):
+            items[index] = None  # or it keeps the original picture
+        return adapt(item)
+
+    # A broken picture's error is a cycle that holds the formatter's rows, and fit leaves held pictures.
+    gc.collect()
+    return [fit(lambda: taken(index)) for index in range(len(items))]
 
 
 def _own_mlx_video_values(value, hub = None):
@@ -2897,6 +2954,17 @@ def _resolve_mlx_local_dataset_files(
         all_files.append(str(file_path_obj))
 
     return all_files
+
+
+def _mlx_pictures_beside(
+    hf_dataset,
+    file_paths,
+    splits: tuple[str, ...] = ("train",),
+):
+    from utils.datasets.own_pictures import own_pictures
+    if hf_dataset or not file_paths:
+        return None
+    return own_pictures(_resolve_mlx_local_dataset_files(file_paths, splits))
 
 
 def _mlx_local_dataset_loader_for_files(files: list[str]) -> str:
@@ -3727,6 +3795,7 @@ def _run_mlx_training(
     eval_final_format = ""
     try:
         from utils.datasets import format_and_template_dataset
+        from utils.datasets.recipe_columns import run_mapping
 
         def _fmt_progress(status_message = "", **_kw):
             _send("status", status_message = status_message)
@@ -3759,11 +3828,17 @@ def _run_mlx_training(
                     else None
                 )
                 dataset = _adapt_for_mlx_vlm(
-                    dataset, resize = vision_image_size, image_layout = image_layout
+                    dataset,
+                    resize = vision_image_size,
+                    image_layout = image_layout,
+                    fit = _mlx_training_size(model, tokenizer, vision_image_size),
                 )
                 if eval_dataset is not None:
                     eval_dataset = _adapt_for_mlx_vlm(
-                        eval_dataset, resize = vision_image_size, image_layout = image_layout
+                        eval_dataset,
+                        resize = vision_image_size,
+                        image_layout = image_layout,
+                        fit = _mlx_training_size(model, tokenizer, vision_image_size),
                     )
         elif is_vlm:
             from utils.datasets.format_conversion import _HubClips
@@ -3780,7 +3855,10 @@ def _run_mlx_training(
                 custom_format_mapping = custom_format_mapping,
                 progress_callback = _fmt_progress,
                 seed = mlx_max_train_rows_seed,
+                pictures = _mlx_pictures_beside(hf_dataset, config.get("local_datasets")),
             )
+            if vlm_info.get("dropped_rows_warning"):
+                _send("warning", message = vlm_info["dropped_rows_warning"])
             if vlm_info.get("success"):
                 vision_image_layout = (
                     _mlx_vlm_resized_image_layout(tokenizer)
@@ -3788,16 +3866,19 @@ def _run_mlx_training(
                     else None
                 )
                 dataset = _adapt_for_mlx_vlm(
-                    vlm_info["dataset"],
+                    vlm_info.pop("dataset"),
                     resize = vision_image_size,
                     image_layout = vision_image_layout,
                     hub = clip_hub,
-                    turn_fields = vlm_info.get("detected_format") == "sharegpt_with_images",
+                    turn_fields = vlm_info.get("detected_format") in _TURN_FIELD_FORMATS,
+                    fit = _mlx_training_size(model, tokenizer, vision_image_size),
                 )
             else:
                 errors = vlm_info.get("errors", [])
                 raise ValueError(f"VLM dataset format conversion failed: {'; '.join(errors)}")
             if eval_dataset is not None:
+                from utils.paths import EVAL_SPLITS
+
                 ev_info = format_and_template_dataset(
                     eval_dataset,
                     model_name = model_name,
@@ -3808,7 +3889,12 @@ def _run_mlx_training(
                     dataset_revision = config.get("dataset_revision"),
                     custom_format_mapping = custom_format_mapping,
                     seed = mlx_max_train_rows_seed,
+                    pictures = _mlx_pictures_beside(
+                        hf_dataset, config.get("local_eval_datasets"), EVAL_SPLITS
+                    ),
                 )
+                if ev_info.get("dropped_rows_warning"):
+                    _send("warning", message = f"Eval dataset: {ev_info['dropped_rows_warning']}")
                 if ev_info.get("success"):
                     vision_image_layout = (
                         _mlx_vlm_resized_image_layout(tokenizer)
@@ -3816,11 +3902,12 @@ def _run_mlx_training(
                         else None
                     )
                     eval_dataset = _adapt_for_mlx_vlm(
-                        ev_info["dataset"],
+                        ev_info.pop("dataset"),
                         resize = vision_image_size,
                         image_layout = vision_image_layout,
                         hub = clip_hub,
-                        turn_fields = ev_info.get("detected_format") == "sharegpt_with_images",
+                        turn_fields = ev_info.get("detected_format") in _TURN_FIELD_FORMATS,
+                        fit = _mlx_training_size(model, tokenizer, vision_image_size),
                     )
                 else:
                     eval_errors = ev_info.get("errors", [])
@@ -3830,6 +3917,23 @@ def _run_mlx_training(
 
         elif format_type:
             _send("status", status_message = f"Formatting dataset ({format_type})...")
+            from utils.datasets.chat_media import left_out_media
+            from utils.models import is_vision_model
+
+            problem = None
+            if format_type != "raw":
+                problem = left_out_media(dataset) or left_out_media(
+                    eval_dataset, "evaluation dataset"
+                )
+            if problem and is_vision_model(model_name, hf_token = hf_token):
+                raise ValueError(problem)
+            # The MLX loader leaves the template of the Hub file as it is.
+            from utils.datasets.chat_templates import with_loader_repairs
+
+            tokenizer = with_loader_repairs(tokenizer)
+            from_recipe = format_type == "auto" and not custom_format_mapping and not hf_dataset
+            if from_recipe:
+                custom_format_mapping = run_mapping(config.get("local_datasets"), dataset)
             info = format_and_template_dataset(
                 dataset,
                 model_name = model_name,
@@ -3854,6 +3958,10 @@ def _run_mlx_training(
             dataset_template = info.get("dataset_template")
             eval_final_format = dataset_final_format
             if eval_dataset is not None:
+                if from_recipe:
+                    custom_format_mapping = run_mapping(
+                        config.get("local_eval_datasets"), eval_dataset, custom_format_mapping
+                    )
                 ev = format_and_template_dataset(
                     eval_dataset,
                     model_name = model_name,
@@ -3929,6 +4037,14 @@ def _run_mlx_training(
         eval_dataset = prepare_pretokenized_dataset(
             eval_dataset, max_seq_length = None, vocab_size = _mlx_vocab_size(model), mlx = True
         )
+
+    if not is_vlm:
+        from utils.datasets.format_detection import without_columns_read_before_text
+
+        raw = format_type == "raw" or dataset_final_format == "raw_text"
+        masks = not raw and config.get("train_on_completions", False)
+        dataset = without_columns_read_before_text(dataset, masks)
+        eval_dataset = without_columns_read_before_text(eval_dataset, masks)
 
     requested_max_steps = config.get("max_steps", 0) or 0
     num_epochs = config.get("num_epochs", 3)
@@ -4065,16 +4181,20 @@ def _run_mlx_training(
         eval_dataset = eval_dataset,
         args = MLXTrainingConfig(**mlx_config_kwargs),
     )
-    max_steps, eval_steps_val = _configure_mlx_training_schedule(
-        trainer,
-        requested_max_steps,
-        None if dataset_streaming else len(dataset),
-        batch_size,
-        grad_accum,
-        num_epochs,
-        warmup_ratio = warmup_ratio if warmup_uses_ratio else None,
-        eval_steps_ratio = eval_steps_ratio,
-    )
+
+    def _set_schedule(rows):
+        return _configure_mlx_training_schedule(
+            trainer,
+            requested_max_steps,
+            rows,
+            batch_size,
+            grad_accum,
+            num_epochs,
+            warmup_ratio = warmup_ratio if warmup_uses_ratio else None,
+            eval_steps_ratio = eval_steps_ratio,
+        )
+
+    max_steps, eval_steps_val = _set_schedule(None if dataset_streaming else len(dataset))
     # A step-0 stop may remove only a folder this run created, never one that already existed.
     owns_output_dir = not os.path.exists(output_dir)
     _prepare_mlx_output_dir(trainer, output_dir, ensure_dir, event_queue)
@@ -4136,6 +4256,10 @@ def _run_mlx_training(
             ),
             dataset_template = dataset_template,
         )
+        if masking_applied and not (is_vlm or dataset_streaming):
+            # Chats whose answer was cut away are gone now: an epoch is a pass over the rest.
+            if len(trainer.train_dataset) < len(dataset):
+                max_steps, eval_steps_val = _set_schedule(len(trainer.train_dataset))
         if not masking_applied:
             _send(
                 "warning",
@@ -4541,6 +4665,10 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
     guard_dataset_media()
     allow_dataset_repos(config.get("hf_dataset"))
 
+    from utils.datasets.remote_images import drop_refused_opt_in
+
+    drop_refused_opt_in()
+
     if not config.get("allow_ambient", True):
         from hub.utils.hf_tokens import apply_token_to_child_env, hf_token_arg, is_anonymous
 
@@ -4662,9 +4790,10 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
     from utils.hardware import hardware as _hw
 
     _hw.detect_hardware()
-    if _hw.trains_on_cpu(_hw.CHAT_ONLY_REASON):
-        # Studio's verdict wins over the inherited UNSLOTH_DISABLE_CPU_FALLBACK=1 and zoo's own CPU refusals.
-        os.environ["UNSLOTH_FORCE_CPU"] = "1"
+    # The CPU backend has no decision or embedding trainer; in Docker they run through UNSLOTH_ALLOW_CPU.
+    _hw.use_cpu_backend_without_a_gpu(
+        keep_allow_cpu = bool(config.get("is_decision") or config.get("is_embedding"))
+    )
     if mlx_backend_requested or should_use_mlx_training_backend(device = _hw.DEVICE):
         diffusion_error = _mlx_diffusion_lm_error(config, model_load_target)
         if diffusion_error:
@@ -5412,6 +5541,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                 eval_split = config.get("eval_split"),
                 dataset_streaming = config.get("dataset_streaming", False),
                 eval_steps = eval_steps,
+                audio_holdout = config.get("audio_holdout", True),
                 dataset_slice_start = config.get("dataset_slice_start"),
                 dataset_slice_end = config.get("dataset_slice_end"),
                 is_cpt = is_cpt_for_dataset,
@@ -5809,6 +5939,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                 finetune_language_layers = config.get("finetune_language_layers", True),
                 finetune_attention_modules = config.get("finetune_attention_modules", True),
                 finetune_mlp_modules = config.get("finetune_mlp_modules", True),
+                finetune_audio_layers = config.get("finetune_audio_layers"),
                 target_modules = config.get("target_modules"),
                 auto_vision_targets = config.get("auto_vision_targets", False),
                 lora_r = config.get("lora_r", 16),
@@ -6169,6 +6300,8 @@ def _write_mlx_stop_checkpoint(trainer, optimizer, output_dir) -> bool:
         return False
     try:
         ckpt_dir.mkdir(parents = True, exist_ok = True)
+        import json
+
         from unsloth_zoo.mlx.utils import (
             save_optimizer_state,
             save_trainable_adapters,
@@ -6177,13 +6310,17 @@ def _write_mlx_stop_checkpoint(trainer, optimizer, output_dir) -> bool:
 
         save_trainable_adapters(trainer.model, str(ckpt_dir))
         save_optimizer_state(optimizer, str(ckpt_dir))
-        save_trainer_state(
-            {
-                "global_step": step,
-                "train_loss_history": list(getattr(trainer, "_train_loss_history", [])),
-            },
-            str(ckpt_dir),
-        )
+        state = {
+            "global_step": step,
+            "train_loss_history": list(getattr(trainer, "_train_loss_history", [])),
+        }
+        stopped_state = getattr(trainer, "stopped_state", None) or {}
+        if stopped_state.get("global_step") == step:
+            try:
+                state = json.loads(json.dumps(stopped_state, default = lambda value: value.tolist()))
+            except Exception:
+                logger.warning("The stop checkpoint has no best-model state", exc_info = True)
+        save_trainer_state(state, str(ckpt_dir))
         logger.info("Saved stop checkpoint to %s", ckpt_dir)
     except Exception:
         logger.exception("Failed to write stop checkpoint under %s", output_dir)
@@ -6344,7 +6481,7 @@ def _create_embedding_progress_callback(
                     "eta_seconds": eta,
                     "session_start_step": self._start_step,
                     "grad_norm": logs.get("grad_norm"),
-                    "num_tokens": getattr(state, "num_input_tokens_seen", None),
+                    "num_tokens": getattr(state, "num_input_tokens_seen", None) or None,
                     "eval_loss": logs.get("eval_loss"),
                     "status_message": "" if should_stop() else startup.log(logs) or "",
                     "ts": time.time(),
@@ -6371,6 +6508,120 @@ def _csv_number(cell):
     if text.lower() in ("true", "false"):
         return float(text.lower() == "true")
     return None if text in _NA_CELLS else float(text)
+
+
+_EMBEDDING_SCORE_COLUMNS = ("score", "scores", "label", "labels")
+
+
+def _embedding_score_column(dataset) -> tuple[str | None, str | None]:
+    """The column that says how similar a text pair is, or a warning when it cannot say it."""
+    names = list(dataset.column_names)
+    column = next((c for c in _EMBEDDING_SCORE_COLUMNS if c in names), None)
+    if column is None or len(names) != 3:
+        return None, None
+    values = dataset.unique(column)
+    for value in values:
+        if not isinstance(value, (bool, int, float)) or not math.isfinite(value):
+            raise ValueError(
+                f"The '{column}' column must hold a number in every row, but one row has "
+                f"{'no value' if value is None else repr(value)}. "
+                + (
+                    "Use 1 for a match and 0 for a different pair, "
+                    if isinstance(value, str)
+                    else "Correct or remove such rows, "
+                )
+                + "or remove the column if all pairs are matches."
+            )
+    # One value for all pairs tells none apart: the pairs are matches, as without the column.
+    if len(values) < 2:
+        if values and values[0] <= 0:
+            return None, (
+                f"The '{column}' column is {values[0]} in every row, which tells no pair from "
+                "another, so every pair is trained as a match."
+            )
+        return None, None
+    if column in ("label", "labels"):
+        classes = getattr(dataset.features[column], "names", None)
+        if classes:
+            # Class 1 can be the non-match: "not_entailment", "different", "negative".
+            non_match = ("no", "un", "dis", "diff", "contra", "neg", "neu", "mis", "false", "irr")
+            similar = len(classes) == 2 and not classes[1].lower().startswith(non_match)
+        else:
+            similar = {-1, 0, 1}.issuperset(values) or any(value % 1 for value in values)
+        if not similar:
+            return None, (
+                f"The '{column}' column holds class numbers, not similarity scores, so every pair "
+                "is trained as a match. Keep only the matching pairs, or name the column 'score' "
+                "if a higher number means more similar texts."
+            )
+    return column, None
+
+
+def _scored_pair_columns(names) -> list[str]:
+    """The columns that train a named text pair with a score, or none if the file is something else."""
+    column = next((c for c in _EMBEDDING_SCORE_COLUMNS if c in names), None)
+    keep = ["sentence1", "sentence2", column]
+    third_text = any(
+        re.match(r"sentence_?\d+$|(hard_?)?neg", name.lower()) for name in names if name not in keep
+    )
+    return keep if column and set(keep).issubset(names) and not third_text else []
+
+
+def _drop_empty_pairs(dataset, text_columns, pair_columns):
+    """Without the rows that miss a text; an empty id or source next to a scored pair is no reason."""
+    used = [name for name in text_columns if name in pair_columns]
+    if not {"sentence1", "sentence2"}.issubset(used):
+        used = text_columns
+    return dataset.filter(
+        lambda *columns: [None not in cells for cells in zip(*columns)],
+        input_columns = used,
+        batched = True,
+    )
+
+
+def _embedding_scores(dataset, eval_dataset):
+    """Both datasets as the loss for scores needs them, the score column and what to tell the user."""
+    warnings = []
+    keep = _scored_pair_columns(dataset.column_names)
+    if keep:
+        unused = [name for name in dataset.column_names if name not in keep]
+        # The trainer would read an id or a genre as one more text.
+        if unused:
+            warnings.append(
+                f"Training uses the columns {', '.join(keep)}. Not used: {', '.join(unused)}."
+            )
+            dataset = dataset.select_columns(keep)
+        if eval_dataset is not None and set(keep[:2]).issubset(eval_dataset.column_names):
+            eval_dataset = eval_dataset.select_columns(
+                [name for name in eval_dataset.column_names if name in keep]
+            )
+    column, warning = _embedding_score_column(dataset)
+    if warning:
+        warnings.append(warning)
+    if eval_dataset is not None:
+        eval_column, _ = _embedding_score_column(eval_dataset)
+        # Few rows can look different: all scores equal, or class numbers without the third class.
+        if column not in eval_dataset.column_names if column else eval_column and not warning:
+            eval_dataset = None
+            warnings.append(
+                f"Only the {'training' if column else 'evaluation'} data has scores in a "
+                f"'{column or eval_column}' column. Training will continue without evaluation."
+            )
+    return dataset, eval_dataset, column, warnings
+
+
+def _embedding_score_loss(model, scores):
+    """Trains the cosine similarity of a pair towards its score; 0 to 5 or 0 to 100 become 0 to 1."""
+    import torch
+    from sentence_transformers.losses import CosineSimilarityLoss
+
+    highest = max(1.0, *(abs(float(score)) for score in scores))
+
+    class ScoreError(torch.nn.Module):
+        def forward(self, similarity, score):
+            return torch.nn.functional.mse_loss(similarity, score / highest)
+
+    return CosineSimilarityLoss(model, loss_fct = ScoreError())
 
 
 def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> None:
@@ -6504,6 +6755,10 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         return
 
     loaded_model_for_provenance = model
+    from core.training.provenance import _loaded_model_is_4bit
+
+    if use_lora and config.get("load_in_4bit_forced_16bit") and not _loaded_model_is_4bit(model):
+        event_queue.put({"type": "warning", "message": EMBEDDING_LORA_WARNING, "ts": time.time()})
     if _should_stop:
         event_queue.put({"type": "complete", "output_dir": None, "ts": time.time()})
         return
@@ -6542,8 +6797,7 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
             model = FastSentenceTransformer.get_peft_model(
                 model,
                 r = config.get("lora_r", 32),
-                target_modules = config.get("target_modules")
-                or ["q_proj", "k_proj", "v_proj", "o_proj"],
+                target_modules = _embedding_target_modules(config, model),
                 lora_alpha = config.get("lora_alpha", 64),
                 lora_dropout = config.get("lora_dropout", 0.0),
                 bias = "none",
@@ -6690,12 +6944,9 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         if slice_start is not None or slice_end is not None:
             dataset = slice_dataset_rows(dataset, slice_start, slice_end)[0]
 
+        pair_columns = _scored_pair_columns(dataset.column_names)
         if csv_text_columns:
-            kept = dataset.filter(
-                lambda *columns: [None not in cells for cells in zip(*columns)],
-                input_columns = csv_text_columns,
-                batched = True,
-            )
+            kept = _drop_empty_pairs(dataset, csv_text_columns, pair_columns)
             if len(dataset) and not len(kept):
                 raise ValueError(f"All {len(dataset):,} rows have an empty text cell.")
             if len(kept) < len(dataset):
@@ -6735,11 +6986,7 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
                     config["local_eval_datasets"], EVAL_SPLITS
                 )
                 if csv_text_columns:
-                    eval_dataset = eval_dataset.filter(
-                        lambda *columns: [None not in cells for cells in zip(*columns)],
-                        input_columns = csv_text_columns,
-                        batched = True,
-                    )
+                    eval_dataset = _drop_empty_pairs(eval_dataset, csv_text_columns, pair_columns)
             else:
                 split_result = split_dataset_for_evaluation(dataset)
                 if split_result is None:
@@ -6782,7 +7029,23 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
     ):
         return
 
-    loss = MultipleNegativesRankingLoss(model)
+    # The default loss ignores a score and pulls every pair together, also those marked as different.
+    try:
+        dataset, eval_dataset, score_column, score_warnings = _embedding_scores(
+            dataset, eval_dataset
+        )
+    except ValueError as e:
+        event_queue.put({"type": "error", "error": str(e), "stack": "", "ts": time.time()})
+        return
+    for message in score_warnings:
+        event_queue.put({"type": "warning", "message": message, "ts": time.time()})
+    if score_column:
+        loss = _embedding_score_loss(model, dataset.unique(score_column))
+        score_note = f" (on the scores in the '{score_column}' column)"
+        logger.info("Embedding training%s", score_note)
+    else:
+        loss = MultipleNegativesRankingLoss(model)
+        score_note = ""
 
     _send_status(event_queue, "Configuring training...")
     try:
@@ -6837,7 +7100,10 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         **_warmup_args(
             config.get("warmup_steps") or None, config.get("warmup_ratio", 0.03) or None
         ),
-        "batch_sampler": BatchSamplers.NO_DUPLICATES,
+        # A text used twice is a false negative for the default loss only.
+        "batch_sampler": BatchSamplers.BATCH_SAMPLER
+        if score_column
+        else BatchSamplers.NO_DUPLICATES,
     }
 
     if eval_dataset is not None:
@@ -6865,7 +7131,7 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         should_stop = lambda: _should_stop,
     )
 
-    _send_status(event_queue, "Starting embedding training...")
+    _send_status(event_queue, f"Starting embedding training{score_note}...")
     early_stopping = None
     try:
         # Before the trainer is built: it sets an unset WANDB_PROJECT to its own name.
@@ -6944,7 +7210,10 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
             "type": "complete",
             "output_dir": output_dir,
             "status_message": " ".join(
-                ["Embedding training completed", early_stopping_summary(early_stopping)]
+                [
+                    f"Embedding training completed{score_note}",
+                    early_stopping_summary(early_stopping),
+                ]
             ).strip(),
             "ts": time.time(),
         }

@@ -6,6 +6,7 @@ import test from "node:test";
 import * as zustand from "zustand";
 
 import { keepUnchanged } from "../src/lib/keep-unchanged.ts";
+import { settleEach, takeTurns } from "../src/lib/settle-each.ts";
 import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
 import { loadWithStubs, stubJsxRuntime } from "./helpers/module-stubs.ts";
 
@@ -40,6 +41,7 @@ test("a refresh keeps the object of every file that did not change", async () =>
     "@/i18n": {},
     "@/lib/gallery-flags": {},
     "@/lib/keep-unchanged": { keepUnchanged },
+    "@/lib/settle-each": { settleEach, takeTurns },
     "@/lib/object-url-cache": {},
     "./api": {
       errorMessage: String,
@@ -422,4 +424,22 @@ test("cards keep one set of actions while the page redraws, and it runs the newe
   const moved = provide("third", [{}]);
   assert.notEqual(moved, first);
   assert.equal(moved.folders.length, 1);
+});
+
+test("ticking a card does not go through every other card again", () => {
+  const page = readSrc("features/library/library-page.tsx");
+  assert.match(page, /const itemsGrid = useMemo\(/);
+  assert.match(page, /\[visibleItems, pictureGrid, day\]/);
+  assert.match(page, /const selectedTargets = useMemo\(/);
+  assert.match(page, /const selectedFiles = useMemo\(/);
+  const list = readSrc("features/library/components/library-list.tsx");
+  assert.match(list, /const ItemRow = memo\(/);
+  assert.match(list, /day=\{day\}/, "a row drawn yesterday is dated again");
+});
+
+test("a letter typed in a note copies the text only where a document is drawn from it", () => {
+  const preview = readSrc("features/library/components/library-preview.tsx");
+  assert.match(preview, /const documentDraft = body === "document" \? draft : null;/);
+  assert.match(preview, /new Blob\(\[documentDraft\]\)/);
+  assert.doesNotMatch(preview, /new Blob\(\[draft\]\)/);
 });

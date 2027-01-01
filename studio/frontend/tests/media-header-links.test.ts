@@ -15,7 +15,7 @@ const STORE = readSrc("features/images/stores/image-workflow-store.ts");
 test("media header links are the chat header's icon buttons, without a divider", () => {
   assert.match(
     LINK,
-    /export const HEADER_ICON_BUTTON =\s*"flex size-\[calc\(30px\*var\(--ui-space-scale,1\)\)\] shrink-0 cursor-pointer items-center justify-center rounded-\[10px\] text-nav-fg/,
+    /export const HEADER_ICON_BUTTON =\s*"flex size-\[calc\(30px\*var\(--ui-space-scale,1\)\)\] shrink-0 cursor-pointer items-center justify-center rounded-full text-nav-fg/,
   );
   const iconOnly = LINK.slice(
     LINK.indexOf("if (iconOnly) {"),
@@ -49,9 +49,9 @@ test("Video has Create and Train, Train being Images' trainer", () => {
 });
 
 test("Images and Audio close Train on an install that cannot train", () => {
-  for (const page of [IMAGES, AUDIO]) {
-    assert.match(page, /const trainBlocked = useTrainBlocked\(\);/);
-    assert.match(page, /apart: \{\s*\.\.\.TRAIN_TOOL,\s*blocked: trainBlocked,\s*needsPyTorch(?:: trainNeedsPyTorch)?,\s*onOpen:/);
+  for (const [page, media] of [[IMAGES, "images"], [AUDIO, "audio"]]) {
+    assert.ok(page.includes(`const trainBlocked = useTrainBlocked("${media}");`));
+    assert.match(page, /apart: \{\s*\.\.\.TRAIN_TOOL,[^}]*?blocked: (?:workflowTab\.createTrain \? trainBlocked : undefined|trainBlocked),\s*needsPyTorch(?:: trainNeedsPyTorch)?,\s*unchecked: [^}]*?onOpen:/);
   }
 });
 

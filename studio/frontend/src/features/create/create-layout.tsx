@@ -15,6 +15,7 @@ import {
   SquareRoundCornerIcon,
   PanelLeftIcon,
   ApiIcon,
+  ZapIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
@@ -22,6 +23,7 @@ import { useNavigate } from "@tanstack/react-router";
 import {
   type ReactNode,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -31,6 +33,7 @@ import {
 import { MenuIcon, StripMenu } from "@/components/gallery-strip-parts";
 import { HEADER_ICON_BUTTON } from "@/components/media-page-link";
 import { ASPECT_RATIOS } from "@/components/media-size-controls";
+import { shouldUseNativeMacWindowTitlebar } from "@/components/tauri/window-titlebar";
 import {
   DropdownMenuCheckboxItem,
   DropdownMenuRadioGroup,
@@ -47,6 +50,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { usePlatformStore } from "@/config/env";
 import { useLibraryFavoritesStore } from "@/features/library/favorites-store";
 import { useLibraryStore } from "@/features/library/store";
 import { useSettingsDialogStore } from "@/features/settings";
@@ -56,9 +60,11 @@ import {
   type MediaRailKind,
   useMediaRailWidth,
 } from "@/hooks/use-media-rail-width";
+import { useFullInstallBringsVideo, usePyTorchCanBeAdded } from "@/hooks/use-full-install-upgrade";
 import { useScrollFades } from "@/hooks/use-scroll-fades";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { useT } from "@/i18n";
+import { openFullInstall } from "@/lib/full-install-prompt";
 import { isTauri } from "@/lib/api-base";
 import type { GalleryKind } from "@/lib/gallery-flags";
 import {
@@ -66,6 +72,7 @@ import {
   FilterHorizontalCircleIcon,
   StarPointedIcon,
 } from "@/lib/hugeicons-derived";
+import { toast } from "@/lib/toast";
 import { watchComposerClearance } from "@/lib/toast-offset";
 import { cn } from "@/lib/utils";
 
@@ -76,7 +83,7 @@ import { carryFavorites,
   type ToolMenu,
   panelShown,
   useCreateView, useOnlyFavorites } from "./create-store";
-import type { ToolList } from "./create-tools";
+import { type ToolList, useHardwareCheck } from "./create-tools";
 import { useLoadedExampleMarks } from "./example-marks";
 import { SortByMenu } from "./sort-by";
 import { useWallStacks } from "./use-wall-stacks";
@@ -554,11 +561,17 @@ function WallSearch({
       </button>
       <label
         className={cn(
-          isMobile ? "left-12" : "left-(--create-edge)",
-          "flex h-[calc(32px*var(--ui-space-scale,1))] cursor-text items-center gap-2 rounded-full border border-border pr-1 pl-3.5 text-ui-13 transition-colors focus-within:border-ring @min-[44rem]/header:ml-8 @max-[52rem]/header:ml-4 @max-[44rem]/header:ml-0! @min-[44rem]/header:min-w-24 @min-[52rem]/header:min-w-32 @min-[44rem]/header:w-84 @min-[44rem]/header:translate-y-[calc(2px*var(--ui-space-scale,1))]",
+          isMobile
+            ? "left-12"
+            : "left-(--create-edge) in-data-window-buttons:left-(--studio-collapsed-chat-controls-inset)",
+          "flex h-[calc(32px*var(--ui-space-scale,1))] cursor-text items-center gap-2 rounded-full border border-border pr-1 pl-3.5 text-ui-13 transition-colors focus-within:border-ring @min-[44rem]/header:ml-8 @max-[52rem]/header:ml-4 @max-[44rem]/header:ml-0! @min-[44rem]/header:w-84 @min-[44rem]/header:shrink-[9999] @min-[44rem]/header:overflow-hidden @min-[44rem]/header:translate-y-[calc(2px*var(--ui-space-scale,1))]",
           open
             ? "@max-[44rem]/header:absolute @max-[44rem]/header:right-(--create-edge) @max-[44rem]/header:z-10 @max-[44rem]/header:bg-background"
             : "@max-[44rem]/header:hidden",
+          // Short of room it folds to its icon; in use it takes the room back from the tabs.
+          query
+            ? "@min-[44rem]/header:min-w-24"
+            : "@min-[44rem]/header:min-w-10.5 @min-[44rem]/header:focus-within:min-w-24",
         )}
       >
         <HugeiconsIcon
@@ -607,7 +620,7 @@ export function CreateHeader({
   children,
 }: {
   kind: MediaRailKind;
-  tools: Pick<ToolList, "tools" | "value" | "apart">;
+  tools: Pick<ToolList, "tools" | "value" | "apart" | "workflow" | "making">;
   subject?: ReactNode;
   onHome?: () => void;
   back?: boolean;
@@ -628,6 +641,9 @@ export function CreateHeader({
       data-create-header={
         isMobile || (!pinned && isTauri) ? "shared" : ""
       }
+      data-window-buttons={
+        (!isMobile && !pinned && shouldUseNativeMacWindowTitlebar()) || undefined
+      }
       className="pointer-events-none relative z-40 h-(--create-top) shrink-0 @container/header @min-[56rem]/page:mr-[min(var(--media-rail-width,336px),var(--create-panel-cap,0px))]"
     >
       <div
@@ -647,7 +663,7 @@ export function CreateHeader({
         <div className="flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 items-center [&>*]:pointer-events-auto">
           <div className="mr-1 flex shrink-0 items-center text-ui-25 @min-[38rem]/header:min-w-[7em] @max-[38rem]/header:mr-0">
             {back && onHome && (
-              <span className="-ml-2 flex">
+              <span className="-ml-3.5 mr-1.5 flex">
                 <HeaderButton
                   label={`Back to all ${MEDIA.find(({ value }) => value === kind)?.all}`}
                   icon={ChevronLeftStandardIcon}
@@ -660,21 +676,61 @@ export function CreateHeader({
             </h1>
           </div>
           <div
-            className={cn(
-              "flex min-w-0 @min-[44rem]/header:shrink-0",
-              back && "@max-[44rem]/header:hidden",
-            )}
+            className={cn("flex min-w-0", back && "@max-[44rem]/header:hidden")}
           >
             <MediaSwitch kind={kind} onAgain={() => onHome?.()} />
           </div>
           {!back && search && <WallSearch kind={kind} name={searchName} onUse={onHome} />}
         </div>
         <div className="flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 shrink-0 grow items-center justify-end gap-2 @max-[44rem]/header:gap-1 [&>*]:pointer-events-auto">
+          <FastGenerationButton kind={kind} workflow={tools.workflow ?? tools.value ?? ""} making={tools.making} />
           {subject}
           {children}
         </div>
       </div>
     </div>
+  );
+}
+
+/** Only on an install without PyTorch that can add it; a click asks before anything is installed. */
+function FastGenerationButton({ kind, workflow, making }: { kind: MediaRailKind; workflow: string; making?: boolean }) {
+  const t = useT();
+  const measured = useFullInstallBringsVideo() !== null;
+  const canBeAdded = usePyTorchCanBeAdded();
+  // Before the hardware check only the server's word counts, or an install with PyTorch would show it for a moment.
+  const light = usePlatformStore((s) => s.lightInstall === true);
+  const unchecked = usePlatformStore((s) => s.capabilitiesUnknown());
+  const { checking, pending, startCheck, endCheck } = useHardwareCheck(`/${kind}`, workflow, making);
+  const ask = () => openFullInstall(`/${kind}`, undefined, false);
+  const checked = checking !== null && !unchecked;
+  const finishCheck = useEffectEvent(() => {
+    if (!pending.current) return;
+    endCheck();
+    const { chatOnlyHint } = usePlatformStore.getState();
+    if (chatOnlyHint && !measured) toast.info(chatOnlyHint, { id: "create-tool" });
+    else ask();
+  });
+  useEffect(() => {
+    if (checked) finishCheck();
+  }, [checked]);
+  if (!measured && !(light && canBeAdded)) return null;
+  const label = t("settings.general.fullInstall.enableFast");
+  return (
+    <button
+      type="button"
+      title={label}
+      data-fast-generation=""
+      onClick={() => (unchecked ? startCheck("fast") : ask())}
+      className="flex h-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full bg-primary/10 px-3 text-ui-13 font-medium text-primary outline-none transition-colors hover:bg-primary/15 focus-visible:ring-2 focus-visible:ring-ring @max-[52rem]/header:px-2"
+    >
+      <HugeiconsIcon icon={ZapIcon} strokeWidth={1.75} className="size-icon shrink-0" />
+      <span className="@max-[52rem]/header:sr-only">{label}</span>
+      {checking !== null && (
+        <span className="size-1.5 animate-pulse rounded-full bg-primary">
+          <span className="sr-only">, working</span>
+        </span>
+      )}
+    </button>
   );
 }
 

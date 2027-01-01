@@ -227,6 +227,7 @@ export const zhTW = {
     noResult: "模型沒有傳回圖片。請再試一次。",
     loadFailed: "無法載入 {model}。請先在圖片頁面開啟一次，然後再試一次。",
     cannotEdit: "{model} 只能產生新圖片。請選擇其他模型來編輯這張圖片。",
+    pickGone: "{model} 目前無法使用。請為這次編輯選擇其他模型。",
     notExtended: "無法擴展圖片",
     notExtendedHint: "模型沒有填滿新的邊緣。未做任何變更。",
     notExtendedPaid: "模型沒有填滿新的邊緣。供應商仍會對此訂單收費。圖片會在幾分鐘後出現在圖庫中，並標記為「{mark}」。",
@@ -1192,6 +1193,13 @@ export const zhTW = {
       "另一個 Unsloth 模型（例如語音模型）正在使用顯示卡記憶體。請卸載它或讓它在 CPU 上執行，然後重新載入聊天模型。",
     reloadDescription:
       "顯示卡記憶體已重新釋出，但模型的一部分仍在系統記憶體中。重新載入模型即可恢復全速。",
+    pictureTitle: "現在讀取圖片較慢",
+    pictureDescription:
+      "另一個程式正在占用顯示卡記憶體，在顯示卡上讀取圖片還缺 {mib} MiB。關閉該程式後，下一張圖片就會恢復正常速度。",
+    pictureOwnDescription:
+      "另一個 Unsloth 模型正在占用顯示卡記憶體，在顯示卡上讀取圖片還缺 {mib} MiB。卸載它後，下一張圖片就會恢復正常速度。",
+    pictureNoRoomDescription:
+      "此模型讀取圖片的部分無法與模型一起放入顯示卡：還缺 {mib} MiB。圖片改由處理器讀取。",
   },
   chatMenu: {
     more: "聊天選項",
@@ -3124,7 +3132,7 @@ export const zhTW = {
           "下載 API 請求中指定、但尚未下載的 GGUF。如此一來，任何擁有 API 金鑰的人都能使用磁碟空間與頻寬。",
         idleUnload: "閒置時自動卸載",
         idleUnloadDescription:
-          "閒置達指定秒數後釋放 VRAM。0 表示保持載入，最小值為 60。",
+          "閒置達指定秒數後釋放 VRAM。下一則訊息會重新載入模型。0 表示保持載入，最小值為 60。",
         idleSecondsAriaLabel: "閒置自動卸載秒數",
         mediaEnable: "依請求切換圖片與影片模型",
         mediaEnableDescription:
@@ -3134,8 +3142,6 @@ export const zhTW = {
           "閒置達指定秒數後卸載圖片與影片模型以釋放 VRAM。與聊天模型切換分開設定。0 表示保持載入，最小值為 60。",
         mediaIdleSecondsAriaLabel: "圖片與影片閒置自動卸載秒數",
         mediaIdlePaused: "「將模型保留在 GPU 記憶體中」開啟時暫停。",
-        idleNeedsEnable: "請先開啟「依請求切換模型」。",
-        idleActiveViaEnv: "已透過 UNSLOTH_MODEL_IDLE_TTL 啟用。",
         loadError: "無法載入模型自動切換設定。",
         saveError: "無法儲存模型自動切換設定。",
         idleError: "輸入 0 以保持模型載入，或輸入至少 60 秒。",
@@ -3467,15 +3473,16 @@ export const zhTW = {
         descriptionCpu:
           "輕量安裝（GGUF）。找不到支援的 GPU，因此完整安裝會加入 CPU 訓練。",
         action: "升級為完整安裝",
+        enableFast: "啟用快速生成",
         confirmTitle: "需要安裝 PyTorch",
-        confirmDescription: "訓練、匯出、影片和快速圖像生成需要 PyTorch，它需要 5 GB 磁碟空間。",
+        confirmDescription: "4 倍速的影片和圖像生成、訓練和匯出需要 PyTorch，它需要 5 GB 磁碟空間。",
         confirmDescriptionCpu: "在這台電腦的 CPU 上訓練需要 PyTorch，它需要 5 GB 磁碟空間。速度比顯示卡慢得多。",
         runCommand: "結束 Unsloth，然後在安裝它的電腦上執行：",
         modelTitle: "此模型需要 PyTorch",
-        modelDescription: "PyTorch 占用 5 GB 磁碟空間。GGUF 版本不需要 PyTorch 就能執行。",
-        modelDescriptionNoGguf: "PyTorch 占用 5 GB 磁碟空間。此模型沒有 GGUF 版本。",
+        modelDescription: "4 倍速的影片和圖像生成、訓練和匯出需要 PyTorch，它需要 5 GB 磁碟空間。GGUF 版本不需要 PyTorch 就能執行。",
+        modelDescriptionNoGguf: "4 倍速的影片和圖像生成、訓練和匯出需要 PyTorch，它需要 5 GB 磁碟空間。此模型沒有 GGUF 版本。",
         useGguf: "使用 GGUF",
-        installPyTorch: "安裝 PyTorch",
+        install: "安裝",
         keywords:
           "完整安裝 升級 安裝類型 僅聊天 gguf 加入訓練 訓練 微調 pytorch torch 匯出 影片 圖片生成 safetensors full install upgrade chat only training fine-tune export video image generation",
       },
@@ -4094,7 +4101,7 @@ export const zhTW = {
         keepResident: "將模型保留在 GPU 記憶體中",
         keepResidentDescription: "在提示詞之間持續保留在 VRAM 中。",
         keepResidentHint:
-          "模型保持載入期間，不會將權重交還給系統 RAM。這會關閉閒置自動卸載；若權重確實位於主機 RAM 中（統一記憶體或部分 GPU 卸載），還會傳入 --mlock，讓作業系統無法將其分頁置換出去，並在您下次送出提示詞時重新上傳。",
+          "模型保持載入期間，不會將權重交還給系統 RAM。這會關閉閒置自動卸載；若權重確實位於主機 RAM 中（統一記憶體或部分 GPU 卸載），還會傳入 --mlock，讓作業系統無法將其分頁置換出去，並在您下次送出提示詞時重新上傳。但電腦進入睡眠時，Windows 仍可能將模型移到 RAM。",
         noRamReserve: "不為模型保留系統 RAM",
         noRamReserveDescription: "減少為模型權重保留的主機 RAM。",
         noRamReserveHint:
@@ -5958,6 +5965,7 @@ export const zhTW = {
       dropoutTooltip: "LoRA 層的 dropout 機率，用來減少過度擬合。",
       visionLayers: "視覺層",
       languageLayers: "語言層",
+      audioLayers: "音訊層",
       attentionModules: "注意力模組",
       mlpModules: "MLP 模組",
       targetModules: "目標模組",
@@ -6115,6 +6123,10 @@ export const zhTW = {
         preferenceKtoBatchSize: "KTO 需要至少 2 的批次大小。",
         preferencePromptLength: "最大提示長度必須小於上下文長度。",
         embeddingLearningRateRange: "請輸入大於 0 且小於 1 的嵌入學習率。",
+        audioLoraTargetRequired:
+          "沒有可訓練的內容。請開啟語言層或音訊層，以及注意力模組或 MLP 模組。",
+        imageLoraTargetRequired:
+          "沒有可訓練的內容。請開啟視覺層或語言層，以及注意力模組或 MLP 模組。",
         cptLoraTargetRequired:
           "請至少選擇一個投影模組，例如 q_proj。embed_tokens 和 lm_head 需要與 LoRA 一起訓練，無法單獨訓練。",
         decisionColumnsMissing:
@@ -6797,6 +6809,7 @@ export const zhTW = {
       descriptionPlaceholder: "{{char}} 是一位退休的燈塔看守人，他...",
       greetings: "開場白",
       greetingsHint: "新聊天的開場方式。",
+      greetingsOpenWith: "新聊天會以「{greeting}」開場。使用其下方的箭頭可切換到其他開場白。",
       mainGreeting: "主要",
       alternateGreeting: "替代 {number}",
       addGreeting: "新增開場白",
@@ -7628,6 +7641,7 @@ export const zhTW = {
       chatFilesWaiting: "載入可讀取這些檔案的模型後，將附加 {count} 個檔案。",
       openFilesFailed: "無法開啟這些檔案",
       editImageFailed: "無法開啟圖片進行編輯",
+      notChatModel: "{name} 不是聊天模型",
       speechModel: "{name} 是語音模型",
       speechModelDescription: "請從「音訊」頁面的模型選單中選擇它。",
       noMediaLink: "伺服器未傳回可播放此檔案的連結。",
@@ -9648,6 +9662,10 @@ export const zhTW = {
       localCounting: "正在檢查哪些檔案屬於此模型…",
       localFiles: "將刪除的檔案：{count} 個（{size}）",
       localKept: "不屬於此模型，會留在資料夾中：{names}",
+      foreign: "此資料夾中還有不是由 Unsloth 建立的檔案：{names}。它們也會被刪除。",
+      foreignMore: "{names} 以及另外 {count} 項",
+      foreignFolder: "{name}（資料夾，{count} 個檔案）",
+      foreignFolderOne: "{name}（資料夾，1 個檔案）",
       namesPair: "{first} 和 {second}",
       namesMore: "{first}、{second} 及其他 {count} 個",
       blocked: "這些是 {models} 仍需要的共用資源，因此暫時無法移除。請先刪除那些模型。",
@@ -9659,6 +9677,8 @@ export const zhTW = {
       ownParts: "其中包括此模型在 {assets} 中的檔案（{size}）。",
       retained: "{size} 的共用資源會保留在磁碟上：{models} 仍需要 {assets}。",
       freeable: "這也會留下 {size} 不再被其他項目需要的共用資源（{assets}）。可在「裝置上」分頁中使用「釋放空間」將其移除。",
+      unread: "Unsloth 目前無法讀取 {path}。其中的模型可能需要這些檔案。",
+      ownFiles: "{names} 位於您自己的資料夾中。將該資料夾從模型資料夾中移除後，Unsloth 也不再計入它。",
     },
     transport: {
       title: "傳輸模式不同",

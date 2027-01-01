@@ -102,7 +102,7 @@ from utils.lazy_model import BaseModel
 # Model size extraction (shared with core/inference/llama_cpp.py)
 from utils.models import extract_model_size_b as _extract_model_size_b
 from utils.models.model_config import _ACTIVE_SIZE_RE, gguf_source_name
-from utils.models.checkpoints import is_full_finetune_output
+from utils.models.checkpoints import is_full_finetune_output, with_run_precision
 
 from utils.api_errors import (
     ANTHROPIC_TYPE_BY_STATUS,
@@ -158,6 +158,8 @@ from core.inference.context_window import (
     truncate_oldest_messages as _truncate_oldest_messages,
 )
 from core.inference.llama_tool_schema import llama_grammar_tools
+from core.inference.media_folder import load_folder as media_load_folder, plan_in_best_folder
+from core.inference.media_plan import media_plan_route, media_plan_scope
 from core.inference.memory_contract import (
     build_memory_estimate,
     project_estimate_memory_response,
@@ -1716,6 +1718,7 @@ def _openai_stream_usage_chunk(
                 _usage.get("completion_tokens_details")
             ),
             context_tokens = _usage.get("context_tokens"),
+            prior_tool_prompts = _usage.get("prior_tool_prompts"),
         ),
         timings = stream_timings,
     )
@@ -2013,6 +2016,8 @@ try:
         parse_reasoning_budget_override,
         parse_split_mode_override,
         parse_tensor_split_override,
+        planned_gpu_memory_mode,
+        plans_manual_auto_layers,
         resolve_reasoning_budget,
         resolve_reasoning_budget_message,
         resolve_tensor_parallel,
@@ -2079,6 +2084,8 @@ except ImportError:
         parse_reasoning_budget_override,
         parse_split_mode_override,
         parse_tensor_split_override,
+        planned_gpu_memory_mode,
+        plans_manual_auto_layers,
         resolve_reasoning_budget,
         resolve_reasoning_budget_message,
         resolve_tensor_parallel,
@@ -2277,6 +2284,62 @@ def _openai_llama_admission_context_window(llama_backend) -> Optional[int]:
     return _positive_int_or_none(getattr(llama_backend, "context_length", None))
 
 
+_ADMISSION_REPLAY_GUARD = os.environ.get("UNSLOTH_LLAMA_ADMISSION_REPLAY_GUARD", "1") != "0"
+
+
+def _openai_llama_admission_server_replays(llama_backend, loop_tools = None) -> bool:
+    if not _ADMISSION_REPLAY_GUARD:
+        return True
+    # A tool may bring a picture later, and a held lease can wait for room only if idle slots are cleared.
+    if (
+        loop_tools
+        and getattr(llama_backend, "is_vision", False)
+        and not getattr(llama_backend, "idle_slot_clearing_active", False)
+        and any(map(_tool_may_return_a_picture, loop_tools))
+    ):
+        return False
+    return getattr(llama_backend, "full_cache_replay_active", False) is True
+
+
+def _tool_may_return_a_picture(tool) -> bool:
+    function = tool.get("function", tool) if isinstance(tool, dict) else None
+    name = function.get("name") if isinstance(function, dict) else None
+    return isinstance(name, str) and is_image_tool(name)
+
+
+def _openai_llama_admission_request_replays(payload, messages) -> bool:
+    """llama-server replays only plain text with one completion (server_slot_sched can_preempt)."""
+    if not _ADMISSION_REPLAY_GUARD:
+        return True
+    if (_positive_int_or_none(getattr(payload, "n", None)) or 1) > 1:
+        return False
+    if any(
+        getattr(payload, name, None) for name in ("image_base64", "video_base64", "audio_base64")
+    ):
+        return False
+    if _messages_mention_mcp_images(messages):
+        return False
+    media = (
+        *_ADMISSION_IMAGE_PART_TYPES,
+        *_ADMISSION_VIDEO_PART_TYPES,
+        "input_image",
+        "input_audio",
+    )
+
+    def field(item, name):
+        return item.get(name) if isinstance(item, dict) else getattr(item, name, None)
+
+    for message in messages or ():
+        content = field(message, "content")
+        for part in content if isinstance(content, list) else ():
+            if field(part, "type") in media:
+                return False
+            nested = field(part, "content")
+            if isinstance(nested, list) and any(field(block, "type") in media for block in nested):
+                return False
+    return True
+
+
 def _openai_llama_admission_output_allowance(
     cap: Optional[int],
     *,
@@ -2284,11 +2347,15 @@ def _openai_llama_admission_output_allowance(
     prompt_tokens: int,
     context_window: Optional[int] = None,
     share: Optional[int] = None,
+    replayable: bool = True,
 ) -> int:
-    """Cap at or above the window means unstated; charging the window serialises the queue, so cost at most the fair share when one is known."""
+    """Cap at or above the window means unstated. A request is held near the fair share when one is known, as charging a large cap in full serialises the queue."""
     window = context_window or budget
     if cap is not None and cap < window:
-        return cap
+        if not replayable or share is None or prompt_tokens + cap <= share:
+            return cap
+        # A client default such as Claude Code's 32000 is a ceiling, not a forecast (#28668).
+        return min(cap, max(_OPENAI_LLAMA_ADMISSION_UNSTATED_OUTPUT_TOKENS, share - prompt_tokens))
     # Clamped to the window: a request cannot occupy more KV than its slot holds.
     allowance = min(_OPENAI_LLAMA_ADMISSION_UNSTATED_OUTPUT_TOKENS, max(0, window - prompt_tokens))
     if share is not None and share > prompt_tokens:
@@ -2566,6 +2633,7 @@ def _openai_llama_admission_tokens(
     vision: bool = True,
     messages_override = None,
     server_parks: bool = False,
+    server_replays: bool = True,
 ) -> Optional[int]:
     """None where llama-server parks: a slot only, no share of the KV budget."""
     if not budget or server_parks:
@@ -2608,10 +2676,11 @@ def _openai_llama_admission_tokens(
         prompt_tokens = prompt_tokens,
         context_window = context_window,
         share = max(1, budget // max(1, capacity)),
+        replayable = server_replays and _openai_llama_admission_request_replays(payload, messages),
     )
     # Keyed on tool_loop, not payload.tools: Unsloth's loops run without client tools.
     if tool_loop:
-        # Not clamped to the share: a first round may use its full output before any re-cost.
+        # Not clamped to the share: a prompt past it still needs its own room.
         share = max(1, budget // max(1, capacity))
         return max(1, min(budget, max(share, prompt_tokens + output_tokens)))
     # Clamped so an oversized request is admitted alone and llama-server refuses it clearly.
@@ -2640,6 +2709,9 @@ def _openai_llama_admission_estimate(
         context_window = _openai_llama_admission_context_window(llama_backend),
         vision = bool(getattr(llama_backend, "is_vision", False)),
         messages_override = messages_override,
+        server_replays = _openai_llama_admission_server_replays(
+            llama_backend, injected_tools if tool_loop else None
+        ),
         server_parks = _openai_llama_admission_server_parks(llama_backend),
     )
 
@@ -2666,6 +2738,10 @@ def _openai_llama_admission_reserve(
         tokens = _openai_llama_admission_tokens(
             payload,
             counted_prompt_tokens = counted_prompt_tokens,
+            server_replays = _openai_llama_admission_server_replays(
+                llama_backend, injected_tools if tool_loop else None
+            ),
+            messages_override = messages_override,
             budget = budget,
             capacity = capacity,
             tool_loop = tool_loop,
@@ -2862,6 +2938,7 @@ async def _reserve_counted_gguf_chat(
         tool_loop = tool_loop,
         injected_tools = injected_tools,
         counted_prompt_tokens = counted,
+        messages_override = messages,
     )
 
 
@@ -2991,6 +3068,8 @@ def _openai_llama_admission_recost(
             prompt_tokens = prompt_tokens,
             context_window = _openai_llama_admission_context_window(llama_backend),
             share = share,
+            replayable = _openai_llama_admission_server_replays(llama_backend, injected_tools)
+            and _openai_llama_admission_request_replays(payload, conversation),
         )
         want = max(1, min(budget, max(share, prompt_tokens + max(0, output_tokens))))
         lease.recost_waiting(
@@ -3924,6 +4003,8 @@ from models.inference import (
     PeerImageModelsResponse,
     DiffusionDownloadPlanResponse,
     DiffusionInferenceInfoResponse,
+    ImageModelToolsRequest,
+    ImageModelToolsResponse,
     DiffusionLoadProgressResponse,
     GalleryCopyRequest,
     GalleryFlagsPatch,
@@ -3966,6 +4047,7 @@ from models.inference import (
     LoadProgressResponse,
     UnloadResponse,
     InferenceStatusResponse,
+    PictureMemory,
     LlamaFlagCatalogResponse,
     ChatCompletionRequest,
     ChatCountTokensRequest,
@@ -5823,16 +5905,52 @@ def _reject_confirm_gate_without_channel(
     )
 
 
-def _mark_claude_code_thinking(payload, request) -> None:
-    """Claude Code omits `thinking` when thinking is off on a model id it does not know."""
+def _from_claude_code(request) -> bool:
     headers = getattr(request, "headers", None)
     if headers is None:
-        return
+        return False
     betas = (beta.strip() for beta in headers.get("anthropic-beta", "").split(","))
-    if headers.get("user-agent", "").startswith("claude-cli/") or any(
+    return headers.get("user-agent", "").startswith("claude-cli/") or any(
         beta.startswith("claude-code-") for beta in betas
-    ):
+    )
+
+
+def _mark_claude_code_thinking(payload, request) -> None:
+    """Claude Code omits `thinking` when thinking is off on a model id it does not know."""
+    if _from_claude_code(request):
         payload._omitted_thinking_is_off = True
+
+
+# How Claude Code opens the message that asks for a compaction summary.
+_CLAUDE_CODE_SUMMARY_LEAD = "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools."
+
+
+def _claude_code_wants_summary(payload, request) -> bool:
+    """Claude Code compacts with its tools still attached, and a tool call there fails the compaction."""
+    choice = payload.tool_choice
+    if isinstance(choice, dict) and choice.get("type") not in (None, "auto"):
+        return False
+    if not payload.messages or not _from_claude_code(request):
+        return False
+    last = payload.messages[-1]
+    if last.role != "user":
+        return False
+    if isinstance(last.content, str):
+        texts = [last.content]
+    else:
+        texts = [getattr(block, "text", None) for block in last.content]
+    return any(
+        isinstance(text, str) and text.lstrip().startswith(_CLAUDE_CODE_SUMMARY_LEAD)
+        for text in texts
+    )
+
+
+async def _summary_logit_bias(llama_backend, payload, request) -> Optional[list]:
+    """Bans the call openers rather than sending tool_choice none, which leaves the call in the text."""
+    lookup = getattr(llama_backend, "tool_call_opener_ids", None)
+    if lookup is None or not _claude_code_wants_summary(payload, request):
+        return None
+    return [[token_id, False] for token_id in await asyncio.to_thread(lookup)] or None
 
 
 def _anthropic_reasoning_args(payload) -> dict:
@@ -6450,7 +6568,13 @@ class _LlamaUpstream:
         body,
         path: Optional[str] = None,
     ):
-        from core.inference.llama_cpp import with_current_reasoning_budget
+        from core.inference.llama_cpp import (
+            with_cache_of_its_side,
+            with_current_reasoning_budget,
+        )
+
+        if (path or self._path).endswith("/completions"):
+            body = with_cache_of_its_side(self._backend, body)
         if (path or self._path) != "/v1/chat/completions":
             return body
         return with_current_reasoning_budget(self._backend, body)
@@ -7165,8 +7289,8 @@ _RAG_GROUNDING_NUDGE = (
     "The user has attached documents to this conversation. Relevant "
     "passages are retrieved and provided to you automatically when there "
     "are any; base your answer on them. Right after each sentence that "
-    "uses a passage, write that passage's chunk id in square brackets, "
-    "like [3]. You can also call search_knowledge_base to look for more. "
+    "uses a passage, write the source marker with that passage's chunk id, "
+    "like 【source:3】. You can also call search_knowledge_base to look for more. "
     "Do not answer from memory when the attached documents are relevant."
 )
 
@@ -9975,6 +10099,7 @@ def _direct_llama_request(counted: bool = True):
     if not counted:
         yield
         return
+    from core.inference.llama_keepwarm import background_model_use
     from core.rag.conversation_archive import _pause_prewarm, hold_inference
 
     llama_backend = get_llama_cpp_backend()
@@ -9986,7 +10111,8 @@ def _direct_llama_request(counted: bool = True):
         _pause_prewarm()
     _direct_llama_request_started(llama_backend)
     try:
-        yield
+        with background_model_use():
+            yield
     finally:
         _direct_llama_request_finished(llama_backend)
         release()
@@ -10196,18 +10322,21 @@ def _note_replay_launch(
     budget_only: bool = False,
 ) -> None:
     from utils.openai_auto_switch_settings import (
+        get_model_override,
         model_override_load_kwargs,
         resolve_override_for_load,
     )
 
     # Saved settings are re-read on reload, so a reset one must not come back from here.
-    _, override = resolve_override_for_load(
-        request.model_path,
-        request._override_alias_id
-        or request._advertised_id
-        or _snapshot_repo_or_self(request.model_path, require_cache = True),
-        request.gguf_variant,
-    )
+    override = get_model_override(request._settings_key) if request._settings_key else {}
+    if not override:
+        _, override = resolve_override_for_load(
+            request.model_path,
+            request._override_alias_id
+            or request._advertised_id
+            or _snapshot_repo_or_self(request.model_path, require_cache = True),
+            request.gguf_variant,
+        )
     owned = model_override_load_kwargs(override, is_gguf = True)
     fields = (request.model_fields_set & _REPLAY_LOAD_FIELDS) - owned.keys()
     if budget_only:
@@ -10219,6 +10348,7 @@ def _note_replay_launch(
         llama_backend.replay_launch = launch
     else:
         llama_backend.replay_launch = request.model_dump(include = fields)
+        llama_backend.replay_settings_key = request._settings_key
 
 
 def _replay_load_kwargs(launch, override_kwargs) -> dict[str, Any]:
@@ -10244,6 +10374,34 @@ def _replay_load_kwargs(launch, override_kwargs) -> dict[str, Any]:
             strip_load_mode_aliases = "load_mode" in override_kwargs,
         )
     return kwargs
+
+
+def _cached_file_quant_override(load_path: str, repo: str) -> tuple[Optional[str], dict]:
+    """The picker already chose the weights. Only infer keys for this exact snapshot."""
+    from hub.utils.gguf import gguf_shard_set, gguf_variant_key
+    from utils.models.model_config import (
+        _hf_cache_snapshot,
+        _main_gguf_rel_files,
+        split_set_is_loadable,
+    )
+    from utils.openai_auto_switch_settings import resolve_override_for_load
+
+    snapshot = _hf_cache_snapshot(load_path)
+    if snapshot is None or not split_set_is_loadable(Path(load_path)):
+        return None, {}
+    selected = Path(load_path).relative_to(snapshot).as_posix()
+    quant = gguf_variant_key(selected)
+    try:
+        files = _main_gguf_rel_files(snapshot)
+    except OSError:
+        return None, {}
+    family = gguf_shard_set(selected)
+    if selected not in files or any(
+        gguf_variant_key(name).casefold() == quant.casefold() and gguf_shard_set(name) != family
+        for name in files
+    ):
+        return None, {}
+    return resolve_override_for_load(f"{snapshot}:{quant}", f"{repo}:{quant}")
 
 
 async def _with_saved_settings(request: LoadRequest) -> LoadRequest:
@@ -10278,6 +10436,18 @@ async def _with_saved_settings(request: LoadRequest) -> LoadRequest:
         load_path = local[0]
         alias = local[2] or alias
     key, override = await asyncio.to_thread(resolve_override_for_load, load_path, alias, variant)
+    if (
+        not variant
+        and not request._override_alias_id
+        and not local
+        and load_path.lower().endswith(".gguf")
+        and alias != load_path
+        and (key is None or key.casefold() == alias.casefold())
+        and is_owner_context()
+    ):
+        quant_key, saved = await asyncio.to_thread(_cached_file_quant_override, load_path, alias)
+        if saved:
+            key, override = quant_key, saved
     if not override:
         return request
     is_gguf = await asyncio.to_thread(local_target_is_gguf, load_path, alias)
@@ -10332,6 +10502,8 @@ async def _with_saved_settings(request: LoadRequest) -> LoadRequest:
     filled.__pydantic_private__ = dict(request.__pydantic_private__ or {})
     # Replay and the managed path check re-read by this alias; a repo id misses snapshot-keyed rows.
     filled._override_alias_id = key or alias
+    if request.model_path.lower().endswith(".gguf"):
+        filled._settings_key = key
     return filled
 
 
@@ -10520,6 +10692,14 @@ def _should_strip_tensor_split(request: LoadRequest) -> bool:
     )
 
 
+def _replaces_inherited_offload(request) -> bool:
+    """Auto keeps the -ngl of the running model; a request that says Manual starts without it."""
+    # getattr because validate requests lack fields.
+    return getattr(request, "gpu_memory_mode", "auto") == "manual" or getattr(
+        request, "_planned_from_manual", False
+    )
+
+
 def _strip_inherited_extras(
     request: LoadRequest,
     stored_args: list[str],
@@ -10542,8 +10722,7 @@ def _strip_inherited_extras(
         ),
         strip_split_mode = _should_strip_split_mode(request, stored_args),
         strip_tensor_split = _should_strip_tensor_split(request),
-        # Auto mode keeps the user's -ngl; getattr because validate requests lack fields.
-        strip_offload = getattr(request, "gpu_memory_mode", "auto") == "manual",
+        strip_offload = _replaces_inherited_offload(request),
         strip_reasoning_budget = "reasoning_budget" in fields_set,
         strip_reasoning_budget_message = "reasoning_budget_message" in fields_set,
         strip_batch = "n_batch" in fields_set,
@@ -10586,6 +10765,7 @@ def _unsloth_serving_fields(model_info: dict) -> dict:
         "spec_fallback_reason": model_info.get("spec_fallback_reason"),
         "disable_vision": bool(model_info.get("disable_vision")),
         "vision_disabled_by_user": bool(model_info.get("vision_disabled_by_user")),
+        "vision_needs_gpu": bool(model_info.get("vision_needs_gpu")),
         **{
             f"{prefix}{name}": model_info.get(name, default)
             for name, default in (("reasoning_budget", -1), ("reasoning_budget_message", ""))
@@ -10617,6 +10797,7 @@ def _llama_runtime_fields(llama_backend: LlamaCppBackend) -> dict:
         npu_power_mode = None,
         npu_prefill_chunk_len = None,
         npu_img_pre_resize = None,
+        vision_needs_gpu = False,
         speaks = False,
         chat_audio = False,
         mlx_kv_quant = None,
@@ -10925,7 +11106,7 @@ def _active_gguf_intent(
             backend_extra,
             strip_split_mode = _should_strip_split_mode(request, backend_extra),
             strip_tensor_split = _should_strip_tensor_split(request),
-            strip_offload = request.gpu_memory_mode == "manual",
+            strip_offload = _replaces_inherited_offload(request),
         )
         # mirror _resolve_inherited_extra_args, or a stale inherited -b / -ub reads as equal
         batch_stripped_extra = strip_shadowing_flags(
@@ -13349,6 +13530,30 @@ def _matches_any(requested: str, candidates) -> bool:
     return matches_any(requested, candidates)
 
 
+def _names_freed_model(requested: str, freed: tuple) -> bool:
+    from core.inference.openai_auto_download import looks_like_quant, split_model_ref
+
+    base, wanted = split_model_ref(requested)
+    target_id, variant = freed[:2]
+    advertised = freed[2] if len(freed) > 2 else target_id
+    if not _matches_any(base, (target_id, advertised, public_model_id(target_id))):
+        return False
+    return not looks_like_quant(wanted) or wanted.lower() == (variant or "").lower()
+
+
+def _idle_unload_will_restore(requested: str) -> bool:
+    from core.inference.llama_keepwarm import get_last_unloaded_model
+    from utils.openai_auto_switch_settings import idle_unload_is_configured
+
+    freed = get_last_unloaded_model()
+    return (
+        bool(freed)
+        and idle_unload_is_configured()
+        and _loaded_slot_ident() is None
+        and _names_freed_model(requested, freed)
+    )
+
+
 _TRAINED_CHECKPOINT = re.compile(r"checkpoint-\d+")
 
 
@@ -14691,12 +14896,7 @@ async def _maybe_auto_switch_model(
             stashed_intent = get_last_unloaded_intent(last)
             # Held-back keyless callers may restore only the model they named; check before loading.
             if keyless_held_back and not reload_only:
-                if not _matches_any(
-                    requested_base, (target_id, override_id, public_model_id(target_id))
-                ) or (
-                    looks_like_quant(_requested_variant)
-                    and (not variant or _requested_variant.lower() != variant.lower())
-                ):
+                if not _names_freed_model(requested_model, last):
                     return
         else:
             last = get_last_unloaded_model()
@@ -15212,13 +15412,20 @@ async def _maybe_auto_switch_model(
                         _check_switch_precondition(fastapi_request)
                         # Order: variant-qualified keys before bare ids, load path before advertised id.
                         from utils.openai_auto_switch_settings import (
+                            get_model_override,
                             resolve_override_for_load,
                             stored_gpu_index_kind,
                         )
 
-                        _override_key, override = await asyncio.to_thread(
-                            resolve_override_for_load, target_id, override_id, variant
-                        )
+                        settings_key, override = None, {}
+                        if target_id.lower().endswith(".gguf"):
+                            settings_key = (stashed_intent or {}).get("settings_key")
+                        if settings_key:
+                            override = await asyncio.to_thread(get_model_override, settings_key)
+                        if not override:
+                            _override_key, override = await asyncio.to_thread(
+                                resolve_override_for_load, target_id, override_id, variant
+                            )
                         alias = _request_alias(fastapi_request)
                         alias_settings = None
                         if alias is not None and resolved is not None and target_is_gguf:
@@ -15374,6 +15581,7 @@ async def _maybe_auto_switch_model(
                                 load_request._gguf_companion_roots = gguf_companion_roots
                                 load_request._gguf_companion_roots_set = True
                                 load_request._override_alias_id = override_id
+                                load_request._settings_key = settings_key
                                 await _switch_load(load_request)
                             except HTTPException as exc:
                                 # Stale gpu_ids pins must never block a request; retry without.
@@ -15395,14 +15603,18 @@ async def _maybe_auto_switch_model(
                                 load_request._gguf_companion_roots = gguf_companion_roots
                                 load_request._gguf_companion_roots_set = True
                                 load_request._override_alias_id = override_id
+                                load_request._settings_key = settings_key
                                 await _switch_load(load_request)
                             _switch_loaded_ok = True
                             # publish the completed load before a late cancellation is observed.
                             serving_backend = _serving_backend()
                             advertised = override_id
-                            if chat_launch is not None:
+                            # A model that comes back keeps its name: a local path advertised none.
+                            relaunched = last if resolved is None else chat_launch
+                            if relaunched is not None:
+                                named = tuple(relaunched[2:3])
                                 advertised = (
-                                    chat_launch[2] if chat_launch[2] != chat_launch[0] else None
+                                    named[0] if named and named[0] != relaunched[0] else None
                                 )
                             serving_backend._openai_advertised_id = advertised
                             serving_backend._loaded_by_user_action = False
@@ -15697,7 +15909,7 @@ def _chat_fit_kwargs(
     elif mlx_need_mib is not None:
         from core.inference.gpu_residency import ChatNeed
         kwargs["need_mib"] = ChatNeed({0: int(mlx_need_mib)}, credit_mib = mlx_credit_mib)
-    elif not (config.is_gguf and _primary_can_retry_fit.get()) and (
+    elif not (placement.off_torch_gpu or (config.is_gguf and _primary_can_retry_fit.get())) and (
         (policy == "fit" and not restoring_chat_swap)
         or (not config.is_gguf and _unified_metal_host())
     ):
@@ -16093,6 +16305,7 @@ def _effective_load_in_4bit(config: ModelConfig, requested: bool) -> bool:
             adapter_cfg = json.load(f)
         if not isinstance(adapter_cfg, dict):
             return load_in_4bit
+        adapter_cfg = with_run_precision(config.path, adapter_cfg)
     except Exception as e:
         logger.warning(f"Could not read adapter_config.json: {e}")
         return load_in_4bit
@@ -16515,8 +16728,11 @@ def _gguf_runtime_bytes(
     try:
         from core.inference.llama_cpp import (
             _ASSUMED_MAX_VOCAB,
+            _CACHE_TYPE_K_FLAGS,
+            _CACHE_TYPE_V_FLAGS,
             _batch_ubatch_for_mmproj,
             _embedding_batch_ubatch,
+            _extra_args_set_any_flag,
             _pooled_auto_ctx_cap,
         )
         from core.inference.llama_cpp import effective_ctx_checkpoints_for_caps
@@ -16527,6 +16743,9 @@ def _gguf_runtime_bytes(
 
         probe = _probe_backend()
         probe._model_identifier = model_identifier
+        probe._kv_type_picked = bool((cache_type_kv or "").strip()) or _extra_args_set_any_flag(
+            llama_extra_args, _CACHE_TYPE_K_FLAGS | _CACHE_TYPE_V_FLAGS
+        )
         probe._read_gguf_metadata(gguf_path)
         # getattr because stand-ins may lack the build probe.
         try:
@@ -17691,6 +17910,62 @@ def _cached_inference_devices() -> Optional[list[tuple[int, int, int]]]:
         return [(int(device.get("index", i)), 0, 0) for i, device in enumerate(devices)]
     except Exception:
         return None
+
+
+_probed_gpu_card_count: Optional[int] = None
+
+
+def _count_gpu_cards(integrated: list[bool]) -> Optional[int]:
+    """llama.cpp splits a load over the discrete GPUs; an integrated one only counts alone."""
+    return integrated.count(False) or len(integrated) or None
+
+
+def _gpu_card_count(gpu_ids: Optional[list[int]], *, probe: bool = False) -> Optional[int]:
+    """GPUs a load could be placed on: the picked ones, else all. None when nobody knows."""
+    global _probed_gpu_card_count
+    if gpu_ids:
+        return len(set(gpu_ids))
+    cached = getattr(sys.modules.get("main"), "_system_gpu_cache", None)
+    inventory = (cached[1][1] if cached else None) or {}
+    devices = inventory.get("devices") or []
+    if devices and not inventory.get("stale"):
+        return _count_gpu_cards(
+            [bool(d.get("shared_memory") or d.get("unified_memory")) for d in devices]
+        )
+    if probe:
+        # An integrated GPU has no total of its own.
+        rows = LlamaCppBackend._get_gpu_memory(for_llama_server = True)
+        _probed_gpu_card_count = _count_gpu_cards([total <= 0 for _idx, _free, total in rows])
+    return _probed_gpu_card_count
+
+
+async def _plan_manual_auto_layers(request, *, probe: bool = True):
+    """Manual without a layer count on one GPU is loaded, checked and priced as "auto" (#28774)."""
+    if (
+        planned_gpu_memory_mode(
+            request.gpu_memory_mode, request.gpu_layers, request.llama_extra_args
+        )
+        == request.gpu_memory_mode
+    ):
+        return request
+    gpu_ids = getattr(request, "gpu_ids", None) or getattr(request, "selected_gpu_ids", None)
+    try:
+        cards = await asyncio.to_thread(_gpu_card_count, gpu_ids, probe = probe)
+        if cards is None and not probe:
+            # Priced before anything listed the GPUs: the count its tensor split is priced with.
+            cards = await asyncio.to_thread(LlamaCppBackend._effective_gpu_count)
+    except Exception as exc:  # noqa: BLE001 -- the load itself reports a failing probe
+        logger.debug("GPU count for Manual with Auto layers failed: %s", exc)
+        return request
+    mode = planned_gpu_memory_mode(
+        request.gpu_memory_mode, request.gpu_layers, request.llama_extra_args, card_count = cards
+    )
+    if mode == request.gpu_memory_mode:
+        return request
+    planned = request.model_copy(update = {"gpu_memory_mode": mode})
+    if hasattr(planned, "_planned_from_manual"):
+        planned._planned_from_manual = True
+    return planned
 
 
 class _ManualLayerSplit(NamedTuple):
@@ -19093,6 +19368,7 @@ def _mlx_estimate_offload(
         ),
         drafter or None,
         auto = mlx_speculative.mlx_spec_mode(request.speculative_type) == "auto",
+        fast_verify = getattr(request, "mlx_fast_verify", None),
         pinned = request.max_seq_length or None,
         load_in_4bit = load_in_4bit,
         # As in the load, any mlx-vlm route keeps no history without the snapshot store.
@@ -19160,10 +19436,16 @@ def _mlx_estimate_drafter(
 ):
     """Returns (drafter, fitted context, speculates, fits only by spending the prompt cache share)."""
     from core.inference import mlx_speculative
-    from core.inference.mlx_inference import mlx_drafter_fit
+    from core.inference.mlx_inference import (
+        mlx_drafter_fit,
+        mlx_expected_fast_verify,
+        mlx_priced_drafter,
+    )
 
     if not _mlx_estimate_speculates(request, model_dir):
         return None, None, False, False
+    # Only a load request carries it; an estimate without it prices zoo's own default.
+    fast_verify = mlx_expected_fast_verify(model_dir, getattr(request, "mlx_fast_verify", None))
     mode = mlx_speculative.mlx_spec_mode(request.speculative_type)
     resolution = mlx_speculative.resolve_speculation(
         request.speculative_type,
@@ -19183,6 +19465,7 @@ def _mlx_estimate_drafter(
             costless = mode == "auto",
             baseline = baseline,
             kv_bits = kv_bits,
+            fast_verify = fast_verify,
             **kwargs,
             **(offload_route or {}),
         )
@@ -19190,12 +19473,12 @@ def _mlx_estimate_drafter(
     for source in resolution.sources:
         attaches, fitted = fit(source)
         if attaches:
-            return (source.path, source.builtin), fitted, True, False
+            return mlx_priced_drafter(source, fast_verify), fitted, True, False
     # Like the load: a chosen mode with none that fits attaches the first MLX's own cap admits.
     for source in resolution.sources if mode != "auto" else ():
         attaches, fitted = fit(source, reserve = False)
         if attaches is not False:
-            return (source.path, source.builtin), fitted, True, True
+            return mlx_priced_drafter(source, fast_verify), fitted, True, True
     return None, None, True, False
 
 
@@ -19287,6 +19570,7 @@ def _priced_mlx_load_estimate(
             SimpleNamespace(path = drafter[0], builtin = drafter[1]),
             load_in_4bit = load_in_4bit,
             kv_bits = kv_bits,
+            fast_verify = next(iter(drafter[2:]), None),
             **offload,
         )
     if breakdown is None:
@@ -19858,6 +20142,7 @@ class _LoadPlacement(NamedTuple):
     diffusion_kind: Optional[bool]
     native_required_gb: Optional[float] = None
     native_post_handoff_free_gb: Optional[dict[int, float]] = None
+    off_torch_gpu: bool = False
 
 
 class _NativeAudioAvailability(NamedTuple):
@@ -20275,6 +20560,12 @@ def _native_audio_cpu_load(config, request) -> bool:
     )
 
 
+def _native_audio_off_torch_gpu(config) -> bool:
+    from core.inference.audio_cpp_models import AUDIO_CPP_AUDIO_TYPES
+    from core.inference.audio_cpp_server import runs_off_torch_gpu
+    return getattr(config, "audio_type", None) in AUDIO_CPP_AUDIO_TYPES and runs_off_torch_gpu()
+
+
 def _resident_audio_placement_matches(backend, request) -> bool:
     """Entries without a placement key are read as GPU, as those loads were."""
     from core.inference.audio_device import audio_load_runs_on_cpu
@@ -20369,6 +20660,8 @@ async def _preflight_native_audio_placement(
                 ),
             )
         return placement
+    if await asyncio.to_thread(_native_audio_off_torch_gpu, config):
+        return placement._replace(resolved_gpu_ids = None, off_torch_gpu = True)
 
     automatic = not placement.requested_gpu_ids
     availability = (
@@ -20520,19 +20813,25 @@ async def _preflight_native_audio_placement(
 
 
 def _inherited_cache_flags_stripped(request, stored_args) -> bool:
-    """A set cache_type_kv strips inherited -ctk/-ctv, so dedupe must compare the stripped list."""
+    """A set cache_type_kv strips inherited -ctk/-ctv, so dedupe must compare the stripped list.
+
+    The same holds for the offload flags when Manual was sent."""
     if getattr(request, "llama_extra_args", None) is not None:
         return False
-    if "cache_type_kv" not in getattr(request, "model_fields_set", set()):
+    strip_cache = "cache_type_kv" in getattr(request, "model_fields_set", set())
+    strip_offload = getattr(request, "_planned_from_manual", False)
+    if not (strip_cache or strip_offload):
         return False
     stored = list(stored_args or ())
     return (
         strip_shadowing_flags(
             stored,
             strip_context = False,
+            strip_cache = strip_cache,
             strip_spec = False,
             strip_template = False,
             strip_split_mode = False,
+            strip_offload = strip_offload,
         )
         != stored
     )
@@ -20667,8 +20966,8 @@ def _guard_chat_load_against_training(
     from core.training import get_training_backend
     from routes.training_vram import can_load_chat_during_training
 
-    # Ahead of the diffusion branch, which would 409 a load that takes no VRAM.
-    if _native_audio_cpu_load(config, request):
+    # Ahead of the diffusion branch, which would 409 a load that takes no VRAM from training.
+    if _native_audio_cpu_load(config, request) or _native_audio_off_torch_gpu(config):
         return
 
     requested_gpu_ids = placement.requested_gpu_ids
@@ -23635,6 +23934,7 @@ async def _load_model_impl(
             load_cancel_event = load_cancel_event,
         )
 
+    request = await _plan_manual_auto_layers(request)
     engine_options = None
     if request.engine != "auto":
         request = await _managed_engine_request(request)
@@ -25299,7 +25599,7 @@ def _gguf_review_for_validate(
 
 
 @router.post("/validate", response_model = ValidateModelResponse)
-@hub_replay.replays_chat_load
+@hub_replay.replays_chat_check
 async def validate_model(
     request: ValidateModelRequest,
     fastapi_request: Request = None,
@@ -25318,6 +25618,7 @@ async def validate_model(
         request = request.model_copy(
             update = {"hf_token": account_access.account_hf_token(request.hf_token)}
         )
+    request = await _plan_manual_auto_layers(request)
     if request.engine != "auto":
         request = await _managed_engine_request(request)
     native_access_deferred = _defers_access_to_native_grant(request)
@@ -26369,6 +26670,8 @@ async def estimate_memory(
     if account_access.managed_account() and not native_access_deferred:
         await asyncio.to_thread(account_access.require_model_access, request.model_path)
     await _require_drafter_access(request)
+    # Priced on every settings change, so no probe of its own.
+    request = await _plan_manual_auto_layers(request, probe = False)
     from core.inference.llama_server_args import (
         _effective_tensor_parallel,
         strip_split_mode_only,
@@ -27173,8 +27476,12 @@ async def get_api_monitor(
     current_subject: str = Depends(get_current_subject),
     window_seconds: int = 0,
     since: Optional[float] = None,
+    known: Optional[str] = None,
 ):
-    """Return recent OpenAI-compatible API activity for Unsloth."""
+    """Return recent OpenAI-compatible API activity for Unsloth.
+
+    ``known`` is the ``entries_token`` the caller holds; while it matches, ``entries`` is left empty.
+    """
     # Off-loop: first get_inference_backend() waits on hardware detection.
     active_model, context_length, queue, direct_busy, additional = await asyncio.to_thread(
         lambda: (
@@ -27200,6 +27507,13 @@ async def get_api_monitor(
         operating_status = "ready"
     else:
         operating_status = "idle"
+    entries = api_monitor.snapshot(include_details = False, subject = current_subject)
+    held = {}
+    if known is not None:
+        token = _hashlib.sha256(json.dumps(entries).encode()).hexdigest()
+        held = {"entries_token": token, "entries_unchanged": token == known}
+        if token == known:
+            entries = []
     return {
         "status": operating_status,
         # The browser clock may differ; the monitor dates snapshots against this.
@@ -27210,7 +27524,8 @@ async def get_api_monitor(
         "queue": queue,
         "additional_models": additional,
         "logging_enabled": api_monitor.enabled,
-        "entries": api_monitor.snapshot(include_details = False, subject = current_subject),
+        "entries": entries,
+        **held,
         **(
             {"activity": api_monitor.activity(current_subject, window_seconds, since)}
             if window_seconds > 0
@@ -27485,7 +27800,7 @@ async def generate_stream(
             if not model_info.get("is_vision"):
                 raise HTTPException(
                     status_code = 400,
-                    detail = "Image provided but current model is text-only. Load a vision model.",
+                    detail = _no_images_detail(model_info),
                 )
 
             image = await asyncio.to_thread(
@@ -27750,6 +28065,11 @@ async def get_status(current_subject: str, model: Optional[str] = None):
                         response.gpu_memory_squeeze_cause = model_slots.in_slot(
                             other, _slot_memory_squeeze_cause
                         )
+                    shown = response.picture_memory
+                    if shown is None or not shown.missing_mib:
+                        pictures = model_slots.in_slot(other, _slot_picture_memory)
+                        if pictures or (shown is None and pictures is not None):
+                            response.picture_memory = PictureMemory(**pictures)
                 for e in entries:
                     # By checkpoint: two local files can share a label.
                     key = (checkpoints.get(e["id"]) or e["id"], quant.get(e["id"]))
@@ -27876,6 +28196,10 @@ def _slot_memory_squeezed() -> Optional[bool]:
 
 def _slot_memory_squeeze_cause() -> Optional[str]:
     return getattr(get_llama_cpp_backend(), "gpu_memory_squeeze_cause", None)
+
+
+def _slot_picture_memory() -> Optional[dict]:
+    return getattr(get_llama_cpp_backend(), "picture_memory", None)
 
 
 def _slot_entries_and_checkpoints() -> "tuple[list[dict], dict[str, str], dict[str, str]]":
@@ -28074,6 +28398,7 @@ async def _slot_status(current_subject: str):
                 memory_warning = _status_load_warning(llama_backend),
                 gpu_memory_squeezed = _slot_memory_squeezed(),
                 gpu_memory_squeeze_cause = _slot_memory_squeeze_cause(),
+                picture_memory = _slot_picture_memory(),
                 loading = _loading,
                 # A GGUF load unloads only the ACTIVE model; registry-cached ones stay in VRAM.
                 loaded = ([_display_model_id] if _display_model_id else [])
@@ -28089,6 +28414,11 @@ async def _slot_status(current_subject: str):
                 spec_dspark_sidecar_absent = _spec_dspark_sidecar_absent(llama_backend),
                 spec_dflash_sidecar_absent = _spec_dflash_sidecar_absent(llama_backend),
                 gpu_placement_paravirtual = _gpu_placement_paravirtual(),
+                gpu_card_count = (
+                    _gpu_card_count(llama_backend.requested_gpu_ids)
+                    if plans_manual_auto_layers()
+                    else None
+                ),
                 audio_probe_pending = _audio_probe_pending(llama_backend),
                 diffusion_split_supported = _diffusion_split_supported(llama_backend),
                 tensor_parallel_dropped_by_arch_gate = _arch_gate_dropped_tensor_parallel(
@@ -28549,6 +28879,7 @@ async def _generate_tts_wav(
         from core.inference.chat_template_helpers import tts_voice_options
 
         _apply_builtin_voice(payload, voice, tts_voice_options(audio_type))
+        base_fields = _gguf_base_model_fields(payload.use_adapter, llama_backend)
         gen = lambda: llama_backend.generate_audio_response(
             text = text,
             audio_type = llama_backend._audio_type,
@@ -28566,6 +28897,7 @@ async def _generate_tts_wav(
             cancel_event = _audio_cancel,
             stats_holder = stats_holder,
             audio_options = payload.audio_options,
+            **base_fields,
         )
     else:
         backend = await asyncio.to_thread(get_inference_backend)
@@ -28778,6 +29110,9 @@ async def audio_download_plan(
             request.model_path,
             request.hf_token,
         )
+        from hub.utils.shared_files import less_shared_files
+
+        plan = await asyncio.to_thread(less_shared_files, plan, request.hf_token)
         return DiffusionDownloadPlanResponse(**plan)
     except (ValueError, FileNotFoundError) as exc:
         raise HTTPException(status_code = 400, detail = redact_native_paths(str(exc))) from exc
@@ -29614,7 +29949,8 @@ async def _run_audio_convert(
             continue
         try:
             resolved[role] = await asyncio.to_thread(
-                audio_inputs.resolve_source, ref.model_dump(exclude_none = True)
+                audio_inputs.resolve_voice if role == "target" else audio_inputs.resolve_source,
+                ref.model_dump(exclude_none = True),
             )
         except audio_inputs.AudioInputError as exc:
             # Names the side so the page marks only the card that expired.
@@ -30700,13 +31036,16 @@ async def openai_audio_transcriptions(
     prompt: Optional[str] = Form(None),
     options: Optional[str] = Form(None),
     device: Optional[Literal["auto", "cpu", "gpu"]] = Form(None),
+    stream: Optional[bool] = Form(None),
     current_subject: str = Depends(get_current_subject),
 ):
     """OpenAI-compatible speech-to-text (POST /v1/audio/transcriptions).
 
     With ``provider_id`` set, the request is proxied to that saved connection.
     Otherwise ``model`` maps to a sidecar model id, with ``whisper-1`` or nothing
-    selecting the default. ``response_format`` supports ``json``, ``text`` and
+    selecting the default. OpenAI's ``gpt-*transcribe*`` names select the loaded model, else the
+    default. ``stream`` sends OpenAI's events once the text is complete (``whisper-1`` ignores it,
+    as at OpenAI). ``response_format`` supports ``json``, ``text`` and
     ``verbose_json``; an audio.cpp model also gives segments, words (``timestamp_granularities``)
     and ``diarized_json``. ``prompt`` is a recognition hint (Qwen3-ASR, VibeVoice-ASR); ``options`` is
     a JSON object of audio.cpp request options, e.g. ``{"diarization": true}``, whose words and
@@ -30720,6 +31059,12 @@ async def openai_audio_transcriptions(
                 f"Unsupported response_format '{response_format}'. "
                 "Use 'json', 'text', 'verbose_json' or 'diarized_json'."
             ),
+        )
+    as_events = stream is True and model != "whisper-1"
+    if as_events and fmt == "verbose_json":
+        _raise_unsupported_openai_parameter(
+            "stream",
+            "A streamed transcription is 'json', 'text' or 'diarized_json', not 'verbose_json'.",
         )
     prompt = prompt.strip() or None if isinstance(prompt, str) else None
     runtime_options = _parse_stt_options(options) if isinstance(options, str) else {}
@@ -30752,12 +31097,16 @@ async def openai_audio_transcriptions(
                 prompt = prompt,
             )
             api_monitor.set_reply(monitor_id, _external_transcript_preview(response))
-        return response
+        return _transcript_events(response) if as_events else response
     from core.inference import audio_inputs, stt_capabilities, stt_details
 
     # OpenAI's whisper-1 placeholder means the default model, not a sidecar id.
     sidecar_model = None if model in (None, "", "whisper-1") else model
-    engine = _stt_engine_for_model(sidecar_model)
+    if sidecar_model and _OPENAI_TRANSCRIBE_NAME.fullmatch(sidecar_model.strip()):
+        prompt, language = _openai_transcribe_hints(await request.form(), prompt, language)
+        sidecar_model, engine = await asyncio.to_thread(_loaded_stt_model)
+    else:
+        engine = _stt_engine_for_model(sidecar_model)
     # A direct call passes the raw Form default.
     granularities = timestamp_granularities if isinstance(timestamp_granularities, list) else []
     if granularities and fmt != "verbose_json":
@@ -30843,9 +31192,9 @@ async def openai_audio_transcriptions(
             if path is not None:
                 await asyncio.to_thread(path.unlink, True)
         text = str(result.get("text", ""))
-        # OpenAI's schema requires a language: null fails validation in official clients.
+        # OpenAI's schema requires a language: null fails validation in official clients. Silence has "".
         detected = str(result.get("language") or (language if has_language else "")).strip()
-        if fmt == "verbose_json" and not detected:
+        if fmt == "verbose_json" and not detected and text:
             raise HTTPException(
                 status_code = 501,
                 detail = "This model did not report the language of the audio. Send the "
@@ -30857,14 +31206,15 @@ async def openai_audio_transcriptions(
         api_monitor.set_reply(monitor_id, text)
 
     if fmt == "text":
-        return PlainTextResponse(content = text)
+        response = PlainTextResponse(content = text)
+        return _transcript_events(response) if as_events else response
     _duration = result.get("duration")
     # Not a guess: duration is None only for a clip with no samples.
     duration = float(_duration) if isinstance(_duration, (int, float)) else 0.0
     segments = result.get("segments") or []
     if fmt == "diarized_json":
         labels = {s["id"]: s["label"] for s in result.get("speakers") or ()}
-        return JSONResponse(
+        response = JSONResponse(
             content = {
                 "task": "transcribe",
                 "duration": duration,
@@ -30882,6 +31232,7 @@ async def openai_audio_transcriptions(
                 ],
             }
         )
+        return _transcript_events(response) if as_events else response
     if fmt == "verbose_json":
         content = {"task": "transcribe", "language": detected, "duration": duration, "text": text}
         if segments:
@@ -30909,7 +31260,8 @@ async def openai_audio_transcriptions(
         if result.get("speaker_turns"):
             content["speaker_turns"] = result["speaker_turns"]
         return JSONResponse(content = content)
-    return JSONResponse(content = {"text": text})
+    response = JSONResponse(content = {"text": text})
+    return _transcript_events(response) if as_events else response
 
 
 @router.post("/audio/translations")
@@ -30988,6 +31340,78 @@ async def openai_audio_translations(
             }
         )
     return JSONResponse(content = {"text": text})
+
+
+_OPENAI_TRANSCRIBE_NAME = _re.compile(
+    r"(?:openai/)?gpt-(?:4o-(?:mini-)?)?transcribe(?:-diarize)?(?:-\d{4}-\d{2}-\d{2})?",
+    _re.IGNORECASE,
+)
+
+
+def _loaded_stt_model() -> tuple[Optional[str], Optional[str]]:
+    from core.inference.stt_registry import STT_ENGINES
+    for engine in STT_ENGINES:
+        model = _stt_resident_model(engine)
+        if model and not account_access.resident_hidden(f"stt:{engine}", model):
+            return model, engine
+    return None, None
+
+
+def _openai_transcribe_hints(
+    form, prompt: Optional[str], language: Optional[str]
+) -> tuple[Optional[str], Optional[str]]:
+    from core.inference.stt_capabilities import vocabulary_words_prompt
+
+    def sent(name: str) -> list[str]:
+        values = [*form.getlist(name), *form.getlist(f"{name}[]")]
+        return [v.strip() for v in values if isinstance(v, str) and v.strip()]
+
+    if sent("include"):
+        _raise_unsupported_openai_parameter(
+            "include", "Local transcription returns no log probabilities. Omit include."
+        )
+    for name in ("known_speaker_names", "known_speaker_references"):
+        if sent(name):
+            _raise_unsupported_openai_parameter(
+                name, f"Local transcription cannot match known speakers. Omit {name}."
+            )
+    keywords = vocabulary_words_prompt(", ".join(sent("keywords")))
+    languages = sent("languages")
+    if not (isinstance(language, str) and language.strip()) and len(languages) == 1:
+        language = languages[0]
+    return " ".join(filter(None, (prompt, keywords))) or None, language
+
+
+def _openai_events(events: list[dict]) -> Response:
+    return Response(
+        "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events),
+        media_type = "text/event-stream",
+        headers = {"Cache-Control": "no-cache"},
+    )
+
+
+def _transcript_events(response: Response) -> Response:
+    segments = []
+    if "json" in (response.media_type or "").lower():
+        try:
+            body = json.loads(response.body)
+            text = body["text"]
+        except (ValueError, KeyError, TypeError):
+            text = None
+        if not isinstance(text, str):
+            # A connection's error sent with status 200 must not look like an empty transcript.
+            return response
+        if isinstance(body.get("segments"), list):
+            segments = [s for s in body["segments"] if isinstance(s, dict)]
+    else:
+        text = _external_transcript_preview(response)
+    return _openai_events(
+        [
+            {"type": "transcript.text.delta", "delta": text},
+            *({**s, "type": "transcript.text.segment"} for s in segments),
+            {"type": "transcript.text.done", "text": text},
+        ]
+    )
 
 
 def _stt_engine_for_model(model: Optional[str]) -> Optional[str]:
@@ -31410,6 +31834,7 @@ def _audio_cpp_runtime_status() -> dict:
 async def stt_status(
     model: Optional[str] = None,
     check_transformers: bool = True,
+    resident_only: bool = False,
     current_subject: str = Depends(get_current_subject),
 ):
     """Report STT availability and which model, if any, is resident.
@@ -31418,6 +31843,7 @@ async def stt_status(
     custom Hugging Face repository beyond the curated defaults.
     ``check_transformers = false`` leaves out the check that imports PyTorch and
     Transformers: Transformers ``available`` is then null, for not checked.
+    ``resident_only`` answers from memory with only what each engine holds.
     """
     if account_access.managed_account() and model:
         # Transformers resolver refuses mtmd/audio.cpp keys, which would 500 a status poll.
@@ -31444,6 +31870,24 @@ async def stt_status(
     ggml = stt_ggml_sidecar.get_ggml_stt_sidecar()
     mtmd = stt_mtmd_sidecar.get_mtmd_stt_sidecar()
     audiocpp = stt_audiocpp_sidecar.get_audio_cpp_stt_sidecar()
+    if resident_only:
+        status = {
+            engine: {
+                "loaded_model": holder.loaded_model,
+                "loading": holder.is_loading(),
+                "device": holder.device,
+            }
+            for engine, holder in (
+                ("transformers", sidecar),
+                ("mtmd", mtmd),
+                ("gguf", ggml),
+                ("audiocpp", audiocpp),
+            )
+        }
+        status.update(status["transformers"])
+        if account_access.managed_account():
+            status = await asyncio.to_thread(_account_stt_status, status)
+        return status
     audiocpp_downloaded = await asyncio.to_thread(stt_audiocpp_sidecar.downloaded_model_ids)
     # Choosing the launch backend can run the binary's --version.
     audio_cpp_runtime = await asyncio.to_thread(_audio_cpp_runtime_status)
@@ -31825,6 +32269,7 @@ async def _transcribe_audio_result(
     context_length: int = 0,
     prompt: Optional[str] = None,
     options: Optional[dict[str, Any]] = None,
+    temporary: bool = False,
 ) -> dict:
     """audio.cpp reads source_path in place; only the Whisper engines honour translate."""
     if not engine:
@@ -31914,21 +32359,20 @@ async def _transcribe_audio_result(
             )
             # Start with the aligner now, or transcribe_path would restart it.
             load_options["timestamps"] = True
-        await asyncio.to_thread(
-            holds_inference(
-                functools.partial(
-                    load_stt, model, serving_engine, cancel_event, device = device, **load_options
-                )
-            )
-        )
-        loaded = getattr(sidecar, "loaded_model", None)
-        if loaded is not None and loaded == _stt_resolved_model_id(model, serving_engine):
-            account_access.note_resident_account(f"stt:{serving_engine}", loaded)
-        if source_path is not None:
-            result = await asyncio.to_thread(
-                holds_inference(
-                    functools.partial(
-                        sidecar.transcribe_path,
+        if temporary:
+            load_options["temporary"] = True
+            transcribe = functools.partial(transcribe, preloaded = True)
+
+        # Cancelling the await does not stop a worker thread. Keep cleanup with the work.
+        @holds_inference
+        def run():
+            release = load_stt(model, serving_engine, cancel_event, device = device, **load_options)
+            try:
+                loaded = getattr(sidecar, "loaded_model", None)
+                if loaded is not None and loaded == _stt_resolved_model_id(model, serving_engine):
+                    account_access.note_resident_account(f"stt:{serving_engine}", loaded)
+                if source_path is not None:
+                    return sidecar.transcribe_path(
                         source_path,
                         model,
                         language,
@@ -31937,31 +32381,18 @@ async def _transcribe_audio_result(
                         on_phase = on_phase,
                         **asked,
                     )
-                )
-            )
-        elif on_progress is not None and serving_engine in ("transformers", "mtmd"):
-            result = await asyncio.to_thread(
-                holds_inference(transcribe),
-                raw,
-                model,
-                language,
-                fast,
-                cancel_event,
-                on_progress = on_progress,
-            )
-        elif cancel_event is None:
-            result = await asyncio.to_thread(
-                holds_inference(transcribe), raw, model, language, fast
-            )
-        else:
-            result = await asyncio.to_thread(
-                holds_inference(transcribe),
-                raw,
-                model,
-                language,
-                fast,
-                cancel_event,
-            )
+                if on_progress is not None and serving_engine in ("transformers", "mtmd"):
+                    return transcribe(
+                        raw, model, language, fast, cancel_event, on_progress = on_progress
+                    )
+                if cancel_event is None:
+                    return transcribe(raw, model, language, fast)
+                return transcribe(raw, model, language, fast, cancel_event)
+            finally:
+                if temporary and release is not None:
+                    release()
+
+        result = await asyncio.to_thread(run)
     except asyncio.CancelledError:
         if cancel_event is not None:
             # cancel_transcription takes a lock a load can hold, so inline would stall the loop.
@@ -34155,6 +34586,15 @@ def _conversation_with_image_markers(messages) -> tuple[list[dict], list[str]]:
     return rebuilt, payloads
 
 
+def _no_images_detail(model_info: dict) -> str:
+    if model_info.get("vision_needs_gpu"):
+        return (
+            "This model reads images only on a GPU, and Unsloth found none here, so it answers text only. "
+            "Its GGUF version can read images without a GPU."
+        )
+    return "Image provided but current model is text-only. Load a vision model."
+
+
 def _serves_several_images(backend) -> bool:
     entry = (getattr(backend, "models", None) or {}).get(
         getattr(backend, "active_model_name", None), {}
@@ -34385,7 +34825,7 @@ def _build_external_messages(
 
     replays_reasoning = (
         provider_type == "llama_cpp"
-        or (provider_type in ("vllm", "unsloth_studio") and preserve_thinking is True)
+        or (provider_type in ("vllm", "unsloth_studio", "custom") and preserve_thinking is True)
         or _is_kimi_k3(provider_type, model)
         # DeepSeek thinking with tools 400s without it (api-docs.deepseek.com/guides/thinking_mode).
         or is_deepseek_api(provider_type, base_url)
@@ -34947,8 +35387,9 @@ def _external_token_counter(
         estimate_messages, image_parts = _openai_llama_admission_messages_for_estimate(fitted)
         media_tokens = _openai_llama_admission_media_tokens(
             payload,
-            message_image_parts = image_parts,
-            message_video_clips = _conversation_video_clips(fitted),
+            # A clip counts like a picture: by file size, any real one would fill the window.
+            message_image_parts = image_parts + len(_conversation_video_clips(fitted)),
+            message_video_clips = [],
         )
         return (
             estimate_messages_tokens_conservative(
@@ -36051,6 +36492,18 @@ async def _proxy_to_external_provider(
         apply_to_request(payload, payload.context_window)
         size_memory = False
     if _request_has_video(payload):
+        if (
+            saved_provider_snapshot is not None
+            and "provider_base_url" in payload.model_fields_set
+            and (
+                (payload.provider_base_url or "").strip() != (base_url or "").strip()
+                or payload.provider_api_type != api_type
+            )
+        ):
+            raise HTTPException(
+                status_code = 409,
+                detail = "The video connection changed. Refresh and check the destination before retrying.",
+            )
         if provider_type not in _VIDEO_URL_PROVIDER_TYPES or (
             provider_type == "custom" and api_type == "responses"
         ):
@@ -37213,12 +37666,13 @@ async def _proxy_to_external_provider(
         for m in chat_messages
         if m.get("reasoning_content")
         and payload.preserve_thinking
-        and provider_type in ("vllm", "unsloth_studio", "llama_cpp")
+        and provider_type in ("vllm", "unsloth_studio", "llama_cpp", "custom")
         and (_rolling or _ui_events)
     }
     _thought_window = _earlier_thoughts and min(
         filter(None, (payload.context_window, await client.served_context_window(model))),
-        default = 0,
+        # Several Custom engines report no window; a prompt they refuse is sent again without thoughts.
+        default = sys.maxsize if provider_type == "custom" else 0,
     )
 
     def _with_earlier_thoughts_that_fit(messages, tools = _external_fit_tools):
@@ -39681,6 +40135,7 @@ async def produce_openai_chat_completions(
         last_made_picture,
         made_in_this_reply,
         paid_question,
+        request_image_build,
         request_image_model,
     )
     from core.inference.temporary_media import temporary_chat
@@ -39703,6 +40158,7 @@ async def produce_openai_chat_completions(
     await _set_project_skill_scope(payload)
     set_requested_zone(request)
     request_image_model.set(payload.image_generator)
+    request_image_build.set(payload.image_generator_build if payload.image_generator else None)
     attached_pictures.set(_attached_pictures(payload))
     last_made_picture.set(_last_made_picture(payload))
     made_in_this_reply.set([])
@@ -40097,6 +40553,7 @@ async def produce_openai_chat_completions(
     normalized_stop = _normalize_stop_sequences(payload.stop)
 
     if using_gguf:
+        gguf_base_fields = _gguf_base_model_fields(payload.use_adapter, llama_backend)
         if "audio" in (payload.modalities or ()):
             raise HTTPException(status_code = 400, detail = "The loaded model cannot answer in speech.")
         # Never expose the absolute .gguf path.
@@ -40963,9 +41420,7 @@ async def produce_openai_chat_completions(
         m for m in payload.messages if m.role not in ("system", "developer")
     ):
         if not model_info.get("is_vision"):
-            raise _reject(
-                400, "Image provided but current model is text-only. Load a vision model."
-            )
+            raise _reject(400, _no_images_detail(model_info))
         try:
             await asyncio.to_thread(
                 _inline_served_remote_images, payload, _serves_several_images(backend)
@@ -41364,6 +41819,7 @@ async def produce_openai_chat_completions(
                 )
                 yield from llama_backend.generate_chat_completion_with_tools(
                     mcp_match_exchange = _gguf_mcp_exchange,
+                    **gguf_base_fields,
                     reasoning_provenance = _gguf_think_prov,
                     live_permissions = gguf_live_permissions,
                     instruction_anchor_ids = skill_instruction_ids,
@@ -41758,6 +42214,11 @@ async def produce_openai_chat_completions(
 
                         if event["type"] == "metadata":
                             _stream_usage = event.get("usage")
+                            if _ui_events and _stream_usage and event.get("prior_tool_prompts"):
+                                _stream_usage = {
+                                    **_stream_usage,
+                                    "prior_tool_prompts": event["prior_tool_prompts"],
+                                }
                             _stream_timings = event.get("timings")
                             _stream_finish = event.get("finish_reason")
                             checkpoint = event.get("reasoning_checkpoint")
@@ -42336,6 +42797,7 @@ async def produce_openai_chat_completions(
             _seed = _choice_seed(payload.seed, choice_index, negative_is_random = True)
             return llama_backend.generate_chat_completion(
                 reasoning_provenance = _gguf_think_prov,
+                **gguf_base_fields,
                 messages = gguf_messages,
                 image_b64 = image_b64,
                 temperature = payload.temperature,
@@ -43055,9 +43517,7 @@ async def produce_openai_chat_completions(
             and any(part.get("type") == "image_url" for part in message["content"])
             for message in chat_messages
         ) and not backend.models.get(backend.active_model_name, {}).get("is_vision"):
-            raise _reject(
-                400, "Image provided but current model is text-only. Load a vision model."
-            )
+            raise _reject(400, _no_images_detail(backend.models.get(backend.active_model_name, {})))
         _managed_image_count = sum(
             part.get("type") == "image_url"
             for message in chat_messages
@@ -43078,7 +43538,7 @@ async def produce_openai_chat_completions(
                 # _reject, not a bare raise: the open monitor row must be closed.
                 raise _reject(
                     400,
-                    "Image provided but current model is text-only. Load a vision model.",
+                    _no_images_detail(model_info),
                 )
 
             _legacy_is_distinct = _legacy_image_is_distinct(payload)
@@ -47902,6 +48362,7 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
         from routes.managed_engine_chat import managed_engine_completions
         return await managed_engine_completions(request, current_subject, engine_backend, body)
     _raise_ignored_completions_params(body)
+    body.update(_gguf_base_model_fields(body.get("use_adapter"), llama_backend))
 
     # No claim here: middleware claims on 2xx, and llama-server may still reject a valid body.
 
@@ -48510,7 +48971,7 @@ async def _studio_embeddings(
             inputs,
             model_name = model_name,
             normalize = True,
-            **({"prompt_tokens": prompt_tokens} if usage_cap.enabled() else {}),
+            prompt_tokens = prompt_tokens,
         )
         return vectors, identity, prompt_tokens, limit
 
@@ -54651,10 +55112,10 @@ async def _anthropic_in_process_messages(
     image_location = not entry.get("is_vision") and _anthropic_top_level_image_location(payload)
     if image_location:
         # Same error as llama-server, so a client can drop the image and continue.
-        raise HTTPException(
-            status_code = 400,
-            detail = f"{image_location}: Image provided but current model does not support vision.",
-        )
+        detail = f"{image_location}: Image provided but current model does not support vision."
+        if entry.get("vision_needs_gpu"):
+            detail = f"{detail} {_no_images_detail(entry)}"
+        raise HTTPException(status_code = 400, detail = detail)
     fields = _anthropic_chat_fields(
         payload, reads_images = bool(entry.get("is_vision")), server_tools = server_tools
     )
@@ -55433,6 +55894,9 @@ async def anthropic_messages(
 
     if client_tools or response_format is not None:
         openai_tools = openai_client_tools if client_tools else []
+        logit_bias = (
+            await _summary_logit_bias(llama_backend, payload, request) if client_tools else None
+        )
 
         if payload.stream:
             return await _admitted_anthropic(
@@ -55462,6 +55926,7 @@ async def anthropic_messages(
                     parse_think = _think_parsing_expected(llama_backend, payload),
                     context_overflow = _overflow_truncation_policy(payload),
                     payload = payload,
+                    logit_bias = logit_bias,
                     **_reasoning_args,
                 )
             )
@@ -55491,6 +55956,7 @@ async def anthropic_messages(
                 parse_think = _think_parsing_expected(llama_backend, payload),
                 context_overflow = _overflow_truncation_policy(payload),
                 payload = payload,
+                logit_bias = logit_bias,
                 **_reasoning_args,
                 monitor_id = monitor_id,
             )
@@ -56708,6 +57174,7 @@ async def _anthropic_passthrough_stream(
     thinking_budget_tokens = None,
     context_overflow = None,
     payload = None,
+    logit_bias = None,
 ):
     body = _build_passthrough_payload(
         openai_messages,
@@ -56722,6 +57189,7 @@ async def _anthropic_passthrough_stream(
         min_p = min_p,
         repetition_penalty = repetition_penalty,
         presence_penalty = presence_penalty,
+        logit_bias = logit_bias,
         seed = seed,
         tool_choice = tool_choice,
         response_format = response_format,
@@ -57167,6 +57635,7 @@ async def _anthropic_passthrough_non_streaming(
     thinking_budget_tokens = None,
     context_overflow = None,
     payload = None,
+    logit_bias = None,
     monitor_id = None,
 ):
     body = _build_passthrough_payload(
@@ -57182,6 +57651,7 @@ async def _anthropic_passthrough_non_streaming(
         min_p = min_p,
         repetition_penalty = repetition_penalty,
         presence_penalty = presence_penalty,
+        logit_bias = logit_bias,
         seed = seed,
         tool_choice = tool_choice,
         response_format = response_format,
@@ -57845,6 +58315,14 @@ def _response_format_beside_tools(payload, tools):
     return _extract_response_format(payload)
 
 
+def _gguf_base_model_fields(use_adapter, llama_backend) -> dict:
+    from core.inference.llama_cpp import base_model_fields
+    try:
+        return base_model_fields(llama_backend, use_adapter)
+    except ValueError as exc:
+        raise HTTPException(status_code = 400, detail = str(exc)) from exc
+
+
 def _build_openai_passthrough_body(
     payload,
     backend_ctx = None,
@@ -57907,6 +58385,7 @@ def _build_openai_passthrough_body(
     )
     # A GBNF constrains from token one, so with a pre-opened think block output is reasoning_content.
     body.update(_raw_grammar_fields(payload))
+    body.update(_gguf_base_model_fields(getattr(payload, "use_adapter", None), llama_backend))
     if _continue_final_message(payload, thought = True):
         # llama-server rejects both flags set true.
         body["continue_final_message"] = True
@@ -59626,10 +60105,47 @@ async def media_load_cards(
     return await asyncio.to_thread(_cards)
 
 
+def _plan_image_files(
+    request: DiffusionLoadRequest,
+    planner: Any,
+    kind: str,
+    gpu_ordinal: Optional[int],
+    memory_verdict: bool = True,
+) -> dict:
+    from core.inference.diffusion_memory import unified_oversize_scoped
+    plan = unified_oversize_scoped(request.allow_oversized_load, planner.download_plan)
+    return plan(
+        request.model_path,
+        gpu_ordinal = gpu_ordinal,
+        gguf_filename = request.gguf_filename,
+        base_repo = request.base_repo,
+        family_override = request.family_override,
+        model_kind = kind,
+        hf_token = request.hf_token,
+        transformer_quant = request.transformer_quant,
+        text_encoder_quant = request.text_encoder_quant,
+        speed_mode = request.speed_mode,
+        memory_mode = request.memory_mode,
+        cpu_offload = request.cpu_offload,
+        transformer_prequant_path = request.transformer_prequant_path,
+        display_repo_id = request.display_repo_id,
+        # Forced accumulate the checkpoint cannot bake declines the seed, else the plan stages a refused file
+        transformer_quant_fast_accum = request.transformer_quant_fast_accum,
+        loras = request.loras,
+        **({"pinned_path": request.pinned_path} if request.pinned_path else {}),
+        **_component_file_kwargs(request),
+        # The probe only reads capability, never allocates; without it a GGUF pick's plan reports 21 GB short.
+        memory_verdict = memory_verdict,
+    )
+
+
 @studio_router.post("/images/download-plan", response_model = DiffusionDownloadPlanResponse)
 @hub_replay.replays_plan("image")
+@media_plan_route
 async def diffusion_download_plan(
-    request: DiffusionLoadRequest, current_subject: str = Depends(get_current_subject)
+    request: DiffusionLoadRequest,
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
 ):
     """The repos + files this pick needs, so the frontend can stage them through the Hub
     download manager (one mechanism, one panel) instead of the loader downloading inline.
@@ -59773,33 +60289,18 @@ async def diffusion_download_plan(
                     display_repo_id = request.display_repo_id,
                     transformer_prequant_path = request.transformer_prequant_path,
                 )
-        from core.inference.diffusion_memory import unified_oversize_scoped
-
         plan = await asyncio.to_thread(
-            unified_oversize_scoped(request.allow_oversized_load, planner.download_plan),
-            request.model_path,
-            gpu_ordinal = gpu_ordinal,
-            gguf_filename = request.gguf_filename,
-            base_repo = request.base_repo,
-            family_override = request.family_override,
-            model_kind = kind,
-            hf_token = request.hf_token,
-            transformer_quant = request.transformer_quant,
-            # An fp8 encoder request must stage the hosted pre-cast checkpoint, not dense encoder shards.
-            text_encoder_quant = request.text_encoder_quant,
-            speed_mode = request.speed_mode,
-            # The plan must see the same dense-quant inputs as the load.
-            memory_mode = request.memory_mode,
-            cpu_offload = request.cpu_offload,
-            transformer_prequant_path = request.transformer_prequant_path,
-            display_repo_id = request.display_repo_id,
-            # Forced accumulate the checkpoint cannot bake declines the seed, else the plan stages a refused file
-            transformer_quant_fast_accum = request.transformer_quant_fast_accum,
-            loras = request.loras,
-            **({"pinned_path": request.pinned_path} if request.pinned_path else {}),
-            **_component_file_kwargs(request),
-            # The probe only reads capability, never allocates; without it a GGUF pick's plan reports 21 GB short.
-            memory_verdict = not training,
+            plan_in_best_folder,
+            functools.partial(
+                _plan_image_files,
+                request,
+                planner,
+                kind,
+                gpu_ordinal,
+                memory_verdict = not training,
+            ),
+            request,
+            via_api_key,
         )
         if fam is not None and planner is backend:
             from utils.torch_warmup import warm_media_imports_on_page_open
@@ -59810,16 +60311,18 @@ async def diffusion_download_plan(
                     for entry in plan["entries"]
                     for name in entry["files"]
                 )
-                warm_media_imports_on_page_open(
-                    to_download = plan["total_bytes"],
-                    then = functools.partial(
-                        backend.prepare_beside_download,
-                        fam,
-                        int8 = hosted_int8,
-                        speed_mode = request.speed_mode,
-                        gpu_ordinal = gpu_ordinal,
-                    ),
-                )
+                # Its thread copies this context, and it prepares the load.
+                with media_plan_scope(False):
+                    warm_media_imports_on_page_open(
+                        to_download = plan["total_bytes"],
+                        then = functools.partial(
+                            backend.prepare_beside_download,
+                            fam,
+                            int8 = hosted_int8,
+                            speed_mode = request.speed_mode,
+                            gpu_ordinal = gpu_ordinal,
+                        ),
+                    )
             from core.inference.diffusion import _memory_request_forces_offload
             from core.inference.diffusion_precision_offers import (
                 text_encoder_options_on_card,
@@ -59863,7 +60366,7 @@ async def diffusion_download_plan(
                     target = plan_target,
                 ),
             }
-        return DiffusionDownloadPlanResponse(**plan)
+        return DiffusionDownloadPlanResponse(**{**plan, "engine": predicted})
     except TorchRequiredError as exc:
         return DiffusionDownloadPlanResponse(**incompatible_plan(exc))
     except NativePackageMissing as exc:
@@ -59930,8 +60433,12 @@ async def load_diffusion_model(
     from core.inference.chat_swap_kv import preparing_load
 
     try:
-        with preparing_load("image", request.load_token), hub_replay.load_request("image", request):
-            loaded = await load_diffusion_model_gated(request, current_subject, user_initiated = True)
+        with preparing_load("image", request.load_token):
+            folder = await asyncio.to_thread(media_load_folder, request, via_api_key)
+            with folder, hub_replay.load_request("image", request):
+                loaded = await load_diffusion_model_gated(
+                    request, current_subject, user_initiated = True
+                )
     except HTTPException as exc:
         # A raising load skips both wrappers, and the inner loader doesn't know inventory handles.
         exc.detail = raised_inventory_detail(exc.detail, via_api_key = via_api_key)
@@ -60105,7 +60612,7 @@ async def load_diffusion_model_gated(
     from core.inference.diffusion_hub_evidence import prefetch_for_pick
     from utils.native_path_leases import redact_native_paths
 
-    from core.inference import media_load_ids
+    from core.inference import files_not_here, hub_reachability, media_load_ids
 
     backend = get_diffusion_backend()
     try:
@@ -60297,6 +60804,66 @@ async def load_diffusion_model_gated(
         if pending_name is not None and (needs_gpu or pending_name != active_engine_name()):
             preflighted = engine_for(pending_name)
             await asyncio.to_thread(_preflight, preflighted)
+
+        if pending_name == ENGINE_DIFFUSERS:
+            await asyncio.to_thread(
+                files_not_here.refuse_too_large,
+                lambda: backend.precision_refusal_before_unload(
+                    fam,
+                    request.model_path,
+                    kind = kind,
+                    base_repo = request.base_repo,
+                    gguf_filename = request.gguf_filename,
+                    hf_token = request.hf_token,
+                    display_repo_id = request.display_repo_id,
+                    transformer_quant = request.transformer_quant,
+                    transformer_prequant_path = request.transformer_prequant_path,
+                    text_encoder_quant = request.text_encoder_quant,
+                    text_encoder_files = request.supplied_text_encoder_files(),
+                    speed_mode = request.speed_mode,
+                    memory_mode = request.memory_mode,
+                    cpu_offload = bool(request.cpu_offload),
+                    loras = request.loras,
+                    gpu_ordinal = gpu_ordinal,
+                    local_files_only = not allow_network,
+                ),
+            )
+
+            def _lacks_files() -> bool:
+                from core.inference.same_media_load import load_key, same_load
+
+                if not backend.lacks_denoiser_files(
+                    fam,
+                    request.model_path,
+                    kind = kind,
+                    transformer_quant = request.transformer_quant,
+                    speed_mode = request.speed_mode,
+                    memory_mode = request.memory_mode,
+                    cpu_offload = bool(request.cpu_offload),
+                    loras = request.loras,
+                    transformer_prequant_path = request.transformer_prequant_path,
+                    fast_accum = request.transformer_quant_fast_accum,
+                    gpu_ordinal = gpu_ordinal,
+                    hf_token = request.hf_token,
+                    base_repo = request.base_repo,
+                    gguf_filename = request.gguf_filename,
+                ):
+                    return False
+                key = load_key(asked, gpu_ordinal, backend) if user_initiated else None
+                return key is None or not media_load_ids.keeps_loaded(
+                    "diffusion", backend, lambda then, state: same_load(then, key, state)
+                )
+
+            await asyncio.to_thread(
+                files_not_here.refuse,
+                "image",
+                request.display_repo_id or request.model_path,
+                _lacks_files,
+                lambda: _plan_image_files(request, backend, kind, gpu_ordinal),
+                ask = files_not_here.hub_question(request.model_path, request.hf_token)
+                if allow_network and not hub_reachability.offline_mode()
+                else None,
+            )
 
         from utils.multi_model_settings import get_multi_model_mode
 
@@ -60636,6 +61203,8 @@ async def load_diffusion_model_gated(
     except account_access.GpuBusyForAnotherAccountError as exc:
         raise account_access.gpu_busy_error() from exc
     except MultiModelAlwaysRefusal as exc:
+        raise exc.as_http_exception() from exc
+    except files_not_here.FilesNotHereError as exc:
         raise exc.as_http_exception() from exc
     except RuntimeError as exc:
         raise HTTPException(status_code = 409, detail = str(exc))
@@ -61402,6 +61971,7 @@ async def _remote_unsloth_image_generation(
             "provider_type": REMOTE_UNSLOTH_PROVIDER_TYPE,
             "created_at": records[0]["created_at"] if records else time.time(),
             **_unfinished_mark(body),
+            **_extend_recipe(body),
             **snapped,
             **({"sources": kept_sources} if kept_sources else {}),
         }
@@ -61529,11 +62099,57 @@ async def _generate_direct_image(
     headers = http_request.headers if http_request is not None else {}
     more = headers.get("x-unsloth-more-runs") == "1"
     sequence = (current_account_id(), headers.get("x-unsloth-run-sequence") or "")
+    with _direct_run_ticket(sequence):
+        return await _run_direct_image(request, sequence, more, expect_model)
+
+
+# Direct runs whose page named them, so that its Stop ends this run and not another device's.
+_direct_run_tickets: list[tuple[tuple[Any, str], Any]] = []
+
+
+@contextmanager
+def _direct_run_ticket(sequence: tuple[Any, str]):
+    if not sequence[1]:
+        yield
+        return
+    from core.inference.generation_ticket import GenerationTicket, generation_ticket
+
+    entry = (sequence, GenerationTicket())
+    _direct_run_tickets.append(entry)
+    try:
+        with generation_ticket(entry[1]):
+            yield
+    finally:
+        _direct_run_tickets.remove(entry)
+
+
+def _stop_direct_run(sequence: tuple[Any, str]) -> bool:
+    # A run that still returns must not hold the queue for the rest of its sequence.
+    _direct_sequences.pop(sequence, None)
+    _ended_sequences.append(sequence)
+    tickets = [ticket for named, ticket in _direct_run_tickets if named == sequence]
+    for ticket in tickets:
+        ticket.stop()
+    return bool(tickets)
+
+
+async def _run_direct_image(
+    request: DiffusionGenerateRequest,
+    sequence: tuple[Any, str],
+    more: bool,
+    expect_model: Optional[str],
+):
+    from core.inference.generation_ticket import bind_generation_cancel
+
     await _take_image_turn(sequence)
     # A run admitted mid-switch gets wrong settings or is cancelled; if only a load's tail remains, wait it out.
     if await asyncio.to_thread(_image_load_in_flight):
         stops_before = _direct_stops
-        waited = await _wait_image_load_tail(lambda: _direct_stops != stops_before)
+        stopped = threading.Event()
+        bind_generation_cancel(stopped)
+        waited = await _wait_image_load_tail(
+            lambda: stopped.is_set() or _direct_stops != stops_before
+        )
         if not waited:
             _direct_sequences.pop(sequence, None)
         if waited is None:
@@ -61594,9 +62210,14 @@ async def _take_image_turn(sequence: tuple[Any, str]) -> None:
     account = sequence[0]
     if queue.direct_must_wait(account):
         from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
-        from core.inference.generation_ticket import GenerationTicket
+        from core.inference.generation_ticket import (
+            GenerationTicket,
+            TicketStopEvent,
+            bind_generation_cancel,
+        )
 
         ticket = GenerationTicket()
+        bind_generation_cancel(TicketStopEvent(ticket))
         stop = (account, ticket)
         _xy_grid_stops.append(stop)
         try:
@@ -61646,7 +62267,12 @@ async def _generate_xy_grid(
     from core.inference import diffusion_xy, image_gallery
     from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
     from core.inference.diffusion_segment import render_fence
-    from core.inference.generation_ticket import GenerationTicket, generation_ticket
+    from core.inference.generation_ticket import (
+        GenerationTicket,
+        TicketStopEvent,
+        bind_generation_cancel,
+        generation_ticket,
+    )
 
     try:
         plan = diffusion_xy.expand(request)
@@ -61663,6 +62289,7 @@ async def _generate_xy_grid(
     global _diffusion_persist_active
     # Progress stays active between cells and through the grid save, so a reload doesn't settle the run early.
     ticket = GenerationTicket()
+    bind_generation_cancel(TicketStopEvent(ticket))
     stop = (current_account_id(), ticket)
     _diffusion_persist_active += 1
     try:
@@ -61755,6 +62382,12 @@ def _plain_txt2img(request: DiffusionGenerateRequest, enhancement: Any, detailer
     )
 
 
+def _extend_recipe(request: DiffusionGenerateRequest) -> dict:
+    if request.workflow == "outpaint" and request.extend_canvas is not None:
+        return {"extend_canvas": request.extend_canvas.model_dump()}
+    return {}
+
+
 def _unfinished_mark(request: DiffusionGenerateRequest) -> dict[str, str]:
     return {"unfinished": request.unfinished} if request.unfinished else {}
 
@@ -61770,32 +62403,92 @@ def _record_image_sources(request: DiffusionGenerateRequest) -> Optional[dict]:
     if temporary_media.temporary_chat.get() is not None:
         # A temporary chat leaves nothing the user sent on the disk.
         return {"init": {"id": source_id}} if source_id else None
-    return image_sources.record(
+    viewer_marked = (
+        request.init_has_marks
+        and request.workflow in ("edit", "reference")
+        and request.localized_edit is None
+        and request.mask_image is None
+    )
+    if viewer_marked and not (source_id or request.source_image):
+        return None
+    marks = request.localized_edit.image if request.localized_edit is not None else None
+    sources = image_sources.record(
         image_gallery.gallery_dir(),
         init_image = request.source_image or request.init_image,
         init_id = source_id,
         mask_image = request.mask_image,
-        marks = request.localized_edit.image if request.localized_edit is not None else None,
+        marks = request.init_image if viewer_marked else marks,
         reference_images = request.reference_images or (),
         init_is_built = request.workflow == "outpaint",
     )
+    if viewer_marked and sources and "marks" in sources:
+        sources["viewer_marked"] = True
+    return sources
+
+
+def _picture_before_marks(request: DiffusionGenerateRequest, size: tuple[int, int]) -> Any:
+    """`size`: the marked picture's, which the image viewer makes smaller than a very large original."""
+    import base64
+
+    from PIL import Image
+
+    from core.inference import image_gallery, image_snapback
+    from core.inference.diffusion import decode_b64_image
+    from core.inference.image_color import condition_srgb
+
+    path = (
+        image_gallery.owned_image_path(request.source_image_id) if request.source_image_id else None
+    )
+    data = base64.b64encode(path.read_bytes()).decode() if path else request.source_image
+    if not data:
+        return None
+    clean = decode_b64_image(data, mode = "RGBA", max_side = 65_535, max_pixels = 120_000_000)
+    if clean.width > size[0] and image_snapback.same_shape(clean.size, size):
+        clean = clean.resize(size, Image.LANCZOS)
+    return condition_srgb(clean, in_place = True)
 
 
 def _snapback_edit(
     request: DiffusionGenerateRequest, result: dict, image: Any
 ) -> tuple[Any, dict[str, bool]]:
-    if not request.snapback or result.get("workflow") != "edit" or not request.init_image:
+    clean = None
+    if request.init_has_marks and request.init_image:
+        from core.inference import image_snapback
+        from core.inference.diffusion import decode_b64_image
+        try:
+            marked = decode_b64_image(request.init_image, mode = "RGB")
+            clean = _picture_before_marks(request, marked.size)
+            if clean is not None:
+                image = image_snapback.without_marks(image, marked, clean)
+                clean = image_snapback.on_white(clean)
+        except Exception as exc:  # noqa: BLE001 -- the finished edit is worth more than the clean-up
+            logger.warning("images.marks: left as drawn (%s)", exc)
+            clean = None
+    by_default = request.snapback is None and result.get("restores_unchanged_areas")
+    if not (request.snapback or by_default):
+        return image, {}
+    if result.get("workflow") != "edit" or not request.init_image:
         return image, {}
     from core.inference import image_snapback
     from core.inference.diffusion import decode_b64_image
+    from core.inference.diffusion_ideogram4_6 import enlarge_small_reference
     from core.inference.image_color import condition_srgb
 
     try:
-        source = condition_srgb(decode_b64_image(request.init_image, mode = "RGB"), in_place = True)
+        source = clean or condition_srgb(
+            decode_b64_image(request.init_image, mode = "RGB"), in_place = True
+        )
+        if by_default and source.size != image.size:
+            source = enlarge_small_reference(source)
+            # Any other size was asked for its redrawn detail, which an enlarged source lacks.
+            if source.size != image.size:
+                return image, {}
         restored = image_snapback.apply(image, source)
     except Exception as exc:  # noqa: BLE001 -- the finished edit is worth more than the clean-up
         logger.warning("images.snapback: skipped (%s)", exc)
-        return image, {"snapback": False}
+        return image, {} if by_default else {"snapback": False}
+    if by_default and restored is image:
+        return image, {}
     return restored, {"snapback": restored is not image}
 
 
@@ -61809,11 +62502,13 @@ def _serial_image_ticket():
     from core.inference.generation_ticket import (
         GenerationTicket,
         TicketStopEvent,
+        bind_generation_cancel,
         generation_ticket,
     )
 
     ticket = GenerationTicket()
     stopped = TicketStopEvent(ticket)
+    bind_generation_cancel(stopped)
     entry = (current_account_id(), stopped)
     _serial_image_stops.append(entry)
     try:
@@ -61910,6 +62605,8 @@ async def _generate_diffusion_image_run(
         items = []
         for index in indices:
             image, snapped = _snapback_edit(request, result, result["images"][index])
+            if captured is not None:
+                captured.append(image)
             seed = (
                 per_image_seeds[index]
                 if per_image_seeds and index < len(per_image_seeds)
@@ -61992,6 +62689,7 @@ async def _generate_diffusion_image_run(
                         "localized_edit": result.get("localized_edit"),
                         **snapped,
                         **_unfinished_mark(request),
+                        **_extend_recipe(request),
                         **({"sources": kept_sources} if kept_sources else {}),
                         "sampler": result.get("sampler"),
                         "schedule_type": result.get("schedule_type"),
@@ -62298,9 +62996,6 @@ async def _generate_diffusion_image_run(
             raise
 
     generation_seconds = time.perf_counter() - generation_started
-    # After the Detailer, so an X/Y cell matches what the gallery keeps.
-    if captured is not None:
-        captured.extend(result["images"])
     saved = {} if early is None else early.records
     left = [index for index in range(len(result["images"])) if index not in saved]
     if saved:
@@ -63007,10 +63702,15 @@ async def transcribe_audio_input(
     }
 
     def _prepare() -> bytes:
-        source = audio_inputs.resolve_source(ref)
         if body.purpose == "convert":
+            source = audio_inputs.resolve_source(ref)
             cap = CONVERT_SOURCE_MAX_SECONDS
         else:
+            source = (
+                audio_inputs.resolve_source(ref)
+                if body.purpose == "edit"
+                else audio_inputs.resolve_voice(ref)
+            )
             cap = None if source.kind == "voice" else audio_inputs.REFERENCE_MAX_SECONDS
         path = audio_inputs.prepared_path(source, 16000, max_seconds = cap)
         return path.read_bytes()
@@ -63028,6 +63728,7 @@ async def transcribe_audio_input(
         request,
         body.device,
         context_length = body.context_length,
+        temporary = body.purpose == "edit",
     )
     return AudioInputTranscript(
         text = str(result.get("text") or "").strip(),
@@ -63060,11 +63761,13 @@ async def audio_catalog(current_subject: str = Depends(get_current_subject)):
 def _estimate_audio_rows(rows: list[dict]) -> None:
     from core.inference.audio_cpp_failures import gpu_estimate_applies
     from core.inference.audio_cpp_models import audio_type_for_task
+    from core.inference.audio_cpp_server import runs_off_torch_gpu
 
     applies = {
         task: gpu_estimate_applies(audio_type_for_task(task))
         for task in {row.get("task") for row in rows}
     }
+    other_card = any(applies.values()) and runs_off_torch_gpu()
     for row in rows:
         if not applies[row.get("task")]:
             continue
@@ -63073,7 +63776,9 @@ def _estimate_audio_rows(rows: list[dict]) -> None:
             ("smallest_size_bytes", "smallest_estimated_resident_gb"),
         ):
             if row.get(size_key):
-                row[estimate_key] = audio_cpp_resident_gb(row[size_key], row.get("family"))
+                row[estimate_key] = (
+                    0.0 if other_card else audio_cpp_resident_gb(row[size_key], row.get("family"))
+                )
 
 
 @studio_router.get("/audio/search", response_model = AudioSearchResponse)
@@ -63145,7 +63850,7 @@ async def create_audio_voice(
     from core.inference import audio_inputs, audio_voices
 
     def _create() -> dict:
-        source = audio_inputs.resolve_source(body.source.model_dump(exclude_none = True))
+        source = audio_inputs.resolve_voice(body.source.model_dump(exclude_none = True))
         return audio_voices.create(source.path, body.model_dump(exclude = {"source"}))
 
     try:
@@ -63834,6 +64539,18 @@ async def diffusion_inference_info(current_subject: str = Depends(get_current_su
     return DiffusionInferenceInfoResponse(families = family_inference_infos())
 
 
+@studio_router.post("/images/model-tools", response_model = ImageModelToolsResponse)
+async def image_model_tools(
+    body: ImageModelToolsRequest, current_subject: str = Depends(get_current_subject)
+):
+    from core.inference.diffusion import possible_workflows
+    def read() -> dict[str, list[str]]:
+        found = {repo_id: possible_workflows(repo_id) for repo_id in body.repo_ids}
+        return {repo_id: workflows for repo_id, workflows in found.items() if workflows}
+
+    return ImageModelToolsResponse(models = await asyncio.to_thread(read))
+
+
 IMAGE_LOAD_IN_FLIGHT_MSG = "An image model is loading. Generate again once the load finishes."
 
 
@@ -64028,10 +64745,13 @@ async def cancel_diffusion_generation(
     running, so the page can settle its button back to Generate rather than wait for a
     generation that already finished. ``target=connection`` stops this account's runs on a
     saved image connection instead, or with X-Unsloth-Run-Sequence only the run ordered with it;
-    ``ordered`` pictures were already asked for at the provider and are still saved."""
+    ``ordered`` pictures were already asked for at the provider and are still saved.
+    Without ``target``, X-Unsloth-Run-Sequence stops only the run sent with it, drawing or waiting."""
+    sequence = (request.headers if request is not None else {}).get("x-unsloth-run-sequence")
     if target == "connection":
-        headers = request.headers if request is not None else {}
-        return _stop_external_image_runs(headers.get("x-unsloth-run-sequence"))
+        return _stop_external_image_runs(sequence)
+    if sequence:
+        return {"cancelled": _stop_direct_run((current_account_id(), sequence))}
     grids = _stop_xy_grids()
     # Before the account checks: another account's call may be rendering this account's images.
     grids = _stop_batched_image_work() or grids
@@ -64446,6 +65166,10 @@ async def enqueue_diffusion_image(
         raise HTTPException(status_code = 409, detail = DIFFUSION_NOT_LOADED_MSG)
     if expect_model is not None:
         _require_expected_image_model(status, expect_model)
+    if request.loras is None:
+        # Omitted means the load's adapters: those of now, not of the load that is there at the job's turn.
+        loras = [LoraSpec(id = i, weight = w) for i, w in _load_lora_defaults(status)]
+        request = request.model_copy(update = {"loras": loras})
     _note_image_account()
     queue = _get_image_queue()
     try:
@@ -64610,6 +65334,17 @@ def _run_detailer(
         )
         return enhancement.encoded(typed)
 
+    negative = request.negative_prompt
+    if negative is None:
+        # The picture's text; at base CFG off it has none, but Detailer CFG may use the one its workflow gets.
+        workflow = "hires" if result.get("hires") else result.get("workflow")
+        offered = workflow in (status.get("default_negative_prompt_workflows") or ())
+        negative = (
+            result.get("negative_prompt")
+            or (offered and status.get("default_negative_prompt"))
+            or ""
+        )
+
     sd_controls = SimpleNamespace(
         prompt_weighting = getattr(request, "prompt_weighting", None),
         clip_skip = getattr(request, "clip_skip", None),
@@ -64620,8 +65355,7 @@ def _run_detailer(
         result,
         settings,
         prompt_for = _prompt_for,
-        # The submitted negative prompt: the render drops it at base CFG off, but Detailer CFG may use it.
-        negative_prompt = request.negative_prompt,
+        negative_prompt = negative,
         account = account_access.tracked_generation_account(),
         steps = request.steps,
         guidance = request.guidance,
@@ -64880,6 +65614,9 @@ async def mask_segment(
 _IMAGE_SIZE_RE = _re.compile(r"^(\d{1,5})\s*x\s*(\d{1,5})$")
 _IMAGE_DIM_MIN, _IMAGE_DIM_MAX = 256, 2048
 _NO_IMAGE_MODEL_MSG = "No image model loaded. Load an image model first."
+_OPENAI_GPT_IMAGE_NAME = _re.compile(
+    r"(?:openai/)?(?:gpt-image-\d[a-z0-9.-]*|chatgpt-image-latest)", _re.IGNORECASE
+)
 
 
 def _parse_openai_image_size(size: str) -> tuple[int, int]:
@@ -65042,19 +65779,23 @@ async def openai_image_generations(
     """OpenAI-compatible text-to-image (POST /v1/images/generations).
 
     Generates ``n`` images from ``prompt`` on the loaded diffusion model and
-    returns them as URLs (default) or base64 PNGs per ``response_format``. Steps
+    returns them as URLs (default) or base64 PNGs per ``response_format``; GPT Image names
+    default to base64. ``stream`` sends OpenAI's events once the images are finished. Steps
     and guidance have no OpenAI knob: the x-unsloth fields set them (and width, height,
     seed, negative_prompt), else they default per loaded model.
 
     With media auto-switch on, ``model`` names the image model to serve on and is loaded
     when it is not the resident one; with it off ``model`` stays informational."""
-    if body.stream:
-        raise HTTPException(
-            status_code = 400,
-            detail = openai_error_body(
-                "Streaming image generation is not supported.", status = 400, param = "stream"
-            ),
+    named_format = "response_format" in body.model_fields_set
+    if body.stream and named_format and body.response_format == "url":
+        _raise_unsupported_openai_parameter(
+            "response_format",
+            "A streamed image is always b64_json. Omit response_format or stream.",
         )
+    if body.stream or (
+        not named_format and _OPENAI_GPT_IMAGE_NAME.fullmatch((body.model or "").strip())
+    ):
+        body.response_format = "b64_json"
     if body.output_format != "png":
         # data[].url serves the gallery PNG, so jpeg/webp is returned only as b64_json.
         if "response_format" not in body.model_fields_set or body.response_format is None:
@@ -65107,9 +65848,27 @@ async def openai_image_generations(
         prompt = body.prompt,
         subject = current_subject,
     ) as monitor_id:
-        return await _generate_openai_images(
+        images = await _generate_openai_images(
             body, request, current_subject, hf_token, monitor_id, width, height
         )
+    if not body.stream:
+        return images
+    events = []
+    for index, image in enumerate(images.data):
+        event = {
+            "b64_json": image.b64_json,
+            "created_at": images.created,
+            "size": f"{width}x{height}",
+            "quality": "auto",
+            "background": "auto",
+            "output_format": body.output_format,
+        }
+        if body.partial_images:
+            # OpenAI's own example saves only the partial images, so the finished one is sent as such too.
+            partial = {"type": "image_generation.partial_image", "partial_image_index": index}
+            events.append({**partial, **event})
+        events.append({"type": "image_generation.completed", **event})
+    return _openai_events(events)
 
 
 def _openai_image_loras(body: ImageGenerationRequest, status: dict) -> list[tuple[str, float]]:
@@ -65298,7 +66057,7 @@ async def _coalesced_image_generate(
 
     ticket = GenerationTicket()
     stopped = TicketStopEvent(ticket)
-    bind_generation_cancel(stopped)
+    own_stop = bind_generation_cancel(stopped)
 
     # Wait only for the generation found on arrival, so later ones cannot starve the batch.
     arrived_behind: list = []
@@ -65411,7 +66170,9 @@ async def _coalesced_image_generate(
             "repo_id": status.get("repo_id"),
             "model_kind": status.get("model_kind"),
             "gguf_filename": status.get("gguf_filename"),
-            "negative_prompt": generate_kwargs.get("negative_prompt") or None,
+            "negative_prompt": finished.get("negative_prompt")
+            or generate_kwargs.get("negative_prompt")
+            or None,
             "workflow": "txt2img",
         }
 
@@ -65527,7 +66288,7 @@ async def _coalesced_image_generate(
             on_rejoin = lambda: (arrived_behind.clear(), rejoined.append(True)),
             seed_is_random = seed_is_random,
             stopped = stopped.is_set,
-            own_stop = queue_job is not None,
+            own_stop = own_stop,
         )
         # A Stop during the batch is final: never fall back to rendering alone.
         if result is None and stopped.is_set():

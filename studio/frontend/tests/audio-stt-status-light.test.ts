@@ -115,7 +115,7 @@ test("the loaded models card asks for residency only", async (t) => {
   const { entries } = await readLoadedModels();
   assert.equal(entries.find((entry) => entry.source === "stt")?.name, "small");
   await readSttResidency();
-  assert.deepEqual(urls, Array(2).fill(`${STATUS}?check_transformers=false`));
+  assert.deepEqual(urls, Array(2).fill(`${STATUS}?check_transformers=false&resident_only=true`));
 });
 
 test("an unchecked Transformers gives the page the same downloads and loaded model", () => {

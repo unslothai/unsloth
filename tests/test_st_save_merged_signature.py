@@ -2,6 +2,7 @@
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
 import ast
+import contextlib
 import inspect
 from pathlib import Path
 
@@ -144,6 +145,8 @@ def _extract(i):
         "_copy_sentence_encoder_for_merge": lambda model, dtype: _Merged(),
         "_encoder_folder_without_lora": lambda model, folder: str(folder),
         "_remove_lora_files": lambda folder: None,
+        "_encoder_saves_only_its_config": contextlib.nullcontext,
+        "contextlib": contextlib,
         "copy": __import__("copy"),
         "torch": torch,
         "FastSentenceTransformer": type(
@@ -273,7 +276,6 @@ def test_unsupported_save_method_raises_not_implemented(tmp_path):
 
 
 def test_no_modules_fallback_refuses_an_unsupported_method(tmp_path):
-    """The no_modules branch drops save_method and merges unconditionally."""
     fn, _ = _extract(1)
     st = _FakeST(no_modules = True)
     with pytest.raises(NotImplementedError, match = "merged_16bit"):
@@ -286,7 +288,8 @@ def test_no_modules_fallback_still_does_a_16bit_merge(tmp_path):
     fn, _ = _extract(1)
     st = _FakeST(no_modules = True)
     fn(st, str(tmp_path), None, "merged_16bit")
-    assert st.inner.merged
+    assert st.inner.forwarded["save_method"] == "merged_16bit"
+    assert not st.inner.merged, "the live model keeps its LoRA"
 
 
 def test_the_forwarding_path_refuses_lora_for_its_own_reason(tmp_path):
@@ -336,7 +339,7 @@ def test_case_and_space_variants_are_accepted(method, i, tmp_path):
     if i == 0:
         assert isinstance(st.saved_encoders[0], _Merged)
     else:
-        assert st.inner.merged
+        assert st.inner.forwarded["save_method"] == "merged_16bit"
 
 
 def test_normalization_leaves_non_strings_alone():

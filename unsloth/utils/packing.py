@@ -12,9 +12,10 @@ import math
 import os
 import sys
 import threading
+import weakref
 from collections import OrderedDict
 from collections.abc import Mapping
-from functools import lru_cache, wraps
+from functools import lru_cache, partial, wraps
 from typing import Any, Iterable, NamedTuple, Optional, Sequence, Tuple
 
 import torch
@@ -322,12 +323,46 @@ def _scope_flash_attention_impl(
         logging.getLogger(__name__).info(f"Unsloth: flash attention impl not scoped ({exc})")
 
 
-def _mask_padding_free_boundary_labels(batch) -> None:
+class _IgnoredLabel:
+    """Label read per batch since the loss can be set late; a pickled copy keeps only the value."""
+
+    def __init__(self, trainer):
+        self.trainer = weakref.ref(trainer)
+
+    def __call__(self):
+        trainer = self.trainer()
+        if trainer is None:
+            return -100
+        from ..models.fused_label_smoothing import ignore_index_in_force
+
+        label = ignore_index_in_force(trainer, None)
+        return -100 if label is None else label
+
+    def __reduce__(self):
+        return partial, (int, self())
+
+    def __deepcopy__(self, memo):
+        return self
+
+
+def _serve_labels_of(collator, trainer) -> None:
+    try:
+        collator._unsloth_ignored_label = _IgnoredLabel(trainer)
+    except TypeError:
+        collator._unsloth_ignored_label = None
+
+
+def _mask_padding_free_boundary_labels(batch, collator = None) -> None:
     """TRL < 0.23.1 targets document starts; the zoo count excludes them; single row only."""
     labels = batch.get("labels") if isinstance(batch, Mapping) else None
     if not isinstance(labels, torch.Tensor) or labels.dim() != 2 or labels.shape[0] != 1:
         return
-    batch["labels"] = mask_packed_boundary_labels(labels, batch["packed_seq_lengths"])
+    ignored = getattr(collator, "_unsloth_ignored_label", None)
+    batch["labels"] = mask_packed_boundary_labels(
+        labels,
+        batch["packed_seq_lengths"],
+        ignore_index = -100 if ignored is None else ignored(),
+    )
 
 
 def _host_lengths(batch):
@@ -384,6 +419,55 @@ def _install_packed_router_aux_mask(model) -> None:
         logging.getLogger(__name__).info(f"Unsloth: packed router aux mask not installed ({exc})")
 
 
+# Functions of the module, since a spawned dataloader worker gets the collator pickled.
+def _collate_with_lengths(collator, torch_call, sequence_lengths_key, examples: Sequence[dict]):
+    batch = torch_call(examples)
+    if examples and isinstance(examples[0], dict):
+        seq_lengths: list[int] = []
+        for example in examples:
+            lengths = example.get(sequence_lengths_key)
+            if isinstance(lengths, Iterable):
+                seq_lengths.extend(int(length) for length in lengths)
+        if not seq_lengths:
+            for example in examples:
+                ids = example.get("input_ids")
+                if isinstance(ids, Iterable):
+                    seq_lengths.append(len(ids))
+        if seq_lengths:
+            batch["packed_seq_lengths"] = torch.tensor(seq_lengths, dtype = torch.int32)
+            _mask_padding_free_boundary_labels(batch, collator)
+            if "attention_mask" in batch:
+                batch.pop("attention_mask")
+    return batch
+
+
+def _collate_padding_free(collator, torch_call, examples: Sequence[dict]):
+    seq_lengths: list[int] = []
+    collated = examples
+    if examples and isinstance(examples[0], dict):
+        for index, example in enumerate(examples):
+            lengths = example.get("seq_lengths")
+            if lengths is None:
+                ids = example.get("input_ids")
+                if ids is None:
+                    continue
+                lengths = [len(ids)]
+                # TRL reads all seq_lengths if examples[0] has them.
+                if collated is examples:
+                    collated = list(examples)
+                collated[index] = {**example, "seq_lengths": lengths}
+            seq_lengths.extend(lengths)
+
+    batch = torch_call(collated)
+    if seq_lengths:
+        batch["packed_seq_lengths"] = torch.tensor(
+            seq_lengths,
+            dtype = torch.int32,
+        )
+        _mask_padding_free_boundary_labels(batch, collator)
+    return batch
+
+
 def enable_sample_packing(
     model,
     trainer,
@@ -406,6 +490,7 @@ def enable_sample_packing(
     _install_packed_router_aux_mask(model)
     _install_packed_mask_position_ids(model)
     _install_packed_forward_no_cache(model)
+    _serve_labels_of(collator, trainer)
     if getattr(collator, "_unsloth_packing_wrapped", False):
         return
 
@@ -415,29 +500,10 @@ def enable_sample_packing(
         collator.return_position_ids = True
 
     original_torch_call = collator.torch_call
-
-    def torch_call_with_lengths(examples: Sequence[dict]):
-        batch = original_torch_call(examples)
-        if examples and isinstance(examples[0], dict):
-            seq_lengths: list[int] = []
-            for example in examples:
-                lengths = example.get(sequence_lengths_key)
-                if isinstance(lengths, Iterable):
-                    seq_lengths.extend(int(length) for length in lengths)
-            if not seq_lengths:
-                for example in examples:
-                    ids = example.get("input_ids")
-                    if isinstance(ids, Iterable):
-                        seq_lengths.append(len(ids))
-            if seq_lengths:
-                batch["packed_seq_lengths"] = torch.tensor(seq_lengths, dtype = torch.int32)
-                _mask_padding_free_boundary_labels(batch)
-                if "attention_mask" in batch:
-                    batch.pop("attention_mask")
-        return batch
-
     _install_host_lengths_carry()
-    collator.torch_call = torch_call_with_lengths
+    collator.torch_call = partial(
+        _collate_with_lengths, collator, original_torch_call, sequence_lengths_key
+    )
     collator._unsloth_packing_wrapped = True
 
 
@@ -450,6 +516,7 @@ def enable_padding_free_metadata(model, trainer):
     _install_packed_router_aux_mask(model)
     _install_packed_mask_position_ids(model)
     _install_packed_forward_no_cache(model)
+    _serve_labels_of(collator, trainer)
     if getattr(collator, "_unsloth_padding_free_lengths_wrapped", False):
         return
 
@@ -461,35 +528,8 @@ def enable_padding_free_metadata(model, trainer):
         trainer.args.remove_unused_columns = False
 
     original_torch_call = collator.torch_call
-
-    def torch_call_with_padding_free_metadata(examples: Sequence[dict]):
-        seq_lengths: list[int] = []
-        collated = examples
-        if examples and isinstance(examples[0], dict):
-            for index, example in enumerate(examples):
-                lengths = example.get("seq_lengths")
-                if lengths is None:
-                    ids = example.get("input_ids")
-                    if ids is None:
-                        continue
-                    lengths = [len(ids)]
-                    # TRL reads all seq_lengths if examples[0] has them; copies preserve inputs.
-                    if collated is examples:
-                        collated = list(examples)
-                    collated[index] = {**example, "seq_lengths": lengths}
-                seq_lengths.extend(lengths)
-
-        batch = original_torch_call(collated)
-        if seq_lengths:
-            batch["packed_seq_lengths"] = torch.tensor(
-                seq_lengths,
-                dtype = torch.int32,
-            )
-            _mask_padding_free_boundary_labels(batch)
-        return batch
-
     _install_host_lengths_carry()
-    collator.torch_call = torch_call_with_padding_free_metadata
+    collator.torch_call = partial(_collate_padding_free, collator, original_torch_call)
     collator._unsloth_padding_free_lengths_wrapped = True
 
 
@@ -2551,6 +2591,37 @@ def _probe_target(modules):
     return None
 
 
+def _fsdp2_shard_tag(module):
+    tags = [getattr(p, "_unsloth_fsdp2_preload", None) for p in module._parameters.values()]
+    tags.append(module.__dict__.get("_unsloth_fsdp2_ct_chunk"))
+    return next((tag for tag in tags if tag is not None and tag["world"] > 1), None)
+
+
+def _swap_sharded_linears(module, swapped):
+    """Whole random Linears for this rank's parts: whether kernels mix documents does not depend on the weights."""
+    conv = _probe_conv_weight(module)
+    # Seeded, so every rank probes with the same weights.
+    generator = torch.Generator(conv.device).manual_seed(0)
+    for parent in list(module.modules()):
+        for name, child in list(parent._modules.items()):
+            # Not by class: transformers' GgufLinear is no nn.Linear.
+            if not hasattr(child, "out_features") or _fsdp2_shard_tag(child) is None:
+                continue
+            whole = torch.nn.utils.skip_init(
+                torch.nn.Linear,
+                child.in_features,
+                child.out_features,
+                bias = getattr(child, "bias", None) is not None,
+                device = conv.device,
+                dtype = conv.dtype,
+            )
+            bound = child.in_features**-0.5
+            for p in whole.parameters():
+                p.uniform_(-bound, bound, generator = generator)
+            swapped.append((parent, name, child))  # before the swap, so an error here can be undone
+            parent._modules[name] = whole
+
+
 def _hybrid_exactness_probe(module) -> Optional[str]:
     """Packed vs per-document mixer output: None if exact, else the reason. Eval mode, forked RNG."""
     weight = _probe_conv_weight(module)
@@ -2577,9 +2648,11 @@ def _hybrid_exactness_probe(module) -> Optional[str]:
     modes = [(m, m.training) for m in module.modules()]
     HYBRID_PACKING_STATS["probe_runs"] += 1
     rng_devices = [device] if device.type == "cuda" else []
+    swapped = []
     try:
-        module.eval()
         with torch.no_grad(), torch.random.fork_rng(devices = rng_devices):
+            _swap_sharded_linears(module, swapped)
+            module.eval()
             for flag in (
                 "_unsloth_varlen_conv_hit",
                 "_unsloth_varlen_scan_hit",
@@ -2595,6 +2668,8 @@ def _hybrid_exactness_probe(module) -> Optional[str]:
     except Exception as exc:
         return f"exactness probe failed to run ({type(exc).__name__}: {str(exc)[:200]})"
     finally:
+        for parent, name, child in swapped:
+            parent._modules[name] = child
         _restore_mixers(saved)
         # train() syncs module state (Int4PackedLinear); flags are then reset for children shared by two parents.
         for m, training in modes:
@@ -2617,7 +2692,41 @@ def _hybrid_exactness_probe(module) -> Optional[str]:
 
 
 def patch_hybrid_linear_attention_varlen(model) -> bool:
-    """Feed seq_idx / cu_seqlens to hybrid mixers; True when packing is active. Fail-closed, idempotent."""
+    """Feed seq_idx / cu_seqlens to hybrid mixers; True when packing is active. Fail-closed, idempotent.
+
+    After FSDP2 sharded loading every rank must call this."""
+    # Direct packed calls ask again before every forward: once installed, no scan and no vote.
+    installed = getattr(model, "_unsloth_varlen_forward_wrapped", False)
+    tags = () if installed else filter(None, map(_fsdp2_shard_tag, model.modules()))
+    tag = next(iter(tags), None)
+    if tag is None:
+        return _patch_hybrid_varlen(model, lambda reason: reason)
+    from ..models._jit_checkpoint import _any_rank, _world
+
+    dist, group, voted = _world(), None, []
+    if dist is not None and len(tag["ranks"]) < dist.get_world_size():
+        # Only the ranks that loaded this model are here to vote.
+        group = dist.new_group(tag["ranks"], backend = "gloo", use_local_synchronization = True)
+
+    def agree(reason):
+        voted.append(True)
+        if dist is not None and _any_rank(dist, reason is not None, group) and reason is None:
+            return "another rank cannot pack"
+        return reason
+
+    try:
+        active = _patch_hybrid_varlen(model, agree)
+    except Exception:
+        if not voted:
+            agree("failed")
+        raise
+    # One vote per call on every path, else the other ranks wait forever.
+    if not voted:
+        active = agree(None if active else "rejected") is None
+    return active
+
+
+def _patch_hybrid_varlen(model, agree) -> bool:
     mixers = _iter_stateful_mixers(model)
     # LFM2 short convs and PLE have boundary-safe torch paths, so they also pack without CUDA.
     torch_varlen_only = bool(mixers) and all(kind in ("short_conv", "ple") for _, kind in mixers)
@@ -2768,14 +2877,14 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
             module._unsloth_varlen = None
             module._unsloth_varlen_wrapped = True
 
+    reason = agree(None if probe_target is None else _hybrid_exactness_probe(probe_target))
+    if reason is not None:
+        HYBRID_PACKING_STATS["probe_failed"] += 1
+        _restore_mixers(rollback)
+        for ns, before in namespace_rollback.values():
+            ns.update(before)
+        return _hybrid_reject(reason)
     if probe_target is not None:
-        reason = _hybrid_exactness_probe(probe_target)
-        if reason is not None:
-            HYBRID_PACKING_STATS["probe_failed"] += 1
-            _restore_mixers(rollback)
-            for ns, before in namespace_rollback.values():
-                ns.update(before)
-            return _hybrid_reject(reason)
         HYBRID_PACKING_STATS["probe_passed"] += 1
 
     wrapped_fused: dict[int, Any] = {}

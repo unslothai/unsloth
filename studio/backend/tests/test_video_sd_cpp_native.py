@@ -616,6 +616,18 @@ def test_a_fastwan_file_renders_with_its_three_trained_steps(engine, pick):
         assert "--negative-prompt" not in sent and ("--init-img" in sent) is bool(asked)
 
 
+def test_the_engine_gets_the_models_negative_prompt_unless_a_request_names_one(engine):
+    default = engine.load(WAN5B)["defaults"]["negative_prompt"]
+    assert default
+    size = dict(prompt = "x", width = 64, height = 64, num_frames = 5, steps = 2)
+    clip = engine.backend.generate(**size)
+    assert clip["negative_prompt"] == default
+    assert _opts(engine.argv()[-1], "--negative-prompt") == [default]
+    for asked in (dict(negative_prompt = ""), dict(guidance = 1.0)):
+        clip = engine.backend.generate(**size, **asked)
+        assert not clip["negative_prompt"] and "--negative-prompt" not in engine.argv()[-1]
+
+
 def test_a_renamed_fastwan_file_is_known_by_its_weights(engine, monkeypatch):
     from core.inference import video_dmd
 
@@ -881,6 +893,26 @@ def test_a_server_short_of_memory_restarts_with_the_weights_in_ram_and_stays_so(
     assert _clip(served)["offload_policy"] == "model" and _clip(served)["offload_policy"] == "model"
     starts = [e[1] for e in served.seen("start")]
     assert ["--offload-to-cpu" in a for a in starts] == [False, True] and served.cli_runs() == 0
+
+
+def test_a_clip_refused_beside_other_programs_runs_without_the_limit(served, monkeypatch):
+    from core.inference.sd_cpp_server import SdCppServer
+    from test_sd_cpp_backend import _VRAM_REFUSAL
+
+    real, limits = SdCppServer.vid_gen, []
+
+    def vid_gen(self, *args, **kwargs):
+        limits.append(self.limit_to_room)
+        if self.limit_to_room:
+            self.room_cap = "6.00"
+            raise RuntimeError(_VRAM_REFUSAL)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(SdCppServer, "vid_gen", vid_gen)
+    served.load(WAN5B)
+    assert _clip(served)["num_frames"] == 5
+    assert limits == [True, False] and served.cli_runs() == 0
+    assert not any("--offload-to-cpu" in e[1] for e in served.seen("start"))
 
 
 GIB = 1024

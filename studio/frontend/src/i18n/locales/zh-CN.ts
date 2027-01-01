@@ -228,6 +228,7 @@ export const zhCN = {
     noResult: "模型没有返回图片。请重试。",
     loadFailed: "无法加载 {model}。请先在图像页面打开一次，然后重试。",
     cannotEdit: "{model} 只能生成新图片。请选择其他模型来编辑这张图片。",
+    pickGone: "{model} 目前不可用。请为这次编辑选择其他模型。",
     notExtended: "无法扩展图片",
     notExtendedHint: "模型没有填充新的边缘。未做任何更改。",
     notExtendedPaid: "模型没有填充新的边缘。提供商仍会对此订单收费。图片会在几分钟后出现在图库中，并标记为“{mark}”。",
@@ -1146,6 +1147,13 @@ export const zhCN = {
       "另一个 Unsloth 模型（例如语音模型）正在使用显卡内存。请卸载它或让它在 CPU 上运行，然后重新加载聊天模型。",
     reloadDescription:
       "显卡内存已重新空出，但模型的一部分仍在系统内存中。重新加载模型即可恢复全速。",
+    pictureTitle: "现在读取图片较慢",
+    pictureDescription:
+      "另一个程序正在占用显卡内存，在显卡上读取图片还缺 {mib} MiB。关闭该程序后，下一张图片就会恢复正常速度。",
+    pictureOwnDescription:
+      "另一个 Unsloth 模型正在占用显卡内存，在显卡上读取图片还缺 {mib} MiB。卸载它后，下一张图片就会恢复正常速度。",
+    pictureNoRoomDescription:
+      "该模型读取图片的部分无法与模型一起放入显卡：还缺 {mib} MiB。图片改由处理器读取。",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -3035,7 +3043,7 @@ export const zhCN = {
           "在提供服务前，加载 API 请求中指定的已下载模型。默认关闭。",
         idleUnload: "空闲自动卸载",
         idleUnloadDescription:
-          "空闲达到该秒数后释放 VRAM。设为 0 则保持加载，最小值为 60 秒。",
+          "空闲达到该秒数后释放 VRAM。下一条消息会重新加载模型。设为 0 则保持加载，最小值为 60 秒。",
         idleSecondsAriaLabel: "空闲自动卸载秒数",
         mediaEnable: "按请求切换图像和视频模型",
         mediaEnableDescription:
@@ -3046,8 +3054,6 @@ export const zhCN = {
         mediaIdleSecondsAriaLabel: "图像和视频空闲自动卸载秒数",
         mediaIdlePaused:
           "当“将模型保留在 GPU 内存中”开启时暂停。",
-        idleNeedsEnable: "请先开启“按请求切换模型”。",
-        idleActiveViaEnv: "已通过 UNSLOTH_MODEL_IDLE_TTL 启用。",
         loadError: "加载模型自动切换设置失败。",
         saveError: "保存模型自动切换设置失败。",
         idleError: "输入 0 保持模型加载，或输入至少 60 秒。",
@@ -3352,15 +3358,16 @@ export const zhCN = {
         descriptionCpu:
           "轻量安装 (GGUF)。未找到受支持的 GPU，因此完整安装会添加 CPU 训练。",
         action: "升级到完整安装",
+        enableFast: "启用快速生成",
         confirmTitle: "需要安装 PyTorch",
-        confirmDescription: "训练、导出、视频和快速图像生成需要 PyTorch，它需要 5 GB 磁盘空间。",
+        confirmDescription: "4 倍速的视频和图像生成、训练和导出需要 PyTorch，它需要 5 GB 磁盘空间。",
         confirmDescriptionCpu: "在这台电脑的 CPU 上训练需要 PyTorch，它需要 5 GB 磁盘空间。速度比显卡慢得多。",
         runCommand: "退出 Unsloth，然后在安装它的电脑上运行：",
         modelTitle: "此模型需要 PyTorch",
-        modelDescription: "PyTorch 占用 5 GB 磁盘空间。GGUF 版本无需 PyTorch 即可运行。",
-        modelDescriptionNoGguf: "PyTorch 占用 5 GB 磁盘空间。此模型没有 GGUF 版本。",
+        modelDescription: "4 倍速的视频和图像生成、训练和导出需要 PyTorch，它需要 5 GB 磁盘空间。GGUF 版本无需 PyTorch 即可运行。",
+        modelDescriptionNoGguf: "4 倍速的视频和图像生成、训练和导出需要 PyTorch，它需要 5 GB 磁盘空间。此模型没有 GGUF 版本。",
         useGguf: "使用 GGUF",
-        installPyTorch: "安装 PyTorch",
+        install: "安装",
         keywords:
           "full install upgrade 安装类型 完整安装 升级 仅聊天 chat only gguf add training 训练 微调 train fine-tune pytorch torch 导出 视频 图像生成 safetensors",
       },
@@ -3985,7 +3992,7 @@ export const zhCN = {
         title: "模型加载",
         keepResident: "将模型保留在显存中",
         keepResidentDescription: "在两次提问之间保持驻留显存。",
-        keepResidentHint: "模型保持加载期间，不把权重交还给系统内存。关闭空闲自动卸载；当权重确实位于主机内存中时（统一内存，或部分卸载到 GPU），还会传入 --mlock，使操作系统无法将其换出、并在你下次提问时重新上传。",
+        keepResidentHint: "模型保持加载期间，不把权重交还给系统内存。关闭空闲自动卸载；当权重确实位于主机内存中时（统一内存，或部分卸载到 GPU），还会传入 --mlock，使操作系统无法将其换出、并在你下次提问时重新上传。但电脑进入睡眠时，Windows 仍可能把模型移到内存中。",
         noRamReserve: "不为模型预留系统内存",
         noRamReserveDescription: "减少模型权重占用的内存。",
         noRamReserveHint: "当模型完全卸载到 GPU 时，在受支持的 Windows 版本上跳过内存映射加载，使其页面不再常驻；否则保持内存映射加载。必要的 CPU 缓冲区仍可能占用内存。移除 --no-mmap 和 --mlock。",
@@ -5801,6 +5808,7 @@ export const zhCN = {
       dropoutTooltip: "LoRA 层的 dropout 概率，用于减少过拟合。",
       visionLayers: "视觉层",
       languageLayers: "语言层",
+      audioLayers: "音频层",
       attentionModules: "注意力模块",
       mlpModules: "MLP 模块",
       targetModules: "目标模块",
@@ -5979,6 +5987,10 @@ export const zhCN = {
         preferencePromptLength: "最大提示长度必须小于上下文长度。",
         embeddingLearningRateRange:
           "请输入大于 0 且小于 1 的 Embedding 学习率。",
+        audioLoraTargetRequired:
+          "没有可训练的内容。请开启语言层或音频层，以及注意力模块或 MLP 模块。",
+        imageLoraTargetRequired:
+          "没有可训练的内容。请开启视觉层或语言层，以及注意力模块或 MLP 模块。",
         cptLoraTargetRequired:
           "请至少选择一个投影模块，例如 q_proj。embed_tokens 和 lm_head 需要与 LoRA 一起训练，不能单独训练。",
         decisionColumnsMissing:
@@ -6633,6 +6645,7 @@ export const zhCN = {
       descriptionPlaceholder: "{{char}} 是一位退休的灯塔看守人，他...",
       greetings: "开场白",
       greetingsHint: "新聊天的开场方式。",
+      greetingsOpenWith: "新聊天以“{greeting}”开场。使用其下方的箭头可切换到其他开场白。",
       mainGreeting: "主要",
       alternateGreeting: "备选 {number}",
       addGreeting: "添加开场白",
@@ -7452,6 +7465,7 @@ export const zhCN = {
       chatFilesWaiting: "{count} 个文件将在加载可读取它们的模型后附加。",
       openFilesFailed: "无法打开这些文件",
       editImageFailed: "无法打开图片进行编辑",
+      notChatModel: "{name} 不是聊天模型",
       speechModel: "{name} 是语音模型",
       speechModelDescription: "请在音频页面的模型菜单中选择它。",
       noMediaLink: "服务器未返回用于播放此文件的链接。",
@@ -9477,6 +9491,10 @@ export const zhCN = {
       localCounting: "正在检查哪些文件属于此模型…",
       localFiles: "将删除的文件：{count} 个（{size}）",
       localKept: "不属于此模型，会留在文件夹中：{names}",
+      foreign: "此文件夹中还有不是由 Unsloth 创建的文件：{names}。它们也会被删除。",
+      foreignMore: "{names} 以及另外 {count} 项",
+      foreignFolder: "{name}（文件夹，{count} 个文件）",
+      foreignFolderOne: "{name}（文件夹，1 个文件）",
       namesPair: "{first} 和 {second}",
       namesMore: "{first}、{second} 等另外 {count} 个",
       blocked: "这些是 {models} 仍需要的共享资源，暂时无法删除。请先删除那些模型。",
@@ -9488,6 +9506,8 @@ export const zhCN = {
       ownParts: "其中包括此模型在 {assets} 中的文件（{size}）。",
       retained: "{size} 的共享资源会保留在磁盘上：{models} 仍需要 {assets}。",
       freeable: "这还会留下 {size} 不再被其他内容需要的共享资源（{assets}）。可在“本机”标签页中使用“释放空间”将其删除。",
+      unread: "Unsloth 目前无法读取 {path}。其中的模型可能需要这些文件。",
+      ownFiles: "{names} 位于您自己的文件夹中。将该文件夹从模型文件夹中移除后，Unsloth 也不再计入它。",
     },
     transport: {
       title: "传输模式不同",

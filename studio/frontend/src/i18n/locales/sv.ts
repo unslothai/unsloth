@@ -226,6 +226,7 @@ export const sv = {
     noResult: "Modellen returnerade ingen bild. Försök igen.",
     loadFailed: "Det gick inte att läsa in {model}. Öppna den en gång på sidan Bilder och försök sedan igen.",
     cannotEdit: "{model} kan bara skapa nya bilder. Välj en annan modell för att redigera den här.",
+    pickGone: "{model} är inte tillgänglig just nu. Välj en annan modell för den här redigeringen.",
     notExtended: "Det gick inte att utöka bilden",
     notExtendedHint: "Modellen lämnade de nya kanterna tomma. Inget ändrades.",
     notExtendedPaid: "Modellen lämnade de nya kanterna tomma. Leverantören debiterar ändå beställningen. Bilden visas i ditt galleri om några minuter, märkt ”{mark}”.",
@@ -1201,6 +1202,13 @@ export const sv = {
       "En annan Unsloth-modell, till exempel röstmodellen, använder grafikkortets minne. Ta bort den ur minnet eller kör den på processorn och ladda sedan chattmodellen igen.",
     reloadDescription:
       "Grafikkortets minne är ledigt igen, men en del av modellen ligger kvar i arbetsminnet. Ladda modellen igen för att få tillbaka full hastighet.",
+    pictureTitle: "Bilder är långsamma just nu",
+    pictureDescription:
+      "Ett annat program använder grafikkortets minne, så det saknas {mib} MiB för att läsa bilder där. Stäng det så går nästa bild snabbt igen.",
+    pictureOwnDescription:
+      "En annan Unsloth-modell använder grafikkortets minne, så det saknas {mib} MiB för att läsa bilder där. Ta bort den ur minnet så går nästa bild snabbt igen.",
+    pictureNoRoomDescription:
+      "Den del av modellen som läser bilder får inte plats på grafikkortet bredvid modellen: {mib} MiB saknas. Processorn läser dem i stället.",
   },
   chatMenu: {
     more: "Chattalternativ",
@@ -3186,7 +3194,7 @@ export const sv = {
           "Hämta en GGUF som nämns i en API-begäran men ännu inte är hämtad. Då kan alla med API-nyckel använda diskutrymme och bandbredd.",
         idleUnload: "Automatisk avlastning vid inaktivitet",
         idleUnloadDescription:
-          "Frigör VRAM efter så många inaktiva sekunder. 0 behåller den inläst; minst 60.",
+          "Frigör VRAM efter så många inaktiva sekunder. Nästa meddelande läser in modellen igen. 0 behåller den inläst; minst 60.",
         idleSecondsAriaLabel:
           "Sekunder till automatisk avlastning vid inaktivitet",
         mediaEnable: "Byt bild- och videomodell enligt begäran",
@@ -3200,8 +3208,6 @@ export const sv = {
           "Sekunder till automatisk avlastning av bild och video vid inaktivitet",
         mediaIdlePaused:
           "Pausad när Behåll modellen i GPU-minnet är aktiverad.",
-        idleNeedsEnable: "Aktivera först Byt modell enligt begäran.",
-        idleActiveViaEnv: "Aktiv via UNSLOTH_MODEL_IDLE_TTL.",
         loadError:
           "Det gick inte att läsa in inställningarna för automatiskt modellbyte.",
         saveError:
@@ -3546,18 +3552,20 @@ export const sv = {
         descriptionCpu:
           "Lätt installation (GGUF). Ingen GPU som stöds hittades, så den fullständiga installationen lägger till träning på CPU:n.",
         action: "Uppgradera till fullständig installation",
+        enableFast: "Aktivera snabb generering",
         confirmTitle: "PyTorch behöver installeras",
         confirmDescription:
-          "Träning, export, video och snabb bildgenerering behöver PyTorch, som tar 5 GB diskutrymme.",
+          "4x snabbare video- och bildgenerering, träning och export behöver PyTorch, som tar 5 GB diskutrymme.",
         confirmDescriptionCpu:
           "Träning på den här datorns CPU behöver PyTorch, som tar 5 GB diskutrymme. Det går mycket långsammare än på ett grafikkort.",
         runCommand: "Avsluta Unsloth och kör sedan detta på datorn där det är installerat:",
         modelTitle: "Den här modellen behöver PyTorch",
-        modelDescription: "PyTorch tar 5 GB diskutrymme. GGUF-versionen fungerar utan.",
+        modelDescription:
+          "4x snabbare video- och bildgenerering, träning och export behöver PyTorch, som tar 5 GB diskutrymme. GGUF-versionen fungerar utan.",
         modelDescriptionNoGguf:
-          "PyTorch tar 5 GB diskutrymme. Den här modellen har ingen GGUF-version.",
+          "4x snabbare video- och bildgenerering, träning och export behöver PyTorch, som tar 5 GB diskutrymme. Den här modellen har ingen GGUF-version.",
         useGguf: "Använd GGUF",
-        installPyTorch: "Installera PyTorch",
+        install: "Installera",
         keywords:
           "full install upgrade installationstyp fullständig installation uppgradera endast chatt chat only gguf add training träning träna train fine-tune pytorch torch export video bildgenerering safetensors",
       },
@@ -4184,7 +4192,7 @@ export const sv = {
         keepResident: "Behåll modellen i GPU-minnet",
         keepResidentDescription: "Ligger kvar i VRAM mellan uppmaningar.",
         keepResidentHint:
-          "Lämna inte tillbaka vikterna till systemets RAM medan modellen är inläst. Stänger av automatisk avlastning vid inaktivitet och anger även --mlock när vikterna ligger i värddatorns RAM (enhetligt minne eller delvis GPU-avlastning), så att operativsystemet inte kan växla ut dem och läsa in dem igen vid nästa uppmaning.",
+          "Lämna inte tillbaka vikterna till systemets RAM medan modellen är inläst. Stänger av automatisk avlastning vid inaktivitet och anger även --mlock när vikterna ligger i värddatorns RAM (enhetligt minne eller delvis GPU-avlastning), så att operativsystemet inte kan växla ut dem och läsa in dem igen vid nästa uppmaning. Windows kan ändå flytta modellen till RAM när datorn går i strömsparläge.",
         noRamReserve: "Reservera inte system-RAM för modellen",
         noRamReserveDescription: "Minska värd-RAM som hålls för modellvikter.",
         noRamReserveHint:
@@ -6112,6 +6120,7 @@ export const sv = {
         "Dropout-sannolikhet för LoRA-lager som minskar överanpassning.",
       visionLayers: "Bildlager",
       languageLayers: "Språklager",
+      audioLayers: "Ljudlager",
       attentionModules: "Uppmärksamhetsmoduler",
       mlpModules: "MLP-moduler",
       targetModules: "Målmoduler",
@@ -6274,6 +6283,10 @@ export const sv = {
         preferencePromptLength: "Den maximala promptlängden måste vara kortare än kontextlängden.",
         embeddingLearningRateRange:
           "Ange en inlärningshastighet för inbäddning som är större än 0 och mindre än 1.",
+        audioLoraTargetRequired:
+          "Inget att träna. Slå på språk- eller ljudlager, och uppmärksamhets- eller MLP-moduler.",
+        imageLoraTargetRequired:
+          "Inget att träna. Slå på bild- eller språklager, och uppmärksamhets- eller MLP-moduler.",
         cptLoraTargetRequired:
           "Välj minst en projektionsmodul, till exempel q_proj. embed_tokens och lm_head tränas tillsammans med LoRA, inte på egen hand.",
         decisionColumnsMissing:
@@ -6974,6 +6987,7 @@ export const sv = {
       descriptionPlaceholder: "{{char}} är en pensionerad fyrvaktare som …",
       greetings: "Hälsningar",
       greetingsHint: "Hur en ny chatt börjar.",
+      greetingsOpenWith: "Nya chattar börjar med ”{greeting}”. Pilarna under den växlar till de andra.",
       mainGreeting: "Huvud",
       alternateGreeting: "Alt {number}",
       addGreeting: "Lägg till en hälsning",
@@ -7820,6 +7834,7 @@ export const sv = {
         "{count} bifogas när en modell som kan läsa dem har lästs in.",
       openFilesFailed: "Det gick inte att öppna filerna",
       editImageFailed: "Det gick inte att öppna bilden för redigering",
+      notChatModel: "{name} är inte en chattmodell",
       speechModel: "{name} är en talmodell",
       speechModelDescription: "Välj den i modellmenyn på sidan Ljud.",
       noMediaLink:
@@ -9897,6 +9912,10 @@ export const sv = {
       localCounting: "Kontrollerar vilka filer som hör till modellen…",
       localFiles: "Filer som tas bort: {count} ({size})",
       localKept: "Hör inte till modellen och blir kvar i mappen: {names}",
+      foreign: "Mappen innehåller också filer som inte kommer från Unsloth: {names}. De tas också bort.",
+      foreignMore: "{names} och {count} till",
+      foreignFolder: "{name} (mapp, {count} filer)",
+      foreignFolderOne: "{name} (mapp, 1 fil)",
       namesPair: "{first} och {second}",
       namesMore: "{first}, {second} och {count} till",
       blocked: "Det här är delade resurser som {models} fortfarande behöver, så de kan inte tas bort än. Ta bort de modellerna först.",
@@ -9908,6 +9927,8 @@ export const sv = {
       ownParts: "Det omfattar modellens filer i {assets} ({size}).",
       retained: "{size} delade resurser ligger kvar på disken: {assets} behövs fortfarande av {models}.",
       freeable: "Detta lämnar också kvar {size} delade resurser ({assets}) som inget annat behöver. Ta bort dem med Frigör utrymme på fliken På enheten.",
+      unread: "Unsloth kan inte läsa {path} just nu. En modell där kan behöva de här filerna.",
+      ownFiles: "{names} ligger i en av dina egna mappar. Unsloth slutar också räkna med den om du tar bort mappen från modellmapparna.",
     },
     transport: {
       title: "Annat överföringsläge",

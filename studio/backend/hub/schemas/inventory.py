@@ -4,7 +4,7 @@
 """Pydantic Hub inventory schemas, kept independent of upstream models/models.py by design."""
 
 from pydantic import Field, PrivateAttr, model_validator
-from typing import Dict, List, Literal, Optional
+from typing import Dict, List, Literal, Optional, Tuple
 
 from core.inference.audio_workflows import inventory_audio_workflows
 from utils.lazy_model import BaseModel
@@ -60,7 +60,8 @@ class GgufVariantDetail(BaseModel):
     download_size_bytes: int = Field(0, description = "Total bytes needed to download this variant")
     estimated_resident_gb: Optional[float] = Field(
         None,
-        description = "audio.cpp only: GiB of GPU memory the load check requires for this variant",
+        description = "audio.cpp only: GiB of GPU memory the load check requires for this variant; "
+        "0: it runs on a card PyTorch does not use, so there is no check",
     )
     audio_tools: Optional[List[str]] = Field(
         None, description = "audio.cpp only: the Audio page tools this variant serves"
@@ -88,9 +89,9 @@ class GgufVariantDetail(BaseModel):
     download_remaining_bytes: Optional[int] = Field(
         None,
         description = (
-            "Bytes a resume still has to fetch: the total minus what is already on disk "
-            "and reusable. Set only on a partial variant; null when not partial or when "
-            "the plan cannot be resolved."
+            "Bytes still to fetch: the total minus what is already on disk and reusable. "
+            "Set on a partial variant, and on one that shares files with another model on "
+            "this PC; null otherwise or when the plan cannot be resolved."
         ),
     )
     downloaded: bool = Field(
@@ -582,6 +583,8 @@ class LocalDeletePlanResponse(BaseModel):
     kept: List[str] = Field(default_factory = list, description = "The first few files that stay")
     kept_count: int = 0
     refusal: Optional[str] = Field(None, description = "Why the delete would be refused")
+    foreign: List[Tuple[str, Optional[int]]] = []
+    foreign_count: int = 0
 
 
 class DeleteCachedModelResponse(BaseModel):
@@ -654,15 +657,40 @@ class DeleteImpactResponse(BaseModel):
         default_factory = list,
         description = "Installed models that make this delete impossible (shared-asset guard)",
     )
+    own_files_blocking: List[str] = Field(
+        default_factory = list,
+        description = "The entries of blocked_by that are files in the user's own folders",
+    )
+    unread_folders: List[str] = Field(
+        default_factory = list,
+        description = "Model folders that cannot be read now; a model there may need these files",
+    )
     delete_with: List[CachedCopyInfo] = Field(
         default_factory = list,
         description = "Installed copies that must go with this one, in the order the server deletes them",
     )
 
 
+class SharedFilesInfo(BaseModel):
+    companions: List[int] = Field(description = "Positions in the list of companions")
+    size_bytes: int = Field(description = "Freed only when all of them are deleted")
+
+
 class OrphanCompanionsResponse(BaseModel):
     companions: List[CachedCopyInfo] = Field(default_factory = list)
+    shared_files: List[SharedFilesInfo] = Field(
+        default_factory = list,
+        description = "Files on the disk once for several companions; not in their size_bytes",
+    )
     total_bytes: int = 0
+    unread_folders: List[str] = Field(
+        default_factory = list,
+        description = "Model folders that cannot be read now, so their models are not counted",
+    )
+    withheld: bool = Field(
+        False,
+        description = "Nothing is offered, because a whole folder of unread_folders cannot be read",
+    )
 
 
 class ModelsFolderResponse(BaseModel):

@@ -1199,6 +1199,9 @@ def test_fewer_chats_than_auto_keep_the_context_of_all_of_them():
     assert (
         _verdict(plan, one._replace(experts = 0.38), 0) == "own"
     ), "a smaller expert cache than Auto's"
+    longer = _next(auto, own = own._replace(ctx = 56832, kv_types = q8))
+    assert (longer.now.keep_slots, longer.now.keep_kv_type) == (1, "")
+    assert _verdict(longer, one, 0) == "auto"
     eight = _next(auto._replace(kv_types = q8))
     assert eight.now.keep_kv_type == "q8_0"
     assert _verdict(eight, one._replace(kv_types = q8), 0) == "auto"
@@ -1211,24 +1214,27 @@ def test_fewer_chats_than_auto_keep_the_context_of_all_of_them():
     assert eight.now is None and eight.own == own
     for other in (
         _next(auto._replace(ctx = 32768)),
-        _next(auto, own = own._replace(ctx = 40960)),
+        _next(auto, own = own._replace(ctx = 65536)),
+        _next(auto._replace(ctx = 131072), own = own._replace(ctx = 98304)),
         _next(auto, 32768),
     ):
         assert other.now is None
 
 
 ONE_CHAT = {
-    "cuda-win|qwen4_35b_a3b_iq3xxs_v35|v16|g4|r32|": (16380, 15000, 24000),
-    "cuda-linux|qwen4_35b_a3b_q4kxl_v35|v16|g4|r64|": (16380, 15000, 55000),
+    "cuda-win|qwen4_35b_a3b_iq3xxs_v35|v16|g4|r32|": (16380, 15000, 24000, 32768),
+    "cuda-linux|qwen4_35b_a3b_q4kxl_v35|v16|g4|r64|": (16380, 15000, 55000, 32768),
+    # A nearly empty card: one chat got less than two share, and with 8 bits.
+    "cuda-linux|qwen4_35b_a3b_iq3xxs_v35|v16|g4|r64|": (16380, 15700, 55000, 50688),
     # Here Auto itself steps the K/V cache to 8 bits.
-    "cuda-win|qwen4_35b_a3b_q4kxl_v35|v16|g4|r32|": (16380, 15000, 24000),
+    "cuda-win|qwen4_35b_a3b_q4kxl_v35|v16|g4|r32|": (16380, 15000, 24000, 32768),
 }
 
 
 def test_one_chat_on_a_16_gb_card_has_autos_context(tmp_path):
     H.needs_fork()
     profiles, cells = {}, []
-    for i, (cell, (total, free, ram)) in enumerate(ONE_CHAT.items()):
+    for i, (cell, (total, free, ram, _short)) in enumerate(ONE_CHAT.items()):
         card = {
             "cuda_card": ("NVIDIA GeForce RTX 4060 Ti", "8.9"),
             "total_mib": total,
@@ -1249,12 +1255,12 @@ def test_one_chat_on_a_16_gb_card_has_autos_context(tmp_path):
         profiles,
     )
     assert on[f16 + "f16"][2] == on[f16 + "auto"][2]
-    for i, cell in enumerate(ONE_CHAT):
+    for i, (cell, (*_card, short)) in enumerate(ONE_CHAT.items()):
         auto, one = (on[f"{cell}{n}{i}"][2] for n in ("auto", "one"))
         assert (H.flag(auto, "--parallel"), H.flag(one, "--parallel")) == ("2", "1")
         assert H.flag(one, "-c") == H.flag(auto, "-c") == "65536"
         assert H.flag(one, "--spec-type") == H.flag(auto, "--spec-type")
-        assert H.flag(off[f"{cell}one{i}"][2], "-c") == "32768"
+        assert H.flag(off[f"{cell}one{i}"][2], "-c") == str(short)
         now, ran = (on[f"{cell}{n}{i}"][0]["started"] for n in ("auto", "one"))
         assert ran["reused"]
         for key in ("cache_type_kv", "effective_cache_type_kv", "cache_type_kv_auto_stepped"):
@@ -1395,6 +1401,13 @@ def test_launch_facts_read_every_spelling():
     assert odd.draft_depth == odd.prompt_group == 0
 
 
+def test_room_for_a_prompt_is_no_switch_to_keep():
+    room = dict.fromkeys(L._PROMPT_ROOM_ENVS, "224")
+    own = OWN._replace(launch = ((), {**room, "LLAMA_KV_LEND": "1"}))
+    assert AUTO_FACTS._replace(launch = ((), {"LLAMA_KV_LEND": "1"})).keeps_switches(own)
+    assert not AUTO_FACTS._replace(launch = ((), room)).keeps_switches(own)
+
+
 def test_a_smaller_micro_batch_in_the_extra_arguments_keeps_lending(tmp_path):
     H.needs_fork()
     profiles = {"ub_args": {**AUTO, "extra_args": ["--ubatch-size", "1024"]}}
@@ -1465,6 +1478,25 @@ TYPED_KV = {
     "bf16": {"kv": "bf16"},
     "x16": {"width": 16},
     "x16_q8": {"width": 16, "kv": "q8_0"},
+    "one_chat": {"width": 16, "n_parallel": 1},
+    "one_chat_1024": {"width": 16, "n_parallel": 1, "n_ubatch": 1024},
+    "one_chat_2048": {"width": 16, "n_parallel": 1, "n_ubatch": 2048},
+    "one_chat_less_free": {"width": 16, "n_parallel": 1, "free_mib": 14800},
+    "one_chat_x8": {"n_parallel": 1},
+    "three_chats": {"width": 16, "n_parallel": 3},
+    "four_chats": {"width": 16, "n_parallel": 4},
+    "four_chats_x8": {"n_parallel": 4},
+    "x16_ctx": {"width": 16, "extra_args": ["-c", "65536"]},
+    "x16_fit": {"width": 16, "extra_args": ["--fit-target", "736"]},
+    "x16_long": {"width": 16, "ctx": 131072},
+    "x8_long_f16": {"ctx": 131072, "kv": "f16"},
+    "x16_long_less_free": {
+        "width": 16,
+        "ctx": 131072,
+        "kv": "f16",
+        "n_parallel": 1,
+        "free_mib": 14800,
+    },
 }
 RTX4060TI = {"cuda_card": ("NVIDIA GeForce RTX 4060 Ti", "8.9"), "total_mib": 16380}
 RTX40 = {"rtx40": RTX4060TI, "rtx40_q8": {**RTX4060TI, "kv": "q8_0"}}
@@ -1543,11 +1575,129 @@ def test_a_value_of_auto_beside_a_kv_type_costs_nothing(beside_kv, i):
     assert both[2] == alone[2] and both[0]["env_added"] == alone[0]["env_added"]
 
 
-def test_8_bit_kv_keeps_autos_launch_without_lending(typed_kv):
+def test_8_bit_kv_keeps_autos_launch_behind_a_fast_link(typed_kv):
     (auto, _), (own, _) = typed_kv["x16"], typed_kv["x16_q8"]
-    assert "LLAMA_KV_LEND" not in auto[0]["env_added"]
+    assert auto[0]["env_added"]["LLAMA_KV_LEND"] == "8192"
     assert own[0]["env_added"] == auto[0]["env_added"]
     assert sorted(_without_kv(own[2])) == sorted(_without_kv(auto[2]))
+
+
+def _without_slots(argv):
+    argv, several = _without_kv(argv), ("--parallel", "--ctx-checkpoints")
+    return [
+        a
+        for i, a in enumerate(argv)
+        if a not in (*several, "--kv-unified") and argv[i - 1] not in several
+    ]
+
+
+@pytest.mark.parametrize("name", ["one_chat", "one_chat_1024", "one_chat_less_free"])
+def test_one_chat_lends_its_memory_like_two(typed_kv, name):
+    (two, _), (one, off) = typed_kv["x16"], typed_kv[name]
+    assert H.flag(one[2], "--parallel") == H.flag(off[2], "--parallel") == "1"
+    ctx = "65536" if name == "one_chat_less_free" else "131072"
+    assert (H.flag(one[2], "-c"), H.flag(off[2], "-c")) == (ctx, "65536")
+    assert H.flag(one[2], "--ubatch-size") == "1024" and H.flag(one[2], "--batch-size") is None
+    share = "LLAMA_SERVER_PROMPT_SHARE"
+    env = {k: v for k, v in two[0]["env_added"].items() if k != share}
+    assert one[0]["env_added"] == env and env["LLAMA_KV_LEND"] == "8192"
+    if ctx == "131072":
+        assert _without_slots(one[2]) == _without_slots(two[2])
+    assert "LLAMA_KV_LEND" not in off[0]["env_added"]
+
+
+@pytest.mark.parametrize("name", ["three_chats", "four_chats", "four_chats_x8"])
+def test_three_or_four_chats_that_share_a_long_context_keep_their_launch(typed_kv, name):
+    on, off = typed_kv[name]
+    assert int(H.flag(on[2], "-c")) > 65536 and H.flag(on[2], "--fit-target") == "512"
+    assert on[2] == off[2] and on[0]["env_added"] == off[0]["env_added"]
+    assert "LLAMA_KV_LEND" not in on[0]["env_added"]
+
+
+@pytest.mark.parametrize("name", ["x16_ctx", "x16_fit"])
+def test_typing_a_value_of_the_shorter_launch_keeps_it_lending(typed_kv, name):
+    (auto, _), (own, _) = typed_kv["x16"], typed_kv[name]
+    assert H.flag(own[2], "-c") == "65536" and H.flag(own[2], "--fit-target") == "736"
+    assert own[0]["env_added"] == auto[0]["env_added"]
+
+
+def test_typing_the_longer_context_is_autos_launch(typed_kv):
+    (auto, _), (own, _) = typed_kv["x16"], typed_kv["x16_long"]
+    assert H.flag(own[2], "-c") == H.flag(auto[2], "-c") == "131072"
+    assert own[2] == auto[2] and own[0]["env_added"] == auto[0]["env_added"]
+
+
+@pytest.mark.parametrize("name", ["x8_long_f16", "x16_long_less_free"])
+def test_the_longer_context_set_by_hand_lends_only_where_it_was_measured(typed_kv, name):
+    on, off = typed_kv[name]
+    assert H.flag(on[2], "-c") == "131072" and "LLAMA_KV_LEND" not in on[0]["env_added"]
+    assert on[2] == off[2]
+
+
+def test_one_chat_needs_a_fast_link_and_no_larger_micro_batch_of_the_user(typed_kv):
+    for name in ("one_chat_x8", "one_chat_2048"):
+        on, off = typed_kv[name]
+        assert on[2] == off[2] and on[0]["env_added"] == off[0]["env_added"], name
+        assert H.flag(on[2], "--ubatch-size") == "2048", name
+
+
+RTX5070TI = {"cuda_card": ("NVIDIA GeForce RTX 5070 Ti", "12.0"), "width": 16}
+TYPED_65536 = {"n_parallel": 1, "ctx": 65536}
+NO_LENDING = {
+    "kv": {**TYPED_65536, "extra_args": ["-ctk", "q8_0", "-ctv", "q8_0"]},
+    "cache": {**TYPED_65536, "extra_args": ["--moe-cache-mib", "auto"]},
+    "drafter": {**TYPED_65536, "extra_args": ["--spec-type", "draft-mtp"]},
+    "room": {**TYPED_65536, "extra_args": ["--fit-target", "1024"], "free_mib": 14700},
+    "three": {"n_parallel": 3, "ctx": 65536, "free_mib": 14500},
+    "four": {"n_parallel": 4, "ctx": 65536, "free_mib": 15360},
+    "graphs": {"env": {"GGML_CUDA_GRAPH_RESERVE_MIB": "0"}},
+    "chain": {"env": {"LLAMA_MOE_PROMPT_CHAIN": "0"}},
+    "laptop": {
+        "cuda_card": ("NVIDIA GeForce RTX 5090 Laptop GPU", "12.0"),
+        "total_mib": 24463,
+        "free_mib": 15000,
+    },
+    "larger": {
+        "cuda_card": ("NVIDIA GeForce RTX 5090", "12.0"),
+        "total_mib": 32607,
+        "free_mib": 15300,
+    },
+}
+
+
+@pytest.fixture(scope = "module")
+def fast_link(tmp_path_factory):
+    H.needs_fork()
+    profiles = {name: {**RTX5060TI, **RTX5070TI, **more} for name, more in NO_LENDING.items()}
+    profiles["one"] = {**RTX5060TI, **RTX5070TI, "n_parallel": 1}
+    cells = [QWEN4_16 + name for name in profiles]
+    off, no_pictures = {"UNSLOTH_QWEN4_16GB_LEND": "off"}, {"LAUNCH_PLAN_TEXTONLY_RETRY": "1"}
+    return H.plan_variants(
+        tmp_path_factory.mktemp("fast_link"),
+        [
+            (cells, {}, RELEASE),
+            (cells, off, RELEASE),
+            ([QWEN4_16 + "one"], {}, {**RELEASE, **no_pictures}),
+            ([QWEN4_16 + "one"], off, {**RELEASE, **no_pictures}),
+        ],
+        profiles,
+    )
+
+
+@pytest.mark.parametrize("name", NO_LENDING)
+def test_launches_that_were_not_timed_do_not_lend_behind_a_fast_link(fast_link, name):
+    on, off = (rows[QWEN4_16 + name] for rows in fast_link[:2])
+    assert on[2] == off[2] and on[0]["env_added"] == off[0]["env_added"]
+    assert "LLAMA_KV_LEND" not in on[0]["env_added"]
+
+
+def test_one_chat_keeps_its_context_when_the_projector_cannot_load(fast_link):
+    on, off = (rows[QWEN4_16 + "one"][0] for rows in fast_link[2:])
+    assert on["env_added"]["LLAMA_KV_LEND"] == "8192"
+    for flag in ("-c", "--parallel", "--ubatch-size", "--fit-target", "--moe-cache-mib"):
+        assert H.flag(on["retry_argv"], flag) == H.flag(off["retry_argv"], flag), flag
+    assert "--mmproj" not in on["retry_argv"]
+    assert H.flag(on["retry_argv"], "-c") == "65536"
 
 
 def test_8_bit_kv_keeps_autos_launch_on_a_16_gb_rtx_40(typed_kv):

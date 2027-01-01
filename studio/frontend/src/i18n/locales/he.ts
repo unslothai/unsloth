@@ -229,6 +229,7 @@ export const he = {
     noResult: "המודל לא החזיר תמונה. נסו שוב.",
     loadFailed: "לא ניתן לטעון את {model}. פתחו אותו פעם אחת בדף התמונות ונסו שוב.",
     cannotEdit: "{model} יכול רק ליצור תמונות חדשות. בחרו מודל אחר כדי לערוך את התמונה הזו.",
+    pickGone: "{model} אינו זמין כרגע. בחרו מודל אחר לעריכה הזו.",
     notExtended: "לא ניתן היה להרחיב את התמונה",
     notExtendedHint: "המודל השאיר את הקצוות החדשים ריקים. דבר לא השתנה.",
     notExtendedPaid: "המודל השאיר את הקצוות החדשים ריקים. הספק עדיין מחייב על ההזמנה הזו. התמונה תופיע בגלריה בעוד כמה דקות עם הסימון „{mark}”.",
@@ -1184,6 +1185,13 @@ export const he = {
       "מודל אחר של Unsloth, למשל מודל הקול, משתמש בזיכרון של כרטיס המסך. הסירו אותו מהזיכרון או הריצו אותו על המעבד, ואז טענו מחדש את מודל הצ'אט.",
     reloadDescription:
       "הזיכרון של כרטיס המסך פנוי שוב, אבל חלק מהמודל עדיין נמצא בזיכרון המערכת. טענו את המודל מחדש כדי לחזור למהירות המלאה.",
+    pictureTitle: "תמונות איטיות כרגע",
+    pictureDescription:
+      "תוכנה אחרת משתמשת בזיכרון של כרטיס המסך, ולכן חסרים {mib} MiB כדי לקרוא בו תמונות. סגרו אותה והתמונה הבאה תהיה שוב מהירה.",
+    pictureOwnDescription:
+      "מודל אחר של Unsloth משתמש בזיכרון של כרטיס המסך, ולכן חסרים {mib} MiB כדי לקרוא בו תמונות. הסירו אותו מהזיכרון והתמונה הבאה תהיה שוב מהירה.",
+    pictureNoRoomDescription:
+      "החלק במודל הזה שקורא תמונות לא נכנס לכרטיס המסך לצד המודל: חסרים {mib} MiB. המעבד קורא אותן במקום.",
   },
   chatMenu: {
     more: "אפשרויות צ'אט",
@@ -3125,7 +3133,7 @@ export const he = {
           "הורד קובץ GGUF המצוין בבקשת API שעדיין לא הורד. כל מי שיש לו מפתח API יוכל להשתמש בנפח הדיסק וברוחב הפס.",
         idleUnload: "פריקה אוטומטית בעת חוסר פעילות",
         idleUnloadDescription:
-          "פנה זיכרון VRAM לאחר מספר שניות ללא פעילות. 0 שומר אותו טעון, מינימום 60.",
+          "פנה זיכרון VRAM לאחר מספר שניות ללא פעילות. ההודעה הבאה טוענת את המודל מחדש. 0 שומר אותו טעון, מינימום 60.",
         idleSecondsAriaLabel: "שניות לפריקה אוטומטית בחוסר פעילות",
         mediaEnable: "החלף מודל תמונה ווידאו לפי בקשה",
         mediaEnableDescription:
@@ -3136,8 +3144,6 @@ export const he = {
         mediaIdleSecondsAriaLabel:
           "שניות לפריקה אוטומטית בחוסר פעילות של תמונה ווידאו",
         mediaIdlePaused: "מושהה כאשר 'שמור מודל בזיכרון GPU' מופעל.",
-        idleNeedsEnable: "הפעל תחילה את 'החלף מודל לפי בקשה'.",
-        idleActiveViaEnv: "מופעל דרך משתנה הסביבה UNSLOTH_MODEL_IDLE_TTL.",
         loadError: "טעינת הגדרות ההחלפה האוטומטית של מודלים נכשלה.",
         saveError: "שמירת הגדרות ההחלפה האוטומטית של מודלים נכשלה.",
         idleError: "הזן 0 כדי לשמור את המודל טעון, או לפחות 60 שניות.",
@@ -3465,17 +3471,20 @@ export const he = {
         descriptionCpu:
           "התקנה קלה (GGUF). לא נמצא GPU נתמך, ולכן ההתקנה המלאה מוסיפה אימון על ה-CPU.",
         action: "שדרג להתקנה מלאה",
+        enableFast: "הפעלת יצירה מהירה",
         confirmTitle: "צריך להתקין את PyTorch",
         confirmDescription:
-          "אימון, ייצוא, וידאו ויצירת תמונות מהירה דורשים PyTorch, שדורש 5 GB של שטח דיסק.",
+          "יצירת וידאו ותמונות מהירה פי 4, אימון וייצוא דורשים PyTorch, שדורש 5 GB של שטח דיסק.",
         confirmDescriptionCpu:
           "אימון על המעבד של המחשב הזה דורש PyTorch, שדורש 5 GB של שטח דיסק. הוא איטי בהרבה מאשר על כרטיס מסך.",
         runCommand: "סגרו את Unsloth ולאחר מכן הריצו את הפקודה הזו במחשב שבו הוא מותקן:",
         modelTitle: "המודל הזה דורש PyTorch",
-        modelDescription: "PyTorch תופס 5 GB של שטח דיסק. גרסת ה-GGUF פועלת בלעדיו.",
-        modelDescriptionNoGguf: "PyTorch תופס 5 GB של שטח דיסק. למודל הזה אין גרסת GGUF.",
+        modelDescription:
+          "יצירת וידאו ותמונות מהירה פי 4, אימון וייצוא דורשים PyTorch, שדורש 5 GB של שטח דיסק. גרסת ה-GGUF פועלת בלעדיו.",
+        modelDescriptionNoGguf:
+          "יצירת וידאו ותמונות מהירה פי 4, אימון וייצוא דורשים PyTorch, שדורש 5 GB של שטח דיסק. למודל הזה אין גרסת GGUF.",
         useGguf: "שימוש ב-GGUF",
-        installPyTorch: "התקנת PyTorch",
+        install: "התקנה",
         keywords:
           "full install upgrade סוג התקנה התקנה מלאה שדרוג צ'אט בלבד chat only gguf add training אימון train fine-tune pytorch torch ייצוא וידאו יצירת תמונות safetensors",
       },
@@ -4098,7 +4107,7 @@ export const he = {
         keepResident: "שמור מודל בזיכרון ה-GPU",
         keepResidentDescription: "הישאר ב-VRAM בין פרומפטים.",
         keepResidentHint:
-          "אל תחזיר את המשקולות ל-RAM של המערכת כל עוד המודל טעון. מכבה פריקה אוטומטית בחוסר פעילות, וכאשר המשקולות אכן יושבות ב-RAM של המחשב המארח (זיכרון מאוחד, או פריקה חלקית ל-GPU) מעביר גם --mlock כדי שמערכת ההפעלה לא תוציא אותן לדפדוף זיכרון ותצטרך להעלותן מחדש בפרומפט הבא.",
+          "אל תחזיר את המשקולות ל-RAM של המערכת כל עוד המודל טעון. מכבה פריקה אוטומטית בחוסר פעילות, וכאשר המשקולות אכן יושבות ב-RAM של המחשב המארח (זיכרון מאוחד, או פריקה חלקית ל-GPU) מעביר גם --mlock כדי שמערכת ההפעלה לא תוציא אותן לדפדוף זיכרון ותצטרך להעלותן מחדש בפרומפט הבא. Windows עדיין יכול להעביר את המודל ל-RAM כשהמחשב נכנס למצב שינה.",
         noRamReserve: "אל תשריין RAM של המערכת עבור המודל",
         noRamReserveDescription:
           "הפחת את זיכרון ה-RAM המארח המוחזק עבור משקולות המודל.",
@@ -5979,6 +5988,7 @@ export const he = {
         "הסתברות ה-Dropout לשכבות ה-LoRA להפחתת התאמת-יתר (Overfitting).",
       visionLayers: "שכבות ראייה",
       languageLayers: "שכבות שפה",
+      audioLayers: "שכבות אודיו",
       attentionModules: "מודולי תשומת לב (Attention)",
       mlpModules: "מודולי MLP",
       targetModules: "מודולי יעד (Target Modules)",
@@ -6138,6 +6148,10 @@ export const he = {
         preferencePromptLength: "אורך ההנחיה המרבי חייב להיות קצר מאורך ההקשר.",
         embeddingLearningRateRange:
           "הזן קצב למידה לשיבוצים הגדול מ-0 וקטן מ-1.",
+        audioLoraTargetRequired:
+          "אין מה לאמן. הפעל שכבות שפה או אודיו, ומודולי תשומת לב (Attention) או MLP.",
+        imageLoraTargetRequired:
+          "אין מה לאמן. הפעל שכבות ראייה או שפה, ומודולי תשומת לב (Attention) או MLP.",
         cptLoraTargetRequired:
           "בחר לפחות מודול הטלה אחד, כמו q_proj. embed_tokens ו-lm_head מתאמנים לצד LoRA, לא לבד.",
         decisionColumnsMissing:
@@ -6829,6 +6843,7 @@ export const he = {
       descriptionPlaceholder: "{{char}} הוא שומר מגדלור בגמלאות ש...",
       greetings: "ברכות פתיחה",
       greetingsHint: "איך צ'אט חדש נפתח.",
+      greetingsOpenWith: "צ'אטים חדשים נפתחים עם “{greeting}”. החצים שמתחתיה עוברים לברכות האחרות.",
       mainGreeting: "ראשית",
       alternateGreeting: "חלופה {number}",
       addGreeting: "הוסף ברכה",
@@ -7665,6 +7680,7 @@ export const he = {
       chatFilesWaiting: "{count} יצורפו לאחר טעינת מודל שיכול לקרוא אותם.",
       openFilesFailed: "לא ניתן לפתוח את הקבצים",
       editImageFailed: "לא ניתן לפתוח את התמונה לעריכה",
+      notChatModel: "{name} אינו מודל צ׳אט",
       speechModel: "{name} הוא מודל דיבור",
       speechModelDescription: "בחר אותו מתפריט המודלים בדף האודיו.",
       noMediaLink: "השרת לא החזיר קישור להפעלת קובץ זה.",
@@ -9719,6 +9735,10 @@ export const he = {
       localCounting: "בודק אילו קבצים שייכים למודל הזה…",
       localFiles: "קבצים שיימחקו: {count} ({size})",
       localKept: "לא חלק מהמודל הזה, נשאר בתיקייה: {names}",
+      foreign: "בתיקייה הזו יש גם קבצים שלא הגיעו מ-Unsloth: {names}. גם הם יימחקו.",
+      foreignMore: "{names} ועוד {count}",
+      foreignFolder: "{name} (תיקייה, {count} קבצים)",
+      foreignFolderOne: "{name} (תיקייה, קובץ אחד)",
       namesPair: "{first} ו-{second}",
       namesMore: "{first}, {second} ועוד {count}",
       blocked: "אלה נכסים משותפים ש-{models} עדיין צריך, ולכן אי אפשר להסיר אותם עדיין. מחק קודם את המודלים האלה.",
@@ -9730,6 +9750,8 @@ export const he = {
       ownParts: "זה כולל את הקבצים של המודל הזה ב-{assets} ({size}).",
       retained: "{size} של נכסים משותפים נשארים בדיסק: {models} עדיין צריך את {assets}.",
       freeable: "פעולה זו גם משאירה {size} של נכסים משותפים ({assets}) ששום דבר אחר לא צריך. הסר אותם באמצעות פינוי מקום בלשונית במכשיר.",
+      unread: "Unsloth לא יכול לקרוא כרגע את {path}. ייתכן שמודל שנמצא שם צריך את הקבצים האלה.",
+      ownFiles: "{names} נמצא באחת מהתיקיות שלך. Unsloth יפסיק להתחשב בו גם אם התיקייה תוסר מתיקיות המודלים.",
     },
     transport: {
       title: "מצב העברה שונה",

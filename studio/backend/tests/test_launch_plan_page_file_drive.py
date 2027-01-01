@@ -75,14 +75,14 @@ CASES = {
 }
 
 
-def _plans(tmp_path, models, cases):
+def _plans(tmp_path, models, cases, **harness_env):
     cells, profiles = {}, {}
     for key, (model, pc, more) in cases.items():
         profile = "_".join(map(str, key))
         ram = 64 if pc[3] > 40000 else 32
         cells[key] = H.cell_from_id(f"cuda-win|{model}|v{pc[0]}|g4|r{ram}|{profile}")
         profiles[profile] = _pc(*pc, **more)
-    batch = (list(cells.values()), {}, {})
+    batch = (list(cells.values()), {}, harness_env)
     rows = H.run_plans([batch], models, str(tmp_path), H.usable_cpus(), profiles)[0]
     return {key: rows[cell["id"]] for key, cell in cells.items()}
 
@@ -317,6 +317,7 @@ def _step(
     card_mib = 14300,
     chat_mib = 4390,
     typed = False,
+    chats_mib = 8192,
     **more,
 ):
     from core.inference import llama_cpp as L
@@ -332,7 +333,8 @@ def _step(
         backend, "_windows_launch_commit_bytes", lambda *a, **k: (0, card_mib * 1024**2)
     )
     monkeypatch.setattr(backend, "_one_saved_chat_mib", lambda cmd, env: chat_mib)
-    cmd = ["llama-server", "-m", "m.gguf", "-c", "237568", "--parallel", "4", "--cache-ram", "8192"]
+    cmd = ["llama-server", "-m", "m.gguf", "-c", "237568", "--parallel", "4"]
+    cmd += ["--cache-ram", str(chats_mib)]
     argv, notices = backend._spare_page_file_drive(
         list(cmd), [(0, 15100)], more.get("env", {}), backend = "cuda", own_cache_ram = not typed
     )
@@ -357,6 +359,17 @@ def test_the_saved_chats_of_issue_28524(monkeypatch, load, limit):
     """C: with 26 GB free: v0.1.942 let saved chats make the page file 8 GB larger."""
     assert _step(monkeypatch, _page_file(26), **load) == (limit, [])
     assert _step(monkeypatch, _page_file(300), **load) == (limit, [])
+
+
+def test_saved_chats_that_are_off_are_not_named(monkeypatch):
+    from core.inference import llama_cpp as L
+
+    lines = []
+    monkeypatch.setattr(L.logger, "info", lambda text, *args: lines.append(text % args))
+    assert _step(monkeypatch, _page_file(5), card_mib = 14900, chats_mib = 0)[0] == 0
+    assert not [line for line in lines if "--cache-ram" in line]
+    assert _step(monkeypatch, _page_file(5), card_mib = 14900)[0] == 0
+    assert len([line for line in lines if "--cache-ram 8192 -> 0" in line]) == 1
 
 
 @pytest.mark.parametrize("disk_gb", [256, 400, 2048])
@@ -522,3 +535,59 @@ def test_experts_in_ram_are_counted_in_full(monkeypatch):
     monkeypatch.setattr(backend, "probe_server_capabilities", lambda binary: caps)
     assert in_ram("--load-mode", "none", "--lazy-mode", "off", *cache) == 28 * gib
     assert in_ram("--load-mode", "none", *cache) == 18 * gib
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_groups_of_6144_tokens_need_room_only_on_older_builds(tmp_path):
+    """RTX 5070, 64 GB of RAM. An older llama.cpp needs about 65,800 MiB: server, full saved chats, groups, 4 GB."""
+    models = str(tmp_path / "models")
+    H.materialize(models)
+    pc = (12, "5070", "12.0", 65536, 45)
+    card = {"free_mib": 11181, "total_mib": 12227}
+    new = {"lib_names": ("GGML_SCHED_FIT_CONTEXT",)}
+    typed = ["--batch-size", "3072", "--ubatch-size", "1536"]
+
+    def commit(free, growth):
+        return {**card, "commit_mib": (free, 69632), "pagefile_growth": growth}
+
+    plan = _plans(
+        tmp_path,
+        models,
+        {
+            (name,): (QWEN4, pc, more)
+            for name, more in {
+                "free": commit(67000, 0),
+                "short": commit(65000, 0),
+                "grows": commit(50000, 17000),
+                "grows_short": commit(50000, 15000),
+                "full_drive": {**commit(50000, 17000), "pagefile_held": 3000},
+                "unread": card,
+                "new_build": {**commit(58000, 0), **new},
+                "new_build_unread": {**card, **new},
+                "typed": {**commit(65000, 0), "extra_args": typed},
+            }.items()
+        },
+        LAUNCH_PLAN_RELEASE = "1",
+    )
+    groups = {
+        name: (
+            _value(row["argv"], "--batch-size"),
+            _value(row["argv"], "--fit-target"),
+            row["env_added"].get("LLAMA_MOE_PROMPT_JOIN"),
+        )
+        for (name,), row in plan.items()
+    }
+    assert groups == {
+        "free": ("3072", "1120", "2"),
+        "grows": ("3072", "1120", "2"),
+        "short": (None, None, None),
+        "grows_short": (None, None, None),
+        "full_drive": (None, None, None),
+        "unread": (None, None, None),
+        "new_build": ("3072", "1120", "2"),
+        "new_build_unread": ("3072", "1120", "2"),
+        "typed": ("3072", None, None),
+    }
+    for name, like in (("short", "free"), ("typed", "free"), ("grows_short", "grows")):
+        for flag in (*CARD_ARGS[:-1], "--ubatch-size", "--cache-ram", "--load-mode"):
+            assert _value(plan[(name,)]["argv"], flag) == _value(plan[(like,)]["argv"], flag), flag

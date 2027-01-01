@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { type MediaOffers, offersOf } from "../../lib/media-offers.ts";
 import { studioPageForTask } from "../hub/lib/unsloth-support.ts";
 import {
   type HostClass,
   curatedArtifactIsOfferable,
   hostIsGgufOnly,
   hostRunsDenseQuant,
+  offerKindOf,
 } from "../model-picker/components/model-selector/host-artifact-policy.ts";
+import { leadingMediaGguf } from "../model-picker/components/model-selector/leading-gguf.ts";
 import { curatedPickerFit } from "../model-picker/components/model-selector/media-picker-fit.ts";
 import {
   type CatalogGroup,
@@ -15,9 +18,8 @@ import {
   type ModelArtifact,
   classifyMediaGgufFit,
   groupForRepoId,
-  hostImageQuantPick,
+  inOfferOrder,
   pickDefaultArtifact,
-  recommendedQuantForDevice,
 } from "../model-picker/components/model-selector/model-catalog.ts";
 import {
   type MergedMediaCatalog,
@@ -35,8 +37,11 @@ export interface StarterHost {
     hostPooledMemory?: boolean;
     /** Keyed by lower-case repo id. */
     mediaGgufMaxGb?: Readonly<Record<string, number>>;
+    vulkanCardGb?: number;
+    vulkanCardHasOwnMemory?: boolean;
   };
   isMac: boolean;
+  mediaOffers?: MediaOffers | null;
 }
 
 export interface StarterDownloads {
@@ -73,13 +78,25 @@ type LicenseLimit = { scope: StarterEntry["scope"]; model: string; files: readon
 
 type Pick = Omit<StarterOption, "modelName" | "settings">;
 
-const checkpointOf = (v: StarterVariant) => v.filename.toLowerCase().replace(v.quant.toLowerCase(), "");
+/** Quant from the file name: a listing's own `quant` can be a whole path (LTX-2.5). */
+function quantOfFile(filename: string, starter: StarterVariant): string | undefined {
+  const checkpoint = starter.filename.slice(0, starter.filename.lastIndexOf(starter.quant));
+  if (!filename.toLowerCase().startsWith(checkpoint.toLowerCase())) return undefined;
+  return filename.slice(checkpoint.length).match(/^((?:UD-)?\w+)\.gguf$/i)?.[1];
+}
 
 function quantsOnDisk(file: StarterFile | undefined, downloads: StarterDownloads): StarterVariant[] {
   const wanted = file?.variants?.[0];
   if (!file || !wanted) return [];
   const onDisk = downloads.variants[file.repoId.toLowerCase()] ?? [];
-  return onDisk.filter((v) => checkpointOf(v) === checkpointOf(wanted));
+  return onDisk.filter((v) => quantOfFile(v.filename, wanted));
+}
+
+function takesFastFp8(artifact: ModelArtifact, host: StarterHost): boolean {
+  const model = offersOf(host.mediaOffers, artifact.repoId);
+  return model
+    ? offerKindOf(artifact, model.offers) === "fast_fp8"
+    : hostRunsDenseQuant(host.hostClass);
 }
 
 function densePick(
@@ -91,7 +108,7 @@ function densePick(
 ): Pick | null {
   const fit = curatedPickerFit(artifact.repoId, catalog, host.budget);
   if (!fit?.fits) return null;
-  const quantised = hostRunsDenseQuant(host.hostClass) ? file?.quantisedDownloadBytes : undefined;
+  const quantised = takesFastFp8(artifact, host) ? file?.quantisedDownloadBytes : undefined;
   return {
     id: artifact.repoId,
     meta: { source: "hub", isLora: false, isGguf: false, isDownloaded: downloaded },
@@ -115,32 +132,39 @@ function ggufPick(
   const companions = torchFree ?? file?.companionBytes ?? 0;
   if (fitOf(companions) === "oom") return null;
   // One memory pool holds the model and its companions together; with a card they load in turn.
-  const pooled = host.isMac || Boolean(hostPooledMemory) || gpuGb <= 0;
+  const onVulkanCard = scope === "image" && host.budget.vulkanCardHasOwnMemory === true;
+  const pooled = host.isMac || Boolean(hostPooledMemory) || (gpuGb <= 0 && !onVulkanCard);
   const largestGb = host.budget.mediaGgufMaxGb?.[repoId.toLowerCase()] ?? Number.POSITIVE_INFINITY;
-  const sized = (variants: readonly StarterVariant[]) =>
+  const listed = file?.variants ?? [];
+  const sized = (variants: readonly StarterVariant[], downloaded: boolean) =>
     variants
       .filter((v) => v.sizeBytes / 1024 ** 3 <= largestGb)
       .map((v) => ({
-        quant: v.quant,
+        quant: quantOfFile(v.filename, listed[0]) ?? v.quant,
+        variant: v.quant,
         filename: v.filename,
         size_bytes: v.sizeBytes,
         download_size_bytes: pooled ? v.sizeBytes + companions : undefined,
+        downloaded,
       }));
   const needOf = (v: { size_bytes: number }) => v.size_bytes + (pooled ? companions : 0);
-  const local = sized(onDisk)
-    .filter((v) => fitOf(needOf(v)) !== "oom")
-    .sort((a, b) => b.size_bytes - a.size_bytes)[0];
-  const listed = sized(file?.variants ?? []);
-  const ladder =
-    scope === "image" && pooled
-      ? hostImageQuantPick(listed, fitOf, repoId)
-      : null;
-  const pick =
-    local ??
-    ladder ??
-    recommendedQuantForDevice(listed, fitOf, listed[0] ?? null);
+  // The model list asks the same function, so both offer the same file.
+  const pick = leadingMediaGguf(
+    repoId,
+    [...sized(onDisk, true), ...sized(listed.filter((v) => !onDisk.some((d) => d.filename === v.filename)), false)],
+    listed[0]?.quant ?? null,
+    scope === "image",
+    {
+      gpuGb,
+      systemRamGb,
+      hostPooledMemory: Boolean(hostPooledMemory),
+      budgetKnown: host.budgetKnown,
+      isMac: host.isMac,
+      vulkanCardGb: host.budget.vulkanCardGb,
+    },
+  );
   if (!pick || fitOf(needOf(pick)) === "oom") return null;
-  const downloaded = local !== undefined;
+  const { downloaded } = pick;
   return {
     id: repoId,
     meta: {
@@ -148,7 +172,7 @@ function ggufPick(
       isLora: false,
       isGguf: true,
       isDownloaded: downloaded,
-      ggufVariant: pick.quant,
+      ggufVariant: pick.variant,
       ggufFilename: pick.filename,
       expectedBytes: pick.size_bytes,
     },
@@ -162,7 +186,7 @@ function denseOnDisk(artifact: ModelArtifact, host: StarterHost, downloads: Star
   const ids = [
     artifact.repoId,
     artifact.fetchedFrom,
-    hostRunsDenseQuant(host.hostClass) ? artifact.prequantRepo : undefined,
+    takesFastFp8(artifact, host) ? artifact.prequantRepo : undefined,
   ];
   return ids.some((id) => id !== undefined && downloads.repos.has(id.toLowerCase()));
 }
@@ -186,12 +210,16 @@ function chooseFromGroup(
   };
   let left = group.artifacts.filter(
     (a) =>
-      curatedArtifactIsOfferable(a.repoId, host.hostClass, group) &&
+      curatedArtifactIsOfferable(a.repoId, host.hostClass, group, host.mediaOffers) &&
       (a.format === "gguf" || !hostIsGgufOnly(host.hostClass)) &&
       (!a.gated || isDownloaded(a.repoId)),
   );
   while (left.length) {
-    const artifact = pickDefaultArtifact({ ...group, artifacts: left }, { ...host.budget, isDownloaded });
+    // The best build for this PC first; a build that is already here goes before it.
+    // The offers say nothing of an FP8 checkpoint of its own (Cosmos3), so they do not order its group.
+    const known = left.every((a) => !isDownloaded(a.repoId) && offersOf(host.mediaOffers, a.repoId));
+    const best = known ? inOfferOrder(left, group, host.mediaOffers)[0] : undefined;
+    const artifact = best ?? pickDefaultArtifact({ ...group, artifacts: left }, { ...host.budget, isDownloaded });
     const { repoId } = artifact;
     const file = fileFor(repoId);
     const pick =

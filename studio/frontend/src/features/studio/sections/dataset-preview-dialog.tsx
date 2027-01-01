@@ -17,6 +17,8 @@ import {
   checkDatasetFormat,
   clearDeletedDataset,
   datasetCheckWarning,
+  datasetFormatLabel,
+  datasetReadyDetail,
   isRawTextDatasetFormat,
   readsOwnColumns,
   useTrainingActions,
@@ -173,6 +175,7 @@ export function DatasetPreviewDialog({
     datasetSystemPrompt,
     selectedModel,
     modelType,
+    isEmbeddingModel,
     trainingMethod,
     grpoPromptColumn,
     grpoAnswerColumn,
@@ -186,6 +189,7 @@ export function DatasetPreviewDialog({
       datasetSystemPrompt: s.datasetSystemPrompt,
       selectedModel: s.selectedModel,
       modelType: s.modelType,
+      isEmbeddingModel: s.isEmbeddingModel,
       trainingMethod: s.trainingMethod,
       grpoPromptColumn: s.grpo.promptColumn,
       grpoAnswerColumn: s.grpo.answerColumn,
@@ -199,10 +203,12 @@ export function DatasetPreviewDialog({
 
   const isRawFormat = isRawTextDatasetFormat(datasetFormat);
   const ignoresRoles =
-    modelType === "decision" || readsOwnColumns(trainingMethod);
+    modelType === "decision" ||
+    readsOwnColumns({ trainingMethod, modelType, isEmbeddingModel });
   const previewWarning = data
     ? datasetCheckWarning(data, {
         modelType,
+        isEmbeddingModel,
         trainingMethod,
         grpoPromptColumn,
         grpoAnswerColumn,
@@ -234,12 +240,7 @@ export function DatasetPreviewDialog({
     !data?.requires_manual_mapping &&
     !!data?.detected_format &&
     data.detected_format !== "unknown";
-  const readyDetail =
-    data?.chat_column && data.detected_format === "chatml"
-      ? `Detected ChatML conversation column: ${data.chat_column}`
-      : data?.detected_format
-        ? `Detected ${data.detected_format} format. No manual column mapping needed.`
-        : null;
+  const readyDetail = data?.detected_format ? datasetReadyDetail(data) : null;
 
   const [isAiLoading, setIsAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
@@ -624,7 +625,9 @@ export function DatasetPreviewDialog({
                 <MetaRow
                   label="Format"
                   value={
-                    isRawFormat ? "Raw Text" : data.detected_format || "--"
+                    isRawFormat
+                      ? "Raw Text"
+                      : datasetFormatLabel(data.detected_format)
                   }
                 />
                 <MetaRow

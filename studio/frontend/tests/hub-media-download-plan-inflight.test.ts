@@ -70,7 +70,7 @@ test("identical concurrent plans share one request and one answer", async () => 
   await tick();
   assert.equal(requests.length, 1);
   assert.match(requests[0].url, /\/api\/inference\/images\/download-plan$/);
-  assert.deepEqual(requests[0].body, body());
+  assert.deepEqual(requests[0].body, { ...body(), download_dir: "" });
   requests[0].settle(200, plan());
   const [a, b] = await Promise.all([first, second]);
   assert.deepEqual(a, plan());
@@ -231,6 +231,6 @@ test("both Hub plan callers go through the shared request without new resets", (
   );
   assert.match(assets, /await inFlightMediaDownloadPlan\(/);
   assert.match(assets, /promise: fetchPlan\(inventoryVersion\)/);
-  assert.match(assets, /\}, \[repoId, filename, token, runtime\]\);/);
+  assert.match(assets, /\}, \[repoId, token, runtime\]\);/);
   assert.doesNotMatch(assets, /getDiffusionDownloadPlan|getVideoDownloadPlan/);
 });

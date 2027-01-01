@@ -12,6 +12,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { useT } from "@/i18n";
+import type { ReactNode } from "react";
 
 export function ConfirmDestructiveDialog({
   open,
@@ -24,7 +25,7 @@ export function ConfirmDestructiveDialog({
 }: {
   open: boolean;
   title: string;
-  description: string;
+  description: ReactNode;
   confirmLabel: string;
   cancelLabel?: string;
   onConfirm: () => void;

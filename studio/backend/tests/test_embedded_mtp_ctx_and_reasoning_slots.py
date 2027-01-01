@@ -21,6 +21,7 @@ from test_llama_cpp_placement import (  # noqa: F401, E402 -- fixtures by name
 import test_spilled_moe_auto_context as spilled  # noqa: E402
 
 import core.inference.llama_cpp as lc  # noqa: E402
+from core.inference import load_planner  # noqa: E402
 from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 
 GIB = 1024**3
@@ -155,7 +156,7 @@ def test_default_slots_still_shrink_before_the_context(tmp_path):
     ],
 )
 def test_the_drafter_slot_cut_keeps_context_first(cands, goal, slots):
-    assert lc._mtp_slot_pick(cands, goal) == slots
+    assert load_planner.slots_for_ctx(cands, goal) == slots
 
 
 def test_the_context_first_slot_pick_has_a_switch():
@@ -615,7 +616,12 @@ def test_the_drafter_slot_reach_prices_compute_scratch_at_its_kv_type(tmp_path):
     ],
 )
 def test_near_slot_rows_join_within_the_share_of_one_slot(cands, near, kept):
-    assert [row[0] for row in lc._mtp_slot_near_admit(cands, near)] == kept
+    rows = load_planner.admit_near_slots(
+        [load_planner.SlotChoice(*row) for row in cands],
+        [load_planner.SlotChoice(*row) for row in near],
+        lc._MTP_SLOT_NEAR_CTX_SHARE,
+    )
+    assert [row.slots for row in rows] == kept
 
 
 def test_the_near_slot_rule_has_a_switch_and_a_share():
@@ -626,10 +632,12 @@ def test_the_near_slot_rule_has_a_switch_and_a_share():
 
 def test_the_slot_pick_share_defaults_to_the_strict_pick():
     cands = [(2, 7936), (1, 8192)]
-    assert lc._mtp_slot_pick(cands, 8192) == 1
-    assert lc._mtp_slot_pick(cands, 8192, 0.0) == 1
-    assert lc._mtp_slot_pick(cands, 8192, lc._MTP_SLOT_NEAR_CTX_SHARE) == 2
-    assert lc._mtp_slot_pick([(2, 7680), (1, 8192)], 8192, lc._MTP_SLOT_NEAR_CTX_SHARE) == 1
+    assert load_planner.slots_for_ctx(cands, 8192) == 1
+    assert load_planner.slots_for_ctx(cands, 8192, 0.0) == 1
+    assert load_planner.slots_for_ctx(cands, 8192, lc._MTP_SLOT_NEAR_CTX_SHARE) == 2
+    assert (
+        load_planner.slots_for_ctx([(2, 7680), (1, 8192)], 8192, lc._MTP_SLOT_NEAR_CTX_SHARE) == 1
+    )
 
 
 def _ctx_trimming_slot_backend(
@@ -644,6 +652,7 @@ def _ctx_trimming_slot_backend(
         gb_per_slot * gb * int(_np or n_parallel or 1) * n_ctx / 8192
     )
     backend._is_qwen38_gqa6_model = lambda _path = None: qwen38
+    backend._mtp_draft_gpu_backend = lambda _binary = None: "cuda"  # else a Mac answers "metal"
 
     def fit(
         requested,
