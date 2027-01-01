@@ -241,8 +241,12 @@ def _full_refused_on_cpu(model: _Model) -> bool:
     return (model.gguf or "").lower() in CPU_GGUF_ONLY_VIDEO_REPOS
 
 
-def _full_is_refused(model: _Model) -> bool:
-    """As the loads do: a full pipeline comes from us or from a repository that a family names."""
+def _full_is_refused(model: _Model, target: Any) -> bool:
+    """As the loads do: the device can run it, and it comes from us or from a repository that a family names."""
+    from .diffusion_families import pipeline_device_refused
+
+    if pipeline_device_refused(model.family, getattr(target, "device", None)):
+        return True
     if model.video:
         from .video import _is_trusted_video_repo
         return not _is_trusted_video_repo(model.base)
@@ -408,8 +412,19 @@ def _disk_mib_per_step(
     return streamed if streamed > total - _RAM_IN_USE_MIB - held - locked else 0
 
 
+def _h3_renders(target: Any) -> bool:
+    """The load accepts smaller cards, on which every usual clip is then refused."""
+    from .video_minimax_h3 import h3_card_renders_default_clip
+
+    card = _empty_card(target)
+    if card.is_unified or not card.total_mib:
+        return True
+    return h3_card_renders_default_clip(
+        card.total_mib / 1024, card.free_mib / _MIB_PER_GB, rocm = target.backend == "rocm"
+    )
+
+
 def _gguf_suits_the_ram(model: _Model, target: Any, auto: Optional[str]) -> bool:
-    """The first offer cannot be loaded, or is read from the disk in every step and the GGUF hardly or not."""
     from . import diffusion_memory as memory
 
     name = getattr(model.family, "name", None)
@@ -419,11 +434,13 @@ def _gguf_suits_the_ram(model: _Model, target: Any, auto: Optional[str]) -> bool
         from .diffusion_minimax_h3_image import ram_refusal
         if ram_refusal(target) is not None:
             return True
+    if name == "minimax-h3":
+        from .video import _h3_host_shortfall
+        if _h3_host_shortfall(model.family, target, whole_pc = True) is not None:
+            return True
+        return auto == FAST_FP8 and not _h3_renders(target)
     if getattr(target, "backend", None) != "cuda":
         return False
-    if name == "minimax-h3":
-        from .video_minimax_h3 import H3_RELEASED_LOAD_HOST_GB, h3_host_total_bytes
-        return h3_host_total_bytes() / 1e9 + 0.5 < H3_RELEASED_LOAD_HOST_GB
     if not memory._host_ram_capacity_mib() or _empty_card(target).is_unified:
         return False
     first = _first_denoiser_mib(model, target, auto)
@@ -488,7 +505,7 @@ def _offer_rows(target: Any, native_gpu: bool) -> list[dict]:
                 auto = _auto_build(model, target) if on_a_card else None
                 short_of_ram = on_a_card and _gguf_suits_the_ram(model, target, auto)
                 offers = _order(model, target, auto, short_of_ram)
-                if FULL in offers and _full_is_refused(model):
+                if FULL in offers and _full_is_refused(model, target):
                     offers, auto = [kind for kind in offers if kind == GGUF], None
         except Exception:  # noqa: BLE001 -- a model without an answer keeps the list's own order
             continue

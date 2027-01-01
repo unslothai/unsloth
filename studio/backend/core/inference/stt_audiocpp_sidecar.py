@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import bisect
 import functools
 import json
 import math
@@ -67,6 +68,7 @@ from core.inference.stt_sidecar import (
     _SttDownloadState,
     _training_active,
     normalize_whisper_language,
+    sounding_parts,
 )
 from utils.native_parts import is_installed
 from loggers import get_logger
@@ -231,6 +233,61 @@ def _wav_rate_and_duration(path: Path) -> tuple[int, Optional[float]]:
     if rate <= 0:
         raise SttAudioDecodeError("Could not read the audio.")
     return rate, (round(frames / rate, 3) if frames else None)
+
+
+def _wav_sounding_parts(path: Path) -> tuple[list[tuple[int, int]], int]:
+    with wave.open(str(path), "rb") as w:
+        rate, size = w.getframerate(), w.getframerate() // 100 * w.getsampwidth() * w.getnchannels()
+
+        def blocks():
+            while second := w.readframes(rate // 100 * 100):
+                yield from (second[i : i + size] for i in range(0, len(second), size))
+
+        return sounding_parts(blocks(), rate, w.getnframes()), w.getnframes()
+
+
+def _without_long_silence(source: Path, parts: list[tuple[int, int]], target: Path) -> None:
+    """The parts of a WAV with a second between them, so words of two parts never form one line."""
+    with wave.open(str(source), "rb") as w, wave.open(str(target), "wb") as out:
+        out.setparams(w.getparams())
+        for index, (start, end) in enumerate(parts):
+            if index:
+                out.writeframesraw(bytes(w.getframerate() * w.getsampwidth() * w.getnchannels()))
+            w.setpos(start)
+            while start < end:
+                count = min(1 << 16, end - start)
+                out.writeframesraw(w.readframes(count))
+                start += count
+
+
+def _back_on_the_clock(result: dict, parts: list[tuple[int, int]], rate: int) -> None:
+    begin, begins = 0, []
+    for start, end in parts:
+        begins.append(begin / rate)
+        begin += end - start + rate
+
+    def part_of(time: float) -> int:
+        return max(0, bisect.bisect_right(begins, time) - 1)
+
+    def moved(time: float, part: int) -> float:
+        return time + parts[part][0] / rate - begins[part]
+
+    words, lines = result.get("words"), result.get("segments")
+    # Lines made from words are made again: the end of a short last word does not look late.
+    regroup = bool(words and lines) and lines == stt_details.group_words(words)
+    for key in ("segments", "words", "speaker_turns"):
+        for span in result.get(key) or ():
+            # Models are a few frames early or late, so half of the added second goes to each side.
+            first = part_of(span["start"] + 0.5)
+            last = first if key == "words" else max(first, part_of(span["end"] - 0.5))
+            regroup |= key == "segments" and last > first
+            start = max(moved(span["start"], first), parts[first][0] / rate)
+            end, stop = moved(span["end"], last), parts[last][1] / rate
+            # Parakeet lets a word last until the next one, here across the silence.
+            end = max(start, min(end, stop) if start < stop else end)
+            span["start"], span["end"] = round(start, 3), round(end, 3)
+    if regroup and words:
+        result["segments"] = stt_details.group_words(words)
 
 
 def _notify(on_phase: Optional[Callable[[str], None]], phase: str) -> None:
@@ -970,6 +1027,31 @@ class AudioCppSttSidecar:
         if not audio_cpp_files.is_downloaded(entry):
             self._ensure_model_downloaded(entry)
         rate, duration = _wav_rate_and_duration(Path(path))
+        parts, total = _wav_sounding_parts(path)
+        if not parts:
+            return {
+                "text": "",
+                "language": lang,
+                "duration": duration,
+                "model": _reported_name(model, entry),
+            }
+        if parts != [(0, total)]:
+            # MOSS writes until its token limit on silence.
+            with _temp_wav(b"") as short:
+                _without_long_silence(path, parts, short)
+                result = self.transcribe_path(
+                    short,
+                    model,
+                    language,
+                    timestamps = timestamps,
+                    cancel_event = cancel_event,
+                    on_phase = on_phase,
+                    prompt = prompt,
+                    options = options,
+                    preloaded = preloaded,
+                )
+            _back_on_the_clock(result, parts, rate)
+            return {**result, "duration": duration}
         options = dict(options or {})
         if entry.family not in PROMPT_HINT_FAMILIES:
             prompt = None

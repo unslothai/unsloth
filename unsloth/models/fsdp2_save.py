@@ -1889,11 +1889,14 @@ def model_mesh(model):
 
 def mesh_all_reduce(tensor, mesh, dist):
     """One all_reduce per mesh dim sums an HSDP mesh whole; a sub-mesh reduces only over its own ranks."""
+    from .tp_native import _collective
+
     if mesh is None:
-        dist.all_reduce(tensor)
+        _collective(tensor, None, dist.all_reduce)
         return dist.get_world_size()
     for dim in range(mesh.ndim):
-        dist.all_reduce(tensor, group = mesh.get_group(dim))
+        group = mesh.get_group(dim)
+        _collective(tensor, group, lambda t: dist.all_reduce(t, group = group))
     return mesh.size()
 
 

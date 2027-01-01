@@ -311,6 +311,8 @@ class TPPlan:
     moe_sharded: list = dataclasses.field(default_factory = list)
     expert_parallel: int = 0
     moe_expert_parallel: list = dataclasses.field(default_factory = list)
+    # MLPs whose row cut would split 4-bit blocks (Gemma 4 26B: 2112 / 2): whole on every rank.
+    whole_mlps: list = dataclasses.field(default_factory = list)
 
     @property
     def replicated_moe(self):
@@ -667,7 +669,7 @@ def derive_tp_plan(
         ):
             raise ValueError(f"Unsloth: unknown tensor parallel style '{style}' for '{key}'.")
     text = _text_config(model)
-    regions, replicated, seen, moe = [], 0, {}, []
+    regions, whole, replicated, seen, moe = [], [], 0, {}, []
     for index, layer in enumerate(layers):
         found = 0
         for child_name, child in layer.named_children():
@@ -703,9 +705,13 @@ def derive_tp_plan(
             if kind == "attention" and _is_nemochonk_attention(child):
                 regions.append(_nemochonk_attention_region(path, child, compiled, user, tp_size))
                 continue
-            regions.append(_region(path, child, kind, compiled, text, tp_size))
+            region = _region(path, child, kind, compiled, text, tp_size)
+            split = kind == "mlp" and _cuts_4bit_blocks(region, tp_size)
+            (whole if split else regions).append(region)
         # A pipeline parallel pass-through (a layer another stage owns) is not a replicated layer.
         replicated += found == 0 and "_pp_index" not in layer.__dict__
+    if not regions:
+        regions, whole = whole, []  # nothing else to cut: apply_tensor_parallel names the blocks
     if not regions:
         raise ValueError(
             "Unsloth: tensor parallelism found no attention / MLP modules to shard in the decoder layers."
@@ -723,6 +729,7 @@ def derive_tp_plan(
         source = source,
         replicated_layers = replicated,
         moe_blocks = moe,
+        whole_mlps = whole,
     )
 
 
@@ -2620,6 +2627,20 @@ def _set_dtensor(
     return param
 
 
+def _cuts_4bit_blocks(region, tp):
+    """Whether an even cut of this MLP leaves a rank part of a 4-bit block (_check_params4bit refuses it)."""
+    for proj in region.projs:
+        weight, base = _weight(proj.module)
+        # By class: the model sharded_loading plans on has no quant_state yet.
+        if not any(c.__name__ == "Linear4bit" for c in type(base).__mro__):
+            continue
+        in_features = int(base.in_features)
+        block = getattr(getattr(weight, "quant_state", None), "blocksize", None) or 64
+        if in_features % block or (proj.style == ROWWISE and (in_features // tp) % block):
+            return True
+    return False
+
+
 def _check_params4bit(path, weight, style, tp):
     state = weight.quant_state
     blocksize = state.blocksize
@@ -2722,6 +2743,11 @@ def _all_reduce(tensor, group):
     out = funcol.all_reduce(tensor.contiguous(), "sum", group)
     wait = getattr(out, "wait", None)
     return wait() if callable(wait) else out
+
+
+def _sum_over_tp(group):
+    # None: a compiled layer whose forward did not use this weight.
+    return lambda g: None if g is None else _all_reduce(g, group)
 
 
 class _CopyToTP(torch.autograd.Function):
@@ -4752,11 +4778,17 @@ _HOST_SLICE_BYTES = 256 << 20
 
 def _collective(tensor, group, op):
     """NCCL carries no CPU tensors: a weight in host RAM (or its gradient) visits the GPU in slices."""
-    device = _flag_device(group)
-    if tensor.device.type != "cpu" or device.type == "cpu":
+    device = _flag_device(group) if tensor.device.type == "cpu" else tensor.device
+    if device == tensor.device:
         op(tensor)
     else:
         _collective_in_slices(tensor, device, op)
+
+
+def _on_wire(tensor, group):
+    if tensor.device.type != "cpu":
+        return tensor
+    return tensor.to(_flag_device(group))
 
 
 def _collective_in_slices(tensor, device, op):
@@ -6232,7 +6264,7 @@ def apply_tensor_parallel(
             if p.requires_grad and id(p) not in hooked_norms:
                 hooked_norms.add(id(p))
                 # Each rank normalizes its own heads with the shared weight: the grad is a partial sum.
-                p.register_hook(lambda g, group = group: _all_reduce(g, group))
+                p.register_hook(_sum_over_tp(group))
         for norm, features, weight_first in region.wide_norms:
             norm.__dict__["_unsloth_tp_wide_norm"] = {
                 "group": group,
@@ -6281,6 +6313,7 @@ def apply_tensor_parallel(
         if region.head_params or region.child_params:
             # always_call drops the views on a raising forward too, such as a checkpoint early stop.
             module.register_forward_hook(_region_views_cleanup_hook, always_call = True)
+    dropout_regions += sum(_region_dropout_p(region.module, model) for region in tp_plan.whole_mlps)
     if tp > 1 and (dropout_regions or _has_lora_dropout(model)):
         # Dropout masks come from each rank's own RNG in lockstep: start every tp rank from rank 0's state.
         _sync_rng(group, dist_rank0 = _global_rank0(group))
@@ -6329,6 +6362,7 @@ def apply_tensor_parallel(
                 else ""
             )
             + _kv_replicated_note(tp_plan)
+            + _whole_mlp_note(tp_plan)
             + _moe_note(tp_plan)
             + "."
         )
@@ -6392,6 +6426,15 @@ def _kv_replicated_note(tp_plan):
     return (
         f", key / value heads replicated in {len(regions)} attention regions (num_key_value_heads = "
         f"{'/'.join(map(str, kv))}, tp {tp_plan.tp_size})"
+    )
+
+
+def _whole_mlp_note(tp_plan):
+    if not tp_plan.whole_mlps:
+        return ""
+    return (
+        f", {len(tp_plan.whole_mlps)} MLPs whole on every rank ({tp_plan.whole_mlps[0].path}: a cut over "
+        f"{tp_plan.tp_size} ranks would split its 4-bit blocks)"
     )
 
 
@@ -6844,6 +6887,7 @@ def _clip_over_world(params, max_norm, eps):
         else:
             sq = _square_sum(g) / world  # the same on every rank
         total = sq if total is None else total + sq
+    total = _on_wire(total, None)
     dist.all_reduce(total)
     total = total.sqrt()
     _scale_grads_(params, total, max_norm, eps)
@@ -6858,6 +6902,9 @@ def _full(
     """The whole tensor (collective over its mesh), fused / packed parts back in their original order."""
     if not _is_dtensor(tensor):
         return tensor
+    mesh_type = tensor.device_mesh.device_type
+    if tensor.to_local().device.type == "cpu" and mesh_type != "cpu":
+        tensor = tensor.to(mesh_type)  # NCCL gathers no host-RAM shard
     if tensor.dtype in _FP8_BYTE_DTYPES:
         # Float8 codes travel as bytes: gloo has no float8 collectives.
         DTensor = _dtensor_api()[0]
@@ -8682,6 +8729,51 @@ def _block_fp8_quantization(config):
     return False
 
 
+_LISTED_EXPERT = re.compile(r"(.*\.experts)\.\d+\.")
+
+
+def _whole_load_bytes(name, kwargs):
+    """(bytes the weights load with, more bytes while transformers 5 stacks one layer's separately stored experts)"""
+    import collections
+    import os
+
+    from ..import_fixes import _is_transformers_5
+
+    index = _checkpoint_index(name, kwargs)
+    paths = set(index.values())
+    total = sum(os.path.getsize(p) for p in paths)
+    wide = kwargs.get("dtype", kwargs.get("torch_dtype")) in (torch.float32, "float32")
+    listed = any(".experts.0." in key for key in index) and _is_transformers_5()
+    if not wide and not listed:
+        return total, 0
+    from safetensors import safe_open
+
+    grown, layers, packed = 0, collections.Counter(), False
+    try:
+        for path in paths:
+            with safe_open(path, framework = "pt", device = "cpu") as f:
+                for key in f.keys():
+                    piece = f.get_slice(key)
+                    stored = str(piece.get_dtype()).upper()
+                    packed |= stored.startswith(("U8", "I8", "F8", "F4"))
+                    half = stored in ("F16", "BF16")
+                    if not half and not (wide and stored == "F32"):
+                        continue
+                    nbytes = math.prod(piece.get_shape()) * (4 if wide else 2)
+                    if wide and half:
+                        grown += nbytes // 2
+                    expert = _LISTED_EXPERT.match(key) if listed else None
+                    if expert:
+                        layers[expert[1]] += nbytes
+    except Exception:
+        return total, 0
+    return total + grown, 0 if packed else max(layers.values(), default = 0)
+
+
+def _checkpoint_load_bytes(name, kwargs):
+    return _whole_load_bytes(name, kwargs)[0]
+
+
 def _whole_load_exceeds_device(
     name,
     kwargs,
@@ -8690,17 +8782,16 @@ def _whole_load_exceeds_device(
     nbytes = None,
 ):
     """Collective over `mesh`: every rank must call it, and all get the same answer."""
-    import os
-
     if device.type not in _ACCELERATOR_TYPES:
         return False
+    merge = 0
     if nbytes is None:
         try:
-            nbytes = sum(os.path.getsize(p) for p in set(_checkpoint_index(name, kwargs).values()))
+            nbytes, merge = _whole_load_bytes(name, kwargs)
         except Exception:
             nbytes = 0
     free = getattr(torch, device.type).mem_get_info(device)[0]
-    flag = torch.tensor([int(nbytes > 0.9 * free)], device = device)
+    flag = torch.tensor([int(nbytes > 0.9 * free or nbytes + merge > free)], device = device)
     import torch.distributed as dist
 
     dist.all_reduce(flag, op = dist.ReduceOp.MAX, group = mesh.get_group())
@@ -10494,12 +10585,21 @@ def _tp_resume_payload(self, checkpoint):
                     "its rank file would load another rank's rows, and the checkpoint has no 1-GPU optimizer.pt "
                     "to reshard from. Resume with the device mesh it was saved with."
                 )
+    from ._stale_rank_files import older_run_line, older_run_reason, older_run_refusal
+
+    older = None
+    if error is None:
+        older = older_run_reason(self.model, checkpoint, _CKPT_DIR, payload["trainables"])
+        if older is not None:
+            error = RuntimeError(older_run_refusal(checkpoint, _CKPT_DIR, older))
     from .portable_resume import _agree, portable_available
 
     if not _agree(error is None):
         if portable_available(checkpoint, self.model):
             _print_rank0(
-                f"Unsloth: {checkpoint} was written on another parallel layout; resuming from its 1-GPU adapter "
+                older_run_line(checkpoint, _CKPT_DIR, older)
+                if older is not None
+                else f"Unsloth: {checkpoint} was written on another parallel layout; resuming from its 1-GPU adapter "
                 "and optimizer state, resharded."
             )
             self.__dict__["_unsloth_tp_resume"] = (checkpoint, _PORTABLE)

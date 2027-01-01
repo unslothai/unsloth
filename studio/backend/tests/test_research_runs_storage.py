@@ -5131,3 +5131,107 @@ def test_a_late_live_handoff_stop_cannot_target_an_adopted_retry(research_home):
     assert (
         cancel_research_run("run-1", request, "alice", expected_attempt = 1)["status"] == "cancelling"
     )
+
+
+def _claims(monkeypatch, poll_seconds, act):
+    from core import research_runs as worker
+
+    app = SimpleNamespace(state = SimpleNamespace(server_port = 1))
+    supervisor = worker.ResearchSupervisor(app, **poll_seconds)
+    taken, looks = [], []
+    claim = supervisor._claim_account_run
+    monkeypatch.setattr(supervisor, "_claim_account_run", lambda: looks.append(1) or claim())
+
+    async def process(run):
+        taken.append(run["id"])
+        research_db.finish(run["id"], supervisor.worker_id, "failed", "done")
+
+    monkeypatch.setattr(supervisor, "_process", process)
+
+    async def main():
+        task = asyncio.create_task(supervisor._loop())
+        try:
+            await act(supervisor, taken, looks)
+        finally:
+            task.cancel()
+
+    asyncio.run(main())
+    return taken, looks
+
+
+async def _until(condition, seconds):
+    for _ in range(int(seconds / 0.01)):
+        if condition():
+            return True
+        await asyncio.sleep(0.01)
+    return condition()
+
+
+def test_an_idle_supervisor_rests_until_a_route_wakes_it(research_home, monkeypatch):
+    async def act(supervisor, taken, looks):
+        await asyncio.sleep(1.8)
+        assert len(looks) == 1
+        await asyncio.to_thread(_create)
+        await asyncio.to_thread(supervisor.wake)
+        await asyncio.to_thread(supervisor.wake)
+        assert await _until(lambda: taken, 1)
+
+    taken, _looks = _claims(monkeypatch, {}, act)
+    assert taken == ["run-1"]
+
+
+def test_a_run_from_another_process_is_found_without_a_wake(research_home, monkeypatch):
+    async def act(supervisor, taken, looks):
+        assert await _until(lambda: looks, 1)
+        await asyncio.to_thread(_create)
+        assert await _until(lambda: taken, 5)
+
+    assert _claims(monkeypatch, {"poll_seconds": 0.2}, act)[0] == ["run-1"]
+
+
+def test_a_wake_during_a_look_is_not_lost(research_home, monkeypatch):
+    async def act(supervisor, taken, looks):
+        assert await _until(lambda: looks, 1)
+        real, late = supervisor._claim_account_run, []
+
+        def created_just_after():
+            found = real()
+            if not late:
+                late.append(1)
+                _create()
+                supervisor.wake()
+            return found
+
+        supervisor._claim_account_run = created_just_after
+        supervisor.wake()
+        assert await _until(lambda: taken, 2)
+
+    assert _claims(monkeypatch, {}, act)[0] == ["run-1"]
+
+
+def test_wake_before_the_loop_and_after_it_does_nothing():
+    from core import research_runs as worker
+
+    supervisor = worker.ResearchSupervisor(SimpleNamespace(state = SimpleNamespace()))
+    supervisor.wake()
+
+    async def main():
+        task = asyncio.create_task(supervisor._loop())
+        await asyncio.sleep(0.05)
+        task.cancel()
+
+    asyncio.run(main())
+    supervisor.wake()
+
+
+def test_half_an_emoji_in_a_plan_is_replaced_before_it_is_hashed(research_home):
+    _create()
+    half, shown = "cut \ud83d", "cut \ufffd"
+    plan = {"title": half, "steps": [{"title": half, "query": half}]}
+    saved = research_db.set_plan("run-1", plan)
+    assert saved["plan"] == {"title": shown, "steps": [{"title": shown, "query": shown}]}
+    run = research_db.get_run("run-1")
+    assert (run["plan"], run["planHash"]) == (saved["plan"], saved["planHash"])
+    json.dumps(research_db.list_events("run-1"), ensure_ascii = False).encode()
+    assert research_db.canonical_plan(run["plan"])[1] == run["planHash"]
+    assert research_db.approve("run-1", saved["planRevision"], saved["planHash"]) == "queued"
