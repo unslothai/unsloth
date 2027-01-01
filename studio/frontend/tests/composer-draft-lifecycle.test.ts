@@ -581,8 +581,11 @@ test("unsent words in a temporary New chat come back after a query link's chat",
     h.temporary.set("chat-draft:query-1", "Here is a transcript");
     await h.update({ nonce: "query-1" });
     assert.equal(h.props.text, "Here is a transcript");
+    await h.type("Here is a transcript. Who speaks first?");
     await h.update({ nonce: "nonce-2" });
     assert.equal(h.props.text, "my own words");
+    await h.update({ nonce: "query-1" });
+    assert.equal(h.props.text, "Here is a transcript. Who speaks first?");
     h.temporary.set("chat-draft:query-2", "Another transcript");
     await h.update({ nonce: "query-2" });
     await h.send();

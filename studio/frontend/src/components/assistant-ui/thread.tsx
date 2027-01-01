@@ -4341,9 +4341,12 @@ const Composer: FC<{
         return;
       }
       if (detached) return;
-      // Nothing stores a temporary New chat, so a link must not replace its unsent words.
-      if (isQueryDraftId(draftThreadId) && previous.incognito && previous.draftThreadId === NEW_CHAT_DRAFT_ID) {
-        keepTemporaryDraft(newChatKey, composer.getState().text);
+      // Nothing stores a temporary chat's unsent words, so keep them while another one has the box.
+      const { text } = composer.getState();
+      const left = previous.draftThreadId;
+      const leftUnsent = left === NEW_CHAT_DRAFT_ID || isQueryDraftId(left);
+      if (text && previous.incognito && leftUnsent && left !== draftThreadId && !threadListItemRemoteId) {
+        keepTemporaryDraft(composerDraftKey(left), text);
       }
       composer.setText(temporaryQueryDraft(temporaryNewChat ? newChatKey : draftKey));
       if (temporaryNewChat) clearTemporaryQueryDraft(newChatKey);
