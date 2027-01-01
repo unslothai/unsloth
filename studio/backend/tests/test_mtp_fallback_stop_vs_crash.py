@@ -144,7 +144,6 @@ def test_a_memory_crash_is_left_to_the_respawn_that_keeps_more_free(monkeypatch,
     loads, _ = _record_loads(monkeypatch, b)
     respawned = threading.Event()
     monkeypatch.setattr(b, "_respawn_if_dead", lambda: respawned.set() or True)
-    # A dead server: the caller respawns it. One that still ends: the recovery does.
     recovers = b._maybe_recover_from_mtp_crash(RuntimeError("peer closed"))
     assert recovers is bool(alive_for)
     assert not recovers or respawned.wait(timeout = 10)
