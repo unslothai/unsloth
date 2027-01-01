@@ -4604,11 +4604,7 @@ def _auto_observe(layer, hidden_states, args, kwargs):
     if auto["decision"] != "on":
         _note_shape_use(layer, shape)
     if session and session.get("reads"):
-        return "plain"  # the reference pass of DPO launches less: only what trains decides
-    if not torch.is_grad_enabled() and _pipeline_session() and _pair_rows():
-        # Checkpointed layers are not timed with pairs yet: then no padding for graphs either.
-        if auto["first"]() is layer:
-            _auto_ddp_veto(auto, "pairs with checkpointed layers over several stages")
+        # The reference pass of DPO launches less: only what trains decides. Checkpointed layers run without gradients too.
         return "plain"
     if auto["first"]() is layer:  # a new forward pass
         if auto["decision"] == "on":
