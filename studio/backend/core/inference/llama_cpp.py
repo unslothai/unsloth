@@ -19954,7 +19954,6 @@ _SPEC_DEPTH_LOAD_ENV = "LLAMA_SPEC_DEPTH_LOAD"
 
 
 def _four_chats_draft_after_ngrams(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """Two drafts of a separate MTP drafter behind n-gram drafts, four chats, all on the card."""
     return (
         _accumulated_spec_types(cmd, env) == {"ngram-mod", "draft-mtp"}
         and bool(_extra_args_mtp_draft_path(cmd, env = env))

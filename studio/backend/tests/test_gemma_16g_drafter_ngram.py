@@ -32,7 +32,6 @@ NEW = {
     "rtx4080": RTX4080,
     "prompt_cache_over_1_gib": {**RTX5080, "avail_mib": 8_000},
 }
-# The same launch, but the user chose how many tokens are drafted.
 DRAFTS_BY_HAND = {
     "drafts_field": {**RTX5080, "depth": 2},
     "drafts_argument": {**RTX5080, "extra_args": ["--spec-draft-n-max", "2"]},
@@ -126,7 +125,6 @@ def test_the_saved_chats_keep_a_gib_of_ram(plans):
 
 
 def test_three_and_four_writing_chats_draft_one_token(plans):
-    """Timed on an RTX 5080 only."""
     for name, (_, _, summary) in plans.items():
         assert ("LLAMA_SPEC_DEPTH_LOAD=3:1" in summary) == name.startswith(
             ("rtx5080", "prompt_cache_over")
