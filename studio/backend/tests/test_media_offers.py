@@ -291,6 +291,7 @@ def test_h3_on_a_radeon_leads_with_what_its_load_accepts(
     target = _target("rocm")
     first = _offers(target)[H3][0][0]
     assert first == (FAST if loads else GGUF)
+    # None: it loads, and the card is too small for the usual clip.
     assert _h3_load_refuses(monkeypatch, target) is (loads is False)
 
 
