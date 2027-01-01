@@ -19,6 +19,7 @@ from functools import lru_cache, partial, wraps
 from typing import Any, Iterable, NamedTuple, Optional, Sequence, Tuple
 
 import torch
+from torch.overrides import TorchFunctionMode
 
 try:
     from ..out_of_memory import out_of_memory_errors
@@ -419,9 +420,41 @@ def _install_packed_router_aux_mask(model) -> None:
         logging.getLogger(__name__).info(f"Unsloth: packed router aux mask not installed ({exc})")
 
 
+class _RepeatOnOneThread(TorchFunctionMode):
+    """torch.repeat_interleave wakes every OpenMP thread for two rows. Intel's OpenMP (PyTorch for Windows) lets them
+    spin for 200 ms afterwards, so one call per batch keeps all cores busy and slows the launches of a GPU training."""
+
+    def __torch_function__(
+        self,
+        func,
+        types,
+        args = (),
+        kwargs = None,
+    ):
+        if (
+            func in (torch.repeat_interleave, torch.Tensor.repeat_interleave)
+            and not kwargs
+            and len(args) == 2
+            and all(
+                type(x) is torch.Tensor and x.device.type == "cpu" and x.dim() == 1 for x in args
+            )
+        ):
+            return torch.from_numpy(args[0].numpy().repeat(args[1].numpy()))
+        return func(*args, **(kwargs or {}))
+
+
+# The mode costs every torch call of a batch a few microseconds, and PyTorch for Linux gains nothing from it.
+_OPENMP_THREADS_SPIN = sys.platform != "linux"
+
+
+def _quiet_cpu_threads():
+    return _RepeatOnOneThread() if _OPENMP_THREADS_SPIN else contextlib.nullcontext()
+
+
 # Functions of the module, since a spawned dataloader worker gets the collator pickled.
 def _collate_with_lengths(collator, torch_call, sequence_lengths_key, examples: Sequence[dict]):
-    batch = torch_call(examples)
+    with _quiet_cpu_threads():
+        batch = torch_call(examples)
     if examples and isinstance(examples[0], dict):
         seq_lengths: list[int] = []
         for example in examples:
@@ -458,7 +491,8 @@ def _collate_padding_free(collator, torch_call, examples: Sequence[dict]):
                 collated[index] = {**example, "seq_lengths": lengths}
             seq_lengths.extend(lengths)
 
-    batch = torch_call(collated)
+    with _quiet_cpu_threads():
+        batch = torch_call(collated)
     if seq_lengths:
         batch["packed_seq_lengths"] = torch.tensor(
             seq_lengths,
