@@ -50,8 +50,8 @@ def enabled() -> bool:
 
 
 def _commit_is_short(needs: int) -> bool:
-    from .diffusion_memory import _windows_commit_room_read_mib
-    room = _windows_commit_room_read_mib()
+    from .diffusion_memory import _windows_commit_room_for_blocks_mib
+    room = _windows_commit_room_for_blocks_mib()
     return room is not None and room << 20 < needs
 
 

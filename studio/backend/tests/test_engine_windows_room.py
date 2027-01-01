@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import sys
 import threading
 import types
 
@@ -37,7 +38,7 @@ def pc(monkeypatch):
         dit, te, vae = SIZES[family]
         sizes = {"dit": dit, "te": te, "vae": vae}
         monkeypatch.setattr(sd_cpp_multigpu, "file_mib", lambda path: sizes.get(path, 0))
-        monkeypatch.setattr(dm, "_windows_commit_room_read_mib", lambda: room)
+        monkeypatch.setattr(dm, "_windows_commit_room_for_blocks_mib", lambda: room)
         monkeypatch.setattr(diffusion_small_host, "host_ram_mib", lambda *_a: (64_000, ram))
         monkeypatch.setattr(diffusion_small_host, "host_commit_mib", lambda: None)
         monkeypatch.setattr("utils.hardware.get_parent_visible_gpu_ids", lambda: [*range(cards)])
@@ -132,9 +133,9 @@ def test_every_other_load_keeps_its_flags(pc, monkeypatch):
     assert pc(9_000, cards = 2)() == ()
     assert pc(9_000, cards = 2)(ordinal = 0) != ()
     flags = pc(9_000)
-    monkeypatch.setattr(dm, "_windows_commit_room_read_mib", lambda: None)
+    monkeypatch.setattr(dm, "_windows_commit_room_for_blocks_mib", lambda: None)
     assert flags() == ()
-    monkeypatch.setattr(dm, "_windows_commit_room_read_mib", lambda: 9_000)
+    monkeypatch.setattr(dm, "_windows_commit_room_for_blocks_mib", lambda: 9_000)
     monkeypatch.setattr(sd_cpp_backend, "_unmeasured_card_free_mib", lambda *_a: (None, None))
     assert flags() == ()
 
@@ -228,11 +229,29 @@ def test_no_placement_needs_more_than_the_most(pc, family):
     assert max(needs) <= windows_room.most(weights)
 
 
-@pytest.mark.parametrize("state, read", [((8_000, False), 20_000), ((0, True), None), (None, None)])
-def test_a_page_file_that_was_not_read_may_still_grow(monkeypatch, state, read):
+@pytest.mark.parametrize("state", [(0, True), None])
+def test_a_page_file_that_was_not_read_counts_with_its_present_size(monkeypatch, state):
     from core.inference import llama_cpp
+    from utils import host_memory
 
-    pagefile = state and llama_cpp._WindowsPagefile("custom", *state)
-    monkeypatch.setattr(dm, "_windows_commit_room_for_blocks_mib", lambda: 20_000)
+    monkeypatch.delenv(dm.WINDOWS_COMMIT_BLOCKS_ENV, raising = False)
+    monkeypatch.setattr(dm.sys, "platform", "win32")
+    pagefile = state and llama_cpp._WindowsPagefile("system", *state)
+    monkeypatch.setattr(host_memory, "windows_commit_mib", lambda: (12_000, 20_000))
     monkeypatch.setattr(llama_cpp, "_windows_pagefile_state", lambda: pagefile)
-    assert dm._windows_commit_room_read_mib() == read
+    assert dm._windows_commit_room_for_blocks_mib() == 12_000
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason = "reads the memory of a real Windows")
+def test_windows_itself_says_what_is_free(pc, monkeypatch):
+    monkeypatch.delenv(dm.WINDOWS_COMMIT_BLOCKS_ENV, raising = False)
+    read = dm._windows_commit_room_for_blocks_mib
+    room = read()
+    assert room
+    for share, moved in ((20, False), (1, True)):
+        flags = pc(0)
+        monkeypatch.setattr(dm, "_windows_commit_room_for_blocks_mib", read)
+        monkeypatch.setattr(
+            sd_cpp_multigpu, "file_mib", lambda path, n = share: room // n if path else 0
+        )
+        assert ("--mmap" in flags(OFFLOAD)) is moved

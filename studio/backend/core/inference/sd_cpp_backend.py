@@ -4404,7 +4404,7 @@ def _commit_saving_flags(
     ordinal: Optional[int] = None,
 ) -> tuple[str, ...]:
     from . import sd_cpp_windows_room as windows_room
-    from .diffusion_memory import _windows_commit_room_read_mib
+    from .diffusion_memory import _windows_commit_room_for_blocks_mib
     from .diffusion_small_host import host_ram_mib
     from .llama_cpp import _NVIDIA_GPU_NAME_RE
     from utils.hardware import get_parent_visible_gpu_ids
@@ -4412,7 +4412,9 @@ def _commit_saving_flags(
 
     try:
         # PyTorch for Radeon also calls its device "cuda".
-        if (device == "cuda" and hw.IS_ROCM) or (room := _windows_commit_room_read_mib()) is None:
+        if (device == "cuda" and hw.IS_ROCM) or (
+            room := _windows_commit_room_for_blocks_mib()
+        ) is None:
             return ()
         weights = windows_room.weights_of(files, family)
         beside = windows_room.ENGINE_MIB[device] + windows_room.RESERVE_MIB
@@ -4446,7 +4448,7 @@ def _commit_saving_flags(
         needs += beside
         deadline = time.monotonic() + _RAM_SETTLE_S
         while room < needs and time.monotonic() < deadline and not cancel_event.wait(0.25):
-            if (room := _windows_commit_room_read_mib()) is None:
+            if (room := _windows_commit_room_for_blocks_mib()) is None:
                 return ()
         if room >= needs:
             return ()

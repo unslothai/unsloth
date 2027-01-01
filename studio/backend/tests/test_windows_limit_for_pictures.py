@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import sys
 import types
 
 import pytest
@@ -420,6 +421,19 @@ def test_the_picked_card_decides(pc, engine):
     assert engine(card_mib = cards, gpu_ordinal = 0) == "diffusers"
 
 
-def test_a_page_file_that_was_not_read_keeps_pytorch(pc, engine):
+def test_a_page_file_that_was_not_read_counts_with_its_present_size(pc, engine):
     pc(20_000, unread = True)
+    assert engine() == "sd_cpp"
+    pc(40_000, unread = True)
     assert engine() == "diffusers"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason = "reads the memory of a real Windows")
+def test_windows_itself_says_what_is_free(engine, host, monkeypatch):  # noqa: F811
+    monkeypatch.delenv(dm.WINDOWS_COMMIT_BLOCKS_ENV, raising = False)
+    limit = dm._windows_commit_room_for_blocks_mib() + diffusion_windows_room._own_mib()
+    for draws, takes in ((limit + 16_384, "sd_cpp"), (limit // 2, "diffusers")):
+        borders = {"flux.2-klein-4b": draws}
+        monkeypatch.setattr(diffusion_windows_room, "_PYTORCH_DRAWS_MIB", borders)
+        monkeypatch.setattr(diffusion_windows_room, "_ENGINE_DRAWS_MIB", 1_000)
+        assert engine() == takes

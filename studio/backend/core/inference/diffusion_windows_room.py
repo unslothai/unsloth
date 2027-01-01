@@ -102,8 +102,11 @@ def engine_instead(
     draws = _PYTORCH_DRAWS_MIB.get(_leaf(repo_id))
     if draws is None or not _is_q4_k_m(gguf_filename):
         return False
-    limit = _limit_mib()
-    if limit is None or not _ENGINE_DRAWS_MIB <= limit[2] + _own_mib() < draws:
+    from .diffusion_memory import _windows_commit_room_for_blocks_mib
+
+    # A page file whose growth was not read counts with its present size.
+    room = _windows_commit_room_for_blocks_mib()
+    if room is None or not _ENGINE_DRAWS_MIB <= room + _own_mib() < draws:
         return False
     return 0 < (read_card_mib() or 0) <= _CARD_16_GB
 
