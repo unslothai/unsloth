@@ -340,3 +340,62 @@ def test_source_dir_uses_local_dirs_and_never_asks_the_hub_for_a_path(tmp_path, 
     (tmp_path / "ns" / "repo").write_text("")
     assert convert._source_dir("ns/repo") == str(tmp_path / "hub")
     assert asked[-1] == "ns/repo"
+
+
+@pytest.mark.parametrize("prefix", ["", "model."])
+@pytest.mark.parametrize("one_scale_per", ["row", "tensor", "block", "exponent"])
+def test_experts_of_an_fp8_export_are_multiplied_by_their_scales(
+    tmp_path, cache_root, prefix, one_scale_per
+):
+    src = tmp_path / "export"
+    os.makedirs(src)
+    with open(src / "config.json", "w") as f:
+        json.dump({"model_type": "deepseek_v41", "hidden_size": 4}, f)
+    generator, want, stored = torch.Generator().manual_seed(0), {}, {}
+    for expert in range(2):
+        for which, shape in (("w1", (6, 4)), ("w3", (6, 4)), ("w2", (4, 6))):
+            weight = torch.randn(shape, generator = generator)
+            if one_scale_per == "row":
+                scale = weight.abs().amax(1, keepdim = True)
+            elif one_scale_per == "tensor":
+                scale = weight.abs().max()[None]
+            else:
+                scale = weight.reshape(shape[0] // 2, 2, shape[1] // 2, 2).abs().amax((1, 3))
+            scale = (scale / 448).to(torch.bfloat16)
+            if one_scale_per == "exponent":
+                scale = scale.float().log2().ceil()
+                saved, scale = (scale + 127).to(torch.uint8), scale.exp2()
+            else:
+                saved = scale
+            full = scale.float()
+            if full.dim() == 2 and full.shape[1] > 1:
+                full = full.repeat_interleave(2, 0).repeat_interleave(2, 1)
+            codes = (weight / full).to(torch.float8_e4m3fn)
+            want[expert, which] = (codes.float() * full).to(torch.bfloat16)
+            name = f"{prefix}layers.0.ffn.experts.{expert}.{which}.weight"
+            stored.update({name: codes, name + "_scale": saved})
+    shards = {
+        "a.safetensors": {k: v for k, v in stored.items() if k.endswith(".weight")},
+        "b.safetensors": {k: v for k, v in stored.items() if not k.endswith(".weight")},
+    }
+    for shard, tensors in shards.items():
+        safetensors_torch.save_file(tensors, str(src / shard))
+    with open(src / "model.safetensors.index.json", "w") as f:
+        json.dump({"weight_map": {k: shard for shard, x in shards.items() for k in x}}, f)
+
+    made = convert.convert_released_checkpoint(str(src))
+    tensors = _read_converted(made)
+
+    experts = "model.layers.0.mlp.experts."
+    assert set(tensors) == {experts + "gate_up_proj", experts + "down_proj"}
+    for expert in range(2):
+        gate_up = torch.cat([want[expert, "w1"], want[expert, "w3"]])
+        assert torch.equal(tensors[experts + "gate_up_proj"][expert], gate_up)
+        assert torch.equal(tensors[experts + "down_proj"][expert], want[expert, "w2"])
+
+    marker = os.path.join(made, ".unsloth_converted")
+    finished = os.stat(marker).st_mtime_ns
+    assert convert.convert_released_checkpoint(str(src)) == made
+    assert os.stat(marker).st_mtime_ns == finished
+    open(marker, "w").close()
+    assert convert.convert_released_checkpoint(str(src)) == made and os.path.getsize(marker) > 0

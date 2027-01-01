@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from packaging.version import Version
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_trl_fake_train_cpu import (  # noqa: E402, F401
@@ -31,6 +32,10 @@ def _trainer(name, tmp_path, **more):
     import trl
     from datasets import Dataset
 
+    if Version(trl.__version__) < Version("0.20.0"):
+        pytest.skip(
+            "this TRL reads pad_token from the processor itself, and Unsloth's GRPO needs 0.20"
+        )
     if name in ("DPO", "KTO") and trl.__version__.startswith("0."):
         pytest.skip("this TRL reads text rows with a tokenizer only")
     model, tokenizer = _load_plain()
