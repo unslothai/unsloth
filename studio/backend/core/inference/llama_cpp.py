@@ -17743,6 +17743,7 @@ def _argv_fit_on_max_target(cmd: Sequence[str], env: Mapping[str, str], max_mib:
 # unslothai/llama.cpp CPU expert pool: persistent workers compute the CPU share of misses beside the GPU.
 _MOE_CPU_POOL_ENV = "UNSLOTH_MOE_CPU_POOL"
 _LLAMA_MOE_CPU_POOL_ENV = "LLAMA_MOE_CPU_POOL"
+_LLAMA_MOE_CPU_POOL_THREADS_ENV = "LLAMA_MOE_CPU_POOL_THREADS"
 # 0 lets the pool's workers change CPU: when pinned, other work fixed to one of their CPUs stalls every job.
 _GGML_CPU_EXPERT_PIN_ENV = "GGML_CPU_EXPERT_PIN"
 # llama.cpp LLAMA_MOE_CPU_MISS computes expert-cache misses on a CPU pool; output is not bit-identical.
@@ -17751,6 +17752,8 @@ _LLAMA_MOE_CPU_MISS_ENV = "LLAMA_MOE_CPU_MISS"
 _LLAMA_MOE_CPU_POOL_PROMOTE_ENV = "LLAMA_MOE_CPU_POOL_PROMOTE"
 _MOE_CPU_MISS_PROMOTE = "4"
 _MOE_CPU_MISS_MIN_CORES = 8
+_MOE_CPU_POOL_FREE_CORES = 3
+_MOE_CPU_POOL_MAX_WORKERS = 8
 
 
 # Opt-in because ROCm CPU misses (unslothai/llama.cpp#799) decode slower on an RX 9060 XT.
@@ -17795,6 +17798,29 @@ def _cpu_free_for_moe_misses(min_cores: int = _MOE_CPU_MISS_MIN_CORES) -> bool:
         return _restricted_cpu_count(len(os.sched_getaffinity(0)), logical) is None
     except OSError:
         return False
+
+
+def _moe_cpu_pool_workers() -> Optional[int]:
+    """Workers to ask for on a CPU without hyper-threading, else None.
+
+    llama.cpp takes every core but one. Without a second thread per core the server's own threads then push workers
+    aside and each expert waits for them: 53 to 99 instead of 20 ms a token on 8 cores, 140 instead of 9 ms on 20.
+    """
+    try:
+        import psutil
+        cores, logical = psutil.cpu_count(logical = False), os.cpu_count()
+        if (
+            not cores
+            or cores != logical
+            # llama.cpp starts no workers on a part of the CPUs unless a number is set.
+            or _restricted_cpu_count(len(os.sched_getaffinity(0)), logical) is not None
+        ):
+            return None
+    except Exception:  # noqa: BLE001
+        return None
+    # The workers share each expert in equal parts, so none may run on a slower core.
+    fast = _moe_cpu_miss_physical_cores() or cores
+    return max(1, min(cores - _MOE_CPU_POOL_FREE_CORES, fast, _MOE_CPU_POOL_MAX_WORKERS))
 
 
 def _argv_moe_cache_auto(cmd: Sequence[str]) -> bool:
@@ -18138,13 +18164,15 @@ def _cuda_pin_env(
         added[_LLAMA_MOE_CPU_MISS_ENV] = "1"
         if _LLAMA_MOE_CPU_POOL_PROMOTE_ENV not in env:
             added[_LLAMA_MOE_CPU_POOL_PROMOTE_ENV] = _MOE_CPU_MISS_PROMOTE
-    if (
-        _LLAMA_MOE_CPU_POOL_ENV in added
-        and _GGML_CPU_EXPERT_PIN_ENV not in env
-        # CPU misses run the pool with other worker defaults, measured only pinned.
-        and added.get(_LLAMA_MOE_CPU_MISS_ENV, env.get(_LLAMA_MOE_CPU_MISS_ENV)) in (None, "", "0")
-    ):
-        added[_GGML_CPU_EXPERT_PIN_ENV] = "0"
+    # CPU misses run the pool with other worker defaults, measured only pinned.
+    if _LLAMA_MOE_CPU_POOL_ENV in added and added.get(
+        _LLAMA_MOE_CPU_MISS_ENV, env.get(_LLAMA_MOE_CPU_MISS_ENV)
+    ) in (None, "", "0"):
+        if _GGML_CPU_EXPERT_PIN_ENV not in env:
+            added[_GGML_CPU_EXPERT_PIN_ENV] = "0"
+        workers = _moe_cpu_pool_workers() if _LLAMA_MOE_CPU_POOL_THREADS_ENV not in env else None
+        if workers:
+            added[_LLAMA_MOE_CPU_POOL_THREADS_ENV] = str(workers)
     qwen38_spilled_mtp = (
         qwen38_gqa6
         and (gpu_total_mib or 0) >= _QWEN38_PACK_MIN_TOTAL_MIB
