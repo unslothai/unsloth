@@ -526,8 +526,20 @@ class InBackwardOptimizer(torch.optim.Optimizer):
             if _compiling():
                 return
             opt = ref()
-            if opt is not None and opt._armed and not _in_backward_pass() and not _in_block_trial():
-                opt._calls[id(module)] = opt._calls.get(id(module), 0) + 1
+            if opt is None or not opt._armed or _in_backward_pass() or _in_block_trial():
+                return
+            if module is opt._root():
+                opt._no_grad = not torch.is_grad_enabled()
+            if opt._no_grad or torch.is_inference_mode_enabled():
+                return
+            opt._calls[id(module)] = opt._calls.get(id(module), 0) + 1
+
+        def leave(module, args, output):
+            if _compiling():
+                return
+            opt = ref()
+            if opt is not None:
+                opt._no_grad = False
 
         owners, within = {}, {}
 
@@ -546,6 +558,10 @@ class InBackwardOptimizer(torch.optim.Optimizer):
             return holds
 
         walk(model, ())
+        # GRPO answers and scores without gradients inside the training step: not a second use of the weights.
+        # Asked once per model call, since reentrant checkpointing also runs its blocks without gradients.
+        self._root, self._no_grad = weakref.ref(model), False
+        self._handles.append(model.register_forward_hook(leave, always_call = True))
         self._owners = {k: (tuple(v), tuple(within[k])) for k, v in owners.items()}
 
     def _reused(self, p):

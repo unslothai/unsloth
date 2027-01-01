@@ -1178,6 +1178,35 @@ class _Trial(torch.nn.Module):
         return self.head(torch.tanh(self.proj(x))).square().mean()
 
 
+@pytest.mark.parametrize("before", ["a forward", "generate", "a stopped forward"])
+@pytest.mark.parametrize("checkpointing", [False, True])
+def test_generating_inside_the_step_is_not_a_reuse(af, before, checkpointing):
+    """GRPO answers and scores inside the training step: every gradient is still freed inside backward."""
+    model = _tiny_model().float().train()
+    if checkpointing:
+        model.gradient_checkpointing_enable({"use_reentrant": True})
+        model.enable_input_require_grads()
+    wrapper = af.InBackwardOptimizer(torch.optim.AdamW(model.parameters(), lr = 1e-3))
+    wrapper._watch_reuse(model)
+    ids = torch.randint(3, 96, (2, 12))
+    with wrapper.armed():
+        if before == "generate":
+            model.generate(ids, max_new_tokens = 3, pad_token_id = 0)
+        else:
+            stop = before == "a stopped forward"
+            with torch.no_grad(), pytest.raises(ValueError) if stop else torch.no_grad():
+                model(ids, labels = torch.zeros(3, 1) if stop else None)
+        model(input_ids = ids, labels = ids).loss.backward()
+        held = [n for n, p in model.named_parameters() if p.grad is not None]
+    wrapper.step()
+    assert held == ["model.embed_tokens.weight"], held  # tied to the output layer: two gradients
+    with wrapper.armed():  # two forwards with gradients are still one step, at the end
+        loss = sum(model(input_ids = ids, labels = ids).loss for _ in range(2))
+        loss.backward()
+        assert all(p.grad is not None for p in model.parameters())
+    wrapper.step()
+
+
 def test_a_block_trial_forward_is_not_a_reuse(af, monkeypatch):
     import sys
     import types
