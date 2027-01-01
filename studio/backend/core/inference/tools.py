@@ -17784,16 +17784,17 @@ def document_excerpt(document: str, conversation: list[dict], rag_scope: dict | 
     found = build_rag_autoinject(conversation, scope, passages_only = True)
     if not found:
         return ""
+    from core.rag.tool import render_sources
+
     chunks = _document_chunks(document)
     kept: dict[int, str] = {}
-    for head, passage in _document_chunks(found["messages"][1]["content"]):
+    # In full: the passage that holds a shared line may be missing from this document.
+    for head, passage in _document_chunks(render_sources(found["sources"])):
         place = head.partition(" source=")[2]
         same = [
             i
             for i, (at, body) in enumerate(chunks)
-            if body.strip()
-            and passage.endswith(body.lstrip())
-            and at.partition(" source=")[2] == place
+            if body and passage.endswith(body) and at.partition(" source=")[2] == place
         ]
         if same:
             kept[max(same, key = lambda i: len(chunks[i][1]))] = passage
@@ -18530,6 +18531,7 @@ def _build_rag_autoinject(
 
     built = _document_exchange(query, text, sources)
     logger.info("RAG auto-inject: %d passage(s)", len(sources))
+    built["sources"] = sources
     built["whole_document"] = whole_document
     built["earlier_copies"] = copies if whole_document else []
     built["long"] = long_document
