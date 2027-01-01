@@ -72,7 +72,6 @@ def test_what_the_import_built_is_frozen_only_in_studios_own_process(monkeypatch
     threshold = gc.get_threshold()
     try:
         exec(block, {"sys": sys})
-        # Python 3.12 alone counts about 375 after a full collection.
         assert (gc.get_freeze_count() > 2048) is frozen
         assert gc.get_threshold() == threshold
     finally:

@@ -14,7 +14,6 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _SCOPE_PATH = os.path.join(_ROOT, "unsloth", "models", "_gc_train_scope.py")
 _UTILS_PATH = os.path.join(_ROOT, "unsloth", "models", "_utils.py")
 
-# Python 3.12 counts its ~375 immortal objects as frozen after every full collection, and one can run at any time.
 _IMMORTAL = 2048 if sys.version_info[:2] == (3, 12) else 0
 
 

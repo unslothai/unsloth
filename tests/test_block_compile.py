@@ -3699,7 +3699,7 @@ def test_route_fla_kernel_sees_a_frozen_heap(monkeypatch):
     # Trainer gc.freeze()s the heap before routing, and gc.get_referrers skips frozen objects.
     import gc
 
-    if gc.get_freeze_count() > 2048:  # Python 3.12 alone counts about 375 after a full collection
+    if gc.get_freeze_count() > 2048:
         pytest.skip("the heap is already frozen")
     M = _load()
     chunk = types.ModuleType("fake_frozen.fla.ops.gated_delta_rule.chunk")

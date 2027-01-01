@@ -54,7 +54,6 @@ def _log(run):
 
 
 def _running_log(run, timeout = 60):
-    """The output of a run that is still going: another run can end before this one has printed."""
     end = time.monotonic() + timeout
     while not (os.path.exists(run.log) and _log(run).endswith("\n")):
         assert (

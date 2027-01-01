@@ -9,7 +9,6 @@ import torch._dynamo.trace_rules as trace_rules  # noqa: E402
 
 @pytest.fixture(scope = "module")
 def rules_cleared():
-    # Importing the cross entropy losses, and some tests, leave them cleared like this.
     trace_rules.get_torch_obj_rule_map.cache_clear()
 
 

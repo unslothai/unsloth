@@ -169,7 +169,7 @@ def test_the_gallery_keeps_the_real_size_and_no_name_from_the_request(
     serve, fake_runtime, tmp_path
 ):
     client = serve(_pytorch(tmp_path, KLEIN))
-    # A name of its own: the folder searched below also holds the files of other tests.
+    # Unique: the folder searched below also holds other tests' files.
     name = f"from_the_request_{uuid.uuid4().hex}"
     files = [("image", (f"../../{name}.png", _png(), "image/png"))]
     response = _edit(client, files)

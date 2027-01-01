@@ -5750,7 +5750,6 @@ def _route_fla_kernel():
 def _gc_thawed_standalone():
     import gc
 
-    # Python 3.12 alone counts about 375 after a full collection.
     frozen = gc.get_freeze_count() > 2048
     if frozen:
         gc.unfreeze()
