@@ -4028,6 +4028,14 @@ def _run_mlx_training(
             eval_dataset, max_seq_length = None, vocab_size = _mlx_vocab_size(model), mlx = True
         )
 
+    if not is_vlm:
+        from utils.datasets.format_detection import without_columns_read_before_text
+
+        raw = format_type == "raw" or dataset_final_format == "raw_text"
+        masks = not raw and config.get("train_on_completions", False)
+        dataset = without_columns_read_before_text(dataset, masks)
+        eval_dataset = without_columns_read_before_text(eval_dataset, masks)
+
     requested_max_steps = config.get("max_steps", 0) or 0
     num_epochs = config.get("num_epochs", 3)
     max_seq_length = config.get("max_seq_length", 2048)

@@ -80,10 +80,13 @@ def _conversion_rules():
     ]
 
 
-def _register_conversions():
+def _register_conversions(subclass = None):
     """transformers applies rules per submodule, so register each rule once."""
     try:
-        from transformers.conversion_mapping import register_checkpoint_conversion_mapping
+        from transformers.conversion_mapping import (
+            get_checkpoint_conversion_mapping,
+            register_checkpoint_conversion_mapping,
+        )
     except Exception:
         return False
     try:
@@ -97,6 +100,8 @@ def _register_conversions():
     register_checkpoint_conversion_mapping("deepseek_v41_text", text, overwrite = True)
     for key in ("DeepseekV41ForCausalLM", "DeepseekV41TextForCausalLM"):
         register_checkpoint_conversion_mapping(key, _conversion_rules_head(), overwrite = True)
+    if subclass is not None and get_checkpoint_conversion_mapping(subclass) is None:
+        register_checkpoint_conversion_mapping(subclass, _conversion_rules_head())
     return True
 
 

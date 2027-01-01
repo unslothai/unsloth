@@ -678,6 +678,7 @@ def _upsert_custom_generation_preset(
     kind: Literal["image", "video", "training"],
     payload: ImageGenerationPreset | VideoGenerationPreset | TrainingPreset,
     copy: bool = False,
+    create_only: bool = False,
 ) -> dict[str, bool | str]:
     try:
         schema = type(payload)
@@ -686,6 +687,7 @@ def _upsert_custom_generation_preset(
             payload.model_dump(),
             lambda stored: _validated_readable_model(schema, stored) is not None,
             copy = copy,
+            create_only = create_only,
         )
     except ValueError as exc:
         raise HTTPException(status_code = 409, detail = str(exc)) from exc
@@ -697,8 +699,9 @@ def upsert_custom_image_generation_preset(
     payload: ImageGenerationPreset,
     current_subject: str = Depends(get_current_subject),
     copy: bool = False,
+    create_only: bool = False,
 ) -> dict[str, bool | str]:
-    return _upsert_custom_generation_preset("image", payload, copy)
+    return _upsert_custom_generation_preset("image", payload, copy, create_only)
 
 
 @_account_settings_router.put("/generation-presets/video/custom")
@@ -706,8 +709,9 @@ def upsert_custom_video_generation_preset(
     payload: VideoGenerationPreset,
     current_subject: str = Depends(get_current_subject),
     copy: bool = False,
+    create_only: bool = False,
 ) -> dict[str, bool | str]:
-    return _upsert_custom_generation_preset("video", payload, copy)
+    return _upsert_custom_generation_preset("video", payload, copy, create_only)
 
 
 @_account_settings_router.put("/generation-presets/training/custom")
@@ -715,8 +719,9 @@ def upsert_custom_training_preset(
     payload: TrainingPreset,
     current_subject: str = Depends(get_current_subject),
     copy: bool = False,
+    create_only: bool = False,
 ) -> dict[str, bool | str]:
-    return _upsert_custom_generation_preset("training", payload, copy)
+    return _upsert_custom_generation_preset("training", payload, copy, create_only)
 
 
 @_account_settings_router.delete("/generation-presets/{kind}/custom")

@@ -201,6 +201,7 @@ def saving(monkeypatch, tmp_path):
         nullcontext = contextlib.nullcontext,
         ExitStack = contextlib.ExitStack,
         logger = SimpleNamespace(warning_once = lambda *args: None),
+        _dtype_to_load_a_save_in = lambda model, state_dict, dtype: None,
         unsloth_save_model = lambda *args, **kwargs: (
             records["adapter_saves"].append({"args": args, "kwargs": kwargs}),
             (kwargs.get("save_directory"), None),

@@ -747,7 +747,7 @@ class Cell:
     compile: Optional[str]
     note: str = ""
     min_torch: Optional[tuple] = None
-    long_runs: bool = False  # compiles only with compile_from_steps(trainer) steps ahead
+    long_runs: bool = False  # compiles only with compile_from_steps(trainer, layers) steps ahead
 
     def covers(self, query: Query) -> bool:
         if self.min_torch is not None and tuple(query.torch) < self.min_torch:
@@ -763,9 +763,10 @@ _GLOO = "tests/test_parallel_cp_compose_gloo.py::"
 BLOCK_COMPILE_TORCH = (2, 13)
 
 
-def compile_from_steps(trainer: str) -> int:
-    """Optimizer steps that pay back compiling under a pipeline; generation leaves a step little to gain."""
-    return 500 if trainer in ("grpo", "other_rl") else 150
+def compile_from_steps(trainer: str, layers: int) -> int:
+    """Optimizer steps that pay back compiling under a pipeline: each layer saves time, more layers compile no longer."""
+    saved = {"sft": 5000, "dpo": 10000, "kto": 10000, "orpo": 10000}.get(trainer, 15000)
+    return -(-saved // max(layers, 1))
 
 
 _UNSLOTH_GC = "Unsloth's checkpoint (path A and path B): " + _GLOO
@@ -2712,7 +2713,12 @@ def settle_pipeline_moe_defaults(
         if pipeline and cell.long_runs and trainer is not None:
             # Until train() knows the steps ahead (pp_env._compile_long_runs).
             pause_block_compile(model, True)
-            trainer.__dict__["_unsloth_compile_from_steps"] = compile_from_steps(query.trainer)
+            from .models.pp_native import _text_config
+
+            layers = getattr(_text_config(model), "num_hidden_layers", None) or 1
+            trainer.__dict__["_unsloth_compile_from_steps"] = compile_from_steps(
+                query.trainer, layers
+            )
         return False
     if cell_status(dataclasses.replace(query, compile = "eager"))[0] != "supported":
         return False  # something else is unsupported too: check() names it
