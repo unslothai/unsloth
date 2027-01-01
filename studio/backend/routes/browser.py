@@ -1774,7 +1774,7 @@ class BrowserFetchRequest(BaseModel):
     initiator: Optional[str] = Field(default = None, max_length = 8192)
     # "omit" for a page's subresources (favicons): no cookies sent or kept.
     credentials: Literal["include", "omit"] = "include"
-    # A tab's page asks for what the reader's settings refuse; a file or an icon does not.
+    # The reader's settings: a tab's page sends both, a download only the second, an icon neither.
     block_ads: bool = False
     block_harmful: bool = False
 
