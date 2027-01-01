@@ -202,12 +202,15 @@ def _b64(image):
         (dict(upscale = 2.0), "upscale", dict(strength = 0.35, upscaling = True, size = (192, 128))),
         (dict(), "reference", dict(strength = None, mask = False)),
         (dict(workflow = "edit"), "edit", dict(strength = None, mask = False)),
+        (dict(extra = True, strength = 0.6), "reference", dict(strength = None)),
     ],
 )
 def test_each_tool_runs_on_the_loaded_pipeline(flux3_backend, fields, workflow, sent):
     fields = dict(fields)
     if fields.pop("mask", False):
         fields["mask_image"] = _b64(_mask(16, 16, 60, 40))
+    if fields.pop("extra", False):
+        fields["reference_images"] = [_b64(_reference(9, (W, H)))]
     out = flux3_backend.generate(
         prompt = "a cup", steps = 16, seed = 5, init_image = _b64(_reference(8, (W, H))), **fields
     )

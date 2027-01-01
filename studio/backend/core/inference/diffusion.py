@@ -23316,9 +23316,13 @@ class DiffusionBackend:
                     )
                 else:
                     workflow = "txt2img"
-                redrawing = workflow in DEFAULT_STRENGTH and getattr(fam, "redraws_itself", False)
+                redraws_itself = getattr(fam, "redraws_itself", False)
+                redrawing = redraws_itself and workflow in DEFAULT_STRENGTH
                 if redrawing and strength is None:
                     strength = DEFAULT_STRENGTH[workflow]
+                elif redraws_itself and not redrawing:
+                    # Its one pipeline takes a strength as the order to redraw.
+                    strength = None
                 ref_resolution = None
                 if conditioned:
                     images_in = decode_condition_images(
