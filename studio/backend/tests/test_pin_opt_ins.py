@@ -2004,6 +2004,55 @@ def test_nemochonk_prompts_use_the_lent_memory_where_that_was_timed(tmp_path, mo
     assert not run()
 
 
+def test_nemochonk_on_16gb_lends_nothing_beside_a_reserve_of_the_user(tmp_path, monkeypatch):
+    names = ("LLAMA_KV_LEND", "LLAMA_MOE_PROMPT_LEND", "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK")
+    markers = ("KV lend: a MoE cache of ", "MoE cache kept (LLAMA_KV_LEND_KEEP)")
+    markers += ("LLAMA_MOE_PROMPT_LEND_FLOOR_MIB", "LLAMA_MTP_DRAFT_HEAD_EXTRA")
+    binary = _build(tmp_path, {"libllama.so.1.1.1": (*names, *markers)})
+    plan = [binary, "-m", "/m/NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf", "--model-draft"]
+    plan += ["/m/mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf", *MTP, *CACHE, "-c", "286720"]
+    plan += ["--fit", "on", "--load-mode", "none", "--parallel", "2"]
+
+    def run(
+        typed = (),
+        as_auto = None,
+        target = None,
+    ):
+        backend = lc.LlamaCppBackend.__new__(lc.LlamaCppBackend)
+        backend._architecture = "nemochonk"
+        backend._mtp_draft_gpu_backend = lambda _binary: "cuda"
+        backend._detected_gpu_free_mib, backend._detected_gpu_total_mib = (15700,), (16303,)
+        backend._single_cuda_gpu_sm = lambda _gpu: 120
+        backend._as_auto_fit_target = as_auto
+        cmd = [*plan, "--fit-target", str(target or (typed or (0, 512))[1])]
+        env = backend._pin_opt_in_spawn_env(cmd, {}, (0,), user_args = list(typed)) or {}
+        return tuple(name in env for name in names)
+
+    monkeypatch.delenv("LLAMA_ARG_FIT_TARGET", raising = False)
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    monkeypatch.setattr(lc.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    monkeypatch.setattr(
+        lc.LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 57000)
+    )
+    everything, nothing = (True, True, True), (False, False, False)
+    assert run() == everything
+    for typed in (
+        ["--fit-target", "256"],
+        ["-fitt", "512"],
+        ["--fit-target", "768"],
+        ["-fitt", "1024"],
+    ):
+        assert run(typed) == nothing, typed
+    # Auto's plan in place of the typed values leaves them out of the arguments.
+    assert run(as_auto = 512.0) == run(as_auto = 768.0, target = 768) == nothing
+    monkeypatch.setenv("LLAMA_ARG_FIT_TARGET", "768")
+    assert run() == nothing
+    monkeypatch.delenv("LLAMA_ARG_FIT_TARGET")
+    monkeypatch.setenv("UNSLOTH_MEASURED_RESERVE", "0")
+    assert run() == nothing
+
+
 def test_nemochonk_draft_head_on_the_measured_24gb_launch(tmp_path, monkeypatch):
     head, rows = "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK", "LLAMA_MTP_DRAFT_HEAD_EXTRA"
     switch = "UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD"

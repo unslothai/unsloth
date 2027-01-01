@@ -52224,6 +52224,13 @@ class LlamaCppBackend:
                 r for r in rows if r.when is not _projector_on_cpu or _moe_switch(r.switch) == "on"
             )
         margin = self._user_fit_target_margin(cmd, user_args, _pin_backend)
+        if _arch in _NEMOCHONK_ARCHS and self._nemochonk_card16_reserve_by_user(user_args):
+            lent = (
+                _nemochonk_lends_16gb,
+                _nemochonk_prompts_lend_16gb,
+                _nemochonk_draft_head_16gb,
+            )
+            rows = tuple(r for r in rows if r.when not in lent)
         if (
             rows is _PIN_OPT_INS
             and _arch in _QWEN4_ARCHS
@@ -52786,6 +52793,14 @@ class LlamaCppBackend:
             logger.debug("expert types of %s not read: %s", model, exc)
             return False
         return _GGML_TYPE_IQ4_XS in types and types <= _QWEN4_SPILL_EXPERT_TYPES
+
+    def _nemochonk_card16_reserve_by_user(self, user_args: Optional[Sequence[str]]) -> bool:
+        """Lending was timed only with the reserve, drafter buffer and floor of an automatic launch."""
+        return (
+            _moe_switch(_MEASURED_RESERVE_SWITCH) == "off"
+            or getattr(self, "_as_auto_fit_target", None) is not None
+            or fit_target_margin_in(user_args or (), os.environ) is not None
+        )
 
     def _typed_fit_target_stays(self, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
         typed = getattr(self, "_as_auto_fit_target", None)
@@ -62418,6 +62433,7 @@ class LlamaCppBackend:
                             model_path,
                             _mtp_draft_for_budget,
                         )
+                        and not self._nemochonk_card16_reserve_by_user(extra_args)
                         and not getattr(_LENT_CONTEXT_PLAN, "no_nemochonk", False)
                         and not _AS_AUTO_PLAN.no_nemochonk
                     ):
