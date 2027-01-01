@@ -270,6 +270,7 @@ import {
   missingToolNotice,
   toolForModel,
   toolForPicture,
+  workflowTabsFor,
   WORKFLOW_PLACEHOLDERS,
   EXAMPLE_SLOTS,
   WORKFLOW_SLOTS,
@@ -7212,7 +7213,14 @@ export function ImagesPage({
   const noModel = status !== null && !status.loaded && !external && !rememberedModel && busy === null;
   const upscaled = workflow === "upscale" && sourceDims ? upscaledSize(sourceDims, upscaleFactor) : null;
   const needsPaint = workflow === "inpaint" && Boolean(initImage) && !maskImage;
-  const toolProblem = missingToolNotice(workflow, supported);
+  const toolOnOtherEngine = runsHere && workflowTabsFor(status?.workflows_on_other_engine ?? []).includes(workflow);
+  const toolProblem = missingToolNotice(workflow, supported, toolOnOtherEngine);
+  const solveToolProblem = () => {
+    if (!toolOnOtherEngine) return setSelectorOpen(true);
+    const view = useCreateView.getState();
+    view.setPanelOpen(true);
+    view.setAdvancedOpen(true);
+  };
   const gateInput = {
     busy,
     presetsHydrated: imagePresets.hydrated,
@@ -9083,7 +9091,7 @@ export function ImagesPage({
                   {generateButton.notice && !loadingThere ? (
                     <p role="status" data-testid="images-generate-notice" title={generateButton.notice} className={COMPOSER_NOTE}>
                       {generateButton.notice === toolProblem ? (
-                        <button type="button" className="cursor-pointer text-right underline underline-offset-2" onClick={() => setSelectorOpen(true)}>
+                        <button type="button" className="cursor-pointer text-right underline underline-offset-2" onClick={solveToolProblem}>
                           {toolProblem}
                         </button>
                       ) : (

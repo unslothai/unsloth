@@ -272,6 +272,7 @@ from .diffusion_flux3 import (
 )
 from .diffusion_flux3 import REFERENCE_AREA as FLUX3_REFERENCE_AREA
 from .diffusion_flux3 import reference_matches as flux3_reference_matches
+from .diffusion_flux3_redraw import DEFAULT_STRENGTH
 from .diffusion_small_host import (
     INT8_DENOISER_NAMES,
     MAPPED_DENOISER_PREFIX,
@@ -21410,6 +21411,8 @@ class DiffusionBackend:
         return _no_recast_pipeline_class(pipe_cls).from_pipe(pipe, **extra)
 
     def _workflow_pipe(self, state: _LoadState, class_name: Optional[str], workflow: str) -> Any:
+        if getattr(state.family, "redraws_itself", False):
+            return state.pipe
         if not class_name:
             raise ValueError(
                 f"{workflow} is not supported for the '{state.family.name}' model family."
@@ -23121,7 +23124,16 @@ class DiffusionBackend:
                     raise ValueError(
                         "upscale_model applies only to the Upscale workflow (init_image + upscale > 1)."
                     )
-                elif getattr(fam, "reference", False) and init_image is not None:
+                elif (
+                    getattr(fam, "reference", False)
+                    and init_image is not None
+                    # A strength asks for Transform; references have none.
+                    and not (
+                        strength is not None
+                        and not reference_images
+                        and getattr(fam, "redraws_itself", False)
+                    )
+                ):
                     workflow = "reference"
                     conditioned = True
                 elif init_image is not None:
@@ -23132,6 +23144,9 @@ class DiffusionBackend:
                     )
                 else:
                     workflow = "txt2img"
+                redrawing = workflow in DEFAULT_STRENGTH and getattr(fam, "redraws_itself", False)
+                if redrawing and strength is None:
+                    strength = DEFAULT_STRENGTH[workflow]
                 ref_resolution = None
                 if conditioned:
                     images_in = decode_condition_images(
@@ -23373,6 +23388,8 @@ class DiffusionBackend:
                             )
                     if strength is not None and "strength" in call_params:
                         kwargs["strength"] = strength
+                    if redrawing and workflow == "upscale":
+                        kwargs["upscaling"] = True
                     if _hires_pass is not None and _hires_pass.latent_from is not None:
                         # Latent upscaler: the SDXL img2img pipe takes 4-channel latents as the image.
                         kwargs["image"] = diffusion_hires.upscale_latents(
@@ -26498,7 +26515,8 @@ class DiffusionBackend:
             "supports_negative_prompt": state.family.uses_negative_prompt,
             "supports_inpaint_only_masked": inpaint_class_accepts_padding_mask_crop(
                 getattr(state.family, "inpaint_pipeline_class", None)
-            ),
+            )
+            or getattr(state.family, "redraws_itself", False),
             "negative_prompt_min_guidance": _negative_prompt_guidance_threshold(state.family),
             "default_negative_prompt": _default_negative_prompt(state),
             "default_negative_prompt_workflows": list(
@@ -26694,7 +26712,7 @@ def _hires_status(fam: DiffusionFamily) -> dict[str, Any]:
         "hires_unavailable_reason": diffusion_hires.unavailable_reason(fam)
         if hires is None
         else None,
-        "upscale_models": models if getattr(fam, "img2img_pipeline_class", None) else [],
+        "upscale_models": models if "upscale" in _family_workflows(fam) else [],
     }
 
 
@@ -26751,10 +26769,11 @@ def _family_workflows(fam: DiffusionFamily) -> list[str]:
         workflows.append("reference")
     if getattr(fam, "unified_edit", False) or getattr(fam, "reference_edit", False):
         workflows.append("edit")
-    if getattr(fam, "img2img_pipeline_class", None):
+    redraws_itself = getattr(fam, "redraws_itself", False)
+    if redraws_itself or getattr(fam, "img2img_pipeline_class", None):
         workflows.append("img2img")
         workflows.append("upscale")
-    if getattr(fam, "inpaint_pipeline_class", None):
+    if redraws_itself or getattr(fam, "inpaint_pipeline_class", None):
         workflows.append("inpaint")
         if getattr(fam, "inpaint_preserves_size", True):
             workflows.append("outpaint")

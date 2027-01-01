@@ -136,6 +136,8 @@ class DiffusionFamily:
     single_file_loadable: bool = True
     img2img_pipeline_class: Optional[str] = None
     inpaint_pipeline_class: Optional[str] = None
+    # Studio's own Transform, Inpaint, Extend and Upscale on the loaded pipeline; diffusers has no class for them.
+    redraws_itself: bool = False
     controlnet_pipeline_class: Optional[str] = None
     controlnet_model_class: Optional[str] = None
     # False for FLUX.2, which scales >1MP inputs to ~1MP, so it cannot drive outpaint.
@@ -683,6 +685,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         batched_forward = True,
         reference = True,
         reference_edit = True,
+        redraws_itself = True,
         max_condition_images = 10,
         dimension_multiple = 16,
         condition_pixel_weight = 0.11,
@@ -746,6 +749,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         batched_forward = True,
         reference = True,
         reference_edit = True,
+        redraws_itself = True,
         max_condition_images = 10,
         dimension_multiple = 16,
         condition_pixel_weight = 0.11,

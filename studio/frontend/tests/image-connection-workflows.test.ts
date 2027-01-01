@@ -25,6 +25,8 @@ test("a tool the model lacks holds Generate and Queue and says why, but not whil
   assert.equal(missingToolNotice("upscale", ["create", "upscale"]), null);
   const toolProblem = missingToolNotice("upscale", ["create", "edit"]);
   assert.equal(toolProblem, "Upscale needs another model");
+  assert.equal(missingToolNotice("upscale", ["create"], true), "Upscale needs another engine: Advanced, Engine");
+  assert.equal(missingToolNotice("create", ["create"], true), null);
   const gate = (busy: string | null) =>
     generateGate({
       busy,
