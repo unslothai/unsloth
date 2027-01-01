@@ -128,6 +128,7 @@ from core.inference.sd_cpp_lora_copies import KeptLoraCopies
 from core.inference.sd_cpp_server import SdCppLatentFormatError, SdCppServer
 from loggers import get_logger
 from utils import binary_scan
+from utils.gpu_memory_events import invalidate_gpu_memory as _invalidate_gpu_memory
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 from utils.account_context import account_thread, current_account_id
 from utils.hf_cache_settings import carry_media_hub_cache
@@ -4271,6 +4272,17 @@ def _settled_host_spare_mib(
     return spare
 
 
+def _wait_for_freed_ram(files: Any, cancel_event: threading.Event) -> None:
+    """Until the next model fits, or no more of the ended server's RAM comes back."""
+    spare, flat = _offload_host_spare_mib(files), 0
+    deadline = time.monotonic() + _RAM_SETTLE_S
+    while spare is not None and spare < 0 and flat < 2 and time.monotonic() < deadline:
+        if cancel_event.wait(0.25):
+            break
+        last, spare = spare, _offload_host_spare_mib(files)
+        flat = flat + 1 if spare is None or spare < last + 64 else 0
+
+
 _SHARED_GPU_COMPUTE_MIB = 3072
 # --params-backend ends auto-fit, which would load an encoder bigger than free RAM.
 _SHARED_GPU_FLAGS = ("--clip-on-cpu", "--params-backend", "te=cpu")
@@ -5859,7 +5871,6 @@ class SdCppDiffusionBackend:
                     resident = _card_resident_flags(flags, files, binary, fam.name, read)
                 return placed, resident or flags
 
-            device, offload = _placement(*_running())
             spawn_env = off_torch.child_env() if off_torch is not None else None
 
             @functools.lru_cache(maxsize = 1)
@@ -5993,7 +6004,11 @@ class SdCppDiffusionBackend:
                 self._stop_closed_replicas(old_replicas)
                 if old_state is not None:
                     from core.inference import sd_cpp_torch_vae
+
                     sd_cpp_torch_vae.release()
+                    _invalidate_gpu_memory("sd.cpp replacement")
+                    if old_state.server is not None:
+                        _wait_for_freed_ram(files, cancel_event)
                 # Not gated on mode: the deferral can make a serverless install resolve to one-shot.
                 if self._deferred_accelerator_install:
                     self._deferred_accelerator_install = False
@@ -6005,12 +6020,8 @@ class SdCppDiffusionBackend:
                         server_binary = upgraded
                     server_accelerator = _installed_accelerator_of(server_binary)
                     engine_accelerator = _installed_accelerator_of(getattr(engine, "binary", None))
-                    device, offload = _placement(*_running())
-                elif old_state is not None and (
-                    _weights_on_card(old_state.offload_flags) or _cuda_resident(old_state)
-                ):
-                    # The first reading counted the old model's weights as used.
-                    device, offload = _placement(*_running())
+                # Before the stop above, RAM and card memory would count the old model as used.
+                device, offload = _placement(*_running())
                 # The old abort says nothing about a new checkpoint.
                 self._cpu_backend_forced = False
                 server: Optional[SdCppServer] = None
