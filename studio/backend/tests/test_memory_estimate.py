@@ -5956,6 +5956,11 @@ class TestGenerationSettingsComeFromTheLoader:
         assert mm._generation_settings({"model_type": "llama"}) == (mm.MLX_PREFILL_CHUNK, 64)
 
 
+def _cache_growth(snapshot, n_ctx, kv_bits):
+    sizing = mm._size_load(snapshot, kv_bits, None, True)
+    return mm._growth_bytes(sizing.plan, n_ctx, sizing.chunk, sizing.quant_start is not None)
+
+
 @_NEEDS_MLX
 @pytest.mark.parametrize("reported, compute", [(None, 1_035_321_999), (512, 903_201_423)])
 def test_the_estimate_prices_the_chunk_the_loader_reports(monkeypatch, reported, compute):
@@ -5963,21 +5968,23 @@ def test_the_estimate_prices_the_chunk_the_loader_reports(monkeypatch, reported,
     if reported is not None:
         from core.inference import mlx_inference as mi
         monkeypatch.setattr(mi, "mlx_prefill_chunk", lambda **kw: reported)
+    snapshot = _local_snapshot("unsloth/Qwen3-4B-Thinking-2507")
+    growth = _cache_growth(snapshot, 32768, 4)
     breakdown = mm.mlx_memory_breakdown(
-        _local_snapshot("unsloth/Qwen3-4B-Thinking-2507"),
+        snapshot,
         n_ctx = 32768,
         load_in_4bit = True,
         kv_bits = 4,
     )
-    assert breakdown is not None and breakdown.compute_bytes == compute
+    assert breakdown is not None and breakdown.compute_bytes == compute + growth
     override = mm.mlx_memory_breakdown(
-        _local_snapshot("unsloth/Qwen3-4B-Thinking-2507"),
+        snapshot,
         n_ctx = 32768,
         load_in_4bit = True,
         kv_bits = 4,
         prefill_chunk = 512,
     )
-    assert override.compute_bytes == 903_201_423
+    assert override.compute_bytes == 903_201_423 + growth
 
 
 @_NEEDS_MLX
@@ -6566,15 +6573,15 @@ def test_a_real_checkpoint_is_priced_to_the_byte(
     repo, n_ctx, kv_bits, weights, kv, compute, layers, caption, tmp_path
 ):
     _on_bfloat16_chip()
-    breakdown = mm.mlx_memory_breakdown(
-        _snapshot_or_headers(repo, tmp_path), n_ctx = n_ctx, load_in_4bit = True, kv_bits = kv_bits
-    )
+    snapshot = _snapshot_or_headers(repo, tmp_path)
+    breakdown = mm.mlx_memory_breakdown(snapshot, n_ctx = n_ctx, load_in_4bit = True, kv_bits = kv_bits)
     assert breakdown is not None
     assert (breakdown.weights_bytes, breakdown.kv_bytes) == (weights, kv)
     from unsloth_zoo.mlx.nax import nax_available
 
     unfused = _UNFUSED_HEAD_DIM_256_SCORES.get(repo, {}).get(nax_available(), 0)
-    assert breakdown.compute_bytes == compute + unfused
+    growth = _cache_growth(snapshot, n_ctx, kv_bits)
+    assert breakdown.compute_bytes == compute + unfused + growth
     assert breakdown.layer_count == layers
     assert breakdown.cache_type_kv == caption
 
@@ -6641,7 +6648,7 @@ class TestTheContextSearch:
 
 
 @_NEEDS_MLX
-@pytest.mark.parametrize("budget_gib, fitted", [(6, 18_432), (12, 61_952), (24, 149_504)])
+@pytest.mark.parametrize("budget_gib, fitted", [(6, 20_992), (12, 62_208), (24, 145_152)])
 def test_a_real_checkpoint_is_fitted_to_the_byte(budget_gib, fitted):
     _on_bfloat16_chip()
     snapshot = _local_snapshot("unsloth/Qwen3-4B-Thinking-2507")
@@ -6718,21 +6725,26 @@ def test_a_drafters_capture_window_is_what_the_prefill_keeps(
     assert mm._capture_window(drafter, "target") == kept
 
 
-@_NEEDS_MLX
-def test_a_windowed_capture_stops_growing_with_the_context():
-    sizing = mm._size_load(_local_snapshot("unsloth/Qwen3-4B-Thinking-2507"), None, None, True)
+def _sized_by_hand(plan, **over):
+    fields = {"weights": 0, "dtype": SimpleNamespace(size = 2), "plan": plan, "quant_start": None}
+    fields |= {"facts": {"whole_prompt": False, "layers": len(plan)}, "widths": (0,) * 6}
+    return mm._MlxSizing(**{**fields, "chunk": 2048, "kv_bits": None, "kv_group_size": 64, **over})
 
-    def capture(window, n_ctx):
-        priced = mm._priced_at(replace(sizing, capture = (1000, window)), n_ctx)
-        return priced.compute_bytes - mm._priced_at(sizing, n_ctx).compute_bytes
 
-    chunk = sizing.chunk
-    assert [capture(2047, n) for n in (1024, 8192, 65_536)] == [
-        1024 * 1000,
-        (2047 + chunk) * 1000,
-        (2047 + chunk) * 1000,
-    ]
-    assert capture(None, 65_536) == 65_536 * 1000
+@pytest.mark.parametrize("window, rows", [(2047, [1024, 4095, 4095]), (None, [1024, 8192, 65_536])])
+def test_a_windowed_capture_stops_growing_with_the_context(window, rows):
+    sizing = _sized_by_hand([_RECURRENT], capture = (1000, window))
+    priced = [mm._priced_at(sizing, n).compute_bytes for n in (1024, 8192, 65_536)]
+    assert priced == [1000 * n for n in rows]
+
+
+@pytest.mark.parametrize("quant_start, widest", [(None, 4096 + 2048), (0, 1152 + 1152)])
+def test_a_prefill_holds_the_outgrown_arrays_of_its_two_widest_layers(quant_start, widest):
+    plan = [_plan_entry(slope = 2048.0), _plan_entry(), _plan_entry(slope = 1024.0), _RECURRENT]
+    sizing = _sized_by_hand(plan, quant_start = quant_start)
+    # One chunk allocates the cache once; a longer prompt grows it.
+    assert mm._priced_at(sizing, 2048).compute_bytes == 0
+    assert mm._priced_at(sizing, 8192).compute_bytes == widest * (8192 + 256)
 
 
 @_NEEDS_MLX

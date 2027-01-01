@@ -1161,6 +1161,15 @@ def _kv_bytes(plan, n_ctx: int, quant_start, prefill_chunk: int):
     return _line_bytes(plan, n_ctx, prefill_chunk, quantized = True), quant_start
 
 
+def _growth_bytes(plan, n_ctx: int, prefill_chunk: int, quantized: bool) -> int:
+    """Outgrown arrays a prefill still holds: two layers' worth, measured on Metal."""
+    if n_ctx <= prefill_chunk:
+        return 0
+    slope = "quant_slope" if quantized else "slope"
+    grown = sorted(entry[slope] * _held_tokens(entry, n_ctx, prefill_chunk) for entry in plan)
+    return int(sum(grown[-2:]))
+
+
 def _config_width(value) -> int:
     if isinstance(value, bool):
         return 0
@@ -1810,6 +1819,7 @@ def _priced_at(sizing: _MlxSizing, n_ctx: int) -> Optional[MlxMemoryBreakdown]:
             sizing.kv_bits,
             sizing.kv_group_size,
         )
+        compute += _growth_bytes(sizing.plan, context, chunk, quant_boundary is not None)
         drafter_kv = _line_bytes(list(sizing.drafter_plan), context, chunk, quantized = False)
     except Exception as exc:
         logger.debug("MLX estimate could not price %s tokens: %s", n_ctx, exc)
