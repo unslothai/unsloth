@@ -85,6 +85,11 @@ export const cs = {
     lensMagnify: "Zvětšit",
     lensShrink: "Zmenšit",
   },
+  savedFile: {
+    copy: "Kopie uložena do složky {folder}",
+    named: "{name} uloženo do složky {folder}",
+    many: "Uložené soubory ve složce {folder}: {count}",
+  },
   linkMenu: {
     openInBrowser: "Otevřít v prohlížeči Unsloth",
     openExternal: "Otevřít v externím prohlížeči",
@@ -2887,9 +2892,7 @@ export const cs = {
       downloadingAllLogs: "Balení protokolů...",
       exportMaskedNote:
         "Přihlašovací údaje jsou v exportovaných souborech maskovány. U velmi velkých protokolů se zachovají jen nejnovější řádky a některé protokoly mohou být zcela vynechány; podrobnosti najdete v souboru EXPORT_WARNINGS.txt v archivu.",
-      downloadedTo: "Uloženo do {path}",
       downloadedToBrowser: "Stahování bylo zahájeno.",
-      showInFolder: "Zobrazit ve složce",
       openLogsFolder: "Otevřít složku protokolů",
       openLogsFolderFailed: "Složku protokolů se nepodařilo otevřít.",
       exportFailed: "Protokoly se nepodařilo stáhnout.",

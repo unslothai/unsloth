@@ -85,6 +85,11 @@ export const nl = {
     lensMagnify: "Vergroten",
     lensShrink: "Verkleinen",
   },
+  savedFile: {
+    copy: "Kopie opgeslagen in {folder}",
+    named: "{name} opgeslagen in {folder}",
+    many: "{count} bestanden opgeslagen in {folder}",
+  },
   linkMenu: {
     openInBrowser: "Openen in Unsloth-browser",
     openExternal: "Openen in externe browser",
@@ -2901,9 +2906,7 @@ export const nl = {
       downloadingAllLogs: "Logboeken inpakken...",
       exportMaskedNote:
         "Inloggegevens worden in de geëxporteerde bestanden gemaskeerd. Van zeer grote logboeken worden alleen de recentste regels bewaard en sommige logboeken kunnen volledig worden weggelaten; zie EXPORT_WARNINGS.txt in het archief.",
-      downloadedTo: "Opgeslagen in {path}",
       downloadedToBrowser: "Download gestart.",
-      showInFolder: "Weergeven in map",
       openLogsFolder: "Logboekmap openen",
       openLogsFolderFailed: "Kan de logboekmap niet openen.",
       exportFailed: "Kan de logboeken niet downloaden.",

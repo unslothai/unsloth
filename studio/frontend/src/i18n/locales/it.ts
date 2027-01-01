@@ -83,6 +83,11 @@ export const it = {
     lensShrink: "Riduci",
   },
 
+  savedFile: {
+    copy: "Copia salvata in {folder}",
+    named: "{name} salvato in {folder}",
+    many: "{count} file salvati in {folder}",
+  },
   linkMenu: {
     openInBrowser: "Apri nel browser di Unsloth",
     openExternal: "Apri nel browser esterno",
@@ -2465,9 +2470,7 @@ export const it = {
       downloadAllLogs: "Scarica tutti i log (.zip)",
       downloadingAllLogs: "Creazione dell'archivio...",
       exportMaskedNote: "Nei file esportati le credenziali sono mascherate. I log molto grandi conservano solo le righe più recenti e alcuni possono essere esclusi del tutto; vedi EXPORT_WARNINGS.txt nell'archivio.",
-      downloadedTo: "Salvato in {path}",
       downloadedToBrowser: "Download avviato.",
-      showInFolder: "Mostra nella cartella",
       openLogsFolder: "Apri la cartella dei log",
       openLogsFolderFailed: "Non è stato possibile aprire la cartella dei log.",
       exportFailed: "Non è stato possibile scaricare i log.",

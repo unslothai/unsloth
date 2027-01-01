@@ -86,6 +86,11 @@ export const ru = {
     lensShrink: "Уменьшить",
   },
 
+  savedFile: {
+    copy: "Копия сохранена в папку {folder}",
+    named: "{name}: сохранено в папку {folder}",
+    many: "Файлов сохранено в папку {folder}: {count}",
+  },
   linkMenu: {
     openInBrowser: "Открыть в браузере Unsloth",
     openExternal: "Открыть во внешнем браузере",
@@ -2721,9 +2726,7 @@ export const ru = {
       downloadAllLogs: "Скачать все журналы (.zip)",
       downloadingAllLogs: "Упаковка журналов...",
       exportMaskedNote: "В экспортированных файлах учётные данные скрыты. Очень большие журналы сохраняют только самые свежие строки, а некоторые могут быть исключены целиком; смотрите EXPORT_WARNINGS.txt в архиве.",
-      downloadedTo: "Сохранено в {path}",
       downloadedToBrowser: "Загрузка началась.",
-      showInFolder: "Показать в папке",
       openLogsFolder: "Открыть папку журналов",
       openLogsFolderFailed: "Не удалось открыть папку журналов.",
       exportFailed: "Не удалось скачать журналы.",

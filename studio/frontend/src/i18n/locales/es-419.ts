@@ -86,6 +86,11 @@ export const es419 = {
     lensShrink: "Reducir",
   },
 
+  savedFile: {
+    copy: "Se guardó una copia en {folder}",
+    named: "Se guardó {name} en {folder}",
+    many: "Se guardaron {count} archivos en {folder}",
+  },
   linkMenu: {
     openInBrowser: "Abrir en el navegador de Unsloth",
     openExternal: "Abrir en el navegador externo",
@@ -2898,9 +2903,7 @@ export const es419 = {
       downloadingAllLogs: "Empaquetando los registros...",
       exportMaskedNote:
         "Las credenciales se enmascaran en los archivos exportados. Los registros muy grandes conservan solo sus líneas más recientes y algunos registros pueden quedar fuera por completo; consulta EXPORT_WARNINGS.txt en el archivo comprimido.",
-      downloadedTo: "Guardado en {path}",
       downloadedToBrowser: "Se inició la descarga.",
-      showInFolder: "Mostrar en la carpeta",
       openLogsFolder: "Abrir la carpeta de registros",
       openLogsFolderFailed: "No se pudo abrir la carpeta de registros.",
       exportFailed: "No se pudieron descargar los registros.",

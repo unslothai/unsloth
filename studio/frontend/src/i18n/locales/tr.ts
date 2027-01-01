@@ -85,6 +85,11 @@ export const tr = {
     lensMagnify: "Büyüt",
     lensShrink: "Küçült",
   },
+  savedFile: {
+    copy: "Kopya {folder} klasörüne kaydedildi",
+    named: "{name}, {folder} klasörüne kaydedildi",
+    many: "{count} dosya {folder} klasörüne kaydedildi",
+  },
   linkMenu: {
     openInBrowser: "Unsloth tarayıcısında aç",
     openExternal: "Harici tarayıcıda aç",
@@ -2878,9 +2883,7 @@ export const tr = {
       downloadingAllLogs: "Günlükler paketleniyor...",
       exportMaskedNote:
         "Dışa aktarılan dosyalarda kimlik bilgileri maskelenir. Çok büyük günlüklerde yalnızca en son satırlar tutulur ve bazı günlükler tamamen dışarıda bırakılabilir; arşivdeki EXPORT_WARNINGS.txt dosyasına bakın.",
-      downloadedTo: "Kaydedildiği konum: {path}",
       downloadedToBrowser: "İndirme başladı.",
-      showInFolder: "Klasörde göster",
       openLogsFolder: "Günlükler klasörünü aç",
       openLogsFolderFailed: "Günlükler klasörü açılamadı.",
       exportFailed: "Günlükler indirilemedi.",

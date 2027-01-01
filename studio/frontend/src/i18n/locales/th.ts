@@ -85,6 +85,11 @@ export const th = {
     lensMagnify: "ขยาย",
     lensShrink: "ย่อ",
   },
+  savedFile: {
+    copy: "บันทึกสำเนาไว้ใน {folder} แล้ว",
+    named: "บันทึก {name} ไว้ใน {folder} แล้ว",
+    many: "บันทึก {count} ไฟล์ไว้ใน {folder} แล้ว",
+  },
   linkMenu: {
     openInBrowser: "เปิดในเบราว์เซอร์ Unsloth",
     openExternal: "เปิดในเบราว์เซอร์ภายนอก",
@@ -2794,9 +2799,7 @@ export const th = {
       downloadingAllLogs: "กำลังรวมบันทึก...",
       exportMaskedNote:
         "ข้อมูลรับรองถูกปิดบังในไฟล์ที่ส่งออก บันทึกที่มีขนาดใหญ่มากจะเก็บไว้เฉพาะบรรทัดล่าสุด และบันทึกบางรายการอาจไม่ถูกรวมไว้เลย ดู EXPORT_WARNINGS.txt ในไฟล์เก็บถาวร",
-      downloadedTo: "บันทึกไปที่ {path} แล้ว",
       downloadedToBrowser: "เริ่มดาวน์โหลดแล้ว",
-      showInFolder: "แสดงในโฟลเดอร์",
       openLogsFolder: "เปิดโฟลเดอร์บันทึก",
       openLogsFolderFailed: "ไม่สามารถเปิดโฟลเดอร์บันทึกได้",
       exportFailed: "ไม่สามารถดาวน์โหลดบันทึกได้",

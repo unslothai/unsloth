@@ -83,6 +83,11 @@ export const sv = {
     lensShrink: "Förminska",
   },
 
+  savedFile: {
+    copy: "En kopia sparades i {folder}",
+    named: "{name} sparades i {folder}",
+    many: "{count} filer sparades i {folder}",
+  },
   linkMenu: {
     openInBrowser: "Öppna i Unsloth-webbläsaren",
     openExternal: "Öppna i extern webbläsare",
@@ -2821,9 +2826,7 @@ export const sv = {
       downloadingAllLogs: "Packar loggar...",
       exportMaskedNote:
         "Inloggningsuppgifter maskeras i de exporterade filerna. Mycket stora loggar behåller bara sina senaste rader, och vissa loggar kan utelämnas helt; se EXPORT_WARNINGS.txt i arkivet.",
-      downloadedTo: "Sparad i {path}",
       downloadedToBrowser: "Hämtningen har startat.",
-      showInFolder: "Visa i mapp",
       openLogsFolder: "Öppna loggmappen",
       openLogsFolderFailed: "Det gick inte att öppna loggmappen.",
       exportFailed: "Det gick inte att hämta loggarna.",

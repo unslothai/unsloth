@@ -87,6 +87,11 @@ export const ja = {
     lensShrink: "縮小",
   },
 
+  savedFile: {
+    copy: "{folder} にコピーを保存しました",
+    named: "{name} を {folder} に保存しました",
+    many: "{count} 個のファイルを {folder} に保存しました",
+  },
   linkMenu: {
     openInBrowser: "Unsloth ブラウザで開く",
     openExternal: "外部ブラウザで開く",
@@ -2701,9 +2706,7 @@ export const ja = {
       downloadAllLogs: "すべてのログをダウンロード (.zip)",
       downloadingAllLogs: "ログをまとめています...",
       exportMaskedNote: "書き出したファイルでは認証情報をマスクします。非常に大きなログは直近の行だけを残し、一部のログはまったく含まれないことがあります。アーカイブ内の EXPORT_WARNINGS.txt を確認してください。",
-      downloadedTo: "{path} に保存しました",
       downloadedToBrowser: "ダウンロードを開始しました。",
-      showInFolder: "フォルダーで表示",
       openLogsFolder: "ログフォルダーを開く",
       openLogsFolderFailed: "ログフォルダーを開けませんでした。",
       exportFailed: "ログをダウンロードできませんでした。",
