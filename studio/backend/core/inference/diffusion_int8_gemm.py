@@ -1894,6 +1894,7 @@ def _plan_or_defer(
     from . import diffusion_int8_cutlass as cut
     from . import diffusion_int8_cutlass_defer as defer
     from .diffusion_int8_cutlass_preraced import confirm as _preraced_confirm
+    from .diffusion_int8_cutlass_preraced import float_scales as _float_scales
     from .diffusion_int8_cutlass_preraced import seed as _preraced_seed
 
     ready: list = []
@@ -1935,7 +1936,8 @@ def _plan_or_defer(
         settled = bool(recs) and not f16_card and _settle(index, recs)
         if recs and not settled:
             # any load honours the kill switch, so this is called for loads that are not seeded too
-            _preraced_seed(index, logger, image_load, video_load = video_load)
+            lend = _float_scales(recs) if video_load else frozenset()
+            _preraced_seed(index, logger, image_load, video_load = video_load, lend = lend)
             if video_load:
                 _preraced_confirm(index, recs, logger)
         if image_load:
