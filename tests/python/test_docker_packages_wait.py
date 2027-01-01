@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""The Docker images only take PyPI packages that have been public for three days."""
 
 import importlib.util
 import json
@@ -17,7 +16,6 @@ NOW = datetime(2026, 12, 31, tzinfo = timezone.utc)
 
 
 def _runs(name):
-    """Each RUN's shell statements, without comments and line continuations."""
     text = (DOCKER / name).read_text(encoding = "utf-8")
     text = re.sub(r"^\s*#.*\n", "", text, flags = re.M).replace("\\\n", " ")
     for line in re.findall(r"^RUN (.*)$", text, re.M):
@@ -33,8 +31,6 @@ def uv_wait():
 
 
 def _pypi(module, monkeypatch, releases):
-    """releases: {"name/version": (age in days, requirements)}"""
-
     def fetch(url):
         key = re.sub(r"https://pypi.org/pypi/(.*)/json", r"\1", url)
         if key not in releases:

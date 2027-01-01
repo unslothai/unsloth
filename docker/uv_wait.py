@@ -1,16 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Run a build command so that uv and pip only take packages public for 3 days.
-
-    uv_wait.py [PINS ...] -- uv pip install ...
-
-Used while an image is built, never inside a finished one. Our own packages never wait.
-Nor does a release that our own pins name (`transformers>=5.30.0`, hours old): that version
-is let through, and what it names in turn, but nothing uploaded after it. The pins are read
-from the command, from PINS (files, or an unslothai git URL) and from requirement files.
-A failed install never lifts the wait: whoever can make one fail could use that.
-"""
+"""Run a build command so uv and pip only take packages public for 3 days; a failed install never lifts that."""
 
 import json
 import os
@@ -27,8 +18,7 @@ WAIT_DAYS = 3
 # A release's wheels arrive over minutes to hours.
 UPLOAD_SPAN = timedelta(hours = 6)
 OURS = ("unsloth", "unsloth-zoo")
-# This index gives no upload times, and uv drops a file without one: exempt the index itself, so
-# that the same names on PyPI still wait.
+# This index has no upload times, and uv drops files without one: exempt the index, not its names.
 AMD_INDEX = "https://repo.amd.com/rocm/whl/"
 
 PIN = re.compile(
@@ -76,7 +66,6 @@ def read_pins(files, command):
 
 
 def release(pin):
-    """(first upload, requirements) of an exact version on PyPI, or None."""
     page = fetch("https://pypi.org/pypi/{}/{}/json".format(*pin))
     data = json.loads(page) if page else {}
     if not data.get("urls"):
@@ -86,7 +75,7 @@ def release(pin):
 
 
 def young_releases(todo, now):
-    """{name: cutoff} for each named version younger than the wait."""
+    """{name: cutoff} for the young releases our pins reach; uploads after the cutoff stay excluded."""
     cutoffs, seen = {}, set()
     with ThreadPoolExecutor(16) as pool:
         while todo:
@@ -106,7 +95,6 @@ def young_releases(todo, now):
 
 
 def uv_config(command, cutoffs):
-    """(uv.toml, command): an extra index of AMD moves from the command into the file."""
     packages = {name: "false" for name in OURS}
     packages.update((name, f'"{cutoff.isoformat()}"') for name, cutoff in cutoffs.items())
     table = ", ".join(f'"{name}" = {value}' for name, value in packages.items())
