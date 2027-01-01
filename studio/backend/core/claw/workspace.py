@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import os
 import re
@@ -13,7 +14,7 @@ import threading
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Callable, Iterable, Optional
 
 from core.claw import store
 from core.claw.config import _write_private, claw_home
@@ -357,6 +358,35 @@ def file_with(path: str, edits: object) -> str:
     return others[0] if len(others) == 1 else path
 
 
+_HEADING = re.compile(r"\s*#{1,6}\s")
+
+
+def _new_lines(text: str, old: str, new: str) -> list[str]:
+    """The lines of `new` without the list items that its part of the file has already. Under another heading
+    the same words are about something else."""
+    start = text.index(old)
+    above, below = [], []
+    for line in reversed(text[:start].splitlines()):
+        if _HEADING.match(line):
+            break
+        above.append(line.strip())
+    for line in text[start + len(old) :].splitlines():
+        if _HEADING.match(line):
+            break
+        below.append(line.strip())
+    lines = new.split("\n")
+    headings = [at for at, line in enumerate(lines) if _HEADING.match(line)]
+    kept = []
+    for at, line in enumerate(lines):
+        there = [
+            *(above if not headings or at < headings[0] else ()),
+            *(below if not headings or at > headings[-1] else ()),
+        ]
+        if not (line.lstrip().startswith("- ") and line.strip() in there):
+            kept.append(line)
+    return kept
+
+
 def without_repeats(path: str, edits: object) -> object:
     """Models resend the lines around an edit; a repeated line makes the next edit match twice."""
     text = _read(name) if (name := _memory_file(path)) else ""
@@ -370,12 +400,7 @@ def without_repeats(path: str, edits: object) -> object:
             else (0, 0)
         )
         if isinstance(old, str) and isinstance(new, str) and old and text.count(old) == 1:
-            there = {line.strip() for line in text.replace(old, "\n").splitlines()}
-            lines = [
-                line
-                for line in new.split("\n")
-                if not (line.lstrip().startswith("- ") and line.strip() in there)
-            ]
+            lines = _new_lines(text, old, new)
             if len(lines) < new.count("\n") + 1:
                 new = "\n".join(lines)
                 if new == old and len(edits) > 1:
@@ -516,6 +541,20 @@ def _section(text: str, heading: str) -> str:
     return rest[: following.start()] if following else rest
 
 
+# From reading the checklist until it is written: a chat can add a task while a heartbeat ticks one off.
+_checklist = threading.RLock()
+
+
+def _alone(change: Callable[[str], str]) -> Callable[[str], str]:
+    @functools.wraps(change)
+    def run(task: str) -> str:
+        with _checklist:
+            return change(task)
+
+    return run
+
+
+@_alone
 def heartbeat_add(task: str) -> str:
     task = " ".join((task or "").split())
     if not task:
@@ -527,6 +566,7 @@ def heartbeat_add(task: str) -> str:
     return f"Added heartbeat task: {task}"
 
 
+@_alone
 def heartbeat_done(task: str) -> str:
     import difflib
 

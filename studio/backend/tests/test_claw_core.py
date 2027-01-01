@@ -20,7 +20,17 @@ import pytest
 from PIL import Image
 
 from core.claw import config as claw_config
-from core.claw import conversation, delivery, history, jobs, prompt, store, tools, workspace
+from core.claw import (
+    conversation,
+    delivery,
+    history,
+    jobs,
+    memory_view,
+    prompt,
+    store,
+    tools,
+    workspace,
+)
 from core.claw import files as claw_files
 from core.inference import file_history
 from core.inference import tools as studio_tools
@@ -765,3 +775,68 @@ def test_a_discarded_retry_takes_its_conversation_along():
     store.retry_run(run["id"], store.now_ms(), "timeout", None)
     store.delete_run(run["id"])
     assert store.recent_runs(job["id"]) == [] and studio_db.get_chat_thread(thread) is None
+
+
+PEOPLE = "# People\n\n## Alice\n- Lives in Berlin.\n\n## Bob\n- Lives in Oslo.\n"
+
+
+@pytest.mark.parametrize(
+    "changed, fresh, noted",
+    [
+        (PEOPLE.replace("Berlin", "x").replace("Oslo", "Berlin").replace("x", "Oslo"), True, False),
+        (PEOPLE + "- Lives in Berlin.\n", True, False),
+        (PEOPLE + "- Likes tea.\n", False, True),
+        (PEOPLE.replace("\n\n", "\n\n\n"), False, False),
+    ],
+)
+def test_facts_that_move_to_another_heading_are_shown_anew(changed, fresh, noted):
+    workspace._write("MEMORY.md", PEOPLE)
+    assert memory_view.update("t", 65536)[0]["MEMORY.md"] == PEOPLE
+    workspace._write("MEMORY.md", changed)
+    files, note = memory_view.update("t", 65536)
+    assert (files["MEMORY.md"] == changed) == fresh and ("Likes tea" in note) == noted == bool(note)
+    assert memory_view.update("t", 65536) == (files, "")
+
+
+@pytest.mark.parametrize(
+    "old, new, kept",
+    [
+        # Of another person.
+        (
+            "- Lives in Oslo.",
+            "- Lives in Berlin.\n- Likes tea.",
+            "- Lives in Berlin.\n- Likes tea.",
+        ),
+        ("- Likes jazz.", "- Likes jazz.\n\n## Eve\n- Likes jazz.", None),
+        # The line above or below, sent along.
+        ("- Likes jazz.", "- Lives in Oslo.\n- Likes rock.", "- Likes rock."),
+        ("- Lives in Oslo.", "- Lives in Rome.\n- Likes jazz.", "- Lives in Rome."),
+    ],
+)
+def test_only_lines_of_the_same_part_are_repeats(old, new, kept):
+    workspace._write("MEMORY.md", PEOPLE + "- Likes jazz.\n")
+    edits = [
+        {"old_string": old, "new_string": new},
+        {"old_string": "# People", "new_string": "# Us"},
+    ]
+    (edit, _) = workspace.without_repeats("MEMORY.md", edits)
+    assert edit["new_string"] == (kept or new)
+
+
+def test_a_task_added_while_another_is_ticked_off_stays(monkeypatch):
+    workspace.seed_templates()
+    workspace.heartbeat_add("old task")
+    write, both = workspace._write, threading.Barrier(2)
+
+    def slow(name, text):
+        # Both have read the list by now, if nothing keeps them apart.
+        with contextlib.suppress(threading.BrokenBarrierError):
+            both.wait(0.5)
+        write(name, text)
+
+    monkeypatch.setattr(workspace, "_write", slow)
+    with ThreadPoolExecutor(2) as pool:
+        said = [pool.submit(workspace.heartbeat_add, "new task")]
+        said.append(pool.submit(workspace.heartbeat_done, "old task"))
+        assert not [one for one in said if one.result().startswith("Error")]
+    assert workspace.heartbeat_tasks() == ["new task"]

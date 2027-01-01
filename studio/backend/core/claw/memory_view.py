@@ -39,15 +39,26 @@ def _compacted_at(thread_id: str) -> Optional[list]:
     return None
 
 
+def _lines(text: str) -> list[str]:
+    return [line.rstrip() for line in text.splitlines() if line.strip()]
+
+
+def _moved(before: dict[str, str], after: dict[str, str]) -> bool:
+    """Whether lines that stay are at another place, or there another number of times: the heading above a
+    line can say whom it is about, and a note of what came and went does not show that."""
+    for name, text in after.items():
+        old, new = _lines(before.get(name, "")), _lines(text)
+        both = set(old) & set(new)
+        if [line for line in old if line in both] != [line for line in new if line in both]:
+            return True
+    return False
+
+
 def _changes(before: dict[str, str], after: dict[str, str]) -> str:
     """The lines exactly as they stand in the file: a model copies them into its next edit."""
-
-    def lines(text: str) -> list[str]:
-        return [line.rstrip() for line in text.splitlines() if line.strip()]
-
     out = []
     for name, text in after.items():
-        old, new = lines(before.get(name, "")), lines(text)
+        old, new = _lines(before.get(name, "")), _lines(text)
         for title, here, there in (("No longer in", old, new), ("Now in", new, old)):
             if changed := [line[:LINE_CHARS] for line in here if line not in there]:
                 out += [f"{title} {name}:", *changed]
@@ -86,6 +97,8 @@ def update(thread_id: str, window: Optional[int]) -> tuple[dict[str, str], str]:
         if view["told"] == now:
             return view["files"], ""
         note = _changes(view["told"], now)
+        if _moved(view["told"], now):
+            view = None
     if view is None or view["key"] != key or len(note) > NOTE_CHARS:
         view, note = {"key": key, "files": now}, ""
     views[thread_id] = {**view, "told": now}
