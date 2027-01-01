@@ -1151,7 +1151,7 @@ def _answers_beside(
     filled = [column for column, cell in sample.items() if is_filled(column, cell)]
     answers = [column for column in filled if _ANSWER_COLUMN.fullmatch(column)]
     if not answers and not _keyword_in_column("text", text_column):
-        # A number in "label" is a class, not an answer.
+        # A CSV number in "label" is a class, not an answer.
         answers = [
             column
             for column in filled
