@@ -1030,13 +1030,16 @@ def _new_auto_state():
 
 
 def _new_clock():
-    """Seconds of whole training passes, before graphs ("plain", per shape) and with them (share of "plain")."""
+    """Seconds of whole training passes: before graphs ("plain", per shape), then as a share of those, passes that
+    replay graphs ("graphs") apart from passes whose kept layers all run without them ("beside")."""
     return {
         "open": None,
         "marks": deque(),
         "uses": {},
         "plain": {},
         "graphs": [],
+        "beside": [],
+        "replayed": False,
         "done": False,
     }
 
@@ -3449,7 +3452,7 @@ def _clock_starts(auto, shape):
     """Marks the GPU at a training pass's last first-block call, until training_pass_ended()."""
     clock = auto["clock"]
     graphs = auto["phase"] == "on"
-    clock["open"] = None
+    clock["open"], clock["replayed"] = None, False
     if _SHAPE_PAYBACK <= 0 or (graphs and not clock["plain"]):  # graphs asked for, or no Trainer
         clock["done"] = True
     if clock["done"]:
@@ -3479,6 +3482,8 @@ def training_pass_ended():
     shape, graphs, mark, compiled, recorded = started
     try:
         if (compiled, recorded) == (_GRAPH_COSTS["compile"], _GRAPH_COSTS["graphs"]):
+            if graphs:
+                graphs = "graphs" if clock["replayed"] else "beside"
             clock["marks"].append((shape, graphs, mark, _gpu_mark(auto["device"])))
         while clock["marks"]:
             shape, graphs, start, end = clock["marks"][0]
@@ -3488,21 +3493,29 @@ def training_pass_ended():
             clock["marks"].popleft()
             if graphs:
                 if shape in clock["plain"]:
-                    clock["graphs"].append(seconds / statistics.median(clock["plain"][shape]))
+                    clock[graphs].append(seconds / statistics.median(clock["plain"][shape]))
             else:
                 clock["plain"].setdefault(shape, []).append(seconds)
     except Exception:
         clock["done"] = True
         return
-    if len(clock["graphs"]) < _GAIN_PASSES:
+    replayed, beside = clock["graphs"], clock["beside"]
+    if len(replayed) < _GAIN_PASSES and len(replayed) + len(beside) < 4 * _GAIN_PASSES:
         return
     clock["done"] = True
-    cut = _GAIN_PASSES // 6  # a busy host slows a pass now and then
-    share = statistics.fmean(sorted(clock["graphs"])[cut:-cut])
+    # A pass beside the graphs gains nothing, but the pool may leave it fewer kept layers: what it loses counts.
+    lost = len(beside) * max(0.0, _trimmed_mean(beside) - 1) / max(1, len(replayed))
+    share = _trimmed_mean(replayed) + lost
     if share > _GAIN_SHARE:
         _graphs_off("no gain", _NO_GAIN_NOTE.format(share))
     else:
         _auto_note(f"Unsloth: with CUDA graphs training steps take {share:.0%} of their time.")
+
+
+def _trimmed_mean(shares):
+    """A busy host slows a pass now and then."""
+    cut = len(shares) // 6
+    return statistics.fmean(sorted(shares)[cut : len(shares) - cut]) if shares else 1.0
 
 
 def _plain_passes_missing(auto, needed = _GAIN_PLAIN):
@@ -8191,6 +8204,7 @@ def _wrap(
     def _graphs_run(self, hidden_states, args, kwargs):
         _param_grads_out_of_pool(self)
         _CUDAGRAPH_STATE["recorded_by"].add(self)
+        _CUDAGRAPH_STATE["auto"]["clock"]["replayed"] = True
         device = hidden_states.device.index
         shared_kv = None if kv_unread[0] else _shared_kv_before(kwargs)
         if _pool_outputs_stay_valid(self, hidden_states):
