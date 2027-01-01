@@ -23251,7 +23251,18 @@ class _FlashnextCard(NamedTuple):
 # A card that also shows the desktop has about 22,000 or 30,000 MiB.
 _FLASHNEXT_24 = ((21 * 1024 + 256, _KV_LEND_FREE_MIB_24[1]), (96 * 1024, 160 * 1024))
 _FLASHNEXT_CARDS = (
-    *(_FlashnextCard(89, *_FLASHNEXT_24, kv, ("736", "737"), 864) for kv in ("f16", "q8_0")),
+    *(
+        _FlashnextCard(
+            89,
+            *_FLASHNEXT_24,
+            kv,
+            ("736", "737"),
+            864,
+            # A llama.cpp without the switch keeps its launch.
+            one_pass = (("704", True), ("576", False)),
+        )
+        for kv in ("f16", "q8_0")
+    ),
     *(
         _FlashnextCard(
             86,
@@ -23447,6 +23458,7 @@ _PROMPT_FREE_FLOORS = (
     ),
     # Long prompts left 157 MiB free. RTX 4090, 149,742 tokens filled (2026-12-31): 289 MiB and prompts 1.12x to 1.16x;
     # with _FLASHNEXT_LEND_SETS and _FLASHNEXT_ONE_PASS_SETS 263 MiB, prompts 1.2x to 1.6x, writing 1.04x to 1.12x.
+    # b13749 left 252 to 266 MiB there, and 336 to 338 with LLAMA_MOE_PROMPT_LEND_FLOOR_MIB 704 instead of 576.
     # RTX 3090, 148,942 tokens filled: 188 before, 384 MiB with all sets, prompts 1.09x to 1.41x, writing 1.00x to 1.09x.
     # RTX 5090, 201,567 tokens filled: 162 before, 474 MiB with all sets, prompts 1.17x to 1.65x, writing 1.01x to 1.08x.
     # RTX 5070 Ti, 174,850 tokens filled: 119 before, 287 MiB with all sets, prompts 1.24x to 1.60x, writing 1.09x to 1.11x.
@@ -23785,7 +23797,7 @@ _FLASHNEXT_ONE_PASS_SETS = (
     ("LLAMA_BATCH_CUTS_BALANCE", "0"),
     ("LLAMA_MTP_HROWS_LEND", "1"),
 )
-# On 16 GB and on an RTX 3090 a chat that writes meanwhile would stop for 7 seconds, so it gets 4096 as before.
+# A chat that writes meanwhile would stop for 3.7 (RTX 4090) to 7 seconds (RTX 3090, 16 GB), so it gets 4096 as before.
 _FLASHNEXT_SHARED_SETS = ((_PROMPT_GROUP_SHARED_ENV, "4096"),)
 _FLASHNEXT_ENV = frozenset(
     {

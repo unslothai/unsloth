@@ -74,7 +74,7 @@ ALL = (
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
-    *("LLAMA_PROMPT_ONE_PASS_MIN",) * 4,
+    *("LLAMA_PROMPT_ONE_PASS_MIN",) * 5,
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
@@ -7412,8 +7412,8 @@ def _flashnext_lends(
 @pytest.mark.parametrize(
     "card,room,one_pass,target",
     [
-        ({"free": 24131}, FLASHNEXT_24, FLASHNEXT_24_ONE_PASS, "864"),
-        ({"free": 22000, "ctx": "108544"}, FLASHNEXT_24, FLASHNEXT_24_ONE_PASS, "864"),
+        ({"free": 24131}, FLASHNEXT_24, FLASHNEXT_SHARED_ONE_PASS, "864"),
+        ({"free": 22000, "ctx": "108544"}, FLASHNEXT_24, FLASHNEXT_SHARED_ONE_PASS, "864"),
         ({"sm": 86}, FLASHNEXT_3090, FLASHNEXT_SHARED_ONE_PASS, "928"),
         (RTX5090, FLASHNEXT_24, FLASHNEXT_24_ONE_PASS, "1074"),
         (
