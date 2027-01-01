@@ -6378,7 +6378,7 @@ def _remove_same_device_compressed_tensors_offload(model):
             continue
         onload = getattr(cache, "onload_device", None)
         offload = getattr(cache, "offload_device", None)
-        if onload is not None and not hasattr(module, "multi_gpu_cos_cached"):
+        if onload is not None:
             onload_devices.add(torch.device(onload))
         if onload is None or offload is None or str(offload) == "disk":
             continue
