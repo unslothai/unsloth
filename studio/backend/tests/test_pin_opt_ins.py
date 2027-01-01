@@ -3070,6 +3070,9 @@ def test_inkling_r9700_skips_masked_cells_only_in_the_timed_launch(tmp_path, mon
     assert _run(binary, args, **card) == want
     assert _run(binary, args + ["--ubatch-size", "512"], **card) == want
     assert _run(binary, args + ["--parallel", "4"], **card) == want
+    for quant in ("IQ1_S", "Q3_K_XL", "Q8_K_XL"):
+        file = ["-m", f"Inkling-2-Mini-UD-{quant}.gguf"]
+        assert _run(binary, args + file, **card) == want
     alone = args[: args.index(DSPARK[0])]
     assert _run(binary, alone + ["--parallel", "4", "--spec-default"], **card) == want
     assert skip not in _run(binary, alone, **card)[1]
@@ -3081,7 +3084,7 @@ def test_inkling_r9700_skips_masked_cells_only_in_the_timed_launch(tmp_path, mon
     for extra in (
         ["--parallel", "3"], ["--fit", "on"], ["--no-kv-unified"], ["--ubatch-size", "1024"],
         ["--spec-draft-n-max", "4"], ["-m", "other.gguf"], ["--cache-type-v", "q8_0"],
-        ["--flash-attn", "off"], CACHE, MTP,
+        ["-m", "Inkling-2-Large-UD-Q4_K_XL.gguf"], ["--flash-attn", "off"], CACHE, MTP,
     ):  # fmt: skip
         assert skip not in _run(binary, args + extra, **card)[1]
     assert skip not in _run(binary, args, env = {dense: "4"}, **card)[1]
@@ -3113,9 +3116,13 @@ def test_inkling_strix_halo_skips_masked_cells_only_in_the_timed_launch(tmp_path
         card = {**pool, "backend": backend}
         for ubatch in ([], ["--ubatch-size", "512"], ["--ubatch-size", "1024"]):
             assert _run(binary, args + ubatch, **card) == want
+        assert _run(binary, args + ["-m", "Inkling-2-Mini-UD-Q3_K_XL.gguf"], **card) == want
         alone = args[: args.index(DSPARK[0])]
+        for extra in ([], ["--spec-default"], ["--ubatch-size", "1024"]):
+            assert _run(binary, alone + extra, **card) == want
         for other in (
-            alone, args + ["--parallel", "2"], args + ["--ubatch-size", "2048"],
+            alone + ["--parallel", "2"], alone + ["--ubatch-size", "2048"],
+            args + ["--parallel", "2"], args + ["--ubatch-size", "2048"],
             args + ["-m", "other.gguf"], args + ["--cache-type-v", "q8_0"],
         ):  # fmt: skip
             assert skip not in _run(binary, other, **card)[1]

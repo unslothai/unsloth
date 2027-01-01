@@ -28,6 +28,7 @@ RX9060 = {"card": "AMD Radeon RX 9060 XT", "rocm_torch": "gfx1200"}
 PROFILES = {
     "strix": STRIX,
     "strix_torch": {**STRIX, "large_apu": True},
+    "strix_two": {**STRIX, "n_parallel": 2},
     "strix_64": {
         **STRIX,
         "total_mib": 48000,
@@ -65,6 +66,9 @@ ADDED = {
     "rocm-linux|inkling2_mini_q4kxl|v32|g4|r64|r9700": SKIP,
     "rocm-linux|inkling2_mini_q4kxl_dspark|v100|g4|r128|strix": SKIP,
     "rocm-linux|inkling2_mini_q4kxl_dspark|v100|g4|r128|strix_torch": SKIP,
+    "rocm-linux|inkling2_mini_q4kxl|v100|g4|r128|strix": SKIP,
+    "rocm-linux|inkling2_mini_q4kxl|v100|g4|r128|strix_torch": SKIP,
+    "rocm-linux|inkling2_mini_iq2xxs|v100|g4|r128|strix": SKIP,
     "cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r64|two": {"LLAMA_KV_ROW_PACK": "1"},
     "cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r64|four": {"LLAMA_KV_ROW_PACK": "1"},
     "rocm-linux|gemma4_26b_a4b_q4kxl|v32|g4|r64|r9700": {
@@ -79,7 +83,7 @@ OTHERS = [
     "rocm-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|rx7800_q8",
     "rocm-linux|qwen4_35b_a3b_q4kxl|v16|g4|r32|rx9060_old",
     "rocm-win|qwen4_35b_a3b_q4kxl|v16|g4|r32|rx9060_q8",
-    "rocm-linux|inkling2_mini_q4kxl|v100|g4|r128|strix_torch",
+    "rocm-linux|inkling2_mini_q4kxl|v100|g4|r128|strix_two",
     "rocm-linux|inkling2_mini_q4kxl_dspark|v48|g4|r64|strix_64",
     "cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r64|auto",
     "cuda-linux|gemma4_26b_a4b_q4kxl|v32|g4|r64|auto",
