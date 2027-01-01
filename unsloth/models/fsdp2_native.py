@@ -6527,6 +6527,9 @@ def native_load_optimizer_sharded(model, optimizer, directory):
         # Saved groups may carry another optimizer's keys (seed, amsgrad): align to ours.
         _match_saved_groups(optimizer, load, root, align_keys = True)
     set_optimizer_state_dict(root, optimizer, load, options = options)
+    if _torchao_low_bit(optimizer):
+        from .fsdp2_torchao_optim import keep_state_dtype
+        keep_state_dtype(optimizer)
     _repack_legacy_lora_b_optimizer(optimizer)
     return state
 
