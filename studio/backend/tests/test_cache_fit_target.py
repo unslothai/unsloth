@@ -656,8 +656,8 @@ def test_the_floor_needs_a_build_that_reads_it(monkeypatch, linux, reads, floor)
         (_card24(), {}, False, None),
         (_card24(), {FLOOR: "300"}, True, "300"),
         (_card24("1740"), {}, True, None),
-        (_card24(ubatch = "1536"), {}, True, None),
-        (_card24(ctx = "32768"), {}, True, None),
+        (_card24(ubatch = "1536"), {}, True, "448"),
+        (_card24(ctx = "32768"), {}, True, "448"),
     ],
 )
 def test_qwen4_on_24gb_groups_prompts_with_the_measured_floor(
