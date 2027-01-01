@@ -520,10 +520,8 @@ def _convert_into(src, tmp, dst):
         json.dump({"metadata": {}, "weight_map": new_map}, f)
     with open(os.path.join(src, "config.json"), encoding = "utf-8") as f:
         config = json.load(f)
-    kept = (
-        "bitsandbytes",
-        "compressed-tensors",
-    )  # only experts are decoded above; the rest stays quantized
+    # Only the experts of an export are decoded above.
+    kept = ("bitsandbytes", "compressed-tensors")
     if (config.get("quantization_config") or {}).get("quant_method") not in kept:
         config.pop("quantization_config", None)
     if packed_experts:
