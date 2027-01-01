@@ -220,3 +220,63 @@ def test_real_plan_drops_only_autos_drafter_and_is_reused(tmp_path):
     assert on[auto][0]["started"]["context_length"] >= lc._DRAFTER_TRIM_CTX_FLOOR
     assert "spec=ngram-mod" in on[auto][1], on[auto][1]
     assert on[typed][1] == off[typed][1] and "spec=mtp" in on[typed][1]
+
+
+@pytest.mark.parametrize(
+    "change, hit",
+    [
+        ({}, True),
+        ({"ctx": 8192}, True),
+        ({"ctx": 8192, "architecture": "qwen4exp"}, True),
+        ({"ctx": 0}, False),
+        # An 8 GB card with more memory free: 8-bit K/V, a little more context.
+        ({"ctx": 36864}, True),
+        ({"ctx": 49152}, False),
+        ({"architecture": "qwen4exp"}, False),
+        # UD-Q4_K_XL was not timed.
+        ({"file_bytes": 49 * 1024**3}, False),
+        ({"detected_gpus": [(0, 7840), (1, 7840)]}, False),
+        ({"total_by_idx": {0: 6141}}, True),
+        ({"total_by_idx": {0: 4096}}, False),
+        ({"total_by_idx": {0: 10240}}, False),
+        ({"total_by_idx": {}}, False),
+    ],
+)
+def test_nemochonk_on_a_small_card_counts_32768_tokens_as_short(monkeypatch, change, hit):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    card = {
+        "ctx": 32768,
+        "architecture": "nemochonk",
+        "file_bytes": 26_760_020_512,
+        "detected_gpus": [(0, 7840)],
+        "total_by_idx": {0: 8192},
+    }
+    assert lc._draft_ctx_floor_hit(**{**card, **change}) is hit
+
+
+@pytest.mark.parametrize(
+    "marked, plain, want", [(True, 165120, "ngram"), (True, 40960, "keep"), (False, 165120, "keep")]
+)
+def test_a_marked_launch_is_planned_without_its_drafter(switch, monkeypatch, marked, plain, want):
+    monkeypatch.setattr(lc, "_draft_ctx_is_auto", lambda intent, env: True)
+    backend = SimpleNamespace(
+        _serial_load_lock = threading.RLock(),
+        _cancel_event = threading.Event(),
+        _cpu_fallback_reason = None,
+    )
+
+    @lc._plan_again_as_auto
+    def load(self, intent, load_cancel_event):
+        state = lc._AS_AUTO_PLAN
+        if state.plan is None:
+            own = _launch(32768, "mtp", 1)._replace(draft_floor = marked)
+            plan = state.compare(lc._AsAutoPlan(own, ()))
+            if plan is not None:
+                raise plan
+            return "keep"
+        if state.silent:
+            raise lc._AsAutoFacts(_launch(plain, "", 1))
+        return state.plan.now.floor_spec
+
+    assert load(backend, AUTO) == want
