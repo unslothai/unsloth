@@ -55,7 +55,7 @@ _RENAMES = [
 ]
 _DROPPED = re.compile(r"^(mtp\.|vision\.|aligner\.|image_(start|end|newline)$)")
 _EXPERT = re.compile(r"^layers\.(\d+)\.ffn\.experts\.(\d+)\.(w[123])\.(weight|scale)$")
-# FP8 exports of llm-compressor: the experts are joined here, so transformers finds no layer to scale later.
+# FP8 exports: the experts are joined here, so transformers finds no layer to scale later.
 _EXPERT_WEIGHT_SCALE = re.compile(r"^layers\.\d+\.ffn\.experts\.\d+\.w[123]\.weight_scale$")
 _FP4 = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0)
 
@@ -76,6 +76,13 @@ def _dequant_fp8(weight, scale):
     bo, bi = out_dim // scale.shape[0], in_dim // scale.shape[1]
     w = weight.float().view(out_dim // bo, bo, in_dim // bi, bi) * scale.float()[:, None, :, None]
     return w.view(out_dim, in_dim).to(torch.bfloat16)
+
+
+def _export_scale(scale):
+    """One per row, block or weight; MXFP8 stores the exponent of a power of two in a byte."""
+    if scale.dtype == torch.uint8:
+        scale = (scale.float() - 127).exp2()
+    return scale if scale.dim() == 2 else scale.reshape(-1, 1)
 
 
 def _dequant_fp4(
@@ -453,8 +460,7 @@ def _convert_into(src, tmp, dst):
                     elif w.dtype == torch.float8_e4m3fn and scale_name in weight_map:
                         w = _dequant_fp8(w, get(scale_name))
                     elif w.dtype == torch.float8_e4m3fn and name + "_scale" in weight_map:
-                        scale = get(name + "_scale")
-                        w = _dequant_fp8(w, scale if scale.dim() == 2 else scale.reshape(-1, 1))
+                        w = _dequant_fp8(w, _export_scale(get(name + "_scale")))
                     experts.setdefault(layer, {})[(e, which)] = w
                     continue
                 key = native_key(name)
