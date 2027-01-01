@@ -47,6 +47,7 @@ SAME = {
     "ubatch": _card(n_ubatch = 1024),
     "target": _card(extra_args = ["--fit-target", "1300"]),
     "mtp": _card(extra_args = ["--spec-type", "draft-mtp"]),
+    "kv_in_ram": _card(extra_args = ["--no-kv-offload"]),
     "x8": _card(width = 8),
     "desktop": _card(free = 22200),
     "auto_q8": _card(free = 23200),

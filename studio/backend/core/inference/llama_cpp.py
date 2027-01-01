@@ -20804,6 +20804,7 @@ def _qwen4_4090_lends(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
         and _qwen4_dflash_lends_24gb(cmd, env)
         and _last_flag_value(cmd, frozenset({"--fit-target", "-fitt"})) is not None
         and _extra_args_n_parallel(cmd, env) == 2
+        and _kv_offload_from_args(cmd, env)
         and _effective_main_cache_types(cmd, env) == ("f16", "f16")
         and all(
             env.get(f"LLAMA_{name}", "1") == "1" and _moe_switch(f"UNSLOTH_{name}") != "off"
