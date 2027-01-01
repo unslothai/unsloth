@@ -412,8 +412,20 @@ def _disk_mib_per_step(
     return streamed if streamed > total - _RAM_IN_USE_MIB - held - locked else 0
 
 
+def _h3_renders(target: Any) -> bool:
+    """The load accepts smaller cards, on which every usual clip is then refused."""
+    from .video_minimax_h3 import h3_card_renders_default_clip
+
+    card = _empty_card(target)
+    if card.is_unified or not card.total_mib:
+        return True
+    return h3_card_renders_default_clip(
+        card.total_mib / 1024, card.free_mib / _MIB_PER_GB, rocm = target.backend == "rocm"
+    )
+
+
 def _gguf_suits_the_ram(model: _Model, target: Any, auto: Optional[str]) -> bool:
-    """The first offer cannot be loaded, or is read from the disk in every step and the GGUF hardly or not."""
+    """The first offer cannot be loaded or makes no clip, or is read from the disk in every step and the GGUF hardly or not."""
     from . import diffusion_memory as memory
 
     name = getattr(model.family, "name", None)
@@ -425,7 +437,9 @@ def _gguf_suits_the_ram(model: _Model, target: Any, auto: Optional[str]) -> bool
             return True
     if name == "minimax-h3":
         from .video import _h3_host_shortfall
-        return _h3_host_shortfall(model.family, target, whole_pc = True) is not None
+        if _h3_host_shortfall(model.family, target, whole_pc = True) is not None:
+            return True
+        return auto == FAST_FP8 and not _h3_renders(target)
     if getattr(target, "backend", None) != "cuda":
         return False
     if not memory._host_ram_capacity_mib() or _empty_card(target).is_unified:

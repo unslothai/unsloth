@@ -248,18 +248,20 @@ def _h3_load_refuses(monkeypatch, target):
 
 
 @pytest.mark.parametrize(
-    "name, cards_that_load_with_32_gb",
-    [("Linux", {8, 12, 16, 24, 32}), ("WSL2", {24, 32}), ("Windows", set())],
+    "name, cards_that_load_with_32_gb, least_card",
+    [("Linux", {8, 10, 12, 16, 24, 32}, 8), ("WSL2", {24, 32}, 10), ("Windows", set(), 10)],
 )
 def test_h3_leads_with_the_gguf_where_its_int8_load_refuses_the_ram(
-    pc, monkeypatch, system, name, cards_that_load_with_32_gb
+    pc, monkeypatch, system, name, cards_that_load_with_32_gb, least_card
 ):
+    """``least_card``: a smaller one loads the model with enough RAM and then refuses the usual clip."""
     system(name)
     for ram_gib in (16, 24, 32, 48, 64):
-        for gib in (6, 8, 12, 16, 24, 32):
+        for gib in (6, 8, 10, 12, 16, 24, 32):
             order = pc(gib, ram_gib)[H3]
             loads = ram_gib > 32 or (ram_gib == 32 and gib in cards_that_load_with_32_gb)
-            assert order == ([FAST, GGUF, FULL] if loads else [GGUF, FAST, FULL]), (gib, ram_gib)
+            runs = loads and gib >= least_card
+            assert order == ([FAST, GGUF, FULL] if runs else [GGUF, FAST, FULL]), (gib, ram_gib)
             assert _h3_load_refuses(monkeypatch, _target("cuda")) is not loads, (gib, ram_gib)
 
 
@@ -272,6 +274,7 @@ def test_h3_leads_with_the_gguf_where_its_int8_load_refuses_the_ram(
         ("Linux", "gfx1200", 16, 32, True),
         ("Linux", "gfx1100", 24, 32, False),
         ("Linux", "gfx1100", 24, 48, True),
+        ("Linux", "gfx1102", 8, 64, None),
         ("Windows", "gfx1201", 16, 32, False),
         ("Windows", "gfx1201", 16, 48, True),
         # A chip that shares the RAM and holds the whole model there.
@@ -293,7 +296,19 @@ def test_h3_on_a_radeon_leads_with_what_its_load_accepts(
     target = _target("rocm")
     first = _offers(target)[H3][0][0]
     assert first == (FAST if loads else GGUF)
-    assert _h3_load_refuses(monkeypatch, target) is not loads
+    # None: it loads, and the card is too small for the usual clip.
+    assert _h3_load_refuses(monkeypatch, target) is (loads is False)
+
+
+def test_h3_offers_follow_the_price_of_a_clip_before_it_starts(monkeypatch, system):
+    fits = video_minimax_h3.h3_card_renders_default_clip
+    # RTX 3070, 8 GB, nothing beside it: 8.0 GB free, and "needs about 8.8 GB" where the decode does not stream.
+    for name, renders in (("Linux", True), ("WSL2", False), ("Windows", False)):
+        system(name)
+        assert fits(8.0, 8.0) is renders
+    assert fits(10.0, 9.7) and not fits(6.0, 5.4)
+    system("Linux")
+    assert not fits(6.0, 6.0) and not fits(8.0, 8.0, rocm = True) and fits(16.0, 16.0, rocm = True)
 
 
 def test_the_h3_order_does_not_follow_what_other_programs_hold(pc, monkeypatch):

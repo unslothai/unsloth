@@ -394,6 +394,28 @@ def h3_streamed_card_gib() -> float:
     return H3_8GB_TIER_GPU_GIB if h3_sink_decode_floor_enabled() else H3_12GB_TIER_GPU_GIB
 
 
+def h3_card_renders_default_clip(
+    total_gib: float,
+    free_gb: float,
+    *,
+    rocm: bool = False,
+) -> bool:
+    """By the price that the streamed INT8 model is asked before a clip, see the decode of ``_h3_sink_decode_vae_gb``."""
+    if not rocm and total_gib < H3_12GB_TIER_GPU_GIB and h3_sink_decode_floor_enabled():
+        return total_gib >= H3_8GB_TIER_GPU_GIB
+    from .video_families import detect_video_family
+
+    fam = detect_video_family("MiniMaxAI/MiniMax-H3")
+    need_gb = estimate_h3_diffusers_vram_gb(
+        *fam.ui_default_resolution,
+        fam.default_num_frames,
+        transformer_streamed = True,
+        text_encoder_streamed = True,
+    )
+    # Generate allows the same 0.25 GB.
+    return free_gb + 0.25 >= need_gb
+
+
 def h3_predicted_released_gb(card_gb: float) -> Optional[float]:
     """None: the card is too small for any clip."""
     if card_gb * 1e9 / 2**30 < h3_streamed_card_gib():
