@@ -148,6 +148,125 @@ def layernorm_backward(
     )
 
 
+_LN_PACK_MAX_BLOCK = 512
+_LN_PACK_MIN_ROWS = 1024
+_LN_PACK_TARGET_ELEMS = 2048
+
+
+@triton.jit(do_not_specialize = ("n_rows",))
+def layernorm_forward_packed(
+    Y,
+    X,
+    W,
+    b,
+    r,
+    mu,
+    n_rows,
+    Y_row_stride: tl.constexpr,  # n_cols
+    X_row_stride: tl.constexpr,  # n_cols
+    n_cols: tl.constexpr,  # hidden size
+    eps: tl.constexpr,  # norm epsilon, per model
+    LONG_INDEXING: tl.constexpr,  # int64 offsets past 2**31
+    BLOCK_M: tl.constexpr,  # rows per program
+    BLOCK_SIZE: tl.constexpr,  # hidden next pow2
+    HAS_BIAS: tl.constexpr = True,  # bias present
+):
+    pid_m = tl.program_id(0)
+    if LONG_INDEXING:
+        pid_m = pid_m.to(tl.int64)
+    rows = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)
+    row_mask = rows < n_rows
+    col_offsets = tl.arange(0, BLOCK_SIZE)
+    col_mask = col_offsets < n_cols
+    mask = row_mask[:, None] & col_mask[None, :]
+
+    x_offs = rows[:, None] * X_row_stride + col_offsets[None, :]
+    y_offs = rows[:, None] * Y_row_stride + col_offsets[None, :]
+
+    X_row = tl.load(X + x_offs, mask = mask, other = 0).to(tl.float32)
+    W_row = tl.load(W + col_offsets, mask = col_mask, other = 0).to(tl.float32)
+
+    mean_X = tl.sum(X_row, axis = 1) / n_cols
+    XX = tl.where(mask, X_row - mean_X[:, None], 0)
+    row_var = tl.sum(XX * XX, axis = 1) / n_cols
+    eps_f32 = tl.full((), eps, tl.float32)
+    inv_var = tl.math.rsqrt(row_var + eps_f32)
+    saved_inv_var = inv_var
+
+    overflow = ~(row_var <= 3.4028234663852886e38)
+    if tl.sum(overflow.to(tl.int32), axis = 0) > 0:
+        max_abs = tl.max(tl.abs(X_row), axis = 1)
+        scale = 8.0 / tl.where(max_abs > 0, max_abs, 1.0)
+        half_shift = tl.max(tl.where(mask, X_row, -3.4028234663852886e38), axis = 1) * 0.5
+        XX_s = tl.where(mask, (X_row * 0.5 - half_shift[:, None]) * (scale[:, None] * 2.0), 0)
+        mean_scaled = tl.sum(XX_s, axis = 1) / n_cols
+        XX_s = tl.where(mask, XX_s - mean_scaled[:, None], 0)
+        row_var_s = tl.sum(XX_s * XX_s, axis = 1) / n_cols
+        inv_var_s = tl.where(row_var_s == 0, 0.0, tl.math.rsqrt(row_var_s))
+        saved_inv_var_s = inv_var_s * scale
+        mean_X_s = (half_shift + mean_scaled * (max_abs * 0.0625)) * 2.0
+        XX = tl.where(overflow[:, None], XX_s, XX)
+        inv_var = tl.where(overflow, inv_var_s, inv_var)
+        saved_inv_var = tl.where(overflow, saved_inv_var_s, saved_inv_var)
+        mean_X = tl.where(overflow, mean_X_s, mean_X)
+
+    tl.store(r + rows, saved_inv_var, mask = row_mask)
+    tl.store(mu + rows, mean_X, mask = row_mask)
+    output = (XX * inv_var[:, None]) * W_row[None, :]
+    if HAS_BIAS:
+        b_row = tl.load(b + col_offsets, mask = col_mask, other = 0).to(tl.float32)
+        output += b_row[None, :]
+    tl.store(Y + y_offs, output, mask = mask)
+
+
+@triton.jit(do_not_specialize = ("n_rows",))
+def layernorm_backward_packed(
+    dY,
+    dX,
+    X,
+    W,
+    b,
+    r,
+    mu,
+    n_rows,
+    dY_row_stride: tl.constexpr,  # dY row stride (hidden)
+    dX_row_stride: tl.constexpr,  # dX row stride (hidden)
+    X_row_stride: tl.constexpr,  # X row stride (hidden)
+    n_cols: tl.constexpr,  # hidden size
+    eps: tl.constexpr,  # norm epsilon, per model
+    LONG_INDEXING: tl.constexpr,  # int64 offsets past 2**31
+    BLOCK_M: tl.constexpr,  # rows per program
+    BLOCK_SIZE: tl.constexpr,  # hidden next pow2
+):
+    pid_m = tl.program_id(0)
+    if LONG_INDEXING:
+        pid_m = pid_m.to(tl.int64)
+    rows = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)
+    row_mask = rows < n_rows
+    col_offsets = tl.arange(0, BLOCK_SIZE)
+    col_mask = col_offsets < n_cols
+    mask = row_mask[:, None] & col_mask[None, :]
+
+    W_row = tl.load(W + col_offsets, mask = col_mask, other = 0).to(tl.float32)
+    dY_row = tl.load(
+        dY + rows[:, None] * dY_row_stride + col_offsets[None, :], mask = mask, other = 0
+    ).to(tl.float32)
+    X_row = tl.load(X + rows[:, None] * X_row_stride + col_offsets[None, :], mask = mask, other = 0).to(
+        tl.float32
+    )
+
+    inv_var = tl.load(r + rows, mask = row_mask, other = 0).to(tl.float32)
+    mean = tl.load(mu + rows, mask = row_mask, other = 0).to(tl.float32)
+    normed = tl.where(mask, (X_row - mean[:, None]) * inv_var[:, None], 0)
+    dY_W = dY_row * W_row[None, :]
+    dX_row = (
+        dY_W
+        - (tl.sum(dY_W, axis = 1) / n_cols)[:, None]
+        - normed * (tl.sum(dY_W * normed, axis = 1) / n_cols)[:, None]
+    ) * inv_var[:, None]
+    tl.store(dX + rows[:, None] * dX_row_stride + col_offsets[None, :], dX_row, mask = mask)
+
+
 # MIT 2023-2026 Songlin Yang et al.: dW/dB follow flash-linear-attention's layer_norm_bwd_kernel_row
 @triton.jit(do_not_specialize = ("n_rows", "rows_per_program"))
 def layernorm_backward_dw(
@@ -306,25 +425,49 @@ class Fast_Layernorm(torch.autograd.Function):
         r = torch.empty(n_rows, dtype = torch.float32, device = device)
         mu = torch.empty(n_rows, dtype = torch.float32, device = device)
 
+        pack_short = BLOCK_SIZE <= _LN_PACK_MAX_BLOCK and n_rows >= _LN_PACK_MIN_ROWS
         with torch_gpu_device(device):
-            _launch(
-                layernorm_forward,
-                (n_rows,),
-                (Y, X, W, b, r, mu),
-                6,
-                dict(
-                    Y_row_stride = Y.stride(0),
-                    X_row_stride = X.stride(0),
-                    n_cols = n_cols,
-                    eps = eps,
-                    LONG_INDEXING = long_indexing(X, Y, block = BLOCK_SIZE),
-                    BLOCK_SIZE = BLOCK_SIZE,
-                    HAS_BIAS = has_bias,
-                ),
-                device,
-                num_warps = num_warps,
-                enable_fp_fusion = True,
-            )
+            if pack_short:
+                tile_n = max(16, BLOCK_SIZE)
+                block_m = max(1, _LN_PACK_TARGET_ELEMS // tile_n)
+                _launch(
+                    layernorm_forward_packed,
+                    ((n_rows + block_m - 1) // block_m,),
+                    (Y, X, W, b, r, mu, n_rows),
+                    6,
+                    dict(
+                        Y_row_stride = Y.stride(0),
+                        X_row_stride = X.stride(0),
+                        n_cols = n_cols,
+                        eps = eps,
+                        LONG_INDEXING = long_indexing(X, Y, block = block_m * tile_n),
+                        BLOCK_M = block_m,
+                        BLOCK_SIZE = tile_n,
+                        HAS_BIAS = has_bias,
+                    ),
+                    device,
+                    num_warps = 4,
+                    enable_fp_fusion = True,
+                )
+            else:
+                _launch(
+                    layernorm_forward,
+                    (n_rows,),
+                    (Y, X, W, b, r, mu),
+                    6,
+                    dict(
+                        Y_row_stride = Y.stride(0),
+                        X_row_stride = X.stride(0),
+                        n_cols = n_cols,
+                        eps = eps,
+                        LONG_INDEXING = long_indexing(X, Y, block = BLOCK_SIZE),
+                        BLOCK_SIZE = BLOCK_SIZE,
+                        HAS_BIAS = has_bias,
+                    ),
+                    device,
+                    num_warps = num_warps,
+                    enable_fp_fusion = True,
+                )
         ctx.eps = eps
         ctx.BLOCK_SIZE = BLOCK_SIZE
         ctx.num_warps = num_warps
@@ -345,25 +488,49 @@ class Fast_Layernorm(torch.autograd.Function):
         LONG_INDEXING = long_indexing(dY, dX, X, block = ctx.BLOCK_SIZE)
 
         if not (train_w or train_b):
+            pack_short = ctx.BLOCK_SIZE <= _LN_PACK_MAX_BLOCK and n_rows >= _LN_PACK_MIN_ROWS
             with torch_gpu_device(device):
-                _launch(
-                    layernorm_backward,
-                    (n_rows,),
-                    (dY, dX, X, W, b, r, mu),
-                    7,
-                    dict(
-                        dY_row_stride = dY.stride(0),
-                        dX_row_stride = dX.stride(0),
-                        X_row_stride = X.stride(0),
-                        n_cols = n_cols,
-                        eps = ctx.eps,
-                        LONG_INDEXING = LONG_INDEXING,
-                        BLOCK_SIZE = ctx.BLOCK_SIZE,
-                    ),
-                    device,
-                    num_warps = ctx.num_warps,
-                    enable_fp_fusion = True,
-                )
+                if pack_short:
+                    tile_n = max(16, ctx.BLOCK_SIZE)
+                    block_m = max(1, _LN_PACK_TARGET_ELEMS // tile_n)
+                    _launch(
+                        layernorm_backward_packed,
+                        ((n_rows + block_m - 1) // block_m,),
+                        (dY, dX, X, W, b, r, mu, n_rows),
+                        7,
+                        dict(
+                            dY_row_stride = dY.stride(0),
+                            dX_row_stride = dX.stride(0),
+                            X_row_stride = X.stride(0),
+                            n_cols = n_cols,
+                            eps = ctx.eps,
+                            LONG_INDEXING = long_indexing(dY, dX, X, block = block_m * tile_n),
+                            BLOCK_M = block_m,
+                            BLOCK_SIZE = tile_n,
+                        ),
+                        device,
+                        num_warps = 4,
+                        enable_fp_fusion = True,
+                    )
+                else:
+                    _launch(
+                        layernorm_backward,
+                        (n_rows,),
+                        (dY, dX, X, W, b, r, mu),
+                        7,
+                        dict(
+                            dY_row_stride = dY.stride(0),
+                            dX_row_stride = dX.stride(0),
+                            X_row_stride = X.stride(0),
+                            n_cols = n_cols,
+                            eps = ctx.eps,
+                            LONG_INDEXING = LONG_INDEXING,
+                            BLOCK_SIZE = ctx.BLOCK_SIZE,
+                        ),
+                        device,
+                        num_warps = ctx.num_warps,
+                        enable_fp_fusion = True,
+                    )
             return dX.view(*shape), None, None, None
 
         dw_warps = _settings(n_cols, device, dw = True)[1]
