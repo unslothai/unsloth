@@ -30,6 +30,17 @@ NEW = {
     "rtx5080_high": {**RTX5080, "free_mib": 15_300},
     "rtx4080": RTX4080,
     "prompt_cache_over_1_gib": {**RTX5080, "avail_mib": 8_000},
+    "rtx3090_held": {
+        "cuda_card": ("NVIDIA GeForce RTX 3090", "8.6"),
+        "total_mib": 24_576,
+        "free_mib": 15_000,
+    },
+    "a4000": {"cuda_card": ("NVIDIA RTX A4000", "8.6"), "total_mib": 16_376, "free_mib": 14_900},
+    "rtx4090_held": {
+        "cuda_card": ("NVIDIA GeForce RTX 4090", "8.9"),
+        "total_mib": 24_564,
+        "free_mib": 15_200,
+    },
 }
 AS_BEFORE = {
     "one_chat_with_drafter": {**RTX5080, "free_mib": 14_500},
@@ -39,17 +50,6 @@ AS_BEFORE = {
     "pictures_on_the_cpu": {**RTX5080, "env": {"UNSLOTH_MMPROJ_VISIT": "0"}},
     "little_ram": {**RTX5080, "avail_mib": 5_000},
     "prompt_cache_under_1_gib": {**RTX5080, "avail_mib": 7_000},
-    "rtx3090_held": {
-        "cuda_card": ("NVIDIA GeForce RTX 3090", "8.6"),
-        "total_mib": 24_576,
-        "free_mib": 14_900,
-    },
-    "rtx4090_held": {
-        "cuda_card": ("NVIDIA GeForce RTX 4090", "8.9"),
-        "total_mib": 24_564,
-        "free_mib": 15_200,
-    },
-    "a4000": {"cuda_card": ("NVIDIA RTX A4000", "8.6"), "total_mib": 16_376, "free_mib": 14_900},
     "wsl": {**RTX5080, "wsl": True},
 }
 

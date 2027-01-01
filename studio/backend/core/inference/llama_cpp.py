@@ -7261,6 +7261,16 @@ class _ProjectorInRamPlan(Exception):
             and not self._less_prompt_cache(cache_mib)
         )
 
+    def _full_kv_and_longer(self, plan: _one_card.Plan, ubatch: int, cache_mib: int) -> bool:
+        """16-bit instead of 8-bit K/V took most of the room, and the context still grew."""
+        return (
+            plan.full_kv > self.today.full_kv
+            and plan.drafter
+            and self.today.ctx < plan.ctx * _MMPROJ_KEEPS_LONG_CTX_SHARE
+            and ubatch == self.ubatch
+            and not self._less_prompt_cache(cache_mib)
+        )
+
     def settle(
         self,
         plan: _one_card.Plan,
@@ -7302,6 +7312,7 @@ class _ProjectorInRamPlan(Exception):
                         )
                     )
                 )
+                or self._full_kv_and_longer(plan, ubatch, cache_mib)
             )
             or plan.slots < self.today.slots
             or plan.drafter < self.today.drafter
@@ -55827,7 +55838,7 @@ class LlamaCppBackend:
                 _mmproj_pinned_bytes = 0
                 # Read after planning, which may fail before it sets them.
                 _mm_may_go_to_ram = _user_margin_fit = _moe_edge_qwen4 = _visit_room = False
-                _recover_drafter = _ngram_before_mtp = False
+                _recover_drafter = _ngram_before_mtp = _ngram_mtp_card = False
                 gguf_size = mmproj_size = 0
                 original_ctx, explicit_ctx = requested_ctx, requested_ctx > 0
                 # Raised after this block so the except below cannot swallow it.
@@ -57440,21 +57451,24 @@ class LlamaCppBackend:
                             )
                         _chain_gate["phase"] = "off"
 
-                    # Timed on an RTX 5080 (Linux): the drafter alone copies text at a quarter of today's speed.
-                    _ngram_before_mtp = bool(
-                        _projector_plan is not None
-                        and _projector_plan.on
-                        and not _projector_plan.today.drafter
-                        and _spec_canon_requested == "auto"
+                    # Timed on an RTX 5080 and RTX 3090 (Linux): the drafter alone copies text at a quarter of the speed of n-gram drafts.
+                    _ngram_mtp_card = bool(
+                        _spec_canon_requested == "auto"
                         and self._architecture in _GEMMA4_ARCHS
                         and self.n_moe_layers > 0
                         and sys.platform == "linux"
                         and not _is_wsl()
                         and self._mtp_draft_gpu_backend(binary) == "cuda"
                         and len(gpus) == 1
-                        and self._single_cuda_gpu_sm(gpus[0][0]) in (89, 120)
-                        and 15 * 1024 <= (_probed_total_by_idx.get(gpus[0][0]) or 0) <= 17 * 1024
+                        and self._single_cuda_gpu_sm(gpus[0][0]) in (86, 89, 120)
+                        and 15 * 1024 <= (_probed_total_by_idx.get(gpus[0][0]) or 0) <= 33 * 1024
                         and (self.probe_server_capabilities(binary) or {}).get("supports_ngram_mod")
+                    )
+                    _ngram_before_mtp = bool(
+                        _ngram_mtp_card
+                        and _projector_plan is not None
+                        and _projector_plan.on
+                        and not _projector_plan.today.drafter
                     )
 
                     def _spec_rows_n_max() -> int:
@@ -69028,6 +69042,8 @@ class LlamaCppBackend:
                         and (
                             _projector_costs_chats
                             or _long_ctx_gives_way
+                            # Just below the room for one chat with the drafter.
+                            or (_ngram_mtp_card and _spec_dropped_no_vram)
                             or 0 < _this_plan.ctx < _KV_STEP_AUTO_TARGET_CTX
                             and _kv_bytes(int(_this_plan.ctx / _MMPROJ_KEEPS_CTX_SHARE))
                             - _kv_bytes(_this_plan.ctx)
