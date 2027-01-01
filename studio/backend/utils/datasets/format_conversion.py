@@ -1061,7 +1061,7 @@ def convert_to_vlm_format(
 
     # A null caption would render as the word "None" in the assistant turn.
     with_text = _non_null_rows(dataset, text_column)
-    first_text = first_cell(dataset, text_column)
+    first_text = first_cell(dataset.select_columns([text_column]), text_column)
     if isinstance(first_text, (int, float)):
         # Here, not per row: a URL dataset would count them as broken pictures.
         with_text = [

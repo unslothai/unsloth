@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import io
+
 import pytest
 from datasets import ClassLabel, Dataset, Features, Value
+from datasets import Image as ImageFeature
 from PIL import Image
 
 from utils.datasets import format_conversion
@@ -63,3 +66,16 @@ def test_a_dataset_without_any_class_says_so(monkeypatch, urls):
         format_conversion.convert_to_vlm_format(
             _labelled([-1, -1], CLASSES, urls), instruction = "Describe.", text_column = "label"
         )
+
+
+@pytest.mark.parametrize("captions", [[None, None, "a", "b"], [None, None, 1, 2]])
+def test_a_broken_picture_without_a_caption_stops_nothing(captions):
+    good = io.BytesIO()
+    Image.new("RGB", (4, 4)).save(good, format = "PNG")
+    cells = [
+        {"bytes": b, "path": None} for b in (good.getvalue(), b"broken", *[good.getvalue()] * 2)
+    ]
+    ds = Dataset.from_dict({"image": cells, "text": captions}).cast_column("image", ImageFeature())
+    out = format_conversion.convert_to_vlm_format(ds, instruction = "Describe.")
+    answers = [row["messages"][1]["content"][0]["text"] for row in out]
+    assert answers == [str(c) for c in captions[2:]]
