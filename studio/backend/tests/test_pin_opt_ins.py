@@ -7177,6 +7177,21 @@ def test_cpu_misses_of_a_12_gb_rtx_30_have_a_switch(tmp_path, linux, x86, monkey
             assert _cpu_misses_12_gb(tmp_path, m) is None, name
 
 
+def test_experts_of_a_mapped_file_are_uploaded_not_computed(tmp_path, linux, x86, monkeypatch):
+    """A 32 GB PC: with the CPU switch llama.cpp leaves these experts unpinned."""
+    lends = {"LLAMA_KV_LEND": "8192", "LLAMA_KV_LEND_KEEP": "2"}
+    libs = {"libllama.so.1.1.1": (MISS, *MAPPED_SETS, *EXPERT_LIBS["libllama.so.1.1.1"])}
+    libs["libggml-cuda.so"] = EXPERT_LIBS["libggml-cuda.so"]
+    card = {"cuda_sm": 86, "gpu_free_mib": (11700,), "link_gbps": PCIE_3_X16}
+    monkeypatch.setattr(lc, "_cpu_free_for_moe_misses", lambda cores: True)
+    for mode in ([], ["--load-mode", "mmap"]):
+        (at := tmp_path / str(len([*tmp_path.iterdir()]))).mkdir()
+        args, env = [*SMALL_RAM_CHAT, *mode], {**LENDS, **lends}
+        _run(_build(at, libs), args, env, arch = "qwen4exp", **card)
+        assert env.get(LAYER) == env.get("GGML_CUDA_CACHE_ASSIGN_QUICK") == "1", mode
+        assert MISS not in env and PROMOTE not in env, mode
+
+
 LEND_16 = [
     *MTP,
     "-c",
