@@ -427,7 +427,6 @@ def test_layers_beside_unsloths_rotary_run_the_compiled_block_on_one_card(monkey
         blocks.append(self)
         return stock(self, x)
 
-    # Block compile replaces the forward of the class after the load.
     Layer.forward = compiled
     x = torch.zeros(1)
     for layer in model[:-1]:
