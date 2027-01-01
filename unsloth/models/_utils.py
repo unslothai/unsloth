@@ -14056,9 +14056,11 @@ def _hold_host_layers_through_dispatch(context):
         def init_hook(self, module):
             layers = getattr(state, "layers", None)
             if not self.offload and layers is not None:
-                held = [
-                    layers[i] for i in {*getattr(state, "done", ()), *getattr(state, "waiting", ())}
-                ]
+                # `stacked`: their packed experts are still on meta, also where a weight the file lacks kept them from waiting.
+                held = {
+                    i for name in ("done", "waiting", "stacked") for i in getattr(state, name, ())
+                }
+                held = [layers[i] for i in held]
                 held += list(getattr(state, "embeddings", None) or ())
                 if any(module is sub for owner in held for sub in owner.modules()):
                     return module

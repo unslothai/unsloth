@@ -1628,6 +1628,20 @@ def test_merged_export_moves_an_earlier_adapter_aside(tmp_path):
     assert (moved / "adapter_model.safetensors").read_bytes() == adapter
 
 
+def test_the_pissa_record_moves_aside_with_its_adapter(tmp_path):
+    """It says how the adapter's base weights are made again: without it the moved adapter loads on other ones."""
+    save = pytest.importorskip("unsloth.save")
+    for name in ("adapter_config.json", "adapter_model.safetensors", "unsloth_lora_init.json"):
+        (tmp_path / name).write_text(name)
+    moved = save._move_aside_lora_adapter(str(tmp_path))
+    assert sorted(os.listdir(moved)) == [
+        "adapter_config.json",
+        "adapter_model.safetensors",
+        "unsloth_lora_init.json",
+    ]
+    assert os.listdir(tmp_path) == ["lora_adapter_before_merge"]
+
+
 @pytest.mark.parametrize("partial", (False, True))
 def test_buffered_range_copy_reuses_one_buffer(tmp_path, monkeypatch, partial):
     import os
