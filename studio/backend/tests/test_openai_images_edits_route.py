@@ -19,6 +19,7 @@ from auth.authentication import get_current_subject
 from core.inference import (
     diffusion_engine_router,
     image_gallery,
+    image_snapback,
     media_keepwarm,
     openai_image_edits,
 )
@@ -29,6 +30,7 @@ from utils.api_errors import install_api_error_handlers
 
 from .test_diffusion_backend import fake_runtime  # noqa: F401
 from .test_edit_without_a_size import (
+    IDEOGRAM,
     LANDSCAPE,
     NATIVE,
     PORTRAIT,
@@ -133,6 +135,23 @@ def test_models_with_the_edit_workflow_use_it(serve, fake_runtime, tmp_path, rep
     width, height = _size(_edit(client, _files(_png()), response_format = "b64_json"))
     assert width < height
     assert client.calls[0]["workflow"] == "edit"
+
+
+def test_an_ideogram_edit_is_finished_as_on_the_images_page(
+    serve, fake_runtime, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        image_snapback, "apply", lambda image, _s: Image.new("RGB", image.size, "red")
+    )
+    client = serve(_pytorch(tmp_path, IDEOGRAM))
+    for output_format in ("png", "webp"):
+        form = {"response_format": "b64_json", "output_format": output_format}
+        response = _edit(client, _files(_png((768, 432))), **form)
+        assert _size(response) == (768, 432)
+        data = base64.b64decode(response.json()["data"][0]["b64_json"])
+        assert Image.open(io.BytesIO(data)).convert("RGB").getpixel((9, 9))[0] > 240
+    record = image_gallery.list_images()[-1]
+    assert record["edit_match_source"] is True and record["snapback"] is True
 
 
 def test_the_native_engine_and_json_with_a_data_url(serve, tmp_path):

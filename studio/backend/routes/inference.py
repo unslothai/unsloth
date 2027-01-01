@@ -62451,6 +62451,19 @@ def _picture_before_marks(request: DiffusionGenerateRequest, size: tuple[int, in
     return condition_srgb(clean, in_place = True)
 
 
+_RECIPE_KEYS_IF_SET = (
+    "cfg_interval_end",
+    "shift",
+    "base_shift",
+    "max_shift",
+    "embeddings",
+    "edit_match_source",
+    "mask_blur",
+    "inpaint_only_masked",
+    "inpaint_padding",
+)
+
+
 def _snapback_edit(
     request: DiffusionGenerateRequest, result: dict, image: Any
 ) -> tuple[Any, dict[str, bool]]:
@@ -62711,17 +62724,7 @@ async def _generate_diffusion_image_run(
                         "variation_strength": result.get("variation_strength"),
                         **{
                             key: result[key]
-                            for key in (
-                                "cfg_interval_end",
-                                "shift",
-                                "base_shift",
-                                "max_shift",
-                                "embeddings",
-                                "edit_match_source",
-                                "mask_blur",
-                                "inpaint_only_masked",
-                                "inpaint_padding",
-                            )
+                            for key in _RECIPE_KEYS_IF_SET
                             if result.get(key) not in (None, [])
                         },
                         **(
@@ -66710,6 +66713,16 @@ async def _generate_openai_images(
     if edit is not None:
         recipe["reference_image_count"] = len(edit.photos) - 1 or None
         recipe["localized_edit"] = result.get("localized_edit")
+        recipe.update(
+            {k: result[k] for k in _RECIPE_KEYS_IF_SET if result.get(k) not in (None, [])}
+        )
+
+        def _restore_unchanged() -> list:
+            photo = DiffusionGenerateRequest(prompt = body.prompt, init_image = edit.photos[0])
+            return [_snapback_edit(photo, result, image) for image in result["images"]]
+
+        restored = await asyncio.to_thread(_restore_unchanged)
+        result = {**result, "images": [image for image, _ in restored]}
     per_image_seeds = result.get("seeds")
 
     def _gallery_saves() -> list:
@@ -66731,6 +66744,7 @@ async def _generate_openai_images(
                             {
                                 "width": getattr(image, "width", None) or width,
                                 "height": getattr(image, "height", None) or height,
+                                **restored[index][1],
                             }
                             if edit is not None
                             else {}
