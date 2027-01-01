@@ -182,6 +182,30 @@ for (const [edge, y] of [["footer", 36], ["header", 756]] as const) {
   });
 }
 
+function headedPicture(size: string, picture: string, headings: number[]) {
+  const lines = headings.map((y) => `BT /F1 12 Tf 72 ${y} Td (August expense receipts) Tj ET`).join(" ");
+  const page = {
+    content: `q ${picture} cm /Im1 Do Q ${lines}`,
+    resources: "<< /XObject << /Im1 6 0 R >> /Font << /F1 5 0 R >> >>",
+  };
+  return new File([pdf([page], [FONT, IMAGE], size)], "headed.pdf", { type: "application/pdf" });
+}
+
+for (const [name, size, picture, headings, sent] of [
+  ["a scan below three heading lines", "612 792", "468 0 0 525 72 126", [703.5, 683, 665], 1],
+  ["a picture below a slide title", "960 540", "800 0 0 380 80 40", [460], 0],
+  ["a picture below the title of a slide printed on paper", "792 612", "648 0 0 400 72 90", [516], 0],
+  ["a picture between a heading and a closing line", "612 792", "468 0 0 525 72 126", [703.5, 100], 0],
+  ["a background behind two heading lines", "612 792", "612 0 0 792 0 0", [703.5, 683], 0],
+] as const) {
+  test(`${name} is read ${sent ? "by the server" : "in the browser"}`, async () => {
+    const requests = serve({ text: "Amount due $223.00", truncated: false });
+    const text = await extractPdfAttachmentText(headedPicture(size, picture, [...headings]));
+    assert.equal(text.includes("223.00"), sent === 1);
+    assert.equal(requests.length, sent);
+  });
+}
+
 test("headings over full-page backgrounds stay local without decoding the pictures", async (t) => {
   const requests = serve({ text: "unused", truncated: false });
   const slide = {

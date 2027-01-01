@@ -772,25 +772,25 @@ export async function readPdfText(file: Blob, password?: string): Promise<PdfTex
         const [low, high] = sideways ? [view[0]!, view[2]!] : [view[1]!, view[3]!];
         const margin = (high - low) * 0.1;
         const baseline = (item: PdfTextItem) => (sideways ? item.x : item.y);
-        const body = page.find(
+        const body = page.filter(
           (item) => baseline(item) > low + margin && baseline(item) < high - margin && item.str.trim(),
         );
-        if (text[index]!.trim().length < SCANNED_PAGE_MAX_CHARS || !body) return [{ index, label: undefined }];
+        if (text[index]!.trim().length < SCANNED_PAGE_MAX_CHARS || !body.length) return [{ index, label: undefined }];
 
-        // A single line just inside the margin may label an inset scan.
+        // A few lines just inside one margin may label an inset scan.
         // Skip landscape slides and ordinary text pages before decoding any pictures.
         const width = sideways ? view[3]! - view[1]! : view[2]! - view[0]!;
-        const at = baseline(body);
-        if (width >= high - low || (at > low + 2 * margin && at < high - 2 * margin)) return [];
-        let em = 0;
-        for (const item of page) {
-          if (!item.str.trim() || baseline(item) <= low + margin || baseline(item) >= high - margin) continue;
-          if (baseline(item) !== at) return [];
+        if (width >= high - low) return [];
+        let [first, last, em] = [high, low, 0];
+        for (const item of body) {
+          first = Math.min(first, baseline(item));
+          last = Math.max(last, baseline(item));
           em = Math.max(em, item.height);
         }
+        if (first < high - 2 * margin && last > low + 2 * margin) return [];
         // Keep titles on a background image local, allowing for descenders.
         const reversed = rotate === 90 || rotate === 180;
-        const label = { sideways, low: at - (reversed ? em : em / 4), high: at + (reversed ? em / 4 : em) };
+        const label = { sideways, low: first - (reversed ? em : em / 4), high: last + (reversed ? em / 4 : em) };
         return [{ index, label }];
       }),
     ).then((indexes) => indexes.flat());
