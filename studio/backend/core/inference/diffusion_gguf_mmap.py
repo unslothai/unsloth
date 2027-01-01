@@ -162,8 +162,8 @@ def refuse_cast_without_ram(
 ) -> None:
     """The weights of an F16 file leave the file for RAM; Linux ends the whole server when they do not fit.
 
-    ``partner``: the second file of a model of two halves, held beside the first. No reserve: a load that got through
-    before is never refused."""
+    ``partner``: the second file of a model of two halves, counted with the first.
+    No reserve: a load that got through before is never refused."""
     from .diffusion_memory import linux_host_room_mib
 
     try:

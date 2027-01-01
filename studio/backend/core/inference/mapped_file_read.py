@@ -212,7 +212,7 @@ def read_only_file_views(modules: Iterable[Any]) -> Iterator[int]:
     try:
         yield len(places)
     except BaseException:
-        # A stopped load or a full card is what the caller has to hear of, not that Windows ran out of memory here.
+        # The caller hears its own error (a stop, a full card), not a failed restore.
         with contextlib.suppress(Exception):
             _to_writable(modules, places)
         raise

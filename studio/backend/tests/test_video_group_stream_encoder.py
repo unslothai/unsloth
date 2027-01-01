@@ -233,7 +233,7 @@ def test_a_move_that_does_not_help_is_undone(monkeypatch, freed):
     monkeypatch.setattr(residency.EncoderResidency, "restore", lambda self, why: undone.append(why))
     pipe = _pipe(torch)
     state = _state(pipe)
-    if freed == "too little":  # the connectors were to stream too, and did not
+    if freed == "too little":
         floor = V._video_offload_vram_floor_mib
         monkeypatch.setattr(
             V,

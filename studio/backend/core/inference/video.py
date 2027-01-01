@@ -2062,7 +2062,7 @@ def _h3_settle_host_plan(
         adapter_gb = adapter_bytes / 1e9
         small = h3_small_plan_wanted(capacity_gb, released_gb, adapter_gb)
         if small is None:
-            # This load goes on all the same, and its clips need less than it did.
+            # Neither plan fits the whole load: the small one if its clips do.
             clip_gb = h3_released_host_ram_gb(
                 released_gb, 0.0, adapter_gb = adapter_gb, budgeted_pins = True, small = True
             )
