@@ -172,7 +172,8 @@ def test_refused_where_core_saves_synchronously(kwargs, refused):
 
 @pytest.mark.parametrize("gguf_file", [None, "/models/base.gguf"])
 def test_progress_callback_leaves_background_saves_on(gguf_file):
-    core = pytest.importorskip("unsloth.models._async_checkpoint")
+    pytest.importorskip("unsloth_zoo")
+    from unsloth.models import _async_checkpoint as core
 
     from core.training.trainer import UnslothTrainer
 
@@ -182,7 +183,8 @@ def test_progress_callback_leaves_background_saves_on(gguf_file):
 
 
 def test_another_progress_callback_keeps_saves_synchronous():
-    core = pytest.importorskip("unsloth.models._async_checkpoint")
+    pytest.importorskip("unsloth_zoo")
+    from unsloth.models import _async_checkpoint as core
     from transformers import TrainerCallback
 
     from core.training.trainer import UnslothTrainer

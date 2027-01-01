@@ -19,6 +19,7 @@ from utils.security.remote_code_scan import (
     HIGH,
     MEDIUM,
     RemoteCodeUnscannable,
+    ScanResult,
     config_declares_auto_map,
     dynamic_module_copies,
     hub_config_path,
@@ -58,6 +59,7 @@ class RemoteCodeDecision:
     approvable: bool = True  # False for a hard block (user cannot override)
     block_cause: Optional[str] = None
     code_sources: list = field(default_factory = list)
+    scanned: bool = True  # False when the owner turned the check off
     # For science_packages; never sent to the frontend.
     code_files: list = field(default_factory = list, repr = False)
 
@@ -83,6 +85,7 @@ class RemoteCodeDecision:
             "findings": self.findings,
             "findings_summary": self.findings_summary,
             "reason": self.reason,
+            "scanned": self.scanned,
         }
 
 
@@ -386,7 +389,10 @@ def evaluate_remote_code_consent_for_targets(
     subject: Optional[str] = None,
     load_subdirs_by_target = None,
 ) -> RemoteCodeDecision:
-    """One fingerprint over all targets; a prior approval skips the dialog, never the scan."""
+    """One fingerprint over all targets; a prior approval skips the dialog, never the scan. Without the scan the
+    code still has to be readable and the dialog still asks."""
+    from utils.model_check_settings import REMOTE_CODE_CHECK, model_check_enabled
+
     targets = [t for t in dict.fromkeys(targets) if t]
     primary = targets[0] if targets else ""
 
@@ -397,12 +403,17 @@ def evaluate_remote_code_consent_for_targets(
 
     # A stored approval needs the current ruleset and, if resolvable, its commit SHA; scan and CRITICAL block remain.
     caller_approved_fingerprint = approved_fingerprint
+    scanned = model_check_enabled(REMOTE_CODE_CHECK)
+    _stored = None
     if subject:
         from utils.security import remote_code_approvals
 
         _ak = remote_code_approvals.approval_target_key(targets)
         _stored = remote_code_approvals.lookup(subject, _ak)
-        if _stored is not None and _stored.scanner_version == remote_code_approvals.SCANNER_VERSION:
+        # Code approved without a scan is asked about again once the check is back on.
+        if _stored is not None and (
+            not scanned or _stored.scanner_version == remote_code_approvals.SCANNER_VERSION
+        ):
             _sha = remote_code_approvals.resolve_combined_sha(targets, hf_token)
             if _sha is None or _sha == _stored.commit_sha:
                 approved_fingerprint = approved_fingerprint or _stored.fingerprint
@@ -486,7 +497,7 @@ def evaluate_remote_code_consent_for_targets(
     if managed_remote_code_refused():
         return _managed_refusal(primary)
 
-    result = scan_remote_code_files(combined)
+    result = scan_remote_code_files(combined) if scanned else ScanResult([])
     code_sources = _code_sources(origins)
     fingerprint = remote_code_fingerprint(combined)
     sev = result.max_severity
@@ -507,7 +518,8 @@ def evaluate_remote_code_consent_for_targets(
         # MEDIUM needs pinned approval too, so trust_remote_code=True alone cannot run flagged code.
         blocked, reason = True, "blocked: scan found MEDIUM patterns; approval required"
     else:
-        blocked, reason = False, "allowed: no high-risk patterns"
+        blocked = False
+        reason = "allowed: no high-risk patterns" if scanned else "allowed: the check is off"
 
     if blocked:
         logger.warning(
@@ -520,13 +532,20 @@ def evaluate_remote_code_consent_for_targets(
     # Persist only the caller's own matching approval, not one seeded from the cache.
     if approved and subject and caller_approved_fingerprint == fingerprint:
         from utils.security import remote_code_approvals
+
+        severity, scanner_version = sev, remote_code_approvals.SCANNER_VERSION
+        if not scanned:
+            # The same code keeps what an earlier scan said of it.
+            same = _stored is not None and _stored.fingerprint == fingerprint
+            severity = _stored.max_severity if same else None
+            scanner_version = _stored.scanner_version if same else 0
         remote_code_approvals.record(
             subject,
             remote_code_approvals.approval_target_key(targets),
             commit_sha = remote_code_approvals.resolve_combined_sha(targets, hf_token),
             fingerprint = fingerprint,
-            max_severity = sev,
-            scanner_version = remote_code_approvals.SCANNER_VERSION,
+            max_severity = severity,
+            scanner_version = scanner_version,
         )
 
     return RemoteCodeDecision(
@@ -535,7 +554,7 @@ def evaluate_remote_code_consent_for_targets(
         blocked,
         fingerprint,
         sev,
-        result.summary(),
+        result.summary() if scanned else "",
         reason,
         findings = _readable_findings(
             result.findings_payload(), origins, name_source = len(code_sources) > 1
@@ -543,5 +562,6 @@ def evaluate_remote_code_consent_for_targets(
         approvable = approvable,
         block_cause = CRITICAL_FINDINGS if sev == CRITICAL else None,
         code_sources = code_sources,
+        scanned = scanned,
         code_files = code_files,
     )

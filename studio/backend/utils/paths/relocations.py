@@ -128,6 +128,18 @@ class LocationUnavailable(OSError):
     """Drive unplugged or unmounted."""
 
 
+def away_message(key: str) -> str:
+    return (
+        f"The {key.title()} folder is not available. Reconnect its drive, or reset the folder in "
+        "Settings > Library."
+    )
+
+
+def save_failure(what: str, key: str, exc: BaseException) -> str:
+    said = f"Failed to save the generated {what}."
+    return f"{said} {away_message(key)}" if isinstance(exc, LocationUnavailable) else said
+
+
 def mount_point(path: Path) -> Optional[str]:
     for candidate in (path, *path.parents):
         try:

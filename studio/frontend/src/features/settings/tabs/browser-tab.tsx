@@ -45,6 +45,7 @@ import { onceOnDoubleClick } from "@/lib/repeated-click";
 import { ArrowUpRight01Icon, Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { BrowserBlockingRows } from "../components/browser-blocking-rows";
 import { SettingsRow } from "../components/settings-row";
 import { SettingsSection } from "../components/settings-section";
 import { useSettingsDialogStore } from "../stores/settings-dialog-store";
@@ -169,7 +170,6 @@ export function BrowserTab() {
   const askBeforeDownloading = useBrowserPrefsStore((state) => state.askBeforeDownloading);
   const askBeforeProgramDownloads = useBrowserPrefsStore((state) => state.askBeforeProgramDownloads);
   const annotationScreenshots = useBrowserPrefsStore((state) => state.annotationScreenshots);
-  const blockAds = useBrowserPrefsStore((state) => state.blockAds);
   const {
     setOpenLinksInBrowser,
     setOpenFilesInBrowser,
@@ -189,7 +189,6 @@ export function BrowserTab() {
     setAskBeforeDownloading,
     setAskBeforeProgramDownloads,
     setAnnotationScreenshots,
-    setBlockAds,
   } = useBrowserPrefsStore.getState();
   const [clearOpen, setClearOpen] = useState(false);
   const importInput = useRef<HTMLInputElement | null>(null);
@@ -354,11 +353,6 @@ export function BrowserTab() {
             </SelectContent>
           </Select>
         </SettingsRow>
-        {native ? (
-          <SettingsRow label={t("browser.blockAdsSetting")} description={t("browser.blockAdsSettingDescription")}>
-            <Switch aria-label={t("browser.blockAdsSetting")} checked={blockAds} onCheckedChange={setBlockAds} />
-          </SettingsRow>
-        ) : null}
       </SettingsSection>
 
       <SettingsSection title={t("browser.addressBarTitle")}>
@@ -549,6 +543,7 @@ export function BrowserTab() {
       {isTauri ? <BrowserCaptureSettings /> : null}
 
       <SettingsSection title={t("browser.browsingDataTitle")}>
+        <BrowserBlockingRows />
         <SettingsRow
           label={t("browser.saveHistorySetting")}
           description={t("browser.saveHistorySettingDescription")}

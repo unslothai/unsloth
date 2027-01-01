@@ -17,16 +17,14 @@ export async function saveAudio(
   load: (() => Promise<Blob>) | null,
 ): Promise<void> {
   try {
-    let savedFileName: string | undefined;
     if (load && (!url || (isTauri && url.startsWith("blob:")))) {
       const blob = await load();
-      savedFileName = isTauri
-        ? await downloadBlobStreaming(blob, filename)
-        : await downloadFile(blob, filename, blob.type || "audio/wav");
+      await (isTauri
+        ? downloadBlobStreaming(blob, filename)
+        : downloadFile(blob, filename, blob.type || "audio/wav"));
     } else if (url) {
-      savedFileName = await downloadUrl(url, filename);
+      await downloadUrl(url, filename);
     }
-    if (savedFileName !== undefined) toast.success("Audio saved", { description: savedFileName });
   } catch (error) {
     if (isDownloadCancelled(error)) return;
     toast.error("Could not save audio", {

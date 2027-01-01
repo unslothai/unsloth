@@ -31,6 +31,16 @@ _INPUT_OUTPUT = [
 ]
 
 
+_PATH = None
+
+
+@pytest.fixture(scope = "module", autouse = True)
+def picture_file(tmp_path_factory):
+    global _PATH
+    _PATH = str(tmp_path_factory.mktemp("images") / "a.png")
+    _IMAGE.save(_PATH)
+
+
 class _Tokenizer:
     chat_template = "chatml"
     eos_token = "</s>"
@@ -78,7 +88,7 @@ def _vision_rows(roles, shape):
         turns[-1]["content"] = turns[-1]["content"][0]["text"]
         return [{"messages": turns}]
     if shape.startswith("image path in part"):
-        turns[0]["content"].insert(0, {"type": "image", "image": "/images/a.png"})
+        turns[0]["content"].insert(0, {"type": "image", "image": _PATH})
         for turn in turns:
             turn["content"] = [{"image": None, "text": None, **part} for part in turn["content"]]
         column = "conversations" if shape.endswith("conversations") else "messages"
