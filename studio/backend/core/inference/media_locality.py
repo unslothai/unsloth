@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import functools
 import re
 import time
 from dataclasses import replace
@@ -17,6 +18,7 @@ from core.inference.media_model_index import MediaModelPick, _hf_cache_epoch
 from core.inference.media_switch_backends import backend_for
 from core.inference.media_switch_errors import UNSIZED_MISSING
 from loggers import get_logger
+from utils.hf_cache_settings import media_hub_cache
 
 logger = get_logger(__name__)
 
@@ -335,6 +337,8 @@ def _pipeline_components_present(root: Path, *, display_repo_id: Optional[str] =
 
     from utils.paths.path_utils import is_network_or_device_path
 
+    from .diffusion_offline_source import loads_only_by_folder
+
     for name in ("model_index.json", "modular_model_index.json"):
         index_file = root / name
         if not index_file.is_file():
@@ -358,6 +362,10 @@ def _pipeline_components_present(root: Path, *, display_repo_id: Optional[str] =
                 return local_pipeline_components_are_complete(
                     root, name, fixed_component_folders = folders
                 )
+        if name == "model_index.json" and loads_only_by_folder(root):
+            # Cosmos3's modular index names unread parts, and FP8 copies name another repo.
+            from .diffusion_families import local_pipeline_components_are_complete
+            return local_pipeline_components_are_complete(root, name)
         if name == "modular_model_index.json" and _is_flux3_manifest(index):
             # FLUX.3 loads only fixed folders; its upsampler is in another repo.
             from core.inference.diffusion_families import local_pipeline_components_are_complete
@@ -702,6 +710,16 @@ _SEARCHES: dict[tuple, tuple[float, Any, Any, int, Optional[dict]]] = {}
 _SEARCH_TTL_S = 300.0
 
 
+def _reads_the_picks_folder(answer: Callable[..., Any]) -> Callable[..., Any]:
+    @functools.wraps(answer)
+    def wrapper(owner: str, pick: MediaModelPick, *args: Any, **kwargs: Any) -> Any:
+        with media_hub_cache(getattr(pick, "reads_from", None)):
+            return answer(owner, pick, *args, **kwargs)
+
+    return wrapper
+
+
+@_reads_the_picks_folder
 def cached_build(
     owner: str,
     pick: MediaModelPick,

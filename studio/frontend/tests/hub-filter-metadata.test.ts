@@ -58,7 +58,7 @@ function searchHarness(request: typeof fetch) {
         getHfEndpoint: () => endpoint,
         useHfEndpoint: () => endpoint,
       },
-      "@huggingface/hub": {
+      "@/lib/hf-hub-client": {
         listModels: async function* () {
           yield* rows;
         },

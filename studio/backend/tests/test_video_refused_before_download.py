@@ -25,7 +25,11 @@ import core.inference.diffusion_prequant_cache as quant_cache  # noqa: E402
 import core.inference.gpu_arbiter as gpu_arbiter  # noqa: E402
 import core.inference.video as V  # noqa: E402
 import core.inference.video_families as video_families  # noqa: E402
-from test_video_routes import _FakeBackend, client as video_client  # noqa: E402, F401
+from test_video_routes import (  # noqa: E402, F401
+    _ample_cpu_host_ram,
+    _FakeBackend,
+    client as video_client,
+)
 
 A14B, WAN21 = "Wan-AI/Wan2.2-T2V-A14B-Diffusers", "Wan-AI/Wan2.1-T2V-14B-Diffusers"
 COMMIT = "b" * 40

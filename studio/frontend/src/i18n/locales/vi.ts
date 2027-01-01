@@ -1245,6 +1245,13 @@ export const vi = {
       "Một mô hình Unsloth khác, chẳng hạn mô hình giọng nói, đang dùng bộ nhớ của card đồ họa. Hãy gỡ mô hình đó khỏi bộ nhớ hoặc chạy nó trên CPU, rồi tải lại mô hình trò chuyện.",
     reloadDescription:
       "Bộ nhớ của card đồ họa đã trống trở lại, nhưng một phần mô hình vẫn nằm trong RAM hệ thống. Hãy tải lại mô hình để lấy lại tốc độ tối đa.",
+    pictureTitle: "Hình ảnh hiện đang chậm",
+    pictureDescription:
+      "Một chương trình khác đang dùng bộ nhớ của card đồ họa nên thiếu {mib} MiB để đọc hình ảnh trên đó. Hãy đóng chương trình đó, hình ảnh tiếp theo sẽ nhanh trở lại.",
+    pictureOwnDescription:
+      "Một mô hình Unsloth khác đang dùng bộ nhớ của card đồ họa nên thiếu {mib} MiB để đọc hình ảnh trên đó. Hãy gỡ mô hình đó khỏi bộ nhớ, hình ảnh tiếp theo sẽ nhanh trở lại.",
+    pictureNoRoomDescription:
+      "Phần đọc hình ảnh của mô hình này không vừa trên card đồ họa bên cạnh mô hình: thiếu {mib} MiB. Bộ xử lý đọc hình ảnh thay thế.",
   },
   chatMenu: {
     more: "Tùy chọn cuộc trò chuyện",
@@ -3262,7 +3269,7 @@ export const vi = {
           "Tải về GGUF được chỉ định trong yêu cầu API nếu chưa được tải xuống. Khi đó bất kỳ ai có khóa API đều có thể sử dụng dung lượng ổ đĩa và băng thông.",
         idleUnload: "Tự động gỡ khi không hoạt động",
         idleUnloadDescription:
-          "Giải phóng VRAM sau số giây không hoạt động này. 0 giữ mô hình được nạp, tối thiểu 60.",
+          "Giải phóng VRAM sau số giây không hoạt động này. Tin nhắn tiếp theo sẽ nạp lại mô hình. 0 giữ mô hình được nạp, tối thiểu 60.",
         idleSecondsAriaLabel: "Số giây không hoạt động trước khi tự động gỡ",
         mediaEnable: "Chuyển mô hình hình ảnh và video theo yêu cầu",
         mediaEnableDescription:
@@ -3275,8 +3282,6 @@ export const vi = {
           "Số giây không hoạt động trước khi tự động gỡ mô hình hình ảnh và video",
         mediaIdlePaused:
           "Tạm dừng khi “Giữ mô hình trong bộ nhớ GPU” đang bật.",
-        idleNeedsEnable: "Hãy bật “Chuyển mô hình theo yêu cầu” trước.",
-        idleActiveViaEnv: "Đang hoạt động qua UNSLOTH_MODEL_IDLE_TTL.",
         loadError: "Không thể tải cài đặt tự động chuyển mô hình.",
         saveError: "Không thể lưu cài đặt tự động chuyển mô hình.",
         idleError: "Nhập 0 để giữ mô hình được nạp, hoặc ít nhất 60 giây.",
@@ -4262,7 +4267,7 @@ export const vi = {
         keepResident: "Giữ mô hình trong bộ nhớ GPU",
         keepResidentDescription: "Giữ trong VRAM giữa các lời nhắc.",
         keepResidentHint:
-          "Không trả trọng số về RAM hệ thống khi mô hình vẫn đang được nạp. Tắt tính năng tự động gỡ khi nhàn rỗi, và khi trọng số nằm trong RAM của máy chủ (bộ nhớ hợp nhất, hoặc chỉ một phần được chuyển sang GPU) thì cũng truyền --mlock để hệ điều hành không thể đẩy chúng ra bộ nhớ hoán đổi rồi tải lại ở lời nhắc tiếp theo của bạn.",
+          "Không trả trọng số về RAM hệ thống khi mô hình vẫn đang được nạp. Tắt tính năng tự động gỡ khi nhàn rỗi, và khi trọng số nằm trong RAM của máy chủ (bộ nhớ hợp nhất, hoặc chỉ một phần được chuyển sang GPU) thì cũng truyền --mlock để hệ điều hành không thể đẩy chúng ra bộ nhớ hoán đổi rồi tải lại ở lời nhắc tiếp theo của bạn. Windows vẫn có thể chuyển mô hình sang RAM khi máy tính vào chế độ ngủ.",
         noRamReserve: "Không dành riêng RAM hệ thống cho mô hình",
         noRamReserveDescription:
           "Giảm RAM của máy chủ bị giữ cho trọng số mô hình.",

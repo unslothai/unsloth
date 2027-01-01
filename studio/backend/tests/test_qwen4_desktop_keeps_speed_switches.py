@@ -108,6 +108,11 @@ def test_launches_without_the_proven_room_keep_the_old_edge(tmp_path_factory):
         "wsl": ("q4kxl", 28_000, {"wsl": True}),
         "windows": ("q4kxl", 28_000, {"kv": "q8_0"}),
         "windows_free": ("q4kxl", 28_700, {"kv": "q8_0"}),
+        "windows_ctx": ("q4kxl", 28_000, {"kv": "q8_0", "ctx": 131_072}),
+        "windows_limit": ("q4kxl", 28_000, {"env": {"UNSLOTH_VRAM_FRACTION": "1.0"}}),
+        "windows_fit": ("q4kxl", 28_000, {"extra_args": ["--fit", "off"]}),
+        "windows_iq3": ("iq3xxs", 28_000, {}),
+        "windows_kv_in_ram": ("q4kxl", 28_000, {"extra_args": ["--no-kv-offload"], "kv": "q8_0"}),
     }
     profiles = {
         f"typed_{k}": {"cuda_card": (gpu, sm), "total_mib": total, "free_mib": free, **more}
@@ -136,8 +141,13 @@ def test_launches_without_the_proven_room_keep_the_old_edge(tmp_path_factory):
         "limit": {"LLAMA_ROWS_AHEAD"},
         "limit_free": {*WHOLE},
         "wsl": set(),
-        "windows": set(),
+        "windows": {*WHOLE} - {"LLAMA_ROWS_AHEAD"},
         "windows_free": {*WHOLE} - {"LLAMA_ROWS_AHEAD"},
+        "windows_ctx": set(),
+        "windows_limit": set(),
+        "windows_fit": set(),
+        "windows_iq3": set(),
+        "windows_kv_in_ram": set(),
     }
     # The text-only start after a failed projector follows the same rule.
     retry = {k: {*WHOLE} & {*retried[cells[k]][0]["retry_env_added"]} for k in ("ctx", "ctx_free")}

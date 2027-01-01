@@ -17,6 +17,7 @@ import importlib.metadata
 import importlib.util
 import json
 import locale
+import logging
 import os
 import platform
 import re
@@ -6977,101 +6978,168 @@ def _int8_gemm_install_disabled() -> bool:
     )
 
 
-def _ensure_int8_gemm() -> None:
-    if _int8_gemm_install_disabled() or NO_TORCH or IS_MACOS:
+_WHEEL_LOOK_AGAIN_SECONDS = 5
+
+
+def _wheel_is_published(wheel_url: str, look_again: bool = True) -> "bool | None":
+    """None: still no answer, so the caller tries the download itself."""
+    logger = logging.getLogger("backend.utils.wheel_utils")
+    was_disabled, logger.disabled = logger.disabled, not VERBOSE
+    try:
+        found = url_exists(wheel_url)
+        if found is None and look_again and not _uv_is_offline():
+            time.sleep(_WHEEL_LOOK_AGAIN_SECONDS)
+            found = url_exists(wheel_url)
+        return found
+    finally:
+        logger.disabled = was_disabled
+
+
+def _download_retries(answered: "bool | None"):
+    """After no answer, retries behind a firewall that drops GitHub cost minutes per wheel."""
+    names = () if answered else ("UV_HTTP_RETRIES", "PIP_RETRIES")
+    return _temporary_environ({name: "0" for name in names if name not in os.environ})
+
+
+def _install_optional_wheel(
+    wheel_url: str, distribution: str, version: str, *, name: str, without: str, updating: bool
+) -> None:
+    found = _wheel_is_published(wheel_url, look_again = not updating)
+    if found is False:
         return
-    if not int8_gemm_platform_supported():
-        return
-    if _installed_distribution_version(I8GEMM_DISTRIBUTION) == I8GEMM_VERSION:
-        return
-    # Bounded: a wedged Windows driver must not hang setup.
-    env = probe_torch_wheel_env(
-        timeout = _FLASH_ATTN_IMPORT_PROBE_TIMEOUT if IS_WINDOWS else None,
-        include_windows = True,
-    )
-    wheel_url = int8_gemm_wheel_url(env)
-    if not wheel_url or not url_exists(wheel_url):
-        return
-    _count_install_action()
-    with _install_heartbeat("int8 GEMM"):
-        outcome = install_prebuilt(
-            wheel_url,
-            install = install_wheel,
-            verify = lambda: _installed_distribution_version(I8GEMM_DISTRIBUTION) == I8GEMM_VERSION,
-            on_failed = lambda installer, wheel_result: _print_optional_install_failure(
-                f"Installing the prebuilt int8 GEMM wheel with {installer}",
-                wheel_result,
-            ),
-            use_uv = USE_UV,
-            uv_needs_system = UV_NEEDS_SYSTEM,
-            reinstall = _installed_distribution_version(I8GEMM_DISTRIBUTION) is not None,
-        )
+    outcome = "failed"
+    retry = "`unsloth studio update` tries again."
+    # An update takes one short look; only the full pass downloads without an answer.
+    if found or not updating:
+        if updating:
+            retry = f"{_FULL_DEPS_ENV}=1 tries again."
+
+        def _on_failed(installer: str, result: "subprocess.CompletedProcess[str]") -> None:
+            if found or VERBOSE:
+                _print_optional_install_failure(f"Installing the {name} with {installer}", result)
+
+        _count_install_action()
+        with _install_heartbeat(name), _download_retries(found):
+            outcome = install_prebuilt(
+                wheel_url,
+                install = install_wheel,
+                verify = lambda: _installed_distribution_version(distribution) == version,
+                on_failed = _on_failed,
+                use_uv = USE_UV,
+                uv_needs_system = UV_NEEDS_SYSTEM,
+                reinstall = _installed_distribution_version(distribution) is not None,
+            )
     if outcome != "installed":
-        _step(
-            "warning",
-            "Continuing without the prebuilt int8 GEMM (diffusion INT8 keeps Triton / cuBLAS)",
-            _warn,
+        _step("warning", f"Continuing without the {name}: {without}. {retry}", _warn)
+
+
+def _int8_gemm_missing() -> bool:
+    return not (
+        _int8_gemm_install_disabled()
+        or NO_TORCH
+        or IS_MACOS
+        or not int8_gemm_platform_supported()
+        or _installed_distribution_version(I8GEMM_DISTRIBUTION) == I8GEMM_VERSION
+    )
+
+
+def _int8_gemm_url_on_disk() -> "str | None":
+    """Read from version.py: importing torch would add seconds to every update."""
+    return int8_gemm_wheel_url(
+        {
+            "platform_tag": wheel_platform_tag() or "",
+            "cuda_major": _torch_version_py_value("cuda").split(".", 1)[0],
+            "hip_version": _torch_version_py_value("hip"),
+        }
+    )
+
+
+def _ensure_int8_gemm(updating: bool = False) -> None:
+    if not _int8_gemm_missing():
+        return
+    if updating:
+        wheel_url = _int8_gemm_url_on_disk()
+    else:
+        # Bounded: a wedged Windows driver must not hang setup.
+        wheel_url = int8_gemm_wheel_url(
+            probe_torch_wheel_env(
+                timeout = _FLASH_ATTN_IMPORT_PROBE_TIMEOUT if IS_WINDOWS else None,
+                include_windows = True,
+            )
+        )
+    if wheel_url:
+        _install_optional_wheel(
+            wheel_url,
+            I8GEMM_DISTRIBUTION,
+            I8GEMM_VERSION,
+            name = "prebuilt INT8 kernels",
+            without = "INT8 images and video can be slower",
+            updating = updating,
         )
 
 
-def _ensure_triton_helper() -> None:
-    if not IS_WINDOWS or NO_TORCH or _installed_distribution_version("triton-windows") is None:
-        return
-    installed = _installed_distribution_version(TRITON_HELPER_DISTRIBUTION)
-    if installed == TRITON_HELPER_VERSION:
+def _triton_helper_missing() -> bool:
+    return (
+        IS_WINDOWS
+        and not NO_TORCH
+        and _installed_distribution_version("triton-windows") is not None
+        and _installed_distribution_version(TRITON_HELPER_DISTRIBUTION) != TRITON_HELPER_VERSION
+    )
+
+
+def _ensure_triton_helper(updating: bool = False) -> None:
+    if not _triton_helper_missing():
         return
     wheel_url = triton_helper_wheel_url()
-    if not wheel_url or not url_exists(wheel_url):
-        return
-    _count_install_action()
-    outcome = install_prebuilt(
-        wheel_url,
-        install = install_wheel,
-        verify = lambda: (
-            _installed_distribution_version(TRITON_HELPER_DISTRIBUTION) == TRITON_HELPER_VERSION
-        ),
-        on_failed = lambda installer, wheel_result: _print_optional_install_failure(
-            f"Installing the signed Triton helper with {installer}",
-            wheel_result,
-        ),
-        use_uv = USE_UV,
-        uv_needs_system = UV_NEEDS_SYSTEM,
-        reinstall = installed is not None,
-    )
-    if outcome != "installed":
-        _step(
-            "warning",
-            "Continuing without the signed Triton helper (Triton compiles its own)",
-            _warn,
+    if wheel_url:
+        _install_optional_wheel(
+            wheel_url,
+            TRITON_HELPER_DISTRIBUTION,
+            TRITON_HELPER_VERSION,
+            name = "signed Triton helper",
+            without = "Triton compiles its own",
+            updating = updating,
         )
 
 
-_TRITON_HELPER_TRIED_KEY = "triton_helper_tried"
-
-
-def _add_missing_triton_helper() -> None:
-    """Tried once per version: the wheel may not fit this PC."""
+def _add_missing_wheels() -> None:
+    """Each is tried once per version: the wheel may not fit this PC."""
     global USE_UV
-    if (
-        not IS_WINDOWS
-        or NO_TORCH
-        or _uv_is_offline()
-        or _installed_distribution_version("triton-windows") is None
-        or _installed_distribution_version(TRITON_HELPER_DISTRIBUTION) == TRITON_HELPER_VERSION
+    if NO_TORCH or _uv_is_offline():
+        return
+    for label, name, key, version, missing, ensure in (
+        (
+            "int8",
+            "prebuilt kernels",
+            "int8_gemm_tried",
+            I8GEMM_VERSION,
+            lambda: _int8_gemm_missing() and _int8_gemm_url_on_disk() is not None,
+            _ensure_int8_gemm,
+        ),
+        (
+            "triton",
+            "signed helper",
+            "triton_helper_tried",
+            TRITON_HELPER_VERSION,
+            _triton_helper_missing,
+            _ensure_triton_helper,
+        ),
     ):
-        return
-    if (install_manifest.read_manifest() or {}).get(_TRITON_HELPER_TRIED_KEY):
-        _step("triton", f"signed helper not installed ({_FULL_DEPS_ENV}=1 tries again)", _dim)
-        return
-    with install_manifest.pass_lock() as uncontended:
-        if not uncontended:
-            return
-        USE_UV = _bootstrap_uv()
-        _ensure_triton_helper()
-        if _INSTALL_ACTIONS:  # 0: the download was unreachable, not tried
-            install_manifest.update_manifest(**{_TRITON_HELPER_TRIED_KEY: TRITON_HELPER_VERSION})
-    if _installed_distribution_version(TRITON_HELPER_DISTRIBUTION) == TRITON_HELPER_VERSION:
-        _step("triton", "signed helper installed")
+        if not missing():
+            continue
+        if (install_manifest.read_manifest() or {}).get(key) == version:
+            _step(label, f"{name} not installed ({_FULL_DEPS_ENV}=1 tries again)", _dim)
+            continue
+        with install_manifest.pass_lock() as uncontended:
+            if not uncontended:
+                return
+            USE_UV = _bootstrap_uv()
+            before = _INSTALL_ACTIONS
+            ensure(updating = True)
+            if _INSTALL_ACTIONS > before:  # else the download was unreachable, not tried
+                install_manifest.update_manifest(**{key: version})
+        if not missing():
+            _step(label, f"{name} installed")
 
 
 def _flash_attn_gpu_below_floor() -> bool:
@@ -7138,18 +7206,22 @@ def _ensure_flash_attn() -> None:
         if stale:
             _remove_stale_flash_attn()
         return
-    wheel_available = url_exists(wheel_url) if wheel_url else False
-    if wheel_available:
+    wheel_available = _wheel_is_published(wheel_url) if wheel_url else False
+    if wheel_available is not False:
+
+        def _on_failed(installer: str, result: "subprocess.CompletedProcess[str]") -> None:
+            if wheel_available or VERBOSE:
+                _print_optional_install_failure(
+                    f"Installing flash-attn prebuilt wheel with {installer}", result
+                )
+
         _count_install_action()
-        with _install_heartbeat("flash-attn"):
+        with _install_heartbeat("flash-attn"), _download_retries(wheel_available):
             outcome = install_prebuilt(
                 wheel_url,
                 install = install_wheel,
                 verify = _flash_attn_importable,
-                on_failed = lambda installer, wheel_result: _print_optional_install_failure(
-                    f"Installing flash-attn prebuilt wheel with {installer}",
-                    wheel_result,
-                ),
+                on_failed = _on_failed,
                 use_uv = USE_UV,
                 uv_needs_system = UV_NEEDS_SYSTEM,
                 reinstall = stale,
@@ -7173,7 +7245,14 @@ def _ensure_flash_attn() -> None:
                 )
         elif stale:
             _remove_stale_flash_attn()
-        _step("warning", "Continuing without flash-attn", _warn)
+        _step(
+            "warning",
+            "Continuing without flash-attn"
+            if wheel_available or outcome == "rejected"
+            else "The flash-attn prebuilt wheel could not be downloaded; continuing without it. "
+            f"{_FULL_DEPS_ENV}=1 tries again.",
+            _warn,
+        )
         return
 
     if wheel_url is None:
@@ -7181,12 +7260,6 @@ def _ensure_flash_attn() -> None:
             _note("no flash-attn prebuilt wheel for this torch build; skipped")
         else:
             _step("warning", "No compatible flash-attn prebuilt wheel found", _warn)
-    elif wheel_available is None:
-        _step(
-            "warning",
-            "Could not check the flash-attn prebuilt wheel; skipped it",
-            _warn,
-        )
     else:
         _step("warning", "No published flash-attn prebuilt wheel found", _warn)
     if stale:
@@ -10131,14 +10204,18 @@ def _direct_reference_is_installed(req: Path, dist_name: str) -> bool:
         )
     if not (
         _vcs_url_key(str(payload.get("url") or "")) == _vcs_url_key(url)
-        and str(vcs.get("requested_revision") or "") == revision
         and str(payload.get("subdirectory") or "") == subdirectory
     ):
+        return False
+    commit_id = str(vcs.get("commit_id") or "").strip().lower()
+    # Installed from a branch that stood at the pinned commit: the same build.
+    if len(revision) == 40 and commit_id == revision.lower():
+        return True
+    if str(vcs.get("requested_revision") or "") != revision:
         return False
     if _COMMIT_REVISION_RE.fullmatch(revision):
         return True
     # A branch can move: ask the remote; keep the build if unreachable.
-    commit_id = str(vcs.get("commit_id") or "").strip().lower()
     if not _COMMIT_REVISION_RE.fullmatch(commit_id or "x"):
         return False
     remote = _git_remote_commit(url, revision)
@@ -11834,8 +11911,9 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--diffusers-main-needs-dependency-pass"]:
         # Exit 0 forces the dependency pass; exit 1 keeps the fast path.
         sys.exit(0 if _diffusers_main_needs_dependency_pass() else 1)
-    if sys.argv[1:] == ["--add-missing-triton-helper"]:
-        _add_missing_triton_helper()
+    # The second name: a setup.ps1 from v0.1.943 to v0.1.945 still passes it.
+    if sys.argv[1:] in (["--add-missing-wheels"], ["--add-missing-triton-helper"]):
+        _add_missing_wheels()
         sys.exit(0)
     if sys.argv[1:] == ["--install-data-recipes"]:
         sys.exit(_install_data_recipes())
