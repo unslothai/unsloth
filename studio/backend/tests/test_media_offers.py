@@ -470,6 +470,79 @@ def test_h3_without_bf16_leads_with_what_fits_the_ram(card, h3_plans, monkeypatc
     assert card((7, 5), torch.float16)["minimaxai/minimax-h3"] == (order, False)
 
 
+LTX, LTX_ONE_FILE = "lightricks/ltx-2.5-diffusers", "lightricks/ltx-2.5"
+
+
+@pytest.fixture
+def ltx_without_bf16(card, monkeypatch):
+    """(offers, what Auto fetches, whether the load refuses) of an LTX-2.5 model on such a card."""
+    from core.inference import diffusion_te_prequant
+
+    def of(model, capability, ram_gib):
+        def unasked(*_a, **_k):
+            raise AssertionError("an offer must not ask the Hub")
+
+        monkeypatch.setattr(diffusion_te_prequant, "te_prequant_sources_confirmed", unasked)
+        rocm = capability is None
+        monkeypatch.setattr(tq, "torch_is_rocm", lambda: rocm)
+        monkeypatch.setattr(diffusion_memory, "_host_ram_capacity_mib", lambda: ram_gib * 1024)
+        target = _target("rocm" if rocm else "cuda", torch.float16)
+        card(capability or (0, 0), torch.float16, 16)
+        offers = _offers(target)[model][0]
+
+        monkeypatch.setattr(
+            diffusion_te_prequant, "te_prequant_sources_confirmed", lambda *_a, **_k: True
+        )
+        monkeypatch.setattr(video, "resolve_diffusion_device_target", lambda *_a, **_k: target)
+        family, fetched = video_families.detect_video_family(model), []
+        video.VideoBackend()._video_planned_auto_denoiser_scheme(
+            family,
+            base = model,
+            kind = "pipeline",
+            transformer_quant = None,
+            speed_mode = None,
+            native_hosted = fetched,
+        )
+        try:
+            video.assert_video_precision_available(
+                family, model_kind = "pipeline", checkpoint_repo = model
+            )
+        except RuntimeError as exc:
+            assert "Not enough system RAM" in str(exc)
+            return offers, fetched, True
+        return offers, fetched, False
+
+    return of
+
+
+@pytest.mark.parametrize("ram_gib", [16, 32, 44, 52, 64, 96, 104, 128, 160])
+@pytest.mark.parametrize("model", [LTX, LTX_ONE_FILE])
+@pytest.mark.parametrize("capability", [(7, 5), (7, 0), (6, 0), (5, 2), None])
+def test_ltx25_without_bf16_leads_with_what_its_load_accepts(
+    ltx_without_bf16, capability, model, ram_gib
+):
+    offers, fetched, refused = ltx_without_bf16(model, capability, ram_gib)
+    assert (FAST in offers) is (fetched == ["int8"])
+    if refused:
+        assert offers == [GGUF, FULL]
+    elif ram_gib > 46:
+        assert offers[0] == (FAST if fetched else FULL)
+
+
+@pytest.mark.parametrize(
+    "ram_gib, order",
+    [
+        (32, [GGUF, FULL]),
+        # The load takes about 40 GB of it.
+        (44, [GGUF, FAST, FULL]),
+        (52, [FAST, GGUF, FULL]),
+        (128, [FULL, GGUF]),
+    ],
+)
+def test_ltx25_on_a_t4_by_the_ram(ltx_without_bf16, ram_gib, order):
+    assert ltx_without_bf16(LTX, (7, 5), ram_gib)[0] == order
+
+
 @pytest.mark.parametrize(
     "vulkan, renders, needs_card", [(True, True, False), (True, False, True), (False, True, True)]
 )
