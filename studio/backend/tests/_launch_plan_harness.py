@@ -3536,7 +3536,10 @@ def needs_fork():
 
 def needs_torch_for_shared_memory(profiles):
     """Studio asks PyTorch which NVIDIA chips share the PC's memory: without it these plan as ordinary cards."""
-    if importlib.util.find_spec("torch") is None and any(p.get("integrated") for p in profiles):
+    # Run as a program (test_launch_plan_guard.py) it plans every cell: there a skip is a crash.
+    if __name__ == "__main__" or importlib.util.find_spec("torch") is not None:
+        return
+    if any(p.get("integrated") for p in profiles):
         import pytest
         pytest.skip(reason = "launch plans of an NVIDIA chip with shared memory need PyTorch")
 

@@ -126,3 +126,5 @@ def test_without_pytorch_the_plans_are_skipped_and_not_wrong(monkeypatch):
     with pytest.raises(pytest.skip.Exception, match = "PyTorch"):
         H.needs_torch_for_shared_memory([SPARK])
     H.needs_torch_for_shared_memory([{"avail_mib": 1}])
+    monkeypatch.setattr(H, "__name__", "__main__")
+    H.needs_torch_for_shared_memory([SPARK])
