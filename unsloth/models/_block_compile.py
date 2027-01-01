@@ -47,6 +47,14 @@ except ImportError:
     _spec.loader.exec_module(_rocm_build)
     is_rocm_torch = _rocm_build.is_rocm_torch
 
+try:
+    from ._short_conv_pass import shifted_rows_options
+except ImportError:
+
+    def shifted_rows_options(layers):
+        return {}
+
+
 __all__ = ["patch_block_compile", "get_block_compile_stats", "reset_block_compile_stats"]
 
 _MARK = "_unsloth_block_compiled"
@@ -9152,6 +9160,11 @@ def _in_distributed_session(state, layers):
     return owner is not None and any(layer in session["members"] for layer in layers)
 
 
+def _options_for(layers):
+    extra = shifted_rows_options(layers)
+    return {**_COMPILE_OPTIONS, **extra} if extra else _COMPILE_OPTIONS
+
+
 def patch_block_compile(model):
     norm_sums_in_fixed_blocks()
     # The env fills only unstamped layers, so a re-patch keeps the stamp.
@@ -9294,9 +9307,8 @@ def patch_block_compile(model):
                 _rebind_hooked_instances(model, cls, before)
             continue
         before = loaded[cls]
-        installed = _wrap(
-            cls, _COMPILE_OPTIONS, len(mixes.get(cls, ())) or 1, may_split = cls in may_split
-        )
+        options = _options_for([layer for layer in compiled_layers if type(layer) is cls])
+        installed = _wrap(cls, options, len(mixes.get(cls, ())) or 1, may_split = cls in may_split)
         installed._unsloth_block_before = before
         wrapped.append(cls.__name__)
         _rebind_hooked_instances(model, cls, before)
@@ -9310,7 +9322,7 @@ def patch_block_compile(model):
             # FP8 dgrad amplifies elided BF16 rounding; other instances of this class keep their options.
             precise = _wrap(
                 type(layer),
-                {**_COMPILE_OPTIONS, "emulate_precision_casts": True},
+                {**_options_for([layer]), "emulate_precision_casts": True},
                 len(mixes.get(type(layer), ())) or 1,
                 install = False,
                 may_split = type(layer) in may_split,

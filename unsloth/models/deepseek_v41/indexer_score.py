@@ -289,6 +289,8 @@ def indexer_row_ranges(q_len, per_row, budget):
             chunk = 0
     if chunk <= 0:
         chunk = max(1, budget // max(1, per_row))
+    if q_len <= chunk:
+        return [(0, q_len)]  # range() would tie a compiled layer to this row length
     return [(start, min(start + chunk, q_len)) for start in range(0, q_len, chunk)]
 
 
