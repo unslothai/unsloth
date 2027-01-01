@@ -17611,6 +17611,7 @@ def _qwen4_prompt_group_batch(
     single_gpu: bool,
     qwen4_q4: bool = False,
     lends: bool = False,
+    windows_plain: bool = False,
     q8_as_auto: bool = False,
     switch_env: Optional[Mapping[str, str]] = None,
 ) -> list[str]:
@@ -17622,10 +17623,9 @@ def _qwen4_prompt_group_batch(
         spec_type = _last_flag_value(cmd, frozenset({"--spec-type"}))
     except ValueError:
         return []
-    measured_q4 = (
-        qwen4_q4
-        and spec_type in _MOE_PROMPT_GROUP_DRAFTS
-        and (lends or sys.platform.startswith("linux"))
+    measured_q4 = qwen4_q4 and (
+        windows_plain
+        or (spec_type in _MOE_PROMPT_GROUP_DRAFTS and (lends or sys.platform.startswith("linux")))
     )
     pinned_auto = _argv_moe_cache_auto(cmd) and _argv_loads_pinned(cmd, env)
     sized_mmap_switch = _moe_switch(_MOE_PROMPT_GROUP_SIZED_MMAP_ENV, switch_env)
@@ -21315,6 +21315,64 @@ def _qwen4_12gb_wide_prompt_groups(cmd: Sequence[str], env: Mapping[str, str]) -
     )
 
 
+# Extra commit at load on builds without GGML_SCHED_FIT_CONTEXT; newer builds need none.
+_QWEN4_WINDOWS_GROUPS_COMMIT_MIB = 2492
+# A group needs up to 610 MiB, and 512 MiB must stay free for the desktop.
+_QWEN4_WINDOWS_GROUPS_FIT_TARGET_MIB = 1120
+# The expert cache lends nothing: no measured prompt needed it. The floor is off by default on cards under 15 GB.
+_QWEN4_WINDOWS_GROUP_SETS = (
+    (_LM_BATCH_ENV, "6144"),
+    ("LLAMA_MOE_PROMPT_LEND", "0"),
+    ("LLAMA_BATCH_CUTS_BALANCE", "0"),
+    ("LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB", "512"),
+)
+
+
+def _qwen4_windows_plain_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """12 GB, Windows, UD-Q4_K_XL from RAM: one chat, no drafter, K/V not lent."""
+    model = _model_file_name(_last_flag_value(cmd, frozenset({"-m", "--model"})))
+    return (
+        model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == str(_QWEN4_PROMPT_GROUP_UBATCH)
+        and _extra_args_n_parallel(cmd, env) == 1
+        and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
+        and _argv_moe_cache_auto(cmd)
+        and _argv_loads_pinned(cmd, env)
+        and not _args_run_a_draft_context(cmd, env)
+        and not _lends_kv(env)
+    )
+
+
+def _qwen4_windows_plain_wide_groups(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        _qwen4_windows_plain_launch(cmd, env)
+        and _last_flag_value(cmd, frozenset(_BATCH_FLAGS)) == str(_QWEN4_PROMPT_GROUP_BATCH)
+        # A batch size typed by the user can come without it: then 444 MiB of the card stay free.
+        and fit_target_margin_in(cmd, env) == _QWEN4_WINDOWS_GROUPS_FIT_TARGET_MIB
+        and _moe_switch(_MOE_GROUPS_ENV) != "off"
+        and all(
+            _moe_switch(name) != "off"
+            for name in (
+                "UNSLOTH_MOE_PROMPT_CHAIN",
+                "UNSLOTH_MOE_EXPERTS_AT",
+                "UNSLOTH_MOE_PROMPT_CHAIN_LAYER",
+                "UNSLOTH_MOE_PROMPT_JOIN",
+            )
+        )
+        and not any(name in env for name in ("LLAMA_ARG_BATCH", *dict(_QWEN4_WINDOWS_GROUP_SETS)))
+    )
+
+
+def _qwen4_windows_batch_alone(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """This launch was measured without groups and with groups of 6144 tokens. --batch-size 3072 alone was less accurate."""
+    return (
+        sys.platform == "win32"
+        and env.get("LLAMA_MOE_PROMPT_JOIN") != "2"
+        and _moe_switch(_MOE_PROMPT_GROUP_BATCH_ENV) != "on"
+        and _qwen4_windows_plain_launch(cmd, env)
+    )
+
+
 _PROMPT_CHAIN_MAPPED_ENV = "LLAMA_MOE_PROMPT_CHAIN_MAPPED"
 
 
@@ -24199,6 +24257,50 @@ _PIN_OPT_INS = (
                     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
                 ),
                 (),
+            ),
+        )
+    ),
+    *(
+        _PinOptIn(
+            name,
+            name.replace("LLAMA_", "UNSLOTH_", 1),
+            _LLAMA_LIB_GLOBS,
+            _QWEN4_ARCHS,
+            value = value,
+            requires = requires,
+            when = _qwen4_windows_plain_wide_groups,
+            host = _x86_64_windows,
+            free_mib = _KV_LEND_FREE_MIB,
+            sets = sets,
+            markers = (b"LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB",),
+            cuda_sms = frozenset({120}),
+            min_link_gbps = _QWEN4_12GB_MISS_MAX_GBPS,
+            table_in_ram = True,
+            table_ram_extra_mib = 300,
+        )
+        for name, value, requires, sets in (
+            ("LLAMA_MOE_PROMPT_CHAIN", "1", (), ()),
+            (
+                "LLAMA_MOE_EXPERTS_AT",
+                "1",
+                ("LLAMA_MOE_PROMPT_CHAIN",),
+                (),
+            ),
+            (
+                "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+                "1",
+                ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT"),
+                (),
+            ),
+            (
+                "LLAMA_MOE_PROMPT_JOIN",
+                "2",
+                (
+                    "LLAMA_MOE_PROMPT_CHAIN",
+                    "LLAMA_MOE_EXPERTS_AT",
+                    "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+                ),
+                _QWEN4_WINDOWS_GROUP_SETS,
             ),
         )
     ),
@@ -40639,6 +40741,36 @@ class LlamaCppBackend:
     # When any slot's server was last stopped: the one unloaded for this load was another backend's.
     _any_server_stopped: float = 0.0
 
+    def _windows_commit_left_mib(
+        self,
+        cmd: Sequence[str],
+        env: Mapping[str, str],
+        gpus: Iterable[tuple],
+        *,
+        checkpoint_bytes: int = 0,
+        **launch: Any,
+    ) -> Optional[int]:
+        """Commit left beside this launch once its saved chats are full; None off Windows or unread."""
+        room = self._windows_commit_room_mib()
+        priced = room is not None and self._windows_launch_commit_bytes(
+            cmd, gpus, env, price_gpu = True, price_displaced = True, **launch
+        )
+        if not priced:
+            return None
+        pagefile = _windows_pagefile_state()
+        if pagefile is not None:
+            room -= pagefile.growth_mib if pagefile.partly_unread else pagefile.held_back_mib
+        raw = _last_flag_value(cmd, _CACHE_RAM_FLAGS)
+        chats = int(raw) if str(raw or "").isdigit() else _LLAMA_CACHE_RAM_DEFAULT_MIB
+        sidecars = (
+            _extra_args_mtp_draft_path(cmd, env = env),
+            _last_flag_value(cmd, frozenset({"--mmproj", "-mm"})),
+        )
+        files = sum(self._gguf_read_bytes(path, lenient = True) or 0 for path in sidecars if path)
+        need = (sum(priced) + files + max(0, int(checkpoint_bytes))) // 1024**2
+        need += _WINDOWS_SERVER_COMMIT_MIB + self._windows_sched_commit_mib(_moe_cache_on(cmd, env))
+        return room - need - chats
+
     def _windows_commit_room_after_stop(
         self,
         room_mib: int,
@@ -52169,6 +52301,7 @@ class LlamaCppBackend:
         user_args: Optional[Sequence[str]] = None,
         rows: Sequence[_PinOptIn] = _PIN_OPT_INS,
         room_used: bool = False,
+        windows_groups: bool = True,
     ) -> Optional[dict]:
         """``no_gpu`` None: the last load's GPU count, else whether the binary ships no GPU backend."""
         _arch = getattr(self, "_architecture", None)
@@ -52268,6 +52401,8 @@ class LlamaCppBackend:
             raised = margin is None and fit_is_effectively_on(cmd, _env)
             if not raised or not _pin_radeon_room(lends):
                 rows = tuple(r for r in rows if r.when is not _kv_lend_windows_q4_k_m_launch)
+            if not windows_groups:
+                rows = tuple(r for r in rows if r.when is not _qwen4_windows_plain_wide_groups)
         reserve = (
             _moe_switch(_MEASURED_RESERVE_SWITCH) != "off"
             and not os.environ.get(_DFLASH_CACHE_FIT_TARGET_ENV, "").strip()
@@ -72343,6 +72478,32 @@ class LlamaCppBackend:
                                 frozenset({120}),
                             )
                         )
+                        _windows_plain = (
+                            _x86_64_windows()
+                            and bool(_detected_gpus)
+                            and _long_ctx is None
+                            and _qwen4_windows_plain_launch(run_cmd, env)
+                            and fit_target_margin_in(run_cmd, env) is None
+                            and self._qwen4_windows_lend_card(
+                                *_detected_gpus[0][:2], _KV_LEND_FREE_MIB, frozenset({120})
+                            )
+                            and (
+                                self._sched_commit_fits
+                                or (
+                                    self._windows_commit_left_mib(
+                                        # The groups need the lookup table in RAM too.
+                                        [*run_cmd, "--lazy-mode", "off"],
+                                        env,
+                                        _detected_gpus,
+                                        shared_gpu_ids = _shared_gpu_ids,
+                                        integrated_gpu_ids = _vulkan_igpu_ids,
+                                        checkpoint_bytes = _ckpt_host_bytes,
+                                    )
+                                    or 0
+                                )
+                                >= _QWEN4_WINDOWS_GROUPS_COMMIT_MIB + _WINDOWS_LOAD_COMMIT_LOW_MIB
+                            )
+                        )
                         _prompt_group_now = (
                             _qwen4_prompt_group_batch(
                                 run_cmd,
@@ -72354,6 +72515,7 @@ class LlamaCppBackend:
                                 qwen4_q4 = self._is_qwen4_model(model_path)
                                 and "ud-q4_k_xl" in _model_file_name(model_path),
                                 lends = bool(_long_ctx and not _lend_any) or _windows_short,
+                                windows_plain = _windows_plain,
                                 q8_as_auto = bool(_long_ctx)
                                 and _long_ctx[0] == _QWEN4_LONG_CTX_PICKED
                                 and not 0 < _as_auto_cap < _QWEN4_LONG_CTX_PICKED
@@ -72370,10 +72532,14 @@ class LlamaCppBackend:
                             else []
                         )
                         if _prompt_group_now:
-                            if _windows_short:
+                            if _windows_short or _windows_plain:
                                 _prompt_group_now += [
                                     "--fit-target",
-                                    str(_QWEN4_WINDOWS_SHORT_FIT_TARGET_MIB),
+                                    str(
+                                        _QWEN4_WINDOWS_SHORT_FIT_TARGET_MIB
+                                        if _windows_short
+                                        else _QWEN4_WINDOWS_GROUPS_FIT_TARGET_MIB
+                                    ),
                                 ]
                             _prompt_group_pair = _prompt_group_now
                             run_cmd = [*run_cmd, *_prompt_group_now]
@@ -73195,9 +73361,15 @@ class LlamaCppBackend:
                             no_gpu = not _detected_gpus or _child_has_no_gpu,
                             user_args = extra_args,
                             room_used = requested_ctx > 0 or _vram_frac > _CTX_FIT_VRAM_FRACTION,
+                            windows_groups = _windows_plain,
                         )
                         _pin_base = _attempt_env
                         _pin_oi_env = _pin_opt_ins(_spawn_argv, _pin_base)
+                        if _prompt_group_pair and _qwen4_windows_batch_alone(
+                            _spawn_argv, _pin_oi_env or _pin_base
+                        ):
+                            _spawn_argv = _without_subsequence(_spawn_argv, _prompt_group_pair)
+                            _pin_oi_env = _pin_opt_ins(_spawn_argv, _pin_base)
                         if (
                             _may_lend_one_chat
                             and _prompt_groups_env
