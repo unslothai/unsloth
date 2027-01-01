@@ -114,10 +114,9 @@ _ACTIVE_SIZE_RE = _re.compile(r"(?:^|[-_/])a(\d+\.?\d*)\s*([bm])(?:$|[-_/])", _r
 _EFFECTIVE_SIZE_RE = _re.compile(r"(?:^|[-_/])e(\d+\.?\d*)\s*([bm])(?:$|[-_/])", _re.IGNORECASE)
 
 
-def extract_model_size_b(model_id: str) -> float | None:
+def _first_size_b(model_id: str, patterns: tuple) -> float | None:
     mid = (model_id or "").lower()
-    # First match wins, in priority order: active > effective > total.
-    for pattern in (_ACTIVE_SIZE_RE, _EFFECTIVE_SIZE_RE, _MODEL_SIZE_RE):
+    for pattern in patterns:
         m = pattern.search(mid)
         if m:
             val = float(m.group(1))
@@ -125,18 +124,15 @@ def extract_model_size_b(model_id: str) -> float | None:
     return None
 
 
-def extract_model_total_size_b(model_id: str) -> float | None:
-    """Return total parameter count in billions for MoE names with a total and active size.
+def extract_model_size_b(model_id: str) -> float | None:
+    # First match wins, in priority order: active > effective > total.
+    return _first_size_b(model_id, (_ACTIVE_SIZE_RE, _EFFECTIVE_SIZE_RE, _MODEL_SIZE_RE))
 
-    Other names retain the parsing behavior of extract_model_size_b, including
-    effective-size names such as Gemma E4B and models that only specify active parameters.
-    """
-    mid = (model_id or "").lower()
-    if _ACTIVE_SIZE_RE.search(mid):
-        m = _MODEL_SIZE_RE.search(mid)
-        if m:
-            val = float(m.group(1))
-            return val / 1000.0 if m.group(2).lower() == "m" else val
+
+def extract_model_total_size_b(model_id: str) -> float | None:
+    """As extract_model_size_b, but 26 rather than 4 for a name like 26B-A4B."""
+    if _ACTIVE_SIZE_RE.search(model_id or ""):
+        return _first_size_b(model_id, (_MODEL_SIZE_RE, _ACTIVE_SIZE_RE))
     return extract_model_size_b(model_id)
 
 
