@@ -17068,12 +17068,10 @@ def _auto_block_swap_indices(
         return {"free_bytes": _offload_free_bytes(model, _layer_devices(layers))}
 
     def plan(wanted):
-        from ._int8_lora_offload import beside_codes
+        from ._int8_lora_offload import swap_indices
         with _gguf_planner_view(model):
-            free = capped_free()
-            picks, short, _ = beside_codes(
-                lambda more: auto_swap_indices(layers, wanted + more, prefetch_depth, **free),
-                layers,
+            picks, short = swap_indices(
+                auto_swap_indices, layers, wanted, prefetch_depth, **capped_free()
             )
         return sorted({*keep, *picks}) if picks else [], short + reserve - wanted
 

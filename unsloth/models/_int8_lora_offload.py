@@ -42,26 +42,47 @@ def planner_view(model):
 
 
 def beside_codes(plan, layers):
-    """Re-plan until `more` covers the picks' weights beyond their codes: a layer frees only its codes."""
-    more = 0
+    """plan(less) -> (picks, rest) with `less` {GPU: bytes} not counted as free: a layer frees only its codes."""
+    less = {}
     while True:
-        picks, rest = plan(more)
-        excess = 0
+        picks, rest = plan(less)
+        excess = {}
         for i in picks:
             for module in layers[i].modules():
                 state = module.__dict__.get("_unsloth_fp8_lora")
                 if state is not None and state.offloaded:
-                    excess += max(0, module.weight.nbytes - state.resident_bytes()["fp8"])
-        if excess <= more:
-            return picks, rest, excess
-        more = excess
+                    extra = module.weight.nbytes - state.resident_bytes()["fp8"]
+                    excess[state.device] = excess.get(state.device, 0) + max(0, extra)
+        more = {device: n for device, n in excess.items() if n > less.get(device, 0)}
+        if not more:
+            return picks, rest, {device: n - excess.get(device, 0) for device, n in less.items()}
+        less = {**less, **more}
 
 
 def more_layers(swapper, layers, wanted, free):
-    picks, room, excess = beside_codes(
-        lambda more: swapper.more_layers(layers, wanted + more, free), layers
+    picks, room, unused = beside_codes(
+        lambda less: swapper.more_layers(
+            layers, wanted, {device: left - less.get(device, 0) for device, left in free.items()}
+        ),
+        layers,
     )
-    return picks, {device: left - excess for device, left in room.items()}
+    return picks, {device: left + unused.get(device, 0) for device, left in room.items()}
+
+
+def swap_indices(auto_swap_indices, layers, wanted, prefetch_depth, **free):
+    """auto_swap_indices, inside the planner view."""
+
+    def plan(less):
+        if not less:
+            return auto_swap_indices(layers, wanted, prefetch_depth, **free)
+        from unsloth_zoo.block_swap import _free_device_bytes
+
+        # A GPU left out is measured by the planner itself, as all are without `free`.
+        known = free.get("free_bytes") or {device: _free_device_bytes(device) for device in less}
+        left = {device: n - less.get(device, 0) for device, n in known.items()}
+        return auto_swap_indices(layers, wanted, prefetch_depth, free_bytes = left)
+
+    return beside_codes(plan, layers)[:2]
 
 
 def _owner(model):

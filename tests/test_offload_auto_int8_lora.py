@@ -95,6 +95,44 @@ def test_only_the_codes_count_as_room(wanted, count):
     assert room == {GPU: count * (CODES + EXPERTS)}
 
 
+def _two_gpus():
+    other, model = torch.device("cuda", 1), _model()
+    for layer in model.layers[3:]:
+        layer.linear.__dict__["_unsloth_fp8_lora"].device = other
+    return model, other
+
+
+def test_each_gpu_counts_only_its_own_layers():
+    model, other = _two_gpus()
+
+    class Swap:
+        def more_layers(self, layers, wanted, free):
+            picks, room = [], dict(free)
+            for device, mine in ((GPU, (2, 1)), (other, (5, 4))):
+                for i in mine:
+                    if room[device] < wanted:
+                        picks.append(i)
+                        room[device] += WEIGHT + EXPERTS
+            return picks, room
+
+    # GPU 0 needs one layer, GPU 1 none.
+    found = offload.more_layers(Swap(), model.layers, CODES, {GPU: 0, other: CODES})
+    assert found == ([2], {GPU: CODES + EXPERTS, other: CODES})
+
+
+def test_the_load_time_plan_counts_only_the_codes_of_each_gpu():
+    model, other = _two_gpus()
+    asked = []
+
+    def plan(layers, wanted, depth, free_bytes):
+        asked.append(free_bytes)
+        return [5], 0
+
+    free = {GPU: 10 * WEIGHT, other: 10 * WEIGHT}
+    assert offload.swap_indices(plan, model.layers, 1, 2, free_bytes = free) == ([5], 0)
+    assert asked == [free, {GPU: 10 * WEIGHT, other: 9 * WEIGHT + CODES}]
+
+
 def test_other_layers_are_planned_as_before():
     model = _model(int8 = False)
     with U._gguf_planner_view(model):
