@@ -19498,6 +19498,7 @@ class _PromptFreeFloor(NamedTuple):
     max_chats: int = 0
     # 3% of the card, beside 512: what Studio plans and the row may raise
     planned_fit_targets: tuple = ()
+    no_wsl: bool = False
 
 
 # Without this wait the ROCm driver still counts freed memory for a few ms and the card fills up.
@@ -19587,6 +19588,8 @@ def _prompt_free_floor_launch(
     if not _moe_cache_on(cmd, env):
         return False
     if row.linux_only and not _x86_64_linux():
+        return False
+    if row.no_wsl and _is_wsl():
         return False
     if row.pinned and not _argv_loads_pinned(cmd, env):
         return False
@@ -22231,6 +22234,8 @@ _PROMPT_FREE_FLOORS = (
             cuda_sms = frozenset({89}),
             fit_target = 864,
             planned_fit_targets = ("736", "737"),
+            # Windows programs share the card there: not measured.
+            no_wsl = True,
             sets = (
                 (_LM_GROW_FLOOR_ENV, "304"),
                 (_LM_LEND_RETRY_ENV, "1"),
