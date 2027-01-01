@@ -316,3 +316,70 @@ def test_after_step_needs_an_owned_freeze(scope):
         assert t.callbacks == [] and max(t.freeze_counts) <= t.freeze_at_start
     finally:
         gc.unfreeze()
+
+
+def _model_init_trainer(scope, scoped_forward = None):
+    pytest.importorskip("transformers")
+
+    class Trainer:
+        def __init__(self, model_init = None):
+            self.model_init, self.model, self.callbacks = model_init, _Cycle(), []
+            self.first = weakref.ref(self.model)
+            self._unsloth_running_stat_norms = (self.model, [])
+            self._unsloth_flops_params = (self.model, None, 1)
+
+        def add_callback(self, callback):
+            self.callbacks.append(callback)
+
+        def remove_callback(self, callback):
+            self.callbacks.remove(callback)
+
+        def train(self):
+            self.frozen_at_entry = gc.get_freeze_count() > 2048
+            if self.model_init is not None:
+                self.model = self.model_init()
+            for event in ("on_train_begin", "on_step_end"):
+                for callback in self.callbacks:
+                    getattr(callback, event)(None, None, None)
+                self.frozen = gc.get_freeze_count() > 2048
+                self.first_is_gone = self.first() is None
+
+    if scoped_forward is not None:
+        Trainer.train = scoped_forward(Trainer.train)
+    assert scope.patch_trainer_train_gc_scope(Trainer) is True
+    return Trainer
+
+
+def _amp_scope(method):
+    path = os.path.join(_ROOT, "unsloth", "_accelerate_amp_scope.py")
+    spec = importlib.util.spec_from_file_location("unsloth_amp_scope_under_test", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module._scoped(method)
+
+
+@pytest.mark.parametrize("scoped_forward", [None, _amp_scope])
+def test_the_first_model_of_model_init_is_freed_before_the_steps(scope, scoped_forward):
+    trainer = _model_init_trainer(scope, scoped_forward)(_Cycle)
+    for _ in range(2):
+        trainer.train()
+        assert trainer.first_is_gone and trainer.frozen and not trainer.frozen_at_entry
+        assert gc.get_freeze_count() <= 2048 and trainer.callbacks == []
+        trainer.first = weakref.ref(trainer.model)
+        trainer._unsloth_running_stat_norms = (trainer.model, [])
+        trainer._unsloth_flops_params = (trainer.model, None, 1)
+
+
+def test_without_model_init_the_heap_is_frozen_at_the_start(scope):
+    trainer = _model_init_trainer(scope)()
+    trainer.train()
+    assert trainer.frozen_at_entry and trainer.frozen and not trainer.first_is_gone
+    assert trainer._unsloth_flops_params[0] is trainer.model
+
+
+def test_model_init_leaves_a_freeze_of_the_caller_alone(scope):
+    gc.freeze()
+    before = gc.get_freeze_count()
+    trainer = _model_init_trainer(scope)(_Cycle)
+    trainer.train()
+    assert 0 < gc.get_freeze_count() <= before

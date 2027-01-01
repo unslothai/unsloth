@@ -114,7 +114,10 @@ def record_job_outcome(
 
 
 def get_job(video_id: str) -> Optional[dict[str, Any]]:
-    path = _job_path(video_id)
+    try:
+        path = _job_path(video_id)
+    except OSError:  # its drive is away
+        return None
     if path is None:
         return None
     with _job_lock:

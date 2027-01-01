@@ -253,7 +253,7 @@ def test_the_audio_server_on_llama_cpps_vulkan_library_shares_chats_folder(
     monkeypatch.setattr(settings, "host_gpu_vendors", lambda **_: vendors)
     monkeypatch.setattr(srv, "managed_audio_cpp_dir", lambda: tmp_path)
     monkeypatch.setattr(srv, "_child_home_dir", lambda: tmp_path / "home")
-    monkeypatch.setattr(srv, "vulkan_amd_device", lambda binary: None)
+    monkeypatch.setattr(srv, "vulkan_device", lambda binary: None)
     monkeypatch.delenv(_DIR, raising = False)
     monkeypatch.delenv("UNSLOTH_AUDIO_CPP_BACKEND", raising = False)
     (tmp_path / srv.INSTALL_RECORD).write_text(

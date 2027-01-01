@@ -45,6 +45,7 @@ import threading
 import weakref
 from utils.account_context import account_thread, current_account, current_account_id, run_as
 from utils.code_integrity import refused_library_message
+from utils.paths.relocations import save_failure
 import time
 import types
 from dataclasses import dataclass, field
@@ -478,6 +479,7 @@ from .stop_pacing import (
 )
 from .video_encode import encode_x264
 from .video_nvenc import encode_nvenc, nvenc_gpu, nvenc_requested
+from .gpu_residency import chat_makes_room
 from .windows_free_pages import make_room_for_load
 from .video_stream_encode import (
     claim_stream,
@@ -1285,6 +1287,11 @@ def _defaults_from_lora(fam: Any, pipe: Any) -> bool:
     return video_lora.recommended_params(pipe) is not None
 
 
+def _native_fixed_sigmas(state: Any, dmd_timesteps: Optional[tuple[int, ...]]) -> bool:
+    """The native engine draws FastWan at its trained noise levels and ignores a shift."""
+    return dmd_timesteps is not None and isinstance(state.pipe, video_sd_cpp.NativeVideoRuntime)
+
+
 def _default_flow_shift(fam: Any, pipe: Any) -> Optional[float]:
     turbo = _h3_turbo_recipe(fam, pipe)
     if turbo is not None and turbo.flow_shift is not None:
@@ -1316,6 +1323,11 @@ def _lora_task(
     if getattr(fam, "name", None) != "minimax-h3":
         return None
     return _h3_single_file_task(fam, kind, gguf_filename, h3_task) or "fl2va"
+
+
+def _lora_ltx_size(fam: Any, asked: dict) -> Optional[str]:
+    names = (asked.get(key) for key in ("repo_id", "gguf_filename", "display_repo_id"))
+    return video_lora.ltx_size(fam, *names)
 
 
 def _modelopt_planned_gb(
@@ -11176,7 +11188,11 @@ class VideoBackend:
                 )
                 if not local_files_only:
                     video_lora.refuse_unusable_loras(
-                        fam, kwargs.get("loras"), kwargs.get("hf_token"), lora_task
+                        fam,
+                        kwargs.get("loras"),
+                        kwargs.get("hf_token"),
+                        lora_task,
+                        _lora_ltx_size(fam, kwargs),
                     )
                 kwargs["transformer_quant"] = video_lora.dense_transformer_quant(
                     fam, kwargs.get("transformer_quant"), kwargs.get("loras")
@@ -14356,7 +14372,13 @@ class VideoBackend:
             if lora_refusal:
                 raise ValueError(lora_refusal)
             lora_task = _lora_task(fam, kind, gguf_filename, h3_task)
-            headers = video_lora.refuse_unusable_loras(fam, loras, hf_token, lora_task)
+            headers = video_lora.refuse_unusable_loras(
+                fam,
+                loras,
+                hf_token,
+                lora_task,
+                video_lora.ltx_size(fam, repo_id, gguf_filename, display_repo_id),
+            )
             transformer_quant = video_lora.dense_transformer_quant(fam, transformer_quant, loras)
             asked_quant = transformer_quant
             lora_unread: list = []
@@ -15986,6 +16008,7 @@ class VideoBackend:
                 local_files_only = local_files_only,
                 expert_pair = bool(getattr(fam, "is_moe", False)),
                 task = _lora_task(fam, kind, gguf_filename, h3_task),
+                ltx = video_lora.ltx_size(fam, repo_id, gguf_filename, display_repo_id),
             )
             transformer_quant = video_lora.side_branch_transformer_quant(
                 fam, transformer_quant, baked_loras
@@ -19341,9 +19364,10 @@ class VideoBackend:
         specs = video_lora.active_specs(loras)
         local, hf_token = bool(asked.get("local_files_only")), asked.get("hf_token")
         task = _lora_task(fam, "pipeline", None, state.h3_task)
+        ltx = _lora_ltx_size(fam, asked)
         try:
             if not local:
-                video_lora.refuse_unusable_loras(fam, loras, hf_token, task)
+                video_lora.refuse_unusable_loras(fam, loras, hf_token, task, ltx)
             baked = video_lora.resolve(
                 specs,
                 family = state.family.name,
@@ -19351,6 +19375,7 @@ class VideoBackend:
                 cancel_event = cancel_event,
                 local_files_only = local,
                 task = task,
+                ltx = ltx,
             )
             held = getattr(state.pipe, video_lora.SIDE_BRANCH_SOURCE_ATTR)[1]
             # A LoRA on the modulation runs on the 16-bit denoiser, every other one on the hosted INT8 one.
@@ -21284,6 +21309,7 @@ class VideoBackend:
         reference_image_size: Optional[str] = None,
         flow_shift: Optional[float] = None,
         audio_flow_shift: Optional[float] = None,
+        sampler: Optional[str] = None,
         continuation_video: Optional[str] = None,
         continuation_keep: Optional[str] = None,
         video_id: Optional[str] = None,
@@ -21578,6 +21604,7 @@ class VideoBackend:
                 guidance = guidance,
                 guidance_2 = guidance_2,
                 seed = seed,
+                sampler = sampler,
                 _resolved_inputs = resolved_inputs,
                 cancel_event = run_cancel,
                 live_preview = live_preview,
@@ -21753,6 +21780,7 @@ class VideoBackend:
                     "flow_shift": result.get("flow_shift"),
                     "applied_flow_shift": result.get("applied_flow_shift"),
                     "audio_flow_shift": result.get("audio_flow_shift"),
+                    "sampler": result.get("sampler"),
                     "model": result["repo_id"],
                     # Engaged values, so recipes keep the precision after unload.
                     "model_kind": result.get("model_kind"),
@@ -21773,11 +21801,12 @@ class VideoBackend:
             )
         except Exception as exc:  # noqa: BLE001 -- disk failure must reach the poller
             logger.error("video.persist_failed: %s", exc)
-            _record_outcome("Failed to save the generated video.")
+            said = save_failure("video", "videos", exc)
+            _record_outcome(said)
             self._finish_generate_job(
                 job_token = job_token,
                 cancel_event = cancel_event,
-                error = "Failed to save the generated video.",
+                error = said,
             )
             return
         _record_outcome()
@@ -21957,9 +21986,10 @@ class VideoBackend:
             )
         except Exception as exc:  # noqa: BLE001 -- disk failure must reach the poller
             logger.error("video.persist_failed: %s", exc)
-            _record("Failed to save the generated video.")
+            said = save_failure("video", "videos", exc)
+            _record(said)
             with self._lock:
-                self._settle_rider_locked(rider, error = "Failed to save the generated video.")
+                self._settle_rider_locked(rider, error = said)
             return
         _record()
         with self._lock:
@@ -22441,8 +22471,15 @@ class VideoBackend:
                 live_preview = False,
             )
 
-        return run_race(render, state, idle = idle, steps = steps, repeats = repeats)
+        from .gpu_residency import _comparing_speed
 
+        token = _comparing_speed.set(True)
+        try:
+            return run_race(render, state, idle = idle, steps = steps, repeats = repeats)
+        finally:
+            _comparing_speed.reset(token)
+
+    @chat_makes_room("video")
     @keeps_system_awake
     @holds_inference
     @vram_budget_scope("video")
@@ -22470,6 +22507,7 @@ class VideoBackend:
         reference_image_size: Optional[str] = None,
         flow_shift: Optional[float] = None,
         audio_flow_shift: Optional[float] = None,
+        sampler: Optional[str] = None,
         continuation_video: Optional[str] = None,
         continuation_keep: Optional[str] = None,
         cancel_event: Optional[threading.Event] = None,
@@ -22659,8 +22697,9 @@ class VideoBackend:
                         first_frame = first_pil,
                         last_frame = last_pil,
                         conditioning = conditioning,
-                        flow_shift = shift,
+                        flow_shift = None if _native_fixed_sigmas(state, dmd_ts) else shift,
                         dmd_timesteps = dmd_ts,
+                        sampler = sampler,
                         live_preview = live_preview,
                         cancel = cancel,
                     )
@@ -22987,7 +23026,8 @@ class VideoBackend:
 
                     shortfall = ask_again(state.device, _split_refusal(), _split_refusal, bool)
                     if shortfall is not None:
-                        raise RuntimeError(shortfall)
+                        from .video_batch import ClipDoesNotFit
+                        raise ClipDoesNotFit(shortfall)
                 elif (
                     state.engine == "diffusers"
                     and not fam.modular_workflow
@@ -23353,7 +23393,8 @@ class VideoBackend:
                         if batch_rows > 1:
                             from .video_batch import BatchDoesNotFit
                             raise BatchDoesNotFit(shortfall)
-                        raise RuntimeError(shortfall)
+                        from .video_batch import ClipDoesNotFit
+                        raise ClipDoesNotFit(shortfall)
                 if (
                     ltx25_fused is not None
                     and ltx25_fused.get("on")
@@ -25201,6 +25242,18 @@ class VideoBackend:
             self._gen = {"active": False}
             return True
 
+    def hear_stop_between_tries(self, stop: Any) -> Callable[[], None]:
+        with self._lock:
+            if self._active_generate_cancel is None:
+                self._active_generate_cancel = stop
+
+        def release() -> None:
+            with self._lock:
+                if self._active_generate_cancel is stop:
+                    self._active_generate_cancel = None
+
+        return release
+
     def cancel_generate(
         self,
         expected_video_id: Optional[str] = None,
@@ -25505,6 +25558,7 @@ class VideoBackend:
         from .video_dmd import state_dmd_timesteps
 
         default_steps, default_guidance = _generation_defaults(state)
+        dmd_ts = state_dmd_timesteps(state)
         card = state.placed_ordinal if state.placed_ordinal is not None else state.gpu_ordinal
         next_load_target = precision_target(state.device, state.dtype, card)
         return {
@@ -25612,7 +25666,7 @@ class VideoBackend:
                 "steps": default_steps,
                 "guidance": default_guidance,
                 "negative_prompt": _default_negative_prompt(state),
-                "fixed_recipe": state_dmd_timesteps(state) is not None,
+                "fixed_recipe": dmd_ts is not None,
                 "from_lora": _defaults_from_lora(fam, getattr(state, "pipe", None)),
                 **video_family_limits(fam),
                 "canvas_short_edge": _keyframe_canvas(fam)[0],
@@ -25622,7 +25676,9 @@ class VideoBackend:
                 "keyframe_match_source": not getattr(fam, "keyframes_keep_canvas", False)
                 or h3_start_shape_enabled(),
                 "default_resolution": _ui_default_resolution(fam),
-                "flow_shift": _default_flow_shift(fam, getattr(state, "pipe", None)),
+                "flow_shift": None
+                if _native_fixed_sigmas(state, dmd_ts)
+                else _default_flow_shift(fam, getattr(state, "pipe", None)),
                 "audio_flow_shift": fam.default_audio_flow_shift,
                 "supports_audio_flow_shift": fam.default_audio_flow_shift is not None
                 and _h3_shift_check_engine(state) != "sd_cpp",

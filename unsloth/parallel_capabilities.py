@@ -1305,6 +1305,7 @@ _MOE_PP_BLOCK_COMPILE = {
     ),
 }
 _PP4_MOE = "tests/test_pp_driver_moe_gloo.py::test_pp4_moe_with_checkpointing_matches_one_process"
+_MOE_FOUR = "tests/test_moe_four_cards_*_gloo.py::test_three_or_four_cards_match_one_process"
 _MOE_PP2 = "tests/test_pp_moe_checkpoint_gloo.py::test_pp2_moe_trainer_matches_one_process"
 _MOE_CP2 = "tests/test_cp_moe_trainer_gloo.py::test_cp2_moe_trainer_matches_one_process"
 _MOE_CP2_GC = (
@@ -1722,6 +1723,8 @@ def _moe_note(family, precision, aux, mode):
                 "no full finetuning run over pipeline stages for this family yet (Qwen3-MoE only)"
             )
     if mode == "pp" and family in _MOE_PP2_FAMILIES:
+        if family in _CP_MOE_FAMILIES:
+            return f"proven over up to four stages only ({_MOE_FOUR}); more stages have not run"
         if family in _MOE_PP2_MORE_FAMILIES:
             return f"proven over two stages only ({_MOE_PP2_MORE}); more stages have not run"
         if precision == "qlora":
@@ -2546,6 +2549,41 @@ _MOE_FULL_CELLS = tuple(
     for aux in (False, True)
     for case in (("pp2" if axis == "pp" else f"cp2-{compiled}") + "-router_loss" * aux,)
 )
+_MOE_FOUR_CELLS = tuple(
+    Cell(
+        f"{axis} on MoE models, {'three or four' if axis == 'pp' else 'four'} cards, {mode}, "
+        f"{'/'.join(trainers)}{', router loss' if aux else ''}, {compiled}",
+        {
+            **_MOE_COMMON,
+            **_MOE_MODES[axis],
+            "trainer": trainers,
+            "family": _CP_MOE_ROUTER_LOSS if aux else _CP_MOE_FAMILIES,
+            "multimodal": (False, True),
+            "mode": (mode,),
+            "expert_lora": (False, True),
+            "router_aux_loss": (aux,),
+            "memory": _WITH_UNSLOTH_GC if axis == "cp" else (*_WITH_UNSLOTH_GC, "unsloth_gc"),
+            "loss": ("standard", "fused_rl"),
+            "packing": (False,),
+            "block_swap": (False,),
+            "compile": (compiled,),
+            "dp": _ONE,
+            axis: (3, 4) if axis == "pp" else (4,),
+            **({"cp_backend": ("ulysses",)} if axis == "cp" else {}),
+        },
+        parity = f"{_MOE_FOUR}[*-{axis}*-{mode}*]",
+        engagement = f"{_MOE_FOUR}[*-{axis}*-{mode}*] ({'seq / cp tokens' if axis == 'cp' else 'each stage trains its own layers'})",
+        compile = "eager: no compiled region"
+        if compiled == "eager"
+        else f"{_MOE_FOUR}[*-cp4-*-block*] (graph breaks / recompiles <= one process)",
+        min_torch = None if compiled == "eager" else BLOCK_COMPILE_TORCH,
+    )
+    for axis, compiled in (("pp", "eager"), ("cp", "eager"), ("cp", "block"))
+    for mode in ("lora", "qlora")
+    for every, aux in ((("sft", "dpo", "grpo"), False), (("sft", "dpo"), True))
+    # 16-bit SFT with cp=4 ran uncompiled before this table had four cards: it still does.
+    for trainers in (every[1:] if (compiled, mode) == ("block", "lora") else every,)
+)
 _PP_MOE_SHARED = "tests/test_moe_pp_composed_trainers_gloo.py::test_pp2_shared_with_tp_or_fsdp2_matches_one_process"
 _PP_MOE_SHARED_CELLS = tuple(
     Cell(
@@ -2605,6 +2643,7 @@ CELLS = (
     + _PP_MOE_CELLS
     + _PP_MOE_SHARED_CELLS
     + _MOE_FULL_CELLS
+    + _MOE_FOUR_CELLS
     + _moe_cells()
     + (
         # Inkling-2-Mini's looped layers stay on one stage (Inkling2PipelineAdapter in models/inkling2.py).
@@ -2660,6 +2699,13 @@ CELLS = (
             "eager: Inkling 2 trains with UNSLOTH_COMPILE_DISABLE=partial",
         ),
     )
+)
+# DeepseekV41DecoderLayer is in _block_compile._SKIP: these runs compare its eager layers.
+CELLS = tuple(
+    dataclasses.replace(cell, compile = f"{cell.compile}; deepseek_v41 layers run eager")
+    if cell.compile and cell.min_torch and "deepseek_v41" in cell.match.get("family", ())
+    else cell
+    for cell in CELLS
 )
 
 
