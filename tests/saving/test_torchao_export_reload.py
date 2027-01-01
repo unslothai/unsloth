@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""How a torchao export loads its 16-bit copy: the class of a text model, and no layer on the disk without a card."""
+"""How a torchao export loads its 16-bit copy: the class of a text model, and one place for all layers without a card."""
 
 from types import SimpleNamespace
 
@@ -31,7 +31,7 @@ def test_only_a_class_that_knows_the_config_loads_it(config, classes):
 
 
 @pytest.mark.parametrize("card, device_map", [(True, "auto"), (False, "cpu")])
-def test_without_a_card_the_whole_copy_stays_in_ram(monkeypatch, card, device_map):
+def test_without_a_card_the_copy_is_not_split(monkeypatch, card, device_map):
     monkeypatch.setattr(getattr(torch, "accelerator", torch.cuda), "is_available", lambda: card)
     assert save._torchao_reload_device_map() == device_map
 

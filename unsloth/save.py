@@ -11555,7 +11555,8 @@ def _reload_classes(model, tokenizer, auto_model, auto_processor):
 
 
 def _torchao_reload_device_map():
-    """Without a card "auto" may put layers on the disk when RAM is short, and Transformers quantizes those on a card."""
+    """Without a card "auto" can still split a model, all of it on the CPU. Transformers takes that for offloading and
+    quantizes each layer on a card."""
     accelerator = getattr(torch, "accelerator", torch.cuda)
     return "auto" if accelerator.is_available() else "cpu"
 
