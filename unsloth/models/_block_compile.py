@@ -1283,6 +1283,36 @@ def _packed_rows_graphable_here():
         return True
 
 
+def _packed_rows_never_static(model):
+    """True if any stock layer lacks a static layout; padding would recompile every layer with graphs off."""
+    auto, module = _CUDAGRAPH_STATE["auto"], sys.modules.get(_PACKED_MODULE)
+    if module is None:
+        return False
+    known, wrapped = auto.get("stock_layers"), len(_WRAPPED_CLASSES)
+    if known is None or known[0]() is not model or known[1] != wrapped:
+        known = auto["stock_layers"] = weakref.ref(model), wrapped, _stock_layer_configs(model)
+    return any(
+        config is None
+        or not module._static_enabled(getattr(config, "_attn_implementation", None), moe)
+        for config, moe in known[2]
+    )
+
+
+def _stock_layer_configs(model):
+    configs = {}
+    for layer, _ in _layers(model):
+        original = getattr(type(layer).forward, "_unsloth_block_original", None)
+        if original is None or layer.__dict__.get("_unsloth_block_mode") == _OFF:
+            continue
+        if (getattr(original, "__module__", None) or "").startswith("unsloth.models."):
+            continue  # packed by prepare_packed_block
+        config = getattr(getattr(layer, "self_attn", None), "config", None)
+        # Not auto["moe"]: the last loaded model's, unset in mode "on".
+        moe = in_moe_model(layer)
+        configs[id(config), moe] = config, moe
+    return list(configs.values())
+
+
 def _router_aux_loss_on(model, inputs):
     """TRL sets output_router_logits in compute_loss, after bucketing, so aux_loss_enabled is the earlier signal."""
     trainer = _TRAINER[0]() if _TRAINER[0] is not None else None
@@ -1380,7 +1410,7 @@ def bucket_training_inputs(
             # These rows never get graphs (_auto_observe): padding would only add tokens.
             BUCKET_STATS["kept"] += 1
             return inputs
-        if packed and not _packed_rows_graphable_here():
+        if packed and (not _packed_rows_graphable_here() or _packed_rows_never_static(model)):
             BUCKET_STATS["kept"] += 1
             return inputs
         router_real = None
@@ -5785,7 +5815,7 @@ def _route_fla_kernel():
 def _gc_thawed_standalone():
     import gc
 
-    frozen = gc.get_freeze_count() > 0
+    frozen = gc.get_freeze_count() > 2048  # Python 3.12 alone reaches ~375
     if frozen:
         gc.unfreeze()
     try:

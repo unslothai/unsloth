@@ -5,6 +5,7 @@ import json
 import os
 import signal
 import subprocess
+import time
 
 import pytest
 from warm_script import WarmScripts
@@ -52,6 +53,16 @@ def _log(run):
         return f.read()
 
 
+def _running_log(run, timeout = 60):
+    end = time.monotonic() + timeout
+    while not (os.path.exists(run.log) and _log(run).endswith("\n")):
+        assert (
+            run.poll() is None and time.monotonic() < end
+        ), f"{run.log} holds no line, exit code {run.code}"
+        time.sleep(0.02)
+    return _log(run)
+
+
 def test_exit_code_and_output_of_each_run(start):
     warm, first = start("0")
     assert first.wait(60) == 0
@@ -69,9 +80,10 @@ def test_runs_that_overlap_share_the_process(start):
     warm, first = start("sleep", per_run = ("RANK",), RANK = "0")
     _, second = start("3", warm = warm, port = "2", RANK = "1")
     assert second.wait(60) == 3 and first.poll() is None
+    printed = _running_log(first)
     first.kill()
     assert first.poll() == -signal.SIGKILL and len(warm.servers) == 1
-    assert _log(first).split()[3] == _log(second).split()[3]
+    assert printed.split()[3] == _log(second).split()[3]
 
 
 def test_a_killed_run_leaves_the_process_usable(start):

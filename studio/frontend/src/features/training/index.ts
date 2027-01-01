@@ -62,6 +62,8 @@ export {
   DatasetFormatError,
   aiAssistMapping,
   checkDatasetFormat,
+  findTrainingDataset,
+  linkTrainingDataset,
   uploadNativeTrainingDataset,
   uploadTrainingDataset,
 } from "./api/datasets-api";
@@ -154,6 +156,7 @@ export {
   classifyNativeTrainingDatasetDrop,
   isTrainingDatasetUploadPath,
   nativeDropPositionHitsBounds,
+  nativePathFilename,
 } from "./lib/native-dataset-drop";
 export {
   isTrainableModelFormat,

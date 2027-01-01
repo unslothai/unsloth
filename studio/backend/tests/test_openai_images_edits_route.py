@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import uuid
 
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -168,13 +169,15 @@ def test_the_gallery_keeps_the_real_size_and_no_name_from_the_request(
     serve, fake_runtime, tmp_path
 ):
     client = serve(_pytorch(tmp_path, KLEIN))
-    files = [("image", ("../../evil.png", _png(), "image/png"))]
+    # Unique: the folder searched below also holds other tests' files.
+    name = f"from_the_request_{uuid.uuid4().hex}"
+    files = [("image", (f"../../{name}.png", _png(), "image/png"))]
     response = _edit(client, files)
     assert response.status_code == 200 and "file-signed?token=" in response.json()["data"][0]["url"]
     (record,) = image_gallery.list_images()
     assert (record["width"], record["height"]) == _matched(KLEIN)
     assert (record["workflow"], record["reference_image_count"]) == ("reference", None)
-    assert not list(tmp_path.parent.rglob("evil*"))
+    assert not list(tmp_path.parent.rglob(f"{name}*"))
     kept = image_gallery.source_image(record["id"], "init")
     assert kept.read_bytes() == _png()
     two = _files(_png(), _png((400, 400)))

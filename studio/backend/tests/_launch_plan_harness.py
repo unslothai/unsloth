@@ -11,6 +11,7 @@ import gc
 import functools
 import gzip
 import hashlib
+import importlib.util
 import itertools
 import json
 import os
@@ -3550,6 +3551,16 @@ def needs_fork():
         pytest.skip(reason = "the launch-plan harness needs os.fork, which Windows does not have")
 
 
+def needs_torch_for_shared_memory(profiles):
+    """Studio asks PyTorch which NVIDIA chips share the PC's memory: without it these plan as ordinary cards."""
+    # Run as a program (test_launch_plan_guard.py) it plans every cell: there a skip is a crash.
+    if __name__ == "__main__" or importlib.util.find_spec("torch") is not None:
+        return
+    if any(p.get("integrated") for p in profiles):
+        import pytest
+        pytest.skip(reason = "launch plans of an NVIDIA chip with shared memory need PyTorch")
+
+
 def run_plans(
     runs,
     models_dir,
@@ -3561,6 +3572,7 @@ def run_plans(
     """Without a models_dir on disk the server plans its own models; the rows name models_dir either way."""
     needs_fork()
     every = {**PROFILES, **(profiles or {})}
+    needs_torch_for_shared_memory(every[c["profile"]] for cs, *_ in runs for c in cs)
     hides = {c["id"] for cs, *_ in runs for c in cs if every[c["profile"]].get("hide")}
     # Hiding files links the others, which outdates what a process remembers of their headers.
     if hides and not os.path.isdir(models_dir):

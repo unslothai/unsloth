@@ -136,7 +136,9 @@ def test_the_prompt_cache_pays_beside_a_gpu_only(tmp_path):
         ),
         "cpu-linux|gemma4_12b_q4kxl|v00|g0|r64|cpu": ((262144, 4, 2, 8695),) * 2,
     }
-    cells = [*want, "cuda-linux|gemma4_12b_q4kxl|v24|g4|r64|typed"]
+    # llama-server keeps its own prompt cache there however short RAM runs, so nothing pays for more states.
+    radeon = "rocm-win|gemma4_26b_a4b_q4kxl|v16|g4|r16|auto"
+    cells = [*want, radeon, "cuda-linux|gemma4_12b_q4kxl|v24|g4|r64|typed"]
     release = {"LAUNCH_PLAN_RELEASE": "1"}
     old, new = H.plan_variants(
         tmp_path,
@@ -150,6 +152,8 @@ def test_the_prompt_cache_pays_beside_a_gpu_only(tmp_path):
 
     assert {k: (facts(old[c]), facts(new[c])) for k, c in zip(want, cells)} == want
     assert facts(old[cells[-1]]) == facts(new[cells[-1]])  # a typed number changes nothing
+    for plan in (old[radeon][2], new[radeon][2]):
+        assert H.flag(plan, "--cache-ram") is None and H.flag(plan, "--ctx-checkpoints") == "2"
 
 
 @pytest.mark.parametrize(
@@ -188,6 +192,11 @@ def test_the_prompt_cache_makes_room_for_the_states_of_the_last_message(
             # A second start after a crash drops a cache over llama-server's own size, as it did before it paid.
             dropped = backend._retry_dropped_cache_ram_flags()
             assert dropped == (["--cache-ram", now[1]] if cache > 8192 else [])
+            # llama-server's own cache comes back then: the states that the larger one paid for go too.
+            second = backend._without_raised_cache_ram(cmd)
+            assert H.flag(second, "--cache-ram") == (None if cache > 8192 else now[1])
+            assert int(H.flag(second, "--ctx-checkpoints")) == (states if cache > 8192 else now[0])
+            assert second[-2:] == ["--port", "1"]
         return now[0], None if now[1] is None else int(now[1])
 
     assert run() == want
