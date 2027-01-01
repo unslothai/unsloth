@@ -21617,7 +21617,7 @@ _PROMPT_LEND_REPAIRED_MARKER = b"LLAMA_MOE_PROMPT_CHAIN_MOVED"
 
 
 def _inkling2_8gb_lends(binary: Optional[str]) -> bool:
-    """Whether the expert cache gets the unused chat memory: without it, a 2048 micro-batch can cost the cache."""
+    """Without lent chat memory, a 2048 micro-batch can cost the expert cache."""
     if (
         not binary
         or _moe_switch("UNSLOTH_KV_LEND") == "off"
@@ -21632,7 +21632,6 @@ def _inkling2_8gb_lends(binary: Optional[str]) -> bool:
 
 
 def _inkling2_8gb_prompt_groups(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """One chat on a card where the micro-batch was raised by ``load_tuning.INKLING_8GB``."""
     return (
         load_tuning.INKLING_8GB.quant
         in _model_file_name(_last_flag_value(cmd, frozenset({"-m", "--model"})))
@@ -24800,7 +24799,6 @@ _PIN_OPT_INS = (
         max_link_gbps = _SLOW_LINK_MAX_GBPS,
         table_in_ram = True,
     ),
-    # Timed on an RTX 4060: the experts of a prompt are uploaded once per 4096 tokens.
     _PinOptIn(
         _INKLING2_GROUPS_SETS[0][0],
         "UNSLOTH_INKLING_8GB_PROMPT_GROUPS",

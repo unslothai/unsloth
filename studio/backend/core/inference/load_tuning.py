@@ -130,8 +130,7 @@ GEMMA_PAIR_UBATCH = 896
 # A 2048 batch would force a third 256-token pass through the host experts.
 GEMMA_PAIR_BATCH = 2 * GEMMA_PAIR_UBATCH
 
-# Studio plans a 2048 micro-batch for one chat here, but its expert cache looks too small without the lent chat memory.
-# Timed on an RTX 4060 (2027-01-01, llama.cpp b13749). Other 8 GB cards get the same plan.
+# Timed on an RTX 4060 and 3070 only (2027-01-01, llama.cpp b13749).
 INKLING_8GB = TimedSetup(
     architecture = "inkling2_loop",
     quant = "ud-q3_k_xl",

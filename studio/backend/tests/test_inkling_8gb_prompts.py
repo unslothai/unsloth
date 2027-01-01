@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Inkling 2 UD-Q3_K_XL on an 8 GB NVIDIA card: prompts in steps of 2048 and in groups; every other launch stays."""
-
 from __future__ import annotations
 
 import sys
