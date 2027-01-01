@@ -19212,6 +19212,7 @@ def _qwen4_short_head_argv(
     if (
         arch not in _QWEN4_ARCHS
         or not env.get(_MTP_SHORT_HEAD_ENV)
+        or _MTP_SHORT_HEAD_ENV in os.environ  # the user set it
         or have <= 0
         or free_mib is None
         or len(free_mib) != 1

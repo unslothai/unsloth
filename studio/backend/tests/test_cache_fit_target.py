@@ -801,6 +801,8 @@ def test_qwen4_mtp_short_draft_head(tmp_path):
     cards = {
         "ti": ti,
         "ti_typed": {**ti, "extra_args": ["--fit-target", "608"]},
+        "ti_env": {**ti, "env": {names[0]: "off"}},
+        "ti_env_q2": {**ti, "env": {names[0]: "q2_K"}},
         "x80": {**ti, "cuda_card": ("NVIDIA GeForce RTX 5080", "12.0")},
         "x90": x90,
     }
@@ -820,7 +822,7 @@ def test_qwen4_mtp_short_draft_head(tmp_path):
     }
     head = {names[0]: "q2_K", names[1]: "64"}
     for k in cards:
-        assert not head.keys() & got[k][1].keys()
+        assert k.startswith("ti_env") or not head.keys() & got[k][1].keys()
     assert got["x80_lib"] == got["x80"]
     assert got["x90_lib"] == (got["x90"][0], {**got["x90"][1], **head})
     argv, env = got["ti"]
@@ -830,6 +832,8 @@ def test_qwen4_mtp_short_draft_head(tmp_path):
     want = ["624" if f == "--fit-target" else x for f, x in zip(["", *argv], argv)]
     assert got["ti_lib"][0] == [*want, "--spec-draft-n-ubatch", "256"]
     assert H.flag(got["ti_typed_lib"][0], "--fit-target") == "608"
+    for k in ("ti_env", "ti_env_lib", "ti_env_q2"):  # set by the user: Studio adds no room for it
+        assert H.flag(got[k][0], "--spec-draft-n-ubatch") is None
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
