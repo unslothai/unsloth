@@ -1247,7 +1247,7 @@ def test_a_virtualised_metal_device_does_not_keep_the_inherited_projector(tmp_pa
     _paravirtual(monkeypatch)
     backend, gguf = _backend(tmp_path, memory = [])
     backend._resolve_launch_mmproj_path = lambda **_kw: None
-    backend._available_system_memory_mib = lambda: 64 * 1024  # the whole model runs from RAM
+    backend._available_system_memory_mib = lambda: 64 * 1024
 
     with patch.object(_meta, "mmproj_capabilities", lambda _p: (True, False)):
         result = _launch(backend, gguf, disable_vision = True, extra_args = ["--mmproj-auto"])
