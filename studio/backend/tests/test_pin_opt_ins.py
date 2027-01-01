@@ -97,11 +97,10 @@ ALL = (
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_PROMPT_CHAIN",
+    "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_EXPERTS_AT",
-    "LLAMA_MOE_EXPERTS_AT",
-    "LLAMA_MOE_PROMPT_CHAIN_LAYER",
-    "LLAMA_MOE_PROMPT_JOIN",
+    *("LLAMA_MOE_EXPERTS_AT", "LLAMA_MOE_PROMPT_CHAIN_LAYER", "LLAMA_MOE_PROMPT_JOIN") * 2,
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_PROMPT_CHAIN",
@@ -272,7 +271,7 @@ ALL = (
         "LLAMA_RS_PENDING_FIRST",
         "GGML_CUDA_GET_ROWS_JOIN",
     )
-    * 4,
+    * 5,
     "GGML_CUDA_MOE_STEP_TAIL",
     "GGML_CUDA_MOE_MISS_STREAM",
     "GGML_CUDA_HC_PRE_FINE",
@@ -281,7 +280,7 @@ ALL = (
         "GGML_CUDA_QSA_STEP_SELECT",
         "GGML_CUDA_MIXER_STREAM_PAD",
     )
-    * 2,
+    * 3,
     "GGML_CUDA_Q8_1_ONCE",
     "GGML_CUDA_HC_PRE_FINE",
     "GGML_CUDA_MOE_STEP_TAIL",
@@ -6130,6 +6129,7 @@ STEP_FILES = (
     (STEP, {89}, (11136, 22528), {QWEN4_Q4, QWEN4_IQ3}),
     (STEP, {86}, lc._KV_LEND_FREE_MIB, QWEN4_FILES - {QWEN4_IQ3}),
     ({*STEP, *QSA}, {86}, lc._KV_LEND_FREE_MIB_24, {QWEN4_Q4}),
+    ({*STEP, *QSA}, {86}, lc._QWEN4_Q8_24GB_FREE_MIB, {QWEN4_Q4}),
     ({*lc._QWEN4_STEP_EXPERT_KERNELS}, {86, 89}, None, QWEN4_FILES),
     (RTX50, {120}, lc._QWEN4_STEP_RTX50_FREE_MIB, {QWEN4_Q4, QWEN4_IQ3}),
 )
@@ -6144,14 +6144,17 @@ def test_each_row_of_the_qwen4_step_kernels_names_its_files(tmp_path, x86):
     for ubatch in ("1024", "1536", "2048"):
         launches.append([*CACHED, "--ubatch-size", ubatch, "--load-mode", "none"])
     launches.append([*launches[-1], "-c", "157184", "--fit-target", "1344"])
+    q8 = ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--parallel", "2", "--fit", "on"]
+    launches = [(args, env) for args in launches]
+    launches.append(([*launches[-1][0], *q8], {k: v for k, v in env.items() if k != LEND}))
     kernels, found = set().union(*(row[0] for row in STEP_FILES)), []
     for row in lc._PIN_OPT_INS:
         if row.env in kernels and row.cuda_sms:
             files = {
                 quant
                 for quant in QWEN4_FILES
-                for args in launches
-                if row.when([binary, "-m", f"/m/Qwen4-35B-A3B-{quant}.gguf", *args], env)
+                for args, given in launches
+                if row.when([binary, "-m", f"/m/Qwen4-35B-A3B-{quant}.gguf", *args], given)
             }
             found.append((row.env, {*row.cuda_sms}, row.free_mib, files))
     want = [(name, *rest) for names, *rest in STEP_FILES for name in names]
