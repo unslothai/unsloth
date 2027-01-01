@@ -27,6 +27,7 @@ from core.inference import (  # noqa: E402
 from core.inference.diffusion import DiffusionBackend  # noqa: E402
 from core.inference.diffusion_device import resolve_diffusion_device_target  # noqa: E402
 from utils import host_memory  # noqa: E402
+from utils.hardware import hardware  # noqa: E402
 
 GGUF, FULL = media_offers.GGUF, media_offers.FULL
 ZIMAGE, KLEIN4 = "Tongyi-MAI/Z-Image-Turbo", "black-forest-labs/FLUX.2-klein-4B"
@@ -54,6 +55,8 @@ def pc(monkeypatch):
             name = "AMD Radeon", total_memory = card, gcnArchName = arch, is_integrated = integrated
         )
         monkeypatch.setattr(torch.version, "hip", "7.2.0", raising = False)
+        monkeypatch.setattr(hardware, "DEVICE", hardware.DeviceType.CUDA)
+        monkeypatch.setattr(hardware, "IS_ROCM", True)
         for name, answer in {
             "is_available": True,
             "device_count": 1,
