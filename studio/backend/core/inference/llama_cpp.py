@@ -21329,6 +21329,7 @@ _QWEN4_WINDOWS_GROUP_SETS = (
 
 
 def _qwen4_windows_plain_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """12 GB, Windows, UD-Q4_K_XL from RAM: one chat, no drafter, K/V not lent."""
     model = _model_file_name(_last_flag_value(cmd, frozenset({"-m", "--model"})))
     return (
         model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
@@ -40730,6 +40731,7 @@ class LlamaCppBackend:
         checkpoint_bytes: int = 0,
         **launch: Any,
     ) -> Optional[int]:
+        """Commit left beside this launch once its saved chats are full; None off Windows or unread."""
         room = self._windows_commit_room_mib()
         priced = room is not None and self._windows_launch_commit_bytes(
             cmd, gpus, env, price_gpu = True, price_displaced = True, **launch
