@@ -521,7 +521,7 @@ def _save(
             False,
         ),
         # Triplets already name their non-match.
-        ({"c": ["x", "y", "z"], "score": [0.1, 0.9, 0.5]}, None, "matches", False),
+        ({"negative": ["x", "y", "z"], "score": [0.1, 0.9, 0.5]}, None, "matches", False),
     ],
 )
 def test_embedding_pairs_with_a_score_are_not_all_matches(
@@ -694,3 +694,90 @@ def test_an_evaluation_csv_with_other_names_still_drops_its_empty_texts(run_embe
     )
     assert trainer["train_dataset"].num_rows == 2
     assert trainer["eval_dataset"]["text1"][:] == ["F", "I"]
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "question1,question2,label,idx",
+        ",text1,text2,score",
+        "pairID,premise,hypothesis,label",
+        "id,qid1,qid2,question1,question2,label",
+        "doc_id,query,answer,label,length",
+        "sentence_1,sentence_2,label,source",
+    ],
+)
+@pytest.mark.parametrize("kind", ["csv", "jsonl"])
+def test_a_row_id_is_no_text_and_leaves_the_labels_in_use(run_embedding, tmp_path, header, kind):
+    names = header.split(",")
+    # As a question set comes: the ids are numbers, and an id or a source may be missing.
+    texts = [n for n in names if n[-1:] in ("1", "2") and n[:3] != "qid"]
+    texts = texts or [n for n in names if n in ("premise", "hypothesis", "query", "answer")]
+    score = "score" if "score" in names else "label"
+
+    def write(name, count):
+        rows = [
+            {n: f"{n} {i}" if n in texts else i % 2 if n == score else i for n in names}
+            for i in range(count)
+        ]
+        rows[1].update({n: None for n in names if n not in (*texts, score)})
+        path = tmp_path / f"{name}.{kind}"
+        if kind == "csv":
+            cells = [["" if v is None else str(v) for v in row.values()] for row in rows]
+            path.write_text("\n".join(map(",".join, [names, *cells])) + "\n")
+        else:
+            path.write_text("\n".join(json.dumps(row) for row in rows))
+        return [str(path)]
+
+    trainer, args, events = run_embedding(
+        local_datasets = write("train", 8), local_eval_datasets = write("eval", 4), eval_steps = 0.5
+    )
+    assert trainer["loss"] != "matches" and args["batch_sampler"] == "any batch"
+    for dataset, count in ((trainer["train_dataset"], 8), (trainer["eval_dataset"], 4)):
+        assert sorted(dataset.column_names) == sorted([*texts, score])
+        assert [n for n in dataset.column_names if n != score] == texts
+        assert dataset[score][:] == [i % 2 for i in range(count)]
+    assert any("Not used: " in e.get("message", "") for e in events)
+
+
+def test_a_row_id_beside_matching_pairs_is_no_hard_negative(run_embedding, tmp_path):
+    path = tmp_path / "pairs.csv"
+    path.write_text("anchor,positive,id\nA,B,1\nC,D,2\n")
+    trainer, _, _ = run_embedding(local_datasets = [str(path)])
+    assert trainer["loss"] == "matches"
+    assert trainer["train_dataset"].column_names == ["anchor", "positive"]
+
+
+@pytest.mark.parametrize(
+    "text, asked",
+    [
+        # Any of the three can be the pair.
+        ("premise,hypothesis,label,genre\nA,B,0,x\nC,D,1,y\n", "sentence1 and sentence2"),
+        ("text1,text2,source1,source2,label\nA,B,x,y,0\nC,D,x,y,1\n", "sentence1 and sentence2"),
+        # A score under another name.
+        ("question1,question2,is_duplicate\nA,B,0\nC,D,1\n", "'is_duplicate' column holds numbers"),
+    ],
+)
+def test_columns_that_are_not_clear_stop_the_run(run_embedding, tmp_path, text, asked):
+    path = tmp_path / "pairs.csv"
+    path.write_text(text)
+    with pytest.raises(AssertionError, match = asked):
+        run_embedding(local_datasets = [str(path)])
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "anchor,positive,negative\nA,ten,5\nB,two,7\n",
+        "anchor,positive,hard_negative,score\nA,B,x,0\nC,D,y,1\n",
+        "question,answer\nA,5\nB,7\n",
+        "question,answer,Unnamed: 2\nA,B,C\nD,E,F\n",
+        "text1,text2,text3,label\nA,B,x,0\nC,D,y,1\n",
+    ],
+)
+def test_numbers_and_further_texts_stay_when_they_are_texts(run_embedding, tmp_path, text):
+    path = tmp_path / "texts.csv"
+    path.write_text(text)
+    trainer, _, _ = run_embedding(local_datasets = [str(path)])
+    assert trainer["loss"] == "matches"
+    assert trainer["train_dataset"].column_names == text.split("\n")[0].split(",")
