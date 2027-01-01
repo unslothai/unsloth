@@ -109,7 +109,8 @@ export const useLlamaBenchStore = create<LlamaBenchState>()(
         const runs = await listLlamaBenchRuns().catch(() => null);
         if (!runs || order < appliedList || !benchmarkAccountActive()) return false;
         appliedList = order;
-        set({ runs });
+        const { shownId } = get();
+        set({ runs, shownId: runs.some((r) => r.id === shownId) ? shownId : null });
         return true;
       },
       start: async (pick) => {

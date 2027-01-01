@@ -367,3 +367,25 @@ test("a late Past runs list cannot erase a subsequently saved result", async () 
   assert.equal(store.getState().reportedId, RUNNING.id);
   assert.equal(store.getState().runs[0]?.id, RUNNING.id);
 });
+
+test("Past runs clears a deleted selection only after a successful peer refresh", async () => {
+  const removed = { id: "removed" };
+  const kept = { id: "kept" };
+  const replies = [
+    Response.json({ runs: [removed, kept] }),
+    new Response(null, { status: 503 }),
+    Response.json({ runs: [removed, kept] }),
+    Response.json({ runs: [kept] }),
+  ];
+  const store = withTransport(async () => replies.shift()!);
+  const { loadRuns, show } = store.getState();
+  await loadRuns();
+  show(removed.id);
+  assert.equal(await loadRuns(), false);
+  assert.equal(store.getState().shownId, removed.id);
+  await loadRuns();
+  assert.equal(store.getState().shownId, removed.id);
+  await loadRuns();
+  assert.equal(store.getState().shownId, null);
+  assert.deepEqual(store.getState().runs, [kept]);
+});

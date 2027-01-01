@@ -664,7 +664,13 @@ export function LlamaBenchTab({
   const runs = useLlamaBenchStore((s) => s.runs);
   const shownId = useLlamaBenchStore((s) => s.shownId);
   const loadRuns = useLlamaBenchStore((s) => s.loadRuns);
-  useEffect(() => void loadRuns(), [loadRuns]);
+  // Another tab can delete a run without changing the server's last job.
+  useEffect(() => {
+    const refresh = () => void loadRuns();
+    refresh();
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [loadRuns]);
   // The error can also be a refused start, which has no log.
   const failedLog =
     job?.status === "error" && error?.startsWith(job.error ?? "llama-bench failed")

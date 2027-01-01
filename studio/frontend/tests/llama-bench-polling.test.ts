@@ -56,3 +56,33 @@ test("Config sweeps keeps following a llama-bench restore until the picker unloc
   assert.equal(view.find("SweepsModelPicker")[0].props.measuring, null);
   assert.equal(timers.has(1000), false);
 });
+
+test("Past runs refreshes on refocus only while the panel is mounted", async (t) => {
+  const events = new EventTarget();
+  const original = Object.getOwnPropertyDescriptor(globalThis, "window");
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, "window", original);
+    else Reflect.deleteProperty(globalThis, "window");
+  });
+  Object.defineProperty(globalThis, "window", { configurable: true, value: events });
+  let reads = 0;
+  const state = { starting: true, job: null, runs: [], loadRuns: async () => ++reads };
+  const { LlamaBenchTab } = loadWithStubs<typeof import("../src/features/benchmarks/llama-bench/llama-bench-tab.tsx")>(
+    new URL("../src/features/benchmarks/llama-bench/llama-bench-tab.tsx", import.meta.url),
+    loose({
+      react, "react/jsx-runtime": jsxRuntime,
+      "./llama-bench-store": {
+        isRunning: () => true,
+        useLlamaBenchStore: (select: (s: typeof state) => unknown) => select(state),
+      },
+    }),
+  );
+  const view = open(() => LlamaBenchTab({ model: null, variant: null }));
+  await view.settle();
+  assert.equal(reads, 1);
+  events.dispatchEvent(new Event("focus"));
+  assert.equal(reads, 2);
+  view.close();
+  events.dispatchEvent(new Event("focus"));
+  assert.equal(reads, 2);
+});
