@@ -144,6 +144,45 @@ def keep_or_default_whisper_prefix(processor):
     _reset_english_only_whisper_prefix(processor)
 
 
+def whisper_language_and_task(processor, generation_config = None):
+    """What the model was trained with: its tokenizer tells, or else its generation config, a function that loads it.
+    A model that names neither gets Studio's English / transcribe."""
+    tokenizer = getattr(processor, "tokenizer", None)
+    language = task = None
+    if hasattr(tokenizer, "set_prefix_tokens") and tokenizer.eos_token_id != 50256:
+        from transformers.models.whisper.tokenization_whisper import (
+            LANGUAGES,
+            TASK_IDS,
+            TO_LANGUAGE_CODE,
+        )
+
+        names = [t[2:-2] for t in tokenizer.convert_ids_to_tokens(tokenizer("").input_ids)]
+        language = next((LANGUAGES[name] for name in names if name in LANGUAGES), None)
+        task = next((name for name in names if name in TASK_IDS), None)
+        if not (language or task) and (saved := _whisper_prefix_in_tokenizer_json(tokenizer)):
+            language, task = saved["language"], saved["task"]
+        if not (language or task) and generation_config is not None:
+            try:
+                saved = generation_config()
+            except Exception:  # noqa: BLE001 -- many models have none
+                saved = None
+            name = str(getattr(saved, "language", None)).strip("<|>").lower()
+            language = LANGUAGES.get(name, name if name in TO_LANGUAGE_CODE else None)
+            task = getattr(saved, "task", None)
+            task = task if task in TASK_IDS else None
+    return language or "English", task or "transcribe"
+
+
+def whisper_language_and_task_of_run(checkpoint):
+    """A resumed run keeps its labels. Checkpoints without a tokenizer are of the versions that always trained English /
+    transcribe."""
+    if not (Path(checkpoint) / "tokenizer_config.json").is_file():
+        return "English", "transcribe"
+    from transformers import AutoProcessor
+
+    return whisper_language_and_task(AutoProcessor.from_pretrained(checkpoint))
+
+
 def _whisper_vocab_size(folder: Path) -> Optional[int]:
     try:
         config = json.loads((folder / "config.json").read_text(encoding = "utf-8-sig"))

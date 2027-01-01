@@ -111,8 +111,9 @@ def whisper_tokenizer_files(folder, english_only):
     from tokenizers import Tokenizer, models, processors
 
     end, start = (50256, 50257) if english_only else (50257, 50258)
-    names = ["<|endoftext|>", "<|startoftranscript|>", "<|en|>", "<|transcribe|>", "<|translate|>"]
-    names += ["<|notimestamps|>"]
+    # Transformers finds a language by its place after the start token.
+    names = ["<|endoftext|>", "<|startoftranscript|>", "<|en|>", "<|zh|>", "<|de|>"]
+    names += ["<|transcribe|>", "<|translate|>", "<|notimestamps|>"]
     vocab = {"a": 0, **{f"f{i}": i for i in range(1, end)}}
     vocab.update({name: end + i for i, name in enumerate(names)})
     tokenizer = Tokenizer(models.BPE(vocab = vocab, merges = []))
@@ -186,3 +187,114 @@ def test_labels_open_with_language_and_task_of_multilingual_models_only(tmp_path
         "a",
         "<|endoftext|>",
     ]
+
+
+def _first_labels(
+    monkeypatch,
+    folder,
+    resume = None,
+):
+    """The tokens Studio opens every transcript with, encoded before the weights are loaded."""
+    from types import SimpleNamespace
+
+    transformers = pytest.importorskip("transformers")
+    with stubbed_unsloth():
+        from core.training import trainer
+
+    def processor(path, **kwargs):
+        allowed = {k: kwargs[k] for k in ("language", "task") if k in kwargs}
+        load = transformers.WhisperTokenizerFast.from_pretrained
+        return SimpleNamespace(tokenizer = load(path, **allowed))
+
+    monkeypatch.setattr(trainer, "detect_audio_type_checked", lambda *a, **kw: ("whisper", True))
+    monkeypatch.setattr(trainer, "is_vision_model", lambda *a, **kw: False)
+    monkeypatch.setattr(transformers.AutoProcessor, "from_pretrained", processor)
+    run = trainer.UnslothTrainer()
+    more = {"resume_from_checkpoint": str(resume)} if resume else {}
+    run.pre_detect_and_load_tokenizer(str(folder), is_dataset_audio = True, **more)
+    tokenizer = run.tokenizer.tokenizer
+    tokens = tokenizer.convert_ids_to_tokens(tokenizer("a").input_ids)
+    assert [tokens[0], *tokens[-3:]] == [
+        "<|startoftranscript|>",
+        "<|notimestamps|>",
+        "a",
+        "<|endoftext|>",
+    ]
+    return tokens[1:-3]
+
+
+def _whisper(
+    folder,
+    prefix = None,
+    generation = None,
+    english_only = False,
+    only_in_tokenizer_json = False,
+):
+    from transformers import WhisperTokenizerFast
+
+    folder.mkdir(exist_ok = True)
+    whisper_tokenizer_files(folder, english_only)
+    if prefix:
+        tokenizer = WhisperTokenizerFast.from_pretrained(folder)
+        tokenizer.language, tokenizer.task = prefix
+        tokenizer.set_prefix_tokens()
+        tokenizer.save_pretrained(folder)
+    if only_in_tokenizer_json:  # as Transformers 4.57 saves it
+        path = folder / "tokenizer_config.json"
+        config = json.loads(path.read_text())
+        for name in ("language", "task"):
+            config.pop(name, None)
+        path.write_text(json.dumps(config))
+    if generation:
+        saved = dict(zip(("language", "task"), generation))
+        (folder / "generation_config.json").write_text(json.dumps(saved))
+    return folder
+
+
+@pytest.mark.parametrize(
+    "model, labels",
+    [
+        ({}, ["<|en|>", "<|transcribe|>"]),
+        ({"english_only": True}, []),
+        ({"english_only": True, "generation": ("chinese", "translate")}, []),
+        ({"prefix": ("Chinese", "translate")}, ["<|zh|>", "<|translate|>"]),
+        (
+            {"prefix": ("Chinese", "translate"), "only_in_tokenizer_json": True},
+            ["<|zh|>", "<|translate|>"],
+        ),
+        ({"generation": ("<|zh|>", "translate")}, ["<|zh|>", "<|translate|>"]),
+        ({"generation": ("German", "transcribe")}, ["<|de|>", "<|transcribe|>"]),
+        ({"generation": ("de", None)}, ["<|de|>", "<|transcribe|>"]),
+        ({"generation": ("klingon", "sing")}, ["<|en|>", "<|transcribe|>"]),
+        (
+            {"prefix": ("Chinese", "transcribe"), "generation": ("de", "translate")},
+            ["<|zh|>", "<|transcribe|>"],
+        ),
+    ],
+    ids = [
+        "bare",
+        "English only",
+        "English only with a generation config",
+        "tokenizer",
+        "tokenizer.json",
+        "generation config",
+        "language by name",
+        "language alone",
+        "unknown names",
+        "tokenizer and generation config differ",
+    ],
+)
+def test_labels_open_with_what_the_model_was_trained_with(tmp_path, monkeypatch, model, labels):
+    assert _first_labels(monkeypatch, _whisper(tmp_path / "model", **model)) == labels
+
+
+def test_a_resumed_run_keeps_its_labels(tmp_path, monkeypatch):
+    model = _whisper(tmp_path / "model", prefix = ("Chinese", "translate"))
+    checkpoint = tmp_path / "checkpoint-5"
+    checkpoint.mkdir()
+    # Earlier versions trained this model in English and kept no tokenizer in a LoRA checkpoint.
+    assert _first_labels(monkeypatch, model, checkpoint) == ["<|en|>", "<|transcribe|>"]
+    _whisper(checkpoint, prefix = ("English", "transcribe"))
+    assert _first_labels(monkeypatch, model, checkpoint) == ["<|en|>", "<|transcribe|>"]
+    _whisper(checkpoint, prefix = ("Chinese", "translate"))
+    assert _first_labels(monkeypatch, model, checkpoint) == ["<|zh|>", "<|translate|>"]
