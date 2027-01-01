@@ -5463,6 +5463,9 @@ def join_early_probe_prewarm(index: Optional[int] = None) -> None:
     native = sys.modules.get(f"{__package__}.diffusion_native_w8a8_cuda")
     if native is not None:
         native.join_prebuild(index)
+    attention = sys.modules.get(f"{__package__}.diffusion_int8_attention")
+    if attention is not None:
+        attention.end_prebuild(index)
     with _EARLY_LOCK:
         if not _EARLY_PREWARM:
             return  # nothing started: no torch import, no CUDA query

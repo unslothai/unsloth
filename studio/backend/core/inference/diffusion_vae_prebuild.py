@@ -5,7 +5,8 @@ from __future__ import annotations
 
 import os
 import threading
-from typing import Any, Optional
+import time
+from typing import Any, Callable, Optional
 from .rocm_bf16 import is_rocm_torch
 
 _ENV = "UNSLOTH_DIFFUSION_VAE_PREBUILD"
@@ -25,6 +26,19 @@ _CHILD_BYTES = 3 * 1024**3
 # Live children -> (owner, device): an image unload must not cancel a video load's child, nor the reverse.
 _LIVE: dict = {}
 _LIVE_LOCK = threading.Lock()
+_DOWNLOAD_ENV = "UNSLOTH_DIFFUSION_DECODER_BESIDE_DOWNLOAD"
+# Image decoders whose fused kernels a download can build from the model's own vae/config.json.
+_DOWNLOAD_CLASSES = frozenset(
+    {
+        "AutoencoderKL",
+        "AutoencoderKLFlux2",
+        "AutoencoderKLQwenImage",
+        "AutoencoderKLQwenImage21",
+    }
+)
+_DOWNLOAD_START_S = 120.0
+_WAITING: list = []  # stop events of helpers that wait or watch a child
+_BUILT: set = set()  # (class, dtype, card) whose kernels a download built in this process
 
 
 def enabled() -> bool:
@@ -39,6 +53,17 @@ def _jsonable(value: Any) -> Any:
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
     return str(value)
+
+
+def _latent_shape(cfg: dict) -> Optional[list]:
+    z_dim = cfg.get("z_dim")
+    if isinstance(z_dim, int):
+        return [1, z_dim, 1, _LATENT_SIDE, _LATENT_SIDE]
+    if isinstance(cfg.get("latent_channels"), int) and "temporal_compression_ratio" in cfg:
+        return [1, cfg["latent_channels"], *_VIDEO_LATENT]
+    if isinstance(cfg.get("latent_channels"), int):
+        return [1, cfg["latent_channels"], _LATENT_SIDE, _LATENT_SIDE]
+    return None
 
 
 def plan(pipe: Any) -> Optional[dict]:
@@ -58,14 +83,8 @@ def plan(pipe: Any) -> Optional[dict]:
     if weight.device.type != "cuda":
         return None
     cfg = _jsonable(dict(config))
-    z_dim = cfg.get("z_dim")
-    if isinstance(z_dim, int):
-        shape = [1, z_dim, 1, _LATENT_SIDE, _LATENT_SIDE]
-    elif isinstance(cfg.get("latent_channels"), int) and "temporal_compression_ratio" in cfg:
-        shape = [1, cfg["latent_channels"], *_VIDEO_LATENT]
-    elif isinstance(cfg.get("latent_channels"), int):
-        shape = [1, cfg["latent_channels"], _LATENT_SIDE, _LATENT_SIDE]
-    else:
+    shape = _latent_shape(cfg)
+    if shape is None:
         return None
     return {
         "module": type(vae).__module__,
@@ -95,7 +114,7 @@ def maybe_kick(
         if compile_ctx is None or getattr(compile_ctx, "hit", False):
             return False  # a restart's Triton cache already holds the kernels
         job = plan(pipe)
-        if job is None:
+        if job is None or _built_key(job) in _BUILT:
             return False
         from .diffusion_memory import cuda_mem_get_info, user_budget_reserve_bytes
 
@@ -150,8 +169,9 @@ def _marker_path(job: dict) -> Optional[str]:
     if not root:
         return None
     try:
-        import triton
-        triton_version = triton.__version__
+        # Not imported here: a download's helper runs beside the load's own imports.
+        from importlib.metadata import version
+        triton_version = version("triton")
     except Exception:  # noqa: BLE001
         triton_version = None
     key = json.dumps(
@@ -211,6 +231,128 @@ def _maybe_kick_rocm_conv3d(pipe: Any, logger: Any) -> bool:
     if router is None:
         return False
     return router.prebuild(getattr(pipe, "vae", None), logger) > 0
+
+
+def _built_key(job: dict) -> tuple:
+    return job.get("name"), job.get("dtype"), job.get("device")
+
+
+def _downloaded_plan(repos: Any, dtype: Any, device: int) -> Optional[dict]:
+    """The job of a model whose small files are on the disk while its weights still come."""
+    import json
+    from pathlib import Path
+
+    from .diffusion import hub_cache_dir
+
+    for repo in repos:
+        root = Path(hub_cache_dir()) / ("models--" + str(repo).replace("/", "--")) / "snapshots"
+        for path in root.glob("*/vae/config.json"):
+            try:
+                cfg = json.loads(path.read_text(encoding = "utf-8"))
+            except (OSError, ValueError):
+                continue  # still being written
+            name = cfg.get("_class_name") if isinstance(cfg, dict) else None
+            if name not in _DOWNLOAD_CLASSES:
+                continue
+            cfg = _jsonable({k: v for k, v in cfg.items() if not k.startswith("_")})
+            shape = _latent_shape(cfg)
+            if shape is None:
+                continue
+            return {
+                "name": name,
+                "config": cfg,
+                "dtype": str(dtype).replace("torch.", ""),
+                "device": int(device),
+                "shape": shape,
+                "owner": "download",
+            }
+    return None
+
+
+def build_beside_download(
+    repos: tuple,
+    dtype: Any,
+    device: int,
+    downloading: Callable[[], Optional[bool]],
+    others_build: Callable[[], bool],
+    logger: Any = None,
+) -> bool:
+    """A child builds the decoder's kernels while the model downloads; it ends with the download or the first load.
+    ``downloading()``: None = it may still begin, False = it ended or something else needs the PC."""
+    if not enabled() or (os.environ.get(_DOWNLOAD_ENV) or "").strip().lower() in _FALSE:
+        return False
+    import torch
+
+    if is_rocm_torch(torch) or not torch.cuda.is_available():
+        return False
+    end_beside_download()
+    stop = threading.Event()
+
+    def run() -> None:
+        try:
+            job, began = None, time.monotonic()
+            while True:
+                now = downloading()
+                if now is False or (now is None and time.monotonic() - began > _DOWNLOAD_START_S):
+                    return
+                # One after the other: the test kernels already use up to 8 threads.
+                if now and not others_build():
+                    job = _downloaded_plan(repos, dtype, device)
+                    if job is not None:
+                        break
+                if stop.wait(0.5):
+                    return
+            marker = _marker_path(job)
+            if marker is None or os.path.exists(marker):
+                return
+            from .diffusion_memory import cuda_mem_get_info, user_budget_reserve_bytes
+
+            free, total = cuda_mem_get_info(device)
+            if free - user_budget_reserve_bytes(device, total) < _MIN_FREE_BYTES:
+                return
+            job["marker"] = marker
+            t0 = time.perf_counter()
+            if stop.is_set() or not _spawn(job, None):
+                return
+            while _running("download"):
+                if stop.wait(0.25) or downloading() is False:
+                    cancel_all("download")
+                    return
+            if not os.path.exists(marker):
+                return
+            _BUILT.add(_built_key(job))
+            if logger is not None:
+                logger.info(
+                    "diffusion.vae_prebuild: %s's kernels ready in %.1f s beside the download",
+                    job["name"],
+                    time.perf_counter() - t0,
+                )
+        except Exception as exc:  # noqa: BLE001 - the first decode builds them as before
+            if logger is not None:
+                logger.debug("diffusion.vae_prebuild: nothing built beside the download: %r", exc)
+        finally:
+            with _LIVE_LOCK:
+                if stop in _WAITING:
+                    _WAITING.remove(stop)
+
+    with _LIVE_LOCK:
+        _WAITING.append(stop)
+    threading.Thread(target = run, name = "unsloth-vae-beside-download", daemon = True).start()
+    return True
+
+
+def _running(owner: str) -> bool:
+    with _LIVE_LOCK:
+        procs = [p for p, (o, _d) in _LIVE.items() if o == owner]
+    return any(p.is_alive() for p in procs)
+
+
+def end_beside_download() -> None:
+    """The child's card memory is free again when this returns: a load measures the card next."""
+    with _LIVE_LOCK:
+        for stop in _WAITING:
+            stop.set()
+    cancel_all("download")
 
 
 def _pending_runtime_bytes(pipe: Any) -> int:
@@ -367,7 +509,7 @@ def _child_entry(job: dict) -> None:
 
     # Only diffusers' own exported VAE classes: the job must never pick a module to import.
     cls = getattr(diffusers, job["name"], None)
-    if cls is None or getattr(cls, "__module__", None) != job["module"]:
+    if cls is None or job.get("module", cls.__module__) != cls.__module__:
         return
     torch.cuda.set_device(job["device"])
     dtype = getattr(torch, job["dtype"])

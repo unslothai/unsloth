@@ -6524,6 +6524,18 @@ def _after_load_mode(
     return "compile" if early else None
 
 
+def _picture_downloads(repos: Any) -> bool:
+    """A download job of one of ``repos`` is running."""
+    from hub.utils import download_registry
+
+    wanted = {str(repo).lower() for repo in repos}
+    for ref in download_registry.get_models_registry().active_job_refs():
+        repo = getattr(ref.metadata, "repo_id", None) or ref.key.partition("::")[0]
+        if str(repo).lower() in wanted:
+            return True
+    return False
+
+
 def _rdna_w8a8_quantise_planned(fam: Any, kwargs: dict, target_fn: Callable[[], Any]) -> bool:
     """Guesses an RDNA W8A8 build from dense shards, only to start the parity probe early; a miss is harmless."""
     try:
@@ -7452,6 +7464,7 @@ class DiffusionBackend:
         int8: bool,
         speed_mode: Optional[str] = None,
         gpu_ordinal: Optional[int] = None,
+        repos: tuple = (),
     ) -> None:
         _engage_imports(speed_mode)
         try:
@@ -7481,8 +7494,66 @@ class DiffusionBackend:
                     and not self._unload_waiters
                 ):
                     _kick_early_probe_prewarm(fam, target)
+
+            def downloading() -> Optional[bool]:
+                if (
+                    self._state is not None
+                    or self._loading is not None
+                    or self._active_generate_cancel is not None
+                    or page_read_ahead._busy()
+                ):
+                    return False
+                seen.append(_picture_downloads(repos))
+                return True if seen[-1] else False if any(seen) else None
+
+            seen: list = []
+            self._kernels_beside_download(fam, target, downloading, repos, speed_mode)
         except Exception as exc:  # noqa: BLE001 - an early start only
             logger.debug("kernels beside the download skipped: %r", exc)
+
+    def _kernels_beside_download(
+        self,
+        fam: Any,
+        target: Any,
+        downloading: Callable[[], Optional[bool]],
+        repos: tuple,
+        speed_mode: Optional[str] = None,
+        int8: bool = True,
+    ) -> None:
+        """The attention check's kernels, then the decoder's: the first picture of an install waited for both."""
+        import torch
+
+        from . import diffusion_vae_prebuild, gpu_arbiter
+        from .diffusion_int8_attention import prebuild_beside_download, prebuild_running
+        from .diffusion_int8_attention_dispatch import enabled
+        from .diffusion_int8_gemm import early_builds_running
+        from .diffusion_speed import COMPILE_VAE_ENV, _VAE_TRUE_TOKENS
+        from utils.torch_warmup import _early_media_imports_fit
+
+        if getattr(target, "device", None) != "cuda" or not _early_media_imports_fit():
+            return
+        if speed_mode is not None and normalize_speed_mode(speed_mode) == SPEED_OFF:
+            return
+
+        def alone() -> Optional[bool]:
+            if set(gpu_arbiter.residents()) - {gpu_arbiter.DIFFUSION}:
+                return False  # a chat or video model is on a card
+            return downloading()
+
+        ordinal = getattr(target, "ordinal", None)
+        index = int(ordinal) if ordinal is not None else torch.cuda.current_device()
+        if int8 and enabled():
+            prebuild_beside_download(index, getattr(fam, "transformer_class", None), alone)
+        if os.environ.get(COMPILE_VAE_ENV, "").strip().lower() in _VAE_TRUE_TOKENS:
+            return
+        diffusion_vae_prebuild.build_beside_download(
+            tuple(dict.fromkeys(repo for repo in repos if repo)),
+            getattr(target, "dtype", None),
+            index,
+            alone,
+            lambda: prebuild_running(index) or early_builds_running(index),
+            logger,
+        )
 
     def _stop_load_prefetch(self, join_probes: bool = True) -> None:
         """Kernel timing must run alone; join_probes=False only where a new prefetch starts and no timing follows."""
@@ -10686,6 +10757,8 @@ class DiffusionBackend:
 
             from utils.torch_warmup import import_beside_download, wait_for_media_imports
 
+            from .diffusion_vae_prebuild import end_beside_download as end_decoder_build
+
             def _prefetch_and_load(offline: bool) -> None:
                 kwargs["local_files_only"] = offline
                 if not offline and fetch_te_files:
@@ -10706,6 +10779,35 @@ class DiffusionBackend:
                         lambda: _engage_imports(kwargs.get("speed_mode")),
                         cancel_event = cancel_event,
                     )
+                fetching = [not offline]
+                if fetching[0]:
+
+                    def downloading() -> Optional[bool]:
+                        if (
+                            not fetching[0]
+                            or self._state is not None
+                            or self._load_token != token
+                            or (cancel_event is not None and cancel_event.is_set())
+                            or page_read_ahead._busy()
+                        ):
+                            return False
+                        seen = self.load_progress()
+                        # a finished or small download is over before a kernel would be
+                        left = (seen.get("bytes_total") or 0) - (seen.get("bytes_downloaded") or 0)
+                        return True if left >= 256 << 20 else None
+
+                    try:
+                        self._kernels_beside_download(
+                            fam,
+                            self._target_for_ordinal(fam, kwargs.get("gpu_ordinal")),
+                            downloading,
+                            (kwargs["repo_id"], fetch_base, base),
+                            kwargs.get("speed_mode"),
+                            int8 = kind == "pipeline"
+                            and kwargs.get("_pipeline_prequant_planned") == "int8",
+                        )
+                    except Exception as exc:  # noqa: BLE001 - the load builds them as before
+                        logger.debug("kernels beside the download skipped: %r", exc)
                 try:
                     staged = self._prefetch_files(
                         kwargs["repo_id"],
@@ -10718,6 +10820,8 @@ class DiffusionBackend:
                         local_files_only = offline,
                     )
                 finally:
+                    fetching[0] = False
+                    end_decoder_build()
                     if hosted_token is not None:
                         _HOSTED_PREFETCH_FILES.reset(hosted_token)
                 wait_for_media_imports("image load", logger)

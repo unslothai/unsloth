@@ -60321,6 +60321,7 @@ async def diffusion_download_plan(
                             int8 = hosted_int8,
                             speed_mode = request.speed_mode,
                             gpu_ordinal = gpu_ordinal,
+                            repos = tuple(entry["repo_id"] for entry in plan["entries"]),
                         ),
                     )
             from core.inference.diffusion import _memory_request_forces_offload
