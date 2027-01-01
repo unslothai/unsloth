@@ -128,6 +128,29 @@ export interface MonitorGpu {
   vramTotalGb: number | null;
 }
 
+export function pcieLinkBadge(
+  device: Pick<GpuDevice, "pcie_link_gen" | "pcie_link_width">,
+): string | null {
+  return device.pcie_link_gen && device.pcie_link_width
+    ? `PCIe ${device.pcie_link_gen}.0 x${device.pcie_link_width}`
+    : null;
+}
+
+export function monitorGpuHeader(
+  gpu: Pick<MonitorGpu, "device" | "label" | "ggufOnly">,
+): { badge: string | undefined; titleHint: string } {
+  const link = pcieLinkBadge(gpu.device);
+  const backendHint = gpu.ggufOnly
+    ? gpu.device.index_kind === "vulkan"
+      ? "Vulkan"
+      : "GGUF"
+    : null;
+  return {
+    badge: gpu.label ?? link ?? (gpu.ggufOnly ? "GGUF" : undefined),
+    titleHint: [gpu.device.name, link, backendHint].filter(Boolean).join(" · "),
+  };
+}
+
 function ownVramGb(device: GpuDevice): number | null {
   const total = vramTotalGb([device]);
   const { dedicated, shared } = gpuMemoryTotalsGb([device]);

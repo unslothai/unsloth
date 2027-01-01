@@ -20,6 +20,7 @@ _PCI_ROOT = "/sys/bus/pci/devices"
 # xe puts the package sensor at temp2 (sysfs-driver-intel-{i915,xe}-hwmon ABI).
 _TEMPERATURE_FILE = {"amdgpu": "temp1_input", "i915": "temp1_input", "xe": "temp2_input"}
 _POWER_LIMIT_FILE = {"amdgpu": "power1_cap", "i915": "power1_max", "xe": "power1_max"}
+_PCIE_GTS_TO_GEN = {2.5: 1, 5.0: 2, 8.0: 3, 16.0: 4, 32.0: 5, 64.0: 6}
 _ENERGY_MIN_WINDOW_S = 0.5
 _ENERGY_MAX_WINDOW_S = 30.0
 
@@ -57,6 +58,21 @@ def _read_int(*parts: str) -> Optional[int]:
             return int(fh.read().strip())
     except (OSError, ValueError):
         return None
+
+
+def _pcie_link_gen(device: str) -> Optional[int]:
+    for name in ("max_link_speed", "current_link_speed"):
+        try:
+            with open(os.path.join(device, name), encoding = "utf-8") as fh:
+                raw = fh.read().strip()
+        except OSError:
+            continue
+        match = re.match(r"^(\d+(?:\.\d+)?)\s*GT/s\b", raw, re.IGNORECASE)
+        if match:
+            gen = _PCIE_GTS_TO_GEN.get(float(match.group(1)))
+            if gen is not None:
+                return gen
+    return None
 
 
 def _card_hwmon(device: str, driver: str) -> Optional[str]:
@@ -106,6 +122,12 @@ def linux_card(pci_id: Any) -> dict[str, float]:
     busy = _read_int(device, "gpu_busy_percent")
     if busy is not None:
         found["gpu_utilization_pct"] = float(max(0, min(100, busy)))
+    link_width = _read_int(device, "current_link_width")
+    if link_width is not None and link_width >= 1:
+        found["pcie_link_width"] = link_width
+    link_gen = _pcie_link_gen(device)
+    if link_gen is not None:
+        found["pcie_link_gen"] = link_gen
     hwmon = _card_hwmon(device, driver)
     if hwmon is not None:
         temperature = _read_int(hwmon, _TEMPERATURE_FILE[driver])
@@ -163,7 +185,14 @@ def _nvidia_cards(pci_ids: list[str]) -> list[dict[str, float]]:
         row.get("index"): row
         for row in nvidia.get_visible_gpu_utilization(ids).get("devices") or []
     }
-    keys = ("gpu_utilization_pct", "temperature_c", "power_draw_w", "power_limit_w")
+    keys = (
+        "gpu_utilization_pct",
+        "temperature_c",
+        "power_draw_w",
+        "power_limit_w",
+        "pcie_link_width",
+        "pcie_link_gen",
+    )
     return [
         {key: usage[index][key] for key in keys if usage[index].get(key) is not None}
         if index in usage
