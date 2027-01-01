@@ -17,6 +17,9 @@ diffusers = pytest.importorskip("diffusers")
 from safetensors.torch import save_file  # noqa: E402
 
 from core.inference import diffusion_lora_files as lf  # noqa: E402
+from core.inference.diffusion_torchao_patches import install_peft_torchao_dispatch_guard  # noqa: E402
+
+install_peft_torchao_dispatch_guard()  # PEFT asks the newest torchao for classes it no longer has
 
 RANK = 4
 FLUX3 = "flux.3-klein"
