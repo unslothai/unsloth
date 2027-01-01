@@ -153,7 +153,7 @@ def _write(path, tensors: dict) -> None:
     header, offset = {}, 0
     for name, (dtype, mib) in tensors.items():
         size = mib << 20
-        shape = [size // {"F32": 4, "BF16": 2}[dtype]]
+        shape = [size // {"F32": 4, "BF16": 2, "F16": 2}[dtype]]
         header[name] = {"dtype": dtype, "shape": shape, "data_offsets": [offset, offset + size]}
         offset += size
     text = json.dumps(header).encode()
@@ -275,6 +275,21 @@ def test_parts_that_the_cast_cache_holds_are_not_converted_again(pc, zimage_repo
     assert _before() is None
     cached.clear()
     assert _before() is not None
+
+
+def test_a_folder_with_fp16_files_is_not_refused(pc, zimage_repo, monkeypatch):
+    """The load reads the .fp16 files as stored and converts nothing."""
+    pc(16)
+    assert _before(str(zimage_repo)) is not None
+    vae, denoiser = (
+        zimage_repo / f"{part}/diffusion_pytorch_model.fp16.safetensors"
+        for part in ("vae", "transformer")
+    )
+    _write(vae, {"c": ("F16", 80)})
+    _write(denoiser, {"a": ("F16", 11735)})
+    _write(zimage_repo / "text_encoder/model.fp16.safetensors", {"b": ("F16", 7672)})
+    assert _before(str(zimage_repo)) is None
+    assert _load(zimage_repo, monkeypatch) is None
 
 
 @pytest.mark.parametrize("env", ["HOST_RAM_CHECK_ENV", "SMALL_HOST_ENV"])
