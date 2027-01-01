@@ -59,7 +59,9 @@ result = client.images.generate(
     response_format="b64_json",
 )
 with open("image.png", "wb") as image:
-    image.write(base64.b64decode(result.data[0].b64_json))`;
+    image.write(base64.b64decode(result.data[0].b64_json))
+
+# To change a photo: client.images.edit(model=..., image=open("photo.png", "rb"), prompt=...)`;
   }
   if (lang === "javascript") {
     return `import fs from "node:fs";
@@ -73,7 +75,9 @@ const result = await client.images.generate({
   size: "1024x1024",
   response_format: "b64_json",
 });
-fs.writeFileSync("image.png", Buffer.from(result.data[0].b64_json, "base64"));`;
+fs.writeFileSync("image.png", Buffer.from(result.data[0].b64_json, "base64"));
+
+// To change a photo: client.images.edit({ model, image: fs.createReadStream("photo.png"), prompt })`;
   }
   if (os === "windows") {
     return `$base = '${psSingle(base)}'
@@ -86,7 +90,9 @@ $result = curl.exe -sSf "$base/v1/images/generations" \`
   -H "Authorization: Bearer $key" \`
   -H "Content-Type: application/json" \`
   -d "@body.json" | ConvertFrom-Json
-[IO.File]::WriteAllBytes("$PWD\\image.png", [Convert]::FromBase64String($result.data[0].b64_json))`;
+[IO.File]::WriteAllBytes("$PWD\\image.png", [Convert]::FromBase64String($result.data[0].b64_json))
+
+# To change a photo, send it to /v1/images/edits: curl.exe -F "image=@photo.png" -F "prompt=..."`;
   }
   return `BASE='${shSingle(base)}'
 KEY='${shSingle(apiKey)}'
@@ -94,7 +100,9 @@ curl -sSf "$BASE/v1/images/generations" \\
   -H "Authorization: Bearer $KEY" \\
   -H "Content-Type: application/json" \\
   -d '${shSingle(jsonBody(body, "  "))}' \\
-  | jq -r '.data[0].b64_json' | base64 --decode > image.png`;
+  | jq -r '.data[0].b64_json' | base64 --decode > image.png
+
+# To change a photo, send it to /v1/images/edits: curl -F "image=@photo.png" -F "prompt=..."`;
 }
 
 function videoSnippet({ base, apiKey, model, lang, os }: MediaApiSnippetInput) {
