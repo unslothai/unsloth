@@ -7177,11 +7177,18 @@ class _SmallMmprojPlan(Exception):
         self.on = on
         self.in_ram = in_ram
 
+    @property
+    def keeps_full_kv(self) -> bool:
+        """16-bit K/V stays 16-bit: Muse is less exact with 8 bits."""
+        return self.in_ram and self.today.full_kv
+
     def least_ctx(self, chat_tokens: Optional[int]) -> int:
+        # Beside 16-bit K/V the drafter may cost context, unless the projector waits in RAM already.
+        shorter = self.keeps_full_kv and self.today.gpu_projector
         return max(
-            _DFLASH_MMPROJ_SIBLING_MIN_CTX,
+            _DFLASH_MMPROJ_FULL_KV_MIN_CTX if shorter else _DFLASH_MMPROJ_SIBLING_MIN_CTX,
             self.today.ctx
-            if self.in_ram
+            if self.in_ram and not shorter
             else math.ceil(self.today.ctx * _DFLASH_MMPROJ_SIBLING_KEEP),
             chat_tokens + _DFLASH_MMPROJ_SIBLING_CHAT_ROOM if chat_tokens else 0,
         )
@@ -7190,6 +7197,7 @@ class _SmallMmprojPlan(Exception):
         # Settings the first look knows nothing of change the context too, so the finished plans are compared.
         if self.on and not (
             plan.drafter
+            and (plan.full_kv or not self.keeps_full_kv)
             and plan.ctx >= self.least_ctx(chat_tokens)
             and plan.slots >= self.today.slots
             and (self.in_ram or plan.gpu_projector >= self.today.gpu_projector)
@@ -12732,6 +12740,8 @@ _DFLASH_MMPROJ_SIBLING_CHAT_ROOM = 32_768
 # Of the context without the drafter, and in tokens.
 _DFLASH_MMPROJ_SIBLING_KEEP = 0.6
 _DFLASH_MMPROJ_SIBLING_MIN_CTX = 160_000
+# A launch that keeps 16-bit K/V beside the drafter.
+_DFLASH_MMPROJ_FULL_KV_MIN_CTX = 65_536
 
 
 _IMAGE_DETAIL_ENV = "UNSLOTH_IMAGE_DETAIL"
@@ -33079,7 +33089,11 @@ class LlamaCppBackend:
                                 **{
                                     **plan,
                                     # Auto steps down to 8-bit K/V here. The room covers the reply and the n-gram rows.
-                                    "cache_type_kv": "q8_0",
+                                    "cache_type_kv": None
+                                    if _mmproj_in_ram
+                                    and (_compared := getattr(_SMALL_MMPROJ_PLAN, "plan", None))
+                                    and _compared.keeps_full_kv
+                                    else "q8_0",
                                     # The second look knows the context that the drafter has to leave, before it is fetched.
                                     "n_ctx": _compared.least_ctx(asked.open_chat_tokens)
                                     if (_compared := getattr(_SMALL_MMPROJ_PLAN, "plan", None))
@@ -58779,6 +58793,11 @@ class LlamaCppBackend:
                             and planned_flash_attn
                             and _kv_offload_from_args(extra_args)
                             and self._kv_step_head_dims_ok()
+                            and not (
+                                self._dflash_small_mmproj_picked
+                                and _small_mmproj_plan is not None
+                                and _small_mmproj_plan.keeps_full_kv
+                            )
                         )
 
                     _moe_edge_gpu = (
