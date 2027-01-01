@@ -81,9 +81,12 @@ def test_each_layer_is_filled_and_leaves_before_the_next(
                 assert torch.equal(getattr(a, part), getattr(b, part)), (name, part)
 
 
-def test_copies_into_ram_use_few_threads(tmp_path, monkeypatch):
-    """One thread per core stalls in a container that may use only a few cores."""
+def test_copies_into_ram_stay_within_the_cpu_limit(tmp_path, monkeypatch):
+    """A thread per core stalls in a container that may use fewer cores."""
+    from unsloth import dataset_num_proc
+
     _write_checkpoint(str(tmp_path), "nvfp4")
+    monkeypatch.setattr(dataset_num_proc, "_usable_cpus", lambda: 4)
     used, fill, before = {}, pel._fill, torch.get_num_threads()
 
     def watch_filling(item, *args, **kwargs):
@@ -99,6 +102,15 @@ def test_copies_into_ram_use_few_threads(tmp_path, monkeypatch):
         torch.set_num_threads(2)
         _load(str(tmp_path), [1])
         assert set(used.values()) == {2} and torch.get_num_threads() == 2
+
+        def fails(*args, **kwargs):
+            raise RuntimeError("full disk")
+
+        torch.set_num_threads(6)
+        monkeypatch.setattr(pel, "_fill", fails)
+        with pytest.raises(RuntimeError, match = "full disk"):
+            _load(str(tmp_path), [1, 0])
+        assert torch.get_num_threads() == 6
     finally:
         torch.set_num_threads(before)
 

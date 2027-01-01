@@ -25,7 +25,6 @@ _PLAN_ATTR = "_unsloth_packed_expert_plan"
 _PLACEHOLDER = "unsloth_packed_"
 # unsloth_zoo may leave the stacks of layers that load into host RAM on meta.
 FILLS_HOST_LAYERS = True
-_COPY_THREADS = 4
 
 _EXPERT_KEY = re.compile(
     r"^(?P<prefix>.+)\.experts\.(?P<idx>\d+)\.(?P<proj>[A-Za-z0-9_]+)\."
@@ -708,13 +707,16 @@ def _drop_idle_decompress_hook(model):
 
 
 @contextlib.contextmanager
-def _few_copy_threads():
-    """torch takes a thread per core it sees: under a container's CPU limit they wait for each other at every expert."""
+def _threads_within_cpu_limit():
+    """torch takes a thread per core it sees: above a container's CPU limit they wait for each other at every copy."""
+    from ..dataset_num_proc import _usable_cpus
+
     threads = torch.get_num_threads()
-    if threads <= _COPY_THREADS:
+    usable = _usable_cpus() or threads
+    if threads <= usable:
         yield
         return
-    torch.set_num_threads(_COPY_THREADS)
+    torch.set_num_threads(usable)
     try:
         yield
     finally:
@@ -745,7 +747,7 @@ def finalize_packed_experts(model) -> int:
     with torch.no_grad():
         for item in plan:
             to_host = loads_to_host is not None and loads_to_host(model, item["name"])
-            with _few_copy_threads() if to_host else contextlib.nullcontext():
+            with _threads_within_cpu_limit() if to_host else contextlib.nullcontext():
                 _fill(item, shards, to_host, card)
                 if to_host:
                     swap.packed_experts_filled(model, item["name"])
