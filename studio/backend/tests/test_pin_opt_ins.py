@@ -878,6 +878,9 @@ def test_muse_tree_needs_both_libraries_and_the_measured_draft(tmp_path, x86, mo
     pictures = ["--mmproj", "mmproj-Muse-Glimmer-1.5-30B-BF16.gguf"]
     assert _run(repaired, args + pictures, **rtx50) == want
     assert _run(repaired, alone + pictures, **rtx50) == off  # not timed
+    for name in ("LLAMA_ARG_MMPROJ", "LLAMA_ARG_MMPROJ_URL"):
+        done, env = _run(repaired, alone, env = {name: pictures[1]}, **rtx50)
+        assert tree not in done and tree not in env
     two = args.copy()
     two[two.index("--parallel") + 1] = "2"
     two[two.index("--spec-draft-n-ubatch") + 1] = "64"

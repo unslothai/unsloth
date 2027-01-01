@@ -21135,7 +21135,7 @@ def _muse_dflash_tree_rtx50(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     """Timed on an RTX 5090: Auto's four slots, and one slot without the vision projector."""
     slots = _extra_args_n_parallel(cmd, env)
     return (
-        (slots == 4 or slots == 1 and last_flag_text(cmd, ("-mm", "--mmproj")) is None)
+        (slots == 4 or slots == 1 and not LlamaCppBackend._launch_has_mmproj(cmd, env))
         and _accumulated_spec_types(cmd, env) == {"ngram-mod", "draft-dflash"}
         and not _is_wsl()
         and _muse_dflash_tree(cmd, env)
