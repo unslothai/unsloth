@@ -3020,9 +3020,7 @@ def test_yue2_rs_variants_have_labels(hub):
     for key, expected_label in rs_labels.items():
         variant = next(v for v in model.variants if v.key == key)
         assert variant.label == expected_label
-    selected = acm.resolve(
-        "audio-cpp/Yue2-3B-GGUF", "rs-ftw-4.6b-v2/Q8_0", network = False
-    )
+    selected = acm.resolve("audio-cpp/Yue2-3B-GGUF", "rs-ftw-4.6b-v2/Q8_0", network = False)
     assert selected.variant.key == "rs-ftw-4.6b-v2/Q8_0"
 
 
