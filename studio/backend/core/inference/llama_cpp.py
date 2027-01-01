@@ -28220,6 +28220,7 @@ class LlamaCppBackend:
         # Projector recovery at startup: cpu_offload keeps vision; other reasons mean a deliberate text-only retry.
         self._mmproj_fallback_reason: Optional[str] = None
         self._mmproj_visit_process = None
+        self._picture_memory_watch = None
         # An inconclusive probe reports every capability absent; tracked so a reload can retry.
         self._capability_probe_inconclusive: bool = False
         self._spec_drafter_kind: Optional[str] = None
@@ -46214,6 +46215,10 @@ class LlamaCppBackend:
                             self._mmproj_visit_process = proc
                         elif level.group(1) == "W" and _MMPROJ_VISIT_CPU in line:
                             self._mmproj_visit_process = None
+                        if level.group(1) in "WI" and "mtmd_visit_encode: " in line:
+                            watch = getattr(self, "_picture_memory_watch", None)
+                            if watch is not None and watch.proc is proc:
+                                watch.on_line(line)
                         to_info = level.group(1) in "WE" or (ready and level.group(1) == "I")
                         # E lines only: unprefixed lines can be a request dump with user text.
                         if level.group(1) == "E":
@@ -75833,6 +75838,7 @@ class LlamaCppBackend:
                     cpu_only = bool(intent.cpu_fallback or _arch_gate_forced_cpu),
                     child_env = env,
                 )
+                self._start_picture_memory_watch(_detected_gpus, env)
                 self._commit_effective_parallel_slots(n_parallel)
                 self._swa_full = swa_full
                 self._kv_cache_unified = kv_cache_unified
@@ -77478,6 +77484,32 @@ class LlamaCppBackend:
     def gpu_memory_squeeze_cause(self) -> Optional[str]:
         monitor = getattr(self, "_memory_squeeze_monitor", None)
         return monitor.cause if monitor is not None and self.is_loaded else None
+
+    @property
+    def picture_memory(self) -> Optional[dict]:
+        watch = getattr(self, "_picture_memory_watch", None)
+        if watch is None or watch.proc is not self._process or not self.is_loaded:
+            return None
+        return watch.note or {}
+
+    def _start_picture_memory_watch(self, detected_gpus, child_env: Mapping[str, str]) -> None:
+        self._picture_memory_watch = None
+        proc = self._process
+        if proc is None or getattr(self, "_mmproj_visit_process", None) is not proc:
+            return
+        spawned = getattr(self, "_process_env", None)
+        if spawned is not None and spawned[0] is proc:
+            child_env = spawned[1]
+        try:
+            from core.inference import picture_memory
+            gpu_ids = self._watched_gpu_ids(detected_gpus, child_env)
+            self._picture_memory_watch = picture_memory.PictureMemoryWatch(
+                proc,
+                child_env,
+                read_use = lambda: picture_memory.read_card_use(proc.pid, gpu_ids),
+            ).start()
+        except Exception as exc:
+            logger.debug("Picture memory check not started: %s", exc)
 
     def _start_memory_squeeze_watch(
         self,
