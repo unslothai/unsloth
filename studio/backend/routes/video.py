@@ -385,7 +385,8 @@ async def video_download_plan(
             plan = {
                 **plan,
                 "video_limits": video_family_limits(fam),
-                "precision_options": plan_precision_options(
+                "precision_options": await asyncio.to_thread(
+                    plan_precision_options,
                     getattr(fam, "name", None),
                     model_kind = kind,
                     repo_id = request.model_path,

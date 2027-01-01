@@ -102,7 +102,7 @@ from utils.lazy_model import BaseModel
 # Model size extraction (shared with core/inference/llama_cpp.py)
 from utils.models import extract_model_size_b as _extract_model_size_b
 from utils.models.model_config import _ACTIVE_SIZE_RE, gguf_source_name
-from utils.models.checkpoints import is_full_finetune_output
+from utils.models.checkpoints import is_full_finetune_output, with_run_precision
 
 from utils.api_errors import (
     ANTHROPIC_TYPE_BY_STATUS,
@@ -16298,6 +16298,7 @@ def _effective_load_in_4bit(config: ModelConfig, requested: bool) -> bool:
             adapter_cfg = json.load(f)
         if not isinstance(adapter_cfg, dict):
             return load_in_4bit
+        adapter_cfg = with_run_precision(config.path, adapter_cfg)
     except Exception as e:
         logger.warning(f"Could not read adapter_config.json: {e}")
         return load_in_4bit
@@ -29078,6 +29079,9 @@ async def audio_download_plan(
             request.model_path,
             request.hf_token,
         )
+        from hub.utils.shared_files import less_shared_files
+
+        plan = await asyncio.to_thread(less_shared_files, plan, request.hf_token)
         return DiffusionDownloadPlanResponse(**plan)
     except (ValueError, FileNotFoundError) as exc:
         raise HTTPException(status_code = 400, detail = redact_native_paths(str(exc))) from exc

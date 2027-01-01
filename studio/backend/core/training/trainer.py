@@ -1490,6 +1490,7 @@ class UnslothTrainer:
         keep = CheckpointKeepStatus()
 
         class _ProgressCallback(TrainerCallback):
+            _unsloth_inert_on_save = True
             # Throttled republish: without HF's tqdm bar a long eval looks stalled after the last step log.
             _eval_seen = 0
             _eval_last_report = 0.0
@@ -1662,19 +1663,16 @@ class UnslothTrainer:
                 if startup.step_finished:
                     retire_substep_hook(self)
 
-        if not trainer_ref.gguf_file:
-            # No on_save: UNSLOTH_ASYNC_CHECKPOINT saves synchronously while any callback overrides it.
-            return _ProgressCallback()
-
-        class _GgufProgressCallback(_ProgressCallback):
             def on_save(self, args, state, control, **kwargs):
-                # A crashed or cancelled GGUF run leaves only its checkpoints: each must name its base GGUF.
                 if state.is_world_process_zero:
-                    trainer_ref._patch_adapter_config(
-                        os.path.join(args.output_dir, f"checkpoint-{state.global_step}")
-                    )
+                    trainer_ref._record_training_in_checkpoint(args.output_dir, state.global_step)
 
-        return _GgufProgressCallback()
+        return _ProgressCallback()
+
+    def _record_training_in_checkpoint(self, output_dir: str, step: int) -> None:
+        folder = os.path.join(output_dir, f"checkpoint-{step}")
+        if os.path.isfile(os.path.join(folder, "adapter_config.json")):
+            self._patch_adapter_config(folder)
 
     def _attach_early_stopping(self, training_args):
         from core.training.early_stopping import attach_early_stopping
@@ -1784,6 +1782,8 @@ class UnslothTrainer:
             )
         if self.should_stop and self.save_on_stop:
             self.trainer._save_checkpoint(self.trainer.model, trial = None)
+            if main_rank:
+                self._record_training_in_checkpoint(output_dir, self.trainer.state.global_step)
             if self._early_stopping is not None:
                 self._early_stopping.save_checkpoint(self.trainer.args, self.trainer.state)
                 self._early_stopping.release_best_weights()

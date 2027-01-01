@@ -43,6 +43,7 @@ from hub.utils.hf_tokens import HfTokenArg, apply_token_to_child_env, is_anonymo
 from utils.hardware import clear_gpu_cache
 
 from utils.models import is_vision_model, audio_vlm_multimodal_lm_checked, get_base_model_from_lora
+from utils.models.checkpoints import TRAINING_PRECISION_KEYS, with_run_precision
 from utils.models.model_identity import restore_hf_cache_repo_identity
 from utils.models.model_config import (
     detect_audio_type,
@@ -1120,9 +1121,6 @@ def _cached_hub_adapter_commit(checkpoint_path: str) -> Optional[str]:
     return commit if re.fullmatch(r"[0-9a-f]{40}", commit) else None
 
 
-_TRAINING_PRECISION_KEYS = ("unsloth_training_method", "unsloth_load_in_4bit")
-
-
 def _adapter_config(
     checkpoint_path,
     revision: Optional[str] = None,
@@ -1154,8 +1152,8 @@ def _adapter_config(
 
 
 def _training_precision(checkpoint_path, revision: Optional[str] = None) -> dict:
-    config = _adapter_config(checkpoint_path, revision)
-    return {key: config[key] for key in _TRAINING_PRECISION_KEYS if key in config}
+    config = with_run_precision(checkpoint_path or "", _adapter_config(checkpoint_path, revision))
+    return {key: config[key] for key in TRAINING_PRECISION_KEYS if key in config}
 
 
 # Inits Unsloth rebuilds from the base on load; LoftQ is separate.
