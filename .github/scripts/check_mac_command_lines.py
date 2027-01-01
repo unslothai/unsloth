@@ -67,13 +67,20 @@ def recorded(path: Path) -> Iterator[list]:
             yield program.get("args") or [program["target"]["executable"]["path"]]
 
 
+def shown(command: str, url: str) -> str:
+    """The words around an address: paths before it can be longer than what is printed."""
+    words = command.split()
+    at = next(n for n, word in enumerate(words) if url in addresses(word))
+    return " ".join(words[max(0, at - 6) : at + 3])[:400]
+
+
 def look_up(tool: Path, urls: Iterable[str]) -> dict:
+    urls = list(urls)
     done = subprocess.run(
         [str(tool)], input = "\n".join(urls), capture_output = True, text = True, timeout = 900
     )
-    return {
-        url: says for says, _, url in (line.partition("\t") for line in done.stdout.splitlines())
-    }
+    lines = (line.partition("\t") for line in done.stdout.splitlines())
+    return {**dict.fromkeys(urls, "no answer"), **{url: says for says, _, url in lines}}
 
 
 class Recorder:
@@ -126,7 +133,7 @@ def report(commands: list, says: dict) -> tuple:
     listed: dict = {}
     for command in commands:
         for url in addresses(command):
-            if says.get(url, "clean") not in ("clean", "no answer"):
+            if says[url] not in ("clean", "no answer"):
                 listed.setdefault(url, command)
     silent = sum(answer == "no answer" for answer in says.values())
     out = ["## Command lines of the Mac install", ""]
@@ -134,7 +141,8 @@ def report(commands: list, says: dict) -> tuple:
     if silent:
         out += ["", f"{silent} of them got no answer."]
     if not listed:
-        return "\n".join([*out, "", "macOS would stop none of them."]) + "\n", False
+        rest = "the others" if silent else "them"
+        return "\n".join([*out, "", f"macOS would stop none of {rest}."]) + "\n", False
     out += [
         "",
         "**macOS stops a pasted install at these commands and says it contains malware.**",
@@ -142,7 +150,7 @@ def report(commands: list, says: dict) -> tuple:
     ]
     out += ["| Address as macOS reads it | Listed for | Command |", "| --- | --- | --- |"]
     for url, command in listed.items():
-        command = " ".join(command.split())[:300].replace("|", "\\|").replace("`", "'")
+        command = shown(command, url).replace("|", "\\|").replace("`", "'")
         out.append(f"| `{url}` | {says[url]} | `{command}` |")
     out += [
         "",
@@ -199,14 +207,14 @@ def main(argv = None) -> int:
     print("::group::Looked up, with the first command line of each")
     first = {url: command for command in reversed(commands) for url in addresses(command)}
     for url in sorted(first):
-        print(f"{says.get(url)}  {url}  {' '.join(first[url].split())[:160]}")
+        print(f"{says[url]}  {url}  {shown(first[url], url)}")
     print("::endgroup::")
     text, stopped = report(commands, says)
     print(text)
     if args.output_markdown:
         args.output_markdown.write_text(text, encoding = "utf-8")
-    if not stopped and list(says.values()).count("no answer") > len(says) / 20:
-        print("::error::Safe Browsing did not answer about too many of them")
+    if not stopped and "no answer" in says.values():
+        print("::error::Safe Browsing did not answer about all of them, twice")
         return 2
     if stopped:
         print(

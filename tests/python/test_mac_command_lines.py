@@ -51,11 +51,24 @@ def test_addresses_and_versions_are_found_wherever_they_stand():
 
 def test_the_command_that_macos_would_stop_is_named():
     commands = ["true hello", "python install_manifest.py sidecar d transformers==5.13.1 | x"]
-    text, stopped = mac.report(commands, {**LISTED, "http://5.15.0.1/": "clean"})
+    text, stopped = mac.report(commands, LISTED)
     assert stopped and "| `http://5.13.0.1/` | phishing |" in text
     assert r"sidecar d transformers==5.13.1 \| x`" in text
     text, stopped = mac.report(["x transformers==5.15.1"], {"http://5.15.0.1/": "clean"})
     assert not stopped and "macOS would stop none of them" in text
+
+
+def test_the_address_is_named_after_long_paths():
+    command = f"timeout -k 5 60 /{'p' * 90}/python /{'s' * 90}/install_manifest.py sidecar /{'d' * 90} transformers==5.13.1 x"
+    text, _ = mac.report([command], LISTED)
+    assert "install_manifest.py sidecar" in text and "transformers==5.13.1 x`" in text
+
+
+def test_an_address_the_tool_never_got_to_is_not_clean(monkeypatch):
+    done = mac.subprocess.CompletedProcess([], -11, stdout = "clean\thttp://2.0.0.4/\n")
+    monkeypatch.setattr(mac.subprocess, "run", lambda *_a, **_k: done)
+    says = mac.look_up("tool", ["http://2.0.0.4/", "http://5.13.0.1/"])
+    assert says == {"http://2.0.0.4/": "clean", "http://5.13.0.1/": "no answer"}
 
 
 def test_a_half_written_last_line_does_not_lose_the_others(tmp_path):
@@ -107,6 +120,10 @@ def test_a_listed_version_in_the_install_fails_the_check(monkeypatch, tmp_path, 
         {"says": {}, "works": False},
         {"says": {}, "commands": ("true",)},
         {"says": {"http://5.13.0.1/": "no answer"}, "commands": PIN},
+        {
+            "says": {"http://5.13.0.1/": "no answer"},
+            "commands": (*PIN, *(f"x==1.2.{n}" for n in range(99))),
+        },
     ],
 )
 def test_a_check_that_saw_nothing_does_not_pass(monkeypatch, tmp_path, case):
