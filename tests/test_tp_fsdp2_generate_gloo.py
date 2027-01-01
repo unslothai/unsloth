@@ -4,7 +4,8 @@
 import pytest
 import torch
 
-from tests.test_cp_tp_rl_gloo import _close, _run
+from tests._cp_tp_rl_runs import close as _close
+from tests._cp_tp_rl_runs import run_worker as _run
 
 pytestmark = pytest.mark.timeout(900)
 

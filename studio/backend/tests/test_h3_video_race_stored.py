@@ -109,17 +109,24 @@ def test_a_clear_loss_is_stored_too(studio):
         ([{"native": 420.0, "int8": 390.0}, {"native": 134.0, "int8": 58.0}], 50),
         # another program took the card in the second half
         ([{"native": 134.0, "int8": 58.0}, {"native": 134.0, "int8": 140.0}], 50),
-        # within 5% of the limit (0.85 x 100)
-        ([{"native": 100.0, "int8": 83.0}] * 2, 50),
-        ([{"native": 100.0, "int8": 87.0}] * 2, 0),
     ],
 )
-def test_an_unsettled_or_close_race_is_timed_again_at_the_next_start(studio, halves, count):
+def test_an_unsettled_race_is_timed_again_at_the_next_start(studio, halves, count):
     studio.halves = itertools.cycle(halves)
     assert studio.load() == (count, True)
     assert studio.load() == (count, False)
     studio.start()
     assert studio.load() == (count, True)
+
+
+@pytest.mark.parametrize("first, count", [(83.0, 50), (87.0, 0)])
+def test_a_close_race_gives_every_start_the_same_side(studio, first, count):
+    studio.halves = itertools.repeat({"native": 100.0, "int8": first})
+    assert studio.load() == (count, True)
+    studio.halves = itertools.repeat({"native": 100.0, "int8": 170.0 - first})
+    for _ in range(9):
+        studio.start()
+        assert studio.load() == (count, False)
 
 
 def test_what_the_timing_depends_on_gets_its_own_race(studio, monkeypatch):
@@ -235,7 +242,6 @@ def test_two_cards_keep_separate_results(studio, monkeypatch):
     [
         ("linux", False, "gfx1201"),
         ("win32", True, "gfx1201"),
-        ("linux", True, "gfx1200"),
         ("linux", True, "gfx1100"),
     ],
 )

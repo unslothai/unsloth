@@ -172,7 +172,23 @@ def test_guarded_devices_are_blackwell_datacenter_and_old_cudnn_hopper(
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda i = 0: (major, 0))
     monkeypatch.setattr(torch.version, "hip", None, raising = False)
+    monkeypatch.setattr(import_fixes, "_is_rocm_torch", lambda torch: False)
     monkeypatch.setattr(torch.backends.cudnn, "version", lambda: cudnn)
     assert import_fixes._sdpa_cudnn_d256_sm100_devices() == (
         frozenset({0}) if guarded else frozenset()
     )
+
+
+def test_an_unreadable_cudnn_version_keeps_the_guard(monkeypatch):
+    from unsloth import import_fixes
+
+    def unreadable():
+        raise RuntimeError("cuDNN version incompatibility")
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 3)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda i = 0: ((8, 9, 10)[i], 0))
+    monkeypatch.setattr(torch.version, "hip", None, raising = False)
+    monkeypatch.setattr(import_fixes, "_is_rocm_torch", lambda torch: False)
+    monkeypatch.setattr(torch.backends.cudnn, "version", unreadable)
+    assert import_fixes._sdpa_cudnn_d256_sm100_devices() == frozenset({1, 2})

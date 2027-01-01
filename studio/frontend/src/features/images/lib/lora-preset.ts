@@ -18,9 +18,9 @@ export function namedLoraRecipe(name: string): StepRecipe | null {
   if (!krea && !/(?:qwen|(?:^|[^a-z])q)[-_ ]?image/.test(id)) return null;
   const cut = id.indexOf(":");
   const parts = cut > 0 ? [id.slice(cut + 1), id.slice(0, cut)] : [id];
-  const guidance = krea ? 0 : 1; // both mean one pass without a negative prompt
+  const guidance = krea ? 0 : 1; // both: one pass, no negative prompt
   for (const part of parts) {
-    // Drop the "2" of "krea-2" so "krea-2-step" is not read as two steps.
+    // "krea-2-step" is not two steps.
     const own = (part.split("/").pop() ?? "").replace(/krea[-_ ]?2(?![0-9])/, "krea");
     const steps = NAMED_STEPS.exec(own);
     if (steps) return { steps: Number(steps[1]), guidance };

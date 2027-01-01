@@ -19,8 +19,24 @@ import {
   loadDiffusionModel,
 } from "@/features/images/api";
 import {
+  type PickedEngine,
+  engineModelKey,
+  engineRequestField,
+  readEngineChoices,
+  withEngineChoice,
+} from "../images/lib/engine-choice";
+import {
+  type DownloadOffer,
+  type DownloadOffersRequest,
+  type OfferPlan,
+  offersInstead,
+  refusalOf,
+  useDownloadOffers,
+} from "@/features/media-catalog";
+import {
   canChooseImageEncoder,
   diffusionStagingEntries,
+  needsOnlyAssets,
   stagedDownloadLabel,
 } from "@/lib/diffusion-pipeline-load-target";
 import {
@@ -29,10 +45,10 @@ import {
 } from "./components/model-load-status";
 import { looksLikeLocalPath } from "@/lib/local-path";
 import { createMediaLoadToast } from "@/lib/media-load-toast";
+import { type PlanRefusal, planRefusal } from "@/lib/plan-refusal";
 import { toast } from "@/lib/toast";
 import {
   useDiffusionPickToast,
-  usePickToastProgress,
 } from "@/lib/use-diffusion-pick-toast";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
@@ -53,18 +69,47 @@ import {
 
 type PlanState =
   | { status: "loading" }
-  | { status: "ready"; plan: DiffusionDownloadPlan }
-  | { status: "error"; message: string };
+  | {
+      status: "ready";
+      plan: DiffusionDownloadPlan;
+      offers: DownloadOffersRequest | null;
+      /** The build of another kind that the window opens with, where this PC refuses the picked one. */
+      instead?: OfferPlan;
+    }
+  | { status: "error"; message: string; refusal: PlanRefusal | null };
 
 const LOADING_PLAN: PlanState = { status: "loading" };
 
+/** A named engine is kept for its file, as on the Images page. */
+function engineOf(pick: CreateImagePick): PickedEngine | undefined {
+  if (pick.kind !== "gguf") return undefined;
+  return pick.engine ?? engineRequestField(readEngineChoices()[engineModelKey(pick.repoId, pick.filename)]);
+}
+
 function loadRequest(pick: CreateImagePick) {
+  const engine = engineOf(pick);
   return {
     model_path: pick.repoId,
     model_kind: pick.kind,
     ...(pick.displayRepoId ? { display_repo_id: pick.displayRepoId } : {}),
     ...(pick.filename ? { gguf_filename: pick.filename } : {}),
+    ...(pick.fullModel ? ({ transformer_quant: "none", text_encoder_quant: "none" } as const) : {}),
+    ...(engine ? { engine } : {}),
   } as const;
+}
+
+function pickOfOffer(pick: CreateImagePick, offer: DownloadOffer, engine?: PickedEngine): CreateImagePick {
+  const model = pick.name.replace(/ GGUF$| \([^)]*\)$/i, "");
+  return {
+    repoId: offer.repoId,
+    name: offer.kind === "gguf" ? `${model} GGUF` : offer.kind === "fast_fp8" ? `${model} (${offer.title})` : model,
+    kind: offer.loadKind,
+    filename: offer.filename,
+    quant: offer.quant,
+    replacingImage: pick.replacingImage,
+    fullModel: offer.precision === "none",
+    engine,
+  };
 }
 
 const loadToast = createMediaLoadToast<{ name: string; progress: DiffusionLoadProgress | null }>({
@@ -115,8 +160,12 @@ async function loadPick(
     status?.chat_swap_available,
     plan,
   );
+  const keepGenerator = () =>
+    useCreateImageStore
+      .getState()
+      .setGenerator(generatorName(pick.repoId, pick.filename), null, pick.fullModel ? "full" : (engineOf(pick) ?? null));
   if (loadOnSend) {
-    useCreateImageStore.getState().setGenerator(generatorName(pick.repoId, pick.filename));
+    keepGenerator();
     return noLoad();
   }
   loadToast.open({ name: pick.name, progress: null }, pickToastId);
@@ -142,6 +191,7 @@ async function loadPick(
         // The approved plan finished; missing files now need a fresh choice.
         local_files_only: true,
         planned_te_bf16_auto: plan.planned_te_bf16_auto,
+        download_dir: plan.download_dir ?? "",
         ...(encoder && {
           text_encoder_quant: encoder,
           require_cached_text_encoder: encoder,
@@ -149,7 +199,7 @@ async function loadPick(
       }),
     );
     if (superseded()) return close();
-    useCreateImageStore.getState().setGenerator(generatorName(pick.repoId, pick.filename));
+    keepGenerator();
   } catch (error) {
     if (superseded()) return close();
     if (!wasEnabled) useCreateImageStore.getState().setEnabled(false);
@@ -191,6 +241,7 @@ export function CreateImageDownloads() {
   const plan: PlanState =
     planned && planned.pick === pending ? planned.plan : LOADING_PLAN;
   const pickToast = useDiffusionPickToast();
+  const offersOf = useDownloadOffers("image");
   const staged = useRef<{
     pick: CreateImagePick;
     plan: DiffusionDownloadPlan;
@@ -199,7 +250,7 @@ export function CreateImageDownloads() {
     wasEnabled: boolean;
   } | null>(null);
 
-  const { stage, progress } = useStagedDownload({
+  const { stage } = useStagedDownload({
     scopeId: "diffusion",
     onReady: () => {
       const done = staged.current;
@@ -220,20 +271,40 @@ export function CreateImageDownloads() {
       pickToast.dismiss(done?.toastId);
     },
   });
-  usePickToastProgress(pickToast, progress);
 
   const preparing = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!pending) return;
     let live = true;
+    let thrown: unknown;
     if (!staged.current) preparing.current = pickToast.show(pending.name);
-    getDiffusionDownloadPlan({
-      ...loadRequest(pending),
-      hf_token: hfApiToken(getHfToken()),
+    Promise.all([
+      getDiffusionDownloadPlan({
+        ...loadRequest(pending),
+        hf_token: hfApiToken(getHfToken()),
+      }).catch((error: unknown) => {
+        const refusal = refusalOf(error);
+        if (!refusal) throw error;
+        thrown = error;
+        return refusal.plan;
+      }),
+      offersOf(pending, async (build, engine) => {
+        const next = await getDiffusionDownloadPlan({
+          ...loadRequest(pickOfOffer(pending, build, engine)),
+          hf_token: hfApiToken(getHfToken()),
+        });
+        return { plan: next, entries: diffusionStagingEntries(next.entries, build.repoId, build) };
+      }),
+    ]).then(async ([next, offers]): Promise<PlanState> => {
+      const listed = !pending.displayRepoId && !looksLikeLocalPath(pending.repoId);
+      const instead = next.incompatible_reason && listed && live
+        ? await offersInstead({ plan: next, entries: diffusionStagingEntries(next.entries, pending.repoId, pending) }, offers)
+        : null;
+      if (instead) return { status: "ready", plan: instead.known.plan, offers: instead.offers, instead: instead.known };
+      if (thrown) throw thrown;
+      return { status: "ready", plan: next, offers };
     }).then(
-      (next) =>
-        live &&
-        setPlanned({ pick: pending, plan: { status: "ready", plan: next } }),
+      (plan) => live && setPlanned({ pick: pending, plan }),
       (error: unknown) =>
         live &&
         setPlanned({
@@ -241,16 +312,19 @@ export function CreateImageDownloads() {
           plan: {
             status: "error",
             message: error instanceof Error ? error.message : String(error),
+            refusal: planRefusal(error),
           },
         }),
     );
     return () => {
       live = false;
     };
-  }, [pending, pickToast]);
+  }, [pending, pickToast, offersOf]);
 
-  const entries =
-    pending && plan.status === "ready"
+  const instead = plan.status === "ready" ? plan.instead : undefined;
+  const entries = instead
+    ? instead.entries
+    : pending && plan.status === "ready"
       ? diffusionStagingEntries(plan.plan.entries, pending.repoId, {
           filename: pending.filename,
           displayRepoId: pending.displayRepoId,
@@ -259,10 +333,11 @@ export function CreateImageDownloads() {
   const refusal =
     plan.status === "ready" ? (plan.plan.incompatible_reason ?? null) : null;
   const unverified = plan.status === "ready" && plan.plan.plan_failed === true;
-  const offer = plan.status === "ready" && canChooseImageEncoder(plan.plan);
+  const offer = !instead && plan.status === "ready" && canChooseImageEncoder(plan.plan);
   const loadsNow =
     pending !== null &&
     plan.status === "ready" &&
+    !instead &&
     !refusal &&
     !unverified &&
     !offer &&
@@ -279,37 +354,51 @@ export function CreateImageDownloads() {
 
   if (!pending || plan.status === "loading" || loadsNow) return null;
 
+  const companionsOnly = needsOnlyAssets(entries) && !entries.some((e) => e.hostedDenoiser);
+  const offers = plan.status !== "ready" || (!instead &&
+    (offer || companionsOnly || !entries.length || pending.displayRepoId || looksLikeLocalPath(pending.repoId)))
+    ? null
+    : plan.offers;
+
   const confirm = (choice: ImageDownloadChoice | null) => {
     if (useCreateImageConfirmStore.getState().pending !== pending) return;
     setPending(null);
     if (!choice || plan.status !== "ready" || refusal || unverified) return;
     const { entries, upgrade } = choice;
     const encoder = upgrade ? "int8" : offer ? "fp8" : undefined;
+    const taken = offers && choice.offer && (instead || choice.engine || choice.offer.kind !== offers.picked)
+      ? pickOfOffer(pending, choice.offer, choice.engine)
+      : pending;
+    if (taken !== pending) useCreateImageConfirmStore.setState({ latest: taken });
+    if (taken.engine) withEngineChoice(readEngineChoices(), engineModelKey(taken.repoId, taken.filename), taken.engine);
     if (entries.length === 0) {
-      void loadPick(pending, choice.plan, encoder);
+      void loadPick(taken, choice.plan, encoder);
       return;
     }
     // Keep the pick's identity and leave the active generator alone until staging succeeds.
-    const name = stagedDownloadLabel(entries, pending.repoId);
+    const name = stagedDownloadLabel(entries, taken.repoId);
     const toastId = pickToast.show(name);
     staged.current = {
-      pick: pending,
+      pick: taken,
       plan: choice.plan,
       toastId,
       encoder,
       wasEnabled: useCreateImageStore.getState().enabled,
     };
-    pickToast.setPhase(toastId, "downloading", stage(entries), name);
+    stage(entries);
+    pickToast.setPhase(toastId, "downloading", name);
   };
 
   return (
     <ImageDownloadConsentDialog
+      repoId={pending.repoId}
       model={`${pending.name}${pending.quant ? ` (${pending.quant})` : ""}`}
-      plan={plan.status === "ready" ? plan.plan : {
-        entries: [], total_bytes: 0, incompatible_reason: `Couldn't check the download. ${plan.message}`,
-      }}
+      pickedFile={pending.filename !== undefined}
+      plan={plan.status === "ready" ? plan.plan : { entries: [], total_bytes: 0, ...plan.refusal }}
+      checkError={plan.status === "error" && !plan.refusal ? `Couldn't check the download. ${plan.message}` : undefined}
       entries={entries}
-      getUpgrade={async () => {
+      offers={offers}
+      getUpgrade={instead ? undefined : async () => {
         const next = await getDiffusionDownloadPlan({
           ...loadRequest(pending),
           hf_token: hfApiToken(getHfToken()),

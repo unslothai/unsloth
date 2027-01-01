@@ -28,6 +28,7 @@ on:
       - 'studio/backend/utils/mlx_repair.py'
       # Spoofed dispatch tests are deliberately absent: studio-backend-ci.yml runs them on Linux.
       - 'studio/backend/tests/test_mlx_inference_backend.py'
+      - 'studio/backend/tests/test_mlx_real_model_replies.py'
       - 'studio/backend/tests/test_mlx_qwen4_moe.py'
       - 'studio/backend/tests/test_mlx_qwen4_fused.py'
       - 'studio/backend/tests/test_mlx_qwen4_mtp.py'
@@ -78,6 +79,7 @@ on:
       - 'studio/backend/main.py'
       - 'studio/backend/utils/mlx_repair.py'
       - 'studio/backend/tests/test_mlx_inference_backend.py'
+      - 'studio/backend/tests/test_mlx_real_model_replies.py'
       - 'studio/backend/tests/test_mlx_qwen4_moe.py'
       - 'studio/backend/tests/test_mlx_qwen4_fused.py'
       - 'studio/backend/tests/test_mlx_qwen4_mtp.py'
@@ -117,6 +119,10 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
   dispatch:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -127,7 +133,7 @@ jobs:
     steps:
       # Audit mode until egress destinations are observed.
       - name: Harden runner (audit)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c  # v2.24.1
         with:
           egress-policy: audit
 
@@ -241,6 +247,14 @@ jobs:
         run: |
           python -m pytest -v --tb=short tests/test_mlx_inference_backend.py tests/test_mlx_qwen4_moe.py \
             tests/test_mlx_qwen4_fused.py tests/test_mlx_qwen4_mtp.py tests/test_mlx_vlm_prompt_cache.py
+
+      # Its own process: the file above swaps unsloth_zoo.mlx.inference for a stand-in.
+      - name: MLX real model reply tests
+        working-directory: studio/backend
+        env:
+          UNSLOTH_COMPILE_DISABLE: '1'
+        run: |
+          python -m pytest -v --tb=short tests/test_mlx_real_model_replies.py
 
       # Every case skips off the MLX backend, so a real Mac is the only place they execute.
       - name: MLX public trainer API tests

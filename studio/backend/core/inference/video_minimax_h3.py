@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import functools
 import math
@@ -10,10 +11,12 @@ import os
 import platform
 import re
 import tempfile
+import threading
+import time
 import weakref
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional
 
 from utils.audio_resampler import AudioResampler, freed_encoders
 
@@ -266,26 +269,55 @@ def h3_host_released_floor_enabled() -> bool:
     )
 
 
-def h3_released_set_gb() -> float:
-    """What a streamed int8 load needs before the host copies its card gives back are taken off."""
+def h3_small_plan_exists() -> bool:
     from utils.paths.path_utils import _is_wsl
-
     value = os.environ.get(H3_HOST_RELEASED_SET_ENV, "").strip().lower()
     # WSL2 is unmeasured: there card memory counts against the PC's RAM too.
-    if (
-        value in ("0", "off", "false", "no")
-        or _is_wsl()
-        or h3_host_total_bytes() / 1e9 >= H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB
-    ):
-        return H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB
-    return H3_DIFFUSERS_HOST_RAM_RELEASED_SET_GB
+    return value not in ("0", "off", "false", "no") and not _is_wsl()
 
 
-def _h3_budgeted_pins_apply() -> bool:
+# Settled by the load that places its weights, and kept for its clips: pins, blocks and RAM limits belong together.
+_small_plan_by_free_ram = False
+
+
+def h3_settle_small_plan(small: bool) -> None:
+    global _small_plan_by_free_ram
+    _small_plan_by_free_ram = bool(small)
+
+
+def h3_released_set_gb(small: Optional[bool] = None) -> float:
+    if small is None:
+        small = (
+            _small_plan_by_free_ram
+            or h3_host_total_bytes() / 1e9 < H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB
+        )
+    if small and h3_small_plan_exists():
+        return H3_DIFFUSERS_HOST_RAM_RELEASED_SET_GB
+    return H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB
+
+
+def h3_small_plan_wanted(
+    capacity_gb: float,
+    released_gb: float,
+    adapter_gb: float = 0.0,
+) -> Optional[bool]:
+    """None: neither plan has the RAM. The 0.5 GB margins: a clip finds up to 1 GB less than its load did."""
+    whole = h3_released_host_ram_gb(released_gb, 0.0, adapter_gb = adapter_gb, small = False)
+    if capacity_gb >= whole + 0.5 or not h3_small_host(True):
+        return False
+    need_gb = h3_released_host_ram_gb(
+        released_gb, adapter_gb = adapter_gb, budgeted_pins = True, small = True
+    )
+    if need_gb < whole and capacity_gb + 0.5 >= need_gb:
+        return True
+    return False if capacity_gb + 0.5 >= whole else None
+
+
+def _h3_budgeted_pins_apply(small: Optional[bool] = None) -> bool:
     from .diffusion_prequant import prequant_mmap_enabled
 
     # Unmapped, an unpinned block is a private copy too.
-    return h3_small_host() and prequant_mmap_enabled("cuda")
+    return h3_small_host(small) and prequant_mmap_enabled("cuda")
 
 
 def h3_budgeted_pins_spare_bytes() -> int:
@@ -304,15 +336,16 @@ def h3_released_host_ram_gb(
     *,
     adapter_gb: float = 0.0,
     budgeted_pins: bool = False,
+    small: Optional[bool] = None,
 ) -> float:
     """``clip_gb``: frames beyond the default clip's, in RAM twice at most (the frames and the encoder's queue)."""
     whole = H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB - released_gb + adapter_gb
     lowered = whole
     kept = released_gb >= H3_RELEASED_SET_MIN_GB
     if kept:
-        lowered = h3_released_set_gb() - released_gb + adapter_gb
+        lowered = h3_released_set_gb(small) - released_gb + adapter_gb
     # A load keeping that much on the card never copies it; only the line above judges its clips.
-    if budgeted_pins and not (kept and clip_gb is None) and _h3_budgeted_pins_apply():
+    if budgeted_pins and not (kept and clip_gb is None) and _h3_budgeted_pins_apply(small):
         slack = 0.0 if clip_gb is None else H3_BUDGETED_PINS_CLIP_SLACK_GB
         lowered = min(lowered, H3_BUDGETED_PINS_GB - slack + adapter_gb)
     if lowered == whole:
@@ -320,11 +353,33 @@ def h3_released_host_ram_gb(
     return min(whole, max(lowered + 2 * (clip_gb or 0.0), H3_RELEASED_SET_LEAST_GB))
 
 
-def h3_small_host() -> bool:
+def h3_small_host(small: Optional[bool] = None) -> bool:
     return (
         h3_host_released_floor_enabled()
-        and h3_released_set_gb() < H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB
+        and h3_released_set_gb(small) < H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB
     )
+
+
+# RX 9060 XT 16 GB, RX 9070 (XT). A 32 GB card uploads straight from the mapped file, which on ROCm costs private memory.
+_H3_RADEON_ARCHS = frozenset({"gfx1200", "gfx1201"})
+_H3_RADEON_GIB = (15.5, 17)
+
+
+def h3_radeon_16gb(device: Any = None) -> bool:
+    """On ROCm only. Without an index in ``device``: the card this thread uses."""
+    import torch
+
+    from utils.paths.path_utils import _is_wsl
+
+    from .rocm_bf16 import _device_gfx_arch
+
+    ordinal = None if device is None else torch.device(device).index
+    if _is_wsl() or _device_gfx_arch(torch, ordinal) not in _H3_RADEON_ARCHS:
+        return False
+    if ordinal is None:
+        ordinal = torch.cuda.current_device()
+    total = torch.cuda.get_device_properties(ordinal).total_memory
+    return _H3_RADEON_GIB[0] <= total / 1024**3 <= _H3_RADEON_GIB[1]
 
 
 def h3_clip_beyond_default_gb(width: int, height: int, frames: int) -> float:
@@ -337,6 +392,28 @@ def h3_clip_beyond_default_gb(width: int, height: int, frames: int) -> float:
 
 def h3_streamed_card_gib() -> float:
     return H3_8GB_TIER_GPU_GIB if h3_sink_decode_floor_enabled() else H3_12GB_TIER_GPU_GIB
+
+
+def h3_card_renders_default_clip(
+    total_gib: float,
+    free_gb: float,
+    *,
+    rocm: bool = False,
+) -> bool:
+    """Keep in step with ``_h3_sink_decode_vae_gb``, which prices the decode before a clip."""
+    if not rocm and total_gib < H3_12GB_TIER_GPU_GIB and h3_sink_decode_floor_enabled():
+        return total_gib >= H3_8GB_TIER_GPU_GIB
+    from .video_families import detect_video_family
+
+    fam = detect_video_family("MiniMaxAI/MiniMax-H3")
+    need_gb = estimate_h3_diffusers_vram_gb(
+        *fam.ui_default_resolution,
+        fam.default_num_frames,
+        transformer_streamed = True,
+        text_encoder_streamed = True,
+    )
+    # Generate allows the same 0.25 GB.
+    return free_gb + 0.25 >= need_gb
 
 
 def h3_predicted_released_gb(card_gb: float) -> Optional[float]:
@@ -478,23 +555,97 @@ def h3_gguf_host_room_bytes() -> Optional[int]:
     return int(ram) + int(swap) + int(held)
 
 
+class _TorchlessCards:
+    """nvidia-smi asked once per step of a clip; a driver that does not answer in time is left alone for a while."""
+
+    WAIT_S, KEEP_S, PAUSE_S = 3.0, 2.0, 600.0
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._kept: Optional[tuple[float, int, list[dict[str, Any]]]] = None
+        self._paused_until = 0.0
+
+    def forget(self) -> None:
+        self._kept = None
+
+    def read(self) -> list[dict[str, Any]]:
+        from utils import gpu_memory_events
+
+        from .diffusion_device import torchless_cuda_cards
+        with self._lock:
+            now = time.monotonic()
+            if now < self._paused_until:
+                return []
+            kept, generation = self._kept, gpu_memory_events.generation()
+            if kept is not None and now < kept[0] and kept[1] == generation:
+                return kept[2]
+            found: list[list[dict[str, Any]]] = []
+
+            def ask() -> None:
+                try:
+                    found.append(torchless_cuda_cards() or [])
+                except Exception:  # noqa: BLE001 -- unreadable cards leave the plan as it is
+                    found.append([])
+
+            reader = threading.Thread(
+                target = contextvars.copy_context().run, args = (ask,), daemon = True
+            )
+            reader.start()
+            reader.join(self.WAIT_S)
+            if not found:
+                self._paused_until = time.monotonic() + self.PAUSE_S
+                return []
+            self._kept = (time.monotonic() + self.KEEP_S, generation, found[0])
+            return found[0]
+
+
+_torchless_cards = _TorchlessCards()
+
+
+def h3_visible_cards(*, no_context: bool = True) -> list[dict[str, Any]]:
+    """Without PyTorch the hardware reading lists no card, so the NVIDIA cards come from nvidia-smi."""
+    from .torch_free import torch_absent
+
+    if not torch_absent():
+        from utils.hardware import get_visible_gpu_utilization
+        return get_visible_gpu_utilization(no_context = no_context).get("devices", [])
+    return [
+        {**card, "vram_total_gb": card.get("memory_total_gb")} for card in _torchless_cards.read()
+    ]
+
+
 def _h3_gguf_fits_a_gpu() -> bool:
     """Auto renders from a GPU that holds the whole default GGUF pair, and needs no RAM for it."""
     try:
-        from utils.hardware import get_visible_gpu_utilization
-
-        devices = get_visible_gpu_utilization(no_context = True).get("devices", [])
+        devices = h3_visible_cards()
         need = sum(H3_NATIVE_AUTO_PAIR_BYTES) + H3_NATIVE_VAE_PAIR_BYTES
         return any(float(d.get("vram_total_gb") or 0) * 1024**3 >= need for d in devices)
     except Exception:  # noqa: BLE001 - unreadable: judge by RAM alone
         return False
 
 
+# Shared-memory GPUs measured faster than their processor; a desktop Ryzen's 2-core graphics may well be slower.
+H3_VULKAN_SHARED_MEASURED = re.compile(r"gfx1151|80[456]0s|8065s", re.IGNORECASE)
+
+
+def h3_mapping_radeon_shares_ram(device: Any = None) -> Optional[bool]:
+    """None: unreadable, or shared-memory graphics no clip was measured on; its files must fit RAM."""
+    from .host_pinning import device_integrated_status
+
+    shares_ram = device_integrated_status(device)
+    if shares_ram is not True:
+        return shares_ram
+    import torch
+
+    props = torch.cuda.get_device_properties(device)
+    names = f"{getattr(props, 'gcnArchName', '')} {getattr(props, 'name', '')}"
+    return True if H3_VULKAN_SHARED_MEASURED.search(names) else None
+
+
 def _h3_gguf_maps_from_disk(room_bytes: Optional[int] = None) -> bool:
     try:
         import torch
 
-        from .host_pinning import device_integrated_status
         from .sd_cpp_args import _runs_on_apple_metal, gpu_offload_maps_weights, metal_maps_weights
         from .sd_cpp_engine import find_sd_cpp_binary
 
@@ -503,7 +654,11 @@ def _h3_gguf_maps_from_disk(room_bytes: Optional[int] = None) -> bool:
             return enough and metal_maps_weights(find_sd_cpp_binary(), to_install = True)
         if not torch.cuda.is_available():
             return False
-        if not torch.version.cuda and device_integrated_status() is not False:
+        shares_ram = False if torch.version.cuda else h3_mapping_radeon_shares_ram()
+        if shares_ram is None:
+            return False
+        least = H3_NATIVE_HOST_OVERHEAD_BYTES + H3_NATIVE_SHARED_CARD_MIN_BYTES
+        if shares_ram and room_bytes is not None and room_bytes < least:
             return False
         return gpu_offload_maps_weights(find_sd_cpp_binary(), to_install = True)
     except Exception:  # noqa: BLE001 - unsure keeps the RAM-only advice
@@ -516,19 +671,21 @@ def h3_gguf_host_advice(room_bytes: Optional[int], maps_from_disk: Optional[bool
     q2_need = sum(H3_NATIVE_Q2_PAIR_BYTES) + vae_overhead
     if room_bytes is None or auto_need <= room_bytes or _h3_gguf_fits_a_gpu():
         return " Load the GGUF artifact instead."
-    if room_bytes >= H3_NATIVE_HOST_OVERHEAD_BYTES and (
-        _h3_gguf_maps_from_disk(room_bytes) if maps_from_disk is None else maps_from_disk
+    # Mapped weights never swap, so the load asks for RAM alone.
+    ram = room_bytes - h3_native_host_budgets()[1]
+    if ram >= H3_NATIVE_HOST_OVERHEAD_BYTES and (
+        _h3_gguf_maps_from_disk(ram) if maps_from_disk is None else maps_from_disk
     ):
         return " Load the GGUF artifact instead: it reads the weights that RAM cannot hold from disk as needed."
     if q2_need <= room_bytes:
         return (
             f" The GGUF artifact's default quant (UD-Q3_K_XL) needs about {_gib(auto_need)} of system RAM, so it does"
-            f" not fit here either; only the Q2_K denoiser (with its Q2_K_M encoder) fits, at about {_gib(q2_need)}."
-            " Auto never picks it, as its output is visibly worse, so to run it here choose Q2_K in the GGUF"
+            f" not fit here either; only the UD-Q2_K_XL denoiser (with its Q2_K_M encoder) fits, at about {_gib(q2_need)}."
+            " Auto never picks it, as its output is visibly worse, so to run it here choose UD-Q2_K_XL in the GGUF"
             " artifact's quant list."
         )
     return (
-        f" The GGUF artifact does not fit either: even its smallest pair, the Q2_K denoiser with its Q2_K_M encoder,"
+        f" The GGUF artifact does not fit either: even its smallest usable pair, the UD-Q2_K_XL denoiser with its Q2_K_M encoder,"
         f" needs about {_gib(q2_need)} of system RAM."
     )
 
@@ -588,8 +745,12 @@ def h3_diffusers_preload_host_shortfall(
     released_gb: Optional[float] = None,
     adapter_gb: float = 0.0,
     outgoing_bytes: int = 0,
+    large_pc_small_plan: Optional[bool] = None,
+    whole_pc: bool = False,
 ) -> Optional[str]:
-    """released_gb lowers the floor, but then only free RAM counts: so small a host is killed if others hold the rest."""
+    """With released_gb only free RAM counts: so small a host is killed if others hold the rest.
+    ``large_pc_small_plan``: the plan by which a PC of 40 GB or more is judged; None: its total is enough.
+    ``whole_pc``: with all of its RAM free."""
     environ = os.environ if env is None else env
     if str(environ.get(H3_PRELOAD_HOST_RAM_ENV, "1")).strip().lower() in (
         "0",
@@ -602,15 +763,21 @@ def h3_diffusers_preload_host_shortfall(
         resident_floor = h3_whole_set_host_ram_gb() if whole_set_resident else None
         floor_gb = h3_diffusers_min_host_ram_gb() if resident_floor is None else resident_floor
         total_gb = h3_host_total_bytes() / 1_000_000_000
-        capacity_gb = h3_host_capacity_bytes() / 1_000_000_000
+        capacity_gb = total_gb if whole_pc else h3_host_capacity_bytes() / 1_000_000_000
     except Exception:  # noqa: BLE001 - a probe must never refuse a load it cannot size
         return None
-    if max(total_gb, capacity_gb) + 0.5 >= floor_gb:
+    large = max(total_gb, capacity_gb) + 0.5 >= floor_gb
+    if large and large_pc_small_plan is None:
         return None
     need_gb = floor_gb
     if released_gb is not None:
-        need_gb = h3_released_host_ram_gb(released_gb, adapter_gb = adapter_gb, budgeted_pins = True)
-    if need_gb < floor_gb and total_gb + 0.5 >= max(H3_RELEASED_LOAD_HOST_GB, need_gb):
+        need_gb = h3_released_host_ram_gb(
+            released_gb,
+            adapter_gb = adapter_gb,
+            budgeted_pins = True,
+            small = large_pc_small_plan if large else None,
+        )
+    if (large or need_gb < floor_gb) and total_gb + 0.5 >= max(H3_RELEASED_LOAD_HOST_GB, need_gb):
         if capacity_gb + 0.5 >= need_gb:
             return None
         state, advice = "is free", "Close other programs or unload other models and load it again."
@@ -634,10 +801,11 @@ def h3_diffusers_preload_host_shortfall(
         if resident_floor is None
         else "the load builds its video decoder there before moving it to the GPU"
     )
+    # The advice reads the cards and the engine, and a question about the whole PC shows no text.
+    advice = "" if whole_pc else h3_gguf_host_advice(h3_gguf_host_room_bytes())
     return (
         f"MiniMax-H3 needs about {floor_gb:.0f} GB of system RAM to render at any resolution ({why}); this "
-        f"machine has {total_gb:.1f} GB in total, so it was not downloaded or loaded."
-        + h3_gguf_host_advice(h3_gguf_host_room_bytes())
+        f"machine has {total_gb:.1f} GB in total, so it was not downloaded or loaded.{advice}"
     )
 
 
@@ -712,6 +880,22 @@ def _h3_streamed_host_floor_gib(
     return float(math.ceil(floor_gb * 1e9 / 2**30))
 
 
+def h3_small_pc_ram_gib() -> Optional[float]:
+    """Free RAM (GiB) with which a PC too small for the whole floor loads the streamed int8 model; None: not at all, or
+    the whole floor counts."""
+    from .video_minimax_h3_te import h3_te_stream_enabled
+
+    if not h3_te_stream_enabled():
+        return None
+    if (
+        not _h3_budgeted_pins_apply()
+        or h3_host_total_bytes() / 1e9 + 0.5 < H3_RELEASED_LOAD_HOST_GB
+    ):
+        return None
+    # 0.5 GB: the load's own tolerance
+    return float(math.ceil((H3_BUDGETED_PINS_GB - 0.5) * 1e9 / 2**30))
+
+
 def h3_diffusers_fit_tiers(nvidia: bool = False, laptop: bool = False) -> list[dict]:
     """Must stay torch-free: /api/system polls it."""
     import os
@@ -751,9 +935,10 @@ def h3_diffusers_fit_tiers(nvidia: bool = False, laptop: bool = False) -> list[d
         and h3_host_total_bytes() / 1e9 + 0.5 >= H3_RELEASED_LOAD_HOST_GB
     ):
         tiers.append({"gpu_gb": 22.0, "system_ram_gb": 26.0, "requires_quantised_streaming": True})
-        if not laptop and h3_released_set_gb() < H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB:
+        # The page compares these with the free RAM, by which a larger PC takes the same plan.
+        if not laptop and h3_small_host(True):
             # 16 GB cards report 15.5 to 16.0 GiB.
-            smaller = h3_12gb_tier_applies() and _h3_budgeted_pins_apply()
+            smaller = h3_12gb_tier_applies() and _h3_budgeted_pins_apply(True)
             tiers.append(
                 {
                     "gpu_gb": h3_streamed_card_gib() if smaller else 15.4,
@@ -846,6 +1031,17 @@ def h3_canvas_for_aspect(aspect_width: float, aspect_height: float) -> tuple[int
     from .video_families import snap_canvas_within_cap
 
     return snap_canvas_within_cap(width, height, H3_CANVAS_MULTIPLE, H3_CANVAS_MAX_PIXELS)
+
+
+def h3_start_shape_enabled() -> bool:
+    raw = (os.environ.get("UNSLOTH_H3_START_SHAPE") or "").strip().lower()
+    return raw not in ("0", "off", "false", "no")
+
+
+def h3_keyframe_canvas(image: Any) -> tuple[int, int]:
+    """The makers' canvas for a request without a size; past 1:4 or 4:1 the nearest trained shape."""
+    ratio = image.size[0] / image.size[1]
+    return h3_canvas_for_aspect(min(max(ratio, H3_MIN_ASPECT_RATIO), H3_MAX_ASPECT_RATIO), 1.0)
 
 
 def fit_h3_keyframe(image: Any, width: int, height: int, *, anchor: str) -> Any:
@@ -1217,27 +1413,63 @@ def resample_h3_audio(waveform: Any, orig_freq: int, new_freq: int) -> Any:
     return out[..., :target_length].reshape(*shape[:-1], -1)
 
 
+def _resample_h3_audio_numpy(samples: Any, orig_freq: int, new_freq: int) -> Any:
+    """_resample_h3_audio_taps for (frames, channels) without PyTorch, off by float32 rounding alone."""
+    import numpy as np
+
+    divisor = math.gcd(orig_freq, new_freq)
+    orig, new = orig_freq // divisor, new_freq // divisor
+    lowpass_filter_width = 6
+    base_freq = min(orig, new) * 0.99
+    width = math.ceil(lowpass_filter_width * orig / base_freq)
+    taps = np.arange(-width, width + 1)
+
+    def kernel(phase: Any) -> Any:
+        offset = (phase * orig // new)[:, None] + taps
+        t = -phase[:, None].astype(np.float32) / new + offset.astype(np.float32) / orig
+        t = np.clip(t * base_freq, -lowpass_filter_width, lowpass_filter_width)
+        window = np.cos(t * math.pi / lowpass_filter_width / 2) ** 2
+        return np.sinc(t) * window * (base_freq / orig)
+
+    windows = np.lib.stride_tricks.sliding_window_view(
+        np.pad(samples, ((width, width + orig), (0, 0))), len(taps), axis = 0
+    )
+    out = np.empty((math.ceil(np.float32(new * len(samples) / orig)), samples.shape[1]), np.float32)
+    block = max(1, _H3_RESAMPLE_TAPS_CHUNK * 4 // len(taps))
+    table = kernel(np.arange(new)) if new <= block else None
+    for begin in range(0, len(out), block):
+        n = np.arange(begin, min(begin + block, len(out)))
+        weights = kernel(n % new) if table is None else table[n % new]
+        out[begin : begin + len(n)] = np.einsum("nct,nt->nc", windows[n * orig // new], weights)
+    return out
+
+
 def conform_h3_reference_audio(waveform: Any, sample_rate: int) -> tuple[Any, int]:
     """Shared so both engines get the same samples."""
     import numpy as np
-    import torch
+
+    from .torch_free import torch_absent
 
     samples = np.asarray(waveform, dtype = np.float32)
     if samples.ndim == 1:
         samples = samples[:, None]
-    channels = torch.from_numpy(np.ascontiguousarray(samples.T))
-    channels = resample_h3_audio(channels, int(sample_rate), H3_AUDIO_SAMPLE_RATE)
-    length = channels.shape[-1]
+    if int(sample_rate) != H3_AUDIO_SAMPLE_RATE:
+        if torch_absent():
+            samples = _resample_h3_audio_numpy(samples, int(sample_rate), H3_AUDIO_SAMPLE_RATE)
+        else:
+            import torch
+
+            channels = torch.from_numpy(np.ascontiguousarray(samples.T))
+            channels = resample_h3_audio(channels, int(sample_rate), H3_AUDIO_SAMPLE_RATE)
+            samples = channels.numpy().T
+    length = len(samples)
     kept = (length // H3_AUDIO_HOP) * H3_AUDIO_HOP
     if kept and kept != length:
         offset = (length % H3_AUDIO_HOP) // 2
-        channels = channels[:, offset : offset + kept]
-    if channels.shape[0] > H3_AUDIO_CHANNELS:
-        channels = channels[:H3_AUDIO_CHANNELS]
-    elif channels.shape[0] < H3_AUDIO_CHANNELS:
-        pad = channels[-1:].expand(H3_AUDIO_CHANNELS - channels.shape[0], -1)
-        channels = torch.cat([channels, pad])
-    stereo = np.ascontiguousarray(channels.numpy().T, dtype = np.float32)
+        samples = samples[offset : offset + kept]
+    if samples.shape[1] < H3_AUDIO_CHANNELS:
+        samples = np.repeat(samples, H3_AUDIO_CHANNELS, axis = 1)
+    stereo = np.ascontiguousarray(samples[:, :H3_AUDIO_CHANNELS], dtype = np.float32)
     if (
         os.environ.get("UNSLOTH_H3_CHECK_REFERENCE_AUDIO", "1") != "0"
         and not np.isfinite(stereo).all()
@@ -1262,6 +1494,19 @@ def h3_output_audio(audio: Any, sample_rate: int, fps: int, frames: int) -> Any:
     return audio[..., : h3_output_audio_samples(sample_rate, fps, frames)]
 
 
+@contextlib.contextmanager
+def _named_when_unreadable(what: str) -> Iterator[None]:
+    from av.error import FFmpegError
+    try:
+        yield
+    except MemoryError:  # PyAV's is an FFmpegError too
+        raise
+    except FFmpegError as exc:
+        raise ValueError(
+            f"That reference {what} could not be read. The file is damaged or not a supported format."
+        ) from exc
+
+
 def _open_reference_media(av: Any, blob: bytes) -> Any:
     import io
 
@@ -1284,6 +1529,7 @@ def _check_reference_start() -> None:
 
 
 @frame_threads_first
+@_named_when_unreadable("video")
 def decode_h3_reference_video(
     blob: bytes,
     *,
@@ -1331,7 +1577,7 @@ def decode_h3_reference_video(
 
     waveform, sample_rate = (None, None)
     if decode_audio:
-        with _open_reference_media(av, blob) as container:
+        with _named_when_unreadable("video's sound"), _open_reference_media(av, blob) as container:
             if container.streams.audio:
                 waveform, sample_rate = _decode_audio_stream(
                     container,
@@ -1386,10 +1632,10 @@ def _fit_h3_video_frame(
     from PIL import Image
 
     from .video_color import sdr_image
-    from .video_frames import pixel_aspect
+    from .video_frames import frame_rotation, pixel_aspect
 
     image = h3_video_frame_rgb(frame, alignment = alignment)
-    rotation = getattr(frame, "rotation", 0)
+    rotation = frame_rotation(frame, stream)
     if fitted_size is None:
         shown = (image.width * pixel_aspect(stream), image.height)
         if h3_rotation_quarter_turns(rotation) % 2:
@@ -1649,6 +1895,7 @@ def _decode_h3_video_trim_by_ordinal(
         return frames, _stream_start_seconds(stream)
 
 
+@_named_when_unreadable("sound")
 def decode_h3_reference_audio(
     blob: bytes,
     *,
@@ -2299,9 +2546,12 @@ H3_NATIVE_PINNED_MARGIN_BYTES = 1 << 30
 H3_NATIVE_HOST_OVERHEAD_BYTES = 3 << 30
 # Apple Silicon: the GPU's working copy is RAM too, even with weights read from disk.
 H3_NATIVE_METAL_MIN_RAM_BYTES = 10 << 30
+# On a Radeon that shares the RAM the working copy of mapped weights is RAM too: 6 GiB cost 2% of a step on an 8060S.
+H3_NATIVE_SHARED_CARD_MIN_BYTES = 6 << 30
+H3_NATIVE_SHARED_CARD_LAYER_BYTES = H3_NATIVE_SHARED_CARD_MIN_BYTES - H3_NATIVE_DIT_COMPUTE_BYTES_H1
 H3_NATIVE_FIT_ENV = "UNSLOTH_H3_NATIVE_FIT_CHECK"
-# Published sizes of the smallest pair: pruned Q2_K and its Q2_K_M encoder.
-H3_NATIVE_Q2_PAIR_BYTES = (int(6.26 * 1024**3), int(12.2 * 1024**3))
+# Exact file sizes: rounded ones let a refused UD-Q2_K_XL load suggest itself.
+H3_NATIVE_Q2_PAIR_BYTES = (8_063_029_344, 13_102_161_024)
 
 
 def _sysfs_int(path: Path) -> Optional[int]:
@@ -2484,12 +2734,14 @@ def h3_native_memory_fit(
     host_swap_bytes: int = 0,
     pinned_used_unknown: bool = False,
     device_spill_bytes: int = 0,
+    compute_bytes: int = 0,
     reserve_pinned: bool = False,
     pageable_offload: bool = False,
     mappable: bool = False,
+    references: bool = False,
     env: Optional[dict] = None,
 ) -> H3NativeFit:
-    """Pinned weights must fit RAM alone; swap cannot hold them."""
+    """Pinned weights must fit RAM alone; swap cannot hold them. ``references``: that file has no UD-Q2_K_XL to suggest."""
     flags = tuple(flags)
     if not h3_native_fit_check_enabled(env):
         return H3NativeFit(flags)
@@ -2511,6 +2763,10 @@ def h3_native_memory_fit(
     spill = max(int(device_spill_bytes or 0), 0) if vulkan_gtt else 0
     # With pageable weights GTT holds only the running module, so the largest must fit.
     pageable = bool(pageable_offload) and vulkan_gtt
+    # Windows reads no GTT, but its shared card works the same way.
+    shared = bool(pageable_offload) and reserve_pinned and mappable
+    card = max(H3_NATIVE_SHARED_CARD_MIN_BYTES, compute_bytes + H3_NATIVE_SHARED_CARD_LAYER_BYTES)
+    card_in_ram = card - max(compute_bytes - max(int(device_spill_bytes or 0), 0), 0)
     # A build pinning its Vulkan weights cannot leave them in the file.
     mappable = mappable and (pageable or not vulkan_gtt)
     activations = (
@@ -2572,11 +2828,22 @@ def h3_native_memory_fit(
         return admit(flags, te_given)
     ram = _gib(int(host_ram_bytes)) if host_ram_bytes is not None else "unknown"
 
-    def from_disk() -> Optional[H3NativeFit]:
+    def mapped_ram(te_on_cpu: bool) -> int:
         # CPU-run weights are repacked, so sd.cpp loads them into RAM.
-        loaded = (te_bytes if te_given else 0) + (vae_bytes if vae_on_cpu else 0)
-        need = loaded + mapped_need + spill
-        if not mappable or not gtt_ok(te_given) or need > (host_ram_bytes or 0):
+        loaded = (te_bytes if te_on_cpu else 0) + (vae_bytes if vae_on_cpu else 0)
+        return loaded + mapped_need + (card_in_ram if shared else spill)
+
+    def mapped_gtt_ok(te_on_cpu: bool) -> bool:
+        if not shared or budget is None:
+            return gtt_ok(te_on_cpu)
+        return card_in_ram <= budget and (te_given or not pinned_used_unknown)
+
+    def from_disk() -> Optional[H3NativeFit]:
+        if (
+            not mappable
+            or not mapped_gtt_ok(te_given)
+            or mapped_ram(te_given) > (host_ram_bytes or 0)
+        ):
             return None
         note = (
             f"weights read from disk as needed (--mmap): they take {_gib(total)} and {ram} of RAM is available, "
@@ -2587,10 +2854,15 @@ def h3_native_memory_fit(
             f"Studio reads them from the disk again while it renders. On a slow disk one video can take very long. "
             f"Closing other applications or a smaller quant helps."
         )
+        launch, value = flags, None
+        if shared:
+            value = f"{card / 1024**3:.2f}"
+            launch = tuple(h3_native_with_max_vram(flags, value))
         return H3NativeFit(
-            flags if metal or "--mmap" in flags else flags + ("--mmap",),
+            launch if metal or "--mmap" in launch else launch + ("--mmap",),
             note = note,
             notice = notice,
+            max_vram = value,
         )
 
     limit = _gib(int(pinned_free_bytes)) if vulkan_gtt else None
@@ -2649,8 +2921,8 @@ def h3_native_memory_fit(
         if te_given
         and not te_forced
         and mappable
-        and gtt_ok(False)
-        and mapped_need + spill <= (host_ram_bytes or 0)
+        and mapped_gtt_ok(False)
+        and mapped_need + (card_in_ram if shared else spill) <= (host_ram_bytes or 0)
         else ""
     )
     if metal and mappable and not from_disk_hint:
@@ -2662,11 +2934,19 @@ def h3_native_memory_fit(
                 f"weights from disk, and {ram} is available. Close other applications and try again."
             ),
         )
+    if shared and not from_disk_hint and mapped_gtt_ok(te_given):
+        return H3NativeFit(
+            flags,
+            refusal = (
+                f"MiniMax-H3 GGUF needs about {_gib(mapped_ram(te_given))} of free RAM on a GPU that shares it, even "
+                f"when it reads its weights from disk, and {ram} is available. Close other applications and try again."
+            ),
+        )
     if problem == "total":
         smaller = (
-            f" The Q2_K denoiser (with its Q2_K_M encoder) needs about {_gib(q2_total)}; Auto never picks it, as its"
-            f" output is visibly worse, so to run it here choose Q2_K in the model's quant list."
-            if q2_total < total + gpu_copy + overhead
+            f" The UD-Q2_K_XL denoiser (with its Q2_K_M encoder) needs about {_gib(q2_total)}; Auto never picks it, as its"
+            f" output is visibly worse, so to run it here choose UD-Q2_K_XL in the model's quant list."
+            if not references and q2_total < total + gpu_copy + overhead
             else ""
         )
         return H3NativeFit(
@@ -2679,8 +2959,8 @@ def h3_native_memory_fit(
         )
     if problem == "pinned":
         smaller = (
-            f" The Q2_K denoiser locks about {_gib(q2_pinned + overhead)} with Memory mode Low VRAM."
-            if q2_pinned < pinned(True)
+            f" The UD-Q2_K_XL denoiser locks about {_gib(q2_pinned + overhead)} with Memory mode Low VRAM."
+            if not references and q2_pinned < pinned(True)
             else ""
         )
         return H3NativeFit(
@@ -2692,8 +2972,8 @@ def h3_native_memory_fit(
             ),
         )
     smaller = (
-        f" The Q2_K denoiser needs about {_gib(q2_pinned)} with Memory mode Low VRAM."
-        if budget is not None and q2_pinned <= budget
+        f" The UD-Q2_K_XL denoiser needs about {_gib(q2_pinned)} with Memory mode Low VRAM."
+        if not references and budget is not None and q2_pinned <= budget
         else ""
     )
     return H3NativeFit(
@@ -2722,6 +3002,7 @@ class H3NativeFitInputs:
     pageable_offload: bool = False
     mappable: bool = False
     plain_attn_bytes: int = 0
+    references: bool = False
     split: Any = field(default = None, compare = False, hash = False)
 
 
@@ -2787,9 +3068,11 @@ def h3_native_live_fit(
         host_ram_bytes = ram,
         host_swap_bytes = swap,
         device_spill_bytes = spill,
+        compute_bytes = int(compute_bytes or 0),
         reserve_pinned = inputs.check_gtt and inputs.uma,
         pageable_offload = inputs.check_gtt and inputs.pageable_offload,
         mappable = inputs.mappable,
+        references = inputs.references,
     )
 
 
@@ -2943,13 +3226,13 @@ class H3NativeServerSlot:
         offload_flags: "tuple[str, ...] | list[str]" = (),
         *,
         pressure_probe: Optional[Callable[[], Optional[str]]] = None,
+        extra_args: "tuple[str, ...]" = (),
     ) -> None:
-        import threading
-
         self.server_binary = server_binary
         self.files = files
         self.offload_flags = tuple(offload_flags)
         self.pressure_probe = pressure_probe
+        self.extra_args = tuple(extra_args)
         self.disabled_reason: Optional[str] = None
         self.last_release_reason: Optional[str] = None
         self._server: Any = None
@@ -2957,6 +3240,8 @@ class H3NativeServerSlot:
         self._signature: Optional[tuple] = None
         self.launched_flags: Optional[tuple[str, ...]] = None
         self.attempted_flags: Optional[tuple[str, ...]] = None
+        self.render_flags: Optional[tuple[str, ...]] = None
+        self.limit_to_room = True
         self._lock = threading.RLock()
         self._busy = 0
         self._release_pending: Optional[str] = None
@@ -2995,8 +3280,6 @@ class H3NativeServerSlot:
         launch_transform: "Optional[Callable[[tuple[str, ...]], Any]]" = None,
     ) -> Any:
         """pre_spawn runs only before a start; it returns the flags or raises to refuse."""
-        import threading
-
         from .sd_cpp_backend import register_tree_holder, unregister_tree_holder
         from .sd_cpp_engine import SdCppCancelled, is_managed_binary
         from .sd_cpp_server import SdCppServer
@@ -3022,6 +3305,7 @@ class H3NativeServerSlot:
             )
             self.attempted_flags = launch_tuple
             server = SdCppServer(self.server_binary)
+            server.limit_to_room = self.limit_to_room
             managed = is_managed_binary(self.server_binary)
             self._server = server
             self._signature = wanted
@@ -3049,7 +3333,7 @@ class H3NativeServerSlot:
                     threads = _explicit_threads(),
                     env = dict(env_pairs) or None,
                     # sd-cli uses this RNG too, so seeds match.
-                    extra_args = ["--rng", "cpu"],
+                    extra_args = ["--rng", "cpu", *self.extra_args],
                 )
             except BaseException:
                 started.set()
@@ -3084,6 +3368,7 @@ class H3NativeServerSlot:
                 return None
             reason = self._release_pending
         if reason is None and self.pressure_probe is not None:
+            _torchless_cards.forget()
             try:
                 reason = self.pressure_probe()
             except Exception:  # noqa: BLE001 -- an unreadable probe keeps the idle timeout as the bound
@@ -3131,6 +3416,14 @@ class H3NativeServerSlot:
             self._stop_locked(reason)
             return True
 
+    def lift_room_limit(self, error: str) -> bool:
+        from .sd_cpp_args import is_vram_refusal_text
+
+        if not getattr(self._server, "room_cap", None) or not is_vram_refusal_text(error):
+            return False
+        self.limit_to_room = False
+        return self.restart_for_retry("the clip does not fit beside other programs")
+
     def stop(self, reason: str = "stopped") -> None:
         with self._lock:
             self._stop_locked(reason)
@@ -3152,13 +3445,14 @@ class H3NativeServerSlot:
         self.last_release_reason = reason
         try:
             import logging
-            logging.getLogger(__name__).info("h3 native sd-server stopped: %s", reason)
+            logging.getLogger(__name__).info("native video sd-server stopped: %s", reason)
         except Exception:  # noqa: BLE001
             pass
         try:
             server.stop()
         finally:
             self._stopping = None
+            _torchless_cards.forget()
             unregister_tree_holder(self)
 
     def _cancel_timer_locked(self) -> None:
@@ -3168,8 +3462,6 @@ class H3NativeServerSlot:
             timer.cancel()
 
     def _arm_timer_locked(self, idle_s: float) -> None:
-        import threading
-
         self._cancel_timer_locked()
         token = self._timer_token
         ref = weakref.ref(self)
@@ -3198,6 +3490,7 @@ def transcode_video_to_mp4(
     *,
     fps: int,
     h3: bool = False,
+    bt709: bool = False,
 ) -> bytes:
     import av
 
@@ -3212,7 +3505,7 @@ def transcode_video_to_mp4(
             source_video = src.streams.video[0]
             from .video_encode import add_x264_stream, reference_x264_frame, x264_reformatter
 
-            reference = (
+            reference = bt709 or (
                 h3
                 and source_video.codec_context.name == "rawvideo"
                 and source_video.codec_context.pix_fmt == "bgr24"

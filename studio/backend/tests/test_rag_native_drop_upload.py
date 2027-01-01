@@ -114,6 +114,39 @@ def test_grant_for_another_purpose_is_rejected(rag_home, tmp_path, kwargs):
         _save_native_path_upload(_sign(source, **kwargs))
 
 
+@pytest.mark.parametrize(
+    ("text", "share"),
+    [
+        (r"\\server\share\a.pdf", True),
+        (r"\\?\UNC\server\share\a.pdf", True),
+        (r"C:\a.pdf", False),
+        (r"\\?\C:\a.pdf", False),
+        (r"\\.\pipe\a", False),
+        (r"\\?\GLOBALROOT\Device\a", False),
+        (r"\\?\UNC\.\pipe", False),
+        (r"\\server", False),
+    ],
+)
+def test_only_a_share_counts_as_a_network_path(text, share):
+    assert leases._is_share(text) is share
+
+
+@pytest.mark.skipif(os.name != "nt", reason = "network shares are a Windows path form")
+def test_a_file_dropped_from_a_share_is_copied(rag_home, tmp_path):
+    source = _doc(tmp_path)
+    drive, rest = os.path.splitdrive(os.path.realpath(source))
+    share = f"\\\\?\\UNC\\localhost\\{drive[0]}${rest}"
+    if not os.path.exists(share):
+        pytest.skip("this machine does not serve its drives")
+    stored_path, _, _ = _save_native_path_upload(_sign(share))
+    with open(stored_path, encoding = "utf-8") as handle:
+        assert handle.read() == "alpha bravo charlie"
+    with pytest.raises(leases.NativePathLeaseError, match = "Network paths"):
+        leases.verify_native_path_lease(
+            _sign(share, operation = "load-model", path_kind = "model"), operation = "load-model"
+        )
+
+
 def test_unsupported_extension_is_rejected(rag_home, tmp_path):
     source = _doc(tmp_path, name = "payload.exe", body = "MZ")
     with pytest.raises(HTTPException):

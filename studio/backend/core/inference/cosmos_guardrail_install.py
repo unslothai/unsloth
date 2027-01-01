@@ -45,8 +45,17 @@ def manual_install_command(uv: Any = ...) -> str:
     if uv is ...:
         uv = _uv()
     if uv:
-        exe = "uv" if shutil.which("uv") == uv else uv
-        return _quote([exe, "pip", "install", "--python", sys.executable, GUARDRAIL_DISTRIBUTION])
+        from utils.mlx_repair import uv_for_a_users_shell
+        return _quote(
+            [
+                uv_for_a_users_shell(uv),
+                "pip",
+                "install",
+                "--python",
+                sys.executable,
+                GUARDRAIL_DISTRIBUTION,
+            ]
+        )
     return _quote([sys.executable, "-m", "pip", "install", GUARDRAIL_DISTRIBUTION])
 
 

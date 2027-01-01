@@ -3,13 +3,16 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { numberedSourceMarks, withoutSourceMarks } from "../src/components/assistant-ui/citation-refs.ts";
 import { characterChatTranscript } from "../src/features/characters/export-transcript.ts";
 import vm from "node:vm";
 import ts from "./helpers/typescript.mjs";
 
 import * as liveThreadHead from "../src/features/chat/utils/live-thread-head.ts";
 import { orderByParentChain } from "../src/features/chat/utils/message-order.ts";
+import { csvDocument, CSV_MIME } from "../src/features/chat/utils/csv-export.ts";
 import {
+  conversationJsonlBody,
   exportFormatIncludesSiblings,
   ndjsonBody,
 } from "../src/features/chat/utils/ndjson.ts";
@@ -20,11 +23,17 @@ type StoredMessage = {
   parentId: string | null;
   createdAt: number;
   role: string;
-  content: string;
+  content: string | { type: "text"; text: string }[];
+  metadata?: unknown;
 };
 
+type SingleExport = (threadId: string) => Promise<void>;
+
 type Exporters = {
-  exportConversationShareGPT: (threadId: string) => Promise<void>;
+  exportConversationShareGPT: SingleExport;
+  exportConversationRawJsonl: SingleExport;
+  exportConversationMessagesJsonl: SingleExport;
+  exportConversationCsv: SingleExport;
   buildThreadContent: (
     threadId: string,
     format: string,
@@ -55,10 +64,14 @@ function storedMessages(
   }));
 }
 
+const plainText = ({ content }: StoredMessage) =>
+  typeof content === "string" ? content : content.map((part) => part.text).join("");
+
 function loadExporters(
   stored: StoredMessage[],
   downloads: string[] = [],
   onRead: () => void = () => {},
+  names: string[] = [],
 ) {
   const javascript = ts.transpileModule(
     [
@@ -66,9 +79,12 @@ function loadExporters(
         "async function loadConversationMessages(",
         "function exportTs(",
       ),
-      sliceSource("// ShareGPT training JSONL", "// OpenAI/ChatML JSONL"),
-      sliceSource("async function buildThreadContent(", "function csvHeader("),
-      "globalThis.__exporters = { exportConversationShareGPT, buildThreadContent };",
+      sliceSource("// ShareGPT training JSONL", "const loadDisplayedBranchMessages"),
+      sliceSource(
+        "async function buildThreadContent(",
+        "export async function exportBulkConversationsMerged(",
+      ),
+      "globalThis.__exporters = { exportConversationShareGPT, exportConversationRawJsonl, exportConversationMessagesJsonl, exportConversationCsv, buildThreadContent };",
     ].join("\n"),
     {
       compilerOptions: {
@@ -92,12 +108,21 @@ function loadExporters(
     characterChatTranscript,
     exportFormatIncludesSiblings,
     ndjsonBody,
-    messageToText: (message: StoredMessage) => message.content,
+    csvDocument,
+    CSV_MIME,
+    conversationJsonlBody,
+    numberedSourceMarks,
+    withoutSourceMarks,
+    messageToText: plainText,
+    messageToOpenAI: (message: StoredMessage) => [
+      { role: message.role, content: plainText(message) },
+    ],
     csvEscape: (value: string) => value,
     exportTs: () => "ts",
     conversationBasename: async () => "conversation",
-    downloadBlob: async (body: string) => {
+    downloadBlob: async (body: string, name: string, mime: string) => {
       downloads.push(body);
+      names.push(`${name} ${mime}`);
     },
   } as Record<string, unknown>;
   vm.runInNewContext(javascript, context);
@@ -244,3 +269,45 @@ test("CSV still exports every branch", async () => {
     "user,Name one fruit.\nassistant,Apples!\nassistant,Apples.",
   );
 });
+
+const groupChat: StoredMessage[] = [
+  ["o", "user", "[Start a new chat]", "opening"],
+  ["g1", "assistant", "Hi.", "reply"],
+  ["t", "user", "[Bo's turn]", "turn"],
+  ["g2", "assistant", "Hey.", "reply"],
+].map(([id, role, text, kind], index, rows) => ({
+  id,
+  parentId: index > 0 ? rows[index - 1][0] : null,
+  createdAt: index + 1,
+  role,
+  content: [{ type: "text", text }],
+  metadata: { roleplay: { kind, speakerId: id, speakerName: id } },
+}));
+
+for (const [format, single, name, roles] of [
+  ["sharegpt", "exportConversationShareGPT", "conversation.jsonl application/x-ndjson", ["human", "gpt", "human", "gpt"]],
+  ["jsonl-raw", "exportConversationRawJsonl", "conversation.jsonl application/x-ndjson", ["user", "assistant", "user", "assistant"]],
+  ["jsonl-messages", "exportConversationMessagesJsonl", "conversation messages.jsonl application/x-ndjson", ["user", "assistant", "user", "assistant"]],
+  ["csv", "exportConversationCsv", `conversation.csv ${CSV_MIME}`, ["assistant", "assistant"]],
+] as const) {
+  test(`a character chat exports the same ${format} alone and among many chats`, async () => {
+    const downloads: string[] = [];
+    const names: string[] = [];
+    const exporters = loadExporters(groupChat, downloads, undefined, names);
+    await exporters[single]("thread");
+    assert.deepEqual(names, [name]);
+    const bulk = await exporters.buildThreadContent("thread", format);
+    assert.ok(bulk);
+    assert.deepEqual(downloads, [
+      format === "csv" ? csvDocument(["role,content", bulk]) : `${bulk}\n`,
+    ]);
+    const records = format === "csv"
+      ? bulk.split("\n").map((line) => ({ role: line.split(",")[0] }))
+      : bulk.split("\n").map((line) => JSON.parse(line));
+    const turns = records[0].conversations ?? records[0].messages ?? records;
+    assert.deepEqual(
+      turns.map((turn: { from?: string; role?: string }) => turn.from ?? turn.role),
+      roles,
+    );
+  });
+}

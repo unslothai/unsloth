@@ -267,6 +267,19 @@ def test_a_failed_stream_puts_the_encoders_back_whole():
     assert not r.streamed and not _hooked(pipe.text_encoder) and r.last["action"] == "keep"
 
 
+def test_a_move_that_fails_halfway_puts_the_encoder_back():
+    pipe = _pipe()
+    r = tr.EncoderResidency(pipe, "cpu", tr.KIND_PLAIN)
+    returned = []
+    with (
+        patch("core.inference.diffusion_vae_oom._host_free_mib", return_value = 1 << 20),
+        patch("core.inference.diffusion_vae_oom._return_to", lambda m, d: returned.append(m)),
+        patch.object(pipe.text_encoder, "to", side_effect = RuntimeError("no memory")),
+    ):
+        assert r.release("test") == 0
+    assert returned == [pipe.text_encoder] and not r.streamed
+
+
 @_needs_diffusers
 def test_a_restore_that_runs_out_of_memory_keeps_streaming():
     pipe = _pipe()

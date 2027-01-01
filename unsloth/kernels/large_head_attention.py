@@ -12,6 +12,17 @@ import triton
 import triton.language as tl
 
 try:
+    from ..out_of_memory import is_out_of_memory, out_of_memory_errors
+except ImportError:  # loaded by its path, without the package
+
+    def is_out_of_memory(error):
+        return isinstance(error, torch.cuda.OutOfMemoryError)
+
+    def out_of_memory_errors():
+        return torch.cuda.OutOfMemoryError
+
+
+try:
     from .triton_launch import launch_eager
 except ImportError:  # this file loaded on its own
 
@@ -732,15 +743,27 @@ _TILES = {
             "fwd": (32, 16, 4, 3), "dq": (32, 16, 4, 2), "dk": (16, 32, 4, 2), "dv": (16, 64, 8, 2),
             "tma": {"fwd": (32, 32, 4, 2), "dq": (32, 64, 8, 1), "dk": (32, 64, 8, 2), "dv": (16, 64, 8, 3)},
         },
+        "rdna": {"dense": True, "fwd": (64, 64, 8, 1), "dq": (64, 64, 8, 1), "dkdv": (32, 16, 4, 1)},
+        "gfx1151": {"dense": True, "fwd": (64, 32, 8, 1), "dq": (32, 16, 4, 1), "dkdv": (32, 16, 4, 1)},
     },
     256: {
         "sm80": {"fwd": (64, 32, 4, 2), "dq": (64, 64, 4, 2), "dkdv": (64, 64, 8, 1)},
         "sm12x": {"fwd": (32, 32, 4, 3), "dq": (32, 32, 4, 3), "dkdv": (16, 64, 8, 3)},
+        "rdna": {"dense": True, "fwd": (128, 32, 8, 1), "dq": (64, 16, 4, 1), "dkdv": (32, 16, 4, 1)},
     },
     # dense: the backward reads contiguous copies, not the model's [B, S, H, D] views.
-    128: {"rdna": {"dense": True, "fwd": (64, 64, 4, 1), "dq": (32, 32, 4, 1), "dkdv": (64, 32, 4, 1)}},
-    64: {"rdna": {"dense": True, "fwd": (64, 32, 4, 2), "dq": (64, 32, 4, 1), "dkdv": (64, 32, 4, 1)}},
+    128: {
+        "rdna": {"dense": True, "fwd": (64, 64, 4, 1), "dq": (32, 32, 4, 1), "dkdv": (64, 32, 4, 1)},
+        "gfx1151": {"dense": True, "fwd": (128, 32, 8, 1), "dq": (64, 16, 4, 1), "dkdv": (32, 16, 4, 1)},
+        "gfx1201": {"dense": True, "fwd": (64, 64, 4, 1), "dq": (64, 16, 4, 1), "dkdv": (64, 32, 8, 1)},
+    },
+    64: {
+        "rdna": {"dense": True, "fwd": (64, 32, 4, 2), "dq": (64, 32, 4, 1), "dkdv": (64, 32, 4, 1)},
+        "gfx1151": {"dense": True, "fwd": (64, 32, 4, 2), "dq": (64, 32, 4, 1), "dkdv": (32, 16, 4, 1)},
+        "gfx1201": {"dense": True, "fwd": (64, 64, 4, 1), "dq": (64, 32, 4, 1), "dkdv": (64, 32, 4, 1)},
+    },
 }  # fmt: skip
+_RDNA_TILES = ("gfx1151", "gfx1201")  # Radeon chips with tiles of their own; the others take "rdna"
 _TILE_CLASS = {}
 
 
@@ -755,13 +778,17 @@ def _tiles(device, head_dim = 512):
         name = None
         if _is_rocm_torch(torch):
             # HIP reports the gfx major here: 12 is an RX 9000 card, not sm12x.
-            name = "rdna" if props.major in (10, 11, 12) else None
+            name = None
+            if props.major in (10, 11, 12):
+                name = str(getattr(props, "gcnArchName", "") or "").split(":", 1)[0].strip().lower()
+                name = name if name in _RDNA_TILES else "rdna"
         elif props.major == 8:
             name = "sm80" if smem >= 160 * 1024 else ("sm8x_101k" if smem >= 99 * 1024 else None)
         elif props.major == 12 and smem >= 99 * 1024:
             name = "sm12x"
         _TILE_CLASS[index] = name
-    return _TILES[head_dim].get(_TILE_CLASS[index])
+    tiles, name = _TILES[head_dim], _TILE_CLASS[index]
+    return tiles.get(name) or (tiles.get("rdna") if name in _RDNA_TILES else None)
 
 
 def _dense_backward(q):
@@ -822,9 +849,7 @@ def _desc(t, rows):
 
 def _tma_failed(device, exc):
     # Out of memory and compile-time tracing errors are not this path's to swallow.
-    if isinstance(exc, torch.cuda.OutOfMemoryError) or type(exc).__module__.startswith(
-        "torch._dynamo"
-    ):
+    if is_out_of_memory(exc) or type(exc).__module__.startswith("torch._dynamo"):
         raise exc
     _TMA_BROKEN.add(device.index)
     _warn_once(
@@ -1444,7 +1469,7 @@ def _self_check(
             and ((a.float() - b).abs().max() <= 0.05 * b.abs().max() + 0.02).item()
             for a, b in zip((out, *grads), (ref, *ref_grads))
         )
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         # Transient: SDPA serves this call; caching it would keep SDPA for the whole run.
         return False
     except Exception as exc:
@@ -1566,7 +1591,7 @@ def _make_router(original):
                 # Reading a mask's structure needs a host sync, so compiled graphs skip this branch.
                 try:
                     intervals = intervals_from_mask(attention_mask, B, S)
-                except torch.cuda.OutOfMemoryError:
+                except out_of_memory_errors():
                     # The mask scan allocates; near capacity, fall through to SDPA.
                     LARGE_HEAD_ENGAGED["fallback"] += 1
             if compiling or capturing:
@@ -1583,7 +1608,7 @@ def _make_router(original):
                     out = large_head_attention(query, key, value, *intervals, scale).contiguous()
                     LARGE_HEAD_ENGAGED["calls"] += 1
                     return out, None
-                except torch.cuda.OutOfMemoryError:
+                except out_of_memory_errors():
                     LARGE_HEAD_ENGAGED["fallback"] += 1
                 except Exception as exc:
                     # Non-reentrant checkpointing raises these through the forward; neither is a kernel failure.

@@ -6,9 +6,12 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   DEFAULT_RESOLUTION,
+  defaultSizeFor,
   resolutionFor,
+  sameSize,
   startSizeAfterPick,
 } from "../src/features/images/image-generation-defaults.ts";
+import { handler } from "./helpers/page-code.ts";
 
 const QWEN21 = "Qwen/Qwen-Image-2.1";
 
@@ -156,14 +159,26 @@ test("a load that names no size changes nothing, except to undo an earlier CPU s
   }
 });
 
+test("cancelling a model pick restores the previous canvas, but never over a new size choice", () => {
+  const source = readFileSync(new URL("../src/features/images/images-page.tsx", import.meta.url), "utf8");
+  const pick = source.slice(source.indexOf("const applyImageModelDefaults ="), source.indexOf("const [loadToast]"));
+  assert.match(pick, /revert\?\.canvas \?\? \{/);
+  assert.ok(pick.indexOf("revert.canvas =") > pick.indexOf("if (nativeSize)"));
+  const rollback = source.slice(source.indexOf("const revertPick ="), source.indexOf("const [pendingModelDefaults"));
+  assert.match(rollback, /if \(!pickRecipeSuperseded[\s\S]+if \(r.canvas\)/);
+  for (const field of ["width", "height", "aspect", "portrait"]) {
+    assert.ok(rollback.includes(`(r.canvas.${field})`), field);
+  }
+  assert.match(source, /const chooseSize = useCallback[^}]*quantRevert.current.canvas = undefined/);
+});
+
 test("a size the user picks counts as chosen even when the form already shows it", () => {
   const source = readFileSync(new URL("../src/features/images/images-page.tsx", import.meta.url), "utf8");
   const choices = [
-    "const changeAspect = (key: string) => {",
-    "const changeWidth = (v: number) => {",
-    "const changeHeight = (v: number) => {",
+    "const applyDimensions = (nextWidth: number, nextHeight: number) => {",
     "const flipDimensions = () => {",
     "if (!preset) return;",
+    "const next = matchSourceSize(turned ? b : a, turned ? a : b, Math.sqrt(width * height), sizeLimits);",
   ];
   for (const start of choices) {
     const at = source.indexOf(start);
@@ -171,4 +186,58 @@ test("a size the user picks counts as chosen even when the form already shows it
     assert.match(source.slice(at + start.length, at + start.length + 40), /^\s*chooseSize\(\);/, start);
   }
   assert.match(source, /chooseSize\(\);\s*setWidth\(restored\.width\);/);
+});
+
+test("a picked model's own size replaces an automatic size, and only its saved settings replace one chosen by hand", () => {
+  const pick = (
+    chosen: boolean,
+    saved: { steps: number; guidance: number; width?: number; height?: number } | null,
+    { repo = "stabilityai/sdxl-turbo", page = null as { width: number; height: number; fromLoad: boolean } | null } = {},
+  ) => {
+    const sizes: number[] = [];
+    const sizeChosen = { current: chosen };
+    handler<(repo: string, family?: string) => void>("features/images/images-page.tsx", "applyImageModelDefaults", {
+      modelSelectionAction: "load",
+      quantRevert: { current: null },
+      restoredRecipe: { current: null },
+      pickRecipeSuperseded: { current: null },
+      pickDefaults: { current: null },
+      pickAwaitsSize: { current: false },
+      heldLoraRecipe: { current: null },
+      loadedStartSize: { current: null },
+      pageSize: { current: page },
+      DEFAULT_RESOLUTION,
+      sameSize,
+      formSize: { current: { width: 1360, height: 768 } },
+      formSettings: { current: { steps: 4, guidance: 1, width: 1360, height: 768 } },
+      sizeChosen,
+      pickKeepsRestored: () => false,
+      explicitFamily: () => null,
+      recommendedSettingsFor: () => null,
+      savedSettingsFor: () => saved,
+      defaultsFor: () => ({ steps: 1, guidance: 0 }),
+      defaultSizeFor,
+      defaultsKeyFor: (repo: string) => repo,
+      loraPresetRecipe: () => null,
+      pickRecipe: (recipe: unknown) => recipe,
+      sameSettings: () => true,
+      matchAspect: () => ({ key: "1:1", portrait: false }),
+      chooseSize: () => (sizeChosen.current = true),
+      setWidth: (width: number) => sizes.push(width),
+      setHeight: (height: number) => sizes.push(height),
+    })(repo, "auto");
+    return sizes;
+  };
+  assert.deepEqual(pick(false, null), [512, 512]);
+  assert.deepEqual(pick(true, null), []);
+  assert.deepEqual(pick(true, { steps: 2, guidance: 0 }), []);
+  assert.deepEqual(pick(true, { steps: 2, guidance: 0, width: 640, height: 448 }), [640, 448]);
+  const repo = "black-forest-labs/FLUX.2-klein-4B";
+  const page = { width: 2048, height: 2048, fromLoad: false };
+  assert.deepEqual(pick(false, null, { repo, page }), [1024, 1024]);
+  assert.deepEqual(pick(true, null, { repo, page: null }), []);
+  assert.deepEqual(pick(false, null, { repo, page: { ...page, fromLoad: true } }), []);
+  assert.deepEqual(pick(false, null, { repo, page: { ...DEFAULT_RESOLUTION, fromLoad: false } }), []);
+  const source = readFileSync(new URL("../src/features/images/images-page.tsx", import.meta.url), "utf8");
+  assert.match(source, /setHeight\(start\.height\);\s*const matched = matchAspect\(start\.width, start\.height\);\s*setAspect\(matched\.key\);/);
 });

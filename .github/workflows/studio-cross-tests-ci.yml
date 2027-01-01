@@ -60,6 +60,10 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
   studio-cross-tests:
     name: Studio cross tests
@@ -116,8 +120,10 @@ jobs:
           "$UV" pip install --system \
             python-multipart aiofiles sqlalchemy cryptography psutil \
             pyyaml jinja2 mammoth unpdf requests \
-            'numpy<3' 'pytest<9.2' pytest-asyncio pytest-xdist pytest-timeout httpx \
+            "$(grep -oE '^numpy<[0-9.]+' studio/backend/requirements/single-env/constraints.txt)" \
+            'pytest<9.2' pytest-asyncio pytest-xdist pytest-timeout httpx \
             soundfile librosa
+          # Above Studio's NumPy cap uv picks an old Numba and librosa fails to import.
           # pytest 9.2.0 breaks torch config reads after monkeypatch undo; a decode test needs soundfile and librosa.
           "$UV" pip install --system --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
             'torch>=2.4,<2.15' 'torchaudio<2.12'
@@ -186,7 +192,7 @@ jobs:
           pip install unsloth_zoo "$(grep -m1 -E '^trl==' requirements/extras-no-deps.txt)"
           python -m pytest -q --tb=short --timeout=330 tests/test_decision_training.py tests/test_early_stopping.py \
             tests/test_drafter_effective_labels.py \
-            tests/test_training_offload_optimizer_async_checkpoint.py::test_progress_callback_overrides_on_save_only_for_gguf
+            tests/test_training_offload_optimizer_async_checkpoint.py
 
       - name: Backend tests that need unsloth_zoo
         if: '!cancelled()'
@@ -204,6 +210,7 @@ jobs:
             tests/test_dataset_preview_role_aliases.py \
             tests/test_token_preview.py \
             tests/test_token_preview_gguf.py \
+            tests/test_first_tokenizer_repairs.py \
             tests/test_inkling2_studio_training.py \
             tests/test_gguf_training_pricing.py \
             tests/test_hf_xet_fallback.py \
@@ -211,7 +218,8 @@ jobs:
             tests/test_drafter_training.py \
             tests/test_training_fp8_lora_gemm_stats.py \
             tests/test_load_download_repos_mapper.py \
-            tests/test_vram_estimation_gpt_oss.py
+            tests/test_vram_estimation_gpt_oss.py \
+            tests/test_export_lora_training_precision.py
 
       - name: Studio vs Core parity on tiny models
         if: '!cancelled()'
@@ -317,6 +325,7 @@ jobs:
             tests/studio/test_studio_gguf_export_script_pin.py \
             tests/studio/test_training_worker_contracts.py \
             tests/kaggle/test_studio_gpu_harness.py \
+            tests/kaggle/test_studio_mtp_engages.py \
             tests/kaggle/test_studio_tabs.py \
             tests/test_cgroup_path.py \
             tests/test_ci_backend_pytest_shards.py \

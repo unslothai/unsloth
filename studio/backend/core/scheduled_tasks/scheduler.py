@@ -22,12 +22,15 @@ from starlette.requests import Request
 from core.characters.prompt import ChatPrompt, ChatTurn, character_prompt, plain_prompt
 from core.inference.message_content import with_attachments
 from core.inference.sse_control_frames import delta_reasoning_text
+from core.inference.usage_cap import TokenLimitReached
 from core.scheduled_tasks.schedule import next_run_after, parse_schedule, resolve_timezone
 from core.training.account_jobs import job_accounts
 from loggers import get_logger
+from models.providers import custom_effort_levels
 from storage import scheduled_tasks_db as db
+from storage.api_usage_db import hour_cache_writes
 from utils.account_context import AccountContext, arun_as, current_account_id, run_as
-from utils.reasoning_levels import closest_effort
+from utils.reasoning_levels import closest_effort, offered_levels
 
 logger = get_logger(__name__)
 
@@ -90,6 +93,9 @@ class Answer:
     steps: list[dict] = field(default_factory = list)
     reasoning_durations: list[int] = field(default_factory = list)
     replay: dict = field(default_factory = dict)
+    usage: Optional[dict] = None
+    session_id: Optional[str] = None
+    folder: int = 0
 
 
 @dataclass
@@ -215,12 +221,15 @@ def _run_instructions(
     character_system: Optional[str] = None,
 ) -> str:
     from core.agents_md import agents_md_text
+    from core.project_instructions import project_instructions_text
     from storage import studio_db
     from utils.device_sync_settings import get_client_preferences
 
     project = studio_db.get_chat_project(task["projectId"]) if task.get("projectId") else None
     agents_md = agents_md_text(project).strip()
-    instructions = project["instructions"].strip() if project and not project["archived"] else ""
+    instructions = project_instructions_text(project)
+    if "{{" in instructions:
+        instructions = _resolve_prompt_variables(instructions, None, task, now_ms).strip()
     chat_settings = chat_settings or {}
     chat_prompt = chat_settings.get("systemPrompt")
     global_prompt = get_client_preferences().get("globalSystemPrompt")
@@ -664,6 +673,7 @@ def _producer_request(
         "state": {
             "generation_cancel_event": cancel_event,
             "api_monitor_via_api_key": False,
+            "reply_is_saved": True,
             # Created by a signed-in user, so never classified as keyless loopback traffic.
             KEYLESS_ADMISSION_STATE_KEY: False,
         },
@@ -814,6 +824,9 @@ def _reasoning_fields(
         return {}
     relative = {"off": "none", "lowest": "low", "highest": "high"}
     if connection:
+        own = offered_levels((flags or {}).get("reasoning_effort_levels"))
+        if own and effort in ("lowest", "highest"):
+            return {"reasoning_effort": own[0] if effort == "lowest" else own[-1]}
         return {"reasoning_effort": relative.get(effort, effort)}
     if effort not in relative:
         if flags is None:
@@ -861,7 +874,7 @@ def _reasoning_fields(
 
 def _model_fields(model: Optional[str], may_load: bool) -> tuple[dict, Optional[dict], bool]:
     """The request fields that pick the task's model, and whether it must be loaded; raises RunFailed."""
-    from routes.inference import _connection_model_ref
+    from routes.inference import _connection_model_ref, _idle_unload_will_restore
     from storage import providers_db
     from utils.openai_auto_switch_settings import get_openai_auto_switch_enabled
 
@@ -891,7 +904,7 @@ def _model_fields(model: Optional[str], may_load: bool) -> tuple[dict, Optional[
             config,
             False,
         )
-    if _model_is_loaded(model):
+    if _model_is_loaded(model) or _idle_unload_will_restore(model):
         return {"model": model}, None, False
     # Loading replaces Chat's model, so only with the user's yes; otherwise RunFailed asks for it.
     if may_load or get_openai_auto_switch_enabled():
@@ -1036,18 +1049,22 @@ async def _restore_after_swap(swap: _Swap, app: Any) -> None:
         )
 
 
-def task_session_id(task: dict, run: dict) -> str:
+def _task_session(task: dict, run: dict) -> tuple[str, int]:
     from core.inference.tools import project_session_id
+    from storage import studio_db
 
     target = _target_chat(task)
-    # A deleted project's folder is not this task's to write.
-    project_id = _project_or_none((target or task).get("projectId"))
-    if project_id:
-        return project_session_id(project_id)
-    return target["id"] if target is not None else db.chat_id_for_run(run["id"])
+    # A missing selection falls back to the reply chat, then to the run's own chat.
+    project_id = task.get("projectId") if not target or task.get("useProjectFolder", True) else None
+    project = studio_db.get_chat_project(project_id) if project_id else None
+    if not project and target and target.get("projectId"):
+        project = studio_db.get_chat_project(target["projectId"])
+    if project:
+        return project_session_id(project["id"]), project["folder"]
+    return (target["id"] if target is not None else db.chat_id_for_run(run["id"])), 0
 
 
-def _tool_fields(task: dict, run: dict) -> dict:
+def _tool_fields(task: dict, run: dict) -> tuple[dict, int]:
     from core.inference.computer_use.tool import COMPUTER_TOOL_NAME
     from state.tool_policy import TOOL_CALLS_PAUSED_MESSAGE, get_tool_policy, tool_calls_paused
 
@@ -1073,7 +1090,7 @@ def _tool_fields(task: dict, run: dict) -> dict:
         enabled.append(COMPUTER_TOOL_NAME)
     if not enabled and not mcp_enabled:
         # Both opt-outs: --enable-tools overrides enable_tools, and omitted enabled_tools means every built-in tool.
-        return {"tool_choice": "none", "enabled_tools": []}
+        return {"tool_choice": "none", "enabled_tools": []}, 0
     fields: dict = {
         "enable_tools": True,
         "enabled_tools": enabled,
@@ -1090,9 +1107,10 @@ def _tool_fields(task: dict, run: dict) -> dict:
         fields.update(
             {"permission_mode": "off", "sandbox_level": task.get("sandboxLevel") or "high"}
         )
+    folder = 0
     if tools & {"code", "computer"}:
-        fields["session_id"] = task_session_id(task, run)
-    return fields
+        fields["session_id"], folder = _task_session(task, run)
+    return fields, folder
 
 
 def _computer_guard(since: Optional[float]) -> Any:
@@ -1167,7 +1185,8 @@ async def _stamping_progress(
 
 
 class _ToolSteps:
-    def __init__(self) -> None:
+    def __init__(self, session_id: Optional[str] = None) -> None:
+        self.session_id = session_id
         self.parts: list[dict] = []
         self.text = ""
         self.reasoning = ""
@@ -1217,7 +1236,9 @@ class _ToolSteps:
             call = self._active.pop(event.get("tool_call_id"), None)
             if call is not None:
                 _merge_provenance(call, event.get("provenance"))
-                call["result"] = _tool_result(call["toolName"], event.get("result") or "")
+                call["result"] = _tool_result(
+                    call["toolName"], event.get("result") or "", self.session_id
+                )
         elif kind == "tool_model_note":
             call = self._calls.get(event.get("tool_call_id"))
             suffix = event.get("suffix")
@@ -1336,14 +1357,46 @@ def _merge_provenance(call: dict, incoming: Any) -> None:
     call["provenance"] = merged
 
 
-def _tool_result(name: str, result: str) -> Any:
+_SANDBOX_MARKS = re.compile(
+    r"(?:\n__FOLDER__:(\d+))?(?:\n__FILES__:(\[.*\]))?(?:\n__IMAGES__:(\[.*\]))?\Z"
+)
+
+
+def _sandbox_result(name: str, result: str, session_id: str) -> Any:
+    """The row Chat saves for a code tool, so its files open from the folder that call ran in."""
+    marks = _SANDBOX_MARKS.search(result)
+    folder, files, images = marks.groups()
+    text = result[: marks.start()]
+    if name == "edit_file" and not files and not text.startswith("Edited "):
+        return text
+    try:
+        shaped = {
+            "text": text,
+            "images": json.loads(images or "[]"),
+            "sessionId": session_id,
+            "files": json.loads(files or "[]"),
+        }
+    except ValueError:
+        return result
+    return {**shaped, "folder": int(folder)} if folder else shaped
+
+
+def _tool_result(
+    name: str,
+    result: str,
+    session_id: Optional[str] = None,
+) -> Any:
     from core.inference import mcp_images, search_images
 
+    if session_id and name in ("python", "terminal", "edit_file"):
+        return _sandbox_result(name, result, session_id)
     if name == "web_search":
         text, images = search_images.split_images_envelope(result)
         return {"text": text, "webImages": images} if images else result
-    if name.startswith(mcp_images.MCP_TOOL_PREFIX):
-        result, ui = _split_mcp_ui(result)
+    if mcp_images.is_image_tool(name):
+        ui = None
+        if name.startswith(mcp_images.MCP_TOOL_PREFIX):
+            result, ui = _split_mcp_ui(result)
         text, images = mcp_images.split_images(result)
         shaped: dict = {"text": text, "images": images} if images else {"text": result}
         if ui is not None:
@@ -1561,7 +1614,7 @@ async def generate_answer(
             except asyncio.TimeoutError:
                 raise RunFailed(budget()[1]) from None
             mcp_server_ids = frozenset(task.get("mcpServerIds", ()))
-            tool_fields = _tool_fields(task, run)
+            tool_fields, folder = _tool_fields(task, run)
             if tool_fields.get("tool_choice") != "none":
                 request.state.ui_stream_events = True
             computer_since = _check_computer(task)
@@ -1595,7 +1648,15 @@ async def generate_answer(
                     **model_fields,
                     **(_chat_sampling(chat_settings) if provider is None else {}),
                     **(
-                        _reasoning_fields(task.get("reasoningEffort"), True)
+                        _reasoning_fields(
+                            task.get("reasoningEffort"),
+                            True,
+                            {
+                                "reasoning_effort_levels": custom_effort_levels(
+                                    provider.get("reasoning_config")
+                                )
+                            },
+                        )
                         if provider is not None
                         else {}
                     ),
@@ -1625,7 +1686,7 @@ async def generate_answer(
                 payload.thread_id = mcp_thread = run["id"]
 
             serving: dict = {}
-            steps = _ToolSteps()
+            steps = _ToolSteps(tool_fields.get("session_id"))
 
             async def produce() -> Any:
                 # Settled in this task: slot routing lives in its context, which the caller never sees.
@@ -1684,6 +1745,8 @@ async def generate_answer(
                     raise RunFailed(budget()[1])
             try:
                 response = producer.result()
+            except TokenLimitReached as exc:
+                raise RunFailed(None, str(exc)) from None
             except HTTPException as exc:
                 if refused:
                     raise RunFailed("model_busy") from None
@@ -1713,10 +1776,12 @@ async def generate_answer(
             def release(*_: Any) -> None:
                 activity.finish(request.scope)
                 if mcp_thread is not None:
+                    from core.inference.llama_cpp import forget_chats
                     from core.inference.tools import close_mcp_thread_sessions
 
                     # Off the loop: past the cleanup queue's cap a close runs inline.
                     loop.run_in_executor(None, close_mcp_thread_sessions, mcp_thread)
+                    forget_chats(current_account_id(), [mcp_thread])
                 if producer is None:
                     end_in_process_request(request.scope, answered = False)
 
@@ -1762,6 +1827,9 @@ async def generate_answer(
         steps = steps.parts,
         reasoning_durations = steps.reasoning_durations,
         replay = steps.replay,
+        usage = data.get("usage"),
+        session_id = tool_fields.get("session_id"),
+        folder = folder,
     )
 
 
@@ -1890,6 +1958,8 @@ def _answer_parts(
             "toolCalls": [part["toolName"] for part in answer.steps if part["type"] == "tool-call"],
         },
     }
+    if answer.session_id:
+        metadata["responseDetails"].update(sessionId = answer.session_id, folder = answer.folder)
     if answer.reasoning.strip():
         parts.append({"type": "reasoning", "text": answer.reasoning})
         seconds = max(0, round((answered_at - started_at) / 1000))
@@ -1900,6 +1970,33 @@ def _answer_parts(
             reasoningDurations = answer.reasoning_durations,
         )
     metadata.update(answer.replay)
+    usage = answer.usage
+    if isinstance(usage, dict):
+        details = usage.get("prompt_tokens_details")
+        if not isinstance(details, dict):
+            details = {}
+        cached = details.get("cached_tokens")
+        written = usage.get("cache_creation_input_tokens")
+        prior = usage.get("prior_tool_prompts") or {}
+        counts = {
+            "priorToolInput": prior.get("input"),
+            "priorToolCache": prior.get("cached"),
+            "promptTokens": usage.get("prompt_tokens"),
+            "completionTokens": usage.get("completion_tokens"),
+            "totalTokens": usage.get("total_tokens"),
+            "contextTokens": usage.get("context_tokens"),
+            "cachedTokens": cached if cached is not None else usage.get("cache_read_input_tokens"),
+            "cacheWriteTokens": written
+            if written is not None
+            else details.get("cache_write_tokens"),
+            "cacheWriteHourTokens": hour_cache_writes(usage) or None,
+            "largestPromptTokens": usage.get("largest_prompt_tokens"),
+        }
+        reported = {k: v for k, v in counts.items() if type(v) is int and v >= 0}
+        if not reported.keys().isdisjoint(("promptTokens", "completionTokens", "totalTokens")):
+            metadata["contextUsage"] = {"modelId": model, **reported}
+            if usage.get("speed") == "fast":
+                metadata["contextUsage"]["speed"] = "fast"
     parts.extend(answer.steps)
     if answer.content.strip() or not answer.steps:
         parts.append({"type": "text", "text": answer.content})

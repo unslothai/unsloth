@@ -161,7 +161,7 @@ test("the list takes the drawing device from the server and the card from the Vu
   const src = (path: string) => readFileSync(new URL(`../src/${path}`, import.meta.url), "utf8");
   assert.match(src("hooks/use-gpu-info.ts"), /imageGgufVulkan: data\?\.image_gguf_vulkan === true/);
   const pickers = src("features/model-picker/components/model-selector/pickers.tsx");
-  assert.match(pickers, /hostQuantLadder && !hostIsMac && imageGgufVulkan\s*\?\s*\(vulkanGpu\.largestCardMemoryGb \?\? 0\)/);
+  assert.match(pickers, /hostQuantLadder\s*\?\s*vulkanMediaCardGb\(\{ imageGgufVulkan \}, vulkanGpu, hostIsMac\)/);
   assert.match(pickers, /hostQuantLadder,\s*vulkanCardGb,\s*repoId,\s*tablesStream/);
 });
 

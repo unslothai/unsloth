@@ -174,23 +174,7 @@ def _was_withdrawn(record: dict, latest_tag: Optional[str], token: Optional[str]
     return True
 
 
-_GLIBC_MIN_OS = re.compile(r"glibc-(\d+)\.(\d+)")
-
-
-def _glibc_below(min_os: Optional[str]) -> Optional[str]:
-    if not sys.platform.startswith("linux") or not isinstance(min_os, str):
-        return None
-    floor = _GLIBC_MIN_OS.fullmatch(min_os.strip())
-    if not floor:
-        return None
-    name, version = platform.libc_ver()
-    try:
-        parsed = tuple(int(x) for x in version.split(".")[:2])
-    except ValueError:
-        return None
-    if name != "glibc" or len(parsed) != 2 or parsed >= (int(floor.group(1)), int(floor.group(2))):
-        return None
-    return version
+_glibc_below = core.glibc_below
 
 
 def _accelerator_from_env(install_dir: Path) -> str:
@@ -272,6 +256,22 @@ def nvidia_driver_cuda_version() -> Optional[tuple[int, int]]:
     version = (int(match.group(1)), int(match.group(2)))
     _DRIVER_CUDA_MEMO = (exe, stamp, runner, version, time.monotonic())
     return version
+
+
+def _nvidia_driver_too_old() -> bool:
+    """The fork's CUDA bundles stop below CUDA 12.4 ("device kernel image is invalid", #12842)."""
+    if _repo().casefold() != DEFAULT_REPO.casefold():
+        return False
+    driver = nvidia_driver_cuda_version()
+    return driver is not None and driver < core._COMPRESSED_FATBIN_MIN_DRIVER
+
+
+def _nvidia_driver_hint() -> str:
+    version = ".".join(map(str, nvidia_driver_cuda_version() or ()))
+    return (
+        f"{CPU_FALLBACK_LINE}: the NVIDIA driver supports CUDA {version} and the CUDA build needs "
+        "12.4; update the driver to version 550 or newer, then run unsloth studio update"
+    )
 
 
 def _nvidia_has_prebuilt_arch() -> Optional[bool]:
@@ -386,8 +386,13 @@ def detect_accelerator() -> str:
     if system == "darwin":
         return "metal"
     # The fork's bundles have no Pascal or Volta kernels; other publishers set their own archs.
-    if nvidia_driver_cuda_version() is not None and (
-        _repo().casefold() != DEFAULT_REPO.casefold() or _nvidia_has_prebuilt_arch() is not False
+    if (
+        nvidia_driver_cuda_version() is not None
+        and not _nvidia_driver_too_old()
+        and (
+            _repo().casefold() != DEFAULT_REPO.casefold()
+            or _nvidia_has_prebuilt_arch() is not False
+        )
     ):
         return "cuda"
     # No HIP bundle is published (#13042); Vulkan could enumerate an NVIDIA card first.
@@ -1821,6 +1826,13 @@ def install(
         record = read_install_record(target)
         if _vulkan_fell_back(record) and record.get("vulkan_unusable"):
             print(_vulkan_missing_hint(_vulkan_host_state()), flush = True)
+        elif (
+            accelerator == "auto"
+            and record.get("accelerator") == "cpu"
+            and _nvidia_driver_too_old()
+            and _nvidia_has_prebuilt_arch() is not False
+        ):
+            print(_nvidia_driver_hint(), flush = True)
         return server
 
 

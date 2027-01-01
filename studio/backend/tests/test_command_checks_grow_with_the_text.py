@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The checks before a command take time in step with its length, whatever it repeats."""
-
 import fnmatch
 import random
 import time
@@ -53,7 +51,6 @@ CHECKS = {
 
 
 def _seconds(check, text):
-    """CPU time, so a busy machine does not count."""
     start = time.process_time()
     check(text)
     return time.process_time() - start
@@ -65,7 +62,7 @@ def test_twice_the_text_is_not_four_times_the_work(name, opener):
     check = CHECKS[name]
     if _seconds(check, opener * 4000) < 0.2:
         return
-    # The best of two; a repeat more keeps a remembered answer out.
+    # One repeat more each time, so that no cached answer counts.
     times = [
         min(_seconds(check, opener * (repeats + turn)) for turn in (1, 2))
         for repeats in (1000, 2000, 4000)

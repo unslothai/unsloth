@@ -180,6 +180,9 @@ class PinnedArena:
         dst = self._take(nbytes).view(tensor.dtype).view(tensor.shape)
         dst.copy_(tensor.detach())
         self.payload_bytes += nbytes
+        if tensor.device.type == "cpu":
+            from .diffusion_prequant_cache import adopt_pinned
+            adopt_pinned(tensor, dst)
         return dst
 
     def pin(self, tensor: Any) -> Any:
@@ -250,7 +253,7 @@ def pinned_arena_for_group_offload(
         return
     try:
         from diffusers.hooks import group_offloading as go
-    except Exception:  # noqa: BLE001 -- no group offloading in this diffusers
+    except Exception:  # no group offloading in this diffusers
         yield None
         return
     group_cls = getattr(go, "ModuleGroup", None)
@@ -270,19 +273,19 @@ def pinned_arena_for_group_offload(
         raise_if_load_stopped()  # outside the try: a cancelled load must not take the stock pin instead
         try:
             pinned = arena.pin(tensor)
-        except Exception:  # noqa: BLE001 -- any surprise keeps the stock per-tensor pin
+        except Exception:  # any surprise keeps the stock per-tensor pin
             try:
                 return original.__func__(tensor, low_cpu_mem_usage)
             except RuntimeError as exc:
-                from .diffusion_memory import wsl2_pin_refused
-                if not wsl2_pin_refused(exc):
+                from .diffusion_memory import pin_refused
+                if not pin_refused(exc):
                     raise
                 return original.__func__(tensor, True)
         if tensor.device.type != "cpu":
             return pinned  # stays on the card until its group is offloaded
         try:
             _repoint(tensor, pinned)
-        except Exception:  # noqa: BLE001 -- the stock path re-points at the first offload anyway
+        except Exception:  # the stock path re-points at the first offload anyway
             pass
         return pinned
 

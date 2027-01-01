@@ -159,3 +159,72 @@ test("a queued turn keeps its own model's default after another resident model i
     "low",
   );
 });
+
+const QWEN38 = "unsloth/Qwen3.8-27B-GGUF";
+const MUSE = "unsloth/Muse-Glimmer-1.5-30B-GGUF";
+const LEVELS = ["low", "medium", "high"];
+
+/** Load, unload and chat switches of one user, who picks levels in between. */
+async function user(t: TestContext) {
+  const studio = await freshStudio(t);
+  const { store, applyActiveModelStatusToStore } = studio;
+  const load = (model: string, modelDefault: string | null) => {
+    store.getState().clearCheckpoint();
+    store.getState().setCheckpoint(model, null);
+    applyActiveModelStatusToStore(effortStatus(model, modelDefault, LEVELS), {
+      previousCheckpoint: QWEN3,
+    });
+  };
+  return { ...studio, load, pick: store.getState().setReasoningEffort };
+}
+
+test("a level picked for a model survives an unload and another model and new chats", async (t) => {
+  const { load, pick, sent, openChat } = await user(t);
+  await openChat(null);
+  load(QWEN38, "high");
+  assert.equal(sent(), "high");
+  pick("low");
+  load(QWEN38, "high");
+  assert.equal(sent(), "low");
+  await openChat("chat-1");
+  assert.equal(sent(), "low");
+  await openChat(null);
+  load(MUSE, null);
+  pick("medium");
+  load(QWEN38, "high");
+  assert.equal(sent(), "low");
+  pick("high");
+  load(QWEN38, "high");
+  assert.equal(sent(), "high");
+  load(MUSE, null);
+  assert.equal(sent(), "medium");
+});
+
+test("a level picked for one model does not reach a model with its own default", async (t) => {
+  const { load, pick, sent, openChat } = await user(t);
+  await openChat(null);
+  load(MUSE, null);
+  pick("low");
+  load(QWEN38, "high");
+  assert.equal(sent(), "high");
+  await openChat("chat-1");
+  assert.equal(sent(), "high");
+  await openChat(null);
+  assert.equal(sent(), "high");
+});
+
+test("a chat with its own level keeps it when the page finds the model already loaded", async (t) => {
+  const { store, load, pick, sent, openChat, applyActiveModelStatusToStore } = await user(t);
+  await openChat("chat-1");
+  load(QWEN38, "high");
+  pick("medium");
+  await openChat(null);
+  pick("low");
+  store.getState().setActiveThreadId("chat-1");
+  store.getState().applyThreadScopedSettings("chat-1", { reasoningEffort: "medium" });
+  applyActiveModelStatusToStore(effortStatus(QWEN38, "high", LEVELS), {
+    previousCheckpoint: QWEN3,
+    adoptingExistingServerModel: true,
+  });
+  assert.equal(sent(), "medium");
+});

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import sys
 import types
 from pathlib import Path
@@ -266,10 +267,38 @@ def test_load_checkpoint_omits_fixed_offload_on_balanced_map(monkeypatch, tmp_pa
     assert _RecordingLoader.calls[0]["device_map"] == "balanced"
 
 
-def test_whisper_checkpoint_loads_with_its_processor_like_training(monkeypatch, tmp_path):
+@pytest.mark.parametrize("end, language", [(50256, None), (50257, "English")])
+def test_whisper_checkpoint_loads_with_its_processor_like_training(
+    monkeypatch, tmp_path, end, language
+):
     mod = _export_mod(monkeypatch)
     _RecordingLoader.calls = []
-    monkeypatch.setattr(sys.modules["unsloth"], "FastModel", _RecordingLoader, raising = False)
+    start_id, prefix_resets = end + 1, []
+
+    class _Tokenizer:
+        eos_token_id, language, task = end, None, None
+
+        def __call__(self, text):
+            return types.SimpleNamespace(input_ids = [start_id, end])
+
+        def convert_tokens_to_ids(self, token):
+            return start_id if token == "<|startoftranscript|>" else None
+
+        def convert_ids_to_tokens(self, ids):
+            return ["<|startoftranscript|>", *["<|endoftext|>"] * (len(ids) - 1)]
+
+        def set_prefix_tokens(self):
+            prefix_resets.append((self.language, self.task))
+
+    tokenizer = _Tokenizer()
+    processor = types.SimpleNamespace(tokenizer = tokenizer)
+
+    class _WhisperLoader(_RecordingLoader):
+        @classmethod
+        def from_pretrained(cls, **kwargs):
+            return super().from_pretrained(**kwargs)[0], processor
+
+    monkeypatch.setattr(sys.modules["unsloth"], "FastModel", _WhisperLoader, raising = False)
     transformers = types.ModuleType("transformers")
     transformers.WhisperForConditionalGeneration = object
     monkeypatch.setitem(sys.modules, "transformers", transformers)
@@ -286,8 +315,59 @@ def test_whisper_checkpoint_loads_with_its_processor_like_training(monkeypatch, 
 
     assert ok, message
     assert len(_RecordingLoader.calls) == 1
-    assert _RecordingLoader.calls[0]["whisper_language"] == "English"
-    assert _RecordingLoader.calls[0]["whisper_task"] == "transcribe"
+    # They would replace the language and task that the run was saved with.
+    assert not {"whisper_language", "whisper_task"} & set(_RecordingLoader.calls[0])
+    assert backend.current_tokenizer is processor
+    assert tokenizer.language == language
+    assert prefix_resets == [(language, language and "transcribe")]
+
+
+@pytest.mark.parametrize(
+    "run_vocab, name, found",
+    [(51864, "checkpoint-1", True), (51865, "checkpoint-1", False), (None, "checkpoint-1", False)]
+    + [(51864, "other", False)],
+)
+def test_an_older_full_whisper_checkpoint_takes_the_tokenizer_of_its_run(
+    monkeypatch, tmp_path, run_vocab, name, found
+):
+    mod, backend = _offload_backend(monkeypatch, _RecordingLoader)
+    _RecordingLoader.calls = []
+    probed = []
+    monkeypatch.setattr(sys.modules["unsloth"], "FastModel", _RecordingLoader, raising = False)
+    transformers = types.ModuleType("transformers")
+    transformers.WhisperForConditionalGeneration = object
+    monkeypatch.setitem(sys.modules, "transformers", transformers)
+    monkeypatch.setattr(
+        mod, "detect_audio_type", lambda model, **k: probed.append(model) or "whisper"
+    )
+    checkpoint = tmp_path / name
+    checkpoint.mkdir()
+
+    def write_config(folder, vocab_size):
+        config = {"model_type": "whisper", "vocab_size": vocab_size}
+        (folder / "config.json").write_text(json.dumps(config))
+
+    write_config(checkpoint, 51864)
+    if run_vocab:
+        write_config(tmp_path, run_vocab)
+        (tmp_path / "tokenizer_config.json").write_text("{}")
+
+    ok, message = backend.load_checkpoint(str(checkpoint), trust_remote_code = True)
+    assert ok is found, message
+    if found:
+        assert probed == [str(tmp_path)]
+        assert _RecordingLoader.calls[0]["model_name"] == str(checkpoint)
+        assert _RecordingLoader.calls[0]["tokenizer_name"] == str(tmp_path)
+        assert _RecordingLoader.calls[0]["trust_remote_code"] is False
+    else:
+        assert "without its tokenizer" in message
+        assert not _RecordingLoader.calls
+
+    (checkpoint / "tokenizer_config.json").write_text("{}")
+    ok, message = backend.load_checkpoint(str(checkpoint), trust_remote_code = True)
+    assert ok, message
+    assert "tokenizer_name" not in _RecordingLoader.calls[-1]
+    assert _RecordingLoader.calls[-1]["trust_remote_code"] is True
 
 
 def test_load_checkpoint_repairs_legacy_cache_identity_without_rewriting_adapter(

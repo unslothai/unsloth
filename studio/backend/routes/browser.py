@@ -24,7 +24,7 @@ from urllib.parse import quote, urljoin, urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from auth.authentication import get_current_subject
 from core.inference.tools import (
@@ -37,6 +37,7 @@ from core.inference.tools import (
 from core.inference.web_access_policy import normalize_domain
 from loggers import get_logger
 from utils.account_context import current_account
+from utils.lazy_model import BaseModel
 from routes.browser_cookies import (
     clear_cookies,
     cookie_header,
@@ -448,6 +449,8 @@ _FRAME_HTML = r"""<!doctype html>
         };
         // URLs built from location point at this shell; map them to the page's site.
         const toPage = (url) => {
+          // vue-router joins location.protocol, "//" and location.host, which gives "about:///path" here.
+          if (cfg.url && /^about:\/\/\//.test(url.href)) return new URL(new URL(pageUrl).origin + url.href.slice(8)).href;
           if (!cfg.url || url.origin !== shellOrigin) return url.href;
           return new URL(url.pathname + url.search + url.hash, pageUrl).href;
         };
@@ -614,7 +617,7 @@ _FRAME_HTML = r"""<!doctype html>
             let next = raw !== null ? resolve(raw) : null;
             // A router that builds its URL from location.pathname gets "srcdoc": put the page's path back.
             // Next.js cuts location.href past "about://" and gets "cdoc", which its state keeps for Back.
-            const fromShell = raw !== null && (/^(?:about:)?srcdoc(?=[?#]|$)/.exec(raw) || /^\/?cdoc(?=[?#]|$)/.exec(raw));
+            const fromShell = raw !== null && (/^(?:about:(?:\/\/)?)?srcdoc(?=[?#]|$)/.exec(raw) || /^\/?cdoc(?=[?#]|$)/.exec(raw));
             if (fromShell && cfg.url) {
               const page = new URL(pageUrl);
               const path = page.pathname + raw.slice(fromShell[0].length);

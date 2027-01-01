@@ -9,6 +9,7 @@ from utils.datasets import format_and_template_dataset, llm_assist
 
 HELPER_SENTENCE = "Solve the math problem shown in the image."
 GENERIC_SENTENCE = "Describe this image in detail."
+PICTURE_QUESTION = "Answer the question in this image."
 
 
 @pytest.fixture(autouse = True)
@@ -94,14 +95,14 @@ def test_structured_input_column_is_not_used_as_the_question():
     assert [_turns(sample) for sample in out] == [(HELPER_SENTENCE, a) for a in answers]
 
 
-def test_missing_question_value_uses_the_generic_instruction():
+def test_missing_question_value_asks_for_the_question_in_the_picture():
     questions = ["Find x in the triangle.", None]
     answers = ["x = 42", "3"]
     out = _format({"problem": questions, "answer": answers})
 
     assert [_turns(sample) for sample in out] == [
         (questions[0], answers[0]),
-        (GENERIC_SENTENCE, answers[1]),
+        (PICTURE_QUESTION, answers[1]),
     ]
 
 
@@ -111,7 +112,7 @@ def test_later_question_value_is_kept_when_the_first_is_missing():
     out = _format({"problem": questions, "answer": answers})
 
     assert [_turns(sample) for sample in out] == [
-        (GENERIC_SENTENCE, answers[0]),
+        (PICTURE_QUESTION, answers[0]),
         (questions[1], answers[1]),
     ]
 
@@ -137,4 +138,43 @@ def test_mathvista_keeps_choices_in_the_question():
     assert [_turns(sample) for sample in out] == [
         (questions[0] + "\nChoices:\n97\n102\n107\n122", "97"),
         (questions[1], "1000"),
+    ]
+
+
+def test_an_answer_column_with_a_prefix_is_found():
+    rows = {
+        "question_type": ["none", "none"],
+        "multiple_choice_answer": ["down", "red"],
+        "question": ["Where is he looking?", "What color is it?"],
+    }
+    assert [_turns(row) for row in _format(rows)] == [
+        ("Where is he looking?", "down"),
+        ("What color is it?", "red"),
+    ]
+
+
+@pytest.mark.parametrize("empty", ["", "  ", None])
+def test_a_split_whose_questions_are_all_in_the_pictures_asks_for_answers(empty):
+    rows = {"question": [empty, ""], "answer": ["D", "11.8"]}
+    assert [_turns(row) for row in _format(rows)] == [
+        (PICTURE_QUESTION, "D"),
+        (PICTURE_QUESTION, "11.8"),
+    ]
+
+
+def test_a_filled_prompt_wins_over_an_empty_question():
+    prompts = ["Read the sign.", "Read the other sign."]
+    rows = {"question": ["", ""], "prompt": prompts, "answer": ["5", "C"]}
+    assert [_turns(row) for row in _format(rows)] == list(zip(prompts, ["5", "C"]))
+
+
+@pytest.mark.parametrize(
+    "question_col, text_col",
+    [("prompt", "caption"), ("instruction", "text"), ("question", "caption")],
+)
+def test_a_caption_with_an_empty_prompt_is_still_a_caption(question_col, text_col):
+    rows = {question_col: ["Name the color.", ""], text_col: ["red", "a dark red square"]}
+    assert [_turns(row) for row in _format(rows)] == [
+        ("Name the color.", "red"),
+        (GENERIC_SENTENCE, "a dark red square"),
     ]

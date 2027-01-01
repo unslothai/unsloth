@@ -2263,6 +2263,8 @@ class _CUDAGraphs:
     def __init__(self, agent):
         import torch
 
+        from core.inference.diffusion_memory import cuda_mem_get_info
+
         self.agent = agent
         # transformers 4.x wraps ModernBERT parts in torch.compile on CUDA, which cannot run under capture.
         config = getattr(getattr(agent.model, "encoder", None), "config", None)
@@ -2274,7 +2276,7 @@ class _CUDAGraphs:
         self.pool_bytes = 0
         # The allocator caches blocks per stream, so a new stream per capture would strand them.
         self.stream = torch.cuda.Stream(agent.device)
-        free, _ = torch.cuda.mem_get_info(agent.device)
+        free, _ = cuda_mem_get_info(agent.device)
         self.max_pool_bytes = min(1 << 30, free // 10)
 
     @staticmethod

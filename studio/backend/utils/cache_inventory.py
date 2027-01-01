@@ -1013,22 +1013,17 @@ def _nested_active_roots(definition: CacheDefinition, measured: list[Path]) -> l
     return nested
 
 
-def _system_disk_device():
-    try:
-        return Path(os.path.abspath(os.sep)).stat().st_dev
-    except OSError:
-        return None
-
-
 def _system_disk_occupancy(occupancy: _OccupancyLedger) -> int:
-    from utils.system_disk import _SAME_POOL_SLACK
+    from utils.system_disk import _SAME_POOL_SLACK, _device, system_disk_path
 
-    device = _system_disk_device()
-    total = occupancy.by_device.get(device, 0)
-    if device is None:
-        return 0
+    path = Path(system_disk_path())
     try:
-        system = shutil.disk_usage(os.path.abspath(os.sep))
+        device = _device(path)
+    except OSError:
+        return 0
+    total = occupancy.by_device.get(device, 0)
+    try:
+        system = shutil.disk_usage(path)
     except (OSError, ValueError):
         return total
     for other, size in occupancy.by_device.items():

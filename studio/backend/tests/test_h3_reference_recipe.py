@@ -616,6 +616,19 @@ def test_resampler_memory_does_not_scale_with_the_rate_ratio(rate):
     assert _Largest.largest < 64 * 2**20
 
 
+@pytest.mark.parametrize("rate", [8000, 32000, 44100, 48000, 44101, 192000])
+@pytest.mark.parametrize("channels", [1, 2, 6])
+def test_an_install_without_pytorch_prepares_the_same_sound(monkeypatch, rate, channels):
+    from core.inference import torch_free
+
+    raw = np.random.default_rng(1).normal(0, 0.2, (rate + 115, channels)).astype(np.float32)
+    full, _ = VM.conform_h3_reference_audio(raw, rate)
+    monkeypatch.setattr(torch_free, "torch_absent", lambda: True)
+    light, light_rate = VM.conform_h3_reference_audio(raw, rate)
+    assert light_rate == 32000 and light.shape == full.shape == (32000, 2)
+    assert np.abs(light - full).max() < 1e-6
+
+
 def test_output_audio_is_limited_and_trimmed():
     quiet = 0.05 * torch.randn(2, 170000)
     out = VM.h3_output_audio(quiet, 32000, 24, 124)

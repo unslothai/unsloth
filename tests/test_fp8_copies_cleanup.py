@@ -64,6 +64,15 @@ def test_only_older_weights_of_the_same_request_go(tmp_path):
     assert [p for p in os.listdir(tmp_path) if copies.PARTIAL in p] == []
 
 
+def test_copies_with_and_without_the_trained_head_both_stay(tmp_path):
+    new, plain = ("m-fp8-row-222222222222" + mark for mark in ("-classifier", ""))
+    new, plain = _copy(tmp_path, new), _copy(tmp_path, plain)
+    old = _copy(tmp_path, "m-fp8-row-111111111111-classifier")
+    assert copies.remove_replaced(str(new), "m-fp8-row-") == [str(old)]
+    assert copies.remove_replaced(str(plain), "m-fp8-row-") == []
+    assert new.is_dir() and plain.is_dir()
+
+
 def test_model_names_that_look_like_a_mode_or_a_partial(tmp_path):
     new = _copy(tmp_path, "m-fp8-row-v2-fp8-row-222222222222")
     old = _copy(tmp_path, "m-fp8-row-v2-fp8-row-111111111111")

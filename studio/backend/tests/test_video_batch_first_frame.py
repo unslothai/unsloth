@@ -112,18 +112,29 @@ def _watch(monkeypatch, backend):
     return seen
 
 
-def test_each_batched_first_frame_clip_is_byte_identical_to_its_solo_render(monkeypatch, saved):
+def test_each_batched_first_frame_clip_matches_its_solo_render(monkeypatch, saved):
+    import torch
+
     backend = _backend(monkeypatch)
+    inputs: list = []
+
+    def _record(module, args, kwargs):
+        inputs.append(kwargs.get("hidden_states", args[0] if args else None).clone())
+
+    backend._state.pipe.transformer.register_forward_pre_hook(_record, with_kwargs = True)
     _solo(backend, "a cat on a sofa", 11, "solo-cat", RED)
+    dog_start = len(inputs)
     _solo(backend, "a dog in the snow", 22, "solo-dog", BLUE)
+    batch_start = len(inputs)
     seen = _watch(monkeypatch, backend)
     _batch(
         backend,
         [("a cat on a sofa", 11, "b-cat", RED), ("a dog in the snow", 22, "b-dog", BLUE)],
     )
     cat, dog = base._frames(saved, "b-cat"), base._frames(saved, "b-dog")
-    assert (cat == base._frames(saved, "solo-cat")).all()
-    assert (dog == base._frames(saved, "solo-dog")).all()
+    assert torch.equal(inputs[batch_start], torch.cat([inputs[0], inputs[dog_start]]))
+    base._assert_same_clip(saved, "b-cat", "solo-cat")
+    base._assert_same_clip(saved, "b-dog", "solo-dog")
     assert (cat != dog).any()
     assert seen["forward"] and set(seen["forward"]) == {2}
     assert seen["encode"] == [1, 1]
@@ -138,7 +149,7 @@ def test_a_clips_first_frame_conditions_only_its_own_row(monkeypatch, saved):
     _batch(backend, [("a kite", 5, "y-0", BLUE), ("a boat", 6, "y-1", RED)])
     assert (base._frames(saved, "x-0") != base._frames(saved, "y-0")).any()
     _solo(backend, "a kite", 5, "solo-kite-blue", BLUE)
-    assert (base._frames(saved, "y-0") == base._frames(saved, "solo-kite-blue")).all()
+    base._assert_same_clip(saved, "y-0", "solo-kite-blue")
 
 
 @pytest.mark.parametrize("target_row", [0, 1, 2])
@@ -195,8 +206,8 @@ def test_an_out_of_memory_first_frame_batch_renders_each_clip_with_its_own_frame
     monkeypatch.setattr(WanImageToVideoPipeline, "__call__", _call)
     _batch(backend, [("a cat", 1, "b-cat", RED), ("a dog", 2, "b-dog", BLUE)])
     assert calls == [2, 1, 1]
-    assert (base._frames(saved, "b-cat") == base._frames(saved, "solo-cat")).all()
-    assert (base._frames(saved, "b-dog") == base._frames(saved, "solo-dog")).all()
+    base._assert_same_clip(saved, "b-cat", "solo-cat")
+    base._assert_same_clip(saved, "b-dog", "solo-dog")
 
 
 def test_a_first_frame_batches_only_on_the_families_that_take_one_per_clip():

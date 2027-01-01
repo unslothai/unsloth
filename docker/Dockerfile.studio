@@ -28,13 +28,19 @@ ARG BASE_IMAGE=unsloth/unsloth:core
 # labextension (runtime stays Node-free). Uses the base's bundled jlpm+jupyterlab.
 FROM ${BASE_IMAGE} AS labext-builder
 ENV DEBIAN_FRONTEND=noninteractive
-# JupyterLab 4.6 needs Node >=20; Ubuntu 24.04 ships 18, so pull Node 20 LTS from
-# NodeSource. This stage is thrown away, so the apt sources never reach runtime.
+# JupyterLab 4.6 needs Node >=20; Ubuntu 24.04 ships 18, so take Node 20 LTS from nodejs.org, checked against its sha256.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl gnupg git \
- && curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
- && apt-get install -y --no-install-recommends nodejs \
- && rm -rf /var/lib/apt/lists/*
+ && apt-get install -y --no-install-recommends ca-certificates curl git \
+ && rm -rf /var/lib/apt/lists/* \
+ && case "$(dpkg --print-architecture)" in \
+        amd64) NODE=x64; SUM=19e56f0825510207dd904f087fe52faa0a4eb6b2aab5f0ea7a33830d04888b8b ;; \
+        arm64) NODE=arm64; SUM=47ef73d543ecf6eb19435f6c03a0ac4809b3bf0dd6b26c7c571efc2a6572a74d ;; \
+        *) echo "ERROR: no Node archive for this architecture" >&2; exit 1 ;; \
+    esac \
+ && curl -fsSL -o /tmp/node.tar.gz "https://nodejs.org/dist/v20.20.2/node-v20.20.2-linux-${NODE}.tar.gz" \
+ && echo "${SUM}  /tmp/node.tar.gz" | sha256sum -c - \
+ && tar -xzf /tmp/node.tar.gz -C /usr/local --strip-components=1 --no-same-owner \
+ && rm /tmp/node.tar.gz
 COPY jupyter/unsloth_labext /opt/labext-src
 RUN cd /opt/labext-src \
  && /opt/unsloth-venv/bin/jlpm install --immutable \
@@ -112,8 +118,11 @@ COPY studio_home.sh /usr/local/bin/unsloth-studio-home
 #
 # fetch+checkout FETCH_HEAD, not `clone --branch`: CI passes a commit SHA.
 #
+# uv_wait.py: install.sh takes only PyPI packages public for 3 days, or named by the pins in the files listed.
+#
 # UNSLOTH_ALLOW_CPU=1 is inline for install.sh only: the build has no GPU, and the image ENV must not carry it (see above).
-RUN set -eux \
+RUN --mount=type=bind,source=uv_wait.py,target=/tmp/uv_wait.py \
+    set -eux \
  && case "${TARGETARCH:-amd64}" in \
         amd64) TORCH_FAMILY="cu128"; AUDIO_CPP_ACCELERATOR="cuda" ;; \
         arm64) TORCH_FAMILY="cu128"; AUDIO_CPP_ACCELERATOR="auto" ;; \
@@ -135,7 +144,8 @@ RUN set -eux \
     UNSLOTH_AUDIO_CPP_ACCELERATOR="${AUDIO_CPP_ACCELERATOR}" \
     UNSLOTH_PYTHON=3.12 \
     UNSLOTH_ALLOW_CPU=1 \
-    bash install.sh --local \
+    python3 /tmp/uv_wait.py install.sh pyproject.toml studio/install_python_stack.py studio/backend/requirements/*.txt \
+        "git+https://github.com/unslothai/unsloth-zoo@${UNSLOTH_STUDIO_ZOO_REF}" -- bash install.sh --local \
     # Fail loud unless the Studio venv torch EXACTLY matches the base (version AND
     # CUDA family) before the dedup symlinks their CUDA libs. Compare to the base's
     # own torch (no hardcoded version); metadata only (QEMU arm64 can't import torch).
@@ -157,6 +167,7 @@ RUN set -eux \
           "${UNSLOTH_STUDIO_HOME}/src/studio/frontend/node_modules" \
           "${UV_CACHE_DIR:-${UNSLOTH_STUDIO_HOME}/cache/uv}" \
           /root/.cache \
+          /root/.npm \
     # Stage the Studio venv's NVRTC like the base (.cu128.orig default + .cu13
     # alias, retargeted per device by select_cuda_jit_tools). Both arches.
  && for NVRTC_DIR in "${UNSLOTH_STUDIO_HOME}"/unsloth_studio/lib/python*/site-packages/nvidia/cuda_nvrtc/lib; do \

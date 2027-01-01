@@ -53,12 +53,12 @@ export function mirrorNpuDownload(
       return;
     }
     report();
-    // A stalled transfer needs samples for the speed estimate to decay.
+    // Samples let the speed of a stalled transfer decay.
     timer ??= setInterval(report, REPORT_MS);
   };
   return {
     sized: ({ bytes_total, total_files }) => {
-      // Lemonade reports per-file sizes, not the model total.
+      // Lemonade reports sizes per file, not the total.
       if (bytes_total && total_files === undefined && bytes_total !== total) {
         total = bytes_total;
         publish();

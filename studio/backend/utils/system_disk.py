@@ -3,6 +3,7 @@
 
 import os
 import shutil
+import sys
 import threading
 import time
 from pathlib import Path
@@ -12,6 +13,42 @@ from typing import Optional
 _SAME_POOL_SLACK = 1 << 30
 _TTL_S = 30.0
 _FIRST_WAIT_S = 0.5
+
+
+def _readonly_linux_root(root: str) -> bool:
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        return bool(os.statvfs(root).f_flag & os.ST_RDONLY)
+    except OSError:
+        return False
+
+
+def _writable_volume(root: str) -> str:
+    for candidate in (os.path.expanduser("~"), "/var/home", "/var"):
+        if not os.path.isdir(candidate):
+            continue
+        try:
+            cand_st = os.statvfs(candidate)
+        except OSError:
+            continue
+        if not (cand_st.f_flag & os.ST_RDONLY) and cand_st.f_blocks > 0:
+            return candidate
+    return root
+
+
+def system_disk_path() -> str:
+    root = os.path.abspath(os.sep)
+    return _writable_volume(root) if _readonly_linux_root(root) else root
+
+
+def system_disk_usage():
+    import psutil
+
+    root = os.path.abspath(os.sep)
+    if not _readonly_linux_root(root):
+        return psutil.disk_usage(root)
+    return _cached_usage(None, lambda: psutil.disk_usage(_writable_volume(root)))
 
 
 def _hub_cache() -> Optional[Path]:
@@ -46,7 +83,7 @@ def models_disk_usage(cache: Optional[Path] = None) -> Optional[dict]:
         return None
     try:
         target, device = _locate(Path(os.path.realpath(cache)))
-        root = Path(os.path.abspath(os.sep))
+        root = Path(system_disk_path())
         if device == _device(root):
             return None
         usage = shutil.disk_usage(target)
@@ -77,11 +114,16 @@ def _cache_key() -> str:
         return "default"
 
 
-def _probe(key: str) -> None:
-    reading = models_disk_usage()
-    with _lock:
-        _probes.pop(key, None)
-        _readings[key] = (time.monotonic(), reading)
+def _probe(key, read) -> None:
+    try:
+        reading = read()
+        with _lock:
+            _readings[key] = (time.monotonic(), reading)
+    except (OSError, ValueError):
+        pass
+    finally:
+        with _lock:
+            _probes.pop(key, None)
 
 
 def expire_models_disk_reading() -> None:
@@ -91,13 +133,16 @@ def expire_models_disk_reading() -> None:
 
 
 def cached_models_disk_usage() -> Optional[dict]:
+    return _cached_usage(_cache_key(), models_disk_usage)
+
+
+def _cached_usage(key, read):
     """Probe off-thread: NFS/SMB statvfs can hang."""
-    key = _cache_key()
     with _lock:
         at, reading = _readings.get(key, (None, None))
         if key in _probes or (at is not None and time.monotonic() - at < _TTL_S):
             return reading
-        probe = threading.Thread(target = _probe, args = (key,), daemon = True)
+        probe = threading.Thread(target = _probe, args = (key, read), daemon = True)
         _probes[key] = probe
     probe.start()
     probe.join(_FIRST_WAIT_S)

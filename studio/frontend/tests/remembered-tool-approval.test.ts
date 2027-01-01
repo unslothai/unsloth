@@ -72,6 +72,7 @@ test("a different chat, unmatched tool, unscoped call, or consent-only tool stay
     { toolName: "terminal" },
     { toolName: "computer" },
     { quoted: true },
+    { paidPicture: { model: "GPT Image", provider: "OpenAI", limit: 10 } },
     { imageDisclosure: { size_bytes: 1, server: "remote", tool: "view", destination: "remote" } },
   ]) {
     const { apply, requests, runtime } = harness(overrides);

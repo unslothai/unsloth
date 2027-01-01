@@ -7,30 +7,24 @@ import { CodeSourceView } from "@/components/code-source-view";
 import { DocumentView, documentKind, isMarkdown, sheetDelimiter } from "@/components/file-viewer";
 import { MarkdownPreview } from "@/components/markdown/markdown-preview";
 import { Button } from "@/components/ui/button";
-import { MediaViewer, ScaleMenu } from "@/components/media-viewer";
+import { MediaViewer, ScaleMenu, type ViewerEditor } from "@/components/media-viewer";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { audioModelLabel } from "@/features/audio/audio-workspace-utils";
-import { Waveform } from "@/features/audio/components/waveform";
-import { formatSeconds } from "@/features/audio/components/waveform-peaks";
 import { ArtifactHtmlFrame } from "@/features/chat";
 import { type TranslationKey, useLocale, useT } from "@/i18n";
 import { MessageCircleIcon } from "@/lib/hugeicons-derived";
 import { toast } from "@/lib/toast";
 import { useBlocker } from "@tanstack/react-router";
 import { cn } from "@/lib/utils";
-import { Download01Icon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import {
   type LibraryItem,
   addLibraryItemToProject,
   errorMessage,
   fetchLibraryText,
+  fetchLibraryThumbnail,
   writeLibraryText,
 } from "../api";
-import { audioDetail, audioWorkflow } from "../audio-items";
-import { stopLibraryAudio } from "../audio-playback";
 import {
   fileKind,
   hasImagePreview,
@@ -41,7 +35,7 @@ import {
 } from "../file-kind";
 import { formatCardTime, formatSize } from "../format";
 import { type EmbeddedBody, fileExtension, hasOwnFile, itemVersion } from "../file-name";
-import { useLibraryAudioPeaks, useLibraryDocument, useLibraryPreviewUrl } from "../hooks";
+import { useLibraryDocument, useLibraryPreviewUrl } from "../hooks";
 import { useLibraryOrigin } from "../origin";
 import { type NoteFormat, type NoteReadOnlyReason, encodeNote } from "../note-text";
 import { canReveal, revealInFolder, useRevealLabel } from "../reveal";
@@ -59,7 +53,6 @@ type Body =
   | "text"
   | "markdown"
   | "document"
-  | "audio"
   | "video"
   | "model"
   | "none";
@@ -93,7 +86,7 @@ function bodyFor(item: LibraryItem): Body {
   if (documentKind(ownName(item), item.contentType)) return "document";
   const kind = fileKind(item);
   if (kind === "web") return "web";
-  if (kind === "audio" || kind === "video") return kind;
+  if (kind === "video") return kind;
   if (isMarkdown(ownName(item), item.contentType)) return "markdown";
   return isTextPreviewable(item) ? "text" : "none";
 }
@@ -243,43 +236,6 @@ function NoPreview({
   );
 }
 
-function RunStrip({
-  item,
-  run,
-  onOpenItem,
-  onDownloadRun,
-}: {
-  item: LibraryItem;
-  run: LibraryItem[];
-  onOpenItem: (id: string) => void;
-  onDownloadRun: () => void;
-}) {
-  const t = useT();
-  return (
-    <div className="flex flex-col gap-2">
-      <p className="text-ui-12 text-muted-foreground">{t("library.audio.fromRun")}</p>
-      <div className="flex flex-wrap items-center gap-1.5">
-        {run.map((clip) => (
-          <Button
-            key={clip.id}
-            variant={clip.id === item.id ? "secondary" : "ghost"}
-            size="sm"
-            aria-pressed={clip.id === item.id}
-            className="rounded-full px-3"
-            onClick={() => clip.id !== item.id && onOpenItem(clip.id)}
-          >
-            {audioDetail(clip) ?? clip.name}
-          </Button>
-        ))}
-        <Button variant="outline" size="sm" className="ml-auto rounded-full px-3" onClick={onDownloadRun}>
-          <HugeiconsIcon icon={Download01Icon} strokeWidth={1.75} className="size-4" />
-          {t("library.audio.downloadRun")}
-        </Button>
-      </div>
-    </div>
-  );
-}
-
 function ViewButton({
   label,
   active,
@@ -323,9 +279,6 @@ function PreviewBody({
   mediaFailed,
   onMediaError,
   onDownload,
-  run,
-  onOpenItem,
-  onDownloadRun,
 }: {
   item: LibraryItem;
   itemText: ItemText;
@@ -337,18 +290,18 @@ function PreviewBody({
   mediaFailed: boolean;
   onMediaError: () => void;
   onDownload?: () => void;
-  run: LibraryItem[];
-  onOpenItem: (id: string) => void;
-  onDownloadRun: () => void;
 }) {
   const t = useT();
   const body = viewFor(item, showCode);
   const embedded: EmbeddedBody | null =
-    !mediaFailed && (body === "image" || body === "audio" || body === "video") ? body : null;
+    !mediaFailed && (body === "image" || body === "video") ? body : null;
   const { url, error: urlError, retry } = useLibraryPreviewUrl(item, embedded);
   const doc = useLibraryDocument(item, body === "document");
-  const peaks = useLibraryAudioPeaks(item, body === "audio" && !mediaFailed);
-  const draftFile = useMemo(() => (draft === null ? null : new Blob([draft])), [draft]);
+  const documentDraft = body === "document" ? draft : null;
+  const draftFile = useMemo(
+    () => (documentDraft === null ? null : new Blob([documentDraft])),
+    [documentDraft],
+  );
   const handleMediaError = () => {
     if (!retry()) onMediaError();
   };
@@ -398,21 +351,6 @@ function PreviewBody({
             />
           </div>
         </Zoomed>
-      );
-    case "audio":
-      return (
-        <div className="m-auto flex w-full max-w-2xl flex-col gap-6 px-6">
-          <Waveform
-            peaks={peaks}
-            durationS={item.audio?.durationS ?? null}
-            src={url}
-            label={item.name}
-            onError={handleMediaError}
-          />
-          {run.length > 1 && (
-            <RunStrip item={item} run={run} onOpenItem={onOpenItem} onDownloadRun={onDownloadRun} />
-          )}
-        </div>
       );
     case "video":
       return (
@@ -489,28 +427,42 @@ function PreviewBody({
   }
 }
 
+const NO_PICTURES: readonly LibraryItem[] = [];
+
 export function LibraryPreview({
   item,
   onOpenChange,
   onChat,
   onDownload,
   onToggleFavorite,
+  onEdit,
+  editor,
   onDelete,
   onSaved,
-  run = [],
+  pictures = NO_PICTURES,
   onOpenItem,
-  onDownloadRun,
+  onRename,
+  tools,
+  extra,
+  moreItems,
+  atHome = false,
 }: {
   item: LibraryItem | null;
   onOpenChange: (open: boolean) => void;
   onChat: (item: LibraryItem) => void;
   onDownload: (item: LibraryItem) => void;
   onToggleFavorite: (item: LibraryItem) => void;
+  onEdit: (item: LibraryItem, prompt?: string, references?: string[]) => void;
+  editor: (item: LibraryItem) => ViewerEditor;
   onDelete: (item: LibraryItem) => void;
   onSaved: () => void;
-  run?: LibraryItem[];
+  pictures?: readonly LibraryItem[];
   onOpenItem: (id: string) => void;
-  onDownloadRun: (items: LibraryItem[]) => void;
+  onRename: (item: LibraryItem, name: string) => void;
+  tools?: ReactNode;
+  extra?: ReactNode;
+  moreItems?: ReactNode;
+  atHome?: boolean;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -563,12 +515,7 @@ export function LibraryPreview({
   const pageScale = item !== null && zoom?.itemId === item.id ? zoom.scale : 1;
   const revealLabel = useRevealLabel();
   const originOf = useLibraryOrigin();
-  const origin = item ? originOf(item) : null;
-  // The preview has its own player: a card left playing would talk over it.
-  const open = item !== null;
-  useEffect(() => {
-    if (open) stopLibraryAudio();
-  }, [open]);
+  const origin = item && !atHome ? originOf(item) : null;
 
   async function trySave(): Promise<string | null> {
     if (!item || draft === null || !unsaved) return null;
@@ -635,42 +582,64 @@ export function LibraryPreview({
     onOpenChange(false);
   }
 
-  const workflow = item && audioWorkflow(item);
   const meta = item
     ? [
         item.threadId
           ? t("library.preview.fromChat")
-          : workflow
-            ? workflow.label
-            : t(
-                modelLabelKey(item) ??
-                  (item.source === "generated" ? "library.toolbar.generated" : "library.toolbar.uploaded"),
-              ),
+          : t(
+              modelLabelKey(item) ??
+                (item.source === "generated" ? "library.toolbar.generated" : "library.toolbar.uploaded"),
+            ),
         item.threadId ? item.threadTitle : null,
-        ...(item.audio
-          ? [
-              audioDetail(item),
-              item.audio.durationS ? formatSeconds(item.audio.durationS) : null,
-              item.audio.model ? audioModelLabel(item.audio.model) : null,
-            ]
-          : []),
         formatSize(item.sizeBytes, locale, t),
         formatCardTime(item.updatedAt, locale),
       ].filter(Boolean)
     : [];
   const download = item && isFileItem(item) ? () => void saveThen(() => onDownload(item)) : undefined;
   const media = (body === "image" || body === "video") && !mediaFailed;
+  const [variant, setVariant] = useState<"card" | "lightbox">("card");
+  const wanted = item ? (media ? "lightbox" : "card") : variant;
+  if (wanted !== variant) setVariant(wanted);
+  const at = item && (body === "image" || body === "video") ? pictures.findIndex((picture) => picture.id === item.id) : -1;
+  const thumbnails = useMemo(
+    () =>
+      pictures.map((picture) => ({
+        id: picture.id,
+        label: picture.name,
+        load: () => fetchLibraryThumbnail(picture),
+      })),
+    [pictures],
+  );
+  const gallery =
+    at >= 0 && pictures.length > 1
+      ? {
+          onPrevious: at > 0 ? () => onOpenItem(pictures[at - 1].id) : undefined,
+          onNext: at < pictures.length - 1 ? () => onOpenItem(pictures[at + 1].id) : undefined,
+          items: thumbnails,
+          onPick: onOpenItem,
+        }
+      : undefined;
 
   return (
     <MediaViewer
       open={item !== null}
       onOpenChange={(open) => void handleOpenChange(open)}
       title={item?.name ?? ""}
+      onRename={item ? (name) => onRename(item, name) : undefined}
       meta={meta.join(" · ")}
+      mark={
+        item?.unfinished ? { label: t("imageEdit.unfinished"), hint: t("imageEdit.unfinishedHint") } : undefined
+      }
       media={media}
+      variant={wanted}
+      itemKey={item?.id}
+      gallery={gallery}
       flush={true}
+      editor={item && body === "image" ? editor(item) : undefined}
       focusDialog={item?.sizeBytes === 0 && isEditable(item) && body === "markdown"}
       noun={media ? body : "file"}
+      tools={tools}
+      moreItems={moreItems}
       onKeyDown={(event) => {
         const saveKey = event.code === "KeyS" || event.key.toLowerCase() === "s";
         if ((event.metaKey || event.ctrlKey) && saveKey) {
@@ -680,6 +649,7 @@ export function LibraryPreview({
       }}
       extra={
         <>
+          {extra}
           {item && ZOOMABLE.has(body) && (
             <ScaleMenu
               value={pageScale}
@@ -725,6 +695,7 @@ export function LibraryPreview({
                 onClick: () => void saveThen(() => onChat(item)),
               },
               onDownload: download,
+              onEdit: body === "image" && !mediaFailed ? (prompt, references) => onEdit(item, prompt, references) : undefined,
               viewOriginal: origin
                 ? { label: t(origin.label), onClick: () => void saveThen(origin.open) }
                 : undefined,
@@ -760,9 +731,6 @@ export function LibraryPreview({
           mediaFailed={mediaFailed}
           onMediaError={() => setBrokenMedia(version)}
           onDownload={download}
-          run={run}
-          onOpenItem={onOpenItem}
-          onDownloadRun={() => onDownloadRun(run)}
         />
       )}
       <UnsavedChangesDialog

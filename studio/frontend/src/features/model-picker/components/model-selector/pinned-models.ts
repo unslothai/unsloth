@@ -107,11 +107,6 @@ function readPinned(): string[] {
 
 function writePinned(pinned: string[]): void {
   mirrorPins("pinned", pinned);
-  try {
-    localStorage.setItem(KEY, JSON.stringify(pinned));
-  } catch {
-    // Ignore unavailable storage: the server has them.
-  }
 }
 
 let dragSnapshot: string[] | null = null;
@@ -125,11 +120,14 @@ function sameOrder(a: readonly string[], b: readonly string[]): boolean {
 interface PinnedModelsState {
   pinned: string[];
   togglePinned: (repoId: string, quant?: string) => void;
+  unpinKeys: (keys: readonly string[]) => void;
   /** Also drops per-quant pins, else impossible to unpin. */
   unpinRepo: (repoId: string) => void;
   toggleRepoPinned: (repoId: string) => void;
   replacePinned: (fromKey: string, toKey: string) => void;
   movePinned: (fromKey: string, toKey: string) => void;
+  /** Moves every pin behind one row. */
+  movePinnedKeys: (keys: readonly string[], targetKey: string, edge: "top" | "bottom") => void;
   moveRepoPinned: (fromId: string, targetId: string, edge: "top" | "bottom") => void;
   beginPinnedDrag: () => void;
   /** Only the first of drop and dragend decides. */
@@ -144,6 +142,13 @@ export const usePinnedModelsStore = create<PinnedModelsState>((set, get) => ({
       const next = state.pinned.includes(key)
         ? state.pinned.filter((id) => id !== key)
         : [key, ...state.pinned];
+      writePinned(next);
+      return { pinned: next };
+    }),
+  unpinKeys: (keys) =>
+    set((state) => {
+      const next = state.pinned.filter((key) => !keys.includes(key));
+      if (next.length === state.pinned.length) return state;
       writePinned(next);
       return { pinned: next };
     }),
@@ -182,6 +187,20 @@ export const usePinnedModelsStore = create<PinnedModelsState>((set, get) => ({
       const next = [...state.pinned];
       next.splice(to, 0, ...next.splice(from, 1));
       if (dragSnapshot === null) writePinned(next);
+      return { pinned: next };
+    }),
+  movePinnedKeys: (keys, targetKey, edge) =>
+    set((state) => {
+      const next = state.pinned.filter((key) => !keys.includes(key));
+      const target = next.indexOf(targetKey);
+      if (target < 0) return state;
+      next.splice(
+        edge === "bottom" ? target + 1 : target,
+        0,
+        ...state.pinned.filter((key) => keys.includes(key)),
+      );
+      if (sameOrder(state.pinned, next)) return state;
+      writePinned(next);
       return { pinned: next };
     }),
   moveRepoPinned: (fromId, targetId, edge) =>
@@ -229,16 +248,16 @@ export const usePinnedModelsStore = create<PinnedModelsState>((set, get) => ({
     }),
 }));
 
-onPinsRestored("pinned", () =>
-  usePinnedModelsStore.setState({ pinned: readPinned() }),
-);
+function reloadPinned(): void {
+  const next = readPinned();
+  if (dragSnapshot !== null) dragExternalOrder = next;
+  usePinnedModelsStore.setState({ pinned: next });
+}
+
+onPinsRestored("pinned", reloadPinned);
 
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (event) => {
-    if (event.key === KEY || event.key === null) {
-      const next = readPinned();
-      if (dragSnapshot !== null) dragExternalOrder = next;
-      usePinnedModelsStore.setState({ pinned: next });
-    }
+    if (event.key === KEY || event.key === null) reloadPinned();
   });
 }

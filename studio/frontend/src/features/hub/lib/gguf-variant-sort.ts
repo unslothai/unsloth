@@ -26,12 +26,12 @@ export function ggufVariantDownloadSizeBytes(
 
 type GgufVariantTransfer = Pick<
   GgufVariantDetail,
-  "download_size_bytes" | "size_bytes" | "download_remaining_bytes" | "partial"
+  "download_size_bytes" | "size_bytes" | "download_remaining_bytes" | "partial" | "downloaded"
 >;
 
 export function ggufVariantTransferBytes(variant: GgufVariantTransfer): number {
   const total = ggufVariantDownloadSizeBytes(variant);
-  if (!variant.partial) return total;
+  if (variant.downloaded && !variant.partial) return total;
   const remaining = variant.download_remaining_bytes;
   return typeof remaining === "number" && remaining >= 0 ? remaining : total;
 }
@@ -88,12 +88,23 @@ export function ggufVariantDownloadStatusRank(
 
 export function sortDownloadableGgufVariants(
   variants: readonly GgufVariantDetail[],
-  resources: GgufFitInput,
+  resources: GgufFitInput & { defaultVariant?: string | null },
 ): GgufVariantDetail[] {
+  // Until /api/system has answered, every quant looks too large and the smallest would lead.
+  const memoryKnown = [resources.gpuGb, resources.systemRamGb, resources.audioCppCardGb].some(
+    (gb) => (gb ?? 0) > 0,
+  );
+  const isDefault = (variant: GgufVariantDetail) =>
+    Boolean(resources.defaultVariant) &&
+    ggufVariantsMatch(variant.quant, resources.defaultVariant);
   return [...variants].sort((a, b) => {
     const statusDelta =
       ggufVariantDownloadStatusRank(a) - ggufVariantDownloadStatusRank(b);
     if (statusDelta !== 0) return statusDelta;
+    if (!memoryKnown) {
+      const defaultDelta = Number(isDefault(b)) - Number(isDefault(a));
+      return defaultDelta || b.size_bytes - a.size_bytes;
+    }
     return compareGgufVariantFitAndSize(a, b, resources);
   });
 }

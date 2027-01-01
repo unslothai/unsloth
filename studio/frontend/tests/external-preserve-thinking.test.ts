@@ -8,13 +8,14 @@ import ts from "./helpers/typescript.mjs";
 import { registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
-const { providerModelReplaysReasoning, providerSupportsPreserveThinking } = await import("../src/features/chat/provider-capabilities.ts");
+const { getExternalReasoningCapabilities, providerModelReplaysReasoning, providerSupportsPreserveThinking, thinkingIsOff } = await import("../src/features/chat/provider-capabilities.ts");
 const { providerLiveCatalogKey, resolveModelCatalogEntry, setProviderModelCatalog } = await import("../src/features/chat/model-catalog.ts");
 const { reportsServedControls } = await import("../src/features/chat/served-model-catalog.ts");
 const source = readFileSync(new URL("../src/features/chat/api/chat-adapter.ts", import.meta.url), "utf8");
 const tree = ts.createSourceFile("adapter.ts", source, ts.ScriptTarget.Latest, true);
 let replayExpression = "";
 let payloadExpression = "";
+let thinkingOffStatement = "";
 function visit(node: ts.Node): void {
   if (ts.isVariableDeclaration(node) && node.name.getText(tree) === "replayReasoning") {
     replayExpression = node.initializer!.getText(tree);
@@ -22,10 +23,13 @@ function visit(node: ts.Node): void {
   if (ts.isSpreadAssignment(node) && node.getText(tree).includes("providerSupportsPreserveThinking")) {
     payloadExpression = node.expression.getText(tree);
   }
+  if (ts.isIfStatement(node) && node.expression.getText(tree).includes("thinkingIsOff")) {
+    thinkingOffStatement = node.getText(tree);
+  }
   ts.forEachChild(node, visit);
 }
 visit(tree);
-assert.ok(replayExpression && payloadExpression);
+assert.ok(replayExpression && payloadExpression && thinkingOffStatement);
 // Evaluates the real send-path expressions rather than a copied policy.
 const evaluateWithModel = new Function("providerSupportsPreserveThinking", "externalProvider", "runtime", "isExternalRequest",
   "providerModelReplaysReasoning", "externalSelection",
@@ -52,7 +56,7 @@ test("llama.cpp and vLLM send the selected value and replay reasoning only when 
   // A character chat's messages are shaped first; reasoning replay is the same argument either way.
   assert.match(
     source,
-    /characterOutbound\(characterRun, renderedMessages\)\s*\.flatMap\(\(message\) => \{\s*const serialized = toOpenAIMessages\(\s*message,\s*replayReasoning,/,
+    /outboundHistory = characterOutbound\(characterRun, renderedMessages\);[^]*?outboundMessages = outboundHistory\s*\.flatMap\(\(message, index\) => \{[^]{0,200}?const serialized = toOpenAIMessages\(\s*message,\s*replayReasoning,/,
   );
 });
 
@@ -74,6 +78,22 @@ test("the switch of a connection starts at what its server said about the templa
   assert.match(page, /preserve_thinking_default: resolveModelCatalogEntry\(/);
   // On both selection paths, and when the server's answer lands after the selection.
   assert.equal(page.match(/connectionPreserveThinking\(\w+, selec/g)?.length, 3);
+});
+
+test("a custom connection offers the switch only where its engine can keep thoughts", () => {
+  const connection = {id: "c9", baseUrl: "http://localhost:8080/v1"};
+  setProviderModelCatalog(providerLiveCatalogKey("custom", connection), [
+    {id: "keeps", reasoning: {supports_preserve_thinking: true, preserve_thinking_default: true}},
+    {id: "drops", reasoning: {supports_preserve_thinking: false}},
+  ]);
+  const reasoningConfig = {enabled: true, style: "chat_template_kwargs.enable_thinking"};
+  const sent = (modelId: string, fields: object) => evaluate(providerSupportsPreserveThinking, {...connection, providerType: "custom", ...fields} as never, {preserveThinking: true}, true, modelId);
+  assert.deepEqual(sent("keeps", {reasoningConfig}), {replay: true, fields: {preserve_thinking: true}});
+  const not = {replay: false, fields: {}};
+  assert.deepEqual([sent("drops", {reasoningConfig}), sent("unknown", {reasoningConfig})], [not, not]);
+  for (const fields of [{}, {reasoningConfig: {...reasoningConfig, enabled: false}}, {reasoningConfig, apiType: "responses"}]) {
+    assert.deepEqual(sent("keeps", fields), not);
+  }
 });
 
 test("switching providers never leaks a retained enabled preference", () => {
@@ -122,4 +142,28 @@ test("a custom connection replays reasoning only when it points at DeepSeek's AP
   assert.equal(replays("https://api.deepseek.com/v1"), true);
   assert.equal(replays("https://api.deepseek.com.example.com/v1"), false);
   assert.equal(replays("https://gateway.example.com/v1"), false);
+});
+
+test("a connection gets no earlier thoughts while its model's Thinking is off", () => {
+  const send = new Function(
+    "providerSupportsPreserveThinking", "providerModelReplaysReasoning", "thinkingIsOff",
+    "externalReasoningCaps", "externalProvider", "externalSelection", "isExternalRequest", "runtime",
+    `${thinkingOffStatement}\nreturn [${replayExpression}, ${payloadExpression}];`,
+  );
+  const sent = (modelId: string, reasoningEnabled: boolean) =>
+    ["llama_cpp", "vllm", "unsloth_studio"].map((providerType) => {
+      const caps = getExternalReasoningCapabilities(providerType, modelId);
+      // The store can still hold what another model can do.
+      const other = { supportsReasoning: false, supportsReasoningOff: false, reasoningEffort: "high", preserveThinking: true };
+      const [replay, fields] = send(
+        providerSupportsPreserveThinking, providerModelReplaysReasoning, thinkingIsOff,
+        caps, { providerType }, { modelId }, true, { ...other, reasoningEnabled },
+      );
+      assert.deepEqual(fields, { preserve_thinking: replay });
+      return replay;
+    });
+  const model = "unsloth/Qwen3.5-9B-GGUF";
+  assert.deepEqual(sent(model, true), [true, true, true]);
+  assert.deepEqual(sent(model, false), [false, false, false]);
+  assert.deepEqual(sent("a-model-without-a-switch", false), [true, true, true]);
 });

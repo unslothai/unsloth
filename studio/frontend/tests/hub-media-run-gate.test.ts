@@ -10,8 +10,12 @@ import { registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
 
-const { hubAudioRunRefused, hubModelRunsOnAudioPage, isHubModelRunEligible } =
-  await import("../src/features/hub/lib/model-run-selection.ts");
+const {
+  hubAudioRunRefused,
+  hubModelRunsOnAudioPage,
+  isHubModelRunEligible,
+  ownFileProblem,
+} = await import("../src/features/hub/lib/model-run-selection.ts");
 const { taskForMediaPick } = await import(
   "../src/features/model-picker/components/model-selector/audio-picker-policy.ts"
 );
@@ -55,25 +59,71 @@ function mediaRunEligible(model: SelectedModelView): boolean {
   });
 }
 
-// The backend tags every local non-GGUF diffusers checkpoint text-to-image, whatever its source.
-test("a filesystem diffusion row never counts as running on a media page", () => {
-  assert.equal(
-    mediaRunEligible(mediaModel("text-to-image", "local", "models_dir")),
-    false,
-  );
-  assert.equal(
-    mediaRunEligible(mediaModel("text-to-image", "local", "lmstudio")),
-    false,
-  );
+test("a person's own picture and video files run on their page, unless something is wrong with them", () => {
+  for (const source of ["custom", "models_dir", "lmstudio"] as const) {
+    const image = mediaModel("text-to-image", "local", source);
+    assert.equal(mediaRunEligible({ ...image, hubRepoId: null }), true);
+    assert.equal(
+      mediaRunEligible({ ...image, problem: "The file is not complete." }),
+      false,
+    );
+    assert.equal(mediaRunEligible({ ...image, loadId: null }), false);
+    assert.equal(
+      mediaRunEligible({
+        ...image,
+        hubRepoId: null,
+        pipelineTag: undefined,
+        task: "text-to-video",
+      }),
+      true,
+    );
+    assert.equal(
+      mediaRunEligible({
+        ...image,
+        pipelineTag: undefined,
+        task: "image-diffusion-unsupported",
+        isGguf: true,
+        modelFormat: "gguf",
+        runtimeCanChat: true,
+        problem: "Unsloth cannot run it.",
+      }),
+      false,
+    );
+  }
   assert.equal(
     mediaRunEligible(mediaModel("text-to-image", "local", "ollama")),
     false,
   );
-  assert.equal(
-    mediaRunEligible(mediaModel("text-to-video", "local", "custom")),
-    false,
-  );
   assert.equal(mediaRunEligible(mediaModel("text-to-image", "local")), false);
+});
+
+test("an own sound model runs on the Audio page as its own model menu lists it", () => {
+  const own = (overrides: Partial<SelectedModelView>): SelectedModelView => ({
+    ...mediaModel(undefined, "local", "custom"),
+    hubRepoId: null,
+    loadId: "/files/voice.gguf",
+    isGguf: true,
+    modelFormat: "gguf",
+    ...overrides,
+  });
+  const opens = (model: SelectedModelView) =>
+    hubModelRunsOnAudioPage(model, taskForMediaPick(model.pipelineTag, model.task));
+  assert.equal(opens(own({ task: "text-to-speech", audioType: "snac" })), true);
+  assert.equal(opens(own({ task: "text-to-speech", audioType: "csm" })), false);
+  assert.equal(opens(own({ task: "text-to-audio" })), true);
+  assert.equal(opens(own({ task: "automatic-speech-recognition" })), false);
+  assert.equal(opens(own({ task: "text-generation" })), false);
+  for (const model of [
+    own({ task: "text-to-speech", audioType: "csm" }),
+    own({ task: "audio-to-audio" }),
+    own({ task: "speech-recognition-unsupported" }),
+  ]) {
+    assert.equal(mediaRunEligible({ ...model, runtimeCanChat: true }), false);
+    assert.match(ownFileProblem(model) ?? "", /cannot run this kind of sound model/);
+  }
+  const chat = own({ task: "text-generation", runtimeCanChat: true });
+  assert.equal(ownFileProblem(chat), null);
+  assert.equal(mediaRunEligible(chat), true);
 });
 
 test("complete Hub-backed diffusion rows stay runnable on their page", () => {

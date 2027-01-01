@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 from typing import Any, Optional
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .diffusion_slow_half import half_is_slow
 
 ASYM_W4A8 = "asym_w4a8_int8"
 W6A8 = "w6a8_int8"
@@ -552,6 +553,7 @@ def grouped_linear_class():
     from torch.nn import functional as F
 
     from .diffusion_convrot import build_convrot_hadamard
+    from .diffusion_native_quant import short_token_half, rows_of_32_where_refused
 
     class GroupedInt8Linear(nn.Module):
         """Codes are integer buffers so ``.to(dtype)`` never casts them; the rotation follows the compute dtype."""
@@ -678,6 +680,8 @@ def grouped_linear_class():
         def _rotate(self, x: Any) -> Any:
             g = self.rot_group
             grouped = x.reshape(*x.shape[:-1], self.in_features // g, g)
+            if x.dtype == torch.float16 and half_is_slow(x.device):
+                return (grouped.float() @ self.rot_h.float()).reshape(x.shape).to(x.dtype)
             return (grouped @ self.rot_h.to(x.dtype)).reshape(x.shape)
 
         def _dense(self, x: Any) -> Any:
@@ -796,12 +800,14 @@ def grouped_linear_class():
                     routes.append(("int8r", self._int8r))
             return tuple(routes)
 
+        @rows_of_32_where_refused
         def _int8(self, x: Any) -> Any:
             from .diffusion_native_quant import (
                 _INT_MM_CHUNK_ELEMS,
                 _fused_w8a8,
                 _fused_w8a8_failed,
                 _w8a8_rows,
+                product_refused,
             )
 
             x2 = x.reshape(-1, self.in_features)
@@ -822,6 +828,8 @@ def grouped_linear_class():
                     except torch.cuda.OutOfMemoryError:
                         raise
                     except Exception as exc:  # noqa: BLE001 -- the eager maths below are the same function
+                        if product_refused(exc):
+                            raise
                         _fused_w8a8_failed(exc, x.device)
                         fn = None
                 return _w8a8_rows(part, self.rot_h, q8, self.weight_s_channel, bias)
@@ -912,6 +920,9 @@ def grouped_linear_class():
 
         def forward(self, x: Any) -> Any:
             mode = self._mode
+            short = short_token_half(x) if mode != "dense" else 0
+            if short:
+                return self.forward(F.pad(x, (0, 0, 0, short)))[:, :short]
             if mode != "dense" and self._int8_ok(x):
                 if mode == "int8":
                     route = "int8"
@@ -943,7 +954,9 @@ def grouped_linear_class():
                         return self._fused(x)
                     if route == "int8r":
                         return self._int8r(x)
-                    return self._int8(x)
+                    out = self._int8(x)
+                    if out is not None:
+                        return out
             if not _thread_compiling():
                 _CALLS["dense"] += 1
             return self._dense(x)

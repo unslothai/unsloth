@@ -31,6 +31,7 @@ export function TrainingApiButton(): ReactElement {
       null,
       null,
       usePlatformStore.getState().isCpuTrainingHost(),
+      usePlatformStore.getState().deviceType === "mac",
     );
     const uploaded = config.datasetSource === "upload" ? config.uploadedFile : null;
     useSettingsDialogStore

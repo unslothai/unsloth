@@ -58,9 +58,11 @@ function usageIndicatorClass(percent: number): string {
 function UsageProgress({
   value,
   className,
+  warns = true,
   ...props
 }: Pick<React.ComponentProps<typeof Progress>, "aria-label" | "className"> & {
   value: number;
+  warns?: boolean;
 }) {
   return (
     <Progress
@@ -70,7 +72,7 @@ function UsageProgress({
         "h-1.5 rounded-full bg-muted dark:bg-[rgb(0_0_0_/_calc(0.4*var(--contrast-wash-gain,1)))]",
         className,
       )}
-      indicatorClassName={usageIndicatorClass(value)}
+      indicatorClassName={warns ? usageIndicatorClass(value) : "bg-control-accent"}
     />
   );
 }

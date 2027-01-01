@@ -228,7 +228,7 @@ test("a Custom connection offers the levels its server lists for each model", as
     await new Promise((resolve) => setTimeout(resolve, 50));
   };
   try {
-    store.setState({ providers: [splash], connectionsEnabled: true });
+    store.setState({ providers: [splash] });
     up = false;
     const start = Date.now();
     await open(start);
@@ -252,12 +252,12 @@ test("a Custom connection offers the levels its server lists for each model", as
       custom("off", "reasoning_effort", { reasoningConfig: { enabled: false, style: "reasoning_effort" } }),
       custom("responses", "reasoning_effort", { apiType: "responses" }),
     ]);
-    assert.deepEqual(asked, ["splash", "other"], "only connections that send an effort are read");
+    assert.deepEqual(asked, ["splash", "other", "toggle"], "only connections with reasoning on are read");
     assert.deepEqual(caps("muse"), fixed, "levels the server no longer lists are dropped");
     await open(start + 30_000);
-    assert.equal(asked.length, 2, "an empty answer is still an answer");
+    assert.equal(asked.length, 3, "an empty answer is still an answer");
     await open(start + 120_000);
-    assert.equal(asked.length, 3, "an old answer is read again, since the server may have restarted");
+    assert.equal(asked.length, 4, "an old answer is read again, since the server may have restarted");
   } finally {
     store.setState(before, true);
     globalThis.fetch = realFetch;
@@ -333,7 +333,7 @@ test("a llama.cpp model still loading when Studio opened gets its thinking contr
     await new Promise((resolve) => setTimeout(resolve, 50));
   };
   try {
-    store.setState({ providers: [connection], connectionsEnabled: true });
+    store.setState({ providers: [connection] });
     await open(0);
     assert.deepEqual([asked, caps().supportsReasoning], [1, false]);
     loading = false;

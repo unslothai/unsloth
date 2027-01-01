@@ -203,6 +203,7 @@ def test_merged_export_push_uploads_the_saved_folder_instead_of_merging_again(
     assert calls == _expected_merged_calls(private)
     assert f"# Uploaded finetuned {format_type} model" in seen["card"]
     assert "base_model: unsloth/Qwen2.5-0.5B-Instruct" in seen["card"]
+    assert "license" not in seen["card"].lower()
     assert seen["folder"] == output_path
     assert seen["uploaded"] == ["model.safetensors"]
 
@@ -670,6 +671,48 @@ def test_mlx_export_push_to_a_reused_folder_does_not_upload_its_leftovers(
     assert not Path(seen["folder"]).exists()
 
 
+@pytest.mark.parametrize("mlx", [True, False])
+def test_merged_push_leaves_out_what_the_save_moved_aside(tmp_path, monkeypatch, mlx):
+    calls: list[str] = []
+    seen: dict = {}
+    if mlx:
+        backend, push = _mlx_backend(monkeypatch, "moved_adapter_mlx", calls, seen, "merged")
+    else:
+        backend = _non_mlx_backend(monkeypatch, "moved_adapter", calls, seen)
+        backend.is_peft = True
+        push = backend.export_merged_model
+    export_dir = tmp_path / "export"
+    moved = export_dir / "lora_adapter_before_merge"
+    before = export_dir / "weights_before_this_save"
+    export_dir.mkdir()
+    (export_dir / "adapter_config.json").write_text("{}")
+    _age(export_dir)
+    save = backend.current_model.save_pretrained_merged
+
+    def move_then_save(
+        save_directory,
+        tokenizer,
+        save_method = None,
+        token = None,
+    ):
+        moved.mkdir()
+        os.replace(export_dir / "adapter_config.json", moved / "adapter_config.json")
+        before.mkdir()
+        (before / "model.safetensors").write_bytes(b"old")
+        save(save_directory, tokenizer, save_method = save_method, token = token)
+
+    backend.current_model.save_pretrained_merged = move_then_save
+    success, message, _ = push(
+        str(export_dir), push_to_hub = True, repo_id = "model", hf_token = "hf_fake"
+    )
+
+    assert success is True, message
+    assert backend.current_model.merges == ["merged_16bit"]
+    assert "model.safetensors" in seen["uploaded"]
+    assert not [name for name in seen["uploaded"] if "adapter" in name or "before" in name]
+    assert (moved / "adapter_config.json").is_file()
+
+
 @pytest.mark.parametrize("export", _MLX_EXPORTS)
 def test_mlx_export_staging_failure_leaves_the_hub_untouched(tmp_path, monkeypatch, export):
     calls: list[str] = []
@@ -1070,7 +1113,7 @@ def test_lora_adapter_push_writes_the_card_the_delegated_push_can_no_longer_writ
     assert seen["card_repo"] == "owner/model"
     assert "base_model: unsloth/Qwen2.5-0.5B-Instruct" in seen["card"]
     # unsloth not duplicated: the template already carries it
-    tags = seen["card"].split("tags:", 1)[1].split("license:", 1)[0]
+    tags = seen["card"].split("tags:", 1)[1].split("language:", 1)[0]
     assert sorted(line.strip("- ").strip() for line in tags.strip().splitlines()) == [
         "qwen2",
         "text-generation-inference",
@@ -1080,6 +1123,7 @@ def test_lora_adapter_push_writes_the_card_the_delegated_push_can_no_longer_writ
     ]
     # empty `method` leaves a double space from the template; markdown collapses it
     assert "# Uploaded finetuned  model" in seen["card"]
+    assert "license" not in seen["card"].lower()
     assert calls.index("model_card") < calls.index("model_push:owner/model")
 
 
@@ -1338,9 +1382,10 @@ def test_hub_push_replaces_the_weights_layout_an_earlier_export_left(
 
     sidecars = {".gitattributes", "README.md", "config.json", "notes/model.safetensors"}
     earlier = ["model.safetensors"] if sharded else _SHARDED
-    repo = _repo_after_upload([*sidecars, *earlier], seen)
+    stale = {"hf_quant_config.json", "model.safetensors-00001-of-00002.safetensors"}
+    repo = _repo_after_upload([*sidecars, *earlier, *stale], seen)
 
-    assert sidecars <= repo
+    assert sidecars <= repo and not stale & repo
     weights = {name for name in repo - sidecars if name.startswith("model")}
     assert weights == (set(_SHARDED) if sharded else {"model.safetensors"})
 

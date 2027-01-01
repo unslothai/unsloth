@@ -5,9 +5,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
+import queue
 import threading
 import time
 from pathlib import Path
@@ -144,89 +146,89 @@ def read_ahead_enabled() -> bool:
     return (os.environ.get(ENV_READ_AHEAD) or "").strip().lower() not in ("0", "false", "no", "off")
 
 
-def _digest_serial(real: str) -> Optional[str]:
-    digest = hashlib.sha256()
-    try:
-        with open(real, "rb") as handle:
-            for chunk in iter(lambda: handle.read(_CHUNK), b""):
-                digest.update(chunk)
-    except OSError:
-        return None
-    return digest.hexdigest()
+def read_blocks(
+    handle,
+    block: int,
+    ahead: bool = True,
+):
+    """Yields blocks of an unbuffered file; each is reused, so it is valid only until the next."""
+    if hasattr(os, "posix_fadvise"):
+        try:
+            os.posix_fadvise(handle.fileno(), 0, 0, os.POSIX_FADV_SEQUENTIAL)
+        except OSError:
+            pass
 
+    def fill(buf) -> int:
+        view = memoryview(buf)
+        got = 0
+        while got < block:
+            n = handle.readinto(view[got:])
+            if not n:
+                break
+            got += n
+        return got
 
-def _digest_file(real: str) -> Optional[str]:
-    """Reads can overlap hashing: both release the GIL."""
-    try:
-        small = os.path.getsize(real) < _READ_AHEAD_MIN_BYTES
-    except OSError:
-        return None
-    if small or not read_ahead_enabled():
-        return _digest_serial(real)
-    import queue
+    free: queue.Queue = queue.Queue()
+    full: queue.Queue = queue.Queue()
+    stop = threading.Event()
 
-    try:
-        handle = open(real, "rb", buffering = 0)
-    except OSError:
-        return None
-    try:
-        if hasattr(os, "posix_fadvise"):
-            try:
-                os.posix_fadvise(handle.fileno(), 0, 0, os.POSIX_FADV_SEQUENTIAL)
-            except OSError:
-                pass
-        free: queue.Queue = queue.Queue()
-        full: queue.Queue = queue.Queue()
-        for _ in range(_READ_AHEAD_CHUNKS):
-            free.put(bytearray(_CHUNK))
-        stop = threading.Event()
+    def _reader() -> None:
+        try:
+            while not stop.is_set():
+                buf = free.get()
+                if buf is None:
+                    return
+                got = fill(buf)
+                full.put((buf, got))
+                if got < block:
+                    return
+        except Exception as exc:  # noqa: BLE001
+            full.put((exc, 0))
 
-        def _reader() -> None:
-            try:
-                while not stop.is_set():
-                    buf = free.get()
-                    if buf is None:
-                        return
-                    view = memoryview(buf)
-                    got = 0
-                    while got < _CHUNK:
-                        n = handle.readinto(view[got:])
-                        if not n:
-                            break
-                        got += n
-                    full.put((buf, got))
-                    if got < _CHUNK:
-                        full.put(None)
-                        return
-            except BaseException as exc:  # noqa: BLE001 - handed to the hashing thread
-                full.put(exc)
-
+    worker = None
+    if (
+        ahead
+        and read_ahead_enabled()
+        and os.fstat(handle.fileno()).st_size >= _READ_AHEAD_MIN_BYTES
+    ):
         worker = threading.Thread(target = _reader, name = "weight-sha256-read", daemon = True)
         try:
             worker.start()
         except RuntimeError:
-            return _digest_serial(real)
-        digest = hashlib.sha256()
-        try:
-            while True:
-                item = full.get()
-                if item is None:
-                    break
-                if isinstance(item, BaseException):
-                    return None
-                buf, got = item
-                if got:
-                    digest.update(memoryview(buf)[:got])
-                free.put(buf)
-        finally:
-            stop.set()
-            free.put(None)
-            worker.join()
-        return digest.hexdigest()
-    except OSError:
-        return None
+            worker = None
+    if worker is None:
+        buf = bytearray(block)
+        while got := fill(buf):
+            yield memoryview(buf)[:got]
+        return
+    try:
+        for _ in range(_READ_AHEAD_CHUNKS):
+            free.put(bytearray(block))
+        while True:
+            buf, got = full.get()
+            if isinstance(buf, Exception):
+                raise buf
+            if got:
+                yield memoryview(buf)[:got]
+            if got < block:
+                return
+            free.put(buf)
     finally:
-        handle.close()
+        stop.set()
+        free.put(None)
+        worker.join()
+
+
+def _digest_file(real: str) -> Optional[str]:
+    digest = hashlib.sha256()
+    try:
+        with open(real, "rb", buffering = 0) as handle:
+            with contextlib.closing(read_blocks(handle, _CHUNK)) as blocks:
+                for chunk in blocks:
+                    digest.update(chunk)
+    except Exception:  # noqa: BLE001
+        return None
+    return digest.hexdigest()
 
 
 def _identity(real: str) -> tuple:

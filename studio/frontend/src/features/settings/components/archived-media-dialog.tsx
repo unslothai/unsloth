@@ -37,6 +37,7 @@ import {
 import {
   deleteGalleryImage,
   fetchGalleryObjectUrl,
+  galleryThumbnailUrl,
   getGallery,
   setGalleryImageFlags,
 } from "@/features/images/api";
@@ -46,6 +47,7 @@ import {
   getVideoGallery,
   setGalleryVideoFlags,
 } from "@/features/video/api";
+import { useLibraryStore } from "@/features/library/store";
 import { videoThumbnailQueue } from "@/features/video/thumbnail-request-queue";
 import { BlobUrlCache } from "@/lib/blob-url-cache";
 import { notifyArchiveChanged, notifyGalleryChanged } from "@/lib/gallery-flags";
@@ -111,9 +113,23 @@ export function ArchivedMediaView({ kind }: { kind: ArchivedMediaKind }) {
   } | null>(null);
   const [busy, setBusy] = useState(false);
   const running = useRef(false);
+  const library = useLibraryStore((s) => s.items);
+  useEffect(() => void useLibraryStore.getState().refresh(), []);
+  const named = useMemo(() => {
+    const media = isImages ? "image" : isAudio ? "audio" : "video";
+    const given = new Map(
+      library
+        .filter(({ name, fileName }) => name !== (fileName ?? name))
+        .map(({ id, name }) => [id, name]),
+    );
+    return rows.map((row) => {
+      const title = given.get(`${media}:${row.id}`);
+      return title ? { ...row, title } : row;
+    });
+  }, [library, rows, isImages, isAudio]);
   const filtered = useMemo(
-    () => filterLibraryItems(rows, filters, undefined, undefined, locale),
-    [rows, filters, locale],
+    () => filterLibraryItems(named, filters, undefined, undefined, locale),
+    [named, filters, locale],
   );
   const displayed = useMemo(
     () => filtered.slice(0, visibleCount),
@@ -294,7 +310,7 @@ export function ArchivedMediaView({ kind }: { kind: ArchivedMediaKind }) {
         try {
           if (isImages || kind === "videos") {
             const { url, bytes } = isImages
-              ? await fetchGalleryObjectUrl(row.url)
+              ? await fetchGalleryObjectUrl(galleryThumbnailUrl(row.url))
               : await videoThumbnailQueue.run(() =>
                   fetchGalleryVideoThumbnail(row.id),
                 );
@@ -389,9 +405,9 @@ export function ArchivedMediaView({ kind }: { kind: ArchivedMediaKind }) {
     mutations.current += 1;
     pendingMutations.current += 1;
     try {
-      if (isImages) await deleteGalleryImage(row.id);
-      else if (isAudio) await deleteAudioClip(row.id);
-      else await deleteGalleryVideo(row.id);
+      if (isImages) await deleteGalleryImage(row.id, false, "archive");
+      else if (isAudio) await deleteAudioClip(row.id, "archive");
+      else await deleteGalleryVideo(row.id, false, "archive");
       dropRow(row.id);
       pendingMutations.current -= 1;
       return true;
@@ -567,7 +583,7 @@ export function ArchivedMediaView({ kind }: { kind: ArchivedMediaKind }) {
               title={row.title}
               date={row.createdAt}
               leading={
-                <span className="flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-muted/40">
+                <span className="flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-md bg-muted/40">
                   {!isAudio && thumbs[row.id] ? (
                     <img
                       src={thumbs[row.id]}

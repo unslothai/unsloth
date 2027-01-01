@@ -69,7 +69,8 @@ safetensors>=0.8.0; python_version >= "3.10"
 # synchronized audio) runs through PyAV, which bundles its own ffmpeg libs. The
 # video load path fails fast with a clear error when this is missing, so keep it
 # in the base studio set rather than an extra.
-av>=12.3.0
+# 19.2.0's MP3 encoder fails on most stereo audio.
+av>=12.3.0,!=19.2.0
 # RAG (knowledge bases, hybrid retrieval). sentence-transformers lives in
 # extras-no-deps.txt; these add the lexical+dense store and document parsing.
 # sqlite-vec publishes win_amd64 only and no sdist, so there is nothing to floor to. The RAG
@@ -79,9 +80,8 @@ sqlite-vec==0.1.9; sys_platform != "win32" or platform_machine != "ARM64"
 # demand through studio/install_hnsw_prebuilt.py, so a target with no wheel never fails this file.
 # Chat PDF export disables code ligatures while preserving the font tables.
 fonttools>=4.22
-# pymupdf publishes a win_arm64 wheel only for 1.28.2 (2.0 has none, so ">=" builds MuPDF from source).
-pymupdf==1.27.2.3; sys_platform != "win32" or platform_machine != "ARM64"
-pymupdf==1.28.2; sys_platform == "win32" and platform_machine == "ARM64"
+# Pinned: only 1.28.2 has a win_arm64 wheel, and a newer one without wheels builds MuPDF from source.
+pymupdf==1.28.2
 # 0.3.x keeps pymupdf-layout (which pulls onnxruntime) an optional extra; the
 # lockstep 1.27.x line makes it a hard dep we do not need for to_markdown().
 pymupdf4llm==0.3.4

@@ -216,8 +216,9 @@ def test_no_message_leaves_earlier_than_without_the_thoughts(kind, fields, turns
         assert keep is (turns == 1)
 
 
-def test_an_unknown_window_gets_no_thoughts():
+def test_an_unknown_window_gets_no_thoughts_unless_the_server_is_custom():
     assert _send(_chat(1, 5, 5), True, window = None)[1:3] == (0, False)
+    assert _send(_chat(2, 5, 5), True, "custom", window = None)[1] == 2
 
 
 @pytest.mark.parametrize("overflow, kept", [(None, 12), ("truncate_oldest", 0)])

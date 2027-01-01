@@ -60,6 +60,7 @@ def _run(
             "dataset": "RAW_TRAIN",
             "eval_dataset": "RAW_EVAL",
             "model_name": "org/model",
+            "model": object(),
             "tokenizer": object(),
             "hf_dataset": "local",
             "custom_format_mapping": None,
@@ -85,6 +86,7 @@ def _run(
         "eval_enabled": namespace.get("eval_enabled"),
         "dataset": namespace.get("dataset"),
         "eval_dataset": namespace.get("eval_dataset"),
+        "formatted": [namespace.get(name) for name in ("vlm_info", "ev_info")],
         "warnings": [kw["message"] for kind, kw in events if kind == "warning"],
         "error": error,
     }
@@ -101,6 +103,14 @@ def test_a_failed_train_dataset_stops_the_run(branch):
     assert result["dataset"] == "RAW_TRAIN", "the untemplated dataset must not reach training"
 
 
+def test_a_vision_run_keeps_only_the_adapted_rows():
+    result = _run(branch = "is_vlm")
+
+    assert (result["dataset"], result["eval_dataset"]) == ("FORMATTED_TRAIN", "FORMATTED_EVAL")
+    assert [info["success"] for info in result["formatted"]] == [True, True]
+    assert not any("dataset" in info for info in result["formatted"])
+
+
 @both_branches
 def test_a_failed_eval_dataset_stops_the_run(branch):
     result = _run(eval_success = False, branch = branch)
@@ -109,8 +119,10 @@ def test_a_failed_eval_dataset_stops_the_run(branch):
     assert result["eval_dataset"] == "RAW_EVAL"
 
 
-def test_dropped_row_warnings_reach_the_user_for_both_datasets():
+@both_branches
+def test_dropped_row_warnings_reach_the_user_for_both_datasets(branch):
     result = _run(
+        branch = branch,
         train_warning = "Dropped 3 of 8 rows because the chat template failed: boom",
         eval_warning = "Dropped 1 of 4 rows because the chat template failed: boom",
     )

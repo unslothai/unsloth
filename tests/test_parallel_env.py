@@ -393,9 +393,10 @@ def test_layout_rules_run_when_the_layout_is_read(clean_env):
     clean_env.setenv("WORLD_SIZE", "8")
     clean_env.setenv("UNSLOTH_PP_SIZE", "2")
     clean_env.setenv("UNSLOTH_CP_SIZE", "2")
+    clean_env.setenv("UNSLOTH_FSDP2", "1")
     tp_env._reset_env_layout()
     try:
-        with pytest.raises(NotImplementedError, match = r"cp x pp: .* Instead: drop cp, or drop pp"):
+        with pytest.raises(NotImplementedError, match = r"cp x pp: .* Instead: .* or drop cp or pp"):
             tp_env.env_layout()
     finally:
         tp_env._reset_env_layout()
@@ -559,8 +560,12 @@ def test_tensor_parallel_alone_keeps_what_tp_native_supports():
 @pytest.mark.parametrize(
     "query, axis, instead",
     [
-        (dict(pp = 2, cp = 2), "cp x pp", "drop cp, or drop pp"),
-        (dict(pp = 2, tp = 2, cp = 2), "cp x pp", "drop cp, or drop pp"),
+        (dict(pp = 2, cp = 2, dp = 2, fsdp2 = True), "cp x pp", "SFT, DPO or GRPO with UNSLOTH_FSDP2=0"),
+        (
+            dict(pp = 2, cp = 2, cp_backend = "ring"),
+            "cp x pp",
+            "SFT, DPO or GRPO with UNSLOTH_FSDP2=0, cp_backend=ulysses and a cp size that divides the attention heads",
+        ),
         (dict(tp = 2, cp = 2, cp_backend = "ring"), "cp x tp", "cp_backend=ulysses"),
         (dict(tp = 2, cp = 2, cp_backend = "ulysses", hybrid = True), "cp x tp", "drop tp"),
         (dict(cp = 2, cp_backend = "ring", packing = True), "cp backend", "cp_backend=ulysses"),
@@ -759,8 +764,8 @@ def test_every_contract_axis_has_declared_features():
     "query, match",
     [
         (
-            dict(pp = 2, cp = 2, cp_backend = "ulysses"),
-            r"pp x cp.ulysses: both run trainer.training_step",
+            dict(pp = 2, cp = 2, cp_backend = "ring"),
+            r"pp x cp.ring: both run trainer.training_step",
         ),
         (dict(attention = "flash_varlen"), r"flash_varlen consumes cu_seqlens"),
     ],
@@ -784,6 +789,7 @@ def test_declarations_accept_what_composes():
 
 
 def test_every_cell_carries_three_kinds_of_evidence_that_exist():
+    import glob
     import os
     import re
 
@@ -800,11 +806,14 @@ def test_every_cell_carries_three_kinds_of_evidence_that_exist():
             if ref.startswith("eager:"):
                 assert cell.match["compile"] == ("eager",), cell.name
                 continue
-            tests = re.findall(r"(tests/[\w.]+\.py)::(\w+)", ref)
+            tests = re.findall(r"(tests/[\w.*]+\.py)::(\w+)", ref)
             assert tests and ref.startswith("tests/"), ref
             for path, name in tests:
-                with open(os.path.join(os.path.dirname(here), path), encoding = "utf-8") as f:
-                    assert f"def {name}(" in f.read(), ref
+                sources = []
+                for file in glob.glob(os.path.join(os.path.dirname(here), path)):
+                    with open(file, encoding = "utf-8") as f:
+                        sources.append(f.read())
+                assert any(f"def {name}(" in source for source in sources), ref
     assert caps.markdown_table("cells").count("\n") == len(caps.CELLS) + 1
 
 
@@ -1123,7 +1132,7 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
         two = _q(cp = 2, cp_backend = "ulysses", **{**moe_q, **extra})
         assert caps.cell_status(two)[0] == "supported", (extra, caps.cell_status(two))
         caps.check(two)
-        for more in (dict(cp = 4), dict(dp = 2), dict(cp_backend = "ring")):
+        for more in (dict(cp = 8), dict(dp = 4), dict(cp_backend = "ring")):
             wider = dataclasses.replace(two, **more)
             assert caps.cell_status(wider)[0] != "supported", (extra, more)
     caps.check(_q(dp = 2, cp = 2, fsdp2 = True, cp_backend = "ulysses", **moe_q))
@@ -1148,7 +1157,7 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
         (dict(expert_lora = False), "not run yet"),
     ):
         with pytest.raises(NotImplementedError, match = why):
-            caps.check(_q(cp = 4, cp_backend = "ulysses", **{**moe_q, **extra}))
+            caps.check(_q(cp = 8, cp_backend = "ulysses", **{**moe_q, **extra}))
     aux_cp = _q(cp = 2, cp_backend = "ulysses", router_aux_loss = True, **moe_q)
     assert caps.cell_status(aux_cp)[0] == "supported"
     caps.check(aux_cp)
@@ -1157,7 +1166,7 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
     )
     caps.check(_q(dp = 2, cp = 2, fsdp2 = True, cp_backend = "ulysses", router_aux_loss = True, **moe_q))
     with pytest.raises(NotImplementedError, match = r"no numeric parity"):
-        caps.check(_q(cp = 4, cp_backend = "ulysses", router_aux_loss = True, memory = "gc", **moe_q))
+        caps.check(_q(cp = 8, cp_backend = "ulysses", router_aux_loss = True, memory = "gc", **moe_q))
     with pytest.raises(
         NotImplementedError, match = r"^Unsloth: MoE x pp / cp: .*run it without context parallel"
     ):
@@ -1182,9 +1191,10 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
             if family.startswith("qwen4") and mode == "lora":
                 continue
             gc = dataclasses.replace(q, memory = "unsloth_offload")
-            if mode == "lora" and family in caps._MOE_CP2_FAMILIES:
+            ran = (*caps._MOE_CP2_FAMILIES, "qwen3_5_moe")
+            if family in (caps._CP_MOE_ROUTER_LOSS if mode == "full" else ran):
                 assert caps.cell_status(gc)[0] == "supported", (family, caps.cell_status(gc))
-                gc = dataclasses.replace(gc, cp = 4)
+                gc = dataclasses.replace(gc, cp = 8)
             # The rest ran without checkpointing: Unsloth's checkpoint stays unadvertised there.
             assert caps.cell_status(gc)[0] != "supported", (family, mode, caps.cell_status(gc))
             with pytest.raises(NotImplementedError):
@@ -1251,8 +1261,8 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
     with pytest.raises(NotImplementedError, match = r"Qwen3-MoE only"):
         caps.check(_q(pp = 2, pp_schedule = "gpipe", **{**full, "family": "mixtral"}))
     with pytest.raises(NotImplementedError, match = r"no numeric parity"):
-        caps.check(_q(pp = 3, pp_schedule = "gpipe", memory = "gc", **moe_q))
-    for stages in (2, 4):
+        caps.check(_q(pp = 5, pp_schedule = "gpipe", memory = "gc", **moe_q))
+    for stages in (2, 3, 4):
         caps.check(_q(pp = stages, pp_schedule = "gpipe", memory = "gc", **moe_q))
     caps.check(_q(pp = 2, dp = 2, pp_schedule = "gpipe", memory = "gc", **moe_q))
     with pytest.raises(NotImplementedError, match = r"no numeric parity"):

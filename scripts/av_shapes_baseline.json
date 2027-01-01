@@ -105,22 +105,12 @@
       }
     },
     {
-      "file": ".github/workflows/studio-windows-api-smoke.yml",
-      "rule": "AV006",
-      "severity": "error",
-      "reason": "Hosted runner excludes its own throwaway workspace to keep smoke timings stable; never on a user machine.",
-      "digests": {
-        "f4108753aa3288a5": 1
-      }
-    },
-    {
       "file": ".github/workflows/studio-windows-inference-smoke.yml",
       "rule": "AV006",
       "severity": "error",
       "reason": "Hosted runner excludes its own throwaway workspace to keep smoke timings stable; never on a user machine.",
       "digests": {
-        "5bd7fdc61ce28c49": 1,
-        "f4108753aa3288a5": 1
+        "5bd7fdc61ce28c49": 1
       }
     },
     {
@@ -725,15 +715,6 @@
       "digests": {
         "69074cc41689fad6": 1,
         "b2c65e125fb8f1c7": 1
-      }
-    },
-    {
-      "file": "tests/security/test_windows_blocked_issue_form.py",
-      "rule": "AV004",
-      "severity": "warn",
-      "reason": "Asserts the issue form does not ask users to run an encoded command.",
-      "digests": {
-        "6d795255fea81668": 1
       }
     },
     {

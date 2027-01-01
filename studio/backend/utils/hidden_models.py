@@ -4,12 +4,19 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 from pathlib import Path
 from typing import Optional
 
-from utils.scan_listing import folder_entries, is_unlisted, scan_exists, scan_is_dir, scan_is_file
+from utils.scan_listing import (
+    folder_entries,
+    is_unlisted,
+    scan_exists,
+    scan_is_dir,
+    scan_is_file,
+    scan_text,
+)
+from utils.scan_memo import memoized
 
 _HF_REPO_ID_RE = re.compile(r"^[A-Za-z0-9][\w.\-]*/[\w.\-]+$")
 
@@ -107,8 +114,7 @@ def is_curated_stt_repo_id(value: str | None) -> bool:
 
 def _config_is_whisper(path: Path) -> bool:
     try:
-        with open(path, "r", encoding = "utf-8") as file:
-            config = json.load(file)
+        config = json.loads(scan_text(path))
     except Exception:
         return False
     if not isinstance(config, dict):
@@ -163,13 +169,12 @@ def _path_is_curated_stt_gguf_dir(value: str) -> bool:
         return False
     found = False
     try:
-        with os.scandir(path) as entries:
-            for entry in entries:
-                name = entry.name.lower()
-                if name in _HIDDEN_STT_FILENAMES_LOWER:
-                    found = True
-                elif name in _MODEL_CONFIG_NAMES or name.endswith(_MODEL_PAYLOAD_SUFFIXES):
-                    return False
+        for entry in folder_entries(path):
+            name = entry.name.lower()
+            if name in _HIDDEN_STT_FILENAMES_LOWER:
+                found = True
+            elif name in _MODEL_CONFIG_NAMES or name.endswith(_MODEL_PAYLOAD_SUFFIXES):
+                return False
     except OSError:
         return False
     return found
@@ -194,14 +199,17 @@ def _existing_resolved_path(value: str) -> Optional[str]:
 
 def _path_contains_repo_id(value: str, repo_ids: set[str]) -> bool:
     parts = [part for part in value.lower().replace("\\", "/").split("/") if part]
-    for repo_id in repo_ids:
-        owner, name = repo_id.split("/", 1)
-        if f"models--{owner}--{name}" in parts:
-            return True
-        if any(
-            parts[index] == owner and parts[index + 1] == name for index in range(len(parts) - 1)
-        ):
-            return True
+    if any(f"{owner}/{name}" in repo_ids for owner, name in zip(parts, parts[1:])):
+        return True
+    for part in parts:
+        if not part.startswith("models--"):
+            continue
+        folder = part[len("models--") :]
+        cut = folder.find("--")
+        while cut >= 0:
+            if f"{folder[:cut]}/{folder[cut + 2 :]}" in repo_ids:
+                return True
+            cut = folder.find("--", cut + 1)
     return False
 
 
@@ -236,8 +244,7 @@ def is_selected_embedder(repo_id: str | None) -> bool:
     )
 
 
-def is_hidden_model(*values: str | None) -> bool:
-    """Hub repo ids match exactly, so a generic basename cannot hide unrelated repos."""
+def _hidden_repo_ids_and_paths() -> tuple[set[str], list[str]]:
     from core.rag import config as rag_config
 
     hidden_repo_ids = {
@@ -264,6 +271,12 @@ def is_hidden_model(*values: str | None) -> bool:
             resolved = _safe_resolve(Path(model).expanduser())
             if resolved:
                 exact_paths.append(resolved.lower())
+    return hidden_repo_ids, exact_paths
+
+
+def is_hidden_model(*values: str | None) -> bool:
+    """Hub repo ids match exactly, so a generic basename cannot hide unrelated repos."""
+    hidden_repo_ids, exact_paths = memoized(("hidden_models",), _hidden_repo_ids_and_paths)
     for v in values:
         if not v:
             continue

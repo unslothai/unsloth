@@ -266,7 +266,12 @@ class TestAutoSpeculationStillDecidesBeforeTheReduction:
         assert (got["slots"], got["ctx"], got["spec"]) == (1, 18_944, "ngram-mod")
 
     @pytest.mark.parametrize("asked", [4, 8])
-    def test_a_reduced_request_still_carries_the_drafter_it_admitted(self, tmp_path, asked):
+    def test_a_reduced_request_still_carries_the_drafter_it_admitted(
+        self, tmp_path, monkeypatch, asked
+    ):
+        default = _plan(tmp_path, weights_mib = 10_200, n_parallel = asked, spec = "auto")
+        assert (default["slots"], default["ctx"], default["spec"]) == (1, 18_944, "ngram-mod")
+        monkeypatch.setattr(llama_cpp, "_draft_ctx_floor_enabled", lambda: False)
         got = _plan(tmp_path, weights_mib = 10_200, n_parallel = asked, spec = "auto")
         assert (got["slots"], got["spec"]) == (1, "draft-mtp")
         assert got["ctx"] == 9_984

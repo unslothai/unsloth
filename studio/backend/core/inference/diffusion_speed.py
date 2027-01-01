@@ -280,12 +280,14 @@ def _gguf_dequant_compilable(
     family_allows_compile: bool,
     target: Any = None,
 ) -> bool:
+    from .._triton_guard import card_below_triton  # noqa: PLC0415
     return (
         is_gguf
         and on_cuda
         and family_allows_compile
         and not rocm_compile_switched_off(target)
         and torch_compile_runtime_available()
+        and card_below_triton(getattr(target, "ordinal", None)) is None
     )
 
 
@@ -491,15 +493,17 @@ def family_compiles_regionally(family: Any) -> bool:
     if source == "" or re.search(r"^    _repeated_blocks = \[\s*[\"']", body, re.M):
         return True
     # `import diffusers` imports torch._dynamo, so wait for the torch warm-up first.
+    window: Any = nullcontext()
     try:
         from loggers import get_logger
-        from utils.torch_warmup import close_dynamo_import_window
-        close_dynamo_import_window(get_logger(__name__))
+        from utils.torch_warmup import diffusers_import_window
+        window = diffusers_import_window(get_logger(__name__))
     except Exception:  # noqa: BLE001, S110 - optimisation only
         pass
     try:
-        import diffusers
-        cls = getattr(diffusers, name, None)
+        with window:
+            import diffusers
+            cls = getattr(diffusers, name, None)
     except Exception:  # noqa: BLE001 - an unanswerable probe keeps today's behaviour
         return True
     if cls is None or not hasattr(cls, "_repeated_blocks"):
@@ -994,6 +998,16 @@ def arm_graphs_after_placement(
                     "diffusion.cuda_graph: off for this load (both guidance branches share each streamed "
                     "block's upload instead)"
                 )
+            return applied
+        from .diffusion_multigpu import paged_replica_planned  # noqa: PLC0415 - import cycle
+
+        if paged_replica_planned(pipe):
+            # the router takes the slot a whole-module graph replays from
+            cuda_graph.uninstall_all(getattr(pipe, "_unsloth_cuda_graphs", ()) or ())
+            pipe._unsloth_cuda_graphs = ()
+            pipe._unsloth_cuda_graph_after_placement = False
+            pipe._unsloth_cuda_graph_reason = "a second card runs the other guidance branch"
+            applied["cuda_graph"] = False
             return applied
         from .diffusion_memory import planned_graphs_off  # noqa: PLC0415 - import cycle
 
@@ -1588,6 +1602,10 @@ def _compile_repeated_blocks(
             # Auto dynamic hits CantSplit on torchao stream-merging blocks and drops to eager.
             dit_kwargs["dynamic"] = False
         transformer._unsloth_auto_dynamic = dit_kwargs["dynamic"] is None
+        # Offload hooks put on later freeze these weights, and compiled code guards on the flag.
+        from .diffusion_memory import _freeze_torchao_weights
+
+        _freeze_torchao_weights(transformer)
         # Must run before the int8 swaps.
         _install_compile_patches(
             "pre_int8",
@@ -1894,12 +1912,30 @@ def is_compile_failure(exc: BaseException) -> bool:
     except Exception:  # noqa: BLE001
         pass
     try:
+        from torch._inductor import exc as inductor_exc
+        for name in ("GPUTooOldForTriton", "TritonMissing"):
+            kind = getattr(inductor_exc, name, None)
+            if isinstance(kind, type):
+                kinds.append(kind)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
         # Dynamo passes this AssertionError on unwrapped.
         from torch._dynamo.symbolic_convert import SpeculationLogDivergence
         kinds.append(SpeculationLogDivergence)
     except Exception:  # noqa: BLE001 - torch before 2.7
         pass
     return bool(kinds) and isinstance(exc, tuple(kinds))
+
+
+def recompile_limit_hit(exc: BaseException) -> bool:
+    """Dynamo's error past recompile_limit under fullgraph=True, raised before anything ran."""
+    try:
+        import torch
+        kind = getattr(torch._dynamo.exc, "FailOnRecompileLimitHit", None)
+    except Exception:  # noqa: BLE001
+        return False
+    return isinstance(kind, type) and isinstance(exc, kind)
 
 
 def _drop_tracebacks(exc: BaseException) -> None:
@@ -1914,6 +1950,8 @@ class _CompileGuard:
         self.logger = logger
         self.error: Optional[str] = None
         self.restores: list = []
+        # a wrapper around the blocks handles the recompile limit itself
+        self.passes_limit = False
 
     def fail(self, exc: BaseException, owner: Any) -> None:
         if self.error is None:
@@ -1943,7 +1981,12 @@ class _CompileGuard:
                 try:
                     return compiled(*args, **kwargs)
                 except Exception as exc:  # noqa: BLE001 - reraised unless a compile-time failure
-                    if not is_compile_failure(exc):
+                    from .diffusion_native_quant import product_refused  # noqa: PLC0415
+
+                    # Eager layers cut a refused int8 product into sizes the card takes.
+                    if not (is_compile_failure(exc) or product_refused(exc)) and (
+                        guard.passes_limit or not recompile_limit_hit(exc)
+                    ):
                         raise
                     guard.fail(exc, owner)
                     # The handled exception pins inductor's frames through the retry.
@@ -2582,6 +2625,24 @@ def _fuse_qkv(pipe: Any, logger: Any) -> bool:
             except Exception as exc:  # noqa: BLE001 - optimisation only
                 _warn(logger, "fuse_qkv_projections", exc)
     return engaged
+
+
+def unfuse_qkv(pipe: Any) -> None:
+    unet = _denoiser_unet(pipe)
+    vae = getattr(pipe, "vae", None)
+    for module in (*(_denoiser_dits(pipe) if unet is None else [unet]), vae):
+        if not callable(getattr(module, "unfuse_qkv_projections", None)):
+            continue
+        parts = [m for m in module.modules() if m.__dict__.get("fused_projections") is True]
+        if not parts:
+            continue
+        restore_unfused_projections(module)
+        module.unfuse_qkv_projections()
+        for part in parts:
+            for name in ("to_qkv", "to_kv", "to_added_qkv"):
+                if hasattr(part, name):
+                    delattr(part, name)
+            part.fused_projections = False
 
 
 DROP_UNFUSED_QKV_ENV = "UNSLOTH_DIFFUSION_DROP_UNFUSED_QKV"

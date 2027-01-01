@@ -12,7 +12,7 @@ import type {
   PerModelConfig,
 } from "@/features/model-picker";
 import type { ComparePaneKey } from "@/features/chat/stores/compare-reasoning-store";
-import { createContext, useContext } from "react";
+import { createContext, useContext, useMemo, useState } from "react";
 
 export interface ComposerModelPickerSource {
   models: readonly ModelOption[];
@@ -39,10 +39,10 @@ export interface ComposerModelPickerSource {
   listsAudioChat?: boolean;
   hiddenIds?: ReadonlySet<string>;
   connections?: boolean;
-  /** Outside Chat: Eject needs `loaded`, reasoning needs `reasoningPane`. */
   selection?: {
     id: string;
     reasoningPane?: ComparePaneKey;
+    pairId?: string;
     ggufVariant: string | null;
     loaded?: boolean;
     loading?: boolean;
@@ -51,9 +51,56 @@ export interface ComposerModelPickerSource {
   };
 }
 
+const NOT_FOR_ROWS = [
+  "open",
+  "configRequest",
+  "activeModelConfig",
+  "loadedContextLength",
+] as const;
+export type RowSource = Omit<
+  ComposerModelPickerSource,
+  (typeof NOT_FOR_ROWS)[number]
+>;
+
+export function sameSourceForRows(
+  a: ComposerModelPickerSource | null,
+  b: ComposerModelPickerSource | null,
+): boolean {
+  if (a === null || b === null) {
+    return a === b;
+  }
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]) as Set<keyof ComposerModelPickerSource>;
+  for (const key of NOT_FOR_ROWS) {
+    keys.delete(key);
+  }
+  return [...keys].every((key) => Object.is(a[key], b[key]));
+}
+
 export const ComposerModelPickerContext =
   createContext<ComposerModelPickerSource | null>(null);
 
 export function useComposerModelPickerSource(): ComposerModelPickerSource | null {
   return useContext(ComposerModelPickerContext);
+}
+
+/** Side chats share the model controls, not the primary composer's popover or config handoff. */
+export function useSideChatModelPickerSource(
+  active: boolean,
+  onOpen: () => void,
+): ComposerModelPickerSource | null {
+  const source = useComposerModelPickerSource();
+  const [open, setOpen] = useState(false);
+  if (!active && open) setOpen(false);
+  return useMemo(
+    () => source ? {
+      ...source,
+      open: active && open,
+      onOpenChange: (next) => {
+        if (active && next && !open) onOpen();
+        setOpen(active && next);
+      },
+      configRequest: null,
+    } : null,
+    [source, active, open, onOpen],
+  );
 }

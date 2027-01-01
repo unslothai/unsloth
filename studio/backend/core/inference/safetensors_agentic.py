@@ -11,6 +11,7 @@ from typing import Callable, Generator, Optional
 
 from loggers import get_logger
 
+from core.inference.chat_media_swap import ask_before_paid
 from core.inference.llama_cpp import (
     _CALLS_THAT_WRITE,
     _CONTINUE_AFTER_LENGTH_STATUS,
@@ -38,6 +39,8 @@ from core.inference.tool_call_parser import (
     is_short_intent_without_action,
     no_answer_message,
     parse_tool_calls_from_text,
+    plain_json_calls,
+    reads_as_answer,
     reprompt_to_act_message,
     strip_leading_bare_json_call,
     strip_llama3_leading_sentinels,
@@ -67,6 +70,7 @@ from core.inference.context_window import (
     with_content,
 )
 from core.inference.cut_replies import CutReplies
+from core.inference.usage_cap import TokenLimitReached
 from core.inference.tool_facts import STEPWISE, repeatable
 from core.inference.tool_tasks import offers_background_tasks
 from core.inference.turn_record import request_text
@@ -653,6 +657,7 @@ def run_safetensors_tool_loop(
     count_prompt: Optional[Callable[[list, list], Optional[int]]] = None,
     # Raises while the model is busy.
     count_text: Optional[Callable[[str], int]] = None,
+    calls_in_plain_json: bool = False,
 ) -> Generator[dict, None, None]:
     """Content is cumulative per turn; a call to one of client_tool_names ends the loop with client_tool_calls."""
     studio_tools = tools
@@ -704,15 +709,20 @@ def run_safetensors_tool_loop(
         compaction_receipt_field,
         prompt_budget,
     )
-    from core.inference.studio_tool_loop import _WEB_FETCH_CONCURRENCY, _web_fetch_host
+    from core.inference.studio_tool_loop import (
+        _WEB_FETCH_CONCURRENCY,
+        _web_fetch_host,
+        _web_host_is_free,
+    )
     from core.inference.tool_stream_exec import stream_tool_execution
     from core.inference.tools import (
         _PAGE_CONTEXT_SHARE,
         ROOM_FOR_MOST,
         LaterRoom,
         PythonCallAnalyses,
-        StartedUrlRead,
-        is_own_file_url,
+        StartedWebCall,
+        names_own_file,
+        on_web_call,
     )
     from state.tool_policy import (
         account_tool_stream,
@@ -1028,6 +1038,11 @@ def run_safetensors_tool_loop(
                 cumulative = next(_gen_iter)
             except StopIteration:
                 break
+            except TokenLimitReached as reached:
+                if iteration == 0:
+                    raise
+                yield reached.event()
+                return
             except Exception:
                 # Close a provisional render_html card as errored so it never spins.
                 if provisional_render_html_started and not provisional_resolved:
@@ -1314,6 +1329,17 @@ def run_safetensors_tool_loop(
             return
 
         turn_stats = (generation_stats_holder or {}).get("stats") or {}
+        # Never from a cut reply, or one of which something is on the page.
+        own_calls = (
+            plain_json_calls(
+                content_accum, id_offset = next_call_id, enabled_tool_names = _enabled_names_gate
+            )
+            if calls_in_plain_json
+            and tool_protocol_active
+            and not (last_emitted or _goes_on or turn_stats.get("truncated"))
+            and turn_stats.get("finish_reason") not in ("length", "content_filter")
+            else []
+        )
         # Text shown so far stays: the next part extends it. The caller's own partial is not joined.
         if not (
             continue_final_message and trailing_assistant_resume_kind(conversation) is not None
@@ -1331,7 +1357,8 @@ def run_safetensors_tool_loop(
             ends = _CALLS_THAT_WRITE if _calls_freely else (),
             runs = 1 if disable_parallel_tool_use else _MAX_TOOL_CALLS_PER_TURN,
             # What is on the page already gets no card too.
-            bare = lists_calls and (lambda text: None if last_emitted else lists_calls(text)),
+            bare = lists_calls
+            and (lambda text: None if last_emitted or own_calls else lists_calls(text)),
         ):
             logger.info(
                 "Safetensors: the window cut the reply after %d characters; going on from it",
@@ -1393,6 +1420,9 @@ def run_safetensors_tool_loop(
             yield {"type": "content", "text": _no_answer()}
             yield {"type": "status", "text": ""}
             return
+
+        if own_calls:
+            detect_state = _state_draining
 
         if detect_state == _state_buffering:
             # [ARGS] is name-gated so prose with a literal foo[ARGS]{...} is not parsed.
@@ -1530,7 +1560,7 @@ def run_safetensors_tool_loop(
             )
         else:
             # Gate on the ORIGINAL tools so a spent one-shot repeat routes to the no-op.
-            tool_calls = parse_tool_calls_from_text(
+            tool_calls = own_calls or parse_tool_calls_from_text(
                 content_accum,
                 id_offset = next_call_id,
                 allow_incomplete = auto_heal_tool_calls,
@@ -1561,7 +1591,7 @@ def run_safetensors_tool_loop(
                 yield {"type": "status", "text": ""}
                 return
             content_text = _strip_tool_markup_final(
-                content_accum,
+                "" if own_calls else content_accum,
                 auto_heal_tool_calls = auto_heal_tool_calls,
                 tool_protocol_active = True,
                 enabled_tool_names = _enabled_names_gate,
@@ -1669,6 +1699,18 @@ def run_safetensors_tool_loop(
 
         if cut_replies.drops_last:
             tool_calls = tool_calls[:-1]
+        tool_calls, in_words = tool_controller.take_answer_sign(tool_calls)
+        if in_words:
+            display = _strip_streaming_display(cumulative_display)
+            if len(display) > len(last_emitted):
+                yield {"type": "content", "text": display}
+            yield {"type": "status", "text": ""}
+            if reads_as_answer(content_text or ""):
+                return
+            if display.strip():
+                yield {"type": "content", "text": "\n\n"}
+                yield {"type": "status", "text": ""}
+            continue
         over_cap: list = []
         if tool_calls:
             seen_keys: set = set()
@@ -1782,10 +1824,12 @@ def run_safetensors_tool_loop(
         # Fixed for the turn: the first executed call releases a forced choice mid-batch.
         _forced_turn = not forced_resolved and forced_tool_name(tool_choice) is not None
 
-        def _start_following_reads(_call_index, _host, _key):
-            _hosts = {_host, *(_started[1] for _started in _started_reads.values())}
+        def _start_following_reads(_call_index, _host, _key, _begun):
+            _hosts = [_host, *(_started[1] for _started in _started_reads.values())]
             _keys = {_key, *(_started[0].key for _started in _started_reads.values())}
             _next = max(_started_reads, default = _call_index) + 1
+            if _started_reads:
+                _begun = _started_reads[_next - 1][2].begun
             while _next < len(tool_calls) and len(_hosts) < _WEB_FETCH_CONCURRENCY:
                 _function = tool_calls[_next].get("function") or {}
                 # By raw name first: preparing an MCP call can load tools.
@@ -1795,10 +1839,9 @@ def run_safetensors_tool_loop(
                 _next_host = _web_fetch_host(_spec.tool_name, _spec.arguments)
                 if (
                     not _spec.should_execute
-                    or _next_host is None
-                    or _next_host in _hosts
+                    or not _web_host_is_free(_next_host, _hosts)
                     or _spec.key in _keys
-                    or is_own_file_url(_spec.arguments["url"], session_id)
+                    or names_own_file(_spec.arguments, session_id)
                     or compaction_receipt_field(_spec.arguments) is not None
                 ):
                     return
@@ -1829,14 +1872,17 @@ def run_safetensors_tool_loop(
                 _started_reads[_next] = (
                     _spec,
                     _next_host,
-                    StartedUrlRead(
-                        _spec.arguments["url"].strip(),
+                    StartedWebCall(
+                        _spec.arguments,
                         None if tool_call_timeout >= 9999 else tool_call_timeout,
                         cancel_event,
                         website_policy,
+                        previous = _begun,
+                        **_search_images_kwargs(execute_tool, _spec.tool_name),
                     ),
                 )
-                _hosts.add(_next_host)
+                _begun = _started_reads[_next][2].begun
+                _hosts.append(_next_host)
                 _keys.add(_spec.key)
                 _next += 1
 
@@ -1937,8 +1983,9 @@ def run_safetensors_tool_loop(
                 python_analyses = python_analyses,
             )
             # Sending the user's image always asks, whatever the permission mode.
+            paid = ask_before_paid(decision.tool_name)
             needs_confirm = needs_confirm or image_share is not None
-            needs_confirm = needs_confirm or quoted
+            needs_confirm = needs_confirm or paid is not None or quoted
             strict_isolation = requires_os_isolation(
                 confirm_tool_calls = bool(confirm_tool_calls),
                 bypass_permissions = bypass_permissions,
@@ -1947,12 +1994,15 @@ def run_safetensors_tool_loop(
                 arguments = decision.arguments,
                 prompted = needs_confirm,
                 sandbox_level = sandbox_level,
+                session_id = session_id,
                 python_analyses = python_analyses,
             )
             approval_id = new_approval_id() if needs_confirm else ""
             decision_slot = begin_tool_decision(session_id, approval_id) if needs_confirm else None
             bind_permission_upgrade(
-                decision_slot, live_permissions, eligible = image_share is None and not quoted
+                decision_slot,
+                live_permissions,
+                eligible = image_share is None and paid is None and not quoted,
             )
             if needs_confirm:
                 note_host_access(approval_id, decision.tool_name, decision.arguments)
@@ -1966,12 +2016,16 @@ def run_safetensors_tool_loop(
                 start_event["quoted_call"] = True
             if image_share is not None:
                 start_event["image_disclosure"] = image_share["disclosure"]
+            if paid is not None:
+                paid.asked(decision_slot)
+                start_event["paid_picture"] = paid.card()
+            sandbox_paths = None
             if needs_confirm:
                 sandbox_paths = sandbox_paths_for_card(
                     decision.tool_name, decision.arguments, session_id, sandbox_level
                 )
                 if sandbox_paths is not None:
-                    start_event["sandbox_paths"] = sandbox_paths
+                    start_event["sandbox_paths"] = sandbox_paths.card()
 
             try:
                 yield {
@@ -2027,7 +2081,7 @@ def run_safetensors_tool_loop(
 
             eff_timeout = None if tool_call_timeout >= 9999 else tool_call_timeout
             # Host paths only for an answered call.
-            _host_access_approved = _decision not in (None, "deny")
+            _host_access_approved = _decision not in (None, "deny") and (sandbox_paths or True)
             _started_spec, _, _started_read = _started_reads.pop(_call_index, (None, None, None))
             if (
                 _started_spec is None
@@ -2036,15 +2090,24 @@ def run_safetensors_tool_loop(
                 or strict_isolation
             ):
                 _started_read = None
+            _call_begun = None
             _read_host = _web_fetch_host(decision.tool_name, decision.arguments)
             if (
                 _read_host is not None
+                and _call_index + 1 < len(tool_calls)
                 and not _forced_turn
                 and mcp_image is None
                 and not (cancel_event is not None and cancel_event.is_set())
                 and _accepts_kwarg(execute_tool, "started_read")
             ):
-                _start_following_reads(_call_index, _read_host, decision.key)
+                if _started_read is None:
+                    _call_begun = threading.Event()
+                _start_following_reads(
+                    _call_index,
+                    _read_host,
+                    decision.key,
+                    _started_read.begun if _started_read else _call_begun,
+                )
 
             def _invoke_tool(
                 _output_callback,
@@ -2054,7 +2117,9 @@ def run_safetensors_tool_loop(
                 _strict = strict_isolation,
                 _analyses = python_analyses,
                 _read = _started_read,
+                _begun = _call_begun,
             ):
+                tool_controller.before_tool(_decision)
                 kwargs = dict(
                     cancel_event = cancel_event,
                     timeout = eff_timeout,
@@ -2075,7 +2140,7 @@ def run_safetensors_tool_loop(
                 if _accepts_kwarg(execute_tool, "conversation_branch"):
                     kwargs["conversation_branch"] = _extend_live_branch(conversation)
                 if _approved and _accepts_kwarg(execute_tool, "host_access_approved"):
-                    kwargs["host_access_approved"] = True
+                    kwargs["host_access_approved"] = _approved
                 # Without a budget the tool clamp is skipped and top_k=8 adds ~4K tokens.
                 if context_length and _accepts_kwarg(execute_tool, "conversation_budget_tokens"):
                     from core.inference.context_window import retrieval_budget
@@ -2210,6 +2275,8 @@ def run_safetensors_tool_loop(
                     kwargs["background_tasks"] = True
                 if _read is not None:
                     kwargs["started_read"] = _read
+                if _begun is not None:
+                    on_web_call(_begun.set)
                 return _decision.run(execute_tool, **kwargs)
 
             try:
@@ -2222,6 +2289,9 @@ def run_safetensors_tool_loop(
             except Exception as exc:
                 logger.exception("Tool %s raised: %s", decision.tool_name, exc)
                 result = f"Error: tool raised an exception: {exc}"
+            finally:
+                if _call_begun is not None:
+                    _call_begun.set()
 
             result = rag_progress.annotate(decision.tool_name, result)
             completion = tool_controller.record_result(decision, result)
@@ -2245,6 +2315,8 @@ def run_safetensors_tool_loop(
                 )
                 > int(context_length) // 2
             ):
+                while not tool_controller.end_batch():
+                    yield {"type": "heartbeat"}
                 needed = _least_prompt_tokens(conversation, active_tools, _resets_next)
                 if needed is not None and needed > prompt_budget(int(context_length), max_tokens):
                     _extend_live_branch(conversation)
@@ -2258,6 +2330,8 @@ def run_safetensors_tool_loop(
                 batch_mcp_images.append(_completion_images)
                 batch_image_calls.append((len(conversation) - 1, decision))
 
+        while not tool_controller.end_batch():
+            yield {"type": "heartbeat"}
         # The turn that ends the loop offers no tools again, so do not ask for a retry there.
         over_cap_final = bool(over_cap) and (
             tool_controller.force_final_answer

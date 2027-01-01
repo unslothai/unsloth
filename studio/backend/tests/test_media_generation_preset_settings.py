@@ -8,6 +8,7 @@ import pytest
 from auth.authentication import get_current_subject
 from routes import settings as settings_routes
 from storage import studio_db
+from utils import media_generation_preset_settings as presets
 
 
 def _client(monkeypatch, stored = None) -> TestClient:
@@ -17,7 +18,11 @@ def _client(monkeypatch, stored = None) -> TestClient:
         "get_app_setting",
         lambda key, default = None: stored.get(key, default),
     )
-    monkeypatch.setattr(studio_db, "upsert_app_settings", stored.update)
+    monkeypatch.setattr(
+        studio_db,
+        "compare_and_set_app_setting",
+        lambda key, _expected, value: stored.update({key: value}) or True,
+    )
     app = FastAPI()
     app.include_router(settings_routes.router, prefix = "/api/settings")
     app.dependency_overrides[get_current_subject] = lambda: "preset-test-user"
@@ -53,6 +58,15 @@ def test_image_and_video_presets_persist_independently(monkeypatch):
     assert video["saved"] is True
     assert video["currentParams"]["steps"] == 40
     assert video["customPresets"] == []
+
+
+def test_a_cleared_negative_prompt_is_not_an_untouched_one(monkeypatch):
+    client = _client(monkeypatch)
+    url = "/api/settings/generation-presets/video"
+    for sent, kept in (({"negativeCleared": True}, True), ({}, None)):
+        state = {"currentParams": {"negativePrompt": "", **sent}, "activePreset": "Default"}
+        assert client.put(url, json = state).status_code == 200
+        assert client.get(url).json()["currentParams"]["negativeCleared"] is kept
 
 
 def test_preset_payload_rejects_per_run_or_unknown_fields(monkeypatch):
@@ -592,3 +606,149 @@ def test_training_state_accepts_mid_edit_numbers_but_rejects_unknown_fields(monk
         payload = {"currentParams": bad, "activePreset": "Default"}
         response = client.put("/api/settings/generation-presets/training", json = payload)
         assert response.status_code == 422, bad
+
+
+def test_saved_model_settings_replace_and_forget_one_model_in_any_case(monkeypatch):
+    stored = {}
+    client = _client(monkeypatch, stored)
+    url = "/api/settings/media-model-settings"
+    recipe = {"steps": 30, "guidance": 5.5, "width": 832, "height": 1216}
+
+    def put(
+        model,
+        settings,
+        kind = "image",
+    ):
+        body = {"kind": kind, "model": model, "settings": settings}
+        return client.put(url, json = body)
+
+    assert client.get(url).json() == {"image": [], "video": []}
+    put("/models/Mine.safetensors", {"steps": 4, "guidance": 0})
+    put("unsloth/Z-Image-GGUF/z-Q4.gguf", {"steps": 9, "guidance": 1}, "video")
+    saved = put("/MODELS/mine.safetensors", recipe).json()
+    assert saved["image"] == [{"model": "/MODELS/mine.safetensors", **recipe}]
+    assert client.get(url).json() == saved
+    assert put("/models/mine.safetensors", None).json()["image"] == []
+    assert len(client.get(url).json()["video"]) == 1
+    assert list(stored) == ["media_model_settings"]
+
+
+@pytest.mark.parametrize(
+    "bad", [{"steps": 0, "guidance": 1}, {"steps": 4, "guidance": 99}, {"steps": 4}]
+)
+def test_saved_model_settings_refuse_values_no_request_takes(monkeypatch, bad):
+    body = {"kind": "image", "model": "a/b", "settings": bad}
+    client = _client(monkeypatch)
+    assert client.put("/api/settings/media-model-settings", json = body).status_code == 422
+
+
+def test_saved_model_settings_survive_a_damaged_store_and_drop_the_oldest(monkeypatch):
+    stored = {"media_model_settings": {"image": "broken", "video": [1, {"model": "a/b"}]}}
+    client = _client(monkeypatch, stored)
+    url = "/api/settings/media-model-settings"
+    assert client.get(url).json() == {"image": [], "video": [{"model": "a/b"}]}
+    monkeypatch.setattr(presets, "_MAX_MODEL_SETTINGS", 2)
+    for name in ("a/1", "a/2", "a/3"):
+        saved = presets.set_media_model_settings("image", name, {"steps": 4, "guidance": 0})
+    assert [row["model"] for row in saved["image"]] == ["a/2", "a/3"]
+
+
+def test_example_marks_change_one_by_one_and_survive_a_damaged_store(monkeypatch):
+    stored = {"image_examples": {"fox": "starred", "cat": 3}}
+    client = _client(monkeypatch, stored)
+    url = "/api/settings/image-examples"
+
+    def put(examples):
+        return client.put(url, json = {"examples": examples})
+
+    assert client.get(url).json() == {"examples": {"fox": "starred"}}
+    assert put({"cake": "removed"}).json() == {"examples": {"fox": "starred", "cake": "removed"}}
+    assert put({"fox": None}).json() == {"examples": {"cake": "removed"}}
+    assert client.get(url).json() == {"examples": {"cake": "removed"}}
+    for bad in ({"../x": "starred"}, {"fox": "loved"}):
+        assert put(bad).status_code == 422
+    stored["image_examples"] = "broken"
+    assert client.get(url).json() == {"examples": {}}
+
+
+@pytest.mark.parametrize(
+    "save, read",
+    [
+        (
+            lambda name: presets.set_image_examples({name: "starred"}),
+            lambda: set(presets.get_image_examples()),
+        ),
+        (
+            lambda name: presets.set_media_model_settings("image", name, {"steps": 4}),
+            lambda: {row["model"] for row in presets.get_media_model_settings()["image"]},
+        ),
+        (
+            lambda name: presets.upsert_media_generation_preset("image", {"name": name}, bool),
+            lambda: {
+                item["name"]
+                for item in presets.get_media_generation_preset_settings("image")["customPresets"]
+            },
+        ),
+    ],
+)
+def test_a_save_of_another_server_on_this_home_is_kept(monkeypatch, save, read):
+    real, once = studio_db.get_app_setting, []
+
+    def read_then_another_server_saves(key, fallback = None):
+        found = real(key, fallback)
+        if not once:
+            once.append(True)
+            save("theirs")
+        return found
+
+    monkeypatch.setattr(studio_db, "get_app_setting", read_then_another_server_saves)
+    save("ours")
+    assert read() == {"ours", "theirs"}
+
+
+@pytest.mark.parametrize("kind", ["image", "video", "training"])
+def test_save_copy_allocates_a_name_from_stored_presets(monkeypatch, kind):
+    client = _client(monkeypatch)
+    url = f"/api/settings/generation-presets/{kind}"
+    stale = {"name": "Default 1", "params": {"steps": 11}}
+    first = client.put(url + "/custom?copy=true", json = stale)
+    stale["params"]["steps"] = 21
+    second = client.put(url + "/custom?copy=true", json = stale)
+    assert first.status_code == second.status_code == 200
+    assert [first.json()["name"], second.json()["name"]] == ["Default 1", "Default 2"]
+
+    def saved():
+        return {p["name"]: p["params"]["steps"] for p in client.get(url).json()["customPresets"]}
+
+    assert saved() == {"Default 1": 11, "Default 2": 21}
+    stale["params"]["steps"] = 31
+    assert client.put(url + "/custom", json = stale).json() == {"saved": True}
+    assert saved() == {"Default 1": 31, "Default 2": 21}
+
+
+@pytest.mark.parametrize("kind", ["image", "video", "training"])
+def test_save_does_not_replace_a_preset_from_another_window(monkeypatch, kind):
+    client = _client(monkeypatch)
+    url = f"/api/settings/generation-presets/{kind}"
+    create = url + "/custom?create_only=true"
+    first = {"name": "Cover", "params": {"steps": 8}}
+    second = {"name": " Cover ", "params": {"steps": 20}}
+    assert client.put(create, json = first).status_code == 200
+    assert client.put(create, json = first).status_code == 200
+    assert client.put(create, json = second).status_code == 409
+    assert client.get(url).json()["customPresets"][0]["params"]["steps"] == 8
+    assert client.put(url + "/custom", json = second).status_code == 200
+    assert client.get(url).json()["customPresets"][0]["params"]["steps"] == 20
+
+
+def test_save_replaces_an_unreadable_preset_only_when_asked_again(monkeypatch):
+    newer = {"name": "Cover", "params": "from a later version"}
+    client = _client(monkeypatch, {"image_generation_presets": {"customPresets": [newer]}})
+    url = "/api/settings/generation-presets/image"
+    mine = {"name": "Cover", "params": {"steps": 20}}
+    refused = client.put(url + "/custom?create_only=true", json = mine)
+    assert refused.status_code == 409
+    assert "Save again to replace it" in refused.json()["detail"]
+    assert client.get(url).json()["customPresets"] == []
+    assert client.put(url + "/custom", json = mine).status_code == 200
+    assert [row["params"]["steps"] for row in client.get(url).json()["customPresets"]] == [20]

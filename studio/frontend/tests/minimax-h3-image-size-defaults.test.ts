@@ -18,6 +18,9 @@ import {
 import { sizeLimitsFrom } from "../src/features/images/image-size.ts";
 
 import { readSrc } from "./helpers/kit.ts";
+import { seedServerRecipes } from "./helpers/media-recipes.ts";
+
+seedServerRecipes();
 
 const H3_LIMITS = sizeLimitsFrom({
   dimension_multiple: 32,
@@ -153,7 +156,7 @@ test("Match Image 1 shows no size picker for H3-Image, whose match size ignores 
   const page = readSrc("features/images/images-page.tsx");
   assert.match(
     page,
-    /editSizing === "source" && matchSizeChoosable\(status\?\.family\) && \(\s*<Select\s+value=\{String\(matchResolution\)\}/,
+    /editSizing === "source" && matchSizeChoosable\(loadedFamily\) && \(\s*<Select\s+value=\{String\(matchResolution\)\}/,
   );
 });
 

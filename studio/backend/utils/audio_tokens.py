@@ -67,6 +67,8 @@ AUDIO_TOKEN_PATTERNS = {
 AUDIO_TOKEN_MARKERS = (
     "<|AUDIO|>",
     "<|startoftranscript|>",
+    "WhisperProcessor",
+    "VoxtralProcessor",
     "<|bicodec_",
     "<|audio_start|>",
     "<custom_token_",
@@ -93,6 +95,90 @@ def may_hold_audio_tokens(raw: str) -> bool:
 def declares_audio_token(tok_config: dict) -> bool:
     token = tok_config.get("audio_token")
     return isinstance(token, str) and bool(token)
+
+
+def _reset_english_only_whisper_prefix(processor):
+    """English-only Whisper (eos 50256) must get no language or task token, or transcripts shift."""
+    tokenizer = getattr(processor, "tokenizer", None)
+    english_only = getattr(tokenizer, "eos_token_id", None) == 50256
+    if english_only:
+        tokenizer.language = tokenizer.task = None
+    if not hasattr(tokenizer, "set_prefix_tokens"):
+        return english_only
+    # CrisperWhisper's vocab has holes: 4.57 looks up wrong ids, so its loaded prefix is kept.
+    loaded = tokenizer("").input_ids[:1]
+    if not loaded or loaded == [tokenizer.convert_tokens_to_ids("<|startoftranscript|>")]:
+        tokenizer.set_prefix_tokens()
+    return english_only
+
+
+def _whisper_prefix_in_tokenizer_json(tokenizer) -> Optional[dict]:
+    """Transformers 4.57 may save the prefix only there, where Transformers 5 does not read it."""
+    try:
+        from transformers.models.whisper.tokenization_whisper import LANGUAGES, TASK_IDS
+        from transformers.utils import cached_file
+
+        path = cached_file(tokenizer.name_or_path, "tokenizer.json", local_files_only = True)
+        single = json.loads(Path(path).read_text(encoding = "utf-8"))["post_processor"]["single"]
+        names = [part["SpecialToken"]["id"][2:-2] for part in single if "SpecialToken" in part]
+    except Exception:
+        return None
+    language = next((LANGUAGES[name] for name in names if name in LANGUAGES), None)
+    task = next((name for name in names if name in TASK_IDS), None)
+    if not (language or task):
+        return None
+    return dict(language = language, task = task, predict_timestamps = "notimestamps" not in names)
+
+
+def keep_or_default_whisper_prefix(processor):
+    """A run keeps the language and task it was saved with; one saved without gets Studio's English / transcribe."""
+    tokenizer = getattr(processor, "tokenizer", None)
+    if hasattr(tokenizer, "set_prefix_tokens") and tokenizer.eos_token_id != 50256:
+        # The tokens, not the attributes: Transformers 4.57 does not set those from tokenizer.json.
+        prefix = tokenizer.convert_ids_to_tokens(tokenizer("").input_ids)[1:-1]
+        if set(prefix) - {"<|notimestamps|>"}:
+            return
+        saved = _whisper_prefix_in_tokenizer_json(tokenizer)
+        for name, value in (saved or dict(language = "English", task = "transcribe")).items():
+            setattr(tokenizer, name, value)
+    _reset_english_only_whisper_prefix(processor)
+
+
+def _whisper_vocab_size(folder: Path) -> Optional[int]:
+    try:
+        config = json.loads((folder / "config.json").read_text(encoding = "utf-8-sig"))
+        return config.get("vocab_size") if config.get("model_type") == "whisper" else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def whisper_tokenizer_folder(checkpoint) -> Optional[Path]:
+    """Older full checkpoints have no tokenizer: then their run's folder, or None without one there."""
+    folder = Path(checkpoint).expanduser()
+    vocab_size = _whisper_vocab_size(folder)
+    names = ("tokenizer_config.json", "tokenizer.json", "vocab.json")
+    if vocab_size is None or any((folder / name).exists() for name in names):
+        return folder
+    run = folder.parent
+    if (
+        folder.name.startswith("checkpoint-")
+        and (run / "tokenizer_config.json").is_file()
+        and _whisper_vocab_size(run) == vocab_size
+    ):
+        return run
+    return None
+
+
+def names_whisper_without_tokens(tok_config: dict) -> bool:
+    return (
+        not tok_config.get("added_tokens_decoder")
+        and tok_config.get("processor_class") == "WhisperProcessor"
+    )
+
+
+def whisper_processor_audio_type(model_config: dict) -> Optional[str]:
+    """Other models borrow WhisperProcessor; a LoRA folder has no config.json, so no model_type."""
+    return "whisper" if model_config.get("model_type", "whisper") == "whisper" else None
 
 
 def classify_audio_tokens(tok_config: dict) -> Optional[str]:

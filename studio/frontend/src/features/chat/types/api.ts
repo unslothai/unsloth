@@ -3,6 +3,7 @@
 
 import type { TransformersUpgradeInfo } from "@/features/transformers-upgrade";
 import type { ManagedEngineOffer } from "@/features/model-picker";
+import type { GgufReviewResponse } from "@/features/security";
 import type { InferenceEngineId } from "@/lib/managed-engine";
 import type { CustomReasoningConfig } from "../custom-reasoning";
 import type { CpuFallbackReason } from "../lib/gpu-placement";
@@ -53,6 +54,7 @@ export interface BackendLoraInfo {
   size_bytes?: number | null;
   audio_type?: string | null;
   is_decision?: boolean;
+  is_embedding?: boolean;
   gguf_base?: string | null;
   gguf_adapter?: string | null;
 }
@@ -63,6 +65,7 @@ export interface ListLorasResponse {
 }
 
 export interface LoadModelRequest {
+  strata_local_only?: boolean;
   engine_parallelism?: "tensor" | "pipeline" | "data";
   engine_precision?: "auto" | "bf16" | "fp16" | "int4" | "int8" | "fp8";
   engine_kv_cache_dtype?: "auto" | "fp8";
@@ -111,6 +114,8 @@ export interface LoadModelRequest {
   load_mode?: string | null;
   spec_draft_cache_type?: string | null;
   ctx_checkpoints?: number | null;
+  /** Tokens the open chat holds, so an automatic context stays large enough for it. */
+  open_chat_tokens?: number | null;
   /** MiB; null = 8192, 0 off, -1 unlimited */
   cache_ram?: number | null;
   /** Managed flags get a 4xx; null inherits, [] none. */
@@ -144,6 +149,7 @@ export interface ValidateModelResponse {
   requires_trust_remote_code?: boolean;
   custom_code_fallback?: boolean | null;
   requires_security_review?: boolean;
+  gguf_review?: GgufReviewResponse | null;
   context_length?: number | null;
   /** Max gpu-layers is this + 1 (output layer). */
   layer_count?: number | null;
@@ -167,12 +173,14 @@ export interface GgufVariantDetail {
   download_size_bytes?: number;
   estimated_resident_gb?: number | null;
   lookup_table_bytes?: number;
+  task_default?: boolean;
   pending_drafter_filename?: string | null;
   pending_drafter_size_bytes?: number;
   downloaded?: boolean;
   update_available?: boolean;
   partial?: boolean;
   dependency_key?: string | null;
+  audio_tools?: string[] | null;
   engram_precision?: string | null;
   engram_ready?: string[];
 }
@@ -231,6 +239,7 @@ export interface LoadModelResponse {
   evicted?: string[];
   is_npu?: boolean;
   status: string;
+  native_load_id?: string | null;
   model: string;
   display_name: string;
   is_vision: boolean;
@@ -246,6 +255,7 @@ export interface LoadModelResponse {
   is_audio?: boolean;
   audio_type?: string | null;
   audio_workflows?: string[] | null;
+  audio_tools?: string[] | null;
   audio_device_fallback?: "cpu" | null;
   has_audio_input?: boolean;
   has_video_input?: boolean;
@@ -304,6 +314,7 @@ export interface LoadModelResponse {
   disable_vision?: boolean;
   engram_precision?: string | null;
   vision_disabled_by_user?: boolean;
+  vision_needs_gpu?: boolean;
   gpu_memory_mode?: "auto" | "manual";
   gpu_layers?: number;
   offloaded_layers?: number | null;
@@ -351,6 +362,8 @@ export interface UnloadModelRequest {
 }
 
 export interface InferenceStatusResponse {
+  model_ref?: string | null;
+  yours?: boolean;
   load_in_4bit?: boolean | null;
   engine_parallelism?: "tensor" | "pipeline" | "data";
   engine_precision?: "auto" | "bf16" | "fp16" | "int4" | "int8" | "fp8";
@@ -366,6 +379,7 @@ export interface InferenceStatusResponse {
   npu_prefill_chunk_len?: number | null;
   npu_img_pre_resize?: number | null;
   active_model: string | null;
+  native_load_id?: string | null;
   model_identifier?: string | null;
   is_vision: boolean;
   is_gguf?: boolean;
@@ -373,12 +387,21 @@ export interface InferenceStatusResponse {
   is_diffusion?: boolean;
   diffusion_requested_ngl?: number | null;
   gguf_variant?: string | null;
+  audio_gguf_file?: string | null;
   memory_warning?: string | null;
+  gpu_memory_squeezed?: boolean | null;
+  gpu_memory_squeeze_cause?: "other" | "own" | "left_over" | null;
+  picture_memory?: {
+    missing_mib: number;
+    cause?: "other" | "own" | "no_room" | null;
+    server?: number | null;
+  } | null;
   is_audio?: boolean;
   audio_type?: string | null;
   audio_family?: string | null;
   audio_options?: unknown;
   audio_workflows?: string[] | null;
+  audio_tools?: string[] | null;
   audio_reference_text?: "required" | "optional" | "unused" | null;
   audio_options_by_workflow?: Record<string, unknown> | null;
   audio_workflow_tasks?: Record<string, string> | null;
@@ -461,6 +484,7 @@ export interface InferenceStatusResponse {
   disable_vision?: boolean;
   engram_precision?: string | null;
   vision_disabled_by_user?: boolean;
+  vision_needs_gpu?: boolean;
   gpu_memory_mode?: "auto" | "manual";
   gpu_layers?: number;
   offloaded_layers?: number | null;
@@ -488,6 +512,7 @@ export interface InferenceStatusResponse {
   requested_reasoning_budget?: number;
   // biome-ignore lint/style/useNamingConvention: API schema
   requested_reasoning_budget_message?: string;
+  reasoning_budget_without_reload?: boolean;
   parallel_slots?: number | null;
   requested_n_batch?: number | null;
   requested_n_ubatch?: number | null;
@@ -518,6 +543,8 @@ export interface ApiMonitorEntry {
   endpoint: string;
   method: string;
   model: string;
+  server_model?: string | null;
+  generates_text?: boolean;
   prompt?: string;
   reply?: string;
   via_api_key: boolean;
@@ -565,13 +592,38 @@ export interface ApiMonitorQueue {
   free: number;
 }
 
+export interface ApiMonitorModel {
+  model: string;
+  context_length?: number | null;
+  queue?: ApiMonitorQueue | null;
+}
+
+export interface MonitorActivity {
+  sampled_at: number;
+  since: number | null;
+  window_seconds: number;
+  truncated: boolean;
+  models: Array<{
+    model: string;
+    completed: number;
+    output_tokens: number;
+    missing: number;
+    live: number;
+    settled: number;
+    unmeasured: boolean;
+  }>;
+}
+
 export interface ApiMonitorResponse {
+  activity?: MonitorActivity;
   status: "idle" | "ready" | "generating";
   server_time?: number;
   active_model?: string | null;
   context_length?: number | null;
   active_requests: number;
   queue?: ApiMonitorQueue | null;
+  /** Can serve while `active_model` is null; older backends omit it. */
+  additional_models?: ApiMonitorModel[];
   /** Only false means disabled; older backends omit it. */
   logging_enabled?: boolean;
   entries: ApiMonitorEntry[];
@@ -688,8 +740,11 @@ export interface OpenAIChatCompletionsRequest {
   mcp_enabled?: boolean;
   mcp_image?: string;
   image_generator?: string;
+  image_generator_build?: "full" | "diffusers" | "sd_cpp";
+  confirm_paid_images?: boolean;
   create_image_server?: string;
   temporary_chat?: boolean;
+  temporary_chat_draft?: string;
   studio_tool_history?: boolean;
   confirm_tool_calls?: boolean;
   /** "ask" every call, "auto" unsafe only, "off" never, "full" never and no sandbox. Unset = ask. */
@@ -701,6 +756,7 @@ export interface OpenAIChatCompletionsRequest {
     kb_ids?: string[];
     project_id?: string;
     thread_id?: string;
+    main_thread_id?: string;
     default_top_k: number;
     mode: "hybrid" | "lexical" | "dense";
     autoinject?: boolean;
@@ -719,6 +775,7 @@ export interface OpenAIChatCompletionsRequest {
   max_tool_calls_per_message?: number;
   tool_call_timeout?: number;
   background_tool_calls?: boolean;
+  no_questions?: "skipped" | "queued";
   session_id?: string;
   user_message_id?: string;
   cancel_id?: string;
@@ -758,10 +815,12 @@ export interface OpenAIChatChunk {
     completion_tokens: number;
     total_tokens: number;
     context_tokens?: number;
+    prior_tool_prompts?: { input: number; cached: number };
   };
   timings?: Record<string, number>;
   quote_cut?: boolean;
   repeating?: boolean;
+  token_limit?: boolean;
   reasoning_checkpoint?: boolean;
   context_truncated?: {
     dropped_messages: number;
@@ -782,7 +841,7 @@ export interface OpenAIChatChunk {
     checkpoint_started?: boolean;
     manual?: boolean;
     summarized?: boolean;
-    summary_source?: "unsloth";
+    summary_source?: "unsloth" | "provider";
     summary_failed?: boolean;
     summary_covered?: number;
     boundary_anchor?: string;

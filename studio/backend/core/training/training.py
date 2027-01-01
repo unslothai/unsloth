@@ -5,6 +5,7 @@
 
 from core.inference.inference_gate import pauses_background_embedding
 from core.training.early_stopping import EARLY_STOPPING_SNAPSHOT_PREFIX
+from core.training.eval_dataset import evaluation_enabled
 from core.training.account_jobs import (
     account_is_retired,
     account_process_spec,
@@ -148,6 +149,9 @@ def _sweep_worker_folders(proc) -> None:
     _sweep_reap_staging_of(proc.pid)
     # The other ranks of a multi-GPU run own folders under their own pids.
     _sweep_reap_staging_of(None)
+
+
+START_PENDING_MESSAGE = "Training start is being validated"
 
 
 @dataclass(frozen = True)
@@ -320,6 +324,16 @@ def normalize_training_optimizer_for_device(optimizer: Any, *, device_backend: s
     return optimizer
 
 
+def embedding_ignores_4bit(values: dict[str, Any]) -> bool:
+    """The embedding worker loads no model in 4-bit: a run recorded as 4-bit fails its own check on resume."""
+    return bool(
+        values.get("is_embedding")
+        and values.get("load_in_4bit")
+        and values.get("training_type") != "Full Finetuning"
+        and not values.get("resume_from_checkpoint")
+    )
+
+
 def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
     """Build the normalized worker config shared by Unsloth and the CLI adapter."""
     device_backend = get_device().value
@@ -451,6 +465,7 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "finetune_language_layers": values.get("finetune_language_layers", True),
         "finetune_attention_modules": values.get("finetune_attention_modules", True),
         "finetune_mlp_modules": values.get("finetune_mlp_modules", True),
+        "finetune_audio_layers": values.get("finetune_audio_layers"),
         "enable_wandb": values.get("enable_wandb", False),
         "wandb_token": values.get("wandb_token"),
         "wandb_project": values.get("wandb_project", "unsloth-training"),
@@ -471,6 +486,16 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "s3_config": values.get("s3_config"),
         "disable_xet": values.get("disable_xet", False),
     }
+    if config["is_dataset_image"] and config["use_lora"]:
+        # Unmarked checkpoints used literal text targets; changing them breaks optimizer restore.
+        config["auto_vision_targets"] = (
+            not config["resume_from_checkpoint"] or values.get("auto_vision_targets") is True
+        )
+    if evaluation_enabled(config["eval_steps"]):
+        # Audio runs before this mark trained on every clip: taking some away would shift a resume.
+        config["audio_holdout"] = (
+            not config["resume_from_checkpoint"] or values.get("audio_holdout") is True
+        )
     for key in ("output_dir", "allow_external_output_dir"):
         if key in values:
             config[key] = values.get(key)
@@ -478,6 +503,8 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         config["parallel"] = values["parallel"]
     if config["training_type"] == "Full Finetuning":
         config["load_in_4bit"] = False
+    elif embedding_ignores_4bit(config):
+        config["load_in_4bit"], config["load_in_4bit_forced_16bit"] = False, True
     # The parent's detected backend: the worker's apply_gpu_ids() uses it without probing torch.
     config["device_backend"] = device_backend
     return config
@@ -616,12 +643,18 @@ def _apply_model_cache_pin(config: dict[str, Any], warnings: list[str]) -> None:
         from hub.utils.hf_cache_state import latest_snapshot_from_cache_path
 
         pinned_repo_id = config.get("actual_model_repo_id") or canonical_model_repo_id(model_name)
-        pin = latest_snapshot_from_cache_path(
-            requested_pin,
-            "model",
-            pinned_repo_id,
-            _with_load_subdirs(model_name, _MODEL_SNAPSHOT_METADATA),
-        )
+        if config.get("gguf_file"):
+            from .provenance import exact_gguf_snapshot_path
+            pin = exact_gguf_snapshot_path(config["gguf_file"], pinned_repo_id)
+            if pin is not None and os.path.realpath(pin) != os.path.realpath(requested_pin):
+                pin = None
+        else:
+            pin = latest_snapshot_from_cache_path(
+                requested_pin,
+                "model",
+                pinned_repo_id,
+                _with_load_subdirs(model_name, _MODEL_SNAPSHOT_METADATA),
+            )
         if pin is None:
             if config.get("require_exact_resume_resources") or config.get(
                 "require_exact_model_resource"
@@ -1510,7 +1543,7 @@ class TrainingBackend:
                 start_request_id = start_request_id,
                 job_id = job_id,
                 state = "pending",
-                message = "Training start is being validated",
+                message = START_PENDING_MESSAGE,
             )
             self._start_requests[start_request_id] = record
             self._pending_start_request_id = start_request_id
@@ -1536,6 +1569,17 @@ class TrainingBackend:
                 record,
             )
             return record
+
+    def note_start_request(
+        self,
+        start_request_id: Optional[str],
+        message: str = START_PENDING_MESSAGE,
+    ) -> None:
+        """Status line of a start that is still pending; a resolved or cancelled one keeps its own."""
+        with self._lock:
+            record = self._start_requests.get(start_request_id)
+            if record is not None and record.state == "pending":
+                self._start_requests[start_request_id] = replace(record, message = message)
 
     @job_pump
     def resolve_start_request(
@@ -2000,6 +2044,9 @@ class TrainingBackend:
                 gpu_selection_kwargs["required_override_gb"] = gguf_gb
                 gpu_selection_kwargs["required_override_source"] = "gguf_file"
 
+        vllm_grpo = config.get("rl_method") == "grpo" and bool(
+            (config.get("grpo") or {}).get("use_vllm")
+        )
         defer_auto_selection = False
         if should_use_mlx_training_backend(device = _hw.DEVICE):
             config["resolved_gpu_ids"] = None
@@ -2055,9 +2102,18 @@ class TrainingBackend:
                     logger.warning("before_spawn hook failed; continuing", exc_info = True)
 
             if defer_auto_selection:
+                if vllm_grpo:
+                    gpu_selection_kwargs["max_gpus"] = 1
                 resolved_gpu_ids, gpu_selection = prepare_gpu_selection(
                     None, **gpu_selection_kwargs
                 )
+                if vllm_grpo and len(resolved_gpu_ids or []) > 1:
+                    # vLLM loads the whole model on the first GPU: hand it the freest one alone.
+                    freest, _ = prepare_gpu_selection(
+                        None, **{**gpu_selection_kwargs, "required_override_gb": 0.0}
+                    )
+                    resolved_gpu_ids = (freest or resolved_gpu_ids)[:1]
+                    gpu_selection = {**gpu_selection, "selected_gpu_ids": resolved_gpu_ids}
                 config["resolved_gpu_ids"] = resolved_gpu_ids
                 config["gpu_selection"] = gpu_selection
 

@@ -75,7 +75,6 @@ def test_same_live_set_reads_the_same_budget_on_either_lru_list(cg):
     _scope(cg, limit = 70 * GIB, current = 60 * GIB, inactive_file = 0, active_file = 20 * GIB, **common)
     on_active = dm._pin_budget_mib()
     assert on_inactive == on_active == 30 * 1024 - _reserve(70)
-    # The general reader is stricter.
     assert host_memory.cgroup_headroom_mib() == 10 * 1024
 
 
@@ -397,3 +396,147 @@ def test_a_controlnet_is_refused_only_for_memory_that_is_not_there(
     _a_loaded_model(cg)
     monkeypatch.setattr(diffusion, "_release_failed_load_memory", lambda: None)
     assert (diffusion._controlnet_ram_short(size_mib) is not None) == short
+
+
+def test_a_load_counts_mapped_model_files_as_free(cg, tmp_path, monkeypatch):
+    from core.inference import diffusion_single_file_converters as sfc
+    from core.inference import diffusion_small_host as small_host
+
+    _a_loaded_model(cg)
+    path = tmp_path / "flux1-dev-fp8.safetensors"
+    path.write_bytes(b"0")
+
+    def budget():
+        return sfc.HostRamBudget(str(path), "widening its weights", fp8_widen_chosen = True)
+
+    assert small_host.host_ram_mib() == (43_541, 8_396 + 16_000)
+    assert small_host.host_ram_mib(12_000) == (43_541, 8_396 + 4_000)
+    budget().check(14 * GIB)
+    budget().charge(14 * GIB)
+    with pytest.raises(sfc.HostRamShortfallError):
+        budget().check(22 * GIB)
+    monkeypatch.setenv(dm.PIN_CREDIT_MAPPED_ENV, "0")
+    assert small_host.host_ram_mib() == (43_541, 8_396)
+    with pytest.raises(sfc.HostRamShortfallError):
+        budget().check(14 * GIB)
+
+
+@pytest.mark.parametrize("credit", [True, False])
+def test_the_plan_widens_an_fp8_file_that_the_load_would_accept(cg, tmp_path, monkeypatch, credit):
+    from core.inference import diffusion as d
+    from core.inference.diffusion_device import resolve_diffusion_device_target
+
+    _a_loaded_model(cg)
+    monkeypatch.setenv(dm.PIN_CREDIT_MAPPED_ENV, "1" if credit else "0")
+    path = str(tmp_path / "flux1-dev-fp8.safetensors")
+    backend = d.DiffusionBackend()
+    for name, value in (
+        ("_companion_cache_bytes", lambda *a, **k: 0),
+        ("_text_encoder_cache_bytes", lambda *a, **k: 0),
+        ("_supplied_component_mib", lambda *a, **k: None),
+        (
+            "_comfy_single_file_resident_mib",
+            lambda *a, fp8_storage = False, **k: 7_000 if fp8_storage else 14_000,
+        ),
+    ):
+        monkeypatch.setattr(d.DiffusionBackend, name, staticmethod(value))
+    monkeypatch.setattr(d, "file_size_mib", lambda _path: 7_000)
+    monkeypatch.setattr(d, "plan_diffusion_memory", lambda **_k: types.SimpleNamespace())
+    monkeypatch.setattr(d, "plan_keeps_transformer_resident", lambda _plan: True)
+    monkeypatch.setattr(d, "mps_plan_tight", lambda _plan: False)
+    monkeypatch.setattr(d, "comfy_fp8_storage", lambda *a, **k: True)
+    family = types.SimpleNamespace(name = "flux.1", single_file_is_pipeline = False)
+    backend._plan_memory(
+        resolve_diffusion_device_target(),
+        path,
+        "base/repo",
+        family,
+        None,
+        False,
+        kind = "single_file",
+    )
+    assert (backend._fp8_widen_picks[path], backend._fp8_storage_picks[path]) == (
+        credit,
+        not credit,
+    )
+
+
+@pytest.mark.parametrize("denoiser_mib, copied", [(96, True), (16_000, False)])
+def test_an_encoder_is_not_copied_over_the_mapped_denoiser(
+    cg, tmp_path, monkeypatch, denoiser_mib, copied
+):
+    from core.inference import diffusion as d
+    from core.inference import diffusion_small_host as small_host
+
+    _a_loaded_model(cg)
+    seen = []
+    monkeypatch.setattr(small_host, "streamed_encoder_mib", lambda _module: 12_000)
+    monkeypatch.setattr(
+        small_host,
+        "materialize_streamed_encoder_",
+        lambda module, _cancel: seen.append(module) or 1,
+    )
+    pipe = types.SimpleNamespace(
+        transformer = _mapped_linear(tmp_path, monkeypatch, "denoiser", denoiser_mib),
+        text_encoder = object(),
+    )
+    decision = types.SimpleNamespace(storage_dtypes = {"text_encoder": "bfloat16"})
+    d.DiffusionBackend()._small_host_encoders_resident(pipe, decision, {"components": {}}, d.logger)
+    assert bool(seen) == copied
+
+
+def test_video_compile_workers_subtract_mapped_weights_once(cg, monkeypatch):
+    from core.inference import diffusion_compile_config, video_load_host_ram as host_ram
+
+    _a_loaded_model(cg)
+    knob = {"compile_threads": 16}
+    monkeypatch.delenv("TORCHINDUCTOR_COMPILE_THREADS", raising = False)
+    monkeypatch.setattr(diffusion_compile_config, "get_knob", lambda _module, name: knob[name])
+    monkeypatch.setattr(
+        diffusion_compile_config,
+        "set_knob",
+        lambda _module, name, value: knob.update({name: value}),
+    )
+    monkeypatch.setattr(host_ram, "_inductor_default_threads", lambda: 16)
+    monkeypatch.setattr(host_ram, "_pin_gate_reserve_mib", lambda _device = None: 6_531)
+    monkeypatch.setattr(host_ram, "mapped_host_mib", lambda modules: 12_000 if modules else 0)
+    monkeypatch.setattr(host_ram, "_capped_to", None)
+    monkeypatch.setattr(host_ram, "_original_threads", None)
+    pipe = types.SimpleNamespace(components = {"text_encoder": object()})
+    assert host_ram._cap_compile_workers(pipe) == (24_396 - 12_000 - 6_531) // 400
+    monkeypatch.setenv(dm.PIN_CREDIT_MAPPED_ENV, "0")
+    assert host_ram._cap_compile_workers(pipe) == 1
+
+
+@pytest.mark.parametrize("denoiser_mib, room_mib", [(0, 24_396), (12_000, 12_396)])
+def test_an_h3_conditioner_is_not_copied_over_a_mapped_denoiser(
+    cg, tmp_path, monkeypatch, denoiser_mib, room_mib
+):
+    from core.inference import diffusion_small_host as small_host
+    from core.inference import video_minimax_h3_te as te
+
+    _a_loaded_model(cg)
+    seen = []
+    monkeypatch.setattr(te, "_streamed_host_tensors", lambda *_a: [])
+    monkeypatch.setattr(te, "_stays_mapped_on_windows", lambda *_a: False)
+    monkeypatch.setattr(
+        small_host,
+        "encoder_resident_share_mib",
+        lambda _need, *, host_available_mib, **_k: seen.append(host_available_mib) or (0, ""),
+    )
+    monkeypatch.setattr(te, "_host_mib", lambda _hosts: 20_000)
+    encoder = types.SimpleNamespace(model = types.SimpleNamespace())
+    denoiser = _mapped_linear(tmp_path, monkeypatch, "h3", denoiser_mib) if denoiser_mib else None
+    te.keep_h3_te_resident(encoder, denoiser = denoiser)
+    te.top_up_h3_te_resident(encoder, denoiser = denoiser)
+    assert seen == [room_mib] * 2
+
+
+def test_the_engine_denoiser_is_not_pushed_out_by_the_torch_decoder(cg):
+    from core.inference import sd_cpp_torch_vae as torch_vae
+
+    _a_loaded_model(cg)
+    side = 2048  # 12.8 GB to decode, 1 GB kept: between the plain reading and the credited one
+    assert torch_vae.fits_host_ram(side, side)
+    assert not torch_vae.fits_host_ram(side, side, 12_000)
+    assert torch_vae.fits_host_ram(512, 512, 40_000)

@@ -24,11 +24,10 @@ NOT_LOADED_MSG = (
 )
 BUSY_MSG = "Error: another video is rendering in Unsloth Studio; try again when it finishes."
 STOPPED_MSG = "Error: video generation was stopped."
-STILL_RENDERING_MSG = (
-    "Error: the video is still rendering; find it on the Video page when it finishes."
-)
+# Not "Error: ...": two of these would end the reply as if both clips had failed.
+STILL_RENDERING_MSG = "The video is still rendering. Do not order it again; tell the user to find it on the Video page when it finishes."
 STILL_RENDERING_TEMPORARY_MSG = (
-    "Error: the video is still rendering. This chat is temporary, so the Video page lists the clip "
+    "The video is still rendering. Do not order it again. This chat is temporary, so the Video page lists the clip "
     "only after the chat is saved."
 )
 OTHER_ACCOUNT_MSG = (
@@ -49,6 +48,14 @@ _DESCRIPTION = (
 )
 
 
+_FIRST_FRAME = {
+    "type": "string",
+    "enum": ["newest"],
+    "description": "newest starts the clip on the last picture of this chat, such as the photo the user attached. "
+    "Needed to animate that picture or to make a video of it. Leave it out for a clip of something else.",
+}
+
+
 def _seed_supported() -> bool:
     from models.inference import VideoJobCreateRequest
     return "seed" in VideoJobCreateRequest.model_fields
@@ -61,6 +68,8 @@ def _number_text(value: Any) -> str:
 
 
 def generate_video_schema(status: dict) -> dict:
+    from core.inference.generate_image_tool import _newest_picture
+
     description = _DESCRIPTION
     defaults = (status or {}).get("defaults") or {}
     durations = [_number_text(d) for d in defaults.get("duration_presets") or []]
@@ -69,10 +78,17 @@ def generate_video_schema(status: dict) -> dict:
         description += f" This model offers clips of {', '.join(durations)} seconds."
     if sizes:
         description += f" Its sizes include {', '.join(sizes[:4])}."
+    offer_frame = bool((status or {}).get("supports_first_frame")) and _newest_picture() is not None
+    if offer_frame:
+        description += (
+            " When the user wants a picture of this chat animated, a photo they attached or one made here, "
+            'set first_frame to "newest": the clip then starts on that very picture.'
+        )
     if (status or {}).get("prompt_hint"):
         description += " " + str(status["prompt_hint"])
     properties: dict = {
         "prompt": {"type": "string", "description": "Full description of the clip to render"},
+        **({"first_frame": dict(_FIRST_FRAME)} if offer_frame else {}),
         "seconds": {"type": "number", "description": "Clip length in seconds (optional)"},
         "width": {"type": "integer", "description": "Width in pixels (optional, with height)"},
         "height": {"type": "integer", "description": "Height in pixels (optional, with width)"},
@@ -138,10 +154,31 @@ def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) 
     loop = server_loop()
     if loop is None:
         return NO_LOOP_MSG
-    if run_as(acct, media_chat_status, "text-to-video") is None:
+    if cancel_event is not None and cancel_event.is_set():
+        return STOPPED_MSG
+    status = run_as(acct, media_chat_status, "text-to-video")
+    if status is None:
         return NOT_LOADED_MSG
 
     fields: dict = {"prompt": prompt}
+    reference = None
+    if arguments.get("first_frame") not in (None, ""):
+        import re
+
+        from core.inference.generate_image_tool import _edit_fields, _newest_picture
+
+        if not status.get("supports_first_frame"):
+            return "Error: the loaded video model cannot start on a picture."
+        if arguments["first_frame"] != "newest":
+            return 'Error: first_frame must be "newest".'
+        # Only the chat's picture handle, not a model-supplied path or URL.
+        picture = _newest_picture()
+        if not picture or not re.fullmatch(
+            r"attached-\d+|generated-image-[0-9a-f]{8}\.png", picture
+        ):
+            return "Error: no picture in this chat to start the video on."
+        reference = _edit_fields({"edit_image": picture}, workdir)["init_image"]
+        fields["input_reference_is_first_frame"] = True
     # Some models write 0 for what they leave out; a seed of 0 is one.
     if arguments.get("seconds"):
         fields["seconds"] = _number_text(arguments["seconds"])
@@ -162,7 +199,7 @@ def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) 
         created = False
         try:
             # No model named: the auto-switch returns at once, so the subject is never consulted.
-            job = await _create_or_queue_chat_video(body, acct.username or "", None)
+            job = await _create_or_queue_chat_video(body, acct.username or "", reference = reference)
             created = True
             return job
         finally:

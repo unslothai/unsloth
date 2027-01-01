@@ -58,6 +58,8 @@ function renderer(stubs: Record<string, unknown> = {}) {
         },
       ];
     },
+    useRef: (current: unknown) => ({ current }),
+    useSessionImages: () => undefined,
     useAuiState: () => "thread",
     useChatRuntimeStore: () => "thread",
     useChatProjectScope: () => null,

@@ -8,8 +8,10 @@ import json
 import os
 import re
 import stat
+import subprocess
 import sys
 import threading
+import types
 
 import numpy as np
 import pytest
@@ -27,7 +29,7 @@ def _isolate(monkeypatch, tmp_path):
     monkeypatch.setattr(
         ggml_module,
         "_decode_audio_bounded",
-        lambda audio, cancel_event = None: np.zeros(16000, dtype = np.float32),
+        lambda audio, cancel_event = None: np.full(16000, 0.1, dtype = np.float32),
     )
     ggml_module._REQUEST_PATH_SUPPORT.clear()
 
@@ -48,7 +50,9 @@ def _fake_popen(monkeypatch, commands):
         def wait(self, timeout = None):
             return 0
 
-    monkeypatch.setattr(ggml_module.subprocess, "Popen", FakeProcess)
+    # Only this module's: the first load also asks the system for its GPUs.
+    own = types.SimpleNamespace(**{**vars(subprocess), "Popen": FakeProcess})
+    monkeypatch.setattr(ggml_module, "subprocess", own)
     monkeypatch.setattr(ggml_module, "adopt_pid", lambda pid: None)
     monkeypatch.setattr(ggml_module, "forget_pid", lambda pid: None)
     monkeypatch.setattr(ggml_module, "_training_active", lambda: False)

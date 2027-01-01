@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import sys
 
 import pytest
@@ -71,10 +70,13 @@ TAIL = "LLAMA_SERVER_LM_TAIL_MERGE"
 ALLOC_PLANS = "GGML_ALLOC_PLANS"
 CHAIN = "LLAMA_MOE_PROMPT_CHAIN"
 EXPERTS_AT = "LLAMA_MOE_EXPERTS_AT"
+CHAIN_LAYER, UPMIX = "LLAMA_MOE_PROMPT_CHAIN_LAYER", "GGML_CUDA_HC_UPMIX"
 GRAPH_RESERVE = "GGML_CUDA_GRAPH_RESERVE_MIB"
 KV_LEND = "LLAMA_KV_LEND"
 KV_LEND_CARRY = "LLAMA_KV_LEND_CARRY"
 LOGITS_PRESERVE = "LLAMA_SHARED_LOGITS_PRESERVE"
+# Pictures read on the card while the projector stays in RAM (#27355).
+PICTURES = "LLAMA_MMPROJ_VISIT"
 KV_LEND_KEEPS = tuple(f"{KV_LEND}_{n}" for n in ("KEEP", "SHRINK", "SHRINK_FIRST", "STEP"))
 POOL_FLUSH = "GGML_CUDA_POOL_CROSS_FLUSH"
 HIP_DOWN_DMA = "LLAMA_HIP_PROMPT_DOWN_DMA"
@@ -103,10 +105,8 @@ def plans(tmp_path_factory):
     root = tmp_path_factory.mktemp("pin_oi")
     out = root / "plan.json"
     pat = "^(" + "|".join(c.replace("|", r"\|") for c in CELLS.values()) + ")$"
-    r = subprocess.run(
+    H.run(
         [
-            sys.executable,
-            os.path.join(HERE, "_launch_plan_harness.py"),
             "--out",
             str(out),
             "-j",
@@ -114,12 +114,8 @@ def plans(tmp_path_factory):
             "--root",
             str(root / "work"),
         ],
-        capture_output = True,
-        text = True,
-        timeout = 900,
         env = {**os.environ, "LAUNCH_PLAN_FILTER": pat},
     )
-    assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
     with open(out) as f:
         res = json.load(f)["results"]
     assert set(res) == set(CELLS.values())
@@ -189,9 +185,20 @@ def test_build_without_the_switches_is_left_alone(plans):
         if k
         not in PINS
         + KV_LEND_KEEPS
-        + (NUCLEUS, ROUTE4, TAIL, KV_LEND, KV_LEND_CARRY, EARLY_RES, SHARE, LOGITS_PRESERVE)
+        + (
+            NUCLEUS,
+            ROUTE4,
+            TAIL,
+            KV_LEND,
+            KV_LEND_CARRY,
+            EARLY_RES,
+            SHARE,
+            LOGITS_PRESERVE,
+            PICTURES,
+        )
     }
     assert on == stock
+    assert _env(plans["g12"], PICTURES) == "1"
     # Same plan apart from the added env and the larger --fit-target.
     argv = list(plans["g12"]["argv"])
     at = argv.index("--fit-target") + 1
@@ -260,6 +267,8 @@ def test_prompt_switches_reach_measured_launches_that_keep_256_mib_free(plans):
         measured = key == "q4" or (key in ("q4_16", "q4_16_nomark") and roomy)
         want = "1" if measured else None
         assert _env(plans[key], CHAIN) == _env(plans[key], EXPERTS_AT) == want, key
+        if key == "q4" or not measured:
+            assert _env(plans[key], CHAIN_LAYER) is _env(plans[key], UPMIX) is None, key
 
 
 def test_nemochonk_spilled_launch_gets_pair_pack_and_mix(plans):
@@ -397,7 +406,10 @@ def test_kv_lend_reaches_only_the_launches_that_earn_it_back(plans):
         assert _env(plans[key], KV_LEND) == ("8192" if keeps else "20480"), key
         assert _env(plans[key], SHARE) == "0", key
         kept = [_env(plans[key], name) for name in KV_LEND_KEEPS]
-        assert kept == (["2", "1", "1", "8192"] if keeps else [None] * 4), key
+        want = ["2", "1", "1", "8192"] if keeps else [None] * 4
+        if key == "ink16":  # its larger start stays, the cache comes back
+            want = ["2", "1", "1", None]
+        assert kept == want, key
     # CUDA, Inkling 2 on 12 GB, Gemma 4 on ROCm, CPU and stock builds.
     for key in CELLS:
         if key not in lending:
@@ -441,9 +453,21 @@ def test_rocm_16gb_gemma_keeps_sharing_compute_buffers(plans):
         k: v
         for k, v in plans["g16_rocm_hip"]["env_added"].items()
         if k
-        not in PINS + (NUCLEUS, ROUTE4, TAIL, KV_LEND, KV_LEND_CARRY, HIP_MULTI, HIP_UNROLL, share)
+        not in PINS
+        + (
+            NUCLEUS,
+            ROUTE4,
+            TAIL,
+            KV_LEND,
+            KV_LEND_CARRY,
+            HIP_MULTI,
+            HIP_UNROLL,
+            share,
+            PICTURES,
+        )
     }
     assert opted == stock
+    assert _env(plans["g16_rocm_hip"], PICTURES) == "1"
     plain = {**plans["g16_rocm_hip"], "env_added": {}}
     assert H.summary(plain) == H.summary({**plans["g16_rocm_hip_stock"], "env_added": {}})
 

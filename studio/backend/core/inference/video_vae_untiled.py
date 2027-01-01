@@ -382,11 +382,14 @@ def decode_free_bytes(device: Any, logger: Any = None) -> Optional[int]:
     if getattr(device, "type", str(device).split(":")[0]) != "cuda":
         return free
     try:
-        from utils.hardware import rocm_windows_apu_free_bytes
+        from utils.hardware import rocm_windows_apu_free_bytes, rocm_windows_apu_own_memory
 
         counted = rocm_windows_apu_free_bytes(device)
         if counted is None:
             return free
+        own = rocm_windows_apu_own_memory(device)
+        if own is not None:  # the picture's memory limit ends there too (rocm_card_room)
+            counted = min(counted, own[0])
         import torch
 
         from .diffusion_memory import cuda_reusable_cache_bytes, user_budget_reserve_bytes

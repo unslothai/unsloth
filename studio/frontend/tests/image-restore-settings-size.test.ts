@@ -6,12 +6,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import type { GalleryImage } from "../src/features/images/api.ts";
 import {
+  DEFAULT_SIZE_LIMITS,
   MAX_DIM,
   MIN_DIM,
   restorableSize,
   snapDim,
 } from "../src/features/images/image-size.ts";
+import { recipeForm } from "../src/features/images/lib/recipe-form.ts";
 
 import { readSrc } from "./helpers/kit.ts";
 
@@ -83,14 +86,9 @@ const restoreSettingsBody = () => {
 
 test("restoreSettings puts the record through restorableSize", () => {
   const body = restoreSettingsBody();
-  assert.match(
-    body,
-    /restorableSize\(base\.width, base\.height, image\.workflow, sizeLimits\)/,
-  );
-  assert.match(
-    body,
-    /const base = hiresBaseSize\(image\) \?\? xyGridCellSize\(image\) \?\? \{ width: image\.width, height: image\.height \}/,
-  );
+  assert.match(body, /const shown = recipeForm\(image, limits, status\?\.hires\);/);
+  const image = { width: 4032, height: 3024, workflow: "txt2img" } as GalleryImage;
+  assert.deepEqual(recipeForm(image, DEFAULT_SIZE_LIMITS, null).size, restorableSize(4032, 3024, "txt2img"));
   assert.doesNotMatch(
     body,
     /setWidth\(image\.width\)|setHeight\(image\.height\)/,

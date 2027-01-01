@@ -16,6 +16,9 @@ import pytest
 from core.rag import config, embeddings
 
 
+pytestmark = pytest.mark.usefixtures("torch_stand_in_where_missing")
+
+
 def _shared_setup_1(monkeypatch):
     observed = {}
 

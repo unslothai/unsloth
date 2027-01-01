@@ -381,6 +381,37 @@ def binary_supports_cosmos3(binary: str) -> bool:
     return _binary_has_marker(binary, _COSMOS3_MARKER)
 
 
+def engine_problem(binary: str) -> Optional[str]:
+    from core.inference.sd_cpp_backend import (
+        _device_listing_identity,
+        _server_binary_runnable,
+        sd_cpp_accelerator_device_verdict,
+    )
+    from core.inference.sd_cpp_engine import sd_cpp_binary_identifies
+    from utils import binary_scan
+
+    # A loader error can name the stable-diffusion.cpp folder; old builds print help and exit 1.
+    if not _server_binary_runnable(binary) or not sd_cpp_binary_identifies(binary):
+        return (
+            "The stable-diffusion.cpp server does not start on this machine. "
+            "Set up Restyle again, or point SD_SERVER_PATH at a compatible build."
+        )
+    gpu = binary_scan.probe(
+        binary,
+        "restyle_gpu",
+        lambda: sd_cpp_accelerator_device_verdict(binary),
+        extra = _device_listing_identity(binary),
+        ttl = 60,
+        keep = lambda verdict: verdict is not None,
+    )
+    if gpu is False:
+        return (
+            "The stable-diffusion.cpp server sees only the CPU. Restyle needs a GPU. "
+            "Check GPU visibility, set up Restyle again, or point SD_SERVER_PATH at a GPU build."
+        )
+    return None
+
+
 def server_args(binary: Optional[str], platform: Optional[str] = None) -> list[str]:
     """Metal without IM2COL_3D runs the Wan2.2 VAE conv3d on a slow naive kernel, so the VAE goes to CPU."""
     platform = sys.platform if platform is None else platform
@@ -418,6 +449,9 @@ def availability(env: Optional[dict[str, str]] = None) -> dict[str, Any]:
     if not binary or not binary_supports_cosmos3(binary):
         missing.append("engine")
         reason = reason or "No stable-diffusion.cpp server with Cosmos3 support is installed."
+    elif problem := engine_problem(binary):
+        missing.append("engine")
+        reason = reason or problem
     out: dict[str, Any] = {
         "available": not missing,
         "reason": reason,
@@ -718,7 +752,11 @@ class RestyleRunner:
 
         return _tree_reader(find_sd_server_binary(), self._cancel, "cancelled")
 
-    def _ensure_server(self, files: SdCppModelFiles) -> Any:
+    def _ensure_server(
+        self,
+        files: SdCppModelFiles,
+        limit_to_room: bool = True,
+    ) -> Any:
         if self._server is not None and self._server_files == files and self._server.is_alive():
             return self._server
         self.unload()
@@ -744,6 +782,7 @@ class RestyleRunner:
             if is_managed_binary(binary):
                 # A resident server pins Studio's managed sd.cpp tree: an upgrade waits (is_alive).
                 register_tree_holder(self)
+        server.limit_to_room = limit_to_room
         self._update(phase = "loading")
         self._loading = server
         try:
@@ -800,22 +839,25 @@ class RestyleRunner:
             try:
                 avi = server.vid_gen(payload, on_step = on_line, cancel_event = self._cancel)
             except RuntimeError as exc:
-                from core.inference.sd_cpp_args import metal_te_cpu_rung
+                from core.inference.sd_cpp_args import is_vram_refusal_text, metal_te_cpu_rung
 
+                limited = bool(getattr(server, "room_cap", None)) and is_vram_refusal_text(str(exc))
                 # The text encoder on Metal hit an op ggml-metal cannot run: once more with it on the CPU.
-                if (
-                    self._cancel.is_set()
-                    or server.is_alive()
-                    or not metal_te_cpu_rung((), str(exc))
+                if self._cancel.is_set() or not (
+                    limited or (not server.is_alive() and metal_te_cpu_rung((), str(exc)))
                 ):
                     raise
                 logger.warning(
-                    "restyle: sd-server aborted on an op Metal cannot run; restarting it with the text "
-                    "encoder on the CPU: %s",
+                    "restyle: starting sd-server again %s: %s",
+                    "without a limit for other programs"
+                    if limited
+                    else "with the text encoder on the CPU, as Metal cannot run one of its ops",
                     str(exc)[:300],
                 )
                 first.clear()
-                server = self._ensure_server(job["files"])
+                if limited:
+                    self.unload()
+                server = self._ensure_server(job["files"], limit_to_room = not limited)
                 self._update(phase = "generate")
                 avi = server.vid_gen(payload, on_step = on_line, cancel_event = self._cancel)
             lease.close()

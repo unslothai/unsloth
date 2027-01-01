@@ -296,7 +296,7 @@ def test_explicit_fp8_refused_with_reason_when_the_dit_must_move(fake_runtime, m
     _streaming_supported(monkeypatch)
     monkeypatch.setenv("UNSLOTH_VIDEO_FP8_STREAM", "0")
     _spoof(monkeypatch, tier_gib = 16)
-    with pytest.raises(RuntimeError, match = r"moves the DiT .*int8 runs torchao-free"):
+    with pytest.raises(RuntimeError, match = r"FP8 weights .* stay on the graphics card.*to Auto"):
         VideoBackend().load_pipeline(FAMILIES["wan2.2-ti2v-5b"], transformer_quant = "fp8")
 
 
@@ -382,7 +382,7 @@ def test_hosted_nvfp4_refused_where_the_dit_must_stream(fake_runtime, monkeypatc
     monkeypatch.setenv("UNSLOTH_NVFP4_DIFFUSION", "1")
     _lift_wan5b_nvfp4_deny(monkeypatch)
     spy = _spoof(monkeypatch, tier_gib = 16)
-    with pytest.raises(RuntimeError, match = "moves the DiT"):
+    with pytest.raises(RuntimeError, match = "NVFP4 weights .* stay on the graphics card"):
         VideoBackend().load_pipeline(FAMILIES["wan2.2-ti2v-5b"], transformer_quant = "nvfp4")
     assert not spy.seeded
 
@@ -654,6 +654,24 @@ def test_load_refuses_a_tier_whose_weights_cannot_fit(fake_runtime, monkeypatch)
         VideoBackend().load_pipeline(FAMILIES["wan2.2-t2v-a14b"])
     assert not spy.plans
     monkeypatch.setattr("utils.hardware.other_programs_bytes", lambda *_a: 16 * 1024**3)
+    VideoBackend().load_pipeline(FAMILIES["wan2.2-t2v-a14b"])
+    assert spy.plans
+
+
+def test_load_reads_the_card_again_before_it_refuses(fake_runtime, monkeypatch):
+    import core.inference.video as V
+
+    spy = _spoof(monkeypatch, tier_gib = 24)
+    full = V.settled_snapshot_device_memory()
+    busy = dataclasses.replace(full, free_mib = 3800)
+    monkeypatch.setattr(V, "settled_snapshot_device_memory", lambda *a, **k: busy)
+    monkeypatch.setattr(V, "_video_offload_vram_floor_mib", lambda pipe, plan, **k: 12000)
+    now = [busy]
+    monkeypatch.setattr(V, "snapshot_device_memory", lambda *a, **k: now[0])
+    with pytest.raises(RuntimeError, match = "3.7 GiB is available"):
+        VideoBackend().load_pipeline(FAMILIES["wan2.2-t2v-a14b"])
+    assert not spy.plans
+    now[0] = full
     VideoBackend().load_pipeline(FAMILIES["wan2.2-t2v-a14b"])
     assert spy.plans
 
@@ -1062,6 +1080,7 @@ def test_a_cancel_during_the_background_pin_wait_ends_the_render_promptly(
 
     class _SlowPinner:
         module = None
+        pace = mem.pin_pace.PinPace()
 
         def start(self):
             pass

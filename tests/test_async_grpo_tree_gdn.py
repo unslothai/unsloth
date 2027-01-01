@@ -9,6 +9,7 @@ import importlib
 import os
 import sys
 import types
+import weakref
 
 import pytest
 import torch
@@ -24,6 +25,12 @@ NAMES = (
     "_tree_global_names",
     "_tree_gdn_callers",
     "_tree_gdn_plan",
+    "record_tree_namespace_patch",
+    "_tree_repatch_hook",
+    "_keep_tree_patched",
+    "_stock_patch_tree",
+    "_wraps_tree_wrapper",
+    "release_tree_namespace_patches",
     "_patch_tree_gdn_namespace",
     "_unsloth_patch_tree_gdn",
 )
@@ -63,10 +70,19 @@ def _kernels_module(async_module):
 
 def _load():
     src = open(RL_SOURCE_PATH, encoding = "utf-8").read()
-    ns = {"types": types, "torch": torch, "importlib": importlib, "logger": _Logger()}
+    ns = {
+        "__name__": "unsloth.models.rl",
+        "__package__": "unsloth.models",
+        "types": types,
+        "torch": torch,
+        "importlib": importlib,
+        "sys": sys,
+        "weakref": weakref,
+        "logger": _Logger(),
+    }
     for node in ast.parse(src).body:
         is_constant = isinstance(node, ast.Assign) and any(
-            isinstance(t, ast.Name) and t.id in ("_ASYNC_GRPO_TREE_GDN_COUNTS", "_TREE_GDN_NAMES")
+            isinstance(t, ast.Name) and t.id.startswith(("_TREE_", "_ASYNC_GRPO_TREE_"))
             for t in node.targets
         )
         if is_constant or (isinstance(node, ast.FunctionDef) and node.name in NAMES):
@@ -97,7 +113,8 @@ def _cpu_tree_attention(
 ):
     # Each segment's queries attend to its root path's K/V, causal within the segment.
     kv_index = kwargs["tree_kv_index"]
-    cu_q, cu_k = kwargs["tree_cu_seqlens_q"].tolist(), kwargs["tree_cu_seqlens_k"].tolist()
+    unit = "chains" if "tree_cu_chains_k" in kwargs else "seqlens"  # TRL >= 1.21: a path per chain
+    cu_q, cu_k = kwargs[f"tree_cu_{unit}_q"].tolist(), kwargs[f"tree_cu_{unit}_k"].tolist()
     groups = query.shape[1] // key.shape[1]
     key, value = (x.repeat_interleave(groups, dim = 1) for x in (key, value))
     out = torch.empty_like(query)

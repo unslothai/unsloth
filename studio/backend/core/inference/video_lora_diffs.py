@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import re
 from typing import Any, Iterable, Optional
 
@@ -185,8 +186,8 @@ def rewrites(module: Any, files: Iterable[tuple[str, float]]) -> list[tuple]:
     return out
 
 
-def every_copy(module: Any) -> Any:
-    """``write(parameter, value)`` that also reaches its copies in RAM. Not while a render runs."""
+def ram_places(module: Any) -> Any:
+    """``places(parameter)``: [(dictionary, key)] of what offloading holds of it in RAM. Not while a render runs."""
     from .diffusion_memory import _BG_PIN_ATTR, _KEEP_ATTR, TOP_GROUP_HOST_ATTR, _offload_groups
     from .diffusion_offload_prefetch import module_prefetcher
 
@@ -196,10 +197,9 @@ def every_copy(module: Any) -> Any:
         pinner.wait(module)
     groups = _offload_groups(module)
     for group in groups:
-        # A pin in progress copies the old values: let it finish.
-        wait = getattr(getattr(group, _BG_PIN_ATTR, None), "wait", None)
-        if callable(wait):
-            wait(group)
+        settle = getattr(getattr(group, _BG_PIN_ATTR, None), "settle", None)
+        if callable(settle):
+            settle(group)
     prefetcher = module_prefetcher(module)
     if prefetcher is not None:
         prefetcher.drop_carried()
@@ -210,13 +210,58 @@ def every_copy(module: Any) -> Any:
     ]
     # Whole-module offload restores these host copies and cannot see this write, so update them too.
     whole = kept.get("host") or {}
-    held.append({p: whole[name] for name, p in (kept.get("owner") or {}).items() if name in whole})
+    names = {p: name for name, p in (kept.get("owner") or {}).items() if name in whole}
     swapped = getattr(module, "_unsloth_pinned_swap", None) or {}
 
-    def write(param: Any, value: Any) -> None:
-        # detach() and last: unlike .data it bumps the version that the MPS norm cache is keyed on.
-        copies = [swapped.get(id(param)), *(cpu.get(param) for cpu in held), param.detach()]
-        for copy in {t.data_ptr(): t for t in copies if t is not None}.values():
-            copy.copy_(value)
+    def places(param: Any) -> list:
+        at = [(swapped, id(param)), *((cpu, param) for cpu in held), (whole, names.get(param))]
+        return [(where, key) for where, key in at if key in where]
 
-    return write
+    return places
+
+
+def ram_copies(module: Any) -> Any:
+    places = ram_places(module)
+    return lambda param: [where[key] for where, key in places(param)]
+
+
+def _write(copies: Iterable[Any], param: Any, value: Any) -> None:
+    # detach() and last: unlike .data it bumps the version that the MPS norm cache is keyed on.
+    for copy in {t.data_ptr(): t for t in (*copies, param.detach()) if t is not None}.values():
+        copy.copy_(value)
+
+
+def every_copy(module: Any) -> Any:
+    """``write(parameter, value)`` that also reaches its copies in RAM. Not while a render runs."""
+    copies = ram_copies(module)
+    return lambda param, value: _write(copies(param), param, value)
+
+
+def every_place(module: Any) -> Any:
+    """``put``: the parameter stays for offloading; unpinned RAM takes ``value``, so no copy keeps the old LoRA file open."""
+    import torch
+
+    from .video_minimax_h3_residency import _pin_host_tensor
+
+    places = ram_places(module)
+
+    def put(param: Any, value: Any) -> None:
+        value, held = value.to(param.dtype), places(param)
+        pinned = any(where[key].is_pinned() for where, key in held)
+        in_ram = not pinned and (held or param.device.type == "cpu")
+        if value.shape == param.shape and not in_ram:
+            # A host copy rebuilt during a render is an inference tensor, read-only outside inference mode.
+            with torch.inference_mode():
+                _write([where[key] for where, key in held], param, value)
+            return
+        # Normal tensors: compiled blocks compile again for an inference tensor.
+        with torch.inference_mode(False), torch.no_grad():
+            host = (value.clone() if value.is_inference() else value).contiguous()
+            if pinned:
+                with contextlib.suppress(RuntimeError):  # WSL2 may refuse: then each use pins it
+                    host = _pin_host_tensor(host)
+            for where, key in held:
+                where[key] = host
+            param.data = host if param.device.type == "cpu" else host.to(param.device)
+
+    return put

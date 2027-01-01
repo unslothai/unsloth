@@ -59,6 +59,7 @@ function harness(
     new URL("../src/features/chat/utils/chat-import.ts", import.meta.url),
     {
       "mdast-util-from-markdown": { fromMarkdown },
+      "../../../components/assistant-ui/citation-refs.ts": {},
       "./branch-head": {
         readBranchHead: (threadId: string) => savedHeads.get(threadId) ?? null,
         writeBranchHead: (threadId: string, messageId: string) =>
@@ -611,7 +612,8 @@ test("a compare pair stays paired under a new pair id, and legacy rows without p
   assert.deepEqual(left.map(({ role }) => role), ["user", "assistant"]);
   assert.deepEqual(left.map(({ createdAt }) => createdAt), [5, 6]);
   assert.notEqual(left[0].metadata?.createdAtEstimated, true);
-  assert.deepEqual(left[1].metadata, { note: "kept", createdAtEstimated: true });
+  assert.equal(left[0].metadata?.usageSourceId, "a1");
+  assert.deepEqual(left[1].metadata, { note: "kept", createdAtEstimated: true, usageSourceId: "a2" });
   assert.ok(left.every((record) => !("parentId" in record)));
 });
 
@@ -672,6 +674,7 @@ test("restored messages carry no link to the server run that produced them", asy
   const [records] = [...messages.values()];
   const assistant = records.find((record) => record.role === "assistant");
   assert.deepEqual(assistant?.metadata, {
+    usageSourceId: "a1",
     reasoningDuration: 3,
     custom: { note: "kept" },
   });
@@ -697,7 +700,7 @@ test("a restored Deep research plan that was stopped is still marked as stopped"
   const [records] = [...messages.values()];
   assert.deepEqual(
     records.filter(({ role }) => role === "assistant").map(({ metadata }) => metadata),
-    [{ incomplete: { reason: "cancelled" } }, {}],
+    [{ incomplete: { reason: "cancelled" }, usageSourceId: "a1" }, { usageSourceId: "a2" }],
   );
 });
 
@@ -756,6 +759,7 @@ test("a settings snapshot this build rejects costs the settings, not the chat", 
     new URL("../src/features/chat/utils/chat-import.ts", import.meta.url),
     {
       "mdast-util-from-markdown": { fromMarkdown },
+      "../../../components/assistant-ui/citation-refs.ts": {},
       "../api/chat-api": {
         notifyChatHistoryUpdated: () => {},
         listChatProjects: async () => [],
@@ -870,6 +874,7 @@ test("a backend that is merely down keeps the settings instead of quietly droppi
     new URL("../src/features/chat/utils/chat-import.ts", import.meta.url),
     {
       "mdast-util-from-markdown": { fromMarkdown },
+      "../../../components/assistant-ui/citation-refs.ts": {},
       "../api/chat-api": {
         notifyChatHistoryUpdated: () => {},
         listChatProjects: async () => [],

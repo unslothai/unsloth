@@ -3,10 +3,11 @@
 
 """Pydantic Hub inventory schemas, kept independent of upstream models/models.py by design."""
 
-from pydantic import BaseModel, Field, PrivateAttr, model_validator
-from typing import List, Literal, Optional
+from pydantic import Field, PrivateAttr, model_validator
+from typing import Dict, List, Literal, Optional, Tuple
 
 from core.inference.audio_workflows import inventory_audio_workflows
+from utils.lazy_model import BaseModel
 
 
 ModelFormat = Literal["gguf", "safetensors", "adapter", "checkpoint", "unknown"]
@@ -59,12 +60,20 @@ class GgufVariantDetail(BaseModel):
     download_size_bytes: int = Field(0, description = "Total bytes needed to download this variant")
     estimated_resident_gb: Optional[float] = Field(
         None,
-        description = "audio.cpp only: GiB of GPU memory the load check requires for this variant",
+        description = "audio.cpp only: GiB of GPU memory the load check requires for this variant; "
+        "0: it runs on a card PyTorch does not use, so there is no check",
+    )
+    audio_tools: Optional[List[str]] = Field(
+        None, description = "audio.cpp only: the Audio page tools this variant serves"
     )
     lookup_table_bytes: int = Field(
         0,
         description = "Bytes of lazily read lookup tables (per-layer embeddings / Engram) "
         "llama.cpp streams from disk by default. Part of size_bytes; 0 when none or unknown.",
+    )
+    task_default: bool = Field(
+        False,
+        description = "MiniMax-H3 only: the file a load starts with for this row's task on this PC",
     )
     pending_drafter_filename: Optional[str] = Field(
         None,
@@ -80,9 +89,9 @@ class GgufVariantDetail(BaseModel):
     download_remaining_bytes: Optional[int] = Field(
         None,
         description = (
-            "Bytes a resume still has to fetch: the total minus what is already on disk "
-            "and reusable. Set only on a partial variant; null when not partial or when "
-            "the plan cannot be resolved."
+            "Bytes still to fetch: the total minus what is already on disk and reusable. "
+            "Set on a partial variant, and on one that shares files with another model on "
+            "this PC; null otherwise or when the plan cannot be resolved."
         ),
     )
     downloaded: bool = Field(
@@ -174,6 +183,10 @@ class GgufVariantsResponse(BaseModel):
     default_variant: Optional[str] = Field(
         None, description = "Recommended default quantization variant"
     )
+    audio_tool_variants: Optional[Dict[str, str]] = Field(
+        None,
+        description = "The variant to start with on each Audio page tool an audio.cpp repo serves",
+    )
     resolved_locally: bool = Field(
         False,
         description = "Whether this answer came from resolving repo_id as a local path",
@@ -262,9 +275,13 @@ class LocalModelInfo(BaseModel):
     is_strata_ple: bool = False
     _scan_root: Optional[str] = PrivateAttr(None)
     _scan_model_id: Optional[str] = PrivateAttr(None)
+    _scan_holds_parts: bool = PrivateAttr(False)
     _scan_native_context_length: Optional[int] = PrivateAttr(None)
     # {quant: capabilities}, keyed None for a standalone file
     _scan_chat_capabilities: dict[Optional[str], dict] = PrivateAttr(default_factory = dict)
+    _scan_unfinished: bool = PrivateAttr(False)
+    _scan_gguf_unfinished: bool = PrivateAttr(False)
+    _scan_one_file_of: Optional[str] = PrivateAttr(None)
 
     id: str = Field(..., description = "Identifier to use for loading/training")
     inventory_id: Optional[str] = Field(
@@ -276,6 +293,19 @@ class LocalModelInfo(BaseModel):
     display_name: str = Field(..., description = "Display label")
     path: str = Field(..., description = "Local path where model data was discovered")
     size_bytes: int = Field(0, description = "Observed model artifact size in bytes")
+    total_size_bytes: Optional[int] = Field(
+        None,
+        description = "With the text encoder and other files it uses from other repositories, for a "
+        "Hub repository that is one whole model file",
+    )
+    elsewhere_size_bytes: Optional[int] = Field(
+        None, description = "The part of total_size_bytes that lies in other repositories"
+    )
+    one_file_ready: bool = Field(
+        False,
+        description = "One file of this Hub repository is a whole model and every other file it "
+        "loads is here. The row stays partial, because it has no config to load the folder by.",
+    )
     model_format: ModelFormat = Field("unknown", description = "Model file format")
     artifact_kind: LocalArtifactKind = Field(
         "unknown",
@@ -316,6 +346,15 @@ class LocalModelInfo(BaseModel):
     audio_workflows: Optional[List[str]] = Field(
         None,
         description = "Audio page workflows (speak, clone, music, transcribe) this row serves; null when not audio",
+    )
+    audio_tools: Optional[List[str]] = Field(
+        None, description = "audio.cpp only: the Audio page tools this row's files serve"
+    )
+    media_family: Optional[str] = Field(
+        None, description = "Family the Images or Video page would load this row as, e.g. krea-2"
+    )
+    problem: Optional[str] = Field(
+        None, description = "Why this picture or video model cannot run, in words for the person"
     )
     base_model: Optional[str] = Field(
         None,
@@ -360,6 +399,15 @@ class LocalModelInfo(BaseModel):
             "for loading, not an unfinished download."
         ),
     )
+    part_of: Optional[str] = Field(
+        None,
+        description = "The model whose files this repository holds, such as its FP8 weights, when "
+        "the rest of that model is not here",
+    )
+    missing_parts: List[Literal["model", "text_encoder", "vae", "settings"]] = Field(
+        default_factory = list,
+        description = "What part_of still needs before it can run",
+    )
 
     @model_validator(mode = "after")
     def derive_audio_workflows(self):
@@ -399,6 +447,13 @@ class CachedRepoBase(BaseModel):
 
     repo_id: str
     size_bytes: int = 0
+    total_size_bytes: Optional[int] = Field(
+        None,
+        description = "What a picture, video or audio model uses here, also in other repositories. Delete frees size_bytes.",
+    )
+    elsewhere_size_bytes: Optional[int] = Field(
+        None, description = "The part of total_size_bytes in other repositories."
+    )
     cache_path: Optional[str] = None
     # Opaque stand-in for ``cache_path``, stable for the server's life and not reversible.
     cache_ref: Optional[str] = None
@@ -418,6 +473,7 @@ class CachedRepoBase(BaseModel):
     audio_type: Optional[str] = None
     # Audio page workflows the row serves, from the task first: audio.cpp music rows carry no audio_type.
     audio_workflows: Optional[List[str]] = None
+    audio_tools: Optional[List[str]] = None
 
     @model_validator(mode = "after")
     def derive_audio_workflows(self):
@@ -437,6 +493,9 @@ class CachedGgufRepo(CachedRepoBase):
         ),
     )
     umbrella_folder: bool = False
+    has_unfinished_variant: bool = Field(
+        False, description = "The audio.cpp umbrella row only: some folder's download was stopped"
+    )
 
 
 class CachedGgufResponse(BaseModel):
@@ -516,10 +575,25 @@ class RemoveScanFolderResponse(BaseModel):
     ok: bool
 
 
+class LocalDeletePlanResponse(BaseModel):
+    """What deleting an On Device row removes. Names are relative to the row's folder."""
+
+    file_count: int = 0
+    size_bytes: int = 0
+    kept: List[str] = Field(default_factory = list, description = "The first few files that stay")
+    kept_count: int = 0
+    refusal: Optional[str] = Field(None, description = "Why the delete would be refused")
+    foreign: List[Tuple[str, Optional[int]]] = []
+    foreign_count: int = 0
+
+
 class DeleteCachedModelResponse(BaseModel):
     status: str
     repo_id: str
     variant: Optional[str] = None
+    also_deleted: Optional[List[str]] = Field(
+        None, description = "Repositories with this model's own files that went with it"
+    )
 
 
 class DeleteEngramTableResponse(BaseModel):
@@ -574,9 +648,22 @@ class DeleteImpactResponse(BaseModel):
         default_factory = list,
         description = "Shared assets that become orphaned by this delete and can then be removed",
     )
+    own_parts: List[CachedCopyInfo] = Field(
+        default_factory = list,
+        description = "Repositories with this model's own files, such as its FP8 weights, that go "
+        "with it; their bytes are in reclaimed_bytes",
+    )
     blocked_by: List[str] = Field(
         default_factory = list,
         description = "Installed models that make this delete impossible (shared-asset guard)",
+    )
+    own_files_blocking: List[str] = Field(
+        default_factory = list,
+        description = "The entries of blocked_by that are files in the user's own folders",
+    )
+    unread_folders: List[str] = Field(
+        default_factory = list,
+        description = "Model folders that cannot be read now; a model there may need these files",
     )
     delete_with: List[CachedCopyInfo] = Field(
         default_factory = list,
@@ -584,9 +671,26 @@ class DeleteImpactResponse(BaseModel):
     )
 
 
+class SharedFilesInfo(BaseModel):
+    companions: List[int] = Field(description = "Positions in the list of companions")
+    size_bytes: int = Field(description = "Freed only when all of them are deleted")
+
+
 class OrphanCompanionsResponse(BaseModel):
     companions: List[CachedCopyInfo] = Field(default_factory = list)
+    shared_files: List[SharedFilesInfo] = Field(
+        default_factory = list,
+        description = "Files on the disk once for several companions; not in their size_bytes",
+    )
     total_bytes: int = 0
+    unread_folders: List[str] = Field(
+        default_factory = list,
+        description = "Model folders that cannot be read now, so their models are not counted",
+    )
+    withheld: bool = Field(
+        False,
+        description = "Nothing is offered, because a whole folder of unread_folders cannot be read",
+    )
 
 
 class ModelsFolderResponse(BaseModel):

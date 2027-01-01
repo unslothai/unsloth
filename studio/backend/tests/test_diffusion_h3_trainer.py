@@ -840,7 +840,7 @@ def test_a_mostly_silent_soundtrack_is_refused_rather_than_padded(tmp_path):
             return [] if frame is None else [frame]
 
     class _Container:
-        streams = types.SimpleNamespace(audio = [0])
+        streams = types.SimpleNamespace(audio = [0], video = [])
 
         def __init__(self, n):
             self._n = n
@@ -874,6 +874,43 @@ def test_a_mostly_silent_soundtrack_is_refused_rather_than_padded(tmp_path):
         clips._decode_clip_audio(tmp_path / "a.mp4", target, fake_av(target // 10), np)
 
 
+@pytest.mark.parametrize("picture, sound, heard", [(0, 1, 1.0), (1, 0, 0.0), (0, 0, 0.0)])
+def test_a_training_clip_keeps_the_sound_on_the_clock_of_the_picture(
+    tmp_path, picture, sound, heard
+):
+    import av
+    import numpy as np
+
+    from core.training import diffusion_h3_clips as clips
+
+    path, rate = tmp_path / "clip.webm", 48000
+    with av.open(str(path), "w") as out:
+        video = out.add_stream("vp8", rate = 1)
+        video.width = video.height = 16
+        video.pix_fmt = "yuv420p"
+        track = out.add_stream("libopus", rate = rate, layout = "mono")
+        for t in range(picture, picture + 4):
+            frame = av.VideoFrame.from_ndarray(np.zeros((16, 16, 3), dtype = np.uint8), "rgb24")
+            frame.pts = t
+            for packet in video.encode(frame):
+                out.mux(packet)
+        tone = 0.5 * np.sin(np.arange(960) * 0.1, dtype = np.float32)[None]
+        for i in range(200):
+            level = 1.0 if i >= 50 * picture else 0.01
+            frame = av.AudioFrame.from_ndarray(tone * level, format = "flt", layout = "mono")
+            frame.sample_rate, frame.pts = rate, sound * rate + i * 960
+            for packet in track.encode(frame):
+                out.mux(packet)
+        for stream in (video, track):
+            for packet in stream.encode(None):
+                out.mux(packet)
+    target = 2 * clips.H3_AUDIO_SAMPLING_RATE
+    samples = clips._decode_clip_audio(path, target, av, np)
+    assert samples.shape == (clips.H3_AUDIO_CHANNELS, target)
+    loud = np.flatnonzero(np.abs(samples[0]) > 0.2)[0] / clips.H3_AUDIO_SAMPLING_RATE
+    assert loud == pytest.approx(heard, abs = 0.03)
+
+
 def test_a_soundtrack_that_is_silent_throughout_is_refused(tmp_path):
     import types
 
@@ -889,7 +926,7 @@ def test_a_soundtrack_that_is_silent_throughout_is_refused(tmp_path):
 
     def container_of(fill):
         class _Container:
-            streams = types.SimpleNamespace(audio = [0])
+            streams = types.SimpleNamespace(audio = [0], video = [])
 
             def __enter__(self):
                 return self
@@ -970,9 +1007,10 @@ def test_the_h3_preflight_runs_before_the_start_route_evicts_anything():
 
     import routes.training as tr
 
+    assert "h3_train_unsupported_reason(cfg)" in inspect.getsource(tr._diffusion_start_refusal)
     src = inspect.getsource(tr.start_diffusion_training)
     # The CALL, not the docstring's mention of it.
-    assert src.index("h3_train_unsupported_reason") < src.index(
+    assert src.index("_diffusion_start_refusal") < src.index(
         "asyncio.to_thread(_free_gpu_for_diffusion_training)"
     )
 
@@ -1221,7 +1259,7 @@ def test_the_start_route_reaches_the_same_modular_verdict_as_the_trainer():
 
     route_src = inspect.getsource(training_routes.start_diffusion_training)
     assert "MODULAR_BASE_FAMILIES" in route_src
-    assert "_assert_trusted_base_model(\n            config.get" in route_src
+    assert "_assert_trusted_base_model,\n            config.get" in route_src
     trainer_src = inspect.getsource(diffusion_h3_trainer)
     assert "MODULAR_BASE_FAMILIES" in trainer_src
     assert "allow_modular = True" not in trainer_src
@@ -1357,7 +1395,7 @@ def test_the_audio_decode_stops_at_the_training_window(tmp_path):
             return [] if frame is None else [frame]
 
     class _Container:
-        streams = types.SimpleNamespace(audio = [0])
+        streams = types.SimpleNamespace(audio = [0], video = [])
 
         def __enter__(self):
             return self

@@ -37,8 +37,10 @@ interface BrowserPrefsState {
   annotationScreenshots: AnnotationScreenshots;
   chatSide: ChatSide;
   dockWidth: number | null;
-  /** Desktop pages skip known ad, pop-up and redirect hosts. */
+  /** Desktop pages skip known ad, tracker, pop-up and redirect hosts. */
   blockAds: boolean;
+  /** Desktop pages cannot reach known malware and phishing hosts. */
+  blockHarmful: boolean;
   setOpenLinksInBrowser: (value: boolean) => void;
   setOpenFilesInBrowser: (value: boolean) => void;
   setSearchEngine: (value: SearchEngineId) => void;
@@ -59,8 +61,9 @@ interface BrowserPrefsState {
   setAskBeforeProgramDownloads: (value: boolean) => void;
   setAnnotationScreenshots: (value: AnnotationScreenshots) => void;
   setChatSide: (value: ChatSide) => void;
-  setDockWidth: (percentage: number) => void;
+  setDockWidth: (percentage: number | null) => void;
   setBlockAds: (value: boolean) => void;
+  setBlockHarmful: (value: boolean) => void;
 }
 
 export const useBrowserPrefsStore = create<BrowserPrefsState>()(
@@ -87,6 +90,7 @@ export const useBrowserPrefsStore = create<BrowserPrefsState>()(
       chatSide: "left",
       dockWidth: null,
       blockAds: true,
+      blockHarmful: true,
       setOpenLinksInBrowser: (openLinksInBrowser) => set({ openLinksInBrowser }),
       setOpenFilesInBrowser: (openFilesInBrowser) => set({ openFilesInBrowser }),
       setSearchEngine: (searchEngine) => set({ searchEngine }),
@@ -114,6 +118,7 @@ export const useBrowserPrefsStore = create<BrowserPrefsState>()(
       setChatSide: (chatSide) => set({ chatSide }),
       setDockWidth: (dockWidth) => set({ dockWidth }),
       setBlockAds: (blockAds) => set({ blockAds }),
+      setBlockHarmful: (blockHarmful) => set({ blockHarmful }),
     }),
     {
       name: "unsloth_browser_prefs",

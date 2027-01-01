@@ -10,7 +10,7 @@ import unsloth
 from unsloth.utils import attention_dispatch as ad
 
 KERNELS = {ad.XFORMERS: "xformers", ad.FLASH_DENSE: "flash"}
-# The kwargs each family passes.
+# Kwargs of each family.
 CONFIGS = {
     "llama": dict(flash_dense_kwargs = {"causal": True}),
     "mistral": dict(flash_dense_kwargs = {"causal": True, "window_size": (-1, -1)}),
@@ -108,8 +108,10 @@ def test_supported_head_dim_keeps_its_kernel(monkeypatch, q_len, family, backend
     ids = ["softcap", "scale", "dropout", "bias"],
 )
 def test_unaligned_head_dim_never_swaps_in_different_attention(monkeypatch, case):
-    with pytest.raises(NotImplementedError):
+    dropout = case.get("xformers_kwargs", {}).get("p")
+    with pytest.raises(RuntimeError) as raised:
         _run(monkeypatch, head_dim = 2, **case)
+    assert raised.type is (RuntimeError if dropout else NotImplementedError)
 
 
 @pytest.mark.parametrize("rejects_fp32", [False, True])

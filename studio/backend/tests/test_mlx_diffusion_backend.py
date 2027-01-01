@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 from pathlib import Path
@@ -245,6 +246,24 @@ def test_status_reports_the_guidance_controls(env, monkeypatch, guided, threshol
     assert status.supports_live_preview is False
 
 
+def test_a_guided_request_gets_the_models_text_unless_it_names_one(env, monkeypatch):
+    from dataclasses import replace
+
+    backend, runtime, _calls = env
+    monkeypatch.setattr(runtime, "supports_guidance", lambda model: True)
+    _load(backend)
+    backend._state.family = replace(backend._state.family, default_negative_prompt = "smudges")
+    assert backend.status()["default_negative_prompt"] == "smudges"
+    size = dict(prompt = "x", width = 256, height = 256, steps = 1, seed = 1)
+    for asked, kept in (
+        (dict(guidance = 4.0), "smudges"),
+        (dict(guidance = 4.0, negative_prompt = "rain"), "rain"),
+        (dict(guidance = 4.0, negative_prompt = ""), None),
+        (dict(guidance = 1.0), None),
+    ):
+        assert backend.generate(**size, **asked)["negative_prompt"] == kept
+
+
 def test_conversion_is_cached_across_loads(env):
     backend, runtime, calls = env
     _load(backend)
@@ -307,7 +326,9 @@ def test_generate_batch_seeds_and_progress(env):
         return runtime_generate(*a, **k)
 
     runtime.generate = _spy
-    result = backend.generate(prompt = "a fox", width = 280, height = 270, steps = 3, seed = 7, batch_size = 2)
+    result = backend.generate(
+        prompt = "a fox", width = 280, height = 270, steps = 3, seed = 7, batch_size = 2, live_preview = True
+    )
     assert result["seeds"] == [7, 8] and result["seed"] == 7
     assert len(result["images"]) == 2
     assert result["images"][0].size == (272, 256)  # rounded down to multiples of 16
@@ -955,9 +976,11 @@ def test_an_unreadable_gguf_keeps_the_ram_rule(env, monkeypatch):
 def test_working_set_falls_back_to_two_thirds_of_ram(monkeypatch):
     import utils.hardware.hardware as hw
 
-    monkeypatch.setattr(hw, "_metal_recommended_working_set_bytes", lambda: 0)
+    monkeypatch.setattr(hw, "_metal_recommended_working_set_bytes", lambda *, allow_import = True: 0)
     assert mb.working_set_bytes(12 * GIB) == 8 * GIB
-    monkeypatch.setattr(hw, "_metal_recommended_working_set_bytes", lambda: 11 * GIB)
+    monkeypatch.setattr(
+        hw, "_metal_recommended_working_set_bytes", lambda *, allow_import = True: 11 * GIB
+    )
     assert mb.working_set_bytes(12 * GIB) == 11 * GIB
 
 
@@ -1878,6 +1901,57 @@ def test_generate_attaches_resolved_loras_and_reattaches_only_on_change(env, mon
     assert len(runtime.lora_calls) == 3
 
 
+def _write_adapter(path, value, seconds):
+    import struct
+
+    head = json.dumps({"a": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]}}).encode()
+    path.write_bytes(struct.pack("<Q", len(head)) + head + struct.pack("<f", value))
+    os.utime(path, (seconds, seconds))
+
+
+def test_generate_reads_a_replaced_lora_file_again(env, monkeypatch, tmp_path):
+    from core.inference import diffusion_lora
+
+    backend, runtime, _calls = env
+    monkeypatch.setattr(diffusion_lora, "loras_dir", lambda: tmp_path)
+    path = tmp_path / "poster.safetensors"
+    _write_adapter(path, 1.0, 1000)
+    _load(backend)
+
+    def generate():
+        backend.generate(prompt = "x", steps = 1, loras = [("poster", 1.0)])
+
+    generate()
+    generate()
+    assert len(runtime.lora_calls) == 1
+    _write_adapter(path, 2.0, 1001)
+    whole = path.read_bytes()
+    path.write_bytes(whole[:-1])
+    with pytest.raises(ValueError, match = "poster changed and is incomplete"):
+        generate()
+    assert len(runtime.lora_calls) == 1
+    path.write_bytes(whole)
+    generate()
+    generate()
+    assert runtime.lora_calls == [[(str(path), 1.0)]] * 2
+
+    _write_adapter(path, 3.0, 1002)
+    attach = runtime.apply_loras
+
+    def written_meanwhile(model, loras):
+        attach(model, loras)
+        if loras:
+            _write_adapter(path, 4.0, 1003)
+
+    monkeypatch.setattr(runtime, "apply_loras", written_meanwhile)
+    with pytest.raises(ValueError, match = "Generate again"):
+        generate()
+    assert runtime.lora_calls[-1] == []
+    monkeypatch.setattr(runtime, "apply_loras", attach)
+    generate()
+    assert runtime.lora_calls[-1] == [(str(path), 1.0)]
+
+
 def test_generate_refuses_a_gguf_adapter_and_reports_a_failed_attach(env, monkeypatch):
     backend, runtime, _calls = env
     _load(backend)
@@ -1939,7 +2013,10 @@ def _mlx_without_lora(monkeypatch):
     monkeypatch.setitem(routing.MLX_CAPABILITIES, "z-image", routing.MlxCapabilities(loras = False))
 
 
-def test_the_load_route_keeps_z_image_loras_on_mlx():
+def test_the_load_route_checks_z_image_loras_for_mlx(monkeypatch):
+    from fastapi import HTTPException
+
+    from core.inference import diffusion_lora as dl
     from core.inference.diffusion_families import detect_family
     from models.inference import DiffusionLoadRequest
     from routes.inference import _refuse_mlx_loras
@@ -1947,7 +2024,13 @@ def test_the_load_route_keeps_z_image_loras_on_mlx():
     request = DiffusionLoadRequest(
         model_path = REPO, gguf_filename = GGUF, loras = [{"id": "a/b", "weight": 1.0}]
     )
+    shapes = {"diffusion_model.layers.0.attention.qkv.lora_A.weight": [4, 3840]}
+    monkeypatch.setattr(dl, "lora_sources", lambda *_a, **_k: [("a/b", "x.safetensors")])
+    monkeypatch.setattr(dl, "lora_file_shapes", lambda *_a: shapes)
     _refuse_mlx_loras(request, detect_family("z-image"))
+    shapes["diffusion_model.layers.0.attention.qkv.dora_scale"] = [1, 3840]
+    with pytest.raises(HTTPException, match = "a/b is a DoRA adapter, which the MLX engine cannot"):
+        _refuse_mlx_loras(request, detect_family("z-image"))
 
 
 def test_the_load_route_refuses_mlx_loras_before_activation_or_eviction(monkeypatch):

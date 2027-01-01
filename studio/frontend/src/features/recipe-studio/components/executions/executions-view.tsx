@@ -476,6 +476,13 @@ export function ExecutionsView({
               </div>
             )}
 
+            {selectedExecution.status === "completed" && selectedExecution.error && (
+              <div className="rounded-lg border border-amber-500/40 bg-amber-500/5 p-3">
+                <p className="text-sm font-semibold">Some rows were left out</p>
+                <p className="text-xs text-muted-foreground">{selectedExecution.error}</p>
+              </div>
+            )}
+
             <Tabs value={detailTab} onValueChange={setDetailTab}>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <TabsList className="border border-border/60 bg-card/40">

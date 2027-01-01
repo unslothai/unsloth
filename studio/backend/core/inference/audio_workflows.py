@@ -16,12 +16,12 @@ from core.inference.audio_cpp_models import (
 AUDIO_WORKFLOW_IDS = ("speak", "clone", "edit", "convert", "music", "separate", "transcribe")
 
 AUDIO_WORKFLOW_LABELS = {
-    "speak": "Text to Speech",
-    "clone": "Clone",
-    "edit": "Edit",
-    "convert": "Convert",
+    "speak": "Speech",
+    "clone": "Copied voice",
+    "edit": "Edit words",
+    "convert": "Change voice",
     "music": "Music",
-    "separate": "Separate",
+    "separate": "Split song",
     "transcribe": "Transcribe",
 }
 

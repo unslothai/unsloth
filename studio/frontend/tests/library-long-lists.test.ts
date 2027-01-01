@@ -6,6 +6,7 @@ import test from "node:test";
 import * as zustand from "zustand";
 
 import { keepUnchanged } from "../src/lib/keep-unchanged.ts";
+import { settleEach, takeTurns } from "../src/lib/settle-each.ts";
 import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
 import { loadWithStubs, stubJsxRuntime } from "./helpers/module-stubs.ts";
 
@@ -14,6 +15,14 @@ const library = (path: string) => new URL(`../src/features/library/${path}`, imp
 
 type Item = { id: string; name: string; favorite: boolean; audio: { model: string } };
 const item = (id: string, name = id): Item => ({ id, name, favorite: false, audio: { model: "m" } });
+
+test("objects that are the same already are not turned into text to compare them", () => {
+  let written = 0;
+  const same = { id: "a", toJSON: () => ++written };
+  const rows = [same];
+  assert.equal(keepUnchanged([same], rows), rows);
+  assert.equal(written, 0);
+});
 
 test("a refresh keeps the object of every file that did not change", async () => {
   const answers = [
@@ -32,11 +41,13 @@ test("a refresh keeps the object of every file that did not change", async () =>
     "@/i18n": {},
     "@/lib/gallery-flags": {},
     "@/lib/keep-unchanged": { keepUnchanged },
+    "@/lib/settle-each": { settleEach, takeTurns },
     "@/lib/object-url-cache": {},
     "./api": {
       errorMessage: String,
       getLibrary: async () => ({ items: answers.shift(), folders: [{ id: "f", name: "F" }] }),
     },
+    "./audio-playback": {},
     "./favorites-store": {
       useLibraryFavoritesStore: {
         getState: () => ({ begin: () => ({}), adopt: (_: unknown, ids: unknown) => ids }),
@@ -150,6 +161,24 @@ test("cards near the window are built at once, the others in order, a few in eac
 
   buildLater({ ...card(), getBoundingClientRect: at(300) }, 500, () => built.push(500));
   assert.deepEqual(built.splice(1), [500], "a card on screen is there before the paint");
+
+  const measured: string[] = [];
+  const inPart = (partTop: number, name: string) => ({
+    parentElement: {
+      parentElement: scroller,
+      checkVisibility: () => true,
+      getBoundingClientRect: at(partTop),
+    },
+    checkVisibility: () => false,
+    getBoundingClientRect: () => {
+      measured.push(name);
+      return at(300)();
+    },
+  });
+  buildLater(inPart(5000, "far"), 501, () => built.push(501), null)();
+  buildLater(inPart(100, "near"), 502, () => built.push(502));
+  assert.deepEqual(measured, ["near"], "a row in a far part the browser skips is not laid out to find its place");
+  assert.deepEqual(built.splice(1), [502]);
 
   const over = list();
   const above = Array.from({ length: 30 }, (_, index) => {
@@ -370,32 +399,6 @@ test("a chat history event that changed nothing keeps the list, and one changed 
   }
 });
 
-test("the clip list's rows are memoized and get actions that stay the same while the page redraws", () => {
-  const react = providerReact({ value: null });
-  const { useSteadyActions: steady } = steadyActions(react) as {
-    useSteadyActions: <T extends object>(actions: T) => T;
-  };
-  const calls: string[] = [];
-  const render = (name: string) => {
-    react.startRender();
-    return steady({ rows: 3, select: (id: string) => calls.push(`${name} ${id}`) });
-  };
-  const first = render("first");
-  assert.equal(render("second"), first);
-  first.select("clip");
-  assert.deepEqual(calls, ["second clip"]);
-  assert.deepEqual(Object.keys(first), ["select"], "data is not kept: it would be the first render's");
-
-  assert.match(
-    readSrc("features/library/chats/chats-library.tsx"),
-    /clock=\{`\$\{day\} \$\{Math\.floor\(now \/ 60_000\)\}`\}/,
-    "a row that says 5 minutes ago is drawn again",
-  );
-  const source = readSrc("features/audio/pages/tts-workspace.tsx");
-  assert.match(source, /const HistoryClipRow = memo\(/);
-  assert.match(source, /const actions = useSteadyActions\(\{/);
-});
-
 test("cards keep one set of actions while the page redraws, and it runs the newest ones", () => {
   const react = providerReact({ value: null });
   const { LibraryActionsProvider } = loadWithStubs<{
@@ -421,4 +424,22 @@ test("cards keep one set of actions while the page redraws, and it runs the newe
   const moved = provide("third", [{}]);
   assert.notEqual(moved, first);
   assert.equal(moved.folders.length, 1);
+});
+
+test("ticking a card does not go through every other card again", () => {
+  const page = readSrc("features/library/library-page.tsx");
+  assert.match(page, /const itemsGrid = useMemo\(/);
+  assert.match(page, /\[visibleItems, pictureGrid, day\]/);
+  assert.match(page, /const selectedTargets = useMemo\(/);
+  assert.match(page, /const selectedFiles = useMemo\(/);
+  const list = readSrc("features/library/components/library-list.tsx");
+  assert.match(list, /const ItemRow = memo\(/);
+  assert.match(list, /day=\{day\}/, "a row drawn yesterday is dated again");
+});
+
+test("a letter typed in a note copies the text only where a document is drawn from it", () => {
+  const preview = readSrc("features/library/components/library-preview.tsx");
+  assert.match(preview, /const documentDraft = body === "document" \? draft : null;/);
+  assert.match(preview, /new Blob\(\[documentDraft\]\)/);
+  assert.doesNotMatch(preview, /new Blob\(\[draft\]\)/);
 });

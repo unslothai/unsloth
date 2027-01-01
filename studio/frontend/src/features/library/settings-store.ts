@@ -26,6 +26,7 @@ export interface LibrarySettings {
   showFineTunes: boolean;
   confirmDelete: boolean;
   imageInfoStamp: boolean;
+  plainAudioArt: boolean;
 }
 
 export const DEFAULT_LIBRARY_SETTINGS: LibrarySettings = {
@@ -53,17 +54,24 @@ export const DEFAULT_LIBRARY_SETTINGS: LibrarySettings = {
   showFineTunes: true,
   confirmDelete: true,
   imageInfoStamp: false,
+  plainAudioArt: false,
 };
 
 export const SUGGESTED_LIMITS = [20, 40, 80] as const;
 
 export const CARD_COLUMNS: Record<
   LibrarySettings["cardSize"],
-  { minWidth: number; max: number; wideMinWidth: number }
+  { minWidth: number; max: number; wideMinWidth?: number }
 > = {
   small: { minWidth: 140, max: 6, wideMinWidth: 190 },
   medium: { minWidth: 150, max: 5, wideMinWidth: 225 },
   large: { minWidth: 210, max: 4, wideMinWidth: 275 },
+};
+
+export const PICTURE_COLUMNS: typeof CARD_COLUMNS = {
+  small: { minWidth: 105, max: 5 },
+  medium: { minWidth: 130, max: 4 },
+  large: { minWidth: 175, max: 3 },
 };
 
 export type LibraryView = "grid" | "list";
@@ -180,10 +188,15 @@ export function activityBeforeVisit(
   return lastActivity({ updatedAt: item.updatedAt, openedAt });
 }
 
-export function compareBySort({ key, desc }: LibrarySortState): (a: Sortable, b: Sortable) => number {
+export function compareBySort<T extends Sortable>(
+  { key, desc }: LibrarySortState,
+  nameOf: (entry: T) => string = ({ name }) => name,
+): (a: T, b: T) => number {
+  // One for the whole sort: localeCompare with options builds one per comparison.
+  const names = key === "name" ? new Intl.Collator(undefined, { numeric: true }) : null;
   const ascending =
-    key === "name"
-      ? (a: Sortable, b: Sortable) => a.name.localeCompare(b.name, undefined, { numeric: true })
+    names !== null
+      ? (a: T, b: T) => names.compare(nameOf(a), nameOf(b))
       : key === "size"
         ? (a: Sortable, b: Sortable) => (a.sizeBytes ?? -1) - (b.sizeBytes ?? -1)
         : (a: Sortable, b: Sortable) => a.updatedAt - b.updatedAt;

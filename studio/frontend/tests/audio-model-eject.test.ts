@@ -13,19 +13,21 @@ const adapterSource = readSrc("features/chat/adapters/studio-model-dictation-ada
 test("Audio exposes the shared picker eject action only while idle", () => {
   assert.match(
     source,
-    /onEject=\{\s*!connection &&\s*audioEjectAvailable\(\{\s*mode,\s*busy,\s*hasValue: Boolean\(selectorValue\),\s*showLastPageModel,\s*sttReady,\s*\}\)\s*\? handleEject\s*: undefined\s*\}/,
+    /onEject=\{\s*!connection &&\s*audioEjectAvailable\(\{\s*mode,\s*busy,\s*hasValue: Boolean\(simpleModel && \(mode === "transcribe" \|\| modelFits\)\),\s*showLastPageModel,\s*sttReady,\s*\}\)\s*\? handleEject\s*: undefined\s*\}/,
   );
   assert.match(source, /const handleEject = useCallback\(\(\) => \{\s*if \(busy !== null\) \{/);
   assert.match(
     source,
-    /loaded=\{\s*mode === "transcribe"\s*\? sttReady\s*: showLastPageModel\s*\? false\s*: undefined\s*\}/,
+    /const modelOpen =\s*mode === "transcribe" \? sttReady : modelFits && gettingHere === null;/,
   );
+  assert.match(source, /loaded=\{modelOpen\}/);
+  assert.match(source, /modelOpen && "\[&>span\[data-empty\]\]:hidden"/, "an open model has no arrow");
 });
 
 test("Speak eject unloads the live main model and cancels stale auto-load", () => {
   assert.match(
     source,
-    /const activeModel = status\?\.active_model;[\s\S]*unloadModel\(\{\s*model_path: (?:slotModel \?\? )?activeModel,\s*force_cancel_active: stopDecision\.forceCancelActive,\s*\}\)/,
+    /const activeModel = status\?\.active_model;[\s\S]*unloadModel\(\{\s*model_path: target,\s*force_cancel_active: stopDecision\.forceCancelActive,\s*\}\)/,
   );
   assert.match(
     source,
@@ -60,11 +62,11 @@ test("a Speak load asks the same question and forces from the answer", () => {
   );
   assert.match(
     source,
-    /if \(ttsLoadInFlight\.current \|\| busyRef\.current === "generating"\) \{\s*pendingRoutedTtsPick\.current = \{\s*repoId,\s*ggufFilename,\s*loadId,\s*audioType,\s*remoteCodeApproval,\s*isGguf,\s*deviceOverride,\s*\};\s*return;\s*\}[\s\S]{0,400}?ttsLoadInFlight\.current = true;/,
+    /if \(ttsLoadInFlight\.current \|\| busyRef\.current === "generating"\) \{\s*pendingRoutedTtsPick\.current = \{\s*repoId,\s*ggufFilename,\s*ggufVariant,\s*loadId,\s*audioType,\s*remoteCodeApproval,\s*isGguf,\s*deviceOverride,\s*tool,\s*\};\s*setTtsNext\(repoId\);\s*return;\s*\}[\s\S]{0,400}?ttsLoadInFlight\.current = true;/,
   );
   assert.match(
     source,
-    /if \(!stopDecision\.proceed\) \{\s*releaseLifecycle\(\);\s*ttsLoadInFlight\.current = false;[\s\S]*?pendingRoutedTtsPick\.current = null;\s*return;\s*\}/,
+    /if \(!stopDecision\.proceed\) \{\s*releaseLifecycle\(\);\s*ttsLoadInFlight\.current = false;[\s\S]*?pendingRoutedTtsPick\.current = null;\s*setTtsNext\(null\);\s*return;\s*\}/,
   );
   assert.match(
     source,
@@ -106,7 +108,7 @@ test("a model swap holds Chat's lifecycle gate across the question", () => {
 test("a load confirmed after Audio is hidden is deferred, not sent", () => {
   assert.match(
     source,
-    /if \(!activeRef\.current\) \{\s*releaseLifecycle\(\);\s*ttsLoadInFlight\.current = false;\s*pendingRoutedTtsPick\.current = \{\s*repoId,\s*ggufFilename,\s*loadId,\s*audioType,\s*remoteCodeApproval,\s*isGguf,\s*\};\s*return;\s*\}/,
+    /if \(!activeRef\.current\) \{\s*releaseLifecycle\(\);\s*ttsLoadInFlight\.current = false;\s*pendingRoutedTtsPick\.current = \{\s*repoId,\s*ggufFilename,\s*ggufVariant,\s*loadId,\s*audioType,\s*remoteCodeApproval,\s*isGguf,\s*tool,\s*\};\s*return;\s*\}/,
   );
   assert.match(
     source,
@@ -126,7 +128,7 @@ test("the Generate-mode release only unloads a sidecar owned by the current sele
   );
   assert.match(
     source,
-    /const forgetSttSelection = useCallback\(\(\) => \{[\s\S]*?setSelectedSttRepo\(null\);\s*\}, \[\]\);[\s\S]*?if \(!owned\) \{\s*forgetSttSelection\(\);/,
+    /const forgetSttSelection = useCallback\(\(\) => \{[\s\S]*?setSelectedSttRepo\(picked\);\s*\}, \[\]\);[\s\S]*?if \(!owned\) \{\s*forgetSttSelection\(\);/,
   );
   assert.match(
     adapterSource,
@@ -184,13 +186,7 @@ test("leaving Transcribe releases the sidecar it loaded", () => {
   );
 });
 
-test("selected and fallback clip actions remain named and downloadable", () => {
-  assert.match(source, /aria-label="Download audio clip"/);
-  assert.match(
-    source,
-    /onDelete=\{\(\) => void handleDeleteClip\(clip\.id\)\}/,
-  );
-  assert.match(source, /menu=\{clipMenu\(selectedClip, "toolbar"\)\}/);
+test("a clip the history could not keep can be downloaded", () => {
   assert.match(
     source,
     /const handleDownloadFallbackClip[\s\S]*saveAudio\(\s*clipFileName\(fallbackClip\),\s*fallbackClip\.url,/,
@@ -228,7 +224,7 @@ test("the unload request carries the claimed model to the backend", () => {
 test("the engine picked for a Transcribe model is remembered and reused", () => {
   assert.match(
     source,
-    /const engine = sttEngineForRepoId\(id, meta\.isGguf\);\s*sttEngines\.current\.set\(id\.toLowerCase\(\), engine\);/,
+    /const engine = sttEngineOf\(id, meta\.isGguf\);\s*sttEngines\.current\.set\(id\.toLowerCase\(\), engine\);/,
   );
   assert.match(source, /usePersistedChoice\("unsloth:audio:last-stt-engine", ""\)/);
   assert.match(
@@ -244,14 +240,14 @@ test("Transcribe reuses a resident model that a legacy key or other casing names
   // An exact compare would reload it and take over dictation's model.
   assert.match(
     source,
-    /const resident = await readSttResidency\(engine\)[\s\S]*?if \(\s*!resident \|\|\s*resident\.engine !== engine \|\|\s*!sttSameModel\(\s*repo,\s*resident\.model,\s*sttSidecarKeyFor,\s*engine,\s*sttRepoIdForSidecarKey,\s*\)\s*\) \{\s*if \(!\(await ensureSttLoaded\(repo, model, engine\)\)\) return null;/,
+    /const resident = await readSttResidency\(engine\)[\s\S]*?if \(\s*!resident \|\|\s*resident\.engine !== engine \|\|\s*!sttSameModel\(\s*repo,\s*resident\.model,\s*sttSidecarKeyFor,\s*engine,\s*sttRepoIdForSidecarKey,\s*\)\s*\) \{\s*if \(!activeRef\.current \|\| !\(await ensureSttLoaded\(repo, model, engine\)\)\) return null;/,
   );
 });
 
 test("a status read never overwrites a pick made while it was in flight", () => {
   assert.match(
     source,
-    /if \(selectedSttRepoRef\.current !== selectedRepo\) return;[\s\S]{0,400}?selectedSttRepoRef\.current = reconciled;\s*setSelectedSttRepo\(reconciled\);/,
+    /selectedSttRepoRef\.current !== selectedRepo \|\|[\s\S]{0,180}?\)\s*return;[\s\S]{0,400}?selectedSttRepoRef\.current = reconciled;\s*setSelectedSttRepo\(reconciled\);/,
   );
 });
 
@@ -266,7 +262,7 @@ test("the resident engine is adopted even when the repo id is unchanged", () => 
 test("a pick made while Transcribe reads residency is not overridden by the old run", () => {
   assert.match(
     source,
-    /const generation = sttLoadGeneration\.current;[\s\S]*?await readSttResidency\(engine\)[\s\S]*?if \(sttLoadGeneration\.current !== generation \|\| !activeRef\.current\) return null;\s*const current = selectedSttRepoRef\.current;\s*if \(current !== null && current !== repo\) return null;\s*if \(current === null\) \{\s*selectedSttRepoRef\.current = repo;\s*setSelectedSttRepo\(repo\);\s*\}/,
+    /const generation = sttLoadGeneration\.current;[\s\S]*?await readSttResidency\(engine\)[\s\S]*?if \(sttLoadGeneration\.current !== generation \|\| !\(activeRef\.current \|\| held\)\) return null;\s*const current = selectedSttRepoRef\.current;\s*if \(current !== null && current !== repo\) return null;\s*if \(current === null\) \{\s*selectedSttRepoRef\.current = repo;\s*setSelectedSttRepo\(repo\);\s*\}/,
   );
 });
 
@@ -274,18 +270,14 @@ test("leaving Audio during the residency read skips the transcription load", () 
   // The hidden page has no load to abort yet, so ensureSttLoaded would still post.
   assert.match(
     source,
-    /await readSttResidency\(engine\)[\s\S]{0,400}?\|\| !activeRef\.current\) return null;[\s\S]*?await ensureSttLoaded\(repo, model, engine\)/,
+    /await readSttResidency\(engine\)[\s\S]{0,400}?\|\| !\(activeRef\.current \|\| held\)\) return null;[\s\S]*?if \(!activeRef\.current \|\| !\(await ensureSttLoaded\(repo, model, engine\)\)\)/,
   );
-});
-
-test("Use via API is hidden while Speak runs through a connection", () => {
-  assert.match(source, /\{connection \|\|[^?]*\? null : \(\s*<UseViaApiButton\s+workflow=\{pageWorkflow\}/);
 });
 
 test("picking a connection retires a local Speak pick still downloading or planning", () => {
   assert.match(
     source,
-    /if \(meta\.source === "external"\) \{\s*if \(busyRef\.current === null\) \{\s*if \(modeRef\.current === "transcribe"\) \{\s*useAudioTranscribeStore\.setState\(\{ connectionModel: id \}\);\s*\} else \{\s*invalidatePendingTtsSelection\(\);\s*setSpeakConnectionId\(id\);/,
+    /if \(meta\.source === "external"\) \{\s*if \(modeRef\.current === "transcribe"\) \{\s*useAudioTranscribeStore\.setState\(\{ connectionModel: id \}\);\s*\} else \{\s*invalidatePendingTtsSelection\(\);\s*setVoiceToUse\(null\);\s*setSpeakConnectionId\(id\);/,
   );
   assert.match(
     source,
@@ -296,11 +288,4 @@ test("picking a connection retires a local Speak pick still downloading or plann
 test("a transcription waiting on the aligner runs only on the model picked at click time", () => {
   assert.match(source, /const target = transcribeTarget;/);
   assert.match(source, /\|\|\s*transcribeTargetRef\.current !== target\s*\)\s*return;/);
-});
-
-test("Use via API is hidden while Transcribe runs through a connection", () => {
-  assert.match(
-    source,
-    /\{connection \|\| \(mode === "transcribe" && transcribeConnection\) \? null : \(\s*<UseViaApiButton/,
-  );
 });

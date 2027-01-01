@@ -157,12 +157,14 @@ def test_the_fit_recovery_rungs_stand_down_for_this_refusal():
         others = [t for t in terms if t != "_startup_crashed"]
         if all(t.startswith("self._is_") for t in others):
             continue  # a crash classifier, not a retry
-        if others in (["_grow_plain"], ["_grow_plain or _lend_now"]):
-            # The #23953 plan revert is not a --fit rung.
+        if others[0] in ("_grow_plain", "_grow_plain or _lend_now") and all(
+            t.startswith("not ") for t in others[1:]
+        ):
+            # The #23953 plan revert is not a --fit rung, also when it leaves some crashes out.
             plan_reverts.append(node.lineno)
             continue
-        if any("_FIT_REFUSED_LOAD_MARKER" in t for t in others):
-            # Only when llama.cpp refused to load for want of room (#26803).
+        if any(t.startswith("any(") and "_FIT_REFUSED_LOAD_MARKER" in t for t in others):
+            # Only when llama.cpp refused to load for want of room (#26803, #28200): it never says so here.
             own_refusal.append(node.lineno)
         elif "not _capability_crash" in terms:
             full.append(node.lineno)
@@ -172,7 +174,7 @@ def test_the_fit_recovery_rungs_stand_down_for_this_refusal():
             ungated.append((node.lineno, terms))
     assert ungated == []
     assert len(plan_reverts) <= 1
-    assert len(own_refusal) <= 1
+    assert own_refusal
     assert len(narrow) == 1
     assert len(full) >= 4
 

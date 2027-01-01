@@ -43,7 +43,6 @@ const DRAFT_COMPONENTS: Components = {
 };
 const SENT_COMPONENTS: Components = {
   ...DRAFT_COMPONENTS,
-  // The rest carries the ids and labels of a footnote's links.
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   a: ({ href, children, node: _node, className, ...props }) => (
     <a

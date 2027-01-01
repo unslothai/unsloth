@@ -96,8 +96,12 @@ import {
   filesFromDataTransfer,
   freeDatasetName,
   isDatasetContinuation,
+  keepingCaptions,
   metadataKeyedOnSubfolders,
   oversizedChunk,
+  destinationName,
+  replacedCaptions,
+  replacedItems,
   selectDatasetFiles,
 } from "./dataset-files";
 import { DatasetShowcase } from "./dataset-showcase";
@@ -132,6 +136,15 @@ import { useSystemInfo } from "@/hooks/use-system";
 import { diffusionTrainGuideUrl } from "./diffusion-train-guides";
 import { diffusionTrainingProgress } from "./diffusion-train-progress";
 import { runningTrainingSelection, trainingRunSelection } from "./diffusion-train-restore";
+import {
+  FIRST_FAMILY,
+  type TrainPage,
+  offeredFamilies,
+  trainsOnClips,
+} from "./train-families";
+import { usePlatformStore } from "@/config/env";
+import { MAX_UPLOAD_IMAGE_SIDE } from "@/lib/image-fit";
+import { fitDatasetPhotos } from "./fit-dataset-photos";
 import { useDiffusionTrainingStatus } from "./use-diffusion-training-status";
 import { type LrScheduler, lrSchedulePreset } from "./diffusion-train-lr-schedule";
 import {
@@ -159,7 +172,28 @@ type FamilyPreset = {
   qlora_vram_gb?: number | null;
   note?: string;
   base_specs?: DiffusionTrainableFamily["base_specs"];
+  is_video?: boolean;
 };
+
+const VIDEO_PRESETS: FamilyPreset[] = [
+  {
+    name: FIRST_FAMILY.video,
+    label: "LTX-2.5",
+    base_repos: ["Lightricks/LTX-2.5-Diffusers"],
+    defaults: {
+      rank: 32,
+      lr: 0.0001,
+      resolution: 512,
+      lrScheduler: "constant_with_warmup",
+      lrWarmupSteps: 20,
+    },
+    vram_note: "",
+    params: "22B",
+    qlora_vram_gb: 24,
+    note: "Learns a look from still images, not motion.",
+    is_video: true,
+  },
+];
 
 const FAMILY_PRESETS: FamilyPreset[] = [
   {
@@ -371,6 +405,7 @@ function mergeFamilies(reported?: DiffusionTrainableFamily[]): FamilyPreset[] {
       qlora_vram_gb: r.qlora_vram_gb ?? null,
       note: r.note ?? "",
       base_specs: r.base_specs,
+      is_video: r.is_video,
     });
   }
   return merged;
@@ -432,6 +467,7 @@ function SettingsScroller({ children }: { children: ReactNode }) {
 
 interface DiffusionTrainPanelProps {
   active: boolean;
+  page?: TrainPage;
   loadedFamily?: string | null;
   loadedBaseRepo?: string | null;
   familyName: string;
@@ -439,6 +475,7 @@ interface DiffusionTrainPanelProps {
   baseChoice: string;
   onBaseChoiceChange: (repo: string) => void;
   onFamiliesChange?: (families: FamilyPreset[]) => void;
+  modelPicked?: boolean;
   // One owner per store: Video keeps its Train panel mounted, and two would race the saved selection.
   savedPresets?: boolean;
   onTrainingComplete?: () => void;
@@ -469,6 +506,7 @@ export function DiffusionTrainPanel(props: DiffusionTrainPanelProps) {
 
 const TrainPanel = memo(function TrainPanel({
   active,
+  page = "image",
   loadedFamily,
   loadedBaseRepo,
   onTrainingComplete,
@@ -479,30 +517,44 @@ const TrainPanel = memo(function TrainPanel({
   baseChoice,
   onBaseChoiceChange,
   onFamiliesChange,
+  modelPicked = false,
   savedPresets = false,
 }: DiffusionTrainPanelProps) {
   const [info, setInfo] = useState<DiffusionTrainingInfo | null>(null);
   const [infoLoadState, setInfoLoadState] = useState<
     "idle" | "loading" | "loaded" | "failed"
   >("idle");
-  const families = useMemo(() => mergeFamilies(info?.families), [info?.families]);
+  const reported = Boolean(info?.families?.length);
+  const families = useMemo(
+    () => (page === "video" && !reported ? VIDEO_PRESETS : mergeFamilies(info?.families)),
+    [page, reported, info?.families],
+  );
+  const offered = useMemo(
+    () => offeredFamilies(page, families, familyName),
+    [page, families, familyName],
+  );
 
   const setFamilyName = onFamilyNameChange;
-  const sentFamilies = useRef(families);
+  const sentFamilies = useRef<FamilyPreset[]>([...offered]);
   useEffect(() => {
-    sentFamilies.current = keepSame(sentFamilies.current, families);
+    sentFamilies.current = keepSame(sentFamilies.current, [...offered]);
     onFamiliesChange?.(sentFamilies.current);
-  }, [families, onFamiliesChange]);
+  }, [offered, onFamiliesChange]);
   const family = useMemo(
-    () => families.find((f) => f.name === familyName) ?? families[0],
-    [families, familyName],
+    () => offered.find((f) => f.name === familyName) ?? offered[0],
+    [offered, familyName],
   );
+  useEffect(() => {
+    if (page === "video" && reported && family && family.name !== familyName)
+      setFamilyName(family.name);
+  }, [page, reported, family, familyName, setFamilyName]);
   const reportedFamily = useMemo(
     () => info?.families?.find((f) => f.name === familyName),
     [info?.families, familyName],
   );
   const isDiT = familyName !== "sdxl";
-  const isH3 = familyName === "minimax-h3";
+  const isH3 = trainsOnClips(familyName);
+  const things = isH3 ? "clips" : "images";
   // MiniMax-H3-Image trains on 6 distilled sampler steps: no shift or CFG dropout.
   const isH3Image = familyName === "minimax-h3-image";
   const supportsCfgDropout = isDiT && !isH3 && !isH3Image;
@@ -610,6 +662,9 @@ const TrainPanel = memo(function TrainPanel({
   const baseDirty = useRef(false);
   // Set only by the user's family or base pick; until then a finished run's status may seed the form.
   const modelPickedByUser = useRef(false);
+  useEffect(() => {
+    if (modelPicked) modelPickedByUser.current = true;
+  }, [modelPicked]);
   const seededBaseFamily = useRef<string | null>(null);
 
   const [starting, setStarting] = useState(false);
@@ -645,12 +700,16 @@ const TrainPanel = memo(function TrainPanel({
   }
 
   // On first activation, load the dataset list and preselect a trainable base.
+  const preselected = useRef(false);
   useEffect(() => {
     if (!active) return;
     void refreshInfo().then((i) => {
+      if (!i) return;
+      const first = !preselected.current;
+      preselected.current = true;
       setDataset((cur) => {
-        if (cur !== UPLOAD_DATASET && i?.datasets.some((d) => d.name === cur)) return cur;
-        return i && i.datasets.length > 0 ? i.datasets[0].name : UPLOAD_DATASET;
+        if (cur === UPLOAD_DATASET ? !first : i.datasets.some((d) => d.name === cur)) return cur;
+        return i.datasets[0]?.name ?? UPLOAD_DATASET;
       });
     });
   }, [active, refreshInfo]);
@@ -676,8 +735,8 @@ const TrainPanel = memo(function TrainPanel({
     [info?.datasets],
   );
   const pendingExamples = useMemo(
-    () => examples.filter((ex) => !importedNames.has(ex.id)),
-    [examples, importedNames],
+    () => (isH3 ? [] : examples.filter((ex) => !importedNames.has(ex.id))),
+    [examples, importedNames, isH3],
   );
 
   const importExample = useCallback(
@@ -703,7 +762,7 @@ const TrainPanel = memo(function TrainPanel({
 
   const seededFromLoaded = useRef(false);
   useEffect(() => {
-    if (seededFromLoaded.current) return;
+    if (seededFromLoaded.current || modelPickedByUser.current) return;
     if (!loadedFamily) return;
     if (families.some((f) => f.name === loadedFamily)) {
       setFamilyName(loadedFamily);
@@ -982,9 +1041,11 @@ const TrainPanel = memo(function TrainPanel({
       formUntouched: presetsSettled && !modelPickedByUser.current,
     });
     if (!run) return;
+    const video = families.find((f) => f.name === run.familyName)?.is_video === true;
+    if (page === "video" && !video && !status?.active && status?.status !== "running") return;
     seededRunJob.current = jobKey;
     applyRunSelection(run);
-  }, [status, families, applyRunSelection, presetsSettled]);
+  }, [status, families, page, applyRunSelection, presetsSettled]);
 
   // The backend keeps the terminal status until the next start, so dismissal is local.
   const [dismissedJobId, setDismissedJobId] = useState<string | null>(null);
@@ -1050,11 +1111,11 @@ const TrainPanel = memo(function TrainPanel({
   useEffect(() => {
     if (!uploadMode || continuingUploadName || uploadNameEdited.current) return;
     setUploadName((current) =>
-      existingDatasetName(current, occupiedDatasets)
-        ? freeDatasetName(occupiedDatasets)
+      existingDatasetName(current, occupiedDatasets) || !current.startsWith(`my-${things}`)
+        ? freeDatasetName(occupiedDatasets, things)
         : current,
     );
-  }, [uploadMode, continuingUploadName, occupiedDatasets]);
+  }, [uploadMode, continuingUploadName, occupiedDatasets, things]);
   // caption_count covers images and clips, so compare it with this, not image_count.
   const selectedItemCount = selectedDataset ? datasetItemCount(selectedDataset) : 0;
   const fullyCaptioned = Boolean(
@@ -1125,6 +1186,14 @@ const TrainPanel = memo(function TrainPanel({
       .filter((p): p is TrainingSeriesPoint => p.value != null);
   }, [viewRun?.metric_history]);
 
+  const [replaceAsk, setReplaceAsk] = useState<{
+    names: string[];
+    captions: string[];
+    dataset: string;
+    canKeep: boolean;
+    answer: (choice: "replace" | "keep" | null) => void;
+  } | null>(null);
+  const asked = (replaceAsk?.names.length ?? 0) + (replaceAsk?.captions.length ?? 0);
   const uploadTo = useCallback(
     async (name: string, picked: File[], createOnly = false) => {
       if (picked.length === 0) return;
@@ -1132,7 +1201,7 @@ const TrainPanel = memo(function TrainPanel({
         toast.error("Give the dataset a folder name, e.g. my-style-photos.");
         return;
       }
-      const { files, skipped, collisions } = selectDatasetFiles(picked);
+      const { files: selected, skipped, collisions } = selectDatasetFiles(picked);
       if (collisions.length > 0) {
         const { kind, first, second } = collisions[0];
         const more =
@@ -1148,7 +1217,7 @@ const TrainPanel = memo(function TrainPanel({
         );
         return;
       }
-      if (files.length === 0) {
+      if (selected.length === 0) {
         toast.error(
           `Nothing to upload. Pick images (${DATASET_IMAGE_EXTS.join(", ")}) or ` +
             `clips (${DATASET_CLIP_EXTS.join(", ")}) and, ` +
@@ -1163,6 +1232,8 @@ const TrainPanel = memo(function TrainPanel({
       uploadInFlight.current = true;
       setUploading(true);
       try {
+        const { files: fitted, resized } = await fitDatasetPhotos(selected);
+        let files = fitted;
         const misKeyed = await metadataKeyedOnSubfolders(files);
         let maxBytes: number;
         try {
@@ -1174,7 +1245,7 @@ const TrainPanel = memo(function TrainPanel({
           );
           return;
         }
-        const chunks = chunkDatasetUpload(files, maxBytes);
+        let chunks = chunkDatasetUpload(files, maxBytes);
         // Refuse up front: earlier slices would already be committed before the 413.
         const over = oversizedChunk(chunks, maxBytes);
         if (over) {
@@ -1184,47 +1255,72 @@ const TrainPanel = memo(function TrainPanel({
           );
           return;
         }
-        // Only a multi-slice upload can hit a duplicate stem 400 mid-commit.
-        if (chunks.length > 1) {
-          const known = await refreshInfo();
-          if (!known) {
+        const known = await refreshInfo();
+        if (!known) {
+          toast.error(
+            "Could not read the dataset list, so nothing was uploaded. Try again.",
+          );
+          return;
+        }
+        // A case-insensitive dataset root maps "photos" onto "Photos".
+        const folders = [
+          ...known.datasets,
+          ...(known.continuation_dataset_names ?? []).map((name) => ({ name })),
+        ];
+        const folder =
+          folders.find((d) => d.name === name) ??
+          folders.find((d) => d.name.toLowerCase() === name.toLowerCase());
+        let replaceCaptions = false;
+        if (folder) {
+          let listing: Awaited<ReturnType<typeof listDiffusionDatasetImages>>;
+          try {
+            listing = await listDiffusionDatasetImages(folder.name);
+          } catch (e) {
             toast.error(
-              "Could not read the dataset list, so nothing was uploaded. Try again.",
+              `Could not read what "${folder.name}" already holds, so nothing was uploaded: ` +
+                `${e instanceof Error ? e.message : "the dataset could not be listed"}. Try again.`,
             );
             return;
           }
-          // A case-insensitive dataset root maps "photos" onto "Photos".
-          const folder =
-            known.datasets.find((d) => d.name === name) ??
-            known.datasets.find((d) => d.name.toLowerCase() === name.toLowerCase());
-          if (folder) {
-            let held: Awaited<ReturnType<typeof listDiffusionDatasetImages>>;
-            try {
-              held = await listDiffusionDatasetImages(folder.name);
-            } catch (e) {
-              toast.error(
-                `Could not read what "${folder.name}" already holds, so nothing was uploaded: ` +
-                  `${e instanceof Error ? e.message : "the dataset could not be listed"}. Try again.`,
-              );
-              return;
-            }
-            const clash = existingStemClash(files, held.images.map((i) => i.filename));
-            if (clash) {
-              toast.error(
-                `"${clash.second}" and "${clash.first}", already in "${folder.name}", differ only by ` +
-                  "extension, so they would share one caption file. Nothing was uploaded; " +
-                  "rename it and try again.",
-              );
-              return;
+          const held = listing.images.map((i) => i.filename);
+          const clash = existingStemClash(files, held);
+          if (clash) {
+            toast.error(
+              `"${clash.second}" and "${clash.first}", already in "${folder.name}", differ only by ` +
+                "extension, so they would share one caption file. Nothing was uploaded; " +
+                "rename it and try again.",
+            );
+            return;
+          }
+          const foldCase = ["mac", "windows"].includes(usePlatformStore.getState().deviceType);
+          const replaced = replacedItems(files, held, foldCase);
+          const captions = await replacedCaptions(files, listing, foldCase);
+          if (replaced.length + captions.length > 0) {
+            const kept = await keepingCaptions(files, captions, listing, foldCase);
+            const choice = await new Promise<"replace" | "keep" | null>((answer) =>
+              setReplaceAsk({
+                names: replaced,
+                captions: captions.map(destinationName),
+                dataset: folder.name,
+                canKeep: captions.length > 0 && kept.length > 0,
+                answer,
+              }),
+            );
+            setReplaceAsk(null);
+            if (!choice) return;
+            replaceCaptions = choice === "replace";
+            if (choice === "keep") {
+              files = kept;
+              chunks = chunkDatasetUpload(files, maxBytes);
             }
           }
         }
-        let res = await uploadDiffusionDataset(name, chunks[0], createOnly);
+        let res = await uploadDiffusionDataset(name, chunks[0], createOnly, replaceCaptions);
         let sent = res.uploaded;
         let stopped: string | null = null;
         for (const chunk of chunks.slice(1)) {
           try {
-            res = await uploadDiffusionDataset(name, chunk);
+            res = await uploadDiffusionDataset(name, chunk, false, replaceCaptions);
             sent += res.uploaded;
           } catch (e) {
             stopped = e instanceof Error ? e.message : "upload failed";
@@ -1241,6 +1337,12 @@ const TrainPanel = memo(function TrainPanel({
             `Uploaded ${sent} file${sent === 1 ? "" : "s"} - ` +
               `"${res.name}" now has ${datasetItemLabel(res)}, ` +
               `${res.caption_count} captioned`,
+          );
+        }
+        if (resized > 0) {
+          toast.info(
+            `${resized} photo${resized === 1 ? " was" : "s were"} larger than ${MAX_UPLOAD_IMAGE_SIDE} px, so ` +
+              `${resized === 1 ? "a smaller copy was" : "smaller copies were"} uploaded.`,
           );
         }
         if (skipped > 0) {
@@ -1348,7 +1450,7 @@ const TrainPanel = memo(function TrainPanel({
       return;
     }
     if (dataset === UPLOAD_DATASET) {
-      toast.error("Upload your training images first (or pick an existing dataset).");
+      toast.error(`Upload your training ${things} first (or pick an existing dataset).`);
       return;
     }
     if (!outputDir.trim()) {
@@ -1403,7 +1505,7 @@ const TrainPanel = memo(function TrainPanel({
         model_family: family?.name,
         data_dir: dataset,
         output_dir: outputDir.trim(),
-        instance_prompt: instancePrompt.trim() || undefined,
+        instance_prompt: fullyCaptioned ? undefined : instancePrompt.trim() || undefined,
         resolution,
         train_steps: durationUnit === "epochs" ? undefined : steps,
         num_epochs: durationUnit === "epochs" ? epochs : undefined,
@@ -1449,6 +1551,7 @@ const TrainPanel = memo(function TrainPanel({
     selectedItemCount,
     outputDir,
     instancePrompt,
+    fullyCaptioned,
     resolution,
     steps,
     durationUnit,
@@ -1644,7 +1747,7 @@ const TrainPanel = memo(function TrainPanel({
           >
             <SelectValue />
           </SelectTrigger>
-          <SelectContent>
+          <SelectContent className="create-menu">
             <SelectItem value="steps">Steps</SelectItem>
             <SelectItem value="epochs">Epochs</SelectItem>
           </SelectContent>
@@ -1723,6 +1826,7 @@ const TrainPanel = memo(function TrainPanel({
           </FieldLabel>
           <Textarea
             value={samplePromptsText}
+            aria-label="Sample prompts"
             placeholder={instancePrompt.trim() || "a photo in mystyle"}
             onChange={(e) => setSamplePromptsText(e.target.value)}
             rows={2}
@@ -1751,7 +1855,7 @@ const TrainPanel = memo(function TrainPanel({
             <SelectTrigger className={selectClass} aria-label="LR schedule">
               <SelectValue />
             </SelectTrigger>
-            <SelectContent>
+            <SelectContent className="create-menu">
               <SelectItem value="constant">Constant</SelectItem>
               <SelectItem value="constant_with_warmup">Constant + warmup</SelectItem>
               <SelectItem value="cosine">Cosine decay</SelectItem>
@@ -1781,7 +1885,7 @@ const TrainPanel = memo(function TrainPanel({
             <SelectTrigger className={selectClass} aria-label="Gradient checkpointing">
               <SelectValue />
             </SelectTrigger>
-            <SelectContent>
+            <SelectContent className="create-menu">
               <SelectItem value="on">On (less VRAM)</SelectItem>
               <SelectItem value="off">Off (faster steps)</SelectItem>
             </SelectContent>
@@ -1800,7 +1904,7 @@ const TrainPanel = memo(function TrainPanel({
               <SelectTrigger className={selectClass} aria-label="Aspect ratio buckets">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className="create-menu">
                 <SelectItem value="on">On (keep aspect)</SelectItem>
                 <SelectItem value="off">Off (square crop)</SelectItem>
               </SelectContent>
@@ -1819,7 +1923,7 @@ const TrainPanel = memo(function TrainPanel({
               <SelectTrigger className={selectClass} aria-label="Random flip">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className="create-menu">
                 <SelectItem value="off">Off</SelectItem>
                 <SelectItem value="on">On (mirror images)</SelectItem>
               </SelectContent>
@@ -1851,7 +1955,7 @@ const TrainPanel = memo(function TrainPanel({
               <SelectTrigger className={selectClass} aria-label="Timestep shift">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className="create-menu">
                 <SelectItem value="default">Default</SelectItem>
                 <SelectItem value="custom">Custom</SelectItem>
               </SelectContent>
@@ -1883,7 +1987,7 @@ const TrainPanel = memo(function TrainPanel({
               <SelectTrigger className={selectClass} aria-label="Base precision">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className="create-menu">
                 {precisionModes.map((m) => (
                   <SelectItem
                     key={m}
@@ -1916,7 +2020,7 @@ const TrainPanel = memo(function TrainPanel({
               <SelectTrigger className={selectClass} aria-label="Precision">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className="create-menu">
                 <SelectItem value="bf16">bf16 (default)</SelectItem>
                 <SelectItem value="fp16">fp16 (older GPUs)</SelectItem>
                 <SelectItem value="no">fp32 (no mixed)</SelectItem>
@@ -1938,7 +2042,7 @@ const TrainPanel = memo(function TrainPanel({
               <SelectTrigger className={selectClass} aria-label="Compile transformer">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className="create-menu">
                 <SelectItem value="auto">Auto</SelectItem>
                 <SelectItem value="on">On (faster after warmup)</SelectItem>
                 <SelectItem value="off">Off</SelectItem>
@@ -1958,7 +2062,7 @@ const TrainPanel = memo(function TrainPanel({
               <SelectTrigger className={selectClass} aria-label="Block swap">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className="create-menu">
                 <SelectItem value="off">Off</SelectItem>
                 <SelectItem value="auto">Auto (as few as fit)</SelectItem>
                 <SelectItem value="count">Fixed number of blocks</SelectItem>
@@ -1980,7 +2084,7 @@ const TrainPanel = memo(function TrainPanel({
   // overflow-x-hidden: an unset overflow-x computes to auto, letting a wide row pan the page on a phone.
   return (
     <div className="flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-y-auto overflow-x-hidden pr-5 sm:pr-8 @[50rem]:flex-row @[50rem]:overflow-hidden">
-      <div ref={trainRailRef} className="flex w-full min-w-0 shrink-0 flex-col border-b border-border/60 pl-10 max-sm:pl-5 @[50rem]:w-[min(var(--media-rail-width,calc(408px*var(--ui-space-scale,1))),calc(100%-var(--media-header-min-width,13rem)+--spacing(8)))] @[50rem]:overflow-hidden @[50rem]:border-r @[50rem]:border-b-0">
+      <div ref={trainRailRef} className="flex w-full min-w-0 shrink-0 flex-col border-b border-border/60 pl-10 max-sm:pl-5 @[50rem]:w-[min(var(--media-rail-width,calc(336px*var(--ui-space-scale,1))),calc(100%-var(--media-header-min-width,13rem)+--spacing(8)))] @[50rem]:overflow-hidden @[50rem]:border-r @[50rem]:border-b-0">
         <SettingsScroller>
           <div className="mb-1 flex items-start justify-between gap-3">
             <div className="grid min-w-0 gap-1.5">
@@ -2029,8 +2133,8 @@ const TrainPanel = memo(function TrainPanel({
               <SelectTrigger className={selectClass} aria-label="Model family">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
-                {families.map((f) => (
+              <SelectContent className="create-menu">
+                {offered.map((f) => (
                   <SelectItem key={f.name} value={f.name}>
                     {f.label}
                   </SelectItem>
@@ -2055,7 +2159,7 @@ const TrainPanel = memo(function TrainPanel({
               <SelectTrigger className={selectClass} aria-label="Base model">
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent className="create-menu">
                 {(family?.base_repos ?? []).map((repo) => (
                   <SelectItem key={repo} value={repo}>
                     {repo}
@@ -2067,6 +2171,7 @@ const TrainPanel = memo(function TrainPanel({
             {effectiveBase === CUSTOM_BASE && (
               <Input
                 value={customBase}
+                aria-label="Base model repo or folder"
                 placeholder="Repo id or local folder"
                 spellCheck={false}
                 onChange={(e) => {
@@ -2100,8 +2205,16 @@ const TrainPanel = memo(function TrainPanel({
             }}
             onDrop={(e) => void onDrop(e)}
           >
-            <FieldLabel hint="The set the LoRA learns from. 10-50 images is plenty, and captions are optional.">
-              Training images
+            <FieldLabel
+              hint={
+                isH3
+                  ? "The set the LoRA learns from. It learns the sound too, so a clip without any is refused."
+                  : page === "video"
+                    ? "The set the LoRA learns from. This model learns a look from still images, not motion: 10-50 is plenty, and captions are optional."
+                    : "The set the LoRA learns from. 10-50 images is plenty, and captions are optional."
+              }
+            >
+              Training {things}
             </FieldLabel>
             <div className="flex items-center gap-2">
               <Select
@@ -2116,17 +2229,17 @@ const TrainPanel = memo(function TrainPanel({
                   setContinuationDatasetName(null);
                   if (v === UPLOAD_DATASET && existingDatasetName(uploadName, occupiedDatasets)) {
                     uploadNameEdited.current = false;
-                    setUploadName(freeDatasetName(occupiedDatasets));
+                    setUploadName(freeDatasetName(occupiedDatasets, things));
                   }
                   setDataset(v);
                   setGridOpen(false);
                 }}
                 disabled={importingId !== null}
               >
-                <SelectTrigger className={cn(selectClass, "flex-1")} aria-label="Training images">
+                <SelectTrigger className={cn(selectClass, "flex-1")} aria-label={`Training ${things}`}>
                   <SelectValue />
                 </SelectTrigger>
-                <SelectContent>
+                <SelectContent className="create-menu">
                   {(info?.datasets ?? []).map((d) => (
                     <SelectItem key={d.name} value={d.name}>
                       {d.name} - {datasetItemLabel(d)}
@@ -2142,7 +2255,7 @@ const TrainPanel = memo(function TrainPanel({
                       ))}
                     </SelectGroup>
                   )}
-                  <SelectItem value={UPLOAD_DATASET}>Upload new images...</SelectItem>
+                  <SelectItem value={UPLOAD_DATASET}>{`Upload new ${things}...`}</SelectItem>
                 </SelectContent>
               </Select>
               {!uploadMode && selectedDataset && (
@@ -2197,12 +2310,12 @@ const TrainPanel = memo(function TrainPanel({
             {uploadMode ? (
               <div className={cn(fieldClass, "pb-4")}>
                 <Label className="text-xs font-normal text-muted-foreground">
-                  Name for this set of images
+                  Name for this set of {things}
                 </Label>
                 <div className="flex items-center gap-2">
                   <Input
                     value={uploadName}
-                    placeholder="my-photos"
+                    placeholder={isH3 ? "my-clips" : "my-photos"}
                     spellCheck={false}
                     onChange={(e) => {
                       uploadNameEdited.current = true;
@@ -2287,8 +2400,11 @@ const TrainPanel = memo(function TrainPanel({
                 )}
                 <p className="text-ui-11 leading-snug text-muted-foreground">
                   {isTauri ? "Pick files or a folder." : "Pick files or a folder, or drop them here."}{" "}
-                  Images, or clips for the video families. A caption file beside one (cat.png and
-                  cat.txt, or cat.mp4 and cat.txt) is read as that item's caption.
+                  {isH3
+                    ? "Clips with sound. A caption file beside one (cat.mp4 and cat.txt) is read as that clip's caption."
+                    : page === "video"
+                      ? "Still images, not clips. A caption file beside one (cat.png and cat.txt) is read as that image's caption."
+                      : "A caption file beside an image (cat.png and cat.txt) is read as its caption."}
                 </p>
               </div>
             ) : (
@@ -2348,18 +2464,22 @@ const TrainPanel = memo(function TrainPanel({
               </FieldLabel>
               <Input
                 value={instancePrompt}
-                placeholder="a photo in mystyle"
+                aria-label="Trigger prompt"
+                placeholder={isH3 ? "a clip in mystyle" : "a photo in mystyle"}
                 onChange={(e) => setInstancePrompt(e.target.value)}
                 className="h-8 text-xs"
               />
             </div>
           )}
           <div className={fieldClass}>
-            <FieldLabel hint="What the finished LoRA is called in the Create tab's picker.">
+            <FieldLabel
+              hint={`What the finished LoRA is called when you pick it on the ${family?.is_video ? "Video" : "Images"} page.`}
+            >
               Adapter name
             </FieldLabel>
             <Input
               value={outputDir}
+              aria-label="Adapter name"
               placeholder="my-style"
               spellCheck={false}
               onChange={(e) => setOutputDir(e.target.value)}
@@ -2430,6 +2550,9 @@ const TrainPanel = memo(function TrainPanel({
                   ? ` - ${new Date(viewRun.ended_at * 1000).toLocaleString()}`
                   : ""}
               </p>
+              {viewRun.status !== "completed" && viewRun.message && (
+                <p className="text-ui-11 break-words text-destructive">{viewRun.message}</p>
+              )}
               <div className="flex flex-wrap items-center gap-2">
                 {viewRun.saved && viewRun.catalog_path && canDeployFamily(viewRun.family || "") && (
                   <Button
@@ -2705,6 +2828,46 @@ const TrainPanel = memo(function TrainPanel({
         )}
       </div>
 
+      <AlertDialog open={replaceAsk !== null} onOpenChange={(open) => !open && replaceAsk?.answer(null)}>
+        <AlertDialogContent overlayClassName="bg-background/40">
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              Replace {asked === 1 ? "this item" : `${asked} items`}?
+            </AlertDialogTitle>
+            <AlertDialogDescription className="break-words">
+              {replaceAsk && replaceAsk.names.length > 0 && (
+                <>
+                  "{replaceAsk.dataset}" already has {replaceAsk.names.slice(0, 3).join(", ")}
+                  {replaceAsk.names.length > 3 ? ` and ${replaceAsk.names.length - 3} more` : ""}.{" "}
+                </>
+              )}
+              {replaceAsk && replaceAsk.captions.length > 0 ? (
+                <>
+                  {replaceAsk.names.length > 0
+                    ? "Replace also overwrites these captions"
+                    : `Replace overwrites these captions in "${replaceAsk.dataset}"`}
+                  , which differ from the new files, and any edits made to them:
+                  <span className="mt-2 block max-h-[30dvh] overflow-y-auto">{replaceAsk.captions.join(", ")}</span>
+                </>
+              ) : (
+                "The new file takes its place and keeps its caption. To keep both, cancel and rename the new one."
+              )}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            {replaceAsk?.canKeep && (
+              <AlertDialogAction onClick={() => replaceAsk.answer("keep")}>Keep my captions</AlertDialogAction>
+            )}
+            <AlertDialogAction
+              variant={replaceAsk?.captions.length ? "destructive" : "dark"}
+              onClick={() => replaceAsk?.answer("replace")}
+            >
+              Replace
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       <AlertDialog open={stopDialogOpen} onOpenChange={setStopDialogOpen}>
         <AlertDialogContent overlayClassName="bg-background/40">
           <AlertDialogHeader>
