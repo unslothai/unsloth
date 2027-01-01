@@ -6139,6 +6139,8 @@ def patch_functions(
     init = re.sub(add_adapter_block_pattern, comment_out_block, init, flags = re.DOTALL)
     if trainer_file in ("grpo_trainer", "rloo_trainer"):
         init = _skip_rl_ref_adapter(init)
+        from ._reward_model_placement import add_reward_model_placement
+        init = add_reward_model_placement(init)
 
     if trainer_file in ("dpo_trainer", "kto_trainer"):
         init = _guard_ref_adapter_for_tp(init, RLTrainer_name)
