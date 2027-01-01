@@ -4799,7 +4799,7 @@ html[data-chat-font] .aui-root {
 	}
 
 	.aui-thread-root [data-code-block-actions] {
-		top: calc(0.25rem * var(--ui-space-scale, 1) + 0.5px);
+		top: calc(0.375rem * var(--ui-space-scale, 1) + 0.5px);
 	}
 
 	/* Clip, not auto: a scroll container breaks the sticky bar. */
@@ -4833,7 +4833,7 @@ html[data-chat-font] .aui-root {
 
 		.aui-thread-root [data-code-block-actions="pinned"] > div {
 			position: sticky;
-			top: calc(0.25rem * var(--ui-space-scale, 1));
+			top: calc(0.375rem * var(--ui-space-scale, 1));
 		}
 	}
 
@@ -4883,6 +4883,7 @@ html[data-chat-font] .aui-root {
 	}
 
 	.aui-thread-root [data-streamdown="code-block-header"] {
+		height: calc(2.25rem * var(--ui-space-scale, 1));
 		font-size: calc(0.6875rem * var(--ui-font-scale, 1));
 	}
 
