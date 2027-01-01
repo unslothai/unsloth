@@ -107,8 +107,9 @@ def test_per_expert_checkpoint_tensors_map_onto_the_rounded_stack():
     )
     from torchao.quantization import Int4WeightOnlyConfig
 
-    quantizer = expert_stack_weight_fake_quantizer(Int4WeightOnlyConfig(group_size = 32))
-    E, I, H = 3, 32, 64
+    # Groups of 128: torchao before 0.18 reads no other size.
+    quantizer = expert_stack_weight_fake_quantizer(Int4WeightOnlyConfig(group_size = 128))
+    E, I, H = 3, 128, 256
     for transposed in (False, True):
         torch.manual_seed(2)
         owner = torch.nn.Module()

@@ -667,7 +667,7 @@ def _two_biased_adapters():
     base.model.layers[0].self_attn.q_proj = torch.nn.Linear(128, 128, bias = True).to(torch.bfloat16)
     config = LoraConfig(r = 32, target_modules = ["q_proj"], lora_bias = True)
     model = get_peft_model(base, config, autocast_adapter_dtype = False)
-    model.add_adapter("second", config, autocast_adapter_dtype = False)
+    model.add_adapter("second", config)
     model.base_model.set_adapter("default")
     return model.to(torch.bfloat16)
 

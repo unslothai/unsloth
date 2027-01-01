@@ -105,7 +105,10 @@ _AWQ4 = {"quant_method": "awq", "bits": 4, "group_size": 64, "zero_point": True,
 
 def test_awq_checkpoint_gets_trainable_backend(monkeypatch):
     from transformers.quantizers.auto import AutoHfQuantizer
+    from transformers.utils import quantization_config
 
+    if not hasattr(getattr(quantization_config, "AwqBackend", None), "AUTO_TRAINABLE"):
+        pytest.skip("this transformers has no trainable AWQ backend")
     monkeypatch.setattr(transformers.utils, "is_gptqmodel_available", lambda: True)
     cfg = gptq_trainable_quantization_config(_config(dict(_AWQ4)), None)
     assert type(cfg).__name__ == "AwqConfig" and cfg.backend == "auto_trainable"

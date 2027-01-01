@@ -172,6 +172,8 @@ def test_safe_merge_refuses_a_broken_lora_and_leaves_the_layer(monkeypatch, kind
     wrapped = model.base_model.model.q_proj
     with torch.no_grad():
         for name in names:
+            # PEFT 0.18 leaves the second adapter in float16, which cannot hold 1e6.
+            wrapped.lora_A[name].float(), wrapped.lora_B[name].float()
             wrapped.lora_B[name].weight[0] = 1e6
         if kind == "second_nan":
             wrapped.lora_B["default"].weight[0] = 0.0

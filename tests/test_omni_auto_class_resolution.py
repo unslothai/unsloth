@@ -182,6 +182,10 @@ def test_a_getter_that_cannot_take_zero_arguments_is_skipped():
         def get_input_embeddings(self, input_ids):
             raise AssertionError("must not be reached")
 
+    import transformers
+
+    if int(transformers.__version__.split(".")[0]) < 5:
+        pytest.skip("transformers 4 calls the getter without a check")
     _tiny(WrongSignature).enable_input_require_grads()
 
 

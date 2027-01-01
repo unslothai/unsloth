@@ -1163,7 +1163,11 @@ def _clef_reference():
 def clef_checkpoint(tmp_path):
     import shutil
 
+    import transformers
     from safetensors.torch import save_file
+
+    if not hasattr(transformers, "Qwen3_5ForConditionalGeneration"):
+        pytest.skip("this transformers has no Qwen3.5")
     from transformers import AutoProcessor, Qwen3_5ForConditionalGeneration
 
     from unsloth.models.clef import JointSchemaHead

@@ -606,6 +606,8 @@ def test_full_finetuning_keeps_a_kept_wrappers_siblings_frozen(monkeypatch):
 
 
 def test_suffix_target_parameters_on_a_kept_wrapper_skip_the_talker(monkeypatch):
+    if not any("experts.gate_up_proj" in n for n, _ in _tiny_omni().named_parameters()):
+        pytest.skip("this transformers keeps one module per expert")
     peft_model = _kept_wrapper_peft(
         monkeypatch, target_modules = ["q_proj"], target_parameters = ["mlp.experts.gate_up_proj"]
     )

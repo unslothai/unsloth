@@ -90,9 +90,15 @@ class Counted(dict):
 
 
 @pytest.fixture
-def lora_model():
+def lora_model(monkeypatch):
     peft = pytest.importorskip("peft")
     transformers = pytest.importorskip("transformers")
+    # A generate() in another file of the same process leaves its train() hook on the class.
+    if "train" in vars(transformers.LlamaForCausalLM):
+        monkeypatch.delattr(transformers.LlamaForCausalLM, "train")
+    from unsloth.models._utils import _mode_switch_class_info
+
+    _mode_switch_class_info.cache_clear()
     config = transformers.LlamaConfig(
         vocab_size = 64,
         hidden_size = 32,

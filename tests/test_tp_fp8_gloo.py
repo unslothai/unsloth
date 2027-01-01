@@ -105,7 +105,11 @@ def _fp8_model(
     model = _fp8_layers(build(LLAMA, SIZES, lora = False, seed = seed), kind, block)
     torch.manual_seed(seed + 1)
     config = LoraConfig(r = 4, lora_alpha = 8, target_modules = "all-linear", init_lora_weights = False)
-    return get_peft_model(model, config).train()
+    model = get_peft_model(model, config).train()
+    for name, param in model.named_parameters():
+        if "lora_" in name:  # PEFT 0.18 makes them in the type of the base, FP8
+            param.data = param.data.float()
+    return model
 
 
 def _train(model, ids, steps, clip):

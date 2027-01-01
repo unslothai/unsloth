@@ -104,7 +104,12 @@ def _package_layout(model, audio, text, path):
 
 def test_package_layout_loads_the_checkpoint_weights(tmp_path):
     import torch
-    from transformers import AutoConfig, Qwen3ASRForConditionalGeneration
+    import transformers
+    from transformers import AutoConfig
+
+    if not hasattr(transformers, "Qwen3ASRForConditionalGeneration"):
+        pytest.skip("this transformers has no Qwen3-ASR")
+    from transformers import Qwen3ASRForConditionalGeneration
 
     convert, mapping = _helpers()
     native, audio, text = _tiny_native()

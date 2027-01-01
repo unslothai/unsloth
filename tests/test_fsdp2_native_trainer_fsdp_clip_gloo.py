@@ -180,6 +180,7 @@ def _mllama():
             num_attention_heads = 2,
             num_key_value_heads = 1,
             cross_attention_layers = [1],
+            rope_scaling = dict(rope_type = "default"),  # transformers 4 reads it without a check
             pad_token_id = 0,
         ),
         image_token_index = 63,
@@ -299,6 +300,8 @@ def test_trainer_fsdp_args_refused_with_native_backend_and_win_without(tmp_path)
         assert "UNSLOTH_FSDP2_BACKEND=accelerate" in native["error"], (rank, r)
         assert native["sharded"] is False, (rank, r)
         assert r["none"]["sharded"] is False, (rank, r)
+        if "sync_module_states" in r["none"]["error"]:
+            pytest.skip("this transformers' FSDP needs a card, also without Unsloth")
         assert r["none"]["error"] == "" and r["none"]["fsdp_plugin"], (rank, r)
 
 

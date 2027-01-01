@@ -65,6 +65,7 @@ def _trainer():
 
 @pytest.mark.parametrize("name", ["AsyncGRPOTrainer", "AsyncDistillationTrainer"])
 def test_renamed_moe_refit_streams_checkpoint_names(tmp_path, name):
+    pytest.importorskip("trl.experimental.async_grpo")
     model = _mixtral(tmp_path)
     if all("experts.0." not in k for k in _saved(model, tmp_path / "probe")):
         pytest.skip("this transformers saves Mixtral experts under their runtime names")
