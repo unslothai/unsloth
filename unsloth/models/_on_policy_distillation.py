@@ -793,6 +793,21 @@ def score_completion_logps(
             index = (chunk_pos - (span - width)).to(logits.device)
             targets = completion_ids[rows].to(logits.device)
             n_rows, V = index.shape[0], logits.shape[-1]
+            if terminal_gap and terminal_ids is not None:
+                # The vocabulary normalizer cancels in log P(stop set) - log P(sampled stop).
+                # Read only the stop columns, not a float32 [rows, columns, vocab] softmax.
+                ids_t = terminal_ids.to(logits.device)
+                row = torch.arange(n_rows, device = logits.device)[:, None, None]
+                stops = logits[row, index.unsqueeze(-1), ids_t].float()
+                matches = targets.unsqueeze(-1) == ids_t
+                own = matches.to(torch.int8).argmax(dim = -1, keepdim = True)
+                diff = stops - stops.gather(-1, own)
+                if temperature is not None and temperature != 1.0:
+                    diff = diff / temperature
+                gap = torch.where(matches.any(-1), torch.logsumexp(diff, dim = -1), 0.0)
+                out[rows] = gap.to(out.device)
+                del logits
+                continue
             step = columns_per_chunk or _columns_per_chunk(n_rows, V)
             # Slicing columns keeps the float32 copies at [rows, step, V]; log_softmax is per position, so values match.
             for c0 in range(0, C, step):
@@ -809,10 +824,7 @@ def score_completion_logps(
                     ids_t = terminal_ids.to(logps.device)
                     merged = torch.logsumexp(logps.index_select(-1, ids_t), dim = -1)
                     is_terminal = torch.isin(targets[:, cols], ids_t)
-                    if terminal_gap:
-                        token = torch.where(is_terminal, merged - token, torch.zeros_like(token))
-                    else:
-                        token = torch.where(is_terminal, merged, token)
+                    token = torch.where(is_terminal, merged, token)
                 out[rows, cols] = token.to(out.device)
                 del logps, token
             del logits

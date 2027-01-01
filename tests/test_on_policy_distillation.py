@@ -1323,3 +1323,24 @@ def test_grpo_config_declares_the_terminal_set_off_by_default():
     assert (
         "self.unsloth_distillation_terminal_tokens = unsloth_distillation_terminal_tokens" in source
     )
+
+
+def test_terminal_gap_keeps_small_differences_and_masks_tool_tokens():
+    # A competing non-stop logit should cancel, not round away the stop gap.
+    model = ToyCausalLM()
+    with torch.no_grad():
+        model.embed.weight.fill_(1.0)
+        model.lm_head.weight.zero_()
+        model.lm_head.weight[1].fill_(1024.0)
+        model.lm_head.weight[10].fill_(0.125)
+    batch = _terminal_batch()
+    ids = torch.tensor(TERMINAL)
+    score_mask = batch[3].clone()
+    score_mask[1, 1] = 0
+    gap = opd.score_completion_logps(
+        model, *batch, temperature = 0.5, terminal_ids = ids, terminal_gap = True, score_mask = score_mask
+    )
+    want = torch.zeros_like(gap)
+    want[batch[2] == 9] = torch.nn.functional.softplus(torch.tensor(2.0))
+    want[batch[2] == 10] = torch.nn.functional.softplus(torch.tensor(-2.0))
+    torch.testing.assert_close(gap, want * score_mask, atol = 1e-6, rtol = 1e-6)
