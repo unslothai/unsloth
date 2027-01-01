@@ -4694,10 +4694,12 @@ def _refuse_cached_forward(module):
         )
         if past is None and index is not None and len(args) > index:
             past = args[index]
+        # The cache is asked last: it may hold its length on the GPU, and reading it breaks a CUDA graph being recorded.
         if (
-            _cache_in_use(past)
+            past is not None
             and not _replica_in(module)
             and "_unsloth_pp_driver" not in module.__dict__  # its stages keep their shards' caches
+            and _cache_in_use(past)
         ):
             raise RuntimeError(
                 "Unsloth: cached decoding (past_key_values) is not supported on a tensor parallel model in "
@@ -10492,12 +10494,21 @@ def _tp_resume_payload(self, checkpoint):
                     "its rank file would load another rank's rows, and the checkpoint has no 1-GPU optimizer.pt "
                     "to reshard from. Resume with the device mesh it was saved with."
                 )
+    from ._stale_rank_files import older_run_line, older_run_reason, older_run_refusal
+
+    older = None
+    if error is None:
+        older = older_run_reason(self.model, checkpoint, _CKPT_DIR, payload["trainables"])
+        if older is not None:
+            error = RuntimeError(older_run_refusal(checkpoint, _CKPT_DIR, older))
     from .portable_resume import _agree, portable_available
 
     if not _agree(error is None):
         if portable_available(checkpoint, self.model):
             _print_rank0(
-                f"Unsloth: {checkpoint} was written on another parallel layout; resuming from its 1-GPU adapter "
+                older_run_line(checkpoint, _CKPT_DIR, older)
+                if older is not None
+                else f"Unsloth: {checkpoint} was written on another parallel layout; resuming from its 1-GPU adapter "
                 "and optimizer state, resharded."
             )
             self.__dict__["_unsloth_tp_resume"] = (checkpoint, _PORTABLE)

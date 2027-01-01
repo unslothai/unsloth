@@ -56,6 +56,7 @@ def _check(
     n = 9,
     N = 104,
     K = 512,
+    half = None,
 ):
     g = torch.Generator().manual_seed(kind + rows)
     packed = torch.stack(
@@ -75,8 +76,17 @@ def _check(
         want += addend.double()
     out = torch.full((rows, N), float("nan"), dtype = dtype, device = device)
     move = lambda t: None if t is None else H.aligned(t).to(device)
+    packed = packed.reshape(n, N, -1)
+    if half is not None:  # one half of a stack whose other half has longer rows
+        width = packed.shape[-1]
+        both = torch.randint(256, (n, 2 * N, -(-(width + 48) // 16) * 16), dtype = torch.uint8)
+        both[:, half * N : (half + 1) * N, :width] = packed
+        packed = move(both)[:, half * N : (half + 1) * N, :width]
+        assert not packed.is_contiguous()
+    else:
+        packed = move(packed)
     assert P.grouped_rows(
-        move(x), move(packed), kind, (n, N, K), counts.to(device), move(addend), out, config
+        move(x), packed, kind, (n, N, K), counts.to(device), move(addend), out, config
     ), P._FAILED
     once = want.to(dtype)
     assert (out.cpu() == once).float().mean() > 0.99
@@ -101,6 +111,29 @@ def test_the_product_is_rounded_once(
 ):
     H.install(monkeypatch, tmp_path, C)
     _check(kind, rows, getattr(torch, dtype), "cpu", with_addend = with_addend, config = config)
+
+
+@pytest.mark.skipif(not H.AVAILABLE, reason = "needs g++ on Linux")
+@pytest.mark.parametrize("half", [0, 1])
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_half_of_a_stack_is_read_where_it_lies(fresh, monkeypatch, tmp_path, kind, half):
+    H.install(monkeypatch, tmp_path, C)
+    _check(kind, 20, torch.bfloat16, "cpu", config = (4, 4, 2), half = half)
+
+
+def test_a_half_with_unaligned_rows_is_declined(fresh):
+    x = H.aligned(torch.zeros(4, 256, dtype = torch.bfloat16))
+    both = H.aligned(torch.zeros(3, 32, 66, dtype = torch.uint8))
+    counts, out = torch.tensor([4, 0, 0], dtype = torch.int32), torch.zeros(4, 16, dtype = x.dtype)
+    assert P._run(x, both[:, :16], 16, (3, 16, 256), counts, None, out, (4, 1, 1)) is False
+
+
+@pytest.mark.skipif(not GPU, reason = "needs an NVIDIA GPU")
+@pytest.mark.parametrize("half", [0, 1])
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_half_on_a_card(fresh, kind, half):
+    dtype = torch.bfloat16 if C.arch(0) >= 80 else torch.float16
+    _check(kind, 64, dtype, "cuda", n = 64, N = 768, K = 2048, half = half)
 
 
 @pytest.mark.skipif(not GPU, reason = "needs an NVIDIA GPU")

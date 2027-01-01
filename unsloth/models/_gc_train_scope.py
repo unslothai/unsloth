@@ -14,6 +14,7 @@ __all__ = [
     "unsloth_gc_train_scope",
     "patch_trainer_train_gc_scope",
     "freeze_after_first_step",
+    "drop_whole_weights",
 ]
 
 _lock = threading.Lock()
@@ -117,6 +118,15 @@ class unsloth_gc_train_scope:
         return False
 
 
+def drop_whole_weights(trainer):
+    replica, model = sys.modules.get("unsloth.models.tp_replica"), getattr(trainer, "model", None)
+    if replica is not None and model is not None:
+        replica.drop_kept(model)
+    rollout = sys.modules.get("unsloth.models.ep_rollout")
+    if rollout is not None and model is not None and rollout.epn.is_expert_parallel(model):
+        rollout.drop_kept(model, forget = True)
+
+
 def patch_trainer_train_gc_scope(trainer_class):
     original_train = trainer_class.__dict__.get("train")
     if original_train is None or getattr(original_train, "_unsloth_gc_train_scope", False):
@@ -136,6 +146,7 @@ def patch_trainer_train_gc_scope(trainer_class):
             finally:
                 if _ACTIVE_TRAINERS:
                     _ACTIVE_TRAINERS.pop()
+                drop_whole_weights(self)
                 if callback is not None:
                     try:
                         self.remove_callback(callback)

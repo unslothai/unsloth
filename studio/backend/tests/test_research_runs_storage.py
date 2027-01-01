@@ -5222,3 +5222,16 @@ def test_wake_before_the_loop_and_after_it_does_nothing():
 
     asyncio.run(main())
     supervisor.wake()
+
+
+def test_half_an_emoji_in_a_plan_is_replaced_before_it_is_hashed(research_home):
+    _create()
+    half, shown = "cut \ud83d", "cut \ufffd"
+    plan = {"title": half, "steps": [{"title": half, "query": half}]}
+    saved = research_db.set_plan("run-1", plan)
+    assert saved["plan"] == {"title": shown, "steps": [{"title": shown, "query": shown}]}
+    run = research_db.get_run("run-1")
+    assert (run["plan"], run["planHash"]) == (saved["plan"], saved["planHash"])
+    json.dumps(research_db.list_events("run-1"), ensure_ascii = False).encode()
+    assert research_db.canonical_plan(run["plan"])[1] == run["planHash"]
+    assert research_db.approve("run-1", saved["planRevision"], saved["planHash"]) == "queued"
