@@ -518,10 +518,28 @@ def _small_host_image_cannot_load(model: _Model, target: Any, auto: Optional[str
     )
 
 
+def _radeon_cannot_load(model: _Model, target: Any, *, gguf: bool) -> bool:
+    from . import diffusion_memory as memory
+    from . import diffusion_rocm_host_ram as rocm_ram
+    from . import diffusion_small_host as small_host
+    from utils.host_memory import ram_for_a_load_mib
+
+    total = small_host._capped(memory._host_ram_capacity_mib(), small_host._host_ram_limit_mib())
+    room = ram_for_a_load_mib(total)
+    refusal = rocm_ram.table_refusal(
+        model.family, model.base, target, gguf = gguf, total_mib = total, room_mib = room
+    )
+    return refusal is not None
+
+
 def _only_the_gguf_loads(model: _Model, target: Any, auto: Optional[str]) -> bool:
     """By the refusals of a load that do not change with the programs that run now."""
     if model.video:
         return False
+    if getattr(target, "backend", None) == "rocm":
+        return _radeon_cannot_load(model, target, gguf = False) and not _radeon_cannot_load(
+            model, target, gguf = True
+        )
     refused = _windows_refuses(model, target, auto) or _small_host_image_cannot_load(
         model, target, auto
     )
@@ -544,7 +562,9 @@ def _gguf_suits_the_ram(model: _Model, target: Any, auto: Optional[str]) -> bool
             return True
         return auto == FAST_FP8 and not _h3_renders(target)
     if getattr(target, "backend", None) != "cuda":
-        return False
+        return getattr(target, "backend", None) == "rocm" and _only_the_gguf_loads(
+            model, target, auto
+        )
     if not memory._host_ram_capacity_mib() or _empty_card(target).is_unified:
         return False
     if _only_the_gguf_loads(model, target, auto):

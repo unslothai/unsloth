@@ -8592,12 +8592,17 @@ class DiffusionBackend:
     ) -> Optional[str]:
         if kind == "pipeline" and fam is not None:
             asked = {**settings, "repo_id": repo_id, "base_repo": base_repo, "hf_token": hf_token}
-            return self._pipeline_int8_ram_refusal(fam, asked) or self._windows_limit(
-                fam, kind, asked
+            return (
+                self._pipeline_int8_ram_refusal(fam, asked)
+                or self._rocm_ram_refusal(fam, kind, asked)
+                or self._windows_limit(fam, kind, asked)
             )
         if kind == "gguf" and fam is not None:
             asked = {**settings, "repo_id": repo_id, "gguf_filename": gguf_filename}
-            if (short := self._windows_limit(fam, kind, asked)) is not None:
+            short = self._rocm_ram_refusal(
+                fam, kind, {**asked, "base_repo": base_repo, "hf_token": hf_token}
+            )
+            if (short := short or self._windows_limit(fam, kind, asked)) is not None:
                 return short
         chosen = normalize_transformer_quant(settings.get("transformer_quant"))
         if kind != "gguf" or fam is None or chosen in (None, TQ_AUTO):
@@ -8897,6 +8902,55 @@ class DiffusionBackend:
             if size.bytes_by_dtype
         }
         return refusal(stored) if stored else None
+
+    def _rocm_ram_refusal(self, fam: Any, kind: str, kwargs: dict) -> Optional[str]:
+        """What _small_host_decision refuses on a discrete Radeon without bf16, asked before the unload and the download."""
+        from .diffusion_rocm_host_ram import converts_in_ram, refusal_before_download
+
+        # These builds do not convert the published 16-bit denoiser, or have a size that only the load knows.
+        quant = str(kwargs.get("transformer_quant") or TQ_AUTO).strip().lower()
+        if kind == "pipeline" and (
+            quant not in (TQ_AUTO, "none") or kwargs.get("transformer_prequant_path")
+        ):
+            return None
+        if (
+            kind not in ("pipeline", "gguf")
+            or kwargs.get("text_encoder_files")
+            or not kwargs.get("memory_verdict", True)
+        ):
+            return None
+        try:
+            ordinal = kwargs.get("gpu_ordinal")
+            with media_plan_scope(), diffusion_device_scope(ordinal):
+                target = self._target_for_ordinal(fam, ordinal)
+                if not converts_in_ram(target):
+                    return None
+                base, token = kwargs.get("base_repo"), kwargs.get("hf_token")
+                if kind == "gguf":
+                    base = _resolve_base_repo(
+                        kwargs["repo_id"], base, fam, token, kwargs.get("gguf_filename")
+                    )
+                base = base or kwargs["repo_id"]
+
+                def converted(source: str) -> tuple:
+                    snapshot = resolve_snapshot_dir(source, hub_cache_dir())
+                    rows = _image_cast_candidates(fam, snapshot, dtype = target.dtype, base = base)
+                    return tuple(_image_cast_cached(rows, None)) if kind == "pipeline" else ()
+
+                return refusal_before_download(
+                    fam,
+                    base,
+                    target,
+                    gguf = kind == "gguf",
+                    outgoing_mib = self._outgoing_host_mib(),
+                    converted = converted,
+                    text_encoder_quant = kwargs.get("text_encoder_quant"),
+                    hf_token = token,
+                    allow_hub = not kwargs.get("local_files_only"),
+                )
+        except Exception as exc:  # noqa: BLE001 - the load itself checks again
+            logger.debug("diffusion.rocm_ram: not answered (%r)", exc)
+            return None
 
     def _hosted_prequant_reachable(self, fam: Any, scheme: Optional[str], kwargs: dict) -> bool:
         try:
@@ -12971,8 +13025,10 @@ class DiffusionBackend:
             asked |= {"base_repo": base, "hf_token": hf_token}
             asked |= {"text_encoder_quant": text_encoder_quant}
             asked |= {"_pipeline_prequant_planned": pipeline_planned}
-            incompatible = incompatible or self._windows_limit(
-                fam, kind, asked, notices = memory_notices
+            incompatible = (
+                incompatible
+                or self._rocm_ram_refusal(fam, kind, asked)
+                or self._windows_limit(fam, kind, asked, notices = memory_notices)
             )
         skip_transformer_weights = kind == "pipeline" and (
             dit_prequant is not None or own is not None
