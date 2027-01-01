@@ -259,6 +259,13 @@ class BatchesAhead:
             self._changed.notify_all()
 
     def _produce(self, device):
+        if sys.platform != "win32":
+            return self._produce_batches(device)
+        from .._windows_openmp_wait import short_openmp_wait
+        with short_openmp_wait():
+            return self._produce_batches(device)
+
+    def _produce_batches(self, device):
         _THREAD.owners = self._owners
         if device is not None:
             torch.cuda.set_device(device)

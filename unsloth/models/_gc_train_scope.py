@@ -3,6 +3,7 @@
 
 """Freeze the setup heap during the outermost train(), unless the caller already froze it."""
 
+import contextlib
 import functools
 import gc
 import os
@@ -153,6 +154,13 @@ def _forget_a_stopped_run(trainer):
             pass
 
 
+def _short_openmp_wait(outermost):
+    if not outermost or sys.platform != "win32":
+        return contextlib.nullcontext()
+    from .._windows_openmp_wait import short_openmp_wait
+    return short_openmp_wait()
+
+
 def _clean_up_after_a_stop(error):
     utils = sys.modules.get("unsloth.models._utils")
     if utils is not None:
@@ -175,7 +183,7 @@ def patch_trainer_train_gc_scope(trainer_class):
             self.__dict__.pop("_unsloth_running_stat_norms", None)
             self.__dict__.pop("_unsloth_flops_params", None)
         try:
-            with unsloth_gc_train_scope(defer):
+            with unsloth_gc_train_scope(defer), _short_openmp_wait(outermost):
                 _ACTIVE_TRAINERS.append(weakref.ref(self))
                 callback = None
                 if _depth == 1 and (_owns_freeze or defer) and hasattr(self, "add_callback"):
