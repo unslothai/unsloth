@@ -17270,16 +17270,14 @@ class DiffusionBackend:
                     if max_off_for_lora:
                         # A compiled transformer takes no adapters afterwards; default compiles the dequant only.
                         effective_speed = SPEED_DEFAULT
-                    note_request = functools.partial(
-                        _note_multigpu_default_request,
-                        pipe,
-                        fam,
+                    # Without `pipe`: a second reference would keep a cancelled load in memory.
+                    request_ids = (
                         *_recipe_ids(repo_id, gguf_filename, base, fam),
                         fam.name if loaded is None else None,
-                        family = fam.name,
-                        loaded = loaded,
                     )
-                    note_request()
+                    _note_multigpu_default_request(
+                        pipe, fam, *request_ids, family = fam.name, loaded = loaded
+                    )
                     split_refine = _SplitPreviewRefine()
                     split_speed = effective_speed if effective_speed != SPEED_OFF else SPEED_DEFAULT
                     split_expected = _cut_expected(
@@ -17744,7 +17742,9 @@ class DiffusionBackend:
                         pipe, fam, base, gguf_filename, display_repo_id, repo_id, logger = logger
                     ):
                         # A base file beside distilled companions has guidance again: two cards can share its steps.
-                        note_request()
+                        _note_multigpu_default_request(
+                            pipe, fam, *request_ids, family = fam.name, loaded = loaded
+                        )
                     else:
                         apply_few_step_grid(
                             pipe,
