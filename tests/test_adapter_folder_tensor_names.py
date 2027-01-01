@@ -26,6 +26,7 @@ CONFIGS = {
     "head": dict(modules_to_save = ["classifier"]),
     "dora_and_head": dict(use_dora = True, modules_to_save = ["classifier"]),
     "trained_layer": dict(modules_to_save = ["pooler"]),
+    "trained_linear": dict(modules_to_save = ["key"]),
     "token_rows": dict(trainable_token_indices = {"word_embeddings": [2, 5]}),
 }
 
@@ -172,7 +173,7 @@ def test_a_trained_head_over_a_quantized_base(tmp_path, bits):
 @pytest.mark.parametrize("way", ["PeftModel", "AutoModel"])
 def test_a_trained_layer_over_a_quantized_base(tmp_path, bits, way):
     pytest.importorskip("bitsandbytes")
-    trained = _trained(tmp_path / "base", "trained_layer")
+    trained = _trained(tmp_path / "base", "trained_linear")
     trained.save_pretrained(tmp_path / "lora")
     config = transformers.BitsAndBytesConfig(load_in_4bit = bits == 4, load_in_8bit = bits == 8)
     auto = transformers.AutoModelForSequenceClassification
@@ -182,11 +183,14 @@ def test_a_trained_layer_over_a_quantized_base(tmp_path, bits, way):
 
     if way == "PeftModel":
         loaded = peft.PeftModel.from_pretrained(load(tmp_path / "base"), tmp_path / "lora")
-        copies = loaded.base_model.model.bert.pooler.modules_to_save
+        layer = loaded.base_model.model.bert.encoder.layer[0]
     else:
         loaded = load(tmp_path / "lora")
-        copies = loaded.bert.pooler.modules_to_save
+        layer = loaded.bert.encoder.layer[0]
 
-    want = trained.base_model.model.bert.pooler.modules_to_save["default"].state_dict()
-    torch.testing.assert_close(copies["default"].state_dict(), want, check_dtype = False)
+    key = layer.attention.self.key
+    assert type(key.original_module).__name__.startswith(f"Linear{bits}bit")
+    want = trained.base_model.model.bert.encoder.layer[0].attention.self.key
+    want = want.modules_to_save["default"].state_dict()
+    torch.testing.assert_close(key.modules_to_save["default"].state_dict(), want, check_dtype = False)
     assert torch.isfinite(_logits(loaded)).all()
