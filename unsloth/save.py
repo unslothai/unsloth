@@ -5247,29 +5247,54 @@ def _push_lfm3_audio_release_config(
     return True
 
 
-def _stamp_saved_config_float32(save_directory):
-    # The saved config names the model's 16-bit dtype, so dtype = "auto" would cast float32 tensors down on load.
+def _stamp_saved_config_dtype(save_directory, dtype):
+    # Make the config name the cast dtype, so dtype = "auto" loads the cast tensors in it.
     path = os.path.join(save_directory, "config.json")
     if not os.path.exists(path):
         return
     with open(path, "r", encoding = "utf-8") as f:
         data = json.load(f)
+    dtype = str(dtype).removeprefix("torch.")
+    wrong = ("bfloat16", "float16") if dtype == "float32" else ("float32",)
+    changed = False
 
     def _walk(obj):
+        nonlocal changed
         if isinstance(obj, dict):
             for key in ("torch_dtype", "dtype"):
-                if obj.get(key) in ("bfloat16", "float16"):
-                    obj[key] = "float32"
-            for value in obj.values():
-                _walk(value)
+                if obj.get(key) in wrong:
+                    obj[key] = dtype
+                    changed = True
+            for key, value in obj.items():
+                if key not in ("quantization_config", "compression_config"):
+                    _walk(value)
         elif isinstance(obj, list):
             for value in obj:
                 _walk(value)
 
     _walk(data)
+    if not changed:
+        return
     with open(path, "w", encoding = "utf-8") as f:
         json.dump(data, f, indent = 2, sort_keys = True)
         f.write("\n")
+
+
+def _dtype_to_load_a_save_in(model, state_dict, dtype):
+    if dtype == torch.float16 and (
+        getattr(model, "_unsloth_forced_float32", False)
+        or getattr(model, "_unsloth_user_float32", False)
+    ):
+        return None  # it may overflow in float16
+    # Transformers keeps these in float32 itself; 4.57 reads only the outer model's lists.
+    names = set(getattr(model, "_keep_in_fp32_modules_strict", None) or ())
+    if dtype == torch.float16:
+        names.update(getattr(model, "_keep_in_fp32_modules", None) or ())
+    kept = re.compile("|".join(rf"(^|\.){re.escape(n)}($|\.)" for n in sorted(names)) or "$^")
+    planned = _planned_save_dtypes(model, state_dict, dtype)
+    if all(written == dtype or kept.search(key) for key, written in planned.items()):
+        return dtype
+    return None
 
 
 def _preflight_merge_disk(
@@ -10289,6 +10314,13 @@ def unsloth_generic_save(
                 if _model_dtype in (torch.float16, torch.bfloat16)
                 else (torch.bfloat16 if _device_supports_bf16() else torch.float16)
             )
+            _config_dtype = (
+                _target_dtype
+                if _requests_float32(dtype)
+                else None
+                if _model_dtype == _target_dtype
+                else _dtype_to_load_a_save_in(model, state_dict, _target_dtype)
+            )
             if (
                 os.environ.get("UNSLOTH_SAVE_EAGER_CAST", "0") != "1"
                 and (safe_serialization is not False or not _honours_safe_serialization(_real_save))
@@ -10342,8 +10374,8 @@ def unsloth_generic_save(
                 _restamp_index_total_size(save_directory, variant)
         _uncast_state_dict = None
         _release_layout_for_merged_save(model, save_directory, save_method)
-        if "16bit" in save_method and _requests_float32(dtype):
-            _stamp_saved_config_float32(save_directory)
+        if "16bit" in save_method and _config_dtype is not None:
+            _stamp_saved_config_dtype(save_directory, _config_dtype)
         if (
             _stitch_mtp_head(model, save_directory) is not None
             and _written_tensor_names is not None
