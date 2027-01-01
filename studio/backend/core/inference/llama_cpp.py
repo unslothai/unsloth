@@ -21175,6 +21175,7 @@ _KV_LEND_KEEP_ENV = "LLAMA_KV_LEND_KEEP"
 _KV_LEND_KEEP_MARKER = b"MoE cache kept (LLAMA_KV_LEND_KEEP)"
 # Marker first present in the build that saves the logits before it frees them (unslothai/llama.cpp#929).
 _KV_LEND_SAMPLED_MARKER = b"LLAMA_KV_LEND_DRAFT"
+_HIP_LENDABLE_ENV = "GGML_HIP_LENDABLE"
 _KV_LEND_KEEP_CELLS = 8192
 # RTX 3090: each growth reserves the graphs again (0.1 to 0.2 s), so a first 8K prompt from 8,192 cells lost to no lending.
 _QWEN4_24GB_LEND_CELLS = "40960"
@@ -22939,6 +22940,16 @@ def _inkling2_gives_back(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     # Not measured on Windows and WSL2.
     linux = sys.platform.startswith("linux") and not _is_wsl()
     return linux and not groups and _kv_lend_carry_launch(cmd, env)
+
+
+def _lent_kv_returns_on_radeon(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """HIP gives lent memory back only with GGML_HIP_LENDABLE, timed on Linux alone."""
+    return (
+        sys.platform.startswith("linux")
+        and not _is_wsl()
+        and _kv_lend_carry_launch(cmd, env)
+        and _lib_reads_env(_llama_lib_dir(cmd[0]), _GGML_GPU_LIB_GLOBS["hip"], _HIP_LENDABLE_ENV)
+    )
 
 
 def _kv_lend_draft_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -25638,6 +25649,20 @@ _PIN_OPT_INS = (
         free_mib = _KV_LEND_FREE_MIB_16,
         sets = _KV_LEND_KEEP_SETS[2:4],
         markers = (_KV_LEND_KEEP_MARKER,),
+    ),
+    # RX 9060 XT. Not gfx1201: an RX 9070's short chats got back only 0.95x of their speed.
+    _PinOptIn(
+        _KV_LEND_KEEP_ENV,
+        "UNSLOTH_KV_LEND_KEEP",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        backends = frozenset({"rocm"}),
+        value = _KV_LEND_KEEP_SETS[1][1],
+        when = _lent_kv_returns_on_radeon,
+        free_mib = _KV_LEND_FREE_MIB_16,
+        sets = (*_KV_LEND_KEEP_SETS[2:4], (_HIP_LENDABLE_ENV, "1")),
+        markers = (_KV_LEND_KEEP_MARKER,),
+        hip_archs = frozenset({"gfx1200"}),
     ),
     # UD-Q4_K_XL has no room for this: its prompts took up to 1.3 times as long.
     _PinOptIn(
@@ -91543,6 +91568,7 @@ _binary_scan.register(
     _env_marker(_CUDA_INPUT_BATCH_ENV),
     _env_marker(_CUDA_MOE_SCALE_REDUCE_ENV),
     _env_marker(_HIP_HC_PROMPT_FUSE_ENV),
+    _env_marker(_HIP_LENDABLE_ENV),
     _env_marker(_CUDA_HOST_SYNC_ENV),
     *(_env_marker(name) for name in _ROCM_CPU_MISS_HIP_STRINGS),
 )
