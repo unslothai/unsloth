@@ -968,13 +968,13 @@ def _trained_beside_the_lora(model, merge_writes_layers = False):
     """Names of base weights that train together with a LoRA; without those the merge of unsloth_zoo writes, if asked."""
     if not isinstance(model, PeftModel):
         return []
+    from ._loaded_weights import is_torchao_weight, weights_the_merge_leaves_out
+
     if merge_writes_layers:
         try:
-            from unsloth_zoo.saving_utils import trained_base_weights
-            return trained_base_weights(model)[2]
+            return weights_the_merge_leaves_out(model)
         except ImportError:
             pass
-    from ._loaded_weights import is_torchao_weight
 
     configs = [model.peft_config.get(a) for a in getattr(model, "active_adapters", None) or ()]
     biases = {getattr(config, "bias", "none") for config in configs} - {"none", None}

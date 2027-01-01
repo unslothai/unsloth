@@ -16,6 +16,7 @@ __all__ = [
     "names_other_weights",
     "older_zoo_mixes_saves",
     "trained_since_load",
+    "weights_the_merge_leaves_out",
     "write_plain_index",
 ]
 
@@ -262,6 +263,27 @@ def _differs(live, name, saved, table, count):
 def is_torchao_weight(param):
     """A quantized weight of torchao: it does not train, although a load leaves `requires_grad` set."""
     return type(param).__module__.startswith("torchao.")
+
+
+def weights_the_merge_leaves_out(model):
+    """Names of trainable weights that unsloth_zoo does not take from the model. ImportError: an older one takes none."""
+    from unsloth_zoo.saving_utils import trained_base_weights
+
+    weights, biases, others = trained_base_weights(model)
+    params = {f"{name}.weight": module.weight.detach() for name, module in weights.items()}
+    params.update((f"{name}.bias", bias.detach()) for name, bias in biases.items())
+    if not params:
+        return others
+
+    def same(tensor):
+        return tensor.data_ptr(), tuple(tensor.shape), tensor.stride()
+
+    base = model.get_base_model() if hasattr(model, "peft_config") else model
+    try:  # one part of a fused `qkv` is not in the checkpoint as it is in the model
+        stored = {same(tensor) for tensor in _saved_names(base, params).values()}
+    except Exception:
+        stored = ()
+    return others + [name for name, param in params.items() if same(param) not in stored]
 
 
 def trained_since_load(

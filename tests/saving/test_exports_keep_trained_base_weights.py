@@ -215,6 +215,87 @@ def test_a_merge_keeps_what_was_trained_beside_the_lora(tmp_path, family, traine
         )
 
 
+NORMS = ("input_layernorm.weight", "post_attention_layernorm.weight")
+
+
+@pytest.mark.parametrize("lora", [False, True])
+@pytest.mark.parametrize("trained", [None, NORMS[:1], NORMS])
+def test_a_trained_part_of_a_fused_weight_is_kept(tmp_path, lora, trained):
+    """As one part of a fused `qkv`: the checkpoint has both norms of a layer in one tensor."""
+    loading = pytest.importorskip("transformers.core_model_loading")
+    if not hasattr(loading, "Chunk"):
+        pytest.skip("Transformers 4 stores a weight as the model has it")
+    from test_quantized_base_16bit_export import _model_on_checkpoint
+
+    if lora:
+        model = _loaded(tmp_path / "base")
+    else:
+        model, _ = _model_on_checkpoint(str(tmp_path / "base"), "fp8")
+    path = tmp_path / "base" / "model.safetensors"
+
+    def fuse(tensors):
+        for layer in ("model.layers.0.", "model.layers.1."):
+            parts = [tensors.pop(layer + name) for name in NORMS]
+            tensors[layer + "norms.weight"] = torch.cat(parts)
+        return tensors
+
+    save_file(fuse(load_file(path)), path, metadata = {"format": "pt"})
+    chunk = loading.WeightConverter("norms.weight", list(NORMS), [loading.Chunk(dim = 0)])
+    model._weight_conversions = [chunk]
+    for parameter in model.parameters():
+        if parameter.is_floating_point() and not lora:
+            parameter.requires_grad_(True)
+    if lora:
+        config = peft.LoraConfig(r = 2, target_modules = ["q_proj"], init_lora_weights = False)
+        model = peft.get_peft_model(model, config)
+    with torch.no_grad():
+        for name, parameter in model.named_parameters():
+            if trained and name.endswith(trained):
+                parameter.requires_grad_(True).mul_(1.5)
+    if not trained:
+        assert not (
+            save.base_changed_since_load(model)
+            if lora
+            else files.trained_since_load(model, str(tmp_path / "base"))
+        )
+    got = _export(model, tmp_path / "out")
+    live = {n.replace("base_model.model.", ""): p for n, p in model.named_parameters()}
+    for layer in ("model.layers.0.", "model.layers.1."):
+        want = torch.cat([live[layer + name] for name in NORMS])
+        assert torch.equal(got[layer + "norms.weight"], want)
+
+
+@pytest.mark.parametrize("trained", [False, True])
+def test_trained_experts_of_an_fp8_base_are_kept_without_a_lora(tmp_path, trained):
+    from test_quantized_base_16bit_export import _pack_fp8, _quant_config
+
+    model = _loaded(tmp_path / "base", "mixtral")
+    path = tmp_path / "base" / "model.safetensors"
+    stored = load_file(path)
+    for name, module in model.named_modules():
+        if name.endswith("q_proj"):
+            state, dense = _pack_fp8(module.weight.data)
+            stored.pop(name + ".weight")
+            stored.update({f"{name}.{key}": value for key, value in state.items()})
+            module.weight.data.copy_(dense)
+    save_file(stored, path, metadata = {"format": "pt"})
+    config = json.loads((tmp_path / "base" / "config.json").read_text())
+    config["quantization_config"] = model.config.quantization_config = _quant_config("fp8")
+    (tmp_path / "base" / "config.json").write_text(json.dumps(config))
+    if trained:
+        with torch.no_grad():
+            for name, parameter in model.named_parameters():
+                if "experts" in name:
+                    parameter.mul_(1.5)
+    assert files.trained_since_load(model, str(tmp_path / "base")) is trained
+    factor = 1.5 if trained else 1
+    got = _export(model, tmp_path / "out")
+    experts = [name for name in stored if ".experts." in name]
+    assert experts
+    for name in experts:
+        assert torch.equal(got[name], stored[name] * factor), name
+
+
 @pytest.mark.parametrize("trained", ["lm_head.weight", "norm.weight"])
 def test_an_fp8_base_keeps_what_was_trained_without_a_lora(tmp_path, trained):
     from test_quantized_base_16bit_export import _model_on_checkpoint
