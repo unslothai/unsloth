@@ -28,7 +28,8 @@ import { readSrc } from "./helpers/kit.ts";
 
 register("./helpers/settings-api-resolver.mjs", import.meta.url);
 const { HOST_RAM_REFUSAL } = await import("../src/features/media-catalog/refused-build.ts");
-const { isFilesNotHereRefusal, isLoadCancelled, loadRequestError } = await import("../src/lib/multi-model-refusal.ts");
+const { LoadRequestError, isFilesNotHereRefusal, isLoadCancelled, loadRequestError } = await import("../src/lib/multi-model-refusal.ts");
+const { planRefusal, refusalTitle } = await import("../src/lib/plan-refusal.ts");
 
 type Consent = Parameters<ReturnType<typeof useImageDownloadConsent>["requestConsent"]>[0];
 type Settings = Partial<DiffusionLoadRequest>;
@@ -72,7 +73,7 @@ function setup(
     advanced?: Settings;
     downloadOnly?: boolean;
     weighs?: boolean;
-    planError?: boolean;
+    planError?: boolean | Error;
     agreed?: string;
     upgradeReady?: Promise<void>;
     second?: () => Promise<Partial<DiffusionDownloadPlan>>;
@@ -133,7 +134,7 @@ function setup(
     requestDownloadPlan: async (_repo: string, _opts: unknown, advanced: Settings) => {
       targets.push(_repo);
       plans.push(advanced);
-      if (options.planError) throw new Error("Hub unavailable");
+      if (options.planError) throw options.planError === true ? new Error("Hub unavailable") : options.planError;
       if (_repo === "other/repo") return { entries: [checkpoint], total_bytes: checkpoint.bytes };
       if (plans.length === 2 && options.second) return options.second();
       if (plans.length === 2) {
@@ -153,6 +154,8 @@ function setup(
     refusalOf: () => null,
     offersInstead: async () => null,
     HOST_RAM_REFUSAL,
+    planRefusal,
+    refusalTitle,
     shouldOfferLoadAnyway: () => false,
     readAllowOversizedLoad: () => false,
     reportLoadFailure: (_error: unknown, message: string) => errors.push(message),
@@ -401,8 +404,11 @@ test("a refused Download only plan passes its error on, so a refused LoRA select
   const refused = setup({}, { downloadOnly: true, planError: true });
   assert.equal(await refused.run(repo, gguf), true);
   assert.deepEqual(refused.refusals.map((error) => (error as Error).message), ["Hub unavailable"]);
-  assert.equal(refused.errors.length, 1);
+  assert.deepEqual(refused.errors, ["Could not plan the download"]);
   assert.equal(refused.loads.length, 0);
+  const cannotRun = setup({}, { downloadOnly: true, planError: new LoadRequestError("FP8 needs a graphics card.", 409, {}) });
+  await cannotRun.run(repo, gguf);
+  assert.deepEqual(cannotRun.errors, ["This file cannot run on this PC"]);
   // A load that falls back to cached files keeps the selection: the load itself decides.
   const cachedLoad = setup({}, { planError: true });
   await cachedLoad.run(repo, gguf);

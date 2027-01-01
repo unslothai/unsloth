@@ -14,8 +14,7 @@ import {
 import { type DownloadOffer, type DownloadOffersRequest, useDownloadOffers } from "@/features/media-catalog";
 import { diffusionStagingEntries } from "@/lib/diffusion-pipeline-load-target";
 import { diffusionFileKind } from "@/lib/diffusion-route-pick";
-import { saysPyTorchIsMissing } from "@/lib/full-install-prompt";
-import { LoadRequestError } from "@/lib/multi-model-refusal";
+import { type PlanRefusal, planRefusal, refusalTitle, refusesTheFile } from "@/lib/plan-refusal";
 import { toast } from "@/lib/toast";
 import { useInventoryVersion } from "../stores/inventory-events";
 import { useHfTokenStore } from "../stores/hf-token-store";
@@ -31,8 +30,14 @@ import {
 import { enqueueHubDownload } from "../download-manager/use-hub-download-queue";
 export type AssetRuntime = "images" | "video" | "audio";
 
-class RefusedHereError extends Error {}
-class NoEnginePackageError extends RefusedHereError {}
+/** A plan that says why this PC cannot run the model. */
+class RefusedHereError extends Error {
+  refusal: PlanRefusal;
+  constructor(refusal: PlanRefusal) {
+    super(refusal.incompatible_reason ?? undefined);
+    this.refusal = refusal;
+  }
+}
 class IncompletePlanError extends Error {}
 
 interface CardPlan {
@@ -44,17 +49,12 @@ interface CardPlan {
 
 /** A plan that says why this PC cannot run the model is an answer: the window shows it on its row. */
 function assertRunsHere(plan: DiffusionDownloadPlan): void {
-  if (plan.incompatible_reason)
-    throw plan.incompatible_code === "no-engine-package"
-      ? new NoEnginePackageError(plan.incompatible_reason)
-      : new RefusedHereError(plan.incompatible_reason);
+  if (plan.incompatible_reason) throw new RefusedHereError(plan);
 }
 
 const DENSE = { transformer_quant: "none", text_encoder_quant: "none" } as const;
 // What the two plan routes answer for a family Studio has no pipeline for (ERNIE-Image, Wan 2.2 I2V A14B).
 const UNKNOWN_FAMILY = /is not a supported (?:diffusion image|text-to-video) model/;
-// The image route's refusal of a GGUF or single file for a family that loads only as a full repository.
-const FULL_REPOSITORY_ONLY = /^Unsloth cannot run .+ from a GGUF or a single file\./;
 const NOTHING_PLANNED: CardPlan = { plan: { entries: [], total_bytes: 0, required_bytes: 0 }, offers: null };
 /** The plan of the best build that is not refused. */
 async function firstPlan(offers: DownloadOffersRequest): Promise<CardPlan> {
@@ -73,21 +73,7 @@ async function firstPlan(offers: DownloadOffersRequest): Promise<CardPlan> {
 }
 const isUnknownFamily = (e: unknown): boolean =>
   e instanceof Error && UNKNOWN_FAMILY.test(e.message);
-const cannotRunFile = (e: unknown): e is Error =>
-  e instanceof NoEnginePackageError || (e instanceof Error && FULL_REPOSITORY_ONLY.test(e.message));
-// The server's memory refusals that hold only while other programs run.
-const SHORT_FOR_NOW = /\bClose other (?:programs|applications)\b/;
-
-function failedRequestTitle(e: unknown, pickedFile: boolean): string {
-  if (e instanceof NoEnginePackageError) return "This file cannot run on this PC";
-  if (cannotRunFile(e)) return "This file cannot run in Unsloth";
-  // The plan routes answer 409 when a check before the plan refuses the model.
-  if (!(e instanceof RefusedHereError || (e instanceof LoadRequestError && e.status === 409)))
-    return "Could not check required files";
-  if (saysPyTorchIsMissing(e.message)) return "This model needs PyTorch";
-  if (SHORT_FOR_NOW.test(e.message)) return "Not enough free memory for this model";
-  return pickedFile ? "This file cannot run on this PC" : "This model cannot run on this PC";
-}
+const refusalIn = (e: unknown): PlanRefusal | null => (e instanceof RefusedHereError ? e.refusal : planRefusal(e));
 
 export function useRequiredAssetsDownload({
   repoId,
@@ -230,8 +216,9 @@ export function useRequiredAssetsDownload({
         .catch((e: unknown) => {
           // Download then takes the repository itself, so its size is the right one.
           if (current) setKnown({ asked: resolvePlan, plan: isUnknownFamily(e) ? NOTHING_PLANNED : null });
-          if (current && cannotRunFile(e))
-            setNote({ plan: resolvePlan, text: e.message });
+          const refusal = refusalIn(e);
+          if (current && refusal?.incompatible_reason && refusesTheFile(refusal))
+            setNote({ plan: resolvePlan, text: refusal.incompatible_reason });
           else if (current && isUnknownFamily(e))
             setNote({
               plan: resolvePlan,
@@ -283,7 +270,8 @@ export function useRequiredAssetsDownload({
         fallback();
         return;
       }
-      toast.error(failedRequestTitle(e, filename !== undefined), {
+      const refusal = refusalIn(e);
+      toast.error(refusal ? refusalTitle(refusal, filename !== undefined) : "Could not check required files", {
         description: e instanceof Error ? e.message : "Please try again.",
       });
     } finally {
