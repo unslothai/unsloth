@@ -3,6 +3,7 @@
 
 """A FLUX.2 klein prompt over 512 tokens keeps its end, up to 1024 tokens; a shorter one renders as before."""
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -101,3 +102,14 @@ def test_a_long_prompt_leaves_the_other_pictures_of_the_request_alone(backend):
     together, _ = _render(backend, prompts)
     alone = [_render(backend, [prompt])[0][0] for prompt in prompts]
     assert together == alone
+
+
+def test_a_long_prompt_leaves_the_step_graphs_to_the_usual_length(backend, monkeypatch):
+    seen = []
+    handle = SimpleNamespace(set_bypass = seen.append)
+    monkeypatch.setattr(backend, "_state", replace(backend._state, cuda_graphs = (handle,)))
+    _render(backend, [LONG])
+    assert seen == [True, False]
+    seen.clear()
+    _render(backend, ["blue"])
+    assert seen == [False]

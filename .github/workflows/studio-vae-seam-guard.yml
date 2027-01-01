@@ -177,7 +177,7 @@ jobs:
           python -m pip install --no-deps "$(grep -m1 -E '^kernels==' requirements/extras-no-deps.txt)"
           python -m pytest tests/test_video_batch_decode_cancel.py -q -rxXs --tb=short --timeout=600
 
-      - name: Tiny Z-Image and FLUX.2 klein pipelines keep long prompts and refuses a gallery folder whose drive is away
+      - name: Tiny Z-Image and FLUX.2 klein pipelines keep long prompts, and a gallery folder whose drive is away is refused
         working-directory: studio/backend
         env:
           UNSLOTH_TINY_Z_IMAGE_REQUIRE: '1'
