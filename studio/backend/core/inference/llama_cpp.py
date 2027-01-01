@@ -22885,6 +22885,11 @@ def _cpu_misses_not_set_by_user(cmd: Sequence[str], env: Mapping[str, str]) -> b
     )
 
 
+def _cpu_misses_beside_pinned_experts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """With it llama.cpp leaves the experts of a mapped model file unpinned, so every upload to the card gets slower."""
+    return _argv_loads_pinned(cmd, env) and _cpu_misses_not_set_by_user(cmd, env)
+
+
 def _qwen4_cpu_misses(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _qwen4_slow_link_launch(cmd, env) and _cpu_misses_not_set_by_user(cmd, env)
 
@@ -27917,7 +27922,7 @@ _PIN_OPT_INS = (
         _LLAMA_LIB_GLOBS,
         _QWEN4_ARCHS,
         requires = ("LLAMA_MOE_PROMPT_CHAIN_LAYER", _CUDA_CACHE_ASSIGN_QUICK_ENV),
-        when = _cpu_misses_not_set_by_user,
+        when = _cpu_misses_beside_pinned_experts,
         host = lambda: _cpu_free_for_moe_misses(_QWEN4_12GB_MISS_MIN_CORES),
         free_mib = _KV_LEND_FREE_MIB,
         sets = ((_LLAMA_MOE_CPU_POOL_PROMOTE_ENV, _MOE_CPU_MISS_PROMOTE),),
