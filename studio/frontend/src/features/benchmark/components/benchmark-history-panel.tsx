@@ -48,6 +48,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import {
@@ -523,20 +524,29 @@ export function BenchmarkHistoryPanel() {
     return runs.filter((r) => selectedIds.has(r.id));
   }, [runs, selectedIds]);
 
+  // Only the latest refresh owns the list. Its snapshot can predate a deletion.
+  const pendingList = useRef<Set<string> | null>(null);
   const fetchRuns = useCallback(async () => {
+    const deleted = new Set<string>();
+    pendingList.current = deleted;
     setLoading(true);
     setError(null);
     try {
       const data = await listBenchmarkRuns();
-      setRuns(data.runs);
+      if (pendingList.current !== deleted) return;
+      setRuns(data.runs.filter((run) => !deleted.has(run.id)));
     } catch (err) {
+      if (pendingList.current !== deleted) return;
       setError(
         err instanceof Error
           ? err.message
           : t("benchmark.history.failedToLoad"),
       );
     } finally {
-      setLoading(false);
+      if (pendingList.current === deleted) {
+        pendingList.current = null;
+        setLoading(false);
+      }
     }
   }, [t]);
 
@@ -548,21 +558,26 @@ export function BenchmarkHistoryPanel() {
     fetchRuns();
   }, [fetchRuns, running]);
 
+  // Back invalidates pending reads even if another view has already opened.
+  const navigation = useRef(0);
   const handleSelect = useCallback(
     async (runId: string) => {
+      const request = ++navigation.current;
+      setError(null);
       setLoadingDetail(true);
       setSelectedRun(null);
       try {
         const detail = await getBenchmarkRunDetail(runId);
-        setSelectedRun(detail);
+        if (navigation.current === request) setSelectedRun(detail);
       } catch (err) {
+        if (navigation.current !== request) return;
         setError(
           err instanceof Error
             ? err.message
             : t("benchmark.history.failedToLoadDetail"),
         );
       } finally {
-        setLoadingDetail(false);
+        if (navigation.current === request) setLoadingDetail(false);
       }
     },
     [t],
@@ -572,6 +587,7 @@ export function BenchmarkHistoryPanel() {
   const deleteRuns = useCallback(
     async (ids: string[]) => {
       const { deleted, failed } = await deleteEach(ids, deleteBenchmarkRun);
+      for (const id of deleted) pendingList.current?.add(id);
       setRuns((prev) => prev.filter((r) => !deleted.has(r.id)));
       setSelectedRun((prev) => (prev && deleted.has(prev.id) ? null : prev));
       setSelectedIds((prev) => new Set([...prev].filter((id) => !deleted.has(id))));
@@ -594,22 +610,28 @@ export function BenchmarkHistoryPanel() {
   const [loadingCompare, setLoadingCompare] = useState(false);
 
   const startCompare = useCallback(async () => {
+    const request = ++navigation.current;
     const ids = Array.from(selectedIds);
+    setError(null);
     setLoadingCompare(true);
     const details: BenchmarkRunDetail[] = [];
     for (const id of ids) {
       try {
         const d = await getBenchmarkRunDetail(id);
         details.push(d);
-      } catch {
-        // skip
+      } catch (err) {
+        if (navigation.current !== request) return;
+        setError(err instanceof Error ? err.message : t("benchmark.history.failedToLoadDetail"));
+        setLoadingCompare(false);
+        return;
       }
+      if (navigation.current !== request) return;
     }
     setCompareDetails(details);
     setLoadingCompare(false);
     setCompareMode(true);
     setSelectedIds(new Set());
-  }, [selectedIds]);
+  }, [selectedIds, t]);
 
   if (compareMode || loadingCompare) {
     return (
@@ -617,6 +639,8 @@ export function BenchmarkHistoryPanel() {
         details={compareDetails}
         loading={loadingCompare}
         onBack={() => {
+          navigation.current++;
+          setLoadingCompare(false);
           setCompareMode(false);
           setCompareDetails([]);
         }}
@@ -630,6 +654,7 @@ export function BenchmarkHistoryPanel() {
         details={selectedRun ? [selectedRun] : []}
         loading={loadingDetail}
         onBack={() => {
+          navigation.current++;
           setSelectedRun(null);
           setLoadingDetail(false);
         }}
