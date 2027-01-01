@@ -11,6 +11,7 @@ from unsloth import _gtx10_attention as G  # noqa: E402
 from unsloth import _slow_half as S  # noqa: E402
 
 HALF, FULL, BRAIN = torch.float16, torch.float32, torch.bfloat16
+LEAST_WORK = S.LEAST_WORK
 
 
 def _cards(
@@ -104,6 +105,7 @@ def _stock(start, a, b, beta, alpha, out):
 def on_the_cpu(monkeypatch):
     """The kernels registered for CPU tensors, which stand in for those of a slow card."""
     monkeypatch.setattr(S, "_multiply", _stock)
+    monkeypatch.setattr(S, "LEAST_WORK", 0)
     monkeypatch.setattr(S, "SLOW", {torch.empty(1).device.index})
     monkeypatch.setattr(S, "_LIBRARY", [])
     monkeypatch.setattr(S, "CALLS", dict.fromkeys(S.CALLS, 0))
@@ -263,6 +265,10 @@ def test_compiled_attention_is_float32_inside_and_float16_outside(monkeypatch):
         assert seen[0] == (inside, (2, 10, 4, 8), inside, (0.0, 1, True))
         assert seen[1] == (inside, inside, (10, 12), (1, False))
     assert S.CALLS["attention"] == 2
+    monkeypatch.setattr(S, "SLOW", {index})
+    seen.clear()
+    S._attention(q[:, :, :1], k, v, bias[:, :, :1], False)  # a generated token
+    assert seen[0][0] == HALF and S.CALLS["attention"] == 2
 
 
 @pytest.mark.parametrize("last", [False, True])
@@ -298,16 +304,19 @@ def test_convolutions_are_float32_inside(monkeypatch, last):
     assert S.CALLS["convolution"] == 2
 
 
-def test_small_products_of_few_rows_stay_float16(on_the_cpu):
+def test_small_products_stay_float16(monkeypatch, on_the_cpu):
+    monkeypatch.setattr(S, "LEAST_WORK", LEAST_WORK)
+    monkeypatch.setattr(S, "_multiply", lambda start, a, b, beta, alpha, out: out)
     on_the_cpu()
     for rows, inner, columns, wide in (
-        (1, 1024, 2048, False),
+        (1, 1024, 65536, False),
         (2, 64, 1024, False),
-        (2, 512, 2048, True),
-        (15, 512, 1024, False),
-        (16, 8, 16, True),
-        (2048, 512, 1, False),
-        (2048, 512, 2, True),
+        (2, 512, 1024, False),
+        (2, 1024, 1024, True),
+        (32, 1024, 16, False),  # LoRA of a short prompt
+        (32, 1024, 3072, True),
+        (1024, 1024, 16, True),  # LoRA of a training step
+        (2048, 2048, 1, False),
     ):
         a, b = torch.zeros(rows, inner).half(), torch.zeros(inner, columns).half()
         before = dict(S.CALLS)

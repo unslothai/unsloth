@@ -26,11 +26,12 @@ _MOST_PROCESSORS = 24
 _LEAD = 1.5
 # No float32 copy of an operand or a result is larger.
 PART_BYTES = 16 << 20
-# A single row or column is quick in float16. From two rows on the time grows with the other operand: with 3 million
-# values 0.84 ms against 0.27, with few of them the float32 copies cost more than they save. A batch of such products,
-# the attention of a generated token, stays in float16.
+# A single row or column is quick in float16. Otherwise its time follows rows x inner x columns, each counted as at least
+# 64: 0.28 ms for 2**26, where float32 with its copies takes 0.22. Below that the copies cost more than they save.
 FEW_ROWS = 2
-SMALL_ROWS, SMALL_VALUES = 16, 1 << 20
+LEAST_WORK = 1 << 26
+# A batch of products with fewer rows, the attention of a generated token, is quick in float16.
+BATCH_ROWS = 16
 HALF, FULL = torch.float16, torch.float32
 CALLS = {"float32": 0, "stock": 0, "no_memory": 0, "attention": 0, "convolution": 0}
 # Card indices whose float16 products are slow.
@@ -115,9 +116,9 @@ def _wanted(out, start, a, b, out_dtype) -> bool:
         and out.dtype in right
         and start.dtype in right
         and a.device.index in SLOW
-        and few >= FEW_ROWS
-        and (few >= SMALL_ROWS or (batch == 1 and inner * many >= SMALL_VALUES))
+        and few >= (FEW_ROWS if batch == 1 else BATCH_ROWS)
         and batch * inner > 0
+        and batch * max(few, 64) * max(inner, 64) * max(many, 64) >= LEAST_WORK
     )
 
 
@@ -184,7 +185,7 @@ def _bmm_out(
     if (
         out_dtype is None
         and a.dtype == b.dtype == out.dtype
-        and a.shape[1] < SMALL_ROWS
+        and a.shape[1] < BATCH_ROWS
         and a.shape[0] > 1
         and b.shape[:2] == (a.shape[0], a.shape[2])
         and out.shape == (a.shape[0], a.shape[1], b.shape[2])
@@ -295,7 +296,7 @@ def _attention(
     scale = None,
 ):
     """PyTorch's own steps for this operator; eager calls come here in float32 already (_gtx10_attention.py)."""
-    half = query.dtype == HALF and query.device.index in SLOW
+    half = query.dtype == HALF and query.device.index in SLOW and query.shape[2] > 1
     CALLS["attention"] += half
     q, k, v, bias = _wide(half, (query, key, value, attn_bias))
     out, log_sumexp, seed, offset, _, _ = torch.ops.aten._efficient_attention_forward(
@@ -333,7 +334,7 @@ def _attention_backward(
 ):
     if grad_out is None:
         return None, None, None, None
-    half = query.dtype == HALF and query.device.index in SLOW
+    half = query.dtype == HALF and query.device.index in SLOW and query.shape[2] > 1
     CALLS["attention"] += half
     grad, q, k, v, o, bias = _wide(half, (grad_out, query, key, value, out, attn_bias))
     dq, dk, dv, dbias = torch.ops.aten._efficient_attention_backward(
