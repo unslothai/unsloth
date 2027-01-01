@@ -25281,7 +25281,8 @@ _PIN_OPT_INS = (
         hip_archs = frozenset({"gfx1151"}),
     ),
     # AMD's Windows driver has 32 KiB of workgroup memory: value 2 lets E2B and E4B prompts use the matrix cores there.
-    # llama.cpp ignores it on other cards. The marker came in the same release, older builds do not know the value.
+    # llama.cpp ignores it on other cards. Builds before b13749-mix-44a481a read 2 as their default; the marker leaves
+    # out all of them but b13729-mix-e7aa4c8.
     _PinOptIn(
         "GGML_VK_FA_DIRECT_512",
         "UNSLOTH_VK_FA_DIRECT_512",
