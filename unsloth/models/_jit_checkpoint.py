@@ -164,10 +164,12 @@ def _wrap_train_begin(callback):
         return
 
     def on_train_begin(*args, **kwargs):
+        # Only a request left by a run that already checkpointed is stale: a SIGTERM before this train() must save.
         manager = getattr(callback, "jit_manager", None)
         if manager is not None:
+            if getattr(manager, "_unsloth_jit_done", False):
+                setattr(manager, _PENDING, False)
             manager._unsloth_jit_done = False
-            setattr(manager, _PENDING, False)
         _install_sigusr1(callback)
         return original(*args, **kwargs)
 
