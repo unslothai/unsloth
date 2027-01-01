@@ -125,6 +125,7 @@ from utils.datasets.completion_masking import (
     count_truncated_drops,
     truncated_drop_cause,
 )
+from utils.datasets.format_detection import without_columns_read_before_text
 from utils.datasets.iterable import is_streaming_dataset as detect_streaming_dataset
 from utils.datasets.iterable import take_rows
 from utils.datasets.own_pictures import own_pictures
@@ -554,17 +555,6 @@ def _raise_if_empty_train_split(dataset, stage: str) -> None:
             f"The training dataset has no rows{where}. "
             "Add at least one example before starting training."
         )
-
-
-def _without_unpaired_prompt(dataset):
-    """Drop prompt/chosen/rejected from text datasets that TRL mishandles; keep messages, or TRL adds a second BOS."""
-    if dataset is None:
-        return dataset
-    columns = resolve_column_names(dataset)
-    if "text" not in columns or {"completion", "input_ids"} & set(columns):
-        return dataset
-    unused = [c for c in ("prompt", "chosen", "rejected") if c in columns]
-    return dataset.remove_columns(unused) if unused else dataset
 
 
 # Marks an omitted mode, which keeps the loaded one; a literal default would overwrite it.
@@ -5591,6 +5581,12 @@ class UnslothTrainer:
                     logger.info("Unwrapping Processor → raw tokenizer for text-only SFTTrainer")
                     sft_tokenizer = self.tokenizer.tokenizer
 
+                text_train, text_eval = dataset["dataset"], eval_dataset
+                if not online_decision.enabled:
+                    masks = not raw_text_mode and training_args.get("train_on_completions", False)
+                    text_train = without_columns_read_before_text(text_train, masks)
+                    text_eval = without_columns_read_before_text(text_eval, masks)
+
                 if getattr(self, "diffusion_lm_profile", None):
                     # Same SFT data path; the loss is the family's denoising objective. CPT = every token
                     # supervised, which is what the objective does when no label is -100.
@@ -5624,12 +5620,12 @@ class UnslothTrainer:
                     trainer_kwargs = {
                         "model": self.model,
                         "tokenizer": sft_tokenizer,
-                        "train_dataset": dataset["dataset"],
+                        "train_dataset": text_train,
                         "data_collator": data_collator,
                         "args": build_training_args(DiffusionConfig, **diffusion_args),
                     }
                     if eval_dataset is not None:
-                        trainer_kwargs["eval_dataset"] = eval_dataset
+                        trainer_kwargs["eval_dataset"] = text_eval
                     self.trainer = DiffusionTrainer(**trainer_kwargs)
                     _route_loraplus(self.trainer, training_args.get("loraplus_lr_ratio"))
                     logger.info(
@@ -5664,31 +5660,27 @@ class UnslothTrainer:
                     trainer_kwargs = {
                         "model": self.model,
                         "tokenizer": sft_tokenizer,
-                        "train_dataset": dataset["dataset"],
+                        "train_dataset": text_train,
                         "data_collator": data_collator,
                         "args": cpt_args,
                     }
                     if eval_dataset is not None:
-                        trainer_kwargs["eval_dataset"] = eval_dataset
+                        trainer_kwargs["eval_dataset"] = text_eval
                     self.trainer = _UnslothCPTTrainer(**trainer_kwargs)
                 else:
                     sft_args = build_training_args(SFTConfig, **config_args)
                     if raw_text_mode and config_args.get("packing", False):
                         sft_args.packing_strategy = "wrapped"
                         logger.info("Raw-text packing strategy: wrapped\n")
-                    train_dataset, sft_eval_dataset = dataset["dataset"], eval_dataset
-                    if not online_decision.enabled:
-                        train_dataset = _without_unpaired_prompt(train_dataset)
-                        sft_eval_dataset = _without_unpaired_prompt(eval_dataset)
                     trainer_kwargs = {
                         "model": self.model,
                         "tokenizer": sft_tokenizer,
-                        "train_dataset": train_dataset,
+                        "train_dataset": text_train,
                         "data_collator": data_collator,
                         "args": sft_args,
                     }
                     if eval_dataset is not None:
-                        trainer_kwargs["eval_dataset"] = sft_eval_dataset
+                        trainer_kwargs["eval_dataset"] = text_eval
                     self.trainer = SFTTrainer(**trainer_kwargs)
                 # Restore the full processor so checkpoints include preprocessor_config.json (GGUF export).
                 if sft_tokenizer is not self.tokenizer:
