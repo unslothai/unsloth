@@ -931,14 +931,20 @@ def _run_group(trainer, inner, model, group, state, items, args, kwargs):
     found = _router_loss_scope(model) if _router_loss_on(trainer, model, group) else None
     router = contextlib.nullcontext() if found is None else _joined_router_loss(found, group)
     before, int8_lora.JOINED[0] = int8_lora.JOINED[0], _int8_rows(group)
+    state["joined"] = True
     try:
         with router:
             loss = inner(trainer, model, merged, items, *args, **kwargs)
     finally:
         int8_lora.JOINED[0] = before
+        state["joined"] = False
     if found is not None:
         _spread_router_metric(trainer, len(group))
     return loss
+
+
+def runs_joined(trainer):
+    return bool((trainer.__dict__.get(_STATE) or {}).get("joined"))
 
 
 def _spread_router_metric(trainer, n):

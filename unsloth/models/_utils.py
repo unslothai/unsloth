@@ -16249,6 +16249,65 @@ def _give_back_after_oom(trainer, planner, marks):
     return "less" if again else "kept" if kept else "cached"
 
 
+def _copied_layers_after_oom(trainer, marks):
+    """offload_layers copied host RAM layers into memory that was free in shorter steps: this one needs it."""
+    import sys
+
+    _, swapper = _host_promotion_swapper(trainer)
+    if (
+        swapper is None
+        or not swapper.__dict__.get("_host_promoted")
+        or not callable(getattr(swapper, "demote_host_promotions", None))
+    ):
+        return None
+    joined = sys.modules.get("unsloth.models._merged_accumulation")
+    if joined is not None and joined.runs_joined(trainer):
+        # Micro-batches joined for speed: they run apart again, and the copies fit beside those.
+        return None
+    if marks is None or _step_runs_once(trainer) or not _drop_partial_grads(trainer.model, marks):
+        return None
+    _checkpoint_calls_start_over(recount = True)
+    return "layers"
+
+
+def _copied_layer_marks(trainer):
+    """The gradients held before a later micro-batch, where no kept layers have noted them."""
+    _, swapper = _host_promotion_swapper(trainer)
+    if swapper is None or not swapper.__dict__.get("_host_promoted"):
+        return None
+    return {
+        id(p): (p.grad, None if p.grad is None else p.grad._version)
+        for p in trainer.model.parameters()
+        if p.requires_grad
+    }
+
+
+def _copied_layers_to_ram(trainer, inputs):
+    """The next step's peak then shows how many still fit. After a second failure none are copied in this run."""
+    _, swapper = _host_promotion_swapper(trainer)
+    held = swapper.__dict__
+    reset = getattr(swapper, "reset", None)
+    if callable(reset):
+        reset()
+    moved, nbytes = swapper.demote_host_promotions()
+    held["_unsloth_host_promoted_now"] = False
+    # The estimate knew no batch this long: only a measured step may copy layers again.
+    held.pop("_unsloth_host_promotion_keep", None)
+    torch.cuda.empty_cache()
+    plan = held.get("_unsloth_measured_promotion")
+    again = plan is not None and not plan.get("oom_seen")
+    if again:
+        step = int(getattr(getattr(trainer, "state", None), "global_step", 0) or 0)
+        tokens = _input_tokens(inputs)
+        plan.update(done = False, after = step + 1, seen = tokens if tokens > 0 else -1, oom_seen = True)
+        # The failed attempt filled the card: its peak says nothing about this step.
+        for device in _layer_devices(find_decoder_layers(trainer.model)):
+            torch.cuda.reset_peak_memory_stats(device)
+    elif plan is not None:
+        plan["done"] = True
+    return moved, nbytes, again
+
+
 def _gguf_int8_can_leave(trainer):
     import sys
     packed = sys.modules.get("unsloth.models.gguf_packed")
@@ -16349,7 +16408,12 @@ def _oom_retry_covers(trainer):
     return plan.RETRY_ALWAYS if micro_batches == 1 and not chunks else plan.RETRY_MOSTLY
 
 
-def _before_oom_retry(trainer, state, freed):
+def _before_oom_retry(
+    trainer,
+    state,
+    freed,
+    inputs = None,
+):
     import gc
 
     gc.collect()
@@ -16371,6 +16435,14 @@ def _before_oom_retry(trainer, state, freed):
             "Out of memory: the faster int8 base of this packed GGUF model needs more room than the packed blocks. "
             "Running this step again on the packed blocks, and training on that way: less memory, slower steps. "
             "UNSLOTH_GGUF_LORA_INT8 = 0 always trains on the packed blocks, = 1 always on int8."
+        )
+    elif freed == "layers":
+        moved, nbytes, again = _copied_layers_to_ram(trainer, inputs)
+        note = (
+            f"Out of memory: this step needs the GPU memory of the {moved} host RAM layers ({nbytes / 2**30:.2f} GiB) "
+            "that offload_layers had copied there. Running it again with them in host RAM"
+            + (", then copying as many as still fit. " if again else ", where they stay. ")
+            + "UNSLOTH_OFFLOAD_HOST_TO_VRAM = 0 never copies them."
         )
     elif freed == "cached":
         note = (
@@ -16409,6 +16481,7 @@ def _retry_step_on_oom(training_step):
             marks = {}
         else:
             marks = None if planner is None else planner.grad_marks()
+        layer_marks = _copied_layer_marks(self) if marks is None else None
         state, freed = _step_state(self), None
         varlen_pack = sys.modules.get("unsloth.models.varlen_pack")
         if varlen_pack is not None:
@@ -16429,12 +16502,16 @@ def _retry_step_on_oom(training_step):
                     if freed == "rows":
                         raise
                     freed = None if freed else _give_back_after_oom(self, planner, marks)
+                    freed = freed or _copied_layers_after_oom(
+                        self, layer_marks if marks is None else marks
+                    )
                     freed = freed or _gguf_int8_after_oom(self, marks)
                     freed = freed or _rows_alone_after_oom(self, marks, state)
                     if freed is None:
                         raise
                 # Outside the handler: the traceback, and with it the aborted graph, is gone.
-                _before_oom_retry(self, state, freed)
+                inputs = args[1] if len(args) > 1 else kwargs.get("inputs")
+                _before_oom_retry(self, state, freed, inputs)
                 state = _step_state(self)
         finally:
             if held is not None:
