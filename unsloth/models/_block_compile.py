@@ -9166,7 +9166,6 @@ def _in_distributed_session(state, layers):
 
 
 def _options_for(cls, layers):
-    """One class can hold attention and convolution layers: all of them decide."""
     extra = shifted_rows_options([layer for layer in layers if type(layer) is cls])
     return {**_COMPILE_OPTIONS, **extra} if extra else _COMPILE_OPTIONS
 

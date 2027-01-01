@@ -23,7 +23,6 @@ LENGTHS = [int(n) for n in os.environ.get("ROW_LENGTHS", "24,31,45,52,38,61").sp
 
 
 def _load(name):
-    # By path: importing the unsloth package needs an accelerator.
     for package, path in ((_PKG, _ROOT), (_PKG + ".models", os.path.join(_ROOT, "models"))):
         if package not in sys.modules:
             module = types.ModuleType(package)
@@ -210,7 +209,7 @@ def test_shifted_rows_equal_the_convolution(groups, bias, dilation, padding, aut
     before = type(options["pre_grad_custom_pass"]).replaced
     for n in (24, 31, 45):
         x = torch.randn(2, 6, n, requires_grad = True)
-        torch._dynamo.mark_dynamic(x, 2)  # as the decoder layers mark their rows
+        torch._dynamo.mark_dynamic(x, 2)
         results = {}
         for name, fn, half in (
             ("exact", plain, False),
@@ -225,7 +224,6 @@ def test_shifted_rows_equal_the_convolution(groups, bias, dilation, padding, aut
             ]
         assert results["compiled"][0].dtype == results["eager"][0].dtype
         for exact, eager, got in zip(*results.values()):
-            # Half precision: error at most 1.5x that of PyTorch's own convolution.
             limit = 1.5 * (eager.float() - exact).abs().max().item() + 1e-5 * (
                 1 + exact.abs().max().item()
             )
@@ -261,7 +259,6 @@ def test_one_row_length_keeps_the_convolution_of_a_short_conv_layer(counted):
             rows = torch.randn(1, n, 32, requires_grad = True)
             conv_layer(rows, position_embeddings = None).sum().backward()
             graphs.append(counted.graphs)
-            # Some torch versions (2.12 on the CPU) keep the first graph for every length: nothing to rewrite then.
             assert (type(row_pass).replaced > replaced) == (graphs[-1] > graphs[0]), n
         assert graphs[0] == graphs[1]
     finally:
@@ -272,7 +269,6 @@ def test_one_row_length_keeps_the_convolution_of_a_short_conv_layer(counted):
 @needs_pass
 @pytest.mark.parametrize("reentrant", [False, True])
 def test_a_second_length_before_the_backward(counted, reentrant):
-    # The recompute of the first row must not pick the graph that the second row just compiled.
     M, passes = _load("_block_compile"), _load("_short_conv_pass")
     torch.manual_seed(0)
     model = _model("lfm2").train()

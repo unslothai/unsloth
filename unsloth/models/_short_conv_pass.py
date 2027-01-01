@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Inductor recompiles convolution backward per row length (output strides become guards); shifted rows avoid it."""
-
 import operator
 import os
 
@@ -39,7 +37,6 @@ def _rewrite(graph, node):
     stride, padding, dilation = (_single(args[key]) for key in ("stride", "padding", "dilation"))
     channels, kernel, groups = weight.shape[0], weight.shape[-1], args["groups"]
     if isinstance(groups, torch.fx.Node):
-        # Shared with layers of other channel counts, groups is a graph input: int() pins this graph to its count.
         groups = _example(groups)
         groups = int(groups) if isinstance(groups, (int, torch.SymInt)) else None
     if (
@@ -75,7 +72,7 @@ def _rewrite(graph, node):
                 tap = graph.call_function(operator.getitem, (filters, (every, 0, j, None)))
                 row = graph.call_function(torch.mul, (row, tap))
             else:
-                # Not a matmul: autocast would round its inputs and each row's sum to half precision.
+                # Not a matmul: autocast would round the inputs and row sums to half precision.
                 tap = graph.call_function(operator.getitem, (filters, (..., j, None)))
                 row = graph.call_method("unsqueeze", (row, 2))
                 row = graph.call_method("sum", (graph.call_function(torch.mul, (row, tap)), 3))
@@ -93,8 +90,6 @@ def _rewrite(graph, node):
 
 
 class GroupedConvAsShiftedRows(CustomGraphPass):
-    """``wait``: a graph of one length is a little faster, so the first length keeps PyTorch's convolution."""
-
     replaced = 0
 
     def __init__(self, wait = False):
@@ -117,7 +112,6 @@ class GroupedConvAsShiftedRows(CustomGraphPass):
                 type(self).replaced += bool(_rewrite(graph, node))
 
     def uuid(self):
-        # Part of Inductor's cache key: the two states build different graphs.
         return f"unsloth_grouped_conv_as_shifted_rows_1{'_waits' if self.waits else ''}"
 
     def __repr__(self):
@@ -135,13 +129,13 @@ def shifted_rows_options(layers):
     if not names or os.environ.get("UNSLOTH_CONV_AS_SHIFTED_ROWS", "1") == "0":
         return {}
     if Version(torch.__version__.split("+")[0]) < Version("2.8"):
-        return {}  # Inductor 2.7 cannot build the backward of linear attention in this form (KeyError)
+        return {}  # Inductor 2.7 cannot build the linear-attention backward in this form (KeyError)
     try:
         import torch._inductor.config as config
     except Exception:
         return {}
     if getattr(config, "pre_grad_custom_pass", False) is not None:
-        return {}  # this torch has no such pass, or the user set one
-    # Linear attention takes up to two minutes to compile, a short convolution layer a few seconds.
+        return {}
+    # Linear attention compiles for up to two minutes; a short convolution, a few seconds.
     wait = not any("linear_attn" in name for name in names)
     return {"pre_grad_custom_pass": GroupedConvAsShiftedRows(wait)}
