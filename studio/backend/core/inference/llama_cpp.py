@@ -83751,16 +83751,23 @@ class LlamaCppBackend:
             restored["_mtp_draft_suppressed_path"] = dropped_draft
         return fallback, restored
 
-    def _load_without_drafter(self, snapshot: GgufLoadIntent, fallback: GgufLoadIntent) -> bool:
+    def _load_without_drafter(
+        self, snapshot: GgufLoadIntent, fallback: GgufLoadIntent, gpu_oom: bool
+    ) -> bool:
         # Strikes are keyed by intent; move them first so the fit sees the earned headroom.
         oom_keys = (self._metal_oom_key(snapshot), self._metal_oom_key(fallback))
         with self._lock:
             moved = self._rekey_oom_strikes(*oom_keys)
+        margins = getattr(self, "_gpu_oom_device_margins", None)
+        if gpu_oom and margins is not None and margins[0] == oom_keys[0]:
+            headroom = self._gpu_oom_headroom_mib(fallback)
+            self._gpu_oom_recovery = (oom_keys[1], dict(margins[1]), headroom)
         started = False
         try:
             with _automatic_recovery_load():
                 started = bool(self.load_model(fallback))
         finally:
+            self._gpu_oom_recovery = None
             if not started:
                 with self._lock:
                     self._rekey_oom_strikes(*reversed(oom_keys), only = moved)
@@ -83904,7 +83911,11 @@ class LlamaCppBackend:
                         )
                         graphs_off_proc = self._process
                         return
-                    if not self._load_without_drafter(snapshot, fallback):
+                    gpu_oom = not sidecar_oom and self._died_of_gpu_oom(proc)
+                    if gpu_oom:
+                        # The reload must keep more free than this launch.
+                        self._note_gpu_oom_strike(snapshot, proc)
+                    if not self._load_without_drafter(snapshot, fallback, gpu_oom):
                         logger.info("MTP-crash reload stopped before the replacement was ready.")
                         return
                     undo_reload = False
@@ -85210,7 +85221,9 @@ class LlamaCppBackend:
                         )
                         self._gpu_oom_can_drop_drafter = False
                         try:
-                            started = self._load_without_drafter(intent, _without_drafter[0])
+                            started = self._load_without_drafter(
+                                intent, _without_drafter[0], gpu_oom = True
+                            )
                             if started:
                                 self._crash_pin = _without_drafter[1]
                         except Exception as exc:

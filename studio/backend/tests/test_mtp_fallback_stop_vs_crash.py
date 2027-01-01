@@ -163,12 +163,25 @@ def test_memory_crashes_end_up_dropping_a_drafter_from_the_extra_args(
     b._last_load_intent = replace(b._last_load_intent, extra_args = extras)
     b._gpu_oom_process = proc
     b._gpu_oom_respawns = respawns
+    b._gpu_oom_device = (proc, 0)
     loads, done = _record_loads(monkeypatch, b)
+    records, kept_free = b.load_model, []
+
+    def load_model(intent):
+        kept_free.append(b._gpu_oom_recovery)
+        return records(intent)
+
+    monkeypatch.setattr(b, "load_model", load_model)
     assert (b._maybe_recover_from_mtp_crash() or b._respawn_if_dead()) is True
     assert done.wait(timeout = 5)
     _settle(b)
     (restart,) = loads
     assert tuple(restart.extra_args) == (extras if extras_kept else ("--top-k", "5"))
+    # Either way the restart is planned against this crash, with more kept free on its card.
+    assert b._gpu_oom_strikes == (b._metal_oom_key(restart), 1)
+    ((key, margins, headroom),) = kept_free
+    assert key == b._metal_oom_key(restart) and min(*margins.values(), headroom) >= 1024
+    assert b._gpu_oom_recovery is None
 
 
 @pytest.mark.parametrize("starts", [True, False])
