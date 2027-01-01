@@ -153,6 +153,7 @@ def test_a_video_model_that_ram_refuses_is_marked(pc, monkeypatch, nvidia, ram_g
 
 
 QWEN = "Qwen/Qwen-Image-2512"
+FLUX1_GGUF = "unsloth/FLUX.1-dev-GGUF"
 KLEIN9_GGUF = ("unsloth/FLUX.2-klein-9B-GGUF", "flux-2-klein-9b-Q4_K_M.gguf", KLEIN9)
 QWEN_GGUF = ("unsloth/Qwen-Image-2512-GGUF", "qwen-image-2512-Q4_K_M.gguf", QWEN)
 Q4_MIB = {KLEIN9: 5411, QWEN: 12683}
@@ -221,12 +222,18 @@ def test_a_gguf_that_pytorch_refuses_goes_to_the_other_engine(
 
 
 def test_what_the_other_engine_cannot_do_stays_with_pytorch(pc, engine_of, monkeypatch):
+    from core.inference import diffusion_engine_router as router
+
     target = pc(16, "gfx1031", 12)
     assert engine_of(KLEIN9_GGUF) == "sd_cpp"
     assert engine_of(KLEIN9_GGUF, engine = "diffusers") == "diffusers"
     assert engine_of(KLEIN9_GGUF, load_blocker = "a precision of PyTorch") == "diffusers"
     assert engine_of(KLEIN9_GGUF, size_mib = 9_500) == "diffusers"  # Q8_0
-    assert not {"reference", "inpaint"} & set(diffusion.possible_workflows(KLEIN9_GGUF[0]))
+    # Also before the engine is installed.
+    for installed in (True, False):
+        monkeypatch.setattr(router, "native_binary_installed", lambda _i = installed, **_k: _i)
+        assert not {"reference", "inpaint"} & set(diffusion.possible_workflows(KLEIN9_GGUF[0]))
+        assert {"img2img", "inpaint", "outpaint"} < set(diffusion.possible_workflows(FLUX1_GGUF))
     monkeypatch.setenv("UNSLOTH_DIFFUSION_APU_NATIVE_WHEN_SHORT", "0")
     assert engine_of(KLEIN9_GGUF) == "diffusers"
     assert _offers(target)[KLEIN9.lower()] == [FULL, GGUF]
