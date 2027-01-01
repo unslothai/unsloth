@@ -13,6 +13,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 import _launch_plan_harness as H  # noqa: E402
+import core.inference.llama_cpp as lc  # noqa: E402
 
 pytestmark = pytest.mark.xdist_group("cuda_cache_pin_fallback")
 
@@ -25,7 +26,10 @@ CARD = {
 }
 # Available RAM in GB: the pinned file fits in the hole, but not with every expert beside it.
 AROUND, HOLE = (46, 70), (50, 56)
-OFF = {"env": {"UNSLOTH_CUDA_CACHE_PIN_FALLBACK": "0"}}
+SWITCH = "UNSLOTH_CUDA_CACHE_PIN_FALLBACK"
+OFF = {"env": {SWITCH: "0"}}
+# The timed file is not among the test models, so the switch takes the rule to this one.
+CARD["env"] = {SWITCH: "1"}
 TYPED = {
     "none": {"extra_args": ["--load-mode", "none"]},
     "mlock": {"extra_args": ["--mlock"]},
@@ -39,6 +43,7 @@ def plans(tmp_path_factory):
     for gb in (*AROUND, *HOLE):
         arms[f"on{gb}"] = {**CARD, "avail_mib": gb * 1024 - 300}
         arms[f"off{gb}"] = {**arms[f"on{gb}"], **OFF}
+        arms[f"auto{gb}"] = {**arms[f"on{gb}"], "env": {}}
         if gb in HOLE:
             for name, typed in TYPED.items():
                 arms[f"on{name}{gb}"] = {**arms[f"on{gb}"], **typed}
@@ -61,6 +66,34 @@ def test_the_expert_cache_stays_at_every_amount_of_free_ram(plans):
     assert [
         gb for gb in (*AROUND, *HOLE) if _flag(plans[f"off{gb}"], "--moe-cache-mib") is None
     ] == list(HOLE)
+
+
+@pytest.mark.parametrize("gb", HOLE)
+def test_a_model_and_card_that_were_not_timed_keep_their_launch(plans, gb):
+    assert plans[f"auto{gb}"][2] == plans[f"off{gb}"][2] != plans[f"on{gb}"][2]
+
+
+@pytest.mark.parametrize(
+    "change, timed",
+    [
+        ({}, True),
+        ({"architecture": "qwen4exp"}, False),
+        ({"file_bytes": 49 * 1024**3}, False),
+        ({"total_by_idx": {0: 32607}}, False),
+        ({"total_by_idx": {0: 16303}}, False),
+        ({"detected_gpus": [(0, 23000), (1, 23000)]}, False),
+    ],
+)
+def test_the_rule_is_limited_to_what_was_timed(monkeypatch, change, timed):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    launch = {
+        "architecture": "nemochonk",
+        "detected_gpus": [(0, 23720)],
+        "total_by_idx": {0: 24564},
+        "file_bytes": 26_760_020_512,
+    }
+    assert lc._cuda_cache_pin_fallback_timed(**{**launch, **change}) is timed
 
 
 @pytest.mark.parametrize("gb", AROUND)

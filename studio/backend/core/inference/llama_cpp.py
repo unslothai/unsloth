@@ -16318,7 +16318,7 @@ _ROCM_REGISTERED_FREE_MIB = 2048
 _ROCM_REGISTERED_MIN_CACHE_RAM_MIB = 2240
 # On ROCm, a pinned load without room for the expert cache takes the memory-mapped cache; "0" disables this.
 _ROCM_CACHE_PIN_FALLBACK_ENV = "UNSLOTH_ROCM_CACHE_PIN_FALLBACK"
-# The same on CUDA builds that copy the mapped experts.
+# The same on CUDA builds that copy the mapped experts: "0" disables it, "1" takes it beyond the launch that was timed.
 _CUDA_CACHE_PIN_FALLBACK_ENV = "UNSLOTH_CUDA_CACHE_PIN_FALLBACK"
 # Prompt cache beside that mapped file: half of llama.cpp's default, as saved chats must not push experts out of RAM.
 _CUDA_MAPPED_CACHE_RAM_MIB = 4096
@@ -26186,6 +26186,24 @@ def _spill_mtp_cache_12gb_card(
         return False
     lo, hi = _SPILL_MTP_CACHE_12GB_VRAM_MIB
     return lo <= ((total_by_idx or {}).get(detected_gpus[0][0]) or 0) <= hi
+
+
+def _cuda_cache_pin_fallback_timed(
+    architecture: Optional[str],
+    detected_gpus,
+    total_by_idx: Optional[Mapping[int, float]],
+    file_bytes: float,
+) -> bool:
+    """NemoChonk UD-IQ2_XXS on one 24 GB card with 30,000 MiB of RAM free: writing 2.06x, 16K prompts 0.72x."""
+    if (
+        architecture not in _NEMOCHONK_ARCHS
+        or not 0 < file_bytes <= _SPILL_MTP_CACHE_12GB_MAX_BYTES
+        or len(detected_gpus or ()) != 1
+        or not _x86_64_linux()
+        or _is_wsl()
+    ):
+        return False
+    return 22 * 1024 <= ((total_by_idx or {}).get(detected_gpus[0][0]) or 0) <= 24 * 1024
 
 
 def _spill_mtp_cache_12gb_scope(
@@ -66602,8 +66620,18 @@ class LlamaCppBackend:
                             *(intent.extra_args or ()),
                             *((_as_auto_try.extra_args or ()) if _as_auto_trial else ()),
                         ]
+                        _cuda_pin_fallback = _moe_switch(_CUDA_CACHE_PIN_FALLBACK_ENV, env = _fit_env)
                         _cuda_pin_falls_back = (
-                            _moe_switch(_CUDA_CACHE_PIN_FALLBACK_ENV, env = _fit_env) != "off"
+                            _cuda_pin_fallback != "off"
+                            and (
+                                _cuda_pin_fallback == "on"
+                                or _cuda_cache_pin_fallback_timed(
+                                    getattr(self, "_architecture", None),
+                                    _detected_gpus,
+                                    total_by_idx,
+                                    gguf_size,
+                                )
+                            )
                             and _moe_cache_dropped_by_mmap(
                                 None, intent.load_mode, _typed_args, _fit_env
                             )
