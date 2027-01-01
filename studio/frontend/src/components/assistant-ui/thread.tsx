@@ -4345,7 +4345,8 @@ const Composer: FC<{
       const { text } = composer.getState();
       const left = previous.draftThreadId;
       const leftUnsent = left === NEW_CHAT_DRAFT_ID || isQueryDraftId(left);
-      if (text && previous.incognito && leftUnsent && left !== draftThreadId && !threadListItemRemoteId) {
+      const sameComposer = previous.threadListItemId === threadListItemId;
+      if (sameComposer && previous.incognito && leftUnsent && left !== draftThreadId && !threadListItemRemoteId) {
         keepTemporaryDraft(composerDraftKey(left), text);
       }
       composer.setText(temporaryQueryDraft(temporaryNewChat ? newChatKey : draftKey));

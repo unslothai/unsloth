@@ -600,6 +600,22 @@ test("unsent words in a temporary New chat come back after a query link's chat",
   }
 });
 
+test("a transcript deleted from a temporary chat's box does not come back", async (t) => {
+  const h = await harness({ incognito: true });
+  t.after(h.close);
+  h.temporary.set("chat-draft:query-1", "Here is a transcript");
+  await h.update({ nonce: "query-1" });
+  await h.type("");
+  await h.update({ nonce: "nonce-2" });
+  await h.update({ nonce: "query-1" });
+  assert.equal(h.props.text, "");
+  h.temporary.set("chat-draft:query-2", "Another transcript");
+  await h.update({ nonce: "query-2" });
+  await h.update({ runtimeId: "local-2", nonce: "nonce-3", text: "" });
+  await h.update({ nonce: "query-2" });
+  assert.equal(h.props.text, "Another transcript", "another composer's empty box is not the draft");
+});
+
 test("turning on draft sharing keeps an unsaved query chat's own slot", async (t) => {
   const h = await harness({ nonce: "query-1" }, (drafts) => {
     drafts.writeComposerDraft(drafts.composerDraftKey("query-1"), "what is lora");
