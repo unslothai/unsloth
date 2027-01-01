@@ -20,6 +20,7 @@ from utils import browser_blocklists as lists_mod
 ADS = """[Adblock Plus 2.0]
 ! comment
 ||ads.example^
+||xn--bcher-kva.example^
 ||popup.example^$popup
 ||doc.example^$document
 ||loader.example^$document,popup
@@ -98,6 +99,7 @@ def test_keeps_the_rules_a_host_name_can_enforce():
     blocked, allowed = lists_mod.parse(ADS)
     assert blocked.everywhere == {
         "ads.example",
+        "xn--bcher-kva.example",
         "popup.example",
         "doc.example",
         "203.0.113.9",
@@ -112,6 +114,7 @@ def test_keeps_the_rules_a_host_name_can_enforce():
 
 def test_a_page_refuses_listed_hosts_and_their_subdomains(lists):
     wanted = ["ads.example", "cdn.ads.example", "ADS.example", "ads.example.", "bad.example"]
+    wanted += ["%61ds.example", "xn--bcher-kva.example", "b\u00fccher.example"]
     kept = [
         "ok.ads.example",
         "x.ok.ads.example",

@@ -75,8 +75,10 @@ BROWSER_BLOCKING_JS = r"""
         };
         const refuses = (url) => {
           // Cheap first: most addresses a page sets are its own paths, or data: and blob: URLs.
-          const host = /^\s*(?:(?:https?|wss?):)?[\\/]{2}(?:[^\\/?#@]*@)?(\[[^\]]*\]|[^\\/?#:]*)/i.exec(url)?.[1].toLowerCase().replace(/\.$/, "");
+          let host = /^\s*(?:(?:https?|wss?):)?[\\/]{2}(?:[^\\/?#@]*@)?(\[[^\]]*\]|[^\\/?#:]*)/i.exec(url)?.[1].toLowerCase().replace(/\.$/, "");
           if (!host) return false;
+          // %61ds.example and names in other scripts, as the browser asks for them.
+          if (/[^\w.:[\]-]/.test(host)) try { host = new URL("https://" + host).hostname; } catch {}
           let answer = answers.get(host);
           if (answer === undefined) answers.set(host, (answer = listed(host)));
           return answer;
