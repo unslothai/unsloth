@@ -336,6 +336,7 @@ from .diffusion_memory import (
     plan_fits_total_capacity,
     denoisers_pinned_resident,
     denoiser_offload,
+    DENOISER_RESIDENT,
     agreed_placement,
     install_encode_release,
     dense_denoiser_exceeds_host_ram,
@@ -6526,13 +6527,23 @@ def _image_cast_candidates(
 
 
 def _after_load_mode(
-    target: Any, engaged: Optional[str], *, compiled: bool, resident: bool, background: bool
+    target: Any,
+    engaged: Optional[str],
+    *,
+    compiled: bool,
+    resident: bool,
+    background: bool,
+    denoiser_resident: bool = False,
 ) -> Optional[str]:
     # with the background compile switched off nothing compiles outside an image
     if not compiled or background or not bg_compile.enabled():
         return None
-    early = bg_compile.nvidia_traces_after_load(target, engaged) or (
-        resident and rdna_compiles_after_load(target, engaged)
+    early = (
+        bg_compile.nvidia_traces_after_load(target, engaged)
+        or (resident and rdna_compiles_after_load(target, engaged))
+        or (
+            (resident or denoiser_resident) and bg_compile.radeon_traces_after_load(target, engaged)
+        )
     )
     return "compile" if early else None
 
@@ -7324,8 +7335,6 @@ def _denoiser_streams_from_host(state: Any) -> bool:
         return False
     if policy != OFFLOAD_GROUP:
         return True
-    from .diffusion_memory import DENOISER_RESIDENT
-
     return denoiser_offload(getattr(state, "pipe", None), policy) != DENOISER_RESIDENT
 
 
@@ -18609,6 +18618,8 @@ class DiffusionBackend:
                             compiled = bool(speed_applied.get("compiled")),
                             resident = effective_policy == OFFLOAD_NONE,
                             background = load_bg_compile is not None,
+                            denoiser_resident = denoiser_offload(pipe, effective_policy)
+                            == DENOISER_RESIDENT,
                         ),
                         deferred_static_plan = deferred_static_plan,
                         compile_cache_ctx = compile_ctx,
@@ -25128,7 +25139,11 @@ class DiffusionBackend:
                                 and q21_host_prefix.give_up_room(state.pipe)
                             )
                             if less_kept or (
-                                oom and not cancel.is_set() and rocm_card_room.give_up(state.device)
+                                oom
+                                and not cancel.is_set()
+                                # the pass after the load ends here: the first image decides with its own work
+                                and not batch_idle_race.may_compile()
+                                and rocm_card_room.give_up(state.device)
                             ):
                                 from .image_request_batching import _drop_tracebacks
 
@@ -26132,6 +26147,9 @@ class DiffusionBackend:
         transformer = getattr(state.pipe, "transformer", None)
         if transformer is None:
             return True
+        if not rocm_card_room.kernels_fit(state):
+            logger.info("diffusion.bg_compile: nothing runs after the load, the card is full")
+            return False
         compiles = state.after_load == "compile"
         decodes = compiles and _first_decode_builds(state)
         left = [3, "decode"] if decodes else [2 if compiles else 1]
