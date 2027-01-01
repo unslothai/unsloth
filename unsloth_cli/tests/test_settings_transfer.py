@@ -365,11 +365,33 @@ def test_local_model_paths_are_machine_specific(tmp_path, path):
         "bearer " + "a" * 20,
         "https://acct.blob.core.windows.net/c/file?sv=2024-11-04&sig=ab%2Fc",
         ".".join(["eyJ" + "a" * 20, "b" * 20, "c" * 20]),
+        "OPENAI_API_KEY=" + "example-123456789-Fake",
+        "hf_" + "oauth_" + "x" * 11 + "." + "y" * 22,
+        "1//0g" + "aB3_" * 10,
+        "-----BEGIN " + "RSA PRIVATE KEY-----",
     ],
 )
 def test_known_token_formats_are_found_inside_prose(token):
     prompt = {"systemPrompt": f"Call the API with {token} please."}
     assert settings_cmd._find_secret(prompt, "p") == "p.systemPrompt"
+
+
+@pytest.mark.parametrize("key", ["OPENAI_API_KEY", "HF_TOKEN", "password"])
+def test_a_portable_export_leaves_out_a_system_prompt_with_an_assigned_secret(tmp_path, key):
+    home = tmp_path / "studio"
+    prompt = f"{key}=example-123456789-Fake"
+    _seed(
+        home,
+        {
+            "chat_memory_enabled": True,
+            "client_preferences": {"globalSystemPrompt": {"systemPrompt": prompt}},
+        },
+    )
+    result = runner.invoke(app, ["export", "--portable-only", "--studio-home", str(home)])
+    assert result.exit_code == 0
+    assert prompt not in result.output
+    assert "omitted 'client_preferences'" in result.output
+    assert yaml.safe_load(result.stdout)["portable"] == {"chat_memory_enabled": True}
 
 
 def test_ordinary_text_is_not_mistaken_for_a_token():
@@ -382,6 +404,8 @@ def test_ordinary_text_is_not_mistaken_for_a_token():
         "Authorization: basic checks only",
         "Authorization: Basic authentication is required",
         "bearer tokens",
+        "Never reveal the password: explain why instead.",
+        "Set OPENAI_API_KEY=$OPENAI_API_KEY first",
     ):
         assert settings_cmd._find_secret(text, "p") is None
 

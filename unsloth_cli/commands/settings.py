@@ -161,17 +161,12 @@ _SECTIONS = {
     | {"client_preferences"},
 }
 
-# Token formats that must never end up in a shared settings file, even inside an allowlisted value.
-# Mirrors studio/backend/utils/log_redaction.py, which the CLI does not import.
-_TOKEN_PATTERN = re.compile(
-    r"\b(?:hf_(?:oauth_)?[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{16,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}"
-    r"|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}"
-    r"|gsk_[A-Za-z0-9]{16,}|xai-[A-Za-z0-9]{16,}|xox[abprs]-[A-Za-z0-9-]{10,}|ya29\.[A-Za-z0-9_-]{16,}"
-    r"|AIza[A-Za-z0-9_-]{30,}|A[KS]IA[A-Z0-9]{16}"
-    r"|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,})"
+# What Studio's own detector leaves to its log rules, or has no need of in a log.
+_SHARED_FILE_SECRETS = re.compile(
+    r"\b(?:[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|xox[abprs]-[A-Za-z0-9-]{10,})"
+    r"|(?<![\w/:])1//0[A-Za-z0-9_-]{20,}"  # Google refresh token
     r"|-----BEGIN [A-Z ]*PRIVATE KEY-----"
     r"|(?i:\bauthorization[\"']?\s*[:=]\s*[\"']?(?:bearer|digest|token|apikey)\s+)(?=[^\s\"']*(?:[\d=]|[a-z][A-Z]))"
-    r"|(?i:\bbearer\s+[a-z0-9._~+/-]{16,})"
     r"|(?i:[?&#][a-z_-]*(?:token|api[_-]?key|secret|password|sig|signature|credential)=[^&#\s])"
     r"|://[^\s/?#@]+@"  # user:password@host, also inside prose
 )
@@ -217,11 +212,22 @@ def _is_basic_login(encoded: str) -> bool:
         return False
 
 
+def _holds_credential(text: str) -> bool:
+    from unsloth_cli._inference import ensure_studio_backend_path
+
+    ensure_studio_backend_path(seed_cache_env = False)
+    from utils.log_redaction import holds_credential
+
+    return holds_credential(text)
+
+
 def _find_secret(value: Any, path: str) -> Optional[str]:
     """Return the path of the first token-shaped string or credential-bearing URL in `value`."""
     if isinstance(value, str):
-        found = _TOKEN_PATTERN.search(value) or any(
-            map(_is_basic_login, _BASIC_HEADER.findall(value))
+        found = (
+            _SHARED_FILE_SECRETS.search(value)
+            or _holds_credential(value)
+            or any(map(_is_basic_login, _BASIC_HEADER.findall(value)))
         )
         return path if found else None
     if isinstance(value, dict):
