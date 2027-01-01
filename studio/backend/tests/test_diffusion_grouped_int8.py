@@ -656,6 +656,82 @@ def test_race_candidates_follow_the_card_decisions(monkeypatch):
     assert [r for r, _ in layer._routes(x.half())] == ["int8", "dense"]
 
 
+def _race_on(
+    monkeypatch,
+    layer,
+    x,
+    capability,
+    rocm = False,
+    gemm = (128, 128, 64, 8, 4, 4),
+    int8 = lambda: None,
+):
+    from core.inference import diffusion_int8_gemm as g
+    from core.inference import rocm_bf16
+
+    ran = []
+    gi._RACE.clear()
+    gi._NO_DENSE.clear()
+    monkeypatch.setattr(g, "_DEVICE_CFG", {x.device.index: gemm})
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: capability)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda *_a: rocm)
+
+    class Clock:
+        def __init__(self, **_kw):
+            pass
+
+        record = synchronize = lambda self: None
+
+        def elapsed_time(self, _end):
+            return {"int8": 2.0, "dense": 1.0, "fused": 3.0}[ran[-1]]
+
+    monkeypatch.setattr(torch.cuda, "Event", Clock)
+    for name in ("dense", "fused"):
+        monkeypatch.setattr(layer, f"_{name}", lambda x, name = name: ran.append(name))
+    monkeypatch.setattr(layer, "_int8", lambda x: (ran.append("int8"), int8()))
+    monkeypatch.setattr(layer, "_fused_covers", lambda x: True)
+    pick = layer._race(x)
+    gi._RACE.clear()
+    gi._NO_DENSE.clear()
+    return pick, set(ran)
+
+
+def test_dense_is_not_raced_where_int8_was_faster_at_every_size(monkeypatch):
+    layer = _cpu_layer()
+    x = torch.randn(32, 512, dtype = torch.bfloat16)
+    layer._tuned, layer._rotq, layer._fused_ok = True, True, False
+    for card in ((8, 6), (12, 0)):
+        assert _race_on(monkeypatch, layer, x, card) == ("int8", {"int8"})
+    both = {"int8", "dense"}
+    assert _race_on(monkeypatch, layer, x, (8, 9)) == ("dense", both)
+    assert _race_on(monkeypatch, layer, x, (12, 0), rocm = True) == ("dense", both)
+    assert _race_on(monkeypatch, layer, x.half(), (12, 0)) == ("dense", both)
+    layer._tuned = False
+    assert _race_on(monkeypatch, layer, x, (12, 0))[0] == "dense"
+    layer._tuned, layer._fused_ok = True, True
+    assert _race_on(monkeypatch, layer, x, (12, 0)) == ("int8", {"int8", "fused"})
+
+
+def test_dense_is_raced_again_when_the_tuned_gemm_does_not_run(monkeypatch):
+    from core.inference import diffusion_int8_gemm as g
+
+    layer = _cpu_layer()
+    x = torch.randn(32, 512, dtype = torch.bfloat16)
+    layer._tuned, layer._rotq, layer._fused_ok = True, True, False
+    both = ("dense", {"int8", "dense"})
+    for card in ((8, 6), (12, 0)):
+        assert _race_on(monkeypatch, layer, x, card, gemm = None) == both
+        failed = lambda: g._DEVICE_CFG.update({x.device.index: None})  # noqa: E731
+        assert _race_on(monkeypatch, layer, x, card, int8 = failed) == both
+
+        def raises():
+            raise RuntimeError("int8")
+
+        assert _race_on(monkeypatch, layer, x, card, int8 = raises) == both
+    layer.out_features = 72
+    assert _race_on(monkeypatch, layer, x, (8, 6)) == both
+
+
 def test_card_decisions_are_cached_and_honour_the_kill_switches(monkeypatch):
     import core.inference.diffusion_convrot_quant as cr
 

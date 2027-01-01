@@ -368,6 +368,9 @@ _ROTQ: dict = {}
 _FUSED: dict = {}
 # A route the race adds on top of the incumbent (int8 / dense) wins only by more than this fraction.
 _RACE_MARGIN = 0.02
+# Cards where tuned int8 beat dense at every measured size, busy and idle; an idle-card race picks dense wrongly there.
+_INT8_ALWAYS = frozenset({(8, 6), (12, 0)})
+_NO_DENSE: dict = {}
 
 
 def _env(name: str) -> str:
@@ -486,6 +489,26 @@ def _tuned_on(index: Any) -> bool:
             hit = False
         _TUNED[index] = bool(hit)
     return bool(hit)
+
+
+def _no_dense_on(index: Any) -> bool:
+    hit = _NO_DENSE.get(index)
+    if hit is None:
+        try:
+            import torch
+
+            from .rocm_bf16 import is_rocm_torch
+
+            capability = tuple(torch.cuda.get_device_capability(index))
+            hit = not is_rocm_torch(torch) and capability in _INT8_ALWAYS
+        except Exception:  # noqa: BLE001
+            hit = False
+        _NO_DENSE[index] = hit
+    if not hit:
+        return False
+    from .diffusion_int8_gemm import _DEVICE_CFG
+
+    return _DEVICE_CFG.get(index) is not None  # a failed launch clears it
 
 
 def _rotq_on(index: Any) -> bool:
@@ -792,8 +815,12 @@ def grouped_linear_class():
                 return False
 
         def _routes(self, x: Any) -> tuple:
-            routes = [("int8", self._int8), ("dense", self._dense)]
-            if x.dtype == torch.bfloat16:
+            bf16 = x.dtype == torch.bfloat16
+            routes = [("int8", self._int8)]
+            tuned = bf16 and self._tuned and self.out_features % 16 == 0
+            if not (tuned and _no_dense_on(x.device.index)):
+                routes.append(("dense", self._dense))
+            if bf16:
                 if self._fused_ok and self._rotq and self._fused_covers(x):
                     routes.append(("fused", self._fused))
                 if not self._tuned and self._rotq:
@@ -883,7 +910,17 @@ def grouped_linear_class():
                 times = {}
                 self._placed(x)
                 errors: dict = {}
-                for route, run in self._routes(x):
+                routes = self._routes(x)
+                if "dense" not in dict(routes):
+                    try:
+                        self._int8(x)  # a tuned GEMM that fails here brings dense back
+                        routes = self._routes(x)
+                    except Exception:  # noqa: BLE001
+                        routes += (("dense", self._dense),)
+                if len(routes) == 1:
+                    _RACE[key] = routes[0][0]
+                    return _RACE[key]
+                for route, run in routes:
                     try:
                         run(x)  # warm-up (and the compiled linear's first build)
                         start = torch.cuda.Event(enable_timing = True)
@@ -897,7 +934,7 @@ def grouped_linear_class():
                     except Exception as exc:  # noqa: BLE001
                         errors[route] = exc
                 if not times:
-                    raise errors["dense"]
+                    raise errors.get("dense") or errors["int8"]
                 hit = race_winner(times)
                 _RACE[key] = hit
                 try:
