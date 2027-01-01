@@ -48,7 +48,7 @@ test("a speech load from Audio keeps the chat model loaded", () => {
   );
   assert.match(
     chatApi,
-    /if \(!preparedToken\.proceed\)[\s\S]*?if \(options\?\.signal\?\.aborted\)[\s\S]*?await options\?\.beforeRequest\?\.\(\);\s*options\?\.onRequestStart\?\.\(\);/,
+    /if \(!preparedToken\.proceed\)[\s\S]*?if \(options\?\.signal\?\.aborted\)[\s\S]*?await options\?\.beforeRequest\?\.\(\);\s*if \(options\?\.active && !options\.active\(\)\) throw new Error\("Model selection account changed\."\);\s*options\?\.onRequestStart\?\.\(\);/,
   );
   assert.match(
     slotHook,

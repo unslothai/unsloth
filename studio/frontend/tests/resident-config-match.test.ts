@@ -1749,7 +1749,7 @@ test("a pick asks the status about its own model and keeps or replaces the other
     2,
   );
   assert.match(CONFIRM, /let running = model\s*\?\s*\[\]/);
-  assert.match(CONFIRM, /await getActiveGenerations\(model\)/);
+  assert.match(CONFIRM, /await getActiveGenerations\(model, request\)/);
 });
 
 test("ejects stop only the ejected model's chats; eject all asks once and unloads the others first", () => {
@@ -1779,7 +1779,7 @@ test("ejects stop only the ejected model's chats; eject all asks once and unload
 test("cancelling a load clears the selection unless kept models stay loaded and this run unloaded none", () => {
   assert.match(
     USE_CHAT_MODEL_RUNTIME,
-    /if \(!preserveCheckpoint\) \{[\s\S]{0,160}?if \(!useChatRuntimeStore\.getState\(\)\.keepModelsLoaded \|\| run\.residentModelUnloaded\) \{\s*clearCheckpoint\(\);\s*\}\s*await refresh\(\);/,
+    /if \(!preserveCheckpoint && \(!account \|\| account\.active\(\)\)\) \{[\s\S]{0,160}?if \(!useChatRuntimeStore\.getState\(\)\.keepModelsLoaded \|\| run\.residentModelUnloaded\) \{\s*clearCheckpoint\(\);\s*\}\s*await refresh\(\);/,
   );
 });
 

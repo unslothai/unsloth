@@ -32,7 +32,7 @@ function pendingLookup() {
   return { promise, resolve };
 }
 
-function modelSlot() {
+function modelSlot(leftAccount = () => false) {
   const runtime = readSrc("features/chat/hooks/use-chat-model-runtime.ts");
   const claim = section(
     runtime,
@@ -50,6 +50,7 @@ function modelSlot() {
     })(0)`,
     {
       loaded,
+      leftAccount,
       activeLoadRunRef: { current: null },
       isLocalModelPath: () => true,
       isOllamaModelId: () => false,
@@ -71,6 +72,17 @@ test("an API page reload loads with the saved settings", async () => {
   const { loaded, selectModel } = modelSlot();
   await reloadWith(selectModel, async () => ({ nBatch: 512 }))({ id: "a" });
   assert.deepEqual(loaded, [{ id: "a", config: { nBatch: 512 } }]);
+});
+
+test("a reload drops saved settings returned after an account switch", async () => {
+  let switched = false;
+  const { loaded, selectModel } = modelSlot(() => switched);
+  const lookup = pendingLookup();
+  const reload = reloadWith(selectModel, () => lookup.promise)({ id: "a" });
+  switched = true;
+  lookup.resolve({ nBatch: 512 });
+  await reload;
+  assert.deepEqual(loaded, []);
 });
 
 test("a reload still reading its saved settings yields to a later pick", async () => {
