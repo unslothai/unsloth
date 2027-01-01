@@ -6817,27 +6817,70 @@ def _retry_failed_auto_tensor_split(load: Callable):
 
 
 _GPU_OOM_REPLAN = threading.local()
+# A restart after a memory crash gives up context before anything else, down to this share of Studio's own restart
+# and not under these tokens.
+_GPU_OOM_LEAST_CTX_SHARE = 0.6
+_GPU_OOM_LEAST_CTX = 32768
+
+
+@dataclass(frozen = True)
+class _OomTry:
+    """One plan of the restart after a memory crash; ``checked``: it starts only if it keeps all this."""
+
+    step: int = 0
+    # MiB to leave free instead of the reserve of the strikes: a whole model only has to be smaller than it was.
+    reserve: Optional[float] = None
+    slots: int = 0
+    on_card: Optional[bool] = None
+    drafter: bool = False
+    full_kv: bool = False
+    least_ctx: int = 0
+    checked: bool = True
 
 
 class _OomReservePlan(Exception):
-    """Plan again with one more reserve step: this restart keeps too little more free than the crashed launch."""
+    """This plan is not started. It carries what the plan has, and how much more it keeps free than the crashed launch."""
 
-    def __init__(
-        self,
-        full_kv: bool = False,
-        slots: int = 0,
-        drafter: bool = False,
-    ):
-        super().__init__(full_kv, slots, drafter)
-        self.full_kv, self.slots, self.drafter = full_kv, slots, drafter
+    def __init__(self, argv: Iterable[str], env: Mapping[str, str], more_mib: float):
+        super().__init__(more_mib)
+        self.more_mib = more_mib
+        self.keeps_more = more_mib >= _GPU_OOM_KEEPS_MORE_MIB
+        self.ctx = parse_ctx_override(argv) or 0
+        self.slots = _extra_args_n_parallel(argv, env) or 1
+        # Chats in one pool may each use the whole context.
+        self.pools = 1 if _kv_unified_from_args(argv, env = env) else self.slots
+        self.drafter = any(t.startswith("draft-") for t in _accumulated_spec_types(argv, env))
+        self.on_card = _fit_is_off(argv, env)
+        self.full_kv = _full_kv(argv, env)
+
+    def passes(self, wanted: _OomTry) -> bool:
+        return (
+            self.keeps_more
+            and self.ctx >= wanted.least_ctx
+            and self.drafter >= wanted.drafter
+            and (self.on_card or not wanted.on_card)
+        )
 
 
 def _full_kv(argv, env) -> bool:
     return all(_kv_bytes_per_elem(t) >= 2 for t in _effective_main_cache_types(argv, env))
 
 
-def _has_drafter(argv, env) -> bool:
-    return any(t.startswith("draft-") for t in _accumulated_spec_types(argv, env))
+def _oom_tries(
+    today: _OomReservePlan, moe: bool, auto_slots: bool, crashed_full_kv: bool
+) -> Iterable[_OomTry]:
+    """What the restart keeps, in turn: context goes first, then experts to RAM, one chat at a time, the drafter."""
+    least = max(min(_GPU_OOM_LEAST_CTX, today.ctx), math.ceil(today.ctx * _GPU_OOM_LEAST_CTX_SHARE))
+    places = [True] * today.on_card + [False] * (moe or not today.on_card)
+    # 8 bits are less exact: only after a launch that had them, and where 16 leave too little context.
+    kv_types = [True] * (today.full_kv or crashed_full_kv) + [False] * (not crashed_full_kv)
+    for drafter in (True, False)[not today.drafter :]:
+        for slots in range(today.slots, 0, -1) if auto_slots else (0,):
+            for on_card in places:
+                for full_kv in kv_types:
+                    yield _OomTry(0, None, slots, on_card, drafter, full_kv, least)
+    if auto_slots:
+        yield _OomTry(full_kv = kv_types[0], least_ctx = least)
 
 
 def _plan_again_after_gpu_oom(load: Callable):
@@ -6849,40 +6892,83 @@ def _plan_again_after_gpu_oom(load: Callable):
     ):
         if not self._gpu_oom_headroom_mib(intent):
             return load(self, intent, load_cancel_event = load_cancel_event)
+        enough = []
+
+        def start(wanted: _OomTry):
+            """The load, or the plan that was not started. False: cancelled."""
+            self._gpu_oom_try = wanted
+            _GPU_OOM_REPLAN.keeps_full_kv = wanted.full_kv
+            _GPU_OOM_REPLAN.keeps_drafter = wanted.drafter
+            try:
+                return load(self, intent, load_cancel_event = load_cancel_event)
+            except _OomReservePlan as plan:
+                if self._cancel_event.is_set() or (
+                    load_cancel_event is not None and load_cancel_event.is_set()
+                ):
+                    logger.info("Load cancelled while Studio planned the restart")
+                    return False
+                if plan.keeps_more:
+                    enough.append((plan.ctx // plan.pools, plan.drafter, plan.on_card, wanted))
+                return plan
+
+        def less_context(wanted: _OomTry):
+            """A whole model on the card: the context that leaves 1024 MiB more free than the crash, else 256."""
+            reserve, too_much = 0.0, math.inf
+            done = best = start(replace(wanted, reserve = reserve))
+            if (
+                not isinstance(done, _OomReservePlan)
+                or not done.on_card
+                or done.ctx < wanted.least_ctx
+            ):
+                return done
+            for more in (_GPU_OOM_HEADROOM_STEP_MIB, _GPU_OOM_KEEPS_MORE_MIB):
+                # A plan can have room left, which a larger reserve only uses up.
+                added = more - best.more_mib + 16
+                for _ in range(6):
+                    asked = max(0.0, reserve + added)
+                    if asked >= too_much:
+                        asked = (reserve + too_much) / 2
+                    if abs(asked - reserve) < 16:
+                        break
+                    done = start(replace(wanted, reserve = asked))
+                    if not isinstance(done, _OomReservePlan):
+                        return done
+                    if not done.on_card:
+                        too_much = asked
+                        continue
+                    same = done.more_mib == best.more_mib
+                    reserve, best = asked, done
+                    added = added * 2 if same else more - done.more_mib + 16
+            return done
+
+        def more_reserve(wanted: _OomTry):
+            for step in range(1, _GPU_OOM_REPLANS + 1):
+                done = start(replace(wanted, step = step))
+                if not isinstance(done, _OomReservePlan):
+                    break
+            return done
+
         with self._serial_load_lock:
             try:
                 crashed = getattr(self, "_gpu_oom_crashed_launch", None)
-                full_kv, today = crashed is not None and _full_kv(*crashed), _OomReservePlan()
-                # The context gives way before the chats, and these before the drafter.
-                plans = [(0, False, False)]
-                for keeps in ((True, True), (False, True), (False, False)):
-                    plans += [(step, *keeps) for step in range(1, _GPU_OOM_REPLANS + 1)]
-                # The last plan is the one without more reserve, and it starts as it is.
-                for step, keeps_slots, keeps_drafter in (*plans, (None, False, False)):
-                    if keeps_slots and (today.slots < 2 or not intent.n_parallel_from_default):
-                        continue
-                    if keeps_drafter and not (keeps_slots or today.drafter):
-                        continue
-                    self._gpu_oom_extra_steps = step or 0
-                    self._gpu_oom_checks_plan = step is not None
-                    self._gpu_oom_keeps_slots = today.slots if keeps_slots else 0
-                    self._gpu_oom_keeps_drafter = keeps_drafter and today.drafter
-                    # With more reserve the context gives way, not the 16-bit K/V: 8 bits are less exact.
-                    _GPU_OOM_REPLAN.keeps_full_kv = bool(step and full_kv)
-                    try:
-                        return load(self, intent, load_cancel_event = load_cancel_event)
-                    except _OomReservePlan as plan:
-                        if not step:
-                            today, full_kv = plan, full_kv or plan.full_kv
-                        if self._cancel_event.is_set() or (
-                            load_cancel_event is not None and load_cancel_event.is_set()
-                        ):
-                            logger.info("Load cancelled while Studio planned the restart")
-                            return False
+                done = today = start(_OomTry())
+                if not isinstance(today, _OomReservePlan):
+                    return done
+                for wanted in _oom_tries(
+                    today,
+                    self.n_moe_layers > 0,
+                    intent.n_parallel_from_default,
+                    crashed is not None and _full_kv(*crashed),
+                ):
+                    done = (less_context if wanted.on_card else more_reserve)(wanted)
+                    if not isinstance(done, _OomReservePlan):
+                        return done
+                # Else the longest context for each chat, and without any such plan Studio's own restart.
+                wanted = max(enough, key = lambda found: found[:3])[3] if enough else _OomTry()
+                return start(replace(wanted, checked = False))
             finally:
-                self._gpu_oom_extra_steps = self._gpu_oom_keeps_slots = 0
-                self._gpu_oom_checks_plan = self._gpu_oom_keeps_drafter = False
-                _GPU_OOM_REPLAN.keeps_full_kv = False
+                self._gpu_oom_try = _OomTry(checked = False)
+                _GPU_OOM_REPLAN.keeps_full_kv = _GPU_OOM_REPLAN.keeps_drafter = False
 
     return wrapped
 
@@ -10335,14 +10421,20 @@ def _small_drafter_ctx_trim(ctx_without: int, ctx_with: int) -> bool:
     )
 
 
+def _oom_keeps_drafter(ctx_with: int) -> bool:
+    """A restart after a memory crash keeps the drafter: the finished plan says if the context is long enough."""
+    return ctx_with > 0 and getattr(_GPU_OOM_REPLAN, "keeps_drafter", False)
+
+
 def _embedded_mtp_pays_ctx(ctx_without: int, ctx_with: int) -> bool:
-    return _small_drafter_ctx_trim(ctx_without, ctx_with)
+    return _oom_keeps_drafter(ctx_with) or _small_drafter_ctx_trim(ctx_without, ctx_with)
 
 
 def _drafter_file_pays_ctx(ctx_without: int, ctx_with: int) -> bool:
     """Any share down to the fast-MTP floor (a share bound drops big-card heads), or a small trim."""
     return (
-        0 < ctx_with <= ctx_without and ctx_with >= min(ctx_without, _FAST_MTP_MIN_CTX)
+        _oom_keeps_drafter(ctx_with)
+        or (0 < ctx_with <= ctx_without and ctx_with >= min(ctx_without, _FAST_MTP_MIN_CTX))
     ) or _small_drafter_ctx_trim(ctx_without, ctx_with)
 
 
@@ -54576,9 +54668,9 @@ class LlamaCppBackend:
         _as_auto_ubatch_cap = _as_auto_try.ubatch_cap if _as_auto_trial else 0
         n_parallel = intent.n_parallel
         _slots_from_default = intent.n_parallel_from_default
-        _oom_slots_kept = getattr(self, "_gpu_oom_keeps_slots", 0)
-        if _oom_slots_kept and _slots_from_default:
-            n_parallel, _slots_from_default = _oom_slots_kept, False
+        _oom_try = getattr(self, "_gpu_oom_try", None) or _OomTry(checked = False)
+        if _oom_try.slots and _slots_from_default:
+            n_parallel, _slots_from_default = _oom_try.slots, False
         if _as_auto_trial and not _as_auto_try.own_settings:
             n_ctx = 0
             if not _as_auto_try.keep_kv:
@@ -57353,7 +57445,7 @@ class LlamaCppBackend:
 
                     def _less_oom_reserve(cards: list) -> list:
                         # These placements count the whole card after a crash too; a plan made again must not.
-                        if not getattr(self, "_gpu_oom_extra_steps", 0) or _user_sized_fit(
+                        if _oom_try == _OomTry(checked = _oom_try.checked) or _user_sized_fit(
                             extra_args
                         ):
                             return cards
@@ -59595,7 +59687,9 @@ class LlamaCppBackend:
                             elif _mtp_effective == "dflash":
                                 _drafter_pays_ctx_kind = "DFlash drafter"
                             elif mtp_draft_path:
-                                if not is_built_mtp_head(mtp_draft_path):
+                                if not is_built_mtp_head(mtp_draft_path) or getattr(
+                                    _GPU_OOM_REPLAN, "keeps_drafter", False
+                                ):
                                     _drafter_pays_ctx_kind = "MTP drafter"
                             elif (
                                 _engaged_is_mtp
@@ -63300,11 +63394,15 @@ class LlamaCppBackend:
                     # Extra --parallel slots past the pin budget make llama-server offload layers to host (#6718).
                     if (
                         use_fit
-                        and n_parallel > 1
+                        and (n_parallel > 1 or _oom_try.on_card)
                         and gpus
                         and self._can_estimate_kv()
                         and effective_ctx > 0
-                        and not ((_qwen4_ctx_policy or _moe_edge_spilled) and not explicit_ctx)
+                        and not (
+                            (_qwen4_ctx_policy or _moe_edge_spilled)
+                            and not explicit_ctx
+                            and not _oom_try.on_card
+                        )
                     ):
                         # Probe at _FIT_MIN_CTX, not _AUTO_OFFLOAD_CTX (higher fails the slot reduction); match the _largest_ctx floor.
                         _reduce_ctx = (
@@ -63342,19 +63440,27 @@ class LlamaCppBackend:
                                 **only,
                             )
 
-                        _gi_slots, _uf_slots, _slots = _slot_fit(cache_type_kv)
+                        # After a memory crash these chats stay on the card with less context.
+                        _same_slots = (
+                            {"include_requested": True, "exact": True} if _oom_try.on_card else {}
+                        )
+                        _gi_slots, _uf_slots, _slots = _slot_fit(cache_type_kv, **_same_slots)
                         _past_ram = _uf_slots and _slot_gpus != _all_slot_gpus
                         if _past_ram:
                             # GPU fits it, free RAM does not: less RAM must not add chats or context.
                             _slot_gpus = _all_slot_gpus
-                            _gi_slots, _uf_slots, _slots = _slot_fit(cache_type_kv)
+                            _gi_slots, _uf_slots, _slots = _slot_fit(cache_type_kv, **_same_slots)
                         # A trial plan may carry Studio's own slots as not default, so ask the intent too.
                         if (
-                            not (_slots_from_default or intent.n_parallel_from_default)
-                            or _oom_slots_kept
-                            and self.n_moe_layers > 0
-                            or _extra_args_n_parallel(extra_args, env = {}) is not None
-                        ) and _moe_switch(_KEEP_SLOTS_ENV) != "off":
+                            (
+                                not (_slots_from_default or intent.n_parallel_from_default)
+                                or _oom_try.on_card is False
+                                and _oom_try.slots
+                                or _extra_args_n_parallel(extra_args, env = {}) is not None
+                            )
+                            and not _oom_try.on_card
+                            and _moe_switch(_KEEP_SLOTS_ENV) != "off"
+                        ):
                             # Slots set by hand stay: what does not fit runs from RAM.
                             if not _uf_slots:
                                 _slots_kept = (n_parallel, _slots)
@@ -63510,6 +63616,7 @@ class LlamaCppBackend:
                             )
                             _edge_keeps_spill = bool(
                                 _moe_edge
+                                and not _oom_try.on_card
                                 and not explicit_ctx
                                 and _spilled_moe_ctx_at is not None
                                 and (
@@ -75441,27 +75548,18 @@ class LlamaCppBackend:
                                         _AS_AUTO_ENV,
                                     )
                                 raise _winner
-                        if (
-                            getattr(self, "_gpu_oom_checks_plan", False)
-                            and not label
-                            and not _spawn_attempt
-                            and not (
-                                self._keeps_more_free_than_crashed(
+                        if _oom_try.checked and not label and not _spawn_attempt:
+                            _oom_plan = _OomReservePlan(
+                                _spawn_argv,
+                                _attempt_env,
+                                self._mib_more_free_than_crashed(
                                     _spawn_argv, _attempt_env, extra_args
-                                )
-                                and (
-                                    not self._gpu_oom_keeps_drafter
-                                    or _has_drafter(_spawn_argv, _attempt_env)
-                                )
+                                ),
                             )
-                        ):
-                            self._drop_attempt_files()
-                            _say_held_lines(drop = True)
-                            raise _OomReservePlan(
-                                _full_kv(_spawn_argv, _attempt_env),
-                                _extra_args_n_parallel(_spawn_argv, _attempt_env) or 1,
-                                _has_drafter(_spawn_argv, _attempt_env),
-                            )
+                            if not _oom_plan.passes(_oom_try):
+                                self._drop_attempt_files()
+                                _say_held_lines(drop = True)
+                                raise _oom_plan
                         _say_held_lines()
                         logger.info(
                             f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(_spawn_argv))}"
@@ -83424,31 +83522,35 @@ class LlamaCppBackend:
         prior = getattr(self, "_gpu_oom_strikes", None)
         if prior is None or intent is None or prior[0] != self._metal_oom_key(intent):
             return 0.0
+        wanted = getattr(self, "_gpu_oom_try", None)
+        if wanted is not None and wanted.reserve is not None:
+            # Never 0: the plan stays one after a crash.
+            return max(1.0, wanted.reserve)
         return prior[1] * _GPU_OOM_HEADROOM_STEP_MIB + self._gpu_oom_extra_mib()
 
     def _gpu_oom_extra_mib(self) -> float:
-        return getattr(self, "_gpu_oom_extra_steps", 0) * _GPU_OOM_REPLAN_STEP_MIB
+        wanted = getattr(self, "_gpu_oom_try", None)
+        return wanted.step * _GPU_OOM_REPLAN_STEP_MIB if wanted is not None else 0.0
 
-    def _keeps_more_free_than_crashed(self, argv, env, user_args) -> bool:
-        """False for a restart that could run out of GPU memory like the launch that just did."""
+    def _mib_more_free_than_crashed(self, argv, env, user_args) -> float:
+        """Under 256 for a restart that could run out of GPU memory like the launch that just did."""
         crashed = getattr(self, "_gpu_oom_crashed_launch", None)
         if crashed is None:
-            return True
+            return math.inf
         try:
             more = self._gpu_mib_kept_more(crashed, (argv, env), user_args)
             if more is None:
                 more = 0 if self._same_gpu_launch(crashed, (argv, env)) else math.inf
         except Exception as exc:  # noqa: BLE001 -- an unread launch starts as planned
             logger.debug("restart not compared with the launch that crashed: %s", exc)
-            return True
-        if more >= _GPU_OOM_KEEPS_MORE_MIB:
-            return True
-        logger.info(
-            "The restart would keep only %d MiB more GPU memory free than the launch that ran out; planning it "
-            "again.",
-            max(0, more),
-        )
-        return False
+            return math.inf
+        if more < _GPU_OOM_KEEPS_MORE_MIB:
+            logger.info(
+                "The restart would keep only %d MiB more GPU memory free than the launch that ran out; planning "
+                "it again.",
+                max(0, more),
+            )
+        return more
 
     @staticmethod
     def _same_gpu_launch(crashed, launch) -> bool:
@@ -83480,18 +83582,18 @@ class LlamaCppBackend:
             or [_LLAMA_FIT_TARGET_DEFAULT_MIB]
             for argv, _env in (crashed, launch)
         ]
+        # Where the crash named its card, only that card keeps more.
+        least = max if getattr(self, "_gpu_oom_recovery", None) else min
         if fixed[0]:
             # A launch without the fitter is planned to leave the fitter's own default.
-            return min(kept[1]) - _LLAMA_FIT_TARGET_DEFAULT_MIB
+            return least(kept[1]) - _LLAMA_FIT_TARGET_DEFAULT_MIB
         if len(kept[0]) != len(kept[1]):
             n = max(map(len, kept))
             kept = [
                 k * n if len(k) == 1 else k + [_LLAMA_FIT_TARGET_DEFAULT_MIB] * (n - len(k))
                 for k in kept
             ]
-        more = [now - before for before, now in zip(*kept)]
-        # Where the crash named its card, only that card keeps more.
-        return max(more) if getattr(self, "_gpu_oom_recovery", None) else min(more)
+        return least(now - before for before, now in zip(*kept))
 
     def _whole_model_mib_kept_more(self, crashed_argv, launch) -> Optional[float]:
         """The same for a whole model on one card after a launch that kept its ``--fit-target``."""

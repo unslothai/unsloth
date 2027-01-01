@@ -40,6 +40,15 @@ def _crashed(argv, env = None):
     return backend
 
 
+def _keeps_more(
+    backend,
+    launch,
+    env = None,
+    user_args = (),
+):
+    return backend._mib_more_free_than_crashed(launch, env or {}, user_args) >= 256
+
+
 def _passes(
     crashed,
     launch,
@@ -47,7 +56,7 @@ def _passes(
     env = None,
     now_env = None,
 ):
-    return _crashed(crashed, env)._keeps_more_free_than_crashed(launch, now_env or {}, user_args)
+    return _keeps_more(_crashed(crashed, env), launch, now_env, user_args)
 
 
 @pytest.mark.parametrize(
@@ -99,7 +108,7 @@ def test_a_whole_model_after_a_launch_with_a_fit_target(free, target, more, pass
     backend = _crashed(_fit(target))
     backend._gpu_oom_plan_free_mib = free
     backend._get_gguf_size_bytes = lambda _path: 4096 * 1024**2
-    assert backend._keeps_more_free_than_crashed(_fixed(65536, *more), {}, ()) is passes
+    assert _keeps_more(backend, _fixed(65536, *more)) is passes
 
 
 def test_the_drafter_is_sized_by_its_own_micro_batch(tmp_path):
@@ -127,16 +136,21 @@ def test_a_typed_fit_target_stays_and_the_rest_must_differ():
 def test_a_crash_that_named_its_card_is_cured_on_that_card():
     backend = _crashed(_fit("1024,1024"))
     launch = _fit("2048,1024")
-    assert not backend._keeps_more_free_than_crashed(launch, {}, ())
+    assert not _keeps_more(backend, launch)
     backend._gpu_oom_recovery = ("key", {("p", 0): 2048.0}, 1024.0)
-    assert backend._keeps_more_free_than_crashed(launch, {}, ())
+    assert _keeps_more(backend, launch)
+    # One card is written with two entries, the second for no card.
+    backend = _crashed(_fixed(65536))
+    backend._gpu_oom_recovery = ("key", {("p", 0): 2048.0}, 1024.0)
+    assert _keeps_more(backend, _fit("2048,512"))
+    assert not _keeps_more(backend, _fit("1200,512"))
 
 
 def test_an_unknown_crash_or_an_unread_size_starts_as_planned():
-    assert LlamaCppBackend()._keeps_more_free_than_crashed(_fit(1), {}, ())
+    assert _keeps_more(LlamaCppBackend(), _fit(1))
     backend = _crashed(_fixed(65536))
     backend._estimate_kv_cache_bytes = lambda *_a, **_k: 1 / 0
-    assert backend._keeps_more_free_than_crashed(_fixed(65536), {}, ())
+    assert _keeps_more(backend, _fixed(65536))
 
 
 def _special_backend(tmp_path, keeps):
@@ -204,44 +218,94 @@ def test_more_reserve_shortens_the_context_before_16_bit_kv_goes(tmp_path, kv):
     assert llama_cpp._kv_step_enabled()
 
 
+def _plan(
+    ctx,
+    slots,
+    drafter = False,
+    fit = "off",
+    kv = "f16",
+):
+    argv = ["llama-server", "-c", str(ctx), "--parallel", str(slots), "--fit", fit]
+    argv += ["--cache-type-k", kv, "--cache-type-v", kv]
+    argv += ["--spec-type", "draft-mtp"] if drafter else []
+    return llama_cpp._OomReservePlan(argv, {}, 0.0)
+
+
 @pytest.mark.parametrize(
-    "chats, drafter, kept",
+    "today, moe, auto_slots, tries",
     [
-        ({"n_parallel": 4, "n_parallel_from_default": True}, False, [(4, False)] * 3),
+        # Context first, then experts to RAM, then one chat less, and the drafter last.
         (
-            {"n_parallel": 4, "n_parallel_from_default": True},
+            _plan(100_000, 2, True),
             True,
-            [(4, True)] * 3 + [(0, True)] * 3,
+            True,
+            [(n, card, d) for d in (True, False) for n in (2, 1) for card in (True, False)],
         ),
-        ({"n_parallel": 1, "n_parallel_from_default": True}, True, [(0, True)] * 3),
-        ({"n_parallel": 4}, False, []),
+        (_plan(100_000, 3), False, True, [(3, True, False), (2, True, False), (1, True, False)]),
+        (_plan(100_000, 4), True, False, [(0, True, False), (0, False, False)]),
+        (_plan(100_000, 2, fit = "on"), True, True, [(2, False, False), (1, False, False)]),
     ],
-    ids = ["chats", "both", "one-chat", "typed"],
+    ids = ["experts", "dense", "typed-chats", "spilled"],
 )
-def test_chats_go_after_the_context_and_the_drafter_last(tmp_path, chats, drafter, kept):
-    backend, intent, _plans = _special_backend(tmp_path, lambda _reserve: 1815)
-    intent = dataclasses.replace(intent, **chats)
-    _spawn(backend, intent)
-    backend._process.poll = lambda: 1
-    backend._healthy = False
-    backend._note_gpu_oom_strike(intent)
-    keeps_more, seen = backend._keeps_more_free_than_crashed, []
-    if drafter:
-        fit_target = backend._device_fit_target_argv
-        backend._device_fit_target_argv = lambda cmd, *a: fit_target(
-            [*cmd, "--spec-type", "draft-mtp"], *a
-        )
+def test_what_the_restart_gives_up_in_turn(today, moe, auto_slots, tries):
+    found = list(llama_cpp._oom_tries(today, moe, auto_slots, True))
+    # The last one leaves the chats to Studio.
+    last = [(0, None, False)] * auto_slots
+    assert [(t.slots, t.on_card, t.drafter) for t in found] == [*tries, *last]
+    assert {(t.least_ctx, t.full_kv) for t in found} == {(60_000, True)}
 
-    def note(*args):
-        seen.append((backend._gpu_oom_keeps_slots, backend._gpu_oom_keeps_drafter))
-        return keeps_more(*args)
 
-    backend._keeps_more_free_than_crashed = note
-    with llama_cpp._automatic_recovery_load():
-        _spawn(backend, intent)
-    # The last plan is not compared.
-    assert seen == [(0, False), *kept, *[(0, False)] * 3]
-    assert (backend._gpu_oom_keeps_slots, backend._gpu_oom_keeps_drafter) == (0, False)
+@pytest.mark.parametrize(
+    "crashed_full_kv, kv, kept",
+    [
+        (True, "f16", [True]),
+        (True, "q8_0", [True]),
+        (False, "q8_0", [False]),
+        (False, "f16", [True, False]),
+    ],
+)
+def test_16_bit_kv_is_not_given_up(crashed_full_kv, kv, kept):
+    found = llama_cpp._oom_tries(_plan(50_000, 1, kv = kv), False, False, crashed_full_kv)
+    assert [t.full_kv for t in found] == kept
+
+
+@pytest.mark.parametrize(
+    "ctx, least", [(200_000, 120_000), (54_000, 32_768), (40_000, 32_768), (8192, 8192)]
+)
+def test_the_least_context_of_a_restart(ctx, least):
+    (*_, last) = llama_cpp._oom_tries(_plan(ctx, 1), False, True, True)
+    assert last.least_ctx == least
+
+
+@pytest.mark.parametrize(
+    "sizes, started",
+    [
+        # Two chats keep enough context, three do not.
+        ({0: 32768, 3: 16384, 2: 32768}, 2),
+        # No plan does: the longest context.
+        ({0: 32768, 3: 12288, 2: 10240, 1: 14336}, 1),
+    ],
+    ids = ["one-chat-less", "longest"],
+)
+def test_the_restart_takes_the_first_plan_that_keeps_enough(tmp_path, sizes, started):
+    backend, intent, _plans = _special_backend(
+        tmp_path, lambda reserve: 1815 + (reserve > 1100) * 512
+    )
+    intent = dataclasses.replace(intent, n_parallel = 3, n_parallel_from_default = True)
+    fit_target, seen = backend._device_fit_target_argv, []
+
+    def plan(cmd, *args):
+        slots, step = backend._gpu_oom_try.slots, backend._gpu_oom_try.step
+        seen.append(slots)
+        size = sizes[slots] if slots or not step else 8192
+        cmd = llama_cpp._with_flag_value(cmd, "-c", str(size))
+        return fit_target(llama_cpp._with_flag_value(cmd, "--parallel", str(slots or 3)), *args)
+
+    backend._gpu_oom_try = llama_cpp._OomTry(checked = False)
+    backend._device_fit_target_argv = plan
+    _first, _mask, respawn, _ = _strike_and_respawn(backend, intent)
+    assert seen[-1] == started
+    assert h.last(respawn, "-c") == str(sizes[started])
 
 
 def test_a_cancelled_restart_plans_no_further(tmp_path):
@@ -250,13 +314,13 @@ def test_a_cancelled_restart_plans_no_further(tmp_path):
     backend._process.poll = lambda: 1
     backend._healthy = False
     backend._note_gpu_oom_strike(intent)
-    keeps_more = backend._keeps_more_free_than_crashed
+    more_free = backend._mib_more_free_than_crashed
 
     def cancel(*args):
         backend._cancel_event.set()
-        return keeps_more(*args)
+        return more_free(*args)
 
-    backend._keeps_more_free_than_crashed = cancel
+    backend._mib_more_free_than_crashed = cancel
     with llama_cpp._automatic_recovery_load():
         assert backend.load_model(intent) is False
     assert plans == [0, 1024]
@@ -266,11 +330,12 @@ def test_a_shorter_planned_context_needs_no_second_plan(tmp_path):
     backend, gguf = _planned_ctx_backend(tmp_path)
     intent = GgufLoadIntent(gguf_path = str(gguf), model_identifier = "test", n_ctx = 0)
     asked = []
-    keeps_more = backend._keeps_more_free_than_crashed
-    backend._keeps_more_free_than_crashed = lambda *a: asked.append(keeps_more(*a)) or asked[-1]
+    more_free = backend._mib_more_free_than_crashed
+    backend._mib_more_free_than_crashed = lambda *a: asked.append(more_free(*a)) or asked[-1]
     first, _mask, respawn, _ = _strike_and_respawn(backend, intent)
     assert int(h.last(respawn, "-c")) < int(h.last(first, "-c"))
-    assert asked == [True]
+    (more,) = asked
+    assert more >= 256
 
 
 def test_gemma_does_not_start_again_as_it_crashed(tmp_path):
@@ -293,7 +358,7 @@ def test_gemma_does_not_start_again_as_it_crashed(tmp_path):
             assert H.flag(again, flag) == H.flag(row["argv"], flag), cell
 
 
-def test_a_whole_model_moves_to_ram_instead_of_starting_as_it_crashed(tmp_path):
+def test_a_whole_model_does_not_start_again_as_it_crashed(tmp_path):
     # 24 GB cards with 18.9 to 20.1 GB free: four chats with 8-bit K/V, all on the card.
     card = {"cuda_card": ("NVIDIA GeForce RTX 4090", "8.9"), "total_mib": 24564}
     sizes = range(18_900, 20_101, 400)
@@ -315,10 +380,13 @@ def test_a_whole_model_moves_to_ram_instead_of_starting_as_it_crashed(tmp_path):
                 crashed, "--cache-type-k"
             ), cell
             assert keeps[1] or not keeps[0], cell
-        assert int(H.flag(launches[2], "--fit-target")) >= 2048, cell
-    # The context gives way before the chats: the restart that crashed the same way again had three.
+        # As long as the context stays long enough, the model stays on the card.
+        assert keeps[1] or seats[1][0] >= 32768, cell
+    row = next(row for cell, (row, *_rest) in rows.items() if cell.endswith("|18900"))
+    assert int(H.flag(row["restarts"][1][0], "--fit-target")) >= 2048
+    # The chats of Studio's own restart stay.
     row = next(row for cell, (row, *_rest) in rows.items() if cell.endswith("|19700"))
-    assert [H.flag(argv, "--parallel") for argv, _env in row["restarts"]] == ["3", "2"]
+    assert H.flag(row["restarts"][0][0], "--parallel") == "3"
 
 
 def test_the_projector_goes_to_ram_before_layers_of_a_dense_model(tmp_path):
