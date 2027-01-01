@@ -529,6 +529,7 @@ def test_every_lend_row_keeps_the_shared_conditions():
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (15360, 17408)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (14336, 15360)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (15360, 17408)),
+        (lc._QWEN4_ARCHS, frozenset({"cuda"}), (15360, 17408)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (14336, 15360)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (21760, 24576)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (21760, 24576)),
@@ -546,6 +547,14 @@ def test_every_lend_row_keeps_the_shared_conditions():
         (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (14336, 17408)),
         (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (24576, 30720)),
     ]
+    slow = rows.pop(8)
+    assert slow.switch == SWITCH and slow.value == "8192" and slow.single_gpu
+    assert slow.when is lc._qwen4_16gb_can_lend_slow and slow.cuda_sms == {120}
+    assert slow.drops == ((SHARE, "1"),) and slow.sets == lc._QWEN4_16GB_LEND_SLOW_SETS
+    one_pass = next(r for r in lc._PIN_OPT_INS if r.when is lc._qwen4_one_pass_prompts)
+    for name in ("free_mib", "cuda_sms", "min_link_gbps", "max_link_gbps", "table_in_ram"):
+        assert getattr(slow, name) == getattr(one_pass, name), name
+    assert (one_pass.env, one_pass.value) in slow.sets and set(one_pass.sets) <= set(slow.sets)
     flashnext = rows.pop(10)
     assert flashnext.when is lc._flashnext_lends and flashnext.cuda_sms == {89}
     assert flashnext.switch == SWITCH and flashnext.value == "20480" and flashnext.single_gpu

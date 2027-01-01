@@ -263,7 +263,7 @@ def test_every_expert_cache_leaves_room_for_what_the_driver_hides(plans, model, 
         GEMMA: 768 + 608,
         NO_LEND[1]: 992 + 608,
         KEEPS_CTX[0]: 1024 + 416,
-        KEEPS_CTX[1]: 512 + 608,
+        KEEPS_CTX[1]: 768 + 416,
     }
     assert int(_flag(row, "--fit-target")) == want[model] + others
     assert row[0]["env_added"][KEPT] == "64"
