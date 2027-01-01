@@ -750,6 +750,7 @@ from core.tool_healing import (
 from utils.native_path_leases import child_env_without_native_path_secret
 from utils.child_stdio import utf8_child_env
 from utils.cpu_threads import _cpu_quota
+from hub.utils.common_store import link_files_for_a_load, unlink_stored_files
 from utils.download_capacity import download_free_bytes
 from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
 from utils.prebuilt.runtime_libs import oneapi_lib_dirs as _oneapi_lib_dirs
@@ -14130,6 +14131,8 @@ _SCORE_TABLE_ARCHS = frozenset({"nemochonk"})
 _SCORE_TABLE_ENV = "UNSLOTH_SHARED_MEMORY_MASKS"
 _SCORE_TABLE_MIN_CTX = 131072
 _SCORE_TABLE_TRIES = 5
+# Per model. Up to this size the reserves of the plan hold the scores on a Mac: measured on an M5 Max up to 524,288 tokens.
+_METAL_SCORES_IN_RESERVE_BYTES = 1024**3
 
 
 def _unified_fit_margin_mib(pool_mib: float, env: Optional[Mapping[str, str]] = None) -> float:
@@ -21148,22 +21151,6 @@ def _qwen4_dflash_lends_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool
     )
 
 
-def _qwen4_4090_lends(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """RTX 4090: writing 1.04x, prompts of 8K 1.10x. Timed with two chats, f16 and the prompt switches only."""
-    return (
-        not _is_wsl()
-        and _qwen4_dflash_lends_24gb(cmd, env)
-        and _last_flag_value(cmd, frozenset({"--fit-target", "-fitt"})) is not None
-        and _extra_args_n_parallel(cmd, env) == 2
-        and _kv_offload_from_args(cmd, env)
-        and _effective_main_cache_types(cmd, env) == ("f16", "f16")
-        and all(
-            env.get(f"LLAMA_{name}", "1") == "1" and _moe_switch(f"UNSLOTH_{name}") != "off"
-            for name in ("MOE_PROMPT_CHAIN", "MOE_EXPERTS_AT")
-        )
-    )
-
-
 def _qwen4_lending_prompts_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     try:
         return int(env.get("LLAMA_KV_LEND") or 0) > 0 and _qwen4_dflash_lends_24gb(cmd, env)
@@ -21276,6 +21263,7 @@ def _qwen4_16gb_radeon_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bo
 
 # PCIe 3 x8 and 4 x4 are 7.88 GB/s, PCIe 3 x16 and 4 x8 15.75.
 _SLOW_LINK_MAX_GBPS = 9.0
+_MOE_CPU_MISS_MID_LINK_CORES = 14  # PCIe 4 x8 and PCIe 3 x16
 # Batch 16384 left 175 MiB VRAM free. llama.cpp's defaults for the last two (1, 400) changed replies and left 223 MiB.
 _ONE_PASS_SETS = (
     ("LLAMA_SERVER_CKPT_INCALL", "1"),
@@ -23978,29 +23966,6 @@ _PIN_OPT_INS = (
             b"LLAMA_MOE_PROMPT_CHAIN",
         ),
     ),
-    # RTX 4090 with a nearly full context: the 139K prompt at 0.92x, writing after it at 0.96x.
-    _PinOptIn(
-        "LLAMA_KV_LEND",
-        "UNSLOTH_KV_LEND",
-        _LLAMA_LIB_GLOBS,
-        _QWEN4_ARCHS,
-        when = _qwen4_4090_lends,
-        host = _x86_64_linux,
-        value = str(_KV_LEND_KEEP_CELLS),
-        free_mib = _KV_LEND_FREE_MIB_24,
-        drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
-        sets = (*_KV_LEND_KEEP_SETS, ("LLAMA_KV_LEND_REPLY_ROOM", "1024")),
-        cuda_sms = frozenset({89}),
-        cuda_name = "NVIDIA GeForce RTX 4090",
-        min_link_gbps = 31.0,
-        markers = (
-            _KV_LEND_FREE_KEEP_MARKER,
-            _KV_LEND_KEEP_MARKER,
-            b"LLAMA_KV_LEND_REPLY_ROOM",
-            b"LLAMA_MOE_PROMPT_CHAIN",
-            _MOE_CACHE_PLACED_MARKER,
-        ),
-    ),
     # Needs a build whose growth keeps the MoE cache; older builds take the next row.
     _PinOptIn(
         "LLAMA_KV_LEND",
@@ -25714,18 +25679,26 @@ _PIN_OPT_INS = (
             ),
         )
     ),
-    # Measured speed: 0.83x on 4 real cores, level on 6 behind PCIe 4 x8.
-    _PinOptIn(
-        _LLAMA_MOE_CPU_MISS_ENV,
-        _MOE_CPU_MISS_SWITCH_ENV,
-        _LLAMA_LIB_GLOBS,
-        _QWEN4_ARCHS,
-        when = _qwen4_cpu_misses,
-        host = _cpu_free_for_moe_misses,
-        free_mib = _KV_LEND_FREE_MIB_16,
-        sets = ((_LLAMA_MOE_CPU_POOL_PROMOTE_ENV, _MOE_CPU_MISS_PROMOTE),),
-        cuda_sms = frozenset({120}),
-        max_link_gbps = _SLOW_LINK_MAX_GBPS,
+    # Writing 1.17x behind PCIe 3 x8 (RTX 5060 Ti, RTX 4060 Ti), 1.05x behind PCIe 3 x16 with 14 real cores (RTX 5080).
+    # 0.83x on 4 real cores; behind PCIe 4 x8 level on 6.
+    *(
+        _PinOptIn(
+            _LLAMA_MOE_CPU_MISS_ENV,
+            _MOE_CPU_MISS_SWITCH_ENV,
+            _LLAMA_LIB_GLOBS,
+            _QWEN4_ARCHS,
+            when = _qwen4_cpu_misses,
+            host = lambda cores = cores: _cpu_free_for_moe_misses(cores),
+            free_mib = _KV_LEND_FREE_MIB_16,
+            sets = ((_LLAMA_MOE_CPU_POOL_PROMOTE_ENV, _MOE_CPU_MISS_PROMOTE),),
+            cuda_sms = sms,
+            max_link_gbps = link,
+        )
+        for sms, link, cores in (
+            (frozenset({89, 120}), _SLOW_LINK_MAX_GBPS, _MOE_CPU_MISS_MIN_CORES),
+            # Lending covers RTX 50 at this link.
+            (frozenset({89}), _QWEN4_16GB_LEND_LINK_GBPS[1], _MOE_CPU_MISS_MID_LINK_CORES),
+        )
     ),
     # Timed on an RTX 3060 behind PCIe 3 x16 with 6 real cores, on top of the switches it requires.
     _PinOptIn(
@@ -48312,6 +48285,7 @@ class LlamaCppBackend:
                 return cached_main
 
         all_gguf_files = [gguf_filename] + gguf_extra_shards
+        linked: list[Path] = []
         try:
             from huggingface_hub import get_paths_info, try_to_load_from_cache
 
@@ -48322,6 +48296,7 @@ class LlamaCppBackend:
 
             # Count only bytes still to download, or cached large models fail on low disk.
             already_cached_bytes = 0
+            not_cached = set(all_gguf_files)
             offline = hf_env_offline()
             # Offline split sets are reusable only when every shard shares a snapshot.
             split_needs_refetch = bool(offline and not force and gguf_extra_shards)
@@ -48354,12 +48329,20 @@ class LlamaCppBackend:
                             on_disk = 0
                         if on_disk >= p.size:
                             already_cached_bytes += p.size
+                            not_cached.discard(p.path)
 
             total_download_bytes = max(0, total_bytes - already_cached_bytes)
 
             if total_download_bytes > 0:
                 Path(download_cache_dir).mkdir(parents = True, exist_ok = True)
                 free_bytes = download_free_bytes(download_cache_dir)
+                if total_download_bytes > free_bytes and not force:
+                    linked, here = link_files_for_a_load(
+                        hf_repo, not_cached, Path(download_cache_dir), hf_token
+                    )
+                    total_download_bytes -= here
+                    if total_download_bytes > free_bytes:
+                        unlink_stored_files(linked, Path(download_cache_dir))
 
                 total_gb = total_download_bytes / 1e9
                 free_gb = free_bytes / 1e9
@@ -48450,6 +48433,7 @@ class LlamaCppBackend:
                     cache_dir = download_cache_dir,
                 )
         except Exception as e:
+            unlink_stored_files(linked, Path(download_cache_dir))
             if isinstance(e, GgufDownloadCancelled):
                 raise
             if isinstance(e, RuntimeError) and "Cancelled" in str(e):
@@ -48931,7 +48915,12 @@ class LlamaCppBackend:
             return cached
         Path(cache_dir).mkdir(parents = True, exist_ok = True)
         free_bytes = download_free_bytes(cache_dir)
+        linked, here = [], 0
         if table.size_bytes > free_bytes:
+            linked, here = link_files_for_a_load(
+                hf_repo, [table.filename], Path(cache_dir), hf_token
+            )
+        if table.size_bytes > free_bytes and not here:
             raise RuntimeError(
                 f"Not enough disk space to download the {table.precision} Engram table "
                 f"({table.size_bytes / 1e9:.1f} GB needed, {free_bytes / 1e9:.1f} GB free "
@@ -48954,6 +48943,7 @@ class LlamaCppBackend:
                 cache_dir = cache_dir,
             )
         except Exception as e:
+            unlink_stored_files(linked, Path(cache_dir))
             if isinstance(e, GgufDownloadCancelled):
                 raise
             if isinstance(e, RuntimeError) and "Cancelled" in str(e):
@@ -52833,7 +52823,6 @@ class LlamaCppBackend:
                 for r in rows
                 if (desktop or r.when not in _QWEN4_24GB_DESKTOP_LAUNCH)
                 and r.env != _DFLASH_COPY_DRAFTS_ENV
-                and r.when is not _qwen4_4090_lends
             )
         if (
             margin is not None
@@ -52849,7 +52838,6 @@ class LlamaCppBackend:
                 if r.when
                 not in (
                     _qwen4_dflash_lends_24gb,
-                    _qwen4_4090_lends,
                     _qwen4_16gb_can_lend,
                     _qwen4_16gb_can_lend_f16,
                     _qwen4_16gb_can_lend_fast,
@@ -55622,6 +55610,7 @@ class LlamaCppBackend:
                 _pin_ram_notice: Optional[str] = None
                 _pin_cache_ram_cap = False
                 _moe_cache_on_mmap = _moe_cache_uncopied = False
+                _keeps_file_mapped = False
                 _moe_expert_bytes = 0
                 _moe_cache_on_mmap_rocm = False
                 _rocm_pin_spare_bytes = 0
@@ -57135,7 +57124,15 @@ class LlamaCppBackend:
                             int(g[0]) for g in gpus if gpu_indices is None or g[0] in gpu_indices
                         ]
 
-                    _count_scores = _score_table_plan is not None and _score_table_plan.counted
+                    # Macs: added to the price of the context, without a second plan.
+                    _mac_scores = (
+                        self._architecture in _SCORE_TABLE_ARCHS
+                        and _moe_switch(_SCORE_TABLE_ENV) != "off"
+                        and self._apple_metal_memory_budget_bytes() > 0
+                    )
+                    _count_scores = _mac_scores or (
+                        _score_table_plan is not None and _score_table_plan.counted
+                    )
 
                     def _shared_host_room() -> Optional[int]:
                         ids = _planned_card_ids()
@@ -57153,6 +57150,10 @@ class LlamaCppBackend:
                         ubatch: Optional[int],
                         drafter: bool = False,
                     ) -> int:
+                        if _mac_scores and _count_scores:
+                            # macOS can keep the host copy outside of Metal's limit.
+                            gpu, _ = self._score_table_bytes(ctx, ubatch, planned_flash_attn)
+                            return max(0, gpu - _METAL_SCORES_IN_RESERVE_BYTES)
                         room = _shared_host_room() if _count_scores and ctx > 0 else None
                         if room is None:
                             return 0
@@ -63348,8 +63349,36 @@ class LlamaCppBackend:
                         def _raise_keeps_cache(after: Optional[float]) -> bool:
                             if (
                                 after is None
-                                or n_parallel != 1
-                                or not getattr(self, "_inkling2_one_slot", False)
+                                # A drafter given up for the cache is lost for nothing if the raise then costs the cache.
+                                or not (
+                                    _gemma_mtp_dropped_for_cache
+                                    # One chat keeps the cache with less, or with lent chat memory.
+                                    and not (
+                                        n_parallel == 1
+                                        and (
+                                            (
+                                                self._moe_cache_less_share_admits(model_path, after)
+                                                and (
+                                                    self._planned_gpus_host_link(_detected_gpus)
+                                                    or 0.0
+                                                )
+                                                >= _MOE_CACHE_LESS_MIN_LINK_GBPS
+                                            )
+                                            or _gemma_small_card_lends(
+                                                getattr(self, "_architecture", None),
+                                                binary,
+                                                [free for _, free in _detected_gpus or ()],
+                                                effective_ctx,
+                                                lambda: self._planned_gpus_host_link(
+                                                    _detected_gpus
+                                                ),
+                                            )
+                                        )
+                                    )
+                                )
+                                and not (
+                                    n_parallel == 1 and getattr(self, "_inkling2_one_slot", False)
+                                )
                             ):
                                 return True
                             _admits = functools.partial(
@@ -66310,6 +66339,20 @@ class LlamaCppBackend:
                         _fit_load_mode_kwargs["lazy_read_bytes"] = 0
                         _fit_lazy_bytes = 0
                     _spill_inputs["lazy_read_bytes"] = _fit_lazy_bytes
+                    _typed_mode_args = [
+                        *(intent.extra_args or ()),
+                        # An Auto trial takes them out of the intent.
+                        *((_as_auto_try.extra_args or ()) if _as_auto_trial else ()),
+                    ]
+                    # Only for the setting alone: a load mode picked by the user keeps its launch.
+                    _keeps_file_mapped = (
+                        _moe_cache_candidate
+                        and _mem_settings[1]
+                        and _normalized_load_mode(intent.load_mode) is None
+                        and not extra_args_select_load_mode(_typed_mode_args)
+                        and not {"--mlock", "-mlock"} & set(map(str, _typed_mode_args))
+                        and not memory_env_selects_load_mode(_fit_env)
+                    )
                     # The load mode is announced only once the growth check below keeps it.
                     _fit_load_mode = self._fit_derived_load_mode(
                         **_fit_load_mode_kwargs, announce = None
@@ -66336,9 +66379,16 @@ class LlamaCppBackend:
                             + _fit_load_mode_kwargs["mtp_bytes"]
                             + _ckpt_host_bytes,
                         )
-                        if not self._pinned_load_mode_keeps(
-                            {**_fit_load_mode_kwargs, "_commit_growth_bytes": _pin_commit_growth},
-                            _plain_pin_growth,
+                        if (
+                            not self._pinned_load_mode_keeps(
+                                {
+                                    **_fit_load_mode_kwargs,
+                                    "_commit_growth_bytes": _pin_commit_growth,
+                                },
+                                _plain_pin_growth,
+                            )
+                            # The launch drops the load mode, and a cache planned for it.
+                            or _keeps_file_mapped
                         ):
                             _fit_load_mode = None
                             _pin_refused = True
@@ -66748,7 +66798,7 @@ class LlamaCppBackend:
                                     else {}
                                 ),
                             }
-                            return self._pinned_load_mode_keeps(
+                            _keeps = self._pinned_load_mode_keeps(
                                 _pin_for_cache_kwargs,
                                 # The prompt cache gets only _CACHE_RAM_LOWERED_SHARE of this.
                                 _cache_growth_floor
@@ -66762,6 +66812,7 @@ class LlamaCppBackend:
                                 + _rocm_pin_spare_bytes,
                                 announce = False,
                             )
+                            return _keeps and not _keeps_file_mapped
 
                         def _mapped_load_fits(
                             expert_bytes: int = 0, lazy_table: bool = False
@@ -67078,6 +67129,7 @@ class LlamaCppBackend:
                         and _pin_refused
                         and _fit_load_mode != self._FIT_LOAD_MODE
                         and _pin_ram_probes
+                        and not _keeps_file_mapped
                     ):
                         _pin_ram_notice = (
                             self._pinned_moe_ram_notice(_pin_ram_probes) or _pin_ram_notice
@@ -68988,7 +69040,7 @@ class LlamaCppBackend:
                             _moe_cache_candidate
                             and _moe_cache_ram_ok
                             and _placed_by_fitter
-                            and not _moe_cache_on_mmap
+                            and (not _moe_cache_on_mmap or _keeps_file_mapped)
                             and (
                                 _moe_share is None
                                 or (_moe_share - (_raise_borrows if _raise_rides_cache else 0.0))
