@@ -85,6 +85,11 @@ export const vi = {
     lensMagnify: "Phóng to",
     lensShrink: "Thu nhỏ",
   },
+  savedFile: {
+    copy: "Đã lưu một bản sao vào {folder}",
+    named: "Đã lưu {name} vào {folder}",
+    many: "Đã lưu {count} tệp vào {folder}",
+  },
   linkMenu: {
     openInBrowser: "Mở trong trình duyệt Unsloth",
     openExternal: "Mở trong trình duyệt bên ngoài",
@@ -2885,9 +2890,7 @@ export const vi = {
       downloadingAllLogs: "Đang đóng gói nhật ký...",
       exportMaskedNote:
         "Thông tin xác thực được che trong các tệp đã xuất. Nhật ký rất lớn chỉ giữ lại các dòng gần đây nhất, và một số nhật ký có thể bị bỏ qua hoàn toàn; xem EXPORT_WARNINGS.txt trong tệp nén.",
-      downloadedTo: "Đã lưu vào {path}",
       downloadedToBrowser: "Đã bắt đầu tải xuống.",
-      showInFolder: "Hiện trong thư mục",
       openLogsFolder: "Mở thư mục nhật ký",
       openLogsFolderFailed: "Không thể mở thư mục nhật ký.",
       exportFailed: "Không thể tải xuống nhật ký.",
