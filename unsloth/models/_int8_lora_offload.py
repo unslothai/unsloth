@@ -70,7 +70,7 @@ def more_layers(swapper, layers, wanted, free):
 
 
 def swap_indices(auto_swap_indices, layers, wanted, prefetch_depth, **free):
-    """Run `auto_swap_indices` inside the planner view."""
+    """auto_swap_indices, inside the planner view."""
 
     def plan(less):
         if not less:
@@ -124,7 +124,7 @@ def _free_pinned_copies():
 
 
 def codes_again(model, codes):
-    """Layers left without memory for their codes train in 16 bit."""
+    """Codes for layers back on the GPU; without memory for them, those layers train in 16 bit."""
     from ..kernels.fp8_lora import detach_fp8_lora_base
     from ..out_of_memory import out_of_memory_errors
     from .float8_training import _frozen_base_lora_forward
@@ -161,7 +161,7 @@ def without_codes(
     picks,
     home = None,
 ):
-    """Layers that go to RAM train in 16 bit, so their codes go first."""
+    """Layers that go to RAM train in 16 bit, so their codes go first; one that stays gets them back."""
     owner = _owner(model)
     bases = owner.__dict__.get("_unsloth_fp8_lora_bases") or ()
     inside = {id(module) for i in picks for module in layers[i].modules()} if bases else ()
