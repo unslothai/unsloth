@@ -21631,6 +21631,17 @@ def _inkling2_8gb_lends(binary: Optional[str]) -> bool:
     )
 
 
+def _inkling2_8gb_nothing_set(intent: GgufLoadIntent) -> bool:
+    return (
+        not intent.n_ctx
+        and not intent.cache_type_kv
+        and intent.n_batch is None
+        and intent.n_ubatch is None
+        and _normalized_load_mode(intent.load_mode) is None
+        and not args_that_plan(intent.extra_args)
+    )
+
+
 def _inkling2_8gb_prompt_groups(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return (
         load_tuning.INKLING_8GB.quant
@@ -56345,6 +56356,7 @@ class LlamaCppBackend:
                 self._commit_cut_card = False
                 _desktop_mib = _ctx_others_mib = 0
                 _ctx_lent = _lent_ubatch = _nemochonk_ub_kept = _nemochonk_one_24gb = False
+                _inkling_8gb = False
                 self._nemochonk_ub_by_studio = False
                 _commit_fit_left_mib = 0
                 # {physical id: (commit gap MiB, commit free MiB)} this launch's --fit-target carries.
@@ -70090,39 +70102,40 @@ class LlamaCppBackend:
                         and (_as_auto_trial or (_as_auto_open and not _floor_only))
                     ):
                         _experts_on_gpu = _moe_resident_share_now()
-                    if (
-                        self._inkling2_one_slot
-                        and not _within_commit
-                        and n_parallel == 1
-                        and not (
+                    if self._inkling2_one_slot and not _within_commit and n_parallel == 1:
+                        _mask_pays = (
                             _moe_cache_candidate
                             and _moe_cache_ram_ok
                             and _placed_by_fitter
                             and (not _moe_cache_on_mmap or _keeps_file_mapped)
-                            and (
-                                _moe_share is None
-                                or (_moe_share - (_raise_borrows if _raise_rides_cache else 0.0))
-                                * _moe_expert_bytes
-                                >= _INKLING_CACHE_MIN_MARGIN * self._moe_cache_min_bytes(model_path)
-                                # The chat memory that the cache borrows is not in that share.
-                                or not explicit_ctx
-                                and not intent.cache_type_kv
-                                and not args_that_plan(intent.extra_args)
-                                and not _user_named_batch
-                                and not _is_wsl()
-                                and self._timed_on(
-                                    load_tuning.INKLING_8GB,
-                                    model_path = model_path,
-                                    detected_gpus = _detected_gpus,
-                                    gpu_indices = gpu_indices,
-                                    tensor_parallel = tensor_parallel,
-                                    binary = binary,
-                                )
-                                and _inkling2_8gb_lends(binary)
-                            )
                         )
-                    ):
-                        raise _InklingMaskPlan()
+                        if _mask_pays and _moe_share is not None:
+                            _mask_pays = (
+                                _moe_share - (_raise_borrows if _raise_rides_cache else 0.0)
+                            ) * _moe_expert_bytes >= (
+                                _INKLING_CACHE_MIN_MARGIN * self._moe_cache_min_bytes(model_path)
+                            )
+                            if not _mask_pays:
+                                # The chat memory that the cache borrows is not in that share. Auto's launch only, and
+                                # not where it is compared with values set by hand.
+                                _mask_pays = _inkling_8gb = (
+                                    _inkling2_8gb_nothing_set(intent)
+                                    and not explicit_ctx
+                                    and not _as_auto_trial
+                                    and not _user_named_batch
+                                    and not _is_wsl()
+                                    and self._timed_on(
+                                        load_tuning.INKLING_8GB,
+                                        model_path = model_path,
+                                        detected_gpus = _detected_gpus,
+                                        gpu_indices = gpu_indices,
+                                        tensor_parallel = tensor_parallel,
+                                        binary = binary,
+                                    )
+                                    and _inkling2_8gb_lends(binary)
+                                )
+                        if not _mask_pays:
+                            raise _InklingMaskPlan()
                     if (
                         gpu_memory_mode != "manual"
                         and gpu_indices
@@ -75738,6 +75751,21 @@ class LlamaCppBackend:
                             )
                             self._kill_process()
                             raise _AssumedLimitPlan
+                        if (
+                            _inkling_8gb
+                            and not label
+                            and not _spawn_attempt
+                            and _startup_crashed
+                            and not _capability_crash
+                        ):
+                            logger.warning(
+                                "llama-server crashed during startup (exit code %s) with the larger prompt steps "
+                                "of an 8 GB card; planning again without them. Crash log: %s",
+                                _crashed_proc.returncode,
+                                self._llama_log_path,
+                            )
+                            self._kill_process()
+                            raise _InklingMaskPlan()
                         if (
                             not _did_ubatch_retry
                             and _startup_crashed

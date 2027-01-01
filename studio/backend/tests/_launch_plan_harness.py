@@ -2878,6 +2878,14 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                         **kw,
                     )
                     return
+                says = PROFILES[cell["profile"]].get("first_start_prints")
+                if says and "first_argv" not in caught:
+                    caught["first_argv"] = caught["argv"]
+                    kw = {k: v for k, v in kw.items() if k != "cwd"}
+                    super().__init__(
+                        [sys.executable, "-c", f"print({says!r}); raise SystemExit(1)"], *pa, **kw
+                    )
+                    return
                 if first_start and first_start.pop():
                     kw = {k: v for k, v in kw.items() if k != "cwd"}
                     super().__init__([sys.executable, "-c", "raise SystemExit(1)"], *pa, **kw)
@@ -2912,6 +2920,14 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             return True
 
         B._wait_for_health = _log_was_read
+    if PROFILES[cell["profile"]].get("first_start_prints"):
+
+        def _first_start_ends(self, *x, **k):
+            self._process.wait(30)
+            self._stdout_thread.join(30)
+            return False
+
+        B._wait_for_health = _first_start_ends
     if first_start:
 
         def _start_failed(self, *x, **k):
@@ -3363,6 +3379,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         torch_device = _torch_device(),
         env_removed = caught.get("env_removed"),
         droppable_load_mode = list(backend._fit_load_mode_flags),
+        first_argv = caught.get("first_argv"),
         retry_argv = caught.get("retry_argv"),
         retry_env_added = caught.get("retry_env_added"),
         retry_via_start = caught.get("retry_via_start"),

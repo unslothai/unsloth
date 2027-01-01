@@ -34,6 +34,10 @@ def _card(
     return {"cuda_card": (name, cc), "width": 8, "total_mib": 8188, "free_mib": free, **more}
 
 
+def _rtx3070(**more):
+    return _card("NVIDIA GeForce RTX 3070", "8.6", 7500, width = 16, **more)
+
+
 SAME = {
     "other_card": ("cuda-linux|" + Q3, _card("NVIDIA GeForce RTX 4060 Laptop GPU")),
     "slow_link": ("cuda-linux|" + Q3, _card(width = 4)),
@@ -51,6 +55,15 @@ SAME = {
     "lends_nothing": ("cuda-linux|" + Q3, _card(env = {"LLAMA_KV_LEND": "0"})),
     "shares_buffers": ("cuda-linux|" + Q3, _card(env = {"LLAMA_SHARE_COMPUTE_BUFFERS": "1"})),
     "build_without_lending": ("cuda-linux|" + Q3, _card(lib_without = ["LLAMA_KV_LEND"])),
+    # Set in the settings panel, which compares the launch with Auto's.
+    "set_ctx": ("cuda-linux|" + Q3, _card(ctx = 65536)),
+    "set_ctx_3070": ("cuda-linux|" + Q3, _rtx3070(ctx = 32768)),
+    "set_ctx_3070_long": ("cuda-linux|" + Q3, _rtx3070(ctx = 65536)),
+    "set_ubatch_2048": ("cuda-linux|" + Q3, _card(n_ubatch = 2048)),
+    "set_ubatch_512": ("cuda-linux|" + Q3, _rtx3070(n_ubatch = 512)),
+    "set_batch": ("cuda-linux|" + Q3, _card(n_batch = 2048)),
+    "set_mmap": ("cuda-linux|" + Q3, _card(load_mode = "mmap")),
+    "set_mlock": ("cuda-linux|" + Q3, _rtx3070(load_mode = "mlock")),
     "two_chats": ("cuda-linux|" + Q3, _card(n_parallel = 2)),
 }
 
@@ -64,12 +77,17 @@ FASTER = {
 }
 
 
+OOM = "ggml_backend_cuda_buffer_type_alloc_buffer: failed to allocate CUDA0 buffer: out of memory"
+
+
 @pytest.fixture(scope = "module")
 def plans(tmp_path_factory):
     profiles = {"ink8_" + k: p for k, (_c, p) in SAME.items()}
     profiles |= {"ink8_" + k: p for k, p in FASTER.items()}
     cells = {k: f"{c}|ink8_{k}" for k, (c, _p) in SAME.items()}
     cells |= {k: f"cuda-linux|{Q3}|ink8_{k}" for k in FASTER}
+    profiles["ink8_failed"] = _card(first_start_prints = OOM)
+    cells["failed"] = f"cuda-linux|{Q3}|ink8_failed"
     variants = [
         (list(cells.values()), env, RELEASE)
         for env in (
@@ -106,3 +124,13 @@ def test_every_other_launch_stays(plans, name):
     assert now["error"] is None
     assert H.summary(now) == H.summary(old) and now["env_added"] == old["env_added"]
     assert "LLAMA_MOE_LAYER_MAJOR_LOOP" not in now["env_added"]
+
+
+def test_after_a_failed_start_the_launch_is_the_former_one(plans):
+    now, old, _ = plans
+    failed = now["failed"]
+    assert H.flag(failed["first_argv"], "--ubatch-size") == "2048"
+    assert H.summary(failed) == H.summary(old["rtx_4060"])
+    assert "LLAMA_MOE_LAYER_MAJOR_LOOP" not in failed["env_added"]
+    # Without the larger steps nothing new happens after a failed start.
+    assert H.flag(old["failed"]["argv"], "--moe-cache-mib") in (None, "0")
