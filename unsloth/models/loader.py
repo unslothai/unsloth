@@ -3218,39 +3218,46 @@ class FastLanguageModel(FastLlamaModel):
             print(f"Unsloth: Could not patch bitsandbytes for torch.compile - {e}")
 
         _allow_perblock_checkpoint(model_config)
-        model, tokenizer = _loads_a_lora(is_peft)(dispatch_model.from_pretrained)(
-            model_name = model_name,
-            max_seq_length = max_seq_length,
-            dtype = _get_dtype(dtype),
-            load_in_4bit = load_in_4bit_kwargs,
-            token = token,
-            device_map = device_map,
-            device_map_planner_kwargs = device_map_planner_kwargs,
-            rope_scaling = rope_scaling,
-            fix_tokenizer = fix_tokenizer,
-            model_patcher = dispatch_model,
-            tokenizer_name = tokenizer_name,
-            trust_remote_code = trust_remote_code,
-            revision = model_revision,
-            tokenizer_revision = _revision_for_tokenizer_repo(
-                tokenizer_name, model_name, old_model_name, adapter_commit, model_revision, is_peft
-            ),
-            fast_inference = fast_inference,
-            gpu_memory_utilization = gpu_memory_utilization,
-            float8_kv_cache = float8_kv_cache,
-            random_state = random_state,
-            max_lora_rank = max_lora_rank,
-            disable_log_stats = disable_log_stats,
-            load_in_fp8 = load_in_fp8,
-            # resize_token_embeddings below replaces the embedding and its hooks: only an explicit request offloads.
-            offload_embedding = (
-                False
-                if resize_model_vocab is not None and offload_embedding == OFFLOAD_EMBEDDING_AUTO
-                else offload_embedding
-            ),
-            *args,
-            **kwargs,
-        )
+        with _loads_a_lora(is_peft):
+            model, tokenizer = dispatch_model.from_pretrained(
+                model_name = model_name,
+                max_seq_length = max_seq_length,
+                dtype = _get_dtype(dtype),
+                load_in_4bit = load_in_4bit_kwargs,
+                token = token,
+                device_map = device_map,
+                device_map_planner_kwargs = device_map_planner_kwargs,
+                rope_scaling = rope_scaling,
+                fix_tokenizer = fix_tokenizer,
+                model_patcher = dispatch_model,
+                tokenizer_name = tokenizer_name,
+                trust_remote_code = trust_remote_code,
+                revision = model_revision,
+                tokenizer_revision = _revision_for_tokenizer_repo(
+                    tokenizer_name,
+                    model_name,
+                    old_model_name,
+                    adapter_commit,
+                    model_revision,
+                    is_peft,
+                ),
+                fast_inference = fast_inference,
+                gpu_memory_utilization = gpu_memory_utilization,
+                float8_kv_cache = float8_kv_cache,
+                random_state = random_state,
+                max_lora_rank = max_lora_rank,
+                disable_log_stats = disable_log_stats,
+                load_in_fp8 = load_in_fp8,
+                # resize_token_embeddings below replaces the embedding and its hooks: only an explicit request offloads.
+                offload_embedding = (
+                    False
+                    if resize_model_vocab is not None
+                    and offload_embedding == OFFLOAD_EMBEDDING_AUTO
+                    else offload_embedding
+                ),
+                *args,
+                **kwargs,
+            )
         _record_modelscope_repo_id(model, modelscope_repo_id, modelscope_dir)
         _record_hub_location(
             model, kwargs.get("cache_dir"), kwargs.get("subfolder"), kwargs.get("variant")
