@@ -156,6 +156,14 @@ def _touched(meta: dict[str, Any]) -> float:
         return 0.0
 
 
+def _saved_at(meta: dict[str, Any]) -> float:
+    """When a transcript took the recording. Uploading the file again moves only touched_at."""
+    if meta.get("kept") is not True:
+        return 0.0
+    saved = meta.get("kept_at")
+    return float(saved) if isinstance(saved, (int, float)) else _touched(meta)
+
+
 def _seconds(meta: dict[str, Any]) -> float:
     try:
         return max(0.0, float(meta["duration_s"]))
@@ -176,7 +184,8 @@ def hold(input_id: str, kept: bool) -> None:
     path = _sidecar(inputs_dir(), input_id)
     meta = _read_sidecar(path)
     if meta is not None and (meta.get("kept") is True) is not kept:
-        _write_json(path, {**meta, "kept": kept, "touched_at": _now()})
+        now = _now()
+        _write_json(path, {**meta, "kept": kept, "kept_at": now, "touched_at": now})
 
 
 def _record(input_id: str, meta: dict[str, Any]) -> dict[str, Any]:
@@ -767,6 +776,7 @@ def _stat(path: Path) -> tuple[int, float]:
 class _Recording:
     id: str
     touched: float
+    saved: float
     bytes: int
     now: float
     longest_run: float
@@ -792,7 +802,7 @@ class _Recording:
     def in_use(self, copy: Path, mtime: float) -> bool:
         if not self.now - self.longest_run < mtime <= self.now + _IN_USE_SECONDS:
             return False
-        return mtime > self.touched or self.touched > self.now or copy in _SHARED
+        return mtime > self.saved or self.saved > self.now or copy in _SHARED
 
     def taken_again(self) -> bool:
         return any(self.in_use(copy, _mtime(copy)) for copy, _ in self.idle)
@@ -878,7 +888,7 @@ def sweep(
             touched, size = _touched(meta), _size(directory / f"{input_id}.wav")
             if kept:
                 longest_run = _IN_USE_SECONDS + _seconds(meta)
-                recording = _Recording(input_id, touched, size, now, longest_run)
+                recording = _Recording(input_id, touched, _saved_at(meta), size, now, longest_run)
                 for copy in copies:
                     recording.add(copy)
                 recordings.append(recording)
@@ -1010,7 +1020,7 @@ def resolve_voice(ref: dict[str, Any]) -> Source:
 
 def _unsaved_run(source: Source, used: float) -> bool:
     meta = _read_sidecar(_sidecar(source.path.parent, source.id)) or {}
-    return used > _touched(meta)
+    return used > _saved_at(meta)
 
 
 def prepared_path(
