@@ -40,11 +40,12 @@ class _Nvml:
         held,
         padding = 0,
         instance = gpu_holders._NVML_NO_INSTANCE,
+        graphics = True,
     ):
         self.instance = instance
         self.rows = [*held.items(), *((900_000 + i, 0) for i in range(padding))]
         self.nvmlDeviceGetComputeRunningProcesses_v3 = self._list
-        self.nvmlDeviceGetGraphicsRunningProcesses_v3 = self._list
+        self.nvmlDeviceGetGraphicsRunningProcesses_v3 = self._list if graphics else lambda *_a: 3
 
     def _list(self, _handle, count, rows):
         room, count._obj.value = count._obj.value, len(self.rows)
@@ -114,6 +115,10 @@ def card(request, monkeypatch, tmp_path):
 
 def test_a_program_that_stays_costs_one_short_read(card):
     assert card({OTHER: 6_000}, [9_700]) == (9_700, [0.25])
+
+
+def test_a_card_without_a_list_of_graphics_programs(card):
+    assert card({OTHER: 6_000}, [9_700], graphics = False) == (9_700, [0.25])
 
 
 def test_a_program_that_is_leaving_is_waited_for(card):

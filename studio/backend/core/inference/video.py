@@ -9151,8 +9151,8 @@ def _stream_encoder_for_clip(
         if residency.release("a clip that does not fit beside them") <= 0:
             return False
         landed = _floors(True)
-        if landed is None:
-            residency.restore("a move that freed nothing")
+        if landed is None or not fits(*landed):
+            residency.restore("a move that freed too little")
             return False
         floor, decode_floor = landed
         setattr(pipe, _ENCODER_STREAMED_ATTR, True)

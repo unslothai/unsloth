@@ -208,13 +208,16 @@ def test_a_streamed_group_frees_its_joined_rows(int8_attention):
     merged = G.merge_payloads(parts)
     rows = weakref.ref(merged[0])
     attn.__dict__[F._QKV_ATTR] = (*parts, merged)
+    block = torch.nn.Sequential(attn)
+    if int8_attention:  # the fused kernels of a 40 series block hold the rows too
+        block.__dict__[F._step.REC_QKV] = (merged[0], merged[1])
     del merged
 
     def offload_():
         for m, (q, s) in zip(parts, host):
             m.weight.qdata, m.weight.scale = q, s
 
-    group = types.SimpleNamespace(modules = [torch.nn.Sequential(attn)], offload_ = offload_)
+    group = types.SimpleNamespace(modules = [block], offload_ = offload_)
     group._unsloth_streamed_hooks = (None, offload_)
     dm._release_group(group)
     assert (rows() is None) is int8_attention
