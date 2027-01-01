@@ -483,6 +483,8 @@ class _MappedFile:
 
     def __init__(self, path: str, end_bytes: int) -> None:
         self._metadata, self._tensors = _mapped_tensors(path, end_bytes = end_bytes)
+        from .damaged_files import _safetensors_bytes
+        self.end_bytes = os.path.getsize(path) - _safetensors_bytes(path)
 
     def __enter__(self) -> "_MappedFile":
         return self
@@ -505,14 +507,38 @@ class _MappedFile:
 
 
 def open_tensors(path: str) -> Any:
-    """``safe_open`` on the CPU, also for a file with a few bytes after its last tensor, which that refuses."""
-    from .damaged_files import MAX_END_BYTES, has_end_bytes
-
-    if has_end_bytes(path):
-        return _MappedFile(path, MAX_END_BYTES)
+    """``safe_open`` on the CPU; a file it refuses only for a few bytes after the last tensor opens without them."""
     from safetensors import safe_open
+    try:
+        return safe_open(path, framework = "pt", device = "cpu")
+    except Exception:  # noqa: BLE001 - raised again unless the end bytes explain it
+        from .damaged_files import MAX_END_BYTES, has_end_bytes
 
-    return safe_open(path, framework = "pt", device = "cpu")
+        if not has_end_bytes(path):
+            raise
+        opened = _MappedFile(path, MAX_END_BYTES)
+        from loggers import get_logger
+
+        get_logger(__name__).info(
+            "safetensors.end_bytes: %s has %d bytes after its last tensor, left out",
+            os.path.basename(path),
+            opened.end_bytes,
+        )
+        return opened
+
+
+def load_tensors(path: str) -> dict:
+    """``load_file`` on the CPU, with the same exception."""
+    from safetensors.torch import load_file
+
+    try:
+        return load_file(path)
+    except Exception:  # noqa: BLE001 - raised again unless the end bytes explain it
+        from .damaged_files import has_end_bytes
+        if not has_end_bytes(path):
+            raise
+    with open_tensors(path) as handle:
+        return {key: handle.get_tensor(key) for key in handle.keys()}
 
 
 def load_prequant_safetensors(

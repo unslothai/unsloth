@@ -952,7 +952,7 @@ def build_vae(
     dtype: Any,
     logger: Any = None,
 ) -> Any:
-    from .prequant_safetensors import open_tensors
+    from .prequant_safetensors import load_tensors
 
     name = os.path.basename(path)
     header, _ = read_safetensors_header(path)
@@ -965,8 +965,7 @@ def build_vae(
         raise ComponentFileError(
             f"'{name}' is not a VAE this pipeline's {vae_cls.__name__} can load (detected {kind or 'unknown'})"
         )
-    with open_tensors(path) as handle:
-        raw = {k: handle.get_tensor(k) for k in handle.keys() if k not in _NON_WEIGHT_KEYS}
+    raw = {k: v for k, v in load_tensors(path).items() if k not in _NON_WEIGHT_KEYS}
     vae, converted, expected = _fit_vae(name, raw, kind, vae_cls, config)
     state = {}
     for key, tensor in converted.items():

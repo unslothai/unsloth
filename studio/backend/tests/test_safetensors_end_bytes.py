@@ -3,6 +3,10 @@
 
 """Published .safetensors files with a short mark after the last tensor: the library refuses them, Studio reads them."""
 
+import json
+import struct
+import types
+
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -13,7 +17,7 @@ import core.inference.damaged_files as damaged  # noqa: E402
 import core.inference.diffusion_comfy_quant as cq  # noqa: E402
 from core.inference import diffusion_content as dc  # noqa: E402
 from core.inference import video_ltx2, video_ltx25  # noqa: E402
-from core.inference.prequant_safetensors import _mapped_tensors, open_tensors  # noqa: E402
+from core.inference.prequant_safetensors import _mapped_tensors, load_tensors, open_tensors  # noqa: E402
 
 from .test_diffusion_comfy_quant import DIM, GROUP, _conf, _convert, _int8, _save, _sfm, _Tiny  # noqa: E402
 
@@ -98,6 +102,59 @@ def test_a_file_that_is_cut_or_far_too_long_stays_damaged(tmp_path):
         cut.write_bytes(handle.read()[:-5])
     assert "not complete" in damaged.damaged_denoiser_reason(str(cut))
     assert not damaged.has_end_bytes(str(tmp_path / "missing.safetensors"))
+
+
+def _raw(
+    path,
+    entries,
+    data,
+    extra = b"",
+):
+    header = json.dumps(entries).encode()
+    path.write_bytes(struct.pack("<Q", len(header)) + header + data + extra)
+    return str(path)
+
+
+def test_a_file_with_a_gap_or_wrong_sizes_is_not_read(tmp_path):
+    def entry(begin, end, count):
+        return {"dtype": "U8", "shape": [count], "data_offsets": [begin, end]}
+
+    gap = _raw(
+        tmp_path / "gap.safetensors", {"a": entry(0, 4, 4), "b": entry(6, 8, 2)}, b"12345678", MARK
+    )
+    assert not damaged.has_end_bytes(gap)
+    assert "is damaged" in damaged.damaged_denoiser_reason(gap)
+    wrong = _raw(tmp_path / "wrong.safetensors", {"a": entry(0, 4, 3)}, b"1234", MARK)
+    for path in (gap, wrong):
+        for read in (open_tensors, load_tensors):
+            with pytest.raises(Exception):
+                read(path)
+
+
+def test_a_normal_file_stays_with_the_library_and_a_marked_one_is_named_in_the_log(
+    tmp_path, monkeypatch
+):
+    import loggers
+
+    said = []
+    monkeypatch.setattr(
+        loggers,
+        "get_logger",
+        lambda *_a: types.SimpleNamespace(info = lambda t, *a: said.append(t % a)),
+    )
+    checked = []
+    real = damaged.has_end_bytes
+    monkeypatch.setattr(damaged, "has_end_bytes", lambda p: checked.append(p) or real(p))
+    tensors = {"a": torch.arange(4.0)}
+    plain = _save(tmp_path / "plain.safetensors", tensors)
+    with open_tensors(plain) as handle:
+        assert type(handle).__name__ == "safe_open"
+    assert torch.equal(load_tensors(plain)["a"], tensors["a"]) and not checked and not said
+    marked = _marked(_save(tmp_path / "marked.safetensors", tensors))
+    assert torch.equal(load_tensors(marked)["a"], tensors["a"])
+    assert said == [
+        f"safetensors.end_bytes: marked.safetensors has {len(MARK)} bytes after its last tensor, left out"
+    ]
 
 
 def test_the_other_readers_of_a_single_file(tmp_path):

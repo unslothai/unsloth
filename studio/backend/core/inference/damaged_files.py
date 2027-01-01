@@ -37,7 +37,8 @@ def _size(count: int) -> str:
     return f"{value:.1f} GB"
 
 
-def _safetensors_bytes(path: str) -> int:
+def _safetensors_spans(path: str) -> tuple[int, list]:
+    """Where the tensors begin, and (start, end) of each one after that."""
     with open(path, "rb") as f:
         head = f.read(8)
         if len(head) < 8:
@@ -48,16 +49,23 @@ def _safetensors_bytes(path: str) -> int:
         raw = f.read(n)
     if len(raw) < n:
         if raw[:1] == b"{":
-            return 8 + n
+            return 8 + n, []
         raise _Unreadable
     try:
         payload = json.loads(raw.decode("utf-8"))
-        ends = [
-            int(entry["data_offsets"][1]) for key, entry in payload.items() if key != "__metadata__"
+        spans = [
+            (int(entry["data_offsets"][0]), int(entry["data_offsets"][1]))
+            for key, entry in payload.items()
+            if key != "__metadata__"
         ]
     except (AttributeError, IndexError, KeyError, TypeError, ValueError, RecursionError) as exc:
         raise _Unreadable from exc
-    return 8 + n + max(ends, default = 0)
+    return 8 + n, spans
+
+
+def _safetensors_bytes(path: str) -> int:
+    start, spans = _safetensors_spans(path)
+    return start + max((end for _begin, end in spans), default = 0)
 
 
 def _gguf_bytes(path: str) -> int:
@@ -108,7 +116,7 @@ def _damage(path: str, size: int) -> Optional[str]:
         have, want = _size(size), _size(needed)
         parts = f"only {have} of {want} are here" if have != want else "its end is missing"
         return f"'{name}' is not complete: {parts}. {_AGAIN}"
-    if 0 < size - needed <= MAX_END_BYTES and not gguf:
+    if size > needed and not gguf and has_end_bytes(path):
         return (
             f"'{name}' has {size - needed} extra bytes at its end, and the reader for this kind of file refuses "
             "them. They are usually part of the published file, so a new download does not help: pick another "
@@ -144,11 +152,17 @@ def damaged_file_reason(path: Optional[str]) -> Optional[str]:
 
 
 def has_end_bytes(path: str) -> bool:
-    """A whole .safetensors file with a few bytes after its last tensor; ``open_tensors`` reads it."""
+    """A whole .safetensors file, no gap between its tensors, with a few bytes after the last one."""
     if not str(path).lower().endswith((".safetensors", ".sft")):
         return False
     try:
-        return 0 < os.path.getsize(path) - _safetensors_bytes(str(path)) <= MAX_END_BYTES
+        start, spans = _safetensors_spans(str(path))
+        at = 0
+        for begin, end in sorted(spans):
+            if begin != at or end < begin:
+                return False
+            at = end
+        return bool(spans) and 0 < os.path.getsize(path) - start - at <= MAX_END_BYTES
     except (OSError, ValueError, MemoryError):
         return False
 
