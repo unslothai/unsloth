@@ -45,6 +45,7 @@ import threading
 import weakref
 from utils.account_context import account_thread, current_account, current_account_id, run_as
 from utils.code_integrity import refused_library_message
+from utils.paths.relocations import save_failure
 import time
 import types
 from dataclasses import dataclass, field
@@ -21284,6 +21285,7 @@ class VideoBackend:
         reference_image_size: Optional[str] = None,
         flow_shift: Optional[float] = None,
         audio_flow_shift: Optional[float] = None,
+        sampler: Optional[str] = None,
         continuation_video: Optional[str] = None,
         continuation_keep: Optional[str] = None,
         video_id: Optional[str] = None,
@@ -21578,6 +21580,7 @@ class VideoBackend:
                 guidance = guidance,
                 guidance_2 = guidance_2,
                 seed = seed,
+                sampler = sampler,
                 _resolved_inputs = resolved_inputs,
                 cancel_event = run_cancel,
                 live_preview = live_preview,
@@ -21753,6 +21756,7 @@ class VideoBackend:
                     "flow_shift": result.get("flow_shift"),
                     "applied_flow_shift": result.get("applied_flow_shift"),
                     "audio_flow_shift": result.get("audio_flow_shift"),
+                    "sampler": result.get("sampler"),
                     "model": result["repo_id"],
                     # Engaged values, so recipes keep the precision after unload.
                     "model_kind": result.get("model_kind"),
@@ -21773,11 +21777,12 @@ class VideoBackend:
             )
         except Exception as exc:  # noqa: BLE001 -- disk failure must reach the poller
             logger.error("video.persist_failed: %s", exc)
-            _record_outcome("Failed to save the generated video.")
+            said = save_failure("video", "videos", exc)
+            _record_outcome(said)
             self._finish_generate_job(
                 job_token = job_token,
                 cancel_event = cancel_event,
-                error = "Failed to save the generated video.",
+                error = said,
             )
             return
         _record_outcome()
@@ -21957,9 +21962,10 @@ class VideoBackend:
             )
         except Exception as exc:  # noqa: BLE001 -- disk failure must reach the poller
             logger.error("video.persist_failed: %s", exc)
-            _record("Failed to save the generated video.")
+            said = save_failure("video", "videos", exc)
+            _record(said)
             with self._lock:
-                self._settle_rider_locked(rider, error = "Failed to save the generated video.")
+                self._settle_rider_locked(rider, error = said)
             return
         _record()
         with self._lock:
@@ -22470,6 +22476,7 @@ class VideoBackend:
         reference_image_size: Optional[str] = None,
         flow_shift: Optional[float] = None,
         audio_flow_shift: Optional[float] = None,
+        sampler: Optional[str] = None,
         continuation_video: Optional[str] = None,
         continuation_keep: Optional[str] = None,
         cancel_event: Optional[threading.Event] = None,
@@ -22661,6 +22668,7 @@ class VideoBackend:
                         conditioning = conditioning,
                         flow_shift = shift,
                         dmd_timesteps = dmd_ts,
+                        sampler = sampler,
                         live_preview = live_preview,
                         cancel = cancel,
                     )
