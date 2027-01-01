@@ -1932,6 +1932,7 @@ pythonpath = ["."]
 markers = [
     "gpu: needs a real accelerator, and usually downloads a checkpoint to use it",
     "slow: minutes rather than seconds, and covered again more cheaply elsewhere",
+    "on_request: a slow run that CI leaves out although its own -m takes slow tests; -m 'slow or not slow' runs it",
     "reads_real_pip_config: opts out of the hermetic pip config stub, for the few tests that drive that read themselves",
     "native_mxc: needs native Windows, the pinned Microsoft WXC executable, and a working MXC ProcessContainer backend",
 ]

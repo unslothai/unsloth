@@ -1156,6 +1156,9 @@ _FLUX2_NATIVE = re.compile(
 )
 
 
+_FLUX2_LAST_NORM = "diffusion_model.final_layer.adaLN_modulation."
+
+
 def _flux2_prefixed(key: str) -> str:
     name = key.removeprefix("base_model.model.")
     if _FLUX2_OWN.match(name):
@@ -1181,8 +1184,10 @@ def _flux2_names(path: str, family: Optional[str], layers: Optional[dict]) -> Op
         or any(k.endswith(".alpha") or ".lora_down." in k for k in native)
         # saved settings name the layers as the file does: diffusers finds none of them after it renamed the layers
         or (native and _rewrite_metadata(path))
+        or any(k.startswith(_FLUX2_LAST_NORM) for k in native)
     ):
         return None
+    import torch
     from diffusers.loaders.lora_conversion_utils import (
         _convert_non_diffusers_flux2_lora_to_diffusers,
     )
@@ -1195,6 +1200,10 @@ def _flux2_names(path: str, family: Optional[str], layers: Optional[dict]) -> Op
     converted = {k: state.pop(k) for k in list(state) if k.startswith("diffusion_model.")}
     if converted:
         converted = _convert_non_diffusers_flux2_lora_to_diffusers(converted)
+        # diffusers' whole-model loader swaps these halves; its LoRA converter does not.
+        for key in ("transformer.norm_out.linear.lora_B.weight", "norm_out.linear.lora_B.weight"):
+            if key in converted:
+                converted[key] = torch.cat(converted[key].chunk(2)[::-1])
     twice = sorted(state.keys() & converted.keys())
     if twice:
         raise LoraFileError(f"LoRA key {twice[0]} names a layer another key already adapts")

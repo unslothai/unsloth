@@ -13,6 +13,7 @@ from typing import Optional
 import torch
 import torch.nn as nn
 
+from ..utils.packing import hooks_that_step_wait
 from ._compute_device import compute_device
 
 
@@ -150,7 +151,8 @@ def _warm_up(model, amp_dtype) -> None:
             with torch.autocast(device.type, dtype = amp_dtype, enabled = amp_dtype is not None):
                 h = model.encoder(input_ids = ids, attention_mask = mask).last_hidden_state
             if h.requires_grad:
-                h.float().sum().backward()
+                with hooks_that_step_wait(params):
+                    h.float().sum().backward()
     finally:
         model.train(training)
         for p, g in zip(params, grads):

@@ -24,6 +24,7 @@ import sqlite3
 import stat
 import threading
 import time
+import uuid
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
@@ -637,6 +638,15 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         row[1] for row in conn.execute("PRAGMA table_info(scan_folders)").fetchall()
     }:
         conn.execute("ALTER TABLE scan_folders ADD COLUMN recursive INTEGER NOT NULL DEFAULT 0")
+    conn.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS linked_datasets (
+            id TEXT PRIMARY KEY,
+            path TEXT NOT NULL UNIQUE {collation},
+            created_at REAL NOT NULL
+        )
+        """
+    )
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS chat_projects (
@@ -2768,6 +2778,28 @@ def remove_scan_folder(id: int) -> bool:
         return cursor.rowcount > 0
     finally:
         conn.close()
+
+
+def list_linked_datasets() -> list[dict]:
+    rows = _shared_read_rows("SELECT id, path, created_at FROM linked_datasets", ())
+    return [dict(row) for row in rows]
+
+
+def link_dataset(path: str) -> None:
+    with closing(get_connection()) as conn:
+        conn.execute(
+            "INSERT INTO linked_datasets (id, path, created_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(path) DO UPDATE SET created_at = excluded.created_at",
+            (f"linked:{uuid.uuid4().hex}", path, time.time()),
+        )
+        conn.commit()
+
+
+def unlink_dataset(id: str) -> bool:
+    with closing(get_connection()) as conn:
+        cursor = conn.execute("DELETE FROM linked_datasets WHERE id = ?", (id,))
+        conn.commit()
+        return cursor.rowcount > 0
 
 
 _SURROGATE = re.compile("[\ud800-\udfff]")

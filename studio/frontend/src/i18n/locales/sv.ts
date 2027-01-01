@@ -1380,6 +1380,7 @@ export const sv = {
     cancel: "Avbryt",
     close: "Stäng",
     delete: "Ta bort",
+    remove: "Ta bort",
     discard: "Kassera",
     done: "Klar",
     error: "Fel",
@@ -5898,13 +5899,13 @@ export const sv = {
       streaming: {
         label: "Aktivera strömning",
         description:
-          "Strömma Hugging Face-textdatauppsättningar i stället för att hämta dem.",
+          "Läs textdatauppsättningar från Hugging Face eller lokala filer under träningen, i stället för att först hämta eller förbereda alla data.",
         unavailable: "Strömning är inte tillgängligt. Så här aktiverar du det:",
         completionsUnavailable:
           "Inte tillgängligt när strömning av datauppsättning är aktiverad.",
         blockers: {
           source:
-            "Använd en Hugging Face-datauppsättning (inte en lokal uppladdning eller S3-källa).",
+            "Använd en Hugging Face-datauppsättning eller en lokal datauppsättning (inte en S3-källa).",
           maxSteps:
             "Ange Maxsteg > 0 – strömmande datauppsättningar har ingen känd längd.",
           trainOnCompletions: "Stäng av ”Endast assistentslutföranden”.",
@@ -5947,6 +5948,17 @@ export const sv = {
       endPlaceholder: "Slut",
       clear: "Rensa",
       dropFileOrClick: "Släpp filen eller klicka för att ladda upp",
+      addLocalLabel: "Använd en lokal fil eller mapp",
+      dropOrChoose: "Släpp eller välj en fil eller mapp",
+      inPlaceDetails:
+        "Används där den ligger, utan kopia och oavsett storlek. PDF, DOCX och TXT är inte färdiga träningsdataset, så konvertera dem först i Learning Recipes.",
+      chooseFolder: "Välj en mapp",
+      chooseTitle: "Välj ett dataset",
+      chooseConfirm: "Välj",
+      chooseEvalFile: "Välj utvärderingsfil",
+      chooseLargeFile: "Välj {file} här för att använda den utan kopia.",
+      datasetAdded: "Dataset tillagt",
+      usedInPlace: "{file} används där den ligger. Inget kopierades.",
       uploadDetails: "Uppladdningsinformation",
       uploadDetailsTooltip:
         "Upp till {limit} per fil. PDF, DOCX och TXT är inte färdiga datauppsättningar för träning, så konvertera dem först i Lärrecept.",
