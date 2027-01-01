@@ -496,7 +496,9 @@ def test_autoinject_overlap_only_after_budget_cuts(rag_conn, monkeypatch, revers
 @pytest.mark.parametrize("filename, mark", [("parts.csv", ","), ("parts.xlsx", " | ")])
 @pytest.mark.parametrize("reverse", [False, True])
 def test_autoinject_sends_shared_table_rows_once(rag_conn, monkeypatch, filename, mark, reverse):
-    rows = [mark.join([f"part{i}", f"A{i % 9}", str(i * 3), "" if i % 4 else "ok"]) for i in range(90)]
+    rows = [
+        mark.join([f"part{i}", f"A{i % 9}", str(i * 3), "" if i % 4 else "ok"]) for i in range(90)
+    ]
     rows[70] = rows[2]
     page = "\n".join([mark.join(["Part", "Bin", "Pieces", "State"]), *rows])
     page = page if mark == "," else f"Sheet: Store\n{page}"
