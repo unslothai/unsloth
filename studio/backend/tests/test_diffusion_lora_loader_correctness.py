@@ -419,7 +419,6 @@ def test_training_dropout_stays_off_during_inference(tmp_path, family, factory, 
         assert torch.equal(first, layer(x))
         assert torch.equal(before, torch.get_rng_state())
         torch.testing.assert_close(first, want)
-    # the fused LoRA paths and two-GPU renders refuse anything else
     assert type(layer.lora_dropout["style"]) is torch.nn.Identity
 
 
