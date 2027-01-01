@@ -72122,7 +72122,10 @@ class LlamaCppBackend:
                         )
                     )
                     _projector_costs_ctx = (
-                        0 < _projector_today.ctx < _KV_STEP_AUTO_TARGET_CTX
+                        # Without a finished plan _kv_bytes may not exist.
+                        _mm_may_go_to_ram
+                        and not use_fit
+                        and 0 < _projector_today.ctx < _KV_STEP_AUTO_TARGET_CTX
                         and _kv_bytes(int(_projector_today.ctx / _MMPROJ_KEEPS_CTX_SHARE))
                         - _kv_bytes(_projector_today.ctx)
                         <= mmproj_size * self._MMPROJ_VRAM_SAFETY
