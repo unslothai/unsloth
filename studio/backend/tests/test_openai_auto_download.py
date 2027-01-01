@@ -471,7 +471,7 @@ def test_files_of_another_model_need_no_room(hub, monkeypatch):
     monkeypatch.setattr(
         auto_dl, "_enough_disk", lambda need: (needs.append(need) or need < 1000, 0)
     )
-    monkeypatch.setattr(auto_dl, "_shared_bytes", lambda *_args: needs[0] - 1)
+    monkeypatch.setattr(auto_dl, "_shared_files", lambda *_args: {"x.gguf": needs[0] - 1})
     assert _run("unsloth/x-GGUF:UD-Q4_K_XL").code == "model_downloading"
     assert len(hub["started"]) == 1 and needs[1:] == [1]
 

@@ -110,20 +110,38 @@ _LOAD = textwrap.dedent(
     import sys
     sys.path.insert(0, sys.argv[1])
     from core.inference import llama_cpp
-    llama_cpp.download_free_bytes = lambda _path: int(sys.argv[2])
-    llama_cpp._resolve_variant_gguf_files = lambda *_args: (sys.argv[4], sys.argv[5:])
+    from core.inference.engram_tables import EngramTable
+    kind, room, repo, *names = sys.argv[2:]
+    llama_cpp.download_free_bytes = lambda _path: int(room)
+    llama_cpp._resolve_variant_gguf_files = lambda *_args: (names[0], names[1:])
+    if kind == "stopped":
+        def stopped(*_args, **_kwargs):
+            raise RuntimeError("Cancelled")
+        llama_cpp.hf_hub_download_with_xet_fallback = stopped
     backend = llama_cpp.LlamaCppBackend()
-    print("LOADED", backend._download_gguf(
-        hf_repo = sys.argv[3], hf_variant = "Q4_K_M", allow_smaller_fallback = False))
+    if names[1:]:
+        path = backend._download_gguf(
+            hf_repo = repo, hf_variant = "Q4_K_M", allow_smaller_fallback = False)
+    else:
+        path = backend._download_engram_table(
+            hf_repo = repo, table = EngramTable("Q8_0", names[0], int(room) + 1))
+    print("LOADED", path)
     """
 )
+SHARDS = ["m-Q4_K_M-00001-of-00002.gguf", "m-Q4_K_M-00002-of-00002.gguf"]
+TABLE = ["engram/m-engram-Q8_0.gguf_file"]
+NEW_SHARD = FILES[B]["transformer.safetensors"]
 
 
-@pytest.mark.parametrize("fits", [True, False])
-def test_the_load_of_a_gguf_that_fits_is_not_refused(tmp_path, hub, stored, fits):  # noqa: F811
-    names = ["m-Q4_K_M-00001-of-00002.gguf", "m-Q4_K_M-00002-of-00002.gguf"]
-    new = FILES[B]["transformer.safetensors"]
-    hub.files[B] = {names[0]: ENCODER, names[1]: new}
+def _load(
+    tmp_path,
+    hub,
+    stored,
+    names,
+    room,
+    kind = "load",
+):  # noqa: F811
+    hub.files[B] = dict(zip(names, [ENCODER, NEW_SHARD]))
     env = {k: v for k, v in os.environ.items() if not k.startswith(("HF_", "HUGGING", "UNSLOTH_"))}
     env.update(
         HF_ENDPOINT = hub.url,
@@ -134,29 +152,66 @@ def test_the_load_of_a_gguf_that_fits_is_not_refused(tmp_path, hub, stored, fits
         UNSLOTH_STUDIO_HOME = str(tmp_path / "studio"),
         NO_PROXY = "127.0.0.1",
     )
-    room = len(new) + (1000 if fits else -1)
-    done = subprocess.run(
-        [sys.executable, "-c", _LOAD, str(_BACKEND_DIR), str(room), B, *names],
+    return subprocess.run(
+        [sys.executable, "-c", _LOAD, str(_BACKEND_DIR), kind, str(room), B, *names],
         env = env,
         capture_output = True,
         text = True,
         timeout = 300,
     )
+
+
+@pytest.mark.parametrize("fits", [True, False])
+def test_the_load_of_a_gguf_that_fits_is_not_refused(tmp_path, hub, stored, fits):  # noqa: F811
+    done = _load(tmp_path, hub, stored, SHARDS, len(NEW_SHARD) + (1000 if fits else -1))
     if fits:
         assert done.returncode == 0, done.stderr[-3000:]
         loaded = Path(done.stdout.split("LOADED", 1)[1].strip())
         assert loaded.read_bytes() == ENCODER
-        assert (loaded.parent / names[1]).read_bytes() == new
-        assert _fetched(hub) == len(new)
+        assert (loaded.parent / SHARDS[1]).read_bytes() == NEW_SHARD
+        assert _fetched(hub) == len(NEW_SHARD)
     else:
         assert "Not enough disk space" in done.stderr
         assert _fetched(hub) == 0 and not _blobs(stored)
 
 
-def test_an_api_download_that_fits_is_not_refused(window):
-    from core.inference import openai_auto_download
+@pytest.mark.parametrize("names", [SHARDS, TABLE])
+def test_a_stopped_load_takes_its_links_back(tmp_path, hub, stored, names):  # noqa: F811
+    room = len(NEW_SHARD) + 1000 if names is SHARDS else len(ENCODER) - 1
+    done = _load(tmp_path, hub, stored, names, room, kind = "stopped")
+    assert "GgufDownloadCancelled" in done.stderr, done.stderr[-3000:]
+    assert not _blobs(stored)
+
+
+@pytest.mark.parametrize("left", [True, False])
+@pytest.mark.parametrize("names", [SHARDS, TABLE])
+def test_a_link_without_a_snapshot_needs_no_room(tmp_path, hub, stored, names, left):  # noqa: F811
+    if left:
+        blob = stored / "models--Org--Family-Base" / "blobs" / _sha(ENCODER)
+        blob.parent.mkdir(parents = True)
+        kept = stored / "models--Org--Family-Turbo" / "blobs" / _sha(ENCODER)
+        blob.symlink_to(os.readlink(kept))
+    room = len(NEW_SHARD) + 1000 if names is SHARDS else len(ENCODER) - 1
+    done = _load(tmp_path, hub, stored, names, room)
+    assert done.returncode == 0, done.stderr[-3000:]
+    assert Path(done.stdout.split("LOADED", 1)[1].strip()).read_bytes() == ENCODER
+    assert _fetched(hub) == (len(NEW_SHARD) if names is SHARDS else 0)
+
+
+def test_an_api_download_that_fits_is_not_refused(window, monkeypatch):
+    from core.inference import openai_auto_download as auto
+    from hub.utils import download_registry
 
     files = [ExpectedFile(name, len(data), _sha(data)) for name, data in FILES[B].items()]
     plan = SimpleNamespace(expected_files = tuple(files))
-    assert openai_auto_download._shared_bytes(B, plan, None) == SHARED
-    assert openai_auto_download._shared_bytes(B, None, None) == 0
+    linked = auto._shared_files(B, plan, None)
+    assert sum(linked.values()) == SHARED
+    assert auto._shared_files(B, None, None) == {}
+    partial = {_sha(ENCODER): 500, _sha(NEW_SHARD): 300}
+    monkeypatch.setattr(
+        download_registry,
+        "existing_blob_bytes",
+        lambda _type, _repo, hashes: sum(partial.get(sha, 0) for sha in hashes),
+    )
+    assert auto._remaining_bytes(B, plan, SIZE) == SIZE - 800
+    assert auto._remaining_bytes(B, plan, SIZE, linked) == SIZE - SHARED - 300

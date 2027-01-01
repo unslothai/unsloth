@@ -151,11 +151,11 @@ def link_stored_files(
 
 def link_files_for_a_load(
     repo_id: str, names: Iterable[str], root: Path, hf_token: Optional[str]
-) -> list[Path]:
-    """For a load that fetches its own files and found too little room for them."""
+) -> tuple[list[Path], int]:
+    """For a load that found too little room: the links made, and the bytes of these files that are here now."""
     try:
         if not stored_sizes(root):
-            return []
+            return [], 0
         from huggingface_hub import get_hf_file_metadata, get_paths_info, hf_hub_url
         from hub.utils.download_manifest import ExpectedFile
         from hub.utils.hf_tokens import call_hub_with_anonymous_retry as ask
@@ -167,14 +167,17 @@ def link_files_for_a_load(
         ]
     except Exception as exc:  # noqa: BLE001
         logger.info("the common store is not counted for %s: %s", repo_id, exc)
-        return []
-    return link_stored_files(
+        return [], 0
+    linked = link_stored_files(
         "model",
         repo_id,
         files,
         root,
         head = lambda name: ask(get_hf_file_metadata, hf_token, hf_hub_url(repo_id, name)),
     )
+    # Also a link that an earlier, stopped load or download left without a snapshot.
+    blobs = snapshot_reuse.repo_cache_dir("model", repo_id, root) / "blobs"
+    return linked, sum(file.size for file in files if (blobs / file.sha256).exists())
 
 
 def _in_a_snapshot(blob: Path) -> bool:

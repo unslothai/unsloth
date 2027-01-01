@@ -47749,6 +47749,7 @@ class LlamaCppBackend:
                 return cached_main
 
         all_gguf_files = [gguf_filename] + gguf_extra_shards
+        linked: list[Path] = []
         try:
             from huggingface_hub import get_paths_info, try_to_load_from_cache
 
@@ -47759,6 +47760,7 @@ class LlamaCppBackend:
 
             # Count only bytes still to download, or cached large models fail on low disk.
             already_cached_bytes = 0
+            not_cached = set(all_gguf_files)
             offline = hf_env_offline()
             # Offline split sets are reusable only when every shard shares a snapshot.
             split_needs_refetch = bool(offline and not force and gguf_extra_shards)
@@ -47791,6 +47793,7 @@ class LlamaCppBackend:
                             on_disk = 0
                         if on_disk >= p.size:
                             already_cached_bytes += p.size
+                            not_cached.discard(p.path)
 
             total_download_bytes = max(0, total_bytes - already_cached_bytes)
 
@@ -47798,10 +47801,10 @@ class LlamaCppBackend:
                 Path(download_cache_dir).mkdir(parents = True, exist_ok = True)
                 free_bytes = download_free_bytes(download_cache_dir)
                 if total_download_bytes > free_bytes and not force:
-                    linked = link_files_for_a_load(
-                        hf_repo, all_gguf_files, Path(download_cache_dir), hf_token
+                    linked, here = link_files_for_a_load(
+                        hf_repo, not_cached, Path(download_cache_dir), hf_token
                     )
-                    total_download_bytes -= sum(blob.stat().st_size for blob in linked)
+                    total_download_bytes -= here
                     if total_download_bytes > free_bytes:
                         unlink_stored_files(linked, Path(download_cache_dir))
 
@@ -47894,6 +47897,7 @@ class LlamaCppBackend:
                     cache_dir = download_cache_dir,
                 )
         except Exception as e:
+            unlink_stored_files(linked, Path(download_cache_dir))
             if isinstance(e, GgufDownloadCancelled):
                 raise
             if isinstance(e, RuntimeError) and "Cancelled" in str(e):
@@ -48375,9 +48379,12 @@ class LlamaCppBackend:
             return cached
         Path(cache_dir).mkdir(parents = True, exist_ok = True)
         free_bytes = download_free_bytes(cache_dir)
-        if table.size_bytes > free_bytes and not link_files_for_a_load(
-            hf_repo, [table.filename], Path(cache_dir), hf_token
-        ):
+        linked, here = [], 0
+        if table.size_bytes > free_bytes:
+            linked, here = link_files_for_a_load(
+                hf_repo, [table.filename], Path(cache_dir), hf_token
+            )
+        if table.size_bytes > free_bytes and not here:
             raise RuntimeError(
                 f"Not enough disk space to download the {table.precision} Engram table "
                 f"({table.size_bytes / 1e9:.1f} GB needed, {free_bytes / 1e9:.1f} GB free "
@@ -48400,6 +48407,7 @@ class LlamaCppBackend:
                 cache_dir = cache_dir,
             )
         except Exception as e:
+            unlink_stored_files(linked, Path(cache_dir))
             if isinstance(e, GgufDownloadCancelled):
                 raise
             if isinstance(e, RuntimeError) and "Cancelled" in str(e):
