@@ -473,6 +473,7 @@ async def load_video_model_gated(
         _route_nvfp4_request,
     )
 
+    allow_network = user_initiated and not request.local_files_only
     _refuse_disabled_nvfp4_request(request)
     if account_access.managed_account():
         await asyncio.to_thread(account_access.require_media_references, request)
@@ -483,7 +484,7 @@ async def load_video_model_gated(
         request = request.model_copy(
             update = {"hf_token": account_access.account_hf_token(request.hf_token)}
         )
-    await _refuse_disabled_nvfp4_checkpoint(request, user_initiated)
+    await _refuse_disabled_nvfp4_checkpoint(request, allow_network)
     asked = request.model_copy()
     request, nvfp4_route = await _route_nvfp4_request(
         request, "video", user_initiated = user_initiated
@@ -553,7 +554,7 @@ async def load_video_model_gated(
             if sole is not None:
                 request.gguf_filename = sole
                 kind = resolve_video_model_kind(sole, None)
-        kind = await _fill_default_gguf(request, kind, local_files_only = not user_initiated)
+        kind = await _fill_default_gguf(request, kind, local_files_only = not allow_network)
         # Validate cheaply BEFORE touching the GPU so an unloadable pick can't evict chat then 400.
         fam = await asyncio.to_thread(
             backend.validate_load_request,
@@ -608,7 +609,7 @@ async def load_video_model_gated(
                 memory_mode = request.memory_mode,
                 gpu_ordinal = gpu_ordinal,
                 hf_token = request.hf_token,
-                local_files_only = not user_initiated,
+                local_files_only = not allow_network,
             )
             if shortfall:
                 raise RuntimeError(shortfall)
@@ -620,7 +621,7 @@ async def load_video_model_gated(
             request.model_path,
             request.gguf_filename,
             request.hf_token,
-            user_initiated,
+            allow_network,
         )
         # Before chat is evicted: a Nano load without guardrail access would otherwise download ~33 GB first.
         await asyncio.to_thread(
@@ -629,11 +630,9 @@ async def load_video_model_gated(
             kind,
             request.model_path,
             request.hf_token,
-            not user_initiated,
+            not allow_network,
         )
-        may_download = (
-            user_initiated and not request.local_files_only and not hub_reachability.offline_mode()
-        )
+        may_download = allow_network and not hub_reachability.offline_mode()
         await asyncio.to_thread(
             files_not_here.refuse_too_large,
             lambda: backend.memory_refusal_before_unload(
@@ -722,7 +721,7 @@ async def load_video_model_gated(
                 request.model_path,
                 display_repo_id = request.display_repo_id,
                 # A load nobody asked for may not reach the hub.
-                local_files_only = not user_initiated or request.local_files_only,
+                local_files_only = not allow_network,
                 gguf_filename = request.gguf_filename,
                 base_repo = request.base_repo,
                 family_override = request.family_override,

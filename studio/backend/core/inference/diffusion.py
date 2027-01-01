@@ -9550,8 +9550,8 @@ class DiffusionBackend:
             prefer_ungated_mirror(base, hf_token), hf_token, _base_manifest_name(fam)
         )
         # FLUX.2 size check, before teardown: needs the UPSTREAM base, as size tables key on vendor ids; fails open.
-        assert_flux2_pick_compatible(fam, repo_id, gguf_filename, base, hf_token)
-        assert_flux3_pick_compatible(fam, repo_id, gguf_filename, hf_token)
+        assert_flux2_pick_compatible(fam, repo_id, gguf_filename, base, hf_token, allow_network)
+        assert_flux3_pick_compatible(fam, repo_id, gguf_filename, hf_token, allow_network)
         refusal = _single_file_refusal(fam, repo_id, gguf_filename, hf_token, allow_network)
         if refusal:
             raise ValueError(refusal)
@@ -10510,7 +10510,12 @@ class DiffusionBackend:
                     )
             # A direct begin_load skips the route preflights; keep this before _prefetch_files and the unload.
             assert_flux2_pick_compatible(
-                fam, kwargs["repo_id"], kwargs.get("gguf_filename"), base, kwargs.get("hf_token")
+                fam,
+                kwargs["repo_id"],
+                kwargs.get("gguf_filename"),
+                base,
+                kwargs.get("hf_token"),
+                allow_network = not local_files_only,
             )
             assert_flux3_pick_compatible(
                 fam,

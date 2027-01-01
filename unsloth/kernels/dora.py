@@ -993,6 +993,7 @@ def patch_peft_dora_factored_norm():
         return False
     if getattr(forward, "_unsloth_factored_norm", False):
         return True
+    takes = getattr(forward, "_unsloth_takes_layer", None)
 
     @functools.wraps(forward)
     def dora_forward(
@@ -1006,8 +1007,8 @@ def patch_peft_dora_factored_norm():
         base_result = None,
         **kwargs,
     ):
-        if self._buffers.get("unsloth_dora_parts") is not None:
-            # Studio keeps the norm of this image layer ready: below would unpack its weight at every call.
+        # Studio keeps the norm of a quantized image layer ready: below would unpack its weight at every call.
+        if takes is not None and takes(self, base_layer, base_result):
             return forward(
                 self,
                 x,
