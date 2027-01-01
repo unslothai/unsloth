@@ -402,6 +402,33 @@ def test_checkpoint_buffers_are_left_alone(room, tmp_path, monkeypatch, pool, ca
         torch.testing.assert_close(x.grad, 2 * x.detach())
 
 
+@pytest.mark.parametrize("error", [None, KeyboardInterrupt, ValueError])
+@pytest.mark.parametrize("live", [True, False])
+def test_a_plain_training_keeps_the_gradients_of_a_graph_from_before(
+    room, tmp_path, monkeypatch, pool, live, error
+):
+    empty, x = _held_bytes(pool), torch.randn(4, 64, requires_grad = True)
+    if live:
+        outer = pool.unsloth_offloaded_gradient_checkpoint(lambda t: t * t, x, use_reentrant = True)
+    model, layers = _smart_model(pool)
+    real, calls = layers[2].self_attn.forward, []
+
+    def forward(*args, **kwargs):
+        calls.append(1)
+        if error is not None and len(calls) == 3:
+            raise error("stopped")
+        return real(*args, **kwargs)
+
+    layers[2].self_attn.forward = forward
+    with contextlib.nullcontext() if error is None else pytest.raises(error):
+        _train(tmp_path, False, monkeypatch, model = model)
+    if live:
+        outer.sum().backward()
+        torch.testing.assert_close(x.grad, 2 * x.detach())
+    elif error is KeyboardInterrupt:
+        assert _held_bytes(pool) <= empty and pool.CURRENT_GC_INDEX == 0
+
+
 @pytest.mark.parametrize("graph", ["finished", "pending", "retained"])
 def test_checkpoint_buffers_of_a_live_graph_stay(pool, graph):
     empty = _held_bytes(pool)

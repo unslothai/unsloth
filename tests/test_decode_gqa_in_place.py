@@ -121,8 +121,12 @@ def test_bsz1_decode_does_not_materialise_kv_per_query_head():
     assert repeated == [], repeated
 
 
+@pytest.mark.parametrize("slow_half", [False, True])
 @pytest.mark.parametrize("L", [5, 16, 21])
-def test_gqa_helpers_write_into_head_layout_buffers(L):
+def test_gqa_helpers_write_into_head_layout_buffers(monkeypatch, L, slow_half):
+    monkeypatch.setattr(
+        llama, "SLOW_HALF_CARDS", {torch.empty(1).device.index} if slow_half else set()
+    )
     # 5: shorter than one aligned block; 16: aligned; 21: aligned prefix plus a remainder.
     torch.manual_seed(0)
     bsz, M = 2, 32
