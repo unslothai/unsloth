@@ -637,9 +637,9 @@ class BenchmarkTrafficMiddleware:
                         _lease["expires"] = time.monotonic() + LEASE_TTL_SECONDS
                 if not current:
                     from starlette.responses import JSONResponse
-                    await JSONResponse({"detail": "The benchmark lost its lease."}, status_code = 409)(
-                        scope, receive, send
-                    )
+                    await JSONResponse(
+                        {"detail": "The benchmark lost its lease."}, status_code = 409
+                    )(scope, receive, send)
                     return
             # Uncredentialed calls go on to the route's own 401.
             if path.rstrip("/") in LOAD_PATHS and _carries_bearer_credentials(scope, path):
