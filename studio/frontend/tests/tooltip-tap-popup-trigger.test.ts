@@ -53,7 +53,6 @@ const tag = (tagName: string, more: More = {}) => ({
 });
 const control = {} as Element;
 
-// 29491: a tap on Generate only showed its tooltip, the form was never sent.
 test("a tap goes through where the browser acts on the click", () => {
   const form = {};
   assert.equal(actsOnClick(tag("BUTTON", { type: "submit", form })), true);

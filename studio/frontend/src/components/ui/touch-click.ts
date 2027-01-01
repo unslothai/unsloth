@@ -25,9 +25,7 @@ type Acting = Pick<Element, "tagName" | "getAttribute" | "contains" | "closest">
   control?: Element | null;
 };
 
-/** A click here does more than its own handler: a link opens, a form is sent, a Radix menu item is chosen. */
 export function actsOnClick(element: Acting | null): boolean {
-  // The trigger can be text inside the item: a prevented click still bubbles to it.
   if (element?.closest('button, [role^="menuitem"]')?.matches('[role^="menuitem"]')) return true;
   switch (element?.tagName.toUpperCase()) {
     case "A":
@@ -35,7 +33,6 @@ export function actsOnClick(element: Acting | null): boolean {
     case "BUTTON":
       return Boolean(element.form) && element.type !== "button";
     case "LABEL":
-      // A label beside its control may be there for its help tooltip, as in auto-compact-control.
       return Boolean(element.control && element.contains(element.control));
     case "INPUT":
     case "SUMMARY":
