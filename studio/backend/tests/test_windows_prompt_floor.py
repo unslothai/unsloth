@@ -102,6 +102,7 @@ def test_nemochonk_on_a_16gb_card_drafts_beside_the_expert_cache(tmp_path):
     count = {"constants": {"_NEMOCHONK_WIN16_FILES": ["ud-q4_k_xl", "q8_0"]}}
     cards = {
         "timed": {**timed, **count},
+        "no pictures": {**timed, **count, "disable_vision": True},
         "larger": timed,
         "typed": {**timed, **count, "extra_args": ["-c", "65536"]},
         **{
@@ -125,11 +126,14 @@ def test_nemochonk_on_a_16gb_card_drafts_beside_the_expert_cache(tmp_path):
     hidden = 15172 - 14469 + lc._CUDA_CONTEXT_MIB + round(lc._CUDA_CONTEXT_MIB_PER_SM * 84)
     assert "--model-draft" in argv and "--moe-cache-mib" in argv and "--model-draft" not in before
     assert harness.flag(argv, "-c") == harness.flag(before, "-c")
-    assert abs(float(_fit_target(argv)) - 1884 - hidden) <= 1
+    text = new[cells["no pictures"]][2]
+    assert "--mmproj" in argv and "--mmproj" not in text
+    assert abs(float(_fit_target(argv)) - 1884 - 224 - hidden) <= 1
+    assert abs(float(_fit_target(text)) - 1884 - hidden) <= 1
     assert abs(int(env[FLOOR]) - 636 - hidden) <= 1
     assert env["LLAMA_MOE_PROMPT_LEND_FLOOR_MIB"] == env[FLOOR]
     assert dict(lc._NEMOCHONK_WIN16_SETS).items() <= env.items()
-    for card in list(cards)[1:]:
+    for card in list(cards)[2:]:
         assert new[cells[card]][1:] == old[cells[card]][1:], card
 
 
