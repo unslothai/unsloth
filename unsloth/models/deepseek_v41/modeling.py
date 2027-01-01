@@ -1999,7 +1999,11 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
         # By name: unsloth_zoo's compiler re-creates these classes.
         lineage = {c.__name__ for c in cls.__mro__}
         # transformers looks the rename of the head up by class name, so a subclass needs its own entry.
-        if has_core_model_loading() and "DeepseekV41ForCausalLM" in lineage:
+        if (
+            has_core_model_loading()
+            and "DeepseekV41ForCausalLM" in lineage
+            and cls.__name__ not in ("DeepseekV41ForCausalLM", "DeepseekV41TextForCausalLM")
+        ):
             _register_conversions(cls.__name__)
         if released and not released_needs_conversion():
             if not _register_conversions():

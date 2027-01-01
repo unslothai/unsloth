@@ -622,13 +622,14 @@ def test_released_fp4_experts_stay_mxfp4_packed(tmp_path, monkeypatch, capsys):
     from safetensors import safe_open
     from transformers import PreTrainedModel
 
+    # Once the renames are registered, transformers 5 saves `.ffn.`.
     dense_save = dsv41.zoo_saves_mxfp4_dense()
     packed.save_pretrained(tmp_path / "saved")
     keys = set()
     for f in os.listdir(tmp_path / "saved"):
         if f.endswith(".safetensors"):
             with safe_open(os.path.join(tmp_path / "saved", f), "pt") as h:
-                keys |= set(h.keys())
+                keys |= {k.replace(".ffn.", ".mlp.") for k in h.keys()}
     blocks_key = "model.layers.0.mlp.experts.gate_up_blocks"
     assert (blocks_key not in keys) if dense_save else (blocks_key in keys)
     assert is_mxfp4_expert_param(experts.gate_up_proj)
@@ -646,7 +647,7 @@ def test_released_fp4_experts_stay_mxfp4_packed(tmp_path, monkeypatch, capsys):
     for f in os.listdir(tmp_path / "saved_packed"):
         if f.endswith(".safetensors"):
             with safe_open(os.path.join(tmp_path / "saved_packed", f), "pt") as h:
-                keys |= set(h.keys())
+                keys |= {k.replace(".ffn.", ".mlp.") for k in h.keys()}
     assert blocks_key in keys and "model.layers.0.mlp.experts.gate_up_proj" not in keys
     again = load(tmp_path / "saved_packed")
     assert is_mxfp4_expert_param(again.model.layers[0].mlp.experts.gate_up_proj)
