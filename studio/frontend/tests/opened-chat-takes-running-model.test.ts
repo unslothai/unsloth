@@ -285,6 +285,7 @@ async function keeps({ pick, loaded, forceReload = true, keep = true, status, se
   };
   const scope = {
     adoptOnly: false,
+    leftAccount: () => false,
     modelId: pick.id,
     loadPath: pick.path ?? pick.id,
     ggufVariant: pick.quant,
