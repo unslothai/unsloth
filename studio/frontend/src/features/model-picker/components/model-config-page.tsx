@@ -314,6 +314,10 @@ import {
 } from "./numeric-value-input";
 
 const ROW_CLASS = "config-row flex min-h-8 items-center justify-between gap-3";
+// For selects that show the value in use: once the label's longest word no longer fits beside one, it drops below.
+const WRAP_ROW_CLASS =
+  "config-row flex min-h-8 flex-wrap items-center justify-between gap-x-0.5 gap-y-1.5";
+const WRAP_ROW_LABEL_CLASS = "flex min-w-0 grow basis-[min-content] items-center gap-1.5";
 const LABEL_CLASS =
   "min-w-0 truncate text-ui-13 font-medium leading-[1.25] tracking-nav text-foreground";
 const LABEL_CLASS_WRAP =
@@ -1009,8 +1013,8 @@ function GpuMemorySettings({
   };
   return (
     <>
-      <div className={isDiffusion ? "hidden" : ROW_CLASS}>
-        <div className="flex min-w-0 items-center gap-1.5">
+      <div className={isDiffusion ? "hidden" : WRAP_ROW_CLASS}>
+        <div className={WRAP_ROW_LABEL_CLASS}>
           <span className={LABEL_CLASS_WRAP}>{t("modelConfigPage.gpuMemory.label")}</span>
           <InfoHint>
             <div className="flex flex-col gap-1.5">
@@ -1047,7 +1051,7 @@ function GpuMemorySettings({
             animateRadius={false}
             icon={ChevronDownStandardIcon}
             iconClassName="size-3.5"
-            className={SELECT_TRIGGER_CLASS}
+            className={`${SELECT_TRIGGER_CLASS} ml-auto`}
           >
             <SelectValue />
           </SelectTrigger>
@@ -2609,8 +2613,8 @@ function GgufAdvancedSettings({
 
       {!isDiffusion && (
       <AdvancedGroup title={t("modelConfigPage.groups.speed")}>
-      <div className={ROW_CLASS}>
-        <div className="flex min-w-0 items-center gap-1.5">
+      <div className={WRAP_ROW_CLASS}>
+        <div className={WRAP_ROW_LABEL_CLASS}>
           <span className={LABEL_CLASS_WRAP}>{t("modelConfigPage.speculative.label")}</span>
           <InfoHint>
             {t("modelConfigPage.speculative.ggufHint")}
@@ -2639,7 +2643,7 @@ function GgufAdvancedSettings({
             animateRadius={false}
             icon={ChevronDownStandardIcon}
             iconClassName="size-3.5"
-            className={SELECT_TRIGGER_CLASS}
+            className={`${SELECT_TRIGGER_CLASS} ml-auto`}
           >
             <SelectValue />
           </SelectTrigger>
