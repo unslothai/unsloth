@@ -96,8 +96,9 @@ def test_launch_lines(tmp_path):
     for cell in SAME:
         assert off[cell][2] == on[cell][2], cell
         assert off[cell][0]["env_added"] == on[cell][0]["env_added"], cell
-    for cell, ctx in ((LONG, "131072"), *((cell, "32768") for cell in SHORT)):
+    for cell, ctx in ((LONG, "131072"), (SHORT[0], "65536"), (SHORT[1], "32768")):
         want = list(off[cell][2])
+        want[want.index("-c") + 1] = ctx  # with the drafter a 32 GB PC gets 65,536
         want[want.index("--fit-target") + 1] = str(lc._QWEN4_SMALL_CACHE_FIT_TARGET_MIB)
         at = want.index("--spec-type")
         assert want[at + 1] == "none", cell

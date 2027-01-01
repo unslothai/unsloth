@@ -6,6 +6,8 @@
 import _launch_plan_harness as H
 import pytest
 
+pytestmark = pytest.mark.xdist_group("launch_plan_qwen4_12gb_32gb_ram_context")
+
 CASES = {  # profile: (free MiB, more of the profile, context)
     "idle": (11600, {}, "65536"),
     "desk": (10300, {}, "65536"),
