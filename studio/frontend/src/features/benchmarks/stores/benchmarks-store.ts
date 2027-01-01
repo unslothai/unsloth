@@ -91,6 +91,10 @@ interface BenchmarksState {
 let controller: AbortController | null = null;
 // Set before the lease round trip, so a second Run click in it doesn't race for its own lease.
 let starting = false;
+// Only the latest list request may publish, minus rows deleted since it started.
+let pendingList: Set<string> | null = null;
+// A failed final save leaves the only complete copy in this tab for export.
+const unsaved = new WeakSet<BenchRun>();
 
 /** Saves collapse to one in flight plus one pending, so a fast sweep never queues a save per token. */
 function makeSaver(): {
@@ -173,23 +177,46 @@ export const useBenchmarksStore = create<BenchmarksState>()(
             : [...s.disabled, label],
         })),
       refreshRuns: async () => {
+        const deleted = new Set<string>();
+        pendingList = deleted;
         try {
           const runs = await listBenchRuns();
-          set({ runs, runsLoaded: true });
+          if (pendingList !== deleted) return;
+          const visible = runs.filter((r) => !deleted.has(r.id));
+          const ids = new Set(visible.map((r) => r.id));
+          set((s) => {
+            // Another tab may have finished a partial run or deleted it.
+            const loaded = { ...s.loaded };
+            for (const [id, run] of Object.entries(loaded)) {
+              if ((!ids.has(id) || !run.finishedAt) && !unsaved.has(run)) delete loaded[id];
+            }
+            const id = s.selectedRunId;
+            return {
+              runs: visible, runsLoaded: true, loaded,
+              selectedRunId: id && (ids.has(id) || loaded[id]) ? id : null,
+            };
+          });
         } catch (err) {
+          if (pendingList !== deleted) return;
           set({
             runsLoaded: true,
             error: err instanceof Error ? err.message : String(err),
           });
+        } finally {
+          if (pendingList === deleted) pendingList = null;
         }
       },
       selectRun: async (id) => {
         set({ selectedRunId: id });
         if (!id || get().loaded[id]) return;
+        const summary = get().runs.find((r) => r.id === id);
+        if (!summary) return;
         try {
           const run = await getBenchRun(id);
+          if (!get().runs.includes(summary)) return;
           set((s) => ({ loaded: { ...s.loaded, [id]: run } }));
         } catch (err) {
+          if (!get().runs.includes(summary)) return;
           set({ error: err instanceof Error ? err.message : String(err) });
         }
       },
@@ -212,6 +239,7 @@ export const useBenchmarksStore = create<BenchmarksState>()(
           set({ error });
           return;
         }
+        pendingList?.add(id);
         set((s) => {
           const loaded = { ...s.loaded };
           delete loaded[id];
@@ -353,6 +381,7 @@ export const useBenchmarksStore = create<BenchmarksState>()(
               await save.drain();
               saved = await saveBenchRun(run);
             } catch (err) {
+              unsaved.add(run);
               set({
                 error: `The run finished but could not be saved: ${err instanceof Error ? err.message : String(err)}`,
               });
