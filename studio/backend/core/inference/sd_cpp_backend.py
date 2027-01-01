@@ -3200,6 +3200,7 @@ class _NativeRedraw:
     # The picture and its mask at their own size, to put back outside the mask.
     kept: Any = None
     kept_mask: Any = None
+    follow_tone: bool = False
 
     @property
     def size(self) -> tuple[int, int]:
@@ -3215,8 +3216,10 @@ class _NativeRedraw:
     def finish(self, image: Any) -> Any:
         if self.kept is None:
             return image
-        from core.inference.diffusion_mask import blur_mask, overlay_with_mask
+        from core.inference.diffusion_mask import blur_mask, keep_outside_mask, overlay_with_mask
 
+        if self.follow_tone:
+            return keep_outside_mask(image, self.kept, self.kept_mask, True)
         soft = blur_mask(self.kept_mask, self.mask_blur)
         return overlay_with_mask(image, self.kept, soft, self.kept_mask)
 
@@ -3227,6 +3230,36 @@ def _extend_blur(mask: Any) -> int:
     kept = ImageOps.invert(mask).getbbox()
     short = min(kept[2] - kept[0], kept[3] - kept[1]) if kept else 0
     return min(64, round(short * 0.05))
+
+
+# How many sides may grow with the canvas as reference. It makes the seam fainter.
+_REFERENCE_EXTENDS = (
+    2,  # left and right
+    1,  # left or right alone
+)
+
+
+def _widened_sides(mask: Any) -> int:
+    """1 or 2 when the picture grows to the left and right only, else 0."""
+    kept = mask.convert("L").point(lambda value: 255 * (value < 128)).getbbox()
+    if not kept or kept[1] > 0 or kept[3] < mask.height:
+        return 0
+    return (kept[0] > 0) + (kept[2] < mask.width)
+
+
+def _extend_reference(fam: Any, redraw: _NativeRedraw) -> Optional[bytes]:
+    from core.inference.diffusion_flux3 import FLUX3_KLEIN_FAMILY_NAME
+
+    if fam.name != FLUX3_KLEIN_FAMILY_NAME:
+        return None
+    if _widened_sides(redraw.kept_mask) not in _REFERENCE_EXTENDS:
+        return None
+    from PIL import Image
+
+    from core.inference.diffusion_flux3_redraw import extend_reference_size
+
+    small = redraw.source.resize(extend_reference_size(*redraw.size), Image.LANCZOS)
+    return _png_bytes(small)
 
 
 _REDRAW_STRENGTH = {"img2img": 0.75, "inpaint": 1.0, "upscale": 0.35}
@@ -3250,12 +3283,16 @@ def _upscale_sigmas(shift: Optional[float], steps: int, strength: float) -> Opti
     return left and [*(shift * u / (1.0 + (shift - 1.0) * u) for u in left), 0.0]
 
 
-def _png_data_url(image: Any) -> str:
+def _png_bytes(image: Any) -> bytes:
     import io
 
     buf = io.BytesIO()
     image.save(buf, format = "PNG", compress_level = 1)
-    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+    return buf.getvalue()
+
+
+def _png_data_url(image: Any) -> str:
+    return "data:image/png;base64," + base64.b64encode(_png_bytes(image)).decode("ascii")
 
 
 def _native_redraw(
@@ -5014,10 +5051,15 @@ def _request_ref_image_args(
     ref_pngs: Optional[list[bytes]],
     width: int = 0,
     height: int = 0,
+    redrawing: bool = False,
 ) -> Optional[str]:
     from core.inference.diffusion_flux3 import is_flux3_family, reference_matches
 
     pngs, size = ref_pngs or [], (int(width), int(height))
+    if pngs and redrawing:
+        # sd.cpp enlarges the small canvas to 1 MP otherwise, which costs time and copies its border.
+        ref_width, ref_height = struct.unpack(">II", pngs[0][16:24])
+        return f"vae_input_max_pixels={ref_width * ref_height}"
     area = size[0] * size[1]
     if pngs and area > 1024 * 1024 and state.family.name == "flux.1-kontext":
         # sd.cpp reads the photo at 1 MP at most, which puts it small into the corner of a larger output.
@@ -7068,8 +7110,13 @@ class SdCppDiffusionBackend:
                         width,
                         height,
                     )
-                    if extending and redraw.mask is not None and mask_blur is None:
-                        redraw = replace(redraw, mask_blur = _extend_blur(redraw.kept_mask))
+                    if extending and redraw.mask is not None:
+                        if mask_blur is None:
+                            redraw = replace(redraw, mask_blur = _extend_blur(redraw.kept_mask))
+                        reference = _extend_reference(state.family, redraw)
+                        if reference is not None:
+                            ref_pngs = [reference]
+                            redraw = replace(redraw, follow_tone = mask_blur is None)
                     if diffusion_bg_compile.auxiliary():
                         # The Detailer feathers its crops itself.
                         redraw = replace(redraw, kept = None)
@@ -7171,6 +7218,9 @@ class SdCppDiffusionBackend:
                     }
 
                 text = _qwen_nfc_prompt(state, prompt)
+                if redraw is not None and ref_pngs:
+                    from core.inference.diffusion_flux3_redraw import EXTEND_TASK
+                    text = EXTEND_TASK + text
                 negative = _qwen_nfc_prompt(state, negative_prompt)
                 layers = _layer_count(state.family) or None
                 finished = finished_images.current()
@@ -7525,7 +7575,9 @@ class SdCppDiffusionBackend:
                     qwen_image_layers = layers,
                     hires = hires_payload,
                     extra_sample_args = _request_extra_sample_args(state),
-                    ref_image_args = _request_ref_image_args(state, ref_pngs, width, height),
+                    ref_image_args = _request_ref_image_args(
+                        state, ref_pngs, width, height, redrawing = redraw is not None
+                    ),
                     vae_tile = _vae_tile(state, state.server, out_w, out_h, bool(ref_pngs)),
                     preview = SERVER_PREVIEW_MODE if show_preview else None,
                     **redraw_fields,
