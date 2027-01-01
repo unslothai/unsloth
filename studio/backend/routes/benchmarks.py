@@ -10,7 +10,7 @@ import threading
 import time
 from typing import Any, Callable, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import ConfigDict, Field
 
 from auth.authentication import authenticated_via_api_key, get_current_subject
@@ -26,6 +26,8 @@ MAX_RUNS_LISTED = 200
 # so this outlasts a throttled renewal; a closed tab still frees the GPU within a few minutes.
 LEASE_TTL_SECONDS = 150
 
+# Serialize a late save with deletion without holding the inference lock during SQLite I/O.
+_run_write_lock = threading.Lock()
 _lease_lock = threading.Lock()
 _lease: Optional[dict[str, Any]] = None
 # Admitted loads still running, by lease header: a new lease waits them out.
@@ -152,16 +154,36 @@ def put_run(
     run_id: str,
     run: BenchmarkRun,
     current_subject: str = Depends(get_current_subject),
+    holder: Optional[str] = Header(default = None, alias = "X-Unsloth-Bench-Lease"),
 ):
     if run.id != run_id:
         raise HTTPException(status_code = 400, detail = "ID mismatch")
-    return upsert_run(run.model_dump())
+    with _run_write_lock:
+        if holder is not None and run.kind == "sweep":
+            with _lease_lock:
+                if not _lease or _lease["holder"] != holder:
+                    raise HTTPException(status_code = 409, detail = "The sweep lost its lease.")
+                writer = _lease.get("writer")
+                if writer and writer.get("deleted"):
+                    raise HTTPException(status_code = 409, detail = "This run was deleted.")
+                _lease["writer"] = {"key": (current_subject, run_id)}
+        return upsert_run(run.model_dump())
 
 
 @router.delete("/runs/{run_id}", status_code = 204)
 def remove_run(run_id: str, current_subject: str = Depends(get_current_subject)):
-    if not delete_run(run_id):
-        raise HTTPException(status_code = 404, detail = "Benchmark run not found")
+    with _run_write_lock:
+        with _lease_lock:
+            writer = _lease and _lease.get("writer")
+            if not writer or writer["key"] != (current_subject, run_id):
+                writer = None
+            elif not writer.get("deleted") and _lease["expires"] > time.monotonic():
+                raise HTTPException(status_code = 409, detail = "This benchmark is still running.")
+        if not delete_run(run_id):
+            raise HTTPException(status_code = 404, detail = "Benchmark run not found")
+        if writer:
+            # A heartbeat can resume this lease to restore Chat, but cannot revive this run.
+            writer["deleted"] = True
 
 
 class BenchmarkLease(BaseModel):
@@ -267,6 +289,7 @@ def _claim_lease(lease: BenchmarkLease) -> Optional[int]:
             "kind": lease.kind,
             "expires": now + LEASE_TTL_SECONDS,
             "outside": outside,
+            "writer": _lease.get("writer") if _lease and _lease["holder"] == lease.holder else None,
         }
     return outside
 
@@ -623,6 +646,23 @@ class BenchmarkTrafficMiddleware:
             if path.rstrip("/").endswith("/unload") and _holder_is_loading(holder):
                 await self.app(scope, receive, send)
                 return
+            # A suspended tab can resume ahead of its heartbeat. If another load
+            # displaced its lease, neither sample the replacement nor restore over it.
+            if (
+                holder is not None
+                and path.rstrip("/") in ("/api/inference/load", "/v1/chat/completions")
+                and _carries_bearer_credentials(scope, path)
+            ):
+                with _lease_lock:
+                    current = _lease and _lease["holder"] == holder
+                    if current:
+                        _lease["expires"] = time.monotonic() + LEASE_TTL_SECONDS
+                if not current:
+                    from starlette.responses import JSONResponse
+                    await JSONResponse({"detail": "The benchmark lost its lease."}, status_code = 409)(
+                        scope, receive, send
+                    )
+                    return
             # Uncredentialed calls go on to the route's own 401.
             if path.rstrip("/") in LOAD_PATHS and _carries_bearer_credentials(scope, path):
                 if refused := await _admit_load_in_turn(holder):

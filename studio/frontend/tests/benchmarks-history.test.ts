@@ -126,3 +126,83 @@ for (const status of [204, 503]) {
     assert.equal(store.getState(), current);
   });
 }
+
+test("a delayed History refresh cannot restore a deleted row or lose a newly saved run", async () => {
+  let finish!: (response: Response) => void;
+  let firstRequest = true;
+  const { store, first, other, run } = history(async () => {
+    if (!firstRequest) return new Response(null, { status: 204 });
+    firstRequest = false;
+    return new Promise<Response>((resolve) => { finish = resolve; });
+  });
+  const saved = run("saved", "Gamma", "kv");
+  const refresh = store.getState().refreshRuns();
+  await store.getState().deleteRun(first.id);
+  finish(Response.json({ runs: [saved, first, other] }));
+  await refresh;
+  assert.deepEqual(store.getState().runs.map((r) => r.id), ["saved", "other"]);
+});
+
+for (const status of [200, 404]) {
+  test("a late detail " + status + " after deletion leaves History alone", async () => {
+    let finish!: (response: Response) => void;
+    let calls = 0;
+    const { store, first, other } = history(async () => {
+      if (++calls === 2) return new Response(null, { status: 204 });
+      return new Promise<Response>((resolve) => { finish = resolve; });
+    });
+    store.setState({ loaded: { other } });
+    const detail = store.getState().selectRun(first.id);
+    await store.getState().deleteRun(first.id);
+    finish(Response.json(first, { status }));
+    await detail;
+    assert.deepEqual(store.getState().loaded, { other });
+    assert.equal(store.getState().error, null);
+  });
+}
+
+test("the newer History refresh wins if requests finish in reverse order", async () => {
+  let finish!: (response: Response) => void;
+  let calls = 0;
+  const { store, first, other } = history(async () => {
+    if (++calls === 2) return Response.json({ runs: [other] });
+    return new Promise<Response>((resolve) => { finish = resolve; });
+  });
+  const earlier = store.getState().refreshRuns();
+  await store.getState().refreshRuns();
+  finish(Response.json({ runs: [first, other] }));
+  await earlier;
+  assert.deepEqual(store.getState().runs, [other]);
+});
+
+test("a peer finishing a run invalidates partial details before export", async () => {
+  const { store, first, other } = history(async () => Response.json({ runs: [first, other] }));
+  store.setState({ loaded: { first: { ...first, finishedAt: null }, other } });
+  await store.getState().refreshRuns();
+  assert.equal(store.getState().selectedRunId, first.id);
+  assert.deepEqual(store.getState().loaded, { other });
+});
+
+test("a peer deletion removes the stale selection and cached details", async () => {
+  const { store, other } = history(async () => Response.json({ runs: [other] }));
+  await store.getState().refreshRuns();
+  assert.equal(store.getState().selectedRunId, null);
+  assert.deepEqual(store.getState().loaded, { other });
+});
+
+test("a late partial detail cannot replace a peer's finished run", async () => {
+  let finish!: (response: Response) => void;
+  let calls = 0;
+  const { store, first } = history(async () => {
+    if (++calls === 1) return new Promise<Response>((resolve) => { finish = resolve; });
+    return Response.json(calls === 2 ? { runs: [first] } : first);
+  });
+  const partial = { ...first, finishedAt: null };
+  store.setState({ loaded: {}, runs: [partial] });
+  const late = store.getState().selectRun(first.id);
+  await store.getState().refreshRuns();
+  await store.getState().selectRun(first.id);
+  finish(Response.json(partial));
+  await late;
+  assert.deepEqual(store.getState().loaded.first, first);
+});

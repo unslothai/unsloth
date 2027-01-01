@@ -43,12 +43,12 @@ export async function getBenchRun(
   return parse<BenchRun>(res, "Reading the benchmark run");
 }
 
-export async function saveBenchRun(run: BenchRun): Promise<BenchRun> {
+export async function saveBenchRun(run: BenchRun, holder: string): Promise<BenchRun> {
   const res = await benchmarkFetch(
     `/api/benchmarks/runs/${encodeURIComponent(run.id)}`,
     {
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Unsloth-Bench-Lease": holder },
       body: JSON.stringify({ kind: "sweep", sweep: run.config.sweep, ...run }),
     },
   );
@@ -60,6 +60,8 @@ export async function deleteBenchRun(id: string): Promise<void> {
     `/api/benchmarks/runs/${encodeURIComponent(id)}`,
     { method: "DELETE" },
   );
+  if (res.status === 409)
+    throw new Error("This benchmark is still running. Stop it or let it finish, then delete it.");
   if (!res.ok && res.status !== 404)
     throw new Error(`Deleting the benchmark run failed (${res.status})`);
 }

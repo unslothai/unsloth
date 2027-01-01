@@ -92,9 +92,13 @@ interface BenchmarksState {
 let controller: AbortController | null = null;
 // Set before the lease round trip, so a second Run click in it doesn't race for its own lease.
 let starting = false;
+// Only the latest list request may publish, minus rows deleted since it started.
+let pendingList: Set<string> | null = null;
+// A failed final save leaves the only complete copy in this tab for export.
+const unsaved = new WeakSet<BenchRun>();
 
 /** Saves collapse to one in flight plus one pending, so a fast sweep never queues a save per token. */
-function makeSaver(): {
+function makeSaver(holder: string): {
   save: (run: BenchRun) => void;
   drain: () => Promise<void>;
 } {
@@ -105,7 +109,7 @@ function makeSaver(): {
       const next = pending;
       pending = null;
       try {
-        await saveBenchRun(next);
+        await saveBenchRun(next, holder);
       } catch {
         // The final save reports; a missed mid-run save is caught by the next one.
       }
@@ -174,23 +178,46 @@ export const useBenchmarksStore = create<BenchmarksState>()(
             : [...s.disabled, label],
         })),
       refreshRuns: async () => {
+        const deleted = new Set<string>();
+        pendingList = deleted;
         try {
           const runs = await listBenchRuns();
-          set({ runs, runsLoaded: true });
+          if (pendingList !== deleted) return;
+          const visible = runs.filter((r) => !deleted.has(r.id));
+          const ids = new Set(visible.map((r) => r.id));
+          set((s) => {
+            // Another tab may have finished a partial run or deleted it.
+            const loaded = { ...s.loaded };
+            for (const [id, run] of Object.entries(loaded)) {
+              if ((!ids.has(id) || !run.finishedAt) && !unsaved.has(run)) delete loaded[id];
+            }
+            const id = s.selectedRunId;
+            return {
+              runs: visible, runsLoaded: true, loaded,
+              selectedRunId: id && (ids.has(id) || loaded[id]) ? id : null,
+            };
+          });
         } catch (err) {
+          if (pendingList !== deleted) return;
           set({
             runsLoaded: true,
             error: err instanceof Error ? err.message : String(err),
           });
+        } finally {
+          if (pendingList === deleted) pendingList = null;
         }
       },
       selectRun: async (id) => {
         set({ selectedRunId: id });
         if (!id || get().loaded[id]) return;
+        const summary = get().runs.find((r) => r.id === id);
+        if (!summary) return;
         try {
           const run = await getBenchRun(id);
+          if (!get().runs.includes(summary)) return;
           set((s) => ({ loaded: { ...s.loaded, [id]: run } }));
         } catch (err) {
+          if (!get().runs.includes(summary)) return;
           set({ error: err instanceof Error ? err.message : String(err) });
         }
       },
@@ -210,6 +237,7 @@ export const useBenchmarksStore = create<BenchmarksState>()(
           set({ error });
           return;
         }
+        pendingList?.add(id);
         set((s) => {
           const loaded = { ...s.loaded };
           delete loaded[id];
@@ -262,7 +290,10 @@ export const useBenchmarksStore = create<BenchmarksState>()(
           renewals.add(renewal);
         }, 15_000);
         // Or a reloaded page could not load a model or run again until the lease expired.
-        const onPageHide = () => void releaseBenchLease(holder);
+        let restoringOnClose = () => false;
+        const onPageHide = () => {
+          if (!restoringOnClose()) void releaseBenchLease(holder);
+        };
         window.addEventListener("pagehide", onPageHide);
         // Signed out, the restore would be refused and chat left on a row's settings.
         const onSignOut = (event: Event) => {
@@ -297,7 +328,7 @@ export const useBenchmarksStore = create<BenchmarksState>()(
           live: { run: placeholder, progress: "Reading the loaded model" },
           error: null,
         });
-        const save = makeSaver();
+        const save = makeSaver(holder);
         const patchLive = (
           fn: (run: BenchRun) => BenchRun,
           progress?: string,
@@ -313,8 +344,9 @@ export const useBenchmarksStore = create<BenchmarksState>()(
             effective,
             {
               // Copied: the runner keeps pushing into its own array and also emits onResult.
-              onCloseHandled: () => {
-                // Moved after the runner's own listener, so a closing tab sends the restore first.
+              onCloseHandled: (restoring) => {
+                // Run after the restore decision. Two keepalives can arrive in either order.
+                restoringOnClose = restoring;
                 window.removeEventListener("pagehide", onPageHide);
                 window.addEventListener("pagehide", onPageHide);
               },
@@ -355,8 +387,9 @@ export const useBenchmarksStore = create<BenchmarksState>()(
             try {
               // Queued saves first: every PUT replaces all rows, so a late partial must not land after this.
               await save.drain();
-              saved = await saveBenchRun(run);
+              saved = await saveBenchRun(run, holder);
             } catch (err) {
+              unsaved.add(run);
               set({
                 error: `The run finished but could not be saved: ${err instanceof Error ? err.message : String(err)}`,
               });
