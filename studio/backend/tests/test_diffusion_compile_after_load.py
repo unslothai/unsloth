@@ -419,6 +419,7 @@ def install(engine, compiles, monkeypatch):
     for block in engine.dit.blocks:
         block.compile(backend = compiles[1], dynamic = False)
     vae = torch.nn.Module()
+    vae.decoder = type("ResnetBlock2D", (torch.nn.Module,), {})()
     card = types.SimpleNamespace(device = types.SimpleNamespace(type = "cuda"))
     vae.parameters = lambda recurse = True: iter([card])
     state = engine.state
@@ -452,6 +453,10 @@ def _in_ram(engine, _patch, _d):
     engine.state.pipe.vae.parameters = lambda recurse = True: iter([ram])
 
 
+def _no_blocks(engine, _patch, _d):
+    engine.state.pipe.vae.decoder = torch.nn.Identity()
+
+
 @pytest.mark.parametrize(
     "without",
     [
@@ -462,8 +467,24 @@ def _in_ram(engine, _patch, _d):
         lambda e, m, d: m.setenv(d.DECODE_AFTER_LOAD_ENV, "0"),
         _offloaded,
         _in_ram,
+        _no_blocks,
+        lambda e, m, d: setattr(e.state.pipe.vae, "_unsloth_compiled_decode", True),
+        lambda e, m, d: setattr(e.state.pipe.vae, "_unsloth_decode_blocks_bypassed", True),
+        lambda e, m, d: setattr(e.state, "transformer_cache", "fbcache"),
     ],
-    ids = ["stored compile", "no cache", "radeon", "chat", "switch", "offloaded", "in RAM"],
+    ids = [
+        "stored compile",
+        "no cache",
+        "radeon",
+        "chat",
+        "switch",
+        "offloaded",
+        "in RAM",
+        "no blocks",
+        "compiled decoder",
+        "bypassed blocks",
+        "step cache",
+    ],
 )
 def test_the_pass_ends_before_the_decode_elsewhere(install, monkeypatch, without):
     import core.inference.diffusion as d
@@ -471,6 +492,14 @@ def test_the_pass_ends_before_the_decode_elsewhere(install, monkeypatch, without
     without(install, monkeypatch, d)
     assert install.b.after_load_pass(install.state) is True
     assert install.drawn() == [0, 1] and install.released == []
+
+
+def test_a_model_on_two_cards_does_not_decode_in_the_pass(install, monkeypatch):
+    import core.inference.diffusion as d
+
+    assert d._first_decode_builds(install.state) is True
+    monkeypatch.setattr(d, "_on_two_cards", lambda pipe: True)
+    assert d._first_decode_builds(install.state) is False
 
 
 def test_the_decode_has_the_size_the_page_starts_with(install):
@@ -504,6 +533,29 @@ def test_a_request_stops_the_decode_between_two_blocks():
         vae.decoder(torch.zeros(1))
     assert len(ran) == 2
     assert all(not m._forward_pre_hooks for m in vae.decoder)
+
+
+@pytest.mark.parametrize("name", ["AutoencoderKLQwenImage", "AutoencoderKLWan"])
+def test_a_request_stops_the_decoders_with_other_block_names(name):
+    import core.inference.diffusion as d
+    from core.inference.stop_pacing import StopRequested
+
+    diffusers = pytest.importorskip("diffusers")
+    vae = getattr(diffusers, name)(
+        base_dim = 8, z_dim = 4, dim_mult = [1, 2], num_res_blocks = 1, temperal_downsample = [False]
+    ).eval()
+    ran, cancel = [], threading.Event()
+
+    def seen(*_args):
+        ran.append(1)
+        cancel.set()
+
+    residual = [m for m in vae.decoder.modules() if type(m).__name__.endswith("ResidualBlock")]
+    for m in residual:
+        m.register_forward_hook(seen)
+    with torch.no_grad(), pytest.raises(StopRequested), d._decode_stops(vae, cancel):
+        vae.decode(torch.randn(1, 4, 1, 8, 8))
+    assert len(ran) == 1 < len(residual)
 
 
 def test_the_picture_after_a_stopped_decode_is_the_same_and_its_memory_is_free(

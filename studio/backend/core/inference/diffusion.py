@@ -6527,8 +6527,8 @@ DECODE_AFTER_LOAD_ENV = "UNSLOTH_DIFFUSION_DECODE_AFTER_LOAD"
 
 
 def _first_decode_builds(state: Any) -> bool:
-    """An install (no stored compile for this model) on NVIDIA, with a decoder that stays on the card. Radeon cards
-    are not measured."""
+    """An install (no stored compile for this model) on one NVIDIA card, with a decoder that stays there and that a
+    request can stop between two blocks. Radeon cards are not measured."""
     raw = (os.environ.get(DECODE_AFTER_LOAD_ENV) or "").strip().lower()
     ctx = getattr(state, "compile_cache_ctx", None)
     if raw in ("0", "false", "no", "off") or ctx is None or getattr(ctx, "hit", True):
@@ -6541,6 +6541,14 @@ def _first_decode_builds(state: Any) -> bool:
     vae = getattr(state.pipe, "vae", None)
     if is_rocm_torch(torch) or not isinstance(vae, torch.nn.Module) or _has_offload_hook(vae):
         return False
+    # The stop hooks would be compiled into a compiled decoder: the first picture would compile it again.
+    if getattr(vae, "_unsloth_compiled_decode", False):
+        return False
+    if getattr(vae, "_unsloth_decode_blocks_bypassed", False) or not _decoder_blocks(vae):
+        return False
+    # A step cache depends on the step count, and this pass draws only two steps.
+    if getattr(state, "transformer_cache", None) or _on_two_cards(state.pipe):
+        return False
     return {p.device.type for p in vae.parameters()} == {"cuda"} and not page_read_ahead._busy()
 
 
@@ -6549,6 +6557,15 @@ def _first_picture_size(state: Any) -> int:
     name = str(getattr(getattr(state, "family", None), "name", "") or "")
     small = name.startswith("qwen-image-2.1") and getattr(state, "transformer_quant", None)
     return 512 if small else 1024
+
+
+def _decoder_blocks(vae: Any) -> list:
+    """By name, for every family's decoder: ResnetBlock2D, QwenImageResidualBlock, WanResample, DCUpBlock2d."""
+    return [
+        m
+        for m in getattr(vae, "decoder", vae).modules()
+        if "Block" in type(m).__name__ or "sample" in type(m).__name__
+    ]
 
 
 @contextmanager
@@ -6560,12 +6577,7 @@ def _decode_stops(vae: Any, cancel: Any):
         if cancel.is_set():
             raise StopRequested(DIFFUSION_CANCELLED_MSG)
 
-    blocks = [
-        m
-        for m in getattr(vae, "decoder", vae).modules()
-        if type(m).__name__.startswith(("ResnetBlock", "Upsample"))
-    ]
-    with stop_before_calls(blocks, check):
+    with stop_before_calls(_decoder_blocks(vae), check):
         yield
 
 
