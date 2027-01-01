@@ -27,6 +27,22 @@ def save_mod():
     return save
 
 
+def _sized_file(path, size):
+    """A file of `size` bytes without data. Windows reserves the room unless it is marked sparse."""
+    with open(path, "wb") as fh:
+        if os.name == "nt":
+            import ctypes
+            import msvcrt
+
+            handle = ctypes.c_void_p(msvcrt.get_osfhandle(fh.fileno()))
+            done = ctypes.c_ulong()
+            set_sparse = 0x900C4
+            assert ctypes.windll.kernel32.DeviceIoControl(
+                handle, set_sparse, None, 0, None, 0, ctypes.byref(done), None
+            )
+        fh.truncate(size)
+
+
 def _layout(tmp_path, merge_gb, base_gb):
     merge = tmp_path / "model"
     gguf = tmp_path / "model_gguf"
@@ -36,15 +52,13 @@ def _layout(tmp_path, merge_gb, base_gb):
     merge_shards = list(_split(merge_gb))
     for i, gb in enumerate(merge_shards):
         name = f"model-{i + 1:05d}-of-{len(merge_shards):05d}.safetensors"
-        with open(merge / name, "wb") as fh:
-            fh.truncate(int(gb * GB))
+        _sized_file(merge / name, int(gb * GB))
     (merge / "config.json").write_text("{}")
     (merge / "tokenizer.json").write_text("{}")
     bases = []
     for i, gb in enumerate(_split(base_gb)):
         path = gguf / f"model.BF16-0000{i + 1}-of-00002.gguf"
-        with open(path, "wb") as fh:
-            fh.truncate(int(gb * GB))
+        _sized_file(path, int(gb * GB))
         bases.append(str(path))
     return str(merge), str(gguf), bases
 
@@ -158,8 +172,7 @@ def test_a_complete_stale_shard_set_is_not_inherited(tmp_path, monkeypatch, save
     merge, gguf, bases = _layout(tmp_path, merge_gb = 63, base_gb = 60)
     stale = ["archive-00001-of-00002.safetensors", "archive-00002-of-00002.safetensors"]
     for name in stale:
-        with open(os.path.join(merge, name), "wb") as fh:
-            fh.truncate(GB)
+        _sized_file(os.path.join(merge, name), GB)
     index = {"weight_map": {f"layer.{i}": name for i, name in enumerate(stale)}}
     with open(os.path.join(merge, "model.safetensors.index.json"), "w", encoding = "utf-8") as fh:
         json.dump(index, fh)
@@ -174,8 +187,7 @@ def test_a_complete_stale_shard_set_is_not_inherited(tmp_path, monkeypatch, save
 
 def test_a_consolidated_file_the_merge_did_not_write_is_kept(tmp_path, monkeypatch, save_mod):
     merge, gguf, bases = _layout(tmp_path, merge_gb = 63, base_gb = 60)
-    with open(os.path.join(merge, "consolidated.safetensors"), "wb") as fh:
-        fh.truncate(GB)
+    _sized_file(os.path.join(merge, "consolidated.safetensors"), GB)
     _with_free(monkeypatch, save_mod, 20)
     _reclaim(
         save_mod,
@@ -247,8 +259,7 @@ def test_the_bytes_already_written_are_not_charged_twice(tmp_path, save_mod):
     import types as _types
 
     output = tmp_path / "model.Q4_K_M.gguf"
-    with open(output, "wb") as f:
-        f.truncate(5 * GB)
+    _sized_file(output, 5 * GB)
 
     original = save_mod.shutil.disk_usage
     try:
@@ -496,8 +507,7 @@ def test_the_shards_the_index_names_are_the_ones_reclaimed(tmp_path, monkeypatch
     merge, gguf, bases = _layout(tmp_path, merge_gb = 30, base_gb = 60)
     odd = [Path(merge) / f"weights-part-0000{i}-of-00002.safetensors" for i in (1, 2)]
     for shard in odd:
-        with open(shard, "wb") as fh:
-            fh.truncate(int(10 * GB))
+        _sized_file(shard, int(10 * GB))
     (Path(merge) / "model.safetensors.index.json").write_text(
         json.dumps({"weight_map": {f"w{i}": s.name for i, s in enumerate(odd)}})
     )
@@ -620,8 +630,7 @@ def test_the_vlm_projector_is_not_charged_to_every_quant(tmp_path, monkeypatch, 
     """llama-quantize copies the -mmproj projector, so it is not charged to each quant."""
     merge, gguf, bases = _layout(tmp_path, merge_gb = 63, base_gb = 30)
     mmproj = Path(gguf) / "model.BF16-mmproj.gguf"
-    with open(mmproj, "wb") as fh:
-        fh.truncate(int(200 * GB))
+    _sized_file(mmproj, int(200 * GB))
     _with_free(monkeypatch, save_mod, 20)
     assert _reclaim(save_mod, merge, gguf, bases + [str(mmproj)]) == 0
     assert [f for f in os.listdir(merge) if _is_merge_shard(f)]
@@ -670,8 +679,7 @@ def test_the_index_is_reclaimed_with_the_shards_it_named(tmp_path, monkeypatch, 
 
     def _write_merge():
         for name in shards:
-            with open(os.path.join(merge, name), "wb") as fh:
-                fh.truncate(int(30 * GB))
+            _sized_file(os.path.join(merge, name), int(30 * GB))
         index = {"weight_map": {f"layer.{i}": name for i, name in enumerate(shards)}}
         with open(os.path.join(merge, "model.safetensors.index.json"), "w", encoding = "utf-8") as fh:
             json.dump(index, fh)
