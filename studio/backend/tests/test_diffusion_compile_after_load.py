@@ -982,6 +982,16 @@ def test_the_pass_and_the_kernel_timing_never_run_together(engine, monkeypatch):
         defer._reset_for_tests()
 
 
+def test_a_full_card_leaves_the_work_to_the_first_picture(engine, monkeypatch):
+    import core.inference.diffusion as d
+
+    monkeypatch.setattr(d.rocm_card_room, "kernels_fit", lambda state: False)
+    assert engine.b.after_load_pass(engine.state) is False
+    assert engine.b.log == [] and not idle.running()
+    monkeypatch.undo()
+    assert engine.b.after_load_ready(engine.state) is True
+
+
 def test_a_users_image_makes_the_pass_needless(engine):
     engine.state.generation_count = 1
     assert engine.b.after_load_ready(engine.state) is None

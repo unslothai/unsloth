@@ -26147,6 +26147,9 @@ class DiffusionBackend:
         transformer = getattr(state.pipe, "transformer", None)
         if transformer is None:
             return True
+        if not rocm_card_room.kernels_fit(state):
+            logger.info("diffusion.bg_compile: nothing runs after the load, the card is full")
+            return False
         compiles = state.after_load == "compile"
         decodes = compiles and _first_decode_builds(state)
         left = [3, "decode"] if decodes else [2 if compiles else 1]
