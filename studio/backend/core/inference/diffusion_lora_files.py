@@ -1729,6 +1729,20 @@ def _load_flux3(pipe: Any, path: str, name: str) -> None:
     _require_loaded(pipe, name)
 
 
+def _stop_dropout(roots: Any, name: str) -> None:
+    """A file trained with LoRA dropout names it, and PEFT adds its layers in training mode, also to a model in eval mode."""
+    import torch
+    for root in roots:
+        config = (getattr(root, "peft_config", None) or {}).get(name)
+        if not getattr(config, "lora_dropout", 0):
+            continue
+        for layer in root.modules():
+            drops = getattr(layer, "lora_dropout", None)
+            if isinstance(drops, torch.nn.ModuleDict) and name in drops:
+                # The whole layer: set_adapters copies its mode to the dropout.
+                layer.eval()
+
+
 def load_adapter(pipe: Any, path: str, name: str, family: Optional[str]) -> None:
     from . import diffusion_lora_dora as dora
     from .damaged_files import damaged_file_reason
@@ -1738,6 +1752,7 @@ def load_adapter(pipe: Any, path: str, name: str, family: Optional[str]) -> None
         patched = dora.install()
         _load_adapter(pipe, path, name, family)
         roots = _lora_components(pipe)
+        _stop_dropout(roots, name)
         if patched and dora.prepare(roots, name):
             _refresh_group_offload(roots)
     except LoraSelectionError:
