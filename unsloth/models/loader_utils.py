@@ -4531,9 +4531,8 @@ def _float8_tensor_as(weight, dtype):
 
 def _save_float8_in_bf16(module, state_dict, prefix, _metadata):
     weight = state_dict.get(prefix + "weight")
-    if not isinstance(
-        weight, torch.nn.Parameter
-    ):  # state_dict(keep_vars = True) asks for the parameter
+    # state_dict(keep_vars = True) asks for the parameter itself.
+    if weight is not None and not isinstance(weight, torch.nn.Parameter):
         state_dict[prefix + "weight"] = _float8_tensor_as(weight, torch.bfloat16)
 
 
@@ -4551,7 +4550,7 @@ def _float8_tensors_in_float16(model):
     plain = {p.dtype for p in model.parameters() if not _is_torchao(p)}
     if torch.float16 not in plain or torch.bfloat16 in plain:
         return
-    done = {}
+    done = {}  # keeps the old weights too, or a new one could get the id of one that is gone
     for module in model.modules():
         weight = module._parameters.get("weight")
         if (
@@ -4562,7 +4561,7 @@ def _float8_tensors_in_float16(model):
         if id(weight) not in done:
             half = _float8_tensor_as(weight, torch.float16)
             half = torch.nn.Parameter(half, requires_grad = weight.requires_grad)
-            done[id(weight)] = (half, weight)  # holding the old one keeps its id taken
+            done[id(weight)] = (half, weight)
         module._parameters["weight"] = done[id(weight)][0]
         # Files keep bf16, which a GPU with bf16 needs.
         module._register_state_dict_hook(_save_float8_in_bf16)
