@@ -1246,6 +1246,13 @@ export const cs = {
       "Jiný model Unsloth, například hlasový model, používá paměť grafické karty. Uvolněte ho z paměti nebo ho spusťte na procesoru a pak znovu načtěte model chatu.",
     reloadDescription:
       "Paměť grafické karty je opět volná, ale část modelu je stále v paměti RAM. Načtěte model znovu, aby běžel plnou rychlostí.",
+    pictureTitle: "Obrázky jsou teď pomalé",
+    pictureDescription:
+      "Paměť grafické karty používá jiný program a ke čtení obrázků na ní chybí {mib} MiB. Zavřete ho a další obrázek bude zase rychlý.",
+    pictureOwnDescription:
+      "Paměť grafické karty používá jiný model Unsloth a ke čtení obrázků na ní chybí {mib} MiB. Uvolněte ho z paměti a další obrázek bude zase rychlý.",
+    pictureNoRoomDescription:
+      "Část modelu, která čte obrázky, se na grafickou kartu vedle modelu nevejde: chybí {mib} MiB. Obrázky čte procesor.",
   },
   chatMenu: {
     more: "Možnosti chatu",
