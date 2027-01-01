@@ -90,6 +90,41 @@ def test_nemochonk_gets_the_floor_on_a_24gb_card(tmp_path):
         assert now[cell][1:] == old[cell][1:] and FLOOR not in now[cell][0]["env_added"], cell
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_nemochonk_on_a_16gb_card_drafts_beside_the_expert_cache(tmp_path):
+    import _launch_plan_harness as harness
+
+    nemo = "nemochonk_95b_a7b_q4kxl"
+    # The fixture is UD-Q4_K_XL: count it as the smaller file that was timed.
+    timed = {**CARDS["v16"], "cuda_sm_count": 84, "ram_mib": 130172, "avail_mib": 115000}
+    timed |= {"cuda_card": ("NVIDIA GeForce RTX 5080", "12.0"), "total_mib": 16303}
+    timed = {k: v for k, v in timed.items() if k != "pin_oi_lib"}
+    count = {"constants": {"_NEMOCHONK_WIN16_FILES": ["ud-q4_k_xl", "q8_0"]}}
+    cards = {
+        "timed": {**timed, **count},
+        "larger": timed,
+        "typed": {**timed, **count, "extra_args": ["-c", "65536"]},
+        "variable": {**timed, **count, "env": {"LLAMA_KV_LEND": "20480"}},
+        "busy": {**timed, **count, "free_mib": 13000},
+        "20 GB": {**timed, **count, "total_mib": 20475},
+    }
+    cells = {card: f"cuda-win|{nemo}|v16|g4|r128|{card}" for card in cards}
+    off = {**CUDA, lc._NEMOCHONK_WIN16_DRAFTS_ENV: "0"}
+    release, ids = {"LAUNCH_PLAN_RELEASE": "1"}, list(cells.values())
+    new, old = harness.plan_variants(tmp_path, [(ids, CUDA, release), (ids, off, release)], cards)
+    _, _, argv = new[cells["timed"]]
+    env, before = new[cells["timed"]][0]["env_added"], old[cells["timed"]][2]
+    hidden = 15172 - 14469 + lc._CUDA_CONTEXT_MIB + round(lc._CUDA_CONTEXT_MIB_PER_SM * 84)
+    assert "--model-draft" in argv and "--moe-cache-mib" in argv and "--model-draft" not in before
+    assert harness.flag(argv, "-c") == harness.flag(before, "-c")
+    assert abs(float(_fit_target(argv)) - 1884 - hidden) <= 1
+    assert abs(int(env[FLOOR]) - 636 - hidden) <= 1
+    assert env["LLAMA_MOE_PROMPT_LEND_FLOOR_MIB"] == env[FLOOR]
+    assert dict(lc._NEMOCHONK_WIN16_SETS).items() <= env.items()
+    for card in list(cards)[1:]:
+        assert new[cells[card]][1:] == old[cells[card]][1:], card
+
+
 def test_a_refused_launch_first_gives_back_the_room_for_prompts(tmp_path, monkeypatch, small_card):  # noqa: F811
     monkeypatch.setattr(lc, "_windows_prompt_floor", lambda *_a: (1344, 12000))
     beside = str(1024 + CUDA_FREE - 3000)
