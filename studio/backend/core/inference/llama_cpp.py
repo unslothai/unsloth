@@ -7651,9 +7651,12 @@ class _ProjectorInRamPlan(Exception):
         *,
         recover_drafter: bool = False,
         alike: tuple = (),
+        room_gave: int = 0,
     ) -> None:
+        """``room_gave``: context this plan left free for other programs, which must not decide the projector's place."""
         if not self.on:
             return
+        longer = plan.ctx + room_gave
         if recover_drafter:
             if (
                 not plan.drafter
@@ -7672,7 +7675,7 @@ class _ProjectorInRamPlan(Exception):
                 or (
                     (self.long_ctx or not self.for_chats)
                     and self.today.ctx
-                    < plan.ctx
+                    < longer
                     * (_MMPROJ_KEEPS_LONG_CTX_SHARE if self.long_ctx else _MMPROJ_KEEPS_CTX_SHARE)
                     and not (
                         self.long_ctx
@@ -7696,7 +7699,7 @@ class _ProjectorInRamPlan(Exception):
             or (
                 self._more_chats(plan, cache_mib)
                 if self.for_chats
-                else self.today.ctx < plan.ctx * _MMPROJ_KEEPS_CTX_SHARE
+                else self.today.ctx < longer * _MMPROJ_KEEPS_CTX_SHARE
             )
         )
         if plan.slots > self.today.slots:
@@ -72358,6 +72361,10 @@ class LlamaCppBackend:
                             _cache_mib,
                             recover_drafter = _recover_drafter,
                             alike = _long_ctx_alike,
+                            # Only for a K/V type set by hand: Auto's launches keep the place they have.
+                            room_gave = _room_gave
+                            if _kv_step_user_owned(intent.cache_type_kv, intent.extra_args)
+                            else 0,
                         )
                         if _projector_plan.on and not _projector_plan.by_older_rule:
                             self._mmproj_in_ram_plain_plan = _projector_plan.launch
