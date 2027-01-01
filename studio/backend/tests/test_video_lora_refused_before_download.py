@@ -375,7 +375,7 @@ def test_a_lora_of_another_ltx_size_ends_the_plan(
     "layers",
     [
         [("transformer_blocks.0.attn1.to_k", 2048, 2048)],
-        # LTX-Video 13B has the 22B width but the 19B time-embedding size.
+        # LTX-Video 13B has LTX-2's width and the 19B time embedding.
         [SHARED, ("adaln_single.linear", 4096, 24576), ("caption_projection.linear_1", 4096, 4096)],
     ],
 )
