@@ -237,10 +237,15 @@ def test_no_float32_copy_is_larger_than_the_limit(monkeypatch, on_the_cpu):
 def test_a_part_without_memory_is_made_in_float16(monkeypatch, on_the_cpu, beta):
     on_the_cpu()
     monkeypatch.setattr(S, "PART_BYTES", 60_000)
-    calls = []
+    import weakref
+
+    calls, copies = [], []
 
     def stock(start, a, b, beta, alpha, out):
         calls.append(out.dtype)
+        if out.dtype == HALF:
+            assert copies and all(copy() is None for copy in copies)
+        copies[:] = [weakref.ref(t) for t in (a, b, out) if t.dtype == FULL]
         if out.dtype == FULL and len(calls) % 3 == 0:
             raise torch.OutOfMemoryError("CUDA out of memory")
         return _stock(start, a, b, beta, alpha, out)

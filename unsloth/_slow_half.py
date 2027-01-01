@@ -87,11 +87,11 @@ def _product(out, start, a, b, beta, alpha):
                         left = right = None
                 except torch.OutOfMemoryError:
                     total = left = right = None
+                if total is None:  # after the handler, which keeps the float32 copies alive
                     CALLS["no_memory"] += 1
                     _multiply(first, a[at, row], b[at, :, column], beta, alpha, target)
-                else:
-                    if total is not target:
-                        target.copy_(total)
+                elif total is not target:
+                    target.copy_(total)
     CALLS["float32"] += 1
     return out
 
