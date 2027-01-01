@@ -1689,7 +1689,8 @@ def test_moe_with_router_aux_loss_under_ddp_matches_per_micro_batch(env):
     for rank, res in enumerate(results):
         assert "error" not in res, (rank, res.get("trace"))
         assert res["output_router_logits"]
-        _close(res, ref, what = (env, rank))
+        # Losses and gradients keep their limits. Adam turns a gradient noise of 2e-9 into 1e-6 of a weight here (lr 1e-2).
+        _close(res, ref, what = (env, rank), state_atol = 1e-5)
 
 
 # LoRA experts under cp are eager only: compiled, they recompile more than one process.
