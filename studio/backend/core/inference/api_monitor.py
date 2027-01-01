@@ -487,7 +487,14 @@ class ApiMonitor:
 
     @property
     def enabled(self) -> bool:
-        return self._enabled
+        """Return whether new requests are recorded."""
+        with self._lock:
+            return self._enabled
+
+    def set_enabled(self, enabled: bool) -> None:
+        """Change admission for new entries while letting existing requests finish."""
+        with self._lock:
+            self._enabled = enabled
 
     def acquire_terminal_callback(self, callback: TerminalCallback) -> str:
         """Only the newest live lease is notified, so overlapping lifespans don't write duplicate receipts."""
@@ -547,6 +554,8 @@ class ApiMonitor:
             generates_text = generates_text,
         )
         with self._lock:
+            if not self._enabled:
+                return ""
             self._entries.appendleft(entry)
             self._trim_terminal_locked()
             remaining = _MAX_PROMPT_BYTES
@@ -598,6 +607,8 @@ class ApiMonitor:
             account_id = account_id or current_account_id(),
         )
         with self._lock:
+            if not self._enabled:
+                return ""
             self._entries.appendleft(entry)
             self._trim_terminal_locked()
         return entry.id
