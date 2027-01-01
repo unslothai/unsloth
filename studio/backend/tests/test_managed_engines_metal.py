@@ -227,6 +227,15 @@ def test_metal_renders_qwen4_with_the_chat_template_when_the_repo_has_no_tokeniz
     assert "tokenizer_mode" not in managed_engine.validate_model(config)
 
 
+@pytest.mark.parametrize("field", ["quantization", "quantization_config"])
+def test_metal_loads_mlx_quantized_checkpoints_only_at_their_stored_precision(metal, field):
+    config = metal({field: {"group_size": 64, "bits": 4}})
+    assert managed_engine.validate_model(config)["precision"] == "auto"
+    with pytest.raises(ValueError, match = "already quantized"):
+        managed_engine.validate_model(config, precision = "bf16")
+    assert managed_engine.validate_model(metal({}), precision = "bf16")["precision"] == "bf16"
+
+
 def test_turboquant_reaches_vllm_metal_as_platform_config():
     argv = engine_adapters.ADAPTERS["vllm"].command(
         "/env/bin/python",

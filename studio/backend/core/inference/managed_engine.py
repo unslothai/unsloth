@@ -550,7 +550,8 @@ def validate_model(
         raise ValueError(
             f"{ENGINE_NAMES[engine]} cannot load EXL3 checkpoints. Choose ExLlamaV3 for this model."
         )
-    if quant and precision != "auto":
+    # Some MLX conversions record their quantization only under "quantization".
+    if (quant or metadata.get("quantization")) and precision != "auto":
         raise ValueError(
             "This checkpoint is already quantized. Choose Model default to use its stored precision."
         )
