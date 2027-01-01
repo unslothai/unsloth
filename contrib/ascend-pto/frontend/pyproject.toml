@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "unsloth-pto-tokens"
+version = "0.0.1.dev96+owned.4"
+description = "Internal opt-in token generation adapter for a source-qualified Ascend decoder"
+requires-python = ">=3.11"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+packages = ["unsloth_pto_tokens"]
