@@ -63,7 +63,7 @@ def test_a_named_cell_that_needs_a_newer_torch_says_so():
         trainer = "sft",
         family = "qwen3_moe",
         torch = (2, 10),
-        cp = 4,
+        cp = 8,
         cp_backend = "ulysses",
         moe = True,
         compile = "block",

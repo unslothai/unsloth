@@ -22,6 +22,7 @@ WRITING = {
 }
 RTX_5090 = ("NVIDIA GeForce RTX 5090", "12.0", 32_607)
 LAPTOP = ("NVIDIA GeForce RTX 5090 Laptop GPU", "12.0", 24_463)
+RTX_3090 = ("NVIDIA GeForce RTX 3090", "8.6", 24_576)
 RTX_4090 = ("NVIDIA GeForce RTX 4090", "8.9", 24_564)
 CASES = {
     # name: system, file, card, MiB free, more settings, switches
@@ -30,7 +31,11 @@ CASES = {
     "laptop": ("win", QWEN4, LAPTOP, 23_000, {}, CHAIN),
     "below_24gb": ("win", QWEN4, RTX_5090, 21_504, {}, set()),
     "linux": ("linux", QWEN4, RTX_5090, 23_000, {}, set()),
-    "rtx_4090": ("win", QWEN4, RTX_4090, 23_000, {}, set()),
+    "rtx_4090_timed_2048": ("win", QWEN4, RTX_4090, 22_400, {}, CHAIN),
+    "rtx_4090_timed_1536": ("win", QWEN4, RTX_4090, 23_564, {}, CHAIN),
+    "rtx_4090_low": ("win", QWEN4, RTX_4090, 21_504, {}, set()),
+    "rtx_4090_slow_link": ("win", QWEN4, RTX_4090, 23_000, {"width": 4}, set()),
+    "rtx_3090": ("win", QWEN4, RTX_3090, 23_000, {}, set()),
     "f16": ("win", QWEN4, RTX_5090, 23_000, {"kv": "f16"}, set()),
     "one_chat": ("win", QWEN4, RTX_5090, 23_000, {"n_parallel": 1}, set()),
     "whole": ("win", QWEN4, RTX_5090, 26_500, {}, set()),

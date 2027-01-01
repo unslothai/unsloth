@@ -8,12 +8,13 @@ import {
   copyFileSync,
   mkdirSync,
   mkdtempSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { test } from "node:test";
+import { afterEach, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const SCRIPT = join(
@@ -36,10 +37,19 @@ const INDEX_HTML = `<!doctype html><html><head>
 <link rel="stylesheet" crossorigin href="/assets/index-ccc.css">
 </head><body><div id="root"></div></body></html>`;
 
+const folders: string[] = [];
+
+afterEach(() => {
+  // A link before its target: Node 23 does not remove a dangling one.
+  for (const folder of folders.splice(0).reverse())
+    rmSync(folder, { recursive: true, force: true });
+});
+
 function fixture(
   options: { html?: string | null; bigChunk?: boolean } = {},
 ): string {
   const root = mkdtempSync(join(tmpdir(), "bundle-budget-"));
+  folders.push(root);
   mkdirSync(join(root, "scripts"), { recursive: true });
   copyFileSync(SCRIPT, join(root, "scripts", "check-bundle-budget.ts"));
   const html = options.html === undefined ? INDEX_HTML : options.html;
@@ -78,6 +88,7 @@ test("running through a symlinked checkout still runs the check", () => {
   // argv[1] may be a symlinked path (macOS /tmp) while import.meta.url is real.
   const root = fixture();
   const link = `${root}-link`;
+  folders.push(link);
   try {
     symlinkSync(root, link, "junction");
   } catch {
