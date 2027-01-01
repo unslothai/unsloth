@@ -4,7 +4,6 @@
 import { saysPyTorchIsMissing } from "./full-install-prompt";
 import { LoadRequestError } from "./multi-model-refusal";
 
-/** The two fields of a download plan that say why this PC cannot run the model. */
 export interface PlanRefusal {
   incompatible_reason?: string | null;
   incompatible_code?: string | null;
@@ -12,12 +11,10 @@ export interface PlanRefusal {
 
 // Mirrors diffusion_engine_router.NO_ENGINE_PACKAGE_CODE.
 const NO_ENGINE_PACKAGE = "no-engine-package";
-// The image route's refusal of a GGUF or single file for a family that loads only as a full repository.
 const FULL_REPOSITORY_ONLY = /^Unsloth cannot run .+ from a GGUF or a single file\./;
 // The server's memory refusals that hold only while other programs run.
 const SHORT_FOR_NOW = /\bClose other (?:programs|applications)\b/;
 
-/** The refusal in an error of a plan request, or null when the check itself failed. */
 export function planRefusal(error: unknown): PlanRefusal | null {
   if (!(error instanceof Error)) return null;
   // The plan routes answer 409 when a check before the plan refuses the model.
@@ -25,7 +22,6 @@ export function planRefusal(error: unknown): PlanRefusal | null {
   return refused || FULL_REPOSITORY_ONLY.test(error.message) ? { incompatible_reason: error.message } : null;
 }
 
-/** True when the file is the problem, and another file of the model may run. */
 export function refusesTheFile({ incompatible_reason: reason, incompatible_code: code }: PlanRefusal): boolean {
   return code === NO_ENGINE_PACKAGE || FULL_REPOSITORY_ONLY.test(reason ?? "");
 }

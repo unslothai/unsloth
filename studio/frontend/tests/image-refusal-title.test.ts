@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Chat's picture window names a refusal as the Model hub does. Only a check that failed "can't confirm".
-
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
@@ -37,7 +35,6 @@ const { ImageDownloadConsentDialog } = loadWithStubs<{ ImageDownloadConsentDialo
   },
 );
 
-/** The text of each element called `type`, with function components rendered. */
 function textOf(node: unknown, type: string, inside = false): string {
   if (Array.isArray(node)) return node.map((child) => textOf(child, type, inside)).join("");
   if (typeof node === "string") return inside ? node : "";
@@ -47,7 +44,6 @@ function textOf(node: unknown, type: string, inside = false): string {
   return textOf(element.props.children, type, inside || element.type === type);
 }
 
-/** Picks a picture model in Chat on a server with this answer to the plan request. */
 async function pick(answer: object | Error, filename?: string) {
   const pending = { repoId: "org/model", name: "Model", kind: filename ? "gguf" : "pipeline", filename };
   const states: unknown[] = [];
@@ -119,7 +115,6 @@ test("a refused picture model says in the title why it is refused", async () => 
     [TORCH, "This model needs PyTorch"],
   ]) {
     assert.deepEqual(await pick({ ...plan, incompatible_reason: reason }), [title, reason]);
-    // The same refusal as an HTTP error, which the server sends when it refuses before the plan.
     assert.deepEqual(await pick(new LoadRequestError(reason, 409, {})), [title, reason]);
   }
 });
@@ -139,11 +134,10 @@ test("a check that failed keeps its title", async () => {
     title,
     "Some required files could not be checked. Try again before downloading.",
   ]);
-  // Some files could not be listed, and the model is refused all the same.
+  // A refusal still shows when some files could not be checked.
   assert.deepEqual(await pick({ ...plan, plan_failed: true, incompatible_reason: CARD }), ["This model cannot run on this PC", CARD]);
 });
 
-/** What the Edit bar says under the first model it offers. */
 async function offered(answer: object | Error) {
   const states: unknown[] = [];
   let slot = 0;

@@ -77,7 +77,6 @@ function BeforeAfter() {
 
 type Plan = DiffusionDownloadPlan | null;
 
-/** A 409 is the server's refusal, with its reason. Null when the check itself failed. */
 function refusedPlan(error: unknown): Plan {
   const refusal = planRefusal(error);
   return refusal && { entries: [], total_bytes: 0, ...refusal };

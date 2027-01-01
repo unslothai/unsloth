@@ -30,7 +30,6 @@ import {
 import { enqueueHubDownload } from "../download-manager/use-hub-download-queue";
 export type AssetRuntime = "images" | "video" | "audio";
 
-/** A plan that says why this PC cannot run the model. */
 class RefusedHereError extends Error {
   refusal: PlanRefusal;
   constructor(refusal: PlanRefusal) {

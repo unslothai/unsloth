@@ -195,9 +195,7 @@ export function ImageDownloadConsentDialog({
 }: ImageDownloadRequest & {
   onResolve: (choice: ImageDownloadChoice | null) => void;
   details?: ReactNode;
-  /** The user picked one file of the model, so a refusal is about that file. */
   pickedFile?: boolean;
-  /** Set when the plan could not be read at all. */
   checkError?: string;
 }) {
   const [upgrade, setUpgrade] = useState(false);
