@@ -9,6 +9,7 @@ __all__ = ["one_gpu_saved_later", "older_run_reason", "older_run_line", "older_r
 
 
 def one_gpu_saved_later(checkpoint, subdir):
+    """A one-GPU Trainer numbers optimizer.pt's parameters; the writers of rank files (with a list) name them."""
     from .portable_resume import PORTABLE_OPTIMIZER, _is_named
     from .tp_native import RANK_INVENTORY, _load_payload_mapped
 
@@ -22,7 +23,7 @@ def one_gpu_saved_later(checkpoint, subdir):
     return bool(groups) and any(g.get("params") for g in groups) and not _is_named(state)
 
 
-# Full finetuning: a step can round away in small tensors' bf16 norms, never in a whole matrix.
+# Full finetuning: a step can round away in bf16 norms, not in a whole matrix.
 _SMALLEST, _MATRICES = 28, 4
 
 
@@ -66,7 +67,7 @@ def _other_weights(model, checkpoint, weights):
     tp, dp = _tp_meshes(model)
     if later(dp, _replicas(model)):
         return None
-    copies = later(tp, _mesh(model))
+    copies = later(tp, _mesh(model))  # of the first rank's whole tensors, which the folder holds
     whole, layouts = _root_weights(model, checkpoint, weights), _layouts_of(model)
     for name, p in model.named_parameters():
         saved, full = weights.get(name), whole.get(name)
