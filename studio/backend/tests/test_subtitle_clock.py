@@ -11,28 +11,34 @@ import av
 import numpy as np
 import pytest
 
-from core.inference import audio_inputs, stt_audiocpp_sidecar as stt, stt_ggml_sidecar as whisper
+from core.inference import (
+    audio_inputs,
+    stt_audiocpp_sidecar as stt,
+    stt_ggml_sidecar as whisper,
+    stt_sidecar,
+)
 
 
-def late_microphone():
-    # A screen recording. Pictures from 0 s. First microphone packet at 12 s.
+def late_microphone(starts = (12,)):
+    # A screen recording: pictures from 0 s, two seconds of microphone at each start.
     data = io.BytesIO()
     with av.open(data, "w", format = "webm") as mux:
         video = mux.add_stream("vp8", rate = 1)
         video.width = video.height = 32
         video.pix_fmt = "yuv420p"
         mic = mux.add_stream("libopus", rate = 48000, layout = "mono")
-        for t in range(15):
+        for t in range(starts[-1] + 3):
             frame = av.VideoFrame.from_ndarray(np.zeros((32, 32, 3), np.uint8), "rgb24")
             frame.pts = t
             mux.mux(video.encode(frame))
         mux.mux(video.encode(None))
         samples = np.random.default_rng(23).integers(-12000, 12001, (1, 960), dtype = np.int16)
-        for i in range(100):
-            frame = av.AudioFrame.from_ndarray(samples, format = "s16", layout = "mono")
-            frame.sample_rate = 48000
-            frame.pts = 12 * 48000 + i * 960
-            mux.mux(mic.encode(frame))
+        for start in starts:
+            for i in range(100):
+                frame = av.AudioFrame.from_ndarray(samples, format = "s16", layout = "mono")
+                frame.sample_rate = 48000
+                frame.pts = start * 48000 + i * 960
+                mux.mux(mic.encode(frame))
         mux.mux(mic.encode(None))
     return data.getvalue()
 
@@ -69,6 +75,22 @@ def test_translate_and_audio_keep_the_same_video_clock(monkeypatch, tmp_path):
     start = page["segments"][0]["start"]
     assert start == pytest.approx(12, abs = 0.04)
     assert translate["segments"][0]["start"] == pytest.approx(start, abs = 0.04)
+
+
+def test_every_pause_is_kept_until_the_pauses_pass_the_limit(monkeypatch):
+    raw = late_microphone((3, 8, 14))
+    decoded = stt_sidecar._decode_audio_bounded(raw)
+    loud = np.flatnonzero(np.abs(decoded) > 0.02) / 16000
+    breaks = np.flatnonzero(np.diff(loud) > 1)
+    starts = [loud[0], *loud[breaks + 1]]
+    assert starts == pytest.approx([3, 8, 14], abs = 0.04)
+    assert len(decoded) / 16000 == pytest.approx(16, abs = 0.05)
+
+    monkeypatch.setattr(stt_sidecar, "_MAX_AUDIO_SECONDS", 10)
+    assert len(stt_sidecar._decode_audio_bounded(raw)) / 16000 == pytest.approx(6, abs = 0.1)
+    monkeypatch.setattr(stt_sidecar, "_MAX_AUDIO_SECONDS", 5)
+    with pytest.raises(stt_sidecar.SttAudioTooLongError):
+        stt_sidecar._decode_audio_bounded(raw)
 
 
 def test_short_reply_after_mute_has_its_own_caption(tmp_path, monkeypatch):

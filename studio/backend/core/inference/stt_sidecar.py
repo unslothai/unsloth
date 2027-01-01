@@ -1324,7 +1324,11 @@ def plain_wav(audio: bytes) -> Optional[memoryview]:
     return memoryview(pcm).cast("h") if pcm and len(pcm) % 2 == 0 else None
 
 
-def _decode_audio_bounded(audio: bytes, cancel_event = None):
+def _decode_audio_bounded(
+    audio: bytes,
+    cancel_event = None,
+    keep_clock: bool = True,
+):
     """Caps samples frame by frame, since a small compressed upload can expand far past the cap."""
     try:
         import av
@@ -1340,20 +1344,22 @@ def _decode_audio_bounded(audio: bytes, cancel_event = None):
     from utils.media_playlist import refuse_playlist
 
     max_samples = _MAX_AUDIO_SECONDS * _TARGET_SAMPLE_RATE
-    sample_count = padding = 0
-    gaps: list[tuple[int, int]] = []
+    sample_count = silence = 0
     raw_buffer = io.BytesIO()
     resampler = fifo = source = None
 
-    def write_frame(frame) -> None:
+    def add(count: int, pcm = None) -> None:
         nonlocal sample_count
-        array = frame.to_ndarray()
-        sample_count += array.size
+        sample_count += count
         if sample_count > max_samples:
             max_minutes = _MAX_AUDIO_SECONDS // 60
             unit = "minute" if max_minutes == 1 else "minutes"
             raise SttAudioTooLongError(f"Audio must be {max_minutes} {unit} or shorter.")
-        raw_buffer.write(array)
+        raw_buffer.write(bytes(count * 2) if pcm is None else pcm)
+
+    def write_frame(frame) -> None:
+        array = frame.to_ndarray()
+        add(array.size, array)
 
     def drain() -> None:
         if fifo.samples > 0:
@@ -1368,7 +1374,8 @@ def _decode_audio_bounded(audio: bytes, cancel_event = None):
             if not container.streams.audio:
                 raise SttAudioDecodeError("Could not decode the audio.")
             try:
-                clock = PictureClock(container) if getattr(container.streams, "video", ()) else None
+                video = keep_clock and getattr(container.streams, "video", ())
+                clock = PictureClock(container) if video else None
                 for packet in container.demux(default_audio_stream(container)):
                     if cancel_event is not None and cancel_event.is_set():
                         raise SttTranscriptionCancelledError("Transcription cancelled.")
@@ -1377,25 +1384,23 @@ def _decode_audio_bounded(audio: bytes, cancel_event = None):
                     except InvalidDataError:
                         continue
                     for frame in frames:
-                        due = None
+                        due = 0
                         if clock is not None:
-                            written = (sample_count + padding) / _TARGET_SAMPLE_RATE
+                            written = sample_count / _TARGET_SAMPLE_RATE
                             if fifo is not None:
                                 written += fifo.samples / source[2]
-                            missing = clock.missing(frame, written)
-                            if missing:
+                            if missing := clock.missing(frame, written):
                                 due = round((written + missing) * _TARGET_SAMPLE_RATE)
                         frame.pts = None
                         if (
-                            due is not None
+                            due
                             or (frame.format.name, frame.layout.name, frame.sample_rate) != source
                         ):
                             if fifo is not None:
                                 drain()
-                            if due is not None and due > sample_count + padding:
-                                gap = due - sample_count - padding
-                                gaps.append((sample_count, gap))
-                                padding += gap
+                            if due > sample_count:
+                                silence += due - sample_count
+                                add(due - sample_count)
                             source = (frame.format.name, frame.layout.name, frame.sample_rate)
                             resampler = AudioResampler(
                                 av,
@@ -1416,7 +1421,12 @@ def _decode_audio_bounded(audio: bytes, cancel_event = None):
                 logger.info("STT decode stopped early: %s", exc)
             if fifo is not None:
                 drain()
-    except (SttAudioDecodeError, SttAudioTooLongError, SttTranscriptionCancelledError):
+    except SttAudioTooLongError:
+        if not silence:
+            raise
+        # The pauses of a video must not refuse sound that fits without them.
+        return _decode_audio_bounded(audio, cancel_event, keep_clock = False)
+    except (SttAudioDecodeError, SttTranscriptionCancelledError):
         raise
     except UnreadableTrack as exc:
         raise SttAudioDecodeError(str(exc)) from exc
@@ -1427,18 +1437,7 @@ def _decode_audio_bounded(audio: bytes, cancel_event = None):
 
     if sample_count == 0:
         raise SttAudioDecodeError("Could not decode the audio.")
-    pcm = np.frombuffer(raw_buffer.getbuffer(), dtype = np.int16)
-    # Like audio_inputs.transcode, keep the unpadded recording if pauses alone exceed the cap.
-    if gaps and sample_count + padding <= max_samples:
-        decoded = np.zeros(sample_count + padding, dtype = np.float32)
-        pos = shift = 0
-        for at, gap in gaps:
-            decoded[pos + shift : at + shift] = pcm[pos:at]
-            pos = at
-            shift += gap
-        decoded[pos + shift :] = pcm[pos:]
-    else:
-        decoded = pcm.astype(np.float32)
+    decoded = np.frombuffer(raw_buffer.getbuffer(), dtype = np.int16).astype(np.float32)
     decoded /= 32768.0
     return decoded
 
