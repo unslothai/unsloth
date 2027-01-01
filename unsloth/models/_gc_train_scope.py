@@ -167,6 +167,9 @@ def patch_trainer_train_gc_scope(trainer_class):
                     if _ACTIVE_TRAINERS:
                         _ACTIVE_TRAINERS.pop()
                     drop_whole_weights(self)
+                    # A stopped step is over: the next run may start at the same step number.
+                    for name in ("_unsloth_earlier_micro_batches", "_unsloth_last_micro_step"):
+                        self.__dict__.pop(name, None)
                     if callback is not None:
                         try:
                             self.remove_callback(callback)
