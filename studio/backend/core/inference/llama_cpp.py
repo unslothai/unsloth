@@ -20005,6 +20005,62 @@ def _gemma_rocm_fit_target_argv(
     return out
 
 
+class _RocmCard16Room(NamedTuple):
+    fit_target: int
+    draft_ubatch: Optional[str] = None
+
+
+# Both chats full, 512 left: NemoChonk 118 MiB free on an RX 9060 XT; Flash-Next 43 and Qwen3.6 48 on an R9700 held
+# to 16 GB. Each target is the smallest one measured that leaves 256 MiB; the first name that matches counts.
+_ROCM_CARD16_ROOMS = {
+    "nemochonk-nano-95b-a7b-preview-ud-iq2_xxs": _RocmCard16Room(
+        1024, _NEMOCHONK_CARD24_DRAFT_UBATCH
+    ),
+    "nemochonk-nano-95b-a7b-preview": _RocmCard16Room(1152),
+    "qwen3.8-flash-next": _RocmCard16Room(896),
+    "qwen3.6-35b-a3b-ud-q4_k_xl": _RocmCard16Room(768),
+}
+_ROCM_CARD16_FREE_MIB = (13 * 1024, 17 * 1024)
+
+
+def _rocm_card16_fit_target_argv(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    hidden_mib: int = 0,
+    free_mib: Optional[Sequence[int]] = None,
+) -> Optional[list[str]]:
+    flags = frozenset({"--fit-target", "-fitt"})
+    model = _model_file_name(_last_flag_value(cmd, frozenset({"-m", "--model"})))
+    room = next((r for name, r in _ROCM_CARD16_ROOMS.items() if model.startswith(name)), None)
+    try:
+        have = int(_last_flag_value(cmd, flags) or 0)
+    except ValueError:
+        return None
+    low, high = _ROCM_CARD16_FREE_MIB
+    if (
+        room is None
+        or _moe_switch(_MEASURED_RESERVE_SWITCH) == "off"
+        or len(free_mib or ()) != 1
+        or not low < free_mib[0] <= high
+        or not fit_is_effectively_on(cmd, env)
+    ):
+        return None
+    target = room.fit_target + hidden_mib
+    if sys.platform == "win32":
+        target += _WINDOWS_RADEON_UNSEEN_MIB
+    if not 0 < have < target:
+        return None
+    out = list(cmd)
+    out[max(i for i in range(len(out) - 1) if out[i] in flags) + 1] = str(target)
+    if (
+        room.draft_ubatch
+        and "draft-mtp" in _accumulated_spec_types(cmd, env)
+        and _draft_n_ubatch(cmd, env) is None
+    ):
+        out += ["--spec-draft-n-ubatch", room.draft_ubatch]
+    return out
+
+
 _GGML_BASE_LIB_GLOBS = ("libggml-base.so*", "ggml-base.dll", "llama-server")
 _NEMOCHONK_ARCHS = frozenset({"nemochonk"})
 # Planned free MiB of a 32 GB card, the only class the grouped prompts were timed on.
@@ -54791,6 +54847,14 @@ class LlamaCppBackend:
             )
             if more and lent is None:
                 raised = _raise_fit_target_argv(raised or cmd, more)
+            if (
+                lent is None
+                and not self._rocm_plans_as_apu(cmd[0])
+                and not self._typed_fit_target_stays(raised or cmd, env)
+            ):
+                raised = (
+                    _rocm_card16_fit_target_argv(raised or cmd, env, hidden, free_mib) or raised
+                )
         elif backend == "vulkan" and self._vulkan_card_is_radeon(cmd[0]):
             raised = _qwen4_vulkan_fit_target_argv(
                 cmd, env, arch, getattr(self, "_detected_gpu_free_mib", None)
