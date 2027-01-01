@@ -348,6 +348,70 @@ def test_a_stop_in_a_checkpointed_layer_frees_the_graph_before_it(stop_at, reent
     assert not held or kept[0].grad_fn is not None
 
 
+@pytest.mark.parametrize("error", [KeyboardInterrupt, ValueError])
+@pytest.mark.parametrize("held", [False, True])
+@pytest.mark.parametrize("verdict", ["plain", "measure"])
+@pytest.mark.parametrize("checkpointed", ["every layer", "the first layers", "no layer"])
+def test_a_stop_in_a_compiled_block_frees_the_layers_before_it(
+    monkeypatch, checkpointed, verdict, held, error
+):
+    """While a GPU run still times its first steps, each call of a block goes through functions of our own."""
+    from unsloth.models import _block_compile as blocks
+
+    monkeypatch.delenv("UNSLOTH_BLOCK_COMPILE", raising = False)
+    monkeypatch.delenv("UNSLOTH_COMPILE_DISABLE", raising = False)
+    monkeypatch.setattr(torch, "compile", lambda function, **kwargs: function)
+    measured = []
+    monkeypatch.setattr(blocks, "_auto_observe", lambda *args: verdict)
+    monkeypatch.setattr(blocks, "_auto_measure", lambda call, hidden: call())
+    monkeypatch.setattr(blocks, "_quiet_probe", lambda: False)
+    monkeypatch.setitem(blocks._CUDAGRAPH_STATE["auto"], "phase", "probe")
+    measure = blocks._measure_saved
+    monkeypatch.setattr(
+        blocks, "_measure_saved", lambda *args: measured.append(1) or measure(*args)
+    )
+
+    class ToyDecoderLayer(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.linear, self.stops = torch.nn.Linear(4, 4), False
+
+        def forward(self, hidden_states):
+            hidden_states = hidden_states + self.linear(hidden_states)
+            if self.stops:
+                raise error
+            return hidden_states
+
+    blocks._wrap(ToyDecoderLayer, {})
+    activations, kept, layers = [], [] if held else None, [ToyDecoderLayer() for _ in range(6)]
+    layers[4].stops = True
+    count = {"every layer": 6, "the first layers": 3, "no layer": 0}[checkpointed]
+
+    def step():
+        hidden = torch.ones(1, 2, 4, requires_grad = True) * 2
+        activations.append(weakref.ref(hidden))
+        for index, layer in enumerate(layers):
+            if index < count:
+                hidden = checkpoint(layer, hidden, use_reentrant = False)
+            else:
+                hidden = layer(hidden)
+            activations.append(weakref.ref(hidden))
+            if held and index == 3:
+                kept.append(hidden)
+
+    with pytest.raises(error) as caught:
+        step()
+    assert measured and len(activations) == 5
+    _release_traceback_locals(caught.value)
+    gc.collect()
+    if held:
+        assert kept[0].grad_fn is not None
+    else:
+        assert all(ref() is None for ref in activations)
+    layers[4].stops = False
+    assert layers[4](torch.ones(1, 2, 4, requires_grad = True)).requires_grad
+
+
 def test_tensors_in_frames_of_the_user_keep_their_graph():
     kept = torch.ones(4, requires_grad = True) * 2
 
