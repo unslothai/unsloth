@@ -58053,6 +58053,8 @@ class LlamaCppBackend:
                         if not (
                             _draft_graph_gate["on"]
                             and not explicit_ctx
+                            # A card that just ran out of memory is no proof for a smaller reserve.
+                            and not self._gpu_oom_headroom_mib(intent)
                             and _one_card_plan is None
                             and _x86_64_linux()
                             and not _is_wsl()
@@ -66312,6 +66314,7 @@ class LlamaCppBackend:
                         _gemma_shared_res_ub is not None
                         and _moe_switch(_DRAFT_GRAPH_SWITCH) != "off"
                         and self._architecture == "gemma4"
+                        and not self._gpu_oom_headroom_mib(intent)
                         and self._n_layers == 30
                         and self._n_experts == 128
                         and len(gpus) == 1

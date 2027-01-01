@@ -182,3 +182,24 @@ def test_nemochonk_gets_a_longer_context_on_the_measured_cards_only(tmp_path):
         assert ctx == ctx_before if name == "w6800" else ctx > 1.05 * ctx_before, name
         for same in ("-np", "--spec-type", "--mmproj", "--fit"):
             assert H.flag(after, same) == H.flag(before, same), (name, same)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_a_restart_after_a_crash_is_planned_as_before(tmp_path):
+    card = {"cuda_card": ("NVIDIA GeForce RTX 3090", "8.6"), "total_mib": 24576, "width": 16}
+    text = {"extra_args": ["--no-mmproj"]}
+    profiles = {
+        "full": {**card, "free_mib": 23900},
+        "text": {**card, **text, "free_mib": 23000},
+    }
+    profiles = {n: {**p, "oom_headroom_mib": 1024} for n, p in profiles.items()}
+    ids = {n: f"cuda-linux|inkling2_mini_q4kxl_dspark|v24|g4|r64|{n}" for n in profiles}
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    new, old = H.plan_variants(
+        tmp_path,
+        [(list(ids.values()), env, release) for env in ({}, {lc._DRAFT_GRAPH_SWITCH: "0"})],
+        profiles = profiles,
+    )
+    for name, cid in ids.items():
+        same = [[Path(x).name for x in rows[cid][2]] for rows in (new, old)]
+        assert same[0] == same[1], name
