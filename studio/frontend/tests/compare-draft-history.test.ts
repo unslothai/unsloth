@@ -138,6 +138,7 @@ for (const name of ["LoraCompareContent", "GeneralCompareContent"]) {
             state.model2ThreadId = value;
           },
           setPairLoraModelId: () => {},
+          setListedPairId: () => {},
         },
       );
       if (scenario.startsWith("failed"))
@@ -289,3 +290,80 @@ for (const name of ["LoraCompareContent", "GeneralCompareContent"]) {
     });
   }
 }
+
+test("a side still answers while its comparison is listed again", async () => {
+  const component = find(
+    source,
+    (n) => ts.isFunctionExpression(n) && n.name?.text === "LoraCompareContent",
+  );
+  const code = (marker: string) => {
+    const effect = find(
+      component,
+      (n) =>
+        ts.isCallExpression(n) &&
+        n.expression.getText(source) === "useEffect" &&
+        n.arguments[0]?.getText(source).includes(marker),
+    ) as ts.CallExpression;
+    return `return (${effect.arguments[0].getText(source)})();`;
+  };
+  const lists: (() => void)[] = [];
+  const state: Record<string, unknown> = { threadsSettled: false };
+  const setters = Object.fromEntries(
+    ["ThreadsSettled", "ListedPairId", "PairSaved", "BaseThreadId", "LoraThreadId", "PairLoraModelId"].map(
+      (name) => [
+        `set${name}`,
+        (value: unknown) => {
+          state[name[0].toLowerCase() + name.slice(1)] = value;
+        },
+      ],
+    ),
+  );
+  const listedPairRef = { current: null };
+  const list = (pairId: string) => {
+    evaluate(code("listStoredChatThreads({ pairId })"), {
+      pairId,
+      anyRunning: false,
+      listedPairRef,
+      listStoredChatThreads: () =>
+        new Promise((resolve) => lists.push(() => resolve([]))),
+      isExpectedBackgroundChatStorageError: () => true,
+      ...setters,
+    });
+  };
+  const answer = async (pairId: string) => {
+    let prepare!: () => Promise<void>;
+    evaluate(code("registerComparePaneRunPreparer"), {
+      pairId,
+      pairLoraModelId: undefined,
+      listedPairId: undefined,
+      ...state,
+      registerComparePaneRunPreparer: (_: string, run: () => Promise<void>) => {
+        prepare = run;
+      },
+      translate: (key: string) => key,
+      useChatRuntimeStore: {
+        getState: () => ({ params: { checkpoint: "me/lora" } }),
+      },
+      isExternalModelId: () => false,
+      checkpointCompareClass: () => true,
+    });
+    await prepare();
+  };
+  const finishList = async () => {
+    lists.shift()!();
+    await new Promise((resolve) => setTimeout(resolve));
+  };
+
+  list("pair");
+  await assert.rejects(answer("pair"), /chatCompare\.loadingHistory/);
+  await finishList();
+  await answer("pair");
+
+  list("pair"); // one side finished its reply, the other one is about to answer
+  await answer("pair");
+  await finishList();
+  await answer("pair");
+
+  list("other");
+  await assert.rejects(answer("other"), /chatCompare\.loadingHistory/);
+});
