@@ -454,6 +454,38 @@ test("chat training data starts with the system prompt the chat ran with", async
   assert.equal(alpaca[1].input, "");
 });
 
+test("chat training data keeps reasoning, tool calls and their results", async () => {
+  const content = [
+    { type: "reasoning", text: "I need the order." },
+    { type: "tool-call", toolCallId: "c1", toolName: "lookup", args: { id: 7 }, result: "sent" },
+    { type: "reasoning", text: "It is on the way." },
+    { type: "text", text: "It went out today." },
+    { type: "tool-call", toolCallId: "c2", toolName: "lookup", args: {} },
+  ];
+  const exporters = loadExporters(["plain"], [], [], {
+    listStoredChatMessages: async (id: string) => {
+      const [user, reply] = turns(id);
+      return [user, { ...reply, content }];
+    },
+  });
+
+  const [line] = (await exporters.buildFineTuneJsonl("openai")).lines;
+  assert.deepEqual(JSON.parse(line).messages, [
+    { role: "user", content: "Where is my refund?" },
+    {
+      role: "assistant",
+      content: "",
+      reasoning_content: "I need the order.",
+      tool_calls: [{ id: "c1", type: "function", function: { name: "lookup", arguments: '{"id":7}' } }],
+    },
+    { role: "tool", tool_call_id: "c1", name: "lookup", content: "sent" },
+    { role: "assistant", content: "It went out today.", reasoning_content: "It is on the way." },
+  ]);
+
+  const [sharegpt] = (await exporters.buildFineTuneJsonl("sharegpt")).lines;
+  assert.deepEqual(JSON.parse(sharegpt).conversations[1], { from: "gpt", value: "It went out today." });
+});
+
 test("every chat export format starts with the chat's system prompt", async () => {
   const downloads: string[] = [];
   const exporters = loadExporters(["support"], downloads);
