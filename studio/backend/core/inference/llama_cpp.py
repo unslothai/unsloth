@@ -8282,9 +8282,10 @@ def _draft_ctx_floor_enabled() -> bool:
     return _env_switch(os.environ, "UNSLOTH_AUTO_DRAFT_CTX_FLOOR", True)
 
 
-# NemoChonk's drafter takes 3.4 GB of a 6 GB card: timed 2026-12-31 with UD-IQ2_XXS at 5,900 MiB free. Not an 8 GB card:
+# NemoChonk's drafter takes 3.4 GB of a 6 GB card: timed with UD-IQ2_XXS at 5,900 and 4,900 MiB free. Not an 8 GB card:
 # at 7,840 MiB free new text wrote 0.78 to 1.01x without it.
 _NEMOCHONK_SMALL_CARD_MIB = (5632, 6656)
+_NEMOCHONK_SMALL_CARD_LEAST_FREE_MIB = 4896
 _NEMOCHONK_SMALL_CARD_DRAFT_CTX = 49152
 
 
@@ -8295,6 +8296,7 @@ def _draft_ctx_floor_hit(
     detected_gpus,
     total_by_idx: Optional[Mapping[int, float]],
     typed: bool = False,
+    backend: str = "cuda",
 ) -> bool:
     """Whether a drafted Auto launch with this context is planned again without the drafter."""
     if not 0 < ctx < _NEMOCHONK_SMALL_CARD_DRAFT_CTX:
@@ -8303,9 +8305,11 @@ def _draft_ctx_floor_hit(
         return True
     if (
         typed
+        or backend != "cuda"
         or architecture != "nemochonk"
         or not 0 < file_bytes <= _SPILL_MTP_CACHE_12GB_MAX_BYTES
         or len(detected_gpus or ()) != 1
+        or detected_gpus[0][1] < _NEMOCHONK_SMALL_CARD_LEAST_FREE_MIB
         or not _x86_64_linux()
         or _is_wsl()
     ):
@@ -19642,8 +19646,8 @@ def _nemochonk_card12_fit_target_argv(
     return out
 
 
-# 5,900 MiB free, 191,744 tokens full and then a picture: 512 left 248 MiB.
-_NEMOCHONK_SMALL_CARD_FIT_TARGET_MIB = 640
+# 5,900 MiB free, 191,744 tokens full and then a picture: 512 left 248 MiB, 544 left 414. 640 writes 5 % slower.
+_NEMOCHONK_SMALL_CARD_FIT_TARGET_MIB = 544
 
 
 def _nemochonk_small_card_fit_target_argv(
@@ -27789,6 +27793,13 @@ def _small_mtp_stands_down(
         _extra_args_set_spec_type(args)
         or _extra_args_set_any_flag(args, _SMALL_MTP_STAND_DOWN_FLAGS)
         or any(source_env.get(name) for name in _SMALL_MTP_STAND_DOWN_ENV_VARS)
+    )
+
+
+def _sized_by_hand(extra_args: Optional[Iterable[str]], env: Mapping[str, str]) -> bool:
+    """A flag or LLAMA_ARG_ variable of the user's own decides part of the launch."""
+    return bool(args_that_plan(extra_args)) or any(
+        env.get(name) for name in _SMALL_MTP_STAND_DOWN_ENV_VARS
     )
 
 
@@ -75155,8 +75166,10 @@ class LlamaCppBackend:
                             gguf_size,
                             _detected_gpus,
                             total_by_idx,
-                            # A reserve or micro-batch set by hand keeps its launch.
-                            bool(args_that_plan(extra_args) or intent.n_batch or intent.n_ubatch),
+                            _sized_by_hand(extra_args, os.environ)
+                            or _user_named_batch
+                            or _kv_step_user_type,
+                            self._mtp_draft_gpu_backend(binary),
                         )
                         if (
                             (_as_auto_trial or _as_auto_open or _nemochonk_again)

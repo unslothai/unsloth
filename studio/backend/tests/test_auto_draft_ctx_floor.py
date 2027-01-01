@@ -231,6 +231,11 @@ def test_real_plan_drops_only_autos_drafter_and_is_reused(tmp_path):
         ({"ctx": 0}, False),
         ({"typed": True}, False),
         ({"typed": True, "ctx": 8192}, True),
+        ({"backend": "vulkan"}, False),
+        ({"backend": "vulkan", "ctx": 8192}, True),
+        # Timed down to 4,900 MiB.
+        ({"detected_gpus": [(0, 4900)]}, True),
+        ({"detected_gpus": [(0, 4800)]}, False),
         # More memory free: a little more context.
         ({"ctx": 36864}, True),
         ({"ctx": 49152}, False),
@@ -256,6 +261,21 @@ def test_nemochonk_on_a_small_card_counts_32768_tokens_as_short(monkeypatch, cha
         "total_by_idx": {0: 6144},
     }
     assert lc._draft_ctx_floor_hit(**{**card, **change}) is hit
+
+
+@pytest.mark.parametrize(
+    "args, env, by_hand",
+    [
+        ([], {}, False),
+        ([], {"LLAMA_ARG_THREADS": "8"}, False),
+        (["--fit-target", "1024"], {}, True),
+        ([], {"LLAMA_ARG_FIT_TARGET": "1024"}, True),
+        ([], {"LLAMA_ARG_UBATCH": "1024"}, True),
+        ([], {"LLAMA_ARG_CACHE_TYPE_K": "q4_0"}, True),
+    ],
+)
+def test_a_variable_of_the_users_own_counts_like_its_flag(args, env, by_hand):
+    assert lc._sized_by_hand(args, env) is by_hand
 
 
 @pytest.mark.parametrize(
@@ -288,7 +308,7 @@ def test_a_marked_launch_is_planned_without_its_drafter(switch, monkeypatch, mar
 @pytest.mark.parametrize(
     "change, want",
     [
-        ({}, "640"),
+        ({}, "544"),
         ({"spec": "draft-mtp"}, None),
         ({"ctx": "32768"}, None),
         ({"target": "768"}, None),
