@@ -6580,8 +6580,7 @@ def _embedding_columns(dataset):
         if str(getattr(feature, "dtype", "")).startswith(("int", "uint", "float", "bool"))
     }
     rows = dataset[:100]
-    # "id" can also be Indonesian text. pandas writes its row number without a name; a comma at the
-    # end of each line adds such a column too.
+    # "id" can also be Indonesian text.
     used = [
         name
         for name in names
@@ -6991,7 +6990,6 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         if slice_start is not None or slice_end is not None:
             dataset = slice_dataset_rows(dataset, slice_start, slice_end)[0]
 
-        # The trainer reads every column but the score as a text, also an id or a genre.
         dataset, unused = _embedding_columns(dataset)
         if unused:
             event_queue.put(
