@@ -751,9 +751,16 @@ LOST = range(200, ROWS, 9)
     "change", [None, "tokenizer", "template", "marker", "max_length", "dataset", "masker"]
 )
 def test_the_next_run_finds_the_search_on_the_disk(monkeypatch, tmp_path, change):
-    # One look at some rows, and the whole dataset in one batch if it is searched.
+    from unsloth.models import _rows_a_run_reads as on_request
+
     searched, _ = _count(monkeypatch)
-    got = []
+    got, counted, count = [], [], on_request._TokenCounts.__call__
+
+    def count_tokens(self, batch):
+        counted.append(len(batch["text"]))
+        return count(self, batch)
+
+    monkeypatch.setattr(on_request._TokenCounts, "__call__", count_tokens)
     try:
         for run in range(2):
             _loaded.clear()
@@ -772,12 +779,18 @@ def test_the_next_run_finds_the_search_on_the_disk(monkeypatch, tmp_path, change
                 monkeypatch.setenv("UNSLOTH_TRAIN_ALL_ANSWERS", "1")
             dataset = _from_disk(monkeypatch, tmp_path, rows)
             trainer = _trainer(monkeypatch, tmp_path, False, dataset = dataset, **options)
-            searched.clear()
+            searched.clear(), counted.clear()
             got.append(_batches(trainer))
+            longest = trainer.train_dataset._unsloth_token_lengths().max()
             assert _kind(trainer) == "RowsOnRequest"
-            assert searched[1:] == [ROWS] * (not run or change is not None)
+            # One look at some rows, and the whole dataset in one batch.
+            new = not run or change is not None
+            assert searched == [on_request._ROWS_TO_LOOK_AT, ROWS] * new
+            if not run or change is None:
+                assert bool(counted) is new
         theirs = _trainer(monkeypatch, tmp_path, True, dataset = dataset, **options)
         assert _same(got[1], _batches(theirs))
+        assert longest >= max(map(len, theirs.train_dataset["input_ids"]))
     finally:
         _loaded.clear()
 

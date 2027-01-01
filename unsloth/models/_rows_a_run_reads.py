@@ -27,8 +27,8 @@ __all__ = ["prepare_rows_on_request", "mask_rows_on_request"]
 _VERSION = 1  # of what is found in the texts: it stays on the disk
 _LARGEST_SHARE = 5
 _MOST_ROWS = 10_000
-# The next run of the script loses up to 3 s: every row was on the disk. So the first one has to gain more.
-_FEWEST_ROWS_SAVED = 10_000
+# The next run of the script loses about 2 s: every row was on the disk. So the first one has to gain more.
+_FEWEST_ROWS_SAVED = 15_000
 _FIRST_ROWS = 128
 _ROWS_TO_LOOK_AT = 1024
 _TOKENS_TO_SPARE = 8
@@ -376,7 +376,9 @@ class _Preparation:
             return longest
         count = _TokenCounts(self)
         texts = self.source.select_columns([field])
-        longest = max(longest, *count(texts[order[:_FIRST_ROWS]])["tokens"])
+        first = order[:_FIRST_ROWS]
+        found = self._kept_on_disk(texts.select(first), count, texts._fingerprint, first.tolist())
+        longest = max(longest, *found["tokens"])
         if repr(normalizer) in ("NFC()", "NFKC()"):
             # These can make letters that are not ASCII longer.
             normal = functools.partial(unicodedata.normalize, repr(normalizer)[:-2])
@@ -418,7 +420,9 @@ class _Preparation:
         texts, n_rows = self.source.select_columns([field]), self.source.num_rows
         # The look at a few rows from everywhere saves the whole search where it would be for nothing.
         few = np.unique(np.linspace(0, n_rows - 1, _ROWS_TO_LOOK_AT, dtype = np.int64))
-        if _LARGEST_SHARE * (np.array(find(texts[few])["answer"]) < 1).sum() > len(few):
+        some = (texts._fingerprint, *find.reads, few.tolist())
+        found = self._kept_on_disk(texts.select(few), find, *some)
+        if _LARGEST_SHARE * (found.data.column("answer").to_numpy() < 1).sum() > len(few):
             return None
         # Hashing the masker too would take as long again.
         found = self._kept_on_disk(texts, find, texts._fingerprint, *find.reads)
