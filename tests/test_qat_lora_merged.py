@@ -257,7 +257,7 @@ def test_int4_quantizer_without_enabled_attribute(monkeypatch):
     monkeypatch.setattr(qlm, "_QUANTIZER_KEYS", {})
     model = _model("int4", monkeypatch, dtype = torch.bfloat16)
     inner = [m for m in model.modules() if isinstance(m, Int4WeightFakeQuantizer)]
-    assert inner and not any(hasattr(q, "enabled") for q in inner)
+    assert inner and not any("enabled" in vars(q) for q in inner)
     with torch.no_grad():
         got = model(x)
     assert torch.equal(got, expected)
