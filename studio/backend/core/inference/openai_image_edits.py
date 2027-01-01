@@ -67,7 +67,11 @@ class Edit:
         fam = detected_image_family(found)
         if fam is None:
             return None
-        native = predicted_engine(found, fam) == ENGINE_SD_CPP
+        try:
+            native = predicted_engine(found, fam) == ENGINE_SD_CPP
+        except ValueError as exc:
+            # No engine here can load it; the text says what to load instead.
+            return str(exc)
         offers = [_native_workflows(fam) if native else _family_workflows(fam)]
         if native and not native_binary_installed():
             # The load falls back to PyTorch when the binary cannot be installed.

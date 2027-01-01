@@ -1445,6 +1445,26 @@ def test_an_edit_asks_what_the_engine_that_loads_the_model_can_do(
         assert why is None if expected is None else expected in why
 
 
+def test_an_edit_goes_to_the_loaded_model_or_names_why_none_can_load(
+    flux, enabled, backend, loads, monkeypatch
+):
+    import core.inference.media_locality as locality
+
+    def _no_engine(*_args, **_kwargs):
+        raise ValueError("This needs a GGUF on a PC without a graphics card.")
+
+    monkeypatch.setattr(locality, "predicted_engine", _no_engine)
+    name = "black-forest-labs/FLUX.1-dev"
+    with pytest.raises(HTTPException) as excinfo:
+        _switch(name, edit = Edit(("photo",), "mask"))
+    assert excinfo.value.status_code == 400 and "needs a GGUF" in str(excinfo.value.detail)
+
+    monkeypatch.setattr(mas, "_resident_answers_exactly", lambda *_args: False)
+    monkeypatch.setattr(mas, "satisfied_by", lambda *_args: True)
+    _switch(name, edit = Edit(("photo",), "mask"))
+    assert loads == []
+
+
 def test_a_model_unloaded_during_resolution_is_not_reported_as_resident(
     flux, enabled, backend, loads, monkeypatch
 ):

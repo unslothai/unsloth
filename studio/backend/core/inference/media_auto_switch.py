@@ -522,6 +522,11 @@ async def maybe_auto_switch_media_model(
     if owner == DIFFUSION:
         pick = _retired_copy_as_base(pick)
 
+    if edit is not None and satisfied_by(
+        await asyncio.to_thread(backend_for(owner).status), name, pick
+    ):
+        # Its own status says what it can do; the check below is about the engine a new load would get.
+        return
     if edit is not None and (why := await asyncio.to_thread(edit.refusal, pick)):
         raise refuse(
             why,
