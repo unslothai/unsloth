@@ -5,9 +5,11 @@
 
 from __future__ import annotations
 
+import collections
 import contextlib
 import dataclasses
 import functools
+import inspect
 import math
 import os
 import re
@@ -1596,6 +1598,30 @@ def _qlora_context(model, param_dtype = None):
 register_shard_context("bnb_qlora", _qlora_context)
 
 
+def _share_kv_between_layers(module):
+    """Gemma 4 with Transformers 5.5: each layer writes its keys and values into one dict for later layers.
+    FSDP copies a plain dict and ties gradients of the other layers to its tensors: a checkpointed layer then stops."""
+    if getattr(module, "_unsloth_fsdp2_shared_kv", False):
+        return
+    try:
+        if "shared_kv_states" not in inspect.signature(type(module).forward).parameters:
+            return
+    except (TypeError, ValueError):
+        return
+
+    def wrap(module, args, kwargs):
+        shared = kwargs.get("shared_kv_states")
+        if type(shared) is not dict:
+            return None
+        opaque = collections.UserDict()
+        opaque.data = shared
+        return args, {**kwargs, "shared_kv_states": opaque}
+
+    # Before FSDP's own hook.
+    module.register_forward_pre_hook(wrap, prepend = True, with_kwargs = True)
+    module._unsloth_fsdp2_shared_kv = True
+
+
 def _fully_shard(fully_shard, module, **kwargs):
     """fully_shard, placing FSDP<cls> in the model's own module so lookups by class still find its helpers."""
     modules = module if isinstance(module, (list, tuple)) else (module,)
@@ -1608,6 +1634,7 @@ def _fully_shard(fully_shard, module, **kwargs):
             # A name under torch.nn would pass a sharded layer off to torch.compile as torch's own.
             if not own.startswith("torch."):
                 cls.__module__ = own
+        _share_kv_between_layers(m)
     return sharded
 
 

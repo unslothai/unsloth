@@ -147,6 +147,12 @@ def _worker(rank, world, port, out, case, root):
     try:
         if case == "callbacks":
             # Import before the stub `unsloth` package: TRL probes find_spec("unsloth").
+            import trl.import_utils as trl_imports
+
+            # TRL 0.23 stores what Transformers answers; Transformers 5 answers with a pair. Unsloth repairs that too.
+            for name, value in list(vars(trl_imports).items()):
+                if name.endswith("_available") and isinstance(value, tuple):
+                    setattr(trl_imports, name, value[0])
             import trl.trainer.callbacks  # noqa: F401
         native = _load_native()
         res = (_case_resume if case == "resume" else _case_callbacks)(native, rank, root)

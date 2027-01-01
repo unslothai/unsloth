@@ -293,6 +293,9 @@ def quantized_load_bytes(index, kwargs):
         qc = {}
     skip = [m for m in (qc.get("llm_int8_skip_modules") or ()) if isinstance(m, str)]
     dtype = kwargs.get("dtype", kwargs.get("torch_dtype"))
+    if dtype is None:
+        # The Auto classes of Transformers 5.5 move it into the config.
+        dtype = getattr(kwargs.get("config"), "dtype", None)
     dense = 4 if dtype in (torch.float32, "float32") else 2
     by_file = collections.defaultdict(list)
     for key, path in index.items():
