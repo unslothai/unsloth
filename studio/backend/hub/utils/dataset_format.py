@@ -19,6 +19,12 @@ from utils.datasets.recipe_columns import recipe_mapping
 from utils.datasets.pretokenized import PRETOKENIZED_FORMAT, is_pretokenized_dataset
 
 
+_AUDIO_IN_CHATS = (
+    "This dataset holds audio inside its chats, which Studio cannot train on. Put each clip into a column "
+    "named audio and its text into a column named text."
+)
+
+
 def _first_row(dataset) -> Optional[dict]:
     try:
         row = next(iter(dataset))
@@ -76,9 +82,10 @@ def check_dataset_format(
         ):
             # Training looks for the pictures in the later rows.
             vlm_structure = {"format": "sharegpt_with_images", "image_column": "images"}
-        requires_mapping = vlm_structure["format"] == "unknown"
-        warning = None
-        if requires_mapping:
+        audio_in_chats = is_audio and not multimodal_info.get("audio_columns")
+        requires_mapping = vlm_structure["format"] == "unknown" or audio_in_chats
+        warning = _AUDIO_IN_CHATS if audio_in_chats else vlm_structure.get("warning")
+        if requires_mapping and not warning:
             missing = []
             if not (vlm_structure.get("image_column") or vlm_structure.get("video_column")):
                 missing.append("image")
@@ -98,6 +105,7 @@ def check_dataset_format(
             "detected_text_column": vlm_structure.get("text_column"),
             "is_image": multimodal_info["is_image"],
             "multimodal_columns": multimodal_info.get("multimodal_columns"),
+            "chat_column": vlm_structure.get("messages_column"),
             "warning": warning,
             **audio_fields,
         }
@@ -114,6 +122,7 @@ def check_dataset_format(
             "detected_text_column": detected_text,
             "is_image": False,
             "multimodal_columns": multimodal_info.get("audio_columns"),
+            "warning": None if detected_audio else _AUDIO_IN_CHATS,
             **audio_fields,
         }
 

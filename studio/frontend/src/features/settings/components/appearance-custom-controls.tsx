@@ -332,7 +332,7 @@ function FontSelect({
       value={font}
       onSelect={() => select(font)}
       data-checked={value === font}
-      className="cursor-pointer rounded-md"
+      className="cursor-pointer rounded-md [content-visibility:auto] [contain-intrinsic-block-size:1lh]"
     >
       <span
         className="min-w-0 truncate"
