@@ -20,17 +20,24 @@ __all__ = ["patch_merged_accumulation", "merge_micro_batches"]
 _ENV = "UNSLOTH_OFFLOAD_MERGE_MICRO_BATCHES"
 _STATE = "_unsloth_merged_accumulation"
 _PROMOTION_KEEP = "_unsloth_host_promotion_keep"
+_MEASURED_PLAN = "_unsloth_measured_promotion"
 _MOVED = "_unsloth_moved_for_a_larger_batch"
 _FIT_MARGIN = 1024**3
 _FIT_MARGIN_SHARE = 16
 _LEAST_ROOM = 640 * 1024**2
 _LEAST_SPARE = 256 * 1024**2
+_SAME_ROOM = 512 * 1024**2
 # Each micro-batch a join saves is worth up to this many padding tokens: a round of copies costs more.
 _PAD_TOKENS = 1024
 _TIMED = 2
 _FASTER = 0.98
 # Going back compiles the model a second time (7 to 49 s in small models): too much for a run with fewer steps left.
 _CONTROL_MIN_STEPS = 50
+# Layer-major windows copy the layers once per step, but their kernels took a third longer than two joined batches' (NemoChonk,
+# RTX 3090): they can only win where the link copies layers for at least this share of a step.
+_WINDOW_LINK = 0.75
+# Steps without a window before the joined batches come back: two of the windows' probe, one each to learn random draws and compile.
+_WINDOW_STEPS = 4
 # More layers go to RAM for a larger batch only if a step then copies at least this much less.
 _FEWER_COPIES = 0.03
 _MOVED_STEPS = 4
@@ -475,6 +482,8 @@ def _move_layers_for_a_larger_batch(state, trainer, model, layers, swapper, n, s
     larger, picks, more, pool = best
     int8 = _int8_bases(layers, picks)
     try:
+        if hasattr(swapper, "unlift"):
+            swapper.unlift()
         u._drop_layer_int8(layers, picks)
         moved = swapper.extend(layers, picks)
     except Exception as error:
@@ -488,6 +497,9 @@ def _move_layers_for_a_larger_batch(state, trainer, model, layers, swapper, n, s
     state["moved"] = True
     swapper.__dict__[_MOVED] = dict(
         layers = list(moved),
+        free = min(free.values()) + _optimizer_bytes(trainer),
+        kept = [i for i in moved if layers[i].__dict__.get("_unsloth_skip_checkpoint")],
+        int8 = int8,
         held = held,
         more = more,
         pool = pool,
@@ -547,10 +559,60 @@ def _optimizer_bytes(trainer):
     )
 
 
+def _as_free_as_before(trainer, state, moved):
+    """With the moved layers on the GPU, is as much memory free as before the move, apart from the optimizer's state?"""
+    free = min(_usable(trainer.model, state["layers"]).values()) + _optimizer_bytes(trainer)
+    return free - (moved["more"] - moved["pool"]) >= moved["free"] - _SAME_ROOM
+
+
+def _out_of_the_swap_again(trainer, state, moved):
+    """The run goes on as if no layer had moved, if the memory that was free before the move is free again."""
+    swapper, layers = state["swapper"], state["layers"]
+    # A second run: its plan already counted on the room they left.
+    if "moved" not in state or not hasattr(swapper, "shrink"):
+        return False
+    try:
+        # An evaluation that generates may have left the layers, or a cache of their experts, on the GPU.
+        swapper.unlift()
+        if swapper.__dict__.get("_host_promoted"):
+            swapper.demote_host_promotions()
+            swapper.__dict__.pop("_unsloth_host_promoted_now", None)
+        _empty_cache()
+        if not _as_free_as_before(trainer, state, moved):
+            return False
+        if not swapper.shrink(layers, moved["layers"]):
+            return False
+    except Exception as error:
+        _say(f"offload_layers keeps {len(moved['layers'])} more layers in its swap ({error}).")
+        return False
+    planner = getattr(trainer.model, "_unsloth_auto_skip", None)
+    for i in moved["kept"]:
+        # A planner that chose again since the move would never take back a mark it does not know.
+        if planner is None or i in (planner.kept or ()):
+            layers[i].__dict__["_unsloth_skip_checkpoint"] = True
+    _int8_again(trainer.model, moved["int8"])
+    plan = swapper.__dict__.get(_MEASURED_PLAN)
+    if plan is None:
+        # Nothing measures later: the next step estimates again how many layers the memory still holds.
+        swapper.__dict__.pop("_unsloth_host_promotion_run", None)
+    else:
+        # The next two steps show how many layers the memory still holds, as they do in a run that never moved any.
+        plan.update(done = False, after = None, seen = 0)
+        for device in _cards(state):
+            torch.cuda.reset_peak_memory_stats(device)
+    _say(
+        f"offload_layers = 'auto' moved {len(moved['layers'])} layers back to the GPU: it no longer runs the larger batch. "
+        f"{len(swapper.indices)} of {len(layers)} layers stay in RAM."
+    )
+    return True
+
+
 def _moved_layers_back(trainer, state):
     swapper = state.get("swapper")
     moved = None if swapper is None else swapper.__dict__.pop(_MOVED, None)
     if moved is None:
+        return
+    if _out_of_the_swap_again(trainer, state, moved):
         return
     _empty_cache()
     try:
@@ -660,18 +722,49 @@ def _start(trainer, samples, items):
             f"{short / 2**30:.2f} GiB more GPU memory."
         )
         return state
-    state.update(size = size, n = n, layers = layers, swapper = swapper)
+    peak = dict.fromkeys(_usable(model, layers), _step_bytes(trainer, model, 1))
+    state["windows"] = ga.fewer_windows_than(max(2, -(-n // size)), trainer, samples, peak)
+    state.update(size = size, n = n, layers = layers, swapper = swapper, ran = 0, without = 0, links = [])
     pad = getattr(getattr(trainer, "processing_class", None), "pad_token_id", None)
     pad = getattr(getattr(model, "config", None), "pad_token_id", None) if pad is None else pad
     state["pad"] = pad if isinstance(pad, int) else 0
     # Layers go back to the card by the second step's measured need, grown to the longest batch: that is this one.
-    plan = swapper.__dict__.get("_unsloth_measured_promotion")
+    plan = swapper.__dict__.get(_MEASURED_PLAN)
     if isinstance(plan, dict) and isinstance(plan.get("tokens"), int) and not plan.get("done"):
         plan["tokens"] *= size
         state["planned"] = (plan, size)
     _keep_room_at_first_step(trainer, state)
     state["timing"] = {"on": True, "merged": [], "apart": [], "controls": 0}
     return state
+
+
+def _left_to_windows(trainer, state):
+    """The link sets the pace of several joined batches: layer-major windows take the steps until they stop or prove slower."""
+    from . import _layer_major_ga as ga
+
+    if not state["windows"] or len(state["links"]) < _TIMED:
+        return False
+    ran = trainer.__dict__.get("_unsloth_layer_major_ran", 0)
+    state["without"] = 0 if ran > state["ran"] else state["without"] + 1
+    state["ran"] = ran
+    seconds = trainer.__dict__.get("_unsloth_layer_major_timing", {}).get("win", [])
+    slower = len(seconds) > _TIMED and statistics.median(seconds) > state["joined"]
+    if slower or ga.windows_refused(trainer) or state["without"] > _WINDOW_STEPS:
+        state["windows"] = False
+        # Its trial timed steps apart: joined ones would look like a gain of the kept outputs.
+        _kept_outputs_again()
+    return state["windows"]
+
+
+def _look_at_link(state, step, seconds):
+    """After two timed steps as several batches: are fewer copies worth the windows' slower kernels?"""
+    copy = _copy_ms(state)
+    busy = 0.0 if copy is None or step["copy"] is None else (copy - step["copy"]) / 1000
+    state["links"].append((busy / seconds, seconds))
+    if len(state["links"]) == _TIMED:
+        state["windows"] = statistics.median(b for b, _ in state["links"]) > _WINDOW_LINK
+        # The faster one: a disturbed step must not make slower windows look fast for the rest of the run.
+        state["joined"] = min(s for _, s in state["links"])
 
 
 def _keep_room_at_first_step(trainer, state):
@@ -696,7 +789,7 @@ def _forget(trainer):
 
 def _calls_per_step(trainer):
     state = trainer.__dict__.get(_STATE)
-    if not state or not state["size"]:
+    if not state or not state["size"] or state.get("windows") and len(state["links"]) >= _TIMED:
         return None
     return -(-state["n"] // state["size"])
 
@@ -718,6 +811,8 @@ def _layers_back_for_apart(trainer, state):
     """Measured after the larger batch: host layers return to the card as far as its need leaves room."""
     plan, size = state.pop("planned", (None, 1))
     _empty_cache()
+    with contextlib.suppress(Exception):
+        _pinned_memory_again()
     if plan is None:
         return
     plan["tokens"] //= size
@@ -781,6 +876,8 @@ def _plan_step(trainer, samples, items):
         moved["before"] += len(_groups(samples, max(1, moved["size"]))) * moved["held"]
     if all(len(g) == 1 for g in groups):
         return
+    if len(groups) > 1 and _left_to_windows(trainer, state):
+        return
     control = _control_step(trainer, state)
     if control:
         groups = [[s] for s in samples]
@@ -838,16 +935,17 @@ def _guarded(state, what, fn, *args):
         return False
 
 
+def _kept_outputs_again():
+    from . import _utils as u
+    kept = u._dequant_cache._KEPT
+    if kept is not None:
+        kept.reset_kept_outputs()
+
+
 def _apart_again(trainer, state, step, model):
     for p in model.parameters():
         if p.requires_grad:
             p.grad = None
-
-    def kept_outputs():
-        from . import _utils as u
-        kept = u._dequant_cache._KEPT
-        if kept is not None:
-            kept.reset_kept_outputs()
 
     def peaks():
         # The room for more layers on the GPU is measured by the peak: it must be the user's own batch's.
@@ -857,8 +955,9 @@ def _apart_again(trainer, state, step, model):
 
     clean_up = (
         getattr(state["swapper"], "reset", None),
-        kept_outputs,
+        _kept_outputs_again,
         _checkpoint_buffers_again if step.get("full") else None,
+        _pinned_memory_again if step.get("full") else None,
         _empty_cache,
         peaks,
     )
@@ -869,6 +968,19 @@ def _apart_again(trainer, state, step, model):
             except Exception:
                 pass
     trainer.__dict__.update(step["counters"])
+    trainer.__dict__.pop("_unsloth_last_micro_step", None)
+
+
+def _pinned_memory_again():
+    """torch keeps the joined batch's page-locked copies of layer inputs, but the smaller batches ask for other sizes."""
+    saved = sys.modules.get("unsloth_zoo.saved_attention")
+    if saved is not None:
+        saved.release_saved_attention_host_pool()
+    empty = getattr(torch._C, "_host_emptyCache", None)
+    if empty is not None and torch.cuda.is_available() and torch.cuda.is_initialized():
+        # A block whose copy still runs would stay.
+        torch.cuda.synchronize()
+        empty()
 
 
 def _checkpoint_buffers_again():
@@ -876,13 +988,16 @@ def _checkpoint_buffers_again():
     checkpoints = sys.modules.get("unsloth_zoo.gradient_checkpointing")
     if checkpoints is None or not (checkpoints.CURRENT_GC_INDEX or checkpoints._CPU_SLOT_TOP):
         return
+    if not _a_graph_needs_the_buffers(checkpoints):
+        checkpoints.reset_unsloth_gradient_checkpointing_buffers()
+
+
+def _a_graph_needs_the_buffers(checkpoints):
+    """The inputs of a graph that is still alive, such as an outer training's, must stay: a reset gives it wrong gradients."""
     gc.collect()
-    # The inputs of a graph that is still alive, such as an outer training's, must stay.
-    if checkpoints._CPU_SLOT_TOP != len(checkpoints._FREE_CPU_SLOTS) or any(
+    return checkpoints._CPU_SLOT_TOP != len(checkpoints._FREE_CPU_SLOTS) or any(
         checkpoints._graph_retained(graph) for graph in checkpoints._SLOT_HOLDERS.values()
-    ):
-        return
-    checkpoints.reset_unsloth_gradient_checkpointing_buffers()
+    )
 
 
 def _run_group(trainer, inner, model, group, state, items, args, kwargs):
@@ -892,14 +1007,24 @@ def _run_group(trainer, inner, model, group, state, items, args, kwargs):
     found = _router_loss_scope(model) if _router_loss_on(trainer, model, group) else None
     router = contextlib.nullcontext() if found is None else _joined_router_loss(found, group)
     before, int8_lora.JOINED[0] = int8_lora.JOINED[0], _int8_rows(group)
+    state["joining"] = True
     try:
         with router:
             loss = inner(trainer, model, merged, items, *args, **kwargs)
     finally:
         int8_lora.JOINED[0] = before
+        state["joining"] = False
     if found is not None:
         _spread_router_metric(trainer, len(group))
+    earlier = trainer.__dict__.get("_unsloth_earlier_micro_batches")
+    if earlier is not None:
+        # After an out of memory they run again apart: same loss and gradients, without the joined batch's settings.
+        earlier[1][-1:] = [((model, sample, items, *args), kwargs) for sample in group]
     return loss
+
+
+def runs_joined(trainer):
+    return bool((trainer.__dict__.get(_STATE) or {}).get("joining"))
 
 
 def _spread_router_metric(trainer, n):
@@ -1008,6 +1133,7 @@ def _empty_cache():
 
 
 def _look_at_room(state, before):
+    from .._graph_pool import idle_reserved_bytes
     from ._utils import usable_cuda_bytes
 
     room, full = None, False
@@ -1017,7 +1143,7 @@ def _look_at_room(state, before):
         if peak > old:
             left = held + usable - peak
             room = left if room is None else min(room, left)
-        spare = held + usable - torch.cuda.memory_reserved(device)
+        spare = usable - idle_reserved_bytes(device, torch.cuda.memory_reserved(device), held)
         full = full or _retries(device) > retries or spare < _LEAST_SPARE
     if not full and (room is None or room >= _LEAST_ROOM):
         return
@@ -1108,6 +1234,10 @@ def _time_end(trainer, state, step):
                 f"({merged * tokens:.2f} against {apart * tokens:.2f} s per step)."
             )
         return
+    if passes > 1 and state.get("windows"):
+        _look_at_link(state, step, seconds)
+        if state["windows"]:
+            return
     copy = _copy_ms(state)
     if copy is not None and step["copy"] is not None:
         # Apart, every micro-batch copies the layers again: the link alone would take this long.
@@ -1118,7 +1248,7 @@ def _time_end(trainer, state, step):
 
 
 def _announce(state):
-    if state["said"] or not state["size"]:
+    if state["said"] or state["step"] is None:
         return
     state["said"] = True
     n, passes = state["n"], -(-state["n"] // state["size"])

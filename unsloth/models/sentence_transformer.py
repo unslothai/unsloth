@@ -484,6 +484,25 @@ def _encoder_folder_without_lora(self, save_directory):
     return encoder_dir
 
 
+@contextlib.contextmanager
+def _encoder_saves_only_its_config(encoder):
+    """Writes only the config: a full copy would cost disk, and a loader would take it before the merged shards."""
+
+    def save_pretrained(save_directory, *args, **kwargs):
+        os.makedirs(save_directory, exist_ok = True)
+        encoder.config.save_pretrained(save_directory)
+
+    own = encoder.__dict__.get("save_pretrained")
+    encoder.__dict__["save_pretrained"] = save_pretrained
+    try:
+        yield
+    finally:
+        if own is None:
+            del encoder.__dict__["save_pretrained"]
+        else:
+            encoder.__dict__["save_pretrained"] = own
+
+
 def _remove_lora_files(folder):
     """Drop LoRA files beside merged weights: Transformers 5 re-applies them, Transformers 4 may load the base."""
     from ..save import _LORA_ADAPTER_FILES, _is_main_rank
@@ -808,21 +827,45 @@ def _prepare_encoder_lora(peft_model):
 
 
 def _attach_adapter(st_model, model_name, **hub_kwargs):
-    from peft import PeftModel
+    from peft import PeftModel, load_peft_weights, set_peft_model_state_dict
+    from peft.utils.other import ModulesToSaveWrapper
 
     peft_model = PeftModel.from_pretrained(
         st_model[0].auto_model, model_name, is_trainable = True, **hub_kwargs
     )
+    base = peft_model.get_base_model()
+    wrappers = {n: m for n, m in base.named_modules() if isinstance(m, ModulesToSaveWrapper)}
+    saved = None
+    if any(
+        p.dtype in (torch.float16, torch.bfloat16)
+        for m in wrappers.values()
+        for p in m.original_module.parameters()
+    ):
+        saved = load_peft_weights(model_name, device = "cpu", **hub_kwargs)
+        table = base.get_input_embeddings()
+        for name, module in wrappers.items():
+            weight = saved.get(f"base_model.model.{name}.weight")
+            if module is table and weight is not None and weight.dtype == torch.float32:
+                base._need_to_train_embeddings = True
     _prepare_encoder_lora(peft_model)
+    if saved:
+        # PEFT rounded the trained float32 copies to the base's 16 bits.
+        set_peft_model_state_dict(peft_model, saved)
     _set_encoder(st_model[0], peft_model)
 
 
 def _bare_encoder(transformer_module):
     from peft import PeftModel
+    from peft.utils.other import ModulesToSaveWrapper
 
     encoder = getattr(transformer_module.auto_model, "_orig_mod", transformer_module.auto_model)
     if isinstance(encoder, PeftModel):
+        modules = encoder.get_base_model().named_modules()
+        frozen = {n: m.original_module for n, m in modules if isinstance(m, ModulesToSaveWrapper)}
         encoder = encoder.unload()
+        # PEFT < 0.22 leaves the trained float32 copies in the model, which 16-bit layers refuse.
+        for name, module in frozen.items():
+            encoder.set_submodule(name, module)
         encoder.__dict__.pop("peft_config", None)
         _set_encoder(transformer_module, encoder)
     return encoder
@@ -3491,12 +3534,10 @@ class FastSentenceTransformer(FastModel):
                 return self.push_to_hub_merged(save_directory, tokenizer, save_method, **kwargs)
             save_method = _normalize_save_method(save_method)
             if self.no_modules and save_method not in ("merged_16bit", None):
-                # The no_modules branch below always merges, so "lora" would write full weights for an adapter request.
                 raise NotImplementedError(
                     f"Unsloth: save_method = {save_method!r} is not supported "
                     f"for this SentenceTransformer: no modules.json was found, "
-                    f"so Unsloth falls back to merge_and_unload, which can only "
-                    f"produce 'merged_16bit'."
+                    f"so only 'merged_16bit' is."
                 )
             # Imported here to avoid an import cycle (tests/test_cold_import_order.py).
             from ..save import _is_adapter_save_method
@@ -3514,32 +3555,20 @@ class FastSentenceTransformer(FastModel):
             if save_method is not None:
                 kwargs.setdefault("save_method", save_method)
             encoder_dir = _encoder_folder_without_lora(self, save_directory)
-            self.save_pretrained(save_directory)
+            replaces_encoder = save_method in ("merged_16bit", None) and not kwargs.get("variant")
+            with (
+                _encoder_saves_only_its_config(self[0].auto_model)
+                if replaces_encoder
+                else contextlib.nullcontext()
+            ):
+                self.save_pretrained(save_directory)
             _remove_lora_files(encoder_dir)
 
             if tokenizer is None:
                 tokenizer = kwargs.pop("tokenizer", self.tokenizer)
             else:
                 kwargs.pop("tokenizer", None)
-            if self.no_modules:
-                print("Unsloth: No modules detected. Using standard merge_and_unload for saving...")
-                safe_kwargs = kwargs.copy()
-                unsloth_args = [
-                    "save_method",
-                    "temporary_location",
-                    "maximum_memory_usage",
-                ]
-                for k in unsloth_args:
-                    safe_kwargs.pop(k, None)
-
-                merged_model = self[0].auto_model.merge_and_unload()
-                merged_model.save_pretrained(encoder_dir, **safe_kwargs)
-                if tokenizer is not None:
-                    tokenizer.save_pretrained(encoder_dir)
-            else:
-                self[0].auto_model.save_pretrained_merged(
-                    encoder_dir, tokenizer = tokenizer, **kwargs
-                )
+            self[0].auto_model.save_pretrained_merged(encoder_dir, tokenizer = tokenizer, **kwargs)
 
             try:
                 FastSentenceTransformer._add_unsloth_branding(save_directory)

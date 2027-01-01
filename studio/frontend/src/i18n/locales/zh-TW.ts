@@ -1193,6 +1193,13 @@ export const zhTW = {
       "另一個 Unsloth 模型（例如語音模型）正在使用顯示卡記憶體。請卸載它或讓它在 CPU 上執行，然後重新載入聊天模型。",
     reloadDescription:
       "顯示卡記憶體已重新釋出，但模型的一部分仍在系統記憶體中。重新載入模型即可恢復全速。",
+    pictureTitle: "現在讀取圖片較慢",
+    pictureDescription:
+      "另一個程式正在占用顯示卡記憶體，在顯示卡上讀取圖片還缺 {mib} MiB。關閉該程式後，下一張圖片就會恢復正常速度。",
+    pictureOwnDescription:
+      "另一個 Unsloth 模型正在占用顯示卡記憶體，在顯示卡上讀取圖片還缺 {mib} MiB。卸載它後，下一張圖片就會恢復正常速度。",
+    pictureNoRoomDescription:
+      "此模型讀取圖片的部分無法與模型一起放入顯示卡：還缺 {mib} MiB。圖片改由處理器讀取。",
   },
   chatMenu: {
     more: "聊天選項",
@@ -8585,7 +8592,7 @@ export const zhTW = {
       mtpPartialOffload:
         "開啟 MTP 後，此模型有一部分必須在 CPU 上執行，而 MTP 額外狀態的成本會高於草稿帶來的效益，因此「自動」在這次載入時將其關閉。請讓 GPU 有足夠空間容納所有層以恢復使用，或在「設定」中選擇 MTP 強制啟用。",
       drafterNoVram:
-        "此模型放得進 VRAM，但它的 {drafter} 草稿模型放不下，因此「自動」保留了您的上下文視窗，並在這次載入時關閉 {drafter}。如要強制啟用，請在「設定」中選擇 {drafter}，但上下文會變小。",
+        "VRAM 在容納此模型及其上下文後，已放不下 {drafter} 草稿模型，因此「自動」保留了您的上下文視窗，並在這次載入時關閉 {drafter}。如要強制啟用，請在「設定」中選擇 {drafter}，但上下文會變小。",
       drafterMoeSpill:
         "此模型有部分專家已在系統 RAM 中執行，而 {drafter} 草稿模型佔用的 VRAM 會讓更多專家移到那裡，使解碼比不使用時更慢。「自動」已在這次載入時關閉 {drafter}。如要強制啟用，請在「設定」中選擇 {drafter}。",
       runtimeError: "{drafter} 無法為此模型啟動，因此目前未使用推測解碼。降低上下文長度或平行槽位數可以為它騰出空間。",

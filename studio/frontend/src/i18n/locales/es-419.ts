@@ -1252,6 +1252,13 @@ export const es419 = {
       "Otro modelo de Unsloth, por ejemplo el de voz, está usando la memoria de la tarjeta gráfica. Quítalo de la memoria o ejecútalo en la CPU y vuelve a cargar el modelo de chat.",
     reloadDescription:
       "La memoria de la tarjeta gráfica está libre otra vez, pero parte del modelo sigue en la RAM del sistema. Vuelve a cargar el modelo para recuperar toda la velocidad.",
+    pictureTitle: "Las imágenes están lentas ahora",
+    pictureDescription:
+      "Otro programa está usando la memoria de la tarjeta gráfica y faltan {mib} MiB para leer imágenes en ella. Ciérralo y la próxima imagen volverá a ser rápida.",
+    pictureOwnDescription:
+      "Otro modelo de Unsloth está usando la memoria de la tarjeta gráfica y faltan {mib} MiB para leer imágenes en ella. Quítalo de la memoria y la próxima imagen volverá a ser rápida.",
+    pictureNoRoomDescription:
+      "La parte de este modelo que lee imágenes no cabe en la tarjeta gráfica junto al modelo: faltan {mib} MiB. Las lee el procesador.",
   },
   chatMenu: {
     more: "Opciones del chat",
@@ -9062,7 +9069,7 @@ export const es419 = {
       mtpPartialOffload:
         "Con MTP activado, parte de este modelo tendría que ejecutarse en la CPU, donde el estado adicional de MTP cuesta más de lo que se gana con el borrador, así que Automático lo desactivó para esta carga. Deja espacio en la GPU para todas las capas para recuperarlo, o elige MTP en Configuración para forzarlo.",
       drafterNoVram:
-        "Este modelo cabe en la VRAM, pero su modelo de borrador {drafter} no, así que Automático conservó tu ventana de contexto y desactivó {drafter} para esta carga. Elige {drafter} en Configuración para forzarlo, con un contexto menor.",
+        "En la VRAM no hay espacio para el modelo de borrador {drafter} junto a este modelo y su contexto, así que Automático conservó tu ventana de contexto y desactivó {drafter} para esta carga. Elige {drafter} en Configuración para forzarlo, con un contexto menor.",
       drafterMoeSpill:
         "Parte de los expertos de este modelo ya se ejecutan desde la RAM del sistema, y la VRAM del modelo de borrador {drafter} movería allí aún más, lo que haría la decodificación más lenta que sin él. Automático desactivó {drafter} para esta carga. Elige {drafter} en Configuración para forzarlo.",
       runtimeError:

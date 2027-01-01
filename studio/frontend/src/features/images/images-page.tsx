@@ -317,6 +317,7 @@ import { CompareSlider } from "./compare-slider";
 import { explainedEdit, restorableSlots } from "./lib/edit-history";
 import {
   currentMediaCatalog,
+  HOST_RAM_REFUSAL,
   type DownloadOffer,
   type OfferPlan,
   offerPickMeta,
@@ -434,6 +435,7 @@ import { ejectWithToast } from "@/lib/media-eject";
 import { useLoadAnywayPrompt } from "@/components/load-anyway-dialog";
 import { readAllowOversizedLoad, retryWhileCurrent, shouldOfferLoadAnyway } from "@/lib/unified-memory-load-refusal";
 import { evictedSlotsFrom, evictedToastOptions, resyncEvicted, type EvictedSlot } from "@/lib/evicted-toast";
+import { planRefusal, refusalTitle } from "@/lib/plan-refusal";
 import { failureMessage, isFilesNotHereRefusal, isLoadCancelled, isMultiModelRefusal, MULTI_MODEL_REFUSAL_TITLE, refusalHeadersOf } from "@/lib/multi-model-refusal";
 import { isLoadInFlightPhase, watchSavingPhase } from "@/lib/swap-save-phase";
 import { modelMemorySettingsAction } from "@/features/settings/lib/model-memory-action";
@@ -492,7 +494,7 @@ import {
   withLocalizedHint,
   withTransparencyPrompt,
 } from "./edit-conditioning";
-import { toPng } from "./edit-bar/edit-canvas";
+import { toPng, vanishesOnWhite } from "./edit-bar/edit-canvas";
 import type { AppliedMask } from "./lib/mask-from-text";
 import { PaintStage, type PaintedLayer, type PaintMemory } from "./paint-stage";
 import { paintForSource } from "./lib/paint-ops";
@@ -931,7 +933,8 @@ async function encodeExport(
     throw new Error("canvas 2d context unavailable");
   }
   if (format === "jpeg") {
-    ctx.fillStyle = "#ffffff";
+    // Byte 25 of a PNG: 6 = it can be transparent.
+    ctx.fillStyle = original[25] === 6 && vanishesOnWhite(el) ? "#000000" : "#ffffff";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
   }
   ctx.drawImage(el, 0, 0);
@@ -2275,7 +2278,7 @@ export function ImagesPage({
   const [sdChoice, setSdChoice] = useState<SdControlsChoice>(DEFAULT_SD_CONTROLS);
   // Set by Vary for the next Generate only: the seed to keep and the variation seed to slerp toward.
   const exactCaption = useRef<string | null>(null);
-  const varyOnce = useRef<{ seed: number; variationSeed: number; strength: number } | null>(null);
+  const varyOnce = useRef<{ seed: number; batchSize: number; variationSeed: number; strength: number } | null>(null);
   const oversizedLoadOnce = useRef(false);
   const lastLoadAttempt = useRef<{ overrideSent: boolean; retry: () => void } | null>(null);
   // Synced after render (handleLoadRef is written during render).
@@ -3524,7 +3527,7 @@ export function ImagesPage({
     chooseSize();
     setWidth(restored.width);
     setHeight(restored.height);
-    setBatchSize(image.batch_size ?? 1);
+    if (via !== "vary") setBatchSize(image.batch_size ?? 1);
     setShiftValue(shiftFromRecipe(image));
     const restoredFastCfgEnd = fastCfgEndFromRecipe(image);
     showFastCfg(restoredFastCfgEnd !== null);
@@ -5388,7 +5391,7 @@ export function ImagesPage({
         if (downloadOnly && plan.plan_failed) {
           throw new Error("Required asset metadata is incomplete. Retry when it is available.");
         }
-        incompatible = plan.incompatible_reason ?? null;
+        incompatible = downloadOnly && plan.incompatible_code === HOST_RAM_REFUSAL ? null : (plan.incompatible_reason ?? null);
         incompatibleCode = plan.incompatible_code ?? null;
         if (!incompatible && entries.length > 0) {
           if (!downloadOnly) {
@@ -5442,7 +5445,11 @@ export function ImagesPage({
           return true;
         }
         if (downloadOnly) {
-          toast.error("Could not plan the download", {
+          const refusal = planRefusal(error);
+          const title = isPrecisionRefusal(failureMessage(error))
+            ? PRECISION_REFUSAL_TITLE
+            : refusal ? refusalTitle(refusal, opts.filename !== undefined) : "Could not plan the download";
+          toast.error(title, {
             description: error instanceof Error ? error.message : "Try selecting the model again.",
           });
           dropRefusedLoras(error);
@@ -6589,7 +6596,6 @@ export function ImagesPage({
       controlnetId, controlImage, controlType, controlStrength, draftFirst,
     } = form;
     const effectiveSteps = maxSteps === null ? form.steps : Math.min(form.steps, maxSteps);
-    const batchSize = Math.min(pickedBatchSize, maxBatch);
     const viewerEdit = explainedEdit(input?.viewerEdit, prompt, workflow);
     const initImage = viewerEdit?.marked ?? input?.image ?? null;
     const localizedMode = viewerEdit ? null : localizedModeFor(pickedLocalizedMode);
@@ -6605,6 +6611,7 @@ export function ImagesPage({
     exactCaption.current = null;
     const vary = sdCaps?.variation_seed ? varyOnce.current : null;
     varyOnce.current = null;
+    const batchSize = Math.min(vary?.batchSize ?? pickedBatchSize, maxBatch);
     // Vary, Compare and Queue land here too: none may run here for a computer that went away.
     if (computerProblem) {
       toast.error(computerProblem);
@@ -6784,8 +6791,10 @@ export function ImagesPage({
       if (h !== height) setHeight(h);
     }
 
-    const runs = Number.isFinite(count) && count >= 1 ? Math.floor(count) : 1;
-    if (!submitted && runs !== count) setCount(runs);
+    const formRuns = Number.isFinite(count) && count >= 1 ? Math.floor(count) : 1;
+    if (!submitted && formRuns !== count) setCount(formRuns);
+    // Vary repeats the image's own recipe once, whatever the form asks for.
+    const runs = vary ? 1 : formRuns;
     const compare = compareOnce.current;
     const runTotal = compare ? compare.cellCount : runs;
 
@@ -7036,7 +7045,7 @@ export function ImagesPage({
           };
           if (outcome === "unavailable") {
             void getPromptUpsamplerStatus(undefined, status?.family)
-              .then((upsampler) => tell(enhancementNotice(outcome, upsampler)))
+              .then((upsampler) => tell(enhancementNotice(outcome, upsampler, usesInit)))
               .catch(() => {});
           } else tell(enhancementNotice(outcome));
         }
@@ -7413,6 +7422,7 @@ export function ImagesPage({
       }
       varyOnce.current = {
         seed: image.seed,
+        batchSize: image.batch_size ?? 1,
         variationSeed: randomVariationSeed(),
         strength: sdCaps.vary_strength ?? FALLBACK_VARY_STRENGTH,
       };
@@ -9690,6 +9700,7 @@ export function ImagesPage({
                 {upsamplerCapability.supported && (
                   <EnhancePromptControls
                     enabled={enhanceOn}
+                    withImage={workflow !== "create"}
                     onEnabledChange={changeEnhancePrompt}
                     modelKey={`${status?.repo_id ?? ""}|${status?.gguf_filename ?? ""}|${loadEpoch}`}
                     unenhancedRuns={unenhancedRuns}

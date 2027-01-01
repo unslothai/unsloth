@@ -122,6 +122,25 @@ def drop_whole_weights(trainer):
     replica, model = sys.modules.get("unsloth.models.tp_replica"), getattr(trainer, "model", None)
     if replica is not None and model is not None:
         replica.drop_kept(model)
+    rollout = sys.modules.get("unsloth.models.ep_rollout")
+    if rollout is not None and model is not None and rollout.epn.is_expert_parallel(model):
+        rollout.drop_kept(model, forget = True)
+
+
+def _forget_a_stopped_run(trainer):
+    """Before the freeze, which would keep the stopped step for the whole run."""
+    utils = sys.modules.get("unsloth.models._utils")
+    if utils is not None:
+        try:
+            utils._forget_a_stopped_run(getattr(trainer, "model", None))
+        except Exception:
+            pass
+
+
+def _clean_up_after_a_stop(error):
+    utils = sys.modules.get("unsloth.models._utils")
+    if utils is not None:
+        utils._clean_up_after_a_stop(error)
 
 
 def patch_trainer_train_gc_scope(trainer_class):
@@ -131,24 +150,35 @@ def patch_trainer_train_gc_scope(trainer_class):
 
     @functools.wraps(original_train)
     def train(self, *args, **kwargs):
-        with unsloth_gc_train_scope():
-            _ACTIVE_TRAINERS.append(weakref.ref(self))
-            callback = None
-            if _depth == 1 and _owns_freeze and hasattr(self, "add_callback"):
-                callback = _first_step_callback()
-                if callback is not None:
-                    self.add_callback(callback)
-            try:
-                return original_train(self, *args, **kwargs)
-            finally:
-                if _ACTIVE_TRAINERS:
-                    _ACTIVE_TRAINERS.pop()
-                drop_whole_weights(self)
-                if callback is not None:
-                    try:
-                        self.remove_callback(callback)
-                    except Exception:
-                        pass
+        outermost = _depth == 0
+        if outermost:
+            _forget_a_stopped_run(self)
+        try:
+            with unsloth_gc_train_scope():
+                _ACTIVE_TRAINERS.append(weakref.ref(self))
+                callback = None
+                if _depth == 1 and _owns_freeze and hasattr(self, "add_callback"):
+                    callback = _first_step_callback()
+                    if callback is not None:
+                        self.add_callback(callback)
+                try:
+                    return original_train(self, *args, **kwargs)
+                finally:
+                    if _ACTIVE_TRAINERS:
+                        _ACTIVE_TRAINERS.pop()
+                    drop_whole_weights(self)
+                    # A stopped step is over: the next run may start at the same step number.
+                    for name in ("_unsloth_earlier_micro_batches", "_unsloth_last_micro_step"):
+                        self.__dict__.pop(name, None)
+                    if callback is not None:
+                        try:
+                            self.remove_callback(callback)
+                        except Exception:
+                            pass
+        except BaseException as error:
+            if outermost:
+                _clean_up_after_a_stop(error)
+            raise
 
     train._unsloth_gc_train_scope = True
     trainer_class.train = train

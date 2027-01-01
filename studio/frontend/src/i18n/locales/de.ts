@@ -1150,6 +1150,13 @@ export const de = {
       "Ein anderes Unsloth-Modell, zum Beispiel das Sprachmodell für die Spracheingabe, nutzt den Speicher der Grafikkarte. Entlade es oder lasse es auf der CPU laufen und lade danach das Chat-Modell neu.",
     reloadDescription:
       "Der Speicher der Grafikkarte ist wieder frei, aber ein Teil des Modells liegt noch im Arbeitsspeicher. Lade das Modell neu, um wieder die volle Geschwindigkeit zu bekommen.",
+    pictureTitle: "Bilder sind gerade langsam",
+    pictureDescription:
+      "Ein anderes Programm nutzt den Speicher der Grafikkarte, deshalb fehlen dort {mib} MiB zum Lesen von Bildern. Schließe es, dann geht das nächste Bild wieder schnell.",
+    pictureOwnDescription:
+      "Ein anderes Unsloth-Modell nutzt den Speicher der Grafikkarte, deshalb fehlen dort {mib} MiB zum Lesen von Bildern. Entlade es, dann geht das nächste Bild wieder schnell.",
+    pictureNoRoomDescription:
+      "Der Teil dieses Modells, der Bilder liest, passt neben dem Modell nicht auf die Grafikkarte: Es fehlen {mib} MiB. Stattdessen liest der Prozessor die Bilder.",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -8657,7 +8664,7 @@ export const de = {
       mtpPartialOffload:
         "Mit MTP müsste ein Teil dieses Modells auf der CPU laufen, wo der zusätzliche Zustand von MTP mehr kostet, als das Drafting einbringt. Auto hat es deshalb für diesen Ladevorgang ausgeschaltet. Schaffe auf der GPU Platz für alle Schichten, um es zurückzubekommen, oder wähle MTP in den Einstellungen, um es zu erzwingen.",
       drafterNoVram:
-        "Dieses Modell passt in den VRAM, sein {drafter}-Drafter aber nicht. Auto hat deshalb dein Kontextfenster beibehalten und {drafter} für diesen Ladevorgang ausgeschaltet. Wähle {drafter} in den Einstellungen, um es mit kleinerem Kontext zu erzwingen.",
+        "Im VRAM ist neben diesem Modell und seinem Kontext kein Platz für den {drafter}-Drafter. Auto hat deshalb dein Kontextfenster beibehalten und {drafter} für diesen Ladevorgang ausgeschaltet. Wähle {drafter} in den Einstellungen, um es mit kleinerem Kontext zu erzwingen.",
       drafterMoeSpill:
         "Ein Teil der Experten dieses Modells läuft bereits im System-RAM, und der VRAM-Bedarf des {drafter}-Drafters würde noch mehr dorthin verlagern, was die Dekodierung langsamer macht als ohne ihn. Auto hat {drafter} für diesen Ladevorgang ausgeschaltet. Wähle {drafter} in den Einstellungen, um es zu erzwingen.",
       runtimeError:

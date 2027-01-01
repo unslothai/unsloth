@@ -125,6 +125,7 @@ from utils.datasets.completion_masking import (
     count_truncated_drops,
     truncated_drop_cause,
 )
+from utils.datasets.format_detection import without_columns_read_before_text
 from utils.datasets.iterable import is_streaming_dataset as detect_streaming_dataset
 from utils.datasets.iterable import take_rows
 from utils.datasets.own_pictures import own_pictures
@@ -556,17 +557,6 @@ def _raise_if_empty_train_split(dataset, stage: str) -> None:
         )
 
 
-def _without_unpaired_prompt(dataset):
-    """Drop prompt/chosen/rejected from text datasets that TRL mishandles; keep messages, or TRL adds a second BOS."""
-    if dataset is None:
-        return dataset
-    columns = resolve_column_names(dataset)
-    if "text" not in columns or {"completion", "input_ids"} & set(columns):
-        return dataset
-    unused = [c for c in ("prompt", "chosen", "rejected") if c in columns]
-    return dataset.remove_columns(unused) if unused else dataset
-
-
 # Marks an omitted mode, which keeps the loaded one; a literal default would overwrite it.
 _UNSET = object()
 
@@ -857,6 +847,7 @@ class UnslothTrainer:
         self.is_audio = False
         self.is_audio_vlm = False
         self._model_accepts_audio_input = False
+        self._reads_media = False
         self._audio_type = None
         self._name_speaker_zero = False
         self.diffusion_lm_profile = None
@@ -913,7 +904,7 @@ class UnslothTrainer:
         cache_original_tokenizer(self.gguf_file, hf_token)
         self._audio_type, self._audio_type_known = None, True
         self.is_audio = self.is_audio_vlm = self.is_vlm = False
-        self._model_accepts_audio_input = False
+        self._model_accepts_audio_input = self._reads_media = False
         self._cuda_audio_used = False
         self.diffusion_lm_profile = None
         tokenizer = load_gguf_tokenizer_if_missing(folder, name, local_files_only = True)
@@ -1090,6 +1081,7 @@ class UnslothTrainer:
             else False
         )
         self.is_vlm = not self.is_audio_vlm and vision and is_dataset_image
+        self._reads_media = vision or getattr(self, "_model_accepts_audio_input", False)
         self._detect_diffusion_lm(lookup_name, hf_token, local_files_only, model_revision)
 
         logger.info(
@@ -2056,6 +2048,7 @@ class UnslothTrainer:
                 else False
             )
             self.is_vlm = not self.is_audio_vlm and vision and is_dataset_image
+            self._reads_media = vision or getattr(self, "_model_accepts_audio_input", False)
             # Only a definitive no (not an unreadable config) takes the multimodal class.
             audio_vlm_multimodal = False
             if self.is_audio_vlm and not vision:
@@ -4339,6 +4332,14 @@ class UnslothTrainer:
                     "audio_dac",
                 )
 
+            if not (self.is_vlm or self.is_audio_vlm or raw_text_mode) and getattr(
+                self, "_reads_media", False
+            ):
+                from utils.datasets.chat_media import refuse_left_out_media
+                dataset = refuse_left_out_media(dataset)
+                if eval_dataset is not None:
+                    eval_dataset = refuse_left_out_media(eval_dataset, "evaluation dataset")
+
             if grpo is not None:
                 return self._prepare_grpo_dataset(
                     dataset,
@@ -4451,11 +4452,9 @@ class UnslothTrainer:
             detected = dataset_info.get("detected_format", "unknown")
             final_ds = dataset_info.get("dataset")
             final_n = len(final_ds) if hasattr(final_ds, "__len__") else "?"
-            self._update_progress(
-                status_message = f"Dataset ready ({final_n:,} samples, {detected} format)"
-                if isinstance(final_n, int)
-                else f"Dataset ready ({final_n} samples, {detected} format)"
-            )
+            count = f"{final_n:,}" if isinstance(final_n, int) else final_n
+            named = "" if "_" in detected else f", {detected} format"
+            self._update_progress(status_message = f"Dataset ready ({count} samples{named})")
             logger.info(f"Dataset formatted successfully ({final_n} samples, {detected})\n")
 
             if has_separate_eval_source and eval_dataset is not None:
@@ -5591,6 +5590,12 @@ class UnslothTrainer:
                     logger.info("Unwrapping Processor → raw tokenizer for text-only SFTTrainer")
                     sft_tokenizer = self.tokenizer.tokenizer
 
+                text_train, text_eval = dataset["dataset"], eval_dataset
+                if not online_decision.enabled:
+                    masks = not raw_text_mode and training_args.get("train_on_completions", False)
+                    text_train = without_columns_read_before_text(text_train, masks)
+                    text_eval = without_columns_read_before_text(text_eval, masks)
+
                 if getattr(self, "diffusion_lm_profile", None):
                     # Same SFT data path; the loss is the family's denoising objective. CPT = every token
                     # supervised, which is what the objective does when no label is -100.
@@ -5624,12 +5629,12 @@ class UnslothTrainer:
                     trainer_kwargs = {
                         "model": self.model,
                         "tokenizer": sft_tokenizer,
-                        "train_dataset": dataset["dataset"],
+                        "train_dataset": text_train,
                         "data_collator": data_collator,
                         "args": build_training_args(DiffusionConfig, **diffusion_args),
                     }
                     if eval_dataset is not None:
-                        trainer_kwargs["eval_dataset"] = eval_dataset
+                        trainer_kwargs["eval_dataset"] = text_eval
                     self.trainer = DiffusionTrainer(**trainer_kwargs)
                     _route_loraplus(self.trainer, training_args.get("loraplus_lr_ratio"))
                     logger.info(
@@ -5664,31 +5669,27 @@ class UnslothTrainer:
                     trainer_kwargs = {
                         "model": self.model,
                         "tokenizer": sft_tokenizer,
-                        "train_dataset": dataset["dataset"],
+                        "train_dataset": text_train,
                         "data_collator": data_collator,
                         "args": cpt_args,
                     }
                     if eval_dataset is not None:
-                        trainer_kwargs["eval_dataset"] = eval_dataset
+                        trainer_kwargs["eval_dataset"] = text_eval
                     self.trainer = _UnslothCPTTrainer(**trainer_kwargs)
                 else:
                     sft_args = build_training_args(SFTConfig, **config_args)
                     if raw_text_mode and config_args.get("packing", False):
                         sft_args.packing_strategy = "wrapped"
                         logger.info("Raw-text packing strategy: wrapped\n")
-                    train_dataset, sft_eval_dataset = dataset["dataset"], eval_dataset
-                    if not online_decision.enabled:
-                        train_dataset = _without_unpaired_prompt(train_dataset)
-                        sft_eval_dataset = _without_unpaired_prompt(eval_dataset)
                     trainer_kwargs = {
                         "model": self.model,
                         "tokenizer": sft_tokenizer,
-                        "train_dataset": train_dataset,
+                        "train_dataset": text_train,
                         "data_collator": data_collator,
                         "args": sft_args,
                     }
                     if eval_dataset is not None:
-                        trainer_kwargs["eval_dataset"] = sft_eval_dataset
+                        trainer_kwargs["eval_dataset"] = text_eval
                     self.trainer = SFTTrainer(**trainer_kwargs)
                 # Restore the full processor so checkpoints include preprocessor_config.json (GGUF export).
                 if sft_tokenizer is not self.tokenizer:

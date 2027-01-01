@@ -44,6 +44,7 @@ def _scenario(
     micro_batches = 1,
     why = None,
     reference = False,
+    checkpointed = False,
     free = lambda step: 40,
     window = 1,
     evaluate_after = (),
@@ -66,7 +67,7 @@ def _scenario(
     # A pass that only reads launches less than one that trains.
     bc._auto_time = lambda call, device: (
         call(),
-        host if torch.is_grad_enabled() else gpu / 2,
+        host if torch.is_grad_enabled() or checkpointed else gpu / 2,
         gpu,
     )
     step = [0]
@@ -116,7 +117,11 @@ def _scenario(
                 stage.model(torch.randn(1, length, 8))
         with bc.pipeline_schedule_step(stage, micro_batches):
             hidden = [torch.randn(1, length, 8, requires_grad = True) for _ in range(micro_batches)]
-            for out in [stage.model(h) for h in hidden]:
+            for h in hidden if checkpointed else ():
+                for layer in stage.model.layers:
+                    h = torch.utils.checkpoint.checkpoint(layer, h, use_reentrant = True)
+                h.sum().backward()
+            for out in [] if checkpointed else [stage.model(h) for h in hidden]:
                 out.sum().backward()
         tags.append(sorted(set(calls)))
         if i in evaluate_after:
@@ -155,10 +160,11 @@ def _worker(rank, port, out):
     res["one_reason"] = _scenario(bc, "one_reason", why = "torch < 2.7" if rank else None)
     # DPO: a reference pass comes before each one that trains, and a lower ratio pays.
     res["sft_low"] = _scenario(bc, "sft_low", host = 2.2e-3)
-    bc._sft_rows = lambda: False
+    res["sft_checkpointed"] = _scenario(bc, "sft_checkpointed", checkpointed = True)
+    bc._sft_rows, bc._pair_rows = lambda: False, lambda: True
     res["pairs"] = _scenario(bc, "pairs", host = 2.2e-3, reference = True)
     res["pairs_low"] = _scenario(bc, "pairs_low", host = 1.4e-3, reference = True)
-    bc._sft_rows = lambda: True
+    bc._sft_rows, bc._pair_rows = lambda: True, lambda: False
     res["no_blocks"] = _scenario(bc, "no_blocks", odd = "no blocks" if rank else None)
     res["error"] = _scenario(bc, "error", odd = "error" if rank else None)
     res["near_limit"] = _scenario(bc, "near_limit", free = lambda i: 1 if rank and i else 40)
@@ -215,11 +221,63 @@ def test_one_stage_that_must_not_keeps_graphs_off_everywhere(ranks, name):
 
 def test_pairs_replay_graphs_by_the_pass_that_trains(ranks):
     for res in ranks:
-        assert res["pairs"]["phase"] == "on" and res["pairs"]["steps"][-1] == ["graphs"], res
+        steps = res["pairs"]["steps"]
+        assert res["pairs"]["phase"] == "on" and ["graphs"] in steps, res
+        assert all(tags == ["graphs"] for tags in steps[steps.index(["graphs"]) :]), steps
         for name in ("pairs_low", "sft_low"):
             assert res[name]["phase"] == "off", res[name]
             assert all(tags == ["plain"] for tags in res[name]["steps"]), res[name]
     assert ranks[0]["pairs"]["steps"] == ranks[1]["pairs"]["steps"]
+
+
+def test_layers_that_reentrant_checkpointing_runs_without_gradients_still_decide(ranks):
+    for res in ranks:
+        assert res["sft_checkpointed"]["phase"] == "on", res["sft_checkpointed"]
+        assert res["sft_checkpointed"]["steps"][-1] == ["graphs"], res["sft_checkpointed"]
+
+
+def _trainer(name):
+    return type(name, (type(name.removeprefix("Unsloth"), (), {}),), {})()
+
+
+def test_only_trainers_of_pairs_take_the_route_of_pairs(monkeypatch):
+    bc = _load("_ublock_compile_cg_pp_pairs")
+    monkeypatch.setattr(bc, "_auto_world", lambda: 2)
+    monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "auto")
+    monkeypatch.setattr(bc, "graph_buckets_wanted", lambda: True)
+    monkeypatch.setattr(bc, "_packed_rows_graphable_here", lambda: True)
+    monkeypatch.setattr(bc, "_AUTO_RATIO", None)
+    stage = _Stage.__new__(_Stage)
+    session = {"kind": "PP", "owner": weakref.ref(stage), "why": None}
+    bc._CUDAGRAPH_STATE["auto"]["ddp"] = session
+    found = {}
+    for name in (
+        "UnslothDPOTrainer",
+        "KTOTrainer",
+        "ORPOTrainer",
+        "CPOTrainer",
+        "UnslothGRPOTrainer",
+        "OnlineDPOTrainer",
+        "UnslothSFTTrainer",
+    ):
+        trainer = _trainer(name)
+        trainer._unsloth_pipeline_parallel = stage
+        bc._TRAINER[0] = weakref.ref(trainer)
+        refused = bc._dist_packed_refusal() is not None
+        found[name] = bc._auto_ratio(0), bc.packed_row_bucket()(100), refused
+    bc._TRAINER[0] = None
+    found[None] = bc._auto_ratio(0), bc.packed_row_bucket()(100)
+    pairs, other = (2.0, 112, False), (2.5, 100, True)
+    assert found == {
+        "UnslothDPOTrainer": pairs,
+        "KTOTrainer": pairs,
+        "ORPOTrainer": pairs,
+        "CPOTrainer": pairs,
+        "UnslothGRPOTrainer": other,
+        "OnlineDPOTrainer": other,
+        "UnslothSFTTrainer": (2.5, 100, False),
+        None: (2.5, 100),
+    }
 
 
 def test_a_resumed_run_counts_the_steps_that_are_left():
