@@ -217,6 +217,33 @@ def test_an_explicit_enospc_is_a_full_disk_whatever_the_size(save_mod):
     assert save_mod._gguf_failure_looks_like_disk(failure, ".", needed_bytes = 1)
 
 
+def test_a_file_on_a_container_disk_may_report_another_device(tmp_path, save_mod, monkeypatch):
+    import types as _types
+
+    output = tmp_path / "model.Q4_K_M.gguf"
+    with open(output, "wb") as f:
+        f.truncate(5 * GB)
+    real_stat = os.stat
+
+    def overlay_stat(path, *args, **kwargs):
+        found = real_stat(path, *args, **kwargs)
+        device = found.st_dev + (str(path) == str(output))
+        return _types.SimpleNamespace(st_size = found.st_size, st_dev = device)
+
+    monkeypatch.setattr(
+        save_mod, "os", _types.SimpleNamespace(stat = overlay_stat, path = os.path, getcwd = os.getcwd)
+    )
+    monkeypatch.setattr(
+        save_mod.shutil, "disk_usage", lambda *_a: _types.SimpleNamespace(free = 7 * GB)
+    )
+    assert not save_mod._gguf_failure_looks_like_disk(
+        RuntimeError("unknown model architecture"),
+        str(tmp_path),
+        needed_bytes = 10 * GB,
+        partial_output = str(output),
+    )
+
+
 def test_the_bytes_already_written_are_not_charged_twice(tmp_path, save_mod):
     import types as _types
 

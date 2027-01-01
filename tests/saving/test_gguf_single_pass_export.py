@@ -60,6 +60,9 @@ class _Harness:
         monkeypatch.setattr(save_mod, "use_local_gguf", contextlib.nullcontext)
         monkeypatch.setattr(save_mod, "convert_to_gguf", self._convert)
         monkeypatch.setattr(save_mod, "quantize_gguf", self._quantize)
+        # Kaggle and Colab quantize one file at a time.
+        monkeypatch.setattr(save_mod, "IS_KAGGLE_ENVIRONMENT", False)
+        monkeypatch.setattr(save_mod, "IS_COLAB_ENVIRONMENT", False)
 
     def _convert(self, **kwargs):
         self.convert_calls.append(kwargs)
