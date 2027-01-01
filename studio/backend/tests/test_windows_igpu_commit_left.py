@@ -64,7 +64,10 @@ def plans(tmp_path_factory):
 
 
 def _split(row):
-    argv = L._argv_without_run_values(row[0]["argv"], ("-c", "--fit-target"))[1:]
+    # With a longer context Windows has room for fewer saved states (test_saved_states_in_shared_memory.py).
+    argv = L._argv_without_run_values(row[0]["argv"], ("-c", "--fit-target", "--ctx-checkpoints"))[
+        1:
+    ]
     target = H.flag(row[2], "--fit-target")
     return int(H.flag(row[2], "-c")), int(float(target or 0)), argv
 

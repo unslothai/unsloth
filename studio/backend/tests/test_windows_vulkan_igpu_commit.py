@@ -17,6 +17,7 @@ pytestmark = pytest.mark.xdist_group("windows_vulkan_igpu_commit")
 
 SWITCH = L._WINDOWS_VULKAN_IGPU_COMMIT_ENV
 RELEASE = {"LAUNCH_PLAN_RELEASE": "1"}
+KEEP_STATES = {"UNSLOTH_STATES_FOR_EDITS": "0"}
 MIB = 1024 * 1024
 AMD, INTEL = "AMD Radeon(TM) 780M Graphics", "Intel(R) Arc(TM) 140V GPU"
 STRIX = "AMD Radeon(TM) 8060S Graphics"
@@ -76,7 +77,8 @@ def plans(tmp_path_factory):
     H.needs_fork()
     return H.plan_variants(
         tmp_path_factory.mktemp("vk_igpu_commit"),
-        [(CELLS, {}, RELEASE), (CELLS, {SWITCH: "0"}, RELEASE)],
+        # Saved states for edits take their RAM from this prompt cache, see test_saved_states_in_shared_memory.py.
+        [(CELLS, KEEP_STATES, RELEASE), (CELLS, {SWITCH: "0", **KEEP_STATES}, RELEASE)],
         PROFILES,
     )
 

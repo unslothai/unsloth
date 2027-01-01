@@ -49,6 +49,8 @@ CTX_CHECKPOINT_HOST_BUDGET_FRACTION = 0.05
 CTX_CHECKPOINT_HOST_BUDGET_FLOOR_BYTES = 1024**3
 # Zero forces a full prompt re-ingest after divergence.
 CTX_CHECKPOINTS_MIN_USEFUL = 2
+# With fewer, llama-server b13729 reads the whole chat again after an edit of the last message, with 2 at every new message.
+CTX_CHECKPOINTS_FOR_EDITS = 5
 
 _PARALLEL_FLAGS: frozenset[str] = frozenset({"-np", "--parallel", "--n-parallel"})
 
