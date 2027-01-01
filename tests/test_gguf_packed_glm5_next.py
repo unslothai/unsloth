@@ -224,8 +224,9 @@ def _gguf_tensors(config, state, quantized):
             linear(b + "indexer.attn_k.weight", ix + "wk.weight", "Q8_0")
             linear(b + "indexer.attn_q_b.weight", ix + "wq_b.weight", "Q8_0")
             linear(b + "indexer_compressor_gate.weight", ix + "index_kpool_compress_gate", "Q8_0")
-            state[ix + "weights_proj.weight"] = put(
-                b + "indexer.proj.weight", state[ix + "weights_proj.weight"]
+            scorer = ix + ("selector." if ix + "selector.weights_proj.weight" in state else "")
+            state[scorer + "weights_proj.weight"] = put(
+                b + "indexer.proj.weight", state[scorer + "weights_proj.weight"]
             )
             state[ix + "index_kpool_compress_ape"] = put(
                 b + "indexer_compressor_ape.weight", state[ix + "index_kpool_compress_ape"]
