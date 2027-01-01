@@ -185,8 +185,13 @@ test("a preset copy is never resent on a network error, and a named save still i
   const preset = { name: "Default 1", params: {} };
   await upsertMediaGenerationPreset("image", preset, true);
   await upsertMediaGenerationPreset("image", preset);
+  await upsertMediaGenerationPreset("image", preset, false, true);
   const url = "/api/settings/generation-presets/image/custom";
-  assert.deepEqual(calls, [[`${url}?copy=true`, false], [url, true]]);
+  assert.deepEqual(calls, [
+    [`${url}?copy=true`, false],
+    [url, true],
+    [`${url}?create_only=true`, true],
+  ]);
 });
 
 type Recipe = { width: number; steps: number };
@@ -195,8 +200,14 @@ type Row = { activePreset: string; currentParams: Recipe };
 const SAVE_AFTER_MS = 30;
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
-function formOn(server: { row: Row; puts: Row[]; refuse?: boolean; loseAnswer?: boolean }, kind: "image" | "video" | "training") {
+type Preset = { name: string; params: Recipe };
+
+function formOn(server: { row: Row; puts: Row[]; refuse?: boolean; loseAnswer?: boolean; presets?: Preset[]; taken?: string }, kind: "image" | "video" | "training") {
   const leaving = new Set<() => void>();
+  const saveFlags: [boolean, boolean][] = [];
+  let savePreset!: (name: string) => Promise<string | null>;
+  let listed: string[] = [];
+  class PresetWriteRefused extends Error {}
   const window = {
     setTimeout: (run: () => void) => setTimeout(run, SAVE_AFTER_MS),
     clearTimeout,
@@ -209,7 +220,13 @@ function formOn(server: { row: Row; puts: Row[]; refuse?: boolean; loseAnswer?: 
       react,
       "@/lib/toast": { toast: { error: () => undefined } },
       "./api": {
-        getMediaGenerationPresetSettings: async () => ({ saved: true, customPresets: [], ...server.row }),
+        PresetWriteRefused,
+        getMediaGenerationPresetSettings: async () => ({ saved: true, customPresets: server.presets ?? [], ...server.row }),
+        upsertMediaGenerationPreset: async (_kind: string, preset: Preset, copy = false, createOnly = false) => {
+          saveFlags.push([copy, createOnly]);
+          if (createOnly && preset.name === server.taken) throw new PresetWriteRefused("taken");
+          return { saved: true };
+        },
         saveMediaGenerationPresetSettings: async (_kind: string, row: Row) => {
           server.puts.push(row);
           if (server.refuse) throw new Error("no answer");
@@ -225,7 +242,9 @@ function formOn(server: { row: Row; puts: Row[]; refuse?: boolean; loseAnswer?: 
   let params: Recipe = { ...defaults };
   const applyParams = (next: Recipe) => (params = { ...next });
   const page = open(() => {
-    useForm({ kind, defaultParams: defaults, currentParams: params, applyParams });
+    const form = useForm({ kind, defaultParams: defaults, currentParams: params, applyParams });
+    savePreset = form.savePreset;
+    listed = form.presets.map((preset) => preset.name);
     return null;
   });
   const draw = async () => {
@@ -243,6 +262,9 @@ function formOn(server: { row: Row; puts: Row[]; refuse?: boolean; loseAnswer?: 
   return {
     settle,
     close,
+    saveFlags,
+    save: (name: string) => savePreset(name),
+    listed: () => listed,
     change: async (next: Partial<Recipe>) => {
       params = { ...params, ...next };
       await settle();
@@ -275,6 +297,39 @@ for (const kind of ["image", "video", "training"] as const) {
     assert.deepEqual(server.row.currentParams, { width: 768, steps: 30 }, "a last change is still stored on closing");
   });
 }
+
+test("only a new name uses create-only; Update and Save copy keep their own behavior", async () => {
+  const form = formOn({ row: { activePreset: "Default", currentParams: { width: 512, steps: 8 } }, puts: [] }, "image");
+  await form.settle();
+  await form.save(" Cover ");
+  await form.change({ width: 768 });
+  await form.save("Cover");
+  await form.settle();
+  await form.save("Default");
+  await form.settle();
+  await form.close();
+  assert.deepEqual(form.saveFlags, [[false, true], [false, false], [true, false]]);
+});
+
+test("a refused Save lists the other window's preset, and the next save of that name replaces it", async () => {
+  for (const readable of [true, false]) {
+    const server = {
+      row: { activePreset: "Default", currentParams: { width: 512, steps: 8 } },
+      puts: [] as Row[],
+      presets: [] as Preset[],
+      taken: "Cover",
+    };
+    const form = formOn(server, "image");
+    await form.settle();
+    if (readable) server.presets = [{ name: "Cover", params: { width: 640, steps: 4 } }];
+    assert.equal(await form.save("Cover"), null);
+    await form.settle();
+    assert.deepEqual(form.listed(), readable ? ["Default", "Cover"] : ["Default"]);
+    assert.equal(await form.save("Cover"), "Cover");
+    await form.close();
+    assert.deepEqual(form.saveFlags, [[false, true], [false, false]]);
+  }
+});
 
 test("a form that could not be stored is sent again on closing", async () => {
   const server = { row: { activePreset: "Default", currentParams: { width: 512, steps: 8 } }, puts: [] as Row[], refuse: false };
