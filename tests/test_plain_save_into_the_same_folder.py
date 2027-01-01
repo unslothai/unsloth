@@ -165,7 +165,9 @@ def test_unsloth_save_pretrained_merged_moves_an_older_lora_aside(tmp_path):
         save_pretrained = lambda *args, **kwargs: None, padding_side = "right"
     )
     model = _model(0.5)
-    save.unsloth_save_pretrained_merged(model, str(folder), tokenizer, save_method = "merged_16bit")
+    # None: with two CPUs the default writes a pickle.
+    options = {"save_method": "merged_16bit", "safe_serialization": None}
+    save.unsloth_save_pretrained_merged(model, str(folder), tokenizer, **options)
     _lora_is(folder, aside = True)
     assert (folder / "model.safetensors").exists()
 
