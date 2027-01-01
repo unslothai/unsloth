@@ -730,14 +730,12 @@ def _stat(path: Path) -> tuple[int, float]:
 
 @dataclass
 class _Recording:
-    """An input that a saved transcript plays. Each copy is read from the disk once."""
-
     id: str
     touched: float
     bytes: int
     now: float
     longest_run: float
-    held: int = 0  # bytes of the copies that must stay for now
+    held: int = 0
     used: bool = False
     idle: list[tuple[Path, int]] = field(default_factory = list)
 
@@ -757,7 +755,6 @@ class _Recording:
             self.idle.append((copy, size))
 
     def in_use(self, copy: Path, mtime: float) -> bool:
-        """Saving the transcript sets ``touched``, so an older copy has done its work."""
         if not self.now - self.longest_run < mtime <= self.now + _IN_USE_SECONDS:
             return False
         return mtime > self.touched or self.touched > self.now or copy in _SHARED
@@ -772,7 +769,7 @@ def _unlink_copy(copy: Path, in_use: Callable[[float], bool]) -> bool:
             return False
         try:
             copy.unlink(missing_ok = True)
-        except OSError:  # Windows refuses a file that is open
+        except OSError:
             return False
         _SHARED.discard(copy)
     return True

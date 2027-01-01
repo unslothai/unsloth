@@ -678,7 +678,6 @@ def test_uploads_never_push_out_a_transcripts_recording(monkeypatch):
 
 @pytest.fixture
 def transcribed(monkeypatch):
-    """Saves a recording the way Transcribe does: upload, working copy, transcript."""
     clock = [time.time()]
     monkeypatch.setattr(audio_inputs, "_now", lambda: clock[0])
 
@@ -716,7 +715,6 @@ def test_a_saved_recording_stays_when_only_a_working_copy_is_too_much(transcribe
     source = audio_inputs.resolve_source({"input_id": first.stem})
     assert audio_inputs.prepared_path(source, 16000) == first_copy and first_copy.is_file()
 
-    # Both originals alone: the copy of the newer recording goes too.
     assert audio_inputs.sweep(byte_cap = _bytes(first, second, memo)) == 0
     assert first.exists() and second.exists() and not second_copy.exists()
 
@@ -742,7 +740,7 @@ def test_a_working_copy_that_a_run_reads_is_not_taken(transcribed):
     second, second_copy = transcribed(0.5, 400.0)
     clock = transcribed.clock
     clock[0] += 60
-    os.utime(first_copy, (clock[0], clock[0]))  # Translate starts on the older recording
+    os.utime(first_copy, (clock[0], clock[0]))
     clock[0] += 60
     cap = _bytes(first, second) + 1000
     assert audio_inputs.sweep(byte_cap = cap) == 0
