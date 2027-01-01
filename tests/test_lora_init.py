@@ -580,7 +580,9 @@ def test_live_lora_on_the_original_base_is_the_trained_model(init, rslora):
         torch.testing.assert_close(W + scale * B @ A, want, atol = 1e-5, rtol = 0)
 
 
-@pytest.mark.parametrize("why", ["loftq", "quantized base", "a layer without its first adapter"])
+@pytest.mark.parametrize(
+    "why", ["loftq", "quantized base", "a layer without its first adapter", "another adapter"]
+)
 def test_a_live_lora_that_cannot_be_exact_is_not_converted(why):
     from types import SimpleNamespace
 
@@ -594,6 +596,11 @@ def test_a_live_lora_that_cannot_be_exact_is_not_converted(why):
     elif why == "quantized base":
         model.base_model.model.config = SimpleNamespace(quantization_config = {"load_in_4bit": True})
         model.config = model.base_model.model.config
+    elif why == "another adapter":
+        model.add_adapter(
+            "other", LoraConfig(r = 4, target_modules = ["0", "1"], init_lora_weights = "olora")
+        )
+        state_dict = model.state_dict()
     else:
         del model.base_model.model[1]._unsloth_initial_lora
     assert lora_on_original_base(model, ["default"], state_dict, config) is None

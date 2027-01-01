@@ -11441,10 +11441,13 @@ def lora_on_original_base(model, adapters, state_dict, config):
     when that is not the trained model. LoftQ loses a part of the base, and a quantized base was rounded again."""
     from peft.tuners.lora import LoraLayer
 
-    if getattr(getattr(model, "config", None), "quantization_config", None) is not None or any(
-        model.peft_config[k].init_lora_weights == "loftq" for k in adapters
-    ):
+    if getattr(getattr(model, "config", None), "quantization_config", None) is not None:
         return None
+    for k, adapter in model.peft_config.items():
+        init = str(adapter.init_lora_weights).split("_niter_")[0]
+        # An adapter that is left out changed the base too.
+        if init == "loftq" or (k not in adapters and init in RESIDUAL_INIT_LORA_WEIGHTS):
+            return None
     rows = list(_residual_lora_rows(model, _convertible_adapters(model, adapters)))
     layers = {
         (name, k)
