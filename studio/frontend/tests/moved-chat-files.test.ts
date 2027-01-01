@@ -231,6 +231,9 @@ test("the row of a changed file says so", async () => {
     "@/components/assistant-ui/sandbox-files": sandboxFiles,
     "@/components/assistant-ui/use-side-session": { useSideSession: (sessionId: string) => sessionId },
     "./tool-arg-text": toolArgs,
+    "./tool-activity-open-state": await import(
+      "../src/components/assistant-ui/tool-activity-open-state.ts"
+    ),
     "@/lib/api-base": { isTauri: false },
     "@/i18n": { useT: () => (key: string) => key },
   };

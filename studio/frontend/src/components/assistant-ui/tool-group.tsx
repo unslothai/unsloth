@@ -40,8 +40,13 @@ import { cn } from "@/lib/utils";
 import { Spinner } from "@/components/ui/spinner";
 import { awaitsConfirmation, holdsOwnOutput } from "./tool-fold-exemptions";
 import {
+  carryIntentOver,
+  forgetToolIntent,
+  recallToolIntent,
+  rememberToolIntent,
   syncToolActivityPreference,
   toolActivityOpen,
+  type ToolActivityPreferenceState,
 } from "./tool-activity-open-state";
 // eslint-disable-next-line no-restricted-imports -- this file is in the startup cycle; the chat barrel closes it.
 import { foldIsActive } from "@/features/chat/utils/display-visibility";
@@ -69,6 +74,12 @@ export type ToolGroupRootProps = Omit<
     open?: boolean;
     onOpenChange?: (open: boolean) => void;
     defaultOpen?: boolean;
+    /** Stable identity of the group's tool work; a change here (regenerate/retry/restore)
+     *  drops hand-set open state, activity flips do not. */
+    intentKey?: string;
+    /** True when a member card was hand-opened before this group mounted
+     *  (card->group wrapping remounts the cards); inherited as the initial intent. */
+    inheritOpen?: boolean;
   };
 
 function ToolGroupRoot({
@@ -77,23 +88,42 @@ function ToolGroupRoot({
   open: controlledOpen,
   onOpenChange: controlledOnOpenChange,
   defaultOpen = false,
+  intentKey,
+  inheritOpen = false,
   children,
   ...props
 }: ToolGroupRootProps) {
   const collapsibleRef = useRef<HTMLDivElement>(null);
   // Unsynced, a hand-expanded group stays open while its cards close.
   const visibility = useChatPreferencesStore((state) => state.toolVisibility);
-  const [uncontrolledState, setUncontrolledState] = useState(() => ({
-    visibility,
-    active: defaultOpen,
-    override: null as boolean | null,
-  }));
+  const [uncontrolledState, setUncontrolledState] =
+    useState<ToolActivityPreferenceState>(() => ({
+      visibility,
+      active: defaultOpen,
+      override:
+        (recallToolIntent(intentKey) ??
+          (inheritOpen ? true : null)) as boolean | null,
+      intentKey,
+    }));
   const syncedUncontrolledState = syncToolActivityPreference(
     uncontrolledState,
     visibility,
     defaultOpen,
+    intentKey,
   );
   if (syncedUncontrolledState !== uncontrolledState) {
+    // A replaced setting or work invalidates the hand-set intent: forget it too,
+    // or a later remount would re-find the stale entry.
+    if (
+      uncontrolledState.override !== null &&
+      syncedUncontrolledState.override === null
+    ) {
+      // Forget the PREVIOUS work's entry: the new key must keep whatever it has.
+      forgetToolIntent(uncontrolledState.intentKey);
+    } else if (uncontrolledState.intentKey !== intentKey) {
+      // Same work, new identity (generation suffix landed): carry the intent over.
+      carryIntentOver(uncontrolledState.intentKey, intentKey);
+    }
     setUncontrolledState(syncedUncontrolledState);
   }
   const lockScroll = useCollapseScrollLock(collapsibleRef, ANIMATION_DURATION + CLOSE_FALLBACK_MARGIN_MS);
@@ -103,6 +133,7 @@ function ToolGroupRoot({
     ? controlledOpen
     : toolActivityOpen(syncedUncontrolledState);
 
+  // Opening by hand grows the group downward; see the same note in reasoning.tsx.
   const detachFromBottom = useDetachThreadFromBottom();
   const messageRunning = useAuiState(
     ({ message }) => message.status?.type === "running",
@@ -116,6 +147,7 @@ function ToolGroupRoot({
       }
       if (!isControlled) {
         setUncontrolledState({ ...syncedUncontrolledState, override: open });
+        rememberToolIntent(intentKey, open);
       }
       controlledOnOpenChange?.(open);
     },
@@ -168,6 +200,7 @@ function ToolGroupTrigger({
     <CollapsibleTrigger
       data-slot="tool-group-trigger"
       className={cn(
+        // Muted like the tool rows it summarises, so only the answer is at full foreground.
         "aui-tool-group-trigger group/trigger flex w-full cursor-pointer items-center gap-2 text-trace-foreground text-sm transition-colors hover:text-foreground",
         "group-data-[variant=outline]/tool-group-root:px-4",
         "group-data-[variant=muted]/tool-group-root:px-4",
@@ -272,6 +305,7 @@ const ToolGroupImpl: FC<
       message.parts.slice(startIndex, endIndex + 1).some(holdsOwnOutput),
     [startIndex, endIndex],
   );
+  // Force the group open while any call awaits confirmation, so the prompt is never hidden.
   const toolConfirmations = useChatRuntimeStore((s) => s.toolConfirmations);
   const toolNetworkRequests = useChatRuntimeStore((s) => s.toolNetworkRequests);
   const awaitingAnswer = useMemo(
@@ -301,6 +335,7 @@ const ToolGroupImpl: FC<
         ),
     [startIndex, endIndex],
   );
+  // Only collapsed suppresses the forced opens below. Auto and expanded want it open anyway.
   const collapseByDefault = useChatPreferencesStore(
     (state) => state.toolVisibility === "collapsed",
   );
@@ -342,6 +377,8 @@ const ToolGroupImpl: FC<
       ((hasLiveOutput && messageRunning) ||
         (forcedOpenRef.current && messageRunning)));
 
+  // With the fold preference on, this run shows only while the turn's first thinking block is open;
+  // own-output and awaiting calls are never folded.
   const foldToolActivity = useChatPreferencesStore((state) =>
     foldIsActive(state.foldToolActivityIntoThinking, state.toolVisibility),
   );
@@ -354,21 +391,59 @@ const ToolGroupImpl: FC<
     },
     [startIndex],
   );
+  // Stable identity of this group's tool work: message + first child + generation.
+  // Changes only when the work is replaced (regenerate/retry/restore), never on appends.
+  const intentKey = useMessageMemo(
+    (message) => {
+      const part = message.parts[startIndex] as
+        | { type: string; toolCallId?: string; generationToolCallId?: string }
+        | undefined;
+      if (part?.type !== "tool-call") return null;
+      // Distinct from the first card's key: the group and its first card carry
+      // separate hand-set intents and must not clobber each other in the store.
+      // No startIndex: a positional shift (compaction, pre-group insert) is not a
+      // replaced work and must not drop the group's hand-set intent.
+      return `${message.id}:group:${part.toolCallId}:${part.generationToolCallId ?? ""}`;
+    },
+    [startIndex],
+  );
+  // Did a member card get hand-opened before this group mounted? Wrapping single
+  // calls into a group remounts the cards, so the group inherits that intent here.
+  const memberHandOpen = useMessageMemo(
+    (message) =>
+      message.parts
+        .slice(startIndex, endIndex + 1)
+        .some(
+          (part) =>
+            part.type === "tool-call" &&
+            recallToolIntent(
+              `${message.id}:${part.toolCallId}:${(part as { generationToolCallId?: string }).generationToolCallId ?? ""}`,
+            ) === true,
+        ),
+    [startIndex, endIndex],
+  );
   const roundOpen = useReasoningRoundStore((state) =>
     roundKey === null ? true : (state.open[roundKey] ?? false),
   );
   const underThinking = foldToolActivity && roundKey !== null;
   const exempt = containsUngroupedTool || hasPendingConfirmation;
+  // Last thing under the block, with the answer right after: close the trace with a rule.
   const closesTrace = useMessageMemo(
     (message) => endsFoldedSpan(message.parts, endIndex),
     [endIndex],
   );
 
+  // Render these directly so their persistent content never hides in a collapsed group.
   const group =
     toolCount <= 1 || containsUngroupedTool ? (
       <>{children}</>
     ) : (
-      <ToolGroupRoot open={forceOpen ? true : undefined} defaultOpen={groupRunning}>
+      <ToolGroupRoot
+        open={forceOpen ? true : undefined}
+        defaultOpen={groupRunning}
+        intentKey={intentKey ?? undefined}
+        inheritOpen={memberHandOpen}
+      >
         <ToolGroupTrigger
           count={toolCount}
           data-chat-part-start={startIndex}
