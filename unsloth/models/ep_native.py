@@ -2025,8 +2025,12 @@ def _gather_expert(
             return None
     if byte_dtype is not None:
         parts = [t.view(byte_dtype) for t in parts]
-    per_rank = E_pad // ep
-    pieces = [t.unflatten(dim, (groups, per_rank, per)) for t in parts]
+    return _join_shards(parts, getattr(p, _EP))
+
+
+def _join_shards(parts, layout):
+    dim, groups, per, E, E_pad, ep = layout
+    pieces = [t.unflatten(dim, (groups, E_pad // ep, per)) for t in parts]
     full = torch.cat(pieces, dim = dim + 1).flatten(dim, dim + 2)
     return _tpn()._trim_expert_pad(full, dim, groups, E, E_pad, per)
 
@@ -2399,6 +2403,10 @@ class EPLayoutChanged(ValueError):
 
 class _EPMissingRankState(FileNotFoundError, EPLayoutChanged):
     pass
+
+
+class _EPOlderRun(EPLayoutChanged):
+    reason = None
 
 
 def _read_rank_state(model, directory):
@@ -2799,6 +2807,7 @@ def ep_trainer_setup(trainer):
     from . import portable_resume
 
     from ._reference_marker import mark_base_reference, refuse_other_reference
+    from ._stale_rank_files import older_run_line, older_run_reason, older_run_refusal
 
     def ep_save_optimizer_and_scheduler(output_dir):
         mark_base_reference(trainer, output_dir)
@@ -2821,6 +2830,11 @@ def ep_trainer_setup(trainer):
         try:
             payload = _read_rank_state(model, checkpoint)
             _check_rank_weights(model, checkpoint, payload)
+            reason = older_run_reason(model, checkpoint, _CKPT_DIR, payload["weights"])
+            if reason is not None:
+                error = _EPOlderRun(older_run_refusal(checkpoint, _CKPT_DIR, reason))
+                error.reason = reason
+                return None, error
             return payload, None
         except Exception as exc:
             # Voted on, never raised: raising here would leave the peers waiting in the vote.
@@ -2848,7 +2862,9 @@ def ep_trainer_setup(trainer):
                 error is None or isinstance(error, EPLayoutChanged)
             ) and portable_resume.portable_available(checkpoint, model):
                 _tpn()._print_rank0(
-                    f"Unsloth: {checkpoint} was written on another parallel layout; resuming from its 1-GPU "
+                    older_run_line(checkpoint, _CKPT_DIR, error.reason)
+                    if isinstance(error, _EPOlderRun)
+                    else f"Unsloth: {checkpoint} was written on another parallel layout; resuming from its 1-GPU "
                     "adapter and optimizer state, resharded."
                 )
                 resume_mode[checkpoint] = "portable"
