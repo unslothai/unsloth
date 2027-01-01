@@ -41,8 +41,10 @@ def _is_rank_0():
 
 def loaded_from(model, folder, name):
     path = os.path.join(os.path.realpath(folder), name)
-    version = vars(model).get(_LOADED, {}).get(path)
-    return version is not None and version == _version(path)
+    version = _version(path)
+    return version is not None and any(
+        files.get(path) == version for files in vars(model).get(_LOADED, {}).values()
+    )
 
 
 def _remove(path):
@@ -79,13 +81,13 @@ def install():
         for name in names:
             folder = root if name == "default" else os.path.join(root, name)
             config = os.path.join(folder, "adapter_config.json")
-            before.append((config, _version(config), _side_files(folder)))
+            before.append((name, config, _version(config), _side_files(folder)))
         out = save(self, save_directory, *args, **kwargs)
         # A LoRA saved back where it was loaded keeps files this process did not read, as the MTP head on a CPU.
-        loaded = self.__dict__.get(_LOADED, {})
-        for config, old, side_files in before:
+        for name, config, old, side_files in before:
             if _version(config) in (None, old):
                 continue
+            loaded = self.__dict__.get(_LOADED, {}).get(name, {})
             for path, version in side_files.items():
                 if loaded.get(path) != version == _version(path):
                     _remove(path)
@@ -93,14 +95,19 @@ def install():
 
     @functools.wraps(load)
     def load_adapter(self, model_id, *args, **kwargs):
-        found = {}
+        given = load_signature.bind_partial(self, model_id, *args, **kwargs).arguments
+        found, folder = {}, ""
         if isinstance(model_id, (str, os.PathLike)) and os.path.isdir(model_id):
-            given = load_signature.bind_partial(self, model_id, *args, **kwargs).arguments
             subfolder = {**given, **(given.get("kwargs") or {})}.get("subfolder")
-            found = _side_files(os.path.join(model_id, subfolder or ""))
+            folder = os.path.realpath(os.path.join(model_id, subfolder or ""))
+            found = _side_files(folder)
         out = load(self, model_id, *args, **kwargs)
-        if found:
-            self.__dict__.setdefault(_LOADED, {}).update(found)
+        loaded = self.__dict__.setdefault(_LOADED, {})
+        name = given.get("adapter_name")
+        # Trainer's resume and best model continue the same LoRA; any other load replaces it.
+        if any(part.startswith("checkpoint-") for part in folder.split(os.sep)[-2:]):
+            found = {**loaded.get(name, {}), **found}
+        loaded[name] = found
         return out
 
     setattr(save_pretrained, _MARK, True)

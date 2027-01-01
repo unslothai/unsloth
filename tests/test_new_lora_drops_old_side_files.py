@@ -126,12 +126,14 @@ def test_a_lora_saved_back_where_it_was_loaded_keeps_its_files(tmp_path, how):
     texts = _old(folder)
     _old(tmp_path / "other")
     if how == "from_pretrained":
-        model = PeftModel.from_pretrained(_tiny(), str(folder), is_trainable = True)
+        model = PeftModel.from_pretrained(
+            _tiny(), str(folder), is_trainable = True, torch_device = "cpu"
+        )
     elif how == "subfolder":
-        model = PeftModel.from_pretrained(_tiny(), tmp_path, subfolder = "lora")
+        model = PeftModel.from_pretrained(_tiny(), tmp_path, subfolder = "lora", torch_device = "cpu")
     else:
         model = _lora()
-        model.load_adapter(str(folder), "default", is_trainable = True)
+        model.load_adapter(str(folder), "default", is_trainable = True, torch_device = "cpu")
     for _ in range(2):
         model.save_pretrained(folder)
         assert _texts(folder, texts) == texts
@@ -142,11 +144,34 @@ def test_a_lora_saved_back_where_it_was_loaded_keeps_its_files(tmp_path, how):
     assert sorted(_texts(folder)) == sorted(set(side.SIDE_FILES) - {"unsloth_gguf.json"})
 
 
+@pytest.mark.parametrize(
+    "then", ["another LoRA", "a reference", "checkpoint-3", "checkpoint-3/mine"]
+)
+def test_files_belong_to_the_adapter_loaded_with_them(tmp_path, then):
+    from peft import PeftModel
+
+    first, second = tmp_path / "first", tmp_path / then
+    _lora().save_pretrained(second)
+    texts = _old(first)
+    if then == "a reference":
+        model = _lora()
+        model.load_adapter(str(first), "reference", torch_device = "cpu")
+    else:
+        model = PeftModel.from_pretrained(_tiny(), str(first), torch_device = "cpu")
+        model.load_adapter(str(second), "default", torch_device = "cpu")
+    model.save_pretrained(first, selected_adapters = ["default"])
+    assert _texts(first, texts) == (
+        texts
+        if then.startswith("checkpoint")
+        else {n: texts[n] for n in ("notes.txt", "tokenizer.json")}
+    )
+
+
 def test_the_lora_save_method_keeps_a_head_that_was_not_read(tmp_path):
     from peft import PeftModel
 
     texts = _old(tmp_path)
-    model = PeftModel.from_pretrained(_tiny(), str(tmp_path), is_trainable = True)
+    model = PeftModel.from_pretrained(_tiny(), str(tmp_path), is_trainable = True, torch_device = "cpu")
     save_module.unsloth_save_model(model, None, str(tmp_path), save_method = "lora")
     assert _texts(tmp_path, side.MTP_HEAD_FILES) == {n: texts[n] for n in side.MTP_HEAD_FILES}
     save_module.unsloth_save_model(_lora(), None, str(tmp_path), save_method = "lora")
